@@ -19,6 +19,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "tindr-acpi"
+version = "0.0.1"
+dependencies = [
+ "tindr-efi",
+]
+
+[[package]]
+name = "tindr-boot"
+version = "0.0.1"
+dependencies = [
+ "tindr-bootinfo",
+ "tindr-efi",
+ "tindr-elf",
+ "tindr-uefi-app",
+]
+
+[[package]]
 name = "tindr-bootinfo"
 version = "0.0.1"
 
@@ -29,6 +46,15 @@ version = "0.0.1"
 [[package]]
 name = "tindr-elf"
 version = "0.0.1"
+
+[[package]]
+name = "tindr-kernel"
+version = "0.0.1"
+dependencies = [
+ "tindr-acpi",
+ "tindr-bootinfo",
+ "tindr-efi",
+]
 
 [[package]]
 name = "tindr-uefi-app"

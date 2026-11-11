@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The Tindr kernel.
+//!
+//! M1: entered from `tindr-boot` with a `BootInfo`; finds its console UART through ACPI,
+//! validates the hand-off, and (in test mode) reports over serial and powers off.
+#![no_std]
+#![no_main]
+
+mod arch;
+mod checks;
+mod log;
+mod phys;
+mod power;
+mod sync;
+mod uart;
+
+use core::fmt::Write as _;
+use sync::SpinLock;
+use tindr_bootinfo::{BootInfo, cmdline};
+use tindr_efi::memmap::MemoryMap;
+
+/// Size of the boot stack every CPU path starts on (only the boot CPU in M1).
+pub const BOOT_STACK_SIZE: usize = 64 * 1024;
+
+#[repr(C, align(16))]
+pub struct Stack([u8; BOOT_STACK_SIZE]);
+
+impl core::fmt::Debug for Stack {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Stack({BOOT_STACK_SIZE} bytes)")
+    }
+}
+
+/// The boot stack. Only the entry assembly touches it (through `sym`), to set the stack pointer.
+pub static mut BOOT_STACK: Stack = Stack([0; BOOT_STACK_SIZE]);
+
+/// What the panic handler needs to know about the boot.
+#[derive(Debug, Clone, Copy)]
+pub struct BootState {
+    pub runtime_services: u64,
+    pub cmdline: &'static str,
+}
+
+pub static BOOT: SpinLock<Option<BootState>> = SpinLock::new(None);
+
+/// The test this boot runs (`test=<name>` on the command line), if any.
+pub fn test_mode() -> Option<&'static str> {
+    BOOT.try_lock()
+        .and_then(|b| *b)
+        .and_then(|b| cmdline::value(b.cmdline, "test"))
+}
+
+/// Rust entry point, called by `_start` in `arch/` with the loader's `BootInfo` pointer.
+///
+/// # Safety
+/// Only `_start` calls this, once, with the pointer tindr-boot passed: either null/garbage
+/// (then the kernel halts) or a `BootInfo` in loader-data memory that lives forever.
+pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
+    let entered = arch::ticks();
+    if info.is_null() || !info.is_aligned() {
+        arch::halt_forever();
+    }
+    // SAFETY: tindr-boot passes a pointer to a BootInfo in loader-data memory that nothing else
+    // uses; the header is checked before any other field is trusted.
+    let bi: &'static BootInfo = unsafe { &*info };
+    if bi.check_header().is_err() {
+        arch::halt_forever();
+    }
+
+    // The memory map gates every physical read below.
+    let mm = &bi.memory_map;
+    let map_bytes: &'static [u8] = if mm.buffer.is_empty() {
+        &[]
+    } else {
+        // SAFETY: the loader allocated this buffer (loader data) and ExitBootServices filled it;
+        // its size is part of the checked BootInfo.
+        unsafe { core::slice::from_raw_parts(mm.buffer.base as *const u8, mm.buffer.size as usize) }
+    };
+    let Ok(map) = MemoryMap::parse(map_bytes, mm.map_size as usize, mm.desc_size as usize) else {
+        arch::halt_forever();
+    };
+    let mem = phys::Identity { map };
+
+    let cmdline = read_cmdline(bi, &mem);
+    *BOOT.lock() = Some(BootState {
+        runtime_services: bi.uefi_runtime_services,
+        cmdline,
+    });
+
+    let acpi = if bi.acpi_rsdp != 0 {
+        tindr_acpi::Acpi::new(&mem, bi.acpi_rsdp).ok()
+    } else {
+        None
+    };
+    let console = acpi.as_ref().and_then(|a| a.console_uart());
+    if let Some((u, _)) = console {
+        // SAFETY: ACPI describes this UART as the console; nothing else in the kernel drives it.
+        log::set_serial(unsafe { uart::Port::new(u) });
+    }
+
+    kprintln!();
+    kprintln!(
+        "Tindr kernel {} ({})",
+        env!("CARGO_PKG_VERSION"),
+        arch::NAME
+    );
+    if let Some((u, from)) = console {
+        kprintln!("console: {u} (from {})", from.name());
+    }
+    kprintln!("cmdline: \"{cmdline}\"");
+
+    match test_mode() {
+        Some("kernel-boot") => {
+            let r = checks::kernel_boot(bi, &map, &mem, acpi.as_ref(), entered);
+            report("kernel-boot", r)
+        }
+        Some("panic") => panic!("deliberate panic requested by test=panic"),
+        Some(other) => {
+            kprintln!("TINDR-TEST: FAIL {other} (unknown test)");
+            power::off(bi.uefi_runtime_services, false)
+        }
+        None => {
+            kprintln!("Nothing more to do in M1; halting.");
+            arch::halt_forever()
+        }
+    }
+}
+
+fn report(name: &str, r: Result<(), &'static str>) -> ! {
+    let rt = BOOT.lock().map_or(0, |b| b.runtime_services);
+    match r {
+        Ok(()) => {
+            kprintln!("TINDR-TEST: PASS {name}");
+            power::off(rt, true)
+        }
+        Err(why) => {
+            kprintln!("TINDR-TEST: FAIL {name} ({why})");
+            power::off(rt, false)
+        }
+    }
+}
+
+/// The command line as UTF-8 (empty if missing, unreadable or not UTF-8).
+fn read_cmdline(bi: &BootInfo, mem: &phys::Identity<'_>) -> &'static str {
+    use tindr_acpi::PhysMem;
+    if bi.cmdline.is_empty() || bi.cmdline.size > 4096 {
+        return "";
+    }
+    let Some(bytes) = mem.read(bi.cmdline.base, bi.cmdline.size as usize) else {
+        return "";
+    };
+    // SAFETY: `read` checked the range is RAM; loader data is never reused in M1, so the bytes
+    // live (unchanged) for the rest of the kernel's life.
+    let bytes: &'static [u8] = unsafe { core::slice::from_raw_parts(bytes.as_ptr(), bytes.len()) };
+    core::str::from_utf8(bytes).unwrap_or("")
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    struct P;
+    impl core::fmt::Write for P {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            log::write_fmt_panicking(format_args!("{s}"));
+            Ok(())
+        }
+    }
+    let _ = write!(P, "\n!!! KERNEL PANIC: {}", info.message());
+    if let Some(l) = info.location() {
+        let _ = write!(P, "\n!!! at {}:{}:{}", l.file(), l.line(), l.column());
+    }
+    let _ = writeln!(P);
+    let state = BOOT.try_lock().and_then(|b| *b);
+    if test_mode() == Some("panic") {
+        // Printed only from inside the panic path, so the test proves the handler ran.
+        let _ = writeln!(P, "TINDR-TEST: PASS panic");
+        power::off(state.map_or(0, |s| s.runtime_services), true)
+    }
+    if test_mode().is_some() {
+        let _ = writeln!(
+            P,
+            "TINDR-TEST: FAIL {} (kernel panic)",
+            test_mode().unwrap_or("?")
+        );
+        power::off(state.map_or(0, |s| s.runtime_services), false)
+    }
+    arch::halt_forever()
+}

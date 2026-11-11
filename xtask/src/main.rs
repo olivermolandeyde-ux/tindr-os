@@ -21,7 +21,7 @@ use util::{cmd, repo_root, run};
 #[derive(Debug, Clone, Copy)]
 struct QemuTest {
     name: &'static str,
-    package: &'static str,
+    payload: Payload,
     /// Timeout with hardware acceleration; scaled up for emulation (see `arch::timeout_scale`).
     base_timeout_secs: u64,
     /// Capture and verify the screen over QMP after PASS (saved as build/<arch>/<name>/screen.png).
@@ -30,10 +30,19 @@ struct QemuTest {
     golden: bool,
 }
 
+/// What a QEMU test boots.
+#[derive(Debug, Clone, Copy)]
+enum Payload {
+    /// A standalone UEFI test application (M0).
+    App(&'static str),
+    /// tindr-boot + the kernel with this command line.
+    Tindr { cmdline: &'static str },
+}
+
 const QEMU_TESTS: &[QemuTest] = &[
     QemuTest {
         name: "boot",
-        package: "boot-smoke",
+        payload: Payload::App("boot-smoke"),
         base_timeout_secs: 30,
         // This screen is firmware text and logo, not ours: nothing to verify there.
         screen: false,
@@ -41,10 +50,28 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "screen",
-        package: "screen-pattern",
+        payload: Payload::App("screen-pattern"),
         base_timeout_secs: 30,
         screen: true,
         golden: true,
+    },
+    QemuTest {
+        name: "kernel-boot",
+        payload: Payload::Tindr {
+            cmdline: "test=kernel-boot",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+    },
+    QemuTest {
+        name: "panic",
+        payload: Payload::Tindr {
+            cmdline: "test=panic",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
     },
 ];
 
@@ -54,9 +81,15 @@ const GOLDEN_CHANNEL_TOLERANCE: u8 = 0;
 const GOLDEN_MAX_DIFF_PERMILLE: usize = 0;
 
 /// Host packages: linted and unit-tested on the build machine.
-const HOST_PACKAGES: &[&str] = &["tindr-efi", "tindr-elf", "tindr-bootinfo", "xtask"];
+const HOST_PACKAGES: &[&str] = &[
+    "tindr-efi",
+    "tindr-elf",
+    "tindr-bootinfo",
+    "tindr-acpi",
+    "xtask",
+];
 /// Packages that only build for UEFI targets.
-const UEFI_PACKAGES: &[&str] = &["boot-smoke", "screen-pattern"];
+const UEFI_PACKAGES: &[&str] = &["boot-smoke", "screen-pattern", image::LOADER_PACKAGE];
 /// Libraries that are linted for the UEFI targets (and built through the apps above).
 const UEFI_LIBRARIES: &[&str] = &["tindr-uefi-app"];
 
@@ -70,6 +103,11 @@ fn main() -> ExitCode {
         Some("run") => {
             arch_arg(&args, 1).and_then(|a| run_qemu(&a, args.get(2).map(String::as_str)))
         }
+        Some("stress") => arch_arg(&args, 1).and_then(|a| {
+            let name = args.get(2).map(String::as_str).unwrap_or("boot");
+            let runs = args.get(3).and_then(|n| n.parse().ok()).unwrap_or(50);
+            stress(&a, name, runs)
+        }),
         Some("bench") => refuse_bless("bench")
             .and_then(|_| strict_accel())
             .and_then(|_| bench()),
@@ -126,7 +164,7 @@ fn bless_refusal(command: &str, value: Option<&std::ffi::OsStr>) -> Result<(), S
 }
 
 fn usage() -> String {
-    "usage: cargo xtask <check | build [arch] | image [arch] | test [arch] [name] | run <arch> [name] | bench | ci>\n       arch = x86 | arm | all".into()
+    "usage: cargo xtask <check | build [arch] | image [arch] | test [arch] [name] | run <arch> [name] | stress <arch> [name] [runs] | bench | ci>\n       arch = x86 | arm | all".into()
 }
 
 fn arch_arg(args: &[String], i: usize) -> Result<Vec<Arch>, String> {
@@ -151,6 +189,17 @@ fn check() -> Result<(), String> {
             c.args(["--package", p]);
         }
         run(c.args(["--", "-D", "warnings"]))?;
+        run(cmd("cargo").args([
+            "clippy",
+            "--release",
+            "--target",
+            a.kernel_target(),
+            "--package",
+            image::KERNEL_PACKAGE,
+            "--",
+            "-D",
+            "warnings",
+        ]))?;
     }
     let mut test = cmd("cargo");
     test.arg("test");
@@ -281,26 +330,31 @@ fn build(arches: &[Arch]) -> Result<(), String> {
         for p in UEFI_PACKAGES {
             image::build_efi(a, p)?;
         }
+        image::build_kernel(a)?;
     }
     Ok(())
 }
 
 fn esp_for(a: Arch, t: &QemuTest) -> Result<std::path::PathBuf, String> {
-    let efi = image::build_efi(a, t.package)?;
     let esp = image::build_dir(a, t.name).join("esp.img");
-    image::make_esp(a, &efi, &esp)?;
+    match t.payload {
+        Payload::App(package) => {
+            let efi = image::build_efi(a, package)?;
+            image::make_esp(a, &efi, &esp)?;
+        }
+        Payload::Tindr { cmdline } => image::make_tindr_esp(a, Some(cmdline), &esp)?,
+    }
     Ok(esp)
 }
 
-/// `just image`: bootable ESP images for each architecture. In M0 the bootable payload is the
-/// boot-smoke app; from M1 it becomes tindr-boot plus the kernel.
+/// `just image`: bootable ESP images for each architecture: tindr-boot plus the kernel, with
+/// no command line (normal boot).
 fn make_images(arches: &[Arch]) -> Result<(), String> {
     for &a in arches {
-        let esp = esp_for(a, &QEMU_TESTS[0])?;
         let out = repo_root()
             .join("build")
             .join(format!("tindr-{}.img", a.name()));
-        std::fs::copy(&esp, &out).map_err(|e| e.to_string())?;
+        image::make_tindr_esp(a, None, &out)?;
         let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
         println!("image: {} ({} MiB)", out.display(), size >> 20);
     }
@@ -395,14 +449,57 @@ fn test(arches: &[Arch], only: Option<&str>) -> Result<(), String> {
     }
 }
 
+/// `just stress <arch> <test> <runs>`: runs one QEMU test many times and counts failures, to
+/// catch rare hangs (D16). Not part of `ci` (it takes minutes under TCG).
+fn stress(arches: &[Arch], name: &str, runs: usize) -> Result<(), String> {
+    let t = QEMU_TESTS
+        .iter()
+        .find(|t| t.name == name)
+        .ok_or_else(|| format!("no QEMU test named {name:?}"))?;
+    let mut failed = Vec::new();
+    for &a in arches {
+        for i in 0..runs {
+            let o = run_one(a, t)?;
+            println!(
+                "stress {} [{}] run {}/{runs}: {}",
+                t.name,
+                a.name(),
+                i + 1,
+                o.summary
+            );
+            if !o.passed {
+                failed.push(o.summary);
+            }
+        }
+    }
+    let total = runs * arches.len();
+    println!("stress: {} of {total} runs failed", failed.len());
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{} of {total} stress runs failed", failed.len()))
+    }
+}
+
 fn run_qemu(arches: &[Arch], name: Option<&str>) -> Result<(), String> {
     let [a] = arches else {
         return Err("`run` takes exactly one architecture: x86 or arm".into());
     };
-    let t = QEMU_TESTS
-        .iter()
-        .find(|t| name.is_none_or(|n| n == t.name))
-        .ok_or("unknown test app")?;
+    // Without a name: the normal system (tindr-boot + kernel, empty command line).
+    const SYSTEM: QemuTest = QemuTest {
+        name: "run",
+        payload: Payload::Tindr { cmdline: "" },
+        base_timeout_secs: 0,
+        screen: false,
+        golden: false,
+    };
+    let t = match name {
+        None => &SYSTEM,
+        Some(n) => QEMU_TESTS
+            .iter()
+            .find(|t| t.name == n)
+            .ok_or("unknown test name")?,
+    };
     let esp = esp_for(*a, t)?;
     let headless =
         std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none();

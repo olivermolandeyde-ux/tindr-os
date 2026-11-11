@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+//! x86-64: entry point, port I/O, time stamp counter, idle.
+
+use core::arch::{asm, global_asm};
+
+pub const NAME: &str = "x86_64";
+
+// Entry from tindr-boot: `rdi` = &BootInfo (System V ABI). Interrupts off, our own stack,
+// a zero frame pointer so backtraces end here, then into Rust.
+global_asm!(
+    ".globl _start",
+    "_start:",
+    "cli",
+    "lea rsp, [rip + {stack} + {size}]",
+    "xor ebp, ebp",
+    "call {main}",
+    "2: cli",
+    "hlt",
+    "jmp 2b",
+    stack = sym crate::BOOT_STACK,
+    size = const crate::BOOT_STACK_SIZE,
+    main = sym crate::kernel_main,
+);
+
+/// Writes a byte to an I/O port.
+///
+/// # Safety
+/// `port` must belong to a device this code owns, and the write must be valid for it.
+pub unsafe fn outb(port: u16, value: u8) {
+    // SAFETY: per the function contract.
+    unsafe {
+        asm!("out dx, al", in("dx") port, in("al") value, options(nomem, nostack, preserves_flags))
+    };
+}
+
+/// Reads a byte from an I/O port.
+///
+/// # Safety
+/// `port` must belong to a device this code owns, and the read must be side-effect safe.
+pub unsafe fn inb(port: u16) -> u8 {
+    let v: u8;
+    // SAFETY: per the function contract.
+    unsafe {
+        asm!("in al, dx", out("al") v, in("dx") port, options(nomem, nostack, preserves_flags))
+    };
+    v
+}
+
+/// Free-running counter (TSC). Frequency is not architecturally known; 0 means unknown.
+pub fn ticks() -> u64 {
+    // SAFETY: RDTSC has no side effects; it is allowed at CPL 0.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+pub fn ticks_per_second() -> u64 {
+    0
+}
+
+/// Stops this CPU for good.
+pub fn halt_forever() -> ! {
+    loop {
+        // SAFETY: interrupts are disabled at entry; cli+hlt parks the CPU.
+        unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
+    }
+}

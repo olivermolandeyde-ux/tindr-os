@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: Apache-2.0
+//! AArch64: entry point, generic timer counter, idle.
+
+use core::arch::{asm, global_asm};
+
+pub const NAME: &str = "aarch64";
+
+// Entry from tindr-boot: `x0` = &BootInfo (AAPCS64). Mask all exceptions, our own stack,
+// a zero frame record so backtraces end here, then into Rust.
+global_asm!(
+    ".globl _start",
+    "_start:",
+    "msr daifset, #0xf",
+    "adrp x9, {stack}",
+    "add x9, x9, :lo12:{stack}",
+    "mov x10, #{size}",
+    "add sp, x9, x10",
+    "mov x29, xzr",
+    "mov x30, xzr",
+    "bl {main}",
+    "2: wfi",
+    "b 2b",
+    stack = sym crate::BOOT_STACK,
+    size = const crate::BOOT_STACK_SIZE,
+    main = sym crate::kernel_main,
+);
+
+/// Virtual counter (CNTVCT_EL0).
+pub fn ticks() -> u64 {
+    let v: u64;
+    // SAFETY: reading the virtual counter has no side effects.
+    unsafe { asm!("isb", "mrs {}, cntvct_el0", out(reg) v, options(nomem, nostack)) };
+    v
+}
+
+/// Counter frequency (CNTFRQ_EL0), programmed by firmware.
+pub fn ticks_per_second() -> u64 {
+    let v: u64;
+    // SAFETY: reading CNTFRQ_EL0 has no side effects.
+    unsafe { asm!("mrs {}, cntfrq_el0", out(reg) v, options(nomem, nostack)) };
+    v
+}
+
+/// Stops this CPU for good.
+pub fn halt_forever() -> ! {
+    loop {
+        // SAFETY: exceptions are masked at entry; WFI parks the CPU.
+        unsafe { asm!("msr daifset, #0xf", "wfi", options(nomem, nostack)) };
+    }
+}

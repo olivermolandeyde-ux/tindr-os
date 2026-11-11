@@ -87,6 +87,17 @@ impl Qmp {
         }
     }
 
+    /// Runs a human monitor command (e.g. `info registers`) and returns its text output.
+    pub fn hmp(&mut self, command_line: &str) -> Result<String, String> {
+        let args = format!("{{\"command-line\":{}}}", json_string(command_line));
+        let reply = self.execute("human-monitor-command", Some(&args))?;
+        let start = reply
+            .find("\"return\"")
+            .and_then(|i| reply[i..].find(':').map(|j| i + j + 1))
+            .ok_or("QMP reply without return value")?;
+        Ok(json_unescape(reply[start..].trim().trim_start_matches('"')))
+    }
+
     /// Saves the current display as a PPM file.
     pub fn screendump(&mut self, file: &Path) -> Result<(), String> {
         let args = format!("{{\"filename\":{}}}", json_string(&file.to_string_lossy()));
@@ -94,10 +105,44 @@ impl Qmp {
     }
 }
 
+/// Decodes the body of a JSON string up to its closing quote (enough for QMP replies).
+pub fn json_unescape(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        match c {
+            '"' => break,
+            '\\' => match it.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('u') => {
+                    let hex: String = it.by_ref().take(4).collect();
+                    if let Some(ch) = u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                        out.push(ch);
+                    }
+                }
+                Some(other) => out.push(other),
+                None => break,
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn json_unescaping() {
+        assert_eq!(
+            json_unescape(r#"RIP=0000 \"x\"\r\nPC=1\u0041"}"#),
+            "RIP=0000 \"x\"\r\nPC=1A"
+        );
+    }
 
     #[test]
     fn json_escaping() {

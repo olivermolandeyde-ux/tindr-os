@@ -24,10 +24,12 @@ Note: on this box apt must go through the box's egress proxy:
 `sudo apt-get -o Acquire::http::Proxy=http://127.0.0.1:8791 ...` (direct apt requests got HTTP 500).
 
 ## Rust (rustup)
-`rustup toolchain install 1.99.1 --profile minimal -c rustfmt,clippy -t x86_64-unknown-uefi,aarch64-unknown-uefi`
+`rustup toolchain install 1.99.1 --profile minimal -c rustfmt,clippy -t x86_64-unknown-uefi,aarch64-unknown-uefi,x86_64-unknown-none,aarch64-unknown-none`
 
 Pinned in `rust-toolchain.toml`: channel 1.99.1, components rustfmt + clippy, targets
-`x86_64-unknown-uefi` and `aarch64-unknown-uefi`.
+`x86_64-unknown-uefi` and `aarch64-unknown-uefi` (loader, test apps) and `x86_64-unknown-none`
+and `aarch64-unknown-none` (kernel, added in M1 with `rustup target add`; static PIE flags in
+`.cargo/config.toml`, D17).
 
 ## KVM access
 **On this box run QEMU commands as `sg pulse-access -c "just ci"`** (or `just test`, `just bench`).
@@ -42,6 +44,11 @@ commands were run once in M0, outside package installs:
 xtask opens `/dev/kvm` read-write to decide. When KVM should be there but is not usable,
 `just ci`/`just bench` stop with a `!!!! KVM IS NOT USABLE` message; `just test`/`run`/`check`
 print the same message and continue under TCG with ×8 timeouts (D12).
+
+Under TCG, QEMU runs with `-accel tcg,thread=single` (round-robin), because the default
+multi-threaded TCG of QEMU 10.0.13 sometimes loses the wake-up of a vCPU sleeping in WFI (D16).
+`just stress arm boot 100` repeats a test to check for rare hangs; on any timeout the runner
+prints every vCPU's PC and state.
 
 ## Firmware overrides
 xtask searches the Debian, Fedora/Arch and Homebrew paths. Override with

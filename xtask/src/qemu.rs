@@ -111,6 +111,9 @@ pub fn run_test(
             _ => Ok(()),
         }
     };
+    // On a timeout, record where each vCPU is, so a hang can be diagnosed from the log alone
+    // (this is how the aarch64 TCG lost-wake-up hang was found, D16).
+    let mut on_timeout = || launch.qmp.as_deref().and_then(vcpu_state);
     let mut outcome = run_command(
         launch.command()?,
         name,
@@ -118,9 +121,33 @@ pub fn run_test(
         timeout,
         serial_log,
         &mut capture,
+        &mut on_timeout,
     )?;
     outcome.accel = Some(launch.accel);
     Ok(outcome)
+}
+
+/// The program counter and processor state lines of every vCPU, via `info registers -a`.
+fn vcpu_state(sock: &Path) -> Option<String> {
+    let mut qmp = crate::qmp::Qmp::connect(sock, Duration::from_secs(5)).ok()?;
+    let text = qmp.hmp("info registers -a").ok()?;
+    Some(summarise_registers(&text))
+}
+
+/// Keeps only the lines that say where a CPU is and in which state.
+pub fn summarise_registers(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| {
+            l.starts_with("CPU#")
+                || l.starts_with("PC=")
+                || l.starts_with("RIP=")
+                || l.starts_with("PSTATE=")
+                || l.starts_with("RAX=")
+        })
+        .map(|l| l.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 /// Takes a QMP screendump, verifies it is a plausible non-blank screen, and writes a PNG.
@@ -222,6 +249,7 @@ pub fn run_command(
     timeout: Duration,
     serial_log: &Path,
     on_result: &mut dyn FnMut(bool) -> Result<(), String>,
+    on_timeout: &mut dyn FnMut() -> Option<String>,
 ) -> Result<Outcome, String> {
     c.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -305,6 +333,13 @@ pub fn run_command(
 
     // Let the guest power off on its own for a moment, then make sure QEMU is gone.
     let timed_out = verdict.as_ref().is_err_and(|e| e.starts_with("timeout"));
+    let verdict = match verdict {
+        Err(e) if timed_out => Err(match on_timeout() {
+            Some(state) => format!("{e}\n  vcpu state at timeout: {state}"),
+            None => e,
+        }),
+        v => v,
+    };
     let grace = Instant::now()
         + if timed_out {
             Duration::ZERO
@@ -398,6 +433,7 @@ mod tests {
         let log =
             std::env::temp_dir().join(format!("tindr-fake-{}-{name}.log", std::process::id()));
         let mut none = |_| Ok(());
+        let mut no_state = || Some("fake-state".to_string());
         let out = run_command(
             c,
             name,
@@ -405,6 +441,7 @@ mod tests {
             Duration::from_millis(timeout_ms),
             &log,
             &mut none,
+            &mut no_state,
         )
         .unwrap();
         let _ = std::fs::remove_file(log);
@@ -525,10 +562,24 @@ mod tests {
     }
 
     #[test]
+    fn register_summary_keeps_location_lines() {
+        let text = "CPU#0\r\n PC=000000005f639a04 X00=000000005fe1ac98 X01=0\r\nX02=1 X03=2\r\nPSTATE=80000305 N--- EL1h     FPCR=0\r\nCPU#1\r\n PC=0000000000000000 X00=0\r\n";
+        assert_eq!(
+            summarise_registers(text),
+            "CPU#0 | PC=000000005f639a04 X00=000000005fe1ac98 X01=0 | PSTATE=80000305 N--- EL1h | CPU#1 | PC=0000000000000000 X00=0"
+        );
+    }
+
+    #[test]
     fn hung_guest_times_out_and_is_killed() {
         let start = Instant::now();
         let o = fake("echo booting; exec sleep 60", "boot", 500);
         assert!(!o.passed && o.summary.contains("timeout"), "{}", o.summary);
+        assert!(
+            o.summary.contains("vcpu state at timeout: fake-state"),
+            "{}",
+            o.summary
+        );
         // On timeout there is no grace period: killed right after the 0.5 s deadline.
         assert!(start.elapsed() < Duration::from_secs(5));
         assert!(process_gone(o.pid), "guest process {} still exists", o.pid);

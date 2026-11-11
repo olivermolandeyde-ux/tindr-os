@@ -6,6 +6,7 @@
 
 pub mod firmware;
 pub mod gop;
+pub mod loader;
 pub mod serial;
 
 pub use firmware::{Console, Firmware};

@@ -65,6 +65,14 @@ impl Arch {
         }
     }
 
+    /// Bare-metal target the kernel is built for.
+    pub fn kernel_target(self) -> &'static str {
+        match self {
+            Arch::X86_64 => "x86_64-unknown-none",
+            Arch::Aarch64 => "aarch64-unknown-none",
+        }
+    }
+
     /// Removable-media boot path file name from the UEFI specification (section 3.5.1.1).
     pub fn boot_file_name(self) -> &'static str {
         match self {
@@ -139,17 +147,15 @@ impl Arch {
             Arch::X86_64 => "q35",
             Arch::Aarch64 => "virt",
         };
+        // Under TCG, QEMU's default multi-threaded mode loses the wake-up of a vCPU sleeping
+        // in WFI now and then (~3 % of aarch64 boots hang in firmware, D16). Round-robin
+        // single-threaded TCG does not; it is the same speed for our 1-CPU-busy boots.
+        let accel_arg = match accel {
+            Accel::Tcg => "tcg,thread=single",
+            other => other.name(),
+        };
         [
-            "-machine",
-            machine,
-            "-accel",
-            accel.name(),
-            "-cpu",
-            cpu,
-            "-m",
-            "512M",
-            "-smp",
-            "2",
+            "-machine", machine, "-accel", accel_arg, "-cpu", cpu, "-m", "512M", "-smp", "2",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -265,7 +271,11 @@ mod tests {
     #[test]
     fn machine_args_use_accel() {
         let a = Arch::Aarch64.machine_args(Accel::Tcg);
-        assert!(a.windows(2).any(|w| w[0] == "-accel" && w[1] == "tcg"));
+        assert!(
+            a.windows(2)
+                .any(|w| w[0] == "-accel" && w[1] == "tcg,thread=single"),
+            "TCG must run single-threaded (D16)"
+        );
         assert!(a.contains(&"cortex-a72".to_string()));
         let x = Arch::X86_64.machine_args(Accel::Kvm);
         assert!(x.windows(2).any(|w| w[0] == "-cpu" && w[1] == "host"));

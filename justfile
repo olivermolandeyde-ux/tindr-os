@@ -22,8 +22,12 @@ ci:
     cargo xtask ci
 
 # Boot in QEMU with serial on this terminal (time-limited, see TINDR_RUN_TIMEOUT).
-run arch:
-    cargo xtask run {{arch}}
+run arch name="":
+    cargo xtask run {{arch}} {{name}}
+
+# Run one QEMU test many times to catch rare hangs (e.g. just stress arm boot 100).
+stress arch name="boot" runs="50":
+    cargo xtask stress {{arch}} {{name}} {{runs}}
 
 # Benchmarks (boot time to PASS per architecture; TCG numbers are marked "estimert").
 bench:

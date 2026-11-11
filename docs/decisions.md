@@ -137,3 +137,51 @@ little-endian ELF64 for the expected machine, sorted non-overlapping PT_LOAD seg
 segment both writable and executable, entry inside an executable segment, image span <= 256 MiB,
 and only RELATIVE/NONE relocations (anything needing symbols is refused). M3 moves the kernel to
 the high half; the relocation path stays useful for that.
+
+## 2026-11-12 D16: aarch64 TCG hang = lost WFI wake-up in multi-threaded TCG; run TCG single-threaded
+**Finding (M0 review):** ~3 % of aarch64 boots under TCG hung "in firmware".
+**Investigation** (`aarch64 boot-smoke`, 512 MiB, 2 vCPU, cortex-a72, QEMU 10.0.13, AAVMF
+2025.02; a script booted it repeatedly, 60 s timeout, then sampled every vCPU over the monitor):
+- Default (multi-threaded TCG): 5 hangs in 120 runs; another 3 in 67; with `-smp 1` still 3 in
+  150. In total 11 of 337 (3.3 %).
+- Every hang had vCPU 0 at the same firmware address, a `wfi` followed by `ret` (edk2's CPU sleep
+  in the idle/event-wait loop), with IRQs **unmasked** (PSTATE `0x80000305`), vCPU 1 parked by
+  PSCI (PC 0). The hang point varied: before our app, or in the middle of its console output.
+- The guest was not dead: three of the "hung" runs printed `TINDR-TEST: PASS boot` right after
+  the monitor was queried. A monitor command wakes QEMU's main loop, which then delivers the
+  overdue timer interrupt. So the generic-timer interrupt that should end the `wfi` is raised
+  late/lost by QEMU's multi-threaded TCG halt/kick path. It is not our code and not edk2.
+- `-smp 1` does not help (still MTTCG). Round-robin single-threaded TCG
+  (`-accel tcg,thread=single`): **0 hangs in 283+ runs** (150 + 82 + 51 at the time of writing,
+  more in the journal), same boot time (5.6–5.8 s).
+**Options:** (a) longer timeouts (does not help, the guest waits forever), (b) poke the monitor
+when serial is silent (hides the symptom, and would also hide a real guest hang), (c) single-
+threaded TCG, (d) `-icount` (deterministic but much slower). **Choice: (c).** It changes only
+how QEMU emulates, not what the guest must do; tests are unchanged. Hardware-accelerated runs
+(KVM/HVF) are unaffected. Revisit when QEMU is upgraded or when M5 needs real parallel TCG for
+SMP stress (then measure again with `just stress`).
+**Guards:** `arch::tests::machine_args_use_accel` requires `tcg,thread=single`; `just stress
+<arch> <test> <runs>` repeats a test; on every timeout the runner now prints each vCPU's PC and
+PSTATE/RIP (`vcpu state at timeout: ...`), which is how this was found.
+Note: the investigation also showed that a test run must never share its disk image with
+another QEMU (a parallel run of mine against `build/aarch64/boot/esp.img` made one `just ci`
+fail with "Failed to get write lock"); xtask runs tests sequentially, one image per test.
+
+## 2026-11-12 D18: Console UART discovery: SPCR, then a narrow DSDT scan
+QEMU's aarch64 `virt` has an SPCR (PL011). QEMU's x86 q35 has no SPCR (checked: FACP, APIC,
+HPET, MCFG, WAET, BGRT only); COM1 is described in the DSDT as
+`Device (COM1) { Name (_HID, EisaId ("PNP0501")) ... Name (_CRS, ResourceTemplate () { IO (...) }) }`.
+Options: (a) hardcode 0x3F8 (forbidden, part 6), (b) full AML interpreter now (M17 scope),
+(c) recognise exactly that static pattern with a bounded, fuzzed byte scan, (d) screen-only log
+on x86. Choice: (c), in `tindr_acpi::aml_scan`: it accepts only a static `_CRS` buffer with a
+fixed IO descriptor in the same device as the `_HID`, never executes AML, and otherwise returns
+nothing (then the kernel logs to the screen). Replaced by the AML interpreter in M17.
+Order: SPCR first (the firmware's explicit console choice), then DSDT. Device tree support
+(`/chosen/stdout-path`) is still to come in M1 (T6) for DT-only machines.
+
+## 2026-11-12 D19: Screen mode
+The loader asks GOP for the first of 1280x800, 1024x768, 800x600 and otherwise keeps the
+firmware's mode. QEMU's x86 VGA offers 1280x800; AAVMF's ramfb driver offers at most 1024x768,
+so goldens differ per architecture (they are per architecture anyway). The kernel draws for any
+size: layout is computed from the framebuffer size and a scale factor, never fixed pixel
+positions.
