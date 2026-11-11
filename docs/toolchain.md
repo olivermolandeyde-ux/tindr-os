@@ -51,7 +51,7 @@ xtask searches the Debian, Fedora/Arch and Homebrew paths. Override with
 - `TINDR_ACCEL=tcg` — force emulation (timeouts scale ×8 automatically).
 - `TINDR_TIMEOUT_SCALE=N` — multiply timeouts further (never reduces them).
 - `TINDR_RUN_TIMEOUT=secs` — limit for `just run` (default 1800 s).
-- `TINDR_BLESS=1` — (re)write golden images instead of comparing.
+- `TINDR_BLESS=1` — (re)write golden images instead of comparing (`just test` only; `ci` and `bench` refuse to run with `TINDR_BLESS` set, D15).
 
 ## Git
 Remote `origin` = https://github.com/eolivermoland-lang/tindr-os (private). Normal pushes only.

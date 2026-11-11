@@ -70,8 +70,11 @@ fn main() -> ExitCode {
         Some("run") => {
             arch_arg(&args, 1).and_then(|a| run_qemu(&a, args.get(2).map(String::as_str)))
         }
-        Some("bench") => strict_accel().and_then(|_| bench()),
-        Some("ci") => strict_accel()
+        Some("bench") => refuse_bless("bench")
+            .and_then(|_| strict_accel())
+            .and_then(|_| bench()),
+        Some("ci") => refuse_bless("ci")
+            .and_then(|_| strict_accel())
             .and_then(|_| check())
             .and_then(|_| test(&ALL, None))
             .and_then(|_| bench()),
@@ -93,6 +96,32 @@ fn strict_accel() -> Result<(), String> {
     match ALL.iter().find_map(|a| a.accel_problem()) {
         Some(problem) => Err(problem),
         None => Ok(()),
+    }
+}
+
+/// Value of `TINDR_BLESS`, if set at all.
+fn bless_env() -> Option<std::ffi::OsString> {
+    std::env::var_os("TINDR_BLESS")
+}
+
+/// True when golden images should be rewritten instead of compared (`TINDR_BLESS=1`).
+fn bless_requested() -> bool {
+    bless_env().is_some_and(|v| v == "1")
+}
+
+/// `ci` and `bench` are proofs: they must compare against the committed goldens, never rewrite
+/// them. Any `TINDR_BLESS` value (even `0` or empty) is refused so there is no doubt (D15).
+fn refuse_bless(command: &str) -> Result<(), String> {
+    bless_refusal(command, bless_env().as_deref())
+}
+
+fn bless_refusal(command: &str, value: Option<&std::ffi::OsStr>) -> Result<(), String> {
+    match value {
+        None => Ok(()),
+        Some(v) => Err(format!(
+            "`{command}` refuses to run with TINDR_BLESS set (value {v:?}): it would rewrite the golden \
+             images it is meant to check. Unset it; bless with `TINDR_BLESS=1 just test <arch> <name>`."
+        )),
     }
 }
 
@@ -313,6 +342,8 @@ fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
             .join(format!("{}.png", t.name)),
         channel_tolerance: GOLDEN_CHANNEL_TOLERANCE,
         max_diff_permille: GOLDEN_MAX_DIFF_PERMILLE,
+        // Belt and braces: even if `refuse_bless` were bypassed, strict runs never bless.
+        bless: bless_requested() && !STRICT_ACCEL.load(std::sync::atomic::Ordering::Relaxed),
     });
     qemu::run_test(
         &launch,
@@ -509,6 +540,20 @@ mod tests {
         );
         assert_eq!(version_in("just 1.40.0"), Some("1.40.0"));
         assert_eq!(version_in("no version"), None);
+    }
+
+    #[test]
+    fn ci_and_bench_refuse_any_bless_value() {
+        use std::ffi::OsStr;
+        assert!(bless_refusal("ci", None).is_ok());
+        for v in ["1", "0", "", "yes"] {
+            let e = bless_refusal("ci", Some(OsStr::new(v))).unwrap_err();
+            assert!(
+                e.contains("`ci` refuses") && e.contains("TINDR_BLESS"),
+                "{e}"
+            );
+        }
+        assert!(bless_refusal("bench", Some(OsStr::new("1"))).is_err());
     }
 
     #[test]

@@ -179,12 +179,14 @@ pub struct Golden {
     pub channel_tolerance: u8,
     /// Allowed share of differing pixels, in parts per thousand.
     pub max_diff_permille: usize,
+    /// Write the capture as the new golden instead of comparing (`TINDR_BLESS=1`, never in `ci`).
+    pub bless: bool,
 }
 
 impl Golden {
-    /// Compares `img` to the golden PNG. With `TINDR_BLESS=1` the golden is (re)written instead.
+    /// Compares `img` to the golden PNG. With `bless` set the golden is (re)written instead.
     pub fn check(&self, img: &crate::ppm::Image) -> Result<(), String> {
-        if std::env::var("TINDR_BLESS").as_deref() == Ok("1") {
+        if self.bless {
             if let Some(dir) = self.path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
@@ -453,6 +455,7 @@ mod tests {
             path: path.clone(),
             channel_tolerance: 2,
             max_diff_permille: 10,
+            bless: false,
         };
         g.check(&img).unwrap();
         let mut other = img.clone();
@@ -463,6 +466,19 @@ mod tests {
             ..g
         };
         assert!(missing.check(&img).unwrap_err().contains("TINDR_BLESS"));
+        // Blessing writes the capture, after which the same capture matches without blessing.
+        let blessing = Golden {
+            bless: true,
+            ..missing.clone()
+        };
+        blessing.check(&other).unwrap();
+        Golden {
+            bless: false,
+            ..blessing
+        }
+        .check(&other)
+        .unwrap();
+        assert!(missing.check(&img).unwrap_err().contains("differs"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

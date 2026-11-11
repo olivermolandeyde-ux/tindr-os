@@ -117,3 +117,12 @@ the pixels, which a firmware boot screen fails on purpose. The boot test therefo
 captures its (firmware-drawn) screen.
 The PNG reader's limits are documented in `xtask/src/png.rs` and tested with Pillow-written PNGs
 (`xtask/testdata/`), which are refused with "not a Tindr-written PNG".
+
+## 2026-11-12 D15: `ci` and `bench` refuse TINDR_BLESS
+M0 review finding (T7): `TINDR_BLESS=1 just ci` would have rewritten the goldens and passed.
+Options: (a) ignore the variable in `ci`, (b) refuse to run, (c) refuse only the value `1`.
+Choice: (b) for any value, even empty or `0`: a proof run must never be ambiguous, and an error
+is visible where silently ignoring is not. Blessing is a deliberate act on a single test:
+`TINDR_BLESS=1 just test <arch> <name>`. As a second guard, `Golden` takes an explicit `bless`
+flag that the runner never sets in strict (`ci`/`bench`) mode. Tests:
+`tests::ci_and_bench_refuse_any_bless_value`, `qemu::tests::golden_compare_accepts_match_and_rejects_difference`.
