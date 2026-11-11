@@ -33,8 +33,11 @@ pub const PANIC_LOCATION: &str = "kernel/src/selftest.rs:7:5";
 /// Boot progress the kernel shows once it runs (`BOOT_PROGRESS` in kernel/src/main.rs).
 pub const BOOT_PROGRESS: u32 = 400;
 
+/// Caption of the console header (`CONSOLE_TITLE` in kernel/src/screen.rs).
+pub const CONSOLE_TITLE: &str = "logg";
+
 /// The screens with golden images, by test name.
-pub const SCENES: &[&str] = &["boot-screen", "panic"];
+pub const SCENES: &[&str] = &["boot-screen", "panic", "screen-console"];
 
 /// Renders scene `name` for `a` exactly as the kernel draws it.
 pub fn render(a: Arch, name: &str) -> Result<Image, String> {
@@ -59,6 +62,18 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 location: PANIC_LOCATION,
             },
         ),
+        "screen-console" => {
+            let mut lines = scenes::ConsoleLines::new();
+            scenes::write_console_test(&mut lines).map_err(|e| e.to_string())?;
+            scenes::console_screen(
+                &mut c,
+                &scenes::ConsoleScreen {
+                    appearance: Appearance::Dark,
+                    title: CONSOLE_TITLE,
+                },
+                lines.lines(),
+            )
+        }
         other => return Err(format!("no scene named {other:?}")),
     }
     let rgb = px

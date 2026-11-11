@@ -8,6 +8,7 @@
 
 #[cfg(test)]
 extern crate std;
+pub mod log_lines;
 pub mod scenes;
 #[cfg(test)]
 mod tests;

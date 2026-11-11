@@ -120,6 +120,10 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         }
         Err(why) => kprintln!("screen: none ({why})"),
     }
+    if !log::has_serial() {
+        // No UART: the log goes to the screen instead of the boot screen.
+        log::enable_screen();
+    }
 
     match test_mode() {
         Some("kernel-boot") => {
@@ -127,6 +131,16 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
             report("kernel-boot", r)
         }
         Some("panic") => selftest::deliberate_panic(),
+        Some("screen-console") => {
+            {
+                let mut lines = log::LINES.lock();
+                lines.clear();
+                let _ = tindr_gfx::scenes::write_console_test(&mut *lines);
+            }
+            screen::console();
+            kprintln!("TINDR-TEST: PASS screen-console");
+            arch::halt_forever()
+        }
         Some("boot-screen") => {
             // The runner captures the screen after PASS and compares it with the golden image,
             // so stay on this screen instead of powering off.

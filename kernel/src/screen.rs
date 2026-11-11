@@ -106,6 +106,26 @@ pub fn boot(progress: u32) {
     }
 }
 
+/// Draws the screen console with the log's recent lines (no-op without a screen).
+pub fn console() {
+    if let Some(s) = SCREEN.lock().as_ref() {
+        let lines = crate::log::LINES.lock();
+        with_canvas(s, |c| {
+            scenes::console_screen(
+                c,
+                &scenes::ConsoleScreen {
+                    appearance: Appearance::Dark,
+                    title: CONSOLE_TITLE,
+                },
+                lines.lines(),
+            )
+        });
+    }
+}
+
+/// Caption of the screen console header.
+pub const CONSOLE_TITLE: &str = "logg";
+
 /// Draws the panic screen. Never blocks: if the screen is busy (a panic while drawing), the
 /// panic is only reported over serial.
 pub fn panic(message: &str, location: &str) {

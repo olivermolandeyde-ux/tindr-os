@@ -215,3 +215,87 @@ impl LineOn for tindr_design::Palette {
         color_of(mix(rgb(surface), rgb(self.panic_text), 40))
     }
 }
+
+/// What the screen console shows (the kernel log when there is no serial port).
+#[derive(Debug, Clone, Copy)]
+pub struct ConsoleScreen<'a> {
+    pub appearance: Appearance,
+    /// Small caption next to the wordmark in the header, e.g. "logg".
+    pub title: &'a str,
+}
+
+/// Lines and bytes per line the screen console keeps (128 bytes fit the smallest screen).
+pub type ConsoleLines = crate::log_lines::LogLines<64, 128>;
+
+/// Draws the screen console: a header and the newest lines at the bottom, older lines above
+/// fading out towards the header.
+pub fn console_screen<'l>(
+    c: &mut Canvas<'_>,
+    s: &ConsoleScreen<'_>,
+    lines: impl DoubleEndedIterator<Item = &'l str>,
+) {
+    let p = s.appearance.palette();
+    let (w, h) = (c.width(), c.height());
+    let k = scale_for(w as u32, h as u32) as i32;
+    c.vertical_gradient(Rect::new(0, 0, w, h), p.background_top, p.background);
+
+    let margin = 32 * k;
+    let mark = Style {
+        size: ts::TITLE * k as u32,
+        weight: ts::WEIGHT_BOLD,
+        tracking: 0,
+    };
+    let header_base = margin + 20 * k;
+    let after = c.text("Tindr", margin * FP, header_base * FP, &mark, p.text);
+    let cap = Style {
+        size: ts::BODY * k as u32,
+        weight: ts::WEIGHT_REGULAR,
+        tracking: ts::TRACKING_BODY,
+    };
+    c.text(
+        s.title,
+        after + 10 * k * FP,
+        header_base * FP,
+        &cap,
+        p.text_muted,
+    );
+    let rule_y = header_base + 16 * k;
+    c.fill_rect(Rect::new(margin, rule_y, w - 2 * margin, k), p.line);
+
+    let body = Style {
+        size: ts::BODY * k as u32,
+        weight: ts::WEIGHT_REGULAR,
+        tracking: ts::TRACKING_BODY,
+    };
+    let line_h = (ts::BODY * ts::LINE_HEIGHT / 1000) as i32 * k;
+    let top = rule_y + 16 * k + line_h;
+    let fade_rows = 4;
+    let mut y = h - margin;
+    for (i, line) in lines.rev().enumerate() {
+        if y < top {
+            break;
+        }
+        let rows_left = (y - top) / line_h;
+        let base = if i == 0 { p.text } else { p.text_muted };
+        let color = if rows_left < fade_rows {
+            // Fade into the background over the last rows below the header.
+            let a = (255 * (rows_left + 1) / (fade_rows + 1)) as u8;
+            color_of(mix(rgb(p.background_top), rgb(base), a))
+        } else {
+            base
+        };
+        c.text(line, margin * FP, y * FP, &body, color);
+        y -= line_h;
+    }
+}
+
+/// The lines `test=screen-console` writes (also rendered on the host for the golden): more
+/// than fit on screen, Norwegian letters, and one line too long for the console's width.
+pub fn write_console_test(out: &mut impl core::fmt::Write) -> core::fmt::Result {
+    for i in 1..=40 {
+        writeln!(out, "skjermkonsoll: linje {i} av 40, æøå ÆØÅ")?;
+    }
+    let long = "en svært lang linje som er lengre enn konsollens bredde og derfor blir kuttet, ";
+    writeln!(out, "{long}{long}")?;
+    write!(out, "siste linje uten linjeskift")
+}

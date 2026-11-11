@@ -81,6 +81,15 @@ const QEMU_TESTS: &[QemuTest] = &[
         golden: true,
     },
     QemuTest {
+        name: "screen-console",
+        payload: Payload::Tindr {
+            cmdline: "test=screen-console",
+        },
+        base_timeout_secs: 30,
+        screen: true,
+        golden: true,
+    },
+    QemuTest {
         name: "panic",
         payload: Payload::Tindr {
             cmdline: "test=panic",
