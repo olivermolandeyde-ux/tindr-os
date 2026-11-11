@@ -29,3 +29,10 @@
   captures the firmware screen. PNG reader limits documented and tested with Pillow PNGs.
 - Small: RSDP Length field, process-gone assertions, exact æøå sequence.
 - `sg pulse-access -c "just ci"` green in 58 s. Waiting for fresh grading.
+
+## 2026-11-11 Independent M0 re-grade
+- Fresh reviewer ran `just ci` (green, 56.9 s) and `just bench`; confirmed the KVM stop without `sg`.
+- Mutation: 1 pixel changed in screen-pattern -> golden comparison failed (1 of 480000 pixels). Reverted.
+- Found: aarch64 TCG runs occasionally hang inside firmware before the app loads (2 of ~70 runs,
+  QEMU idle). Runner handled it correctly (timeout, kill, FAIL). To investigate first in M1.
+- All tasks graded 5; M0 closed with tag m0.1 (m0 kept, D11).
