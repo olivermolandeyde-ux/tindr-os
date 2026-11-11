@@ -3,13 +3,15 @@
 resolver = "3"
 members = [
     "crates/tindr-efi",
+    "crates/tindr-elf",
+    "crates/tindr-bootinfo",
     "crates/tindr-uefi-app",
     "testapps/boot-smoke",
     "testapps/screen-pattern",
     "xtask",
 ]
 # Host-buildable members. UEFI-only crates are built by `cargo xtask` with an explicit --target.
-default-members = ["crates/tindr-efi", "xtask"]
+default-members = ["crates/tindr-efi", "crates/tindr-elf", "crates/tindr-bootinfo", "xtask"]
 
 [workspace.package]
 version = "0.0.1"

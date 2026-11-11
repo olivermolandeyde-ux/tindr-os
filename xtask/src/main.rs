@@ -54,7 +54,7 @@ const GOLDEN_CHANNEL_TOLERANCE: u8 = 0;
 const GOLDEN_MAX_DIFF_PERMILLE: usize = 0;
 
 /// Host packages: linted and unit-tested on the build machine.
-const HOST_PACKAGES: &[&str] = &["tindr-efi", "xtask"];
+const HOST_PACKAGES: &[&str] = &["tindr-efi", "tindr-elf", "tindr-bootinfo", "xtask"];
 /// Packages that only build for UEFI targets.
 const UEFI_PACKAGES: &[&str] = &["boot-smoke", "screen-pattern"];
 /// Libraries that are linted for the UEFI targets (and built through the apps above).

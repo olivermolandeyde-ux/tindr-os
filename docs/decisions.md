@@ -126,3 +126,14 @@ is visible where silently ignoring is not. Blessing is a deliberate act on a sin
 `TINDR_BLESS=1 just test <arch> <name>`. As a second guard, `Golden` takes an explicit `bless`
 flag that the runner never sets in strict (`ci`/`bench`) mode. Tests:
 `tests::ci_and_bench_refuse_any_bless_value`, `qemu::tests::golden_compare_accepts_match_and_rejects_difference`.
+
+## 2026-11-12 D17: The kernel is a static PIE; the loader relocates it
+Options for where the kernel lives: (a) link at a fixed physical address and ask UEFI for exactly
+those pages (fails when the firmware already uses them; a hardcoded address, against part 6),
+(b) link for a higher-half virtual address and build page tables in the loader (M3 territory),
+(c) link as a static position-independent executable and let the loader put it anywhere,
+applying `R_*_RELATIVE` relocations. Choice: (c) for M1. `tindr-elf` accepts only `ET_DYN`,
+little-endian ELF64 for the expected machine, sorted non-overlapping PT_LOAD segments, no
+segment both writable and executable, entry inside an executable segment, image span <= 256 MiB,
+and only RELATIVE/NONE relocations (anything needing symbols is refused). M3 moves the kernel to
+the high half; the relocation path stays useful for that.
