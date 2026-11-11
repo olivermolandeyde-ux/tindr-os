@@ -37,6 +37,11 @@ enum Payload {
     App(&'static str),
     /// tindr-boot + the kernel with this command line.
     Tindr { cmdline: &'static str },
+    /// tindr-boot with a broken kernel; the test expects the loader's exact error line.
+    BrokenKernel {
+        broken: image::BrokenKernel,
+        expect: &'static str,
+    },
 }
 
 const QEMU_TESTS: &[QemuTest] = &[
@@ -68,6 +73,36 @@ const QEMU_TESTS: &[QemuTest] = &[
         name: "panic",
         payload: Payload::Tindr {
             cmdline: "test=panic",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+    },
+    QemuTest {
+        name: "loader-missing",
+        payload: Payload::BrokenKernel {
+            broken: image::BrokenKernel::Missing,
+            expect: "tindr-boot: error: kernel not found at \\tindr\\kernel.elf",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+    },
+    QemuTest {
+        name: "loader-corrupt",
+        payload: Payload::BrokenKernel {
+            broken: image::BrokenKernel::Truncated,
+            expect: "tindr-boot: error: kernel.elf is malformed",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+    },
+    QemuTest {
+        name: "loader-wrong-arch",
+        payload: Payload::BrokenKernel {
+            broken: image::BrokenKernel::OtherArch,
+            expect: "tindr-boot: error: kernel.elf is for another CPU architecture",
         },
         base_timeout_secs: 30,
         screen: false,
@@ -343,6 +378,7 @@ fn esp_for(a: Arch, t: &QemuTest) -> Result<std::path::PathBuf, String> {
             image::make_esp(a, &efi, &esp)?;
         }
         Payload::Tindr { cmdline } => image::make_tindr_esp(a, Some(cmdline), &esp)?,
+        Payload::BrokenKernel { broken, .. } => image::make_broken_esp(a, broken, &esp)?,
     }
     Ok(esp)
 }
@@ -399,9 +435,14 @@ fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
         // Belt and braces: even if `refuse_bless` were bypassed, strict runs never bless.
         bless: bless_requested() && !STRICT_ACCEL.load(std::sync::atomic::Ordering::Relaxed),
     });
+    let expect = match t.payload {
+        Payload::BrokenKernel { expect, .. } => Some(expect),
+        _ => None,
+    };
     qemu::run_test(
         &launch,
         t.name,
+        expect,
         timeout,
         &dir.join("serial.log"),
         t.screen.then_some(screen.as_path()),

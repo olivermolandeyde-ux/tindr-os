@@ -74,6 +74,40 @@ pub fn make_tindr_esp(arch: Arch, cmdline: Option<&str>, out: &Path) -> Result<(
     Ok(())
 }
 
+/// Ways to break the kernel file for the loader's error-path tests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrokenKernel {
+    /// No `\tindr\kernel.elf` at all.
+    Missing,
+    /// Only the first 100 bytes: a valid ELF header whose program headers are cut off.
+    Truncated,
+    /// A valid kernel for the other architecture.
+    OtherArch,
+}
+
+/// A Tindr ESP whose kernel is broken in the given way.
+pub fn make_broken_esp(arch: Arch, broken: BrokenKernel, out: &Path) -> Result<(), String> {
+    let loader = build_efi(arch, LOADER_PACKAGE)?;
+    make_esp(arch, &loader, out)?;
+    let img = out.to_string_lossy().to_string();
+    run(cmd("mmd").args(["-i", &img, "::/tindr"]))?;
+    let kernel = match broken {
+        BrokenKernel::Missing => return Ok(()),
+        BrokenKernel::Truncated => {
+            let full = std::fs::read(build_kernel(arch)?).map_err(|e| e.to_string())?;
+            let tmp = out.with_extension("truncated.elf");
+            std::fs::write(&tmp, &full[..100]).map_err(|e| e.to_string())?;
+            tmp
+        }
+        BrokenKernel::OtherArch => build_kernel(match arch {
+            Arch::X86_64 => Arch::Aarch64,
+            Arch::Aarch64 => Arch::X86_64,
+        })?,
+    };
+    run(cmd("mcopy").args(["-i", &img, &kernel.to_string_lossy(), "::/tindr/kernel.elf"]))?;
+    Ok(())
+}
+
 /// Creates a FAT32 ESP image at `out` with `efi` installed as the removable-media boot file.
 pub fn make_esp(arch: Arch, efi: &Path, out: &Path) -> Result<(), String> {
     if let Some(dir) = out.parent() {

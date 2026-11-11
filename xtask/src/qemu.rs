@@ -95,6 +95,7 @@ enum Event {
 pub fn run_test(
     launch: &Launch,
     name: &str,
+    expect_line: Option<&str>,
     timeout: Duration,
     serial_log: &Path,
     screen_out: Option<&Path>,
@@ -117,6 +118,7 @@ pub fn run_test(
     let mut outcome = run_command(
         launch.command()?,
         name,
+        expect_line,
         &tag,
         timeout,
         serial_log,
@@ -242,9 +244,15 @@ impl Golden {
 }
 
 /// Runs any command whose stdout is a guest serial console and judges it like a QEMU test.
+///
+/// With `expect_line`, an exact serial line (after trimming) also counts as PASS: used for
+/// tests whose correct outcome is a specific message from code that cannot know it is being
+/// tested (e.g. the loader refusing a broken kernel).
+#[allow(clippy::too_many_arguments)]
 pub fn run_command(
     mut c: Command,
     name: &str,
+    expect_line: Option<&str>,
     tag: &str,
     timeout: Duration,
     serial_log: &Path,
@@ -304,7 +312,11 @@ pub fn run_command(
         match rx.recv_timeout(deadline - now) {
             Ok(Event::Line(line)) => {
                 let marker = parse_marker(&line);
+                let expected = expect_line.is_some_and(|e| line.trim() == e);
                 log.push(line);
+                if expected {
+                    break Ok(());
+                }
                 match marker {
                     Some(Marker::Pass(n)) if n == name => break Ok(()),
                     Some(Marker::Pass(n)) => {
@@ -437,6 +449,7 @@ mod tests {
         let out = run_command(
             c,
             name,
+            None,
             "fake",
             Duration::from_millis(timeout_ms),
             &log,
@@ -559,6 +572,31 @@ mod tests {
                 .collect(),
         };
         screen_content_check(&pat).unwrap();
+    }
+
+    #[test]
+    fn expected_line_passes_only_on_exact_match() {
+        let run = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]);
+            let log = std::env::temp_dir().join(format!("tindr-expect-{}.log", std::process::id()));
+            let out = run_command(
+                c,
+                "loader-missing",
+                Some("tindr-boot: error: kernel not found"),
+                "fake",
+                Duration::from_secs(5),
+                &log,
+                &mut |_| Ok(()),
+                &mut || None,
+            )
+            .unwrap();
+            let _ = std::fs::remove_file(log);
+            out
+        };
+        assert!(run("printf 'x\\r\\ntindr-boot: error: kernel not found\\r\\n'").passed);
+        let o = run("echo 'tindr-boot: error: kernel not found!'");
+        assert!(!o.passed, "{}", o.summary);
     }
 
     #[test]
