@@ -152,8 +152,8 @@ the high half; the relocation path stays useful for that.
   overdue timer interrupt. So the generic-timer interrupt that should end the `wfi` is raised
   late/lost by QEMU's multi-threaded TCG halt/kick path. It is not our code and not edk2.
 - `-smp 1` does not help (still MTTCG). Round-robin single-threaded TCG
-  (`-accel tcg,thread=single`): **0 hangs in 283+ runs** (150 + 82 + 51 at the time of writing,
-  more in the journal), same boot time (5.6–5.8 s).
+  (`-accel tcg,thread=single`): **0 hangs in 482 runs** (150 + 82 + 250), against 11 hangs in
+  337 multi-threaded runs; same boot time (5.6–5.8 s).
 **Options:** (a) longer timeouts (does not help, the guest waits forever), (b) poke the monitor
 when serial is silent (hides the symptom, and would also hide a real guest hang), (c) single-
 threaded TCG, (d) `-icount` (deterministic but much slower). **Choice: (c).** It changes only
