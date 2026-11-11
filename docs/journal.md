@@ -36,3 +36,28 @@
 - Found: aarch64 TCG runs occasionally hang inside firmware before the app loads (2 of ~70 runs,
   QEMU idle). Runner handled it correctly (timeout, kill, FAIL). To investigate first in M1.
 - All tasks graded 5; M0 closed with tag m0.1 (m0 kept, D11).
+
+## 2026-11-12 Session 3 (M1 start)
+- Branch `milestone-1` from `main`. `ci`/`bench` now refuse any `TINDR_BLESS` value; `Golden`
+  has an explicit `bless` flag that strict runs never set (D15).
+- aarch64 TCG hang (D16): a repro script outside the repo (`/workspace/hang`) plus vCPU state on
+  timeout showed vCPU0 parked on edk2's `wfi` with IRQs unmasked while the timer had fired; a
+  monitor query woke it. Multi-threaded TCG: 11 hangs in 337 runs (`-smp 1` does not help).
+  `-accel tcg,thread=single`: 0 hangs in 482 runs, same speed. Applied in xtask, guarded by a
+  test; `just stress <arch> <test> <runs>` added. One batch of "failures" were my own script
+  sharing ci's ESP image (write lock), not hangs; the experiment now uses a private copy.
+- M1 plan `docs/milestones/m1.md`. Done: tindr-elf (PIE parser/loader, fuzzed), tindr-bootinfo
+  (layout pinned), tindr-acpi (SPCR + narrow DSDT scan for COM1, verified on real QEMU tables),
+  tindr-boot (loader with exact error lines, 3 error-path tests), kernel skeleton on both arches
+  (UART from ACPI, BootInfo checks, ResetSystem power-off), design tokens with contrast checks.
+- Tindr Sans (T8): own stroke typeface (`design/font/tindr-sans.glyphs`, ~120 glyphs incl.
+  æøåÆØÅ), flattened at build time; integer signed-distance rasteriser with butt ends, square
+  sharp corners and round curve joins. Unit test found my own rounding expectation off by one
+  (51 vs 50), fixed the expectation after checking the maths.
+- Found that `tindr-design` (and the new crates) were missing from `HOST_PACKAGES`, so their
+  tests and clippy did not run in `check`. Fixed; all now run.
+- tindr-gfx + boot/panic screens (T9, T10 boot screen, T11): back buffer in free RAM, present in
+  GOP format. Host render == QEMU capture exactly on both arches (D21). Panic screen needed a
+  gradient (a flat background tripped the blank-screen check, rightly).
+- Open in M1: DT path for UART (T6), scrolling screen console (T10), `just image/run` polish
+  (T12), report (T13).
