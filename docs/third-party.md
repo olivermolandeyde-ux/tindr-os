@@ -1,0 +1,18 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Third-party components
+
+AGENTS.md part 8: third-party code is only allowed as host build tools, audited cryptography,
+open-licensed fonts, official test suites and ports under `ports/`. Nothing third-party is
+linked into Tindr itself as of M0. The Rust workspace has **no external crates** (`Cargo.lock`
+lists only Tindr's own packages).
+
+## Host build and test tools (not shipped)
+| Component | License | Use |
+|---|---|---|
+| Rust toolchain 1.99.1 (rustc, cargo, rustfmt, clippy, `core` for UEFI targets) | MIT / Apache-2.0 | compiler; `core`/`compiler_builtins` are linked into UEFI binaries as the language runtime |
+| rustup | MIT / Apache-2.0 | toolchain installer |
+| just | CC0-1.0 | command runner |
+| QEMU 10.0 | GPL-2.0 (and others) | emulator, run as a separate process |
+| edk2 OVMF / AAVMF firmware (Debian 2025.02) | BSD-2-Clause-Patent | UEFI firmware inside QEMU only |
+| mtools 4.0 | GPL-3.0 | building FAT32 ESP image files |
+| git | GPL-2.0 | version control |

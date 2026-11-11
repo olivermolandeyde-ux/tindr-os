@@ -1,0 +1,60 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Decisions
+
+Format: date, question, options, choice and why. Fixed decisions from AGENTS.md part 5 are not
+repeated here.
+
+## 2026-11-11 D1: Host environment (setup override)
+The build host is a cloud Linux box (Debian 13, x86-64, KVM available), not Oliver's Mac.
+Per Oliver's setup override: tools come from apt plus rustup; sudo is used only for package
+installs and to grant this user access to `/dev/kvm`. x86-64 guests run with KVM; ARM64 guests
+run under TCG with 8× timeouts. Performance numbers measured under TCG are marked "estimert".
+
+## 2026-11-11 D2: AGENTS.md carries no SPDX line
+Options: (a) add an SPDX line to AGENTS.md, (b) keep it byte-for-byte as Oliver wrote it.
+Choice: (b). The master prompt must stay verbatim; the SPDX checker exempts `AGENTS.md`,
+`LICENSE` (the license text itself) and the generated `Cargo.lock`.
+
+## 2026-11-11 D3: Own UEFI bindings instead of the `uefi` crate
+Options: (a) `uefi`/`r-efi` crates, (b) our own minimal definitions from the UEFI spec.
+Choice: (b). AGENTS.md part 8 allows third-party code only for host tools, crypto, fonts, test
+suites and ports. Layouts are pinned by a host test against the offsets in the spec.
+
+## 2026-11-11 D4: ESP images built with mtools for now
+Options: (a) mtools (`mformat`/`mcopy`) as a host build tool, (b) write our own FAT32 writer now,
+(c) QEMU `vvfat`. Choice: (a). It is a host tool (allowed), produces a real FAT32 image file
+under `build/` (closer to a USB stick than vvfat), and our own FAT code belongs to M8.
+The image is a whole-disk FAT32 ("superfloppy"); a GPT image for real PCs comes with M1/M15.
+
+## 2026-11-11 D5: Fuzzing without nightly or external crates
+Options: (a) cargo-fuzz (needs nightly + libFuzzer), (b) deterministic randomised tests with an
+own xorshift generator in the normal test suite. Choice: (b) for M0 so fuzzing runs in every
+`just check` on the pinned stable toolchain. Revisit coverage-guided fuzzing for M13/M14 parsers.
+
+## 2026-11-11 D6: Screenshots as PNG with our own encoder
+QEMU's `screendump` gives 3 MB PPM files. Options: (a) store PPM, (b) external converter,
+(c) own PNG writer/reader (fixed-Huffman deflate). Choice: (c): ~50× smaller files, no new
+tools, and golden images can be read back by the same code. The reader only accepts what our
+writer produces, which is enough because Tindr writes its own goldens.
+
+## 2026-11-11 D7: Test timeouts
+Base timeout per QEMU test with hardware acceleration (boot: 30 s), ×8 under TCG
+(`TINDR_TIMEOUT_SCALE` can only increase it). Never weaker tests, only longer waits.
+
+## 2026-11-11 D8: Fixed a wrong expectation in my own layout test
+`raw::layouts_match_spec` first expected `Stall` at slot 29 of `EFI_BOOT_SERVICES`. The spec
+order puts it at slot 28 (index after `GetNextMonotonicCount`); the struct was right and the test
+was wrong. Fixed before the first commit; the test still pins every offset we call.
+
+## 2026-11-11 D9: Git remote
+`origin` = https://github.com/eolivermoland-lang/tindr-os (private), set up by Oliver's side
+during M0. Per AGENTS.md: push after commits at green points, never force-push.
+
+## 2026-11-11 D10: KVM access can disappear on this box
+During M0 the ACL on `/dev/kvm` was reset by the box (the device node was recreated at 23:10),
+so one `just ci` ran x86-64 under TCG. Options: (a) fail tests when KVM is missing,
+(b) fall back to TCG with ×8 timeouts and label the accelerator in every result line and
+benchmark ("estimert"). Choice: (b), because correctness tests must still run, and the label
+makes it impossible to mistake an emulated number for a measured one. The ACL kept being reset
+(also mid-run), so the stable fix is group membership: `box` is in `pulse-access` (the device's
+group), and on this box commands that need KVM run as `sg pulse-access -c "just ci"` (no sudo).
