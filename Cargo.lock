@@ -40,6 +40,10 @@ name = "tindr-bootinfo"
 version = "0.0.1"
 
 [[package]]
+name = "tindr-design"
+version = "0.0.1"
+
+[[package]]
 name = "tindr-efi"
 version = "0.0.1"
 

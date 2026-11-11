@@ -185,3 +185,14 @@ firmware's mode. QEMU's x86 VGA offers 1280x800; AAVMF's ramfb driver offers at 
 so goldens differ per architecture (they are per architecture anyway). The kernel draws for any
 size: layout is computed from the framebuffer size and a scale factor, never fixed pixel
 positions.
+
+## 2026-11-12 D20: Design tokens in design/tokens.toml, checked for contrast at build time
+Part 6 asks for one file Oliver can edit. Options: (a) a Rust source file (easy to break, not
+inviting to edit), (b) TOML read with a crates.io parser in build.rs (third-party build tool),
+(c) TOML subset with our own small parser in build.rs. Choice: (c): `design/tokens.toml`,
+parsed by `crates/tindr-design/src/tokens_parser.rs` (also unit tested), turned into `const`s.
+The schema is fixed: missing or unknown keys fail the build with the key name, and every colour
+pair the UI uses is checked against WCAG 2.2 contrast minimums (7:1 for body text on all
+backgrounds, 4.5:1 for muted text and text on accent, 3:1 for accent/status colours). An
+edit that makes text hard to read therefore cannot be built. Palette: polar night, snow, glacier
+ice, moss, cloudberry, lingonberry (dark text/background 16.1:1, light 16.4:1).

@@ -6,6 +6,7 @@ members = [
     "crates/tindr-elf",
     "crates/tindr-bootinfo",
     "crates/tindr-acpi",
+    "crates/tindr-design",
     "kernel",
     "boot",
     "crates/tindr-uefi-app",
@@ -14,7 +15,7 @@ members = [
     "xtask",
 ]
 # Host-buildable members. UEFI-only crates are built by `cargo xtask` with an explicit --target.
-default-members = ["crates/tindr-efi", "crates/tindr-elf", "crates/tindr-bootinfo", "crates/tindr-acpi", "xtask"]
+default-members = ["crates/tindr-efi", "crates/tindr-elf", "crates/tindr-bootinfo", "crates/tindr-acpi", "crates/tindr-design", "xtask"]
 
 [workspace.package]
 version = "0.0.1"
