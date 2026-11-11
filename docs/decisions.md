@@ -58,3 +58,15 @@ benchmark ("estimert"). Choice: (b), because correctness tests must still run, a
 makes it impossible to mistake an emulated number for a measured one. The ACL kept being reset
 (also mid-run), so the stable fix is group membership: `box` is in `pulse-access` (the device's
 group), and on this box commands that need KVM run as `sg pulse-access -c "just ci"` (no sudo).
+
+## 2026-11-11 D11: Minimum grade to close a milestone is 5 (Oliver's override)
+Oliver changed AGENTS.md part 4 "Alt under 4 fikses før du går videre" to **"Alt under 5 fikses
+før du går videre"**. AGENTS.md itself stays verbatim (D2); this entry is the override and takes
+precedence. Grading strictness is unchanged: grades are not inflated to reach 5; the work is
+improved until it earns 5. Applied first to M0: T2, T7 and T8 got 4, so M0 is reopened.
+Note: the reviewer had already merged `milestone-0` into `main` and pushed tag `m0` under the old
+rule a few minutes before the change arrived. Removing the pushed tag/merge would need a
+destructive remote change (tag deletion / force-push), which is not done without Oliver's say-so.
+Until then `m0` on origin marks the pre-override state; the M0 fixes continue on `milestone-0`,
+and the milestone is closed again (merge + new tag, e.g. `m0.1`, or re-tag if Oliver approves)
+when every task is >= 5.
