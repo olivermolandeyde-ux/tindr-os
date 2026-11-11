@@ -69,6 +69,12 @@ pub struct Outcome {
     pub summary: String,
     pub elapsed: Duration,
     pub log: Vec<String>,
+    /// Process id of the guest process (already reaped when the outcome is returned).
+    /// Read by the runner's own tests to prove the process is gone.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub pid: u32,
+    /// Accelerator the run actually used (`None` for non-QEMU commands in tests).
+    pub accel: Option<Accel>,
 }
 
 /// Kills and reaps a child process; safe to call on an already-exited child.
@@ -105,14 +111,16 @@ pub fn run_test(
             _ => Ok(()),
         }
     };
-    run_command(
+    let mut outcome = run_command(
         launch.command()?,
         name,
         &tag,
         timeout,
         serial_log,
         &mut capture,
-    )
+    )?;
+    outcome.accel = Some(launch.accel);
+    Ok(outcome)
 }
 
 /// Takes a QMP screendump, verifies it is a plausible non-blank screen, and writes a PNG.
@@ -126,16 +134,41 @@ fn capture_screen(sock: &Path, png: &Path) -> Result<crate::ppm::Image, String> 
     if img.width < 320 || img.height < 200 {
         return Err(format!("screen is only {}x{}", img.width, img.height));
     }
-    let pixels = img.rgb.as_chunks::<3>().0;
-    let first = pixels[0];
-    let non_bg = pixels.iter().filter(|&&p| p != first).count();
-    if non_bg * 1000 < img.width * img.height {
-        return Err(format!(
-            "screen looks blank ({non_bg} pixels differ from the background)"
-        ));
-    }
+    screen_content_check(&img)?;
     std::fs::write(png, crate::png::encode(&img)).map_err(|e| e.to_string())?;
     Ok(img)
+}
+
+/// Minimum number of distinct colours a captured screen must contain.
+pub const MIN_SCREEN_COLOURS: usize = 16;
+/// Maximum share (percent) of the screen one colour may cover.
+pub const MAX_DOMINANT_PERCENT: usize = 80;
+
+/// Rejects screens that are blank or nearly blank. A firmware boot screen (black with a little
+/// text and a logo) fails this on purpose: only a screen mostly drawn by Tindr passes.
+pub fn screen_content_check(img: &crate::ppm::Image) -> Result<(), String> {
+    if img.width < 320 || img.height < 200 {
+        return Err(format!("screen is only {}x{}", img.width, img.height));
+    }
+    let mut counts: std::collections::HashMap<[u8; 3], usize> = std::collections::HashMap::new();
+    for p in img.rgb.as_chunks::<3>().0 {
+        *counts.entry(*p).or_default() += 1;
+    }
+    let total = img.width * img.height;
+    let dominant = counts.values().copied().max().unwrap_or(0);
+    if dominant * 100 > total * MAX_DOMINANT_PERCENT {
+        return Err(format!(
+            "screen looks blank: one colour covers {}% (max {MAX_DOMINANT_PERCENT}%)",
+            dominant * 100 / total
+        ));
+    }
+    if counts.len() < MIN_SCREEN_COLOURS {
+        return Err(format!(
+            "screen has only {} colours (min {MIN_SCREEN_COLOURS})",
+            counts.len()
+        ));
+    }
+    Ok(())
 }
 
 /// A golden reference image and how strictly a capture must match it.
@@ -195,6 +228,7 @@ pub fn run_command(
     let mut child = c
         .spawn()
         .map_err(|e| format!("failed to start {}: {e}", c.get_program().to_string_lossy()))?;
+    let pid = child.id();
     let mut stdout = child.stdout.take().ok_or("no QEMU stdout")?;
     let mut stderr = child.stderr.take().ok_or("no QEMU stderr")?;
     let mut raw_log = std::fs::File::create(serial_log).map_err(|e| e.to_string())?;
@@ -291,20 +325,19 @@ pub fn run_command(
         }
     }
 
+    let killed_note = format!(" (QEMU pid {pid} killed after result)");
     let outcome = match verdict {
         Ok(()) => Outcome {
             passed: true,
             summary: format!(
                 "PASS {tag} in {:.2}s{}",
                 elapsed.as_secs_f64(),
-                if exited_cleanly {
-                    ""
-                } else {
-                    " (QEMU killed after result)"
-                }
+                if exited_cleanly { "" } else { &killed_note }
             ),
             elapsed,
             log,
+            pid,
+            accel: None,
         },
         Err(why) => {
             let mut summary = format!("FAIL {tag}: {why}");
@@ -316,6 +349,8 @@ pub fn run_command(
                 summary,
                 elapsed,
                 log,
+                pid,
+                accel: None,
             }
         }
     };
@@ -432,11 +467,74 @@ mod tests {
     }
 
     #[test]
+    fn screen_check_rejects_blank_and_firmware_like_screens() {
+        use crate::ppm::Image;
+        let (w, h) = (640usize, 480usize);
+        let blank = Image {
+            width: w,
+            height: h,
+            rgb: vec![0; w * h * 3],
+        };
+        assert!(screen_content_check(&blank).unwrap_err().contains("blank"));
+        // Black screen with a 'logo' of 200 colours in a corner: like the firmware boot screen.
+        let mut logo = blank.clone();
+        for i in 0..200 * 100 {
+            let px = (i / 200) * w + i % 200;
+            logo.rgb[px * 3..px * 3 + 3].copy_from_slice(&[(i % 200) as u8, 9, 9]);
+        }
+        assert!(screen_content_check(&logo).unwrap_err().contains("blank"));
+        // Two-colour stripes: not blank, but too simple.
+        let stripes = Image {
+            width: w,
+            height: h,
+            rgb: (0..w * h)
+                .flat_map(|i| if (i / w) % 2 == 0 { [0; 3] } else { [255; 3] })
+                .collect(),
+        };
+        assert!(
+            screen_content_check(&stripes)
+                .unwrap_err()
+                .contains("colours")
+        );
+        // The real test pattern passes.
+        use tindr_efi::pattern::{HEIGHT, WIDTH, pixel};
+        let pat = Image {
+            width: WIDTH as usize,
+            height: HEIGHT as usize,
+            rgb: (0..HEIGHT)
+                .flat_map(|y| (0..WIDTH).flat_map(move |x| pixel(x, y, WIDTH, HEIGHT)))
+                .collect(),
+        };
+        screen_content_check(&pat).unwrap();
+    }
+
+    #[test]
     fn hung_guest_times_out_and_is_killed() {
         let start = Instant::now();
         let o = fake("echo booting; exec sleep 60", "boot", 500);
         assert!(!o.passed && o.summary.contains("timeout"), "{}", o.summary);
-        // 0.5 s timeout + 5 s grace period, never the full 60 s sleep.
+        // On timeout there is no grace period: killed right after the 0.5 s deadline.
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(process_gone(o.pid), "guest process {} still exists", o.pid);
+    }
+
+    #[test]
+    fn guest_that_keeps_running_after_pass_is_killed() {
+        let start = Instant::now();
+        let o = fake(
+            "echo 'TINDR-TEST: PASS boot'; exec sleep 60",
+            "boot",
+            10_000,
+        );
+        assert!(o.passed, "{}", o.summary);
+        assert!(o.summary.contains("killed after result"), "{}", o.summary);
+        // 5 s grace period for a clean power-off, then kill; never the full 60 s.
         assert!(start.elapsed() < Duration::from_secs(15));
+        assert!(process_gone(o.pid), "guest process {} still exists", o.pid);
+    }
+
+    /// True once the process has been killed and reaped (no /proc entry, not even a zombie).
+    fn process_gone(pid: u32) -> bool {
+        !std::path::Path::new(&format!("/proc/{pid}")).exists()
     }
 }

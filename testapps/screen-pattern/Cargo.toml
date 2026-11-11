@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "screen-pattern"
+description = "M0 golden-image test app: draws Tindr's test picture via GOP, reads it back, reports over serial only."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "screen-pattern"
+test = false
+bench = false
+
+[dependencies]
+tindr-efi = { path = "../../crates/tindr-efi" }
+tindr-uefi-app = { path = "../../crates/tindr-uefi-app" }
+
+[lints]
+workspace = true

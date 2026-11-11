@@ -11,8 +11,8 @@ Host: Debian GNU/Linux 13 (trixie), x86-64, 8 cores, 15 GB RAM, KVM (`/dev/kvm`)
 | rustup | 1.27.1 (Debian) | installs the pinned Rust toolchain |
 | just | 1.40.0 | command runner (`justfile`) |
 | qemu-system-x86 / qemu-system-arm | 10.0.13 | guests (`qemu-system-x86_64`, `qemu-system-aarch64`) |
-| ovmf | 2025.02-8+deb13u1 | x86-64 edk2 firmware: `/usr/share/OVMF/OVMF_CODE_4M.fd`, `OVMF_VARS_4M.fd` |
-| qemu-efi-aarch64 | 2025.02-8+deb13u1 | ARM64 edk2 firmware: `/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd`, `AAVMF_VARS.fd` |
+| ovmf | 2025.02-8+deb13u1 | x86-64 edk2 firmware: `/usr/share/OVMF/OVMF_CODE_4M.fd`, `/usr/share/OVMF/OVMF_VARS_4M.fd` |
+| qemu-efi-aarch64 | 2025.02-8+deb13u1 | ARM64 edk2 firmware: `/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd`, `/usr/share/AAVMF/AAVMF_VARS.fd` |
 | mtools | 4.0.48 | FAT32 ESP images (`mformat`, `mmd`, `mcopy`) |
 | dosfstools, qemu-utils | 4.2, 10.0.13 | image inspection |
 | git | 2.47 | version control |
@@ -31,11 +31,17 @@ Pinned in `rust-toolchain.toml`: channel 1.99.1, components rustfmt + clippy, ta
 
 ## KVM access
 **On this box run QEMU commands as `sg pulse-access -c "just ci"`** (or `just test`, `just bench`).
-`/dev/kvm` is `root:pulse-access 0660`. Granted with
-`sudo usermod -aG pulse-access box` (for new logins) and `sudo setfacl -m u:box:rw /dev/kvm`
-(immediate). The ACL does not survive the box recreating the device node (seen once during M0);
-re-run it if `just test` reports
-`tcg` for x86_64. xtask checks access by opening `/dev/kvm` read-write.
+
+`/dev/kvm` is `root:pulse-access 0660`. Under Oliver's setup override (decision D12) two sudo
+commands were run once in M0, outside package installs:
+- `sudo usermod -aG pulse-access box` — makes `box` a member of the device's group. This is what
+  `sg pulse-access` relies on; it needs no sudo afterwards.
+- `sudo setfacl -m u:box:rw /dev/kvm` — a user ACL. The box resets it (seen several times), so it
+  is **not** relied on and not re-applied.
+
+xtask opens `/dev/kvm` read-write to decide. When KVM should be there but is not usable,
+`just ci`/`just bench` stop with a `!!!! KVM IS NOT USABLE` message; `just test`/`run`/`check`
+print the same message and continue under TCG with ×8 timeouts (D12).
 
 ## Firmware overrides
 xtask searches the Debian, Fedora/Arch and Homebrew paths. Override with

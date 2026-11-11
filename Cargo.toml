@@ -1,7 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 [workspace]
 resolver = "3"
-members = ["crates/tindr-efi", "testapps/boot-smoke", "xtask"]
+members = [
+    "crates/tindr-efi",
+    "crates/tindr-uefi-app",
+    "testapps/boot-smoke",
+    "testapps/screen-pattern",
+    "xtask",
+]
 # Host-buildable members. UEFI-only crates are built by `cargo xtask` with an explicit --target.
 default-members = ["crates/tindr-efi", "xtask"]
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Safe wrappers over the UEFI system table. This is the only module with `unsafe` code.
+//! Safe wrappers over the UEFI system table and boot services.
 //!
 //! Invariant for every method: `Firmware` can only be created by [`Firmware::install`] from the
 //! system table pointer given to `efi_main`, and the application never exits boot services, so
@@ -196,8 +196,47 @@ impl Firmware {
         if t.vendor_table.is_null() {
             return None;
         }
-        // SAFETY: the ACPI 2.0 table GUID points at an RSDP, which is at least 36 bytes long.
-        Some(unsafe { core::slice::from_raw_parts(t.vendor_table.cast::<u8>(), rsdp::V2_LEN) })
+        let base = t.vendor_table.cast::<u8>();
+        // SAFETY: the ACPI 2.0 table GUID points at an RSDP; every RSDP starts with the 20-byte
+        // ACPI 1.0 part.
+        let v1 = unsafe { core::slice::from_raw_parts(base, rsdp::V1_LEN) };
+        let head = if v1[15] >= 2 {
+            // SAFETY: revision 2+ RSDPs are at least 36 bytes; we read the first 24 to get
+            // the Length field.
+            unsafe { core::slice::from_raw_parts(base, rsdp::V1_LEN + 4) }
+        } else {
+            v1
+        };
+        let len = rsdp::declared_len(head)?;
+        // SAFETY: the RSDP declares its own total length (ACPI 6.5, 5.2.5.3); `declared_len`
+        // bounds it to [36, 4096] for revision 2+ and returns 20 for revision 0/1.
+        Some(unsafe { core::slice::from_raw_parts(base, len) })
+    }
+
+    fn locate(&self, guid: &guid::Guid) -> Option<*mut c_void> {
+        let mut iface: *mut c_void = ptr::null_mut();
+        let s = (self.bs().locate_protocol)(guid, ptr::null_mut(), &mut iface);
+        (!s.is_error() && !iface.is_null()).then_some(iface)
+    }
+
+    /// The first serial port, written directly (never drawn on screen).
+    pub fn serial(&self) -> Option<crate::serial::SerialPort> {
+        self.locate(&guid::SERIAL_IO_PROTOCOL)
+            .map(|p| crate::serial::SerialPort { io: p.cast() })
+    }
+
+    /// The graphics output device.
+    pub fn gop(&self) -> Option<crate::gop::Gop> {
+        self.locate(&guid::GRAPHICS_OUTPUT_PROTOCOL)
+            .map(|p| crate::gop::Gop {
+                gop: p.cast(),
+                free_pool: self.bs().free_pool,
+            })
+    }
+
+    /// Waits `micros` microseconds.
+    pub fn stall(&self, micros: usize) {
+        let _ = (self.bs().stall)(micros);
     }
 
     /// Powers the machine off (QEMU exits). Never returns.

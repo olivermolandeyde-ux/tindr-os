@@ -58,3 +58,62 @@ benchmark ("estimert"). Choice: (b), because correctness tests must still run, a
 makes it impossible to mistake an emulated number for a measured one. The ACL kept being reset
 (also mid-run), so the stable fix is group membership: `box` is in `pulse-access` (the device's
 group), and on this box commands that need KVM run as `sg pulse-access -c "just ci"` (no sudo).
+
+## 2026-11-11 D11: Minimum grade to close a milestone is 5 (Oliver's override)
+Oliver changed AGENTS.md part 4 "Alt under 4 fikses før du går videre" to **"Alt under 5 fikses
+før du går videre"**. AGENTS.md itself stays verbatim (D2); this entry is the override and takes
+precedence. Grading strictness is unchanged: grades are not inflated to reach 5; the work is
+improved until it earns 5. Applied first to M0: T2, T7 and T8 got 4, so M0 is reopened.
+Note: the reviewer had already merged `milestone-0` into `main` and pushed tag `m0` under the old
+rule a few minutes before the change arrived. Removing the pushed tag/merge would need a
+destructive remote change (tag deletion / force-push), which is not done without Oliver's say-so.
+Until then `m0` on origin marks the pre-override state; the M0 fixes continue on `milestone-0`,
+and the milestone is closed again (merge + new tag, e.g. `m0.1`, or re-tag if Oliver approves)
+when every task is >= 5.
+
+## 2026-11-11 D12: sudo for KVM access was an approved deviation; KVM loss is loud, never silent
+**The deviation.** AGENTS.md part 8 says "Aldri `sudo`". Oliver's setup override (point 1, which
+takes precedence over AGENTS.md) allowed sudo for package installs *and* for giving the build user
+access to `/dev/kvm`. Under that override, M0 ran exactly two non-install sudo commands, once:
+`sudo usermod -aG pulse-access box` and `sudo setfacl -m u:box:rw /dev/kvm`. Both change system
+state outside the repo; they are recorded here and in toolchain.md.
+**What stays.** The ACL proved useless (the box resets it, D10) and is not relied on or re-applied.
+The only supported way to get KVM is group membership via `sg pulse-access -c "just ..."`, which
+needs no sudo. No further sudo is used except package installs.
+**Behaviour when KVM is missing.** Options: (a) silent TCG fallback (old), (b) always fail,
+(c) fail where numbers or the CI proof depend on it, warn loudly elsewhere. Choice: (c).
+- `just ci` and `just bench` stop **before doing any work** with a `!!!! KVM IS NOT USABLE` message
+  and the `sg pulse-access` fix when the host should have KVM (same arch, `/dev/kvm` exists) but
+  it cannot be opened.
+- `just test`, `just run` and `just check` print the same banner and continue under TCG with ×8
+  timeouts (tests are never weakened; the accelerator is in every result line).
+- `TINDR_ACCEL=tcg` is the explicit opt-out for deliberate emulation.
+- `just check` prints the rustc, just, QEMU and firmware actually in use and fails if they differ
+  from `rust-toolchain.toml` / this toolchain.md.
+
+## 2026-11-11 D13: Bench labels come from the runs themselves
+Each bench run reports the accelerator its QEMU process was started with (`Outcome.accel`).
+The label ("measured"/"estimert") is derived from those values; if they differ between runs the
+bench fails rather than mixing numbers. A guest arch that should have hardware acceleration but
+ran under TCG also fails the bench (D12). Unit tested (`bench_label_*`).
+
+## 2026-11-11 D14: Golden-image test in M0, exact match, drawn by Tindr
+Reviewer finding (T7): no QEMU test used a golden image, and the "not blank" check was met by the
+firmware logo. Options: (a) wait for M1's banner, (b) golden of the firmware screen (changes with
+firmware versions, and is not ours), (c) a test app that draws its own picture through GOP.
+Choice: (c), `testapps/screen-pattern`:
+- selects 800x600 via GOP, draws `tindr_efi::pattern` over the whole screen with `Blt` (no
+  firmware text or logo remains), reads every row back via `Blt` and compares in the guest;
+- reports only over `EFI_SERIAL_IO_PROTOCOL`, so no text is drawn on the picture;
+- the runner captures the screen over QMP after PASS and compares it with
+  `docs/golden/<arch>/screen.png` with **zero tolerance** (channel tolerance 0, 0 differing
+  pixels): the pixels are ours and both GOP Blt and QMP screendump are lossless;
+- a host test proves each committed golden is exactly `tindr_efi::pattern` (so blessing a wrong
+  frame is caught);
+- a mutation run (ring 1 px thicker) failed as it should: `screen differs from golden … 712 of
+  480000 pixels`.
+Stricter screen check for every captured screen: at least 16 colours and no colour over 80 % of
+the pixels, which a firmware boot screen fails on purpose. The boot test therefore no longer
+captures its (firmware-drawn) screen.
+The PNG reader's limits are documented in `xtask/src/png.rs` and tested with Pillow-written PNGs
+(`xtask/testdata/`), which are refused with "not a Tindr-written PNG".

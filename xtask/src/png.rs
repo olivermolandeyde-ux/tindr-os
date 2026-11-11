@@ -3,11 +3,21 @@
 //!
 //! Writer: 8-bit RGB, no interlace, filter 0, zlib stream with fixed-Huffman deflate blocks and a
 //! greedy LZ77 matcher (screens are mostly flat colour, which compresses well).
-//! Reader: accepts exactly what the writer produces (stored and fixed-Huffman blocks only), which
-//! is all golden images need because Tindr writes them itself.
+//! Reader: accepts exactly what the writer produces, which is all golden images need because
+//! Tindr writes them itself (decision D6). Explicit limits, each rejected with a clear error:
+//! - colour type 2 (8-bit RGB) only: no palette, grey or alpha, no 16-bit, no interlace;
+//! - row filter 0 only;
+//! - deflate stored and fixed-Huffman blocks only (no dynamic Huffman, which most other encoders
+//!   use), so PNGs from other tools are refused with [`FOREIGN_PNG`] in the message;
+//! - at most 16384 x 16384 pixels, and inflated data may not exceed the size IHDR implies.
+//!
+//! A full PNG decoder for the OS itself is planned for M10.
 
 use crate::ppm::Image;
 use tindr_efi::crc32::crc32;
+
+/// Appears in every error for a valid PNG that uses features outside Tindr's own subset.
+pub const FOREIGN_PNG: &str = "not a Tindr-written PNG";
 
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 const LEN_BASE: [u16; 29] = [
@@ -247,7 +257,12 @@ pub fn inflate(data: &[u8], limit: usize) -> Result<Vec<u8>, String> {
                     return Err("inflated data exceeds limit".into());
                 }
             },
-            _ => return Err("unsupported deflate block type (only stored/fixed are read)".into()),
+            2 => {
+                return Err(format!(
+                    "{FOREIGN_PNG}: uses dynamic Huffman deflate blocks (only stored/fixed are read)"
+                ));
+            }
+            _ => return Err("invalid deflate block type 3".into()),
         }
         if out.len() > limit {
             return Err("inflated data exceeds limit".into());
@@ -324,7 +339,13 @@ pub fn decode(data: &[u8]) -> Result<Image, String> {
         match kind {
             b"IHDR" => {
                 if payload.len() != 13 || payload[8..] != [8, 2, 0, 0, 0] {
-                    return Err("unsupported PNG format (need 8-bit RGB, no interlace)".into());
+                    return Err(format!(
+                        "{FOREIGN_PNG}: format bit depth {} colour type {} interlace {} \
+                         (only 8-bit RGB, colour type 2, no interlace)",
+                        payload.get(8).copied().unwrap_or(0),
+                        payload.get(9).copied().unwrap_or(0),
+                        payload.get(12).copied().unwrap_or(0)
+                    ));
                 }
                 w = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
                 h = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
@@ -353,7 +374,10 @@ pub fn decode(data: &[u8]) -> Result<Image, String> {
     let mut rgb = Vec::with_capacity(stride * h);
     for row in raw.chunks_exact(stride + 1) {
         if row[0] != 0 {
-            return Err("unsupported PNG row filter".into());
+            return Err(format!(
+                "{FOREIGN_PNG}: row filter {} (only filter 0)",
+                row[0]
+            ));
         }
         rgb.extend_from_slice(&row[1..]);
     }
@@ -424,6 +448,86 @@ mod tests {
         bad[mid] ^= 0x40;
         assert!(decode(&bad).is_err());
         assert!(decode(&png[..png.len() - 5]).is_err());
+    }
+
+    /// PNGs written by other software (Pillow fixtures in xtask/testdata) are refused with a
+    /// clear message instead of being misread.
+    #[test]
+    fn foreign_pngs_are_rejected_clearly() {
+        let rgb = include_bytes!("../testdata/foreign-rgb.png");
+        let e = decode(rgb).unwrap_err();
+        assert!(
+            e.contains(FOREIGN_PNG) && e.contains("dynamic Huffman"),
+            "{e}"
+        );
+        let rgba = include_bytes!("../testdata/foreign-rgba.png");
+        let e = decode(rgba).unwrap_err();
+        assert!(
+            e.contains(FOREIGN_PNG) && e.contains("colour type 6"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn subset_limits_are_enforced() {
+        let img = Image {
+            width: 4,
+            height: 2,
+            rgb: vec![7; 24],
+        };
+        // Row filter 1 (Sub) in an otherwise valid Tindr PNG.
+        let mut raw = Vec::new();
+        for row in img.rgb.as_chunks::<12>().0 {
+            raw.push(1);
+            raw.extend_from_slice(row);
+        }
+        let mut z = vec![0x78, 0x01];
+        z.extend_from_slice(&deflate(&raw));
+        z.extend_from_slice(&adler32(&raw).to_be_bytes());
+        let mut ihdr = Vec::new();
+        ihdr.extend_from_slice(&4u32.to_be_bytes());
+        ihdr.extend_from_slice(&2u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+        let build = |ihdr: &[u8], z: &[u8]| {
+            let mut out = SIGNATURE.to_vec();
+            chunk(&mut out, b"IHDR", ihdr);
+            chunk(&mut out, b"IDAT", z);
+            chunk(&mut out, b"IEND", &[]);
+            out
+        };
+        let e = decode(&build(&ihdr, &z)).unwrap_err();
+        assert!(e.contains("row filter 1"), "{e}");
+        // Interlaced and 16-bit variants of a valid header.
+        let mut inter = ihdr.clone();
+        inter[12] = 1;
+        assert!(
+            decode(&build(&inter, &z))
+                .unwrap_err()
+                .contains("interlace 1")
+        );
+        let mut deep = ihdr.clone();
+        deep[8] = 16;
+        assert!(
+            decode(&build(&deep, &z))
+                .unwrap_err()
+                .contains("bit depth 16")
+        );
+        // Oversized dimensions.
+        let mut huge = ihdr.clone();
+        huge[0..4].copy_from_slice(&20000u32.to_be_bytes());
+        assert!(
+            decode(&build(&huge, &z))
+                .unwrap_err()
+                .contains("unreasonable")
+        );
+        // More inflated data than IHDR allows.
+        let mut small = ihdr;
+        small[4..8].copy_from_slice(&1u32.to_be_bytes());
+        assert!(
+            decode(&build(&small, &z))
+                .unwrap_err()
+                .contains("exceeds limit")
+        );
     }
 
     #[test]

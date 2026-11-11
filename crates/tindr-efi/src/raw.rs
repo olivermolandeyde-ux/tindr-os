@@ -120,7 +120,11 @@ pub struct BootServices {
     pub open_protocol_information: Slot,
     pub protocols_per_handle: Slot,
     pub locate_handle_buffer: Slot,
-    pub locate_protocol: Slot,
+    pub locate_protocol: extern "efiapi" fn(
+        protocol: *const Guid,
+        registration: *mut c_void,
+        interface: *mut *mut c_void,
+    ) -> Status,
     pub install_multiple_protocol_interfaces: Slot,
     pub uninstall_multiple_protocol_interfaces: Slot,
     pub calculate_crc32:
@@ -161,6 +165,95 @@ pub struct RuntimeServices {
     ) -> !,
 }
 
+/// `EFI_GRAPHICS_OUTPUT_BLT_PIXEL` (UEFI 2.10, 12.9).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BltPixel {
+    pub blue: u8,
+    pub green: u8,
+    pub red: u8,
+    pub reserved: u8,
+}
+
+/// `EFI_GRAPHICS_OUTPUT_BLT_OPERATION`.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BltOperation {
+    VideoFill = 0,
+    VideoToBltBuffer = 1,
+    BufferToVideo = 2,
+    VideoToVideo = 3,
+}
+
+/// `EFI_GRAPHICS_OUTPUT_MODE_INFORMATION`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct GraphicsModeInfo {
+    pub version: u32,
+    pub horizontal_resolution: u32,
+    pub vertical_resolution: u32,
+    pub pixel_format: u32,
+    pub pixel_information: [u32; 4],
+    pub pixels_per_scan_line: u32,
+}
+
+/// `EFI_GRAPHICS_OUTPUT_PROTOCOL_MODE`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct GraphicsMode {
+    pub max_mode: u32,
+    pub mode: u32,
+    pub info: *mut GraphicsModeInfo,
+    pub size_of_info: usize,
+    pub frame_buffer_base: u64,
+    pub frame_buffer_size: usize,
+}
+
+/// `EFI_GRAPHICS_OUTPUT_PROTOCOL`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct GraphicsOutput {
+    pub query_mode: extern "efiapi" fn(
+        this: *mut GraphicsOutput,
+        mode_number: u32,
+        size_of_info: *mut usize,
+        info: *mut *mut GraphicsModeInfo,
+    ) -> Status,
+    pub set_mode: extern "efiapi" fn(this: *mut GraphicsOutput, mode_number: u32) -> Status,
+    #[allow(clippy::type_complexity)]
+    pub blt: extern "efiapi" fn(
+        this: *mut GraphicsOutput,
+        buffer: *mut BltPixel,
+        operation: BltOperation,
+        source_x: usize,
+        source_y: usize,
+        destination_x: usize,
+        destination_y: usize,
+        width: usize,
+        height: usize,
+        delta: usize,
+    ) -> Status,
+    pub mode: *mut GraphicsMode,
+}
+
+/// `EFI_SERIAL_IO_PROTOCOL` (UEFI 2.10, 12.8). Only `Write` is typed.
+#[repr(C)]
+#[derive(Debug)]
+pub struct SerialIo {
+    pub revision: u32,
+    pub reset: Slot,
+    pub set_attributes: Slot,
+    pub set_control: Slot,
+    pub get_control: Slot,
+    pub write: extern "efiapi" fn(
+        this: *mut SerialIo,
+        buffer_size: *mut usize,
+        buffer: *const c_void,
+    ) -> Status,
+    pub read: Slot,
+    pub mode: *mut c_void,
+}
+
 /// `EfiLoaderData`, the pool type a UEFI application uses for its own allocations.
 pub const LOADER_DATA: u32 = 2;
 
@@ -184,6 +277,13 @@ mod tests {
         assert_eq!(size_of::<BootServices>(), 24 + 44 * 8);
         assert_eq!(offset_of!(RuntimeServices, reset_system), 24 + 10 * 8);
         assert_eq!(size_of::<ConfigurationTable>(), 24);
+        assert_eq!(offset_of!(BootServices, locate_protocol), 24 + 37 * 8);
+        assert_eq!(size_of::<BltPixel>(), 4);
+        assert_eq!(size_of::<GraphicsModeInfo>(), 36);
+        assert_eq!(offset_of!(GraphicsMode, frame_buffer_base), 24);
+        assert_eq!(size_of::<GraphicsOutput>(), 32);
+        assert_eq!(offset_of!(SerialIo, write), 40);
+        assert_eq!(size_of::<SerialIo>(), 64);
     }
 
     #[test]

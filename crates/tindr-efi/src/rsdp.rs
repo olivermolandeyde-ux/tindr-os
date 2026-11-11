@@ -25,6 +25,27 @@ pub enum RsdpError {
     BadLength,
 }
 
+/// Largest RSDP length Tindr accepts. The structure is 36 bytes today; the `Length` field lets
+/// future revisions grow, but anything beyond a page is treated as corrupt.
+pub const MAX_LEN: usize = 4096;
+
+/// How many bytes the RSDP occupies, read from the first 20 bytes (plus the `Length` field at
+/// offset 20..24 for revision 2+, which callers may read only after this returns).
+///
+/// `head` must contain at least the 24 first bytes for revision 2+, or 20 for revision 0/1.
+/// Returns `None` for a bad signature or a declared length outside `[36, MAX_LEN]`.
+pub fn declared_len(head: &[u8]) -> Option<usize> {
+    if head.len() < V1_LEN || &head[0..8] != b"RSD PTR " {
+        return None;
+    }
+    if head[15] < 2 {
+        return Some(V1_LEN);
+    }
+    let len_bytes = head.get(20..24)?;
+    let len = u32::from_le_bytes([len_bytes[0], len_bytes[1], len_bytes[2], len_bytes[3]]) as usize;
+    (V2_LEN..=MAX_LEN).contains(&len).then_some(len)
+}
+
 fn sum(bytes: &[u8]) -> u8 {
     bytes.iter().fold(0u8, |a, &b| a.wrapping_add(b))
 }
@@ -102,6 +123,28 @@ mod tests {
         let v2 = parse(&build(2, 0x1000, 0x7FE1_4000)).unwrap();
         assert_eq!(&v2.oem_id, b"TINDR ");
         assert_eq!(v2.xsdt_address, Some(0x7FE1_4000));
+    }
+
+    #[test]
+    fn declared_length() {
+        assert_eq!(declared_len(&build(0, 1, 0)), Some(V1_LEN));
+        let v2 = build(2, 1, 2);
+        assert_eq!(declared_len(&v2), Some(V2_LEN));
+        assert_eq!(declared_len(&v2[..V1_LEN]), None); // Length field not available
+        // A longer (future) RSDP: Length = 40 with 4 extra bytes, checksums fixed up.
+        let mut long = v2.clone();
+        long[20..24].copy_from_slice(&40u32.to_le_bytes());
+        long.extend_from_slice(&[0xAA; 4]);
+        long[32] = 0;
+        long[32] = 0u8.wrapping_sub(sum(&long));
+        assert_eq!(declared_len(&long), Some(40));
+        assert_eq!(parse(&long).unwrap().xsdt_address, Some(2));
+        let mut huge = v2.clone();
+        huge[20..24].copy_from_slice(&5000u32.to_le_bytes());
+        assert_eq!(declared_len(&huge), None);
+        let mut bad = v2;
+        bad[0] = b'x';
+        assert_eq!(declared_len(&bad), None);
     }
 
     #[test]

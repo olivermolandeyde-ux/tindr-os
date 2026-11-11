@@ -87,6 +87,32 @@ impl Arch {
         )
     }
 
+    /// True if this host should run this guest with hardware acceleration: same CPU architecture
+    /// and either a KVM device (Linux) or macOS (HVF). `TINDR_ACCEL=tcg` is an explicit opt-out.
+    pub fn expects_hardware_accel(self) -> bool {
+        if std::env::var("TINDR_ACCEL").as_deref() == Ok("tcg") || !self.host_matches() {
+            return false;
+        }
+        match std::env::consts::OS {
+            "linux" => Path::new("/dev/kvm").exists(),
+            "macos" => true,
+            _ => false,
+        }
+    }
+
+    /// A loud explanation if hardware acceleration is expected but not usable right now.
+    pub fn accel_problem(self) -> Option<String> {
+        if self.expects_hardware_accel() && !self.accel().is_hardware() {
+            Some(format!(
+                "\n!!!! KVM IS NOT USABLE: /dev/kvm exists but cannot be opened read-write by this user.\n\
+                 !!!! {} guests would run under TCG emulation (slow, timeouts x8, bench numbers invalid).\n{KVM_HINT}\n",
+                self.name()
+            ))
+        } else {
+            None
+        }
+    }
+
     /// Picks the fastest accelerator that is actually usable. `TINDR_ACCEL=tcg` forces emulation.
     pub fn accel(self) -> Accel {
         if std::env::var("TINDR_ACCEL").as_deref() == Ok("tcg") || !self.host_matches() {
@@ -195,6 +221,10 @@ impl Arch {
             })
     }
 }
+
+/// How to get KVM on the build box (see docs/toolchain.md and decisions D10/D12).
+pub const KVM_HINT: &str = "!!!! Fix: run the command as  sg pulse-access -c \"just <command>\"  (see docs/toolchain.md).\n\
+     !!!! To emulate on purpose instead, set TINDR_ACCEL=tcg.";
 
 /// True if /dev/kvm can be opened read-write by this user.
 pub fn kvm_usable() -> bool {

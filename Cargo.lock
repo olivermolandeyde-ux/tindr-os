@@ -7,11 +7,27 @@ name = "boot-smoke"
 version = "0.0.1"
 dependencies = [
  "tindr-efi",
+ "tindr-uefi-app",
+]
+
+[[package]]
+name = "screen-pattern"
+version = "0.0.1"
+dependencies = [
+ "tindr-efi",
+ "tindr-uefi-app",
 ]
 
 [[package]]
 name = "tindr-efi"
 version = "0.0.1"
+
+[[package]]
+name = "tindr-uefi-app"
+version = "0.0.1"
+dependencies = [
+ "tindr-efi",
+]
 
 [[package]]
 name = "xtask"

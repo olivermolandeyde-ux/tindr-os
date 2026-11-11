@@ -30,20 +30,35 @@ struct QemuTest {
     golden: bool,
 }
 
-const QEMU_TESTS: &[QemuTest] = &[QemuTest {
-    name: "boot",
-    package: "boot-smoke",
-    base_timeout_secs: 30,
-    screen: true,
-    // The M0 screen is drawn by firmware text output, which varies with firmware versions;
-    // the first golden-image test is M1's boot banner.
-    golden: false,
-}];
+const QEMU_TESTS: &[QemuTest] = &[
+    QemuTest {
+        name: "boot",
+        package: "boot-smoke",
+        base_timeout_secs: 30,
+        // This screen is firmware text and logo, not ours: nothing to verify there.
+        screen: false,
+        golden: false,
+    },
+    QemuTest {
+        name: "screen",
+        package: "screen-pattern",
+        base_timeout_secs: 30,
+        screen: true,
+        golden: true,
+    },
+];
+
+/// Golden comparison policy: our own pixels through GOP Blt, captured losslessly by QMP
+/// screendump, so the match must be exact (decision D14).
+const GOLDEN_CHANNEL_TOLERANCE: u8 = 0;
+const GOLDEN_MAX_DIFF_PERMILLE: usize = 0;
 
 /// Host packages: linted and unit-tested on the build machine.
 const HOST_PACKAGES: &[&str] = &["tindr-efi", "xtask"];
 /// Packages that only build for UEFI targets.
-const UEFI_PACKAGES: &[&str] = &["boot-smoke"];
+const UEFI_PACKAGES: &[&str] = &["boot-smoke", "screen-pattern"];
+/// Libraries that are linted for the UEFI targets (and built through the apps above).
+const UEFI_LIBRARIES: &[&str] = &["tindr-uefi-app"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -55,8 +70,11 @@ fn main() -> ExitCode {
         Some("run") => {
             arch_arg(&args, 1).and_then(|a| run_qemu(&a, args.get(2).map(String::as_str)))
         }
-        Some("bench") => bench(),
-        Some("ci") => check().and_then(|_| test(&ALL, None)).and_then(|_| bench()),
+        Some("bench") => strict_accel().and_then(|_| bench()),
+        Some("ci") => strict_accel()
+            .and_then(|_| check())
+            .and_then(|_| test(&ALL, None))
+            .and_then(|_| bench()),
         _ => Err(usage()),
     };
     match result {
@@ -65,6 +83,16 @@ fn main() -> ExitCode {
             eprintln!("xtask: error: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// `ci` and `bench` refuse to run without the hardware acceleration this host should provide,
+/// and say so before doing any work.
+fn strict_accel() -> Result<(), String> {
+    STRICT_ACCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+    match ALL.iter().find_map(|a| a.accel_problem()) {
+        Some(problem) => Err(problem),
+        None => Ok(()),
     }
 }
 
@@ -78,6 +106,7 @@ fn arch_arg(args: &[String], i: usize) -> Result<Vec<Arch>, String> {
 
 /// Fast checks: formatting, SPDX headers, clippy without warnings, host tests, UEFI builds.
 fn check() -> Result<(), String> {
+    toolchain_check()?;
     run(cmd("cargo").args(["fmt", "--all", "--check"]))?;
     spdx_check()?;
     let mut clippy = cmd("cargo");
@@ -89,7 +118,7 @@ fn check() -> Result<(), String> {
     for a in ALL {
         let mut c = cmd("cargo");
         c.args(["clippy", "--release", "--target", a.uefi_target()]);
-        for p in UEFI_PACKAGES {
+        for p in UEFI_PACKAGES.iter().chain(UEFI_LIBRARIES) {
             c.args(["--package", p]);
         }
         run(c.args(["--", "-D", "warnings"]))?;
@@ -103,6 +132,84 @@ fn check() -> Result<(), String> {
     build(&ALL)?;
     eprintln!("check: OK");
     Ok(())
+}
+
+fn first_line_of(program: &str, args: &[&str]) -> Result<String, String> {
+    let out = cmd(program)
+        .args(args)
+        .output()
+        .map_err(|e| format!("cannot run {program}: {e}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string())
+}
+
+/// Extracts the first dotted version number (e.g. `10.0.13`) from a `--version` line.
+fn version_in(line: &str) -> Option<&str> {
+    line.split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .find(|w| w.split('.').filter(|p| !p.is_empty()).count() >= 2)
+}
+
+/// Shows the tools actually in use and fails if they differ from rust-toolchain.toml or
+/// docs/toolchain.md, so the documentation can never silently drift from the machine.
+fn toolchain_check() -> Result<(), String> {
+    let root = repo_root();
+    let pinned =
+        std::fs::read_to_string(root.join("rust-toolchain.toml")).map_err(|e| e.to_string())?;
+    let channel = pinned
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("channel = "))
+        .map(|v| v.trim_matches('"').to_string())
+        .ok_or("rust-toolchain.toml has no channel")?;
+    let doc = std::fs::read_to_string(root.join("docs/toolchain.md")).map_err(|e| e.to_string())?;
+    let mut problems = Vec::new();
+    let rustc = first_line_of("rustc", &["--version"])?;
+    println!("toolchain: {rustc}");
+    if version_in(&rustc) != Some(channel.as_str()) {
+        problems.push(format!(
+            "rustc is '{rustc}' but rust-toolchain.toml pins {channel}"
+        ));
+    }
+    let just = first_line_of("just", &["--version"])?;
+    println!("toolchain: {just}");
+    let mut documented = |what: &str, value: &str| {
+        if !doc.contains(value) {
+            problems.push(format!(
+                "{what} '{value}' is not recorded in docs/toolchain.md"
+            ));
+        }
+    };
+    documented("just version", version_in(&just).unwrap_or("?"));
+    for a in ALL {
+        let q = first_line_of(a.qemu_binary(), &["--version"])?;
+        println!("toolchain: {}: {q}", a.qemu_binary());
+        documented("QEMU version", version_in(&q).unwrap_or("?"));
+        let fw = a.firmware()?;
+        println!(
+            "toolchain: {} firmware: {} + {}",
+            a.name(),
+            fw.code.display(),
+            fw.vars.display()
+        );
+        documented("firmware", &fw.code.to_string_lossy());
+        documented("firmware vars", &fw.vars.to_string_lossy());
+        let accel = a.accel();
+        println!("toolchain: {} accelerator: {}", a.name(), accel.name());
+        if let Some(p) = a.accel_problem() {
+            eprintln!("{p}");
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "toolchain does not match its documentation:\n  {}",
+            problems.join("\n  ")
+        ))
+    }
 }
 
 /// Every tracked source file must carry an SPDX line (AGENTS.md and LICENSE are verbatim texts).
@@ -183,7 +290,16 @@ fn launch_for(a: Arch, t: &QemuTest, esp: std::path::PathBuf, headless: bool) ->
     }
 }
 
+/// Set by `ci` and `bench`: missing hardware acceleration is an error there, not a warning.
+static STRICT_ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
+    if let Some(problem) = a.accel_problem() {
+        if STRICT_ACCEL.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(problem);
+        }
+        eprintln!("{problem}!!!! Continuing under TCG because this is not `ci`/`bench`.\n");
+    }
     let esp = esp_for(a, t)?;
     let launch = launch_for(a, t, esp, true);
     let timeout =
@@ -195,8 +311,8 @@ fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
             .join("docs/golden")
             .join(a.name())
             .join(format!("{}.png", t.name)),
-        channel_tolerance: 8,
-        max_diff_permille: 2,
+        channel_tolerance: GOLDEN_CHANNEL_TOLERANCE,
+        max_diff_permille: GOLDEN_MAX_DIFF_PERMILLE,
     });
     qemu::run_test(
         &launch,
@@ -276,22 +392,25 @@ fn bench() -> Result<(), String> {
         String::from("{\n  \"benchmark\": \"boot_to_pass_seconds\",\n  \"results\": [\n");
     for (i, a) in ALL.iter().enumerate() {
         let mut times = Vec::new();
-        let mut accel = a.accel();
+        let mut used = Vec::new();
         for _ in 0..RUNS {
             let o = run_one(*a, t)?;
             if !o.passed {
                 return Err(format!("bench run failed: {}", o.summary));
             }
-            accel = a.accel();
+            used.push(o.accel.ok_or("bench run did not report its accelerator")?);
             times.push(o.elapsed.as_secs_f64());
+        }
+        let (accel, note) = bench_label(&used)?;
+        if !accel.is_hardware() && a.expects_hardware_accel() {
+            return Err(format!(
+                "bench for {} ran under TCG although this host should give it hardware acceleration.\n{}",
+                a.name(),
+                arch::KVM_HINT
+            ));
         }
         times.sort_by(f64::total_cmp);
         let median = times[RUNS / 2];
-        let note = if accel.is_hardware() {
-            "measured"
-        } else {
-            "estimert"
-        };
         println!(
             "bench boot_to_pass {:<8} accel={:<4} median={median:.2}s runs={:?} ({note})",
             a.name(),
@@ -310,4 +429,92 @@ fn bench() -> Result<(), String> {
     std::fs::write(&out, report).map_err(|e| e.to_string())?;
     println!("bench: wrote {}", out.display());
     Ok(())
+}
+
+/// Label for a set of bench runs, from the accelerator each run actually used.
+/// Mixed accelerators make the numbers meaningless, so that is an error.
+fn bench_label(used: &[arch::Accel]) -> Result<(arch::Accel, &'static str), String> {
+    let first = *used.first().ok_or("no bench runs")?;
+    if let Some(other) = used.iter().find(|&&a| a != first) {
+        return Err(format!(
+            "accelerator changed between bench runs ({} then {}); numbers would be mixed",
+            first.name(),
+            other.name()
+        ));
+    }
+    Ok((
+        first,
+        if first.is_hardware() {
+            "measured"
+        } else {
+            "estimert"
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use arch::Accel;
+
+    #[test]
+    fn bench_label_uses_actual_accelerator() {
+        assert_eq!(
+            bench_label(&[Accel::Kvm; 3]).unwrap(),
+            (Accel::Kvm, "measured")
+        );
+        assert_eq!(
+            bench_label(&[Accel::Hvf]).unwrap(),
+            (Accel::Hvf, "measured")
+        );
+        assert_eq!(
+            bench_label(&[Accel::Tcg; 3]).unwrap(),
+            (Accel::Tcg, "estimert")
+        );
+    }
+
+    /// The committed golden images must be exactly Tindr's own test pattern, so a golden can
+    /// never silently capture firmware output or a broken frame.
+    #[test]
+    fn golden_images_are_exactly_the_test_pattern() {
+        use tindr_efi::pattern::{HEIGHT, WIDTH, pixel};
+        let expect: Vec<u8> = (0..HEIGHT)
+            .flat_map(|y| (0..WIDTH).flat_map(move |x| pixel(x, y, WIDTH, HEIGHT)))
+            .collect();
+        for a in ALL {
+            let path = repo_root()
+                .join("docs/golden")
+                .join(a.name())
+                .join("screen.png");
+            let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let img = png::decode(&data).unwrap();
+            assert_eq!((img.width, img.height), (WIDTH as usize, HEIGHT as usize));
+            assert!(
+                img.rgb == expect,
+                "{} differs from tindr_efi::pattern",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn version_extraction() {
+        assert_eq!(
+            version_in("rustc 1.99.1 (58cf8f9c3 2026-10-13)"),
+            Some("1.99.1")
+        );
+        assert_eq!(
+            version_in("QEMU emulator version 10.0.13 (Debian 1:10.0.13+ds-0+deb13u1)"),
+            Some("10.0.13")
+        );
+        assert_eq!(version_in("just 1.40.0"), Some("1.40.0"));
+        assert_eq!(version_in("no version"), None);
+    }
+
+    #[test]
+    fn bench_label_rejects_mixed_runs() {
+        let e = bench_label(&[Accel::Kvm, Accel::Tcg, Accel::Kvm]).unwrap_err();
+        assert!(e.contains("kvm then tcg"), "{e}");
+        assert!(bench_label(&[]).is_err());
+    }
 }

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The individual hand-off checks. Each returns `Err(reason)` on the first violated property.
 
-use crate::firmware::{Console, Firmware};
 use core::fmt::Write;
 use tindr_efi::raw::{
     BOOT_SERVICES_SIGNATURE, RUNTIME_SERVICES_SIGNATURE, TABLE_HEADER_CRC_OFFSET,
 };
 use tindr_efi::{crc32, guid, memmap, rsdp, ucs2};
+use tindr_uefi_app::{Console, Firmware};
 
 /// Runs every check and logs what it found.
 pub fn run(fw: &Firmware, con: &mut Console) -> Result<(), &'static str> {
@@ -150,9 +150,12 @@ fn utf8_console(con: &mut Console) -> Result<(), &'static str> {
     let n = ucs2::ChunkEncoder::new(text)
         .next_chunk(&mut buf)
         .ok_or("encoder produced nothing")?;
-    let expect: [u16; 6] = [0xE6, 0xF8, 0xE5, 0xC6, 0xD8, 0xC5];
-    if n != text.chars().count() || buf[n - 9..n].iter().filter(|u| expect.contains(u)).count() != 6
-    {
+    // Exact UCS-2 code units, in order: "Blåbærsyltetøy æøå ÆØÅ".
+    const EXPECT: [u16; 22] = [
+        0x42, 0x6C, 0xE5, 0x62, 0xE6, 0x72, 0x73, 0x79, 0x6C, 0x74, 0x65, 0x74, 0xF8, 0x79, 0x20,
+        0xE6, 0xF8, 0xE5, 0x20, 0xC6, 0xD8, 0xC5,
+    ];
+    if buf[..n] != EXPECT || buf[n] != 0 {
         return Err("UCS-2 encoding of æøå/ÆØÅ is wrong");
     }
     con.write_str(text)

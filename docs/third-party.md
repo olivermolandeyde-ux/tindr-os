@@ -16,3 +16,8 @@ lists only Tindr's own packages).
 | edk2 OVMF / AAVMF firmware (Debian 2025.02) | BSD-2-Clause-Patent | UEFI firmware inside QEMU only |
 | mtools 4.0 | GPL-3.0 | building FAT32 ESP image files |
 | git | GPL-2.0 | version control |
+
+## Test fixtures
+| File | Origin | License |
+|---|---|---|
+| `xtask/testdata/foreign-rgb.png`, `foreign-rgba.png` | 64×64 gradient generated on the build host with Pillow (to prove the PNG reader refuses foreign PNGs). Generated data, no third-party content. | Apache-2.0 (ours) |
