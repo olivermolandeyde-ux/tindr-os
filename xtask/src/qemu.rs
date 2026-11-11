@@ -111,14 +111,16 @@ pub fn run_test(
             _ => Ok(()),
         }
     };
-    run_command(
+    let mut outcome = run_command(
         launch.command()?,
         name,
         &tag,
         timeout,
         serial_log,
         &mut capture,
-    )
+    )?;
+    outcome.accel = Some(launch.accel);
+    Ok(outcome)
 }
 
 /// Takes a QMP screendump, verifies it is a plausible non-blank screen, and writes a PNG.
