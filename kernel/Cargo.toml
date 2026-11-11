@@ -16,6 +16,8 @@ bench = false
 tindr-acpi = { path = "../crates/tindr-acpi" }
 tindr-bootinfo = { path = "../crates/tindr-bootinfo" }
 tindr-efi = { path = "../crates/tindr-efi" }
+tindr-design = { path = "../crates/tindr-design" }
+tindr-gfx = { path = "../crates/tindr-gfx" }
 
 [lints]
 workspace = true

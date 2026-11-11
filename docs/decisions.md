@@ -196,3 +196,16 @@ pair the UI uses is checked against WCAG 2.2 contrast minimums (7:1 for body tex
 backgrounds, 4.5:1 for muted text and text on accent, 3:1 for accent/status colours). An
 edit that makes text hard to read therefore cannot be built. Palette: polar night, snow, glacier
 ice, moss, cloudberry, lingonberry (dark text/background 16.1:1, light 16.4:1).
+
+## 2026-11-12 D21: One renderer for host and kernel; goldens are shared; screens in Norwegian
+The boot and panic screens are drawn by `tindr-gfx` (canvas, dithered gradients, round
+rectangles, strokes, text) with `tindr-font` (Tindr Sans, our own stroke typeface rendered by
+signed distance with integer arithmetic only). Options for goldens: (a) capture QEMU and bless,
+(b) also render on the host and compare with the same file. Choice: (b): `cargo xtask check`
+renders each scene for each architecture's screen size (`xtask/src/scenes.rs`) and compares it
+exactly with `docs/golden/<arch>/<scene>.png`, the very file the QEMU test compares its capture
+with. A golden is therefore only valid if host and kernel produce identical pixels, which also
+proves the drawing code has no float or architecture-dependent behaviour. The deliberate panic
+lives in `kernel/src/selftest.rs` so its location on the panic screen stays stable.
+User-facing text on these screens is Norwegian bokmål ("Tindr har stoppet"), matching Oliver's
+language; the strings are constants in `tindr-gfx/src/scenes.rs` and easy to change.

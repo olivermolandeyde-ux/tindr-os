@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The two screens of M1: the boot screen and the panic screen. Pure functions of their
+//! inputs and the canvas size, so they can be golden-tested on the host.
+
+use crate::{Canvas, Color, FP, Rect, Style, mix, rgb, scale_for};
+use tindr_design::{Appearance, radius, type_scale as ts};
+
+/// What the boot screen shows.
+#[derive(Debug, Clone, Copy)]
+pub struct BootScreen<'a> {
+    pub appearance: Appearance,
+    /// Small line at the bottom, e.g. "Tindr 0.1 · x86-64".
+    pub caption: &'a str,
+    /// Progress in thousandths (0..=1000).
+    pub progress: u32,
+}
+
+/// The line under the wordmark: Norwegian letters, so a broken font shows at once.
+pub const TAGLINE: &str = "Blåbærsyltetøy æøå ÆØÅ";
+
+/// Far and near ridge lines, as thousandths of (width, height). Drawn for Tindr: a calm
+/// mountain skyline with one clear peak (the "tind").
+const FAR_RIDGE: [(i32, i32); 9] = [
+    (0, 800),
+    (110, 760),
+    (230, 785),
+    (360, 730),
+    (470, 770),
+    (600, 715),
+    (740, 765),
+    (870, 735),
+    (1000, 775),
+];
+const NEAR_RIDGE: [(i32, i32); 10] = [
+    (0, 875),
+    (140, 850),
+    (260, 868),
+    (400, 820),
+    (520, 845),
+    (640, 772),
+    (720, 830),
+    (830, 812),
+    (930, 846),
+    (1000, 835),
+];
+
+fn color_of(v: u32) -> Color {
+    Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+fn ridge<const N: usize>(c: &Canvas<'_>, pts: &[(i32, i32); N]) -> [(i32, i32); N] {
+    let (w, h) = (i64::from(c.width()), i64::from(c.height()));
+    pts.map(|(x, y)| {
+        (
+            (i64::from(x) * w * i64::from(FP) / 1000) as i32,
+            (i64::from(y) * h * i64::from(FP) / 1000) as i32,
+        )
+    })
+}
+
+/// Draws the boot screen.
+pub fn boot_screen(c: &mut Canvas<'_>, s: &BootScreen<'_>) {
+    let p = s.appearance.palette();
+    let (w, h) = (c.width(), c.height());
+    let k = scale_for(w as u32, h as u32) as i32;
+    c.vertical_gradient(Rect::new(0, 0, w, h), p.background_top, p.background_bottom);
+
+    // Mountains: a hazy far ridge, then the near ridge with a fine line of glacier light.
+    let far = ridge(c, &FAR_RIDGE);
+    c.fill_below(&far, p.surface_raised, 150);
+    let near = ridge(c, &NEAR_RIDGE);
+    c.fill_below(&near, p.background_bottom, 255);
+    c.stroke(&near, 3 * FP * k / 2, p.accent, 150);
+    // The peak: a small glacier-blue mark above the highest point.
+    let (px, py) = near[5];
+    c.fill_round_rect(
+        Rect::new(px / FP - 2 * k, py / FP - 14 * k, 4 * k, 4 * k),
+        2 * k,
+        p.accent_strong,
+        255,
+    );
+
+    // Wordmark, tagline and progress, centred a little above the middle.
+    let cx = w * FP / 2;
+    let mark = Style {
+        size: ts::HERO * k as u32,
+        weight: ts::WEIGHT_MEDIUM,
+        tracking: ts::TRACKING_DISPLAY,
+    };
+    let base = h * 40 / 100;
+    c.text_centred("Tindr", cx, base * FP, &mark, p.text);
+    let tag = Style {
+        size: ts::TITLE * k as u32,
+        weight: ts::WEIGHT_REGULAR,
+        tracking: ts::TRACKING_BODY,
+    };
+    let tag_base = base + 44 * k;
+    c.text_centred(TAGLINE, cx, tag_base * FP, &tag, p.text_muted);
+
+    let bar_w = 200 * k;
+    let bar = Rect::new(w / 2 - bar_w / 2, tag_base + 40 * k, bar_w, 4 * k);
+    c.fill_round_rect(bar, 2 * k, p.line, 255);
+    let filled = bar_w * s.progress.min(1000) as i32 / 1000;
+    if filled > 0 {
+        c.fill_round_rect(
+            Rect {
+                w: filled.max(4 * k),
+                ..bar
+            },
+            2 * k,
+            p.accent,
+            255,
+        );
+    }
+
+    let cap = Style {
+        size: ts::CAPTION * k as u32,
+        weight: ts::WEIGHT_REGULAR,
+        tracking: ts::TRACKING_BODY * 4,
+    };
+    c.text_centred(s.caption, cx, (h - 22 * k) * FP, &cap, p.text_muted);
+}
+
+/// What the panic screen shows.
+#[derive(Debug, Clone, Copy)]
+pub struct PanicScreen<'a> {
+    pub appearance: Appearance,
+    /// The panic message.
+    pub message: &'a str,
+    /// Where it happened (file:line).
+    pub location: &'a str,
+}
+
+/// Title and help text of the panic screen (Norwegian, decision D21).
+pub const PANIC_TITLE: &str = "Tindr har stoppet";
+pub const PANIC_HELP: &str =
+    "Start maskinen på nytt. Det samme står også i seriekonsollen, til feilsøking.";
+
+/// Draws the panic screen: a calm card with what happened, where, and what to do.
+pub fn panic_screen(c: &mut Canvas<'_>, s: &PanicScreen<'_>) {
+    let p = s.appearance.palette();
+    let (w, h) = (c.width(), c.height());
+    let k = scale_for(w as u32, h as u32) as i32;
+    // A deep, quiet gradient: the panic colour fading into the night colour at the bottom.
+    let deep = color_of(mix(rgb(p.panic_background), rgb(p.background_bottom), 150));
+    c.vertical_gradient(Rect::new(0, 0, w, h), p.panic_background, deep);
+
+    let card_w = (640 * k).min(w - 2 * 32 * k);
+    let card_h = (320 * k).min(h - 2 * 32 * k);
+    let card = Rect::new((w - card_w) / 2, (h - card_h) / 2, card_w, card_h);
+    c.fill_round_rect(card, radius::LARGE as i32 * k, p.panic_surface, 255);
+    let pad = 40 * k;
+    let (x, mut y) = (card.x + pad, card.y + pad);
+    c.fill_round_rect(Rect::new(x, y, 32 * k, 4 * k), 2 * k, p.panic_accent, 255);
+    y += 4 * k + 40 * k;
+
+    let title = Style {
+        size: ts::HEADING * k as u32,
+        weight: ts::WEIGHT_BOLD,
+        tracking: 0,
+    };
+    c.text(PANIC_TITLE, x * FP, y * FP, &title, p.panic_text);
+    y += 40 * k;
+
+    let body = Style {
+        size: ts::BODY * k as u32,
+        weight: ts::WEIGHT_REGULAR,
+        tracking: ts::TRACKING_BODY,
+    };
+    let line = (ts::BODY * ts::LINE_HEIGHT / 1000) as i32 * k;
+    let text_w = (card_w - 2 * pad) * FP;
+    let after = c.text_wrapped(
+        s.message,
+        x * FP,
+        y * FP,
+        text_w,
+        line * FP,
+        &body,
+        p.panic_text,
+    );
+    y = after / FP + 4 * k;
+
+    let muted = color_of(mix(rgb(p.panic_surface), rgb(p.panic_text), 175));
+    let small = Style {
+        size: ts::CAPTION * k as u32,
+        weight: ts::WEIGHT_REGULAR,
+        tracking: ts::TRACKING_BODY * 2,
+    };
+    c.text(s.location, x * FP, y * FP, &small, muted);
+
+    let help_y = card.y + card_h - pad;
+    let small_line = (ts::CAPTION * ts::LINE_HEIGHT / 1000) as i32 * k;
+    c.fill_rect(
+        Rect::new(x, help_y - 2 * small_line - 4 * k, card_w - 2 * pad, k),
+        p.line_on(p.panic_surface),
+    );
+    c.text_wrapped(
+        PANIC_HELP,
+        x * FP,
+        (help_y - small_line) * FP,
+        text_w,
+        small_line * FP,
+        &small,
+        muted,
+    );
+}
+
+trait LineOn {
+    fn line_on(&self, surface: Color) -> Color;
+}
+
+impl LineOn for tindr_design::Palette {
+    /// A hairline colour that is visible on `surface` in this palette.
+    fn line_on(&self, surface: Color) -> Color {
+        color_of(mix(rgb(surface), rgb(self.panic_text), 40))
+    }
+}

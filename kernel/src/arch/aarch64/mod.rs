@@ -4,6 +4,8 @@
 use core::arch::{asm, global_asm};
 
 pub const NAME: &str = "aarch64";
+/// The line at the bottom of the boot screen.
+pub const CAPTION: &str = concat!("Tindr ", env!("CARGO_PKG_VERSION"), " · AArch64");
 
 // Entry from tindr-boot: `x0` = &BootInfo (AAPCS64). Mask all exceptions, our own stack,
 // a zero frame record so backtraces end here, then into Rust.

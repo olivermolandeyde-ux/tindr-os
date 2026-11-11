@@ -56,12 +56,22 @@ name = "tindr-font"
 version = "0.0.1"
 
 [[package]]
+name = "tindr-gfx"
+version = "0.0.1"
+dependencies = [
+ "tindr-design",
+ "tindr-font",
+]
+
+[[package]]
 name = "tindr-kernel"
 version = "0.0.1"
 dependencies = [
  "tindr-acpi",
  "tindr-bootinfo",
+ "tindr-design",
  "tindr-efi",
+ "tindr-gfx",
 ]
 
 [[package]]
@@ -75,5 +85,7 @@ dependencies = [
 name = "xtask"
 version = "0.0.1"
 dependencies = [
+ "tindr-design",
  "tindr-efi",
+ "tindr-gfx",
 ]

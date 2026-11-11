@@ -4,6 +4,8 @@
 use core::arch::{asm, global_asm};
 
 pub const NAME: &str = "x86_64";
+/// The line at the bottom of the boot screen.
+pub const CAPTION: &str = concat!("Tindr ", env!("CARGO_PKG_VERSION"), " · x86-64");
 
 // Entry from tindr-boot: `rdi` = &BootInfo (System V ABI). Interrupts off, our own stack,
 // a zero frame pointer so backtraces end here, then into Rust.

@@ -11,6 +11,8 @@ mod checks;
 mod log;
 mod phys;
 mod power;
+mod screen;
+mod selftest;
 mod sync;
 mod uart;
 
@@ -18,6 +20,9 @@ use core::fmt::Write as _;
 use sync::SpinLock;
 use tindr_bootinfo::{BootInfo, cmdline};
 use tindr_efi::memmap::MemoryMap;
+
+/// How far the boot is when the kernel has taken over, in thousandths (the boot screen's bar).
+pub const BOOT_PROGRESS: u32 = 400;
 
 /// Size of the boot stack every CPU path starts on (only the boot CPU in M1).
 pub const BOOT_STACK_SIZE: usize = 64 * 1024;
@@ -108,13 +113,26 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         kprintln!("console: {u} (from {})", from.name());
     }
     kprintln!("cmdline: \"{cmdline}\"");
+    match screen::init(bi, &map) {
+        Ok((w, h)) => {
+            screen::boot(BOOT_PROGRESS);
+            kprintln!("screen: {w}x{h}, boot screen drawn");
+        }
+        Err(why) => kprintln!("screen: none ({why})"),
+    }
 
     match test_mode() {
         Some("kernel-boot") => {
             let r = checks::kernel_boot(bi, &map, &mem, acpi.as_ref(), entered);
             report("kernel-boot", r)
         }
-        Some("panic") => panic!("deliberate panic requested by test=panic"),
+        Some("panic") => selftest::deliberate_panic(),
+        Some("boot-screen") => {
+            // The runner captures the screen after PASS and compares it with the golden image,
+            // so stay on this screen instead of powering off.
+            kprintln!("TINDR-TEST: PASS boot-screen");
+            arch::halt_forever()
+        }
         Some(other) => {
             kprintln!("TINDR-TEST: FAIL {other} (unknown test)");
             power::off(bi.uefi_runtime_services, false)
@@ -165,15 +183,21 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
         }
     }
     let _ = write!(P, "\n!!! KERNEL PANIC: {}", info.message());
+    let mut location = screen::TextBuf::<160>::new();
     if let Some(l) = info.location() {
-        let _ = write!(P, "\n!!! at {}:{}:{}", l.file(), l.line(), l.column());
+        let _ = write!(location, "{}:{}:{}", l.file(), l.line(), l.column());
+        let _ = write!(P, "\n!!! at {}", location.as_str());
     }
     let _ = writeln!(P);
+    let mut message = screen::TextBuf::<320>::new();
+    let _ = write!(message, "{}", info.message());
+    screen::panic(message.as_str(), location.as_str());
     let state = BOOT.try_lock().and_then(|b| *b);
     if test_mode() == Some("panic") {
         // Printed only from inside the panic path, so the test proves the handler ran.
+        // The screen is captured and compared after PASS, so stay instead of powering off.
         let _ = writeln!(P, "TINDR-TEST: PASS panic");
-        power::off(state.map_or(0, |s| s.runtime_services), true)
+        arch::halt_forever()
     }
     if test_mode().is_some() {
         let _ = writeln!(

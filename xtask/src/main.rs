@@ -9,6 +9,7 @@ mod png;
 mod ppm;
 mod qemu;
 mod qmp;
+mod scenes;
 mod serial;
 mod util;
 
@@ -70,13 +71,23 @@ const QEMU_TESTS: &[QemuTest] = &[
         golden: false,
     },
     QemuTest {
+        name: "boot-screen",
+        payload: Payload::Tindr {
+            cmdline: "test=boot-screen",
+        },
+        base_timeout_secs: 30,
+        // Same golden as the host render (`cargo xtask check`, xtask/src/scenes.rs).
+        screen: true,
+        golden: true,
+    },
+    QemuTest {
         name: "panic",
         payload: Payload::Tindr {
             cmdline: "test=panic",
         },
         base_timeout_secs: 30,
-        screen: false,
-        golden: false,
+        screen: true,
+        golden: true,
     },
     QemuTest {
         name: "loader-missing",
@@ -112,8 +123,8 @@ const QEMU_TESTS: &[QemuTest] = &[
 
 /// Golden comparison policy: our own pixels through GOP Blt, captured losslessly by QMP
 /// screendump, so the match must be exact (decision D14).
-const GOLDEN_CHANNEL_TOLERANCE: u8 = 0;
-const GOLDEN_MAX_DIFF_PERMILLE: usize = 0;
+pub const GOLDEN_CHANNEL_TOLERANCE: u8 = 0;
+pub const GOLDEN_MAX_DIFF_PERMILLE: usize = 0;
 
 /// Host packages: linted and unit-tested on the build machine.
 const HOST_PACKAGES: &[&str] = &[
@@ -121,6 +132,9 @@ const HOST_PACKAGES: &[&str] = &[
     "tindr-elf",
     "tindr-bootinfo",
     "tindr-acpi",
+    "tindr-design",
+    "tindr-font",
+    "tindr-gfx",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.
@@ -242,6 +256,8 @@ fn check() -> Result<(), String> {
         test.args(["--package", p]);
     }
     run(&mut test)?;
+    // Host renders of the kernel's screens must equal the goldens the QEMU tests use.
+    scenes::check(&ALL, bless_requested())?;
     build(&ALL)?;
     eprintln!("check: OK");
     Ok(())
