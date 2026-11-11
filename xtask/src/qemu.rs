@@ -132,16 +132,41 @@ fn capture_screen(sock: &Path, png: &Path) -> Result<crate::ppm::Image, String> 
     if img.width < 320 || img.height < 200 {
         return Err(format!("screen is only {}x{}", img.width, img.height));
     }
-    let pixels = img.rgb.as_chunks::<3>().0;
-    let first = pixels[0];
-    let non_bg = pixels.iter().filter(|&&p| p != first).count();
-    if non_bg * 1000 < img.width * img.height {
-        return Err(format!(
-            "screen looks blank ({non_bg} pixels differ from the background)"
-        ));
-    }
+    screen_content_check(&img)?;
     std::fs::write(png, crate::png::encode(&img)).map_err(|e| e.to_string())?;
     Ok(img)
+}
+
+/// Minimum number of distinct colours a captured screen must contain.
+pub const MIN_SCREEN_COLOURS: usize = 16;
+/// Maximum share (percent) of the screen one colour may cover.
+pub const MAX_DOMINANT_PERCENT: usize = 80;
+
+/// Rejects screens that are blank or nearly blank. A firmware boot screen (black with a little
+/// text and a logo) fails this on purpose: only a screen mostly drawn by Tindr passes.
+pub fn screen_content_check(img: &crate::ppm::Image) -> Result<(), String> {
+    if img.width < 320 || img.height < 200 {
+        return Err(format!("screen is only {}x{}", img.width, img.height));
+    }
+    let mut counts: std::collections::HashMap<[u8; 3], usize> = std::collections::HashMap::new();
+    for p in img.rgb.as_chunks::<3>().0 {
+        *counts.entry(*p).or_default() += 1;
+    }
+    let total = img.width * img.height;
+    let dominant = counts.values().copied().max().unwrap_or(0);
+    if dominant * 100 > total * MAX_DOMINANT_PERCENT {
+        return Err(format!(
+            "screen looks blank: one colour covers {}% (max {MAX_DOMINANT_PERCENT}%)",
+            dominant * 100 / total
+        ));
+    }
+    if counts.len() < MIN_SCREEN_COLOURS {
+        return Err(format!(
+            "screen has only {} colours (min {MIN_SCREEN_COLOURS})",
+            counts.len()
+        ));
+    }
+    Ok(())
 }
 
 /// A golden reference image and how strictly a capture must match it.
@@ -437,6 +462,48 @@ mod tests {
         };
         assert!(missing.check(&img).unwrap_err().contains("TINDR_BLESS"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn screen_check_rejects_blank_and_firmware_like_screens() {
+        use crate::ppm::Image;
+        let (w, h) = (640usize, 480usize);
+        let blank = Image {
+            width: w,
+            height: h,
+            rgb: vec![0; w * h * 3],
+        };
+        assert!(screen_content_check(&blank).unwrap_err().contains("blank"));
+        // Black screen with a 'logo' of 200 colours in a corner: like the firmware boot screen.
+        let mut logo = blank.clone();
+        for i in 0..200 * 100 {
+            let px = (i / 200) * w + i % 200;
+            logo.rgb[px * 3..px * 3 + 3].copy_from_slice(&[(i % 200) as u8, 9, 9]);
+        }
+        assert!(screen_content_check(&logo).unwrap_err().contains("blank"));
+        // Two-colour stripes: not blank, but too simple.
+        let stripes = Image {
+            width: w,
+            height: h,
+            rgb: (0..w * h)
+                .flat_map(|i| if (i / w) % 2 == 0 { [0; 3] } else { [255; 3] })
+                .collect(),
+        };
+        assert!(
+            screen_content_check(&stripes)
+                .unwrap_err()
+                .contains("colours")
+        );
+        // The real test pattern passes.
+        use tindr_efi::pattern::{HEIGHT, WIDTH, pixel};
+        let pat = Image {
+            width: WIDTH as usize,
+            height: HEIGHT as usize,
+            rgb: (0..HEIGHT)
+                .flat_map(|y| (0..WIDTH).flat_map(move |x| pixel(x, y, WIDTH, HEIGHT)))
+                .collect(),
+        };
+        screen_content_check(&pat).unwrap();
     }
 
     #[test]

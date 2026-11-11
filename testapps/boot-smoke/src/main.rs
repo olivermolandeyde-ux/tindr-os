@@ -9,12 +9,11 @@
 #![no_main]
 
 mod checks;
-mod firmware;
 
 use core::fmt::Write;
-use firmware::Firmware;
 use tindr_efi::Status;
 use tindr_efi::raw::{Handle, SystemTable};
+use tindr_uefi_app::Firmware;
 
 const TEST_NAME: &str = "boot";
 

@@ -96,3 +96,24 @@ Each bench run reports the accelerator its QEMU process was started with (`Outco
 The label ("measured"/"estimert") is derived from those values; if they differ between runs the
 bench fails rather than mixing numbers. A guest arch that should have hardware acceleration but
 ran under TCG also fails the bench (D12). Unit tested (`bench_label_*`).
+
+## 2026-11-11 D14: Golden-image test in M0, exact match, drawn by Tindr
+Reviewer finding (T7): no QEMU test used a golden image, and the "not blank" check was met by the
+firmware logo. Options: (a) wait for M1's banner, (b) golden of the firmware screen (changes with
+firmware versions, and is not ours), (c) a test app that draws its own picture through GOP.
+Choice: (c), `testapps/screen-pattern`:
+- selects 800x600 via GOP, draws `tindr_efi::pattern` over the whole screen with `Blt` (no
+  firmware text or logo remains), reads every row back via `Blt` and compares in the guest;
+- reports only over `EFI_SERIAL_IO_PROTOCOL`, so no text is drawn on the picture;
+- the runner captures the screen over QMP after PASS and compares it with
+  `docs/golden/<arch>/screen.png` with **zero tolerance** (channel tolerance 0, 0 differing
+  pixels): the pixels are ours and both GOP Blt and QMP screendump are lossless;
+- a host test proves each committed golden is exactly `tindr_efi::pattern` (so blessing a wrong
+  frame is caught);
+- a mutation run (ring 1 px thicker) failed as it should: `screen differs from golden … 712 of
+  480000 pixels`.
+Stricter screen check for every captured screen: at least 16 colours and no colour over 80 % of
+the pixels, which a firmware boot screen fails on purpose. The boot test therefore no longer
+captures its (firmware-drawn) screen.
+The PNG reader's limits are documented in `xtask/src/png.rs` and tested with Pillow-written PNGs
+(`xtask/testdata/`), which are refused with "not a Tindr-written PNG".

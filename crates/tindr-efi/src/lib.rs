@@ -10,6 +10,7 @@
 pub mod crc32;
 pub mod guid;
 pub mod memmap;
+pub mod pattern;
 pub mod raw;
 pub mod rsdp;
 pub mod ucs2;

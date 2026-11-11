@@ -30,20 +30,35 @@ struct QemuTest {
     golden: bool,
 }
 
-const QEMU_TESTS: &[QemuTest] = &[QemuTest {
-    name: "boot",
-    package: "boot-smoke",
-    base_timeout_secs: 30,
-    screen: true,
-    // The M0 screen is drawn by firmware text output, which varies with firmware versions;
-    // the first golden-image test is M1's boot banner.
-    golden: false,
-}];
+const QEMU_TESTS: &[QemuTest] = &[
+    QemuTest {
+        name: "boot",
+        package: "boot-smoke",
+        base_timeout_secs: 30,
+        // This screen is firmware text and logo, not ours: nothing to verify there.
+        screen: false,
+        golden: false,
+    },
+    QemuTest {
+        name: "screen",
+        package: "screen-pattern",
+        base_timeout_secs: 30,
+        screen: true,
+        golden: true,
+    },
+];
+
+/// Golden comparison policy: our own pixels through GOP Blt, captured losslessly by QMP
+/// screendump, so the match must be exact (decision D14).
+const GOLDEN_CHANNEL_TOLERANCE: u8 = 0;
+const GOLDEN_MAX_DIFF_PERMILLE: usize = 0;
 
 /// Host packages: linted and unit-tested on the build machine.
 const HOST_PACKAGES: &[&str] = &["tindr-efi", "xtask"];
 /// Packages that only build for UEFI targets.
-const UEFI_PACKAGES: &[&str] = &["boot-smoke"];
+const UEFI_PACKAGES: &[&str] = &["boot-smoke", "screen-pattern"];
+/// Libraries that are linted for the UEFI targets (and built through the apps above).
+const UEFI_LIBRARIES: &[&str] = &["tindr-uefi-app"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -103,7 +118,7 @@ fn check() -> Result<(), String> {
     for a in ALL {
         let mut c = cmd("cargo");
         c.args(["clippy", "--release", "--target", a.uefi_target()]);
-        for p in UEFI_PACKAGES {
+        for p in UEFI_PACKAGES.iter().chain(UEFI_LIBRARIES) {
             c.args(["--package", p]);
         }
         run(c.args(["--", "-D", "warnings"]))?;
@@ -296,8 +311,8 @@ fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
             .join("docs/golden")
             .join(a.name())
             .join(format!("{}.png", t.name)),
-        channel_tolerance: 8,
-        max_diff_permille: 2,
+        channel_tolerance: GOLDEN_CHANNEL_TOLERANCE,
+        max_diff_permille: GOLDEN_MAX_DIFF_PERMILLE,
     });
     qemu::run_test(
         &launch,
@@ -456,6 +471,30 @@ mod tests {
             bench_label(&[Accel::Tcg; 3]).unwrap(),
             (Accel::Tcg, "estimert")
         );
+    }
+
+    /// The committed golden images must be exactly Tindr's own test pattern, so a golden can
+    /// never silently capture firmware output or a broken frame.
+    #[test]
+    fn golden_images_are_exactly_the_test_pattern() {
+        use tindr_efi::pattern::{HEIGHT, WIDTH, pixel};
+        let expect: Vec<u8> = (0..HEIGHT)
+            .flat_map(|y| (0..WIDTH).flat_map(move |x| pixel(x, y, WIDTH, HEIGHT)))
+            .collect();
+        for a in ALL {
+            let path = repo_root()
+                .join("docs/golden")
+                .join(a.name())
+                .join("screen.png");
+            let data = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let img = png::decode(&data).unwrap();
+            assert_eq!((img.width, img.height), (WIDTH as usize, HEIGHT as usize));
+            assert!(
+                img.rgb == expect,
+                "{} differs from tindr_efi::pattern",
+                path.display()
+            );
+        }
     }
 
     #[test]
