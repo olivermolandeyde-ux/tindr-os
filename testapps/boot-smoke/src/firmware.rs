@@ -196,8 +196,21 @@ impl Firmware {
         if t.vendor_table.is_null() {
             return None;
         }
-        // SAFETY: the ACPI 2.0 table GUID points at an RSDP, which is at least 36 bytes long.
-        Some(unsafe { core::slice::from_raw_parts(t.vendor_table.cast::<u8>(), rsdp::V2_LEN) })
+        let base = t.vendor_table.cast::<u8>();
+        // SAFETY: the ACPI 2.0 table GUID points at an RSDP; every RSDP starts with the 20-byte
+        // ACPI 1.0 part.
+        let v1 = unsafe { core::slice::from_raw_parts(base, rsdp::V1_LEN) };
+        let head = if v1[15] >= 2 {
+            // SAFETY: revision 2+ RSDPs are at least 36 bytes; we read the first 24 to get
+            // the Length field.
+            unsafe { core::slice::from_raw_parts(base, rsdp::V1_LEN + 4) }
+        } else {
+            v1
+        };
+        let len = rsdp::declared_len(head)?;
+        // SAFETY: the RSDP declares its own total length (ACPI 6.5, 5.2.5.3); `declared_len`
+        // bounds it to [36, 4096] for revision 2+ and returns 20 for revision 0/1.
+        Some(unsafe { core::slice::from_raw_parts(base, len) })
     }
 
     /// Powers the machine off (QEMU exits). Never returns.

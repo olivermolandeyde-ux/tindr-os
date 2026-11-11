@@ -69,6 +69,12 @@ pub struct Outcome {
     pub summary: String,
     pub elapsed: Duration,
     pub log: Vec<String>,
+    /// Process id of the guest process (already reaped when the outcome is returned).
+    /// Read by the runner's own tests to prove the process is gone.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub pid: u32,
+    /// Accelerator the run actually used (`None` for non-QEMU commands in tests).
+    pub accel: Option<Accel>,
 }
 
 /// Kills and reaps a child process; safe to call on an already-exited child.
@@ -195,6 +201,7 @@ pub fn run_command(
     let mut child = c
         .spawn()
         .map_err(|e| format!("failed to start {}: {e}", c.get_program().to_string_lossy()))?;
+    let pid = child.id();
     let mut stdout = child.stdout.take().ok_or("no QEMU stdout")?;
     let mut stderr = child.stderr.take().ok_or("no QEMU stderr")?;
     let mut raw_log = std::fs::File::create(serial_log).map_err(|e| e.to_string())?;
@@ -291,20 +298,19 @@ pub fn run_command(
         }
     }
 
+    let killed_note = format!(" (QEMU pid {pid} killed after result)");
     let outcome = match verdict {
         Ok(()) => Outcome {
             passed: true,
             summary: format!(
                 "PASS {tag} in {:.2}s{}",
                 elapsed.as_secs_f64(),
-                if exited_cleanly {
-                    ""
-                } else {
-                    " (QEMU killed after result)"
-                }
+                if exited_cleanly { "" } else { &killed_note }
             ),
             elapsed,
             log,
+            pid,
+            accel: None,
         },
         Err(why) => {
             let mut summary = format!("FAIL {tag}: {why}");
@@ -316,6 +322,8 @@ pub fn run_command(
                 summary,
                 elapsed,
                 log,
+                pid,
+                accel: None,
             }
         }
     };
@@ -436,7 +444,28 @@ mod tests {
         let start = Instant::now();
         let o = fake("echo booting; exec sleep 60", "boot", 500);
         assert!(!o.passed && o.summary.contains("timeout"), "{}", o.summary);
-        // 0.5 s timeout + 5 s grace period, never the full 60 s sleep.
+        // On timeout there is no grace period: killed right after the 0.5 s deadline.
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert!(process_gone(o.pid), "guest process {} still exists", o.pid);
+    }
+
+    #[test]
+    fn guest_that_keeps_running_after_pass_is_killed() {
+        let start = Instant::now();
+        let o = fake(
+            "echo 'TINDR-TEST: PASS boot'; exec sleep 60",
+            "boot",
+            10_000,
+        );
+        assert!(o.passed, "{}", o.summary);
+        assert!(o.summary.contains("killed after result"), "{}", o.summary);
+        // 5 s grace period for a clean power-off, then kill; never the full 60 s.
         assert!(start.elapsed() < Duration::from_secs(15));
+        assert!(process_gone(o.pid), "guest process {} still exists", o.pid);
+    }
+
+    /// True once the process has been killed and reaped (no /proc entry, not even a zombie).
+    fn process_gone(pid: u32) -> bool {
+        !std::path::Path::new(&format!("/proc/{pid}")).exists()
     }
 }

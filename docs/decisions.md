@@ -70,3 +70,29 @@ destructive remote change (tag deletion / force-push), which is not done without
 Until then `m0` on origin marks the pre-override state; the M0 fixes continue on `milestone-0`,
 and the milestone is closed again (merge + new tag, e.g. `m0.1`, or re-tag if Oliver approves)
 when every task is >= 5.
+
+## 2026-11-11 D12: sudo for KVM access was an approved deviation; KVM loss is loud, never silent
+**The deviation.** AGENTS.md part 8 says "Aldri `sudo`". Oliver's setup override (point 1, which
+takes precedence over AGENTS.md) allowed sudo for package installs *and* for giving the build user
+access to `/dev/kvm`. Under that override, M0 ran exactly two non-install sudo commands, once:
+`sudo usermod -aG pulse-access box` and `sudo setfacl -m u:box:rw /dev/kvm`. Both change system
+state outside the repo; they are recorded here and in toolchain.md.
+**What stays.** The ACL proved useless (the box resets it, D10) and is not relied on or re-applied.
+The only supported way to get KVM is group membership via `sg pulse-access -c "just ..."`, which
+needs no sudo. No further sudo is used except package installs.
+**Behaviour when KVM is missing.** Options: (a) silent TCG fallback (old), (b) always fail,
+(c) fail where numbers or the CI proof depend on it, warn loudly elsewhere. Choice: (c).
+- `just ci` and `just bench` stop **before doing any work** with a `!!!! KVM IS NOT USABLE` message
+  and the `sg pulse-access` fix when the host should have KVM (same arch, `/dev/kvm` exists) but
+  it cannot be opened.
+- `just test`, `just run` and `just check` print the same banner and continue under TCG with ×8
+  timeouts (tests are never weakened; the accelerator is in every result line).
+- `TINDR_ACCEL=tcg` is the explicit opt-out for deliberate emulation.
+- `just check` prints the rustc, just, QEMU and firmware actually in use and fails if they differ
+  from `rust-toolchain.toml` / this toolchain.md.
+
+## 2026-11-11 D13: Bench labels come from the runs themselves
+Each bench run reports the accelerator its QEMU process was started with (`Outcome.accel`).
+The label ("measured"/"estimert") is derived from those values; if they differ between runs the
+bench fails rather than mixing numbers. A guest arch that should have hardware acceleration but
+ran under TCG also fails the bench (D12). Unit tested (`bench_label_*`).
