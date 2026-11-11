@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "boot-smoke"
+description = "M0 acceptance app: a minimal UEFI application that checks the firmware hand-off and reports over the console."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "boot-smoke"
+test = false
+bench = false
+
+[dependencies]
+tindr-efi = { path = "../../crates/tindr-efi" }
+
+[lints]
+workspace = true

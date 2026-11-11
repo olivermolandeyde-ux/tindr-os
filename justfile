@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: Apache-2.0
+# Tindr task runner. All logic lives in `cargo xtask` (xtask/); these are short aliases.
+
+# List the available commands.
+default:
+    @just --list
+
+# Fast: fmt, SPDX headers, clippy without warnings, host unit tests, UEFI builds.
+check:
+    cargo xtask check
+
+# Build every UEFI package for one or both architectures (x86, arm, all).
+build arch="all":
+    cargo xtask build {{arch}}
+
+# QEMU tests on both architectures (or one: just test x86 / just test arm).
+test arch="all":
+    cargo xtask test {{arch}}
+
+# Everything: check + QEMU tests on both architectures + benchmarks.
+ci:
+    cargo xtask ci
+
+# Boot in QEMU with serial on this terminal (time-limited, see TINDR_RUN_TIMEOUT).
+run arch:
+    cargo xtask run {{arch}}
+
+# Benchmarks (boot time to PASS per architecture; TCG numbers are marked "estimert").
+bench:
+    cargo xtask bench
+
+# Bootable disk images under build/.
+image arch="all":
+    cargo xtask image {{arch}}

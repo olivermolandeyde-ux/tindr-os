@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Launching QEMU headless, watching the serial console for result markers, and enforcing
+//! timeouts. QEMU processes started here are always reaped: on success, failure or timeout.
+
+use crate::arch::{Accel, Arch};
+use crate::serial::{LineDecoder, Marker, parse_marker};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// Everything needed to boot one ESP image.
+#[derive(Debug, Clone)]
+pub struct Launch {
+    pub arch: Arch,
+    pub accel: Accel,
+    pub esp: PathBuf,
+    pub vars: PathBuf,
+    pub qmp: Option<PathBuf>,
+    pub headless: bool,
+}
+
+impl Launch {
+    pub fn command(&self) -> Result<Command, String> {
+        let fw = self.arch.firmware()?;
+        std::fs::copy(&fw.vars, &self.vars)
+            .map_err(|e| format!("copy {} -> {}: {e}", fw.vars.display(), self.vars.display()))?;
+        let mut c = Command::new(self.arch.qemu_binary());
+        c.args(self.arch.machine_args(self.accel));
+        c.args([
+            "-nodefaults",
+            "-no-reboot",
+            "-monitor",
+            "none",
+            "-serial",
+            "stdio",
+        ]);
+        c.arg("-drive").arg(format!(
+            "if=pflash,format=raw,unit=0,readonly=on,file={}",
+            fw.code.display()
+        ));
+        c.arg("-drive").arg(format!(
+            "if=pflash,format=raw,unit=1,file={}",
+            self.vars.display()
+        ));
+        c.arg("-drive")
+            .arg(format!("if=virtio,format=raw,file={}", self.esp.display()));
+        match self.arch {
+            Arch::X86_64 => c.args(["-device", "VGA"]),
+            Arch::Aarch64 => c.args(["-device", "ramfb"]),
+        };
+        if self.headless {
+            c.args(["-display", "none"]);
+        }
+        if let Some(q) = &self.qmp {
+            let _ = std::fs::remove_file(q);
+            c.arg("-qmp")
+                .arg(format!("unix:{},server=on,wait=off", q.display()));
+        }
+        Ok(c)
+    }
+}
+
+/// Outcome of one automated QEMU test run.
+#[derive(Debug)]
+pub struct Outcome {
+    pub passed: bool,
+    pub summary: String,
+    pub elapsed: Duration,
+    pub log: Vec<String>,
+}
+
+/// Kills and reaps a child process; safe to call on an already-exited child.
+pub fn reap(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+enum Event {
+    Line(String),
+    Closed,
+}
+
+/// Boots `launch`, waits for `TINDR-TEST: PASS|FAIL <name>` within `timeout`, and returns.
+///
+/// With `screen_out` set, the screen is captured over QMP right after the guest reports PASS,
+/// checked to be a real, non-blank picture, and saved as PNG; failing that fails the test.
+pub fn run_test(
+    launch: &Launch,
+    name: &str,
+    timeout: Duration,
+    serial_log: &Path,
+    screen_out: Option<&Path>,
+    golden: Option<&Golden>,
+) -> Result<Outcome, String> {
+    let tag = format!("{} [{}, {}]", name, launch.arch.name(), launch.accel.name());
+    let mut capture = |passed: bool| -> Result<(), String> {
+        match (passed, screen_out, &launch.qmp) {
+            (true, Some(png), Some(sock)) => {
+                let img = capture_screen(sock, png)?;
+                golden.map_or(Ok(()), |g| g.check(&img))
+            }
+            (true, Some(_), None) => Err("screen capture requested but QMP is disabled".into()),
+            _ => Ok(()),
+        }
+    };
+    run_command(
+        launch.command()?,
+        name,
+        &tag,
+        timeout,
+        serial_log,
+        &mut capture,
+    )
+}
+
+/// Takes a QMP screendump, verifies it is a plausible non-blank screen, and writes a PNG.
+fn capture_screen(sock: &Path, png: &Path) -> Result<crate::ppm::Image, String> {
+    let ppm_path = png.with_extension("ppm");
+    let _ = std::fs::remove_file(&ppm_path);
+    let mut qmp = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+    qmp.screendump(&ppm_path)?;
+    let data = std::fs::read(&ppm_path).map_err(|e| format!("read screendump: {e}"))?;
+    let img = crate::ppm::Image::parse_ppm(&data)?;
+    if img.width < 320 || img.height < 200 {
+        return Err(format!("screen is only {}x{}", img.width, img.height));
+    }
+    let pixels = img.rgb.as_chunks::<3>().0;
+    let first = pixels[0];
+    let non_bg = pixels.iter().filter(|&&p| p != first).count();
+    if non_bg * 1000 < img.width * img.height {
+        return Err(format!(
+            "screen looks blank ({non_bg} pixels differ from the background)"
+        ));
+    }
+    std::fs::write(png, crate::png::encode(&img)).map_err(|e| e.to_string())?;
+    Ok(img)
+}
+
+/// A golden reference image and how strictly a capture must match it.
+#[derive(Debug, Clone)]
+pub struct Golden {
+    pub path: PathBuf,
+    /// Allowed per-channel difference before a pixel counts as different.
+    pub channel_tolerance: u8,
+    /// Allowed share of differing pixels, in parts per thousand.
+    pub max_diff_permille: usize,
+}
+
+impl Golden {
+    /// Compares `img` to the golden PNG. With `TINDR_BLESS=1` the golden is (re)written instead.
+    pub fn check(&self, img: &crate::ppm::Image) -> Result<(), String> {
+        if std::env::var("TINDR_BLESS").as_deref() == Ok("1") {
+            if let Some(dir) = self.path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&self.path, crate::png::encode(img)).map_err(|e| e.to_string())?;
+            eprintln!("blessed golden image {}", self.path.display());
+            return Ok(());
+        }
+        let data = std::fs::read(&self.path).map_err(|e| {
+            format!(
+                "golden {} unreadable ({e}); run with TINDR_BLESS=1",
+                self.path.display()
+            )
+        })?;
+        let golden = crate::png::decode(&data)?;
+        let d = crate::ppm::compare(img, &golden, self.channel_tolerance)?;
+        if d.differing_pixels * 1000 > d.total_pixels * self.max_diff_permille {
+            return Err(format!(
+                "screen differs from golden {}: {} of {} pixels",
+                self.path.display(),
+                d.differing_pixels,
+                d.total_pixels
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Runs any command whose stdout is a guest serial console and judges it like a QEMU test.
+pub fn run_command(
+    mut c: Command,
+    name: &str,
+    tag: &str,
+    timeout: Duration,
+    serial_log: &Path,
+    on_result: &mut dyn FnMut(bool) -> Result<(), String>,
+) -> Result<Outcome, String> {
+    c.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let start = Instant::now();
+    let mut child = c
+        .spawn()
+        .map_err(|e| format!("failed to start {}: {e}", c.get_program().to_string_lossy()))?;
+    let mut stdout = child.stdout.take().ok_or("no QEMU stdout")?;
+    let mut stderr = child.stderr.take().ok_or("no QEMU stderr")?;
+    let mut raw_log = std::fs::File::create(serial_log).map_err(|e| e.to_string())?;
+
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut dec = LineDecoder::default();
+        let mut buf = [0u8; 4096];
+        loop {
+            match stdout.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    let _ = raw_log.write_all(&buf[..n]);
+                    for line in dec.feed(&buf[..n]) {
+                        if tx.send(Event::Line(line)).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(rest) = dec.flush() {
+            let _ = tx.send(Event::Line(rest));
+        }
+        let _ = tx.send(Event::Closed);
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s);
+        s
+    });
+
+    let deadline = start + timeout;
+    let mut log = Vec::new();
+    let verdict: Result<(), String> = loop {
+        let now = Instant::now();
+        if now >= deadline {
+            break Err(format!(
+                "timeout after {:.1}s without a result marker",
+                timeout.as_secs_f64()
+            ));
+        }
+        match rx.recv_timeout(deadline - now) {
+            Ok(Event::Line(line)) => {
+                let marker = parse_marker(&line);
+                log.push(line);
+                match marker {
+                    Some(Marker::Pass(n)) if n == name => break Ok(()),
+                    Some(Marker::Pass(n)) => {
+                        break Err(format!("guest reported PASS for '{n}', expected '{name}'"));
+                    }
+                    Some(Marker::Fail { name: n, detail }) => {
+                        break Err(format!("guest reported FAIL {n} {detail}"));
+                    }
+                    None => {}
+                }
+            }
+            Ok(Event::Closed) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break Err("QEMU exited without a result marker".into());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+    };
+    let elapsed = start.elapsed();
+    let verdict = match verdict {
+        Ok(()) => on_result(true).map_err(|e| format!("post-PASS check failed: {e}")),
+        Err(e) => {
+            let _ = on_result(false);
+            Err(e)
+        }
+    };
+
+    // Let the guest power off on its own for a moment, then make sure QEMU is gone.
+    let timed_out = verdict.as_ref().is_err_and(|e| e.starts_with("timeout"));
+    let grace = Instant::now()
+        + if timed_out {
+            Duration::ZERO
+        } else {
+            Duration::from_secs(5)
+        };
+    while Instant::now() < grace {
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let exited_cleanly = matches!(child.try_wait(), Ok(Some(_)));
+    reap(&mut child);
+    let _ = reader.join();
+    let stderr_text = err_reader.join().unwrap_or_default();
+    for line in rx.try_iter() {
+        if let Event::Line(l) = line {
+            log.push(l);
+        }
+    }
+
+    let outcome = match verdict {
+        Ok(()) => Outcome {
+            passed: true,
+            summary: format!(
+                "PASS {tag} in {:.2}s{}",
+                elapsed.as_secs_f64(),
+                if exited_cleanly {
+                    ""
+                } else {
+                    " (QEMU killed after result)"
+                }
+            ),
+            elapsed,
+            log,
+        },
+        Err(why) => {
+            let mut summary = format!("FAIL {tag}: {why}");
+            if !stderr_text.trim().is_empty() {
+                summary.push_str(&format!("\n  qemu stderr: {}", stderr_text.trim()));
+            }
+            Outcome {
+                passed: false,
+                summary,
+                elapsed,
+                log,
+            }
+        }
+    };
+    Ok(outcome)
+}
+
+/// Runs QEMU interactively (serial on this terminal) with a hard time limit.
+pub fn run_interactive(launch: &Launch, limit: Duration) -> Result<(), String> {
+    let mut c = launch.command()?;
+    let mut child = c
+        .spawn()
+        .map_err(|e| format!("failed to start QEMU: {e}"))?;
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                eprintln!("QEMU exited with {status}");
+                return Ok(());
+            }
+            Ok(None) if Instant::now() >= deadline => {
+                reap(&mut child);
+                return Err(format!(
+                    "QEMU stopped after the {}s limit (TINDR_RUN_TIMEOUT)",
+                    limit.as_secs()
+                ));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => {
+                reap(&mut child);
+                return Err(e.to_string());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake(script: &str, name: &str, timeout_ms: u64) -> Outcome {
+        let mut c = Command::new("sh");
+        c.args(["-c", script]);
+        let log =
+            std::env::temp_dir().join(format!("tindr-fake-{}-{name}.log", std::process::id()));
+        let mut none = |_| Ok(());
+        let out = run_command(
+            c,
+            name,
+            "fake",
+            Duration::from_millis(timeout_ms),
+            &log,
+            &mut none,
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(log);
+        out
+    }
+
+    #[test]
+    fn pass_is_detected() {
+        let o = fake(
+            "printf 'noise\\r\\n\\033[1mTINDR-TEST: PASS boot\\033[0m\\r\\n'",
+            "boot",
+            10_000,
+        );
+        assert!(o.passed, "{}", o.summary);
+        assert!(o.log.iter().any(|l| l == "TINDR-TEST: PASS boot"));
+    }
+
+    #[test]
+    fn fail_wrong_name_silence_and_hang_all_fail() {
+        let o = fake("echo 'TINDR-TEST: FAIL boot (bad crc)'", "boot", 10_000);
+        assert!(!o.passed && o.summary.contains("bad crc"), "{}", o.summary);
+        let o = fake("echo 'TINDR-TEST: PASS other'", "boot", 10_000);
+        assert!(
+            !o.passed && o.summary.contains("expected 'boot'"),
+            "{}",
+            o.summary
+        );
+        let o = fake("echo hello", "boot", 10_000);
+        assert!(
+            !o.passed && o.summary.contains("without a result"),
+            "{}",
+            o.summary
+        );
+    }
+
+    #[test]
+    fn golden_compare_accepts_match_and_rejects_difference() {
+        let dir = std::env::temp_dir().join(format!("tindr-golden-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let img = crate::ppm::Image {
+            width: 10,
+            height: 10,
+            rgb: vec![9; 300],
+        };
+        let path = dir.join("g.png");
+        std::fs::write(&path, crate::png::encode(&img)).unwrap();
+        let g = Golden {
+            path: path.clone(),
+            channel_tolerance: 2,
+            max_diff_permille: 10,
+        };
+        g.check(&img).unwrap();
+        let mut other = img.clone();
+        other.rgb[0..6].copy_from_slice(&[200; 6]); // 2 of 100 pixels = 20 permille
+        assert!(g.check(&other).unwrap_err().contains("differs"));
+        let missing = Golden {
+            path: dir.join("none.png"),
+            ..g
+        };
+        assert!(missing.check(&img).unwrap_err().contains("TINDR_BLESS"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn hung_guest_times_out_and_is_killed() {
+        let start = Instant::now();
+        let o = fake("echo booting; exec sleep 60", "boot", 500);
+        assert!(!o.passed && o.summary.contains("timeout"), "{}", o.summary);
+        // 0.5 s timeout + 5 s grace period, never the full 60 s sleep.
+        assert!(start.elapsed() < Duration::from_secs(15));
+    }
+}
