@@ -4,6 +4,7 @@
 use super::mmu;
 use crate::trap::{self, Fault};
 use core::arch::asm;
+use tindr_gfx::scenes::{ExceptionInfo, Reg};
 
 const EC_IABT_LOWER: u64 = 0x20;
 const EC_IABT_SAME: u64 = 0x21;
@@ -157,7 +158,86 @@ extern "C" fn sync_handler(frame: &mut TrapFrame) {
         frame.elr = resume;
         return;
     }
-    trap::unexpected(frame.esr, frame.far, frame.elr, frame.esr);
+    let kind = exception_kind(ec);
+    let mut regs = [Reg { name: "", value: 0 }; 18];
+    const NAMES: [&str; 16] = [
+        "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
+        "x14", "x15",
+    ];
+    for i in 0..16 {
+        regs[i] = Reg {
+            name: NAMES[i],
+            value: frame.x[i],
+        };
+    }
+    regs[16] = Reg {
+        name: "elr",
+        value: frame.elr,
+    };
+    regs[17] = Reg {
+        name: "spsr",
+        value: frame.spsr,
+    };
+    trap::unexpected(&ExceptionInfo {
+        kind,
+        vector: frame.esr,
+        addr: frame.far,
+        pc: frame.elr,
+        regs: &regs,
+    });
+}
+
+fn exception_kind(ec: u64) -> &'static str {
+    match ec {
+        0x00 => "Udefinert instruksjon",
+        0x20 | 0x21 => "Instruksjonsavbrudd",
+        0x24 | 0x25 => "Dataavbrudd",
+        _ => "Synkront unntak",
+    }
+}
+
+/// Sets the fixture GPRs and executes `udf #0` (`test=exception-screen`).
+pub fn raise_exception_screen_test() -> ! {
+    // 0xA0A0_0000_0000_000N is not a single logical immediate, so movz+movk.
+    // SAFETY: we never return; `udf` is the undefined instruction the test wants.
+    unsafe {
+        core::arch::asm!(
+            "movz x0,  #0x0000",
+            "movk x0,  #0xA0A0, lsl #48",
+            "movz x1,  #0x0001",
+            "movk x1,  #0xA0A0, lsl #48",
+            "movz x2,  #0x0002",
+            "movk x2,  #0xA0A0, lsl #48",
+            "movz x3,  #0x0003",
+            "movk x3,  #0xA0A0, lsl #48",
+            "movz x4,  #0x0004",
+            "movk x4,  #0xA0A0, lsl #48",
+            "movz x5,  #0x0005",
+            "movk x5,  #0xA0A0, lsl #48",
+            "movz x6,  #0x0006",
+            "movk x6,  #0xA0A0, lsl #48",
+            "movz x7,  #0x0007",
+            "movk x7,  #0xA0A0, lsl #48",
+            "movz x8,  #0x0008",
+            "movk x8,  #0xA0A0, lsl #48",
+            "movz x9,  #0x0009",
+            "movk x9,  #0xA0A0, lsl #48",
+            "movz x10, #0x000A",
+            "movk x10, #0xA0A0, lsl #48",
+            "movz x11, #0x000B",
+            "movk x11, #0xA0A0, lsl #48",
+            "movz x12, #0x000C",
+            "movk x12, #0xA0A0, lsl #48",
+            "movz x13, #0x000D",
+            "movk x13, #0xA0A0, lsl #48",
+            "movz x14, #0x000E",
+            "movk x14, #0xA0A0, lsl #48",
+            "movz x15, #0x000F",
+            "movk x15, #0xA0A0, lsl #48",
+            "udf #0",
+            options(noreturn),
+        );
+    }
 }
 
 /// Installs the vector table at the current exception level.

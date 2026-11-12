@@ -369,3 +369,16 @@ draws its replacement glyph. The custom font does not have to land before this
 works: adding it later is `FontStack::new(&PRIMARY, &[&TINDR_SANS])` inside
 `system_fonts`, plus any call site that already passes a stack. Rasterisation
 stays integer-only (D21).
+
+## 2026-11-12 D33: Exception-screen fixture, not a raw PC
+The exception screen shows vector, fault address and registers, but a golden
+cannot include the absolute PC or SP: those depend on the firmware load address.
+Options: (a) leave those fields blank on the screen and print them only to
+serial, (b) show a load-independent offset from a known symbol, (c) have the
+test preload known GPRs, take a deliberate undefined instruction, and draw a
+documented fixture on the screen (real values go to serial; PASS only if the
+live vector matches the fixture). Choice: (c). `test=exception-screen` loads a
+known pattern into the general-purpose registers and executes `ud2` (x86-64,
+vector 6) or `udf #0` (AArch64, ESR `0x0200_0000`). The screen shows that
+fixture, with `pc` as an offset of 0 from the probe. The serial log has the
+real registers. Host and QEMU goldens stay bit-identical (D21).

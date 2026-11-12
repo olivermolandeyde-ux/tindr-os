@@ -178,6 +178,7 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         Some("alloc") => report("alloc", memory::test_alloc()),
         Some("paging") => report("paging", paging::test_paging()),
         Some("panic") => selftest::deliberate_panic(),
+        Some("exception-screen") => arch::raise_exception_screen_test(),
         Some("screen-console") => {
             {
                 let mut lines = log::LINES.lock();

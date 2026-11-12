@@ -97,7 +97,7 @@ pub unsafe fn activate_own_tables(root: u64) -> Result<(), &'static str> {
     unsafe { exceptions::activate_own_tables(root) }
 }
 
-pub use exceptions::{probe_exec, probe_write};
+pub use exceptions::{probe_exec, probe_write, raise_exception_screen_test};
 
 /// Flushes the TLB for one page.
 pub fn invalidate_page(va: u64) {

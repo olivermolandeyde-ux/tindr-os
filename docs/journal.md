@@ -154,3 +154,23 @@
   non-45° diagonal produces a ramp of partial shades. `boot-screen` goldens on
   both arches were updated from the official host render (D21).
 - Next: T7 exception screen (and a tighter panic layout), then timers.
+
+## 2026-11-12 Session 7 continued (T7 exception screen)
+- T7: an unexpected exception now draws the stop screen with vector, address and
+  registers, and dumps the real frame to serial. `test=exception-screen` preloads
+  a documented GPR pattern and executes `ud2` (x86-64, vector 6) or `udf #0`
+  (AArch64, ESR `0x0200_0000`). The screen shows that fixture, with `pc` as an
+  offset of 0 from the probe, so the golden does not depend on the firmware load
+  address; the real registers go only to the serial log. PASS requires the live
+  vector to match the fixture (D33).
+- The panic and exception screens share a typographic full-bleed layout: a left
+  accent, the official mark, a large title, a content-sized detail panel (facts
+  and a register grid on the exception path; message and location side by side
+  on an ordinary panic) and a short help line. This replaces the small floating
+  card the M1 review found too empty, without a giant monochrome card that
+  failed the 80 % dominant-colour check. `panic`, `panic-no-uart` and the new
+  `exception-screen` goldens on both arches were updated from the official host
+  render (D21).
+- Next: T8 ACPI/FDT timers, then the tick (T9–T11) and animated boot progress
+  (T12).
+

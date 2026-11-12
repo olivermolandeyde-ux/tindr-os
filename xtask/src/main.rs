@@ -132,6 +132,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "exception-screen",
+        payload: Payload::Tindr {
+            cmdline: "test=exception-screen",
+        },
+        base_timeout_secs: 30,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "dt-console",
         payload: Payload::Tindr {
             cmdline: "test=dt-console",

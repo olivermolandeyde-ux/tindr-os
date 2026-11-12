@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The two screens of M1: the boot screen and the panic screen. Pure functions of their
-//! inputs and the canvas size, so they can be golden-tested on the host.
+//! The boot, panic and exception screens. Pure functions of their inputs and the
+//! canvas size, so they can be golden-tested on the host.
 
 use crate::{Canvas, Color, FP, Rect, Style, mix, rgb, scale_for};
 use tindr_design::{Appearance, radius, type_scale as ts};
@@ -137,17 +137,40 @@ pub fn boot_screen(c: &mut Canvas<'_>, s: &BootScreen<'_>) {
     c.text_centred(s.caption, cx, (h - 22 * k) * FP, &cap, p.text_muted);
 }
 
-/// What the panic screen shows.
+/// A general-purpose register shown on the exception screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reg<'a> {
+    pub name: &'a str,
+    pub value: u64,
+}
+
+/// Extra fields when the stop screen is an unexpected exception (T7).
+#[derive(Debug, Clone, Copy)]
+pub struct ExceptionInfo<'a> {
+    /// Short Norwegian description, e.g. "Ugyldig instruksjon".
+    pub kind: &'a str,
+    pub vector: u64,
+    /// Faulting address (CR2 / FAR); 0 when the exception has none.
+    pub addr: u64,
+    /// Program counter as an offset from a known symbol for tests, or the
+    /// raw PC in production.
+    pub pc: u64,
+    pub regs: &'a [Reg<'a>],
+}
+
+/// What the panic / exception screen shows.
 #[derive(Debug, Clone, Copy)]
 pub struct PanicScreen<'a> {
     pub appearance: Appearance,
-    /// The panic message.
+    /// The panic message (or a one-line exception summary).
     pub message: &'a str,
-    /// Where it happened (file:line).
+    /// Where it happened (file:line), or an empty string.
     pub location: &'a str,
     /// Whether the panic was also written to a serial console (changes the help text, so the
     /// screen never points to a console that does not exist).
     pub serial: bool,
+    /// When `Some`, the stop is an unexpected exception: vector, address and registers.
+    pub exception: Option<ExceptionInfo<'a>>,
 }
 
 /// Title and help text of the panic screen (Norwegian, decision D21).
@@ -158,88 +181,423 @@ pub const PANIC_HELP: &str =
 pub const PANIC_HELP_NO_SERIAL: &str =
     "Start maskinen på nytt. Ta et bilde av skjermen hvis feilen kommer igjen.";
 
-/// Draws the panic screen: a calm card with what happened, where, and what to do.
+/// Labels on the exception fact row.
+pub const EXC_VECTOR: &str = "Vektor";
+pub const EXC_ADDR: &str = "Adresse";
+pub const EXC_PC: &str = "pc";
+pub const EXC_REGS: &str = "Register";
+pub const EXC_WHERE: &str = "Sted";
+pub const EXC_WHAT: &str = "Hva skjedde";
+
+/// Fixture for `test=exception-screen` (D33). The kernel preloads these GPRs,
+/// then executes an undefined instruction whose address is the `pc` symbol
+/// (so the offset drawn on the screen is 0). Absolute PC and SP are written
+/// only to the serial log, because they depend on the load address.
+pub const EXCEPTION_TEST_KIND_X86: &str = "Ugyldig instruksjon";
+pub const EXCEPTION_TEST_VECTOR_X86: u64 = 6;
+pub const EXCEPTION_TEST_KIND_A64: &str = "Udefinert instruksjon";
+/// ESR.EC = 0, IL = 1, ISS = 0: the syndrome of `udf #0`.
+pub const EXCEPTION_TEST_VECTOR_A64: u64 = 0x0200_0000;
+pub const EXCEPTION_TEST_REGS_X86: &[Reg<'static>] = &[
+    Reg {
+        name: "rax",
+        value: 0xA0A0_0000_0000_0001,
+    },
+    Reg {
+        name: "rbx",
+        value: 0xA0A0_0000_0000_0002,
+    },
+    Reg {
+        name: "rcx",
+        value: 0xA0A0_0000_0000_0003,
+    },
+    Reg {
+        name: "rdx",
+        value: 0xA0A0_0000_0000_0004,
+    },
+    Reg {
+        name: "rsi",
+        value: 0xA0A0_0000_0000_0005,
+    },
+    Reg {
+        name: "rdi",
+        value: 0xA0A0_0000_0000_0006,
+    },
+    Reg {
+        name: "rbp",
+        value: 0xA0A0_0000_0000_0007,
+    },
+    Reg {
+        name: "rsp",
+        value: 0xA0A0_0000_0000_0010,
+    },
+    Reg {
+        name: "r8",
+        value: 0xA0A0_0000_0000_0008,
+    },
+    Reg {
+        name: "r9",
+        value: 0xA0A0_0000_0000_0009,
+    },
+    Reg {
+        name: "r10",
+        value: 0xA0A0_0000_0000_000A,
+    },
+    Reg {
+        name: "r11",
+        value: 0xA0A0_0000_0000_000B,
+    },
+    Reg {
+        name: "r12",
+        value: 0xA0A0_0000_0000_000C,
+    },
+    Reg {
+        name: "r13",
+        value: 0xA0A0_0000_0000_000D,
+    },
+    Reg {
+        name: "r14",
+        value: 0xA0A0_0000_0000_000E,
+    },
+    Reg {
+        name: "r15",
+        value: 0xA0A0_0000_0000_000F,
+    },
+];
+pub const EXCEPTION_TEST_REGS_A64: &[Reg<'static>] = &[
+    Reg {
+        name: "x0",
+        value: 0xA0A0_0000_0000_0000,
+    },
+    Reg {
+        name: "x1",
+        value: 0xA0A0_0000_0000_0001,
+    },
+    Reg {
+        name: "x2",
+        value: 0xA0A0_0000_0000_0002,
+    },
+    Reg {
+        name: "x3",
+        value: 0xA0A0_0000_0000_0003,
+    },
+    Reg {
+        name: "x4",
+        value: 0xA0A0_0000_0000_0004,
+    },
+    Reg {
+        name: "x5",
+        value: 0xA0A0_0000_0000_0005,
+    },
+    Reg {
+        name: "x6",
+        value: 0xA0A0_0000_0000_0006,
+    },
+    Reg {
+        name: "x7",
+        value: 0xA0A0_0000_0000_0007,
+    },
+    Reg {
+        name: "x8",
+        value: 0xA0A0_0000_0000_0008,
+    },
+    Reg {
+        name: "x9",
+        value: 0xA0A0_0000_0000_0009,
+    },
+    Reg {
+        name: "x10",
+        value: 0xA0A0_0000_0000_000A,
+    },
+    Reg {
+        name: "x11",
+        value: 0xA0A0_0000_0000_000B,
+    },
+    Reg {
+        name: "x12",
+        value: 0xA0A0_0000_0000_000C,
+    },
+    Reg {
+        name: "x13",
+        value: 0xA0A0_0000_0000_000D,
+    },
+    Reg {
+        name: "x14",
+        value: 0xA0A0_0000_0000_000E,
+    },
+    Reg {
+        name: "x15",
+        value: 0xA0A0_0000_0000_000F,
+    },
+];
+
+fn hex_u64(v: u64, buf: &mut [u8; 16]) -> &str {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    for i in 0..16 {
+        buf[i] = DIGITS[((v >> (60 - 4 * i)) & 0xF) as usize];
+    }
+    core::str::from_utf8(buf).unwrap_or("????????????????")
+}
+
+/// Draws the stop screen: a typographic full-bleed composition with the official
+/// mark, a clear title, a content-sized detail panel, and — for an unexpected
+/// exception — vector, address and registers.
 pub fn panic_screen(c: &mut Canvas<'_>, s: &PanicScreen<'_>) {
     let p = s.appearance.palette();
     let (w, h) = (c.width(), c.height());
     let k = scale_for(w as u32, h as u32) as i32;
-    // A deep, quiet gradient: the panic colour fading into the night colour at the bottom.
     let deep = color_of(mix(rgb(p.panic_background), rgb(p.background_bottom), 150));
     c.vertical_gradient(Rect::new(0, 0, w, h), p.panic_background, deep);
 
-    let card_w = (640 * k).min(w - 2 * 32 * k);
-    let card_h = (320 * k).min(h - 2 * 32 * k);
-    let card = Rect::new((w - card_w) / 2, (h - card_h) / 2, card_w, card_h);
-    c.fill_round_rect(card, radius::LARGE as i32 * k, p.panic_surface, 255);
-    let pad = 40 * k;
-    let (x, mut y) = (card.x + pad, card.y + pad);
-    c.fill_round_rect(Rect::new(x, y, 32 * k, 4 * k), 2 * k, p.panic_accent, 255);
-    y += 4 * k + 40 * k;
+    // A full-height accent at the left edge, and a large faint mark in the
+    // upper right so the open field still feels designed (not a void, and not
+    // a giant empty card).
+    c.fill_rect(Rect::new(0, 0, 8 * k, h), p.panic_accent);
+    let wm_w = (560 * k).min(w * 52 / 100);
+    let wm = color_of(mix(rgb(p.panic_background), rgb(p.panic_text), 40));
+    crate::logo::draw(c, w - 40 * k - wm_w, 36 * k, wm_w, wm);
 
-    let title = Style {
-        size: ts::HEADING * k as u32,
+    let left = 8 * k + 56 * k;
+    let right = 56 * k;
+    let content_w = w - left - right;
+    let muted = color_of(mix(rgb(p.panic_background), rgb(p.panic_text), 175));
+    let rule = color_of(mix(rgb(p.panic_background), rgb(p.panic_text), 48));
+
+    let display = Style {
+        size: ts::DISPLAY * k as u32,
         weight: ts::WEIGHT_BOLD,
+        tracking: ts::TRACKING_DISPLAY,
+    };
+    let body = Style {
+        size: ts::TITLE * k as u32,
+        weight: ts::WEIGHT_REGULAR,
+        tracking: ts::TRACKING_BODY,
+    };
+    let label = Style {
+        size: ts::CAPTION * k as u32,
+        weight: ts::WEIGHT_MEDIUM,
+        tracking: ts::TRACKING_BODY * 3,
+    };
+    let mono = Style {
+        size: ts::BODY * k as u32,
+        weight: ts::WEIGHT_REGULAR,
         tracking: 0,
     };
-    c.text(PANIC_TITLE, x * FP, y * FP, &title, p.panic_text);
-    y += 40 * k;
-
-    let body = Style {
+    let help_style = Style {
         size: ts::BODY * k as u32,
         weight: ts::WEIGHT_REGULAR,
         tracking: ts::TRACKING_BODY,
     };
-    let line = (ts::BODY * ts::LINE_HEIGHT / 1000) as i32 * k;
-    let text_w = (card_w - 2 * pad) * FP;
-    let after = c.text_wrapped(
-        s.message,
-        x * FP,
-        y * FP,
-        text_w,
-        line * FP,
-        &body,
+
+    let logo_w = 88 * k;
+    let logo_h = crate::logo::height_for_width(logo_w);
+    let help = if s.serial {
+        PANIC_HELP
+    } else {
+        PANIC_HELP_NO_SERIAL
+    };
+    let help_line = (ts::BODY * ts::LINE_HEIGHT / 1000) as i32 * k;
+    let help_h = wrap_advance(help, &help_style, content_w * FP, help_line * FP) / FP;
+
+    let pad = 32 * k;
+    let inner_w = content_w - 2 * pad;
+    let body_line = (ts::TITLE * ts::LINE_HEIGHT / 1000) as i32 * k;
+    let message = s
+        .exception
+        .map(|e| e.kind)
+        .filter(|k| !k.is_empty())
+        .unwrap_or(s.message);
+    // Ordinary panics: message and location share a row so the wide panel is not a void.
+    let split = s.exception.is_none() && !s.location.is_empty();
+    let col_gutter = 32 * k;
+    let msg_w = if split {
+        (inner_w - col_gutter) / 2
+    } else {
+        inner_w
+    };
+    let msg_h = wrap_advance(message, &body, msg_w * FP, body_line * FP) / FP;
+    let loc_h = (ts::BODY * ts::LINE_HEIGHT / 1000) as i32 * k;
+    let mut inner_h = 22 * k + msg_h;
+    if !s.location.is_empty() && !split {
+        inner_h += 24 * k + 18 * k + loc_h;
+    } else if split {
+        inner_h = inner_h.max(22 * k + loc_h);
+    }
+    let fact_h = 16 * k + 18 * k + 22 * k;
+    let mut cols = 2;
+    let mut row_h = 0;
+    let mut name_col = 0;
+    if let Some(exc) = s.exception {
+        inner_h += 28 * k + fact_h;
+        row_h = (ts::BODY * ts::LINE_HEIGHT / 1000) as i32 * k;
+        name_col = exc
+            .regs
+            .iter()
+            .map(|r| tindr_font::measure(r.name, &mono))
+            .max()
+            .unwrap_or(0);
+        let hex_w = tindr_font::measure("0123456789abcdef", &mono);
+        let cell_w = name_col / FP + 12 * k + hex_w / FP + 20 * k;
+        cols = (inner_w / cell_w.max(1)).clamp(2, 4);
+        let rows = (exc.regs.len() as i32 + cols - 1) / cols;
+        inner_h += 28 * k + 22 * k + rows * row_h;
+    }
+
+    let header_h = logo_h + 28 * k + ts::DISPLAY as i32 * k;
+    let gap = 36 * k;
+    let panel_h = pad + inner_h + pad;
+    let foot_h = k + 28 * k + help_h;
+    let stack_h = header_h + gap + panel_h + gap + foot_h;
+    // Optical centre: a little above the geometric middle.
+    let top = ((h - stack_h) * 45 / 100).max(32 * k);
+
+    crate::logo::draw(c, left, top, logo_w, p.panic_text);
+    let title_base = top + logo_h + 28 * k + ts::DISPLAY as i32 * k;
+    c.text(
+        PANIC_TITLE,
+        left * FP,
+        title_base * FP,
+        &display,
         p.panic_text,
     );
-    y = after / FP + 4 * k;
 
-    let muted = color_of(mix(rgb(p.panic_surface), rgb(p.panic_text), 175));
-    let small = Style {
-        size: ts::CAPTION * k as u32,
-        weight: ts::WEIGHT_REGULAR,
-        tracking: ts::TRACKING_BODY * 2,
-    };
-    c.text(s.location, x * FP, y * FP, &small, muted);
+    let panel = Rect::new(left, title_base + gap, content_w, panel_h);
+    c.fill_round_rect(panel, radius::LARGE as i32 * k, p.panic_surface, 255);
 
-    let help_y = card.y + card_h - pad;
-    let small_line = (ts::CAPTION * ts::LINE_HEIGHT / 1000) as i32 * k;
-    c.fill_rect(
-        Rect::new(x, help_y - 2 * small_line - 4 * k, card_w - 2 * pad, k),
-        p.line_on(p.panic_surface),
-    );
+    let ix = panel.x + pad;
+    let mut y = panel.y + pad;
+    let surface_muted = color_of(mix(rgb(p.panic_surface), rgb(p.panic_text), 175));
+    let surface_label = color_of(mix(rgb(p.panic_surface), rgb(p.panic_text), 140));
+    c.text(EXC_WHAT, ix * FP, y * FP, &label, surface_label);
+    if split {
+        c.text(
+            EXC_WHERE,
+            (ix + msg_w + col_gutter) * FP,
+            y * FP,
+            &label,
+            surface_label,
+        );
+    }
+    y += 22 * k;
+    let after_msg = c.text_wrapped(
+        message,
+        ix * FP,
+        y * FP,
+        msg_w * FP,
+        body_line * FP,
+        &body,
+        p.panic_text,
+    ) / FP;
+    if split {
+        c.text(
+            s.location,
+            (ix + msg_w + col_gutter) * FP,
+            y * FP,
+            &mono,
+            surface_muted,
+        );
+    }
+    y = after_msg;
+
+    if !s.location.is_empty() && !split {
+        y += 24 * k;
+        c.text(EXC_WHERE, ix * FP, y * FP, &label, surface_label);
+        y += 18 * k;
+        c.text(s.location, ix * FP, y * FP, &mono, surface_muted);
+        y += loc_h;
+    }
+
+    if let Some(exc) = s.exception {
+        y += 28 * k;
+        let facts = [
+            (EXC_VECTOR, exc.vector),
+            (EXC_ADDR, exc.addr),
+            (EXC_PC, exc.pc),
+        ];
+        let gutter = 12 * k;
+        let fact_w = (inner_w - 2 * gutter) / 3;
+        let tile = color_of(mix(rgb(p.panic_surface), rgb(p.panic_text), 16));
+        for (i, (name, val)) in facts.iter().enumerate() {
+            let x = ix + i as i32 * (fact_w + gutter);
+            c.fill_round_rect(
+                Rect::new(x, y, fact_w, fact_h),
+                radius::MEDIUM as i32 * k,
+                tile,
+                255,
+            );
+            c.text(
+                name,
+                (x + 14 * k) * FP,
+                (y + 16 * k) * FP,
+                &label,
+                surface_label,
+            );
+            let mut buf = [0u8; 16];
+            let hex = hex_u64(*val, &mut buf);
+            c.text(
+                hex,
+                (x + 14 * k) * FP,
+                (y + 16 * k + 22 * k) * FP,
+                &mono,
+                p.panic_text,
+            );
+        }
+        y += fact_h + 28 * k;
+        c.text(EXC_REGS, ix * FP, y * FP, &label, surface_label);
+        y += 22 * k;
+        for (i, r) in exc.regs.iter().enumerate() {
+            let col = i as i32 % cols;
+            let row = i as i32 / cols;
+            let x = ix + col * (inner_w / cols);
+            let ry = y + row * row_h;
+            c.text(r.name, x * FP, ry * FP, &mono, surface_muted);
+            let mut buf = [0u8; 16];
+            let hex = hex_u64(r.value, &mut buf);
+            c.text(
+                hex,
+                x * FP + name_col + 12 * k * FP,
+                ry * FP,
+                &mono,
+                p.panic_text,
+            );
+        }
+    }
+
+    let help_y = panel.y + panel.h + gap + 28 * k;
+    c.fill_rect(Rect::new(left, help_y - 28 * k, content_w, k), rule);
     c.text_wrapped(
-        if s.serial {
-            PANIC_HELP
-        } else {
-            PANIC_HELP_NO_SERIAL
-        },
-        x * FP,
-        (help_y - small_line) * FP,
-        text_w,
-        small_line * FP,
-        &small,
+        help,
+        left * FP,
+        help_y * FP,
+        content_w * FP,
+        help_line * FP,
+        &help_style,
         muted,
     );
 }
 
-trait LineOn {
-    fn line_on(&self, surface: Color) -> Color;
-}
-
-impl LineOn for tindr_design::Palette {
-    /// A hairline colour that is visible on `surface` in this palette.
-    fn line_on(&self, surface: Color) -> Color {
-        color_of(mix(rgb(surface), rgb(self.panic_text), 40))
+/// Vertical advance of [`Canvas::text_wrapped`] for `text` at `max_width`.
+fn wrap_advance(text: &str, style: &Style, max_width: i32, line_height: i32) -> i32 {
+    let mut y = 0;
+    for paragraph in text.split('\n') {
+        let mut line: Option<(usize, usize)> = None;
+        for word in paragraph.split(' ').filter(|w| !w.is_empty()) {
+            let ws = word.as_ptr() as usize - paragraph.as_ptr() as usize;
+            let we = ws + word.len();
+            line = match line {
+                None => Some((ws, we)),
+                Some((ls, _)) if tindr_font::measure(&paragraph[ls..we], style) <= max_width => {
+                    Some((ls, we))
+                }
+                Some(_) => {
+                    y += line_height;
+                    Some((ws, we))
+                }
+            };
+        }
+        y += line_height;
     }
+    y
 }
 
 /// What the screen console shows (the kernel log when there is no serial port).

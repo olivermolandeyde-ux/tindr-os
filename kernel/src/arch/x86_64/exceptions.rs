@@ -4,6 +4,7 @@
 use crate::trap::{self, Fault};
 use core::arch::asm;
 use core::mem::offset_of;
+use tindr_gfx::scenes::{ExceptionInfo, Reg};
 
 const GDT_NULL: u16 = 0;
 const GDT_CODE: u16 = 0x08;
@@ -388,7 +389,138 @@ extern "C" fn isr_handler(frame: &mut TrapFrame) {
         frame.rip = resume;
         return;
     }
-    trap::unexpected(frame.vector, addr, frame.rip, frame.error);
+    let kind = exception_kind(frame.vector);
+    let regs = [
+        Reg {
+            name: "rax",
+            value: frame.rax,
+        },
+        Reg {
+            name: "rbx",
+            value: frame.rbx,
+        },
+        Reg {
+            name: "rcx",
+            value: frame.rcx,
+        },
+        Reg {
+            name: "rdx",
+            value: frame.rdx,
+        },
+        Reg {
+            name: "rsi",
+            value: frame.rsi,
+        },
+        Reg {
+            name: "rdi",
+            value: frame.rdi,
+        },
+        Reg {
+            name: "rbp",
+            value: frame.rbp,
+        },
+        Reg {
+            name: "rsp",
+            value: frame.rsp,
+        },
+        Reg {
+            name: "r8",
+            value: frame.r8,
+        },
+        Reg {
+            name: "r9",
+            value: frame.r9,
+        },
+        Reg {
+            name: "r10",
+            value: frame.r10,
+        },
+        Reg {
+            name: "r11",
+            value: frame.r11,
+        },
+        Reg {
+            name: "r12",
+            value: frame.r12,
+        },
+        Reg {
+            name: "r13",
+            value: frame.r13,
+        },
+        Reg {
+            name: "r14",
+            value: frame.r14,
+        },
+        Reg {
+            name: "r15",
+            value: frame.r15,
+        },
+        Reg {
+            name: "rip",
+            value: frame.rip,
+        },
+        Reg {
+            name: "rflags",
+            value: frame.rflags,
+        },
+    ];
+    trap::unexpected(&ExceptionInfo {
+        kind,
+        vector: frame.vector,
+        addr,
+        pc: frame.rip,
+        regs: &regs,
+    });
+}
+
+fn exception_kind(vector: u64) -> &'static str {
+    match vector {
+        0 => "Deling på null",
+        6 => "Ugyldig instruksjon",
+        8 => "Dobbeltfeil",
+        13 => "Generell beskyttelse",
+        14 => "Sidefeil",
+        _ => "Unntak",
+    }
+}
+
+/// Sets the fixture GPRs and executes `ud2` (`test=exception-screen`).
+pub fn raise_exception_screen_test() -> ! {
+    // SAFETY: we never return; `ud2` is the undefined-opcode exception the test wants.
+    unsafe {
+        core::arch::asm!(
+            "mov rax, {rax}",
+            "mov rbx, {rbx}",
+            "mov rcx, {rcx}",
+            "mov rdx, {rdx}",
+            "mov rsi, {rsi}",
+            "mov rdi, {rdi}",
+            "mov r8, {r8}",
+            "mov r9, {r9}",
+            "mov r10, {r10}",
+            "mov r11, {r11}",
+            "mov r12, {r12}",
+            "mov r13, {r13}",
+            "mov r14, {r14}",
+            "mov r15, {r15}",
+            "ud2",
+            rax = const 0xA0A0_0000_0000_0001u64,
+            rbx = const 0xA0A0_0000_0000_0002u64,
+            rcx = const 0xA0A0_0000_0000_0003u64,
+            rdx = const 0xA0A0_0000_0000_0004u64,
+            rsi = const 0xA0A0_0000_0000_0005u64,
+            rdi = const 0xA0A0_0000_0000_0006u64,
+            r8 = const 0xA0A0_0000_0000_0008u64,
+            r9 = const 0xA0A0_0000_0000_0009u64,
+            r10 = const 0xA0A0_0000_0000_000Au64,
+            r11 = const 0xA0A0_0000_0000_000Bu64,
+            r12 = const 0xA0A0_0000_0000_000Cu64,
+            r13 = const 0xA0A0_0000_0000_000Du64,
+            r14 = const 0xA0A0_0000_0000_000Eu64,
+            r15 = const 0xA0A0_0000_0000_000Fu64,
+            options(noreturn),
+        );
+    }
 }
 
 core::arch::global_asm!(

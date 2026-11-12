@@ -41,6 +41,7 @@ pub const SCENES: &[&str] = &[
     "boot-screen",
     "panic",
     "panic-no-uart",
+    "exception-screen",
     "screen-console",
     "screen-log",
 ];
@@ -90,8 +91,39 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 message: PANIC_MESSAGE,
                 location: PANIC_LOCATION,
                 serial: name == "panic",
+                exception: None,
             },
         ),
+        "exception-screen" => {
+            let (kind, vector, regs) = match a {
+                Arch::X86_64 => (
+                    scenes::EXCEPTION_TEST_KIND_X86,
+                    scenes::EXCEPTION_TEST_VECTOR_X86,
+                    scenes::EXCEPTION_TEST_REGS_X86,
+                ),
+                Arch::Aarch64 => (
+                    scenes::EXCEPTION_TEST_KIND_A64,
+                    scenes::EXCEPTION_TEST_VECTOR_A64,
+                    scenes::EXCEPTION_TEST_REGS_A64,
+                ),
+            };
+            scenes::panic_screen(
+                &mut c,
+                &scenes::PanicScreen {
+                    appearance: Appearance::Dark,
+                    message: kind,
+                    location: "",
+                    serial: true,
+                    exception: Some(scenes::ExceptionInfo {
+                        kind,
+                        vector,
+                        addr: 0,
+                        pc: 0,
+                        regs,
+                    }),
+                },
+            )
+        }
         "screen-console" => {
             let mut lines = scenes::ConsoleLines::new();
             scenes::write_console_test(&mut lines).map_err(|e| e.to_string())?;

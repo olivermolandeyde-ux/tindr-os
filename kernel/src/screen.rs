@@ -173,6 +173,27 @@ pub fn console() {
 /// Caption of the screen console header.
 pub const CONSOLE_TITLE: &str = "logg";
 
+/// Draws the exception screen (vector, address, registers). Never blocks: if the screen
+/// is busy, the exception is only reported over serial.
+pub fn exception(info: &tindr_gfx::scenes::ExceptionInfo<'_>) {
+    if let Some(guard) = SCREEN.try_lock()
+        && let Some(s) = guard.as_ref()
+    {
+        with_canvas(s, |c| {
+            scenes::panic_screen(
+                c,
+                &scenes::PanicScreen {
+                    appearance: Appearance::Dark,
+                    message: info.kind,
+                    location: "",
+                    serial: crate::log::has_serial_nonblocking(),
+                    exception: Some(*info),
+                },
+            )
+        });
+    }
+}
+
 /// Draws the panic screen. Never blocks: if the screen is busy (a panic while drawing), the
 /// panic is only reported over serial.
 pub fn panic(message: &str, location: &str) {
@@ -187,6 +208,7 @@ pub fn panic(message: &str, location: &str) {
                     message,
                     location,
                     serial: crate::log::has_serial_nonblocking(),
+                    exception: None,
                 },
             )
         });
