@@ -7,6 +7,11 @@
 //! Only integer arithmetic is used, so the result is bit-identical on the host, in the x86-64
 //! kernel (no FPU use) and in the AArch64 kernel, which is what lets golden images match exactly.
 //! One design scales to any pixel size and stroke weight.
+//!
+//! Drawing goes through [`Typeface`] and [`FontStack`]: a primary face plus a
+//! fallback chain. Today [`system_fonts`] is Tindr Sans alone. When Oliver's
+//! custom font arrives it becomes the primary face, with Tindr Sans as fallback;
+//! call sites that already take a [`Typeface`] do not need to change.
 #![no_std]
 
 #[cfg(test)]
@@ -71,6 +76,149 @@ pub struct Style {
     pub weight: u32,
     /// Extra advance per glyph in thousandths of the size (may be negative).
     pub tracking: i32,
+}
+
+/// A typeface that can measure and draw glyphs.
+///
+/// Implement this for a new face and put it at the front of a [`FontStack`]
+/// with Tindr Sans as a fallback. The plot callback receives pixel coverage
+/// (1..=255); faces may rasterise however they like, as long as they use
+/// integer arithmetic so goldens stay bit-identical across architectures.
+pub trait Typeface {
+    /// Whether this face has a glyph for `c` (not counting a replacement glyph).
+    fn has_glyph(&self, c: char) -> bool;
+
+    /// Advance of `c` in 1/256 px, including tracking.
+    fn advance(&self, c: char, style: &Style) -> i32;
+
+    /// Draws `c` with its origin at (`x`, `baseline`) in 1/256 px.
+    fn draw_glyph(
+        &self,
+        c: char,
+        x: i32,
+        baseline: i32,
+        style: &Style,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    );
+
+    /// Width of `text` in 1/256 px (sum of advances, without the last glyph's tracking).
+    fn measure(&self, text: &str, style: &Style) -> i32 {
+        let tracking =
+            (i64::from(style.tracking) * i64::from(style.size) * i64::from(FP) / 1000) as i32;
+        let total: i32 = text.chars().map(|c| self.advance(c, style)).sum();
+        if text.is_empty() { 0 } else { total - tracking }
+    }
+
+    /// Draws `text` starting at (`x`, `baseline`) in 1/256 px; returns the pen afterwards.
+    fn draw_text(
+        &self,
+        text: &str,
+        x: i32,
+        baseline: i32,
+        style: &Style,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    ) -> i32 {
+        let mut pen = x;
+        for c in text.chars() {
+            if c != ' ' {
+                self.draw_glyph(c, pen, baseline, style, plot);
+            }
+            pen += self.advance(c, style);
+        }
+        pen
+    }
+}
+
+/// Tindr Sans, always available and the fallback of [`system_fonts`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TindrSans;
+
+/// The Tindr Sans typeface.
+pub const TINDR_SANS: TindrSans = TindrSans;
+
+impl Typeface for TindrSans {
+    fn has_glyph(&self, c: char) -> bool {
+        lookup(c).is_some()
+    }
+
+    fn advance(&self, c: char, style: &Style) -> i32 {
+        advance(c, style)
+    }
+
+    fn draw_glyph(
+        &self,
+        c: char,
+        x: i32,
+        baseline: i32,
+        style: &Style,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    ) {
+        draw_glyph(c, x, baseline, style, plot);
+    }
+}
+
+/// A primary typeface plus a fallback chain. A character is taken from the first
+/// face that has it; if none do, the last fallback (or the primary, if the
+/// chain is empty) draws its replacement glyph.
+#[derive(Clone, Copy)]
+pub struct FontStack<'a> {
+    pub primary: &'a dyn Typeface,
+    pub fallbacks: &'a [&'a dyn Typeface],
+}
+
+impl core::fmt::Debug for FontStack<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FontStack")
+            .field("fallbacks", &self.fallbacks.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> FontStack<'a> {
+    pub const fn new(primary: &'a dyn Typeface, fallbacks: &'a [&'a dyn Typeface]) -> Self {
+        FontStack { primary, fallbacks }
+    }
+
+    /// The face that should draw `c`.
+    pub fn face_for(&self, c: char) -> &'a dyn Typeface {
+        if self.primary.has_glyph(c) {
+            return self.primary;
+        }
+        for face in self.fallbacks {
+            if face.has_glyph(c) {
+                return *face;
+            }
+        }
+        *self.fallbacks.last().unwrap_or(&self.primary)
+    }
+}
+
+impl Typeface for FontStack<'_> {
+    fn has_glyph(&self, c: char) -> bool {
+        self.primary.has_glyph(c) || self.fallbacks.iter().any(|f| f.has_glyph(c))
+    }
+
+    fn advance(&self, c: char, style: &Style) -> i32 {
+        self.face_for(c).advance(c, style)
+    }
+
+    fn draw_glyph(
+        &self,
+        c: char,
+        x: i32,
+        baseline: i32,
+        style: &Style,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    ) {
+        self.face_for(c).draw_glyph(c, x, baseline, style, plot);
+    }
+}
+
+/// The fonts used to draw UI text. Today this is Tindr Sans alone. When the
+/// custom primary font arrives, this becomes that face with Tindr Sans as the
+/// fallback: `FontStack::new(&PRIMARY, &[&TINDR_SANS])`.
+pub fn system_fonts() -> FontStack<'static> {
+    FontStack::new(&TINDR_SANS, &[])
 }
 
 /// Quarter font units to 1/256 px at `size`.
@@ -146,7 +294,7 @@ pub fn draw_glyph(
     x: i32,
     baseline: i32,
     style: &Style,
-    plot: &mut impl FnMut(i32, i32, u8),
+    plot: &mut (impl FnMut(i32, i32, u8) + ?Sized),
 ) {
     let g = glyph(c);
     let segs = g.segments();
@@ -219,7 +367,7 @@ pub fn draw_text(
     x: i32,
     baseline: i32,
     style: &Style,
-    plot: &mut impl FnMut(i32, i32, u8),
+    plot: &mut (impl FnMut(i32, i32, u8) + ?Sized),
 ) -> i32 {
     let mut pen = x;
     for c in text.chars() {

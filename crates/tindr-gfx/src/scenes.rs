@@ -15,7 +15,7 @@ pub struct BootScreen<'a> {
     pub progress: u32,
 }
 
-/// The line under the wordmark: Norwegian letters, so a broken font shows at once.
+/// The line under the mark: Norwegian letters, so a broken font shows at once.
 pub const TAGLINE: &str = "Blåbærsyltetøy æøå ÆØÅ";
 
 /// Far and near ridge lines, as thousandths of (width, height). Drawn for Tindr: a calm
@@ -80,25 +80,41 @@ pub fn boot_screen(c: &mut Canvas<'_>, s: &BootScreen<'_>) {
         255,
     );
 
-    // Wordmark, tagline and progress, centred a little above the middle.
+    // Official mark (two notched peaks), a smaller wordmark, the tagline and the
+    // progress bar, as a centred lockup in the sky above the ridges.
     let cx = w * FP / 2;
+    let logo_w = 420 * k;
+    let logo_h = crate::logo::height_for_width(logo_w);
     let mark = Style {
-        size: ts::HERO * k as u32,
+        size: ts::DISPLAY * k as u32,
         weight: ts::WEIGHT_MEDIUM,
         tracking: ts::TRACKING_DISPLAY,
     };
-    let base = h * 40 / 100;
-    c.text_centred("Tindr", cx, base * FP, &mark, p.text);
     let tag = Style {
         size: ts::TITLE * k as u32,
         weight: ts::WEIGHT_REGULAR,
         tracking: ts::TRACKING_BODY,
     };
-    let tag_base = base + 44 * k;
+    let gap_logo = 36 * k;
+    let gap_tag = 20 * k;
+    let gap_bar = 36 * k;
+    let mark_h = ts::DISPLAY as i32 * k;
+    let tag_h = ts::TITLE as i32 * k;
+    let bar_h = 4 * k;
+    let stack_h = logo_h + gap_logo + mark_h + gap_tag + tag_h + gap_bar + bar_h;
+    // Optical centre of the lockup, a little above the middle of the screen and
+    // well clear of the far ridge (~71 % down).
+    let mid = h * 38 / 100;
+    let logo_top = mid - stack_h / 2;
+    crate::logo::draw(c, w / 2 - logo_w / 2, logo_top, logo_w, p.text);
+
+    let mark_base = logo_top + logo_h + gap_logo + mark_h;
+    c.text_centred("Tindr", cx, mark_base * FP, &mark, p.text);
+    let tag_base = mark_base + gap_tag + tag_h;
     c.text_centred(TAGLINE, cx, tag_base * FP, &tag, p.text_muted);
 
     let bar_w = 200 * k;
-    let bar = Rect::new(w / 2 - bar_w / 2, tag_base + 40 * k, bar_w, 4 * k);
+    let bar = Rect::new(w / 2 - bar_w / 2, tag_base + gap_bar, bar_w, bar_h);
     c.fill_round_rect(bar, 2 * k, p.line, 255);
     let filled = bar_w * s.progress.min(1000) as i32 / 1000;
     if filled > 0 {

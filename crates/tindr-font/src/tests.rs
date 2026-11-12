@@ -229,3 +229,71 @@ fn fuzz_glyph_parser_never_panics() {
     }
     assert!(ok > 0 && err > 0, "ok {ok}, err {err}");
 }
+
+/// A stub face that only has 'A', used to prove the fallback chain.
+struct OnlyA;
+
+impl Typeface for OnlyA {
+    fn has_glyph(&self, c: char) -> bool {
+        c == 'A'
+    }
+
+    fn advance(&self, c: char, style: &Style) -> i32 {
+        if c == 'A' {
+            (style.size as i32) * FP
+        } else {
+            0
+        }
+    }
+
+    fn draw_glyph(
+        &self,
+        c: char,
+        x: i32,
+        baseline: i32,
+        _style: &Style,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    ) {
+        if c == 'A' {
+            plot(x / FP, baseline / FP, 255);
+        }
+    }
+}
+
+#[test]
+fn font_stack_uses_primary_then_falls_back() {
+    let stack = FontStack::new(&OnlyA, &[&TINDR_SANS]);
+    assert!(stack.has_glyph('A'));
+    assert!(stack.has_glyph('B'));
+    assert!(stack.has_glyph('æ'));
+    assert!(!stack.has_glyph('\u{1F600}'));
+    assert!(core::ptr::eq(
+        stack.face_for('A') as *const dyn Typeface,
+        &OnlyA as *const dyn Typeface
+    ));
+    assert!(core::ptr::eq(
+        stack.face_for('B') as *const dyn Typeface,
+        &TINDR_SANS as *const dyn Typeface
+    ));
+
+    let style = Style {
+        size: 16,
+        weight: 80,
+        tracking: 0,
+    };
+    // 'A' comes from OnlyA (advance = size * FP); 'B' from Tindr Sans.
+    let mixed = stack.measure("AB", &style);
+    let just_b = TINDR_SANS.measure("B", &style);
+    assert_eq!(mixed, 16 * FP + just_b);
+
+    // With no fallbacks, missing characters go to the primary (which may draw
+    // nothing). The system stack today is Tindr Sans alone and already maps
+    // missing glyphs to U+FFFD.
+    let primary_only = FontStack::new(&OnlyA, &[]);
+    assert!(!primary_only.has_glyph('B'));
+    assert_eq!(primary_only.measure("A", &style), 16 * FP);
+    assert_eq!(
+        system_fonts().measure("Tindr", &style),
+        measure("Tindr", &style)
+    );
+}

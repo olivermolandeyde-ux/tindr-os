@@ -128,3 +128,20 @@
   pass: write-to-code and execute-from-data fault, then the test continues.
 - Next: T7 exception screen, then timers. Oliver's official mountain logo will go on
   the boot screen in this same session after T4–T6 are committed.
+
+## 2026-11-12 Session 6 continued (official mark and font stack)
+- Oliver's official Tindr logo (two white mountain peaks, 1536×1024 RGBA, transparent
+  ground) is in `assets/brand/` with a tight crop. He owns it and licenses it
+  Apache-2.0 with the project (D31, `docs/third-party.md`). The peaks are not plain
+  triangles: each is a concave hexagon (a chevron with a V-shaped notch), with a
+  gap between them. Vertices were fitted to the long edges of the artwork and are
+  drawn by `Canvas::fill_polygon` in our own integer rasteriser, so the mark is
+  crisp at any size. The boot screen uses it as the hero of the lockup, white on
+  the dark sky, with a smaller "Tindr" wordmark, the tagline and the progress bar
+  beneath, and generous spacing above the ridges. `boot-screen` goldens on both
+  arches were updated from the official host render (D21).
+- The text API is now a `Typeface` trait plus a `FontStack` (primary and fallbacks).
+  `system_fonts()` is Tindr Sans alone today; when Oliver's custom font arrives it
+  becomes the primary face with Tindr Sans as fallback (D32). The font itself is
+  not implemented yet.
+- Next: T7 exception screen, then timers.

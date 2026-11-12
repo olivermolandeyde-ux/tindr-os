@@ -341,3 +341,31 @@ the stack from a callee-saved register: `call`/`blr` push or overwrite the retur
 address before the target fetch faults, so resuming at the label with the
 unadjusted stack looks like "the execute did not fault". Unexpected exceptions
 log with the non-blocking panic writer so they cannot deadlock on the serial lock.
+
+## 2026-11-12 D31: Official Tindr mark, drawn as vectors
+Oliver designed the official Tindr logo: two white mountain peaks on a
+transparent ground (`assets/brand/tindr-logo.png`, 1536×1024 RGBA, plus a tight
+crop). He owns the artwork and licenses it with the project under Apache-2.0.
+Options: (a) blit a build-time alpha bitmap of the PNG, (b) treat the peaks as
+two plain triangles, (c) fit the long edges of the artwork and draw the resulting
+polygons in our own rasteriser. Choice: (c). The mark is not two triangles: each
+peak is a concave hexagon (a chevron with a V-shaped notch), with a gap of
+background between them. The vertices live in `tindr-gfx` in source-pixel
+hundredths; `Canvas::fill_polygon` fills them with the same integer anti-aliasing
+as the other primitives, so the mark is crisp at any size and goldens stay
+bit-identical across host, x86-64 and AArch64. The PNGs stay in the tree as the
+archival original. The boot screen uses the mark as the hero of the lockup,
+white (`text`) on the dark sky, with a smaller "Tindr" wordmark, the tagline and
+the progress bar beneath, and generous spacing above the ridges.
+
+## 2026-11-12 D32: Text API is a typeface plus a fallback chain
+Oliver is making a custom font that will become the primary system face, with
+Tindr Sans as fallback. Options: (a) keep `tindr_font::draw_text` wired to Tindr
+Sans and swap the insides later, (b) introduce a `Typeface` trait and a
+`FontStack` (primary plus fallbacks) now, and have the canvas text helpers take
+one, while today's `system_fonts()` is still Tindr Sans alone. Choice: (b). A
+character is taken from the first face that has it; if none do, the last fallback
+draws its replacement glyph. The custom font does not have to land before this
+works: adding it later is `FontStack::new(&PRIMARY, &[&TINDR_SANS])` inside
+`system_fonts`, plus any call site that already passes a stack. Rasterisation
+stays integer-only (D21).

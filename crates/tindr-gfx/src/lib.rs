@@ -9,12 +9,13 @@
 #[cfg(test)]
 extern crate std;
 pub mod log_lines;
+pub mod logo;
 pub mod scenes;
 #[cfg(test)]
 mod tests;
 
 pub use tindr_design::Color;
-pub use tindr_font::{FP, Style};
+pub use tindr_font::{FP, FontStack, Style, Typeface, system_fonts};
 
 /// Framebuffer pixel layouts (32 bits per pixel).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +70,20 @@ pub fn mix(bg: u32, fg: u32, a: u8) -> u32 {
 /// Integer square root (floor).
 pub fn isqrt(v: i64) -> i64 {
     if v <= 0 { 0 } else { (v as u64).isqrt() as i64 }
+}
+
+/// Distance from (`px`, `py`) to the segment (`ax`, `ay`)–(`bx`, `by`).
+fn dist_to_seg(px: i64, py: i64, ax: i64, ay: i64, bx: i64, by: i64) -> i64 {
+    let (dx, dy) = (bx - ax, by - ay);
+    let (rx, ry) = (px - ax, py - ay);
+    let len2 = dx * dx + dy * dy;
+    if len2 == 0 {
+        return isqrt(rx * rx + ry * ry);
+    }
+    let t = (rx * dx + ry * dy).clamp(0, len2);
+    let (qx, qy) = (dx * t / len2, dy * t / len2);
+    let (ex, ey) = (rx - qx, ry - qy);
+    isqrt(ex * ex + ey * ey)
 }
 
 /// A rectangle in pixels.
@@ -328,10 +343,89 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Fills the polygon `pts` (1/256 px, last edge closes to the first), anti-aliased.
+    /// Fewer than three vertices is a no-op. Uses a non-zero winding rule.
+    pub fn fill_polygon(&mut self, pts: &[(i32, i32)], color: Color, alpha: u8) {
+        if pts.len() < 3 || alpha == 0 {
+            return;
+        }
+        let fp = i64::from(FP);
+        let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+        for &(x, y) in pts {
+            x0 = x0.min(i64::from(x));
+            y0 = y0.min(i64::from(y));
+            x1 = x1.max(i64::from(x));
+            y1 = y1.max(i64::from(y));
+        }
+        // Expand by half a pixel so the AA fringe is not clipped.
+        x0 -= fp / 2;
+        y0 -= fp / 2;
+        x1 += fp / 2;
+        y1 += fp / 2;
+        let (cw, ch) = (i64::from(self.width), i64::from(self.height));
+        let clamp_x = |v: i64| v.div_euclid(fp).clamp(0, cw - 1);
+        let clamp_y = |v: i64| v.div_euclid(fp).clamp(0, ch - 1);
+        let px0 = clamp_x(x0);
+        let px1 = clamp_x(x1);
+        let py0 = clamp_y(y0);
+        let py1 = clamp_y(y1);
+        for py in py0..=py1 {
+            for px in px0..=px1 {
+                let (cx, cy) = (px * fp + fp / 2, py * fp + fp / 2);
+                let mut best = i64::MAX;
+                let mut wind = 0i32;
+                let n = pts.len();
+                for i in 0..n {
+                    let (ax, ay) = (i64::from(pts[i].0), i64::from(pts[i].1));
+                    let (bx, by) = (i64::from(pts[(i + 1) % n].0), i64::from(pts[(i + 1) % n].1));
+                    best = best.min(dist_to_seg(cx, cy, ax, ay, bx, by));
+                    if ay == by {
+                        continue;
+                    }
+                    let upward = ay <= cy && by > cy;
+                    let downward = by <= cy && ay > cy;
+                    if !(upward || downward) {
+                        continue;
+                    }
+                    let xint = ax + (cy - ay) * (bx - ax) / (by - ay);
+                    if xint > cx {
+                        wind += if upward { 1 } else { -1 };
+                    }
+                }
+                let sdf = if wind != 0 { -best } else { best };
+                let cov = (fp / 2 - sdf).clamp(0, fp);
+                if cov > 0 {
+                    self.blend(
+                        px as i32,
+                        py as i32,
+                        color,
+                        (cov * i64::from(alpha) / fp) as u8,
+                    );
+                }
+            }
+        }
+    }
+
     /// Draws `text` with its left end at `x` and baseline at `baseline` (1/256 px).
     /// Returns the pen position after the text.
+    ///
+    /// Uses [`system_fonts`]. Prefer [`Self::text_with`] when a primary font plus
+    /// fallback chain should be selected explicitly.
     pub fn text(&mut self, text: &str, x: i32, baseline: i32, style: &Style, color: Color) -> i32 {
-        tindr_font::draw_text(text, x, baseline, style, &mut |px, py, a| {
+        self.text_with(&system_fonts(), text, x, baseline, style, color)
+    }
+
+    /// Like [`Self::text`], but drawn with `fonts` (a typeface or a [`FontStack`]).
+    pub fn text_with(
+        &mut self,
+        fonts: &impl Typeface,
+        text: &str,
+        x: i32,
+        baseline: i32,
+        style: &Style,
+        color: Color,
+    ) -> i32 {
+        fonts.draw_text(text, x, baseline, style, &mut |px, py, a| {
             self.blend(px, py, color, a)
         })
     }
@@ -345,9 +439,22 @@ impl<'a> Canvas<'a> {
         style: &Style,
         color: Color,
     ) {
-        let w = tindr_font::measure(text, style);
+        self.text_centred_with(&system_fonts(), text, centre_x, baseline, style, color);
+    }
+
+    /// Like [`Self::text_centred`], but drawn with `fonts`.
+    pub fn text_centred_with(
+        &mut self,
+        fonts: &impl Typeface,
+        text: &str,
+        centre_x: i32,
+        baseline: i32,
+        style: &Style,
+        color: Color,
+    ) {
+        let w = fonts.measure(text, style);
         let x = (centre_x - w / 2) / FP * FP;
-        self.text(text, x, baseline, style, color);
+        self.text_with(fonts, text, x, baseline, style, color);
     }
 
     /// Draws `text` word-wrapped to `max_width` (1/256 px), lines `line_height` apart.
@@ -355,6 +462,31 @@ impl<'a> Canvas<'a> {
     #[allow(clippy::too_many_arguments)]
     pub fn text_wrapped(
         &mut self,
+        text: &str,
+        x: i32,
+        baseline: i32,
+        max_width: i32,
+        line_height: i32,
+        style: &Style,
+        color: Color,
+    ) -> i32 {
+        self.text_wrapped_with(
+            &system_fonts(),
+            text,
+            x,
+            baseline,
+            max_width,
+            line_height,
+            style,
+            color,
+        )
+    }
+
+    /// Like [`Self::text_wrapped`], but drawn with `fonts`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn text_wrapped_with(
+        &mut self,
+        fonts: &impl Typeface,
         text: &str,
         x: i32,
         baseline: i32,
@@ -372,20 +504,18 @@ impl<'a> Canvas<'a> {
                 let we = ws + word.len();
                 line = match line {
                     None => Some((ws, we)),
-                    Some((ls, _))
-                        if tindr_font::measure(&paragraph[ls..we], style) <= max_width =>
-                    {
+                    Some((ls, _)) if fonts.measure(&paragraph[ls..we], style) <= max_width => {
                         Some((ls, we))
                     }
                     Some((ls, le)) => {
-                        self.text(&paragraph[ls..le], x, y, style, color);
+                        self.text_with(fonts, &paragraph[ls..le], x, y, style, color);
                         y += line_height;
                         Some((ws, we))
                     }
                 };
             }
             if let Some((ls, le)) = line {
-                self.text(&paragraph[ls..le], x, y, style, color);
+                self.text_with(fonts, &paragraph[ls..le], x, y, style, color);
             }
             y += line_height;
         }
