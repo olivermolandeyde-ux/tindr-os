@@ -145,3 +145,12 @@
   becomes the primary face with Tindr Sans as fallback (D32). The font itself is
   not implemented yet.
 - Next: T7 exception screen, then timers.
+
+## 2026-11-12 Session 7 started (polygon AA, then T7)
+- The official mark's diagonals showed visible stair-steps: `Canvas::fill_polygon`
+  anti-aliased with a single signed-distance sample at the pixel centre, which
+  is a poor estimate of area coverage. Edges are now filled with 8×8 integer
+  coverage (interiors stay a cheap winding test). A host test checks that a
+  non-45° diagonal produces a ramp of partial shades. `boot-screen` goldens on
+  both arches were updated from the official host render (D21).
+- Next: T7 exception screen (and a tighter panic layout), then timers.

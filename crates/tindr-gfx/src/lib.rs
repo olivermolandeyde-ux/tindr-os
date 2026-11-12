@@ -86,6 +86,44 @@ fn dist_to_seg(px: i64, py: i64, ax: i64, ay: i64, bx: i64, by: i64) -> i64 {
     isqrt(ex * ex + ey * ey)
 }
 
+/// Non-zero winding of `pts` about (`x`, `y`), both in 1/256 px.
+fn winding(pts: &[(i32, i32)], x: i64, y: i64) -> i32 {
+    let mut wind = 0i32;
+    let n = pts.len();
+    for i in 0..n {
+        let (ax, ay) = (i64::from(pts[i].0), i64::from(pts[i].1));
+        let (bx, by) = (i64::from(pts[(i + 1) % n].0), i64::from(pts[(i + 1) % n].1));
+        if ay == by {
+            continue;
+        }
+        let upward = ay <= y && by > y;
+        let downward = by <= y && ay > y;
+        if !(upward || downward) {
+            continue;
+        }
+        let xint = ax + (y - ay) * (bx - ax) / (by - ay);
+        if xint > x {
+            wind += if upward { 1 } else { -1 };
+        }
+    }
+    wind
+}
+
+/// Winding and distance to the nearest edge, from a point in 1/256 px.
+fn wind_and_dist(pts: &[(i32, i32)], x: i64, y: i64) -> (i32, i64) {
+    let mut best = i64::MAX;
+    let n = pts.len();
+    for i in 0..n {
+        let (ax, ay) = (i64::from(pts[i].0), i64::from(pts[i].1));
+        let (bx, by) = (i64::from(pts[(i + 1) % n].0), i64::from(pts[(i + 1) % n].1));
+        best = best.min(dist_to_seg(x, y, ax, ay, bx, by));
+    }
+    (winding(pts, x, y), best)
+}
+
+/// Sub-pixel grid for polygon coverage (8×8 = 64 steps).
+const POLY_AA: i64 = 8;
+
 /// A rectangle in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -343,8 +381,9 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    /// Fills the polygon `pts` (1/256 px, last edge closes to the first), anti-aliased.
-    /// Fewer than three vertices is a no-op. Uses a non-zero winding rule.
+    /// Fills the polygon `pts` (1/256 px, last edge closes to the first), anti-aliased
+    /// with 8×8 integer coverage along the edges. Fewer than three vertices is a
+    /// no-op. Uses a non-zero winding rule.
     pub fn fill_polygon(&mut self, pts: &[(i32, i32)], color: Color, alpha: u8) {
         if pts.len() < 3 || alpha == 0 {
             return;
@@ -357,11 +396,11 @@ impl<'a> Canvas<'a> {
             x1 = x1.max(i64::from(x));
             y1 = y1.max(i64::from(y));
         }
-        // Expand by half a pixel so the AA fringe is not clipped.
-        x0 -= fp / 2;
-        y0 -= fp / 2;
-        x1 += fp / 2;
-        y1 += fp / 2;
+        // Expand by one pixel so the AA fringe is not clipped.
+        x0 -= fp;
+        y0 -= fp;
+        x1 += fp;
+        y1 += fp;
         let (cw, ch) = (i64::from(self.width), i64::from(self.height));
         let clamp_x = |v: i64| v.div_euclid(fp).clamp(0, cw - 1);
         let clamp_y = |v: i64| v.div_euclid(fp).clamp(0, ch - 1);
@@ -369,38 +408,31 @@ impl<'a> Canvas<'a> {
         let px1 = clamp_x(x1);
         let py0 = clamp_y(y0);
         let py1 = clamp_y(y1);
+        let samples = POLY_AA * POLY_AA;
         for py in py0..=py1 {
             for px in px0..=px1 {
                 let (cx, cy) = (px * fp + fp / 2, py * fp + fp / 2);
-                let mut best = i64::MAX;
-                let mut wind = 0i32;
-                let n = pts.len();
-                for i in 0..n {
-                    let (ax, ay) = (i64::from(pts[i].0), i64::from(pts[i].1));
-                    let (bx, by) = (i64::from(pts[(i + 1) % n].0), i64::from(pts[(i + 1) % n].1));
-                    best = best.min(dist_to_seg(cx, cy, ax, ay, bx, by));
-                    if ay == by {
-                        continue;
+                let (wind, best) = wind_and_dist(pts, cx, cy);
+                // Further than one pixel from every edge: the whole pixel is uniform.
+                if best >= fp {
+                    if wind != 0 {
+                        self.blend(px as i32, py as i32, color, alpha);
                     }
-                    let upward = ay <= cy && by > cy;
-                    let downward = by <= cy && ay > cy;
-                    if !(upward || downward) {
-                        continue;
-                    }
-                    let xint = ax + (cy - ay) * (bx - ax) / (by - ay);
-                    if xint > cx {
-                        wind += if upward { 1 } else { -1 };
+                    continue;
+                }
+                let mut inside = 0i64;
+                for sy in 0..POLY_AA {
+                    let sy_c = py * fp + (sy * 2 + 1) * fp / (2 * POLY_AA);
+                    for sx in 0..POLY_AA {
+                        let sx_c = px * fp + (sx * 2 + 1) * fp / (2 * POLY_AA);
+                        if winding(pts, sx_c, sy_c) != 0 {
+                            inside += 1;
+                        }
                     }
                 }
-                let sdf = if wind != 0 { -best } else { best };
-                let cov = (fp / 2 - sdf).clamp(0, fp);
-                if cov > 0 {
-                    self.blend(
-                        px as i32,
-                        py as i32,
-                        color,
-                        (cov * i64::from(alpha) / fp) as u8,
-                    );
+                if inside > 0 {
+                    let a = (inside * i64::from(alpha) + samples / 2) / samples;
+                    self.blend(px as i32, py as i32, color, a as u8);
                 }
             }
         }

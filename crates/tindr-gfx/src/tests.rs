@@ -188,6 +188,43 @@ fn fill_polygon_is_solid_inside_and_empty_outside() {
 }
 
 #[test]
+fn fill_polygon_diagonals_have_a_coverage_ramp() {
+    // A long diagonal that is not 45° (so it is not phase-locked to the pixel
+    // grid) must show a ramp of partial shades, not a 1-bit staircase.
+    let (w, h) = (96, 80);
+    let mut b = vec![0u32; w * h];
+    let mut c = canvas(&mut b, w as u32, h as u32);
+    c.fill(Color::rgb(0, 0, 0));
+    let tri = [(6 * FP, 74 * FP), (90 * FP, 12 * FP), (90 * FP, 74 * FP)];
+    c.fill_polygon(&tri, Color::rgb(255, 255, 255), 255);
+    assert_eq!(c.get(80, 60), Some(0x00FF_FFFF));
+    assert_eq!(c.get(5, 5), Some(0));
+    let mut shades: std::vec::Vec<u32> = b
+        .iter()
+        .copied()
+        .filter(|&p| p > 0 && p < 0x00FF_FFFF)
+        .collect();
+    shades.sort_unstable();
+    shades.dedup();
+    assert!(
+        shades.len() >= 8,
+        "diagonal should show a coverage ramp, got {} shades: {shades:?}",
+        shades.len()
+    );
+    let lum = |p: u32| p & 0xFF;
+    assert!(
+        lum(shades[0]) < 80,
+        "darkest step too bright: {:#x}",
+        shades[0]
+    );
+    assert!(
+        lum(*shades.last().unwrap()) > 175,
+        "lightest step too dark: {:#x}",
+        shades.last().unwrap()
+    );
+}
+
+#[test]
 fn logo_draws_two_separate_white_peaks() {
     let (w, h) = (420, crate::logo::height_for_width(420));
     assert!(h > 100 && h < 250, "unexpected aspect: {w}x{h}");
