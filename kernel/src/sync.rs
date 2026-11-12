@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A minimal spin lock. Correct on any number of CPUs.
 //!
-//! [`SpinLock::lock`] leaves interrupts alone and is for state no interrupt handler
-//! touches. State that a handler also takes (the scheduler) must use
-//! [`SpinLock::lock_irq`], which masks local interrupts for as long as the guard lives:
-//! otherwise a handler that interrupts the holder on the same CPU spins forever.
+//! [`SpinLock`] leaves interrupts alone and is for state no interrupt handler touches.
+//! State that a handler also takes (the scheduler) lives in an [`IrqSpinLock`], whose
+//! only way in masks local interrupts for as long as the guard lives: otherwise a
+//! handler that interrupts the holder on the same CPU spins forever. The type makes
+//! the unmasked lock unreachable for such state, so the rule cannot be forgotten at
+//! one call site.
 
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
@@ -43,7 +45,7 @@ impl<T> SpinLock<T> {
 
     /// Masks local interrupts, then takes the lock. The guard restores the previous
     /// interrupt state after it releases the lock, so nested guards unwind correctly.
-    pub fn lock_irq(&self) -> Guard<'_, T> {
+    fn lock_irq(&self) -> Guard<'_, T> {
         let was_enabled = crate::arch::irq_save();
         let mut g = self.lock();
         g.irq = Some(was_enabled);
@@ -90,5 +92,20 @@ impl<T> Drop for Guard<'_, T> {
         if let Some(was_enabled) = self.irq {
             crate::arch::irq_restore(was_enabled);
         }
+    }
+}
+
+/// A spin lock for state that interrupt handlers also use. It can only be taken with
+/// local interrupts masked; the guard restores the previous interrupt state.
+#[derive(Debug)]
+pub struct IrqSpinLock<T>(SpinLock<T>);
+
+impl<T> IrqSpinLock<T> {
+    pub const fn new(value: T) -> Self {
+        Self(SpinLock::new(value))
+    }
+
+    pub fn lock(&self) -> Guard<'_, T> {
+        self.0.lock_irq()
     }
 }

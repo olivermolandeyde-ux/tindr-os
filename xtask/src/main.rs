@@ -279,6 +279,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "sched-lock",
+        payload: Payload::Tindr {
+            cmdline: "test=sched-lock",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "image-boot",
         payload: Payload::SystemImage {
             expect: "Tindr is up; memory is online, halting.",

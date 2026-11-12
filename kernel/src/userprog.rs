@@ -11,14 +11,23 @@
 //! - **probe**: makes an unknown syscall and checks for the error value, reports
 //!   [`PROBE_OK`], then exits. Anything after the `exit` (or a wrong error value)
 //!   reports [`PROBE_BAD`] forever.
+//! - **fault**: one store to address 0, which is never mapped.
+//! - **yield**: writes [`YIELD_MSG`], calls `yield`, and repeats without spinning.
 
-use tindr_sched::{SYS_EXIT, SYS_WRITE};
+use tindr_sched::{SYS_EXIT, SYS_WRITE, SYS_YIELD};
 
 /// Recognised names written by the four looping Weaves (`qemu:weaves`).
 pub const NAMES: [&str; 4] = ["alfa", "brav", "char", "delta"];
 
 /// Name of the Weave that is expected to die in `qemu:weave-crash`.
 pub const CRASH_NAME: &str = "crash";
+
+/// Name of the Weave that is killed for a page fault in `qemu:weave-crash`.
+pub const FAULT_NAME: &str = "fault";
+
+/// Name of the Weave that yields in `qemu:syscalls`, and what it writes each round.
+pub const YIELD_NAME: &str = "yielder";
+pub const YIELD_MSG: &str = "yield";
 
 /// Name of the Weave that probes the syscall table in `qemu:syscalls`.
 pub const PROBE_NAME: &str = "probe";
@@ -33,7 +42,8 @@ pub const UNKNOWN_SYSCALL: u64 = 99;
 core::arch::global_asm!(
     ".pushsection .rodata.userprog, \"a\"",
     ".globl USER_LOOP_START, USER_LOOP_END, USER_CRASH_START, USER_CRASH_END",
-    ".globl USER_PROBE_START, USER_PROBE_END",
+    ".globl USER_PROBE_START, USER_PROBE_END, USER_FAULT_START, USER_FAULT_END",
+    ".globl USER_YIELD_START, USER_YIELD_END",
     "USER_LOOP_START:",
     "mov eax, {write}",
     "mov rdi, r12",
@@ -70,9 +80,26 @@ core::arch::global_asm!(
     "user_probe_bad_msg:",
     ".ascii \"probe-bad\"",
     "USER_PROBE_END:",
+    "USER_FAULT_START:",
+    "xor eax, eax",
+    "mov byte ptr [rax], al",
+    "USER_FAULT_END:",
+    "USER_YIELD_START:",
+    "mov eax, {write}",
+    "lea rdi, [rip + user_yield_msg]",
+    "mov esi, {yield_len}",
+    "syscall",
+    "mov eax, {yield_}",
+    "syscall",
+    "jmp USER_YIELD_START",
+    "user_yield_msg:",
+    ".ascii \"yield\"",
+    "USER_YIELD_END:",
     ".popsection",
     write = const SYS_WRITE,
     exit = const SYS_EXIT,
+    yield_ = const SYS_YIELD,
+    yield_len = const YIELD_MSG.len(),
     unknown = const UNKNOWN_SYSCALL,
     ok_len = const PROBE_OK.len(),
     bad_len = const PROBE_BAD.len(),
@@ -83,7 +110,8 @@ core::arch::global_asm!(
     ".pushsection .rodata.userprog, \"a\"",
     ".balign 4",
     ".globl USER_LOOP_START, USER_LOOP_END, USER_CRASH_START, USER_CRASH_END",
-    ".globl USER_PROBE_START, USER_PROBE_END",
+    ".globl USER_PROBE_START, USER_PROBE_END, USER_FAULT_START, USER_FAULT_END",
+    ".globl USER_YIELD_START, USER_YIELD_END",
     "USER_LOOP_START:",
     "mov x8, #{write}",
     "mov x0, x19",
@@ -122,9 +150,27 @@ core::arch::global_asm!(
     ".ascii \"probe-bad\"",
     ".balign 4",
     "USER_PROBE_END:",
+    "USER_FAULT_START:",
+    "mov x0, #0",
+    "strb w0, [x0]",
+    "USER_FAULT_END:",
+    "USER_YIELD_START:",
+    "mov x8, #{write}",
+    "adr x0, user_yield_msg",
+    "mov x1, #{yield_len}",
+    "svc #0",
+    "mov x8, #{yield_}",
+    "svc #0",
+    "b USER_YIELD_START",
+    "user_yield_msg:",
+    ".ascii \"yield\"",
+    ".balign 4",
+    "USER_YIELD_END:",
     ".popsection",
     write = const SYS_WRITE,
     exit = const SYS_EXIT,
+    yield_ = const SYS_YIELD,
+    yield_len = const YIELD_MSG.len(),
     unknown = const UNKNOWN_SYSCALL,
     ok_len = const PROBE_OK.len(),
     bad_len = const PROBE_BAD.len(),
@@ -137,6 +183,10 @@ unsafe extern "C" {
     static USER_CRASH_END: u8;
     static USER_PROBE_START: u8;
     static USER_PROBE_END: u8;
+    static USER_FAULT_START: u8;
+    static USER_FAULT_END: u8;
+    static USER_YIELD_START: u8;
+    static USER_YIELD_END: u8;
 }
 
 fn blob(start: &'static u8, end: &'static u8) -> &'static [u8] {
@@ -162,4 +212,16 @@ pub fn crash_code() -> &'static [u8] {
 pub fn probe_code() -> &'static [u8] {
     // SAFETY: the labels are defined by the `global_asm!` block in this file.
     unsafe { blob(&USER_PROBE_START, &USER_PROBE_END) }
+}
+
+/// The program that stores to an unmapped address.
+pub fn fault_code() -> &'static [u8] {
+    // SAFETY: the labels are defined by the `global_asm!` block in this file.
+    unsafe { blob(&USER_FAULT_START, &USER_FAULT_END) }
+}
+
+/// The yielding program.
+pub fn yield_code() -> &'static [u8] {
+    // SAFETY: the labels are defined by the `global_asm!` block in this file.
+    unsafe { blob(&USER_YIELD_START, &USER_YIELD_END) }
 }

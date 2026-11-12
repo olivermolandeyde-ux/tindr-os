@@ -6,10 +6,10 @@
 //! [`tindr_paging::DIRECT_OFFSET`]; kernel PT_LOAD segments are remapped with W^X
 //! (and GNU_RELRO as read-only, since the loader already applied relocations); the
 //! framebuffer, UART and interrupt-controller windows are device memory at their
-//! physical addresses and at the high alias. Before the jump, every ELF
-//! `RELATIVE` relocation is lifted by `DIRECT_OFFSET` (D41) so absolute pointers
-//! in `.data` / RELRO refer to the high alias. The low identity of the kernel
-//! image is then unmapped.
+//! physical addresses and at the high alias. After the jump to the high alias,
+//! every ELF `RELATIVE` relocation is lifted by `DIRECT_OFFSET` (D41) so absolute
+//! pointers in `.data` / RELRO refer to the high alias. The low identity of the
+//! kernel image is then unmapped.
 
 use crate::kprintln;
 use crate::memory;
@@ -788,7 +788,15 @@ pub fn map_user(va: u64, pa: u64, len: u64, flags: Flags) -> Result<(), &'static
     let va = va & !0xfff;
     let pa = pa & !0xfff;
     let len = align_up(len, PAGE_4K);
-    map_range(&mut tables.low, va, pa, len, flags)?;
+    // Not `map_range` above: a second mapping of a user page is a bug, not a no-op.
+    tables
+        .low
+        .map_range(va, pa, len, flags)
+        .map_err(|e| match e {
+            MapError::AlreadyMapped => "user page is already mapped",
+            MapError::OutOfMemory => "out of frames for page tables",
+            _ => "user page-table map failed",
+        })?;
     drop(guard);
     let mut a = va;
     let end = va + len;
@@ -920,27 +928,35 @@ fn remap_relro(tables: &mut Tables, bi: &BootInfo, flags: Flags) -> Result<(), &
             continue;
         }
         let pa = r.base & !0xfff;
-        let len = align_up(r.size + (r.base & 0xfff), PAGE_4K);
-        let end = pa + len;
-        unmap_window(&mut tables.low, pa, end);
-        if let Some(hva) = virt_from_phys(pa) {
-            let hend = hva + len;
-            if let Some(high) = tables.high.as_mut() {
-                unmap_window(high, hva, hend);
-            } else {
-                unmap_window(&mut tables.low, hva, hend);
-            }
-        }
-        map_ok(tables, pa, len, flags)?;
+        let end = pa + align_up(r.size + (r.base & 0xfff), PAGE_4K);
+        // In place, page by page (D50): RELRO holds the GOT and vtables this very
+        // code may read, so the pages must never be unmapped, not even for a moment.
         let mut a = pa;
         while a < end {
-            crate::arch::invalidate_page(a);
-            if let Some(h) = virt_from_phys(a) {
-                crate::arch::invalidate_page(h);
+            if tables.low.translate(a).is_some() {
+                protect(&mut tables.low, a, flags)?;
             }
-            a = a.saturating_add(PAGE_4K);
+            let hva = virt_from_phys(a).ok_or("RELRO is outside the direct map")?;
+            protect(tables.high.as_mut().unwrap_or(&mut tables.low), hva, flags)?;
+            a += PAGE_4K;
         }
     }
+    Ok(())
+}
+
+/// Changes the flags of the 4 KiB kernel page at `va` in place and drops its TLB entry.
+fn protect(
+    mapper: &mut Mapper<Format, KernelPages>,
+    va: u64,
+    flags: Flags,
+) -> Result<(), &'static str> {
+    let t = mapper
+        .protect(va, flags)
+        .map_err(|_| "could not change the protection of a RELRO page")?;
+    if t.size.bytes() != PAGE_4K {
+        return Err("a RELRO page is not a 4 KiB mapping");
+    }
+    crate::arch::invalidate_page(va);
     Ok(())
 }
 

@@ -16,6 +16,9 @@ pub const SYS_EXIT: u64 = 2;
 /// Returned in the syscall result register when the number is not in the table.
 pub const ERR_UNKNOWN: u64 = u64::MAX;
 
+/// Returned by `write` when the buffer is not readable user memory or is too long.
+pub const ERR_FAULT: u64 = u64::MAX - 1;
+
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
 
@@ -93,13 +96,6 @@ impl RunQueue {
         Some(id)
     }
 
-    /// Moves the current head to the tail (a completed time slice or a `yield`).
-    pub fn rotate(&mut self) -> Option<u32> {
-        let id = self.dequeue()?;
-        let _ = self.enqueue(id);
-        Some(id)
-    }
-
     pub fn contains(&self, id: u32) -> bool {
         self.iter().any(|x| x == id)
     }
@@ -122,40 +118,6 @@ impl RunQueue {
 
     pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
         (0..self.len).map(move |i| self.ids[(self.head + i) % MAX_WEAVES])
-    }
-}
-
-/// Counts ticks in the current slice. `tick` returns true when a preemption is due.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Quantum {
-    ticks: u32,
-}
-
-impl Default for Quantum {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Quantum {
-    pub const fn new() -> Self {
-        Quantum { ticks: 0 }
-    }
-
-    pub fn reset(&mut self) {
-        self.ticks = 0;
-    }
-
-    /// Records one 1 kHz tick. Returns `true` when the 10 ms quantum has elapsed.
-    pub fn tick(&mut self) -> bool {
-        if self.ticks < QUANTUM_TICKS {
-            self.ticks += 1;
-        }
-        self.ticks >= QUANTUM_TICKS
-    }
-
-    pub fn ticks(&self) -> u32 {
-        self.ticks
     }
 }
 
@@ -199,6 +161,7 @@ mod tests {
         assert_eq!(classify(3), None);
         assert_eq!(classify(99), None);
         assert_eq!(ERR_UNKNOWN, u64::MAX);
+        assert_ne!(ERR_FAULT, ERR_UNKNOWN);
     }
 
     #[test]
@@ -218,17 +181,6 @@ mod tests {
     }
 
     #[test]
-    fn rotate_puts_the_head_at_the_tail() {
-        let mut q = RunQueue::new();
-        for id in [1, 2, 3] {
-            assert!(q.enqueue(id));
-        }
-        assert_eq!(q.rotate(), Some(1));
-        let got: Vec<u32> = q.iter().collect();
-        assert_eq!(got, vec![2, 3, 1]);
-    }
-
-    #[test]
     fn remove_drops_a_killed_weave_from_the_middle() {
         let mut q = RunQueue::new();
         for id in [1, 2, 3, 4] {
@@ -242,19 +194,6 @@ mod tests {
         assert!(q.remove(4));
         let got: Vec<u32> = q.iter().collect();
         assert_eq!(got, vec![2]);
-    }
-
-    #[test]
-    fn quantum_fires_on_the_tenth_tick() {
-        let mut q = Quantum::new();
-        for i in 1..QUANTUM_TICKS {
-            assert!(!q.tick(), "tick {i} should not preempt");
-        }
-        assert!(q.tick());
-        assert!(q.tick(), "once due, it stays due until reset");
-        q.reset();
-        assert!(!q.tick());
-        assert_eq!(q.ticks(), 1);
     }
 
     #[test]

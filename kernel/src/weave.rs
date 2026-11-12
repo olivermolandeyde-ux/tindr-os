@@ -7,14 +7,15 @@
 //!
 //! Locking: the tick itself ([`on_tick`]) only touches atomics. Everything else
 //! goes through `SCHED`, which the timer IRQ also takes on its way out
-//! ([`maybe_switch`]). It is therefore always taken with `lock_irq`, so the holder
-//! cannot be interrupted by a handler that wants the same lock. The scheduler is
+//! ([`maybe_switch`]). It is therefore an `IrqSpinLock`, which can only be taken
+//! with interrupts masked, so the holder cannot be interrupted by a handler that
+//! wants the same lock. The scheduler is
 //! switched on (`STARTED`) only in [`enter_first`], with interrupts masked, after
 //! every Weave exists and just before the boot context is saved; until then the
 //! tick and `maybe_switch` leave the scheduler alone.
 
 use crate::paging::{self, USER_BASE};
-use crate::sync::SpinLock;
+use crate::sync::IrqSpinLock;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use tindr_paging::{Flags, PAGE_4K};
 use tindr_sched::{MAX_WEAVES, QUANTUM_TICKS, RunQueue, classify, proves_preemption};
@@ -29,6 +30,10 @@ const TEST_TICKS: u64 = 2_000; // 2 s at 1 kHz
 /// Offsets of the three programs inside the user text page.
 const CRASH_OFF: usize = 0x80;
 const PROBE_OFF: usize = 0x100;
+const FAULT_OFF: usize = 0x180;
+const YIELD_OFF: usize = 0x200;
+/// How long `test=sched-lock` holds the scheduler lock: several tick periods.
+const LOCK_HOLD_NS: u64 = 5_000_000;
 const SLICE_CAP: usize = 64;
 /// A preempted slice is ten 1 ms ticks; the median must land this close to 10 ms.
 const SLICE_MIN_NS: u64 = 8_000_000;
@@ -66,9 +71,19 @@ struct Sched {
     start_tick: u64,
     trace: [u32; TRACE_CAP],
     trace_len: usize,
-    killed: Option<&'static str>,
-    /// Writes from surviving Weaves after a crash was logged.
-    after_kill: usize,
+    /// Weaves killed for a fault, and whether one of them was a page fault and one
+    /// an undefined instruction.
+    kills: u32,
+    killed_page_fault: bool,
+    killed_undefined: bool,
+    /// Bit `i` is set when looping Weave `i` wrote after the last kill.
+    after_kill: u32,
+    /// `yield` syscalls handled, and rounds the yielding Weave completed.
+    yields: u32,
+    yield_writes: u32,
+    /// Another Weave got the CPU since the yielding Weave last wrote.
+    other_ran: bool,
+    yield_bad: bool,
     user_ready: bool,
     /// `time::now()` when the running Weave got the CPU.
     slice_start: u64,
@@ -92,6 +107,9 @@ enum TestKind {
     Syscalls,
 }
 
+/// Every looping Weave, as a bit set.
+const ALL_LOOPERS: u32 = (1 << crate::userprog::NAMES.len()) - 1;
+
 static NEED_RESCHED: AtomicBool = AtomicBool::new(false);
 static SLICE: AtomicU32 = AtomicU32::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -101,7 +119,7 @@ const OUT_RUNNING: u64 = 0;
 const OUT_PASS: u64 = 1;
 const OUT_FAIL: u64 = 2;
 
-static SCHED: SpinLock<Sched> = SpinLock::new(Sched::empty());
+static SCHED: IrqSpinLock<Sched> = IrqSpinLock::new(Sched::empty());
 
 static mut KSTACKS: [KernelStack; MAX_WEAVES] =
     [const { KernelStack([0; KERNEL_STACK]) }; MAX_WEAVES];
@@ -126,8 +144,14 @@ impl Sched {
             start_tick: 0,
             trace: [0; TRACE_CAP],
             trace_len: 0,
-            killed: None,
+            kills: 0,
+            killed_page_fault: false,
+            killed_undefined: false,
             after_kill: 0,
+            yields: 0,
+            yield_writes: 0,
+            other_ran: false,
+            yield_bad: false,
             user_ready: false,
             slice_start: 0,
             slices: [0; SLICE_CAP],
@@ -201,8 +225,18 @@ fn map_user_region() -> Result<(), &'static str> {
         ),
         (
             PROBE_OFF,
-            PAGE_4K as usize - PROBE_OFF,
+            FAULT_OFF - PROBE_OFF,
             crate::userprog::probe_code(),
+        ),
+        (
+            FAULT_OFF,
+            YIELD_OFF - FAULT_OFF,
+            crate::userprog::fault_code(),
+        ),
+        (
+            YIELD_OFF,
+            PAGE_4K as usize - YIELD_OFF,
+            crate::userprog::yield_code(),
         ),
     ] {
         if code.is_empty() || code.len() > room {
@@ -236,7 +270,7 @@ fn map_user_region() -> Result<(), &'static str> {
         paging::map_user(va, pa0, PAGE_4K, Flags::USER_DATA)?;
         paging::map_user(va + PAGE_4K, pa1, PAGE_4K, Flags::USER_DATA)?;
     }
-    let mut g = SCHED.lock_irq();
+    let mut g = SCHED.lock();
     g.user_ready = true;
     Ok(())
 }
@@ -256,7 +290,7 @@ fn string_va(name: &str) -> Result<(u64, u64), &'static str> {
 }
 
 fn spawn(name: &'static str, entry: u64, arg0: u64, arg1: u64) -> Result<u32, &'static str> {
-    let mut g = SCHED.lock_irq();
+    let mut g = SCHED.lock();
     if !g.user_ready {
         return Err("user region is not mapped");
     }
@@ -286,6 +320,24 @@ fn spawn_crash() -> Result<u32, &'static str> {
     )
 }
 
+fn spawn_fault() -> Result<u32, &'static str> {
+    spawn(
+        crate::userprog::FAULT_NAME,
+        TEXT_VA + FAULT_OFF as u64,
+        0,
+        0,
+    )
+}
+
+fn spawn_yielder() -> Result<u32, &'static str> {
+    spawn(
+        crate::userprog::YIELD_NAME,
+        TEXT_VA + YIELD_OFF as u64,
+        0,
+        0,
+    )
+}
+
 fn spawn_probe() -> Result<u32, &'static str> {
     spawn(
         crate::userprog::PROBE_NAME,
@@ -304,34 +356,93 @@ pub fn test_weaves() -> Result<(), &'static str> {
     run_test(TestKind::Weaves)
 }
 
-/// Like [`test_weaves`], plus a fifth Weave that faults and must be killed.
+/// Like [`test_weaves`], plus two Weaves that fault (an undefined instruction and a
+/// store to an unmapped address). Both must be killed, and every one of the four
+/// looping Weaves must write again after the second kill.
 pub fn test_weave_crash() -> Result<(), &'static str> {
     init()?;
     for name in crate::userprog::NAMES {
         spawn_loop(name)?;
     }
     spawn_crash()?;
+    spawn_fault()?;
     run_test(TestKind::WeaveCrash)
 }
 
-/// One looping Weave and the probe: an unknown syscall number returns the error value
-/// to user mode, and a Weave that calls `exit` never runs again while the other does.
+/// One looping Weave, the probe and the yielder: an unknown syscall number returns the
+/// error value to user mode, a Weave that calls `exit` never runs again while the others
+/// do, and every `yield` hands the CPU to another Weave before the yielder runs again.
 pub fn test_syscalls() -> Result<(), &'static str> {
     init()?;
     spawn_loop(crate::userprog::NAMES[0])?;
     spawn_probe()?;
+    spawn_yielder()?;
     run_test(TestKind::Syscalls)
+}
+
+/// The locking rules behind D43, checked directly instead of waiting for a race:
+/// the scheduler stays off until the first Weave is entered, the scheduler lock
+/// masks interrupts for as long as it is held (no tick is delivered, even with the
+/// scheduler switched on), and the interrupt state comes back afterwards.
+pub fn test_sched_lock() -> Result<(), &'static str> {
+    let irqs_on = || {
+        let on = crate::arch::irq_save();
+        crate::arch::irq_restore(on);
+        on
+    };
+    if !irqs_on() {
+        return Err("interrupts are not enabled before the test");
+    }
+    init()?;
+    for name in crate::userprog::NAMES {
+        spawn_loop(name)?;
+    }
+    if STARTED.load(Ordering::Acquire) {
+        return Err("the scheduler was switched on before the first Weave was entered");
+    }
+    let (masked, t0, t1) = {
+        let g = SCHED.lock();
+        let masked = !irqs_on();
+        // From here a tick that got through would reach `maybe_switch`, find the
+        // scheduler on, and spin on the lock we hold: the deadlock of D43.
+        STARTED.store(true, Ordering::Release);
+        let t0 = crate::time::tick_count();
+        let n0 = crate::time::now();
+        while crate::time::now().saturating_sub(n0) < LOCK_HOLD_NS {
+            core::hint::spin_loop();
+        }
+        let t1 = crate::time::tick_count();
+        STARTED.store(false, Ordering::Release);
+        drop(g);
+        (masked, t0, t1)
+    };
+    if !masked {
+        return Err("interrupts were enabled while the scheduler lock was held");
+    }
+    if t1 != t0 {
+        return Err("a tick was delivered while the scheduler lock was held");
+    }
+    if !irqs_on() {
+        return Err("releasing the scheduler lock did not restore interrupts");
+    }
+    crate::time::wait_ns(3_000_000);
+    if crate::time::tick_count() == t1 {
+        return Err("the tick did not resume after the lock was released");
+    }
+    crate::kprintln!("sched-lock: no tick in 5 ms under the lock; ticks resumed after");
+    // The scheduler must still work after all that.
+    run_test(TestKind::Weaves)
 }
 
 fn run_test(kind: TestKind) -> Result<(), &'static str> {
     {
-        let mut g = SCHED.lock_irq();
+        let mut g = SCHED.lock();
         g.test = Some(kind);
         g.start_tick = crate::time::tick_count();
         OUTCOME.store(OUT_RUNNING, Ordering::Release);
     }
     let first = {
-        let g = SCHED.lock_irq();
+        let g = SCHED.lock();
         g.queue.iter().next()
     };
     let Some(first) = first else {
@@ -347,7 +458,7 @@ fn run_test(kind: TestKind) -> Result<(), &'static str> {
 }
 
 fn fail_reason() -> &'static str {
-    let g = SCHED.lock_irq();
+    let g = SCHED.lock();
     match g.test {
         Some(TestKind::Weaves) => {
             if g.trace_len == 0 {
@@ -357,10 +468,14 @@ fn fail_reason() -> &'static str {
             }
         }
         Some(TestKind::WeaveCrash) => {
-            if g.killed.is_none() {
-                "the crashing Weave was not killed"
+            if !g.killed_undefined {
+                "the Weave with the undefined instruction was not killed"
+            } else if !g.killed_page_fault {
+                "the Weave with the page fault was not killed"
+            } else if g.kills != 2 {
+                "a Weave that did not fault was killed"
             } else {
-                "the other Weaves did not keep running after the crash"
+                "not every other Weave kept running after the crashes"
             }
         }
         Some(TestKind::Syscalls) => {
@@ -370,6 +485,10 @@ fn fail_reason() -> &'static str {
                 "the unknown syscall did not return the error value to user mode"
             } else if g.exited != 1 {
                 "the probe did not exit"
+            } else if g.yield_bad {
+                "the yielding Weave ran twice in a row: yield did not switch"
+            } else if g.yields < 3 || g.yield_writes < 3 {
+                "the yielding Weave did not complete three rounds"
             } else {
                 "the looping Weave did not keep running after the probe exited"
             }
@@ -381,7 +500,7 @@ fn fail_reason() -> &'static str {
 /// Logs the measured length of the preempted slices and checks the 10 ms quantum.
 fn report_slices() -> Result<(), &'static str> {
     let (mut slices, n) = {
-        let g = SCHED.lock_irq();
+        let g = SCHED.lock();
         (g.slices, g.slices_len)
     };
     if n == 0 {
@@ -409,7 +528,7 @@ fn enter_first(id: u32) {
     // the return itself.
     let irq = crate::arch::irq_save();
     let (frame, top, user_sp) = {
-        let mut g = SCHED.lock_irq();
+        let mut g = SCHED.lock();
         let _ = g.queue.remove(id);
         g.current = Some(id);
         g.weaves[id as usize].state = State::Running;
@@ -473,7 +592,7 @@ pub enum Switch {
 }
 
 fn save_current(frame: *mut u8) {
-    let mut g = SCHED.lock_irq();
+    let mut g = SCHED.lock();
     if let Some(id) = g.current {
         g.weaves[id as usize].frame = frame as u64;
         g.weaves[id as usize].user_sp = crate::arch::read_user_sp(frame);
@@ -481,7 +600,7 @@ fn save_current(frame: *mut u8) {
 }
 
 fn arm_current_stack() {
-    let g = SCHED.lock_irq();
+    let g = SCHED.lock();
     if let Some(id) = g.current {
         crate::arch::set_kernel_stack(g.weaves[id as usize].kstack_top);
         crate::arch::set_user_sp(g.weaves[id as usize].user_sp);
@@ -490,7 +609,7 @@ fn arm_current_stack() {
 
 fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
     let (frame, top, user_sp) = {
-        let mut g = SCHED.lock_irq();
+        let mut g = SCHED.lock();
         if let Some(cur) = g.current {
             if reason == Switch::Preempt && g.slices_len < SLICE_CAP {
                 let n = g.slices_len;
@@ -499,6 +618,9 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
             }
             if reason == Switch::Exit {
                 g.exited += 1;
+            }
+            if reason == Switch::Yield {
+                g.yields += 1;
             }
             match reason {
                 Switch::Exit | Switch::Kill => {
@@ -524,17 +646,20 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
         g.current = Some(next);
         g.weaves[next as usize].state = State::Running;
         g.slice_start = crate::time::now();
+        if g.weaves[next as usize].name != crate::userprog::YIELD_NAME {
+            g.other_ran = true;
+        }
         let w = &g.weaves[next as usize];
         (w.frame as *mut u8, w.kstack_top, w.user_sp)
     };
     reset_slice();
     crate::arch::set_kernel_stack(top);
     crate::arch::set_user_sp(user_sp);
-    if frame.is_null() { cur_frame } else { frame }
+    frame
 }
 
 fn test_done() -> Option<bool> {
-    let g = SCHED.lock_irq();
+    let g = SCHED.lock();
     let kind = g.test?;
     let elapsed = crate::time::tick_count().saturating_sub(g.start_tick);
     match kind {
@@ -549,12 +674,14 @@ fn test_done() -> Option<bool> {
             None
         }
         TestKind::WeaveCrash => {
-            let after_kill = g.killed.is_some()
-                && crate::userprog::NAMES
-                    .iter()
-                    .enumerate()
-                    .all(|(i, _)| g.trace.iter().take(g.trace_len).any(|&id| id == i as u32))
-                && g.after_kill >= 1;
+            // Exactly the two faulting Weaves are dead, and all four others have
+            // written since the second kill.
+            let dead = g.weaves.iter().filter(|w| w.state == State::Dead).count();
+            let after_kill = g.killed_undefined
+                && g.killed_page_fault
+                && g.kills == 2
+                && dead == 2
+                && g.after_kill == ALL_LOOPERS;
             if after_kill {
                 return Some(true);
             }
@@ -564,7 +691,7 @@ fn test_done() -> Option<bool> {
             None
         }
         TestKind::Syscalls => {
-            if g.probe_bad {
+            if g.probe_bad || g.yield_bad {
                 return Some(false);
             }
             let probe_dead = g
@@ -576,6 +703,9 @@ fn test_done() -> Option<bool> {
                 && g.exited == 1
                 && probe_dead
                 && g.after_exit >= 2
+                && g.yields >= 3
+                && g.yield_writes >= 3
+                && !g.yield_bad
             {
                 return Some(true);
             }
@@ -590,15 +720,22 @@ fn test_done() -> Option<bool> {
 /// A user-mode exception: kill the current Weave, log it, and run the next one.
 pub fn kill_current(frame: *mut u8, why: &'static str) -> *mut u8 {
     let name = {
-        let g = SCHED.lock_irq();
+        let g = SCHED.lock();
         g.current
             .map(|id| g.weaves[id as usize].name)
             .unwrap_or("?")
     };
     crate::kprintln!("weave: {name} killed ({why})");
     {
-        let mut g = SCHED.lock_irq();
-        g.killed = Some(name);
+        let mut g = SCHED.lock();
+        g.kills += 1;
+        match why {
+            "page fault" => g.killed_page_fault = true,
+            "undefined instruction" => g.killed_undefined = true,
+            _ => {}
+        }
+        // Survivors must show up again after every kill.
+        g.after_kill = 0;
     }
     maybe_switch(frame, true, Switch::Kill)
 }
@@ -622,7 +759,7 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
         }
         None => {
             crate::arch::set_syscall_result(frame, tindr_sched::ERR_UNKNOWN);
-            SCHED.lock_irq().unknown_calls += 1;
+            SCHED.lock().unknown_calls += 1;
             maybe_switch(frame, true, Switch::None)
         }
     }
@@ -633,7 +770,7 @@ fn sys_write(ptr: u64, len: u64) -> u64 {
         return 0;
     }
     if len > 256 || !paging::user_range_ok(ptr, len) {
-        return tindr_sched::ERR_UNKNOWN;
+        return tindr_sched::ERR_FAULT;
     }
     let mut buf = [0u8; 256];
     let n = len as usize;
@@ -648,13 +785,22 @@ fn sys_write(ptr: u64, len: u64) -> u64 {
 }
 
 fn record_write(text: &str) {
-    let mut g = SCHED.lock_irq();
+    let mut g = SCHED.lock();
     let Some(id) = g.current else { return };
     if g.weaves[id as usize].name == crate::userprog::PROBE_NAME {
         match text {
             crate::userprog::PROBE_OK if g.exited == 0 => g.probe_ok = true,
             _ => g.probe_bad = true,
         }
+        return;
+    }
+    if g.weaves[id as usize].name == crate::userprog::YIELD_NAME {
+        // Between two rounds of the yielder, the scheduler must have run someone else.
+        if text != crate::userprog::YIELD_MSG || (g.yield_writes > 0 && !g.other_ran) {
+            g.yield_bad = true;
+        }
+        g.yield_writes += 1;
+        g.other_ran = false;
         return;
     }
     // Only the looping names count toward the preemption trace.
@@ -664,8 +810,10 @@ fn record_write(text: &str) {
             g.trace[n] = id;
             g.trace_len = n + 1;
         }
-        if g.killed.is_some() {
-            g.after_kill += 1;
+        if g.kills > 0
+            && let Some(i) = crate::userprog::NAMES.iter().position(|n| *n == text)
+        {
+            g.after_kill |= 1 << i;
         }
         if g.exited > 0 {
             g.after_exit += 1;
@@ -675,5 +823,5 @@ fn record_write(text: &str) {
 
 /// Whether a trap frame was taken from user mode; used by the architecture stubs.
 pub fn running() -> bool {
-    STARTED.load(Ordering::Acquire) && SCHED.lock_irq().current.is_some()
+    STARTED.load(Ordering::Acquire) && SCHED.lock().current.is_some()
 }

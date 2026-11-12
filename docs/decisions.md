@@ -615,6 +615,43 @@ AArch64 `screen-log` golden is re-blessed from the host renderer (D21). A
 useful side effect: CI on the Mac now exercises the GICv3 path, which the
 first host never ran.
 
+## 2026-11-12 D50: Page protection changes in place, never by unmap and map
+`remap_relro` unmapped the RELRO pages and mapped them again with new flags.
+RELRO holds the GOT and vtables, which the mapping code itself reads, so any
+TLB miss inside that window was a translation fault in the kernel. TCG's soft
+TLB hid it; under hvf, after the kernel image grew by a few hundred bytes,
+every AArch64 boot hung there. Options: (a) keep unmap/map and hope the TLB
+holds, (b) copy the needed data out first, (c) a `Mapper::protect` that
+rewrites the leaf from one valid entry to another in a single write, followed
+by a TLB invalidate. Choice: (c). Same page and size, only the access bits
+change, so no break-before-make is needed on AArch64. The host test records
+every slot write and fails if `protect` ever writes anything but the new leaf.
+
+## 2026-11-12 D51: The second M3 review: tests must prove the claim
+The second independent review gave T9 and T11 a 4: `yield` was never executed,
+`weave-crash` passed with three innocent Weaves killed, and reverting D43
+failed only one run in twenty. Changes:
+- `qemu:syscalls` has a third Weave that writes and yields in a loop. The test
+  fails if it writes twice without the scheduler running another Weave in
+  between, and needs three rounds.
+- `qemu:weave-crash` has two faulting Weaves (undefined instruction and a store
+  to address 0). Exactly those two must be dead, and all four looping Weaves
+  must write again after the second kill.
+- `IrqSpinLock` is a type whose only lock masks interrupts; `SCHED` is one, so
+  a plain lock on scheduler state no longer compiles. New `qemu:sched-lock`
+  checks the D43 rules directly: the scheduler is off until the first Weave is
+  entered, and while the lock is held for 5 ms with the scheduler forced on, no
+  tick is delivered. Without masking that is a certain hang, not a race.
+- Removed from `tindr-sched`: `Quantum` and `RunQueue::rotate`, host-tested but
+  never used by the kernel (the tick counts in an atomic so it stays lock
+  free). The quantum is tested where it runs, in `qemu:weaves`.
+- `write` returns `ERR_FAULT` for a bad buffer instead of reusing
+  `ERR_UNKNOWN`; `map_user` refuses a page that is already mapped.
+Left as known weaknesses, with a home in M4: FP/SIMD state is not saved on a
+switch (the M3 programs use none), there is no idle Weave, x86-64 `syscall`
+entry runs a few instructions on the user stack, AArch64 SError and FIQ share
+the synchronous handler, and the boot-stack lifting is still a heuristic.
+
 ## 2026-11-12 Deferred: On-device assistant (after the desktop)
 Oliver asked for a later feature: a local, on-device model that acts as a
 Siri-like assistant (questions, and help with performance). This is recorded

@@ -318,6 +318,35 @@ impl<F: Format, P: Pages> Mapper<F, P> {
         Ok(found)
     }
 
+    /// Changes the access flags of the leaf that covers `va`, in place: the slot goes
+    /// from one valid entry to another in a single write, with the same physical page
+    /// and size, so the address is never unmapped. This is the only safe way to change
+    /// the protection of memory the caller itself may be using (unmap-then-map leaves a
+    /// window where a TLB miss faults). The caller invalidates the TLB afterwards.
+    pub fn protect(&mut self, va: u64, flags: Flags) -> Result<Translation, MapError> {
+        if !F::va_ok(va) {
+            return Err(MapError::InvalidVa);
+        }
+        let found = self.translate(va).ok_or(MapError::NotMapped)?;
+        let mut table = self.root;
+        let leaf_level = found.size.level();
+        for level in 0..=leaf_level {
+            let slot = table + (index(found.va_base, level) as u64) * 8;
+            let pte = self.pages.read_u64(slot).ok_or(MapError::Backend)?;
+            match F::decode(pte, level) {
+                Entry::Table { pa } if level < leaf_level => table = pa,
+                Entry::Leaf { pa, size, .. } if level == leaf_level && size == found.size => {
+                    if !self.pages.write_u64(slot, F::encode_leaf(pa, size, flags)) {
+                        return Err(MapError::Backend);
+                    }
+                    return Ok(Translation { flags, ..found });
+                }
+                _ => return Err(MapError::Corrupt),
+            }
+        }
+        Err(MapError::Corrupt)
+    }
+
     /// Resolves `va` if a leaf covers it.
     pub fn translate(&self, va: u64) -> Option<Translation> {
         if !F::va_ok(va) {
@@ -861,6 +890,66 @@ mod tests {
         );
         assert!(m.next_leaf(0x4000_0001, 0x40_0000_0000).is_none());
         assert!(m.next_leaf(0x40_0000_1000, u64::MAX).is_none());
+    }
+
+    /// Records every write to a page-table slot, to prove `protect` never clears one.
+    #[derive(Debug)]
+    struct Spy {
+        sim: Sim,
+        writes: Vec<(u64, u64)>,
+    }
+
+    impl Pages for Spy {
+        fn alloc_frame(&mut self) -> Result<u64, MapError> {
+            self.sim.alloc_frame()
+        }
+        fn free_frame(&mut self, pa: u64) {
+            self.sim.free_frame(pa)
+        }
+        fn read_u64(&self, pa: u64) -> Option<u64> {
+            self.sim.read_u64(pa)
+        }
+        fn write_u64(&mut self, pa: u64, value: u64) -> bool {
+            self.writes.push((pa, value));
+            self.sim.write_u64(pa, value)
+        }
+    }
+
+    fn check_protect<F: Format>() {
+        let spy = Spy {
+            sim: Sim::new(),
+            writes: Vec::new(),
+        };
+        let mut m = Mapper::<F, Spy>::new(spy).expect("root");
+        for (va, size) in [(0x5000u64, PageSize::Size4K), (0x40_0000, PageSize::Size2M)] {
+            m.map(va, 0x8000_0000 + va, size, Flags::KERNEL_DATA)
+                .unwrap();
+            m.pages_mut().writes.clear();
+            let t = m.protect(va + 8, Flags::KERNEL_RO).expect("protect");
+            assert_eq!(t.flags, Flags::KERNEL_RO, "{}", F::NAME);
+            let now = m.translate(va).unwrap();
+            assert_eq!(
+                (now.pa_base, now.size, now.flags),
+                (0x8000_0000 + va, size, Flags::KERNEL_RO)
+            );
+            // One write, straight to the new valid entry: never a cleared slot in between.
+            let writes = &m.pages().writes;
+            assert_eq!(writes.len(), 1, "{}", F::NAME);
+            assert!(matches!(
+                F::decode(writes[0].1, size.level()),
+                Entry::Leaf { .. }
+            ));
+        }
+        assert_eq!(
+            m.protect(0x9000, Flags::KERNEL_RO),
+            Err(MapError::NotMapped)
+        );
+    }
+
+    #[test]
+    fn protect_changes_flags_without_unmapping_on_both_formats() {
+        check_protect::<X86_64>();
+        check_protect::<AArch64>();
     }
 
     #[test]

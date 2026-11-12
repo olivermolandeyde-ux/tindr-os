@@ -264,3 +264,13 @@
   golden was re-blessed from the host renderer.
 - `cargo xtask check` took many minutes on the host renderer in a debug build;
   `tindr-font` and `tindr-gfx` are optimised in the dev profile (same pixels, 45 s).
+
+## 2026-11-12 Session (M3 round 3, after the second review)
+- Second independent review: T9 and T11 got 4. `yield` was never run, `weave-crash` passed
+  with innocent Weaves killed, and a D43 revert failed only 1 run in 20.
+- Fixed (D51): yielding Weave in `qemu:syscalls`; two faulting Weaves and all four survivors
+  required in `qemu:weave-crash`; `IrqSpinLock` type and a deterministic `qemu:sched-lock`.
+- While adding programs, every AArch64 boot under hvf hung after "lifted relocations".
+  Cause: `remap_relro` unmapped the GOT/vtable pages it was using (D50). Now `Mapper::protect`
+  changes flags in place. TCG never showed it.
+- `just ci` green, 46 of 46; stress 200 of 200.

@@ -95,7 +95,7 @@ pub fn enable_interrupts() {
 pub fn irq_save() -> bool {
     let flags: u64;
     // SAFETY: reading RFLAGS and clearing IF only delays interrupts.
-    unsafe { asm!("pushfq", "pop {0}", "cli", out(reg) flags, options(nomem)) };
+    unsafe { asm!("pushfq", "pop {0}", "cli", out(reg) flags) };
     flags & (1 << 9) != 0
 }
 
