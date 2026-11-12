@@ -130,8 +130,13 @@ core::arch::global_asm!(
     handler = sym sync_handler,
 );
 
-/// Bytes of the software-saved frame on the stack (must match [`TrapFrame`]).
-const FRAME: usize = 280;
+/// Bytes reserved for the software-saved frame on the stack. Must be a multiple
+/// of 16 (AAPCS64): `sync_handler` and everything it calls, including the font
+/// rasteriser, assume a 16-byte-aligned SP. The live fields occupy the first
+/// 280 bytes and must stay at the offsets used by the vector entry.
+const FRAME: usize = 288;
+const _: () = assert!(FRAME.is_multiple_of(16));
+const _: () = assert!(core::mem::size_of::<TrapFrame>() <= FRAME);
 
 #[repr(C)]
 struct TrapFrame {

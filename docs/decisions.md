@@ -382,3 +382,18 @@ known pattern into the general-purpose registers and executes `ud2` (x86-64,
 vector 6) or `udf #0` (AArch64, ESR `0x0200_0000`). The screen shows that
 fixture, with `pc` as an offset of 0 from the probe. The serial log has the
 real registers. Host and QEMU goldens stay bit-identical (D21).
+
+## 2026-11-12 D34: Fjord Sans is the primary face, flattened at build time
+Oliver designed Fjord Sans (Thin 100, Regular 400, Bold 700) as a CFF typographic
+face with GPOS class kerning and a 90-glyph repertoire (Latin, æøåÆØÅ, «», and
+punctuation; no `#`, `&`, `@`). Options: (a) pre-rasterise coverage atlases at
+the type-scale sizes, (b) flatten the cubics to polygons at build time and fill
+them at runtime with the same 8×8 integer coverage as the logo (D31), (c) run a
+cubic rasteriser in the kernel. Choice: (b). `build.rs` parses the three OTFs
+with a self-contained reader (no fontTools in the build), flattens Type 2
+charstrings, and emits packed outlines plus the expanded GPOS pair list.
+`Style.weight` is the typographic class and selects the cut; Tindr Sans, now
+the fallback of `system_fonts()`, maps the same class to a stroke width. Kerning
+is honoured in measure and draw. Thin is reserved for large display sizes and
+is not used for body text. Goldens are re-blessed from the host renderer (D21).
+

@@ -2,7 +2,7 @@
 //! The boot, panic and exception screens. Pure functions of their inputs and the
 //! canvas size, so they can be golden-tested on the host.
 
-use crate::{Canvas, Color, FP, Rect, Style, mix, rgb, scale_for};
+use crate::{Canvas, Color, FP, Rect, Style, Typeface, mix, rgb, scale_for, system_fonts};
 use tindr_design::{Appearance, radius, type_scale as ts};
 
 /// What the boot screen shows.
@@ -87,7 +87,7 @@ pub fn boot_screen(c: &mut Canvas<'_>, s: &BootScreen<'_>) {
     let logo_h = crate::logo::height_for_width(logo_w);
     let mark = Style {
         size: ts::DISPLAY * k as u32,
-        weight: ts::WEIGHT_MEDIUM,
+        weight: ts::WEIGHT_BOLD,
         tracking: ts::TRACKING_DISPLAY,
     };
     let tag = Style {
@@ -349,13 +349,10 @@ pub fn panic_screen(c: &mut Canvas<'_>, s: &PanicScreen<'_>) {
     let deep = color_of(mix(rgb(p.panic_background), rgb(p.background_bottom), 150));
     c.vertical_gradient(Rect::new(0, 0, w, h), p.panic_background, deep);
 
-    // A full-height accent at the left edge, and a large faint mark in the
-    // upper right so the open field still feels designed (not a void, and not
-    // a giant empty card).
+    // A full-height accent at the left edge. The faint mark in the upper right
+    // is drawn after the panel is placed, so it sits in the open sky and is
+    // not clipped by the card edge.
     c.fill_rect(Rect::new(0, 0, 8 * k, h), p.panic_accent);
-    let wm_w = (560 * k).min(w * 52 / 100);
-    let wm = color_of(mix(rgb(p.panic_background), rgb(p.panic_text), 40));
-    crate::logo::draw(c, w - 40 * k - wm_w, 36 * k, wm_w, wm);
 
     let left = 8 * k + 56 * k;
     let right = 56 * k;
@@ -375,7 +372,7 @@ pub fn panic_screen(c: &mut Canvas<'_>, s: &PanicScreen<'_>) {
     };
     let label = Style {
         size: ts::CAPTION * k as u32,
-        weight: ts::WEIGHT_MEDIUM,
+        weight: ts::WEIGHT_REGULAR,
         tracking: ts::TRACKING_BODY * 3,
     };
     let mono = Style {
@@ -428,19 +425,19 @@ pub fn panic_screen(c: &mut Canvas<'_>, s: &PanicScreen<'_>) {
     let mut row_h = 0;
     let mut name_col = 0;
     if let Some(exc) = s.exception {
-        inner_h += 28 * k + fact_h;
+        inner_h += 16 * k + fact_h;
         row_h = (ts::BODY * ts::LINE_HEIGHT / 1000) as i32 * k;
         name_col = exc
             .regs
             .iter()
-            .map(|r| tindr_font::measure(r.name, &mono))
+            .map(|r| system_fonts().measure(r.name, &mono))
             .max()
             .unwrap_or(0);
-        let hex_w = tindr_font::measure("0123456789abcdef", &mono);
+        let hex_w = system_fonts().measure("0123456789abcdef", &mono);
         let cell_w = name_col / FP + 12 * k + hex_w / FP + 20 * k;
         cols = (inner_w / cell_w.max(1)).clamp(2, 4);
         let rows = (exc.regs.len() as i32 + cols - 1) / cols;
-        inner_h += 28 * k + 22 * k + rows * row_h;
+        inner_h += 20 * k + 22 * k + rows * row_h;
     }
 
     let header_h = logo_h + 28 * k + ts::DISPLAY as i32 * k;
@@ -462,6 +459,20 @@ pub fn panic_screen(c: &mut Canvas<'_>, s: &PanicScreen<'_>) {
     );
 
     let panel = Rect::new(left, title_base + gap, content_w, panel_h);
+    // Faint mark in the upper-right sky, sized to sit fully above the card.
+    let sky_top = 24 * k;
+    let sky_h = (panel.y - 16 * k - sky_top).max(0);
+    let mut wm_w = (560 * k).min(w * 52 / 100);
+    let mut wm_h = crate::logo::height_for_width(wm_w);
+    if sky_h > 0 && wm_h > sky_h {
+        wm_w = (i64::from(sky_h) * i64::from(crate::logo::W) / i64::from(crate::logo::H)) as i32;
+        wm_h = crate::logo::height_for_width(wm_w);
+    }
+    if wm_w > 0 && wm_h > 0 && sky_h > 0 {
+        let wm = color_of(mix(rgb(p.panic_background), rgb(p.panic_text), 40));
+        let wm_y = sky_top + (sky_h - wm_h).max(0) / 5;
+        crate::logo::draw(c, w - 40 * k - wm_w, wm_y, wm_w, wm);
+    }
     c.fill_round_rect(panel, radius::LARGE as i32 * k, p.panic_surface, 255);
 
     let ix = panel.x + pad;
@@ -508,7 +519,7 @@ pub fn panic_screen(c: &mut Canvas<'_>, s: &PanicScreen<'_>) {
     }
 
     if let Some(exc) = s.exception {
-        y += 28 * k;
+        y += 16 * k;
         let facts = [
             (EXC_VECTOR, exc.vector),
             (EXC_ADDR, exc.addr),
@@ -542,7 +553,7 @@ pub fn panic_screen(c: &mut Canvas<'_>, s: &PanicScreen<'_>) {
                 p.panic_text,
             );
         }
-        y += fact_h + 28 * k;
+        y += fact_h + 20 * k;
         c.text(EXC_REGS, ix * FP, y * FP, &label, surface_label);
         y += 22 * k;
         for (i, r) in exc.regs.iter().enumerate() {
@@ -586,7 +597,7 @@ fn wrap_advance(text: &str, style: &Style, max_width: i32, line_height: i32) -> 
             let we = ws + word.len();
             line = match line {
                 None => Some((ws, we)),
-                Some((ls, _)) if tindr_font::measure(&paragraph[ls..we], style) <= max_width => {
+                Some((ls, _)) if system_fonts().measure(&paragraph[ls..we], style) <= max_width => {
                     Some((ls, we))
                 }
                 Some(_) => {

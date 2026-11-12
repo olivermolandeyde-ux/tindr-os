@@ -108,7 +108,7 @@ fn text_wrapping_breaks_between_words() {
     let mut c = canvas(&mut b, 200, 100);
     let s = Style {
         size: 15,
-        weight: 78,
+        weight: tindr_font::WEIGHT_REGULAR,
         tracking: 0,
     };
     let lh = 20 * FP;

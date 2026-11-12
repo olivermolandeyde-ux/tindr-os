@@ -262,16 +262,17 @@ impl Typeface for OnlyA {
 
 #[test]
 fn font_stack_uses_primary_then_falls_back() {
-    let stack = FontStack::new(&OnlyA, &[&TINDR_SANS]);
+    let fallbacks: &[&dyn Typeface] = &[&TINDR_SANS];
+    let stack = FontStack::new(&OnlyA, fallbacks);
     assert!(stack.has_glyph('A'));
     assert!(stack.has_glyph('B'));
     assert!(stack.has_glyph('æ'));
     assert!(!stack.has_glyph('\u{1F600}'));
-    assert!(core::ptr::eq(
+    assert!(core::ptr::addr_eq(
         stack.face_for('A') as *const dyn Typeface,
         &OnlyA as *const dyn Typeface
     ));
-    assert!(core::ptr::eq(
+    assert!(core::ptr::addr_eq(
         stack.face_for('B') as *const dyn Typeface,
         &TINDR_SANS as *const dyn Typeface
     ));
@@ -287,13 +288,109 @@ fn font_stack_uses_primary_then_falls_back() {
     assert_eq!(mixed, 16 * FP + just_b);
 
     // With no fallbacks, missing characters go to the primary (which may draw
-    // nothing). The system stack today is Tindr Sans alone and already maps
-    // missing glyphs to U+FFFD.
+    // nothing). The system stack is Fjord Sans with Tindr Sans as fallback, so
+    // characters Fjord does not have (such as '#') still measure and draw.
     let primary_only = FontStack::new(&OnlyA, &[]);
     assert!(!primary_only.has_glyph('B'));
     assert_eq!(primary_only.measure("A", &style), 16 * FP);
-    assert_eq!(
+    let fonts = system_fonts();
+    assert!(fonts.has_glyph('T'));
+    assert!(fonts.has_glyph('#'));
+    assert!(core::ptr::addr_eq(
+        fonts.face_for('T') as *const dyn Typeface,
+        &FJORD_SANS as *const dyn Typeface
+    ));
+    assert!(core::ptr::addr_eq(
+        fonts.face_for('#') as *const dyn Typeface,
+        &TINDR_SANS as *const dyn Typeface
+    ));
+    assert_ne!(
         system_fonts().measure("Tindr", &style),
-        measure("Tindr", &style)
+        TINDR_SANS.measure("Tindr", &style)
+    );
+}
+
+fn style(size: u32, weight: u32) -> Style {
+    Style {
+        size,
+        weight,
+        tracking: 0,
+    }
+}
+
+fn ink_of(face: &dyn Typeface, c: char, size: u32, weight: u32) -> u32 {
+    let mut ink = 0u32;
+    face.draw_glyph(
+        c,
+        0,
+        (size as i32) * FP,
+        &style(size, weight),
+        &mut |_, _, a| {
+            ink += u32::from(a);
+        },
+    );
+    ink
+}
+
+#[test]
+fn fjord_is_the_primary_and_tindr_sans_covers_missing_glyphs() {
+    let fonts = system_fonts();
+    assert!(fonts.has_glyph('æ'));
+    assert!(fonts.has_glyph('Å'));
+    assert!(fonts.has_glyph('«'));
+    assert!(!FJORD_SANS.has_glyph('#'));
+    assert!(!FJORD_SANS.has_glyph('&'));
+    assert!(!FJORD_SANS.has_glyph('@'));
+    assert!(TINDR_SANS.has_glyph('#'));
+
+    // A string mixing a Fjord letter and a fallback glyph is drawn from both
+    // faces, and the plot callback receives coverage for each.
+    let mut saw_letter = false;
+    fonts.draw_text(
+        "T#",
+        0,
+        32 * FP,
+        &style(32, WEIGHT_REGULAR),
+        &mut |_, _, a| {
+            if a > 0 {
+                saw_letter = true;
+            }
+        },
+    );
+    // Isolate the hash so we know the fallback rasteriser ran.
+    let mut hash_ink = 0u32;
+    fonts.draw_glyph(
+        '#',
+        0,
+        32 * FP,
+        &style(32, WEIGHT_REGULAR),
+        &mut |_, _, a| {
+            hash_ink += u32::from(a);
+        },
+    );
+    assert!(saw_letter, "Fjord 'T' produced no coverage");
+    assert!(hash_ink > 0, "fallback '#' produced no coverage");
+}
+
+#[test]
+fn fjord_honours_gpos_kerning() {
+    let s = style(40, WEIGHT_REGULAR);
+    let ot = FJORD_SANS.measure("oT", &s);
+    let o = FJORD_SANS.measure("o", &s);
+    let t = FJORD_SANS.measure("T", &s);
+    // o+T is −70 font units: 70 * 40 / 1000 = 2.8 px.
+    let expected = o + t + (-70 * 40 * FP / 1000);
+    assert_eq!(ot, expected);
+    assert!(ot < o + t, "kerning should tighten oT");
+}
+
+#[test]
+fn fjord_weights_are_distinct_and_ordered_by_ink() {
+    let thin = ink_of(&FJORD_SANS, 'H', 44, WEIGHT_THIN);
+    let regular = ink_of(&FJORD_SANS, 'H', 44, WEIGHT_REGULAR);
+    let bold = ink_of(&FJORD_SANS, 'H', 44, WEIGHT_BOLD);
+    assert!(
+        bold > regular && regular > thin,
+        "ink thin={thin} regular={regular} bold={bold}"
     );
 }

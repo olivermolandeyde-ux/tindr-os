@@ -31,3 +31,7 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 |---|---|---|
 | `assets/brand/tindr-logo.png` | Official Tindr mark, designed by Oliver Torden in 2026. Two white mountain peaks, RGBA 1536×1024 with a transparent background. He owns the artwork. The kernel draws a vector reconstruction (D31), not this bitmap. | Apache-2.0 (Oliver-provided) |
 | `assets/brand/tindr-logo-tight.png` | Tight crop of the same artwork (no new design). | Apache-2.0 (Oliver-provided) |
+| `assets/fonts/fjord-sans/FjordSans-Thin.otf` | Fjord Sans Thin (weight 100), designed by Oliver Torden in 2026. CFF outlines and GPOS kerning, 90 glyphs. He owns the typeface. Flattened to polygons at build time (D34). | Apache-2.0 (Oliver-provided) |
+| `assets/fonts/fjord-sans/FjordSans-Regular.otf` | Fjord Sans Regular (weight 400), same family and origin. | Apache-2.0 (Oliver-provided) |
+| `assets/fonts/fjord-sans/FjordSans-Bold.otf` | Fjord Sans Bold (weight 700), same family and origin. | Apache-2.0 (Oliver-provided) |
+| `assets/fonts/fjord-sans/FjordSans.glyphs` | Glyphs source for the Regular cut (build scripts and previews sit beside it and are not shipped in the kernel). | Apache-2.0 (Oliver-provided) |

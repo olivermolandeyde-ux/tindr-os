@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Tindr Sans, Tindr's own typeface, and its rasteriser.
+//! Fjord Sans (primary) and Tindr Sans (fallback), plus their rasterisers.
 //!
-//! Glyphs are centre lines of strokes (designed in `design/font/tindr-sans.glyphs`, flattened
-//! to line segments at build time). Drawing computes, for every pixel centre, the signed
-//! distance to the stroked shape and turns it into coverage (anti-aliasing over one pixel).
-//! Only integer arithmetic is used, so the result is bit-identical on the host, in the x86-64
-//! kernel (no FPU use) and in the AArch64 kernel, which is what lets golden images match exactly.
-//! One design scales to any pixel size and stroke weight.
+//! [`system_fonts`] is Fjord Sans with Tindr Sans as fallback for missing glyphs
+//! (`#`, `&`, `@`, and so on). Fjord's CFF outlines are flattened at build time
+//! and filled with 8×8 integer coverage; Tindr Sans stays a stroke face whose
+//! centre lines are flattened at build time. Only integer arithmetic is used, so
+//! the result is bit-identical on the host, in the x86-64 kernel (no FPU use)
+//! and in the AArch64 kernel, which is what lets golden images match exactly.
 //!
-//! Drawing goes through [`Typeface`] and [`FontStack`]: a primary face plus a
-//! fallback chain. Today [`system_fonts`] is Tindr Sans alone. When Oliver's
-//! custom font arrives it becomes the primary face, with Tindr Sans as fallback;
-//! call sites that already take a [`Typeface`] do not need to change.
+//! Drawing goes through [`Typeface`] and [`FontStack`]. [`Style::weight`] is a
+//! typographic weight class (Thin 100, Regular 400, Bold 700) that selects a
+//! Fjord cut; the same class maps to a Tindr Sans stroke width.
 #![no_std]
 
 #[cfg(test)]
 extern crate std;
 #[cfg(test)]
 mod glyphs_parser;
+#[cfg(test)]
+mod otf_parser;
 #[cfg(test)]
 mod tests;
 
@@ -42,8 +43,43 @@ pub struct Seg {
 
 include!(concat!(env!("OUT_DIR"), "/glyphs.rs"));
 
+mod fjord;
+pub use fjord::{FJORD_SANS, FjordSans};
+
 /// Fixed-point scale for positions: 1/256 pixel.
 pub const FP: i32 = 256;
+
+/// Typographic weight class (CSS-like). Thin is for large display sizes only;
+/// Regular is the body default; Bold is for titles and the wordmark.
+pub const WEIGHT_THIN: u32 = 100;
+pub const WEIGHT_REGULAR: u32 = 400;
+pub const WEIGHT_BOLD: u32 = 700;
+
+/// Stroke width of the Tindr Sans fallback, in thousandths of the em, one
+/// value per typographic weight. Must match `design/tokens.toml`.
+pub const STROKE_THIN: u32 = 56;
+pub const STROKE_REGULAR: u32 = 78;
+pub const STROKE_BOLD: u32 = 112;
+
+/// Snaps `weight` to the nearest typographic class (100, 400 or 700).
+pub const fn typographic_weight(weight: u32) -> u32 {
+    if weight <= 250 {
+        WEIGHT_THIN
+    } else if weight >= 550 {
+        WEIGHT_BOLD
+    } else {
+        WEIGHT_REGULAR
+    }
+}
+
+/// Tindr Sans stroke width in thousandths of the em for `weight`.
+pub const fn stroke_for(weight: u32) -> u32 {
+    match typographic_weight(weight) {
+        WEIGHT_THIN => STROKE_THIN,
+        WEIGHT_BOLD => STROKE_BOLD,
+        _ => STROKE_REGULAR,
+    }
+}
 const END_ROUND: u8 = 0;
 const END_BUTT: u8 = 1;
 const MAX_SEGMENTS: usize = 256;
@@ -72,7 +108,8 @@ pub fn lookup(c: char) -> Option<&'static Glyph> {
 pub struct Style {
     /// Em size in pixels.
     pub size: u32,
-    /// Stroke weight in thousandths of the size.
+    /// Typographic weight class: Thin (100), Regular (400) or Bold (700).
+    /// Selects a Fjord Sans cut, and a matching Tindr Sans stroke width.
     pub weight: u32,
     /// Extra advance per glyph in thousandths of the size (may be negative).
     pub tracking: i32,
@@ -101,11 +138,26 @@ pub trait Typeface {
         plot: &mut dyn FnMut(i32, i32, u8),
     );
 
-    /// Width of `text` in 1/256 px (sum of advances, without the last glyph's tracking).
+    /// Pair kerning in 1/256 px, applied between `left` and `right`. Zero if the
+    /// face has no kern pair (or no kerning at all).
+    fn kern(&self, _left: char, _right: char, _style: &Style) -> i32 {
+        0
+    }
+
+    /// Width of `text` in 1/256 px (sum of advances and kerning, without the
+    /// last glyph's tracking).
     fn measure(&self, text: &str, style: &Style) -> i32 {
         let tracking =
             (i64::from(style.tracking) * i64::from(style.size) * i64::from(FP) / 1000) as i32;
-        let total: i32 = text.chars().map(|c| self.advance(c, style)).sum();
+        let mut total = 0i32;
+        let mut prev = None;
+        for c in text.chars() {
+            if let Some(p) = prev {
+                total += self.kern(p, c, style);
+            }
+            total += self.advance(c, style);
+            prev = Some(c);
+        }
         if text.is_empty() { 0 } else { total - tracking }
     }
 
@@ -119,11 +171,16 @@ pub trait Typeface {
         plot: &mut dyn FnMut(i32, i32, u8),
     ) -> i32 {
         let mut pen = x;
+        let mut prev = None;
         for c in text.chars() {
+            if let Some(p) = prev {
+                pen += self.kern(p, c, style);
+            }
             if c != ' ' {
                 self.draw_glyph(c, pen, baseline, style, plot);
             }
             pen += self.advance(c, style);
+            prev = Some(c);
         }
         pen
     }
@@ -134,7 +191,7 @@ pub trait Typeface {
 pub struct TindrSans;
 
 /// The Tindr Sans typeface.
-pub const TINDR_SANS: TindrSans = TindrSans;
+pub static TINDR_SANS: TindrSans = TindrSans;
 
 impl Typeface for TindrSans {
     fn has_glyph(&self, c: char) -> bool {
@@ -153,7 +210,11 @@ impl Typeface for TindrSans {
         style: &Style,
         plot: &mut dyn FnMut(i32, i32, u8),
     ) {
-        draw_glyph(c, x, baseline, style, plot);
+        let mapped = Style {
+            weight: stroke_for(style.weight),
+            ..*style
+        };
+        draw_glyph(c, x, baseline, &mapped, plot);
     }
 }
 
@@ -212,13 +273,19 @@ impl Typeface for FontStack<'_> {
     ) {
         self.face_for(c).draw_glyph(c, x, baseline, style, plot);
     }
+
+    fn kern(&self, left: char, right: char, style: &Style) -> i32 {
+        // Kern only within one face; a missing pair (including a fallback
+        // glyph after a Fjord letter) is zero.
+        self.face_for(left).kern(left, right, style)
+    }
 }
 
-/// The fonts used to draw UI text. Today this is Tindr Sans alone. When the
-/// custom primary font arrives, this becomes that face with Tindr Sans as the
-/// fallback: `FontStack::new(&PRIMARY, &[&TINDR_SANS])`.
+/// The fonts used to draw UI text: Fjord Sans, with Tindr Sans as fallback
+/// for glyphs the primary face does not have.
 pub fn system_fonts() -> FontStack<'static> {
-    FontStack::new(&TINDR_SANS, &[])
+    const FALLBACKS: &[&dyn Typeface] = &[&TINDR_SANS];
+    FontStack::new(&FJORD_SANS, FALLBACKS)
 }
 
 /// Quarter font units to 1/256 px at `size`.
@@ -283,7 +350,7 @@ fn seg_sdf(s: &PxSeg, px: i64, py: i64, r: i64) -> i64 {
 }
 
 /// Integer square root (floor).
-fn isqrt(v: i64) -> i64 {
+pub(crate) fn isqrt(v: i64) -> i64 {
     if v <= 0 { 0 } else { (v as u64).isqrt() as i64 }
 }
 

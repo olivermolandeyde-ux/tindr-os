@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "tindr-font"
-description = "Tindr Sans, Tindr's own stroke typeface, and its anti-aliased rasteriser (no_std)."
+description = "Fjord Sans (primary) and Tindr Sans (fallback), with a no_std integer rasteriser."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

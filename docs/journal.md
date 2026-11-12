@@ -182,3 +182,23 @@
   `clock-frequency`, `always-on`). Both are host-tested, including the real QEMU
   `virt,acpi=off` DTB, and the existing mutation fuzzes call the new parsers.
 - Next: integrate Oliver's Fjord Sans as the primary system font, then T9–T13.
+
+## 2026-11-12 Session 8 continued (Fjord Sans)
+- Oliver's Fjord Sans (Thin, Regular, Bold) is now the primary system face,
+  with Tindr Sans as fallback for glyphs the 90-character repertoire does not
+  have (`#`, `&`, `@`, and the boot-caption middle dot). `build.rs` parses the
+  three OTFs with a self-contained CFF/GPOS reader, flattens Type 2 cubics to
+  polygons, and emits packed outlines plus the expanded class-kerning pairs.
+  The runtime rasteriser fills those polygons with the same 8×8 integer
+  coverage as the logo (D34). `Style.weight` is a typographic class (100 / 400
+  / 700): Bold for titles and the wordmark, Regular for body, Thin reserved for
+  large display sizes and not used on the product screens.
+- The exception-screen vertical rhythm is tighter, and the faint watermark
+  mark now sits in the upper-right sky so the card does not clip it. All text
+  goldens on both arches were re-blessed from the official host render (D21).
+- AArch64's exception entry reserved a 280-byte frame, which left SP 8-byte
+  aligned and broke AAPCS64. Tindr Sans had happened to draw correctly from
+  that handler; Fjord's rasteriser did not (glyphs went missing on the
+  aarch64 exception screen). The reserved frame is now 288 bytes.
+- Next: T9–T13 (timers, animated boot progress, report).
+
