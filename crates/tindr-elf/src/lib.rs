@@ -383,7 +383,24 @@ impl<'a> Elf<'a> {
     /// Every dynamic relocation, validated: only `RELATIVE` (and `NONE`) are allowed, and each
     /// target must lie inside the image.
     pub fn relocations(&self) -> Result<impl Iterator<Item = Relocation> + '_, Error> {
-        let table = self.rela_table()?;
+        self.relocations_from_table(self.rela_table()?)
+    }
+
+    /// Like [`relocations`], but `data` is a loaded PT_LOAD span (the image in
+    /// memory), not the original ELF file. `load_bias` is
+    /// `load_base.wrapping_sub(image_base())`. `DT_RELA` may still be a link-time
+    /// address, or already relocated by a prior [`Elf::load_into`].
+    pub fn relocations_in_memory(
+        &self,
+        load_bias: u64,
+    ) -> Result<impl Iterator<Item = Relocation> + '_, Error> {
+        self.relocations_from_table(self.rela_table_in_memory(load_bias)?)
+    }
+
+    fn relocations_from_table(
+        &self,
+        table: Option<(usize, usize)>,
+    ) -> Result<impl Iterator<Item = Relocation> + '_, Error> {
         let (off, n) = table.unwrap_or((0, 0));
         // Validate everything first so the iterator below cannot fail.
         for i in 0..n {
@@ -409,6 +426,80 @@ impl<'a> Elf<'a> {
                 addend: u64_at(self.data, e + 16).unwrap_or(0),
             })
         }))
+    }
+
+    /// Maps a link-time virtual address to a byte offset in a *loaded* image
+    /// (the PT_LOAD span, whose first byte is `image_base()`).
+    fn memory_offset(&self, vaddr: u64, len: u64) -> Result<usize, Error> {
+        let Some(rel) = vaddr.checked_sub(self.span_start) else {
+            return Err(Error::AddressNotInFile);
+        };
+        let span = self.span_end - self.span_start;
+        if rel.checked_add(len).is_none_or(|e| e > span) {
+            return Err(Error::AddressNotInFile);
+        }
+        for s in self.segments().filter(Segment::is_load) {
+            if vaddr >= s.vaddr
+                && vaddr
+                    .checked_add(len)
+                    .is_some_and(|e| e <= s.vaddr + s.filesz)
+            {
+                return usize::try_from(rel).map_err(|_| Error::AddressNotInFile);
+            }
+        }
+        Err(Error::AddressNotInFile)
+    }
+
+    /// Interprets a DYNAMIC pointer as a link-time virtual address. The value may
+    /// still be the link-time address, or `load_bias + link-time` after a prior load.
+    fn as_link_vaddr(&self, val: u64, load_bias: u64) -> Option<u64> {
+        if val >= self.span_start && val < self.span_end {
+            return Some(val);
+        }
+        let link = val.wrapping_sub(load_bias);
+        if link >= self.span_start && link < self.span_end {
+            return Some(link);
+        }
+        None
+    }
+
+    /// The RELA table in a loaded image (byte offset and entry count).
+    fn rela_table_in_memory(&self, load_bias: u64) -> Result<Option<(usize, usize)>, Error> {
+        let Some(dynamic) = self.segments().find(|s| s.kind == pt::DYNAMIC) else {
+            return Ok(None);
+        };
+        let base = self.memory_offset(dynamic.vaddr, dynamic.filesz)?;
+        let count = dynamic.filesz as usize / 16;
+        let (mut rela, mut relasz, mut relaent) = (None, None, None);
+        for i in 0..count {
+            let tag = u64_at(self.data, base + i * 16).ok_or(Error::DynamicOutOfFile)?;
+            let val = u64_at(self.data, base + i * 16 + 8).ok_or(Error::DynamicOutOfFile)?;
+            match tag {
+                dt::NULL => break,
+                dt::RELA => rela = Some(val),
+                dt::RELASZ => relasz = Some(val),
+                dt::RELAENT => relaent = Some(val),
+                dt::REL | dt::RELR => return Err(Error::UnsupportedRelType),
+                _ => {}
+            }
+        }
+        match (rela, relasz) {
+            (None, None) => Ok(None),
+            (Some(addr), Some(size)) => {
+                if relaent.unwrap_or(RELA_SIZE as u64) != RELA_SIZE as u64 {
+                    return Err(Error::BadRelaEntrySize);
+                }
+                if !size.is_multiple_of(RELA_SIZE as u64) {
+                    return Err(Error::BadRelaSize);
+                }
+                let link = self
+                    .as_link_vaddr(addr, load_bias)
+                    .ok_or(Error::AddressNotInFile)?;
+                let off = self.memory_offset(link, size)?;
+                Ok(Some((off, size as usize / RELA_SIZE)))
+            }
+            _ => Err(Error::BadRelaSize),
+        }
     }
 
     /// Loads the image into `buf`, which will live at physical/virtual address `buf_addr`:

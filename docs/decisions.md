@@ -491,3 +491,19 @@ into EC and ISS. EC 0x00 is named "ukjent årsak" (the Architecture's
 Unknown reason), which is what `udf` produces; the stop title stays
 "Udefinert instruksjon". The register grid shows rip, rflags, cr2, cs and
 ss on x86-64, and x0–x30, sp, elr, spsr, esr and far on AArch64.
+
+## 2026-11-12 D41: Lift ELF RELATIVE relocations before dropping the low identity
+The kernel is a static PIE. tindr-boot applies `RELATIVE` relocations at the
+physical load address, so `.data`, the GOT and RELRO hold absolute low
+pointers. The higher-half trampoline rebases return addresses and spilled
+stack pointers, but not those slots. Options: (a) keep the low identity of
+the kernel image so the leftover pointers still work, (b) walk every word
+in the image and add the direct-map offset to values that look like kernel
+addresses, (c) re-apply each ELF `RELATIVE` relocation as
+`load_bias + addend + DIRECT_OFFSET` while both aliases are mapped, then
+unmap the low identity and flush the TLB. Choice: (c). The lift runs after the kernel has jumped to the high alias, while the
+low identity is still mapped. GNU_RELRO is remapped writable for that
+write, then restored to `KERNEL_RO`, and the low identity is unmapped. Call return addresses are not ELF
+relocations, so the trampoline still lifts the frame chain and any
+remaining low image pointers on the boot stack. Physical addresses of RAM,
+the framebuffer and MMIO are not relocations and stay identity-mapped.

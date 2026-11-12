@@ -154,8 +154,9 @@ pub unsafe fn enter_higher_half(stack_base: u64, stack_end: u64, image_lo: u64, 
         let slot = p as *mut u64;
         // SAFETY: `p` is an 8-byte-aligned word on the boot stack.
         let v = unsafe { slot.read() };
-        if v >= stack_base && v < stack_end {
-            // SAFETY: same slot; the word is a pointer into the boot stack.
+        if (v >= stack_base && v < stack_end) || (v >= image_lo && v < image_hi) {
+            // SAFETY: same slot; the word is a pointer into the boot stack or
+            // the kernel image (a spilled &'static, a return address, or similar).
             unsafe { slot.write(v + off) };
         }
         p += 8;
@@ -213,7 +214,6 @@ pub fn invalidate_page(_va: u64) {
 }
 
 /// Drops every TLB entry at the current exception level.
-#[allow(dead_code)]
 pub fn flush_tlb() {
     invalidate_page(0);
 }

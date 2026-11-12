@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Builds the kernel's own tables, jumps to the higher half, and drops the low
-//! identity of the kernel image (D29, D38).
+//! identity of the kernel image (D29, D38, D41).
 //!
 //! RAM is mapped read-write no-execute at the identity and again at
 //! [`tindr_paging::DIRECT_OFFSET`]; kernel PT_LOAD segments are remapped with W^X
 //! (and GNU_RELRO as read-only, since the loader already applied relocations); the
 //! framebuffer, UART and interrupt-controller windows are device memory at their
-//! physical addresses and at the high alias.
+//! physical addresses and at the high alias. Before the jump, every ELF
+//! `RELATIVE` relocation is lifted by `DIRECT_OFFSET` (D41) so absolute pointers
+//! in `.data` / RELRO refer to the high alias. The low identity of the kernel
+//! image is then unmapped.
 
 use crate::kprintln;
 use crate::memory;
@@ -16,7 +19,7 @@ use tindr_bootinfo::BootInfo;
 use tindr_efi::memmap::{MemoryMap, kind};
 use tindr_elf::{Elf, Machine, pt};
 use tindr_frames::{FRAME_SIZE, PhysRange};
-use tindr_paging::{Flags, MapError, Mapper, PAGE_4K, Pages, virt_from_phys};
+use tindr_paging::{DIRECT_OFFSET, Flags, MapError, Mapper, PAGE_4K, Pages, virt_from_phys};
 
 #[cfg(target_arch = "x86_64")]
 type Format = tindr_paging::X86_64;
@@ -187,10 +190,23 @@ pub fn switch(
     // Reload GDT/IDT/TSS or VBAR at the high addresses of the same tables.
     // SAFETY: still on the boot CPU, interrupts still masked.
     unsafe { crate::arch::init_exceptions() };
-    // The high alias is live and existing tests pass. Dropping the low identity
-    // still needs a complete lift of leftover kernel pointers (IRQ path); it is
-    // the rest of T5 and is not done in this commit.
-    let _ = (image_lo, image_hi);
+    // RELRO is KERNEL_RO on our tables. Make it writable just long enough to
+    // lift the ELF RELATIVE slots, which still hold the physical load address.
+    {
+        let mut guard = OWN_TABLES.lock();
+        let tables = guard.as_mut().ok_or("page tables are not online")?;
+        remap_relro(tables, bi, Flags::KERNEL_DATA)?;
+    }
+    crate::arch::flush_tlb();
+    let _lifted = lift_kernel_relocs(bi)?;
+    kprintln!("paging: lifted relocations to the higher half");
+    {
+        let mut guard = OWN_TABLES.lock();
+        let tables = guard.as_mut().ok_or("page tables are not online")?;
+        remap_relro(tables, bi, Flags::KERNEL_RO)?;
+    }
+    crate::arch::flush_tlb();
+    drop_low_kernel(image_lo, image_hi)?;
     Ok(())
 }
 
@@ -654,17 +670,18 @@ pub fn test_page_fault() -> Result<(), &'static str> {
 }
 
 /// Removes the low identity of the kernel image, leaving the high alias.
-#[allow(dead_code)]
 fn drop_low_kernel(image_lo: u64, image_hi: u64) -> Result<(), &'static str> {
     let mut guard = OWN_TABLES.lock();
     let tables = guard.as_mut().ok_or("page tables are not online")?;
     let mut va = image_lo;
+    let mut dropped = 0u64;
     while va < image_hi {
         match tables.low.translate(va) {
             Some(t) => {
                 let end = t.va_base.saturating_add(t.size.bytes());
                 if t.va_base >= image_lo && end <= image_hi {
                     let _ = tables.low.unmap(t.va_base);
+                    dropped = dropped.saturating_add(end - t.va_base);
                     va = end;
                 } else {
                     // A leaf that spills outside the image stays, so neighbouring RAM
@@ -676,10 +693,90 @@ fn drop_low_kernel(image_lo: u64, image_hi: u64) -> Result<(), &'static str> {
         }
     }
     drop(guard);
+    crate::arch::flush_tlb();
+    let _ = dropped;
+    kprintln!("paging: dropped the low identity of the kernel image");
     Ok(())
+}
+
+/// Remaps GNU_RELRO pages of the kernel image (identity and high alias) to `flags`.
+fn remap_relro(tables: &mut Tables, bi: &BootInfo, flags: Flags) -> Result<(), &'static str> {
+    let (_, _, relro, nrelro, _) = parse_kernel(bi)?;
+    for r in relro.iter().take(nrelro) {
+        if r.size == 0 {
+            continue;
+        }
+        let pa = r.base & !0xfff;
+        let len = align_up(r.size + (r.base & 0xfff), PAGE_4K);
+        let end = pa + len;
+        unmap_window(&mut tables.low, pa, end);
+        if let Some(hva) = virt_from_phys(pa) {
+            let hend = hva + len;
+            if let Some(high) = tables.high.as_mut() {
+                unmap_window(high, hva, hend);
+            } else {
+                unmap_window(&mut tables.low, hva, hend);
+            }
+        }
+        map_ok(tables, pa, len, flags)?;
+        let mut a = pa;
+        while a < end {
+            crate::arch::invalidate_page(a);
+            if let Some(h) = virt_from_phys(a) {
+                crate::arch::invalidate_page(h);
+            }
+            a = a.saturating_add(PAGE_4K);
+        }
+    }
+    Ok(())
+}
+
+/// Rewrites every ELF `RELATIVE` slot in the loaded kernel from the physical load
+/// address to the high alias (`load + DIRECT_OFFSET`). Both aliases must be
+/// mapped, and RELRO must be briefly writable. Called after the higher-half jump.
+fn lift_kernel_relocs(bi: &BootInfo) -> Result<u32, &'static str> {
+    let size = usize::try_from(bi.kernel_image.size).map_err(|_| "kernel image is too large")?;
+    if size == 0 {
+        return Err("kernel image is empty");
+    }
+    let base = bi.kernel_image.base;
+    // SAFETY: the loader placed the image at this range; it is still identity-mapped
+    // and writable under the firmware tables.
+    let bytes = unsafe { core::slice::from_raw_parts(base as *const u8, size) };
+    let machine = if cfg!(target_arch = "x86_64") {
+        Machine::X86_64
+    } else {
+        Machine::Aarch64
+    };
+    let elf = Elf::parse(bytes, machine).map_err(|_| "could not parse the loaded kernel ELF")?;
+    let bias = base.wrapping_sub(elf.image_base());
+    let relocs = elf
+        .relocations_in_memory(bias)
+        .map_err(|_| "could not read kernel relocations")?;
+    let mut n = 0u32;
+    for r in relocs {
+        let at = bias.wrapping_add(r.offset);
+        if at < base || at.saturating_add(8) > base.saturating_add(bi.kernel_image.size) {
+            return Err("relocation target is outside the kernel image");
+        }
+        let slot = at as *mut u64;
+        // SAFETY: `at` is an 8-byte RELATIVE slot inside the loaded image.
+        let old = unsafe { slot.read() };
+        let expected = bias.wrapping_add(r.addend);
+        if old != expected {
+            return Err("kernel relocation slot was not at the load address");
+        }
+        // SAFETY: same slot; we replace the low pointer with its high alias.
+        unsafe { slot.write(expected.wrapping_add(DIRECT_OFFSET)) };
+        n += 1;
+    }
+    if n == 0 {
+        return Err("kernel image has no relative relocations");
+    }
+    Ok(n)
 }
 
 /// Logs a one-line summary used by `test=kernel-boot` and the paging test.
 pub fn describe() {
-    kprintln!("paging: own tables, W^X, higher half");
+    kprintln!("paging: own tables, W^X, higher half only");
 }
