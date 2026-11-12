@@ -701,19 +701,20 @@ pub unsafe fn resume_boot(boot: *mut BootCtx) -> ! {
     // SAFETY: per the function contract.
     unsafe {
         asm!(
-            "ldp x19, x20, [{boot}, #16]",
-            "ldp x21, x22, [{boot}, #32]",
-            "ldp x23, x24, [{boot}, #48]",
-            "ldp x25, x26, [{boot}, #64]",
-            "ldp x27, x28, [{boot}, #80]",
-            "ldp x29, x30, [{boot}, #96]",
-            "ldr {tmp}, [{boot}, #8]",
-            "mov sp, {tmp}",
-            "ldr {tmp}, [{boot}]",
-            "br {tmp}",
-            boot = in(reg) boot,
-            tmp = out(reg) _,
+            // Fixed scratch registers: the block overwrites every callee-saved
+            // register, so no operand may be allocated to one.
+            "ldp x19, x20, [x0, #16]",
+            "ldp x21, x22, [x0, #32]",
+            "ldp x23, x24, [x0, #48]",
+            "ldp x25, x26, [x0, #64]",
+            "ldp x27, x28, [x0, #80]",
+            "ldp x29, x30, [x0, #96]",
+            "ldr x9, [x0, #8]",
+            "mov sp, x9",
+            "ldr x9, [x0]",
+            "br x9",
+            in("x0") boot,
+            options(noreturn),
         );
-        core::hint::unreachable_unchecked();
     }
 }

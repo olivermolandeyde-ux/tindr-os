@@ -6,15 +6,25 @@
 //! string addresses only). The syscall number is in rax (x86-64) or x8 (AArch64).
 //!
 //! - **loop**: entered with a string pointer and length in r12/r13 (x19/x20), writes
-//!   it, spins in user mode so the 10 ms tick can preempt, and repeats.
+//!   it, then keeps both only on its user stack (the registers are zeroed) while it
+//!   spins in user mode so the 10 ms tick can preempt, reloads them, and repeats. A
+//!   wrong or shared user stack therefore shows as a fault or as another Weave's name.
 //! - **crash**: one undefined instruction.
-//! - **probe**: makes an unknown syscall and checks for the error value, reports
+//! - **probe**: calls `write` with an unmapped pointer and with a kernel pointer and
+//!   checks for `ERR_FAULT` both times, makes an unknown syscall and checks for the
+//!   error value, reports
 //!   [`PROBE_OK`], then exits. Anything after the `exit` (or a wrong error value)
 //!   reports [`PROBE_BAD`] forever.
 //! - **fault**: one store to address 0, which is never mapped.
 //! - **yield**: writes [`YIELD_MSG`], calls `yield`, and repeats without spinning.
 
+#[cfg(target_arch = "x86_64")]
+use tindr_sched::ERR_FAULT;
 use tindr_sched::{SYS_EXIT, SYS_WRITE, SYS_YIELD};
+
+// The AArch64 probe spells these two out as immediates.
+const _: () = assert!(tindr_sched::ERR_FAULT == u64::MAX - 1);
+const _: () = assert!(tindr_paging::DIRECT_OFFSET == 0xFFFF_8000_0000_0000);
 
 /// Recognised names written by the four looping Weaves (`qemu:weaves`).
 pub const NAMES: [&str; 4] = ["alfa", "brav", "char", "delta"];
@@ -49,16 +59,34 @@ core::arch::global_asm!(
     "mov rdi, r12",
     "mov rsi, r13",
     "syscall",
+    "push r12",
+    "push r13",
+    "xor r12d, r12d",
+    "xor r13d, r13d",
     "mov ecx, 4000000",
     "user_loop_spin:",
     "dec rcx",
     "jnz user_loop_spin",
+    "pop r13",
+    "pop r12",
     "jmp USER_LOOP_START",
     "USER_LOOP_END:",
     "USER_CRASH_START:",
     "ud2",
     "USER_CRASH_END:",
     "USER_PROBE_START:",
+    "mov eax, {write}",
+    "xor edi, edi", // address 0: not mapped
+    "mov esi, 4",
+    "syscall",
+    "cmp rax, {fault}",
+    "jne user_probe_bad",
+    "mov eax, {write}",
+    "mov rdi, {kernel_va}", // readable by the kernel, not by user mode
+    "mov esi, 4",
+    "syscall",
+    "cmp rax, {fault}",
+    "jne user_probe_bad",
     "mov eax, {unknown}",
     "syscall",
     "cmp rax, -1",
@@ -103,6 +131,8 @@ core::arch::global_asm!(
     unknown = const UNKNOWN_SYSCALL,
     ok_len = const PROBE_OK.len(),
     bad_len = const PROBE_BAD.len(),
+    fault = const ERR_FAULT as i64,
+    kernel_va = const tindr_paging::DIRECT_OFFSET,
 );
 
 #[cfg(target_arch = "aarch64")]
@@ -117,17 +147,34 @@ core::arch::global_asm!(
     "mov x0, x19",
     "mov x1, x20",
     "svc #0",
+    "stp x19, x20, [sp, #-16]!",
+    "mov x19, #0",
+    "mov x20, #0",
     "movz x2, #0x0900",
     "movk x2, #0x3D, lsl #16", // 4_000_000
     "user_loop_spin:",
     "subs x2, x2, #1",
     "b.ne user_loop_spin",
+    "ldp x19, x20, [sp], #16",
     "b USER_LOOP_START",
     "USER_LOOP_END:",
     "USER_CRASH_START:",
     "udf #0",
     "USER_CRASH_END:",
     "USER_PROBE_START:",
+    "mov x8, #{write}",
+    "mov x0, #0", // address 0: not mapped
+    "mov x1, #4",
+    "svc #0",
+    "cmn x0, #2", // ERR_FAULT
+    "b.ne user_probe_bad",
+    "mov x8, #{write}",
+    "movz x0, #0x8000, lsl #32", // DIRECT_OFFSET: readable by the kernel, not by EL0
+    "movk x0, #0xffff, lsl #48",
+    "mov x1, #4",
+    "svc #0",
+    "cmn x0, #2",
+    "b.ne user_probe_bad",
     "mov x8, #{unknown}",
     "svc #0",
     "cmn x0, #1",

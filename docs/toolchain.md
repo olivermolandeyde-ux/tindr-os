@@ -28,7 +28,7 @@ Note: on this box apt must go through the box's egress proxy:
 
 Pinned in `rust-toolchain.toml`: channel 1.99.1, components rustfmt + clippy, targets
 `x86_64-unknown-uefi` and `aarch64-unknown-uefi` (loader, test apps) and `x86_64-unknown-none`
-and `aarch64-unknown-none` (kernel, added in M1 with `rustup target add`; static PIE flags in
+and `aarch64-unknown-none-softfloat` (kernel; `aarch64-unknown-none` until M3, D52; static PIE flags in
 `.cargo/config.toml`, D17).
 
 ## KVM access

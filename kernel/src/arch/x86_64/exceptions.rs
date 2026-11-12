@@ -1198,15 +1198,17 @@ pub unsafe fn resume_boot(boot: *mut BootCtx) -> ! {
     // SAFETY: per the function contract.
     unsafe {
         asm!(
-            "mov rbx, [{boot} + 16]",
-            "mov rbp, [{boot} + 24]",
-            "mov r12, [{boot} + 32]",
-            "mov r13, [{boot} + 40]",
-            "mov r14, [{boot} + 48]",
-            "mov r15, [{boot} + 56]",
-            "mov rsp, [{boot} + 8]",
-            "jmp [{boot}]",
-            boot = in(reg) boot,
+            // A fixed scratch register: the block overwrites every callee-saved
+            // register, so the operand must not be allocated to one.
+            "mov rbx, [rdi + 16]",
+            "mov rbp, [rdi + 24]",
+            "mov r12, [rdi + 32]",
+            "mov r13, [rdi + 40]",
+            "mov r14, [rdi + 48]",
+            "mov r15, [rdi + 56]",
+            "mov rsp, [rdi + 8]",
+            "jmp [rdi]",
+            in("rdi") boot,
             options(noreturn),
         );
     }

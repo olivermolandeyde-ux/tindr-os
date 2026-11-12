@@ -125,7 +125,7 @@ pub fn init(
         EPOCH_HW.store(apic::clock_read(setup.clock), Ordering::Release);
         TICKS.store(0, Ordering::Release);
         crate::kprintln!("interrupt: local APIC at {:#x}, 8259 masked", setup.lapic);
-        crate::kprintln!("timer: LAPIC periodic 1 kHz, reference {clock_name} {hz} Hz");
+        crate::kprintln!("timer: LAPIC 1 kHz tick, reference {clock_name} {hz} Hz");
         let _ = setup.ticks_per_period;
         Ok(Info {
             interrupt: "local APIC",

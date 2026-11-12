@@ -652,6 +652,30 @@ switch (the M3 programs use none), there is no idle Weave, x86-64 `syscall`
 entry runs a few instructions on the user stack, AArch64 SError and FIQ share
 the synchronous handler, and the boot-stack lifting is still a heuristic.
 
+## 2026-11-12 D52: The AArch64 kernel is soft-float; user stacks and write are tested
+The third independent review gave T6 a 4: no test program ever touched its
+user stack, so a bogus stack pointer for every Weave passed. It also found
+that removing the `write` buffer check passed every QEMU test, and that the
+AArch64 kernel (built for `aarch64-unknown-none`, hard-float) used NEON in
+`memset` and friends, so every `write` clobbered v0–v3 of the calling Weave.
+- The looping program keeps its string pointer and length only on its user
+  stack while it spins (the registers are zeroed), then reloads them. A bad
+  stack faults; a stack shared between Weaves makes one write another's name,
+  which the kernel checks. `qemu:weaves` also fails if any Weave is killed.
+- The probe calls `write` with address 0 and with a kernel address and must
+  see `ERR_FAULT` both times; the kernel must count exactly two refusals.
+- FP/SIMD, options: (a) save and restore the vector registers on every trap,
+  (b) build the kernel for `aarch64-unknown-none-softfloat` so it never
+  touches them, and save them only on a Weave switch once user programs use
+  them. Choice: (b), which is what x86-64 already does (`x86_64-unknown-none`
+  is soft-float). Traps stay cheap, and the kernel cannot corrupt user FP
+  state. Saving FP/SIMD across a switch is still open and belongs to M4, with
+  real user programs.
+- `resume_boot` pins its operands to fixed scratch registers; the AArch64 tick
+  no longer skips deadlines it is late for (same rule as D47); the x86-64 log
+  line reads `timer: LAPIC 1 kHz tick` (the x86-64 `screen-log` golden is
+  re-blessed from the host renderer, D21).
+
 ## 2026-11-12 Deferred: On-device assistant (after the desktop)
 Oliver asked for a later feature: a local, on-device model that acts as a
 Siri-like assistant (questions, and help with performance). This is recorded

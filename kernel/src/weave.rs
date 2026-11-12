@@ -30,8 +30,8 @@ const TEST_TICKS: u64 = 2_000; // 2 s at 1 kHz
 /// Offsets of the three programs inside the user text page.
 const CRASH_OFF: usize = 0x80;
 const PROBE_OFF: usize = 0x100;
-const FAULT_OFF: usize = 0x180;
-const YIELD_OFF: usize = 0x200;
+const FAULT_OFF: usize = 0x200;
+const YIELD_OFF: usize = 0x280;
 /// How long `test=sched-lock` holds the scheduler lock: several tick periods.
 const LOCK_HOLD_NS: u64 = 5_000_000;
 const SLICE_CAP: usize = 64;
@@ -84,6 +84,11 @@ struct Sched {
     /// Another Weave got the CPU since the yielding Weave last wrote.
     other_ran: bool,
     yield_bad: bool,
+    /// `write` calls refused with `ERR_FAULT`.
+    bad_writes: u32,
+    /// A looping Weave wrote something other than its own name: its registers or its
+    /// user stack were not its own after a switch.
+    wrong_name: bool,
     user_ready: bool,
     /// `time::now()` when the running Weave got the CPU.
     slice_start: u64,
@@ -152,6 +157,8 @@ impl Sched {
             yield_writes: 0,
             other_ran: false,
             yield_bad: false,
+            bad_writes: 0,
+            wrong_name: false,
             user_ready: false,
             slice_start: 0,
             slices: [0; SLICE_CAP],
@@ -459,9 +466,14 @@ fn run_test(kind: TestKind) -> Result<(), &'static str> {
 
 fn fail_reason() -> &'static str {
     let g = SCHED.lock();
+    if g.wrong_name {
+        return "a Weave wrote another name: its user stack or registers were not its own";
+    }
     match g.test {
         Some(TestKind::Weaves) => {
-            if g.trace_len == 0 {
+            if g.kills > 0 {
+                "a looping Weave faulted (its user stack is not usable)"
+            } else if g.trace_len == 0 {
                 "no Weave wrote anything"
             } else {
                 "the write order does not prove preemption"
@@ -481,6 +493,8 @@ fn fail_reason() -> &'static str {
         Some(TestKind::Syscalls) => {
             if g.probe_bad {
                 "the probe saw a wrong error value, or ran again after exit"
+            } else if g.bad_writes != 2 {
+                "write did not refuse both bad buffers"
             } else if g.unknown_calls != 1 || !g.probe_ok {
                 "the unknown syscall did not return the error value to user mode"
             } else if g.exited != 1 {
@@ -661,9 +675,15 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
 fn test_done() -> Option<bool> {
     let g = SCHED.lock();
     let kind = g.test?;
+    if g.wrong_name {
+        return Some(false);
+    }
     let elapsed = crate::time::tick_count().saturating_sub(g.start_tick);
     match kind {
         TestKind::Weaves => {
+            if g.kills > 0 {
+                return Some(false);
+            }
             let ok = proves_preemption(&g.trace[..g.trace_len], &[0, 1, 2, 3]);
             if ok {
                 return Some(true);
@@ -706,6 +726,7 @@ fn test_done() -> Option<bool> {
                 && g.yields >= 3
                 && g.yield_writes >= 3
                 && !g.yield_bad
+                && g.bad_writes == 2
             {
                 return Some(true);
             }
@@ -770,6 +791,7 @@ fn sys_write(ptr: u64, len: u64) -> u64 {
         return 0;
     }
     if len > 256 || !paging::user_range_ok(ptr, len) {
+        SCHED.lock().bad_writes += 1;
         return tindr_sched::ERR_FAULT;
     }
     let mut buf = [0u8; 256];
@@ -801,6 +823,12 @@ fn record_write(text: &str) {
         }
         g.yield_writes += 1;
         g.other_ran = false;
+        return;
+    }
+    // A looping Weave only ever writes its own name; the pointer and length live on
+    // its user stack while it spins, so anything else means a broken switch.
+    if text != g.weaves[id as usize].name {
+        g.wrong_name = true;
         return;
     }
     // Only the looping names count toward the preemption trace.

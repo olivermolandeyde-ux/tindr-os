@@ -3,8 +3,10 @@
 xtask = "run --quiet --package xtask --"
 
 # The kernel is a static position-independent executable on both architectures (D17).
-# x86_64-unknown-none already defaults to static PIE; aarch64-unknown-none needs it spelled out.
-[target.aarch64-unknown-none]
+# x86_64-unknown-none already defaults to static PIE; aarch64-unknown-none-softfloat needs it
+# spelled out. Soft-float (D52): the kernel never touches FP/SIMD registers, so a trap or a
+# syscall cannot disturb the FP state of the Weave it interrupted.
+[target.aarch64-unknown-none-softfloat]
 rustflags = ["-C", "relocation-model=pie", "-C", "link-arg=-pie", "-C", "link-arg=--no-dynamic-linker", "-C", "link-arg=-z", "-C", "link-arg=separate-loadable-segments", "-C", "force-frame-pointers=yes"]
 
 [target.x86_64-unknown-none]

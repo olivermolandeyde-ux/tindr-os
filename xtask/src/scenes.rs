@@ -76,10 +76,7 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
     match a {
         Arch::X86_64 => {
             writeln!(out, "interrupt: local APIC at 0xfee00000, 8259 masked")?;
-            writeln!(
-                out,
-                "timer: LAPIC periodic 1 kHz, reference HPET 100000000 Hz"
-            )?;
+            writeln!(out, "timer: LAPIC 1 kHz tick, reference HPET 100000000 Hz")?;
         }
         Arch::Aarch64 => {
             writeln!(out, "interrupt: GIC online (device tree)")?;

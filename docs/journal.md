@@ -274,3 +274,14 @@
   Cause: `remap_relro` unmapped the GOT/vtable pages it was using (D50). Now `Mapper::protect`
   changes flags in place. TCG never showed it.
 - `just ci` green, 46 of 46; stress 200 of 200.
+
+## 2026-11-12 Session (M3 round 4, after the third review)
+- Third independent review: every sabotage the second review missed is now caught, T11 is 6
+  and T9 is 5, but T6 got 4: no program touched its user stack.
+- Fixed (D52): the loop program parks its arguments on the user stack across the spin; the
+  probe sends two bad buffers to `write`; the AArch64 kernel is built soft-float so it never
+  clobbers user FP/SIMD state; `resume_boot` uses fixed scratch registers; the AArch64 tick
+  no longer skips late deadlines.
+- Own sabotage before asking for review 4: bogus user SP and a removed buffer check both
+  fail on both architectures.
+- `just ci` green, 46 of 46; stress 200 of 200.
