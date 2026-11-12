@@ -176,8 +176,9 @@ Options: (a) hardcode 0x3F8 (forbidden, part 6), (b) full AML interpreter now (M
 on x86. Choice: (c), in `tindr_acpi::aml_scan`: it accepts only a static `_CRS` buffer with a
 fixed IO descriptor in the same device as the `_HID`, never executes AML, and otherwise returns
 nothing (then the kernel logs to the screen). Replaced by the AML interpreter in M17.
-Order: SPCR first (the firmware's explicit console choice), then DSDT. Device tree support
-(`/chosen/stdout-path`) is still to come in M1 (T6) for DT-only machines.
+Order: SPCR first (the firmware's explicit console choice), then DSDT, then (machines without
+ACPI) the device tree's `/chosen/stdout-path`, resolved through `/aliases`, read by our own
+`tindr-fdt` (PL011 and 16550 nodes; checked against QEMU's real `virt` tree by hand).
 
 ## 2026-11-12 D19: Screen mode
 The loader asks GOP for the first of 1280x800, 1024x768, 800x600 and otherwise keeps the

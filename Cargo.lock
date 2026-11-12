@@ -52,6 +52,10 @@ name = "tindr-elf"
 version = "0.0.1"
 
 [[package]]
+name = "tindr-fdt"
+version = "0.0.1"
+
+[[package]]
 name = "tindr-font"
 version = "0.0.1"
 
@@ -71,6 +75,7 @@ dependencies = [
  "tindr-bootinfo",
  "tindr-design",
  "tindr-efi",
+ "tindr-fdt",
  "tindr-gfx",
 ]
 

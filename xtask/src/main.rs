@@ -29,6 +29,10 @@ struct QemuTest {
     screen: bool,
     /// Compare the captured screen with docs/golden/<arch>/<name>.png (needs `screen`).
     golden: bool,
+    /// Run only on this architecture.
+    only: Option<Arch>,
+    /// Machine with ACPI tables (false: device tree only).
+    acpi: bool,
 }
 
 /// What a QEMU test boots.
@@ -53,6 +57,8 @@ const QEMU_TESTS: &[QemuTest] = &[
         // This screen is firmware text and logo, not ours: nothing to verify there.
         screen: false,
         golden: false,
+        only: None,
+        acpi: true,
     },
     QemuTest {
         name: "screen",
@@ -60,6 +66,8 @@ const QEMU_TESTS: &[QemuTest] = &[
         base_timeout_secs: 30,
         screen: true,
         golden: true,
+        only: None,
+        acpi: true,
     },
     QemuTest {
         name: "kernel-boot",
@@ -69,6 +77,8 @@ const QEMU_TESTS: &[QemuTest] = &[
         base_timeout_secs: 30,
         screen: false,
         golden: false,
+        only: None,
+        acpi: true,
     },
     QemuTest {
         name: "boot-screen",
@@ -79,6 +89,8 @@ const QEMU_TESTS: &[QemuTest] = &[
         // Same golden as the host render (`cargo xtask check`, xtask/src/scenes.rs).
         screen: true,
         golden: true,
+        only: None,
+        acpi: true,
     },
     QemuTest {
         name: "screen-console",
@@ -88,6 +100,8 @@ const QEMU_TESTS: &[QemuTest] = &[
         base_timeout_secs: 30,
         screen: true,
         golden: true,
+        only: None,
+        acpi: true,
     },
     QemuTest {
         name: "panic",
@@ -97,6 +111,20 @@ const QEMU_TESTS: &[QemuTest] = &[
         base_timeout_secs: 30,
         screen: true,
         golden: true,
+        only: None,
+        acpi: true,
+    },
+    QemuTest {
+        name: "dt-console",
+        payload: Payload::Tindr {
+            cmdline: "test=dt-console",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        // AArch64 machines may come with a device tree instead of ACPI; x86 always has ACPI.
+        only: Some(Arch::Aarch64),
+        acpi: false,
     },
     QemuTest {
         name: "loader-missing",
@@ -107,6 +135,8 @@ const QEMU_TESTS: &[QemuTest] = &[
         base_timeout_secs: 30,
         screen: false,
         golden: false,
+        only: None,
+        acpi: true,
     },
     QemuTest {
         name: "loader-corrupt",
@@ -117,6 +147,8 @@ const QEMU_TESTS: &[QemuTest] = &[
         base_timeout_secs: 30,
         screen: false,
         golden: false,
+        only: None,
+        acpi: true,
     },
     QemuTest {
         name: "loader-wrong-arch",
@@ -127,6 +159,8 @@ const QEMU_TESTS: &[QemuTest] = &[
         base_timeout_secs: 30,
         screen: false,
         golden: false,
+        only: None,
+        acpi: true,
     },
 ];
 
@@ -144,6 +178,7 @@ const HOST_PACKAGES: &[&str] = &[
     "tindr-design",
     "tindr-font",
     "tindr-gfx",
+    "tindr-fdt",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.
@@ -431,6 +466,7 @@ fn launch_for(a: Arch, t: &QemuTest, esp: std::path::PathBuf, headless: bool) ->
         vars: dir.join("vars.fd"),
         qmp: Some(dir.join("qmp.sock")),
         headless,
+        acpi: t.acpi,
     }
 }
 
@@ -487,7 +523,7 @@ fn test(arches: &[Arch], only: Option<&str>) -> Result<(), String> {
     let mut failures = 0;
     let mut summaries = Vec::new();
     for &a in arches {
-        for t in &tests {
+        for t in tests.iter().filter(|t| t.only.is_none_or(|o| o == a)) {
             let o = run_one(a, t)?;
             println!("---- serial: {} [{}] ----", t.name, a.name());
             for l in o.log.iter().filter(|l| !l.trim().is_empty()) {
@@ -499,6 +535,9 @@ fn test(arches: &[Arch], only: Option<&str>) -> Result<(), String> {
             }
             summaries.push(o.summary);
         }
+    }
+    if summaries.is_empty() {
+        return Err("none of the selected tests runs on the selected architecture".into());
     }
     println!("==== QEMU test summary ====");
     for s in &summaries {
@@ -558,6 +597,8 @@ fn run_qemu(arches: &[Arch], name: Option<&str>) -> Result<(), String> {
         base_timeout_secs: 0,
         screen: false,
         golden: false,
+        only: None,
+        acpi: true,
     };
     let t = match name {
         None => &SYSTEM,

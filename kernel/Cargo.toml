@@ -18,6 +18,7 @@ tindr-bootinfo = { path = "../crates/tindr-bootinfo" }
 tindr-efi = { path = "../crates/tindr-efi" }
 tindr-design = { path = "../crates/tindr-design" }
 tindr-gfx = { path = "../crates/tindr-gfx" }
+tindr-fdt = { path = "../crates/tindr-fdt" }
 
 [lints]
 workspace = true

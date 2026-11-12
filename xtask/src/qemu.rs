@@ -19,6 +19,8 @@ pub struct Launch {
     pub vars: PathBuf,
     pub qmp: Option<PathBuf>,
     pub headless: bool,
+    /// Give the machine ACPI tables (false: device tree only).
+    pub acpi: bool,
 }
 
 impl Launch {
@@ -27,7 +29,7 @@ impl Launch {
         std::fs::copy(&fw.vars, &self.vars)
             .map_err(|e| format!("copy {} -> {}: {e}", fw.vars.display(), self.vars.display()))?;
         let mut c = Command::new(self.arch.qemu_binary());
-        c.args(self.arch.machine_args(self.accel));
+        c.args(self.arch.machine_args(self.accel, self.acpi));
         c.args([
             "-nodefaults",
             "-no-reboot",

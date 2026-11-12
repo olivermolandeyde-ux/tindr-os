@@ -133,8 +133,9 @@ impl Arch {
         }
     }
 
-    /// QEMU machine arguments (without firmware, disks or display).
-    pub fn machine_args(self, accel: Accel) -> Vec<String> {
+    /// QEMU machine arguments (without firmware, disks or display). With `acpi` false the
+    /// machine has no ACPI tables, so the firmware hands over a device tree only.
+    pub fn machine_args(self, accel: Accel, acpi: bool) -> Vec<String> {
         let cpu = if accel.is_hardware() {
             "host"
         } else {
@@ -143,9 +144,11 @@ impl Arch {
                 Arch::Aarch64 => "cortex-a72",
             }
         };
-        let machine = match self {
-            Arch::X86_64 => "q35",
-            Arch::Aarch64 => "virt",
+        let machine = match (self, acpi) {
+            (Arch::X86_64, true) => "q35",
+            (Arch::X86_64, false) => "q35,acpi=off",
+            (Arch::Aarch64, true) => "virt",
+            (Arch::Aarch64, false) => "virt,acpi=off",
         };
         // Under TCG, QEMU's default multi-threaded mode loses the wake-up of a vCPU sleeping
         // in WFI now and then (~3 % of aarch64 boots hang in firmware, D16). Round-robin
@@ -270,14 +273,19 @@ mod tests {
 
     #[test]
     fn machine_args_use_accel() {
-        let a = Arch::Aarch64.machine_args(Accel::Tcg);
+        let a = Arch::Aarch64.machine_args(Accel::Tcg, true);
         assert!(
             a.windows(2)
                 .any(|w| w[0] == "-accel" && w[1] == "tcg,thread=single"),
             "TCG must run single-threaded (D16)"
         );
         assert!(a.contains(&"cortex-a72".to_string()));
-        let x = Arch::X86_64.machine_args(Accel::Kvm);
+        let x = Arch::X86_64.machine_args(Accel::Kvm, true);
         assert!(x.windows(2).any(|w| w[0] == "-cpu" && w[1] == "host"));
+        let dt = Arch::Aarch64.machine_args(Accel::Tcg, false);
+        assert!(
+            dt.windows(2)
+                .any(|w| w[0] == "-machine" && w[1] == "virt,acpi=off")
+        );
     }
 }

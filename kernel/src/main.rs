@@ -97,7 +97,10 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     } else {
         None
     };
-    let console = acpi.as_ref().and_then(|a| a.console_uart());
+    let console = acpi
+        .as_ref()
+        .and_then(|a| a.console_uart())
+        .or_else(|| dt_console(bi, &mem));
     if let Some((u, _)) = console {
         // SAFETY: ACPI describes this UART as the console; nothing else in the kernel drives it.
         log::set_serial(unsafe { uart::Port::new(u) });
@@ -141,6 +144,15 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
             kprintln!("TINDR-TEST: PASS screen-console");
             arch::halt_forever()
         }
+        Some("dt-console") => {
+            // Run on a machine without ACPI: the console must come from the device tree.
+            let r = match (acpi.is_some(), console) {
+                (true, _) => Err("machine has ACPI; this test needs a device-tree-only machine"),
+                (false, Some((_, tindr_acpi::UartSource::DeviceTree))) => Ok(()),
+                (false, _) => Err("no console UART from the device tree"),
+            };
+            report("dt-console", r)
+        }
         Some("boot-screen") => {
             // The runner captures the screen after PASS and compares it with the golden image,
             // so stay on this screen instead of powering off.
@@ -156,6 +168,29 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
             arch::halt_forever()
         }
     }
+}
+
+/// The console UART named by the device tree's `/chosen/stdout-path`, if the loader passed a
+/// device tree (machines without ACPI).
+fn dt_console(
+    bi: &BootInfo,
+    mem: &phys::Identity<'_>,
+) -> Option<(tindr_acpi::Uart, tindr_acpi::UartSource)> {
+    use tindr_acpi::PhysMem;
+    if bi.device_tree == 0 {
+        return None;
+    }
+    let size = tindr_fdt::total_size(mem.read(bi.device_tree, 40)?)?;
+    let fdt = tindr_fdt::Fdt::new(mem.read(bi.device_tree, size)?).ok()?;
+    let (u, _) = fdt.stdout_uart().ok()??;
+    let uart = match u.kind {
+        tindr_fdt::UartKind::Pl011 => tindr_acpi::Uart::Pl011 { base: u.base },
+        tindr_fdt::UartKind::Ns16550 { reg_shift } => tindr_acpi::Uart::Ns16550Mmio {
+            base: u.base,
+            reg_shift,
+        },
+    };
+    Some((uart, tindr_acpi::UartSource::DeviceTree))
 }
 
 fn report(name: &str, r: Result<(), &'static str>) -> ! {
