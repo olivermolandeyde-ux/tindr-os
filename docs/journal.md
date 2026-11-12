@@ -80,3 +80,5 @@
   `#[ignore]`).
 - T13 report `docs/reports/m1.md`, all tasks graded 5 or 6 (self-review in a separate pass; no
   sub-agent with KVM available). `just ci` green: 25 QEMU runs, 111 host tests.
+- Merged `milestone-1` into `main` (no fast-forward), tagged `m1`, pushed both. Branch
+  `milestone-2` with the M2 plan (13 tasks, named acceptance tests).
