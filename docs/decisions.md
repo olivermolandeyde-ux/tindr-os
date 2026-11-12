@@ -210,3 +210,28 @@ proves the drawing code has no float or architecture-dependent behaviour. The de
 lives in `kernel/src/selftest.rs` so its location on the panic screen stays stable.
 User-facing text on these screens is Norwegian bokmål ("Tindr har stoppet"), matching Oliver's
 language; the strings are constants in `tindr-gfx/src/scenes.rs` and easy to change.
+
+## 2026-11-12 D22: Testing the screen log on a machine without a console UART
+The kernel must log to the screen when the firmware describes no console UART (part 6). The
+QEMU test needs such a machine and a way to judge it without serial. Machine options:
+(a) a kernel switch that ignores the UART (tests a flag, not the real path), (b) x86: QEMU
+without a serial port (`-serial none`: the DSDT then has no COM1) and AArch64: `virt` without
+ACPI booted on QEMU's own generated device tree with `/chosen/stdout-path` (and
+`linux,stdout-path`) renamed to `hidden-path` (same length, no offsets move; the PL011 node
+stays, as on a board whose firmware does not say which UART is the console; `virt` always has
+a PL011 and always names it, and with ACPI it is always in SPCR). Choice: (b), `Machine::NoConsole`
+in xtask; the edit refuses trees that name no console and verifies none is left
+(`xtask/src/dtb.rs`, unit tested). Verdict options: (a) a second, undiscoverable output channel
+(a hardcoded test port), (b) the screen itself. Choice: (b): `qemu::run_screen_test` captures
+the screen over QMP every 250 ms until it equals the golden exactly (PASS), QEMU exits, or the
+timeout passes (FAIL with the last difference). The golden can only come from the host render
+(`scenes.rs`, D21), never from blessing a capture, so a wrong screen cannot be blessed into a
+pass. Mutation check: changing one character of the kernel's log line made the test fail
+(23 pixels differ, timeout).
+
+## 2026-11-12 D23: `just image` is what `just run` and `image-boot` boot
+`just image` writes `build/tindr-<arch>.img` (tindr-boot + kernel, no command line). `just run
+<arch>` without a test name boots that very file; the QEMU test `image-boot` boots a copy of it
+(so a running `just run` never shares the file) and requires the kernel's normal-boot line and
+a screen equal to the boot-screen golden. `just bench` now also measures the real system
+(`kernel_boot_to_pass`: firmware + tindr-boot + kernel) next to the M0 firmware-only number.

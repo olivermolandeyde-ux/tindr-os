@@ -37,7 +37,28 @@ pub const BOOT_PROGRESS: u32 = 400;
 pub const CONSOLE_TITLE: &str = "logg";
 
 /// The screens with golden images, by test name.
-pub const SCENES: &[&str] = &["boot-screen", "panic", "screen-console"];
+pub const SCENES: &[&str] = &["boot-screen", "panic", "screen-console", "screen-log"];
+
+/// The kernel's log on a machine without a console UART (`test=screen-log`), line for line as
+/// `kernel_main` writes it. This is the expected output of that test: if the kernel's boot log
+/// changes, this changes with it (and the golden is re-blessed through `check`).
+pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::Result {
+    let (w, h) = screen_size(a);
+    writeln!(out)?;
+    writeln!(
+        out,
+        "Tindr kernel {} ({})",
+        env!("CARGO_PKG_VERSION"),
+        a.name()
+    )?;
+    writeln!(
+        out,
+        "console: no UART described by ACPI or the device tree; log on screen"
+    )?;
+    writeln!(out, "cmdline: \"test=screen-log\"")?;
+    writeln!(out, "screen: {w}x{h}, boot screen drawn")?;
+    writeln!(out, "TINDR-TEST: PASS screen-log")
+}
 
 /// Renders scene `name` for `a` exactly as the kernel draws it.
 pub fn render(a: Arch, name: &str) -> Result<Image, String> {
@@ -65,6 +86,18 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
         "screen-console" => {
             let mut lines = scenes::ConsoleLines::new();
             scenes::write_console_test(&mut lines).map_err(|e| e.to_string())?;
+            scenes::console_screen(
+                &mut c,
+                &scenes::ConsoleScreen {
+                    appearance: Appearance::Dark,
+                    title: CONSOLE_TITLE,
+                },
+                lines.lines(),
+            )
+        }
+        "screen-log" => {
+            let mut lines = scenes::ConsoleLines::new();
+            screen_log_lines(a, &mut lines).map_err(|e| e.to_string())?;
             scenes::console_screen(
                 &mut c,
                 &scenes::ConsoleScreen {

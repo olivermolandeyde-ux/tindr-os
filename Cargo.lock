@@ -92,5 +92,6 @@ version = "0.0.1"
 dependencies = [
  "tindr-design",
  "tindr-efi",
+ "tindr-fdt",
  "tindr-gfx",
 ]

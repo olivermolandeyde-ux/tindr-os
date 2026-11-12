@@ -24,6 +24,9 @@ use tindr_efi::memmap::MemoryMap;
 /// How far the boot is when the kernel has taken over, in thousandths (the boot screen's bar).
 pub const BOOT_PROGRESS: u32 = 400;
 
+/// Last log line of a normal boot (no `test=`); `just test image-boot` waits for it.
+pub const SYSTEM_UP: &str = "Tindr is up; nothing more to run in M1, halting.";
+
 /// Size of the boot stack every CPU path starts on (only the boot CPU in M1).
 pub const BOOT_STACK_SIZE: usize = 64 * 1024;
 
@@ -112,8 +115,9 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         env!("CARGO_PKG_VERSION"),
         arch::NAME
     );
-    if let Some((u, from)) = console {
-        kprintln!("console: {u} (from {})", from.name());
+    match console {
+        Some((u, from)) => kprintln!("console: {u} (from {})", from.name()),
+        None => kprintln!("console: no UART described by ACPI or the device tree; log on screen"),
     }
     kprintln!("cmdline: \"{cmdline}\"");
     match screen::init(bi, &map) {
@@ -153,6 +157,19 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
             };
             report("dt-console", r)
         }
+        Some("screen-log") => {
+            // Run on a machine whose firmware describes no console UART (QEMU without a serial
+            // port; on AArch64 a device tree without a console). The runner has no serial line
+            // to read: it watches the screen until it equals the golden, which shows this log.
+            if log::has_serial() {
+                report(
+                    "screen-log",
+                    Err("a console UART was found; this test needs a machine without one"),
+                )
+            }
+            kprintln!("TINDR-TEST: PASS screen-log");
+            arch::halt_forever()
+        }
         Some("boot-screen") => {
             // The runner captures the screen after PASS and compares it with the golden image,
             // so stay on this screen instead of powering off.
@@ -164,7 +181,7 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
             power::off(bi.uefi_runtime_services, false)
         }
         None => {
-            kprintln!("Nothing more to do in M1; halting.");
+            kprintln!("{SYSTEM_UP}");
             arch::halt_forever()
         }
     }

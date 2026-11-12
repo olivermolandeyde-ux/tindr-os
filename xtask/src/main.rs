@@ -4,6 +4,7 @@
 //! Commands: check, build, image, test, run, bench, ci. See `justfile` and docs/toolchain.md.
 
 mod arch;
+mod dtb;
 mod image;
 mod png;
 mod ppm;
@@ -31,8 +32,21 @@ struct QemuTest {
     golden: bool,
     /// Run only on this architecture.
     only: Option<Arch>,
-    /// Machine with ACPI tables (false: device tree only).
-    acpi: bool,
+    /// What kind of machine the test boots on.
+    machine: Machine,
+}
+
+/// The QEMU machine a test boots on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Machine {
+    /// ACPI tables and a serial console (the runner reads the result from serial).
+    Standard,
+    /// Device tree only, no ACPI (AArch64), serial console.
+    DeviceTreeOnly,
+    /// Firmware describes no console UART: x86-64 has no serial port at all; AArch64 boots
+    /// without ACPI on QEMU's device tree with the console properties hidden (D22). The
+    /// runner judges the test by the screen alone (`qemu::run_screen_test`).
+    NoConsole,
 }
 
 /// What a QEMU test boots.
@@ -42,6 +56,9 @@ enum Payload {
     App(&'static str),
     /// tindr-boot + the kernel with this command line.
     Tindr { cmdline: &'static str },
+    /// The bootable image exactly as `just image` writes it (no command line: a normal boot).
+    /// The test expects the kernel's normal-boot line and the normal boot screen.
+    SystemImage { expect: &'static str },
     /// tindr-boot with a broken kernel; the test expects the loader's exact error line.
     BrokenKernel {
         broken: image::BrokenKernel,
@@ -58,7 +75,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         screen: false,
         golden: false,
         only: None,
-        acpi: true,
+        machine: Machine::Standard,
     },
     QemuTest {
         name: "screen",
@@ -67,7 +84,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         screen: true,
         golden: true,
         only: None,
-        acpi: true,
+        machine: Machine::Standard,
     },
     QemuTest {
         name: "kernel-boot",
@@ -78,7 +95,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         screen: false,
         golden: false,
         only: None,
-        acpi: true,
+        machine: Machine::Standard,
     },
     QemuTest {
         name: "boot-screen",
@@ -90,7 +107,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         screen: true,
         golden: true,
         only: None,
-        acpi: true,
+        machine: Machine::Standard,
     },
     QemuTest {
         name: "screen-console",
@@ -101,7 +118,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         screen: true,
         golden: true,
         only: None,
-        acpi: true,
+        machine: Machine::Standard,
     },
     QemuTest {
         name: "panic",
@@ -112,7 +129,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         screen: true,
         golden: true,
         only: None,
-        acpi: true,
+        machine: Machine::Standard,
     },
     QemuTest {
         name: "dt-console",
@@ -124,7 +141,31 @@ const QEMU_TESTS: &[QemuTest] = &[
         golden: false,
         // AArch64 machines may come with a device tree instead of ACPI; x86 always has ACPI.
         only: Some(Arch::Aarch64),
-        acpi: false,
+        machine: Machine::DeviceTreeOnly,
+    },
+    QemuTest {
+        name: "screen-log",
+        payload: Payload::Tindr {
+            cmdline: "test=screen-log",
+        },
+        base_timeout_secs: 30,
+        // No serial: the PASS line is on the screen, which must equal the host render.
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::NoConsole,
+    },
+    QemuTest {
+        name: "image-boot",
+        payload: Payload::SystemImage {
+            expect: "Tindr is up; nothing more to run in M1, halting.",
+        },
+        base_timeout_secs: 30,
+        // A normal boot shows the boot screen: compared with the boot-screen golden.
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
     },
     QemuTest {
         name: "loader-missing",
@@ -136,7 +177,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         screen: false,
         golden: false,
         only: None,
-        acpi: true,
+        machine: Machine::Standard,
     },
     QemuTest {
         name: "loader-corrupt",
@@ -148,7 +189,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         screen: false,
         golden: false,
         only: None,
-        acpi: true,
+        machine: Machine::Standard,
     },
     QemuTest {
         name: "loader-wrong-arch",
@@ -160,7 +201,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         screen: false,
         golden: false,
         only: None,
-        acpi: true,
+        machine: Machine::Standard,
     },
 ];
 
@@ -439,6 +480,14 @@ fn esp_for(a: Arch, t: &QemuTest) -> Result<std::path::PathBuf, String> {
         }
         Payload::Tindr { cmdline } => image::make_tindr_esp(a, Some(cmdline), &esp)?,
         Payload::BrokenKernel { broken, .. } => image::make_broken_esp(a, broken, &esp)?,
+        Payload::SystemImage { .. } => {
+            // Boot a copy, so a running `just run` never shares the file with a test.
+            let img = make_image(a)?;
+            let dir = image::build_dir(a, t.name);
+            std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+            std::fs::copy(&img, &esp)
+                .map_err(|e| format!("copy {} -> {}: {e}", img.display(), esp.display()))?;
+        }
     }
     Ok(esp)
 }
@@ -447,31 +496,64 @@ fn esp_for(a: Arch, t: &QemuTest) -> Result<std::path::PathBuf, String> {
 /// no command line (normal boot).
 fn make_images(arches: &[Arch]) -> Result<(), String> {
     for &a in arches {
-        let out = repo_root()
-            .join("build")
-            .join(format!("tindr-{}.img", a.name()));
-        image::make_tindr_esp(a, None, &out)?;
+        let out = make_image(a)?;
         let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
         println!("image: {} ({} MiB)", out.display(), size >> 20);
     }
     Ok(())
 }
 
-fn launch_for(a: Arch, t: &QemuTest, esp: std::path::PathBuf, headless: bool) -> qemu::Launch {
+/// Writes `build/tindr-<arch>.img` (tindr-boot + kernel, no command line) and returns its path.
+fn make_image(a: Arch) -> Result<std::path::PathBuf, String> {
+    let out = repo_root()
+        .join("build")
+        .join(format!("tindr-{}.img", a.name()));
+    image::make_tindr_esp(a, None, &out)?;
+    Ok(out)
+}
+
+fn launch_for(
+    a: Arch,
+    t: &QemuTest,
+    esp: std::path::PathBuf,
+    headless: bool,
+) -> Result<qemu::Launch, String> {
     let dir = image::build_dir(a, t.name);
-    qemu::Launch {
+    let mut launch = qemu::Launch {
         arch: a,
         accel: a.accel(),
         esp,
         vars: dir.join("vars.fd"),
         qmp: Some(dir.join("qmp.sock")),
         headless,
-        acpi: t.acpi,
+        acpi: t.machine == Machine::Standard
+            || (t.machine == Machine::NoConsole && a == Arch::X86_64),
+        serial: t.machine != Machine::NoConsole,
+        dtb: None,
+    };
+    if t.machine == Machine::NoConsole && a == Arch::Aarch64 {
+        // QEMU's own tree for exactly this machine, with the console properties hidden.
+        let dtb = dir.join("no-console.dtb");
+        launch.dump_dtb(&dtb)?;
+        let mut data = std::fs::read(&dtb).map_err(|e| e.to_string())?;
+        dtb::hide_console(&mut data)?;
+        std::fs::write(&dtb, data).map_err(|e| e.to_string())?;
+        launch.dtb = Some(dtb);
     }
+    Ok(launch)
 }
 
 /// Set by `ci` and `bench`: missing hardware acceleration is an error there, not a warning.
 static STRICT_ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The golden image a test's screen is compared with: its own, except a normal boot, which
+/// must show exactly the boot screen.
+fn golden_scene(t: &QemuTest) -> &'static str {
+    match t.payload {
+        Payload::SystemImage { .. } => "boot-screen",
+        _ => t.name,
+    }
+}
 
 fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
     if let Some(problem) = a.accel_problem() {
@@ -481,7 +563,7 @@ fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
         eprintln!("{problem}!!!! Continuing under TCG because this is not `ci`/`bench`.\n");
     }
     let esp = esp_for(a, t)?;
-    let launch = launch_for(a, t, esp, true);
+    let launch = launch_for(a, t, esp, true)?;
     let timeout =
         Duration::from_secs(t.base_timeout_secs * u64::from(arch::timeout_scale(launch.accel)));
     let dir = image::build_dir(a, t.name);
@@ -490,14 +572,24 @@ fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
         path: repo_root()
             .join("docs/golden")
             .join(a.name())
-            .join(format!("{}.png", t.name)),
+            .join(format!("{}.png", golden_scene(t))),
         channel_tolerance: GOLDEN_CHANNEL_TOLERANCE,
         max_diff_permille: GOLDEN_MAX_DIFF_PERMILLE,
         // Belt and braces: even if `refuse_bless` were bypassed, strict runs never bless.
         bless: bless_requested() && !STRICT_ACCEL.load(std::sync::atomic::Ordering::Relaxed),
     });
+    if t.machine == Machine::NoConsole {
+        let golden = golden
+            .as_ref()
+            .ok_or("a test without a console needs a golden screen")?;
+        let golden = qemu::Golden {
+            bless: false,
+            ..golden.clone()
+        };
+        return qemu::run_screen_test(&launch, t.name, timeout, &screen, &golden);
+    }
     let expect = match t.payload {
-        Payload::BrokenKernel { expect, .. } => Some(expect),
+        Payload::BrokenKernel { expect, .. } | Payload::SystemImage { expect } => Some(expect),
         _ => None,
     };
     qemu::run_test(
@@ -590,15 +682,15 @@ fn run_qemu(arches: &[Arch], name: Option<&str>) -> Result<(), String> {
     let [a] = arches else {
         return Err("`run` takes exactly one architecture: x86 or arm".into());
     };
-    // Without a name: the normal system (tindr-boot + kernel, empty command line).
+    // Without a name: the normal system, booted from the very file `just image` writes.
     const SYSTEM: QemuTest = QemuTest {
         name: "run",
-        payload: Payload::Tindr { cmdline: "" },
+        payload: Payload::SystemImage { expect: "" },
         base_timeout_secs: 0,
         screen: false,
         golden: false,
         only: None,
-        acpi: true,
+        machine: Machine::Standard,
     };
     let t = match name {
         None => &SYSTEM,
@@ -607,10 +699,13 @@ fn run_qemu(arches: &[Arch], name: Option<&str>) -> Result<(), String> {
             .find(|t| t.name == n)
             .ok_or("unknown test name")?,
     };
-    let esp = esp_for(*a, t)?;
+    let esp = match name {
+        None => make_image(*a)?,
+        Some(_) => esp_for(*a, t)?,
+    };
     let headless =
         std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none();
-    let launch = launch_for(*a, t, esp, headless);
+    let launch = launch_for(*a, t, esp, headless)?;
     let limit = std::env::var("TINDR_RUN_TIMEOUT")
         .ok()
         .and_then(|s| s.parse().ok())
@@ -618,48 +713,60 @@ fn run_qemu(arches: &[Arch], name: Option<&str>) -> Result<(), String> {
     qemu::run_interactive(&launch, Duration::from_secs(limit))
 }
 
-/// `just bench`: firmware-to-PASS boot time per architecture (median of runs).
+/// `just bench`: boot time per architecture (median of runs), from QEMU start to the PASS
+/// line: `boot_to_pass` boots the M0 UEFI app (firmware cost alone), `kernel_boot_to_pass`
+/// the real system (firmware + tindr-boot + kernel, `test=kernel-boot`).
 /// Numbers from emulation (TCG) are marked "estimert" per the setup rules.
 fn bench() -> Result<(), String> {
     const RUNS: usize = 3;
-    let t = &QEMU_TESTS[0];
-    let mut report =
-        String::from("{\n  \"benchmark\": \"boot_to_pass_seconds\",\n  \"results\": [\n");
-    for (i, a) in ALL.iter().enumerate() {
-        let mut times = Vec::new();
-        let mut used = Vec::new();
-        for _ in 0..RUNS {
-            let o = run_one(*a, t)?;
-            if !o.passed {
-                return Err(format!("bench run failed: {}", o.summary));
+    const BENCHES: &[(&str, &str)] = &[
+        ("boot_to_pass", "boot"),
+        ("kernel_boot_to_pass", "kernel-boot"),
+    ];
+    let mut rows = Vec::new();
+    for (bench_name, test_name) in BENCHES {
+        let t = QEMU_TESTS
+            .iter()
+            .find(|t| t.name == *test_name)
+            .ok_or("bench test missing")?;
+        for a in ALL {
+            let mut times = Vec::new();
+            let mut used = Vec::new();
+            for _ in 0..RUNS {
+                let o = run_one(a, t)?;
+                if !o.passed {
+                    return Err(format!("bench run failed: {}", o.summary));
+                }
+                used.push(o.accel.ok_or("bench run did not report its accelerator")?);
+                times.push(o.elapsed.as_secs_f64());
             }
-            used.push(o.accel.ok_or("bench run did not report its accelerator")?);
-            times.push(o.elapsed.as_secs_f64());
-        }
-        let (accel, note) = bench_label(&used)?;
-        if !accel.is_hardware() && a.expects_hardware_accel() {
-            return Err(format!(
-                "bench for {} ran under TCG although this host should give it hardware acceleration.\n{}",
+            let (accel, note) = bench_label(&used)?;
+            if !accel.is_hardware() && a.expects_hardware_accel() {
+                return Err(format!(
+                    "bench for {} ran under TCG although this host should give it hardware acceleration.\n{}",
+                    a.name(),
+                    arch::KVM_HINT
+                ));
+            }
+            times.sort_by(f64::total_cmp);
+            let median = times[RUNS / 2];
+            println!(
+                "bench {bench_name:<20} {:<8} accel={:<4} median={median:.2}s runs={:?} ({note})",
                 a.name(),
-                arch::KVM_HINT
+                accel.name(),
+                times.iter().map(|t| format!("{t:.2}")).collect::<Vec<_>>()
+            );
+            rows.push(format!(
+                "    {{\"benchmark\": \"{bench_name}\", \"arch\": \"{}\", \"accel\": \"{}\", \"median_s\": {median:.3}, \"note\": \"{note}\"}}",
+                a.name(),
+                accel.name(),
             ));
         }
-        times.sort_by(f64::total_cmp);
-        let median = times[RUNS / 2];
-        println!(
-            "bench boot_to_pass {:<8} accel={:<4} median={median:.2}s runs={:?} ({note})",
-            a.name(),
-            accel.name(),
-            times.iter().map(|t| format!("{t:.2}")).collect::<Vec<_>>()
-        );
-        report.push_str(&format!(
-            "    {{\"arch\": \"{}\", \"accel\": \"{}\", \"median_s\": {median:.3}, \"note\": \"{note}\"}}{}\n",
-            a.name(),
-            accel.name(),
-            if i + 1 < ALL.len() { "," } else { "" }
-        ));
     }
-    report.push_str("  ]\n}\n");
+    let report = format!(
+        "{{\n  \"unit\": \"seconds\",\n  \"results\": [\n{}\n  ]\n}}\n",
+        rows.join(",\n")
+    );
     let out = repo_root().join("build").join("bench.json");
     std::fs::write(&out, report).map_err(|e| e.to_string())?;
     println!("bench: wrote {}", out.display());
