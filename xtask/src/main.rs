@@ -247,6 +247,7 @@ const HOST_PACKAGES: &[&str] = &[
     "tindr-fdt",
     "tindr-frames",
     "tindr-heap",
+    "tindr-paging",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.

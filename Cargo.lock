@@ -97,6 +97,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tindr-paging"
+version = "0.0.1"
+
+[[package]]
 name = "tindr-uefi-app"
 version = "0.0.1"
 dependencies = [

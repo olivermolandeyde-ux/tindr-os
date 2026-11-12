@@ -101,3 +101,13 @@
   RAM (D27); UART window is device memory. After that, aarch64 `alloc` passed under TCG
   (500 MiB free, 115226 frames / ~450 MiB held, counters restored).
 - Next: T3 `tindr-paging`.
+
+## 2026-11-12 Session 6 (M2 T3)
+- T3: new crate `tindr-paging`. One `Mapper` over a `Format` trait and a `Pages`
+  backend; x86-64 4-level and AArch64 4 KiB-granule 4-level under `arch/` (D28).
+  Leaves may be 4 KiB, 2 MiB or 1 GiB. Host tests (16) cover map/translate/unmap,
+  every flag combination, size conflicts, `map_range` with 4 KiB edges, table
+  reclaim, out-of-memory, rollback, known PTE encodings (AArch64 matches D27),
+  and a fuzzed oracle on both formats. W^X is a kernel policy, not a mapper rule.
+- Next: T4 switch to own tables with W^X; exception handlers needed to prove the
+  faults (T5–T7).

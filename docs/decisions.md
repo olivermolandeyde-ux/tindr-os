@@ -291,3 +291,20 @@ MAIR/TCR/TTBR0 and a TLB invalidate at EL1 or EL2, whichever the firmware left u
 leaves the MMU enabled. On x86-64 the firmware tables already cover conventional RAM, so the
 same hook is a no-op. This is a precursor to T4, not a replacement: T4 still builds W^X tables
 and maps only the MMIO the kernel uses.
+
+## 2026-11-12 D28: Architecture-neutral page-table mapper (4K / 2M / 1G)
+M2 needs the kernel to leave the firmware's (and D27's early) page tables and run
+on its own, with W^X and device mappings for MMIO. Options: (a) two separate
+mappers with copied walk logic, (b) one `Mapper` over a `Format` trait (encode /
+decode of table and leaf entries) and a `Pages` backend that allocates table
+frames and reads or writes PTE slots, supporting 4 KiB, 2 MiB and 1 GiB leaves.
+Choice: (b), in `tindr-paging`, with x86-64 4-level and AArch64 4 KiB-granule
+4-level formats under `arch/`. Intermediate tables are permissive (restrictions
+live on the leaf). W^X is a kernel policy, not a mapper rule, so a test can map
+a read-only code page and a no-execute data page and prove both the write and
+the execute fault. Empty tables under the root are freed on unmap. Host tests
+walk a simulated backend: map / translate / unmap, every flag combination,
+size conflicts, range mapping with 4 KiB edges around a 2 MiB leaf, table
+reclaim, out-of-memory, rollback, and a fuzzed oracle on both formats.
+Attribute indexes match D27 (AArch64 Attr0 = normal WB, Attr1 = device-nGnRnE;
+x86 device = PWT+PCD).
