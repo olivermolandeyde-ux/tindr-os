@@ -5,7 +5,8 @@
 //! AArch64 4 KiB-granule 4-level tables. Leaves may be 4 KiB, 2 MiB or 1 GiB. The
 //! crate is `no_std` and never touches physical memory itself: a [`Pages`] backend
 //! allocates table frames and reads or writes PTE slots. Host tests use a simulated
-//! backend; the kernel will use the frame allocator and the identity map (M2 T4).
+//! backend; the kernel uses the frame allocator. A direct map of physical memory
+//! lives at [`DIRECT_OFFSET`] (M3 T4).
 //!
 //! W^X is a kernel policy, not a mapper rule: the mapper will install any combination
 //! of [`Flags`] so a test can prove that a write to a read-only page and an execute
@@ -31,6 +32,29 @@ pub const PAGE_2M: u64 = 0x20_0000;
 pub const PAGE_1G: u64 = 0x4000_0000;
 /// Entries in one table (4 KiB / 8 bytes).
 pub const ENTRIES: usize = 512;
+
+/// Virtual offset of the direct map of physical memory (D38). This is the start
+/// of the x86-64 canonical higher half; AArch64 uses the same number so a
+/// physical address has one high virtual alias on both machines (TTBR1, T1SZ=16).
+pub const DIRECT_OFFSET: u64 = 0xFFFF_8000_0000_0000;
+
+/// Largest physical address that still has a high virtual alias. One past this
+/// would overflow the 48-bit high half (`DIRECT_OFFSET + pa` wraps).
+pub const DIRECT_PA_MAX: u64 = 0x0000_7FFF_FFFF_FFFF;
+
+/// High virtual address of `pa` in the direct map, if `pa` fits.
+pub fn virt_from_phys(pa: u64) -> Option<u64> {
+    if pa > DIRECT_PA_MAX {
+        None
+    } else {
+        Some(DIRECT_OFFSET + pa)
+    }
+}
+
+/// Physical address that `va` aliases, if `va` is in the direct map.
+pub fn phys_from_virt(va: u64) -> Option<u64> {
+    va.checked_sub(DIRECT_OFFSET)
+}
 
 /// Leaf size that can be installed at one walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -130,7 +154,7 @@ pub enum Entry {
 /// Encoding of one page-table format.
 pub trait Format: Copy + core::fmt::Debug + Eq {
     const NAME: &'static str;
-    /// Virtual-address bits in the translated region (48 for both machines in M2).
+    /// Virtual-address bits in the translated region (48 for both machines).
     const VA_BITS: u32;
 
     fn va_ok(va: u64) -> bool;
@@ -663,12 +687,8 @@ mod tests {
             m.map(0x1000, 0x8000_0000, PageSize::Size2M, Flags::KERNEL_DATA),
             Err(MapError::Unaligned)
         );
-        // Non-canonical (x86) or upper-half (AArch64 TTBR0) addresses are rejected.
-        let bad = if F::va_ok(0xffff_8000_0000_0000) {
-            0x0000_8000_0000_0000
-        } else {
-            0xffff_8000_0000_0000
-        };
+        // The 48-bit gap (non-canonical on x86, between TTBR0 and TTBR1 on AArch64).
+        let bad = 0x0001_0000_0000_0000;
         assert!(!F::va_ok(bad), "{} should reject {bad:#x}", F::NAME);
         assert_eq!(
             m.map(bad, 0, PageSize::Size4K, Flags::KERNEL_DATA),
@@ -783,6 +803,68 @@ mod tests {
     fn range_rollback_on_both_formats() {
         check_range_rollback::<X86_64>();
         check_range_rollback::<AArch64>();
+    }
+
+    fn check_direct_map<F: Format>() {
+        assert_eq!(virt_from_phys(0), Some(DIRECT_OFFSET));
+        assert_eq!(phys_from_virt(DIRECT_OFFSET), Some(0));
+        assert_eq!(phys_from_virt(DIRECT_OFFSET + 0x1000), Some(0x1000));
+        assert_eq!(
+            virt_from_phys(DIRECT_PA_MAX),
+            Some(DIRECT_OFFSET + DIRECT_PA_MAX)
+        );
+        assert!(virt_from_phys(DIRECT_PA_MAX + 1).is_none());
+        assert!(phys_from_virt(DIRECT_OFFSET - 1).is_none());
+        assert!(
+            F::va_ok(DIRECT_OFFSET),
+            "{} must accept the direct map",
+            F::NAME
+        );
+        assert!(F::va_ok(DIRECT_OFFSET + DIRECT_PA_MAX));
+
+        let mut m = mapper::<F>();
+        let pa = 0x4000_0000u64;
+        let len = PAGE_2M + 2 * PAGE_4K;
+        m.map_range(pa, pa, len, Flags::KERNEL_DATA).unwrap();
+        let hi = virt_from_phys(pa).unwrap();
+        m.map_range(hi, pa, len, Flags::KERNEL_DATA).unwrap();
+
+        for off in [0, PAGE_4K, PAGE_2M, PAGE_2M + PAGE_4K] {
+            let lo = m.translate(pa + off).expect("identity");
+            let hv = m.translate(hi + off).expect("high alias");
+            assert_eq!(lo.pa(), pa + off, "identity pa on {}", F::NAME);
+            assert_eq!(hv.pa(), pa + off, "high pa on {}", F::NAME);
+            assert_eq!(lo.flags, Flags::KERNEL_DATA);
+            assert_eq!(hv.flags, Flags::KERNEL_DATA);
+        }
+        // A 2 MiB leaf at the 2 MiB-aligned start, 4 KiB leaves for the tail.
+        assert_eq!(m.translate(pa).unwrap().size, PageSize::Size2M);
+        assert_eq!(m.translate(hi + PAGE_2M).unwrap().size, PageSize::Size4K);
+
+        m.unmap(pa).unwrap();
+        assert!(
+            m.translate(pa).is_none(),
+            "unmapping identity leaves the high alias"
+        );
+        assert_eq!(m.translate(hi).unwrap().pa(), pa);
+        m.unmap(hi).unwrap();
+        assert!(m.translate(hi).is_none());
+
+        let pa2 = 0x8000_0000u64;
+        let hi2 = virt_from_phys(pa2).unwrap();
+        m.map(pa2, pa2, PageSize::Size4K, Flags::KERNEL_CODE)
+            .unwrap();
+        m.map(hi2, pa2, PageSize::Size4K, Flags::KERNEL_CODE)
+            .unwrap();
+        assert!(m.translate(hi2).unwrap().flags.execute);
+        assert!(!m.translate(hi2).unwrap().flags.write);
+        let _ = m.dismantle();
+    }
+
+    #[test]
+    fn direct_map_on_both_formats() {
+        check_direct_map::<X86_64>();
+        check_direct_map::<AArch64>();
     }
 
     #[test]

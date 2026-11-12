@@ -447,3 +447,12 @@ discovery and the GOP framebuffer. Choice: (b). `paging::firmware_devices`
 collects those windows; `paging::switch` maps just that list. A later
 `map_mmio` can still add a window discovered after the switch.
 
+## 2026-11-12 D38: One direct-map offset on both architectures
+The kernel's high virtual alias of a physical address is `pa + 0xFFFF_8000_0000_0000`.
+That is the start of the x86-64 canonical higher half. AArch64's TTBR1 region
+starts earlier (`0xFFFF_0000_0000_0000` with T1SZ=16), but the same offset is
+used so kernel code can convert with one constant. Options: (a) a different
+offset per architecture, (b) this shared offset. Choice: (b). Physical addresses
+above 128 TiB have no high alias. On AArch64 the high half lives in a TTBR1
+root, not in the TTBR0 tree, so a low VA cannot alias the direct map.
+

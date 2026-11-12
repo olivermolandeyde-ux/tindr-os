@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! AArch64 4 KiB-granule 4-level page tables (48-bit VA, TTBR0), 4 KiB / 2 MiB / 1 GiB leaves.
+//! AArch64 4 KiB-granule 4-level page tables (48-bit VA, TTBR0 and TTBR1),
+//! 4 KiB / 2 MiB / 1 GiB leaves.
 //!
 //! Attribute indexes match the kernel MAIR (D27): 0 = normal write-back, 1 = device-nGnRnE.
 
@@ -21,7 +22,7 @@ const ADDR_4K: u64 = 0x0000_ffff_ffff_f000;
 const ADDR_2M: u64 = 0x0000_ffff_ffe0_0000;
 const ADDR_1G: u64 = 0x0000_ffff_c000_0000;
 
-/// AArch64 4-level, 4 KiB granule, lower-half (TTBR0) virtual addresses.
+/// AArch64 4-level, 4 KiB granule, 48-bit virtual addresses (TTBR0 and TTBR1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AArch64;
 
@@ -30,8 +31,9 @@ impl Format for AArch64 {
     const VA_BITS: u32 = 48;
 
     fn va_ok(va: u64) -> bool {
-        // T0SZ=16: bits 63:48 must be zero (TTBR1 / upper half is unused in M2).
-        va >> 48 == 0
+        // T0SZ=T1SZ=16: bits 63:48 are 0 (TTBR0) or 0xFFFF (TTBR1).
+        let top = va >> 48;
+        top == 0 || top == 0xFFFF
     }
 
     fn encode_table(next_pa: u64) -> u64 {
@@ -186,10 +188,13 @@ mod tests {
     }
 
     #[test]
-    fn lower_half_va() {
+    fn forty_eight_bit_va() {
         assert!(AArch64::va_ok(0));
         assert!(AArch64::va_ok(0x0000_ffff_ffff_f000));
-        assert!(!AArch64::va_ok(0xffff_0000_0000_0000));
-        assert!(!AArch64::va_ok(0xffff_8000_0000_0000));
+        assert!(AArch64::va_ok(0xffff_0000_0000_0000));
+        assert!(AArch64::va_ok(0xffff_8000_0000_0000));
+        assert!(AArch64::va_ok(0xffff_ffff_ffff_f000));
+        assert!(!AArch64::va_ok(0x0001_0000_0000_0000));
+        assert!(!AArch64::va_ok(0xfffe_ffff_ffff_ffff));
     }
 }
