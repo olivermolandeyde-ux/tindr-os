@@ -64,6 +64,7 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
     writeln!(out, "cmdline: \"test=screen-log\"")?;
     writeln!(out, "memory: heap online")?;
     writeln!(out, "screen: {w}x{h}, boot screen drawn")?;
+    writeln!(out, "paging: own tables, W^X")?;
     writeln!(out, "TINDR-TEST: PASS screen-log")
 }
 

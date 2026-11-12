@@ -90,10 +90,12 @@ dependencies = [
  "tindr-bootinfo",
  "tindr-design",
  "tindr-efi",
+ "tindr-elf",
  "tindr-fdt",
  "tindr-frames",
  "tindr-gfx",
  "tindr-heap",
+ "tindr-paging",
 ]
 
 [[package]]

@@ -21,6 +21,8 @@ tindr-gfx = { path = "../crates/tindr-gfx" }
 tindr-fdt = { path = "../crates/tindr-fdt" }
 tindr-frames = { path = "../crates/tindr-frames" }
 tindr-heap = { path = "../crates/tindr-heap" }
+tindr-paging = { path = "../crates/tindr-paging" }
+tindr-elf = { path = "../crates/tindr-elf" }
 
 [lints]
 workspace = true

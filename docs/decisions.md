@@ -308,3 +308,36 @@ size conflicts, range mapping with 4 KiB edges around a 2 MiB leaf, table
 reclaim, out-of-memory, rollback, and a fuzzed oracle on both formats.
 Attribute indexes match D27 (AArch64 Attr0 = normal WB, Attr1 = device-nGnRnE;
 x86 device = PWT+PCD).
+
+## 2026-11-12 D29: Kernel page tables with W^X and device MMIO
+Once the heap is up, the kernel must leave the firmware's (and D27's early) page tables
+and run on its own. The mapper from D28 builds an identity map: usable RAM and ACPI
+as kernel data (RW, no execute); the kernel's PT_LOAD segments, taken from the ELF
+headers still sitting at the load address, with W^X (RX / R / RW+NX); GNU_RELRO pages
+as read-only, because the loader has already applied relocations; the framebuffer, the
+console UART (if it is memory-mapped) and the interrupt-controller windows as device
+memory. Known MMIO ranges are punched out of RAM leaves so a 2 MiB or 1 GiB page cannot
+swallow the UART, and a late remap forces those windows to device attributes even if
+an earlier leaf landed on them. Firmware runtime-code descriptors are mapped RWX:
+ResetSystem lives there and writes into its own range, and the kernel's W^X policy does
+not apply to firmware. On x86-64 the switch enables EFER.NXE and CR0.WP, and toggles
+CR4.PGE around the CR3 load so global firmware translations cannot hide the new NX
+and read-only bits. On AArch64 the same MAIR/TCR as D27 is reused and TTBR0 is replaced
+at the current exception level. `qemu:paging` proves a write to a code page and an
+execute from a data page both fault, then resumes and passes.
+
+## 2026-11-12 D30: Own exception vectors, with a test hook that can resume
+W^X cannot be proven, and a fault must never be silent, until the kernel takes
+exceptions itself. Options: (a) keep the firmware IDT/VBAR (it does not report a
+clean fault address to our tests, and after the page-table switch it may not be
+mapped), (b) install our own tables and a small hook so a deliberate fault can
+resume. Choice: (b). x86-64 gets its own GDT, a TSS with an IST stack for double
+fault, and an IDT for vectors 0–31. AArch64 installs a 2 KiB-aligned VBAR at the
+current exception level (EL1 or EL2). A common hook (`trap::arm`) catches one
+expected memory fault, records the address and access kind, and resumes at a
+labelled instruction; anything else prints a register dump and panics (the
+exception screen in T7 will use the same path). The execute probe must restore
+the stack from a callee-saved register: `call`/`blr` push or overwrite the return
+address before the target fetch faults, so resuming at the label with the
+unadjusted stack looks like "the execute did not fault". Unexpected exceptions
+log with the non-blocking panic writer so they cannot deadlock on the serial lock.

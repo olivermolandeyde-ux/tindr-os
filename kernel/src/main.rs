@@ -12,11 +12,13 @@ mod arch;
 mod checks;
 mod log;
 mod memory;
+mod paging;
 mod phys;
 mod power;
 mod screen;
 mod selftest;
 mod sync;
+mod trap;
 mod uart;
 
 use core::fmt::Write as _;
@@ -156,12 +158,25 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         log::enable_screen();
     }
 
+    // SAFETY: boot CPU, exceptions still masked, firmware/D27 identity map still active.
+    unsafe { arch::init_exceptions() };
+    let uart_mmio = match console {
+        Some((tindr_acpi::Uart::Pl011 { base }, _))
+        | Some((tindr_acpi::Uart::Ns16550Mmio { base, .. }, _)) => Some(base),
+        _ => None,
+    };
+    match paging::switch(bi, &map, uart_mmio) {
+        Ok(()) => paging::describe(),
+        Err(why) => kprintln!("paging: failed ({why})"),
+    }
+
     match test_mode() {
         Some("kernel-boot") => {
             let r = checks::kernel_boot(bi, &map, &mem, acpi.as_ref(), entered);
             report("kernel-boot", r)
         }
         Some("alloc") => report("alloc", memory::test_alloc()),
+        Some("paging") => report("paging", paging::test_paging()),
         Some("panic") => selftest::deliberate_panic(),
         Some("screen-console") => {
             {

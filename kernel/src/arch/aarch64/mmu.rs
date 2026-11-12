@@ -111,7 +111,7 @@ fn block(pa: u64, device: bool) -> u64 {
     pa | VALID | (attr << 2) | AP_EL1_RW | sh | AF
 }
 
-fn current_el() -> u64 {
+pub fn current_el() -> u64 {
     let v: u64;
     // SAFETY: reading CurrentEL has no side effects.
     unsafe { asm!("mrs {0}, CurrentEL", out(reg) v, options(nomem, nostack, preserves_flags)) };
@@ -198,4 +198,19 @@ unsafe fn activate_el2(ttbr: u64) {
         sctlr &= !(1 << 1);
         asm!("msr sctlr_el2, {0}", "isb", in(reg) sctlr, options(nostack));
     }
+}
+
+/// Programmes MAIR/TCR and switches TTBR0 to `ttbr` at the current exception level.
+///
+/// # Safety
+/// `ttbr` is a 4 KiB-aligned L0 table that identity-maps the kernel and this stack.
+pub unsafe fn activate(ttbr: u64) -> Result<(), &'static str> {
+    match current_el() {
+        // SAFETY: tables identity-map the kernel; see `activate_el1` / `activate_el2`.
+        1 => unsafe { activate_el1(ttbr) },
+        // SAFETY: tables identity-map the kernel; see `activate_el1` / `activate_el2`.
+        2 => unsafe { activate_el2(ttbr) },
+        _ => return Err("cannot install page tables at this exception level"),
+    }
+    Ok(())
 }

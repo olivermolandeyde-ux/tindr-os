@@ -3,6 +3,8 @@
 
 use core::arch::{asm, global_asm};
 
+mod exceptions;
+
 pub const NAME: &str = "x86_64";
 /// The line at the bottom of the boot screen.
 pub const CAPTION: &str = concat!("Tindr ", env!("CARGO_PKG_VERSION"), " · x86-64");
@@ -75,4 +77,30 @@ pub fn halt_forever() -> ! {
 /// Always safe; `unsafe` to match the AArch64 signature.
 pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
     Ok(())
+}
+
+/// Installs our GDT, TSS and IDT (D30).
+///
+/// # Safety
+/// See [`exceptions::init_exceptions`].
+pub unsafe fn init_exceptions() {
+    // SAFETY: forwarded.
+    unsafe { exceptions::init_exceptions() }
+}
+
+/// Switches CR3 to the kernel's own tables, with NXE and CR0.WP.
+///
+/// # Safety
+/// See [`exceptions::activate_own_tables`].
+pub unsafe fn activate_own_tables(root: u64) -> Result<(), &'static str> {
+    // SAFETY: forwarded to `exceptions::activate_own_tables`, which documents the contract.
+    unsafe { exceptions::activate_own_tables(root) }
+}
+
+pub use exceptions::{probe_exec, probe_write};
+
+/// Flushes the TLB for one page.
+pub fn invalidate_page(va: u64) {
+    // SAFETY: invlpg on an identity-mapped address only drops a translation.
+    unsafe { core::arch::asm!("invlpg [{0}]", in(reg) va, options(nostack, preserves_flags)) };
 }

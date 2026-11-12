@@ -111,3 +111,20 @@
   and a fuzzed oracle on both formats. W^X is a kernel policy, not a mapper rule.
 - Next: T4 switch to own tables with W^X; exception handlers needed to prove the
   faults (T5–T7).
+
+## 2026-11-12 Session 6 continued (M2 T4–T6)
+- T4: the kernel builds its own identity map with `tindr-paging` and switches CR3 / TTBR0
+  (D29). RAM is RW+NX; kernel PT_LOAD segments follow the ELF flags, with GNU_RELRO
+  read-only; framebuffer, UART and interrupt-controller windows are device memory.
+  Firmware runtime code is RWX, otherwise `ResetSystem` writes into its own range and
+  page-faults after PASS. MMIO windows are punched out of RAM leaves and remapped as
+  device memory so a 2 MiB page cannot swallow the PL011.
+- T5 / T6: own exception tables (D30). x86-64: GDT, TSS with IST for double fault, IDT
+  0–31. AArch64: VBAR at EL1 or EL2. A test hook catches one expected memory fault and
+  resumes. The first `qemu:paging` run on x86 looked like "execute from data did not
+  fault" with a correct NX PTE and EFER.NXE set: `call` had pushed a return address,
+  the faulting RIP was the gadget, and resuming at the label with a broken stack
+  returned 0. The probe now restores SP from a callee-saved register. Both arches
+  pass: write-to-code and execute-from-data fault, then the test continues.
+- Next: T7 exception screen, then timers. Oliver's official mountain logo will go on
+  the boot screen in this same session after T4–T6 are committed.

@@ -90,6 +90,19 @@ pub fn is_online() -> bool {
     MEMORY.lock().is_some()
 }
 
+/// Allocates one zeroed physical frame from the kernel's frame allocator.
+pub fn alloc_raw_frame() -> Option<u64> {
+    let pa = with_heap(|h| h.frames_mut().alloc().ok())??;
+    // SAFETY: the frame is unused and still identity-mapped (or mapped by our own tables).
+    unsafe { core::ptr::write_bytes(pa as *mut u8, 0, FRAME_SIZE as usize) };
+    Some(pa)
+}
+
+/// Returns a frame obtained from [`alloc_raw_frame`] to the allocator.
+pub fn free_raw_frame(pa: u64) {
+    let _ = with_heap(|h| h.frames_mut().free(pa));
+}
+
 /// The flattened device tree, if the loader passed a readable blob.
 pub fn device_tree_range(bi: &BootInfo, mem: &phys::Identity<'_>) -> Option<PhysRange> {
     use tindr_acpi::PhysMem;

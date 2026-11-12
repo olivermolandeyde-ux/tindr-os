@@ -3,6 +3,7 @@
 
 use core::arch::{asm, global_asm};
 
+mod exceptions;
 mod mmu;
 
 pub const NAME: &str = "aarch64";
@@ -78,4 +79,49 @@ pub fn halt_forever() -> ! {
 pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
     // SAFETY: forwarded to `mmu::switch_to_identity_map`, which documents the contract.
     unsafe { mmu::switch_to_identity_map() }
+}
+
+/// Installs the exception vector table (D30).
+///
+/// # Safety
+/// See [`exceptions::init_exceptions`].
+pub unsafe fn init_exceptions() {
+    // SAFETY: forwarded.
+    unsafe { exceptions::init_exceptions() }
+}
+
+/// Switches TTBR0 to the kernel's own tables.
+///
+/// # Safety
+/// See [`exceptions::activate_own_tables`].
+pub unsafe fn activate_own_tables(root: u64) -> Result<(), &'static str> {
+    // SAFETY: forwarded to `exceptions::activate_own_tables`, which documents the contract.
+    unsafe { exceptions::activate_own_tables(root) }
+}
+
+pub use exceptions::{probe_exec, probe_write};
+
+/// Flushes the TLB for one page.
+pub fn invalidate_page(_va: u64) {
+    let el = mmu::current_el();
+    // SAFETY: a full TLB invalidate at the current EL; the next access refills from our tables.
+    unsafe {
+        if el == 2 {
+            core::arch::asm!(
+                "dsb ishst",
+                "tlbi alle2",
+                "dsb ish",
+                "isb",
+                options(nostack),
+            );
+        } else {
+            core::arch::asm!(
+                "dsb ishst",
+                "tlbi vmalle1",
+                "dsb ish",
+                "isb",
+                options(nostack),
+            );
+        }
+    }
 }
