@@ -295,3 +295,72 @@ fn skips_msi_frame_that_is_not_an_interrupt_controller() {
     assert_eq!(gic.kind, GicKind::V3);
     assert_eq!(gic.gicd, 0x0800_0000);
 }
+
+fn tree_with_console(props: &[&str]) -> Vec<u8> {
+    let mut items = std::vec![
+        Begin(""),
+        Prop("#address-cells", u32s(&[2])),
+        Prop("#size-cells", u32s(&[2])),
+        Begin("pl011@9000000"),
+        Prop("compatible", s("arm,pl011")),
+        Prop("reg", u32s(&[0, 0x0900_0000, 0, 0x1000])),
+        End,
+        Begin("chosen"),
+    ];
+    for p in props {
+        items.push(Prop(p, s("/pl011@9000000")));
+    }
+    items.push(End);
+    items.push(End);
+    build(&items)
+}
+
+#[test]
+fn hide_console_renames_properties_and_keeps_the_uart() {
+    for props in [
+        &["stdout-path"][..],
+        &["linux,stdout-path"],
+        &["stdout-path", "linux,stdout-path"],
+    ] {
+        let mut d = tree_with_console(props);
+        assert!(
+            Fdt::new(&d).unwrap().stdout_uart().unwrap().is_some(),
+            "{props:?}"
+        );
+        let before = d.len();
+        hide_console(&mut d).unwrap();
+        assert_eq!(d.len(), before);
+        assert!(Fdt::new(&d).unwrap().stdout_uart().unwrap().is_none());
+        assert!(
+            Fdt::new(&d)
+                .unwrap()
+                .find("/pl011@9000000")
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn hide_console_on_qemus_real_tree() {
+    let mut d = include_bytes!("../testdata/qemu-virt-acpi-off.dtb").to_vec();
+    let uart = Fdt::new(&d).unwrap().stdout_uart().unwrap();
+    assert!(uart.is_some());
+    hide_console(&mut d).unwrap();
+    let f = Fdt::new(&d).unwrap();
+    assert!(f.stdout_uart().unwrap().is_none());
+    // The interrupt controller and timer must still be there.
+    let gic = f.interrupt_controller().unwrap().unwrap();
+    assert_eq!(gic.kind, GicKind::V2);
+    assert!(f.arm_timer().unwrap().is_some());
+}
+
+#[test]
+fn hide_console_refuses_trees_without_a_console_and_garbage() {
+    let mut d = tree_with_console(&[]);
+    assert_eq!(hide_console(&mut d).unwrap_err(), Error::NoConsole);
+    let mut bad = std::vec![0u8; 64];
+    assert_eq!(hide_console(&mut bad).unwrap_err(), Error::BadMagic);
+    let mut short = std::vec![0xd0, 0x0d];
+    assert!(hide_console(&mut short).is_err());
+}

@@ -16,6 +16,7 @@ bench = false
 tindr-bootinfo = { path = "../crates/tindr-bootinfo" }
 tindr-efi = { path = "../crates/tindr-efi" }
 tindr-elf = { path = "../crates/tindr-elf" }
+tindr-fdt = { path = "../crates/tindr-fdt" }
 tindr-uefi-app = { path = "../crates/tindr-uefi-app" }
 
 [lints]

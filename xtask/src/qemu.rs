@@ -24,51 +24,17 @@ pub struct Launch {
     /// Connect a serial port to stdout (false: the machine has no serial port at all on x86;
     /// on AArch64 the always-present PL011 is left unconnected).
     pub serial: bool,
-    /// Boot with this device tree instead of QEMU's generated one (AArch64).
-    pub dtb: Option<PathBuf>,
 }
 
 impl Launch {
     pub fn command(&self) -> Result<Command, String> {
-        self.command_with(None)
-    }
-
-    /// Writes the device tree QEMU generates for exactly this machine to `out` (AArch64).
-    pub fn dump_dtb(&self, out: &Path) -> Result<(), String> {
-        let _ = std::fs::remove_file(out);
-        let mut c = self.command_with(Some(out))?;
-        let o = c
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("cannot run QEMU to dump the device tree: {e}"))?;
-        if !o.status.success() || !out.exists() {
-            return Err(format!(
-                "QEMU did not dump the device tree: {}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            ));
-        }
-        Ok(())
-    }
-
-    fn command_with(&self, dump_dtb: Option<&Path>) -> Result<Command, String> {
         let fw = self.arch.firmware()?;
         std::fs::copy(&fw.vars, &self.vars)
             .map_err(|e| format!("copy {} -> {}: {e}", fw.vars.display(), self.vars.display()))?;
         let mut c = Command::new(self.arch.qemu_binary());
-        let mut machine = self.arch.machine_args(self.accel, self.acpi);
-        if let Some(out) = dump_dtb {
-            let i = machine
-                .iter()
-                .position(|a| a == "-machine")
-                .ok_or("machine arguments without -machine")?;
-            machine[i + 1] = format!("{},dumpdtb={}", machine[i + 1], out.display());
-        }
-        c.args(machine);
+        c.args(self.arch.machine_args(self.accel, self.acpi));
         c.args(["-nodefaults", "-no-reboot", "-monitor", "none", "-serial"]);
         c.arg(if self.serial { "stdio" } else { "none" });
-        if let (Some(dtb), None) = (&self.dtb, dump_dtb) {
-            c.arg("-dtb").arg(dtb);
-        }
         c.arg("-drive").arg(format!(
             "if=pflash,format=raw,unit=0,readonly=on,file={}",
             fw.code.display()

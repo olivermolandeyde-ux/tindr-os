@@ -424,3 +424,15 @@ bar (D21). The MADT GICC field offsets in `tindr-acpi` are those of ACPI 6.5
 earlier T8 offsets were 4 bytes off and only matched the host fixture, which
 is updated.
 
+
+## 2026-11-12 D36: A UART-less device tree is a copy the loader hides, not QEMU `-dtb`
+The aarch64 `screen-log` test needs a machine with no console UART but with a
+GIC and a generic timer. Options: (a) pass a hidden-console tree with QEMU
+`-dtb` (M2; UEFI ignores `-dtb`, so the kernel never saw the tree and the
+golden recorded `timer: failed`), (b) ignore `/chosen/stdout-path` in the
+kernel when a test flag is set, (c) have tindr-boot copy the firmware device
+tree (`virt,acpi=off`) into loader data, rename the console properties in that
+copy (`stdout-path` → `hidden-path`, same length), and hand the copy over.
+Choice: (c). The command line `console=none` requests it. The UART node, GIC
+and timer stay. Goldens must not bake in a firmware or timer failure.
+

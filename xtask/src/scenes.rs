@@ -62,7 +62,11 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
         out,
         "console: no UART described by ACPI or the device tree; log on screen"
     )?;
-    writeln!(out, "cmdline: \"test=screen-log\"")?;
+    let extra = match a {
+        Arch::Aarch64 => " console=none",
+        Arch::X86_64 => "",
+    };
+    writeln!(out, "cmdline: \"test=screen-log{extra}\"")?;
     writeln!(out, "memory: heap online")?;
     writeln!(out, "screen: {w}x{h}, boot screen drawn")?;
     writeln!(out, "paging: own tables, W^X")?;
@@ -75,10 +79,14 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
             )?;
         }
         Arch::Aarch64 => {
-            // This test machine is UEFI with `acpi=off` and a hidden-console
-            // `-dtb`; the firmware does not hand the kernel a device tree, so
-            // the timer cannot be found. Covered by qemu:timer and qemu:no-dt-gic.
-            writeln!(out, "timer: failed (no GIC in the MADT or the device tree)")?;
+            writeln!(
+                out,
+                "interrupt: GICv2 GICD 0x8000000 iface 0x8010000 (device tree)"
+            )?;
+            writeln!(
+                out,
+                "timer: generic timer GSIV 27, 1 kHz (CNTFRQ 62500000 Hz)"
+            )?;
         }
     }
     writeln!(out, "TINDR-TEST: PASS screen-log")

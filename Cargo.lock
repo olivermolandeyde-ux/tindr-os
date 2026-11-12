@@ -32,6 +32,7 @@ dependencies = [
  "tindr-bootinfo",
  "tindr-efi",
  "tindr-elf",
+ "tindr-fdt",
  "tindr-uefi-app",
 ]
 
