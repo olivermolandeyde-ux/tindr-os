@@ -1,8 +1,8 @@
 STATUS: CONTINUE
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-- **Milepæl:** M0 Grunnmur er lukket med taggen `m0.1` (alle oppgaver fikk 5 av en uavhengig vurderer). Taggen `m0` blir stående (D11). M1 Boot og skjerm er neste.
-- **Oppgave:** Start M1. Først to funn fra M0-vurderingen: (1) ARM64 under TCG henger av og til i firmware (ca. 3 % av kjøringene, før vår app lastes) – finn årsaken eller et stabilt tiltak og før det i decisions.md; (2) `ci` skal nekte `TINDR_BLESS=1`. Skriv deretter `docs/milestones/m1.md`.
-- **Sist gjort:** Uavhengig vurdering av M0: `sg pulse-access -c "just ci"` grønn (56,9 s), `just bench` grønn, KVM-stopp prøvd, én-piksel-feil fanget av gyllent-bilde-testen. Karakterer i `docs/reports/m0.md`. `milestone-0` er merget til `main` og tagget `m0.1`.
-- **Neste steg:** Lag gren `milestone-1` fra `main`, rett de to funnene, skriv M1-planen og begynn på loaderen.
-- **Blokkert:** Ingenting. Merk: på denne maskinen kjøres QEMU-kommandoer som `sg pulse-access -c "just ci"` for å få KVM (se docs/toolchain.md).
+- **Milepæl:** M1 Boot og skjerm er ferdig: alle 13 oppgaver krysset av, `just ci` grønn (25 QEMU-kjøringer på begge arkitekturer, 111 vertstester), rapport med karakterer i `docs/reports/m1.md` (alle 5 eller 6). Merges til `main` og tagges `m1`.
+- **Oppgave:** M2 Minne og avbrudd (se `docs/milestones/m2.md` når den er skrevet).
+- **Sist gjort:** Skjermlogg uten UART testet på begge arkitekturer (D22), `just image`/`just run`/`image-boot` (D23), panikkskjermens hjelpetekst avhenger av seriell (D24), fuzzing av token- og glyph-parser, ingen `#[ignore]`-tester, rapport M1.
+- **Neste steg:** Lag gren `milestone-2` fra `main`, skriv M2-planen og start med fysisk allokator.
+- **Blokkert:** Ingenting. Merk: på denne maskinen kjøres QEMU-kommandoer som `sg pulse-access -c "just ci"` for å få KVM (se docs/toolchain.md). ARM64 kjører under TCG (tall merkes «estimert»).

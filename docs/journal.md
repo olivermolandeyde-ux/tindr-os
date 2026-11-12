@@ -61,3 +61,22 @@
   gradient (a flat background tripped the blank-screen check, rightly).
 - Open in M1: DT path for UART (T6), scrolling screen console (T10), `just image/run` polish
   (T12), report (T13).
+
+## 2026-11-12 Session 4 (M1 finished)
+- Start: stale `.session-lock` from 00:13 replaced; `just check` and `sg pulse-access -c "just ci"`
+  green on b7f97aa; pushed the two unpushed commits (06d8c94, b7f97aa).
+- T6: screen log without a console UART tested on both arches (D22). x86: no serial port;
+  AArch64: `virt,acpi=off` on QEMU's own DT with `stdout-path` renamed (xtask/src/dtb.rs). New
+  runner mode `run_screen_test` judges by the screen alone, golden only from the host render.
+  Mutation (one character in the log line) failed the test as it should.
+- Mistake of mine: `git checkout kernel/src/main.rs` to undo the mutation also threw away my
+  uncommitted kernel changes. Redone at once. Lesson: mutate with a copy, restore from it.
+- T12: `just run` boots the `just image` file; `image-boot` test (D23). Bench now also measures
+  firmware → loader → kernel (`kernel_boot_to_pass`).
+- Clean-slate review pass found and fixed: panic help text pointed to a serial console that may
+  not exist (D24, new `panic-no-uart` test), token and glyph parsers were not fuzzed (added),
+  `cfg(target_arch)` in kernel/src/uart.rs (moved behind `arch::HAS_IO_PORTS`), two `#[ignore]`
+  tests (DTB test now uses a committed QEMU tree; font preview dropped; `check` refuses
+  `#[ignore]`).
+- T13 report `docs/reports/m1.md`, all tasks graded 5 or 6 (self-review in a separate pass; no
+  sub-agent with KVM available). `just ci` green: 25 QEMU runs, 111 host tests.
