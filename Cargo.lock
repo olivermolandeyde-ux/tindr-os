@@ -75,6 +75,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tindr-heap"
+version = "0.0.1"
+dependencies = [
+ "tindr-efi",
+ "tindr-frames",
+]
+
+[[package]]
 name = "tindr-kernel"
 version = "0.0.1"
 dependencies = [
@@ -83,7 +91,9 @@ dependencies = [
  "tindr-design",
  "tindr-efi",
  "tindr-fdt",
+ "tindr-frames",
  "tindr-gfx",
+ "tindr-heap",
 ]
 
 [[package]]

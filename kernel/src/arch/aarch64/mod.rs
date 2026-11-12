@@ -3,6 +3,8 @@
 
 use core::arch::{asm, global_asm};
 
+mod mmu;
+
 pub const NAME: &str = "aarch64";
 /// The line at the bottom of the boot screen.
 pub const CAPTION: &str = concat!("Tindr ", env!("CARGO_PKG_VERSION"), " · AArch64");
@@ -67,4 +69,13 @@ pub fn halt_forever() -> ! {
         // SAFETY: exceptions are masked at entry; WFI parks the CPU.
         unsafe { asm!("msr daifset, #0xf", "wfi", options(nomem, nostack)) };
     }
+}
+
+/// Install an identity map of 0–2 GiB so every conventional RAM frame is writable (D27).
+///
+/// # Safety
+/// See [`mmu::switch_to_identity_map`].
+pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
+    // SAFETY: forwarded to `mmu::switch_to_identity_map`, which documents the contract.
+    unsafe { mmu::switch_to_identity_map() }
 }

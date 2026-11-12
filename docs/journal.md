@@ -82,3 +82,22 @@
   sub-agent with KVM available). `just ci` green: 25 QEMU runs, 111 host tests.
 - Merged `milestone-1` into `main` (no fast-forward), tagged `m1`, pushed both. Branch
   `milestone-2` with the M2 plan (13 tasks, named acceptance tests).
+
+## 2026-11-12 Session 5 (M2 T1–T2)
+- Start: continued on `milestone-2`. T1 `tindr-frames` already pushed (`63b0da6`, D25).
+- T2: new crate `tindr-heap` (size-class slabs 16..2048, large frame runs, empty slabs
+  returned, host tests). Kernel `memory::init` builds reservations, places allocator
+  metadata in reserved frames, installs `GlobalAlloc`, and exposes `test=alloc`.
+- Bug: `place_metadata` first chose address 0 (the first conventional fragment). Writing
+  the region table there is UB and broke init on x86. Fix: always reserve the null page,
+  refuse metadata at address 0. After that, x86 `kernel-boot` and `alloc` passed (KVM:
+  ~501 MiB managed, 90 % sweep of 115565 frames / 451 MiB, counters restored).
+- `screen-log` goldens needed a stable `memory: heap online` line (no firmware-dependent
+  MiB counts). Updated from the official host render, never from a QEMU capture (D21).
+- AArch64 `alloc` first hung: `Synchronous Exception` on `strb` into the first sweep frame
+  in the large conventional window at ~0x4030_0000. AAVMF does not map that DRAM. Mixed
+  heap allocations had already succeeded because they used already-mapped pockets near the
+  kernel. Fix: early identity map of 0–2 GiB with 2 MiB blocks before the heap uses free
+  RAM (D27); UART window is device memory. After that, aarch64 `alloc` passed under TCG
+  (500 MiB free, 115226 frames / ~450 MiB held, counters restored).
+- Next: T3 `tindr-paging`.

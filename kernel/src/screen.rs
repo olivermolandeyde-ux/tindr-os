@@ -9,6 +9,7 @@ use crate::sync::SpinLock;
 use tindr_bootinfo::{BootInfo, PixelFormat};
 use tindr_design::Appearance;
 use tindr_efi::memmap::{MemoryMap, kind};
+use tindr_frames::{FRAME_SIZE, PhysRange};
 use tindr_gfx::{Canvas, Format, scenes};
 
 /// Where the back buffer may start: above the first 16 MiB, which firmware and the loader
@@ -27,9 +28,65 @@ struct Screen {
 
 static SCREEN: SpinLock<Option<Screen>> = SpinLock::new(None);
 
-/// Sets up the screen if the loader handed over a usable framebuffer. Returns a short reason
-/// when there is no screen.
-pub fn init(bi: &BootInfo, map: &MemoryMap<'_>) -> Result<(u32, u32), &'static str> {
+/// Bytes the back buffer needs, rounded up to a whole frame.
+pub fn back_buffer_bytes(bi: &BootInfo) -> Result<u64, &'static str> {
+    bi.framebuffer.validate()?;
+    if bi.framebuffer.format == PixelFormat::None {
+        return Err("no framebuffer");
+    }
+    let need = u64::from(bi.framebuffer.width) * u64::from(bi.framebuffer.height) * 4;
+    Ok(need.div_ceil(FRAME_SIZE) * FRAME_SIZE)
+}
+
+fn overlaps(a: &PhysRange, b: &PhysRange) -> bool {
+    match (a.end(), b.end()) {
+        (Some(ae), Some(be)) => a.base < be && b.base < ae,
+        _ => false,
+    }
+}
+
+/// Picks a conventional-memory run for the back buffer that does not overlap `reserved`.
+pub fn choose_back_buffer(
+    map: &MemoryMap<'_>,
+    need: u64,
+    reserved: &[PhysRange],
+) -> Result<PhysRange, &'static str> {
+    if need == 0 || !need.is_multiple_of(FRAME_SIZE) {
+        return Err("back buffer size is not a whole number of frames");
+    }
+    map.iter()
+        .filter(|d| d.kind == kind::CONVENTIONAL)
+        .find_map(|d| {
+            let start = d
+                .phys_start
+                .max(BACK_BUFFER_MIN)
+                .next_multiple_of(FRAME_SIZE);
+            let end = d.phys_end()?.div_euclid(FRAME_SIZE) * FRAME_SIZE;
+            let mut pos = start;
+            while pos.checked_add(need).is_some_and(|e| e <= end) {
+                let cand = PhysRange {
+                    base: pos,
+                    size: need,
+                };
+                if let Some(r) = reserved.iter().find(|r| overlaps(&cand, r)) {
+                    let next = r.end().unwrap_or(end).next_multiple_of(FRAME_SIZE);
+                    pos = if next <= pos {
+                        pos.saturating_add(FRAME_SIZE)
+                    } else {
+                        next
+                    };
+                    continue;
+                }
+                return Some(cand);
+            }
+            None
+        })
+        .ok_or("no free memory for the back buffer")
+}
+
+/// Sets up the screen if the loader handed over a usable framebuffer. `back` is the range
+/// chosen by [`choose_back_buffer`] and reserved in the frame allocator.
+pub fn init(bi: &BootInfo, back: PhysRange) -> Result<(u32, u32), &'static str> {
     let fb = &bi.framebuffer;
     fb.validate()?;
     let format = match fb.format {
@@ -42,19 +99,9 @@ pub fn init(bi: &BootInfo, map: &MemoryMap<'_>) -> Result<(u32, u32), &'static s
             b: fb.masks[2],
         },
     };
-    let need = u64::from(fb.width) * u64::from(fb.height) * 4;
-    let back = map
-        .iter()
-        .filter(|d| d.kind == kind::CONVENTIONAL)
-        .find_map(|d| {
-            let start = d.phys_start.max(BACK_BUFFER_MIN);
-            let end = d.phys_end()?;
-            (end > start && end - start >= need).then_some(start)
-        })
-        .ok_or("no free memory for the back buffer")?;
     *SCREEN.lock() = Some(Screen {
         fb: fb.memory.base,
-        back,
+        back: back.base,
         width: fb.width,
         height: fb.height,
         stride: fb.stride,

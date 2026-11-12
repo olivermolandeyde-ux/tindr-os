@@ -68,3 +68,11 @@ pub fn halt_forever() -> ! {
         unsafe { asm!("cli", "hlt", options(nomem, nostack)) };
     }
 }
+
+/// x86-64 firmware already identity-maps conventional RAM (D27); nothing to install in M2.
+///
+/// # Safety
+/// Always safe; `unsafe` to match the AArch64 signature.
+pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
+    Ok(())
+}

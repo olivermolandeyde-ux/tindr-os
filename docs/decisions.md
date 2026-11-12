@@ -260,3 +260,34 @@ reclaim, NVS, runtime services and MMIO are left alone. Host tests cover alloc/f
 double-free, never-allocated, contiguous runs, reservations, merging, metadata placement, and
 a fuzzed oracle.
 
+## 2026-11-12 D26: Kernel heap (size-class slabs and frame runs)
+The kernel needs `alloc` (Vec, Box) and a place to keep bookkeeping for later milestones, on
+top of `tindr-frames`. Options: (a) a single bump allocator (cannot free, leaks in tests that
+must return counters to the start), (b) a general buddy heap (more code, worse for small
+objects), (c) size-class slabs (16..2048 bytes, one frame each, free list per slab) plus
+contiguous frame runs for anything larger or more strictly aligned. Choice: (c), in
+`tindr-heap`. Empty slabs are returned to the frame allocator so a complete free restores the
+frame counters. The crate is `no_std` and talks to physical memory through a `Memory`
+backend: a byte slice on the host, the firmware identity map in the kernel. `GlobalAlloc` in
+the kernel sits on this heap. The QEMU `alloc` test writes a unique pattern in ~90 % of free
+frames (and in a mixed set of heap objects), frees them, and checks that the counters match
+the start values; a `Vec` is pushed and dropped first to prove `GlobalAlloc`.
+
+## 2026-11-12 D27: Early AArch64 identity map before the heap uses free RAM
+`qemu:alloc` on AArch64 faulted on the first store into a frame taken from the large
+conventional window at ~0x4030_0000. AAVMF's page tables do not cover that DRAM; they cover
+the kernel image, the framebuffer and a few pockets near 1.5 GiB, which is why `memory::init`
+and the mixed heap test (small, already-mapped frames) succeeded and the 90 % sweep did not.
+The firmware exception path has no Tindr handlers in M2 T2, so the run hung until the timeout.
+
+Options: (a) hand the allocator only already-mapped pages (the leftover RAM is far under the
+test's 64 MiB floor and under the memory promise), (b) defer the map until T4's W^X tables
+(then `qemu:alloc` cannot land in T2, and a fault still has no handler), (c) install a compact
+identity map of 0–2 GiB with 2 MiB blocks at the end of `memory::init`, before the heap or a
+test writes a free frame. Choice: (c). RAM is normal write-back, inner-shareable; the 2 MiB
+window that holds the PL011 at 0x0900_0000 is device-nGnRnE so serial stays safe. QEMU `virt`
+with 512 MiB places DRAM and the framebuffer inside that 2 GiB window. The switch programmes
+MAIR/TCR/TTBR0 and a TLB invalidate at EL1 or EL2, whichever the firmware left us in, and
+leaves the MMU enabled. On x86-64 the firmware tables already cover conventional RAM, so the
+same hook is a no-op. This is a precursor to T4, not a replacement: T4 still builds W^X tables
+and maps only the MMIO the kernel uses.

@@ -139,5 +139,28 @@ pub fn kernel_boot(
     }
     let probe = "Blåbærsyltetøy æøå ÆØÅ";
     kprintln!("utf-8: {probe}");
+    if !crate::memory::is_online() {
+        return Err("kernel heap is not online");
+    }
+    if let Some((total, free)) =
+        crate::memory::with_heap(|h| (h.frames().total_frames(), h.frames().free_frames()))
+    {
+        kprintln!(
+            "memory: {} MiB managed, {} MiB free",
+            (total * tindr_frames::FRAME_SIZE) >> 20,
+            (free * tindr_frames::FRAME_SIZE) >> 20
+        );
+    }
+    if let Some(st) = crate::memory::stats() {
+        kprintln!(
+            "heap: {} objects, {} bytes in use, {} frames held",
+            st.user_objects,
+            st.user_bytes,
+            st.held_frames()
+        );
+        if st.user_objects != 0 {
+            return Err("kernel heap is not empty at end of kernel-boot");
+        }
+    }
     Ok(())
 }

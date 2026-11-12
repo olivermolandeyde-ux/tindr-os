@@ -6,9 +6,12 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 mod arch;
 mod checks;
 mod log;
+mod memory;
 mod phys;
 mod power;
 mod screen;
@@ -25,7 +28,7 @@ use tindr_efi::memmap::MemoryMap;
 pub const BOOT_PROGRESS: u32 = 400;
 
 /// Last log line of a normal boot (no `test=`); `just test image-boot` waits for it.
-pub const SYSTEM_UP: &str = "Tindr is up; nothing more to run in M1, halting.";
+pub const SYSTEM_UP: &str = "Tindr is up; memory is online, halting.";
 
 /// Size of the boot stack every CPU path starts on (only the boot CPU in M1).
 pub const BOOT_STACK_SIZE: usize = 64 * 1024;
@@ -120,12 +123,33 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         None => kprintln!("console: no UART described by ACPI or the device tree; log on screen"),
     }
     kprintln!("cmdline: \"{cmdline}\"");
-    match screen::init(bi, &map) {
-        Ok((w, h)) => {
-            screen::boot(BOOT_PROGRESS);
-            kprintln!("screen: {w}x{h}, boot screen drawn");
+
+    let dt = memory::device_tree_range(bi, &mem);
+    let (reserved, nres) = memory::boot_reservations(bi, dt);
+    let back = match screen::back_buffer_bytes(bi) {
+        Ok(need) => match screen::choose_back_buffer(&map, need, &reserved[..nres]) {
+            Ok(b) => Some(b),
+            Err(why) => {
+                kprintln!("screen: none ({why})");
+                None
+            }
+        },
+        Err(why) => {
+            kprintln!("screen: none ({why})");
+            None
         }
-        Err(why) => kprintln!("screen: none ({why})"),
+    };
+    if let Err(why) = memory::init(bi, &map, back, dt) {
+        kprintln!("memory: failed ({why})");
+    }
+    if let Some(b) = back {
+        match screen::init(bi, b) {
+            Ok((w, h)) => {
+                screen::boot(BOOT_PROGRESS);
+                kprintln!("screen: {w}x{h}, boot screen drawn");
+            }
+            Err(why) => kprintln!("screen: none ({why})"),
+        }
     }
     if !log::has_serial() {
         // No UART: the log goes to the screen instead of the boot screen.
@@ -137,6 +161,7 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
             let r = checks::kernel_boot(bi, &map, &mem, acpi.as_ref(), entered);
             report("kernel-boot", r)
         }
+        Some("alloc") => report("alloc", memory::test_alloc()),
         Some("panic") => selftest::deliberate_panic(),
         Some("screen-console") => {
             {
