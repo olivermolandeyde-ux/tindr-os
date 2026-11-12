@@ -174,3 +174,11 @@
 - Next: T8 ACPI/FDT timers, then the tick (T9–T11) and animated boot progress
   (T12).
 
+## 2026-11-12 Session 8 started (T8 ACPI/FDT timers, then Fjord Sans)
+- T8: `tindr-acpi` now parses the MADT (processor-local APIC, I/O APIC, local-APIC
+  address override, GICC/GICD/GICR and related GIC entries), the HPET table, the
+  GTDT, and the ACPI PM timer in the FADT. `tindr-fdt` walks the tree for an ARM
+  GIC (v2 or v3, skipping MSI frames) and the generic timer (PPI GSIVs, optional
+  `clock-frequency`, `always-on`). Both are host-tested, including the real QEMU
+  `virt,acpi=off` DTB, and the existing mutation fuzzes call the new parsers.
+- Next: integrate Oliver's Fjord Sans as the primary system font, then T9–T13.

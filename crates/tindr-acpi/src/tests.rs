@@ -267,6 +267,10 @@ fn fuzz_never_panics() {
         if let Ok(acpi) = Acpi::new(&m, BASE) {
             let _ = acpi.tables().count();
             let _ = acpi.console_uart();
+            let _ = acpi.madt();
+            let _ = acpi.hpet();
+            let _ = acpi.gtdt();
+            let _ = acpi.pm_timer();
         }
         let mut a = aml.clone();
         let n = a.len();
@@ -277,4 +281,237 @@ fn fuzz_never_panics() {
         let _ = aml_scan::com_port(&junk);
         let _ = aml_scan::first_io_port(&junk);
     }
+}
+
+fn le32(v: u32) -> [u8; 4] {
+    v.to_le_bytes()
+}
+fn le64(v: u64) -> [u8; 8] {
+    v.to_le_bytes()
+}
+
+fn madt_body(apic: u32, flags: u32, entries: &[u8]) -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend(le32(apic));
+    b.extend(le32(flags));
+    b.extend(entries);
+    b
+}
+
+fn entry(typ: u8, payload: &[u8]) -> Vec<u8> {
+    let mut e = vec![typ, 2 + payload.len() as u8];
+    e.extend(payload);
+    e
+}
+
+fn x86_madt() -> Vec<u8> {
+    let mut ents = Vec::new();
+    // Local APIC: ACPI id 0, APIC id 0, enabled.
+    ents.extend(entry(0, &[0, 0, 1, 0, 0, 0]));
+    // Local APIC: ACPI id 1, APIC id 1, enabled.
+    ents.extend(entry(0, &[1, 1, 1, 0, 0, 0]));
+    // I/O APIC at 0xFEC00000, GSI 0.
+    let mut io = vec![0, 0]; // id 0, reserved
+    io.extend(le32(0xFEC0_0000));
+    io.extend(le32(0));
+    ents.extend(entry(1, &io));
+    // Type-5 override to a 64-bit address.
+    let mut ov = vec![0, 0];
+    ov.extend(le64(0x0000_0000_FEE0_0000));
+    ents.extend(entry(5, &ov));
+    table(b"APIC", &madt_body(0xFEE0_0000, 1, &ents))
+}
+
+fn arm_madt() -> Vec<u8> {
+    let mut ents = Vec::new();
+    // GICD v3 at 0x0800_0000, id 0, version 3. Payload starts at entry offset 2.
+    let mut d = vec![0, 0]; // reserved
+    d.extend(le32(0)); // id
+    d.extend(le64(0x0800_0000));
+    d.extend(le32(0)); // system vector base
+    d.extend([3, 0, 0, 0]);
+    ents.extend(entry(0x0C, &d));
+    // GICR discovery 0x080A_0000 / 0x00F6_0000.
+    let mut r = vec![0, 0];
+    r.extend(le64(0x080A_0000));
+    r.extend(le32(0x00F6_0000));
+    ents.extend(entry(0x0E, &r));
+    // GICC for CPU 0, enabled, GICC base, GICR, MPIDR 0.
+    let mut c = vec![0u8; 80 - 2];
+    c[8 - 2..12 - 2].copy_from_slice(&le32(0)); // cpu interface
+    c[12 - 2..16 - 2].copy_from_slice(&le32(0)); // uid
+    c[16 - 2..20 - 2].copy_from_slice(&le32(1)); // enabled
+    c[36 - 2..44 - 2].copy_from_slice(&le64(0x0801_0000));
+    c[64 - 2..72 - 2].copy_from_slice(&le64(0x080A_0000));
+    c[72 - 2..80 - 2].copy_from_slice(&le64(0));
+    ents.extend(entry(0x0B, &c));
+    table(b"APIC", &madt_body(0, 0, &ents))
+}
+
+fn hpet_table(addr: u64) -> Vec<u8> {
+    let mut body = vec![0u8; 56 - HEADER_LEN];
+    body[0..4].copy_from_slice(&le32(0x8086_A201)); // block id
+    body[40 - HEADER_LEN] = Gas::SYSTEM_MEMORY;
+    body[40 - HEADER_LEN + 1] = 64;
+    body[40 - HEADER_LEN + 3] = 4; // qword
+    body[40 - HEADER_LEN + 4..40 - HEADER_LEN + 12].copy_from_slice(&le64(addr));
+    body[52 - HEADER_LEN] = 0;
+    body[53 - HEADER_LEN..55 - HEADER_LEN].copy_from_slice(&0x80u16.to_le_bytes());
+    table(b"HPET", &body)
+}
+
+fn gtdt_table() -> Vec<u8> {
+    let mut body = vec![0u8; 104 - HEADER_LEN];
+    // CntControlBase = 0 (memory-mapped CNTCTL often unimplemented on virt)
+    let put32 = |b: &mut [u8], off: usize, v: u32| {
+        b[off - HEADER_LEN..off - HEADER_LEN + 4].copy_from_slice(&le32(v));
+    };
+    put32(&mut body, 48, 29); // secure EL1
+    put32(&mut body, 52, 5); // level + always-on
+    put32(&mut body, 56, 30);
+    put32(&mut body, 60, 5);
+    put32(&mut body, 64, 27);
+    put32(&mut body, 68, 5);
+    put32(&mut body, 72, 26);
+    put32(&mut body, 76, 5);
+    put32(&mut body, 96, 20); // virtual EL2, just present
+    table(b"GTDT", &body)
+}
+
+#[test]
+fn madt_x86_entries_and_override() {
+    let mem = build(vec![x86_madt()], None);
+    let acpi = Acpi::new(&mem, BASE).unwrap();
+    let madt = acpi.madt().unwrap();
+    assert!(madt.pcat_compat());
+    assert_eq!(madt.local_apic(), 0xFEE0_0000);
+    let ents: Vec<_> = madt.entries().collect();
+    assert_eq!(
+        ents[0],
+        MadtEntry::LocalApic {
+            acpi_id: 0,
+            apic_id: 0,
+            flags: 1
+        }
+    );
+    assert_eq!(
+        ents[2],
+        MadtEntry::IoApic {
+            id: 0,
+            address: 0xFEC0_0000,
+            gsi_base: 0
+        }
+    );
+    assert!(matches!(
+        ents[3],
+        MadtEntry::LocalApicOverride {
+            address: 0xFEE0_0000
+        }
+    ));
+    assert!(ents[0].enabled());
+}
+
+#[test]
+fn madt_gic_v3_entries() {
+    let mem = build(vec![arm_madt()], None);
+    let madt = Acpi::new(&mem, BASE).unwrap().madt().unwrap();
+    let ents: Vec<_> = madt.entries().collect();
+    assert_eq!(
+        ents[0],
+        MadtEntry::Gicd {
+            id: 0,
+            base: 0x0800_0000,
+            version: 3
+        }
+    );
+    assert_eq!(
+        ents[1],
+        MadtEntry::Gicr {
+            base: 0x080A_0000,
+            length: 0x00F6_0000
+        }
+    );
+    match ents[2] {
+        MadtEntry::Gicc {
+            flags,
+            base,
+            gicr,
+            mpidr,
+            ..
+        } => {
+            assert_eq!(flags, 1);
+            assert_eq!(base, 0x0801_0000);
+            assert_eq!(gicr, 0x080A_0000);
+            assert_eq!(mpidr, 0);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn madt_skips_unknown_and_stops_on_bad_length() {
+    let mut ents = entry(0, &[0, 0, 1, 0, 0, 0]); // local APIC
+    ents.extend(entry(0x7F, &[1, 2, 3, 4])); // unknown, skipped
+    ents.extend(entry(0, &[9, 9, 1, 0, 0, 0]));
+    ents.extend([0x01, 0x01]); // length 1: stop
+    ents.extend(entry(0, &[3, 3, 1, 0, 0, 0])); // must not be reached
+    let mem = build(
+        vec![table(b"APIC", &madt_body(0xFEE0_0000, 0, &ents))],
+        None,
+    );
+    let madt = Acpi::new(&mem, BASE).unwrap().madt().unwrap();
+    let ents: Vec<_> = madt.entries().collect();
+    assert_eq!(ents.len(), 2);
+    assert_eq!(
+        ents[1],
+        MadtEntry::LocalApic {
+            acpi_id: 9,
+            apic_id: 9,
+            flags: 1
+        }
+    );
+}
+
+#[test]
+fn hpet_and_gtdt_and_pm_timer() {
+    let hpet = hpet_table(0xFED0_0000);
+    let gtdt = gtdt_table();
+    // FADT with a PM timer at I/O 0x608, 32-bit, and an X_ GAS at the same port.
+    let mut fadt = vec![0u8; 244];
+    fadt[0..4].copy_from_slice(b"FACP");
+    fadt[8] = 3;
+    fadt[10..16].copy_from_slice(b"TINDR ");
+    fadt[76..80].copy_from_slice(&0x0408u32.to_le_bytes());
+    fadt[91] = 4;
+    fadt[208] = Gas::SYSTEM_IO;
+    fadt[209] = 32;
+    fadt[211] = 3;
+    fadt[212..220].copy_from_slice(&0x0608u64.to_le_bytes());
+    let len = fadt.len() as u32;
+    fadt[4..8].copy_from_slice(&len.to_le_bytes());
+    // checksum
+    fadt[9] = 0;
+    let s = fadt.iter().fold(0u8, |a, &b| a.wrapping_add(b));
+    fadt[9] = 0u8.wrapping_sub(s);
+
+    let mem = build(vec![hpet, gtdt, fadt], None);
+    let acpi = Acpi::new(&mem, BASE).unwrap();
+    let h = acpi.hpet().unwrap();
+    assert_eq!(h.address.address, 0xFED0_0000);
+    assert_eq!(h.address.space, Gas::SYSTEM_MEMORY);
+    assert_eq!(h.min_tick, 0x80);
+    let g = acpi.gtdt().unwrap();
+    assert_eq!(g.non_secure_el1.gsiv, 30);
+    assert_eq!(g.virtual_timer.gsiv, 27);
+    assert!(g.virtual_timer.level() && g.virtual_timer.always_on());
+    assert_eq!(g.virtual_el2.unwrap().gsiv, 20);
+    let pm = acpi.pm_timer().unwrap();
+    assert_eq!(pm.address.address, 0x0608);
+    assert_eq!(pm.address.space, Gas::SYSTEM_IO);
+    assert!(pm.bits32);
+}
+
+#[test]
+fn hpet_rejects_zero_address() {
+    assert!(Hpet::parse(&Sdt::from_bytes(&hpet_table(0)).unwrap()).is_err());
 }

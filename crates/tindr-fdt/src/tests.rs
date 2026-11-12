@@ -195,6 +195,8 @@ fn fuzz_never_panics() {
         if let Ok(f) = Fdt::new(&d) {
             let _ = f.stdout_uart();
             let _ = f.find("/soc/serial@10000000");
+            let _ = f.interrupt_controller();
+            let _ = f.arm_timer();
         }
     }
 }
@@ -211,4 +213,85 @@ fn real_qemu_virt_tree() {
     assert_eq!(u.base, 0x0900_0000);
     let mem = f.find("/memory@40000000").unwrap().unwrap();
     assert_eq!(f.prop(mem, "reg").unwrap().unwrap().len(), 16);
+    let gic = f.interrupt_controller().unwrap().unwrap();
+    assert_eq!(gic.kind, GicKind::V2);
+    assert_eq!(gic.gicd, 0x0800_0000);
+    assert_eq!(gic.gicd_size, 0x1_0000);
+    assert_eq!(gic.cpu_or_redist, Some((0x0801_0000, 0x1_0000)));
+    assert_eq!(gic.interrupt_cells, 3);
+    let timer = f.arm_timer().unwrap().unwrap();
+    assert_eq!(timer.secure_el1, Some(29));
+    assert_eq!(timer.non_secure_el1, Some(30));
+    assert_eq!(timer.virtual_timer, Some(27));
+    assert_eq!(timer.hypervisor, Some(26));
+    assert!(timer.always_on);
+    assert_eq!(timer.clock_frequency, None);
+}
+
+fn gic_v3_and_timer() -> Vec<u8> {
+    build(&[
+        Begin(""),
+        Prop("#address-cells", u32s(&[2])),
+        Prop("#size-cells", u32s(&[2])),
+        Begin("intc@8000000"),
+        Prop("compatible", s("arm,gic-v3")),
+        Prop("interrupt-controller", Vec::new()),
+        Prop("#interrupt-cells", u32s(&[3])),
+        Prop(
+            "reg",
+            u32s(&[
+                0,
+                0x0800_0000,
+                0,
+                0x1_0000, // GICD
+                0,
+                0x080A_0000,
+                0,
+                0x00F6_0000, // GICR
+            ]),
+        ),
+        Begin("v2m@8020000"),
+        Prop("compatible", s("arm,gic-v2m-frame")),
+        Prop("reg", u32s(&[0, 0x0802_0000, 0, 0x1000])),
+        End,
+        End,
+        Begin("timer"),
+        Prop(
+            "compatible",
+            [s("arm,armv8-timer"), s("arm,armv7-timer")].concat(),
+        ),
+        Prop("always-on", Vec::new()),
+        Prop(
+            "interrupts",
+            u32s(&[1, 13, 0x304, 1, 14, 0x304, 1, 11, 0x304, 1, 10, 0x304]),
+        ),
+        Prop("clock-frequency", u32s(&[62_500_000])),
+        End,
+        End,
+    ])
+}
+
+#[test]
+fn finds_gic_v3_and_generic_timer() {
+    let dt = gic_v3_and_timer();
+    let f = Fdt::new(&dt).unwrap();
+    let gic = f.interrupt_controller().unwrap().unwrap();
+    assert_eq!(gic.kind, GicKind::V3);
+    assert_eq!(gic.gicd, 0x0800_0000);
+    assert_eq!(gic.cpu_or_redist, Some((0x080A_0000, 0x00F6_0000)));
+    let timer = f.arm_timer().unwrap().unwrap();
+    assert_eq!(timer.non_secure_el1, Some(30));
+    assert_eq!(timer.virtual_timer, Some(27));
+    assert_eq!(timer.clock_frequency, Some(62_500_000));
+    assert!(timer.always_on);
+}
+
+#[test]
+fn skips_msi_frame_that_is_not_an_interrupt_controller() {
+    // The v2m frame must not be picked as the GIC even if it appears first in a walk.
+    let dt = gic_v3_and_timer();
+    let f = Fdt::new(&dt).unwrap();
+    let gic = f.interrupt_controller().unwrap().unwrap();
+    assert_eq!(gic.kind, GicKind::V3);
+    assert_eq!(gic.gicd, 0x0800_0000);
 }
