@@ -199,11 +199,16 @@ fn fuzz_never_panics() {
     }
 }
 
+/// QEMU 10.0's own device tree for `-machine virt,acpi=off` (made with `dumpdtb`, trimmed to
+/// its blocks; see docs/third-party.md): the console is the PL011 at 0x9000000.
 #[test]
-#[ignore = "manual: TINDR_DTB=<file> checks a real device tree (e.g. QEMU's dumpdtb)"]
-fn real_dtb() {
-    let d = std::fs::read(std::env::var("TINDR_DTB").unwrap()).unwrap();
-    let f = Fdt::new(&d).unwrap();
-    std::println!("{:?}", f.stdout_uart().unwrap());
-    assert!(f.stdout_uart().unwrap().is_some());
+fn real_qemu_virt_tree() {
+    let d = include_bytes!("../testdata/qemu-virt-acpi-off.dtb");
+    let f = Fdt::new(d).unwrap();
+    let (u, path) = f.stdout_uart().unwrap().unwrap();
+    assert_eq!(path, "/pl011@9000000");
+    assert_eq!(u.kind, UartKind::Pl011);
+    assert_eq!(u.base, 0x0900_0000);
+    let mem = f.find("/memory@40000000").unwrap().unwrap();
+    assert_eq!(f.prop(mem, "reg").unwrap().unwrap().len(), 16);
 }

@@ -171,36 +171,6 @@ fn sharp_corners_are_square_and_curves_round() {
     );
 }
 
-#[test]
-#[ignore = "manual: prints ASCII previews"]
-fn preview() {
-    for c in "Å&@{".chars() {
-        let m = render(c, 28, 80);
-        let (x0, x1) = (
-            m.keys().map(|k| k.0).min().unwrap(),
-            m.keys().map(|k| k.0).max().unwrap(),
-        );
-        let (y0, y1) = (
-            m.keys().map(|k| k.1).min().unwrap(),
-            m.keys().map(|k| k.1).max().unwrap(),
-        );
-        for y in y0..=y1 {
-            let row: std::string::String = (x0..=x1)
-                .map(|x| match m.get(&(x, y)).copied().unwrap_or(0) {
-                    0 => ' ',
-                    1..=63 => '.',
-                    64..=127 => ':',
-                    128..=191 => '+',
-                    192..=254 => '#',
-                    _ => '@',
-                })
-                .collect();
-            std::println!("{row}|");
-        }
-        std::println!("----- {c} x {x0}");
-    }
-}
-
 /// Mutation fuzz: random byte edits of the real glyph file must give `Ok` or a readable `Err`
 /// from the parser (and the generator on success), never a panic.
 #[test]

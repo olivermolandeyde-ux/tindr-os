@@ -160,6 +160,19 @@ mod tests {
         }
     }
 
+    /// The tree QEMU really generates for `virt,acpi=off` (the one the screen-log test edits).
+    #[test]
+    fn hides_the_console_of_qemus_real_tree() {
+        let mut d =
+            include_bytes!("../../crates/tindr-fdt/testdata/qemu-virt-acpi-off.dtb").to_vec();
+        assert_eq!(
+            console(&d).unwrap().as_deref(),
+            Some("/pl011@9000000 at 0x9000000")
+        );
+        hide_console(&mut d).unwrap();
+        assert_eq!(console(&d).unwrap(), None);
+    }
+
     #[test]
     fn refuses_trees_without_console_and_garbage() {
         let mut d = tree(&[]);

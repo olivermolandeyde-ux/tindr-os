@@ -323,6 +323,7 @@ fn check() -> Result<(), String> {
     toolchain_check()?;
     run(cmd("cargo").args(["fmt", "--all", "--check"]))?;
     spdx_check()?;
+    no_ignored_tests()?;
     let mut clippy = cmd("cargo");
     clippy.args(["clippy", "--all-targets"]);
     for p in HOST_PACKAGES {
@@ -471,6 +472,41 @@ fn spdx_check() -> Result<(), String> {
         Ok(())
     } else {
         Err(format!("missing SPDX header in: {}", missing.join(", ")))
+    }
+}
+
+/// AGENTS.md part 2: tests are never skipped. `#[ignore]` anywhere in our Rust code fails
+/// `check`, so a skipped test cannot slip in.
+fn no_ignored_tests() -> Result<(), String> {
+    let out = cmd("git")
+        .args([
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "*.rs",
+        ])
+        .output()
+        .map_err(|e| format!("git ls-files: {e}"))?;
+    let needle = ["#[", "ignore"].concat();
+    let mut found = Vec::new();
+    for f in String::from_utf8_lossy(&out.stdout).lines() {
+        let Ok(text) = std::fs::read_to_string(repo_root().join(f)) else {
+            continue;
+        };
+        for (i, l) in text.lines().enumerate() {
+            if l.trim_start().starts_with(&needle) {
+                found.push(format!("{f}:{}", i + 1));
+            }
+        }
+    }
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "ignored tests are not allowed: {}",
+            found.join(", ")
+        ))
     }
 }
 
