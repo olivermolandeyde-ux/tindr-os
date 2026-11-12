@@ -155,6 +155,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 &scenes::ConsoleScreen {
                     appearance: Appearance::Dark,
                     title: CONSOLE_TITLE,
+                    caption: &cap,
                 },
                 lines.lines(),
             )
@@ -167,6 +168,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 &scenes::ConsoleScreen {
                     appearance: Appearance::Dark,
                     title: CONSOLE_TITLE,
+                    caption: &cap,
                 },
                 lines.lines(),
             )

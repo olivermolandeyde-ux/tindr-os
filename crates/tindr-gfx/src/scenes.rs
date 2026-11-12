@@ -617,45 +617,66 @@ pub struct ConsoleScreen<'a> {
     pub appearance: Appearance,
     /// Small caption next to the wordmark in the header, e.g. "logg".
     pub title: &'a str,
+    /// Quiet meta line on the right of the header, e.g. "Tindr 0.0.1 · x86-64".
+    pub caption: &'a str,
 }
 
 /// Lines and bytes per line the screen console keeps (128 bytes fit the smallest screen).
 pub type ConsoleLines = crate::log_lines::LogLines<64, 128>;
 
-/// Draws the screen console: a header and the newest lines at the bottom, older lines above
-/// fading out towards the header.
+/// Draws the screen console: a compact header (wordmark, title, and a quiet meta
+/// line on the right) and a surface sheet that grows with the log. A short log
+/// stays a tight card under the header so the background can breathe; a log that
+/// overflows fills down to the bottom margin, with the newest line at the bottom
+/// and the oldest visible lines fading at the top.
 pub fn console_screen<'l>(
     c: &mut Canvas<'_>,
     s: &ConsoleScreen<'_>,
-    lines: impl DoubleEndedIterator<Item = &'l str>,
+    lines: impl Iterator<Item = &'l str>,
 ) {
     let p = s.appearance.palette();
     let (w, h) = (c.width(), c.height());
     let k = scale_for(w as u32, h as u32) as i32;
-    c.vertical_gradient(Rect::new(0, 0, w, h), p.background_top, p.background);
+    c.vertical_gradient(Rect::new(0, 0, w, h), p.background_top, p.background_bottom);
 
-    let margin = 32 * k;
+    let margin = 28 * k;
     let mark = Style {
         size: ts::TITLE * k as u32,
         weight: ts::WEIGHT_BOLD,
         tracking: 0,
     };
-    let header_base = margin + 20 * k;
+    let header_base = margin + 16 * k;
     let after = c.text("Tindr", margin * FP, header_base * FP, &mark, p.text);
     let cap = Style {
         size: ts::BODY * k as u32,
         weight: ts::WEIGHT_REGULAR,
         tracking: ts::TRACKING_BODY,
     };
-    c.text(
+    let after_title = c.text(
         s.title,
         after + 10 * k * FP,
         header_base * FP,
         &cap,
         p.text_muted,
     );
-    let rule_y = header_base + 16 * k;
-    c.fill_rect(Rect::new(margin, rule_y, w - 2 * margin, k), p.line);
+    let foot = Style {
+        size: ts::CAPTION * k as u32,
+        weight: ts::WEIGHT_REGULAR,
+        tracking: ts::TRACKING_BODY,
+    };
+    let cap_w = system_fonts().measure(s.caption, &foot);
+    c.text(
+        s.caption,
+        (w - margin) * FP - cap_w,
+        header_base * FP,
+        &foot,
+        p.text_muted,
+    );
+    let rule_y = header_base + 10 * k;
+    let rule_w = after_title / FP - margin;
+    if rule_w > 0 {
+        c.fill_rect(Rect::new(margin, rule_y, rule_w, k), p.line);
+    }
 
     let body = Style {
         size: ts::BODY * k as u32,
@@ -663,24 +684,69 @@ pub fn console_screen<'l>(
         tracking: ts::TRACKING_BODY,
     };
     let line_h = (ts::BODY * ts::LINE_HEIGHT / 1000) as i32 * k;
-    let top = rule_y + 16 * k + line_h;
-    let fade_rows = 4;
-    let mut y = h - margin;
-    for (i, line) in lines.rev().enumerate() {
-        if y < top {
-            break;
+    let inset = 16 * k;
+    let sheet_top = rule_y + 16 * k;
+    let sheet_max_bot = h - margin;
+    let max_inner = sheet_max_bot - sheet_top - 2 * inset;
+    if line_h <= 0 || max_inner < line_h {
+        return;
+    }
+
+    let mut stored = [""; 64];
+    let mut n = 0usize;
+    for line in lines {
+        if n < stored.len() {
+            stored[n] = line;
+            n += 1;
         }
-        let rows_left = (y - top) / line_h;
-        let base = if i == 0 { p.text } else { p.text_muted };
-        let color = if rows_left < fade_rows {
-            // Fade into the background over the last rows below the header.
-            let a = (255 * (rows_left + 1) / (fade_rows + 1)) as u8;
-            color_of(mix(rgb(p.background_top), rgb(base), a))
-        } else {
-            base
-        };
-        c.text(line, margin * FP, y * FP, &body, color);
-        y -= line_h;
+    }
+    if n == 0 {
+        return;
+    }
+
+    let max_rows = (max_inner / line_h) as usize;
+    let overflow = n > max_rows;
+    let shown = if overflow {
+        &stored[n - max_rows..n]
+    } else {
+        &stored[..n]
+    };
+    let sheet_h = 2 * inset + shown.len() as i32 * line_h;
+    let sheet = Rect::new(margin, sheet_top, w - 2 * margin, sheet_h);
+    c.fill_round_rect(sheet, radius::MEDIUM as i32 * k, p.surface, 255);
+
+    let text_x = sheet.x + inset;
+    let first_base = sheet.y + inset + line_h;
+    let last_base = sheet.y + sheet.h - inset;
+    if overflow {
+        let fade_rows = 4;
+        let mut y = last_base;
+        for (i, line) in shown.iter().rev().enumerate() {
+            if y < first_base {
+                break;
+            }
+            let rows_from_top = (y - first_base) / line_h;
+            let base = if i == 0 { p.text } else { p.text_muted };
+            let color = if rows_from_top < fade_rows {
+                let a = (255 * (rows_from_top + 1) / (fade_rows + 1)) as u8;
+                color_of(mix(rgb(p.surface), rgb(base), a))
+            } else {
+                base
+            };
+            c.text(line, text_x * FP, y * FP, &body, color);
+            y -= line_h;
+        }
+    } else {
+        let mut y = first_base;
+        for (i, line) in shown.iter().enumerate() {
+            let color = if i + 1 == shown.len() {
+                p.text
+            } else {
+                p.text_muted
+            };
+            c.text(line, text_x * FP, y * FP, &body, color);
+            y += line_h;
+        }
     }
 }
 
