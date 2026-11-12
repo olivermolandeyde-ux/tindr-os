@@ -10,6 +10,12 @@ const GDT_NULL: u16 = 0;
 const GDT_CODE: u16 = 0x08;
 const GDT_DATA: u16 = 0x10;
 const GDT_TSS: u16 = 0x18;
+/// User data (STAR.SYSRET_CS + 8). RPL 3 selector is 0x2B.
+pub const GDT_USER_DATA: u16 = 0x28;
+/// User code (STAR.SYSRET_CS + 16). RPL 3 selector is 0x33.
+pub const GDT_USER_CODE: u16 = 0x30;
+const USER_CS: u64 = (GDT_USER_CODE as u64) | 3;
+const USER_SS: u64 = (GDT_USER_DATA as u64) | 3;
 
 const VEC_PAGE_FAULT: u64 = 14;
 const VEC_DOUBLE_FAULT: u64 = 8;
@@ -40,11 +46,11 @@ static mut TSS: Tss = Tss {
 
 static mut IST_STACK: Ist = Ist([0; 16 * 1024]);
 
-/// 5 entries: null, code, data, TSS (16 bytes = two slots).
+/// 7 slots: null, kernel code, kernel data, TSS (two slots), user data, user code.
 #[repr(C, align(8))]
-struct Gdt([u64; 5]);
+struct Gdt([u64; 7]);
 
-static mut GDT: Gdt = Gdt([0; 5]);
+static mut GDT: Gdt = Gdt([0; 7]);
 
 #[repr(C, packed)]
 struct Gdtr {
@@ -407,6 +413,9 @@ core::arch::global_asm!(
     "push r15",
     "mov rdi, rsp",
     "call {handler}",
+    "mov rsp, rax",
+    ".globl trap_return",
+    "trap_return:",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -507,9 +516,11 @@ pub unsafe fn init_exceptions() {
     // 64-bit kernel code: P, S, L, type=XA (0xA). Data: P, S, type=WA (0x2).
     let code = 0x00AF_9A00_0000_FFFF;
     let data = 0x00AF_9200_0000_FFFF;
+    let udev = 0x00AF_F200_0000_FFFF; // user data, DPL 3
+    let ucode = 0x00AF_FA00_0000_FFFF; // user code, DPL 3, long
     // SAFETY: exclusive write of the GDT before `lgdt`.
     let gdt = unsafe { &mut *core::ptr::addr_of_mut!(GDT) };
-    gdt.0 = [0, code, data, tss_lo, tss_hi];
+    gdt.0 = [0, code, data, tss_lo, tss_hi, udev, ucode];
 
     let gdtr = Gdtr {
         limit: (core::mem::size_of::<Gdt>() - 1) as u16,
@@ -622,9 +633,16 @@ pub unsafe fn activate_own_tables(root: u64, _high_root: u64) -> Result<(), &'st
     Ok(())
 }
 
-extern "C" fn isr_handler(frame: &mut TrapFrame) {
+extern "C" fn isr_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
     if super::apic::handle_irq(frame.vector) {
-        return;
+        let from_user = frame.cs & 3 == 3;
+        let reason = if from_user {
+            crate::weave::Switch::Preempt
+        } else {
+            crate::weave::Switch::None
+        };
+        return crate::weave::maybe_switch(frame as *mut TrapFrame as *mut u8, from_user, reason)
+            as *mut TrapFrame;
     }
     let mut addr = 0u64;
     let mut write = false;
@@ -644,7 +662,12 @@ extern "C" fn isr_handler(frame: &mut TrapFrame) {
         })
     {
         frame.rip = resume;
-        return;
+        return frame;
+    }
+    if frame.cs & 3 == 3 && crate::weave::running() {
+        let why = user_fault_why(frame.vector);
+        return crate::weave::kill_current(frame as *mut TrapFrame as *mut u8, why)
+            as *mut TrapFrame;
     }
     let kind = exception_kind(frame.vector);
     let regs = [
@@ -744,6 +767,16 @@ extern "C" fn isr_handler(frame: &mut TrapFrame) {
         esr: None,
         mask_iss: false,
     });
+}
+
+fn user_fault_why(vector: u64) -> &'static str {
+    match vector {
+        0 => "division by zero",
+        6 => "undefined instruction",
+        13 => "general protection",
+        14 => "page fault",
+        _ => "exception",
+    }
 }
 
 fn exception_kind(vector: u64) -> &'static str {
@@ -901,3 +934,268 @@ pub fn probe_exec(addr: *const u8) -> Option<Fault> {
 // Silence unused import if offset_of is not needed; keep GDT_NULL for documentation.
 const _: u16 = GDT_NULL;
 const _: usize = offset_of!(TrapFrame, rip);
+
+/// Saved callee-saved registers of the kernel test thread, used to leave user mode.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct BootCtx {
+    pub rip: u64,
+    pub rsp: u64,
+    pub rbx: u64,
+    pub rbp: u64,
+    pub r12: u64,
+    pub r13: u64,
+    pub r14: u64,
+    pub r15: u64,
+}
+
+impl BootCtx {
+    pub const fn empty() -> Self {
+        BootCtx {
+            rip: 0,
+            rsp: 0,
+            rbx: 0,
+            rbp: 0,
+            r12: 0,
+            r13: 0,
+            r14: 0,
+            r15: 0,
+        }
+    }
+}
+
+/// Kernel stack pointer loaded by `syscall_entry` (high alias, empty top).
+#[unsafe(no_mangle)]
+static mut SYSCALL_KERNEL_RSP: u64 = 0;
+/// User RSP stashed by `syscall_entry` until the trap frame is built.
+#[unsafe(no_mangle)]
+static mut SYSCALL_USER_RSP: u64 = 0;
+
+core::arch::global_asm!(
+    ".globl syscall_entry",
+    "syscall_entry:",
+    "mov [rip + {user_rsp}], rsp",
+    "mov rsp, [rip + {kstack}]",
+    "push {user_ss}",
+    "push qword ptr [rip + {user_rsp}]",
+    "push r11",
+    "push {user_cs}",
+    "push rcx",
+    "push 0",
+    "push 0x100",
+    "push rax",
+    "push rcx",
+    "push rdx",
+    "push rbx",
+    "push rbp",
+    "push rsi",
+    "push rdi",
+    "push r8",
+    "push r9",
+    "push r10",
+    "push r11",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "mov rdi, rsp",
+    "call {syscall}",
+    "mov rsp, rax",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop r11",
+    "pop r10",
+    "pop r9",
+    "pop r8",
+    "pop rdi",
+    "pop rsi",
+    "pop rbp",
+    "pop rbx",
+    "pop rdx",
+    "pop rcx",
+    "pop rax",
+    "add rsp, 16",
+    "pop rcx",
+    "add rsp, 8",
+    "pop r11",
+    "mov rsp, [rsp]",
+    "sysretq",
+    user_rsp = sym SYSCALL_USER_RSP,
+    kstack = sym SYSCALL_KERNEL_RSP,
+    user_ss = const USER_SS,
+    user_cs = const USER_CS,
+    syscall = sym syscall_from_stub,
+);
+
+extern "C" fn syscall_from_stub(frame: &mut TrapFrame) -> *mut TrapFrame {
+    crate::weave::handle_syscall(frame as *mut TrapFrame as *mut u8) as *mut TrapFrame
+}
+
+unsafe extern "C" {
+    fn syscall_entry();
+    fn trap_return();
+}
+
+/// Programs STAR / LSTAR / SFMASK and enables `syscall`.
+pub fn init_user_mode() -> Result<(), &'static str> {
+    let lstar = kva(syscall_entry as *const () as u64);
+    let star = (0x20u64 << 48) | ((GDT_CODE as u64) << 32);
+    let fmask = 0x257FDu64;
+    // SAFETY: writing the syscall MSRs at CPL 0; LSTAR is our stub.
+    unsafe {
+        let mut efer_lo: u32;
+        let mut efer_hi: u32;
+        asm!(
+            "rdmsr",
+            in("ecx") 0xC000_0080u32,
+            out("eax") efer_lo,
+            out("edx") efer_hi,
+            options(nomem, nostack, preserves_flags),
+        );
+        efer_lo |= 1; // SCE
+        asm!(
+            "wrmsr",
+            in("ecx") 0xC000_0080u32,
+            in("eax") efer_lo,
+            in("edx") efer_hi,
+            options(nomem, nostack, preserves_flags),
+        );
+        wrmsr(0xC000_0081, star);
+        wrmsr(0xC000_0082, lstar);
+        wrmsr(0xC000_0084, fmask);
+    }
+    Ok(())
+}
+
+unsafe fn wrmsr(msr: u32, value: u64) {
+    let lo = value as u32;
+    let hi = (value >> 32) as u32;
+    // SAFETY: caller owns this MSR and the value.
+    unsafe {
+        asm!(
+            "wrmsr",
+            in("ecx") msr,
+            in("eax") lo,
+            in("edx") hi,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+/// Sets the privilege-change kernel stack (TSS.RSP0) and the `syscall` stack.
+pub fn set_kernel_stack(top: u64) {
+    // SAFETY: boot CPU, interrupts masked or about to enter user mode.
+    unsafe {
+        (*core::ptr::addr_of_mut!(TSS)).rsp[0] = top;
+        SYSCALL_KERNEL_RSP = top;
+    }
+}
+
+pub fn set_user_sp(_sp: u64) {}
+
+pub fn read_user_sp() -> u64 {
+    0
+}
+
+/// Builds an interrupt-return frame at the top of `kstack_top` for a new Weave.
+pub fn build_user_frame(
+    kstack_top: u64,
+    entry: u64,
+    user_sp: u64,
+    arg0: u64,
+    arg1: u64,
+) -> *mut u8 {
+    let size = core::mem::size_of::<TrapFrame>() as u64;
+    let ptr = (kstack_top - size) as *mut TrapFrame;
+    // SAFETY: the kernel stack is exclusive to this Weave and has room for the frame.
+    unsafe {
+        ptr.write(TrapFrame {
+            r15: 0,
+            r14: 0,
+            r13: arg1,
+            r12: arg0,
+            r11: 0,
+            r10: 0,
+            r9: 0,
+            r8: 0,
+            rdi: 0,
+            rsi: 0,
+            rbp: 0,
+            rbx: 0,
+            rdx: 0,
+            rcx: 0,
+            rax: 0,
+            vector: 0,
+            error: 0,
+            rip: entry,
+            cs: USER_CS,
+            rflags: 0x202,
+            rsp: user_sp,
+            ss: USER_SS,
+        });
+    }
+    ptr as *mut u8
+}
+
+pub fn syscall_args(frame: *mut u8) -> (u64, u64, u64, u64) {
+    // SAFETY: `frame` is a TrapFrame on a kernel stack.
+    let f = unsafe { &*(frame as *mut TrapFrame) };
+    (f.rax, f.rdi, f.rsi, f.rdx)
+}
+
+pub fn set_syscall_result(frame: *mut u8, value: u64) {
+    // SAFETY: same as `syscall_args`.
+    unsafe { (*(frame as *mut TrapFrame)).rax = value };
+}
+
+/// Saves the boot context and jumps into a user trap frame (`trap_return`).
+///
+/// # Safety
+/// `frame` is a valid TrapFrame on a kernel stack; `boot` is exclusively owned.
+pub unsafe fn capture_boot_and_enter(frame: *mut u8, boot: *mut BootCtx) {
+    // SAFETY: per the function contract; `trap_return` expects the frame at RSP.
+    unsafe {
+        asm!(
+            "lea {tmp}, [rip + 2f]",
+            "mov [{boot}], {tmp}",
+            "mov [{boot} + 8], rsp",
+            "mov [{boot} + 16], rbx",
+            "mov [{boot} + 24], rbp",
+            "mov [{boot} + 32], r12",
+            "mov [{boot} + 40], r13",
+            "mov [{boot} + 48], r14",
+            "mov [{boot} + 56], r15",
+            "mov rsp, {frame}",
+            "jmp {ret}",
+            "2:",
+            boot = in(reg) boot,
+            frame = in(reg) frame,
+            ret = in(reg) trap_return,
+            tmp = out(reg) _,
+        );
+    }
+}
+
+/// Restores the boot context saved by [`capture_boot_and_enter`].
+///
+/// # Safety
+/// `boot` was written by a matching `capture_boot_and_enter` on this CPU.
+pub unsafe fn resume_boot(boot: *mut BootCtx) -> ! {
+    // SAFETY: per the function contract.
+    unsafe {
+        asm!(
+            "mov rbx, [{boot} + 16]",
+            "mov rbp, [{boot} + 24]",
+            "mov r12, [{boot} + 32]",
+            "mov r13, [{boot} + 40]",
+            "mov r14, [{boot} + 48]",
+            "mov r15, [{boot} + 56]",
+            "mov rsp, [{boot} + 8]",
+            "jmp [{boot}]",
+            boot = in(reg) boot,
+            options(noreturn),
+        );
+    }
+}

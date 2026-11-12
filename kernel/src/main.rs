@@ -21,6 +21,8 @@ mod sync;
 mod time;
 mod trap;
 mod uart;
+mod userprog;
+mod weave;
 
 use core::fmt::Write as _;
 use sync::SpinLock;
@@ -204,6 +206,8 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         Some("page-fault") => report("page-fault", paging::test_page_fault()),
         Some("timer") => report("timer", time::test_timer()),
         Some("no-dt-gic") => report("no-dt-gic", time::test_no_dt_gic()),
+        Some("weaves") => report("weaves", weave::test_weaves()),
+        Some("weave-crash") => report("weave-crash", weave::test_weave_crash()),
         Some("panic") => selftest::deliberate_panic(),
         Some("exception-screen") => arch::raise_exception_screen_test(),
         Some("exception-fault") => arch::raise_exception_fault_test(),

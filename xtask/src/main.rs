@@ -246,6 +246,28 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::DeviceTreeOnly,
     },
     QemuTest {
+        name: "weaves",
+        payload: Payload::Tindr {
+            cmdline: "test=weaves",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "weave-crash",
+        payload: Payload::Tindr {
+            cmdline: "test=weave-crash",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "image-boot",
         payload: Payload::SystemImage {
             expect: "Tindr is up; memory is online, halting.",
@@ -313,6 +335,7 @@ const HOST_PACKAGES: &[&str] = &[
     "tindr-frames",
     "tindr-heap",
     "tindr-paging",
+    "tindr-sched",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.

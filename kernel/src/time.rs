@@ -67,6 +67,7 @@ static FROM_DT: AtomicU64 = AtomicU64::new(0);
 /// Called from the architecture IRQ stub on each timer interrupt.
 pub fn on_tick() {
     TICKS.fetch_add(1, Ordering::Relaxed);
+    crate::weave::on_tick();
 }
 
 /// Periodic ticks since the timer was started (1 kHz).

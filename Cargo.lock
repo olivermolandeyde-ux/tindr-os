@@ -97,10 +97,15 @@ dependencies = [
  "tindr-gfx",
  "tindr-heap",
  "tindr-paging",
+ "tindr-sched",
 ]
 
 [[package]]
 name = "tindr-paging"
+version = "0.0.1"
+
+[[package]]
+name = "tindr-sched"
 version = "0.0.1"
 
 [[package]]

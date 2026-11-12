@@ -640,6 +640,74 @@ pub fn map_mmio(base: u64, size: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The start of the user half used in M3 (well above the identity map of RAM,
+/// still a canonical low / TTBR0 address).
+pub const USER_BASE: u64 = 0x0000_0040_0000_0000;
+/// Bytes reserved for user text, strings and stacks in M3.
+pub const USER_SPAN: u64 = 0x0000_0000_0002_0000;
+
+/// Maps `len` bytes of user memory at `va` to `pa` (low address only, with `flags.user`).
+pub fn map_user(va: u64, pa: u64, len: u64, flags: Flags) -> Result<(), &'static str> {
+    if !flags.user {
+        return Err("map_user requires user flags");
+    }
+    if va < USER_BASE || va.saturating_add(len) > USER_BASE + USER_SPAN {
+        return Err("user mapping is outside the user region");
+    }
+    let mut guard = OWN_TABLES.lock();
+    let tables = guard.as_mut().ok_or("page tables are not online")?;
+    let va = va & !0xfff;
+    let pa = pa & !0xfff;
+    let len = align_up(len, PAGE_4K);
+    map_range(&mut tables.low, va, pa, len, flags)?;
+    drop(guard);
+    let mut a = va;
+    let end = va + len;
+    while a < end {
+        crate::arch::invalidate_page(a);
+        a = a.saturating_add(PAGE_4K);
+    }
+    Ok(())
+}
+
+/// True when every page of `va..va+len` is a user mapping inside the user region.
+pub fn user_range_ok(va: u64, len: u64) -> bool {
+    if len == 0 || va < USER_BASE {
+        return false;
+    }
+    let end = match va.checked_add(len) {
+        Some(e) if e <= USER_BASE + USER_SPAN => e,
+        _ => return false,
+    };
+    let guard = OWN_TABLES.lock();
+    let Some(tables) = guard.as_ref() else {
+        return false;
+    };
+    let mut a = va & !0xfff;
+    while a < end {
+        let Some(t) = tables.low.translate(a) else {
+            return false;
+        };
+        if !t.flags.user {
+            return false;
+        }
+        a = a.saturating_add(PAGE_4K);
+    }
+    true
+}
+
+/// Copies `bytes` into a physical frame through the identity (RAM stays identity-mapped).
+pub fn write_phys(pa: u64, bytes: &[u8]) -> Result<(), &'static str> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: `pa` is a frame we allocated; conventional RAM is still identity-mapped.
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), pa as *mut u8, bytes.len());
+    }
+    Ok(())
+}
+
 /// A deliberate access to an unmapped address is caught, reports that address, and resumes.
 pub fn test_page_fault() -> Result<(), &'static str> {
     let mut guard = OWN_TABLES.lock();

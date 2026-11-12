@@ -66,8 +66,19 @@ core::arch::global_asm!(
     "stp x28, x29, [sp, #224]",
     "str x30, [sp, #240]",
     "str x0, [sp, #280]",
+    "mrs x1, elr_el1",
+    "mrs x2, spsr_el1",
+    "str x1, [sp, #248]",
+    "str x2, [sp, #256]",
     "mov x0, sp",
     "bl {irq_handler}",
+    "mov sp, x0",
+    ".globl exception_return",
+    "exception_return:",
+    "ldr x1, [sp, #248]",
+    "ldr x2, [sp, #256]",
+    "msr elr_el1, x1",
+    "msr spsr_el1, x2",
     "ldp x0, x1, [sp, #0]",
     "ldp x2, x3, [sp, #16]",
     "ldp x4, x5, [sp, #32]",
@@ -125,6 +136,7 @@ core::arch::global_asm!(
     "str x4, [sp, #272]",
     "mov x0, sp",
     "bl {handler}",
+    "mov sp, x0",
     "ldr x1, [sp, #248]",
     "ldr x2, [sp, #256]",
     "mrs x0, CurrentEL",
@@ -181,12 +193,26 @@ struct TrapFrame {
     pub vector: u64,
 }
 
-extern "C" fn irq_handler(_frame: &mut TrapFrame) {
+extern "C" fn irq_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
     let _ = super::gic::handle_irq();
+    let from_user = frame.spsr & 0xF == 0;
+    let reason = if from_user {
+        crate::weave::Switch::Preempt
+    } else {
+        crate::weave::Switch::None
+    };
+    crate::weave::maybe_switch(frame as *mut TrapFrame as *mut u8, from_user, reason)
+        as *mut TrapFrame
 }
 
-extern "C" fn sync_handler(frame: &mut TrapFrame) {
+const EC_SVC_A64: u64 = 0x15;
+
+extern "C" fn sync_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
     let ec = (frame.esr >> 26) & 0x3f;
+    let from_user = frame.spsr & 0xF == 0;
+    if ec == EC_SVC_A64 && from_user {
+        return crate::weave::handle_syscall(frame as *mut TrapFrame as *mut u8) as *mut TrapFrame;
+    }
     let exec = ec == EC_IABT_SAME || ec == EC_IABT_LOWER;
     let data = ec == EC_DABT_SAME || ec == EC_DABT_LOWER;
     let write = data && (frame.esr & (1 << 6)) != 0;
@@ -199,7 +225,18 @@ extern "C" fn sync_handler(frame: &mut TrapFrame) {
         })
     {
         frame.elr = resume;
-        return;
+        return frame;
+    }
+    if from_user && crate::weave::running() {
+        let why = if exec || data {
+            "page fault"
+        } else if ec == 0x00 {
+            "undefined instruction"
+        } else {
+            "exception"
+        };
+        return crate::weave::kill_current(frame as *mut TrapFrame as *mut u8, why)
+            as *mut TrapFrame;
     }
     let kind = exception_kind(ec);
     let addr = if exec || data { frame.far } else { 0 };
@@ -519,4 +556,160 @@ pub fn probe_exec(addr: *const u8) -> Option<Fault> {
     let faulted = unsafe { paging_probe_exec(addr) } != 0;
     let f = trap::take();
     if faulted { f } else { None }
+}
+
+/// Saved callee-saved registers of the kernel test thread, used to leave user mode.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct BootCtx {
+    pub ip: u64,
+    pub sp: u64,
+    pub x19: u64,
+    pub x20: u64,
+    pub x21: u64,
+    pub x22: u64,
+    pub x23: u64,
+    pub x24: u64,
+    pub x25: u64,
+    pub x26: u64,
+    pub x27: u64,
+    pub x28: u64,
+    pub x29: u64,
+    pub x30: u64,
+}
+
+impl BootCtx {
+    pub const fn empty() -> Self {
+        BootCtx {
+            ip: 0,
+            sp: 0,
+            x19: 0,
+            x20: 0,
+            x21: 0,
+            x22: 0,
+            x23: 0,
+            x24: 0,
+            x25: 0,
+            x26: 0,
+            x27: 0,
+            x28: 0,
+            x29: 0,
+            x30: 0,
+        }
+    }
+}
+
+unsafe extern "C" {
+    fn exception_return();
+}
+
+/// Nothing extra: the vector table already has a lower-EL path.
+pub fn init_user_mode() -> Result<(), &'static str> {
+    Ok(())
+}
+
+pub fn set_kernel_stack(_top: u64) {}
+
+pub fn set_user_sp(sp: u64) {
+    // SAFETY: SP_EL0 is the user stack; we are at EL1.
+    unsafe { asm!("msr sp_el0, {0}", in(reg) sp, options(nomem, nostack, preserves_flags)) };
+}
+
+pub fn read_user_sp() -> u64 {
+    let sp: u64;
+    // SAFETY: reading SP_EL0 at EL1 has no side effects.
+    unsafe { asm!("mrs {0}, sp_el0", out(reg) sp, options(nomem, nostack, preserves_flags)) };
+    sp
+}
+
+pub fn build_user_frame(
+    kstack_top: u64,
+    entry: u64,
+    user_sp: u64,
+    arg0: u64,
+    arg1: u64,
+) -> *mut u8 {
+    let size = FRAME as u64;
+    let ptr = (kstack_top - size) as *mut TrapFrame;
+    let mut x = [0u64; 31];
+    x[19] = arg0;
+    x[20] = arg1;
+    // SAFETY: the kernel stack is exclusive to this Weave and has room for the frame.
+    unsafe {
+        ptr.write(TrapFrame {
+            x,
+            elr: entry,
+            spsr: 0, // EL0t, DAIF unmasked
+            esr: 0,
+            far: 0,
+            vector: 0,
+        });
+    }
+    let _ = user_sp; // loaded into SP_EL0 by `set_user_sp` before the first ERET
+    ptr as *mut u8
+}
+
+pub fn syscall_args(frame: *mut u8) -> (u64, u64, u64, u64) {
+    // SAFETY: `frame` is a TrapFrame on a kernel stack.
+    let f = unsafe { &*(frame as *mut TrapFrame) };
+    (f.x[8], f.x[0], f.x[1], f.x[2])
+}
+
+pub fn set_syscall_result(frame: *mut u8, value: u64) {
+    // SAFETY: same as `syscall_args`.
+    unsafe { (*(frame as *mut TrapFrame)).x[0] = value };
+}
+
+/// Saves the boot context and jumps into a user trap frame (`exception_return`).
+///
+/// # Safety
+/// `frame` is a valid TrapFrame on a kernel stack; `boot` is exclusively owned.
+pub unsafe fn capture_boot_and_enter(frame: *mut u8, boot: *mut BootCtx) {
+    // SAFETY: per the function contract; `exception_return` expects the frame at SP.
+    unsafe {
+        asm!(
+            "adr {tmp}, 2f",
+            "str {tmp}, [{boot}]",
+            "mov {tmp}, sp",
+            "str {tmp}, [{boot}, #8]",
+            "stp x19, x20, [{boot}, #16]",
+            "stp x21, x22, [{boot}, #32]",
+            "stp x23, x24, [{boot}, #48]",
+            "stp x25, x26, [{boot}, #64]",
+            "stp x27, x28, [{boot}, #80]",
+            "stp x29, x30, [{boot}, #96]",
+            "mov sp, {frame}",
+            "br {ret}",
+            "2:",
+            boot = in(reg) boot,
+            frame = in(reg) frame,
+            ret = in(reg) exception_return,
+            tmp = out(reg) _,
+        );
+    }
+}
+
+/// Restores the boot context saved by [`capture_boot_and_enter`].
+///
+/// # Safety
+/// `boot` was written by a matching `capture_boot_and_enter` on this CPU.
+pub unsafe fn resume_boot(boot: *mut BootCtx) -> ! {
+    // SAFETY: per the function contract.
+    unsafe {
+        asm!(
+            "ldp x19, x20, [{boot}, #16]",
+            "ldp x21, x22, [{boot}, #32]",
+            "ldp x23, x24, [{boot}, #48]",
+            "ldp x25, x26, [{boot}, #64]",
+            "ldp x27, x28, [{boot}, #80]",
+            "ldp x29, x30, [{boot}, #96]",
+            "ldr {tmp}, [{boot}, #8]",
+            "mov sp, {tmp}",
+            "ldr {tmp}, [{boot}]",
+            "br {tmp}",
+            boot = in(reg) boot,
+            tmp = out(reg) _,
+        );
+        core::hint::unreachable_unchecked();
+    }
 }

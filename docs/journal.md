@@ -225,3 +225,18 @@
   hand the kernel a device tree, so the timer is not initialised on that
   machine; the golden records the failure line. Covered by timer / no-dt-gic.
 - M2 is complete and ready for independent review (no self-grade).
+
+## 2026-11-12 Session (M3 T6–T12)
+- T5 had already landed (`35e2012`, D41): ELF RELATIVE slots lifted by DIRECT_OFFSET,
+  low identity of the kernel image unmapped, TLB flushed, existing tests green.
+- T6–T11 implemented together: user segments + syscall/sysret on x86-64; EL0 + svc on
+  AArch64 (IRQ path now saves ELR/SPSR so a preempt can switch Weaves). User region at
+  0x0000_0040_0000_0000 (D42). tindr-sched holds the ready queue, 10-tick quantum and
+  syscall table (host-tested). qemu:weaves and qemu:weave-crash passed on both arches
+  on the first serious runs; weave-crash was tightened so a survivor must write *after*
+  the kill is logged.
+- T12: docs/reports/m3.md in Norwegian, no self-grades. Waiting for a truly fresh
+  independent review (minimum 5) before merge and tag m3.
+- Session lock kept; no force-push.
+
+- Recorded Oliver's deferred idea: a local on-device assistant (questions, performance help) in decisions.md and as a post-M22 item in AGENTS.md part 9. Not in M0–M22 scope; no implementation now.

@@ -507,3 +507,26 @@ write, then restored to `KERNEL_RO`, and the low identity is unmapped. Call retu
 relocations, so the trampoline still lifts the frame chain and any
 remaining low image pointers on the boot stack. Physical addresses of RAM,
 the framebuffer and MMIO are not relocations and stay identity-mapped.
+
+## 2026-11-12 D42: User region, syscall ABI and the 10 ms Weave quantum
+User Weaves live in a low canonical / TTBR0 window at `0x0000_0040_0000_0000`,
+well above the identity map of RAM and below the higher half, so user pages
+never overlap kernel identity or the direct map. Options: (a) identity-map
+allocated frames with the user bit (would make those physical addresses
+user-accessible), (b) this separate low window, kernel-only flags on RAM.
+Choice: (b). The same image is mapped for every looping Weave; each has its
+own user stack. Syscall numbers are `write` = 0, `yield` = 1, `exit` = 2,
+with arguments in rdi/rsi/rdx and x0–x2, and the number in rax / x8. An
+unknown number returns `u64::MAX` and does not panic. The preemption quantum
+is 10 ticks of the 1 kHz timer (10 ms). A timer IRQ from user mode may switch
+Weaves; a syscall that is not `yield`/`exit` only switches if the quantum has
+expired. A fault taken from CPL 3 / EL0 kills that Weave and is not the
+exception screen.
+
+## 2026-11-12 Deferred: On-device assistant (after the desktop)
+Oliver asked for a later feature: a local, on-device model that acts as a
+Siri-like assistant (questions, and help with performance). This is recorded
+so it is not forgotten. It is not part of the M0–M22 scope, and it does not
+fit an existing milestone. No design is chosen yet. Implementation waits until
+after the M12 desktop, and typically until after M22, unless a later plan
+finds a natural home. See the post-M22 note in AGENTS.md part 9.

@@ -133,6 +133,27 @@ impl Flags {
         user: false,
         device: true,
     };
+    /// User code: read-execute, no write, unprivileged.
+    pub const USER_CODE: Self = Self {
+        write: false,
+        execute: true,
+        user: true,
+        device: false,
+    };
+    /// User data / stack: read-write, no execute, unprivileged.
+    pub const USER_DATA: Self = Self {
+        write: true,
+        execute: false,
+        user: true,
+        device: false,
+    };
+    /// User read-only data (string table).
+    pub const USER_RO: Self = Self {
+        write: false,
+        execute: false,
+        user: true,
+        device: false,
+    };
 }
 
 /// A decoded slot in a page table.

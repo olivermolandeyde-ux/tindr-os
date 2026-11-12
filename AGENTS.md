@@ -139,3 +139,9 @@ Maskinen du kjører på:
 - M22 Tindr 1.0: skjermleser-API, høy kontrast, norsk og engelsk, velkomstflyt, brukerdokumentasjon, reproduserbare bygg, oppstartsbilder for begge arkitekturer. Test: hele `just ci` pluss 8 timers stresstest i bakgrunnen uten panikk eller minnelekkasje.
 
 Når M22 er tagget, setter du `STATUS: DONE`.
+
+Etter skrivebordet (ikke del av M0–M22-omfanget, med mindre en senere plan finner
+en naturlig plass):
+- Lokal assistent på maskinen: en modell som kjører on-device, Siri-lignende
+  (spørsmål og hjelp med ytelse). Ønsket av Oliver; utsatt idé, ingen design
+  valgt ennå. Se `docs/decisions.md`.
