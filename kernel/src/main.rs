@@ -169,7 +169,9 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         | Some((tindr_acpi::Uart::Ns16550Mmio { base, .. }, _)) => Some(base),
         _ => None,
     };
-    match paging::switch(bi, &map, uart_mmio) {
+    match paging::firmware_devices(bi, acpi.as_ref(), &mem, uart_mmio)
+        .and_then(|d| paging::switch(bi, &map, d.as_slice()))
+    {
         Ok(()) => paging::describe(),
         Err(why) => kprintln!("paging: failed ({why})"),
     }

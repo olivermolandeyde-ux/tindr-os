@@ -436,3 +436,14 @@ copy (`stdout-path` → `hidden-path`, same length), and hand the copy over.
 Choice: (c). The command line `console=none` requests it. The UART node, GIC
 and timer stay. Goldens must not bake in a firmware or timer failure.
 
+
+## 2026-11-12 D37: Device MMIO is mapped only from firmware tables
+M2 mapped a hardcoded `EXTRA_DEVICE` list of QEMU windows (I/O APIC, HPET,
+LAPIC, a 16 MiB GIC range, a 2 MiB PL011 range) so the timer could come up
+even if the UEFI memory map omitted them. The M2 review asked that those
+defaults go away. Options: (a) keep the list as a fallback, (b) map only
+addresses named by the MADT, the HPET table, the device tree, SPCR/UART
+discovery and the GOP framebuffer. Choice: (b). `paging::firmware_devices`
+collects those windows; `paging::switch` maps just that list. A later
+`map_mmio` can still add a window discovered after the switch.
+

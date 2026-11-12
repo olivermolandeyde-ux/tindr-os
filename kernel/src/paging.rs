@@ -24,18 +24,15 @@ const GNU_RELRO: u32 = 0x6474e552;
 const MAX_HOLES: usize = 16;
 const MAX_SEGMENTS: usize = 16;
 
-/// Standard interrupt-controller MMIO that QEMU may not list in the UEFI map.
-#[cfg(target_arch = "x86_64")]
-const EXTRA_DEVICE: &[(u64, u64)] = &[
-    (0xFEC0_0000, 0x1000), // I/O APIC
-    (0xFED0_0000, 0x1000), // HPET
-    (0xFEE0_0000, 0x1000), // local APIC
-];
-#[cfg(target_arch = "aarch64")]
-const EXTRA_DEVICE: &[(u64, u64)] = &[
-    (0x0800_0000, 0x0100_0000), // GICD / GICC / GICR window on QEMU virt
-    (0x0900_0000, 0x0020_0000), // PL011 (and nearby MMIO)
-];
+/// Device MMIO windows discovered from firmware tables (MADT, HPET, DT, UART).
+const MAX_DEVICES: usize = 16;
+/// A conservative map size when a table names a base but not a length (4 KiB).
+const DEVICE_PAGE: u64 = PAGE_4K;
+const LAPIC_SIZE: u64 = 0x1000;
+const IOAPIC_SIZE: u64 = 0x1000;
+const HPET_SIZE: u64 = 0x1000;
+const GICD_SIZE: u64 = 0x1_0000;
+const GICC_SIZE: u64 = 0x2000;
 
 #[derive(Debug)]
 struct KernelPages;
@@ -75,7 +72,7 @@ impl Pages for KernelPages {
 pub fn switch(
     bi: &BootInfo,
     map: &MemoryMap<'_>,
-    uart_mmio: Option<u64>,
+    devices: &[(u64, u64)],
 ) -> Result<(), &'static str> {
     if !memory::is_online() {
         return Err("heap is not online");
@@ -98,10 +95,7 @@ pub fn switch(
     if !bi.framebuffer.memory.is_empty() {
         push_hole(bi.framebuffer.memory.base, bi.framebuffer.memory.size)?;
     }
-    if let Some(base) = uart_mmio {
-        push_hole(base & !0x1f_ffff, 0x20_0000)?;
-    }
-    for &(base, size) in EXTRA_DEVICE {
+    for &(base, size) in devices {
         push_hole(base, size)?;
     }
 
@@ -150,11 +144,7 @@ pub fn switch(
             align_up(bi.framebuffer.memory.size, PAGE_4K),
         )?;
     }
-    if let Some(base) = uart_mmio {
-        let block = base & !0x1f_ffff;
-        map_device(&mut mapper, block, 0x20_0000)?;
-    }
-    for &(base, size) in EXTRA_DEVICE {
+    for &(base, size) in devices {
         map_device(&mut mapper, base, size)?;
     }
 
@@ -164,6 +154,113 @@ pub fn switch(
     // framebuffer; the previous tables (firmware or D27) are still active until this call.
     unsafe { crate::arch::activate_own_tables(root)? };
     Ok(())
+}
+
+/// Device MMIO bases and sizes discovered from firmware tables, never from a QEMU default.
+pub struct FirmwareDevices {
+    windows: [(u64, u64); MAX_DEVICES],
+    n: usize,
+}
+
+impl FirmwareDevices {
+    const fn new() -> Self {
+        FirmwareDevices {
+            windows: [(0, 0); MAX_DEVICES],
+            n: 0,
+        }
+    }
+
+    fn push(&mut self, base: u64, size: u64) -> Result<(), &'static str> {
+        if base == 0 || size == 0 {
+            return Ok(());
+        }
+        if self.n >= MAX_DEVICES {
+            return Err("too many device MMIO windows");
+        }
+        // Skip a window we already have (same base).
+        if self.windows[..self.n]
+            .iter()
+            .any(|&(b, _)| b == (base & !0xfff))
+        {
+            return Ok(());
+        }
+        self.windows[self.n] = (base & !0xfff, align_up(size + (base & 0xfff), PAGE_4K));
+        self.n += 1;
+        Ok(())
+    }
+
+    pub fn as_slice(&self) -> &[(u64, u64)] {
+        &self.windows[..self.n]
+    }
+}
+
+/// Collects device MMIO windows from the MADT, the HPET table, the device tree, and a
+/// discovered UART. The framebuffer is mapped separately from BootInfo.
+pub fn firmware_devices(
+    bi: &BootInfo,
+    acpi: Option<&tindr_acpi::Acpi<'_, crate::phys::Identity<'_>>>,
+    mem: &crate::phys::Identity<'_>,
+    uart_mmio: Option<u64>,
+) -> Result<FirmwareDevices, &'static str> {
+    use tindr_acpi::{Gas, MadtEntry, PhysMem as _};
+    let mut dev = FirmwareDevices::new();
+    if let Some(base) = uart_mmio {
+        dev.push(base, DEVICE_PAGE)?;
+    }
+    if let Some(acpi) = acpi {
+        if let Some(madt) = acpi.madt() {
+            let lapic = madt.local_apic();
+            if lapic != 0 {
+                dev.push(lapic, LAPIC_SIZE)?;
+            }
+            for e in madt.entries() {
+                match e {
+                    MadtEntry::IoApic { address, .. } if address != 0 => {
+                        dev.push(u64::from(address), IOAPIC_SIZE)?;
+                    }
+                    MadtEntry::Gicd { base, .. } if base != 0 => {
+                        dev.push(base, GICD_SIZE)?;
+                    }
+                    MadtEntry::Gicc { base, gicr, .. } => {
+                        if base != 0 {
+                            dev.push(base, GICC_SIZE)?;
+                        }
+                        if gicr != 0 {
+                            dev.push(gicr, 0x2_0000)?;
+                        }
+                    }
+                    MadtEntry::Gicr { base, length, .. } if base != 0 => {
+                        dev.push(base, u64::from(length).max(DEVICE_PAGE))?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(h) = acpi.hpet()
+            && h.address.space == Gas::SYSTEM_MEMORY
+            && h.address.address != 0
+        {
+            dev.push(h.address.address, HPET_SIZE)?;
+        }
+    }
+    if bi.device_tree != 0
+        && let Some(header) = mem.read(bi.device_tree, 40)
+        && let Some(size) = tindr_fdt::total_size(header)
+        && let Some(bytes) = mem.read(bi.device_tree, size)
+        && let Ok(fdt) = tindr_fdt::Fdt::new(bytes)
+        && let Ok(Some(ic)) = fdt.interrupt_controller()
+    {
+        let gicd_size = if ic.gicd_size == 0 {
+            GICD_SIZE
+        } else {
+            ic.gicd_size
+        };
+        dev.push(ic.gicd, gicd_size)?;
+        if let Some((base, size)) = ic.cpu_or_redist {
+            dev.push(base, if size == 0 { GICC_SIZE } else { size })?;
+        }
+    }
+    Ok(dev)
 }
 
 fn map_ok(
