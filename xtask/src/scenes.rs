@@ -37,7 +37,13 @@ pub const BOOT_PROGRESS: u32 = 400;
 pub const CONSOLE_TITLE: &str = "logg";
 
 /// The screens with golden images, by test name.
-pub const SCENES: &[&str] = &["boot-screen", "panic", "screen-console", "screen-log"];
+pub const SCENES: &[&str] = &[
+    "boot-screen",
+    "panic",
+    "panic-no-uart",
+    "screen-console",
+    "screen-log",
+];
 
 /// The kernel's log on a machine without a console UART (`test=screen-log`), line for line as
 /// `kernel_main` writes it. This is the expected output of that test: if the kernel's boot log
@@ -75,12 +81,13 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 progress: BOOT_PROGRESS,
             },
         ),
-        "panic" => scenes::panic_screen(
+        "panic" | "panic-no-uart" => scenes::panic_screen(
             &mut c,
             &scenes::PanicScreen {
                 appearance: Appearance::Dark,
                 message: PANIC_MESSAGE,
                 location: PANIC_LOCATION,
+                serial: name == "panic",
             },
         ),
         "screen-console" => {

@@ -27,6 +27,12 @@ pub fn has_serial() -> bool {
     SERIAL.lock().is_some()
 }
 
+/// Like `has_serial`, for the panic path: never waits for the lock (assumes a UART if the
+/// lock is held, since only a UART write holds it for long).
+pub fn has_serial_nonblocking() -> bool {
+    SERIAL.try_lock().is_none_or(|g| g.is_some())
+}
+
 pub fn write_fmt(args: fmt::Arguments<'_>) {
     if let Some(p) = SERIAL.lock().as_mut() {
         let _ = p.write_fmt(args);

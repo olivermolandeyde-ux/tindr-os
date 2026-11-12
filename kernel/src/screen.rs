@@ -139,6 +139,7 @@ pub fn panic(message: &str, location: &str) {
                     appearance: Appearance::Dark,
                     message,
                     location,
+                    serial: crate::log::has_serial_nonblocking(),
                 },
             )
         });

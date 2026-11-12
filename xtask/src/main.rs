@@ -156,6 +156,19 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::NoConsole,
     },
     QemuTest {
+        name: "panic-no-uart",
+        payload: Payload::Tindr {
+            cmdline: "test=panic",
+        },
+        base_timeout_secs: 30,
+        // The panic screen on a machine without a console UART: its help text must not point
+        // to a serial console. Judged by the screen alone (D22).
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::NoConsole,
+    },
+    QemuTest {
         name: "image-boot",
         payload: Payload::SystemImage {
             expect: "Tindr is up; nothing more to run in M1, halting.",

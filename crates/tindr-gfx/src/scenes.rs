@@ -129,12 +129,18 @@ pub struct PanicScreen<'a> {
     pub message: &'a str,
     /// Where it happened (file:line).
     pub location: &'a str,
+    /// Whether the panic was also written to a serial console (changes the help text, so the
+    /// screen never points to a console that does not exist).
+    pub serial: bool,
 }
 
 /// Title and help text of the panic screen (Norwegian, decision D21).
 pub const PANIC_TITLE: &str = "Tindr har stoppet";
 pub const PANIC_HELP: &str =
-    "Start maskinen på nytt. Det samme står også i seriekonsollen, til feilsøking.";
+    "Start maskinen på nytt. De samme detaljene er også skrevet til seriekonsollen.";
+/// Help text when there is no serial console: the screen is the only record.
+pub const PANIC_HELP_NO_SERIAL: &str =
+    "Start maskinen på nytt. Ta et bilde av skjermen hvis feilen kommer igjen.";
 
 /// Draws the panic screen: a calm card with what happened, where, and what to do.
 pub fn panic_screen(c: &mut Canvas<'_>, s: &PanicScreen<'_>) {
@@ -195,7 +201,11 @@ pub fn panic_screen(c: &mut Canvas<'_>, s: &PanicScreen<'_>) {
         p.line_on(p.panic_surface),
     );
     c.text_wrapped(
-        PANIC_HELP,
+        if s.serial {
+            PANIC_HELP
+        } else {
+            PANIC_HELP_NO_SERIAL
+        },
         x * FP,
         (help_y - small_line) * FP,
         text_w,

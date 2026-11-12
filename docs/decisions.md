@@ -235,3 +235,9 @@ pass. Mutation check: changing one character of the kernel's log line made the t
 (so a running `just run` never shares the file) and requires the kernel's normal-boot line and
 a screen equal to the boot-screen golden. `just bench` now also measures the real system
 (`kernel_boot_to_pass`: firmware + tindr-boot + kernel) next to the M0 firmware-only number.
+
+## 2026-11-12 D24: The panic screen knows whether there is a serial console
+Found while reviewing the screens: the panic help text said the details were also in the serial
+console, also on machines without one. `PanicScreen` now has `serial`; without a UART the help
+says to take a picture of the screen if the fault comes back. Tested by `panic-no-uart` (D22's
+machines) next to `panic`. The help text with serial was reworded to plainer Norwegian.
