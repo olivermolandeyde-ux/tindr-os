@@ -471,6 +471,17 @@ fn handlers() -> [unsafe extern "C" fn(); 32] {
     ]
 }
 
+fn kva(addr: u64) -> u64 {
+    // Only lift once we are already running in the higher half; the first
+    // `init_exceptions` runs before the tables exist.
+    let here = kva as *const () as u64;
+    if here >= tindr_paging::DIRECT_OFFSET && addr != 0 && addr < tindr_paging::DIRECT_OFFSET {
+        addr + tindr_paging::DIRECT_OFFSET
+    } else {
+        addr
+    }
+}
+
 /// Installs our GDT, TSS and IDT. Interrupts stay masked.
 ///
 /// # Safety
@@ -481,10 +492,10 @@ pub unsafe fn init_exceptions() {
     let tss = unsafe { &mut *core::ptr::addr_of_mut!(TSS) };
     // SAFETY: exclusive access on the boot CPU before interrupts are enabled.
     let ist = unsafe { &*core::ptr::addr_of!(IST_STACK) };
-    tss.ist[0] = ist.0.as_ptr() as u64 + ist.0.len() as u64;
+    tss.ist[0] = kva(ist.0.as_ptr() as u64) + ist.0.len() as u64;
     tss.iomap_base = core::mem::size_of::<Tss>() as u16;
 
-    let tss_addr = tss as *mut Tss as u64;
+    let tss_addr = kva(tss as *mut Tss as u64);
     let tss_limit = (core::mem::size_of::<Tss>() - 1) as u64;
     let tss_lo = (tss_limit & 0xffff)
         | ((tss_addr & 0xffff) << 16)
@@ -502,7 +513,7 @@ pub unsafe fn init_exceptions() {
 
     let gdtr = Gdtr {
         limit: (core::mem::size_of::<Gdt>() - 1) as u16,
-        base: gdt as *mut Gdt as u64,
+        base: kva(gdt as *mut Gdt as u64),
     };
     // SAFETY: `gdt` is a valid table; we reload every segment selector to match.
     unsafe {
@@ -542,17 +553,17 @@ pub unsafe fn init_exceptions() {
     };
     for (i, h) in handlers().into_iter().enumerate() {
         let ist = if i as u64 == VEC_DOUBLE_FAULT { 1 } else { 0 };
-        fill(idt, i, h as *const () as u64, ist);
+        fill(idt, i, kva(h as *const () as u64), ist);
     }
     const IRQ_STUB: u64 = 15;
     for i in 32..256 {
         // SAFETY: `irq_stubs` is a block of equal-sized thunks, one per vector 32..255.
-        let addr = irq_stubs as *const () as u64 + (i as u64 - 32) * IRQ_STUB;
+        let addr = kva(irq_stubs as *const () as u64) + (i as u64 - 32) * IRQ_STUB;
         fill(idt, i, addr, 0);
     }
     let idtr = Idtr {
         limit: (core::mem::size_of::<Idt>() - 1) as u16,
-        base: idt as *mut Idt as u64,
+        base: kva(idt as *mut Idt as u64),
     };
     // SAFETY: `idt` is a complete 256-entry table; the LAPIC timer uses vector 0x30.
     unsafe { asm!("lidt [{0}]", in(reg) &idtr, options(nostack)) };
@@ -561,8 +572,9 @@ pub unsafe fn init_exceptions() {
 /// Switches to our page tables, with NXE and write-protect on.
 ///
 /// # Safety
-/// `root` is a PML4 that identity-maps the kernel, this stack, and every live device.
-pub unsafe fn activate_own_tables(root: u64) -> Result<(), &'static str> {
+/// `root` is a PML4 that identity-maps the kernel and also maps it at the direct-map
+/// offset. `high_root` is unused on x86-64 (one CR3 covers both halves).
+pub unsafe fn activate_own_tables(root: u64, _high_root: u64) -> Result<(), &'static str> {
     if root & 0xfff != 0 {
         return Err("page-table root is not aligned");
     }

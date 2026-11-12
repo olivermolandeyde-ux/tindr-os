@@ -287,6 +287,17 @@ pub fn raise_exception_screen_test() -> ! {
     }
 }
 
+fn kva(addr: u64) -> u64 {
+    // Only lift once we are already running in the higher half; the first
+    // `init_exceptions` runs before the tables exist.
+    let here = kva as *const () as u64;
+    if here >= tindr_paging::DIRECT_OFFSET && addr != 0 && addr < tindr_paging::DIRECT_OFFSET {
+        addr + tindr_paging::DIRECT_OFFSET
+    } else {
+        addr
+    }
+}
+
 /// Installs the vector table at the current exception level.
 ///
 /// # Safety
@@ -295,7 +306,7 @@ pub unsafe fn init_exceptions() {
     unsafe extern "C" {
         fn exception_vectors();
     }
-    let vbar = exception_vectors as *const () as u64;
+    let vbar = kva(exception_vectors as *const () as u64);
     if vbar & 0x7ff != 0 {
         // The table must be 2 KiB-aligned; a misaligned VBAR would be ignored.
         crate::kprintln!("exception: VBAR is not aligned ({vbar:#x})");
@@ -311,17 +322,19 @@ pub unsafe fn init_exceptions() {
     }
 }
 
-/// Switches TTBR0 to `root` at the current EL, keeping the D27 MAIR/TCR settings.
+/// Switches TTBR0/TTBR1 to the kernel's own tables, after dropping to EL1 if needed.
 ///
 /// # Safety
-/// `root` is an L0 table that identity-maps the kernel, this stack, and live devices.
-pub unsafe fn activate_own_tables(root: u64) -> Result<(), &'static str> {
-    if root & 0xfff != 0 {
+/// `low` identity-maps the kernel, this stack, and live devices; `high` maps the
+/// same ranges at [`tindr_paging::DIRECT_OFFSET`].
+pub unsafe fn activate_own_tables(low: u64, high: u64) -> Result<(), &'static str> {
+    if low & 0xfff != 0 || high & 0xfff != 0 {
         return Err("page-table root is not aligned");
     }
-    // SAFETY: forwarded to the early-MMU activate path, which programmes MAIR/TCR and
-    // invalidates the TLB.
-    unsafe { mmu::activate(root) }
+    // SAFETY: we may still be on the firmware/D27 identity map at EL2.
+    unsafe { mmu::drop_to_el1_if_needed()? };
+    // SAFETY: both roots are 4 KiB-aligned and cover the kernel and this stack.
+    unsafe { mmu::activate_own(low, high) }
 }
 
 core::arch::global_asm!(

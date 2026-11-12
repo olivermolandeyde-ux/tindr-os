@@ -118,9 +118,80 @@ pub unsafe fn init_exceptions() {
 ///
 /// # Safety
 /// See [`exceptions::activate_own_tables`].
-pub unsafe fn activate_own_tables(root: u64) -> Result<(), &'static str> {
+pub unsafe fn activate_own_tables(root: u64, high_root: u64) -> Result<(), &'static str> {
     // SAFETY: forwarded to `exceptions::activate_own_tables`, which documents the contract.
-    unsafe { exceptions::activate_own_tables(root) }
+    unsafe { exceptions::activate_own_tables(root, high_root) }
+}
+
+/// Jumps to the high alias of the next instruction and rebases the boot stack so
+/// return addresses and spilled kernel pointers follow.
+///
+/// # Safety
+/// Both the identity and the high alias of the kernel and this stack are mapped.
+/// Interrupts are masked. `stack_base..stack_end` and `image_lo..image_hi` are
+/// the low (physical) addresses of the boot stack and the kernel image.
+pub unsafe fn enter_higher_half(stack_base: u64, stack_end: u64, image_lo: u64, image_hi: u64) {
+    let off = tindr_paging::DIRECT_OFFSET;
+    let mut fp: u64;
+    // SAFETY: reading the frame pointer to walk the boot stack.
+    unsafe {
+        core::arch::asm!("mov {}, rbp", out(reg) fp, options(nomem, nostack, preserves_flags))
+    };
+    while fp >= stack_base && fp.saturating_add(16) <= stack_end && fp & 7 == 0 {
+        let frame = fp as *mut u64;
+        // SAFETY: `fp` is a 16-byte frame on the boot stack.
+        let (prev, ret) = unsafe { (frame.read(), frame.add(1).read()) };
+        if ret >= image_lo && ret < image_hi {
+            // SAFETY: same frame, the saved return address slot.
+            unsafe { frame.add(1).write(ret + off) };
+        }
+        if prev >= stack_base && prev < stack_end && prev & 7 == 0 {
+            // SAFETY: same frame, the saved frame-pointer slot.
+            unsafe { frame.write(prev + off) };
+            fp = prev;
+        } else {
+            break;
+        }
+    }
+
+    // Lift interior pointers to boot-stack locals (e.g. &mem stored in acpi).
+    let mut sp: u64;
+    // SAFETY: reading the stack pointer to walk the boot stack.
+    unsafe {
+        core::arch::asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags))
+    };
+    let mut p = sp.saturating_sub(128).max(stack_base) & !7;
+    while p + 8 <= stack_end {
+        let slot = p as *mut u64;
+        // SAFETY: `p` is an 8-byte-aligned word on the boot stack.
+        let v = unsafe { slot.read() };
+        if v >= stack_base && v < stack_end {
+            // SAFETY: same slot; the word is a pointer into the boot stack.
+            unsafe { slot.write(v + off) };
+        }
+        p += 8;
+    }
+
+    // SAFETY: the high alias of this function is mapped; we only change RIP, RSP and RBP.
+    unsafe {
+        core::arch::asm!(
+            "lea {tmp}, [rip + 2f]",
+            "add {tmp}, {off}",
+            "jmp {tmp}",
+            "2:",
+            "add rsp, {off}",
+            "cmp rbp, {lo}",
+            "jb 3f",
+            "cmp rbp, {hi}",
+            "jae 3f",
+            "add rbp, {off}",
+            "3:",
+            off = in(reg) off,
+            lo = in(reg) stack_base,
+            hi = in(reg) stack_end,
+            tmp = out(reg) _,
+        );
+    }
 }
 
 pub use exceptions::{probe_exec, probe_write, raise_exception_screen_test};
@@ -129,4 +200,18 @@ pub use exceptions::{probe_exec, probe_write, raise_exception_screen_test};
 pub fn invalidate_page(va: u64) {
     // SAFETY: invlpg on an identity-mapped address only drops a translation.
     unsafe { core::arch::asm!("invlpg [{0}]", in(reg) va, options(nostack, preserves_flags)) };
+}
+
+/// Drops every TLB entry (by reloading CR3).
+#[allow(dead_code)]
+pub fn flush_tlb() {
+    // SAFETY: reloading CR3 with the same root only invalidates translations.
+    unsafe {
+        core::arch::asm!(
+            "mov {tmp}, cr3",
+            "mov cr3, {tmp}",
+            tmp = out(reg) _,
+            options(nostack, preserves_flags),
+        );
+    }
 }

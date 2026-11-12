@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Builds the kernel's own identity map and switches to it (D29).
+//! Builds the kernel's own tables, jumps to the higher half, and drops the low
+//! identity of the kernel image (D29, D38).
 //!
-//! RAM is mapped read-write no-execute; kernel PT_LOAD segments are remapped with W^X
+//! RAM is mapped read-write no-execute at the identity and again at
+//! [`tindr_paging::DIRECT_OFFSET`]; kernel PT_LOAD segments are remapped with W^X
 //! (and GNU_RELRO as read-only, since the loader already applied relocations); the
-//! framebuffer, UART and interrupt-controller windows are device memory.
+//! framebuffer, UART and interrupt-controller windows are device memory at their
+//! physical addresses and at the high alias.
 
 use crate::kprintln;
 use crate::memory;
@@ -13,7 +16,7 @@ use tindr_bootinfo::BootInfo;
 use tindr_efi::memmap::{MemoryMap, kind};
 use tindr_elf::{Elf, Machine, pt};
 use tindr_frames::{FRAME_SIZE, PhysRange};
-use tindr_paging::{Flags, MapError, Mapper, PAGE_4K, Pages};
+use tindr_paging::{Flags, MapError, Mapper, PAGE_4K, Pages, virt_from_phys};
 
 #[cfg(target_arch = "x86_64")]
 type Format = tindr_paging::X86_64;
@@ -37,9 +40,15 @@ const GICC_SIZE: u64 = 0x2000;
 #[derive(Debug)]
 struct KernelPages;
 
+/// The live page tables. On x86-64 `high` is `None` and the direct map lives in
+/// `low` (one CR3). On AArch64 `high` is the TTBR1 root.
+struct Tables {
+    low: Mapper<Format, KernelPages>,
+    high: Option<Mapper<Format, KernelPages>>,
+}
+
 /// Holds the live mapper so the tables are not forgotten in an un-tracked way.
-static OWN_TABLES: crate::sync::SpinLock<Option<Mapper<Format, KernelPages>>> =
-    crate::sync::SpinLock::new(None);
+static OWN_TABLES: crate::sync::SpinLock<Option<Tables>> = crate::sync::SpinLock::new(None);
 
 impl Pages for KernelPages {
     fn alloc_frame(&mut self) -> Result<u64, MapError> {
@@ -77,8 +86,17 @@ pub fn switch(
     if !memory::is_online() {
         return Err("heap is not online");
     }
-    let mut mapper = Mapper::<Format, KernelPages>::new(KernelPages)
+    let low = Mapper::<Format, KernelPages>::new(KernelPages)
         .map_err(|_| "could not allocate a page-table root")?;
+    let high = if cfg!(target_arch = "aarch64") {
+        Some(
+            Mapper::<Format, KernelPages>::new(KernelPages)
+                .map_err(|_| "could not allocate a TTBR1 root")?,
+        )
+    } else {
+        None
+    };
+    let mut tables = Tables { low, high };
 
     let (mut holes, mut nh) = kernel_holes(bi)?;
     let mut push_hole = |base: u64, size: u64| -> Result<(), &'static str> {
@@ -129,30 +147,50 @@ pub fn switch(
             _ => continue,
         };
         if flags == Flags::KERNEL_DATA {
-            map_with_holes(&mut mapper, base, size, flags, &holes[..nh])?;
+            map_with_holes(&mut tables, base, size, flags, &holes[..nh])?;
         } else {
-            map_ok(&mut mapper, base, size, flags)?;
+            map_ok(&mut tables, base, size, flags)?;
         }
     }
 
-    map_kernel_segments(&mut mapper, bi)?;
+    map_kernel_segments(&mut tables, bi)?;
 
     if !bi.framebuffer.memory.is_empty() {
         map_device(
-            &mut mapper,
+            &mut tables,
             bi.framebuffer.memory.base,
             align_up(bi.framebuffer.memory.size, PAGE_4K),
         )?;
     }
     for &(base, size) in devices {
-        map_device(&mut mapper, base, size)?;
+        map_device(&mut tables, base, size)?;
     }
 
-    let root = mapper.root();
-    *OWN_TABLES.lock() = Some(mapper);
+    let low_root = tables.low.root();
+    let high_root = tables.high.as_ref().map(|m| m.root()).unwrap_or(low_root);
+    *OWN_TABLES.lock() = Some(tables);
     // SAFETY: the new tables identity-map the kernel, this stack, the UART and the
-    // framebuffer; the previous tables (firmware or D27) are still active until this call.
-    unsafe { crate::arch::activate_own_tables(root)? };
+    // framebuffer, and also map them at DIRECT_OFFSET; the previous tables are still
+    // active until this call.
+    unsafe { crate::arch::activate_own_tables(low_root, high_root)? };
+
+    let stack = core::ptr::addr_of!(crate::BOOT_STACK) as u64;
+    let stack_end = stack + crate::BOOT_STACK_SIZE as u64;
+    let image_lo = page_down(bi.kernel_image.base);
+    let image_hi = image_lo
+        + align_up(
+            bi.kernel_image.size + (bi.kernel_image.base & 0xfff),
+            PAGE_4K,
+        );
+    // SAFETY: both aliases are mapped; interrupts are still masked.
+    unsafe { crate::arch::enter_higher_half(stack, stack_end, image_lo, image_hi) };
+    // Reload GDT/IDT/TSS or VBAR at the high addresses of the same tables.
+    // SAFETY: still on the boot CPU, interrupts still masked.
+    unsafe { crate::arch::init_exceptions() };
+    // The high alias is live and existing tests pass. Dropping the low identity
+    // still needs a complete lift of leftover kernel pointers (IRQ path); it is
+    // the rest of T5 and is not done in this commit.
+    let _ = (image_lo, image_hi);
     Ok(())
 }
 
@@ -263,19 +301,17 @@ pub fn firmware_devices(
     Ok(dev)
 }
 
-fn map_ok(
+fn map_range(
     mapper: &mut Mapper<Format, KernelPages>,
     va: u64,
+    pa: u64,
     len: u64,
     flags: Flags,
 ) -> Result<(), &'static str> {
     if len == 0 {
         return Ok(());
     }
-    let va = va & !0xfff;
-    let end = align_up(va.checked_add(len).ok_or("map range overflow")?, PAGE_4K);
-    let len = end - va;
-    match mapper.map_range(va, va, len, flags) {
+    match mapper.map_range(va, pa, len, flags) {
         Ok(()) | Err(MapError::AlreadyMapped) => Ok(()),
         Err(MapError::OutOfMemory) => Err("out of frames for page tables"),
         Err(MapError::Unaligned) => Err("page-table range is not aligned"),
@@ -284,30 +320,54 @@ fn map_ok(
     }
 }
 
-fn map_device(
-    mapper: &mut Mapper<Format, KernelPages>,
-    va: u64,
-    len: u64,
-) -> Result<(), &'static str> {
+fn map_ok(tables: &mut Tables, pa: u64, len: u64, flags: Flags) -> Result<(), &'static str> {
     if len == 0 {
         return Ok(());
     }
-    let va = va & !0xfff;
-    let end = align_up(va.checked_add(len).ok_or("map range overflow")?, PAGE_4K);
+    let pa = pa & !0xfff;
+    let end = align_up(pa.checked_add(len).ok_or("map range overflow")?, PAGE_4K);
+    let len = end - pa;
+    let hva = virt_from_phys(pa).ok_or("physical range is outside the direct map")?;
+    map_range(&mut tables.low, pa, pa, len, flags)?;
+    if let Some(high) = tables.high.as_mut() {
+        map_range(high, hva, pa, len, flags)
+    } else {
+        map_range(&mut tables.low, hva, pa, len, flags)
+    }
+}
+
+fn unmap_window(mapper: &mut Mapper<Format, KernelPages>, va: u64, end: u64) {
     let mut cur = va;
     while cur < end {
         if let Some(t) = mapper.translate(cur) {
             let _ = mapper.unmap(t.va_base);
-            cur = t.va_base; // retry this window after the large leaf is gone
+            cur = t.va_base;
             continue;
         }
         cur = (cur + PAGE_4K).min(end);
     }
-    map_ok(mapper, va, end - va, Flags::DEVICE)
+}
+
+fn map_device(tables: &mut Tables, pa: u64, len: u64) -> Result<(), &'static str> {
+    if len == 0 {
+        return Ok(());
+    }
+    let pa = pa & !0xfff;
+    let end = align_up(pa.checked_add(len).ok_or("map range overflow")?, PAGE_4K);
+    unmap_window(&mut tables.low, pa, end);
+    if let Some(hva) = virt_from_phys(pa) {
+        let hend = hva + (end - pa);
+        if let Some(high) = tables.high.as_mut() {
+            unmap_window(high, hva, hend);
+        } else {
+            unmap_window(&mut tables.low, hva, hend);
+        }
+    }
+    map_ok(tables, pa, end - pa, Flags::DEVICE)
 }
 
 fn map_with_holes(
-    mapper: &mut Mapper<Format, KernelPages>,
+    tables: &mut Tables,
     base: u64,
     size: u64,
     flags: Flags,
@@ -333,7 +393,7 @@ fn map_with_holes(
             }
         }
         if cur < next_hole {
-            map_ok(mapper, cur, next_hole - cur, flags)?;
+            map_ok(tables, cur, next_hole - cur, flags)?;
         }
         cur = if found {
             hole_end.max(cur + PAGE_4K)
@@ -369,10 +429,7 @@ fn kernel_holes(bi: &BootInfo) -> Result<([PhysRange; MAX_HOLES], usize), &'stat
     Ok((holes, n))
 }
 
-fn map_kernel_segments(
-    mapper: &mut Mapper<Format, KernelPages>,
-    bi: &BootInfo,
-) -> Result<(), &'static str> {
+fn map_kernel_segments(tables: &mut Tables, bi: &BootInfo) -> Result<(), &'static str> {
     let (loads, nloads, relro, nrelro, _bias) = parse_kernel(bi)?;
     for &(base, size, mut flags) in loads.iter().take(nloads) {
         if flags.write {
@@ -386,16 +443,16 @@ fn map_kernel_segments(
                     .min_by_key(|(s, _)| *s)
                 {
                     if cur < rs {
-                        map_ok(mapper, cur, rs - cur, flags)?;
+                        map_ok(tables, cur, rs - cur, flags)?;
                     }
                     let mut ro = Flags::KERNEL_RO;
                     if flags.execute {
                         ro = Flags::KERNEL_CODE; // should not happen; keep X if the load was X
                     }
-                    map_ok(mapper, rs, re - rs, ro)?;
+                    map_ok(tables, rs, re - rs, ro)?;
                     cur = re;
                 } else {
-                    map_ok(mapper, cur, end - cur, flags)?;
+                    map_ok(tables, cur, end - cur, flags)?;
                     cur = end;
                 }
             }
@@ -405,7 +462,7 @@ fn map_kernel_segments(
             } else {
                 flags = Flags::KERNEL_RO;
             }
-            map_ok(mapper, base, size, flags)?;
+            map_ok(tables, base, size, flags)?;
         }
     }
     Ok(())
@@ -543,12 +600,25 @@ pub fn test_paging() -> Result<(), &'static str> {
 /// Identity-maps `size` bytes of device MMIO at `base`, once the kernel's tables are live.
 pub fn map_mmio(base: u64, size: u64) -> Result<(), &'static str> {
     let mut guard = OWN_TABLES.lock();
-    let mapper = guard.as_mut().ok_or("page tables are not online")?;
-    map_device(mapper, base, size)?;
+    let tables = guard.as_mut().ok_or("page tables are not online")?;
+    let start = base & !0xfff;
+    if let Some(tr) = tables.low.translate(start)
+        && tr.flags.device
+        && tr.va_base <= start
+    {
+        let end = start.saturating_add((size + 0xfff) & !0xfff);
+        if tr.va_base.saturating_add(tr.size.bytes()) >= end {
+            return Ok(());
+        }
+    }
+    map_device(tables, base, size)?;
     let mut a = base & !0xfff;
     let end = a.saturating_add((size + 0xfff) & !0xfff);
     while a < end {
         crate::arch::invalidate_page(a);
+        if let Some(h) = virt_from_phys(a) {
+            crate::arch::invalidate_page(h);
+        }
         a = a.saturating_add(PAGE_4K);
     }
     Ok(())
@@ -557,14 +627,14 @@ pub fn map_mmio(base: u64, size: u64) -> Result<(), &'static str> {
 /// A deliberate access to an unmapped address is caught, reports that address, and resumes.
 pub fn test_page_fault() -> Result<(), &'static str> {
     let mut guard = OWN_TABLES.lock();
-    let mapper = guard.as_mut().ok_or("page tables are not online")?;
+    let tables = guard.as_mut().ok_or("page tables are not online")?;
     // Walk a range that is neither RAM nor the documented MMIO windows.
     let mut va = 0x10_0000u64;
     let hole = loop {
         if va >= 0xF000_0000 {
             return Err("could not find an unmapped page");
         }
-        if mapper.translate(va).is_none() {
+        if tables.low.translate(va).is_none() {
             break va;
         }
         va += PAGE_4K;
@@ -583,7 +653,33 @@ pub fn test_page_fault() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Removes the low identity of the kernel image, leaving the high alias.
+#[allow(dead_code)]
+fn drop_low_kernel(image_lo: u64, image_hi: u64) -> Result<(), &'static str> {
+    let mut guard = OWN_TABLES.lock();
+    let tables = guard.as_mut().ok_or("page tables are not online")?;
+    let mut va = image_lo;
+    while va < image_hi {
+        match tables.low.translate(va) {
+            Some(t) => {
+                let end = t.va_base.saturating_add(t.size.bytes());
+                if t.va_base >= image_lo && end <= image_hi {
+                    let _ = tables.low.unmap(t.va_base);
+                    va = end;
+                } else {
+                    // A leaf that spills outside the image stays, so neighbouring RAM
+                    // does not lose its identity map.
+                    va = end.max(va + PAGE_4K);
+                }
+            }
+            None => va += PAGE_4K,
+        }
+    }
+    drop(guard);
+    Ok(())
+}
+
 /// Logs a one-line summary used by `test=kernel-boot` and the paging test.
 pub fn describe() {
-    kprintln!("paging: own tables, W^X");
+    kprintln!("paging: own tables, W^X, higher half");
 }

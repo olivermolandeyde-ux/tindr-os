@@ -69,7 +69,7 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
     writeln!(out, "cmdline: \"test=screen-log{extra}\"")?;
     writeln!(out, "memory: heap online")?;
     writeln!(out, "screen: {w}x{h}, boot screen drawn")?;
-    writeln!(out, "paging: own tables, W^X")?;
+    writeln!(out, "paging: own tables, W^X, higher half")?;
     match a {
         Arch::X86_64 => {
             writeln!(out, "interrupt: local APIC at 0xfee00000, 8259 masked")?;
