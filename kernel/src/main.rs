@@ -206,6 +206,7 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         Some("no-dt-gic") => report("no-dt-gic", time::test_no_dt_gic()),
         Some("panic") => selftest::deliberate_panic(),
         Some("exception-screen") => arch::raise_exception_screen_test(),
+        Some("exception-fault") => arch::raise_exception_fault_test(),
         Some("screen-console") => {
             {
                 let mut lines = log::LINES.lock();
@@ -262,7 +263,11 @@ fn shows_boot_bar() -> bool {
     }
     !matches!(
         test_mode(),
-        Some("panic") | Some("exception-screen") | Some("screen-console") | Some("screen-log")
+        Some("panic")
+            | Some("exception-screen")
+            | Some("exception-fault")
+            | Some("screen-console")
+            | Some("screen-log")
     )
 }
 

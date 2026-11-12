@@ -83,21 +83,52 @@ pub struct Diff {
     pub total_pixels: usize,
 }
 
+/// A rectangle of pixels ignored in a golden compare, in image coordinates (D40).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mask {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Mask {
+    fn contains(self, x: u32, y: u32) -> bool {
+        x >= self.x
+            && y >= self.y
+            && x < self.x.saturating_add(self.w)
+            && y < self.y.saturating_add(self.h)
+    }
+}
+
 /// Compares two images. A pixel differs if any channel differs by more than `channel_tolerance`.
-pub fn compare(actual: &Image, golden: &Image, channel_tolerance: u8) -> Result<Diff, String> {
+/// Pixels inside `masks` are ignored (D40).
+pub fn compare_masked(
+    actual: &Image,
+    golden: &Image,
+    channel_tolerance: u8,
+    masks: &[Mask],
+) -> Result<Diff, String> {
     if (actual.width, actual.height) != (golden.width, golden.height) {
         return Err(format!(
             "size mismatch: actual {}x{}, golden {}x{}",
             actual.width, actual.height, golden.width, golden.height
         ));
     }
+    let width = actual.width as u32;
     let differing_pixels = actual
         .rgb
         .as_chunks::<3>()
         .0
         .iter()
         .zip(golden.rgb.as_chunks::<3>().0)
-        .filter(|(a, g)| {
+        .enumerate()
+        .filter(|(i, (a, g))| {
+            let x = (*i as u32) % width;
+            let y = (*i as u32) / width;
+            if masks.iter().any(|m| m.contains(x, y)) {
+                return false;
+            }
             a.iter()
                 .zip(g.iter())
                 .any(|(x, y)| x.abs_diff(*y) > channel_tolerance)
@@ -145,9 +176,20 @@ mod tests {
         a.rgb[0] = 103; // pixel 0, within tolerance 3
         a.rgb[5] = 200; // pixel 1
         a.rgb[47] = 0; // pixel 15
-        assert_eq!(compare(&a, &g, 3).unwrap().differing_pixels, 2);
-        assert_eq!(compare(&a, &g, 0).unwrap().differing_pixels, 3);
-        assert!(compare(&img(2, 2, |_| 0), &g, 0).is_err());
+        assert_eq!(compare_masked(&a, &g, 3, &[]).unwrap().differing_pixels, 2);
+        assert_eq!(compare_masked(&a, &g, 0, &[]).unwrap().differing_pixels, 3);
+        assert!(compare_masked(&img(2, 2, |_| 0), &g, 0, &[]).is_err());
+        // A 1×1 mask over the first differing pixel leaves one difference (D40).
+        let masks = [Mask {
+            x: 1,
+            y: 0,
+            w: 1,
+            h: 1,
+        }];
+        assert_eq!(
+            compare_masked(&a, &g, 3, &masks).unwrap().differing_pixels,
+            1
+        );
     }
 
     #[test]

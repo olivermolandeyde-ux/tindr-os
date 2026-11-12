@@ -382,6 +382,8 @@ known pattern into the general-purpose registers and executes `ud2` (x86-64,
 vector 6) or `udf #0` (AArch64, ESR `0x0200_0000`). The screen shows that
 fixture, with `pc` as an offset of 0 from the probe. The serial log has the
 real registers. Host and QEMU goldens stay bit-identical (D21).
+Superseded by D40: the screen now shows the live values, and the golden
+compare masks only the load-dependent glyph rectangles.
 
 ## 2026-11-12 D34: Fjord Sans is the primary face, flattened at build time
 Oliver designed Fjord Sans (Thin 100, Regular 400, Bold 700) as a CFF typographic
@@ -456,3 +458,36 @@ offset per architecture, (b) this shared offset. Choice: (b). Physical addresses
 above 128 TiB have no high alias. On AArch64 the high half lives in a TTBR1
 root, not in the TTBR0 tree, so a low VA cannot alias the direct map.
 
+## 2026-11-12 D39: User-visible architecture names are x86-64 and AArch64
+Screens, serial logs, new documentation and any user-visible filename use
+one spelling: **x86-64** and **AArch64**. Options: (a) keep the rustc target
+spellings `x86_64` / `aarch64` everywhere, (b) this pair, (c) "x86_64" and
+"ARM64". Choice: (b). Rustc targets, crate paths and golden *directories*
+(`docs/golden/x86_64/`, `docs/golden/aarch64/`) stay as they are: they are
+not user-visible names. `arch::NAME` (the kernel banner) and `Arch::label`
+follow (b).
+
+## 2026-11-12 D40: Exception goldens are a real QEMU trap; only value glyphs are masked
+D33 hid RIP/CR2 and ELR/FAR behind a fixture with `pc = 0` and `addr = 0`,
+and put the AArch64 ESR in the "Vektor" tile, so an external review scored
+the M2 exception screen 3/6. Options: (a) load the kernel at a fixed known
+address so every hex is stable, (b) show the live frame, capture the official
+golden from a real trap in QEMU, and mask only the exact value-glyph
+rectangles that depend on the load address or the live stack, while serial
+asserts the exact real values. Choice: (b). The committed golden therefore
+shows the real RIP/ELR, RSP/SP, RFLAGS/SPSR and (on a page fault / data
+abort) CR2/FAR — not zeros. Those load-dependent glyphs, and for a live
+data abort the ISS hex plus the `esr` register (translation-level bits can
+vary), are the only pixels that may differ between QEMU runs and the host
+renderer, which draws placeholders in the same boxes. Every other pixel
+must still match bit-for-bit (D21). Vector, the documented fault address
+`0x0000_0BAD_CAFE_0000`, preloaded GPRs, CS/SS, and the ESR class (EC and
+its ARM name) stay unmasked. `TINDR_BLESS=1 cargo xtask check` must not
+overwrite these goldens from the host renderer; they are blessed with
+`TINDR_BLESS=1 cargo xtask test <arch> exception-screen` and
+`exception-fault`. The AArch64 "Vektor" tile is the VBAR slot (typically
+`0x200` for Current EL, SPx, Synchronous); ESR is its own strip, decoded
+into EC and ISS. EC 0x00 is named "ukjent årsak" (the Architecture's
+Unknown reason), which is what `udf` produces; the stop title stays
+"Udefinert instruksjon". The register grid shows rip, rflags, cr2, cs and
+ss on x86-64, and x0–x30, sp, elr, spsr, esr and far on AArch64.

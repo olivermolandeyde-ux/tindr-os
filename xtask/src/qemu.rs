@@ -312,6 +312,8 @@ pub struct Golden {
     pub max_diff_permille: usize,
     /// Write the capture as the new golden instead of comparing (`TINDR_BLESS=1`, never in `ci`).
     pub bless: bool,
+    /// Glyph rectangles ignored in the compare (D40). Empty for screens that must match bit-for-bit.
+    pub masks: Vec<crate::ppm::Mask>,
 }
 
 impl Golden {
@@ -332,7 +334,7 @@ impl Golden {
             )
         })?;
         let golden = crate::png::decode(&data)?;
-        let d = crate::ppm::compare(img, &golden, self.channel_tolerance)?;
+        let d = crate::ppm::compare_masked(img, &golden, self.channel_tolerance, &self.masks)?;
         if d.differing_pixels * 1000 > d.total_pixels * self.max_diff_permille {
             return Err(format!(
                 "screen differs from golden {}: {} of {} pixels",
@@ -608,6 +610,7 @@ mod tests {
             channel_tolerance: 2,
             max_diff_permille: 10,
             bless: false,
+            masks: Vec::new(),
         };
         g.check(&img).unwrap();
         let mut other = img.clone();

@@ -12,48 +12,44 @@ const EC_DABT_LOWER: u64 = 0x24;
 const EC_DABT_SAME: u64 = 0x25;
 
 core::arch::global_asm!(
+    ".macro SYNC_SLOT off",
+    ".align 7",
+    "sub sp, sp, #{frame}",
+    "stp x0, x1, [sp, #0]",
+    "mov x0, \\off",
+    "b aarch64_sync_save",
+    ".endm",
+    ".macro IRQ_SLOT off",
+    ".align 7",
+    "sub sp, sp, #{frame}",
+    "stp x0, x1, [sp, #0]",
+    "mov x0, \\off",
+    "b aarch64_irq_save",
+    ".endm",
     ".align 11",
     ".globl exception_vectors",
     "exception_vectors:",
     // Current EL, SP0
-    ".align 7",
-    "b aarch64_sync",
-    ".align 7",
-    "b aarch64_irq",
-    ".align 7",
-    "b aarch64_fiq",
-    ".align 7",
-    "b aarch64_serror",
+    "SYNC_SLOT 0x000",
+    "IRQ_SLOT  0x080",
+    "SYNC_SLOT 0x100",
+    "SYNC_SLOT 0x180",
     // Current EL, SPx
-    ".align 7",
-    "b aarch64_sync",
-    ".align 7",
-    "b aarch64_irq",
-    ".align 7",
-    "b aarch64_fiq",
-    ".align 7",
-    "b aarch64_serror",
+    "SYNC_SLOT 0x200",
+    "IRQ_SLOT  0x280",
+    "SYNC_SLOT 0x300",
+    "SYNC_SLOT 0x380",
     // Lower EL, AArch64
-    ".align 7",
-    "b aarch64_sync",
-    ".align 7",
-    "b aarch64_irq",
-    ".align 7",
-    "b aarch64_fiq",
-    ".align 7",
-    "b aarch64_serror",
+    "SYNC_SLOT 0x400",
+    "IRQ_SLOT  0x480",
+    "SYNC_SLOT 0x500",
+    "SYNC_SLOT 0x580",
     // Lower EL, AArch32
-    ".align 7",
-    "b aarch64_sync",
-    ".align 7",
-    "b aarch64_irq",
-    ".align 7",
-    "b aarch64_fiq",
-    ".align 7",
-    "b aarch64_serror",
-    "aarch64_irq:",
-    "sub sp, sp, #{frame}",
-    "stp x0, x1, [sp, #0]",
+    "SYNC_SLOT 0x600",
+    "IRQ_SLOT  0x680",
+    "SYNC_SLOT 0x700",
+    "SYNC_SLOT 0x780",
+    "aarch64_irq_save:",
     "stp x2, x3, [sp, #16]",
     "stp x4, x5, [sp, #32]",
     "stp x6, x7, [sp, #48]",
@@ -69,6 +65,7 @@ core::arch::global_asm!(
     "stp x26, x27, [sp, #208]",
     "stp x28, x29, [sp, #224]",
     "str x30, [sp, #240]",
+    "str x0, [sp, #280]",
     "mov x0, sp",
     "bl {irq_handler}",
     "ldp x0, x1, [sp, #0]",
@@ -89,11 +86,7 @@ core::arch::global_asm!(
     "ldr x30, [sp, #240]",
     "add sp, sp, #{frame}",
     "eret",
-    "aarch64_fiq:",
-    "aarch64_serror:",
-    "aarch64_sync:",
-    "sub sp, sp, #{frame}",
-    "stp x0, x1, [sp, #0]",
+    "aarch64_sync_save:",
     "stp x2, x3, [sp, #16]",
     "stp x4, x5, [sp, #32]",
     "stp x6, x7, [sp, #48]",
@@ -109,6 +102,7 @@ core::arch::global_asm!(
     "stp x26, x27, [sp, #208]",
     "stp x28, x29, [sp, #224]",
     "str x30, [sp, #240]",
+    "str x0, [sp, #280]",
     "mrs x0, CurrentEL",
     "lsr x0, x0, #2",
     "and x0, x0, #3",
@@ -170,11 +164,11 @@ core::arch::global_asm!(
 
 /// Bytes reserved for the software-saved frame on the stack. Must be a multiple
 /// of 16 (AAPCS64): `sync_handler` and everything it calls, including the font
-/// rasteriser, assume a 16-byte-aligned SP. The live fields occupy the first
-/// 280 bytes and must stay at the offsets used by the vector entry.
+/// rasteriser, assume a 16-byte-aligned SP. The live fields occupy all 288 bytes
+/// and must stay at the offsets used by the vector entry (`vector` is at 280).
 const FRAME: usize = 288;
 const _: () = assert!(FRAME.is_multiple_of(16));
-const _: () = assert!(core::mem::size_of::<TrapFrame>() <= FRAME);
+const _: () = assert!(core::mem::size_of::<TrapFrame>() == FRAME);
 
 #[repr(C)]
 struct TrapFrame {
@@ -183,6 +177,8 @@ struct TrapFrame {
     pub spsr: u64,
     pub esr: u64,
     pub far: u64,
+    /// VBAR offset of the slot that was taken (0x000, 0x200, …).
+    pub vector: u64,
 }
 
 extern "C" fn irq_handler(_frame: &mut TrapFrame) {
@@ -206,31 +202,51 @@ extern "C" fn sync_handler(frame: &mut TrapFrame) {
         return;
     }
     let kind = exception_kind(ec);
-    let mut regs = [Reg { name: "", value: 0 }; 18];
-    const NAMES: [&str; 16] = [
+    let addr = if exec || data { frame.far } else { 0 };
+    let mut regs = [Reg { name: "", value: 0 }; 36];
+    const NAMES: [&str; 31] = [
         "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
-        "x14", "x15",
+        "x14", "x15", "x16", "x17", "x18", "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26",
+        "x27", "x28", "x29", "x30",
     ];
-    for i in 0..16 {
+    for i in 0..31 {
         regs[i] = Reg {
             name: NAMES[i],
             value: frame.x[i],
         };
     }
-    regs[16] = Reg {
+    // SP at the faulting instruction: the stub subtracted FRAME before saving.
+    let sp = frame as *const TrapFrame as u64 + FRAME as u64;
+    regs[31] = Reg {
+        name: "sp",
+        value: sp,
+    };
+    regs[32] = Reg {
         name: "elr",
         value: frame.elr,
     };
-    regs[17] = Reg {
+    regs[33] = Reg {
         name: "spsr",
         value: frame.spsr,
     };
+    regs[34] = Reg {
+        name: "esr",
+        value: frame.esr,
+    };
+    regs[35] = Reg {
+        name: "far",
+        value: addr,
+    };
     trap::unexpected(&ExceptionInfo {
         kind,
-        vector: frame.esr,
-        addr: frame.far,
+        vector: frame.vector,
+        addr,
         pc: frame.elr,
         regs: &regs,
+        pc_label: tindr_gfx::scenes::EXC_PC_A64,
+        addr_label: tindr_gfx::scenes::EXC_ADDR_A64,
+        esr: Some(frame.esr),
+        mask_iss: data || exec,
     });
 }
 
@@ -281,7 +297,106 @@ pub fn raise_exception_screen_test() -> ! {
             "movk x14, #0xA0A0, lsl #48",
             "movz x15, #0x000F",
             "movk x15, #0xA0A0, lsl #48",
+            "movz x16, #0x0010",
+            "movk x16, #0xA0A0, lsl #48",
+            "movz x17, #0x0011",
+            "movk x17, #0xA0A0, lsl #48",
+            "movz x18, #0x0012",
+            "movk x18, #0xA0A0, lsl #48",
+            "movz x19, #0x0013",
+            "movk x19, #0xA0A0, lsl #48",
+            "movz x20, #0x0014",
+            "movk x20, #0xA0A0, lsl #48",
+            "movz x21, #0x0015",
+            "movk x21, #0xA0A0, lsl #48",
+            "movz x22, #0x0016",
+            "movk x22, #0xA0A0, lsl #48",
+            "movz x23, #0x0017",
+            "movk x23, #0xA0A0, lsl #48",
+            "movz x24, #0x0018",
+            "movk x24, #0xA0A0, lsl #48",
+            "movz x25, #0x0019",
+            "movk x25, #0xA0A0, lsl #48",
+            "movz x26, #0x001A",
+            "movk x26, #0xA0A0, lsl #48",
+            "movz x27, #0x001B",
+            "movk x27, #0xA0A0, lsl #48",
+            "movz x28, #0x001C",
+            "movk x28, #0xA0A0, lsl #48",
             "udf #0",
+            options(noreturn),
+        );
+    }
+}
+
+/// Preloads the fixture GPRs and writes to a known unmapped address (`test=exception-fault`).
+pub fn raise_exception_fault_test() -> ! {
+    // 0x0000_0BAD_CAFE_0000 == EXCEPTION_FAULT_VA, split into movz/movk immediates.
+    const _: () = assert!(tindr_gfx::scenes::EXCEPTION_FAULT_VA == 0x0000_0BAD_CAFE_0000);
+    // 0xA0A0_0000_0000_000N and the fault VA are not single logical immediates.
+    // SAFETY: we never return; the store is the data abort the test wants.
+    unsafe {
+        core::arch::asm!(
+            "movz x0,  #0x0000",
+            "movk x0,  #0xA0A0, lsl #48",
+            "movz x1,  #0x0001",
+            "movk x1,  #0xA0A0, lsl #48",
+            "movz x2,  #0x0002",
+            "movk x2,  #0xA0A0, lsl #48",
+            "movz x3,  #0x0003",
+            "movk x3,  #0xA0A0, lsl #48",
+            "movz x4,  #0x0004",
+            "movk x4,  #0xA0A0, lsl #48",
+            "movz x5,  #0x0005",
+            "movk x5,  #0xA0A0, lsl #48",
+            "movz x6,  #0x0006",
+            "movk x6,  #0xA0A0, lsl #48",
+            "movz x7,  #0x0007",
+            "movk x7,  #0xA0A0, lsl #48",
+            "movz x8,  #0x0008",
+            "movk x8,  #0xA0A0, lsl #48",
+            "movz x9,  #0x0009",
+            "movk x9,  #0xA0A0, lsl #48",
+            "movz x10, #0x000A",
+            "movk x10, #0xA0A0, lsl #48",
+            "movz x11, #0x000B",
+            "movk x11, #0xA0A0, lsl #48",
+            "movz x12, #0x000C",
+            "movk x12, #0xA0A0, lsl #48",
+            "movz x13, #0x000D",
+            "movk x13, #0xA0A0, lsl #48",
+            "movz x14, #0x000E",
+            "movk x14, #0xA0A0, lsl #48",
+            "movz x15, #0x000F",
+            "movk x15, #0xA0A0, lsl #48",
+            "movz x17, #0x0011",
+            "movk x17, #0xA0A0, lsl #48",
+            "movz x18, #0x0012",
+            "movk x18, #0xA0A0, lsl #48",
+            "movz x19, #0x0013",
+            "movk x19, #0xA0A0, lsl #48",
+            "movz x20, #0x0014",
+            "movk x20, #0xA0A0, lsl #48",
+            "movz x21, #0x0015",
+            "movk x21, #0xA0A0, lsl #48",
+            "movz x22, #0x0016",
+            "movk x22, #0xA0A0, lsl #48",
+            "movz x23, #0x0017",
+            "movk x23, #0xA0A0, lsl #48",
+            "movz x24, #0x0018",
+            "movk x24, #0xA0A0, lsl #48",
+            "movz x25, #0x0019",
+            "movk x25, #0xA0A0, lsl #48",
+            "movz x26, #0x001A",
+            "movk x26, #0xA0A0, lsl #48",
+            "movz x27, #0x001B",
+            "movk x27, #0xA0A0, lsl #48",
+            "movz x28, #0x001C",
+            "movk x28, #0xA0A0, lsl #48",
+            "movz x16, #0x0000",
+            "movk x16, #0xCAFE, lsl #16",
+            "movk x16, #0x0BAD, lsl #32",
+            "strb wzr, [x16]",
             options(noreturn),
         );
     }

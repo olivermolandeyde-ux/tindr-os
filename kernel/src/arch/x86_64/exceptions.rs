@@ -720,6 +720,18 @@ extern "C" fn isr_handler(frame: &mut TrapFrame) {
             name: "rflags",
             value: frame.rflags,
         },
+        Reg {
+            name: "cr2",
+            value: addr,
+        },
+        Reg {
+            name: "cs",
+            value: frame.cs,
+        },
+        Reg {
+            name: "ss",
+            value: frame.ss,
+        },
     ];
     trap::unexpected(&ExceptionInfo {
         kind,
@@ -727,6 +739,10 @@ extern "C" fn isr_handler(frame: &mut TrapFrame) {
         addr,
         pc: frame.rip,
         regs: &regs,
+        pc_label: tindr_gfx::scenes::EXC_PC_X86,
+        addr_label: tindr_gfx::scenes::EXC_ADDR_X86,
+        esr: None,
+        mask_iss: false,
     });
 }
 
@@ -775,6 +791,46 @@ pub fn raise_exception_screen_test() -> ! {
             r13 = const 0xA0A0_0000_0000_000Du64,
             r14 = const 0xA0A0_0000_0000_000Eu64,
             r15 = const 0xA0A0_0000_0000_000Fu64,
+            options(noreturn),
+        );
+    }
+}
+
+/// Preloads the fixture GPRs and writes to a known unmapped address (`test=exception-fault`).
+pub fn raise_exception_fault_test() -> ! {
+    use tindr_gfx::scenes::EXCEPTION_FAULT_VA;
+    // SAFETY: we never return; the store is the page fault the test wants.
+    unsafe {
+        core::arch::asm!(
+            "mov rax, {rax}",
+            "mov rbx, {rbx}",
+            "mov rcx, {rcx}",
+            "mov rdx, {rdx}",
+            "mov rsi, {rsi}",
+            "mov rdi, {rdi}",
+            "mov r9, {r9}",
+            "mov r10, {r10}",
+            "mov r11, {r11}",
+            "mov r12, {r12}",
+            "mov r13, {r13}",
+            "mov r14, {r14}",
+            "mov r15, {r15}",
+            "mov r8, {va}",
+            "mov byte ptr [r8], 1",
+            rax = const 0xA0A0_0000_0000_0001u64,
+            rbx = const 0xA0A0_0000_0000_0002u64,
+            rcx = const 0xA0A0_0000_0000_0003u64,
+            rdx = const 0xA0A0_0000_0000_0004u64,
+            rsi = const 0xA0A0_0000_0000_0005u64,
+            rdi = const 0xA0A0_0000_0000_0006u64,
+            r9 = const 0xA0A0_0000_0000_0009u64,
+            r10 = const 0xA0A0_0000_0000_000Au64,
+            r11 = const 0xA0A0_0000_0000_000Bu64,
+            r12 = const 0xA0A0_0000_0000_000Cu64,
+            r13 = const 0xA0A0_0000_0000_000Du64,
+            r14 = const 0xA0A0_0000_0000_000Eu64,
+            r15 = const 0xA0A0_0000_0000_000Fu64,
+            va = const EXCEPTION_FAULT_VA,
             options(noreturn),
         );
     }

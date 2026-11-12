@@ -6,7 +6,7 @@ use core::arch::{asm, global_asm};
 pub mod apic;
 mod exceptions;
 
-pub const NAME: &str = "x86_64";
+pub const NAME: &str = "x86-64";
 /// The line at the bottom of the boot screen.
 pub const CAPTION: &str = concat!("Tindr ", env!("CARGO_PKG_VERSION"), " · x86-64");
 
@@ -194,7 +194,9 @@ pub unsafe fn enter_higher_half(stack_base: u64, stack_end: u64, image_lo: u64, 
     }
 }
 
-pub use exceptions::{probe_exec, probe_write, raise_exception_screen_test};
+pub use exceptions::{
+    probe_exec, probe_write, raise_exception_fault_test, raise_exception_screen_test,
+};
 
 /// Flushes the TLB for one page.
 pub fn invalidate_page(va: u64) {

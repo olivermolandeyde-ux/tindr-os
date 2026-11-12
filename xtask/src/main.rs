@@ -142,6 +142,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "exception-fault",
+        payload: Payload::Tindr {
+            cmdline: "test=exception-fault",
+        },
+        base_timeout_secs: 30,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "dt-console",
         payload: Payload::Tindr {
             cmdline: "test=dt-console",
@@ -696,6 +707,7 @@ fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
         max_diff_permille: GOLDEN_MAX_DIFF_PERMILLE,
         // Belt and braces: even if `refuse_bless` were bypassed, strict runs never bless.
         bless: bless_requested() && !STRICT_ACCEL.load(std::sync::atomic::Ordering::Relaxed),
+        masks: scenes::golden_masks(a, golden_scene(t)),
     });
     if t.machine == Machine::NoConsole {
         let golden = golden
