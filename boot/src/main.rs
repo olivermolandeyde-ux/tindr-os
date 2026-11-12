@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: Apache-2.0
+//! `tindr-boot`: Tindr's UEFI loader.
+//!
+//! Reads `\tindr\kernel.elf` (and the optional `\tindr\cmdline.txt`) from the boot volume,
+//! loads and relocates the kernel anywhere in memory (it is a static PIE, D17), chooses a
+//! screen mode, collects ACPI / device tree pointers, exits boot services and jumps to the
+//! kernel with a `BootInfo`. Progress and errors go to the serial port; errors also go to the
+//! screen, because a person may be looking at it.
+#![no_std]
+#![no_main]
+
+mod arch;
+
+use core::fmt::Write;
+use tindr_bootinfo::{BootInfo, Framebuffer, MemoryMap, PixelFormat, Range};
+use tindr_efi::Status;
+use tindr_efi::guid;
+use tindr_efi::raw::{Handle, LOADER_CODE, LOADER_DATA, SystemTable};
+use tindr_uefi_app::Firmware;
+use tindr_uefi_app::loader::FileError;
+use tindr_uefi_app::serial::SerialPort;
+
+const KERNEL_PATH: &str = "\\tindr\\kernel.elf";
+const CMDLINE_PATH: &str = "\\tindr\\cmdline.txt";
+/// Screen modes in order of preference (decision D19).
+const MODES: &[(u32, u32)] = &[(1280, 800), (1024, 768), (800, 600)];
+const PAGE: u64 = 4096;
+
+/// Where loader messages go: the serial port (and the screen for errors).
+struct Out {
+    serial: Option<SerialPort>,
+}
+
+impl Write for Out {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        if let Some(p) = self.serial.as_mut() {
+            p.write_str(s)?;
+        }
+        Ok(())
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
+    let start = arch::ticks();
+    // SAFETY: the firmware passes a valid system table; boot services stay active until
+    // `exit_boot_services`, after which `fw` is never used again.
+    let Some(fw) = (unsafe { Firmware::install(st) }) else {
+        return Status::LOAD_ERROR;
+    };
+    fw.disable_watchdog();
+    let mut out = Out {
+        serial: fw.serial(),
+    };
+    let _ = writeln!(out, "\ntindr-boot {}", env!("CARGO_PKG_VERSION"));
+    match load(fw, image, &mut out, start) {
+        Ok(never) => match never {},
+        Err(why) => {
+            let _ = writeln!(out, "tindr-boot: error: {why}");
+            let _ = writeln!(fw.console(), "\ntindr-boot: error: {why}");
+            fw.stall(3_000_000);
+            Status::LOAD_ERROR
+        }
+    }
+}
+
+enum Never {}
+
+fn file_error(what: &'static str, e: FileError) -> &'static str {
+    match e {
+        FileError::NotFound => match what {
+            "kernel" => "kernel not found at \\tindr\\kernel.elf",
+            _ => "file not found",
+        },
+        FileError::TooLarge => "kernel file is too large",
+        FileError::OutOfMemory => "out of memory reading the kernel",
+        FileError::NoLoadedImage | FileError::NoFileSystem | FileError::OpenVolume(_) => {
+            "cannot open the boot volume"
+        }
+        _ => "error reading the kernel file",
+    }
+}
+
+fn elf_error(e: tindr_elf::Error) -> &'static str {
+    use tindr_elf::Error as E;
+    match e {
+        E::BadMagic | E::TooShort => "kernel.elf is not an ELF file",
+        E::WrongMachine { .. } => "kernel.elf is for another CPU architecture",
+        E::NotPositionIndependent => "kernel.elf is not position independent",
+        E::WritableAndExecutable => "kernel.elf has a writable and executable segment",
+        E::UnsupportedRelocation { .. } | E::UnsupportedRelType => {
+            "kernel.elf needs relocations the loader does not support"
+        }
+        _ => "kernel.elf is malformed",
+    }
+}
+
+fn load(fw: Firmware, image: Handle, out: &mut Out, start: u64) -> Result<Never, &'static str> {
+    // 1. Kernel file -> validated ELF.
+    let file = fw
+        .read_boot_file(image, KERNEL_PATH)
+        .map_err(|e| file_error("kernel", e))?;
+    let elf = tindr_elf::Elf::parse(file, arch::MACHINE).map_err(elf_error)?;
+    let pages = elf.image_size().div_ceil(PAGE) as usize;
+    let base = fw
+        .allocate_pages(LOADER_CODE, pages)
+        .map_err(|_| "cannot allocate memory for the kernel")?;
+    // SAFETY: AllocatePages just gave us `pages` pages at `base`, identity mapped.
+    let dest = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, pages * PAGE as usize) };
+    let loaded = elf.load_into(dest, base).map_err(elf_error)?;
+    let _ = writeln!(
+        out,
+        "kernel: {} KiB at {:#x}, entry {:#x}, {} relocations",
+        loaded.size >> 10,
+        loaded.base,
+        loaded.entry,
+        loaded.relocations
+    );
+
+    // 2. Command line (optional).
+    let cmdline: &[u8] = match fw.read_boot_file(image, CMDLINE_PATH) {
+        Ok(b) => {
+            let s = core::str::from_utf8(b).map_err(|_| "cmdline.txt is not UTF-8")?;
+            s.trim_end_matches(['\n', '\r', ' ']).as_bytes()
+        }
+        Err(FileError::NotFound) => &[],
+        Err(e) => return Err(file_error("cmdline", e)),
+    };
+    let _ = writeln!(
+        out,
+        "cmdline: \"{}\"",
+        core::str::from_utf8(cmdline).unwrap_or("")
+    );
+
+    // 3. Screen.
+    let framebuffer = match fw.gop() {
+        Some(mut gop) => {
+            let chosen = gop.set_preferred(MODES);
+            match gop.framebuffer() {
+                Some(fb) if fb.format <= 2 => {
+                    let _ = writeln!(
+                        out,
+                        "screen: {}x{} (stride {}, format {}){}",
+                        fb.width,
+                        fb.height,
+                        fb.stride,
+                        fb.format,
+                        if chosen.is_some() {
+                            ""
+                        } else {
+                            ", firmware default"
+                        }
+                    );
+                    Framebuffer {
+                        memory: Range {
+                            base: fb.base,
+                            size: fb.size,
+                        },
+                        width: fb.width,
+                        height: fb.height,
+                        stride: fb.stride,
+                        format: match fb.format {
+                            0 => PixelFormat::Rgbx,
+                            1 => PixelFormat::Bgrx,
+                            _ => PixelFormat::Bitmask,
+                        },
+                        masks: fb.masks,
+                    }
+                }
+                _ => {
+                    let _ = writeln!(out, "screen: no linear framebuffer");
+                    Framebuffer::default()
+                }
+            }
+        }
+        None => {
+            let _ = writeln!(out, "screen: none");
+            Framebuffer::default()
+        }
+    };
+    framebuffer
+        .validate()
+        .map_err(|_| "the firmware's framebuffer description is inconsistent")?;
+
+    // 4. Hardware description.
+    let acpi_rsdp = fw.acpi_rsdp_bytes().map_or(0, |b| b.as_ptr() as u64);
+    let device_tree = fw
+        .configuration_tables()
+        .iter()
+        .find(|t| t.vendor_guid == guid::DTB_TABLE)
+        .map_or(0, |t| t.vendor_table as u64);
+    if acpi_rsdp == 0 && device_tree == 0 {
+        return Err("the firmware provides neither ACPI nor a device tree");
+    }
+
+    // 5. BootInfo, the command line copy and the final memory map buffer, all in loader data.
+    let map_cap = fw.memory_map_capacity() as u64;
+    let info_bytes = size_of::<BootInfo>() as u64;
+    let total = info_bytes.next_multiple_of(16) + cmdline.len() as u64 + 16 + map_cap;
+    let block = fw
+        .allocate_pages(LOADER_DATA, total.div_ceil(PAGE) as usize)
+        .map_err(|_| "cannot allocate memory for the boot information")?;
+    let info_ptr = block as *mut BootInfo;
+    let cmd_base = block + info_bytes.next_multiple_of(16);
+    let map_base = (cmd_base + cmdline.len() as u64).next_multiple_of(16);
+    // SAFETY: the block is ours, `total` bytes long and suitably aligned (page aligned base);
+    // the three regions do not overlap.
+    let (cmd_dst, map_buf) = unsafe {
+        (
+            core::slice::from_raw_parts_mut(cmd_base as *mut u8, cmdline.len()),
+            core::slice::from_raw_parts_mut(map_base as *mut u8, map_cap as usize),
+        )
+    };
+    cmd_dst.copy_from_slice(cmdline);
+
+    let mut info = BootInfo::new();
+    info.framebuffer = framebuffer;
+    info.acpi_rsdp = acpi_rsdp;
+    info.device_tree = device_tree;
+    info.uefi_system_table = fw.system_table_address() as u64;
+    info.uefi_runtime_services = fw.runtime_services_address() as u64;
+    info.kernel_image = Range {
+        base: loaded.base,
+        size: loaded.size,
+    };
+    info.cmdline = Range {
+        base: cmd_base,
+        size: cmdline.len() as u64,
+    };
+    info.loader_start_ticks = start;
+    info.ticks_per_second = arch::ticks_per_second();
+    let _ = writeln!(out, "handing over to the kernel");
+
+    // 6. Exit boot services. From here on: no firmware calls, no output. The serial handle is
+    // parked so it can report a failure, and is never touched again on success.
+    let serial = out.serial.take();
+    // SAFETY: on success nothing obtained from `fw` (including `serial`) is used again: the
+    // remaining code only writes our own memory and jumps to the kernel.
+    let exited = unsafe { fw.exit_boot_services(image, map_buf) };
+    let Ok(final_map) = exited else {
+        out.serial = serial;
+        return Err("ExitBootServices failed");
+    };
+    info.memory_map = MemoryMap {
+        buffer: Range {
+            base: map_base,
+            size: map_cap,
+        },
+        map_size: final_map.map_size as u64,
+        desc_size: final_map.desc_size as u64,
+        desc_version: final_map.desc_version,
+        _reserved: 0,
+    };
+    info.loader_end_ticks = arch::ticks();
+    // SAFETY: `info_ptr` points at our loader-data block, large and aligned enough.
+    unsafe { info_ptr.write(info) };
+    // SAFETY: `loaded.entry` is the relocated entry of the validated kernel in loader-code
+    // pages; boot services are gone; the BootInfo lives in memory the kernel inherits.
+    unsafe { arch::enter_kernel(loaded.entry, info_ptr) }
+}
+
+#[panic_handler]
+fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    if let Some(fw) = Firmware::installed() {
+        if let Some(mut s) = fw.serial() {
+            let _ = writeln!(s, "tindr-boot: panic: {}", info.message());
+        }
+        let _ = writeln!(fw.console(), "tindr-boot: panic: {}", info.message());
+        fw.stall(3_000_000);
+        fw.shutdown(Status::ABORTED)
+    }
+    loop {
+        core::hint::spin_loop();
+    }
+}

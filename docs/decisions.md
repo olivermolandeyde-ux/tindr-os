@@ -117,3 +117,127 @@ the pixels, which a firmware boot screen fails on purpose. The boot test therefo
 captures its (firmware-drawn) screen.
 The PNG reader's limits are documented in `xtask/src/png.rs` and tested with Pillow-written PNGs
 (`xtask/testdata/`), which are refused with "not a Tindr-written PNG".
+
+## 2026-11-12 D15: `ci` and `bench` refuse TINDR_BLESS
+M0 review finding (T7): `TINDR_BLESS=1 just ci` would have rewritten the goldens and passed.
+Options: (a) ignore the variable in `ci`, (b) refuse to run, (c) refuse only the value `1`.
+Choice: (b) for any value, even empty or `0`: a proof run must never be ambiguous, and an error
+is visible where silently ignoring is not. Blessing is a deliberate act on a single test:
+`TINDR_BLESS=1 just test <arch> <name>`. As a second guard, `Golden` takes an explicit `bless`
+flag that the runner never sets in strict (`ci`/`bench`) mode. Tests:
+`tests::ci_and_bench_refuse_any_bless_value`, `qemu::tests::golden_compare_accepts_match_and_rejects_difference`.
+
+## 2026-11-12 D17: The kernel is a static PIE; the loader relocates it
+Options for where the kernel lives: (a) link at a fixed physical address and ask UEFI for exactly
+those pages (fails when the firmware already uses them; a hardcoded address, against part 6),
+(b) link for a higher-half virtual address and build page tables in the loader (M3 territory),
+(c) link as a static position-independent executable and let the loader put it anywhere,
+applying `R_*_RELATIVE` relocations. Choice: (c) for M1. `tindr-elf` accepts only `ET_DYN`,
+little-endian ELF64 for the expected machine, sorted non-overlapping PT_LOAD segments, no
+segment both writable and executable, entry inside an executable segment, image span <= 256 MiB,
+and only RELATIVE/NONE relocations (anything needing symbols is refused). M3 moves the kernel to
+the high half; the relocation path stays useful for that.
+
+## 2026-11-12 D16: aarch64 TCG hang = lost WFI wake-up in multi-threaded TCG; run TCG single-threaded
+**Finding (M0 review):** ~3 % of aarch64 boots under TCG hung "in firmware".
+**Investigation** (`aarch64 boot-smoke`, 512 MiB, 2 vCPU, cortex-a72, QEMU 10.0.13, AAVMF
+2025.02; a script booted it repeatedly, 60 s timeout, then sampled every vCPU over the monitor):
+- Default (multi-threaded TCG): 5 hangs in 120 runs; another 3 in 67; with `-smp 1` still 3 in
+  150. In total 11 of 337 (3.3 %).
+- Every hang had vCPU 0 at the same firmware address, a `wfi` followed by `ret` (edk2's CPU sleep
+  in the idle/event-wait loop), with IRQs **unmasked** (PSTATE `0x80000305`), vCPU 1 parked by
+  PSCI (PC 0). The hang point varied: before our app, or in the middle of its console output.
+- The guest was not dead: three of the "hung" runs printed `TINDR-TEST: PASS boot` right after
+  the monitor was queried. A monitor command wakes QEMU's main loop, which then delivers the
+  overdue timer interrupt. So the generic-timer interrupt that should end the `wfi` is raised
+  late/lost by QEMU's multi-threaded TCG halt/kick path. It is not our code and not edk2.
+- `-smp 1` does not help (still MTTCG). Round-robin single-threaded TCG
+  (`-accel tcg,thread=single`): **0 hangs in 482 runs** (150 + 82 + 250), against 11 hangs in
+  337 multi-threaded runs; same boot time (5.6–5.8 s).
+**Options:** (a) longer timeouts (does not help, the guest waits forever), (b) poke the monitor
+when serial is silent (hides the symptom, and would also hide a real guest hang), (c) single-
+threaded TCG, (d) `-icount` (deterministic but much slower). **Choice: (c).** It changes only
+how QEMU emulates, not what the guest must do; tests are unchanged. Hardware-accelerated runs
+(KVM/HVF) are unaffected. Revisit when QEMU is upgraded or when M5 needs real parallel TCG for
+SMP stress (then measure again with `just stress`).
+**Guards:** `arch::tests::machine_args_use_accel` requires `tcg,thread=single`; `just stress
+<arch> <test> <runs>` repeats a test; on every timeout the runner now prints each vCPU's PC and
+PSTATE/RIP (`vcpu state at timeout: ...`), which is how this was found.
+Note: the investigation also showed that a test run must never share its disk image with
+another QEMU (a parallel run of mine against `build/aarch64/boot/esp.img` made one `just ci`
+fail with "Failed to get write lock"); xtask runs tests sequentially, one image per test.
+
+## 2026-11-12 D18: Console UART discovery: SPCR, then a narrow DSDT scan
+QEMU's aarch64 `virt` has an SPCR (PL011). QEMU's x86 q35 has no SPCR (checked: FACP, APIC,
+HPET, MCFG, WAET, BGRT only); COM1 is described in the DSDT as
+`Device (COM1) { Name (_HID, EisaId ("PNP0501")) ... Name (_CRS, ResourceTemplate () { IO (...) }) }`.
+Options: (a) hardcode 0x3F8 (forbidden, part 6), (b) full AML interpreter now (M17 scope),
+(c) recognise exactly that static pattern with a bounded, fuzzed byte scan, (d) screen-only log
+on x86. Choice: (c), in `tindr_acpi::aml_scan`: it accepts only a static `_CRS` buffer with a
+fixed IO descriptor in the same device as the `_HID`, never executes AML, and otherwise returns
+nothing (then the kernel logs to the screen). Replaced by the AML interpreter in M17.
+Order: SPCR first (the firmware's explicit console choice), then DSDT, then (machines without
+ACPI) the device tree's `/chosen/stdout-path`, resolved through `/aliases`, read by our own
+`tindr-fdt` (PL011 and 16550 nodes; checked against QEMU's real `virt` tree by hand).
+
+## 2026-11-12 D19: Screen mode
+The loader asks GOP for the first of 1280x800, 1024x768, 800x600 and otherwise keeps the
+firmware's mode. QEMU's x86 VGA offers 1280x800; AAVMF's ramfb driver offers at most 1024x768,
+so goldens differ per architecture (they are per architecture anyway). The kernel draws for any
+size: layout is computed from the framebuffer size and a scale factor, never fixed pixel
+positions.
+
+## 2026-11-12 D20: Design tokens in design/tokens.toml, checked for contrast at build time
+Part 6 asks for one file Oliver can edit. Options: (a) a Rust source file (easy to break, not
+inviting to edit), (b) TOML read with a crates.io parser in build.rs (third-party build tool),
+(c) TOML subset with our own small parser in build.rs. Choice: (c): `design/tokens.toml`,
+parsed by `crates/tindr-design/src/tokens_parser.rs` (also unit tested), turned into `const`s.
+The schema is fixed: missing or unknown keys fail the build with the key name, and every colour
+pair the UI uses is checked against WCAG 2.2 contrast minimums (7:1 for body text on all
+backgrounds, 4.5:1 for muted text and text on accent, 3:1 for accent/status colours). An
+edit that makes text hard to read therefore cannot be built. Palette: polar night, snow, glacier
+ice, moss, cloudberry, lingonberry (dark text/background 16.1:1, light 16.4:1).
+
+## 2026-11-12 D21: One renderer for host and kernel; goldens are shared; screens in Norwegian
+The boot and panic screens are drawn by `tindr-gfx` (canvas, dithered gradients, round
+rectangles, strokes, text) with `tindr-font` (Tindr Sans, our own stroke typeface rendered by
+signed distance with integer arithmetic only). Options for goldens: (a) capture QEMU and bless,
+(b) also render on the host and compare with the same file. Choice: (b): `cargo xtask check`
+renders each scene for each architecture's screen size (`xtask/src/scenes.rs`) and compares it
+exactly with `docs/golden/<arch>/<scene>.png`, the very file the QEMU test compares its capture
+with. A golden is therefore only valid if host and kernel produce identical pixels, which also
+proves the drawing code has no float or architecture-dependent behaviour. The deliberate panic
+lives in `kernel/src/selftest.rs` so its location on the panic screen stays stable.
+User-facing text on these screens is Norwegian bokmål ("Tindr har stoppet"), matching Oliver's
+language; the strings are constants in `tindr-gfx/src/scenes.rs` and easy to change.
+
+## 2026-11-12 D22: Testing the screen log on a machine without a console UART
+The kernel must log to the screen when the firmware describes no console UART (part 6). The
+QEMU test needs such a machine and a way to judge it without serial. Machine options:
+(a) a kernel switch that ignores the UART (tests a flag, not the real path), (b) x86: QEMU
+without a serial port (`-serial none`: the DSDT then has no COM1) and AArch64: `virt` without
+ACPI booted on QEMU's own generated device tree with `/chosen/stdout-path` (and
+`linux,stdout-path`) renamed to `hidden-path` (same length, no offsets move; the PL011 node
+stays, as on a board whose firmware does not say which UART is the console; `virt` always has
+a PL011 and always names it, and with ACPI it is always in SPCR). Choice: (b), `Machine::NoConsole`
+in xtask; the edit refuses trees that name no console and verifies none is left
+(`xtask/src/dtb.rs`, unit tested). Verdict options: (a) a second, undiscoverable output channel
+(a hardcoded test port), (b) the screen itself. Choice: (b): `qemu::run_screen_test` captures
+the screen over QMP every 250 ms until it equals the golden exactly (PASS), QEMU exits, or the
+timeout passes (FAIL with the last difference). The golden can only come from the host render
+(`scenes.rs`, D21), never from blessing a capture, so a wrong screen cannot be blessed into a
+pass. Mutation check: changing one character of the kernel's log line made the test fail
+(23 pixels differ, timeout).
+
+## 2026-11-12 D23: `just image` is what `just run` and `image-boot` boot
+`just image` writes `build/tindr-<arch>.img` (tindr-boot + kernel, no command line). `just run
+<arch>` without a test name boots that very file; the QEMU test `image-boot` boots a copy of it
+(so a running `just run` never shares the file) and requires the kernel's normal-boot line and
+a screen equal to the boot-screen golden. `just bench` now also measures the real system
+(`kernel_boot_to_pass`: firmware + tindr-boot + kernel) next to the M0 firmware-only number.
+
+## 2026-11-12 D24: The panic screen knows whether there is a serial console
+Found while reviewing the screens: the panic help text said the details were also in the serial
+console, also on machines without one. `PanicScreen` now has `serial`; without a UART the help
+says to take a picture of the screen if the fault comes back. Tested by `panic-no-uart` (D22's
+machines) next to `panic`. The help text with serial was reworded to plainer Norwegian.

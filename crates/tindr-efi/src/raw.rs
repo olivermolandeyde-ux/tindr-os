@@ -77,7 +77,12 @@ pub struct BootServices {
     pub hdr: TableHeader,
     pub raise_tpl: Slot,
     pub restore_tpl: Slot,
-    pub allocate_pages: Slot,
+    pub allocate_pages: extern "efiapi" fn(
+        alloc_type: u32,
+        memory_type: u32,
+        pages: usize,
+        memory: *mut u64,
+    ) -> Status,
     pub free_pages: Slot,
     pub get_memory_map: extern "efiapi" fn(
         map_size: *mut usize,
@@ -98,7 +103,11 @@ pub struct BootServices {
     pub install_protocol_interface: Slot,
     pub reinstall_protocol_interface: Slot,
     pub uninstall_protocol_interface: Slot,
-    pub handle_protocol: Slot,
+    pub handle_protocol: extern "efiapi" fn(
+        handle: Handle,
+        protocol: *const Guid,
+        interface: *mut *mut c_void,
+    ) -> Status,
     pub reserved: Slot,
     pub register_protocol_notify: Slot,
     pub locate_handle: Slot,
@@ -108,7 +117,7 @@ pub struct BootServices {
     pub start_image: Slot,
     pub exit: Slot,
     pub unload_image: Slot,
-    pub exit_boot_services: Slot,
+    pub exit_boot_services: extern "efiapi" fn(image: Handle, map_key: usize) -> Status,
     pub get_next_monotonic_count: Slot,
     pub stall: extern "efiapi" fn(microseconds: usize) -> Status,
     pub set_watchdog_timer:
@@ -254,8 +263,72 @@ pub struct SerialIo {
     pub mode: *mut c_void,
 }
 
+/// `EfiLoaderCode`: memory for code an application loads (executable under edk2's NX policy).
+pub const LOADER_CODE: u32 = 1;
 /// `EfiLoaderData`, the pool type a UEFI application uses for its own allocations.
 pub const LOADER_DATA: u32 = 2;
+/// `AllocateAnyPages` for `AllocatePages`.
+pub const ALLOCATE_ANY_PAGES: u32 = 0;
+
+/// `EFI_LOADED_IMAGE_PROTOCOL` (UEFI 2.10, 9.1).
+#[repr(C)]
+#[derive(Debug)]
+pub struct LoadedImage {
+    pub revision: u32,
+    pub parent_handle: Handle,
+    pub system_table: *mut SystemTable,
+    pub device_handle: Handle,
+    pub file_path: *mut c_void,
+    pub reserved: *mut c_void,
+    pub load_options_size: u32,
+    pub load_options: *mut c_void,
+    pub image_base: *mut c_void,
+    pub image_size: u64,
+    pub image_code_type: u32,
+    pub image_data_type: u32,
+    pub unload: Slot,
+}
+
+/// `EFI_SIMPLE_FILE_SYSTEM_PROTOCOL` (UEFI 2.10, 13.4).
+#[repr(C)]
+#[derive(Debug)]
+pub struct SimpleFileSystem {
+    pub revision: u64,
+    pub open_volume:
+        extern "efiapi" fn(this: *mut SimpleFileSystem, root: *mut *mut FileProtocol) -> Status,
+}
+
+/// `EFI_FILE_PROTOCOL` (UEFI 2.10, 13.5), revision 1 members.
+#[repr(C)]
+#[derive(Debug)]
+pub struct FileProtocol {
+    pub revision: u64,
+    pub open: extern "efiapi" fn(
+        this: *mut FileProtocol,
+        new_handle: *mut *mut FileProtocol,
+        file_name: *const u16,
+        open_mode: u64,
+        attributes: u64,
+    ) -> Status,
+    pub close: extern "efiapi" fn(this: *mut FileProtocol) -> Status,
+    pub delete: Slot,
+    pub read: extern "efiapi" fn(
+        this: *mut FileProtocol,
+        buffer_size: *mut usize,
+        buffer: *mut c_void,
+    ) -> Status,
+    pub write: Slot,
+    pub get_position: extern "efiapi" fn(this: *mut FileProtocol, position: *mut u64) -> Status,
+    pub set_position: extern "efiapi" fn(this: *mut FileProtocol, position: u64) -> Status,
+    pub get_info: Slot,
+    pub set_info: Slot,
+    pub flush: Slot,
+}
+
+/// `EFI_FILE_MODE_READ`.
+pub const FILE_MODE_READ: u64 = 1;
+/// `SetPosition` value that moves to the end of the file.
+pub const FILE_POSITION_END: u64 = u64::MAX;
 
 #[cfg(test)]
 mod tests {
@@ -284,6 +357,17 @@ mod tests {
         assert_eq!(size_of::<GraphicsOutput>(), 32);
         assert_eq!(offset_of!(SerialIo, write), 40);
         assert_eq!(size_of::<SerialIo>(), 64);
+        assert_eq!(offset_of!(BootServices, allocate_pages), 24 + 2 * 8);
+        assert_eq!(offset_of!(BootServices, handle_protocol), 24 + 16 * 8);
+        assert_eq!(offset_of!(BootServices, exit_boot_services), 24 + 26 * 8);
+        assert_eq!(offset_of!(LoadedImage, device_handle), 24);
+        assert_eq!(offset_of!(LoadedImage, load_options_size), 48);
+        assert_eq!(offset_of!(LoadedImage, image_base), 64);
+        assert_eq!(size_of::<LoadedImage>(), 96);
+        assert_eq!(size_of::<SimpleFileSystem>(), 16);
+        assert_eq!(offset_of!(FileProtocol, read), 32);
+        assert_eq!(offset_of!(FileProtocol, set_position), 56);
+        assert_eq!(size_of::<FileProtocol>(), 88);
     }
 
     #[test]

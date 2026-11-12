@@ -19,23 +19,56 @@ pub struct Launch {
     pub vars: PathBuf,
     pub qmp: Option<PathBuf>,
     pub headless: bool,
+    /// Give the machine ACPI tables (false: device tree only).
+    pub acpi: bool,
+    /// Connect a serial port to stdout (false: the machine has no serial port at all on x86;
+    /// on AArch64 the always-present PL011 is left unconnected).
+    pub serial: bool,
+    /// Boot with this device tree instead of QEMU's generated one (AArch64).
+    pub dtb: Option<PathBuf>,
 }
 
 impl Launch {
     pub fn command(&self) -> Result<Command, String> {
+        self.command_with(None)
+    }
+
+    /// Writes the device tree QEMU generates for exactly this machine to `out` (AArch64).
+    pub fn dump_dtb(&self, out: &Path) -> Result<(), String> {
+        let _ = std::fs::remove_file(out);
+        let mut c = self.command_with(Some(out))?;
+        let o = c
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run QEMU to dump the device tree: {e}"))?;
+        if !o.status.success() || !out.exists() {
+            return Err(format!(
+                "QEMU did not dump the device tree: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            ));
+        }
+        Ok(())
+    }
+
+    fn command_with(&self, dump_dtb: Option<&Path>) -> Result<Command, String> {
         let fw = self.arch.firmware()?;
         std::fs::copy(&fw.vars, &self.vars)
             .map_err(|e| format!("copy {} -> {}: {e}", fw.vars.display(), self.vars.display()))?;
         let mut c = Command::new(self.arch.qemu_binary());
-        c.args(self.arch.machine_args(self.accel));
-        c.args([
-            "-nodefaults",
-            "-no-reboot",
-            "-monitor",
-            "none",
-            "-serial",
-            "stdio",
-        ]);
+        let mut machine = self.arch.machine_args(self.accel, self.acpi);
+        if let Some(out) = dump_dtb {
+            let i = machine
+                .iter()
+                .position(|a| a == "-machine")
+                .ok_or("machine arguments without -machine")?;
+            machine[i + 1] = format!("{},dumpdtb={}", machine[i + 1], out.display());
+        }
+        c.args(machine);
+        c.args(["-nodefaults", "-no-reboot", "-monitor", "none", "-serial"]);
+        c.arg(if self.serial { "stdio" } else { "none" });
+        if let (Some(dtb), None) = (&self.dtb, dump_dtb) {
+            c.arg("-dtb").arg(dtb);
+        }
         c.arg("-drive").arg(format!(
             "if=pflash,format=raw,unit=0,readonly=on,file={}",
             fw.code.display()
@@ -95,6 +128,7 @@ enum Event {
 pub fn run_test(
     launch: &Launch,
     name: &str,
+    expect_line: Option<&str>,
     timeout: Duration,
     serial_log: &Path,
     screen_out: Option<&Path>,
@@ -111,16 +145,147 @@ pub fn run_test(
             _ => Ok(()),
         }
     };
+    // On a timeout, record where each vCPU is, so a hang can be diagnosed from the log alone
+    // (this is how the aarch64 TCG lost-wake-up hang was found, D16).
+    let mut on_timeout = || launch.qmp.as_deref().and_then(vcpu_state);
     let mut outcome = run_command(
         launch.command()?,
         name,
+        expect_line,
         &tag,
         timeout,
         serial_log,
         &mut capture,
+        &mut on_timeout,
     )?;
     outcome.accel = Some(launch.accel);
     Ok(outcome)
+}
+
+/// How often a screen-only test captures the screen.
+const SCREEN_POLL: Duration = Duration::from_millis(250);
+
+/// Boots `launch`, which has no serial console, and captures the screen over QMP until it
+/// equals `golden` exactly (PASS), QEMU exits, or `timeout` passes (FAIL).
+///
+/// For tests where the guest has no serial line to report on (D22): the screen is its only
+/// output, so the screen is the verdict. The golden must come from the host render (`check`),
+/// never from blessing a capture, so `golden.bless` is refused.
+pub fn run_screen_test(
+    launch: &Launch,
+    name: &str,
+    timeout: Duration,
+    screen_out: &Path,
+    golden: &Golden,
+) -> Result<Outcome, String> {
+    if golden.bless {
+        return Err(format!(
+            "{name}: screen-only tests compare with the host render; bless that with `TINDR_BLESS=1 just check`"
+        ));
+    }
+    let sock = launch
+        .qmp
+        .as_deref()
+        .ok_or("a screen-only test needs QMP")?;
+    let tag = format!("{} [{}, {}]", name, launch.arch.name(), launch.accel.name());
+    let mut c = launch.command()?;
+    c.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let start = Instant::now();
+    let mut child = c
+        .spawn()
+        .map_err(|e| format!("failed to start {}: {e}", c.get_program().to_string_lossy()))?;
+    let pid = child.id();
+    let mut stderr = child.stderr.take().ok_or("no QEMU stderr")?;
+    let err_reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s);
+        s
+    });
+    let mut last = String::from("no screen captured yet");
+    let mut captures = 0usize;
+    let verdict: Result<(), String> = loop {
+        if start.elapsed() >= timeout {
+            let mut why = format!(
+                "timeout after {:.1}s; last screen: {last}",
+                timeout.as_secs_f64()
+            );
+            if let Some(state) = vcpu_state(sock) {
+                why.push_str(&format!("\n  vcpu state at timeout: {state}"));
+            }
+            break Err(why);
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            break Err(format!(
+                "QEMU exited ({status}) before the screen matched; last screen: {last}"
+            ));
+        }
+        std::thread::sleep(SCREEN_POLL);
+        match capture_screen(sock, screen_out).and_then(|img| golden.check(&img)) {
+            Ok(()) => break Ok(()),
+            Err(e) => {
+                captures += 1;
+                last = e;
+            }
+        }
+    };
+    let elapsed = start.elapsed();
+    let exited = matches!(child.try_wait(), Ok(Some(_)));
+    reap(&mut child);
+    let stderr_text = err_reader.join().unwrap_or_default();
+    let (passed, summary) = match verdict {
+        Ok(()) => (
+            true,
+            format!(
+                "PASS {tag} in {:.2}s (screen matched after {captures} earlier captures{})",
+                elapsed.as_secs_f64(),
+                if exited {
+                    String::new()
+                } else {
+                    format!("; QEMU pid {pid} killed after result")
+                }
+            ),
+        ),
+        Err(why) => {
+            let mut s = format!("FAIL {tag}: {why}");
+            if !stderr_text.trim().is_empty() {
+                s.push_str(&format!("\n  qemu stderr: {}", stderr_text.trim()));
+            }
+            (false, s)
+        }
+    };
+    Ok(Outcome {
+        passed,
+        summary,
+        elapsed,
+        log: Vec::new(),
+        pid,
+        accel: Some(launch.accel),
+    })
+}
+
+/// The program counter and processor state lines of every vCPU, via `info registers -a`.
+fn vcpu_state(sock: &Path) -> Option<String> {
+    let mut qmp = crate::qmp::Qmp::connect(sock, Duration::from_secs(5)).ok()?;
+    let text = qmp.hmp("info registers -a").ok()?;
+    Some(summarise_registers(&text))
+}
+
+/// Keeps only the lines that say where a CPU is and in which state.
+pub fn summarise_registers(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| {
+            l.starts_with("CPU#")
+                || l.starts_with("PC=")
+                || l.starts_with("RIP=")
+                || l.starts_with("PSTATE=")
+                || l.starts_with("RAX=")
+        })
+        .map(|l| l.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 /// Takes a QMP screendump, verifies it is a plausible non-blank screen, and writes a PNG.
@@ -179,12 +344,14 @@ pub struct Golden {
     pub channel_tolerance: u8,
     /// Allowed share of differing pixels, in parts per thousand.
     pub max_diff_permille: usize,
+    /// Write the capture as the new golden instead of comparing (`TINDR_BLESS=1`, never in `ci`).
+    pub bless: bool,
 }
 
 impl Golden {
-    /// Compares `img` to the golden PNG. With `TINDR_BLESS=1` the golden is (re)written instead.
+    /// Compares `img` to the golden PNG. With `bless` set the golden is (re)written instead.
     pub fn check(&self, img: &crate::ppm::Image) -> Result<(), String> {
-        if std::env::var("TINDR_BLESS").as_deref() == Ok("1") {
+        if self.bless {
             if let Some(dir) = self.path.parent() {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
@@ -213,13 +380,20 @@ impl Golden {
 }
 
 /// Runs any command whose stdout is a guest serial console and judges it like a QEMU test.
+///
+/// With `expect_line`, an exact serial line (after trimming) also counts as PASS: used for
+/// tests whose correct outcome is a specific message from code that cannot know it is being
+/// tested (e.g. the loader refusing a broken kernel).
+#[allow(clippy::too_many_arguments)]
 pub fn run_command(
     mut c: Command,
     name: &str,
+    expect_line: Option<&str>,
     tag: &str,
     timeout: Duration,
     serial_log: &Path,
     on_result: &mut dyn FnMut(bool) -> Result<(), String>,
+    on_timeout: &mut dyn FnMut() -> Option<String>,
 ) -> Result<Outcome, String> {
     c.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -274,7 +448,11 @@ pub fn run_command(
         match rx.recv_timeout(deadline - now) {
             Ok(Event::Line(line)) => {
                 let marker = parse_marker(&line);
+                let expected = expect_line.is_some_and(|e| line.trim() == e);
                 log.push(line);
+                if expected {
+                    break Ok(());
+                }
                 match marker {
                     Some(Marker::Pass(n)) if n == name => break Ok(()),
                     Some(Marker::Pass(n)) => {
@@ -303,6 +481,13 @@ pub fn run_command(
 
     // Let the guest power off on its own for a moment, then make sure QEMU is gone.
     let timed_out = verdict.as_ref().is_err_and(|e| e.starts_with("timeout"));
+    let verdict = match verdict {
+        Err(e) if timed_out => Err(match on_timeout() {
+            Some(state) => format!("{e}\n  vcpu state at timeout: {state}"),
+            None => e,
+        }),
+        v => v,
+    };
     let grace = Instant::now()
         + if timed_out {
             Duration::ZERO
@@ -396,13 +581,16 @@ mod tests {
         let log =
             std::env::temp_dir().join(format!("tindr-fake-{}-{name}.log", std::process::id()));
         let mut none = |_| Ok(());
+        let mut no_state = || Some("fake-state".to_string());
         let out = run_command(
             c,
             name,
+            None,
             "fake",
             Duration::from_millis(timeout_ms),
             &log,
             &mut none,
+            &mut no_state,
         )
         .unwrap();
         let _ = std::fs::remove_file(log);
@@ -453,6 +641,7 @@ mod tests {
             path: path.clone(),
             channel_tolerance: 2,
             max_diff_permille: 10,
+            bless: false,
         };
         g.check(&img).unwrap();
         let mut other = img.clone();
@@ -463,6 +652,19 @@ mod tests {
             ..g
         };
         assert!(missing.check(&img).unwrap_err().contains("TINDR_BLESS"));
+        // Blessing writes the capture, after which the same capture matches without blessing.
+        let blessing = Golden {
+            bless: true,
+            ..missing.clone()
+        };
+        blessing.check(&other).unwrap();
+        Golden {
+            bless: false,
+            ..blessing
+        }
+        .check(&other)
+        .unwrap();
+        assert!(missing.check(&img).unwrap_err().contains("differs"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -509,10 +711,49 @@ mod tests {
     }
 
     #[test]
+    fn expected_line_passes_only_on_exact_match() {
+        let run = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]);
+            let log = std::env::temp_dir().join(format!("tindr-expect-{}.log", std::process::id()));
+            let out = run_command(
+                c,
+                "loader-missing",
+                Some("tindr-boot: error: kernel not found"),
+                "fake",
+                Duration::from_secs(5),
+                &log,
+                &mut |_| Ok(()),
+                &mut || None,
+            )
+            .unwrap();
+            let _ = std::fs::remove_file(log);
+            out
+        };
+        assert!(run("printf 'x\\r\\ntindr-boot: error: kernel not found\\r\\n'").passed);
+        let o = run("echo 'tindr-boot: error: kernel not found!'");
+        assert!(!o.passed, "{}", o.summary);
+    }
+
+    #[test]
+    fn register_summary_keeps_location_lines() {
+        let text = "CPU#0\r\n PC=000000005f639a04 X00=000000005fe1ac98 X01=0\r\nX02=1 X03=2\r\nPSTATE=80000305 N--- EL1h     FPCR=0\r\nCPU#1\r\n PC=0000000000000000 X00=0\r\n";
+        assert_eq!(
+            summarise_registers(text),
+            "CPU#0 | PC=000000005f639a04 X00=000000005fe1ac98 X01=0 | PSTATE=80000305 N--- EL1h | CPU#1 | PC=0000000000000000 X00=0"
+        );
+    }
+
+    #[test]
     fn hung_guest_times_out_and_is_killed() {
         let start = Instant::now();
         let o = fake("echo booting; exec sleep 60", "boot", 500);
         assert!(!o.passed && o.summary.contains("timeout"), "{}", o.summary);
+        assert!(
+            o.summary.contains("vcpu state at timeout: fake-state"),
+            "{}",
+            o.summary
+        );
         // On timeout there is no grace period: killed right after the 0.5 s deadline.
         assert!(start.elapsed() < Duration::from_secs(5));
         assert!(process_gone(o.pid), "guest process {} still exists", o.pid);

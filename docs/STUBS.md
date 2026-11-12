@@ -8,5 +8,4 @@ stubs listed here.
 |---|---|---|---|
 | — | No stubs. | — | — |
 
-Notes (not stubs): `just image` currently packages the M0 boot-smoke app; from M1 it packages
-`tindr-boot` and the kernel.
+Notes (not stubs): `just image` packages `tindr-boot` and the kernel (D23).

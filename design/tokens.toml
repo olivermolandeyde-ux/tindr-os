@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Tindr design tokens: the one file that decides how Tindr looks and moves.
+# Oliver: change anything here, run `just check`, and the whole system follows.
+# The build refuses colour pairs with too little contrast (WCAG 2.2 ratios noted per pair in
+# crates/tindr-design/src/tokens_parser.rs), so readability cannot be broken by accident.
+#
+# The palette is named after the Norwegian landscape it comes from:
+#   polar night and fjord water (dark), snow and grey rock (light), ice (accent),
+#   moss (success), cloudberry (warning), lingonberry (danger).
+
+[color.dark]
+background        = "#0B1216"  # polar night
+background_top    = "#10202A"  # sky just above the ridge
+background_bottom = "#070C0F"  # deep fjord
+surface           = "#121B20"
+surface_raised    = "#19252C"
+line              = "#26353D"
+text              = "#E8EEF1"  # snow
+text_muted        = "#93A5AE"  # rime
+accent            = "#74C7DD"  # glacier ice
+accent_strong     = "#A9E0EE"
+on_accent         = "#062029"
+success           = "#7FC79E"  # moss
+warning           = "#F2B45E"  # cloudberry
+danger            = "#EF6F76"  # lingonberry
+panic_background  = "#1A0B0E"
+panic_surface     = "#2A1216"
+panic_text        = "#F7E9EA"
+panic_accent      = "#FF8A90"
+
+[color.light]
+background        = "#F3F5F4"  # snow in daylight
+background_top    = "#FAFBFB"
+background_bottom = "#E6ECEC"
+surface           = "#FFFFFF"
+surface_raised    = "#FFFFFF"
+line              = "#D5DEE0"
+text              = "#0F181C"  # slate
+text_muted        = "#4E5F66"
+accent            = "#176F88"  # fjord
+accent_strong     = "#0D5367"
+on_accent         = "#FFFFFF"
+success           = "#24774B"
+warning           = "#8F5A0E"
+danger            = "#B62F38"
+panic_background  = "#FBEFF0"
+panic_surface     = "#FFFFFF"
+panic_text        = "#2B0D11"
+panic_accent      = "#B62F38"
+
+[type]
+# Sizes in logical pixels (multiplied by the screen's scale factor).
+caption = 12
+body    = 15
+title   = 20
+heading = 28
+display = 44
+hero    = 64
+# Stroke weight of Tindr's own typeface, in thousandths of the size.
+weight_regular = 78
+weight_medium  = 92
+weight_bold    = 112
+# Extra space between letters, in thousandths of the size (negative tightens big text).
+tracking_body    = 10
+tracking_display = -12
+line_height      = 1450  # thousandths of the size
+
+[space]
+# A 4-pixel grid.
+scale = [0, 2, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128]
+
+[radius]
+small  = 4
+medium = 8
+large  = 14
+round  = 999
+
+[motion]
+# Milliseconds; springs as stiffness/damping (critically damped feels calm, not bouncy).
+fast   = 120
+normal = 200
+slow   = 320
+spring_stiffness = 420
+spring_damping   = 41

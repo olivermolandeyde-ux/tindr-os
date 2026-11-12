@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The kernel's screen: a back buffer in free RAM, the boot screen and the panic screen.
+//!
+//! Scenes are drawn by `tindr-gfx` into the back buffer (`0x00RRGGBB`) and then copied to
+//! the GOP framebuffer in its own pixel format. The host renders the same scenes for the
+//! golden images, so what the kernel shows is checked pixel for pixel.
+
+use crate::sync::SpinLock;
+use tindr_bootinfo::{BootInfo, PixelFormat};
+use tindr_design::Appearance;
+use tindr_efi::memmap::{MemoryMap, kind};
+use tindr_gfx::{Canvas, Format, scenes};
+
+/// Where the back buffer may start: above the first 16 MiB, which firmware and the loader
+/// like to use for their own things.
+const BACK_BUFFER_MIN: u64 = 16 << 20;
+
+#[derive(Debug)]
+struct Screen {
+    fb: u64,
+    back: u64,
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: Format,
+}
+
+static SCREEN: SpinLock<Option<Screen>> = SpinLock::new(None);
+
+/// Sets up the screen if the loader handed over a usable framebuffer. Returns a short reason
+/// when there is no screen.
+pub fn init(bi: &BootInfo, map: &MemoryMap<'_>) -> Result<(u32, u32), &'static str> {
+    let fb = &bi.framebuffer;
+    fb.validate()?;
+    let format = match fb.format {
+        PixelFormat::None => return Err("no framebuffer"),
+        PixelFormat::Rgbx => Format::Rgbx,
+        PixelFormat::Bgrx => Format::Bgrx,
+        PixelFormat::Bitmask => Format::Masks {
+            r: fb.masks[0],
+            g: fb.masks[1],
+            b: fb.masks[2],
+        },
+    };
+    let need = u64::from(fb.width) * u64::from(fb.height) * 4;
+    let back = map
+        .iter()
+        .filter(|d| d.kind == kind::CONVENTIONAL)
+        .find_map(|d| {
+            let start = d.phys_start.max(BACK_BUFFER_MIN);
+            let end = d.phys_end()?;
+            (end > start && end - start >= need).then_some(start)
+        })
+        .ok_or("no free memory for the back buffer")?;
+    *SCREEN.lock() = Some(Screen {
+        fb: fb.memory.base,
+        back,
+        width: fb.width,
+        height: fb.height,
+        stride: fb.stride,
+        format,
+    });
+    Ok((fb.width, fb.height))
+}
+
+fn with_canvas(screen: &Screen, draw: impl FnOnce(&mut Canvas<'_>)) {
+    let n = screen.width as usize * screen.height as usize;
+    let fb_len = screen.stride as usize * (screen.height as usize - 1) + screen.width as usize;
+    // SAFETY: `init` took `back` from a conventional (free) memory range of at least `n`
+    // pixels that nothing else in the kernel uses, and the framebuffer range was validated
+    // against its geometry. Both are identity mapped by the firmware's page tables. The
+    // SCREEN lock (held by the caller) makes these the only references.
+    let (back, fb) = unsafe {
+        (
+            core::slice::from_raw_parts_mut(screen.back as *mut u32, n),
+            core::slice::from_raw_parts_mut(screen.fb as *mut u32, fb_len),
+        )
+    };
+    let Some(mut canvas) = Canvas::new(back, screen.width, screen.height) else {
+        return;
+    };
+    draw(&mut canvas);
+    tindr_gfx::present(
+        &canvas,
+        fb,
+        screen.width,
+        screen.height,
+        screen.stride,
+        screen.format,
+    );
+}
+
+/// Draws the boot screen (no-op without a screen).
+pub fn boot(progress: u32) {
+    if let Some(s) = SCREEN.lock().as_ref() {
+        with_canvas(s, |c| {
+            scenes::boot_screen(
+                c,
+                &scenes::BootScreen {
+                    appearance: Appearance::Dark,
+                    caption: crate::arch::CAPTION,
+                    progress,
+                },
+            )
+        });
+    }
+}
+
+/// Draws the screen console with the log's recent lines (no-op without a screen).
+pub fn console() {
+    if let Some(s) = SCREEN.lock().as_ref() {
+        let lines = crate::log::LINES.lock();
+        with_canvas(s, |c| {
+            scenes::console_screen(
+                c,
+                &scenes::ConsoleScreen {
+                    appearance: Appearance::Dark,
+                    title: CONSOLE_TITLE,
+                },
+                lines.lines(),
+            )
+        });
+    }
+}
+
+/// Caption of the screen console header.
+pub const CONSOLE_TITLE: &str = "logg";
+
+/// Draws the panic screen. Never blocks: if the screen is busy (a panic while drawing), the
+/// panic is only reported over serial.
+pub fn panic(message: &str, location: &str) {
+    if let Some(guard) = SCREEN.try_lock()
+        && let Some(s) = guard.as_ref()
+    {
+        with_canvas(s, |c| {
+            scenes::panic_screen(
+                c,
+                &scenes::PanicScreen {
+                    appearance: Appearance::Dark,
+                    message,
+                    location,
+                    serial: crate::log::has_serial_nonblocking(),
+                },
+            )
+        });
+    }
+}
+
+/// A fixed-size text buffer for formatting without a heap; output that does not fit is cut
+/// at a character boundary and ends with "…".
+#[derive(Debug)]
+pub struct TextBuf<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+    cut: bool,
+}
+
+impl<const N: usize> TextBuf<N> {
+    pub const fn new() -> Self {
+        TextBuf {
+            buf: [0; N],
+            len: 0,
+            cut: false,
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> core::fmt::Write for TextBuf<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        const ELLIPSIS: &str = "…";
+        if self.cut {
+            return Ok(());
+        }
+        for c in s.chars() {
+            let w = c.len_utf8();
+            if self.len + w + ELLIPSIS.len() > N {
+                self.cut = true;
+                self.buf[self.len..self.len + ELLIPSIS.len()].copy_from_slice(ELLIPSIS.as_bytes());
+                self.len += ELLIPSIS.len();
+                return Ok(());
+            }
+            c.encode_utf8(&mut self.buf[self.len..]);
+            self.len += w;
+        }
+        Ok(())
+    }
+}

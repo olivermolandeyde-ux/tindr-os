@@ -19,8 +19,65 @@ dependencies = [
 ]
 
 [[package]]
+name = "tindr-acpi"
+version = "0.0.1"
+dependencies = [
+ "tindr-efi",
+]
+
+[[package]]
+name = "tindr-boot"
+version = "0.0.1"
+dependencies = [
+ "tindr-bootinfo",
+ "tindr-efi",
+ "tindr-elf",
+ "tindr-uefi-app",
+]
+
+[[package]]
+name = "tindr-bootinfo"
+version = "0.0.1"
+
+[[package]]
+name = "tindr-design"
+version = "0.0.1"
+
+[[package]]
 name = "tindr-efi"
 version = "0.0.1"
+
+[[package]]
+name = "tindr-elf"
+version = "0.0.1"
+
+[[package]]
+name = "tindr-fdt"
+version = "0.0.1"
+
+[[package]]
+name = "tindr-font"
+version = "0.0.1"
+
+[[package]]
+name = "tindr-gfx"
+version = "0.0.1"
+dependencies = [
+ "tindr-design",
+ "tindr-font",
+]
+
+[[package]]
+name = "tindr-kernel"
+version = "0.0.1"
+dependencies = [
+ "tindr-acpi",
+ "tindr-bootinfo",
+ "tindr-design",
+ "tindr-efi",
+ "tindr-fdt",
+ "tindr-gfx",
+]
 
 [[package]]
 name = "tindr-uefi-app"
@@ -33,5 +90,8 @@ dependencies = [
 name = "xtask"
 version = "0.0.1"
 dependencies = [
+ "tindr-design",
  "tindr-efi",
+ "tindr-fdt",
+ "tindr-gfx",
 ]

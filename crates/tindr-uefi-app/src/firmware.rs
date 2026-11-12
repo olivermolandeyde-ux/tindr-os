@@ -2,8 +2,9 @@
 //! Safe wrappers over the UEFI system table and boot services.
 //!
 //! Invariant for every method: `Firmware` can only be created by [`Firmware::install`] from the
-//! system table pointer given to `efi_main`, and the application never exits boot services, so
-//! the system table, boot services and runtime services stay valid for the program's lifetime.
+//! system table pointer given to `efi_main`, and boot services are active. Test applications
+//! never exit boot services; a loader may, only through the consuming, `unsafe`
+//! [`Firmware::exit_boot_services`] (see `loader.rs`), after which no `Firmware` is used again.
 
 use core::ffi::c_void;
 use core::fmt;
@@ -17,7 +18,7 @@ use tindr_efi::raw::{
 };
 use tindr_efi::{rsdp, ucs2};
 
-static SYSTEM_TABLE: AtomicPtr<SystemTable> = AtomicPtr::new(ptr::null_mut());
+pub(crate) static SYSTEM_TABLE: AtomicPtr<SystemTable> = AtomicPtr::new(ptr::null_mut());
 
 /// Handle to the firmware services.
 #[derive(Clone, Copy, Debug)]
@@ -59,7 +60,7 @@ impl Firmware {
         Some(Self { st: table })
     }
 
-    fn bs(&self) -> &'static BootServices {
+    pub(crate) fn bs(&self) -> &'static BootServices {
         // SAFETY: checked non-null in `install`; valid while boot services are active.
         unsafe { &*self.st.boot_services }
     }
@@ -71,6 +72,11 @@ impl Firmware {
 
     pub fn console(&self) -> Console {
         Console { fw: *self }
+    }
+
+    /// Address of the runtime services table (valid after ExitBootServices, identity mapped).
+    pub fn runtime_services_address(&self) -> usize {
+        ptr::from_ref(self.rt()) as usize
     }
 
     pub fn system_table_address(&self) -> usize {

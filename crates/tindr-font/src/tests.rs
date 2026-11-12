@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Host tests for Tindr Sans: coverage of the character set, metrics and the rasteriser.
+
+use super::*;
+use std::collections::BTreeMap;
+use std::vec::Vec;
+
+fn render(c: char, size: u32, weight: u32) -> BTreeMap<(i32, i32), u8> {
+    let mut m = BTreeMap::new();
+    let style = Style {
+        size,
+        weight,
+        tracking: 0,
+    };
+    draw_glyph(c, 0, size as i32 * FP, &style, &mut |x, y, a| {
+        assert!(
+            m.insert((x, y), a).is_none(),
+            "pixel ({x},{y}) plotted twice"
+        );
+    });
+    m
+}
+
+#[test]
+fn every_required_character_exists() {
+    let required = "ABCDEFGHIJKLMNOPQRSTUVWXYZÆØÅabcdefghijklmnopqrstuvwxyzæøå0123456789\
+                    .,:;!?'\"-_()[]{}/\\|+=<>*#%^~$&@` ÄÖÜäöüÉé–—°·×→…";
+    let missing: Vec<char> = required.chars().filter(|&c| lookup(c).is_none()).collect();
+    assert!(missing.is_empty(), "missing glyphs: {missing:?}");
+    // Unknown characters fall back to the replacement glyph, never to nothing.
+    assert_eq!(glyph('\u{1F600}').ch, '\u{FFFD}');
+    assert!(
+        GLYPHS.windows(2).all(|w| w[0].ch < w[1].ch),
+        "table must be sorted"
+    );
+}
+
+#[test]
+fn norwegian_letters_differ_from_their_base_letters() {
+    for (a, b) in [
+        ('æ', 'a'),
+        ('ø', 'o'),
+        ('å', 'a'),
+        ('Æ', 'A'),
+        ('Ø', 'O'),
+        ('Å', 'A'),
+    ] {
+        let (ra, rb) = (render(a, 32, 80), render(b, 32, 80));
+        let diff = ra
+            .keys()
+            .chain(rb.keys())
+            .filter(|k| ra.get(k) != rb.get(k))
+            .count();
+        assert!(diff > 40, "{a} and {b} differ in only {diff} pixels");
+    }
+}
+
+#[test]
+fn coverage_is_solid_inside_and_soft_at_edges() {
+    // 'l' at 30 px with weight 100: a 3 px wide bar centred on x = 125 units = 3.75 px,
+    // so it covers 2.25..5.25 px: columns 3 and 4 fully, 2 by 3/4 and 5 by 1/4.
+    let m = render('l', 30, 100);
+    assert_eq!(m.get(&(3, 15)), Some(&255));
+    assert_eq!(m.get(&(4, 15)), Some(&255));
+    assert_eq!(m.get(&(2, 15)), Some(&191));
+    assert_eq!(m.get(&(5, 15)), Some(&63));
+    assert_eq!(m.get(&(1, 15)), None);
+    assert_eq!(m.get(&(6, 15)), None);
+    // The stem runs from the ascender (740 units = 22.2 px above the baseline at y = 30 px)
+    // down to the baseline, cut flat at both ends.
+    assert_eq!(m.get(&(3, 29)), Some(&255));
+    assert_eq!(m.get(&(3, 30)), None);
+    assert_eq!(m.get(&(3, 8)), Some(&255));
+    assert_eq!(m.get(&(3, 7)), Some(&50)); // 0.2 px covered (rounded down)
+    assert_eq!(m.get(&(3, 6)), None);
+}
+
+#[test]
+fn rendering_is_deterministic_and_scales() {
+    assert_eq!(render('g', 24, 80), render('g', 24, 80));
+    let small: u32 = render('O', 16, 80).values().map(|&a| u32::from(a)).sum();
+    let big: u32 = render('O', 64, 80).values().map(|&a| u32::from(a)).sum();
+    // Ink grows with the square of the size (4x size, about 16x ink).
+    let ratio = big as f64 / small as f64;
+    assert!((12.0..20.0).contains(&ratio), "ink ratio {ratio}");
+}
+
+#[test]
+fn heavier_weight_means_more_ink() {
+    let ink = |w| {
+        render('H', 40, w)
+            .values()
+            .map(|&a| u32::from(a))
+            .sum::<u32>()
+    };
+    assert!(ink(112) > ink(78) && ink(78) > ink(50));
+}
+
+#[test]
+fn measure_matches_advances() {
+    let s = Style {
+        size: 20,
+        weight: 80,
+        tracking: 0,
+    };
+    // 'H' is 690 units: 690 * 20 / 1000 = 13.8 px.
+    assert_eq!(measure("H", &s), 13 * FP + FP * 8 / 10);
+    let t = Style { tracking: 50, ..s };
+    // Tracking adds 1 px (50/1000 of 20 px) between glyphs, not after the last one.
+    assert_eq!(measure("HH", &t), measure("HH", &s) + FP);
+    assert_eq!(measure("", &s), 0);
+}
+
+#[test]
+fn glyph_file_parses_and_rejects_errors() {
+    let src = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../design/font/tindr-sans.glyphs"
+    ))
+    .unwrap();
+    let font = glyphs_parser::parse(&src).unwrap();
+    assert_eq!(font.glyphs.len(), GLYPHS.len());
+    for (bad, needle) in [
+        (
+            "metrics units=1000 cap=700 x=510 ascender=740 descender=-200\nglyph U+FFFD 500\nL 1 2",
+            "`L` before `M`",
+        ),
+        (
+            "metrics units=1000 cap=700 x=510 ascender=740 descender=-200\nglyph U+FFFD 500\nglyph U+FFFD 500",
+            "defined twice",
+        ),
+        (
+            "metrics units=1000 cap=700 x=510 ascender=740 descender=-200\nglyph a 500\nM 0 0\nL 1 1",
+            "U+FFFD is missing",
+        ),
+        ("glyph U+FFFD 500\nM 0 0\nL 1 1", "metric units is missing"),
+        (
+            "metrics units=1000 cap=700 x=510 ascender=740 descender=-200\nglyph U+FFFD 500\nA 0 0 0 5 0 90",
+            "bad arc",
+        ),
+        (
+            "metrics units=1000 cap=700 x=510 ascender=740 descender=-200\nglyph ab 500",
+            "one character",
+        ),
+        (
+            "metrics units=1000 cap=700 x=510 ascender=740 descender=-200\nglyph U+FFFD 500\nM 0 x",
+            "not a number",
+        ),
+        (
+            "metrics units=1000 cap=700 x=510 ascender=740 descender=-200\nglyph U+FFFD 500\nQ 1 2",
+            "unknown command",
+        ),
+    ] {
+        let e = glyphs_parser::parse(bad).unwrap_err();
+        assert!(e.contains(needle), "{bad:?}: {e}");
+    }
+}
+
+#[test]
+fn sharp_corners_are_square_and_curves_round() {
+    let src = "metrics units=1000 cap=700 x=510 ascender=740 descender=-200\nglyph U+FFFD 500\nM 0 0\nL 0 700\nL 400 700\nglyph o 500\nO 250 250 200 200\n";
+    let f = glyphs_parser::parse(src).unwrap();
+    let corner = &f.glyphs.iter().find(|g| g.ch == '\u{FFFD}').unwrap().segs;
+    // Open ends are butt (1), the 90-degree corner square (2) on both sides.
+    assert_eq!(corner[0].flags, 1 | (2 << 2));
+    assert_eq!(corner[1].flags, 2 | (1 << 2));
+    let o = &f.glyphs.iter().find(|g| g.ch == 'o').unwrap().segs;
+    assert!(
+        o.iter().all(|s| s.flags == 0),
+        "a smooth closed curve has only round joins"
+    );
+}
+
+/// Mutation fuzz: random byte edits of the real glyph file must give `Ok` or a readable `Err`
+/// from the parser (and the generator on success), never a panic.
+#[test]
+fn fuzz_glyph_parser_never_panics() {
+    let base = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../design/font/tindr-sans.glyphs"
+    ))
+    .unwrap();
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    const PIECES: &[&[u8]] = &[
+        b" ",
+        b"\n",
+        b"-",
+        b"9999999999",
+        b"(",
+        b")",
+        b",",
+        b"U+",
+        b":",
+    ];
+    let (mut ok, mut err) = (0, 0);
+    for _ in 0..5_000 {
+        let mut d = base.clone();
+        for _ in 0..1 + next() % 4 {
+            let at = (next() % (d.len() as u64 + 1)) as usize;
+            match next() % 4 {
+                0 if at < d.len() => d[at] = next() as u8,
+                1 if at < d.len() => {
+                    d.remove(at);
+                }
+                2 => {
+                    let p = PIECES[(next() % PIECES.len() as u64) as usize];
+                    d.splice(at..at, p.iter().copied());
+                }
+                _ => d.truncate(at),
+            }
+        }
+        let src = std::string::String::from_utf8_lossy(&d);
+        match glyphs_parser::parse(&src) {
+            Ok(f) => {
+                let _ = glyphs_parser::generate(&f);
+                ok += 1;
+            }
+            Err(e) => {
+                assert!(!e.is_empty(), "empty error message");
+                err += 1;
+            }
+        }
+    }
+    assert!(ok > 0 && err > 0, "ok {ok}, err {err}");
+}

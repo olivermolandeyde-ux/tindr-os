@@ -12,3 +12,6 @@ workspace = true
 
 [dependencies]
 tindr-efi = { path = "../crates/tindr-efi" }
+tindr-design = { path = "../crates/tindr-design" }
+tindr-gfx = { path = "../crates/tindr-gfx" }
+tindr-fdt = { path = "../crates/tindr-fdt" }
