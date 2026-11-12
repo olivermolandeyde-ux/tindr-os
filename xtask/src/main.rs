@@ -233,6 +233,7 @@ const HOST_PACKAGES: &[&str] = &[
     "tindr-font",
     "tindr-gfx",
     "tindr-fdt",
+    "tindr-frames",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.

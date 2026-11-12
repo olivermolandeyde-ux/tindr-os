@@ -241,3 +241,22 @@ Found while reviewing the screens: the panic help text said the details were als
 console, also on machines without one. `PanicScreen` now has `serial`; without a UART the help
 says to take a picture of the screen if the fault comes back. Tested by `panic-no-uart` (D22's
 machines) next to `panic`. The help text with serial was reworded to plainer Norwegian.
+
+## 2026-11-12 D25: Physical frame allocator (bitmap per region, caller-provided storage)
+M2 needs a physical allocator the kernel can use after `ExitBootServices`, built from the UEFI
+memory map minus reservations (kernel image, BootInfo, back buffer, still-live loader data).
+Options: (a) a buddy allocator (good for power-of-two runs, more code and harder to prove
+double-frees on a bitmap-less free path), (b) a single global bitmap over the whole address
+space (simple, but wastes memory for sparse maps and needs a huge table on a 64-bit space),
+(c) a bitmap per usable region after punching reservations, with a next-fit cursor and
+contiguous allocation inside a region. Choice: (c), in `tindr-frames`. Free is O(1) after a
+binary search over the (few) regions; double frees and frees of unmanaged addresses are
+distinct errors and never silently accepted. The crate is `no_std` and allocates nothing
+itself: `layout` reports how many region slots and bitmap bytes are needed, the caller
+provides those buffers, and `place_metadata` picks a run of frames for them so the kernel can
+reserve the allocator's own storage before `init`. Adjacent usable fragments are merged.
+Usable types match `MemoryMap::usable_bytes` (conventional, loader, boot-services); ACPI
+reclaim, NVS, runtime services and MMIO are left alone. Host tests cover alloc/free/exhaust,
+double-free, never-allocated, contiguous runs, reservations, merging, metadata placement, and
+a fuzzed oracle.
+
