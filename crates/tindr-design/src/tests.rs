@@ -105,3 +105,57 @@ fn parser_rejects_malformed_lines() {
     assert_eq!(ok["a.b.n"], Value::Int(-3));
     assert_eq!(ok["a.b.l"], Value::List(std::vec![1, 2]));
 }
+
+/// Mutation fuzz: random byte edits of the real token file must give `Ok` or a readable `Err`
+/// from both the parser and the generator (with its schema and contrast checks), never a panic.
+#[test]
+fn fuzz_parse_and_generate_never_panic() {
+    let base = real().into_bytes();
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    const PIECES: &[&[u8]] = &[
+        b"=",
+        b"\"",
+        b"#",
+        b"[",
+        b"]",
+        b"\n",
+        b".",
+        b"-",
+        b"0x",
+        b"999999999999",
+    ];
+    let (mut ok, mut err) = (0, 0);
+    for _ in 0..20_000 {
+        let mut d = base.clone();
+        for _ in 0..1 + next() % 4 {
+            let at = (next() % (d.len() as u64 + 1)) as usize;
+            match next() % 4 {
+                0 if at < d.len() => d[at] = next() as u8,
+                1 if at < d.len() => {
+                    d.remove(at);
+                }
+                2 => {
+                    let p = PIECES[(next() % PIECES.len() as u64) as usize];
+                    d.splice(at..at, p.iter().copied());
+                }
+                _ => d.truncate(at),
+            }
+        }
+        let src = String::from_utf8_lossy(&d);
+        match parse(&src).and_then(|doc| generate(&doc)) {
+            Ok(_) => ok += 1,
+            Err(e) => {
+                assert!(!e.is_empty(), "empty error message");
+                err += 1;
+            }
+        }
+    }
+    // Both outcomes must actually occur, or the mutations are not exercising the parser.
+    assert!(ok > 0 && err > 0, "ok {ok}, err {err}");
+}

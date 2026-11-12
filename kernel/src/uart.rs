@@ -25,8 +25,7 @@ impl Port {
 
     fn put(&mut self, b: u8) {
         match self.uart {
-            #[cfg(target_arch = "x86_64")]
-            Uart::Ns16550Io { port } => {
+            Uart::Ns16550Io { port } if crate::arch::HAS_IO_PORTS => {
                 // 16550: LSR (base+5) bit 5 = transmit holding register empty.
                 for _ in 0..SPIN_LIMIT {
                     // SAFETY: `port` is the UART handed to `new`, which this Port owns.
@@ -37,7 +36,7 @@ impl Port {
                 // SAFETY: as above; THR is at offset 0.
                 unsafe { crate::arch::outb(port, b) };
             }
-            #[cfg(not(target_arch = "x86_64"))]
+            // No I/O port space on this architecture: nothing to write to.
             Uart::Ns16550Io { .. } => {}
             Uart::Ns16550Mmio { base, reg_shift } => {
                 let reg = |i: u64| (base + (i << reg_shift)) as *mut u32;

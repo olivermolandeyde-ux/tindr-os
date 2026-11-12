@@ -24,6 +24,9 @@ global_asm!(
     main = sym crate::kernel_main,
 );
 
+/// x86-64 has a separate I/O port space (used by the legacy 16550 UART).
+pub const HAS_IO_PORTS: bool = true;
+
 /// Writes a byte to an I/O port.
 ///
 /// # Safety

@@ -27,6 +27,24 @@ global_asm!(
     main = sym crate::kernel_main,
 );
 
+/// AArch64 has no I/O port space: every device is memory mapped.
+pub const HAS_IO_PORTS: bool = false;
+
+/// There are no I/O ports on AArch64; firmware never describes an I/O-port UART here, and if a
+/// table did, its output is dropped instead of touching anything.
+///
+/// # Safety
+/// Always safe; `unsafe` only to match the x86-64 signature.
+pub unsafe fn outb(_port: u16, _value: u8) {}
+
+/// See [`outb`]: reads as "transmitter empty" so a caller never spins.
+///
+/// # Safety
+/// Always safe; `unsafe` only to match the x86-64 signature.
+pub unsafe fn inb(_port: u16) -> u8 {
+    0xff
+}
+
 /// Virtual counter (CNTVCT_EL0).
 pub fn ticks() -> u64 {
     let v: u64;

@@ -200,3 +200,62 @@ fn preview() {
         std::println!("----- {c} x {x0}");
     }
 }
+
+/// Mutation fuzz: random byte edits of the real glyph file must give `Ok` or a readable `Err`
+/// from the parser (and the generator on success), never a panic.
+#[test]
+fn fuzz_glyph_parser_never_panics() {
+    let base = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../design/font/tindr-sans.glyphs"
+    ))
+    .unwrap();
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    const PIECES: &[&[u8]] = &[
+        b" ",
+        b"\n",
+        b"-",
+        b"9999999999",
+        b"(",
+        b")",
+        b",",
+        b"U+",
+        b":",
+    ];
+    let (mut ok, mut err) = (0, 0);
+    for _ in 0..5_000 {
+        let mut d = base.clone();
+        for _ in 0..1 + next() % 4 {
+            let at = (next() % (d.len() as u64 + 1)) as usize;
+            match next() % 4 {
+                0 if at < d.len() => d[at] = next() as u8,
+                1 if at < d.len() => {
+                    d.remove(at);
+                }
+                2 => {
+                    let p = PIECES[(next() % PIECES.len() as u64) as usize];
+                    d.splice(at..at, p.iter().copied());
+                }
+                _ => d.truncate(at),
+            }
+        }
+        let src = std::string::String::from_utf8_lossy(&d);
+        match glyphs_parser::parse(&src) {
+            Ok(f) => {
+                let _ = glyphs_parser::generate(&f);
+                ok += 1;
+            }
+            Err(e) => {
+                assert!(!e.is_empty(), "empty error message");
+                err += 1;
+            }
+        }
+    }
+    assert!(ok > 0 && err > 0, "ok {ok}, err {err}");
+}
