@@ -3,6 +3,10 @@
 
 use core::arch::{asm, global_asm};
 
+mod exceptions;
+pub mod gic;
+mod mmu;
+
 pub const NAME: &str = "aarch64";
 /// The line at the bottom of the boot screen.
 pub const CAPTION: &str = concat!("Tindr ", env!("CARGO_PKG_VERSION"), " · AArch64");
@@ -66,5 +70,71 @@ pub fn halt_forever() -> ! {
     loop {
         // SAFETY: exceptions are masked at entry; WFI parks the CPU.
         unsafe { asm!("msr daifset, #0xf", "wfi", options(nomem, nostack)) };
+    }
+}
+
+/// Enables IRQs on this CPU (FIQ, SError and debug stay masked).
+pub fn enable_interrupts() {
+    // SAFETY: the GIC and the generic timer have been programmed; we are ready for IRQs.
+    unsafe { asm!("msr daifclr, #2", options(nomem, nostack, preserves_flags)) };
+}
+
+/// Parks the CPU until the next interrupt (then returns with IRQs enabled).
+pub fn wait_for_interrupt() {
+    // SAFETY: WFI wakes on the timer PPI; IRQs must be unmasked.
+    unsafe { asm!("msr daifclr, #2", "wfi", options(nomem, nostack)) };
+}
+
+/// Install an identity map of 0–2 GiB so every conventional RAM frame is writable (D27).
+///
+/// # Safety
+/// See [`mmu::switch_to_identity_map`].
+pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
+    // SAFETY: forwarded to `mmu::switch_to_identity_map`, which documents the contract.
+    unsafe { mmu::switch_to_identity_map() }
+}
+
+/// Installs the exception vector table (D30).
+///
+/// # Safety
+/// See [`exceptions::init_exceptions`].
+pub unsafe fn init_exceptions() {
+    // SAFETY: forwarded.
+    unsafe { exceptions::init_exceptions() }
+}
+
+/// Switches TTBR0 to the kernel's own tables.
+///
+/// # Safety
+/// See [`exceptions::activate_own_tables`].
+pub unsafe fn activate_own_tables(root: u64) -> Result<(), &'static str> {
+    // SAFETY: forwarded to `exceptions::activate_own_tables`, which documents the contract.
+    unsafe { exceptions::activate_own_tables(root) }
+}
+
+pub use exceptions::{probe_exec, probe_write, raise_exception_screen_test};
+
+/// Flushes the TLB for one page.
+pub fn invalidate_page(_va: u64) {
+    let el = mmu::current_el();
+    // SAFETY: a full TLB invalidate at the current EL; the next access refills from our tables.
+    unsafe {
+        if el == 2 {
+            core::arch::asm!(
+                "dsb ishst",
+                "tlbi alle2",
+                "dsb ish",
+                "isb",
+                options(nostack),
+            );
+        } else {
+            core::arch::asm!(
+                "dsb ishst",
+                "tlbi vmalle1",
+                "dsb ish",
+                "isb",
+                options(nostack),
+            );
+        }
     }
 }

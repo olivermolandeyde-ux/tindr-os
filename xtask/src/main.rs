@@ -132,6 +132,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "exception-screen",
+        payload: Payload::Tindr {
+            cmdline: "test=exception-screen",
+        },
+        base_timeout_secs: 30,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "dt-console",
         payload: Payload::Tindr {
             cmdline: "test=dt-console",
@@ -169,9 +180,65 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::NoConsole,
     },
     QemuTest {
+        name: "alloc",
+        payload: Payload::Tindr {
+            cmdline: "test=alloc",
+        },
+        // Sweeping ~90 % of 512 MiB is cheap on KVM; TCG gets the usual longer timeout.
+        base_timeout_secs: 60,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "paging",
+        payload: Payload::Tindr {
+            cmdline: "test=paging",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "page-fault",
+        payload: Payload::Tindr {
+            cmdline: "test=page-fault",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "timer",
+        payload: Payload::Tindr {
+            cmdline: "test=timer",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "no-dt-gic",
+        payload: Payload::Tindr {
+            cmdline: "test=no-dt-gic",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: Some(Arch::Aarch64),
+        machine: Machine::DeviceTreeOnly,
+    },
+    QemuTest {
         name: "image-boot",
         payload: Payload::SystemImage {
-            expect: "Tindr is up; nothing more to run in M1, halting.",
+            expect: "Tindr is up; memory is online, halting.",
         },
         base_timeout_secs: 30,
         // A normal boot shows the boot screen: compared with the boot-screen golden.
@@ -233,6 +300,9 @@ const HOST_PACKAGES: &[&str] = &[
     "tindr-font",
     "tindr-gfx",
     "tindr-fdt",
+    "tindr-frames",
+    "tindr-heap",
+    "tindr-paging",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.

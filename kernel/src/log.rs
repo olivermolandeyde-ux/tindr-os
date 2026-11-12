@@ -19,6 +19,11 @@ pub fn enable_screen() {
     crate::screen::console();
 }
 
+/// True when the log owns the framebuffer (no serial console).
+pub fn uses_screen() -> bool {
+    SCREEN_LOG.load(Ordering::Acquire)
+}
+
 pub fn set_serial(p: Port) {
     *SERIAL.lock() = Some(p);
 }

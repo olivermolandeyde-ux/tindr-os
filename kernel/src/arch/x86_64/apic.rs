@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Local APIC, 8259 mask, HPET / PM-timer reference clock, and the 1 kHz LAPIC timer.
+
+use super::{inl, outb};
+use core::sync::atomic::{AtomicU64, Ordering};
+use tindr_acpi::{Acpi, Gas, PhysMem};
+
+pub const VEC_TIMER: u8 = 0x30;
+pub const VEC_SPURIOUS: u8 = 0xFF;
+
+const MSR_APIC_BASE: u32 = 0x1B;
+const APIC_BASE_ENABLE: u64 = 1 << 11;
+const APIC_BASE_X2: u64 = 1 << 10;
+
+const LAPIC_TPR: u32 = 0x080;
+const LAPIC_EOI: u32 = 0x0B0;
+const LAPIC_SVR: u32 = 0x0F0;
+const LAPIC_LVT_TIMER: u32 = 0x320;
+const LAPIC_TICR: u32 = 0x380;
+const LAPIC_TCCR: u32 = 0x390;
+const LAPIC_TDCR: u32 = 0x3E0;
+const SVR_ENABLE: u32 = 1 << 8;
+const LVT_MASKED: u32 = 1 << 16;
+const LVT_PERIODIC: u32 = 1 << 17;
+const DIVIDE_BY_1: u32 = 0b1011;
+
+const PIC1_DATA: u16 = 0x21;
+const PIC2_DATA: u16 = 0xA1;
+
+const HPET_GCID: u32 = 0x00;
+const HPET_GCR: u32 = 0x10;
+const HPET_COUNTER: u32 = 0xF0;
+const HPET_ENABLE: u64 = 1;
+
+const PM_HZ: u64 = 3_579_545;
+
+static LAPIC_BASE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Copy)]
+pub struct Clock {
+    pub kind: ClockKind,
+    pub hz: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ClockKind {
+    Hpet { base: u64, period_fs: u64 },
+    PmTimer { port: u16, bits32: bool },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Setup {
+    pub lapic: u64,
+    pub clock: Clock,
+    pub ticks_per_period: u32,
+}
+
+fn rdmsr(id: u32) -> u64 {
+    let lo: u32;
+    let hi: u32;
+    // SAFETY: reading an architecturally defined MSR at CPL 0.
+    unsafe {
+        core::arch::asm!(
+            "rdmsr",
+            in("ecx") id,
+            out("eax") lo,
+            out("edx") hi,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    (u64::from(hi) << 32) | u64::from(lo)
+}
+
+fn wrmsr(id: u32, value: u64) {
+    let lo = value as u32;
+    let hi = (value >> 32) as u32;
+    // SAFETY: writing an architecturally defined MSR at CPL 0, with a value we constructed.
+    unsafe {
+        core::arch::asm!(
+            "wrmsr",
+            in("ecx") id,
+            in("eax") lo,
+            in("edx") hi,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+fn lapic_ptr(base: u64, off: u32) -> *mut u32 {
+    (base + u64::from(off)) as *mut u32
+}
+
+fn lapic_read(base: u64, off: u32) -> u32 {
+    // SAFETY: `base` is the identified local APIC, identity-mapped as device memory.
+    unsafe { core::ptr::read_volatile(lapic_ptr(base, off)) }
+}
+
+fn lapic_write(base: u64, off: u32, value: u32) {
+    // SAFETY: same as `lapic_read`.
+    unsafe { core::ptr::write_volatile(lapic_ptr(base, off), value) };
+}
+
+/// Masks both 8259 PICs so they cannot inject legacy IRQs once the APIC is on.
+pub fn mask_pics() {
+    // SAFETY: the 8259 data ports; we write an all-masked mask and do not touch the command port.
+    unsafe {
+        outb(PIC1_DATA, 0xFF);
+        outb(PIC2_DATA, 0xFF);
+    }
+}
+
+fn enable_xapic(wanted: u64) -> Result<u64, &'static str> {
+    let mut msr = rdmsr(MSR_APIC_BASE);
+    // If firmware left x2APIC on, drop back to xAPIC so we can use the MMIO window.
+    if msr & APIC_BASE_X2 != 0 {
+        msr &= !APIC_BASE_X2;
+    }
+    let addr = if wanted != 0 { wanted } else { msr & !0xFFF };
+    if addr == 0 {
+        return Err("local APIC address is zero");
+    }
+    msr = (msr & 0xFFF) | (addr & !0xFFF) | APIC_BASE_ENABLE;
+    wrmsr(MSR_APIC_BASE, msr);
+    Ok(addr)
+}
+
+fn hpet_read(base: u64, off: u32) -> u64 {
+    // SAFETY: `base` is the HPET block from the ACPI table, mapped as device memory.
+    unsafe { core::ptr::read_volatile((base + u64::from(off)) as *const u64) }
+}
+
+fn hpet_write(base: u64, off: u32, value: u64) {
+    // SAFETY: same as `hpet_read`.
+    unsafe { core::ptr::write_volatile((base + u64::from(off)) as *mut u64, value) };
+}
+
+fn enable_hpet(base: u64) -> Result<u64, &'static str> {
+    let gcid = hpet_read(base, HPET_GCID);
+    let period_fs = gcid >> 32;
+    if period_fs == 0 {
+        return Err("HPET period is zero");
+    }
+    let cfg = hpet_read(base, HPET_GCR) | HPET_ENABLE;
+    hpet_write(base, HPET_GCR, cfg);
+    Ok(period_fs)
+}
+
+fn hpet_now(base: u64) -> u64 {
+    hpet_read(base, HPET_COUNTER)
+}
+
+fn delay_ns(clock: Clock, ns: u64) {
+    let start = clock_read(clock);
+    while clock_delta_ns(clock, start, clock_read(clock)) < ns {
+        core::hint::spin_loop();
+    }
+}
+
+fn pm_read(port: u16, bits32: bool) -> u64 {
+    // SAFETY: `port` is the ACPI PM timer I/O port from the FADT.
+    let v = unsafe { inl(port) };
+    if bits32 {
+        u64::from(v)
+    } else {
+        u64::from(v & 0x00FF_FFFF)
+    }
+}
+
+pub fn clock_read(clock: Clock) -> u64 {
+    match clock.kind {
+        ClockKind::Hpet { base, .. } => hpet_now(base),
+        ClockKind::PmTimer { port, bits32 } => pm_read(port, bits32),
+    }
+}
+
+/// Elapsed nanoseconds from `start` to `end`, handling a wrapping PM timer.
+pub fn clock_delta_ns(clock: Clock, start: u64, end: u64) -> u64 {
+    match clock.kind {
+        ClockKind::Hpet { period_fs, .. } => {
+            end.saturating_sub(start).saturating_mul(period_fs) / 1_000_000
+        }
+        ClockKind::PmTimer { bits32, .. } => {
+            let width = if bits32 { 32 } else { 24 };
+            let mask = (1u64 << width) - 1;
+            let delta = end.wrapping_sub(start) & mask;
+            delta.saturating_mul(1_000_000_000) / PM_HZ
+        }
+    }
+}
+
+fn pick_clock<M: PhysMem>(acpi: &Acpi<'_, M>) -> Result<Clock, &'static str> {
+    if let Some(h) = acpi.hpet()
+        && h.address.space == Gas::SYSTEM_MEMORY
+        && h.address.address != 0
+    {
+        let base = h.address.address;
+        crate::paging::map_mmio(base, 0x1000)?;
+        let period_fs = enable_hpet(base)?;
+        let hz = 1_000_000_000_000_000u64 / period_fs;
+        return Ok(Clock {
+            kind: ClockKind::Hpet { base, period_fs },
+            hz,
+        });
+    }
+    if let Some(pm) = acpi.pm_timer()
+        && pm.address.space == Gas::SYSTEM_IO
+    {
+        let port = u16::try_from(pm.address.address).map_err(|_| "PM timer port is too large")?;
+        return Ok(Clock {
+            kind: ClockKind::PmTimer {
+                port,
+                bits32: pm.bits32,
+            },
+            hz: PM_HZ,
+        });
+    }
+    Err("no HPET or ACPI PM timer")
+}
+
+fn calibrate(base: u64, clock: Clock) -> Result<u32, &'static str> {
+    lapic_write(base, LAPIC_TDCR, DIVIDE_BY_1);
+    lapic_write(base, LAPIC_LVT_TIMER, LVT_MASKED | u32::from(VEC_TIMER));
+    lapic_write(base, LAPIC_TICR, u32::MAX);
+    let t0 = clock_read(clock);
+    delay_ns(clock, 10_000_000);
+    let left = lapic_read(base, LAPIC_TCCR);
+    let t1 = clock_read(clock);
+    lapic_write(base, LAPIC_TICR, 0);
+    let used = u32::MAX.wrapping_sub(left);
+    let ns = clock_delta_ns(clock, t0, t1);
+    if used < 1000 || ns < 1_000_000 {
+        return Err("LAPIC timer calibration was too short");
+    }
+    // Ticks in 1 ms: used * 1e6 / ns.
+    let per_ms = u64::from(used).saturating_mul(1_000_000) / ns;
+    if per_ms == 0 || per_ms > u64::from(u32::MAX) {
+        return Err("LAPIC timer calibration is out of range");
+    }
+    Ok(per_ms as u32)
+}
+
+/// Enables the local APIC, masks the 8259, calibrates the LAPIC timer against HPET or
+/// the PM timer, and programmes a 1 kHz periodic interrupt. Interrupts stay masked
+/// until the caller enables them.
+pub fn init<M: PhysMem>(acpi: &Acpi<'_, M>) -> Result<Setup, &'static str> {
+    let madt = acpi.madt().ok_or("no MADT")?;
+    if madt.pcat_compat() {
+        mask_pics();
+    } else {
+        // Mask anyway; a firmware that forgot the flag is safer quiet than noisy.
+        mask_pics();
+    }
+    let wanted = madt.local_apic();
+    crate::paging::map_mmio(wanted, 0x1000)?;
+    let base = enable_xapic(wanted)?;
+    crate::paging::map_mmio(base, 0x1000)?;
+    LAPIC_BASE.store(base, Ordering::Release);
+    lapic_write(base, LAPIC_TPR, 0);
+    lapic_write(base, LAPIC_SVR, SVR_ENABLE | u32::from(VEC_SPURIOUS));
+    let clock = pick_clock(acpi)?;
+    let ticks_per_period = calibrate(base, clock)?;
+    lapic_write(base, LAPIC_LVT_TIMER, LVT_PERIODIC | u32::from(VEC_TIMER));
+    lapic_write(base, LAPIC_TICR, ticks_per_period);
+    Ok(Setup {
+        lapic: base,
+        clock,
+        ticks_per_period,
+    })
+}
+
+/// Acknowledges the current local-APIC interrupt. The spurious vector does not need EOI.
+pub fn eoi() {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    if base != 0 {
+        lapic_write(base, LAPIC_EOI, 0);
+    }
+}
+
+pub fn handle_irq(vector: u64) -> bool {
+    match vector as u8 {
+        VEC_TIMER => {
+            crate::time::on_tick();
+            eoi();
+            true
+        }
+        VEC_SPURIOUS => true,
+        v if v >= 32 => {
+            eoi();
+            true
+        }
+        _ => false,
+    }
+}

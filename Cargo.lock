@@ -60,11 +60,26 @@ name = "tindr-font"
 version = "0.0.1"
 
 [[package]]
+name = "tindr-frames"
+version = "0.0.1"
+dependencies = [
+ "tindr-efi",
+]
+
+[[package]]
 name = "tindr-gfx"
 version = "0.0.1"
 dependencies = [
  "tindr-design",
  "tindr-font",
+]
+
+[[package]]
+name = "tindr-heap"
+version = "0.0.1"
+dependencies = [
+ "tindr-efi",
+ "tindr-frames",
 ]
 
 [[package]]
@@ -75,9 +90,17 @@ dependencies = [
  "tindr-bootinfo",
  "tindr-design",
  "tindr-efi",
+ "tindr-elf",
  "tindr-fdt",
+ "tindr-frames",
  "tindr-gfx",
+ "tindr-heap",
+ "tindr-paging",
 ]
+
+[[package]]
+name = "tindr-paging"
+version = "0.0.1"
 
 [[package]]
 name = "tindr-uefi-app"

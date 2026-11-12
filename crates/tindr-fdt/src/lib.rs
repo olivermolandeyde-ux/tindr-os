@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A small, defensive reader for flattened device trees (the DTB format of the Devicetree
-//! Specification v0.4, chapter 5). It finds nodes by path, reads properties and works out the
-//! console UART from `/chosen/stdout-path`. Every offset is bounds checked; hostile input gives
+//! Specification v0.4, chapter 5). It finds nodes by path, reads properties, works out the
+//! console UART from `/chosen/stdout-path`, and locates an ARM GIC and the generic timer. Every offset is bounds checked; hostile input gives
 //! an error, never a panic (fuzzed in the tests).
 #![no_std]
 
@@ -70,6 +70,42 @@ pub enum UartKind {
 pub struct UartNode {
     pub kind: UartKind,
     pub base: u64,
+}
+
+/// One `reg` tuple of a node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reg {
+    pub base: u64,
+    pub size: u64,
+}
+
+/// ARM GIC generation described by a device-tree interrupt-controller node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GicKind {
+    V2,
+    V3,
+}
+
+/// An ARM GIC found through an `interrupt-controller` node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InterruptController {
+    pub kind: GicKind,
+    pub gicd: u64,
+    pub gicd_size: u64,
+    /// GICC (v2) or GICR discovery range (v3), if the node has a second `reg` tuple.
+    pub cpu_or_redist: Option<(u64, u64)>,
+    pub interrupt_cells: u32,
+}
+
+/// The ARM generic timer, with GSIVs in DT order (secure, non-secure, virtual, hypervisor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArmTimer {
+    pub secure_el1: Option<u32>,
+    pub non_secure_el1: Option<u32>,
+    pub virtual_timer: Option<u32>,
+    pub hypervisor: Option<u32>,
+    pub clock_frequency: Option<u32>,
+    pub always_on: bool,
 }
 
 fn align4(v: usize) -> Option<usize> {
@@ -283,6 +319,167 @@ impl<'a> Fdt<'a> {
         }
         Ok(Some((UartNode { kind, base }, path)))
     }
+
+    /// Walks every node (root first) and calls `visit`.
+    fn walk(&self, mut visit: impl FnMut(Node) -> Result<(), Error>) -> Result<(), Error> {
+        let mut cells = [(2u32, 1u32); MAX_DEPTH + 1];
+        let mut depth: usize = 0;
+        let mut pos = 0;
+        loop {
+            let (t, next, tok) = self.token(pos)?;
+            match tok {
+                Tok::Begin(_) => {
+                    if depth > MAX_DEPTH {
+                        return Err(Error::TooDeep);
+                    }
+                    let (address_cells, size_cells) =
+                        if depth == 0 { (2, 1) } else { cells[depth - 1] };
+                    cells[depth] = (2, 1);
+                    depth += 1;
+                    visit(Node {
+                        props: next,
+                        address_cells,
+                        size_cells,
+                    })?;
+                }
+                Tok::Prop(name, value) if depth > 0 => {
+                    let v = || be32(value, 0);
+                    match name {
+                        b"#address-cells" => cells[depth - 1].0 = v().ok_or(Error::Truncated)?,
+                        b"#size-cells" => cells[depth - 1].1 = v().ok_or(Error::Truncated)?,
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+            match t {
+                END_NODE => depth = depth.checked_sub(1).ok_or(Error::BadToken)?,
+                END => return Ok(()),
+                _ => {}
+            }
+            pos = next;
+        }
+    }
+
+    fn compatible_has(&self, node: Node, want: &str) -> Result<bool, Error> {
+        let Some(c) = self.prop(node, "compatible")? else {
+            return Ok(false);
+        };
+        Ok(c.split(|&b| b == 0).any(|s| s == want.as_bytes()))
+    }
+
+    /// One `reg` tuple (base, size) at `index`, using the parent cell sizes on `node`.
+    pub fn reg_at(&self, node: Node, index: usize) -> Result<Option<Reg>, Error> {
+        let Some(raw) = self.prop(node, "reg")? else {
+            return Ok(None);
+        };
+        let step = (node.address_cells + node.size_cells) as usize * 4;
+        if step == 0 {
+            return Ok(None);
+        }
+        let off = index.checked_mul(step).ok_or(Error::Truncated)?;
+        if off + step > raw.len() {
+            return Ok(None);
+        }
+        let base = cells(raw, node.address_cells, off).ok_or(Error::Truncated)?;
+        let size = cells(raw, node.size_cells, off + node.address_cells as usize * 4)
+            .ok_or(Error::Truncated)?;
+        Ok(Some(Reg { base, size }))
+    }
+
+    /// The first ARM GIC that is an interrupt controller (v2 or v3). MSI frames are skipped.
+    pub fn interrupt_controller(&self) -> Result<Option<InterruptController>, Error> {
+        let mut found = None;
+        self.walk(|node| {
+            if found.is_some() {
+                return Ok(());
+            }
+            if self.prop(node, "interrupt-controller")?.is_none() {
+                return Ok(());
+            }
+            let kind = if self.compatible_has(node, "arm,gic-v3")?
+                || self.compatible_has(node, "arm,gic-v3-lite")?
+            {
+                GicKind::V3
+            } else if self.compatible_has(node, "arm,cortex-a15-gic")?
+                || self.compatible_has(node, "arm,cortex-a7-gic")?
+                || self.compatible_has(node, "arm,cortex-a9-gic")?
+                || self.compatible_has(node, "arm,gic-400")?
+                || self.compatible_has(node, "arm,gic-v2")?
+            {
+                GicKind::V2
+            } else {
+                return Ok(());
+            };
+            let Some(gicd) = self.reg_at(node, 0)? else {
+                return Ok(());
+            };
+            let second = self.reg_at(node, 1)?;
+            let interrupt_cells = self
+                .prop(node, "#interrupt-cells")?
+                .and_then(|v| be32(v, 0))
+                .unwrap_or(3);
+            found = Some(InterruptController {
+                kind,
+                gicd: gicd.base,
+                gicd_size: gicd.size,
+                cpu_or_redist: second.map(|r| (r.base, r.size)),
+                interrupt_cells,
+            });
+            Ok(())
+        })?;
+        Ok(found)
+    }
+
+    /// The ARM generic timer node (`arm,armv8-timer` / `arm,armv7-timer`), if any.
+    pub fn arm_timer(&self) -> Result<Option<ArmTimer>, Error> {
+        let mut found = None;
+        self.walk(|node| {
+            if found.is_some() {
+                return Ok(());
+            }
+            if !(self.compatible_has(node, "arm,armv8-timer")?
+                || self.compatible_has(node, "arm,armv7-timer")?)
+            {
+                return Ok(());
+            }
+            let cells = self
+                .prop(node, "#interrupt-cells")?
+                .and_then(|v| be32(v, 0))
+                .unwrap_or(3)
+                .max(1) as usize;
+            let mut irqs = [None; 4];
+            if let Some(raw) = self.prop(node, "interrupts")? {
+                let n = raw.len() / (cells * 4);
+                for (i, slot) in irqs.iter_mut().enumerate().take(n) {
+                    let off = i * cells * 4;
+                    let typ = be32(raw, off).unwrap_or(0);
+                    let id = be32(raw, off + 4).unwrap_or(0);
+                    // GIC: type 1 is a PPI (GSIV = 16 + id), type 0 is an SPI (GSIV = 32 + id).
+                    *slot = Some(match typ {
+                        1 => 16 + id,
+                        0 => 32 + id,
+                        _ => id,
+                    });
+                }
+            }
+            let clock_frequency = self
+                .prop(node, "clock-frequency")?
+                .and_then(|v| be32(v, 0))
+                .filter(|&f| f != 0);
+            let always_on = self.prop(node, "always-on")?.is_some();
+            found = Some(ArmTimer {
+                secure_el1: irqs[0],
+                non_secure_el1: irqs[1],
+                virtual_timer: irqs[2],
+                hypervisor: irqs[3],
+                clock_frequency,
+                always_on,
+            });
+            Ok(())
+        })?;
+        Ok(found)
+    }
 }
 
 enum Tok<'a> {
@@ -297,6 +494,19 @@ fn component_matches(name: &[u8], want: &[u8]) -> bool {
     }
     // "memory" matches "memory@0" when the wanted component has no unit address.
     !want.contains(&b'@') && name.split(|&b| b == b'@').next() == Some(want)
+}
+
+fn cells(raw: &[u8], n: u32, off: usize) -> Option<u64> {
+    match n {
+        0 => Some(0),
+        1 => Some(u64::from(be32(raw, off)?)),
+        2 => {
+            let hi = u64::from(be32(raw, off)?);
+            let lo = u64::from(be32(raw, off + 4)?);
+            Some((hi << 32) | lo)
+        }
+        _ => None,
+    }
 }
 
 fn cstr(v: &[u8]) -> Option<&str> {

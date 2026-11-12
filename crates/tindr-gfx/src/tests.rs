@@ -108,7 +108,7 @@ fn text_wrapping_breaks_between_words() {
     let mut c = canvas(&mut b, 200, 100);
     let s = Style {
         size: 15,
-        weight: 78,
+        weight: tindr_font::WEIGHT_REGULAR,
         tracking: 0,
     };
     let lh = 20 * FP;
@@ -148,4 +148,120 @@ fn scale_follows_screen_size() {
     assert_eq!(scale_for(1280, 800), 1);
     assert_eq!(scale_for(2560, 1600), 2);
     assert_eq!(scale_for(3840, 2160), 3);
+}
+
+#[test]
+fn fill_polygon_is_solid_inside_and_empty_outside() {
+    let mut b = vec![0u32; 40 * 40];
+    let mut c = canvas(&mut b, 40, 40);
+    // Axis-aligned square covering pixels 8..24 in both axes (edge at 8 and 24).
+    let sq = [
+        (8 * FP, 8 * FP),
+        (24 * FP, 8 * FP),
+        (24 * FP, 24 * FP),
+        (8 * FP, 24 * FP),
+    ];
+    c.fill_polygon(&sq, Color::rgb(255, 255, 255), 255);
+    assert_eq!(c.get(16, 16), Some(0x00FF_FFFF));
+    // Pixel 8 has its centre at 8.5, half a pixel inside the left edge, so it is solid.
+    assert_eq!(c.get(8, 16), Some(0x00FF_FFFF));
+    // Pixel 7 has its centre at 7.5, half a pixel outside, so coverage is 0.
+    assert_eq!(c.get(7, 16), Some(0));
+    assert_eq!(c.get(4, 16), Some(0));
+    assert_eq!(c.get(30, 16), Some(0));
+    assert_eq!(c.get(16, 4), Some(0));
+    // A concave notch: chevron opening downward, like the logo's right peak.
+    let mut b = vec![0u32; 40 * 40];
+    let mut c = canvas(&mut b, 40, 40);
+    let chev = [
+        (20 * FP, 4 * FP),
+        (36 * FP, 36 * FP),
+        (28 * FP, 36 * FP),
+        (20 * FP, 20 * FP),
+        (12 * FP, 36 * FP),
+        (4 * FP, 36 * FP),
+    ];
+    c.fill_polygon(&chev, Color::rgb(200, 200, 200), 255);
+    assert_eq!(c.get(20, 10), Some(0x00C8_C8C8));
+    // The notch, on the baseline between the two inner feet, is empty.
+    assert_eq!(c.get(20, 32), Some(0));
+}
+
+#[test]
+fn fill_polygon_diagonals_have_a_coverage_ramp() {
+    // A long diagonal that is not 45° (so it is not phase-locked to the pixel
+    // grid) must show a ramp of partial shades, not a 1-bit staircase.
+    let (w, h) = (96, 80);
+    let mut b = vec![0u32; w * h];
+    let mut c = canvas(&mut b, w as u32, h as u32);
+    c.fill(Color::rgb(0, 0, 0));
+    let tri = [(6 * FP, 74 * FP), (90 * FP, 12 * FP), (90 * FP, 74 * FP)];
+    c.fill_polygon(&tri, Color::rgb(255, 255, 255), 255);
+    assert_eq!(c.get(80, 60), Some(0x00FF_FFFF));
+    assert_eq!(c.get(5, 5), Some(0));
+    let mut shades: std::vec::Vec<u32> = b
+        .iter()
+        .copied()
+        .filter(|&p| p > 0 && p < 0x00FF_FFFF)
+        .collect();
+    shades.sort_unstable();
+    shades.dedup();
+    assert!(
+        shades.len() >= 8,
+        "diagonal should show a coverage ramp, got {} shades: {shades:?}",
+        shades.len()
+    );
+    let lum = |p: u32| p & 0xFF;
+    assert!(
+        lum(shades[0]) < 80,
+        "darkest step too bright: {:#x}",
+        shades[0]
+    );
+    assert!(
+        lum(*shades.last().unwrap()) > 175,
+        "lightest step too dark: {:#x}",
+        shades.last().unwrap()
+    );
+}
+
+#[test]
+fn logo_draws_two_separate_white_peaks() {
+    let (w, h) = (420, crate::logo::height_for_width(420));
+    assert!(h > 100 && h < 250, "unexpected aspect: {w}x{h}");
+    let mut b = vec![0u32; (w * h) as usize];
+    let mut c = canvas(&mut b, w as u32, h as u32);
+    c.fill(Color::rgb(0, 0, 0));
+    crate::logo::draw(&mut c, 0, 0, w, Color::rgb(255, 255, 255));
+    // Interior samples, mapped from known points in the source artwork.
+    // Left peak body (source ~520,560) and right peak body (source ~1000,520).
+    let lx = w * 17 / 100;
+    let ly = h * 66 / 100;
+    assert_eq!(c.get(lx, ly), Some(0x00FF_FFFF), "left peak at ({lx},{ly})");
+    let rx = w * 81 / 100;
+    let ry = h * 54 / 100;
+    assert_eq!(
+        c.get(rx, ry),
+        Some(0x00FF_FFFF),
+        "right peak at ({rx},{ry})"
+    );
+    // The V-notch cut into the left peak, and the notch in the right peak's base.
+    let gap_x = w * 50 / 100;
+    let gap_y = h * 60 / 100;
+    assert_eq!(
+        c.get(gap_x, gap_y),
+        Some(0),
+        "left notch at ({gap_x},{gap_y}) should be empty"
+    );
+    let notch_x = w * 79 / 100;
+    let notch_y = h * 89 / 100;
+    assert_eq!(
+        c.get(notch_x, notch_y),
+        Some(0),
+        "right notch at ({notch_x},{notch_y}) should be empty"
+    );
+    // Aspect of the design box itself.
+    assert_eq!(
+        crate::logo::height_for_width(crate::logo::W),
+        crate::logo::H
+    );
 }

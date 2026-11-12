@@ -80,3 +80,148 @@
   `#[ignore]`).
 - T13 report `docs/reports/m1.md`, all tasks graded 5 or 6 (self-review in a separate pass; no
   sub-agent with KVM available). `just ci` green: 25 QEMU runs, 111 host tests.
+- Merged `milestone-1` into `main` (no fast-forward), tagged `m1`, pushed both. Branch
+  `milestone-2` with the M2 plan (13 tasks, named acceptance tests).
+
+## 2026-11-12 Session 5 (M2 T1–T2)
+- Start: continued on `milestone-2`. T1 `tindr-frames` already pushed (`63b0da6`, D25).
+- T2: new crate `tindr-heap` (size-class slabs 16..2048, large frame runs, empty slabs
+  returned, host tests). Kernel `memory::init` builds reservations, places allocator
+  metadata in reserved frames, installs `GlobalAlloc`, and exposes `test=alloc`.
+- Bug: `place_metadata` first chose address 0 (the first conventional fragment). Writing
+  the region table there is UB and broke init on x86. Fix: always reserve the null page,
+  refuse metadata at address 0. After that, x86 `kernel-boot` and `alloc` passed (KVM:
+  ~501 MiB managed, 90 % sweep of 115565 frames / 451 MiB, counters restored).
+- `screen-log` goldens needed a stable `memory: heap online` line (no firmware-dependent
+  MiB counts). Updated from the official host render, never from a QEMU capture (D21).
+- AArch64 `alloc` first hung: `Synchronous Exception` on `strb` into the first sweep frame
+  in the large conventional window at ~0x4030_0000. AAVMF does not map that DRAM. Mixed
+  heap allocations had already succeeded because they used already-mapped pockets near the
+  kernel. Fix: early identity map of 0–2 GiB with 2 MiB blocks before the heap uses free
+  RAM (D27); UART window is device memory. After that, aarch64 `alloc` passed under TCG
+  (500 MiB free, 115226 frames / ~450 MiB held, counters restored).
+- Next: T3 `tindr-paging`.
+
+## 2026-11-12 Session 6 (M2 T3)
+- T3: new crate `tindr-paging`. One `Mapper` over a `Format` trait and a `Pages`
+  backend; x86-64 4-level and AArch64 4 KiB-granule 4-level under `arch/` (D28).
+  Leaves may be 4 KiB, 2 MiB or 1 GiB. Host tests (16) cover map/translate/unmap,
+  every flag combination, size conflicts, `map_range` with 4 KiB edges, table
+  reclaim, out-of-memory, rollback, known PTE encodings (AArch64 matches D27),
+  and a fuzzed oracle on both formats. W^X is a kernel policy, not a mapper rule.
+- Next: T4 switch to own tables with W^X; exception handlers needed to prove the
+  faults (T5–T7).
+
+## 2026-11-12 Session 6 continued (M2 T4–T6)
+- T4: the kernel builds its own identity map with `tindr-paging` and switches CR3 / TTBR0
+  (D29). RAM is RW+NX; kernel PT_LOAD segments follow the ELF flags, with GNU_RELRO
+  read-only; framebuffer, UART and interrupt-controller windows are device memory.
+  Firmware runtime code is RWX, otherwise `ResetSystem` writes into its own range and
+  page-faults after PASS. MMIO windows are punched out of RAM leaves and remapped as
+  device memory so a 2 MiB page cannot swallow the PL011.
+- T5 / T6: own exception tables (D30). x86-64: GDT, TSS with IST for double fault, IDT
+  0–31. AArch64: VBAR at EL1 or EL2. A test hook catches one expected memory fault and
+  resumes. The first `qemu:paging` run on x86 looked like "execute from data did not
+  fault" with a correct NX PTE and EFER.NXE set: `call` had pushed a return address,
+  the faulting RIP was the gadget, and resuming at the label with a broken stack
+  returned 0. The probe now restores SP from a callee-saved register. Both arches
+  pass: write-to-code and execute-from-data fault, then the test continues.
+- Next: T7 exception screen, then timers. Oliver's official mountain logo will go on
+  the boot screen in this same session after T4–T6 are committed.
+
+## 2026-11-12 Session 6 continued (official mark and font stack)
+- Oliver's official Tindr logo (two white mountain peaks, 1536×1024 RGBA, transparent
+  ground) is in `assets/brand/` with a tight crop. He owns it and licenses it
+  Apache-2.0 with the project (D31, `docs/third-party.md`). The peaks are not plain
+  triangles: each is a concave hexagon (a chevron with a V-shaped notch), with a
+  gap between them. Vertices were fitted to the long edges of the artwork and are
+  drawn by `Canvas::fill_polygon` in our own integer rasteriser, so the mark is
+  crisp at any size. The boot screen uses it as the hero of the lockup, white on
+  the dark sky, with a smaller "Tindr" wordmark, the tagline and the progress bar
+  beneath, and generous spacing above the ridges. `boot-screen` goldens on both
+  arches were updated from the official host render (D21).
+- The text API is now a `Typeface` trait plus a `FontStack` (primary and fallbacks).
+  `system_fonts()` is Tindr Sans alone today; when Oliver's custom font arrives it
+  becomes the primary face with Tindr Sans as fallback (D32). The font itself is
+  not implemented yet.
+- Next: T7 exception screen, then timers.
+
+## 2026-11-12 Session 7 started (polygon AA, then T7)
+- The official mark's diagonals showed visible stair-steps: `Canvas::fill_polygon`
+  anti-aliased with a single signed-distance sample at the pixel centre, which
+  is a poor estimate of area coverage. Edges are now filled with 8×8 integer
+  coverage (interiors stay a cheap winding test). A host test checks that a
+  non-45° diagonal produces a ramp of partial shades. `boot-screen` goldens on
+  both arches were updated from the official host render (D21).
+- Next: T7 exception screen (and a tighter panic layout), then timers.
+
+## 2026-11-12 Session 7 continued (T7 exception screen)
+- T7: an unexpected exception now draws the stop screen with vector, address and
+  registers, and dumps the real frame to serial. `test=exception-screen` preloads
+  a documented GPR pattern and executes `ud2` (x86-64, vector 6) or `udf #0`
+  (AArch64, ESR `0x0200_0000`). The screen shows that fixture, with `pc` as an
+  offset of 0 from the probe, so the golden does not depend on the firmware load
+  address; the real registers go only to the serial log. PASS requires the live
+  vector to match the fixture (D33).
+- The panic and exception screens share a typographic full-bleed layout: a left
+  accent, the official mark, a large title, a content-sized detail panel (facts
+  and a register grid on the exception path; message and location side by side
+  on an ordinary panic) and a short help line. This replaces the small floating
+  card the M1 review found too empty, without a giant monochrome card that
+  failed the 80 % dominant-colour check. `panic`, `panic-no-uart` and the new
+  `exception-screen` goldens on both arches were updated from the official host
+  render (D21).
+- Next: T8 ACPI/FDT timers, then the tick (T9–T11) and animated boot progress
+  (T12).
+
+## 2026-11-12 Session 8 started (T8 ACPI/FDT timers, then Fjord Sans)
+- T8: `tindr-acpi` now parses the MADT (processor-local APIC, I/O APIC, local-APIC
+  address override, GICC/GICD/GICR and related GIC entries), the HPET table, the
+  GTDT, and the ACPI PM timer in the FADT. `tindr-fdt` walks the tree for an ARM
+  GIC (v2 or v3, skipping MSI frames) and the generic timer (PPI GSIVs, optional
+  `clock-frequency`, `always-on`). Both are host-tested, including the real QEMU
+  `virt,acpi=off` DTB, and the existing mutation fuzzes call the new parsers.
+- Next: integrate Oliver's Fjord Sans as the primary system font, then T9–T13.
+
+## 2026-11-12 Session 8 continued (Fjord Sans)
+- Oliver's Fjord Sans (Thin, Regular, Bold) is now the primary system face,
+  with Tindr Sans as fallback for glyphs the 90-character repertoire does not
+  have (`#`, `&`, `@`, and the boot-caption middle dot). `build.rs` parses the
+  three OTFs with a self-contained CFF/GPOS reader, flattens Type 2 cubics to
+  polygons, and emits packed outlines plus the expanded class-kerning pairs.
+  The runtime rasteriser fills those polygons with the same 8×8 integer
+  coverage as the logo (D34). `Style.weight` is a typographic class (100 / 400
+  / 700): Bold for titles and the wordmark, Regular for body, Thin reserved for
+  large display sizes and not used on the product screens.
+- The exception-screen vertical rhythm is tighter, and the faint watermark
+  mark now sits in the upper-right sky so the card does not clip it. All text
+  goldens on both arches were re-blessed from the official host render (D21).
+- AArch64's exception entry reserved a 280-byte frame, which left SP 8-byte
+  aligned and broke AAPCS64. Tindr Sans had happened to draw correctly from
+  that handler; Fjord's rasteriser did not (glyphs went missing on the
+  aarch64 exception screen). The reserved frame is now 288 bytes.
+- Next: T9–T13 (timers, animated boot progress, report).
+
+## 2026-11-12 Session 9 (M2 T9–T13)
+- T9–T11: x86 local APIC in xAPIC mode, 8259 masked, LAPIC timer calibrated against
+  the HPET (1 kHz periodic, vector 0x30). AArch64 GICv2 (and v3 in the code path)
+  plus the generic timer PPI; `now()` is the HPET / CNTVCT, not the tick count
+  (D35). The ARM timer is rearmed with CVAL so a late IRQ does not stretch the
+  period (TVAL under TCG was 13 % slow; CVAL stays inside 2 %, so the bound is
+  not widened). `qemu:timer` is 200 ticks in 200.4 ms on x86 KVM and 201 ticks
+  in 200.9 ms on aarch64 TCG. `qemu:no-dt-gic` finds the GIC and timer in the
+  device tree. `qemu:page-fault` catches a write to an unmapped address and
+  resumes.
+- T8 fix: MADT GICC offsets now match ACPI 6.5; the old offsets were 4 bytes off
+  and only agreed with the host fixture, so `from_madt` failed on real firmware
+  until this was corrected.
+- T12: once the timer is up the boot bar eases 400→1000 ‰ with the motion-token
+  spring (integer Q16). Animation is skipped for log, panic, exception and
+  console screens. Boot-screen goldens re-blessed from the host renderer (D21).
+- T13: `docs/reports/m2.md`. `sg pulse-access -c "just ci"` green: 36/36 QEMU,
+  170 host tests, boot_to_pass x86 1.01 s measured, aarch64 5.56 s estimert,
+  kernel_boot_to_pass x86 1.94 s measured, aarch64 9.49 s estimert.
+- Note: aarch64 `screen-log` (UEFI, acpi=off, hidden-console `-dtb`) does not
+  hand the kernel a device tree, so the timer is not initialised on that
+  machine; the golden records the failure line. Covered by timer / no-dt-gic.
+- M2 is complete and ready for independent review (no self-grade).

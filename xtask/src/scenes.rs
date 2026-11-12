@@ -30,8 +30,8 @@ pub fn caption(a: Arch) -> String {
 /// What `test=panic` shows: the message and location of `kernel/src/selftest.rs`.
 pub const PANIC_MESSAGE: &str = "deliberate panic requested by test=panic";
 pub const PANIC_LOCATION: &str = "kernel/src/selftest.rs:7:5";
-/// Boot progress the kernel shows once it runs (`BOOT_PROGRESS` in kernel/src/main.rs).
-pub const BOOT_PROGRESS: u32 = 400;
+/// Boot progress the kernel shows once it is up (`BOOT_BAR_DONE` in kernel/src/main.rs).
+pub const BOOT_PROGRESS: u32 = 1000;
 
 /// Caption of the console header (`CONSOLE_TITLE` in kernel/src/screen.rs).
 pub const CONSOLE_TITLE: &str = "logg";
@@ -41,6 +41,7 @@ pub const SCENES: &[&str] = &[
     "boot-screen",
     "panic",
     "panic-no-uart",
+    "exception-screen",
     "screen-console",
     "screen-log",
 ];
@@ -62,7 +63,24 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
         "console: no UART described by ACPI or the device tree; log on screen"
     )?;
     writeln!(out, "cmdline: \"test=screen-log\"")?;
+    writeln!(out, "memory: heap online")?;
     writeln!(out, "screen: {w}x{h}, boot screen drawn")?;
+    writeln!(out, "paging: own tables, W^X")?;
+    match a {
+        Arch::X86_64 => {
+            writeln!(out, "interrupt: local APIC at 0xfee00000, 8259 masked")?;
+            writeln!(
+                out,
+                "timer: LAPIC periodic 1 kHz, reference HPET 100000000 Hz"
+            )?;
+        }
+        Arch::Aarch64 => {
+            // This test machine is UEFI with `acpi=off` and a hidden-console
+            // `-dtb`; the firmware does not hand the kernel a device tree, so
+            // the timer cannot be found. Covered by qemu:timer and qemu:no-dt-gic.
+            writeln!(out, "timer: failed (no GIC in the MADT or the device tree)")?;
+        }
+    }
     writeln!(out, "TINDR-TEST: PASS screen-log")
 }
 
@@ -88,8 +106,39 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 message: PANIC_MESSAGE,
                 location: PANIC_LOCATION,
                 serial: name == "panic",
+                exception: None,
             },
         ),
+        "exception-screen" => {
+            let (kind, vector, regs) = match a {
+                Arch::X86_64 => (
+                    scenes::EXCEPTION_TEST_KIND_X86,
+                    scenes::EXCEPTION_TEST_VECTOR_X86,
+                    scenes::EXCEPTION_TEST_REGS_X86,
+                ),
+                Arch::Aarch64 => (
+                    scenes::EXCEPTION_TEST_KIND_A64,
+                    scenes::EXCEPTION_TEST_VECTOR_A64,
+                    scenes::EXCEPTION_TEST_REGS_A64,
+                ),
+            };
+            scenes::panic_screen(
+                &mut c,
+                &scenes::PanicScreen {
+                    appearance: Appearance::Dark,
+                    message: kind,
+                    location: "",
+                    serial: true,
+                    exception: Some(scenes::ExceptionInfo {
+                        kind,
+                        vector,
+                        addr: 0,
+                        pc: 0,
+                        regs,
+                    }),
+                },
+            )
+        }
         "screen-console" => {
             let mut lines = scenes::ConsoleLines::new();
             scenes::write_console_test(&mut lines).map_err(|e| e.to_string())?;

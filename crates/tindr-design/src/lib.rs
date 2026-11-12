@@ -7,6 +7,8 @@
 
 #[cfg(test)]
 extern crate std;
+pub mod spring;
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

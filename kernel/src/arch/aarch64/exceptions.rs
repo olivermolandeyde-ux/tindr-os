@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: Apache-2.0
+//! AArch64 VBAR vector table and the memory-fault probes (D30).
+
+use super::mmu;
+use crate::trap::{self, Fault};
+use core::arch::asm;
+use tindr_gfx::scenes::{ExceptionInfo, Reg};
+
+const EC_IABT_LOWER: u64 = 0x20;
+const EC_IABT_SAME: u64 = 0x21;
+const EC_DABT_LOWER: u64 = 0x24;
+const EC_DABT_SAME: u64 = 0x25;
+
+core::arch::global_asm!(
+    ".align 11",
+    ".globl exception_vectors",
+    "exception_vectors:",
+    // Current EL, SP0
+    ".align 7",
+    "b aarch64_sync",
+    ".align 7",
+    "b aarch64_irq",
+    ".align 7",
+    "b aarch64_fiq",
+    ".align 7",
+    "b aarch64_serror",
+    // Current EL, SPx
+    ".align 7",
+    "b aarch64_sync",
+    ".align 7",
+    "b aarch64_irq",
+    ".align 7",
+    "b aarch64_fiq",
+    ".align 7",
+    "b aarch64_serror",
+    // Lower EL, AArch64
+    ".align 7",
+    "b aarch64_sync",
+    ".align 7",
+    "b aarch64_irq",
+    ".align 7",
+    "b aarch64_fiq",
+    ".align 7",
+    "b aarch64_serror",
+    // Lower EL, AArch32
+    ".align 7",
+    "b aarch64_sync",
+    ".align 7",
+    "b aarch64_irq",
+    ".align 7",
+    "b aarch64_fiq",
+    ".align 7",
+    "b aarch64_serror",
+    "aarch64_irq:",
+    "sub sp, sp, #{frame}",
+    "stp x0, x1, [sp, #0]",
+    "stp x2, x3, [sp, #16]",
+    "stp x4, x5, [sp, #32]",
+    "stp x6, x7, [sp, #48]",
+    "stp x8, x9, [sp, #64]",
+    "stp x10, x11, [sp, #80]",
+    "stp x12, x13, [sp, #96]",
+    "stp x14, x15, [sp, #112]",
+    "stp x16, x17, [sp, #128]",
+    "stp x18, x19, [sp, #144]",
+    "stp x20, x21, [sp, #160]",
+    "stp x22, x23, [sp, #176]",
+    "stp x24, x25, [sp, #192]",
+    "stp x26, x27, [sp, #208]",
+    "stp x28, x29, [sp, #224]",
+    "str x30, [sp, #240]",
+    "mov x0, sp",
+    "bl {irq_handler}",
+    "ldp x0, x1, [sp, #0]",
+    "ldp x2, x3, [sp, #16]",
+    "ldp x4, x5, [sp, #32]",
+    "ldp x6, x7, [sp, #48]",
+    "ldp x8, x9, [sp, #64]",
+    "ldp x10, x11, [sp, #80]",
+    "ldp x12, x13, [sp, #96]",
+    "ldp x14, x15, [sp, #112]",
+    "ldp x16, x17, [sp, #128]",
+    "ldp x18, x19, [sp, #144]",
+    "ldp x20, x21, [sp, #160]",
+    "ldp x22, x23, [sp, #176]",
+    "ldp x24, x25, [sp, #192]",
+    "ldp x26, x27, [sp, #208]",
+    "ldp x28, x29, [sp, #224]",
+    "ldr x30, [sp, #240]",
+    "add sp, sp, #{frame}",
+    "eret",
+    "aarch64_fiq:",
+    "aarch64_serror:",
+    "aarch64_sync:",
+    "sub sp, sp, #{frame}",
+    "stp x0, x1, [sp, #0]",
+    "stp x2, x3, [sp, #16]",
+    "stp x4, x5, [sp, #32]",
+    "stp x6, x7, [sp, #48]",
+    "stp x8, x9, [sp, #64]",
+    "stp x10, x11, [sp, #80]",
+    "stp x12, x13, [sp, #96]",
+    "stp x14, x15, [sp, #112]",
+    "stp x16, x17, [sp, #128]",
+    "stp x18, x19, [sp, #144]",
+    "stp x20, x21, [sp, #160]",
+    "stp x22, x23, [sp, #176]",
+    "stp x24, x25, [sp, #192]",
+    "stp x26, x27, [sp, #208]",
+    "stp x28, x29, [sp, #224]",
+    "str x30, [sp, #240]",
+    "mrs x0, CurrentEL",
+    "lsr x0, x0, #2",
+    "and x0, x0, #3",
+    "cmp x0, #2",
+    "b.eq 1f",
+    "mrs x1, elr_el1",
+    "mrs x2, spsr_el1",
+    "mrs x3, esr_el1",
+    "mrs x4, far_el1",
+    "b 2f",
+    "1:",
+    "mrs x1, elr_el2",
+    "mrs x2, spsr_el2",
+    "mrs x3, esr_el2",
+    "mrs x4, far_el2",
+    "2:",
+    "str x1, [sp, #248]",
+    "str x2, [sp, #256]",
+    "str x3, [sp, #264]",
+    "str x4, [sp, #272]",
+    "mov x0, sp",
+    "bl {handler}",
+    "ldr x1, [sp, #248]",
+    "ldr x2, [sp, #256]",
+    "mrs x0, CurrentEL",
+    "lsr x0, x0, #2",
+    "and x0, x0, #3",
+    "cmp x0, #2",
+    "b.eq 3f",
+    "msr elr_el1, x1",
+    "msr spsr_el1, x2",
+    "b 4f",
+    "3:",
+    "msr elr_el2, x1",
+    "msr spsr_el2, x2",
+    "4:",
+    "ldp x0, x1, [sp, #0]",
+    "ldp x2, x3, [sp, #16]",
+    "ldp x4, x5, [sp, #32]",
+    "ldp x6, x7, [sp, #48]",
+    "ldp x8, x9, [sp, #64]",
+    "ldp x10, x11, [sp, #80]",
+    "ldp x12, x13, [sp, #96]",
+    "ldp x14, x15, [sp, #112]",
+    "ldp x16, x17, [sp, #128]",
+    "ldp x18, x19, [sp, #144]",
+    "ldp x20, x21, [sp, #160]",
+    "ldp x22, x23, [sp, #176]",
+    "ldp x24, x25, [sp, #192]",
+    "ldp x26, x27, [sp, #208]",
+    "ldp x28, x29, [sp, #224]",
+    "ldr x30, [sp, #240]",
+    "add sp, sp, #{frame}",
+    "eret",
+    frame = const FRAME,
+    handler = sym sync_handler,
+    irq_handler = sym irq_handler,
+);
+
+/// Bytes reserved for the software-saved frame on the stack. Must be a multiple
+/// of 16 (AAPCS64): `sync_handler` and everything it calls, including the font
+/// rasteriser, assume a 16-byte-aligned SP. The live fields occupy the first
+/// 280 bytes and must stay at the offsets used by the vector entry.
+const FRAME: usize = 288;
+const _: () = assert!(FRAME.is_multiple_of(16));
+const _: () = assert!(core::mem::size_of::<TrapFrame>() <= FRAME);
+
+#[repr(C)]
+struct TrapFrame {
+    pub x: [u64; 31], // x0..x30
+    pub elr: u64,
+    pub spsr: u64,
+    pub esr: u64,
+    pub far: u64,
+}
+
+extern "C" fn irq_handler(_frame: &mut TrapFrame) {
+    let _ = super::gic::handle_irq();
+}
+
+extern "C" fn sync_handler(frame: &mut TrapFrame) {
+    let ec = (frame.esr >> 26) & 0x3f;
+    let exec = ec == EC_IABT_SAME || ec == EC_IABT_LOWER;
+    let data = ec == EC_DABT_SAME || ec == EC_DABT_LOWER;
+    let write = data && (frame.esr & (1 << 6)) != 0;
+    if (exec || data)
+        && let Some(resume) = trap::catch_memory_fault(Fault {
+            vector: frame.esr,
+            addr: frame.far,
+            write,
+            exec,
+        })
+    {
+        frame.elr = resume;
+        return;
+    }
+    let kind = exception_kind(ec);
+    let mut regs = [Reg { name: "", value: 0 }; 18];
+    const NAMES: [&str; 16] = [
+        "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13",
+        "x14", "x15",
+    ];
+    for i in 0..16 {
+        regs[i] = Reg {
+            name: NAMES[i],
+            value: frame.x[i],
+        };
+    }
+    regs[16] = Reg {
+        name: "elr",
+        value: frame.elr,
+    };
+    regs[17] = Reg {
+        name: "spsr",
+        value: frame.spsr,
+    };
+    trap::unexpected(&ExceptionInfo {
+        kind,
+        vector: frame.esr,
+        addr: frame.far,
+        pc: frame.elr,
+        regs: &regs,
+    });
+}
+
+fn exception_kind(ec: u64) -> &'static str {
+    match ec {
+        0x00 => "Udefinert instruksjon",
+        0x20 | 0x21 => "Instruksjonsavbrudd",
+        0x24 | 0x25 => "Dataavbrudd",
+        _ => "Synkront unntak",
+    }
+}
+
+/// Sets the fixture GPRs and executes `udf #0` (`test=exception-screen`).
+pub fn raise_exception_screen_test() -> ! {
+    // 0xA0A0_0000_0000_000N is not a single logical immediate, so movz+movk.
+    // SAFETY: we never return; `udf` is the undefined instruction the test wants.
+    unsafe {
+        core::arch::asm!(
+            "movz x0,  #0x0000",
+            "movk x0,  #0xA0A0, lsl #48",
+            "movz x1,  #0x0001",
+            "movk x1,  #0xA0A0, lsl #48",
+            "movz x2,  #0x0002",
+            "movk x2,  #0xA0A0, lsl #48",
+            "movz x3,  #0x0003",
+            "movk x3,  #0xA0A0, lsl #48",
+            "movz x4,  #0x0004",
+            "movk x4,  #0xA0A0, lsl #48",
+            "movz x5,  #0x0005",
+            "movk x5,  #0xA0A0, lsl #48",
+            "movz x6,  #0x0006",
+            "movk x6,  #0xA0A0, lsl #48",
+            "movz x7,  #0x0007",
+            "movk x7,  #0xA0A0, lsl #48",
+            "movz x8,  #0x0008",
+            "movk x8,  #0xA0A0, lsl #48",
+            "movz x9,  #0x0009",
+            "movk x9,  #0xA0A0, lsl #48",
+            "movz x10, #0x000A",
+            "movk x10, #0xA0A0, lsl #48",
+            "movz x11, #0x000B",
+            "movk x11, #0xA0A0, lsl #48",
+            "movz x12, #0x000C",
+            "movk x12, #0xA0A0, lsl #48",
+            "movz x13, #0x000D",
+            "movk x13, #0xA0A0, lsl #48",
+            "movz x14, #0x000E",
+            "movk x14, #0xA0A0, lsl #48",
+            "movz x15, #0x000F",
+            "movk x15, #0xA0A0, lsl #48",
+            "udf #0",
+            options(noreturn),
+        );
+    }
+}
+
+/// Installs the vector table at the current exception level.
+///
+/// # Safety
+/// Called once on the boot CPU with exceptions masked.
+pub unsafe fn init_exceptions() {
+    unsafe extern "C" {
+        fn exception_vectors();
+    }
+    let vbar = exception_vectors as *const () as u64;
+    if vbar & 0x7ff != 0 {
+        // The table must be 2 KiB-aligned; a misaligned VBAR would be ignored.
+        crate::kprintln!("exception: VBAR is not aligned ({vbar:#x})");
+    }
+    let el = mmu::current_el();
+    // SAFETY: `vbar` points at our 2 KiB-aligned vector table.
+    unsafe {
+        match el {
+            1 => asm!("msr vbar_el1, {0}", "isb", in(reg) vbar, options(nomem, nostack)),
+            2 => asm!("msr vbar_el2, {0}", "isb", in(reg) vbar, options(nomem, nostack)),
+            _ => {}
+        }
+    }
+}
+
+/// Switches TTBR0 to `root` at the current EL, keeping the D27 MAIR/TCR settings.
+///
+/// # Safety
+/// `root` is an L0 table that identity-maps the kernel, this stack, and live devices.
+pub unsafe fn activate_own_tables(root: u64) -> Result<(), &'static str> {
+    if root & 0xfff != 0 {
+        return Err("page-table root is not aligned");
+    }
+    // SAFETY: forwarded to the early-MMU activate path, which programmes MAIR/TCR and
+    // invalidates the TLB.
+    unsafe { mmu::activate(root) }
+}
+
+core::arch::global_asm!(
+    // Both probes keep a frame {x19, x30} for their whole body: the resume path restores
+    // the stack from x19 and the return address from the frame, because `blr` overwrites
+    // x30 before the target's fetch faults.
+    ".globl paging_probe_write",
+    "paging_probe_write:",
+    "stp x19, x30, [sp, #-32]!",
+    "str x0, [sp, #16]",
+    "mov x19, sp",
+    "adr x0, paging_probe_write_resume",
+    "bl {arm}",
+    "ldr x0, [x19, #16]",
+    "mov w1, #1",
+    "strb w1, [x0]",
+    "mov sp, x19",
+    "ldp x19, x30, [sp], #32",
+    "mov w0, #0",
+    "ret",
+    "paging_probe_write_resume:",
+    "mov sp, x19",
+    "ldp x19, x30, [sp], #32",
+    "mov w0, #1",
+    "ret",
+    ".globl paging_probe_exec",
+    "paging_probe_exec:",
+    "stp x19, x30, [sp, #-32]!",
+    "str x0, [sp, #16]",
+    "mov x19, sp",
+    "adr x0, paging_probe_exec_resume",
+    "bl {arm}",
+    "ldr x0, [x19, #16]",
+    "blr x0",
+    "mov sp, x19",
+    "ldp x19, x30, [sp], #32",
+    "mov w0, #0",
+    "ret",
+    "paging_probe_exec_resume:",
+    "mov sp, x19",
+    "ldp x19, x30, [sp], #32",
+    "mov w0, #1",
+    "ret",
+    arm = sym arm_hook,
+);
+
+extern "C" fn arm_hook(resume: u64) {
+    trap::arm(resume);
+}
+
+unsafe extern "C" {
+    fn paging_probe_write(addr: *mut u8) -> u32;
+    fn paging_probe_exec(addr: *const u8) -> u32;
+}
+
+/// Attempts a write at `addr`. Returns the fault if it was caught.
+pub fn probe_write(addr: *mut u8) -> Option<Fault> {
+    // SAFETY: a fault here is caught and resumed by the synchronous handler.
+    let faulted = unsafe { paging_probe_write(addr) } != 0;
+    let f = trap::take();
+    if faulted { f } else { None }
+}
+
+/// Attempts to execute at `addr`. Returns the fault if it was caught.
+pub fn probe_exec(addr: *const u8) -> Option<Fault> {
+    // SAFETY: a fault here is caught and resumed by the synchronous handler.
+    let faulted = unsafe { paging_probe_exec(addr) } != 0;
+    let f = trap::take();
+    if faulted { f } else { None }
+}

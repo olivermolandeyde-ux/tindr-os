@@ -11,8 +11,13 @@
 extern crate std;
 
 pub mod aml_scan;
+pub mod madt;
+pub mod timers;
 
 use tindr_efi::rsdp;
+
+pub use madt::{Madt, MadtEntries, MadtEntry};
+pub use timers::{Gtdt, GtdtTimer, Hpet, PmTimer};
 
 /// Read access to physical memory. `read` returns `None` for ranges that are not readable.
 pub trait PhysMem {
@@ -81,13 +86,13 @@ impl<'a> Sdt<'a> {
         &self.bytes[HEADER_LEN..]
     }
 
-    fn u64_at(&self, off: usize) -> Option<u64> {
+    pub fn u64_at(&self, off: usize) -> Option<u64> {
         Some(u64::from_le_bytes(
             self.bytes.get(off..off + 8)?.try_into().ok()?,
         ))
     }
 
-    fn u32_at(&self, off: usize) -> Option<u32> {
+    pub fn u32_at(&self, off: usize) -> Option<u32> {
         Some(u32::from_le_bytes(
             self.bytes.get(off..off + 4)?.try_into().ok()?,
         ))
@@ -144,6 +149,26 @@ impl<'a, M: PhysMem + ?Sized> Acpi<'a, M> {
         let addr = x.or_else(|| fadt.u32_at(40).map(u64::from).filter(|&a| a != 0))?;
         let t = Sdt::at(self.mem, addr).ok()?;
         (&t.signature() == b"DSDT").then_some(t)
+    }
+
+    /// The MADT, if the XSDT has a valid one.
+    pub fn madt(&self) -> Option<Madt<'a>> {
+        Madt::parse(&self.find(b"APIC")?).ok()
+    }
+
+    /// The HPET table, if present and well-formed.
+    pub fn hpet(&self) -> Option<Hpet> {
+        Hpet::parse(&self.find(b"HPET")?).ok()
+    }
+
+    /// The Generic Timer Description Table, if present and well-formed.
+    pub fn gtdt(&self) -> Option<Gtdt> {
+        Gtdt::parse(&self.find(b"GTDT")?).ok()
+    }
+
+    /// The ACPI PM timer described by the FADT, if any.
+    pub fn pm_timer(&self) -> Option<PmTimer> {
+        PmTimer::from_fadt(&self.find(b"FACP")?).ok()
     }
 
     /// The console UART: SPCR first, then a COM port described statically in the DSDT.

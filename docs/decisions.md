@@ -241,3 +241,186 @@ Found while reviewing the screens: the panic help text said the details were als
 console, also on machines without one. `PanicScreen` now has `serial`; without a UART the help
 says to take a picture of the screen if the fault comes back. Tested by `panic-no-uart` (D22's
 machines) next to `panic`. The help text with serial was reworded to plainer Norwegian.
+
+## 2026-11-12 D25: Physical frame allocator (bitmap per region, caller-provided storage)
+M2 needs a physical allocator the kernel can use after `ExitBootServices`, built from the UEFI
+memory map minus reservations (kernel image, BootInfo, back buffer, still-live loader data).
+Options: (a) a buddy allocator (good for power-of-two runs, more code and harder to prove
+double-frees on a bitmap-less free path), (b) a single global bitmap over the whole address
+space (simple, but wastes memory for sparse maps and needs a huge table on a 64-bit space),
+(c) a bitmap per usable region after punching reservations, with a next-fit cursor and
+contiguous allocation inside a region. Choice: (c), in `tindr-frames`. Free is O(1) after a
+binary search over the (few) regions; double frees and frees of unmanaged addresses are
+distinct errors and never silently accepted. The crate is `no_std` and allocates nothing
+itself: `layout` reports how many region slots and bitmap bytes are needed, the caller
+provides those buffers, and `place_metadata` picks a run of frames for them so the kernel can
+reserve the allocator's own storage before `init`. Adjacent usable fragments are merged.
+Usable types match `MemoryMap::usable_bytes` (conventional, loader, boot-services); ACPI
+reclaim, NVS, runtime services and MMIO are left alone. Host tests cover alloc/free/exhaust,
+double-free, never-allocated, contiguous runs, reservations, merging, metadata placement, and
+a fuzzed oracle.
+
+## 2026-11-12 D26: Kernel heap (size-class slabs and frame runs)
+The kernel needs `alloc` (Vec, Box) and a place to keep bookkeeping for later milestones, on
+top of `tindr-frames`. Options: (a) a single bump allocator (cannot free, leaks in tests that
+must return counters to the start), (b) a general buddy heap (more code, worse for small
+objects), (c) size-class slabs (16..2048 bytes, one frame each, free list per slab) plus
+contiguous frame runs for anything larger or more strictly aligned. Choice: (c), in
+`tindr-heap`. Empty slabs are returned to the frame allocator so a complete free restores the
+frame counters. The crate is `no_std` and talks to physical memory through a `Memory`
+backend: a byte slice on the host, the firmware identity map in the kernel. `GlobalAlloc` in
+the kernel sits on this heap. The QEMU `alloc` test writes a unique pattern in ~90 % of free
+frames (and in a mixed set of heap objects), frees them, and checks that the counters match
+the start values; a `Vec` is pushed and dropped first to prove `GlobalAlloc`.
+
+## 2026-11-12 D27: Early AArch64 identity map before the heap uses free RAM
+`qemu:alloc` on AArch64 faulted on the first store into a frame taken from the large
+conventional window at ~0x4030_0000. AAVMF's page tables do not cover that DRAM; they cover
+the kernel image, the framebuffer and a few pockets near 1.5 GiB, which is why `memory::init`
+and the mixed heap test (small, already-mapped frames) succeeded and the 90 % sweep did not.
+The firmware exception path has no Tindr handlers in M2 T2, so the run hung until the timeout.
+
+Options: (a) hand the allocator only already-mapped pages (the leftover RAM is far under the
+test's 64 MiB floor and under the memory promise), (b) defer the map until T4's W^X tables
+(then `qemu:alloc` cannot land in T2, and a fault still has no handler), (c) install a compact
+identity map of 0–2 GiB with 2 MiB blocks at the end of `memory::init`, before the heap or a
+test writes a free frame. Choice: (c). RAM is normal write-back, inner-shareable; the 2 MiB
+window that holds the PL011 at 0x0900_0000 is device-nGnRnE so serial stays safe. QEMU `virt`
+with 512 MiB places DRAM and the framebuffer inside that 2 GiB window. The switch programmes
+MAIR/TCR/TTBR0 and a TLB invalidate at EL1 or EL2, whichever the firmware left us in, and
+leaves the MMU enabled. On x86-64 the firmware tables already cover conventional RAM, so the
+same hook is a no-op. This is a precursor to T4, not a replacement: T4 still builds W^X tables
+and maps only the MMIO the kernel uses.
+
+## 2026-11-12 D28: Architecture-neutral page-table mapper (4K / 2M / 1G)
+M2 needs the kernel to leave the firmware's (and D27's early) page tables and run
+on its own, with W^X and device mappings for MMIO. Options: (a) two separate
+mappers with copied walk logic, (b) one `Mapper` over a `Format` trait (encode /
+decode of table and leaf entries) and a `Pages` backend that allocates table
+frames and reads or writes PTE slots, supporting 4 KiB, 2 MiB and 1 GiB leaves.
+Choice: (b), in `tindr-paging`, with x86-64 4-level and AArch64 4 KiB-granule
+4-level formats under `arch/`. Intermediate tables are permissive (restrictions
+live on the leaf). W^X is a kernel policy, not a mapper rule, so a test can map
+a read-only code page and a no-execute data page and prove both the write and
+the execute fault. Empty tables under the root are freed on unmap. Host tests
+walk a simulated backend: map / translate / unmap, every flag combination,
+size conflicts, range mapping with 4 KiB edges around a 2 MiB leaf, table
+reclaim, out-of-memory, rollback, and a fuzzed oracle on both formats.
+Attribute indexes match D27 (AArch64 Attr0 = normal WB, Attr1 = device-nGnRnE;
+x86 device = PWT+PCD).
+
+## 2026-11-12 D29: Kernel page tables with W^X and device MMIO
+Once the heap is up, the kernel must leave the firmware's (and D27's early) page tables
+and run on its own. The mapper from D28 builds an identity map: usable RAM and ACPI
+as kernel data (RW, no execute); the kernel's PT_LOAD segments, taken from the ELF
+headers still sitting at the load address, with W^X (RX / R / RW+NX); GNU_RELRO pages
+as read-only, because the loader has already applied relocations; the framebuffer, the
+console UART (if it is memory-mapped) and the interrupt-controller windows as device
+memory. Known MMIO ranges are punched out of RAM leaves so a 2 MiB or 1 GiB page cannot
+swallow the UART, and a late remap forces those windows to device attributes even if
+an earlier leaf landed on them. Firmware runtime-code descriptors are mapped RWX:
+ResetSystem lives there and writes into its own range, and the kernel's W^X policy does
+not apply to firmware. On x86-64 the switch enables EFER.NXE and CR0.WP, and toggles
+CR4.PGE around the CR3 load so global firmware translations cannot hide the new NX
+and read-only bits. On AArch64 the same MAIR/TCR as D27 is reused and TTBR0 is replaced
+at the current exception level. `qemu:paging` proves a write to a code page and an
+execute from a data page both fault, then resumes and passes.
+
+## 2026-11-12 D30: Own exception vectors, with a test hook that can resume
+W^X cannot be proven, and a fault must never be silent, until the kernel takes
+exceptions itself. Options: (a) keep the firmware IDT/VBAR (it does not report a
+clean fault address to our tests, and after the page-table switch it may not be
+mapped), (b) install our own tables and a small hook so a deliberate fault can
+resume. Choice: (b). x86-64 gets its own GDT, a TSS with an IST stack for double
+fault, and an IDT for vectors 0–31. AArch64 installs a 2 KiB-aligned VBAR at the
+current exception level (EL1 or EL2). A common hook (`trap::arm`) catches one
+expected memory fault, records the address and access kind, and resumes at a
+labelled instruction; anything else prints a register dump and panics (the
+exception screen in T7 will use the same path). The execute probe must restore
+the stack from a callee-saved register: `call`/`blr` push or overwrite the return
+address before the target fetch faults, so resuming at the label with the
+unadjusted stack looks like "the execute did not fault". Unexpected exceptions
+log with the non-blocking panic writer so they cannot deadlock on the serial lock.
+
+## 2026-11-12 D31: Official Tindr mark, drawn as vectors
+Oliver designed the official Tindr logo: two white mountain peaks on a
+transparent ground (`assets/brand/tindr-logo.png`, 1536×1024 RGBA, plus a tight
+crop). He owns the artwork and licenses it with the project under Apache-2.0.
+Options: (a) blit a build-time alpha bitmap of the PNG, (b) treat the peaks as
+two plain triangles, (c) fit the long edges of the artwork and draw the resulting
+polygons in our own rasteriser. Choice: (c). The mark is not two triangles: each
+peak is a concave hexagon (a chevron with a V-shaped notch), with a gap of
+background between them. The vertices live in `tindr-gfx` in source-pixel
+hundredths; `Canvas::fill_polygon` fills them with the same integer anti-aliasing
+as the other primitives, so the mark is crisp at any size and goldens stay
+bit-identical across host, x86-64 and AArch64. The PNGs stay in the tree as the
+archival original. The boot screen uses the mark as the hero of the lockup,
+white (`text`) on the dark sky, with a smaller "Tindr" wordmark, the tagline and
+the progress bar beneath, and generous spacing above the ridges.
+
+## 2026-11-12 D32: Text API is a typeface plus a fallback chain
+Oliver is making a custom font that will become the primary system face, with
+Tindr Sans as fallback. Options: (a) keep `tindr_font::draw_text` wired to Tindr
+Sans and swap the insides later, (b) introduce a `Typeface` trait and a
+`FontStack` (primary plus fallbacks) now, and have the canvas text helpers take
+one, while today's `system_fonts()` is still Tindr Sans alone. Choice: (b). A
+character is taken from the first face that has it; if none do, the last fallback
+draws its replacement glyph. The custom font does not have to land before this
+works: adding it later is `FontStack::new(&PRIMARY, &[&TINDR_SANS])` inside
+`system_fonts`, plus any call site that already passes a stack. Rasterisation
+stays integer-only (D21).
+
+## 2026-11-12 D33: Exception-screen fixture, not a raw PC
+The exception screen shows vector, fault address and registers, but a golden
+cannot include the absolute PC or SP: those depend on the firmware load address.
+Options: (a) leave those fields blank on the screen and print them only to
+serial, (b) show a load-independent offset from a known symbol, (c) have the
+test preload known GPRs, take a deliberate undefined instruction, and draw a
+documented fixture on the screen (real values go to serial; PASS only if the
+live vector matches the fixture). Choice: (c). `test=exception-screen` loads a
+known pattern into the general-purpose registers and executes `ud2` (x86-64,
+vector 6) or `udf #0` (AArch64, ESR `0x0200_0000`). The screen shows that
+fixture, with `pc` as an offset of 0 from the probe. The serial log has the
+real registers. Host and QEMU goldens stay bit-identical (D21).
+
+## 2026-11-12 D34: Fjord Sans is the primary face, flattened at build time
+Oliver designed Fjord Sans (Thin 100, Regular 400, Bold 700) as a CFF typographic
+face with GPOS class kerning and a 90-glyph repertoire (Latin, æøåÆØÅ, «», and
+punctuation; no `#`, `&`, `@`). Options: (a) pre-rasterise coverage atlases at
+the type-scale sizes, (b) flatten the cubics to polygons at build time and fill
+them at runtime with the same 8×8 integer coverage as the logo (D31), (c) run a
+cubic rasteriser in the kernel. Choice: (b). `build.rs` parses the three OTFs
+with a self-contained reader (no fontTools in the build), flattens Type 2
+charstrings, and emits packed outlines plus the expanded GPOS pair list.
+`Style.weight` is the typographic class and selects the cut; Tindr Sans, now
+the fallback of `system_fonts()`, maps the same class to a stroke width. Kerning
+is honoured in measure and draw. Thin is reserved for large display sizes and
+is not used for body text. Goldens are re-blessed from the host renderer (D21).
+
+
+## 2026-11-12 D35: Independent monotonic clock, 1 kHz tick, and a spring-animated boot bar
+`now()` must not be the tick count in disguise: the acceptance test compares the
+1 kHz IRQ against an independent free-running counter over 200 ms, and they
+must agree within 2 %. Options: (a) count ticks and multiply, (b) read a
+hardware counter for `now()` and use the IRQ only as a periodic signal. Choice:
+(b). On x86-64 the local APIC is enabled in xAPIC mode (x2APIC is dropped if
+firmware left it on), the 8259 is masked, and the LAPIC timer is calibrated
+over 10 ms against the HPET (preferred) or the ACPI PM timer (3 579 545 Hz,
+wrapping handled). On AArch64 the GIC (v2 MMIO or v3 redistributor + ICC_*
+system registers, as the MADT or the device tree describes them) and the
+generic timer PPI are programmed; this QEMU 10 `virt` offers GICv2. `now()`
+reads the HPET / PM timer or CNTVCT. The ARM timer is rearmed with CVAL, not
+TVAL, so a late IRQ does not stretch the period (a first TCG measurement with
+TVAL was 174 ticks in 201 ms, outside 2 %; with CVAL the same window was
+201 ticks in 201 ms, inside 2 %, so the 2 % bound is kept on TCG and is not
+widened). IRQ handlers only increment an atomic tick and write EOI; the boot
+bar is not drawn from the IRQ. Once the timer is up the boot bar eases from
+400 ‰ to 1000 ‰ with the motion-token spring (`SPRING_STIFFNESS` 420,
+`SPRING_DAMPING` 41) in integer Q16, stepped by elapsed ticks in a WFI loop.
+The animation is skipped when the log, panic, exception or console test owns
+the screen. The host boot-scene progress is 1000 so goldens show the settled
+bar (D21). The MADT GICC field offsets in `tindr-acpi` are those of ACPI 6.5
+(CPU interface at 4, flags at 12, base at 32, GICR at 60, MPIDR at 68); the
+earlier T8 offsets were 4 bytes off and only matched the host fixture, which
+is updated.
+

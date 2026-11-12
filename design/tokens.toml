@@ -57,10 +57,17 @@ title   = 20
 heading = 28
 display = 44
 hero    = 64
-# Stroke weight of Tindr's own typeface, in thousandths of the size.
-weight_regular = 78
-weight_medium  = 92
-weight_bold    = 112
+# Typographic weight class (CSS-like): selects a Fjord Sans cut.
+# Thin is for large display sizes only, never small body text.
+# Regular is the body default. Bold is for titles and the wordmark.
+weight_thin    = 100
+weight_regular = 400
+weight_bold    = 700
+# Stroke width of the Tindr Sans fallback, in thousandths of the size,
+# one value per typographic weight.
+stroke_thin    = 56
+stroke_regular = 78
+stroke_bold    = 112
 # Extra space between letters, in thousandths of the size (negative tightens big text).
 tracking_body    = 10
 tracking_display = -12
