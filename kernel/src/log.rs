@@ -32,6 +32,11 @@ pub fn has_serial() -> bool {
     SERIAL.lock().is_some()
 }
 
+/// The MMIO base of the discovered console UART, if it is memory mapped.
+pub fn serial_mmio_base() -> Option<u64> {
+    SERIAL.lock().as_ref().and_then(Port::mmio_base)
+}
+
 /// Like `has_serial`, for the panic path: never waits for the lock (assumes a UART if the
 /// lock is held, since only a UART write holds it for long).
 pub fn has_serial_nonblocking() -> bool {
@@ -43,6 +48,17 @@ pub fn write_fmt(args: fmt::Arguments<'_>) {
         let _ = p.write_fmt(args);
     }
     let _ = LINES.lock().write_fmt(args);
+}
+
+/// One line for the serial log only. For values that differ from host to host (the
+/// GIC version, addresses, counter frequency): they are worth having on a serial
+/// console, but must not be in the on-screen log, which the goldens compare exactly.
+#[cfg_attr(target_arch = "x86_64", allow(dead_code))]
+pub fn serial_line(args: fmt::Arguments<'_>) {
+    if let Some(p) = SERIAL.lock().as_mut() {
+        let _ = p.write_fmt(args);
+        let _ = p.write_str("\n");
+    }
 }
 
 /// Ends a log line; the screen console (if on) redraws once per line.

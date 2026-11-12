@@ -208,6 +208,7 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         Some("no-dt-gic") => report("no-dt-gic", time::test_no_dt_gic()),
         Some("weaves") => report("weaves", weave::test_weaves()),
         Some("weave-crash") => report("weave-crash", weave::test_weave_crash()),
+        Some("syscalls") => report("syscalls", weave::test_syscalls()),
         Some("panic") => selftest::deliberate_panic(),
         Some("exception-screen") => arch::raise_exception_screen_test(),
         Some("exception-fault") => arch::raise_exception_fault_test(),

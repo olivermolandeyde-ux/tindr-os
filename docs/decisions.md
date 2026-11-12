@@ -523,6 +523,98 @@ Weaves; a syscall that is not `yield`/`exit` only switches if the quantum has
 expired. A fault taken from CPL 3 / EL0 kills that Weave and is not the
 exception screen.
 
+## 2026-11-12 D43: The scheduler lock masks interrupts; the scheduler starts last
+The independent M3 review found a deadlock (T11, 3/6): the timer IRQ took
+`SCHED.lock()` while `spawn` / `enter_first` held it on the same CPU, and
+`STARTED` was set before any Weave existed. Options: (a) keep the plain lock
+and defer every switch from the IRQ to a "safe point" through atomic flags,
+(b) make every `SpinLock` mask interrupts, (c) add `SpinLock::lock_irq`, which
+masks local interrupts for the life of the guard and restores the previous
+state on drop, and use it for all scheduler state. Choice: (c). (a) leaves the
+rule "never take this lock with interrupts on" unenforced, and the IRQ still
+has to read the queue to switch. (b) would also mask interrupts while the log
+or the screen is drawn, which costs ticks (`qemu:timer` counts them) for locks
+no handler takes. With (c) the rule is in one place. Second half of the fix:
+`STARTED` is set only in `enter_first`, with interrupts masked, after every
+Weave is spawned and right before the boot context is saved; the first
+exception return unmasks them. That also closes a second window: an IRQ
+between restoring ELR/SPSR and `eret` would have overwritten both.
+`capture_boot_and_enter` now declares the C ABI's caller-saved registers
+clobbered, because control returns to it from a trap handler.
+
+## 2026-11-12 D44: A switched syscall returns through the interrupt-return path
+On x86-64 the syscall stub returned every frame with `sysretq`, which loads
+RIP from rcx and RFLAGS from r11. A frame saved by a timer interrupt has live
+rcx and r11 (the looping Weave counts down in rcx), so resuming it that way
+corrupts both. It did not show in `qemu:weaves` because those Weaves only
+switch from the IRQ path; `exit` and `yield` switch from a syscall. Options:
+(a) always leave through `iretq`, (b) `sysretq` for the frame this entry
+built and `iretq` whenever the scheduler hands back another frame. Choice:
+(b): the common case keeps the fast path, and a foreign frame is never
+assumed to be syscall-shaped. `qemu:syscalls` covers it (the probe exits
+while the looping Weave is preempted mid-spin).
+
+## 2026-11-12 D45: User test programs are assembled, not pasted as bytes
+The M3 user programs were hand-encoded byte arrays. Options: (a) keep the
+bytes, (b) `global_asm!` blocks in `.rodata` that the kernel copies into the
+user text page, (c) separate ELF files on the ESP. Choice: (b) for M3. The
+assembler checks the encoding and the programs can use labels and
+PC-relative strings; (c) is M4, where ELF loading and per-Task address
+spaces arrive together.
+
+## 2026-11-12 D46: Only firmware-described windows may become device memory
+`paging::map_mmio` used to map any address it was given. It now refuses a
+window that is not inside one recorded from firmware (MADT, HPET, device
+tree, the console UART, the framebuffer, or an MMIO descriptor of the UEFI
+memory map). `test=paging` walks the low half and fails if a device mapping
+lies outside those windows, checks that the page after a window faults, and
+that `map_mmio` refuses it. The early AArch64 identity map no longer knows
+the QEMU PL011 address: it takes the console UART base that ACPI or the
+device tree gave.
+
+## 2026-11-12 D47: The x86-64 tick is a one-shot timer with absolute deadlines
+On the Mac host x86-64 runs under TCG, and `qemu:timer` counted 160 ticks in
+200 ms: a free-running periodic LAPIC count drops every tick that is delivered
+more than a period late. (On the first host x86-64 only ever ran under KVM, so
+this was never seen; AArch64 had the same problem under TCG and was fixed with
+CVAL in M2.) Options: (a) widen the 2 % bound for TCG, (b) derive the tick
+count from the reference clock inside the handler, (c) arm the LAPIC timer
+one-shot on every tick for the next deadline, where deadlines advance by
+exactly 1 ms on the HPET / PM-timer line. Choice: (c). (a) weakens a test.
+(b) makes `qemu:timer` compare the clock with itself. With (c) every tick is
+still a real interrupt, a late one shortens the next wait, and delayed ticks
+are delivered back to back instead of lost. The log line keeps its wording
+("LAPIC periodic 1 kHz"): the tick is periodic, the hardware mode is one-shot.
+Measured after the change: 202 ticks in 201.0 ms under TCG.
+
+## 2026-11-12 D48: The low kernel identity really is dropped, and a test proves it
+The new check in `test=paging` (write kernel data through its low physical
+address, expect a fault) failed on x86-64. Cause: `enter_higher_half` lifts
+every boot-stack word that looks like a kernel-image address, and the saved
+`image_lo` is one, so `drop_low_kernel` walked an empty range, unmapped
+nothing, and logged success. AArch64 happened to keep the value in a register.
+Fix: the range is read again after the jump (volatile, so a spilled copy is
+not reused), a non-low or empty range is an error, unmapping zero bytes is an
+error, a leaf that straddles the image edge is an error, and the range is
+re-walked afterwards. `flush_tlb` on x86-64 now toggles CR4.PGE so global
+entries go too. The stack-lifting heuristic itself stays for now; replacing
+it with a boot stack that is entered at its high alias from the start is a
+candidate for M4, when the early entry path is touched for ELF loading.
+
+## 2026-11-12 D49: Host-dependent values stay out of the on-screen log
+The AArch64 `screen-log` golden showed `GICv2 GICD 0x8000000 ... CNTFRQ
+62500000 Hz`. Those are properties of QEMU under TCG. On the Mac the same
+guest runs under hvf with a GICv3 and a 24 MHz counter, so the golden could
+not match although the kernel was right. Options: (a) force `gic-version=2`
+(the counter frequency still differs), (b) one golden per host, (c) keep the
+on-screen lines to what is true on every host and print the details on serial
+only. Choice: (c), the same rule the memory line already follows. Screen:
+`interrupt: GIC online (device tree)` and `timer: generic timer, 1 kHz`.
+Serial adds one line with the GIC version, addresses, GSIV and CNTFRQ. The
+AArch64 `screen-log` golden is re-blessed from the host renderer (D21). A
+useful side effect: CI on the Mac now exercises the GICv3 path, which the
+first host never ran.
+
 ## 2026-11-12 Deferred: On-device assistant (after the desktop)
 Oliver asked for a later feature: a local, on-device model that acts as a
 Siri-like assistant (questions, and help with performance). This is recorded

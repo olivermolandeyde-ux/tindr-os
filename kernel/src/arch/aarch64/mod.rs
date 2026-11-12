@@ -79,6 +79,23 @@ pub fn enable_interrupts() {
     unsafe { asm!("msr daifclr, #2", options(nomem, nostack, preserves_flags)) };
 }
 
+/// Masks IRQs on this CPU and returns whether they were enabled before.
+pub fn irq_save() -> bool {
+    let daif: u64;
+    // SAFETY: reading DAIF and setting the I bit only delays interrupts.
+    unsafe {
+        asm!("mrs {0}, daif", "msr daifset, #2", out(reg) daif, options(nomem, nostack, preserves_flags))
+    };
+    daif & (1 << 7) == 0
+}
+
+/// Undoes [`irq_save`]: unmasks IRQs only if they were enabled before.
+pub fn irq_restore(was_enabled: bool) {
+    if was_enabled {
+        enable_interrupts();
+    }
+}
+
 /// Parks the CPU until the next interrupt (then returns with IRQs enabled).
 pub fn wait_for_interrupt() {
     // SAFETY: WFI wakes on the timer PPI; IRQs must be unmasked.
@@ -89,9 +106,9 @@ pub fn wait_for_interrupt() {
 ///
 /// # Safety
 /// See [`mmu::switch_to_identity_map`].
-pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
+pub unsafe fn switch_to_identity_map(uart_mmio: Option<u64>) -> Result<(), &'static str> {
     // SAFETY: forwarded to `mmu::switch_to_identity_map`, which documents the contract.
-    unsafe { mmu::switch_to_identity_map() }
+    unsafe { mmu::switch_to_identity_map(uart_mmio) }
 }
 
 /// Installs the exception vector table (D30).

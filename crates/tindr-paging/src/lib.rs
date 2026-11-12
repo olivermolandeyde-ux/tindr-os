@@ -355,6 +355,52 @@ impl<F: Format, P: Pages> Mapper<F, P> {
         None
     }
 
+    /// The first leaf whose base is at or after `from` and below `limit`, in address
+    /// order. Both bounds are low-half addresses (below 2^47). Empty table slots are
+    /// skipped whole, so walking a sparse address space is cheap.
+    pub fn next_leaf(&self, from: u64, limit: u64) -> Option<Translation> {
+        self.next_leaf_in(self.root, 0, 0, from, limit.min(1 << 47))
+    }
+
+    fn next_leaf_in(
+        &self,
+        table: u64,
+        level: u32,
+        base: u64,
+        from: u64,
+        limit: u64,
+    ) -> Option<Translation> {
+        let shift = 12 + 9 * (3 - level);
+        // Slots wholly below `from` cannot hold a leaf based at or after it, except the
+        // one that contains `from`, whose sub-table is searched with the same bound.
+        let first = from.saturating_sub(base) >> shift;
+        for idx in first..ENTRIES as u64 {
+            let entry_base = base + (idx << shift);
+            if entry_base >= limit {
+                return None;
+            }
+            let pte = self.pages.read_u64(table + idx * 8)?;
+            match F::decode(pte, level) {
+                Entry::Table { pa } if level < 3 => {
+                    if let Some(t) = self.next_leaf_in(pa, level + 1, entry_base, from, limit) {
+                        return Some(t);
+                    }
+                }
+                Entry::Leaf { pa, size, flags } if size.level() == level && entry_base >= from => {
+                    return Some(Translation {
+                        va_base: entry_base,
+                        pa_base: pa,
+                        offset: 0,
+                        size,
+                        flags,
+                    });
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// Frees every table frame, including the root. Mapped physical pages are left alone.
     pub fn dismantle(mut self) -> P {
         let root = self.root;
@@ -782,6 +828,45 @@ mod tests {
         assert_eq!(t.pa_base, 0x8000_2000);
         assert_eq!(t.flags, Flags::KERNEL_DATA);
         let _ = m.dismantle();
+    }
+
+    fn check_next_leaf<F: Format>() {
+        let mut m = mapper::<F>();
+        assert!(m.next_leaf(0, u64::MAX).is_none(), "{}", F::NAME);
+        // Sparse on purpose: three leaf sizes, far apart, mapped out of order.
+        let leaves = [
+            (0x4000_0000u64, PageSize::Size1G, Flags::KERNEL_DATA),
+            (0x9000u64, PageSize::Size4K, Flags::DEVICE),
+            (0x40_0000_0000u64, PageSize::Size4K, Flags::USER_CODE),
+            (0x60_0000u64, PageSize::Size2M, Flags::KERNEL_RO),
+        ];
+        for (va, size, flags) in leaves {
+            m.map(va, va, size, flags).expect("map");
+        }
+        let mut got = Vec::new();
+        let mut from = 0;
+        while let Some(t) = m.next_leaf(from, u64::MAX) {
+            assert_eq!(m.translate(t.va_base), Some(t), "{}", F::NAME);
+            got.push((t.va_base, t.size, t.flags));
+            from = t.va_base + t.size.bytes();
+        }
+        let mut want = leaves.to_vec();
+        want.sort_by_key(|l| l.0);
+        assert_eq!(got, want, "{}", F::NAME);
+        // A start inside a leaf skips it; the limit is exclusive.
+        assert_eq!(m.next_leaf(0x9001, u64::MAX).unwrap().va_base, 0x60_0000);
+        assert_eq!(
+            m.next_leaf(0x4000_0001, u64::MAX).unwrap().va_base,
+            0x40_0000_0000
+        );
+        assert!(m.next_leaf(0x4000_0001, 0x40_0000_0000).is_none());
+        assert!(m.next_leaf(0x40_0000_1000, u64::MAX).is_none());
+    }
+
+    #[test]
+    fn next_leaf_walks_in_order_on_both_formats() {
+        check_next_leaf::<X86_64>();
+        check_next_leaf::<AArch64>();
     }
 
     #[test]

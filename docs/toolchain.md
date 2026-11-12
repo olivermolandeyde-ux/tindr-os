@@ -50,6 +50,20 @@ multi-threaded TCG of QEMU 10.0.13 sometimes loses the wake-up of a vCPU sleepin
 `just stress arm boot 100` repeats a test to check for rare hangs; on any timeout the runner
 prints every vCPU's PC and state.
 
+## Second host: Mac with Apple Silicon (from 2026-11-12)
+Development moved to Oliver's Mac (Apple M4, macOS 27, arm64) in M3. The Debian notes above
+describe the first host and still apply there. On the Mac nothing needs `sudo` and there is no
+KVM step: AArch64 guests run with `-accel hvf` (measured), x86-64 guests run under TCG
+(timeouts ×8, bench numbers marked "estimert").
+
+| Tool | Version | Used for |
+|---|---|---|
+| rustup | toolchain 1.99.1 auto-installed from `rust-toolchain.toml` | Rust |
+| just | 1.58.0 (Homebrew) | command runner |
+| qemu | 11.1.2 (Homebrew) | `qemu-system-x86_64`, `qemu-system-aarch64` |
+| edk2 (ships with Homebrew QEMU) | — | x86-64: `/opt/homebrew/share/qemu/edk2-x86_64-code.fd` + `/opt/homebrew/share/qemu/edk2-i386-vars.fd`; AArch64: `/opt/homebrew/share/qemu/edk2-aarch64-code.fd` + `/opt/homebrew/share/qemu/edk2-arm-vars.fd` |
+| mtools | 4.0.50 (`brew install mtools`) | FAT32 ESP images (`mformat`, `mmd`, `mcopy`) |
+
 ## Firmware overrides
 xtask searches the Debian, Fedora/Arch and Homebrew paths. Override with
 `TINDR_FW_CODE_X86_64`, `TINDR_FW_VARS_X86_64`, `TINDR_FW_CODE_AARCH64`, `TINDR_FW_VARS_AARCH64`.

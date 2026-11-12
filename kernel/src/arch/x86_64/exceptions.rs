@@ -1000,7 +1000,14 @@ core::arch::global_asm!(
     "push r15",
     "mov rdi, rsp",
     "call {syscall}",
+    // A different frame means the scheduler switched Weaves. That frame may come
+    // from an interrupt, with live rcx and r11, so it must leave through `iretq`;
+    // `sysretq` is only for the frame this entry built.
+    "cmp rax, rsp",
+    "je syscall_same_frame",
     "mov rsp, rax",
+    "jmp trap_return",
+    "syscall_same_frame:",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -1095,8 +1102,10 @@ pub fn set_kernel_stack(top: u64) {
 
 pub fn set_user_sp(_sp: u64) {}
 
-pub fn read_user_sp() -> u64 {
-    0
+/// The user stack pointer of the Weave that trapped: the RSP slot of its frame.
+pub fn read_user_sp(frame: *mut u8) -> u64 {
+    // SAFETY: `frame` is a TrapFrame on a kernel stack.
+    unsafe { (*(frame as *mut TrapFrame)).rsp }
 }
 
 /// Builds an interrupt-return frame at the top of `kstack_top` for a new Weave.
@@ -1158,22 +1167,25 @@ pub unsafe fn capture_boot_and_enter(frame: *mut u8, boot: *mut BootCtx) {
     // SAFETY: per the function contract; `trap_return` expects the frame at RSP.
     unsafe {
         asm!(
-            "lea {tmp}, [rip + 2f]",
-            "mov [{boot}], {tmp}",
-            "mov [{boot} + 8], rsp",
-            "mov [{boot} + 16], rbx",
-            "mov [{boot} + 24], rbp",
-            "mov [{boot} + 32], r12",
-            "mov [{boot} + 40], r13",
-            "mov [{boot} + 48], r14",
-            "mov [{boot} + 56], r15",
-            "mov rsp, {frame}",
-            "jmp {ret}",
+            "lea rax, [rip + 2f]",
+            "mov [rdi], rax",
+            "mov [rdi + 8], rsp",
+            "mov [rdi + 16], rbx",
+            "mov [rdi + 24], rbp",
+            "mov [rdi + 32], r12",
+            "mov [rdi + 40], r13",
+            "mov [rdi + 48], r14",
+            "mov [rdi + 56], r15",
+            "mov rsp, rsi",
+            "jmp rdx",
             "2:",
-            boot = in(reg) boot,
-            frame = in(reg) frame,
-            ret = in(reg) trap_return,
-            tmp = out(reg) _,
+            in("rdi") boot,
+            in("rsi") frame,
+            in("rdx") trap_return,
+            // Control comes back at `2:` from `resume_boot`, out of a trap handler:
+            // only RSP and the callee-saved registers saved above are as we left
+            // them, so every caller-saved register (rax included) is clobbered.
+            clobber_abi("C"),
         );
     }
 }

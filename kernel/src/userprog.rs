@@ -1,10 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Tiny user-mode programs for the M3 Weave tests, as raw instruction bytes.
+//! Tiny user-mode programs for the M3 Weave tests.
 //!
-//! Each looping Weave is entered with two registers already set (x86-64: r12 is the
-//! pointer and r13 the length; AArch64: x19 and x20) and then writes, spins in user
-//! mode so the 10 ms tick can preempt, and loops. The crash program is one undefined
-//! instruction.
+//! They are assembled with the kernel into `.rodata` and copied into the user text
+//! page; every program is position independent (relative branches and PC-relative
+//! string addresses only). The syscall number is in rax (x86-64) or x8 (AArch64).
+//!
+//! - **loop**: entered with a string pointer and length in r12/r13 (x19/x20), writes
+//!   it, spins in user mode so the 10 ms tick can preempt, and repeats.
+//! - **crash**: one undefined instruction.
+//! - **probe**: makes an unknown syscall and checks for the error value, reports
+//!   [`PROBE_OK`], then exits. Anything after the `exit` (or a wrong error value)
+//!   reports [`PROBE_BAD`] forever.
+
+use tindr_sched::{SYS_EXIT, SYS_WRITE};
 
 /// Recognised names written by the four looping Weaves (`qemu:weaves`).
 pub const NAMES: [&str; 4] = ["alfa", "brav", "char", "delta"];
@@ -12,36 +20,146 @@ pub const NAMES: [&str; 4] = ["alfa", "brav", "char", "delta"];
 /// Name of the Weave that is expected to die in `qemu:weave-crash`.
 pub const CRASH_NAME: &str = "crash";
 
-/// User-mode write / spin / loop. The syscall number lives in rax (x86-64) or x8 (AArch64).
+/// Name of the Weave that probes the syscall table in `qemu:syscalls`.
+pub const PROBE_NAME: &str = "probe";
+/// Written by the probe when the unknown syscall returned the error value.
+pub const PROBE_OK: &str = "unknown-ok";
+/// Written by the probe if the error value was wrong or `exit` returned.
+pub const PROBE_BAD: &str = "probe-bad";
+/// A syscall number that is not in the table.
+pub const UNKNOWN_SYSCALL: u64 = 99;
+
 #[cfg(target_arch = "x86_64")]
-pub const LOOP_CODE: &[u8] = &[
-    0x48, 0xC7, 0xC0, 0x00, 0x00, 0x00, 0x00, // mov rax, 0 (SYS_WRITE)
-    0x4C, 0x89, 0xE7, // mov rdi, r12
-    0x4C, 0x89, 0xEE, // mov rsi, r13
-    0x0F, 0x05, // syscall
-    0x48, 0xC7, 0xC1, 0x00, 0x09, 0x3D, 0x00, // mov rcx, 4_000_000
-    0x48, 0xFF, 0xC9, // dec rcx
-    0x75, 0xFB, // jnz $-5
-    0xEB, 0xE3, // jmp start
-];
+core::arch::global_asm!(
+    ".pushsection .rodata.userprog, \"a\"",
+    ".globl USER_LOOP_START, USER_LOOP_END, USER_CRASH_START, USER_CRASH_END",
+    ".globl USER_PROBE_START, USER_PROBE_END",
+    "USER_LOOP_START:",
+    "mov eax, {write}",
+    "mov rdi, r12",
+    "mov rsi, r13",
+    "syscall",
+    "mov ecx, 4000000",
+    "user_loop_spin:",
+    "dec rcx",
+    "jnz user_loop_spin",
+    "jmp USER_LOOP_START",
+    "USER_LOOP_END:",
+    "USER_CRASH_START:",
+    "ud2",
+    "USER_CRASH_END:",
+    "USER_PROBE_START:",
+    "mov eax, {unknown}",
+    "syscall",
+    "cmp rax, -1",
+    "jne user_probe_bad",
+    "mov eax, {write}",
+    "lea rdi, [rip + user_probe_ok_msg]",
+    "mov esi, {ok_len}",
+    "syscall",
+    "mov eax, {exit}",
+    "syscall",
+    "user_probe_bad:",
+    "mov eax, {write}",
+    "lea rdi, [rip + user_probe_bad_msg]",
+    "mov esi, {bad_len}",
+    "syscall",
+    "jmp user_probe_bad",
+    "user_probe_ok_msg:",
+    ".ascii \"unknown-ok\"",
+    "user_probe_bad_msg:",
+    ".ascii \"probe-bad\"",
+    "USER_PROBE_END:",
+    ".popsection",
+    write = const SYS_WRITE,
+    exit = const SYS_EXIT,
+    unknown = const UNKNOWN_SYSCALL,
+    ok_len = const PROBE_OK.len(),
+    bad_len = const PROBE_BAD.len(),
+);
 
-/// `ud2`.
-#[cfg(target_arch = "x86_64")]
-pub const CRASH_CODE: &[u8] = &[0x0F, 0x0B];
-
-/// `udf #0`.
 #[cfg(target_arch = "aarch64")]
-pub const CRASH_CODE: &[u8] = &[0x00, 0x00, 0x00, 0x00];
+core::arch::global_asm!(
+    ".pushsection .rodata.userprog, \"a\"",
+    ".balign 4",
+    ".globl USER_LOOP_START, USER_LOOP_END, USER_CRASH_START, USER_CRASH_END",
+    ".globl USER_PROBE_START, USER_PROBE_END",
+    "USER_LOOP_START:",
+    "mov x8, #{write}",
+    "mov x0, x19",
+    "mov x1, x20",
+    "svc #0",
+    "movz x2, #0x0900",
+    "movk x2, #0x3D, lsl #16", // 4_000_000
+    "user_loop_spin:",
+    "subs x2, x2, #1",
+    "b.ne user_loop_spin",
+    "b USER_LOOP_START",
+    "USER_LOOP_END:",
+    "USER_CRASH_START:",
+    "udf #0",
+    "USER_CRASH_END:",
+    "USER_PROBE_START:",
+    "mov x8, #{unknown}",
+    "svc #0",
+    "cmn x0, #1",
+    "b.ne user_probe_bad",
+    "mov x8, #{write}",
+    "adr x0, user_probe_ok_msg",
+    "mov x1, #{ok_len}",
+    "svc #0",
+    "mov x8, #{exit}",
+    "svc #0",
+    "user_probe_bad:",
+    "mov x8, #{write}",
+    "adr x0, user_probe_bad_msg",
+    "mov x1, #{bad_len}",
+    "svc #0",
+    "b user_probe_bad",
+    "user_probe_ok_msg:",
+    ".ascii \"unknown-ok\"",
+    "user_probe_bad_msg:",
+    ".ascii \"probe-bad\"",
+    ".balign 4",
+    "USER_PROBE_END:",
+    ".popsection",
+    write = const SYS_WRITE,
+    exit = const SYS_EXIT,
+    unknown = const UNKNOWN_SYSCALL,
+    ok_len = const PROBE_OK.len(),
+    bad_len = const PROBE_BAD.len(),
+);
 
-#[cfg(target_arch = "aarch64")]
-pub const LOOP_CODE: &[u8] = &[
-    0x08, 0x00, 0x80, 0xD2, // mov x8, #0
-    0xE0, 0x03, 0x13, 0xAA, // mov x0, x19
-    0xE1, 0x03, 0x14, 0xAA, // mov x1, x20
-    0x01, 0x00, 0x00, 0xD4, // svc #0
-    0x02, 0x20, 0x81, 0xD2, // movz x2, #0x0900
-    0xA2, 0x07, 0xA0, 0xF2, // movk x2, #0x3D, lsl #16
-    0x42, 0x04, 0x00, 0xF1, // subs x2, x2, #1
-    0xE1, 0xFF, 0xFF, 0x54, // b.ne $-4
-    0xF8, 0xFF, 0xFF, 0x17, // b start
-];
+unsafe extern "C" {
+    static USER_LOOP_START: u8;
+    static USER_LOOP_END: u8;
+    static USER_CRASH_START: u8;
+    static USER_CRASH_END: u8;
+    static USER_PROBE_START: u8;
+    static USER_PROBE_END: u8;
+}
+
+fn blob(start: &'static u8, end: &'static u8) -> &'static [u8] {
+    let (s, e) = (start as *const u8, end as *const u8);
+    // SAFETY: both labels are in the same `.rodata.userprog` block above, `end` after
+    // `start`, so the bytes between them are initialised, immutable kernel data.
+    unsafe { core::slice::from_raw_parts(s, e as usize - s as usize) }
+}
+
+/// The looping program.
+pub fn loop_code() -> &'static [u8] {
+    // SAFETY: the labels are defined by the `global_asm!` block in this file.
+    unsafe { blob(&USER_LOOP_START, &USER_LOOP_END) }
+}
+
+/// The crashing program.
+pub fn crash_code() -> &'static [u8] {
+    // SAFETY: the labels are defined by the `global_asm!` block in this file.
+    unsafe { blob(&USER_CRASH_START, &USER_CRASH_END) }
+}
+
+/// The syscall-table probe.
+pub fn probe_code() -> &'static [u8] {
+    // SAFETY: the labels are defined by the `global_asm!` block in this file.
+    unsafe { blob(&USER_PROBE_START, &USER_PROBE_END) }
+}

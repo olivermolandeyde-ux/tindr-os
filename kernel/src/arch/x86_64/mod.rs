@@ -91,6 +91,21 @@ pub fn enable_interrupts() {
     unsafe { asm!("sti", options(nomem, nostack, preserves_flags)) };
 }
 
+/// Masks maskable interrupts on this CPU and returns whether they were enabled before.
+pub fn irq_save() -> bool {
+    let flags: u64;
+    // SAFETY: reading RFLAGS and clearing IF only delays interrupts.
+    unsafe { asm!("pushfq", "pop {0}", "cli", out(reg) flags, options(nomem)) };
+    flags & (1 << 9) != 0
+}
+
+/// Undoes [`irq_save`]: sets IF only if it was set before.
+pub fn irq_restore(was_enabled: bool) {
+    if was_enabled {
+        enable_interrupts();
+    }
+}
+
 /// Parks the CPU until the next interrupt (then returns with interrupts enabled).
 pub fn wait_for_interrupt() {
     // SAFETY: sti;hlt is the documented idle; the timer IRQ wakes us.
@@ -101,7 +116,7 @@ pub fn wait_for_interrupt() {
 ///
 /// # Safety
 /// Always safe; `unsafe` to match the AArch64 signature.
-pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
+pub unsafe fn switch_to_identity_map(_uart_mmio: Option<u64>) -> Result<(), &'static str> {
     Ok(())
 }
 
@@ -207,15 +222,22 @@ pub fn invalidate_page(va: u64) {
     unsafe { core::arch::asm!("invlpg [{0}]", in(reg) va, options(nostack, preserves_flags)) };
 }
 
-/// Drops every TLB entry (by reloading CR3).
+/// Drops every TLB entry, global ones included. Reloading CR3 keeps entries of
+/// pages mapped with the global bit, so CR4.PGE is toggled instead: clearing it
+/// flushes the whole TLB.
 pub fn flush_tlb() {
-    // SAFETY: reloading CR3 with the same root only invalidates translations.
+    // SAFETY: toggling CR4.PGE only invalidates translations; the tables are unchanged.
     unsafe {
         core::arch::asm!(
-            "mov {tmp}, cr3",
-            "mov cr3, {tmp}",
+            "mov {cr4}, cr4",
+            "mov {tmp}, {cr4}",
+            "and {tmp}, {pge_off}",
+            "mov cr4, {tmp}",
+            "mov cr4, {cr4}",
+            cr4 = out(reg) _,
             tmp = out(reg) _,
-            options(nostack, preserves_flags),
+            pge_off = const !(1u64 << 7),
+            options(nostack),
         );
     }
 }

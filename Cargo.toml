@@ -40,6 +40,13 @@ undocumented_unsafe_blocks = "deny"
 [profile.dev]
 panic = "abort"
 
+# The host renders every golden scene in `cargo xtask check`; the unoptimised glyph
+# rasteriser makes that take many minutes. Integer maths only, so the pixels are the same.
+[profile.dev.package.tindr-font]
+opt-level = 3
+[profile.dev.package.tindr-gfx]
+opt-level = 3
+
 [profile.release]
 panic = "abort"
 opt-level = "s"

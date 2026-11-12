@@ -240,3 +240,27 @@
 - Session lock kept; no force-push.
 
 - Recorded Oliver's deferred idea: a local on-device assistant (questions, performance help) in decisions.md and as a post-M22 item in AGENTS.md part 9. Not in M0–M22 scope; no implementation now.
+
+## 2026-11-12 Session (M3 T11 fix, new host)
+- Work moved to Oliver's Mac (Apple M4). The previous session's uncommitted files were not
+  on this machine; the T11 fix and the T2/T5/T6/T8/T9 follow-ups were written again from the
+  review. AArch64 now runs under hvf (measured), x86-64 under TCG (estimert). `mtools` was
+  installed with Homebrew after Oliver said yes; the host is in `docs/toolchain.md`.
+- T11 (D43): `SpinLock::lock_irq` masks interrupts while scheduler state is held; `STARTED`
+  is set only in `enter_first`, with interrupts masked, after every Weave exists.
+- New tests found three more real bugs. (1) x86-64 never dropped the low kernel identity:
+  the stack-lifting in `enter_higher_half` rewrote the saved `image_lo`, the unmap walked an
+  empty range and still logged success (D48). (2) The x86-64 syscall stub resumed
+  interrupt-saved frames with `sysretq`, corrupting rcx and r11 (D44). (3) Under TCG the
+  periodic LAPIC tick lost 20 % of its ticks; it is now one-shot against absolute deadlines
+  (D47), as AArch64 already was with CVAL.
+- T9: `qemu:syscalls` (unknown number returns the error to user mode; `exit` never runs
+  again). T8: `qemu:weaves` measures the preempted slices and requires a 10 ms median.
+  T2 (D46): `map_mmio` refuses windows firmware did not describe, with a negative test; the
+  early AArch64 map takes the UART base from firmware. T6 (D45): user programs are
+  assembled with `global_asm!`; `read_user_sp` on x86-64 reads the frame.
+- The AArch64 `screen-log` golden held QEMU-TCG values (GICv2, 62.5 MHz). Under hvf the
+  guest has a GICv3 and a 24 MHz counter. Those values are serial-only now (D49) and the
+  golden was re-blessed from the host renderer.
+- `cargo xtask check` took many minutes on the host renderer in a debug build;
+  `tindr-font` and `tindr-gfx` are optimised in the dev profile (same pixels, 45 s).

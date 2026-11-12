@@ -1,8 +1,8 @@
 STATUS: CONTINUE
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-- **Milepæl:** M3 Weaves og syscalls på `milestone-3`. Uavhengig vurdering er skrevet i `docs/reports/m3.md`. T11 fikk 3/6; `just ci` var rød (`qemu:weave-crash` på AArch64 tidsavbrøt). Ingen fletting og ingen `m3`-tagg.
-- **Oppgave:** Rett dødlåsen i planleggeren (T11) før ny vurdering, merge og tagg.
-- **Sist gjort:** Uavhengig M3-gjennomgang: T1 6, T2 5, T3 6, T4 6, T5 5, T6 5, T7 5, T8 5, T9 5, T10 5, T11 3, T12 5, T13 6.
-- **Neste steg:** Masker IRQ rundt `SCHED.lock()` (eller ta ikke låsen fra tidtaker-IRQ), ikke sett `STARTED` før vevene er klare, og vis at `qemu:weave-crash` er stabilt grønn på AArch64. Deretter ny uavhengig sjekk av T11 og `just ci`.
-- **Blokkert:** Fletting til `main` og taggen `m3` til T11 er minst 5 og CI er grønn.
+- **Milepæl:** M3 Weaves og syscalls på `milestone-3`. T11 er rettet (D43), og tre nye feil funnet av nye tester er rettet (D44, D47, D48). `just ci` er grønn på Mac-verten (44 av 44), stress 150 av 150.
+- **Oppgave:** Ny uavhengig vurdering av M3. Alle oppgaver må ha minst 5 før fletting og tagg.
+- **Sist gjort:** Runde 2 i `docs/reports/m3.md`: T11-fiks, `qemu:syscalls`, sjekket avmapping av lav kjerneidentitet, firmware-vinduer for MMIO, enkeltskudds LAPIC-tidtaker, vertsuavhengig loggskjerm (D49).
+- **Neste steg:** Fersk vurderer kjører CI selv og saboterer minst to ting. Deretter `git merge --no-ff milestone-3` til `main`, tagg `m3`, push, og start M4.
+- **Blokkert:** Fletting og tagg til vurderingen er ferdig.

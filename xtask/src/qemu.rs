@@ -44,7 +44,13 @@ impl Launch {
             self.vars.display()
         ));
         c.arg("-drive")
-            .arg(format!("if=virtio,format=raw,file={}", self.esp.display()));
+            // No image locking: every test has its own image and the runner is its only
+            // user. On macOS a just-rewritten image is sometimes still locked for a moment
+            // (seen once in 150 stress runs), and QEMU then exits before the guest starts.
+            .arg(format!(
+                "if=virtio,format=raw,file.locking=off,file={}",
+                self.esp.display()
+            ));
         match self.arch {
             Arch::X86_64 => c.args(["-device", "VGA"]),
             Arch::Aarch64 => c.args(["-device", "ramfb"]),

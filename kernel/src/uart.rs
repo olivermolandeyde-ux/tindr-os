@@ -23,6 +23,14 @@ impl Port {
         Port { uart }
     }
 
+    /// The MMIO base, if this UART is memory mapped.
+    pub fn mmio_base(&self) -> Option<u64> {
+        match self.uart {
+            Uart::Pl011 { base } | Uart::Ns16550Mmio { base, .. } => Some(base),
+            _ => None,
+        }
+    }
+
     fn put(&mut self, b: u8) {
         match self.uart {
             Uart::Ns16550Io { port } if crate::arch::HAS_IO_PORTS => {

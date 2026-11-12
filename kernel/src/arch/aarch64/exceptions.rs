@@ -615,7 +615,8 @@ pub fn set_user_sp(sp: u64) {
     unsafe { asm!("msr sp_el0, {0}", in(reg) sp, options(nomem, nostack, preserves_flags)) };
 }
 
-pub fn read_user_sp() -> u64 {
+/// The user stack pointer of the Weave that trapped (SP_EL0; not part of the frame).
+pub fn read_user_sp(_frame: *mut u8) -> u64 {
     let sp: u64;
     // SAFETY: reading SP_EL0 at EL1 has no side effects.
     unsafe { asm!("mrs {0}, sp_el0", out(reg) sp, options(nomem, nostack, preserves_flags)) };
@@ -668,23 +669,26 @@ pub unsafe fn capture_boot_and_enter(frame: *mut u8, boot: *mut BootCtx) {
     // SAFETY: per the function contract; `exception_return` expects the frame at SP.
     unsafe {
         asm!(
-            "adr {tmp}, 2f",
-            "str {tmp}, [{boot}]",
-            "mov {tmp}, sp",
-            "str {tmp}, [{boot}, #8]",
-            "stp x19, x20, [{boot}, #16]",
-            "stp x21, x22, [{boot}, #32]",
-            "stp x23, x24, [{boot}, #48]",
-            "stp x25, x26, [{boot}, #64]",
-            "stp x27, x28, [{boot}, #80]",
-            "stp x29, x30, [{boot}, #96]",
-            "mov sp, {frame}",
-            "br {ret}",
+            "adr x9, 2f",
+            "str x9, [x0]",
+            "mov x9, sp",
+            "str x9, [x0, #8]",
+            "stp x19, x20, [x0, #16]",
+            "stp x21, x22, [x0, #32]",
+            "stp x23, x24, [x0, #48]",
+            "stp x25, x26, [x0, #64]",
+            "stp x27, x28, [x0, #80]",
+            "stp x29, x30, [x0, #96]",
+            "mov sp, x1",
+            "br x2",
             "2:",
-            boot = in(reg) boot,
-            frame = in(reg) frame,
-            ret = in(reg) exception_return,
-            tmp = out(reg) _,
+            in("x0") boot,
+            in("x1") frame,
+            in("x2") exception_return,
+            // Control comes back at `2:` from `resume_boot`, out of a trap handler:
+            // only SP and the callee-saved registers saved above are as we left
+            // them, so every caller-saved register (x9 included) is clobbered.
+            clobber_abi("C"),
         );
     }
 }

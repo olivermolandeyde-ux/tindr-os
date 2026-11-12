@@ -82,14 +82,8 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
             )?;
         }
         Arch::Aarch64 => {
-            writeln!(
-                out,
-                "interrupt: GICv2 GICD 0x8000000 iface 0x8010000 (device tree)"
-            )?;
-            writeln!(
-                out,
-                "timer: generic timer GSIV 27, 1 kHz (CNTFRQ 62500000 Hz)"
-            )?;
+            writeln!(out, "interrupt: GIC online (device tree)")?;
+            writeln!(out, "timer: generic timer, 1 kHz")?;
         }
     }
     writeln!(out, "TINDR-TEST: PASS screen-log")

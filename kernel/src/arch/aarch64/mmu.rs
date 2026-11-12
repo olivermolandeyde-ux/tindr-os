@@ -47,7 +47,7 @@ static SWITCHED: AtomicBool = AtomicBool::new(false);
 /// # Safety
 /// Called once, on the boot CPU, with exceptions masked, while the firmware's identity
 /// map of the kernel image is still active. The new tables also identity-map the kernel.
-pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
+pub unsafe fn switch_to_identity_map(uart_mmio: Option<u64>) -> Result<(), &'static str> {
     if SWITCHED.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
@@ -62,8 +62,12 @@ pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
         )
     };
 
-    fill_l2(l2_lo, 0, uart_device_block());
-    fill_l2(l2_hi, 1 << 30, None);
+    // The only device these early tables must reach is the console UART that the
+    // firmware described (ACPI SPCR or the device tree); its 2 MiB block is device
+    // memory. Everything else is mapped later from firmware tables (D37).
+    let uart_block = uart_mmio.map(|base| base & !(BLOCK - 1));
+    fill_l2(l2_lo, 0, uart_block);
+    fill_l2(l2_hi, 1 << 30, uart_block);
 
     let l2_lo_pa = l2_lo as *mut Table as u64;
     let l2_hi_pa = l2_hi as *mut Table as u64;
@@ -90,11 +94,6 @@ pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
         _ => return Err("cannot install page tables at this exception level"),
     }
     Ok(())
-}
-
-/// 2 MiB-aligned block containing the QEMU `virt` PL011 (0x900_0000), mapped as device memory.
-fn uart_device_block() -> Option<u64> {
-    Some(0x0900_0000)
 }
 
 fn fill_l2(l2: &mut Table, base: u64, device_block: Option<u64>) {
