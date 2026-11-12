@@ -203,6 +203,39 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "page-fault",
+        payload: Payload::Tindr {
+            cmdline: "test=page-fault",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "timer",
+        payload: Payload::Tindr {
+            cmdline: "test=timer",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "no-dt-gic",
+        payload: Payload::Tindr {
+            cmdline: "test=no-dt-gic",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: Some(Arch::Aarch64),
+        machine: Machine::DeviceTreeOnly,
+    },
+    QemuTest {
         name: "image-boot",
         payload: Payload::SystemImage {
             expect: "Tindr is up; memory is online, halting.",

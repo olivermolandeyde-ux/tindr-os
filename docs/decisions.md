@@ -397,3 +397,30 @@ the fallback of `system_fonts()`, maps the same class to a stroke width. Kerning
 is honoured in measure and draw. Thin is reserved for large display sizes and
 is not used for body text. Goldens are re-blessed from the host renderer (D21).
 
+
+## 2026-11-12 D35: Independent monotonic clock, 1 kHz tick, and a spring-animated boot bar
+`now()` must not be the tick count in disguise: the acceptance test compares the
+1 kHz IRQ against an independent free-running counter over 200 ms, and they
+must agree within 2 %. Options: (a) count ticks and multiply, (b) read a
+hardware counter for `now()` and use the IRQ only as a periodic signal. Choice:
+(b). On x86-64 the local APIC is enabled in xAPIC mode (x2APIC is dropped if
+firmware left it on), the 8259 is masked, and the LAPIC timer is calibrated
+over 10 ms against the HPET (preferred) or the ACPI PM timer (3 579 545 Hz,
+wrapping handled). On AArch64 the GIC (v2 MMIO or v3 redistributor + ICC_*
+system registers, as the MADT or the device tree describes them) and the
+generic timer PPI are programmed; this QEMU 10 `virt` offers GICv2. `now()`
+reads the HPET / PM timer or CNTVCT. The ARM timer is rearmed with CVAL, not
+TVAL, so a late IRQ does not stretch the period (a first TCG measurement with
+TVAL was 174 ticks in 201 ms, outside 2 %; with CVAL the same window was
+201 ticks in 201 ms, inside 2 %, so the 2 % bound is kept on TCG and is not
+widened). IRQ handlers only increment an atomic tick and write EOI; the boot
+bar is not drawn from the IRQ. Once the timer is up the boot bar eases from
+400 ‰ to 1000 ‰ with the motion-token spring (`SPRING_STIFFNESS` 420,
+`SPRING_DAMPING` 41) in integer Q16, stepped by elapsed ticks in a WFI loop.
+The animation is skipped when the log, panic, exception or console test owns
+the screen. The host boot-scene progress is 1000 so goldens show the settled
+bar (D21). The MADT GICC field offsets in `tindr-acpi` are those of ACPI 6.5
+(CPU interface at 4, flags at 12, base at 32, GICR at 60, MPIDR at 68); the
+earlier T8 offsets were 4 bytes off and only matched the host fixture, which
+is updated.
+

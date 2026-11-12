@@ -137,6 +137,11 @@ fn with_canvas(screen: &Screen, draw: impl FnOnce(&mut Canvas<'_>)) {
     );
 }
 
+/// Whether the framebuffer and back buffer are online.
+pub fn is_up() -> bool {
+    SCREEN.lock().is_some()
+}
+
 /// Draws the boot screen (no-op without a screen).
 pub fn boot(progress: u32) {
     if let Some(s) = SCREEN.lock().as_ref() {

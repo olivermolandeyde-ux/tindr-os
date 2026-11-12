@@ -125,13 +125,15 @@ impl MadtEntry {
             LOCAL_APIC_OVERRIDE if raw.len() >= 12 => Self::LocalApicOverride {
                 address: u64_at(4)?,
             },
-            GICC if raw.len() >= 44 => Self::Gicc {
-                cpu_interface: u32_at(8)?,
-                uid: u32_at(12)?,
-                flags: u32_at(16)?,
-                base: u64_at(36)?,
-                gicr: if raw.len() >= 72 { u64_at(64)? } else { 0 },
-                mpidr: if raw.len() >= 80 { u64_at(72)? } else { 0 },
+            // ACPI 6.5 GICC (type 0x0B): type/length at 0, reserved at 2,
+            // CPU interface 4, UID 8, flags 12, base 32, GICR 60, MPIDR 68.
+            GICC if raw.len() >= 40 => Self::Gicc {
+                cpu_interface: u32_at(4)?,
+                uid: u32_at(8)?,
+                flags: u32_at(12)?,
+                base: u64_at(32)?,
+                gicr: if raw.len() >= 68 { u64_at(60)? } else { 0 },
+                mpidr: if raw.len() >= 76 { u64_at(68)? } else { 0 },
             },
             GICD if raw.len() >= 24 => Self::Gicd {
                 id: u32_at(4)?,

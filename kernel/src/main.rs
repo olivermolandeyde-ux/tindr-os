@@ -18,6 +18,7 @@ mod power;
 mod screen;
 mod selftest;
 mod sync;
+mod time;
 mod trap;
 mod uart;
 
@@ -26,8 +27,11 @@ use sync::SpinLock;
 use tindr_bootinfo::{BootInfo, cmdline};
 use tindr_efi::memmap::MemoryMap;
 
-/// How far the boot is when the kernel has taken over, in thousandths (the boot screen's bar).
+/// How far the boot is when the kernel has taken over, in thousandths (the boot screen's bar),
+/// before the timer eases the bar to [`BOOT_BAR_DONE`].
 pub const BOOT_PROGRESS: u32 = 400;
+/// The bar once memory, paging and the timer are up (eased there by the motion-token spring).
+pub const BOOT_BAR_DONE: u32 = 1000;
 
 /// Last log line of a normal boot (no `test=`); `just test image-boot` waits for it.
 pub const SYSTEM_UP: &str = "Tindr is up; memory is online, halting.";
@@ -170,6 +174,24 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         Err(why) => kprintln!("paging: failed ({why})"),
     }
 
+    let timer = time::init(bi, acpi.as_ref(), &mem);
+    match &timer {
+        Ok(_) => arch::enable_interrupts(),
+        Err(why) => kprintln!("timer: failed ({why})"),
+    }
+    if shows_boot_bar() {
+        let to = if timer.is_ok() {
+            BOOT_BAR_DONE
+        } else {
+            BOOT_PROGRESS
+        };
+        if timer.is_ok() {
+            time::animate_boot_progress(BOOT_PROGRESS, BOOT_BAR_DONE);
+        } else {
+            screen::boot(to);
+        }
+    }
+
     match test_mode() {
         Some("kernel-boot") => {
             let r = checks::kernel_boot(bi, &map, &mem, acpi.as_ref(), entered);
@@ -177,6 +199,9 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         }
         Some("alloc") => report("alloc", memory::test_alloc()),
         Some("paging") => report("paging", paging::test_paging()),
+        Some("page-fault") => report("page-fault", paging::test_page_fault()),
+        Some("timer") => report("timer", time::test_timer()),
+        Some("no-dt-gic") => report("no-dt-gic", time::test_no_dt_gic()),
         Some("panic") => selftest::deliberate_panic(),
         Some("exception-screen") => arch::raise_exception_screen_test(),
         Some("screen-console") => {
@@ -226,6 +251,17 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
             arch::halt_forever()
         }
     }
+}
+
+/// Screens that stay on the boot artwork after init (not the panic, log or console tests).
+fn shows_boot_bar() -> bool {
+    if log::uses_screen() {
+        return false;
+    }
+    !matches!(
+        test_mode(),
+        Some("panic") | Some("exception-screen") | Some("screen-console") | Some("screen-log")
+    )
 }
 
 /// The console UART named by the device tree's `/chosen/stdout-path`, if the loader passed a

@@ -202,3 +202,26 @@
   aarch64 exception screen). The reserved frame is now 288 bytes.
 - Next: T9–T13 (timers, animated boot progress, report).
 
+## 2026-11-12 Session 9 (M2 T9–T13)
+- T9–T11: x86 local APIC in xAPIC mode, 8259 masked, LAPIC timer calibrated against
+  the HPET (1 kHz periodic, vector 0x30). AArch64 GICv2 (and v3 in the code path)
+  plus the generic timer PPI; `now()` is the HPET / CNTVCT, not the tick count
+  (D35). The ARM timer is rearmed with CVAL so a late IRQ does not stretch the
+  period (TVAL under TCG was 13 % slow; CVAL stays inside 2 %, so the bound is
+  not widened). `qemu:timer` is 200 ticks in 200.4 ms on x86 KVM and 201 ticks
+  in 200.9 ms on aarch64 TCG. `qemu:no-dt-gic` finds the GIC and timer in the
+  device tree. `qemu:page-fault` catches a write to an unmapped address and
+  resumes.
+- T8 fix: MADT GICC offsets now match ACPI 6.5; the old offsets were 4 bytes off
+  and only agreed with the host fixture, so `from_madt` failed on real firmware
+  until this was corrected.
+- T12: once the timer is up the boot bar eases 400→1000 ‰ with the motion-token
+  spring (integer Q16). Animation is skipped for log, panic, exception and
+  console screens. Boot-screen goldens re-blessed from the host renderer (D21).
+- T13: `docs/reports/m2.md`. `sg pulse-access -c "just ci"` green: 36/36 QEMU,
+  170 host tests, boot_to_pass x86 1.01 s measured, aarch64 5.56 s estimert,
+  kernel_boot_to_pass x86 1.94 s measured, aarch64 9.49 s estimert.
+- Note: aarch64 `screen-log` (UEFI, acpi=off, hidden-console `-dtb`) does not
+  hand the kernel a device tree, so the timer is not initialised on that
+  machine; the golden records the failure line. Covered by timer / no-dt-gic.
+- M2 is complete and ready for independent review (no self-grade).

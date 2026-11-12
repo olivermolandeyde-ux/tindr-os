@@ -338,12 +338,12 @@ fn arm_madt() -> Vec<u8> {
     ents.extend(entry(0x0E, &r));
     // GICC for CPU 0, enabled, GICC base, GICR, MPIDR 0.
     let mut c = vec![0u8; 80 - 2];
-    c[8 - 2..12 - 2].copy_from_slice(&le32(0)); // cpu interface
-    c[12 - 2..16 - 2].copy_from_slice(&le32(0)); // uid
-    c[16 - 2..20 - 2].copy_from_slice(&le32(1)); // enabled
-    c[36 - 2..44 - 2].copy_from_slice(&le64(0x0801_0000));
-    c[64 - 2..72 - 2].copy_from_slice(&le64(0x080A_0000));
-    c[72 - 2..80 - 2].copy_from_slice(&le64(0));
+    c[4 - 2..8 - 2].copy_from_slice(&le32(0)); // cpu interface
+    c[8 - 2..12 - 2].copy_from_slice(&le32(0)); // uid
+    c[12 - 2..16 - 2].copy_from_slice(&le32(1)); // enabled
+    c[32 - 2..40 - 2].copy_from_slice(&le64(0x0801_0000));
+    c[60 - 2..68 - 2].copy_from_slice(&le64(0x080A_0000));
+    c[68 - 2..76 - 2].copy_from_slice(&le64(0));
     ents.extend(entry(0x0B, &c));
     table(b"APIC", &madt_body(0, 0, &ents))
 }

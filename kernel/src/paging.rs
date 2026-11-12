@@ -443,6 +443,49 @@ pub fn test_paging() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Identity-maps `size` bytes of device MMIO at `base`, once the kernel's tables are live.
+pub fn map_mmio(base: u64, size: u64) -> Result<(), &'static str> {
+    let mut guard = OWN_TABLES.lock();
+    let mapper = guard.as_mut().ok_or("page tables are not online")?;
+    map_device(mapper, base, size)?;
+    let mut a = base & !0xfff;
+    let end = a.saturating_add((size + 0xfff) & !0xfff);
+    while a < end {
+        crate::arch::invalidate_page(a);
+        a = a.saturating_add(PAGE_4K);
+    }
+    Ok(())
+}
+
+/// A deliberate access to an unmapped address is caught, reports that address, and resumes.
+pub fn test_page_fault() -> Result<(), &'static str> {
+    let mut guard = OWN_TABLES.lock();
+    let mapper = guard.as_mut().ok_or("page tables are not online")?;
+    // Walk a range that is neither RAM nor the documented MMIO windows.
+    let mut va = 0x10_0000u64;
+    let hole = loop {
+        if va >= 0xF000_0000 {
+            return Err("could not find an unmapped page");
+        }
+        if mapper.translate(va).is_none() {
+            break va;
+        }
+        va += PAGE_4K;
+    };
+    drop(guard);
+    let write = crate::arch::probe_write(hole as *mut u8);
+    let w = write.ok_or("an unmapped access did not fault")?;
+    if w.addr != hole {
+        return Err("the page fault reported the wrong address");
+    }
+    if w.exec {
+        return Err("the unmapped access was reported as an instruction fetch");
+    }
+    let _ = crate::trap::take();
+    crate::kprintln!("page-fault: caught write to unmapped {hole:#x} and resumed");
+    Ok(())
+}
+
 /// Logs a one-line summary used by `test=kernel-boot` and the paging test.
 pub fn describe() {
     kprintln!("paging: own tables, W^X");

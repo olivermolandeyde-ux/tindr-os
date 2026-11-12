@@ -4,6 +4,7 @@
 use core::arch::{asm, global_asm};
 
 mod exceptions;
+pub mod gic;
 mod mmu;
 
 pub const NAME: &str = "aarch64";
@@ -70,6 +71,18 @@ pub fn halt_forever() -> ! {
         // SAFETY: exceptions are masked at entry; WFI parks the CPU.
         unsafe { asm!("msr daifset, #0xf", "wfi", options(nomem, nostack)) };
     }
+}
+
+/// Enables IRQs on this CPU (FIQ, SError and debug stay masked).
+pub fn enable_interrupts() {
+    // SAFETY: the GIC and the generic timer have been programmed; we are ready for IRQs.
+    unsafe { asm!("msr daifclr, #2", options(nomem, nostack, preserves_flags)) };
+}
+
+/// Parks the CPU until the next interrupt (then returns with IRQs enabled).
+pub fn wait_for_interrupt() {
+    // SAFETY: WFI wakes on the timer PPI; IRQs must be unmasked.
+    unsafe { asm!("msr daifclr, #2", "wfi", options(nomem, nostack)) };
 }
 
 /// Install an identity map of 0–2 GiB so every conventional RAM frame is writable (D27).

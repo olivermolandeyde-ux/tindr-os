@@ -30,8 +30,8 @@ pub fn caption(a: Arch) -> String {
 /// What `test=panic` shows: the message and location of `kernel/src/selftest.rs`.
 pub const PANIC_MESSAGE: &str = "deliberate panic requested by test=panic";
 pub const PANIC_LOCATION: &str = "kernel/src/selftest.rs:7:5";
-/// Boot progress the kernel shows once it runs (`BOOT_PROGRESS` in kernel/src/main.rs).
-pub const BOOT_PROGRESS: u32 = 400;
+/// Boot progress the kernel shows once it is up (`BOOT_BAR_DONE` in kernel/src/main.rs).
+pub const BOOT_PROGRESS: u32 = 1000;
 
 /// Caption of the console header (`CONSOLE_TITLE` in kernel/src/screen.rs).
 pub const CONSOLE_TITLE: &str = "logg";
@@ -66,6 +66,21 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
     writeln!(out, "memory: heap online")?;
     writeln!(out, "screen: {w}x{h}, boot screen drawn")?;
     writeln!(out, "paging: own tables, W^X")?;
+    match a {
+        Arch::X86_64 => {
+            writeln!(out, "interrupt: local APIC at 0xfee00000, 8259 masked")?;
+            writeln!(
+                out,
+                "timer: LAPIC periodic 1 kHz, reference HPET 100000000 Hz"
+            )?;
+        }
+        Arch::Aarch64 => {
+            // This test machine is UEFI with `acpi=off` and a hidden-console
+            // `-dtb`; the firmware does not hand the kernel a device tree, so
+            // the timer cannot be found. Covered by qemu:timer and qemu:no-dt-gic.
+            writeln!(out, "timer: failed (no GIC in the MADT or the device tree)")?;
+        }
+    }
     writeln!(out, "TINDR-TEST: PASS screen-log")
 }
 
