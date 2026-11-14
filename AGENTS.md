@@ -145,3 +145,7 @@ en naturlig plass):
 - Lokal assistent på maskinen: en modell som kjører on-device, Siri-lignende
   (spørsmål og hjelp med ytelse). Ønsket av Oliver; utsatt idé, ingen design
   valgt ennå. Se `docs/decisions.md`.
+- Tekst til tale (TTS): utsatt idé ved siden av assistenten, ikke milepæl. Ikke
+  planlegg eller bygg før plattformen har libc/C-ABI, filsystem, IPC og lyd.
+  eSpeak NG og `ttsd` er GPL og skal bare kjøre som egen prosess over IPC.
+  Se `docs/ideas/tts-deferred.md` og `docs/decisions.md`.

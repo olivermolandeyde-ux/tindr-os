@@ -683,3 +683,23 @@ so it is not forgotten. It is not part of the M0–M22 scope, and it does not
 fit an existing milestone. No design is chosen yet. Implementation waits until
 after the M12 desktop, and typically until after M22, unless a later plan
 finds a natural home. See the post-M22 note in AGENTS.md part 9.
+
+## 2026-11-14 Deferred: Text to speech (next to the assistant)
+Oliver asked that TTS be recorded as a deferred idea beside the on-device
+assistant. It is not a milestone and does not steer M4–M22. Reference
+documents, copied from his prototype folder: `docs/ideas/tts-deferred.md`
+(short version), `docs/ideas/tts-plan.md` (full plan and prerequisites) and
+`docs/ideas/tts-licensing.md`. Rules that follow from them:
+- Nothing is planned or built until the platform has a libc / C ABI, a file
+  system, IPC and audio. A libc is never ported for the sake of TTS.
+- The first possible delivery is only `tts_cli` writing one Norwegian WAV
+  file. `ttsd`, quotas, caches and multi-user come after that.
+- eSpeak NG and `ttsd` are GPL-3.0-or-later. They are never linked into the
+  kernel or any Apache-2.0 code: a separate process, reached over IPC. The GPL
+  obligations apply when they ship in the OS image.
+- No voice recording is ever committed. `.gitignore` excludes audio files and
+  any `voice/` directory; only the three Markdown files were copied, not the
+  prototype's binaries or its `voice/` folder.
+- The reference documents call the assistant "Siri". That is a working name in
+  those files only. AGENTS.md part 8 forbids names from Apple, so Tindr's
+  assistant needs its own name before anything is built.
