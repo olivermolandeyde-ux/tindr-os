@@ -293,3 +293,11 @@
   user stack and every Weave must write in three slices (shared-stack sabotage now fails
   100 of 100); canaries prove the boot-context restore; `sysretq` only to low canonical RIP.
 - `just ci` green, 46 of 46; stress 200 of 200.
+
+## 2026-11-15 Session (M3 done)
+- Fifth independent review: ready. T5 5, all others 6. CI 46 of 46; every required sabotage
+  caught on both architectures; the shared-stack sabotage failed 40 of 40.
+- Merged `milestone-3` into `main` with `--no-ff` and tagged `m3`.
+- While waiting for the review: M4 plan, `tindr-ledger` and `tindr-gate` on `milestone-4`
+  (separate worktree under `build/`, so the reviewer's tree was not touched).
+- Design reference from Oliver (`design/reference/`, D54) and TTS as a deferred idea are in.
