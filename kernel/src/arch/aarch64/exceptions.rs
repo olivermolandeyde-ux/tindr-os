@@ -615,6 +615,16 @@ pub fn set_user_sp(sp: u64) {
     unsafe { asm!("msr sp_el0, {0}", in(reg) sp, options(nomem, nostack, preserves_flags)) };
 }
 
+/// AArch64 has no direction flag; see the x86-64 function of the same name.
+pub fn kernel_df_clear() -> bool {
+    true
+}
+
+/// AArch64 has no direction flag; see the x86-64 function of the same name.
+pub fn frame_user_df(_frame: *mut u8) -> bool {
+    false
+}
+
 /// The user stack pointer of the Weave that trapped (SP_EL0; not part of the frame).
 pub fn read_user_sp(_frame: *mut u8) -> u64 {
     let sp: u64;
@@ -661,14 +671,35 @@ pub fn set_syscall_result(frame: *mut u8, value: u64) {
     unsafe { (*(frame as *mut TrapFrame)).x[0] = value };
 }
 
-/// Saves the boot context and jumps into a user trap frame (`exception_return`).
+/// Saves the boot context and jumps into a user trap frame (`exception_return`). Returns
+/// whether the callee-saved registers came back intact when `resume_boot` returned here.
 ///
 /// # Safety
 /// `frame` is a valid TrapFrame on a kernel stack; `boot` is exclusively owned.
-pub unsafe fn capture_boot_and_enter(frame: *mut u8, boot: *mut BootCtx) {
+pub unsafe fn capture_boot_and_enter(frame: *mut u8, boot: *mut BootCtx) -> bool {
+    let restored: u64;
     // SAFETY: per the function contract; `exception_return` expects the frame at SP.
     unsafe {
         asm!(
+            // Park the caller's callee-saved registers on the stack and put known
+            // values in their place, so that the return through `resume_boot` can be
+            // checked: every one of them must come back holding its canary.
+            "sub sp, sp, #80",
+            "stp x19, x20, [sp, #0]",
+            "stp x21, x22, [sp, #16]",
+            "stp x23, x24, [sp, #32]",
+            "stp x25, x26, [sp, #48]",
+            "stp x27, x28, [sp, #64]",
+            "mov x19, #1299",
+            "mov x20, #1300",
+            "mov x21, #1301",
+            "mov x22, #1302",
+            "mov x23, #1303",
+            "mov x24, #1304",
+            "mov x25, #1305",
+            "mov x26, #1306",
+            "mov x27, #1307",
+            "mov x28, #1308",
             "adr x9, 2f",
             "str x9, [x0]",
             "mov x9, sp",
@@ -682,15 +713,45 @@ pub unsafe fn capture_boot_and_enter(frame: *mut u8, boot: *mut BootCtx) {
             "mov sp, x1",
             "br x2",
             "2:",
-            in("x0") boot,
+            "mov x0, #0",
+            "cmp x19, #1299",
+            "b.ne 3f",
+            "cmp x20, #1300",
+            "b.ne 3f",
+            "cmp x21, #1301",
+            "b.ne 3f",
+            "cmp x22, #1302",
+            "b.ne 3f",
+            "cmp x23, #1303",
+            "b.ne 3f",
+            "cmp x24, #1304",
+            "b.ne 3f",
+            "cmp x25, #1305",
+            "b.ne 3f",
+            "cmp x26, #1306",
+            "b.ne 3f",
+            "cmp x27, #1307",
+            "b.ne 3f",
+            "cmp x28, #1308",
+            "b.ne 3f",
+            "mov x0, #1",
+            "3:",
+            "ldp x19, x20, [sp, #0]",
+            "ldp x21, x22, [sp, #16]",
+            "ldp x23, x24, [sp, #32]",
+            "ldp x25, x26, [sp, #48]",
+            "ldp x27, x28, [sp, #64]",
+            "add sp, sp, #80",
+            inout("x0") boot => restored,
             in("x1") frame,
             in("x2") exception_return,
             // Control comes back at `2:` from `resume_boot`, out of a trap handler:
-            // only SP and the callee-saved registers saved above are as we left
-            // them, so every caller-saved register (x9 included) is clobbered.
+            // only SP and the callee-saved registers are as we left them, so every
+            // caller-saved register is clobbered.
             clobber_abi("C"),
         );
     }
+    restored == 1
 }
 
 /// Restores the boot context saved by [`capture_boot_and_enter`].

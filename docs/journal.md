@@ -285,3 +285,11 @@
 - Own sabotage before asking for review 4: bogus user SP and a removed buffer check both
   fail on both architectures.
 - `just ci` green, 46 of 46; stress 200 of 200.
+
+## 2026-11-14 Session (M3 round 5, after the fourth review)
+- Fourth review: T6 and T7 got 4. x86-64 trap entry did not clear DF; the shared-stack
+  sabotage passed 2 of 41 runs on AArch64; x86-64 `resume_boot` restore was untested.
+- Fixed (D53): `cld` in `isr_common` with DF-setting test programs; names live only on the
+  user stack and every Weave must write in three slices (shared-stack sabotage now fails
+  100 of 100); canaries prove the boot-context restore; `sysretq` only to low canonical RIP.
+- `just ci` green, 46 of 46; stress 200 of 200.

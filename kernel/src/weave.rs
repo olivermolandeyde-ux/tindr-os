@@ -35,6 +35,10 @@ const YIELD_OFF: usize = 0x280;
 /// How long `test=sched-lock` holds the scheduler lock: several tick periods.
 const LOCK_HOLD_NS: u64 = 5_000_000;
 const SLICE_CAP: usize = 64;
+/// `qemu:weaves` passes only when every Weave has written in this many separate slices,
+/// and at least this many slices in total ended in a timer preemption.
+const WRITTEN_SLICES: u32 = 3;
+const MIN_PREEMPTED: usize = 8;
 /// A preempted slice is ten 1 ms ticks; the median must land this close to 10 ms.
 const SLICE_MIN_NS: u64 = 8_000_000;
 const SLICE_MAX_NS: u64 = 12_000_000;
@@ -89,6 +93,11 @@ struct Sched {
     /// A looping Weave wrote something other than its own name: its registers or its
     /// user stack were not its own after a switch.
     wrong_name: bool,
+    /// Per Weave: slices in which it wrote at least once. A Weave reads its name from
+    /// its user stack for every write, so several written slices per Weave mean the
+    /// stack survived being switched out and in.
+    written_slices: [u32; MAX_WEAVES],
+    wrote_this_slice: bool,
     user_ready: bool,
     /// `time::now()` when the running Weave got the CPU.
     slice_start: u64,
@@ -159,6 +168,8 @@ impl Sched {
             yield_bad: false,
             bad_writes: 0,
             wrong_name: false,
+            written_slices: [0; MAX_WEAVES],
+            wrote_this_slice: false,
             user_ready: false,
             slice_start: 0,
             slices: [0; SLICE_CAP],
@@ -456,6 +467,18 @@ fn run_test(kind: TestKind) -> Result<(), &'static str> {
         return Err("no Weave to run");
     };
     enter_first(first);
+    if !BOOT_RESTORED.load(Ordering::Acquire) {
+        return Err("the boot context was not restored when the Weaves finished");
+    }
+    if DF_LEAKED.load(Ordering::Acquire) {
+        return Err("the kernel ran with the user's direction flag set");
+    }
+    if cfg!(target_arch = "x86_64")
+        && kind != TestKind::Syscalls
+        && DF_TRAPS.load(Ordering::Acquire) == 0
+    {
+        return Err("no trap came from user code with the direction flag set");
+    }
     match OUTCOME.load(Ordering::Acquire) {
         OUT_PASS if kind == TestKind::Weaves => report_slices(),
         OUT_PASS => Ok(()),
@@ -475,6 +498,8 @@ fn fail_reason() -> &'static str {
                 "a looping Weave faulted (its user stack is not usable)"
             } else if g.trace_len == 0 {
                 "no Weave wrote anything"
+            } else if proves_preemption(&g.trace[..g.trace_len], &[0, 1, 2, 3]) {
+                "not every Weave wrote in three separate slices"
             } else {
                 "the write order does not prove preemption"
             }
@@ -517,8 +542,8 @@ fn report_slices() -> Result<(), &'static str> {
         let g = SCHED.lock();
         (g.slices, g.slices_len)
     };
-    if n == 0 {
-        return Err("no slice ended in a timer preemption");
+    if n < MIN_PREEMPTED {
+        return Err("too few slices ended in a timer preemption");
     }
     let s = &mut slices[..n];
     s.sort_unstable();
@@ -547,6 +572,7 @@ fn enter_first(id: u32) {
         g.current = Some(id);
         g.weaves[id as usize].state = State::Running;
         g.slice_start = crate::time::now();
+        g.wrote_this_slice = false;
         let w = &g.weaves[id as usize];
         (w.frame, w.kstack_top, w.user_sp)
     };
@@ -556,13 +582,20 @@ fn enter_first(id: u32) {
     STARTED.store(true, Ordering::Release);
     // SAFETY: boot CPU, once per test, interrupts masked; resume_boot jumps back to
     // this call (still masked, from inside a trap handler).
-    unsafe {
+    let restored = unsafe {
         crate::arch::capture_boot_and_enter(frame as *mut u8, core::ptr::addr_of_mut!(BOOT_SAVE))
-    }
+    };
+    BOOT_RESTORED.store(restored, Ordering::Release);
     crate::arch::irq_restore(irq);
 }
 
 static mut BOOT_SAVE: crate::arch::BootCtx = crate::arch::BootCtx::empty();
+/// Traps taken from user code that had the direction flag set (x86-64 only).
+static DF_TRAPS: AtomicU32 = AtomicU32::new(0);
+/// The kernel was seen running with the direction flag set.
+static DF_LEAKED: AtomicBool = AtomicBool::new(false);
+/// Whether the boot context's callee-saved registers survived the trip through the Weaves.
+static BOOT_RESTORED: AtomicBool = AtomicBool::new(false);
 
 fn finish(pass: bool) -> ! {
     OUTCOME.store(if pass { OUT_PASS } else { OUT_FAIL }, Ordering::Release);
@@ -578,6 +611,14 @@ pub fn maybe_switch(frame: *mut u8, from_user: bool, reason: Switch) -> *mut u8 
     }
     if from_user {
         save_current(frame);
+        // x86-64: the test programs trap with the direction flag set. The kernel
+        // must never run with it (D53), and the test must really have seen it.
+        if crate::arch::frame_user_df(frame) {
+            DF_TRAPS.fetch_add(1, Ordering::Relaxed);
+        }
+        if !crate::arch::kernel_df_clear() {
+            DF_LEAKED.store(true, Ordering::Release);
+        }
     }
     if let Some(pass) = test_done() {
         finish(pass);
@@ -660,6 +701,7 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
         g.current = Some(next);
         g.weaves[next as usize].state = State::Running;
         g.slice_start = crate::time::now();
+        g.wrote_this_slice = false;
         if g.weaves[next as usize].name != crate::userprog::YIELD_NAME {
             g.other_ran = true;
         }
@@ -684,7 +726,11 @@ fn test_done() -> Option<bool> {
             if g.kills > 0 {
                 return Some(false);
             }
-            let ok = proves_preemption(&g.trace[..g.trace_len], &[0, 1, 2, 3]);
+            let ok = proves_preemption(&g.trace[..g.trace_len], &[0, 1, 2, 3])
+                && g.written_slices[..crate::userprog::NAMES.len()]
+                    .iter()
+                    .all(|&n| n >= WRITTEN_SLICES)
+                && g.slices_len >= MIN_PREEMPTED;
             if ok {
                 return Some(true);
             }
@@ -830,6 +876,10 @@ fn record_write(text: &str) {
     if text != g.weaves[id as usize].name {
         g.wrong_name = true;
         return;
+    }
+    if !g.wrote_this_slice {
+        g.wrote_this_slice = true;
+        g.written_slices[id as usize] += 1;
     }
     // Only the looping names count toward the preemption trace.
     if crate::userprog::NAMES.contains(&text) {

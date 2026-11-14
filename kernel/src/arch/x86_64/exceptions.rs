@@ -396,6 +396,9 @@ core::arch::global_asm!(
     "IRQ 254",
     "IRQ 255",
     "isr_common:",
+    // The interrupted code may have left the direction flag set. Compiled Rust
+    // assumes DF = 0 for `rep movs` / `rep stos`; `iretq` restores the old RFLAGS.
+    "cld",
     "push rax",
     "push rcx",
     "push rdx",
@@ -1004,7 +1007,13 @@ core::arch::global_asm!(
     // from an interrupt, with live rcx and r11, so it must leave through `iretq`;
     // `sysretq` is only for the frame this entry built.
     "cmp rax, rsp",
-    "je syscall_same_frame",
+    "jne syscall_by_iret",
+    // `sysretq` to a non-canonical RIP faults in kernel mode with the user's
+    // stack pointer. Take `iretq` unless the return address is in the low half.
+    "mov rcx, [rsp + {rip_off}]",
+    "shr rcx, 47",
+    "jz syscall_same_frame",
+    "syscall_by_iret:",
     "mov rsp, rax",
     "jmp trap_return",
     "syscall_same_frame:",
@@ -1034,6 +1043,7 @@ core::arch::global_asm!(
     user_ss = const USER_SS,
     user_cs = const USER_CS,
     syscall = sym syscall_from_stub,
+    rip_off = const offset_of!(TrapFrame, rip),
 );
 
 extern "C" fn syscall_from_stub(frame: &mut TrapFrame) -> *mut TrapFrame {
@@ -1102,6 +1112,23 @@ pub fn set_kernel_stack(top: u64) {
 
 pub fn set_user_sp(_sp: u64) {}
 
+/// True if the kernel is running with the direction flag clear, as compiled code
+/// requires. The trap entry must guarantee it whatever user mode left in RFLAGS.
+pub fn kernel_df_clear() -> bool {
+    let flags: u64;
+    // SAFETY: reading RFLAGS through the stack has no side effects.
+    unsafe { asm!("pushfq", "pop {0}", out(reg) flags) };
+    flags & RFLAGS_DF == 0
+}
+
+/// True if the trapped user code had the direction flag set.
+pub fn frame_user_df(frame: *mut u8) -> bool {
+    // SAFETY: `frame` is a TrapFrame on a kernel stack.
+    unsafe { (*(frame as *mut TrapFrame)).rflags & RFLAGS_DF != 0 }
+}
+
+const RFLAGS_DF: u64 = 1 << 10;
+
 /// The user stack pointer of the Weave that trapped: the RSP slot of its frame.
 pub fn read_user_sp(frame: *mut u8) -> u64 {
     // SAFETY: `frame` is a TrapFrame on a kernel stack.
@@ -1159,14 +1186,29 @@ pub fn set_syscall_result(frame: *mut u8, value: u64) {
     unsafe { (*(frame as *mut TrapFrame)).rax = value };
 }
 
-/// Saves the boot context and jumps into a user trap frame (`trap_return`).
+/// Saves the boot context and jumps into a user trap frame (`trap_return`). Returns
+/// whether the callee-saved registers came back intact when `resume_boot` returned here.
 ///
 /// # Safety
 /// `frame` is a valid TrapFrame on a kernel stack; `boot` is exclusively owned.
-pub unsafe fn capture_boot_and_enter(frame: *mut u8, boot: *mut BootCtx) {
+pub unsafe fn capture_boot_and_enter(frame: *mut u8, boot: *mut BootCtx) -> bool {
+    let restored: u64;
     // SAFETY: per the function contract; `trap_return` expects the frame at RSP.
     unsafe {
         asm!(
+            // Park the caller's callee-saved registers on the stack and put known
+            // values in their place, so that the return through `resume_boot` can be
+            // checked: every one of them must come back holding its canary.
+            "push rbx",
+            "push r12",
+            "push r13",
+            "push r14",
+            "push r15",
+            "mov rbx, {c} + 1",
+            "mov r12, {c} + 2",
+            "mov r13, {c} + 3",
+            "mov r14, {c} + 4",
+            "mov r15, {c} + 5",
             "lea rax, [rip + 2f]",
             "mov [rdi], rax",
             "mov [rdi + 8], rsp",
@@ -1179,16 +1221,40 @@ pub unsafe fn capture_boot_and_enter(frame: *mut u8, boot: *mut BootCtx) {
             "mov rsp, rsi",
             "jmp rdx",
             "2:",
+            "xor eax, eax",
+            "cmp rbx, {c} + 1",
+            "jne 3f",
+            "cmp r12, {c} + 2",
+            "jne 3f",
+            "cmp r13, {c} + 3",
+            "jne 3f",
+            "cmp r14, {c} + 4",
+            "jne 3f",
+            "cmp r15, {c} + 5",
+            "jne 3f",
+            "mov eax, 1",
+            "3:",
+            "pop r15",
+            "pop r14",
+            "pop r13",
+            "pop r12",
+            "pop rbx",
+            c = const BOOT_CANARY,
             in("rdi") boot,
             in("rsi") frame,
             in("rdx") trap_return,
+            lateout("rax") restored,
             // Control comes back at `2:` from `resume_boot`, out of a trap handler:
-            // only RSP and the callee-saved registers saved above are as we left
-            // them, so every caller-saved register (rax included) is clobbered.
+            // only RSP and the callee-saved registers are as we left them, so every
+            // caller-saved register is clobbered.
             clobber_abi("C"),
         );
     }
+    restored == 1
 }
+
+/// Base of the values parked in the callee-saved registers while Weaves run.
+const BOOT_CANARY: u64 = 0x5EED_1000;
 
 /// Restores the boot context saved by [`capture_boot_and_enter`].
 ///

@@ -684,6 +684,30 @@ fit an existing milestone. No design is chosen yet. Implementation waits until
 after the M12 desktop, and typically until after M22, unless a later plan
 finds a natural home. See the post-M22 note in AGENTS.md part 9.
 
+## 2026-11-14 D53: The kernel clears the direction flag; three tests made certain
+The fourth independent review gave T6 and T7 a 4.
+- **Direction flag.** `isr_common` on x86-64 did not clear DF. Compiled Rust
+  assumes DF = 0 for `rep movs` / `rep stos`, so a user Weave could run `std`,
+  get preempted or fault, and make the kernel copy memory backwards. The entry
+  now starts with `cld` (the `syscall` path already masks DF through SFMASK).
+  The x86-64 loop program spins with DF set and the crash and fault programs
+  set it before they fault; the kernel checks its own DF on every trap from
+  user mode and the tests require that at least one trap really came with DF
+  set. Removing the `cld` fails `weaves` and `weave-crash`.
+- **Shared user stack.** With one stack for all Weaves, 2 of 41 runs passed
+  on AArch64: the name was back in a register before the preemption hit, and
+  the test stopped at the first proof of preemption. Options: (a) more runs,
+  (b) keep the name only on the user stack for the whole life of the Weave and
+  require every Weave to write in three separate slices. Choice: (b). With the
+  sabotage, 100 of 100 runs now fail (50 per architecture).
+- **Boot context.** `capture_boot_and_enter` parks the caller's callee-saved
+  registers on the stack, loads canaries, and checks them when `resume_boot`
+  returns. A `resume_boot` that skips the restore fails every Weave test on
+  both architectures (it passed all four on x86-64 before).
+- `sysretq` is only used for a return address in the low canonical half;
+  anything else leaves through `iretq`. Not reachable in M3, needed in M4.
+- The quantum check needs at least 8 preempted slices (it had 4).
+
 ## 2026-11-14 Deferred: Text to speech (next to the assistant)
 Oliver asked that TTS be recorded as a deferred idea beside the on-device
 assistant. It is not a milestone and does not steer M4–M22. Reference

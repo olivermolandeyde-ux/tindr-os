@@ -5,10 +5,14 @@
 //! page; every program is position independent (relative branches and PC-relative
 //! string addresses only). The syscall number is in rax (x86-64) or x8 (AArch64).
 //!
-//! - **loop**: entered with a string pointer and length in r12/r13 (x19/x20), writes
-//!   it, then keeps both only on its user stack (the registers are zeroed) while it
-//!   spins in user mode so the 10 ms tick can preempt, reloads them, and repeats. A
-//!   wrong or shared user stack therefore shows as a fault or as another Weave's name.
+//! - **loop**: entered with a string pointer and length in r12/r13 (x19/x20). It
+//!   pushes both to its user stack once, zeroes the registers, and from then on reads
+//!   them from the stack for every `write`, spinning in user mode in between so the
+//!   10 ms tick can preempt. The name lives only on the stack, so a wrong stack faults
+//!   and a stack shared with another Weave makes it write that Weave's name. On x86-64
+//!   it spins with the direction flag set, so the timer interrupt enters the kernel
+//!   with DF = 1.
+//! - On x86-64 the crash and fault programs also set the direction flag first.
 //! - **crash**: one undefined instruction.
 //! - **probe**: calls `write` with an unmapped pointer and with a kernel pointer and
 //!   checks for `ERR_FAULT` both times, makes an unknown syscall and checks for the
@@ -55,23 +59,25 @@ core::arch::global_asm!(
     ".globl USER_PROBE_START, USER_PROBE_END, USER_FAULT_START, USER_FAULT_END",
     ".globl USER_YIELD_START, USER_YIELD_END",
     "USER_LOOP_START:",
-    "mov eax, {write}",
-    "mov rdi, r12",
-    "mov rsi, r13",
-    "syscall",
-    "push r12",
     "push r13",
+    "push r12",
     "xor r12d, r12d",
     "xor r13d, r13d",
+    "user_loop_again:",
+    "mov eax, {write}",
+    "mov rdi, [rsp]",
+    "mov rsi, [rsp + 8]",
+    "syscall",
+    "std",
     "mov ecx, 4000000",
     "user_loop_spin:",
     "dec rcx",
     "jnz user_loop_spin",
-    "pop r13",
-    "pop r12",
-    "jmp USER_LOOP_START",
+    "cld",
+    "jmp user_loop_again",
     "USER_LOOP_END:",
     "USER_CRASH_START:",
+    "std",
     "ud2",
     "USER_CRASH_END:",
     "USER_PROBE_START:",
@@ -109,6 +115,7 @@ core::arch::global_asm!(
     ".ascii \"probe-bad\"",
     "USER_PROBE_END:",
     "USER_FAULT_START:",
+    "std",
     "xor eax, eax",
     "mov byte ptr [rax], al",
     "USER_FAULT_END:",
@@ -143,20 +150,19 @@ core::arch::global_asm!(
     ".globl USER_PROBE_START, USER_PROBE_END, USER_FAULT_START, USER_FAULT_END",
     ".globl USER_YIELD_START, USER_YIELD_END",
     "USER_LOOP_START:",
-    "mov x8, #{write}",
-    "mov x0, x19",
-    "mov x1, x20",
-    "svc #0",
     "stp x19, x20, [sp, #-16]!",
     "mov x19, #0",
     "mov x20, #0",
+    "user_loop_again:",
+    "mov x8, #{write}",
+    "ldp x0, x1, [sp]",
+    "svc #0",
     "movz x2, #0x0900",
     "movk x2, #0x3D, lsl #16", // 4_000_000
     "user_loop_spin:",
     "subs x2, x2, #1",
     "b.ne user_loop_spin",
-    "ldp x19, x20, [sp], #16",
-    "b USER_LOOP_START",
+    "b user_loop_again",
     "USER_LOOP_END:",
     "USER_CRASH_START:",
     "udf #0",

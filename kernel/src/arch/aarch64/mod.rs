@@ -202,9 +202,10 @@ pub unsafe fn enter_higher_half(stack_base: u64, stack_end: u64, image_lo: u64, 
 }
 
 pub use exceptions::{
-    BootCtx, build_user_frame, capture_boot_and_enter, init_user_mode, probe_exec, probe_write,
-    raise_exception_fault_test, raise_exception_screen_test, read_user_sp, resume_boot,
-    set_kernel_stack, set_syscall_result, set_user_sp, syscall_args,
+    BootCtx, build_user_frame, capture_boot_and_enter, frame_user_df, init_user_mode,
+    kernel_df_clear, probe_exec, probe_write, raise_exception_fault_test,
+    raise_exception_screen_test, read_user_sp, resume_boot, set_kernel_stack, set_syscall_result,
+    set_user_sp, syscall_args,
 };
 
 /// Flushes the TLB for one page.
