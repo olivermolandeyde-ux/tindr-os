@@ -708,6 +708,33 @@ The fourth independent review gave T6 and T7 a 4.
   anything else leaves through `iretq`. Not reachable in M3, needed in M4.
 - The quantum check needs at least 8 preempted slices (it had 4).
 
+## 2026-11-15 D54: Oliver's HTML simulation is the reference for the desktop
+Oliver: the desktop must look and behave exactly like his simulation,
+`design/reference/tindr-os-elfanto.html` (Tindr OS 0.4). It is the reference
+for the desktop milestone (today M12, "Skrivebord og apper"); colours, gloss
+and layout are not adjusted to taste. Screenshots at 1440×900 are in
+`design/reference/screens/`, and `design/reference/README.md` lists what the
+file contains and where Tindr cannot copy it directly (Apple emoji, the `⌘`
+glyph, Consolas, the weight-200 clock).
+- Desktop goldens are judged against these screenshots. They cannot be
+  byte-equal: the reference is a browser rendering, and Tindr draws with its
+  own engine. The desktop milestone plan sets the comparison (layout and
+  colours measured per region with a stated tolerance), and the tolerance is
+  written down before the first desktop golden, not tuned to make a run pass.
+- **Metal Honey** is Oliver's name for the signature effect: on close and
+  minimise the window melts and runs in glossy titanium threads down into its
+  dock icon, and opening plays it backwards. The simulation draws it on a
+  canvas filtered by SVG `#honey` (blur, alpha threshold, blur, diffuse and
+  specular lighting). Tindr has no browser and no GPU driver, so Metal Honey
+  is its own task in the desktop milestone: implemented in Tindr's vector
+  library with the same stages and the same look, with a frames-per-second
+  target set in that plan. The look is never weakened to reach the frame
+  rate; a trade-off, if one is needed, is written here first.
+- The screenshots were taken with macOS WebKit, because Chrome is not
+  installed on this Mac. If Oliver views the file in another browser, the
+  SVG lighting may look different (it looks fairly white and flat in WebKit);
+  `docs/NEEDS-OLIVER.md` asks which browser is the reference.
+
 ## 2026-11-14 Deferred: Text to speech (next to the assistant)
 Oliver asked that TTS be recorded as a deferred idea beside the on-device
 assistant. It is not a milestone and does not steer M4–M22. Reference
