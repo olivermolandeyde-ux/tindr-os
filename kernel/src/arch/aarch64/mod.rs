@@ -7,7 +7,7 @@ mod exceptions;
 pub mod gic;
 mod mmu;
 
-pub const NAME: &str = "aarch64";
+pub const NAME: &str = "AArch64";
 /// The line at the bottom of the boot screen.
 pub const CAPTION: &str = concat!("Tindr ", env!("CARGO_PKG_VERSION"), " · AArch64");
 
@@ -79,6 +79,23 @@ pub fn enable_interrupts() {
     unsafe { asm!("msr daifclr, #2", options(nomem, nostack, preserves_flags)) };
 }
 
+/// Masks IRQs on this CPU and returns whether they were enabled before.
+pub fn irq_save() -> bool {
+    let daif: u64;
+    // SAFETY: reading DAIF and setting the I bit only delays interrupts.
+    unsafe {
+        asm!("mrs {0}, daif", "msr daifset, #2", out(reg) daif, options(nomem, nostack, preserves_flags))
+    };
+    daif & (1 << 7) == 0
+}
+
+/// Undoes [`irq_save`]: unmasks IRQs only if they were enabled before.
+pub fn irq_restore(was_enabled: bool) {
+    if was_enabled {
+        enable_interrupts();
+    }
+}
+
 /// Parks the CPU until the next interrupt (then returns with IRQs enabled).
 pub fn wait_for_interrupt() {
     // SAFETY: WFI wakes on the timer PPI; IRQs must be unmasked.
@@ -89,9 +106,9 @@ pub fn wait_for_interrupt() {
 ///
 /// # Safety
 /// See [`mmu::switch_to_identity_map`].
-pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
+pub unsafe fn switch_to_identity_map(uart_mmio: Option<u64>) -> Result<(), &'static str> {
     // SAFETY: forwarded to `mmu::switch_to_identity_map`, which documents the contract.
-    unsafe { mmu::switch_to_identity_map() }
+    unsafe { mmu::switch_to_identity_map(uart_mmio) }
 }
 
 /// Installs the exception vector table (D30).
@@ -107,12 +124,89 @@ pub unsafe fn init_exceptions() {
 ///
 /// # Safety
 /// See [`exceptions::activate_own_tables`].
-pub unsafe fn activate_own_tables(root: u64) -> Result<(), &'static str> {
+pub unsafe fn activate_own_tables(low: u64, high: u64) -> Result<(), &'static str> {
     // SAFETY: forwarded to `exceptions::activate_own_tables`, which documents the contract.
-    unsafe { exceptions::activate_own_tables(root) }
+    unsafe { exceptions::activate_own_tables(low, high) }
 }
 
-pub use exceptions::{probe_exec, probe_write, raise_exception_screen_test};
+/// Jumps to the high alias of the next instruction and rebases the boot stack so
+/// return addresses and spilled kernel pointers follow.
+///
+/// # Safety
+/// Both the identity and the high alias of the kernel and this stack are mapped.
+/// Interrupts are masked. `stack_base..stack_end` and `image_lo..image_hi` are
+/// the low (physical) addresses of the boot stack and the kernel image.
+pub unsafe fn enter_higher_half(stack_base: u64, stack_end: u64, image_lo: u64, image_hi: u64) {
+    let off = tindr_paging::DIRECT_OFFSET;
+    let mut fp: u64;
+    // SAFETY: reading the frame pointer to walk the boot stack.
+    unsafe {
+        core::arch::asm!("mov {}, x29", out(reg) fp, options(nomem, nostack, preserves_flags))
+    };
+    while fp >= stack_base && fp.saturating_add(16) <= stack_end && fp & 7 == 0 {
+        let frame = fp as *mut u64;
+        // SAFETY: `fp` is a 16-byte frame on the boot stack (x29, x30).
+        let (prev, ret) = unsafe { (frame.read(), frame.add(1).read()) };
+        if ret >= image_lo && ret < image_hi {
+            // SAFETY: same frame, the saved return address slot.
+            unsafe { frame.add(1).write(ret + off) };
+        }
+        if prev >= stack_base && prev < stack_end && prev & 7 == 0 {
+            // SAFETY: same frame, the saved frame-pointer slot.
+            unsafe { frame.write(prev + off) };
+            fp = prev;
+        } else {
+            break;
+        }
+    }
+
+    // Lift interior pointers to boot-stack locals (e.g. &mem stored in acpi).
+    let mut sp: u64;
+    // SAFETY: reading the stack pointer to walk the boot stack.
+    unsafe {
+        core::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags))
+    };
+    let mut p = sp.max(stack_base) & !7;
+    while p + 8 <= stack_end {
+        let slot = p as *mut u64;
+        // SAFETY: `p` is an 8-byte-aligned word on the boot stack.
+        let v = unsafe { slot.read() };
+        if (v >= stack_base && v < stack_end) || (v >= image_lo && v < image_hi) {
+            // SAFETY: same slot; the word is a pointer into the boot stack or
+            // the kernel image (a spilled &'static, a return address, or similar).
+            unsafe { slot.write(v + off) };
+        }
+        p += 8;
+    }
+
+    // SAFETY: the high alias of this function is mapped; we only change PC, SP and x29.
+    unsafe {
+        core::arch::asm!(
+            "adr {tmp}, 2f",
+            "add {tmp}, {tmp}, {off}",
+            "br {tmp}",
+            "2:",
+            "add sp, sp, {off}",
+            "cmp x29, {lo}",
+            "b.lo 3f",
+            "cmp x29, {hi}",
+            "b.hs 3f",
+            "add x29, x29, {off}",
+            "3:",
+            off = in(reg) off,
+            lo = in(reg) stack_base,
+            hi = in(reg) stack_end,
+            tmp = out(reg) _,
+        );
+    }
+}
+
+pub use exceptions::{
+    BootCtx, build_user_frame, capture_boot_and_enter, frame_user_df, init_user_mode,
+    kernel_df_clear, probe_exec, probe_write, raise_exception_fault_test,
+    raise_exception_screen_test, read_user_sp, resume_boot, set_kernel_stack, set_syscall_result,
+    set_user_sp, syscall_args,
+};
 
 /// Flushes the TLB for one page.
 pub fn invalidate_page(_va: u64) {
@@ -137,4 +231,9 @@ pub fn invalidate_page(_va: u64) {
             );
         }
     }
+}
+
+/// Drops every TLB entry at the current exception level.
+pub fn flush_tlb() {
+    invalidate_page(0);
 }

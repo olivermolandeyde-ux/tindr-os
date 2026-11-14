@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A minimal spin lock. Correct on any number of CPUs; M1 runs on one CPU with interrupts
-//! masked, so it never actually spins yet.
+//! A minimal spin lock. Correct on any number of CPUs.
+//!
+//! [`SpinLock`] leaves interrupts alone and is for state no interrupt handler touches.
+//! State that a handler also takes (the scheduler) lives in an [`IrqSpinLock`], whose
+//! only way in masks local interrupts for as long as the guard lives: otherwise a
+//! handler that interrupts the holder on the same CPU spins forever. The type makes
+//! the unmasked lock unreachable for such state, so the rule cannot be forgotten at
+//! one call site.
 
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
@@ -31,7 +37,19 @@ impl<T> SpinLock<T> {
         {
             core::hint::spin_loop();
         }
-        Guard { lock: self }
+        Guard {
+            lock: self,
+            irq: None,
+        }
+    }
+
+    /// Masks local interrupts, then takes the lock. The guard restores the previous
+    /// interrupt state after it releases the lock, so nested guards unwind correctly.
+    fn lock_irq(&self) -> Guard<'_, T> {
+        let was_enabled = crate::arch::irq_save();
+        let mut g = self.lock();
+        g.irq = Some(was_enabled);
+        g
     }
 
     /// Takes the lock only if it is free (used by the panic path, which must never deadlock).
@@ -39,13 +57,18 @@ impl<T> SpinLock<T> {
         self.locked
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .ok()
-            .map(|_| Guard { lock: self })
+            .map(|_| Guard {
+                lock: self,
+                irq: None,
+            })
     }
 }
 
 #[derive(Debug)]
 pub struct Guard<'a, T> {
     lock: &'a SpinLock<T>,
+    /// `Some(state)` when `lock_irq` masked interrupts; restored on drop.
+    irq: Option<bool>,
 }
 
 impl<T> Deref for Guard<'_, T> {
@@ -66,5 +89,23 @@ impl<T> DerefMut for Guard<'_, T> {
 impl<T> Drop for Guard<'_, T> {
     fn drop(&mut self) {
         self.lock.locked.store(false, Ordering::Release);
+        if let Some(was_enabled) = self.irq {
+            crate::arch::irq_restore(was_enabled);
+        }
+    }
+}
+
+/// A spin lock for state that interrupt handlers also use. It can only be taken with
+/// local interrupts masked; the guard restores the previous interrupt state.
+#[derive(Debug)]
+pub struct IrqSpinLock<T>(SpinLock<T>);
+
+impl<T> IrqSpinLock<T> {
+    pub const fn new(value: T) -> Self {
+        Self(SpinLock::new(value))
+    }
+
+    pub fn lock(&self) -> Guard<'_, T> {
+        self.0.lock_irq()
     }
 }

@@ -44,8 +44,10 @@ pub fn kernel_boot(
     if !inside(me, kind::LOADER_DATA) {
         return Err("BootInfo is not inside loader-data memory");
     }
+    let here_va = kernel_boot as *const () as u64;
+    let here_pa = tindr_paging::phys_from_virt(here_va).unwrap_or(here_va);
     let here = Range {
-        base: kernel_boot as *const () as u64,
+        base: here_pa,
         size: 1,
     };
     if !bi.kernel_image.contains(&here) {

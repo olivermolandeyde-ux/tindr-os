@@ -1,8 +1,8 @@
 STATUS: CONTINUE
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-- **Milepæl:** M2 Minne og avbrudd er ferdig: alle 13 oppgaver krysset av, `just ci` grønn (36 QEMU-kjøringer på begge arkitekturer, 170 vertstester), rapport med karakterer i `docs/reports/m2.md` (alle 5 eller 6). Merges til `main` og tagges `m2`.
-- **Oppgave:** M3 Weaves og syscalls (se `docs/milestones/m3.md` når den er skrevet).
-- **Sist gjort:** Uavhengig gjennomgang av M2. Alle oppgaver minst 5. Bevisst sabotasje (allokator, heap, W^X, unntak, tidtaker, oppstartssøyle/logo) ble fanget. Følg i M3: ikke bake `timer: failed` inn i ARM64 `screen-log`-gullbildet (gi kjernen et device tree uten UART); unngå hardkodede QEMU-MMIO-vinduer i `EXTRA_DEVICE`.
-- **Neste steg:** Lag gren `milestone-3` fra `main`, skriv M3-planen og start med høy halvdel, brukermodus og Weaves.
-- **Blokkert:** Ingenting. Merk: på denne maskinen kjøres QEMU-kommandoer som `sg pulse-access -c "just ci"` for å få KVM (se docs/toolchain.md). ARM64 kjører under TCG (tall merkes «estimert»).
+- **Milepæl:** M3 er ferdig og tagget `m3` (vurdering 5: T5 5, alle andre 6). Neste: M4 Tasks, Gates, Ledger, Registry på `milestone-4`.
+- **Oppgave:** M4 T1 (oppfølging fra M3: FP/SIMD ved bytte, tomgangs-Weave, blokkering, NMI-stakk, SError/FIQ, vaktsider, ingen stakk-løfting), pluss de to tvilspunktene fra vurdering 5 (strammere kvantumbånd, AArch64 SP_EL1-invariant).
+- **Sist gjort:** M3 merget til `main` og tagget. På `milestone-4`: plan (`docs/milestones/m4.md`), `tindr-ledger` (T2) og `tindr-gate` (T5) med vertstester og fuzz.
+- **Neste steg:** M4 T1, så T3 (egne adresserom).
+- **Blokkert:** Ingenting. Åpent hos Oliver: Varde-endringen i AGENTS.md (hvilket veikart teksten gjelder), bakgrunnsbildets rettigheter og hvilken nettleser som er designfasit (`docs/NEEDS-OLIVER.md`).

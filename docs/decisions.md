@@ -382,6 +382,8 @@ known pattern into the general-purpose registers and executes `ud2` (x86-64,
 vector 6) or `udf #0` (AArch64, ESR `0x0200_0000`). The screen shows that
 fixture, with `pc` as an offset of 0 from the probe. The serial log has the
 real registers. Host and QEMU goldens stay bit-identical (D21).
+Superseded by D40: the screen now shows the live values, and the golden
+compare masks only the load-dependent glyph rectangles.
 
 ## 2026-11-12 D34: Fjord Sans is the primary face, flattened at build time
 Oliver designed Fjord Sans (Thin 100, Regular 400, Bold 700) as a CFF typographic
@@ -424,3 +426,331 @@ bar (D21). The MADT GICC field offsets in `tindr-acpi` are those of ACPI 6.5
 earlier T8 offsets were 4 bytes off and only matched the host fixture, which
 is updated.
 
+
+## 2026-11-12 D36: A UART-less device tree is a copy the loader hides, not QEMU `-dtb`
+The aarch64 `screen-log` test needs a machine with no console UART but with a
+GIC and a generic timer. Options: (a) pass a hidden-console tree with QEMU
+`-dtb` (M2; UEFI ignores `-dtb`, so the kernel never saw the tree and the
+golden recorded `timer: failed`), (b) ignore `/chosen/stdout-path` in the
+kernel when a test flag is set, (c) have tindr-boot copy the firmware device
+tree (`virt,acpi=off`) into loader data, rename the console properties in that
+copy (`stdout-path` → `hidden-path`, same length), and hand the copy over.
+Choice: (c). The command line `console=none` requests it. The UART node, GIC
+and timer stay. Goldens must not bake in a firmware or timer failure.
+
+
+## 2026-11-12 D37: Device MMIO is mapped only from firmware tables
+M2 mapped a hardcoded `EXTRA_DEVICE` list of QEMU windows (I/O APIC, HPET,
+LAPIC, a 16 MiB GIC range, a 2 MiB PL011 range) so the timer could come up
+even if the UEFI memory map omitted them. The M2 review asked that those
+defaults go away. Options: (a) keep the list as a fallback, (b) map only
+addresses named by the MADT, the HPET table, the device tree, SPCR/UART
+discovery and the GOP framebuffer. Choice: (b). `paging::firmware_devices`
+collects those windows; `paging::switch` maps just that list. A later
+`map_mmio` can still add a window discovered after the switch.
+
+## 2026-11-12 D38: One direct-map offset on both architectures
+The kernel's high virtual alias of a physical address is `pa + 0xFFFF_8000_0000_0000`.
+That is the start of the x86-64 canonical higher half. AArch64's TTBR1 region
+starts earlier (`0xFFFF_0000_0000_0000` with T1SZ=16), but the same offset is
+used so kernel code can convert with one constant. Options: (a) a different
+offset per architecture, (b) this shared offset. Choice: (b). Physical addresses
+above 128 TiB have no high alias. On AArch64 the high half lives in a TTBR1
+root, not in the TTBR0 tree, so a low VA cannot alias the direct map.
+
+## 2026-11-12 D39: User-visible architecture names are x86-64 and AArch64
+Screens, serial logs, new documentation and any user-visible filename use
+one spelling: **x86-64** and **AArch64**. Options: (a) keep the rustc target
+spellings `x86_64` / `aarch64` everywhere, (b) this pair, (c) "x86_64" and
+"ARM64". Choice: (b). Rustc targets, crate paths and golden *directories*
+(`docs/golden/x86_64/`, `docs/golden/aarch64/`) stay as they are: they are
+not user-visible names. `arch::NAME` (the kernel banner) and `Arch::label`
+follow (b).
+
+## 2026-11-12 D40: Exception goldens are a real QEMU trap; only value glyphs are masked
+D33 hid RIP/CR2 and ELR/FAR behind a fixture with `pc = 0` and `addr = 0`,
+and put the AArch64 ESR in the "Vektor" tile, so an external review scored
+the M2 exception screen 3/6. Options: (a) load the kernel at a fixed known
+address so every hex is stable, (b) show the live frame, capture the official
+golden from a real trap in QEMU, and mask only the exact value-glyph
+rectangles that depend on the load address or the live stack, while serial
+asserts the exact real values. Choice: (b). The committed golden therefore
+shows the real RIP/ELR, RSP/SP, RFLAGS/SPSR and (on a page fault / data
+abort) CR2/FAR — not zeros. Those load-dependent glyphs, and for a live
+data abort the ISS hex plus the `esr` register (translation-level bits can
+vary), are the only pixels that may differ between QEMU runs and the host
+renderer, which draws placeholders in the same boxes. Every other pixel
+must still match bit-for-bit (D21). Vector, the documented fault address
+`0x0000_0BAD_CAFE_0000`, preloaded GPRs, CS/SS, and the ESR class (EC and
+its ARM name) stay unmasked. `TINDR_BLESS=1 cargo xtask check` must not
+overwrite these goldens from the host renderer; they are blessed with
+`TINDR_BLESS=1 cargo xtask test <arch> exception-screen` and
+`exception-fault`. The AArch64 "Vektor" tile is the VBAR slot (typically
+`0x200` for Current EL, SPx, Synchronous); ESR is its own strip, decoded
+into EC and ISS. EC 0x00 is named "ukjent årsak" (the Architecture's
+Unknown reason), which is what `udf` produces; the stop title stays
+"Udefinert instruksjon". The register grid shows rip, rflags, cr2, cs and
+ss on x86-64, and x0–x30, sp, elr, spsr, esr and far on AArch64.
+
+## 2026-11-12 D41: Lift ELF RELATIVE relocations before dropping the low identity
+The kernel is a static PIE. tindr-boot applies `RELATIVE` relocations at the
+physical load address, so `.data`, the GOT and RELRO hold absolute low
+pointers. The higher-half trampoline rebases return addresses and spilled
+stack pointers, but not those slots. Options: (a) keep the low identity of
+the kernel image so the leftover pointers still work, (b) walk every word
+in the image and add the direct-map offset to values that look like kernel
+addresses, (c) re-apply each ELF `RELATIVE` relocation as
+`load_bias + addend + DIRECT_OFFSET` while both aliases are mapped, then
+unmap the low identity and flush the TLB. Choice: (c). The lift runs after the kernel has jumped to the high alias, while the
+low identity is still mapped. GNU_RELRO is remapped writable for that
+write, then restored to `KERNEL_RO`, and the low identity is unmapped. Call return addresses are not ELF
+relocations, so the trampoline still lifts the frame chain and any
+remaining low image pointers on the boot stack. Physical addresses of RAM,
+the framebuffer and MMIO are not relocations and stay identity-mapped.
+
+## 2026-11-12 D42: User region, syscall ABI and the 10 ms Weave quantum
+User Weaves live in a low canonical / TTBR0 window at `0x0000_0040_0000_0000`,
+well above the identity map of RAM and below the higher half, so user pages
+never overlap kernel identity or the direct map. Options: (a) identity-map
+allocated frames with the user bit (would make those physical addresses
+user-accessible), (b) this separate low window, kernel-only flags on RAM.
+Choice: (b). The same image is mapped for every looping Weave; each has its
+own user stack. Syscall numbers are `write` = 0, `yield` = 1, `exit` = 2,
+with arguments in rdi/rsi/rdx and x0–x2, and the number in rax / x8. An
+unknown number returns `u64::MAX` and does not panic. The preemption quantum
+is 10 ticks of the 1 kHz timer (10 ms). A timer IRQ from user mode may switch
+Weaves; a syscall that is not `yield`/`exit` only switches if the quantum has
+expired. A fault taken from CPL 3 / EL0 kills that Weave and is not the
+exception screen.
+
+## 2026-11-12 D43: The scheduler lock masks interrupts; the scheduler starts last
+The independent M3 review found a deadlock (T11, 3/6): the timer IRQ took
+`SCHED.lock()` while `spawn` / `enter_first` held it on the same CPU, and
+`STARTED` was set before any Weave existed. Options: (a) keep the plain lock
+and defer every switch from the IRQ to a "safe point" through atomic flags,
+(b) make every `SpinLock` mask interrupts, (c) add `SpinLock::lock_irq`, which
+masks local interrupts for the life of the guard and restores the previous
+state on drop, and use it for all scheduler state. Choice: (c). (a) leaves the
+rule "never take this lock with interrupts on" unenforced, and the IRQ still
+has to read the queue to switch. (b) would also mask interrupts while the log
+or the screen is drawn, which costs ticks (`qemu:timer` counts them) for locks
+no handler takes. With (c) the rule is in one place. Second half of the fix:
+`STARTED` is set only in `enter_first`, with interrupts masked, after every
+Weave is spawned and right before the boot context is saved; the first
+exception return unmasks them. That also closes a second window: an IRQ
+between restoring ELR/SPSR and `eret` would have overwritten both.
+`capture_boot_and_enter` now declares the C ABI's caller-saved registers
+clobbered, because control returns to it from a trap handler.
+
+## 2026-11-12 D44: A switched syscall returns through the interrupt-return path
+On x86-64 the syscall stub returned every frame with `sysretq`, which loads
+RIP from rcx and RFLAGS from r11. A frame saved by a timer interrupt has live
+rcx and r11 (the looping Weave counts down in rcx), so resuming it that way
+corrupts both. It did not show in `qemu:weaves` because those Weaves only
+switch from the IRQ path; `exit` and `yield` switch from a syscall. Options:
+(a) always leave through `iretq`, (b) `sysretq` for the frame this entry
+built and `iretq` whenever the scheduler hands back another frame. Choice:
+(b): the common case keeps the fast path, and a foreign frame is never
+assumed to be syscall-shaped. `qemu:syscalls` covers it (the probe exits
+while the looping Weave is preempted mid-spin).
+
+## 2026-11-12 D45: User test programs are assembled, not pasted as bytes
+The M3 user programs were hand-encoded byte arrays. Options: (a) keep the
+bytes, (b) `global_asm!` blocks in `.rodata` that the kernel copies into the
+user text page, (c) separate ELF files on the ESP. Choice: (b) for M3. The
+assembler checks the encoding and the programs can use labels and
+PC-relative strings; (c) is M4, where ELF loading and per-Task address
+spaces arrive together.
+
+## 2026-11-12 D46: Only firmware-described windows may become device memory
+`paging::map_mmio` used to map any address it was given. It now refuses a
+window that is not inside one recorded from firmware (MADT, HPET, device
+tree, the console UART, the framebuffer, or an MMIO descriptor of the UEFI
+memory map). `test=paging` walks the low half and fails if a device mapping
+lies outside those windows, checks that the page after a window faults, and
+that `map_mmio` refuses it. The early AArch64 identity map no longer knows
+the QEMU PL011 address: it takes the console UART base that ACPI or the
+device tree gave.
+
+## 2026-11-12 D47: The x86-64 tick is a one-shot timer with absolute deadlines
+On the Mac host x86-64 runs under TCG, and `qemu:timer` counted 160 ticks in
+200 ms: a free-running periodic LAPIC count drops every tick that is delivered
+more than a period late. (On the first host x86-64 only ever ran under KVM, so
+this was never seen; AArch64 had the same problem under TCG and was fixed with
+CVAL in M2.) Options: (a) widen the 2 % bound for TCG, (b) derive the tick
+count from the reference clock inside the handler, (c) arm the LAPIC timer
+one-shot on every tick for the next deadline, where deadlines advance by
+exactly 1 ms on the HPET / PM-timer line. Choice: (c). (a) weakens a test.
+(b) makes `qemu:timer` compare the clock with itself. With (c) every tick is
+still a real interrupt, a late one shortens the next wait, and delayed ticks
+are delivered back to back instead of lost. The log line keeps its wording
+("LAPIC periodic 1 kHz"): the tick is periodic, the hardware mode is one-shot.
+Measured after the change: 202 ticks in 201.0 ms under TCG.
+
+## 2026-11-12 D48: The low kernel identity really is dropped, and a test proves it
+The new check in `test=paging` (write kernel data through its low physical
+address, expect a fault) failed on x86-64. Cause: `enter_higher_half` lifts
+every boot-stack word that looks like a kernel-image address, and the saved
+`image_lo` is one, so `drop_low_kernel` walked an empty range, unmapped
+nothing, and logged success. AArch64 happened to keep the value in a register.
+Fix: the range is read again after the jump (volatile, so a spilled copy is
+not reused), a non-low or empty range is an error, unmapping zero bytes is an
+error, a leaf that straddles the image edge is an error, and the range is
+re-walked afterwards. `flush_tlb` on x86-64 now toggles CR4.PGE so global
+entries go too. The stack-lifting heuristic itself stays for now; replacing
+it with a boot stack that is entered at its high alias from the start is a
+candidate for M4, when the early entry path is touched for ELF loading.
+
+## 2026-11-12 D49: Host-dependent values stay out of the on-screen log
+The AArch64 `screen-log` golden showed `GICv2 GICD 0x8000000 ... CNTFRQ
+62500000 Hz`. Those are properties of QEMU under TCG. On the Mac the same
+guest runs under hvf with a GICv3 and a 24 MHz counter, so the golden could
+not match although the kernel was right. Options: (a) force `gic-version=2`
+(the counter frequency still differs), (b) one golden per host, (c) keep the
+on-screen lines to what is true on every host and print the details on serial
+only. Choice: (c), the same rule the memory line already follows. Screen:
+`interrupt: GIC online (device tree)` and `timer: generic timer, 1 kHz`.
+Serial adds one line with the GIC version, addresses, GSIV and CNTFRQ. The
+AArch64 `screen-log` golden is re-blessed from the host renderer (D21). A
+useful side effect: CI on the Mac now exercises the GICv3 path, which the
+first host never ran.
+
+## 2026-11-12 D50: Page protection changes in place, never by unmap and map
+`remap_relro` unmapped the RELRO pages and mapped them again with new flags.
+RELRO holds the GOT and vtables, which the mapping code itself reads, so any
+TLB miss inside that window was a translation fault in the kernel. TCG's soft
+TLB hid it; under hvf, after the kernel image grew by a few hundred bytes,
+every AArch64 boot hung there. Options: (a) keep unmap/map and hope the TLB
+holds, (b) copy the needed data out first, (c) a `Mapper::protect` that
+rewrites the leaf from one valid entry to another in a single write, followed
+by a TLB invalidate. Choice: (c). Same page and size, only the access bits
+change, so no break-before-make is needed on AArch64. The host test records
+every slot write and fails if `protect` ever writes anything but the new leaf.
+
+## 2026-11-12 D51: The second M3 review: tests must prove the claim
+The second independent review gave T9 and T11 a 4: `yield` was never executed,
+`weave-crash` passed with three innocent Weaves killed, and reverting D43
+failed only one run in twenty. Changes:
+- `qemu:syscalls` has a third Weave that writes and yields in a loop. The test
+  fails if it writes twice without the scheduler running another Weave in
+  between, and needs three rounds.
+- `qemu:weave-crash` has two faulting Weaves (undefined instruction and a store
+  to address 0). Exactly those two must be dead, and all four looping Weaves
+  must write again after the second kill.
+- `IrqSpinLock` is a type whose only lock masks interrupts; `SCHED` is one, so
+  a plain lock on scheduler state no longer compiles. New `qemu:sched-lock`
+  checks the D43 rules directly: the scheduler is off until the first Weave is
+  entered, and while the lock is held for 5 ms with the scheduler forced on, no
+  tick is delivered. Without masking that is a certain hang, not a race.
+- Removed from `tindr-sched`: `Quantum` and `RunQueue::rotate`, host-tested but
+  never used by the kernel (the tick counts in an atomic so it stays lock
+  free). The quantum is tested where it runs, in `qemu:weaves`.
+- `write` returns `ERR_FAULT` for a bad buffer instead of reusing
+  `ERR_UNKNOWN`; `map_user` refuses a page that is already mapped.
+Left as known weaknesses, with a home in M4: FP/SIMD state is not saved on a
+switch (the M3 programs use none), there is no idle Weave, x86-64 `syscall`
+entry runs a few instructions on the user stack, AArch64 SError and FIQ share
+the synchronous handler, and the boot-stack lifting is still a heuristic.
+
+## 2026-11-12 D52: The AArch64 kernel is soft-float; user stacks and write are tested
+The third independent review gave T6 a 4: no test program ever touched its
+user stack, so a bogus stack pointer for every Weave passed. It also found
+that removing the `write` buffer check passed every QEMU test, and that the
+AArch64 kernel (built for `aarch64-unknown-none`, hard-float) used NEON in
+`memset` and friends, so every `write` clobbered v0–v3 of the calling Weave.
+- The looping program keeps its string pointer and length only on its user
+  stack while it spins (the registers are zeroed), then reloads them. A bad
+  stack faults; a stack shared between Weaves makes one write another's name,
+  which the kernel checks. `qemu:weaves` also fails if any Weave is killed.
+- The probe calls `write` with address 0 and with a kernel address and must
+  see `ERR_FAULT` both times; the kernel must count exactly two refusals.
+- FP/SIMD, options: (a) save and restore the vector registers on every trap,
+  (b) build the kernel for `aarch64-unknown-none-softfloat` so it never
+  touches them, and save them only on a Weave switch once user programs use
+  them. Choice: (b), which is what x86-64 already does (`x86_64-unknown-none`
+  is soft-float). Traps stay cheap, and the kernel cannot corrupt user FP
+  state. Saving FP/SIMD across a switch is still open and belongs to M4, with
+  real user programs.
+- `resume_boot` pins its operands to fixed scratch registers; the AArch64 tick
+  no longer skips deadlines it is late for (same rule as D47); the x86-64 log
+  line reads `timer: LAPIC 1 kHz tick` (the x86-64 `screen-log` golden is
+  re-blessed from the host renderer, D21).
+
+## 2026-11-12 Deferred: On-device assistant (after the desktop)
+Oliver asked for a later feature: a local, on-device model that acts as a
+Siri-like assistant (questions, and help with performance). This is recorded
+so it is not forgotten. It is not part of the M0–M22 scope, and it does not
+fit an existing milestone. No design is chosen yet. Implementation waits until
+after the M12 desktop, and typically until after M22, unless a later plan
+finds a natural home. See the post-M22 note in AGENTS.md part 9.
+
+## 2026-11-14 D53: The kernel clears the direction flag; three tests made certain
+The fourth independent review gave T6 and T7 a 4.
+- **Direction flag.** `isr_common` on x86-64 did not clear DF. Compiled Rust
+  assumes DF = 0 for `rep movs` / `rep stos`, so a user Weave could run `std`,
+  get preempted or fault, and make the kernel copy memory backwards. The entry
+  now starts with `cld` (the `syscall` path already masks DF through SFMASK).
+  The x86-64 loop program spins with DF set and the crash and fault programs
+  set it before they fault; the kernel checks its own DF on every trap from
+  user mode and the tests require that at least one trap really came with DF
+  set. Removing the `cld` fails `weaves` and `weave-crash`.
+- **Shared user stack.** With one stack for all Weaves, 2 of 41 runs passed
+  on AArch64: the name was back in a register before the preemption hit, and
+  the test stopped at the first proof of preemption. Options: (a) more runs,
+  (b) keep the name only on the user stack for the whole life of the Weave and
+  require every Weave to write in three separate slices. Choice: (b). With the
+  sabotage, 100 of 100 runs now fail (50 per architecture).
+- **Boot context.** `capture_boot_and_enter` parks the caller's callee-saved
+  registers on the stack, loads canaries, and checks them when `resume_boot`
+  returns. A `resume_boot` that skips the restore fails every Weave test on
+  both architectures (it passed all four on x86-64 before).
+- `sysretq` is only used for a return address in the low canonical half;
+  anything else leaves through `iretq`. Not reachable in M3, needed in M4.
+- The quantum check needs at least 8 preempted slices (it had 4).
+
+## 2026-11-15 D54: Oliver's HTML simulation is the reference for the desktop
+Oliver: the desktop must look and behave exactly like his simulation,
+`design/reference/tindr-os-elfanto.html` (Tindr OS 0.4). It is the reference
+for the desktop milestone (today M12, "Skrivebord og apper"); colours, gloss
+and layout are not adjusted to taste. Screenshots at 1440×900 are in
+`design/reference/screens/`, and `design/reference/README.md` lists what the
+file contains and where Tindr cannot copy it directly (Apple emoji, the `⌘`
+glyph, Consolas, the weight-200 clock).
+- Desktop goldens are judged against these screenshots. They cannot be
+  byte-equal: the reference is a browser rendering, and Tindr draws with its
+  own engine. The desktop milestone plan sets the comparison (layout and
+  colours measured per region with a stated tolerance), and the tolerance is
+  written down before the first desktop golden, not tuned to make a run pass.
+- **Metal Honey** is Oliver's name for the signature effect: on close and
+  minimise the window melts and runs in glossy titanium threads down into its
+  dock icon, and opening plays it backwards. The simulation draws it on a
+  canvas filtered by SVG `#honey` (blur, alpha threshold, blur, diffuse and
+  specular lighting). Tindr has no browser and no GPU driver, so Metal Honey
+  is its own task in the desktop milestone: implemented in Tindr's vector
+  library with the same stages and the same look, with a frames-per-second
+  target set in that plan. The look is never weakened to reach the frame
+  rate; a trade-off, if one is needed, is written here first.
+- The screenshots were taken with macOS WebKit, because Chrome is not
+  installed on this Mac. If Oliver views the file in another browser, the
+  SVG lighting may look different (it looks fairly white and flat in WebKit);
+  `docs/NEEDS-OLIVER.md` asks which browser is the reference.
+
+## 2026-11-14 Deferred: Text to speech (next to the assistant)
+Oliver asked that TTS be recorded as a deferred idea beside the on-device
+assistant. It is not a milestone and does not steer M4–M22. Reference
+documents, copied from his prototype folder: `docs/ideas/tts-deferred.md`
+(short version), `docs/ideas/tts-plan.md` (full plan and prerequisites) and
+`docs/ideas/tts-licensing.md`. Rules that follow from them:
+- Nothing is planned or built until the platform has a libc / C ABI, a file
+  system, IPC and audio. A libc is never ported for the sake of TTS.
+- The first possible delivery is only `tts_cli` writing one Norwegian WAV
+  file. `ttsd`, quotas, caches and multi-user come after that.
+- eSpeak NG and `ttsd` are GPL-3.0-or-later. They are never linked into the
+  kernel or any Apache-2.0 code: a separate process, reached over IPC. The GPL
+  obligations apply when they ship in the OS image.
+- No voice recording is ever committed. `.gitignore` excludes audio files and
+  any `voice/` directory; only the three Markdown files were copied, not the
+  prototype's binaries or its `voice/` folder.
+- The reference documents call the assistant "Siri". That is a working name in
+  those files only. AGENTS.md part 8 forbids names from Apple, so Tindr's
+  assistant needs its own name before anything is built.

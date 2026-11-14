@@ -21,6 +21,8 @@ mod sync;
 mod time;
 mod trap;
 mod uart;
+mod userprog;
+mod weave;
 
 use core::fmt::Write as _;
 use sync::SpinLock;
@@ -169,7 +171,9 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         | Some((tindr_acpi::Uart::Ns16550Mmio { base, .. }, _)) => Some(base),
         _ => None,
     };
-    match paging::switch(bi, &map, uart_mmio) {
+    match paging::firmware_devices(bi, acpi.as_ref(), &mem, uart_mmio)
+        .and_then(|d| paging::switch(bi, &map, d.as_slice()))
+    {
         Ok(()) => paging::describe(),
         Err(why) => kprintln!("paging: failed ({why})"),
     }
@@ -202,8 +206,13 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         Some("page-fault") => report("page-fault", paging::test_page_fault()),
         Some("timer") => report("timer", time::test_timer()),
         Some("no-dt-gic") => report("no-dt-gic", time::test_no_dt_gic()),
+        Some("weaves") => report("weaves", weave::test_weaves()),
+        Some("weave-crash") => report("weave-crash", weave::test_weave_crash()),
+        Some("syscalls") => report("syscalls", weave::test_syscalls()),
+        Some("sched-lock") => report("sched-lock", weave::test_sched_lock()),
         Some("panic") => selftest::deliberate_panic(),
         Some("exception-screen") => arch::raise_exception_screen_test(),
+        Some("exception-fault") => arch::raise_exception_fault_test(),
         Some("screen-console") => {
             {
                 let mut lines = log::LINES.lock();
@@ -260,7 +269,11 @@ fn shows_boot_bar() -> bool {
     }
     !matches!(
         test_mode(),
-        Some("panic") | Some("exception-screen") | Some("screen-console") | Some("screen-log")
+        Some("panic")
+            | Some("exception-screen")
+            | Some("exception-fault")
+            | Some("screen-console")
+            | Some("screen-log")
     )
 }
 

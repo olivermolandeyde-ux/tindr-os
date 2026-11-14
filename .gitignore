@@ -2,3 +2,22 @@
 /target/
 /build/
 /.session-lock
+
+# macOS metadata
+.DS_Store
+
+# Private voice recordings: never commit biometric data
+*.wav
+*.flac
+*.mp3
+*.m4a
+*.aac
+*.ogg
+*.opus
+voice/
+
+# Tindr TTS Mac build artifacts
+/libtts.a
+/tts_cli
+/stage/
+/rust/target/

@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Builds the kernel's own identity map and switches to it (D29).
+//! Builds the kernel's own tables, jumps to the higher half, and drops the low
+//! identity of the kernel image (D29, D38, D41).
 //!
-//! RAM is mapped read-write no-execute; kernel PT_LOAD segments are remapped with W^X
+//! RAM is mapped read-write no-execute at the identity and again at
+//! [`tindr_paging::DIRECT_OFFSET`]; kernel PT_LOAD segments are remapped with W^X
 //! (and GNU_RELRO as read-only, since the loader already applied relocations); the
-//! framebuffer, UART and interrupt-controller windows are device memory.
+//! framebuffer, UART and interrupt-controller windows are device memory at their
+//! physical addresses and at the high alias. After the jump to the high alias,
+//! every ELF `RELATIVE` relocation is lifted by `DIRECT_OFFSET` (D41) so absolute
+//! pointers in `.data` / RELRO refer to the high alias. The low identity of the
+//! kernel image is then unmapped.
 
 use crate::kprintln;
 use crate::memory;
@@ -13,7 +19,7 @@ use tindr_bootinfo::BootInfo;
 use tindr_efi::memmap::{MemoryMap, kind};
 use tindr_elf::{Elf, Machine, pt};
 use tindr_frames::{FRAME_SIZE, PhysRange};
-use tindr_paging::{Flags, MapError, Mapper, PAGE_4K, Pages};
+use tindr_paging::{DIRECT_OFFSET, Flags, MapError, Mapper, PAGE_4K, Pages, virt_from_phys};
 
 #[cfg(target_arch = "x86_64")]
 type Format = tindr_paging::X86_64;
@@ -24,25 +30,28 @@ const GNU_RELRO: u32 = 0x6474e552;
 const MAX_HOLES: usize = 16;
 const MAX_SEGMENTS: usize = 16;
 
-/// Standard interrupt-controller MMIO that QEMU may not list in the UEFI map.
-#[cfg(target_arch = "x86_64")]
-const EXTRA_DEVICE: &[(u64, u64)] = &[
-    (0xFEC0_0000, 0x1000), // I/O APIC
-    (0xFED0_0000, 0x1000), // HPET
-    (0xFEE0_0000, 0x1000), // local APIC
-];
-#[cfg(target_arch = "aarch64")]
-const EXTRA_DEVICE: &[(u64, u64)] = &[
-    (0x0800_0000, 0x0100_0000), // GICD / GICC / GICR window on QEMU virt
-    (0x0900_0000, 0x0020_0000), // PL011 (and nearby MMIO)
-];
+/// Device MMIO windows discovered from firmware tables (MADT, HPET, DT, UART).
+const MAX_DEVICES: usize = 16;
+/// A conservative map size when a table names a base but not a length (4 KiB).
+const DEVICE_PAGE: u64 = PAGE_4K;
+const LAPIC_SIZE: u64 = 0x1000;
+const IOAPIC_SIZE: u64 = 0x1000;
+const HPET_SIZE: u64 = 0x1000;
+const GICD_SIZE: u64 = 0x1_0000;
+const GICC_SIZE: u64 = 0x2000;
 
 #[derive(Debug)]
 struct KernelPages;
 
+/// The live page tables. On x86-64 `high` is `None` and the direct map lives in
+/// `low` (one CR3). On AArch64 `high` is the TTBR1 root.
+struct Tables {
+    low: Mapper<Format, KernelPages>,
+    high: Option<Mapper<Format, KernelPages>>,
+}
+
 /// Holds the live mapper so the tables are not forgotten in an un-tracked way.
-static OWN_TABLES: crate::sync::SpinLock<Option<Mapper<Format, KernelPages>>> =
-    crate::sync::SpinLock::new(None);
+static OWN_TABLES: crate::sync::SpinLock<Option<Tables>> = crate::sync::SpinLock::new(None);
 
 impl Pages for KernelPages {
     fn alloc_frame(&mut self) -> Result<u64, MapError> {
@@ -75,13 +84,22 @@ impl Pages for KernelPages {
 pub fn switch(
     bi: &BootInfo,
     map: &MemoryMap<'_>,
-    uart_mmio: Option<u64>,
+    devices: &[(u64, u64)],
 ) -> Result<(), &'static str> {
     if !memory::is_online() {
         return Err("heap is not online");
     }
-    let mut mapper = Mapper::<Format, KernelPages>::new(KernelPages)
+    let low = Mapper::<Format, KernelPages>::new(KernelPages)
         .map_err(|_| "could not allocate a page-table root")?;
+    let high = if cfg!(target_arch = "aarch64") {
+        Some(
+            Mapper::<Format, KernelPages>::new(KernelPages)
+                .map_err(|_| "could not allocate a TTBR1 root")?,
+        )
+    } else {
+        None
+    };
+    let mut tables = Tables { low, high };
 
     let (mut holes, mut nh) = kernel_holes(bi)?;
     let mut push_hole = |base: u64, size: u64| -> Result<(), &'static str> {
@@ -98,10 +116,7 @@ pub fn switch(
     if !bi.framebuffer.memory.is_empty() {
         push_hole(bi.framebuffer.memory.base, bi.framebuffer.memory.size)?;
     }
-    if let Some(base) = uart_mmio {
-        push_hole(base & !0x1f_ffff, 0x20_0000)?;
-    }
-    for &(base, size) in EXTRA_DEVICE {
+    for &(base, size) in devices {
         push_hole(base, size)?;
     }
 
@@ -135,50 +150,245 @@ pub fn switch(
             _ => continue,
         };
         if flags == Flags::KERNEL_DATA {
-            map_with_holes(&mut mapper, base, size, flags, &holes[..nh])?;
+            map_with_holes(&mut tables, base, size, flags, &holes[..nh])?;
         } else {
-            map_ok(&mut mapper, base, size, flags)?;
+            if flags.device {
+                declare(base, size);
+            }
+            map_ok(&mut tables, base, size, flags)?;
         }
     }
 
-    map_kernel_segments(&mut mapper, bi)?;
+    map_kernel_segments(&mut tables, bi)?;
 
     if !bi.framebuffer.memory.is_empty() {
+        declare(bi.framebuffer.memory.base, bi.framebuffer.memory.size);
         map_device(
-            &mut mapper,
+            &mut tables,
             bi.framebuffer.memory.base,
             align_up(bi.framebuffer.memory.size, PAGE_4K),
         )?;
     }
-    if let Some(base) = uart_mmio {
-        let block = base & !0x1f_ffff;
-        map_device(&mut mapper, block, 0x20_0000)?;
-    }
-    for &(base, size) in EXTRA_DEVICE {
-        map_device(&mut mapper, base, size)?;
+    for &(base, size) in devices {
+        declare(base, size);
+        map_device(&mut tables, base, size)?;
     }
 
-    let root = mapper.root();
-    *OWN_TABLES.lock() = Some(mapper);
+    let low_root = tables.low.root();
+    let high_root = tables.high.as_ref().map(|m| m.root()).unwrap_or(low_root);
+    *OWN_TABLES.lock() = Some(tables);
     // SAFETY: the new tables identity-map the kernel, this stack, the UART and the
-    // framebuffer; the previous tables (firmware or D27) are still active until this call.
-    unsafe { crate::arch::activate_own_tables(root)? };
+    // framebuffer, and also map them at DIRECT_OFFSET; the previous tables are still
+    // active until this call.
+    unsafe { crate::arch::activate_own_tables(low_root, high_root)? };
+
+    let stack = core::ptr::addr_of!(crate::BOOT_STACK) as u64;
+    let stack_end = stack + crate::BOOT_STACK_SIZE as u64;
+    let (image_lo, image_hi) = image_range(bi);
+    // SAFETY: both aliases are mapped; interrupts are still masked.
+    unsafe { crate::arch::enter_higher_half(stack, stack_end, image_lo, image_hi) };
+    // Reload GDT/IDT/TSS or VBAR at the high addresses of the same tables.
+    // SAFETY: still on the boot CPU, interrupts still masked.
+    unsafe { crate::arch::init_exceptions() };
+    // RELRO is KERNEL_RO on our tables. Make it writable just long enough to
+    // lift the ELF RELATIVE slots, which still hold the physical load address.
+    {
+        let mut guard = OWN_TABLES.lock();
+        let tables = guard.as_mut().ok_or("page tables are not online")?;
+        remap_relro(tables, bi, Flags::KERNEL_DATA)?;
+    }
+    crate::arch::flush_tlb();
+    let _lifted = lift_kernel_relocs(bi)?;
+    kprintln!("paging: lifted relocations to the higher half");
+    {
+        let mut guard = OWN_TABLES.lock();
+        let tables = guard.as_mut().ok_or("page tables are not online")?;
+        remap_relro(tables, bi, Flags::KERNEL_RO)?;
+    }
+    crate::arch::flush_tlb();
+    // Read the range again: `enter_higher_half` lifts every boot-stack word that
+    // looks like a kernel-image address, and the copies of `image_lo` above are
+    // exactly that. Using them here made the unmap walk an empty range on x86-64,
+    // so the low identity silently stayed (found by `test=paging`).
+    let (image_lo, image_hi) = image_range(bi);
+    drop_low_kernel(image_lo, image_hi)?;
     Ok(())
 }
 
-fn map_ok(
+/// The page-rounded physical range of the loaded kernel image.
+///
+/// The read is volatile on purpose: the compiler must not reuse a value it computed
+/// (and spilled to the boot stack) before `enter_higher_half` rewrote that stack.
+#[inline(never)]
+fn image_range(bi: &BootInfo) -> (u64, u64) {
+    // SAFETY: `bi` is a valid reference; a volatile read of a `Copy` field is a read.
+    let image = unsafe { ptr::read_volatile(ptr::addr_of!(bi.kernel_image)) };
+    let lo = page_down(image.base);
+    let hi = lo + align_up(image.size + (image.base & 0xfff), PAGE_4K);
+    (lo, hi)
+}
+
+/// Every physical window that may be mapped as device memory: the firmware-described
+/// devices, the framebuffer, and the memory map's MMIO descriptors. `test=paging` checks
+/// that no device mapping lies outside them.
+static DECLARED: crate::sync::SpinLock<Declared> = crate::sync::SpinLock::new(Declared {
+    windows: [(0, 0); MAX_DECLARED],
+    n: 0,
+    overflow: false,
+});
+const MAX_DECLARED: usize = 48;
+
+struct Declared {
+    windows: [(u64, u64); MAX_DECLARED],
+    n: usize,
+    overflow: bool,
+}
+
+/// Records `base..base+size` (page-rounded) as described by firmware.
+fn declare(base: u64, size: u64) {
+    let mut d = DECLARED.lock();
+    if d.n >= MAX_DECLARED {
+        d.overflow = true;
+        return;
+    }
+    let start = page_down(base);
+    let end = align_up(base.saturating_add(size), PAGE_4K);
+    let n = d.n;
+    d.windows[n] = (start, end);
+    d.n = n + 1;
+}
+
+fn declared(start: u64, end: u64) -> bool {
+    let d = DECLARED.lock();
+    // Windows may touch (GICD next to GICC), so walk the range through them.
+    let mut cur = start;
+    while cur < end {
+        match d.windows[..d.n].iter().find(|&&(s, e)| s <= cur && cur < e) {
+            Some(&(_, e)) => cur = e,
+            None => return false,
+        }
+    }
+    true
+}
+
+/// Device MMIO bases and sizes discovered from firmware tables, never from a QEMU default.
+pub struct FirmwareDevices {
+    windows: [(u64, u64); MAX_DEVICES],
+    n: usize,
+}
+
+impl FirmwareDevices {
+    const fn new() -> Self {
+        FirmwareDevices {
+            windows: [(0, 0); MAX_DEVICES],
+            n: 0,
+        }
+    }
+
+    fn push(&mut self, base: u64, size: u64) -> Result<(), &'static str> {
+        if base == 0 || size == 0 {
+            return Ok(());
+        }
+        if self.n >= MAX_DEVICES {
+            return Err("too many device MMIO windows");
+        }
+        // Skip a window we already have (same base).
+        if self.windows[..self.n]
+            .iter()
+            .any(|&(b, _)| b == (base & !0xfff))
+        {
+            return Ok(());
+        }
+        self.windows[self.n] = (base & !0xfff, align_up(size + (base & 0xfff), PAGE_4K));
+        self.n += 1;
+        Ok(())
+    }
+
+    pub fn as_slice(&self) -> &[(u64, u64)] {
+        &self.windows[..self.n]
+    }
+}
+
+/// Collects device MMIO windows from the MADT, the HPET table, the device tree, and a
+/// discovered UART. The framebuffer is mapped separately from BootInfo.
+pub fn firmware_devices(
+    bi: &BootInfo,
+    acpi: Option<&tindr_acpi::Acpi<'_, crate::phys::Identity<'_>>>,
+    mem: &crate::phys::Identity<'_>,
+    uart_mmio: Option<u64>,
+) -> Result<FirmwareDevices, &'static str> {
+    use tindr_acpi::{Gas, MadtEntry, PhysMem as _};
+    let mut dev = FirmwareDevices::new();
+    if let Some(base) = uart_mmio {
+        dev.push(base, DEVICE_PAGE)?;
+    }
+    if let Some(acpi) = acpi {
+        if let Some(madt) = acpi.madt() {
+            let lapic = madt.local_apic();
+            if lapic != 0 {
+                dev.push(lapic, LAPIC_SIZE)?;
+            }
+            for e in madt.entries() {
+                match e {
+                    MadtEntry::IoApic { address, .. } if address != 0 => {
+                        dev.push(u64::from(address), IOAPIC_SIZE)?;
+                    }
+                    MadtEntry::Gicd { base, .. } if base != 0 => {
+                        dev.push(base, GICD_SIZE)?;
+                    }
+                    MadtEntry::Gicc { base, gicr, .. } => {
+                        if base != 0 {
+                            dev.push(base, GICC_SIZE)?;
+                        }
+                        if gicr != 0 {
+                            dev.push(gicr, 0x2_0000)?;
+                        }
+                    }
+                    MadtEntry::Gicr { base, length, .. } if base != 0 => {
+                        dev.push(base, u64::from(length).max(DEVICE_PAGE))?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(h) = acpi.hpet()
+            && h.address.space == Gas::SYSTEM_MEMORY
+            && h.address.address != 0
+        {
+            dev.push(h.address.address, HPET_SIZE)?;
+        }
+    }
+    if bi.device_tree != 0
+        && let Some(header) = mem.read(bi.device_tree, 40)
+        && let Some(size) = tindr_fdt::total_size(header)
+        && let Some(bytes) = mem.read(bi.device_tree, size)
+        && let Ok(fdt) = tindr_fdt::Fdt::new(bytes)
+        && let Ok(Some(ic)) = fdt.interrupt_controller()
+    {
+        let gicd_size = if ic.gicd_size == 0 {
+            GICD_SIZE
+        } else {
+            ic.gicd_size
+        };
+        dev.push(ic.gicd, gicd_size)?;
+        if let Some((base, size)) = ic.cpu_or_redist {
+            dev.push(base, if size == 0 { GICC_SIZE } else { size })?;
+        }
+    }
+    Ok(dev)
+}
+
+fn map_range(
     mapper: &mut Mapper<Format, KernelPages>,
     va: u64,
+    pa: u64,
     len: u64,
     flags: Flags,
 ) -> Result<(), &'static str> {
     if len == 0 {
         return Ok(());
     }
-    let va = va & !0xfff;
-    let end = align_up(va.checked_add(len).ok_or("map range overflow")?, PAGE_4K);
-    let len = end - va;
-    match mapper.map_range(va, va, len, flags) {
+    match mapper.map_range(va, pa, len, flags) {
         Ok(()) | Err(MapError::AlreadyMapped) => Ok(()),
         Err(MapError::OutOfMemory) => Err("out of frames for page tables"),
         Err(MapError::Unaligned) => Err("page-table range is not aligned"),
@@ -187,30 +397,54 @@ fn map_ok(
     }
 }
 
-fn map_device(
-    mapper: &mut Mapper<Format, KernelPages>,
-    va: u64,
-    len: u64,
-) -> Result<(), &'static str> {
+fn map_ok(tables: &mut Tables, pa: u64, len: u64, flags: Flags) -> Result<(), &'static str> {
     if len == 0 {
         return Ok(());
     }
-    let va = va & !0xfff;
-    let end = align_up(va.checked_add(len).ok_or("map range overflow")?, PAGE_4K);
+    let pa = pa & !0xfff;
+    let end = align_up(pa.checked_add(len).ok_or("map range overflow")?, PAGE_4K);
+    let len = end - pa;
+    let hva = virt_from_phys(pa).ok_or("physical range is outside the direct map")?;
+    map_range(&mut tables.low, pa, pa, len, flags)?;
+    if let Some(high) = tables.high.as_mut() {
+        map_range(high, hva, pa, len, flags)
+    } else {
+        map_range(&mut tables.low, hva, pa, len, flags)
+    }
+}
+
+fn unmap_window(mapper: &mut Mapper<Format, KernelPages>, va: u64, end: u64) {
     let mut cur = va;
     while cur < end {
         if let Some(t) = mapper.translate(cur) {
             let _ = mapper.unmap(t.va_base);
-            cur = t.va_base; // retry this window after the large leaf is gone
+            cur = t.va_base;
             continue;
         }
         cur = (cur + PAGE_4K).min(end);
     }
-    map_ok(mapper, va, end - va, Flags::DEVICE)
+}
+
+fn map_device(tables: &mut Tables, pa: u64, len: u64) -> Result<(), &'static str> {
+    if len == 0 {
+        return Ok(());
+    }
+    let pa = pa & !0xfff;
+    let end = align_up(pa.checked_add(len).ok_or("map range overflow")?, PAGE_4K);
+    unmap_window(&mut tables.low, pa, end);
+    if let Some(hva) = virt_from_phys(pa) {
+        let hend = hva + (end - pa);
+        if let Some(high) = tables.high.as_mut() {
+            unmap_window(high, hva, hend);
+        } else {
+            unmap_window(&mut tables.low, hva, hend);
+        }
+    }
+    map_ok(tables, pa, end - pa, Flags::DEVICE)
 }
 
 fn map_with_holes(
-    mapper: &mut Mapper<Format, KernelPages>,
+    tables: &mut Tables,
     base: u64,
     size: u64,
     flags: Flags,
@@ -236,7 +470,7 @@ fn map_with_holes(
             }
         }
         if cur < next_hole {
-            map_ok(mapper, cur, next_hole - cur, flags)?;
+            map_ok(tables, cur, next_hole - cur, flags)?;
         }
         cur = if found {
             hole_end.max(cur + PAGE_4K)
@@ -272,10 +506,7 @@ fn kernel_holes(bi: &BootInfo) -> Result<([PhysRange; MAX_HOLES], usize), &'stat
     Ok((holes, n))
 }
 
-fn map_kernel_segments(
-    mapper: &mut Mapper<Format, KernelPages>,
-    bi: &BootInfo,
-) -> Result<(), &'static str> {
+fn map_kernel_segments(tables: &mut Tables, bi: &BootInfo) -> Result<(), &'static str> {
     let (loads, nloads, relro, nrelro, _bias) = parse_kernel(bi)?;
     for &(base, size, mut flags) in loads.iter().take(nloads) {
         if flags.write {
@@ -289,16 +520,16 @@ fn map_kernel_segments(
                     .min_by_key(|(s, _)| *s)
                 {
                     if cur < rs {
-                        map_ok(mapper, cur, rs - cur, flags)?;
+                        map_ok(tables, cur, rs - cur, flags)?;
                     }
                     let mut ro = Flags::KERNEL_RO;
                     if flags.execute {
                         ro = Flags::KERNEL_CODE; // should not happen; keep X if the load was X
                     }
-                    map_ok(mapper, rs, re - rs, ro)?;
+                    map_ok(tables, rs, re - rs, ro)?;
                     cur = re;
                 } else {
-                    map_ok(mapper, cur, end - cur, flags)?;
+                    map_ok(tables, cur, end - cur, flags)?;
                     cur = end;
                 }
             }
@@ -308,7 +539,7 @@ fn map_kernel_segments(
             } else {
                 flags = Flags::KERNEL_RO;
             }
-            map_ok(mapper, base, size, flags)?;
+            map_ok(tables, base, size, flags)?;
         }
     }
     Ok(())
@@ -440,16 +671,135 @@ pub fn test_paging() -> Result<(), &'static str> {
         return Err("the execute fault reported the wrong address");
     }
     let _ = trap::take();
+    low_kernel_is_gone()?;
+    device_maps_are_declared()
+}
+
+/// T5: the kernel's own data is writable through the high alias and faults at the low
+/// (physical) address it was loaded at.
+fn low_kernel_is_gone() -> Result<(), &'static str> {
+    let high = ptr::addr_of_mut!(PAGING_DATA_GADGET) as u64;
+    let low = tindr_paging::phys_from_virt(high).ok_or("the kernel is not running high")?;
+    if crate::arch::probe_write(high as *mut u8).is_some() {
+        let _ = trap::take();
+        return Err("a write to kernel data through the high alias faulted");
+    }
+    let f = crate::arch::probe_write(low as *mut u8)
+        .ok_or("the low address of kernel data is still mapped")?;
+    let _ = trap::take();
+    if f.addr != low || f.exec {
+        return Err("the low kernel fault reported the wrong access");
+    }
+    kprintln!("paging: kernel data at low {low:#x} faults; the high alias works");
+    Ok(())
+}
+
+/// T2: every device mapping in the low half lies inside a window the firmware described,
+/// and an address just outside every window is not mapped (so it cannot be touched).
+fn device_maps_are_declared() -> Result<(), &'static str> {
+    if DECLARED.lock().overflow {
+        return Err("too many firmware windows to track");
+    }
+    let guard = OWN_TABLES.lock();
+    let tables = guard.as_ref().ok_or("page tables are not online")?;
+    let mut from = 0u64;
+    let mut devices = 0u32;
+    let mut probe = None;
+    while let Some(t) = tables.low.next_leaf(from, USER_BASE) {
+        let end = t.va_base.saturating_add(t.size.bytes());
+        if t.flags.device {
+            devices += 1;
+            if !declared(t.va_base, end) {
+                return Err("a device mapping lies outside every firmware-described window");
+            }
+            if probe.is_none() && tables.low.translate(end).is_none() && !declared(end, end + 1) {
+                probe = Some(end);
+            }
+        }
+        from = end;
+    }
+    drop(guard);
+    if devices == 0 {
+        return Err("no device mapping was found to check");
+    }
+    let hole = probe.ok_or("no undescribed page next to a device window")?;
+    let f = crate::arch::probe_write(hole as *mut u8)
+        .ok_or("an MMIO address the firmware never described is mapped")?;
+    let _ = trap::take();
+    if f.addr != hole {
+        return Err("the undescribed-MMIO fault reported the wrong address");
+    }
+    if map_mmio(hole, PAGE_4K).is_ok() {
+        return Err("map_mmio accepted a window the firmware never described");
+    }
+    kprintln!("paging: {devices} device mappings, all firmware-described; {hole:#x} is unmapped");
     Ok(())
 }
 
 /// Identity-maps `size` bytes of device MMIO at `base`, once the kernel's tables are live.
 pub fn map_mmio(base: u64, size: u64) -> Result<(), &'static str> {
+    if !declared(
+        page_down(base),
+        align_up(base.saturating_add(size), PAGE_4K),
+    ) {
+        return Err("this MMIO window was not described by firmware");
+    }
     let mut guard = OWN_TABLES.lock();
-    let mapper = guard.as_mut().ok_or("page tables are not online")?;
-    map_device(mapper, base, size)?;
+    let tables = guard.as_mut().ok_or("page tables are not online")?;
+    let start = base & !0xfff;
+    if let Some(tr) = tables.low.translate(start)
+        && tr.flags.device
+        && tr.va_base <= start
+    {
+        let end = start.saturating_add((size + 0xfff) & !0xfff);
+        if tr.va_base.saturating_add(tr.size.bytes()) >= end {
+            return Ok(());
+        }
+    }
+    map_device(tables, base, size)?;
     let mut a = base & !0xfff;
     let end = a.saturating_add((size + 0xfff) & !0xfff);
+    while a < end {
+        crate::arch::invalidate_page(a);
+        if let Some(h) = virt_from_phys(a) {
+            crate::arch::invalidate_page(h);
+        }
+        a = a.saturating_add(PAGE_4K);
+    }
+    Ok(())
+}
+
+/// The start of the user half used in M3 (well above the identity map of RAM,
+/// still a canonical low / TTBR0 address).
+pub const USER_BASE: u64 = 0x0000_0040_0000_0000;
+/// Bytes reserved for user text, strings and stacks in M3.
+pub const USER_SPAN: u64 = 0x0000_0000_0002_0000;
+
+/// Maps `len` bytes of user memory at `va` to `pa` (low address only, with `flags.user`).
+pub fn map_user(va: u64, pa: u64, len: u64, flags: Flags) -> Result<(), &'static str> {
+    if !flags.user {
+        return Err("map_user requires user flags");
+    }
+    if va < USER_BASE || va.saturating_add(len) > USER_BASE + USER_SPAN {
+        return Err("user mapping is outside the user region");
+    }
+    let mut guard = OWN_TABLES.lock();
+    let tables = guard.as_mut().ok_or("page tables are not online")?;
+    let va = va & !0xfff;
+    let pa = pa & !0xfff;
+    let len = align_up(len, PAGE_4K);
+    // Not `map_range` above: a second mapping of a user page is a bug, not a no-op.
+    tables
+        .low
+        .map_range(va, pa, len, flags)
+        .map_err(|e| match e {
+            MapError::AlreadyMapped => "user page is already mapped",
+            MapError::OutOfMemory => "out of frames for page tables",
+            _ => "user page-table map failed",
+        })?;
+    drop(guard);
+    let mut a = va;
+    let end = va + len;
     while a < end {
         crate::arch::invalidate_page(a);
         a = a.saturating_add(PAGE_4K);
@@ -457,17 +807,55 @@ pub fn map_mmio(base: u64, size: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// True when every page of `va..va+len` is a user mapping inside the user region.
+pub fn user_range_ok(va: u64, len: u64) -> bool {
+    if len == 0 || va < USER_BASE {
+        return false;
+    }
+    let end = match va.checked_add(len) {
+        Some(e) if e <= USER_BASE + USER_SPAN => e,
+        _ => return false,
+    };
+    let guard = OWN_TABLES.lock();
+    let Some(tables) = guard.as_ref() else {
+        return false;
+    };
+    let mut a = va & !0xfff;
+    while a < end {
+        let Some(t) = tables.low.translate(a) else {
+            return false;
+        };
+        if !t.flags.user {
+            return false;
+        }
+        a = a.saturating_add(PAGE_4K);
+    }
+    true
+}
+
+/// Copies `bytes` into a physical frame through the identity (RAM stays identity-mapped).
+pub fn write_phys(pa: u64, bytes: &[u8]) -> Result<(), &'static str> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    // SAFETY: `pa` is a frame we allocated; conventional RAM is still identity-mapped.
+    unsafe {
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), pa as *mut u8, bytes.len());
+    }
+    Ok(())
+}
+
 /// A deliberate access to an unmapped address is caught, reports that address, and resumes.
 pub fn test_page_fault() -> Result<(), &'static str> {
     let mut guard = OWN_TABLES.lock();
-    let mapper = guard.as_mut().ok_or("page tables are not online")?;
+    let tables = guard.as_mut().ok_or("page tables are not online")?;
     // Walk a range that is neither RAM nor the documented MMIO windows.
     let mut va = 0x10_0000u64;
     let hole = loop {
         if va >= 0xF000_0000 {
             return Err("could not find an unmapped page");
         }
-        if mapper.translate(va).is_none() {
+        if tables.low.translate(va).is_none() {
             break va;
         }
         va += PAGE_4K;
@@ -486,7 +874,138 @@ pub fn test_page_fault() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Removes the low identity of the kernel image, leaving the high alias. Fails unless
+/// every page of the image was mapped low before and none is afterwards.
+fn drop_low_kernel(image_lo: u64, image_hi: u64) -> Result<(), &'static str> {
+    if image_lo >= DIRECT_OFFSET || image_hi <= image_lo {
+        return Err("the kernel image range is not a low physical range");
+    }
+    let mut guard = OWN_TABLES.lock();
+    let tables = guard.as_mut().ok_or("page tables are not online")?;
+    let mut va = image_lo;
+    let mut dropped = 0u64;
+    while va < image_hi {
+        match tables.low.translate(va) {
+            Some(t) => {
+                let end = t.va_base.saturating_add(t.size.bytes());
+                if t.va_base < image_lo || end > image_hi {
+                    // The image is its own hole in the RAM map and is mapped per
+                    // segment, so no leaf may straddle its edge. Leaving such a leaf
+                    // would keep part of the kernel visible at a low address.
+                    return Err("a low kernel mapping extends past the image");
+                }
+                tables
+                    .low
+                    .unmap(t.va_base)
+                    .map_err(|_| "could not unmap the low kernel identity")?;
+                dropped = dropped.saturating_add(end - t.va_base);
+                va = end;
+            }
+            None => va += PAGE_4K,
+        }
+    }
+    if dropped == 0 {
+        return Err("the kernel image had no low identity to drop");
+    }
+    let mut va = image_lo;
+    while va < image_hi {
+        if tables.low.translate(va).is_some() {
+            return Err("part of the kernel image is still mapped at its low address");
+        }
+        va += PAGE_4K;
+    }
+    drop(guard);
+    crate::arch::flush_tlb();
+    kprintln!("paging: dropped the low identity of the kernel image");
+    Ok(())
+}
+
+/// Remaps GNU_RELRO pages of the kernel image (identity and high alias) to `flags`.
+fn remap_relro(tables: &mut Tables, bi: &BootInfo, flags: Flags) -> Result<(), &'static str> {
+    let (_, _, relro, nrelro, _) = parse_kernel(bi)?;
+    for r in relro.iter().take(nrelro) {
+        if r.size == 0 {
+            continue;
+        }
+        let pa = r.base & !0xfff;
+        let end = pa + align_up(r.size + (r.base & 0xfff), PAGE_4K);
+        // In place, page by page (D50): RELRO holds the GOT and vtables this very
+        // code may read, so the pages must never be unmapped, not even for a moment.
+        let mut a = pa;
+        while a < end {
+            if tables.low.translate(a).is_some() {
+                protect(&mut tables.low, a, flags)?;
+            }
+            let hva = virt_from_phys(a).ok_or("RELRO is outside the direct map")?;
+            protect(tables.high.as_mut().unwrap_or(&mut tables.low), hva, flags)?;
+            a += PAGE_4K;
+        }
+    }
+    Ok(())
+}
+
+/// Changes the flags of the 4 KiB kernel page at `va` in place and drops its TLB entry.
+fn protect(
+    mapper: &mut Mapper<Format, KernelPages>,
+    va: u64,
+    flags: Flags,
+) -> Result<(), &'static str> {
+    let t = mapper
+        .protect(va, flags)
+        .map_err(|_| "could not change the protection of a RELRO page")?;
+    if t.size.bytes() != PAGE_4K {
+        return Err("a RELRO page is not a 4 KiB mapping");
+    }
+    crate::arch::invalidate_page(va);
+    Ok(())
+}
+
+/// Rewrites every ELF `RELATIVE` slot in the loaded kernel from the physical load
+/// address to the high alias (`load + DIRECT_OFFSET`). Both aliases must be
+/// mapped, and RELRO must be briefly writable. Called after the higher-half jump.
+fn lift_kernel_relocs(bi: &BootInfo) -> Result<u32, &'static str> {
+    let size = usize::try_from(bi.kernel_image.size).map_err(|_| "kernel image is too large")?;
+    if size == 0 {
+        return Err("kernel image is empty");
+    }
+    let base = bi.kernel_image.base;
+    // SAFETY: the loader placed the image at this range; it is still identity-mapped
+    // and writable under the firmware tables.
+    let bytes = unsafe { core::slice::from_raw_parts(base as *const u8, size) };
+    let machine = if cfg!(target_arch = "x86_64") {
+        Machine::X86_64
+    } else {
+        Machine::Aarch64
+    };
+    let elf = Elf::parse(bytes, machine).map_err(|_| "could not parse the loaded kernel ELF")?;
+    let bias = base.wrapping_sub(elf.image_base());
+    let relocs = elf
+        .relocations_in_memory(bias)
+        .map_err(|_| "could not read kernel relocations")?;
+    let mut n = 0u32;
+    for r in relocs {
+        let at = bias.wrapping_add(r.offset);
+        if at < base || at.saturating_add(8) > base.saturating_add(bi.kernel_image.size) {
+            return Err("relocation target is outside the kernel image");
+        }
+        let slot = at as *mut u64;
+        // SAFETY: `at` is an 8-byte RELATIVE slot inside the loaded image.
+        let old = unsafe { slot.read() };
+        let expected = bias.wrapping_add(r.addend);
+        if old != expected {
+            return Err("kernel relocation slot was not at the load address");
+        }
+        // SAFETY: same slot; we replace the low pointer with its high alias.
+        unsafe { slot.write(expected.wrapping_add(DIRECT_OFFSET)) };
+        n += 1;
+    }
+    if n == 0 {
+        return Err("kernel image has no relative relocations");
+    }
+    Ok(n)
+}
+
 /// Logs a one-line summary used by `test=kernel-boot` and the paging test.
 pub fn describe() {
-    kprintln!("paging: own tables, W^X");
+    kprintln!("paging: own tables, W^X, higher half only");
 }

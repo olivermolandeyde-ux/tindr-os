@@ -168,6 +168,7 @@ pub fn console() {
                 &scenes::ConsoleScreen {
                     appearance: Appearance::Dark,
                     title: CONSOLE_TITLE,
+                    caption: crate::arch::CAPTION,
                 },
                 lines.lines(),
             )

@@ -28,7 +28,7 @@ Note: on this box apt must go through the box's egress proxy:
 
 Pinned in `rust-toolchain.toml`: channel 1.99.1, components rustfmt + clippy, targets
 `x86_64-unknown-uefi` and `aarch64-unknown-uefi` (loader, test apps) and `x86_64-unknown-none`
-and `aarch64-unknown-none` (kernel, added in M1 with `rustup target add`; static PIE flags in
+and `aarch64-unknown-none-softfloat` (kernel; `aarch64-unknown-none` until M3, D52; static PIE flags in
 `.cargo/config.toml`, D17).
 
 ## KVM access
@@ -49,6 +49,20 @@ Under TCG, QEMU runs with `-accel tcg,thread=single` (round-robin), because the 
 multi-threaded TCG of QEMU 10.0.13 sometimes loses the wake-up of a vCPU sleeping in WFI (D16).
 `just stress arm boot 100` repeats a test to check for rare hangs; on any timeout the runner
 prints every vCPU's PC and state.
+
+## Second host: Mac with Apple Silicon (from 2026-11-12)
+Development moved to Oliver's Mac (Apple M4, macOS 27, arm64) in M3. The Debian notes above
+describe the first host and still apply there. On the Mac nothing needs `sudo` and there is no
+KVM step: AArch64 guests run with `-accel hvf` (measured), x86-64 guests run under TCG
+(timeouts ×8, bench numbers marked "estimert").
+
+| Tool | Version | Used for |
+|---|---|---|
+| rustup | toolchain 1.99.1 auto-installed from `rust-toolchain.toml` | Rust |
+| just | 1.58.0 (Homebrew) | command runner |
+| qemu | 11.1.2 (Homebrew) | `qemu-system-x86_64`, `qemu-system-aarch64` |
+| edk2 (ships with Homebrew QEMU) | — | x86-64: `/opt/homebrew/share/qemu/edk2-x86_64-code.fd` + `/opt/homebrew/share/qemu/edk2-i386-vars.fd`; AArch64: `/opt/homebrew/share/qemu/edk2-aarch64-code.fd` + `/opt/homebrew/share/qemu/edk2-arm-vars.fd` |
+| mtools | 4.0.50 (`brew install mtools`) | FAT32 ESP images (`mformat`, `mmd`, `mcopy`) |
 
 ## Firmware overrides
 xtask searches the Debian, Fedora/Arch and Homebrew paths. Override with

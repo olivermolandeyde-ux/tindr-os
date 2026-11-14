@@ -24,51 +24,17 @@ pub struct Launch {
     /// Connect a serial port to stdout (false: the machine has no serial port at all on x86;
     /// on AArch64 the always-present PL011 is left unconnected).
     pub serial: bool,
-    /// Boot with this device tree instead of QEMU's generated one (AArch64).
-    pub dtb: Option<PathBuf>,
 }
 
 impl Launch {
     pub fn command(&self) -> Result<Command, String> {
-        self.command_with(None)
-    }
-
-    /// Writes the device tree QEMU generates for exactly this machine to `out` (AArch64).
-    pub fn dump_dtb(&self, out: &Path) -> Result<(), String> {
-        let _ = std::fs::remove_file(out);
-        let mut c = self.command_with(Some(out))?;
-        let o = c
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("cannot run QEMU to dump the device tree: {e}"))?;
-        if !o.status.success() || !out.exists() {
-            return Err(format!(
-                "QEMU did not dump the device tree: {}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            ));
-        }
-        Ok(())
-    }
-
-    fn command_with(&self, dump_dtb: Option<&Path>) -> Result<Command, String> {
         let fw = self.arch.firmware()?;
         std::fs::copy(&fw.vars, &self.vars)
             .map_err(|e| format!("copy {} -> {}: {e}", fw.vars.display(), self.vars.display()))?;
         let mut c = Command::new(self.arch.qemu_binary());
-        let mut machine = self.arch.machine_args(self.accel, self.acpi);
-        if let Some(out) = dump_dtb {
-            let i = machine
-                .iter()
-                .position(|a| a == "-machine")
-                .ok_or("machine arguments without -machine")?;
-            machine[i + 1] = format!("{},dumpdtb={}", machine[i + 1], out.display());
-        }
-        c.args(machine);
+        c.args(self.arch.machine_args(self.accel, self.acpi));
         c.args(["-nodefaults", "-no-reboot", "-monitor", "none", "-serial"]);
         c.arg(if self.serial { "stdio" } else { "none" });
-        if let (Some(dtb), None) = (&self.dtb, dump_dtb) {
-            c.arg("-dtb").arg(dtb);
-        }
         c.arg("-drive").arg(format!(
             "if=pflash,format=raw,unit=0,readonly=on,file={}",
             fw.code.display()
@@ -78,7 +44,13 @@ impl Launch {
             self.vars.display()
         ));
         c.arg("-drive")
-            .arg(format!("if=virtio,format=raw,file={}", self.esp.display()));
+            // No image locking: every test has its own image and the runner is its only
+            // user. On macOS a just-rewritten image is sometimes still locked for a moment
+            // (seen once in 150 stress runs), and QEMU then exits before the guest starts.
+            .arg(format!(
+                "if=virtio,format=raw,file.locking=off,file={}",
+                self.esp.display()
+            ));
         match self.arch {
             Arch::X86_64 => c.args(["-device", "VGA"]),
             Arch::Aarch64 => c.args(["-device", "ramfb"]),
@@ -346,6 +318,8 @@ pub struct Golden {
     pub max_diff_permille: usize,
     /// Write the capture as the new golden instead of comparing (`TINDR_BLESS=1`, never in `ci`).
     pub bless: bool,
+    /// Glyph rectangles ignored in the compare (D40). Empty for screens that must match bit-for-bit.
+    pub masks: Vec<crate::ppm::Mask>,
 }
 
 impl Golden {
@@ -366,7 +340,7 @@ impl Golden {
             )
         })?;
         let golden = crate::png::decode(&data)?;
-        let d = crate::ppm::compare(img, &golden, self.channel_tolerance)?;
+        let d = crate::ppm::compare_masked(img, &golden, self.channel_tolerance, &self.masks)?;
         if d.differing_pixels * 1000 > d.total_pixels * self.max_diff_permille {
             return Err(format!(
                 "screen differs from golden {}: {} of {} pixels",
@@ -642,6 +616,7 @@ mod tests {
             channel_tolerance: 2,
             max_diff_permille: 10,
             bless: false,
+            masks: Vec::new(),
         };
         g.check(&img).unwrap();
         let mut other = img.clone();

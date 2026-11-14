@@ -240,7 +240,7 @@ pub fn init(
     };
     // Map every conventional frame before the heap or a test writes to one (D27).
     // SAFETY: boot CPU, exceptions masked, firmware still identity-maps the kernel image.
-    unsafe { crate::arch::switch_to_identity_map()? };
+    unsafe { crate::arch::switch_to_identity_map(crate::log::serial_mmio_base())? };
 
     let heap = Heap::new(frames, IdentityMem);
     *MEMORY.lock() = Some(MemorySystem { heap });

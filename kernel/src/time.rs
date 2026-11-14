@@ -67,11 +67,18 @@ static FROM_DT: AtomicU64 = AtomicU64::new(0);
 /// Called from the architecture IRQ stub on each timer interrupt.
 pub fn on_tick() {
     TICKS.fetch_add(1, Ordering::Relaxed);
+    crate::weave::on_tick();
 }
 
 /// Periodic ticks since the timer was started (1 kHz).
 pub fn tick_count() -> u64 {
     TICKS.load(Ordering::Relaxed)
+}
+
+/// The reference clock, once `init` has picked it (used by the tick to re-arm).
+#[cfg(target_arch = "x86_64")]
+pub fn x86_clock() -> Option<apic::Clock> {
+    X86_CLOCK.get()
 }
 
 fn hw_now() -> Option<u64> {
@@ -118,7 +125,7 @@ pub fn init(
         EPOCH_HW.store(apic::clock_read(setup.clock), Ordering::Release);
         TICKS.store(0, Ordering::Release);
         crate::kprintln!("interrupt: local APIC at {:#x}, 8259 masked", setup.lapic);
-        crate::kprintln!("timer: LAPIC periodic 1 kHz, reference {clock_name} {hz} Hz");
+        crate::kprintln!("timer: LAPIC 1 kHz tick, reference {clock_name} {hz} Hz");
         let _ = setup.ticks_per_period;
         Ok(Info {
             interrupt: "local APIC",
@@ -139,16 +146,13 @@ pub fn init(
         EPOCH_HW.store(crate::arch::ticks(), Ordering::Release);
         TICKS.store(0, Ordering::Release);
         FROM_DT.store(u64::from(setup.from_dt), Ordering::Release);
-        crate::kprintln!(
-            "interrupt: {kind} GICD {:#x} iface {:#x} ({src})",
-            setup.gicd,
-            setup.cpu_or_redist
-        );
-        crate::kprintln!(
-            "timer: generic timer GSIV {}, 1 kHz (CNTFRQ {} Hz)",
-            setup.timer_gsiv,
-            setup.freq
-        );
+        // Stable wording on screen (D49); the host-dependent details go to serial.
+        crate::kprintln!("interrupt: GIC online ({src})");
+        crate::kprintln!("timer: generic timer, 1 kHz");
+        crate::log::serial_line(format_args!(
+            "interrupt: {kind} GICD {:#x} iface {:#x}; timer GSIV {}, CNTFRQ {} Hz",
+            setup.gicd, setup.cpu_or_redist, setup.timer_gsiv, setup.freq
+        ));
         Ok(Info {
             interrupt: kind,
             clock: "CNTVCT",

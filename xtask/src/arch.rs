@@ -43,7 +43,7 @@ impl Arch {
     pub fn parse(s: &str) -> Result<Vec<Arch>, String> {
         match s {
             "x86" | "x86_64" | "x86-64" | "amd64" => Ok(vec![Arch::X86_64]),
-            "arm" | "arm64" | "aarch64" => Ok(vec![Arch::Aarch64]),
+            "arm" | "arm64" | "aarch64" | "AArch64" => Ok(vec![Arch::Aarch64]),
             "all" | "both" => Ok(ALL.to_vec()),
             other => Err(format!(
                 "unknown architecture '{other}' (use x86, arm or all)"
@@ -58,6 +58,14 @@ impl Arch {
         }
     }
 
+    /// User-visible architecture name (D39). Paths and rustc targets keep [`Self::name`].
+    pub fn label(self) -> &'static str {
+        match self {
+            Arch::X86_64 => "x86-64",
+            Arch::Aarch64 => "AArch64",
+        }
+    }
+
     pub fn uefi_target(self) -> &'static str {
         match self {
             Arch::X86_64 => "x86_64-unknown-uefi",
@@ -69,7 +77,7 @@ impl Arch {
     pub fn kernel_target(self) -> &'static str {
         match self {
             Arch::X86_64 => "x86_64-unknown-none",
-            Arch::Aarch64 => "aarch64-unknown-none",
+            Arch::Aarch64 => "aarch64-unknown-none-softfloat",
         }
     }
 

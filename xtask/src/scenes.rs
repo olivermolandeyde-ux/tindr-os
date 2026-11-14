@@ -42,6 +42,7 @@ pub const SCENES: &[&str] = &[
     "panic",
     "panic-no-uart",
     "exception-screen",
+    "exception-fault",
     "screen-console",
     "screen-log",
 ];
@@ -56,29 +57,30 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
         out,
         "Tindr kernel {} ({})",
         env!("CARGO_PKG_VERSION"),
-        a.name()
+        a.label()
     )?;
     writeln!(
         out,
         "console: no UART described by ACPI or the device tree; log on screen"
     )?;
-    writeln!(out, "cmdline: \"test=screen-log\"")?;
+    let extra = match a {
+        Arch::Aarch64 => " console=none",
+        Arch::X86_64 => "",
+    };
+    writeln!(out, "cmdline: \"test=screen-log{extra}\"")?;
     writeln!(out, "memory: heap online")?;
     writeln!(out, "screen: {w}x{h}, boot screen drawn")?;
-    writeln!(out, "paging: own tables, W^X")?;
+    writeln!(out, "paging: lifted relocations to the higher half")?;
+    writeln!(out, "paging: dropped the low identity of the kernel image")?;
+    writeln!(out, "paging: own tables, W^X, higher half only")?;
     match a {
         Arch::X86_64 => {
             writeln!(out, "interrupt: local APIC at 0xfee00000, 8259 masked")?;
-            writeln!(
-                out,
-                "timer: LAPIC periodic 1 kHz, reference HPET 100000000 Hz"
-            )?;
+            writeln!(out, "timer: LAPIC 1 kHz tick, reference HPET 100000000 Hz")?;
         }
         Arch::Aarch64 => {
-            // This test machine is UEFI with `acpi=off` and a hidden-console
-            // `-dtb`; the firmware does not hand the kernel a device tree, so
-            // the timer cannot be found. Covered by qemu:timer and qemu:no-dt-gic.
-            writeln!(out, "timer: failed (no GIC in the MADT or the device tree)")?;
+            writeln!(out, "interrupt: GIC online (device tree)")?;
+            writeln!(out, "timer: generic timer, 1 kHz")?;
         }
     }
     writeln!(out, "TINDR-TEST: PASS screen-log")
@@ -109,33 +111,19 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 exception: None,
             },
         ),
-        "exception-screen" => {
-            let (kind, vector, regs) = match a {
-                Arch::X86_64 => (
-                    scenes::EXCEPTION_TEST_KIND_X86,
-                    scenes::EXCEPTION_TEST_VECTOR_X86,
-                    scenes::EXCEPTION_TEST_REGS_X86,
-                ),
-                Arch::Aarch64 => (
-                    scenes::EXCEPTION_TEST_KIND_A64,
-                    scenes::EXCEPTION_TEST_VECTOR_A64,
-                    scenes::EXCEPTION_TEST_REGS_A64,
-                ),
-            };
+        "exception-screen" | "exception-fault" => {
+            let fault = name == "exception-fault";
+            let mut x86 = [scenes::Reg { name: "", value: 0 }; 21];
+            let mut a64 = [scenes::Reg { name: "", value: 0 }; 36];
+            let info = exception_info(a, fault, &mut x86, &mut a64);
             scenes::panic_screen(
                 &mut c,
                 &scenes::PanicScreen {
                     appearance: Appearance::Dark,
-                    message: kind,
+                    message: info.kind,
                     location: "",
                     serial: true,
-                    exception: Some(scenes::ExceptionInfo {
-                        kind,
-                        vector,
-                        addr: 0,
-                        pc: 0,
-                        regs,
-                    }),
+                    exception: Some(info),
                 },
             )
         }
@@ -147,6 +135,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 &scenes::ConsoleScreen {
                     appearance: Appearance::Dark,
                     title: CONSOLE_TITLE,
+                    caption: &cap,
                 },
                 lines.lines(),
             )
@@ -159,6 +148,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 &scenes::ConsoleScreen {
                     appearance: Appearance::Dark,
                     title: CONSOLE_TITLE,
+                    caption: &cap,
                 },
                 lines.lines(),
             )
@@ -178,6 +168,11 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
 
 /// Renders every scene for every architecture and compares (or, with `bless`, writes) the
 /// goldens in `docs/golden/<arch>/<scene>.png`. Also saves the renders under `build/`.
+///
+/// Exception goldens (`exception-screen`, `exception-fault`) are captures of a real
+/// trap in QEMU (D40). The host renderer draws placeholders in the load-dependent
+/// glyph boxes; those rectangles are masked. `bless` here never overwrites them —
+/// bless those with `TINDR_BLESS=1 cargo xtask test`.
 pub fn check(arches: &[Arch], bless: bool) -> Result<(), String> {
     for &a in arches {
         for name in SCENES {
@@ -187,6 +182,7 @@ pub fn check(arches: &[Arch], bless: bool) -> Result<(), String> {
                 std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
             }
             std::fs::write(&out, crate::png::encode(&img)).map_err(|e| e.to_string())?;
+            let exception = matches!(*name, "exception-screen" | "exception-fault");
             Golden {
                 path: crate::util::repo_root()
                     .join("docs/golden")
@@ -194,13 +190,125 @@ pub fn check(arches: &[Arch], bless: bool) -> Result<(), String> {
                     .join(format!("{name}.png")),
                 channel_tolerance: crate::GOLDEN_CHANNEL_TOLERANCE,
                 max_diff_permille: crate::GOLDEN_MAX_DIFF_PERMILLE,
-                bless,
+                bless: bless && !exception,
+                masks: golden_masks(a, name),
             }
             .check(&img)
             .map_err(|e| format!("host render of {name} [{}]: {e}", a.name()))?;
         }
     }
     Ok(())
+}
+
+fn exception_info<'a>(
+    a: Arch,
+    fault: bool,
+    x86: &'a mut [scenes::Reg<'static>; 21],
+    a64: &'a mut [scenes::Reg<'static>; 36],
+) -> scenes::ExceptionInfo<'a> {
+    match a {
+        Arch::X86_64 => {
+            let (kind, vector, gprs, addr) = if fault {
+                (
+                    scenes::EXCEPTION_FAULT_KIND_X86,
+                    scenes::EXCEPTION_FAULT_VECTOR_X86,
+                    scenes::EXCEPTION_FAULT_GPRS_X86,
+                    scenes::EXCEPTION_FAULT_VA,
+                )
+            } else {
+                (
+                    scenes::EXCEPTION_TEST_KIND_X86,
+                    scenes::EXCEPTION_TEST_VECTOR_X86,
+                    scenes::EXCEPTION_TEST_GPRS_X86,
+                    0,
+                )
+            };
+            scenes::fill_x86_regs(gprs, addr, x86);
+            scenes::ExceptionInfo {
+                kind,
+                vector,
+                addr,
+                pc: 0,
+                regs: x86,
+                pc_label: scenes::EXC_PC_X86,
+                addr_label: scenes::EXC_ADDR_X86,
+                esr: None,
+                mask_iss: false,
+            }
+        }
+        Arch::Aarch64 => {
+            let (kind, vector, gprs, addr, esr, mask_iss) = if fault {
+                (
+                    scenes::EXCEPTION_FAULT_KIND_A64,
+                    scenes::EXCEPTION_FAULT_VECTOR_A64,
+                    scenes::EXCEPTION_FAULT_GPRS_A64,
+                    scenes::EXCEPTION_FAULT_VA,
+                    0, // ISS is masked; EC is drawn from this placeholder too, so
+                    // fill a same-EL data abort with ISS 0 for the host (D40).
+                    true,
+                )
+            } else {
+                (
+                    scenes::EXCEPTION_TEST_KIND_A64,
+                    scenes::EXCEPTION_TEST_VECTOR_A64,
+                    scenes::EXCEPTION_TEST_GPRS_A64,
+                    0,
+                    scenes::EXCEPTION_TEST_ESR_A64,
+                    false,
+                )
+            };
+            let esr = if fault {
+                // EC 0x25 (DABT, same EL), IL = 1, ISS = 0. The ISS glyphs are masked.
+                (0x25 << 26) | (1 << 25)
+            } else {
+                esr
+            };
+            scenes::fill_a64_regs(gprs, addr, esr, a64);
+            scenes::ExceptionInfo {
+                kind,
+                vector,
+                addr,
+                pc: 0,
+                regs: a64,
+                pc_label: scenes::EXC_PC_A64,
+                addr_label: scenes::EXC_ADDR_A64,
+                esr: Some(esr),
+                mask_iss,
+            }
+        }
+    }
+}
+
+/// Load-dependent glyph rectangles for a QEMU capture of `name` (D40). Empty for
+/// screens that must stay bit-identical between the host renderer and QEMU.
+pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
+    if name != "exception-screen" && name != "exception-fault" {
+        return Vec::new();
+    }
+    let fault = name == "exception-fault";
+    let (w, h) = screen_size(a);
+    let mut x86 = [scenes::Reg { name: "", value: 0 }; 21];
+    let mut a64 = [scenes::Reg { name: "", value: 0 }; 36];
+    let info = exception_info(a, fault, &mut x86, &mut a64);
+    let screen = scenes::PanicScreen {
+        appearance: Appearance::Dark,
+        message: info.kind,
+        location: "",
+        serial: true,
+        exception: Some(info),
+    };
+    let masks = scenes::exception_masks(w as i32, h as i32, &screen);
+    let n = scenes::mask_count(&masks);
+    masks[..n]
+        .iter()
+        .filter(|m| m.w > 0 && m.h > 0 && m.x >= 0 && m.y >= 0)
+        .map(|m| crate::ppm::Mask {
+            x: m.x as u32,
+            y: m.y as u32,
+            w: m.w as u32,
+            h: m.h as u32,
+        })
+        .collect()
 }
 
 #[cfg(test)]

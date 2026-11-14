@@ -13,6 +13,7 @@ members = [
     "crates/tindr-frames",
     "crates/tindr-heap",
     "crates/tindr-paging",
+    "crates/tindr-sched",
     "kernel",
     "boot",
     "crates/tindr-uefi-app",
@@ -21,7 +22,7 @@ members = [
     "xtask",
 ]
 # Host-buildable members. UEFI-only crates are built by `cargo xtask` with an explicit --target.
-default-members = ["crates/tindr-efi", "crates/tindr-elf", "crates/tindr-bootinfo", "crates/tindr-acpi", "crates/tindr-design", "crates/tindr-font", "crates/tindr-gfx", "crates/tindr-fdt", "crates/tindr-frames", "crates/tindr-heap", "crates/tindr-paging", "xtask"]
+default-members = ["crates/tindr-efi", "crates/tindr-elf", "crates/tindr-bootinfo", "crates/tindr-acpi", "crates/tindr-design", "crates/tindr-font", "crates/tindr-gfx", "crates/tindr-fdt", "crates/tindr-frames", "crates/tindr-heap", "crates/tindr-paging", "crates/tindr-sched", "xtask"]
 
 [workspace.package]
 version = "0.0.1"
@@ -38,6 +39,13 @@ undocumented_unsafe_blocks = "deny"
 
 [profile.dev]
 panic = "abort"
+
+# The host renders every golden scene in `cargo xtask check`; the unoptimised glyph
+# rasteriser makes that take many minutes. Integer maths only, so the pixels are the same.
+[profile.dev.package.tindr-font]
+opt-level = 3
+[profile.dev.package.tindr-gfx]
+opt-level = 3
 
 [profile.release]
 panic = "abort"

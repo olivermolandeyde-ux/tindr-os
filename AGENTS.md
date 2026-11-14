@@ -126,7 +126,7 @@ Maskinen du kjører på:
 - M9 Unix-lag og skall: prosesser, pipes, TTY, eget skall, egne kjerneverktøy (ls, cat, cp og resten), enkel teksteditor. Test: et skript med 50 kommandoer gir forventet utdata.
 - M10 Grafikk: vektorbibliotek (kantutjevning, gradienter, skygger, blur), TrueType-rasterizer, PNG-dekoder, compositor med damage tracking og vsync, norsk tastaturoppsett, HiDPI. Test: gylne skjermbilder og bildetid-benchmark.
 - M11 UI-toolkit: visninger, tilstand, layout, fjæranimasjoner, lys og mørk modus, tilgjengelighetstre, tastaturnavigasjon, komponentbibliotek. Test: gylne bilder per komponent i begge moduser; tester av tilgjengelighetstreet.
-- M12 Skrivebord og apper: vindusbehandling (flytende og tiling, arbeidsflater), kommandopalett, varsler, innstillinger, filbehandler, terminal, teksteditor, bildeviser, systemmonitor, kalkulator. Test: UI-skript per app som sender input og sjekker tilgjengelighetstre og skjermbilde.
+- M12 Skrivebord og apper: vindusbehandling (flytende og tiling, arbeidsflater), kommandopalett, varsler, innstillinger, filbehandler, terminal, teksteditor, bildeviser, systemmonitor, kalkulator. Test: UI-skript per app som sender input og sjekker tilgjengelighetstre og skjermbilde. Fasit for utseende og oppførsel: `design/reference/tindr-os-elfanto.html` (Olivers simulering, D54), inkludert Metal Honey.
 - M13 Nettverk: egen TCP/IP-stakk (IPv4, IPv6, UDP, TCP, DHCP, DNS), sockets, TLS 1.3, HTTP-klient. Test: DHCP, DNS og HTTP mot en testserver på verten; TCP-stresstest.
 - M14 App-modell og sikkerhet: app-pakker med manifest, sandkasse, filvelger som deler ut tilgang, signering, ASLR, W^X, SMEP/SMAP/PAN, syscall-fuzzer. Test: rømningstester; 30 minutter fuzzing uten kjernepanikk.
 - M15 Systembilde og oppdatering: skrivebeskyttet systemvolum, A/B-oppdatering med automatisk tilbakerulling, gjenopprettingsmodus, installasjonsprogram. Test: en ødelagt oppdatering ender i forrige versjon uten hjelp.
@@ -139,3 +139,13 @@ Maskinen du kjører på:
 - M22 Tindr 1.0: skjermleser-API, høy kontrast, norsk og engelsk, velkomstflyt, brukerdokumentasjon, reproduserbare bygg, oppstartsbilder for begge arkitekturer. Test: hele `just ci` pluss 8 timers stresstest i bakgrunnen uten panikk eller minnelekkasje.
 
 Når M22 er tagget, setter du `STATUS: DONE`.
+
+Etter skrivebordet (ikke del av M0–M22-omfanget, med mindre en senere plan finner
+en naturlig plass):
+- Lokal assistent på maskinen: en modell som kjører on-device, Siri-lignende
+  (spørsmål og hjelp med ytelse). Ønsket av Oliver; utsatt idé, ingen design
+  valgt ennå. Se `docs/decisions.md`.
+- Tekst til tale (TTS): utsatt idé ved siden av assistenten, ikke milepæl. Ikke
+  planlegg eller bygg før plattformen har libc/C-ABI, filsystem, IPC og lyd.
+  eSpeak NG og `ttsd` er GPL og skal bare kjøre som egen prosess over IPC.
+  Se `docs/ideas/tts-deferred.md` og `docs/decisions.md`.

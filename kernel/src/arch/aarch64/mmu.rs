@@ -47,7 +47,7 @@ static SWITCHED: AtomicBool = AtomicBool::new(false);
 /// # Safety
 /// Called once, on the boot CPU, with exceptions masked, while the firmware's identity
 /// map of the kernel image is still active. The new tables also identity-map the kernel.
-pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
+pub unsafe fn switch_to_identity_map(uart_mmio: Option<u64>) -> Result<(), &'static str> {
     if SWITCHED.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
@@ -62,8 +62,12 @@ pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
         )
     };
 
-    fill_l2(l2_lo, 0, uart_device_block());
-    fill_l2(l2_hi, 1 << 30, None);
+    // The only device these early tables must reach is the console UART that the
+    // firmware described (ACPI SPCR or the device tree); its 2 MiB block is device
+    // memory. Everything else is mapped later from firmware tables (D37).
+    let uart_block = uart_mmio.map(|base| base & !(BLOCK - 1));
+    fill_l2(l2_lo, 0, uart_block);
+    fill_l2(l2_hi, 1 << 30, uart_block);
 
     let l2_lo_pa = l2_lo as *mut Table as u64;
     let l2_hi_pa = l2_hi as *mut Table as u64;
@@ -90,11 +94,6 @@ pub unsafe fn switch_to_identity_map() -> Result<(), &'static str> {
         _ => return Err("cannot install page tables at this exception level"),
     }
     Ok(())
-}
-
-/// 2 MiB-aligned block containing the QEMU `virt` PL011 (0x900_0000), mapped as device memory.
-fn uart_device_block() -> Option<u64> {
-    Some(0x0900_0000)
 }
 
 fn fill_l2(l2: &mut Table, base: u64, device_block: Option<u64>) {
@@ -200,17 +199,131 @@ unsafe fn activate_el2(ttbr: u64) {
     }
 }
 
-/// Programmes MAIR/TCR and switches TTBR0 to `ttbr` at the current exception level.
+/// TCR_EL1 for both halves: 48-bit VA (T0SZ=T1SZ=16), 4 KiB granules, 48-bit IPA.
+fn tcr_both() -> u64 {
+    const T0SZ: u64 = 16;
+    const T1SZ: u64 = 16;
+    const TG0_4K: u64 = 0;
+    const TG1_4K: u64 = 2;
+    const IRGN_WB_WA: u64 = 1;
+    const ORGN_WB_WA: u64 = 1;
+    const SH_INNER: u64 = 3;
+    const IPS_48: u64 = 5;
+    T0SZ | (T1SZ << 16)
+        | (IRGN_WB_WA << 8)
+        | (ORGN_WB_WA << 10)
+        | (SH_INNER << 12)
+        | (TG0_4K << 14)
+        | (IRGN_WB_WA << 24)
+        | (ORGN_WB_WA << 26)
+        | (SH_INNER << 28)
+        | (TG1_4K << 30)
+        | (IPS_48 << 32)
+}
+
+/// If the firmware left us at EL2, drop to EL1h so TTBR1 and later EL0 work.
 ///
 /// # Safety
-/// `ttbr` is a 4 KiB-aligned L0 table that identity-maps the kernel and this stack.
-pub unsafe fn activate(ttbr: u64) -> Result<(), &'static str> {
-    match current_el() {
-        // SAFETY: tables identity-map the kernel; see `activate_el1` / `activate_el2`.
-        1 => unsafe { activate_el1(ttbr) },
-        // SAFETY: tables identity-map the kernel; see `activate_el1` / `activate_el2`.
-        2 => unsafe { activate_el2(ttbr) },
-        _ => return Err("cannot install page tables at this exception level"),
+/// Called with exceptions masked, while an identity map of the kernel and this
+/// stack is still active (the early D27 tables or the firmware's).
+pub unsafe fn drop_to_el1_if_needed() -> Result<(), &'static str> {
+    if current_el() != 2 {
+        return Ok(());
+    }
+    let mut ttbr: u64;
+    // SAFETY: reading the live EL2 translation registers.
+    unsafe {
+        asm!("mrs {0}, ttbr0_el2", out(reg) ttbr, options(nomem, nostack, preserves_flags));
+    }
+    let mair = mair_value();
+    let tcr = tcr_value();
+    let mut sctlr: u64 = 0;
+    sctlr |= 1 << 0; // M
+    sctlr |= 1 << 2; // C
+    sctlr |= 1 << 12; // I
+    // SAFETY: programme an EL1 translation regime that matches the current
+    // identity map, allow EL1 to use the timers, and `eret` to EL1h.
+    unsafe {
+        asm!(
+            "msr mair_el1, {mair}",
+            "msr tcr_el1, {tcr}",
+            "msr ttbr0_el1, {ttbr}",
+            "msr sctlr_el1, {sctlr}",
+            // EL1 may use the physical and virtual counters.
+            "mrs {tmp}, cnthctl_el2",
+            "orr {tmp}, {tmp}, #3",
+            "msr cnthctl_el2, {tmp}",
+            // Don't trap FP/SIMD or other EL1 features.
+            "msr cptr_el2, xzr",
+            // HCR_EL2.RW = 1 (EL1 is AArch64); IRQs/FIQs/SError go to EL1.
+            "mrs {tmp}, hcr_el2",
+            "orr {tmp}, {tmp}, {rw}",
+            "and {tmp}, {tmp}, {route}",
+            "msr hcr_el2, {tmp}",
+            "mov {tmp}, {spsr}",
+            "msr spsr_el2, {tmp}",
+            "adr {tmp}, 1f",
+            "msr elr_el2, {tmp}",
+            "dsb ish",
+            "isb",
+            "eret",
+            "1:",
+            mair = in(reg) mair,
+            tcr = in(reg) tcr,
+            ttbr = in(reg) ttbr,
+            sctlr = in(reg) sctlr,
+            tmp = out(reg) _,
+            rw = const 1u64 << 31,
+            // Clear AMO, IMO, FMO (bits 5, 4, 3).
+            route = const !((1u64 << 5) | (1u64 << 4) | (1u64 << 3)),
+            spsr = const 0x3C5u64,
+            options(nostack),
+        );
+    }
+    if current_el() != 1 {
+        return Err("did not enter EL1");
+    }
+    Ok(())
+}
+
+/// Programmes MAIR/TCR_EL1, TTBR0, TTBR1 and a TLB invalidate at EL1.
+///
+/// # Safety
+/// `low` identity-maps the kernel and this stack; `high` maps the same ranges
+/// at the direct-map offset. Must run at EL1.
+pub unsafe fn activate_own(low: u64, high: u64) -> Result<(), &'static str> {
+    if current_el() != 1 {
+        return Err("higher-half tables need EL1");
+    }
+    let mair = mair_value();
+    let tcr = tcr_both();
+    // SAFETY: both roots cover the kernel and this stack; we replace TTBR0/TTBR1,
+    // invalidate the TLB, and keep the MMU on.
+    unsafe {
+        asm!(
+            "dsb ishst",
+            "msr mair_el1, {mair}",
+            "msr tcr_el1, {tcr}",
+            "isb",
+            "msr ttbr0_el1, {low}",
+            "msr ttbr1_el1, {high}",
+            "isb",
+            "tlbi vmalle1",
+            "dsb ish",
+            "isb",
+            mair = in(reg) mair,
+            tcr = in(reg) tcr,
+            low = in(reg) low,
+            high = in(reg) high,
+            options(nostack),
+        );
+        let mut sctlr: u64;
+        asm!("mrs {0}, sctlr_el1", out(reg) sctlr, options(nomem, nostack));
+        sctlr |= 1 << 0; // M
+        sctlr |= 1 << 2; // C
+        sctlr |= 1 << 12; // I
+        sctlr &= !(1 << 1); // clear A
+        asm!("msr sctlr_el1, {0}", "isb", in(reg) sctlr, options(nostack));
     }
     Ok(())
 }

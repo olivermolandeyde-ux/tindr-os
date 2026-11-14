@@ -4,7 +4,6 @@
 //! Commands: check, build, image, test, run, bench, ci. See `justfile` and docs/toolchain.md.
 
 mod arch;
-mod dtb;
 mod image;
 mod png;
 mod ppm;
@@ -143,6 +142,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "exception-fault",
+        payload: Payload::Tindr {
+            cmdline: "test=exception-fault",
+        },
+        base_timeout_secs: 30,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "dt-console",
         payload: Payload::Tindr {
             cmdline: "test=dt-console",
@@ -236,6 +246,50 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::DeviceTreeOnly,
     },
     QemuTest {
+        name: "weaves",
+        payload: Payload::Tindr {
+            cmdline: "test=weaves",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "weave-crash",
+        payload: Payload::Tindr {
+            cmdline: "test=weave-crash",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "syscalls",
+        payload: Payload::Tindr {
+            cmdline: "test=syscalls",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "sched-lock",
+        payload: Payload::Tindr {
+            cmdline: "test=sched-lock",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "image-boot",
         payload: Payload::SystemImage {
             expect: "Tindr is up; memory is online, halting.",
@@ -303,6 +357,7 @@ const HOST_PACKAGES: &[&str] = &[
     "tindr-frames",
     "tindr-heap",
     "tindr-paging",
+    "tindr-sched",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.
@@ -597,7 +652,18 @@ fn esp_for(a: Arch, t: &QemuTest) -> Result<std::path::PathBuf, String> {
             let efi = image::build_efi(a, package)?;
             image::make_esp(a, &efi, &esp)?;
         }
-        Payload::Tindr { cmdline } => image::make_tindr_esp(a, Some(cmdline), &esp)?,
+        Payload::Tindr { cmdline } => {
+            // aarch64 NoConsole: the loader hides the UART in a copy of the firmware
+            // device tree (UEFI ignores QEMU `-dtb`). The GIC and timer stay.
+            let line;
+            let cmdline = if t.machine == Machine::NoConsole && a == Arch::Aarch64 {
+                line = format!("{cmdline} console=none");
+                line.as_str()
+            } else {
+                cmdline
+            };
+            image::make_tindr_esp(a, Some(cmdline), &esp)?;
+        }
         Payload::BrokenKernel { broken, .. } => image::make_broken_esp(a, broken, &esp)?,
         Payload::SystemImage { .. } => {
             // Boot a copy, so a running `just run` never shares the file with a test.
@@ -638,7 +704,7 @@ fn launch_for(
     headless: bool,
 ) -> Result<qemu::Launch, String> {
     let dir = image::build_dir(a, t.name);
-    let mut launch = qemu::Launch {
+    let launch = qemu::Launch {
         arch: a,
         accel: a.accel(),
         esp,
@@ -648,17 +714,7 @@ fn launch_for(
         acpi: t.machine == Machine::Standard
             || (t.machine == Machine::NoConsole && a == Arch::X86_64),
         serial: t.machine != Machine::NoConsole,
-        dtb: None,
     };
-    if t.machine == Machine::NoConsole && a == Arch::Aarch64 {
-        // QEMU's own tree for exactly this machine, with the console properties hidden.
-        let dtb = dir.join("no-console.dtb");
-        launch.dump_dtb(&dtb)?;
-        let mut data = std::fs::read(&dtb).map_err(|e| e.to_string())?;
-        dtb::hide_console(&mut data)?;
-        std::fs::write(&dtb, data).map_err(|e| e.to_string())?;
-        launch.dtb = Some(dtb);
-    }
     Ok(launch)
 }
 
@@ -696,6 +752,7 @@ fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
         max_diff_permille: GOLDEN_MAX_DIFF_PERMILLE,
         // Belt and braces: even if `refuse_bless` were bypassed, strict runs never bless.
         bless: bless_requested() && !STRICT_ACCEL.load(std::sync::atomic::Ordering::Relaxed),
+        masks: scenes::golden_masks(a, golden_scene(t)),
     });
     if t.machine == Machine::NoConsole {
         let golden = golden

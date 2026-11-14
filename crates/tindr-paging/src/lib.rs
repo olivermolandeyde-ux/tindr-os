@@ -5,7 +5,8 @@
 //! AArch64 4 KiB-granule 4-level tables. Leaves may be 4 KiB, 2 MiB or 1 GiB. The
 //! crate is `no_std` and never touches physical memory itself: a [`Pages`] backend
 //! allocates table frames and reads or writes PTE slots. Host tests use a simulated
-//! backend; the kernel will use the frame allocator and the identity map (M2 T4).
+//! backend; the kernel uses the frame allocator. A direct map of physical memory
+//! lives at [`DIRECT_OFFSET`] (M3 T4).
 //!
 //! W^X is a kernel policy, not a mapper rule: the mapper will install any combination
 //! of [`Flags`] so a test can prove that a write to a read-only page and an execute
@@ -31,6 +32,29 @@ pub const PAGE_2M: u64 = 0x20_0000;
 pub const PAGE_1G: u64 = 0x4000_0000;
 /// Entries in one table (4 KiB / 8 bytes).
 pub const ENTRIES: usize = 512;
+
+/// Virtual offset of the direct map of physical memory (D38). This is the start
+/// of the x86-64 canonical higher half; AArch64 uses the same number so a
+/// physical address has one high virtual alias on both machines (TTBR1, T1SZ=16).
+pub const DIRECT_OFFSET: u64 = 0xFFFF_8000_0000_0000;
+
+/// Largest physical address that still has a high virtual alias. One past this
+/// would overflow the 48-bit high half (`DIRECT_OFFSET + pa` wraps).
+pub const DIRECT_PA_MAX: u64 = 0x0000_7FFF_FFFF_FFFF;
+
+/// High virtual address of `pa` in the direct map, if `pa` fits.
+pub fn virt_from_phys(pa: u64) -> Option<u64> {
+    if pa > DIRECT_PA_MAX {
+        None
+    } else {
+        Some(DIRECT_OFFSET + pa)
+    }
+}
+
+/// Physical address that `va` aliases, if `va` is in the direct map.
+pub fn phys_from_virt(va: u64) -> Option<u64> {
+    va.checked_sub(DIRECT_OFFSET)
+}
 
 /// Leaf size that can be installed at one walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -109,6 +133,27 @@ impl Flags {
         user: false,
         device: true,
     };
+    /// User code: read-execute, no write, unprivileged.
+    pub const USER_CODE: Self = Self {
+        write: false,
+        execute: true,
+        user: true,
+        device: false,
+    };
+    /// User data / stack: read-write, no execute, unprivileged.
+    pub const USER_DATA: Self = Self {
+        write: true,
+        execute: false,
+        user: true,
+        device: false,
+    };
+    /// User read-only data (string table).
+    pub const USER_RO: Self = Self {
+        write: false,
+        execute: false,
+        user: true,
+        device: false,
+    };
 }
 
 /// A decoded slot in a page table.
@@ -130,7 +175,7 @@ pub enum Entry {
 /// Encoding of one page-table format.
 pub trait Format: Copy + core::fmt::Debug + Eq {
     const NAME: &'static str;
-    /// Virtual-address bits in the translated region (48 for both machines in M2).
+    /// Virtual-address bits in the translated region (48 for both machines).
     const VA_BITS: u32;
 
     fn va_ok(va: u64) -> bool;
@@ -273,6 +318,35 @@ impl<F: Format, P: Pages> Mapper<F, P> {
         Ok(found)
     }
 
+    /// Changes the access flags of the leaf that covers `va`, in place: the slot goes
+    /// from one valid entry to another in a single write, with the same physical page
+    /// and size, so the address is never unmapped. This is the only safe way to change
+    /// the protection of memory the caller itself may be using (unmap-then-map leaves a
+    /// window where a TLB miss faults). The caller invalidates the TLB afterwards.
+    pub fn protect(&mut self, va: u64, flags: Flags) -> Result<Translation, MapError> {
+        if !F::va_ok(va) {
+            return Err(MapError::InvalidVa);
+        }
+        let found = self.translate(va).ok_or(MapError::NotMapped)?;
+        let mut table = self.root;
+        let leaf_level = found.size.level();
+        for level in 0..=leaf_level {
+            let slot = table + (index(found.va_base, level) as u64) * 8;
+            let pte = self.pages.read_u64(slot).ok_or(MapError::Backend)?;
+            match F::decode(pte, level) {
+                Entry::Table { pa } if level < leaf_level => table = pa,
+                Entry::Leaf { pa, size, .. } if level == leaf_level && size == found.size => {
+                    if !self.pages.write_u64(slot, F::encode_leaf(pa, size, flags)) {
+                        return Err(MapError::Backend);
+                    }
+                    return Ok(Translation { flags, ..found });
+                }
+                _ => return Err(MapError::Corrupt),
+            }
+        }
+        Err(MapError::Corrupt)
+    }
+
     /// Resolves `va` if a leaf covers it.
     pub fn translate(&self, va: u64) -> Option<Translation> {
         if !F::va_ok(va) {
@@ -305,6 +379,52 @@ impl<F: Format, P: Pages> Mapper<F, P> {
                         flags,
                     });
                 }
+            }
+        }
+        None
+    }
+
+    /// The first leaf whose base is at or after `from` and below `limit`, in address
+    /// order. Both bounds are low-half addresses (below 2^47). Empty table slots are
+    /// skipped whole, so walking a sparse address space is cheap.
+    pub fn next_leaf(&self, from: u64, limit: u64) -> Option<Translation> {
+        self.next_leaf_in(self.root, 0, 0, from, limit.min(1 << 47))
+    }
+
+    fn next_leaf_in(
+        &self,
+        table: u64,
+        level: u32,
+        base: u64,
+        from: u64,
+        limit: u64,
+    ) -> Option<Translation> {
+        let shift = 12 + 9 * (3 - level);
+        // Slots wholly below `from` cannot hold a leaf based at or after it, except the
+        // one that contains `from`, whose sub-table is searched with the same bound.
+        let first = from.saturating_sub(base) >> shift;
+        for idx in first..ENTRIES as u64 {
+            let entry_base = base + (idx << shift);
+            if entry_base >= limit {
+                return None;
+            }
+            let pte = self.pages.read_u64(table + idx * 8)?;
+            match F::decode(pte, level) {
+                Entry::Table { pa } if level < 3 => {
+                    if let Some(t) = self.next_leaf_in(pa, level + 1, entry_base, from, limit) {
+                        return Some(t);
+                    }
+                }
+                Entry::Leaf { pa, size, flags } if size.level() == level && entry_base >= from => {
+                    return Some(Translation {
+                        va_base: entry_base,
+                        pa_base: pa,
+                        offset: 0,
+                        size,
+                        flags,
+                    });
+                }
+                _ => {}
             }
         }
         None
@@ -663,12 +783,8 @@ mod tests {
             m.map(0x1000, 0x8000_0000, PageSize::Size2M, Flags::KERNEL_DATA),
             Err(MapError::Unaligned)
         );
-        // Non-canonical (x86) or upper-half (AArch64 TTBR0) addresses are rejected.
-        let bad = if F::va_ok(0xffff_8000_0000_0000) {
-            0x0000_8000_0000_0000
-        } else {
-            0xffff_8000_0000_0000
-        };
+        // The 48-bit gap (non-canonical on x86, between TTBR0 and TTBR1 on AArch64).
+        let bad = 0x0001_0000_0000_0000;
         assert!(!F::va_ok(bad), "{} should reject {bad:#x}", F::NAME);
         assert_eq!(
             m.map(bad, 0, PageSize::Size4K, Flags::KERNEL_DATA),
@@ -743,6 +859,105 @@ mod tests {
         let _ = m.dismantle();
     }
 
+    fn check_next_leaf<F: Format>() {
+        let mut m = mapper::<F>();
+        assert!(m.next_leaf(0, u64::MAX).is_none(), "{}", F::NAME);
+        // Sparse on purpose: three leaf sizes, far apart, mapped out of order.
+        let leaves = [
+            (0x4000_0000u64, PageSize::Size1G, Flags::KERNEL_DATA),
+            (0x9000u64, PageSize::Size4K, Flags::DEVICE),
+            (0x40_0000_0000u64, PageSize::Size4K, Flags::USER_CODE),
+            (0x60_0000u64, PageSize::Size2M, Flags::KERNEL_RO),
+        ];
+        for (va, size, flags) in leaves {
+            m.map(va, va, size, flags).expect("map");
+        }
+        let mut got = Vec::new();
+        let mut from = 0;
+        while let Some(t) = m.next_leaf(from, u64::MAX) {
+            assert_eq!(m.translate(t.va_base), Some(t), "{}", F::NAME);
+            got.push((t.va_base, t.size, t.flags));
+            from = t.va_base + t.size.bytes();
+        }
+        let mut want = leaves.to_vec();
+        want.sort_by_key(|l| l.0);
+        assert_eq!(got, want, "{}", F::NAME);
+        // A start inside a leaf skips it; the limit is exclusive.
+        assert_eq!(m.next_leaf(0x9001, u64::MAX).unwrap().va_base, 0x60_0000);
+        assert_eq!(
+            m.next_leaf(0x4000_0001, u64::MAX).unwrap().va_base,
+            0x40_0000_0000
+        );
+        assert!(m.next_leaf(0x4000_0001, 0x40_0000_0000).is_none());
+        assert!(m.next_leaf(0x40_0000_1000, u64::MAX).is_none());
+    }
+
+    /// Records every write to a page-table slot, to prove `protect` never clears one.
+    #[derive(Debug)]
+    struct Spy {
+        sim: Sim,
+        writes: Vec<(u64, u64)>,
+    }
+
+    impl Pages for Spy {
+        fn alloc_frame(&mut self) -> Result<u64, MapError> {
+            self.sim.alloc_frame()
+        }
+        fn free_frame(&mut self, pa: u64) {
+            self.sim.free_frame(pa)
+        }
+        fn read_u64(&self, pa: u64) -> Option<u64> {
+            self.sim.read_u64(pa)
+        }
+        fn write_u64(&mut self, pa: u64, value: u64) -> bool {
+            self.writes.push((pa, value));
+            self.sim.write_u64(pa, value)
+        }
+    }
+
+    fn check_protect<F: Format>() {
+        let spy = Spy {
+            sim: Sim::new(),
+            writes: Vec::new(),
+        };
+        let mut m = Mapper::<F, Spy>::new(spy).expect("root");
+        for (va, size) in [(0x5000u64, PageSize::Size4K), (0x40_0000, PageSize::Size2M)] {
+            m.map(va, 0x8000_0000 + va, size, Flags::KERNEL_DATA)
+                .unwrap();
+            m.pages_mut().writes.clear();
+            let t = m.protect(va + 8, Flags::KERNEL_RO).expect("protect");
+            assert_eq!(t.flags, Flags::KERNEL_RO, "{}", F::NAME);
+            let now = m.translate(va).unwrap();
+            assert_eq!(
+                (now.pa_base, now.size, now.flags),
+                (0x8000_0000 + va, size, Flags::KERNEL_RO)
+            );
+            // One write, straight to the new valid entry: never a cleared slot in between.
+            let writes = &m.pages().writes;
+            assert_eq!(writes.len(), 1, "{}", F::NAME);
+            assert!(matches!(
+                F::decode(writes[0].1, size.level()),
+                Entry::Leaf { .. }
+            ));
+        }
+        assert_eq!(
+            m.protect(0x9000, Flags::KERNEL_RO),
+            Err(MapError::NotMapped)
+        );
+    }
+
+    #[test]
+    fn protect_changes_flags_without_unmapping_on_both_formats() {
+        check_protect::<X86_64>();
+        check_protect::<AArch64>();
+    }
+
+    #[test]
+    fn next_leaf_walks_in_order_on_both_formats() {
+        check_next_leaf::<X86_64>();
+        check_next_leaf::<AArch64>();
+    }
+
     #[test]
     fn sizes_on_both_formats() {
         check_sizes::<X86_64>();
@@ -783,6 +998,68 @@ mod tests {
     fn range_rollback_on_both_formats() {
         check_range_rollback::<X86_64>();
         check_range_rollback::<AArch64>();
+    }
+
+    fn check_direct_map<F: Format>() {
+        assert_eq!(virt_from_phys(0), Some(DIRECT_OFFSET));
+        assert_eq!(phys_from_virt(DIRECT_OFFSET), Some(0));
+        assert_eq!(phys_from_virt(DIRECT_OFFSET + 0x1000), Some(0x1000));
+        assert_eq!(
+            virt_from_phys(DIRECT_PA_MAX),
+            Some(DIRECT_OFFSET + DIRECT_PA_MAX)
+        );
+        assert!(virt_from_phys(DIRECT_PA_MAX + 1).is_none());
+        assert!(phys_from_virt(DIRECT_OFFSET - 1).is_none());
+        assert!(
+            F::va_ok(DIRECT_OFFSET),
+            "{} must accept the direct map",
+            F::NAME
+        );
+        assert!(F::va_ok(DIRECT_OFFSET + DIRECT_PA_MAX));
+
+        let mut m = mapper::<F>();
+        let pa = 0x4000_0000u64;
+        let len = PAGE_2M + 2 * PAGE_4K;
+        m.map_range(pa, pa, len, Flags::KERNEL_DATA).unwrap();
+        let hi = virt_from_phys(pa).unwrap();
+        m.map_range(hi, pa, len, Flags::KERNEL_DATA).unwrap();
+
+        for off in [0, PAGE_4K, PAGE_2M, PAGE_2M + PAGE_4K] {
+            let lo = m.translate(pa + off).expect("identity");
+            let hv = m.translate(hi + off).expect("high alias");
+            assert_eq!(lo.pa(), pa + off, "identity pa on {}", F::NAME);
+            assert_eq!(hv.pa(), pa + off, "high pa on {}", F::NAME);
+            assert_eq!(lo.flags, Flags::KERNEL_DATA);
+            assert_eq!(hv.flags, Flags::KERNEL_DATA);
+        }
+        // A 2 MiB leaf at the 2 MiB-aligned start, 4 KiB leaves for the tail.
+        assert_eq!(m.translate(pa).unwrap().size, PageSize::Size2M);
+        assert_eq!(m.translate(hi + PAGE_2M).unwrap().size, PageSize::Size4K);
+
+        m.unmap(pa).unwrap();
+        assert!(
+            m.translate(pa).is_none(),
+            "unmapping identity leaves the high alias"
+        );
+        assert_eq!(m.translate(hi).unwrap().pa(), pa);
+        m.unmap(hi).unwrap();
+        assert!(m.translate(hi).is_none());
+
+        let pa2 = 0x8000_0000u64;
+        let hi2 = virt_from_phys(pa2).unwrap();
+        m.map(pa2, pa2, PageSize::Size4K, Flags::KERNEL_CODE)
+            .unwrap();
+        m.map(hi2, pa2, PageSize::Size4K, Flags::KERNEL_CODE)
+            .unwrap();
+        assert!(m.translate(hi2).unwrap().flags.execute);
+        assert!(!m.translate(hi2).unwrap().flags.write);
+        let _ = m.dismantle();
+    }
+
+    #[test]
+    fn direct_map_on_both_formats() {
+        check_direct_map::<X86_64>();
+        check_direct_map::<AArch64>();
     }
 
     #[test]

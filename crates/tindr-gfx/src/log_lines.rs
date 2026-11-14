@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A fixed-size ring of text lines for the screen console (no heap). Lines longer than the
-//! width are cut at a character boundary and end with "…"; the oldest lines drop out.
+//! width wrap onto the next ring slot at a character boundary; the oldest lines drop out.
 
 /// Up to `LINES` lines of at most `WIDTH` bytes each. The last line is the one being written.
 #[derive(Debug)]
 pub struct LogLines<const LINES: usize, const WIDTH: usize> {
     buf: [[u8; WIDTH]; LINES],
     lens: [usize; LINES],
-    cut: [bool; LINES],
     /// Slot of the oldest line.
     first: usize,
     /// Lines in use, including the current one (always >= 1).
@@ -20,15 +19,12 @@ impl<const LINES: usize, const WIDTH: usize> Default for LogLines<LINES, WIDTH> 
     }
 }
 
-const ELLIPSIS: &str = "…";
-
 impl<const LINES: usize, const WIDTH: usize> LogLines<LINES, WIDTH> {
     pub const fn new() -> Self {
         assert!(LINES > 0 && WIDTH >= 8);
         LogLines {
             buf: [[0; WIDTH]; LINES],
             lens: [0; LINES],
-            cut: [false; LINES],
             first: 0,
             count: 1,
         }
@@ -38,7 +34,6 @@ impl<const LINES: usize, const WIDTH: usize> LogLines<LINES, WIDTH> {
         self.first = 0;
         self.count = 1;
         self.lens[0] = 0;
-        self.cut[0] = false;
     }
 
     fn slot(&self, i: usize) -> usize {
@@ -53,20 +48,20 @@ impl<const LINES: usize, const WIDTH: usize> LogLines<LINES, WIDTH> {
         }
         let s = self.slot(self.count - 1);
         self.lens[s] = 0;
-        self.cut[s] = false;
     }
 
     fn push_char(&mut self, c: char) {
-        let s = self.slot(self.count - 1);
-        if self.cut[s] {
+        let w = c.len_utf8();
+        if w > WIDTH {
             return;
         }
-        let w = c.len_utf8();
+        let s = self.slot(self.count - 1);
         let len = self.lens[s];
-        if len + w + ELLIPSIS.len() > WIDTH {
-            self.cut[s] = true;
-            self.buf[s][len..len + ELLIPSIS.len()].copy_from_slice(ELLIPSIS.as_bytes());
-            self.lens[s] += ELLIPSIS.len();
+        if len + w > WIDTH {
+            self.newline();
+            let s = self.slot(self.count - 1);
+            c.encode_utf8(&mut self.buf[s][..]);
+            self.lens[s] = w;
             return;
         }
         c.encode_utf8(&mut self.buf[s][len..]);
@@ -121,12 +116,12 @@ mod tests {
     }
 
     #[test]
-    fn long_lines_are_cut_at_char_boundaries() {
-        let mut l = LogLines::<2, 10>::new();
+    fn long_lines_wrap_at_char_boundaries() {
+        let mut l = LogLines::<3, 10>::new();
         l.push_str("æøåæøåæøå\n");
-        let line = l.lines().next().unwrap();
-        assert!(line.len() <= 10 && line.ends_with('…'), "{line:?}");
-        assert_eq!(line, "æøå…");
+        let got: Vec<_> = l.lines().collect();
+        assert_eq!(got, ["æøåæø", "åæøå"]);
+        assert!(got.iter().all(|line| line.len() <= 10));
         l.push_str("x\ty\r\n");
         assert_eq!(l.lines().last(), Some("xy"));
     }

@@ -29,6 +29,10 @@ pub enum Error {
     Truncated,
     BadToken,
     TooDeep,
+    /// `hide_console` was asked to hide a console the tree does not name.
+    NoConsole,
+    /// The rename left a console property the parser still recognises.
+    ConsoleRemains,
 }
 
 fn be32(d: &[u8], at: usize) -> Option<u32> {
@@ -512,4 +516,47 @@ fn cells(raw: &[u8], n: u32, off: usize) -> Option<u64> {
 fn cstr(v: &[u8]) -> Option<&str> {
     let n = v.iter().position(|&b| b == 0).unwrap_or(v.len());
     core::str::from_utf8(&v[..n]).ok()
+}
+
+/// Properties that name the console, and equal-length names they are renamed to.
+const CONSOLE_PROPS: &[(&[u8], &[u8])] = &[
+    (b"stdout-path", b"hidden-path"),
+    (b"linux,stdout-path", b"linux,hidden-path"),
+];
+
+/// Renames the console properties in `dtb` so no UART is described, without moving
+/// any offset or removing the UART node itself. The GIC and timer nodes stay.
+pub fn hide_console(dtb: &mut [u8]) -> Result<(), Error> {
+    if be32(dtb, 0) != Some(MAGIC) {
+        return Err(Error::BadMagic);
+    }
+    let size = total_size(dtb).ok_or(Error::BadHeader)?;
+    if dtb.len() < size {
+        return Err(Error::Truncated);
+    }
+    if Fdt::new(dtb)?.stdout_uart()?.is_none() {
+        return Err(Error::NoConsole);
+    }
+    let off = be32(dtb, 12).ok_or(Error::BadHeader)? as usize;
+    let str_size = be32(dtb, 32).ok_or(Error::BadHeader)? as usize;
+    let end = off.checked_add(str_size).ok_or(Error::Truncated)?;
+    let strings = dtb.get_mut(off..end).ok_or(Error::Truncated)?;
+    let mut start = 0;
+    while start < strings.len() {
+        let rel = strings[start..]
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(strings.len() - start);
+        let end_s = start + rel;
+        for (from, to) in CONSOLE_PROPS {
+            if &strings[start..end_s] == *from {
+                strings[start..end_s].copy_from_slice(to);
+            }
+        }
+        start = end_s.saturating_add(1);
+    }
+    if Fdt::new(dtb)?.stdout_uart()?.is_some() {
+        return Err(Error::ConsoleRemains);
+    }
+    Ok(())
 }

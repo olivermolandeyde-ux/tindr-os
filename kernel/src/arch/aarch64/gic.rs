@@ -328,16 +328,10 @@ fn program_timer(freq: u64, gsiv: u32) -> Result<u64, &'static str> {
 fn rearm() {
     let period = TIMER_PERIOD.load(Ordering::Acquire);
     let gsiv = TIMER_GSIV.load(Ordering::Acquire);
-    let now = crate::arch::ticks();
-    let mut next = LAST_CVAL.load(Ordering::Acquire).saturating_add(period);
-    // If we slipped one or more periods, keep the cadence and catch up.
-    while next <= now && period != 0 {
-        let n = next.saturating_add(period);
-        if n <= next {
-            break;
-        }
-        next = n;
-    }
+    // Deadlines advance by exactly one period. A deadline already in the past fires
+    // again at once, so ticks delayed by a long masked section are delivered back to
+    // back instead of dropped (the same rule as the x86-64 tick, D47).
+    let next = LAST_CVAL.load(Ordering::Acquire).saturating_add(period);
     LAST_CVAL.store(next, Ordering::Release);
     write_cval(gsiv, next);
 }

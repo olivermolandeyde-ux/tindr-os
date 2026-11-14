@@ -225,3 +225,79 @@
   hand the kernel a device tree, so the timer is not initialised on that
   machine; the golden records the failure line. Covered by timer / no-dt-gic.
 - M2 is complete and ready for independent review (no self-grade).
+
+## 2026-11-12 Session (M3 T6–T12)
+- T5 had already landed (`35e2012`, D41): ELF RELATIVE slots lifted by DIRECT_OFFSET,
+  low identity of the kernel image unmapped, TLB flushed, existing tests green.
+- T6–T11 implemented together: user segments + syscall/sysret on x86-64; EL0 + svc on
+  AArch64 (IRQ path now saves ELR/SPSR so a preempt can switch Weaves). User region at
+  0x0000_0040_0000_0000 (D42). tindr-sched holds the ready queue, 10-tick quantum and
+  syscall table (host-tested). qemu:weaves and qemu:weave-crash passed on both arches
+  on the first serious runs; weave-crash was tightened so a survivor must write *after*
+  the kill is logged.
+- T12: docs/reports/m3.md in Norwegian, no self-grades. Waiting for a truly fresh
+  independent review (minimum 5) before merge and tag m3.
+- Session lock kept; no force-push.
+
+- Recorded Oliver's deferred idea: a local on-device assistant (questions, performance help) in decisions.md and as a post-M22 item in AGENTS.md part 9. Not in M0–M22 scope; no implementation now.
+
+## 2026-11-12 Session (M3 T11 fix, new host)
+- Work moved to Oliver's Mac (Apple M4). The previous session's uncommitted files were not
+  on this machine; the T11 fix and the T2/T5/T6/T8/T9 follow-ups were written again from the
+  review. AArch64 now runs under hvf (measured), x86-64 under TCG (estimert). `mtools` was
+  installed with Homebrew after Oliver said yes; the host is in `docs/toolchain.md`.
+- T11 (D43): `SpinLock::lock_irq` masks interrupts while scheduler state is held; `STARTED`
+  is set only in `enter_first`, with interrupts masked, after every Weave exists.
+- New tests found three more real bugs. (1) x86-64 never dropped the low kernel identity:
+  the stack-lifting in `enter_higher_half` rewrote the saved `image_lo`, the unmap walked an
+  empty range and still logged success (D48). (2) The x86-64 syscall stub resumed
+  interrupt-saved frames with `sysretq`, corrupting rcx and r11 (D44). (3) Under TCG the
+  periodic LAPIC tick lost 20 % of its ticks; it is now one-shot against absolute deadlines
+  (D47), as AArch64 already was with CVAL.
+- T9: `qemu:syscalls` (unknown number returns the error to user mode; `exit` never runs
+  again). T8: `qemu:weaves` measures the preempted slices and requires a 10 ms median.
+  T2 (D46): `map_mmio` refuses windows firmware did not describe, with a negative test; the
+  early AArch64 map takes the UART base from firmware. T6 (D45): user programs are
+  assembled with `global_asm!`; `read_user_sp` on x86-64 reads the frame.
+- The AArch64 `screen-log` golden held QEMU-TCG values (GICv2, 62.5 MHz). Under hvf the
+  guest has a GICv3 and a 24 MHz counter. Those values are serial-only now (D49) and the
+  golden was re-blessed from the host renderer.
+- `cargo xtask check` took many minutes on the host renderer in a debug build;
+  `tindr-font` and `tindr-gfx` are optimised in the dev profile (same pixels, 45 s).
+
+## 2026-11-12 Session (M3 round 3, after the second review)
+- Second independent review: T9 and T11 got 4. `yield` was never run, `weave-crash` passed
+  with innocent Weaves killed, and a D43 revert failed only 1 run in 20.
+- Fixed (D51): yielding Weave in `qemu:syscalls`; two faulting Weaves and all four survivors
+  required in `qemu:weave-crash`; `IrqSpinLock` type and a deterministic `qemu:sched-lock`.
+- While adding programs, every AArch64 boot under hvf hung after "lifted relocations".
+  Cause: `remap_relro` unmapped the GOT/vtable pages it was using (D50). Now `Mapper::protect`
+  changes flags in place. TCG never showed it.
+- `just ci` green, 46 of 46; stress 200 of 200.
+
+## 2026-11-12 Session (M3 round 4, after the third review)
+- Third independent review: every sabotage the second review missed is now caught, T11 is 6
+  and T9 is 5, but T6 got 4: no program touched its user stack.
+- Fixed (D52): the loop program parks its arguments on the user stack across the spin; the
+  probe sends two bad buffers to `write`; the AArch64 kernel is built soft-float so it never
+  clobbers user FP/SIMD state; `resume_boot` uses fixed scratch registers; the AArch64 tick
+  no longer skips late deadlines.
+- Own sabotage before asking for review 4: bogus user SP and a removed buffer check both
+  fail on both architectures.
+- `just ci` green, 46 of 46; stress 200 of 200.
+
+## 2026-11-14 Session (M3 round 5, after the fourth review)
+- Fourth review: T6 and T7 got 4. x86-64 trap entry did not clear DF; the shared-stack
+  sabotage passed 2 of 41 runs on AArch64; x86-64 `resume_boot` restore was untested.
+- Fixed (D53): `cld` in `isr_common` with DF-setting test programs; names live only on the
+  user stack and every Weave must write in three slices (shared-stack sabotage now fails
+  100 of 100); canaries prove the boot-context restore; `sysretq` only to low canonical RIP.
+- `just ci` green, 46 of 46; stress 200 of 200.
+
+## 2026-11-15 Session (M3 done)
+- Fifth independent review: ready. T5 5, all others 6. CI 46 of 46; every required sabotage
+  caught on both architectures; the shared-stack sabotage failed 40 of 40.
+- Merged `milestone-3` into `main` with `--no-ff` and tagged `m3`.
+- While waiting for the review: M4 plan, `tindr-ledger` and `tindr-gate` on `milestone-4`
+  (separate worktree under `build/`, so the reviewer's tree was not touched).
+- Design reference from Oliver (`design/reference/`, D54) and TTS as a deferred idea are in.

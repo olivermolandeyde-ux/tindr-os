@@ -184,13 +184,16 @@ fn load(fw: Firmware, image: Handle, out: &mut Out, start: u64) -> Result<Never,
 
     // 4. Hardware description.
     let acpi_rsdp = fw.acpi_rsdp_bytes().map_or(0, |b| b.as_ptr() as u64);
-    let device_tree = fw
+    let mut device_tree = fw
         .configuration_tables()
         .iter()
         .find(|t| t.vendor_guid == guid::DTB_TABLE)
         .map_or(0, |t| t.vendor_table as u64);
     if acpi_rsdp == 0 && device_tree == 0 {
         return Err("the firmware provides neither ACPI nor a device tree");
+    }
+    if wants_no_console(cmdline) {
+        device_tree = hide_console_tree(&fw, device_tree)?;
     }
 
     // 5. BootInfo, the command line copy and the final memory map buffer, all in loader data.
@@ -272,4 +275,42 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     loop {
         core::hint::spin_loop();
     }
+}
+
+/// True when the command line asks for a machine whose firmware describes no console UART.
+fn wants_no_console(cmdline: &[u8]) -> bool {
+    core::str::from_utf8(cmdline)
+        .ok()
+        .map(|s| s.split_whitespace().any(|w| w == "console=none"))
+        .unwrap_or(false)
+}
+
+/// Copies the firmware device tree into loader data and hides its console properties
+/// so the kernel still sees the GIC and the timer, but no UART.
+fn hide_console_tree(fw: &Firmware, device_tree: u64) -> Result<u64, &'static str> {
+    if device_tree == 0 {
+        return Err("console=none needs a device tree to hide the UART in");
+    }
+    // SAFETY: the firmware published this table; we only read the header, then the
+    // declared size, before ExitBootServices.
+    let header = unsafe { core::slice::from_raw_parts(device_tree as *const u8, 40) };
+    let size = tindr_fdt::total_size(header).ok_or("device tree header is not valid")?;
+    // SAFETY: `size` came from the header of the same table, and is within MAX_SIZE.
+    let src = unsafe { core::slice::from_raw_parts(device_tree as *const u8, size) };
+    let pages = (size as u64).div_ceil(PAGE) as usize;
+    let dest = fw
+        .allocate_pages(LOADER_DATA, pages)
+        .map_err(|_| "cannot allocate a copy of the device tree")?;
+    // SAFETY: `dest` is a fresh loader-data buffer of `pages` pages, at least `size` bytes.
+    let dst = unsafe { core::slice::from_raw_parts_mut(dest as *mut u8, size) };
+    dst.copy_from_slice(src);
+    tindr_fdt::hide_console(dst).map_err(|e| match e {
+        tindr_fdt::Error::NoConsole => "device tree names no console UART; nothing to hide",
+        tindr_fdt::Error::BadMagic | tindr_fdt::Error::BadHeader | tindr_fdt::Error::Truncated => {
+            "copied device tree is not valid"
+        }
+        tindr_fdt::Error::ConsoleRemains => "console still described after the edit",
+        _ => "failed to hide the console in the device tree",
+    })?;
+    Ok(dest)
 }

@@ -10,6 +10,12 @@ const GDT_NULL: u16 = 0;
 const GDT_CODE: u16 = 0x08;
 const GDT_DATA: u16 = 0x10;
 const GDT_TSS: u16 = 0x18;
+/// User data (STAR.SYSRET_CS + 8). RPL 3 selector is 0x2B.
+pub const GDT_USER_DATA: u16 = 0x28;
+/// User code (STAR.SYSRET_CS + 16). RPL 3 selector is 0x33.
+pub const GDT_USER_CODE: u16 = 0x30;
+const USER_CS: u64 = (GDT_USER_CODE as u64) | 3;
+const USER_SS: u64 = (GDT_USER_DATA as u64) | 3;
 
 const VEC_PAGE_FAULT: u64 = 14;
 const VEC_DOUBLE_FAULT: u64 = 8;
@@ -40,11 +46,11 @@ static mut TSS: Tss = Tss {
 
 static mut IST_STACK: Ist = Ist([0; 16 * 1024]);
 
-/// 5 entries: null, code, data, TSS (16 bytes = two slots).
+/// 7 slots: null, kernel code, kernel data, TSS (two slots), user data, user code.
 #[repr(C, align(8))]
-struct Gdt([u64; 5]);
+struct Gdt([u64; 7]);
 
-static mut GDT: Gdt = Gdt([0; 5]);
+static mut GDT: Gdt = Gdt([0; 7]);
 
 #[repr(C, packed)]
 struct Gdtr {
@@ -390,6 +396,9 @@ core::arch::global_asm!(
     "IRQ 254",
     "IRQ 255",
     "isr_common:",
+    // The interrupted code may have left the direction flag set. Compiled Rust
+    // assumes DF = 0 for `rep movs` / `rep stos`; `iretq` restores the old RFLAGS.
+    "cld",
     "push rax",
     "push rcx",
     "push rdx",
@@ -407,6 +416,9 @@ core::arch::global_asm!(
     "push r15",
     "mov rdi, rsp",
     "call {handler}",
+    "mov rsp, rax",
+    ".globl trap_return",
+    "trap_return:",
     "pop r15",
     "pop r14",
     "pop r13",
@@ -471,6 +483,17 @@ fn handlers() -> [unsafe extern "C" fn(); 32] {
     ]
 }
 
+fn kva(addr: u64) -> u64 {
+    // Only lift once we are already running in the higher half; the first
+    // `init_exceptions` runs before the tables exist.
+    let here = kva as *const () as u64;
+    if here >= tindr_paging::DIRECT_OFFSET && addr != 0 && addr < tindr_paging::DIRECT_OFFSET {
+        addr + tindr_paging::DIRECT_OFFSET
+    } else {
+        addr
+    }
+}
+
 /// Installs our GDT, TSS and IDT. Interrupts stay masked.
 ///
 /// # Safety
@@ -481,10 +504,10 @@ pub unsafe fn init_exceptions() {
     let tss = unsafe { &mut *core::ptr::addr_of_mut!(TSS) };
     // SAFETY: exclusive access on the boot CPU before interrupts are enabled.
     let ist = unsafe { &*core::ptr::addr_of!(IST_STACK) };
-    tss.ist[0] = ist.0.as_ptr() as u64 + ist.0.len() as u64;
+    tss.ist[0] = kva(ist.0.as_ptr() as u64) + ist.0.len() as u64;
     tss.iomap_base = core::mem::size_of::<Tss>() as u16;
 
-    let tss_addr = tss as *mut Tss as u64;
+    let tss_addr = kva(tss as *mut Tss as u64);
     let tss_limit = (core::mem::size_of::<Tss>() - 1) as u64;
     let tss_lo = (tss_limit & 0xffff)
         | ((tss_addr & 0xffff) << 16)
@@ -496,13 +519,15 @@ pub unsafe fn init_exceptions() {
     // 64-bit kernel code: P, S, L, type=XA (0xA). Data: P, S, type=WA (0x2).
     let code = 0x00AF_9A00_0000_FFFF;
     let data = 0x00AF_9200_0000_FFFF;
+    let udev = 0x00AF_F200_0000_FFFF; // user data, DPL 3
+    let ucode = 0x00AF_FA00_0000_FFFF; // user code, DPL 3, long
     // SAFETY: exclusive write of the GDT before `lgdt`.
     let gdt = unsafe { &mut *core::ptr::addr_of_mut!(GDT) };
-    gdt.0 = [0, code, data, tss_lo, tss_hi];
+    gdt.0 = [0, code, data, tss_lo, tss_hi, udev, ucode];
 
     let gdtr = Gdtr {
         limit: (core::mem::size_of::<Gdt>() - 1) as u16,
-        base: gdt as *mut Gdt as u64,
+        base: kva(gdt as *mut Gdt as u64),
     };
     // SAFETY: `gdt` is a valid table; we reload every segment selector to match.
     unsafe {
@@ -542,17 +567,17 @@ pub unsafe fn init_exceptions() {
     };
     for (i, h) in handlers().into_iter().enumerate() {
         let ist = if i as u64 == VEC_DOUBLE_FAULT { 1 } else { 0 };
-        fill(idt, i, h as *const () as u64, ist);
+        fill(idt, i, kva(h as *const () as u64), ist);
     }
     const IRQ_STUB: u64 = 15;
     for i in 32..256 {
         // SAFETY: `irq_stubs` is a block of equal-sized thunks, one per vector 32..255.
-        let addr = irq_stubs as *const () as u64 + (i as u64 - 32) * IRQ_STUB;
+        let addr = kva(irq_stubs as *const () as u64) + (i as u64 - 32) * IRQ_STUB;
         fill(idt, i, addr, 0);
     }
     let idtr = Idtr {
         limit: (core::mem::size_of::<Idt>() - 1) as u16,
-        base: idt as *mut Idt as u64,
+        base: kva(idt as *mut Idt as u64),
     };
     // SAFETY: `idt` is a complete 256-entry table; the LAPIC timer uses vector 0x30.
     unsafe { asm!("lidt [{0}]", in(reg) &idtr, options(nostack)) };
@@ -561,8 +586,9 @@ pub unsafe fn init_exceptions() {
 /// Switches to our page tables, with NXE and write-protect on.
 ///
 /// # Safety
-/// `root` is a PML4 that identity-maps the kernel, this stack, and every live device.
-pub unsafe fn activate_own_tables(root: u64) -> Result<(), &'static str> {
+/// `root` is a PML4 that identity-maps the kernel and also maps it at the direct-map
+/// offset. `high_root` is unused on x86-64 (one CR3 covers both halves).
+pub unsafe fn activate_own_tables(root: u64, _high_root: u64) -> Result<(), &'static str> {
     if root & 0xfff != 0 {
         return Err("page-table root is not aligned");
     }
@@ -610,9 +636,16 @@ pub unsafe fn activate_own_tables(root: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
-extern "C" fn isr_handler(frame: &mut TrapFrame) {
+extern "C" fn isr_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
     if super::apic::handle_irq(frame.vector) {
-        return;
+        let from_user = frame.cs & 3 == 3;
+        let reason = if from_user {
+            crate::weave::Switch::Preempt
+        } else {
+            crate::weave::Switch::None
+        };
+        return crate::weave::maybe_switch(frame as *mut TrapFrame as *mut u8, from_user, reason)
+            as *mut TrapFrame;
     }
     let mut addr = 0u64;
     let mut write = false;
@@ -632,7 +665,12 @@ extern "C" fn isr_handler(frame: &mut TrapFrame) {
         })
     {
         frame.rip = resume;
-        return;
+        return frame;
+    }
+    if frame.cs & 3 == 3 && crate::weave::running() {
+        let why = user_fault_why(frame.vector);
+        return crate::weave::kill_current(frame as *mut TrapFrame as *mut u8, why)
+            as *mut TrapFrame;
     }
     let kind = exception_kind(frame.vector);
     let regs = [
@@ -708,6 +746,18 @@ extern "C" fn isr_handler(frame: &mut TrapFrame) {
             name: "rflags",
             value: frame.rflags,
         },
+        Reg {
+            name: "cr2",
+            value: addr,
+        },
+        Reg {
+            name: "cs",
+            value: frame.cs,
+        },
+        Reg {
+            name: "ss",
+            value: frame.ss,
+        },
     ];
     trap::unexpected(&ExceptionInfo {
         kind,
@@ -715,7 +765,21 @@ extern "C" fn isr_handler(frame: &mut TrapFrame) {
         addr,
         pc: frame.rip,
         regs: &regs,
+        pc_label: tindr_gfx::scenes::EXC_PC_X86,
+        addr_label: tindr_gfx::scenes::EXC_ADDR_X86,
+        esr: None,
+        mask_iss: false,
     });
+}
+
+fn user_fault_why(vector: u64) -> &'static str {
+    match vector {
+        0 => "division by zero",
+        6 => "undefined instruction",
+        13 => "general protection",
+        14 => "page fault",
+        _ => "exception",
+    }
 }
 
 fn exception_kind(vector: u64) -> &'static str {
@@ -763,6 +827,46 @@ pub fn raise_exception_screen_test() -> ! {
             r13 = const 0xA0A0_0000_0000_000Du64,
             r14 = const 0xA0A0_0000_0000_000Eu64,
             r15 = const 0xA0A0_0000_0000_000Fu64,
+            options(noreturn),
+        );
+    }
+}
+
+/// Preloads the fixture GPRs and writes to a known unmapped address (`test=exception-fault`).
+pub fn raise_exception_fault_test() -> ! {
+    use tindr_gfx::scenes::EXCEPTION_FAULT_VA;
+    // SAFETY: we never return; the store is the page fault the test wants.
+    unsafe {
+        core::arch::asm!(
+            "mov rax, {rax}",
+            "mov rbx, {rbx}",
+            "mov rcx, {rcx}",
+            "mov rdx, {rdx}",
+            "mov rsi, {rsi}",
+            "mov rdi, {rdi}",
+            "mov r9, {r9}",
+            "mov r10, {r10}",
+            "mov r11, {r11}",
+            "mov r12, {r12}",
+            "mov r13, {r13}",
+            "mov r14, {r14}",
+            "mov r15, {r15}",
+            "mov r8, {va}",
+            "mov byte ptr [r8], 1",
+            rax = const 0xA0A0_0000_0000_0001u64,
+            rbx = const 0xA0A0_0000_0000_0002u64,
+            rcx = const 0xA0A0_0000_0000_0003u64,
+            rdx = const 0xA0A0_0000_0000_0004u64,
+            rsi = const 0xA0A0_0000_0000_0005u64,
+            rdi = const 0xA0A0_0000_0000_0006u64,
+            r9 = const 0xA0A0_0000_0000_0009u64,
+            r10 = const 0xA0A0_0000_0000_000Au64,
+            r11 = const 0xA0A0_0000_0000_000Bu64,
+            r12 = const 0xA0A0_0000_0000_000Cu64,
+            r13 = const 0xA0A0_0000_0000_000Du64,
+            r14 = const 0xA0A0_0000_0000_000Eu64,
+            r15 = const 0xA0A0_0000_0000_000Fu64,
+            va = const EXCEPTION_FAULT_VA,
             options(noreturn),
         );
     }
@@ -833,3 +937,345 @@ pub fn probe_exec(addr: *const u8) -> Option<Fault> {
 // Silence unused import if offset_of is not needed; keep GDT_NULL for documentation.
 const _: u16 = GDT_NULL;
 const _: usize = offset_of!(TrapFrame, rip);
+
+/// Saved callee-saved registers of the kernel test thread, used to leave user mode.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct BootCtx {
+    pub rip: u64,
+    pub rsp: u64,
+    pub rbx: u64,
+    pub rbp: u64,
+    pub r12: u64,
+    pub r13: u64,
+    pub r14: u64,
+    pub r15: u64,
+}
+
+impl BootCtx {
+    pub const fn empty() -> Self {
+        BootCtx {
+            rip: 0,
+            rsp: 0,
+            rbx: 0,
+            rbp: 0,
+            r12: 0,
+            r13: 0,
+            r14: 0,
+            r15: 0,
+        }
+    }
+}
+
+/// Kernel stack pointer loaded by `syscall_entry` (high alias, empty top).
+#[unsafe(no_mangle)]
+static mut SYSCALL_KERNEL_RSP: u64 = 0;
+/// User RSP stashed by `syscall_entry` until the trap frame is built.
+#[unsafe(no_mangle)]
+static mut SYSCALL_USER_RSP: u64 = 0;
+
+core::arch::global_asm!(
+    ".globl syscall_entry",
+    "syscall_entry:",
+    "mov [rip + {user_rsp}], rsp",
+    "mov rsp, [rip + {kstack}]",
+    "push {user_ss}",
+    "push qword ptr [rip + {user_rsp}]",
+    "push r11",
+    "push {user_cs}",
+    "push rcx",
+    "push 0",
+    "push 0x100",
+    "push rax",
+    "push rcx",
+    "push rdx",
+    "push rbx",
+    "push rbp",
+    "push rsi",
+    "push rdi",
+    "push r8",
+    "push r9",
+    "push r10",
+    "push r11",
+    "push r12",
+    "push r13",
+    "push r14",
+    "push r15",
+    "mov rdi, rsp",
+    "call {syscall}",
+    // A different frame means the scheduler switched Weaves. That frame may come
+    // from an interrupt, with live rcx and r11, so it must leave through `iretq`;
+    // `sysretq` is only for the frame this entry built.
+    "cmp rax, rsp",
+    "jne syscall_by_iret",
+    // `sysretq` to a non-canonical RIP faults in kernel mode with the user's
+    // stack pointer. Take `iretq` unless the return address is in the low half.
+    "mov rcx, [rsp + {rip_off}]",
+    "shr rcx, 47",
+    "jz syscall_same_frame",
+    "syscall_by_iret:",
+    "mov rsp, rax",
+    "jmp trap_return",
+    "syscall_same_frame:",
+    "pop r15",
+    "pop r14",
+    "pop r13",
+    "pop r12",
+    "pop r11",
+    "pop r10",
+    "pop r9",
+    "pop r8",
+    "pop rdi",
+    "pop rsi",
+    "pop rbp",
+    "pop rbx",
+    "pop rdx",
+    "pop rcx",
+    "pop rax",
+    "add rsp, 16",
+    "pop rcx",
+    "add rsp, 8",
+    "pop r11",
+    "mov rsp, [rsp]",
+    "sysretq",
+    user_rsp = sym SYSCALL_USER_RSP,
+    kstack = sym SYSCALL_KERNEL_RSP,
+    user_ss = const USER_SS,
+    user_cs = const USER_CS,
+    syscall = sym syscall_from_stub,
+    rip_off = const offset_of!(TrapFrame, rip),
+);
+
+extern "C" fn syscall_from_stub(frame: &mut TrapFrame) -> *mut TrapFrame {
+    crate::weave::handle_syscall(frame as *mut TrapFrame as *mut u8) as *mut TrapFrame
+}
+
+unsafe extern "C" {
+    fn syscall_entry();
+    fn trap_return();
+}
+
+/// Programs STAR / LSTAR / SFMASK and enables `syscall`.
+pub fn init_user_mode() -> Result<(), &'static str> {
+    let lstar = kva(syscall_entry as *const () as u64);
+    let star = (0x20u64 << 48) | ((GDT_CODE as u64) << 32);
+    let fmask = 0x257FDu64;
+    // SAFETY: writing the syscall MSRs at CPL 0; LSTAR is our stub.
+    unsafe {
+        let mut efer_lo: u32;
+        let mut efer_hi: u32;
+        asm!(
+            "rdmsr",
+            in("ecx") 0xC000_0080u32,
+            out("eax") efer_lo,
+            out("edx") efer_hi,
+            options(nomem, nostack, preserves_flags),
+        );
+        efer_lo |= 1; // SCE
+        asm!(
+            "wrmsr",
+            in("ecx") 0xC000_0080u32,
+            in("eax") efer_lo,
+            in("edx") efer_hi,
+            options(nomem, nostack, preserves_flags),
+        );
+        wrmsr(0xC000_0081, star);
+        wrmsr(0xC000_0082, lstar);
+        wrmsr(0xC000_0084, fmask);
+    }
+    Ok(())
+}
+
+unsafe fn wrmsr(msr: u32, value: u64) {
+    let lo = value as u32;
+    let hi = (value >> 32) as u32;
+    // SAFETY: caller owns this MSR and the value.
+    unsafe {
+        asm!(
+            "wrmsr",
+            in("ecx") msr,
+            in("eax") lo,
+            in("edx") hi,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+/// Sets the privilege-change kernel stack (TSS.RSP0) and the `syscall` stack.
+pub fn set_kernel_stack(top: u64) {
+    // SAFETY: boot CPU, interrupts masked or about to enter user mode.
+    unsafe {
+        (*core::ptr::addr_of_mut!(TSS)).rsp[0] = top;
+        SYSCALL_KERNEL_RSP = top;
+    }
+}
+
+pub fn set_user_sp(_sp: u64) {}
+
+/// True if the kernel is running with the direction flag clear, as compiled code
+/// requires. The trap entry must guarantee it whatever user mode left in RFLAGS.
+pub fn kernel_df_clear() -> bool {
+    let flags: u64;
+    // SAFETY: reading RFLAGS through the stack has no side effects.
+    unsafe { asm!("pushfq", "pop {0}", out(reg) flags) };
+    flags & RFLAGS_DF == 0
+}
+
+/// True if the trapped user code had the direction flag set.
+pub fn frame_user_df(frame: *mut u8) -> bool {
+    // SAFETY: `frame` is a TrapFrame on a kernel stack.
+    unsafe { (*(frame as *mut TrapFrame)).rflags & RFLAGS_DF != 0 }
+}
+
+const RFLAGS_DF: u64 = 1 << 10;
+
+/// The user stack pointer of the Weave that trapped: the RSP slot of its frame.
+pub fn read_user_sp(frame: *mut u8) -> u64 {
+    // SAFETY: `frame` is a TrapFrame on a kernel stack.
+    unsafe { (*(frame as *mut TrapFrame)).rsp }
+}
+
+/// Builds an interrupt-return frame at the top of `kstack_top` for a new Weave.
+pub fn build_user_frame(
+    kstack_top: u64,
+    entry: u64,
+    user_sp: u64,
+    arg0: u64,
+    arg1: u64,
+) -> *mut u8 {
+    let size = core::mem::size_of::<TrapFrame>() as u64;
+    let ptr = (kstack_top - size) as *mut TrapFrame;
+    // SAFETY: the kernel stack is exclusive to this Weave and has room for the frame.
+    unsafe {
+        ptr.write(TrapFrame {
+            r15: 0,
+            r14: 0,
+            r13: arg1,
+            r12: arg0,
+            r11: 0,
+            r10: 0,
+            r9: 0,
+            r8: 0,
+            rdi: 0,
+            rsi: 0,
+            rbp: 0,
+            rbx: 0,
+            rdx: 0,
+            rcx: 0,
+            rax: 0,
+            vector: 0,
+            error: 0,
+            rip: entry,
+            cs: USER_CS,
+            rflags: 0x202,
+            rsp: user_sp,
+            ss: USER_SS,
+        });
+    }
+    ptr as *mut u8
+}
+
+pub fn syscall_args(frame: *mut u8) -> (u64, u64, u64, u64) {
+    // SAFETY: `frame` is a TrapFrame on a kernel stack.
+    let f = unsafe { &*(frame as *mut TrapFrame) };
+    (f.rax, f.rdi, f.rsi, f.rdx)
+}
+
+pub fn set_syscall_result(frame: *mut u8, value: u64) {
+    // SAFETY: same as `syscall_args`.
+    unsafe { (*(frame as *mut TrapFrame)).rax = value };
+}
+
+/// Saves the boot context and jumps into a user trap frame (`trap_return`). Returns
+/// whether the callee-saved registers came back intact when `resume_boot` returned here.
+///
+/// # Safety
+/// `frame` is a valid TrapFrame on a kernel stack; `boot` is exclusively owned.
+pub unsafe fn capture_boot_and_enter(frame: *mut u8, boot: *mut BootCtx) -> bool {
+    let restored: u64;
+    // SAFETY: per the function contract; `trap_return` expects the frame at RSP.
+    unsafe {
+        asm!(
+            // Park the caller's callee-saved registers on the stack and put known
+            // values in their place, so that the return through `resume_boot` can be
+            // checked: every one of them must come back holding its canary.
+            "push rbx",
+            "push r12",
+            "push r13",
+            "push r14",
+            "push r15",
+            "mov rbx, {c} + 1",
+            "mov r12, {c} + 2",
+            "mov r13, {c} + 3",
+            "mov r14, {c} + 4",
+            "mov r15, {c} + 5",
+            "lea rax, [rip + 2f]",
+            "mov [rdi], rax",
+            "mov [rdi + 8], rsp",
+            "mov [rdi + 16], rbx",
+            "mov [rdi + 24], rbp",
+            "mov [rdi + 32], r12",
+            "mov [rdi + 40], r13",
+            "mov [rdi + 48], r14",
+            "mov [rdi + 56], r15",
+            "mov rsp, rsi",
+            "jmp rdx",
+            "2:",
+            "xor eax, eax",
+            "cmp rbx, {c} + 1",
+            "jne 3f",
+            "cmp r12, {c} + 2",
+            "jne 3f",
+            "cmp r13, {c} + 3",
+            "jne 3f",
+            "cmp r14, {c} + 4",
+            "jne 3f",
+            "cmp r15, {c} + 5",
+            "jne 3f",
+            "mov eax, 1",
+            "3:",
+            "pop r15",
+            "pop r14",
+            "pop r13",
+            "pop r12",
+            "pop rbx",
+            c = const BOOT_CANARY,
+            in("rdi") boot,
+            in("rsi") frame,
+            in("rdx") trap_return,
+            lateout("rax") restored,
+            // Control comes back at `2:` from `resume_boot`, out of a trap handler:
+            // only RSP and the callee-saved registers are as we left them, so every
+            // caller-saved register is clobbered.
+            clobber_abi("C"),
+        );
+    }
+    restored == 1
+}
+
+/// Base of the values parked in the callee-saved registers while Weaves run.
+const BOOT_CANARY: u64 = 0x5EED_1000;
+
+/// Restores the boot context saved by [`capture_boot_and_enter`].
+///
+/// # Safety
+/// `boot` was written by a matching `capture_boot_and_enter` on this CPU.
+pub unsafe fn resume_boot(boot: *mut BootCtx) -> ! {
+    // SAFETY: per the function contract.
+    unsafe {
+        asm!(
+            // A fixed scratch register: the block overwrites every callee-saved
+            // register, so the operand must not be allocated to one.
+            "mov rbx, [rdi + 16]",
+            "mov rbp, [rdi + 24]",
+            "mov r12, [rdi + 32]",
+            "mov r13, [rdi + 40]",
+            "mov r14, [rdi + 48]",
+            "mov r15, [rdi + 56]",
+            "mov rsp, [rdi + 8]",
+            "jmp [rdi]",
+            in("rdi") boot,
+            options(noreturn),
+        );
+    }
+}
