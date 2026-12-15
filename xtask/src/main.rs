@@ -290,6 +290,125 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "elf",
+        payload: Payload::Tindr {
+            cmdline: "test=elf",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "tasks",
+        payload: Payload::Tindr {
+            cmdline: "test=tasks",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "ipc",
+        payload: Payload::Tindr {
+            cmdline: "test=ipc",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "rights",
+        payload: Payload::Tindr {
+            cmdline: "test=rights",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "ipc-bench",
+        payload: Payload::Tindr {
+            cmdline: "test=ipc-bench",
+        },
+        base_timeout_secs: 60,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "mem",
+        payload: Payload::Tindr {
+            cmdline: "test=mem",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "xfer",
+        payload: Payload::Tindr {
+            cmdline: "test=xfer",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "fp",
+        payload: Payload::Tindr { cmdline: "test=fp" },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "guard",
+        payload: Payload::Tindr {
+            cmdline: "test=guard",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "idle",
+        payload: Payload::Tindr {
+            cmdline: "test=idle",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "vectors",
+        payload: Payload::Tindr {
+            cmdline: "test=vectors",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "image-boot",
         payload: Payload::SystemImage {
             expect: "Tindr is up; memory is online, halting.",
@@ -358,6 +477,9 @@ const HOST_PACKAGES: &[&str] = &[
     "tindr-heap",
     "tindr-paging",
     "tindr-sched",
+    "tindr-ledger",
+    "tindr-gate",
+    "tindr-registry",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.

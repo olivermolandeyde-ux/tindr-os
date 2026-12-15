@@ -1,8 +1,8 @@
 STATUS: CONTINUE
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-- **Milepæl:** M3 er ferdig og tagget `m3` (vurdering 5: T5 5, alle andre 6). Neste: M4 Tasks, Gates, Ledger, Registry på `milestone-4`.
-- **Oppgave:** M4 T1 (oppfølging fra M3: FP/SIMD ved bytte, tomgangs-Weave, blokkering, NMI-stakk, SError/FIQ, vaktsider, ingen stakk-løfting), pluss de to tvilspunktene fra vurdering 5 (strammere kvantumbånd, AArch64 SP_EL1-invariant).
-- **Sist gjort:** M3 merget til `main` og tagget. På `milestone-4`: plan (`docs/milestones/m4.md`), `tindr-ledger` (T2) og `tindr-gate` (T5) med vertstester og fuzz.
-- **Neste steg:** M4 T1, så T3 (egne adresserom).
-- **Blokkert:** Ingenting. Åpent hos Oliver: Varde-endringen i AGENTS.md (hvilket veikart teksten gjelder), bakgrunnsbildets rettigheter og hvilken nettleser som er designfasit (`docs/NEEDS-OLIVER.md`).
+- **Milepæl:** M4 Tasks, Gates, Ledger og Registry er implementert på `milestone-4`. Ikke flettet, ikke tagget. M0–M3 er fortsatt grønne.
+- **Oppgave:** M4 venter på uavhengig vurdering. Neste milepæl er M5 når M4 er merget.
+- **Sist gjort:** Egne adresserom, Ledger, Gate (melding og kall), delt minne, Registry, ELF-lasting, tomgangs-Weave, FP/SIMD ved bytte, NMI-stakk, egne SError/FIQ-innganger, vaktsider, høyere halvdel uten stakk-skanning, kvantum ±0,5 ms. `just test` grønn på x86-64 og AArch64 under TCG.
+- **Neste steg:** Uavhengig vurdering av M4. Deretter M5 (SMP og scheduler).
+- **Blokkert:** Ingenting i koden. Varde brukes ikke. Bakgrunnsbilde og nettleser-fasit er avgjort i D67 (`docs/decisions.md`): ingen tredjeparts bakgrunn, de innsjekkede skjermbildene (WebKit) er fasiten.

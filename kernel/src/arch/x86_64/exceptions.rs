@@ -45,6 +45,11 @@ static mut TSS: Tss = Tss {
 };
 
 static mut IST_STACK: Ist = Ist([0; 16 * 1024]);
+/// Separate stack for NMI, so a non-maskable interrupt during `syscall` entry
+/// (while RSP is still the user stack) cannot run on that stack (D63).
+static mut NMI_STACK: Ist = Ist([0; 16 * 1024]);
+static NMI_HITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static NMI_SP: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// 7 slots: null, kernel code, kernel data, TSS (two slots), user data, user code.
 #[repr(C, align(8))]
@@ -505,6 +510,9 @@ pub unsafe fn init_exceptions() {
     // SAFETY: exclusive access on the boot CPU before interrupts are enabled.
     let ist = unsafe { &*core::ptr::addr_of!(IST_STACK) };
     tss.ist[0] = kva(ist.0.as_ptr() as u64) + ist.0.len() as u64;
+    // SAFETY: exclusive access on the boot CPU; the NMI stack is only used by vector 2.
+    let nmi = unsafe { &*core::ptr::addr_of!(NMI_STACK) };
+    tss.ist[1] = kva(nmi.0.as_ptr() as u64) + nmi.0.len() as u64;
     tss.iomap_base = core::mem::size_of::<Tss>() as u16;
 
     let tss_addr = kva(tss as *mut Tss as u64);
@@ -566,7 +574,13 @@ pub unsafe fn init_exceptions() {
         };
     };
     for (i, h) in handlers().into_iter().enumerate() {
-        let ist = if i as u64 == VEC_DOUBLE_FAULT { 1 } else { 0 };
+        let ist = if i as u64 == VEC_DOUBLE_FAULT {
+            1
+        } else if i == 2 {
+            2 // NMI
+        } else {
+            0
+        };
         fill(idt, i, kva(h as *const () as u64), ist);
     }
     const IRQ_STUB: u64 = 15;
@@ -636,7 +650,32 @@ pub unsafe fn activate_own_tables(root: u64, _high_root: u64) -> Result<(), &'st
     Ok(())
 }
 
+pub(super) fn nmi_hits() -> u32 {
+    NMI_HITS.load(core::sync::atomic::Ordering::Acquire)
+}
+
+pub(super) fn nmi_used_ist() -> Result<(), &'static str> {
+    let sp = NMI_SP.load(core::sync::atomic::Ordering::Acquire);
+    // SAFETY: the NMI stack is a static the handler just used; we only read its address.
+    let nmi = unsafe { &*core::ptr::addr_of!(NMI_STACK) };
+    let base = kva(nmi.0.as_ptr() as u64);
+    let top = base + nmi.0.len() as u64;
+    if sp >= base && sp < top {
+        Ok(())
+    } else {
+        Err("NMI did not run on its IST stack")
+    }
+}
+
 extern "C" fn isr_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
+    if frame.vector == 2 {
+        NMI_HITS.fetch_add(1, core::sync::atomic::Ordering::Release);
+        NMI_SP.store(
+            frame as *mut TrapFrame as u64,
+            core::sync::atomic::Ordering::Release,
+        );
+        return frame;
+    }
     if super::apic::handle_irq(frame.vector) {
         let from_user = frame.cs & 3 == 3;
         let reason = if from_user {
@@ -1057,6 +1096,7 @@ unsafe extern "C" {
 
 /// Programs STAR / LSTAR / SFMASK and enables `syscall`.
 pub fn init_user_mode() -> Result<(), &'static str> {
+    super::fp_enable();
     let lstar = kva(syscall_entry as *const () as u64);
     let star = (0x20u64 << 48) | ((GDT_CODE as u64) << 32);
     let fmask = 0x257FDu64;
@@ -1142,6 +1182,7 @@ pub fn build_user_frame(
     user_sp: u64,
     arg0: u64,
     arg1: u64,
+    arg2: u64,
 ) -> *mut u8 {
     let size = core::mem::size_of::<TrapFrame>() as u64;
     let ptr = (kstack_top - size) as *mut TrapFrame;
@@ -1149,7 +1190,7 @@ pub fn build_user_frame(
     unsafe {
         ptr.write(TrapFrame {
             r15: 0,
-            r14: 0,
+            r14: arg2,
             r13: arg1,
             r12: arg0,
             r11: 0,
@@ -1175,10 +1216,50 @@ pub fn build_user_frame(
     ptr as *mut u8
 }
 
+/// A kernel-mode frame, used by the idle Weave. `iretq` returns to `entry` at CPL 0.
+pub fn build_kernel_frame(kstack_top: u64, entry: u64, stack: u64) -> *mut u8 {
+    let size = core::mem::size_of::<TrapFrame>() as u64;
+    let ptr = (kstack_top - size) as *mut TrapFrame;
+    // SAFETY: `kstack_top` is the top of an exclusive kernel stack with room for the frame.
+    unsafe {
+        ptr.write(TrapFrame {
+            r15: 0,
+            r14: 0,
+            r13: 0,
+            r12: 0,
+            r11: 0,
+            r10: 0,
+            r9: 0,
+            r8: 0,
+            rdi: 0,
+            rsi: 0,
+            rbp: 0,
+            rbx: 0,
+            rdx: 0,
+            rcx: 0,
+            rax: 0,
+            vector: 0,
+            error: 0,
+            rip: entry,
+            cs: GDT_CODE as u64,
+            rflags: 0x202,
+            rsp: stack,
+            ss: GDT_DATA as u64,
+        });
+    }
+    ptr as *mut u8
+}
+
 pub fn syscall_args(frame: *mut u8) -> (u64, u64, u64, u64) {
     // SAFETY: `frame` is a TrapFrame on a kernel stack.
     let f = unsafe { &*(frame as *mut TrapFrame) };
     (f.rax, f.rdi, f.rsi, f.rdx)
+}
+
+/// Fourth syscall argument (r10; rcx is clobbered by `syscall`).
+pub fn syscall_arg3(frame: *mut u8) -> u64 {
+    // SAFETY: `frame` is a TrapFrame on a kernel stack.
+    unsafe { (*(frame as *mut TrapFrame)).r10 }
 }
 
 pub fn set_syscall_result(frame: *mut u8, value: u64) {

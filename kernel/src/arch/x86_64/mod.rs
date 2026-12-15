@@ -138,84 +138,135 @@ pub unsafe fn activate_own_tables(root: u64, high_root: u64) -> Result<(), &'sta
     unsafe { exceptions::activate_own_tables(root, high_root) }
 }
 
-/// Jumps to the high alias of the next instruction and rebases the boot stack so
-/// return addresses and spilled kernel pointers follow.
+/// Jumps to the high alias and continues on a fresh stack. The old frames are abandoned,
+/// so no boot-stack word is rewritten (D65).
 ///
 /// # Safety
-/// Both the identity and the high alias of the kernel and this stack are mapped.
-/// Interrupts are masked. `stack_base..stack_end` and `image_lo..image_hi` are
-/// the low (physical) addresses of the boot stack and the kernel image.
-pub unsafe fn enter_higher_half(stack_base: u64, stack_end: u64, image_lo: u64, image_hi: u64) {
+/// Both aliases of the kernel and the boot stack are mapped. Interrupts are masked.
+/// `stack_end` is the low address one past the boot stack.
+pub unsafe fn enter_higher_half(stack_end: u64) -> ! {
     let off = tindr_paging::DIRECT_OFFSET;
-    let mut fp: u64;
-    // SAFETY: reading the frame pointer to walk the boot stack.
-    unsafe {
-        core::arch::asm!("mov {}, rbp", out(reg) fp, options(nomem, nostack, preserves_flags))
-    };
-    while fp >= stack_base && fp.saturating_add(16) <= stack_end && fp & 7 == 0 {
-        let frame = fp as *mut u64;
-        // SAFETY: `fp` is a 16-byte frame on the boot stack.
-        let (prev, ret) = unsafe { (frame.read(), frame.add(1).read()) };
-        if ret >= image_lo && ret < image_hi {
-            // SAFETY: same frame, the saved return address slot.
-            unsafe { frame.add(1).write(ret + off) };
-        }
-        if prev >= stack_base && prev < stack_end && prev & 7 == 0 {
-            // SAFETY: same frame, the saved frame-pointer slot.
-            unsafe { frame.write(prev + off) };
-            fp = prev;
-        } else {
-            break;
-        }
-    }
-
-    // Lift interior pointers to boot-stack locals (e.g. &mem stored in acpi).
-    let mut sp: u64;
-    // SAFETY: reading the stack pointer to walk the boot stack.
-    unsafe {
-        core::arch::asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags))
-    };
-    let mut p = sp.saturating_sub(128).max(stack_base) & !7;
-    while p + 8 <= stack_end {
-        let slot = p as *mut u64;
-        // SAFETY: `p` is an 8-byte-aligned word on the boot stack.
-        let v = unsafe { slot.read() };
-        if (v >= stack_base && v < stack_end) || (v >= image_lo && v < image_hi) {
-            // SAFETY: same slot; the word is a pointer into the boot stack or
-            // the kernel image (a spilled &'static, a return address, or similar).
-            unsafe { slot.write(v + off) };
-        }
-        p += 8;
-    }
-
-    // SAFETY: the high alias of this function is mapped; we only change RIP, RSP and RBP.
+    let top = (stack_end + off) & !0xF;
+    // SAFETY: the high alias of the next instruction is mapped. RSP becomes the high
+    // top of the boot stack, which is empty; `boot_high` does not return here.
     unsafe {
         core::arch::asm!(
-            "lea {tmp}, [rip + 2f]",
-            "add {tmp}, {off}",
-            "jmp {tmp}",
+            "lea rax, [rip + 2f]",
+            "add rax, rcx",
+            "mov rsp, rdx",
+            "jmp rax",
             "2:",
-            "add rsp, {off}",
-            "cmp rbp, {lo}",
-            "jb 3f",
-            "cmp rbp, {hi}",
-            "jae 3f",
-            "add rbp, {off}",
-            "3:",
-            off = in(reg) off,
-            lo = in(reg) stack_base,
-            hi = in(reg) stack_end,
-            tmp = out(reg) _,
+            "call {cont}",
+            "ud2",
+            in("rcx") off,
+            in("rdx") top,
+            cont = sym crate::boot_high,
+            options(noreturn),
         );
     }
 }
 
+/// Loads `root` into CR3. Kernel mappings live in the high half, which every Task shares.
+pub fn switch_address_space(root: u64) {
+    // SAFETY: `root` is a PML4 with the kernel half shared. `mov cr3` flushes the TLB.
+    unsafe {
+        core::arch::asm!("mov cr3, {root}", root = in(reg) root, options(nostack));
+    }
+}
+
 pub use exceptions::{
-    BootCtx, build_user_frame, capture_boot_and_enter, frame_user_df, init_user_mode,
-    kernel_df_clear, probe_exec, probe_write, raise_exception_fault_test,
+    BootCtx, build_kernel_frame, build_user_frame, capture_boot_and_enter, frame_user_df,
+    init_user_mode, kernel_df_clear, probe_exec, probe_write, raise_exception_fault_test,
     raise_exception_screen_test, read_user_sp, resume_boot, set_kernel_stack, set_syscall_result,
-    set_user_sp, syscall_args,
+    set_user_sp, syscall_arg3, syscall_args,
 };
+
+/// FXSAVE image. The kernel is soft-float and does not use these registers except here (D61).
+#[repr(C, align(16))]
+pub struct FpState {
+    bytes: [u8; 512],
+}
+
+impl FpState {
+    pub const fn zero() -> Self {
+        Self { bytes: [0; 512] }
+    }
+
+    /// A header `fxrstor` accepts: default FCW and MXCSR.
+    pub fn fresh() -> Self {
+        let mut state = Self::zero();
+        state.bytes[0] = 0x7F;
+        state.bytes[1] = 0x03;
+        state.bytes[24] = 0x80;
+        state.bytes[25] = 0x1F;
+        state
+    }
+
+    pub fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.bytes.as_mut_ptr()
+    }
+}
+
+/// Enables FXSAVE and user SSE. CR0.TS stays clear; the kernel does not lazy-switch.
+pub fn fp_enable() {
+    // SAFETY: CR4.OSFXSR/OSXMMEXCPT and a clear CR0.EM are required before fxsave.
+    unsafe {
+        core::arch::asm!(
+            "mov {c}, cr4",
+            "or {c}, {bits}",
+            "mov cr4, {c}",
+            "mov {c}, cr0",
+            "and {c}, {not_em}",
+            "or {c}, {mp}",
+            "mov cr0, {c}",
+            bits = const (1u64 << 9) | (1u64 << 10),
+            not_em = const !(1u64 << 2),
+            mp = const 1u64 << 1,
+            c = out(reg) _,
+            options(nostack),
+        );
+    }
+}
+
+/// Writes the current FXSAVE image to `area` (16-byte aligned).
+pub fn fp_save(area: *mut u8) {
+    // SAFETY: `area` is a 512-byte 16-aligned buffer. The kernel is soft-float, so the
+    // compiler holds no live values in the XMM registers this reads.
+    unsafe {
+        core::arch::asm!("fxsave64 [{area}]", area = in(reg) area, options(nostack));
+    }
+}
+
+/// Restores an FXSAVE image.
+pub fn fp_restore(area: *const u8) {
+    // SAFETY: `area` was produced by [`FpState::fresh`] or [`fp_save`].
+    unsafe {
+        core::arch::asm!("fxrstor64 [{area}]", area = in(reg) area, options(nostack));
+    }
+}
+
+/// The current kernel stack pointer.
+pub fn kernel_sp() -> u64 {
+    let sp: u64;
+    // SAFETY: reading RSP has no side effects.
+    unsafe {
+        core::arch::asm!("mov {sp}, rsp", sp = out(reg) sp, options(nomem, nostack, preserves_flags));
+    }
+    sp
+}
+
+/// Delivers an NMI to this CPU and checks that the handler ran on the IST stack.
+pub fn prove_nmi_stack() -> Result<(), &'static str> {
+    let before = exceptions::nmi_hits();
+    apic::send_self_nmi();
+    for _ in 0..1_000_000 {
+        if exceptions::nmi_hits() != before {
+            return exceptions::nmi_used_ist();
+        }
+        core::hint::spin_loop();
+    }
+    Err("the self-NMI was not delivered")
+}
 
 /// Flushes the TLB for one page.
 pub fn invalidate_page(va: u64) {

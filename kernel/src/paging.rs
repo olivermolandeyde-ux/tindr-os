@@ -66,8 +66,9 @@ impl Pages for KernelPages {
         if pa == 0 {
             return None;
         }
-        // SAFETY: `pa` is a PTE slot in a table frame we allocated and identity-mapped.
-        Some(unsafe { ptr::read_volatile(pa as *const u64) })
+        // SAFETY: `kpa` is the identity map before the higher-half jump and the direct
+        // map after it. Both cover page-table frames.
+        Some(unsafe { ptr::read_volatile(kpa(pa) as *const u64) })
     }
 
     fn write_u64(&mut self, pa: u64, value: u64) -> bool {
@@ -75,9 +76,33 @@ impl Pages for KernelPages {
             return false;
         }
         // SAFETY: same as `read_u64`.
-        unsafe { ptr::write_volatile(pa as *mut u64, value) };
+        unsafe { ptr::write_volatile(kpa(pa) as *mut u64, value) };
         true
     }
+}
+
+/// Set once the kernel runs from the higher half, so physical pointers use the direct map.
+static HIGHER_HALF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+static EARLY_BI: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static KERNEL_ROOT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Virtual address the kernel uses to touch physical frame `pa`.
+pub fn kpa(pa: u64) -> u64 {
+    if HIGHER_HALF.load(core::sync::atomic::Ordering::Acquire) {
+        virt_from_phys(pa).unwrap_or(pa)
+    } else {
+        pa
+    }
+}
+
+/// From here on, [`kpa`] returns the direct-map alias.
+pub fn mark_higher_half() {
+    HIGHER_HALF.store(true, core::sync::atomic::Ordering::Release);
+}
+
+/// Physical address of the `BootInfo` the higher-half continuation reads.
+pub fn early_bi() -> u64 {
+    EARLY_BI.load(core::sync::atomic::Ordering::Acquire)
 }
 
 /// Identity-maps RAM, the kernel (W^X) and device MMIO, then switches CR3 / TTBR0.
@@ -181,17 +206,25 @@ pub fn switch(
     // framebuffer, and also map them at DIRECT_OFFSET; the previous tables are still
     // active until this call.
     unsafe { crate::arch::activate_own_tables(low_root, high_root)? };
+    KERNEL_ROOT.store(low_root, core::sync::atomic::Ordering::Release);
+    EARLY_BI.store(
+        bi as *const BootInfo as u64,
+        core::sync::atomic::Ordering::Release,
+    );
 
     let stack = core::ptr::addr_of!(crate::BOOT_STACK) as u64;
     let stack_end = stack + crate::BOOT_STACK_SIZE as u64;
-    let (image_lo, image_hi) = image_range(bi);
-    // SAFETY: both aliases are mapped; interrupts are still masked.
-    unsafe { crate::arch::enter_higher_half(stack, stack_end, image_lo, image_hi) };
+    // Does not return. The continuation runs on a fresh high stack and calls
+    // [`finish_high`]; nothing on this stack is rewritten (D65).
+    // SAFETY: both aliases of the kernel and this stack are mapped; interrupts are masked.
+    unsafe { crate::arch::enter_higher_half(stack_end) }
+}
+
+/// Relocates the kernel and drops its low identity. Runs on the high stack (D65).
+pub fn finish_high(bi: &BootInfo) -> Result<(), &'static str> {
     // Reload GDT/IDT/TSS or VBAR at the high addresses of the same tables.
-    // SAFETY: still on the boot CPU, interrupts still masked.
+    // SAFETY: still on the boot CPU, interrupts still masked, higher half is live.
     unsafe { crate::arch::init_exceptions() };
-    // RELRO is KERNEL_RO on our tables. Make it writable just long enough to
-    // lift the ELF RELATIVE slots, which still hold the physical load address.
     {
         let mut guard = OWN_TABLES.lock();
         let tables = guard.as_mut().ok_or("page tables are not online")?;
@@ -206,10 +239,8 @@ pub fn switch(
         remap_relro(tables, bi, Flags::KERNEL_RO)?;
     }
     crate::arch::flush_tlb();
-    // Read the range again: `enter_higher_half` lifts every boot-stack word that
-    // looks like a kernel-image address, and the copies of `image_lo` above are
-    // exactly that. Using them here made the unmap walk an empty range on x86-64,
-    // so the low identity silently stayed (found by `test=paging`).
+    // `image_range` reads BootInfo again. The boot stack was not scanned, so a
+    // spilled copy of the physical image bound cannot have been rewritten (D48, D65).
     let (image_lo, image_hi) = image_range(bi);
     drop_low_kernel(image_lo, image_hi)?;
     Ok(())
@@ -772,42 +803,221 @@ pub fn map_mmio(base: u64, size: u64) -> Result<(), &'static str> {
 /// The start of the user half used in M3 (well above the identity map of RAM,
 /// still a canonical low / TTBR0 address).
 pub const USER_BASE: u64 = 0x0000_0040_0000_0000;
-/// Bytes reserved for user text, strings and stacks in M3.
-pub const USER_SPAN: u64 = 0x0000_0000_0002_0000;
+/// Bytes reserved for user text, strings, stacks and shared mappings.
+/// 16 MiB, still inside one x86 PDPT slot above the identity map of RAM (D55).
+pub const USER_SPAN: u64 = 16 << 20;
 
-/// Maps `len` bytes of user memory at `va` to `pa` (low address only, with `flags.user`).
+/// Maps `len` bytes of user memory at `va` to `pa` in the kernel address space (Task 0).
 pub fn map_user(va: u64, pa: u64, len: u64, flags: Flags) -> Result<(), &'static str> {
+    map_user_space(0, va, pa, len, flags)
+}
+
+/// Maps user memory into address space `space` (0 is the kernel's own tables).
+pub fn map_user_space(
+    space: usize,
+    va: u64,
+    pa: u64,
+    len: u64,
+    flags: Flags,
+) -> Result<(), &'static str> {
     if !flags.user {
         return Err("map_user requires user flags");
     }
     if va < USER_BASE || va.saturating_add(len) > USER_BASE + USER_SPAN {
         return Err("user mapping is outside the user region");
     }
-    let mut guard = OWN_TABLES.lock();
-    let tables = guard.as_mut().ok_or("page tables are not online")?;
     let va = va & !0xfff;
     let pa = pa & !0xfff;
     let len = align_up(len, PAGE_4K);
-    // Not `map_range` above: a second mapping of a user page is a bug, not a no-op.
-    tables
-        .low
-        .map_range(va, pa, len, flags)
-        .map_err(|e| match e {
-            MapError::AlreadyMapped => "user page is already mapped",
-            MapError::OutOfMemory => "out of frames for page tables",
-            _ => "user page-table map failed",
-        })?;
-    drop(guard);
-    let mut a = va;
-    let end = va + len;
-    while a < end {
-        crate::arch::invalidate_page(a);
-        a = a.saturating_add(PAGE_4K);
+    if space == 0 {
+        let mut guard = OWN_TABLES.lock();
+        let tables = guard.as_mut().ok_or("page tables are not online")?;
+        map_user_in(&mut tables.low, va, pa, len, flags)?;
+    } else {
+        let mut spaces = SPACES.lock();
+        let mapper = spaces
+            .slots
+            .get_mut(space - 1)
+            .and_then(|s| s.as_mut())
+            .ok_or("address space is not live")?;
+        map_user_in(mapper, va, pa, len, flags)?;
+    }
+    if CURRENT.load(core::sync::atomic::Ordering::Acquire) == space {
+        let mut a = va;
+        let end = va + len;
+        while a < end {
+            crate::arch::invalidate_page(a);
+            a = a.saturating_add(PAGE_4K);
+        }
     }
     Ok(())
 }
 
-/// True when every page of `va..va+len` is a user mapping inside the user region.
+fn map_user_in<P: tindr_paging::Pages>(
+    mapper: &mut Mapper<Format, P>,
+    va: u64,
+    pa: u64,
+    len: u64,
+    flags: Flags,
+) -> Result<(), &'static str> {
+    mapper.map_range(va, pa, len, flags).map_err(|e| match e {
+        MapError::AlreadyMapped => "user page is already mapped",
+        MapError::OutOfMemory => "out of frames for page tables",
+        _ => "user page-table map failed",
+    })
+}
+
+const MAX_SPACES: usize = 8;
+/// Index of the first PDPT/L1 slot reserved for user addresses (256 GiB). Below that
+/// the identity map of RAM is shared, read-only to user mode (D55).
+const USER_L1: usize = 256;
+
+struct SpaceTable {
+    slots: [Option<Mapper<Format, KernelPages>>; MAX_SPACES],
+}
+
+static SPACES: crate::sync::SpinLock<SpaceTable> = crate::sync::SpinLock::new(SpaceTable {
+    slots: [const { None }; MAX_SPACES],
+});
+static CURRENT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// A new user address space. Kernel mappings are shared; the user half is private (D55).
+pub fn fork_space() -> Result<usize, &'static str> {
+    let kernel = OWN_TABLES.lock();
+    let tables = kernel.as_ref().ok_or("page tables are not online")?;
+    let mut spaces = SPACES.lock();
+    let index = spaces
+        .slots
+        .iter()
+        .position(|s| s.is_none())
+        .ok_or("no free address space")?;
+    let mut child = Mapper::<Format, KernelPages>::new(KernelPages)
+        .map_err(|_| "could not allocate a page-table root")?;
+    child
+        .copy_root_slots(&tables.low, 0, tindr_paging::ENTRIES)
+        .map_err(|_| "could not share the kernel page tables")?;
+    let pdpt = child
+        .pages_mut()
+        .alloc_frame()
+        .map_err(|_| "no frame for a user page table")?;
+    for i in 0..tindr_paging::ENTRIES {
+        child
+            .write_table_slot(pdpt, i, 0)
+            .map_err(|_| "could not clear a page table")?;
+    }
+    let root0 = tables
+        .low
+        .read_root_slot(0)
+        .map_err(|_| "could not read the kernel page table")?;
+    let old = root0 & 0x0000_ffff_ffff_f000;
+    if old != 0 {
+        for i in 0..USER_L1 {
+            let entry = tables
+                .low
+                .read_table_slot(old, i)
+                .map_err(|_| "could not read a kernel page-table entry")?;
+            child
+                .write_table_slot(pdpt, i, entry)
+                .map_err(|_| "could not share a kernel page-table entry")?;
+        }
+    }
+    child
+        .write_root_slot(0, encode_table(pdpt))
+        .map_err(|_| "could not install a user page table")?;
+    spaces.slots[index] = Some(child);
+    Ok(index + 1)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn encode_table(pa: u64) -> u64 {
+    <tindr_paging::X86_64 as tindr_paging::Format>::encode_table(pa)
+}
+#[cfg(target_arch = "aarch64")]
+fn encode_table(pa: u64) -> u64 {
+    <tindr_paging::AArch64 as tindr_paging::Format>::encode_table(pa)
+}
+
+/// Loads the address space. Space 0 is the kernel tables installed at boot.
+pub fn activate(space: usize) {
+    if CURRENT.load(core::sync::atomic::Ordering::Acquire) == space {
+        return;
+    }
+    let root = if space == 0 {
+        KERNEL_ROOT.load(core::sync::atomic::Ordering::Acquire)
+    } else {
+        let spaces = SPACES.lock();
+        match spaces.slots.get(space - 1).and_then(|s| s.as_ref()) {
+            Some(m) => m.root(),
+            None => return,
+        }
+    };
+    if root == 0 {
+        return;
+    }
+    crate::arch::switch_address_space(root);
+    CURRENT.store(space, core::sync::atomic::Ordering::Release);
+}
+
+/// Whether `va` is a leaf in `space` (software walk, not the hardware TLB).
+pub fn space_mapped(space: usize, va: u64) -> bool {
+    if space == 0 {
+        let guard = OWN_TABLES.lock();
+        return guard.as_ref().and_then(|t| t.low.translate(va)).is_some();
+    }
+    let spaces = SPACES.lock();
+    spaces
+        .slots
+        .get(space - 1)
+        .and_then(|s| s.as_ref())
+        .and_then(|m| m.translate(va))
+        .is_some()
+}
+
+/// Base of per-Weave kernel stacks in the higher half, each with an unmapped guard page.
+pub const KSTACK_BASE: u64 = 0xFFFF_8080_0000_0000;
+const KSTACK_BYTES: u64 = 16 * 1024;
+const KSTACK_STRIDE: u64 = KSTACK_BYTES + PAGE_4K;
+
+/// Maps a kernel stack for Weave `index` and returns its top. The page below is unmapped.
+pub fn map_kernel_stack(index: usize) -> Result<u64, &'static str> {
+    let guard = KSTACK_BASE + index as u64 * KSTACK_STRIDE;
+    let base = guard + PAGE_4K;
+    for page in 0..(KSTACK_BYTES / PAGE_4K) {
+        let pa = crate::memory::alloc_raw_frame().ok_or("no frame for a kernel stack")?;
+        map_kernel(base + page * PAGE_4K, pa, PAGE_4K)?;
+    }
+    if kernel_mapped(guard) {
+        return Err("kernel stack guard page is mapped");
+    }
+    if !kernel_mapped(base) {
+        return Err("kernel stack page is not mapped");
+    }
+    Ok(base + KSTACK_BYTES)
+}
+
+fn map_kernel(va: u64, pa: u64, len: u64) -> Result<(), &'static str> {
+    let mut guard = OWN_TABLES.lock();
+    let tables = guard.as_mut().ok_or("page tables are not online")?;
+    if let Some(high) = tables.high.as_mut() {
+        map_range(high, va, pa, len, Flags::KERNEL_DATA)
+    } else {
+        map_range(&mut tables.low, va, pa, len, Flags::KERNEL_DATA)
+    }
+}
+
+fn kernel_mapped(va: u64) -> bool {
+    let guard = OWN_TABLES.lock();
+    let Some(tables) = guard.as_ref() else {
+        return false;
+    };
+    if let Some(high) = tables.high.as_ref() {
+        high.translate(va).is_some()
+    } else {
+        tables.low.translate(va).is_some()
+    }
+}
+
+/// True when every page of `va..va+len` is a user mapping in the current address space.
 pub fn user_range_ok(va: u64, len: u64) -> bool {
     if len == 0 || va < USER_BASE {
         return false;
@@ -816,16 +1026,25 @@ pub fn user_range_ok(va: u64, len: u64) -> bool {
         Some(e) if e <= USER_BASE + USER_SPAN => e,
         _ => return false,
     };
-    let guard = OWN_TABLES.lock();
-    let Some(tables) = guard.as_ref() else {
-        return false;
-    };
+    let space = CURRENT.load(core::sync::atomic::Ordering::Acquire);
     let mut a = va & !0xfff;
     while a < end {
-        let Some(t) = tables.low.translate(a) else {
-            return false;
+        let user = if space == 0 {
+            let guard = OWN_TABLES.lock();
+            guard
+                .as_ref()
+                .and_then(|t| t.low.translate(a))
+                .is_some_and(|t| t.flags.user)
+        } else {
+            let spaces = SPACES.lock();
+            spaces
+                .slots
+                .get(space - 1)
+                .and_then(|s| s.as_ref())
+                .and_then(|m| m.translate(a))
+                .is_some_and(|t| t.flags.user)
         };
-        if !t.flags.user {
+        if !user {
             return false;
         }
         a = a.saturating_add(PAGE_4K);
@@ -838,9 +1057,9 @@ pub fn write_phys(pa: u64, bytes: &[u8]) -> Result<(), &'static str> {
     if bytes.is_empty() {
         return Ok(());
     }
-    // SAFETY: `pa` is a frame we allocated; conventional RAM is still identity-mapped.
+    // SAFETY: `pa` is a frame we allocated. `kpa` covers it in the active kernel map.
     unsafe {
-        core::ptr::copy_nonoverlapping(bytes.as_ptr(), pa as *mut u8, bytes.len());
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), kpa(pa) as *mut u8, bytes.len());
     }
     Ok(())
 }

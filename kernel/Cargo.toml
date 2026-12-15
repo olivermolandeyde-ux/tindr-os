@@ -24,6 +24,9 @@ tindr-heap = { path = "../crates/tindr-heap" }
 tindr-paging = { path = "../crates/tindr-paging" }
 tindr-elf = { path = "../crates/tindr-elf" }
 tindr-sched = { path = "../crates/tindr-sched" }
+tindr-ledger = { path = "../crates/tindr-ledger" }
+tindr-gate = { path = "../crates/tindr-gate" }
+tindr-registry = { path = "../crates/tindr-registry" }
 
 [lints]
 workspace = true

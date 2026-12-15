@@ -26,29 +26,47 @@ core::arch::global_asm!(
     "mov x0, \\off",
     "b aarch64_irq_save",
     ".endm",
+    ".macro FIQ_SLOT off",
+    ".align 7",
+    "sub sp, sp, #{frame}",
+    "stp x0, x1, [sp, #0]",
+    "mov x0, \\off",
+    "b aarch64_fiq_entry",
+    ".endm",
+    ".macro ERR_SLOT off",
+    ".align 7",
+    "sub sp, sp, #{frame}",
+    "stp x0, x1, [sp, #0]",
+    "mov x0, \\off",
+    "b aarch64_serr_entry",
+    ".endm",
     ".align 11",
     ".globl exception_vectors",
     "exception_vectors:",
     // Current EL, SP0
     "SYNC_SLOT 0x000",
     "IRQ_SLOT  0x080",
-    "SYNC_SLOT 0x100",
-    "SYNC_SLOT 0x180",
+    "FIQ_SLOT  0x100",
+    "ERR_SLOT  0x180",
     // Current EL, SPx
     "SYNC_SLOT 0x200",
     "IRQ_SLOT  0x280",
-    "SYNC_SLOT 0x300",
-    "SYNC_SLOT 0x380",
+    "FIQ_SLOT  0x300",
+    "ERR_SLOT  0x380",
     // Lower EL, AArch64
     "SYNC_SLOT 0x400",
     "IRQ_SLOT  0x480",
-    "SYNC_SLOT 0x500",
-    "SYNC_SLOT 0x580",
+    "FIQ_SLOT  0x500",
+    "ERR_SLOT  0x580",
     // Lower EL, AArch32
     "SYNC_SLOT 0x600",
     "IRQ_SLOT  0x680",
-    "SYNC_SLOT 0x700",
-    "SYNC_SLOT 0x780",
+    "FIQ_SLOT  0x700",
+    "ERR_SLOT  0x780",
+    "aarch64_fiq_entry:",
+    "b aarch64_async_save",
+    "aarch64_serr_entry:",
+    "b aarch64_async_save",
     "aarch64_irq_save:",
     "stp x2, x3, [sp, #16]",
     "stp x4, x5, [sp, #32]",
@@ -72,6 +90,31 @@ core::arch::global_asm!(
     "str x2, [sp, #256]",
     "mov x0, sp",
     "bl {irq_handler}",
+    "mov sp, x0",
+    "b exception_return",
+    "aarch64_async_save:",
+    "stp x2, x3, [sp, #16]",
+    "stp x4, x5, [sp, #32]",
+    "stp x6, x7, [sp, #48]",
+    "stp x8, x9, [sp, #64]",
+    "stp x10, x11, [sp, #80]",
+    "stp x12, x13, [sp, #96]",
+    "stp x14, x15, [sp, #112]",
+    "stp x16, x17, [sp, #128]",
+    "stp x18, x19, [sp, #144]",
+    "stp x20, x21, [sp, #160]",
+    "stp x22, x23, [sp, #176]",
+    "stp x24, x25, [sp, #192]",
+    "stp x26, x27, [sp, #208]",
+    "stp x28, x29, [sp, #224]",
+    "str x30, [sp, #240]",
+    "str x0, [sp, #280]",
+    "mrs x1, elr_el1",
+    "mrs x2, spsr_el1",
+    "str x1, [sp, #248]",
+    "str x2, [sp, #256]",
+    "mov x0, sp",
+    "bl {async_handler}",
     "mov sp, x0",
     ".globl exception_return",
     "exception_return:",
@@ -172,6 +215,7 @@ core::arch::global_asm!(
     frame = const FRAME,
     handler = sym sync_handler,
     irq_handler = sym irq_handler,
+    async_handler = sym async_handler,
 );
 
 /// Bytes reserved for the software-saved frame on the stack. Must be a multiple
@@ -191,6 +235,19 @@ struct TrapFrame {
     pub far: u64,
     /// VBAR offset of the slot that was taken (0x000, 0x200, …).
     pub vector: u64,
+}
+
+extern "C" fn async_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
+    let fiq = frame.vector & 0x180 == 0x100;
+    let from_user = frame.spsr & 0xF == 0;
+    if from_user && crate::weave::running() {
+        let why = if fiq { "fiq" } else { "serror" };
+        return crate::weave::kill_current(frame as *mut TrapFrame as *mut u8, why)
+            as *mut TrapFrame;
+    }
+    // Kernel FIQ/SError still draws the stop screen, but it did not enter through
+    // the synchronous vector (D63).
+    sync_handler(frame)
 }
 
 extern "C" fn irq_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
@@ -605,6 +662,7 @@ unsafe extern "C" {
 
 /// Nothing extra: the vector table already has a lower-EL path.
 pub fn init_user_mode() -> Result<(), &'static str> {
+    super::fp_enable();
     Ok(())
 }
 
@@ -639,12 +697,14 @@ pub fn build_user_frame(
     user_sp: u64,
     arg0: u64,
     arg1: u64,
+    arg2: u64,
 ) -> *mut u8 {
     let size = FRAME as u64;
     let ptr = (kstack_top - size) as *mut TrapFrame;
     let mut x = [0u64; 31];
     x[19] = arg0;
     x[20] = arg1;
+    x[21] = arg2;
     // SAFETY: the kernel stack is exclusive to this Weave and has room for the frame.
     unsafe {
         ptr.write(TrapFrame {
@@ -664,6 +724,55 @@ pub fn syscall_args(frame: *mut u8) -> (u64, u64, u64, u64) {
     // SAFETY: `frame` is a TrapFrame on a kernel stack.
     let f = unsafe { &*(frame as *mut TrapFrame) };
     (f.x[8], f.x[0], f.x[1], f.x[2])
+}
+
+/// Fourth syscall argument (x3).
+pub fn syscall_arg3(frame: *mut u8) -> u64 {
+    // SAFETY: `frame` is a TrapFrame on a kernel stack.
+    unsafe { (*(frame as *mut TrapFrame)).x[3] }
+}
+
+/// A kernel-mode frame for the idle Weave. `eret` returns to `entry` at EL1h with IRQs unmasked.
+pub fn build_kernel_frame(kstack_top: u64, entry: u64, _stack: u64) -> *mut u8 {
+    let size = FRAME as u64;
+    let ptr = (kstack_top - size) as *mut TrapFrame;
+    // SAFETY: the kernel stack is exclusive and has room for the frame.
+    unsafe {
+        ptr.write(TrapFrame {
+            x: [0; 31],
+            elr: entry,
+            spsr: 0x5, // EL1h, DAIF clear so the timer IRQ is taken
+            esr: 0,
+            far: 0,
+            vector: 0,
+        });
+    }
+    ptr as *mut u8
+}
+
+/// The lower-EL synchronous, IRQ, FIQ and SError slots branch to different code (D63).
+pub fn vectors_are_distinct() -> Result<(), &'static str> {
+    unsafe extern "C" {
+        fn exception_vectors();
+    }
+    let base = exception_vectors as *const u8 as u64;
+    let target = |off: u64| -> u64 {
+        let at = base + off + 12;
+        // SAFETY: `at` is inside the vector table, which is mapped executable and readable.
+        let ins = unsafe { (at as *const u32).read_volatile() };
+        let imm = (ins & 0x03ff_ffff) as i32;
+        let simm = (imm << 6) >> 6;
+        at.wrapping_add((simm as i64).wrapping_mul(4) as u64)
+    };
+    let sync = target(0x400);
+    let irq = target(0x480);
+    let fiq = target(0x500);
+    let serr = target(0x580);
+    if sync == fiq || sync == serr || fiq == serr || irq == fiq || irq == serr || sync == irq {
+        Err("SError or FIQ shares a vector entry with another class")
+    } else {
+        Ok(())
+    }
 }
 
 pub fn set_syscall_result(frame: *mut u8, value: u64) {

@@ -3,13 +3,13 @@
 
 Ting bare et menneske kan gjøre. Alt annet gjør jeg selv.
 
+Oliver sov og delegerte de åpne valgene (2026-12-15, D67). De er derfor ikke
+lenger åpne. Si ifra om et valg skal gjøres om.
 
-## Designfasiten for skrivebordet (`design/reference/`)
-Ikke blokkerende; arbeidet fortsetter.
-1. **Bakgrunnsbildet.** Bildet i `tindr-os-elfanto.html` ser KI-generert ut, og det er uklart
-   hvem som har rettighetene. Si hvor det kommer fra, og om Tindr kan levere det i
-   systembildet. Til da brukes det bare som fasit, ikke i systemet.
-2. **Hvilken nettleser er fasiten?** Skjermbildene i `design/reference/screens/` er tatt med
-   Safari-motoren (WebKit). Åpne `design/reference/screens/metal-honey-close.png` og
-   sammenlikn med det du ser når du lukker Filer-vinduet i din nettleser. Ser glansen
-   annerledes ut, si hvilken nettleser du bruker, så tas bildene på nytt med den.
+## Avgjort av D67
+1. **Bakgrunnsbildet.** Referansebildet leveres ikke i systemet. Når et
+   bakgrunnsbilde trengs, tegnes det av Tindrs eget merke og tokens.
+2. **Nettleser.** De innsjekkede skjermbildene i `design/reference/screens/` er
+   fasiten. De er tatt med WebKit. Nye opptak tas med WebKit.
+3. **Varde.** tindr-os avhenger ikke av Varde. `AGENTS.md` på `main` nevner det
+   ikke, og det legges ikke inn før Oliver ber om det.

@@ -47,7 +47,7 @@ impl Port {
             // No I/O port space on this architecture: nothing to write to.
             Uart::Ns16550Io { .. } => {}
             Uart::Ns16550Mmio { base, reg_shift } => {
-                let reg = |i: u64| (base + (i << reg_shift)) as *mut u32;
+                let reg = |i: u64| crate::paging::kpa(base + (i << reg_shift)) as *mut u32;
                 for _ in 0..SPIN_LIMIT {
                     // SAFETY: MMIO register of the UART owned by this Port (identity mapped).
                     if unsafe { ptr::read_volatile(reg(5)) } & 0x20 != 0 {
@@ -61,12 +61,15 @@ impl Port {
                 // PL011: FR (0x18) bit 5 = transmit FIFO full; DR at 0x00.
                 for _ in 0..SPIN_LIMIT {
                     // SAFETY: MMIO register of the UART owned by this Port (identity mapped).
-                    if unsafe { ptr::read_volatile((base + 0x18) as *const u32) } & 0x20 == 0 {
+                    if unsafe { ptr::read_volatile(crate::paging::kpa(base + 0x18) as *const u32) }
+                        & 0x20
+                        == 0
+                    {
                         break;
                     }
                 }
                 // SAFETY: as above.
-                unsafe { ptr::write_volatile(base as *mut u32, u32::from(b)) };
+                unsafe { ptr::write_volatile(crate::paging::kpa(base) as *mut u32, u32::from(b)) };
             }
         }
     }

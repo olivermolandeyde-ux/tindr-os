@@ -67,6 +67,12 @@ KVM step: AArch64 guests run with `-accel hvf` (measured), x86-64 guests run und
 ## Firmware overrides
 xtask searches the Debian, Fedora/Arch and Homebrew paths. Override with
 `TINDR_FW_CODE_X86_64`, `TINDR_FW_VARS_X86_64`, `TINDR_FW_CODE_AARCH64`, `TINDR_FW_VARS_AARCH64`.
+A machine without those system paths can point the variables at an extracted
+edk2 tree, for example
+`/home/ubuntu/.local/share/tindr-fw/OVMF_CODE_4M.fd`,
+`/home/ubuntu/.local/share/tindr-fw/OVMF_VARS_4M.fd`,
+`/home/ubuntu/.local/share/tindr-fw/AAVMF_CODE.no-secboot.fd` and
+`/home/ubuntu/.local/share/tindr-fw/AAVMF_VARS.fd`.
 
 ## Environment knobs
 - `TINDR_ACCEL=tcg` — force emulation (timeouts scale ×8 automatically).

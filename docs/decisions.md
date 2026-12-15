@@ -754,3 +754,101 @@ documents, copied from his prototype folder: `docs/ideas/tts-deferred.md`
 - The reference documents call the assistant "Siri". That is a working name in
   those files only. AGENTS.md part 8 forbids names from Apple, so Tindr's
   assistant needs its own name before anything is built.
+
+## 2026-12-15 D55: A Task owns an address space
+A Task is an address space plus a Ledger. Weaves of one Task share both. M3's
+Weaves stay in Task 0, whose tables are the kernel's original user tables, so
+the M3 tests do not change address space. A new Task gets its own root. On
+x86-64 that root is a PML4 whose high half is the kernel's, and whose low
+PDPT shares only the identity-map entries below 256 GiB; the user region at
+`0x0000_0040_0000_0000` (PDPT slot 256) is private. On AArch64 the same split
+is done in TTBR0; TTBR1 stays the kernel. Switching Tasks loads CR3 or
+TTBR0_EL1 and invalidates the TLB. The user window is 16 MiB, still inside
+that one slot.
+
+## 2026-12-15 D56: Handles, rights and budgets
+A handle is an index plus a generation packed in a `u64`. Zero is never live.
+Closing a slot bumps the generation, so a copied handle stops resolving.
+Rights (send, receive, reply, grant, map, read, write) only shrink: a
+duplicate cannot add a right. One Task may create 4 gates and 64 KiB of
+shared memory, and hold 32 handles. Exceeding a cap returns an error.
+
+## 2026-12-15 D57: Gates carry messages and one call
+A Gate is a queue of 4 messages, each up to 32 bytes and one transferred
+handle. `send` blocks when the queue is full; `recv` blocks when it is empty.
+`call` queues a message and blocks until `reply`. A second call on the same
+gate is `ERR_BUSY`. Two gates are used for a ping-pong, so a sender cannot
+receive its own message from a shared queue. Blocking is the kernel's job;
+the queue itself is a `no_std` crate tested on the host.
+
+## 2026-12-15 D58: Shared memory is a kernel object
+`mem_create` allocates frames and returns a handle. `mem_map` installs those
+same frames in the caller's address space. Without the write right the
+mapping is read-only. Without the map right the call returns `ERR_DENIED`.
+Transferring the handle (the grant right) removes it from the sender.
+
+## 2026-12-15 D59: The Registry names a capability
+Up to 16 UTF-8 names, at most 32 bytes. Registering a name that exists is an
+error, so a later Task cannot replace a service. Lookup mints a new handle in
+the caller's ledger with the registered rights. Names that are not UTF-8 are
+refused.
+
+## 2026-12-15 D60: User programs are real ELF files
+There is no filesystem yet (M8), so the test programs are a position-independent
+ELF embedded in the kernel and parsed with `tindr-elf`. Segments are mapped
+with their own flags; a page that is both writable and executable is refused.
+The loader, not a byte copier, produces the entry point. M3's assembled
+blobs stay for the M3 tests.
+
+## 2026-12-15 D61: FP/SIMD is saved on a Weave switch
+The kernel stays soft-float. On entry from user mode the current Weave's
+vector state is saved; before returning to user mode the Weave that will run
+is restored. A new Weave starts from a clean FXSAVE image (x86-64) or zeroes
+(AArch64). The AArch64 save uses raw instruction words because the soft-float
+kernel target rejects `q` registers. Two Weaves with different patterns yield
+to each other; each must still see its own value.
+
+## 2026-12-15 D62: Idle Weave and blocking
+A Weave can be Blocked and leave the ready queue. If the queue is empty and
+someone is blocked, the scheduler enters the idle Weave, a kernel-mode loop
+that halts until the next interrupt. An interrupt that finds a ready Weave
+enters it. An empty queue with nobody blocked still ends the test.
+
+## 2026-12-15 D63: NMI, FIQ and SError have their own entries
+x86-64 vector 2 uses IST2, a stack that is not the user stack and not the
+Weave stack. A self-NMI checks that the handler's stack pointer was inside
+that IST. AArch64 FIQ and SError slots branch to their own labels, not the
+synchronous one. From user mode they kill the Weave; from the kernel they
+still draw the stop screen. The test reads the vector table and requires the
+four lower-EL slots to branch to different places.
+
+## 2026-12-15 D64: Guard pages under stacks
+Every user stack has an unmapped page directly under it. A store there is a
+page fault and kills that Weave. Kernel stacks are mapped one by one in a
+high region (`0xFFFF_8080_0000_0000`) with an unmapped page under each. The
+boot stack stays the 64 KiB image stack.
+
+## 2026-12-15 D65: The boot stack is not rewritten
+`enter_higher_half` no longer scans the boot stack. It sets the stack pointer
+to the top of the high alias and calls `boot_high`, which does not return into
+the old frames. The `BootInfo` pointer and the entry timestamp are plain
+values in statics. Physical addresses are not rewritten, so the D48 failure
+(a physical image bound lifted into the high half) cannot recur that way.
+
+## 2026-12-15 D66: Quantum band and the kernel stack pointer
+The median preempted slice must sit within 0.5 ms of 10 ms (was 2 ms). On
+every user trap the kernel stack pointer must lie inside the current Weave's
+kernel stack. On AArch64 that pointer is SP_EL1: exception entry from EL0 does
+not switch stacks, and `eret` leaves SP_EL1 at the top of that Weave's stack.
+A miss fails the Weave tests.
+
+## 2026-12-15 D67: Decisions Oliver delegated
+Oliver is asleep and delegated the open items. Recorded so they are not
+re-opened:
+- The reference wallpaper is not shipped. When a wallpaper is needed it is
+  drawn from Tindr's own mark and tokens. No third-party image.
+- The committed screenshots in `design/reference/screens/` are the desktop
+  reference. They were taken with WebKit. Later recaptures use WebKit so they
+  match those files.
+- Varde is not a dependency of tindr-os. `AGENTS.md` on main does not mention
+  it and stays that way until Oliver asks.

@@ -301,3 +301,21 @@
 - While waiting for the review: M4 plan, `tindr-ledger` and `tindr-gate` on `milestone-4`
   (separate worktree under `build/`, so the reviewer's tree was not touched).
 - Design reference from Oliver (`design/reference/`, D54) and TTS as a deferred idea are in.
+
+## 2026-12-15 M4 (Tasks, Gates, Ledger, Registry)
+The unpushed `milestone-4` from the previous session was not on `main`. M4 was
+started again from `m3`.
+- Host crates `tindr-ledger`, `tindr-gate` and `tindr-registry`, each fuzzed.
+- Per-Task address spaces (D55). Task 0 is the M3 space. New Tasks share the
+  kernel half and the low identity map, and get a private user region.
+- Gates: messages, one call/reply, handle transfer, shared memory, Registry.
+- User programs are a real PIE loaded by `tindr-elf` (D60).
+- Follow-ups: FP/SIMD save on switch (D61), idle Weave and blocking (D62),
+  NMI IST and separate FIQ/SError slots (D63), guard pages (D64), higher-half
+  entry that does not scan the boot stack (D65), quantum ±0.5 ms and a checked
+  kernel stack pointer (D66).
+- QEMU on this machine is TCG for both guests (no `/dev/kvm`). `cargo xtask test x86`
+  and `cargo xtask test arm` were green after the FP pass condition stopped
+  requiring a timer preemption when the value check already forces a switch.
+- Oliver delegated the open items (D67): no third-party wallpaper, the checked-in
+  WebKit screenshots are the reference, Varde is not a dependency.
