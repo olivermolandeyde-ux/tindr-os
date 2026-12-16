@@ -637,6 +637,7 @@ const HOST_PACKAGES: &[&str] = &[
     "tindr-initrd",
     "tindr-manifest",
     "tindr-alloc",
+    "tindr-pci",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.

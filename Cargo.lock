@@ -129,6 +129,10 @@ name = "tindr-paging"
 version = "0.0.1"
 
 [[package]]
+name = "tindr-pci"
+version = "0.0.1"
+
+[[package]]
 name = "tindr-registry"
 version = "0.0.1"
 
