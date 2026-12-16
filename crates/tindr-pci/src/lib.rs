@@ -66,6 +66,7 @@ pub struct McfgEntry {
 }
 
 /// Iterator over the validated MCFG entries.
+#[derive(Debug)]
 pub struct McfgIter<'a> {
     entries: &'a [u8],
     index: usize,
@@ -111,7 +112,7 @@ impl<'a> Mcfg<'a> {
         let length = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
         if length < MCFG_HEADER_LEN
             || length > bytes.len()
-            || (length - MCFG_HEADER_LEN) % MCFG_ENTRY_LEN != 0
+            || !(length - MCFG_HEADER_LEN).is_multiple_of(MCFG_ENTRY_LEN)
         {
             return Err(Error::BadLength);
         }
@@ -214,7 +215,7 @@ pub fn bar_size(lo_mask: u32, hi_mask: Option<u32>) -> Result<u64, Error> {
         u64::from(lo_mask & !0x3)
     } else if kind == 2 {
         let upper = hi_mask.ok_or(Error::BadBar)?;
-        ((u64::from(upper) << 32) | u64::from(lo_mask & !0xf)) & !0
+        (u64::from(upper) << 32) | u64::from(lo_mask & !0xf)
     } else {
         u64::from(lo_mask & !0xf)
     };
@@ -260,7 +261,7 @@ impl Config {
     }
 
     fn word_index(offset: u16) -> Result<usize, Error> {
-        if offset % 4 != 0 || usize::from(offset) + 4 > CONFIG_SIZE {
+        if !offset.is_multiple_of(4) || usize::from(offset) + 4 > CONFIG_SIZE {
             return Err(Error::BadOffset);
         }
         Ok(usize::from(offset) / 4)
@@ -381,6 +382,7 @@ impl Config {
 }
 
 /// Loop-safe iterator over the capability list.
+#[derive(Debug)]
 pub struct CapIter<'a> {
     config: &'a Config,
     next: u8,
@@ -472,7 +474,7 @@ pub fn ecam_address(
     if function >= 8 {
         return Err(Error::BadFunction);
     }
-    if offset >= CONFIG_SIZE as u16 || offset % 4 != 0 {
+    if offset >= CONFIG_SIZE as u16 || !offset.is_multiple_of(4) {
         return Err(Error::BadOffset);
     }
     let delta = u64::from(bus - entry.start_bus) << 20;
