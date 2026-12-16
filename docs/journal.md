@@ -71,3 +71,15 @@
   og QEMU-testene `driver-block`, `driver-restart`, `driver-net`, `driver-gpu`
   og `driver-input`. Hearth får drivermanifest med `kind` og `match`.
 - Første oppgave er T1 `tindr-pci` med host-tester og fuzz.
+
+## 2026-12-16 M7 T1 tindr-pci
+- `crates/tindr-pci` er lagt til med MCFG-parser (SDT-hode, lengde, maks 32
+  oppføringer, basejustering og busområde), ECAM-adressering relativt til
+  `start_bus`, BAR-base og -størrelse (I/O, 32- og 64-bits minne), og et
+  konfigurasjonsrom med ID-er, klasse, kommandobits og løkkesikker
+  kapabilitetsvandring (oppdager syklus, ugyldig peker og for mange ledd).
+- Fem host-tester, inkl. fuzz av 3000 muterte MCFG-tabeller og 3000 tilfeldige
+  configrom, er grønne. `tindr-pci` ble lagt inn i `HOST_PACKAGES` i `xtask`, så
+  `cargo xtask check` linter og tester den (grønn etter clippy-retting i
+  `720f68e`).
+- M7 T1 er krysset av i `docs/milestones/m7.md`. Neste er T2 `tindr-virtio`.
