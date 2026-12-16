@@ -32,6 +32,10 @@ pub const SYS_REG_REGISTER: u64 = 10;
 pub const SYS_REG_LOOKUP: u64 = 11;
 /// Closes a handle.
 pub const SYS_CLOSE: u64 = 12;
+/// Blocks while a user word equals the expected value.
+pub const SYS_FUTEX_WAIT: u64 = 13;
+/// Wakes weaves waiting on a user word. The second argument is how many.
+pub const SYS_FUTEX_WAKE: u64 = 14;
 
 /// Returned in the syscall result register when the number is not in the table.
 pub const ERR_UNKNOWN: u64 = u64::MAX;
@@ -110,6 +114,8 @@ pub enum Syscall {
     RegRegister,
     RegLookup,
     Close,
+    FutexWait,
+    FutexWake,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -128,6 +134,8 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_REG_REGISTER => Some(Syscall::RegRegister),
         SYS_REG_LOOKUP => Some(Syscall::RegLookup),
         SYS_CLOSE => Some(Syscall::Close),
+        SYS_FUTEX_WAIT => Some(Syscall::FutexWait),
+        SYS_FUTEX_WAKE => Some(Syscall::FutexWake),
         _ => None,
     }
 }
@@ -136,7 +144,7 @@ pub fn classify(number: u64) -> Option<Syscall> {
 pub const MAX_WEAVES: usize = 8;
 
 /// A FIFO ready queue of Weave ids, used as a round-robin ring.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct RunQueue {
     ids: [u32; MAX_WEAVES],
     head: usize,
@@ -238,6 +246,221 @@ pub fn proves_preemption(trace: &[u32], expected: &[u32]) -> bool {
     false
 }
 
+/// CPUs the scheduler will track. The stress test boots four.
+pub const MAX_CPUS: usize = 4;
+/// Low, normal, high. A higher number runs first.
+pub const PRIORITY_LEVELS: usize = 3;
+pub const PRIORITY_LOW: u8 = 0;
+pub const PRIORITY_NORMAL: u8 = 1;
+pub const PRIORITY_HIGH: u8 = 2;
+/// After this many decisions that passed a queued Weave over, it runs next.
+pub const AGE_LIMIT: u32 = 8;
+
+/// One ready queue per CPU per priority, with aging so a low priority is not
+/// starved by a higher one on the same CPU (D76).
+#[derive(Debug)]
+pub struct CpuQueues {
+    online: usize,
+    queues: [[RunQueue; PRIORITY_LEVELS]; MAX_CPUS],
+    home: [u8; MAX_WEAVES],
+    pinned: [bool; MAX_WEAVES],
+    placed: [bool; MAX_WEAVES],
+    priority: [u8; MAX_WEAVES],
+    /// Decisions since this Weave last ran, while it was queued.
+    age: [u32; MAX_WEAVES],
+    queued: [bool; MAX_WEAVES],
+}
+
+impl Default for CpuQueues {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CpuQueues {
+    pub const fn new() -> Self {
+        Self {
+            online: 1,
+            queues: [[RunQueue::new(); PRIORITY_LEVELS]; MAX_CPUS],
+            home: [0; MAX_WEAVES],
+            pinned: [false; MAX_WEAVES],
+            placed: [false; MAX_WEAVES],
+            priority: [PRIORITY_NORMAL; MAX_WEAVES],
+            age: [0; MAX_WEAVES],
+            queued: [false; MAX_WEAVES],
+        }
+    }
+
+    pub fn set_online(&mut self, n: usize) {
+        self.online = n.clamp(1, MAX_CPUS);
+    }
+
+    pub fn online(&self) -> usize {
+        self.online
+    }
+
+    pub fn set_priority(&mut self, id: u32, priority: u8) {
+        if (id as usize) < MAX_WEAVES {
+            self.priority[id as usize] = priority.min(PRIORITY_HIGH);
+        }
+    }
+
+    pub fn pin(&mut self, id: u32, cpu: u8) {
+        if (id as usize) < MAX_WEAVES && (cpu as usize) < self.online {
+            self.home[id as usize] = cpu;
+            self.pinned[id as usize] = true;
+        }
+    }
+
+    pub fn home(&self, id: u32) -> u8 {
+        self.home.get(id as usize).copied().unwrap_or(0)
+    }
+
+    pub fn priority(&self, id: u32) -> u8 {
+        self.priority
+            .get(id as usize)
+            .copied()
+            .unwrap_or(PRIORITY_NORMAL)
+    }
+
+    /// Queues `id` on its CPU. A Weave that is not pinned is placed on the
+    /// least-loaded online CPU the first time it is queued.
+    pub fn enqueue(&mut self, id: u32) -> bool {
+        let Some(slot) = self.slot(id) else {
+            return false;
+        };
+        if self.queued[slot] {
+            return false;
+        }
+        if !self.pinned[slot] && self.age[slot] == 0 && !self.ever_placed(slot) {
+            self.home[slot] = self.least_loaded();
+        }
+        let cpu = self.home[slot] as usize;
+        let prio = self.priority[slot] as usize;
+        if !self.queues[cpu][prio].enqueue(id) {
+            return false;
+        }
+        self.queued[slot] = true;
+        self.placed[slot] = true;
+        true
+    }
+
+    /// The next Weave for `cpu`: a starved one, otherwise the highest priority.
+    pub fn pop(&mut self, cpu: usize) -> Option<u32> {
+        if cpu >= self.online {
+            return None;
+        }
+        let starved = self
+            .oldest_on(cpu)
+            .filter(|&id| self.age[id as usize] >= AGE_LIMIT);
+        let id = if let Some(id) = starved {
+            id
+        } else {
+            self.highest_on(cpu)?
+        };
+        let prio = self.priority[id as usize] as usize;
+        if !self.queues[cpu][prio].remove(id) {
+            return None;
+        }
+        self.queued[id as usize] = false;
+        for other in 0..MAX_WEAVES {
+            if self.queued[other] && self.home[other] as usize == cpu {
+                self.age[other] = self.age[other].saturating_add(1);
+            }
+        }
+        self.age[id as usize] = 0;
+        Some(id)
+    }
+
+    pub fn remove(&mut self, id: u32) -> bool {
+        let Some(slot) = self.slot(id) else {
+            return false;
+        };
+        if !self.queued[slot] {
+            return false;
+        }
+        let cpu = self.home[slot] as usize;
+        let prio = self.priority[slot] as usize;
+        let ok = self.queues[cpu][prio].remove(id);
+        self.queued[slot] = false;
+        ok
+    }
+
+    pub fn any_ready(&self) -> bool {
+        self.queued.iter().any(|q| *q)
+    }
+
+    /// Any queued Weave, preferring CPU 0. Used to enter the first one.
+    pub fn first(&self) -> Option<u32> {
+        for cpu in 0..self.online {
+            if let Some(id) = self.highest_on(cpu) {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    pub fn has_priority(&self, cpu: usize, priority: u8) -> bool {
+        if cpu >= MAX_CPUS || priority as usize >= PRIORITY_LEVELS {
+            return false;
+        }
+        !self.queues[cpu][priority as usize].is_empty()
+    }
+
+    pub fn ready_on(&self, cpu: usize) -> usize {
+        if cpu >= MAX_CPUS {
+            return 0;
+        }
+        (0..PRIORITY_LEVELS)
+            .map(|p| self.queues[cpu][p].len())
+            .sum()
+    }
+
+    fn slot(&self, id: u32) -> Option<usize> {
+        let slot = id as usize;
+        (slot < MAX_WEAVES).then_some(slot)
+    }
+
+    fn ever_placed(&self, slot: usize) -> bool {
+        self.placed[slot]
+    }
+
+    fn least_loaded(&self) -> u8 {
+        let mut best = 0usize;
+        let mut load = usize::MAX;
+        for cpu in 0..self.online {
+            let n = self.ready_on(cpu);
+            if n < load {
+                load = n;
+                best = cpu;
+            }
+        }
+        best as u8
+    }
+
+    fn highest_on(&self, cpu: usize) -> Option<u32> {
+        for prio in (0..PRIORITY_LEVELS).rev() {
+            if let Some(id) = self.queues[cpu][prio].iter().next() {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    fn oldest_on(&self, cpu: usize) -> Option<u32> {
+        let mut best: Option<u32> = None;
+        let mut age = 0u32;
+        for id in 0..MAX_WEAVES as u32 {
+            let slot = id as usize;
+            if self.queued[slot] && self.home[slot] as usize == cpu && self.age[slot] >= age {
+                age = self.age[slot];
+                best = Some(id);
+            }
+        }
+        best.filter(|_| age > 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
@@ -260,7 +483,9 @@ mod tests {
         assert_eq!(classify(SYS_REG_REGISTER), Some(Syscall::RegRegister));
         assert_eq!(classify(SYS_REG_LOOKUP), Some(Syscall::RegLookup));
         assert_eq!(classify(SYS_CLOSE), Some(Syscall::Close));
-        assert_eq!(classify(13), None);
+        assert_eq!(classify(SYS_FUTEX_WAIT), Some(Syscall::FutexWait));
+        assert_eq!(classify(SYS_FUTEX_WAKE), Some(Syscall::FutexWake));
+        assert_eq!(classify(15), None);
         assert_eq!(classify(99), None);
         assert_eq!(ERR_DENIED, u64::MAX - 2);
         assert_ne!(ERR_DENIED, ERR_FAULT);
@@ -315,5 +540,51 @@ mod tests {
         ));
         assert!(!proves_preemption(&[1, 1, 2, 2], &[1, 2, 3, 4]));
         assert!(!proves_preemption(&[], &[1]));
+    }
+
+    #[test]
+    fn priority_runs_before_low_until_the_low_one_ages() {
+        let mut cpus = CpuQueues::new();
+        cpus.set_online(1);
+        cpus.set_priority(0, PRIORITY_HIGH);
+        cpus.set_priority(1, PRIORITY_LOW);
+        assert!(cpus.enqueue(0));
+        assert!(cpus.enqueue(1));
+        assert!(!cpus.enqueue(0), "a queued Weave is not queued twice");
+        for _ in 0..AGE_LIMIT {
+            assert_eq!(cpus.pop(0), Some(0));
+            assert!(cpus.enqueue(0));
+        }
+        assert_eq!(cpus.pop(0), Some(1), "the low priority must run");
+    }
+
+    #[test]
+    fn placement_spreads_weaves_and_an_empty_cpu_pops_nothing() {
+        let mut cpus = CpuQueues::new();
+        cpus.set_online(4);
+        for id in 0..4u32 {
+            assert!(cpus.enqueue(id));
+        }
+        for cpu in 0..4 {
+            assert_eq!(cpus.ready_on(cpu), 1);
+            assert!(cpus.pop(cpu).is_some());
+            assert!(cpus.pop(cpu).is_none());
+        }
+        assert!(!cpus.any_ready());
+        assert!(cpus.pop(9).is_none());
+    }
+
+    #[test]
+    fn a_pinned_weave_stays_on_its_cpu_and_remove_of_a_missing_one_fails() {
+        let mut cpus = CpuQueues::new();
+        cpus.set_online(2);
+        cpus.pin(3, 1);
+        cpus.set_priority(3, 9); // clamped to high
+        assert!(cpus.enqueue(3));
+        assert_eq!(cpus.home(3), 1);
+        assert_eq!(cpus.ready_on(0), 0);
+        assert_eq!(cpus.pop(1), Some(3));
+        assert!(!cpus.remove(3));
+        assert!(!cpus.enqueue(99));
     }
 }

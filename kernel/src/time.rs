@@ -66,7 +66,11 @@ static FROM_DT: AtomicU64 = AtomicU64::new(0);
 
 /// Called from the architecture IRQ stub on each timer interrupt.
 pub fn on_tick() {
-    TICKS.fetch_add(1, Ordering::Relaxed);
+    // Application processors have their own timer. Only the boot CPU advances
+    // the tick count the timer test compares with the reference clock.
+    if crate::smp::cpu_index() == 0 {
+        TICKS.fetch_add(1, Ordering::Relaxed);
+    }
     crate::weave::on_tick();
 }
 
@@ -124,6 +128,7 @@ pub fn init(
         HZ.store(hz, Ordering::Release);
         EPOCH_HW.store(apic::clock_read(setup.clock), Ordering::Release);
         TICKS.store(0, Ordering::Release);
+        crate::smp::record(acpi);
         crate::kprintln!("interrupt: local APIC at {:#x}, 8259 masked", setup.lapic);
         crate::kprintln!("timer: LAPIC 1 kHz tick, reference {clock_name} {hz} Hz");
         let _ = setup.ticks_per_period;
@@ -147,6 +152,9 @@ pub fn init(
         TICKS.store(0, Ordering::Release);
         FROM_DT.store(u64::from(setup.from_dt), Ordering::Release);
         // Stable wording on screen (D49); the host-dependent details go to serial.
+        if let Some(acpi) = acpi {
+            crate::smp::record(acpi);
+        }
         crate::kprintln!("interrupt: GIC online ({src})");
         crate::kprintln!("timer: generic timer, 1 kHz");
         crate::log::serial_line(format_args!(

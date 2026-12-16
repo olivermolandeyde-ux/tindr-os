@@ -937,3 +937,29 @@ exited, because exit did not cancel a call that was no longer a queued wait.
 Exit and kill both cancel an outstanding call and release its reference.
 `qemu:drop` is a caller that exits after `ERR_FAULT` and a later client that
 must still complete a call.
+
+## 2026-12-16 D76: One scheduler lock, a queue per CPU
+Options: (a) a lock-free per-CPU run queue, (b) one `IrqSpinLock` around
+per-CPU priority queues. Choice: (b). A timer on one CPU and a syscall on
+another must not corrupt the queues, and the lock is already IRQ-safe. The
+queues themselves are per CPU, with three priorities. A Weave that has been
+passed over eight times on its CPU runs next, so a high-priority Weave cannot
+starve it. A new Weave is placed on the least-loaded online CPU unless a test
+pins it. Secondary CPUs are started from the MADT with INIT/SIPI or PSCI
+`CPU_ON`. A CPU that does not answer is left offline; the boot CPU stops
+waiting. TLB shootdown waits only for CPUs that are online. Futex wait blocks
+only when the user word still holds the expected value.
+
+## 2026-12-16 D77: How a secondary CPU actually enters the kernel
+Options for the x86 trampoline: (a) execute it from the identity map as it
+stands, (b) mark that leaf executable for the boot, then put it back.
+Choice: (b). RAM is mapped no-execute, and the stub still runs at a low
+address after paging turns on. `CR3` is an immediate in the stub, and
+`EFER.NXE` is set before paging, because the kernel's page tables use the
+NX bit. After `lgdt` of the kernel GDT the trampoline's code selector is the
+TSS slot, so the application processor reloads CS before it takes an
+interrupt. The local APIC id reads as 0 until the APIC is enabled, so it is
+read after that. `STAR`/`LSTAR` and FP/SIMD enables are per CPU; without
+them a user `syscall` or an `FXSAVE` is an undefined instruction.
+On AArch64, QEMU `virt` has no EL3, so `SMC` is undefined. PSCI `CPU_ON` uses
+`HVC` (the same function id). A CPU that never answers is still left offline.

@@ -35,6 +35,8 @@ const GICR_WAKER_CHILDREN: u32 = 1 << 2;
 const SPURIOUS: u32 = 1023;
 
 static GICC_BASE: AtomicU64 = AtomicU64::new(0);
+static GICD_BASE: AtomicU64 = AtomicU64::new(0);
+static GICR_BASE: AtomicU64 = AtomicU64::new(0);
 static GIC_VERSION: AtomicU32 = AtomicU32::new(0);
 static TIMER_GSIV: AtomicU32 = AtomicU32::new(0);
 static TIMER_PERIOD: AtomicU64 = AtomicU64::new(0);
@@ -173,8 +175,8 @@ fn enable_ppi_v2(gicd: u64, gicc: u64, gsiv: u32) {
 }
 
 fn gicr_for_this_cpu(redist: u64) -> u64 {
-    // QEMU virt puts CPU 0 first in the redistributor region (128 KiB per CPU).
-    redist
+    // QEMU virt puts CPU 0 first. Each redistributor is 128 KiB.
+    redist + crate::smp::cpu_index() as u64 * 0x2_0000
 }
 
 fn msr_sys(op: &'static str, value: u64) {
@@ -328,6 +330,10 @@ fn program_timer(freq: u64, gsiv: u32) -> Result<u64, &'static str> {
 fn rearm() {
     let period = TIMER_PERIOD.load(Ordering::Acquire);
     let gsiv = TIMER_GSIV.load(Ordering::Acquire);
+    if crate::smp::cpu_index() != 0 {
+        write_cval(gsiv, crate::arch::ticks().saturating_add(period));
+        return;
+    }
     // Deadlines advance by exactly one period. A deadline already in the past fires
     // again at once, so ticks delayed by a long masked section are delivered back to
     // back instead of dropped (the same rule as the x86-64 tick, D47).
@@ -379,6 +385,7 @@ pub fn init<M: PhysMem>(
         .filter(|&f| f >= 1000)
         .unwrap_or_else(cntfrq);
 
+    GICD_BASE.store(gicd, Ordering::Release);
     match kind {
         GicKind::V2 => {
             GICC_BASE.store(second, Ordering::Release);
@@ -386,6 +393,7 @@ pub fn init<M: PhysMem>(
             enable_ppi_v2(gicd, second, gsiv);
         }
         GicKind::V3 => {
+            GICR_BASE.store(second, Ordering::Release);
             GIC_VERSION.store(3, Ordering::Release);
             enable_ppi_v3(gicd, second, gsiv);
         }
@@ -424,11 +432,61 @@ fn eoi(iar: u32) {
     }
 }
 
+/// Enables the CPU interface and the software interrupts. The timer stays off
+/// until a Weave is queued here.
+pub fn enable_this_cpu() {
+    let gsiv = TIMER_GSIV.load(Ordering::Acquire);
+    let gicd = GICD_BASE.load(Ordering::Acquire);
+    if GIC_VERSION.load(Ordering::Acquire) >= 3 {
+        let redist = GICR_BASE.load(Ordering::Acquire);
+        if gicd != 0 && redist != 0 {
+            enable_ppi_v3(gicd, redist, gsiv);
+        }
+    } else {
+        let gicc = GICC_BASE.load(Ordering::Acquire);
+        if gicd != 0 && gicc != 0 {
+            enable_ppi_v2(gicd, gicc, gsiv);
+            // SGI 1 is the TLB shootdown, SGI 2 a reschedule. Enables are banked.
+            write32(gicd, GICD_ISENABLER, (1 << 1) | (1 << 2));
+        }
+    }
+}
+
+/// Arms this CPU's 1 kHz timer. Idle CPUs leave it masked (D77).
+pub fn arm_timer() {
+    let gsiv = TIMER_GSIV.load(Ordering::Acquire);
+    let period = TIMER_PERIOD.load(Ordering::Acquire);
+    if period == 0 {
+        return;
+    }
+    write_cval(gsiv, crate::arch::ticks().saturating_add(period));
+    write_ctl(gsiv, 1);
+}
+
+/// Sends an SGI to one CPU index. GICv2 target lists cover the first eight CPUs.
+pub fn send_sgi(cpu: usize, id: u32) {
+    let gicd = GICD_BASE.load(Ordering::Acquire);
+    if gicd == 0 || cpu >= 8 || id >= 16 {
+        return;
+    }
+    write32(gicd, 0xF00, (1u32 << (16 + cpu)) | id);
+}
+
 /// Handles a GIC IRQ. Returns true when the vector was an IRQ we own (timer or spurious).
 pub fn handle_irq() -> bool {
     let iar = ack();
     let id = iar & 0x3FF;
     if id == SPURIOUS {
+        return true;
+    }
+    if id == 1 {
+        crate::smp::on_shoot_ipi();
+        eoi(iar);
+        return true;
+    }
+    if id == 2 {
+        arm_timer();
+        eoi(iar);
         return true;
     }
     if id == TIMER_GSIV.load(Ordering::Acquire) {

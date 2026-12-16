@@ -368,3 +368,16 @@ Independent review of the finished M4 scored 5/6, which meets D11. Pull
 request #1 was merged as `8795bd5`. Tags `m0`, `m0.1`, `m1`, `m2`, `m3` and
 `m4` are on the milestone merge commits. `m0` stays on the first M0 merge;
 `m0.1` is the re-graded close (D11).
+
+## 2026-12-16 M5 SMP and scheduler
+Every MADT CPU is started: INIT/SIPI on x86-64, PSCI `CPU_ON` via `HVC` on
+AArch64 because QEMU `virt` has no EL3 (D77). Each CPU has its own priority
+queues. A Weave passed over eight times runs ahead of a higher priority
+(D76). One `IrqSpinLock` covers the queues. An idle CPU does not run the
+1 kHz tick; a queued Weave pokes it. TLB shootdown waits only for online
+CPUs, and a missing ack returns an error. Futex wait blocks only when the
+user word matches; a bad pointer, a mismatch, a wake of nobody, and a wake
+of one of two are all tested. `qemu:smp-stress` uses `-smp 4` and requires
+200 yields from each of four Weaves. `cargo xtask ci` exit 0: 90 QEMU runs
+(44 x86-64 + 46 AArch64). IPC bench 70515 ns/trip (x86-64) and 64597 ns/trip
+(AArch64), under the 200 µs ceiling.

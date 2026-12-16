@@ -510,6 +510,20 @@ fn kva(addr: u64) -> u64 {
     }
 }
 
+/// Loads the vector table on this CPU. The boot CPU also calls it from
+/// [`init_exceptions`]; application processors call it once they are in the
+/// higher half.
+pub fn load_vectors() {
+    unsafe extern "C" {
+        fn exception_vectors();
+    }
+    let vbar = kva(exception_vectors as *const () as u64);
+    // SAFETY: `vbar` is the table installed on the boot CPU.
+    unsafe {
+        core::arch::asm!("msr vbar_el1, {0}", "isb", in(reg) vbar, options(nomem, nostack));
+    }
+}
+
 /// Installs the vector table at the current exception level.
 ///
 /// # Safety

@@ -24,6 +24,8 @@ pub struct Launch {
     /// Connect a serial port to stdout (false: the machine has no serial port at all on x86;
     /// on AArch64 the always-present PL011 is left unconnected).
     pub serial: bool,
+    /// vCPUs. The stress test uses 4; everything else stays at 2.
+    pub smp: u32,
 }
 
 impl Launch {
@@ -32,7 +34,7 @@ impl Launch {
         std::fs::copy(&fw.vars, &self.vars)
             .map_err(|e| format!("copy {} -> {}: {e}", fw.vars.display(), self.vars.display()))?;
         let mut c = Command::new(self.arch.qemu_binary());
-        c.args(self.arch.machine_args(self.accel, self.acpi));
+        c.args(self.arch.machine_args(self.accel, self.acpi, self.smp));
         c.args(["-nodefaults", "-no-reboot", "-monitor", "none", "-serial"]);
         c.arg(if self.serial { "stdio" } else { "none" });
         c.arg("-drive").arg(format!(

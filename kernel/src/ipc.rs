@@ -1493,6 +1493,7 @@ pub fn note_idle() {
 /// put back on the Task or released, and a call the Weave owned is cancelled
 /// so the gate does not stay busy (D69, D70).
 pub fn on_kill(weave: u32) {
+    crate::futex::cancel(weave);
     let task = crate::weave::task_of(weave).unwrap_or(0);
     let mut w = IPC.lock();
     let wait = if (weave as usize) < w.waiting.len() {
@@ -1642,7 +1643,22 @@ fn finish_wait(
 
 /// Entry from a syscall. May block the current Weave.
 #[allow(clippy::too_many_arguments)]
-pub fn syscall(weave: u32, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> Outcome {
+pub fn syscall(
+    weave: u32,
+    task: u32,
+    num: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    frame: *mut u8,
+) -> Outcome {
+    if num == tindr_sched::SYS_FUTEX_WAIT || num == tindr_sched::SYS_FUTEX_WAKE {
+        return match crate::futex::syscall(weave, num, a0, a1, frame as u64) {
+            crate::futex::Outcome::Done(rc) => Outcome::Done(rc),
+            crate::futex::Outcome::Block => Outcome::Block,
+        };
+    }
     let mut wakes = [None; 4];
     let mut nw = 0usize;
     let outcome = {

@@ -237,6 +237,8 @@ pub unsafe fn drop_to_el1_if_needed() -> Result<(), &'static str> {
     }
     let mair = mair_value();
     let tcr = tcr_value();
+    // Not a single logical immediate, so it has to live in a register.
+    let route = !((1u64 << 5) | (1u64 << 4) | (1u64 << 3) | (1u64 << 19));
     let mut sctlr: u64 = 0;
     sctlr |= 1 << 0; // M
     sctlr |= 1 << 2; // C
@@ -274,8 +276,9 @@ pub unsafe fn drop_to_el1_if_needed() -> Result<(), &'static str> {
             sctlr = in(reg) sctlr,
             tmp = out(reg) _,
             rw = const 1u64 << 31,
-            // Clear AMO, IMO, FMO (bits 5, 4, 3).
-            route = const !((1u64 << 5) | (1u64 << 4) | (1u64 << 3)),
+            // Clear AMO, IMO, FMO (bits 5, 4, 3) and TSC (bit 19) so an SMC
+            // from EL1 reaches EL3, where QEMU implements PSCI (D76).
+            route = in(reg) route,
             spsr = const 0x3C5u64,
             options(nostack),
         );

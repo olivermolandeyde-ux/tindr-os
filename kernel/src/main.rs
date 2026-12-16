@@ -10,6 +10,7 @@ extern crate alloc;
 
 mod arch;
 mod checks;
+mod futex;
 mod ipc;
 mod log;
 mod memory;
@@ -18,6 +19,7 @@ mod phys;
 mod power;
 mod screen;
 mod selftest;
+mod smp;
 mod sync;
 mod time;
 mod trap;
@@ -281,6 +283,11 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("guard") => report("guard", weave::test_guard()),
         Some("idle") => report("idle", weave::test_idle()),
         Some("vectors") => report("vectors", weave::test_vectors()),
+        Some("smp") => report("smp", smp::test_smp()),
+        Some("shoot") => report("shoot", smp::test_shoot()),
+        Some("futex") => report("futex", weave::test_futex()),
+        Some("fair") => report("fair", weave::test_fair()),
+        Some("smp-stress") => report("smp-stress", weave::test_stress()),
         Some("panic") => selftest::deliberate_panic(),
         Some("exception-screen") => arch::raise_exception_screen_test(),
         Some("exception-fault") => arch::raise_exception_fault_test(),

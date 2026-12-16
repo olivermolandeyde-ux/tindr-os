@@ -1006,6 +1006,28 @@ pub const KSTACK_BASE: u64 = 0xFFFF_8080_0000_0000;
 const KSTACK_BYTES: u64 = 16 * 1024;
 const KSTACK_STRIDE: u64 = KSTACK_BYTES + PAGE_4K;
 
+/// Makes the identity leaf covering `va` writable and, when `execute` is set,
+/// executable. The application-processor trampoline runs there after paging is
+/// on, and RAM is otherwise mapped no-execute. The leaf may be larger than a
+/// page; the caller restores `execute` to false once the CPU has left it.
+pub fn identity_execute(va: u64, execute: bool) -> Result<(), &'static str> {
+    let mut guard = OWN_TABLES.lock();
+    let tables = guard.as_mut().ok_or("page tables are not online")?;
+    let flags = Flags {
+        write: true,
+        execute,
+        user: false,
+        device: false,
+    };
+    tables
+        .low
+        .protect(va, flags)
+        .map_err(|_| "could not change the trampoline mapping")?;
+    drop(guard);
+    crate::arch::invalidate_page(va);
+    Ok(())
+}
+
 /// Maps a kernel stack for Weave `index` and returns its top. The page below is unmapped.
 pub fn map_kernel_stack(index: usize) -> Result<u64, &'static str> {
     let guard = KSTACK_BASE + index as u64 * KSTACK_STRIDE;
@@ -1102,8 +1124,8 @@ pub fn is_kernel_stack_guard(va: u64) -> bool {
     let off = va - KSTACK_BASE;
     let index = off / KSTACK_STRIDE;
     let within = off % KSTACK_STRIDE;
-    // Weave stacks are `0..MAX_WEAVES`. The idle stack is the next slot.
-    index <= tindr_sched::MAX_WEAVES as u64 && within < PAGE_4K
+    // Weave stacks are `0..MAX_WEAVES`. Idle stacks for each CPU follow.
+    index <= (tindr_sched::MAX_WEAVES + tindr_sched::MAX_CPUS) as u64 && within < PAGE_4K
 }
 
 /// Copies `bytes` into a physical frame through the identity (RAM stays identity-mapped).
