@@ -63,3 +63,11 @@
   og kjente svakheter. STATE og journal er oppdatert. Fletting til `main`,
   tagg `m6` og PR/MR tas senere etter Olivers beskjed.
 - Neste: skrive `docs/milestones/m7.md` og starte M7.
+
+## 2026-12-16 M7-plan
+- M7-planen er skrevet i `docs/milestones/m7.md`: `tindr-pci`, `tindr-virtio`,
+  kjerneenhetsobjekt med syscall 20–24 (enhetsliste, åpning, MMIO, IRQ, DMA),
+  opprydding ved død driver, brukerromsdrivere for virtio-blk/nett/GPU/inndata
+  og QEMU-testene `driver-block`, `driver-restart`, `driver-net`, `driver-gpu`
+  og `driver-input`. Hearth får drivermanifest med `kind` og `match`.
+- Første oppgave er T1 `tindr-pci` med host-tester og fuzz.
