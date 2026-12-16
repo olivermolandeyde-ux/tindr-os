@@ -105,3 +105,28 @@
   `rust-program`, som fortsatt sjekket `starts_with("Tin")`; rettet til
   `"ZEL"` og kjørt på nytt (PASS). `cargo xtask check` er grønn.
 - Neste: M7 T2 `zelqa-virtio`.
+
+## 2026-12-16 M7 T2 zelqa-virtio
+- `crates/zelqa-virtio` er lagt til som ren `no_std`-logikk. `QueueLayout` regner
+  ut offsetene for deskriptortabellen (16-byte justert), avail-ringen og
+  used-ringen (4-byte justert) i én sammenhengende minneregion.
+- `SplitQueue` eier en `&mut [u8]`, holder en fri-liste over deskriptorer og
+  validerer alt den leser og skriver: køstørrelse 1..32768, minstestørrelse,
+  bufferadresser uten overløp, tomme og for lange kjeder, fulle køer,
+  deskriptorløkker, lenker utenfor tabellen, ukjente/indirect-flagg, used-id
+  utenfor køen, brukte lengder større enn summen av skrivbare buffere, og hopp
+  i used-indeksen større enn køstørrelsen. Used-indeksen leses volatile med
+  gjerdere, og 16-bits indekser får lov å gå rundt uten å miste deskriptorer.
+- `negotiate_features` krever `FEATURE_VERSION_1`, avviser bit-driveren ikke
+  tilbyr eller mangler påkrevde bit, og avviser packed ring, indirect
+  descriptors, event-idx, in-order, SR-IOV, notification-data og ring-reset.
+  `Status` håndhever rekkefølgen acknowledge -> driver -> features_ok ->
+  driver_ok, validerer rå bitmønstre og oppdager når enheten forkaster
+  `FEATURES_OK`.
+- 10 host-tester er grønne, inkl. 70 000 innsendinger for å tvinge
+  indeksomløp og en fuzz som kjører 400 tilfeldige køyer med 25 tilfeldige
+  handlinger hver, inkl. vilkårlig korrupsjon av device-minnet. `zelqa-virtio`
+  er lagt inn i `Cargo.toml` (members/default-members) og i `HOST_PACKAGES` i
+  `xtask`; `cargo xtask check` gir `check: OK`.
+- Grenen er omdøpt til `milestone-7` og pushet til origin (ny branch på
+  GitHub). Neste er M7 T3.

@@ -21,6 +21,7 @@ members = [
     "crates/zelqa-manifest",
     "crates/zelqa-alloc",
     "crates/zelqa-pci",
+    "crates/zelqa-virtio",
     "kernel",
     "boot",
     "crates/zelqa-uefi-app",
@@ -29,7 +30,7 @@ members = [
     "xtask",
 ]
 # Host-buildable members. UEFI-only crates are built by `cargo xtask` with an explicit --target.
-default-members = ["crates/zelqa-efi", "crates/zelqa-elf", "crates/zelqa-bootinfo", "crates/zelqa-acpi", "crates/zelqa-design", "crates/zelqa-font", "crates/zelqa-gfx", "crates/zelqa-fdt", "crates/zelqa-frames", "crates/zelqa-heap", "crates/zelqa-paging", "crates/zelqa-sched", "crates/zelqa-ledger", "crates/zelqa-gate", "crates/zelqa-registry", "crates/zelqa-initrd", "crates/zelqa-manifest", "crates/zelqa-alloc", "crates/zelqa-pci", "xtask"]
+default-members = ["crates/zelqa-efi", "crates/zelqa-elf", "crates/zelqa-bootinfo", "crates/zelqa-acpi", "crates/zelqa-design", "crates/zelqa-font", "crates/zelqa-gfx", "crates/zelqa-fdt", "crates/zelqa-frames", "crates/zelqa-heap", "crates/zelqa-paging", "crates/zelqa-sched", "crates/zelqa-ledger", "crates/zelqa-gate", "crates/zelqa-registry", "crates/zelqa-initrd", "crates/zelqa-manifest", "crates/zelqa-alloc", "crates/zelqa-pci", "crates/zelqa-virtio", "xtask"]
 
 [workspace.package]
 version = "0.0.1"

@@ -156,3 +156,7 @@ version = "0.0.1"
 dependencies = [
  "zelqa-efi",
 ]
+
+[[package]]
+name = "zelqa-virtio"
+version = "0.0.1"

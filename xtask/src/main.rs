@@ -638,6 +638,7 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-manifest",
     "zelqa-alloc",
     "zelqa-pci",
+    "zelqa-virtio",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.
