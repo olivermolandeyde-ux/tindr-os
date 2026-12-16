@@ -2,34 +2,34 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/tindr-efi",
-    "crates/tindr-elf",
-    "crates/tindr-bootinfo",
-    "crates/tindr-acpi",
-    "crates/tindr-design",
-    "crates/tindr-font",
-    "crates/tindr-gfx",
-    "crates/tindr-fdt",
-    "crates/tindr-frames",
-    "crates/tindr-heap",
-    "crates/tindr-paging",
-    "crates/tindr-sched",
-    "crates/tindr-ledger",
-    "crates/tindr-gate",
-    "crates/tindr-registry",
-    "crates/tindr-initrd",
-    "crates/tindr-manifest",
-    "crates/tindr-alloc",
-    "crates/tindr-pci",
+    "crates/zelqa-efi",
+    "crates/zelqa-elf",
+    "crates/zelqa-bootinfo",
+    "crates/zelqa-acpi",
+    "crates/zelqa-design",
+    "crates/zelqa-font",
+    "crates/zelqa-gfx",
+    "crates/zelqa-fdt",
+    "crates/zelqa-frames",
+    "crates/zelqa-heap",
+    "crates/zelqa-paging",
+    "crates/zelqa-sched",
+    "crates/zelqa-ledger",
+    "crates/zelqa-gate",
+    "crates/zelqa-registry",
+    "crates/zelqa-initrd",
+    "crates/zelqa-manifest",
+    "crates/zelqa-alloc",
+    "crates/zelqa-pci",
     "kernel",
     "boot",
-    "crates/tindr-uefi-app",
+    "crates/zelqa-uefi-app",
     "testapps/boot-smoke",
     "testapps/screen-pattern",
     "xtask",
 ]
 # Host-buildable members. UEFI-only crates are built by `cargo xtask` with an explicit --target.
-default-members = ["crates/tindr-efi", "crates/tindr-elf", "crates/tindr-bootinfo", "crates/tindr-acpi", "crates/tindr-design", "crates/tindr-font", "crates/tindr-gfx", "crates/tindr-fdt", "crates/tindr-frames", "crates/tindr-heap", "crates/tindr-paging", "crates/tindr-sched", "crates/tindr-ledger", "crates/tindr-gate", "crates/tindr-registry", "crates/tindr-initrd", "crates/tindr-manifest", "crates/tindr-alloc", "crates/tindr-pci", "xtask"]
+default-members = ["crates/zelqa-efi", "crates/zelqa-elf", "crates/zelqa-bootinfo", "crates/zelqa-acpi", "crates/zelqa-design", "crates/zelqa-font", "crates/zelqa-gfx", "crates/zelqa-fdt", "crates/zelqa-frames", "crates/zelqa-heap", "crates/zelqa-paging", "crates/zelqa-sched", "crates/zelqa-ledger", "crates/zelqa-gate", "crates/zelqa-registry", "crates/zelqa-initrd", "crates/zelqa-manifest", "crates/zelqa-alloc", "crates/zelqa-pci", "xtask"]
 
 [workspace.package]
 version = "0.0.1"
@@ -49,9 +49,9 @@ panic = "abort"
 
 # The host renders every golden scene in `cargo xtask check`; the unoptimised glyph
 # rasteriser makes that take many minutes. Integer maths only, so the pixels are the same.
-[profile.dev.package.tindr-font]
+[profile.dev.package.zelqa-font]
 opt-level = 3
-[profile.dev.package.tindr-gfx]
+[profile.dev.package.zelqa-gfx]
 opt-level = 3
 
 [profile.release]

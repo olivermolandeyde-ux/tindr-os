@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `cargo xtask`: Tindr's host-side build, image and test runner.
+//! `cargo xtask`: ZELQA's host-side build, image and test runner.
 //!
 //! Commands: check, build, image, test, run, bench, ci. See `justfile` and docs/toolchain.md.
 
@@ -53,12 +53,12 @@ enum Machine {
 enum Payload {
     /// A standalone UEFI test application (M0).
     App(&'static str),
-    /// tindr-boot + the kernel with this command line.
-    Tindr { cmdline: &'static str },
+    /// zelqa-boot + the kernel with this command line.
+    Zelqa { cmdline: &'static str },
     /// The bootable image exactly as `just image` writes it (no command line: a normal boot).
     /// The test expects the kernel's normal-boot line and the normal boot screen.
     SystemImage { expect: &'static str },
-    /// tindr-boot with a broken kernel; the test expects the loader's exact error line.
+    /// zelqa-boot with a broken kernel; the test expects the loader's exact error line.
     BrokenKernel {
         broken: image::BrokenKernel,
         expect: &'static str,
@@ -87,7 +87,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "kernel-boot",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=kernel-boot",
         },
         base_timeout_secs: 30,
@@ -98,7 +98,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "boot-screen",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=boot-screen",
         },
         base_timeout_secs: 30,
@@ -110,7 +110,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "screen-console",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=screen-console",
         },
         base_timeout_secs: 30,
@@ -121,7 +121,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "panic",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=panic",
         },
         base_timeout_secs: 30,
@@ -132,7 +132,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "exception-screen",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=exception-screen",
         },
         base_timeout_secs: 30,
@@ -143,7 +143,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "exception-fault",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=exception-fault",
         },
         base_timeout_secs: 30,
@@ -154,7 +154,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "dt-console",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=dt-console",
         },
         base_timeout_secs: 30,
@@ -166,7 +166,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "screen-log",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=screen-log",
         },
         base_timeout_secs: 30,
@@ -178,7 +178,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "panic-no-uart",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=panic",
         },
         base_timeout_secs: 30,
@@ -191,7 +191,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "alloc",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=alloc",
         },
         // Sweeping ~90 % of 512 MiB is cheap on KVM; TCG gets the usual longer timeout.
@@ -203,7 +203,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "paging",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=paging",
         },
         base_timeout_secs: 30,
@@ -214,7 +214,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "page-fault",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=page-fault",
         },
         base_timeout_secs: 30,
@@ -225,7 +225,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "timer",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=timer",
         },
         base_timeout_secs: 30,
@@ -236,7 +236,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "no-dt-gic",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=no-dt-gic",
         },
         base_timeout_secs: 30,
@@ -247,7 +247,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "weaves",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=weaves",
         },
         base_timeout_secs: 30,
@@ -258,7 +258,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "weave-crash",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=weave-crash",
         },
         base_timeout_secs: 30,
@@ -269,7 +269,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "syscalls",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=syscalls",
         },
         base_timeout_secs: 30,
@@ -280,7 +280,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "sched-lock",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=sched-lock",
         },
         base_timeout_secs: 30,
@@ -291,7 +291,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "prio",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=prio",
         },
         base_timeout_secs: 30,
@@ -302,7 +302,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "smp",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=smp",
         },
         base_timeout_secs: 30,
@@ -313,7 +313,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "smp-stress",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=smp-stress",
         },
         base_timeout_secs: 30,
@@ -324,7 +324,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "tlb",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=tlb",
         },
         base_timeout_secs: 30,
@@ -335,7 +335,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "futex",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=futex",
         },
         base_timeout_secs: 30,
@@ -346,7 +346,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "c-program",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=c-program",
         },
         base_timeout_secs: 30,
@@ -357,7 +357,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "rust-program",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=rust-program",
         },
         base_timeout_secs: 30,
@@ -368,7 +368,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "hearth",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=hearth",
         },
         base_timeout_secs: 30,
@@ -379,7 +379,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "elf",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=elf",
         },
         base_timeout_secs: 30,
@@ -390,7 +390,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "tasks",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=tasks",
         },
         base_timeout_secs: 30,
@@ -401,7 +401,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "ipc",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=ipc",
         },
         base_timeout_secs: 30,
@@ -412,7 +412,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "rights",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=rights",
         },
         base_timeout_secs: 30,
@@ -423,7 +423,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "copy",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=copy",
         },
         base_timeout_secs: 30,
@@ -434,7 +434,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "keep",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=keep",
         },
         base_timeout_secs: 30,
@@ -445,7 +445,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "call",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=call",
         },
         base_timeout_secs: 30,
@@ -456,7 +456,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "drop",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=drop",
         },
         base_timeout_secs: 30,
@@ -467,7 +467,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "life",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=life",
         },
         base_timeout_secs: 30,
@@ -478,7 +478,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "kguard",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=kguard",
         },
         base_timeout_secs: 30,
@@ -489,7 +489,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "ipc-bench",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=ipc-bench",
         },
         base_timeout_secs: 60,
@@ -500,7 +500,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "mem",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=mem",
         },
         base_timeout_secs: 30,
@@ -511,7 +511,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "xfer",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=xfer",
         },
         base_timeout_secs: 30,
@@ -522,7 +522,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "fp",
-        payload: Payload::Tindr { cmdline: "test=fp" },
+        payload: Payload::Zelqa { cmdline: "test=fp" },
         base_timeout_secs: 30,
         screen: false,
         golden: false,
@@ -531,7 +531,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "guard",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=guard",
         },
         base_timeout_secs: 30,
@@ -542,7 +542,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "idle",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=idle",
         },
         base_timeout_secs: 30,
@@ -553,7 +553,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     },
     QemuTest {
         name: "vectors",
-        payload: Payload::Tindr {
+        payload: Payload::Zelqa {
             cmdline: "test=vectors",
         },
         base_timeout_secs: 30,
@@ -565,7 +565,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     QemuTest {
         name: "image-boot",
         payload: Payload::SystemImage {
-            expect: "Tindr is up; memory is online; starting Hearth.",
+            expect: "ZELQA is up; memory is online; starting Hearth.",
         },
         base_timeout_secs: 30,
         // A normal boot shows the boot screen: compared with the boot-screen golden.
@@ -578,7 +578,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         name: "loader-missing",
         payload: Payload::BrokenKernel {
             broken: image::BrokenKernel::Missing,
-            expect: "tindr-boot: error: kernel not found at \\tindr\\kernel.elf",
+            expect: "zelqa-boot: error: kernel not found at \\zelqa\\kernel.elf",
         },
         base_timeout_secs: 30,
         screen: false,
@@ -590,7 +590,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         name: "loader-corrupt",
         payload: Payload::BrokenKernel {
             broken: image::BrokenKernel::Truncated,
-            expect: "tindr-boot: error: kernel.elf is malformed",
+            expect: "zelqa-boot: error: kernel.elf is malformed",
         },
         base_timeout_secs: 30,
         screen: false,
@@ -602,7 +602,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         name: "loader-wrong-arch",
         payload: Payload::BrokenKernel {
             broken: image::BrokenKernel::OtherArch,
-            expect: "tindr-boot: error: kernel.elf is for another CPU architecture",
+            expect: "zelqa-boot: error: kernel.elf is for another CPU architecture",
         },
         base_timeout_secs: 30,
         screen: false,
@@ -619,31 +619,31 @@ pub const GOLDEN_MAX_DIFF_PERMILLE: usize = 0;
 
 /// Host packages: linted and unit-tested on the build machine.
 const HOST_PACKAGES: &[&str] = &[
-    "tindr-efi",
-    "tindr-elf",
-    "tindr-bootinfo",
-    "tindr-acpi",
-    "tindr-design",
-    "tindr-font",
-    "tindr-gfx",
-    "tindr-fdt",
-    "tindr-frames",
-    "tindr-heap",
-    "tindr-paging",
-    "tindr-sched",
-    "tindr-ledger",
-    "tindr-gate",
-    "tindr-registry",
-    "tindr-initrd",
-    "tindr-manifest",
-    "tindr-alloc",
-    "tindr-pci",
+    "zelqa-efi",
+    "zelqa-elf",
+    "zelqa-bootinfo",
+    "zelqa-acpi",
+    "zelqa-design",
+    "zelqa-font",
+    "zelqa-gfx",
+    "zelqa-fdt",
+    "zelqa-frames",
+    "zelqa-heap",
+    "zelqa-paging",
+    "zelqa-sched",
+    "zelqa-ledger",
+    "zelqa-gate",
+    "zelqa-registry",
+    "zelqa-initrd",
+    "zelqa-manifest",
+    "zelqa-alloc",
+    "zelqa-pci",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.
 const UEFI_PACKAGES: &[&str] = &["boot-smoke", "screen-pattern", image::LOADER_PACKAGE];
 /// Libraries that are linted for the UEFI targets (and built through the apps above).
-const UEFI_LIBRARIES: &[&str] = &["tindr-uefi-app"];
+const UEFI_LIBRARIES: &[&str] = &["zelqa-uefi-app"];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -689,18 +689,18 @@ fn strict_accel() -> Result<(), String> {
     }
 }
 
-/// Value of `TINDR_BLESS`, if set at all.
+/// Value of `ZELQA_BLESS`, if set at all.
 fn bless_env() -> Option<std::ffi::OsString> {
-    std::env::var_os("TINDR_BLESS")
+    std::env::var_os("ZELQA_BLESS")
 }
 
-/// True when golden images should be rewritten instead of compared (`TINDR_BLESS=1`).
+/// True when golden images should be rewritten instead of compared (`ZELQA_BLESS=1`).
 fn bless_requested() -> bool {
     bless_env().is_some_and(|v| v == "1")
 }
 
 /// `ci` and `bench` are proofs: they must compare against the committed goldens, never rewrite
-/// them. Any `TINDR_BLESS` value (even `0` or empty) is refused so there is no doubt (D15).
+/// them. Any `ZELQA_BLESS` value (even `0` or empty) is refused so there is no doubt (D15).
 fn refuse_bless(command: &str) -> Result<(), String> {
     bless_refusal(command, bless_env().as_deref())
 }
@@ -709,8 +709,8 @@ fn bless_refusal(command: &str, value: Option<&std::ffi::OsStr>) -> Result<(), S
     match value {
         None => Ok(()),
         Some(v) => Err(format!(
-            "`{command}` refuses to run with TINDR_BLESS set (value {v:?}): it would rewrite the golden \
-             images it is meant to check. Unset it; bless with `TINDR_BLESS=1 just test <arch> <name>`."
+            "`{command}` refuses to run with ZELQA_BLESS set (value {v:?}): it would rewrite the golden \
+             images it is meant to check. Unset it; bless with `ZELQA_BLESS=1 just test <arch> <name>`."
         )),
     }
 }
@@ -842,7 +842,7 @@ fn toolchain_check() -> Result<(), String> {
             problems.push(format!(
                 "firmware '{code}' is not listed in docs/toolchain.md. \
                  Install edk2 at a path that file already names, add this path to it, \
-                 or set TINDR_FW_CODE_{} to a listed file.",
+                 or set ZELQA_FW_CODE_{} to a listed file.",
                 a.name().to_ascii_uppercase()
             ));
         }
@@ -850,7 +850,7 @@ fn toolchain_check() -> Result<(), String> {
             problems.push(format!(
                 "firmware vars '{vars}' is not listed in docs/toolchain.md. \
                  Install edk2 at a path that file already names, add this path to it, \
-                 or set TINDR_FW_VARS_{} to a listed file.",
+                 or set ZELQA_FW_VARS_{} to a listed file.",
                 a.name().to_ascii_uppercase()
             ));
         }
@@ -957,7 +957,7 @@ fn esp_for(a: Arch, t: &QemuTest) -> Result<std::path::PathBuf, String> {
             let efi = image::build_efi(a, package)?;
             image::make_esp(a, &efi, &esp)?;
         }
-        Payload::Tindr { cmdline } => {
+        Payload::Zelqa { cmdline } => {
             // aarch64 NoConsole: the loader hides the UART in a copy of the firmware
             // device tree (UEFI ignores QEMU `-dtb`). The GIC and timer stay.
             let line;
@@ -967,7 +967,7 @@ fn esp_for(a: Arch, t: &QemuTest) -> Result<std::path::PathBuf, String> {
             } else {
                 cmdline
             };
-            image::make_tindr_esp(a, Some(cmdline), &esp)?;
+            image::make_zelqa_esp(a, Some(cmdline), &esp)?;
         }
         Payload::BrokenKernel { broken, .. } => image::make_broken_esp(a, broken, &esp)?,
         Payload::SystemImage { .. } => {
@@ -982,7 +982,7 @@ fn esp_for(a: Arch, t: &QemuTest) -> Result<std::path::PathBuf, String> {
     Ok(esp)
 }
 
-/// `just image`: bootable ESP images for each architecture: tindr-boot plus the kernel, with
+/// `just image`: bootable ESP images for each architecture: zelqa-boot plus the kernel, with
 /// no command line (normal boot).
 fn make_images(arches: &[Arch]) -> Result<(), String> {
     for &a in arches {
@@ -993,12 +993,12 @@ fn make_images(arches: &[Arch]) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes `build/tindr-<arch>.img` (tindr-boot + kernel, no command line) and returns its path.
+/// Writes `build/zelqa-<arch>.img` (zelqa-boot + kernel, no command line) and returns its path.
 fn make_image(a: Arch) -> Result<std::path::PathBuf, String> {
     let out = repo_root()
         .join("build")
-        .join(format!("tindr-{}.img", a.name()));
-    image::make_tindr_esp(a, None, &out)?;
+        .join(format!("zelqa-{}.img", a.name()));
+    image::make_zelqa_esp(a, None, &out)?;
     Ok(out)
 }
 
@@ -1187,7 +1187,7 @@ fn run_qemu(arches: &[Arch], name: Option<&str>) -> Result<(), String> {
     let headless =
         std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none();
     let launch = launch_for(*a, t, esp, headless)?;
-    let limit = std::env::var("TINDR_RUN_TIMEOUT")
+    let limit = std::env::var("ZELQA_RUN_TIMEOUT")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(1800);
@@ -1196,7 +1196,7 @@ fn run_qemu(arches: &[Arch], name: Option<&str>) -> Result<(), String> {
 
 /// `just bench`: boot time per architecture (median of runs), from QEMU start to the PASS
 /// line: `boot_to_pass` boots the M0 UEFI app (firmware cost alone), `kernel_boot_to_pass`
-/// the real system (firmware + tindr-boot + kernel, `test=kernel-boot`).
+/// the real system (firmware + zelqa-boot + kernel, `test=kernel-boot`).
 /// Numbers from emulation (TCG) are marked "estimert" per the setup rules.
 fn bench() -> Result<(), String> {
     const RUNS: usize = 3;
@@ -1296,11 +1296,11 @@ mod tests {
         );
     }
 
-    /// The committed golden images must be exactly Tindr's own test pattern, so a golden can
+    /// The committed golden images must be exactly ZELQA's own test pattern, so a golden can
     /// never silently capture firmware output or a broken frame.
     #[test]
     fn golden_images_are_exactly_the_test_pattern() {
-        use tindr_efi::pattern::{HEIGHT, WIDTH, pixel};
+        use zelqa_efi::pattern::{HEIGHT, WIDTH, pixel};
         let expect: Vec<u8> = (0..HEIGHT)
             .flat_map(|y| (0..WIDTH).flat_map(move |x| pixel(x, y, WIDTH, HEIGHT)))
             .collect();
@@ -1314,7 +1314,7 @@ mod tests {
             assert_eq!((img.width, img.height), (WIDTH as usize, HEIGHT as usize));
             assert!(
                 img.rgb == expect,
-                "{} differs from tindr_efi::pattern",
+                "{} differs from zelqa_efi::pattern",
                 path.display()
             );
         }
@@ -1341,7 +1341,7 @@ mod tests {
         for v in ["1", "0", "", "yes"] {
             let e = bless_refusal("ci", Some(OsStr::new(v))).unwrap_err();
             assert!(
-                e.contains("`ci` refuses") && e.contains("TINDR_BLESS"),
+                e.contains("`ci` refuses") && e.contains("ZELQA_BLESS"),
                 "{e}"
             );
         }

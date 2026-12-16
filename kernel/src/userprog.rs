@@ -23,12 +23,12 @@
 //! - **yield**: writes [`YIELD_MSG`], calls `yield`, and repeats without spinning.
 
 #[cfg(target_arch = "x86_64")]
-use tindr_sched::ERR_FAULT;
-use tindr_sched::{SYS_EXIT, SYS_WAIT, SYS_WAKE, SYS_WRITE, SYS_YIELD};
+use zelqa_sched::ERR_FAULT;
+use zelqa_sched::{SYS_EXIT, SYS_WAIT, SYS_WAKE, SYS_WRITE, SYS_YIELD};
 
 // The AArch64 probe spells these two out as immediates.
-const _: () = assert!(tindr_sched::ERR_FAULT == u64::MAX - 1);
-const _: () = assert!(tindr_paging::DIRECT_OFFSET == 0xFFFF_8000_0000_0000);
+const _: () = assert!(zelqa_sched::ERR_FAULT == u64::MAX - 1);
+const _: () = assert!(zelqa_paging::DIRECT_OFFSET == 0xFFFF_8000_0000_0000);
 
 /// Recognised names written by the four looping Weaves (`qemu:weaves`).
 pub const NAMES: [&str; 4] = ["alfa", "brav", "char", "delta"];
@@ -233,7 +233,7 @@ core::arch::global_asm!(
     ok_len = const PROBE_OK.len(),
     bad_len = const PROBE_BAD.len(),
     fault = const ERR_FAULT as i64,
-    kernel_va = const tindr_paging::DIRECT_OFFSET,
+    kernel_va = const zelqa_paging::DIRECT_OFFSET,
     wait = const SYS_WAIT,
     wake = const SYS_WAKE,
     fok_len = const FUTEX_OK.len(),

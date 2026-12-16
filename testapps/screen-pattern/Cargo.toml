@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "screen-pattern"
-description = "M0 golden-image test app: draws Tindr's test picture via GOP, reads it back, reports over serial only."
+description = "M0 golden-image test app: draws ZELQA's test picture via GOP, reads it back, reports over serial only."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,8 +13,8 @@ test = false
 bench = false
 
 [dependencies]
-tindr-efi = { path = "../../crates/tindr-efi" }
-tindr-uefi-app = { path = "../../crates/tindr-uefi-app" }
+zelqa-efi = { path = "../../crates/zelqa-efi" }
+zelqa-uefi-app = { path = "../../crates/zelqa-uefi-app" }
 
 [lints]
 workspace = true

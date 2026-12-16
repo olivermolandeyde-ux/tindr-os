@@ -2,9 +2,9 @@
 //! Monotonic clock (`now()` in nanoseconds) and the 1 kHz tick (D35).
 
 use core::sync::atomic::{AtomicU64, Ordering};
-use tindr_acpi::Acpi;
-use tindr_bootinfo::BootInfo;
-use tindr_design::spring::Spring;
+use zelqa_acpi::Acpi;
+use zelqa_bootinfo::BootInfo;
+use zelqa_design::spring::Spring;
 
 #[cfg(target_arch = "x86_64")]
 use crate::arch::apic;
@@ -154,8 +154,8 @@ pub fn init(
     {
         let setup = gic::init(bi, acpi, mem)?;
         let kind = match setup.kind {
-            tindr_fdt::GicKind::V2 => "GICv2",
-            tindr_fdt::GicKind::V3 => "GICv3",
+            zelqa_fdt::GicKind::V2 => "GICv2",
+            zelqa_fdt::GicKind::V3 => "GICv3",
         };
         let src = if setup.from_dt { "device tree" } else { "ACPI" };
         HZ.store(setup.freq, Ordering::Release);

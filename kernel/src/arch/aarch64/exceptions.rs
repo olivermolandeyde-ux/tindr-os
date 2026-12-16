@@ -4,7 +4,7 @@
 use super::mmu;
 use crate::trap::{self, Fault};
 use core::arch::asm;
-use tindr_gfx::scenes::{ExceptionInfo, Reg};
+use zelqa_gfx::scenes::{ExceptionInfo, Reg};
 
 const EC_IABT_LOWER: u64 = 0x20;
 const EC_IABT_SAME: u64 = 0x21;
@@ -341,8 +341,8 @@ extern "C" fn sync_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
         addr,
         pc: frame.elr,
         regs: &regs,
-        pc_label: tindr_gfx::scenes::EXC_PC_A64,
-        addr_label: tindr_gfx::scenes::EXC_ADDR_A64,
+        pc_label: zelqa_gfx::scenes::EXC_PC_A64,
+        addr_label: zelqa_gfx::scenes::EXC_ADDR_A64,
         esr: Some(frame.esr),
         mask_iss: data || exec,
     });
@@ -430,7 +430,7 @@ pub fn raise_exception_screen_test() -> ! {
 /// Preloads the fixture GPRs and writes to a known unmapped address (`test=exception-fault`).
 pub fn raise_exception_fault_test() -> ! {
     // 0x0000_0BAD_CAFE_0000 == EXCEPTION_FAULT_VA, split into movz/movk immediates.
-    const _: () = assert!(tindr_gfx::scenes::EXCEPTION_FAULT_VA == 0x0000_0BAD_CAFE_0000);
+    const _: () = assert!(zelqa_gfx::scenes::EXCEPTION_FAULT_VA == 0x0000_0BAD_CAFE_0000);
     // 0xA0A0_0000_0000_000N and the fault VA are not single logical immediates.
     // SAFETY: we never return; the store is the data abort the test wants.
     unsafe {
@@ -504,8 +504,8 @@ fn kva(addr: u64) -> u64 {
     // Only lift once we are already running in the higher half; the first
     // `init_exceptions` runs before the tables exist.
     let here = kva as *const () as u64;
-    if here >= tindr_paging::DIRECT_OFFSET && addr != 0 && addr < tindr_paging::DIRECT_OFFSET {
-        addr + tindr_paging::DIRECT_OFFSET
+    if here >= zelqa_paging::DIRECT_OFFSET && addr != 0 && addr < zelqa_paging::DIRECT_OFFSET {
+        addr + zelqa_paging::DIRECT_OFFSET
     } else {
         addr
     }
@@ -539,7 +539,7 @@ pub unsafe fn init_exceptions() {
 ///
 /// # Safety
 /// `low` identity-maps the kernel, this stack, and live devices; `high` maps the
-/// same ranges at [`tindr_paging::DIRECT_OFFSET`].
+/// same ranges at [`zelqa_paging::DIRECT_OFFSET`].
 pub unsafe fn activate_own_tables(low: u64, high: u64) -> Result<(), &'static str> {
     if low & 0xfff != 0 || high & 0xfff != 0 {
         return Err("page-table root is not aligned");

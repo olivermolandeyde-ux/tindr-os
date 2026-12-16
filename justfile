@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Tindr task runner. All logic lives in `cargo xtask` (xtask/); these are short aliases.
+# ZELQA task runner. All logic lives in `cargo xtask` (xtask/); these are short aliases.
 
 # List the available commands.
 default:
@@ -21,7 +21,7 @@ test arch="all":
 ci:
     cargo xtask ci
 
-# Boot in QEMU with serial on this terminal (time-limited, see TINDR_RUN_TIMEOUT).
+# Boot in QEMU with serial on this terminal (time-limited, see ZELQA_RUN_TIMEOUT).
 run arch name="":
     cargo xtask run {{arch}} {{name}}
 

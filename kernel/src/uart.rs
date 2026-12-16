@@ -4,7 +4,7 @@
 
 use core::fmt;
 use core::ptr;
-use tindr_acpi::Uart;
+use zelqa_acpi::Uart;
 
 /// Upper bound on polling a busy transmitter, so a dead UART can never hang the kernel.
 const SPIN_LIMIT: u32 = 1_000_000;

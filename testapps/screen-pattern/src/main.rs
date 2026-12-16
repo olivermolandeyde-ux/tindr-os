@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `screen-pattern`: the M0 golden-image test application.
 //!
-//! Selects 800x600 through GOP, draws `tindr_efi::pattern` over the whole screen (replacing all
+//! Selects 800x600 through GOP, draws `zelqa_efi::pattern` over the whole screen (replacing all
 //! firmware text and logos), reads every row back through GOP and compares it, then reports
-//! `TINDR-TEST: PASS screen` over the raw serial port only, so nothing is drawn on top of the
+//! `ZELQA-TEST: PASS screen` over the raw serial port only, so nothing is drawn on top of the
 //! picture. The test runner then captures the screen over QMP and compares it with the committed
 //! golden PNG.
 #![no_std]
 #![no_main]
 
 use core::fmt::Write;
-use tindr_efi::Status;
-use tindr_efi::pattern::{self, HEIGHT, WIDTH};
-use tindr_efi::raw::{BltPixel, Handle, SystemTable};
-use tindr_uefi_app::Firmware;
-use tindr_uefi_app::serial::SerialPort;
+use zelqa_efi::Status;
+use zelqa_efi::pattern::{self, HEIGHT, WIDTH};
+use zelqa_efi::raw::{BltPixel, Handle, SystemTable};
+use zelqa_uefi_app::Firmware;
+use zelqa_uefi_app::serial::SerialPort;
 
 const TEST_NAME: &str = "screen";
 
@@ -78,22 +78,22 @@ extern "efiapi" fn efi_main(_image: Handle, st: *mut SystemTable) -> Status {
     let Some(mut serial) = fw.serial() else {
         let _ = writeln!(
             fw.console(),
-            "TINDR-TEST: FAIL {TEST_NAME} (no serial port)"
+            "ZELQA-TEST: FAIL {TEST_NAME} (no serial port)"
         );
         fw.shutdown(Status::UNSUPPORTED)
     };
     let _ = writeln!(
         serial,
-        "\nTindr screen-pattern ({})",
+        "\nZELQA screen-pattern ({})",
         core::env!("CARGO_PKG_VERSION")
     );
     let status = match run(&fw, &mut serial) {
         Ok(()) => {
-            let _ = writeln!(serial, "TINDR-TEST: PASS {TEST_NAME}");
+            let _ = writeln!(serial, "ZELQA-TEST: PASS {TEST_NAME}");
             Status::SUCCESS
         }
         Err(reason) => {
-            let _ = writeln!(serial, "TINDR-TEST: FAIL {TEST_NAME} ({reason})");
+            let _ = writeln!(serial, "ZELQA-TEST: FAIL {TEST_NAME} ({reason})");
             Status::ABORTED
         }
     };
@@ -106,7 +106,7 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
         if let Some(mut s) = fw.serial() {
             let _ = writeln!(
                 s,
-                "TINDR-TEST: FAIL {TEST_NAME} (panic: {})",
+                "ZELQA-TEST: FAIL {TEST_NAME} (panic: {})",
                 info.message()
             );
         }

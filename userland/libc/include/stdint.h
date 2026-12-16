@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-#ifndef TINDR_STDINT_H
-#define TINDR_STDINT_H
+#ifndef ZELQA_STDINT_H
+#define ZELQA_STDINT_H
 
 typedef signed char int8_t;
 typedef unsigned char uint8_t;

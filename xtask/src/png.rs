@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Tindr's own minimal PNG writer and reader for screenshots and golden images.
+//! ZELQA's own minimal PNG writer and reader for screenshots and golden images.
 //!
 //! Writer: 8-bit RGB, no interlace, filter 0, zlib stream with fixed-Huffman deflate blocks and a
 //! greedy LZ77 matcher (screens are mostly flat colour, which compresses well).
 //! Reader: accepts exactly what the writer produces, which is all golden images need because
-//! Tindr writes them itself (decision D6). Explicit limits, each rejected with a clear error:
+//! ZELQA writes them itself (decision D6). Explicit limits, each rejected with a clear error:
 //! - colour type 2 (8-bit RGB) only: no palette, grey or alpha, no 16-bit, no interlace;
 //! - row filter 0 only;
 //! - deflate stored and fixed-Huffman blocks only (no dynamic Huffman, which most other encoders
@@ -14,10 +14,10 @@
 //! A full PNG decoder for the OS itself is planned for M10.
 
 use crate::ppm::Image;
-use tindr_efi::crc32::crc32;
+use zelqa_efi::crc32::crc32;
 
-/// Appears in every error for a valid PNG that uses features outside Tindr's own subset.
-pub const FOREIGN_PNG: &str = "not a Tindr-written PNG";
+/// Appears in every error for a valid PNG that uses features outside ZELQA's own subset.
+pub const FOREIGN_PNG: &str = "not a ZELQA-written PNG";
 
 const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
 const LEN_BASE: [u16; 29] = [
@@ -475,7 +475,7 @@ mod tests {
             height: 2,
             rgb: vec![7; 24],
         };
-        // Row filter 1 (Sub) in an otherwise valid Tindr PNG.
+        // Row filter 1 (Sub) in an otherwise valid ZELQA PNG.
         let mut raw = Vec::new();
         for row in img.rgb.as_chunks::<12>().0 {
             raw.push(1);

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The only architecture-specific parts of the loader: the counter and the jump to the kernel.
 
-use tindr_bootinfo::BootInfo;
+use zelqa_bootinfo::BootInfo;
 
 #[cfg(target_arch = "x86_64")]
-pub const MACHINE: tindr_elf::Machine = tindr_elf::Machine::X86_64;
+pub const MACHINE: zelqa_elf::Machine = zelqa_elf::Machine::X86_64;
 #[cfg(target_arch = "aarch64")]
-pub const MACHINE: tindr_elf::Machine = tindr_elf::Machine::Aarch64;
+pub const MACHINE: zelqa_elf::Machine = zelqa_elf::Machine::Aarch64;
 
 /// Free-running counter: TSC on x86-64, CNTVCT_EL0 on AArch64.
 pub fn ticks() -> u64 {

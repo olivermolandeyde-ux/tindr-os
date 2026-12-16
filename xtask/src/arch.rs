@@ -104,9 +104,9 @@ impl Arch {
     }
 
     /// True if this host should run this guest with hardware acceleration: same CPU architecture
-    /// and either a KVM device (Linux) or macOS (HVF). `TINDR_ACCEL=tcg` is an explicit opt-out.
+    /// and either a KVM device (Linux) or macOS (HVF). `ZELQA_ACCEL=tcg` is an explicit opt-out.
     pub fn expects_hardware_accel(self) -> bool {
-        if std::env::var("TINDR_ACCEL").as_deref() == Ok("tcg") || !self.host_matches() {
+        if std::env::var("ZELQA_ACCEL").as_deref() == Ok("tcg") || !self.host_matches() {
             return false;
         }
         match std::env::consts::OS {
@@ -129,9 +129,9 @@ impl Arch {
         }
     }
 
-    /// Picks the fastest accelerator that is actually usable. `TINDR_ACCEL=tcg` forces emulation.
+    /// Picks the fastest accelerator that is actually usable. `ZELQA_ACCEL=tcg` forces emulation.
     pub fn accel(self) -> Accel {
-        if std::env::var("TINDR_ACCEL").as_deref() == Ok("tcg") || !self.host_matches() {
+        if std::env::var("ZELQA_ACCEL").as_deref() == Ok("tcg") || !self.host_matches() {
             return Accel::Tcg;
         }
         match std::env::consts::OS {
@@ -173,12 +173,12 @@ impl Arch {
         .collect()
     }
 
-    /// Locates edk2 firmware. Override with `TINDR_FW_CODE_<ARCH>` / `TINDR_FW_VARS_<ARCH>`.
+    /// Locates edk2 firmware. Override with `ZELQA_FW_CODE_<ARCH>` / `ZELQA_FW_VARS_<ARCH>`.
     pub fn firmware(self) -> Result<Firmware, String> {
         let up = self.name().to_uppercase();
         if let (Ok(code), Ok(vars)) = (
-            std::env::var(format!("TINDR_FW_CODE_{up}")),
-            std::env::var(format!("TINDR_FW_VARS_{up}")),
+            std::env::var(format!("ZELQA_FW_CODE_{up}")),
+            std::env::var(format!("ZELQA_FW_VARS_{up}")),
         ) {
             return Ok(Firmware {
                 code: code.into(),
@@ -241,7 +241,7 @@ impl Arch {
 
 /// How to get KVM on the build box (see docs/toolchain.md and decisions D10/D12).
 pub const KVM_HINT: &str = "!!!! Fix: run the command as  sg pulse-access -c \"just <command>\"  (see docs/toolchain.md).\n\
-     !!!! To emulate on purpose instead, set TINDR_ACCEL=tcg.";
+     !!!! To emulate on purpose instead, set ZELQA_ACCEL=tcg.";
 
 /// True if /dev/kvm can be opened read-write by this user.
 pub fn kvm_usable() -> bool {
@@ -254,7 +254,7 @@ pub fn kvm_usable() -> bool {
 
 /// Multiplier applied to test timeouts. Emulation is slow, so TCG gets 8x; never shorter.
 pub fn timeout_scale(accel: Accel) -> u32 {
-    let extra = std::env::var("TINDR_TIMEOUT_SCALE")
+    let extra = std::env::var("ZELQA_TIMEOUT_SCALE")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(1u32);

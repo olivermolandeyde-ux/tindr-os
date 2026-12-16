@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Power-off through UEFI runtime services (still identity mapped in M1).
 
-use tindr_efi::Status;
-use tindr_efi::raw::{RUNTIME_SERVICES_SIGNATURE, ResetType, RuntimeServices};
+use zelqa_efi::Status;
+use zelqa_efi::raw::{RUNTIME_SERVICES_SIGNATURE, ResetType, RuntimeServices};
 
 /// Powers the machine off; halts if that is impossible. `ok` becomes the reset status.
 pub fn off(runtime_services: u64, ok: bool) -> ! {

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-#ifndef TINDR_STDDEF_H
-#define TINDR_STDDEF_H
+#ifndef ZELQA_STDDEF_H
+#define ZELQA_STDDEF_H
 
 typedef unsigned long size_t;
 typedef long ptrdiff_t;

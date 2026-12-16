@@ -12,17 +12,17 @@
   `docs/milestones/m6.md`.
 
 ## 2026-12-16 M6 implementert og testet
-- M6 ble bygget og committet i `4d957e8`: `tindr-initrd` (TINDRIN1 med
-  sjekksum), `tindr-alloc` (boundary-tags, deling, sammenslåing og vekst),
-  `tindr-manifest` (`name`, `program`, `restart`), egen libc for C,
-  `tindr-rt` med global allokator for Rust, og Hearth som leser initrd,
+- M6 ble bygget og committet i `4d957e8`: `zelqa-initrd` (ZELQAIN1 med
+  sjekksum), `zelqa-alloc` (boundary-tags, deling, sammenslåing og vekst),
+  `zelqa-manifest` (`name`, `program`, `restart`), egen libc for C,
+  `zelqa-rt` med global allokator for Rust, og Hearth som leser initrd,
   starter tjenester og restarter dem etter manifestet. Kjernen fikk
   `SYS_HEAP_GROW` (16), `SYS_INITRD_LIST` (17), `SYS_INITRD_READ` (18) og
   `SYS_SPAWN` (19), 32-byte `TaskEvent` og `crash:`-logg med PC og adresse.
-  Normal oppstart skriver `Tindr is up; memory is online; starting Hearth.`
+  Normal oppstart skriver `ZELQA is up; memory is online; starting Hearth.`
 - `qemu:c-program`, `qemu:rust-program`, `qemu:hearth` og `qemu:image-boot`
   gikk grønt på x86-64 og AArch64. `cargo xtask check` ga `check: OK`.
-- Feil funnet og rettet: `tindr-alloc::ensure` vokste ikke når heapen var
+- Feil funnet og rettet: `zelqa-alloc::ensure` vokste ikke når heapen var
   fragmentert (Rust-programmet feilet på 8192 byte); AArch64 Rust-ELFer lenkes
   nå med GNU ld fra kryssverktøyet fordi rust-lld avviste PIE-relokasjoner i
   sysroot-`alloc` (D84 oppdatert); `qemu:copy` hadde en sjelden kappløp på
@@ -65,21 +65,43 @@
 - Neste: skrive `docs/milestones/m7.md` og starte M7.
 
 ## 2026-12-16 M7-plan
-- M7-planen er skrevet i `docs/milestones/m7.md`: `tindr-pci`, `tindr-virtio`,
+- M7-planen er skrevet i `docs/milestones/m7.md`: `zelqa-pci`, `zelqa-virtio`,
   kjerneenhetsobjekt med syscall 20–24 (enhetsliste, åpning, MMIO, IRQ, DMA),
   opprydding ved død driver, brukerromsdrivere for virtio-blk/nett/GPU/inndata
   og QEMU-testene `driver-block`, `driver-restart`, `driver-net`, `driver-gpu`
   og `driver-input`. Hearth får drivermanifest med `kind` og `match`.
-- Første oppgave er T1 `tindr-pci` med host-tester og fuzz.
+- Første oppgave er T1 `zelqa-pci` med host-tester og fuzz.
 
-## 2026-12-16 M7 T1 tindr-pci
-- `crates/tindr-pci` er lagt til med MCFG-parser (SDT-hode, lengde, maks 32
+## 2026-12-16 M7 T1 zelqa-pci
+- `crates/zelqa-pci` er lagt til med MCFG-parser (SDT-hode, lengde, maks 32
   oppføringer, basejustering og busområde), ECAM-adressering relativt til
   `start_bus`, BAR-base og -størrelse (I/O, 32- og 64-bits minne), og et
   konfigurasjonsrom med ID-er, klasse, kommandobits og løkkesikker
   kapabilitetsvandring (oppdager syklus, ugyldig peker og for mange ledd).
 - Fem host-tester, inkl. fuzz av 3000 muterte MCFG-tabeller og 3000 tilfeldige
-  configrom, er grønne. `tindr-pci` ble lagt inn i `HOST_PACKAGES` i `xtask`, så
+  configrom, er grønne. `zelqa-pci` ble lagt inn i `HOST_PACKAGES` i `xtask`, så
   `cargo xtask check` linter og tester den (grønn etter clippy-retting i
   `720f68e`).
-- M7 T1 er krysset av i `docs/milestones/m7.md`. Neste er T2 `tindr-virtio`.
+- M7 T1 er krysset av i `docs/milestones/m7.md`. Neste er T2 `zelqa-virtio`.
+
+## 2026-12-16 ZELQA: nytt navn og ny logo (D89)
+- Etter Olivers beskjed heter systemet nå ZELQA. Hele treet er omdøpt:
+  `crates/zelqa-*`, `userland/libc/include/zelqa.h`, `zelqa_syscall`,
+  `ZELQA_*`-miljøvariabler, `ZELQA-TEST: PASS|FAIL`, `ZELQAIN1`, `ZELQABI1`,
+  `ZELQAFR1`, ESP-stien `\zelqa\kernel.elf`, `zelqa-boot`-meldinger,
+  oppstartslinjen `ZELQA is up; memory is online; starting Hearth.` og
+  ordmerket `ZELQA`. Vertskatalogen `$HOME/tindr-tools` og de to ekte
+  GitHub-URL-ene beholder sine gamle navn fordi de ligger utenfor repoet.
+- Ny logo: en krommet båndkule med Z-slash. `crates/zelqa-gfx/src/logo.rs`
+  tegner seks bånd som polygoner i en 1000 x 1000-boks, hvert med full
+  kontur, 72 % kjerne og 38 % høylys; oppstartsskjermen bruker `draw_chrome`
+  med 240 px bredde, mens panikkskjermen og vannmerket bruker flat `draw`.
+  `assets/brand/zelqa-logo.png` og `zelqa-logo-tight.png` er rendret fra
+  samme vektorkode.
+- Nye gullbilder fra vertsrendereren ble skrevet med `ZELQA_BLESS=1 cargo
+  xtask check`, og unntaksgullbildene med `ZELQA_BLESS=1 cargo xtask test`
+  for `exception-screen` og `exception-fault` på begge arkitekturer.
+- Full QEMU-suite: AArch64 49/49, x86-64 46/47. Den ene feilen var
+  `rust-program`, som fortsatt sjekket `starts_with("Tin")`; rettet til
+  `"ZEL"` og kjørt på nytt (PASS). `cargo xtask check` er grønn.
+- Neste: M7 T2 `zelqa-virtio`.

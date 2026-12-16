@@ -8,9 +8,9 @@ mod exceptions;
 
 pub const NAME: &str = "x86-64";
 /// The line at the bottom of the boot screen.
-pub const CAPTION: &str = concat!("Tindr ", env!("CARGO_PKG_VERSION"), " · x86-64");
+pub const CAPTION: &str = concat!("ZELQA ", env!("CARGO_PKG_VERSION"), " · x86-64");
 
-// Entry from tindr-boot: `rdi` = &BootInfo (System V ABI). Interrupts off, our own stack,
+// Entry from zelqa-boot: `rdi` = &BootInfo (System V ABI). Interrupts off, our own stack,
 // a zero frame pointer so backtraces end here, then into Rust.
 global_asm!(
     ".globl _start",
@@ -145,7 +145,7 @@ pub unsafe fn activate_own_tables(root: u64, high_root: u64) -> Result<(), &'sta
 /// Both aliases of the kernel and the boot stack are mapped. Interrupts are masked.
 /// `stack_end` is the low address one past the boot stack.
 pub unsafe fn enter_higher_half(stack_end: u64) -> ! {
-    let off = tindr_paging::DIRECT_OFFSET;
+    let off = zelqa_paging::DIRECT_OFFSET;
     let top = (stack_end + off) & !0xF;
     // SAFETY: the high alias of the next instruction is mapped. RSP becomes the high
     // top of the boot stack, which is empty; `boot_high` does not return here.
@@ -312,7 +312,7 @@ pub fn bring_up_ap(cpu: usize, hw_id: u64) -> Result<(), &'static str> {
     if stack == 0 {
         return Err("no idle stack for the application CPU");
     }
-    let off = tindr_paging::DIRECT_OFFSET;
+    let off = zelqa_paging::DIRECT_OFFSET;
     let page = (crate::smp::TRAMPOLINE_PA + off) as *mut u8;
     // SAFETY: the low trampoline page is reserved and mapped through the direct map.
     unsafe {

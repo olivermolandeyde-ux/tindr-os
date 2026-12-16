@@ -3,9 +3,9 @@
 
 use core::arch::asm;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use tindr_acpi::{Acpi, MadtEntry, PhysMem};
-use tindr_bootinfo::BootInfo;
-use tindr_fdt::{ArmTimer, Fdt, GicKind, InterruptController};
+use zelqa_acpi::{Acpi, MadtEntry, PhysMem};
+use zelqa_bootinfo::BootInfo;
+use zelqa_fdt::{ArmTimer, Fdt, GicKind, InterruptController};
 
 const GICD_CTLR: u32 = 0x000;
 const GICD_ISENABLER: u32 = 0x100;
@@ -114,11 +114,11 @@ fn from_madt<M: PhysMem>(acpi: &Acpi<'_, M>) -> Option<(GicKind, u64, u64)> {
 }
 
 fn from_dt(bi: &BootInfo, mem: &crate::phys::Identity<'_>) -> Option<(GicKind, u64, u64, bool)> {
-    use tindr_acpi::PhysMem as _;
+    use zelqa_acpi::PhysMem as _;
     if bi.device_tree == 0 {
         return None;
     }
-    let size = tindr_fdt::total_size(mem.read(bi.device_tree, 40)?)?;
+    let size = zelqa_fdt::total_size(mem.read(bi.device_tree, 40)?)?;
     let fdt = Fdt::new(mem.read(bi.device_tree, size)?).ok()?;
     let ic: InterruptController = fdt.interrupt_controller().ok()??;
     let second = ic.cpu_or_redist.map(|(b, _)| b)?;
@@ -137,11 +137,11 @@ fn timer_from_gtdt<M: PhysMem>(acpi: &Acpi<'_, M>) -> Option<u32> {
 }
 
 fn timer_from_dt(bi: &BootInfo, mem: &crate::phys::Identity<'_>) -> Option<(u32, Option<u32>)> {
-    use tindr_acpi::PhysMem as _;
+    use zelqa_acpi::PhysMem as _;
     if bi.device_tree == 0 {
         return None;
     }
-    let size = tindr_fdt::total_size(mem.read(bi.device_tree, 40)?)?;
+    let size = zelqa_fdt::total_size(mem.read(bi.device_tree, 40)?)?;
     let fdt = Fdt::new(mem.read(bi.device_tree, size)?).ok()?;
     let t: ArmTimer = fdt.arm_timer().ok()??;
     let gsiv = t.virtual_timer.or(t.non_secure_el1)?;

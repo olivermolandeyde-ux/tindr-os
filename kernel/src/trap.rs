@@ -6,17 +6,17 @@ use crate::sync::SpinLock;
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(target_arch = "x86_64")]
-use tindr_gfx::scenes::{
+use zelqa_gfx::scenes::{
     EXCEPTION_CS, EXCEPTION_FAULT_GPRS_X86, EXCEPTION_FAULT_KIND_X86, EXCEPTION_FAULT_VECTOR_X86,
     EXCEPTION_SS, EXCEPTION_TEST_GPRS_X86, EXCEPTION_TEST_KIND_X86, EXCEPTION_TEST_VECTOR_X86,
 };
 #[cfg(target_arch = "aarch64")]
-use tindr_gfx::scenes::{
+use zelqa_gfx::scenes::{
     EXCEPTION_FAULT_GPRS_A64, EXCEPTION_FAULT_KIND_A64, EXCEPTION_FAULT_VECTOR_A64,
     EXCEPTION_TEST_ESR_A64, EXCEPTION_TEST_GPRS_A64, EXCEPTION_TEST_KIND_A64,
     EXCEPTION_TEST_VECTOR_A64,
 };
-use tindr_gfx::scenes::{EXCEPTION_FAULT_VA, ExceptionInfo, reg_value, variable_reg};
+use zelqa_gfx::scenes::{EXCEPTION_FAULT_VA, ExceptionInfo, reg_value, variable_reg};
 
 /// A memory fault the test hooks are willing to catch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -77,11 +77,11 @@ pub fn kernel_stack_guard(addr: u64) -> ! {
         .map_or(0, |s| s.runtime_services);
     match crate::test_mode() {
         Some("kguard") => {
-            let _ = writeln!(P, "TINDR-TEST: PASS kguard");
+            let _ = writeln!(P, "ZELQA-TEST: PASS kguard");
             crate::power::off(rt, true);
         }
         Some(name) => {
-            let _ = writeln!(P, "TINDR-TEST: FAIL {name} (kernel stack guard)");
+            let _ = writeln!(P, "ZELQA-TEST: FAIL {name} (kernel stack guard)");
             crate::power::off(rt, false);
         }
         None => crate::arch::halt_forever(),
@@ -125,22 +125,22 @@ pub fn unexpected(real: &ExceptionInfo<'_>) -> ! {
     match crate::test_mode() {
         Some("exception-screen") => {
             if let Err(why) = check_exception_screen(real) {
-                let _ = writeln!(P, "TINDR-TEST: FAIL exception-screen ({why})");
+                let _ = writeln!(P, "ZELQA-TEST: FAIL exception-screen ({why})");
             } else {
-                let _ = writeln!(P, "TINDR-TEST: PASS exception-screen");
+                let _ = writeln!(P, "ZELQA-TEST: PASS exception-screen");
             }
             crate::arch::halt_forever();
         }
         Some("exception-fault") => {
             if let Err(why) = check_exception_fault(real) {
-                let _ = writeln!(P, "TINDR-TEST: FAIL exception-fault ({why})");
+                let _ = writeln!(P, "ZELQA-TEST: FAIL exception-fault ({why})");
             } else {
-                let _ = writeln!(P, "TINDR-TEST: PASS exception-fault");
+                let _ = writeln!(P, "ZELQA-TEST: PASS exception-fault");
             }
             crate::arch::halt_forever();
         }
         Some(name) => {
-            let _ = writeln!(P, "TINDR-TEST: FAIL {name} (unexpected exception)");
+            let _ = writeln!(P, "ZELQA-TEST: FAIL {name} (unexpected exception)");
             let state = crate::BOOT.try_lock().and_then(|b| *b);
             crate::power::off(state.map_or(0, |s| s.runtime_services), false);
         }
@@ -229,7 +229,7 @@ fn check_exception_fault(real: &ExceptionInfo<'_>) -> Result<(), &'static str> {
         };
         // Data abort from the same EL (EC 0x25). ISS is asserted on serial but
         // may vary by translation level, so the golden masks those glyphs (D40).
-        if tindr_gfx::scenes::esr_ec(esr) != 0x25 {
+        if zelqa_gfx::scenes::esr_ec(esr) != 0x25 {
             return Err("ESR is not a same-EL data abort");
         }
     }
@@ -250,7 +250,7 @@ fn check_exception_fault(real: &ExceptionInfo<'_>) -> Result<(), &'static str> {
 
 fn check_gprs(
     real: &ExceptionInfo<'_>,
-    expected: &[tindr_gfx::scenes::Reg<'_>],
+    expected: &[zelqa_gfx::scenes::Reg<'_>],
 ) -> Result<(), &'static str> {
     for exp in expected {
         if variable_reg(exp.name) {

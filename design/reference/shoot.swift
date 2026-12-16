@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// Renders Oliver's Tindr desktop simulation at 1440x900 with WebKit and saves PNGs.
+// Renders Oliver's ZELQA desktop simulation at 1440x900 with WebKit and saves PNGs.
 // Usage (from the repo root):
-//   mkdir -p build/design-ref && cp design/reference/tindr-os-elfanto.html build/design-ref/index.html
+//   mkdir -p build/design-ref && cp design/reference/zelqa-os-elfanto.html build/design-ref/index.html
 //   (add @font-face rules for assets/fonts/fjord-sans/*.otf, see design/reference/README.md)
 //   python3 -m http.server 8771 --bind 127.0.0.1 --directory build/design-ref &
 //   swiftc -O design/reference/shoot.swift -o build/shoot && build/shoot http://127.0.0.1:8771/ build/design-ref

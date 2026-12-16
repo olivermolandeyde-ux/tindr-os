@@ -6,7 +6,7 @@ use crate::sync::SpinLock;
 use crate::uart::Port;
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};
-use tindr_gfx::scenes::ConsoleLines;
+use zelqa_gfx::scenes::ConsoleLines;
 
 static SERIAL: SpinLock<Option<Port>> = SpinLock::new(None);
 /// The most recent log lines (always kept; shown by the screen console).

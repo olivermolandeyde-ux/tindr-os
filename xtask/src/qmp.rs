@@ -154,7 +154,7 @@ mod tests {
     /// Talks to a fake QMP server that follows the documented protocol.
     #[test]
     fn handshake_events_and_errors() {
-        let dir = std::env::temp_dir().join(format!("tindr-qmp-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("zelqa-qmp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let sock = dir.join("qmp.sock");
         let _ = std::fs::remove_file(&sock);

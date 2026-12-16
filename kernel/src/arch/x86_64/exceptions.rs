@@ -4,7 +4,7 @@
 use crate::trap::{self, Fault};
 use core::arch::asm;
 use core::mem::offset_of;
-use tindr_gfx::scenes::{ExceptionInfo, Reg};
+use zelqa_gfx::scenes::{ExceptionInfo, Reg};
 
 const GDT_NULL: u16 = 0;
 const GDT_CODE: u16 = 0x08;
@@ -496,8 +496,8 @@ fn kva(addr: u64) -> u64 {
     // Only lift once we are already running in the higher half; the first
     // `init_exceptions` runs before the tables exist.
     let here = kva as *const () as u64;
-    if here >= tindr_paging::DIRECT_OFFSET && addr != 0 && addr < tindr_paging::DIRECT_OFFSET {
-        addr + tindr_paging::DIRECT_OFFSET
+    if here >= zelqa_paging::DIRECT_OFFSET && addr != 0 && addr < zelqa_paging::DIRECT_OFFSET {
+        addr + zelqa_paging::DIRECT_OFFSET
     } else {
         addr
     }
@@ -828,8 +828,8 @@ extern "C" fn isr_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
         addr,
         pc: frame.rip,
         regs: &regs,
-        pc_label: tindr_gfx::scenes::EXC_PC_X86,
-        addr_label: tindr_gfx::scenes::EXC_ADDR_X86,
+        pc_label: zelqa_gfx::scenes::EXC_PC_X86,
+        addr_label: zelqa_gfx::scenes::EXC_ADDR_X86,
         esr: None,
         mask_iss: false,
     });
@@ -897,7 +897,7 @@ pub fn raise_exception_screen_test() -> ! {
 
 /// Preloads the fixture GPRs and writes to a known unmapped address (`test=exception-fault`).
 pub fn raise_exception_fault_test() -> ! {
-    use tindr_gfx::scenes::EXCEPTION_FAULT_VA;
+    use zelqa_gfx::scenes::EXCEPTION_FAULT_VA;
     // SAFETY: we never return; the store is the page fault the test wants.
     unsafe {
         core::arch::asm!(

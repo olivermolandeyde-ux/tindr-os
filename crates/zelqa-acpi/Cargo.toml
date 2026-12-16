@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-acpi"
+description = "ZELQA's ACPI table walker and console UART discovery (no_std, host-testable)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zelqa-efi = { path = "../zelqa-efi" }
+
+[lints]
+workspace = true

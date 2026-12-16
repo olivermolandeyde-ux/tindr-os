@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-elf"
+description = "ZELQA's ELF64 parser and loader for position-independent kernels (no_std, host-testable)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

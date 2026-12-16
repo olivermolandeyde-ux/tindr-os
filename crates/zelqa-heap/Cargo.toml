@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-heap"
+description = "ZELQA's kernel heap: size-class slabs and frame runs, no_std and host-testable."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zelqa-frames = { path = "../zelqa-frames" }
+
+[dev-dependencies]
+zelqa-efi = { path = "../zelqa-efi" }
+
+[lints]
+workspace = true

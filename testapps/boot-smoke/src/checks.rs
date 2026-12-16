@@ -2,11 +2,11 @@
 //! The individual hand-off checks. Each returns `Err(reason)` on the first violated property.
 
 use core::fmt::Write;
-use tindr_efi::raw::{
+use zelqa_efi::raw::{
     BOOT_SERVICES_SIGNATURE, RUNTIME_SERVICES_SIGNATURE, TABLE_HEADER_CRC_OFFSET,
 };
-use tindr_efi::{crc32, guid, memmap, rsdp, ucs2};
-use tindr_uefi_app::{Console, Firmware};
+use zelqa_efi::{crc32, guid, memmap, rsdp, ucs2};
+use zelqa_uefi_app::{Console, Firmware};
 
 /// Runs every check and logs what it found.
 pub fn run(fw: &Firmware, con: &mut Console) -> Result<(), &'static str> {

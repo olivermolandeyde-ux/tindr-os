@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `test=kernel-boot`: proves the hand-off from tindr-boot is complete and correct.
+//! `test=kernel-boot`: proves the hand-off from zelqa-boot is complete and correct.
 
 use crate::kprintln;
 use crate::phys::Identity;
-use tindr_acpi::{Acpi, PhysMem};
-use tindr_bootinfo::{BootInfo, PixelFormat, Range};
-use tindr_efi::memmap::{MemoryMap, kind};
+use zelqa_acpi::{Acpi, PhysMem};
+use zelqa_bootinfo::{BootInfo, PixelFormat, Range};
+use zelqa_efi::memmap::{MemoryMap, kind};
 
 pub fn kernel_boot(
     bi: &BootInfo,
@@ -45,7 +45,7 @@ pub fn kernel_boot(
         return Err("BootInfo is not inside loader-data memory");
     }
     let here_va = kernel_boot as *const () as u64;
-    let here_pa = tindr_paging::phys_from_virt(here_va).unwrap_or(here_va);
+    let here_pa = zelqa_paging::phys_from_virt(here_va).unwrap_or(here_va);
     let here = Range {
         base: here_pa,
         size: 1,
@@ -134,7 +134,7 @@ pub fn kernel_boot(
     if bi.ticks_per_second != 0 {
         let ms = |t: u64| t * 1000 / bi.ticks_per_second;
         kprintln!(
-            "loader: {} ms in tindr-boot, counter at kernel entry {} ms",
+            "loader: {} ms in zelqa-boot, counter at kernel entry {} ms",
             ms(bi.loader_end_ticks - bi.loader_start_ticks),
             ms(entered)
         );
@@ -149,8 +149,8 @@ pub fn kernel_boot(
     {
         kprintln!(
             "memory: {} MiB managed, {} MiB free",
-            (total * tindr_frames::FRAME_SIZE) >> 20,
-            (free * tindr_frames::FRAME_SIZE) >> 20
+            (total * zelqa_frames::FRAME_SIZE) >> 20,
+            (free * zelqa_frames::FRAME_SIZE) >> 20
         );
     }
     if let Some(st) = crate::memory::stats() {

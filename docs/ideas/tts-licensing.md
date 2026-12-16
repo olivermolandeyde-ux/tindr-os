@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<!-- Reference copy of ~/tindr-tts-os/LICENSING.md (2026-11-12). Deferred idea, not a milestone. -->
+<!-- Reference copy of ~/zelqa-tts-os/LICENSING.md (2026-11-12). Deferred idea, not a milestone. -->
 # Lisensoversikt
 
 Dette er en praktisk oversikt, ikke juridisk rådgivning.
@@ -16,9 +16,9 @@ eller kaller eSpeak NG. `tts_cli` er også GPL-3.0-or-later.
 - Kan kjøres som et eget brukerlandsprogram.
 - Skal ikke lenkes inn i en Apache-2.0 Siri-prosess eller i kjernen.
 
-## Tindr OS
+## ZELQA OS
 
-- Tindr OS er **Apache-2.0**.
+- ZELQA OS er **Apache-2.0**.
 - TTS skal derfor kjøre som en separat **GPL-3.0-or-later** `ttsd`-prosess.
 - Siri og resten av OS-et kan være Apache-2.0 og bruke IPC mot `ttsd`.
 - En prosessgrense gjør lisensforholdet tydeligere enn statisk eller
@@ -50,12 +50,12 @@ eller kaller eSpeak NG. `tts_cli` er også GPL-3.0-or-later.
 ## Stemmedata
 
 - Oliver-opptaket er personlige biometriske data.
-- Skal ikke commits til git, særlig ikke fordi Tindr-web har en offentlig
+- Skal ikke commits til git, særlig ikke fordi ZELQA-web har en offentlig
   GitHub-kopi.
 - Skal ikke logges eller sendes til nett.
 - Skal bare være tilgjengelig for eieren og den lokale TTS-tjenesten.
 
-## Hvis Tindr OS må være helt permissivt
+## Hvis ZELQA OS må være helt permissivt
 
 Da kan ikke eSpeak NG eller den aktive Piper-motoren inngå i den
 Apache-2.0-distribusjonen uten videre. Alternativene er:

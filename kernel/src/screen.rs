@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The kernel's screen: a back buffer in free RAM, the boot screen and the panic screen.
 //!
-//! Scenes are drawn by `tindr-gfx` into the back buffer (`0x00RRGGBB`) and then copied to
+//! Scenes are drawn by `zelqa-gfx` into the back buffer (`0x00RRGGBB`) and then copied to
 //! the GOP framebuffer in its own pixel format. The host renders the same scenes for the
 //! golden images, so what the kernel shows is checked pixel for pixel.
 
 use crate::sync::SpinLock;
-use tindr_bootinfo::{BootInfo, PixelFormat};
-use tindr_design::Appearance;
-use tindr_efi::memmap::{MemoryMap, kind};
-use tindr_frames::{FRAME_SIZE, PhysRange};
-use tindr_gfx::{Canvas, Format, scenes};
+use zelqa_bootinfo::{BootInfo, PixelFormat};
+use zelqa_design::Appearance;
+use zelqa_efi::memmap::{MemoryMap, kind};
+use zelqa_frames::{FRAME_SIZE, PhysRange};
+use zelqa_gfx::{Canvas, Format, scenes};
 
 /// Where the back buffer may start: above the first 16 MiB, which firmware and the loader
 /// like to use for their own things.
@@ -127,7 +127,7 @@ fn with_canvas(screen: &Screen, draw: impl FnOnce(&mut Canvas<'_>)) {
         return;
     };
     draw(&mut canvas);
-    tindr_gfx::present(
+    zelqa_gfx::present(
         &canvas,
         fb,
         screen.width,
@@ -181,7 +181,7 @@ pub const CONSOLE_TITLE: &str = "logg";
 
 /// Draws the exception screen (vector, address, registers). Never blocks: if the screen
 /// is busy, the exception is only reported over serial.
-pub fn exception(info: &tindr_gfx::scenes::ExceptionInfo<'_>) {
+pub fn exception(info: &zelqa_gfx::scenes::ExceptionInfo<'_>) {
     if let Some(guard) = SCREEN.try_lock()
         && let Some(s) = guard.as_ref()
     {

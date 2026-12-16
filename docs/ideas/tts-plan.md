@@ -1,9 +1,9 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<!-- Reference copy of ~/tindr-tts-os/FOR_CLAUDE.md (2026-11-12). Deferred idea, not a milestone. -->
+<!-- Reference copy of ~/zelqa-tts-os/FOR_CLAUDE.md (2026-11-12). Deferred idea, not a milestone. -->
 # TTS-integrasjon for et Rust-basert flerbruker-OS – utsatt idé
 
 > **Status per 12. november 2026: UTSATT IDÉ, IKKE MILEPÆL.**
-> Tindr OS er på M3. Plattformen mangler fortsatt libc/C-ABI, filsystem,
+> ZELQA OS er på M3. Plattformen mangler fortsatt libc/C-ABI, filsystem,
 > IPC, lyd, init/tjenestestyring og brukere. Dette dokumentet er en plan
 > for senere, ikke en bestilling.
 >
@@ -19,7 +19,7 @@ Cloudflare eller andre skytjenester.
 
 ## Status for forutsetninger (M3)
 
-| Forutsetning | Status i Tindr OS |
+| Forutsetning | Status i ZELQA OS |
 |---|---|
 | Brukerområde med C-ABI/libc | Nei. Tre syscalls: `write`, `yield`, `exit`; ingen libc |
 | IPC | Nei |
@@ -28,7 +28,7 @@ Cloudflare eller andre skytjenester.
 | Brukere, hjemmemapper og filsystem | Nei |
 | Egen TTS-tjeneste | Planlagt, ikke bygget |
 | GPL-`ttsd` ved siden av Apache-OS | Bevisst valg, se lisensavsnittet |
-| Offentlig git-historikk | `tindr-os` er privat; `tindr-web` har offentlig kopi |
+| Offentlig git-historikk | `zelqa-os` er privat; `zelqa-web` har offentlig kopi |
 | M4–M22 | Ikke sjekket her; `AGENTS.md` er kilde til sannhet |
 
 **Ikke start implementeringen før minst libc/C-ABI og filsystem finnes.**
@@ -62,13 +62,13 @@ TTS-motoren, stemmedata og Siri-logikken skal kjøre i brukerland.
 ## Libc er en plattformforutsetning, ikke en TTS-oppgave
 
 eSpeak NG trenger en libc med blant annet fil-I/O, minneallokering og
-vanlige C-funksjoner. Å porte en libc til Tindr er et større prosjekt enn
+vanlige C-funksjoner. Å porte en libc til ZELQA er et større prosjekt enn
 selve TTS-en. Derfor:
 
 - Ikke porter libc **fordi** du vil ha TTS.
 - Ikke skjul en manglende libc bak en TTS-milepæl.
 - Vent til plattformen har en libc som eSpeak kan bygges mot.
-- Hvis Tindr aldri får libc, må TTS vente eller en helt annen motor
+- Hvis ZELQA aldri får libc, må TTS vente eller en helt annen motor
   vurderes. Det er ikke en liten erstatning.
 
 ## Første fase: eSpeak NG
@@ -218,7 +218,7 @@ de kommer etter at plattformen har IPC, lydtjeneste og brukere.
 - Hvis hver bruker skal ha egen klonet stemme, må modellene ligge i
   brukerens hjemmemappe og trenes separat.
 - Stemmefiler skal aldri inn i git; sørg for `.gitignore` før første
-  commit, siden Tindr-web har en offentlig GitHub-kopi.
+  commit, siden ZELQA-web har en offentlig GitHub-kopi.
 
 ### Fase C/D – 6. Oppstart og systemfiler (senere)
 
@@ -262,11 +262,11 @@ Først når tjenesten, IPC, lyd og brukere finnes:
 ## Eierens stemme
 
 Eieren har gitt denne referansen. Lydfilene ligger **utenfor** dette
-repoet, i den private mappen `~/tindr-tts-voice-private/`:
+repoet, i den private mappen `~/zelqa-tts-voice-private/`:
 
 ```text
-~/tindr-tts-voice-private/oliver_full.wav            91,6 sek, 24 kHz mono
-~/tindr-tts-voice-private/oliver_reference_21s.wav   21,2 sek, 24 kHz mono
+~/zelqa-tts-voice-private/oliver_full.wav            91,6 sek, 24 kHz mono
+~/zelqa-tts-voice-private/oliver_reference_21s.wav   21,2 sek, 24 kHz mono
 ```
 
 Dette er **ikke** en eSpeak-stemme. Ikke legg den i `espeak-ng-data` og ikke
@@ -294,7 +294,7 @@ gjengis ordrett; en TTS genererer nye ytringer.
 
 Stemmefilene skal **aldri** committes til git. De ligger ikke i denne
 repo-mappen, og `.gitignore` skal hindre `*.wav`, `*.flac`, `*.m4a` og
-lignende. Tindr-web har en offentlig GitHub-kopi, så en feilcommit vil
+lignende. ZELQA-web har en offentlig GitHub-kopi, så en feilcommit vil
 eksponere biometriske data.
 
 Se `VOICE_README.md` for detaljer og personvernkrav.
@@ -325,7 +325,7 @@ eSpeak NG er førsteversjon. For en mer naturlig norsk stemme:
 - eSpeak NG: **GPL-3.0-or-later**.
 - `libtts` og Rust-innpakningen: **GPL-3.0-or-later**, fordi de lenker
   eSpeak.
-- Tindr OS: **Apache-2.0**. Ikke lenk TTS-biblioteket inn i Apache-2.0
+- ZELQA OS: **Apache-2.0**. Ikke lenk TTS-biblioteket inn i Apache-2.0
   Siri eller kjernen. Kjør `ttsd` som en separat GPL-prosess og bruk IPC.
 - Piper: **GPL-3.0-or-later** for motoren; stemmemodeller har egne
   lisenser.
@@ -346,7 +346,7 @@ Dette er en bevisst pris, ikke bare en formalitet. Ta vare på kildekoden og
 en kilde-pakke sammen med OS-bildet. Prosessgrensen fjerner ikke
 GPL-forpliktelsene for de GPL-licensierte binærene.
 
-Hvis Tindr OS må være helt Apache-2.0/permissivt, må dere velge en annen
+Hvis ZELQA OS må være helt Apache-2.0/permissivt, må dere velge en annen
 motor eller få lisensen vurdert før distribusjon. Dette er ikke juridisk
 rådgivning.
 

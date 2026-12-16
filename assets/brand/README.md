@@ -1,13 +1,15 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# Tindr brand mark
+# ZELQA brand mark
 
-The official Tindr logo, designed by Oliver Torden in 2026. Two white mountain
-peaks (each a notched chevron) on a transparent background. Oliver owns the
-artwork and licenses it with the project under Apache-2.0.
+The official ZELQA logo, designed by Oliver Torden in 2026: a polished chrome
+ribbon sphere with a bold stylised Z slash. Oliver owns the artwork and
+licenses it with the project under Apache-2.0.
 
-- `tindr-logo.png` — the original, 1536×1024 RGBA.
-- `tindr-logo-tight.png` — a tight crop of the same file (no new design).
+- `zelqa-logo.png` — the mark on a transparent ground, 1024×1024 RGBA.
+- `zelqa-logo-tight.png` — the same mark cropped tight, 1024×1024 RGBA.
 
-The boot screen does not blit these bitmaps. It draws a vector reconstruction
-of the two peaks (`crates/tindr-gfx/src/logo.rs`) so the mark is crisp at any
-size. See D31 and `docs/third-party.md`.
+Both PNGs are rendered from the vector reconstruction in
+`crates/zelqa-gfx/src/logo.rs`. The boot screen does not blit these bitmaps:
+it draws the mark with our own rasteriser, crisp at any size, with three
+nested ribbon outlines for the chrome shading (D31, D89). See
+`docs/third-party.md`.

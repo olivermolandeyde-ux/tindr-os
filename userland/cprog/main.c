@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-/* M6 C program: uses Tindr's own libc and allocator, then exits with status 0. */
+/* M6 C program: uses ZELQA's own libc and allocator, then exits with status 0. */
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>

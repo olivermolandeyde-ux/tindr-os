@@ -13,8 +13,8 @@ test = false
 bench = false
 
 [dependencies]
-tindr-efi = { path = "../../crates/tindr-efi" }
-tindr-uefi-app = { path = "../../crates/tindr-uefi-app" }
+zelqa-efi = { path = "../../crates/zelqa-efi" }
+zelqa-uefi-app = { path = "../../crates/zelqa-uefi-app" }
 
 [lints]
 workspace = true

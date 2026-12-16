@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "xtask"
-description = "Tindr host build and test runner (cargo xtask)."
+description = "ZELQA host build and test runner (cargo xtask)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-tindr-efi = { path = "../crates/tindr-efi" }
-tindr-design = { path = "../crates/tindr-design" }
-tindr-gfx = { path = "../crates/tindr-gfx" }
-tindr-fdt = { path = "../crates/tindr-fdt" }
+zelqa-efi = { path = "../crates/zelqa-efi" }
+zelqa-design = { path = "../crates/zelqa-design" }
+zelqa-gfx = { path = "../crates/zelqa-gfx" }
+zelqa-fdt = { path = "../crates/zelqa-fdt" }

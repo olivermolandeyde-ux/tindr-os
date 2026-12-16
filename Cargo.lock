@@ -6,153 +6,153 @@ version = 4
 name = "boot-smoke"
 version = "0.0.1"
 dependencies = [
- "tindr-efi",
- "tindr-uefi-app",
+ "zelqa-efi",
+ "zelqa-uefi-app",
 ]
 
 [[package]]
 name = "screen-pattern"
 version = "0.0.1"
 dependencies = [
- "tindr-efi",
- "tindr-uefi-app",
-]
-
-[[package]]
-name = "tindr-acpi"
-version = "0.0.1"
-dependencies = [
- "tindr-efi",
-]
-
-[[package]]
-name = "tindr-alloc"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-boot"
-version = "0.0.1"
-dependencies = [
- "tindr-bootinfo",
- "tindr-efi",
- "tindr-elf",
- "tindr-fdt",
- "tindr-uefi-app",
-]
-
-[[package]]
-name = "tindr-bootinfo"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-design"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-efi"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-elf"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-fdt"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-font"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-frames"
-version = "0.0.1"
-dependencies = [
- "tindr-efi",
-]
-
-[[package]]
-name = "tindr-gate"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-gfx"
-version = "0.0.1"
-dependencies = [
- "tindr-design",
- "tindr-font",
-]
-
-[[package]]
-name = "tindr-heap"
-version = "0.0.1"
-dependencies = [
- "tindr-efi",
- "tindr-frames",
-]
-
-[[package]]
-name = "tindr-initrd"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-kernel"
-version = "0.0.1"
-dependencies = [
- "tindr-acpi",
- "tindr-bootinfo",
- "tindr-design",
- "tindr-efi",
- "tindr-elf",
- "tindr-fdt",
- "tindr-frames",
- "tindr-gate",
- "tindr-gfx",
- "tindr-heap",
- "tindr-initrd",
- "tindr-ledger",
- "tindr-paging",
- "tindr-registry",
- "tindr-sched",
-]
-
-[[package]]
-name = "tindr-ledger"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-manifest"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-paging"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-pci"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-registry"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-sched"
-version = "0.0.1"
-
-[[package]]
-name = "tindr-uefi-app"
-version = "0.0.1"
-dependencies = [
- "tindr-efi",
+ "zelqa-efi",
+ "zelqa-uefi-app",
 ]
 
 [[package]]
 name = "xtask"
 version = "0.0.1"
 dependencies = [
- "tindr-design",
- "tindr-efi",
- "tindr-fdt",
- "tindr-gfx",
+ "zelqa-design",
+ "zelqa-efi",
+ "zelqa-fdt",
+ "zelqa-gfx",
+]
+
+[[package]]
+name = "zelqa-acpi"
+version = "0.0.1"
+dependencies = [
+ "zelqa-efi",
+]
+
+[[package]]
+name = "zelqa-alloc"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-boot"
+version = "0.0.1"
+dependencies = [
+ "zelqa-bootinfo",
+ "zelqa-efi",
+ "zelqa-elf",
+ "zelqa-fdt",
+ "zelqa-uefi-app",
+]
+
+[[package]]
+name = "zelqa-bootinfo"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-design"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-efi"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-elf"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-fdt"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-font"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-frames"
+version = "0.0.1"
+dependencies = [
+ "zelqa-efi",
+]
+
+[[package]]
+name = "zelqa-gate"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-gfx"
+version = "0.0.1"
+dependencies = [
+ "zelqa-design",
+ "zelqa-font",
+]
+
+[[package]]
+name = "zelqa-heap"
+version = "0.0.1"
+dependencies = [
+ "zelqa-efi",
+ "zelqa-frames",
+]
+
+[[package]]
+name = "zelqa-initrd"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-kernel"
+version = "0.0.1"
+dependencies = [
+ "zelqa-acpi",
+ "zelqa-bootinfo",
+ "zelqa-design",
+ "zelqa-efi",
+ "zelqa-elf",
+ "zelqa-fdt",
+ "zelqa-frames",
+ "zelqa-gate",
+ "zelqa-gfx",
+ "zelqa-heap",
+ "zelqa-initrd",
+ "zelqa-ledger",
+ "zelqa-paging",
+ "zelqa-registry",
+ "zelqa-sched",
+]
+
+[[package]]
+name = "zelqa-ledger"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-manifest"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-paging"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-pci"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-registry"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-sched"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-uefi-app"
+version = "0.0.1"
+dependencies = [
+ "zelqa-efi",
 ]

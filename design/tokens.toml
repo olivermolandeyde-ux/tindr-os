@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# Tindr design tokens: the one file that decides how Tindr looks and moves.
+# ZELQA design tokens: the one file that decides how ZELQA looks and moves.
 # Oliver: change anything here, run `just check`, and the whole system follows.
 # The build refuses colour pairs with too little contrast (WCAG 2.2 ratios noted per pair in
-# crates/tindr-design/src/tokens_parser.rs), so readability cannot be broken by accident.
+# crates/zelqa-design/src/tokens_parser.rs), so readability cannot be broken by accident.
 #
 # The palette is named after the Norwegian landscape it comes from:
 #   polar night and fjord water (dark), snow and grey rock (light), ice (accent),
@@ -63,7 +63,7 @@ hero    = 64
 weight_thin    = 100
 weight_regular = 400
 weight_bold    = 700
-# Stroke width of the Tindr Sans fallback, in thousandths of the size,
+# Stroke width of the ZELQA Sans fallback, in thousandths of the size,
 # one value per typographic weight.
 stroke_thin    = 56
 stroke_regular = 78

@@ -9,14 +9,14 @@
 
 use crate::paging::{self, USER_BASE};
 use crate::sync::IrqSpinLock;
-use tindr_elf::{Elf, Machine};
-use tindr_gate::{Gate, MSG_BYTES, Message};
-use tindr_ledger::{
+use zelqa_elf::{Elf, Machine};
+use zelqa_gate::{Gate, MSG_BYTES, Message};
+use zelqa_ledger::{
     self, GRANT, Handle, Ledger, MAP, ObjectId, ObjectKind, READ, RECV, REPLY, Rights, SEND, WRITE,
 };
-use tindr_paging::{Flags, PAGE_4K};
-use tindr_registry::Registry;
-use tindr_sched::{
+use zelqa_paging::{Flags, PAGE_4K};
+use zelqa_registry::Registry;
+use zelqa_sched::{
     ERR_BAD_HANDLE, ERR_BUSY, ERR_DENIED, ERR_EXISTS, ERR_FAULT, ERR_NOMEM, ERR_NOT_FOUND,
     ERR_TOO_BIG, ERR_UNKNOWN, EVENT_EXIT, EVENT_KILL, KILL_PAGE_FAULT, KILL_UNDEFINED, OP_AS,
     OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B, OP_COPY, OP_COPY_B, OP_DENIED,
@@ -46,7 +46,7 @@ const BENCH_TRIPS: u32 = 100;
 const BENCH_MAX_NS: u64 = 200_000;
 
 const USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/userland.elf"));
-/// The M6 initrd image (`TINDRIN1`, D81), built by `kernel/build.rs`.
+/// The M6 initrd image (`ZELQAIN1`, D81), built by `kernel/build.rs`.
 const INITRD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/initrd.img"));
 /// Per-Task heap window above the fixed M4 mappings (D82).
 const HEAP_BASE: u64 = USER_BASE + 0x40_0000;
@@ -209,9 +209,9 @@ struct World {
     gates: [KGate; MAX_GATES],
     mems: [KMem; MAX_MEM],
     registry: Registry<Xfer>,
-    waiting: [Option<Wait>; tindr_sched::MAX_WEAVES],
+    waiting: [Option<Wait>; zelqa_sched::MAX_WEAVES],
     score: Score,
-    initrd: Option<tindr_initrd::Archive<'static>>,
+    initrd: Option<zelqa_initrd::Archive<'static>>,
 }
 
 /// What the scheduler should do with the Weave that made the syscall.
@@ -269,7 +269,7 @@ impl World {
             gates: [GATE; MAX_GATES],
             mems: [MEM; MAX_MEM],
             registry: Registry::new(),
-            waiting: [None; tindr_sched::MAX_WEAVES],
+            waiting: [None; zelqa_sched::MAX_WEAVES],
             score: Score {
                 bad: false,
                 elf_ok: false,
@@ -337,7 +337,7 @@ fn ensure_initrd(world: &mut World) -> Result<(), &'static str> {
         return Ok(());
     }
     let archive =
-        tindr_initrd::Archive::parse(INITRD).map_err(|_| "the initrd image is malformed")?;
+        zelqa_initrd::Archive::parse(INITRD).map_err(|_| "the initrd image is malformed")?;
     world.initrd = Some(archive);
     Ok(())
 }
@@ -416,10 +416,10 @@ fn flags_for_page(elf: &Elf<'_>, va: u64) -> Result<Option<Flags>, &'static str>
         let seg_end = seg.vaddr + seg.memsz;
         if seg.vaddr < page_end && link < seg_end {
             any = true;
-            if seg.flags & tindr_elf::pt::FLAG_X != 0 {
+            if seg.flags & zelqa_elf::pt::FLAG_X != 0 {
                 exec = true;
             }
-            if seg.flags & tindr_elf::pt::FLAG_W != 0 {
+            if seg.flags & zelqa_elf::pt::FLAG_W != 0 {
                 write = true;
             }
         }
@@ -2173,11 +2173,11 @@ fn write_u64_user(ptr: u64, value: u64) -> Result<(), u64> {
     Ok(())
 }
 
-fn ledger_err(err: tindr_ledger::Error) -> u64 {
+fn ledger_err(err: zelqa_ledger::Error) -> u64 {
     match err {
-        tindr_ledger::Error::BadHandle => ERR_BAD_HANDLE,
-        tindr_ledger::Error::Denied | tindr_ledger::Error::NotSubset => ERR_DENIED,
-        tindr_ledger::Error::Exhausted => ERR_NOMEM,
+        zelqa_ledger::Error::BadHandle => ERR_BAD_HANDLE,
+        zelqa_ledger::Error::Denied | zelqa_ledger::Error::NotSubset => ERR_DENIED,
+        zelqa_ledger::Error::Exhausted => ERR_NOMEM,
     }
 }
 
@@ -2266,7 +2266,7 @@ fn sys_mem_map(world: &mut World, task: u32, handle: u64, va: u64) -> u64 {
     let (object, have) = match world.tasks[task as usize].ledger.lookup(h, need) {
         Ok(v) => v,
         Err(e) => {
-            if e == tindr_ledger::Error::Denied {
+            if e == zelqa_ledger::Error::Denied {
                 note_denied(world);
             }
             return ledger_err(e);
@@ -2330,7 +2330,7 @@ fn sys_reg_register(world: &mut World, task: u32, ptr: u64, len: u64, handle: u6
     {
         Ok(v) => v,
         Err(e) => {
-            if e == tindr_ledger::Error::Denied {
+            if e == zelqa_ledger::Error::Denied {
                 note_denied(world);
             }
             return ledger_err(e);
@@ -2352,9 +2352,9 @@ fn sys_reg_register(world: &mut World, task: u32, ptr: u64, len: u64, handle: u6
         Err(e) => {
             release(world, object.kind, object.id);
             match e {
-                tindr_registry::Error::Exists => ERR_EXISTS,
-                tindr_registry::Error::NotFound => ERR_NOT_FOUND,
-                tindr_registry::Error::Full | tindr_registry::Error::EmptyName => ERR_NOMEM,
+                zelqa_registry::Error::Exists => ERR_EXISTS,
+                zelqa_registry::Error::NotFound => ERR_NOT_FOUND,
+                zelqa_registry::Error::Full | zelqa_registry::Error::EmptyName => ERR_NOMEM,
                 _ => ERR_TOO_BIG,
             }
         }
@@ -2368,7 +2368,7 @@ fn sys_reg_lookup(world: &mut World, task: u32, ptr: u64, len: u64) -> u64 {
     let name = &buf[..len as usize];
     let cap = match world.registry.lookup(name) {
         Ok(c) => *c,
-        Err(tindr_registry::Error::NotFound) => return ERR_NOT_FOUND,
+        Err(zelqa_registry::Error::NotFound) => return ERR_NOT_FOUND,
         Err(_) => return ERR_TOO_BIG,
     };
     match mint(
@@ -2390,7 +2390,7 @@ fn gate_index(world: &World, task: u32, handle: u64, need: u32) -> Result<usize,
         .ledger
         .lookup(Handle::from_raw(handle), rights(need))
         .map_err(|e| {
-            if e == tindr_ledger::Error::Denied {
+            if e == zelqa_ledger::Error::Denied {
                 // counted by the caller when it sees ERR_DENIED
             }
             ledger_err(e)
@@ -2449,7 +2449,7 @@ fn sys_send(
         {
             Ok(_) => {}
             Err(e) => {
-                if e == tindr_ledger::Error::Denied {
+                if e == zelqa_ledger::Error::Denied {
                     note_denied(world);
                 }
                 return Outcome::Done(ledger_err(e));

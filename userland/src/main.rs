@@ -2,8 +2,8 @@
 //! User programs for the M4 tests, loaded as a real ELF by the kernel.
 //!
 //! The kernel enters `_start` with the operation in r12/x19, the first argument in
-//! r13/x20 and the second in r14/x21. Operation numbers match `tindr_sched::OP_*`.
-//! Syscall numbers match `tindr_sched::SYS_*`.
+//! r13/x20 and the second in r14/x21. Operation numbers match `zelqa_sched::OP_*`.
+//! Syscall numbers match `zelqa_sched::SYS_*`.
 #![no_std]
 #![no_main]
 
@@ -143,7 +143,7 @@ unsafe extern "C" {
 #[cfg(target_arch = "x86_64")]
 fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
     let ret: u64;
-    // SAFETY: the Tindr syscall ABI. rcx and r11 are clobbered by `syscall`.
+    // SAFETY: the ZELQA syscall ABI. rcx and r11 are clobbered by `syscall`.
     unsafe {
         core::arch::asm!(
             "syscall",
@@ -162,7 +162,7 @@ fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
 #[cfg(target_arch = "aarch64")]
 fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
     let ret: u64;
-    // SAFETY: the Tindr syscall ABI. The number is in x8; the result comes back in x0.
+    // SAFETY: the ZELQA syscall ABI. The number is in x8; the result comes back in x0.
     unsafe {
         core::arch::asm!(
             "svc #0",

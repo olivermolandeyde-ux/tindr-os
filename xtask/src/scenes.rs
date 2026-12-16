@@ -6,10 +6,10 @@
 use crate::arch::Arch;
 use crate::ppm::Image;
 use crate::qemu::Golden;
-use tindr_design::Appearance;
-use tindr_gfx::{Canvas, scenes};
+use zelqa_design::Appearance;
+use zelqa_gfx::{Canvas, scenes};
 
-/// The screen mode tindr-boot picks under our QEMU machines (D19): x86-64 offers 1280x800,
+/// The screen mode zelqa-boot picks under our QEMU machines (D19): x86-64 offers 1280x800,
 /// the AArch64 ramfb tops out at 1024x768.
 pub fn screen_size(a: Arch) -> (u32, u32) {
     match a {
@@ -24,7 +24,7 @@ pub fn caption(a: Arch) -> String {
         Arch::X86_64 => "x86-64",
         Arch::Aarch64 => "AArch64",
     };
-    format!("Tindr {} · {label}", env!("CARGO_PKG_VERSION"))
+    format!("ZELQA {} · {label}", env!("CARGO_PKG_VERSION"))
 }
 
 /// What `test=panic` shows: the message and location of `kernel/src/selftest.rs`.
@@ -55,7 +55,7 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
     writeln!(out)?;
     writeln!(
         out,
-        "Tindr kernel {} ({})",
+        "ZELQA kernel {} ({})",
         env!("CARGO_PKG_VERSION"),
         a.label()
     )?;
@@ -83,7 +83,7 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
             writeln!(out, "timer: generic timer, 1 kHz")?;
         }
     }
-    writeln!(out, "TINDR-TEST: PASS screen-log")
+    writeln!(out, "ZELQA-TEST: PASS screen-log")
 }
 
 /// Renders scene `name` for `a` exactly as the kernel draws it.
@@ -172,7 +172,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
 /// Exception goldens (`exception-screen`, `exception-fault`) are captures of a real
 /// trap in QEMU (D40). The host renderer draws placeholders in the load-dependent
 /// glyph boxes; those rectangles are masked. `bless` here never overwrites them —
-/// bless those with `TINDR_BLESS=1 cargo xtask test`.
+/// bless those with `ZELQA_BLESS=1 cargo xtask test`.
 pub fn check(arches: &[Arch], bless: bool) -> Result<(), String> {
     for &a in arches {
         for name in SCENES {

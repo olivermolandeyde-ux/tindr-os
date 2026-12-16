@@ -10,17 +10,17 @@
 const UNMAPPED_VA: u64 = 0x0000_0040_00E0_0000;
 
 #[unsafe(no_mangle)]
-pub extern "C" fn tindr_main(attempt: u64, _a1: u64, _a2: u64) -> i32 {
+pub extern "C" fn zelqa_main(attempt: u64, _a1: u64, _a2: u64) -> i32 {
     if attempt == 0 {
-        tindr_rt::say("svc-start");
+        zelqa_rt::say("svc-start");
         // SAFETY: this user address is inside the 16 MiB user window but is
         // never mapped for this Task. The store must fault and kill the Task.
         unsafe { (UNMAPPED_VA as *mut u8).write_volatile(1) };
-        tindr_rt::say("svc-bad");
+        zelqa_rt::say("svc-bad");
         return 2;
     }
-    tindr_rt::say("svc-restarted");
+    zelqa_rt::say("svc-restarted");
     loop {
-        tindr_rt::yield_now();
+        zelqa_rt::yield_now();
     }
 }

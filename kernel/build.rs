@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Builds the user binaries and the M6 initrd for the architecture the kernel
 //! is being built for: the M4 test ELF, the Rust runtime and programs, the
-//! C program linked against Tindr's own libc and allocator, and the initrd
-//! archive embedded in the kernel (`TINDRIN1`, D81–D84).
+//! C program linked against ZELQA's own libc and allocator, and the initrd
+//! archive embedded in the kernel (`ZELQAIN1`, D81–D84).
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -120,9 +120,9 @@ fn build_bin(
 
 fn c_toolchain(target: &str) -> String {
     if target.starts_with("aarch64") {
-        std::env::var("TINDR_CROSS_CC").unwrap_or_else(|_| "aarch64-linux-gnu-gcc-13".to_string())
+        std::env::var("ZELQA_CROSS_CC").unwrap_or_else(|_| "aarch64-linux-gnu-gcc-13".to_string())
     } else {
-        std::env::var("TINDR_HOST_CC").unwrap_or_else(|_| "gcc".to_string())
+        std::env::var("ZELQA_HOST_CC").unwrap_or_else(|_| "gcc".to_string())
     }
 }
 
@@ -182,8 +182,8 @@ fn build_c_program(target: &str, manifest: &Path, out_dir: &Path, shim: &Path) -
         "cargo:rerun-if-changed={}",
         libc.join("src/alloc_shim.rs").display()
     );
-    println!("cargo:rerun-if-env-changed=TINDR_CROSS_CC");
-    println!("cargo:rerun-if-env-changed=TINDR_HOST_CC");
+    println!("cargo:rerun-if-env-changed=ZELQA_CROSS_CC");
+    println!("cargo:rerun-if-env-changed=ZELQA_HOST_CC");
     let dest = out_dir.join("cprog.elf");
     let mut cmd = Command::new(&cc);
     cmd.arg("-nostdlib")
@@ -227,7 +227,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", old_src.display());
     let mut cmd = Command::new(rustc_bin());
     rustc_common(&mut cmd, user_target);
-    cmd.arg("--crate-name=tindr_userland")
+    cmd.arg("--crate-name=zelqa_userland")
         .arg("--crate-type=bin")
         .arg("-C")
         .arg("relocation-model=pie")
@@ -245,15 +245,15 @@ fn main() {
     run(cmd, "rustc userland.elf");
 
     // Bootstrap rlibs for the M6 user programs (D84).
-    let alloc_src = root.join("crates/tindr-alloc/src/lib.rs");
-    let sched_src = root.join("crates/tindr-sched/src/lib.rs");
-    let manifest_src = root.join("crates/tindr-manifest/src/lib.rs");
+    let alloc_src = root.join("crates/zelqa-alloc/src/lib.rs");
+    let sched_src = root.join("crates/zelqa-sched/src/lib.rs");
+    let manifest_src = root.join("crates/zelqa-manifest/src/lib.rs");
     let rt_src = root.join("userland/rt/src/lib.rs");
     let alloc_rlib = build_rlib(
         &manifest,
         user_target,
         &out_dir,
-        "tindr_alloc",
+        "zelqa_alloc",
         &alloc_src,
         &[],
     );
@@ -261,7 +261,7 @@ fn main() {
         &manifest,
         user_target,
         &out_dir,
-        "tindr_sched",
+        "zelqa_sched",
         &sched_src,
         &[],
     );
@@ -269,33 +269,33 @@ fn main() {
         &manifest,
         user_target,
         &out_dir,
-        "tindr_manifest",
+        "zelqa_manifest",
         &manifest_src,
         &[],
     );
-    let alloc_extern = ("tindr_alloc", alloc_rlib.to_string_lossy().into_owned());
+    let alloc_extern = ("zelqa_alloc", alloc_rlib.to_string_lossy().into_owned());
     let rt_rlib = build_rlib(
         &manifest,
         user_target,
         &out_dir,
-        "tindr_rt",
+        "zelqa_rt",
         &rt_src,
         std::slice::from_ref(&alloc_extern),
     );
-    let rt_extern = ("tindr_rt", rt_rlib.to_string_lossy().into_owned());
-    let sched_extern = ("tindr_sched", sched_rlib.to_string_lossy().into_owned());
+    let rt_extern = ("zelqa_rt", rt_rlib.to_string_lossy().into_owned());
+    let sched_extern = ("zelqa_sched", sched_rlib.to_string_lossy().into_owned());
     let manifest_extern = (
-        "tindr_manifest",
+        "zelqa_manifest",
         manifest_rlib.to_string_lossy().into_owned(),
     );
 
-    // C allocator shim: a static library with the C ABI for tindr-alloc.
+    // C allocator shim: a static library with the C ABI for zelqa-alloc.
     let shim_src = root.join("userland/libc/src/alloc_shim.rs");
     println!("cargo:rerun-if-changed={}", shim_src.display());
-    let shim = out_dir.join("libtindr_alloc_shim.a");
+    let shim = out_dir.join("libzelqa_alloc_shim.a");
     let mut cmd = Command::new(rustc_bin());
     rustc_common(&mut cmd, user_target);
-    cmd.arg("--crate-name=tindr_alloc_shim")
+    cmd.arg("--crate-name=zelqa_alloc_shim")
         .arg("--crate-type=staticlib")
         .arg("-C")
         .arg("relocation-model=pie")
@@ -304,7 +304,7 @@ fn main() {
         .arg("-L")
         .arg(format!("dependency={}", out_dir.display()))
         .arg("--extern")
-        .arg(format!("tindr_alloc={}", alloc_rlib.display()))
+        .arg(format!("zelqa_alloc={}", alloc_rlib.display()))
         .arg(&shim_src);
     run(cmd, "rustc alloc shim");
 
@@ -344,7 +344,7 @@ fn main() {
     let service_bytes = read(&service);
     let manifest_bytes =
         b"# Hello demo service\nname = hello\nprogram = services/hello.elf\nrestart = always\n";
-    let mut b = tindr_initrd::Builder::new();
+    let mut b = zelqa_initrd::Builder::new();
     b.add("system/hearth.elf", &hearth_bytes)
         .expect("hearth name");
     b.add("programs/hello-c.elf", &c_bytes).expect("c name");

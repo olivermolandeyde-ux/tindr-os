@@ -2,8 +2,8 @@
 //! CPU discovery, per-CPU state and inter-processor interrupts (M5 T3–T5).
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use tindr_acpi::{Acpi, MadtEntry};
-use tindr_bootinfo::BootInfo;
+use zelqa_acpi::{Acpi, MadtEntry};
+use zelqa_bootinfo::BootInfo;
 
 /// Most CPUs the kernel supports (QEMU tests use four vCPUs).
 pub const MAX_CPUS: usize = 4;
@@ -179,7 +179,7 @@ fn discover_arm(
     acpi: Option<&Acpi<'_, crate::phys::Identity<'_>>>,
     mem: &crate::phys::Identity<'_>,
 ) -> ([u64; MAX_CPUS], usize) {
-    use tindr_acpi::PhysMem as _;
+    use zelqa_acpi::PhysMem as _;
     let mut ids = [0u64; MAX_CPUS];
     let mut n = 0usize;
     if let Some(a) = acpi
@@ -200,9 +200,9 @@ fn discover_arm(
     // the CPU nodes. Prefer the tree when it lists more CPUs.
     if bi.device_tree != 0
         && let Some(header) = mem.read(bi.device_tree, 40)
-        && let Some(size) = tindr_fdt::total_size(header)
+        && let Some(size) = zelqa_fdt::total_size(header)
         && let Some(bytes) = mem.read(bi.device_tree, size)
-        && let Ok(fdt) = tindr_fdt::Fdt::new(bytes)
+        && let Ok(fdt) = zelqa_fdt::Fdt::new(bytes)
     {
         let mut dt_ids = [0u64; MAX_CPUS];
         if let Ok(dn) = fdt.cpu_mpidrs(&mut dt_ids)
@@ -212,7 +212,7 @@ fn discover_arm(
             n = dn;
         }
         if let Ok(Some(method)) = fdt.psci_method() {
-            PSCI_SMC.store(method == tindr_fdt::PsciMethod::Smc, Ordering::Release);
+            PSCI_SMC.store(method == zelqa_fdt::PsciMethod::Smc, Ordering::Release);
         }
     }
     let bsp = crate::arch::mpidr();

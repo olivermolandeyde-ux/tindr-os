@@ -1,16 +1,16 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<!-- Reference copy of ~/tindr-tts-os/TTS_DEFERRED.md (2026-11-12). Deferred idea, not a milestone. -->
+<!-- Reference copy of ~/zelqa-tts-os/TTS_DEFERRED.md (2026-11-12). Deferred idea, not a milestone. -->
 # TTS – utsatt idé, ikke milepæl
 
-**Status:** 12. november 2026, Tindr OS M3.
+**Status:** 12. november 2026, ZELQA OS M3.
 
 TTS skal **ikke** bygges nå. Dette er en utsatt idé som kan legges ved
-assistenten i Tindr-repoet. Det er ikke en milepæl og skal ikke styre
+assistenten i ZELQA-repoet. Det er ikke en milepæl og skal ikke styre
 M4–M22.
 
 ## Hvorfor ikke nå
 
-Tindr OS M3 har:
+ZELQA OS M3 har:
 
 - tre syscalls: `write`, `yield`, `exit`
 - ingen libc eller C-ABI i brukerland
@@ -59,13 +59,13 @@ Dette er en bevisst pris, ikke bare en formalitet. Ikke juridisk rådgivning.
 
 ## Repo-hygiene
 
-- Kopier bare de navngitte `.md`-filene til Tindr-repoet.
-- Kopier aldri hele `tindr-tts-os`-mappen.
+- Kopier bare de navngitte `.md`-filene til ZELQA-repoet.
+- Kopier aldri hele `zelqa-tts-os`-mappen.
 - Legg aldri `*.wav`, `*.flac`, `*.mp3` eller `*.m4a` i repoet.
 - Legg aldri Mac-bygg som `libtts.a`, `tts_cli`, `stage/` eller
   `rust/target/` i repoet.
 - Sjekk `git status` før commit og etterpå.
-- Stemmeopptakene ligger i `~/tindr-tts-voice-private/`, ikke i repoet.
+- Stemmeopptakene ligger i `~/zelqa-tts-voice-private/`, ikke i repoet.
 
 ## Videre dokumentasjon
 

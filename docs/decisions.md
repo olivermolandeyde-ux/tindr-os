@@ -35,11 +35,11 @@ own xorshift generator in the normal test suite. Choice: (b) for M0 so fuzzing r
 QEMU's `screendump` gives 3 MB PPM files. Options: (a) store PPM, (b) external converter,
 (c) own PNG writer/reader (fixed-Huffman deflate). Choice: (c): ~50× smaller files, no new
 tools, and golden images can be read back by the same code. The reader only accepts what our
-writer produces, which is enough because Tindr writes its own goldens.
+writer produces, which is enough because ZELQA writes its own goldens.
 
 ## 2026-11-11 D7: Test timeouts
 Base timeout per QEMU test with hardware acceleration (boot: 30 s), ×8 under TCG
-(`TINDR_TIMEOUT_SCALE` can only increase it). Never weaker tests, only longer waits.
+(`ZELQA_TIMEOUT_SCALE` can only increase it). Never weaker tests, only longer waits.
 
 ## 2026-11-11 D8: Fixed a wrong expectation in my own layout test
 `raw::layouts_match_spec` first expected `Stall` at slot 29 of `EFI_BOOT_SERVICES`. The spec
@@ -71,12 +71,38 @@ Until then `m0` on origin marks the pre-override state; the M0 fixes continue on
 and the milestone is closed again (merge + new tag, e.g. `m0.1`, or re-tag if Oliver approves)
 when every task is >= 5.
 
+## 2026-12-16 D89: The system is named ZELQA, with a new ribbon-orb mark
+Oliver renamed the operating system to ZELQA and gave it a new logo: a polished
+chrome ribbon sphere with a bold stylised Z slash. Options for the rename:
+(a) change only the user-visible strings, (b) rename every identifier, crate,
+path, environment variable and test marker as well. Choice: (b). Crates are
+`zelqa-*` (directories and Cargo names), Rust identifiers `zelqa_*` and
+`Zelqa*`, the C header `zelqa.h` and symbol `zelqa_syscall`, env vars
+`ZELQA_ACCEL`, `ZELQA_BLESS`, `ZELQA_FW_*`, `ZELQA_RUN_TIMEOUT`,
+`ZELQA_TIMEOUT_SCALE`, `ZELQA_CROSS_CC`, `ZELQA_HOST_CC`, test markers
+`ZELQA-TEST: PASS|FAIL`, initrd magic `ZELQAIN1`, bootinfo magic `ZELQABI1`,
+memory magic `ZELQAFR1`, the ESP path `\zelqa\kernel.elf`, loader messages
+`zelqa-boot: error: ...`, the normal-boot line `ZELQA is up; memory is online;
+starting Hearth.`, and the wordmark `ZELQA`. The host tool directory
+`$HOME/tindr-tools` keeps its old name because it is outside the repository;
+the two documents that name it still do. Historical reports and journal entries
+use the new name throughout. The two GitHub URLs keep their real remote name
+`tindr-os` because the server-side repository is not renamed by this change.
+The new mark is drawn by `zelqa-gfx/src/logo.rs` as polygons in a 1000 x 1000
+design box: three curved rim ribbons and a Z of three ribbons (top bar, slash,
+bottom bar), each with a full outline, a 72 % core and a 38 % highlight. The
+boot screen draws it with `draw_chrome` (muted outline, snow core, white
+highlight) at 240 px; the panic screen and its watermark use the flat `draw`.
+The PNG brand files are rendered from the same vector code and replace the old
+peak artwork. Goldens are re-blessed from the host renderer (D21), and the
+exception goldens with `ZELQA_BLESS=1 cargo xtask test` (D40).
+
 ## 2026-12-16 D81: Initrd is a small checked archive inside the kernel image
 M6 needs a way for the kernel to start Hearth, test programs and services before
 the filesystem exists (M8). Options: (a) wait for M8, (b) paste each ELF into the
 kernel with its own `include_bytes!`, (c) build a small read-only archive at
-build time and put it in `.rodata`. Choice: (c). `crates/tindr-initrd` defines
-`TINDRIN1`: an 8-byte magic, version 1, entry count, and a fixed 16-byte entry
+build time and put it in `.rodata`. Choice: (c). `crates/zelqa-initrd` defines
+`ZELQAIN1`: an 8-byte magic, version 1, entry count, and a fixed 16-byte entry
 table (name length, offset, size, FNV-1a checksum). Names are UTF-8 paths with
 no leading slash, no `..`, no empty components and at most 64 bytes; duplicate
 names are refused. The parser checks every range and checksum and returns
@@ -118,14 +144,14 @@ exercises it in QEMU on both architectures.
 Rust user programs need an allocator, a panic handler and a startup path.
 Options: (a) build every program with Cargo as a separate workspace, (b) keep
 single-file `rustc` builds from `kernel/build.rs` and link small rlibs built
-the same way. Choice: (b). `crates/tindr-alloc` is a `no_std` first-fit heap
+the same way. Choice: (b). `crates/zelqa-alloc` is a `no_std` first-fit heap
 with 16-byte alignment, splitting, coalescing and a caller-supplied grow
 callback; host tests and a random-operation fuzz check it against an oracle.
 `userland/rt` exposes syscall wrappers, a spin-locked `#[global_allocator]`,
 a panic handler that writes `panic: ...` and exits with status 101, and a naked
 `_start` that passes the kernel's three argument registers to the program's
-`tindr_main` and then exits with its return value. Bootstrap rlibs
-(`tindr-alloc`, `tindr-sched`, `tindr-manifest`, `tindr-rt`) are built with
+`zelqa_main` and then exits with its return value. Bootstrap rlibs
+(`zelqa-alloc`, `zelqa-sched`, `zelqa-manifest`, `zelqa-rt`) are built with
 `rustc` for the user target; `userland/rustprog`, `userland/hearth` and
 `userland/service` link against them. The M4 `userland/src/main.rs` test ELF
 stays as it is. On AArch64 the final Rust link uses GNU ld from the same cross
@@ -137,7 +163,7 @@ still uses rust-lld.
 ## 2026-12-16 D85: Hearth reads manifests, supervises with a Gate and restarts
 Hearth must start services and restart a killed one. Options: (a) kernel
 supervision table, (b) Hearth owns a supervisor Gate and receives exit/crash
-events. Choice: (b). `crates/tindr-manifest` parses `key = value` lines
+events. Choice: (b). `crates/zelqa-manifest` parses `key = value` lines
 (`name`, `program`, optional `restart = always|never`, default `always`),
 rejecting unknown keys, duplicates, bad names, paths with `..` and oversized
 input. Hearth creates one Gate with `SYS_GATE_CREATE`, passes its handle to
@@ -152,8 +178,8 @@ event with a log line (documented weakness).
 
 ## 2026-12-16 D86: Normal boot starts Hearth, and the initrd demo service crashes once
 A normal boot now starts Hearth from initrd instead of halting. The old line
-`Tindr is up; memory is online, halting.` would be false, so the kernel prints
-`Tindr is up; memory is online; starting Hearth.` and the `image-boot` test
+`ZELQA is up; memory is online, halting.` would be false, so the kernel prints
+`ZELQA is up; memory is online; starting Hearth.` and the `image-boot` test
 expects that exact line (the screen golden is unchanged). The test initrd
 contains one demo service, `hello`, whose first instance writes `svc-start` and
 takes a page fault at an unmapped address inside the user window; Hearth
@@ -201,7 +227,7 @@ needs no sudo. No further sudo is used except package installs.
   it cannot be opened.
 - `just test`, `just run` and `just check` print the same banner and continue under TCG with ×8
   timeouts (tests are never weakened; the accelerator is in every result line).
-- `TINDR_ACCEL=tcg` is the explicit opt-out for deliberate emulation.
+- `ZELQA_ACCEL=tcg` is the explicit opt-out for deliberate emulation.
 - `just check` prints the rustc, just, QEMU and firmware actually in use and fails if they differ
   from `rust-toolchain.toml` / this toolchain.md.
 
@@ -211,18 +237,18 @@ The label ("measured"/"estimert") is derived from those values; if they differ b
 bench fails rather than mixing numbers. A guest arch that should have hardware acceleration but
 ran under TCG also fails the bench (D12). Unit tested (`bench_label_*`).
 
-## 2026-11-11 D14: Golden-image test in M0, exact match, drawn by Tindr
+## 2026-11-11 D14: Golden-image test in M0, exact match, drawn by ZELQA
 Reviewer finding (T7): no QEMU test used a golden image, and the "not blank" check was met by the
 firmware logo. Options: (a) wait for M1's banner, (b) golden of the firmware screen (changes with
 firmware versions, and is not ours), (c) a test app that draws its own picture through GOP.
 Choice: (c), `testapps/screen-pattern`:
-- selects 800x600 via GOP, draws `tindr_efi::pattern` over the whole screen with `Blt` (no
+- selects 800x600 via GOP, draws `zelqa_efi::pattern` over the whole screen with `Blt` (no
   firmware text or logo remains), reads every row back via `Blt` and compares in the guest;
 - reports only over `EFI_SERIAL_IO_PROTOCOL`, so no text is drawn on the picture;
 - the runner captures the screen over QMP after PASS and compares it with
   `docs/golden/<arch>/screen.png` with **zero tolerance** (channel tolerance 0, 0 differing
   pixels): the pixels are ours and both GOP Blt and QMP screendump are lossless;
-- a host test proves each committed golden is exactly `tindr_efi::pattern` (so blessing a wrong
+- a host test proves each committed golden is exactly `zelqa_efi::pattern` (so blessing a wrong
   frame is caught);
 - a mutation run (ring 1 px thicker) failed as it should: `screen differs from golden … 712 of
   480000 pixels`.
@@ -230,14 +256,14 @@ Stricter screen check for every captured screen: at least 16 colours and no colo
 the pixels, which a firmware boot screen fails on purpose. The boot test therefore no longer
 captures its (firmware-drawn) screen.
 The PNG reader's limits are documented in `xtask/src/png.rs` and tested with Pillow-written PNGs
-(`xtask/testdata/`), which are refused with "not a Tindr-written PNG".
+(`xtask/testdata/`), which are refused with "not a ZELQA-written PNG".
 
-## 2026-11-12 D15: `ci` and `bench` refuse TINDR_BLESS
-M0 review finding (T7): `TINDR_BLESS=1 just ci` would have rewritten the goldens and passed.
+## 2026-11-12 D15: `ci` and `bench` refuse ZELQA_BLESS
+M0 review finding (T7): `ZELQA_BLESS=1 just ci` would have rewritten the goldens and passed.
 Options: (a) ignore the variable in `ci`, (b) refuse to run, (c) refuse only the value `1`.
 Choice: (b) for any value, even empty or `0`: a proof run must never be ambiguous, and an error
 is visible where silently ignoring is not. Blessing is a deliberate act on a single test:
-`TINDR_BLESS=1 just test <arch> <name>`. As a second guard, `Golden` takes an explicit `bless`
+`ZELQA_BLESS=1 just test <arch> <name>`. As a second guard, `Golden` takes an explicit `bless`
 flag that the runner never sets in strict (`ci`/`bench`) mode. Tests:
 `tests::ci_and_bench_refuse_any_bless_value`, `qemu::tests::golden_compare_accepts_match_and_rejects_difference`.
 
@@ -246,7 +272,7 @@ Options for where the kernel lives: (a) link at a fixed physical address and ask
 those pages (fails when the firmware already uses them; a hardcoded address, against part 6),
 (b) link for a higher-half virtual address and build page tables in the loader (M3 territory),
 (c) link as a static position-independent executable and let the loader put it anywhere,
-applying `R_*_RELATIVE` relocations. Choice: (c) for M1. `tindr-elf` accepts only `ET_DYN`,
+applying `R_*_RELATIVE` relocations. Choice: (c) for M1. `zelqa-elf` accepts only `ET_DYN`,
 little-endian ELF64 for the expected machine, sorted non-overlapping PT_LOAD segments, no
 segment both writable and executable, entry inside an executable segment, image span <= 256 MiB,
 and only RELATIVE/NONE relocations (anything needing symbols is refused). M3 moves the kernel to
@@ -261,7 +287,7 @@ the high half; the relocation path stays useful for that.
 - Every hang had vCPU 0 at the same firmware address, a `wfi` followed by `ret` (edk2's CPU sleep
   in the idle/event-wait loop), with IRQs **unmasked** (PSTATE `0x80000305`), vCPU 1 parked by
   PSCI (PC 0). The hang point varied: before our app, or in the middle of its console output.
-- The guest was not dead: three of the "hung" runs printed `TINDR-TEST: PASS boot` right after
+- The guest was not dead: three of the "hung" runs printed `ZELQA-TEST: PASS boot` right after
   the monitor was queried. A monitor command wakes QEMU's main loop, which then delivers the
   overdue timer interrupt. So the generic-timer interrupt that should end the `wfi` is raised
   late/lost by QEMU's multi-threaded TCG halt/kick path. It is not our code and not edk2.
@@ -287,12 +313,12 @@ HPET, MCFG, WAET, BGRT only); COM1 is described in the DSDT as
 `Device (COM1) { Name (_HID, EisaId ("PNP0501")) ... Name (_CRS, ResourceTemplate () { IO (...) }) }`.
 Options: (a) hardcode 0x3F8 (forbidden, part 6), (b) full AML interpreter now (M17 scope),
 (c) recognise exactly that static pattern with a bounded, fuzzed byte scan, (d) screen-only log
-on x86. Choice: (c), in `tindr_acpi::aml_scan`: it accepts only a static `_CRS` buffer with a
+on x86. Choice: (c), in `zelqa_acpi::aml_scan`: it accepts only a static `_CRS` buffer with a
 fixed IO descriptor in the same device as the `_HID`, never executes AML, and otherwise returns
 nothing (then the kernel logs to the screen). Replaced by the AML interpreter in M17.
 Order: SPCR first (the firmware's explicit console choice), then DSDT, then (machines without
 ACPI) the device tree's `/chosen/stdout-path`, resolved through `/aliases`, read by our own
-`tindr-fdt` (PL011 and 16550 nodes; checked against QEMU's real `virt` tree by hand).
+`zelqa-fdt` (PL011 and 16550 nodes; checked against QEMU's real `virt` tree by hand).
 
 ## 2026-11-12 D19: Screen mode
 The loader asks GOP for the first of 1280x800, 1024x768, 800x600 and otherwise keeps the
@@ -305,7 +331,7 @@ positions.
 Part 6 asks for one file Oliver can edit. Options: (a) a Rust source file (easy to break, not
 inviting to edit), (b) TOML read with a crates.io parser in build.rs (third-party build tool),
 (c) TOML subset with our own small parser in build.rs. Choice: (c): `design/tokens.toml`,
-parsed by `crates/tindr-design/src/tokens_parser.rs` (also unit tested), turned into `const`s.
+parsed by `crates/zelqa-design/src/tokens_parser.rs` (also unit tested), turned into `const`s.
 The schema is fixed: missing or unknown keys fail the build with the key name, and every colour
 pair the UI uses is checked against WCAG 2.2 contrast minimums (7:1 for body text on all
 backgrounds, 4.5:1 for muted text and text on accent, 3:1 for accent/status colours). An
@@ -313,8 +339,8 @@ edit that makes text hard to read therefore cannot be built. Palette: polar nigh
 ice, moss, cloudberry, lingonberry (dark text/background 16.1:1, light 16.4:1).
 
 ## 2026-11-12 D21: One renderer for host and kernel; goldens are shared; screens in Norwegian
-The boot and panic screens are drawn by `tindr-gfx` (canvas, dithered gradients, round
-rectangles, strokes, text) with `tindr-font` (Tindr Sans, our own stroke typeface rendered by
+The boot and panic screens are drawn by `zelqa-gfx` (canvas, dithered gradients, round
+rectangles, strokes, text) with `zelqa-font` (ZELQA Sans, our own stroke typeface rendered by
 signed distance with integer arithmetic only). Options for goldens: (a) capture QEMU and bless,
 (b) also render on the host and compare with the same file. Choice: (b): `cargo xtask check`
 renders each scene for each architecture's screen size (`xtask/src/scenes.rs`) and compares it
@@ -322,8 +348,8 @@ exactly with `docs/golden/<arch>/<scene>.png`, the very file the QEMU test compa
 with. A golden is therefore only valid if host and kernel produce identical pixels, which also
 proves the drawing code has no float or architecture-dependent behaviour. The deliberate panic
 lives in `kernel/src/selftest.rs` so its location on the panic screen stays stable.
-User-facing text on these screens is Norwegian bokmål ("Tindr har stoppet"), matching Oliver's
-language; the strings are constants in `tindr-gfx/src/scenes.rs` and easy to change.
+User-facing text on these screens is Norwegian bokmål ("ZELQA har stoppet"), matching Oliver's
+language; the strings are constants in `zelqa-gfx/src/scenes.rs` and easy to change.
 
 ## 2026-11-12 D22: Testing the screen log on a machine without a console UART
 The kernel must log to the screen when the firmware describes no console UART (part 6). The
@@ -344,11 +370,11 @@ pass. Mutation check: changing one character of the kernel's log line made the t
 (23 pixels differ, timeout).
 
 ## 2026-11-12 D23: `just image` is what `just run` and `image-boot` boot
-`just image` writes `build/tindr-<arch>.img` (tindr-boot + kernel, no command line). `just run
+`just image` writes `build/zelqa-<arch>.img` (zelqa-boot + kernel, no command line). `just run
 <arch>` without a test name boots that very file; the QEMU test `image-boot` boots a copy of it
 (so a running `just run` never shares the file) and requires the kernel's normal-boot line and
 a screen equal to the boot-screen golden. `just bench` now also measures the real system
-(`kernel_boot_to_pass`: firmware + tindr-boot + kernel) next to the M0 firmware-only number.
+(`kernel_boot_to_pass`: firmware + zelqa-boot + kernel) next to the M0 firmware-only number.
 
 ## 2026-11-12 D24: The panic screen knows whether there is a serial console
 Found while reviewing the screens: the panic help text said the details were also in the serial
@@ -363,7 +389,7 @@ Options: (a) a buddy allocator (good for power-of-two runs, more code and harder
 double-frees on a bitmap-less free path), (b) a single global bitmap over the whole address
 space (simple, but wastes memory for sparse maps and needs a huge table on a 64-bit space),
 (c) a bitmap per usable region after punching reservations, with a next-fit cursor and
-contiguous allocation inside a region. Choice: (c), in `tindr-frames`. Free is O(1) after a
+contiguous allocation inside a region. Choice: (c), in `zelqa-frames`. Free is O(1) after a
 binary search over the (few) regions; double frees and frees of unmanaged addresses are
 distinct errors and never silently accepted. The crate is `no_std` and allocates nothing
 itself: `layout` reports how many region slots and bitmap bytes are needed, the caller
@@ -376,11 +402,11 @@ a fuzzed oracle.
 
 ## 2026-11-12 D26: Kernel heap (size-class slabs and frame runs)
 The kernel needs `alloc` (Vec, Box) and a place to keep bookkeeping for later milestones, on
-top of `tindr-frames`. Options: (a) a single bump allocator (cannot free, leaks in tests that
+top of `zelqa-frames`. Options: (a) a single bump allocator (cannot free, leaks in tests that
 must return counters to the start), (b) a general buddy heap (more code, worse for small
 objects), (c) size-class slabs (16..2048 bytes, one frame each, free list per slab) plus
 contiguous frame runs for anything larger or more strictly aligned. Choice: (c), in
-`tindr-heap`. Empty slabs are returned to the frame allocator so a complete free restores the
+`zelqa-heap`. Empty slabs are returned to the frame allocator so a complete free restores the
 frame counters. The crate is `no_std` and talks to physical memory through a `Memory`
 backend: a byte slice on the host, the firmware identity map in the kernel. `GlobalAlloc` in
 the kernel sits on this heap. The QEMU `alloc` test writes a unique pattern in ~90 % of free
@@ -392,7 +418,7 @@ the start values; a `Vec` is pushed and dropped first to prove `GlobalAlloc`.
 conventional window at ~0x4030_0000. AAVMF's page tables do not cover that DRAM; they cover
 the kernel image, the framebuffer and a few pockets near 1.5 GiB, which is why `memory::init`
 and the mixed heap test (small, already-mapped frames) succeeded and the 90 % sweep did not.
-The firmware exception path has no Tindr handlers in M2 T2, so the run hung until the timeout.
+The firmware exception path has no ZELQA handlers in M2 T2, so the run hung until the timeout.
 
 Options: (a) hand the allocator only already-mapped pages (the leftover RAM is far under the
 test's 64 MiB floor and under the memory promise), (b) defer the map until T4's W^X tables
@@ -412,7 +438,7 @@ on its own, with W^X and device mappings for MMIO. Options: (a) two separate
 mappers with copied walk logic, (b) one `Mapper` over a `Format` trait (encode /
 decode of table and leaf entries) and a `Pages` backend that allocates table
 frames and reads or writes PTE slots, supporting 4 KiB, 2 MiB and 1 GiB leaves.
-Choice: (b), in `tindr-paging`, with x86-64 4-level and AArch64 4 KiB-granule
+Choice: (b), in `zelqa-paging`, with x86-64 4-level and AArch64 4 KiB-granule
 4-level formats under `arch/`. Intermediate tables are permissive (restrictions
 live on the leaf). W^X is a kernel policy, not a mapper rule, so a test can map
 a read-only code page and a no-execute data page and prove both the write and
@@ -456,31 +482,31 @@ address before the target fetch faults, so resuming at the label with the
 unadjusted stack looks like "the execute did not fault". Unexpected exceptions
 log with the non-blocking panic writer so they cannot deadlock on the serial lock.
 
-## 2026-11-12 D31: Official Tindr mark, drawn as vectors
-Oliver designed the official Tindr logo: two white mountain peaks on a
-transparent ground (`assets/brand/tindr-logo.png`, 1536×1024 RGBA, plus a tight
+## 2026-11-12 D31: Official ZELQA mark, drawn as vectors
+Oliver designed the official ZELQA logo: two white mountain peaks on a
+transparent ground (`assets/brand/zelqa-logo.png`, 1536×1024 RGBA, plus a tight
 crop). He owns the artwork and licenses it with the project under Apache-2.0.
 Options: (a) blit a build-time alpha bitmap of the PNG, (b) treat the peaks as
 two plain triangles, (c) fit the long edges of the artwork and draw the resulting
 polygons in our own rasteriser. Choice: (c). The mark is not two triangles: each
 peak is a concave hexagon (a chevron with a V-shaped notch), with a gap of
-background between them. The vertices live in `tindr-gfx` in source-pixel
+background between them. The vertices live in `zelqa-gfx` in source-pixel
 hundredths; `Canvas::fill_polygon` fills them with the same integer anti-aliasing
 as the other primitives, so the mark is crisp at any size and goldens stay
 bit-identical across host, x86-64 and AArch64. The PNGs stay in the tree as the
 archival original. The boot screen uses the mark as the hero of the lockup,
-white (`text`) on the dark sky, with a smaller "Tindr" wordmark, the tagline and
+white (`text`) on the dark sky, with a smaller "ZELQA" wordmark, the tagline and
 the progress bar beneath, and generous spacing above the ridges.
 
 ## 2026-11-12 D32: Text API is a typeface plus a fallback chain
 Oliver is making a custom font that will become the primary system face, with
-Tindr Sans as fallback. Options: (a) keep `tindr_font::draw_text` wired to Tindr
+ZELQA Sans as fallback. Options: (a) keep `zelqa_font::draw_text` wired to ZELQA
 Sans and swap the insides later, (b) introduce a `Typeface` trait and a
 `FontStack` (primary plus fallbacks) now, and have the canvas text helpers take
-one, while today's `system_fonts()` is still Tindr Sans alone. Choice: (b). A
+one, while today's `system_fonts()` is still ZELQA Sans alone. Choice: (b). A
 character is taken from the first face that has it; if none do, the last fallback
 draws its replacement glyph. The custom font does not have to land before this
-works: adding it later is `FontStack::new(&PRIMARY, &[&TINDR_SANS])` inside
+works: adding it later is `FontStack::new(&PRIMARY, &[&ZELQA_SANS])` inside
 `system_fonts`, plus any call site that already passes a stack. Rasterisation
 stays integer-only (D21).
 
@@ -508,7 +534,7 @@ them at runtime with the same 8×8 integer coverage as the logo (D31), (c) run a
 cubic rasteriser in the kernel. Choice: (b). `build.rs` parses the three OTFs
 with a self-contained reader (no fontTools in the build), flattens Type 2
 charstrings, and emits packed outlines plus the expanded GPOS pair list.
-`Style.weight` is the typographic class and selects the cut; Tindr Sans, now
+`Style.weight` is the typographic class and selects the cut; ZELQA Sans, now
 the fallback of `system_fonts()`, maps the same class to a stroke width. Kerning
 is honoured in measure and draw. Thin is reserved for large display sizes and
 is not used for body text. Goldens are re-blessed from the host renderer (D21).
@@ -535,7 +561,7 @@ bar is not drawn from the IRQ. Once the timer is up the boot bar eases from
 `SPRING_DAMPING` 41) in integer Q16, stepped by elapsed ticks in a WFI loop.
 The animation is skipped when the log, panic, exception or console test owns
 the screen. The host boot-scene progress is 1000 so goldens show the settled
-bar (D21). The MADT GICC field offsets in `tindr-acpi` are those of ACPI 6.5
+bar (D21). The MADT GICC field offsets in `zelqa-acpi` are those of ACPI 6.5
 (CPU interface at 4, flags at 12, base at 32, GICR at 60, MPIDR at 68); the
 earlier T8 offsets were 4 bytes off and only matched the host fixture, which
 is updated.
@@ -546,7 +572,7 @@ The aarch64 `screen-log` test needs a machine with no console UART but with a
 GIC and a generic timer. Options: (a) pass a hidden-console tree with QEMU
 `-dtb` (M2; UEFI ignores `-dtb`, so the kernel never saw the tree and the
 golden recorded `timer: failed`), (b) ignore `/chosen/stdout-path` in the
-kernel when a test flag is set, (c) have tindr-boot copy the firmware device
+kernel when a test flag is set, (c) have zelqa-boot copy the firmware device
 tree (`virt,acpi=off`) into loader data, rename the console properties in that
 copy (`stdout-path` → `hidden-path`, same length), and hand the copy over.
 Choice: (c). The command line `console=none` requests it. The UART node, GIC
@@ -596,9 +622,9 @@ vary), are the only pixels that may differ between QEMU runs and the host
 renderer, which draws placeholders in the same boxes. Every other pixel
 must still match bit-for-bit (D21). Vector, the documented fault address
 `0x0000_0BAD_CAFE_0000`, preloaded GPRs, CS/SS, and the ESR class (EC and
-its ARM name) stay unmasked. `TINDR_BLESS=1 cargo xtask check` must not
+its ARM name) stay unmasked. `ZELQA_BLESS=1 cargo xtask check` must not
 overwrite these goldens from the host renderer; they are blessed with
-`TINDR_BLESS=1 cargo xtask test <arch> exception-screen` and
+`ZELQA_BLESS=1 cargo xtask test <arch> exception-screen` and
 `exception-fault`. The AArch64 "Vektor" tile is the VBAR slot (typically
 `0x200` for Current EL, SPx, Synchronous); ESR is its own strip, decoded
 into EC and ISS. EC 0x00 is named "ukjent årsak" (the Architecture's
@@ -607,7 +633,7 @@ Unknown reason), which is what `udf` produces; the stop title stays
 ss on x86-64, and x0–x30, sp, elr, spsr, esr and far on AArch64.
 
 ## 2026-11-12 D41: Lift ELF RELATIVE relocations before dropping the low identity
-The kernel is a static PIE. tindr-boot applies `RELATIVE` relocations at the
+The kernel is a static PIE. zelqa-boot applies `RELATIVE` relocations at the
 physical load address, so `.data`, the GOT and RELRO hold absolute low
 pointers. The higher-half trampoline rebases return addresses and spilled
 stack pointers, but not those slots. Options: (a) keep the low identity of
@@ -756,7 +782,7 @@ failed only one run in twenty. Changes:
   checks the D43 rules directly: the scheduler is off until the first Weave is
   entered, and while the lock is held for 5 ms with the scheduler forced on, no
   tick is delivered. Without masking that is a certain hang, not a race.
-- Removed from `tindr-sched`: `Quantum` and `RunQueue::rotate`, host-tested but
+- Removed from `zelqa-sched`: `Quantum` and `RunQueue::rotate`, host-tested but
   never used by the kernel (the tick counts in an atomic so it stays lock
   free). The quantum is tested where it runs, in `qemu:weaves`.
 - `write` returns `ERR_FAULT` for a bad buffer instead of reusing
@@ -824,14 +850,14 @@ The fourth independent review gave T6 and T7 a 4.
 
 ## 2026-11-15 D54: Oliver's HTML simulation is the reference for the desktop
 Oliver: the desktop must look and behave exactly like his simulation,
-`design/reference/tindr-os-elfanto.html` (Tindr OS 0.4). It is the reference
+`design/reference/zelqa-os-elfanto.html` (ZELQA OS 0.4). It is the reference
 for the desktop milestone (today M12, "Skrivebord og apper"); colours, gloss
 and layout are not adjusted to taste. Screenshots at 1440×900 are in
 `design/reference/screens/`, and `design/reference/README.md` lists what the
-file contains and where Tindr cannot copy it directly (Apple emoji, the `⌘`
+file contains and where ZELQA cannot copy it directly (Apple emoji, the `⌘`
 glyph, Consolas, the weight-200 clock).
 - Desktop goldens are judged against these screenshots. They cannot be
-  byte-equal: the reference is a browser rendering, and Tindr draws with its
+  byte-equal: the reference is a browser rendering, and ZELQA draws with its
   own engine. The desktop milestone plan sets the comparison (layout and
   colours measured per region with a stated tolerance), and the tolerance is
   written down before the first desktop golden, not tuned to make a run pass.
@@ -839,8 +865,8 @@ glyph, Consolas, the weight-200 clock).
   minimise the window melts and runs in glossy titanium threads down into its
   dock icon, and opening plays it backwards. The simulation draws it on a
   canvas filtered by SVG `#honey` (blur, alpha threshold, blur, diffuse and
-  specular lighting). Tindr has no browser and no GPU driver, so Metal Honey
-  is its own task in the desktop milestone: implemented in Tindr's vector
+  specular lighting). ZELQA has no browser and no GPU driver, so Metal Honey
+  is its own task in the desktop milestone: implemented in ZELQA's vector
   library with the same stages and the same look, with a frames-per-second
   target set in that plan. The look is never weakened to reach the frame
   rate; a trade-off, if one is needed, is written here first.
@@ -866,7 +892,7 @@ documents, copied from his prototype folder: `docs/ideas/tts-deferred.md`
   any `voice/` directory; only the three Markdown files were copied, not the
   prototype's binaries or its `voice/` folder.
 - The reference documents call the assistant "Siri". That is a working name in
-  those files only. AGENTS.md part 8 forbids names from Apple, so Tindr's
+  those files only. AGENTS.md part 8 forbids names from Apple, so ZELQA's
   assistant needs its own name before anything is built.
 
 ## 2026-12-15 D55: A Task owns an address space
@@ -909,7 +935,7 @@ refused.
 
 ## 2026-12-15 D60: User programs are real ELF files
 There is no filesystem yet (M8), so the test programs are a position-independent
-ELF embedded in the kernel and parsed with `tindr-elf`. Segments are mapped
+ELF embedded in the kernel and parsed with `zelqa-elf`. Segments are mapped
 with their own flags; a page that is both writable and executable is refused.
 The loader, not a byte copier, produces the entry point. M3's assembled
 blobs stay for the M3 tests.
@@ -960,11 +986,11 @@ A miss fails the Weave tests.
 Oliver is asleep and delegated the open items. Recorded so they are not
 re-opened:
 - The reference wallpaper is not shipped. When a wallpaper is needed it is
-  drawn from Tindr's own mark and tokens. No third-party image.
+  drawn from ZELQA's own mark and tokens. No third-party image.
 - The committed screenshots in `design/reference/screens/` are the desktop
   reference. They were taken with WebKit. Later recaptures use WebKit so they
   match those files.
-- Varde is not a dependency of tindr-os. `AGENTS.md` on main does not mention
+- Varde is not a dependency of zelqa-os. `AGENTS.md` on main does not mention
   it and stays that way until Oliver asks.
 
 ## 2026-12-15 D68: User copies check the page and catch the fault
@@ -1025,7 +1051,7 @@ version was not already a substring of `docs/toolchain.md`, which a stock
 Ubuntu image trips. Options: (a) keep the allow-list and document one Ubuntu
 version, (b) print the version and fail only when the tool or the firmware
 path is missing. Choice: (b). Firmware still has to be a path named in
-`docs/toolchain.md`; the error names the path and the `TINDR_FW_*` variable.
+`docs/toolchain.md`; the error names the path and the `ZELQA_FW_*` variable.
 
 ## 2026-12-16 D74: A reply and a transferred capability commit on delivery
 The regrade of `4e990d8` found four holes. A bad reply buffer used to drop the
@@ -1073,7 +1099,7 @@ The Freebuff cloud VM is Ubuntu 24.04 without sudo. Tools were unpacked from
 Ubuntu `.deb` files with `dpkg-deb -x` (see `docs/toolchain.md`), QEMU 8.2.2
 runs through small wrappers that pass `-L` to the unpacked BIOS files and
 `QEMU_MODULE_DIR`, and `/dev/kvm` opens but nested KVM booted OVMF in 29 s
-where TCG took 5.7 s. Tests and `just ci` therefore run with `TINDR_ACCEL=tcg`
+where TCG took 5.7 s. Tests and `just ci` therefore run with `ZELQA_ACCEL=tcg`
 on this host; bench numbers are "estimert". The tool steps are recorded in
 `docs/toolchain.md`, so a later session can rebuild the environment.
 

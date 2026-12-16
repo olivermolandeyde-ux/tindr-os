@@ -54,22 +54,22 @@ pub fn build_kernel(arch: Arch) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub const KERNEL_PACKAGE: &str = "tindr-kernel";
-pub const LOADER_PACKAGE: &str = "tindr-boot";
+pub const KERNEL_PACKAGE: &str = "zelqa-kernel";
+pub const LOADER_PACKAGE: &str = "zelqa-boot";
 
-/// A Tindr ESP: tindr-boot as the boot file, `\tindr\kernel.elf`, and `\tindr\cmdline.txt`
+/// A ZELQA ESP: zelqa-boot as the boot file, `\zelqa\kernel.elf`, and `\zelqa\cmdline.txt`
 /// when `cmdline` is given.
-pub fn make_tindr_esp(arch: Arch, cmdline: Option<&str>, out: &Path) -> Result<(), String> {
+pub fn make_zelqa_esp(arch: Arch, cmdline: Option<&str>, out: &Path) -> Result<(), String> {
     let loader = build_efi(arch, LOADER_PACKAGE)?;
     let kernel = build_kernel(arch)?;
     make_esp(arch, &loader, out)?;
     let img = out.to_string_lossy().to_string();
-    run(cmd("mmd").args(["-i", &img, "::/tindr"]))?;
-    run(cmd("mcopy").args(["-i", &img, &kernel.to_string_lossy(), "::/tindr/kernel.elf"]))?;
+    run(cmd("mmd").args(["-i", &img, "::/zelqa"]))?;
+    run(cmd("mcopy").args(["-i", &img, &kernel.to_string_lossy(), "::/zelqa/kernel.elf"]))?;
     if let Some(line) = cmdline {
         let tmp = out.with_extension("cmdline.txt");
         std::fs::write(&tmp, format!("{line}\n")).map_err(|e| e.to_string())?;
-        run(cmd("mcopy").args(["-i", &img, &tmp.to_string_lossy(), "::/tindr/cmdline.txt"]))?;
+        run(cmd("mcopy").args(["-i", &img, &tmp.to_string_lossy(), "::/zelqa/cmdline.txt"]))?;
     }
     Ok(())
 }
@@ -77,7 +77,7 @@ pub fn make_tindr_esp(arch: Arch, cmdline: Option<&str>, out: &Path) -> Result<(
 /// Ways to break the kernel file for the loader's error-path tests.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BrokenKernel {
-    /// No `\tindr\kernel.elf` at all.
+    /// No `\zelqa\kernel.elf` at all.
     Missing,
     /// Only the first 100 bytes: a valid ELF header whose program headers are cut off.
     Truncated,
@@ -85,12 +85,12 @@ pub enum BrokenKernel {
     OtherArch,
 }
 
-/// A Tindr ESP whose kernel is broken in the given way.
+/// A ZELQA ESP whose kernel is broken in the given way.
 pub fn make_broken_esp(arch: Arch, broken: BrokenKernel, out: &Path) -> Result<(), String> {
     let loader = build_efi(arch, LOADER_PACKAGE)?;
     make_esp(arch, &loader, out)?;
     let img = out.to_string_lossy().to_string();
-    run(cmd("mmd").args(["-i", &img, "::/tindr"]))?;
+    run(cmd("mmd").args(["-i", &img, "::/zelqa"]))?;
     let kernel = match broken {
         BrokenKernel::Missing => return Ok(()),
         BrokenKernel::Truncated => {
@@ -104,7 +104,7 @@ pub fn make_broken_esp(arch: Arch, broken: BrokenKernel, out: &Path) -> Result<(
             Arch::Aarch64 => Arch::X86_64,
         })?,
     };
-    run(cmd("mcopy").args(["-i", &img, &kernel.to_string_lossy(), "::/tindr/kernel.elf"]))?;
+    run(cmd("mcopy").args(["-i", &img, &kernel.to_string_lossy(), "::/zelqa/kernel.elf"]))?;
     Ok(())
 }
 
@@ -125,7 +125,7 @@ pub fn make_esp(arch: Arch, efi: &Path, out: &Path) -> Result<(), String> {
         "-T",
         &ESP_SECTORS.to_string(),
         "-v",
-        "TINDR",
+        "ZELQA",
         "::",
     ]))?;
     run(cmd("mmd").args(["-i", &img, "::/EFI", "::/EFI/BOOT"]))?;

@@ -3,7 +3,7 @@
 //! identity of the kernel image (D29, D38, D41).
 //!
 //! RAM is mapped read-write no-execute at the identity and again at
-//! [`tindr_paging::DIRECT_OFFSET`]; kernel PT_LOAD segments are remapped with W^X
+//! [`zelqa_paging::DIRECT_OFFSET`]; kernel PT_LOAD segments are remapped with W^X
 //! (and GNU_RELRO as read-only, since the loader already applied relocations); the
 //! framebuffer, UART and interrupt-controller windows are device memory at their
 //! physical addresses and at the high alias. After the jump to the high alias,
@@ -15,16 +15,16 @@ use crate::kprintln;
 use crate::memory;
 use crate::trap;
 use core::ptr;
-use tindr_bootinfo::BootInfo;
-use tindr_efi::memmap::{MemoryMap, kind};
-use tindr_elf::{Elf, Machine, pt};
-use tindr_frames::{FRAME_SIZE, PhysRange};
-use tindr_paging::{DIRECT_OFFSET, Flags, MapError, Mapper, PAGE_4K, Pages, virt_from_phys};
+use zelqa_bootinfo::BootInfo;
+use zelqa_efi::memmap::{MemoryMap, kind};
+use zelqa_elf::{Elf, Machine, pt};
+use zelqa_frames::{FRAME_SIZE, PhysRange};
+use zelqa_paging::{DIRECT_OFFSET, Flags, MapError, Mapper, PAGE_4K, Pages, virt_from_phys};
 
 #[cfg(target_arch = "x86_64")]
-type Format = tindr_paging::X86_64;
+type Format = zelqa_paging::X86_64;
 #[cfg(target_arch = "aarch64")]
-type Format = tindr_paging::AArch64;
+type Format = zelqa_paging::AArch64;
 
 const GNU_RELRO: u32 = 0x6474e552;
 const MAX_HOLES: usize = 16;
@@ -367,11 +367,11 @@ impl FirmwareDevices {
 /// discovered UART. The framebuffer is mapped separately from BootInfo.
 pub fn firmware_devices(
     bi: &BootInfo,
-    acpi: Option<&tindr_acpi::Acpi<'_, crate::phys::Identity<'_>>>,
+    acpi: Option<&zelqa_acpi::Acpi<'_, crate::phys::Identity<'_>>>,
     mem: &crate::phys::Identity<'_>,
     uart_mmio: Option<u64>,
 ) -> Result<FirmwareDevices, &'static str> {
-    use tindr_acpi::{Gas, MadtEntry, PhysMem as _};
+    use zelqa_acpi::{Gas, MadtEntry, PhysMem as _};
     let mut dev = FirmwareDevices::new();
     if let Some(base) = uart_mmio {
         dev.push(base, DEVICE_PAGE)?;
@@ -414,9 +414,9 @@ pub fn firmware_devices(
     }
     if bi.device_tree != 0
         && let Some(header) = mem.read(bi.device_tree, 40)
-        && let Some(size) = tindr_fdt::total_size(header)
+        && let Some(size) = zelqa_fdt::total_size(header)
         && let Some(bytes) = mem.read(bi.device_tree, size)
-        && let Ok(fdt) = tindr_fdt::Fdt::new(bytes)
+        && let Ok(fdt) = zelqa_fdt::Fdt::new(bytes)
         && let Ok(Some(ic)) = fdt.interrupt_controller()
     {
         let gicd_size = if ic.gicd_size == 0 {
@@ -733,7 +733,7 @@ pub fn test_paging() -> Result<(), &'static str> {
 /// (physical) address it was loaded at.
 fn low_kernel_is_gone() -> Result<(), &'static str> {
     let high = ptr::addr_of_mut!(PAGING_DATA_GADGET) as u64;
-    let low = tindr_paging::phys_from_virt(high).ok_or("the kernel is not running high")?;
+    let low = zelqa_paging::phys_from_virt(high).ok_or("the kernel is not running high")?;
     if crate::arch::probe_write(high as *mut u8).is_some() {
         let _ = trap::take();
         return Err("a write to kernel data through the high alias faulted");
@@ -1096,7 +1096,7 @@ pub fn test_tlb() -> Result<(), &'static str> {
     Ok(())
 }
 
-fn map_user_in<P: tindr_paging::Pages>(
+fn map_user_in<P: zelqa_paging::Pages>(
     mapper: &mut Mapper<Format, P>,
     va: u64,
     pa: u64,
@@ -1143,13 +1143,13 @@ pub fn fork_space() -> Result<usize, &'static str> {
     let mut child = Mapper::<Format, KernelPages>::new(KernelPages)
         .map_err(|_| "could not allocate a page-table root")?;
     child
-        .copy_root_slots(&tables.low, 0, tindr_paging::ENTRIES)
+        .copy_root_slots(&tables.low, 0, zelqa_paging::ENTRIES)
         .map_err(|_| "could not share the kernel page tables")?;
     let pdpt = child
         .pages_mut()
         .alloc_frame()
         .map_err(|_| "no frame for a user page table")?;
-    for i in 0..tindr_paging::ENTRIES {
+    for i in 0..zelqa_paging::ENTRIES {
         child
             .write_table_slot(pdpt, i, 0)
             .map_err(|_| "could not clear a page table")?;
@@ -1179,11 +1179,11 @@ pub fn fork_space() -> Result<usize, &'static str> {
 
 #[cfg(target_arch = "x86_64")]
 fn encode_table(pa: u64) -> u64 {
-    <tindr_paging::X86_64 as tindr_paging::Format>::encode_table(pa)
+    <zelqa_paging::X86_64 as zelqa_paging::Format>::encode_table(pa)
 }
 #[cfg(target_arch = "aarch64")]
 fn encode_table(pa: u64) -> u64 {
-    <tindr_paging::AArch64 as tindr_paging::Format>::encode_table(pa)
+    <zelqa_paging::AArch64 as zelqa_paging::Format>::encode_table(pa)
 }
 
 /// Loads the address space. Space 0 is the kernel tables installed at boot.
@@ -1332,7 +1332,7 @@ pub fn is_kernel_stack_guard(va: u64) -> bool {
     let index = off / KSTACK_STRIDE;
     let within = off % KSTACK_STRIDE;
     // Weave stacks are `0..MAX_WEAVES`; each CPU has an idle stack after them.
-    index <= (tindr_sched::MAX_WEAVES + crate::smp::MAX_CPUS - 1) as u64 && within < PAGE_4K
+    index <= (zelqa_sched::MAX_WEAVES + crate::smp::MAX_CPUS - 1) as u64 && within < PAGE_4K
 }
 
 /// Copies `bytes` into a physical frame through the identity (RAM stays identity-mapped).

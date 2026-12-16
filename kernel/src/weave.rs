@@ -17,8 +17,8 @@
 use crate::paging::{self, USER_BASE};
 use crate::sync::IrqSpinLock;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use tindr_paging::{Flags, PAGE_4K};
-use tindr_sched::{
+use zelqa_paging::{Flags, PAGE_4K};
+use zelqa_sched::{
     MAX_WEAVES, Priority, QUANTUM_TICKS, RunQueue, WaitKey, WaitTable, classify, proves_preemption,
     stride,
 };
@@ -1235,14 +1235,14 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
                     if !other_live {
                         let (kind, kr, st, addr, pc) = if reason == Switch::Exit {
                             (
-                                tindr_sched::EVENT_EXIT,
-                                tindr_sched::KILL_NONE,
+                                zelqa_sched::EVENT_EXIT,
+                                zelqa_sched::KILL_NONE,
                                 status,
                                 0,
                                 0,
                             )
                         } else {
-                            (tindr_sched::EVENT_KILL, kill_reason, 0, end_addr, end_pc)
+                            (zelqa_sched::EVENT_KILL, kill_reason, 0, end_addr, end_pc)
                         };
                         ended = Some((task, kind, kr, st, addr, pc));
                     }
@@ -1527,9 +1527,9 @@ pub fn kill_current(frame: *mut u8, why: &'static str, addr: u64) -> *mut u8 {
     let cpu = crate::smp::current_cpu();
     let pc = crate::arch::frame_pc(frame);
     let reason = match why {
-        "page fault" => tindr_sched::KILL_PAGE_FAULT,
-        "undefined instruction" => tindr_sched::KILL_UNDEFINED,
-        _ => tindr_sched::KILL_OTHER,
+        "page fault" => zelqa_sched::KILL_PAGE_FAULT,
+        "undefined instruction" => zelqa_sched::KILL_UNDEFINED,
+        _ => zelqa_sched::KILL_OTHER,
     };
     let (name, killed_id) = {
         let mut g = SCHED.lock();
@@ -1561,18 +1561,18 @@ pub fn kill_current(frame: *mut u8, why: &'static str, addr: u64) -> *mut u8 {
 pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
     let (num, a0, a1, a2) = crate::arch::syscall_args(frame);
     match classify(num) {
-        Some(tindr_sched::Syscall::Write) => {
+        Some(zelqa_sched::Syscall::Write) => {
             let rc = sys_write(a0, a1);
             crate::arch::set_syscall_result(frame, rc);
             maybe_switch(frame, true, Switch::Preempt)
         }
-        Some(tindr_sched::Syscall::Yield) => {
+        Some(zelqa_sched::Syscall::Yield) => {
             crate::arch::set_syscall_result(frame, 0);
             maybe_switch(frame, true, Switch::Yield)
         }
-        Some(tindr_sched::Syscall::Wait) => sys_wait(frame, a0, a1),
-        Some(tindr_sched::Syscall::Wake) => sys_wake(frame, a0, a1),
-        Some(tindr_sched::Syscall::Exit) => {
+        Some(zelqa_sched::Syscall::Wait) => sys_wait(frame, a0, a1),
+        Some(zelqa_sched::Syscall::Wake) => sys_wake(frame, a0, a1),
+        Some(zelqa_sched::Syscall::Exit) => {
             // A call whose reply could not be copied is no longer a queued wait,
             // but it still owns the gate. Exit has to cancel it (D75).
             let cpu = crate::smp::current_cpu();
@@ -1581,7 +1581,7 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
                 let id = g.cpus[cpu].current;
                 if let Some(i) = id {
                     g.weaves[i as usize].exit_status = a0;
-                    g.weaves[i as usize].end_reason = tindr_sched::KILL_NONE;
+                    g.weaves[i as usize].end_reason = zelqa_sched::KILL_NONE;
                 }
                 id
             };
@@ -1607,13 +1607,13 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
                 }
                 crate::ipc::Outcome::Block => maybe_switch(frame, true, Switch::Block),
                 crate::ipc::Outcome::Spawn(..) => {
-                    crate::arch::set_syscall_result(frame, tindr_sched::ERR_NOMEM);
+                    crate::arch::set_syscall_result(frame, zelqa_sched::ERR_NOMEM);
                     maybe_switch(frame, true, Switch::Preempt)
                 }
             }
         }
         None => {
-            crate::arch::set_syscall_result(frame, tindr_sched::ERR_UNKNOWN);
+            crate::arch::set_syscall_result(frame, zelqa_sched::ERR_UNKNOWN);
             SCHED.lock().unknown_calls += 1;
             maybe_switch(frame, true, Switch::None)
         }
@@ -1622,7 +1622,7 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
 
 fn sys_wait(frame: *mut u8, addr: u64, expected: u64) -> *mut u8 {
     if !paging::user_range_ok(addr, 4) {
-        crate::arch::set_syscall_result(frame, tindr_sched::ERR_FAULT);
+        crate::arch::set_syscall_result(frame, zelqa_sched::ERR_FAULT);
         return maybe_switch(frame, true, Switch::None);
     }
     let key = WaitKey {
@@ -1639,10 +1639,10 @@ fn sys_wait(frame: *mut u8, addr: u64, expected: u64) -> *mut u8 {
     let outcome: Result<bool, u64> = {
         let mut g = SCHED.lock();
         match g.cpus[cpu].current {
-            None => Err(tindr_sched::ERR_BUSY),
+            None => Err(zelqa_sched::ERR_BUSY),
             Some(id) => {
                 if !g.waiters.wait(key, id) {
-                    Err(tindr_sched::ERR_BUSY)
+                    Err(zelqa_sched::ERR_BUSY)
                 } else if read() != expected {
                     // The waker changed the word after we checked it, before we registered.
                     g.waiters.remove(id);
@@ -1676,7 +1676,7 @@ fn sys_wait(frame: *mut u8, addr: u64, expected: u64) -> *mut u8 {
 
 fn sys_wake(frame: *mut u8, addr: u64, count: u64) -> *mut u8 {
     if !paging::user_range_ok(addr, 4) {
-        crate::arch::set_syscall_result(frame, tindr_sched::ERR_FAULT);
+        crate::arch::set_syscall_result(frame, zelqa_sched::ERR_FAULT);
         return maybe_switch(frame, true, Switch::None);
     }
     let key = WaitKey {
@@ -1685,7 +1685,7 @@ fn sys_wake(frame: *mut u8, addr: u64, count: u64) -> *mut u8 {
     };
     crate::arch::memory_barrier();
     let cpu = crate::smp::current_cpu();
-    let mut ids = [0u32; tindr_sched::MAX_WAITERS];
+    let mut ids = [0u32; zelqa_sched::MAX_WAITERS];
     let n = {
         let mut g = SCHED.lock();
         let n = g.waiters.wake(key, count as usize, &mut ids);
@@ -1713,7 +1713,7 @@ fn sys_write(ptr: u64, len: u64) -> u64 {
     }
     if len > 256 || !paging::user_range_ok(ptr, len) {
         SCHED.lock().bad_writes += 1;
-        return tindr_sched::ERR_FAULT;
+        return zelqa_sched::ERR_FAULT;
     }
     let mut buf = [0u8; 256];
     let n = len as usize;

@@ -1,36 +1,36 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
-name = "tindr-kernel"
-description = "The Tindr kernel."
+name = "zelqa-kernel"
+description = "The ZELQA kernel."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "tindr-kernel"
+name = "zelqa-kernel"
 test = false
 bench = false
 
 [dependencies]
-tindr-acpi = { path = "../crates/tindr-acpi" }
-tindr-bootinfo = { path = "../crates/tindr-bootinfo" }
-tindr-efi = { path = "../crates/tindr-efi" }
-tindr-design = { path = "../crates/tindr-design" }
-tindr-gfx = { path = "../crates/tindr-gfx" }
-tindr-fdt = { path = "../crates/tindr-fdt" }
-tindr-frames = { path = "../crates/tindr-frames" }
-tindr-heap = { path = "../crates/tindr-heap" }
-tindr-paging = { path = "../crates/tindr-paging" }
-tindr-elf = { path = "../crates/tindr-elf" }
-tindr-sched = { path = "../crates/tindr-sched" }
-tindr-ledger = { path = "../crates/tindr-ledger" }
-tindr-gate = { path = "../crates/tindr-gate" }
-tindr-registry = { path = "../crates/tindr-registry" }
-tindr-initrd = { path = "../crates/tindr-initrd" }
+zelqa-acpi = { path = "../crates/zelqa-acpi" }
+zelqa-bootinfo = { path = "../crates/zelqa-bootinfo" }
+zelqa-efi = { path = "../crates/zelqa-efi" }
+zelqa-design = { path = "../crates/zelqa-design" }
+zelqa-gfx = { path = "../crates/zelqa-gfx" }
+zelqa-fdt = { path = "../crates/zelqa-fdt" }
+zelqa-frames = { path = "../crates/zelqa-frames" }
+zelqa-heap = { path = "../crates/zelqa-heap" }
+zelqa-paging = { path = "../crates/zelqa-paging" }
+zelqa-elf = { path = "../crates/zelqa-elf" }
+zelqa-sched = { path = "../crates/zelqa-sched" }
+zelqa-ledger = { path = "../crates/zelqa-ledger" }
+zelqa-gate = { path = "../crates/zelqa-gate" }
+zelqa-registry = { path = "../crates/zelqa-registry" }
+zelqa-initrd = { path = "../crates/zelqa-initrd" }
 
 [build-dependencies]
-tindr-initrd = { path = "../crates/tindr-initrd" }
+zelqa-initrd = { path = "../crates/zelqa-initrd" }
 
 [lints]
 workspace = true

@@ -37,7 +37,7 @@ written in this file is not a failure: stock Ubuntu and Debian images ship diffe
 package versions, and the tools are fine if they run. Add the version here when a host
 should be recorded. A missing tool fails the check. Firmware fails it too when the path
 actually opened is not written in this file: the error names that path and the
-`TINDR_FW_*` variable, so either install edk2 at a path listed below or add the path
+`ZELQA_FW_*` variable, so either install edk2 at a path listed below or add the path
 you used.
 
 ## KVM access
@@ -75,19 +75,19 @@ KVM step: AArch64 guests run with `-accel hvf` (measured), x86-64 guests run und
 
 ## Firmware overrides
 xtask searches the Debian, Fedora/Arch and Homebrew paths. Override with
-`TINDR_FW_CODE_X86_64`, `TINDR_FW_VARS_X86_64`, `TINDR_FW_CODE_AARCH64`, `TINDR_FW_VARS_AARCH64`.
+`ZELQA_FW_CODE_X86_64`, `ZELQA_FW_VARS_X86_64`, `ZELQA_FW_CODE_AARCH64`, `ZELQA_FW_VARS_AARCH64`.
 A machine without those system paths can point the variables at an extracted
 edk2 tree, for example
-`/home/ubuntu/.local/share/tindr-fw/OVMF_CODE_4M.fd`,
-`/home/ubuntu/.local/share/tindr-fw/OVMF_VARS_4M.fd`,
-`/home/ubuntu/.local/share/tindr-fw/AAVMF_CODE.no-secboot.fd` and
-`/home/ubuntu/.local/share/tindr-fw/AAVMF_VARS.fd`.
+`/home/ubuntu/.local/share/zelqa-fw/OVMF_CODE_4M.fd`,
+`/home/ubuntu/.local/share/zelqa-fw/OVMF_VARS_4M.fd`,
+`/home/ubuntu/.local/share/zelqa-fw/AAVMF_CODE.no-secboot.fd` and
+`/home/ubuntu/.local/share/zelqa-fw/AAVMF_VARS.fd`.
 
 ## Environment knobs
-- `TINDR_ACCEL=tcg` — force emulation (timeouts scale ×8 automatically).
-- `TINDR_TIMEOUT_SCALE=N` — multiply timeouts further (never reduces them).
-- `TINDR_RUN_TIMEOUT=secs` — limit for `just run` (default 1800 s).
-- `TINDR_BLESS=1` — (re)write golden images instead of comparing (`just test` only; `ci` and `bench` refuse to run with `TINDR_BLESS` set, D15).
+- `ZELQA_ACCEL=tcg` — force emulation (timeouts scale ×8 automatically).
+- `ZELQA_TIMEOUT_SCALE=N` — multiply timeouts further (never reduces them).
+- `ZELQA_RUN_TIMEOUT=secs` — limit for `just run` (default 1800 s).
+- `ZELQA_BLESS=1` — (re)write golden images instead of comparing (`just test` only; `ci` and `bench` refuse to run with `ZELQA_BLESS` set, D15).
 
 ## Git
 Remote `origin` = https://github.com/eolivermoland-lang/tindr-os (private). Normal pushes only.
@@ -110,16 +110,16 @@ tools were unpacked from Ubuntu `.deb` files with `dpkg-deb -x` into
 | binutils-aarch64-linux-gnu 2.42 | GPL-3.0 | assembler and linker for AArch64 C programs |
 
 `source $HOME/env.sh` puts the QEMU and mtools binaries and their libraries on the path and
-sets `TINDR_FW_CODE_X86_64`, `TINDR_FW_VARS_X86_64`, `TINDR_FW_CODE_AARCH64` and
-`TINDR_FW_VARS_AARCH64` to the four firmware files above. The C cross compiler for
+sets `ZELQA_FW_CODE_X86_64`, `ZELQA_FW_VARS_X86_64`, `ZELQA_FW_CODE_AARCH64` and
+`ZELQA_FW_VARS_AARCH64` to the four firmware files above. The C cross compiler for
 AArch64 is installed the same way: Ubuntu noble-security `.deb` packages
 (`gcc-13-aarch64-linux-gnu`, `cpp-13-aarch64-linux-gnu`, `binutils-aarch64-linux-gnu`,
 `libgcc-13-dev-arm64-cross`, `libc6-dev-arm64-cross`, `gcc-13-aarch64-linux-gnu-base`,
 `gcc-13-cross-base`, `libc6-arm64-cross`) unpacked into `$HOME/tindr-tools/sysroot`.
-`kernel/build.rs` uses `aarch64-linux-gnu-gcc-13` (override with `TINDR_CROSS_CC`).
+`kernel/build.rs` uses `aarch64-linux-gnu-gcc-13` (override with `ZELQA_CROSS_CC`).
 
 On this host `source $HOME/env.sh` also sets `QEMU_MODULE_DIR` and the
 `qemu-system-*` wrappers in `$HOME/.local/bin` pass `-L` to an unpacked BIOS
 directory, because QEMU 8.2 ships TCG as modules and looks for its VGA ROMs
 outside an extracted prefix. Nested KVM opened but was slower than TCG here
-(OVMF boot 29 s against 5.7 s), so tests run with `TINDR_ACCEL=tcg`.
+(OVMF boot 29 s against 5.7 s), so tests run with `ZELQA_ACCEL=tcg`.

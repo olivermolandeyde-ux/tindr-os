@@ -3,7 +3,7 @@
 
 use super::{inl, outb};
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use tindr_acpi::{Acpi, Gas, PhysMem};
+use zelqa_acpi::{Acpi, Gas, PhysMem};
 
 pub const VEC_TIMER: u8 = 0x30;
 pub const VEC_IPI: u8 = crate::smp::IPI_VECTOR;

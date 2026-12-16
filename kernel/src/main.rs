@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The Tindr kernel.
+//! The ZELQA kernel.
 //!
-//! M1: entered from `tindr-boot` with a `BootInfo`; finds its console UART through ACPI,
+//! M1: entered from `zelqa-boot` with a `BootInfo`; finds its console UART through ACPI,
 //! validates the hand-off, and (in test mode) reports over serial and powers off.
 #![no_std]
 #![no_main]
@@ -30,8 +30,8 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use core::fmt::Write as _;
 use sync::SpinLock;
-use tindr_bootinfo::{BootInfo, cmdline};
-use tindr_efi::memmap::MemoryMap;
+use zelqa_bootinfo::{BootInfo, cmdline};
+use zelqa_efi::memmap::MemoryMap;
 
 /// How far the boot is when the kernel has taken over, in thousandths (the boot screen's bar),
 /// before the timer eases the bar to [`BOOT_BAR_DONE`].
@@ -40,7 +40,7 @@ pub const BOOT_PROGRESS: u32 = 400;
 pub const BOOT_BAR_DONE: u32 = 1000;
 
 /// Last log line of a normal boot (no `test=`); `just test image-boot` waits for it.
-pub const SYSTEM_UP: &str = "Tindr is up; memory is online; starting Hearth.";
+pub const SYSTEM_UP: &str = "ZELQA is up; memory is online; starting Hearth.";
 
 /// Size of the boot stack every CPU path starts on (only the boot CPU in M1).
 pub const BOOT_STACK_SIZE: usize = 64 * 1024;
@@ -79,14 +79,14 @@ pub fn test_mode() -> Option<&'static str> {
 /// Rust entry point, called by `_start` in `arch/` with the loader's `BootInfo` pointer.
 ///
 /// # Safety
-/// Only `_start` calls this, once, with the pointer tindr-boot passed: either null/garbage
+/// Only `_start` calls this, once, with the pointer zelqa-boot passed: either null/garbage
 /// (then the kernel halts) or a `BootInfo` in loader-data memory that lives forever.
 pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     let entered = arch::ticks();
     if info.is_null() || !info.is_aligned() {
         arch::halt_forever();
     }
-    // SAFETY: tindr-boot passes a pointer to a BootInfo in loader-data memory that nothing else
+    // SAFETY: zelqa-boot passes a pointer to a BootInfo in loader-data memory that nothing else
     // uses; the header is checked before any other field is trusted.
     let bi: &'static BootInfo = unsafe { &*info };
     if bi.check_header().is_err() {
@@ -114,7 +114,7 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     });
 
     let acpi = if bi.acpi_rsdp != 0 {
-        tindr_acpi::Acpi::new(&mem, bi.acpi_rsdp).ok()
+        zelqa_acpi::Acpi::new(&mem, bi.acpi_rsdp).ok()
     } else {
         None
     };
@@ -129,7 +129,7 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
 
     kprintln!();
     kprintln!(
-        "Tindr kernel {} ({})",
+        "ZELQA kernel {} ({})",
         env!("CARGO_PKG_VERSION"),
         arch::NAME
     );
@@ -174,8 +174,8 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     // SAFETY: boot CPU, exceptions still masked, firmware/D27 identity map still active.
     unsafe { arch::init_exceptions() };
     let uart_mmio = match console {
-        Some((tindr_acpi::Uart::Pl011 { base }, _))
-        | Some((tindr_acpi::Uart::Ns16550Mmio { base, .. }, _)) => Some(base),
+        Some((zelqa_acpi::Uart::Pl011 { base }, _))
+        | Some((zelqa_acpi::Uart::Ns16550Mmio { base, .. }, _)) => Some(base),
         _ => None,
     };
     EARLY_TICK.store(entered, Ordering::Release);
@@ -224,7 +224,7 @@ fn dispatch(bi: &BootInfo) -> ! {
     };
     let mem = phys::Identity { map };
     let acpi = if bi.acpi_rsdp != 0 {
-        tindr_acpi::Acpi::new(&mem, bi.acpi_rsdp).ok()
+        zelqa_acpi::Acpi::new(&mem, bi.acpi_rsdp).ok()
     } else {
         None
     };
@@ -302,17 +302,17 @@ fn dispatch(bi: &BootInfo) -> ! {
             {
                 let mut lines = log::LINES.lock();
                 lines.clear();
-                let _ = tindr_gfx::scenes::write_console_test(&mut *lines);
+                let _ = zelqa_gfx::scenes::write_console_test(&mut *lines);
             }
             screen::console();
-            kprintln!("TINDR-TEST: PASS screen-console");
+            kprintln!("ZELQA-TEST: PASS screen-console");
             arch::halt_forever()
         }
         Some("dt-console") => {
             // Run on a machine without ACPI: the console must come from the device tree.
             let r = match (acpi.is_some(), console) {
                 (true, _) => Err("machine has ACPI; this test needs a device-tree-only machine"),
-                (false, Some((_, tindr_acpi::UartSource::DeviceTree))) => Ok(()),
+                (false, Some((_, zelqa_acpi::UartSource::DeviceTree))) => Ok(()),
                 (false, _) => Err("no console UART from the device tree"),
             };
             report("dt-console", r)
@@ -327,17 +327,17 @@ fn dispatch(bi: &BootInfo) -> ! {
                     Err("a console UART was found; this test needs a machine without one"),
                 )
             }
-            kprintln!("TINDR-TEST: PASS screen-log");
+            kprintln!("ZELQA-TEST: PASS screen-log");
             arch::halt_forever()
         }
         Some("boot-screen") => {
             // The runner captures the screen after PASS and compares it with the golden image,
             // so stay on this screen instead of powering off.
-            kprintln!("TINDR-TEST: PASS boot-screen");
+            kprintln!("ZELQA-TEST: PASS boot-screen");
             arch::halt_forever()
         }
         Some(other) => {
-            kprintln!("TINDR-TEST: FAIL {other} (unknown test)");
+            kprintln!("ZELQA-TEST: FAIL {other} (unknown test)");
             power::off(bi.uefi_runtime_services, false)
         }
         None => {
@@ -370,33 +370,33 @@ fn shows_boot_bar() -> bool {
 fn dt_console(
     bi: &BootInfo,
     mem: &phys::Identity<'_>,
-) -> Option<(tindr_acpi::Uart, tindr_acpi::UartSource)> {
-    use tindr_acpi::PhysMem;
+) -> Option<(zelqa_acpi::Uart, zelqa_acpi::UartSource)> {
+    use zelqa_acpi::PhysMem;
     if bi.device_tree == 0 {
         return None;
     }
-    let size = tindr_fdt::total_size(mem.read(bi.device_tree, 40)?)?;
-    let fdt = tindr_fdt::Fdt::new(mem.read(bi.device_tree, size)?).ok()?;
+    let size = zelqa_fdt::total_size(mem.read(bi.device_tree, 40)?)?;
+    let fdt = zelqa_fdt::Fdt::new(mem.read(bi.device_tree, size)?).ok()?;
     let (u, _) = fdt.stdout_uart().ok()??;
     let uart = match u.kind {
-        tindr_fdt::UartKind::Pl011 => tindr_acpi::Uart::Pl011 { base: u.base },
-        tindr_fdt::UartKind::Ns16550 { reg_shift } => tindr_acpi::Uart::Ns16550Mmio {
+        zelqa_fdt::UartKind::Pl011 => zelqa_acpi::Uart::Pl011 { base: u.base },
+        zelqa_fdt::UartKind::Ns16550 { reg_shift } => zelqa_acpi::Uart::Ns16550Mmio {
             base: u.base,
             reg_shift,
         },
     };
-    Some((uart, tindr_acpi::UartSource::DeviceTree))
+    Some((uart, zelqa_acpi::UartSource::DeviceTree))
 }
 
 fn report(name: &str, r: Result<(), &'static str>) -> ! {
     let rt = BOOT.lock().map_or(0, |b| b.runtime_services);
     match r {
         Ok(()) => {
-            kprintln!("TINDR-TEST: PASS {name}");
+            kprintln!("ZELQA-TEST: PASS {name}");
             power::off(rt, true)
         }
         Err(why) => {
-            kprintln!("TINDR-TEST: FAIL {name} ({why})");
+            kprintln!("ZELQA-TEST: FAIL {name} ({why})");
             power::off(rt, false)
         }
     }
@@ -404,7 +404,7 @@ fn report(name: &str, r: Result<(), &'static str>) -> ! {
 
 /// The command line as UTF-8 (empty if missing, unreadable or not UTF-8).
 fn read_cmdline(bi: &BootInfo, mem: &phys::Identity<'_>) -> &'static str {
-    use tindr_acpi::PhysMem;
+    use zelqa_acpi::PhysMem;
     if bi.cmdline.is_empty() || bi.cmdline.size > 4096 {
         return "";
     }
@@ -440,13 +440,13 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     if test_mode() == Some("panic") {
         // Printed only from inside the panic path, so the test proves the handler ran.
         // The screen is captured and compared after PASS, so stay instead of powering off.
-        let _ = writeln!(P, "TINDR-TEST: PASS panic");
+        let _ = writeln!(P, "ZELQA-TEST: PASS panic");
         arch::halt_forever()
     }
     if test_mode().is_some() {
         let _ = writeln!(
             P,
-            "TINDR-TEST: FAIL {} (kernel panic)",
+            "ZELQA-TEST: FAIL {} (kernel panic)",
             test_mode().unwrap_or("?")
         );
         power::off(state.map_or(0, |s| s.runtime_services), false)

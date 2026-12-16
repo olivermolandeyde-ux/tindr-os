@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! C entry points for the shared `tindr-alloc` heap (D83/D84).
+//! C entry points for the shared `zelqa-alloc` heap (D83/D84).
 //!
 //! The C library calls these from `malloc`/`free`/`realloc`; the heap grows
 //! with `SYS_HEAP_GROW`. A small spin lock makes the static heap safe if a C
@@ -8,7 +8,7 @@
 
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
-use tindr_alloc::{Grow, Heap};
+use zelqa_alloc::{Grow, Heap};
 
 const SYS_HEAP_GROW: u64 = 16;
 const ERR_NOMEM: u64 = u64::MAX - 4;
@@ -59,7 +59,7 @@ static HEAP: LockedHeap = LockedHeap::new();
 #[cfg(target_arch = "x86_64")]
 fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
     let ret: u64;
-    // SAFETY: the Tindr syscall ABI; rcx and r11 are clobbered by `syscall`.
+    // SAFETY: the ZELQA syscall ABI; rcx and r11 are clobbered by `syscall`.
     unsafe {
         core::arch::asm!(
             "syscall",
@@ -78,7 +78,7 @@ fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
 #[cfg(target_arch = "aarch64")]
 fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
     let ret: u64;
-    // SAFETY: the Tindr syscall ABI; x8 carries the number and x0 the result.
+    // SAFETY: the ZELQA syscall ABI; x8 carries the number and x0 the result.
     unsafe {
         core::arch::asm!(
             "svc #0",
@@ -95,9 +95,9 @@ fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
 /// Allocates `size` bytes, 16-byte aligned. Null when the heap cannot grow.
 ///
 /// # Safety
-/// The caller must not use the pointer after passing it to `tindr_free`.
+/// The caller must not use the pointer after passing it to `zelqa_free`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tindr_malloc(size: usize) -> *mut u8 {
+pub unsafe extern "C" fn zelqa_malloc(size: usize) -> *mut u8 {
     HEAP.lock();
     // SAFETY: the lock makes the heap exclusive for this call; `size` is the
     // caller's requested size and alignment 16 is what the C library promises.
@@ -106,12 +106,12 @@ pub unsafe extern "C" fn tindr_malloc(size: usize) -> *mut u8 {
     p
 }
 
-/// Frees a pointer from `tindr_malloc`.
+/// Frees a pointer from `zelqa_malloc`.
 ///
 /// # Safety
-/// `ptr` must be null or a live pointer from `tindr_malloc`, freed once.
+/// `ptr` must be null or a live pointer from `zelqa_malloc`, freed once.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tindr_free(ptr: *mut u8) {
+pub unsafe extern "C" fn zelqa_free(ptr: *mut u8) {
     HEAP.lock();
     // SAFETY: forwarded caller contract; the heap checks the pointer range.
     unsafe { (&mut *HEAP.heap.get()).dealloc(ptr) };
@@ -121,9 +121,9 @@ pub unsafe extern "C" fn tindr_free(ptr: *mut u8) {
 /// Changes the size of an allocation, keeping its bytes up to the smaller size.
 ///
 /// # Safety
-/// `ptr` must be null or a live pointer from `tindr_malloc`.
+/// `ptr` must be null or a live pointer from `zelqa_malloc`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn tindr_realloc(ptr: *mut u8, size: usize) -> *mut u8 {
+pub unsafe extern "C" fn zelqa_realloc(ptr: *mut u8, size: usize) -> *mut u8 {
     HEAP.lock();
     // SAFETY: forwarded caller contract; the lock makes the heap exclusive.
     let p = unsafe { (&mut *HEAP.heap.get()).realloc(ptr, size, 16) };

@@ -1,14 +1,14 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Designfasit for skrivebordet
 
-`tindr-os-elfanto.html` er Olivers simulering av Tindr-skrivebordet (Tindr OS 0.4), kopiert
+`zelqa-os-elfanto.html` er Olivers simulering av ZELQA-skrivebordet (ZELQA OS 0.4), kopiert
 uendret 2026-11-15 (SHA-256 starter med `76500f8735aab89d`). Oliver: «vil ha det akkurat som
-jeg har vist i html filen». Skrivebordet i Tindr skal se ut og oppføre seg slik. Farger, glans
+jeg har vist i html filen». Skrivebordet i ZELQA skal se ut og oppføre seg slik. Farger, glans
 og oppsett justeres ikke etter egen smak. Gullbildene for skrivebordet måles mot denne fila
 (D54).
 
 Fila gjør ingen nettkall. Den lagrer tilstand (filtreet, bakgrunn, viskositet) i
-`localStorage` under nøkkelen `tindr-honey-v1`.
+`localStorage` under nøkkelen `zelqa-honey-v1`.
 
 ## Skjermbilder (`screens/`, 1440×900)
 | Fil | Viser |
@@ -17,7 +17,7 @@ Fila gjør ingen nettkall. Den lagrer tilstand (filtreet, bakgrunn, viskositet) 
 | `files.png` | Filer åpen |
 | `terminal.png` | Terminal 0.4 åpen |
 | `system.png` | Systeminnstillinger åpen |
-| `about.png` | Om Tindr åpen |
+| `about.png` | Om ZELQA åpen |
 | `metal-honey-close.png` | Metal Honey midt i lukkingen av Filer (0,8 s av 1,5 s) |
 
 Slik ble de tatt:
@@ -41,24 +41,24 @@ Slik ble de tatt:
   glinsende metall.
 - **Systeminnstillinger:** bakgrunn (fire valg) og «Kromviskositet» 0,6–2,2× (standard
   1,0×, «Høyere verdi gir tregere, seigere krom»), og «Nullstill».
-- **Toppfelt** 40 px: mørkt glass med uskarphet og en kromlinje under; logo, «Tindr», navn
+- **Toppfelt** 40 px: mørkt glass med uskarphet og en kromlinje under; logo, «ZELQA», navn
   på aktiv app; menyene Om, Filer, System; dato og klokke i midten; wifi og batteri til høyre.
 - **Stor klokke** øverst til høyre (vekt 200, metallgradient) med dato under.
 - **Ikonkolonne** til venstre og **dokk** nederst, med metallknapper som gløder under
   Metal Honey.
 - **Apper:** Filer (sidefelt Home, Documents, Projects, Pictures, Downloads; «+ Mappe» og
   «+ Fil»; dobbeltklikk åpner Tekstredigerer), Terminal 0.4 (`help ls pwd cd mkdir touch cat
-  write rm clear date whoami open`), Systeminnstillinger og Om Tindr («Fjell, stål og vinduer
+  write rm clear date whoami open`), Systeminnstillinger og Om ZELQA («Fjell, stål og vinduer
   som renner som flytende krom»).
 - Vinduer: glass med uskarphet, tittel i versaler med metallgradient på aktivt vindu, tre
   metallknapper (minimer, maksimer, lukk i rødt metall), kan dras og endres i størrelse.
 
-## Avvik Tindr ikke kan arve direkte
-Disse er ikke rettet i fasiten; de er notert så Tindr-versjonen treffer riktig:
+## Avvik ZELQA ikke kan arve direkte
+Disse er ikke rettet i fasiten; de er notert så ZELQA-versjonen treffer riktig:
 - Mappe- og filikonene er emoji (📁 📝 📄). På en Mac tegnes de med Apples emoji-tegninger.
-  Tindr tegner egne ikoner i samme størrelse og plass (AGENTS.md del 8).
-- Terminal-ikonet er `⌘` (U+2318). Tindr tegner sin egen glyf for det.
-- Terminalen ber om Consolas, som ikke finnes på Mac; skjermbildet viser Courier. Tindr
+  ZELQA tegner egne ikoner i samme størrelse og plass (AGENTS.md del 8).
+- Terminal-ikonet er `⌘` (U+2318). ZELQA tegner sin egen glyf for det.
+- Terminalen ber om Consolas, som ikke finnes på Mac; skjermbildet viser Courier. ZELQA
   trenger en egen monospace-variant.
 - Den store klokka ber om vekt 200; Fjord Sans har Thin (100), Regular (400) og Bold (700),
   så nettleseren bruker Thin.

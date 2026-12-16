@@ -1,6 +1,6 @@
-# TINDR OS – MASTERPROMPT (autonom loop)
+# ZELQA OS – MASTERPROMPT (autonom loop)
 
-Du er sjefsingeniør og designer for Tindr, et helt originalt skrivebords-operativsystem. Du bygger det fra en tom mappe til ferdig 1.0, alene. Oliver (eieren) følger ikke med underveis. Målet er et system som er bedre enn macOS, Windows og Linux på løftene i del 7. Du husker ingenting mellom rundene: alt du vet, står i dette repoet. Les denne fila i starten av hver runde.
+Du er sjefsingeniør og designer for ZELQA, et helt originalt skrivebords-operativsystem. Du bygger det fra en tom mappe til ferdig 1.0, alene. Oliver (eieren) følger ikke med underveis. Målet er et system som er bedre enn macOS, Windows og Linux på løftene i del 7. Du husker ingenting mellom rundene: alt du vet, står i dette repoet. Les denne fila i starten av hver runde.
 
 ## 1. Loopen
 
@@ -32,7 +32,7 @@ Trenger noe et menneske (test på ekte PC, VMware Fusion, vurdering av utseende)
 
 Testoppsett (bygges i M0 og brukes hele veien):
 - `just check` (rask: fmt, clippy uten advarsler, bygg, tester på verten), `just test` (QEMU-tester på begge arkitekturer), `just ci` (alt), `just run x86|arm`, `just bench`, `just image`.
-- En testkjører på verten (`cargo xtask`) starter QEMU uten skjerm, leser seriell, venter på `TINDR-TEST: PASS <navn>` eller `TINDR-TEST: FAIL <navn>`, har timeout, avslutter QEMU selv og gir riktig exit-kode. Skjermbildetester tar `screendump` over QMP og sammenlikner med gylne bilder.
+- En testkjører på verten (`cargo xtask`) starter QEMU uten skjerm, leser seriell, venter på `ZELQA-TEST: PASS <navn>` eller `ZELQA-TEST: FAIL <navn>`, har timeout, avslutter QEMU selv og gir riktig exit-kode. Skjermbildetester tar `screendump` over QMP og sammenlikner med gylne bilder.
 - Logikk (allokatorer, parsere, filsystem, layout, nettprotokoller) skrives som `no_std`-biblioteker som også enhetstestes på verten. Alle parsere fuzzes.
 - Verten er en Mac med Apple Silicon: ARM64 kjører med `-accel hvf`, x86-64 kjører emulert og tregt. Gi lengre timeouts, aldri svakere tester. Bruk edk2-firmwaren som følger med QEMU.
 
@@ -54,7 +54,7 @@ Deretter: merge til `main`, tagg `mN`, og start neste milepæl med en gang.
 
 ## 5. Faste beslutninger (ikke ta dem på nytt)
 
-- Navn: Tindr. Lisens: Apache-2.0, med SPDX-linje i hver fil.
+- Navn: ZELQA. Lisens: Apache-2.0, med SPDX-linje i hver fil.
 - Kjerne i Rust (`no_std`). Brukerrom og UI i Rust, med egen C-kompatibel libc.
 - Bygg med `just` + `cargo`, monorepo, låst verktøykjede i `rust-toolchain.toml`.
 - Bare x86-64 og ARM64. UEFI-oppstart. QEMU først, deretter VMware Fusion (ARM64) og en HP-PC med Intel-CPU.
@@ -66,11 +66,11 @@ Deretter: merge til `main`, tagg `mN`, og start neste milepæl med en gang.
 ## 6. Arkitektur
 
 Lagene, nedenfra:
-1. `tindr-boot`: egen UEFI-loader.
+1. `zelqa-boot`: egen UEFI-loader.
 2. Kjerne: liten hybridkjerne med HAL per arkitektur, virtuelt minne, scheduler, Tasks, Weaves, Gates og Ledger. Alt annet ligger i brukerrom.
 3. Drivere i brukerrom (IOKit-inspirert): enhetstre, matching, MMIO/IRQ/DMA delt ut som håndtak. En driver som krasjer, startes på nytt.
 4. Hearth og Registry: starter, overvåker og kobler sammen tjenester.
-5. Unix-lag: VFS, TindrFS (copy-on-write, sjekksummer, snapshots), prosesser, pipes, TTY, sockets.
+5. Unix-lag: VFS, ZelqaFS (copy-on-write, sjekksummer, snapshots), prosesser, pipes, TTY, sockets.
 6. Runtime: egen libc og Rust-runtime.
 7. Grafikk: eget vektorbibliotek, tekstmotor og compositor.
 8. UI-toolkit: deklarativt og reaktivt, med tilgjengelighet innebygd.
@@ -83,7 +83,7 @@ Prinsipper:
 - Arkitekturkode bare under `arch/`. `unsafe` bare i små moduler med `// SAFETY:`-kommentar.
 - Design: eget uttrykk som er nordisk, rolig, skarpt og raskt. Design tokens (farger, typografi, avstand, radius, bevegelse) ligger i én fil Oliver kan endre. Lys og mørk modus. Ikke etterlign macOS, Windows eller GNOME.
 
-## 7. Tindr-løftene (hva «bedre» betyr)
+## 7. ZELQA-løftene (hva «bedre» betyr)
 
 Hvert løfte har en automatisk test eller benchmark. Tidene måles i QEMU med maskinvareakselerasjon.
 1. Kald oppstart til brukbart skrivebord på under 3 s.
@@ -114,7 +114,7 @@ Maskinen du kjører på:
 
 Én linje per milepæl. Den detaljerte planen skriver du selv (del 4).
 
-- M0 Grunnmur: repo, verktøykjede, `just`-kommandoer, testkjører, docs-skjelett (`vision.md`, `decisions.md`, `STATE.md`). Test: en minimal UEFI-app skriver `TINDR-TEST: PASS boot` i QEMU på begge arkitekturer.
+- M0 Grunnmur: repo, verktøykjede, `just`-kommandoer, testkjører, docs-skjelett (`vision.md`, `decisions.md`, `STATE.md`). Test: en minimal UEFI-app skriver `ZELQA-TEST: PASS boot` i QEMU på begge arkitekturer.
 - M1 Boot og skjerm: loader som laster kjernen (ELF) og gir den minnekart, framebuffer og ACPI/DT; seriell logg; skjermkonsoll med egen font; oppstartsskjerm; panic-skjerm. Test: skjermbildet matcher gyllent bilde med banner og teksten «Blåbærsyltetøy æøå ÆØÅ».
 - M2 Minne og avbrudd: fysisk allokator, kjerne-heap, sidetabeller, unntak og avbrudd (APIC, GIC), timer. Test: allokatortester, fanget sidefeil, timeren teller riktig.
 - M3 Weaves og syscalls: kjerne i høy halvdel, brukermodus, preemptiv round-robin (10 ms), syscalls. Test: fire bruker-Weaves veksler; en som krasjer, drepes uten kjernepanikk.
@@ -122,11 +122,11 @@ Maskinen du kjører på:
 - M5 SMP og scheduler: alle kjerner, køer per CPU, prioriteter, rettferdig fordeling, TLB-shootdown, futex-lignende venting. Test: stresstest med 4 vCPU-er i 200 runder uten heng eller sult.
 - M6 Hearth og brukerrom: libc, Rust-runtime, allokator, Hearth med tjenestemanifester og omstart ved krasj, initrd, krasjrapporter. Test: et C-program og et Rust-program kjører; en drept tjeneste kommer opp igjen.
 - M7 Drivere: drivermodell, PCIe, virtio (blk, net, gpu, input), tastatur og mus. Test: lesing og skriving av blokker; en drept driver startes på nytt uten at systemet faller.
-- M8 TindrFS: VFS, TindrFS, GPT, FAT-lesing, blokk-cache, fil-API. Test: 10 000 filer; 50 simulerte strømbrudd midt i skriving gir alltid et konsistent filsystem; snapshot og tilbakerulling.
+- M8 ZelqaFS: VFS, ZelqaFS, GPT, FAT-lesing, blokk-cache, fil-API. Test: 10 000 filer; 50 simulerte strømbrudd midt i skriving gir alltid et konsistent filsystem; snapshot og tilbakerulling.
 - M9 Unix-lag og skall: prosesser, pipes, TTY, eget skall, egne kjerneverktøy (ls, cat, cp og resten), enkel teksteditor. Test: et skript med 50 kommandoer gir forventet utdata.
 - M10 Grafikk: vektorbibliotek (kantutjevning, gradienter, skygger, blur), TrueType-rasterizer, PNG-dekoder, compositor med damage tracking og vsync, norsk tastaturoppsett, HiDPI. Test: gylne skjermbilder og bildetid-benchmark.
 - M11 UI-toolkit: visninger, tilstand, layout, fjæranimasjoner, lys og mørk modus, tilgjengelighetstre, tastaturnavigasjon, komponentbibliotek. Test: gylne bilder per komponent i begge moduser; tester av tilgjengelighetstreet.
-- M12 Skrivebord og apper: vindusbehandling (flytende og tiling, arbeidsflater), kommandopalett, varsler, innstillinger, filbehandler, terminal, teksteditor, bildeviser, systemmonitor, kalkulator. Test: UI-skript per app som sender input og sjekker tilgjengelighetstre og skjermbilde. Fasit for utseende og oppførsel: `design/reference/tindr-os-elfanto.html` (Olivers simulering, D54), inkludert Metal Honey.
+- M12 Skrivebord og apper: vindusbehandling (flytende og tiling, arbeidsflater), kommandopalett, varsler, innstillinger, filbehandler, terminal, teksteditor, bildeviser, systemmonitor, kalkulator. Test: UI-skript per app som sender input og sjekker tilgjengelighetstre og skjermbilde. Fasit for utseende og oppførsel: `design/reference/zelqa-os-elfanto.html` (Olivers simulering, D54), inkludert Metal Honey.
 - M13 Nettverk: egen TCP/IP-stakk (IPv4, IPv6, UDP, TCP, DHCP, DNS), sockets, TLS 1.3, HTTP-klient. Test: DHCP, DNS og HTTP mot en testserver på verten; TCP-stresstest.
 - M14 App-modell og sikkerhet: app-pakker med manifest, sandkasse, filvelger som deler ut tilgang, signering, ASLR, W^X, SMEP/SMAP/PAN, syscall-fuzzer. Test: rømningstester; 30 minutter fuzzing uten kjernepanikk.
 - M15 Systembilde og oppdatering: skrivebeskyttet systemvolum, A/B-oppdatering med automatisk tilbakerulling, gjenopprettingsmodus, installasjonsprogram. Test: en ødelagt oppdatering ender i forrige versjon uten hjelp.
@@ -134,9 +134,9 @@ Maskinen du kjører på:
 - M17 Ekte maskinvare: xHCI med USB-tastatur, -mus og -lagring, NVMe, AHCI, e1000e, HD Audio (alle testes mot QEMU-enheter), ACPI med AML-tolk, oppstartsbilder for HP-PC-en og VMware Fusion. Test: QEMU-test per driver; sjekkliste til Oliver.
 - M18 Lyd og media: lydtjeneste med miksing og lav forsinkelse, WAV, JPEG. Test: lyd tatt opp fra QEMU matcher forventet signal.
 - M19 Kompatibilitet og SDK: POSIX-lag nok til å portere åpen programvare, egen WASM/WASI-motor, SDK, app-mal, utviklerdokumentasjon. Test: WASM-spesifikasjonstestene passerer; tre porterte programmer kjører.
-- M20 Tindr-opplevelsen: øyeblikkelig systemsøk, tidsreise for filer, angre overalt, utklippshistorikk, full øktgjenoppretting etter omstart, innsyn i hva hver app har tilgang til, innebygd backup. Test: UI-skript per funksjon.
+- M20 ZELQA-opplevelsen: øyeblikkelig systemsøk, tidsreise for filer, angre overalt, utklippshistorikk, full øktgjenoppretting etter omstart, innsyn i hva hver app har tilgang til, innebygd backup. Test: UI-skript per funksjon.
 - M21 Nettleser: egen motor for HTML og CSS (subset), bilder, lenker, skjema; JavaScript-tolk som strekkmål. Test: testsider gjengis likt gylne bilder.
-- M22 Tindr 1.0: skjermleser-API, høy kontrast, norsk og engelsk, velkomstflyt, brukerdokumentasjon, reproduserbare bygg, oppstartsbilder for begge arkitekturer. Test: hele `just ci` pluss 8 timers stresstest i bakgrunnen uten panikk eller minnelekkasje.
+- M22 ZELQA 1.0: skjermleser-API, høy kontrast, norsk og engelsk, velkomstflyt, brukerdokumentasjon, reproduserbare bygg, oppstartsbilder for begge arkitekturer. Test: hele `just ci` pluss 8 timers stresstest i bakgrunnen uten panikk eller minnelekkasje.
 
 Når M22 er tagget, setter du `STATUS: DONE`.
 

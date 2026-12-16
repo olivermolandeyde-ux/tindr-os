@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `tindr-boot`: Tindr's UEFI loader.
+//! `zelqa-boot`: ZELQA's UEFI loader.
 //!
-//! Reads `\tindr\kernel.elf` (and the optional `\tindr\cmdline.txt`) from the boot volume,
+//! Reads `\zelqa\kernel.elf` (and the optional `\zelqa\cmdline.txt`) from the boot volume,
 //! loads and relocates the kernel anywhere in memory (it is a static PIE, D17), chooses a
 //! screen mode, collects ACPI / device tree pointers, exits boot services and jumps to the
 //! kernel with a `BootInfo`. Progress and errors go to the serial port; errors also go to the
@@ -12,16 +12,16 @@
 mod arch;
 
 use core::fmt::Write;
-use tindr_bootinfo::{BootInfo, Framebuffer, MemoryMap, PixelFormat, Range};
-use tindr_efi::Status;
-use tindr_efi::guid;
-use tindr_efi::raw::{Handle, LOADER_CODE, LOADER_DATA, SystemTable};
-use tindr_uefi_app::Firmware;
-use tindr_uefi_app::loader::FileError;
-use tindr_uefi_app::serial::SerialPort;
+use zelqa_bootinfo::{BootInfo, Framebuffer, MemoryMap, PixelFormat, Range};
+use zelqa_efi::Status;
+use zelqa_efi::guid;
+use zelqa_efi::raw::{Handle, LOADER_CODE, LOADER_DATA, SystemTable};
+use zelqa_uefi_app::Firmware;
+use zelqa_uefi_app::loader::FileError;
+use zelqa_uefi_app::serial::SerialPort;
 
-const KERNEL_PATH: &str = "\\tindr\\kernel.elf";
-const CMDLINE_PATH: &str = "\\tindr\\cmdline.txt";
+const KERNEL_PATH: &str = "\\zelqa\\kernel.elf";
+const CMDLINE_PATH: &str = "\\zelqa\\cmdline.txt";
 /// Screen modes in order of preference (decision D19).
 const MODES: &[(u32, u32)] = &[(1280, 800), (1024, 768), (800, 600)];
 const PAGE: u64 = 4096;
@@ -52,12 +52,12 @@ extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     let mut out = Out {
         serial: fw.serial(),
     };
-    let _ = writeln!(out, "\ntindr-boot {}", env!("CARGO_PKG_VERSION"));
+    let _ = writeln!(out, "\nzelqa-boot {}", env!("CARGO_PKG_VERSION"));
     match load(fw, image, &mut out, start) {
         Ok(never) => match never {},
         Err(why) => {
-            let _ = writeln!(out, "tindr-boot: error: {why}");
-            let _ = writeln!(fw.console(), "\ntindr-boot: error: {why}");
+            let _ = writeln!(out, "zelqa-boot: error: {why}");
+            let _ = writeln!(fw.console(), "\nzelqa-boot: error: {why}");
             fw.stall(3_000_000);
             Status::LOAD_ERROR
         }
@@ -69,7 +69,7 @@ enum Never {}
 fn file_error(what: &'static str, e: FileError) -> &'static str {
     match e {
         FileError::NotFound => match what {
-            "kernel" => "kernel not found at \\tindr\\kernel.elf",
+            "kernel" => "kernel not found at \\zelqa\\kernel.elf",
             _ => "file not found",
         },
         FileError::TooLarge => "kernel file is too large",
@@ -81,8 +81,8 @@ fn file_error(what: &'static str, e: FileError) -> &'static str {
     }
 }
 
-fn elf_error(e: tindr_elf::Error) -> &'static str {
-    use tindr_elf::Error as E;
+fn elf_error(e: zelqa_elf::Error) -> &'static str {
+    use zelqa_elf::Error as E;
     match e {
         E::BadMagic | E::TooShort => "kernel.elf is not an ELF file",
         E::WrongMachine { .. } => "kernel.elf is for another CPU architecture",
@@ -100,7 +100,7 @@ fn load(fw: Firmware, image: Handle, out: &mut Out, start: u64) -> Result<Never,
     let file = fw
         .read_boot_file(image, KERNEL_PATH)
         .map_err(|e| file_error("kernel", e))?;
-    let elf = tindr_elf::Elf::parse(file, arch::MACHINE).map_err(elf_error)?;
+    let elf = zelqa_elf::Elf::parse(file, arch::MACHINE).map_err(elf_error)?;
     let pages = elf.image_size().div_ceil(PAGE) as usize;
     let base = fw
         .allocate_pages(LOADER_CODE, pages)
@@ -266,9 +266,9 @@ fn load(fw: Firmware, image: Handle, out: &mut Out, start: u64) -> Result<Never,
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     if let Some(fw) = Firmware::installed() {
         if let Some(mut s) = fw.serial() {
-            let _ = writeln!(s, "tindr-boot: panic: {}", info.message());
+            let _ = writeln!(s, "zelqa-boot: panic: {}", info.message());
         }
-        let _ = writeln!(fw.console(), "tindr-boot: panic: {}", info.message());
+        let _ = writeln!(fw.console(), "zelqa-boot: panic: {}", info.message());
         fw.stall(3_000_000);
         fw.shutdown(Status::ABORTED)
     }
@@ -294,7 +294,7 @@ fn hide_console_tree(fw: &Firmware, device_tree: u64) -> Result<u64, &'static st
     // SAFETY: the firmware published this table; we only read the header, then the
     // declared size, before ExitBootServices.
     let header = unsafe { core::slice::from_raw_parts(device_tree as *const u8, 40) };
-    let size = tindr_fdt::total_size(header).ok_or("device tree header is not valid")?;
+    let size = zelqa_fdt::total_size(header).ok_or("device tree header is not valid")?;
     // SAFETY: `size` came from the header of the same table, and is within MAX_SIZE.
     let src = unsafe { core::slice::from_raw_parts(device_tree as *const u8, size) };
     let pages = (size as u64).div_ceil(PAGE) as usize;
@@ -304,12 +304,12 @@ fn hide_console_tree(fw: &Firmware, device_tree: u64) -> Result<u64, &'static st
     // SAFETY: `dest` is a fresh loader-data buffer of `pages` pages, at least `size` bytes.
     let dst = unsafe { core::slice::from_raw_parts_mut(dest as *mut u8, size) };
     dst.copy_from_slice(src);
-    tindr_fdt::hide_console(dst).map_err(|e| match e {
-        tindr_fdt::Error::NoConsole => "device tree names no console UART; nothing to hide",
-        tindr_fdt::Error::BadMagic | tindr_fdt::Error::BadHeader | tindr_fdt::Error::Truncated => {
+    zelqa_fdt::hide_console(dst).map_err(|e| match e {
+        zelqa_fdt::Error::NoConsole => "device tree names no console UART; nothing to hide",
+        zelqa_fdt::Error::BadMagic | zelqa_fdt::Error::BadHeader | zelqa_fdt::Error::Truncated => {
             "copied device tree is not valid"
         }
-        tindr_fdt::Error::ConsoleRemains => "console still described after the edit",
+        zelqa_fdt::Error::ConsoleRemains => "console still described after the edit",
         _ => "failed to hide the console in the device tree",
     })?;
     Ok(dest)

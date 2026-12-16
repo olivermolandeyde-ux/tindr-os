@@ -5,7 +5,7 @@
 //! MMIO, not unusable), so a bad pointer in a firmware table cannot make the kernel touch
 //! device registers or unmapped space.
 
-use tindr_efi::memmap::{MemoryMap, kind};
+use zelqa_efi::memmap::{MemoryMap, kind};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Identity<'a> {
@@ -28,7 +28,7 @@ impl<'a> Identity<'a> {
     }
 }
 
-impl tindr_acpi::PhysMem for Identity<'_> {
+impl zelqa_acpi::PhysMem for Identity<'_> {
     fn read(&self, addr: u64, len: usize) -> Option<&[u8]> {
         if !self.readable(addr, len) {
             return None;

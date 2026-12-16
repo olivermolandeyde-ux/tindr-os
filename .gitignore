@@ -16,7 +16,7 @@
 *.opus
 voice/
 
-# Tindr TTS Mac build artifacts
+# ZELQA TTS Mac build artifacts
 /libtts.a
 /tts_cli
 /stage/

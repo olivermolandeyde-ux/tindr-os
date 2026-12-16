@@ -9,10 +9,10 @@ use crate::kprintln;
 use crate::phys;
 use crate::sync::SpinLock;
 use core::alloc::{GlobalAlloc, Layout};
-use tindr_bootinfo::BootInfo;
-use tindr_efi::memmap::MemoryMap;
-use tindr_frames::{FRAME_SIZE, PhysRange, Region, layout as frame_layout, place_metadata};
-use tindr_heap::{Heap, Memory, Stats};
+use zelqa_bootinfo::BootInfo;
+use zelqa_efi::memmap::MemoryMap;
+use zelqa_frames::{FRAME_SIZE, PhysRange, Region, layout as frame_layout, place_metadata};
+use zelqa_heap::{Heap, Memory, Stats};
 
 /// Identity-mapped physical memory, valid until the kernel installs its own page tables (T4).
 #[derive(Debug)]
@@ -106,11 +106,11 @@ pub fn free_raw_frame(pa: u64) {
 
 /// The flattened device tree, if the loader passed a readable blob.
 pub fn device_tree_range(bi: &BootInfo, mem: &phys::Identity<'_>) -> Option<PhysRange> {
-    use tindr_acpi::PhysMem;
+    use zelqa_acpi::PhysMem;
     if bi.device_tree == 0 {
         return None;
     }
-    let size = tindr_fdt::total_size(mem.read(bi.device_tree, 40)?)?;
+    let size = zelqa_fdt::total_size(mem.read(bi.device_tree, 40)?)?;
     Some(PhysRange {
         base: bi.device_tree,
         size: size as u64,
@@ -238,7 +238,7 @@ pub fn init(
         );
         return Err("frame metadata overlaps a reserved range");
     }
-    let frames = match tindr_frames::init(map, &res[..n], region_buf, bitmap) {
+    let frames = match zelqa_frames::init(map, &res[..n], region_buf, bitmap) {
         Ok(f) => f,
         Err(e) => {
             kprintln!("memory: frame init error: {e:?}");
@@ -366,7 +366,7 @@ fn frame_sweep_test(
     h: &mut Heap<'static, IdentityMem>,
     start_free: u64,
 ) -> Result<(), &'static str> {
-    const MAGIC: u64 = 0x5449_4E44_5246_5231; // "TINDRFR1"
+    const MAGIC: u64 = 0x5449_4E44_5246_5231; // "ZELQAFR1"
     let want = start_free * 9 / 10;
     let mut head = 0u64;
     let mut count = 0u64;

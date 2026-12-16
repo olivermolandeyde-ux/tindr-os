@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-// long tindr_syscall(n, a, b, c, d): the Tindr syscall ABI puts the number in
+// long zelqa_syscall(n, a, b, c, d): the ZELQA syscall ABI puts the number in
 // rax, arguments in rdi/rsi/rdx/r10, and returns in rax.
-.global tindr_syscall
-.type tindr_syscall, @function
-tindr_syscall:
+.global zelqa_syscall
+.type zelqa_syscall, @function
+zelqa_syscall:
     movq %rdi, %rax
     movq %rsi, %rdi
     movq %rdx, %rsi

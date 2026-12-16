@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Tindr's Rust runtime for user programs (D84).
+//! ZELQA's Rust runtime for user programs (D84).
 //!
 //! The kernel enters `_start` with three argument registers (r12/r13/r14 on
 //! x86-64, x19/x20/x21 on AArch64). `_start` calls the program's
-//! `extern "C" fn tindr_main(a0, a1, a2) -> i32`, passes its return value to
+//! `extern "C" fn zelqa_main(a0, a1, a2) -> i32`, passes its return value to
 //! `exit`, and never returns. Programs get syscall wrappers, a `#[global_allocator]`
-//! backed by `tindr-alloc` and `SYS_HEAP_GROW`, and a panic handler that writes
+//! backed by `zelqa-alloc` and `SYS_HEAP_GROW`, and a panic handler that writes
 //! `panic: ...` and exits with status 101.
 #![no_std]
 
@@ -14,7 +14,7 @@ extern crate alloc;
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
-use tindr_alloc::{Grow, Heap};
+use zelqa_alloc::{Grow, Heap};
 
 pub const SYS_WRITE: u64 = 0;
 pub const SYS_YIELD: u64 = 1;
@@ -31,7 +31,7 @@ pub const ERR_TOO_BIG: u64 = u64::MAX - 8;
 #[cfg(target_arch = "x86_64")]
 pub fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
     let ret: u64;
-    // SAFETY: the Tindr syscall ABI; rcx and r11 are clobbered by `syscall`.
+    // SAFETY: the ZELQA syscall ABI; rcx and r11 are clobbered by `syscall`.
     unsafe {
         core::arch::asm!(
             "syscall",
@@ -50,7 +50,7 @@ pub fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
 #[cfg(target_arch = "aarch64")]
 pub fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
     let ret: u64;
-    // SAFETY: the Tindr syscall ABI; x8 carries the number and x0 the result.
+    // SAFETY: the ZELQA syscall ABI; x8 carries the number and x0 the result.
     unsafe {
         core::arch::asm!(
             "svc #0",
@@ -179,7 +179,7 @@ impl LockedAlloc {
 // only hands out non-overlapping live blocks inside pages the kernel mapped.
 unsafe impl GlobalAlloc for LockedAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if layout.align() > tindr_alloc::ALIGN {
+        if layout.align() > zelqa_alloc::ALIGN {
             return core::ptr::null_mut();
         }
         self.lock();
@@ -199,7 +199,7 @@ unsafe impl GlobalAlloc for LockedAlloc {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if layout.align() > tindr_alloc::ALIGN {
+        if layout.align() > zelqa_alloc::ALIGN {
             return core::ptr::null_mut();
         }
         self.lock();
@@ -237,7 +237,7 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
 
 /// Called by `_start` with the program's return value.
 #[unsafe(no_mangle)]
-pub extern "C" fn tindr_rt_exit(code: i32) -> ! {
+pub extern "C" fn zelqa_rt_exit(code: i32) -> ! {
     exit_now(code)
 }
 
@@ -249,9 +249,9 @@ core::arch::global_asm!(
     "mov rsi, r13",
     "mov rdx, r14",
     "and rsp, -16",
-    "call tindr_main",
+    "call zelqa_main",
     "mov edi, eax",
-    "call tindr_rt_exit",
+    "call zelqa_rt_exit",
 );
 
 #[cfg(target_arch = "aarch64")]
@@ -261,6 +261,6 @@ core::arch::global_asm!(
     "mov x0, x19",
     "mov x1, x20",
     "mov x2, x21",
-    "bl tindr_main",
-    "bl tindr_rt_exit",
+    "bl zelqa_main",
+    "bl zelqa_rt_exit",
 );

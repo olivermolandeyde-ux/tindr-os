@@ -3,8 +3,8 @@
 
 AGENTS.md part 8: third-party code is only allowed as host build tools, audited cryptography,
 open-licensed fonts, official test suites and ports under `ports/`. Nothing third-party is
-linked into Tindr itself as of M0. The Rust workspace has **no external crates** (`Cargo.lock`
-lists only Tindr's own packages).
+linked into ZELQA itself as of M0. The Rust workspace has **no external crates** (`Cargo.lock`
+lists only ZELQA's own packages).
 
 ## Host build and test tools (not shipped)
 | Component | License | Use |
@@ -23,7 +23,7 @@ lists only Tindr's own packages).
 | File | Origin | License |
 |---|---|---|
 | `xtask/testdata/foreign-rgb.png`, `foreign-rgba.png` | 64×64 gradient generated on the build host with Pillow (to prove the PNG reader refuses foreign PNGs). Generated data, no third-party content. | Apache-2.0 (ours) |
-| `crates/tindr-fdt/testdata/qemu-virt-acpi-off.dtb` | Device tree QEMU 10.0.13 generates for `-machine virt,acpi=off -m 512M -smp 2` (`dumpdtb`), trimmed to its blocks (header `totalsize` set to 7752). Machine description data produced by the tool, no code. | Generated data (QEMU is GPL-2.0; the output is a hardware description) |
+| `crates/zelqa-fdt/testdata/qemu-virt-acpi-off.dtb` | Device tree QEMU 10.0.13 generates for `-machine virt,acpi=off -m 512M -smp 2` (`dumpdtb`), trimmed to its blocks (header `totalsize` set to 7752). Machine description data produced by the tool, no code. | Generated data (QEMU is GPL-2.0; the output is a hardware description) |
 
 ## Project artwork (first-party)
 Oliver's own work, licensed with the project. Not third-party, but recorded here
@@ -31,8 +31,8 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 
 | File | Origin | License |
 |---|---|---|
-| `assets/brand/tindr-logo.png` | Official Tindr mark, designed by Oliver Torden in 2026. Two white mountain peaks, RGBA 1536×1024 with a transparent background. He owns the artwork. The kernel draws a vector reconstruction (D31), not this bitmap. | Apache-2.0 (Oliver-provided) |
-| `assets/brand/tindr-logo-tight.png` | Tight crop of the same artwork (no new design). | Apache-2.0 (Oliver-provided) |
+| `assets/brand/zelqa-logo.png` | Official ZELQA mark, designed by Oliver Torden in 2026: a chrome ribbon sphere with a Z slash, RGBA 1024×1024 with a transparent background, rendered from the vector reconstruction in `crates/zelqa-gfx/src/logo.rs`. He owns the artwork. The kernel draws the mark in our own rasteriser (D31, D89), not this bitmap. | Apache-2.0 (Oliver-provided) |
+| `assets/brand/zelqa-logo-tight.png` | Tight square crop of the same mark (no new design). | Apache-2.0 (Oliver-provided) |
 | `assets/fonts/fjord-sans/FjordSans-Thin.otf` | Fjord Sans Thin (weight 100), designed by Oliver Torden in 2026. CFF outlines and GPOS kerning, 90 glyphs. He owns the typeface. Flattened to polygons at build time (D34). | Apache-2.0 (Oliver-provided) |
 | `assets/fonts/fjord-sans/FjordSans-Regular.otf` | Fjord Sans Regular (weight 400), same family and origin. | Apache-2.0 (Oliver-provided) |
 | `assets/fonts/fjord-sans/FjordSans-Bold.otf` | Fjord Sans Bold (weight 700), same family and origin. | Apache-2.0 (Oliver-provided) |

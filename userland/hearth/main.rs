@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Hearth: Tindr's first user process and service supervisor (M6, D85).
+//! Hearth: ZELQA's first user process and service supervisor (M6, D85).
 //!
 //! Hearth lists the initrd, reads every `*.manifest`, creates one supervisor
 //! Gate, starts each service with `SYS_SPAWN`, and receives Task events on the
@@ -13,8 +13,8 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use tindr_manifest::{Manifest, Restart};
-use tindr_sched::{
+use zelqa_manifest::{Manifest, Restart};
+use zelqa_sched::{
     EVENT_EXIT, EVENT_KILL, KILL_PAGE_FAULT, KILL_UNDEFINED, TaskEvent, TASK_EVENT_BYTES,
 };
 
@@ -32,15 +32,15 @@ fn reason_name(reason: u32) -> &'static str {
     match reason {
         KILL_PAGE_FAULT => "page-fault",
         KILL_UNDEFINED => "undefined-instruction",
-        tindr_sched::KILL_OTHER => "exception",
+        zelqa_sched::KILL_OTHER => "exception",
         _ => "unknown",
     }
 }
 
 fn start_service(svc: &mut Service, gate: u64) -> bool {
-    let id = tindr_rt::spawn(&svc.program, gate, u64::from(svc.attempt));
+    let id = zelqa_rt::spawn(&svc.program, gate, u64::from(svc.attempt));
     if id >= u64::MAX - 64 {
-        tindr_rt::say(&format!(
+        zelqa_rt::say(&format!(
             "hearth: could not start {} (error {:#x})\n",
             svc.name, id
         ));
@@ -51,14 +51,14 @@ fn start_service(svc: &mut Service, gate: u64) -> bool {
 }
 
 fn read_manifest(path: &str, services: &mut Vec<Service>) -> bool {
-    let mut buf = [0u8; tindr_manifest::MAX_BYTES];
-    let n = tindr_rt::initrd_read(path, &mut buf);
+    let mut buf = [0u8; zelqa_manifest::MAX_BYTES];
+    let n = zelqa_rt::initrd_read(path, &mut buf);
     if n >= u64::MAX - 64 {
-        tindr_rt::say(&format!("hearth: cannot read {path} (error {:#x})\n", n));
+        zelqa_rt::say(&format!("hearth: cannot read {path} (error {:#x})\n", n));
         return false;
     }
-    let Ok(manifest) = tindr_manifest::parse(&buf[..n as usize]) else {
-        tindr_rt::say(&format!("hearth: bad manifest {path}\n"));
+    let Ok(manifest) = zelqa_manifest::parse(&buf[..n as usize]) else {
+        zelqa_rt::say(&format!("hearth: bad manifest {path}\n"));
         return false;
     };
     let Manifest {
@@ -67,11 +67,11 @@ fn read_manifest(path: &str, services: &mut Vec<Service>) -> bool {
         restart,
     } = manifest;
     if services.iter().any(|s| s.name == name) {
-        tindr_rt::say(&format!("hearth: duplicate service {name}\n"));
+        zelqa_rt::say(&format!("hearth: duplicate service {name}\n"));
         return false;
     }
     if services.len() >= MAX_SERVICES {
-        tindr_rt::say("hearth: too many services\n");
+        zelqa_rt::say("hearth: too many services\n");
         return false;
     }
     services.push(Service {
@@ -85,19 +85,19 @@ fn read_manifest(path: &str, services: &mut Vec<Service>) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn tindr_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
+pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut services: Vec<Service> = Vec::new();
     let mut name = [0u8; 128];
     let mut index = 0u64;
     let mut manifests = 0usize;
     loop {
-        let n = tindr_rt::initrd_list(index, &mut name);
+        let n = zelqa_rt::initrd_list(index, &mut name);
         if n >= u64::MAX - 64 {
-            if n == tindr_sched::ERR_NOT_FOUND {
+            if n == zelqa_sched::ERR_NOT_FOUND {
                 break;
             }
-            tindr_rt::say(&format!("hearth: initrd listing failed at {index}\n"));
-            tindr_rt::exit_now(1);
+            zelqa_rt::say(&format!("hearth: initrd listing failed at {index}\n"));
+            zelqa_rt::exit_now(1);
         }
         index += 1;
         let Ok(entry) = core::str::from_utf8(&name[..n as usize]) else {
@@ -110,17 +110,17 @@ pub extern "C" fn tindr_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         let _ = read_manifest(entry, &mut services);
     }
     if manifests == 0 {
-        tindr_rt::say("hearth: no manifests in initrd\n");
-        tindr_rt::exit_now(1);
+        zelqa_rt::say("hearth: no manifests in initrd\n");
+        zelqa_rt::exit_now(1);
     }
-    let gate = tindr_rt::gate_create();
+    let gate = zelqa_rt::gate_create();
     if gate >= u64::MAX - 64 {
-        tindr_rt::say(&format!("hearth: gate failed (error {:#x})\n", gate));
-        tindr_rt::exit_now(1);
+        zelqa_rt::say(&format!("hearth: gate failed (error {:#x})\n", gate));
+        zelqa_rt::exit_now(1);
     }
     for svc in services.iter_mut() {
         if start_service(svc, gate) {
-            tindr_rt::say(&format!(
+            zelqa_rt::say(&format!(
                 "hearth: started {} attempt {}\n",
                 svc.name, svc.attempt
             ));
@@ -128,23 +128,23 @@ pub extern "C" fn tindr_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
     }
     let mut evbuf = [0u8; TASK_EVENT_BYTES];
     loop {
-        let n = tindr_rt::recv(gate, &mut evbuf);
+        let n = zelqa_rt::recv(gate, &mut evbuf);
         if n != TASK_EVENT_BYTES as u64 {
-            tindr_rt::say(&format!("hearth: bad event ({n})\n"));
+            zelqa_rt::say(&format!("hearth: bad event ({n})\n"));
             continue;
         }
         let Some(ev) = TaskEvent::from_bytes(&evbuf) else {
-            tindr_rt::say("hearth: undecodable event\n");
+            zelqa_rt::say("hearth: undecodable event\n");
             continue;
         };
         let Some(svc) = services.iter_mut().find(|s| s.task == Some(u64::from(ev.task))) else {
             // An event from an older attempt: log it and ignore it.
-            tindr_rt::say(&format!("hearth: event for unknown task {}\n", ev.task));
+            zelqa_rt::say(&format!("hearth: event for unknown task {}\n", ev.task));
             continue;
         };
         match ev.kind {
             EVENT_KILL => {
-                tindr_rt::say(&format!(
+                zelqa_rt::say(&format!(
                     "hearth: crash report name={} reason={} pc={:#x} addr={:#x}\n",
                     svc.name,
                     reason_name(ev.reason),
@@ -153,7 +153,7 @@ pub extern "C" fn tindr_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
                 ));
             }
             EVENT_EXIT => {
-                tindr_rt::say(&format!(
+                zelqa_rt::say(&format!(
                     "hearth: {} exited status {}\n",
                     svc.name, ev.status
                 ));
@@ -163,7 +163,7 @@ pub extern "C" fn tindr_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         if svc.restart == Restart::Always {
             svc.attempt += 1;
             if start_service(svc, gate) {
-                tindr_rt::say(&format!("hearth: restarted {}\n", svc.name));
+                zelqa_rt::say(&format!("hearth: restarted {}\n", svc.name));
             }
         } else {
             svc.task = None;

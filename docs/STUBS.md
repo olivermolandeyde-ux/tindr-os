@@ -8,4 +8,4 @@ stubs listed here.
 |---|---|---|---|
 | — | No stubs. | — | — |
 
-Notes (not stubs): `just image` packages `tindr-boot` and the kernel (D23).
+Notes (not stubs): `just image` packages `zelqa-boot` and the kernel (D23).

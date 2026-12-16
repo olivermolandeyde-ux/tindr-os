@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
-#ifndef TINDR_STDLIB_H
-#define TINDR_STDLIB_H
+#ifndef ZELQA_STDLIB_H
+#define ZELQA_STDLIB_H
 
 #include <stddef.h>
 

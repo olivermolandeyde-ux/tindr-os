@@ -93,7 +93,7 @@ enum Event {
     Closed,
 }
 
-/// Boots `launch`, waits for `TINDR-TEST: PASS|FAIL <name>` within `timeout`, and returns.
+/// Boots `launch`, waits for `ZELQA-TEST: PASS|FAIL <name>` within `timeout`, and returns.
 ///
 /// With `screen_out` set, the screen is captured over QMP right after the guest reports PASS,
 /// checked to be a real, non-blank picture, and saved as PNG; failing that fails the test.
@@ -152,7 +152,7 @@ pub fn run_screen_test(
 ) -> Result<Outcome, String> {
     if golden.bless {
         return Err(format!(
-            "{name}: screen-only tests compare with the host render; bless that with `TINDR_BLESS=1 just check`"
+            "{name}: screen-only tests compare with the host render; bless that with `ZELQA_BLESS=1 just check`"
         ));
     }
     let sock = launch
@@ -282,7 +282,7 @@ pub const MIN_SCREEN_COLOURS: usize = 16;
 pub const MAX_DOMINANT_PERCENT: usize = 80;
 
 /// Rejects screens that are blank or nearly blank. A firmware boot screen (black with a little
-/// text and a logo) fails this on purpose: only a screen mostly drawn by Tindr passes.
+/// text and a logo) fails this on purpose: only a screen mostly drawn by ZELQA passes.
 pub fn screen_content_check(img: &crate::ppm::Image) -> Result<(), String> {
     if img.width < 320 || img.height < 200 {
         return Err(format!("screen is only {}x{}", img.width, img.height));
@@ -316,7 +316,7 @@ pub struct Golden {
     pub channel_tolerance: u8,
     /// Allowed share of differing pixels, in parts per thousand.
     pub max_diff_permille: usize,
-    /// Write the capture as the new golden instead of comparing (`TINDR_BLESS=1`, never in `ci`).
+    /// Write the capture as the new golden instead of comparing (`ZELQA_BLESS=1`, never in `ci`).
     pub bless: bool,
     /// Glyph rectangles ignored in the compare (D40). Empty for screens that must match bit-for-bit.
     pub masks: Vec<crate::ppm::Mask>,
@@ -335,7 +335,7 @@ impl Golden {
         }
         let data = std::fs::read(&self.path).map_err(|e| {
             format!(
-                "golden {} unreadable ({e}); run with TINDR_BLESS=1",
+                "golden {} unreadable ({e}); run with ZELQA_BLESS=1",
                 self.path.display()
             )
         })?;
@@ -532,7 +532,7 @@ pub fn run_interactive(launch: &Launch, limit: Duration) -> Result<(), String> {
             Ok(None) if Instant::now() >= deadline => {
                 reap(&mut child);
                 return Err(format!(
-                    "QEMU stopped after the {}s limit (TINDR_RUN_TIMEOUT)",
+                    "QEMU stopped after the {}s limit (ZELQA_RUN_TIMEOUT)",
                     limit.as_secs()
                 ));
             }
@@ -553,7 +553,7 @@ mod tests {
         let mut c = Command::new("sh");
         c.args(["-c", script]);
         let log =
-            std::env::temp_dir().join(format!("tindr-fake-{}-{name}.log", std::process::id()));
+            std::env::temp_dir().join(format!("zelqa-fake-{}-{name}.log", std::process::id()));
         let mut none = |_| Ok(());
         let mut no_state = || Some("fake-state".to_string());
         let out = run_command(
@@ -574,19 +574,19 @@ mod tests {
     #[test]
     fn pass_is_detected() {
         let o = fake(
-            "printf 'noise\\r\\n\\033[1mTINDR-TEST: PASS boot\\033[0m\\r\\n'",
+            "printf 'noise\\r\\n\\033[1mZELQA-TEST: PASS boot\\033[0m\\r\\n'",
             "boot",
             10_000,
         );
         assert!(o.passed, "{}", o.summary);
-        assert!(o.log.iter().any(|l| l == "TINDR-TEST: PASS boot"));
+        assert!(o.log.iter().any(|l| l == "ZELQA-TEST: PASS boot"));
     }
 
     #[test]
     fn fail_wrong_name_silence_and_hang_all_fail() {
-        let o = fake("echo 'TINDR-TEST: FAIL boot (bad crc)'", "boot", 10_000);
+        let o = fake("echo 'ZELQA-TEST: FAIL boot (bad crc)'", "boot", 10_000);
         assert!(!o.passed && o.summary.contains("bad crc"), "{}", o.summary);
-        let o = fake("echo 'TINDR-TEST: PASS other'", "boot", 10_000);
+        let o = fake("echo 'ZELQA-TEST: PASS other'", "boot", 10_000);
         assert!(
             !o.passed && o.summary.contains("expected 'boot'"),
             "{}",
@@ -602,7 +602,7 @@ mod tests {
 
     #[test]
     fn golden_compare_accepts_match_and_rejects_difference() {
-        let dir = std::env::temp_dir().join(format!("tindr-golden-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("zelqa-golden-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let img = crate::ppm::Image {
             width: 10,
@@ -626,7 +626,7 @@ mod tests {
             path: dir.join("none.png"),
             ..g
         };
-        assert!(missing.check(&img).unwrap_err().contains("TINDR_BLESS"));
+        assert!(missing.check(&img).unwrap_err().contains("ZELQA_BLESS"));
         // Blessing writes the capture, after which the same capture matches without blessing.
         let blessing = Golden {
             bless: true,
@@ -674,7 +674,7 @@ mod tests {
                 .contains("colours")
         );
         // The real test pattern passes.
-        use tindr_efi::pattern::{HEIGHT, WIDTH, pixel};
+        use zelqa_efi::pattern::{HEIGHT, WIDTH, pixel};
         let pat = Image {
             width: WIDTH as usize,
             height: HEIGHT as usize,
@@ -690,11 +690,11 @@ mod tests {
         let run = |script: &str| {
             let mut c = Command::new("sh");
             c.args(["-c", script]);
-            let log = std::env::temp_dir().join(format!("tindr-expect-{}.log", std::process::id()));
+            let log = std::env::temp_dir().join(format!("zelqa-expect-{}.log", std::process::id()));
             let out = run_command(
                 c,
                 "loader-missing",
-                Some("tindr-boot: error: kernel not found"),
+                Some("zelqa-boot: error: kernel not found"),
                 "fake",
                 Duration::from_secs(5),
                 &log,
@@ -705,8 +705,8 @@ mod tests {
             let _ = std::fs::remove_file(log);
             out
         };
-        assert!(run("printf 'x\\r\\ntindr-boot: error: kernel not found\\r\\n'").passed);
-        let o = run("echo 'tindr-boot: error: kernel not found!'");
+        assert!(run("printf 'x\\r\\nzelqa-boot: error: kernel not found\\r\\n'").passed);
+        let o = run("echo 'zelqa-boot: error: kernel not found!'");
         assert!(!o.passed, "{}", o.summary);
     }
 
@@ -738,7 +738,7 @@ mod tests {
     fn guest_that_keeps_running_after_pass_is_killed() {
         let start = Instant::now();
         let o = fake(
-            "echo 'TINDR-TEST: PASS boot'; exec sleep 60",
+            "echo 'ZELQA-TEST: PASS boot'; exec sleep 60",
             "boot",
             10_000,
         );
