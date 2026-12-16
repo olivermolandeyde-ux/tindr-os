@@ -264,6 +264,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("weave-crash") => report("weave-crash", weave::test_weave_crash()),
         Some("syscalls") => report("syscalls", weave::test_syscalls()),
         Some("sched-lock") => report("sched-lock", weave::test_sched_lock()),
+        Some("prio") => report("prio", weave::test_prio()),
         Some("elf") => report("elf", weave::test_elf()),
         Some("tasks") => report("tasks", weave::test_tasks()),
         Some("ipc") => report("ipc", weave::test_ipc()),

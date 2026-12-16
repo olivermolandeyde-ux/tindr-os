@@ -91,3 +91,27 @@ edk2 tree, for example
 
 ## Git
 Remote `origin` = https://github.com/eolivermoland-lang/tindr-os (private). Normal pushes only.
+
+## Third host: Freebuff cloud VM (from 2026-12-16)
+Ubuntu 24.04 x86-64, 2 cores, 3 GB RAM, KVM (`/dev/kvm` readable by the user). No sudo:
+tools were unpacked from Ubuntu `.deb` files with `dpkg-deb -x` into
+`/workspace/homes/bab17488409ed3abf214ed8a/tindr-tools/sysroot`, and `just` 1.40.0 is the musl release binary.
+
+| Tool | Version | Used for |
+|---|---|---|
+| rustup | toolchain 1.99.1 installed from `rust-toolchain.toml` | Rust |
+| just | 1.40.0 | command runner |
+| qemu-system-x86 / qemu-system-arm | 8.2.2 (Ubuntu) | guests (`qemu-system-x86_64`, `qemu-system-aarch64`) |
+| ovmf | 2024.02-2ubuntu0.10 | x86-64 firmware: `/workspace/homes/bab17488409ed3abf214ed8a/tindr-tools/sysroot/usr/share/OVMF/OVMF_CODE_4M.fd`, `/workspace/homes/bab17488409ed3abf214ed8a/tindr-tools/sysroot/usr/share/OVMF/OVMF_VARS_4M.fd` |
+| qemu-efi-aarch64 | 2024.02-2ubuntu0.10 | ARM64 firmware: `/workspace/homes/bab17488409ed3abf214ed8a/tindr-tools/sysroot/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd`, `/workspace/homes/bab17488409ed3abf214ed8a/tindr-tools/sysroot/usr/share/AAVMF/AAVMF_VARS.fd` |
+| mtools | 4.0.43 | FAT32 ESP images (`mformat`, `mmd`, `mcopy`) |
+
+`source $HOME/env.sh` puts the QEMU and mtools binaries and their libraries on the path and
+sets `TINDR_FW_CODE_X86_64`, `TINDR_FW_VARS_X86_64`, `TINDR_FW_CODE_AARCH64` and
+`TINDR_FW_VARS_AARCH64` to the four firmware files above.
+
+On this host `source $HOME/env.sh` also sets `QEMU_MODULE_DIR` and the
+`qemu-system-*` wrappers in `$HOME/.local/bin` pass `-L` to an unpacked BIOS
+directory, because QEMU 8.2 ships TCG as modules and looks for its VGA ROMs
+outside an extracted prefix. Nested KVM opened but was slower than TCG here
+(OVMF boot 29 s against 5.7 s), so tests run with `TINDR_ACCEL=tcg`.

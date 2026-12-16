@@ -937,3 +937,28 @@ exited, because exit did not cancel a call that was no longer a queued wait.
 Exit and kill both cancel an outstanding call and release its reference.
 `qemu:drop` is a caller that exits after `ERR_FAULT` and a later client that
 must still complete a call.
+
+## 2026-12-16 D76: Priorities are weights, and the ready queue is stride scheduling
+M5 needs both priorities and fair shares without starvation. Options:
+(a) strict priority levels (a low Weave starves while a high one loops),
+(b) weighted round-robin by quota per round, (c) stride scheduling with a
+per-Weave `pass`. Choice: (c). Every Weave has a weight (Lav 1, Normal 4,
+Høy 8). The ready Weave with the lowest `pass` runs next, and its `pass` then
+grows by `1/weight`. Equal weights give exact round-robin, so every M3/M4
+test keeps its order; different weights give a deterministic share (8:1 for
+Høy against Lav) and no Weave starves because `pass` keeps growing. The `pass`
+belongs to the Weave while it runs: `dequeue` returns the new value and
+`enqueue` takes it back, so a preempted Weave resumes where it was and a
+woken Weave resumes at the higher of its own `pass` and the queue minimum.
+`qemu:prio` shows 32/5 slices (x86-64) and 42/6 (AArch64) for Høy/Lav.
+The wait table for futex-like waits is host-tested now and wired to syscalls
+in T8.
+
+## 2026-12-16 D77: The M5 work runs on a third host, a Linux cloud VM
+The Freebuff cloud VM is Ubuntu 24.04 without sudo. Tools were unpacked from
+Ubuntu `.deb` files with `dpkg-deb -x` (see `docs/toolchain.md`), QEMU 8.2.2
+runs through small wrappers that pass `-L` to the unpacked BIOS files and
+`QEMU_MODULE_DIR`, and `/dev/kvm` opens but nested KVM booted OVMF in 29 s
+where TCG took 5.7 s. Tests and `just ci` therefore run with `TINDR_ACCEL=tcg`
+on this host; bench numbers are "estimert". The tool steps are recorded in
+`docs/toolchain.md`, so a later session can rebuild the environment.

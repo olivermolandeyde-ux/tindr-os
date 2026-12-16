@@ -18,7 +18,9 @@ use crate::paging::{self, USER_BASE};
 use crate::sync::IrqSpinLock;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use tindr_paging::{Flags, PAGE_4K};
-use tindr_sched::{MAX_WEAVES, QUANTUM_TICKS, RunQueue, classify, proves_preemption};
+use tindr_sched::{
+    MAX_WEAVES, Priority, QUANTUM_TICKS, RunQueue, classify, proves_preemption, stride,
+};
 
 const KERNEL_STACK: usize = 16 * 1024;
 const USER_STACK: u64 = 8 * 1024;
@@ -67,6 +69,10 @@ struct Weave {
     arg1: u64,
     arg2: u64,
     fp: crate::arch::FpState,
+    /// Scheduling weight (M5).
+    priority: Priority,
+    /// Stride `pass` while this Weave is not in the ready queue.
+    vpass: u64,
 }
 
 struct Sched {
@@ -114,6 +120,9 @@ struct Sched {
     probe_bad: bool,
     /// Writes from the looping Weave after the probe exited.
     after_exit: usize,
+    /// `qemu:prio`: the high and low priority looping Weaves.
+    prio_hi: Option<u32>,
+    prio_lo: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +130,8 @@ enum TestKind {
     Weaves,
     WeaveCrash,
     Syscalls,
+    /// Two looping Weaves with different priorities (M5 T2).
+    Prio,
     /// An M4 test whose pass condition lives in [`crate::ipc`].
     Ipc,
 }
@@ -160,6 +171,8 @@ impl Sched {
             arg1: 0,
             arg2: 0,
             fp: crate::arch::FpState::zero(),
+            priority: Priority::Normal,
+            vpass: 0,
         };
         Sched {
             weaves: [W; MAX_WEAVES],
@@ -190,6 +203,8 @@ impl Sched {
             probe_ok: false,
             probe_bad: false,
             after_exit: 0,
+            prio_hi: None,
+            prio_lo: None,
         }
     }
 
@@ -215,6 +230,8 @@ impl Sched {
             arg1: 0,
             arg2: 0,
             fp: crate::arch::FpState::fresh(),
+            priority: Priority::Normal,
+            vpass: self.queue.min_pass(),
         };
         Ok(id)
     }
@@ -339,10 +356,19 @@ fn m3_stack_top(id: u32) -> u64 {
 }
 
 fn spawn(name: &'static str, entry: u64, arg0: u64, arg1: u64) -> Result<u32, &'static str> {
-    spawn_full(name, entry, arg0, arg1, 0, 0, None)
+    spawn_full(Spawn {
+        name,
+        entry,
+        arg0,
+        arg1,
+        priority: Priority::Normal,
+        ..Spawn::DEFAULT
+    })
 }
 
-fn spawn_full(
+/// Everything needed to create a Weave. `DEFAULT` covers the fields an M3 test
+/// leaves at zero; `spawn_born` fills all of them from an M4 `Born`.
+struct Spawn {
     name: &'static str,
     entry: u64,
     arg0: u64,
@@ -350,7 +376,33 @@ fn spawn_full(
     arg2: u64,
     task: u32,
     user_sp: Option<u64>,
-) -> Result<u32, &'static str> {
+    priority: Priority,
+}
+
+impl Spawn {
+    const DEFAULT: Spawn = Spawn {
+        name: "",
+        entry: 0,
+        arg0: 0,
+        arg1: 0,
+        arg2: 0,
+        task: 0,
+        user_sp: None,
+        priority: Priority::Normal,
+    };
+}
+
+fn spawn_full(s: Spawn) -> Result<u32, &'static str> {
+    let Spawn {
+        name,
+        entry,
+        arg0,
+        arg1,
+        arg2,
+        task,
+        user_sp,
+        priority,
+    } = s;
     let mut g = SCHED.lock();
     if !g.user_ready {
         return Err("user region is not mapped");
@@ -363,16 +415,29 @@ fn spawn_full(
     w.arg2 = arg2;
     w.task = task;
     w.user_sp = user_sp.unwrap_or_else(|| m3_stack_top(id));
+    w.priority = priority;
     let frame =
         crate::arch::build_user_frame(w.kstack_top, w.entry, w.user_sp, w.arg0, w.arg1, w.arg2);
     w.frame = frame as u64;
-    let _ = g.queue.enqueue(id);
+    let pass = w.vpass;
+    let _ = g.queue.enqueue(id, priority, pass);
     Ok(id)
 }
 
 fn spawn_loop(name: &'static str) -> Result<u32, &'static str> {
+    spawn_loop_prio(name, Priority::Normal)
+}
+
+fn spawn_loop_prio(name: &'static str, priority: Priority) -> Result<u32, &'static str> {
     let (ptr, len) = string_va(name)?;
-    spawn(name, TEXT_VA, ptr, len)
+    spawn_full(Spawn {
+        name,
+        entry: TEXT_VA,
+        arg0: ptr,
+        arg1: len,
+        priority,
+        ..Spawn::DEFAULT
+    })
 }
 
 fn spawn_crash() -> Result<u32, &'static str> {
@@ -418,6 +483,20 @@ pub fn test_weaves() -> Result<(), &'static str> {
         spawn_loop(name)?;
     }
     run_test(TestKind::Weaves)
+}
+
+/// Two looping Weaves with different weights: High must get about eight times
+/// as many slices as Low, and Low must still run (M5 T2).
+pub fn test_prio() -> Result<(), &'static str> {
+    init()?;
+    let hi = spawn_loop_prio(crate::userprog::NAMES[0], Priority::High)?;
+    let lo = spawn_loop_prio(crate::userprog::NAMES[1], Priority::Low)?;
+    {
+        let mut g = SCHED.lock();
+        g.prio_hi = Some(hi);
+        g.prio_lo = Some(lo);
+    }
+    run_test(TestKind::Prio)
 }
 
 /// Like [`test_weaves`], plus two Weaves that fault (an undefined instruction and a
@@ -536,6 +615,7 @@ fn run_test(kind: TestKind) -> Result<(), &'static str> {
     }
     match OUTCOME.load(Ordering::Acquire) {
         OUT_PASS if kind == TestKind::Weaves => report_slices(),
+        OUT_PASS if kind == TestKind::Prio => report_prio(),
         OUT_PASS => Ok(()),
         OUT_FAIL => Err(fail_reason()),
         _ => Err("scheduler returned without an outcome"),
@@ -587,6 +667,15 @@ fn fail_reason() -> &'static str {
                 "the looping Weave did not keep running after the probe exited"
             }
         }
+        Some(TestKind::Prio) => {
+            if g.kills > 0 {
+                "a looping Weave faulted"
+            } else if g.prio_hi.is_none() || g.prio_lo.is_none() {
+                "the priority test did not spawn both Weaves"
+            } else {
+                "the high priority Weave did not get its weighted share, or the low one starved"
+            }
+        }
         Some(TestKind::Ipc) => "the task test did not reach its pass condition",
         None => "Weave test failed",
     }
@@ -617,6 +706,19 @@ fn report_slices() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Logs the slice counts of the two Weaves in `qemu:prio`.
+fn report_prio() -> Result<(), &'static str> {
+    let g = SCHED.lock();
+    let (Some(hi), Some(lo)) = (g.prio_hi, g.prio_lo) else {
+        return Err("the priority test did not spawn both Weaves");
+    };
+    let h = g.written_slices[hi as usize];
+    let l = g.written_slices[lo as usize];
+    drop(g);
+    crate::kprintln!("prio: high {h} slices, low {l} slices (weights 8 to 1)");
+    Ok(())
+}
+
 fn enter_first(id: u32) {
     // Masked until the first Weave's exception return unmasks them: no tick may see
     // the scheduler half started, or land between restoring the return state and
@@ -626,7 +728,11 @@ fn enter_first(id: u32) {
         let mut g = SCHED.lock();
         let _ = g.queue.remove(id);
         g.current = Some(id);
-        g.weaves[id as usize].state = State::Running;
+        let w = &mut g.weaves[id as usize];
+        w.state = State::Running;
+        // The first Weave has used its first turn: advance its pass here, just
+        // as `next_frame` does for every later pick (D76).
+        w.vpass = w.vpass.saturating_add(stride(w.priority.weight()));
         g.slice_start = crate::time::now();
         g.wrote_this_slice = false;
         let w = &g.weaves[id as usize];
@@ -762,13 +868,15 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
                 }
                 Switch::Preempt | Switch::Yield => {
                     g.weaves[cur as usize].state = State::Ready;
-                    let _ = g.queue.enqueue(cur);
+                    let pass = g.weaves[cur as usize].vpass;
+                    let prio = g.weaves[cur as usize].priority;
+                    let _ = g.queue.enqueue(cur, prio, pass);
                     g.weaves[cur as usize].frame = cur_frame as u64;
                 }
                 Switch::None => {}
             }
         }
-        let Some(next) = g.queue.dequeue() else {
+        let Some((next, pass)) = g.queue.dequeue() else {
             let blocked = g.weaves.iter().any(|w| w.state == State::Blocked);
             drop(g);
             // A test can pass while one Weave is still blocked (a send that is
@@ -787,6 +895,7 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
         };
         g.current = Some(next);
         g.weaves[next as usize].state = State::Running;
+        g.weaves[next as usize].vpass = pass;
         g.slice_start = crate::time::now();
         g.wrote_this_slice = false;
         if g.weaves[next as usize].name != crate::userprog::YIELD_NAME {
@@ -828,6 +937,25 @@ fn test_done() -> Option<bool> {
                 && g.slices_len >= MIN_PREEMPTED;
             if ok {
                 return Some(true);
+            }
+            if elapsed >= TEST_TICKS {
+                return Some(false);
+            }
+            None
+        }
+        TestKind::Prio => {
+            if g.kills > 0 || g.wrong_name {
+                return Some(false);
+            }
+            let (Some(hi), Some(lo)) = (g.prio_hi, g.prio_lo) else {
+                return Some(false);
+            };
+            let h = g.written_slices[hi as usize];
+            let l = g.written_slices[lo as usize];
+            // 48 slices is enough for five full 8:1 rounds: steady state, no
+            // transient from the first turn. Both weights must show up.
+            if g.slices_len >= 48 {
+                return Some(h >= 6 * l.max(1) && l >= 3 && h >= 24);
             }
             if elapsed >= TEST_TICKS {
                 return Some(false);
@@ -1107,15 +1235,16 @@ fn idle_hook() {
 }
 
 fn spawn_born(born: &crate::ipc::Born) -> Result<u32, &'static str> {
-    spawn_full(
-        born.name,
-        born.entry,
-        born.arg0,
-        born.arg1,
-        born.arg2,
-        born.task,
-        Some(born.sp),
-    )
+    spawn_full(Spawn {
+        name: born.name,
+        entry: born.entry,
+        arg0: born.arg0,
+        arg1: born.arg1,
+        arg2: born.arg2,
+        task: born.task,
+        user_sp: Some(born.sp),
+        priority: Priority::Normal,
+    })
 }
 
 fn run_ipc(borns: &[crate::ipc::Born]) -> Result<(), &'static str> {
@@ -1260,9 +1389,15 @@ pub fn test_vectors() -> Result<(), &'static str> {
 /// Makes a blocked Weave ready. Called with the scheduler lock free.
 pub fn wake(id: u32) {
     let mut g = SCHED.lock();
+    let min = g.queue.min_pass();
     let w = &mut g.weaves[id as usize];
     if w.state == State::Blocked {
         w.state = State::Ready;
-        let _ = g.queue.enqueue(id);
+        // A blocked Weave resumes at the pass it had, but never behind the
+        // minimum: waking it does not hand it a burst of credit (D76).
+        let pass = w.vpass.max(min);
+        w.vpass = pass;
+        let prio = w.priority;
+        let _ = g.queue.enqueue(id, prio, pass);
     }
 }

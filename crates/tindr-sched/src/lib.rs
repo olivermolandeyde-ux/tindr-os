@@ -135,11 +135,70 @@ pub fn classify(number: u64) -> Option<Syscall> {
 /// Maximum Weaves the M3 scheduler tracks (including a crash Weave in that test).
 pub const MAX_WEAVES: usize = 8;
 
-/// A FIFO ready queue of Weave ids, used as a round-robin ring.
+/// The priority of a Weave. It is a weight, not a rank: a heavier Weave gets a
+/// larger share of the CPU, and every Weave still runs (D76).
+pub const WEIGHT_LOW: u32 = 1;
+pub const WEIGHT_NORMAL: u32 = 4;
+pub const WEIGHT_HIGH: u32 = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Priority {
+    Low,
+    Normal,
+    High,
+}
+
+impl Priority {
+    /// How many shares this priority gets relative to [`Priority::Low`].
+    pub const fn weight(self) -> u32 {
+        match self {
+            Priority::Low => WEIGHT_LOW,
+            Priority::Normal => WEIGHT_NORMAL,
+            Priority::High => WEIGHT_HIGH,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Priority::Low => "low",
+            Priority::Normal => "normal",
+            Priority::High => "high",
+        }
+    }
+}
+
+/// The distance one unit of weight adds to `pass`, in fixed point. Any power of
+/// two above the largest weight divides evenly.
+pub const STRIDE_UNIT: u64 = 1 << 20;
+
+/// The stride of a weight: `pass` grows by this after every turn.
+pub const fn stride(weight: u32) -> u64 {
+    let w = if weight == 0 { 1 } else { weight };
+    STRIDE_UNIT.div_ceil(w as u64)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    id: u32,
+    pass: u64,
+    stride: u64,
+}
+
+/// A weighted fair ready queue of Weave ids (stride scheduling, D76).
+///
+/// Every ready Weave has a `pass`. The Weave with the lowest `pass` is picked
+/// next; its `pass` then grows by `STRIDE_UNIT / weight`. With equal weights
+/// that is plain round-robin, because the picked entry moves to the back and
+/// ties go to the entry that has waited longest. With different weights each
+/// Weave gets a CPU share proportional to its weight, and no Weave starves
+/// because `pass` never stops growing for the one that runs.
+///
+/// `pass` belongs to the Weave while it runs: the caller stores the value
+/// returned by [`RunQueue::dequeue`] and gives it back to [`RunQueue::enqueue`].
+/// A Weave that was preempted therefore resumes at the point it had reached.
 #[derive(Debug, Clone)]
 pub struct RunQueue {
-    ids: [u32; MAX_WEAVES],
-    head: usize,
+    entries: [Entry; MAX_WEAVES],
     len: usize,
 }
 
@@ -152,8 +211,11 @@ impl Default for RunQueue {
 impl RunQueue {
     pub const fn new() -> Self {
         RunQueue {
-            ids: [0; MAX_WEAVES],
-            head: 0,
+            entries: [Entry {
+                id: 0,
+                pass: 0,
+                stride: 0,
+            }; MAX_WEAVES],
             len: 0,
         }
     }
@@ -166,50 +228,183 @@ impl RunQueue {
         self.len == 0
     }
 
-    /// Adds `id` at the tail if there is room and it is not already queued.
-    pub fn enqueue(&mut self, id: u32) -> bool {
+    /// The lowest `pass` among the ready Weaves, or 0 when the queue is empty.
+    /// A Weave that enters the queue starts here, so it neither gets a burst of
+    /// old credit nor waits behind work that is already far ahead.
+    pub fn min_pass(&self) -> u64 {
+        self.entries[..self.len]
+            .iter()
+            .map(|e| e.pass)
+            .min()
+            .unwrap_or(0)
+    }
+
+    /// Adds `id` at the tail with `priority` and its own `pass`. Refuses a
+    /// duplicate, a full queue, or an id that is already running in it.
+    pub fn enqueue(&mut self, id: u32, priority: Priority, pass: u64) -> bool {
         if self.len >= MAX_WEAVES || self.contains(id) {
             return false;
         }
-        let i = (self.head + self.len) % MAX_WEAVES;
-        self.ids[i] = id;
+        self.entries[self.len] = Entry {
+            id,
+            pass,
+            stride: stride(priority.weight()),
+        };
         self.len += 1;
         true
     }
 
-    /// Removes the head, or `None` if the queue is empty.
-    pub fn dequeue(&mut self) -> Option<u32> {
+    /// Removes the Weave with the lowest `pass`, advances its `pass` by its
+    /// stride, and returns the id and the new `pass`.
+    pub fn dequeue(&mut self) -> Option<(u32, u64)> {
         if self.len == 0 {
             return None;
         }
-        let id = self.ids[self.head];
-        self.head = (self.head + 1) % MAX_WEAVES;
+        let mut best = 0usize;
+        for i in 1..self.len {
+            if self.entries[i].pass < self.entries[best].pass {
+                best = i;
+            }
+        }
+        let e = self.entries[best];
+        let pass = e.pass.saturating_add(e.stride);
+        for i in best..self.len - 1 {
+            self.entries[i] = self.entries[i + 1];
+        }
         self.len -= 1;
-        Some(id)
+        Some((e.id, pass))
     }
 
     pub fn contains(&self, id: u32) -> bool {
-        self.iter().any(|x| x == id)
+        self.entries[..self.len].iter().any(|e| e.id == id)
     }
 
     /// Drops `id` wherever it sits, keeping the relative order of the others.
     pub fn remove(&mut self, id: u32) -> bool {
-        let Some(pos) = self.iter().position(|x| x == id) else {
+        let Some(pos) = self.entries[..self.len].iter().position(|e| e.id == id) else {
             return false;
         };
-        let abs = (self.head + pos) % MAX_WEAVES;
-        let mut i = abs;
-        for _ in pos..(self.len - 1) {
-            let next = (i + 1) % MAX_WEAVES;
-            self.ids[i] = self.ids[next];
-            i = next;
+        for i in pos..self.len - 1 {
+            self.entries[i] = self.entries[i + 1];
         }
         self.len -= 1;
         true
     }
 
     pub fn iter(&self) -> impl Iterator<Item = u32> + '_ {
-        (0..self.len).map(move |i| self.ids[(self.head + i) % MAX_WEAVES])
+        self.entries[..self.len].iter().map(|e| e.id)
+    }
+}
+
+/// The key a futex-like wait is filed under: the address space and the word
+/// address inside it. Two Tasks that map the same memory at different addresses
+/// therefore do not share a wait unless they agree on the address (M5 T8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitKey {
+    pub space: u32,
+    pub addr: u64,
+}
+
+/// Maximum blocked waiters the kernel waits on at once.
+pub const MAX_WAITERS: usize = 16;
+
+#[derive(Debug, Clone, Copy)]
+struct Waiter {
+    key: WaitKey,
+    weave: u32,
+}
+
+/// Blocked waiters for a memory word, in the order they blocked.
+#[derive(Debug, Clone)]
+pub struct WaitTable {
+    entries: [Option<Waiter>; MAX_WAITERS],
+    len: usize,
+}
+
+impl Default for WaitTable {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WaitTable {
+    pub const fn new() -> Self {
+        WaitTable {
+            entries: [None; MAX_WAITERS],
+            len: 0,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Registers `weave` as waiting on `key`. Refuses a full table, and refuses a
+    /// second entry for the same Weave so a killed waiter can never be left behind.
+    pub fn wait(&mut self, key: WaitKey, weave: u32) -> bool {
+        if self.len >= MAX_WAITERS || self.contains(weave) {
+            return false;
+        }
+        self.entries[self.len] = Some(Waiter { key, weave });
+        self.len += 1;
+        true
+    }
+
+    pub fn contains(&self, weave: u32) -> bool {
+        self.entries[..self.len]
+            .iter()
+            .any(|e| e.is_some_and(|w| w.weave == weave))
+    }
+
+    /// Removes up to `count` waiters for `key`, oldest first, into `out`, and
+    /// returns how many were written. The others keep their place in the order.
+    pub fn wake(&mut self, key: WaitKey, count: usize, out: &mut [u32]) -> usize {
+        let limit = count.min(out.len());
+        let mut woken = 0usize;
+        let mut i = 0usize;
+        while i < self.len && woken < limit {
+            if self.entries[i].is_some_and(|w| w.key == key) {
+                out[woken] = self.entries[i].unwrap_or(Waiter { key, weave: 0 }).weave;
+                woken += 1;
+                for j in i..self.len - 1 {
+                    self.entries[j] = self.entries[j + 1];
+                }
+                self.len -= 1;
+            } else {
+                i += 1;
+            }
+        }
+        woken
+    }
+
+    /// Removes `weave` from the table, wherever it is (used when it is killed or
+    /// exits while blocked).
+    pub fn remove(&mut self, weave: u32) -> bool {
+        let Some(pos) = self.entries[..self.len]
+            .iter()
+            .position(|e| e.is_some_and(|w| w.weave == weave))
+        else {
+            return false;
+        };
+        for j in pos..self.len - 1 {
+            self.entries[j] = self.entries[j + 1];
+        }
+        self.entries[self.len - 1] = None;
+        self.len -= 1;
+        true
+    }
+
+    /// The Weaves waiting on `key`, oldest first.
+    pub fn waiters(&self, key: WaitKey) -> impl Iterator<Item = u32> + '_ {
+        self.entries[..self.len]
+            .iter()
+            .flatten()
+            .filter(move |w| w.key == key)
+            .map(|w| w.weave)
     }
 }
 
@@ -273,15 +468,20 @@ mod tests {
     fn ready_queue_is_round_robin() {
         let mut q = RunQueue::new();
         assert!(q.is_empty());
-        assert!(q.enqueue(1));
-        assert!(q.enqueue(2));
-        assert!(q.enqueue(3));
-        assert!(!q.enqueue(2), "a Weave is not queued twice");
-        assert_eq!(q.dequeue(), Some(1));
-        assert_eq!(q.dequeue(), Some(2));
-        let _ = q.enqueue(1);
-        assert_eq!(q.dequeue(), Some(3));
-        assert_eq!(q.dequeue(), Some(1));
+        assert!(q.enqueue(1, Priority::Normal, 0));
+        assert!(q.enqueue(2, Priority::Normal, 0));
+        assert!(q.enqueue(3, Priority::Normal, 0));
+        assert!(
+            !q.enqueue(2, Priority::Normal, 0),
+            "a Weave is not queued twice"
+        );
+        let (id, pass) = q.dequeue().unwrap();
+        assert_eq!(id, 1);
+        let (id, _) = q.dequeue().unwrap();
+        assert_eq!(id, 2);
+        assert!(q.enqueue(1, Priority::Normal, pass));
+        assert_eq!(q.dequeue().map(|(id, _)| id), Some(3));
+        assert_eq!(q.dequeue().map(|(id, _)| id), Some(1));
         assert!(q.is_empty());
     }
 
@@ -289,16 +489,215 @@ mod tests {
     fn remove_drops_a_killed_weave_from_the_middle() {
         let mut q = RunQueue::new();
         for id in [1, 2, 3, 4] {
-            assert!(q.enqueue(id));
+            assert!(q.enqueue(id, Priority::Normal, 0));
         }
         assert!(q.remove(3));
         assert!(!q.remove(3));
         let got: Vec<u32> = q.iter().collect();
         assert_eq!(got, vec![1, 2, 4]);
-        assert_eq!(q.dequeue(), Some(1));
+        assert_eq!(q.dequeue().map(|(id, _)| id), Some(1));
         assert!(q.remove(4));
         let got: Vec<u32> = q.iter().collect();
         assert_eq!(got, vec![2]);
+    }
+
+    /// Runs `ids` with the given priorities for `turns` picks; every pick is
+    /// handed straight back with the pass it returned, as a preempted Weave is.
+    fn simulate(ids: &[(u32, Priority)], turns: usize) -> Vec<u32> {
+        let mut q = RunQueue::new();
+        for &(id, p) in ids {
+            let mp = q.min_pass();
+            assert!(q.enqueue(id, p, mp));
+        }
+        let mut order = Vec::new();
+        for _ in 0..turns {
+            let (id, pass) = q.dequeue().unwrap();
+            order.push(id);
+            // The Weave ran and was preempted: put it back with its own pass.
+            let prio = ids.iter().find(|(i, _)| *i == id).unwrap().1;
+            assert!(q.enqueue(id, prio, pass));
+        }
+        order
+    }
+
+    #[test]
+    fn high_priority_gets_eight_times_the_turns_and_low_never_starves() {
+        let order = simulate(&[(0, Priority::High), (1, Priority::Low)], 90);
+        let high = order.iter().filter(|&&id| id == 0).count();
+        let low = order.iter().filter(|&&id| id == 1).count();
+        assert!(low >= 9, "the low Weave ran only {low} of 90 turns");
+        assert!(
+            high >= 7 * low,
+            "high ran {high} and low {low}: not the 8:1 share"
+        );
+        // No long starvation: low shows up in every window of nine turns
+        // after the first one.
+        for w in order[9..].windows(9) {
+            assert!(w.contains(&1), "low was absent for nine turns in a row");
+        }
+    }
+
+    #[test]
+    fn a_preempted_weave_keeps_its_place_in_the_share() {
+        let mut q = RunQueue::new();
+        q.enqueue(0, Priority::High, 0);
+        q.enqueue(1, Priority::Low, 0);
+        // One turn of the high Weave, then back with the pass it reached.
+        let (id, pass) = q.dequeue().unwrap();
+        assert_eq!(id, 0);
+        assert_eq!(pass, stride(WEIGHT_HIGH));
+        assert!(q.enqueue(id, Priority::High, pass));
+        // A Weave that freshly joins starts at the queue's lowest pass and
+        // does not jump ahead of the one that has waited.
+        assert_eq!(q.min_pass(), 0);
+        let order = simulate(&[(0, Priority::High), (1, Priority::Low)], 18);
+        let high = order.iter().filter(|&&id| id == 0).count();
+        let low = order.iter().filter(|&&id| id == 1).count();
+        assert!(high > low && low >= 2, "high {high}, low {low}");
+    }
+
+    #[test]
+    fn random_queue_operations_stay_consistent() {
+        let mut q = RunQueue::new();
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let prios = [Priority::Low, Priority::Normal, Priority::High];
+        let mut held = [0u64; 12];
+        for _ in 0..20_000 {
+            match rnd() % 3 {
+                0 => {
+                    let id = (rnd() % 10) as u32;
+                    let p = prios[(rnd() % 3) as usize];
+                    let pass = if held[id as usize] == 0 {
+                        q.min_pass()
+                    } else {
+                        held[id as usize]
+                    };
+                    if q.enqueue(id, p, pass) {
+                        held[id as usize] = 1;
+                    }
+                }
+                1 => {
+                    if let Some((id, pass)) = q.dequeue() {
+                        let unique = q.iter().filter(|&x| x == id).count();
+                        assert_eq!(unique, 0, "dequeued id still in the queue");
+                        held[id as usize] = pass;
+                    }
+                }
+                _ => {
+                    let id = (rnd() % 10) as u32;
+                    let had = q.remove(id);
+                    assert!(!q.contains(id), "removed id {id} is still queued");
+                    if had {
+                        held[id as usize] = 0;
+                    }
+                }
+            }
+            assert!(q.len() <= MAX_WEAVES);
+        }
+    }
+
+    #[test]
+    fn wait_table_wakes_oldest_first_and_only_the_key() {
+        let mut t = WaitTable::new();
+        let a = WaitKey {
+            space: 1,
+            addr: 0x1000,
+        };
+        let b = WaitKey {
+            space: 1,
+            addr: 0x2000,
+        };
+        assert!(t.wait(a, 10));
+        assert!(t.wait(b, 11));
+        assert!(t.wait(a, 12));
+        assert!(!t.wait(a, 10), "a Weave waits only once");
+        assert_eq!(t.len(), 3);
+        let mut out = [0u32; 4];
+        assert_eq!(t.wake(a, 1, &mut out), 1);
+        assert_eq!(out[0], 10);
+        assert_eq!(t.waiters(a).collect::<Vec<_>>(), vec![12]);
+        assert_eq!(t.wake(a, 5, &mut out), 1);
+        assert_eq!(out[0], 12);
+        assert!(t.waiters(a).next().is_none());
+        assert_eq!(t.wake(b, 1, &mut out), 1);
+        assert_eq!(out[0], 11);
+        assert!(t.is_empty());
+    }
+
+    #[test]
+    fn wait_table_remove_and_limits_hold() {
+        let mut t = WaitTable::new();
+        let key = WaitKey { space: 0, addr: 4 };
+        for w in 0..MAX_WAITERS as u32 {
+            assert!(t.wait(key, w));
+        }
+        assert!(!t.wait(key, 100), "the table is bounded");
+        assert!(t.remove(5));
+        assert!(!t.remove(5));
+        assert!(!t.contains(5));
+        assert!(t.wait(key, 100));
+        let mut out = [0u32; MAX_WAITERS];
+        let n = t.wake(key, 100, &mut out);
+        assert_eq!(n, MAX_WAITERS);
+        assert!(out[..n].contains(&100));
+        assert!(!out[..n].contains(&5));
+        assert!(t.is_empty());
+    }
+
+    #[test]
+    fn random_wait_wake_remove_stays_consistent() {
+        let mut t = WaitTable::new();
+        let mut members = Vec::new();
+        let mut state = 0xD1B5_4A32_D192_ED03u64;
+        let mut rnd = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut out = [0u32; MAX_WAITERS];
+        for _ in 0..5000 {
+            let key = WaitKey {
+                space: (rnd() % 2) as u32,
+                addr: (rnd() % 3) * 4,
+            };
+            let weave = (rnd() % 24) as u32;
+            match rnd() % 3 {
+                0 => {
+                    let ok = t.wait(key, weave);
+                    let expected = !members.contains(&weave) && members.len() < MAX_WAITERS;
+                    assert_eq!(ok, expected);
+                    if ok {
+                        members.push(weave);
+                    }
+                }
+                1 => {
+                    let count = (rnd() % 4) as usize;
+                    let n = t.wake(key, count, &mut out);
+                    assert!(n <= count);
+                    for &w in &out[..n] {
+                        let before = members.len();
+                        members.retain(|&x| x != w);
+                        assert_eq!(members.len() + 1, before);
+                        assert!(!t.contains(w));
+                    }
+                }
+                _ => {
+                    let had = t.remove(weave);
+                    let before = members.len();
+                    members.retain(|&x| x != weave);
+                    assert_eq!(had, before != members.len());
+                    assert!(!t.contains(weave));
+                }
+            }
+            assert_eq!(t.len(), members.len());
+        }
     }
 
     #[test]

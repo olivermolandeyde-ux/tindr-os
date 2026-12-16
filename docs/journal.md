@@ -368,3 +368,28 @@ Independent review of the finished M4 scored 5/6, which meets D11. Pull
 request #1 was merged as `8795bd5`. Tags `m0`, `m0.1`, `m1`, `m2`, `m3` and
 `m4` are on the milestone merge commits. `m0` stays on the first M0 merge;
 `m0.1` is the re-graded close (D11).
+
+## 2026-12-16 M5 start (T1–T2)
+- New host again: a Freebuff cloud VM (Ubuntu 24.04, 2 cores, no sudo). Rust
+  1.99.1 from rustup, just 1.40.0, and QEMU 8.2.2 + OVMF/AAVMF 2024.02 + mtools
+  4.0.43 unpacked from Ubuntu `.deb` files with `dpkg-deb -x` (D77). QEMU 8.2
+  ships TCG as modules and wants its VGA ROMs next to `-L`; two small wrappers
+  in `$HOME/.local/bin` plus `QEMU_MODULE_DIR` fix that. Nested KVM opened but
+  booted OVMF in 29 s where TCG took 5.7 s, so tests run with `TINDR_ACCEL=tcg`.
+  `docs/toolchain.md` records the paths and `env.sh`.
+- Baseline before any change: `cargo xtask check` green; 20 x86-64 QEMU tests
+  passed under TCG before the run was stopped for edits.
+- T1: `tindr-sched` now has `Priority` weights (Lav 1, Normal 4, Høy 8), a
+  stride-scheduling `RunQueue` whose `pass` belongs to the Weave while it runs
+  (D76), and a bounded `WaitTable` for futex-like waits. Ten host tests,
+  including a 20 000-operation queue fuzz and a 5 000-operation wait fuzz.
+  First draft left the dequeued entry in the queue and reset `pass` on every
+  preemption; the host tests caught both at once. The fuzz found an
+  out-of-range id in my own test array.
+- T2: `Weave.priority` and `vpass`; `spawn_full` takes a `Spawn` struct (clippy
+  7-argument limit). `enter_first` advances the first Weave's pass like
+  `next_frame` does; without it the first pick was counted twice and x86
+  failed one run. `qemu:prio` (two looping Weaves, Høy and Lav) passes
+  repeatedly: 32/5 slices on x86-64 and 42/6 on AArch64 under TCG. `weaves`
+  keeps its 10 ms median on both.
+- Next: T3 per-CPU state and CPU discovery.
