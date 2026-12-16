@@ -1,8 +1,8 @@
-STATUS: NEEDS_OLIVER
+STATUS: CONTINUE
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-- **Milepæl:** M5 SMP og scheduler, på grenen `freebuff/bab17488409ed3abf214ed8a` (fra `main` ved `f85aca7`). M0–M4 er tagget `m0`, `m0.1`, `m1`, `m2`, `m3` og `m4`.
-- **Oppgave:** T1–T10 i `docs/milestones/m5.md` er gjort, og rapporten `docs/reports/m5.md` er skrevet. M5 er klar for uavhengig vurdering.
-- **Sist gjort:** SMP på x86-64 og AArch64: per-CPU-tilstand og køer, AP-oppstart (INIT/SIPI og PSCI), vekter med stride-scheduling, TLB-shootdown med IPI/SGI og kvittering, `SYS_WAIT`/`SYS_WAKE` med `WaitTable` og `wake_pending`, og testene `qemu:smp`, `qemu:smp-stress` (4 vCPU-er, 3 ventere + 1 vekker, 200 runder), `qemu:tlb` og `qemu:futex`. AArch64 AP-timeren startes lazily fra idle-løypa når en SMP-test ber om den, og `qemu:prio` teller preemptede skiver (D78–D79). Streng gjennomgang av M5 fant og rettet en dødlås ved samtidig TLB-shootdown; `qemu:tlb` og `qemu:smp` krever nå fire CPU-er (D80). `cargo xtask check` er grønn, og `qemu:tlb`/`qemu:smp` er kjørt grønt på begge arkitekturer etter rettingen. Full QEMU-suite under TCG før rettingen: 44/44 på x86-64 og 46/46 på AArch64. Strengt vurdert 1–6: M0–M4 har 5 på laveste oppgave; M5 har 5 på alle oppgaver T1–T10 og 5 samlet.
-- **Neste steg:** Vente på uavhengig vurdering (Varde) av M5 med karakterer. Etter karakterer og merge/tag `m5`: skrive `docs/milestones/m6.md` og starte M6 (Hearth og brukerrom). Ingen Varde-avhengighet i koden (D67).
-- **Blokkert:** Venter på Varde for uavhengig vurdering. Ellers ingenting. KVM på denne verten er langsommere enn TCG; bruk `TINDR_ACCEL=tcg` (D77).
+- **Milepæl:** M5 SMP og scheduler er ferdig og uavhengig vurdert til 5. M6 Hearth og brukerrom er neste, på grenen `freebuff/bab17488409ed3abf214ed8a` (fra `main` ved `f85aca7`). M0–M4 er tagget `m0`, `m0.1`, `m1`, `m2`, `m3` og `m4`.
+- **Oppgave:** Skrive `docs/milestones/m6.md` og starte M6 i `docs/milestones/m6.md`. M5-oppgavene T1–T10 er ferdige.
+- **Sist gjort:** M5 ble implementert og testet på begge arkitekturer. En fersk underagent vurderte `55cad90` uavhengig: T1–T10 alle 5, samlet 5, `cargo xtask check` grønn, alle M5-testene grønne på begge arkitekturer, og hele QEMU-suiten 44/44 på x86-64 og 46/46 på AArch64 etter D80. Rapporten `docs/reports/m5.md` og journalen er oppdatert.
+- **Neste steg:** Skrive `docs/milestones/m6.md` (libc, Rust-runtime, allokator, Hearth med tjenestemanifester og omstart ved krasj, initrd, krasjrapporter), deretter implementere M6 og teste på begge arkitekturer. Fletting til `main`, tagg `m5` og PR/MR tas senere etter Olivers beskjed.
+- **Blokkert:** Ingenting. KVM på denne verten er langsommere enn TCG; bruk `TINDR_ACCEL=tcg` (D77).
