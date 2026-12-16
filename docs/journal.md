@@ -338,3 +338,15 @@ The findings on `ba1b236` matched the code. Fixed on `milestone-4` (D68–D73):
   no longer fail `just check`; a missing tool or an unlisted firmware path does.
 - `cargo xtask ci` exit 0: 78 QEMU runs (38 x86-64 + 40 AArch64), TCG, no KVM.
   IPC bench about 54 µs/trip on x86-64 and 60 µs/trip on AArch64, ceiling 1 ms.
+
+## 2026-12-16 M4 regrade (grade 4)
+`4e990d8` was a 4. The reply was dropped when the caller's buffer was bad, a
+null capability pointer minted an unnamed handle, a killed caller's request
+stayed in the queue, and the restore check accepted freeing the object.
+The reply now stays until the copy succeeds (`qemu:copy` retries and reads
+`pong`). A null transfer pointer leaves the message queued (`qemu:keep`).
+`cancel_call` removes the unreceived request. The restore check requires the
+sender's ledger to name the same object. `mem_map` unmaps a prefix it
+installed before failing. The IPC ceiling is 200 µs per trip (D74).
+`cargo xtask ci` exit 0: 78 QEMU runs. IPC bench 52862 ns/trip (x86-64) and
+56847 ns/trip (AArch64).

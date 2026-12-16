@@ -912,3 +912,16 @@ Ubuntu image trips. Options: (a) keep the allow-list and document one Ubuntu
 version, (b) print the version and fail only when the tool or the firmware
 path is missing. Choice: (b). Firmware still has to be a path named in
 `docs/toolchain.md`; the error names the path and the `TINDR_FW_*` variable.
+
+## 2026-12-16 D74: A reply and a transferred capability commit on delivery
+The regrade of `4e990d8` found four holes. A bad reply buffer used to drop the
+reply after the server had already been told the reply succeeded. The reply
+now stays until the copy into the caller's buffer succeeds, and the same
+caller can retry the call with a good buffer (`qemu:copy`). A receive with a
+null capability pointer used to mint the handle into an unnamed slot; it now
+leaves the message queued (`qemu:keep`). Cancelling a call removes the request
+if the server has not received it, so killed callers cannot fill the queue.
+A blocked send that cannot be queued must put the capability back on the
+sender; freeing the object is not accepted. A `mem_map` that fails after
+installing a prefix unmaps that prefix. The IPC ceiling is 200 µs per trip,
+about three times the TCG measurement.

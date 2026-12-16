@@ -39,9 +39,9 @@ const STACK_GUARD: u64 = USER_BASE + 0x30_0000;
 const USER_STACK: u64 = 8 * 1024;
 const BENCH_TRIPS: u32 = 100;
 /// A round trip slower than this on average means the call path is spinning.
-/// Measured under TCG at about 50–70 µs; 1 ms is a wide ceiling that still
-/// fails a path that busy-waits for milliseconds.
-const BENCH_MAX_NS: u64 = 1_000_000;
+/// Measured under TCG at about 55–70 µs per trip. 200 µs is about three times
+/// that, with room for a slow TCG run, and a millisecond stall still fails.
+const BENCH_MAX_NS: u64 = 200_000;
 
 const USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/userland.elf"));
 
@@ -1034,18 +1034,23 @@ pub fn setup_keep() -> Result<[Born; 3], &'static str> {
 
 /// Proves a killed caller does not stick the gate, and a blocked send that
 /// cannot be queued returns an error instead of looking like success.
+fn call_msg(byte: u8) -> Message<Xfer> {
+    let mut bytes = [0u8; MSG_BYTES];
+    bytes[0] = byte;
+    Message {
+        bytes,
+        len: 4,
+        extra: None,
+    }
+}
+
 pub fn prove_failures() -> Result<(), &'static str> {
     let gate = {
         let mut w = IPC.lock();
         let id = alloc_gate(&mut w)?;
-        let msg = Message {
-            bytes: [1; MSG_BYTES],
-            len: 4,
-            extra: None,
-        };
         w.gates[id as usize]
             .inner
-            .begin_call(msg)
+            .begin_call(call_msg(1))
             .map_err(|_| "could not start the call")?;
         w.gates[id as usize].caller = Some(3);
         w.waiting[3] = Some(Wait::Call {
@@ -1057,21 +1062,43 @@ pub fn prove_failures() -> Result<(), &'static str> {
     };
     on_kill(3);
     {
-        let mut w = IPC.lock();
+        let w = IPC.lock();
         if w.gates[gate as usize].inner.has_caller() || w.gates[gate as usize].caller.is_some() {
             return Err("a killed caller left the gate busy");
         }
-        let msg = Message {
-            bytes: [2; MSG_BYTES],
-            len: 1,
-            extra: None,
-        };
+        if !w.gates[gate as usize].inner.is_empty() {
+            return Err("a killed caller left its request queued");
+        }
+    }
+    // Four killed callers used to fill the queue, so the next call stayed busy.
+    for _ in 0..4 {
+        {
+            let mut w = IPC.lock();
+            w.gates[gate as usize]
+                .inner
+                .begin_call(call_msg(2))
+                .map_err(|_| "killed callers filled the gate")?;
+            w.gates[gate as usize].caller = Some(3);
+            w.waiting[3] = Some(Wait::Call {
+                gate,
+                buf: 0,
+                len: 4,
+            });
+        }
+        on_kill(3);
+    }
+    {
+        let mut w = IPC.lock();
+        if !w.gates[gate as usize].inner.is_empty() {
+            return Err("cancelled calls were still queued");
+        }
         w.gates[gate as usize]
             .inner
-            .begin_call(msg)
-            .map_err(|_| "the gate rejected a call after its caller was killed")?;
+            .begin_call(call_msg(3))
+            .map_err(|_| "the gate rejected a call after its callers were killed")?;
         w.gates[gate as usize].inner.cancel_call();
         w.gates[gate as usize].caller = None;
+        prove_map_rollback(&mut w)?;
     }
     let (task, mem) = {
         let mut w = IPC.lock();
@@ -1114,11 +1141,46 @@ pub fn prove_failures() -> Result<(), &'static str> {
         return Err("a blocked send resumed as success");
     }
     let w = IPC.lock();
-    let leaked = w.mems[mem as usize].live
-        && w.mems[mem as usize].refs > 0
-        && w.tasks[task as usize].ledger.live_handles() == 0;
-    if leaked {
-        return Err("a failed send dropped the transferred capability");
+    let object = ObjectId {
+        kind: ObjectKind::Memory,
+        id: mem,
+    };
+    if !w.mems[mem as usize].live || w.mems[mem as usize].refs == 0 {
+        return Err("a failed send freed the transferred object instead of restoring it");
+    }
+    if !w.tasks[task as usize].ledger.names(object) {
+        return Err("a failed send did not restore the capability to the sender");
+    }
+    Ok(())
+}
+
+/// A map that fails on a later page must unmap the pages it already installed.
+fn prove_map_rollback(world: &mut World) -> Result<(), &'static str> {
+    let task = create_task(world)?;
+    let mem = alloc_mem(world, 2)?;
+    let handle = mint(
+        world,
+        task,
+        ObjectId {
+            kind: ObjectKind::Memory,
+            id: mem,
+        },
+        MAP | READ | WRITE,
+    )?;
+    let space = world.tasks[task as usize].space;
+    let blocker = crate::memory::alloc_raw_frame().ok_or("no frame for the blocking page")?;
+    let second = MEM_VA + PAGE_4K;
+    paging::map_user_space(space, second, blocker, PAGE_4K, Flags::USER_DATA)
+        .map_err(|_| "could not map the blocking page")?;
+    let rc = sys_mem_map(world, task, handle, MEM_VA);
+    if rc != ERR_FAULT {
+        return Err("a map that hits an existing page did not fail");
+    }
+    if paging::space_mapped(space, MEM_VA) {
+        return Err("a failed map left its first page installed");
+    }
+    if !paging::space_mapped(space, second) {
+        return Err("a failed map removed the page that blocked it");
     }
     Ok(())
 }
@@ -1286,7 +1348,15 @@ pub fn on_kill(weave: u32) {
     } else {
         None
     };
-    for g in &mut w.gates {
+    // A call that already resumed (the reply copy failed) has no Wait left, but
+    // still holds the reference taken when the call blocked.
+    let blocked_call = match wait {
+        Some(Wait::Call { gate, .. }) => Some(gate),
+        _ => None,
+    };
+    let mut orphan = [None; MAX_GATES];
+    let mut norphan = 0;
+    for (i, g) in w.gates.iter_mut().enumerate() {
         if g.recv_waiter == Some(weave) {
             g.recv_waiter = None;
         }
@@ -1296,7 +1366,14 @@ pub fn on_kill(weave: u32) {
         if g.caller == Some(weave) {
             g.caller = None;
             g.inner.cancel_call();
+            if blocked_call != Some(i as u32) && norphan < orphan.len() {
+                orphan[norphan] = Some(i as u32);
+                norphan += 1;
+            }
         }
+    }
+    for id in orphan.into_iter().flatten() {
+        release(&mut w, ObjectKind::Gate, id);
     }
     if let Some(wait) = wait {
         let (gate, extra) = match wait {
@@ -1354,9 +1431,12 @@ fn finish_wait(
             Some(rc)
         }
         Wait::Call { gate, buf, len } => {
-            let rc = take_reply(world, gate as usize, buf, len);
-            world.gates[gate as usize].caller = None;
-            release(world, ObjectKind::Gate, gate);
+            let rc = deliver_reply(world, gate as usize, buf, len);
+            // A bad buffer leaves the reply in place so the caller can retry.
+            if rc <= MSG_BYTES as u64 {
+                world.gates[gate as usize].caller = None;
+                release(world, ObjectKind::Gate, gate);
+            }
             Some(rc)
         }
         Wait::Send {
@@ -1479,10 +1559,10 @@ fn copy_to_user(ptr: u64, bytes: &[u8]) -> Result<(), u64> {
 }
 
 fn write_u64_user(ptr: u64, value: u64) -> Result<(), u64> {
-    if ptr == 0 {
-        return Ok(());
-    }
-    if !paging::user_writable(ptr, 8) {
+    // A null pointer is not a successful store. Callers that have nothing to
+    // write skip this function; callers that have a capability must not mint
+    // it into a slot the user can never name.
+    if ptr == 0 || !paging::user_writable(ptr, 8) {
         return Err(ERR_FAULT);
     }
     let bytes = value.to_ne_bytes();
@@ -1606,17 +1686,17 @@ fn sys_mem_map(world: &mut World, task: u32, handle: u64, va: u64) -> u64 {
     } else {
         Flags::USER_RO
     };
+    let pages = mem.pages;
+    let mut frames = [0u64; MAX_MEM_PAGES];
+    frames[..pages as usize].copy_from_slice(&mem.frames[..pages as usize]);
     let space = world.tasks[task as usize].space;
-    for i in 0..mem.pages as u64 {
-        if paging::map_user_space(
-            space,
-            va + i * PAGE_4K,
-            mem.frames[i as usize],
-            PAGE_4K,
-            flags,
-        )
-        .is_err()
+    for i in 0..pages as u64 {
+        if paging::map_user_space(space, va + i * PAGE_4K, frames[i as usize], PAGE_4K, flags)
+            .is_err()
         {
+            for j in 0..i {
+                let _ = paging::unmap_user_page(space, va + j * PAGE_4K);
+            }
             return ERR_FAULT;
         }
     }
@@ -1873,7 +1953,9 @@ fn pop_recv(world: &mut World, task: u32, gate: usize, buf: u64, cap: u64, xfer_
     if len > 0 && !paging::user_writable(buf, len) {
         return ERR_FAULT;
     }
-    if xfer_ptr != 0 && !paging::user_writable(xfer_ptr, 8) {
+    // A capability needs a pointer the user can read back. Null used to count
+    // as a successful store and left the handle in an unnamed slot.
+    if has_extra && (xfer_ptr == 0 || !paging::user_writable(xfer_ptr, 8)) {
         return ERR_FAULT;
     }
     if has_extra && !world.tasks[task as usize].ledger.has_room() {
@@ -1915,33 +1997,37 @@ fn pop_recv(world: &mut World, task: u32, gate: usize, buf: u64, cap: u64, xfer_
                 return rc;
             }
         }
-    } else if let Err(rc) = write_u64_user(xfer_ptr, 0) {
+    } else if xfer_ptr != 0
+        && let Err(rc) = write_u64_user(xfer_ptr, 0)
+    {
         let _ = world.gates[gate].inner.push_front(message);
         return rc;
     }
     u64::from(message.len)
 }
 
-fn take_reply(world: &mut World, gate: usize, buf: u64, cap: u64) -> u64 {
+/// Copies a posted reply into `buf`. The reply stays on the gate until the copy
+/// succeeds, so a short or read-only buffer can be retried (D74).
+fn deliver_reply(world: &mut World, gate: usize, buf: u64, cap: u64) -> u64 {
     let Some(pending) = world.gates[gate].inner.peek_reply() else {
-        // No reply yet. Leave the call in place only when we are not resuming;
-        // the caller is being resumed, so a missing reply is an error and the
-        // slot must not stay busy.
-        world.gates[gate].inner.cancel_call();
         return ERR_BUSY;
     };
     let len = u64::from(pending.len);
-    if len > cap || (len > 0 && !paging::user_writable(buf, len)) {
-        world.gates[gate].inner.cancel_call();
-        return if len > cap { ERR_TOO_BIG } else { ERR_FAULT };
+    if len > cap {
+        return ERR_TOO_BIG;
     }
-    let Some(message) = world.gates[gate].inner.take_reply() else {
-        return ERR_BUSY;
-    };
-    if let Err(rc) = copy_to_user(buf, &message.bytes[..message.len as usize]) {
+    if len > 0 && !paging::user_writable(buf, len) {
+        return ERR_FAULT;
+    }
+    let mut bytes = [0u8; MSG_BYTES];
+    bytes[..len as usize].copy_from_slice(&pending.bytes[..len as usize]);
+    if let Err(rc) = copy_to_user(buf, &bytes[..len as usize]) {
         return rc;
     }
-    u64::from(message.len)
+    if world.gates[gate].inner.take_reply().is_none() {
+        return ERR_BUSY;
+    }
+    len
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1964,6 +2050,16 @@ fn sys_call(
             return Outcome::Done(rc);
         }
     };
+    // The previous attempt kept the reply because the buffer was bad. Deliver
+    // it into this buffer instead of starting another call.
+    if world.gates[gate].caller == Some(weave) && world.gates[gate].inner.peek_reply().is_some() {
+        let rc = deliver_reply(world, gate, ptr, len);
+        if rc <= MSG_BYTES as u64 {
+            world.gates[gate].caller = None;
+            release(world, ObjectKind::Gate, gate as u32);
+        }
+        return Outcome::Done(rc);
+    }
     let bytes = match copy_from_user(ptr, len) {
         Ok(b) => b,
         Err(rc) => return Outcome::Done(rc),

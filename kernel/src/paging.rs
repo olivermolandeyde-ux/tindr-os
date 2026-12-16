@@ -853,6 +853,33 @@ pub fn map_user_space(
     Ok(())
 }
 
+/// Removes one user page. The physical frame is left allocated.
+pub fn unmap_user_page(space: usize, va: u64) -> Result<(), &'static str> {
+    let va = va & !0xfff;
+    if space == 0 {
+        let mut guard = OWN_TABLES.lock();
+        let tables = guard.as_mut().ok_or("page tables are not online")?;
+        tables
+            .low
+            .unmap(va)
+            .map_err(|_| "could not unmap a user page")?;
+    } else {
+        let mut spaces = SPACES.lock();
+        let mapper = spaces
+            .slots
+            .get_mut(space - 1)
+            .and_then(|s| s.as_mut())
+            .ok_or("address space is not live")?;
+        mapper
+            .unmap(va)
+            .map_err(|_| "could not unmap a user page")?;
+    }
+    if CURRENT.load(core::sync::atomic::Ordering::Acquire) == space {
+        crate::arch::invalidate_page(va);
+    }
+    Ok(())
+}
+
 fn map_user_in<P: tindr_paging::Pages>(
     mapper: &mut Mapper<Format, P>,
     va: u64,

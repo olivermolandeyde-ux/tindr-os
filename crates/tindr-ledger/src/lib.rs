@@ -260,6 +260,11 @@ impl Ledger {
         self.slots.iter().filter(|s| s.live).count()
     }
 
+    /// True when a live handle names `object`.
+    pub fn names(&self, object: ObjectId) -> bool {
+        self.slots.iter().any(|s| s.live && s.object == object)
+    }
+
     /// Gives back one gate charge. The kernel calls this when creation fails
     /// after [`Self::charge_gate`], and when the object's last reference is dropped.
     pub fn refund_gate(&mut self) {

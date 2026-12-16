@@ -61,6 +61,9 @@ pub struct Gate<T: Copy> {
     len: usize,
     /// A call is waiting for [`Gate::reply`].
     caller: bool,
+    /// Ring index of the request queued by [`Gate::begin_call`], until it is
+    /// received or the call is cancelled.
+    call_index: Option<usize>,
     reply: Option<Message<T>>,
 }
 
@@ -77,6 +80,7 @@ impl<T: Copy> Gate<T> {
             head: 0,
             len: 0,
             caller: false,
+            call_index: None,
             reply: None,
         }
     }
@@ -110,7 +114,11 @@ impl<T: Copy> Gate<T> {
         if self.len == 0 {
             return Err(Error::Empty);
         }
-        let message = self.slots[self.head].take().ok_or(Error::Empty)?;
+        let index = self.head;
+        let message = self.slots[index].take().ok_or(Error::Empty)?;
+        if self.call_index == Some(index) {
+            self.call_index = None;
+        }
         self.head = (self.head + 1) % QUEUE_CAP;
         self.len -= 1;
         Ok(message)
@@ -148,6 +156,7 @@ impl<T: Copy> Gate<T> {
         }
         self.send(message)?;
         self.caller = true;
+        self.call_index = Some((self.head + self.len - 1) % QUEUE_CAP);
         Ok(())
     }
 
@@ -177,11 +186,35 @@ impl<T: Copy> Gate<T> {
         self.reply.as_ref()
     }
 
-    /// Drops an outstanding call and any untaken reply. The queued request, if
-    /// the server has not received it yet, stays in the queue.
+    /// Drops an outstanding call, any untaken reply, and the request if the
+    /// server has not received it yet. Leaving that request would let killed
+    /// callers fill the queue.
     pub fn cancel_call(&mut self) {
         self.caller = false;
         self.reply = None;
+        if let Some(index) = self.call_index.take() {
+            self.remove_at(index);
+        }
+    }
+
+    fn remove_at(&mut self, index: usize) {
+        let mut kept: [Option<Message<T>>; QUEUE_CAP] = [None; QUEUE_CAP];
+        let mut n = 0;
+        for i in 0..self.len {
+            let phys = (self.head + i) % QUEUE_CAP;
+            let message = self.slots[phys].take();
+            if phys == index {
+                continue;
+            }
+            kept[n] = message;
+            n += 1;
+        }
+        self.slots = [None; QUEUE_CAP];
+        for (i, slot) in kept.iter_mut().enumerate().take(n) {
+            self.slots[i] = slot.take();
+        }
+        self.head = 0;
+        self.len = n;
     }
 }
 
@@ -236,7 +269,30 @@ mod tests {
         gate.begin_call(msg(b"next", None)).unwrap();
         gate.cancel_call();
         assert!(!gate.has_caller());
+        assert!(
+            gate.is_empty(),
+            "cancel drops the request still in the queue"
+        );
         gate.begin_call(msg(b"after-cancel", None)).unwrap();
+    }
+
+    #[test]
+    fn cancel_removes_only_the_queued_call_and_does_not_fill_the_gate() {
+        let mut gate = Gate::new();
+        gate.send(msg(b"other", None)).unwrap();
+        gate.begin_call(msg(b"ping", None)).unwrap();
+        assert_eq!(gate.len(), 2);
+        gate.cancel_call();
+        assert!(!gate.has_caller());
+        assert_eq!(gate.len(), 1);
+        assert_eq!(gate.recv().unwrap().payload(), b"other");
+        for _ in 0..QUEUE_CAP {
+            gate.begin_call(msg(b"c", None)).unwrap();
+            gate.cancel_call();
+            assert!(gate.is_empty());
+        }
+        gate.begin_call(msg(b"ok", None)).unwrap();
+        assert_eq!(gate.recv().unwrap().payload(), b"ok");
     }
 
     /// Random send/recv and call/reply sequences keep the queue length honest and
