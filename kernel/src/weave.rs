@@ -73,12 +73,35 @@ struct Weave {
     priority: Priority,
     /// Stride `pass` while this Weave is not in the ready queue.
     vpass: u64,
+    /// CPU whose ready queue holds this Weave (or which is running it).
+    cpu: usize,
+}
+
+/// Per-CPU scheduler state, protected by the global `SCHED` lock.
+struct CpuSched {
+    queue: RunQueue,
+    current: Option<u32>,
+    /// `time::now()` when the running Weave got the CPU.
+    slice_start: u64,
+    wrote_this_slice: bool,
+}
+
+impl CpuSched {
+    const fn empty() -> Self {
+        CpuSched {
+            queue: RunQueue::new(),
+            current: None,
+            slice_start: 0,
+            wrote_this_slice: false,
+        }
+    }
 }
 
 struct Sched {
     weaves: [Weave; MAX_WEAVES],
-    queue: RunQueue,
-    current: Option<u32>,
+    cpus: [CpuSched; crate::smp::MAX_CPUS],
+    /// True for M5 tests: place new Weaves on the least-loaded CPU.
+    smp_mode: bool,
     test: Option<TestKind>,
     start_tick: u64,
     trace: [u32; TRACE_CAP],
@@ -105,10 +128,7 @@ struct Sched {
     /// its user stack for every write, so several written slices per Weave mean the
     /// stack survived being switched out and in.
     written_slices: [u32; MAX_WEAVES],
-    wrote_this_slice: bool,
     user_ready: bool,
-    /// `time::now()` when the running Weave got the CPU.
-    slice_start: u64,
     /// Lengths (ns) of slices that ended in a timer preemption.
     slices: [u64; SLICE_CAP],
     slices_len: usize,
@@ -139,9 +159,13 @@ enum TestKind {
 /// Every looping Weave, as a bit set.
 const ALL_LOOPERS: u32 = (1 << crate::userprog::NAMES.len()) - 1;
 
-static NEED_RESCHED: AtomicBool = AtomicBool::new(false);
-static SLICE: AtomicU32 = AtomicU32::new(0);
+static NEED_RESCHED: [AtomicBool; crate::smp::MAX_CPUS] =
+    [const { AtomicBool::new(false) }; crate::smp::MAX_CPUS];
+static SLICE: [AtomicU32; crate::smp::MAX_CPUS] =
+    [const { AtomicU32::new(0) }; crate::smp::MAX_CPUS];
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// Set when the test is over so application CPUs stop scheduling.
+static STOP: AtomicBool = AtomicBool::new(false);
 /// The test outcome, written before jumping back to the boot context.
 static OUTCOME: AtomicU64 = AtomicU64::new(0);
 const OUT_RUNNING: u64 = 0;
@@ -173,11 +197,17 @@ impl Sched {
             fp: crate::arch::FpState::zero(),
             priority: Priority::Normal,
             vpass: 0,
+            cpu: 0,
         };
         Sched {
             weaves: [W; MAX_WEAVES],
-            queue: RunQueue::new(),
-            current: None,
+            cpus: [
+                CpuSched::empty(),
+                CpuSched::empty(),
+                CpuSched::empty(),
+                CpuSched::empty(),
+            ],
+            smp_mode: false,
             test: None,
             start_tick: 0,
             trace: [0; TRACE_CAP],
@@ -193,9 +223,7 @@ impl Sched {
             bad_writes: 0,
             wrong_name: false,
             written_slices: [0; MAX_WEAVES],
-            wrote_this_slice: false,
             user_ready: false,
-            slice_start: 0,
             slices: [0; SLICE_CAP],
             slices_len: 0,
             exited: 0,
@@ -231,9 +259,39 @@ impl Sched {
             arg2: 0,
             fp: crate::arch::FpState::fresh(),
             priority: Priority::Normal,
-            vpass: self.queue.min_pass(),
+            vpass: self.min_pass(),
+            cpu: 0,
         };
         Ok(id)
+    }
+
+    fn min_pass(&self) -> u64 {
+        self.cpus
+            .iter()
+            .map(|c| c.queue.min_pass())
+            .min()
+            .unwrap_or(0)
+    }
+
+    fn any_ready(&self) -> bool {
+        self.cpus.iter().any(|c| !c.queue.is_empty())
+    }
+
+    fn least_loaded_cpu(&self) -> usize {
+        let n = crate::smp::cpu_count().max(1);
+        let mut best = 0usize;
+        let mut best_load = usize::MAX;
+        for (cpu, cs) in self.cpus.iter().enumerate().take(n) {
+            if !crate::smp::is_online(cpu) {
+                continue;
+            }
+            let load = cs.queue.len() + usize::from(cs.current.is_some());
+            if load < best_load {
+                best = cpu;
+                best_load = load;
+            }
+        }
+        best
     }
 }
 
@@ -242,15 +300,22 @@ pub fn on_tick() {
     if !STARTED.load(Ordering::Acquire) {
         return;
     }
-    let n = SLICE.fetch_add(1, Ordering::Relaxed) + 1;
+    let cpu = crate::smp::current_cpu();
+    let n = SLICE[cpu].fetch_add(1, Ordering::Relaxed) + 1;
     if n >= QUANTUM_TICKS {
-        NEED_RESCHED.store(true, Ordering::Release);
+        NEED_RESCHED[cpu].store(true, Ordering::Release);
     }
 }
 
-fn reset_slice() {
-    SLICE.store(0, Ordering::Relaxed);
-    NEED_RESCHED.store(false, Ordering::Relaxed);
+/// Called from the IPI handler: ask this CPU to reschedule.
+pub fn on_ipi() {
+    let cpu = crate::smp::current_cpu();
+    NEED_RESCHED[cpu].store(true, Ordering::Release);
+}
+
+fn reset_slice(cpu: usize) {
+    SLICE[cpu].store(0, Ordering::Relaxed);
+    NEED_RESCHED[cpu].store(false, Ordering::Relaxed);
 }
 
 /// Sets up syscall entry and the user-mode region. The scheduler itself stays off
@@ -260,11 +325,30 @@ pub fn init() -> Result<(), &'static str> {
         let top = paging::map_kernel_stack(i)?;
         slot.store(top, Ordering::Release);
     }
-    let idle_top = paging::map_kernel_stack(MAX_WEAVES)?;
-    IDLE_TOP.store(idle_top, Ordering::Release);
+    ensure_idle_stacks()?;
     crate::kprintln!("stacks: guard page under each kernel stack");
     crate::arch::init_user_mode()?;
     map_user_region()
+}
+
+/// Maps the per-CPU idle stacks if they are not mapped yet. Called before AP
+/// bring-up and again from [`init`].
+pub fn ensure_idle_stacks() -> Result<(), &'static str> {
+    for (cpu, slot) in IDLE_TOPS.iter().enumerate() {
+        if slot.load(Ordering::Acquire) == 0 {
+            let top = paging::map_kernel_stack(MAX_WEAVES + cpu)?;
+            slot.store(top, Ordering::Release);
+        }
+    }
+    Ok(())
+}
+
+/// Top of `cpu`'s idle stack, mapped by [`init`].
+pub fn idle_stack_top(cpu: usize) -> u64 {
+    IDLE_TOPS
+        .get(cpu)
+        .map(|t| t.load(Ordering::Acquire))
+        .unwrap_or(0)
 }
 
 fn map_user_region() -> Result<(), &'static str> {
@@ -420,7 +504,9 @@ fn spawn_full(s: Spawn) -> Result<u32, &'static str> {
         crate::arch::build_user_frame(w.kstack_top, w.entry, w.user_sp, w.arg0, w.arg1, w.arg2);
     w.frame = frame as u64;
     let pass = w.vpass;
-    let _ = g.queue.enqueue(id, priority, pass);
+    let target = if g.smp_mode { g.least_loaded_cpu() } else { 0 };
+    g.weaves[id as usize].cpu = target;
+    let _ = g.cpus[target].queue.enqueue(id, priority, pass);
     Ok(id)
 }
 
@@ -583,10 +669,15 @@ fn run_test(kind: TestKind) -> Result<(), &'static str> {
         g.test = Some(kind);
         g.start_tick = crate::time::tick_count();
         OUTCOME.store(OUT_RUNNING, Ordering::Release);
+        STOP.store(false, Ordering::Release);
     }
     let first = {
         let g = SCHED.lock();
-        g.queue.iter().next()
+        g.cpus[0]
+            .queue
+            .iter()
+            .next()
+            .or_else(|| g.cpus.iter().find_map(|c| c.queue.iter().next()))
     };
     let Some(first) = first else {
         return Err("no Weave to run");
@@ -726,24 +817,28 @@ fn enter_first(id: u32) {
     let irq = crate::arch::irq_save();
     let (frame, top, user_sp, task) = {
         let mut g = SCHED.lock();
-        let _ = g.queue.remove(id);
-        g.current = Some(id);
+        for cs in g.cpus.iter_mut() {
+            let _ = cs.queue.remove(id);
+        }
+        g.cpus[0].current = Some(id);
         let w = &mut g.weaves[id as usize];
         w.state = State::Running;
+        w.cpu = 0;
         // The first Weave has used its first turn: advance its pass here, just
         // as `next_frame` does for every later pick (D76).
         w.vpass = w.vpass.saturating_add(stride(w.priority.weight()));
-        g.slice_start = crate::time::now();
-        g.wrote_this_slice = false;
+        g.cpus[0].slice_start = crate::time::now();
+        g.cpus[0].wrote_this_slice = false;
         let w = &g.weaves[id as usize];
         (w.frame, w.kstack_top, w.user_sp, w.task)
     };
-    reset_slice();
+    reset_slice(0);
     crate::arch::set_kernel_stack(top);
     crate::arch::set_user_sp(user_sp);
     crate::ipc::activate_task(task);
     restore_fp();
     STARTED.store(true, Ordering::Release);
+    crate::smp::send_ipi_all_others(crate::smp::IPI_VECTOR);
     // SAFETY: boot CPU, once per test, interrupts masked; resume_boot jumps back to
     // this call (still masked, from inside a trap handler).
     let restored = unsafe {
@@ -764,12 +859,18 @@ static BOOT_RESTORED: AtomicBool = AtomicBool::new(false);
 fn finish(pass: bool) -> ! {
     OUTCOME.store(if pass { OUT_PASS } else { OUT_FAIL }, Ordering::Release);
     STARTED.store(false, Ordering::Release);
+    STOP.store(true, Ordering::Release);
+    crate::smp::send_ipi_all_others(crate::smp::IPI_VECTOR);
     // SAFETY: we only finish after capture_boot_and_enter has saved the context.
     unsafe { crate::arch::resume_boot(core::ptr::addr_of_mut!(BOOT_SAVE)) }
 }
 
 /// After an IRQ or syscall: maybe rotate, maybe stop the test, return the next frame.
 pub fn maybe_switch(frame: *mut u8, from_user: bool, reason: Switch) -> *mut u8 {
+    let cpu = crate::smp::current_cpu();
+    if STOP.load(Ordering::Acquire) && cpu != 0 {
+        crate::arch::halt_forever();
+    }
     if !STARTED.load(Ordering::Acquire) {
         return frame;
     }
@@ -786,18 +887,22 @@ pub fn maybe_switch(frame: *mut u8, from_user: bool, reason: Switch) -> *mut u8 
             DF_LEAKED.store(true, Ordering::Release);
         }
     }
-    if let Some(pass) = test_done() {
+    if cpu == 0
+        && let Some(pass) = test_done()
+    {
         finish(pass);
     }
     let should = {
         let g = SCHED.lock();
+        let cs = &g.cpus[cpu];
         match reason {
             Switch::Preempt | Switch::None => {
                 // A timer IRQ from user mode is Preempt. From the idle Weave it is
                 // None, and that is when a Weave spawned by idle has to be entered.
-                let quantum =
-                    reason == Switch::Preempt && from_user && NEED_RESCHED.load(Ordering::Acquire);
-                let idle_ready = g.current.is_none() && !g.queue.is_empty();
+                let quantum = reason == Switch::Preempt
+                    && from_user
+                    && NEED_RESCHED[cpu].load(Ordering::Acquire);
+                let idle_ready = cs.current.is_none() && !cs.queue.is_empty();
                 quantum || idle_ready
             }
             Switch::Yield | Switch::Exit | Switch::Kill | Switch::Block => true,
@@ -826,28 +931,31 @@ pub enum Switch {
 }
 
 fn save_current(frame: *mut u8) {
+    let cpu = crate::smp::current_cpu();
     let mut g = SCHED.lock();
-    if let Some(id) = g.current {
+    if let Some(id) = g.cpus[cpu].current {
         g.weaves[id as usize].frame = frame as u64;
         g.weaves[id as usize].user_sp = crate::arch::read_user_sp(frame);
     }
 }
 
 fn arm_current_stack() {
+    let cpu = crate::smp::current_cpu();
     let g = SCHED.lock();
-    if let Some(id) = g.current {
+    if let Some(id) = g.cpus[cpu].current {
         crate::arch::set_kernel_stack(g.weaves[id as usize].kstack_top);
         crate::arch::set_user_sp(g.weaves[id as usize].user_sp);
     }
 }
 
 fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
+    let cpu = crate::smp::current_cpu();
     let (frame, top, user_sp, task, next) = {
         let mut g = SCHED.lock();
-        if let Some(cur) = g.current {
+        if let Some(cur) = g.cpus[cpu].current {
             if reason == Switch::Preempt && g.slices_len < SLICE_CAP {
                 let n = g.slices_len;
-                g.slices[n] = crate::time::now().saturating_sub(g.slice_start);
+                g.slices[n] = crate::time::now().saturating_sub(g.cpus[cpu].slice_start);
                 g.slices_len = n + 1;
             }
             if reason == Switch::Exit {
@@ -859,52 +967,73 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
             match reason {
                 Switch::Exit | Switch::Kill => {
                     g.weaves[cur as usize].state = State::Dead;
-                    let _ = g.queue.remove(cur);
+                    for cs in g.cpus.iter_mut() {
+                        let _ = cs.queue.remove(cur);
+                    }
                 }
                 Switch::Block => {
                     g.weaves[cur as usize].state = State::Blocked;
                     g.weaves[cur as usize].frame = cur_frame as u64;
-                    let _ = g.queue.remove(cur);
+                    for cs in g.cpus.iter_mut() {
+                        let _ = cs.queue.remove(cur);
+                    }
                 }
                 Switch::Preempt | Switch::Yield => {
                     g.weaves[cur as usize].state = State::Ready;
                     let pass = g.weaves[cur as usize].vpass;
                     let prio = g.weaves[cur as usize].priority;
-                    let _ = g.queue.enqueue(cur, prio, pass);
+                    g.weaves[cur as usize].cpu = cpu;
+                    let _ = g.cpus[cpu].queue.enqueue(cur, prio, pass);
                     g.weaves[cur as usize].frame = cur_frame as u64;
                 }
                 Switch::None => {}
             }
         }
-        let Some((next, pass)) = g.queue.dequeue() else {
-            let blocked = g.weaves.iter().any(|w| w.state == State::Blocked);
-            drop(g);
-            // A test can pass while one Weave is still blocked (a send that is
-            // waiting on a full gate). Ending here is what makes that observable.
-            if let Some(pass) = test_done() {
-                finish(pass);
+        let mut picked = g.cpus[cpu].queue.dequeue();
+        if picked.is_none() && g.smp_mode {
+            // Work stealing keeps all CPUs busy when one queue empties.
+            for other in 0..crate::smp::MAX_CPUS {
+                if other == cpu || !crate::smp::is_online(other) {
+                    continue;
+                }
+                if let Some((id, pass)) = g.cpus[other].queue.dequeue() {
+                    g.weaves[id as usize].cpu = cpu;
+                    picked = Some((id, pass));
+                    break;
+                }
             }
-            if !blocked {
-                finish(false);
+        }
+        let Some((next, pass)) = picked else {
+            let blocked = g.weaves.iter().any(|w| w.state == State::Blocked);
+            let any_ready = g.any_ready();
+            g.cpus[cpu].current = None;
+            drop(g);
+            if cpu == 0 {
+                // A test can pass while one Weave is still blocked (a send that is
+                // waiting on a full gate). Ending here is what makes that observable.
+                if let Some(pass) = test_done() {
+                    finish(pass);
+                }
+                if !blocked && !any_ready {
+                    finish(false);
+                }
             }
             // Nobody is ready and somebody is waiting: run the idle Weave (D62).
-            let mut g = SCHED.lock();
-            g.current = None;
-            drop(g);
-            return idle_frame();
+            return idle_frame(cpu);
         };
-        g.current = Some(next);
+        g.cpus[cpu].current = Some(next);
         g.weaves[next as usize].state = State::Running;
         g.weaves[next as usize].vpass = pass;
-        g.slice_start = crate::time::now();
-        g.wrote_this_slice = false;
+        g.weaves[next as usize].cpu = cpu;
+        g.cpus[cpu].slice_start = crate::time::now();
+        g.cpus[cpu].wrote_this_slice = false;
         if g.weaves[next as usize].name != crate::userprog::YIELD_NAME {
             g.other_ran = true;
         }
         let w = &g.weaves[next as usize];
         (w.frame as *mut u8, w.kstack_top, w.user_sp, w.task, next)
     };
-    reset_slice();
+    reset_slice(cpu);
     crate::arch::set_kernel_stack(top);
     crate::arch::set_user_sp(user_sp);
     crate::ipc::activate_task(task);
@@ -1016,9 +1145,11 @@ fn test_done() -> Option<bool> {
 
 /// A user-mode exception: kill the current Weave, log it, and run the next one.
 pub fn kill_current(frame: *mut u8, why: &'static str) -> *mut u8 {
+    let cpu = crate::smp::current_cpu();
     let name = {
         let g = SCHED.lock();
-        g.current
+        g.cpus[cpu]
+            .current
             .map(|id| g.weaves[id as usize].name)
             .unwrap_or("?")
     };
@@ -1033,7 +1164,7 @@ pub fn kill_current(frame: *mut u8, why: &'static str) -> *mut u8 {
         }
         // Survivors must show up again after every kill.
         g.after_kill = 0;
-        if let Some(id) = g.current {
+        if let Some(id) = g.cpus[cpu].current {
             drop(g);
             crate::ipc::on_kill(id);
         }
@@ -1057,9 +1188,10 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
         Some(tindr_sched::Syscall::Exit) => {
             // A call whose reply could not be copied is no longer a queued wait,
             // but it still owns the gate. Exit has to cancel it (D75).
+            let cpu = crate::smp::current_cpu();
             let id = {
                 let g = SCHED.lock();
-                g.current
+                g.cpus[cpu].current
             };
             if let Some(id) = id {
                 crate::ipc::on_kill(id);
@@ -1068,9 +1200,10 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
             maybe_switch(frame, true, Switch::Exit)
         }
         Some(_) => {
+            let cpu = crate::smp::current_cpu();
             let (id, task) = {
                 let g = SCHED.lock();
-                let id = g.current.unwrap_or(0);
+                let id = g.cpus[cpu].current.unwrap_or(0);
                 let task = g.weaves[id as usize].task;
                 (id, task)
             };
@@ -1112,8 +1245,11 @@ fn sys_write(ptr: u64, len: u64) -> u64 {
 }
 
 fn record_write(text: &str) {
+    let cpu = crate::smp::current_cpu();
     let mut g = SCHED.lock();
-    let Some(id) = g.current else { return };
+    let Some(id) = g.cpus[cpu].current else {
+        return;
+    };
     if g.weaves[id as usize].name == crate::userprog::PROBE_NAME {
         match text {
             crate::userprog::PROBE_OK if g.exited == 0 => g.probe_ok = true,
@@ -1142,8 +1278,8 @@ fn record_write(text: &str) {
         g.wrong_name = true;
         return;
     }
-    if !g.wrote_this_slice {
-        g.wrote_this_slice = true;
+    if !g.cpus[cpu].wrote_this_slice {
+        g.cpus[cpu].wrote_this_slice = true;
         g.written_slices[id as usize] += 1;
     }
     // Only the looping names count toward the preemption trace.
@@ -1166,20 +1302,25 @@ fn record_write(text: &str) {
 
 /// Whether a trap frame was taken from user mode; used by the architecture stubs.
 pub fn running() -> bool {
-    STARTED.load(Ordering::Acquire) && SCHED.lock().current.is_some()
+    STARTED.load(Ordering::Acquire)
+        && SCHED.lock().cpus[crate::smp::current_cpu()]
+            .current
+            .is_some()
 }
 
 fn save_fp() {
+    let cpu = crate::smp::current_cpu();
     let mut g = SCHED.lock();
-    if let Some(id) = g.current {
+    if let Some(id) = g.cpus[cpu].current {
         let ptr = g.weaves[id as usize].fp.as_mut_ptr();
         crate::arch::fp_save(ptr);
     }
 }
 
 fn restore_fp() {
+    let cpu = crate::smp::current_cpu();
     let mut g = SCHED.lock();
-    if let Some(id) = g.current {
+    if let Some(id) = g.cpus[cpu].current {
         let ptr = g.weaves[id as usize].fp.as_mut_ptr();
         crate::arch::fp_restore(ptr);
     }
@@ -1187,8 +1328,11 @@ fn restore_fp() {
 
 fn check_kernel_sp() {
     let sp = crate::arch::kernel_sp();
+    let cpu = crate::smp::current_cpu();
     let g = SCHED.lock();
-    let Some(id) = g.current else { return };
+    let Some(id) = g.cpus[cpu].current else {
+        return;
+    };
     let top = g.weaves[id as usize].kstack_top;
     let base = top.saturating_sub(KERNEL_STACK as u64);
     if sp >= base && sp < top {
@@ -1198,14 +1342,26 @@ fn check_kernel_sp() {
     }
 }
 
-static IDLE_TOP: AtomicU64 = AtomicU64::new(0);
+static IDLE_TOPS: [AtomicU64; crate::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 
-fn idle_frame() -> *mut u8 {
+fn idle_frame(cpu: usize) -> *mut u8 {
     // The idle stack is mapped like a Weave stack, with an unmapped guard page
     // under it. This runs on a trap stack, not on the idle stack.
-    let top = IDLE_TOP.load(Ordering::Acquire);
+    let top = idle_stack_top(cpu);
     let entry = idle_entry as *const () as u64;
     crate::arch::build_kernel_frame(top, entry, top)
+}
+
+/// Idle loop for application CPUs. Interrupts are enabled; timer and IPI handlers
+/// enter Weaves when this CPU's queue has work.
+pub fn ap_idle_loop() -> ! {
+    loop {
+        if STOP.load(Ordering::Acquire) {
+            crate::arch::halt_forever();
+        }
+        crate::arch::wait_for_interrupt();
+    }
 }
 
 /// The Task a Weave belongs to, if that slot was ever started.
@@ -1216,7 +1372,9 @@ pub fn task_of(id: u32) -> Option<u32> {
 
 extern "C" fn idle_entry() -> ! {
     loop {
-        idle_hook();
+        if crate::smp::current_cpu() == 0 {
+            idle_hook();
+        }
         crate::arch::wait_for_interrupt();
     }
 }
@@ -1388,16 +1546,25 @@ pub fn test_vectors() -> Result<(), &'static str> {
 
 /// Makes a blocked Weave ready. Called with the scheduler lock free.
 pub fn wake(id: u32) {
-    let mut g = SCHED.lock();
-    let min = g.queue.min_pass();
-    let w = &mut g.weaves[id as usize];
-    if w.state == State::Blocked {
+    let target;
+    {
+        let mut g = SCHED.lock();
+        let cpu = g.weaves.get(id as usize).map(|w| w.cpu).unwrap_or(0);
+        let min = g.cpus[cpu].queue.min_pass();
+        let w = &mut g.weaves[id as usize];
+        if w.state != State::Blocked {
+            return;
+        }
         w.state = State::Ready;
         // A blocked Weave resumes at the pass it had, but never behind the
         // minimum: waking it does not hand it a burst of credit (D76).
         let pass = w.vpass.max(min);
         w.vpass = pass;
         let prio = w.priority;
-        let _ = g.queue.enqueue(id, prio, pass);
+        let _ = g.cpus[cpu].queue.enqueue(id, prio, pass);
+        target = cpu;
+    }
+    if target != crate::smp::current_cpu() && crate::smp::is_online(target) {
+        crate::smp::send_ipi(target, crate::smp::IPI_VECTOR);
     }
 }

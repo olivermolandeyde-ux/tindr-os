@@ -6,14 +6,19 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use tindr_acpi::{Acpi, Gas, PhysMem};
 
 pub const VEC_TIMER: u8 = 0x30;
+pub const VEC_IPI: u8 = crate::smp::IPI_VECTOR;
+pub const VEC_TLB: u8 = 0x32;
 pub const VEC_SPURIOUS: u8 = 0xFF;
 
 const MSR_APIC_BASE: u32 = 0x1B;
 const APIC_BASE_ENABLE: u64 = 1 << 11;
 const APIC_BASE_X2: u64 = 1 << 10;
 
+const LAPIC_ID: u32 = 0x020;
 const LAPIC_TPR: u32 = 0x080;
 const LAPIC_EOI: u32 = 0x0B0;
+const LAPIC_ICR_LO: u32 = 0x300;
+const LAPIC_ICR_HI: u32 = 0x310;
 const LAPIC_SVR: u32 = 0x0F0;
 const LAPIC_LVT_TIMER: u32 = 0x320;
 const LAPIC_TICR: u32 = 0x380;
@@ -262,9 +267,9 @@ pub fn init<M: PhysMem>(acpi: &Acpi<'_, M>) -> Result<Setup, &'static str> {
     // clock (see `rearm`). A free-running periodic count silently drops every tick
     // that is delivered more than a period late; under emulation that was 20 %.
     PER_MS.store(ticks_per_period, Ordering::Release);
-    LAST_RAW.store(clock_read(clock), Ordering::Release);
-    ACC_NS.store(0, Ordering::Release);
-    NEXT_NS.store(TICK_NS, Ordering::Release);
+    LAST_RAW[0].store(clock_read(clock), Ordering::Release);
+    ACC_NS[0].store(0, Ordering::Release);
+    NEXT_NS[0].store(TICK_NS, Ordering::Release);
     lapic_write(base, LAPIC_LVT_TIMER, u32::from(VEC_TIMER));
     lapic_write(base, LAPIC_TICR, ticks_per_period);
     Ok(Setup {
@@ -278,30 +283,116 @@ const TICK_NS: u64 = 1_000_000;
 /// LAPIC timer counts per millisecond, from calibration.
 static PER_MS: AtomicU32 = AtomicU32::new(0);
 /// Reference-clock reading at the previous tick, and nanoseconds accumulated since
-/// the timer started (deltas, so a wrapping PM timer is fine).
-static LAST_RAW: AtomicU64 = AtomicU64::new(0);
-static ACC_NS: AtomicU64 = AtomicU64::new(0);
+/// the timer started (deltas, so a wrapping PM timer is fine). One set per CPU.
+static LAST_RAW: [AtomicU64; crate::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+static ACC_NS: [AtomicU64; crate::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 /// Deadline of the next tick on the same nanosecond line.
-static NEXT_NS: AtomicU64 = AtomicU64::new(0);
+static NEXT_NS: [AtomicU64; crate::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 
 /// Arms the one-shot LAPIC timer for the next 1 ms deadline. Deadlines advance by
 /// exactly 1 ms per tick whatever the delivery time was, so a late interrupt shortens
 /// the next wait instead of stretching the period, and a tick that is more than a
 /// period late is followed at once by the ones it delayed: none is lost.
-fn rearm(base: u64) {
+fn rearm(base: u64, cpu: usize) {
     let per_ms = u64::from(PER_MS.load(Ordering::Acquire));
     let Some(clock) = crate::time::x86_clock() else {
         lapic_write(base, LAPIC_TICR, per_ms as u32);
         return;
     };
     let raw = clock_read(clock);
-    let last = LAST_RAW.swap(raw, Ordering::AcqRel);
+    let last = LAST_RAW[cpu].swap(raw, Ordering::AcqRel);
     let delta = clock_delta_ns(clock, last, raw);
-    let acc = ACC_NS.fetch_add(delta, Ordering::AcqRel) + delta;
-    let next = NEXT_NS.fetch_add(TICK_NS, Ordering::AcqRel) + TICK_NS;
+    let acc = ACC_NS[cpu].fetch_add(delta, Ordering::AcqRel) + delta;
+    let next = NEXT_NS[cpu].fetch_add(TICK_NS, Ordering::AcqRel) + TICK_NS;
     let left_ns = next.saturating_sub(acc);
     let count = (left_ns.saturating_mul(per_ms) / TICK_NS).clamp(1, u64::from(u32::MAX));
     lapic_write(base, LAPIC_TICR, count as u32);
+}
+
+/// The local APIC id of this CPU.
+pub fn id() -> u64 {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return 0;
+    }
+    u64::from(lapic_read(base, LAPIC_ID) >> 24)
+}
+
+/// Enables the local APIC and the 1 kHz one-shot timer on an application CPU.
+pub fn init_ap(cpu: usize) -> Result<(), &'static str> {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return Err("local APIC is not initialised");
+    }
+    let _ = enable_xapic(base)?;
+    lapic_write(base, LAPIC_TPR, 0);
+    lapic_write(base, LAPIC_SVR, SVR_ENABLE | u32::from(VEC_SPURIOUS));
+    let per_ms = PER_MS.load(Ordering::Acquire);
+    if per_ms == 0 {
+        return Err("LAPIC timer is not calibrated");
+    }
+    if let Some(clock) = crate::time::x86_clock() {
+        LAST_RAW[cpu].store(clock_read(clock), Ordering::Release);
+    }
+    ACC_NS[cpu].store(0, Ordering::Release);
+    NEXT_NS[cpu].store(TICK_NS, Ordering::Release);
+    lapic_write(base, LAPIC_LVT_TIMER, u32::from(VEC_TIMER));
+    lapic_write(base, LAPIC_TICR, per_ms);
+    Ok(())
+}
+
+/// Sends an INIT IPI to one CPU by its local APIC id.
+pub fn send_init(hw_id: u64) {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    let dest = (hw_id as u32) & 0xFF;
+    lapic_write(base, LAPIC_ICR_HI, dest << 24);
+    lapic_write(base, LAPIC_ICR_LO, 0x0000_4500);
+    for _ in 0..100_000 {
+        if lapic_read(base, LAPIC_ICR_LO) & (1 << 12) == 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// Sends a startup IPI (SIPI) with a page vector to one CPU.
+pub fn send_startup(hw_id: u64, vector: u8) {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    let dest = (hw_id as u32) & 0xFF;
+    lapic_write(base, LAPIC_ICR_HI, dest << 24);
+    lapic_write(base, LAPIC_ICR_LO, u32::from(vector) | 0x0000_4600);
+    for _ in 0..100_000 {
+        if lapic_read(base, LAPIC_ICR_LO) & (1 << 12) == 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// Sends a fixed-delivery IPI to one CPU by its local APIC id.
+pub fn send_ipi(cpu: usize, vector: u8) {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    let dest = (crate::smp::hw_id(cpu) as u32) & 0xFF;
+    lapic_write(base, LAPIC_ICR_HI, dest << 24);
+    lapic_write(base, LAPIC_ICR_LO, u32::from(vector) | (1 << 14));
+    for _ in 0..100_000 {
+        if lapic_read(base, LAPIC_ICR_LO) & (1 << 12) == 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
 }
 
 /// Acknowledges the current local-APIC interrupt. The spurious vector does not need EOI.
@@ -326,7 +417,15 @@ pub fn handle_irq(vector: u64) -> bool {
     match vector as u8 {
         VEC_TIMER => {
             crate::time::on_tick();
-            rearm(LAPIC_BASE.load(Ordering::Acquire));
+            rearm(
+                LAPIC_BASE.load(Ordering::Acquire),
+                crate::smp::current_cpu(),
+            );
+            eoi();
+            true
+        }
+        VEC_IPI | VEC_TLB => {
+            crate::smp::on_ipi(vector as u8);
             eoi();
             true
         }

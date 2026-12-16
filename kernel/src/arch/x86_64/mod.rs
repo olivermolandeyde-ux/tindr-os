@@ -268,6 +268,180 @@ pub fn prove_nmi_stack() -> Result<(), &'static str> {
     Err("the self-NMI was not delivered")
 }
 
+/// Reads this CPU's index from its per-CPU block (GS base).
+pub fn cpu_index() -> usize {
+    if !crate::smp::ready() {
+        return 0;
+    }
+    let v: u64;
+    // SAFETY: GS base points at a valid PerCpu block once `smp::init` has run.
+    unsafe {
+        asm!("mov {v}, qword ptr gs:[0]", v = out(reg) v, options(nomem, nostack, preserves_flags));
+    }
+    v as usize
+}
+
+/// Points GS base at `cpu`'s per-CPU block.
+pub fn set_current_cpu(cpu: usize) {
+    let addr = crate::smp::percpu_addr(cpu);
+    let lo = addr as u32;
+    let hi = (addr >> 32) as u32;
+    // SAFETY: writing IA32_GS_BASE changes only the GS base used by this CPU.
+    unsafe {
+        asm!(
+            "wrmsr",
+            in("ecx") 0xC000_0101u32,
+            in("eax") lo,
+            in("edx") hi,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+}
+
+/// Sends a fixed-delivery IPI to `cpu`.
+pub fn send_ipi(cpu: usize, vector: u8) {
+    apic::send_ipi(cpu, vector);
+}
+
+/// Copies the AP trampoline into low memory and starts `cpu` with INIT/SIPI.
+pub fn bring_up_ap(cpu: usize, hw_id: u64) -> Result<(), &'static str> {
+    if cpu == 0 || cpu >= crate::smp::MAX_CPUS {
+        return Err("invalid application CPU index");
+    }
+    let stack = crate::weave::idle_stack_top(cpu);
+    if stack == 0 {
+        return Err("no idle stack for the application CPU");
+    }
+    let off = tindr_paging::DIRECT_OFFSET;
+    let page = (crate::smp::TRAMPOLINE_PA + off) as *mut u8;
+    // SAFETY: the low trampoline page is reserved and mapped through the direct map.
+    unsafe {
+        core::ptr::write_bytes(page, 0, 4096);
+        let src = smp_trampoline_start as *const () as *const u8;
+        let len = (smp_trampoline_end as *const () as usize) - (src as usize);
+        if len > 0x700 {
+            return Err("AP trampoline is too large");
+        }
+        core::ptr::copy_nonoverlapping(src, page, len);
+        // GDT at 0x8800: null, 32-bit code, data, 64-bit code.
+        let gdt = (crate::smp::TRAMPOLINE_PA + 0x800 + off) as *mut u64;
+        gdt.add(0).write_volatile(0);
+        gdt.add(1).write_volatile(0x00CF_9A00_0000_FFFF);
+        gdt.add(2).write_volatile(0x00CF_9200_0000_FFFF);
+        gdt.add(3).write_volatile(0x00AF_9A00_0000_FFFF);
+        // GDTR at 0x87F0: limit 31 (four descriptors), base 0x8800.
+        let gdtr = (crate::smp::TRAMPOLINE_PA + 0x7F0 + off) as *mut u8;
+        gdtr.write_volatile(31);
+        gdtr.add(1).write_volatile(0);
+        gdtr.add(2).write_volatile(0x00);
+        gdtr.add(3).write_volatile(0x88);
+        gdtr.add(4).write_volatile(0x00);
+        gdtr.add(5).write_volatile(0x00);
+        // Mailbox at 0x8F00: CR3, stack, entry, cpu.
+        let mb = (crate::smp::MAILBOX_PA + off) as *mut u64;
+        mb.add(0).write_volatile(crate::paging::kernel_root());
+        mb.add(1).write_volatile(stack);
+        mb.add(2).write_volatile(ap_entry as *const () as u64);
+        mb.add(3).write_volatile(cpu as u64);
+    }
+    apic::send_init(hw_id);
+    busy_wait_ns(10_000_000);
+    apic::send_startup(hw_id, 0x08);
+    busy_wait_ns(200_000);
+    apic::send_startup(hw_id, 0x08);
+    let start = crate::time::now();
+    while !crate::smp::is_online(cpu) {
+        if crate::time::now().saturating_sub(start) > 1_000_000_000 {
+            return Err("application CPU did not come online");
+        }
+        core::hint::spin_loop();
+    }
+    Ok(())
+}
+
+fn busy_wait_ns(ns: u64) {
+    let start = crate::time::now();
+    while crate::time::now().saturating_sub(start) < ns {
+        core::hint::spin_loop();
+    }
+}
+
+extern "C" fn ap_entry(cpu: usize) -> ! {
+    crate::smp::set_current_cpu(cpu);
+    // SAFETY: this CPU's slot is exclusive to it and interrupts are masked.
+    unsafe { exceptions::init_exceptions_cpu(cpu) };
+    fp_enable();
+    let _ = init_user_mode();
+    if let Err(why) = apic::init_ap(cpu) {
+        crate::log::serial_line(format_args!("cpu {cpu}: APIC init failed ({why})"));
+        halt_forever();
+    }
+    crate::smp::mark_online(cpu);
+    enable_interrupts();
+    crate::weave::ap_idle_loop()
+}
+
+unsafe extern "C" {
+    fn smp_trampoline_start();
+    fn smp_trampoline_end();
+}
+
+global_asm!(
+    ".section .rodata.smp_trampoline, \"ax\", @progbits",
+    ".globl smp_trampoline_start",
+    ".globl smp_trampoline_end",
+    ".code16",
+    "smp_trampoline_start:",
+    "cli",
+    "cld",
+    "xor ax, ax",
+    "mov ds, ax",
+    "mov es, ax",
+    "mov ss, ax",
+    "mov sp, 0x7000",
+    "lgdt [0x87F0]",
+    "mov eax, cr0",
+    "or eax, 1",
+    "mov cr0, eax",
+    ".byte 0xEA",
+    ".word 0x8000 + (smp_trampoline_pm - smp_trampoline_start)",
+    ".word 0x08",
+    ".code32",
+    "smp_trampoline_pm:",
+    "mov ax, 0x10",
+    "mov ds, ax",
+    "mov es, ax",
+    "mov ss, ax",
+    "mov eax, cr4",
+    "or eax, 0x20",
+    "mov cr4, eax",
+    "mov ecx, 0xC0000080",
+    "rdmsr",
+    "xor edx, edx",
+    "or eax, 0x900",
+    "wrmsr",
+    "mov eax, [0x8F00]",
+    "mov cr3, eax",
+    "mov eax, cr0",
+    "or eax, 0x80010000",
+    "mov cr0, eax",
+    ".byte 0xEA",
+    ".long 0x8000 + (smp_trampoline_lm - smp_trampoline_start)",
+    ".word 0x18",
+    ".code64",
+    "smp_trampoline_lm:",
+    "mov ax, 0x10",
+    "mov ds, ax",
+    "mov es, ax",
+    "mov ss, ax",
+    "mov rsp, [0x8F08]",
+    "mov rdi, [0x8F18]",
+    "mov rax, [0x8F10]",
+    "jmp rax",
+    "smp_trampoline_end:",
+    ".code64",
+);
+
 /// Flushes the TLB for one page.
 pub fn invalidate_page(va: u64) {
     // SAFETY: invlpg on an identity-mapped address only drops a translation.

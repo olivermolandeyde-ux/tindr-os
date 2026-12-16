@@ -133,6 +133,12 @@ pub fn boot_reservations(bi: &BootInfo, dt: Option<PhysRange>) -> ([PhysRange; 1
         base: 0,
         size: FRAME_SIZE,
     });
+    // The x86-64 AP startup trampoline and mailbox live in one low page (M5).
+    #[cfg(target_arch = "x86_64")]
+    push(PhysRange {
+        base: crate::smp::TRAMPOLINE_PA,
+        size: FRAME_SIZE,
+    });
     push(PhysRange {
         base: bi.kernel_image.base,
         size: bi.kernel_image.size,

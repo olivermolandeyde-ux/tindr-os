@@ -18,6 +18,7 @@ mod phys;
 mod power;
 mod screen;
 mod selftest;
+mod smp;
 mod sync;
 mod time;
 mod trap;
@@ -233,6 +234,11 @@ fn dispatch(bi: &BootInfo) -> ! {
         .or_else(|| dt_console(bi, &mem));
 
     let timer = time::init(bi, acpi.as_ref(), &mem);
+    if timer.is_ok()
+        && let Err(why) = smp::init(bi, acpi.as_ref(), &mem)
+    {
+        log::serial_line(format_args!("smp: {why}"));
+    }
     match &timer {
         Ok(_) => arch::enable_interrupts(),
         Err(why) => kprintln!("timer: failed ({why})"),

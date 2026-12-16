@@ -299,6 +299,217 @@ pub fn kernel_sp() -> u64 {
     sp
 }
 
+/// Reads this CPU's index from TPIDR_EL1.
+pub fn cpu_index() -> usize {
+    if !crate::smp::ready() {
+        return 0;
+    }
+    let v: u64;
+    // SAFETY: reading TPIDR_EL1 has no side effects.
+    unsafe { asm!("mrs {v}, tpidr_el1", v = out(reg) v, options(nomem, nostack)) };
+    v as usize
+}
+
+/// Stores `cpu` in TPIDR_EL1.
+pub fn set_current_cpu(cpu: usize) {
+    // SAFETY: TPIDR_EL1 is ours to use for per-CPU state at EL1.
+    unsafe { asm!("msr tpidr_el1, {}", in(reg) cpu as u64, options(nomem, nostack)) };
+}
+
+/// This CPU's MPIDR_EL1.
+pub fn mpidr() -> u64 {
+    let v: u64;
+    // SAFETY: reading MPIDR_EL1 has no side effects.
+    unsafe { asm!("mrs {v}, mpidr_el1", v = out(reg) v, options(nomem, nostack)) };
+    v
+}
+
+/// Sends SGI `vector` to `cpu`.
+pub fn send_ipi(cpu: usize, vector: u8) {
+    gic::send_ipi(cpu, vector);
+}
+
+fn read_sysreg(op: &'static str) -> u64 {
+    let v: u64;
+    // SAFETY: reading an EL1 system register has no side effects.
+    unsafe {
+        match op {
+            "tcr" => asm!("mrs {v}, tcr_el1", v = out(reg) v, options(nomem, nostack)),
+            "mair" => asm!("mrs {v}, mair_el1", v = out(reg) v, options(nomem, nostack)),
+            _ => v = 0,
+        }
+    }
+    v
+}
+
+unsafe fn psci_cpu_on(mpidr: u64, entry: u64, context: u64) -> i64 {
+    let ret: i64;
+    if crate::smp::psci_uses_smc() {
+        // SAFETY: PSCI CPU_ON through the SMC conduit named by the device tree.
+        unsafe {
+            asm!(
+                "smc #0",
+                inout("x0") 0xC400_0003u64 => ret,
+                in("x1") mpidr,
+                in("x2") entry,
+                in("x3") context,
+                options(nostack),
+            );
+        }
+    } else {
+        // SAFETY: PSCI CPU_ON through the HVC conduit (QEMU virt default).
+        unsafe {
+            asm!(
+                "hvc #0",
+                inout("x0") 0xC400_0003u64 => ret,
+                in("x1") mpidr,
+                in("x2") entry,
+                in("x3") context,
+                options(nostack),
+            );
+        }
+    }
+    ret
+}
+
+/// Copies the AP trampoline into low memory and starts `cpu` with PSCI CPU_ON.
+pub fn bring_up_ap(cpu: usize, hw_id: u64) -> Result<(), &'static str> {
+    if cpu == 0 || cpu >= crate::smp::MAX_CPUS {
+        return Err("invalid application CPU index");
+    }
+    let stack = crate::weave::idle_stack_top(cpu);
+    if stack == 0 {
+        return Err("no idle stack for the application CPU");
+    }
+    let (_ttbr0, ttbr1) = crate::paging::kernel_roots();
+    let tcr = read_sysreg("tcr");
+    let mair = read_sysreg("mair");
+    let frame = crate::memory::alloc_raw_frame().ok_or("no frame for the AP trampoline")?;
+    let root = build_identity_root(frame)?;
+    let page = crate::paging::kpa(frame) as *mut u8;
+    // SAFETY: the trampoline frame is ours and mapped through the direct map.
+    unsafe {
+        core::ptr::write_bytes(page, 0, 4096);
+        let src = smp_trampoline_start as *const () as *const u8;
+        let len = (smp_trampoline_end as *const () as usize) - (src as usize);
+        if len > 0x700 {
+            return Err("AP trampoline is too large");
+        }
+        core::ptr::copy_nonoverlapping(src, page, len);
+        // Clean the data cache lines covering the trampoline before the AP fetches it.
+        let mut a = page as usize;
+        let end = a + len;
+        while a < end {
+            asm!("dc cvau, {}", in(reg) a, options(nostack));
+            a += 64;
+        }
+        let mb = crate::paging::kpa(frame + crate::smp::MAILBOX_OFF) as *mut u64;
+        mb.add(0).write_volatile(root);
+        mb.add(1).write_volatile(ttbr1);
+        mb.add(2).write_volatile(tcr);
+        mb.add(3).write_volatile(mair);
+        mb.add(4).write_volatile(stack);
+        mb.add(5).write_volatile(ap_entry as *const () as u64);
+        asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nostack));
+    }
+    // SAFETY: PSCI CPU_ON is the firmware call that starts an application CPU.
+    let ret = unsafe { psci_cpu_on(hw_id, frame, cpu as u64) };
+    if ret != 0 {
+        return Err("PSCI CPU_ON failed");
+    }
+    let start = crate::time::now();
+    while !crate::smp::is_online(cpu) {
+        if crate::time::now().saturating_sub(start) > 1_000_000_000 {
+            return Err("application CPU did not come online");
+        }
+        core::hint::spin_loop();
+    }
+    Ok(())
+}
+
+/// Builds a four-level identity map for one 4K page: the AP trampoline frame.
+fn build_identity_root(pa: u64) -> Result<u64, &'static str> {
+    let l0 = crate::memory::alloc_raw_frame().ok_or("no frame for AP page tables")?;
+    let l1 = crate::memory::alloc_raw_frame().ok_or("no frame for AP page tables")?;
+    let l2 = crate::memory::alloc_raw_frame().ok_or("no frame for AP page tables")?;
+    let l3 = crate::memory::alloc_raw_frame().ok_or("no frame for AP page tables")?;
+    for p in [l0, l1, l2, l3] {
+        // SAFETY: each frame is freshly allocated and mapped in the direct map.
+        unsafe { core::ptr::write_bytes(crate::paging::kpa(p) as *mut u8, 0, 4096) };
+    }
+    let table = 0b11u64;
+    let put = |slot: u64, value: u64| {
+        // SAFETY: slot points inside one of the freshly allocated table frames.
+        unsafe { (crate::paging::kpa(slot) as *mut u64).write_volatile(value) };
+    };
+    let i0 = (pa >> 39) & 0x1ff;
+    let i1 = (pa >> 30) & 0x1ff;
+    let i2 = (pa >> 21) & 0x1ff;
+    let i3 = (pa >> 12) & 0x1ff;
+    put(l0 + i0 * 8, l1 | table);
+    put(l1 + i1 * 8, l2 | table);
+    put(l2 + i2 * 8, l3 | table);
+    // 4K page: valid, attr 0 normal, EL1 RW, inner shareable, AF, UXN.
+    let leaf = pa | 0b11 | (1 << 10) | (3 << 8) | (1 << 54);
+    put(l3 + i3 * 8, leaf);
+    Ok(l0)
+}
+
+extern "C" fn ap_entry(cpu: usize) -> ! {
+    crate::smp::set_current_cpu(cpu);
+    crate::paging::switch_to_kernel_low();
+    // SAFETY: this CPU's vector table and per-CPU state are exclusive to it.
+    unsafe { exceptions::init_exceptions() };
+    fp_enable();
+    if let Err(why) = gic::init_ap(cpu) {
+        crate::log::serial_line(format_args!("cpu {cpu}: GIC init failed ({why})"));
+        halt_forever();
+    }
+    crate::smp::mark_online(cpu);
+    enable_interrupts();
+    crate::weave::ap_idle_loop()
+}
+
+unsafe extern "C" {
+    fn smp_trampoline_start();
+    fn smp_trampoline_end();
+}
+
+global_asm!(
+    ".section .rodata.smp_trampoline, \"ax\", @progbits",
+    ".globl smp_trampoline_start",
+    ".globl smp_trampoline_end",
+    "smp_trampoline_start:",
+    "mov x19, x0",
+    "adr x2, smp_trampoline_start",
+    "add x2, x2, #0x800",
+    "ldr x0, [x2, #0]",
+    "msr ttbr0_el1, x0",
+    "ldr x0, [x2, #8]",
+    "msr ttbr1_el1, x0",
+    "ldr x0, [x2, #16]",
+    "msr tcr_el1, x0",
+    "ldr x0, [x2, #24]",
+    "msr mair_el1, x0",
+    "isb",
+    "tlbi vmalle1",
+    "dsb ish",
+    "isb",
+    "mrs x0, sctlr_el1",
+    "orr x0, x0, #(1 << 0)",
+    "orr x0, x0, #(1 << 2)",
+    "orr x0, x0, #(1 << 12)",
+    "bic x0, x0, #(1 << 1)",
+    "msr sctlr_el1, x0",
+    "isb",
+    "ldr x0, [x2, #32]",
+    "mov sp, x0",
+    "ldr x1, [x2, #40]",
+    "mov x0, x19",
+    "br x1",
+    "smp_trampoline_end:",
+);
+
 /// Flushes the TLB for one page.
 pub fn invalidate_page(_va: u64) {
     let el = mmu::current_el();

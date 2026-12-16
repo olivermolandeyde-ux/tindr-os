@@ -226,6 +226,11 @@ fn real_qemu_virt_tree() {
     assert_eq!(timer.hypervisor, Some(26));
     assert!(timer.always_on);
     assert_eq!(timer.clock_frequency, None);
+    assert_eq!(f.psci_method().unwrap(), Some(PsciMethod::Hvc));
+    let mut cpus = [0u64; 8];
+    let n = f.cpu_mpidrs(&mut cpus).unwrap();
+    assert_eq!(n, 2);
+    assert_eq!(cpus[..n], [0, 1]);
 }
 
 fn gic_v3_and_timer() -> Vec<u8> {

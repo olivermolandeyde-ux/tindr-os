@@ -85,6 +85,7 @@ impl Pages for KernelPages {
 static HIGHER_HALF: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 static EARLY_BI: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static KERNEL_ROOT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static KERNEL_HIGH_ROOT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// Virtual address the kernel uses to touch physical frame `pa`.
 pub fn kpa(pa: u64) -> u64 {
@@ -185,6 +186,27 @@ pub fn switch(
     }
 
     map_kernel_segments(&mut tables, bi)?;
+    // The x86-64 AP startup trampoline runs from low physical memory before paging is on.
+    // Drop any large identity leaf that covers it so the page can be executable.
+    #[cfg(target_arch = "x86_64")]
+    {
+        unmap_window(
+            &mut tables.low,
+            crate::smp::TRAMPOLINE_PA,
+            crate::smp::TRAMPOLINE_PA + PAGE_4K,
+        );
+        map_ok(
+            &mut tables,
+            crate::smp::TRAMPOLINE_PA,
+            PAGE_4K,
+            Flags {
+                write: true,
+                execute: true,
+                user: false,
+                device: false,
+            },
+        )?;
+    }
 
     if !bi.framebuffer.memory.is_empty() {
         declare(bi.framebuffer.memory.base, bi.framebuffer.memory.size);
@@ -207,6 +229,7 @@ pub fn switch(
     // active until this call.
     unsafe { crate::arch::activate_own_tables(low_root, high_root)? };
     KERNEL_ROOT.store(low_root, core::sync::atomic::Ordering::Release);
+    KERNEL_HIGH_ROOT.store(high_root, core::sync::atomic::Ordering::Release);
     EARLY_BI.store(
         bi as *const BootInfo as u64,
         core::sync::atomic::Ordering::Release,
@@ -800,6 +823,20 @@ pub fn map_mmio(base: u64, size: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Physical roots of the kernel's own page tables: (low/TTBR0, high/TTBR1).
+#[cfg(target_arch = "aarch64")]
+pub fn kernel_roots() -> (u64, u64) {
+    (
+        KERNEL_ROOT.load(core::sync::atomic::Ordering::Acquire),
+        KERNEL_HIGH_ROOT.load(core::sync::atomic::Ordering::Acquire),
+    )
+}
+
+/// Physical root of the low half (CR3 on x86-64, TTBR0 on AArch64).
+pub fn kernel_root() -> u64 {
+    KERNEL_ROOT.load(core::sync::atomic::Ordering::Acquire)
+}
+
 /// The start of the user half used in M3 (well above the identity map of RAM,
 /// still a canonical low / TTBR0 address).
 pub const USER_BASE: u64 = 0x0000_0040_0000_0000;
@@ -842,7 +879,7 @@ pub fn map_user_space(
             .ok_or("address space is not live")?;
         map_user_in(mapper, va, pa, len, flags)?;
     }
-    if CURRENT.load(core::sync::atomic::Ordering::Acquire) == space {
+    if current_space() == space {
         let mut a = va;
         let end = va + len;
         while a < end {
@@ -874,7 +911,7 @@ pub fn unmap_user_page(space: usize, va: u64) -> Result<(), &'static str> {
             .unmap(va)
             .map_err(|_| "could not unmap a user page")?;
     }
-    if CURRENT.load(core::sync::atomic::Ordering::Acquire) == space {
+    if current_space() == space {
         crate::arch::invalidate_page(va);
     }
     Ok(())
@@ -907,7 +944,12 @@ struct SpaceTable {
 static SPACES: crate::sync::SpinLock<SpaceTable> = crate::sync::SpinLock::new(SpaceTable {
     slots: [const { None }; MAX_SPACES],
 });
-static CURRENT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static CURRENT: [core::sync::atomic::AtomicUsize; crate::smp::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicUsize::new(0) }; crate::smp::MAX_CPUS];
+
+fn current_space() -> usize {
+    CURRENT[crate::smp::current_cpu()].load(core::sync::atomic::Ordering::Acquire)
+}
 
 /// A new user address space. Kernel mappings are shared; the user half is private (D55).
 pub fn fork_space() -> Result<usize, &'static str> {
@@ -967,7 +1009,8 @@ fn encode_table(pa: u64) -> u64 {
 
 /// Loads the address space. Space 0 is the kernel tables installed at boot.
 pub fn activate(space: usize) {
-    if CURRENT.load(core::sync::atomic::Ordering::Acquire) == space {
+    let cpu = crate::smp::current_cpu();
+    if CURRENT[cpu].load(core::sync::atomic::Ordering::Acquire) == space {
         return;
     }
     let root = if space == 0 {
@@ -983,7 +1026,7 @@ pub fn activate(space: usize) {
         return;
     }
     crate::arch::switch_address_space(root);
-    CURRENT.store(space, core::sync::atomic::Ordering::Release);
+    CURRENT[cpu].store(space, core::sync::atomic::Ordering::Release);
 }
 
 /// Whether `va` is a leaf in `space` (software walk, not the hardware TLB).
@@ -1021,6 +1064,13 @@ pub fn map_kernel_stack(index: usize) -> Result<u64, &'static str> {
         return Err("kernel stack page is not mapped");
     }
     Ok(base + KSTACK_BYTES)
+}
+
+/// AArch64: after an AP trampoline ran on its own tiny identity map, switch
+/// TTBR0 back to the kernel's low root.
+#[cfg(target_arch = "aarch64")]
+pub fn switch_to_kernel_low() {
+    crate::arch::switch_address_space(kernel_root());
 }
 
 fn map_kernel(va: u64, pa: u64, len: u64) -> Result<(), &'static str> {
@@ -1065,7 +1115,7 @@ fn user_access(va: u64, len: u64, write: bool) -> bool {
         Some(e) if e <= USER_BASE + USER_SPAN => e,
         _ => return false,
     };
-    let space = CURRENT.load(core::sync::atomic::Ordering::Acquire);
+    let space = current_space();
     let mut a = va & !0xfff;
     while a < end {
         let translated = if space == 0 {
@@ -1102,8 +1152,8 @@ pub fn is_kernel_stack_guard(va: u64) -> bool {
     let off = va - KSTACK_BASE;
     let index = off / KSTACK_STRIDE;
     let within = off % KSTACK_STRIDE;
-    // Weave stacks are `0..MAX_WEAVES`. The idle stack is the next slot.
-    index <= tindr_sched::MAX_WEAVES as u64 && within < PAGE_4K
+    // Weave stacks are `0..MAX_WEAVES`; each CPU has an idle stack after them.
+    index <= (tindr_sched::MAX_WEAVES + crate::smp::MAX_CPUS - 1) as u64 && within < PAGE_4K
 }
 
 /// Copies `bytes` into a physical frame through the identity (RAM stays identity-mapped).
@@ -1276,6 +1326,11 @@ fn lift_kernel_relocs(bi: &BootInfo) -> Result<u32, &'static str> {
         return Err("kernel image has no relative relocations");
     }
     Ok(n)
+}
+
+/// Called from the IPI handler for a TLB shootdown request (M5 T7).
+pub fn on_tlb_ipi(_vector: u8) {
+    // Filled in with the shootdown protocol in T7.
 }
 
 /// Logs a one-line summary used by `test=kernel-boot` and the paging test.

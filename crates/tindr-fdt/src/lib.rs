@@ -101,6 +101,13 @@ pub struct InterruptController {
     pub interrupt_cells: u32,
 }
 
+/// The conduit PSCI calls use on this machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PsciMethod {
+    Hvc,
+    Smc,
+}
+
 /// The ARM generic timer, with GSIVs in DT order (secure, non-secure, virtual, hypervisor).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ArmTimer {
@@ -433,6 +440,66 @@ impl<'a> Fdt<'a> {
             Ok(())
         })?;
         Ok(found)
+    }
+
+    /// The PSCI conduit named by a `/psci` node (`method = "hvc"` or `"smc"`).
+    pub fn psci_method(&self) -> Result<Option<PsciMethod>, Error> {
+        let mut found = None;
+        self.walk(|node| {
+            if found.is_some() {
+                return Ok(());
+            }
+            if !(self.compatible_has(node, "arm,psci-1.0")?
+                || self.compatible_has(node, "arm,psci-0.2")?
+                || self.compatible_has(node, "arm,psci")?)
+            {
+                return Ok(());
+            }
+            let method = self.prop(node, "method")?.and_then(cstr);
+            found = match method {
+                Some("hvc") => Some(PsciMethod::Hvc),
+                Some("smc") => Some(PsciMethod::Smc),
+                _ => None,
+            };
+            Ok(())
+        })?;
+        Ok(found)
+    }
+
+    /// The MPIDR of every enabled CPU node (`device_type = "cpu"`), in tree order.
+    /// Returns how many were written to `out`; extra CPUs are ignored.
+    pub fn cpu_mpidrs(&self, out: &mut [u64]) -> Result<usize, Error> {
+        let mut n = 0usize;
+        self.walk(|node| {
+            if n >= out.len() {
+                return Ok(());
+            }
+            let is_cpu = self
+                .prop(node, "device_type")?
+                .and_then(cstr)
+                .is_some_and(|s| s == "cpu");
+            if !is_cpu {
+                return Ok(());
+            }
+            if let Some(status) = self.prop(node, "status")?.and_then(cstr)
+                && status != "okay"
+                && status != "ok"
+            {
+                return Ok(());
+            }
+            let Some(raw) = self.prop(node, "reg")? else {
+                return Ok(());
+            };
+            let Some(mpidr) = cells(raw, node.address_cells, 0) else {
+                return Ok(());
+            };
+            if !out[..n].contains(&mpidr) {
+                out[n] = mpidr;
+                n += 1;
+            }
+            Ok(())
+        })?;
+        Ok(n)
     }
 
     /// The ARM generic timer node (`arm,armv8-timer` / `arm,armv7-timer`), if any.

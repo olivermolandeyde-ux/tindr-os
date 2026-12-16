@@ -11,7 +11,8 @@ use crate::arch::apic;
 #[cfg(target_arch = "aarch64")]
 use crate::arch::gic;
 
-static TICKS: AtomicU64 = AtomicU64::new(0);
+static TICKS: [AtomicU64; crate::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 static EPOCH_HW: AtomicU64 = AtomicU64::new(0);
 static HZ: AtomicU64 = AtomicU64::new(0);
 
@@ -66,13 +67,14 @@ static FROM_DT: AtomicU64 = AtomicU64::new(0);
 
 /// Called from the architecture IRQ stub on each timer interrupt.
 pub fn on_tick() {
-    TICKS.fetch_add(1, Ordering::Relaxed);
+    let cpu = crate::smp::current_cpu();
+    TICKS[cpu].fetch_add(1, Ordering::Relaxed);
     crate::weave::on_tick();
 }
 
-/// Periodic ticks since the timer was started (1 kHz).
+/// Periodic ticks since the timer was started (1 kHz) on this CPU.
 pub fn tick_count() -> u64 {
-    TICKS.load(Ordering::Relaxed)
+    TICKS[crate::smp::current_cpu()].load(Ordering::Relaxed)
 }
 
 /// The reference clock, once `init` has picked it (used by the tick to re-arm).
@@ -123,7 +125,7 @@ pub fn init(
         X86_CLOCK.set(setup.clock);
         HZ.store(hz, Ordering::Release);
         EPOCH_HW.store(apic::clock_read(setup.clock), Ordering::Release);
-        TICKS.store(0, Ordering::Release);
+        TICKS[0].store(0, Ordering::Release);
         crate::kprintln!("interrupt: local APIC at {:#x}, 8259 masked", setup.lapic);
         crate::kprintln!("timer: LAPIC 1 kHz tick, reference {clock_name} {hz} Hz");
         let _ = setup.ticks_per_period;
@@ -144,7 +146,7 @@ pub fn init(
         let src = if setup.from_dt { "device tree" } else { "ACPI" };
         HZ.store(setup.freq, Ordering::Release);
         EPOCH_HW.store(crate::arch::ticks(), Ordering::Release);
-        TICKS.store(0, Ordering::Release);
+        TICKS[0].store(0, Ordering::Release);
         FROM_DT.store(u64::from(setup.from_dt), Ordering::Release);
         // Stable wording on screen (D49); the host-dependent details go to serial.
         crate::kprintln!("interrupt: GIC online ({src})");

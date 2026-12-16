@@ -34,11 +34,14 @@ const GICR_WAKER_CHILDREN: u32 = 1 << 2;
 
 const SPURIOUS: u32 = 1023;
 
+static GICD_BASE: AtomicU64 = AtomicU64::new(0);
 static GICC_BASE: AtomicU64 = AtomicU64::new(0);
+static GICR_BASE: AtomicU64 = AtomicU64::new(0);
 static GIC_VERSION: AtomicU32 = AtomicU32::new(0);
 static TIMER_GSIV: AtomicU32 = AtomicU32::new(0);
 static TIMER_PERIOD: AtomicU64 = AtomicU64::new(0);
-static LAST_CVAL: AtomicU64 = AtomicU64::new(0);
+static LAST_CVAL: [AtomicU64; crate::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 
 #[derive(Debug, Clone, Copy)]
 pub struct Setup {
@@ -172,9 +175,9 @@ fn enable_ppi_v2(gicd: u64, gicc: u64, gsiv: u32) {
     write32(gicc, GICC_CTLR, GICC_CTLR_ENABLE);
 }
 
-fn gicr_for_this_cpu(redist: u64) -> u64 {
+fn gicr_for_cpu(redist: u64, cpu: usize) -> u64 {
     // QEMU virt puts CPU 0 first in the redistributor region (128 KiB per CPU).
-    redist
+    redist + cpu as u64 * 0x2_0000
 }
 
 fn msr_sys(op: &'static str, value: u64) {
@@ -226,10 +229,9 @@ fn enable_sre() {
     unsafe { asm!("isb", options(nomem, nostack)) };
 }
 
-fn enable_ppi_v3(gicd: u64, redist: u64, gsiv: u32) {
+fn enable_ppi_v3(gicd: u64, redist: u64, gsiv: u32, cpu: usize) {
     enable_sre();
-    let rd = gicr_for_this_cpu(redist);
-    crate::paging::map_mmio(rd, 0x2_0000).ok();
+    let rd = gicr_for_cpu(redist, cpu);
     // Wake the redistributor.
     write32(rd, GICR_WAKER, read32(rd, GICR_WAKER) & !GICR_WAKER_SLEEP);
     for _ in 0..100_000 {
@@ -250,7 +252,7 @@ fn enable_ppi_v3(gicd: u64, redist: u64, gsiv: u32) {
         let shift = (gsiv % 16) * 2;
         write32(rd, GICR_ICFGR1, read32(rd, GICR_ICFGR1) & !(0b11 << shift));
     }
-    write32(rd, GICR_ISENABLER0, bit);
+    write32(rd, GICR_ISENABLER0, bit | 1);
     write32(
         gicd,
         GICD_CTLR,
@@ -319,21 +321,103 @@ fn program_timer(freq: u64, gsiv: u32) -> Result<u64, &'static str> {
     // Compare-value, not TVAL: a late IRQ must not stretch the period, or the
     // tick count drifts from CNTVCT (visible under TCG).
     let cval = crate::arch::ticks().saturating_add(period);
-    LAST_CVAL.store(cval, Ordering::Release);
+    LAST_CVAL[0].store(cval, Ordering::Release);
     write_cval(gsiv, cval);
     write_ctl(gsiv, 1);
     Ok(period)
 }
 
 fn rearm() {
+    let cpu = crate::smp::current_cpu();
     let period = TIMER_PERIOD.load(Ordering::Acquire);
     let gsiv = TIMER_GSIV.load(Ordering::Acquire);
     // Deadlines advance by exactly one period. A deadline already in the past fires
     // again at once, so ticks delayed by a long masked section are delivered back to
     // back instead of dropped (the same rule as the x86-64 tick, D47).
-    let next = LAST_CVAL.load(Ordering::Acquire).saturating_add(period);
-    LAST_CVAL.store(next, Ordering::Release);
+    let next = LAST_CVAL[cpu]
+        .load(Ordering::Acquire)
+        .saturating_add(period);
+    LAST_CVAL[cpu].store(next, Ordering::Release);
     write_cval(gsiv, next);
+}
+
+/// Enables the GIC CPU interface and the 1 kHz timer on an application CPU.
+pub fn init_ap(cpu: usize) -> Result<(), &'static str> {
+    let version = GIC_VERSION.load(Ordering::Acquire);
+    let gicd = GICD_BASE.load(Ordering::Acquire);
+    if version == 0 || gicd == 0 {
+        return Err("GIC is not initialised");
+    }
+    if version >= 3 {
+        let redist = GICR_BASE.load(Ordering::Acquire);
+        let rd = gicr_for_cpu(redist, cpu);
+        enable_sre();
+        write32(rd, GICR_WAKER, read32(rd, GICR_WAKER) & !GICR_WAKER_SLEEP);
+        for _ in 0..100_000 {
+            if read32(rd, GICR_WAKER) & GICR_WAKER_CHILDREN == 0 {
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        write32(rd, GICR_IGROUPR0, read32(rd, GICR_IGROUPR0) | 1);
+        write32(
+            rd,
+            GICR_IPRIORITY,
+            (read32(rd, GICR_IPRIORITY) & !0xFF) | 0x80,
+        );
+        write32(rd, GICR_ISENABLER0, 1);
+        write32(
+            gicd,
+            GICD_CTLR,
+            GICD_CTLR_ARE_NS | GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ENABLE,
+        );
+        msr_sys("icc_pmr", 0xFF);
+        msr_sys("icc_bpr1", 0);
+        msr_sys("icc_ctlr", 0);
+        msr_sys("icc_igrpen1", 1);
+        // SAFETY: the ICC_* writes above must be visible before we take IRQs.
+        unsafe { asm!("isb", options(nomem, nostack)) };
+    } else {
+        let gicc = GICC_BASE.load(Ordering::Acquire);
+        if gicc == 0 {
+            return Err("GICv2 CPU interface is not initialised");
+        }
+        // SGI 0 is enabled once in the distributor; the CPU interface is banked.
+        write32(gicd, GICD_ISENABLER, 1);
+        write32(gicc, GICC_PMR, 0xFF);
+        write32(gicc, GICC_BPR, 0);
+        write32(gicc, GICC_CTLR, GICC_CTLR_ENABLE);
+    }
+    let period = TIMER_PERIOD.load(Ordering::Acquire);
+    let gsiv = TIMER_GSIV.load(Ordering::Acquire);
+    if period == 0 || gsiv == 0 {
+        return Err("generic timer is not programmed");
+    }
+    let cval = crate::arch::ticks().saturating_add(period);
+    LAST_CVAL[cpu].store(cval, Ordering::Release);
+    write_cval(gsiv, cval);
+    write_ctl(gsiv, 1);
+    Ok(())
+}
+
+/// Sends SGI `id` to one CPU.
+pub fn send_ipi(cpu: usize, id: u8) {
+    let version = GIC_VERSION.load(Ordering::Acquire);
+    if version >= 3 {
+        let val = ((1u64 << cpu) << 16) | u64::from(id & 0xF);
+        // SAFETY: writing ICC_SGI1R_EL1 generates an SGI to the target CPU.
+        unsafe {
+            asm!("msr icc_sgi1r_el1, {}", in(reg) val, options(nomem, nostack));
+            asm!("isb", options(nomem, nostack));
+        }
+    } else {
+        let gicd = GICD_BASE.load(Ordering::Acquire);
+        if gicd == 0 {
+            return;
+        }
+        let val = (1u32 << (16 + cpu)) | u32::from(id & 0xF);
+        write32(gicd, 0xF00, val);
+    }
 }
 
 /// Identifies the GIC and generic timer from ACPI or the device tree, enables the
@@ -358,11 +442,12 @@ pub fn init<M: PhysMem>(
     crate::paging::map_mmio(
         second,
         if kind == GicKind::V3 {
-            0x2_0000
+            0x2_0000 * crate::smp::MAX_CPUS as u64
         } else {
             0x2000
         },
     )?;
+    GICD_BASE.store(gicd, Ordering::Release);
 
     let (gsiv, freq_override) = if let Some(a) = acpi
         && let Some(g) = timer_from_gtdt(a)
@@ -384,10 +469,18 @@ pub fn init<M: PhysMem>(
             GICC_BASE.store(second, Ordering::Release);
             GIC_VERSION.store(2, Ordering::Release);
             enable_ppi_v2(gicd, second, gsiv);
+            // SGI 0 (IPI) for every CPU; the distributor is shared.
+            write32(
+                gicd,
+                GICD_IPRIORITY,
+                (read32(gicd, GICD_IPRIORITY) & !0xFF) | 0x80,
+            );
+            write32(gicd, GICD_ISENABLER, 1);
         }
         GicKind::V3 => {
+            GICR_BASE.store(second, Ordering::Release);
             GIC_VERSION.store(3, Ordering::Release);
-            enable_ppi_v3(gicd, second, gsiv);
+            enable_ppi_v3(gicd, second, gsiv, 0);
         }
     }
     program_timer(freq, gsiv)?;
@@ -434,6 +527,11 @@ pub fn handle_irq() -> bool {
     if id == TIMER_GSIV.load(Ordering::Acquire) {
         rearm();
         crate::time::on_tick();
+        eoi(iar);
+        return true;
+    }
+    if id < 16 {
+        crate::smp::on_ipi(id as u8);
         eoi(iar);
         return true;
     }

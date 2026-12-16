@@ -166,7 +166,7 @@ impl Arch {
             other => other.name(),
         };
         [
-            "-machine", machine, "-accel", accel_arg, "-cpu", cpu, "-m", "512M", "-smp", "2",
+            "-machine", machine, "-accel", accel_arg, "-cpu", cpu, "-m", "512M", "-smp", "4",
         ]
         .iter()
         .map(|s| s.to_string())

@@ -34,7 +34,7 @@ struct Tss {
 #[repr(C, align(16))]
 struct Ist([u8; 16 * 1024]);
 
-static mut TSS: Tss = Tss {
+const EMPTY_TSS: Tss = Tss {
     reserved0: 0,
     rsp: [0; 3],
     reserved1: 0,
@@ -43,19 +43,23 @@ static mut TSS: Tss = Tss {
     reserved3: 0,
     iomap_base: 104,
 };
+static mut TSS: [Tss; crate::smp::MAX_CPUS] = [EMPTY_TSS; crate::smp::MAX_CPUS];
 
-static mut IST_STACK: Ist = Ist([0; 16 * 1024]);
+static mut IST_STACK: [Ist; crate::smp::MAX_CPUS] =
+    [const { Ist([0; 16 * 1024]) }; crate::smp::MAX_CPUS];
 /// Separate stack for NMI, so a non-maskable interrupt during `syscall` entry
 /// (while RSP is still the user stack) cannot run on that stack (D63).
-static mut NMI_STACK: Ist = Ist([0; 16 * 1024]);
+static mut NMI_STACK: [Ist; crate::smp::MAX_CPUS] =
+    [const { Ist([0; 16 * 1024]) }; crate::smp::MAX_CPUS];
 static NMI_HITS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-static NMI_SP: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static NMI_SP: [core::sync::atomic::AtomicU64; crate::smp::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 
 /// 7 slots: null, kernel code, kernel data, TSS (two slots), user data, user code.
 #[repr(C, align(8))]
 struct Gdt([u64; 7]);
 
-static mut GDT: Gdt = Gdt([0; 7]);
+static mut GDT: [Gdt; crate::smp::MAX_CPUS] = [const { Gdt([0; 7]) }; crate::smp::MAX_CPUS];
 
 #[repr(C, packed)]
 struct Gdtr {
@@ -505,13 +509,22 @@ fn kva(addr: u64) -> u64 {
 /// Called once on the boot CPU, before any intentional fault and before we leave the
 /// firmware's page tables.
 pub unsafe fn init_exceptions() {
-    // SAFETY: exclusive access on the boot CPU before interrupts are enabled.
-    let tss = unsafe { &mut *core::ptr::addr_of_mut!(TSS) };
-    // SAFETY: exclusive access on the boot CPU before interrupts are enabled.
-    let ist = unsafe { &*core::ptr::addr_of!(IST_STACK) };
+    // SAFETY: forwarded for the boot CPU.
+    unsafe { init_exceptions_cpu(0) }
+}
+
+/// Installs this CPU's GDT, TSS and IST stacks, and loads the shared IDT.
+///
+/// # Safety
+/// Called once per CPU before interrupts are enabled on it.
+pub unsafe fn init_exceptions_cpu(cpu: usize) {
+    // SAFETY: exclusive access to this CPU's slot before its interrupts are enabled.
+    let tss = unsafe { &mut *core::ptr::addr_of_mut!(TSS).cast::<Tss>().add(cpu) };
+    // SAFETY: exclusive access to this CPU's slot.
+    let ist = unsafe { &*core::ptr::addr_of!(IST_STACK).cast::<Ist>().add(cpu) };
     tss.ist[0] = kva(ist.0.as_ptr() as u64) + ist.0.len() as u64;
-    // SAFETY: exclusive access on the boot CPU; the NMI stack is only used by vector 2.
-    let nmi = unsafe { &*core::ptr::addr_of!(NMI_STACK) };
+    // SAFETY: exclusive access to this CPU's NMI stack.
+    let nmi = unsafe { &*core::ptr::addr_of!(NMI_STACK).cast::<Ist>().add(cpu) };
     tss.ist[1] = kva(nmi.0.as_ptr() as u64) + nmi.0.len() as u64;
     tss.iomap_base = core::mem::size_of::<Tss>() as u16;
 
@@ -529,8 +542,8 @@ pub unsafe fn init_exceptions() {
     let data = 0x00AF_9200_0000_FFFF;
     let udev = 0x00AF_F200_0000_FFFF; // user data, DPL 3
     let ucode = 0x00AF_FA00_0000_FFFF; // user code, DPL 3, long
-    // SAFETY: exclusive write of the GDT before `lgdt`.
-    let gdt = unsafe { &mut *core::ptr::addr_of_mut!(GDT) };
+    // SAFETY: exclusive write of this CPU's GDT before `lgdt`.
+    let gdt = unsafe { &mut *core::ptr::addr_of_mut!(GDT).cast::<Gdt>().add(cpu) };
     gdt.0 = [0, code, data, tss_lo, tss_hi, udev, ucode];
 
     let gdtr = Gdtr {
@@ -560,34 +573,36 @@ pub unsafe fn init_exceptions() {
         );
     }
 
-    // SAFETY: exclusive write of the IDT before `lidt`.
+    // SAFETY: the IDT is shared read-only after the boot CPU fills it.
     let idt = unsafe { &mut *core::ptr::addr_of_mut!(IDT) };
-    let fill = |idt: &mut Idt, i: usize, addr: u64, ist: u8| {
-        idt.0[i] = IdtEntry {
-            lo: addr as u16,
-            selector: GDT_CODE,
-            ist,
-            flags: 0x8E, // present, interrupt gate, DPL 0
-            mid: (addr >> 16) as u16,
-            hi: (addr >> 32) as u32,
-            reserved: 0,
+    if cpu == 0 {
+        let fill = |idt: &mut Idt, i: usize, addr: u64, ist: u8| {
+            idt.0[i] = IdtEntry {
+                lo: addr as u16,
+                selector: GDT_CODE,
+                ist,
+                flags: 0x8E, // present, interrupt gate, DPL 0
+                mid: (addr >> 16) as u16,
+                hi: (addr >> 32) as u32,
+                reserved: 0,
+            };
         };
-    };
-    for (i, h) in handlers().into_iter().enumerate() {
-        let ist = if i as u64 == VEC_DOUBLE_FAULT {
-            1
-        } else if i == 2 {
-            2 // NMI
-        } else {
-            0
-        };
-        fill(idt, i, kva(h as *const () as u64), ist);
-    }
-    const IRQ_STUB: u64 = 15;
-    for i in 32..256 {
-        // SAFETY: `irq_stubs` is a block of equal-sized thunks, one per vector 32..255.
-        let addr = kva(irq_stubs as *const () as u64) + (i as u64 - 32) * IRQ_STUB;
-        fill(idt, i, addr, 0);
+        for (i, h) in handlers().into_iter().enumerate() {
+            let ist = if i as u64 == VEC_DOUBLE_FAULT {
+                1
+            } else if i == 2 {
+                2 // NMI
+            } else {
+                0
+            };
+            fill(idt, i, kva(h as *const () as u64), ist);
+        }
+        const IRQ_STUB: u64 = 15;
+        for i in 32..256 {
+            // SAFETY: `irq_stubs` is a block of equal-sized thunks, one per vector 32..255.
+            let addr = kva(irq_stubs as *const () as u64) + (i as u64 - 32) * IRQ_STUB;
+            fill(idt, i, addr, 0);
+        }
     }
     let idtr = Idtr {
         limit: (core::mem::size_of::<Idt>() - 1) as u16,
@@ -655,9 +670,10 @@ pub(super) fn nmi_hits() -> u32 {
 }
 
 pub(super) fn nmi_used_ist() -> Result<(), &'static str> {
-    let sp = NMI_SP.load(core::sync::atomic::Ordering::Acquire);
+    let cpu = crate::smp::current_cpu();
+    let sp = NMI_SP[cpu].load(core::sync::atomic::Ordering::Acquire);
     // SAFETY: the NMI stack is a static the handler just used; we only read its address.
-    let nmi = unsafe { &*core::ptr::addr_of!(NMI_STACK) };
+    let nmi = unsafe { &*core::ptr::addr_of!(NMI_STACK).cast::<Ist>().add(cpu) };
     let base = kva(nmi.0.as_ptr() as u64);
     let top = base + nmi.0.len() as u64;
     if sp >= base && sp < top {
@@ -670,7 +686,7 @@ pub(super) fn nmi_used_ist() -> Result<(), &'static str> {
 extern "C" fn isr_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
     if frame.vector == 2 {
         NMI_HITS.fetch_add(1, core::sync::atomic::Ordering::Release);
-        NMI_SP.store(
+        NMI_SP[crate::smp::current_cpu()].store(
             frame as *mut TrapFrame as u64,
             core::sync::atomic::Ordering::Release,
         );
@@ -1049,20 +1065,14 @@ impl BootCtx {
     }
 }
 
-/// Kernel stack pointer loaded by `syscall_entry` (high alias, empty top).
-#[unsafe(no_mangle)]
-static mut SYSCALL_KERNEL_RSP: u64 = 0;
-/// User RSP stashed by `syscall_entry` until the trap frame is built.
-#[unsafe(no_mangle)]
-static mut SYSCALL_USER_RSP: u64 = 0;
-
 core::arch::global_asm!(
     ".globl syscall_entry",
     "syscall_entry:",
-    "mov [rip + {user_rsp}], rsp",
-    "mov rsp, [rip + {kstack}]",
+    // GS base points at this CPU's PerCpu block: offset 16 = user RSP, 8 = kernel RSP.
+    "mov qword ptr gs:[16], rsp",
+    "mov rsp, qword ptr gs:[8]",
     "push {user_ss}",
-    "push qword ptr [rip + {user_rsp}]",
+    "push qword ptr gs:[16]",
     "push r11",
     "push {user_cs}",
     "push rcx",
@@ -1120,8 +1130,6 @@ core::arch::global_asm!(
     "pop r11",
     "mov rsp, [rsp]",
     "sysretq",
-    user_rsp = sym SYSCALL_USER_RSP,
-    kstack = sym SYSCALL_KERNEL_RSP,
     user_ss = const USER_SS,
     user_cs = const USER_CS,
     syscall = sym syscall_from_stub,
@@ -1186,11 +1194,12 @@ unsafe fn wrmsr(msr: u32, value: u64) {
 
 /// Sets the privilege-change kernel stack (TSS.RSP0) and the `syscall` stack.
 pub fn set_kernel_stack(top: u64) {
-    // SAFETY: boot CPU, interrupts masked or about to enter user mode.
+    let cpu = crate::smp::current_cpu();
+    // SAFETY: this CPU's slot is only written while it is in kernel mode.
     unsafe {
-        (*core::ptr::addr_of_mut!(TSS)).rsp[0] = top;
-        SYSCALL_KERNEL_RSP = top;
+        (*core::ptr::addr_of_mut!(TSS).cast::<Tss>().add(cpu)).rsp[0] = top;
     }
+    crate::smp::set_syscall_kernel_rsp(cpu, top);
 }
 
 pub fn set_user_sp(_sp: u64) {}
