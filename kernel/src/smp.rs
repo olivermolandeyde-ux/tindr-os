@@ -23,6 +23,12 @@ pub const IPI_VECTOR: u8 = 0x31;
 /// SGI number used for reschedule IPIs on AArch64.
 #[cfg(target_arch = "aarch64")]
 pub const IPI_VECTOR: u8 = 0;
+/// Vector used for TLB shootdown IPIs.
+#[cfg(target_arch = "x86_64")]
+pub const TLB_VECTOR: u8 = 0x32;
+/// SGI number used for TLB shootdown on AArch64.
+#[cfg(target_arch = "aarch64")]
+pub const TLB_VECTOR: u8 = 1;
 
 /// Per-CPU data reached through GS on x86-64 and TPIDR_EL1 on AArch64.
 /// The first three fields have fixed offsets used by the x86-64 syscall stub.
@@ -280,8 +286,25 @@ pub fn send_ipi_all_others(vector: u8) {
     }
 }
 
+static AP_TIMERS: AtomicBool = AtomicBool::new(false);
+
+/// Lets idle application CPUs start their per-CPU timers (M5 SMP tests only).
+pub fn enable_ap_timers() {
+    AP_TIMERS.store(true, Ordering::Release);
+    send_ipi_all_others(IPI_VECTOR);
+}
+
+/// Returns whether application CPUs have been asked to start their timers.
+#[cfg(target_arch = "aarch64")]
+pub fn ap_timers_enabled() -> bool {
+    AP_TIMERS.load(Ordering::Acquire)
+}
+
 /// Called from the architecture IRQ stub for an IPI vector.
 pub fn on_ipi(vector: u8) {
-    crate::weave::on_ipi();
-    crate::paging::on_tlb_ipi(vector);
+    if vector == TLB_VECTOR {
+        crate::paging::on_tlb_ipi();
+    } else {
+        crate::weave::on_ipi();
+    }
 }

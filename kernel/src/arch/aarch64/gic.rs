@@ -241,7 +241,7 @@ fn enable_ppi_v3(gicd: u64, redist: u64, gsiv: u32, cpu: usize) {
         core::hint::spin_loop();
     }
     let bit = 1u32 << (gsiv % 32);
-    write32(rd, GICR_IGROUPR0, read32(rd, GICR_IGROUPR0) | bit);
+    write32(rd, GICR_IGROUPR0, read32(rd, GICR_IGROUPR0) | bit | 3);
     let pri_off = GICR_IPRIORITY + (gsiv & !3);
     write32(
         rd,
@@ -252,7 +252,7 @@ fn enable_ppi_v3(gicd: u64, redist: u64, gsiv: u32, cpu: usize) {
         let shift = (gsiv % 16) * 2;
         write32(rd, GICR_ICFGR1, read32(rd, GICR_ICFGR1) & !(0b11 << shift));
     }
-    write32(rd, GICR_ISENABLER0, bit | 1);
+    write32(rd, GICR_ISENABLER0, bit | 3);
     write32(
         gicd,
         GICD_CTLR,
@@ -341,53 +341,37 @@ fn rearm() {
     write_cval(gsiv, next);
 }
 
-/// Enables the GIC CPU interface and the 1 kHz timer on an application CPU.
+/// Enables the GIC CPU interface on an application CPU. The timer interrupt
+/// stays off until [`start_ap_timer`] programs this CPU's generic timer.
 pub fn init_ap(cpu: usize) -> Result<(), &'static str> {
     let version = GIC_VERSION.load(Ordering::Acquire);
     let gicd = GICD_BASE.load(Ordering::Acquire);
     if version == 0 || gicd == 0 {
         return Err("GIC is not initialised");
     }
+    let gsiv = TIMER_GSIV.load(Ordering::Acquire);
+    if TIMER_PERIOD.load(Ordering::Acquire) == 0 || gsiv == 0 {
+        return Err("generic timer is not programmed");
+    }
     if version >= 3 {
         let redist = GICR_BASE.load(Ordering::Acquire);
-        let rd = gicr_for_cpu(redist, cpu);
-        enable_sre();
-        write32(rd, GICR_WAKER, read32(rd, GICR_WAKER) & !GICR_WAKER_SLEEP);
-        for _ in 0..100_000 {
-            if read32(rd, GICR_WAKER) & GICR_WAKER_CHILDREN == 0 {
-                break;
-            }
-            core::hint::spin_loop();
-        }
-        write32(rd, GICR_IGROUPR0, read32(rd, GICR_IGROUPR0) | 1);
-        write32(
-            rd,
-            GICR_IPRIORITY,
-            (read32(rd, GICR_IPRIORITY) & !0xFF) | 0x80,
-        );
-        write32(rd, GICR_ISENABLER0, 1);
-        write32(
-            gicd,
-            GICD_CTLR,
-            GICD_CTLR_ARE_NS | GICD_CTLR_ENABLE_G1NS | GICD_CTLR_ENABLE,
-        );
-        msr_sys("icc_pmr", 0xFF);
-        msr_sys("icc_bpr1", 0);
-        msr_sys("icc_ctlr", 0);
-        msr_sys("icc_igrpen1", 1);
-        // SAFETY: the ICC_* writes above must be visible before we take IRQs.
-        unsafe { asm!("isb", options(nomem, nostack)) };
+        enable_ppi_v3(gicd, redist, gsiv, cpu);
     } else {
         let gicc = GICC_BASE.load(Ordering::Acquire);
         if gicc == 0 {
             return Err("GICv2 CPU interface is not initialised");
         }
-        // SGI 0 is enabled once in the distributor; the CPU interface is banked.
-        write32(gicd, GICD_ISENABLER, 1);
-        write32(gicc, GICC_PMR, 0xFF);
-        write32(gicc, GICC_BPR, 0);
-        write32(gicc, GICC_CTLR, GICC_CTLR_ENABLE);
+        // PPI enable and priority registers are banked per CPU on GICv2: each
+        // CPU must enable its own timer PPI, SGI 0 (reschedule) and SGI 1 (TLB).
+        enable_ppi_v2(gicd, gicc, gsiv);
+        write32(gicd, GICD_ISENABLER, 3);
     }
+    Ok(())
+}
+
+/// Enables the 1 kHz generic timer on an application CPU. Called from the AP
+/// idle loop once an SMP test needs per-CPU ticks.
+pub fn start_ap_timer(cpu: usize) -> Result<(), &'static str> {
     let period = TIMER_PERIOD.load(Ordering::Acquire);
     let gsiv = TIMER_GSIV.load(Ordering::Acquire);
     if period == 0 || gsiv == 0 {
@@ -469,13 +453,14 @@ pub fn init<M: PhysMem>(
             GICC_BASE.store(second, Ordering::Release);
             GIC_VERSION.store(2, Ordering::Release);
             enable_ppi_v2(gicd, second, gsiv);
-            // SGI 0 (IPI) for every CPU; the distributor is shared.
+            // SGI 0 (IPI) and SGI 1 (TLB shootdown) for every CPU; the
+            // distributor is shared.
             write32(
                 gicd,
                 GICD_IPRIORITY,
                 (read32(gicd, GICD_IPRIORITY) & !0xFF) | 0x80,
             );
-            write32(gicd, GICD_ISENABLER, 1);
+            write32(gicd, GICD_ISENABLER, 3);
         }
         GicKind::V3 => {
             GICR_BASE.store(second, Ordering::Release);

@@ -301,6 +301,50 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "smp",
+        payload: Payload::Tindr {
+            cmdline: "test=smp",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "smp-stress",
+        payload: Payload::Tindr {
+            cmdline: "test=smp-stress",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "tlb",
+        payload: Payload::Tindr {
+            cmdline: "test=tlb",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "futex",
+        payload: Payload::Tindr {
+            cmdline: "test=futex",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "elf",
         payload: Payload::Tindr {
             cmdline: "test=elf",

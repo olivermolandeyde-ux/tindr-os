@@ -19,7 +19,8 @@ use crate::sync::IrqSpinLock;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use tindr_paging::{Flags, PAGE_4K};
 use tindr_sched::{
-    MAX_WEAVES, Priority, QUANTUM_TICKS, RunQueue, classify, proves_preemption, stride,
+    MAX_WEAVES, Priority, QUANTUM_TICKS, RunQueue, WaitKey, WaitTable, classify, proves_preemption,
+    stride,
 };
 
 const KERNEL_STACK: usize = 16 * 1024;
@@ -34,6 +35,10 @@ const CRASH_OFF: usize = 0x80;
 const PROBE_OFF: usize = 0x100;
 const FAULT_OFF: usize = 0x200;
 const YIELD_OFF: usize = 0x280;
+const FUTEX_WAIT_OFF: usize = 0x300;
+const FUTEX_WAKE_OFF: usize = 0x500;
+/// Fixed user address of the shared page used by the M5 tests.
+pub const SHARED_VA: u64 = USER_BASE + 0x4_0000;
 /// How long `test=sched-lock` holds the scheduler lock: several tick periods.
 const LOCK_HOLD_NS: u64 = 5_000_000;
 const SLICE_CAP: usize = 64;
@@ -75,6 +80,8 @@ struct Weave {
     vpass: u64,
     /// CPU whose ready queue holds this Weave (or which is running it).
     cpu: usize,
+    /// A wake arrived after the Weave registered as blocked but before it left the CPU.
+    wake_pending: bool,
 }
 
 /// Per-CPU scheduler state, protected by the global `SCHED` lock.
@@ -128,6 +135,7 @@ struct Sched {
     /// its user stack for every write, so several written slices per Weave mean the
     /// stack survived being switched out and in.
     written_slices: [u32; MAX_WEAVES],
+    preempt_slices: [u32; MAX_WEAVES],
     user_ready: bool,
     /// Lengths (ns) of slices that ended in a timer preemption.
     slices: [u64; SLICE_CAP],
@@ -143,6 +151,19 @@ struct Sched {
     /// `qemu:prio`: the high and low priority looping Weaves.
     prio_hi: Option<u32>,
     prio_lo: Option<u32>,
+    /// Futex waiters, keyed by address space and word address (M5 T8).
+    waiters: WaitTable,
+    futex_blocked: bool,
+    futex_woken: bool,
+    futex_cross_cpu: bool,
+    futex_ok: bool,
+    futex_ok_count: u32,
+    futex_waker_done: bool,
+    futex_bad: bool,
+    futex_blocks: u32,
+    futex_wake_events: u32,
+    /// `qemu:smp`: for each CPU, the bit set of Weaves that wrote on it.
+    cpu_written: [u32; crate::smp::MAX_CPUS],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,6 +175,12 @@ enum TestKind {
     Prio,
     /// An M4 test whose pass condition lives in [`crate::ipc`].
     Ipc,
+    /// Four vCPUs, four looping Weaves (M5 T6).
+    Smp,
+    /// Four vCPUs, 200 rounds without a stall (M5 T9).
+    SmpStress,
+    /// Futex wait/wake across CPUs (M5 T8).
+    Futex,
 }
 
 /// Every looping Weave, as a bit set.
@@ -198,6 +225,7 @@ impl Sched {
             priority: Priority::Normal,
             vpass: 0,
             cpu: 0,
+            wake_pending: false,
         };
         Sched {
             weaves: [W; MAX_WEAVES],
@@ -223,6 +251,7 @@ impl Sched {
             bad_writes: 0,
             wrong_name: false,
             written_slices: [0; MAX_WEAVES],
+            preempt_slices: [0; MAX_WEAVES],
             user_ready: false,
             slices: [0; SLICE_CAP],
             slices_len: 0,
@@ -233,6 +262,17 @@ impl Sched {
             after_exit: 0,
             prio_hi: None,
             prio_lo: None,
+            waiters: WaitTable::new(),
+            futex_blocked: false,
+            futex_woken: false,
+            futex_cross_cpu: false,
+            futex_ok: false,
+            futex_ok_count: 0,
+            futex_waker_done: false,
+            futex_bad: false,
+            futex_blocks: 0,
+            futex_wake_events: 0,
+            cpu_written: [0; crate::smp::MAX_CPUS],
         }
     }
 
@@ -261,6 +301,7 @@ impl Sched {
             priority: Priority::Normal,
             vpass: self.min_pass(),
             cpu: 0,
+            wake_pending: false,
         };
         Ok(id)
     }
@@ -375,8 +416,18 @@ fn map_user_region() -> Result<(), &'static str> {
         ),
         (
             YIELD_OFF,
-            PAGE_4K as usize - YIELD_OFF,
+            FUTEX_WAIT_OFF - YIELD_OFF,
             crate::userprog::yield_code(),
+        ),
+        (
+            FUTEX_WAIT_OFF,
+            FUTEX_WAKE_OFF - FUTEX_WAIT_OFF,
+            crate::userprog::futex_wait_code(),
+        ),
+        (
+            FUTEX_WAKE_OFF,
+            PAGE_4K as usize - FUTEX_WAKE_OFF,
+            crate::userprog::futex_wake_code(),
         ),
     ] {
         if code.is_empty() || code.len() > room {
@@ -415,6 +466,10 @@ fn map_user_region() -> Result<(), &'static str> {
             return Err("a user stack guard page is mapped");
         }
     }
+    let shared_pa = crate::memory::alloc_raw_frame().ok_or("no frame for the shared page")?;
+    let zeros = [0u8; PAGE_4K as usize];
+    paging::write_phys(shared_pa, &zeros)?;
+    paging::map_user(SHARED_VA, shared_pa, PAGE_4K, Flags::USER_DATA)?;
     let mut g = SCHED.lock();
     g.user_ready = true;
     Ok(())
@@ -562,6 +617,88 @@ fn spawn_probe() -> Result<u32, &'static str> {
     )
 }
 
+fn spawn_futex_waiter(ready_off: u64, rounds: u64) -> Result<u32, &'static str> {
+    spawn_full(Spawn {
+        name: crate::userprog::FUTEX_WAIT_NAME,
+        entry: TEXT_VA + FUTEX_WAIT_OFF as u64,
+        arg0: SHARED_VA,
+        arg1: ready_off,
+        arg2: rounds,
+        ..Spawn::DEFAULT
+    })
+}
+
+fn spawn_futex_waker(waiters: u64, rounds: u64) -> Result<u32, &'static str> {
+    spawn_full(Spawn {
+        name: crate::userprog::FUTEX_WAKE_NAME,
+        entry: TEXT_VA + FUTEX_WAKE_OFF as u64,
+        arg0: SHARED_VA,
+        arg1: waiters,
+        arg2: rounds,
+        ..Spawn::DEFAULT
+    })
+}
+
+fn reset_shared() {
+    // SAFETY: no Weave is running yet; SHARED_VA is the writable shared page in space 0.
+    unsafe {
+        for i in 0..4 {
+            (SHARED_VA as *mut u32).add(i).write_volatile(0);
+        }
+    }
+}
+
+fn set_smp_mode(on: bool) {
+    SCHED.lock().smp_mode = on;
+    if on {
+        crate::smp::enable_ap_timers();
+    }
+}
+
+/// Four vCPUs, four looping Weaves: every CPU must run a distinct Weave and
+/// count its own timer interrupts (M5 T6).
+pub fn test_smp() -> Result<(), &'static str> {
+    init()?;
+    set_smp_mode(true);
+    for name in crate::userprog::NAMES {
+        spawn_loop(name)?;
+    }
+    run_test(TestKind::Smp)
+}
+
+/// Four vCPUs, three waiting Weaves and one waker, for 200 futex rounds
+/// without a hang or starvation (M5 T9).
+pub fn test_smp_stress() -> Result<(), &'static str> {
+    init()?;
+    set_smp_mode(true);
+    reset_shared();
+    for i in 0..3u64 {
+        spawn_futex_waiter(4 + 4 * i, 200)?;
+    }
+    spawn_futex_waker(3, 200)?;
+    run_test(TestKind::SmpStress)
+}
+
+/// Changes a user page and checks that every CPU sees the change after the
+/// TLB shootdown (M5 T7).
+pub fn test_tlb() -> Result<(), &'static str> {
+    init()?;
+    paging::test_tlb()
+}
+
+/// One waiter blocks on a shared word; a waker on another CPU changes it and
+/// wakes the waiter, which then reads the new value (M5 T8).
+pub fn test_futex() -> Result<(), &'static str> {
+    init()?;
+    set_smp_mode(true);
+    reset_shared();
+    // Spawn the waker first so it owns CPU 0 while the waiter runs on CPU 1.
+    // With the waiter first, CPU 0 can finish blocking and steal the waker.
+    spawn_futex_waker(1, 1)?;
+    spawn_futex_waiter(4, 1)?;
+    run_test(TestKind::Futex)
+}
+
 /// Runs four looping Weaves until the serial trace proves preemption.
 pub fn test_weaves() -> Result<(), &'static str> {
     init()?;
@@ -692,6 +829,9 @@ fn run_test(kind: TestKind) -> Result<(), &'static str> {
     if cfg!(target_arch = "x86_64")
         && kind != TestKind::Syscalls
         && kind != TestKind::Ipc
+        && kind != TestKind::Smp
+        && kind != TestKind::SmpStress
+        && kind != TestKind::Futex
         && DF_TRAPS.load(Ordering::Acquire) == 0
     {
         return Err("no trap came from user code with the direction flag set");
@@ -707,6 +847,8 @@ fn run_test(kind: TestKind) -> Result<(), &'static str> {
     match OUTCOME.load(Ordering::Acquire) {
         OUT_PASS if kind == TestKind::Weaves => report_slices(),
         OUT_PASS if kind == TestKind::Prio => report_prio(),
+        OUT_PASS if kind == TestKind::Smp => report_smp(),
+        OUT_PASS if kind == TestKind::SmpStress => report_stress(),
         OUT_PASS => Ok(()),
         OUT_FAIL => Err(fail_reason()),
         _ => Err("scheduler returned without an outcome"),
@@ -768,6 +910,29 @@ fn fail_reason() -> &'static str {
             }
         }
         Some(TestKind::Ipc) => "the task test did not reach its pass condition",
+        Some(TestKind::Smp) => {
+            if g.kills > 0 {
+                "a looping Weave faulted"
+            } else if g.cpu_written.contains(&0) {
+                "at least one CPU never ran a Weave"
+            } else {
+                "the CPUs did not run distinct Weaves, or a CPU counted no ticks"
+            }
+        }
+        Some(TestKind::SmpStress) => "the 4-vCPU stress test stalled or ran too few rounds",
+        Some(TestKind::Futex) => {
+            if g.futex_bad {
+                "the waiter saw a wrong value after wake"
+            } else if !g.futex_blocked {
+                "the waiter never blocked"
+            } else if !g.futex_woken {
+                "wake did not find a waiter"
+            } else if !g.futex_cross_cpu {
+                "the waiter and waker ran on the same CPU"
+            } else {
+                "the waiter did not finish after wake"
+            }
+        }
         None => "Weave test failed",
     }
 }
@@ -797,14 +962,57 @@ fn report_slices() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Logs which Weave each CPU ran and how many ticks it counted.
+fn report_smp() -> Result<(), &'static str> {
+    let n = crate::smp::cpu_count();
+    let mut rows = [(0u64, "?"); crate::smp::MAX_CPUS];
+    {
+        let g = SCHED.lock();
+        for (cpu, row) in rows.iter_mut().enumerate().take(n) {
+            let m = g.cpu_written[cpu];
+            let id = m.trailing_zeros() as usize;
+            let name = g.weaves.get(id).map(|w| w.name).unwrap_or("?");
+            *row = (crate::time::ticks_of(cpu), name);
+        }
+    }
+    for (cpu, &(ticks, name)) in rows.iter().enumerate().take(n) {
+        crate::log::serial_line(format_args!("smp: cpu {cpu} ran {name}, ticks {ticks}"));
+    }
+    Ok(())
+}
+
+/// Logs the per-CPU tick counts of `qemu:smp-stress`.
+fn report_stress() -> Result<(), &'static str> {
+    let n = crate::smp::cpu_count();
+    let mut parts = [0u64; crate::smp::MAX_CPUS];
+    for (cpu, part) in parts.iter_mut().enumerate().take(n) {
+        *part = crate::time::ticks_of(cpu);
+    }
+    let (blocks, wakes, ok, waker_done) = {
+        let g = SCHED.lock();
+        (
+            g.futex_blocks,
+            g.futex_wake_events,
+            g.futex_ok_count,
+            g.futex_waker_done,
+        )
+    };
+    crate::log::serial_line(format_args!(
+        "smp-stress: {} CPUs, 200 rounds, blocks {blocks}, wakes {wakes}, ok {ok}, waker {waker_done}, ticks {:?}",
+        n,
+        &parts[..n]
+    ));
+    Ok(())
+}
+
 /// Logs the slice counts of the two Weaves in `qemu:prio`.
 fn report_prio() -> Result<(), &'static str> {
     let g = SCHED.lock();
     let (Some(hi), Some(lo)) = (g.prio_hi, g.prio_lo) else {
         return Err("the priority test did not spawn both Weaves");
     };
-    let h = g.written_slices[hi as usize];
-    let l = g.written_slices[lo as usize];
+    let h = g.preempt_slices[hi as usize];
+    let l = g.preempt_slices[lo as usize];
     drop(g);
     crate::kprintln!("prio: high {h} slices, low {l} slices (weights 8 to 1)");
     Ok(())
@@ -957,6 +1165,7 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
                 let n = g.slices_len;
                 g.slices[n] = crate::time::now().saturating_sub(g.cpus[cpu].slice_start);
                 g.slices_len = n + 1;
+                g.preempt_slices[cur as usize] += 1;
             }
             if reason == Switch::Exit {
                 g.exited += 1;
@@ -966,12 +1175,19 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
             }
             match reason {
                 Switch::Exit | Switch::Kill => {
+                    g.waiters.remove(cur);
                     g.weaves[cur as usize].state = State::Dead;
                     for cs in g.cpus.iter_mut() {
                         let _ = cs.queue.remove(cur);
                     }
                 }
                 Switch::Block => {
+                    if g.weaves[cur as usize].wake_pending {
+                        g.weaves[cur as usize].wake_pending = false;
+                        g.weaves[cur as usize].state = State::Running;
+                        g.weaves[cur as usize].frame = cur_frame as u64;
+                        return cur_frame;
+                    }
                     g.weaves[cur as usize].state = State::Blocked;
                     g.weaves[cur as usize].frame = cur_frame as u64;
                     for cs in g.cpus.iter_mut() {
@@ -1006,6 +1222,7 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
         let Some((next, pass)) = picked else {
             let blocked = g.weaves.iter().any(|w| w.state == State::Blocked);
             let any_ready = g.any_ready();
+            let any_running = g.weaves.iter().any(|w| w.state == State::Running);
             g.cpus[cpu].current = None;
             drop(g);
             if cpu == 0 {
@@ -1014,7 +1231,7 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
                 if let Some(pass) = test_done() {
                     finish(pass);
                 }
-                if !blocked && !any_ready {
+                if !blocked && !any_ready && !any_running {
                     finish(false);
                 }
             }
@@ -1079,10 +1296,12 @@ fn test_done() -> Option<bool> {
             let (Some(hi), Some(lo)) = (g.prio_hi, g.prio_lo) else {
                 return Some(false);
             };
-            let h = g.written_slices[hi as usize];
-            let l = g.written_slices[lo as usize];
+            let h = g.preempt_slices[hi as usize];
+            let l = g.preempt_slices[lo as usize];
             // 48 slices is enough for five full 8:1 rounds: steady state, no
-            // transient from the first turn. Both weights must show up.
+            // transient from the first turn. Both weights must show up. Count
+            // preempted slices, not writes: under TCG a Weave writes zero or
+            // two times inside one slice.
             if g.slices_len >= 48 {
                 return Some(h >= 6 * l.max(1) && l >= 3 && h >= 24);
             }
@@ -1140,6 +1359,57 @@ fn test_done() -> Option<bool> {
                 None
             }
         }
+        TestKind::Smp => {
+            let n = crate::smp::cpu_count();
+            let mut seen = 0u32;
+            let mut ok = n >= 2;
+            for (cpu, &mask) in g.cpu_written.iter().enumerate().take(n) {
+                if mask == 0 || mask.count_ones() != 1 || crate::time::ticks_of(cpu) == 0 {
+                    ok = false;
+                }
+                if seen & mask != 0 {
+                    ok = false;
+                }
+                seen |= mask;
+            }
+            if ok && seen.count_ones() as usize == n {
+                return Some(true);
+            }
+            if elapsed >= TEST_TICKS {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        TestKind::SmpStress => {
+            if g.kills > 0 || g.futex_bad {
+                return Some(false);
+            }
+            let n = crate::smp::cpu_count();
+            let ok = n >= 4
+                && (0..n).all(|cpu| crate::time::ticks_of(cpu) > 0)
+                && g.futex_ok_count >= 3
+                && g.futex_waker_done
+                && g.futex_blocks >= 300
+                && g.futex_wake_events >= 100;
+            if ok {
+                return Some(true);
+            }
+            if elapsed >= 5000 { Some(false) } else { None }
+        }
+        TestKind::Futex => {
+            if g.futex_bad {
+                return Some(false);
+            }
+            if g.futex_ok && g.futex_blocked && g.futex_woken && g.futex_cross_cpu {
+                return Some(true);
+            }
+            if elapsed >= TEST_TICKS {
+                Some(false)
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -1185,6 +1455,8 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
             crate::arch::set_syscall_result(frame, 0);
             maybe_switch(frame, true, Switch::Yield)
         }
+        Some(tindr_sched::Syscall::Wait) => sys_wait(frame, a0, a1),
+        Some(tindr_sched::Syscall::Wake) => sys_wake(frame, a0, a1),
         Some(tindr_sched::Syscall::Exit) => {
             // A call whose reply could not be copied is no longer a queued wait,
             // but it still owns the gate. Exit has to cancel it (D75).
@@ -1224,6 +1496,93 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
     }
 }
 
+fn sys_wait(frame: *mut u8, addr: u64, expected: u64) -> *mut u8 {
+    if !paging::user_range_ok(addr, 4) {
+        crate::arch::set_syscall_result(frame, tindr_sched::ERR_FAULT);
+        return maybe_switch(frame, true, Switch::None);
+    }
+    let key = WaitKey {
+        space: paging::current_space_id(),
+        addr: addr & !3,
+    };
+    // SAFETY: `user_range_ok` proved the word is mapped in this address space.
+    let read = || unsafe { (addr as *const u32).read_volatile() as u64 };
+    if read() != expected {
+        crate::arch::set_syscall_result(frame, 0);
+        return maybe_switch(frame, true, Switch::Preempt);
+    }
+    let cpu = crate::smp::current_cpu();
+    let outcome: Result<bool, u64> = {
+        let mut g = SCHED.lock();
+        match g.cpus[cpu].current {
+            None => Err(tindr_sched::ERR_BUSY),
+            Some(id) => {
+                if !g.waiters.wait(key, id) {
+                    Err(tindr_sched::ERR_BUSY)
+                } else if read() != expected {
+                    // The waker changed the word after we checked it, before we registered.
+                    g.waiters.remove(id);
+                    Ok(false)
+                } else {
+                    g.futex_blocked = true;
+                    g.futex_blocks += 1;
+                    g.cpu_written[cpu] |= 1u32.checked_shl(id).unwrap_or(0);
+                    g.weaves[id as usize].state = State::Blocked;
+                    g.weaves[id as usize].wake_pending = false;
+                    Ok(true)
+                }
+            }
+        }
+    };
+    match outcome {
+        Err(rc) => {
+            crate::arch::set_syscall_result(frame, rc);
+            maybe_switch(frame, true, Switch::Preempt)
+        }
+        Ok(false) => {
+            crate::arch::set_syscall_result(frame, 0);
+            maybe_switch(frame, true, Switch::Preempt)
+        }
+        Ok(true) => {
+            crate::arch::set_syscall_result(frame, 0);
+            maybe_switch(frame, true, Switch::Block)
+        }
+    }
+}
+
+fn sys_wake(frame: *mut u8, addr: u64, count: u64) -> *mut u8 {
+    if !paging::user_range_ok(addr, 4) {
+        crate::arch::set_syscall_result(frame, tindr_sched::ERR_FAULT);
+        return maybe_switch(frame, true, Switch::None);
+    }
+    let key = WaitKey {
+        space: paging::current_space_id(),
+        addr: addr & !3,
+    };
+    crate::arch::memory_barrier();
+    let cpu = crate::smp::current_cpu();
+    let mut ids = [0u32; tindr_sched::MAX_WAITERS];
+    let n = {
+        let mut g = SCHED.lock();
+        let n = g.waiters.wake(key, count as usize, &mut ids);
+        if n > 0 {
+            g.futex_woken = true;
+            g.futex_wake_events += 1;
+            for &id in ids[..n].iter() {
+                if g.weaves.get(id as usize).is_some_and(|w| w.cpu != cpu) {
+                    g.futex_cross_cpu = true;
+                }
+            }
+        }
+        n
+    };
+    for &id in ids[..n].iter() {
+        wake(id);
+    }
+    crate::arch::set_syscall_result(frame, n as u64);
+    maybe_switch(frame, true, Switch::Preempt)
+}
+
 fn sys_write(ptr: u64, len: u64) -> u64 {
     if len == 0 {
         return 0;
@@ -1250,6 +1609,26 @@ fn record_write(text: &str) {
     let Some(id) = g.cpus[cpu].current else {
         return;
     };
+    if g.weaves[id as usize].name == crate::userprog::FUTEX_WAIT_NAME {
+        match text {
+            crate::userprog::FUTEX_OK => {
+                g.futex_ok = true;
+                g.futex_ok_count += 1;
+            }
+            _ => g.futex_bad = true,
+        }
+        g.cpu_written[cpu] |= 1u32.checked_shl(id).unwrap_or(0);
+        return;
+    }
+    if g.weaves[id as usize].name == crate::userprog::FUTEX_WAKE_NAME {
+        if text != crate::userprog::FUTEX_WAKE_MSG {
+            g.futex_bad = true;
+        } else {
+            g.futex_waker_done = true;
+        }
+        g.cpu_written[cpu] |= 1u32.checked_shl(id).unwrap_or(0);
+        return;
+    }
     if g.weaves[id as usize].name == crate::userprog::PROBE_NAME {
         match text {
             crate::userprog::PROBE_OK if g.exited == 0 => g.probe_ok = true,
@@ -1278,6 +1657,7 @@ fn record_write(text: &str) {
         g.wrong_name = true;
         return;
     }
+    g.cpu_written[cpu] |= 1u32.checked_shl(id).unwrap_or(0);
     if !g.cpus[cpu].wrote_this_slice {
         g.cpus[cpu].wrote_this_slice = true;
         g.written_slices[id as usize] += 1;
@@ -1355,11 +1735,23 @@ fn idle_frame(cpu: usize) -> *mut u8 {
 
 /// Idle loop for application CPUs. Interrupts are enabled; timer and IPI handlers
 /// enter Weaves when this CPU's queue has work.
+#[cfg(target_arch = "aarch64")]
+static AP_TIMER_STARTED: [AtomicBool; crate::smp::MAX_CPUS] =
+    [const { AtomicBool::new(false) }; crate::smp::MAX_CPUS];
+
 pub fn ap_idle_loop() -> ! {
     loop {
         if STOP.load(Ordering::Acquire) {
             crate::arch::halt_forever();
         }
+        #[cfg(target_arch = "aarch64")]
+        if crate::smp::ap_timers_enabled() {
+            let cpu = crate::smp::current_cpu();
+            if !AP_TIMER_STARTED[cpu].swap(true, Ordering::AcqRel) {
+                crate::arch::start_ap_timer();
+            }
+        }
+        crate::paging::ap_tlb_probe();
         crate::arch::wait_for_interrupt();
     }
 }
@@ -1550,9 +1942,16 @@ pub fn wake(id: u32) {
     {
         let mut g = SCHED.lock();
         let cpu = g.weaves.get(id as usize).map(|w| w.cpu).unwrap_or(0);
+        let still_current = g.cpus.iter().any(|cs| cs.current == Some(id));
         let min = g.cpus[cpu].queue.min_pass();
         let w = &mut g.weaves[id as usize];
         if w.state != State::Blocked {
+            return;
+        }
+        if still_current {
+            // The waiter has registered but not switched out yet. Let its syscall
+            // path see the wake when it reaches `Switch::Block`.
+            w.wake_pending = true;
             return;
         }
         w.state = State::Ready;

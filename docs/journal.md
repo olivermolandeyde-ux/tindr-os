@@ -393,3 +393,25 @@ request #1 was merged as `8795bd5`. Tags `m0`, `m0.1`, `m1`, `m2`, `m3` and
   repeatedly: 32/5 slices on x86-64 and 42/6 on AArch64 under TCG. `weaves`
   keeps its 10 ms median on both.
 - Next: T3 per-CPU state and CPU discovery.
+
+## 2026-12-16 M5 (SMP og scheduler) implemented
+- T3–T5: `PERCPU` per CPU, CPU discovery from MADT and DT, AP startup with
+  x86-64 INIT/SIPI trampoline and AArch64 PSCI `CPU_ON` with an own identity
+  root. Both arches log `4 online (mask 0xf)`.
+- T6–T8: per-CPU queues with work stealing, TLB shootdown with IPI/SGI and a
+  per-CPU ack counter (x86-64 `flush_tlb` reloads CR3), and futex syscalls
+  `SYS_WAIT`/`SYS_WAKE` with `WaitTable` and `wake_pending` (D78).
+- T9–T10: `qemu:smp`, `qemu:smp-stress`, `qemu:tlb` and `qemu:futex` on both
+  arches, report `docs/reports/m5.md`.
+- Bugs found and fixed on the way: x86 AP trampoline/GDT/TSS details; AArch64
+  GICv2 banked PPI/SGI registers (enable SGI 0 and SGI 1 on each AP); TCG kept
+  a stale TLB without the CR3 reload; futex lost-wakeup and early-finish races;
+  an early wake before the waiter left its CPU. AP timers caused TCG jitter in
+  single-CPU timing tests, so the AArch64 AP timer now starts lazily from the
+  AP idle loop when an SMP test asks for it. `qemu:prio` counted only slices in
+  which the Weave wrote, which could undercount under TCG; it now counts
+  preempted slices per Weave with the same thresholds (D79).
+- Results under TCG: `cargo xtask check` green; full QEMU suite x86-64 44/44
+  and AArch64 46/46 after all changes. Stress 12/12 (x86-64) and 8/8 (AArch64);
+  futex 8/8 and 4/4; prio 8/8 and 15/15. No Varde dependency (D67).
+- M5 waits for independent grading (Varde) before merge and tag.

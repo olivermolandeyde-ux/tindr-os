@@ -962,3 +962,35 @@ runs through small wrappers that pass `-L` to the unpacked BIOS files and
 where TCG took 5.7 s. Tests and `just ci` therefore run with `TINDR_ACCEL=tcg`
 on this host; bench numbers are "estimert". The tool steps are recorded in
 `docs/toolchain.md`, so a later session can rebuild the environment.
+
+## 2026-12-16 D78: SMP details that the hardware and QEMU forced
+x86-64 APs start through a page at physical `0x8000` in the kernel's low root:
+trampoline, GDT (four descriptors, limit 31), GDTR and mailbox. Each AP gets
+its own TSS/IST stacks. AArch64 APs enter with PSCI `CPU_ON` (HVC or SMC from
+DT) through a freshly allocated identity-mapped frame and switch TTBR0 to the
+kernel low root in `ap_entry`. On GICv2 the PPI enable, priority and config
+registers are banked per CPU, so `init_ap` must enable the timer PPI, SGI 0
+and SGI 1 on each AP; without that the AP ran Weaves but counted zero ticks
+or missed TLB shootdowns. The AP timer itself starts lazily from the AP idle
+loop when an SMP test asks for per-CPU ticks; idle APs in single-CPU tests
+sleep in WFI without a 1 kHz tick, which keeps TCG timing tests stable. TLB
+shootdown uses fixed vector `0x32` on x86-64 and SGI 1 on AArch64, with a
+per-CPU acknowledgement counter. `flush_tlb` reloads CR3 as well as toggling
+CR4.PGE, because QEMU TCG kept a stale translation after the CR4 write alone.
+`SYS_WAIT` registers the waiter and reads the word again before blocking;
+`SYS_WAKE` executes a memory barrier, removes waiters and enqueues them on
+their own CPU. A waiter that has registered but is still on its CPU is marked
+with `wake_pending`; `Switch::Block` then resumes it instead of sleeping, so
+there is no lost wakeup between registration and the context switch. A CPU
+only finishes a test with failure when no Weave is Blocked, Ready or Running on
+any CPU. `qemu:smp-stress` runs three futex waiters and one waker on four vCPUs
+for 200 rounds.
+
+## 2026-12-16 D79: `qemu:prio` counts preempted slices, not writes
+The M4 priority test counted a slice only when the Weave wrote in it. Under
+TCG the spin loop can write zero or two times inside one 10 ms slice, so 48
+real slices could report 21 high and 3 low (a 7:1 share) and fail the `h >= 24`
+threshold. The test now counts the preempted slices assigned to each Weave,
+which is the share the scheduler controls. The thresholds (48 slices,
+`h >= 6*l`, `l >= 3`, `h >= 24`) are unchanged; this fixes the test, not the
+scheduler.

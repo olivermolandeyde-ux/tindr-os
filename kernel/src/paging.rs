@@ -911,8 +911,132 @@ pub fn unmap_user_page(space: usize, va: u64) -> Result<(), &'static str> {
             .unmap(va)
             .map_err(|_| "could not unmap a user page")?;
     }
-    if current_space() == space {
-        crate::arch::invalidate_page(va);
+    // The translation may be cached on another CPU that uses this space.
+    shootdown_tlb();
+    Ok(())
+}
+
+/// The current CPU's user address-space index (0 is the kernel's own tables).
+pub fn current_space_id() -> u32 {
+    current_space() as u32
+}
+
+static SHOOT_LOCK: crate::sync::IrqSpinLock<()> = crate::sync::IrqSpinLock::new(());
+static TLB_GEN: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static TLB_ACK: [core::sync::atomic::AtomicU64; crate::smp::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+
+/// Flushes this CPU's TLB and waits until every other online CPU has done the same.
+pub fn shootdown_tlb() {
+    let _g = SHOOT_LOCK.lock();
+    let generation = TLB_GEN.fetch_add(1, core::sync::atomic::Ordering::AcqRel) + 1;
+    let me = crate::smp::current_cpu();
+    crate::arch::flush_tlb();
+    TLB_ACK[me].store(generation, core::sync::atomic::Ordering::Release);
+    crate::smp::send_ipi_all_others(crate::smp::TLB_VECTOR);
+    let mask = crate::smp::online_mask() & !(1u32 << me);
+    for (cpu, ack) in TLB_ACK.iter().enumerate() {
+        if mask & (1u32 << cpu) == 0 {
+            continue;
+        }
+        while ack.load(core::sync::atomic::Ordering::Acquire) < generation {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+/// Called from the IPI handler on a target CPU.
+pub fn on_tlb_ipi() {
+    let cpu = crate::smp::current_cpu();
+    crate::arch::flush_tlb();
+    let generation = TLB_GEN.load(core::sync::atomic::Ordering::Acquire);
+    TLB_ACK[cpu].store(generation, core::sync::atomic::Ordering::Release);
+}
+
+static TLB_PROBE_PHASE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static TLB_PROBE_VA: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static TLB_PROBE_ACK: [core::sync::atomic::AtomicU32; 2] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 2];
+static TLB_PROBE_VAL: [core::sync::atomic::AtomicU32; 2 * crate::smp::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 2 * crate::smp::MAX_CPUS];
+
+/// Application CPUs sample the probe page when the TLB test asks them to.
+pub fn ap_tlb_probe() {
+    let phase = TLB_PROBE_PHASE.load(core::sync::atomic::Ordering::Acquire);
+    if phase == 0 || phase > 2 {
+        return;
+    }
+    let round = (phase - 1) as usize;
+    let cpu = crate::smp::current_cpu();
+    if cpu == 0 {
+        return;
+    }
+    let bit = 1u32 << cpu;
+    if TLB_PROBE_ACK[round].load(core::sync::atomic::Ordering::Acquire) & bit != 0 {
+        return;
+    }
+    let va = TLB_PROBE_VA.load(core::sync::atomic::Ordering::Acquire);
+    // SAFETY: the test maps `va` as a readable user page in space 0.
+    let val = unsafe { (va as *const u32).read_volatile() };
+    TLB_PROBE_VAL[round * crate::smp::MAX_CPUS + cpu]
+        .store(val, core::sync::atomic::Ordering::Release);
+    TLB_PROBE_ACK[round].fetch_or(bit, core::sync::atomic::Ordering::AcqRel);
+}
+
+/// Changes a user page while every online CPU samples it, and checks that all of
+/// them see the old value, then the new value after the shootdown.
+pub fn test_tlb() -> Result<(), &'static str> {
+    let n = crate::smp::cpu_count();
+    if n < 2 {
+        return Err("the TLB test needs at least two CPUs");
+    }
+    let old = crate::memory::alloc_raw_frame().ok_or("no frame for the old page")?;
+    let new = crate::memory::alloc_raw_frame().ok_or("no frame for the new page")?;
+    // SAFETY: both frames are freshly allocated and mapped in the direct map.
+    unsafe {
+        (kpa(old) as *mut u32).write_volatile(1);
+        (kpa(new) as *mut u32).write_volatile(2);
+    }
+    let va = USER_BASE + 0x6_0000;
+    map_user(va, old, PAGE_4K, Flags::USER_DATA)?;
+    TLB_PROBE_VA.store(va, core::sync::atomic::Ordering::Release);
+
+    for round in 0..2usize {
+        TLB_PROBE_PHASE.store(round as u32 + 1, core::sync::atomic::Ordering::Release);
+        crate::smp::send_ipi_all_others(crate::smp::IPI_VECTOR);
+        let want_mask = crate::smp::online_mask() & !1u32;
+        let start = crate::time::now();
+        while TLB_PROBE_ACK[round].load(core::sync::atomic::Ordering::Acquire) & want_mask
+            != want_mask
+        {
+            if crate::time::now().saturating_sub(start) > 1_000_000_000 {
+                TLB_PROBE_PHASE.store(0, core::sync::atomic::Ordering::Release);
+                return Err("an application CPU did not sample the TLB probe page");
+            }
+            core::hint::spin_loop();
+        }
+        let expected = if round == 0 { 1 } else { 2 };
+        for cpu in 0..n {
+            let slot = &TLB_PROBE_VAL[round * crate::smp::MAX_CPUS + cpu];
+            let got = slot.load(core::sync::atomic::Ordering::Acquire);
+            if cpu != 0 && got != expected {
+                crate::log::serial_line(format_args!(
+                    "tlb: round {round} cpu {cpu} got {got}, want {expected}"
+                ));
+                TLB_PROBE_PHASE.store(0, core::sync::atomic::Ordering::Release);
+                return Err("a CPU kept a stale translation after the TLB shootdown");
+            }
+        }
+        if round == 0 {
+            TLB_PROBE_PHASE.store(0, core::sync::atomic::Ordering::Release);
+            unmap_user_page(0, va)?;
+            map_user(va, new, PAGE_4K, Flags::USER_DATA)?;
+        }
+    }
+    TLB_PROBE_PHASE.store(0, core::sync::atomic::Ordering::Release);
+    unmap_user_page(0, va)?;
+    for cpu in 1..n {
+        crate::log::serial_line(format_args!("tlb: cpu {cpu} saw 1 then 2"));
     }
     Ok(())
 }
@@ -1326,11 +1450,6 @@ fn lift_kernel_relocs(bi: &BootInfo) -> Result<u32, &'static str> {
         return Err("kernel image has no relative relocations");
     }
     Ok(n)
-}
-
-/// Called from the IPI handler for a TLB shootdown request (M5 T7).
-pub fn on_tlb_ipi(_vector: u8) {
-    // Filled in with the shootdown protocol in T7.
 }
 
 /// Logs a one-line summary used by `test=kernel-boot` and the paging test.

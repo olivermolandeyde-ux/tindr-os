@@ -510,6 +510,17 @@ global_asm!(
     "smp_trampoline_end:",
 );
 
+/// Starts the per-CPU 1 kHz timer on an application CPU (M5 SMP tests).
+pub fn start_ap_timer() {
+    let _ = gic::start_ap_timer(crate::smp::current_cpu());
+}
+
+/// Full memory barrier, used before a futex wake so the user's store is visible.
+pub fn memory_barrier() {
+    // SAFETY: dsb ish only waits for prior memory accesses to be visible.
+    unsafe { core::arch::asm!("dsb ish", options(nostack)) };
+}
+
 /// Flushes the TLB for one page.
 pub fn invalidate_page(_va: u64) {
     let el = mmu::current_el();

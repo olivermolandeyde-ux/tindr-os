@@ -32,6 +32,10 @@ pub const SYS_REG_REGISTER: u64 = 10;
 pub const SYS_REG_LOOKUP: u64 = 11;
 /// Closes a handle.
 pub const SYS_CLOSE: u64 = 12;
+/// Waits while a 32-bit word in user memory equals the expected value (M5).
+pub const SYS_WAIT: u64 = 14;
+/// Wakes up to `count` Weaves waiting on a 32-bit word in user memory (M5).
+pub const SYS_WAKE: u64 = 15;
 
 /// Returned in the syscall result register when the number is not in the table.
 pub const ERR_UNKNOWN: u64 = u64::MAX;
@@ -110,6 +114,8 @@ pub enum Syscall {
     RegRegister,
     RegLookup,
     Close,
+    Wait,
+    Wake,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -128,6 +134,8 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_REG_REGISTER => Some(Syscall::RegRegister),
         SYS_REG_LOOKUP => Some(Syscall::RegLookup),
         SYS_CLOSE => Some(Syscall::Close),
+        SYS_WAIT => Some(Syscall::Wait),
+        SYS_WAKE => Some(Syscall::Wake),
         _ => None,
     }
 }

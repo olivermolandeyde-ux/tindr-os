@@ -77,6 +77,14 @@ pub fn tick_count() -> u64 {
     TICKS[crate::smp::current_cpu()].load(Ordering::Relaxed)
 }
 
+/// Ticks counted on `cpu`.
+pub fn ticks_of(cpu: usize) -> u64 {
+    TICKS
+        .get(cpu)
+        .map(|t| t.load(Ordering::Relaxed))
+        .unwrap_or(0)
+}
+
 /// The reference clock, once `init` has picked it (used by the tick to re-arm).
 #[cfg(target_arch = "x86_64")]
 pub fn x86_clock() -> Option<apic::Clock> {

@@ -442,6 +442,12 @@ global_asm!(
     ".code64",
 );
 
+/// Full memory barrier, used before a futex wake so the user's store is visible.
+pub fn memory_barrier() {
+    // SAFETY: mfence only orders memory operations.
+    unsafe { core::arch::asm!("mfence", options(nostack, preserves_flags)) };
+}
+
 /// Flushes the TLB for one page.
 pub fn invalidate_page(va: u64) {
     // SAFETY: invlpg on an identity-mapped address only drops a translation.
@@ -452,8 +458,15 @@ pub fn invalidate_page(va: u64) {
 /// pages mapped with the global bit, so CR4.PGE is toggled instead: clearing it
 /// flushes the whole TLB.
 pub fn flush_tlb() {
-    // SAFETY: toggling CR4.PGE only invalidates translations; the tables are unchanged.
+    // SAFETY: reloading CR3 and toggling CR4.PGE only invalidate translations; the
+    // tables are unchanged and we stay on the current root.
     unsafe {
+        core::arch::asm!(
+            "mov rax, cr3",
+            "mov cr3, rax",
+            out("rax") _,
+            options(nostack, preserves_flags),
+        );
         core::arch::asm!(
             "mov {cr4}, cr4",
             "mov {tmp}, {cr4}",
