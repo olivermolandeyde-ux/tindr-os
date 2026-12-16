@@ -116,30 +116,72 @@ impl<T: Copy> Gate<T> {
         Ok(message)
     }
 
-    /// Starts a call: the message is queued and no second call is accepted until reply.
+    pub const fn is_full(&self) -> bool {
+        self.len >= QUEUE_CAP
+    }
+
+    /// The oldest message, without removing it.
+    pub fn peek(&self) -> Option<&Message<T>> {
+        if self.len == 0 {
+            None
+        } else {
+            self.slots[self.head].as_ref()
+        }
+    }
+
+    /// Puts `message` back at the head. Used when a receive cannot be committed.
+    pub fn push_front(&mut self, message: Message<T>) -> Result<(), Error> {
+        if self.len >= QUEUE_CAP {
+            return Err(Error::Full);
+        }
+        self.head = (self.head + QUEUE_CAP - 1) % QUEUE_CAP;
+        self.slots[self.head] = Some(message);
+        self.len += 1;
+        Ok(())
+    }
+
+    /// Starts a call: the message is queued and no second call is accepted until
+    /// the reply has been taken. An untaken reply is not discarded here.
     pub fn begin_call(&mut self, message: Message<T>) -> Result<(), Error> {
-        if self.caller {
+        if self.caller || self.reply.is_some() {
             return Err(Error::Busy);
         }
         self.send(message)?;
         self.caller = true;
-        self.reply = None;
         Ok(())
     }
 
-    /// Completes the outstanding call. The reply is kept until [`Gate::take_reply`].
+    /// Completes the outstanding call. The caller flag stays set until
+    /// [`Gate::take_reply`] or [`Gate::cancel_call`], so a second client cannot
+    /// start a call and drop this reply.
     pub fn reply(&mut self, message: Message<T>) -> Result<(), Error> {
         if !self.caller {
             return Err(Error::NoCall);
         }
+        if self.reply.is_some() {
+            return Err(Error::Busy);
+        }
         self.reply = Some(message);
-        self.caller = false;
         Ok(())
     }
 
-    /// The reply posted by [`Gate::reply`], once.
+    /// The reply posted by [`Gate::reply`], once. Clears the caller flag.
     pub fn take_reply(&mut self) -> Option<Message<T>> {
-        self.reply.take()
+        let reply = self.reply.take()?;
+        self.caller = false;
+        Some(reply)
+    }
+
+    /// The reply waiting to be taken, if the server has already posted one.
+    pub fn peek_reply(&self) -> Option<&Message<T>> {
+        self.reply.as_ref()
+    }
+
+    /// Drops an outstanding call and any untaken reply. The queued request, if
+    /// the server has not received it yet, stays in the queue.
+    pub fn cancel_call(&mut self) {
+        self.caller = false;
+        self.reply = None;
     }
 }
 
@@ -178,12 +220,23 @@ mod tests {
         gate.begin_call(msg(b"ping", None)).unwrap();
         assert_eq!(gate.recv().unwrap().payload(), b"ping");
         gate.reply(msg(b"pong", Some(4))).unwrap();
-        assert_eq!(gate.reply(msg(b"again", None)), Err(Error::NoCall));
+        assert!(gate.has_caller(), "the caller still owns the slot");
+        assert_eq!(gate.reply(msg(b"again", None)), Err(Error::Busy));
+        assert_eq!(
+            gate.begin_call(msg(b"other", None)),
+            Err(Error::Busy),
+            "a second client must not drop the untaken reply"
+        );
         let reply = gate.take_reply().unwrap();
         assert_eq!(reply.payload(), b"pong");
         assert_eq!(reply.extra, Some(4));
+        assert!(!gate.has_caller());
         assert!(gate.take_reply().is_none());
+        assert_eq!(gate.reply(msg(b"again", None)), Err(Error::NoCall));
         gate.begin_call(msg(b"next", None)).unwrap();
+        gate.cancel_call();
+        assert!(!gate.has_caller());
+        gate.begin_call(msg(b"after-cancel", None)).unwrap();
     }
 
     /// Random send/recv and call/reply sequences keep the queue length honest and
@@ -224,10 +277,13 @@ mod tests {
                 _ => match gate.reply(msg(b"r", None)) {
                     Ok(()) => {
                         assert!(calls > 0);
+                        assert!(gate.has_caller());
                         calls -= 1;
                         assert!(gate.take_reply().is_some());
+                        assert!(!gate.has_caller());
                     }
                     Err(Error::NoCall) => assert_eq!(calls, 0),
+                    Err(Error::Busy) => assert!(calls > 0),
                     Err(other) => panic!("{other:?}"),
                 },
             }

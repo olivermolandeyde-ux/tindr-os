@@ -10,16 +10,24 @@
 const SYS_WRITE: u64 = 0;
 const SYS_YIELD: u64 = 1;
 const SYS_EXIT: u64 = 2;
+const SYS_GATE_CREATE: u64 = 3;
 const SYS_SEND: u64 = 4;
 const SYS_RECV: u64 = 5;
 const SYS_CALL: u64 = 6;
 const SYS_REPLY: u64 = 7;
+const SYS_MEM_CREATE: u64 = 8;
 const SYS_MEM_MAP: u64 = 9;
+const SYS_REG_REGISTER: u64 = 10;
 const SYS_REG_LOOKUP: u64 = 11;
+const SYS_CLOSE: u64 = 12;
 
+const ERR_FAULT: u64 = u64::MAX - 1;
 const ERR_DENIED: u64 = u64::MAX - 2;
 const ERR_BAD_HANDLE: u64 = u64::MAX - 3;
+const ERR_NOMEM: u64 = u64::MAX - 4;
+const ERR_BUSY: u64 = u64::MAX - 5;
 const ERR_NOT_FOUND: u64 = u64::MAX - 6;
+const ERR_TOO_BIG: u64 = u64::MAX - 8;
 
 const OP_ELF: u64 = 1;
 const OP_AS: u64 = 2;
@@ -37,6 +45,19 @@ const OP_XFER_A: u64 = 13;
 const OP_XFER_B: u64 = 14;
 const OP_BLOCK: u64 = 15;
 const OP_WAKE: u64 = 16;
+const OP_COPY: u64 = 17;
+const OP_COPY_B: u64 = 18;
+const OP_KEEP_RECV: u64 = 19;
+const OP_KEEP_BUSY: u64 = 20;
+const OP_KEEP_DENY: u64 = 21;
+const OP_CALL_A: u64 = 22;
+const OP_CALL_B: u64 = 23;
+const OP_LIFE: u64 = 24;
+
+/// Immutable bytes. A receive into this page must fault instead of killing the kernel.
+static RO_SINK: [u8; 4] = *b"sink";
+/// A name in read-only memory. Registering it is a read and must succeed.
+static RO_NAME: [u8; 4] = *b"copy";
 
 /// Private byte the address-space test stores. Same VA in every Task.
 const AS_VA: u64 = 0x0000_0040_0010_0000;
@@ -168,7 +189,7 @@ fn rust_main(op: u64, a: u64, b: u64) {
         OP_AS => op_as(a),
         OP_PING => op_ping(a, b),
         OP_PONG => op_pong(),
-        OP_DENIED => op_denied(a),
+        OP_DENIED => op_denied(a, b),
         OP_FP => op_fp(a),
         OP_GUARD => op_guard(a),
         OP_BENCH => op_bench(a),
@@ -180,6 +201,14 @@ fn rust_main(op: u64, a: u64, b: u64) {
         OP_XFER_B => op_xfer_b(a),
         OP_BLOCK => op_block(a),
         OP_WAKE => op_wake(a),
+        OP_COPY => op_copy(a),
+        OP_COPY_B => op_copy_b(a),
+        OP_KEEP_RECV => op_keep_recv(a),
+        OP_KEEP_BUSY => op_keep_busy(a, b),
+        OP_KEEP_DENY => op_keep_deny(a),
+        OP_CALL_A => op_call_a(a),
+        OP_CALL_B => op_call_b(a),
+        OP_LIFE => op_life(),
         _ => write_str("bad-op"),
     }
     let _ = b;
@@ -255,14 +284,96 @@ fn err_too_big_floor() -> u64 {
     u64::MAX - 64
 }
 
-fn op_denied(handle: u64) {
+fn op_denied(recv_only: u64, send_only: u64) {
     let buf = *b"nope";
-    let n = syscall(SYS_SEND, handle, buf.as_ptr() as u64, 4, 0);
-    if n == ERR_DENIED {
-        write_str("denied-ok");
-    } else {
+    let n = syscall(SYS_SEND, recv_only, buf.as_ptr() as u64, 4, 0);
+    if n != ERR_DENIED {
         write_str("denied-bad");
+        return;
     }
+    write_str("denied-ok");
+    let mut inbox = [0u8; 4];
+    let n = syscall(SYS_RECV, send_only, inbox.as_mut_ptr() as u64, 4, 0);
+    if n != ERR_DENIED {
+        write_str("rights-bad");
+        return;
+    }
+    write_str("denied-recv-ok");
+    let n = syscall(SYS_REPLY, send_only, buf.as_ptr() as u64, 4, 0);
+    if n != ERR_DENIED {
+        write_str("rights-bad");
+        return;
+    }
+    write_str("denied-reply-ok");
+    // SAFETY: the kernel wrote the memory handle, which has no Grant, at AS_VA.
+    let mem = unsafe { (AS_VA as *const u64).read_volatile() };
+    let n = syscall(SYS_SEND, send_only, buf.as_ptr() as u64, 4, mem);
+    if n != ERR_DENIED {
+        write_str("rights-bad");
+        return;
+    }
+    write_str("denied-grant-ok");
+    let rc = syscall(SYS_MEM_MAP, mem, MEM_VA, 0, 0);
+    if rc != 0 {
+        write_str("rights-bad");
+        return;
+    }
+    write_str("grant-kept-ok");
+    let rc = syscall(SYS_CLOSE, 0, 0, 0, 0);
+    if rc != ERR_BAD_HANDLE {
+        write_str("rights-bad");
+        return;
+    }
+    let rc = syscall(SYS_CLOSE, recv_only, 0, 0, 0);
+    if rc != 0 {
+        write_str("rights-bad");
+        return;
+    }
+    let n = syscall(SYS_SEND, recv_only, buf.as_ptr() as u64, 4, 0);
+    if n != ERR_BAD_HANDLE {
+        write_str("rights-bad");
+        return;
+    }
+    write_str("denied-close-ok");
+    let gate = syscall(SYS_GATE_CREATE, 0, 0, 0, 0);
+    if gate >= err_too_big_floor() {
+        write_str("rights-bad");
+        return;
+    }
+    let n = syscall(SYS_REG_REGISTER, RO_NAME.as_ptr() as u64, 4, gate, 0);
+    if n != 0 {
+        write_str("rights-bad");
+        return;
+    }
+    let looked = syscall(SYS_REG_LOOKUP, RO_NAME.as_ptr() as u64, 4, 0, 0);
+    if looked >= err_too_big_floor() {
+        write_str("rights-bad");
+        return;
+    }
+    let n = syscall(
+        SYS_REG_REGISTER,
+        RO_NAME.as_ptr() as u64,
+        4,
+        looked,
+        0,
+    );
+    if n != ERR_DENIED {
+        write_str("rights-bad");
+        return;
+    }
+    write_str("denied-reg-ok");
+    let name = *b"noread";
+    let mapped = syscall(SYS_REG_LOOKUP, name.as_ptr() as u64, 6, 0, 0);
+    if mapped >= err_too_big_floor() {
+        write_str("rights-bad");
+        return;
+    }
+    let rc = syscall(SYS_MEM_MAP, mapped, MEM_VA + 0x1000, 0, 0);
+    if rc != ERR_DENIED {
+        write_str("rights-bad");
+        return;
+    }
+    write_str("noread-ok");
 }
 
 fn op_fp(expected: u64) {
@@ -357,6 +468,12 @@ fn op_xfer_a(gate: u64, mem: u64) {
     unsafe { (MEM_VA as *mut u8).write_volatile(0x5A) };
     let msg = *b"move";
     let n = syscall(SYS_SEND, gate, msg.as_ptr() as u64, 4, mem);
+    // The handle moved. The mapping that was already installed stays (D71).
+    let still = unsafe { (MEM_VA as *const u8).read_volatile() };
+    if still != 0x5A {
+        write_str("xfer-a-bad");
+        return;
+    }
     if n != 4 {
         write_str("xfer-a-bad");
         return;
@@ -409,6 +526,189 @@ fn op_block(gate: u64) {
 fn op_wake(gate: u64) {
     let msg = *b"wake";
     let _ = syscall(SYS_SEND, gate, msg.as_ptr() as u64, 4, 0);
+}
+
+fn code_addr() -> u64 {
+    code_addr as fn() -> u64 as usize as u64
+}
+
+fn op_copy(gate: u64) {
+    let code = code_addr();
+    let n = syscall(SYS_RECV, gate, code, 4, 0);
+    if n != ERR_FAULT {
+        write_str("copy-bad");
+        return;
+    }
+    let n = syscall(SYS_RECV, gate, RO_SINK.as_ptr() as u64, 4, 0);
+    if n != ERR_FAULT {
+        write_str("copy-bad");
+        return;
+    }
+    let mut buf = [0u8; 4];
+    let n = syscall(SYS_RECV, gate, buf.as_mut_ptr() as u64, 4, 0);
+    if n != 4 || &buf != b"ping" {
+        write_str("copy-bad");
+        return;
+    }
+    let created = syscall(SYS_GATE_CREATE, 0, 0, 0, 0);
+    if created >= err_too_big_floor() {
+        write_str("copy-bad");
+        return;
+    }
+    let n = syscall(SYS_REG_REGISTER, RO_NAME.as_ptr() as u64, 4, created, 0);
+    if n != 0 {
+        write_str("copy-bad");
+        return;
+    }
+    // Reading the program text as a name must not halt the kernel.
+    let _ = syscall(SYS_REG_REGISTER, code, 4, created, 0);
+    let mut call = *b"ping";
+    let n = syscall(SYS_CALL, gate, code, 4, 0);
+    if n != ERR_FAULT {
+        write_str("copy-bad");
+        return;
+    }
+    let _ = call;
+    write_str("copy-ok");
+}
+
+fn op_copy_b(gate: u64) {
+    let mut buf = [0u8; 8];
+    let n = syscall(SYS_RECV, gate, buf.as_mut_ptr() as u64, 8, 0);
+    if n == 0 || n >= err_too_big_floor() {
+        write_str("copy-bad");
+        return;
+    }
+    let reply = *b"pong";
+    let n = syscall(SYS_REPLY, gate, reply.as_ptr() as u64, 4, 0);
+    if n != 4 {
+        write_str("copy-bad");
+        return;
+    }
+    write_str("copy-b-ok");
+}
+
+fn op_keep_recv(gate: u64) {
+    let mut buf = [0u8; 8];
+    let n = syscall(SYS_RECV, gate, buf.as_mut_ptr() as u64, 1, 0);
+    if n != ERR_TOO_BIG {
+        write_str("keep-bad");
+        return;
+    }
+    let n = syscall(SYS_RECV, gate, code_addr(), 8, 0);
+    if n != ERR_FAULT {
+        write_str("keep-bad");
+        return;
+    }
+    let mut got = 0u64;
+    let n = syscall(
+        SYS_RECV,
+        gate,
+        buf.as_mut_ptr() as u64,
+        8,
+        &mut got as *mut u64 as u64,
+    );
+    if n != 4 || got == 0 {
+        write_str("keep-bad");
+        return;
+    }
+    let rc = syscall(SYS_MEM_MAP, got, MEM_VA, 0, 0);
+    if rc != 0 {
+        write_str("keep-bad");
+        return;
+    }
+    let byte = unsafe { (MEM_VA as *const u8).read_volatile() };
+    if byte == 0x5A {
+        write_str("keep-recv-ok");
+    } else {
+        write_str("keep-bad");
+    }
+}
+
+fn op_keep_busy(gate: u64, mem: u64) {
+    let msg = *b"wait";
+    let n = syscall(SYS_SEND, gate, msg.as_ptr() as u64, 4, mem);
+    if n != 4 {
+        write_str("keep-bad");
+    }
+}
+
+fn op_keep_deny(gate: u64) {
+    // Let the other Weave block on the full gate first.
+    yield_times(2);
+    // SAFETY: the kernel stored this Task's memory handle at AS_VA.
+    let mem = unsafe { (AS_VA as *const u64).read_volatile() };
+    let msg = *b"nope";
+    let n = syscall(SYS_SEND, gate, msg.as_ptr() as u64, 4, mem);
+    if n != ERR_BUSY {
+        write_str("keep-bad");
+        return;
+    }
+    let rc = syscall(SYS_MEM_MAP, mem, MEM_VA, 0, 0);
+    if rc != 0 {
+        write_str("keep-bad");
+        return;
+    }
+    write_str("keep-busy-ok");
+}
+
+fn op_call_a(gate: u64) {
+    let mut buf = *b"ping";
+    let n = syscall(SYS_CALL, gate, buf.as_mut_ptr() as u64, 4, 0);
+    if n == 4 && &buf[..4] == b"pong" {
+        write_str("call-ok");
+    } else {
+        write_str("call-bad");
+    }
+}
+
+fn op_call_b(gate: u64) {
+    let mut buf = [0u8; 8];
+    let n = syscall(SYS_RECV, gate, buf.as_mut_ptr() as u64, 8, 0);
+    if n != 4 {
+        write_str("call-bad");
+        return;
+    }
+    let msg = *b"x";
+    let n = syscall(SYS_CALL, gate, msg.as_ptr() as u64, 1, 0);
+    if n != ERR_BUSY {
+        write_str("call-bad");
+        return;
+    }
+    write_str("call-busy-ok");
+    let reply = *b"pong";
+    let n = syscall(SYS_REPLY, gate, reply.as_ptr() as u64, 4, 0);
+    if n != 4 {
+        write_str("call-bad");
+    }
+}
+
+fn op_life() {
+    for _ in 0..20 {
+        let h = syscall(SYS_GATE_CREATE, 0, 0, 0, 0);
+        if h >= err_too_big_floor() {
+            write_str("life-bad");
+            return;
+        }
+        let rc = syscall(SYS_CLOSE, h, 0, 0, 0);
+        if rc != 0 {
+            write_str("life-bad");
+            return;
+        }
+    }
+    for _ in 0..10 {
+        let h = syscall(SYS_MEM_CREATE, 1, 0, 0, 0);
+        if h >= err_too_big_floor() || h == ERR_NOMEM {
+            write_str("life-bad");
+            return;
+        }
+        let rc = syscall(SYS_CLOSE, h, 0, 0, 0);
+        if rc != 0 {
+            write_str("life-bad");
+            return;
+        }
+    }
+    write_str("life-ok");
 }
 
 #[panic_handler]

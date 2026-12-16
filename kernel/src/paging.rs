@@ -869,7 +869,8 @@ fn map_user_in<P: tindr_paging::Pages>(
 
 const MAX_SPACES: usize = 8;
 /// Index of the first PDPT/L1 slot reserved for user addresses (256 GiB). Below that
-/// the identity map of RAM is shared, read-only to user mode (D55).
+/// the identity map of RAM is shared and supervisor-only: the user bit is clear, so
+/// user mode can neither read nor write it (D55).
 const USER_L1: usize = 256;
 
 struct SpaceTable {
@@ -1019,6 +1020,17 @@ fn kernel_mapped(va: u64) -> bool {
 
 /// True when every page of `va..va+len` is a user mapping in the current address space.
 pub fn user_range_ok(va: u64, len: u64) -> bool {
+    user_access(va, len, false)
+}
+
+/// True when every page of `va..va+len` is a user mapping the kernel may store to.
+/// A user code or read-only page is not writable from kernel mode either
+/// (`CR0.WP`, AArch64 `AP[2]`), so a store there would fault (D68).
+pub fn user_writable(va: u64, len: u64) -> bool {
+    user_access(va, len, true)
+}
+
+fn user_access(va: u64, len: u64, write: bool) -> bool {
     if len == 0 || va < USER_BASE {
         return false;
     }
@@ -1029,12 +1041,9 @@ pub fn user_range_ok(va: u64, len: u64) -> bool {
     let space = CURRENT.load(core::sync::atomic::Ordering::Acquire);
     let mut a = va & !0xfff;
     while a < end {
-        let user = if space == 0 {
+        let translated = if space == 0 {
             let guard = OWN_TABLES.lock();
-            guard
-                .as_ref()
-                .and_then(|t| t.low.translate(a))
-                .is_some_and(|t| t.flags.user)
+            guard.as_ref().and_then(|t| t.low.translate(a))
         } else {
             let spaces = SPACES.lock();
             spaces
@@ -1042,14 +1051,32 @@ pub fn user_range_ok(va: u64, len: u64) -> bool {
                 .get(space - 1)
                 .and_then(|s| s.as_ref())
                 .and_then(|m| m.translate(a))
-                .is_some_and(|t| t.flags.user)
         };
-        if !user {
+        let ok = translated.is_some_and(|t| t.flags.user && (!write || t.flags.write));
+        if !ok {
             return false;
         }
         a = a.saturating_add(PAGE_4K);
     }
     true
+}
+
+/// Virtual address of the unmapped page under kernel stack `index`.
+pub fn kernel_stack_guard_va(index: usize) -> u64 {
+    KSTACK_BASE + index as u64 * KSTACK_STRIDE
+}
+
+/// True when `va` falls in the unmapped page under a Weave stack or the idle stack.
+/// The page-fault path uses this; mapping time is not the only check (D72).
+pub fn is_kernel_stack_guard(va: u64) -> bool {
+    if va < KSTACK_BASE {
+        return false;
+    }
+    let off = va - KSTACK_BASE;
+    let index = off / KSTACK_STRIDE;
+    let within = off % KSTACK_STRIDE;
+    // Weave stacks are `0..MAX_WEAVES`. The idle stack is the next slot.
+    index <= tindr_sched::MAX_WEAVES as u64 && within < PAGE_4K
 }
 
 /// Copies `bytes` into a physical frame through the identity (RAM stays identity-mapped).

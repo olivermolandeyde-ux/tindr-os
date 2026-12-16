@@ -319,3 +319,22 @@ started again from `m3`.
   requiring a timer preemption when the value check already forces a switch.
 - Oliver delegated the open items (D67): no third-party wallpaper, the checked-in
   WebKit screenshots are the reference, Varde is not a dependency.
+
+## 2026-12-15 M4 review (grade 3)
+The findings on `ba1b236` matched the code. Fixed on `milestone-4` (D68–D73):
+- User stores check writability and a fault during the copy returns `ERR_FAULT`.
+- Transfers commit only after the queue and the receiver buffer accept them.
+- A call stays busy until `take_reply`; a killed caller clears both flags; a
+  blocked send that is still full returns `ERR_BUSY` instead of resuming with
+  the syscall number in `rax`.
+- Gates and memory objects are reference-counted. The last reference frees the
+  slot or the frames and refunds the budget. A partial frame allocation is freed.
+- Register requires Grant and does not publish it. `mem_map` requires Read.
+  An installed mapping stays after transfer; that is the rule, and `qemu:xfer`
+  checks the old byte.
+- AArch64 user leaves set nG. The idle stack has a guard page, and a fault on
+  a kernel stack guard is classified (`qemu:kguard`).
+- `aarch64-unknown-none` is in `rust-toolchain.toml`. just/QEMU version strings
+  no longer fail `just check`; a missing tool or an unlisted firmware path does.
+- `cargo xtask ci` exit 0: 78 QEMU runs (38 x86-64 + 40 AArch64), TCG, no KVM.
+  IPC bench about 54 µs/trip on x86-64 and 60 µs/trip on AArch64, ceiling 1 ms.

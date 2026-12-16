@@ -243,6 +243,8 @@ pub fn init() -> Result<(), &'static str> {
         let top = paging::map_kernel_stack(i)?;
         slot.store(top, Ordering::Release);
     }
+    let idle_top = paging::map_kernel_stack(MAX_WEAVES)?;
+    IDLE_TOP.store(idle_top, Ordering::Release);
     crate::kprintln!("stacks: guard page under each kernel stack");
     crate::arch::init_user_mode()?;
     map_user_region()
@@ -768,14 +770,17 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
         }
         let Some(next) = g.queue.dequeue() else {
             let blocked = g.weaves.iter().any(|w| w.state == State::Blocked);
+            drop(g);
+            // A test can pass while one Weave is still blocked (a send that is
+            // waiting on a full gate). Ending here is what makes that observable.
+            if let Some(pass) = test_done() {
+                finish(pass);
+            }
             if !blocked {
-                drop(g);
-                if let Some(pass) = test_done() {
-                    finish(pass);
-                }
                 finish(false);
             }
             // Nobody is ready and somebody is waiting: run the idle Weave (D62).
+            let mut g = SCHED.lock();
             g.current = None;
             drop(g);
             return idle_frame();
@@ -1056,15 +1061,20 @@ fn check_kernel_sp() {
     }
 }
 
-static mut IDLE_STACK: [u8; 16 * 1024] = [0; 16 * 1024];
+static IDLE_TOP: AtomicU64 = AtomicU64::new(0);
 
 fn idle_frame() -> *mut u8 {
-    // SAFETY: the idle stack is exclusive to the idle Weave, which is not running
-    // while this frame is built (we are in a trap on another stack).
-    let base = core::ptr::addr_of!(IDLE_STACK) as u64;
-    let top = (base + 16 * 1024) & !0xF;
+    // The idle stack is mapped like a Weave stack, with an unmapped guard page
+    // under it. This runs on a trap stack, not on the idle stack.
+    let top = IDLE_TOP.load(Ordering::Acquire);
     let entry = idle_entry as *const () as u64;
     crate::arch::build_kernel_frame(top, entry, top)
+}
+
+/// The Task a Weave belongs to, if that slot was ever started.
+pub fn task_of(id: u32) -> Option<u32> {
+    let g = SCHED.lock();
+    g.weaves.get(id as usize).map(|w| w.task)
 }
 
 extern "C" fn idle_entry() -> ! {
@@ -1127,10 +1137,51 @@ pub fn test_ipc() -> Result<(), &'static str> {
     run_ipc(&borns)
 }
 
+/// A kernel store to the idle stack's guard page is classified at fault time.
+pub fn test_kguard() -> Result<(), &'static str> {
+    init()?;
+    let guard = paging::kernel_stack_guard_va(MAX_WEAVES);
+    if !paging::is_kernel_stack_guard(guard) {
+        return Err("the idle stack guard was not classified");
+    }
+    // SAFETY: the page under the idle stack is unmapped. The fault handler
+    // recognises it and ends the test. Returning means the store succeeded.
+    unsafe { (guard as *mut u8).write_volatile(0xA5) };
+    Err("a store to the kernel stack guard returned")
+}
+
 /// A handle without Send is refused.
 pub fn test_rights() -> Result<(), &'static str> {
     init()?;
     let born = crate::ipc::setup_rights()?;
+    run_ipc(&[born])
+}
+
+/// A receive or call aimed at the program text or read-only data returns a fault.
+pub fn test_copy() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_copy()?;
+    run_ipc(&borns)
+}
+
+/// A failed receive or a busy send does not drop the transferred capability.
+pub fn test_keep() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_keep()?;
+    run_ipc(&borns)
+}
+
+/// A second call cannot drop an untaken reply, and a killed caller frees the gate.
+pub fn test_call() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_call()?;
+    run_ipc(&borns)
+}
+
+/// Closing the last handle frees the object, so the fixed tables do not fill up.
+pub fn test_life() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_life()?;
     run_ipc(&[born])
 }
 

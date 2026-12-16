@@ -27,9 +27,18 @@ Note: on this box apt must go through the box's egress proxy:
 `rustup toolchain install 1.99.1 --profile minimal -c rustfmt,clippy -t x86_64-unknown-uefi,aarch64-unknown-uefi,x86_64-unknown-none,aarch64-unknown-none`
 
 Pinned in `rust-toolchain.toml`: channel 1.99.1, components rustfmt + clippy, targets
-`x86_64-unknown-uefi` and `aarch64-unknown-uefi` (loader, test apps) and `x86_64-unknown-none`
-and `aarch64-unknown-none-softfloat` (kernel; `aarch64-unknown-none` until M3, D52; static PIE flags in
-`.cargo/config.toml`, D17).
+`x86_64-unknown-uefi` and `aarch64-unknown-uefi` (loader, test apps), `x86_64-unknown-none`
+and `aarch64-unknown-none-softfloat` (kernel; static PIE flags in `.cargo/config.toml`, D17),
+and `aarch64-unknown-none` (the user ELF, which needs scalar SIMD; the kernel stays soft-float).
+
+## Version check
+`just check` prints the `just` and QEMU versions it found. A version that is not already
+written in this file is not a failure: stock Ubuntu and Debian images ship different
+package versions, and the tools are fine if they run. Add the version here when a host
+should be recorded. A missing tool fails the check. Firmware fails it too when the path
+actually opened is not written in this file: the error names that path and the
+`TINDR_FW_*` variable, so either install edk2 at a path listed below or add the path
+you used.
 
 ## KVM access
 **On this box run QEMU commands as `sg pulse-access -c "just ci"`** (or `just test`, `just bench`).

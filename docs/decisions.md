@@ -852,3 +852,63 @@ re-opened:
   match those files.
 - Varde is not a dependency of tindr-os. `AGENTS.md` on main does not mention
   it and stays that way until Oliver asks.
+
+## 2026-12-15 D68: User copies check the page and catch the fault
+A kernel store to user code or read-only memory faults (`CR0.WP`, AArch64 `AP[2]`)
+and used to halt in `trap::unexpected`. Options: (a) reject a range that is not
+user-writable before the store, (b) arm the existing fault hook around the copy
+and return `ERR_FAULT`, (c) both. Choice: (c). The check makes the error path
+quiet. The hook is what keeps a missed check from stopping the machine. Reads
+require the user bit. `qemu:copy` receives into the program text and into a
+read-only static, then receives the same message into the stack.
+
+## 2026-12-15 D69: A call stays busy until the reply is taken
+`Gate::reply` used to clear the caller flag before `take_reply`, and `begin_call`
+cleared any stored reply, so a second client deleted the first reply. Killing
+the caller cleared the kernel's caller id and left the gate flag set, so the
+gate returned busy forever. A blocked send that still found a full queue was
+re-queued and resumed with no syscall result, so `rax` still held the syscall
+number. Options: (a) keep the caller flag until `take_reply` or `cancel_call`,
+and always write a result, (b) allow the second call and deliver the reply out
+of band. Choice: (a). `qemu:call` sees busy from the second client and still
+receives the first reply. A killed caller is cancelled before the next call.
+
+## 2026-12-15 D70: Objects are reference-counted and transfers commit
+A handle, an in-flight transfer, a registry entry and a blocked wait each hold
+a reference. The last reference frees the gate slot or the memory frames and
+refunds the creator's budget. `charge_*` is refunded when allocation or minting
+fails, and a frame allocated halfway through a memory object is freed.
+A send does not take the transferred handle until the queue accepts it or the
+sender blocks. A receive checks the buffer and the ledger before dequeue; on
+failure the message stays at the head. `qemu:keep` uses a short buffer and a
+code address, then receives the capability, and a send onto a full gate with a
+waiter leaves the handle mappable. `qemu:life` creates and closes more objects
+than the fixed tables hold.
+
+## 2026-12-15 D71: Grant, Read, and mappings that are already installed
+Registering requires Grant. The published rights are the handle's rights
+without Grant, so a lookup cannot register or move the object. `mem_map`
+requires Map and Read. A mapping installed before a transfer stays in the
+sender's address space: moving the handle does not unmap pages. Options:
+(a) unmap on transfer, (b) define that an installed mapping outlives the
+handle and test it. Choice: (b) for M4. There is no unmap syscall yet, and
+unmapping every alias needs a map of (task, address) that M4 does not have.
+`qemu:xfer` reads the old byte after the send and is refused a second map.
+`qemu:rights` covers recv, reply, grant and close, and a Map-only handle.
+
+## 2026-12-15 D72: User leaves are not global; stack guards are checked on the fault
+AArch64 user leaves set nG (bit 11). Kernel leaves stay global, so the D27
+encodings do not change. A fault whose address is the unmapped page under a
+Weave stack or the idle stack is reported as a kernel stack guard. The idle
+stack is mapped in that region with the same guard, not as a bare static.
+`qemu:kguard` stores to the idle stack's guard page.
+
+## 2026-12-15 D73: The toolchain check records rustc and firmware, not every just/QEMU
+`kernel/build.rs` compiles the user ELF for `aarch64-unknown-none` because the
+kernel target is soft-float and rejects scalar SIMD. That target is now in
+`rust-toolchain.toml`. `just check` used to fail when the running just or QEMU
+version was not already a substring of `docs/toolchain.md`, which a stock
+Ubuntu image trips. Options: (a) keep the allow-list and document one Ubuntu
+version, (b) print the version and fail only when the tool or the firmware
+path is missing. Choice: (b). Firmware still has to be a path named in
+`docs/toolchain.md`; the error names the path and the `TINDR_FW_*` variable.

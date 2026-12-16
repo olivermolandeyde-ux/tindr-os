@@ -82,6 +82,14 @@ pub const OP_XFER_A: u64 = 13;
 pub const OP_XFER_B: u64 = 14;
 pub const OP_BLOCK: u64 = 15;
 pub const OP_WAKE: u64 = 16;
+pub const OP_COPY: u64 = 17;
+pub const OP_COPY_B: u64 = 18;
+pub const OP_KEEP_RECV: u64 = 19;
+pub const OP_KEEP_BUSY: u64 = 20;
+pub const OP_KEEP_DENY: u64 = 21;
+pub const OP_CALL_A: u64 = 22;
+pub const OP_CALL_B: u64 = 23;
+pub const OP_LIFE: u64 = 24;
 
 /// Recognised syscalls. Unknown numbers are an error, never a panic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

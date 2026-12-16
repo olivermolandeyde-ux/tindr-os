@@ -249,8 +249,30 @@ impl Ledger {
         Ok((object, rights))
     }
 
-    /// Counts one created gate against the budget. Closing a handle does not refund it:
-    /// the cap is on creation, which is what a runaway Task would abuse.
+    /// True when [`Self::mint`] can take a slot.
+    pub fn has_room(&self) -> bool {
+        self.slots.iter().any(|s| !s.live)
+    }
+
+    /// How many handles are live. Tests use this to tell a restored capability
+    /// from one that was dropped on the floor.
+    pub fn live_handles(&self) -> usize {
+        self.slots.iter().filter(|s| s.live).count()
+    }
+
+    /// Gives back one gate charge. The kernel calls this when creation fails
+    /// after [`Self::charge_gate`], and when the object's last reference is dropped.
+    pub fn refund_gate(&mut self) {
+        self.gates = self.gates.saturating_sub(1);
+    }
+
+    /// Gives back `bytes` of memory budget. Same rules as [`Self::refund_gate`].
+    pub fn refund_memory(&mut self, bytes: u64) {
+        self.memory = self.memory.saturating_sub(bytes);
+    }
+
+    /// Counts one live gate against the budget. The charge is refunded if creation
+    /// fails, or when that gate's last reference is dropped.
     pub fn charge_gate(&mut self) -> Result<(), Error> {
         if self.gates >= MAX_GATES {
             return Err(Error::Exhausted);
@@ -362,6 +384,12 @@ mod tests {
         assert_eq!(ledger.charge_memory(0), Err(Error::Exhausted));
         ledger.charge_memory(MAX_MEMORY).unwrap();
         assert_eq!(ledger.charge_memory(1), Err(Error::Exhausted));
+        ledger.refund_gate();
+        ledger.charge_gate().unwrap();
+        ledger.refund_memory(MAX_MEMORY);
+        ledger.charge_memory(4096).unwrap();
+        assert!(ledger.has_room());
+        assert_eq!(ledger.live_handles(), 0);
     }
 
     #[test]

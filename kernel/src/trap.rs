@@ -58,6 +58,36 @@ pub fn catch_memory_fault(fault: Fault) -> Option<u64> {
     None
 }
 
+/// A kernel fault on a stack guard page. The test `kguard` ends here; any other
+/// context still stops, but the reason is the guard and not a generic fault (D72).
+pub fn kernel_stack_guard(addr: u64) -> ! {
+    crate::log::write_fmt_panicking(format_args!(
+        "exception: kernel stack guard addr={addr:#x}\n"
+    ));
+    struct P;
+    impl Write for P {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            crate::log::write_fmt_panicking(format_args!("{s}"));
+            Ok(())
+        }
+    }
+    let rt = crate::BOOT
+        .try_lock()
+        .and_then(|b| *b)
+        .map_or(0, |s| s.runtime_services);
+    match crate::test_mode() {
+        Some("kguard") => {
+            let _ = writeln!(P, "TINDR-TEST: PASS kguard");
+            crate::power::off(rt, true);
+        }
+        Some(name) => {
+            let _ = writeln!(P, "TINDR-TEST: FAIL {name} (kernel stack guard)");
+            crate::power::off(rt, false);
+        }
+        None => crate::arch::halt_forever(),
+    }
+}
+
 /// Unexpected exception: print what we know, show the exception screen, and stop.
 static IN_UNEXPECTED: AtomicBool = AtomicBool::new(false);
 

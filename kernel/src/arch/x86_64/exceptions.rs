@@ -798,6 +798,9 @@ extern "C" fn isr_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
             value: frame.ss,
         },
     ];
+    if frame.vector == VEC_PAGE_FAULT && crate::paging::is_kernel_stack_guard(addr) {
+        trap::kernel_stack_guard(addr);
+    }
     trap::unexpected(&ExceptionInfo {
         kind,
         vector: frame.vector,
@@ -948,6 +951,34 @@ core::arch::global_asm!(
     arm = sym arm_hook,
 );
 
+core::arch::global_asm!(
+    ".globl user_memcpy",
+    "user_memcpy:",
+    "push rbx",
+    "mov rbx, rsp",
+    "push rdi",
+    "push rsi",
+    "push rdx",
+    "lea rdi, [rip + user_memcpy_fault]",
+    "call {arm}",
+    "pop rdx",
+    "pop rsi",
+    "pop rdi",
+    "cld",
+    "mov rcx, rdx",
+    "rep movsb",
+    "mov rsp, rbx",
+    "pop rbx",
+    "xor eax, eax",
+    "ret",
+    "user_memcpy_fault:",
+    "mov rsp, rbx",
+    "pop rbx",
+    "mov eax, 1",
+    "ret",
+    arm = sym arm_hook,
+);
+
 extern "C" fn arm_hook(resume: u64) {
     trap::arm(resume);
 }
@@ -955,6 +986,18 @@ extern "C" fn arm_hook(resume: u64) {
 unsafe extern "C" {
     fn paging_probe_write(addr: *mut u8) -> u32;
     fn paging_probe_exec(addr: *const u8) -> u32;
+    fn user_memcpy(dst: *mut u8, src: *const u8, len: usize) -> u32;
+}
+
+/// Copies `len` bytes. A fault resumes and returns false; the kernel does not stop.
+pub fn user_copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    // SAFETY: a fault in the copy is caught by the page-fault hook and resumed.
+    let faulted = unsafe { user_memcpy(dst, src, len) } != 0;
+    let _ = trap::take();
+    !faulted
 }
 
 /// Attempts a write at `addr`. Returns the fault if it was caught.

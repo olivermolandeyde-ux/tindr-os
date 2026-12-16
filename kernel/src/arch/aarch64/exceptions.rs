@@ -331,6 +331,9 @@ extern "C" fn sync_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
         name: "far",
         value: addr,
     };
+    if (data || exec) && crate::paging::is_kernel_stack_guard(addr) {
+        trap::kernel_stack_guard(addr);
+    }
     trap::unexpected(&ExceptionInfo {
         kind,
         vector: frame.vector,
@@ -590,6 +593,36 @@ core::arch::global_asm!(
     arm = sym arm_hook,
 );
 
+core::arch::global_asm!(
+    ".globl user_memcpy",
+    "user_memcpy:",
+    "stp x19, x30, [sp, #-48]!",
+    "stp x0, x1, [sp, #16]",
+    "str x2, [sp, #32]",
+    "mov x19, sp",
+    "adr x0, user_memcpy_fault",
+    "bl {arm}",
+    "ldp x0, x1, [x19, #16]",
+    "ldr x2, [x19, #32]",
+    "cbz x2, 2f",
+    "1:",
+    "ldrb w3, [x1], #1",
+    "strb w3, [x0], #1",
+    "subs x2, x2, #1",
+    "b.ne 1b",
+    "2:",
+    "mov sp, x19",
+    "ldp x19, x30, [sp], #48",
+    "mov w0, #0",
+    "ret",
+    "user_memcpy_fault:",
+    "mov sp, x19",
+    "ldp x19, x30, [sp], #48",
+    "mov w0, #1",
+    "ret",
+    arm = sym arm_hook,
+);
+
 extern "C" fn arm_hook(resume: u64) {
     trap::arm(resume);
 }
@@ -597,6 +630,18 @@ extern "C" fn arm_hook(resume: u64) {
 unsafe extern "C" {
     fn paging_probe_write(addr: *mut u8) -> u32;
     fn paging_probe_exec(addr: *const u8) -> u32;
+    fn user_memcpy(dst: *mut u8, src: *const u8, len: usize) -> u32;
+}
+
+/// Copies `len` bytes. A fault resumes and returns false; the kernel does not stop.
+pub fn user_copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
+    if len == 0 {
+        return true;
+    }
+    // SAFETY: a fault in the copy is caught by the data-abort hook and resumed.
+    let faulted = unsafe { user_memcpy(dst, src, len) } != 0;
+    let _ = trap::take();
+    !faulted
 }
 
 /// Attempts a write at `addr`. Returns the fault if it was caught.

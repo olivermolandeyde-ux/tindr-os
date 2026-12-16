@@ -334,6 +334,61 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "copy",
+        payload: Payload::Tindr {
+            cmdline: "test=copy",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "keep",
+        payload: Payload::Tindr {
+            cmdline: "test=keep",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "call",
+        payload: Payload::Tindr {
+            cmdline: "test=call",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "life",
+        payload: Payload::Tindr {
+            cmdline: "test=life",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "kguard",
+        payload: Payload::Tindr {
+            cmdline: "test=kguard",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "ipc-bench",
         payload: Payload::Tindr {
             cmdline: "test=ipc-bench",
@@ -628,8 +683,9 @@ fn version_in(line: &str) -> Option<&str> {
         .find(|w| w.split('.').filter(|p| !p.is_empty()).count() >= 2)
 }
 
-/// Shows the tools actually in use and fails if they differ from rust-toolchain.toml or
-/// docs/toolchain.md, so the documentation can never silently drift from the machine.
+/// Shows the tools actually in use. rustc must match `rust-toolchain.toml`. Firmware
+/// must be a path named in `docs/toolchain.md` (or the check says how to record it).
+/// just and QEMU versions are reported and do not fail the check (D73).
 fn toolchain_check() -> Result<(), String> {
     let root = repo_root();
     let pinned =
@@ -650,18 +706,26 @@ fn toolchain_check() -> Result<(), String> {
     }
     let just = first_line_of("just", &["--version"])?;
     println!("toolchain: {just}");
-    let mut documented = |what: &str, value: &str| {
-        if !doc.contains(value) {
-            problems.push(format!(
-                "{what} '{value}' is not recorded in docs/toolchain.md"
-            ));
-        }
-    };
-    documented("just version", version_in(&just).unwrap_or("?"));
+    // just and QEMU versions are printed, not required to already be written down.
+    // A stock Ubuntu image often has different package versions than the hosts
+    // recorded in docs/toolchain.md, and that mismatch is not a broken toolchain.
+    let just_ver = version_in(&just).unwrap_or("?");
+    if !doc.contains(just_ver) {
+        println!(
+            "toolchain: just {just_ver} is not listed in docs/toolchain.md. \
+             The tool ran. Add this version there if this machine should be a recorded host."
+        );
+    }
     for a in ALL {
         let q = first_line_of(a.qemu_binary(), &["--version"])?;
         println!("toolchain: {}: {q}", a.qemu_binary());
-        documented("QEMU version", version_in(&q).unwrap_or("?"));
+        let qver = version_in(&q).unwrap_or("?");
+        if !doc.contains(qver) {
+            println!(
+                "toolchain: QEMU {qver} is not listed in docs/toolchain.md. \
+                 The binary ran. Add this version there if this machine should be a recorded host."
+            );
+        }
         let fw = a.firmware()?;
         println!(
             "toolchain: {} firmware: {} + {}",
@@ -669,8 +733,24 @@ fn toolchain_check() -> Result<(), String> {
             fw.code.display(),
             fw.vars.display()
         );
-        documented("firmware", &fw.code.to_string_lossy());
-        documented("firmware vars", &fw.vars.to_string_lossy());
+        let code = fw.code.to_string_lossy();
+        let vars = fw.vars.to_string_lossy();
+        if !doc.contains(code.as_ref()) {
+            problems.push(format!(
+                "firmware '{code}' is not listed in docs/toolchain.md. \
+                 Install edk2 at a path that file already names, add this path to it, \
+                 or set TINDR_FW_CODE_{} to a listed file.",
+                a.name().to_ascii_uppercase()
+            ));
+        }
+        if !doc.contains(vars.as_ref()) {
+            problems.push(format!(
+                "firmware vars '{vars}' is not listed in docs/toolchain.md. \
+                 Install edk2 at a path that file already names, add this path to it, \
+                 or set TINDR_FW_VARS_{} to a listed file.",
+                a.name().to_ascii_uppercase()
+            ));
+        }
         let accel = a.accel();
         println!("toolchain: {} accelerator: {}", a.name(), accel.name());
         if let Some(p) = a.accel_problem() {
