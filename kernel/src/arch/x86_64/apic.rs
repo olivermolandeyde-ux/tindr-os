@@ -292,24 +292,33 @@ static ACC_NS: [AtomicU64; crate::smp::MAX_CPUS] =
 static NEXT_NS: [AtomicU64; crate::smp::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 
-/// Arms the one-shot LAPIC timer for the next 1 ms deadline. Deadlines advance by
-/// exactly 1 ms per tick whatever the delivery time was, so a late interrupt shortens
-/// the next wait instead of stretching the period, and a tick that is more than a
-/// period late is followed at once by the ones it delayed: none is lost.
-fn rearm(base: u64, cpu: usize) {
+/// Arms the one-shot LAPIC timer for the next 1 ms deadline and returns how many
+/// periods expired. A late interrupt accounts for every missed period in one step
+/// and the deadline moves past the reference clock, so no backlog of interrupts
+/// causes a burst of scheduler preemptions (D47, D88).
+fn rearm(base: u64, cpu: usize) -> u64 {
     let per_ms = u64::from(PER_MS.load(Ordering::Acquire));
     let Some(clock) = crate::time::x86_clock() else {
         lapic_write(base, LAPIC_TICR, per_ms as u32);
-        return;
+        return 1;
     };
     let raw = clock_read(clock);
     let last = LAST_RAW[cpu].swap(raw, Ordering::AcqRel);
     let delta = clock_delta_ns(clock, last, raw);
     let acc = ACC_NS[cpu].fetch_add(delta, Ordering::AcqRel) + delta;
-    let next = NEXT_NS[cpu].fetch_add(TICK_NS, Ordering::AcqRel) + TICK_NS;
+    let mut next = NEXT_NS[cpu].fetch_add(TICK_NS, Ordering::AcqRel) + TICK_NS;
+    let mut ticks = 1u64;
+    if acc >= next {
+        let extra = (acc - next) / TICK_NS + 1;
+        let advance = extra.saturating_mul(TICK_NS);
+        NEXT_NS[cpu].fetch_add(advance, Ordering::AcqRel);
+        next = next.saturating_add(advance);
+        ticks = ticks.saturating_add(extra);
+    }
     let left_ns = next.saturating_sub(acc);
     let count = (left_ns.saturating_mul(per_ms) / TICK_NS).clamp(1, u64::from(u32::MAX));
     lapic_write(base, LAPIC_TICR, count as u32);
+    ticks
 }
 
 /// The local APIC id of this CPU.
@@ -416,11 +425,11 @@ pub fn eoi() {
 pub fn handle_irq(vector: u64) -> bool {
     match vector as u8 {
         VEC_TIMER => {
-            crate::time::on_tick();
-            rearm(
+            let ticks = rearm(
                 LAPIC_BASE.load(Ordering::Acquire),
                 crate::smp::current_cpu(),
             );
+            crate::time::on_ticks(ticks);
             eoi();
             true
         }

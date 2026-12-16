@@ -327,18 +327,27 @@ fn program_timer(freq: u64, gsiv: u32) -> Result<u64, &'static str> {
     Ok(period)
 }
 
-fn rearm() {
+/// Advances the absolute deadline past `now` and returns how many 1 ms periods
+/// expired. Every missed period is counted in one interrupt instead of firing a
+/// backlog of interrupts back to back; the tick count still matches the clock
+/// (D47, D88).
+fn rearm() -> u64 {
     let cpu = crate::smp::current_cpu();
     let period = TIMER_PERIOD.load(Ordering::Acquire);
     let gsiv = TIMER_GSIV.load(Ordering::Acquire);
-    // Deadlines advance by exactly one period. A deadline already in the past fires
-    // again at once, so ticks delayed by a long masked section are delivered back to
-    // back instead of dropped (the same rule as the x86-64 tick, D47).
-    let next = LAST_CVAL[cpu]
+    let now = crate::arch::ticks();
+    let mut next = LAST_CVAL[cpu]
         .load(Ordering::Acquire)
         .saturating_add(period);
+    let mut ticks = 1u64;
+    if now >= next {
+        let extra = (now - next) / period + 1;
+        ticks = ticks.saturating_add(extra);
+        next = next.saturating_add(extra.saturating_mul(period));
+    }
     LAST_CVAL[cpu].store(next, Ordering::Release);
     write_cval(gsiv, next);
+    ticks
 }
 
 /// Enables the GIC CPU interface on an application CPU. The timer interrupt
@@ -510,8 +519,8 @@ pub fn handle_irq() -> bool {
         return true;
     }
     if id == TIMER_GSIV.load(Ordering::Acquire) {
-        rearm();
-        crate::time::on_tick();
+        let ticks = rearm();
+        crate::time::on_ticks(ticks);
         eoi(iar);
         return true;
     }

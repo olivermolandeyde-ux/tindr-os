@@ -65,11 +65,17 @@ pub struct Info {
 
 static FROM_DT: AtomicU64 = AtomicU64::new(0);
 
-/// Called from the architecture IRQ stub on each timer interrupt.
-pub fn on_tick() {
+/// Called from the architecture IRQ stub with the number of timer periods that
+/// expired since the previous interrupt. A delayed interrupt accounts for every
+/// missed period at once, so the tick count still matches the clock without the
+/// scheduler being preempted again and again within microseconds (D88).
+pub fn on_ticks(n: u64) {
+    if n == 0 {
+        return;
+    }
     let cpu = crate::smp::current_cpu();
-    TICKS[cpu].fetch_add(1, Ordering::Relaxed);
-    crate::weave::on_tick();
+    TICKS[cpu].fetch_add(n, Ordering::Relaxed);
+    crate::weave::on_tick_n(n);
 }
 
 /// Periodic ticks since the timer was started (1 kHz) on this CPU.

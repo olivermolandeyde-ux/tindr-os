@@ -117,13 +117,23 @@ impl TaskEvent {
         if reason > KILL_OTHER {
             return None;
         }
+        let status = u32::from_le_bytes([b[12], b[13], b[14], b[15]]);
+        let addr = u64::from_le_bytes([b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23]]);
+        let pc = u64::from_le_bytes([b[24], b[25], b[26], b[27], b[28], b[29], b[30], b[31]]);
+        // An exit has no kill reason and no fault address; a kill always has one.
+        if kind == EVENT_EXIT && (reason != KILL_NONE || addr != 0 || pc != 0) {
+            return None;
+        }
+        if kind == EVENT_KILL && reason == KILL_NONE {
+            return None;
+        }
         Some(Self {
             task,
             kind,
             reason,
-            status: u32::from_le_bytes([b[12], b[13], b[14], b[15]]),
-            addr: u64::from_le_bytes([b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23]]),
-            pc: u64::from_le_bytes([b[24], b[25], b[26], b[27], b[28], b[29], b[30], b[31]]),
+            status,
+            addr,
+            pc,
         })
     }
 }
@@ -574,6 +584,12 @@ mod tests {
         assert_eq!(TaskEvent::from_bytes(&bad), None);
         let mut bad = e.to_bytes();
         bad[8] = 9;
+        assert_eq!(TaskEvent::from_bytes(&bad), None);
+        let mut bad = exit.to_bytes();
+        bad[8] = KILL_PAGE_FAULT as u8;
+        assert_eq!(TaskEvent::from_bytes(&bad), None);
+        let mut bad = e.to_bytes();
+        bad[8] = KILL_NONE as u8;
         assert_eq!(TaskEvent::from_bytes(&bad), None);
     }
 

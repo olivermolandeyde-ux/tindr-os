@@ -352,13 +352,18 @@ impl Sched {
     }
 }
 
-/// Called from the 1 kHz tick; only atomics, never a lock or a draw.
-pub fn on_tick() {
+/// Called from the 1 kHz tick with the number of elapsed periods; only atomics,
+/// never a lock or a draw. A catch-up interrupt adds all missed periods in one
+/// step so one quantum expires once instead of producing a burst of preemptions.
+pub fn on_tick_n(periods: u64) {
     if !STARTED.load(Ordering::Acquire) {
         return;
     }
     let cpu = crate::smp::current_cpu();
-    let n = SLICE[cpu].fetch_add(1, Ordering::Relaxed) + 1;
+    let add = periods.min(u64::from(u32::MAX)) as u32;
+    let n = SLICE[cpu]
+        .fetch_add(add, Ordering::Relaxed)
+        .saturating_add(add);
     if n >= QUANTUM_TICKS {
         NEED_RESCHED[cpu].store(true, Ordering::Release);
     }

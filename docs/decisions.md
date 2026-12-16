@@ -164,6 +164,18 @@ manifest can use `restart = never`. Task slots, address spaces and ledger
 handles of exited Tasks are not reclaimed yet; that belongs to the process
 layer in M9 and is listed as a known weakness in the M6 report.
 
+## 2026-12-16 D88: A late timer interrupt accounts for all missed periods in one step
+The independent M6 grader saw `qemu:weaves` fail once on AArch64 after a ~291 ms
+host stall: the timer delivered the missed 1 ms deadlines back to back, and each
+burst of ten catch-up ticks preempted a Weave within ~34 us, so 40 recorded
+slices had a median of 34 us instead of 10 ms. D47's rule (never drop a missed
+tick) is kept, but both architecture timers now advance the absolute deadline
+past the current counter, return the number of expired periods, and call
+`time::on_ticks(n)`. The tick count still matches the hardware clock, while the
+scheduler adds `n` periods to the current slice once and preempts once. A late
+stall now produces a single long slice instead of a burst of tiny slices; the
+`weaves` median and all quantum checks are unchanged.
+
 ## 2026-12-16 D87: The copy test uses separate gates for its queued message and its call
 `qemu:copy` occasionally printed `copy-bad` on AArch64 (1 of 5 runs and 1 of 49 in the
 first full M6 suite): the initial `ping` and the later call shared one gate, so when

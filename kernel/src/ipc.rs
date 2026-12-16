@@ -107,6 +107,7 @@ struct M6Score {
     hearth_restarted: bool,
     hearth_report: bool,
     crash: bool,
+    crash_pc: u64,
     spawns: u32,
     hearth_exited: bool,
     bad: bool,
@@ -319,6 +320,7 @@ impl World {
                     hearth_restarted: false,
                     hearth_report: false,
                     crash: false,
+                    crash_pc: 0,
                     spawns: 0,
                     hearth_exited: false,
                     bad: false,
@@ -1536,8 +1538,15 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
                 if is_hearth {
                     w.score.m6.hearth_exited = true;
                     w.score.m6.bad = true;
-                } else if kind == EVENT_KILL {
+                } else if kind == EVENT_KILL
+                    && reason == KILL_PAGE_FAULT
+                    && addr == 0x40_00e0_0000
+                    && pc != 0
+                {
                     w.score.m6.crash = true;
+                    w.score.m6.crash_pc = pc;
+                } else {
+                    w.score.m6.bad = true;
                 }
             }
             _ => {}
@@ -1644,10 +1653,20 @@ pub fn observe_write(text: &str) {
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
     }
-    if line.starts_with("hearth: crash report name=hello reason=page-fault pc=0x")
-        && line.contains(" addr=0x4000e00000")
+    if let Some(rest) = line.strip_prefix("hearth: crash report name=hello reason=page-fault pc=0x")
     {
-        w.score.m6.hearth_report = true;
+        let mut parts = rest.split(' ');
+        let pc = parts
+            .next()
+            .filter(|h| !h.is_empty() && h.len() <= 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|h| u64::from_str_radix(h, 16).ok());
+        let addr_ok = parts.next() == Some("addr=0x4000e00000") && parts.next().is_none();
+        match pc {
+            Some(pc) if addr_ok && w.score.m6.crash && pc == w.score.m6.crash_pc => {
+                w.score.m6.hearth_report = true;
+            }
+            _ => w.score.m6.bad = true,
+        }
     }
     if line.starts_with("hearth:")
         && !line.starts_with("hearth: restarted ")
@@ -2025,7 +2044,11 @@ fn sys_spawn(
     world.tasks[new_task as usize].name = name;
     let (entry, sp) = match prepare_bytes(world, new_task, data) {
         Ok(v) => v,
-        Err(_) => return Outcome::Done(ERR_NOMEM),
+        Err(_) => {
+            // Give the Task slot back; the address space is still retained (D86).
+            world.tasks[new_task as usize].live = false;
+            return Outcome::Done(ERR_NOMEM);
+        }
     };
     if let Some(gid) = supervisor_id {
         retain(world, ObjectKind::Gate, gid);
@@ -2054,7 +2077,16 @@ pub fn syscall(weave: u32, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u
     match outcome {
         Outcome::Spawn(born, task_id) => match crate::weave::spawn_born(&born) {
             Ok(_) => Outcome::Done(task_id),
-            Err(_) => Outcome::Done(ERR_NOMEM),
+            Err(_) => {
+                // No Weave was created: drop the supervisor reference and free the slot.
+                let mut w = IPC.lock();
+                let supervisor = w.tasks[task_id as usize].supervisor.take();
+                w.tasks[task_id as usize].live = false;
+                if let Some(gid) = supervisor {
+                    release(&mut w, ObjectKind::Gate, gid);
+                }
+                Outcome::Done(ERR_NOMEM)
+            }
         },
         other => other,
     }
