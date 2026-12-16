@@ -415,3 +415,16 @@ request #1 was merged as `8795bd5`. Tags `m0`, `m0.1`, `m1`, `m2`, `m3` and
   and AArch64 46/46 after all changes. Stress 12/12 (x86-64) and 8/8 (AArch64);
   futex 8/8 and 4/4; prio 8/8 and 15/15. No Varde dependency (D67).
 - M5 waits for independent grading (Varde) before merge and tag.
+
+## 2026-12-16 M5 strict grading (D80)
+- Oliver's rule: every milestone is graded strictly 1–6. Overall grades now:
+  M0 5, M1 5, M2 5, M3 5, M4 5, M5 5 (lowest task in each milestone).
+- Strict review of M5 found a deadlock: two CPUs calling `shootdown_tlb` at
+  once, or a CPU spinning on any `SpinLock` while its holder unmaps a page,
+  masked the IPI that was needed for the acknowledgement. `SpinLock::lock`
+  now calls `paging::service_pending_tlb` on each failed attempt (D80).
+- `qemu:tlb` adds a concurrent round with CPU 0's interrupts masked and now
+  requires four CPUs; `qemu:smp` requires exactly four. Reran `cargo xtask
+  check` (OK) and `tlb`/`smp` on x86-64 and AArch64: all four PASS.
+- M5 self-grades in `docs/reports/m5.md`: T1–T10 all 5; overall 5. Waiting for
+  Varde before merge and tag `m5`.

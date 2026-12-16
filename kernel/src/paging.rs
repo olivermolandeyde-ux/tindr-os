@@ -945,12 +945,23 @@ pub fn shootdown_tlb() {
     }
 }
 
+/// Flushes this CPU and records that it has seen the latest shootdown, if it has
+/// not already. Safe to call from an IPI handler and from a lock spin loop.
+pub fn service_pending_tlb() {
+    let generation = TLB_GEN.load(core::sync::atomic::Ordering::Acquire);
+    if generation == 0 {
+        return;
+    }
+    let cpu = crate::smp::current_cpu();
+    if TLB_ACK[cpu].load(core::sync::atomic::Ordering::Acquire) < generation {
+        crate::arch::flush_tlb();
+        TLB_ACK[cpu].store(generation, core::sync::atomic::Ordering::Release);
+    }
+}
+
 /// Called from the IPI handler on a target CPU.
 pub fn on_tlb_ipi() {
-    let cpu = crate::smp::current_cpu();
-    crate::arch::flush_tlb();
-    let generation = TLB_GEN.load(core::sync::atomic::Ordering::Acquire);
-    TLB_ACK[cpu].store(generation, core::sync::atomic::Ordering::Release);
+    service_pending_tlb();
 }
 
 static TLB_PROBE_PHASE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -959,15 +970,33 @@ static TLB_PROBE_ACK: [core::sync::atomic::AtomicU32; 2] =
     [const { core::sync::atomic::AtomicU32::new(0) }; 2];
 static TLB_PROBE_VAL: [core::sync::atomic::AtomicU32; 2 * crate::smp::MAX_CPUS] =
     [const { core::sync::atomic::AtomicU32::new(0) }; 2 * crate::smp::MAX_CPUS];
+/// Stage of the concurrent-shootdown check: 0 idle, 1 CPU 1 started, 2 finished.
+static TLB_CONC_STAGE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 /// Application CPUs sample the probe page when the TLB test asks them to.
 pub fn ap_tlb_probe() {
     let phase = TLB_PROBE_PHASE.load(core::sync::atomic::Ordering::Acquire);
-    if phase == 0 || phase > 2 {
+    if phase == 0 || phase > 3 {
+        return;
+    }
+    let cpu = crate::smp::current_cpu();
+    if phase == 3 {
+        if cpu == 1
+            && TLB_CONC_STAGE
+                .compare_exchange(
+                    0,
+                    1,
+                    core::sync::atomic::Ordering::AcqRel,
+                    core::sync::atomic::Ordering::Acquire,
+                )
+                .is_ok()
+        {
+            shootdown_tlb();
+            TLB_CONC_STAGE.store(2, core::sync::atomic::Ordering::Release);
+        }
         return;
     }
     let round = (phase - 1) as usize;
-    let cpu = crate::smp::current_cpu();
     if cpu == 0 {
         return;
     }
@@ -987,8 +1016,8 @@ pub fn ap_tlb_probe() {
 /// them see the old value, then the new value after the shootdown.
 pub fn test_tlb() -> Result<(), &'static str> {
     let n = crate::smp::cpu_count();
-    if n < 2 {
-        return Err("the TLB test needs at least two CPUs");
+    if n < 4 {
+        return Err("the TLB test needs four CPUs");
     }
     let old = crate::memory::alloc_raw_frame().ok_or("no frame for the old page")?;
     let new = crate::memory::alloc_raw_frame().ok_or("no frame for the new page")?;
@@ -1034,6 +1063,32 @@ pub fn test_tlb() -> Result<(), &'static str> {
         }
     }
     TLB_PROBE_PHASE.store(0, core::sync::atomic::Ordering::Release);
+    // Two CPUs shoot down at the same time while the boot CPU has interrupts
+    // masked. A waiting CPU must answer the holder's shootdown (D80).
+    let irq = crate::arch::irq_save();
+    TLB_PROBE_PHASE.store(3, core::sync::atomic::Ordering::Release);
+    crate::smp::send_ipi_all_others(crate::smp::IPI_VECTOR);
+    let start = crate::time::now();
+    while TLB_CONC_STAGE.load(core::sync::atomic::Ordering::Acquire) == 0 {
+        if crate::time::now().saturating_sub(start) > 1_000_000_000 {
+            crate::arch::irq_restore(irq);
+            TLB_PROBE_PHASE.store(0, core::sync::atomic::Ordering::Release);
+            return Err("CPU 1 did not start its shootdown");
+        }
+        core::hint::spin_loop();
+    }
+    shootdown_tlb();
+    crate::arch::irq_restore(irq);
+    let start = crate::time::now();
+    while TLB_CONC_STAGE.load(core::sync::atomic::Ordering::Acquire) != 2 {
+        if crate::time::now().saturating_sub(start) > 1_000_000_000 {
+            TLB_PROBE_PHASE.store(0, core::sync::atomic::Ordering::Release);
+            return Err("CPU 1 did not finish its shootdown");
+        }
+        core::hint::spin_loop();
+    }
+    TLB_PROBE_PHASE.store(0, core::sync::atomic::Ordering::Release);
+    crate::log::serial_line(format_args!("tlb: concurrent shootdowns completed"));
     unmap_user_page(0, va)?;
     for cpu in 1..n {
         crate::log::serial_line(format_args!("tlb: cpu {cpu} saw 1 then 2"));

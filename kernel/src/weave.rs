@@ -1362,7 +1362,7 @@ fn test_done() -> Option<bool> {
         TestKind::Smp => {
             let n = crate::smp::cpu_count();
             let mut seen = 0u32;
-            let mut ok = n >= 2;
+            let mut ok = n == 4;
             for (cpu, &mask) in g.cpu_written.iter().enumerate().take(n) {
                 if mask == 0 || mask.count_ones() != 1 || crate::time::ticks_of(cpu) == 0 {
                     ok = false;

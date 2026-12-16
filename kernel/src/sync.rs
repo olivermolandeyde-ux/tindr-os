@@ -35,6 +35,10 @@ impl<T> SpinLock<T> {
             .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
+            // A CPU waiting for a lock may have interrupts masked (D43). If the
+            // holder is waiting for this CPU to acknowledge a TLB shootdown, the
+            // IPI cannot arrive; answer the shootdown from the spin instead (D80).
+            crate::paging::service_pending_tlb();
             core::hint::spin_loop();
         }
         Guard {

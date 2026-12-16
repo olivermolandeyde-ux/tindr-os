@@ -994,3 +994,17 @@ threshold. The test now counts the preempted slices assigned to each Weave,
 which is the share the scheduler controls. The thresholds (48 slices,
 `h >= 6*l`, `l >= 3`, `h >= 24`) are unchanged; this fixes the test, not the
 scheduler.
+
+## 2026-12-16 D80: A spin on a lock answers a pending TLB shootdown
+A strict review of M5 found a deadlock in concurrent shootdowns. CPU A holds
+`SHOOT_LOCK` (an `IrqSpinLock`, so its interrupts are masked) and waits for
+CPU B's acknowledgement. CPU B calls `shootdown_tlb` at the same time, masks
+its own interrupts, and spins on `SHOOT_LOCK`; A's IPI can never arrive and
+both wait forever. The same window exists for any `SpinLock` spin while the
+holder calls `unmap_user_page` (for example the IPC lock during a failed
+`mem_map`). `SpinLock::lock` now calls `paging::service_pending_tlb` on each
+failed attempt, which flushes and acknowledges when a newer generation is
+pending (D80). `qemu:tlb` adds a concurrent round: CPU 0 masks its interrupts,
+wakes CPU 1 into `shootdown_tlb`, then calls `shootdown_tlb` itself; both must
+finish. The test also now requires four CPUs, and `qemu:smp` requires exactly
+four (the QEMU configuration has four vCPUs).
