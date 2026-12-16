@@ -1,8 +1,8 @@
 STATUS: CONTINUE
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-- **Milepæl:** M4 Tasks, Gates, Ledger og Registry. Uavhengig vurdering etter tre runder: 5/6 på `78367d8`, så D11 er innfridd. To feil fra den runden er rettet på `milestone-4`. Ikke flettet, ikke tagget. M0–M3 er fortsatt grønne.
-- **Oppgave:** Oliver fletter og tagger M4. Neste milepæl er M5 (SMP og scheduler).
-- **Sist gjort:** Et kall merkes på selve meldingen, så avbrytelse ikke sletter en annen melding som har gjenbrukt plassen. Avslutning og drap avbryter et utestående kall og slipper referansen, også når svaret ikke lot seg kopiere. `qemu:drop` dekker avslutning etter `ERR_FAULT`.
-- **Neste steg:** Fletting og tagging av M4, deretter M5.
-- **Blokkert:** Ingenting i koden. Varde brukes ikke. Bakgrunnsbilde og nettleser-fasit er avgjort i D67.
+- **Milepæl:** M4 er lukket. Uavhengig vurdering 5/6 etter tre runder. Taggen `m4` peker på flette-commit `8795bd5`. M0–M3 er tagget `m0`, `m0.1`, `m1`, `m2` og `m3`.
+- **Oppgave:** M5 SMP og scheduler. Planen skrives i `docs/milestones/m5.md` på grenen `milestone-5`.
+- **Sist gjort:** M4 flettet til `main`. Taggene `m0`, `m0.1`, `m1`, `m2`, `m3` og `m4` er pushet.
+- **Neste steg:** Bygge M5: alle kjerner, kø per CPU, prioriteter, rettferdig fordeling, TLB-shootdown og futex-lignende venting.
+- **Blokkert:** Ingenting. Varde brukes ikke.
