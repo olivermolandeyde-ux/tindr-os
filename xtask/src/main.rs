@@ -345,6 +345,39 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "c-program",
+        payload: Payload::Tindr {
+            cmdline: "test=c-program",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "rust-program",
+        payload: Payload::Tindr {
+            cmdline: "test=rust-program",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "hearth",
+        payload: Payload::Tindr {
+            cmdline: "test=hearth",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "elf",
         payload: Payload::Tindr {
             cmdline: "test=elf",
@@ -532,7 +565,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     QemuTest {
         name: "image-boot",
         payload: Payload::SystemImage {
-            expect: "Tindr is up; memory is online, halting.",
+            expect: "Tindr is up; memory is online; starting Hearth.",
         },
         base_timeout_secs: 30,
         // A normal boot shows the boot screen: compared with the boot-screen golden.
@@ -601,6 +634,9 @@ const HOST_PACKAGES: &[&str] = &[
     "tindr-ledger",
     "tindr-gate",
     "tindr-registry",
+    "tindr-initrd",
+    "tindr-manifest",
+    "tindr-alloc",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.

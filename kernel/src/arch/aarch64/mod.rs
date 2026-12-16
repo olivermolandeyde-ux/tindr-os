@@ -176,7 +176,7 @@ pub fn switch_address_space(root: u64) {
 }
 
 pub use exceptions::{
-    BootCtx, build_kernel_frame, build_user_frame, capture_boot_and_enter, frame_user_df,
+    BootCtx, build_kernel_frame, build_user_frame, capture_boot_and_enter, frame_pc, frame_user_df,
     init_user_mode, kernel_df_clear, probe_exec, probe_write, raise_exception_fault_test,
     raise_exception_screen_test, read_user_sp, resume_boot, set_kernel_stack, set_syscall_result,
     set_user_sp, syscall_arg3, syscall_args, user_copy, vectors_are_distinct,

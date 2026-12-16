@@ -27,6 +27,10 @@ tindr-sched = { path = "../crates/tindr-sched" }
 tindr-ledger = { path = "../crates/tindr-ledger" }
 tindr-gate = { path = "../crates/tindr-gate" }
 tindr-registry = { path = "../crates/tindr-registry" }
+tindr-initrd = { path = "../crates/tindr-initrd" }
+
+[build-dependencies]
+tindr-initrd = { path = "../crates/tindr-initrd" }
 
 [lints]
 workspace = true

@@ -724,7 +724,12 @@ extern "C" fn isr_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
     }
     if frame.cs & 3 == 3 && crate::weave::running() {
         let why = user_fault_why(frame.vector);
-        return crate::weave::kill_current(frame as *mut TrapFrame as *mut u8, why)
+        let fault_addr = if frame.vector == VEC_PAGE_FAULT {
+            addr
+        } else {
+            0
+        };
+        return crate::weave::kill_current(frame as *mut TrapFrame as *mut u8, why, fault_addr)
             as *mut TrapFrame;
     }
     let kind = exception_kind(frame.vector);
@@ -1300,6 +1305,12 @@ pub fn build_kernel_frame(kstack_top: u64, entry: u64, stack: u64) -> *mut u8 {
         });
     }
     ptr as *mut u8
+}
+
+/// Program counter in a user TrapFrame, for crash reports (M6).
+pub fn frame_pc(frame: *mut u8) -> u64 {
+    // SAFETY: `frame` points at the TrapFrame built by the x86-64 exception stub.
+    unsafe { (*(frame as *const TrapFrame)).rip }
 }
 
 pub fn syscall_args(frame: *mut u8) -> (u64, u64, u64, u64) {

@@ -18,11 +18,13 @@ use tindr_paging::{Flags, PAGE_4K};
 use tindr_registry::Registry;
 use tindr_sched::{
     ERR_BAD_HANDLE, ERR_BUSY, ERR_DENIED, ERR_EXISTS, ERR_FAULT, ERR_NOMEM, ERR_NOT_FOUND,
-    ERR_TOO_BIG, ERR_UNKNOWN, OP_AS, OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B,
-    OP_COPY, OP_COPY_B, OP_DENIED, OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD,
-    OP_KEEP_BUSY, OP_KEEP_DENY, OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_PING,
-    OP_PONG, OP_WAKE, OP_XFER_A, OP_XFER_B, SYS_CALL, SYS_CLOSE, SYS_GATE_CREATE, SYS_MEM_CREATE,
-    SYS_MEM_MAP, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND,
+    ERR_TOO_BIG, ERR_UNKNOWN, EVENT_EXIT, EVENT_KILL, KILL_PAGE_FAULT, KILL_UNDEFINED, OP_AS,
+    OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B, OP_COPY, OP_COPY_B, OP_DENIED,
+    OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD, OP_KEEP_BUSY, OP_KEEP_DENY,
+    OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_PING, OP_PONG, OP_WAKE, OP_XFER_A,
+    OP_XFER_B, SYS_CALL, SYS_CLOSE, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST,
+    SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER,
+    SYS_REPLY, SYS_SEND, SYS_SPAWN, TASK_EVENT_BYTES, TaskEvent,
 };
 
 const MAX_TASKS: usize = 8;
@@ -44,6 +46,14 @@ const BENCH_TRIPS: u32 = 100;
 const BENCH_MAX_NS: u64 = 200_000;
 
 const USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/userland.elf"));
+/// The M6 initrd image (`TINDRIN1`, D81), built by `kernel/build.rs`.
+const INITRD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/initrd.img"));
+/// Per-Task heap window above the fixed M4 mappings (D82).
+const HEAP_BASE: u64 = USER_BASE + 0x40_0000;
+const HEAP_MAX: u64 = 8 * 1024 * 1024;
+const NAME_MAX: usize = 64;
+/// A zero page for freshly grown heap pages (`SYS_HEAP_GROW` maps zeroed pages).
+static ZERO_PAGE: [u8; PAGE_4K as usize] = [0u8; PAGE_4K as usize];
 
 #[derive(Clone, Copy, Debug)]
 struct Xfer {
@@ -79,6 +89,26 @@ struct Task {
     live: bool,
     space: usize,
     ledger: Ledger,
+    /// Initrd path or a fixed test name; used in logs and crash reports.
+    name: &'static str,
+    /// Next virtual address for `SYS_HEAP_GROW`; 0 until the Task gets a heap.
+    heap_end: u64,
+    /// Gate object that receives this Task's end event (D85).
+    supervisor: Option<u32>,
+}
+
+struct M6Score {
+    c_ok: bool,
+    c_status: Option<u32>,
+    rust_ok: bool,
+    rust_status: Option<u32>,
+    svc_start: bool,
+    svc_restarted: bool,
+    hearth_restarted: bool,
+    crash: bool,
+    spawns: u32,
+    hearth_exited: bool,
+    bad: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -143,6 +173,7 @@ struct Score {
     /// Gate and handle for the Weave the idle loop spawns.
     wake_gate: u64,
     wake_ready: bool,
+    m6: M6Score,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,6 +194,12 @@ enum Phase {
     Call,
     Life,
     Drop,
+    /// M6: the C program writes `c-ok` and exits with status 0.
+    M6C,
+    /// M6: the Rust program writes `rust-ok` and exits with status 0.
+    M6Rust,
+    /// M6: Hearth reports a crash and restarts the demo service.
+    M6Hearth,
 }
 
 struct World {
@@ -172,6 +209,7 @@ struct World {
     registry: Registry<Xfer>,
     waiting: [Option<Wait>; tindr_sched::MAX_WEAVES],
     score: Score,
+    initrd: Option<tindr_initrd::Archive<'static>>,
 }
 
 /// What the scheduler should do with the Weave that made the syscall.
@@ -179,8 +217,12 @@ pub enum Outcome {
     Done(u64),
     /// The Weave is blocked. `wake` lists Weaves to make ready.
     Block,
+    /// A new Task and Weave are ready; spawn the Weave after the IPC lock is
+    /// dropped, then return `task_id` as the syscall result (D82).
+    Spawn(Born, u64),
 }
 
+#[derive(Clone, Copy)]
 pub struct Born {
     pub task: u32,
     pub entry: u64,
@@ -197,6 +239,9 @@ impl World {
             live: false,
             space: 0,
             ledger: Ledger::new(),
+            name: "",
+            heap_end: 0,
+            supervisor: None,
         };
         const GATE: KGate = KGate {
             live: false,
@@ -263,9 +308,34 @@ impl World {
                 bench_gate: None,
                 wake_gate: 0,
                 wake_ready: false,
+                m6: M6Score {
+                    c_ok: false,
+                    c_status: None,
+                    rust_ok: false,
+                    rust_status: None,
+                    svc_start: false,
+                    svc_restarted: false,
+                    hearth_restarted: false,
+                    crash: false,
+                    spawns: 0,
+                    hearth_exited: false,
+                    bad: false,
+                },
             },
+            initrd: None,
         }
     }
+}
+
+/// Parses the embedded initrd once and keeps it in the World (D81).
+fn ensure_initrd(world: &mut World) -> Result<(), &'static str> {
+    if world.initrd.is_some() {
+        return Ok(());
+    }
+    let archive =
+        tindr_initrd::Archive::parse(INITRD).map_err(|_| "the initrd image is malformed")?;
+    world.initrd = Some(archive);
+    Ok(())
 }
 
 static IPC: IrqSpinLock<World> = IrqSpinLock::new(World::empty());
@@ -294,12 +364,15 @@ fn create_task(world: &mut World) -> Result<u32, &'static str> {
         live: true,
         space,
         ledger: Ledger::new(),
+        name: "",
+        heap_end: HEAP_BASE,
+        supervisor: None,
     };
     Ok(id as u32)
 }
 
-fn load_elf(world: &World, task: u32) -> Result<u64, &'static str> {
-    let elf = Elf::parse(USER_ELF, machine()).map_err(|_| "user ELF was refused")?;
+fn load_elf_bytes(world: &World, task: u32, bytes: &[u8]) -> Result<u64, &'static str> {
+    let elf = Elf::parse(bytes, machine()).map_err(|_| "user ELF was refused")?;
     if elf.image_size() > ELF_MAX || elf.image_size() == 0 {
         return Err("user ELF is larger than the reserved window");
     }
@@ -561,7 +634,11 @@ fn born(
 }
 
 fn prepare(world: &World, task: u32) -> Result<(u64, u64), &'static str> {
-    let entry = load_elf(world, task)?;
+    prepare_bytes(world, task, USER_ELF)
+}
+
+fn prepare_bytes(world: &World, task: u32, bytes: &[u8]) -> Result<(u64, u64), &'static str> {
+    let entry = load_elf_bytes(world, task, bytes)?;
     let sp = map_stack(world, task)?;
     Ok((entry, sp))
 }
@@ -1377,6 +1454,125 @@ pub fn setup_life() -> Result<Born, &'static str> {
     Ok(born(task, entry, sp, OP_LIFE, 0, 0, "life"))
 }
 
+fn setup_initrd_task(phase: Phase, path: &str) -> Result<Born, &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = phase;
+    ensure_initrd(&mut w)?;
+    let (name, data) = {
+        let archive = w.initrd.as_ref().ok_or("the initrd image is missing")?;
+        let entry = archive
+            .entries()
+            .iter()
+            .find(|e| e.name == path)
+            .ok_or("the initrd entry is missing")?;
+        (entry.name, entry.data)
+    };
+    let task = create_task(&mut w)?;
+    w.tasks[task as usize].name = name;
+    let (entry, sp) = prepare_bytes(&w, task, data)?;
+    Ok(born(task, entry, sp, 0, 0, 0, name))
+}
+
+/// M6: load the C program from the initrd.
+pub fn setup_c() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::M6C, "programs/hello-c.elf")
+}
+
+/// M6: load the Rust program from the initrd.
+pub fn setup_rust() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::M6Rust, "programs/hello-rust.elf")
+}
+
+/// M6: load Hearth from the initrd.
+pub fn setup_hearth() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::M6Hearth, "system/hearth.elf")
+}
+
+/// Normal boot: load Hearth without a test pass condition.
+pub fn setup_hearth_plain() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::None, "system/hearth.elf")
+}
+
+/// Reports the end of a Task (last Weave exited or was killed) to its supervisor
+/// and logs a structured crash line (D85).
+pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc: u64) {
+    let mut wake_id = None;
+    let mut gate_full = None;
+    let name = {
+        let mut w = IPC.lock();
+        let Some(t) = w.tasks.get(task as usize) else {
+            return;
+        };
+        if !t.live {
+            return;
+        }
+        let name = t.name;
+        let supervisor = w.tasks[task as usize].supervisor.take();
+        let phase = w.score.phase;
+        let is_hearth = name == "system/hearth.elf";
+        match phase {
+            Phase::M6C => {
+                w.score.m6.c_status = Some(if kind == EVENT_EXIT { status } else { u32::MAX });
+            }
+            Phase::M6Rust => {
+                w.score.m6.rust_status = Some(if kind == EVENT_EXIT { status } else { u32::MAX });
+            }
+            Phase::M6Hearth => {
+                if is_hearth {
+                    w.score.m6.hearth_exited = true;
+                    w.score.m6.bad = true;
+                } else if kind == EVENT_KILL {
+                    w.score.m6.crash = true;
+                }
+            }
+            _ => {}
+        }
+        if let Some(gid) = supervisor {
+            let event = TaskEvent {
+                task,
+                kind,
+                reason,
+                status,
+                addr,
+                pc,
+            };
+            let bytes = event.to_bytes();
+            if let Some(gate) = w.gates.get_mut(gid as usize).filter(|g| g.live) {
+                let mut msg = Message {
+                    bytes: [0u8; MSG_BYTES],
+                    len: TASK_EVENT_BYTES as u8,
+                    extra: None,
+                    call: false,
+                };
+                msg.bytes[..TASK_EVENT_BYTES].copy_from_slice(&bytes);
+                if gate.inner.send(msg).is_err() {
+                    gate_full = Some(gid);
+                } else if let Some(wid) = gate.recv_waiter.take() {
+                    wake_id = Some(wid);
+                }
+            }
+            release(&mut w, ObjectKind::Gate, gid);
+        }
+        name
+    };
+    if kind == EVENT_KILL {
+        let why = match reason {
+            KILL_PAGE_FAULT => "page fault",
+            KILL_UNDEFINED => "undefined instruction",
+            _ => "exception",
+        };
+        crate::kprintln!("crash: task {task} ({name}) {why} pc={pc:#x} addr={addr:#x}");
+    } else {
+        crate::kprintln!("exit: task {task} ({name}) status {status}");
+    }
+    if let Some(gid) = gate_full {
+        crate::kprintln!("supervisor: gate {gid} full");
+    }
+    if let Some(wid) = wake_id {
+        crate::weave::wake(wid);
+    }
+}
+
 /// Switches CR3 / TTBR0 to the Task's address space.
 pub fn activate_task(task: u32) {
     let w = IPC.lock();
@@ -1423,12 +1619,29 @@ pub fn observe_write(text: &str) {
         | "rights-bad" | "drop-bad" => w.score.bad = true,
         _ => {}
     }
+    let line = text.trim_end();
+    match line {
+        "c-ok" => w.score.m6.c_ok = true,
+        "rust-ok" => w.score.m6.rust_ok = true,
+        "svc-start" => w.score.m6.svc_start = true,
+        "svc-restarted" => w.score.m6.svc_restarted = true,
+        "hearth: restarted hello" => w.score.m6.hearth_restarted = true,
+        "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
+        _ => {}
+    }
+    if line.starts_with("hearth:")
+        && !line.starts_with("hearth: restarted ")
+        && !line.starts_with("hearth: crash report ")
+        && !line.starts_with("hearth: started ")
+    {
+        w.score.m6.bad = true;
+    }
 }
 
 /// `Some(true)` when the running test has its evidence, `Some(false)` on a bad line.
 pub fn poll() -> Option<bool> {
     let w = IPC.lock();
-    if w.score.bad {
+    if w.score.bad || w.score.m6.bad {
         return Some(false);
     }
     let ok = match w.score.phase {
@@ -1466,6 +1679,16 @@ pub fn poll() -> Option<bool> {
         Phase::Call => w.score.call_ok && w.score.call_busy && w.score.call_second_busy,
         Phase::Life => w.score.life_ok,
         Phase::Drop => w.score.drop_ok && w.score.drop_b_ok,
+        Phase::M6C => w.score.m6.c_ok && w.score.m6.c_status == Some(0),
+        Phase::M6Rust => w.score.m6.rust_ok && w.score.m6.rust_status == Some(0),
+        Phase::M6Hearth => {
+            w.score.m6.svc_start
+                && w.score.m6.svc_restarted
+                && w.score.m6.hearth_restarted
+                && w.score.m6.crash
+                && w.score.m6.spawns >= 2
+                && !w.score.m6.hearth_exited
+        }
     };
     if ok { Some(true) } else { None }
 }
@@ -1640,6 +1863,159 @@ fn finish_wait(
     }
 }
 
+fn user_str(ptr: u64, len: u64) -> Result<([u8; NAME_MAX], usize), u64> {
+    if len == 0 {
+        return Err(ERR_FAULT);
+    }
+    if len > NAME_MAX as u64 {
+        return Err(ERR_TOO_BIG);
+    }
+    if !paging::user_range_ok(ptr, len) {
+        return Err(ERR_FAULT);
+    }
+    let mut buf = [0u8; NAME_MAX];
+    if !crate::arch::user_copy(buf.as_mut_ptr(), ptr as *const u8, len as usize) {
+        return Err(ERR_FAULT);
+    }
+    Ok((buf, len as usize))
+}
+
+/// Grows the calling Task's heap by `pages` zeroed pages (D82).
+fn sys_heap_grow(world: &mut World, task: u32, pages: u64) -> u64 {
+    if pages == 0 || pages > 2048 {
+        return ERR_TOO_BIG;
+    }
+    let (start, space) = {
+        let Some(t) = world.tasks.get(task as usize).filter(|t| t.live) else {
+            return ERR_BAD_HANDLE;
+        };
+        (t.heap_end, t.space)
+    };
+    let bytes = pages * PAGE_4K;
+    if start < HEAP_BASE || start.saturating_add(bytes) > HEAP_BASE + HEAP_MAX {
+        return ERR_NOMEM;
+    }
+    let mut va = start;
+    for _ in 0..pages {
+        let Some(pa) = crate::memory::alloc_raw_frame() else {
+            return ERR_NOMEM;
+        };
+        if paging::write_phys(pa, &ZERO_PAGE).is_err()
+            || paging::map_user_space(space, va, pa, PAGE_4K, Flags::USER_DATA).is_err()
+        {
+            crate::memory::free_raw_frame(pa);
+            return ERR_NOMEM;
+        }
+        va += PAGE_4K;
+    }
+    if let Some(t) = world.tasks.get_mut(task as usize) {
+        t.heap_end = start + bytes;
+    }
+    start
+}
+
+/// Lists one initrd entry name (D82).
+fn sys_initrd_list(world: &mut World, index: u64, ptr: u64, cap: u64) -> u64 {
+    if ensure_initrd(world).is_err() {
+        return ERR_UNKNOWN;
+    }
+    let Some(archive) = world.initrd.as_ref() else {
+        return ERR_UNKNOWN;
+    };
+    let Some(entry) = archive.entries().get(index as usize) else {
+        return ERR_NOT_FOUND;
+    };
+    let name = entry.name.as_bytes();
+    if cap < name.len() as u64 {
+        return ERR_TOO_BIG;
+    }
+    match copy_to_user(ptr, name) {
+        Ok(()) => name.len() as u64,
+        Err(rc) => rc,
+    }
+}
+
+/// Reads one initrd file by name (D82).
+fn sys_initrd_read(world: &mut World, name_ptr: u64, name_len: u64, buf: u64, cap: u64) -> u64 {
+    let (raw, n) = match user_str(name_ptr, name_len) {
+        Ok(v) => v,
+        Err(rc) => return rc,
+    };
+    let Ok(path) = core::str::from_utf8(&raw[..n]) else {
+        return ERR_FAULT;
+    };
+    if ensure_initrd(world).is_err() {
+        return ERR_UNKNOWN;
+    }
+    let Some(data) = world.initrd.as_ref().and_then(|a| a.find(path)) else {
+        return ERR_NOT_FOUND;
+    };
+    if cap < data.len() as u64 {
+        return ERR_TOO_BIG;
+    }
+    match copy_to_user(buf, data) {
+        Ok(()) => data.len() as u64,
+        Err(rc) => rc,
+    }
+}
+
+/// Spawns an initrd ELF as a new Task, optionally watched by a supervisor Gate (D85).
+fn sys_spawn(
+    world: &mut World,
+    task: u32,
+    name_ptr: u64,
+    name_len: u64,
+    supervisor: u64,
+    arg0: u64,
+) -> Outcome {
+    let (raw, n) = match user_str(name_ptr, name_len) {
+        Ok(v) => v,
+        Err(rc) => return Outcome::Done(rc),
+    };
+    let Ok(path) = core::str::from_utf8(&raw[..n]) else {
+        return Outcome::Done(ERR_FAULT);
+    };
+    if ensure_initrd(world).is_err() {
+        return Outcome::Done(ERR_UNKNOWN);
+    }
+    let (name, data) = {
+        let Some(archive) = world.initrd.as_ref() else {
+            return Outcome::Done(ERR_UNKNOWN);
+        };
+        let Some(entry) = archive.entries().iter().find(|e| e.name == path) else {
+            return Outcome::Done(ERR_NOT_FOUND);
+        };
+        (entry.name, entry.data)
+    };
+    if Elf::parse(data, machine()).is_err() {
+        return Outcome::Done(ERR_FAULT);
+    }
+    let supervisor_id = if supervisor != 0 {
+        match gate_index(world, task, supervisor, SEND) {
+            Ok(gate) => Some(gate as u32),
+            Err(rc) => return Outcome::Done(rc),
+        }
+    } else {
+        None
+    };
+    let Ok(new_task) = create_task(world) else {
+        return Outcome::Done(ERR_NOMEM);
+    };
+    world.tasks[new_task as usize].name = name;
+    let (entry, sp) = match prepare_bytes(world, new_task, data) {
+        Ok(v) => v,
+        Err(_) => return Outcome::Done(ERR_NOMEM),
+    };
+    if let Some(gid) = supervisor_id {
+        retain(world, ObjectKind::Gate, gid);
+        world.tasks[new_task as usize].supervisor = Some(gid);
+    }
+    if world.score.phase == Phase::M6Hearth {
+        world.score.m6.spawns += 1;
+    }
+    Outcome::Spawn(born(new_task, entry, sp, arg0, 0, 0, name), new_task as u64)
+}
+
 /// Entry from a syscall. May block the current Weave.
 #[allow(clippy::too_many_arguments)]
 pub fn syscall(weave: u32, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> Outcome {
@@ -1654,7 +2030,13 @@ pub fn syscall(weave: u32, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u
     for id in wakes.into_iter().flatten() {
         crate::weave::wake(id);
     }
-    outcome
+    match outcome {
+        Outcome::Spawn(born, task_id) => match crate::weave::spawn_born(&born) {
+            Ok(_) => Outcome::Done(task_id),
+            Err(_) => Outcome::Done(ERR_NOMEM),
+        },
+        other => other,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1681,6 +2063,10 @@ fn dispatch(
         SYS_REG_REGISTER => sys_reg_register(world, task, a0, a1, a2),
         SYS_REG_LOOKUP => sys_reg_lookup(world, task, a0, a1),
         SYS_CLOSE => sys_close(world, task, a0),
+        SYS_HEAP_GROW => sys_heap_grow(world, task, a0),
+        SYS_INITRD_LIST => sys_initrd_list(world, a0, a1, a2),
+        SYS_INITRD_READ => sys_initrd_read(world, a0, a1, a2, a3),
+        SYS_SPAWN => return sys_spawn(world, task, a0, a1, a2, a3),
         _ => ERR_UNKNOWN,
     };
     Outcome::Done(rc)

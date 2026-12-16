@@ -242,7 +242,7 @@ extern "C" fn async_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
     let from_user = frame.spsr & 0xF == 0;
     if from_user && crate::weave::running() {
         let why = if fiq { "fiq" } else { "serror" };
-        return crate::weave::kill_current(frame as *mut TrapFrame as *mut u8, why)
+        return crate::weave::kill_current(frame as *mut TrapFrame as *mut u8, why, 0)
             as *mut TrapFrame;
     }
     // Kernel FIQ/SError still draws the stop screen, but it did not enter through
@@ -292,7 +292,8 @@ extern "C" fn sync_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
         } else {
             "exception"
         };
-        return crate::weave::kill_current(frame as *mut TrapFrame as *mut u8, why)
+        let fault_addr = if exec || data { frame.far } else { 0 };
+        return crate::weave::kill_current(frame as *mut TrapFrame as *mut u8, why, fault_addr)
             as *mut TrapFrame;
     }
     let kind = exception_kind(ec);
@@ -763,6 +764,12 @@ pub fn build_user_frame(
     }
     let _ = user_sp; // loaded into SP_EL0 by `set_user_sp` before the first ERET
     ptr as *mut u8
+}
+
+/// Program counter in a user TrapFrame, for crash reports (M6).
+pub fn frame_pc(frame: *mut u8) -> u64 {
+    // SAFETY: `frame` points at the TrapFrame built by the AArch64 exception entry.
+    unsafe { (*(frame as *const TrapFrame)).elr }
 }
 
 pub fn syscall_args(frame: *mut u8) -> (u64, u64, u64, u64) {

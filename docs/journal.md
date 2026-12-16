@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 ## 2026-12-16 M5 independent grading, M6 start
 - A fresh subagent graded M5 at `55cad90` without build context and ran the
   tests itself. `cargo xtask check` OK; all ten M5 QEMU runs green on both

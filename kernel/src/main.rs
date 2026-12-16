@@ -40,7 +40,7 @@ pub const BOOT_PROGRESS: u32 = 400;
 pub const BOOT_BAR_DONE: u32 = 1000;
 
 /// Last log line of a normal boot (no `test=`); `just test image-boot` waits for it.
-pub const SYSTEM_UP: &str = "Tindr is up; memory is online, halting.";
+pub const SYSTEM_UP: &str = "Tindr is up; memory is online; starting Hearth.";
 
 /// Size of the boot stack every CPU path starts on (only the boot CPU in M1).
 pub const BOOT_STACK_SIZE: usize = 64 * 1024;
@@ -288,6 +288,9 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("ipc-bench") => report("ipc-bench", weave::test_ipc_bench()),
         Some("mem") => report("mem", weave::test_mem()),
         Some("xfer") => report("xfer", weave::test_xfer()),
+        Some("c-program") => report("c-program", weave::test_c()),
+        Some("rust-program") => report("rust-program", weave::test_rust()),
+        Some("hearth") => report("hearth", weave::test_hearth()),
         Some("fp") => report("fp", weave::test_fp()),
         Some("guard") => report("guard", weave::test_guard()),
         Some("idle") => report("idle", weave::test_idle()),
@@ -339,6 +342,9 @@ fn dispatch(bi: &BootInfo) -> ! {
         }
         None => {
             kprintln!("{SYSTEM_UP}");
+            if let Err(why) = weave::run_hearth() {
+                kprintln!("hearth: failed to start ({why})");
+            }
             arch::halt_forever()
         }
     }

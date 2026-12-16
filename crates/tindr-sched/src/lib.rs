@@ -64,8 +64,69 @@ pub const ERR_EXISTS: u64 = u64::MAX - 7;
 /// A message, name, or memory size is outside the limit.
 pub const ERR_TOO_BIG: u64 = u64::MAX - 8;
 
+/// M6 syscalls: user heap, initrd listing/read and Task spawn (D82).
+pub const SYS_HEAP_GROW: u64 = 16;
+pub const SYS_INITRD_LIST: u64 = 17;
+pub const SYS_INITRD_READ: u64 = 18;
+pub const SYS_SPAWN: u64 = 19;
+
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
+
+/// Bytes in one Task exit/crash event sent on a supervisor Gate (D85).
+pub const TASK_EVENT_BYTES: usize = 32;
+/// Event kinds.
+pub const EVENT_EXIT: u32 = 1;
+pub const EVENT_KILL: u32 = 2;
+/// Kill reasons carried by an `EVENT_KILL` event.
+pub const KILL_NONE: u32 = 0;
+pub const KILL_PAGE_FAULT: u32 = 1;
+pub const KILL_UNDEFINED: u32 = 2;
+pub const KILL_OTHER: u32 = 3;
+
+/// Sent by the kernel when the last Weave of a supervised Task ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskEvent {
+    pub task: u32,
+    pub kind: u32,
+    pub reason: u32,
+    pub status: u32,
+    pub addr: u64,
+    pub pc: u64,
+}
+
+impl TaskEvent {
+    pub fn to_bytes(&self) -> [u8; TASK_EVENT_BYTES] {
+        let mut b = [0u8; TASK_EVENT_BYTES];
+        b[0..4].copy_from_slice(&self.task.to_le_bytes());
+        b[4..8].copy_from_slice(&self.kind.to_le_bytes());
+        b[8..12].copy_from_slice(&self.reason.to_le_bytes());
+        b[12..16].copy_from_slice(&self.status.to_le_bytes());
+        b[16..24].copy_from_slice(&self.addr.to_le_bytes());
+        b[24..32].copy_from_slice(&self.pc.to_le_bytes());
+        b
+    }
+
+    pub fn from_bytes(b: &[u8; TASK_EVENT_BYTES]) -> Option<Self> {
+        let task = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        let kind = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+        let reason = u32::from_le_bytes([b[8], b[9], b[10], b[11]]);
+        if kind != EVENT_EXIT && kind != EVENT_KILL {
+            return None;
+        }
+        if reason > KILL_OTHER {
+            return None;
+        }
+        Some(Self {
+            task,
+            kind,
+            reason,
+            status: u32::from_le_bytes([b[12], b[13], b[14], b[15]]),
+            addr: u64::from_le_bytes([b[16], b[17], b[18], b[19], b[20], b[21], b[22], b[23]]),
+            pc: u64::from_le_bytes([b[24], b[25], b[26], b[27], b[28], b[29], b[30], b[31]]),
+        })
+    }
+}
 
 /// User-ELF operation codes. The program in `userland/` switches on the value the
 /// kernel places in r12 (x86-64) or x19 (AArch64). The numbers are part of the
@@ -116,6 +177,10 @@ pub enum Syscall {
     Close,
     Wait,
     Wake,
+    HeapGrow,
+    InitrdList,
+    InitrdRead,
+    Spawn,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -136,6 +201,10 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_CLOSE => Some(Syscall::Close),
         SYS_WAIT => Some(Syscall::Wait),
         SYS_WAKE => Some(Syscall::Wake),
+        SYS_HEAP_GROW => Some(Syscall::HeapGrow),
+        SYS_INITRD_LIST => Some(Syscall::InitrdList),
+        SYS_INITRD_READ => Some(Syscall::InitrdRead),
+        SYS_SPAWN => Some(Syscall::Spawn),
         _ => None,
     }
 }
@@ -463,6 +532,12 @@ mod tests {
         assert_eq!(classify(SYS_REG_REGISTER), Some(Syscall::RegRegister));
         assert_eq!(classify(SYS_REG_LOOKUP), Some(Syscall::RegLookup));
         assert_eq!(classify(SYS_CLOSE), Some(Syscall::Close));
+        assert_eq!(classify(SYS_WAIT), Some(Syscall::Wait));
+        assert_eq!(classify(SYS_WAKE), Some(Syscall::Wake));
+        assert_eq!(classify(SYS_HEAP_GROW), Some(Syscall::HeapGrow));
+        assert_eq!(classify(SYS_INITRD_LIST), Some(Syscall::InitrdList));
+        assert_eq!(classify(SYS_INITRD_READ), Some(Syscall::InitrdRead));
+        assert_eq!(classify(SYS_SPAWN), Some(Syscall::Spawn));
         assert_eq!(classify(13), None);
         assert_eq!(classify(99), None);
         assert_eq!(ERR_DENIED, u64::MAX - 2);
@@ -470,6 +545,36 @@ mod tests {
         assert_ne!(ERR_BAD_HANDLE, ERR_DENIED);
         assert_eq!(ERR_UNKNOWN, u64::MAX);
         assert_ne!(ERR_FAULT, ERR_UNKNOWN);
+    }
+
+    #[test]
+    fn task_event_roundtrips_and_rejects_bad_kinds() {
+        let e = TaskEvent {
+            task: 7,
+            kind: EVENT_KILL,
+            reason: KILL_PAGE_FAULT,
+            status: 0,
+            addr: 0x4000_00e0_0000,
+            pc: 0x4000_0000_1234,
+        };
+        let bytes = e.to_bytes();
+        assert_eq!(TaskEvent::from_bytes(&bytes), Some(e));
+        let exit = TaskEvent {
+            task: 3,
+            kind: EVENT_EXIT,
+            reason: KILL_NONE,
+            status: 42,
+            addr: 0,
+            pc: 0,
+        };
+        let bytes = exit.to_bytes();
+        assert_eq!(TaskEvent::from_bytes(&bytes), Some(exit));
+        let mut bad = e.to_bytes();
+        bad[4] = 9;
+        assert_eq!(TaskEvent::from_bytes(&bad), None);
+        let mut bad = e.to_bytes();
+        bad[8] = 9;
+        assert_eq!(TaskEvent::from_bytes(&bad), None);
     }
 
     #[test]

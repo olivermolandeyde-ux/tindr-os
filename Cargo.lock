@@ -26,6 +26,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tindr-alloc"
+version = "0.0.1"
+
+[[package]]
 name = "tindr-boot"
 version = "0.0.1"
 dependencies = [
@@ -88,6 +92,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tindr-initrd"
+version = "0.0.1"
+
+[[package]]
 name = "tindr-kernel"
 version = "0.0.1"
 dependencies = [
@@ -101,6 +109,7 @@ dependencies = [
  "tindr-gate",
  "tindr-gfx",
  "tindr-heap",
+ "tindr-initrd",
  "tindr-ledger",
  "tindr-paging",
  "tindr-registry",
@@ -109,6 +118,10 @@ dependencies = [
 
 [[package]]
 name = "tindr-ledger"
+version = "0.0.1"
+
+[[package]]
+name = "tindr-manifest"
 version = "0.0.1"
 
 [[package]]

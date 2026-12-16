@@ -105,10 +105,18 @@ tools were unpacked from Ubuntu `.deb` files with `dpkg-deb -x` into
 | ovmf | 2024.02-2ubuntu0.10 | x86-64 firmware: `/workspace/homes/bab17488409ed3abf214ed8a/tindr-tools/sysroot/usr/share/OVMF/OVMF_CODE_4M.fd`, `/workspace/homes/bab17488409ed3abf214ed8a/tindr-tools/sysroot/usr/share/OVMF/OVMF_VARS_4M.fd` |
 | qemu-efi-aarch64 | 2024.02-2ubuntu0.10 | ARM64 firmware: `/workspace/homes/bab17488409ed3abf214ed8a/tindr-tools/sysroot/usr/share/AAVMF/AAVMF_CODE.no-secboot.fd`, `/workspace/homes/bab17488409ed3abf214ed8a/tindr-tools/sysroot/usr/share/AAVMF/AAVMF_VARS.fd` |
 | mtools | 4.0.43 | FAT32 ESP images (`mformat`, `mmd`, `mcopy`) |
+| gcc 13.3.0 (host x86-64) | GPL-3.0 with GCC runtime exception | C programs for x86-64 |
+| gcc-13-aarch64-linux-gnu 13.3.0 (`13.3.0-6ubuntu2~24.04.2cross1`) | GPL-3.0 with GCC runtime exception | C programs for AArch64 (`aarch64-linux-gnu-gcc-13`, from Ubuntu `.deb` files unpacked with `dpkg-deb -x`) |
+| binutils-aarch64-linux-gnu 2.42 | GPL-3.0 | assembler and linker for AArch64 C programs |
 
 `source $HOME/env.sh` puts the QEMU and mtools binaries and their libraries on the path and
 sets `TINDR_FW_CODE_X86_64`, `TINDR_FW_VARS_X86_64`, `TINDR_FW_CODE_AARCH64` and
-`TINDR_FW_VARS_AARCH64` to the four firmware files above.
+`TINDR_FW_VARS_AARCH64` to the four firmware files above. The C cross compiler for
+AArch64 is installed the same way: Ubuntu noble-security `.deb` packages
+(`gcc-13-aarch64-linux-gnu`, `cpp-13-aarch64-linux-gnu`, `binutils-aarch64-linux-gnu`,
+`libgcc-13-dev-arm64-cross`, `libc6-dev-arm64-cross`, `gcc-13-aarch64-linux-gnu-base`,
+`gcc-13-cross-base`, `libc6-arm64-cross`) unpacked into `$HOME/tindr-tools/sysroot`.
+`kernel/build.rs` uses `aarch64-linux-gnu-gcc-13` (override with `TINDR_CROSS_CC`).
 
 On this host `source $HOME/env.sh` also sets `QEMU_MODULE_DIR` and the
 `qemu-system-*` wrappers in `$HOME/.local/bin` pass `-L` to an unpacked BIOS

@@ -82,6 +82,11 @@ struct Weave {
     cpu: usize,
     /// A wake arrived after the Weave registered as blocked but before it left the CPU.
     wake_pending: bool,
+    /// End-of-Task data for `TaskEvent` (M6, D85).
+    exit_status: u64,
+    end_reason: u32,
+    end_addr: u64,
+    end_pc: u64,
 }
 
 /// Per-CPU scheduler state, protected by the global `SCHED` lock.
@@ -181,6 +186,8 @@ enum TestKind {
     SmpStress,
     /// Futex wait/wake across CPUs (M5 T8).
     Futex,
+    /// M6 userland: one of the C, Rust or Hearth tests.
+    M6,
 }
 
 /// Every looping Weave, as a bit set.
@@ -226,7 +233,12 @@ impl Sched {
             vpass: 0,
             cpu: 0,
             wake_pending: false,
+            exit_status: 0,
+            end_reason: 0,
+            end_addr: 0,
+            end_pc: 0,
         };
+
         Sched {
             weaves: [W; MAX_WEAVES],
             cpus: [
@@ -302,6 +314,10 @@ impl Sched {
             vpass: self.min_pass(),
             cpu: 0,
             wake_pending: false,
+            exit_status: 0,
+            end_reason: 0,
+            end_addr: 0,
+            end_pc: 0,
         };
         Ok(id)
     }
@@ -832,6 +848,7 @@ fn run_test(kind: TestKind) -> Result<(), &'static str> {
         && kind != TestKind::Smp
         && kind != TestKind::SmpStress
         && kind != TestKind::Futex
+        && kind != TestKind::M6
         && DF_TRAPS.load(Ordering::Acquire) == 0
     {
         return Err("no trap came from user code with the direction flag set");
@@ -910,6 +927,7 @@ fn fail_reason() -> &'static str {
             }
         }
         Some(TestKind::Ipc) => "the task test did not reach its pass condition",
+        Some(TestKind::M6) => "the M6 userland test did not reach its pass condition",
         Some(TestKind::Smp) => {
             if g.kills > 0 {
                 "a looping Weave faulted"
@@ -1156,10 +1174,29 @@ fn arm_current_stack() {
     }
 }
 
+enum Picked {
+    Stay,
+    Frame {
+        frame: *mut u8,
+        top: u64,
+        user_sp: u64,
+        task: u32,
+        next: u32,
+    },
+    Idle {
+        blocked: bool,
+        any_ready: bool,
+        any_running: bool,
+    },
+}
+
 fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
     let cpu = crate::smp::current_cpu();
-    let (frame, top, user_sp, task, next) = {
+    // (task, kind, reason, status, addr, pc) when the last Weave of a Task ends.
+    let mut ended: Option<(u32, u32, u32, u32, u64, u64)> = None;
+    let picked = {
         let mut g = SCHED.lock();
+        let mut stay = false;
         if let Some(cur) = g.cpus[cpu].current {
             if reason == Switch::Preempt && g.slices_len < SLICE_CAP {
                 let n = g.slices_len;
@@ -1176,9 +1213,33 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
             match reason {
                 Switch::Exit | Switch::Kill => {
                     g.waiters.remove(cur);
+                    let task = g.weaves[cur as usize].task;
+                    let status = g.weaves[cur as usize].exit_status as u32;
+                    let kill_reason = g.weaves[cur as usize].end_reason;
+                    let end_addr = g.weaves[cur as usize].end_addr;
+                    let end_pc = g.weaves[cur as usize].end_pc;
                     g.weaves[cur as usize].state = State::Dead;
                     for cs in g.cpus.iter_mut() {
                         let _ = cs.queue.remove(cur);
+                    }
+                    let other_live = g.weaves.iter().enumerate().any(|(i, w)| {
+                        i as u32 != cur
+                            && w.task == task
+                            && matches!(w.state, State::Ready | State::Running | State::Blocked)
+                    });
+                    if !other_live {
+                        let (kind, kr, st, addr, pc) = if reason == Switch::Exit {
+                            (
+                                tindr_sched::EVENT_EXIT,
+                                tindr_sched::KILL_NONE,
+                                status,
+                                0,
+                                0,
+                            )
+                        } else {
+                            (tindr_sched::EVENT_KILL, kill_reason, 0, end_addr, end_pc)
+                        };
+                        ended = Some((task, kind, kr, st, addr, pc));
                     }
                 }
                 Switch::Block => {
@@ -1186,12 +1247,13 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
                         g.weaves[cur as usize].wake_pending = false;
                         g.weaves[cur as usize].state = State::Running;
                         g.weaves[cur as usize].frame = cur_frame as u64;
-                        return cur_frame;
-                    }
-                    g.weaves[cur as usize].state = State::Blocked;
-                    g.weaves[cur as usize].frame = cur_frame as u64;
-                    for cs in g.cpus.iter_mut() {
-                        let _ = cs.queue.remove(cur);
+                        stay = true;
+                    } else {
+                        g.weaves[cur as usize].state = State::Blocked;
+                        g.weaves[cur as usize].frame = cur_frame as u64;
+                        for cs in g.cpus.iter_mut() {
+                            let _ = cs.queue.remove(cur);
+                        }
                     }
                 }
                 Switch::Preempt | Switch::Yield => {
@@ -1205,26 +1267,78 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
                 Switch::None => {}
             }
         }
-        let mut picked = g.cpus[cpu].queue.dequeue();
-        if picked.is_none() && g.smp_mode {
-            // Work stealing keeps all CPUs busy when one queue empties.
-            for other in 0..crate::smp::MAX_CPUS {
-                if other == cpu || !crate::smp::is_online(other) {
-                    continue;
+        if stay {
+            Picked::Stay
+        } else {
+            let mut picked = g.cpus[cpu].queue.dequeue();
+            if picked.is_none() && g.smp_mode {
+                // Work stealing keeps all CPUs busy when one queue empties.
+                for other in 0..crate::smp::MAX_CPUS {
+                    if other == cpu || !crate::smp::is_online(other) {
+                        continue;
+                    }
+                    if let Some((id, pass)) = g.cpus[other].queue.dequeue() {
+                        g.weaves[id as usize].cpu = cpu;
+                        picked = Some((id, pass));
+                        break;
+                    }
                 }
-                if let Some((id, pass)) = g.cpus[other].queue.dequeue() {
-                    g.weaves[id as usize].cpu = cpu;
-                    picked = Some((id, pass));
-                    break;
+            }
+            if let Some((next, pass)) = picked {
+                g.cpus[cpu].current = Some(next);
+                g.weaves[next as usize].state = State::Running;
+                g.weaves[next as usize].vpass = pass;
+                g.weaves[next as usize].cpu = cpu;
+                g.cpus[cpu].slice_start = crate::time::now();
+                g.cpus[cpu].wrote_this_slice = false;
+                if g.weaves[next as usize].name != crate::userprog::YIELD_NAME {
+                    g.other_ran = true;
+                }
+                let w = &g.weaves[next as usize];
+                Picked::Frame {
+                    frame: w.frame as *mut u8,
+                    top: w.kstack_top,
+                    user_sp: w.user_sp,
+                    task: w.task,
+                    next,
+                }
+            } else {
+                let blocked = g.weaves.iter().any(|w| w.state == State::Blocked);
+                let any_ready = g.any_ready();
+                let any_running = g.weaves.iter().any(|w| w.state == State::Running);
+                g.cpus[cpu].current = None;
+                Picked::Idle {
+                    blocked,
+                    any_ready,
+                    any_running,
                 }
             }
         }
-        let Some((next, pass)) = picked else {
-            let blocked = g.weaves.iter().any(|w| w.state == State::Blocked);
-            let any_ready = g.any_ready();
-            let any_running = g.weaves.iter().any(|w| w.state == State::Running);
-            g.cpus[cpu].current = None;
-            drop(g);
+    };
+    if let Some((task, kind, reason, status, addr, pc)) = ended {
+        crate::ipc::on_task_end(task, kind, reason, status, addr, pc);
+    }
+    match picked {
+        Picked::Stay => cur_frame,
+        Picked::Frame {
+            frame,
+            top,
+            user_sp,
+            task,
+            next,
+        } => {
+            reset_slice(cpu);
+            crate::arch::set_kernel_stack(top);
+            crate::arch::set_user_sp(user_sp);
+            crate::ipc::activate_task(task);
+            crate::ipc::complete(next, task, frame);
+            frame
+        }
+        Picked::Idle {
+            blocked,
+            any_ready,
+            any_running,
+        } => {
             if cpu == 0 {
                 // A test can pass while one Weave is still blocked (a send that is
                 // waiting on a full gate). Ending here is what makes that observable.
@@ -1236,26 +1350,9 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
                 }
             }
             // Nobody is ready and somebody is waiting: run the idle Weave (D62).
-            return idle_frame(cpu);
-        };
-        g.cpus[cpu].current = Some(next);
-        g.weaves[next as usize].state = State::Running;
-        g.weaves[next as usize].vpass = pass;
-        g.weaves[next as usize].cpu = cpu;
-        g.cpus[cpu].slice_start = crate::time::now();
-        g.cpus[cpu].wrote_this_slice = false;
-        if g.weaves[next as usize].name != crate::userprog::YIELD_NAME {
-            g.other_ran = true;
+            idle_frame(cpu)
         }
-        let w = &g.weaves[next as usize];
-        (w.frame as *mut u8, w.kstack_top, w.user_sp, w.task, next)
-    };
-    reset_slice(cpu);
-    crate::arch::set_kernel_stack(top);
-    crate::arch::set_user_sp(user_sp);
-    crate::ipc::activate_task(task);
-    crate::ipc::complete(next, task, frame);
-    frame
+    }
 }
 
 fn test_done() -> Option<bool> {
@@ -1410,22 +1507,34 @@ fn test_done() -> Option<bool> {
                 None
             }
         }
+        TestKind::M6 => {
+            if elapsed >= 5000 {
+                Some(false)
+            } else {
+                None
+            }
+        }
     }
 }
 
 /// A user-mode exception: kill the current Weave, log it, and run the next one.
-pub fn kill_current(frame: *mut u8, why: &'static str) -> *mut u8 {
+pub fn kill_current(frame: *mut u8, why: &'static str, addr: u64) -> *mut u8 {
     let cpu = crate::smp::current_cpu();
-    let name = {
-        let g = SCHED.lock();
-        g.cpus[cpu]
-            .current
-            .map(|id| g.weaves[id as usize].name)
-            .unwrap_or("?")
+    let pc = crate::arch::frame_pc(frame);
+    let reason = match why {
+        "page fault" => tindr_sched::KILL_PAGE_FAULT,
+        "undefined instruction" => tindr_sched::KILL_UNDEFINED,
+        _ => tindr_sched::KILL_OTHER,
     };
-    crate::kprintln!("weave: {name} killed ({why})");
-    {
+    let (name, killed_id) = {
         let mut g = SCHED.lock();
+        let id = g.cpus[cpu].current;
+        let name = id.map(|i| g.weaves[i as usize].name).unwrap_or("?");
+        if let Some(i) = id {
+            g.weaves[i as usize].end_reason = reason;
+            g.weaves[i as usize].end_addr = addr;
+            g.weaves[i as usize].end_pc = pc;
+        }
         g.kills += 1;
         match why {
             "page fault" => g.killed_page_fault = true,
@@ -1434,10 +1543,11 @@ pub fn kill_current(frame: *mut u8, why: &'static str) -> *mut u8 {
         }
         // Survivors must show up again after every kill.
         g.after_kill = 0;
-        if let Some(id) = g.cpus[cpu].current {
-            drop(g);
-            crate::ipc::on_kill(id);
-        }
+        (name, id)
+    };
+    crate::kprintln!("weave: {name} killed ({why})");
+    if let Some(id) = killed_id {
+        crate::ipc::on_kill(id);
     }
     maybe_switch(frame, true, Switch::Kill)
 }
@@ -1462,8 +1572,13 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
             // but it still owns the gate. Exit has to cancel it (D75).
             let cpu = crate::smp::current_cpu();
             let id = {
-                let g = SCHED.lock();
-                g.cpus[cpu].current
+                let mut g = SCHED.lock();
+                let id = g.cpus[cpu].current;
+                if let Some(i) = id {
+                    g.weaves[i as usize].exit_status = a0;
+                    g.weaves[i as usize].end_reason = tindr_sched::KILL_NONE;
+                }
+                id
             };
             if let Some(id) = id {
                 crate::ipc::on_kill(id);
@@ -1486,6 +1601,10 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
                     maybe_switch(frame, true, Switch::Preempt)
                 }
                 crate::ipc::Outcome::Block => maybe_switch(frame, true, Switch::Block),
+                crate::ipc::Outcome::Spawn(..) => {
+                    crate::arch::set_syscall_result(frame, tindr_sched::ERR_NOMEM);
+                    maybe_switch(frame, true, Switch::Preempt)
+                }
             }
         }
         None => {
@@ -1784,7 +1903,7 @@ fn idle_hook() {
     }
 }
 
-fn spawn_born(born: &crate::ipc::Born) -> Result<u32, &'static str> {
+pub fn spawn_born(born: &crate::ipc::Born) -> Result<u32, &'static str> {
     spawn_full(Spawn {
         name: born.name,
         entry: born.entry,
@@ -1802,6 +1921,57 @@ fn run_ipc(borns: &[crate::ipc::Born]) -> Result<(), &'static str> {
         spawn_born(born)?;
     }
     run_test(TestKind::Ipc)
+}
+
+/// M6: the C program runs, writes `c-ok`, and exits with status 0.
+pub fn test_c() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_c()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// M6: the Rust program runs, writes `rust-ok`, and exits with status 0.
+pub fn test_rust() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_rust()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// M6: Hearth starts the demo service, gets a crash event, and restarts it.
+pub fn test_hearth() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_hearth()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// Normal boot: start Hearth and let the system run without a test harness.
+pub fn run_hearth() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_hearth_plain()?;
+    spawn_born(&born)?;
+    {
+        let mut g = SCHED.lock();
+        g.test = None;
+        g.start_tick = crate::time::tick_count();
+        OUTCOME.store(OUT_RUNNING, Ordering::Release);
+        STOP.store(false, Ordering::Release);
+    }
+    let first = {
+        let g = SCHED.lock();
+        g.cpus[0]
+            .queue
+            .iter()
+            .next()
+            .or_else(|| g.cpus.iter().find_map(|c| c.queue.iter().next()))
+    };
+    let Some(first) = first else {
+        return Err("no Weave to run");
+    };
+    enter_first(first);
+    Err("Hearth returned to the boot context")
 }
 
 /// Loads a real ELF and runs it. The program must write `elf-ok`.

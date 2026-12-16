@@ -15,6 +15,8 @@ lists only Tindr's own packages).
 | QEMU 10.0 | GPL-2.0 (and others) | emulator, run as a separate process |
 | edk2 OVMF / AAVMF firmware (Debian 2025.02) | BSD-2-Clause-Patent | UEFI firmware inside QEMU only |
 | mtools 4.0 | GPL-3.0 | building FAT32 ESP image files |
+| gcc 13.3.0 / gcc-13-aarch64-linux-gnu 13.3.0 | GPL-3.0 with GCC runtime exception | compiling the M6 C test program and libc for x86-64 and AArch64 (host build tool, not shipped) |
+| binutils-aarch64-linux-gnu 2.42 | GPL-3.0 | assembling and linking AArch64 C programs (host build tool, not shipped) |
 | git | GPL-2.0 | version control |
 
 ## Test fixtures

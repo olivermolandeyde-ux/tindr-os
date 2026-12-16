@@ -71,6 +71,95 @@ Until then `m0` on origin marks the pre-override state; the M0 fixes continue on
 and the milestone is closed again (merge + new tag, e.g. `m0.1`, or re-tag if Oliver approves)
 when every task is >= 5.
 
+## 2026-12-16 D81: Initrd is a small checked archive inside the kernel image
+M6 needs a way for the kernel to start Hearth, test programs and services before
+the filesystem exists (M8). Options: (a) wait for M8, (b) paste each ELF into the
+kernel with its own `include_bytes!`, (c) build a small read-only archive at
+build time and put it in `.rodata`. Choice: (c). `crates/tindr-initrd` defines
+`TINDRIN1`: an 8-byte magic, version 1, entry count, and a fixed 16-byte entry
+table (name length, offset, size, FNV-1a checksum). Names are UTF-8 paths with
+no leading slash, no `..`, no empty components and at most 64 bytes; duplicate
+names are refused. The parser checks every range and checksum and returns
+errors instead of panicking. `kernel/build.rs` builds the user ELFs and packages
+`system/hearth.elf`, `programs/hello-c.elf`, `programs/hello-rust.elf`,
+`services/hello.elf` and `services/hello.manifest` into `initrd.img`; the
+kernel embeds it with `include_bytes!`. Names stay borrowed from the static
+image, so Task and Weave names do not allocate.
+
+## 2026-12-16 D82: Four M6 syscalls: heap, initrd listing, initrd read, spawn
+M6 needs user heaps, initrd access and process creation. Options: (a) reuse
+`SYS_MEM_CREATE`/`SYS_MEM_MAP`, a fixed list of initrd names and kernel-only
+spawning, (b) four narrow syscalls. Choice: (b). `SYS_HEAP_GROW` (16) maps
+zeroed pages into the caller's own heap window (`USER_BASE + 4 MiB`, up to
+8 MiB) and returns the first VA; it is grow-only and has no unmap yet.
+`SYS_INITRD_LIST` (17) copies entry `index`'s name into a user buffer;
+`SYS_INITRD_READ` (18) copies a named entry into a user buffer, refusing a
+buffer that is too small. `SYS_SPAWN` (19) takes name, length, a supervisor
+Gate handle (0 for none) and argument 0, loads the ELF from initrd into a fresh
+Task with one Weave and returns the Task id. All four return the existing
+error values and validate user ranges. Syscall 13 and 20+ stay unknown.
+
+## 2026-12-16 D83: The C library is freestanding C compiled by GCC for both targets
+M6 needs a C-compatible libc and a real C program. Options: (a) a Rust static
+library with C exports, (b) freestanding C with small per-architecture startup
+and syscall stubs. Choice: (b). `userland/libc/src` provides `_start` (calls
+`main`, then `exit`), syscall wrappers in inline assembly, `write`, `exit`,
+`_exit`, `malloc`, `calloc`, `realloc`, `free`, and `memcpy`, `memmove`,
+`memset`, `memcmp`, `strlen`, `strcmp`. Headers live in
+`userland/libc/include` and are passed with `-nostdinc`. The program and libc
+are linked with `-ffreestanding -nostdlib -nostartfiles -fno-builtin
+-fno-stack-protector -fPIE -pie`; x86-64 uses the host GCC 13, AArch64 uses an
+unpacked Ubuntu `gcc-13-aarch64-linux-gnu` toolchain under
+`$HOME/tindr-tools/sysroot` (docs/toolchain.md). The allocator grows the heap
+with `SYS_HEAP_GROW` and uses boundary tags with coalescing; the C program
+exercises it in QEMU on both architectures.
+
+## 2026-12-16 D84: Rust runtime and a host-tested allocator
+Rust user programs need an allocator, a panic handler and a startup path.
+Options: (a) build every program with Cargo as a separate workspace, (b) keep
+single-file `rustc` builds from `kernel/build.rs` and link small rlibs built
+the same way. Choice: (b). `crates/tindr-alloc` is a `no_std` first-fit heap
+with 16-byte alignment, splitting, coalescing and a caller-supplied grow
+callback; host tests and a random-operation fuzz check it against an oracle.
+`userland/rt` exposes syscall wrappers, a spin-locked `#[global_allocator]`,
+a panic handler that writes `panic: ...` and exits with status 101, and a naked
+`_start` that passes the kernel's three argument registers to the program's
+`tindr_main` and then exits with its return value. Bootstrap rlibs
+(`tindr-alloc`, `tindr-sched`, `tindr-manifest`, `tindr-rt`) are built with
+`rustc` for the user target; `userland/rustprog`, `userland/hearth` and
+`userland/service` link against them. The M4 `userland/src/main.rs` test ELF
+stays as it is.
+
+## 2026-12-16 D85: Hearth reads manifests, supervises with a Gate and restarts
+Hearth must start services and restart a killed one. Options: (a) kernel
+supervision table, (b) Hearth owns a supervisor Gate and receives exit/crash
+events. Choice: (b). `crates/tindr-manifest` parses `key = value` lines
+(`name`, `program`, optional `restart = always|never`, default `always`),
+rejecting unknown keys, duplicates, bad names, paths with `..` and oversized
+input. Hearth creates one Gate with `SYS_GATE_CREATE`, passes its handle to
+`SYS_SPAWN`, and blocks in `SYS_RECV`. The kernel sends a 32-byte `TaskEvent`
+when the last Weave of a supervised Task exits or is killed: task id, kind
+(exit/kill), reason (none/page fault/undefined/other), status or fault address,
+and PC. Hearth logs the event, restarts the service if its manifest says
+`always`, and logs `hearth: restarted <name>`. The kernel also logs a
+`crash: task <id> (<name>) <reason> pc=<hex> addr=<hex>` line when a Task is
+killed. Gate queues stay bounded at four events; a full queue loses the
+event with a log line (documented weakness).
+
+## 2026-12-16 D86: Normal boot starts Hearth, and the initrd demo service crashes once
+A normal boot now starts Hearth from initrd instead of halting. The old line
+`Tindr is up; memory is online, halting.` would be false, so the kernel prints
+`Tindr is up; memory is online; starting Hearth.` and the `image-boot` test
+expects that exact line (the screen golden is unchanged). The test initrd
+contains one demo service, `hello`, whose first instance writes `svc-start` and
+takes a page fault at an unmapped address inside the user window; Hearth
+receives the crash event and starts attempt 1, which writes `svc-restarted` and
+yields forever. This makes the normal boot show the crash report and the
+restart once, and it is the same path `qemu:hearth` proves. A real service
+manifest can use `restart = never`. Task slots, address spaces and ledger
+handles of exited Tasks are not reclaimed yet; that belongs to the process
+layer in M9 and is listed as a known weakness in the M6 report.
+
 ## 2026-11-11 D12: sudo for KVM access was an approved deviation; KVM loss is loud, never silent
 **The deviation.** AGENTS.md part 8 says "Aldri `sudo`". Oliver's setup override (point 1, which
 takes precedence over AGENTS.md) allowed sudo for package installs *and* for giving the build user

@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Hearth service manifests (D85).
+//!
+//! A manifest is a small UTF-8 text file of `key = value` lines. Empty lines
+//! and lines whose first non-space byte is `#` are ignored. The keys are:
+//!
+//! - `name` (required): ASCII letters, digits, `-` or `_`, at most 32 bytes.
+//! - `program` (required): an initrd path, at most 64 bytes, no `..`.
+//! - `restart` (optional): `always` (default) or `never`.
+//!
+//! Unknown keys, duplicate keys, missing required keys and oversized input are
+//! refused. The parser never panics.
+#![no_std]
+
+#[cfg(test)]
+extern crate std;
+
+/// Longest manifest accepted, in bytes.
+pub const MAX_BYTES: usize = 1024;
+/// Most lines a manifest may have.
+pub const MAX_LINES: usize = 16;
+/// Longest service name accepted.
+pub const MAX_NAME: usize = 32;
+/// Longest program path accepted.
+pub const MAX_PROGRAM: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Error {
+    TooBig,
+    TooManyLines,
+    NotUtf8,
+    BadLine,
+    UnknownKey,
+    DuplicateKey,
+    MissingName,
+    MissingProgram,
+    BadName,
+    BadProgram,
+    BadRestart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Restart {
+    Always,
+    Never,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Manifest<'a> {
+    pub name: &'a str,
+    pub program: &'a str,
+    pub restart: Restart,
+}
+
+fn trim(s: &str) -> &str {
+    s.trim_matches(|c: char| c == ' ' || c == '\t' || c == '\r')
+}
+
+fn valid_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > MAX_NAME {
+        return false;
+    }
+    let mut bytes = name.bytes();
+    match bytes.next() {
+        Some(b) if b.is_ascii_alphanumeric() => {}
+        _ => return false,
+    }
+    bytes.all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The same path rules as the initrd (kept local so the manifest crate does not
+/// depend on the archive crate).
+fn valid_program(path: &str) -> bool {
+    if path.is_empty() || path.len() > MAX_PROGRAM {
+        return false;
+    }
+    if path.starts_with('/') || path.ends_with('/') {
+        return false;
+    }
+    for part in path.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return false;
+        }
+        if part.bytes().any(|b| b < 0x20 || b == 0x7f || b == b'\\') {
+            return false;
+        }
+    }
+    true
+}
+
+/// Parses one manifest.
+pub fn parse(bytes: &[u8]) -> Result<Manifest<'_>, Error> {
+    if bytes.len() > MAX_BYTES {
+        return Err(Error::TooBig);
+    }
+    let Ok(text) = core::str::from_utf8(bytes) else {
+        return Err(Error::NotUtf8);
+    };
+    let mut name: Option<&str> = None;
+    let mut program: Option<&str> = None;
+    let mut restart: Option<Restart> = None;
+    let mut lines = 0usize;
+    for raw in text.lines() {
+        lines += 1;
+        if lines > MAX_LINES {
+            return Err(Error::TooManyLines);
+        }
+        let line = trim(raw);
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(Error::BadLine);
+        };
+        let key = trim(key);
+        let value = trim(value);
+        match key {
+            "name" => {
+                if name.is_some() {
+                    return Err(Error::DuplicateKey);
+                }
+                if !valid_name(value) {
+                    return Err(Error::BadName);
+                }
+                name = Some(value);
+            }
+            "program" => {
+                if program.is_some() {
+                    return Err(Error::DuplicateKey);
+                }
+                if !valid_program(value) {
+                    return Err(Error::BadProgram);
+                }
+                program = Some(value);
+            }
+            "restart" => {
+                if restart.is_some() {
+                    return Err(Error::DuplicateKey);
+                }
+                restart = Some(match value {
+                    "always" => Restart::Always,
+                    "never" => Restart::Never,
+                    _ => return Err(Error::BadRestart),
+                });
+            }
+            _ => return Err(Error::UnknownKey),
+        }
+    }
+    let name = name.ok_or(Error::MissingName)?;
+    let program = program.ok_or(Error::MissingProgram)?;
+    Ok(Manifest {
+        name,
+        program,
+        restart: restart.unwrap_or(Restart::Always),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::string::String;
+
+    #[test]
+    fn parses_a_full_manifest() {
+        let m = parse(
+            b"# hello service\nname = hello\nprogram = services/hello.elf\nrestart = never\n",
+        )
+        .unwrap();
+        assert_eq!(m.name, "hello");
+        assert_eq!(m.program, "services/hello.elf");
+        assert_eq!(m.restart, Restart::Never);
+    }
+
+    #[test]
+    fn restart_defaults_to_always_and_whitespace_is_trimmed() {
+        let m = parse(b"\r\n  name\t=  web-1 \r\nprogram=services/web.elf\r\n").unwrap();
+        assert_eq!(m.name, "web-1");
+        assert_eq!(m.program, "services/web.elf");
+        assert_eq!(m.restart, Restart::Always);
+    }
+
+    #[test]
+    fn rejects_bad_manifests() {
+        assert_eq!(parse(b"name = a\n").unwrap_err(), Error::MissingProgram);
+        assert_eq!(parse(b"program = a.elf\n").unwrap_err(), Error::MissingName);
+        assert_eq!(
+            parse(b"name = a\nname = b\nprogram = a\n").unwrap_err(),
+            Error::DuplicateKey
+        );
+        assert_eq!(
+            parse(b"name = a\nprogram = a\nextra = 1\n").unwrap_err(),
+            Error::UnknownKey
+        );
+        assert_eq!(
+            parse(b"name = a\nprogram = a\nrestart = maybe\n").unwrap_err(),
+            Error::BadRestart
+        );
+        assert_eq!(parse(b"junk\n").unwrap_err(), Error::BadLine);
+        assert_eq!(
+            parse(b"name = bad name\nprogram = a\n").unwrap_err(),
+            Error::BadName
+        );
+        assert_eq!(
+            parse(b"name = -bad\nprogram = a\n").unwrap_err(),
+            Error::BadName
+        );
+        assert_eq!(
+            parse(b"name = a\nprogram = ../secret\n").unwrap_err(),
+            Error::BadProgram
+        );
+        assert_eq!(
+            parse(b"name = a\nprogram = /abs\n").unwrap_err(),
+            Error::BadProgram
+        );
+        assert_eq!(
+            parse(b"name = a\nprogram = a\0b\n").unwrap_err(),
+            Error::BadProgram
+        );
+        assert_eq!(parse(&[0xff, 0xfe]).unwrap_err(), Error::NotUtf8);
+        assert_eq!(parse(&[b' '; MAX_BYTES + 1]).unwrap_err(), Error::TooBig);
+        let mut many = String::from("name = a\nprogram = a\n");
+        for _ in 0..MAX_LINES {
+            many.push('\n');
+        }
+        assert_eq!(parse(many.as_bytes()).unwrap_err(), Error::TooManyLines);
+    }
+
+    #[test]
+    fn fuzz_mutated_manifests_never_panic() {
+        let valid = b"name = hello\nprogram = services/hello.elf\nrestart = always\n";
+        let mut state = 0x1234_5678_9abc_def1u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..5000 {
+            let mut bytes = valid.to_vec();
+            for _ in 0..4 {
+                let at = (next() as usize) % bytes.len();
+                bytes[at] = next() as u8;
+            }
+            let _ = parse(&bytes);
+        }
+        for len in 0..valid.len() {
+            let _ = parse(&valid[..len]);
+        }
+    }
+}
