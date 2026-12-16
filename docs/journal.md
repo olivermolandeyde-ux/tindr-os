@@ -50,3 +50,16 @@
   47/47 på x86-64 og 49/49 på AArch64. I AArch64-suiten viste `sched-lock`
   en 600 ms vertsstans og passerte med median 9997 us.
 - Neste: ny fersk uavhengig vurdering og dokumentcommit.
+
+## 2026-12-16 M6 lukket etter andre uavhengige runde
+- En ny fersk underagent vurderte `9af07a5` og ga T1–T10 alle 5, samlet 5,
+  uten blokkerende funn (D11 innfridd). Den kjørte selv `cargo xtask check`,
+  målrettede tester for weaves, timer, c-program, rust-program, hearth og
+  image-boot på begge arkitekturer, og full suite sekvensielt: 47/47 på
+  x86-64 og 49/49 på AArch64. Under AArch64-kjøringen så den ekte
+  vertsstanser på ~260–299 ms; `weaves` og `sched-lock` passerte med median
+  ~9,99 ms, så D88 holder.
+- Rapporten `docs/reports/m6.md` har fått begge vurderingsrundene, rettinger
+  og kjente svakheter. STATE og journal er oppdatert. Fletting til `main`,
+  tagg `m6` og PR/MR tas senere etter Olivers beskjed.
+- Neste: skrive `docs/milestones/m7.md` og starte M7.
