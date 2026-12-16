@@ -143,7 +143,7 @@ impl Arch {
 
     /// QEMU machine arguments (without firmware, disks or display). With `acpi` false the
     /// machine has no ACPI tables, so the firmware hands over a device tree only.
-    pub fn machine_args(self, accel: Accel, acpi: bool) -> Vec<String> {
+    pub fn machine_args(self, accel: Accel, acpi: bool, smp: u32) -> Vec<String> {
         let cpu = if accel.is_hardware() {
             "host"
         } else {
@@ -165,12 +165,15 @@ impl Arch {
             Accel::Tcg => "tcg,thread=single",
             other => other.name(),
         };
-        [
-            "-machine", machine, "-accel", accel_arg, "-cpu", cpu, "-m", "512M", "-smp", "2",
+        let mut args: Vec<String> = [
+            "-machine", machine, "-accel", accel_arg, "-cpu", cpu, "-m", "512M",
         ]
         .iter()
         .map(|s| s.to_string())
-        .collect()
+        .collect();
+        args.push("-smp".to_string());
+        args.push(smp.clamp(1, 4).to_string());
+        args
     }
 
     /// Locates edk2 firmware. Override with `TINDR_FW_CODE_<ARCH>` / `TINDR_FW_VARS_<ARCH>`.
@@ -281,16 +284,17 @@ mod tests {
 
     #[test]
     fn machine_args_use_accel() {
-        let a = Arch::Aarch64.machine_args(Accel::Tcg, true);
+        let a = Arch::Aarch64.machine_args(Accel::Tcg, true, 2);
         assert!(
             a.windows(2)
                 .any(|w| w[0] == "-accel" && w[1] == "tcg,thread=single"),
             "TCG must run single-threaded (D16)"
         );
         assert!(a.contains(&"cortex-a72".to_string()));
-        let x = Arch::X86_64.machine_args(Accel::Kvm, true);
+        let x = Arch::X86_64.machine_args(Accel::Kvm, true, 2);
         assert!(x.windows(2).any(|w| w[0] == "-cpu" && w[1] == "host"));
-        let dt = Arch::Aarch64.machine_args(Accel::Tcg, false);
+        let dt = Arch::Aarch64.machine_args(Accel::Tcg, false, 2);
+        assert!(a.windows(2).any(|w| w[0] == "-smp" && w[1] == "2"));
         assert!(
             dt.windows(2)
                 .any(|w| w[0] == "-machine" && w[1] == "virt,acpi=off")

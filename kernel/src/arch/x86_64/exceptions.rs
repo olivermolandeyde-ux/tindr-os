@@ -21,6 +21,7 @@ const VEC_PAGE_FAULT: u64 = 14;
 const VEC_DOUBLE_FAULT: u64 = 8;
 
 #[repr(C, packed)]
+#[derive(Clone, Copy)]
 struct Tss {
     reserved0: u32,
     rsp: [u64; 3],
@@ -53,9 +54,32 @@ static NMI_SP: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::ne
 
 /// 7 slots: null, kernel code, kernel data, TSS (two slots), user data, user code.
 #[repr(C, align(8))]
+#[derive(Clone, Copy)]
 struct Gdt([u64; 7]);
 
 static mut GDT: Gdt = Gdt([0; 7]);
+static mut AP_GDT: [Gdt; 3] = [Gdt([0; 7]); 3];
+const ZERO_TSS: Tss = Tss {
+    reserved0: 0,
+    rsp: [0; 3],
+    reserved1: 0,
+    ist: [0; 7],
+    reserved2: 0,
+    reserved3: 0,
+    iomap_base: 104,
+};
+static mut AP_TSS: [Tss; 3] = [ZERO_TSS; 3];
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Gs {
+    kernel_rsp: u64,
+    user_rsp: u64,
+}
+static mut CPU_GS: [Gs; 4] = [Gs {
+    kernel_rsp: 0,
+    user_rsp: 0,
+}; 4];
 
 #[repr(C, packed)]
 struct Gdtr {
@@ -595,6 +619,19 @@ pub unsafe fn init_exceptions() {
     };
     // SAFETY: `idt` is a complete 256-entry table; the LAPIC timer uses vector 0x30.
     unsafe { asm!("lidt [{0}]", in(reg) &idtr, options(nostack)) };
+    init_cpu_gs(0);
+}
+
+/// Loads the IDT that [`init_exceptions`] filled. Each CPU has its own IDTR.
+pub fn load_idt() {
+    // SAFETY: `IDT` was filled on the boot CPU and is only read here.
+    let idt = unsafe { &*core::ptr::addr_of!(IDT) };
+    let idtr = Idtr {
+        limit: (core::mem::size_of::<Idt>() - 1) as u16,
+        base: kva(idt as *const Idt as u64),
+    };
+    // SAFETY: the table was filled by the boot CPU and is not moved.
+    unsafe { asm!("lidt [{0}]", in(reg) &idtr, options(nostack)) };
 }
 
 /// Switches to our page tables, with NXE and write-protect on.
@@ -675,6 +712,24 @@ extern "C" fn isr_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
             core::sync::atomic::Ordering::Release,
         );
         return frame;
+    }
+    if frame.vector == u64::from(super::apic::VEC_SHOOTDOWN) {
+        crate::smp::on_shoot_ipi();
+        super::apic::eoi();
+        return frame;
+    }
+    if frame.vector == u64::from(super::apic::VEC_RESCHED) {
+        crate::paging::on_remote();
+        super::apic::arm_local_timer();
+        super::apic::eoi();
+        let from_user = frame.cs & 3 == 3;
+        let reason = if from_user {
+            crate::weave::Switch::Preempt
+        } else {
+            crate::weave::Switch::None
+        };
+        return crate::weave::maybe_switch(frame as *mut TrapFrame as *mut u8, from_user, reason)
+            as *mut TrapFrame;
     }
     if super::apic::handle_irq(frame.vector) {
         let from_user = frame.cs & 3 == 3;
@@ -1059,10 +1114,11 @@ static mut SYSCALL_USER_RSP: u64 = 0;
 core::arch::global_asm!(
     ".globl syscall_entry",
     "syscall_entry:",
-    "mov [rip + {user_rsp}], rsp",
-    "mov rsp, [rip + {kstack}]",
+    "swapgs",
+    "mov gs:[8], rsp",
+    "mov rsp, gs:[0]",
     "push {user_ss}",
-    "push qword ptr [rip + {user_rsp}]",
+    "push qword ptr gs:[8]",
     "push r11",
     "push {user_cs}",
     "push rcx",
@@ -1097,6 +1153,7 @@ core::arch::global_asm!(
     "jz syscall_same_frame",
     "syscall_by_iret:",
     "mov rsp, rax",
+    "swapgs",
     "jmp trap_return",
     "syscall_same_frame:",
     "pop r15",
@@ -1119,9 +1176,8 @@ core::arch::global_asm!(
     "add rsp, 8",
     "pop r11",
     "mov rsp, [rsp]",
+    "swapgs",
     "sysretq",
-    user_rsp = sym SYSCALL_USER_RSP,
-    kstack = sym SYSCALL_KERNEL_RSP,
     user_ss = const USER_SS,
     user_cs = const USER_CS,
     syscall = sym syscall_from_stub,
@@ -1186,10 +1242,101 @@ unsafe fn wrmsr(msr: u32, value: u64) {
 
 /// Sets the privilege-change kernel stack (TSS.RSP0) and the `syscall` stack.
 pub fn set_kernel_stack(top: u64) {
-    // SAFETY: boot CPU, interrupts masked or about to enter user mode.
+    let cpu = crate::smp::cpu_index();
+    // SAFETY: this CPU owns its GS slot and, on the boot CPU, the shared TSS.
+    // Application processors own `AP_TSS`.
     unsafe {
-        (*core::ptr::addr_of_mut!(TSS)).rsp[0] = top;
-        SYSCALL_KERNEL_RSP = top;
+        if cpu == 0 {
+            (*core::ptr::addr_of_mut!(TSS)).rsp[0] = top;
+        } else if cpu < 4 {
+            (*core::ptr::addr_of_mut!(AP_TSS))[cpu - 1].rsp[0] = top;
+        }
+        (*core::ptr::addr_of_mut!(CPU_GS))[cpu].kernel_rsp = top;
+    }
+}
+
+/// Points this CPU's `KERNEL_GS_BASE` at its syscall scratch, and loads its TSS.
+pub fn init_cpu_gs(cpu: usize) {
+    if cpu >= 4 {
+        return;
+    }
+    // SAFETY: `cpu` is in range, and this CPU is the one installing its GS base.
+    let gs = unsafe { core::ptr::addr_of!(CPU_GS[cpu]) as u64 };
+    wrmsr_gs(0xC000_0102, gs);
+    if cpu == 0 {
+        return;
+    }
+    load_ap_gdt(cpu);
+}
+
+fn wrmsr_gs(msr: u32, value: u64) {
+    let lo = value as u32;
+    let hi = (value >> 32) as u32;
+    // SAFETY: KERNEL_GS_BASE is the per-CPU slot this CPU will swap in on syscall.
+    unsafe {
+        asm!(
+            "wrmsr",
+            in("ecx") msr,
+            in("eax") lo,
+            in("edx") hi,
+            options(nomem, nostack),
+        );
+    }
+}
+
+fn load_ap_gdt(cpu: usize) {
+    let slot = cpu - 1;
+    if slot >= 3 {
+        return;
+    }
+    // SAFETY: `slot` selects this AP's TSS, which no other CPU writes.
+    let tss = unsafe { &mut (*core::ptr::addr_of_mut!(AP_TSS))[slot] };
+    tss.iomap_base = core::mem::size_of::<Tss>() as u16;
+    // SAFETY: the boot TSS was filled before any AP starts, and we only copy IST.
+    let bsp = unsafe { &*core::ptr::addr_of!(TSS) };
+    tss.ist = bsp.ist;
+    let tss_addr = kva(tss as *mut Tss as u64);
+    let tss_limit = (core::mem::size_of::<Tss>() - 1) as u64;
+    let tss_lo = (tss_limit & 0xffff)
+        | ((tss_addr & 0xffff) << 16)
+        | (((tss_addr >> 16) & 0xff) << 32)
+        | (0x89u64 << 40)
+        | (((tss_addr >> 24) & 0xff) << 56);
+    let tss_hi = tss_addr >> 32;
+    let code = 0x00AF_9A00_0000_FFFF;
+    let data = 0x00AF_9200_0000_FFFF;
+    let udev = 0x00AF_F200_0000_FFFF;
+    let ucode = 0x00AF_FA00_0000_FFFF;
+    // SAFETY: `slot` selects this AP's GDT, which no other CPU writes.
+    let gdt = unsafe { &mut (*core::ptr::addr_of_mut!(AP_GDT))[slot] };
+    gdt.0 = [0, code, data, tss_lo, tss_hi, udev, ucode];
+    let gdtr = Gdtr {
+        limit: (core::mem::size_of::<Gdt>() - 1) as u16,
+        base: kva(gdt as *mut Gdt as u64),
+    };
+    // SAFETY: this AP is the only CPU loading this GDT, and the TSS is its own.
+    unsafe {
+        asm!(
+            "lgdt [{gdtr}]",
+            // The trampoline left CS at its own selector. Reload it so an
+            // interrupt saves the kernel code selector, not the trampoline one.
+            "push {code}",
+            "lea {tmp}, [rip + 3f]",
+            "push {tmp}",
+            "retfq",
+            "3:",
+            "mov {tmp:x}, {data}",
+            "mov ds, {tmp:x}",
+            "mov es, {tmp:x}",
+            "mov ss, {tmp:x}",
+            "mov {tmp:x}, {tss}",
+            "ltr {tmp:x}",
+            gdtr = in(reg) &gdtr,
+            code = const GDT_CODE as u64,
+            data = const GDT_DATA,
+            tss = const GDT_TSS,
+            tmp = out(reg) _,
+        );
     }
 }
 

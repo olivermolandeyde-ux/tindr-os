@@ -290,6 +290,12 @@ static NEXT_NS: AtomicU64 = AtomicU64::new(0);
 /// period late is followed at once by the ones it delayed: none is lost.
 fn rearm(base: u64) {
     let per_ms = u64::from(PER_MS.load(Ordering::Acquire));
+    // The reference-clock deadline is the boot CPU's. Other CPUs just reload
+    // the calibrated count so two timers cannot race on that clock.
+    if crate::smp::cpu_index() != 0 {
+        lapic_write(base, LAPIC_TICR, per_ms as u32);
+        return;
+    }
     let Some(clock) = crate::time::x86_clock() else {
         lapic_write(base, LAPIC_TICR, per_ms as u32);
         return;
@@ -313,6 +319,94 @@ pub fn send_self_nmi() {
     }
     // Bits 10:8 = 100b (NMI), bits 19:18 = 01b (self).
     lapic_write(base, 0x300, (4 << 8) | (1 << 18));
+}
+
+/// Local APIC id of the CPU that calls this, or 0xFF before the APIC is on.
+pub fn local_id() -> u8 {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return 0xFF;
+    }
+    (lapic_read(base, 0x20) >> 24) as u8
+}
+
+/// Calibrated LAPIC counts per millisecond. Zero before [`init`].
+pub fn ticks_per_ms() -> u32 {
+    PER_MS.load(Ordering::Acquire)
+}
+
+/// Enables this CPU's local APIC without starting its timer. An idle CPU stays
+/// in `hlt` so it does not steal time from the boot CPU (D77).
+pub fn enable_local_apic() {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    lapic_write(base, LAPIC_TPR, 0);
+    lapic_write(base, LAPIC_SVR, SVR_ENABLE | u32::from(VEC_SPURIOUS));
+}
+
+/// Arms this CPU's 1 ms timer. The BSP already calibrated the count.
+pub fn arm_local_timer() {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    let ticks = ticks_per_ms();
+    if base == 0 || ticks == 0 {
+        return;
+    }
+    lapic_write(base, LAPIC_LVT_TIMER, u32::from(VEC_TIMER));
+    lapic_write(base, LAPIC_TDCR, DIVIDE_BY_1);
+    lapic_write(base, LAPIC_TICR, ticks);
+}
+
+const ICR_LO: u32 = 0x300;
+const ICR_HI: u32 = 0x310;
+/// Fixed interrupt used to shoot down a TLB entry on the other CPUs.
+pub const VEC_SHOOTDOWN: u8 = 0x31;
+/// Fixed interrupt that wakes a CPU whose ready queue gained a Weave.
+pub const VEC_RESCHED: u8 = 0x32;
+
+fn wait_icr(base: u64) {
+    for _ in 0..100_000 {
+        if lapic_read(base, ICR_LO) & (1 << 12) == 0 {
+            return;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// Sends a fixed interrupt to one local APIC id.
+pub fn send_ipi(apic_id: u8, vector: u8) {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    wait_icr(base);
+    lapic_write(base, ICR_HI, u32::from(apic_id) << 24);
+    lapic_write(base, ICR_LO, u32::from(vector) | (1 << 14));
+    wait_icr(base);
+}
+
+/// INIT assert, then two SIPIs, for one application processor.
+pub fn start_ap(apic_id: u8, vector: u8) {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    wait_icr(base);
+    lapic_write(base, ICR_HI, u32::from(apic_id) << 24);
+    // Delivery mode INIT (5), level assert, edge.
+    lapic_write(base, ICR_LO, (5 << 8) | (1 << 14) | (1 << 15));
+    wait_icr(base);
+    for _ in 0..2 {
+        for _ in 0..2_000_000 {
+            core::hint::spin_loop();
+        }
+        wait_icr(base);
+        lapic_write(base, ICR_HI, u32::from(apic_id) << 24);
+        // Delivery mode SIPI (6). The vector is the page number of the trampoline.
+        lapic_write(base, ICR_LO, u32::from(vector) | (6 << 8) | (1 << 14));
+        wait_icr(base);
+    }
 }
 
 pub fn eoi() {

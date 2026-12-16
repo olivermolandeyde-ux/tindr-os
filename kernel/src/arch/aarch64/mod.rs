@@ -3,6 +3,7 @@
 
 use core::arch::{asm, global_asm};
 
+pub mod ap;
 mod exceptions;
 pub mod gic;
 mod mmu;
@@ -177,9 +178,10 @@ pub fn switch_address_space(root: u64) {
 
 pub use exceptions::{
     BootCtx, build_kernel_frame, build_user_frame, capture_boot_and_enter, frame_user_df,
-    init_user_mode, kernel_df_clear, probe_exec, probe_write, raise_exception_fault_test,
-    raise_exception_screen_test, read_user_sp, resume_boot, set_kernel_stack, set_syscall_result,
-    set_user_sp, syscall_arg3, syscall_args, user_copy, vectors_are_distinct,
+    init_user_mode, kernel_df_clear, load_vectors, probe_exec, probe_write,
+    raise_exception_fault_test, raise_exception_screen_test, read_user_sp, resume_boot,
+    set_kernel_stack, set_syscall_result, set_user_sp, syscall_arg3, syscall_args, user_copy,
+    vectors_are_distinct,
 };
 
 /// Saved SIMD state. The kernel is soft-float and only touches these registers here (D61).
@@ -299,10 +301,11 @@ pub fn kernel_sp() -> u64 {
     sp
 }
 
-/// Flushes the TLB for one page.
-pub fn invalidate_page(_va: u64) {
+/// Flushes one page from every EL1 TLB that can see it.
+pub fn invalidate_page(va: u64) {
     let el = mmu::current_el();
-    // SAFETY: a full TLB invalidate at the current EL; the next access refills from our tables.
+    // SAFETY: `vae1is` drops that VA for all ASIDs at EL1. EL2 still has no
+    // per-page form we use, so it keeps the full flush.
     unsafe {
         if el == 2 {
             core::arch::asm!(
@@ -315,16 +318,26 @@ pub fn invalidate_page(_va: u64) {
         } else {
             core::arch::asm!(
                 "dsb ishst",
-                "tlbi vmalle1",
+                "tlbi vae1is, {va}",
                 "dsb ish",
                 "isb",
+                va = in(reg) va >> 12,
                 options(nostack),
             );
         }
     }
 }
 
-/// Drops every TLB entry at the current exception level.
+/// Drops every EL1 TLB entry, global ones included.
 pub fn flush_tlb() {
-    invalidate_page(0);
+    // SAFETY: a full EL1 invalidation. Used when a shootdown timed out.
+    unsafe {
+        core::arch::asm!(
+            "dsb ishst",
+            "tlbi vmalle1",
+            "dsb ish",
+            "isb",
+            options(nostack),
+        );
+    }
 }

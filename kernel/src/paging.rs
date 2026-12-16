@@ -207,6 +207,7 @@ pub fn switch(
     // active until this call.
     unsafe { crate::arch::activate_own_tables(low_root, high_root)? };
     KERNEL_ROOT.store(low_root, core::sync::atomic::Ordering::Release);
+    note_boot_space();
     EARLY_BI.store(
         bi as *const BootInfo as u64,
         core::sync::atomic::Ordering::Release,
@@ -842,13 +843,8 @@ pub fn map_user_space(
             .ok_or("address space is not live")?;
         map_user_in(mapper, va, pa, len, flags)?;
     }
-    if CURRENT.load(core::sync::atomic::Ordering::Acquire) == space {
-        let mut a = va;
-        let end = va + len;
-        while a < end {
-            crate::arch::invalidate_page(a);
-            a = a.saturating_add(PAGE_4K);
-        }
+    if current_space() == space {
+        invalidate_local(va, len);
     }
     Ok(())
 }
@@ -874,10 +870,25 @@ pub fn unmap_user_page(space: usize, va: u64) -> Result<(), &'static str> {
             .unmap(va)
             .map_err(|_| "could not unmap a user page")?;
     }
-    if CURRENT.load(core::sync::atomic::Ordering::Acquire) == space {
-        crate::arch::invalidate_page(va);
+    // Every CPU whose hardware tables are this space, including this one, must
+    // drop the translation. A CPU that does not answer is marked to flush
+    // before it runs user code again (D78).
+    let me = cpu_index();
+    crate::arch::invalidate_page(va);
+    let holders = held(space) & !(1 << me);
+    if holders != 0 {
+        let _ = crate::smp::shootdown_mask(va, holders);
     }
     Ok(())
+}
+
+fn invalidate_local(va: u64, len: u64) {
+    let mut a = va;
+    let end = va + len;
+    while a < end {
+        crate::arch::invalidate_page(a);
+        a = a.saturating_add(PAGE_4K);
+    }
 }
 
 fn map_user_in<P: tindr_paging::Pages>(
@@ -907,7 +918,47 @@ struct SpaceTable {
 static SPACES: crate::sync::SpinLock<SpaceTable> = crate::sync::SpinLock::new(SpaceTable {
     slots: [const { None }; MAX_SPACES],
 });
-static CURRENT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+/// Address space loaded in each CPU's hardware tables. Comparing a single
+/// global would skip the load on a CPU that still has the previous root (D78).
+static CPU_SPACE: [core::sync::atomic::AtomicUsize; tindr_sched::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicUsize::new(0) }; tindr_sched::MAX_CPUS];
+/// Bit `cpu` is set while that CPU's TLB may hold translations from the space.
+static HELD: [core::sync::atomic::AtomicU32; MAX_SPACES + 1] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; MAX_SPACES + 1];
+
+fn cpu_index() -> usize {
+    crate::smp::cpu_index().min(tindr_sched::MAX_CPUS - 1)
+}
+
+fn held(space: usize) -> u32 {
+    HELD.get(space)
+        .map(|b| b.load(core::sync::atomic::Ordering::Acquire))
+        .unwrap_or(0)
+}
+
+fn hold(space: usize, cpu: usize) {
+    if let Some(bits) = HELD.get(space) {
+        bits.fetch_or(1 << cpu, core::sync::atomic::Ordering::Release);
+    }
+}
+
+fn unhold(space: usize, cpu: usize) {
+    if let Some(bits) = HELD.get(space) {
+        bits.fetch_and(!(1 << cpu), core::sync::atomic::Ordering::Release);
+    }
+}
+
+/// The address space installed on this CPU.
+pub fn current_space() -> usize {
+    CPU_SPACE[cpu_index()].load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// Records that this CPU is running on the kernel tables it was booted with.
+pub fn note_boot_space() {
+    let cpu = cpu_index();
+    CPU_SPACE[cpu].store(0, core::sync::atomic::Ordering::Release);
+    hold(0, cpu);
+}
 
 /// A new user address space. Kernel mappings are shared; the user half is private (D55).
 pub fn fork_space() -> Result<usize, &'static str> {
@@ -965,9 +1016,15 @@ fn encode_table(pa: u64) -> u64 {
     <tindr_paging::AArch64 as tindr_paging::Format>::encode_table(pa)
 }
 
-/// Loads the address space. Space 0 is the kernel tables installed at boot.
+/// Loads the address space on this CPU. Space 0 is the kernel tables installed at boot.
 pub fn activate(space: usize) {
-    if CURRENT.load(core::sync::atomic::Ordering::Acquire) == space {
+    let cpu = cpu_index();
+    let flush = crate::smp::take_flush(cpu);
+    let prev = CPU_SPACE[cpu].load(core::sync::atomic::Ordering::Acquire);
+    if prev == space {
+        if flush {
+            crate::arch::flush_tlb();
+        }
         return;
     }
     let root = if space == 0 {
@@ -983,7 +1040,12 @@ pub fn activate(space: usize) {
         return;
     }
     crate::arch::switch_address_space(root);
-    CURRENT.store(space, core::sync::atomic::Ordering::Release);
+    unhold(prev, cpu);
+    CPU_SPACE[cpu].store(space, core::sync::atomic::Ordering::Release);
+    hold(space, cpu);
+    if flush {
+        crate::arch::flush_tlb();
+    }
 }
 
 /// Whether `va` is a leaf in `space` (software walk, not the hardware TLB).
@@ -1005,6 +1067,30 @@ pub fn space_mapped(space: usize, va: u64) -> bool {
 pub const KSTACK_BASE: u64 = 0xFFFF_8080_0000_0000;
 const KSTACK_BYTES: u64 = 16 * 1024;
 const KSTACK_STRIDE: u64 = KSTACK_BYTES + PAGE_4K;
+
+/// Makes the identity leaf covering `va` writable and, when `execute` is set,
+/// executable. The application-processor trampoline runs there after paging is
+/// on, and RAM is otherwise mapped no-execute. The leaf may be larger than a
+/// page; the caller restores `execute` to false once the CPU has left it.
+pub fn identity_execute(va: u64, execute: bool) -> Result<(), &'static str> {
+    let mut guard = OWN_TABLES.lock();
+    let tables = guard.as_mut().ok_or("page tables are not online")?;
+    let flags = Flags {
+        write: true,
+        execute,
+        user: false,
+        device: false,
+    };
+    // One 4 KiB leaf, not the whole 2 MiB block the identity map was built with.
+    let _ = tables.low.split_to_4k(va);
+    tables
+        .low
+        .protect(va, flags)
+        .map_err(|_| "could not change the trampoline mapping")?;
+    drop(guard);
+    crate::arch::invalidate_page(va);
+    Ok(())
+}
 
 /// Maps a kernel stack for Weave `index` and returns its top. The page below is unmapped.
 pub fn map_kernel_stack(index: usize) -> Result<u64, &'static str> {
@@ -1065,7 +1151,7 @@ fn user_access(va: u64, len: u64, write: bool) -> bool {
         Some(e) if e <= USER_BASE + USER_SPAN => e,
         _ => return false,
     };
-    let space = CURRENT.load(core::sync::atomic::Ordering::Acquire);
+    let space = current_space();
     let mut a = va & !0xfff;
     while a < end {
         let translated = if space == 0 {
@@ -1102,8 +1188,8 @@ pub fn is_kernel_stack_guard(va: u64) -> bool {
     let off = va - KSTACK_BASE;
     let index = off / KSTACK_STRIDE;
     let within = off % KSTACK_STRIDE;
-    // Weave stacks are `0..MAX_WEAVES`. The idle stack is the next slot.
-    index <= tindr_sched::MAX_WEAVES as u64 && within < PAGE_4K
+    // Weave stacks are `0..MAX_WEAVES`. Idle stacks for each CPU follow.
+    index <= (tindr_sched::MAX_WEAVES + tindr_sched::MAX_CPUS) as u64 && within < PAGE_4K
 }
 
 /// Copies `bytes` into a physical frame through the identity (RAM stays identity-mapped).
@@ -1281,4 +1367,110 @@ fn lift_kernel_relocs(bi: &BootInfo) -> Result<u32, &'static str> {
 /// Logs a one-line summary used by `test=kernel-boot` and the paging test.
 pub fn describe() {
     kprintln!("paging: own tables, W^X, higher half only");
+}
+
+static REMOTE_GO: [core::sync::atomic::AtomicBool; tindr_sched::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicBool::new(false) }; tindr_sched::MAX_CPUS];
+static REMOTE_DONE: [core::sync::atomic::AtomicBool; tindr_sched::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicBool::new(false) }; tindr_sched::MAX_CPUS];
+static REMOTE_BYTE: [core::sync::atomic::AtomicU32; tindr_sched::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; tindr_sched::MAX_CPUS];
+static REMOTE_STEP: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static SPACE_A: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+static SPACE_B: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+const PROBE_VA: u64 = USER_BASE;
+
+/// Runs a queued address-space probe. Called from the reschedule interrupt.
+pub fn on_remote() {
+    let cpu = cpu_index();
+    if !REMOTE_GO[cpu].swap(false, core::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let step = REMOTE_STEP.load(core::sync::atomic::Ordering::Acquire);
+    if step != 3 {
+        let space = if step == 2 {
+            SPACE_B.load(core::sync::atomic::Ordering::Acquire)
+        } else {
+            SPACE_A.load(core::sync::atomic::Ordering::Acquire)
+        };
+        activate(space);
+    }
+    let mut byte = [0u8; 1];
+    let rc = if crate::arch::user_copy(byte.as_mut_ptr(), PROBE_VA as *const u8, 1) {
+        u32::from(byte[0])
+    } else {
+        0x100
+    };
+    REMOTE_BYTE[cpu].store(rc, core::sync::atomic::Ordering::Release);
+    REMOTE_DONE[cpu].store(true, core::sync::atomic::Ordering::Release);
+}
+
+fn call_remote(cpu: usize) -> Result<u32, &'static str> {
+    REMOTE_DONE[cpu].store(false, core::sync::atomic::Ordering::Release);
+    REMOTE_GO[cpu].store(true, core::sync::atomic::Ordering::Release);
+    if cpu == cpu_index() {
+        on_remote();
+    } else {
+        crate::smp::poke(cpu);
+        let mut seen = false;
+        for _ in 0..100_000_000 {
+            if REMOTE_DONE[cpu].load(core::sync::atomic::Ordering::Acquire) {
+                seen = true;
+                break;
+            }
+            core::hint::spin_loop();
+        }
+        if !seen {
+            return Err("the other CPU did not run the address-space probe");
+        }
+    }
+    Ok(REMOTE_BYTE[cpu].load(core::sync::atomic::Ordering::Acquire))
+}
+
+/// Two CPUs load the same space and then different spaces, then one unmaps a
+/// page the other CPU has in its TLB. The other CPU's next load must fault.
+pub fn test_as_cpus() -> Result<(), &'static str> {
+    crate::smp::start();
+    if crate::smp::online() < 2 {
+        return Err("address-space test needs two CPUs");
+    }
+    let a = fork_space()?;
+    let b = fork_space()?;
+    let pa_a = crate::memory::alloc_raw_frame().ok_or("no frame for space A")?;
+    let pa_b = crate::memory::alloc_raw_frame().ok_or("no frame for space B")?;
+    write_phys(pa_a, &[0xA1])?;
+    write_phys(pa_b, &[0xB2])?;
+    map_user_space(a, PROBE_VA, pa_a, PAGE_4K, Flags::USER_DATA)?;
+    map_user_space(b, PROBE_VA, pa_b, PAGE_4K, Flags::USER_DATA)?;
+    SPACE_A.store(a, core::sync::atomic::Ordering::Release);
+    SPACE_B.store(b, core::sync::atomic::Ordering::Release);
+
+    REMOTE_STEP.store(1, core::sync::atomic::Ordering::Release);
+    let (a0, a1) = (call_remote(0)?, call_remote(1)?);
+    if a0 != 0xA1 || a1 != 0xA1 {
+        return Err("a CPU read another address space");
+    }
+    REMOTE_STEP.store(2, core::sync::atomic::Ordering::Release);
+    let (b0, b1) = (call_remote(0)?, call_remote(1)?);
+    if b0 != 0xB2 || b1 != 0xB2 {
+        return Err("a CPU skipped loading a space another CPU had already loaded");
+    }
+    REMOTE_STEP.store(1, core::sync::atomic::Ordering::Release);
+    let only0 = call_remote(0)?;
+    REMOTE_STEP.store(3, core::sync::atomic::Ordering::Release);
+    let stay1 = call_remote(1)?;
+    if only0 != 0xA1 || stay1 != 0xB2 {
+        return Err("two CPUs did not keep different address spaces");
+    }
+    REMOTE_STEP.store(1, core::sync::atomic::Ordering::Release);
+    if call_remote(1)? != 0xA1 {
+        return Err("the second CPU did not fill its TLB before the unmap");
+    }
+    unmap_user_page(a, PROBE_VA)?;
+    REMOTE_STEP.store(3, core::sync::atomic::Ordering::Release);
+    if call_remote(1)? != 0x100 {
+        return Err("the other CPU still had the unmapped page in its TLB");
+    }
+    crate::kprintln!("as-cpus: two spaces, remote unmap faulted");
+    Ok(())
 }

@@ -16,9 +16,9 @@
 
 use crate::paging::{self, USER_BASE};
 use crate::sync::IrqSpinLock;
-use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use tindr_paging::{Flags, PAGE_4K};
-use tindr_sched::{MAX_WEAVES, QUANTUM_TICKS, RunQueue, classify, proves_preemption};
+use tindr_sched::{CpuQueues, MAX_CPUS, MAX_WEAVES, QUANTUM_TICKS, classify, proves_preemption};
 
 const KERNEL_STACK: usize = 16 * 1024;
 const USER_STACK: u64 = 8 * 1024;
@@ -32,6 +32,8 @@ const CRASH_OFF: usize = 0x80;
 const PROBE_OFF: usize = 0x100;
 const FAULT_OFF: usize = 0x200;
 const YIELD_OFF: usize = 0x280;
+const FUTEX_WAIT_OFF: usize = 0x340;
+const FUTEX_MIS_OFF: usize = 0x500;
 /// How long `test=sched-lock` holds the scheduler lock: several tick periods.
 const LOCK_HOLD_NS: u64 = 5_000_000;
 const SLICE_CAP: usize = 64;
@@ -67,12 +69,16 @@ struct Weave {
     arg1: u64,
     arg2: u64,
     fp: crate::arch::FpState,
+    /// Yields this Weave has completed. The stress test requires every one to move.
+    progress: u32,
+    /// A wake arrived before the blocking syscall had parked this Weave.
+    wake_pending: bool,
 }
 
 struct Sched {
     weaves: [Weave; MAX_WEAVES],
-    queue: RunQueue,
-    current: Option<u32>,
+    cpus: CpuQueues,
+    current: [Option<u32>; MAX_CPUS],
     test: Option<TestKind>,
     start_tick: u64,
     trace: [u32; TRACE_CAP],
@@ -123,13 +129,20 @@ enum TestKind {
     Syscalls,
     /// An M4 test whose pass condition lives in [`crate::ipc`].
     Ipc,
+    /// A low-priority Weave must run while a high-priority one is still queued.
+    Fair,
+    /// Four yielding Weaves across every online CPU.
+    Stress,
+    /// Futex mismatch, faults, and waking one of two waiters.
+    Futex,
 }
 
 /// Every looping Weave, as a bit set.
 const ALL_LOOPERS: u32 = (1 << crate::userprog::NAMES.len()) - 1;
 
-static NEED_RESCHED: AtomicBool = AtomicBool::new(false);
-static SLICE: AtomicU32 = AtomicU32::new(0);
+static NEED_RESCHED: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+static SLICE: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+static FINISHING: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// The test outcome, written before jumping back to the boot context.
 static OUTCOME: AtomicU64 = AtomicU64::new(0);
@@ -160,11 +173,13 @@ impl Sched {
             arg1: 0,
             arg2: 0,
             fp: crate::arch::FpState::zero(),
+            progress: 0,
+            wake_pending: false,
         };
         Sched {
             weaves: [W; MAX_WEAVES],
-            queue: RunQueue::new(),
-            current: None,
+            cpus: CpuQueues::new(),
+            current: [None; MAX_CPUS],
             test: None,
             start_tick: 0,
             trace: [0; TRACE_CAP],
@@ -215,25 +230,43 @@ impl Sched {
             arg1: 0,
             arg2: 0,
             fp: crate::arch::FpState::fresh(),
+            progress: 0,
+            wake_pending: false,
         };
         Ok(id)
     }
 }
 
 /// Called from the 1 kHz tick; only atomics, never a lock or a draw.
+fn cpu() -> usize {
+    crate::smp::cpu_index().min(MAX_CPUS - 1)
+}
+
+fn current_id(g: &Sched) -> Option<u32> {
+    g.current[cpu()]
+}
+
+static FAIR_OVERLAP: AtomicBool = AtomicBool::new(false);
+
+pub fn spread_online(n: usize) {
+    SCHED.lock().cpus.set_online(n);
+}
+
 pub fn on_tick() {
     if !STARTED.load(Ordering::Acquire) {
         return;
     }
-    let n = SLICE.fetch_add(1, Ordering::Relaxed) + 1;
+    let cpu = cpu();
+    let n = SLICE[cpu].fetch_add(1, Ordering::Relaxed) + 1;
     if n >= QUANTUM_TICKS {
-        NEED_RESCHED.store(true, Ordering::Release);
+        NEED_RESCHED[cpu].store(true, Ordering::Release);
     }
 }
 
 fn reset_slice() {
-    SLICE.store(0, Ordering::Relaxed);
-    NEED_RESCHED.store(false, Ordering::Relaxed);
+    let cpu = cpu();
+    SLICE[cpu].store(0, Ordering::Relaxed);
+    NEED_RESCHED[cpu].store(false, Ordering::Relaxed);
 }
 
 /// Sets up syscall entry and the user-mode region. The scheduler itself stays off
@@ -243,9 +276,13 @@ pub fn init() -> Result<(), &'static str> {
         let top = paging::map_kernel_stack(i)?;
         slot.store(top, Ordering::Release);
     }
-    let idle_top = paging::map_kernel_stack(MAX_WEAVES)?;
-    IDLE_TOP.store(idle_top, Ordering::Release);
+    for (cpu, slot) in IDLE_TOPS.iter().enumerate() {
+        let top = paging::map_kernel_stack(MAX_WEAVES + cpu)?;
+        slot.store(top, Ordering::Release);
+    }
     crate::kprintln!("stacks: guard page under each kernel stack");
+    let n = crate::smp::start();
+    crate::kprintln!("smp: {n} cpus online");
     crate::arch::init_user_mode()?;
     map_user_region()
 }
@@ -274,8 +311,18 @@ fn map_user_region() -> Result<(), &'static str> {
         ),
         (
             YIELD_OFF,
-            PAGE_4K as usize - YIELD_OFF,
+            FUTEX_WAIT_OFF - YIELD_OFF,
             crate::userprog::yield_code(),
+        ),
+        (
+            FUTEX_WAIT_OFF,
+            FUTEX_MIS_OFF - FUTEX_WAIT_OFF,
+            crate::userprog::futex_wait_code(),
+        ),
+        (
+            FUTEX_MIS_OFF,
+            PAGE_4K as usize - FUTEX_MIS_OFF,
+            crate::userprog::futex_mis_code(),
         ),
     ] {
         if code.is_empty() || code.len() > room {
@@ -314,6 +361,14 @@ fn map_user_region() -> Result<(), &'static str> {
             return Err("a user stack guard page is mapped");
         }
     }
+    let futex_pa = crate::memory::alloc_raw_frame().ok_or("no frame for the futex word")?;
+    paging::write_phys(futex_pa, &[0, 0, 0, 0])?;
+    paging::map_user(
+        crate::userprog::FUTEX_VA,
+        futex_pa,
+        PAGE_4K,
+        Flags::USER_DATA,
+    )?;
     let mut g = SCHED.lock();
     g.user_ready = true;
     Ok(())
@@ -366,8 +421,30 @@ fn spawn_full(
     let frame =
         crate::arch::build_user_frame(w.kstack_top, w.entry, w.user_sp, w.arg0, w.arg1, w.arg2);
     w.frame = frame as u64;
-    let _ = g.queue.enqueue(id);
+    let prio = PLACE_PRIO.swap(0xFF, Ordering::AcqRel);
+    let pin = PLACE_PIN.swap(0xFF, Ordering::AcqRel);
+    if prio != 0xFF {
+        g.cpus.set_priority(id, prio);
+    }
+    if pin != 0xFF {
+        g.cpus.pin(id, pin);
+    }
+    let _ = g.cpus.enqueue(id);
+    let home = g.cpus.home(id) as usize;
+    drop(g);
+    if home != cpu() {
+        crate::smp::poke(home);
+    }
     Ok(id)
+}
+
+static PLACE_PRIO: AtomicU8 = AtomicU8::new(0xFF);
+static PLACE_PIN: AtomicU8 = AtomicU8::new(0xFF);
+
+/// The next [`spawn`] uses this priority and, when `cpu` is set, stays there.
+pub fn place_next(priority: u8, cpu: Option<u8>) {
+    PLACE_PRIO.store(priority, Ordering::Release);
+    PLACE_PIN.store(cpu.unwrap_or(0xFF), Ordering::Release);
 }
 
 fn spawn_loop(name: &'static str) -> Result<u32, &'static str> {
@@ -498,6 +575,58 @@ pub fn test_sched_lock() -> Result<(), &'static str> {
     run_test(TestKind::Weaves)
 }
 
+/// A high-priority yielder and a low-priority loop, both pinned to CPU 1.
+/// The low one must be scheduled on that secondary CPU while the high one is
+/// still queued there.
+pub fn test_fair() -> Result<(), &'static str> {
+    init()?;
+    if crate::smp::online() < 2 {
+        return Err("fair needs a second CPU");
+    }
+    spread_online(crate::smp::online());
+    place_next(tindr_sched::PRIORITY_HIGH, Some(1));
+    spawn_yielder()?;
+    place_next(tindr_sched::PRIORITY_LOW, Some(1));
+    spawn_loop(crate::userprog::NAMES[0])?;
+    run_test(TestKind::Fair)
+}
+
+/// Four yielding Weaves on four CPUs, 200 yields each.
+pub fn test_stress() -> Result<(), &'static str> {
+    init()?;
+    let n = crate::smp::online();
+    if n < tindr_sched::MAX_CPUS {
+        return Err("smp-stress needs four CPUs online");
+    }
+    spread_online(n);
+    for _ in 0..4 {
+        spawn_yielder()?;
+    }
+    run_test(TestKind::Stress)
+}
+
+/// Kernel checks for the futex faults and the mismatch, then two user waiters
+/// of which only one is woken.
+pub fn test_futex() -> Result<(), &'static str> {
+    init()?;
+    crate::futex::precheck()?;
+    spawn(
+        crate::userprog::FUTEX_MIS_NAME,
+        TEXT_VA + FUTEX_MIS_OFF as u64,
+        0,
+        0,
+    )?;
+    for _ in 0..2 {
+        spawn(
+            crate::userprog::FUTEX_WAIT_NAME,
+            TEXT_VA + FUTEX_WAIT_OFF as u64,
+            0,
+            0,
+        )?;
+    }
+    run_test(TestKind::Futex)
+}
+
 fn run_test(kind: TestKind) -> Result<(), &'static str> {
     {
         let mut g = SCHED.lock();
@@ -507,7 +636,7 @@ fn run_test(kind: TestKind) -> Result<(), &'static str> {
     }
     let first = {
         let g = SCHED.lock();
-        g.queue.iter().next()
+        g.cpus.first()
     };
     let Some(first) = first else {
         return Err("no Weave to run");
@@ -522,6 +651,8 @@ fn run_test(kind: TestKind) -> Result<(), &'static str> {
     if cfg!(target_arch = "x86_64")
         && kind != TestKind::Syscalls
         && kind != TestKind::Ipc
+        && kind != TestKind::Fair
+        && kind != TestKind::Stress
         && DF_TRAPS.load(Ordering::Acquire) == 0
     {
         return Err("no trap came from user code with the direction flag set");
@@ -588,6 +719,9 @@ fn fail_reason() -> &'static str {
             }
         }
         Some(TestKind::Ipc) => "the task test did not reach its pass condition",
+        Some(TestKind::Fair) => "the low-priority Weave did not run while the high one was queued",
+        Some(TestKind::Stress) => "a Weave made no progress, or not every CPU ran one",
+        Some(TestKind::Futex) => crate::futex::fail_reason(),
         None => "Weave test failed",
     }
 }
@@ -624,8 +758,9 @@ fn enter_first(id: u32) {
     let irq = crate::arch::irq_save();
     let (frame, top, user_sp, task) = {
         let mut g = SCHED.lock();
-        let _ = g.queue.remove(id);
-        g.current = Some(id);
+        let _ = g.cpus.remove(id);
+        g.current[0] = Some(id);
+        CPU_RAN.fetch_or(1, Ordering::Release);
         g.weaves[id as usize].state = State::Running;
         g.slice_start = crate::time::now();
         g.wrote_this_slice = false;
@@ -656,6 +791,17 @@ static DF_LEAKED: AtomicBool = AtomicBool::new(false);
 static BOOT_RESTORED: AtomicBool = AtomicBool::new(false);
 
 fn finish(pass: bool) -> ! {
+    // The boot context was saved on CPU 0. Another CPU just stops.
+    if cpu() != 0 {
+        loop {
+            crate::arch::wait_for_interrupt();
+        }
+    }
+    if FINISHING.swap(true, Ordering::AcqRel) {
+        loop {
+            crate::arch::wait_for_interrupt();
+        }
+    }
     OUTCOME.store(if pass { OUT_PASS } else { OUT_FAIL }, Ordering::Release);
     STARTED.store(false, Ordering::Release);
     // SAFETY: we only finish after capture_boot_and_enter has saved the context.
@@ -689,9 +835,10 @@ pub fn maybe_switch(frame: *mut u8, from_user: bool, reason: Switch) -> *mut u8 
             Switch::Preempt | Switch::None => {
                 // A timer IRQ from user mode is Preempt. From the idle Weave it is
                 // None, and that is when a Weave spawned by idle has to be entered.
-                let quantum =
-                    reason == Switch::Preempt && from_user && NEED_RESCHED.load(Ordering::Acquire);
-                let idle_ready = g.current.is_none() && !g.queue.is_empty();
+                let quantum = reason == Switch::Preempt
+                    && from_user
+                    && NEED_RESCHED[cpu()].load(Ordering::Acquire);
+                let idle_ready = g.current[cpu()].is_none() && g.cpus.ready_on(cpu()) > 0;
                 quantum || idle_ready
             }
             Switch::Yield | Switch::Exit | Switch::Kill | Switch::Block => true,
@@ -721,7 +868,7 @@ pub enum Switch {
 
 fn save_current(frame: *mut u8) {
     let mut g = SCHED.lock();
-    if let Some(id) = g.current {
+    if let Some(id) = current_id(&g) {
         g.weaves[id as usize].frame = frame as u64;
         g.weaves[id as usize].user_sp = crate::arch::read_user_sp(frame);
     }
@@ -729,7 +876,7 @@ fn save_current(frame: *mut u8) {
 
 fn arm_current_stack() {
     let g = SCHED.lock();
-    if let Some(id) = g.current {
+    if let Some(id) = current_id(&g) {
         crate::arch::set_kernel_stack(g.weaves[id as usize].kstack_top);
         crate::arch::set_user_sp(g.weaves[id as usize].user_sp);
     }
@@ -738,7 +885,7 @@ fn arm_current_stack() {
 fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
     let (frame, top, user_sp, task, next) = {
         let mut g = SCHED.lock();
-        if let Some(cur) = g.current {
+        if let Some(cur) = current_id(&g) {
             if reason == Switch::Preempt && g.slices_len < SLICE_CAP {
                 let n = g.slices_len;
                 g.slices[n] = crate::time::now().saturating_sub(g.slice_start);
@@ -749,43 +896,61 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
             }
             if reason == Switch::Yield {
                 g.yields += 1;
+                g.weaves[cur as usize].progress = g.weaves[cur as usize].progress.saturating_add(1);
             }
             match reason {
                 Switch::Exit | Switch::Kill => {
                     g.weaves[cur as usize].state = State::Dead;
-                    let _ = g.queue.remove(cur);
+                    let _ = g.cpus.remove(cur);
                 }
                 Switch::Block => {
-                    g.weaves[cur as usize].state = State::Blocked;
                     g.weaves[cur as usize].frame = cur_frame as u64;
-                    let _ = g.queue.remove(cur);
+                    if g.weaves[cur as usize].wake_pending {
+                        // The wake landed while this syscall was still on this
+                        // CPU. Keep the Weave here so another CPU cannot resume
+                        // a frame whose stack we have not left.
+                        g.weaves[cur as usize].wake_pending = false;
+                        g.weaves[cur as usize].state = State::Running;
+                        g.current[cpu()] = Some(cur);
+                        drop(g);
+                        return cur_frame;
+                    }
+                    g.weaves[cur as usize].state = State::Blocked;
+                    let _ = g.cpus.remove(cur);
                 }
                 Switch::Preempt | Switch::Yield => {
                     g.weaves[cur as usize].state = State::Ready;
-                    let _ = g.queue.enqueue(cur);
+                    let _ = g.cpus.enqueue(cur);
                     g.weaves[cur as usize].frame = cur_frame as u64;
                 }
                 Switch::None => {}
             }
         }
-        let Some(next) = g.queue.dequeue() else {
+        let me = cpu();
+        let Some(next) = g.cpus.pop(me) else {
             let blocked = g.weaves.iter().any(|w| w.state == State::Blocked);
+            let any = g.cpus.any_ready();
+            g.current[me] = None;
             drop(g);
             // A test can pass while one Weave is still blocked (a send that is
             // waiting on a full gate). Ending here is what makes that observable.
             if let Some(pass) = test_done() {
                 finish(pass);
             }
-            if !blocked {
-                finish(false);
+            // Another CPU still has work, or someone is blocked: idle here.
+            if any || blocked {
+                return idle_frame();
             }
-            // Nobody is ready and somebody is waiting: run the idle Weave (D62).
-            let mut g = SCHED.lock();
-            g.current = None;
-            drop(g);
-            return idle_frame();
+            finish(false);
         };
-        g.current = Some(next);
+        if !g.weaves[next as usize].name.is_empty()
+            && g.cpus.priority(next) == tindr_sched::PRIORITY_LOW
+            && g.cpus.has_priority(me, tindr_sched::PRIORITY_HIGH)
+        {
+            FAIR_OVERLAP.store(true, Ordering::Release);
+        }
+        CPU_RAN.fetch_or(1 << me, Ordering::Release);
+        g.current[me] = Some(next);
         g.weaves[next as usize].state = State::Running;
         g.slice_start = crate::time::now();
         g.wrote_this_slice = false;
@@ -883,6 +1048,72 @@ fn test_done() -> Option<bool> {
                 None
             }
         }
+        TestKind::Fair => {
+            if FAIR_OVERLAP.load(Ordering::Acquire) && g.trace_len > 0 {
+                return Some(true);
+            }
+            if elapsed >= TEST_TICKS {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        TestKind::Stress => {
+            let yielders: usize = g
+                .weaves
+                .iter()
+                .filter(|w| w.name == crate::userprog::YIELD_NAME)
+                .count();
+            let each = g
+                .weaves
+                .iter()
+                .filter(|w| w.name == crate::userprog::YIELD_NAME)
+                .all(|w| w.progress >= 200);
+            let ran = CPU_RAN.load(Ordering::Acquire).count_ones();
+            if yielders == 4
+                && each
+                && ran >= tindr_sched::MAX_CPUS as u32
+                && crate::smp::online() >= tindr_sched::MAX_CPUS
+            {
+                return Some(true);
+            }
+            if elapsed >= TEST_TICKS * 5 {
+                crate::kprintln!(
+                    "stress: mask {ran:#x} online {} yielders {yielders}",
+                    crate::smp::online()
+                );
+                for (i, w) in g.weaves.iter().enumerate() {
+                    if w.name == crate::userprog::YIELD_NAME {
+                        crate::kprintln!(
+                            "stress: weave {i} progress {} home {}",
+                            w.progress,
+                            g.cpus.home(i as u32)
+                        );
+                    }
+                }
+                Some(false)
+            } else {
+                None
+            }
+        }
+        TestKind::Futex => {
+            if crate::futex::failed() {
+                return Some(false);
+            }
+            let blocked = g
+                .weaves
+                .iter()
+                .filter(|w| w.state == State::Blocked)
+                .count();
+            if crate::futex::passed(blocked) {
+                return Some(true);
+            }
+            if elapsed >= TEST_TICKS {
+                Some(false)
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -890,7 +1121,7 @@ fn test_done() -> Option<bool> {
 pub fn kill_current(frame: *mut u8, why: &'static str) -> *mut u8 {
     let name = {
         let g = SCHED.lock();
-        g.current
+        current_id(&g)
             .map(|id| g.weaves[id as usize].name)
             .unwrap_or("?")
     };
@@ -905,7 +1136,7 @@ pub fn kill_current(frame: *mut u8, why: &'static str) -> *mut u8 {
         }
         // Survivors must show up again after every kill.
         g.after_kill = 0;
-        if let Some(id) = g.current {
+        if let Some(id) = current_id(&g) {
             drop(g);
             crate::ipc::on_kill(id);
         }
@@ -931,7 +1162,7 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
             // but it still owns the gate. Exit has to cancel it (D75).
             let id = {
                 let g = SCHED.lock();
-                g.current
+                current_id(&g)
             };
             if let Some(id) = id {
                 crate::ipc::on_kill(id);
@@ -942,12 +1173,12 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
         Some(_) => {
             let (id, task) = {
                 let g = SCHED.lock();
-                let id = g.current.unwrap_or(0);
+                let id = current_id(&g).unwrap_or(0);
                 let task = g.weaves[id as usize].task;
                 (id, task)
             };
             let a3 = crate::arch::syscall_arg3(frame);
-            match crate::ipc::syscall(id, task, num, a0, a1, a2, a3) {
+            match crate::ipc::syscall(id, task, num, a0, a1, a2, a3, frame) {
                 crate::ipc::Outcome::Done(rc) => {
                     crate::arch::set_syscall_result(frame, rc);
                     maybe_switch(frame, true, Switch::Preempt)
@@ -985,7 +1216,10 @@ fn sys_write(ptr: u64, len: u64) -> u64 {
 
 fn record_write(text: &str) {
     let mut g = SCHED.lock();
-    let Some(id) = g.current else { return };
+    let Some(id) = current_id(&g) else { return };
+    if crate::futex::note_write(g.weaves[id as usize].name, text) {
+        return;
+    }
     if g.weaves[id as usize].name == crate::userprog::PROBE_NAME {
         match text {
             crate::userprog::PROBE_OK if g.exited == 0 => g.probe_ok = true,
@@ -1038,12 +1272,12 @@ fn record_write(text: &str) {
 
 /// Whether a trap frame was taken from user mode; used by the architecture stubs.
 pub fn running() -> bool {
-    STARTED.load(Ordering::Acquire) && SCHED.lock().current.is_some()
+    STARTED.load(Ordering::Acquire) && current_id(&SCHED.lock()).is_some()
 }
 
 fn save_fp() {
     let mut g = SCHED.lock();
-    if let Some(id) = g.current {
+    if let Some(id) = current_id(&g) {
         let ptr = g.weaves[id as usize].fp.as_mut_ptr();
         crate::arch::fp_save(ptr);
     }
@@ -1051,7 +1285,7 @@ fn save_fp() {
 
 fn restore_fp() {
     let mut g = SCHED.lock();
-    if let Some(id) = g.current {
+    if let Some(id) = current_id(&g) {
         let ptr = g.weaves[id as usize].fp.as_mut_ptr();
         crate::arch::fp_restore(ptr);
     }
@@ -1060,7 +1294,7 @@ fn restore_fp() {
 fn check_kernel_sp() {
     let sp = crate::arch::kernel_sp();
     let g = SCHED.lock();
-    let Some(id) = g.current else { return };
+    let Some(id) = current_id(&g) else { return };
     let top = g.weaves[id as usize].kstack_top;
     let base = top.saturating_sub(KERNEL_STACK as u64);
     if sp >= base && sp < top {
@@ -1070,12 +1304,13 @@ fn check_kernel_sp() {
     }
 }
 
-static IDLE_TOP: AtomicU64 = AtomicU64::new(0);
+static IDLE_TOPS: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static CPU_RAN: AtomicU32 = AtomicU32::new(0);
 
 fn idle_frame() -> *mut u8 {
     // The idle stack is mapped like a Weave stack, with an unmapped guard page
     // under it. This runs on a trap stack, not on the idle stack.
-    let top = IDLE_TOP.load(Ordering::Acquire);
+    let top = IDLE_TOPS[cpu()].load(Ordering::Acquire);
     let entry = idle_entry as *const () as u64;
     crate::arch::build_kernel_frame(top, entry, top)
 }
@@ -1095,6 +1330,7 @@ extern "C" fn idle_entry() -> ! {
 
 fn idle_hook() {
     static LOGGED: AtomicBool = AtomicBool::new(false);
+    crate::futex::idle_kick();
     if crate::ipc::idle_test() && !LOGGED.swap(true, Ordering::AcqRel) {
         crate::kprintln!("idle: halted");
         crate::ipc::note_idle();
@@ -1260,9 +1496,15 @@ pub fn test_vectors() -> Result<(), &'static str> {
 /// Makes a blocked Weave ready. Called with the scheduler lock free.
 pub fn wake(id: u32) {
     let mut g = SCHED.lock();
+    if (id as usize) >= MAX_WEAVES {
+        return;
+    }
     let w = &mut g.weaves[id as usize];
     if w.state == State::Blocked {
         w.state = State::Ready;
-        let _ = g.queue.enqueue(id);
+        w.wake_pending = false;
+        let _ = g.cpus.enqueue(id);
+    } else if w.state == State::Running {
+        w.wake_pending = true;
     }
 }

@@ -400,6 +400,72 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "as-cpus",
+        payload: Payload::Tindr {
+            cmdline: "test=as-cpus",
+        },
+        base_timeout_secs: 40,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "smp",
+        payload: Payload::Tindr {
+            cmdline: "test=smp",
+        },
+        base_timeout_secs: 40,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "shoot",
+        payload: Payload::Tindr {
+            cmdline: "test=shoot",
+        },
+        base_timeout_secs: 40,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "futex",
+        payload: Payload::Tindr {
+            cmdline: "test=futex",
+        },
+        base_timeout_secs: 40,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "fair",
+        payload: Payload::Tindr {
+            cmdline: "test=fair",
+        },
+        base_timeout_secs: 40,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "smp-stress",
+        payload: Payload::Tindr {
+            cmdline: "test=smp-stress",
+        },
+        base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "ipc-bench",
         payload: Payload::Tindr {
             cmdline: "test=ipc-bench",
@@ -927,6 +993,7 @@ fn launch_for(
         acpi: t.machine == Machine::Standard
             || (t.machine == Machine::NoConsole && a == Arch::X86_64),
         serial: t.machine != Machine::NoConsole,
+        smp: if t.name == "smp-stress" { 4 } else { 2 },
     };
     Ok(launch)
 }
