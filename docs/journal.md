@@ -362,3 +362,9 @@ longer queued. Exit and kill both cancel it and release the reference.
 `qemu:drop` is that caller, and a later client completes a new call.
 `cargo xtask ci` exit 0: 80 QEMU runs (39 x86-64 + 41 AArch64). IPC bench
 52373 ns/trip (x86-64) and 60708 ns/trip (AArch64), under the 200 µs ceiling.
+
+## 2026-12-16 M4 closed
+Independent review of the finished M4 scored 5/6, which meets D11. Pull
+request #1 was merged as `8795bd5`. Tags `m0`, `m0.1`, `m1`, `m2`, `m3` and
+`m4` are on the milestone merge commits. `m0` stays on the first M0 merge;
+`m0.1` is the re-graded close (D11).
