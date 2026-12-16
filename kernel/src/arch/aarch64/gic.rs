@@ -192,6 +192,7 @@ fn msr_sys(op: &'static str, value: u64) {
             }
             "icc_ctlr" => asm!("msr icc_ctlr_el1, {}", in(reg) value, options(nomem, nostack)),
             "icc_eoir1" => asm!("msr icc_eoir1_el1, {}", in(reg) value, options(nomem, nostack)),
+            "icc_sgi1r" => asm!("msr icc_sgi1r_el1, {}", in(reg) value, options(nomem, nostack)),
             _ => {}
         }
     }
@@ -441,6 +442,14 @@ pub fn enable_this_cpu() {
         let redist = GICR_BASE.load(Ordering::Acquire);
         if gicd != 0 && redist != 0 {
             enable_ppi_v3(gicd, redist, gsiv);
+            let rd = gicr_for_this_cpu(redist);
+            // SGI 1 and 2 are group 1 so ICC_SGI1R reaches them.
+            write32(
+                rd,
+                GICR_IGROUPR0,
+                read32(rd, GICR_IGROUPR0) | (1 << 1) | (1 << 2),
+            );
+            write32(rd, GICR_ISENABLER0, (1 << 1) | (1 << 2));
         }
     } else {
         let gicc = GICC_BASE.load(Ordering::Acquire);
@@ -465,8 +474,29 @@ pub fn arm_timer() {
 
 /// Sends an SGI to one CPU index. GICv2 target lists cover the first eight CPUs.
 pub fn send_sgi(cpu: usize, id: u32) {
+    if id >= 16 {
+        return;
+    }
+    if GIC_VERSION.load(Ordering::Acquire) >= 3 {
+        let mpidr = crate::smp::cpu_mpidr(cpu);
+        if mpidr == u64::MAX {
+            return;
+        }
+        let aff0 = mpidr & 0xff;
+        let aff1 = (mpidr >> 8) & 0xff;
+        let aff2 = (mpidr >> 16) & 0xff;
+        let aff3 = (mpidr >> 32) & 0xff;
+        if aff0 >= 16 {
+            return;
+        }
+        let val = (aff3 << 48) | (aff2 << 32) | (aff1 << 16) | ((id as u64) << 24) | (1 << aff0);
+        msr_sys("icc_sgi1r", val);
+        // SAFETY: the SGI register write must complete before the next instruction.
+        unsafe { asm!("isb", options(nomem, nostack)) };
+        return;
+    }
     let gicd = GICD_BASE.load(Ordering::Acquire);
-    if gicd == 0 || cpu >= 8 || id >= 16 {
+    if gicd == 0 || cpu >= 8 {
         return;
     }
     write32(gicd, 0xF00, (1u32 << (16 + cpu)) | id);
@@ -485,6 +515,7 @@ pub fn handle_irq() -> bool {
         return true;
     }
     if id == 2 {
+        crate::paging::on_remote();
         arm_timer();
         eoi(iar);
         return true;

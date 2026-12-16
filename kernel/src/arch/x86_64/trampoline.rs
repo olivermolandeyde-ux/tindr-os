@@ -2,10 +2,6 @@
 //! Real-mode trampoline for application processors. It is copied to physical
 //! page `0x8000`, which stays reserved, and SIPI starts the CPU there.
 
-/// Physical page the SIPI vector names (`vector` 8).
-pub const TRAMPOLINE: u64 = 0x8000;
-pub const SIPI_VECTOR: u8 = (TRAMPOLINE / 4096) as u8;
-
 const PM32: usize = 0x40;
 const LM64: usize = 0x90;
 const GDT: usize = 0x100;
@@ -17,12 +13,18 @@ const ENTRY: usize = 0x160;
 /// Builds a 4 KiB trampoline. `cr3` must fit in 32 bits (the page tables live in
 /// the low RAM QEMU gives a 512 MiB guest). `entry` and `stack` are higher-half
 /// addresses the CPU jumps to after it turns paging on.
-pub fn build(cr3: u64, stack: u64, entry: u64) -> Result<[u8; 4096], &'static str> {
-    if cr3 > u64::from(u32::MAX) {
-        return Err("CR3 is above 4 GiB");
+pub fn build(
+    base: u64,
+    cr3: u64,
+    stack: u64,
+    entry: u64,
+    cpu: u64,
+) -> Result<[u8; 4096], &'static str> {
+    if cr3 > u64::from(u32::MAX) || base > u64::from(u32::MAX) || !base.is_multiple_of(4096) {
+        return Err("trampoline is not a 32-bit page");
     }
     let mut page = [0u8; 4096];
-    let base = TRAMPOLINE as u32;
+    let base = base as u32;
 
     // 16-bit: a flat real-mode setup, then a 32-bit far jump into protected mode.
     let code16: &[u8] = &[
@@ -83,22 +85,31 @@ pub fn build(cr3: u64, stack: u64, entry: u64) -> Result<[u8; 4096], &'static st
     );
     put_u32(&mut page, &mut at, base + LM64 as u32);
     put_u16(&mut page, &mut at, 0x18);
+    if at > LM64 {
+        return Err("trampoline protected-mode code overlaps the long-mode stub");
+    }
 
     at = LM64;
-    // 64-bit: load the higher-half stack and jump to the kernel entry.
+    // 64-bit: load this CPU's stack and index, then jump to the kernel entry.
+    // The index is an immediate so a later boot cannot retarget this stub.
     put(
         &mut page,
         &mut at,
         &[
             0x66, 0xB8, 0x20, 0x00, // mov ax, 0x20
             0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0, // ds, es, ss
-            0x48, 0x8B, 0x24, 0x25, // mov rsp, [abs32]
+            0x48, 0xBC, // movabs rsp, imm64
         ],
     );
-    put_u32(&mut page, &mut at, base + STACK as u32);
-    put(&mut page, &mut at, &[0x48, 0x8B, 0x04, 0x25]); // mov rax, [abs32]
-    put_u32(&mut page, &mut at, base + ENTRY as u32);
+    put(&mut page, &mut at, &stack.to_le_bytes());
+    put(&mut page, &mut at, &[0x48, 0xBF]); // movabs rdi, imm64 (cpu)
+    put(&mut page, &mut at, &cpu.to_le_bytes());
+    put(&mut page, &mut at, &[0x48, 0xB8]); // movabs rax, imm64
+    put(&mut page, &mut at, &entry.to_le_bytes());
     put(&mut page, &mut at, &[0xFF, 0xE0]); // jmp rax
+    if at > GDT {
+        return Err("trampoline long-mode code overlaps its GDT");
+    }
 
     // GDT: null, 32-bit code, 32-bit data, 64-bit code, 64-bit data.
     let gdt = [

@@ -364,6 +364,81 @@ impl<F: Format, P: Pages> Mapper<F, P> {
         Ok(())
     }
 
+    /// Replaces a 2 MiB or 1 GiB leaf that covers `va` with 4 KiB leaves of the
+    /// same physical pages and flags, so one page can change protection without
+    /// the rest of the block.
+    pub fn split_to_4k(&mut self, va: u64) -> Result<(), MapError> {
+        let found = self.translate(va).ok_or(MapError::NotMapped)?;
+        match found.size {
+            PageSize::Size4K => Ok(()),
+            PageSize::Size2M => self.replace_with_smaller(found, PageSize::Size4K),
+            PageSize::Size1G => {
+                self.replace_with_smaller(found, PageSize::Size2M)?;
+                self.split_to_4k(va)
+            }
+        }
+    }
+
+    fn replace_with_smaller(
+        &mut self,
+        found: Translation,
+        child: PageSize,
+    ) -> Result<(), MapError> {
+        let count = (found.size.bytes() / child.bytes()) as usize;
+        let table = self.pages.alloc_frame()?;
+        for i in 0..count {
+            let pa = found.pa_base + i as u64 * child.bytes();
+            let slot = table + (i as u64) * 8;
+            if !self
+                .pages
+                .write_u64(slot, F::encode_leaf(pa, child, found.flags))
+            {
+                self.pages.free_frame(table);
+                return Err(MapError::Backend);
+            }
+        }
+        if self
+            .install_table_over_leaf(found.va_base, found.size, table)
+            .is_err()
+        {
+            self.pages.free_frame(table);
+            return Err(MapError::Backend);
+        }
+        Ok(())
+    }
+
+    fn install_table_over_leaf(
+        &mut self,
+        va_base: u64,
+        size: PageSize,
+        table_pa: u64,
+    ) -> Result<(), MapError> {
+        let leaf_level = size.level();
+        let mut parent = self.root;
+        for level in 0..leaf_level {
+            let idx = index(va_base, level);
+            let slot = parent + (idx as u64) * 8;
+            let pte = self.pages.read_u64(slot).ok_or(MapError::Backend)?;
+            match F::decode(pte, level) {
+                Entry::Table { pa } => parent = pa,
+                _ => return Err(MapError::Corrupt),
+            }
+        }
+        let idx = index(va_base, leaf_level);
+        let slot = parent + (idx as u64) * 8;
+        let pte = self.pages.read_u64(slot).ok_or(MapError::Backend)?;
+        match F::decode(pte, leaf_level) {
+            Entry::Leaf { size: got, .. } if got == size => {
+                if self.pages.write_u64(slot, F::encode_table(table_pa)) {
+                    Ok(())
+                } else {
+                    Err(MapError::Backend)
+                }
+            }
+            _ => Err(MapError::Corrupt),
+        }
+    }
+
     /// Removes the leaf that covers `va` (any address inside the leaf is accepted).
     /// Empty tables under the root are freed. The mapped physical page is not freed.
     pub fn unmap(&mut self, va: u64) -> Result<Translation, MapError> {
@@ -1227,6 +1302,27 @@ mod tests {
             F::NAME
         );
         let _ = m.dismantle();
+    }
+
+    #[test]
+    fn split_keeps_the_rest_of_a_2mb_leaf() {
+        fn check<F: Format>() {
+            let mut m = mapper::<F>();
+            m.map(0, 0, PageSize::Size2M, Flags::KERNEL_DATA).unwrap();
+            m.split_to_4k(0x8000).unwrap();
+            let page = m.translate(0x8000).unwrap();
+            assert_eq!(page.size, PageSize::Size4K);
+            assert_eq!(page.pa_base, 0x8000);
+            assert!(!page.flags.execute);
+            m.protect(0x8000, Flags::KERNEL_CODE).unwrap();
+            assert!(m.translate(0x8000).unwrap().flags.execute);
+            let neighbor = m.translate(0).unwrap();
+            assert_eq!(neighbor.size, PageSize::Size4K);
+            assert!(!neighbor.flags.execute);
+            assert_eq!(neighbor.pa_base, 0);
+        }
+        check::<X86_64>();
+        check::<AArch64>();
     }
 
     fn overlaps(oracle: &BTreeMap<u64, (u64, PageSize, Flags)>, va: u64, size: PageSize) -> bool {

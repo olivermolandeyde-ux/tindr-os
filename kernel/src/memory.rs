@@ -136,7 +136,7 @@ pub fn boot_reservations(bi: &BootInfo, dt: Option<PhysRange>) -> ([PhysRange; 1
     // The application-processor trampoline is copied here and executed in real mode.
     push(PhysRange {
         base: 0x8000,
-        size: FRAME_SIZE,
+        size: FRAME_SIZE * 4,
     });
     push(PhysRange {
         base: bi.kernel_image.base,

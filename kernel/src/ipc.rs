@@ -65,6 +65,13 @@ struct KGate {
     caller: Option<u32>,
 }
 
+#[derive(Clone, Copy)]
+struct Mapped {
+    space: usize,
+    va: u64,
+    pages: u8,
+}
+
 struct KMem {
     live: bool,
     refs: u32,
@@ -73,6 +80,10 @@ struct KMem {
     bytes: u64,
     frames: [u64; MAX_MEM_PAGES],
     pages: u8,
+    /// User mappings installed for this object. Dropping the last reference
+    /// removes them and shoots the TLB down (D78).
+    mapped: [Mapped; 2],
+    nmap: u8,
 }
 
 struct Task {
@@ -216,6 +227,12 @@ impl World {
             bytes: 0,
             frames: [0; MAX_MEM_PAGES],
             pages: 0,
+            mapped: [Mapped {
+                space: 0,
+                va: 0,
+                pages: 0,
+            }; 2],
+            nmap: 0,
         };
         Self {
             tasks: [TASK; MAX_TASKS],
@@ -430,6 +447,12 @@ fn alloc_mem(world: &mut World, pages: usize) -> Result<u32, &'static str> {
         bytes: (pages as u64).saturating_mul(PAGE_4K),
         frames,
         pages: pages as u8,
+        mapped: [Mapped {
+            space: 0,
+            va: 0,
+            pages: 0,
+        }; 2],
+        nmap: 0,
     };
     Ok(id as u32)
 }
@@ -496,6 +519,9 @@ fn release(world: &mut World, kind: ObjectKind, id: u32) {
                 let owner = m.owner;
                 let charged = m.charged;
                 let bytes = m.bytes;
+                let mapped = m.mapped;
+                let nmap = m.nmap as usize;
+                m.nmap = 0;
                 for pa in m.frames.iter_mut() {
                     if *pa != 0 {
                         crate::memory::free_raw_frame(*pa);
@@ -510,6 +536,11 @@ fn release(world: &mut World, kind: ObjectKind, id: u32) {
                     && let Some(task) = world.tasks.get_mut(owner as usize).filter(|t| t.live)
                 {
                     task.ledger.refund_memory(bytes);
+                }
+                for map in mapped.into_iter().take(nmap) {
+                    for page in 0..map.pages as u64 {
+                        let _ = paging::unmap_user_page(map.space, map.va + page * PAGE_4K);
+                    }
                 }
             }
         }
@@ -1877,6 +1908,12 @@ fn sys_mem_map(world: &mut World, task: u32, handle: u64, va: u64) -> u64 {
             }
             return ERR_FAULT;
         }
+    }
+    let mem = &mut world.mems[object.id as usize];
+    if (mem.nmap as usize) < mem.mapped.len() {
+        let n = mem.nmap as usize;
+        mem.mapped[n] = Mapped { space, va, pages };
+        mem.nmap += 1;
     }
     0
 }

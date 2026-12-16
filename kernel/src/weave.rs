@@ -575,13 +575,18 @@ pub fn test_sched_lock() -> Result<(), &'static str> {
     run_test(TestKind::Weaves)
 }
 
-/// A high-priority yielder and a low-priority loop, both pinned to CPU 0.
-/// The low one must be scheduled while the high one is still queued.
+/// A high-priority yielder and a low-priority loop, both pinned to CPU 1.
+/// The low one must be scheduled on that secondary CPU while the high one is
+/// still queued there.
 pub fn test_fair() -> Result<(), &'static str> {
     init()?;
-    place_next(tindr_sched::PRIORITY_HIGH, Some(0));
+    if crate::smp::online() < 2 {
+        return Err("fair needs a second CPU");
+    }
+    spread_online(crate::smp::online());
+    place_next(tindr_sched::PRIORITY_HIGH, Some(1));
     spawn_yielder()?;
-    place_next(tindr_sched::PRIORITY_LOW, Some(0));
+    place_next(tindr_sched::PRIORITY_LOW, Some(1));
     spawn_loop(crate::userprog::NAMES[0])?;
     run_test(TestKind::Fair)
 }

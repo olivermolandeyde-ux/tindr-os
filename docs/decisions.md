@@ -963,3 +963,16 @@ read after that. `STAR`/`LSTAR` and FP/SIMD enables are per CPU; without
 them a user `syscall` or an `FXSAVE` is an undefined instruction.
 On AArch64, QEMU `virt` has no EL3, so `SMC` is undefined. PSCI `CPU_ON` uses
 `HVC` (the same function id). A CPU that never answers is still left offline.
+
+## 2026-12-16 D78: Address space and TLB shootdown are per CPU
+Options for the current address space: (a) one global "current" that every
+CPU consults, (b) one record per CPU of the root actually loaded in its
+hardware tables. Choice: (b). A global skips the load on a CPU that still
+has the previous root, and a user-pointer check then walks the wrong tables.
+Unmapping a user page shoots down every CPU that has that space loaded. The
+shootdown is one in-flight operation with a generation: a late ack from a
+timed-out round cannot satisfy the next one. A CPU that does not answer is
+marked to flush its whole TLB before it runs user code again.
+Each application processor has its own startup page and a slot that the boot
+CPU can close. A late entry halts instead of claiming the next index, and the
+boot CPU does not clear that page's execute bit until the CPU has entered.

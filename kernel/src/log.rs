@@ -50,6 +50,23 @@ pub fn write_fmt(args: fmt::Arguments<'_>) {
     let _ = LINES.lock().write_fmt(args);
 }
 
+/// One complete line on the serial port. The text and the newline share one
+/// hold of the lock, so a second CPU cannot insert bytes into the middle.
+pub fn println_fmt(args: fmt::Arguments<'_>) {
+    if let Some(p) = SERIAL.lock().as_mut() {
+        let _ = p.write_fmt(args);
+        let _ = p.write_str("\n");
+    }
+    {
+        let mut lines = LINES.lock();
+        let _ = lines.write_fmt(args);
+        let _ = lines.write_str("\n");
+    }
+    if SCREEN_LOG.load(Ordering::Acquire) {
+        crate::screen::console();
+    }
+}
+
 /// One line for the serial log only. For values that differ from host to host (the
 /// GIC version, addresses, counter frequency): they are worth having on a serial
 /// console, but must not be in the on-screen log, which the goldens compare exactly.
@@ -83,8 +100,7 @@ macro_rules! kprintln {
     () => {
         $crate::log::end_line()
     };
-    ($($t:tt)*) => {{
-        $crate::log::write_fmt(format_args!($($t)*));
-        $crate::log::end_line();
-    }};
+    ($($t:tt)*) => {
+        $crate::log::println_fmt(format_args!($($t)*))
+    };
 }

@@ -284,6 +284,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("idle") => report("idle", weave::test_idle()),
         Some("vectors") => report("vectors", weave::test_vectors()),
         Some("smp") => report("smp", smp::test_smp()),
+        Some("as-cpus") => report("as-cpus", paging::test_as_cpus()),
         Some("shoot") => report("shoot", smp::test_shoot()),
         Some("futex") => report("futex", weave::test_futex()),
         Some("fair") => report("fair", weave::test_fair()),

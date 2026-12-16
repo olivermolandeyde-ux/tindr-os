@@ -719,6 +719,7 @@ extern "C" fn isr_handler(frame: &mut TrapFrame) -> *mut TrapFrame {
         return frame;
     }
     if frame.vector == u64::from(super::apic::VEC_RESCHED) {
+        crate::paging::on_remote();
         super::apic::arm_local_timer();
         super::apic::eoi();
         let from_user = frame.cs & 3 == 3;

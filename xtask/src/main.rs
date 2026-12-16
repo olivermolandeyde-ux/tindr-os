@@ -400,6 +400,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "as-cpus",
+        payload: Payload::Tindr {
+            cmdline: "test=as-cpus",
+        },
+        base_timeout_secs: 40,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "smp",
         payload: Payload::Tindr {
             cmdline: "test=smp",

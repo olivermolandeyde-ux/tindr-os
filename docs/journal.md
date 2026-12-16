@@ -381,3 +381,17 @@ of one of two are all tested. `qemu:smp-stress` uses `-smp 4` and requires
 200 yields from each of four Weaves. `cargo xtask ci` exit 0: 90 QEMU runs
 (44 x86-64 + 46 AArch64). IPC bench 70515 ns/trip (x86-64) and 64597 ns/trip
 (AArch64), under the 200 µs ceiling.
+
+## 2026-12-16 M5 review (grade 3)
+`19322e7` was a 3. The current address space was one global, so a CPU could
+skip loading a root another CPU had already selected and user copies walked
+the wrong tables. Unmap invalidated only the CPU that happened to match that
+global. Shootdown had one slot and no generation, and a late application
+processor could claim the next index after its startup page was reused.
+Each CPU now records the root it loaded (D78). Unmap shoots down every CPU
+holding that space. A generation ignores a late ack, and a CPU that times
+out flushes its whole TLB before user code. Each AP has its own stub page
+and a closable slot. `qemu:as-cpus` alternates spaces across two CPUs and
+requires the other CPU to fault after the unmap. `qemu:fair` ages on CPU 1.
+`cargo xtask ci` exit 0: 92 QEMU runs (45 x86-64 + 47 AArch64). IPC bench
+74155 ns/trip (x86-64) and 66742 ns/trip (AArch64).
