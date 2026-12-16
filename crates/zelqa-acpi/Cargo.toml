@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 zelqa-efi = { path = "../zelqa-efi" }
+zelqa-pci = { path = "../zelqa-pci" }
 
 [lints]
 workspace = true

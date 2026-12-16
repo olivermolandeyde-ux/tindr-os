@@ -15,6 +15,7 @@ pub mod madt;
 pub mod timers;
 
 use zelqa_efi::rsdp;
+use zelqa_pci::Mcfg;
 
 pub use madt::{Madt, MadtEntries, MadtEntry};
 pub use timers::{Gtdt, GtdtTimer, Hpet, PmTimer};
@@ -169,6 +170,11 @@ impl<'a, M: PhysMem + ?Sized> Acpi<'a, M> {
     /// The ACPI PM timer described by the FADT, if any.
     pub fn pm_timer(&self) -> Option<PmTimer> {
         PmTimer::from_fadt(&self.find(b"FACP")?).ok()
+    }
+
+    /// The PCIe ECAM layout described by the MCFG table, if present and valid.
+    pub fn mcfg(&self) -> Option<Mcfg<'a>> {
+        Mcfg::parse(self.find(b"MCFG")?.bytes).ok()
     }
 
     /// The console UART: SPCR first, then a COM port described statically in the DSDT.

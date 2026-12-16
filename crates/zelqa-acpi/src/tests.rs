@@ -271,6 +271,7 @@ fn fuzz_never_panics() {
             let _ = acpi.hpet();
             let _ = acpi.gtdt();
             let _ = acpi.pm_timer();
+            let _ = acpi.mcfg();
         }
         let mut a = aml.clone();
         let n = a.len();
@@ -514,4 +515,45 @@ fn hpet_and_gtdt_and_pm_timer() {
 #[test]
 fn hpet_rejects_zero_address() {
     assert!(Hpet::parse(&Sdt::from_bytes(&hpet_table(0)).unwrap()).is_err());
+}
+
+fn mcfg_table(entries: &[(u64, u16, u8, u8)]) -> Vec<u8> {
+    let mut body = vec![0u8; 8];
+    for &(base, segment, start, end) in entries {
+        body.extend_from_slice(&base.to_le_bytes());
+        body.extend_from_slice(&segment.to_le_bytes());
+        body.push(start);
+        body.push(end);
+        body.extend_from_slice(&[0, 0, 0, 0]);
+    }
+    table(b"MCFG", &body)
+}
+
+#[test]
+fn mcfg_is_parsed_and_validated() {
+    let mem = build(
+        vec![mcfg_table(&[
+            (0xb000_0000, 0, 0, 0xff),
+            (0x40_1000_0000, 1, 0x80, 0x8f),
+        ])],
+        None,
+    );
+    let acpi = Acpi::new(&mem, BASE).unwrap();
+    let mcfg = acpi.mcfg().unwrap();
+    assert_eq!(mcfg.len(), 2);
+    assert_eq!(mcfg.find(0, 0).unwrap().base, 0xb000_0000);
+    assert_eq!(mcfg.find(1, 0x85).unwrap().start_bus, 0x80);
+    assert!(mcfg.find(1, 0x90).is_none());
+    // A table with a misaligned ECAM base is rejected.
+    let mem = build(vec![mcfg_table(&[(0xb000_0100, 0, 0, 0xff)])], None);
+    assert!(Acpi::new(&mem, BASE).unwrap().mcfg().is_none());
+    // A table whose body is not a whole number of entries is rejected.
+    let mut body = vec![0u8; 8 + 17];
+    body[8..16].copy_from_slice(&0xb000_0000u64.to_le_bytes());
+    body[18] = 0xff;
+    let mem = build(vec![table(b"MCFG", &body)], None);
+    assert!(Acpi::new(&mem, BASE).unwrap().mcfg().is_none());
+    // No MCFG table at all.
+    let mem = build(vec![], None);
+    assert!(Acpi::new(&mem, BASE).unwrap().mcfg().is_none());
 }

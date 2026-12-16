@@ -130,3 +130,13 @@
   `xtask`; `cargo xtask check` gir `check: OK`.
 - Grenen er omdøpt til `milestone-7` og pushet til origin (ny branch på
   GitHub). Neste er M7 T3.
+
+## 2026-12-16 M7 T3 første del: MCFG i zelqa-acpi
+- `zelqa-acpi::Acpi::mcfg()` returnerer nå `Some(zelqa_pci::Mcfg)` når XSDT har
+  en gyldig MCFG-tabell, og `None` når tabellen mangler eller er ugyldig.
+  `zelqa-acpi` avhenger av `zelqa-pci` for den allerede testede parseren.
+- Ny test `mcfg_is_parsed_and_validated` dekker to entries, oppslag på segment
+  og bus, feiljustert ECAM-base, kropp som ikke er et helt antall entries og
+  manglende tabell; fuzzen kaller også `mcfg()`. `cargo xtask check` er grønn.
+- Neste del av T3: kjernen bruker MCFG til å lage enhetsobjekter og syscall
+  20–24.

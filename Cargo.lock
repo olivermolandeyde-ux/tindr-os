@@ -33,6 +33,7 @@ name = "zelqa-acpi"
 version = "0.0.1"
 dependencies = [
  "zelqa-efi",
+ "zelqa-pci",
 ]
 
 [[package]]
