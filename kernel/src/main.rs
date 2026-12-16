@@ -271,6 +271,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("copy") => report("copy", weave::test_copy()),
         Some("keep") => report("keep", weave::test_keep()),
         Some("call") => report("call", weave::test_call()),
+        Some("drop") => report("drop", weave::test_drop()),
         Some("life") => report("life", weave::test_life()),
         Some("kguard") => report("kguard", weave::test_kguard()),
         Some("ipc-bench") => report("ipc-bench", weave::test_ipc_bench()),

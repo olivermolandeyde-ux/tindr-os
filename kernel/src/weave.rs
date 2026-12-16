@@ -927,6 +927,15 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
             maybe_switch(frame, true, Switch::Yield)
         }
         Some(tindr_sched::Syscall::Exit) => {
+            // A call whose reply could not be copied is no longer a queued wait,
+            // but it still owns the gate. Exit has to cancel it (D75).
+            let id = {
+                let g = SCHED.lock();
+                g.current
+            };
+            if let Some(id) = id {
+                crate::ipc::on_kill(id);
+            }
             crate::arch::set_syscall_result(frame, 0);
             maybe_switch(frame, true, Switch::Exit)
         }
@@ -1175,6 +1184,13 @@ pub fn test_keep() -> Result<(), &'static str> {
 pub fn test_call() -> Result<(), &'static str> {
     init()?;
     let borns = crate::ipc::setup_call()?;
+    run_ipc(&borns)
+}
+
+/// A caller that exits after a failed reply copy must not leave the gate busy.
+pub fn test_drop() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_drop()?;
     run_ipc(&borns)
 }
 

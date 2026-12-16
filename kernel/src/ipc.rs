@@ -19,10 +19,10 @@ use tindr_registry::Registry;
 use tindr_sched::{
     ERR_BAD_HANDLE, ERR_BUSY, ERR_DENIED, ERR_EXISTS, ERR_FAULT, ERR_NOMEM, ERR_NOT_FOUND,
     ERR_TOO_BIG, ERR_UNKNOWN, OP_AS, OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B,
-    OP_COPY, OP_COPY_B, OP_DENIED, OP_ELF, OP_FP, OP_GUARD, OP_KEEP_BUSY, OP_KEEP_DENY,
-    OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_PING, OP_PONG, OP_WAKE, OP_XFER_A,
-    OP_XFER_B, SYS_CALL, SYS_CLOSE, SYS_GATE_CREATE, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_RECV,
-    SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND,
+    OP_COPY, OP_COPY_B, OP_DENIED, OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD,
+    OP_KEEP_BUSY, OP_KEEP_DENY, OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_PING,
+    OP_PONG, OP_WAKE, OP_XFER_A, OP_XFER_B, SYS_CALL, SYS_CLOSE, SYS_GATE_CREATE, SYS_MEM_CREATE,
+    SYS_MEM_MAP, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND,
 };
 
 const MAX_TASKS: usize = 8;
@@ -124,6 +124,8 @@ struct Score {
     call_ok: bool,
     call_busy: bool,
     call_second_busy: bool,
+    drop_ok: bool,
+    drop_b_ok: bool,
     life_ok: bool,
     fp_ok: u32,
     mem_ok: bool,
@@ -160,6 +162,7 @@ enum Phase {
     Keep,
     Call,
     Life,
+    Drop,
 }
 
 struct World {
@@ -242,6 +245,8 @@ impl World {
                 call_ok: false,
                 call_busy: false,
                 call_second_busy: false,
+                drop_ok: false,
+                drop_b_ok: false,
                 life_ok: false,
                 fp_ok: 0,
                 mem_ok: false,
@@ -508,6 +513,15 @@ fn release(world: &mut World, kind: ObjectKind, id: u32) {
                 }
             }
         }
+    }
+}
+
+fn release_message(world: &mut World, message: Option<Message<Xfer>>) {
+    let Some(message) = message else {
+        return;
+    };
+    if let Some(extra) = message.extra {
+        release(world, extra.kind, extra.id);
     }
 }
 
@@ -1041,6 +1055,7 @@ fn call_msg(byte: u8) -> Message<Xfer> {
         bytes,
         len: 4,
         extra: None,
+        call: false,
     }
 }
 
@@ -1100,6 +1115,8 @@ pub fn prove_failures() -> Result<(), &'static str> {
         w.gates[gate as usize].caller = None;
         prove_map_rollback(&mut w)?;
     }
+    prove_reused_call_slot()?;
+    prove_failed_reply_is_released()?;
     let (task, mem) = {
         let mut w = IPC.lock();
         let task = create_task(&mut w)?;
@@ -1111,6 +1128,7 @@ pub fn prove_failures() -> Result<(), &'static str> {
                 bytes: [0; MSG_BYTES],
                 len: 1,
                 extra: None,
+                call: false,
             };
             w.gates[g as usize]
                 .inner
@@ -1185,6 +1203,92 @@ fn prove_map_rollback(world: &mut World) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The server has received the request and four later messages reuse the ring.
+/// Killing the caller must leave those messages, and their capabilities, queued.
+fn prove_reused_call_slot() -> Result<(), &'static str> {
+    let (gate, mems) = {
+        let mut w = IPC.lock();
+        let gate = alloc_gate(&mut w)?;
+        w.gates[gate as usize]
+            .inner
+            .begin_call(call_msg(1))
+            .map_err(|_| "could not queue the call")?;
+        w.gates[gate as usize].caller = Some(5);
+        let got = w.gates[gate as usize]
+            .inner
+            .recv()
+            .map_err(|_| "could not receive the call")?;
+        if got.bytes[0] != 1 {
+            return Err("the received message was not the call");
+        }
+        let mut mems = [0u32; 4];
+        for (i, mem) in mems.iter_mut().enumerate() {
+            let id = alloc_mem(&mut w, 1)?;
+            w.mems[id as usize].refs = 1;
+            *mem = id;
+            let message = Message {
+                bytes: [i as u8; MSG_BYTES],
+                len: 1,
+                extra: Some(Xfer {
+                    kind: ObjectKind::Memory,
+                    id,
+                    rights: rights(MAP | READ),
+                }),
+                call: false,
+            };
+            w.gates[gate as usize]
+                .inner
+                .send(message)
+                .map_err(|_| "could not reuse the call slot")?;
+        }
+        (gate, mems)
+    };
+    on_kill(5);
+    let w = IPC.lock();
+    if w.gates[gate as usize].inner.len() != 4 {
+        return Err("killing the caller removed a message that reused the call slot");
+    }
+    for id in mems {
+        if !w.mems[id as usize].live || w.mems[id as usize].refs == 0 {
+            return Err("a message that reused the call slot lost its capability");
+        }
+    }
+    Ok(())
+}
+
+/// A reply that could not be copied keeps the call. Ending the caller, with no
+/// wait left, must cancel it and drop the reference taken when the call blocked.
+fn prove_failed_reply_is_released() -> Result<(), &'static str> {
+    let gate = {
+        let mut w = IPC.lock();
+        let gate = alloc_gate(&mut w)?;
+        w.gates[gate as usize].refs = 1;
+        w.gates[gate as usize]
+            .inner
+            .begin_call(call_msg(2))
+            .map_err(|_| "could not start the undelivered call")?;
+        w.gates[gate as usize]
+            .inner
+            .reply(call_msg(9))
+            .map_err(|_| "could not post the reply")?;
+        w.gates[gate as usize].caller = Some(6);
+        let rc = deliver_reply(&mut w, gate as usize, 0, 4);
+        if rc != ERR_FAULT {
+            return Err("a reply into a null buffer did not fail");
+        }
+        if !w.gates[gate as usize].inner.has_caller() {
+            return Err("a failed reply copy dropped the call");
+        }
+        gate
+    };
+    on_kill(6);
+    let w = IPC.lock();
+    if w.gates[gate as usize].refs != 0 || w.gates[gate as usize].inner.has_caller() {
+        return Err("ending the caller left the call busy and the gate referenced");
+    }
+    Ok(())
+}
+
 /// Call and reply. The kernel also tries a second call before the reply is taken.
 pub fn setup_call() -> Result<[Born; 2], &'static str> {
     prove_failures()?;
@@ -1216,6 +1320,51 @@ pub fn setup_call() -> Result<[Born; 2], &'static str> {
     Ok([
         born(a, ea, sa, OP_CALL_A, ha, 0, "call-a"),
         born(b, eb, sb, OP_CALL_B, hb, 0, "call-b"),
+    ])
+}
+
+/// The caller exits after a failed reply copy. A later call must be accepted.
+pub fn setup_drop() -> Result<[Born; 3], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Drop;
+    let a = create_task(&mut w)?;
+    let b = create_task(&mut w)?;
+    let c = create_task(&mut w)?;
+    let gate = alloc_gate(&mut w)?;
+    let ha = mint(
+        &mut w,
+        a,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        SEND,
+    )?;
+    let hb = mint(
+        &mut w,
+        b,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        RECV | REPLY,
+    )?;
+    let hc = mint(
+        &mut w,
+        c,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        SEND,
+    )?;
+    let (ea, sa) = prepare(&w, a)?;
+    let (eb, sb) = prepare(&w, b)?;
+    let (ec, sc) = prepare(&w, c)?;
+    Ok([
+        born(a, ea, sa, OP_DROP_A, ha, 0, "drop-a"),
+        born(b, eb, sb, OP_DROP_B, hb, 0, "drop-b"),
+        born(c, ec, sc, OP_DROP_C, hc, 0, "drop-c"),
     ])
 }
 
@@ -1258,6 +1407,8 @@ pub fn observe_write(text: &str) {
         "keep-busy-ok" => w.score.keep_busy = true,
         "call-ok" => w.score.call_ok = true,
         "call-busy-ok" => w.score.call_busy = true,
+        "drop-ok" => w.score.drop_ok = true,
+        "drop-b-ok" => w.score.drop_b_ok = true,
         "life-ok" => w.score.life_ok = true,
         "fp-ok" => w.score.fp_ok += 1,
         "mem-ok" => w.score.mem_ok = true,
@@ -1269,7 +1420,7 @@ pub fn observe_write(text: &str) {
         "as-bad" | "ipc-bad" | "reg-bad" | "denied-bad" | "fp-bad" | "mem-bad"
         | "map-denied-bad" | "xfer-a-bad" | "xfer-b-bad" | "bench-bad" | "woke-bad"
         | "guard-bad" | "bad-op" | "copy-bad" | "keep-bad" | "call-bad" | "life-bad"
-        | "rights-bad" => w.score.bad = true,
+        | "rights-bad" | "drop-bad" => w.score.bad = true,
         _ => {}
     }
 }
@@ -1314,6 +1465,7 @@ pub fn poll() -> Option<bool> {
         Phase::Keep => w.score.keep_recv && w.score.keep_busy,
         Phase::Call => w.score.call_ok && w.score.call_busy && w.score.call_second_busy,
         Phase::Life => w.score.life_ok,
+        Phase::Drop => w.score.drop_ok && w.score.drop_b_ok,
     };
     if ok { Some(true) } else { None }
 }
@@ -1356,6 +1508,8 @@ pub fn on_kill(weave: u32) {
     };
     let mut orphan = [None; MAX_GATES];
     let mut norphan = 0;
+    let mut dropped_request = None;
+    let mut dropped_reply = None;
     for (i, g) in w.gates.iter_mut().enumerate() {
         if g.recv_waiter == Some(weave) {
             g.recv_waiter = None;
@@ -1365,13 +1519,20 @@ pub fn on_kill(weave: u32) {
         }
         if g.caller == Some(weave) {
             g.caller = None;
-            g.inner.cancel_call();
+            let (request, reply) = g.inner.cancel_call();
+            dropped_request = request;
+            dropped_reply = reply;
+            // The wait still holds the block reference when the call has not
+            // resumed. A failed delivery has already taken the wait, so the
+            // reference is released here.
             if blocked_call != Some(i as u32) && norphan < orphan.len() {
                 orphan[norphan] = Some(i as u32);
                 norphan += 1;
             }
         }
     }
+    release_message(&mut w, dropped_request);
+    release_message(&mut w, dropped_reply);
     for id in orphan.into_iter().flatten() {
         release(&mut w, ObjectKind::Gate, id);
     }
@@ -1456,6 +1617,7 @@ fn finish_wait(
                     bytes: msg,
                     len: msg_len,
                     extra,
+                    call: false,
                 };
                 match world.gates[gate as usize].inner.send(message) {
                     Ok(()) => {
@@ -1882,6 +2044,7 @@ fn sys_send(
         bytes,
         len: len as u8,
         extra,
+        call: false,
     };
     match world.gates[gate].inner.send(message) {
         Ok(()) => {
@@ -1984,6 +2147,7 @@ fn pop_recv(world: &mut World, task: u32, gate: usize, buf: u64, cap: u64, xfer_
                         bytes: message.bytes,
                         len: message.len,
                         extra: Some(extra),
+                        call: false,
                     });
                     return rc;
                 }
@@ -1993,6 +2157,7 @@ fn pop_recv(world: &mut World, task: u32, gate: usize, buf: u64, cap: u64, xfer_
                     bytes: message.bytes,
                     len: message.len,
                     extra: Some(extra),
+                    call: false,
                 });
                 return rc;
             }
@@ -2071,6 +2236,7 @@ fn sys_call(
         bytes,
         len: len as u8,
         extra: None,
+        call: false,
     };
     if world.gates[gate].inner.begin_call(message).is_err() {
         return Outcome::Done(ERR_BUSY);
@@ -2125,6 +2291,7 @@ fn sys_reply(
         bytes,
         len: len as u8,
         extra: None,
+        call: false,
     };
     if world.gates[gate].inner.reply(message).is_err() {
         return Outcome::Done(ERR_BUSY);
@@ -2134,6 +2301,7 @@ fn sys_reply(
             bytes: [0; MSG_BYTES],
             len: 1,
             extra: None,
+            call: false,
         };
         world.score.call_second_busy = world.gates[gate].inner.begin_call(probe).is_err();
     }

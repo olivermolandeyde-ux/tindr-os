@@ -90,6 +90,9 @@ pub const OP_KEEP_DENY: u64 = 21;
 pub const OP_CALL_A: u64 = 22;
 pub const OP_CALL_B: u64 = 23;
 pub const OP_LIFE: u64 = 24;
+pub const OP_DROP_A: u64 = 25;
+pub const OP_DROP_B: u64 = 26;
+pub const OP_DROP_C: u64 = 27;
 
 /// Recognised syscalls. Unknown numbers are an error, never a panic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

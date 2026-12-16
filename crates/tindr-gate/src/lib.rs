@@ -31,6 +31,9 @@ pub struct Message<T: Copy> {
     pub bytes: [u8; MSG_BYTES],
     pub len: u8,
     pub extra: Option<T>,
+    /// Set by [`Gate::begin_call`]. The mark travels with the bytes, so reusing
+    /// the ring slot cannot make [`Gate::cancel_call`] drop a different message.
+    pub call: bool,
 }
 
 impl<T: Copy> Message<T> {
@@ -45,6 +48,7 @@ impl<T: Copy> Message<T> {
             bytes,
             len: data.len() as u8,
             extra,
+            call: false,
         })
     }
 
@@ -61,9 +65,6 @@ pub struct Gate<T: Copy> {
     len: usize,
     /// A call is waiting for [`Gate::reply`].
     caller: bool,
-    /// Ring index of the request queued by [`Gate::begin_call`], until it is
-    /// received or the call is cancelled.
-    call_index: Option<usize>,
     reply: Option<Message<T>>,
 }
 
@@ -80,7 +81,6 @@ impl<T: Copy> Gate<T> {
             head: 0,
             len: 0,
             caller: false,
-            call_index: None,
             reply: None,
         }
     }
@@ -114,11 +114,7 @@ impl<T: Copy> Gate<T> {
         if self.len == 0 {
             return Err(Error::Empty);
         }
-        let index = self.head;
-        let message = self.slots[index].take().ok_or(Error::Empty)?;
-        if self.call_index == Some(index) {
-            self.call_index = None;
-        }
+        let message = self.slots[self.head].take().ok_or(Error::Empty)?;
         self.head = (self.head + 1) % QUEUE_CAP;
         self.len -= 1;
         Ok(message)
@@ -150,13 +146,13 @@ impl<T: Copy> Gate<T> {
 
     /// Starts a call: the message is queued and no second call is accepted until
     /// the reply has been taken. An untaken reply is not discarded here.
-    pub fn begin_call(&mut self, message: Message<T>) -> Result<(), Error> {
+    pub fn begin_call(&mut self, mut message: Message<T>) -> Result<(), Error> {
         if self.caller || self.reply.is_some() {
             return Err(Error::Busy);
         }
+        message.call = true;
         self.send(message)?;
         self.caller = true;
-        self.call_index = Some((self.head + self.len - 1) % QUEUE_CAP);
         Ok(())
     }
 
@@ -186,24 +182,26 @@ impl<T: Copy> Gate<T> {
         self.reply.as_ref()
     }
 
-    /// Drops an outstanding call, any untaken reply, and the request if the
-    /// server has not received it yet. Leaving that request would let killed
-    /// callers fill the queue.
-    pub fn cancel_call(&mut self) {
+    /// Drops an outstanding call. Returns the request, if the server has not
+    /// received it, and any untaken reply, so the kernel can release a
+    /// capability they carried. A message is the request only when it is marked
+    /// as the call; a slot the call used to occupy is left alone.
+    pub fn cancel_call(&mut self) -> (Option<Message<T>>, Option<Message<T>>) {
         self.caller = false;
-        self.reply = None;
-        if let Some(index) = self.call_index.take() {
-            self.remove_at(index);
-        }
+        let reply = self.reply.take();
+        let request = self.extract_call();
+        (request, reply)
     }
 
-    fn remove_at(&mut self, index: usize) {
+    fn extract_call(&mut self) -> Option<Message<T>> {
+        let mut found = None;
         let mut kept: [Option<Message<T>>; QUEUE_CAP] = [None; QUEUE_CAP];
         let mut n = 0;
         for i in 0..self.len {
             let phys = (self.head + i) % QUEUE_CAP;
             let message = self.slots[phys].take();
-            if phys == index {
+            if found.is_none() && message.as_ref().is_some_and(|m| m.call) {
+                found = message;
                 continue;
             }
             kept[n] = message;
@@ -215,6 +213,7 @@ impl<T: Copy> Gate<T> {
         }
         self.head = 0;
         self.len = n;
+        found
     }
 }
 
@@ -293,6 +292,28 @@ mod tests {
         }
         gate.begin_call(msg(b"ok", None)).unwrap();
         assert_eq!(gate.recv().unwrap().payload(), b"ok");
+    }
+
+    /// Recv of the request, then enough sends to reuse that ring slot. Cancel
+    /// must not drop the new messages or the capabilities they carry.
+    #[test]
+    fn reused_call_slot_is_not_cancelled() {
+        let mut gate = Gate::new();
+        gate.begin_call(msg(b"ping", None)).unwrap();
+        assert_eq!(gate.recv().unwrap().payload(), b"ping");
+        for i in 0..QUEUE_CAP {
+            gate.send(msg(&[i as u8], Some(100 + i as u32))).unwrap();
+        }
+        gate.reply(msg(b"pong", None)).unwrap();
+        let (request, reply) = gate.cancel_call();
+        assert!(request.is_none(), "the request was already received");
+        assert_eq!(reply.unwrap().payload(), b"pong");
+        assert_eq!(gate.len(), QUEUE_CAP);
+        for i in 0..QUEUE_CAP {
+            let message = gate.recv().unwrap();
+            assert_eq!(message.extra, Some(100 + i as u32));
+            assert!(!message.call);
+        }
     }
 
     /// Random send/recv and call/reply sequences keep the queue length honest and

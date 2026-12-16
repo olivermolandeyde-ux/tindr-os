@@ -53,6 +53,9 @@ const OP_KEEP_DENY: u64 = 21;
 const OP_CALL_A: u64 = 22;
 const OP_CALL_B: u64 = 23;
 const OP_LIFE: u64 = 24;
+const OP_DROP_A: u64 = 25;
+const OP_DROP_B: u64 = 26;
+const OP_DROP_C: u64 = 27;
 
 /// Immutable bytes. A receive into this page must fault instead of killing the kernel.
 static RO_SINK: [u8; 4] = *b"sink";
@@ -209,6 +212,9 @@ fn rust_main(op: u64, a: u64, b: u64) {
         OP_CALL_A => op_call_a(a),
         OP_CALL_B => op_call_b(a),
         OP_LIFE => op_life(),
+        OP_DROP_A => op_drop_a(a),
+        OP_DROP_B => op_drop_b(a),
+        OP_DROP_C => op_drop_c(a),
         _ => write_str("bad-op"),
     }
     let _ = b;
@@ -692,6 +698,58 @@ fn op_call_b(gate: u64) {
     if n != 4 {
         write_str("call-bad");
     }
+}
+
+/// The reply copy fails. This caller exits without retrying.
+fn op_drop_a(gate: u64) {
+    let n = syscall(SYS_CALL, gate, code_addr(), 4, 0);
+    if n != ERR_FAULT {
+        write_str("drop-bad");
+    }
+}
+
+fn op_drop_b(gate: u64) {
+    let mut buf = [0u8; 8];
+    let n = syscall(SYS_RECV, gate, buf.as_mut_ptr() as u64, 8, 0);
+    if n == 0 || n >= err_too_big_floor() {
+        write_str("drop-bad");
+        return;
+    }
+    let reply = *b"pong";
+    let n = syscall(SYS_REPLY, gate, reply.as_ptr() as u64, 4, 0);
+    if n != 4 {
+        write_str("drop-bad");
+        return;
+    }
+    let n = syscall(SYS_RECV, gate, buf.as_mut_ptr() as u64, 8, 0);
+    if n == 0 || n >= err_too_big_floor() {
+        write_str("drop-bad");
+        return;
+    }
+    let n = syscall(SYS_REPLY, gate, reply.as_ptr() as u64, 4, 0);
+    if n != 4 {
+        write_str("drop-bad");
+        return;
+    }
+    write_str("drop-b-ok");
+}
+
+fn op_drop_c(gate: u64) {
+    let mut buf = [0u8; 4];
+    for _ in 0..40 {
+        yield_times(1);
+        let n = syscall(SYS_CALL, gate, buf.as_mut_ptr() as u64, 4, 0);
+        if n == ERR_BUSY {
+            continue;
+        }
+        if n == 4 && &buf == b"pong" {
+            write_str("drop-ok");
+            return;
+        }
+        write_str("drop-bad");
+        return;
+    }
+    write_str("drop-bad");
 }
 
 fn op_life() {

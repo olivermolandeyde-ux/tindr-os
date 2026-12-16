@@ -925,3 +925,15 @@ A blocked send that cannot be queued must put the capability back on the
 sender; freeing the object is not accepted. A `mem_map` that fails after
 installing a prefix unmaps that prefix. The IPC ceiling is 200 µs per trip,
 about three times the TCG measurement.
+
+## 2026-12-16 D75: A call is a marked message, and it ends when the caller does
+The regrade of `78367d8` (5/6) found two holes. The call request was remembered
+as a ring index. After the server received it, that index could name a later
+message, and cancelling the call dropped that message and leaked its
+capability. The request is now marked on the message itself. Cancel removes
+only a marked message, and releases any capability it or the untaken reply
+carried. A reply that could not be copied kept the gate busy after the caller
+exited, because exit did not cancel a call that was no longer a queued wait.
+Exit and kill both cancel an outstanding call and release its reference.
+`qemu:drop` is a caller that exits after `ERR_FAULT` and a later client that
+must still complete a call.

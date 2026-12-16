@@ -1,8 +1,8 @@
 STATUS: CONTINUE
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-- **Milepæl:** M4 Tasks, Gates, Ledger og Registry. Gjennomgangen av `ba1b236` (3/6) er rettet på `milestone-4`. Ikke flettet, ikke tagget. M0–M3 er fortsatt grønne.
-- **Oppgave:** M4 skal vurderes på nytt. D11 krever 5 for å lukke. Neste milepæl er M5 når M4 er merget.
-- **Sist gjort:** Svar og overførte rettigheter blir liggende til kopien lykkes. En drept kaller tar forespørselen ut av køen. `mem_map` ruller tilbake sider den rakk å legge inn. IPC-taket er 200 µs. `cargo xtask ci` exit 0: 78 QEMU-kjøringer (38 x86-64 + 40 AArch64) under TCG.
-- **Neste steg:** Ny uavhengig vurdering av M4. Deretter M5 (SMP og scheduler).
+- **Milepæl:** M4 Tasks, Gates, Ledger og Registry. Uavhengig vurdering etter tre runder: 5/6 på `78367d8`, så D11 er innfridd. To feil fra den runden er rettet på `milestone-4`. Ikke flettet, ikke tagget. M0–M3 er fortsatt grønne.
+- **Oppgave:** Oliver fletter og tagger M4. Neste milepæl er M5 (SMP og scheduler).
+- **Sist gjort:** Et kall merkes på selve meldingen, så avbrytelse ikke sletter en annen melding som har gjenbrukt plassen. Avslutning og drap avbryter et utestående kall og slipper referansen, også når svaret ikke lot seg kopiere. `qemu:drop` dekker avslutning etter `ERR_FAULT`.
+- **Neste steg:** Fletting og tagging av M4, deretter M5.
 - **Blokkert:** Ingenting i koden. Varde brukes ikke. Bakgrunnsbilde og nettleser-fasit er avgjort i D67.

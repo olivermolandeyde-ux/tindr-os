@@ -367,6 +367,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "drop",
+        payload: Payload::Tindr {
+            cmdline: "test=drop",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "life",
         payload: Payload::Tindr {
             cmdline: "test=life",

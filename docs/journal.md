@@ -350,3 +350,15 @@ sender's ledger to name the same object. `mem_map` unmaps a prefix it
 installed before failing. The IPC ceiling is 200 µs per trip (D74).
 `cargo xtask ci` exit 0: 78 QEMU runs. IPC bench 52862 ns/trip (x86-64) and
 56847 ns/trip (AArch64).
+
+## 2026-12-16 M4 regrade (grade 5)
+Independent review of `78367d8` scored 5/6, which meets D11. Two bugs remained.
+A call was a ring index, so after the server received the request and later
+sends reused the slot, cancel removed the wrong message and leaked its
+capability. The request is now a mark on the message; cancel removes only that
+message and releases a capability it carried (D75). A caller that exited after
+`ERR_FAULT` left the gate busy, because exit did not cancel a call that was no
+longer queued. Exit and kill both cancel it and release the reference.
+`qemu:drop` is that caller, and a later client completes a new call.
+`cargo xtask ci` exit 0: 80 QEMU runs (39 x86-64 + 41 AArch64). IPC bench
+52373 ns/trip (x86-64) and 60708 ns/trip (AArch64), under the 200 µs ceiling.
