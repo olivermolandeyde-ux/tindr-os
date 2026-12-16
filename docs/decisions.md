@@ -107,8 +107,8 @@ and syscall stubs. Choice: (b). `userland/libc/src` provides `_start` (calls
 `_exit`, `malloc`, `calloc`, `realloc`, `free`, and `memcpy`, `memmove`,
 `memset`, `memcmp`, `strlen`, `strcmp`. Headers live in
 `userland/libc/include` and are passed with `-nostdinc`. The program and libc
-are linked with `-ffreestanding -nostdlib -nostartfiles -fno-builtin
--fno-stack-protector -fPIE -pie`; x86-64 uses the host GCC 13, AArch64 uses an
+are linked with `-ffreestanding -nostdlib -fno-builtin -fno-stack-protector
+-fPIE -pie -Wl,-e,_start`; x86-64 uses the host GCC 13, AArch64 uses an
 unpacked Ubuntu `gcc-13-aarch64-linux-gnu` toolchain under
 `$HOME/tindr-tools/sysroot` (docs/toolchain.md). The allocator grows the heap
 with `SYS_HEAP_GROW` and uses boundary tags with coalescing; the C program
@@ -128,7 +128,11 @@ a panic handler that writes `panic: ...` and exits with status 101, and a naked
 (`tindr-alloc`, `tindr-sched`, `tindr-manifest`, `tindr-rt`) are built with
 `rustc` for the user target; `userland/rustprog`, `userland/hearth` and
 `userland/service` link against them. The M4 `userland/src/main.rs` test ELF
-stays as it is.
+stays as it is. On AArch64 the final Rust link uses GNU ld from the same cross
+toolchain: rust-lld refuses the absolute relocations in the precompiled
+sysroot `alloc` when linking PIE, while GNU ld emits `R_AARCH64_RELATIVE`
+entries that the kernel's ELF loader already applies; the x86-64 Rust link
+still uses rust-lld.
 
 ## 2026-12-16 D85: Hearth reads manifests, supervises with a Gate and restarts
 Hearth must start services and restart a killed one. Options: (a) kernel
@@ -159,6 +163,15 @@ restart once, and it is the same path `qemu:hearth` proves. A real service
 manifest can use `restart = never`. Task slots, address spaces and ledger
 handles of exited Tasks are not reclaimed yet; that belongs to the process
 layer in M9 and is listed as a known weakness in the M6 report.
+
+## 2026-12-16 D87: The copy test uses separate gates for its queued message and its call
+`qemu:copy` occasionally printed `copy-bad` on AArch64 (1 of 5 runs and 1 of 49 in the
+first full M6 suite): the initial `ping` and the later call shared one gate, so when
+the scheduler preempted copy-a between its bad-buffer checks, copy-b received `ping`
+instead of the call and `SYS_REPLY` returned `ERR_BUSY`. The test now puts `ping` on
+its own receive gate for copy-a and keeps the call gate for copy-a/copy-b. All checks
+are unchanged and both Weaves can be preempted in any order. `qemu:copy` passed 5/5 on
+both architectures after the change.
 
 ## 2026-11-11 D12: sudo for KVM access was an approved deviation; KVM loss is loud, never silent
 **The deviation.** AGENTS.md part 8 says "Aldri `sudo`". Oliver's setup override (point 1, which

@@ -105,6 +105,7 @@ struct M6Score {
     svc_start: bool,
     svc_restarted: bool,
     hearth_restarted: bool,
+    hearth_report: bool,
     crash: bool,
     spawns: u32,
     hearth_exited: bool,
@@ -316,6 +317,7 @@ impl World {
                     svc_start: false,
                     svc_restarted: false,
                     hearth_restarted: false,
+                    hearth_report: false,
                     crash: false,
                     spawns: 0,
                     hearth_exited: false,
@@ -987,34 +989,47 @@ pub fn setup_copy() -> Result<[Born; 2], &'static str> {
     w.score.phase = Phase::Copy;
     let a = create_task(&mut w)?;
     let b = create_task(&mut w)?;
-    let gate = alloc_gate(&mut w)?;
+    // The queued `ping` goes on its own gate so copy-b can never consume it
+    // while copy-a is testing bad receive buffers: the two Weaves are preempted
+    // independently, and a shared gate made the test depend on their order.
+    let ping_gate = alloc_gate(&mut w)?;
     let msg = Message::from_slice(b"ping", None).map_err(|_| "copy message")?;
-    w.gates[gate as usize]
+    w.gates[ping_gate as usize]
         .inner
         .send(msg)
         .map_err(|_| "copy queue")?;
+    let hp = mint(
+        &mut w,
+        a,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: ping_gate,
+        },
+        RECV,
+    )?;
+    let call_gate = alloc_gate(&mut w)?;
     let ha = mint(
         &mut w,
         a,
         ObjectId {
             kind: ObjectKind::Gate,
-            id: gate,
+            id: call_gate,
         },
-        SEND | RECV,
+        SEND,
     )?;
     let hb = mint(
         &mut w,
         b,
         ObjectId {
             kind: ObjectKind::Gate,
-            id: gate,
+            id: call_gate,
         },
         RECV | REPLY,
     )?;
     let (ea, sa) = prepare(&w, a)?;
     let (eb, sb) = prepare(&w, b)?;
     Ok([
-        born(a, ea, sa, OP_COPY, ha, 0, "copy-a"),
+        born(a, ea, sa, OP_COPY, hp, ha, "copy-a"),
         born(b, eb, sb, OP_COPY_B, hb, 0, "copy-b"),
     ])
 }
@@ -1629,6 +1644,11 @@ pub fn observe_write(text: &str) {
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
     }
+    if line.starts_with("hearth: crash report name=hello reason=page-fault pc=0x")
+        && line.contains(" addr=0x4000e00000")
+    {
+        w.score.m6.hearth_report = true;
+    }
     if line.starts_with("hearth:")
         && !line.starts_with("hearth: restarted ")
         && !line.starts_with("hearth: crash report ")
@@ -1685,6 +1705,7 @@ pub fn poll() -> Option<bool> {
             w.score.m6.svc_start
                 && w.score.m6.svc_restarted
                 && w.score.m6.hearth_restarted
+                && w.score.m6.hearth_report
                 && w.score.m6.crash
                 && w.score.m6.spawns >= 2
                 && !w.score.m6.hearth_exited

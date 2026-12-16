@@ -204,7 +204,7 @@ fn rust_main(op: u64, a: u64, b: u64) {
         OP_XFER_B => op_xfer_b(a),
         OP_BLOCK => op_block(a),
         OP_WAKE => op_wake(a),
-        OP_COPY => op_copy(a),
+        OP_COPY => op_copy(a, b),
         OP_COPY_B => op_copy_b(a),
         OP_KEEP_RECV => op_keep_recv(a),
         OP_KEEP_BUSY => op_keep_busy(a, b),
@@ -538,20 +538,20 @@ fn code_addr() -> u64 {
     code_addr as fn() -> u64 as usize as u64
 }
 
-fn op_copy(gate: u64) {
+fn op_copy(ping_gate: u64, call_gate: u64) {
     let code = code_addr();
-    let n = syscall(SYS_RECV, gate, code, 4, 0);
+    let n = syscall(SYS_RECV, ping_gate, code, 4, 0);
     if n != ERR_FAULT {
         write_str("copy-bad");
         return;
     }
-    let n = syscall(SYS_RECV, gate, RO_SINK.as_ptr() as u64, 4, 0);
+    let n = syscall(SYS_RECV, ping_gate, RO_SINK.as_ptr() as u64, 4, 0);
     if n != ERR_FAULT {
         write_str("copy-bad");
         return;
     }
     let mut buf = [0u8; 4];
-    let n = syscall(SYS_RECV, gate, buf.as_mut_ptr() as u64, 4, 0);
+    let n = syscall(SYS_RECV, ping_gate, buf.as_mut_ptr() as u64, 4, 0);
     if n != 4 || &buf != b"ping" {
         write_str("copy-bad");
         return;
@@ -568,14 +568,14 @@ fn op_copy(gate: u64) {
     }
     // Reading the program text as a name must not halt the kernel.
     let _ = syscall(SYS_REG_REGISTER, code, 4, created, 0);
-    let n = syscall(SYS_CALL, gate, code, 4, 0);
+    let n = syscall(SYS_CALL, call_gate, code, 4, 0);
     if n != ERR_FAULT {
         write_str("copy-bad");
         return;
     }
     // The reply must still be there: a good buffer on the retry receives it.
     let mut reply = [0u8; 4];
-    let n = syscall(SYS_CALL, gate, reply.as_mut_ptr() as u64, 4, 0);
+    let n = syscall(SYS_CALL, call_gate, reply.as_mut_ptr() as u64, 4, 0);
     if n != 4 || &reply != b"pong" {
         write_str("copy-bad");
         return;
