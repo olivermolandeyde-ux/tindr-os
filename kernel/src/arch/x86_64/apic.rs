@@ -86,7 +86,7 @@ fn wrmsr(id: u32, value: u64) {
 }
 
 fn lapic_ptr(base: u64, off: u32) -> *mut u32 {
-    (base + u64::from(off)) as *mut u32
+    crate::paging::kpa(base + u64::from(off)) as *mut u32
 }
 
 fn lapic_read(base: u64, off: u32) -> u32 {
@@ -305,6 +305,16 @@ fn rearm(base: u64) {
 }
 
 /// Acknowledges the current local-APIC interrupt. The spurious vector does not need EOI.
+/// Sends a non-maskable interrupt to this CPU (delivery mode NMI, shorthand self).
+pub fn send_self_nmi() {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return;
+    }
+    // Bits 10:8 = 100b (NMI), bits 19:18 = 01b (self).
+    lapic_write(base, 0x300, (4 << 8) | (1 << 18));
+}
+
 pub fn eoi() {
     let base = LAPIC_BASE.load(Ordering::Acquire);
     if base != 0 {

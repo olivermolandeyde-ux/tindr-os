@@ -29,7 +29,7 @@ impl Memory for IdentityMem {
         // SAFETY: `init` only hands the heap frames it reserved from the usable memory map,
         // which the firmware still identity-maps. The heap lock serialises these accesses.
         Some(f(unsafe {
-            core::slice::from_raw_parts_mut(addr as *mut u8, len)
+            core::slice::from_raw_parts_mut(crate::paging::kpa(addr) as *mut u8, len)
         }))
     }
 
@@ -42,7 +42,7 @@ impl Memory for IdentityMem {
         }
         // SAFETY: same as `with_mut`.
         Some(f(unsafe {
-            core::slice::from_raw_parts(addr as *const u8, len)
+            core::slice::from_raw_parts(crate::paging::kpa(addr) as *const u8, len)
         }))
     }
 }
@@ -93,8 +93,9 @@ pub fn is_online() -> bool {
 /// Allocates one zeroed physical frame from the kernel's frame allocator.
 pub fn alloc_raw_frame() -> Option<u64> {
     let pa = with_heap(|h| h.frames_mut().alloc().ok())??;
-    // SAFETY: the frame is unused and still identity-mapped (or mapped by our own tables).
-    unsafe { core::ptr::write_bytes(pa as *mut u8, 0, FRAME_SIZE as usize) };
+    // SAFETY: the frame is unused. `kpa` is the identity map, or the direct map once
+    // the higher half is live, and both cover this frame.
+    unsafe { core::ptr::write_bytes(crate::paging::kpa(pa) as *mut u8, 0, FRAME_SIZE as usize) };
     Some(pa)
 }
 

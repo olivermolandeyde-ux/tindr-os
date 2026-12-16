@@ -249,6 +249,64 @@ impl<F: Format, P: Pages> Mapper<F, P> {
         self.root
     }
 
+    /// One 8-byte slot of the root table. `index` is 0..512.
+    pub fn read_root_slot(&self, index: usize) -> Result<u64, MapError> {
+        self.read_table_slot(self.root, index)
+    }
+
+    /// Overwrites one root slot. Used to share kernel page tables with a Task.
+    pub fn write_root_slot(&mut self, index: usize, value: u64) -> Result<(), MapError> {
+        self.write_table_slot(self.root, index, value)
+    }
+
+    /// One 8-byte slot of any table frame this backend can read.
+    pub fn read_table_slot(&self, table: u64, index: usize) -> Result<u64, MapError> {
+        if index >= ENTRIES || table == 0 {
+            return Err(MapError::InvalidVa);
+        }
+        self.pages
+            .read_u64(table + (index as u64) * 8)
+            .ok_or(MapError::Backend)
+    }
+
+    /// Overwrites one slot of a table frame.
+    pub fn write_table_slot(
+        &mut self,
+        table: u64,
+        index: usize,
+        value: u64,
+    ) -> Result<(), MapError> {
+        if index >= ENTRIES || table == 0 {
+            return Err(MapError::InvalidVa);
+        }
+        if self.pages.write_u64(table + (index as u64) * 8, value) {
+            Ok(())
+        } else {
+            Err(MapError::Backend)
+        }
+    }
+
+    /// Copies root slots `[start, end)` from `src` into `self`.
+    ///
+    /// The copied slots share `src`'s child tables. `self` must not free those
+    /// frames. Both mappers must read and write the same physical memory for the
+    /// shared tables to be walked from `self`.
+    pub fn copy_root_slots(
+        &mut self,
+        src: &Self,
+        start: usize,
+        end: usize,
+    ) -> Result<(), MapError> {
+        if start > end || end > ENTRIES {
+            return Err(MapError::InvalidVa);
+        }
+        for i in start..end {
+            let value = src.read_root_slot(i)?;
+            self.write_root_slot(i, value)?;
+        }
+        Ok(())
+    }
+
     pub fn pages(&self) -> &P {
         &self.pages
     }
@@ -1060,6 +1118,21 @@ mod tests {
     fn direct_map_on_both_formats() {
         check_direct_map::<X86_64>();
         check_direct_map::<AArch64>();
+    }
+
+    #[test]
+    fn copy_root_slots_copies_the_raw_entries() {
+        let mut src = mapper::<X86_64>();
+        src.map(0x1000, 0x8000_1000, PageSize::Size4K, Flags::USER_DATA)
+            .unwrap();
+        let slot = src.read_root_slot(0).unwrap();
+        assert_ne!(slot, 0, "mapping a low address fills root slot 0");
+        let mut dst = mapper::<X86_64>();
+        assert_eq!(dst.read_root_slot(0).unwrap(), 0);
+        dst.copy_root_slots(&src, 0, 1).unwrap();
+        assert_eq!(dst.read_root_slot(0).unwrap(), slot);
+        assert_eq!(dst.read_root_slot(1).unwrap(), 0);
+        assert!(dst.copy_root_slots(&src, 3, 2).is_err());
     }
 
     #[test]

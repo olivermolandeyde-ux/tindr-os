@@ -10,6 +10,7 @@ extern crate alloc;
 
 mod arch;
 mod checks;
+mod ipc;
 mod log;
 mod memory;
 mod paging;
@@ -23,6 +24,8 @@ mod trap;
 mod uart;
 mod userprog;
 mod weave;
+
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use core::fmt::Write as _;
 use sync::SpinLock;
@@ -52,6 +55,9 @@ impl core::fmt::Debug for Stack {
 
 /// The boot stack. Only the entry assembly touches it (through `sym`), to set the stack pointer.
 pub static mut BOOT_STACK: Stack = Stack([0; BOOT_STACK_SIZE]);
+
+/// TSC/counter at kernel entry, read again from the high stack (D65).
+static EARLY_TICK: AtomicU64 = AtomicU64::new(0);
 
 /// What the panic handler needs to know about the boot.
 #[derive(Debug, Clone, Copy)]
@@ -171,12 +177,60 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         | Some((tindr_acpi::Uart::Ns16550Mmio { base, .. }, _)) => Some(base),
         _ => None,
     };
-    match paging::firmware_devices(bi, acpi.as_ref(), &mem, uart_mmio)
+    EARLY_TICK.store(entered, Ordering::Release);
+    if let Err(why) = paging::firmware_devices(bi, acpi.as_ref(), &mem, uart_mmio)
         .and_then(|d| paging::switch(bi, &map, d.as_slice()))
     {
+        kprintln!("paging: failed ({why})");
+        dispatch(bi);
+    }
+    // `switch` jumps to [`boot_high`] on success and does not return.
+    arch::halt_forever();
+}
+
+/// Higher-half continuation. The boot stack below this frame was not rewritten (D65).
+///
+/// # Safety
+/// Only [`crate::arch::enter_higher_half`] calls this, on the high alias of the boot
+/// stack, with the kernel's page tables already active.
+pub unsafe extern "C" fn boot_high() -> ! {
+    paging::mark_higher_half();
+    let bi_ptr = paging::early_bi();
+    if bi_ptr == 0 {
+        arch::halt_forever();
+    }
+    // SAFETY: `bi_ptr` is the BootInfo pointer stored before the jump. Loader memory
+    // stays identity-mapped; the pointer is a physical address, not a lifted one.
+    let bi = unsafe { &*(bi_ptr as *const BootInfo) };
+    match paging::finish_high(bi) {
         Ok(()) => paging::describe(),
         Err(why) => kprintln!("paging: failed ({why})"),
     }
+    dispatch(bi)
+}
+
+fn dispatch(bi: &BootInfo) -> ! {
+    let entered = EARLY_TICK.load(Ordering::Acquire);
+    let mm = &bi.memory_map;
+    let map_bytes: &'static [u8] = if mm.buffer.is_empty() {
+        &[]
+    } else {
+        // SAFETY: the loader's memory-map buffer is still identity-mapped RAM.
+        unsafe { core::slice::from_raw_parts(mm.buffer.base as *const u8, mm.buffer.size as usize) }
+    };
+    let Ok(map) = MemoryMap::parse(map_bytes, mm.map_size as usize, mm.desc_size as usize) else {
+        arch::halt_forever();
+    };
+    let mem = phys::Identity { map };
+    let acpi = if bi.acpi_rsdp != 0 {
+        tindr_acpi::Acpi::new(&mem, bi.acpi_rsdp).ok()
+    } else {
+        None
+    };
+    let console = acpi
+        .as_ref()
+        .and_then(|a| a.console_uart())
+        .or_else(|| dt_console(bi, &mem));
 
     let timer = time::init(bi, acpi.as_ref(), &mem);
     match &timer {
@@ -210,6 +264,23 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         Some("weave-crash") => report("weave-crash", weave::test_weave_crash()),
         Some("syscalls") => report("syscalls", weave::test_syscalls()),
         Some("sched-lock") => report("sched-lock", weave::test_sched_lock()),
+        Some("elf") => report("elf", weave::test_elf()),
+        Some("tasks") => report("tasks", weave::test_tasks()),
+        Some("ipc") => report("ipc", weave::test_ipc()),
+        Some("rights") => report("rights", weave::test_rights()),
+        Some("copy") => report("copy", weave::test_copy()),
+        Some("keep") => report("keep", weave::test_keep()),
+        Some("call") => report("call", weave::test_call()),
+        Some("drop") => report("drop", weave::test_drop()),
+        Some("life") => report("life", weave::test_life()),
+        Some("kguard") => report("kguard", weave::test_kguard()),
+        Some("ipc-bench") => report("ipc-bench", weave::test_ipc_bench()),
+        Some("mem") => report("mem", weave::test_mem()),
+        Some("xfer") => report("xfer", weave::test_xfer()),
+        Some("fp") => report("fp", weave::test_fp()),
+        Some("guard") => report("guard", weave::test_guard()),
+        Some("idle") => report("idle", weave::test_idle()),
+        Some("vectors") => report("vectors", weave::test_vectors()),
         Some("panic") => selftest::deliberate_panic(),
         Some("exception-screen") => arch::raise_exception_screen_test(),
         Some("exception-fault") => arch::raise_exception_fault_test(),

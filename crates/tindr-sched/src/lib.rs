@@ -12,6 +12,26 @@ pub const SYS_WRITE: u64 = 0;
 pub const SYS_YIELD: u64 = 1;
 /// A Weave that exits and will never run again.
 pub const SYS_EXIT: u64 = 2;
+/// Creates a gate and returns a handle with send, receive, reply and grant.
+pub const SYS_GATE_CREATE: u64 = 3;
+/// Sends bytes on a gate. The fourth argument is a handle to move, or zero.
+pub const SYS_SEND: u64 = 4;
+/// Receives bytes from a gate. Blocks when the queue is empty.
+pub const SYS_RECV: u64 = 5;
+/// Sends and waits for a reply on a gate.
+pub const SYS_CALL: u64 = 6;
+/// Completes the outstanding call on a gate.
+pub const SYS_REPLY: u64 = 7;
+/// Creates a shared-memory object of N pages and returns a handle.
+pub const SYS_MEM_CREATE: u64 = 8;
+/// Maps a shared-memory object at a user virtual address.
+pub const SYS_MEM_MAP: u64 = 9;
+/// Publishes a handle under a UTF-8 name.
+pub const SYS_REG_REGISTER: u64 = 10;
+/// Looks up a name and returns a handle in the caller's ledger.
+pub const SYS_REG_LOOKUP: u64 = 11;
+/// Closes a handle.
+pub const SYS_CLOSE: u64 = 12;
 
 /// Returned in the syscall result register when the number is not in the table.
 pub const ERR_UNKNOWN: u64 = u64::MAX;
@@ -19,8 +39,60 @@ pub const ERR_UNKNOWN: u64 = u64::MAX;
 /// Returned by `write` when the buffer is not readable user memory or is too long.
 pub const ERR_FAULT: u64 = u64::MAX - 1;
 
+/// The handle is live but does not carry the right this operation needs.
+pub const ERR_DENIED: u64 = u64::MAX - 2;
+
+/// The handle is null, stale, or does not name the kind of object required.
+pub const ERR_BAD_HANDLE: u64 = u64::MAX - 3;
+
+/// A budget or the kernel's object table is exhausted.
+pub const ERR_NOMEM: u64 = u64::MAX - 4;
+
+/// A call is already outstanding, or a second receiver is already waiting.
+pub const ERR_BUSY: u64 = u64::MAX - 5;
+
+/// The registry has no entry under that name.
+pub const ERR_NOT_FOUND: u64 = u64::MAX - 6;
+
+/// The registry already has that name.
+pub const ERR_EXISTS: u64 = u64::MAX - 7;
+
+/// A message, name, or memory size is outside the limit.
+pub const ERR_TOO_BIG: u64 = u64::MAX - 8;
+
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
+
+/// User-ELF operation codes. The program in `userland/` switches on the value the
+/// kernel places in r12 (x86-64) or x19 (AArch64). The numbers are part of the
+/// test ABI: `userland/src/main.rs` spells the same constants.
+pub const OP_ELF: u64 = 1;
+pub const OP_AS: u64 = 2;
+pub const OP_PING: u64 = 3;
+pub const OP_PONG: u64 = 4;
+pub const OP_DENIED: u64 = 5;
+pub const OP_FP: u64 = 6;
+pub const OP_GUARD: u64 = 7;
+pub const OP_BENCH: u64 = 8;
+pub const OP_BENCH_PONG: u64 = 9;
+pub const OP_MEMW: u64 = 10;
+pub const OP_MEMR: u64 = 11;
+pub const OP_MAPDENY: u64 = 12;
+pub const OP_XFER_A: u64 = 13;
+pub const OP_XFER_B: u64 = 14;
+pub const OP_BLOCK: u64 = 15;
+pub const OP_WAKE: u64 = 16;
+pub const OP_COPY: u64 = 17;
+pub const OP_COPY_B: u64 = 18;
+pub const OP_KEEP_RECV: u64 = 19;
+pub const OP_KEEP_BUSY: u64 = 20;
+pub const OP_KEEP_DENY: u64 = 21;
+pub const OP_CALL_A: u64 = 22;
+pub const OP_CALL_B: u64 = 23;
+pub const OP_LIFE: u64 = 24;
+pub const OP_DROP_A: u64 = 25;
+pub const OP_DROP_B: u64 = 26;
+pub const OP_DROP_C: u64 = 27;
 
 /// Recognised syscalls. Unknown numbers are an error, never a panic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,6 +100,16 @@ pub enum Syscall {
     Write,
     Yield,
     Exit,
+    GateCreate,
+    Send,
+    Recv,
+    Call,
+    Reply,
+    MemCreate,
+    MemMap,
+    RegRegister,
+    RegLookup,
+    Close,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -36,6 +118,16 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_WRITE => Some(Syscall::Write),
         SYS_YIELD => Some(Syscall::Yield),
         SYS_EXIT => Some(Syscall::Exit),
+        SYS_GATE_CREATE => Some(Syscall::GateCreate),
+        SYS_SEND => Some(Syscall::Send),
+        SYS_RECV => Some(Syscall::Recv),
+        SYS_CALL => Some(Syscall::Call),
+        SYS_REPLY => Some(Syscall::Reply),
+        SYS_MEM_CREATE => Some(Syscall::MemCreate),
+        SYS_MEM_MAP => Some(Syscall::MemMap),
+        SYS_REG_REGISTER => Some(Syscall::RegRegister),
+        SYS_REG_LOOKUP => Some(Syscall::RegLookup),
+        SYS_CLOSE => Some(Syscall::Close),
         _ => None,
     }
 }
@@ -158,8 +250,21 @@ mod tests {
         assert_eq!(classify(SYS_WRITE), Some(Syscall::Write));
         assert_eq!(classify(SYS_YIELD), Some(Syscall::Yield));
         assert_eq!(classify(SYS_EXIT), Some(Syscall::Exit));
-        assert_eq!(classify(3), None);
+        assert_eq!(classify(SYS_GATE_CREATE), Some(Syscall::GateCreate));
+        assert_eq!(classify(SYS_SEND), Some(Syscall::Send));
+        assert_eq!(classify(SYS_RECV), Some(Syscall::Recv));
+        assert_eq!(classify(SYS_CALL), Some(Syscall::Call));
+        assert_eq!(classify(SYS_REPLY), Some(Syscall::Reply));
+        assert_eq!(classify(SYS_MEM_CREATE), Some(Syscall::MemCreate));
+        assert_eq!(classify(SYS_MEM_MAP), Some(Syscall::MemMap));
+        assert_eq!(classify(SYS_REG_REGISTER), Some(Syscall::RegRegister));
+        assert_eq!(classify(SYS_REG_LOOKUP), Some(Syscall::RegLookup));
+        assert_eq!(classify(SYS_CLOSE), Some(Syscall::Close));
+        assert_eq!(classify(13), None);
         assert_eq!(classify(99), None);
+        assert_eq!(ERR_DENIED, u64::MAX - 2);
+        assert_ne!(ERR_DENIED, ERR_FAULT);
+        assert_ne!(ERR_BAD_HANDLE, ERR_DENIED);
         assert_eq!(ERR_UNKNOWN, u64::MAX);
         assert_ne!(ERR_FAULT, ERR_UNKNOWN);
     }

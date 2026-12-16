@@ -301,3 +301,64 @@
 - While waiting for the review: M4 plan, `tindr-ledger` and `tindr-gate` on `milestone-4`
   (separate worktree under `build/`, so the reviewer's tree was not touched).
 - Design reference from Oliver (`design/reference/`, D54) and TTS as a deferred idea are in.
+
+## 2026-12-15 M4 (Tasks, Gates, Ledger, Registry)
+The unpushed `milestone-4` from the previous session was not on `main`. M4 was
+started again from `m3`.
+- Host crates `tindr-ledger`, `tindr-gate` and `tindr-registry`, each fuzzed.
+- Per-Task address spaces (D55). Task 0 is the M3 space. New Tasks share the
+  kernel half and the low identity map, and get a private user region.
+- Gates: messages, one call/reply, handle transfer, shared memory, Registry.
+- User programs are a real PIE loaded by `tindr-elf` (D60).
+- Follow-ups: FP/SIMD save on switch (D61), idle Weave and blocking (D62),
+  NMI IST and separate FIQ/SError slots (D63), guard pages (D64), higher-half
+  entry that does not scan the boot stack (D65), quantum ±0.5 ms and a checked
+  kernel stack pointer (D66).
+- QEMU on this machine is TCG for both guests (no `/dev/kvm`). `cargo xtask test x86`
+  and `cargo xtask test arm` were green after the FP pass condition stopped
+  requiring a timer preemption when the value check already forces a switch.
+- Oliver delegated the open items (D67): no third-party wallpaper, the checked-in
+  WebKit screenshots are the reference, Varde is not a dependency.
+
+## 2026-12-15 M4 review (grade 3)
+The findings on `ba1b236` matched the code. Fixed on `milestone-4` (D68–D73):
+- User stores check writability and a fault during the copy returns `ERR_FAULT`.
+- Transfers commit only after the queue and the receiver buffer accept them.
+- A call stays busy until `take_reply`; a killed caller clears both flags; a
+  blocked send that is still full returns `ERR_BUSY` instead of resuming with
+  the syscall number in `rax`.
+- Gates and memory objects are reference-counted. The last reference frees the
+  slot or the frames and refunds the budget. A partial frame allocation is freed.
+- Register requires Grant and does not publish it. `mem_map` requires Read.
+  An installed mapping stays after transfer; that is the rule, and `qemu:xfer`
+  checks the old byte.
+- AArch64 user leaves set nG. The idle stack has a guard page, and a fault on
+  a kernel stack guard is classified (`qemu:kguard`).
+- `aarch64-unknown-none` is in `rust-toolchain.toml`. just/QEMU version strings
+  no longer fail `just check`; a missing tool or an unlisted firmware path does.
+- `cargo xtask ci` exit 0: 78 QEMU runs (38 x86-64 + 40 AArch64), TCG, no KVM.
+  IPC bench about 54 µs/trip on x86-64 and 60 µs/trip on AArch64, ceiling 1 ms.
+
+## 2026-12-16 M4 regrade (grade 4)
+`4e990d8` was a 4. The reply was dropped when the caller's buffer was bad, a
+null capability pointer minted an unnamed handle, a killed caller's request
+stayed in the queue, and the restore check accepted freeing the object.
+The reply now stays until the copy succeeds (`qemu:copy` retries and reads
+`pong`). A null transfer pointer leaves the message queued (`qemu:keep`).
+`cancel_call` removes the unreceived request. The restore check requires the
+sender's ledger to name the same object. `mem_map` unmaps a prefix it
+installed before failing. The IPC ceiling is 200 µs per trip (D74).
+`cargo xtask ci` exit 0: 78 QEMU runs. IPC bench 52862 ns/trip (x86-64) and
+56847 ns/trip (AArch64).
+
+## 2026-12-16 M4 regrade (grade 5)
+Independent review of `78367d8` scored 5/6, which meets D11. Two bugs remained.
+A call was a ring index, so after the server received the request and later
+sends reused the slot, cancel removed the wrong message and leaked its
+capability. The request is now a mark on the message; cancel removes only that
+message and releases a capability it carried (D75). A caller that exited after
+`ERR_FAULT` left the gate busy, because exit did not cancel a call that was no
+longer queued. Exit and kill both cancel it and release the reference.
+`qemu:drop` is that caller, and a later client completes a new call.
+`cargo xtask ci` exit 0: 80 QEMU runs (39 x86-64 + 41 AArch64). IPC bench
+52373 ns/trip (x86-64) and 60708 ns/trip (AArch64), under the 200 µs ceiling.

@@ -68,6 +68,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tindr-gate"
+version = "0.0.1"
+
+[[package]]
 name = "tindr-gfx"
 version = "0.0.1"
 dependencies = [
@@ -94,14 +98,25 @@ dependencies = [
  "tindr-elf",
  "tindr-fdt",
  "tindr-frames",
+ "tindr-gate",
  "tindr-gfx",
  "tindr-heap",
+ "tindr-ledger",
  "tindr-paging",
+ "tindr-registry",
  "tindr-sched",
 ]
 
 [[package]]
+name = "tindr-ledger"
+version = "0.0.1"
+
+[[package]]
 name = "tindr-paging"
+version = "0.0.1"
+
+[[package]]
+name = "tindr-registry"
 version = "0.0.1"
 
 [[package]]

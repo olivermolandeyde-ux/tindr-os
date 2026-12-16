@@ -51,7 +51,7 @@ pub struct Setup {
 }
 
 fn mmio_u32(base: u64, off: u32) -> *mut u32 {
-    (base + u64::from(off)) as *mut u32
+    crate::paging::kpa(base + u64::from(off)) as *mut u32
 }
 
 fn read32(base: u64, off: u32) -> u32 {

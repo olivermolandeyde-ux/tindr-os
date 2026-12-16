@@ -754,3 +754,186 @@ documents, copied from his prototype folder: `docs/ideas/tts-deferred.md`
 - The reference documents call the assistant "Siri". That is a working name in
   those files only. AGENTS.md part 8 forbids names from Apple, so Tindr's
   assistant needs its own name before anything is built.
+
+## 2026-12-15 D55: A Task owns an address space
+A Task is an address space plus a Ledger. Weaves of one Task share both. M3's
+Weaves stay in Task 0, whose tables are the kernel's original user tables, so
+the M3 tests do not change address space. A new Task gets its own root. On
+x86-64 that root is a PML4 whose high half is the kernel's, and whose low
+PDPT shares only the identity-map entries below 256 GiB; the user region at
+`0x0000_0040_0000_0000` (PDPT slot 256) is private. On AArch64 the same split
+is done in TTBR0; TTBR1 stays the kernel. Switching Tasks loads CR3 or
+TTBR0_EL1 and invalidates the TLB. The user window is 16 MiB, still inside
+that one slot.
+
+## 2026-12-15 D56: Handles, rights and budgets
+A handle is an index plus a generation packed in a `u64`. Zero is never live.
+Closing a slot bumps the generation, so a copied handle stops resolving.
+Rights (send, receive, reply, grant, map, read, write) only shrink: a
+duplicate cannot add a right. One Task may create 4 gates and 64 KiB of
+shared memory, and hold 32 handles. Exceeding a cap returns an error.
+
+## 2026-12-15 D57: Gates carry messages and one call
+A Gate is a queue of 4 messages, each up to 32 bytes and one transferred
+handle. `send` blocks when the queue is full; `recv` blocks when it is empty.
+`call` queues a message and blocks until `reply`. A second call on the same
+gate is `ERR_BUSY`. Two gates are used for a ping-pong, so a sender cannot
+receive its own message from a shared queue. Blocking is the kernel's job;
+the queue itself is a `no_std` crate tested on the host.
+
+## 2026-12-15 D58: Shared memory is a kernel object
+`mem_create` allocates frames and returns a handle. `mem_map` installs those
+same frames in the caller's address space. Without the write right the
+mapping is read-only. Without the map right the call returns `ERR_DENIED`.
+Transferring the handle (the grant right) removes it from the sender.
+
+## 2026-12-15 D59: The Registry names a capability
+Up to 16 UTF-8 names, at most 32 bytes. Registering a name that exists is an
+error, so a later Task cannot replace a service. Lookup mints a new handle in
+the caller's ledger with the registered rights. Names that are not UTF-8 are
+refused.
+
+## 2026-12-15 D60: User programs are real ELF files
+There is no filesystem yet (M8), so the test programs are a position-independent
+ELF embedded in the kernel and parsed with `tindr-elf`. Segments are mapped
+with their own flags; a page that is both writable and executable is refused.
+The loader, not a byte copier, produces the entry point. M3's assembled
+blobs stay for the M3 tests.
+
+## 2026-12-15 D61: FP/SIMD is saved on a Weave switch
+The kernel stays soft-float. On entry from user mode the current Weave's
+vector state is saved; before returning to user mode the Weave that will run
+is restored. A new Weave starts from a clean FXSAVE image (x86-64) or zeroes
+(AArch64). The AArch64 save uses raw instruction words because the soft-float
+kernel target rejects `q` registers. Two Weaves with different patterns yield
+to each other; each must still see its own value.
+
+## 2026-12-15 D62: Idle Weave and blocking
+A Weave can be Blocked and leave the ready queue. If the queue is empty and
+someone is blocked, the scheduler enters the idle Weave, a kernel-mode loop
+that halts until the next interrupt. An interrupt that finds a ready Weave
+enters it. An empty queue with nobody blocked still ends the test.
+
+## 2026-12-15 D63: NMI, FIQ and SError have their own entries
+x86-64 vector 2 uses IST2, a stack that is not the user stack and not the
+Weave stack. A self-NMI checks that the handler's stack pointer was inside
+that IST. AArch64 FIQ and SError slots branch to their own labels, not the
+synchronous one. From user mode they kill the Weave; from the kernel they
+still draw the stop screen. The test reads the vector table and requires the
+four lower-EL slots to branch to different places.
+
+## 2026-12-15 D64: Guard pages under stacks
+Every user stack has an unmapped page directly under it. A store there is a
+page fault and kills that Weave. Kernel stacks are mapped one by one in a
+high region (`0xFFFF_8080_0000_0000`) with an unmapped page under each. The
+boot stack stays the 64 KiB image stack.
+
+## 2026-12-15 D65: The boot stack is not rewritten
+`enter_higher_half` no longer scans the boot stack. It sets the stack pointer
+to the top of the high alias and calls `boot_high`, which does not return into
+the old frames. The `BootInfo` pointer and the entry timestamp are plain
+values in statics. Physical addresses are not rewritten, so the D48 failure
+(a physical image bound lifted into the high half) cannot recur that way.
+
+## 2026-12-15 D66: Quantum band and the kernel stack pointer
+The median preempted slice must sit within 0.5 ms of 10 ms (was 2 ms). On
+every user trap the kernel stack pointer must lie inside the current Weave's
+kernel stack. On AArch64 that pointer is SP_EL1: exception entry from EL0 does
+not switch stacks, and `eret` leaves SP_EL1 at the top of that Weave's stack.
+A miss fails the Weave tests.
+
+## 2026-12-15 D67: Decisions Oliver delegated
+Oliver is asleep and delegated the open items. Recorded so they are not
+re-opened:
+- The reference wallpaper is not shipped. When a wallpaper is needed it is
+  drawn from Tindr's own mark and tokens. No third-party image.
+- The committed screenshots in `design/reference/screens/` are the desktop
+  reference. They were taken with WebKit. Later recaptures use WebKit so they
+  match those files.
+- Varde is not a dependency of tindr-os. `AGENTS.md` on main does not mention
+  it and stays that way until Oliver asks.
+
+## 2026-12-15 D68: User copies check the page and catch the fault
+A kernel store to user code or read-only memory faults (`CR0.WP`, AArch64 `AP[2]`)
+and used to halt in `trap::unexpected`. Options: (a) reject a range that is not
+user-writable before the store, (b) arm the existing fault hook around the copy
+and return `ERR_FAULT`, (c) both. Choice: (c). The check makes the error path
+quiet. The hook is what keeps a missed check from stopping the machine. Reads
+require the user bit. `qemu:copy` receives into the program text and into a
+read-only static, then receives the same message into the stack.
+
+## 2026-12-15 D69: A call stays busy until the reply is taken
+`Gate::reply` used to clear the caller flag before `take_reply`, and `begin_call`
+cleared any stored reply, so a second client deleted the first reply. Killing
+the caller cleared the kernel's caller id and left the gate flag set, so the
+gate returned busy forever. A blocked send that still found a full queue was
+re-queued and resumed with no syscall result, so `rax` still held the syscall
+number. Options: (a) keep the caller flag until `take_reply` or `cancel_call`,
+and always write a result, (b) allow the second call and deliver the reply out
+of band. Choice: (a). `qemu:call` sees busy from the second client and still
+receives the first reply. A killed caller is cancelled before the next call.
+
+## 2026-12-15 D70: Objects are reference-counted and transfers commit
+A handle, an in-flight transfer, a registry entry and a blocked wait each hold
+a reference. The last reference frees the gate slot or the memory frames and
+refunds the creator's budget. `charge_*` is refunded when allocation or minting
+fails, and a frame allocated halfway through a memory object is freed.
+A send does not take the transferred handle until the queue accepts it or the
+sender blocks. A receive checks the buffer and the ledger before dequeue; on
+failure the message stays at the head. `qemu:keep` uses a short buffer and a
+code address, then receives the capability, and a send onto a full gate with a
+waiter leaves the handle mappable. `qemu:life` creates and closes more objects
+than the fixed tables hold.
+
+## 2026-12-15 D71: Grant, Read, and mappings that are already installed
+Registering requires Grant. The published rights are the handle's rights
+without Grant, so a lookup cannot register or move the object. `mem_map`
+requires Map and Read. A mapping installed before a transfer stays in the
+sender's address space: moving the handle does not unmap pages. Options:
+(a) unmap on transfer, (b) define that an installed mapping outlives the
+handle and test it. Choice: (b) for M4. There is no unmap syscall yet, and
+unmapping every alias needs a map of (task, address) that M4 does not have.
+`qemu:xfer` reads the old byte after the send and is refused a second map.
+`qemu:rights` covers recv, reply, grant and close, and a Map-only handle.
+
+## 2026-12-15 D72: User leaves are not global; stack guards are checked on the fault
+AArch64 user leaves set nG (bit 11). Kernel leaves stay global, so the D27
+encodings do not change. A fault whose address is the unmapped page under a
+Weave stack or the idle stack is reported as a kernel stack guard. The idle
+stack is mapped in that region with the same guard, not as a bare static.
+`qemu:kguard` stores to the idle stack's guard page.
+
+## 2026-12-15 D73: The toolchain check records rustc and firmware, not every just/QEMU
+`kernel/build.rs` compiles the user ELF for `aarch64-unknown-none` because the
+kernel target is soft-float and rejects scalar SIMD. That target is now in
+`rust-toolchain.toml`. `just check` used to fail when the running just or QEMU
+version was not already a substring of `docs/toolchain.md`, which a stock
+Ubuntu image trips. Options: (a) keep the allow-list and document one Ubuntu
+version, (b) print the version and fail only when the tool or the firmware
+path is missing. Choice: (b). Firmware still has to be a path named in
+`docs/toolchain.md`; the error names the path and the `TINDR_FW_*` variable.
+
+## 2026-12-16 D74: A reply and a transferred capability commit on delivery
+The regrade of `4e990d8` found four holes. A bad reply buffer used to drop the
+reply after the server had already been told the reply succeeded. The reply
+now stays until the copy into the caller's buffer succeeds, and the same
+caller can retry the call with a good buffer (`qemu:copy`). A receive with a
+null capability pointer used to mint the handle into an unnamed slot; it now
+leaves the message queued (`qemu:keep`). Cancelling a call removes the request
+if the server has not received it, so killed callers cannot fill the queue.
+A blocked send that cannot be queued must put the capability back on the
+sender; freeing the object is not accepted. A `mem_map` that fails after
+installing a prefix unmaps that prefix. The IPC ceiling is 200 µs per trip,
+about three times the TCG measurement.
+
+## 2026-12-16 D75: A call is a marked message, and it ends when the caller does
+The regrade of `78367d8` (5/6) found two holes. The call request was remembered
+as a ring index. After the server received it, that index could name a later
+message, and cancelling the call dropped that message and leaked its
+capability. The request is now marked on the message itself. Cancel removes
+only a marked message, and releases any capability it or the untaken reply
+carried. A reply that could not be copied kept the gate busy after the caller
+exited, because exit did not cancel a call that was no longer a queued wait.
+Exit and kill both cancel an outstanding call and release its reference.
+`qemu:drop` is a caller that exits after `ERR_FAULT` and a later client that
+must still complete a call.

@@ -15,6 +15,9 @@ const AP_UNPRIV: u64 = 1; // AP[1]: accessible from EL0
 const AP_RO: u64 = 2; // AP[2]: read-only
 const SH_INNER: u64 = 3 << 8;
 const AF: u64 = 1 << 10;
+/// nG: the leaf is not global. User pages are not global, so they do not survive
+/// an address-space switch that invalidates only non-global entries.
+const NG: u64 = 1 << 11;
 const PXN: u64 = 1 << 53;
 const UXN: u64 = 1 << 54;
 
@@ -52,6 +55,9 @@ impl Format for AArch64 {
         }
         let sh = if flags.device { 0 } else { SH_INNER };
         let mut e = addr | VALID | (attr << ATTR_SHIFT) | (ap << AP_SHIFT) | sh | AF;
+        if flags.user {
+            e |= NG;
+        }
         if size == PageSize::Size4K {
             e |= TABLE_OR_PAGE;
         }
@@ -128,6 +134,7 @@ mod tests {
         // valid|page|normal|AP=00|inner shareable|AF|PXN|UXN
         let expected = 0x4030_5000 | VALID | TABLE_OR_PAGE | SH_INNER | AF | PXN | UXN;
         assert_eq!(pte, expected);
+        assert_eq!(pte & NG, 0, "kernel leaves stay global");
         match AArch64::decode(pte, 3) {
             Entry::Leaf { pa, size, flags: f } => {
                 assert_eq!(pa, 0x4030_5000);
@@ -176,6 +183,7 @@ mod tests {
         assert_eq!(pte & PXN, PXN, "kernel must not execute a user page");
         assert_eq!(pte & UXN, 0);
         assert_eq!((pte >> AP_SHIFT) & 3, AP_UNPRIV | AP_RO);
+        assert_eq!(pte & NG, NG, "a user leaf is not global");
         match AArch64::decode(pte, 3) {
             Entry::Leaf { flags: f, .. } => assert_eq!(f, flags),
             other => panic!("unexpected {other:?}"),

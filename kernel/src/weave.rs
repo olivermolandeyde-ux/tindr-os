@@ -39,24 +39,24 @@ const SLICE_CAP: usize = 64;
 /// and at least this many slices in total ended in a timer preemption.
 const WRITTEN_SLICES: u32 = 3;
 const MIN_PREEMPTED: usize = 8;
-/// A preempted slice is ten 1 ms ticks; the median must land this close to 10 ms.
-const SLICE_MIN_NS: u64 = 8_000_000;
-const SLICE_MAX_NS: u64 = 12_000_000;
-
-#[repr(C, align(16))]
-struct KernelStack([u8; KERNEL_STACK]);
+/// A preempted slice is ten 1 ms ticks. The median must land within 0.5 ms (D66).
+const SLICE_MIN_NS: u64 = 9_500_000;
+const SLICE_MAX_NS: u64 = 10_500_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Free,
     Ready,
     Running,
+    Blocked,
     Dead,
 }
 
 struct Weave {
     name: &'static str,
     state: State,
+    /// Task whose address space and ledger this Weave uses. 0 is the M3 shared space.
+    task: u32,
     /// Top (high address) of the kernel stack, 16-byte aligned.
     kstack_top: u64,
     /// Pointer to the saved trap frame on the kernel stack, or 0 before first run.
@@ -65,6 +65,8 @@ struct Weave {
     entry: u64,
     arg0: u64,
     arg1: u64,
+    arg2: u64,
+    fp: crate::arch::FpState,
 }
 
 struct Sched {
@@ -119,6 +121,8 @@ enum TestKind {
     Weaves,
     WeaveCrash,
     Syscalls,
+    /// An M4 test whose pass condition lives in [`crate::ipc`].
+    Ipc,
 }
 
 /// Every looping Weave, as a bit set.
@@ -135,20 +139,27 @@ const OUT_FAIL: u64 = 2;
 
 static SCHED: IrqSpinLock<Sched> = IrqSpinLock::new(Sched::empty());
 
-static mut KSTACKS: [KernelStack; MAX_WEAVES] =
-    [const { KernelStack([0; KERNEL_STACK]) }; MAX_WEAVES];
+/// Tops of the mapped kernel stacks (guard page underneath). Filled by [`init`].
+static KTOPS: [AtomicU64; MAX_WEAVES] = [const { AtomicU64::new(0) }; MAX_WEAVES];
+/// Set when a user trap's kernel SP was outside the current Weave's stack.
+static SP_BAD: AtomicBool = AtomicBool::new(false);
+/// How many user traps had SP inside the Weave's kernel stack (D66).
+static SP_OK: AtomicU32 = AtomicU32::new(0);
 
 impl Sched {
     const fn empty() -> Self {
         const W: Weave = Weave {
             name: "",
             state: State::Free,
+            task: 0,
             kstack_top: 0,
             frame: 0,
             user_sp: 0,
             entry: 0,
             arg0: 0,
             arg1: 0,
+            arg2: 0,
+            fp: crate::arch::FpState::zero(),
         };
         Sched {
             weaves: [W; MAX_WEAVES],
@@ -188,19 +199,22 @@ impl Sched {
             .iter()
             .position(|w| w.state == State::Free)
             .ok_or("no free Weave slot")? as u32;
-        // SAFETY: each slot is used only for the Weave we are allocating on the boot CPU.
-        let kstack = unsafe { &mut KSTACKS[id as usize] };
-        let top = kstack.0.as_mut_ptr() as u64 + kstack.0.len() as u64;
-        let top = top & !0xF;
+        let top = KTOPS[id as usize].load(Ordering::Acquire);
+        if top == 0 {
+            return Err("kernel stack is not mapped");
+        }
         self.weaves[id as usize] = Weave {
             name,
             state: State::Ready,
+            task: 0,
             kstack_top: top,
             frame: 0,
             user_sp: 0,
             entry: 0,
             arg0: 0,
             arg1: 0,
+            arg2: 0,
+            fp: crate::arch::FpState::fresh(),
         };
         Ok(id)
     }
@@ -225,6 +239,13 @@ fn reset_slice() {
 /// Sets up syscall entry and the user-mode region. The scheduler itself stays off
 /// until [`enter_first`].
 pub fn init() -> Result<(), &'static str> {
+    for (i, slot) in KTOPS.iter().enumerate() {
+        let top = paging::map_kernel_stack(i)?;
+        slot.store(top, Ordering::Release);
+    }
+    let idle_top = paging::map_kernel_stack(MAX_WEAVES)?;
+    IDLE_TOP.store(idle_top, Ordering::Release);
+    crate::kprintln!("stacks: guard page under each kernel stack");
     crate::arch::init_user_mode()?;
     map_user_region()
 }
@@ -284,9 +305,14 @@ fn map_user_region() -> Result<(), &'static str> {
     for i in 0..MAX_WEAVES {
         let pa0 = crate::memory::alloc_raw_frame().ok_or("no frame for a user stack")?;
         let pa1 = crate::memory::alloc_raw_frame().ok_or("no frame for a user stack")?;
-        let va = STACKS_VA + i as u64 * USER_STACK;
+        // One unmapped page, then the 8 KiB stack. A store below the stack faults (D64).
+        let slot = STACKS_VA + i as u64 * (USER_STACK + PAGE_4K);
+        let va = slot + PAGE_4K;
         paging::map_user(va, pa0, PAGE_4K, Flags::USER_DATA)?;
         paging::map_user(va + PAGE_4K, pa1, PAGE_4K, Flags::USER_DATA)?;
+        if paging::space_mapped(0, slot) {
+            return Err("a user stack guard page is mapped");
+        }
     }
     let mut g = SCHED.lock();
     g.user_ready = true;
@@ -307,7 +333,24 @@ fn string_va(name: &str) -> Result<(u64, u64), &'static str> {
     Err("unknown Weave name")
 }
 
+fn m3_stack_top(id: u32) -> u64 {
+    let slot = STACKS_VA + id as u64 * (USER_STACK + PAGE_4K);
+    slot + PAGE_4K + USER_STACK
+}
+
 fn spawn(name: &'static str, entry: u64, arg0: u64, arg1: u64) -> Result<u32, &'static str> {
+    spawn_full(name, entry, arg0, arg1, 0, 0, None)
+}
+
+fn spawn_full(
+    name: &'static str,
+    entry: u64,
+    arg0: u64,
+    arg1: u64,
+    arg2: u64,
+    task: u32,
+    user_sp: Option<u64>,
+) -> Result<u32, &'static str> {
     let mut g = SCHED.lock();
     if !g.user_ready {
         return Err("user region is not mapped");
@@ -317,8 +360,11 @@ fn spawn(name: &'static str, entry: u64, arg0: u64, arg1: u64) -> Result<u32, &'
     w.entry = entry;
     w.arg0 = arg0;
     w.arg1 = arg1;
-    w.user_sp = STACKS_VA + id as u64 * USER_STACK + USER_STACK;
-    let frame = crate::arch::build_user_frame(w.kstack_top, w.entry, w.user_sp, w.arg0, w.arg1);
+    w.arg2 = arg2;
+    w.task = task;
+    w.user_sp = user_sp.unwrap_or_else(|| m3_stack_top(id));
+    let frame =
+        crate::arch::build_user_frame(w.kstack_top, w.entry, w.user_sp, w.arg0, w.arg1, w.arg2);
     w.frame = frame as u64;
     let _ = g.queue.enqueue(id);
     Ok(id)
@@ -475,9 +521,18 @@ fn run_test(kind: TestKind) -> Result<(), &'static str> {
     }
     if cfg!(target_arch = "x86_64")
         && kind != TestKind::Syscalls
+        && kind != TestKind::Ipc
         && DF_TRAPS.load(Ordering::Acquire) == 0
     {
         return Err("no trap came from user code with the direction flag set");
+    }
+    if SP_BAD.load(Ordering::Acquire) {
+        return Err("the kernel stack pointer was outside the Weave's stack");
+    }
+    if (kind != TestKind::Ipc || crate::ipc::sp_check_required())
+        && SP_OK.load(Ordering::Acquire) == 0
+    {
+        return Err("the kernel stack pointer was never checked");
     }
     match OUTCOME.load(Ordering::Acquire) {
         OUT_PASS if kind == TestKind::Weaves => report_slices(),
@@ -532,6 +587,7 @@ fn fail_reason() -> &'static str {
                 "the looping Weave did not keep running after the probe exited"
             }
         }
+        Some(TestKind::Ipc) => "the task test did not reach its pass condition",
         None => "Weave test failed",
     }
 }
@@ -566,7 +622,7 @@ fn enter_first(id: u32) {
     // the scheduler half started, or land between restoring the return state and
     // the return itself.
     let irq = crate::arch::irq_save();
-    let (frame, top, user_sp) = {
+    let (frame, top, user_sp, task) = {
         let mut g = SCHED.lock();
         let _ = g.queue.remove(id);
         g.current = Some(id);
@@ -574,11 +630,13 @@ fn enter_first(id: u32) {
         g.slice_start = crate::time::now();
         g.wrote_this_slice = false;
         let w = &g.weaves[id as usize];
-        (w.frame, w.kstack_top, w.user_sp)
+        (w.frame, w.kstack_top, w.user_sp, w.task)
     };
     reset_slice();
     crate::arch::set_kernel_stack(top);
     crate::arch::set_user_sp(user_sp);
+    crate::ipc::activate_task(task);
+    restore_fp();
     STARTED.store(true, Ordering::Release);
     // SAFETY: boot CPU, once per test, interrupts masked; resume_boot jumps back to
     // this call (still masked, from inside a trap handler).
@@ -610,6 +668,8 @@ pub fn maybe_switch(frame: *mut u8, from_user: bool, reason: Switch) -> *mut u8 
         return frame;
     }
     if from_user {
+        save_fp();
+        check_kernel_sp();
         save_current(frame);
         // x86-64: the test programs trap with the direction flag set. The kernel
         // must never run with it (D53), and the test must really have seen it.
@@ -623,18 +683,30 @@ pub fn maybe_switch(frame: *mut u8, from_user: bool, reason: Switch) -> *mut u8 
     if let Some(pass) = test_done() {
         finish(pass);
     }
-    let should = match reason {
-        Switch::Preempt => from_user && NEED_RESCHED.load(Ordering::Acquire),
-        Switch::Yield | Switch::Exit | Switch::Kill => true,
-        Switch::None => false,
+    let should = {
+        let g = SCHED.lock();
+        match reason {
+            Switch::Preempt | Switch::None => {
+                // A timer IRQ from user mode is Preempt. From the idle Weave it is
+                // None, and that is when a Weave spawned by idle has to be entered.
+                let quantum =
+                    reason == Switch::Preempt && from_user && NEED_RESCHED.load(Ordering::Acquire);
+                let idle_ready = g.current.is_none() && !g.queue.is_empty();
+                quantum || idle_ready
+            }
+            Switch::Yield | Switch::Exit | Switch::Kill | Switch::Block => true,
+        }
     };
     if !should {
         if from_user {
             arm_current_stack();
+            restore_fp();
         }
         return frame;
     }
-    next_frame(frame, reason)
+    let next = next_frame(frame, reason);
+    restore_fp();
+    next
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -644,6 +716,7 @@ pub enum Switch {
     Yield,
     Exit,
     Kill,
+    Block,
 }
 
 fn save_current(frame: *mut u8) {
@@ -663,7 +736,7 @@ fn arm_current_stack() {
 }
 
 fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
-    let (frame, top, user_sp) = {
+    let (frame, top, user_sp, task, next) = {
         let mut g = SCHED.lock();
         if let Some(cur) = g.current {
             if reason == Switch::Preempt && g.slices_len < SLICE_CAP {
@@ -682,6 +755,11 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
                     g.weaves[cur as usize].state = State::Dead;
                     let _ = g.queue.remove(cur);
                 }
+                Switch::Block => {
+                    g.weaves[cur as usize].state = State::Blocked;
+                    g.weaves[cur as usize].frame = cur_frame as u64;
+                    let _ = g.queue.remove(cur);
+                }
                 Switch::Preempt | Switch::Yield => {
                     g.weaves[cur as usize].state = State::Ready;
                     let _ = g.queue.enqueue(cur);
@@ -691,12 +769,21 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
             }
         }
         let Some(next) = g.queue.dequeue() else {
-            // No ready Weave: end the test (the looping tests should not drain the queue).
+            let blocked = g.weaves.iter().any(|w| w.state == State::Blocked);
             drop(g);
+            // A test can pass while one Weave is still blocked (a send that is
+            // waiting on a full gate). Ending here is what makes that observable.
             if let Some(pass) = test_done() {
                 finish(pass);
             }
-            finish(false);
+            if !blocked {
+                finish(false);
+            }
+            // Nobody is ready and somebody is waiting: run the idle Weave (D62).
+            let mut g = SCHED.lock();
+            g.current = None;
+            drop(g);
+            return idle_frame();
         };
         g.current = Some(next);
         g.weaves[next as usize].state = State::Running;
@@ -706,11 +793,13 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
             g.other_ran = true;
         }
         let w = &g.weaves[next as usize];
-        (w.frame as *mut u8, w.kstack_top, w.user_sp)
+        (w.frame as *mut u8, w.kstack_top, w.user_sp, w.task, next)
     };
     reset_slice();
     crate::arch::set_kernel_stack(top);
     crate::arch::set_user_sp(user_sp);
+    crate::ipc::activate_task(task);
+    crate::ipc::complete(next, task, frame);
     frame
 }
 
@@ -719,6 +808,12 @@ fn test_done() -> Option<bool> {
     let kind = g.test?;
     if g.wrong_name {
         return Some(false);
+    }
+    if crate::ipc::guard_killed(g.killed_page_fault) {
+        return Some(true);
+    }
+    if let Some(pass) = crate::ipc::poll() {
+        return Some(pass);
     }
     let elapsed = crate::time::tick_count().saturating_sub(g.start_tick);
     match kind {
@@ -781,6 +876,13 @@ fn test_done() -> Option<bool> {
             }
             None
         }
+        TestKind::Ipc => {
+            if elapsed >= TEST_TICKS {
+                Some(false)
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -803,13 +905,17 @@ pub fn kill_current(frame: *mut u8, why: &'static str) -> *mut u8 {
         }
         // Survivors must show up again after every kill.
         g.after_kill = 0;
+        if let Some(id) = g.current {
+            drop(g);
+            crate::ipc::on_kill(id);
+        }
     }
     maybe_switch(frame, true, Switch::Kill)
 }
 
 /// Handles a syscall from the architecture stub. Returns the frame to resume.
 pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
-    let (num, a0, a1, _a2) = crate::arch::syscall_args(frame);
+    let (num, a0, a1, a2) = crate::arch::syscall_args(frame);
     match classify(num) {
         Some(tindr_sched::Syscall::Write) => {
             let rc = sys_write(a0, a1);
@@ -821,8 +927,33 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
             maybe_switch(frame, true, Switch::Yield)
         }
         Some(tindr_sched::Syscall::Exit) => {
+            // A call whose reply could not be copied is no longer a queued wait,
+            // but it still owns the gate. Exit has to cancel it (D75).
+            let id = {
+                let g = SCHED.lock();
+                g.current
+            };
+            if let Some(id) = id {
+                crate::ipc::on_kill(id);
+            }
             crate::arch::set_syscall_result(frame, 0);
             maybe_switch(frame, true, Switch::Exit)
+        }
+        Some(_) => {
+            let (id, task) = {
+                let g = SCHED.lock();
+                let id = g.current.unwrap_or(0);
+                let task = g.weaves[id as usize].task;
+                (id, task)
+            };
+            let a3 = crate::arch::syscall_arg3(frame);
+            match crate::ipc::syscall(id, task, num, a0, a1, a2, a3) {
+                crate::ipc::Outcome::Done(rc) => {
+                    crate::arch::set_syscall_result(frame, rc);
+                    maybe_switch(frame, true, Switch::Preempt)
+                }
+                crate::ipc::Outcome::Block => maybe_switch(frame, true, Switch::Block),
+            }
         }
         None => {
             crate::arch::set_syscall_result(frame, tindr_sched::ERR_UNKNOWN);
@@ -873,6 +1004,12 @@ fn record_write(text: &str) {
     }
     // A looping Weave only ever writes its own name; the pointer and length live on
     // its user stack while it spins, so anything else means a broken switch.
+    // M4 programs write other lines; those are scored by the IPC test, not this check.
+    if !crate::userprog::NAMES.contains(&g.weaves[id as usize].name) {
+        drop(g);
+        crate::ipc::observe_write(text);
+        return;
+    }
     if text != g.weaves[id as usize].name {
         g.wrong_name = true;
         return;
@@ -902,4 +1039,230 @@ fn record_write(text: &str) {
 /// Whether a trap frame was taken from user mode; used by the architecture stubs.
 pub fn running() -> bool {
     STARTED.load(Ordering::Acquire) && SCHED.lock().current.is_some()
+}
+
+fn save_fp() {
+    let mut g = SCHED.lock();
+    if let Some(id) = g.current {
+        let ptr = g.weaves[id as usize].fp.as_mut_ptr();
+        crate::arch::fp_save(ptr);
+    }
+}
+
+fn restore_fp() {
+    let mut g = SCHED.lock();
+    if let Some(id) = g.current {
+        let ptr = g.weaves[id as usize].fp.as_mut_ptr();
+        crate::arch::fp_restore(ptr);
+    }
+}
+
+fn check_kernel_sp() {
+    let sp = crate::arch::kernel_sp();
+    let g = SCHED.lock();
+    let Some(id) = g.current else { return };
+    let top = g.weaves[id as usize].kstack_top;
+    let base = top.saturating_sub(KERNEL_STACK as u64);
+    if sp >= base && sp < top {
+        SP_OK.fetch_add(1, Ordering::Relaxed);
+    } else {
+        SP_BAD.store(true, Ordering::Release);
+    }
+}
+
+static IDLE_TOP: AtomicU64 = AtomicU64::new(0);
+
+fn idle_frame() -> *mut u8 {
+    // The idle stack is mapped like a Weave stack, with an unmapped guard page
+    // under it. This runs on a trap stack, not on the idle stack.
+    let top = IDLE_TOP.load(Ordering::Acquire);
+    let entry = idle_entry as *const () as u64;
+    crate::arch::build_kernel_frame(top, entry, top)
+}
+
+/// The Task a Weave belongs to, if that slot was ever started.
+pub fn task_of(id: u32) -> Option<u32> {
+    let g = SCHED.lock();
+    g.weaves.get(id as usize).map(|w| w.task)
+}
+
+extern "C" fn idle_entry() -> ! {
+    loop {
+        idle_hook();
+        crate::arch::wait_for_interrupt();
+    }
+}
+
+fn idle_hook() {
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if crate::ipc::idle_test() && !LOGGED.swap(true, Ordering::AcqRel) {
+        crate::kprintln!("idle: halted");
+        crate::ipc::note_idle();
+    }
+    if let Some(born) = crate::ipc::take_idle_wake()
+        && let Err(why) = spawn_born(&born)
+    {
+        crate::kprintln!("idle: spawn failed ({why})");
+    }
+}
+
+fn spawn_born(born: &crate::ipc::Born) -> Result<u32, &'static str> {
+    spawn_full(
+        born.name,
+        born.entry,
+        born.arg0,
+        born.arg1,
+        born.arg2,
+        born.task,
+        Some(born.sp),
+    )
+}
+
+fn run_ipc(borns: &[crate::ipc::Born]) -> Result<(), &'static str> {
+    for born in borns {
+        spawn_born(born)?;
+    }
+    run_test(TestKind::Ipc)
+}
+
+/// Loads a real ELF and runs it. The program must write `elf-ok`.
+pub fn test_elf() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_elf()?;
+    run_ipc(&[born])
+}
+
+/// Two Tasks write a private marker at the same virtual address.
+pub fn test_tasks() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_as()?;
+    run_ipc(&borns)
+}
+
+/// Ping-pong over a Gate. The receiver finds the Gate through the Registry.
+pub fn test_ipc() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_ipc()?;
+    run_ipc(&borns)
+}
+
+/// A kernel store to the idle stack's guard page is classified at fault time.
+pub fn test_kguard() -> Result<(), &'static str> {
+    init()?;
+    let guard = paging::kernel_stack_guard_va(MAX_WEAVES);
+    if !paging::is_kernel_stack_guard(guard) {
+        return Err("the idle stack guard was not classified");
+    }
+    // SAFETY: the page under the idle stack is unmapped. The fault handler
+    // recognises it and ends the test. Returning means the store succeeded.
+    unsafe { (guard as *mut u8).write_volatile(0xA5) };
+    Err("a store to the kernel stack guard returned")
+}
+
+/// A handle without Send is refused.
+pub fn test_rights() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_rights()?;
+    run_ipc(&[born])
+}
+
+/// A receive or call aimed at the program text or read-only data returns a fault.
+pub fn test_copy() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_copy()?;
+    run_ipc(&borns)
+}
+
+/// A failed receive or a busy send does not drop the transferred capability.
+pub fn test_keep() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_keep()?;
+    run_ipc(&borns)
+}
+
+/// A second call cannot drop an untaken reply, and a killed caller frees the gate.
+pub fn test_call() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_call()?;
+    run_ipc(&borns)
+}
+
+/// A caller that exits after a failed reply copy must not leave the gate busy.
+pub fn test_drop() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_drop()?;
+    run_ipc(&borns)
+}
+
+/// Closing the last handle frees the object, so the fixed tables do not fill up.
+pub fn test_life() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_life()?;
+    run_ipc(&[born])
+}
+
+/// One hundred call/reply round trips, timed by the kernel.
+pub fn test_ipc_bench() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_bench()?;
+    run_ipc(&borns)
+}
+
+/// Shared memory is visible to a second Task. A handle without Map is refused.
+pub fn test_mem() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_mem()?;
+    run_ipc(&borns)
+}
+
+/// A handle moves from one Task to another and is not usable by the sender afterwards.
+pub fn test_xfer() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_xfer()?;
+    run_ipc(&borns)
+}
+
+/// FP/SIMD state survives a switch to a Weave that uses different values.
+pub fn test_fp() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_fp()?;
+    run_ipc(&borns)
+}
+
+/// A store to the unmapped page under the user stack kills that Weave only.
+pub fn test_guard() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_guard()?;
+    run_ipc(&[born])
+}
+
+/// A blocked Weave lets the idle Weave run, which wakes it.
+pub fn test_idle() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_idle()?;
+    run_ipc(&[born])
+}
+
+/// NMI uses its own stack on x86-64. FIQ and SError have their own vector entries on AArch64.
+pub fn test_vectors() -> Result<(), &'static str> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        crate::arch::prove_nmi_stack()?;
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::arch::vectors_are_distinct()?;
+    }
+    crate::kprintln!("exceptions: nmi, fiq and serror are distinct");
+    Ok(())
+}
+
+/// Makes a blocked Weave ready. Called with the scheduler lock free.
+pub fn wake(id: u32) {
+    let mut g = SCHED.lock();
+    let w = &mut g.weaves[id as usize];
+    if w.state == State::Blocked {
+        w.state = State::Ready;
+        let _ = g.queue.enqueue(id);
+    }
 }

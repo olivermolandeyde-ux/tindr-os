@@ -129,84 +129,175 @@ pub unsafe fn activate_own_tables(low: u64, high: u64) -> Result<(), &'static st
     unsafe { exceptions::activate_own_tables(low, high) }
 }
 
-/// Jumps to the high alias of the next instruction and rebases the boot stack so
-/// return addresses and spilled kernel pointers follow.
+/// Jumps to the high alias and continues on a fresh stack. The old frames are abandoned,
+/// so no boot-stack word is rewritten (D65).
 ///
 /// # Safety
-/// Both the identity and the high alias of the kernel and this stack are mapped.
-/// Interrupts are masked. `stack_base..stack_end` and `image_lo..image_hi` are
-/// the low (physical) addresses of the boot stack and the kernel image.
-pub unsafe fn enter_higher_half(stack_base: u64, stack_end: u64, image_lo: u64, image_hi: u64) {
+/// Both aliases of the kernel and the boot stack are mapped. Interrupts are masked.
+/// `stack_end` is the low address one past the boot stack.
+pub unsafe fn enter_higher_half(stack_end: u64) -> ! {
     let off = tindr_paging::DIRECT_OFFSET;
-    let mut fp: u64;
-    // SAFETY: reading the frame pointer to walk the boot stack.
-    unsafe {
-        core::arch::asm!("mov {}, x29", out(reg) fp, options(nomem, nostack, preserves_flags))
-    };
-    while fp >= stack_base && fp.saturating_add(16) <= stack_end && fp & 7 == 0 {
-        let frame = fp as *mut u64;
-        // SAFETY: `fp` is a 16-byte frame on the boot stack (x29, x30).
-        let (prev, ret) = unsafe { (frame.read(), frame.add(1).read()) };
-        if ret >= image_lo && ret < image_hi {
-            // SAFETY: same frame, the saved return address slot.
-            unsafe { frame.add(1).write(ret + off) };
-        }
-        if prev >= stack_base && prev < stack_end && prev & 7 == 0 {
-            // SAFETY: same frame, the saved frame-pointer slot.
-            unsafe { frame.write(prev + off) };
-            fp = prev;
-        } else {
-            break;
-        }
-    }
-
-    // Lift interior pointers to boot-stack locals (e.g. &mem stored in acpi).
-    let mut sp: u64;
-    // SAFETY: reading the stack pointer to walk the boot stack.
-    unsafe {
-        core::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags))
-    };
-    let mut p = sp.max(stack_base) & !7;
-    while p + 8 <= stack_end {
-        let slot = p as *mut u64;
-        // SAFETY: `p` is an 8-byte-aligned word on the boot stack.
-        let v = unsafe { slot.read() };
-        if (v >= stack_base && v < stack_end) || (v >= image_lo && v < image_hi) {
-            // SAFETY: same slot; the word is a pointer into the boot stack or
-            // the kernel image (a spilled &'static, a return address, or similar).
-            unsafe { slot.write(v + off) };
-        }
-        p += 8;
-    }
-
-    // SAFETY: the high alias of this function is mapped; we only change PC, SP and x29.
+    let top = (stack_end + off) & !0xF;
+    // SAFETY: the high alias of the next instruction is mapped. SP becomes the high
+    // top of the boot stack; `boot_high` does not return here.
     unsafe {
         core::arch::asm!(
-            "adr {tmp}, 2f",
-            "add {tmp}, {tmp}, {off}",
-            "br {tmp}",
+            "adr x9, 2f",
+            "add x9, x9, x10",
+            "mov sp, x11",
+            "br x9",
             "2:",
-            "add sp, sp, {off}",
-            "cmp x29, {lo}",
-            "b.lo 3f",
-            "cmp x29, {hi}",
-            "b.hs 3f",
-            "add x29, x29, {off}",
-            "3:",
-            off = in(reg) off,
-            lo = in(reg) stack_base,
-            hi = in(reg) stack_end,
-            tmp = out(reg) _,
+            "bl {cont}",
+            "udf #0",
+            in("x10") off,
+            in("x11") top,
+            cont = sym crate::boot_high,
+            options(noreturn),
+        );
+    }
+}
+
+/// Loads `root` into TTBR0_EL1 and invalidates the TLB. TTBR1 (the kernel) stays.
+///
+/// User translations are not global, but the kernel's low identity map is, so a full
+/// EL1 invalidation is required. The direct map in TTBR1 is refilled on the next access.
+pub fn switch_address_space(root: u64) {
+    // SAFETY: `root` is a TTBR0 the caller built. We are at EL1 after the boot drop.
+    unsafe {
+        core::arch::asm!(
+            "msr ttbr0_el1, {root}",
+            "tlbi vmalle1",
+            "dsb ish",
+            "isb",
+            root = in(reg) root,
+            options(nostack),
         );
     }
 }
 
 pub use exceptions::{
-    BootCtx, build_user_frame, capture_boot_and_enter, frame_user_df, init_user_mode,
-    kernel_df_clear, probe_exec, probe_write, raise_exception_fault_test,
+    BootCtx, build_kernel_frame, build_user_frame, capture_boot_and_enter, frame_user_df,
+    init_user_mode, kernel_df_clear, probe_exec, probe_write, raise_exception_fault_test,
     raise_exception_screen_test, read_user_sp, resume_boot, set_kernel_stack, set_syscall_result,
-    set_user_sp, syscall_args,
+    set_user_sp, syscall_arg3, syscall_args, user_copy, vectors_are_distinct,
 };
+
+/// Saved SIMD state. The kernel is soft-float and only touches these registers here (D61).
+#[repr(C, align(16))]
+pub struct FpState {
+    bytes: [u8; 544],
+}
+
+impl FpState {
+    pub const fn zero() -> Self {
+        Self { bytes: [0; 544] }
+    }
+
+    pub fn fresh() -> Self {
+        Self::zero()
+    }
+
+    pub fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.bytes.as_mut_ptr()
+    }
+}
+
+/// Allows FP/SIMD at EL0 and EL1 so user code and the switch path do not trap.
+pub fn fp_enable() {
+    // SAFETY: CPACR_EL1.FPEN = 0b11. We are at EL1 after the boot drop.
+    unsafe {
+        core::arch::asm!(
+            "mrs {t}, cpacr_el1",
+            "orr {t}, {t}, {fpen}",
+            "msr cpacr_el1, {t}",
+            "isb",
+            fpen = const 3u64 << 20,
+            t = out(reg) _,
+            options(nostack),
+        );
+    }
+}
+
+/// Saves q0–q31, FPSR and FPCR.
+///
+/// The encodings are raw `.inst` words because this kernel is built soft-float, so the
+/// assembler rejects `q` registers. The words are `stp qN, qN+1, [x10, #off]` and the
+/// FPSR/FPCR stores, with the pointer in x10.
+pub fn fp_save(area: *mut u8) {
+    // SAFETY: `area` is 544 bytes and 16-aligned. The compiler does not allocate SIMD
+    // registers (soft-float). x10 holds `area`; x11 and x12 are scratch.
+    unsafe {
+        core::arch::asm!(
+            ".inst 0xad000540",
+            ".inst 0xad010d42",
+            ".inst 0xad021544",
+            ".inst 0xad031d46",
+            ".inst 0xad042548",
+            ".inst 0xad052d4a",
+            ".inst 0xad06354c",
+            ".inst 0xad073d4e",
+            ".inst 0xad084550",
+            ".inst 0xad094d52",
+            ".inst 0xad0a5554",
+            ".inst 0xad0b5d56",
+            ".inst 0xad0c6558",
+            ".inst 0xad0d6d5a",
+            ".inst 0xad0e755c",
+            ".inst 0xad0f7d5e",
+            ".inst 0xd53b442b",
+            ".inst 0xd53b440c",
+            ".inst 0xf901014b",
+            ".inst 0xf901054c",
+            in("x10") area,
+            out("x11") _,
+            out("x12") _,
+            options(nostack),
+        );
+    }
+}
+
+/// Restores q0–q31, FPSR and FPCR. See [`fp_save`] for why the words are raw.
+pub fn fp_restore(area: *const u8) {
+    // SAFETY: `area` was written by [`fp_save`] or is zero. x10 is the pointer.
+    unsafe {
+        core::arch::asm!(
+            ".inst 0xad400540",
+            ".inst 0xad410d42",
+            ".inst 0xad421544",
+            ".inst 0xad431d46",
+            ".inst 0xad442548",
+            ".inst 0xad452d4a",
+            ".inst 0xad46354c",
+            ".inst 0xad473d4e",
+            ".inst 0xad484550",
+            ".inst 0xad494d52",
+            ".inst 0xad4a5554",
+            ".inst 0xad4b5d56",
+            ".inst 0xad4c6558",
+            ".inst 0xad4d6d5a",
+            ".inst 0xad4e755c",
+            ".inst 0xad4f7d5e",
+            ".inst 0xf941014b",
+            ".inst 0xf941054c",
+            ".inst 0xd51b442b",
+            ".inst 0xd51b440c",
+            in("x10") area,
+            out("x11") _,
+            out("x12") _,
+            options(nostack),
+        );
+    }
+}
+
+/// The current kernel stack pointer (SP_EL1 while a user Weave is current).
+pub fn kernel_sp() -> u64 {
+    let sp: u64;
+    // SAFETY: reading SP has no side effects. In the exception handler this is SP_EL1.
+    unsafe {
+        core::arch::asm!("mov {sp}, sp", sp = out(reg) sp, options(nomem, nostack, preserves_flags));
+    }
+    sp
+}
 
 /// Flushes the TLB for one page.
 pub fn invalidate_page(_va: u64) {

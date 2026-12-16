@@ -1,0 +1,2322 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Tasks, Gates, the Ledger and the Registry (M4).
+//!
+//! A Task is an address space plus a ledger. Weaves of one Task share both. A Gate
+//! carries short messages and at most one transferred handle. Shared memory is a
+//! kernel object mapped into whichever Tasks hold a handle with the map right.
+//! The Registry binds a UTF-8 name to a capability so a Task can obtain a handle
+//! it was not born with (D55–D60).
+
+use crate::paging::{self, USER_BASE};
+use crate::sync::IrqSpinLock;
+use tindr_elf::{Elf, Machine};
+use tindr_gate::{Gate, MSG_BYTES, Message};
+use tindr_ledger::{
+    self, GRANT, Handle, Ledger, MAP, ObjectId, ObjectKind, READ, RECV, REPLY, Rights, SEND, WRITE,
+};
+use tindr_paging::{Flags, PAGE_4K};
+use tindr_registry::Registry;
+use tindr_sched::{
+    ERR_BAD_HANDLE, ERR_BUSY, ERR_DENIED, ERR_EXISTS, ERR_FAULT, ERR_NOMEM, ERR_NOT_FOUND,
+    ERR_TOO_BIG, ERR_UNKNOWN, OP_AS, OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B,
+    OP_COPY, OP_COPY_B, OP_DENIED, OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD,
+    OP_KEEP_BUSY, OP_KEEP_DENY, OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_PING,
+    OP_PONG, OP_WAKE, OP_XFER_A, OP_XFER_B, SYS_CALL, SYS_CLOSE, SYS_GATE_CREATE, SYS_MEM_CREATE,
+    SYS_MEM_MAP, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND,
+};
+
+const MAX_TASKS: usize = 8;
+const MAX_GATES: usize = 16;
+const MAX_MEM: usize = 8;
+const MAX_MEM_PAGES: usize = 4;
+/// The user ELF must fit under the fixed test mappings.
+const ELF_MAX: u64 = 0x8_0000;
+const AS_VA: u64 = USER_BASE + 0x10_0000;
+const MEM_VA: u64 = USER_BASE + 0x20_0000;
+const _: () = assert!(MEM_VA > AS_VA && STACK_GUARD > MEM_VA);
+/// Unmapped page directly under each user stack.
+const STACK_GUARD: u64 = USER_BASE + 0x30_0000;
+const USER_STACK: u64 = 8 * 1024;
+const BENCH_TRIPS: u32 = 100;
+/// A round trip slower than this on average means the call path is spinning.
+/// Measured under TCG at about 55–70 µs per trip. 200 µs is about three times
+/// that, with room for a slow TCG run, and a millisecond stall still fails.
+const BENCH_MAX_NS: u64 = 200_000;
+
+const USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/userland.elf"));
+
+#[derive(Clone, Copy, Debug)]
+struct Xfer {
+    kind: ObjectKind,
+    id: u32,
+    rights: Rights,
+}
+
+struct KGate {
+    live: bool,
+    /// Handles, in-flight transfers, registry entries and blocked waiters.
+    refs: u32,
+    /// Task whose budget was charged, when `charged` is set.
+    owner: u32,
+    charged: bool,
+    inner: Gate<Xfer>,
+    recv_waiter: Option<u32>,
+    send_waiter: Option<u32>,
+    caller: Option<u32>,
+}
+
+struct KMem {
+    live: bool,
+    refs: u32,
+    owner: u32,
+    charged: bool,
+    bytes: u64,
+    frames: [u64; MAX_MEM_PAGES],
+    pages: u8,
+}
+
+struct Task {
+    live: bool,
+    space: usize,
+    ledger: Ledger,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Wait {
+    Recv {
+        gate: u32,
+        buf: u64,
+        cap: u64,
+        xfer_ptr: u64,
+    },
+    Call {
+        gate: u32,
+        buf: u64,
+        len: u64,
+    },
+    Send {
+        gate: u32,
+        msg_len: u8,
+        msg: [u8; MSG_BYTES],
+        extra: Option<Xfer>,
+    },
+}
+
+struct Score {
+    bad: bool,
+    elf_ok: bool,
+    as_ok: u32,
+    ipc_ok: bool,
+    reg_ok: bool,
+    denied_ok: bool,
+    denied_recv: bool,
+    denied_reply: bool,
+    denied_grant: bool,
+    denied_close: bool,
+    denied_reg: bool,
+    denied_noread: bool,
+    grant_kept: bool,
+    denied_hits: u32,
+    copy_ok: bool,
+    copy_b_ok: bool,
+    keep_recv: bool,
+    keep_busy: bool,
+    call_ok: bool,
+    call_busy: bool,
+    call_second_busy: bool,
+    drop_ok: bool,
+    drop_b_ok: bool,
+    life_ok: bool,
+    fp_ok: u32,
+    mem_ok: bool,
+    map_denied_ok: bool,
+    xfer_a: bool,
+    xfer_b: bool,
+    bench_ok: bool,
+    bench_trips: u32,
+    bench_ns: u64,
+    bench_start: u64,
+    woke_ok: bool,
+    idle_seen: bool,
+    phase: Phase,
+    bench_gate: Option<u32>,
+    /// Gate and handle for the Weave the idle loop spawns.
+    wake_gate: u64,
+    wake_ready: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    None,
+    Elf,
+    Tasks,
+    Ipc,
+    Rights,
+    Bench,
+    Mem,
+    Xfer,
+    Fp,
+    Guard,
+    Idle,
+    Copy,
+    Keep,
+    Call,
+    Life,
+    Drop,
+}
+
+struct World {
+    tasks: [Task; MAX_TASKS],
+    gates: [KGate; MAX_GATES],
+    mems: [KMem; MAX_MEM],
+    registry: Registry<Xfer>,
+    waiting: [Option<Wait>; tindr_sched::MAX_WEAVES],
+    score: Score,
+}
+
+/// What the scheduler should do with the Weave that made the syscall.
+pub enum Outcome {
+    Done(u64),
+    /// The Weave is blocked. `wake` lists Weaves to make ready.
+    Block,
+}
+
+pub struct Born {
+    pub task: u32,
+    pub entry: u64,
+    pub sp: u64,
+    pub arg0: u64,
+    pub arg1: u64,
+    pub arg2: u64,
+    pub name: &'static str,
+}
+
+impl World {
+    const fn empty() -> Self {
+        const TASK: Task = Task {
+            live: false,
+            space: 0,
+            ledger: Ledger::new(),
+        };
+        const GATE: KGate = KGate {
+            live: false,
+            refs: 0,
+            owner: 0,
+            charged: false,
+            inner: Gate::new(),
+            recv_waiter: None,
+            send_waiter: None,
+            caller: None,
+        };
+        const MEM: KMem = KMem {
+            live: false,
+            refs: 0,
+            owner: 0,
+            charged: false,
+            bytes: 0,
+            frames: [0; MAX_MEM_PAGES],
+            pages: 0,
+        };
+        Self {
+            tasks: [TASK; MAX_TASKS],
+            gates: [GATE; MAX_GATES],
+            mems: [MEM; MAX_MEM],
+            registry: Registry::new(),
+            waiting: [None; tindr_sched::MAX_WEAVES],
+            score: Score {
+                bad: false,
+                elf_ok: false,
+                as_ok: 0,
+                ipc_ok: false,
+                reg_ok: false,
+                denied_ok: false,
+                denied_recv: false,
+                denied_reply: false,
+                denied_grant: false,
+                denied_close: false,
+                denied_reg: false,
+                denied_noread: false,
+                grant_kept: false,
+                denied_hits: 0,
+                copy_ok: false,
+                copy_b_ok: false,
+                keep_recv: false,
+                keep_busy: false,
+                call_ok: false,
+                call_busy: false,
+                call_second_busy: false,
+                drop_ok: false,
+                drop_b_ok: false,
+                life_ok: false,
+                fp_ok: 0,
+                mem_ok: false,
+                map_denied_ok: false,
+                xfer_a: false,
+                xfer_b: false,
+                bench_ok: false,
+                bench_trips: 0,
+                bench_ns: 0,
+                bench_start: 0,
+                woke_ok: false,
+                idle_seen: false,
+                phase: Phase::None,
+                bench_gate: None,
+                wake_gate: 0,
+                wake_ready: false,
+            },
+        }
+    }
+}
+
+static IPC: IrqSpinLock<World> = IrqSpinLock::new(World::empty());
+
+fn machine() -> Machine {
+    if cfg!(target_arch = "x86_64") {
+        Machine::X86_64
+    } else {
+        Machine::Aarch64
+    }
+}
+
+fn rights(bits: u32) -> Rights {
+    Rights::new(bits).unwrap_or(Rights::EMPTY)
+}
+
+/// A fresh Task with its own address space. Task 0 is the kernel space used by M3.
+fn create_task(world: &mut World) -> Result<u32, &'static str> {
+    let space = paging::fork_space()?;
+    let id = world
+        .tasks
+        .iter()
+        .position(|t| !t.live)
+        .ok_or("no free Task")?;
+    world.tasks[id] = Task {
+        live: true,
+        space,
+        ledger: Ledger::new(),
+    };
+    Ok(id as u32)
+}
+
+fn load_elf(world: &World, task: u32) -> Result<u64, &'static str> {
+    let elf = Elf::parse(USER_ELF, machine()).map_err(|_| "user ELF was refused")?;
+    if elf.image_size() > ELF_MAX || elf.image_size() == 0 {
+        return Err("user ELF is larger than the reserved window");
+    }
+    let space = world.tasks[task as usize].space;
+    let mut buf = alloc::vec![0u8; elf.image_size() as usize];
+    let loaded = elf
+        .load_into(&mut buf, USER_BASE)
+        .map_err(|_| "user ELF did not load")?;
+    let pages = (elf.image_size() / PAGE_4K) as usize;
+    for i in 0..pages {
+        let va = USER_BASE + i as u64 * PAGE_4K;
+        let Some(flags) = flags_for_page(&elf, va)? else {
+            continue;
+        };
+        let pa = crate::memory::alloc_raw_frame().ok_or("no frame for the user ELF")?;
+        let start = i * PAGE_4K as usize;
+        let end = start + PAGE_4K as usize;
+        paging::write_phys(pa, &buf[start..end])?;
+        paging::map_user_space(space, va, pa, PAGE_4K, flags)?;
+    }
+    Ok(loaded.entry)
+}
+
+/// Flags for a page that overlaps any `PT_LOAD`. A page is mapped when the segment
+/// starts in the middle of it (the entry point often does); a page that is both
+/// writable and executable is refused.
+fn flags_for_page(elf: &Elf<'_>, va: u64) -> Result<Option<Flags>, &'static str> {
+    let link = elf.image_base() + (va - USER_BASE);
+    let page_end = link + PAGE_4K;
+    let mut any = false;
+    let mut exec = false;
+    let mut write = false;
+    for seg in elf.segments() {
+        if !seg.is_load() {
+            continue;
+        }
+        let seg_end = seg.vaddr + seg.memsz;
+        if seg.vaddr < page_end && link < seg_end {
+            any = true;
+            if seg.flags & tindr_elf::pt::FLAG_X != 0 {
+                exec = true;
+            }
+            if seg.flags & tindr_elf::pt::FLAG_W != 0 {
+                write = true;
+            }
+        }
+    }
+    if !any {
+        return Ok(None);
+    }
+    if exec && write {
+        return Err("a user ELF page is writable and executable");
+    }
+    if exec {
+        Ok(Some(Flags::USER_CODE))
+    } else if write {
+        Ok(Some(Flags::USER_DATA))
+    } else {
+        Ok(Some(Flags::USER_RO))
+    }
+}
+
+fn map_stack(world: &World, task: u32) -> Result<u64, &'static str> {
+    let space = world.tasks[task as usize].space;
+    let base = STACK_GUARD + PAGE_4K;
+    for off in [0u64, PAGE_4K] {
+        let pa = crate::memory::alloc_raw_frame().ok_or("no frame for a user stack")?;
+        paging::map_user_space(space, base + off, pa, PAGE_4K, Flags::USER_DATA)?;
+    }
+    // The page at STACK_GUARD stays unmapped: a store below the stack faults.
+    if paging::space_mapped(space, STACK_GUARD) {
+        return Err("the user stack guard page is mapped");
+    }
+    Ok(base + USER_STACK)
+}
+
+fn map_page(world: &World, task: u32, va: u64) -> Result<(), &'static str> {
+    let space = world.tasks[task as usize].space;
+    let pa = crate::memory::alloc_raw_frame().ok_or("no frame for a user page")?;
+    paging::map_user_space(space, va, pa, PAGE_4K, Flags::USER_DATA)
+}
+
+fn alloc_gate(world: &mut World) -> Result<u32, &'static str> {
+    let id = world
+        .gates
+        .iter()
+        .position(|g| !g.live)
+        .ok_or("no free gate")?;
+    world.gates[id] = KGate {
+        live: true,
+        refs: 0,
+        owner: 0,
+        charged: false,
+        inner: Gate::new(),
+        recv_waiter: None,
+        send_waiter: None,
+        caller: None,
+    };
+    Ok(id as u32)
+}
+
+fn alloc_mem(world: &mut World, pages: usize) -> Result<u32, &'static str> {
+    if pages == 0 || pages > MAX_MEM_PAGES {
+        return Err("shared memory size is out of range");
+    }
+    let id = world
+        .mems
+        .iter()
+        .position(|m| !m.live)
+        .ok_or("no free memory object")?;
+    let mut frames = [0u64; MAX_MEM_PAGES];
+    for (n, f) in frames.iter_mut().take(pages).enumerate() {
+        match crate::memory::alloc_raw_frame() {
+            Some(pa) => *f = pa,
+            None => {
+                for pa in frames.iter().take(n).copied() {
+                    crate::memory::free_raw_frame(pa);
+                }
+                return Err("no frame for shared memory");
+            }
+        }
+    }
+    world.mems[id] = KMem {
+        live: true,
+        refs: 0,
+        owner: 0,
+        charged: false,
+        bytes: (pages as u64).saturating_mul(PAGE_4K),
+        frames,
+        pages: pages as u8,
+    };
+    Ok(id as u32)
+}
+
+/// A new handle. The object gains one reference.
+fn mint(world: &mut World, task: u32, object: ObjectId, bits: u32) -> Result<u64, &'static str> {
+    let raw =
+        mint_adopt(world, task, object, rights(bits)).map_err(|_| "ledger refused a handle")?;
+    retain(world, object.kind, object.id);
+    Ok(raw)
+}
+
+/// A handle that adopts a reference the caller already holds (a transfer).
+fn mint_adopt(world: &mut World, task: u32, object: ObjectId, have: Rights) -> Result<u64, u64> {
+    world.tasks[task as usize]
+        .ledger
+        .mint(object, have)
+        .map(|h| h.raw())
+        .map_err(ledger_err)
+}
+
+fn retain(world: &mut World, kind: ObjectKind, id: u32) {
+    match kind {
+        ObjectKind::Gate => {
+            world.gates[id as usize].refs = world.gates[id as usize].refs.saturating_add(1)
+        }
+        ObjectKind::Memory => {
+            world.mems[id as usize].refs = world.mems[id as usize].refs.saturating_add(1)
+        }
+    }
+}
+
+fn release(world: &mut World, kind: ObjectKind, id: u32) {
+    match kind {
+        ObjectKind::Gate => {
+            let g = &mut world.gates[id as usize];
+            if g.refs == 0 {
+                return;
+            }
+            g.refs -= 1;
+            if g.refs == 0 {
+                let owner = g.owner;
+                let charged = g.charged;
+                g.live = false;
+                g.inner = Gate::new();
+                g.caller = None;
+                g.recv_waiter = None;
+                g.send_waiter = None;
+                g.charged = false;
+                if charged
+                    && let Some(task) = world.tasks.get_mut(owner as usize).filter(|t| t.live)
+                {
+                    task.ledger.refund_gate();
+                }
+            }
+        }
+        ObjectKind::Memory => {
+            let m = &mut world.mems[id as usize];
+            if m.refs == 0 {
+                return;
+            }
+            m.refs -= 1;
+            if m.refs == 0 {
+                let owner = m.owner;
+                let charged = m.charged;
+                let bytes = m.bytes;
+                for pa in m.frames.iter_mut() {
+                    if *pa != 0 {
+                        crate::memory::free_raw_frame(*pa);
+                        *pa = 0;
+                    }
+                }
+                m.live = false;
+                m.pages = 0;
+                m.bytes = 0;
+                m.charged = false;
+                if charged
+                    && let Some(task) = world.tasks.get_mut(owner as usize).filter(|t| t.live)
+                {
+                    task.ledger.refund_memory(bytes);
+                }
+            }
+        }
+    }
+}
+
+fn release_message(world: &mut World, message: Option<Message<Xfer>>) {
+    let Some(message) = message else {
+        return;
+    };
+    if let Some(extra) = message.extra {
+        release(world, extra.kind, extra.id);
+    }
+}
+
+fn restore_xfer(world: &mut World, task: u32, extra: Option<Xfer>) {
+    let Some(extra) = extra else {
+        return;
+    };
+    let object = ObjectId {
+        kind: extra.kind,
+        id: extra.id,
+    };
+    if world.tasks.get(task as usize).filter(|t| t.live).is_none()
+        || mint_adopt(world, task, object, extra.rights).is_err()
+    {
+        release(world, extra.kind, extra.id);
+    }
+}
+
+fn born(
+    task: u32,
+    entry: u64,
+    sp: u64,
+    arg0: u64,
+    arg1: u64,
+    arg2: u64,
+    name: &'static str,
+) -> Born {
+    Born {
+        task,
+        entry,
+        sp,
+        arg0,
+        arg1,
+        arg2,
+        name,
+    }
+}
+
+fn prepare(world: &World, task: u32) -> Result<(u64, u64), &'static str> {
+    let entry = load_elf(world, task)?;
+    let sp = map_stack(world, task)?;
+    Ok((entry, sp))
+}
+
+/// One Task that loads the ELF and writes `elf-ok`.
+pub fn setup_elf() -> Result<Born, &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Elf;
+    let task = create_task(&mut w)?;
+    let (entry, sp) = prepare(&w, task)?;
+    Ok(born(task, entry, sp, OP_ELF, 0, 0, "elf"))
+}
+
+/// Two Tasks, same virtual address, private pages.
+pub fn setup_as() -> Result<[Born; 2], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Tasks;
+    let mut out = [born(0, 0, 0, 0, 0, 0, ""), born(0, 0, 0, 0, 0, 0, "")];
+    for (i, marker) in [1u64, 2].into_iter().enumerate() {
+        let task = create_task(&mut w)?;
+        let (entry, sp) = prepare(&w, task)?;
+        map_page(&w, task, AS_VA)?;
+        out[i] = born(
+            task,
+            entry,
+            sp,
+            OP_AS,
+            marker,
+            0,
+            if i == 0 { "as-a" } else { "as-b" },
+        );
+    }
+    Ok(out)
+}
+
+/// Ping holds a handle. Pong looks the same gate up in the Registry under `echo`.
+pub fn setup_ipc() -> Result<[Born; 2], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Ipc;
+    let ping = create_task(&mut w)?;
+    let pong = create_task(&mut w)?;
+    // Two gates: a sender must not be able to receive its own message.
+    let to_pong = alloc_gate(&mut w)?;
+    let to_ping = alloc_gate(&mut w)?;
+    w.registry
+        .register(
+            b"echo",
+            Xfer {
+                kind: ObjectKind::Gate,
+                id: to_pong,
+                rights: rights(RECV),
+            },
+        )
+        .map_err(|_| "could not register echo")?;
+    retain(&mut w, ObjectKind::Gate, to_pong);
+    w.registry
+        .register(
+            b"back",
+            Xfer {
+                kind: ObjectKind::Gate,
+                id: to_ping,
+                rights: rights(SEND),
+            },
+        )
+        .map_err(|_| "could not register back")?;
+    retain(&mut w, ObjectKind::Gate, to_ping);
+    let send_h = mint(
+        &mut w,
+        ping,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: to_pong,
+        },
+        SEND,
+    )?;
+    let recv_h = mint(
+        &mut w,
+        ping,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: to_ping,
+        },
+        RECV,
+    )?;
+    let (ep, sp) = prepare(&w, ping)?;
+    let (eo, so) = prepare(&w, pong)?;
+    Ok([
+        born(ping, ep, sp, OP_PING, send_h, recv_h, "ping"),
+        born(pong, eo, so, OP_PONG, 0, 0, "pong"),
+    ])
+}
+
+/// Handles that lack Send, Recv, Reply, Grant and Read. The memory handle is
+/// stored at [`AS_VA`] because a Weave only receives two argument registers.
+pub fn setup_rights() -> Result<Born, &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Rights;
+    let task = create_task(&mut w)?;
+    let recv_gate = alloc_gate(&mut w)?;
+    let send_gate = alloc_gate(&mut w)?;
+    let h_recv = mint(
+        &mut w,
+        task,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: recv_gate,
+        },
+        RECV,
+    )?;
+    let h_send = mint(
+        &mut w,
+        task,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: send_gate,
+        },
+        SEND,
+    )?;
+    let mem = alloc_mem(&mut w, 1)?;
+    let h_mem = mint(
+        &mut w,
+        task,
+        ObjectId {
+            kind: ObjectKind::Memory,
+            id: mem,
+        },
+        MAP | READ | WRITE,
+    )?;
+    let noread = alloc_mem(&mut w, 1)?;
+    w.mems[noread as usize].refs = 1;
+    w.registry
+        .register(
+            b"noread",
+            Xfer {
+                kind: ObjectKind::Memory,
+                id: noread,
+                rights: rights(MAP),
+            },
+        )
+        .map_err(|_| "could not register noread")?;
+    let space = w.tasks[task as usize].space;
+    let pa = crate::memory::alloc_raw_frame().ok_or("no frame for the rights scratch")?;
+    paging::write_phys(pa, &h_mem.to_ne_bytes())?;
+    paging::map_user_space(space, AS_VA, pa, PAGE_4K, Flags::USER_DATA)?;
+    let (entry, sp) = prepare(&w, task)?;
+    Ok(born(task, entry, sp, OP_DENIED, h_recv, h_send, "denied"))
+}
+
+/// Call/reply round trips. The kernel times them.
+pub fn setup_bench() -> Result<[Born; 2], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Bench;
+    let ping = create_task(&mut w)?;
+    let pong = create_task(&mut w)?;
+    let gate = alloc_gate(&mut w)?;
+    w.score.bench_gate = Some(gate);
+    let hping = mint(
+        &mut w,
+        ping,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        SEND,
+    )?;
+    let hpong = mint(
+        &mut w,
+        pong,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        RECV | REPLY,
+    )?;
+    let (ep, sp) = prepare(&w, ping)?;
+    let (eo, so) = prepare(&w, pong)?;
+    Ok([
+        born(ping, ep, sp, OP_BENCH, hping, 0, "bench"),
+        born(pong, eo, so, OP_BENCH_PONG, hpong, 0, "bench-pong"),
+    ])
+}
+
+/// Shared memory, plus a handle that is not allowed to map it.
+pub fn setup_mem() -> Result<[Born; 3], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Mem;
+    let writer = create_task(&mut w)?;
+    let reader = create_task(&mut w)?;
+    let denied = create_task(&mut w)?;
+    let mem = alloc_mem(&mut w, 1)?;
+    let obj = ObjectId {
+        kind: ObjectKind::Memory,
+        id: mem,
+    };
+    let hw = mint(&mut w, writer, obj, MAP | READ | WRITE)?;
+    let hr = mint(&mut w, reader, obj, MAP | READ)?;
+    let hd = mint(&mut w, denied, obj, READ)?;
+    let (ew, sw) = prepare(&w, writer)?;
+    let (er, sr) = prepare(&w, reader)?;
+    let (ed, sd) = prepare(&w, denied)?;
+    Ok([
+        born(writer, ew, sw, OP_MEMW, hw, 0, "memw"),
+        born(reader, er, sr, OP_MEMR, hr, 0, "memr"),
+        born(denied, ed, sd, OP_MAPDENY, hd, 0, "nomap"),
+    ])
+}
+
+/// Task A moves a memory handle to Task B. A can no longer map it; B can, and sees A's byte.
+pub fn setup_xfer() -> Result<[Born; 2], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Xfer;
+    let a = create_task(&mut w)?;
+    let b = create_task(&mut w)?;
+    let gate = alloc_gate(&mut w)?;
+    let mem = alloc_mem(&mut w, 1)?;
+    let hg = mint(
+        &mut w,
+        a,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        SEND,
+    )?;
+    let _ = mint(
+        &mut w,
+        b,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        RECV,
+    )?;
+    // B's receive handle is looked up from the message, not from a register.
+    // Give B a recv handle so it can receive before it holds the transferred one.
+    let hb = world_recv_handle(&mut w, b, gate)?;
+    let hm = mint(
+        &mut w,
+        a,
+        ObjectId {
+            kind: ObjectKind::Memory,
+            id: mem,
+        },
+        MAP | READ | WRITE | GRANT,
+    )?;
+    let (ea, sa) = prepare(&w, a)?;
+    let (eb, sb) = prepare(&w, b)?;
+    let _ = hb;
+    Ok([
+        born(a, ea, sa, OP_XFER_A, hg, hm, "xfer-a"),
+        born(b, eb, sb, OP_XFER_B, hb, 0, "xfer-b"),
+    ])
+}
+
+fn world_recv_handle(world: &mut World, task: u32, gate: u32) -> Result<u64, &'static str> {
+    mint(
+        world,
+        task,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        RECV,
+    )
+}
+
+/// Two Weaves with different FP patterns. Each must observe its own after a switch.
+pub fn setup_fp() -> Result<[Born; 2], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Fp;
+    let mut out = [born(0, 0, 0, 0, 0, 0, ""), born(0, 0, 0, 0, 0, 0, "")];
+    let patterns = [0x1122_3344_5566_7788u64, 0x99AA_BBCC_DDEE_0011u64];
+    for (i, pat) in patterns.into_iter().enumerate() {
+        let task = create_task(&mut w)?;
+        let (entry, sp) = prepare(&w, task)?;
+        out[i] = born(
+            task,
+            entry,
+            sp,
+            OP_FP,
+            pat,
+            0,
+            if i == 0 { "fp-a" } else { "fp-b" },
+        );
+    }
+    Ok(out)
+}
+
+/// A store to the unmapped page under the user stack.
+pub fn setup_guard() -> Result<Born, &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Guard;
+    let task = create_task(&mut w)?;
+    let (entry, sp) = prepare(&w, task)?;
+    Ok(born(task, entry, sp, OP_GUARD, STACK_GUARD, 0, "guard"))
+}
+
+/// A Weave that blocks in recv. The idle loop later spawns the sender.
+pub fn setup_idle() -> Result<Born, &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Idle;
+    let task = create_task(&mut w)?;
+    let gate = alloc_gate(&mut w)?;
+    let handle = mint(
+        &mut w,
+        task,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        RECV,
+    )?;
+    w.score.wake_gate = gate as u64;
+    w.score.wake_ready = true;
+    let (entry, sp) = prepare(&w, task)?;
+    Ok(born(task, entry, sp, OP_BLOCK, handle, 0, "blocker"))
+}
+
+/// The sender spawned from the idle Weave, once.
+pub fn take_idle_wake() -> Option<Born> {
+    let mut w = IPC.lock();
+    if !w.score.wake_ready {
+        return None;
+    }
+    w.score.wake_ready = false;
+    let gate = w.score.wake_gate as u32;
+    let task = create_task(&mut w).ok()?;
+    let handle = mint(
+        &mut w,
+        task,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        SEND,
+    )
+    .ok()?;
+    let (entry, sp) = prepare(&w, task).ok()?;
+    Some(born(task, entry, sp, OP_WAKE, handle, 0, "waker"))
+}
+
+/// Recv into a code page and a read-only page must fail without consuming the
+/// message, and a later call whose reply buffer is code must return a fault.
+pub fn setup_copy() -> Result<[Born; 2], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Copy;
+    let a = create_task(&mut w)?;
+    let b = create_task(&mut w)?;
+    let gate = alloc_gate(&mut w)?;
+    let msg = Message::from_slice(b"ping", None).map_err(|_| "copy message")?;
+    w.gates[gate as usize]
+        .inner
+        .send(msg)
+        .map_err(|_| "copy queue")?;
+    let ha = mint(
+        &mut w,
+        a,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        SEND | RECV,
+    )?;
+    let hb = mint(
+        &mut w,
+        b,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        RECV | REPLY,
+    )?;
+    let (ea, sa) = prepare(&w, a)?;
+    let (eb, sb) = prepare(&w, b)?;
+    Ok([
+        born(a, ea, sa, OP_COPY, ha, 0, "copy-a"),
+        born(b, eb, sb, OP_COPY_B, hb, 0, "copy-b"),
+    ])
+}
+
+/// A short or read-only receive must leave the message and its capability queued.
+/// A send onto a full gate that already has a waiter must leave the handle in place.
+pub fn setup_keep() -> Result<[Born; 3], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Keep;
+    let recv = create_task(&mut w)?;
+    let busy = create_task(&mut w)?;
+    let deny = create_task(&mut w)?;
+    let gate_msg = alloc_gate(&mut w)?;
+    let gate_full = alloc_gate(&mut w)?;
+    let mem = alloc_mem(&mut w, 1)?;
+    let pa = w.mems[mem as usize].frames[0];
+    paging::write_phys(pa, &[0x5A])?;
+    w.mems[mem as usize].refs = 1;
+    let msg = Message::from_slice(
+        b"keep",
+        Some(Xfer {
+            kind: ObjectKind::Memory,
+            id: mem,
+            rights: rights(MAP | READ | WRITE),
+        }),
+    )
+    .map_err(|_| "keep message")?;
+    w.gates[gate_msg as usize]
+        .inner
+        .send(msg)
+        .map_err(|_| "keep queue")?;
+    for _ in 0..4 {
+        let filler = Message::from_slice(b"full", None).map_err(|_| "filler")?;
+        w.gates[gate_full as usize]
+            .inner
+            .send(filler)
+            .map_err(|_| "could not fill the gate")?;
+    }
+    let h_recv = mint(
+        &mut w,
+        recv,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate_msg,
+        },
+        RECV,
+    )?;
+    let mem_busy = alloc_mem(&mut w, 1)?;
+    let h_busy_gate = mint(
+        &mut w,
+        busy,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate_full,
+        },
+        SEND,
+    )?;
+    let h_busy_mem = mint(
+        &mut w,
+        busy,
+        ObjectId {
+            kind: ObjectKind::Memory,
+            id: mem_busy,
+        },
+        MAP | READ | WRITE | GRANT,
+    )?;
+    let mem_deny = alloc_mem(&mut w, 1)?;
+    paging::write_phys(w.mems[mem_deny as usize].frames[0], &[0x11])?;
+    let h_deny_gate = mint(
+        &mut w,
+        deny,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate_full,
+        },
+        SEND,
+    )?;
+    let h_deny_mem = mint(
+        &mut w,
+        deny,
+        ObjectId {
+            kind: ObjectKind::Memory,
+            id: mem_deny,
+        },
+        MAP | READ | WRITE | GRANT,
+    )?;
+    let space = w.tasks[deny as usize].space;
+    let pa = crate::memory::alloc_raw_frame().ok_or("no frame for the deny scratch")?;
+    paging::write_phys(pa, &h_deny_mem.to_ne_bytes())?;
+    paging::map_user_space(space, AS_VA, pa, PAGE_4K, Flags::USER_DATA)?;
+    let (er, sr) = prepare(&w, recv)?;
+    let (eb, sb) = prepare(&w, busy)?;
+    let (ed, sd) = prepare(&w, deny)?;
+    Ok([
+        born(
+            busy,
+            eb,
+            sb,
+            OP_KEEP_BUSY,
+            h_busy_gate,
+            h_busy_mem,
+            "keep-busy",
+        ),
+        born(deny, ed, sd, OP_KEEP_DENY, h_deny_gate, 0, "keep-deny"),
+        born(recv, er, sr, OP_KEEP_RECV, h_recv, 0, "keep-recv"),
+    ])
+}
+
+/// Proves a killed caller does not stick the gate, and a blocked send that
+/// cannot be queued returns an error instead of looking like success.
+fn call_msg(byte: u8) -> Message<Xfer> {
+    let mut bytes = [0u8; MSG_BYTES];
+    bytes[0] = byte;
+    Message {
+        bytes,
+        len: 4,
+        extra: None,
+        call: false,
+    }
+}
+
+pub fn prove_failures() -> Result<(), &'static str> {
+    let gate = {
+        let mut w = IPC.lock();
+        let id = alloc_gate(&mut w)?;
+        w.gates[id as usize]
+            .inner
+            .begin_call(call_msg(1))
+            .map_err(|_| "could not start the call")?;
+        w.gates[id as usize].caller = Some(3);
+        w.waiting[3] = Some(Wait::Call {
+            gate: id,
+            buf: 0,
+            len: 4,
+        });
+        id
+    };
+    on_kill(3);
+    {
+        let w = IPC.lock();
+        if w.gates[gate as usize].inner.has_caller() || w.gates[gate as usize].caller.is_some() {
+            return Err("a killed caller left the gate busy");
+        }
+        if !w.gates[gate as usize].inner.is_empty() {
+            return Err("a killed caller left its request queued");
+        }
+    }
+    // Four killed callers used to fill the queue, so the next call stayed busy.
+    for _ in 0..4 {
+        {
+            let mut w = IPC.lock();
+            w.gates[gate as usize]
+                .inner
+                .begin_call(call_msg(2))
+                .map_err(|_| "killed callers filled the gate")?;
+            w.gates[gate as usize].caller = Some(3);
+            w.waiting[3] = Some(Wait::Call {
+                gate,
+                buf: 0,
+                len: 4,
+            });
+        }
+        on_kill(3);
+    }
+    {
+        let mut w = IPC.lock();
+        if !w.gates[gate as usize].inner.is_empty() {
+            return Err("cancelled calls were still queued");
+        }
+        w.gates[gate as usize]
+            .inner
+            .begin_call(call_msg(3))
+            .map_err(|_| "the gate rejected a call after its callers were killed")?;
+        w.gates[gate as usize].inner.cancel_call();
+        w.gates[gate as usize].caller = None;
+        prove_map_rollback(&mut w)?;
+    }
+    prove_reused_call_slot()?;
+    prove_failed_reply_is_released()?;
+    let (task, mem) = {
+        let mut w = IPC.lock();
+        let task = create_task(&mut w)?;
+        let mem = alloc_mem(&mut w, 1)?;
+        w.mems[mem as usize].refs = 1;
+        let g = alloc_gate(&mut w)?;
+        for _ in 0..4 {
+            let msg = Message {
+                bytes: [0; MSG_BYTES],
+                len: 1,
+                extra: None,
+                call: false,
+            };
+            w.gates[g as usize]
+                .inner
+                .send(msg)
+                .map_err(|_| "could not fill the gate")?;
+        }
+        w.gates[g as usize].refs = 1;
+        w.waiting[2] = Some(Wait::Send {
+            gate: g,
+            msg_len: 1,
+            msg: [0; MSG_BYTES],
+            extra: Some(Xfer {
+                kind: ObjectKind::Memory,
+                id: mem,
+                rights: rights(MAP | READ | WRITE),
+            }),
+        });
+        (task, mem)
+    };
+    let rc = {
+        let mut w = IPC.lock();
+        let wait = w.waiting[2].take().ok_or("the blocked send was missing")?;
+        let mut wakes = [None; 4];
+        let mut nw = 0;
+        finish_wait(&mut w, task, 2, wait, &mut wakes, &mut nw)
+    };
+    if rc != Some(ERR_BUSY) {
+        return Err("a blocked send resumed as success");
+    }
+    let w = IPC.lock();
+    let object = ObjectId {
+        kind: ObjectKind::Memory,
+        id: mem,
+    };
+    if !w.mems[mem as usize].live || w.mems[mem as usize].refs == 0 {
+        return Err("a failed send freed the transferred object instead of restoring it");
+    }
+    if !w.tasks[task as usize].ledger.names(object) {
+        return Err("a failed send did not restore the capability to the sender");
+    }
+    Ok(())
+}
+
+/// A map that fails on a later page must unmap the pages it already installed.
+fn prove_map_rollback(world: &mut World) -> Result<(), &'static str> {
+    let task = create_task(world)?;
+    let mem = alloc_mem(world, 2)?;
+    let handle = mint(
+        world,
+        task,
+        ObjectId {
+            kind: ObjectKind::Memory,
+            id: mem,
+        },
+        MAP | READ | WRITE,
+    )?;
+    let space = world.tasks[task as usize].space;
+    let blocker = crate::memory::alloc_raw_frame().ok_or("no frame for the blocking page")?;
+    let second = MEM_VA + PAGE_4K;
+    paging::map_user_space(space, second, blocker, PAGE_4K, Flags::USER_DATA)
+        .map_err(|_| "could not map the blocking page")?;
+    let rc = sys_mem_map(world, task, handle, MEM_VA);
+    if rc != ERR_FAULT {
+        return Err("a map that hits an existing page did not fail");
+    }
+    if paging::space_mapped(space, MEM_VA) {
+        return Err("a failed map left its first page installed");
+    }
+    if !paging::space_mapped(space, second) {
+        return Err("a failed map removed the page that blocked it");
+    }
+    Ok(())
+}
+
+/// The server has received the request and four later messages reuse the ring.
+/// Killing the caller must leave those messages, and their capabilities, queued.
+fn prove_reused_call_slot() -> Result<(), &'static str> {
+    let (gate, mems) = {
+        let mut w = IPC.lock();
+        let gate = alloc_gate(&mut w)?;
+        w.gates[gate as usize]
+            .inner
+            .begin_call(call_msg(1))
+            .map_err(|_| "could not queue the call")?;
+        w.gates[gate as usize].caller = Some(5);
+        let got = w.gates[gate as usize]
+            .inner
+            .recv()
+            .map_err(|_| "could not receive the call")?;
+        if got.bytes[0] != 1 {
+            return Err("the received message was not the call");
+        }
+        let mut mems = [0u32; 4];
+        for (i, mem) in mems.iter_mut().enumerate() {
+            let id = alloc_mem(&mut w, 1)?;
+            w.mems[id as usize].refs = 1;
+            *mem = id;
+            let message = Message {
+                bytes: [i as u8; MSG_BYTES],
+                len: 1,
+                extra: Some(Xfer {
+                    kind: ObjectKind::Memory,
+                    id,
+                    rights: rights(MAP | READ),
+                }),
+                call: false,
+            };
+            w.gates[gate as usize]
+                .inner
+                .send(message)
+                .map_err(|_| "could not reuse the call slot")?;
+        }
+        (gate, mems)
+    };
+    on_kill(5);
+    let w = IPC.lock();
+    if w.gates[gate as usize].inner.len() != 4 {
+        return Err("killing the caller removed a message that reused the call slot");
+    }
+    for id in mems {
+        if !w.mems[id as usize].live || w.mems[id as usize].refs == 0 {
+            return Err("a message that reused the call slot lost its capability");
+        }
+    }
+    Ok(())
+}
+
+/// A reply that could not be copied keeps the call. Ending the caller, with no
+/// wait left, must cancel it and drop the reference taken when the call blocked.
+fn prove_failed_reply_is_released() -> Result<(), &'static str> {
+    let gate = {
+        let mut w = IPC.lock();
+        let gate = alloc_gate(&mut w)?;
+        w.gates[gate as usize].refs = 1;
+        w.gates[gate as usize]
+            .inner
+            .begin_call(call_msg(2))
+            .map_err(|_| "could not start the undelivered call")?;
+        w.gates[gate as usize]
+            .inner
+            .reply(call_msg(9))
+            .map_err(|_| "could not post the reply")?;
+        w.gates[gate as usize].caller = Some(6);
+        let rc = deliver_reply(&mut w, gate as usize, 0, 4);
+        if rc != ERR_FAULT {
+            return Err("a reply into a null buffer did not fail");
+        }
+        if !w.gates[gate as usize].inner.has_caller() {
+            return Err("a failed reply copy dropped the call");
+        }
+        gate
+    };
+    on_kill(6);
+    let w = IPC.lock();
+    if w.gates[gate as usize].refs != 0 || w.gates[gate as usize].inner.has_caller() {
+        return Err("ending the caller left the call busy and the gate referenced");
+    }
+    Ok(())
+}
+
+/// Call and reply. The kernel also tries a second call before the reply is taken.
+pub fn setup_call() -> Result<[Born; 2], &'static str> {
+    prove_failures()?;
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Call;
+    let a = create_task(&mut w)?;
+    let b = create_task(&mut w)?;
+    let gate = alloc_gate(&mut w)?;
+    let ha = mint(
+        &mut w,
+        a,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        SEND,
+    )?;
+    let hb = mint(
+        &mut w,
+        b,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        RECV | REPLY | SEND,
+    )?;
+    let (ea, sa) = prepare(&w, a)?;
+    let (eb, sb) = prepare(&w, b)?;
+    Ok([
+        born(a, ea, sa, OP_CALL_A, ha, 0, "call-a"),
+        born(b, eb, sb, OP_CALL_B, hb, 0, "call-b"),
+    ])
+}
+
+/// The caller exits after a failed reply copy. A later call must be accepted.
+pub fn setup_drop() -> Result<[Born; 3], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Drop;
+    let a = create_task(&mut w)?;
+    let b = create_task(&mut w)?;
+    let c = create_task(&mut w)?;
+    let gate = alloc_gate(&mut w)?;
+    let ha = mint(
+        &mut w,
+        a,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        SEND,
+    )?;
+    let hb = mint(
+        &mut w,
+        b,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        RECV | REPLY,
+    )?;
+    let hc = mint(
+        &mut w,
+        c,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id: gate,
+        },
+        SEND,
+    )?;
+    let (ea, sa) = prepare(&w, a)?;
+    let (eb, sb) = prepare(&w, b)?;
+    let (ec, sc) = prepare(&w, c)?;
+    Ok([
+        born(a, ea, sa, OP_DROP_A, ha, 0, "drop-a"),
+        born(b, eb, sb, OP_DROP_B, hb, 0, "drop-b"),
+        born(c, ec, sc, OP_DROP_C, hc, 0, "drop-c"),
+    ])
+}
+
+/// Create and close more gates and memory objects than the kernel tables hold.
+pub fn setup_life() -> Result<Born, &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Life;
+    let task = create_task(&mut w)?;
+    let (entry, sp) = prepare(&w, task)?;
+    Ok(born(task, entry, sp, OP_LIFE, 0, 0, "life"))
+}
+
+/// Switches CR3 / TTBR0 to the Task's address space.
+pub fn activate_task(task: u32) {
+    let w = IPC.lock();
+    if let Some(t) = w.tasks.get(task as usize).filter(|t| t.live) {
+        paging::activate(t.space);
+    }
+}
+
+/// Notes a line a user Weave wrote, for the test outcome.
+pub fn observe_write(text: &str) {
+    let mut w = IPC.lock();
+    match text {
+        "elf-ok" => w.score.elf_ok = true,
+        "as-ok" => w.score.as_ok += 1,
+        "ipc-ok" => w.score.ipc_ok = true,
+        "reg-ok" => w.score.reg_ok = true,
+        "denied-ok" => w.score.denied_ok = true,
+        "denied-recv-ok" => w.score.denied_recv = true,
+        "denied-reply-ok" => w.score.denied_reply = true,
+        "denied-grant-ok" => w.score.denied_grant = true,
+        "denied-close-ok" => w.score.denied_close = true,
+        "denied-reg-ok" => w.score.denied_reg = true,
+        "noread-ok" => w.score.denied_noread = true,
+        "grant-kept-ok" => w.score.grant_kept = true,
+        "copy-ok" => w.score.copy_ok = true,
+        "copy-b-ok" => w.score.copy_b_ok = true,
+        "keep-recv-ok" => w.score.keep_recv = true,
+        "keep-busy-ok" => w.score.keep_busy = true,
+        "call-ok" => w.score.call_ok = true,
+        "call-busy-ok" => w.score.call_busy = true,
+        "drop-ok" => w.score.drop_ok = true,
+        "drop-b-ok" => w.score.drop_b_ok = true,
+        "life-ok" => w.score.life_ok = true,
+        "fp-ok" => w.score.fp_ok += 1,
+        "mem-ok" => w.score.mem_ok = true,
+        "map-denied-ok" => w.score.map_denied_ok = true,
+        "xfer-a-ok" => w.score.xfer_a = true,
+        "xfer-b-ok" => w.score.xfer_b = true,
+        "bench-ok" => w.score.bench_ok = true,
+        "woke-ok" => w.score.woke_ok = true,
+        "as-bad" | "ipc-bad" | "reg-bad" | "denied-bad" | "fp-bad" | "mem-bad"
+        | "map-denied-bad" | "xfer-a-bad" | "xfer-b-bad" | "bench-bad" | "woke-bad"
+        | "guard-bad" | "bad-op" | "copy-bad" | "keep-bad" | "call-bad" | "life-bad"
+        | "rights-bad" | "drop-bad" => w.score.bad = true,
+        _ => {}
+    }
+}
+
+/// `Some(true)` when the running test has its evidence, `Some(false)` on a bad line.
+pub fn poll() -> Option<bool> {
+    let w = IPC.lock();
+    if w.score.bad {
+        return Some(false);
+    }
+    let ok = match w.score.phase {
+        Phase::None => false,
+        Phase::Elf => w.score.elf_ok,
+        Phase::Tasks => w.score.as_ok >= 2,
+        Phase::Ipc => w.score.ipc_ok && w.score.reg_ok,
+        Phase::Rights => {
+            w.score.denied_ok
+                && w.score.denied_recv
+                && w.score.denied_reply
+                && w.score.denied_grant
+                && w.score.denied_close
+                && w.score.denied_reg
+                && w.score.denied_noread
+                && w.score.grant_kept
+                && w.score.denied_hits >= 4
+        }
+        Phase::Bench => {
+            w.score.bench_ok
+                && w.score.bench_trips == BENCH_TRIPS
+                && w.score.bench_ns > 0
+                && w.score.bench_ns / u64::from(BENCH_TRIPS) < BENCH_MAX_NS
+        }
+        Phase::Mem => w.score.mem_ok && w.score.map_denied_ok,
+        Phase::Xfer => w.score.xfer_a && w.score.xfer_b,
+        // Each Weave yields while the other holds a different pattern, so a missing
+        // save/restore fails the value check. The save path is the same one a timer
+        // preemption uses.
+        Phase::Fp => w.score.fp_ok >= 2,
+        Phase::Guard => false, // the kill path reports this
+        Phase::Idle => w.score.woke_ok && w.score.idle_seen,
+        Phase::Copy => w.score.copy_ok && w.score.copy_b_ok,
+        Phase::Keep => w.score.keep_recv && w.score.keep_busy,
+        Phase::Call => w.score.call_ok && w.score.call_busy && w.score.call_second_busy,
+        Phase::Life => w.score.life_ok,
+        Phase::Drop => w.score.drop_ok && w.score.drop_b_ok,
+    };
+    if ok { Some(true) } else { None }
+}
+
+/// The guard test passes when that Weave was killed for a page fault and did not report success.
+pub fn guard_killed(page_fault: bool) -> bool {
+    let w = IPC.lock();
+    w.score.phase == Phase::Guard && page_fault && !w.score.bad
+}
+
+/// The guard test faults before any syscall, so it never samples the kernel stack pointer.
+pub fn sp_check_required() -> bool {
+    !matches!(IPC.lock().score.phase, Phase::Guard | Phase::None)
+}
+
+pub fn idle_test() -> bool {
+    IPC.lock().score.phase == Phase::Idle
+}
+
+pub fn note_idle() {
+    IPC.lock().score.idle_seen = true;
+}
+
+/// Drops a blocked Weave from any gate wait list. A transferred capability is
+/// put back on the Task or released, and a call the Weave owned is cancelled
+/// so the gate does not stay busy (D69, D70).
+pub fn on_kill(weave: u32) {
+    let task = crate::weave::task_of(weave).unwrap_or(0);
+    let mut w = IPC.lock();
+    let wait = if (weave as usize) < w.waiting.len() {
+        w.waiting[weave as usize].take()
+    } else {
+        None
+    };
+    // A call that already resumed (the reply copy failed) has no Wait left, but
+    // still holds the reference taken when the call blocked.
+    let blocked_call = match wait {
+        Some(Wait::Call { gate, .. }) => Some(gate),
+        _ => None,
+    };
+    let mut orphan = [None; MAX_GATES];
+    let mut norphan = 0;
+    let mut dropped_request = None;
+    let mut dropped_reply = None;
+    for (i, g) in w.gates.iter_mut().enumerate() {
+        if g.recv_waiter == Some(weave) {
+            g.recv_waiter = None;
+        }
+        if g.send_waiter == Some(weave) {
+            g.send_waiter = None;
+        }
+        if g.caller == Some(weave) {
+            g.caller = None;
+            let (request, reply) = g.inner.cancel_call();
+            dropped_request = request;
+            dropped_reply = reply;
+            // The wait still holds the block reference when the call has not
+            // resumed. A failed delivery has already taken the wait, so the
+            // reference is released here.
+            if blocked_call != Some(i as u32) && norphan < orphan.len() {
+                orphan[norphan] = Some(i as u32);
+                norphan += 1;
+            }
+        }
+    }
+    release_message(&mut w, dropped_request);
+    release_message(&mut w, dropped_reply);
+    for id in orphan.into_iter().flatten() {
+        release(&mut w, ObjectKind::Gate, id);
+    }
+    if let Some(wait) = wait {
+        let (gate, extra) = match wait {
+            Wait::Recv { gate, .. } | Wait::Call { gate, .. } => (gate, None),
+            Wait::Send { gate, extra, .. } => (gate, extra),
+        };
+        restore_xfer(&mut w, task, extra);
+        release(&mut w, ObjectKind::Gate, gate);
+    }
+}
+
+/// Finishes a syscall that blocked, now that this Weave's address space is current.
+pub fn complete(weave: u32, task: u32, frame: *mut u8) {
+    let mut wakes = [None; 4];
+    let mut nw = 0usize;
+    let result = {
+        let mut w = IPC.lock();
+        let Some(wait) = w.waiting.get_mut(weave as usize).and_then(|s| s.take()) else {
+            return;
+        };
+        finish_wait(&mut w, task, weave, wait, &mut wakes, &mut nw)
+    };
+    for id in wakes.into_iter().flatten() {
+        crate::weave::wake(id);
+    }
+    // A missing result used to leave rax holding the syscall number, which a
+    // send (number 4) reads as success. Always write an explicit error.
+    crate::arch::set_syscall_result(frame, result.unwrap_or(ERR_BUSY));
+}
+
+fn finish_wait(
+    world: &mut World,
+    task: u32,
+    _weave: u32,
+    wait: Wait,
+    wakes: &mut [Option<u32>; 4],
+    nw: &mut usize,
+) -> Option<u64> {
+    match wait {
+        Wait::Recv {
+            gate,
+            buf,
+            cap,
+            xfer_ptr,
+        } => {
+            let rc = pop_recv(world, task, gate as usize, buf, cap, xfer_ptr);
+            world.gates[gate as usize].recv_waiter = None;
+            // A failed receive leaves the message queued, so the sender stays blocked.
+            if rc < ERR_TOO_BIG
+                && let Some(id) = world.gates[gate as usize].send_waiter.take()
+            {
+                push_wake(wakes, nw, id);
+            }
+            release(world, ObjectKind::Gate, gate);
+            Some(rc)
+        }
+        Wait::Call { gate, buf, len } => {
+            let rc = deliver_reply(world, gate as usize, buf, len);
+            // A bad buffer leaves the reply in place so the caller can retry.
+            if rc <= MSG_BYTES as u64 {
+                world.gates[gate as usize].caller = None;
+                release(world, ObjectKind::Gate, gate);
+            }
+            Some(rc)
+        }
+        Wait::Send {
+            gate,
+            msg_len,
+            msg,
+            extra,
+        } => {
+            let rc = if world.gates[gate as usize].inner.is_full() {
+                // Do not park the wait again. A later schedule would complete
+                // it into whatever frame this Weave happens to be in.
+                world.gates[gate as usize].send_waiter = None;
+                restore_xfer(world, task, extra);
+                ERR_BUSY
+            } else {
+                let message = Message {
+                    bytes: msg,
+                    len: msg_len,
+                    extra,
+                    call: false,
+                };
+                match world.gates[gate as usize].inner.send(message) {
+                    Ok(()) => {
+                        world.gates[gate as usize].send_waiter = None;
+                        if let Some(id) = world.gates[gate as usize].recv_waiter.take() {
+                            push_wake(wakes, nw, id);
+                        }
+                        u64::from(msg_len)
+                    }
+                    Err(_) => {
+                        world.gates[gate as usize].send_waiter = None;
+                        restore_xfer(world, task, extra);
+                        ERR_BUSY
+                    }
+                }
+            };
+            release(world, ObjectKind::Gate, gate);
+            Some(rc)
+        }
+    }
+}
+
+/// Entry from a syscall. May block the current Weave.
+#[allow(clippy::too_many_arguments)]
+pub fn syscall(weave: u32, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> Outcome {
+    let mut wakes = [None; 4];
+    let mut nw = 0usize;
+    let outcome = {
+        let mut w = IPC.lock();
+        dispatch(
+            &mut w, weave, task, num, a0, a1, a2, a3, &mut wakes, &mut nw,
+        )
+    };
+    for id in wakes.into_iter().flatten() {
+        crate::weave::wake(id);
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch(
+    world: &mut World,
+    weave: u32,
+    task: u32,
+    num: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+    wakes: &mut [Option<u32>; 4],
+    nw: &mut usize,
+) -> Outcome {
+    let rc = match num {
+        SYS_GATE_CREATE => sys_gate_create(world, task),
+        SYS_SEND => return sys_send(world, weave, task, a0, a1, a2, a3, wakes, nw),
+        SYS_RECV => return sys_recv(world, weave, task, a0, a1, a2, a3, wakes, nw),
+        SYS_CALL => return sys_call(world, weave, task, a0, a1, a2, wakes, nw),
+        SYS_REPLY => return sys_reply(world, weave, task, a0, a1, a2, wakes, nw),
+        SYS_MEM_CREATE => sys_mem_create(world, task, a0),
+        SYS_MEM_MAP => sys_mem_map(world, task, a0, a1),
+        SYS_REG_REGISTER => sys_reg_register(world, task, a0, a1, a2),
+        SYS_REG_LOOKUP => sys_reg_lookup(world, task, a0, a1),
+        SYS_CLOSE => sys_close(world, task, a0),
+        _ => ERR_UNKNOWN,
+    };
+    Outcome::Done(rc)
+}
+
+fn push_wake(wakes: &mut [Option<u32>; 4], nw: &mut usize, id: u32) {
+    if *nw < wakes.len() {
+        wakes[*nw] = Some(id);
+        *nw += 1;
+    }
+}
+
+fn copy_from_user(ptr: u64, len: u64) -> Result<[u8; MSG_BYTES], u64> {
+    if len > MSG_BYTES as u64 || (len > 0 && !paging::user_range_ok(ptr, len)) {
+        return Err(ERR_FAULT);
+    }
+    let mut buf = [0u8; MSG_BYTES];
+    if len > 0 && !crate::arch::user_copy(buf.as_mut_ptr(), ptr as *const u8, len as usize) {
+        return Err(ERR_FAULT);
+    }
+    Ok(buf)
+}
+
+fn copy_to_user(ptr: u64, bytes: &[u8]) -> Result<(), u64> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    // User code and read-only pages are not writable from the kernel (CR0.WP,
+    // AArch64 AP[2]). Reject them before the store, and still catch a fault so
+    // a missed check returns an error instead of halting (D68).
+    if !paging::user_writable(ptr, bytes.len() as u64) {
+        return Err(ERR_FAULT);
+    }
+    if !crate::arch::user_copy(ptr as *mut u8, bytes.as_ptr(), bytes.len()) {
+        return Err(ERR_FAULT);
+    }
+    Ok(())
+}
+
+fn write_u64_user(ptr: u64, value: u64) -> Result<(), u64> {
+    // A null pointer is not a successful store. Callers that have nothing to
+    // write skip this function; callers that have a capability must not mint
+    // it into a slot the user can never name.
+    if ptr == 0 || !paging::user_writable(ptr, 8) {
+        return Err(ERR_FAULT);
+    }
+    let bytes = value.to_ne_bytes();
+    if !crate::arch::user_copy(ptr as *mut u8, bytes.as_ptr(), 8) {
+        return Err(ERR_FAULT);
+    }
+    Ok(())
+}
+
+fn ledger_err(err: tindr_ledger::Error) -> u64 {
+    match err {
+        tindr_ledger::Error::BadHandle => ERR_BAD_HANDLE,
+        tindr_ledger::Error::Denied | tindr_ledger::Error::NotSubset => ERR_DENIED,
+        tindr_ledger::Error::Exhausted => ERR_NOMEM,
+    }
+}
+
+fn note_denied(world: &mut World) {
+    world.score.denied_hits += 1;
+}
+
+fn sys_gate_create(world: &mut World, task: u32) -> u64 {
+    if world.tasks[task as usize].ledger.charge_gate().is_err() {
+        return ERR_NOMEM;
+    }
+    let Ok(id) = alloc_gate(world) else {
+        world.tasks[task as usize].ledger.refund_gate();
+        return ERR_NOMEM;
+    };
+    world.gates[id as usize].owner = task;
+    match mint(
+        world,
+        task,
+        ObjectId {
+            kind: ObjectKind::Gate,
+            id,
+        },
+        SEND | RECV | REPLY | GRANT,
+    ) {
+        Ok(h) => {
+            world.gates[id as usize].charged = true;
+            h
+        }
+        Err(_) => {
+            world.gates[id as usize].live = false;
+            world.tasks[task as usize].ledger.refund_gate();
+            ERR_NOMEM
+        }
+    }
+}
+
+fn sys_mem_create(world: &mut World, task: u32, pages: u64) -> u64 {
+    let pages = pages as usize;
+    let bytes = (pages as u64).saturating_mul(PAGE_4K);
+    if world.tasks[task as usize]
+        .ledger
+        .charge_memory(bytes)
+        .is_err()
+    {
+        return ERR_NOMEM;
+    }
+    let Ok(id) = alloc_mem(world, pages) else {
+        world.tasks[task as usize].ledger.refund_memory(bytes);
+        return ERR_NOMEM;
+    };
+    world.mems[id as usize].owner = task;
+    match mint(
+        world,
+        task,
+        ObjectId {
+            kind: ObjectKind::Memory,
+            id,
+        },
+        MAP | READ | WRITE | GRANT,
+    ) {
+        Ok(h) => {
+            world.mems[id as usize].charged = true;
+            h
+        }
+        Err(_) => {
+            release(world, ObjectKind::Memory, id);
+            // alloc left refs at 0, so release will not free the frames.
+            for pa in world.mems[id as usize].frames {
+                if pa != 0 {
+                    crate::memory::free_raw_frame(pa);
+                }
+            }
+            world.mems[id as usize].live = false;
+            world.mems[id as usize].pages = 0;
+            world.tasks[task as usize].ledger.refund_memory(bytes);
+            ERR_NOMEM
+        }
+    }
+}
+
+fn sys_mem_map(world: &mut World, task: u32, handle: u64, va: u64) -> u64 {
+    let h = Handle::from_raw(handle);
+    // Mapping hands out the bytes, so Read is required as well as Map (D71).
+    let need = rights(MAP | READ);
+    let (object, have) = match world.tasks[task as usize].ledger.lookup(h, need) {
+        Ok(v) => v,
+        Err(e) => {
+            if e == tindr_ledger::Error::Denied {
+                note_denied(world);
+            }
+            return ledger_err(e);
+        }
+    };
+    if object.kind != ObjectKind::Memory {
+        return ERR_BAD_HANDLE;
+    }
+    let mem = &world.mems[object.id as usize];
+    if !mem.live {
+        return ERR_BAD_HANDLE;
+    }
+    if !va.is_multiple_of(PAGE_4K) || va < USER_BASE {
+        return ERR_FAULT;
+    }
+    let flags = if have.contains(rights(WRITE)) {
+        Flags::USER_DATA
+    } else {
+        Flags::USER_RO
+    };
+    let pages = mem.pages;
+    let mut frames = [0u64; MAX_MEM_PAGES];
+    frames[..pages as usize].copy_from_slice(&mem.frames[..pages as usize]);
+    let space = world.tasks[task as usize].space;
+    for i in 0..pages as u64 {
+        if paging::map_user_space(space, va + i * PAGE_4K, frames[i as usize], PAGE_4K, flags)
+            .is_err()
+        {
+            for j in 0..i {
+                let _ = paging::unmap_user_page(space, va + j * PAGE_4K);
+            }
+            return ERR_FAULT;
+        }
+    }
+    0
+}
+
+fn sys_close(world: &mut World, task: u32, handle: u64) -> u64 {
+    match world.tasks[task as usize]
+        .ledger
+        .close(Handle::from_raw(handle))
+    {
+        Ok(object) => {
+            release(world, object.kind, object.id);
+            0
+        }
+        Err(e) => ledger_err(e),
+    }
+}
+
+fn sys_reg_register(world: &mut World, task: u32, ptr: u64, len: u64, handle: u64) -> u64 {
+    let Ok(buf) = copy_from_user(ptr, len) else {
+        return ERR_FAULT;
+    };
+    let name = &buf[..len as usize];
+    // Publishing requires Grant. The name does not receive Grant, so a lookup
+    // cannot register the object again or move it (D71).
+    let (object, have) = match world.tasks[task as usize]
+        .ledger
+        .lookup(Handle::from_raw(handle), rights(GRANT))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            if e == tindr_ledger::Error::Denied {
+                note_denied(world);
+            }
+            return ledger_err(e);
+        }
+    };
+    let published = have.intersection(rights(SEND | RECV | REPLY | MAP | READ | WRITE));
+    if published.is_empty() {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    let cap = Xfer {
+        kind: object.kind,
+        id: object.id,
+        rights: published,
+    };
+    retain(world, object.kind, object.id);
+    match world.registry.register(name, cap) {
+        Ok(()) => 0,
+        Err(e) => {
+            release(world, object.kind, object.id);
+            match e {
+                tindr_registry::Error::Exists => ERR_EXISTS,
+                tindr_registry::Error::NotFound => ERR_NOT_FOUND,
+                tindr_registry::Error::Full | tindr_registry::Error::EmptyName => ERR_NOMEM,
+                _ => ERR_TOO_BIG,
+            }
+        }
+    }
+}
+
+fn sys_reg_lookup(world: &mut World, task: u32, ptr: u64, len: u64) -> u64 {
+    let Ok(buf) = copy_from_user(ptr, len) else {
+        return ERR_FAULT;
+    };
+    let name = &buf[..len as usize];
+    let cap = match world.registry.lookup(name) {
+        Ok(c) => *c,
+        Err(tindr_registry::Error::NotFound) => return ERR_NOT_FOUND,
+        Err(_) => return ERR_TOO_BIG,
+    };
+    match mint(
+        world,
+        task,
+        ObjectId {
+            kind: cap.kind,
+            id: cap.id,
+        },
+        cap.rights.bits(),
+    ) {
+        Ok(h) => h,
+        Err(_) => ERR_NOMEM,
+    }
+}
+
+fn gate_index(world: &World, task: u32, handle: u64, need: u32) -> Result<usize, u64> {
+    let (object, _) = world.tasks[task as usize]
+        .ledger
+        .lookup(Handle::from_raw(handle), rights(need))
+        .map_err(|e| {
+            if e == tindr_ledger::Error::Denied {
+                // counted by the caller when it sees ERR_DENIED
+            }
+            ledger_err(e)
+        })?;
+    if object.kind != ObjectKind::Gate || !world.gates[object.id as usize].live {
+        return Err(ERR_BAD_HANDLE);
+    }
+    Ok(object.id as usize)
+}
+
+fn take_xfer(world: &mut World, task: u32, raw: u64) -> Result<Option<Xfer>, u64> {
+    if raw == 0 {
+        return Ok(None);
+    }
+    let (object, have) = world.tasks[task as usize]
+        .ledger
+        .take(Handle::from_raw(raw), rights(GRANT))
+        .map_err(ledger_err)?;
+    Ok(Some(Xfer {
+        kind: object.kind,
+        id: object.id,
+        rights: have,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sys_send(
+    world: &mut World,
+    weave: u32,
+    task: u32,
+    handle: u64,
+    ptr: u64,
+    len: u64,
+    xfer: u64,
+    wakes: &mut [Option<u32>; 4],
+    nw: &mut usize,
+) -> Outcome {
+    let gate = match gate_index(world, task, handle, SEND) {
+        Ok(g) => g,
+        Err(rc) => {
+            if rc == ERR_DENIED {
+                note_denied(world);
+            }
+            return Outcome::Done(rc);
+        }
+    };
+    let bytes = match copy_from_user(ptr, len) {
+        Ok(b) => b,
+        Err(rc) => return Outcome::Done(rc),
+    };
+    // Check Grant before removing the handle. A busy gate must not drop it.
+    if xfer != 0 {
+        match world.tasks[task as usize]
+            .ledger
+            .lookup(Handle::from_raw(xfer), rights(GRANT))
+        {
+            Ok(_) => {}
+            Err(e) => {
+                if e == tindr_ledger::Error::Denied {
+                    note_denied(world);
+                }
+                return Outcome::Done(ledger_err(e));
+            }
+        }
+    }
+    if world.gates[gate].inner.is_full() && world.gates[gate].send_waiter.is_some() {
+        return Outcome::Done(ERR_BUSY);
+    }
+    let extra = match take_xfer(world, task, xfer) {
+        Ok(x) => x,
+        Err(rc) => {
+            if rc == ERR_DENIED {
+                note_denied(world);
+            }
+            return Outcome::Done(rc);
+        }
+    };
+    if world.gates[gate].inner.is_full() {
+        retain(world, ObjectKind::Gate, gate as u32);
+        world.gates[gate].send_waiter = Some(weave);
+        world.waiting[weave as usize] = Some(Wait::Send {
+            gate: gate as u32,
+            msg_len: len as u8,
+            msg: bytes,
+            extra,
+        });
+        return Outcome::Block;
+    }
+    let message = Message {
+        bytes,
+        len: len as u8,
+        extra,
+        call: false,
+    };
+    match world.gates[gate].inner.send(message) {
+        Ok(()) => {
+            if let Some(id) = world.gates[gate].recv_waiter.take() {
+                push_wake(wakes, nw, id);
+            }
+            Outcome::Done(len)
+        }
+        Err(_) => {
+            restore_xfer(world, task, extra);
+            Outcome::Done(ERR_TOO_BIG)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sys_recv(
+    world: &mut World,
+    weave: u32,
+    task: u32,
+    handle: u64,
+    ptr: u64,
+    cap: u64,
+    xfer_ptr: u64,
+    wakes: &mut [Option<u32>; 4],
+    nw: &mut usize,
+) -> Outcome {
+    let gate = match gate_index(world, task, handle, RECV) {
+        Ok(g) => g,
+        Err(rc) => {
+            if rc == ERR_DENIED {
+                note_denied(world);
+            }
+            return Outcome::Done(rc);
+        }
+    };
+    if world.gates[gate].inner.is_empty() {
+        if world.gates[gate].recv_waiter.is_some() {
+            return Outcome::Done(ERR_BUSY);
+        }
+        retain(world, ObjectKind::Gate, gate as u32);
+        world.gates[gate].recv_waiter = Some(weave);
+        world.waiting[weave as usize] = Some(Wait::Recv {
+            gate: gate as u32,
+            buf: ptr,
+            cap,
+            xfer_ptr,
+        });
+        return Outcome::Block;
+    }
+    let rc = pop_recv(world, task, gate, ptr, cap, xfer_ptr);
+    if rc <= MSG_BYTES as u64
+        && let Some(id) = world.gates[gate].send_waiter.take()
+    {
+        push_wake(wakes, nw, id);
+    }
+    Outcome::Done(rc)
+}
+
+fn pop_recv(world: &mut World, task: u32, gate: usize, buf: u64, cap: u64, xfer_ptr: u64) -> u64 {
+    let Some(pending) = world.gates[gate].inner.peek() else {
+        return ERR_BUSY;
+    };
+    let len = u64::from(pending.len);
+    let has_extra = pending.extra.is_some();
+    if len > cap {
+        return ERR_TOO_BIG;
+    }
+    if len > 0 && !paging::user_writable(buf, len) {
+        return ERR_FAULT;
+    }
+    // A capability needs a pointer the user can read back. Null used to count
+    // as a successful store and left the handle in an unnamed slot.
+    if has_extra && (xfer_ptr == 0 || !paging::user_writable(xfer_ptr, 8)) {
+        return ERR_FAULT;
+    }
+    if has_extra && !world.tasks[task as usize].ledger.has_room() {
+        return ERR_NOMEM;
+    }
+    let message = match world.gates[gate].inner.recv() {
+        Ok(m) => m,
+        Err(_) => return ERR_BUSY,
+    };
+    if let Err(rc) = copy_to_user(buf, &message.bytes[..message.len as usize]) {
+        let _ = world.gates[gate].inner.push_front(message);
+        return rc;
+    }
+    if let Some(extra) = message.extra {
+        let object = ObjectId {
+            kind: extra.kind,
+            id: extra.id,
+        };
+        match mint_adopt(world, task, object, extra.rights) {
+            Ok(h) => {
+                if let Err(rc) = write_u64_user(xfer_ptr, h) {
+                    // The handle adopted the reference. Put that reference back
+                    // on the message and drop the handle without releasing.
+                    let _ = world.tasks[task as usize].ledger.close(Handle::from_raw(h));
+                    let _ = world.gates[gate].inner.push_front(Message {
+                        bytes: message.bytes,
+                        len: message.len,
+                        extra: Some(extra),
+                        call: false,
+                    });
+                    return rc;
+                }
+            }
+            Err(rc) => {
+                let _ = world.gates[gate].inner.push_front(Message {
+                    bytes: message.bytes,
+                    len: message.len,
+                    extra: Some(extra),
+                    call: false,
+                });
+                return rc;
+            }
+        }
+    } else if xfer_ptr != 0
+        && let Err(rc) = write_u64_user(xfer_ptr, 0)
+    {
+        let _ = world.gates[gate].inner.push_front(message);
+        return rc;
+    }
+    u64::from(message.len)
+}
+
+/// Copies a posted reply into `buf`. The reply stays on the gate until the copy
+/// succeeds, so a short or read-only buffer can be retried (D74).
+fn deliver_reply(world: &mut World, gate: usize, buf: u64, cap: u64) -> u64 {
+    let Some(pending) = world.gates[gate].inner.peek_reply() else {
+        return ERR_BUSY;
+    };
+    let len = u64::from(pending.len);
+    if len > cap {
+        return ERR_TOO_BIG;
+    }
+    if len > 0 && !paging::user_writable(buf, len) {
+        return ERR_FAULT;
+    }
+    let mut bytes = [0u8; MSG_BYTES];
+    bytes[..len as usize].copy_from_slice(&pending.bytes[..len as usize]);
+    if let Err(rc) = copy_to_user(buf, &bytes[..len as usize]) {
+        return rc;
+    }
+    if world.gates[gate].inner.take_reply().is_none() {
+        return ERR_BUSY;
+    }
+    len
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sys_call(
+    world: &mut World,
+    weave: u32,
+    task: u32,
+    handle: u64,
+    ptr: u64,
+    len: u64,
+    wakes: &mut [Option<u32>; 4],
+    nw: &mut usize,
+) -> Outcome {
+    let gate = match gate_index(world, task, handle, SEND) {
+        Ok(g) => g,
+        Err(rc) => {
+            if rc == ERR_DENIED {
+                note_denied(world);
+            }
+            return Outcome::Done(rc);
+        }
+    };
+    // The previous attempt kept the reply because the buffer was bad. Deliver
+    // it into this buffer instead of starting another call.
+    if world.gates[gate].caller == Some(weave) && world.gates[gate].inner.peek_reply().is_some() {
+        let rc = deliver_reply(world, gate, ptr, len);
+        if rc <= MSG_BYTES as u64 {
+            world.gates[gate].caller = None;
+            release(world, ObjectKind::Gate, gate as u32);
+        }
+        return Outcome::Done(rc);
+    }
+    let bytes = match copy_from_user(ptr, len) {
+        Ok(b) => b,
+        Err(rc) => return Outcome::Done(rc),
+    };
+    if world.gates[gate].caller.is_some() || world.gates[gate].inner.has_caller() {
+        return Outcome::Done(ERR_BUSY);
+    }
+    let message = Message {
+        bytes,
+        len: len as u8,
+        extra: None,
+        call: false,
+    };
+    if world.gates[gate].inner.begin_call(message).is_err() {
+        return Outcome::Done(ERR_BUSY);
+    }
+    retain(world, ObjectKind::Gate, gate as u32);
+    world.gates[gate].caller = Some(weave);
+    if world.score.bench_gate == Some(gate as u32) && world.score.bench_start == 0 {
+        world.score.bench_start = crate::time::now();
+    }
+    if let Some(id) = world.gates[gate].recv_waiter.take() {
+        push_wake(wakes, nw, id);
+    }
+    world.waiting[weave as usize] = Some(Wait::Call {
+        gate: gate as u32,
+        buf: ptr,
+        len,
+    });
+    Outcome::Block
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sys_reply(
+    world: &mut World,
+    weave: u32,
+    task: u32,
+    handle: u64,
+    ptr: u64,
+    len: u64,
+    wakes: &mut [Option<u32>; 4],
+    nw: &mut usize,
+) -> Outcome {
+    let _ = weave;
+    let gate = match gate_index(world, task, handle, REPLY) {
+        Ok(g) => g,
+        Err(rc) => {
+            if rc == ERR_DENIED {
+                note_denied(world);
+            }
+            return Outcome::Done(rc);
+        }
+    };
+    let bytes = match copy_from_user(ptr, len) {
+        Ok(b) => b,
+        Err(rc) => return Outcome::Done(rc),
+    };
+    // Leave `caller` set until the client takes the reply. Clearing it here let
+    // a second client start a call and drop the first reply (D69).
+    let Some(caller) = world.gates[gate].caller else {
+        return Outcome::Done(ERR_BUSY);
+    };
+    let message = Message {
+        bytes,
+        len: len as u8,
+        extra: None,
+        call: false,
+    };
+    if world.gates[gate].inner.reply(message).is_err() {
+        return Outcome::Done(ERR_BUSY);
+    }
+    if world.score.phase == Phase::Call && !world.score.call_second_busy {
+        let probe = Message {
+            bytes: [0; MSG_BYTES],
+            len: 1,
+            extra: None,
+            call: false,
+        };
+        world.score.call_second_busy = world.gates[gate].inner.begin_call(probe).is_err();
+    }
+    if world.score.bench_gate == Some(gate as u32) {
+        world.score.bench_trips += 1;
+        if world.score.bench_trips == BENCH_TRIPS {
+            world.score.bench_ns = crate::time::now().saturating_sub(world.score.bench_start);
+            crate::kprintln!(
+                "ipc-bench: {} round-trips in {} ns ({} ns each)",
+                BENCH_TRIPS,
+                world.score.bench_ns,
+                world.score.bench_ns / u64::from(BENCH_TRIPS)
+            );
+        }
+    }
+    push_wake(wakes, nw, caller);
+    Outcome::Done(len)
+}
