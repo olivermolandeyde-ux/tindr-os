@@ -32,3 +32,21 @@
 - Første fulle suite: 47/47 på x86-64, 48/49 på AArch64 (bare `copy`).
   Etter D87 kjøres hele M0–M6-suiten på nytt før uavhengig vurdering og
   dokumentcommit.
+
+## 2026-12-16 M6 uavhengig runde og rettinger
+- En fersk underagent vurderte `043bf47` strengt og ga samlet 4: T1–T8 fikk 5,
+  T9 og T10 fikk 4. Den fulle AArch64-suiten feilet én gang på `qemu:weaves`
+  (48/49, median 34 us etter en vertsstans på 291 ms), og rapporten hadde to
+  feil (5000 fuzz-tilfeller, og Hearth-testen sjekket ikke nøyaktig PC).
+- D88 (`79c28d6`): begge arkitekturtimerne hopper forbi nåværende teller og
+  sender alle utløpte perioder til `time::on_ticks(n)` i én interrupt. Tick-
+  tellingen følger fortsatt klokken, men scheduleren avbryter én gang i stedet
+  for å lage en serie 34 us-slices etter en stans. `TaskEvent` validerer nå
+  exit/kill-konsistens, Hearth-testen krever eksakt PC og feiladresse, og
+  `SYS_SPAWN` frigjør Task-slot/vakt ved feil. Rapporten dokumenterer nå også
+  DF-unntaket for M6 og timerfølsomhet under ekstrem vertsbelastning.
+- `cargo xtask check` grønn; timer, weaves, hearth, image-boot, c-program,
+  rust-program og copy grønne på begge arkitekturer; full suite etter D88:
+  47/47 på x86-64 og 49/49 på AArch64. I AArch64-suiten viste `sched-lock`
+  en 600 ms vertsstans og passerte med median 9997 us.
+- Neste: ny fersk uavhengig vurdering og dokumentcommit.
