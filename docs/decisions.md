@@ -1162,3 +1162,12 @@ are mapped in the tail of the 16 MiB user span above the 8 MiB heap
 Task through the Ledger. Interrupt events are 8 bytes (device u32, sequence
 u32) sent on the bound Gate; drivers poll when a device does not route its
 interrupt through the Gate yet.
+
+## 2026-12-17 D91: Driver manifests and phase-scoped write rules
+Driver manifests add `kind = driver` and `match = vendor:device`; Hearth starts
+drivers like services and restarts them by the `restart` rule. The kernel's
+driver tests run in `Phase::DriverBlock`/`DriverRestart`, so the M6-specific
+`hearth: crash report name=hello …` validation is now limited to
+`Phase::M6Hearth`; otherwise the hello crash report (a normal event while a
+driver runs) sets `m6.bad` and ends the driver test early. The small test disk
+is selected by capacity (<= 4096 sectors), leaving the ESP disk untouched.

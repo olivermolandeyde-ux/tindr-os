@@ -389,6 +389,28 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "driver-block",
+        payload: Payload::Zelqa {
+            cmdline: "test=driver-block",
+        },
+        base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "driver-restart",
+        payload: Payload::Zelqa {
+            cmdline: "test=driver-restart",
+        },
+        base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "elf",
         payload: Payload::Zelqa {
             cmdline: "test=elf",
@@ -1021,6 +1043,20 @@ fn launch_for(
     headless: bool,
 ) -> Result<qemu::Launch, String> {
     let dir = image::build_dir(a, t.name);
+    let mut extra_args = Vec::new();
+    if t.name == "driver-block" || t.name == "driver-restart" {
+        // A small raw disk (1 MiB = 2048 sectors) for the virtio-blk driver.
+        let disk = dir.join("disk.img");
+        std::fs::write(&disk, vec![0u8; 1024 * 1024])
+            .map_err(|e| format!("write {}: {e}", disk.display()))?;
+        extra_args.push("-drive".to_string());
+        extra_args.push(format!(
+            "if=none,id=zelqadb,format=raw,file.locking=off,file={}",
+            disk.display()
+        ));
+        extra_args.push("-device".to_string());
+        extra_args.push("virtio-blk-pci,drive=zelqadb".to_string());
+    }
     let launch = qemu::Launch {
         arch: a,
         accel: a.accel(),
@@ -1031,6 +1067,7 @@ fn launch_for(
         acpi: t.machine == Machine::Standard
             || (t.machine == Machine::NoConsole && a == Arch::X86_64),
         serial: t.machine != Machine::NoConsole,
+        extra_args,
     };
     Ok(launch)
 }

@@ -25,6 +25,11 @@
 #define SYS_INITRD_LIST 17UL
 #define SYS_INITRD_READ 18UL
 #define SYS_SPAWN 19UL
+#define SYS_DEV_LIST 20UL
+#define SYS_DEV_OPEN 21UL
+#define SYS_DEV_MMIO 22UL
+#define SYS_DEV_IRQ 23UL
+#define SYS_DMA_ALLOC 24UL
 
 #define ERR_UNKNOWN (~0UL)
 #define ERR_FAULT (~1UL)

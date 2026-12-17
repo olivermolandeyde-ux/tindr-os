@@ -299,6 +299,8 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("rust-program") => report("rust-program", weave::test_rust()),
         Some("hearth") => report("hearth", weave::test_hearth()),
         Some("devices") => report("devices", ipc::test_devices()),
+        Some("driver-block") => report("driver-block", weave::test_driver_block()),
+        Some("driver-restart") => report("driver-restart", weave::test_driver_restart()),
         Some("fp") => report("fp", weave::test_fp()),
         Some("guard") => report("guard", weave::test_guard()),
         Some("idle") => report("idle", weave::test_idle()),

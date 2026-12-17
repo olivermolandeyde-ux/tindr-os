@@ -75,6 +75,8 @@ pub const SYS_DEV_OPEN: u64 = 21;
 pub const SYS_DEV_MMIO: u64 = 22;
 pub const SYS_DEV_IRQ: u64 = 23;
 pub const SYS_DMA_ALLOC: u64 = 24;
+/// Reads a snapshot of the opened device's PCI config space (M7 T6).
+pub const SYS_DEV_CONFIG: u64 = 25;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -202,6 +204,7 @@ pub enum Syscall {
     DevMmio,
     DevIrq,
     DmaAlloc,
+    DevConfig,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -231,6 +234,7 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_DEV_MMIO => Some(Syscall::DevMmio),
         SYS_DEV_IRQ => Some(Syscall::DevIrq),
         SYS_DMA_ALLOC => Some(Syscall::DmaAlloc),
+        SYS_DEV_CONFIG => Some(Syscall::DevConfig),
         _ => None,
     }
 }
@@ -569,6 +573,7 @@ mod tests {
         assert_eq!(classify(SYS_DEV_MMIO), Some(Syscall::DevMmio));
         assert_eq!(classify(SYS_DEV_IRQ), Some(Syscall::DevIrq));
         assert_eq!(classify(SYS_DMA_ALLOC), Some(Syscall::DmaAlloc));
+        assert_eq!(classify(SYS_DEV_CONFIG), Some(Syscall::DevConfig));
         assert_eq!(classify(13), None);
         assert_eq!(classify(99), None);
         assert_eq!(ERR_DENIED, u64::MAX - 2);

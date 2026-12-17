@@ -25,8 +25,8 @@ use zelqa_sched::{
     OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B, OP_COPY, OP_COPY_B, OP_DENIED,
     OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD, OP_KEEP_BUSY, OP_KEEP_DENY,
     OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_PING, OP_PONG, OP_WAKE, OP_XFER_A,
-    OP_XFER_B, SYS_CALL, SYS_CLOSE, SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN,
-    SYS_DMA_ALLOC, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST, SYS_INITRD_READ,
+    OP_XFER_B, SYS_CALL, SYS_CLOSE, SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO,
+    SYS_DEV_OPEN, SYS_DMA_ALLOC, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST, SYS_INITRD_READ,
     SYS_MEM_CREATE, SYS_MEM_MAP, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND,
     SYS_SPAWN, TASK_EVENT_BYTES, TaskEvent,
 };
@@ -174,6 +174,11 @@ struct Score {
     bench_start: u64,
     woke_ok: bool,
     idle_seen: bool,
+    /// M7: driver block I/O succeeded, a restarted driver succeeded, and Hearth
+    /// logged the restart.
+    dev_block: bool,
+    dev_restart: bool,
+    dev_restarted: bool,
     phase: Phase,
     bench_gate: Option<u32>,
     /// Gate and handle for the Weave the idle loop spawns.
@@ -206,6 +211,10 @@ enum Phase {
     M6Rust,
     /// M6: Hearth reports a crash and restarts the demo service.
     M6Hearth,
+    // M7: the virtio-blk driver writes and reads a sector on a QEMU disk.
+    DriverBlock,
+    // M7: the driver exits after I/O, Hearth restarts it and I/O works again.
+    DriverRestart,
 }
 
 struct World {
@@ -310,6 +319,9 @@ impl World {
                 bench_start: 0,
                 woke_ok: false,
                 idle_seen: false,
+                dev_block: false,
+                dev_restart: false,
+                dev_restarted: false,
                 phase: Phase::None,
                 bench_gate: None,
                 wake_gate: 0,
@@ -1522,6 +1534,16 @@ pub fn setup_hearth_plain() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::None, "system/hearth.elf")
 }
 
+/// M7: Hearth plus the virtio-blk driver for the block I/O test.
+pub fn setup_driver_block() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::DriverBlock, "system/hearth.elf")
+}
+
+/// M7: Hearth plus the virtio-blk driver for the restart test.
+pub fn setup_driver_restart() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::DriverRestart, "system/hearth.elf")
+}
+
 /// Reports the end of a Task (last Weave exited or was killed) to its supervisor
 /// and logs a structured crash line (D85).
 pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc: u64) {
@@ -1669,10 +1691,18 @@ pub fn observe_write(text: &str) {
         "svc-start" => w.score.m6.svc_start = true,
         "svc-restarted" => w.score.m6.svc_restarted = true,
         "hearth: restarted hello" => w.score.m6.hearth_restarted = true,
+        "driver-block-ok" => w.score.dev_block = true,
+        "driver-restart-ok" => w.score.dev_restart = true,
+        "hearth: restarted virtio-blk" => w.score.dev_restarted = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
     }
-    if let Some(rest) = line.strip_prefix("hearth: crash report name=hello reason=page-fault pc=0x")
+    if line.starts_with("driver-bad") {
+        w.score.bad = true;
+    }
+    if w.score.phase == Phase::M6Hearth
+        && let Some(rest) =
+            line.strip_prefix("hearth: crash report name=hello reason=page-fault pc=0x")
     {
         let mut parts = rest.split(' ');
         let pc = parts
@@ -1687,7 +1717,8 @@ pub fn observe_write(text: &str) {
             _ => w.score.m6.bad = true,
         }
     }
-    if line.starts_with("hearth:")
+    if w.score.phase == Phase::M6Hearth
+        && line.starts_with("hearth:")
         && !line.starts_with("hearth: restarted ")
         && !line.starts_with("hearth: crash report ")
         && !line.starts_with("hearth: started ")
@@ -1748,6 +1779,8 @@ pub fn poll() -> Option<bool> {
                 && w.score.m6.spawns >= 2
                 && !w.score.m6.hearth_exited
         }
+        Phase::DriverBlock => w.score.dev_block,
+        Phase::DriverRestart => w.score.dev_block && w.score.dev_restart && w.score.dev_restarted,
     };
     if ok { Some(true) } else { None }
 }
@@ -2144,6 +2177,7 @@ fn dispatch(
         SYS_DEV_MMIO => sys_dev_mmio(world, task, a0, a1),
         SYS_DEV_IRQ => sys_dev_irq(world, task, a0, a1),
         SYS_DMA_ALLOC => sys_dma_alloc(world, task, a0, a1),
+        SYS_DEV_CONFIG => sys_dev_config(world, task, a0, a1, a2, a3),
         _ => ERR_UNKNOWN,
     };
     Outcome::Done(rc)
@@ -2503,6 +2537,52 @@ fn sys_dma_alloc(world: &mut World, task: u32, pages: u64, out_ptr: u64) -> u64 
         return rc;
     }
     va
+}
+
+/// `SYS_DEV_CONFIG`: copies a dword-aligned snapshot of the device config
+/// space into the caller's buffer so a driver can read PCI capabilities.
+fn sys_dev_config(
+    world: &mut World,
+    task: u32,
+    handle: u64,
+    offset: u64,
+    ptr: u64,
+    len: u64,
+) -> u64 {
+    let (object, _) = match world.tasks[task as usize]
+        .ledger
+        .lookup(Handle::from_raw(handle), rights(MMIO))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            if e == zelqa_ledger::Error::Denied {
+                note_denied(world);
+            }
+            return ledger_err(e);
+        }
+    };
+    if object.kind != ObjectKind::Device {
+        return ERR_BAD_HANDLE;
+    }
+    if len == 0 || len > 256 || !len.is_multiple_of(4) || !offset.is_multiple_of(4) {
+        return ERR_TOO_BIG;
+    }
+    if offset > u16::MAX as u64 || offset + len > zelqa_pci::CONFIG_SIZE as u64 {
+        return ERR_TOO_BIG;
+    }
+    if !paging::user_writable(ptr, len) {
+        return ERR_FAULT;
+    }
+    let mut buf = [0u8; 256];
+    if let Err(rc) =
+        devices::read_config(object.id as usize, offset as u16, &mut buf[..len as usize])
+    {
+        return rc;
+    }
+    match copy_to_user(ptr, &buf[..len as usize]) {
+        Ok(()) => len,
+        Err(rc) => rc,
+    }
 }
 
 fn sys_close(world: &mut World, task: u32, handle: u64) -> u64 {

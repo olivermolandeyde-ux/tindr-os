@@ -288,6 +288,24 @@ fn main() {
         "zelqa_manifest",
         manifest_rlib.to_string_lossy().into_owned(),
     );
+    let pci_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "zelqa_pci",
+        &root.join("crates/zelqa-pci/src/lib.rs"),
+        &[],
+    );
+    let virtio_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "zelqa_virtio",
+        &root.join("crates/zelqa-virtio/src/lib.rs"),
+        &[],
+    );
+    let pci_extern = ("zelqa_pci", pci_rlib.to_string_lossy().into_owned());
+    let virtio_extern = ("zelqa_virtio", virtio_rlib.to_string_lossy().into_owned());
 
     // C allocator shim: a static library with the C ABI for zelqa-alloc.
     let shim_src = root.join("userland/libc/src/alloc_shim.rs");
@@ -334,6 +352,13 @@ fn main() {
         "service.elf",
         std::slice::from_ref(&rt_extern),
     );
+    let virtio_blk = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/virtio-blk/main.rs"),
+        "virtio-blk.elf",
+        &[rt_extern.clone(), pci_extern.clone(), virtio_extern.clone()],
+    );
     let cprog = build_c_program(user_target, &manifest, &out_dir, &shim);
 
     // The initrd embedded in the kernel image.
@@ -342,8 +367,10 @@ fn main() {
     let c_bytes = read(&cprog);
     let rust_bytes = read(&rustprog);
     let service_bytes = read(&service);
+    let virtio_blk_bytes = read(&virtio_blk);
     let manifest_bytes =
         b"# Hello demo service\nname = hello\nprogram = services/hello.elf\nrestart = always\n";
+    let block_manifest_bytes = b"# Virtio block driver\nname = virtio-blk\nprogram = drivers/virtio-blk.elf\nkind = driver\nmatch = 1af4:1001\nrestart = always\n";
     let mut b = zelqa_initrd::Builder::new();
     b.add("system/hearth.elf", &hearth_bytes)
         .expect("hearth name");
@@ -354,6 +381,10 @@ fn main() {
         .expect("service name");
     b.add("services/hello.manifest", manifest_bytes)
         .expect("manifest name");
+    b.add("drivers/virtio-blk.elf", &virtio_blk_bytes)
+        .expect("virtio-blk name");
+    b.add("drivers/virtio-blk.manifest", block_manifest_bytes)
+        .expect("virtio-blk manifest name");
     let archive = b.finish().expect("initrd archive");
     std::fs::write(out_dir.join("initrd.img"), &archive).expect("write initrd.img");
 }

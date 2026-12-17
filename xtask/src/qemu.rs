@@ -24,6 +24,8 @@ pub struct Launch {
     /// Connect a serial port to stdout (false: the machine has no serial port at all on x86;
     /// on AArch64 the always-present PL011 is left unconnected).
     pub serial: bool,
+    /// Extra QEMU arguments (M7: the small raw disk for the driver tests).
+    pub extra_args: Vec<String>,
 }
 
 impl Launch {
@@ -63,6 +65,7 @@ impl Launch {
             c.arg("-qmp")
                 .arg(format!("unix:{},server=on,wait=off", q.display()));
         }
+        c.args(&self.extra_args);
         Ok(c)
     }
 }

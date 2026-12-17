@@ -169,3 +169,26 @@
   funksjoner) og AArch64 (2 funksjoner) under TCG; `cargo xtask check` =
   `check: OK`. `docs/milestones/m7.md`: T3 og T4 krysset av.
 - Neste: T5 drivermanifest (`kind`/`match`) og Hearth, deretter virtio-blk.
+
+## 2026-12-17 M7 T5–T7: drivermanifest, virtio-blk og restart
+- `zelqa-manifest` støtter `kind = service | driver` og `match = vendor:device`
+  (feilene `BadKind`, `BadMatch`, `MatchOnService`); Hearth starter drivere på
+  samme måte som tjenester og logger `hearth: started driver …` og
+  `hearth: restarted …`. `userland/rt` og `zelqa.h` har syscall 20–25
+  (`SYS_DEV_*`, `SYS_DEV_CONFIG`, `SYS_CLOSE`).
+- `userland/virtio-blk` driver `1af4:1001`/`1af4:1042`: PCI-kapabiliteter for
+  common/notify/device, moderne feature-forhandling (`VIRTIO_F_VERSION_1`),
+  split-virtqueue i én sammenhengende DMA-side, egen forespørsels-DMA-side,
+  skriv + les sektor 1 og sammenlikning. Den store ESP-disken hoppes over;
+  den 1 MiB store testdisken fra `xtask` brukes. Første instans skriver
+  `driver-block-ok` og avslutter med status 3; Hearth restarter den, og den
+  andre instansen skriver `driver-restart-ok`.
+- Feilsøking: QEMU-trace viste at forespørselen ble fullført (`status 0`),
+  men testen feilet straks fordi Hearth sin krasjrapport for hello satte
+  `m6.bad` også utenfor `M6Hearth`. Parsingen er nå avgrenset til
+  `Phase::M6Hearth`. Tidsgrensene for `driver-block`/`driver-restart` er 90 s
+  i `xtask` og 15 s i gjesten.
+- Bevis (TCG): `driver-block` PASS x86_64 11.9 s og AArch64 13.8 s;
+  `driver-restart` PASS x86_64 11.3 s og AArch64 16.4 s; `devices` og
+  `hearth` PASS på begge; `cargo xtask check` = `check: OK`.
+  `docs/milestones/m7.md` T5–T7 krysset av.

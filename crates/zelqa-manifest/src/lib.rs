@@ -7,6 +7,8 @@
 //! - `name` (required): ASCII letters, digits, `-` or `_`, at most 32 bytes.
 //! - `program` (required): an initrd path, at most 64 bytes, no `..`.
 //! - `restart` (optional): `always` (default) or `never`.
+//! - `kind` (optional): `service` (default) or `driver` (M7).
+//! - `match` (optional): `<vendor>:<device>` in hex, for drivers (M7).
 //!
 //! Unknown keys, duplicate keys, missing required keys and oversized input are
 //! refused. The parser never panics.
@@ -37,6 +39,9 @@ pub enum Error {
     BadName,
     BadProgram,
     BadRestart,
+    BadKind,
+    BadMatch,
+    MatchOnService,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,10 +51,25 @@ pub enum Restart {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Service,
+    Driver,
+}
+
+/// PCI ids a driver claims.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PciMatch {
+    pub vendor: u16,
+    pub device: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Manifest<'a> {
     pub name: &'a str,
     pub program: &'a str,
     pub restart: Restart,
+    pub kind: Kind,
+    pub pci: Option<PciMatch>,
 }
 
 fn trim(s: &str) -> &str {
@@ -99,6 +119,8 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest<'_>, Error> {
     let mut name: Option<&str> = None;
     let mut program: Option<&str> = None;
     let mut restart: Option<Restart> = None;
+    let mut kind: Option<Kind> = None;
+    let mut pci: Option<PciMatch> = None;
     let mut lines = 0usize;
     for raw in text.lines() {
         lines += 1;
@@ -143,15 +165,54 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest<'_>, Error> {
                     _ => return Err(Error::BadRestart),
                 });
             }
+            "kind" => {
+                if kind.is_some() {
+                    return Err(Error::DuplicateKey);
+                }
+                kind = Some(match value {
+                    "service" => Kind::Service,
+                    "driver" => Kind::Driver,
+                    _ => return Err(Error::BadKind),
+                });
+            }
+            "match" => {
+                if pci.is_some() {
+                    return Err(Error::DuplicateKey);
+                }
+                pci = Some(parse_match(value)?);
+            }
             _ => return Err(Error::UnknownKey),
         }
     }
     let name = name.ok_or(Error::MissingName)?;
     let program = program.ok_or(Error::MissingProgram)?;
+    let kind = kind.unwrap_or(Kind::Service);
+    if pci.is_some() && kind != Kind::Driver {
+        return Err(Error::MatchOnService);
+    }
     Ok(Manifest {
         name,
         program,
         restart: restart.unwrap_or(Restart::Always),
+        kind,
+        pci,
+    })
+}
+
+/// Parses `<vendor>:<device>` with 1 to 4 hex digits each.
+fn parse_match(value: &str) -> Result<PciMatch, Error> {
+    let Some((vendor, device)) = value.split_once(':') else {
+        return Err(Error::BadMatch);
+    };
+    let parse = |s: &str| -> Result<u16, Error> {
+        if s.is_empty() || s.len() > 4 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Error::BadMatch);
+        }
+        u16::from_str_radix(s, 16).map_err(|_| Error::BadMatch)
+    };
+    Ok(PciMatch {
+        vendor: parse(vendor)?,
+        device: parse(device)?,
     })
 }
 
@@ -170,6 +231,31 @@ mod tests {
         assert_eq!(m.name, "hello");
         assert_eq!(m.program, "services/hello.elf");
         assert_eq!(m.restart, Restart::Never);
+        assert_eq!(m.kind, Kind::Service);
+        assert!(m.pci.is_none());
+    }
+
+    #[test]
+    fn parses_a_driver_manifest_with_a_pci_match() {
+        let m = parse(
+            b"name = virtio-blk\nprogram = drivers/virtio-blk.elf\nkind = driver\nmatch = 1af4:1001\n",
+        )
+        .unwrap();
+        assert_eq!(m.kind, Kind::Driver);
+        assert_eq!(
+            m.pci,
+            Some(PciMatch {
+                vendor: 0x1af4,
+                device: 0x1001
+            })
+        );
+        assert_eq!(m.restart, Restart::Always);
+        assert_eq!(
+            parse(b"name = a\nprogram = a\nkind = driver\n")
+                .unwrap()
+                .pci,
+            None
+        );
     }
 
     #[test]
@@ -219,6 +305,27 @@ mod tests {
         );
         assert_eq!(parse(&[0xff, 0xfe]).unwrap_err(), Error::NotUtf8);
         assert_eq!(parse(&[b' '; MAX_BYTES + 1]).unwrap_err(), Error::TooBig);
+        assert_eq!(
+            parse(b"name = a\nprogram = a\nkind = kernel\n").unwrap_err(),
+            Error::BadKind
+        );
+        assert_eq!(
+            parse(b"name = a\nprogram = a\nmatch = 1af4:1001\n").unwrap_err(),
+            Error::MatchOnService
+        );
+        for bad in [
+            "1af4",
+            "1af4:",
+            ":1001",
+            "1af4:10011",
+            "zzzz:1001",
+            "1af4:1001:0",
+        ] {
+            let mut m = String::from("name = a\nprogram = a\nkind = driver\nmatch = ");
+            m.push_str(bad);
+            m.push('\n');
+            assert_eq!(parse(m.as_bytes()).unwrap_err(), Error::BadMatch, "{bad}");
+        }
         let mut many = String::from("name = a\nprogram = a\n");
         for _ in 0..MAX_LINES {
             many.push('\n');

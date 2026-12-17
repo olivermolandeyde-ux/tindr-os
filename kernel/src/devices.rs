@@ -462,6 +462,34 @@ pub fn alloc_dma(task: u32, space: usize, pages: u64) -> Result<(u64, u64), u64>
     Ok((va, pa))
 }
 
+/// Reads `out.len()` bytes of device `index`'s PCI config space starting at
+/// `offset` (both 4-byte aligned). Used by user-space drivers for capability
+/// discovery (M7 T6).
+pub fn read_config(index: usize, offset: u16, out: &mut [u8]) -> Result<(), u64> {
+    if !offset.is_multiple_of(4) || !out.len().is_multiple_of(4) {
+        return Err(ERR_FAULT);
+    }
+    let end = usize::from(offset)
+        .checked_add(out.len())
+        .ok_or(ERR_FAULT)?;
+    if end > zelqa_pci::CONFIG_SIZE {
+        return Err(ERR_TOO_BIG);
+    }
+    let cfg = {
+        let st = DEV.lock();
+        match st.devs.get(index).filter(|d| d.live) {
+            Some(d) => d.cfg,
+            None => return Err(ERR_NOT_FOUND),
+        }
+    };
+    let (chunks, _) = out.as_chunks_mut::<4>();
+    for (i, chunk) in chunks.iter_mut().enumerate() {
+        let word = cfg_read32(cfg + u64::from(offset) + (i as u64) * 4);
+        *chunk = word.to_le_bytes();
+    }
+    Ok(())
+}
+
 /// Unmaps one mapping of `task` by its user address and frees its DMA frames,
 /// used when a later syscall step fails after the mapping was installed.
 pub fn free_map(task: u32, space: usize, va: u64) {

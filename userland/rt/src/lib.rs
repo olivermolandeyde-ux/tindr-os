@@ -25,8 +25,19 @@ pub const SYS_HEAP_GROW: u64 = 16;
 pub const SYS_INITRD_LIST: u64 = 17;
 pub const SYS_INITRD_READ: u64 = 18;
 pub const SYS_SPAWN: u64 = 19;
+pub const SYS_DEV_LIST: u64 = 20;
+pub const SYS_DEV_OPEN: u64 = 21;
+pub const SYS_DEV_MMIO: u64 = 22;
+pub const SYS_DEV_IRQ: u64 = 23;
+pub const SYS_DMA_ALLOC: u64 = 24;
+pub const SYS_DEV_CONFIG: u64 = 25;
+pub const SYS_CLOSE: u64 = 12;
 pub const ERR_NOMEM: u64 = u64::MAX - 4;
+pub const ERR_BUSY: u64 = u64::MAX - 5;
+pub const ERR_NOT_FOUND: u64 = u64::MAX - 6;
 pub const ERR_TOO_BIG: u64 = u64::MAX - 8;
+pub const ERR_DENIED: u64 = u64::MAX - 2;
+pub const ERR_FAULT: u64 = u64::MAX - 1;
 
 #[cfg(target_arch = "x86_64")]
 pub fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
@@ -132,6 +143,116 @@ pub fn spawn(name: &str, supervisor: u64, arg0: u64) -> u64 {
         supervisor,
         arg0,
     )
+}
+
+/// Bytes in one `SYS_DEV_LIST` record (M7).
+pub const DEV_RECORD_BYTES: usize = 64;
+
+/// One PCI function from the kernel's device table.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DevInfo {
+    pub vendor: u16,
+    pub device: u16,
+    pub bus: u8,
+    pub dev: u8,
+    pub func: u8,
+    pub class: u8,
+    pub subclass: u8,
+    pub prog_if: u8,
+    pub nbars: u8,
+    pub owned: bool,
+    pub segment: u16,
+    pub bar_sizes: [u64; 6],
+}
+
+impl DevInfo {
+    pub fn from_record(rec: &[u8; DEV_RECORD_BYTES]) -> Self {
+        let u16_at = |off: usize| u16::from_le_bytes([rec[off], rec[off + 1]]);
+        let u64_at = |off: usize| {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&rec[off..off + 8]);
+            u64::from_le_bytes(b)
+        };
+        let mut bar_sizes = [0u64; 6];
+        for (i, slot) in bar_sizes.iter_mut().enumerate() {
+            *slot = u64_at(16 + i * 8);
+        }
+        Self {
+            vendor: u16_at(0),
+            device: u16_at(2),
+            bus: rec[4],
+            dev: rec[5],
+            func: rec[6],
+            class: rec[7],
+            subclass: rec[8],
+            prog_if: rec[9],
+            nbars: rec[10],
+            owned: rec[11] != 0,
+            segment: u16_at(12),
+            bar_sizes,
+        }
+    }
+}
+
+/// Lists PCI function `index` into `info`; returns 0 on success or an error.
+pub fn dev_list(index: u64, info: &mut DevInfo) -> u64 {
+    let mut rec = [0u8; DEV_RECORD_BYTES];
+    let rc = syscall(
+        SYS_DEV_LIST,
+        index,
+        rec.as_mut_ptr() as u64,
+        rec.len() as u64,
+        0,
+    );
+    if rc == DEV_RECORD_BYTES as u64 {
+        *info = DevInfo::from_record(&rec);
+        0
+    } else {
+        rc
+    }
+}
+
+/// Opens PCI function `index` after checking vendor and device ids.
+pub fn dev_open(index: u64, vendor: u16, device: u16) -> u64 {
+    syscall(
+        SYS_DEV_OPEN,
+        index,
+        u64::from(vendor),
+        u64::from(device),
+        0,
+    )
+}
+
+/// Maps BAR `bar` of an opened device; returns the user virtual address.
+pub fn dev_mmio(handle: u64, bar: u64) -> u64 {
+    syscall(SYS_DEV_MMIO, handle, bar, 0, 0)
+}
+
+/// Binds the device interrupt to `gate`. Returns 0 or an error.
+pub fn dev_irq(handle: u64, gate: u64) -> u64 {
+    syscall(SYS_DEV_IRQ, handle, gate, 0, 0)
+}
+
+/// Allocates `pages` contiguous zeroed DMA pages mapped into this Task.
+/// Returns the user address and stores the physical address in `phys`.
+pub fn dma_alloc(pages: u64, phys: &mut u64) -> u64 {
+    syscall(SYS_DMA_ALLOC, pages, phys as *mut u64 as u64, 0, 0)
+}
+
+/// Reads a dword-aligned snapshot of the opened device's PCI config space.
+pub fn dev_config(handle: u64, offset: u64, buf: &mut [u8]) -> u64 {
+    syscall(
+        SYS_DEV_CONFIG,
+        handle,
+        offset,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    )
+}
+
+/// Closes a handle.
+pub fn close(handle: u64) -> u64 {
+    syscall(SYS_CLOSE, handle, 0, 0, 0)
 }
 
 struct SysGrow;

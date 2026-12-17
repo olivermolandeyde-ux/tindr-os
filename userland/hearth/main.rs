@@ -13,7 +13,7 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use zelqa_manifest::{Manifest, Restart};
+use zelqa_manifest::{Kind, Manifest, PciMatch, Restart};
 use zelqa_sched::{
     EVENT_EXIT, EVENT_KILL, KILL_PAGE_FAULT, KILL_UNDEFINED, TaskEvent, TASK_EVENT_BYTES,
 };
@@ -24,6 +24,10 @@ struct Service {
     name: String,
     program: String,
     restart: Restart,
+    /// `Service` or `Driver` (M7). Drivers are supervised like services.
+    kind: Kind,
+    /// PCI ids a driver claims, for logs.
+    pci: Option<PciMatch>,
     attempt: u32,
     task: Option<u64>,
 }
@@ -65,6 +69,8 @@ fn read_manifest(path: &str, services: &mut Vec<Service>) -> bool {
         name,
         program,
         restart,
+        kind,
+        pci,
     } = manifest;
     if services.iter().any(|s| s.name == name) {
         zelqa_rt::say(&format!("hearth: duplicate service {name}\n"));
@@ -78,6 +84,8 @@ fn read_manifest(path: &str, services: &mut Vec<Service>) -> bool {
         name: String::from(name),
         program: String::from(program),
         restart,
+        kind,
+        pci,
         attempt: 0,
         task: None,
     });
@@ -120,10 +128,20 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
     }
     for svc in services.iter_mut() {
         if start_service(svc, gate) {
-            zelqa_rt::say(&format!(
-                "hearth: started {} attempt {}\n",
-                svc.name, svc.attempt
-            ));
+            match (svc.kind, svc.pci) {
+                (Kind::Driver, Some(pci)) => zelqa_rt::say(&format!(
+                    "hearth: started driver {} attempt {} match {:04x}:{:04x}\n",
+                    svc.name, svc.attempt, pci.vendor, pci.device
+                )),
+                (Kind::Driver, None) => zelqa_rt::say(&format!(
+                    "hearth: started driver {} attempt {}\n",
+                    svc.name, svc.attempt
+                )),
+                _ => zelqa_rt::say(&format!(
+                    "hearth: started {} attempt {}\n",
+                    svc.name, svc.attempt
+                )),
+            }
         }
     }
     let mut evbuf = [0u8; TASK_EVENT_BYTES];

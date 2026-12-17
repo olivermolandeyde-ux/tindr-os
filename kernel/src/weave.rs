@@ -1513,11 +1513,8 @@ fn test_done() -> Option<bool> {
             }
         }
         TestKind::M6 => {
-            if elapsed >= 5000 {
-                Some(false)
-            } else {
-                None
-            }
+            // M7 driver tests include several user processes and disk I/O under TCG.
+            if elapsed >= 15000 { Some(false) } else { None }
         }
     }
 }
@@ -1948,6 +1945,22 @@ pub fn test_rust() -> Result<(), &'static str> {
 pub fn test_hearth() -> Result<(), &'static str> {
     init()?;
     let born = crate::ipc::setup_hearth()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// M7: the virtio-blk driver writes and reads a sector on a QEMU disk.
+pub fn test_driver_block() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_driver_block()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// M7: the driver exits after I/O; Hearth restarts it and I/O works again.
+pub fn test_driver_restart() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_driver_restart()?;
     spawn_born(&born)?;
     run_test(TestKind::M6)
 }
