@@ -304,3 +304,15 @@
 - Full suite på nytt: x86-64 `all 54 QEMU test runs passed` (EXIT:0), AArch64
   `all 56 QEMU test runs passed` (EXIT:0). Rapport i `docs/reports/m8.md`;
   uavhengig vurdering gjenstår.
+
+## 2026-12-17 M8 audit-rettinger
+- Første M8-audit ga under 5 på ni oppgaver: cache ikke i bruk, manglende
+  flush før superblokk, GPT-header-panikk, manglende rename/FAT12/FAT32/VFS-
+  integrasjon og tynne QEMU-bevis. Rettet i `2192beb`: `BlockCache<8>` på heap
+  brukes av `FileSystem`; `flush` før superblokk; strømbrudd-test med forsinket
+  flushing, torn skriving og rekkeføljekontroll over 50 runder; GPT-header
+  buffer 512 og størrelsesvalidering; `rename` innen samme katalog og vern mot
+  å skrive over katalog; FAT12/FAT32/underkatalog-tester; `fs_smoke` bruker
+  `Vfs`; `selftest_quick` kjører 50 strømbrudd, GPT og FAT16 i QEMU; bruker-
+  stakken 512 KiB. `cargo test -p zelqa-fs` = 16/16; full suite x86-64 54 og
+  AArch64 56 grønne (EXIT:0); `cargo xtask check` OK.
