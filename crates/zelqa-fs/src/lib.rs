@@ -2,6 +2,15 @@
 //! ZelqaFS on-disk primitives: block device, checksums, superblock and cache (M8).
 #![no_std]
 
+extern crate alloc;
+
+mod fs;
+pub use fs::*;
+mod gpt;
+pub use gpt::*;
+mod fat;
+pub use fat::*;
+
 #[cfg(test)]
 extern crate std;
 
@@ -35,6 +44,18 @@ pub trait BlockDevice {
     fn write_block(&mut self, block: u64, data: &[u8; BLOCK_SIZE]) -> Result<(), Error>;
     /// Flush completed writes to stable storage.
     fn flush(&mut self) -> Result<(), Error>;
+}
+
+impl<D: BlockDevice + ?Sized> BlockDevice for &mut D {
+    fn read_block(&mut self, block: u64, out: &mut [u8; BLOCK_SIZE]) -> Result<(), Error> {
+        (**self).read_block(block, out)
+    }
+    fn write_block(&mut self, block: u64, data: &[u8; BLOCK_SIZE]) -> Result<(), Error> {
+        (**self).write_block(block, data)
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        (**self).flush()
+    }
 }
 
 /// Standard CRC-32 (IEEE, polynomial 0xEDB88320).
@@ -319,5 +340,151 @@ mod tests {
         assert_eq!(cache.read(&mut dev, 2).unwrap()[0], 0xAB);
         cache.invalidate_all();
         assert_eq!(cache.read(&mut dev, 2).unwrap()[0], 0xAB);
+    }
+    struct Disk {
+        data: alloc::vec::Vec<u8>,
+        writes: u64,
+        fail_at: Option<u64>,
+    }
+
+    impl Disk {
+        fn new(blocks: usize) -> Self {
+            Self {
+                data: alloc::vec![0u8; blocks * BLOCK_SIZE],
+                writes: 0,
+                fail_at: None,
+            }
+        }
+    }
+
+    impl BlockDevice for Disk {
+        fn read_block(&mut self, block: u64, out: &mut [u8; BLOCK_SIZE]) -> Result<(), Error> {
+            let start = block as usize * BLOCK_SIZE;
+            if start + BLOCK_SIZE > self.data.len() {
+                return Err(Error::Io);
+            }
+            out.copy_from_slice(&self.data[start..start + BLOCK_SIZE]);
+            Ok(())
+        }
+        fn write_block(&mut self, block: u64, data: &[u8; BLOCK_SIZE]) -> Result<(), Error> {
+            let start = block as usize * BLOCK_SIZE;
+            if start + BLOCK_SIZE > self.data.len() {
+                return Err(Error::Io);
+            }
+            self.writes += 1;
+            if self.fail_at == Some(self.writes) {
+                self.fail_at = None;
+                // Torn write: only the first half reaches the medium.
+                let half = BLOCK_SIZE / 2;
+                self.data[start..start + half].copy_from_slice(&data[..half]);
+                return Err(Error::Io);
+            }
+            self.data[start..start + BLOCK_SIZE].copy_from_slice(data);
+            Ok(())
+        }
+        fn flush(&mut self) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn cow_files_dirs_utf8_and_delete() {
+        use alloc::vec::Vec;
+        let mut fs = FileSystem::format(Disk::new(2048)).unwrap();
+        fs.create_dir("/docs").unwrap();
+        fs.create_dir("/docs/norsk").unwrap();
+        let payload: Vec<u8> = (0..9000u32).map(|i| (i % 251) as u8).collect();
+        fs.write_file("/docs/norsk/blåbærsyltetøy.txt", &payload)
+            .unwrap();
+        assert_eq!(
+            fs.read_file("/docs/norsk/blåbærsyltetøy.txt").unwrap(),
+            payload
+        );
+        assert_eq!(
+            fs.stat("/docs/norsk/blåbærsyltetøy.txt").unwrap().size,
+            9000
+        );
+        let entries = fs.list("/docs/norsk").unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "blåbærsyltetøy.txt");
+        // Replacing a file keeps the old blocks for snapshots.
+        fs.snapshot().unwrap();
+        fs.write_file("/docs/norsk/blåbærsyltetøy.txt", b"new")
+            .unwrap();
+        assert_eq!(
+            fs.read_file("/docs/norsk/blåbærsyltetøy.txt").unwrap(),
+            b"new"
+        );
+        assert!(fs.rollback().unwrap());
+        assert_eq!(
+            fs.read_file("/docs/norsk/blåbærsyltetøy.txt").unwrap(),
+            payload
+        );
+        // Non-empty directory removal is refused.
+        assert!(fs.remove("/docs").is_err());
+        fs.remove("/docs/norsk/blåbærsyltetøy.txt").unwrap();
+        assert!(fs.list("/docs/norsk").unwrap().is_empty());
+        fs.remove("/docs/norsk").unwrap();
+        assert!(fs.remove("/docs").is_ok());
+    }
+
+    #[test]
+    fn ten_thousand_files_roundtrip() {
+        // 10 000 creates need about 4 blocks each plus the header area.
+        let mut fs = FileSystem::format(Disk::new(50_000)).unwrap();
+        for i in 0..10_000u32 {
+            let name = alloc::format!("/fil-{:05}.txt", i);
+            fs.write_file(&name, alloc::format!("innhold {}", i).as_bytes())
+                .unwrap();
+        }
+        let entries = fs.list("/").unwrap();
+        assert_eq!(entries.len(), 10_000);
+        for i in (0..10_000u32).step_by(997) {
+            let path = alloc::format!("/fil-{:05}.txt", i);
+            assert_eq!(
+                fs.read_file(&path).unwrap(),
+                alloc::format!("innhold {}", i).as_bytes()
+            );
+        }
+        for i in (0..10_000u32).step_by(1000) {
+            let path = alloc::format!("/fil-{:05}.txt", i);
+            fs.remove(&path).unwrap();
+        }
+        assert_eq!(fs.list("/").unwrap().len(), 9_990);
+    }
+
+    #[test]
+    fn fifty_power_cuts_never_corrupt() {
+        use alloc::vec::Vec;
+        let before: Vec<u8> = (0..5000u32).map(|i| (i % 97) as u8).collect();
+        for round in 0..50u64 {
+            let mut disk = Disk::new(2048);
+            {
+                let mut fs = FileSystem::format(&mut disk).unwrap();
+                fs.write_file("/base", &before).unwrap();
+                fs.write_file("/annet", b"stabil").unwrap();
+            }
+            let fail_at = 1 + (round % 6);
+            disk.writes = 0;
+            disk.fail_at = Some(fail_at);
+            {
+                let mut fs = FileSystem::mount(&mut disk).unwrap();
+                let result = fs.write_file("/ny", b"ny verdi");
+                if result.is_err() {
+                    // Drop the mounted view and reload from the same medium.
+                }
+            }
+            disk.fail_at = None;
+            let mut fs = FileSystem::mount(&mut disk).unwrap();
+            assert_eq!(fs.read_file("/base").unwrap(), before);
+            assert_eq!(fs.read_file("/annet").unwrap(), b"stabil");
+            match fs.read_file("/ny") {
+                Ok(value) => assert_eq!(value, b"ny verdi"),
+                Err(_) => assert!(fs.list("/").unwrap().iter().all(|e| e.name != "ny")),
+            }
+            fs.write_file("/recovered", b"ok").unwrap();
+            assert_eq!(fs.read_file("/recovered").unwrap(), b"ok");
+            assert_eq!(fs.read_file("/base").unwrap(), before);
+        }
     }
 }

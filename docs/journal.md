@@ -287,3 +287,8 @@
 - `crates/zelqa-fs` opprettet: 4096-byte `BlockDevice`, CRC32, `Superblock`
   med to kopier/CRC og `BlockCache`. Host-tester for CRC32, superblokk,
   korrupsjon og cache. Neste: COW-blokklager og strømbruddssimulering.
+
+- M8 T2–T6: COW-filsystem i `zelqa-fs` med inoder, 256-bøtte hash-kataloger,
+  fil-API, snapshot/tilbakerulling, 10 000 filer og 50 strømbrudd (torn
+  skriving) i host-tester; GPT-parser med CRC32 og FAT12/16/32-leser.
+  `cargo test -p zelqa-fs` = 11/11 grønne.

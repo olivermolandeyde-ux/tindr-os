@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Read-only FAT12/16/32 image reader (M8).
+use crate::Error;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+/// A parsed FAT volume backed by a byte slice (usually a partition from GPT).
+#[derive(Debug)]
+pub struct Fat<'a> {
+    data: &'a [u8],
+    bytes_per_cluster: usize,
+    fat_offset: usize,
+    root_offset: usize,
+    root_entries: usize,
+    data_offset: usize,
+    cluster_count: usize,
+}
+
+/// One directory entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FatEntry {
+    /// 8.3 name, trimmed.
+    pub name: String,
+    /// True for directories.
+    pub is_dir: bool,
+    /// First cluster.
+    pub cluster: u32,
+    /// File size in bytes.
+    pub size: u32,
+}
+
+impl<'a> Fat<'a> {
+    /// Parse a FAT12/16/32 boot sector and superblock fields.
+    pub fn new(data: &'a [u8]) -> Result<Self, Error> {
+        if data.len() < 512 || data[510] != 0x55 || data[511] != 0xAA {
+            return Err(Error::BadFormat);
+        }
+        let bps = u16::from_le_bytes([data[11], data[12]]) as usize;
+        let spc = data[13] as usize;
+        let reserved = u16::from_le_bytes([data[14], data[15]]) as usize;
+        let fats = data[16] as usize;
+        let root_entries = u16::from_le_bytes([data[17], data[18]]) as usize;
+        let total = {
+            let small = u16::from_le_bytes([data[19], data[20]]) as usize;
+            if small != 0 {
+                small
+            } else {
+                u32::from_le_bytes(data[32..36].try_into().unwrap()) as usize
+            }
+        };
+        let fat_size = {
+            let small = u16::from_le_bytes([data[22], data[23]]) as usize;
+            if small != 0 {
+                small
+            } else {
+                u32::from_le_bytes(data[36..40].try_into().unwrap()) as usize
+            }
+        };
+        if !(512..=4096).contains(&bps)
+            || !bps.is_power_of_two()
+            || spc == 0
+            || !spc.is_power_of_two()
+            || fats == 0
+            || reserved == 0
+            || fat_size == 0
+        {
+            return Err(Error::BadFormat);
+        }
+        let bytes_per_cluster = bps * spc;
+        let fat_offset = reserved * bps;
+        let root_offset = fat_offset + fats * fat_size * bps;
+        let root_bytes = root_entries * 32;
+        let data_offset = root_offset + root_bytes;
+        let data_sectors = total
+            .checked_sub(data_offset / bps)
+            .ok_or(Error::BadFormat)?;
+        let cluster_count = data_sectors / spc;
+        if cluster_count == 0
+            || data_offset > data.len()
+            || fat_offset + fat_size * bps > data.len()
+        {
+            return Err(Error::BadFormat);
+        }
+        Ok(Self {
+            data,
+            bytes_per_cluster,
+            fat_offset,
+            root_offset,
+            root_entries,
+            data_offset,
+            cluster_count,
+        })
+    }
+
+    fn fat_bits(&self) -> u32 {
+        if self.cluster_count < 4085 {
+            12
+        } else if self.cluster_count < 65_525 {
+            16
+        } else {
+            32
+        }
+    }
+
+    fn next_cluster(&self, cluster: u32) -> Result<u32, Error> {
+        let ci = cluster as usize;
+        if ci < 2 || ci >= self.cluster_count + 2 {
+            return Err(Error::Corrupt);
+        }
+        let value = match self.fat_bits() {
+            12 => {
+                let off = self.fat_offset + ci + ci / 2;
+                if off + 2 > self.data.len() {
+                    return Err(Error::Corrupt);
+                }
+                let raw = u16::from_le_bytes([self.data[off], self.data[off + 1]]) as u32;
+                if ci & 1 == 0 { raw & 0x0FFF } else { raw >> 4 }
+            }
+            16 => {
+                let off = self.fat_offset + ci * 2;
+                if off + 2 > self.data.len() {
+                    return Err(Error::Corrupt);
+                }
+                u16::from_le_bytes([self.data[off], self.data[off + 1]]) as u32
+            }
+            _ => {
+                let off = self.fat_offset + ci * 4;
+                if off + 4 > self.data.len() {
+                    return Err(Error::Corrupt);
+                }
+                u32::from_le_bytes(self.data[off..off + 4].try_into().unwrap()) & 0x0FFF_FFFF
+            }
+        };
+        let end = match self.fat_bits() {
+            12 => 0x0FF8,
+            16 => 0xFFF8,
+            _ => 0x0FFF_FFF8,
+        };
+        if value >= end {
+            Ok(0)
+        } else if value < 2 {
+            Err(Error::Corrupt)
+        } else {
+            Ok(value)
+        }
+    }
+
+    /// Read the raw directory table of the root directory.
+    pub fn root_entries(&self) -> Result<Vec<FatEntry>, Error> {
+        if self.fat_bits() == 32 {
+            let root_cluster =
+                u32::from_le_bytes(self.data[44..48].try_into().unwrap()) & 0x0FFF_FFFF;
+            self.read_directory(root_cluster)
+        } else {
+            let end = (self.root_offset + self.root_entries * 32).min(self.data.len());
+            Ok(self.parse_dir(&self.data[self.root_offset..end])?)
+        }
+    }
+
+    /// Read a directory by first cluster.
+    pub fn read_directory(&self, cluster: u32) -> Result<Vec<FatEntry>, Error> {
+        let mut bytes = Vec::new();
+        let mut current = cluster;
+        let mut guard = 0;
+        while current != 0 {
+            guard += 1;
+            if guard > self.cluster_count + 2 {
+                return Err(Error::Corrupt);
+            }
+            let start = self.cluster_offset(current)?;
+            bytes.extend_from_slice(&self.data[start..start + self.bytes_per_cluster]);
+            current = self.next_cluster(current)?;
+        }
+        self.parse_dir(&bytes)
+    }
+
+    fn parse_dir(&self, bytes: &[u8]) -> Result<Vec<FatEntry>, Error> {
+        let mut out = Vec::new();
+        for raw in bytes.chunks_exact(32) {
+            if raw[0] == 0 {
+                break;
+            }
+            if raw[0] == 0xE5 || raw[11] == 0x0F {
+                continue;
+            }
+            let attr = raw[11];
+            if attr & 0x08 != 0 {
+                // Volume label.
+                continue;
+            }
+            let mut base = String::new();
+            for &b in &raw[0..8] {
+                if b == b' ' {
+                    break;
+                }
+                base.push((b as char).to_ascii_uppercase());
+            }
+            let mut ext = String::new();
+            for &b in &raw[8..11] {
+                if b == b' ' {
+                    break;
+                }
+                ext.push((b as char).to_ascii_uppercase());
+            }
+            let name = if ext.is_empty() {
+                base
+            } else {
+                let mut n = base;
+                n.push('.');
+                n.push_str(&ext);
+                n
+            };
+            let hi = u16::from_le_bytes([raw[20], raw[21]]) as u32;
+            let lo = u16::from_le_bytes([raw[26], raw[27]]) as u32;
+            out.push(FatEntry {
+                name,
+                is_dir: attr & 0x10 != 0,
+                cluster: (hi << 16) | lo,
+                size: u32::from_le_bytes(raw[28..32].try_into().unwrap()),
+            });
+        }
+        Ok(out)
+    }
+
+    fn cluster_offset(&self, cluster: u32) -> Result<usize, Error> {
+        let ci = cluster as usize;
+        if ci < 2 || ci >= self.cluster_count + 2 {
+            return Err(Error::Corrupt);
+        }
+        let off = self.data_offset + (ci - 2) * self.bytes_per_cluster;
+        if off + self.bytes_per_cluster > self.data.len() {
+            return Err(Error::Corrupt);
+        }
+        Ok(off)
+    }
+
+    /// Read a file's content from its directory entry.
+    pub fn read_file(&self, entry: &FatEntry) -> Result<Vec<u8>, Error> {
+        if entry.is_dir {
+            return Err(Error::BadFormat);
+        }
+        let mut out = Vec::new();
+        let mut current = entry.cluster;
+        let mut guard = 0;
+        while current != 0 && out.len() < entry.size as usize {
+            guard += 1;
+            if guard > self.cluster_count + 2 {
+                return Err(Error::Corrupt);
+            }
+            let start = self.cluster_offset(current)?;
+            out.extend_from_slice(&self.data[start..start + self.bytes_per_cluster]);
+            current = self.next_cluster(current)?;
+        }
+        out.truncate(entry.size as usize);
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    fn fat16_image() -> Vec<u8> {
+        // 512-byte sectors, 1 sector per cluster, 2 FATs, 1 reserved sector,
+        // 1 sector per FAT, 16 root entries, total 8 clusters.
+        let mut img = vec![0u8; 512 * 16];
+        img[11..13].copy_from_slice(&512u16.to_le_bytes());
+        img[13] = 1;
+        img[14..16].copy_from_slice(&1u16.to_le_bytes());
+        img[16] = 2;
+        img[17..19].copy_from_slice(&16u16.to_le_bytes());
+        img[19..21].copy_from_slice(&16u16.to_le_bytes());
+        img[22..24].copy_from_slice(&1u16.to_le_bytes());
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        let fat = 512usize;
+        let root = 512 * 3;
+        let data = 512 * 4;
+        // Cluster 2 ends the file.
+        img[fat + 2 * 2..fat + 2 * 2 + 2].copy_from_slice(&0xFFFFu16.to_le_bytes());
+        // Root entry HELLO.TXT -> cluster 2, 5 bytes.
+        let e = root;
+        img[e..e + 8].copy_from_slice(b"HELLO   ");
+        img[e + 8..e + 11].copy_from_slice(b"TXT");
+        img[e + 26..e + 28].copy_from_slice(&2u16.to_le_bytes());
+        img[e + 28..e + 32].copy_from_slice(&5u32.to_le_bytes());
+        // Data cluster 2.
+        img[data..data + 5].copy_from_slice(b"hei!\n");
+        img
+    }
+
+    #[test]
+    fn reads_fat16_root_and_file() {
+        let img = fat16_image();
+        let fat = Fat::new(&img).unwrap();
+        let entries = fat.root_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "HELLO.TXT");
+        assert_eq!(entries[0].size, 5);
+        assert_eq!(fat.read_file(&entries[0]).unwrap(), b"hei!\n");
+    }
+
+    #[test]
+    fn rejects_bad_boot_sector() {
+        let mut img = fat16_image();
+        img[510] = 0;
+        assert!(Fat::new(&img).is_err());
+    }
+}

@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Copy-on-write ZelqaFS: inodes, hashed directories, files and snapshots (M8).
+use crate::{BLOCK_SIZE, BlockDevice, Error, Superblock, VERSION, crc32};
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+/// Content bytes per checked block (trailing 4 bytes hold the CRC32).
+pub const BLOCK_DATA: usize = BLOCK_SIZE - 4;
+/// File inode kind.
+pub const KIND_FILE: u8 = 1;
+/// Directory inode kind.
+pub const KIND_DIR: u8 = 2;
+const INODE_MAGIC: [u8; 4] = *b"INOD";
+const BUCKETS: usize = 256;
+const SLOT_SIZE: usize = 56;
+const SLOTS_PER_BUCKET: usize = (BLOCK_SIZE - 4) / SLOT_SIZE;
+const NAME_MAX: usize = 47;
+const DIR_TABLE_OFF: usize = 32;
+const DATA_TABLE_OFF: usize = 32;
+/// Maximum file size supported by the direct block table.
+pub const MAX_FILE_SIZE: u64 = ((BLOCK_SIZE - DATA_TABLE_OFF) / 8 * BLOCK_DATA) as u64;
+
+/// One directory entry returned by `list` or `stat`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirEntry {
+    /// File or directory name.
+    pub name: String,
+    /// Inode block number.
+    pub inode: u64,
+    /// `KIND_FILE` or `KIND_DIR`.
+    pub kind: u8,
+    /// Size in bytes (0 for directories).
+    pub size: u64,
+}
+
+fn encode_checked(content: &[u8]) -> [u8; BLOCK_SIZE] {
+    let mut block = [0u8; BLOCK_SIZE];
+    let n = content.len().min(BLOCK_DATA);
+    block[..n].copy_from_slice(&content[..n]);
+    let check = crc32(&block[..BLOCK_DATA]);
+    block[BLOCK_DATA..].copy_from_slice(&check.to_le_bytes());
+    block
+}
+
+fn verify_checked(block: &[u8; BLOCK_SIZE]) -> Result<(), Error> {
+    let want = u32::from_le_bytes(block[BLOCK_DATA..].try_into().unwrap());
+    if crc32(&block[..BLOCK_DATA]) != want {
+        return Err(Error::Corrupt);
+    }
+    Ok(())
+}
+
+fn fnv1a(name: &str) -> usize {
+    let mut hash = 0x811c_9dc5u32;
+    for byte in name.as_bytes() {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    (hash as usize) % BUCKETS
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= NAME_MAX && !name.contains('/') && name != "." && name != ".."
+}
+
+/// A mounted or newly formatted ZelqaFS instance.
+pub struct FileSystem<D: BlockDevice> {
+    dev: D,
+    sb: Superblock,
+}
+
+impl<D: BlockDevice> core::fmt::Debug for FileSystem<D> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FileSystem").field("sb", &self.sb).finish()
+    }
+}
+
+impl<D: BlockDevice> FileSystem<D> {
+    /// Format a fresh filesystem and write the first superblock.
+    pub fn format(dev: D) -> Result<Self, Error> {
+        let sb = Superblock {
+            version: VERSION,
+            generation: 1,
+            root: 0,
+            snapshot_root: 0,
+            free_hint: 2,
+        };
+        let mut fs = Self { dev, sb };
+        let root = fs.alloc_dir()?;
+        fs.sb.root = root;
+        fs.sb.commit(&mut fs.dev)?;
+        Ok(fs)
+    }
+
+    /// Mount an existing filesystem from the newest valid superblock.
+    pub fn mount(mut dev: D) -> Result<Self, Error> {
+        let sb = Superblock::load(&mut dev)?;
+        let mut fs = Self { dev, sb };
+        fs.read_inode(sb.root)?;
+        Ok(fs)
+    }
+
+    /// Current superblock (for tests and tools).
+    pub fn superblock(&self) -> Superblock {
+        self.sb
+    }
+
+    fn alloc_block(&mut self, content: &[u8]) -> Result<u64, Error> {
+        let block = encode_checked(content);
+        self.alloc_raw(&block)
+    }
+
+    fn alloc_checked(&mut self, content: &[u8]) -> Result<u64, Error> {
+        self.alloc_block(content)
+    }
+
+    fn alloc_raw(&mut self, block: &[u8; BLOCK_SIZE]) -> Result<u64, Error> {
+        let id = self.sb.free_hint;
+        self.sb.free_hint = id.checked_add(1).ok_or(Error::Io)?;
+        self.dev.write_block(id, block)?;
+        Ok(id)
+    }
+
+    fn read_checked(&mut self, id: u64) -> Result<[u8; BLOCK_SIZE], Error> {
+        let mut block = [0u8; BLOCK_SIZE];
+        self.dev.read_block(id, &mut block)?;
+        verify_checked(&block)?;
+        Ok(block)
+    }
+
+    fn alloc_dir(&mut self) -> Result<u64, Error> {
+        let empty = [0u8; BLOCK_DATA];
+        let mut content = [0u8; 4096];
+        content[0..4].copy_from_slice(&INODE_MAGIC);
+        content[4] = KIND_DIR;
+        for bucket in 0..BUCKETS {
+            let id = self.alloc_block(&empty)?;
+            let off = DIR_TABLE_OFF + bucket * 8;
+            content[off..off + 8].copy_from_slice(&id.to_le_bytes());
+        }
+        self.alloc_checked(&content)
+    }
+
+    fn make_file_content(&self, size: u64, blocks: &[u64]) -> [u8; 4096] {
+        let mut content = [0u8; 4096];
+        content[0..4].copy_from_slice(&INODE_MAGIC);
+        content[4] = KIND_FILE;
+        content[8..16].copy_from_slice(&size.to_le_bytes());
+        content[16..20].copy_from_slice(&(blocks.len() as u32).to_le_bytes());
+        for (i, id) in blocks.iter().enumerate() {
+            let off = DATA_TABLE_OFF + i * 8;
+            content[off..off + 8].copy_from_slice(&id.to_le_bytes());
+        }
+        content
+    }
+
+    fn read_inode(&mut self, id: u64) -> Result<[u8; BLOCK_SIZE], Error> {
+        let block = self.read_checked(id)?;
+        if block[0..4] != INODE_MAGIC {
+            return Err(Error::Corrupt);
+        }
+        match block[4] {
+            KIND_FILE | KIND_DIR => Ok(block),
+            _ => Err(Error::Corrupt),
+        }
+    }
+
+    fn inode_kind(block: &[u8; BLOCK_SIZE]) -> u8 {
+        block[4]
+    }
+
+    fn dir_bucket(&mut self, dir: &[u8; BLOCK_SIZE], bucket: usize) -> Result<u64, Error> {
+        let off = DIR_TABLE_OFF + bucket * 8;
+        Ok(u64::from_le_bytes(dir[off..off + 8].try_into().unwrap()))
+    }
+
+    fn find_in_dir(&mut self, dir_id: u64, name: &str) -> Result<Option<u64>, Error> {
+        let dir = self.read_inode(dir_id)?;
+        if Self::inode_kind(&dir) != KIND_DIR {
+            return Err(Error::BadFormat);
+        }
+        let bucket_id = self.dir_bucket(&dir, fnv1a(name))?;
+        let bucket = self.read_checked(bucket_id)?;
+        for slot in 0..SLOTS_PER_BUCKET {
+            let off = slot * SLOT_SIZE;
+            let inode = u64::from_le_bytes(bucket[off..off + 8].try_into().unwrap());
+            let len = bucket[off + 8] as usize;
+            if inode != 0 && len == name.len() && &bucket[off + 9..off + 9 + len] == name.as_bytes()
+            {
+                return Ok(Some(inode));
+            }
+        }
+        Ok(None)
+    }
+
+    fn rechecksum(mut block: [u8; BLOCK_SIZE]) -> [u8; BLOCK_SIZE] {
+        let check = crc32(&block[..BLOCK_DATA]);
+        block[BLOCK_DATA..].copy_from_slice(&check.to_le_bytes());
+        block
+    }
+
+    /// Copy-on-write insert, replace or delete of one directory entry.
+    fn set_in_dir(
+        &mut self,
+        dir_id: u64,
+        name: &str,
+        new_inode: Option<u64>,
+    ) -> Result<u64, Error> {
+        if !valid_name(name) {
+            return Err(Error::BadFormat);
+        }
+        let dir = self.read_inode(dir_id)?;
+        if Self::inode_kind(&dir) != KIND_DIR {
+            return Err(Error::BadFormat);
+        }
+        let bucket_index = fnv1a(name);
+        let old_bucket_id = self.dir_bucket(&dir, bucket_index)?;
+        let mut bucket = self.read_checked(old_bucket_id)?;
+        let mut free_slot = None;
+        let mut found = None;
+        for slot in 0..SLOTS_PER_BUCKET {
+            let off = slot * SLOT_SIZE;
+            let inode = u64::from_le_bytes(bucket[off..off + 8].try_into().unwrap());
+            let len = bucket[off + 8] as usize;
+            if inode != 0 && len == name.len() && &bucket[off + 9..off + 9 + len] == name.as_bytes()
+            {
+                found = Some(slot);
+                break;
+            }
+            if inode == 0 && free_slot.is_none() {
+                free_slot = Some(slot);
+            }
+        }
+        match (new_inode, found) {
+            (Some(inode), slot_opt) => {
+                let slot = slot_opt.or(free_slot).ok_or(Error::CacheFull)?;
+                let off = slot * SLOT_SIZE;
+                bucket[off..off + 8].copy_from_slice(&inode.to_le_bytes());
+                bucket[off + 8] = name.len() as u8;
+                bucket[off + 9..off + 57].fill(0);
+                bucket[off + 9..off + 9 + name.len()].copy_from_slice(name.as_bytes());
+            }
+            (None, Some(slot)) => {
+                let off = slot * SLOT_SIZE;
+                bucket[off..off + SLOT_SIZE].fill(0);
+            }
+            (None, None) => return Ok(dir_id),
+        }
+        let new_bucket_id = self.alloc_block(&bucket)?;
+        let mut new_dir = dir;
+        let off = DIR_TABLE_OFF + bucket_index * 8;
+        new_dir[off..off + 8].copy_from_slice(&new_bucket_id.to_le_bytes());
+        let new_dir = Self::rechecksum(new_dir);
+        self.alloc_raw(&new_dir)
+    }
+
+    fn split_path(path: &str) -> Result<Vec<&str>, Error> {
+        if path == "/" {
+            return Ok(Vec::new());
+        }
+        let trimmed = path.strip_prefix('/').unwrap_or(path);
+        if trimmed.is_empty() || trimmed.ends_with('/') {
+            return Err(Error::BadFormat);
+        }
+        let parts: Vec<&str> = trimmed.split('/').collect();
+        if parts.iter().any(|p| !valid_name(p)) {
+            return Err(Error::BadFormat);
+        }
+        Ok(parts)
+    }
+
+    fn resolve(&mut self, path: &str) -> Result<u64, Error> {
+        let parts = Self::split_path(path)?;
+        let mut inode = self.sb.root;
+        for name in parts {
+            let dir = self.read_inode(inode)?;
+            if Self::inode_kind(&dir) != KIND_DIR {
+                return Err(Error::BadFormat);
+            }
+            inode = self.find_in_dir(inode, name)?.ok_or(Error::BadFormat)?;
+        }
+        Ok(inode)
+    }
+
+    fn modify_dir_chain<F>(&mut self, dir_id: u64, dirs: &[&str], action: F) -> Result<u64, Error>
+    where
+        F: FnOnce(&mut Self, u64) -> Result<u64, Error>,
+    {
+        if dirs.is_empty() {
+            return action(self, dir_id);
+        }
+        let child_name = dirs[0];
+        let child_id = self
+            .find_in_dir(dir_id, child_name)?
+            .ok_or(Error::BadFormat)?;
+        let child = self.read_inode(child_id)?;
+        if Self::inode_kind(&child) != KIND_DIR {
+            return Err(Error::BadFormat);
+        }
+        let new_child = self.modify_dir_chain(child_id, &dirs[1..], action)?;
+        if new_child == child_id {
+            return Ok(dir_id);
+        }
+        let dir = self.read_inode(dir_id)?;
+        if Self::inode_kind(&dir) != KIND_DIR {
+            return Err(Error::BadFormat);
+        }
+        let bucket_index = fnv1a(child_name);
+        let old_bucket_id = self.dir_bucket(&dir, bucket_index)?;
+        let mut bucket = self.read_checked(old_bucket_id)?;
+        let mut found = false;
+        for slot in 0..SLOTS_PER_BUCKET {
+            let off = slot * SLOT_SIZE;
+            let inode = u64::from_le_bytes(bucket[off..off + 8].try_into().unwrap());
+            let len = bucket[off + 8] as usize;
+            if inode != 0
+                && len == child_name.len()
+                && &bucket[off + 9..off + 9 + len] == child_name.as_bytes()
+            {
+                bucket[off..off + 8].copy_from_slice(&new_child.to_le_bytes());
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Err(Error::BadFormat);
+        }
+        let new_bucket_id = self.alloc_block(&bucket)?;
+        let mut new_dir = dir;
+        let off = DIR_TABLE_OFF + bucket_index * 8;
+        new_dir[off..off + 8].copy_from_slice(&new_bucket_id.to_le_bytes());
+        let new_dir = Self::rechecksum(new_dir);
+        self.alloc_raw(&new_dir)
+    }
+
+    fn commit_new_root(&mut self, new_root: u64) -> Result<(), Error> {
+        if new_root != self.sb.root {
+            self.sb.root = new_root;
+        }
+        self.sb.generation = self.sb.generation.checked_add(1).ok_or(Error::Io)?;
+        self.sb.commit(&mut self.dev)
+    }
+
+    /// Create or replace a file. Parent directories must exist.
+    pub fn write_file(&mut self, path: &str, data: &[u8]) -> Result<u64, Error> {
+        if data.len() as u64 > MAX_FILE_SIZE {
+            return Err(Error::Io);
+        }
+        let parts = Self::split_path(path)?;
+        if parts.is_empty() {
+            return Err(Error::BadFormat);
+        }
+        let mut blocks = Vec::new();
+        for chunk in data.chunks(BLOCK_DATA) {
+            blocks.push(self.alloc_block(chunk)?);
+        }
+        let inode_content = self.make_file_content(data.len() as u64, &blocks);
+        let new_inode_id = self.alloc_checked(&inode_content)?;
+        let leaf = parts[parts.len() - 1];
+        let parent_parts = parts[..parts.len() - 1].to_vec();
+        let new_root = self.modify_dir_chain(self.sb.root, &parent_parts, |fs, dir_id| {
+            fs.set_in_dir(dir_id, leaf, Some(new_inode_id))
+        })?;
+        self.commit_new_root(new_root)?;
+        Ok(new_inode_id)
+    }
+
+    /// Read a whole file.
+    pub fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Error> {
+        let inode_id = self.resolve(path)?;
+        let inode = self.read_inode(inode_id)?;
+        if Self::inode_kind(&inode) != KIND_FILE {
+            return Err(Error::BadFormat);
+        }
+        let size = u64::from_le_bytes(inode[8..16].try_into().unwrap()) as usize;
+        if size as u64 > MAX_FILE_SIZE {
+            return Err(Error::Corrupt);
+        }
+        let count = u32::from_le_bytes(inode[16..20].try_into().unwrap()) as usize;
+        if count > (BLOCK_SIZE - DATA_TABLE_OFF) / 8 {
+            return Err(Error::Corrupt);
+        }
+        let mut out = Vec::with_capacity(size);
+        for i in 0..count {
+            let off = DATA_TABLE_OFF + i * 8;
+            let block_id = u64::from_le_bytes(inode[off..off + 8].try_into().unwrap());
+            let block = self.read_checked(block_id)?;
+            out.extend_from_slice(&block[..BLOCK_DATA]);
+        }
+        out.truncate(size);
+        Ok(out)
+    }
+
+    /// Create a directory. Parents must exist.
+    pub fn create_dir(&mut self, path: &str) -> Result<u64, Error> {
+        let parts = Self::split_path(path)?;
+        if parts.is_empty() {
+            return Err(Error::BadFormat);
+        }
+        if self.resolve(path).is_ok() {
+            return Err(Error::BadFormat);
+        }
+        let dir_id = self.alloc_dir()?;
+        let leaf = parts[parts.len() - 1];
+        let parent_parts = parts[..parts.len() - 1].to_vec();
+        let new_root = self.modify_dir_chain(self.sb.root, &parent_parts, |fs, parent_id| {
+            fs.set_in_dir(parent_id, leaf, Some(dir_id))
+        })?;
+        self.commit_new_root(new_root)?;
+        Ok(dir_id)
+    }
+
+    /// Remove a file or an empty directory.
+    pub fn remove(&mut self, path: &str) -> Result<(), Error> {
+        let parts = Self::split_path(path)?;
+        if parts.is_empty() {
+            return Err(Error::BadFormat);
+        }
+        let inode_id = self.resolve(path)?;
+        let inode = self.read_inode(inode_id)?;
+        if Self::inode_kind(&inode) == KIND_DIR && !self.list(path)?.is_empty() {
+            return Err(Error::BadFormat);
+        }
+        let leaf = parts[parts.len() - 1];
+        let parent_parts = parts[..parts.len() - 1].to_vec();
+        let new_root = self.modify_dir_chain(self.sb.root, &parent_parts, |fs, parent_id| {
+            fs.set_in_dir(parent_id, leaf, None)
+        })?;
+        self.commit_new_root(new_root)?;
+        Ok(())
+    }
+
+    /// List a directory in on-disk bucket and slot order.
+    pub fn list(&mut self, path: &str) -> Result<Vec<DirEntry>, Error> {
+        let dir_id = self.resolve(path)?;
+        let dir = self.read_inode(dir_id)?;
+        if Self::inode_kind(&dir) != KIND_DIR {
+            return Err(Error::BadFormat);
+        }
+        let mut out = Vec::new();
+        for bucket_idx in 0..BUCKETS {
+            let bucket_id = self.dir_bucket(&dir, bucket_idx)?;
+            let bucket = self.read_checked(bucket_id)?;
+            for slot in 0..SLOTS_PER_BUCKET {
+                let off = slot * SLOT_SIZE;
+                let inode_id = u64::from_le_bytes(bucket[off..off + 8].try_into().unwrap());
+                if inode_id == 0 {
+                    continue;
+                }
+                let len = bucket[off + 8] as usize;
+                if len > NAME_MAX {
+                    return Err(Error::Corrupt);
+                }
+                let name = core::str::from_utf8(&bucket[off + 9..off + 9 + len])
+                    .map_err(|_| Error::Corrupt)?
+                    .to_string();
+                let inode = self.read_inode(inode_id)?;
+                let size = u64::from_le_bytes(inode[8..16].try_into().unwrap());
+                out.push(DirEntry {
+                    name,
+                    inode: inode_id,
+                    kind: Self::inode_kind(&inode),
+                    size,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Stat one path.
+    pub fn stat(&mut self, path: &str) -> Result<DirEntry, Error> {
+        let inode_id = self.resolve(path)?;
+        let inode = self.read_inode(inode_id)?;
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        Ok(DirEntry {
+            name,
+            inode: inode_id,
+            kind: Self::inode_kind(&inode),
+            size: u64::from_le_bytes(inode[8..16].try_into().unwrap()),
+        })
+    }
+
+    /// Save the current root as the snapshot root.
+    pub fn snapshot(&mut self) -> Result<(), Error> {
+        self.sb.snapshot_root = self.sb.root;
+        self.sb.generation = self.sb.generation.checked_add(1).ok_or(Error::Io)?;
+        self.sb.commit(&mut self.dev)
+    }
+
+    /// Roll the live root back to the snapshot root. Returns false when no
+    /// snapshot exists.
+    pub fn rollback(&mut self) -> Result<bool, Error> {
+        if self.sb.snapshot_root == 0 {
+            return Ok(false);
+        }
+        self.sb.root = self.sb.snapshot_root;
+        self.sb.generation = self.sb.generation.checked_add(1).ok_or(Error::Io)?;
+        self.sb.commit(&mut self.dev)?;
+        Ok(true)
+    }
+}
