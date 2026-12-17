@@ -292,3 +292,15 @@
   fil-API, snapshot/tilbakerulling, 10 000 filer og 50 strømbrudd (torn
   skriving) i host-tester; GPT-parser med CRC32 og FAT12/16/32-leser.
   `cargo test -p zelqa-fs` = 11/11 grønne.
+
+## 2026-12-17 M8 ferdig: ZelqaFS, VFS, GPT, FAT og fs-test
+- `crates/zelqa-fs`: Vfs/Volume-traits med prefiksmatching; lat allokering av
+  katalogbøtter; virtio-blk-adapter over 4096-blokker; `fs-test` ny QEMU-test.
+- Brukerstakken økt fra 8 KiB til 256 KiB (`kernel/src/ipc.rs`) fordi
+  filsystembiblioteket bruker 4 KiB-blokker på stakken; stack-guard består.
+- `cargo test -p zelqa-fs` 12/12; `cargo xtask check` OK. `fs-test` PASS
+  x86-64 10.69 s og AArch64 14.58 s; `driver-block`/`driver-restart` PASS
+  begge arkitekturer etter endringen.
+- Full suite på nytt: x86-64 `all 54 QEMU test runs passed` (EXIT:0), AArch64
+  `all 56 QEMU test runs passed` (EXIT:0). Rapport i `docs/reports/m8.md`;
+  uavhengig vurdering gjenstår.
