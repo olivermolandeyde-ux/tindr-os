@@ -270,3 +270,13 @@
 - Full suite etter ARMed-endringene: x86-64 `all 53 QEMU test runs passed`
   (EXIT:0), AArch64 `all 55 QEMU test runs passed` (EXIT:0), `cargo xtask
   check` OK. Klar for ny uavhengig vurdering av M7.
+
+## 2026-12-17 M7: tredje uavhengige vurdering og dokumentrydding
+- Tredje vurdering av `cb56bc1`: T1–T11 = 5, T12 = 3 fordi rapporten fortsatt
+  hadde motstridende gammel blokktekst (sektor 1/status 3), gammel
+  ≤4096-sektor-svakhet og stale STATE. Koden var ellers funnet riktig og
+  fullsuite-loggene bekreftet 53 x86-64 og 55 AArch64.
+- `docs/reports/m7.md` skrevet om til én sammenhengende, dagsaktuell
+  beskrivelse (blokk siste sektor, ekte sidefeil, ekte IRQ på begge arkitekturer,
+  kjente svakheter og uavhengige karakterer). `docs/STATE.md` oppdatert til
+  M7 T1–T12 ferdige, full suite grønn, neste steg merge/tagg `m7` og M8→M22.
