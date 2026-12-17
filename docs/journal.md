@@ -251,3 +251,18 @@
   verifiserer evdev-koder (KEY_A, REL_X).
 - `devices` og alle fem `driver-*` PASS på begge arkitekturer etter
   rettingene; commit f040d46. Ny uavhengig vurdering gjenstår.
+
+## 2026-12-17 M7: ekte PCI-avbrudd på begge arkitekturer
+- AArch64 GIC: `route_pci_irq` aktiverer SPI med group 0 (GICv2) eller group 1
+  NS (GICv3), prioritet, edge- og target/affinity-oppsett. GSI hentes fra ACPI
+  DSDT `_PRT`-lenkene `GSI0..GSI3` (utvidet interrupt-descriptor) med svizzle
+  `(slot + pin - 1) % 4`; x86-64 bruker fortsatt PCI interrupt-line + IOAPIC.
+- `devices::open` fjerner PCI interrupt-disable (command bit 10). IRQ-handleren
+  på begge arkitekturer kaller `devices::fire_irq_line`; rammeverkets
+  `wait_used` blokkerer i `recv` på begge arkitekturer.
+- Virtio-input venter på tastatur-/muse-IRQ-gaten; virtio-blk skriver/leser
+  diskens siste sektor og bruker `blk_request_buffers` med vertstest gjennom
+  `SplitQueue`; Hearth matcher både transitional og moderne virtio-id-er.
+- Alle fem `driver-*` og `devices` PASS på nytt på x86-64 og AArch64
+  (AArch64 16.2–19.9 s). Full suite startet på nytt; ny uavhengig vurdering
+  gjenstår.
