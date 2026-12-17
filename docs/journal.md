@@ -233,3 +233,7 @@
 - `screen-log` PASS x86_64 19.9 s og AArch64 19.0 s etter rettingen.
 - Full M0–M7-suite kjøres på nytt på begge arkitekturer; resultatet føres
   inn her og i rapporten når den er ferdig.
+
+- Full M0–M7-suite ferdig: x86-64 `all 53 QEMU test runs passed` (EXIT:0) og
+  AArch64 `all 55 QEMU test runs passed` (EXIT:0). M7 T12 er dermed avkrysset;
+  T12-oppdatering, commit og push gjenstår før uavhengig vurdering.
