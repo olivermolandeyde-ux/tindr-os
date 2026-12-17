@@ -73,6 +73,11 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
     writeln!(out, "paging: lifted relocations to the higher half")?;
     writeln!(out, "paging: dropped the low identity of the kernel image")?;
     writeln!(out, "paging: own tables, W^X, higher half only")?;
+    if a == Arch::X86_64 {
+        writeln!(out, "pci: MCFG has 1 entries")?;
+        writeln!(out, "pci: ECAM base 0xe0000000 segment 0 buses 0..=255")?;
+        writeln!(out, "pci: 4 device functions from MCFG/ECAM")?;
+    }
     match a {
         Arch::X86_64 => {
             writeln!(out, "interrupt: local APIC at 0xfee00000, 8259 masked")?;
