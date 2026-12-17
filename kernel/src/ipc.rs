@@ -179,6 +179,7 @@ struct Score {
     dev_block: bool,
     dev_restart: bool,
     dev_restarted: bool,
+    dev_net: bool,
     phase: Phase,
     bench_gate: Option<u32>,
     /// Gate and handle for the Weave the idle loop spawns.
@@ -215,6 +216,8 @@ enum Phase {
     DriverBlock,
     // M7: the driver exits after I/O, Hearth restarts it and I/O works again.
     DriverRestart,
+    // M7: the virtio-net driver completes an ARP request and answer exchange.
+    DriverNet,
 }
 
 struct World {
@@ -322,6 +325,7 @@ impl World {
                 dev_block: false,
                 dev_restart: false,
                 dev_restarted: false,
+                dev_net: false,
                 phase: Phase::None,
                 bench_gate: None,
                 wake_gate: 0,
@@ -1544,6 +1548,11 @@ pub fn setup_driver_restart() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::DriverRestart, "system/hearth.elf")
 }
 
+/// M7: Hearth plus the virtio-net driver for the network test.
+pub fn setup_driver_net() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::DriverNet, "system/hearth.elf")
+}
+
 /// Reports the end of a Task (last Weave exited or was killed) to its supervisor
 /// and logs a structured crash line (D85).
 pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc: u64) {
@@ -1694,6 +1703,7 @@ pub fn observe_write(text: &str) {
         "driver-block-ok" => w.score.dev_block = true,
         "driver-restart-ok" => w.score.dev_restart = true,
         "hearth: restarted virtio-blk" => w.score.dev_restarted = true,
+        "driver-net-ok" => w.score.dev_net = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
     }
@@ -1781,6 +1791,7 @@ pub fn poll() -> Option<bool> {
         }
         Phase::DriverBlock => w.score.dev_block,
         Phase::DriverRestart => w.score.dev_block && w.score.dev_restart && w.score.dev_restarted,
+        Phase::DriverNet => w.score.dev_net,
     };
     if ok { Some(true) } else { None }
 }

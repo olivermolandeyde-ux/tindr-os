@@ -192,3 +192,15 @@
   `driver-restart` PASS x86_64 11.3 s og AArch64 16.4 s; `devices` og
   `hearth` PASS på begge; `cargo xtask check` = `check: OK`.
   `docs/milestones/m7.md` T5–T7 krysset av.
+
+## 2026-12-17 M7 T8: virtio-net med ARP mot QEMU-nett
+- `userland/virtio-net` (1af4:1000/1041) leser MAC fra device-konfig,
+  forhandler `VIRTIO_F_VERSION_1` (+ MAC når enheten tilbyr det), setter opp
+  RX-kø 0 og TX-kø 1 med hver sin DMA-ring og notify-adresse, legger ut en
+  RX-buffer, sender en ARP-forespørsel til 10.0.2.2 fra 10.0.2.15 og
+  verifiserer at svaret er en ARP-answer til vår MAC og IP.
+- `driver-net` i xtask legger til `-netdev user,id=zelqanet` og
+  `virtio-net-pci,netdev=zelqanet,mac=52:54:00:12:34:56,romfile=`.
+  Kjernen har `Phase::DriverNet` og markøren `driver-net-ok`.
+- Bevis (TCG): `driver-net` PASS x86_64 10.3 s og AArch64 16.3 s.
+  `docs/milestones/m7.md`: T8 krysset av.

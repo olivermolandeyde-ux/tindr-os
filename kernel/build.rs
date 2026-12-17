@@ -359,6 +359,13 @@ fn main() {
         "virtio-blk.elf",
         &[rt_extern.clone(), pci_extern.clone(), virtio_extern.clone()],
     );
+    let virtio_net = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/virtio-net/main.rs"),
+        "virtio-net.elf",
+        &[rt_extern.clone(), pci_extern.clone(), virtio_extern.clone()],
+    );
     let cprog = build_c_program(user_target, &manifest, &out_dir, &shim);
 
     // The initrd embedded in the kernel image.
@@ -368,9 +375,11 @@ fn main() {
     let rust_bytes = read(&rustprog);
     let service_bytes = read(&service);
     let virtio_blk_bytes = read(&virtio_blk);
+    let virtio_net_bytes = read(&virtio_net);
     let manifest_bytes =
         b"# Hello demo service\nname = hello\nprogram = services/hello.elf\nrestart = always\n";
     let block_manifest_bytes = b"# Virtio block driver\nname = virtio-blk\nprogram = drivers/virtio-blk.elf\nkind = driver\nmatch = 1af4:1001\nrestart = always\n";
+    let net_manifest_bytes = b"# Virtio net driver\nname = virtio-net\nprogram = drivers/virtio-net.elf\nkind = driver\nmatch = 1af4:1000\nrestart = always\n";
     let mut b = zelqa_initrd::Builder::new();
     b.add("system/hearth.elf", &hearth_bytes)
         .expect("hearth name");
@@ -385,6 +394,10 @@ fn main() {
         .expect("virtio-blk name");
     b.add("drivers/virtio-blk.manifest", block_manifest_bytes)
         .expect("virtio-blk manifest name");
+    b.add("drivers/virtio-net.elf", &virtio_net_bytes)
+        .expect("virtio-net name");
+    b.add("drivers/virtio-net.manifest", net_manifest_bytes)
+        .expect("virtio-net manifest name");
     let archive = b.finish().expect("initrd archive");
     std::fs::write(out_dir.join("initrd.img"), &archive).expect("write initrd.img");
 }

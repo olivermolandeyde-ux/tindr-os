@@ -1965,6 +1965,14 @@ pub fn test_driver_restart() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M7: the virtio-net driver sends an ARP request and checks the reply.
+pub fn test_driver_net() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_driver_net()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// Normal boot: start Hearth and let the system run without a test harness.
 pub fn run_hearth() -> Result<(), &'static str> {
     init()?;
