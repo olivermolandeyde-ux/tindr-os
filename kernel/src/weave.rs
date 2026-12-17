@@ -1514,7 +1514,13 @@ fn test_done() -> Option<bool> {
         }
         TestKind::M6 => {
             // M7 driver tests include several user processes and disk I/O under TCG.
-            if elapsed >= 15000 { Some(false) } else { None }
+            // The M8 fs-test also creates 10 000 files on the real virtio disk.
+            let limit = if crate::test_mode() == Some("fs-test") {
+                600_000
+            } else {
+                15000
+            };
+            if elapsed >= limit { Some(false) } else { None }
         }
     }
 }

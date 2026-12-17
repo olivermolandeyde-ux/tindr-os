@@ -1578,7 +1578,9 @@ pub fn setup_driver_input() -> Result<Born, &'static str> {
 
 /// M8: Hearth plus the virtio-blk driver, which also exercises ZelqaFS on the disk.
 pub fn setup_fs_test() -> Result<Born, &'static str> {
-    setup_initrd_task(Phase::FsTest, "system/hearth.elf")
+    let mut born = setup_initrd_task(Phase::FsTest, "system/hearth.elf")?;
+    born.arg0 = 1;
+    Ok(born)
 }
 
 /// Reports the end of a Task (last Weave exited or was killed) to its supervisor

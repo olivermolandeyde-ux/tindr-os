@@ -404,7 +404,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         payload: Payload::Zelqa {
             cmdline: "test=fs-test",
         },
-        base_timeout_secs: 90,
+        base_timeout_secs: 300,
         screen: false,
         golden: false,
         only: None,
@@ -1092,7 +1092,7 @@ fn launch_for(
         // A small raw disk (1 MiB = 2048 sectors) for the virtio-blk driver.
         let disk = dir.join("disk.img");
         let disk_bytes = if t.name == "fs-test" {
-            2 * 1024 * 1024
+            160 * 1024 * 1024
         } else {
             1024 * 1024
         };

@@ -349,7 +349,9 @@ mod tests {
         data: alloc::vec::Vec<u8>,
         pending: alloc::vec::Vec<(u64, [u8; BLOCK_SIZE])>,
         writes: u64,
+        flushes: u64,
         fail_at: Option<u64>,
+        fail_flush_at: Option<u64>,
         order_violations: usize,
     }
 
@@ -359,7 +361,9 @@ mod tests {
                 data: alloc::vec![0u8; blocks * BLOCK_SIZE],
                 pending: alloc::vec::Vec::new(),
                 writes: 0,
+                flushes: 0,
                 fail_at: None,
+                fail_flush_at: None,
                 order_violations: 0,
             }
         }
@@ -391,7 +395,12 @@ mod tests {
             }
             if self.fail_at == Some(self.writes) {
                 self.fail_at = None;
-                // Power cut: every unflushed write is lost.
+                if block < 2 {
+                    // Torn superblock write: half the sector reaches the medium.
+                    let half = BLOCK_SIZE / 2;
+                    self.data[start..start + half].copy_from_slice(&data[..half]);
+                }
+                // Power cut: every other unflushed write is lost.
                 self.pending.clear();
                 return Err(Error::Io);
             }
@@ -399,6 +408,26 @@ mod tests {
             Ok(())
         }
         fn flush(&mut self) -> Result<(), Error> {
+            self.flushes += 1;
+            if self.fail_flush_at == Some(self.flushes) {
+                self.fail_flush_at = None;
+                // Power cut during flush: half of the pending blocks (or half
+                // of the only block) reach stable storage, the rest is lost.
+                if self.pending.len() == 1 {
+                    let (block, data) = self.pending.remove(0);
+                    let start = block as usize * BLOCK_SIZE;
+                    let half = BLOCK_SIZE / 2;
+                    self.data[start..start + half].copy_from_slice(&data[..half]);
+                } else {
+                    let half = self.pending.len() / 2;
+                    for (block, data) in self.pending.drain(..half) {
+                        let start = block as usize * BLOCK_SIZE;
+                        self.data[start..start + BLOCK_SIZE].copy_from_slice(&data);
+                    }
+                }
+                self.pending.clear();
+                return Err(Error::Io);
+            }
             for (block, data) in self.pending.drain(..) {
                 let start = block as usize * BLOCK_SIZE;
                 self.data[start..start + BLOCK_SIZE].copy_from_slice(&data);
@@ -477,37 +506,65 @@ mod tests {
     fn fifty_power_cuts_never_corrupt() {
         use alloc::vec::Vec;
         let before: Vec<u8> = (0..5000u32).map(|i| (i % 97) as u8).collect();
+        let mut failures = 0usize;
         for round in 0..50u64 {
             let mut disk = Disk::new(2048);
             {
                 let mut fs = FileSystem::format(&mut disk).unwrap();
                 fs.write_file("/base", &before).unwrap();
                 fs.write_file("/annet", b"stabil").unwrap();
+                fs.write_file("/keep", b"flytt").unwrap();
+                fs.snapshot().unwrap();
             }
-            let fail_at = 1 + (round % 10);
             disk.writes = 0;
-            disk.fail_at = Some(fail_at);
-            {
+            disk.flushes = 0;
+            if round % 7 == 0 {
+                disk.fail_flush_at = Some(1 + (round % 3));
+            } else {
+                disk.fail_at = Some(1 + (round % 12));
+            }
+            let op = round % 5;
+            let failed = {
                 let mut fs = FileSystem::mount(&mut disk).unwrap();
-                let result = fs.write_file("/ny", b"ny verdi");
-                if result.is_err() {
-                    // Drop the mounted view and reload from the same medium.
+                match op {
+                    0 => fs.write_file("/extra", b"ny verdi").is_err(),
+                    1 => fs.snapshot().is_err(),
+                    2 => fs.rollback().is_err(),
+                    3 => fs.remove("/keep").is_err(),
+                    _ => fs.rename("/keep", "/keep2").is_err(),
                 }
+            };
+            if failed {
+                failures += 1;
             }
             disk.fail_at = None;
+            disk.fail_flush_at = None;
             let mut fs = FileSystem::mount(&mut disk).unwrap();
             assert_eq!(fs.read_file("/base").unwrap(), before);
             assert_eq!(fs.read_file("/annet").unwrap(), b"stabil");
-            match fs.read_file("/ny") {
+            match fs.read_file("/extra") {
                 Ok(value) => assert_eq!(value, b"ny verdi"),
-                Err(_) => assert!(fs.list("/").unwrap().iter().all(|e| e.name != "ny")),
+                Err(_) => assert!(fs.list("/").unwrap().iter().all(|e| e.name != "extra")),
+            }
+            let keep = fs.read_file("/keep");
+            let keep2 = fs.read_file("/keep2");
+            if op == 4 {
+                assert!(keep.is_ok() != keep2.is_ok() || (keep.is_ok() && keep2.is_ok()));
+            }
+            if keep.is_ok() {
+                assert_eq!(keep.unwrap(), b"flytt");
+            }
+            if let Ok(value) = keep2 {
+                assert_eq!(value, b"flytt");
             }
             fs.write_file("/recovered", b"ok").unwrap();
             assert_eq!(fs.read_file("/recovered").unwrap(), b"ok");
             assert_eq!(fs.read_file("/base").unwrap(), before);
             assert_eq!(disk.order_violations, 0);
         }
+        assert!(failures > 0, "no simulated crash interrupted an operation");
     }
+
     #[test]
     fn vfs_routes_by_longest_mount_prefix() {
         let mut vfs = Vfs::new();
@@ -539,7 +596,11 @@ mod tests {
         assert_eq!(fs.read_file("/dir/b.txt").unwrap(), b"innhold");
         assert!(fs.write_file("/dir", b"nei").is_err());
         assert_eq!(fs.stat("/dir").unwrap().kind, KIND_DIR);
-        // Cross-directory rename is refused, same name is a no-op.
+        // Cross-directory rename is refused, same name is a no-op, and an
+        // existing destination is never silently overwritten.
+        fs.write_file("/dir/other.txt", b"annen").unwrap();
+        assert!(fs.rename("/dir/b.txt", "/dir/other.txt").is_err());
+        assert_eq!(fs.read_file("/dir/other.txt").unwrap(), b"annen");
         fs.rename("/dir/b.txt", "/dir/b.txt").unwrap();
         assert!(fs.rename("/dir/b.txt", "/b.txt").is_err());
         let mut vfs = Vfs::new();
@@ -550,5 +611,94 @@ mod tests {
     #[test]
     fn quick_selftest_passes() {
         selftest_quick().unwrap();
+    }
+    #[test]
+    fn partial_io_and_bucket_overflow_chain() {
+        let mut fs = FileSystem::format(Disk::new(8192)).unwrap();
+        fs.write_file("/p.bin", b"abcdef").unwrap();
+        let mut buf = [0u8; 3];
+        assert_eq!(fs.read_at("/p.bin", 2, &mut buf).unwrap(), 3);
+        assert_eq!(&buf, b"cde");
+        fs.write_at("/p.bin", 8, b"XY").unwrap();
+        assert_eq!(fs.read_file("/p.bin").unwrap(), b"abcdef\0\0XY");
+        fs.write_at("/p.bin", 1, b"ZZ").unwrap();
+        assert_eq!(fs.read_file("/p.bin").unwrap(), b"aZZdef\0\0XY");
+        // Force more than 64 names into one hash bucket: chain overflow.
+        let mut names = alloc::vec::Vec::new();
+        let mut i = 0u32;
+        while names.len() < 130 {
+            let name = alloc::format!("k{}", i);
+            if crate::fs::bucket_index(&name) == 0 {
+                names.push(name);
+            }
+            i += 1;
+        }
+        for name in &names {
+            let path = alloc::format!("/{}", name);
+            fs.write_file(&path, name.as_bytes()).unwrap();
+        }
+        assert_eq!(fs.list("/").unwrap().len(), 131);
+        for name in names.iter().step_by(17) {
+            let path = alloc::format!("/{}", name);
+            assert_eq!(fs.read_file(&path).unwrap(), name.as_bytes());
+        }
+        for name in names.iter().take(10) {
+            let path = alloc::format!("/{}", name);
+            fs.remove(&path).unwrap();
+        }
+        assert_eq!(fs.list("/").unwrap().len(), 121);
+        // A removed entry from an overflow chain stays removed.
+        let path = alloc::format!("/{}", names[0]);
+        assert!(fs.read_file(&path).is_err());
+    }
+    #[test]
+    fn parser_fuzz_random_inputs_do_not_panic() {
+        let mut seed = 0x1234_5678u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed
+        };
+        for _ in 0..500 {
+            let mut block = [0u8; SUPERBLOCK_SIZE];
+            for b in &mut block {
+                *b = next() as u8;
+            }
+            let _ = Superblock::decode(&block);
+        }
+        for i in 0..300 {
+            let len = 512 + (next() as usize % 2048);
+            let mut img = alloc::vec![0u8; len];
+            for b in &mut img {
+                *b = next() as u8;
+            }
+            if i % 2 == 0 {
+                img[510] = 0x55;
+                img[511] = 0xAA;
+            }
+            let _ = Fat::new(&img);
+        }
+        for i in 0..300 {
+            let mut disk = Disk::new(4);
+            for b in &mut disk.data {
+                *b = next() as u8;
+            }
+            if i % 2 == 0 {
+                disk.data[446 + 4] = 0xEE;
+                disk.data[510] = 0x55;
+                disk.data[511] = 0xAA;
+            }
+            if i % 3 == 0 {
+                disk.data[512..520].copy_from_slice(b"EFI PART");
+            }
+            let _ = read_gpt(&mut disk, 512);
+        }
+        // Valid GPT and FAT images with single-byte mutations must never panic.
+        let gpt = selftest::gpt_fixture_for_fuzz();
+        for i in 0..gpt.len() {
+            let mut disk = Disk::new(4);
+            disk.data[..gpt.len()].copy_from_slice(&gpt);
+            disk.data[i] ^= 0xAA;
+            let _ = read_gpt(&mut disk, 512);
+        }
     }
 }

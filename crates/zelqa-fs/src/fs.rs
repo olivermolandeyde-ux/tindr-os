@@ -13,10 +13,11 @@ pub const KIND_DIR: u8 = 2;
 const INODE_MAGIC: [u8; 4] = *b"INOD";
 const BUCKETS: usize = 256;
 const SLOT_SIZE: usize = 56;
-const SLOTS_PER_BUCKET: usize = (BLOCK_SIZE - 4) / SLOT_SIZE;
+const SLOTS_PER_BUCKET: usize = 64;
 const NAME_MAX: usize = 47;
 const DIR_TABLE_OFF: usize = 32;
 const DATA_TABLE_OFF: usize = 32;
+const BUCKET_NEXT_OFF: usize = SLOTS_PER_BUCKET * SLOT_SIZE;
 /// Maximum file size supported by the direct block table.
 pub const MAX_FILE_SIZE: u64 = ((BLOCK_SIZE - DATA_TABLE_OFF) / 8 * BLOCK_DATA) as u64;
 
@@ -48,6 +49,11 @@ fn verify_checked(block: &[u8; BLOCK_SIZE]) -> Result<(), Error> {
         return Err(Error::Corrupt);
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn bucket_index(name: &str) -> usize {
+    fnv1a(name)
 }
 
 fn fnv1a(name: &str) -> usize {
@@ -182,19 +188,30 @@ impl<D: BlockDevice> FileSystem<D> {
         if Self::inode_kind(&dir) != KIND_DIR {
             return Err(Error::BadFormat);
         }
-        let bucket_id = self.dir_bucket(&dir, fnv1a(name))?;
-        if bucket_id == 0 {
-            return Ok(None);
-        }
-        let bucket = self.read_checked(bucket_id)?;
-        for slot in 0..SLOTS_PER_BUCKET {
-            let off = slot * SLOT_SIZE;
-            let inode = u64::from_le_bytes(bucket[off..off + 8].try_into().unwrap());
-            let len = bucket[off + 8] as usize;
-            if inode != 0 && len == name.len() && &bucket[off + 9..off + 9 + len] == name.as_bytes()
-            {
-                return Ok(Some(inode));
+        let mut bucket_id = self.dir_bucket(&dir, fnv1a(name))?;
+        let mut guard = 0;
+        while bucket_id != 0 {
+            guard += 1;
+            if guard > 256 {
+                return Err(Error::Corrupt);
             }
+            let bucket = self.read_checked(bucket_id)?;
+            for slot in 0..SLOTS_PER_BUCKET {
+                let off = slot * SLOT_SIZE;
+                let inode = u64::from_le_bytes(bucket[off..off + 8].try_into().unwrap());
+                let len = bucket[off + 8] as usize;
+                if inode != 0
+                    && len == name.len()
+                    && &bucket[off + 9..off + 9 + len] == name.as_bytes()
+                {
+                    return Ok(Some(inode));
+                }
+            }
+            bucket_id = u64::from_le_bytes(
+                bucket[BUCKET_NEXT_OFF..BUCKET_NEXT_OFF + 8]
+                    .try_into()
+                    .unwrap(),
+            );
         }
         Ok(None)
     }
@@ -206,6 +223,8 @@ impl<D: BlockDevice> FileSystem<D> {
     }
 
     /// Copy-on-write insert, replace or delete of one directory entry.
+    /// Buckets chain through the next pointer at `BUCKET_NEXT_OFF`; a full
+    /// bucket gets a new head block instead of failing.
     fn set_in_dir(
         &mut self,
         dir_id: u64,
@@ -220,46 +239,97 @@ impl<D: BlockDevice> FileSystem<D> {
             return Err(Error::BadFormat);
         }
         let bucket_index = fnv1a(name);
-        let old_bucket_id = self.dir_bucket(&dir, bucket_index)?;
-        let mut bucket = if old_bucket_id == 0 {
-            [0u8; BLOCK_SIZE]
-        } else {
-            self.read_checked(old_bucket_id)?
-        };
-        let mut free_slot = None;
-        let mut found = None;
-        for slot in 0..SLOTS_PER_BUCKET {
-            let off = slot * SLOT_SIZE;
-            let inode = u64::from_le_bytes(bucket[off..off + 8].try_into().unwrap());
-            let len = bucket[off + 8] as usize;
-            if inode != 0 && len == name.len() && &bucket[off + 9..off + 9 + len] == name.as_bytes()
-            {
-                found = Some(slot);
-                break;
+        let head_id = self.dir_bucket(&dir, bucket_index)?;
+        let mut chain: Vec<[u8; BLOCK_SIZE]> = Vec::new();
+        let mut ids: Vec<u64> = Vec::new();
+        let mut current = head_id;
+        let mut found: Option<(usize, usize)> = None;
+        let mut free: Option<(usize, usize)> = None;
+        let mut guard = 0;
+        while current != 0 {
+            guard += 1;
+            if guard > 256 {
+                return Err(Error::Corrupt);
             }
-            if inode == 0 && free_slot.is_none() {
-                free_slot = Some(slot);
+            let block = self.read_checked(current)?;
+            for slot in 0..SLOTS_PER_BUCKET {
+                let off = slot * SLOT_SIZE;
+                let inode = u64::from_le_bytes(block[off..off + 8].try_into().unwrap());
+                let len = block[off + 8] as usize;
+                if inode != 0
+                    && len == name.len()
+                    && &block[off + 9..off + 9 + len] == name.as_bytes()
+                {
+                    found = Some((chain.len(), slot));
+                } else if inode == 0 && free.is_none() {
+                    free = Some((chain.len(), slot));
+                }
             }
+            let next = u64::from_le_bytes(
+                block[BUCKET_NEXT_OFF..BUCKET_NEXT_OFF + 8]
+                    .try_into()
+                    .unwrap(),
+            );
+            ids.push(current);
+            chain.push(block);
+            current = next;
         }
-        match (new_inode, found) {
-            (Some(inode), slot_opt) => {
-                let slot = slot_opt.or(free_slot).ok_or(Error::NoSpace)?;
-                let off = slot * SLOT_SIZE;
-                bucket[off..off + 8].copy_from_slice(&inode.to_le_bytes());
-                bucket[off + 8] = name.len() as u8;
-                bucket[off + 9..off + 57].fill(0);
-                bucket[off + 9..off + 9 + name.len()].copy_from_slice(name.as_bytes());
-            }
-            (None, Some(slot)) => {
-                let off = slot * SLOT_SIZE;
-                bucket[off..off + SLOT_SIZE].fill(0);
-            }
+        let target = match (new_inode, found) {
             (None, None) => return Ok(dir_id),
+            (None, Some(pos)) => pos,
+            (Some(_), Some(pos)) => pos,
+            (Some(_), None) => match free {
+                Some(pos) => pos,
+                None => {
+                    // Append a fresh head bucket holding the new entry. A
+                    // non-empty existing chain becomes its next block.
+                    let mut block = [0u8; BLOCK_SIZE];
+                    let off = 0;
+                    let inode = new_inode.unwrap();
+                    block[off..off + 8].copy_from_slice(&inode.to_le_bytes());
+                    block[off + 8] = name.len() as u8;
+                    block[off + 9..off + 9 + name.len()].copy_from_slice(name.as_bytes());
+                    block[BUCKET_NEXT_OFF..BUCKET_NEXT_OFF + 8]
+                        .copy_from_slice(&head_id.to_le_bytes());
+                    let new_head = self.alloc_block(&block)?;
+                    return self.write_dir_bucket_ptr(dir, bucket_index, new_head);
+                }
+            },
+        };
+        let (bucket_pos, slot) = target;
+        let off = slot * SLOT_SIZE;
+        match new_inode {
+            Some(inode) => {
+                chain[bucket_pos][off..off + 8].copy_from_slice(&inode.to_le_bytes());
+                chain[bucket_pos][off + 8] = name.len() as u8;
+                chain[bucket_pos][off + 9..off + 9 + NAME_MAX].fill(0);
+                chain[bucket_pos][off + 9..off + 9 + name.len()].copy_from_slice(name.as_bytes());
+            }
+            None => {
+                chain[bucket_pos][off..off + SLOT_SIZE].fill(0);
+            }
         }
-        let new_bucket_id = self.alloc_block(&bucket)?;
+        // Rebuild the chain from the changed bucket back to the head. Each
+        // preceding bucket only needs its next pointer updated.
+        let mut child_id = self.alloc_block(&chain[bucket_pos])?;
+        for j in (0..bucket_pos).rev() {
+            let mut block = chain[j];
+            block[BUCKET_NEXT_OFF..BUCKET_NEXT_OFF + 8].copy_from_slice(&child_id.to_le_bytes());
+            child_id = self.alloc_block(&block)?;
+        }
+        let _ = ids;
+        self.write_dir_bucket_ptr(dir, bucket_index, child_id)
+    }
+
+    fn write_dir_bucket_ptr(
+        &mut self,
+        dir: [u8; BLOCK_SIZE],
+        bucket_index: usize,
+        new_bucket: u64,
+    ) -> Result<u64, Error> {
         let mut new_dir = dir;
         let off = DIR_TABLE_OFF + bucket_index * 8;
-        new_dir[off..off + 8].copy_from_slice(&new_bucket_id.to_le_bytes());
+        new_dir[off..off + 8].copy_from_slice(&new_bucket.to_le_bytes());
         let new_dir = Self::rechecksum(new_dir);
         self.alloc_raw(&new_dir)
     }
@@ -311,40 +381,7 @@ impl<D: BlockDevice> FileSystem<D> {
         if new_child == child_id {
             return Ok(dir_id);
         }
-        let dir = self.read_inode(dir_id)?;
-        if Self::inode_kind(&dir) != KIND_DIR {
-            return Err(Error::BadFormat);
-        }
-        let bucket_index = fnv1a(child_name);
-        let old_bucket_id = self.dir_bucket(&dir, bucket_index)?;
-        let mut bucket = if old_bucket_id == 0 {
-            [0u8; BLOCK_SIZE]
-        } else {
-            self.read_checked(old_bucket_id)?
-        };
-        let mut found = false;
-        for slot in 0..SLOTS_PER_BUCKET {
-            let off = slot * SLOT_SIZE;
-            let inode = u64::from_le_bytes(bucket[off..off + 8].try_into().unwrap());
-            let len = bucket[off + 8] as usize;
-            if inode != 0
-                && len == child_name.len()
-                && &bucket[off + 9..off + 9 + len] == child_name.as_bytes()
-            {
-                bucket[off..off + 8].copy_from_slice(&new_child.to_le_bytes());
-                found = true;
-                break;
-            }
-        }
-        if !found {
-            return Err(Error::BadFormat);
-        }
-        let new_bucket_id = self.alloc_block(&bucket)?;
-        let mut new_dir = dir;
-        let off = DIR_TABLE_OFF + bucket_index * 8;
-        new_dir[off..off + 8].copy_from_slice(&new_bucket_id.to_le_bytes());
-        let new_dir = Self::rechecksum(new_dir);
-        self.alloc_raw(&new_dir)
+        self.set_in_dir(dir_id, child_name, Some(new_child))
     }
 
     fn commit_new_root(&mut self, new_root: u64) -> Result<(), Error> {
@@ -463,32 +500,41 @@ impl<D: BlockDevice> FileSystem<D> {
         }
         let mut out = Vec::new();
         for bucket_idx in 0..BUCKETS {
-            let bucket_id = self.dir_bucket(&dir, bucket_idx)?;
-            if bucket_id == 0 {
-                continue;
-            }
-            let bucket = self.read_checked(bucket_id)?;
-            for slot in 0..SLOTS_PER_BUCKET {
-                let off = slot * SLOT_SIZE;
-                let inode_id = u64::from_le_bytes(bucket[off..off + 8].try_into().unwrap());
-                if inode_id == 0 {
-                    continue;
-                }
-                let len = bucket[off + 8] as usize;
-                if len > NAME_MAX {
+            let mut bucket_id = self.dir_bucket(&dir, bucket_idx)?;
+            let mut guard = 0;
+            while bucket_id != 0 {
+                guard += 1;
+                if guard > 256 {
                     return Err(Error::Corrupt);
                 }
-                let name = core::str::from_utf8(&bucket[off + 9..off + 9 + len])
-                    .map_err(|_| Error::Corrupt)?
-                    .to_string();
-                let inode = self.read_inode(inode_id)?;
-                let size = u64::from_le_bytes(inode[8..16].try_into().unwrap());
-                out.push(DirEntry {
-                    name,
-                    inode: inode_id,
-                    kind: Self::inode_kind(&inode),
-                    size,
-                });
+                let bucket = self.read_checked(bucket_id)?;
+                for slot in 0..SLOTS_PER_BUCKET {
+                    let off = slot * SLOT_SIZE;
+                    let inode_id = u64::from_le_bytes(bucket[off..off + 8].try_into().unwrap());
+                    if inode_id == 0 {
+                        continue;
+                    }
+                    let len = bucket[off + 8] as usize;
+                    if len > NAME_MAX {
+                        return Err(Error::Corrupt);
+                    }
+                    let name = core::str::from_utf8(&bucket[off + 9..off + 9 + len])
+                        .map_err(|_| Error::Corrupt)?
+                        .to_string();
+                    let inode = self.read_inode(inode_id)?;
+                    let size = u64::from_le_bytes(inode[8..16].try_into().unwrap());
+                    out.push(DirEntry {
+                        name,
+                        inode: inode_id,
+                        kind: Self::inode_kind(&inode),
+                        size,
+                    });
+                }
+                bucket_id = u64::from_le_bytes(
+                    bucket[BUCKET_NEXT_OFF..BUCKET_NEXT_OFF + 8]
+                        .try_into()
+                        .unwrap(),
+                );
             }
         }
         Ok(out)
@@ -524,12 +570,43 @@ impl<D: BlockDevice> FileSystem<D> {
             return Ok(());
         }
         let inode_id = self.resolve(old_path)?;
+        if self.resolve(new_path).is_ok() {
+            return Err(Error::BadFormat);
+        }
         let parent_parts = old_parts[..old_parts.len() - 1].to_vec();
         let new_root = self.modify_dir_chain(self.sb.root, &parent_parts, |fs, dir_id| {
             let interim = fs.set_in_dir(dir_id, old_name, None)?;
             fs.set_in_dir(interim, new_name, Some(inode_id))
         })?;
         self.commit_new_root(new_root)
+    }
+
+    /// Read up to `out.len()` bytes starting at `offset` (partial I/O).
+    pub fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
+        let data = self.read_file(path)?;
+        let start = offset as usize;
+        if start >= data.len() {
+            return Ok(0);
+        }
+        let n = out.len().min(data.len() - start);
+        out[..n].copy_from_slice(&data[start..start + n]);
+        Ok(n)
+    }
+
+    /// Overwrite part of a file, growing it with zero bytes when needed.
+    pub fn write_at(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<(), Error> {
+        let mut full = self.read_file(path).unwrap_or_default();
+        let start = offset as usize;
+        let end = start.checked_add(data.len()).ok_or(Error::Io)?;
+        if end as u64 > MAX_FILE_SIZE {
+            return Err(Error::Io);
+        }
+        if full.len() < end {
+            full.resize(end, 0);
+        }
+        full[start..end].copy_from_slice(data);
+        self.write_file(path, &full)?;
+        Ok(())
     }
 
     /// Save the current root as the snapshot root.
@@ -564,6 +641,10 @@ pub trait Volume {
     fn remove(&mut self, path: &str) -> Result<(), Error>;
     /// Rename within one directory.
     fn rename(&mut self, old_path: &str, new_path: &str) -> Result<(), Error>;
+    /// Partial read at byte offset.
+    fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, Error>;
+    /// Partial write at byte offset.
+    fn write_at(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<(), Error>;
     /// List a directory.
     fn list(&mut self, path: &str) -> Result<Vec<DirEntry>, Error>;
     /// Stat a path.
@@ -589,6 +670,12 @@ impl<D: BlockDevice> Volume for FileSystem<D> {
     }
     fn rename(&mut self, old_path: &str, new_path: &str) -> Result<(), Error> {
         FileSystem::rename(self, old_path, new_path)
+    }
+    fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
+        FileSystem::read_at(self, path, offset, out)
+    }
+    fn write_at(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<(), Error> {
+        FileSystem::write_at(self, path, offset, data)
     }
     fn list(&mut self, path: &str) -> Result<Vec<DirEntry>, Error> {
         FileSystem::list(self, path)
@@ -751,6 +838,16 @@ impl<'a> Vfs<'a> {
     pub fn stat(&mut self, path: &str) -> Result<DirEntry, Error> {
         let (volume, relative) = self.target(path)?;
         volume.stat(&relative)
+    }
+    /// Partial read through the mount table.
+    pub fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
+        let (volume, relative) = self.target(path)?;
+        volume.read_at(&relative, offset, out)
+    }
+    /// Partial write through the mount table.
+    pub fn write_at(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<(), Error> {
+        let (volume, relative) = self.target(path)?;
+        volume.write_at(&relative, offset, data)
     }
     /// Snapshot the volume mounted at `path`.
     pub fn snapshot(&mut self, path: &str) -> Result<(), Error> {

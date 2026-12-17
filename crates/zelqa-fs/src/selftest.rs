@@ -163,6 +163,35 @@ fn fat_check() -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) fn gpt_fixture_for_fuzz() -> Vec<u8> {
+    let mut disk = MemDisk::new(4);
+    disk.data[446 + 4] = 0xEE;
+    disk.data[510] = 0x55;
+    disk.data[511] = 0xAA;
+    let entries_lba = 2u64;
+    let mut entry = [0u8; 128];
+    entry[0..16].fill(0x11);
+    entry[16..32].fill(0x22);
+    entry[32..40].copy_from_slice(&2048u64.to_le_bytes());
+    entry[40..48].copy_from_slice(&4095u64.to_le_bytes());
+    let eoff = entries_lba as usize * 512;
+    disk.data[eoff..eoff + 128].copy_from_slice(&entry);
+    let entries_crc = crate::crc32(&entry);
+    let h = 512usize;
+    disk.data[h..h + 8].copy_from_slice(b"EFI PART");
+    disk.data[h + 8..h + 12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+    disk.data[h + 12..h + 16].copy_from_slice(&92u32.to_le_bytes());
+    disk.data[h + 24..h + 32].copy_from_slice(&1u64.to_le_bytes());
+    disk.data[h + 72..h + 80].copy_from_slice(&entries_lba.to_le_bytes());
+    disk.data[h + 80..h + 84].copy_from_slice(&1u32.to_le_bytes());
+    disk.data[h + 84..h + 88].copy_from_slice(&128u32.to_le_bytes());
+    disk.data[h + 88..h + 92].copy_from_slice(&entries_crc.to_le_bytes());
+    let hcrc = crate::crc32(&disk.data[h..h + 92]);
+    disk.data[h + 16..h + 20].copy_from_slice(&hcrc.to_le_bytes());
+    disk.data
+}
+
 /// Runs 50 simulated power cuts, a GPT parse and a FAT16 read in memory.
 /// Host unit tests cover the larger 10 000-file load and FAT12/FAT32 variants.
 pub fn selftest_quick() -> Result<(), Error> {

@@ -316,3 +316,22 @@
   `Vfs`; `selftest_quick` kjører 50 strømbrudd, GPT og FAT16 i QEMU; bruker-
   stakken 512 KiB. `cargo test -p zelqa-fs` = 16/16; full suite x86-64 54 og
   AArch64 56 grønne (EXIT:0); `cargo xtask check` OK.
+
+## 2026-12-17 M8 andre audit-rettinger
+- Andre M8-audit ga T2/T3/T5/T6/T7/T8/T10 = 4 og T11 = 3. Rettet:
+  katalogbøtter har overflow-kjeder (64 oppføringer per blokk, ny hodeblokk når
+  full; fikset samtidig skriving som spilte over i neste bøtte/pekefelt),
+  rename nekter å overskrive eksisterende mål, delvis I/O (`read_at`/
+  `write_at`), `FatVolume` bak VFS (lesing; skriving avvist), deterministisk
+  fuzz/mutasjon av superblokk/FAT/GPT, og strømbruddstesten dekker flush-feil,
+  torn superblokk og fem operasjoner.
+- `fs_smoke` kjøres bare i `fs-test`-modus (bit 32 i Hearth sitt startargument
+  til virtio-blk), slik at M7-driverkjøringene ikke formaterer disken.
+  Virtio-blk-adapteren sender én 4 KiB-forespørsel per blokk over to DMA-sider.
+- `fs-test` på ekte 160 MiB rådisk dekker nå også 10 000 filer (list, les,
+  slett) i tillegg til VFS, snapshot/tilbakerulling, 50 strømbrudd, GPT og
+  FAT16. M6-testfristen er hevet bare for `fs-test`.
+- `cargo test -p zelqa-fs` 19/19; `fs-test` PASS x86-64 41.13 s og AArch64
+  64.98 s; full suite x86-64 54/54 (EXIT:0) og AArch64 56/56 (EXIT:0);
+  `cargo xtask check` OK. Rapport, plan og STATE oppdatert; ny uavhengig
+  vurdering av M8 gjenstår.

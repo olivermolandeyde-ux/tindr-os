@@ -13,7 +13,10 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 use zelqa_manifest::{Kind, Manifest, PciMatch, Restart};
+
+static FS_TEST_MODE: AtomicBool = AtomicBool::new(false);
 use zelqa_sched::{
     EVENT_EXIT, EVENT_KILL, KILL_PAGE_FAULT, KILL_UNDEFINED, TaskEvent, TASK_EVENT_BYTES,
 };
@@ -42,7 +45,12 @@ fn reason_name(reason: u32) -> &'static str {
 }
 
 fn start_service(svc: &mut Service, gate: u64) -> bool {
-    let id = zelqa_rt::spawn(&svc.program, gate, u64::from(svc.attempt));
+    let mut arg = u64::from(svc.attempt);
+    if FS_TEST_MODE.load(Ordering::Relaxed) && svc.name == "virtio-blk" {
+        // Mark the first move of the block driver as the M8 filesystem test run.
+        arg |= 1u64 << 32;
+    }
+    let id = zelqa_rt::spawn(&svc.program, gate, arg);
     if id >= u64::MAX - 64 {
         zelqa_rt::say(&format!(
             "hearth: could not start {} (error {:#x})\n",
@@ -116,7 +124,8 @@ fn read_manifest(path: &str, services: &mut Vec<Service>) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
+pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
+    FS_TEST_MODE.store(a0 != 0, Ordering::Relaxed);
     let mut services: Vec<Service> = Vec::new();
     let mut name = [0u8; 128];
     let mut index = 0u64;

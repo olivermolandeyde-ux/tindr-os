@@ -14,6 +14,7 @@ extern crate alloc;
 use core::ptr::write_volatile;
 use core::sync::atomic::{Ordering, fence};
 use zelqa_fs::{BLOCK_SIZE, BlockDevice, FileSystem, Vfs};
+use zelqa_virtio::Buffer;
 use zelqa_virtio_pci::{VirtioPci, copy_in, copy_out, rd64, wr8};
 
 const SECTOR: usize = 512;
@@ -82,7 +83,7 @@ fn setup(handle: u64) -> Result<Option<Ready>, &'static str> {
     let queue = dev.setup_queue(0, 8)?;
     dev.driver_ok()?;
     let gate = dev.irq_gate();
-    let (dma_va, dma_pa) = zelqa_virtio_pci::alloc_dma(1)?;
+    let (dma_va, dma_pa) = zelqa_virtio_pci::alloc_dma(2)?;
     Ok(Some(Ready {
         dev,
         queue,
@@ -93,42 +94,72 @@ fn setup(handle: u64) -> Result<Option<Ready>, &'static str> {
     }))
 }
 
+/// One 4096-byte virtio-blk request in a single descriptor chain: header at
+/// offset 0, data at 512..4608, status at 4608 (two DMA pages).
+fn block_request(
+    ready: &mut Ready,
+    block: u64,
+    write: bool,
+    data: &mut [u8; BLOCK_SIZE],
+) -> Result<(), &'static str> {
+    let mut header = [0u8; 16];
+    header[0..4].copy_from_slice(&(if write { 1u32 } else { 0u32 }).to_le_bytes());
+    header[8..16].copy_from_slice(&(block * (BLOCK_SIZE / SECTOR) as u64).to_le_bytes());
+    copy_out(ready.dma_va, &header);
+    if write {
+        copy_out(ready.dma_va + 512, data);
+    }
+    // SAFETY: status byte lives in the second mapped DMA page.
+    unsafe { write_volatile((ready.dma_va + 4608) as *mut u8, 0xff) };
+    fence(Ordering::SeqCst);
+    let buffers = [
+        Buffer {
+            addr: ready.dma_pa,
+            len: 16,
+            writable: false,
+        },
+        Buffer {
+            addr: ready.dma_pa + 512,
+            len: BLOCK_SIZE as u32,
+            writable: !write,
+        },
+        Buffer {
+            addr: ready.dma_pa + 4608,
+            len: 1,
+            writable: true,
+        },
+    ];
+    ready
+        .queue
+        .queue
+        .submit(&buffers)
+        .map_err(|_| "virtqueue submit failed")?;
+    ready.dev.notify_queue(0, &ready.queue);
+    ready
+        .dev
+        .wait_used(&mut ready.queue, ready.gate, 200_000_000)?;
+    // SAFETY: status byte lives in the mapped DMA page.
+    let status = unsafe { core::ptr::read_volatile((ready.dma_va + 4608) as *const u8) };
+    if status != 0 {
+        return Err("virtio-blk returned a device error");
+    }
+    if !write {
+        copy_in(ready.dma_va + 512, data);
+    }
+    Ok(())
+}
+
 struct Disk<'a> {
     ready: &'a mut Ready,
 }
 
 impl BlockDevice for Disk<'_> {
     fn read_block(&mut self, block: u64, out: &mut [u8; BLOCK_SIZE]) -> Result<(), zelqa_fs::Error> {
-        for i in 0..(BLOCK_SIZE / SECTOR) as u64 {
-            let mut sector_data = [0u8; SECTOR];
-            request(
-                self.ready,
-                false,
-                block * (BLOCK_SIZE / SECTOR) as u64 + i,
-                &mut sector_data,
-                true,
-            )
-            .map_err(|_| zelqa_fs::Error::Io)?;
-            let off = i as usize * SECTOR;
-            out[off..off + SECTOR].copy_from_slice(&sector_data);
-        }
-        Ok(())
+        block_request(self.ready, block, false, out).map_err(|_| zelqa_fs::Error::Io)
     }
     fn write_block(&mut self, block: u64, data: &[u8; BLOCK_SIZE]) -> Result<(), zelqa_fs::Error> {
-        for i in 0..(BLOCK_SIZE / SECTOR) as u64 {
-            let mut sector_data = [0u8; SECTOR];
-            let off = i as usize * SECTOR;
-            sector_data.copy_from_slice(&data[off..off + SECTOR]);
-            request(
-                self.ready,
-                true,
-                block * (BLOCK_SIZE / SECTOR) as u64 + i,
-                &mut sector_data,
-                true,
-            )
-            .map_err(|_| zelqa_fs::Error::Io)?;
-        }
-        Ok(())
+        let mut copy = *data;
+        block_request(self.ready, block, true, &mut copy).map_err(|_| zelqa_fs::Error::Io)
     }
     fn flush(&mut self) -> Result<(), zelqa_fs::Error> {
         Ok(())
@@ -164,6 +195,20 @@ fn fs_smoke(ready: &mut Ready) -> Result<(), &'static str> {
     }
     vfs.remove("/docs/hilsen2.txt").map_err(bad)?;
     vfs.remove("/docs").map_err(bad)?;
+    for i in 0..10_000u32 {
+        let path = alloc::format!("/f-{}", i);
+        vfs.write_file(&path, b"").map_err(bad)?;
+    }
+    if vfs.list("/").map_err(bad)?.len() != 10_000 {
+        return Err("ZelqaFS did not keep all 10 000 files");
+    }
+    if !vfs.read_file("/f-9999").map_err(bad)?.is_empty() {
+        return Err("ZelqaFS wrong content for a 10 000-file entry");
+    }
+    vfs.remove("/f-0").map_err(bad)?;
+    if vfs.list("/").map_err(bad)?.len() != 9_999 {
+        return Err("ZelqaFS remove failed among 10 000 files");
+    }
     zelqa_fs::selftest_quick().map_err(|_| "zelqa-fs quick selftest failed")?;
     zelqa_rt::say("fs-ok\n");
     Ok(())
@@ -185,7 +230,7 @@ fn verify_disk(ready: &mut Ready, attempt: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn run_test(attempt: u64) -> Result<bool, &'static str> {
+fn run_test(attempt: u64, fs_mode: bool) -> Result<bool, &'static str> {
     let mut index = 0u64;
     loop {
         let mut info = zelqa_rt::DevInfo::default();
@@ -207,7 +252,7 @@ fn run_test(attempt: u64) -> Result<bool, &'static str> {
         }
         match setup(handle) {
             Ok(Some(mut ready)) => {
-                if attempt == 0 {
+                if attempt == 0 && fs_mode {
                     fs_smoke(&mut ready)?;
                 }
                 verify_disk(&mut ready, attempt)?;
@@ -251,8 +296,9 @@ fn report_bad(why: &str) -> ! {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
-    let attempt = a0;
-    match run_test(attempt) {
+    let attempt = a0 & 0xffff_ffff;
+    let fs_mode = a0 >> 32 != 0;
+    match run_test(attempt, fs_mode) {
         Ok(true) => {
             if attempt > 0 {
                 zelqa_rt::say("driver-restart-ok\n");

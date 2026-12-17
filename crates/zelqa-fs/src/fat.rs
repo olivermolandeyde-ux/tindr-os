@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Read-only FAT12/16/32 image reader (M8).
-use crate::Error;
-use alloc::string::String;
+use crate::{DirEntry, Error, KIND_DIR, KIND_FILE, Volume};
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 /// A parsed FAT volume backed by a byte slice (usually a partition from GPT).
@@ -256,6 +256,122 @@ impl<'a> Fat<'a> {
     }
 }
 
+/// Owned FAT volume adapter so a FAT image can be mounted behind `Vfs`
+/// (read-only).
+#[derive(Debug)]
+pub struct FatVolume {
+    data: Vec<u8>,
+}
+
+impl FatVolume {
+    /// Wrap a FAT12/16/32 image.
+    pub fn new(data: Vec<u8>) -> Result<Self, Error> {
+        Fat::new(&data)?;
+        Ok(Self { data })
+    }
+
+    fn fat(&self) -> Result<Fat<'_>, Error> {
+        Fat::new(&self.data)
+    }
+
+    fn resolve(&self, path: &str) -> Result<FatEntry, Error> {
+        let fat = self.fat()?;
+        let trimmed = path.strip_prefix('/').unwrap_or(path);
+        if trimmed.is_empty() {
+            return Err(Error::BadFormat);
+        }
+        let mut current: Option<FatEntry> = None;
+        for part in trimmed.split('/') {
+            if part.is_empty() {
+                return Err(Error::BadFormat);
+            }
+            let entries = match &current {
+                None => fat.root_entries()?,
+                Some(entry) if entry.is_dir => fat.read_directory(entry.cluster)?,
+                Some(_) => return Err(Error::BadFormat),
+            };
+            let find = |list: &[FatEntry], name: &str| {
+                list.iter()
+                    .find(|e| e.name.eq_ignore_ascii_case(name))
+                    .cloned()
+            };
+            let next = find(&entries, part).ok_or(Error::BadFormat)?;
+            current = Some(next);
+        }
+        current.ok_or(Error::BadFormat)
+    }
+}
+
+impl Volume for FatVolume {
+    fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Error> {
+        let entry = self.resolve(path)?;
+        self.fat()?.read_file(&entry)
+    }
+    fn write_file(&mut self, _: &str, _: &[u8]) -> Result<u64, Error> {
+        Err(Error::BadFormat)
+    }
+    fn create_dir(&mut self, _: &str) -> Result<u64, Error> {
+        Err(Error::BadFormat)
+    }
+    fn remove(&mut self, _: &str) -> Result<(), Error> {
+        Err(Error::BadFormat)
+    }
+    fn rename(&mut self, _: &str, _: &str) -> Result<(), Error> {
+        Err(Error::BadFormat)
+    }
+    fn list(&mut self, path: &str) -> Result<Vec<DirEntry>, Error> {
+        let fat = self.fat()?;
+        let trimmed = path.strip_prefix('/').unwrap_or(path);
+        let entries = if trimmed.is_empty() {
+            fat.root_entries()?
+        } else {
+            let entry = self.resolve(path)?;
+            if !entry.is_dir {
+                return Err(Error::BadFormat);
+            }
+            fat.read_directory(entry.cluster)?
+        };
+        Ok(entries
+            .into_iter()
+            .map(|e| DirEntry {
+                name: e.name,
+                inode: u64::from(e.cluster),
+                kind: if e.is_dir { KIND_DIR } else { KIND_FILE },
+                size: u64::from(e.size),
+            })
+            .collect())
+    }
+    fn stat(&mut self, path: &str) -> Result<DirEntry, Error> {
+        let entry = self.resolve(path)?;
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        Ok(DirEntry {
+            name,
+            inode: u64::from(entry.cluster),
+            kind: if entry.is_dir { KIND_DIR } else { KIND_FILE },
+            size: u64::from(entry.size),
+        })
+    }
+    fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
+        let data = self.read_file(path)?;
+        let start = offset as usize;
+        if start >= data.len() {
+            return Ok(0);
+        }
+        let n = out.len().min(data.len() - start);
+        out[..n].copy_from_slice(&data[start..start + n]);
+        Ok(n)
+    }
+    fn write_at(&mut self, _: &str, _: u64, _: &[u8]) -> Result<(), Error> {
+        Err(Error::BadFormat)
+    }
+    fn snapshot(&mut self) -> Result<(), Error> {
+        Err(Error::BadFormat)
+    }
+    fn rollback(&mut self) -> Result<bool, Error> {
+        Ok(false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,5 +507,35 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].name, "LANG.TXT");
         assert_eq!(fat.read_file(&entries[0]).unwrap(), b"abc");
+    }
+    #[test]
+    fn fat_volume_mounts_behind_vfs_read_only() {
+        use crate::Vfs;
+        let img = fat16_image();
+        let mut vfs = Vfs::new();
+        vfs.mount("/fat", alloc::boxed::Box::new(FatVolume::new(img).unwrap()))
+            .unwrap();
+        assert_eq!(vfs.read_file("/fat/HELLO.TXT").unwrap(), b"hei!\n");
+        let list = vfs.list("/fat").unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "HELLO.TXT");
+        assert!(
+            vfs.mount(
+                "/fat",
+                alloc::boxed::Box::new(FatVolume::new(fat16_image()).unwrap())
+            )
+            .is_err()
+        );
+        let mut vfs = Vfs::new();
+        vfs.mount(
+            "/fat",
+            alloc::boxed::Box::new(FatVolume::new(fat16_image()).unwrap()),
+        )
+        .unwrap();
+        // Read-only file system refuses writes and supports partial reads.
+        assert!(vfs.write_file("/fat/ny.txt", b"x").is_err());
+        let mut buf = [0u8; 3];
+        assert_eq!(vfs.read_at("/fat/HELLO.TXT", 1, &mut buf).unwrap(), 3);
+        assert_eq!(&buf, b"ei!");
     }
 }
