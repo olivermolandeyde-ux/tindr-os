@@ -55,7 +55,8 @@ Deretter: merge til `main`, tagg `mN`, og start neste milepæl med en gang.
 ## 5. Faste beslutninger (ikke ta dem på nytt)
 
 - Navn: ZELQA. Lisens: Apache-2.0, med SPDX-linje i hver fil.
-- Kjerne i Rust (`no_std`). Brukerrom og UI i Rust, med egen C-kompatibel libc.
+- Kjerne i Rust (`no_std`). Drivere, tjenester, runtime og grafikk i Rust, med egen C-kompatibel libc.
+- Varde er frontend-språket (V13, kontrakt 0.8, VTL 1.0), slik Swift er for Apple: UI-verktøyet, skrivebordet og alle apper skrives i Varde. Se del 10.
 - Bygg med `just` + `cargo`, monorepo, låst verktøykjede i `rust-toolchain.toml`.
 - Bare x86-64 og ARM64. UEFI-oppstart. QEMU først, deretter VMware Fusion (ARM64) og en HP-PC med Intel-CPU.
 - Æ, ø og å virker fra første dag: UTF-8 overalt, i font, tastaturoppsett, filnavn og sortering.
@@ -139,6 +140,13 @@ Maskinen du kjører på:
 - M22 ZELQA 1.0: skjermleser-API, høy kontrast, norsk og engelsk, velkomstflyt, brukerdokumentasjon, reproduserbare bygg, oppstartsbilder for begge arkitekturer. Test: hele `just ci` pluss 8 timers stresstest i bakgrunnen uten panikk eller minnelekkasje.
 
 Når M22 er tagget, setter du `STATUS: DONE`.
+
+## 10. Varde og frontend (Olivers regel, 2026-12-17)
+
+- Varde er programmeringsspråket for frontenden i ZELQA, slik Swift er for Apple: UI-verktøyet, skrivebordet og alle applikasjoner (UI og apper) skrives i Varde.
+- Varde skal ikke implementeres eller bygges inn før alle milepælene M0–M22 er ferdige og OS-en er klar (M22 er tagget). Fram til da jobber du bare med milepælene i rekkefølge.
+- Har du begynt på frontend, UI eller apper i et annet språk når du kommer til frontend, sletter du det og skriver det på nytt i Varde.
+- Varde-kontrakten er 0.8 og Varde er VTL 1.0 (`LicenseRef-VTL-1.0`). Varde-repoets `secrets/`-mappe skal aldri klones eller leses; bruk sparse checkout uten `secrets/`.
 
 Etter skrivebordet (ikke del av M0–M22-omfanget, med mindre en senere plan finner
 en naturlig plass):

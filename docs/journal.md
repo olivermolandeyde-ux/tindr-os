@@ -380,3 +380,14 @@
   M9 er ikke lukket: egne prosesser per kommando, interaktiv TTY, full suite
   og uavhengig vurdering gjenstår. Plan/rapport i `docs/milestones/m9.md` og
   `docs/reports/m9.md`.
+
+## 2026-12-17 Olivers Varde-regel: Varde er frontend-språket, etter M22
+- Oliver bekreftet at Varde er programmeringsspråket for frontenden (UI,
+  skrivebord og alle apper), slik Swift er for Apple. Før Varde skal
+  implementeres, må alle milepælene M0–M22 være ferdige og OS-en klar (M22
+  tagget). Har frontend/UI/apper blitt begynt i et annet språk, slettes det og
+  byttes til Varde.
+- Regelen er skrevet inn i `AGENTS.md` del 5 og ny del 10, og i D94.
+  Varde-arbeidet fra tidligere (`f378d8c` på grenen `varde-integration`) er
+  parkert til etter M22 og flettes ikke nå. Arbeidet fortsetter på
+  `milestone-9` med M9 T4–T5 og deretter M10→M22 i rekkefølge.
