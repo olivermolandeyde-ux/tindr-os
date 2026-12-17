@@ -96,6 +96,32 @@ enum Event {
     Closed,
 }
 
+/// Injects a key press/release and a relative mouse movement through QMP.
+fn inject_input(qmp: &Path) {
+    for _ in 0..50 {
+        let Ok(mut q) = crate::qmp::Qmp::connect(qmp, Duration::from_secs(5)) else {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        let down =
+            r#"{"events":[{"type":"key","data":{"down":true,"key":{"type":"qcode","data":"a"}}}]}"#;
+        if let Err(e) = q.execute("input-send-event", Some(down)) {
+            eprintln!("driver-input: {e}");
+        }
+        std::thread::sleep(Duration::from_millis(80));
+        let up = r#"{"events":[{"type":"key","data":{"down":false,"key":{"type":"qcode","data":"a"}}}]}"#;
+        if let Err(e) = q.execute("input-send-event", Some(up)) {
+            eprintln!("driver-input: {e}");
+        }
+        std::thread::sleep(Duration::from_millis(80));
+        let rel = r#"{"events":[{"type":"rel","data":{"axis":"x","value":17}}]}"#;
+        if let Err(e) = q.execute("input-send-event", Some(rel)) {
+            eprintln!("driver-input: {e}");
+        }
+        return;
+    }
+}
+
 /// Boots `launch`, waits for `ZELQA-TEST: PASS|FAIL <name>` within `timeout`, and returns.
 ///
 /// With `screen_out` set, the screen is captured over QMP right after the guest reports PASS,
@@ -123,10 +149,16 @@ pub fn run_test(
     // On a timeout, record where each vCPU is, so a hang can be diagnosed from the log alone
     // (this is how the aarch64 TCG lost-wake-up hang was found, D16).
     let mut on_timeout = || launch.qmp.as_deref().and_then(vcpu_state);
+    let input_qmp = if name == "driver-input" {
+        launch.qmp.clone()
+    } else {
+        None
+    };
     let mut outcome = run_command(
         launch.command()?,
         name,
         expect_line,
+        input_qmp,
         &tag,
         timeout,
         serial_log,
@@ -366,6 +398,7 @@ pub fn run_command(
     mut c: Command,
     name: &str,
     expect_line: Option<&str>,
+    input_qmp: Option<PathBuf>,
     tag: &str,
     timeout: Duration,
     serial_log: &Path,
@@ -388,12 +421,20 @@ pub fn run_command(
     let reader = std::thread::spawn(move || {
         let mut dec = LineDecoder::default();
         let mut buf = [0u8; 4096];
+        let mut injected = false;
         loop {
             match stdout.read(&mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
                     let _ = raw_log.write_all(&buf[..n]);
                     for line in dec.feed(&buf[..n]) {
+                        if let Some(qmp) = input_qmp.as_deref()
+                            && !injected
+                            && line.contains("driver-input-ready")
+                        {
+                            injected = true;
+                            inject_input(qmp);
+                        }
                         if tx.send(Event::Line(line)).is_err() {
                             return;
                         }
@@ -563,6 +604,7 @@ mod tests {
             c,
             name,
             None,
+            None,
             "fake",
             Duration::from_millis(timeout_ms),
             &log,
@@ -698,6 +740,7 @@ mod tests {
                 c,
                 "loader-missing",
                 Some("zelqa-boot: error: kernel not found"),
+                None,
                 "fake",
                 Duration::from_secs(5),
                 &log,

@@ -210,10 +210,10 @@ fn request(
             Ok(Some(_used)) => break,
             Ok(None) => {
                 spins += 1;
-                if spins % 4096 == 0 {
+                if spins % 1024 == 0 {
                     zelqa_rt::yield_now();
                 }
-                if spins > 20_000_000 {
+                if spins > 200_000_000 {
                     return Err("virtio-blk request timed out");
                 }
             }

@@ -422,6 +422,28 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "driver-gpu",
+        payload: Payload::Zelqa {
+            cmdline: "test=driver-gpu",
+        },
+        base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "driver-input",
+        payload: Payload::Zelqa {
+            cmdline: "test=driver-input",
+        },
+        base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "elf",
         payload: Payload::Zelqa {
             cmdline: "test=elf",
@@ -1067,6 +1089,16 @@ fn launch_for(
         ));
         extra_args.push("-device".to_string());
         extra_args.push("virtio-blk-pci,drive=zelqadb".to_string());
+    }
+    if t.name == "driver-input" {
+        extra_args.push("-device".to_string());
+        extra_args.push("virtio-keyboard-pci".to_string());
+        extra_args.push("-device".to_string());
+        extra_args.push("virtio-mouse-pci".to_string());
+    }
+    if t.name == "driver-gpu" {
+        extra_args.push("-device".to_string());
+        extra_args.push("virtio-gpu-pci".to_string());
     }
     if t.name == "driver-net" {
         // QEMU user-mode network with a fixed MAC: slirp answers our ARP request.

@@ -180,6 +180,8 @@ struct Score {
     dev_restart: bool,
     dev_restarted: bool,
     dev_net: bool,
+    dev_gpu: bool,
+    dev_input: bool,
     phase: Phase,
     bench_gate: Option<u32>,
     /// Gate and handle for the Weave the idle loop spawns.
@@ -218,6 +220,10 @@ enum Phase {
     DriverRestart,
     // M7: the virtio-net driver completes an ARP request and answer exchange.
     DriverNet,
+    // M7: the virtio-gpu driver queries the display and flushes a resource.
+    DriverGpu,
+    // M7: the virtio-input driver receives a key event and mouse movement.
+    DriverInput,
 }
 
 struct World {
@@ -326,6 +332,8 @@ impl World {
                 dev_restart: false,
                 dev_restarted: false,
                 dev_net: false,
+                dev_gpu: false,
+                dev_input: false,
                 phase: Phase::None,
                 bench_gate: None,
                 wake_gate: 0,
@@ -1553,6 +1561,16 @@ pub fn setup_driver_net() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::DriverNet, "system/hearth.elf")
 }
 
+/// M7: Hearth plus the virtio-gpu driver for the graphics test.
+pub fn setup_driver_gpu() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::DriverGpu, "system/hearth.elf")
+}
+
+/// M7: Hearth plus the virtio-input driver for the input test.
+pub fn setup_driver_input() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::DriverInput, "system/hearth.elf")
+}
+
 /// Reports the end of a Task (last Weave exited or was killed) to its supervisor
 /// and logs a structured crash line (D85).
 pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc: u64) {
@@ -1704,6 +1722,8 @@ pub fn observe_write(text: &str) {
         "driver-restart-ok" => w.score.dev_restart = true,
         "hearth: restarted virtio-blk" => w.score.dev_restarted = true,
         "driver-net-ok" => w.score.dev_net = true,
+        "driver-gpu-ok" => w.score.dev_gpu = true,
+        "driver-input-ok" => w.score.dev_input = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
     }
@@ -1792,6 +1812,8 @@ pub fn poll() -> Option<bool> {
         Phase::DriverBlock => w.score.dev_block,
         Phase::DriverRestart => w.score.dev_block && w.score.dev_restart && w.score.dev_restarted,
         Phase::DriverNet => w.score.dev_net,
+        Phase::DriverGpu => w.score.dev_gpu,
+        Phase::DriverInput => w.score.dev_input,
     };
     if ok { Some(true) } else { None }
 }

@@ -54,6 +54,21 @@ fn start_service(svc: &mut Service, gate: u64) -> bool {
     true
 }
 
+/// True when the kernel device list has a PCI function matching `pci`.
+fn device_present(pci: PciMatch) -> bool {
+    let mut index = 0u64;
+    loop {
+        let mut info = zelqa_rt::DevInfo::default();
+        if zelqa_rt::dev_list(index, &mut info) != 0 {
+            return false;
+        }
+        if info.vendor == pci.vendor && info.device == pci.device {
+            return true;
+        }
+        index += 1;
+    }
+}
+
 fn read_manifest(path: &str, services: &mut Vec<Service>) -> bool {
     let mut buf = [0u8; zelqa_manifest::MAX_BYTES];
     let n = zelqa_rt::initrd_read(path, &mut buf);
@@ -127,6 +142,12 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         zelqa_rt::exit_now(1);
     }
     for svc in services.iter_mut() {
+        if svc.kind == Kind::Driver
+            && let Some(pci) = svc.pci
+            && !device_present(pci)
+        {
+            continue;
+        }
         if start_service(svc, gate) {
             match (svc.kind, svc.pci) {
                 (Kind::Driver, Some(pci)) => zelqa_rt::say(&format!(

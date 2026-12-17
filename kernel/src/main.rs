@@ -302,6 +302,8 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("driver-block") => report("driver-block", weave::test_driver_block()),
         Some("driver-restart") => report("driver-restart", weave::test_driver_restart()),
         Some("driver-net") => report("driver-net", weave::test_driver_net()),
+        Some("driver-gpu") => report("driver-gpu", weave::test_driver_gpu()),
+        Some("driver-input") => report("driver-input", weave::test_driver_input()),
         Some("fp") => report("fp", weave::test_fp()),
         Some("guard") => report("guard", weave::test_guard()),
         Some("idle") => report("idle", weave::test_idle()),

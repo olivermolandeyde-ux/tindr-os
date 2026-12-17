@@ -204,3 +204,21 @@
   Kjernen har `Phase::DriverNet` og markøren `driver-net-ok`.
 - Bevis (TCG): `driver-net` PASS x86_64 10.3 s og AArch64 16.3 s.
   `docs/milestones/m7.md`: T8 krysset av.
+
+## 2026-12-17 M7 T9–T11: virtio-gpu, virtio-input og QMP-inndata
+- `userland/virtio-gpu` (1af4:1050) setter opp control queue, sender
+  `GET_DISPLAY_INFO` (finner en aktiv skjermmodus), `GET_EDID` når enheten
+  tilbyr `VIRTIO_GPU_F_EDID`, `RESOURCE_CREATE_2D`, `RESOURCE_ATTACH_BACKING`
+  og `RESOURCE_FLUSH` mot en 64×64-flate med DMA-bakgrunn.
+- `userland/virtio-input` åpner begge virtio-inndataenhetene (samme PCI-id
+  1af4:1052; skillet er `EV_BITS` for `EV_REL`), setter opp eventkø 0 med åtte
+  8-bytes buffere og venter på ett tastetrykk (EV_KEY verdi 1) og én relativ
+  musebevegelse (EV_REL verdi ≠ 0). QMP-hooken i `xtask/src/qemu.rs` sender
+  `input-send-event` (tast «a» ned/opp og `rel axis=x value=17`) når
+  `driver-input-ready` vises på seriell.
+- Nye tester `driver-gpu` og `driver-input` i `xtask` med 90 s vertstidsgrense;
+  `driver-input` legger til `virtio-keyboard-pci` og `virtio-mouse-pci`.
+  `driver-net`/`driver-gpu` bruker `-netdev user` og `virtio-gpu-pci`.
+- Bevis (TCG): `driver-gpu` PASS x86_64 14.7 s og AArch64 13.7 s;
+  `driver-input` PASS x86_64 21.4 s og AArch64 21.3 s.
+  `docs/milestones/m7.md`: T9, T10 og T11 krysset av.

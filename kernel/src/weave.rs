@@ -1973,6 +1973,22 @@ pub fn test_driver_net() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M7: the virtio-gpu driver queries the display and flushes a resource.
+pub fn test_driver_gpu() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_driver_gpu()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// M7: the virtio-input driver receives a key event and relative mouse movement.
+pub fn test_driver_input() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_driver_input()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// Normal boot: start Hearth and let the system run without a test harness.
 pub fn run_hearth() -> Result<(), &'static str> {
     init()?;

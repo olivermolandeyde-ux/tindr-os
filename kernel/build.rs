@@ -366,6 +366,20 @@ fn main() {
         "virtio-net.elf",
         &[rt_extern.clone(), pci_extern.clone(), virtio_extern.clone()],
     );
+    let virtio_gpu = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/virtio-gpu/main.rs"),
+        "virtio-gpu.elf",
+        &[rt_extern.clone(), pci_extern.clone(), virtio_extern.clone()],
+    );
+    let virtio_input = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/virtio-input/main.rs"),
+        "virtio-input.elf",
+        &[rt_extern.clone(), pci_extern.clone(), virtio_extern.clone()],
+    );
     let cprog = build_c_program(user_target, &manifest, &out_dir, &shim);
 
     // The initrd embedded in the kernel image.
@@ -376,10 +390,14 @@ fn main() {
     let service_bytes = read(&service);
     let virtio_blk_bytes = read(&virtio_blk);
     let virtio_net_bytes = read(&virtio_net);
+    let virtio_gpu_bytes = read(&virtio_gpu);
+    let virtio_input_bytes = read(&virtio_input);
     let manifest_bytes =
         b"# Hello demo service\nname = hello\nprogram = services/hello.elf\nrestart = always\n";
     let block_manifest_bytes = b"# Virtio block driver\nname = virtio-blk\nprogram = drivers/virtio-blk.elf\nkind = driver\nmatch = 1af4:1001\nrestart = always\n";
     let net_manifest_bytes = b"# Virtio net driver\nname = virtio-net\nprogram = drivers/virtio-net.elf\nkind = driver\nmatch = 1af4:1000\nrestart = always\n";
+    let gpu_manifest_bytes = b"# Virtio gpu driver\nname = virtio-gpu\nprogram = drivers/virtio-gpu.elf\nkind = driver\nmatch = 1af4:1050\nrestart = always\n";
+    let input_manifest_bytes = b"# Virtio input driver\nname = virtio-input\nprogram = drivers/virtio-input.elf\nkind = driver\nmatch = 1af4:1052\nrestart = always\n";
     let mut b = zelqa_initrd::Builder::new();
     b.add("system/hearth.elf", &hearth_bytes)
         .expect("hearth name");
@@ -398,6 +416,14 @@ fn main() {
         .expect("virtio-net name");
     b.add("drivers/virtio-net.manifest", net_manifest_bytes)
         .expect("virtio-net manifest name");
+    b.add("drivers/virtio-gpu.elf", &virtio_gpu_bytes)
+        .expect("virtio-gpu name");
+    b.add("drivers/virtio-gpu.manifest", gpu_manifest_bytes)
+        .expect("virtio-gpu manifest name");
+    b.add("drivers/virtio-input.elf", &virtio_input_bytes)
+        .expect("virtio-input name");
+    b.add("drivers/virtio-input.manifest", input_manifest_bytes)
+        .expect("virtio-input manifest name");
     let archive = b.finish().expect("initrd archive");
     std::fs::write(out_dir.join("initrd.img"), &archive).expect("write initrd.img");
 }
