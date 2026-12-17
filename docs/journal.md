@@ -353,3 +353,10 @@
 - `fs-test` PASS x86-64 74.25 s og AArch64 93.60 s; full suite på nytt
   x86-64 54/54 (EXIT:0) og AArch64 56/56 (EXIT:0); `cargo xtask check` OK.
   Rapport, plan, STATE og journal oppdatert; ny uavhengig vurdering gjenstår.
+
+## 2026-12-17 M8 fjerde vurdering og siste rapportrydding
+- Fjerde uavhengige vurdering ga T1–T10 = 5 og T11 = 4 på grunn av én gammel
+  setning om ubegrensede katalogbøtter i `docs/reports/m8.md`. Satt inn
+  riktig tak (inntil 256 blokker per bøtte, 16 384 navn, deretter `NoSpace`),
+  oppdaterte vurderingstabellen og la til en host-test for `write_at` som
+  utvider en fil over flere nye blokker. `cargo test -p zelqa-fs` 25/25.

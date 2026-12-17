@@ -631,6 +631,20 @@ mod tests {
         assert_eq!(fs.read_file("/p.bin").unwrap(), b"abcdef\0\0XY");
         fs.write_at("/p.bin", 1, b"ZZ").unwrap();
         assert_eq!(fs.read_file("/p.bin").unwrap(), b"aZZdef\0\0XY");
+        // Extending write_at across several new blocks in one call.
+        fs.write_file("/span.bin", b"ab").unwrap();
+        let big: alloc::vec::Vec<u8> = (0..9000u32).map(|i| (i % 251) as u8).collect();
+        fs.write_at("/span.bin", 8000, &big).unwrap();
+        let got = fs.read_file("/span.bin").unwrap();
+        assert_eq!(got.len(), 17_000);
+        assert_eq!(&got[..2], b"ab");
+        assert!(got[2..8000].iter().all(|&b| b == 0));
+        assert_eq!(&got[8000..], &big[..]);
+        let mut part = [0u8; 4];
+        assert_eq!(fs.read_at("/span.bin", 4094, &mut part).unwrap(), 4);
+        assert_eq!(&part, &[0, 0, 0, 0]);
+        assert_eq!(fs.read_at("/span.bin", 8000, &mut part).unwrap(), 4);
+        assert_eq!(&part, &big[..4]);
         // Force more than 64 names into one hash bucket: chain overflow.
         let mut names = alloc::vec::Vec::new();
         let mut i = 0u32;
@@ -645,7 +659,7 @@ mod tests {
             let path = alloc::format!("/{}", name);
             fs.write_file(&path, name.as_bytes()).unwrap();
         }
-        assert_eq!(fs.list("/").unwrap().len(), 131);
+        assert_eq!(fs.list("/").unwrap().len(), 132);
         for name in names.iter().step_by(17) {
             let path = alloc::format!("/{}", name);
             assert_eq!(fs.read_file(&path).unwrap(), name.as_bytes());
@@ -654,7 +668,7 @@ mod tests {
             let path = alloc::format!("/{}", name);
             fs.remove(&path).unwrap();
         }
-        assert_eq!(fs.list("/").unwrap().len(), 121);
+        assert_eq!(fs.list("/").unwrap().len(), 122);
         // A removed entry from an overflow chain stays removed.
         let path = alloc::format!("/{}", names[0]);
         assert!(fs.read_file(&path).is_err());
