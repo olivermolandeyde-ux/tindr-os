@@ -1252,4 +1252,37 @@ mod tests {
         assert_eq!(read[1], Buffer::device_writes(0x10_0200, 512));
         assert_eq!(read[2], Buffer::device_writes(0x10_0400, 1));
     }
+
+    #[test]
+    fn block_request_chain_lands_in_the_split_queue() {
+        let size = 8u16;
+        let layout = QueueLayout::new(size).unwrap();
+        let mut mem = std::vec![0u8; layout.total_size];
+        let mut queue = SplitQueue::new(size, &mut mem).unwrap();
+        let buffers = blk_request_buffers(0x20_0000, true);
+        let head = queue.submit(&buffers).unwrap();
+        assert_eq!(head, 0);
+        assert_eq!(queue.avail_idx(), 1);
+        let desc0 = layout.desc_offset;
+        let read = |slot: usize| -> (u64, u32, u16, u16) {
+            let at = desc0 + slot * 16;
+            let addr = u64::from_le_bytes(mem[at..at + 8].try_into().unwrap());
+            let len = u32::from_le_bytes(mem[at + 8..at + 12].try_into().unwrap());
+            let flags = u16::from_le_bytes(mem[at + 12..at + 14].try_into().unwrap());
+            let next = u16::from_le_bytes(mem[at + 14..at + 16].try_into().unwrap());
+            (addr, len, flags, next)
+        };
+        let d0 = read(0);
+        let d1 = read(1);
+        let d2 = read(2);
+        assert_eq!((d0.0, d0.1, d0.3), (0x20_0000, 16, 1));
+        assert_eq!((d1.0, d1.1, d1.3), (0x20_0200, 512, 2));
+        assert_eq!((d2.0, d2.1), (0x20_0400, 1));
+        assert_eq!(d0.2 & 2, 0); // device reads header
+        assert_eq!(d0.2 & 1, 1); // header chains to the data buffer
+        assert_eq!(d1.2 & 2, 0); // write request: device reads data
+        assert_eq!(d1.2 & 1, 1); // data chains to the status byte
+        assert_eq!(d2.2 & 2, 2); // device writes status
+        assert_eq!(d2.2 & 1, 0); // end of chain
+    }
 }

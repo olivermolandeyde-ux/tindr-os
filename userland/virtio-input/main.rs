@@ -29,13 +29,11 @@ struct Input {
 }
 
 impl Input {
-    fn poll_event(&mut self) -> Option<(u16, u16, u32)> {
-        let used = match self.queue.queue.poll_used() {
-            Ok(Some(used)) => used,
-            Ok(None) => None?,
-            Err(_) => return None,
-        };
-        self.dev.ack_irq();
+    fn next_event(&mut self) -> Option<(u16, u16, u32)> {
+        let used = self
+            .dev
+            .wait_used(&mut self.queue, self.gate, 20_000_000)
+            .ok()?;
         let offset = usize::from(used.id) * EVENT_BYTES as usize;
         if offset + EVENT_BYTES as usize > 4096 {
             return None;
@@ -146,35 +144,33 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
             zelqa_rt::yield_now();
         }
     };
-    let _ = (keyboard.gate, mouse.gate);
     zelqa_rt::say("driver-input-ready\n");
+    // Wait on the keyboard interrupt gate until KEY_A is pressed, then wait
+    // on the mouse interrupt gate for relative X movement.
     let mut key_ok = false;
-    let mut mouse_ok = false;
-    loop {
-        if let Some((kind, code, value)) = keyboard.poll_event()
-            && !key_ok
-            && kind == EV_KEY
-            && code == KEY_A
-            && value == 1
-        {
-            key_ok = true;
-        }
-        if let Some((kind, code, value)) = mouse.poll_event()
-            && !mouse_ok
-            && kind == EV_REL
-            && code == REL_X
-            && value != 0
-        {
-            mouse_ok = true;
-        }
-        keyboard.dev.ack_irq();
-        mouse.dev.ack_irq();
-        if key_ok && mouse_ok {
-            zelqa_rt::say("driver-input-ok\n");
+    while !key_ok {
+        let Some((kind, code, value)) = keyboard.next_event() else {
             loop {
                 zelqa_rt::yield_now();
             }
+        };
+        if kind == EV_KEY && code == KEY_A && value == 1 {
+            key_ok = true;
         }
+    }
+    let mut mouse_ok = false;
+    while !mouse_ok {
+        let Some((kind, code, value)) = mouse.next_event() else {
+            loop {
+                zelqa_rt::yield_now();
+            }
+        };
+        if kind == EV_REL && code == REL_X && value != 0 {
+            mouse_ok = true;
+        }
+    }
+    zelqa_rt::say("driver-input-ok\n");
+    loop {
         zelqa_rt::yield_now();
     }
 }

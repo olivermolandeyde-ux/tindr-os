@@ -54,15 +54,23 @@ fn start_service(svc: &mut Service, gate: u64) -> bool {
     true
 }
 
-/// True when the kernel device list has a PCI function matching `pci`.
+/// True when the kernel device list has a PCI function matching `pci`. Virtio
+/// functions may report either the transitional ids (1000/1001) or the
+/// modern-only ids (1041/1042); both name the same device type.
 fn device_present(pci: PciMatch) -> bool {
+    let same_family = |a: u16, b: u16| {
+        a == b
+            || (pci.vendor == 0x1af4
+                && ((a == 0x1000 && b == 0x1041) || (a == 0x1041 && b == 0x1000))
+                || ((a == 0x1001 && b == 0x1042) || (a == 0x1042 && b == 0x1001)))
+    };
     let mut index = 0u64;
     loop {
         let mut info = zelqa_rt::DevInfo::default();
         if zelqa_rt::dev_list(index, &mut info) != 0 {
             return false;
         }
-        if info.vendor == pci.vendor && info.device == pci.device {
+        if info.vendor == pci.vendor && same_family(info.device, pci.device) {
             return true;
         }
         index += 1;

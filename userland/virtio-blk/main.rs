@@ -14,7 +14,6 @@ use core::sync::atomic::{Ordering, fence};
 use zelqa_virtio_pci::{VirtioPci, copy_in, copy_out, rd64, wr8};
 
 const SECTOR: usize = 512;
-const TEST_MAX_SECTORS: u64 = 4096;
 const FIXED_FEATURES: u64 = zelqa_virtio::FEATURE_VERSION_1;
 
 struct Ready {
@@ -23,6 +22,8 @@ struct Ready {
     gate: Option<u64>,
     dma_va: u64,
     dma_pa: u64,
+    /// Last sector of the disk: untouched by the boot filesystem.
+    sector: u64,
 }
 
 fn request(
@@ -69,8 +70,7 @@ fn request(
 fn setup(handle: u64) -> Result<Option<Ready>, &'static str> {
     let mut dev = VirtioPci::open(handle)?;
     let capacity = rd64(dev.device());
-    if capacity == 0 || capacity > TEST_MAX_SECTORS {
-        // Prefer the dedicated small scratch disk; do not write the boot disk.
+    if capacity < 2 {
         wr8(dev.common() + 0x14, 0);
         return Ok(None);
     }
@@ -86,6 +86,7 @@ fn setup(handle: u64) -> Result<Option<Ready>, &'static str> {
         gate,
         dma_va,
         dma_pa,
+        sector: capacity - 1,
     }))
 }
 
@@ -95,9 +96,10 @@ fn verify_disk(ready: &mut Ready, attempt: u64) -> Result<(), &'static str> {
     for (i, byte) in pattern.iter_mut().enumerate() {
         *byte = tag.wrapping_add(i as u8);
     }
-    request(ready, true, 1, &mut pattern, true)?;
+    let sector = ready.sector;
+    request(ready, true, sector, &mut pattern, true)?;
     let mut got = [0u8; SECTOR];
-    request(ready, false, 1, &mut got, true)?;
+    request(ready, false, sector, &mut got, true)?;
     if got != pattern {
         return Err("the sector read back did not match what was written");
     }
@@ -134,7 +136,8 @@ fn run_test(attempt: u64) -> Result<bool, &'static str> {
                     // a crash report while the device request was outstanding.
                     let mut extra = [0u8; SECTOR];
                     extra.fill(0x5a);
-                    request(&mut ready, true, 2, &mut extra, false)?;
+                    let sector = ready.sector;
+                    request(&mut ready, true, sector, &mut extra, false)?;
                     // SAFETY: this address is deliberately unmapped in every
                     // Task address space, so the write raises a user page fault.
                     unsafe { write_volatile(0x40_00e0_0000u64 as *mut u64, 0) };

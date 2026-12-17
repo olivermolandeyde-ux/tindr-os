@@ -551,8 +551,7 @@ pub fn flush_tlb() {
     invalidate_page(0);
 }
 
-/// PCI INTx routing through the GIC is not wired yet; drivers poll on this
-/// architecture. Returns false so the caller keeps polling.
-pub fn route_pci_irq(_gsi: u32) -> bool {
-    false
+/// Routes a PCI INTx GSI to the GIC as a level-triggered SPI.
+pub fn route_pci_irq(gsi: u32) -> bool {
+    gic::route_pci_irq(gsi)
 }

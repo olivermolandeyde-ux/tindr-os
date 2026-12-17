@@ -197,7 +197,6 @@ pub struct Queue {
 /// One opened virtio-pci function with mapped transport BARs.
 pub struct VirtioPci {
     pub handle: u64,
-    bars: [u64; 6],
     common: u64,
     notify: u64,
     device: u64,
@@ -235,9 +234,9 @@ impl VirtioPci {
             Some(c) => Some(map_cap(handle, &mut bars, c)?),
             None => None,
         };
+        let _ = bars;
         Ok(Self {
             handle,
-            bars,
             common,
             notify,
             device,
@@ -387,33 +386,24 @@ impl VirtioPci {
         }
     }
 
-    /// Creates a gate and binds the device interrupt to it. On x86-64 the
-    /// kernel routes the PCI INTx line to an IOAPIC vector and returns the
-    /// gate so `wait_used` can block. On AArch64 PCI INTx routing is not wired
-    /// yet, so the gate is closed and the driver polls.
+    /// Creates a gate and binds the device interrupt to it. The kernel routes
+    /// the PCI INTx line (IOAPIC on x86-64, GIC SPI on AArch64) and wakes the
+    /// driver through `recv` in `wait_used`.
     pub fn irq_gate(&self) -> Option<u64> {
-        #[cfg(target_arch = "x86_64")]
-        {
-            let gate = zelqa_rt::gate_create();
-            if gate >= u64::MAX - 64 {
-                return None;
-            }
-            if zelqa_rt::dev_irq(self.handle, gate) != 0 {
-                let _ = zelqa_rt::close(gate);
-                return None;
-            }
-            Some(gate)
+        let gate = zelqa_rt::gate_create();
+        if gate >= u64::MAX - 64 {
+            return None;
         }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            let _ = self.handle;
-            None
+        if zelqa_rt::dev_irq(self.handle, gate) != 0 {
+            let _ = zelqa_rt::close(gate);
+            return None;
         }
+        Some(gate)
     }
 
-    /// Waits for the next used-ring completion. On x86-64 with a bound gate it
-    /// blocks in `recv` until the real device interrupt wakes the driver;
-    /// elsewhere it polls and yields with a bounded spin count.
+    /// Waits for the next used-ring completion. With a bound gate it blocks in
+    /// `recv` until the real device interrupt wakes the driver; without one it
+    /// polls and yields with a bounded spin count.
     pub fn wait_used(
         &self,
         queue: &mut Queue,
@@ -421,7 +411,6 @@ impl VirtioPci {
         spins_max: u64,
     ) -> Result<Used, &'static str> {
         let mut spins = 0u64;
-        #[cfg(target_arch = "x86_64")]
         if let Some(gate) = gate {
             let mut buf = [0u8; 16];
             loop {
@@ -438,8 +427,6 @@ impl VirtioPci {
                         // Block until the kernel delivers a device IRQ message.
                         let n = zelqa_rt::recv(gate, &mut buf);
                         if n >= u64::MAX - 64 {
-                            // No message path: fall back to polling without
-                            // blocking the whole driver.
                             zelqa_rt::yield_now();
                         }
                         self.ack_irq();
@@ -448,7 +435,6 @@ impl VirtioPci {
                 }
             }
         }
-        let _ = gate;
         loop {
             match queue.queue.poll_used() {
                 Ok(Some(used)) => {

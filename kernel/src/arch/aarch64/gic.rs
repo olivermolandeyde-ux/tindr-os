@@ -11,6 +11,7 @@ const GICD_CTLR: u32 = 0x000;
 const GICD_ISENABLER: u32 = 0x100;
 const GICD_IPRIORITY: u32 = 0x400;
 const GICD_ICFGR: u32 = 0xC00;
+const GICD_IROUTER: u32 = 0x6000;
 const GICD_IGROUP: u32 = 0x080;
 const GICD_CTLR_ENABLE: u32 = 1;
 const GICD_CTLR_ARE_NS: u32 = 1 << 4;
@@ -511,6 +512,54 @@ fn eoi(iar: u32) {
     }
 }
 
+/// Enables one shared peripheral interrupt (SPI) from the ACPI GSI numbers
+/// used for PCI INTx. QEMU and ACPI boards use GSI == GIC INTID, so `gsi` is
+/// the INTID. Level triggered, routed to CPU 0.
+pub fn route_pci_irq(gsi: u32) -> bool {
+    let gicd = GICD_BASE.load(Ordering::Acquire);
+    let version = GIC_VERSION.load(Ordering::Acquire);
+    if gicd == 0 || version < 2 || !(32..1020).contains(&gsi) {
+        return false;
+    }
+    let word = gsi / 32;
+    let bit = 1u32 << (gsi % 32);
+    // GICv3 uses Group 1 non-secure; GICv2 in this kernel runs the CPU
+    // interface in Group 0, so the SPI must belong to Group 0 there.
+    let grp = read32(gicd, GICD_IGROUP + word * 4);
+    let grp = if version >= 3 { grp | bit } else { grp & !bit };
+    write32(gicd, GICD_IGROUP + word * 4, grp);
+    // Priority 0x80 in the byte for this INTID.
+    let pri = GICD_IPRIORITY + (gsi & !3);
+    let shift = (gsi % 4) * 8;
+    write32(
+        gicd,
+        pri,
+        (read32(gicd, pri) & !(0xFF << shift)) | (0x80 << shift),
+    );
+    // Edge-triggered: QEMU raises the line again when the device reasserts
+    // it after the driver reads the ISR byte. This avoids a level storm while
+    // the driver has not run yet.
+    let cfg = GICD_ICFGR + ((gsi / 16) * 4);
+    let cfg_shift = (gsi % 16) * 2 + 1;
+    write32(gicd, cfg, read32(gicd, cfg) | (1 << cfg_shift));
+    if version >= 3 {
+        // Route to affinity 0 (CPU 0); IROUTER is 64-bit, upper word is zero.
+        write32(gicd, GICD_IROUTER + gsi * 8 + 4, 0);
+        write32(gicd, GICD_IROUTER + gsi * 8, 0);
+    } else {
+        // Target CPU 0 in the byte-per-INTID targets register.
+        let tgt = 0x800 + (gsi & !3);
+        let tshift = (gsi % 4) * 8;
+        write32(
+            gicd,
+            tgt,
+            (read32(gicd, tgt) & !(0xFF << tshift)) | (0x01 << tshift),
+        );
+    }
+    write32(gicd, GICD_ISENABLER + word * 4, bit);
+    true
+}
+
 /// Handles a GIC IRQ. Returns true when the vector was an IRQ we own (timer or spurious).
 pub fn handle_irq() -> bool {
     let iar = ack();
@@ -528,6 +577,9 @@ pub fn handle_irq() -> bool {
         crate::smp::on_ipi(id as u8);
         eoi(iar);
         return true;
+    }
+    if (32..1020).contains(&id) {
+        crate::devices::fire_irq_line(id);
     }
     eoi(iar);
     true

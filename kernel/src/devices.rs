@@ -119,6 +119,9 @@ struct State {
     devs: [Dev; MAX_DEVICES],
     count: usize,
     allocs: [TaskAllocs; MAX_TASKS],
+    /// First PCI INTx GSI from the ACPI _PRT link device GSI0 (``None`` when
+    /// the firmware programmed PCI interrupt-line itself, as on x86-64).
+    intx_base: Option<u32>,
 }
 
 impl State {
@@ -127,6 +130,7 @@ impl State {
             devs: [EMPTY_DEV; MAX_DEVICES],
             count: 0,
             allocs: [EMPTY_ALLOCS; MAX_TASKS],
+            intx_base: None,
         }
     }
 }
@@ -216,12 +220,37 @@ fn probe_bars(cfg: u64) -> [Bar; MAX_BARS] {
 
 /// Scans the MCFG-described ECAM space and builds the device table. Returns the
 /// number of PCI functions found.
+fn intx_base_from_dsdt(dsdt: &[u8]) -> Option<u32> {
+    // QEMU's ACPI _PRT names its four link devices GSI0..GSI3; each has an
+    // extended interrupt descriptor (0x89 0x06, flags, count, 32-bit GSI).
+    let needle = b"GSI0";
+    let at = dsdt.windows(needle.len()).rposition(|w| w == needle)?;
+    let tail = &dsdt[at..];
+    let limit = tail.len().min(400);
+    let mut i = 0usize;
+    while i + 8 <= limit {
+        if tail[i] == 0x89 && tail[i + 1] == 0x06 {
+            // QEMU's AML extended-interrupt descriptor: tag, len, flags,
+            // count, then the 32-bit interrupt value shifted down by the
+            // count/flags byte pair observed in the table.
+            let raw = u32::from_le_bytes([tail[i + 4], tail[i + 5], tail[i + 6], tail[i + 7]]);
+            let gsi = raw >> 8;
+            if (32..1020).contains(&gsi) {
+                return Some(gsi);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 pub fn init(acpi: Option<&zelqa_acpi::Acpi<'_, crate::phys::Identity<'_>>>) -> usize {
     let mut st = DEV.lock();
     st.count = 0;
     let Some(acpi) = acpi else {
         return 0;
     };
+    st.intx_base = acpi.dsdt().and_then(|d| intx_base_from_dsdt(d.bytes));
     let Some(mcfg) = acpi.mcfg() else {
         crate::kprintln!("pci: ACPI has no valid MCFG table");
         return 0;
@@ -334,8 +363,10 @@ pub fn open(task: u32, index: usize, vendor: u16, device: u16) -> Result<u32, u6
     let cfg = d.cfg;
     drop(st);
     // Enable memory space and bus mastering so the driver can map BARs and do DMA.
+    // Enable memory decode and bus mastering, and clear the legacy
+    // interrupt-disable bit (bit 10) so INTx can reach the interrupt controller.
     let cmd = cfg_read32(cfg + 0x04) & 0xffff;
-    cfg_write32(cfg + 0x04, cmd | (1 << 1) | (1 << 2));
+    cfg_write32(cfg + 0x04, (cmd & !(1 << 10)) | (1 << 1) | (1 << 2));
     Ok(index as u32)
 }
 
@@ -523,6 +554,7 @@ pub fn free_map(task: u32, space: usize, va: u64) {
 /// binding, if any (the caller refuses a second binding).
 pub fn bind_irq(task: u32, index: usize, gate: u32) -> Result<(), u64> {
     let mut st = DEV.lock();
+    let intx_base = st.intx_base;
     let Some(d) = st.devs.get_mut(index).filter(|d| d.live) else {
         return Err(ERR_NOT_FOUND);
     };
@@ -534,10 +566,23 @@ pub fn bind_irq(task: u32, index: usize, gate: u32) -> Result<(), u64> {
     }
     d.irq_gate = Some(gate);
     let cfg = d.cfg;
-    let line = cfg_read32(cfg + 0x3c) & 0xff;
-    let routed = line != 0xff && crate::arch::route_pci_irq(line);
+    let slot = d.dev;
+    let reg = cfg_read32(cfg + 0x3c);
+    let line = reg & 0xff;
+    let pin = (reg >> 8) & 0xff;
+    let mut gsi = line;
+    if gsi == 0xff {
+        // Firmware left interrupt-line unset (AArch64 ACPI): use the _PRT
+        // swizzle (pin A=0 + slot) mod 4 over the GSI link devices.
+        if let Some(base) = intx_base
+            && (1..=4).contains(&pin)
+        {
+            gsi = base + ((u32::from(slot) + pin - 1) % 4);
+        }
+    }
+    let routed = gsi != 0xff && crate::arch::route_pci_irq(gsi);
     if routed {
-        d.irq_line = Some(line);
+        d.irq_line = Some(gsi);
     }
     Ok(())
 }
