@@ -11,6 +11,7 @@
 
 use core::ptr::write_volatile;
 use core::sync::atomic::{Ordering, fence};
+use zelqa_fs::{BLOCK_SIZE, BlockDevice, FileSystem};
 use zelqa_virtio_pci::{VirtioPci, copy_in, copy_out, rd64, wr8};
 
 const SECTOR: usize = 512;
@@ -90,6 +91,77 @@ fn setup(handle: u64) -> Result<Option<Ready>, &'static str> {
     }))
 }
 
+struct Disk<'a> {
+    ready: &'a mut Ready,
+}
+
+impl BlockDevice for Disk<'_> {
+    fn read_block(&mut self, block: u64, out: &mut [u8; BLOCK_SIZE]) -> Result<(), zelqa_fs::Error> {
+        for i in 0..(BLOCK_SIZE / SECTOR) as u64 {
+            let mut sector_data = [0u8; SECTOR];
+            request(
+                self.ready,
+                false,
+                block * (BLOCK_SIZE / SECTOR) as u64 + i,
+                &mut sector_data,
+                true,
+            )
+            .map_err(|_| zelqa_fs::Error::Io)?;
+            let off = i as usize * SECTOR;
+            out[off..off + SECTOR].copy_from_slice(&sector_data);
+        }
+        Ok(())
+    }
+    fn write_block(&mut self, block: u64, data: &[u8; BLOCK_SIZE]) -> Result<(), zelqa_fs::Error> {
+        for i in 0..(BLOCK_SIZE / SECTOR) as u64 {
+            let mut sector_data = [0u8; SECTOR];
+            let off = i as usize * SECTOR;
+            sector_data.copy_from_slice(&data[off..off + SECTOR]);
+            request(
+                self.ready,
+                true,
+                block * (BLOCK_SIZE / SECTOR) as u64 + i,
+                &mut sector_data,
+                true,
+            )
+            .map_err(|_| zelqa_fs::Error::Io)?;
+        }
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), zelqa_fs::Error> {
+        Ok(())
+    }
+}
+
+/// Format the test disk as ZelqaFS and prove COW files, UTF-8, snapshot and
+/// rollback on the real virtio-blk device.
+fn fs_smoke(ready: &mut Ready) -> Result<(), &'static str> {
+    let bad = |_| "zelqa-fs operation failed";
+    let mut fs = FileSystem::format(Disk { ready }).map_err(bad)?;
+    fs.create_dir("/docs").map_err(bad)?;
+    fs.write_file("/docs/hilsen.txt", "Blåbærsyltetøy æøå".as_bytes())
+        .map_err(bad)?;
+    if fs.read_file("/docs/hilsen.txt").map_err(bad)? != "Blåbærsyltetøy æøå".as_bytes() {
+        return Err("ZelqaFS read did not match the written UTF-8 data");
+    }
+    fs.snapshot().map_err(bad)?;
+    fs.write_file("/docs/hilsen.txt", b"endret").map_err(bad)?;
+    if !fs.rollback().map_err(bad)? {
+        return Err("ZelqaFS rollback found no snapshot");
+    }
+    if fs.read_file("/docs/hilsen.txt").map_err(bad)? != "Blåbærsyltetøy æøå".as_bytes() {
+        return Err("ZelqaFS rollback did not restore the snapshot");
+    }
+    let entries = fs.list("/docs").map_err(bad)?;
+    if entries.len() != 1 || entries[0].name != "hilsen.txt" {
+        return Err("ZelqaFS directory listing is wrong");
+    }
+    fs.remove("/docs/hilsen.txt").map_err(bad)?;
+    fs.remove("/docs").map_err(bad)?;
+    zelqa_rt::say("fs-ok\n");
+    Ok(())
+}
+
 fn verify_disk(ready: &mut Ready, attempt: u64) -> Result<(), &'static str> {
     let mut pattern = [0u8; SECTOR];
     let tag = (attempt as u8).wrapping_mul(37).wrapping_add(0x41);
@@ -128,6 +200,9 @@ fn run_test(attempt: u64) -> Result<bool, &'static str> {
         }
         match setup(handle) {
             Ok(Some(mut ready)) => {
+                if attempt == 0 {
+                    fs_smoke(&mut ready)?;
+                }
                 verify_disk(&mut ready, attempt)?;
                 if attempt == 0 {
                     zelqa_rt::say("driver-block-ok\n");

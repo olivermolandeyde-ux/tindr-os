@@ -129,15 +129,9 @@ impl<D: BlockDevice> FileSystem<D> {
     }
 
     fn alloc_dir(&mut self) -> Result<u64, Error> {
-        let empty = [0u8; BLOCK_DATA];
         let mut content = [0u8; 4096];
         content[0..4].copy_from_slice(&INODE_MAGIC);
         content[4] = KIND_DIR;
-        for bucket in 0..BUCKETS {
-            let id = self.alloc_block(&empty)?;
-            let off = DIR_TABLE_OFF + bucket * 8;
-            content[off..off + 8].copy_from_slice(&id.to_le_bytes());
-        }
         self.alloc_checked(&content)
     }
 
@@ -180,6 +174,9 @@ impl<D: BlockDevice> FileSystem<D> {
             return Err(Error::BadFormat);
         }
         let bucket_id = self.dir_bucket(&dir, fnv1a(name))?;
+        if bucket_id == 0 {
+            return Ok(None);
+        }
         let bucket = self.read_checked(bucket_id)?;
         for slot in 0..SLOTS_PER_BUCKET {
             let off = slot * SLOT_SIZE;
@@ -215,7 +212,11 @@ impl<D: BlockDevice> FileSystem<D> {
         }
         let bucket_index = fnv1a(name);
         let old_bucket_id = self.dir_bucket(&dir, bucket_index)?;
-        let mut bucket = self.read_checked(old_bucket_id)?;
+        let mut bucket = if old_bucket_id == 0 {
+            [0u8; BLOCK_SIZE]
+        } else {
+            self.read_checked(old_bucket_id)?
+        };
         let mut free_slot = None;
         let mut found = None;
         for slot in 0..SLOTS_PER_BUCKET {
@@ -307,7 +308,11 @@ impl<D: BlockDevice> FileSystem<D> {
         }
         let bucket_index = fnv1a(child_name);
         let old_bucket_id = self.dir_bucket(&dir, bucket_index)?;
-        let mut bucket = self.read_checked(old_bucket_id)?;
+        let mut bucket = if old_bucket_id == 0 {
+            [0u8; BLOCK_SIZE]
+        } else {
+            self.read_checked(old_bucket_id)?
+        };
         let mut found = false;
         for slot in 0..SLOTS_PER_BUCKET {
             let off = slot * SLOT_SIZE;
@@ -440,6 +445,9 @@ impl<D: BlockDevice> FileSystem<D> {
         let mut out = Vec::new();
         for bucket_idx in 0..BUCKETS {
             let bucket_id = self.dir_bucket(&dir, bucket_idx)?;
+            if bucket_id == 0 {
+                continue;
+            }
             let bucket = self.read_checked(bucket_id)?;
             for slot in 0..SLOTS_PER_BUCKET {
                 let off = slot * SLOT_SIZE;
@@ -497,5 +505,177 @@ impl<D: BlockDevice> FileSystem<D> {
         self.sb.generation = self.sb.generation.checked_add(1).ok_or(Error::Io)?;
         self.sb.commit(&mut self.dev)?;
         Ok(true)
+    }
+}
+
+/// Common file operations for a mounted volume.
+pub trait Volume {
+    /// Read a whole file.
+    fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Error>;
+    /// Create or replace a file.
+    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<u64, Error>;
+    /// Create a directory.
+    fn create_dir(&mut self, path: &str) -> Result<u64, Error>;
+    /// Remove a file or empty directory.
+    fn remove(&mut self, path: &str) -> Result<(), Error>;
+    /// List a directory.
+    fn list(&mut self, path: &str) -> Result<Vec<DirEntry>, Error>;
+    /// Stat a path.
+    fn stat(&mut self, path: &str) -> Result<DirEntry, Error>;
+    /// Save a snapshot.
+    fn snapshot(&mut self) -> Result<(), Error>;
+    /// Roll back to the snapshot; false when none exists.
+    fn rollback(&mut self) -> Result<bool, Error>;
+}
+
+impl<D: BlockDevice> Volume for FileSystem<D> {
+    fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Error> {
+        FileSystem::read_file(self, path)
+    }
+    fn write_file(&mut self, path: &str, data: &[u8]) -> Result<u64, Error> {
+        FileSystem::write_file(self, path, data)
+    }
+    fn create_dir(&mut self, path: &str) -> Result<u64, Error> {
+        FileSystem::create_dir(self, path)
+    }
+    fn remove(&mut self, path: &str) -> Result<(), Error> {
+        FileSystem::remove(self, path)
+    }
+    fn list(&mut self, path: &str) -> Result<Vec<DirEntry>, Error> {
+        FileSystem::list(self, path)
+    }
+    fn stat(&mut self, path: &str) -> Result<DirEntry, Error> {
+        FileSystem::stat(self, path)
+    }
+    fn snapshot(&mut self) -> Result<(), Error> {
+        FileSystem::snapshot(self)
+    }
+    fn rollback(&mut self) -> Result<bool, Error> {
+        FileSystem::rollback(self)
+    }
+}
+
+struct Mount {
+    prefix: String,
+    volume: alloc::boxed::Box<dyn Volume>,
+}
+
+/// Virtual file system mount table. Each volume owns a path prefix; the
+/// longest matching prefix wins.
+pub struct Vfs {
+    mounts: Vec<Mount>,
+}
+
+impl core::fmt::Debug for Vfs {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Vfs")
+            .field("mounts", &self.mounts.len())
+            .finish()
+    }
+}
+
+impl Vfs {
+    /// Empty mount table.
+    pub fn new() -> Self {
+        Self { mounts: Vec::new() }
+    }
+
+    /// Mount `volume` at `prefix` (`/` or `/name`).
+    pub fn mount(
+        &mut self,
+        prefix: &str,
+        volume: alloc::boxed::Box<dyn Volume>,
+    ) -> Result<(), Error> {
+        if !prefix.starts_with('/')
+            || (prefix != "/" && (prefix.ends_with('/') || prefix.len() < 2))
+        {
+            return Err(Error::BadFormat);
+        }
+        if self.mounts.iter().any(|m| m.prefix == prefix) {
+            return Err(Error::BadFormat);
+        }
+        self.mounts.push(Mount {
+            prefix: prefix.to_string(),
+            volume,
+        });
+        Ok(())
+    }
+
+    fn target(&mut self, path: &str) -> Result<(&mut dyn Volume, String), Error> {
+        if !path.starts_with('/') {
+            return Err(Error::BadFormat);
+        }
+        let mut best = 0usize;
+        let mut best_len = 0usize;
+        let mut relative = String::new();
+        let mut found = false;
+        for (i, m) in self.mounts.iter().enumerate() {
+            let rest = if m.prefix == "/" {
+                Some(path)
+            } else if path == m.prefix {
+                Some("/")
+            } else {
+                path.strip_prefix(&m.prefix).filter(|r| r.starts_with('/'))
+            };
+            if let Some(rest) = rest {
+                if !found || m.prefix.len() > best_len {
+                    found = true;
+                    best = i;
+                    best_len = m.prefix.len();
+                    relative = rest.to_string();
+                }
+            }
+        }
+        if !found {
+            return Err(Error::BadFormat);
+        }
+        Ok((self.mounts[best].volume.as_mut(), relative))
+    }
+
+    /// Read a whole file through the mount table.
+    pub fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Error> {
+        let (volume, relative) = self.target(path)?;
+        volume.read_file(&relative)
+    }
+    /// Create or replace a file through the mount table.
+    pub fn write_file(&mut self, path: &str, data: &[u8]) -> Result<u64, Error> {
+        let (volume, relative) = self.target(path)?;
+        volume.write_file(&relative, data)
+    }
+    /// Create a directory through the mount table.
+    pub fn create_dir(&mut self, path: &str) -> Result<u64, Error> {
+        let (volume, relative) = self.target(path)?;
+        volume.create_dir(&relative)
+    }
+    /// Remove an entry through the mount table.
+    pub fn remove(&mut self, path: &str) -> Result<(), Error> {
+        let (volume, relative) = self.target(path)?;
+        volume.remove(&relative)
+    }
+    /// List a directory through the mount table.
+    pub fn list(&mut self, path: &str) -> Result<Vec<DirEntry>, Error> {
+        let (volume, relative) = self.target(path)?;
+        volume.list(&relative)
+    }
+    /// Stat a path through the mount table.
+    pub fn stat(&mut self, path: &str) -> Result<DirEntry, Error> {
+        let (volume, relative) = self.target(path)?;
+        volume.stat(&relative)
+    }
+    /// Snapshot the volume mounted at `path`.
+    pub fn snapshot(&mut self, path: &str) -> Result<(), Error> {
+        let (volume, _) = self.target(path)?;
+        volume.snapshot()
+    }
+    /// Roll back the volume mounted at `path`.
+    pub fn rollback(&mut self, path: &str) -> Result<bool, Error> {
+        let (volume, _) = self.target(path)?;
+        volume.rollback()
+    }
+}
+
+impl Default for Vfs {
+    fn default() -> Self {
+        Self::new()
     }
 }

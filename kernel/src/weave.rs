@@ -1981,6 +1981,14 @@ pub fn test_driver_gpu() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M8: the virtio-blk driver formats and exercises ZelqaFS on the real disk.
+pub fn test_fs() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_fs_test()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// M7: the virtio-input driver receives a key event and relative mouse movement.
 pub fn test_driver_input() -> Result<(), &'static str> {
     init()?;

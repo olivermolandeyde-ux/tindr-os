@@ -42,7 +42,7 @@ const MEM_VA: u64 = USER_BASE + 0x20_0000;
 const _: () = assert!(MEM_VA > AS_VA && STACK_GUARD > MEM_VA);
 /// Unmapped page directly under each user stack.
 const STACK_GUARD: u64 = USER_BASE + 0x30_0000;
-const USER_STACK: u64 = 8 * 1024;
+const USER_STACK: u64 = 256 * 1024;
 const BENCH_TRIPS: u32 = 100;
 /// A round trip slower than this on average means the call path is spinning.
 /// Measured under TCG at about 55–70 µs per trip. 200 µs is about three times
@@ -183,6 +183,7 @@ struct Score {
     dev_net: bool,
     dev_gpu: bool,
     dev_input: bool,
+    fs_ok: bool,
     phase: Phase,
     bench_gate: Option<u32>,
     /// Gate and handle for the Weave the idle loop spawns.
@@ -225,6 +226,7 @@ enum Phase {
     DriverGpu,
     // M7: the virtio-input driver receives a key event and mouse movement.
     DriverInput,
+    FsTest,
 }
 
 struct World {
@@ -336,6 +338,7 @@ impl World {
                 dev_net: false,
                 dev_gpu: false,
                 dev_input: false,
+                fs_ok: false,
                 phase: Phase::None,
                 bench_gate: None,
                 wake_gate: 0,
@@ -472,7 +475,7 @@ fn flags_for_page(elf: &Elf<'_>, va: u64) -> Result<Option<Flags>, &'static str>
 fn map_stack(world: &World, task: u32) -> Result<u64, &'static str> {
     let space = world.tasks[task as usize].space;
     let base = STACK_GUARD + PAGE_4K;
-    for off in [0u64, PAGE_4K] {
+    for off in (0..USER_STACK).step_by(PAGE_4K as usize) {
         let pa = crate::memory::alloc_raw_frame().ok_or("no frame for a user stack")?;
         paging::map_user_space(space, base + off, pa, PAGE_4K, Flags::USER_DATA)?;
     }
@@ -1573,6 +1576,11 @@ pub fn setup_driver_input() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::DriverInput, "system/hearth.elf")
 }
 
+/// M8: Hearth plus the virtio-blk driver, which also exercises ZelqaFS on the disk.
+pub fn setup_fs_test() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::FsTest, "system/hearth.elf")
+}
+
 /// Reports the end of a Task (last Weave exited or was killed) to its supervisor
 /// and logs a structured crash line (D85).
 pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc: u64) {
@@ -1726,6 +1734,7 @@ pub fn observe_write(text: &str) {
         "driver-net-ok" => w.score.dev_net = true,
         "driver-gpu-ok" => w.score.dev_gpu = true,
         "driver-input-ok" => w.score.dev_input = true,
+        "fs-ok" => w.score.fs_ok = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
     }
@@ -1828,6 +1837,7 @@ pub fn poll() -> Option<bool> {
         Phase::DriverNet => w.score.dev_net,
         Phase::DriverGpu => w.score.dev_gpu,
         Phase::DriverInput => w.score.dev_input,
+        Phase::FsTest => w.score.dev_block && w.score.fs_ok,
     };
     if ok { Some(true) } else { None }
 }

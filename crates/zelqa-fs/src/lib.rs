@@ -487,4 +487,25 @@ mod tests {
             assert_eq!(fs.read_file("/base").unwrap(), before);
         }
     }
+    #[test]
+    fn vfs_routes_by_longest_mount_prefix() {
+        let mut vfs = Vfs::new();
+        let root = FileSystem::format(Disk::new(1024)).unwrap();
+        let data = FileSystem::format(Disk::new(1024)).unwrap();
+        vfs.mount("/", alloc::boxed::Box::new(root)).unwrap();
+        vfs.mount("/data", alloc::boxed::Box::new(data)).unwrap();
+        vfs.write_file("/rot.txt", b"root").unwrap();
+        vfs.write_file("/data/fil.txt", b"data").unwrap();
+        assert_eq!(vfs.read_file("/rot.txt").unwrap(), b"root");
+        assert_eq!(vfs.read_file("/data/fil.txt").unwrap(), b"data");
+        assert_eq!(vfs.list("/data").unwrap()[0].name, "fil.txt");
+        assert!(
+            vfs.mount(
+                "/data",
+                alloc::boxed::Box::new(FileSystem::format(Disk::new(512)).unwrap())
+            )
+            .is_err()
+        );
+        assert!(vfs.read_file("/finnes-ikke.txt").is_err());
+    }
 }

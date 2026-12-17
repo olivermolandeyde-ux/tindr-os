@@ -1171,3 +1171,11 @@ driver tests run in `Phase::DriverBlock`/`DriverRestart`, so the M6-specific
 `Phase::M6Hearth`; otherwise the hello crash report (a normal event while a
 driver runs) sets `m6.bad` and ends the driver test early. The small test disk
 is selected by capacity (<= 4096 sectors), leaving the ESP disk untouched.
+
+## D92 – Filsystem-API og VFS som bibliotek i M8, syscalls i M9
+ZelqaFS, VFS-mount-tabellen, GPT og FAT ligger i `zelqa-fs` (no_std + alloc).
+Virtio-blk-driveren bruker biblioteket direkte over en `BlockDevice`-adapter, og
+`fs-test` beviser ekte blokk-I/O på begge arkitekturer. Kjerne-syscalls for
+filer og håndtak i Ledger utsettes til Unix-laget i M9, der skall og
+kjerneverktøy trenger dem. Grunn: kjernen holder seg liten og M8 kan bevises
+uten å utvide syscall-flaten før filsystemet er stabilt.

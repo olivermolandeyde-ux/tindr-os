@@ -318,6 +318,15 @@ fn main() {
         "zelqa_virtio_pci",
         virtio_pci_rlib.to_string_lossy().into_owned(),
     );
+    let fs_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "zelqa_fs",
+        &root.join("crates/zelqa-fs/src/lib.rs"),
+        &[],
+    );
+    let fs_extern = ("zelqa_fs", fs_rlib.to_string_lossy().into_owned());
 
     // C allocator shim: a static library with the C ABI for zelqa-alloc.
     let shim_src = root.join("userland/libc/src/alloc_shim.rs");
@@ -373,6 +382,7 @@ fn main() {
             rt_extern.clone(),
             virtio_extern.clone(),
             virtio_pci_extern.clone(),
+            fs_extern.clone(),
         ],
     );
     let virtio_net = build_bin(
