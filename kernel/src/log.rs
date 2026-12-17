@@ -28,6 +28,17 @@ pub fn set_serial(p: Port) {
     *SERIAL.lock() = Some(p);
 }
 
+/// Echoes typed console bytes exactly, without adding a line break.
+pub fn echo_bytes(bytes: &[u8]) {
+    if let Some(p) = SERIAL.lock().as_mut() {
+        for &b in bytes {
+            if b >= 0x20 || b == b'\n' || b == b'\r' {
+                let _ = p.write_fmt(format_args!("{}", b as char));
+            }
+        }
+    }
+}
+
 /// One typed console byte, if the console UART has one waiting.
 pub fn read_char() -> Option<u8> {
     SERIAL.lock().as_mut().and_then(Port::get)

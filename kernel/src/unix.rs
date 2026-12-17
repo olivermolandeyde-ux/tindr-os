@@ -68,8 +68,6 @@ struct Handle {
 
 struct Pipe {
     buf: Vec<u8>,
-    readers: u32,
-    writers: u32,
 }
 
 /// One open end of a pipe, owned by a Task. `write` selects the write end.
@@ -131,7 +129,9 @@ fn copy_in(ptr: u64, len: u64) -> Result<Vec<u8>, u64> {
 
 fn copy_out(ptr: u64, bytes: &[u8]) -> Result<(), u64> {
     if !bytes.is_empty()
-        && (bytes.len() as u64 > MAX_IO || !crate::paging::user_range_ok(ptr, bytes.len() as u64))
+        && (bytes.len() as u64 > MAX_IO
+            || !crate::paging::user_range_ok(ptr, bytes.len() as u64)
+            || !crate::paging::user_writable(ptr, bytes.len() as u64))
     {
         return Err(ERR_FAULT);
     }
@@ -223,9 +223,13 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             }
             let n = (handle.data.len() - start).min(len as usize);
             let chunk = handle.data[start..start + n].to_vec();
-            handle.offset += n as u64;
             match copy_out(a1, &chunk) {
-                Ok(()) => n as u64,
+                Ok(()) => {
+                    if let Some(handle) = state.handles[idx].as_mut() {
+                        handle.offset += n as u64;
+                    }
+                    n as u64
+                }
                 Err(rc) => rc,
             }
         }
@@ -275,12 +279,16 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
                 return ERR_BAD_HANDLE;
             };
             if handle.writable && handle.dirty {
-                let fs = match state.fs() {
-                    Ok(fs) => fs,
-                    Err(rc) => return rc,
+                let rc = match state.fs() {
+                    Ok(fs) => fs
+                        .write_file(&handle.path, &handle.data)
+                        .map_err(map_err)
+                        .err(),
+                    Err(rc) => Some(rc),
                 };
-                if let Err(e) = fs.write_file(&handle.path, &handle.data) {
-                    return map_err(e);
+                if let Some(rc) = rc {
+                    state.handles[idx] = Some(handle);
+                    return rc;
                 }
             }
             0
@@ -426,24 +434,30 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     }
 }
 
+/// Pipe ends one Task may own at once.
+const MAX_ENDS_PER_TASK: usize = 32;
+
+fn count_ends(state: &UnixState, idx: usize, write: bool) -> u32 {
+    state
+        .ends
+        .iter()
+        .filter(|e| e.pipe == idx && e.write == write)
+        .count() as u32
+}
+
 /// Creates a pipe owned by `task` (both ends). Returns its 1-based id or an error.
 pub fn pipe_create(task: u32) -> Result<u64, u64> {
     let mut guard = UNIX.lock();
+    if guard.ends.iter().filter(|e| e.task == task).count() + 2 > MAX_ENDS_PER_TASK {
+        return Err(ERR_NOMEM);
+    }
     let idx = match guard.pipes.iter().position(|p| p.is_none()) {
         Some(i) => {
-            guard.pipes[i] = Some(Pipe {
-                buf: Vec::new(),
-                readers: 1,
-                writers: 1,
-            });
+            guard.pipes[i] = Some(Pipe { buf: Vec::new() });
             i
         }
         None => {
-            guard.pipes.push(Some(Pipe {
-                buf: Vec::new(),
-                readers: 1,
-                writers: 1,
-            }));
+            guard.pipes.push(Some(Pipe { buf: Vec::new() }));
             guard.pipes.len() - 1
         }
     };
@@ -475,20 +489,21 @@ fn has_end(state: &UnixState, task: u32, idx: usize, write: bool) -> bool {
         .any(|e| e.pipe == idx && e.task == task && e.write == write)
 }
 
-/// Lets a spawned child inherit an open pipe end from its parent.
-pub fn pipe_inherit(task: u32, id: u64, write: bool) -> Result<(), u64> {
+/// Lets a spawned child inherit an open pipe end that its parent owns.
+pub fn pipe_inherit(parent: u32, task: u32, id: u64, write: bool) -> Result<(), u64> {
     let mut guard = UNIX.lock();
     let idx = pipe_index(id)?;
-    let Some(Some(pipe)) = guard.pipes.get_mut(idx) else {
+    if !has_end(&guard, parent, idx, write) {
         return Err(ERR_BAD_HANDLE);
-    };
-    if write {
-        if pipe.readers == 0 {
-            return Err(ERR_PIPE);
-        }
-        pipe.writers += 1;
-    } else {
-        pipe.readers += 1;
+    }
+    if guard.ends.iter().filter(|e| e.task == task).count() >= MAX_ENDS_PER_TASK {
+        return Err(ERR_NOMEM);
+    }
+    if guard.pipes.get(idx).and_then(|p| p.as_ref()).is_none() {
+        return Err(ERR_BAD_HANDLE);
+    }
+    if write && count_ends(&guard, idx, false) == 0 {
+        return Err(ERR_PIPE);
     }
     guard.ends.push(PipeEnd {
         pipe: idx,
@@ -508,15 +523,8 @@ fn close_end(state: &mut UnixState, task: u32, idx: usize, write: bool) -> bool 
         return false;
     };
     state.ends.swap_remove(pos);
-    if let Some(Some(pipe)) = state.pipes.get_mut(idx) {
-        if write {
-            pipe.writers = pipe.writers.saturating_sub(1);
-        } else {
-            pipe.readers = pipe.readers.saturating_sub(1);
-        }
-        if pipe.readers == 0 && pipe.writers == 0 {
-            state.pipes[idx] = None;
-        }
+    if !state.ends.iter().any(|e| e.pipe == idx) && idx < state.pipes.len() {
+        state.pipes[idx] = None;
     }
     true
 }
@@ -543,16 +551,17 @@ pub fn pipe_read(task: u32, id: u64, ptr: u64, cap: u64) -> u64 {
     if !has_end(&guard, task, idx, false) {
         return ERR_BAD_HANDLE;
     }
+    if cap == 0 {
+        return ERR_FAULT;
+    }
+    let writers = count_ends(&guard, idx, true);
     let Some(Some(pipe)) = guard.pipes.get_mut(idx) else {
         return ERR_BAD_HANDLE;
     };
     if pipe.buf.is_empty() {
-        return if pipe.writers == 0 { 0 } else { ERR_AGAIN };
+        return if writers == 0 { 0 } else { ERR_AGAIN };
     }
     let n = (pipe.buf.len() as u64).min(cap).min(MAX_IO) as usize;
-    if n == 0 {
-        return 0;
-    }
     let chunk: Vec<u8> = pipe.buf[..n].to_vec();
     if let Err(rc) = copy_out(ptr, &chunk) {
         return rc;
@@ -574,12 +583,12 @@ pub fn pipe_write(task: u32, id: u64, ptr: u64, len: u64) -> u64 {
     if !has_end(&guard, task, idx, true) {
         return ERR_BAD_HANDLE;
     }
+    if count_ends(&guard, idx, false) == 0 {
+        return ERR_PIPE;
+    }
     let Some(Some(pipe)) = guard.pipes.get_mut(idx) else {
         return ERR_BAD_HANDLE;
     };
-    if pipe.readers == 0 {
-        return ERR_PIPE;
-    }
     let free = PIPE_CAP.saturating_sub(pipe.buf.len());
     let n = data.len().min(free);
     if n == 0 {

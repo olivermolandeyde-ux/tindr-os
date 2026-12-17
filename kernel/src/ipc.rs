@@ -206,6 +206,7 @@ struct Score {
     unix_children: u32,
     unix_pipes: u32,
     tty_ok: bool,
+    tty_child_ok: bool,
     phase: Phase,
     bench_gate: Option<u32>,
     /// Gate and handle for the Weave the idle loop spawns.
@@ -371,6 +372,7 @@ impl World {
                 unix_children: 0,
                 unix_pipes: 0,
                 tty_ok: false,
+                tty_child_ok: false,
                 phase: Phase::None,
                 bench_gate: None,
                 wake_gate: 0,
@@ -442,6 +444,14 @@ fn create_task(world: &mut World) -> Result<u32, &'static str> {
         frames: Vec::new(),
     };
     Ok(id as u32)
+}
+
+/// Marks a Task that failed to spawn as dead and queues its address space for reaping.
+fn abandon_task(world: &mut World, task: u32) {
+    let frames = core::mem::take(&mut world.tasks[task as usize].frames);
+    let space = world.tasks[task as usize].space;
+    world.tasks[task as usize].live = false;
+    world.dead_spaces.push((space, frames));
 }
 
 fn load_elf_bytes(world: &mut World, task: u32, bytes: &[u8]) -> Result<u64, &'static str> {
@@ -1204,6 +1214,7 @@ pub fn setup_keep() -> Result<[Born; 3], &'static str> {
     let pa = crate::memory::alloc_raw_frame().ok_or("no frame for the deny scratch")?;
     paging::write_phys(pa, &h_deny_mem.to_ne_bytes())?;
     paging::map_user_space(space, AS_VA, pa, PAGE_4K, Flags::USER_DATA)?;
+    w.tasks[deny as usize].frames.push((AS_VA, pa));
     let (er, sr) = prepare(&mut w, recv)?;
     let (eb, sb) = prepare(&mut w, busy)?;
     let (ed, sd) = prepare(&mut w, deny)?;
@@ -1327,7 +1338,7 @@ pub fn prove_failures() -> Result<(), &'static str> {
     let rc = {
         let mut w = IPC.lock();
         let wait = w.waiting[2].take().ok_or("the blocked send was missing")?;
-        let mut wakes = [None; 4];
+        let mut wakes = [None; zelqa_sched::MAX_WEAVES];
         let mut nw = 0;
         finish_wait(&mut w, task, 2, wait, &mut wakes, &mut nw)
     };
@@ -1366,6 +1377,7 @@ fn prove_map_rollback(world: &mut World) -> Result<(), &'static str> {
     let second = MEM_VA + PAGE_4K;
     paging::map_user_space(space, second, blocker, PAGE_4K, Flags::USER_DATA)
         .map_err(|_| "could not map the blocking page")?;
+    world.tasks[task as usize].frames.push((second, blocker));
     let rc = sys_mem_map(world, task, handle, MEM_VA);
     if rc != ERR_FAULT {
         return Err("a map that hits an existing page did not fail");
@@ -1661,6 +1673,14 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
         for gid in cleanup.gates.into_iter().flatten() {
             release(&mut w, ObjectKind::Gate, gid);
         }
+        // Close every handle the Task still owns and release its object references.
+        let mut held = Vec::new();
+        w.tasks[task as usize]
+            .ledger
+            .close_all(|object, _rights| held.push(object));
+        for object in held {
+            release(&mut w, object.kind, object.id);
+        }
         let supervisor = w.tasks[task as usize].supervisor.take();
         let phase = w.score.phase;
         let is_hearth = name == "system/hearth.elf";
@@ -1814,6 +1834,7 @@ pub fn observe_write(text: &str) {
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
         "tty-ok" => w.score.tty_ok = true,
+        "tty-child-ok" => w.score.tty_child_ok = true,
         "unix-bad" => w.score.bad = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
@@ -1921,6 +1942,7 @@ pub fn poll() -> Option<bool> {
         Phase::Unix => {
             w.score.unix_ok
                 && w.score.tty_ok
+                && w.score.tty_child_ok
                 && w.score.unix_children >= 70
                 && w.score.unix_pipes >= 5
                 && !w.score.bad
@@ -2009,7 +2031,7 @@ pub fn on_kill(weave: u32) {
 
 /// Finishes a syscall that blocked, now that this Weave's address space is current.
 pub fn complete(weave: u32, task: u32, frame: *mut u8) {
-    let mut wakes = [None; 4];
+    let mut wakes = [None; zelqa_sched::MAX_WEAVES];
     let mut nw = 0usize;
     let result = {
         let mut w = IPC.lock();
@@ -2031,7 +2053,7 @@ fn finish_wait(
     task: u32,
     _weave: u32,
     wait: Wait,
-    wakes: &mut [Option<u32>; 4],
+    wakes: &mut [Option<u32>; zelqa_sched::MAX_WEAVES],
     nw: &mut usize,
 ) -> Option<u64> {
     match wait {
@@ -2265,7 +2287,7 @@ fn sys_spawn(
 /// Entry from a syscall. May block the current Weave.
 #[allow(clippy::too_many_arguments)]
 pub fn syscall(weave: u32, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> Outcome {
-    let mut wakes = [None; 4];
+    let mut wakes = [None; zelqa_sched::MAX_WEAVES];
     let mut nw = 0usize;
     let outcome = {
         let mut w = IPC.lock();
@@ -2304,7 +2326,7 @@ fn dispatch(
     a1: u64,
     a2: u64,
     a3: u64,
-    wakes: &mut [Option<u32>; 4],
+    wakes: &mut [Option<u32>; zelqa_sched::MAX_WEAVES],
     nw: &mut usize,
 ) -> Outcome {
     let rc = match num {
@@ -2349,6 +2371,7 @@ fn dispatch(
                     buf: a1,
                     cap: a2,
                 });
+                crate::weave::mark_blocking(weave);
                 return Outcome::Block;
             }
             rc
@@ -2376,7 +2399,12 @@ fn dispatch(
 }
 
 /// Wakes weaves blocked in `SYS_PIPE_READ` on `pipe` after data or EOF arrives.
-fn wake_pipe_waiters(world: &World, pipe: u64, wakes: &mut [Option<u32>; 4], nw: &mut usize) {
+fn wake_pipe_waiters(
+    world: &World,
+    pipe: u64,
+    wakes: &mut [Option<u32>; zelqa_sched::MAX_WEAVES],
+    nw: &mut usize,
+) {
     for (i, wait) in world.waiting.iter().enumerate() {
         if let Some(Wait::PipeRead { pipe: p, .. }) = wait
             && *p == pipe
@@ -2426,7 +2454,10 @@ fn sys_tty_read(ptr: u64, cap: u64) -> u64 {
         return ERR_AGAIN;
     }
     match copy_to_user(ptr, &buf[..n]) {
-        Ok(()) => n as u64,
+        Ok(()) => {
+            crate::log::echo_bytes(&buf[..n]);
+            n as u64
+        }
         Err(rc) => rc,
     }
 }
@@ -2502,7 +2533,7 @@ fn sys_spawn_cmd(world: &mut World, task: u32, params_ptr: u64) -> Outcome {
     let (entry, sp) = match prepare_bytes(world, new_task, data) {
         Ok(v) => v,
         Err(_) => {
-            world.tasks[new_task as usize].live = false;
+            abandon_task(world, new_task);
             return Outcome::Done(ERR_NOMEM);
         }
     };
@@ -2512,14 +2543,18 @@ fn sys_spawn_cmd(world: &mut World, task: u32, params_ptr: u64) -> Outcome {
         t.cmdline = cmdline;
         t.cmdline_len = cmd_len as u16;
     }
-    if stdin_id != 0 && crate::unix::pipe_inherit(new_task, stdin_id, false).is_err() {
-        world.tasks[new_task as usize].live = false;
-        return Outcome::Done(ERR_BAD_HANDLE);
+    if stdin_id != 0
+        && let Err(rc) = crate::unix::pipe_inherit(task, new_task, stdin_id, false)
+    {
+        abandon_task(world, new_task);
+        return Outcome::Done(rc);
     }
-    if stdout_id != 0 && crate::unix::pipe_inherit(new_task, stdout_id, true).is_err() {
+    if stdout_id != 0
+        && let Err(rc) = crate::unix::pipe_inherit(task, new_task, stdout_id, true)
+    {
         crate::unix::pipe_on_task_end(new_task);
-        world.tasks[new_task as usize].live = false;
-        return Outcome::Done(ERR_BAD_HANDLE);
+        abandon_task(world, new_task);
+        return Outcome::Done(rc);
     }
     if let Some(gid) = supervisor_id {
         retain(world, ObjectKind::Gate, gid);
@@ -2534,7 +2569,7 @@ fn sys_spawn_cmd(world: &mut World, task: u32, params_ptr: u64) -> Outcome {
     )
 }
 
-fn push_wake(wakes: &mut [Option<u32>; 4], nw: &mut usize, id: u32) {
+fn push_wake(wakes: &mut [Option<u32>; zelqa_sched::MAX_WEAVES], nw: &mut usize, id: u32) {
     if *nw < wakes.len() {
         wakes[*nw] = Some(id);
         *nw += 1;
@@ -3057,7 +3092,7 @@ fn sys_send(
     ptr: u64,
     len: u64,
     xfer: u64,
-    wakes: &mut [Option<u32>; 4],
+    wakes: &mut [Option<u32>; zelqa_sched::MAX_WEAVES],
     nw: &mut usize,
 ) -> Outcome {
     let gate = match gate_index(world, task, handle, SEND) {
@@ -3109,6 +3144,7 @@ fn sys_send(
             msg: bytes,
             extra,
         });
+        crate::weave::mark_blocking(weave);
         return Outcome::Block;
     }
     let message = Message {
@@ -3140,7 +3176,7 @@ fn sys_recv(
     ptr: u64,
     cap: u64,
     xfer_ptr: u64,
-    wakes: &mut [Option<u32>; 4],
+    wakes: &mut [Option<u32>; zelqa_sched::MAX_WEAVES],
     nw: &mut usize,
 ) -> Outcome {
     let gate = match gate_index(world, task, handle, RECV) {
@@ -3164,6 +3200,7 @@ fn sys_recv(
             cap,
             xfer_ptr,
         });
+        crate::weave::mark_blocking(weave);
         return Outcome::Block;
     }
     let rc = pop_recv(world, task, gate, ptr, cap, xfer_ptr);
@@ -3274,7 +3311,7 @@ fn sys_call(
     handle: u64,
     ptr: u64,
     len: u64,
-    wakes: &mut [Option<u32>; 4],
+    wakes: &mut [Option<u32>; zelqa_sched::MAX_WEAVES],
     nw: &mut usize,
 ) -> Outcome {
     let gate = match gate_index(world, task, handle, SEND) {
@@ -3325,6 +3362,7 @@ fn sys_call(
         buf: ptr,
         len,
     });
+    crate::weave::mark_blocking(weave);
     Outcome::Block
 }
 
@@ -3336,7 +3374,7 @@ fn sys_reply(
     handle: u64,
     ptr: u64,
     len: u64,
-    wakes: &mut [Option<u32>; 4],
+    wakes: &mut [Option<u32>; zelqa_sched::MAX_WEAVES],
     nw: &mut usize,
 ) -> Outcome {
     let _ = weave;

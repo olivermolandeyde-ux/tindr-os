@@ -20,6 +20,7 @@ cut -c 1 /seq.txt > /cut.txt
 tee /tee.txt < /d/a.txt > /teeout.txt
 printf 'a one\na two\nd 1\nw\nq\n' | ed /edit.txt
 cat /edit.txt > /edited.txt
+grep -q two /edited.txt
 mkdir /nested
 mv /edited.txt /nested/edited.txt
 cp /nested/edited.txt /nested/backup.txt
@@ -75,3 +76,36 @@ seq 1 6 | grep 4 | tr 4 x > /pipe2.txt
 grep -q "hello zelqa" /vars.txt
 printf 'p\nq\nr\n' | grep q | rev > /pipe3.txt
 grep -q q /pipe3.txt
+grep -q alpha /sorted.txt
+grep -q gamma /sorted.txt
+wc -l /sorted.txt > /sorted.count
+grep -q 3 /sorted.count
+head -n 1 /sorted.txt > /first.txt
+grep -q alpha /first.txt
+tail -n 1 /sorted.txt > /last.txt
+grep -q gamma /last.txt
+grep -q AlphA /tr.txt
+grep -q ahpla /rev.txt
+wc -l /seq.txt > /seq.count
+grep -q 5 /seq.count
+head -n 1 /seq.txt > /seq.first
+grep -q 1 /seq.first
+tail -n 1 /seq.txt > /seq.last
+grep -q 5 /seq.last
+grep -q 4 /cut.txt
+grep -q beta /tee.txt
+grep -q beta /teeout.txt
+grep -q alpha /head.txt
+grep -q gamma /tail.txt
+grep -q hello-suffix /vars.txt
+grep -q aqlez /pipe.txt
+grep -q x /pipe2.txt
+grep -q missing /d/a.txt
+echo "$?" > /miss.txt
+grep -q 1 /miss.txt
+true
+echo "$?" > /true.txt
+grep -q 0 /true.txt
+false
+echo "$?" > /false.txt
+grep -q 1 /false.txt

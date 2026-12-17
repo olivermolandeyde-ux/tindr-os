@@ -412,3 +412,19 @@
   OK. Full suite sekvensielt: x86-64 55/55 (`unix` 10.57 s, `fs-test`
   65.79 s) og AArch64 57/57 (`unix` 16.72 s, `fs-test` 136.13 s). Uavhengig
   vurdering gjenstår (T5).
+
+
+## 2026-12-17 M9 T5: funn fra første vurdering rettet
+- Første uavhengige vurdering: T1=4, T2=4, T3=4, T4=4, T5=3. Rettet: rørender
+  krever eierforelder og maks 32 ender per Task; `copy_out` sjekker
+  `user_writable`; `FS_READ`-offset og `FS_CLOSE`-commit er trygge ved feil;
+  Task-exit lukker Ledger-håndtak, feilede spawn køer adresserom og
+  hjelpesider spores; filutdata tømmes under kjøring; midtsteg-rør avvises;
+  barn kan lese TTY-stdin (testet med `tr ? -`); ikke-null status går til
+  `$?`; skriptet har 107 kommandoer/114 skriptbarn med innholdskontroller.
+- AArch64-fullsuiten avdekket en sjelden lås i en pipeline: `weave::wake`
+  avviste wake mens Weave var `Running` før `Switch::Block`, og
+  `wake_pending` fullførte ikke syscall-resultatet (D96). Rettet med
+  `BLOCKING`-flagg, `ipc::complete` i `wake_pending`-stien og rydding av
+  `wake_pending` ved ny syscall. 4/4 AArch64 og 2/2 x86-64 `unix` PASS etter
+  rettelsen; full suite kjøres på nytt.

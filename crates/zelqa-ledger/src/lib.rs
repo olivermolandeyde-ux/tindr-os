@@ -255,6 +255,21 @@ impl Ledger {
         Ok(object)
     }
 
+    /// Closes every live handle and reports each object it named. The kernel
+    /// calls this when a Task ends so its references and budgets are released.
+    pub fn close_all(&mut self, mut on_close: impl FnMut(ObjectId, Rights)) {
+        for slot in self.slots.iter_mut() {
+            if slot.live {
+                let object = slot.object;
+                let rights = slot.rights;
+                slot.live = false;
+                slot.rights = Rights::EMPTY;
+                slot.generation = slot.generation.wrapping_add(1);
+                on_close(object, rights);
+            }
+        }
+    }
+
     /// Removes a handle that has `need` (typically [`GRANT`]) so it can move.
     pub fn take(&mut self, handle: Handle, need: Rights) -> Result<(ObjectId, Rights), Error> {
         let (object, rights) = self.lookup(handle, need)?;

@@ -432,8 +432,7 @@ pub fn run_command(
         let mut dec = LineDecoder::default();
         let mut buf = [0u8; 4096];
         let mut injected = false;
-        let mut tty_ready_sent = false;
-        let mut tty_exit_sent = false;
+        let mut tty_stage = 0u8;
         loop {
             match stdout.read(&mut buf) {
                 Ok(0) | Err(_) => break,
@@ -447,15 +446,23 @@ pub fn run_command(
                             injected = true;
                             inject_input(qmp);
                         }
-                        if watch_tty && !tty_ready_sent && line.contains("unix-tty-ready") {
-                            tty_ready_sent = true;
+                        if watch_tty && tty_stage == 0 && line.contains("unix-tty-ready") {
+                            tty_stage = 1;
                             if tx.send(Event::InputReady(b"echo tty-ok\n")).is_err() {
                                 return;
                             }
-                        }
-                        if watch_tty && tty_ready_sent && !tty_exit_sent && line.trim() == "tty-ok"
-                        {
-                            tty_exit_sent = true;
+                        } else if watch_tty && tty_stage == 1 && line.trim() == "tty-ok" {
+                            tty_stage = 2;
+                            if tx.send(Event::InputReady(b"tr ? -\n")).is_err() {
+                                return;
+                            }
+                        } else if watch_tty && tty_stage == 2 && line.trim() == "tr ? -" {
+                            tty_stage = 3;
+                            if tx.send(Event::InputReady(b"tty-child?ok\n\x04")).is_err() {
+                                return;
+                            }
+                        } else if watch_tty && tty_stage == 3 && line.trim() == "tty-child-ok" {
+                            tty_stage = 4;
                             if tx.send(Event::InputReady(b"exit\n")).is_err() {
                                 return;
                             }

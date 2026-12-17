@@ -210,6 +210,8 @@ static SCHED: IrqSpinLock<Sched> = IrqSpinLock::new(Sched::empty());
 
 /// Tops of the mapped kernel stacks (guard page underneath). Filled by [`init`].
 static KTOPS: [AtomicU64; MAX_WEAVES] = [const { AtomicU64::new(0) }; MAX_WEAVES];
+/// Weaves whose current syscall registered an IPC wait and is about to switch out.
+static BLOCKING: [AtomicBool; MAX_WEAVES] = [const { AtomicBool::new(false) }; MAX_WEAVES];
 /// Set when a user trap's kernel SP was outside the current Weave's stack.
 static SP_BAD: AtomicBool = AtomicBool::new(false);
 /// How many user traps had SP inside the Weave's kernel stack (D66).
@@ -1199,10 +1201,12 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
     let cpu = crate::smp::current_cpu();
     // (task, kind, reason, status, addr, pc) when the last Weave of a Task ends.
     let mut ended: Option<(u32, u32, u32, u32, u64, u64)> = None;
+    let mut resume_wait: Option<(u32, u32)> = None;
     let picked = {
         let mut g = SCHED.lock();
         let mut stay = false;
         if let Some(cur) = g.cpus[cpu].current {
+            BLOCKING[cur as usize].store(false, Ordering::Release);
             if reason == Switch::Preempt && g.slices_len < SLICE_CAP {
                 let n = g.slices_len;
                 g.slices[n] = crate::time::now().saturating_sub(g.cpus[cpu].slice_start);
@@ -1252,6 +1256,7 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
                         g.weaves[cur as usize].wake_pending = false;
                         g.weaves[cur as usize].state = State::Running;
                         g.weaves[cur as usize].frame = cur_frame as u64;
+                        resume_wait = Some((cur, g.weaves[cur as usize].task));
                         stay = true;
                     } else {
                         g.weaves[cur as usize].state = State::Blocked;
@@ -1262,6 +1267,7 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
                     }
                 }
                 Switch::Preempt | Switch::Yield => {
+                    g.weaves[cur as usize].wake_pending = false;
                     g.weaves[cur as usize].state = State::Ready;
                     let pass = g.weaves[cur as usize].vpass;
                     let prio = g.weaves[cur as usize].priority;
@@ -1320,6 +1326,9 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
             }
         }
     };
+    if let Some((weave, task)) = resume_wait {
+        crate::ipc::complete(weave, task, cur_frame);
+    }
     if let Some((task, kind, reason, status, addr, pc)) = ended {
         crate::ipc::on_task_end(task, kind, reason, status, addr, pc);
     }
@@ -1598,9 +1607,12 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
         Some(_) => {
             let cpu = crate::smp::current_cpu();
             let (id, task) = {
-                let g = SCHED.lock();
+                let mut g = SCHED.lock();
                 let id = g.cpus[cpu].current.unwrap_or(0);
                 let task = g.weaves[id as usize].task;
+                // A wake received while in user mode belongs to an older wait; a
+                // new blocking syscall registers its wait after this point.
+                g.weaves[id as usize].wake_pending = false;
                 (id, task)
             };
             let a3 = crate::arch::syscall_arg3(frame);
@@ -2172,6 +2184,13 @@ pub fn test_vectors() -> Result<(), &'static str> {
 }
 
 /// Makes a blocked Weave ready. Called with the scheduler lock free.
+/// Notes that `weave` registered an IPC wait and is about to block.
+pub fn mark_blocking(weave: u32) {
+    if let Some(flag) = BLOCKING.get(weave as usize) {
+        flag.store(true, Ordering::Release);
+    }
+}
+
 pub fn wake(id: u32) {
     let target;
     {
@@ -2179,7 +2198,18 @@ pub fn wake(id: u32) {
         let cpu = g.weaves.get(id as usize).map(|w| w.cpu).unwrap_or(0);
         let still_current = g.cpus.iter().any(|cs| cs.current == Some(id));
         let min = g.cpus[cpu].queue.min_pass();
+        let blocking = BLOCKING
+            .get(id as usize)
+            .is_some_and(|f| f.load(Ordering::Acquire));
         let w = &mut g.weaves[id as usize];
+        if w.state == State::Running {
+            // Only a syscall that has registered an IPC wait can still be
+            // woken before it switches out. A stale wake for user code is ignored.
+            if still_current && blocking {
+                w.wake_pending = true;
+            }
+            return;
+        }
         if w.state != State::Blocked {
             return;
         }

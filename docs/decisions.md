@@ -1227,7 +1227,29 @@ frames, and `ipc::reap_ended` frees them through `paging::destroy_space` after
 the next Task is activated. Task table (`MAX_TASKS`), address-space table
 (`MAX_SPACES`) and device table sizes stay at their original 8 slots, and dead
 Weave slots are reused, so the 81-command test runs with bounded tables.
+Hardened after the first M9 audit: `pipe_inherit` requires the parent to own
+the matching pipe end and limits a Task to 32 ends; pipe reader/writer counts
+are derived from the end list; `SYS_FS_READ` advances the handle offset only
+after a successful copy and `SYS_FS_CLOSE` keeps the handle if the write
+commit fails; `copy_out` checks `user_writable`; Task exit closes all Ledger
+handles, releases every referenced object and queues failed-spawn address
+spaces. The shell drains a file-output pipe while the child runs (no 256 KiB
+deadlock), rejects redirection on middle pipeline stages, gives a child with
+no pipe or `<` the console TTY for commands that read stdin, and treats a
+non-zero exit status as `$?` instead of aborting the script.
 Known limits: pipelines of more than four children can fill a supervisor
-Gate's four-event queue; a child with no pipe or `<` gets empty stdin (the
-shell itself reads the TTY); output redirected to a file passes through a
-256 KiB pipe and is drained after the child exits.
+Gate's four-event queue; files have a 256 KiB ceiling; middle pipeline-stage
+redirection is rejected rather than ignored.
+
+## 2026-12-17 D96: M9 scheduler wake race on IPC waits
+The first AArch64 full-suite rerun stalled in a three-stage shell pipeline.
+`weave::wake` ignored a wake for a Weave whose state was still `Running`
+between `ipc::syscall` returning `Outcome::Block` and `next_frame` setting
+`State::Blocked`, and the `wake_pending` path did not run `ipc::complete`, so
+the syscall result was not written. Fix: each blocking wait marks a per-Weave
+`BLOCKING` atomic inside the IPC lock; `wake` records `wake_pending` for a
+`Running` current Weave only when that flag is set; `Switch::Block` with
+`wake_pending` calls `ipc::complete` for the blocked syscall; and
+`wake_pending` is cleared when a new syscall starts so a stale wake cannot
+leak into a later wait. Pipe reader/writer counts stay derived from the end
+list. Verified by four consecutive AArch64 `unix` runs and two x86-64 runs.

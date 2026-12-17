@@ -515,7 +515,7 @@ fn run_command(args: &[String], input: &[u8]) -> Result<(i32, Vec<u8>), ()> {
             if quiet {
                 return Ok((if found { 0 } else { 1 }, Vec::new()));
             }
-            Ok((0, out))
+            Ok((if found { 0 } else { 1 }, out))
         }
         "sort" => {
             let data = input_or_file(args, input)?;
@@ -743,6 +743,90 @@ fn read_pipe_all(id: u64) -> Result<Vec<u8>, ()> {
     }
 }
 
+/// True when the command reads its input from stdin unless it names a file.
+fn needs_stdin(args: &[String]) -> bool {
+    let cmd = args.first().map(String::as_str).unwrap_or("");
+    match cmd {
+        "cat" | "sort" | "uniq" | "rev" => args.len() == 1,
+        "wc" => {
+            let mut file_index = 1;
+            if args.get(1).is_some_and(|f| f.starts_with('-')) {
+                file_index = 2;
+            }
+            args.len() <= file_index
+        }
+        "head" | "tail" => {
+            let mut file_index = 1;
+            if args.get(1).map(String::as_str) == Some("-n") {
+                file_index = 3;
+            }
+            args.len() <= file_index
+        }
+        "grep" => {
+            let mut index = 1;
+            if args.get(1).map(String::as_str) == Some("-q") {
+                index = 2;
+            }
+            args.len() <= index + 1
+        }
+        "tr" => args.len() <= 3,
+        "cut" => {
+            let mut file_index = 1;
+            if args.get(1).map(String::as_str) == Some("-c") {
+                file_index = 3;
+            }
+            args.len() <= file_index
+        }
+        "tee" | "ed" => true,
+        _ => false,
+    }
+}
+
+/// Reads typed TTY input for a child command until Ctrl-D, or until `q` for `ed`.
+fn read_tty_stdin(stop_on_q: bool) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut line = String::new();
+    loop {
+        let mut buf = [0u8; 16];
+        let n = zelqa_rt::tty_read(&mut buf);
+        if n == ERR_AGAIN {
+            zelqa_rt::yield_now();
+            continue;
+        }
+        if is_err(n) {
+            break;
+        }
+        let mut eof = false;
+        for &b in &buf[..n as usize] {
+            if b == 4 {
+                eof = true;
+                break;
+            }
+            if b == b'\r' || b == b'\n' {
+                let trimmed = line.trim().to_string();
+                out.extend_from_slice(line.as_bytes());
+                out.push(b'\n');
+                line.clear();
+                if stop_on_q && trimmed == "q" {
+                    return out;
+                }
+            } else if b == 8 || b == 127 {
+                line.pop();
+            } else {
+                line.push(b as char);
+            }
+        }
+        if eof {
+            if !line.is_empty() {
+                out.extend_from_slice(line.as_bytes());
+                out.push(b'\n');
+            }
+            break;
+        }
+    }
+    out
+}
+
 /// Child Task entry: runs one command from its command line on its pipes.
 fn run_child(stdin_id: u64, stdout_id: u64, cmd: &[u8]) -> i32 {
     let mut args = Vec::new();
@@ -768,6 +852,8 @@ fn run_child(stdin_id: u64, stdout_id: u64, cmd: &[u8]) -> i32 {
                 return 1;
             }
         }
+    } else if needs_stdin(&args) {
+        read_tty_stdin(args[0] == "ed")
     } else {
         Vec::new()
     };
@@ -826,14 +912,12 @@ fn parse_stage(words: &[String]) -> Result<Stage, ()> {
 }
 
 fn write_file(path: &str, data: &[u8], append: bool) -> Result<(), ()> {
-    if !append {
-        if is_err(fs_writepath(path, data)) {
-            return Err(());
-        }
-        return Ok(());
-    }
-    let mut fd = fs_open(path, 2);
-    if is_err(fd) {
+    let mut fd = if append {
+        fs_open(path, 2)
+    } else {
+        fs_open(path, 1)
+    };
+    if append && is_err(fd) {
         fd = fs_open(path, 1);
     }
     if is_err(fd) {
@@ -897,6 +981,11 @@ fn run_pipeline(segments: &[Vec<String>], gate: u64) -> Result<i32, ()> {
     if n == 0 {
         return Ok(0);
     }
+    for (i, st) in stages.iter().enumerate() {
+        if (i > 0 && st.in_file.is_some()) || (i + 1 < n && st.out_file.is_some()) {
+            return Err(());
+        }
+    }
     let mut inter: Vec<u64> = Vec::new();
     for _ in 0..n.saturating_sub(1) {
         let id = zelqa_rt::pipe_create();
@@ -959,6 +1048,11 @@ fn run_pipeline(segments: &[Vec<String>], gate: u64) -> Result<i32, ()> {
             return Err(());
         }
     }
+    if let Some((id, path, append)) = out_capture.take() {
+        let data = drain_pipe(id);
+        let _ = zelqa_rt::pipe_close(id, false);
+        write_file(&path, &data, append)?;
+    }
     let mut statuses = vec![0i32; n];
     let mut seen = vec![false; n];
     let mut remaining = n;
@@ -978,14 +1072,6 @@ fn run_pipeline(segments: &[Vec<String>], gate: u64) -> Result<i32, ()> {
             statuses[idx] = if kind == 1 { status } else { 255 };
             remaining -= 1;
         }
-    }
-    if let Some((id, path, append)) = out_capture {
-        let data = drain_pipe(id);
-        let _ = zelqa_rt::pipe_close(id, false);
-        write_file(&path, &data, append)?;
-    }
-    if statuses.iter().any(|&s| s != 0) {
-        return Err(());
     }
     Ok(statuses[n - 1])
 }
@@ -1015,7 +1101,6 @@ fn read_tty_line(pending: &mut Vec<u8>) -> Option<String> {
         if let Some(pos) = pending.iter().position(|&b| b == b'\r' || b == b'\n' || b == 4) {
             let end = pending.remove(pos);
             let raw: Vec<u8> = pending.drain(..pos).collect();
-            let _ = zelqa_rt::write(&[end]);
             if end == 4 {
                 return None;
             }
@@ -1039,7 +1124,6 @@ fn read_tty_line(pending: &mut Vec<u8>) -> Option<String> {
             return None;
         }
         for &b in &buf[..n as usize] {
-            let _ = zelqa_rt::write(&[b]);
             pending.push(b);
         }
     }
@@ -1080,13 +1164,7 @@ pub extern "C" fn zelqa_main(a0: u64, a1: u64, _a2: u64) -> i32 {
             continue;
         }
         match run_line(trimmed, gate, &vars, last) {
-            Ok(status) => {
-                last = status;
-                if status != 0 {
-                    zelqa_rt::say("unix-bad\n");
-                    return 1;
-                }
-            }
+            Ok(status) => last = status,
             Err(()) => {
                 zelqa_rt::say("unix-bad\n");
                 return 1;
