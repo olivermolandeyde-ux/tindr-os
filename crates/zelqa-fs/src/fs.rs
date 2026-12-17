@@ -18,6 +18,7 @@ const NAME_MAX: usize = 47;
 const DIR_TABLE_OFF: usize = 32;
 const DATA_TABLE_OFF: usize = 32;
 const BUCKET_NEXT_OFF: usize = SLOTS_PER_BUCKET * SLOT_SIZE;
+const MAX_CHAIN_BLOCKS: usize = 256;
 /// Maximum file size supported by the direct block table.
 pub const MAX_FILE_SIZE: u64 = ((BLOCK_SIZE - DATA_TABLE_OFF) / 8 * BLOCK_DATA) as u64;
 
@@ -126,10 +127,6 @@ impl<D: BlockDevice> FileSystem<D> {
         self.alloc_raw(&block)
     }
 
-    fn alloc_checked(&mut self, content: &[u8]) -> Result<u64, Error> {
-        self.alloc_block(content)
-    }
-
     fn alloc_raw(&mut self, block: &[u8; BLOCK_SIZE]) -> Result<u64, Error> {
         let id = self.sb.free_hint;
         self.sb.free_hint = id.checked_add(1).ok_or(Error::Io)?;
@@ -147,7 +144,7 @@ impl<D: BlockDevice> FileSystem<D> {
         let mut content = [0u8; 4096];
         content[0..4].copy_from_slice(&INODE_MAGIC);
         content[4] = KIND_DIR;
-        self.alloc_checked(&content)
+        self.alloc_block(&content)
     }
 
     fn make_file_content(&self, size: u64, blocks: &[u64]) -> [u8; 4096] {
@@ -192,7 +189,7 @@ impl<D: BlockDevice> FileSystem<D> {
         let mut guard = 0;
         while bucket_id != 0 {
             guard += 1;
-            if guard > 256 {
+            if guard > MAX_CHAIN_BLOCKS {
                 return Err(Error::Corrupt);
             }
             let bucket = self.read_checked(bucket_id)?;
@@ -241,14 +238,13 @@ impl<D: BlockDevice> FileSystem<D> {
         let bucket_index = fnv1a(name);
         let head_id = self.dir_bucket(&dir, bucket_index)?;
         let mut chain: Vec<[u8; BLOCK_SIZE]> = Vec::new();
-        let mut ids: Vec<u64> = Vec::new();
         let mut current = head_id;
         let mut found: Option<(usize, usize)> = None;
         let mut free: Option<(usize, usize)> = None;
         let mut guard = 0;
         while current != 0 {
             guard += 1;
-            if guard > 256 {
+            if guard > MAX_CHAIN_BLOCKS {
                 return Err(Error::Corrupt);
             }
             let block = self.read_checked(current)?;
@@ -270,7 +266,6 @@ impl<D: BlockDevice> FileSystem<D> {
                     .try_into()
                     .unwrap(),
             );
-            ids.push(current);
             chain.push(block);
             current = next;
         }
@@ -281,6 +276,9 @@ impl<D: BlockDevice> FileSystem<D> {
             (Some(_), None) => match free {
                 Some(pos) => pos,
                 None => {
+                    if chain.len() >= MAX_CHAIN_BLOCKS {
+                        return Err(Error::NoSpace);
+                    }
                     // Append a fresh head bucket holding the new entry. A
                     // non-empty existing chain becomes its next block.
                     let mut block = [0u8; BLOCK_SIZE];
@@ -317,7 +315,6 @@ impl<D: BlockDevice> FileSystem<D> {
             block[BUCKET_NEXT_OFF..BUCKET_NEXT_OFF + 8].copy_from_slice(&child_id.to_le_bytes());
             child_id = self.alloc_block(&block)?;
         }
-        let _ = ids;
         self.write_dir_bucket_ptr(dir, bucket_index, child_id)
     }
 
@@ -416,7 +413,7 @@ impl<D: BlockDevice> FileSystem<D> {
             blocks.push(self.alloc_block(chunk)?);
         }
         let inode_content = self.make_file_content(data.len() as u64, &blocks);
-        let new_inode_id = self.alloc_checked(&inode_content)?;
+        let new_inode_id = self.alloc_block(&inode_content)?;
         let leaf = parts[parts.len() - 1];
         let parent_parts = parts[..parts.len() - 1].to_vec();
         let new_root = self.modify_dir_chain(self.sb.root, &parent_parts, |fs, dir_id| {
@@ -426,6 +423,31 @@ impl<D: BlockDevice> FileSystem<D> {
         Ok(new_inode_id)
     }
 
+    /// Decode and validate a file inode: size, block count and block ids.
+    fn decode_file_inode(inode: &[u8; BLOCK_SIZE]) -> Result<(usize, Vec<u64>), Error> {
+        let size = u64::from_le_bytes(inode[8..16].try_into().unwrap());
+        if size > MAX_FILE_SIZE {
+            return Err(Error::Corrupt);
+        }
+        let size = size as usize;
+        let count = u32::from_le_bytes(inode[16..20].try_into().unwrap()) as usize;
+        let needed = size.div_ceil(BLOCK_DATA);
+        let capacity = (BLOCK_SIZE - DATA_TABLE_OFF) / 8;
+        if count > capacity || count != needed {
+            return Err(Error::Corrupt);
+        }
+        let mut blocks = Vec::with_capacity(count);
+        for i in 0..count {
+            let off = DATA_TABLE_OFF + i * 8;
+            let block_id = u64::from_le_bytes(inode[off..off + 8].try_into().unwrap());
+            if block_id < 2 {
+                return Err(Error::Corrupt);
+            }
+            blocks.push(block_id);
+        }
+        Ok((size, blocks))
+    }
+
     /// Read a whole file.
     pub fn read_file(&mut self, path: &str) -> Result<Vec<u8>, Error> {
         let inode_id = self.resolve(path)?;
@@ -433,22 +455,14 @@ impl<D: BlockDevice> FileSystem<D> {
         if Self::inode_kind(&inode) != KIND_FILE {
             return Err(Error::BadFormat);
         }
-        let size = u64::from_le_bytes(inode[8..16].try_into().unwrap()) as usize;
-        if size as u64 > MAX_FILE_SIZE {
-            return Err(Error::Corrupt);
-        }
-        let count = u32::from_le_bytes(inode[16..20].try_into().unwrap()) as usize;
-        if count > (BLOCK_SIZE - DATA_TABLE_OFF) / 8 {
-            return Err(Error::Corrupt);
-        }
+        let (size, blocks) = Self::decode_file_inode(&inode)?;
         let mut out = Vec::with_capacity(size);
-        for i in 0..count {
-            let off = DATA_TABLE_OFF + i * 8;
-            let block_id = u64::from_le_bytes(inode[off..off + 8].try_into().unwrap());
-            let block = self.read_checked(block_id)?;
-            out.extend_from_slice(&block[..BLOCK_DATA]);
+        for (i, block_id) in blocks.iter().enumerate() {
+            let block = self.read_checked(*block_id)?;
+            let remaining = size - i * BLOCK_DATA;
+            let take = remaining.min(BLOCK_DATA);
+            out.extend_from_slice(&block[..take]);
         }
-        out.truncate(size);
         Ok(out)
     }
 
@@ -504,7 +518,7 @@ impl<D: BlockDevice> FileSystem<D> {
             let mut guard = 0;
             while bucket_id != 0 {
                 guard += 1;
-                if guard > 256 {
+                if guard > MAX_CHAIN_BLOCKS {
                     return Err(Error::Corrupt);
                 }
                 let bucket = self.read_checked(bucket_id)?;
@@ -583,30 +597,84 @@ impl<D: BlockDevice> FileSystem<D> {
 
     /// Read up to `out.len()` bytes starting at `offset` (partial I/O).
     pub fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
-        let data = self.read_file(path)?;
-        let start = offset as usize;
-        if start >= data.len() {
+        let inode_id = self.resolve(path)?;
+        let inode = self.read_inode(inode_id)?;
+        if Self::inode_kind(&inode) != KIND_FILE {
+            return Err(Error::BadFormat);
+        }
+        let (size, blocks) = Self::decode_file_inode(&inode)?;
+        let start = usize::try_from(offset).map_err(|_| Error::Io)?;
+        if start >= size || out.is_empty() {
             return Ok(0);
         }
-        let n = out.len().min(data.len() - start);
-        out[..n].copy_from_slice(&data[start..start + n]);
+        let n = out.len().min(size - start);
+        let mut done = 0usize;
+        while done < n {
+            let pos = start + done;
+            let block_index = pos / BLOCK_DATA;
+            let in_block = pos % BLOCK_DATA;
+            let take = (n - done).min(BLOCK_DATA - in_block);
+            let block = self.read_checked(blocks[block_index])?;
+            out[done..done + take].copy_from_slice(&block[in_block..in_block + take]);
+            done += take;
+        }
         Ok(n)
     }
 
     /// Overwrite part of a file, growing it with zero bytes when needed.
+    /// Only the affected data blocks are rewritten; untouched blocks are
+    /// shared with the old COW file. Corrupt files return an error.
     pub fn write_at(&mut self, path: &str, offset: u64, data: &[u8]) -> Result<(), Error> {
-        let mut full = self.read_file(path).unwrap_or_default();
-        let start = offset as usize;
+        let inode_id = self.resolve(path)?;
+        let inode = self.read_inode(inode_id)?;
+        if Self::inode_kind(&inode) != KIND_FILE {
+            return Err(Error::BadFormat);
+        }
+        let (old_size, old_blocks) = Self::decode_file_inode(&inode)?;
+        let start = usize::try_from(offset).map_err(|_| Error::Io)?;
         let end = start.checked_add(data.len()).ok_or(Error::Io)?;
         if end as u64 > MAX_FILE_SIZE {
             return Err(Error::Io);
         }
-        if full.len() < end {
-            full.resize(end, 0);
+        if data.is_empty() {
+            return Ok(());
         }
-        full[start..end].copy_from_slice(data);
-        self.write_file(path, &full)?;
-        Ok(())
+        let new_size = old_size.max(end);
+        let new_count = new_size.div_ceil(BLOCK_DATA);
+        let mut blocks = Vec::with_capacity(new_count);
+        for i in 0..new_count {
+            let block_start = i * BLOCK_DATA;
+            let block_end = block_start + BLOCK_DATA;
+            let ov_start = start.max(block_start);
+            let ov_end = end.min(block_end);
+            if ov_start >= ov_end && i < old_blocks.len() {
+                blocks.push(old_blocks[i]);
+                continue;
+            }
+            let mut content = [0u8; BLOCK_DATA];
+            if let Some(&old_id) = old_blocks.get(i) {
+                let old = self.read_checked(old_id)?;
+                let valid = old_size.saturating_sub(block_start).min(BLOCK_DATA);
+                content[..valid].copy_from_slice(&old[..valid]);
+            }
+            if ov_start < ov_end {
+                content[ov_start - block_start..ov_end - block_start]
+                    .copy_from_slice(&data[ov_start - start..ov_end - start]);
+            }
+            blocks.push(self.alloc_block(&content)?);
+        }
+        let content = self.make_file_content(new_size as u64, &blocks);
+        let new_inode_id = self.alloc_block(&content)?;
+        let parts = Self::split_path(path)?;
+        if parts.is_empty() {
+            return Err(Error::BadFormat);
+        }
+        let leaf = parts[parts.len() - 1];
+        let parent_parts = parts[..parts.len() - 1].to_vec();
+        let new_root = self.modify_dir_chain(self.sb.root, &parent_parts, |fs, dir_id| {
+            fs.set_in_dir(dir_id, leaf, Some(new_inode_id))
+        })?;
+        self.commit_new_root(new_root)
     }
 
     /// Save the current root as the snapshot root.

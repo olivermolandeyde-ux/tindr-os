@@ -335,3 +335,21 @@
   64.98 s; full suite x86-64 54/54 (EXIT:0) og AArch64 56/56 (EXIT:0);
   `cargo xtask check` OK. Rapport, plan og STATE oppdatert; ny uavhengig
   vurdering av M8 gjenstår.
+
+## 2026-12-17 M8 tredje audit-rettinger
+- Tredje M8-audit ga T2/T3/T5/T6/T7/T8/T10 = 4 og T11 = 3: manglende
+  inodevalidering, `write_at` som skjulte korrupsjon og kopierte hele filen,
+  bøttekjetak i utakt (guard 256 men append uten tak), FAT-region/kort kjede/
+  rot-stat, svake krasjassertions og selftest uten torn/flush, samt
+  rapportpåstander uten dekning.
+- Rettet: `read_file`/`read_at`/`write_at` validerer blokktall, størrelse og
+  blokk-id-er; `write_at` er blokkvis COW og avviser korrupte filer; bøttekjeder
+  har tak på 256 blokker med `NoSpace`; FAT validerer FAT-region og avkorter
+  feil kjeder som `Corrupt`, delvis klyngelese og rot-stat i `FatVolume`;
+  GPT-test med eksplisitt header-CRC, utvidet 96-byte header, grenser og
+  `entries_lba`-overløp; selftest og host-krasjtest har torn superblokk,
+  flush-feil, fem operasjoner, streng atomisk rename og rollback etter krasj;
+  bytevis FAT16-mutasjon med traversering. `cargo test -p zelqa-fs` 25/25.
+- `fs-test` PASS x86-64 74.25 s og AArch64 93.60 s; full suite på nytt
+  x86-64 54/54 (EXIT:0) og AArch64 56/56 (EXIT:0); `cargo xtask check` OK.
+  Rapport, plan, STATE og journal oppdatert; ny uavhengig vurdering gjenstår.

@@ -549,14 +549,22 @@ mod tests {
             let keep = fs.read_file("/keep");
             let keep2 = fs.read_file("/keep2");
             if op == 4 {
-                assert!(keep.is_ok() != keep2.is_ok() || (keep.is_ok() && keep2.is_ok()));
+                // Rename is atomic: never both names, never neither.
+                assert!(keep.is_ok() != keep2.is_ok());
             }
-            if keep.is_ok() {
-                assert_eq!(keep.unwrap(), b"flytt");
+            if let Ok(value) = keep {
+                assert_eq!(value, b"flytt");
             }
             if let Ok(value) = keep2 {
                 assert_eq!(value, b"flytt");
             }
+            // Post-crash rollback restores the snapshot taken before the edit.
+            assert!(fs.rollback().unwrap());
+            assert_eq!(fs.read_file("/base").unwrap(), before);
+            assert_eq!(fs.read_file("/annet").unwrap(), b"stabil");
+            assert_eq!(fs.read_file("/keep").unwrap(), b"flytt");
+            assert!(fs.read_file("/keep2").is_err());
+            assert!(fs.read_file("/extra").is_err());
             fs.write_file("/recovered", b"ok").unwrap();
             assert_eq!(fs.read_file("/recovered").unwrap(), b"ok");
             assert_eq!(fs.read_file("/base").unwrap(), before);
@@ -651,6 +659,26 @@ mod tests {
         let path = alloc::format!("/{}", names[0]);
         assert!(fs.read_file(&path).is_err());
     }
+    #[test]
+    fn corrupt_file_inode_is_rejected_by_read_and_partial_io() {
+        let mut disk = Disk::new(256);
+        let inode_id = {
+            let mut fs = FileSystem::format(&mut disk).unwrap();
+            fs.write_file("/f", b"hello").unwrap()
+        };
+        let off = inode_id as usize * BLOCK_SIZE;
+        // Change the block count from 1 to 0 while keeping a valid CRC.
+        disk.data[off + 16..off + 20].copy_from_slice(&0u32.to_le_bytes());
+        let check = crc32(&disk.data[off..off + 4092]);
+        disk.data[off + 4092..off + 4096].copy_from_slice(&check.to_le_bytes());
+        let mut fs = FileSystem::mount(&mut disk).unwrap();
+        assert_eq!(fs.read_file("/f"), Err(Error::Corrupt));
+        let mut buf = [0u8; 4];
+        assert_eq!(fs.read_at("/f", 0, &mut buf), Err(Error::Corrupt));
+        assert_eq!(fs.write_at("/f", 1, b"xx"), Err(Error::Corrupt));
+        assert_eq!(fs.read_file("/f"), Err(Error::Corrupt));
+    }
+
     #[test]
     fn parser_fuzz_random_inputs_do_not_panic() {
         let mut seed = 0x1234_5678u32;

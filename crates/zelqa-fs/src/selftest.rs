@@ -8,7 +8,9 @@ struct MemDisk {
     data: Vec<u8>,
     pending: Vec<(u64, [u8; BLOCK_SIZE])>,
     writes: u64,
+    flushes: u64,
     fail_at: Option<u64>,
+    fail_flush_at: Option<u64>,
     order_violations: usize,
 }
 
@@ -18,7 +20,9 @@ impl MemDisk {
             data: vec![0u8; blocks * BLOCK_SIZE],
             pending: Vec::new(),
             writes: 0,
+            flushes: 0,
             fail_at: None,
+            fail_flush_at: None,
             order_violations: 0,
         }
     }
@@ -48,6 +52,11 @@ impl BlockDevice for MemDisk {
         }
         if self.fail_at == Some(self.writes) {
             self.fail_at = None;
+            if block < 2 {
+                // Torn superblock: only the first half reaches the disk.
+                let half = BLOCK_SIZE / 2;
+                self.data[start..start + half].copy_from_slice(&data[..half]);
+            }
             self.pending.clear();
             return Err(Error::Io);
         }
@@ -55,6 +64,24 @@ impl BlockDevice for MemDisk {
         Ok(())
     }
     fn flush(&mut self) -> Result<(), Error> {
+        self.flushes += 1;
+        if self.fail_flush_at == Some(self.flushes) {
+            self.fail_flush_at = None;
+            if self.pending.len() == 1 {
+                let (block, data) = self.pending.remove(0);
+                let start = block as usize * BLOCK_SIZE;
+                let half = BLOCK_SIZE / 2;
+                self.data[start..start + half].copy_from_slice(&data[..half]);
+            } else {
+                let half = self.pending.len() / 2;
+                for (block, data) in self.pending.drain(..half) {
+                    let start = block as usize * BLOCK_SIZE;
+                    self.data[start..start + BLOCK_SIZE].copy_from_slice(&data);
+                }
+            }
+            self.pending.clear();
+            return Err(Error::Io);
+        }
         for (block, data) in self.pending.drain(..) {
             let start = block as usize * BLOCK_SIZE;
             self.data[start..start + BLOCK_SIZE].copy_from_slice(&data);
@@ -64,37 +91,102 @@ impl BlockDevice for MemDisk {
 }
 
 fn crash_checks() -> Result<(), Error> {
+    let mut failures = 0u64;
     for round in 0..50u64 {
         let mut disk = MemDisk::new(128);
         {
             let mut fs = FileSystem::format(&mut disk)?;
             fs.write_file("/base", b"base")?;
             fs.write_file("/annet", b"stabil")?;
+            fs.write_file("/keep", b"flytt")?;
+            fs.snapshot()?;
         }
         disk.writes = 0;
-        disk.fail_at = Some(1 + round % 10);
-        {
+        disk.flushes = 0;
+        if round % 7 == 0 {
+            disk.fail_flush_at = Some(1 + round % 3);
+        } else {
+            disk.fail_at = Some(1 + round % 12);
+        }
+        let op = round % 5;
+        let failed = {
             let mut fs = FileSystem::mount(&mut disk)?;
-            let _ = fs.write_file("/ny", b"ny verdi");
+            match op {
+                0 => fs.write_file("/extra", b"ny verdi").is_err(),
+                1 => fs.snapshot().is_err(),
+                2 => fs.rollback().is_err(),
+                3 => fs.remove("/keep").is_err(),
+                _ => fs.rename("/keep", "/keep2").is_err(),
+            }
+        };
+        if failed {
+            failures += 1;
         }
         disk.fail_at = None;
+        disk.fail_flush_at = None;
+        let order_violations = disk.order_violations;
         let mut fs = FileSystem::mount(&mut disk)?;
-        if fs.read_file("/base")? != b"base" || fs.read_file("/annet")? != b"stabil" {
+        if fs.read_file("/base")? != b"base"
+            || fs.read_file("/annet")? != b"stabil"
+            || order_violations != 0
+        {
             return Err(Error::Corrupt);
         }
-        match fs.read_file("/ny") {
-            Ok(v) if v == b"ny verdi" => {}
-            Err(_) => {
-                if fs.list("/")?.iter().any(|e| e.name == "ny") {
+        match fs.read_file("/extra") {
+            Ok(v) if v == b"ny verdi" && op == 0 => {}
+            Err(_) if fs.list("/")?.iter().all(|e| e.name != "extra") => {}
+            _ => return Err(Error::Corrupt),
+        }
+        let keep = fs.read_file("/keep");
+        let keep2 = fs.read_file("/keep2");
+        match op {
+            3 => {
+                if let Ok(v) = keep {
+                    if v != b"flytt" || keep2.is_ok() {
+                        return Err(Error::Corrupt);
+                    }
+                } else if keep2.is_ok() {
                     return Err(Error::Corrupt);
                 }
             }
-            _ => return Err(Error::Corrupt),
+            4 => {
+                // Rename is atomic: exactly one of the two names exists.
+                if keep.is_ok() == keep2.is_ok() {
+                    return Err(Error::Corrupt);
+                }
+                if let Ok(v) = keep {
+                    if v != b"flytt" {
+                        return Err(Error::Corrupt);
+                    }
+                }
+                if let Ok(v) = keep2 {
+                    if v != b"flytt" {
+                        return Err(Error::Corrupt);
+                    }
+                }
+            }
+            _ => {
+                if keep? != b"flytt" || keep2.is_ok() {
+                    return Err(Error::Corrupt);
+                }
+            }
         }
-        fs.write_file("/recovered", b"ok")?;
-        if fs.read_file("/recovered")? != b"ok" || disk.order_violations != 0 {
+        // Rolling back to the pre-crash snapshot always restores the base tree.
+        if !fs.rollback()?
+            || fs.read_file("/base")? != b"base"
+            || fs.read_file("/keep")? != b"flytt"
+            || fs.read_file("/keep2").is_ok()
+            || fs.read_file("/extra").is_ok()
+        {
             return Err(Error::Corrupt);
         }
+        fs.write_file("/recovered", b"ok")?;
+        if fs.read_file("/recovered")? != b"ok" || fs.read_file("/base")? != b"base" {
+            return Err(Error::Corrupt);
+        }
+    }
+    if failures == 0 {
+        return Err(Error::Corrupt);
     }
     Ok(())
 }

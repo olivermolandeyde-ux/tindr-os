@@ -101,8 +101,11 @@ pub fn read_gpt<D: BlockDevice>(dev: &mut D, sector_size: u32) -> Result<Vec<Par
     if total > 4 * 1024 * 1024 {
         return Err(Error::BadFormat);
     }
+    let entries_offset = entries_lba
+        .checked_mul(u64::from(sector_size))
+        .ok_or(Error::BadFormat)?;
     let mut entries = alloc::vec![0u8; total];
-    read_at(dev, entries_lba * sector_size as u64, &mut entries)?;
+    read_at(dev, entries_offset, &mut entries)?;
     if crc32(&entries) != entries_crc {
         return Err(Error::Corrupt);
     }
@@ -203,6 +206,66 @@ mod tests {
         // Corrupt entry array: CRC must fail.
         mem.data[1024] ^= 1;
         assert_eq!(read_gpt(&mut mem, 512), Err(Error::Corrupt));
+    }
+
+    #[test]
+    fn validates_header_crc_and_extended_header_size() {
+        let mut mem = sample_disk();
+        // Header CRC mismatch.
+        mem.data[512 + 20] ^= 0xFF;
+        assert_eq!(read_gpt(&mut mem, 512), Err(Error::Corrupt));
+
+        // Extended 96-byte header with CRC over all 96 bytes.
+        let mut mem = sample_disk();
+        let h = 512;
+        mem.data[h + 12..h + 16].copy_from_slice(&96u32.to_le_bytes());
+        mem.data[h + 92..h + 96].copy_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
+        mem.data[h + 16..h + 20].fill(0);
+        let crc = crc32(&mem.data[h..h + 96]);
+        mem.data[h + 16..h + 20].copy_from_slice(&crc.to_le_bytes());
+        assert_eq!(read_gpt(&mut mem, 512).unwrap().len(), 1);
+        mem.data[h + 93] ^= 1;
+        assert_eq!(read_gpt(&mut mem, 512), Err(Error::Corrupt));
+
+        // Header sizes below 92 and above 512 are rejected.
+        let mut mem = sample_disk();
+        mem.data[h + 12..h + 16].copy_from_slice(&91u32.to_le_bytes());
+        assert_eq!(read_gpt(&mut mem, 512), Err(Error::BadFormat));
+        let mut mem = sample_disk();
+        mem.data[h + 12..h + 16].copy_from_slice(&513u32.to_le_bytes());
+        assert_eq!(read_gpt(&mut mem, 512), Err(Error::BadFormat));
+    }
+
+    #[test]
+    fn rejects_bad_bounds_and_entries_lba_overflow() {
+        let mut mem = sample_disk();
+        // Partition entry CRC mismatch.
+        mem.data[1024] ^= 1;
+        assert_eq!(read_gpt(&mut mem, 512), Err(Error::Corrupt));
+
+        // first_lba > last_lba with a valid entries CRC.
+        let mut mem = sample_disk();
+        let entry = &mut mem.data[1024..1152];
+        entry[32..40].copy_from_slice(&5000u64.to_le_bytes());
+        entry[40..48].copy_from_slice(&4000u64.to_le_bytes());
+        let crc = crc32(&mem.data[1024..1152]);
+        mem.data[512 + 88..512 + 92].copy_from_slice(&crc.to_le_bytes());
+        mem.data[512 + 16..512 + 20].fill(0);
+        let hcrc = crc32(&mem.data[512..512 + 92]);
+        mem.data[512 + 16..512 + 20].copy_from_slice(&hcrc.to_le_bytes());
+        assert_eq!(read_gpt(&mut mem, 512), Err(Error::Corrupt));
+
+        // Multiplication overflow in entries_lba * sector_size must not panic.
+        let mut mem = sample_disk();
+        mem.data[512 + 72..512 + 80].copy_from_slice(&u64::MAX.to_le_bytes());
+        mem.data[512 + 16..512 + 20].fill(0);
+        let hcrc = crc32(&mem.data[512..512 + 92]);
+        mem.data[512 + 16..512 + 20].copy_from_slice(&hcrc.to_le_bytes());
+        assert_eq!(read_gpt(&mut mem, 512), Err(Error::BadFormat));
+
+        // Unsupported sector size.
+        let mut mem = sample_disk();
+        assert_eq!(read_gpt(&mut mem, 4096), Err(Error::BadFormat));
     }
 
     #[test]

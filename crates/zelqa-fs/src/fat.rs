@@ -14,6 +14,7 @@ pub struct Fat<'a> {
     root_entries: usize,
     data_offset: usize,
     cluster_count: usize,
+    fat_end: usize,
 }
 
 /// One directory entry.
@@ -66,19 +67,48 @@ impl<'a> Fat<'a> {
         {
             return Err(Error::BadFormat);
         }
-        let bytes_per_cluster = bps * spc;
-        let fat_offset = reserved * bps;
-        let root_offset = fat_offset + fats * fat_size * bps;
-        let root_bytes = root_entries * 32;
-        let data_offset = root_offset + root_bytes;
+        let bytes_per_cluster = bps.checked_mul(spc).ok_or(Error::BadFormat)?;
+        let fat_offset = reserved.checked_mul(bps).ok_or(Error::BadFormat)?;
+        let fat_bytes = fat_size.checked_mul(bps).ok_or(Error::BadFormat)?;
+        let fat_end = fat_offset.checked_add(fat_bytes).ok_or(Error::BadFormat)?;
+        let root_offset = fats
+            .checked_mul(fat_bytes)
+            .and_then(|v| fat_offset.checked_add(v))
+            .ok_or(Error::BadFormat)?;
+        let root_bytes = root_entries.checked_mul(32).ok_or(Error::BadFormat)?;
+        let data_offset = root_offset
+            .checked_add(root_bytes)
+            .ok_or(Error::BadFormat)?;
+        if data_offset % bps != 0 {
+            return Err(Error::BadFormat);
+        }
         let data_sectors = total
             .checked_sub(data_offset / bps)
             .ok_or(Error::BadFormat)?;
         let cluster_count = data_sectors / spc;
         if cluster_count == 0
             || data_offset > data.len()
-            || fat_offset + fat_size * bps > data.len()
+            || fat_end > data.len()
+            || total
+                .checked_mul(bps)
+                .is_none_or(|bytes| bytes > data.len())
         {
+            return Err(Error::BadFormat);
+        }
+        // The first FAT must cover cluster numbers 0 ..= cluster_count + 1.
+        let entries = cluster_count + 2;
+        let needed = if cluster_count < 4085 {
+            entries
+                .checked_mul(3)
+                .and_then(|v| v.checked_add(1))
+                .map(|v| v / 2)
+        } else if cluster_count < 65_525 {
+            entries.checked_mul(2)
+        } else {
+            entries.checked_mul(4)
+        }
+        .ok_or(Error::BadFormat)?;
+        if needed > fat_bytes {
             return Err(Error::BadFormat);
         }
         Ok(Self {
@@ -89,6 +119,7 @@ impl<'a> Fat<'a> {
             root_entries,
             data_offset,
             cluster_count,
+            fat_end,
         })
     }
 
@@ -110,7 +141,7 @@ impl<'a> Fat<'a> {
         let value = match self.fat_bits() {
             12 => {
                 let off = self.fat_offset + ci + ci / 2;
-                if off + 2 > self.data.len() {
+                if off.checked_add(2).is_none_or(|end| end > self.fat_end) {
                     return Err(Error::Corrupt);
                 }
                 let raw = u16::from_le_bytes([self.data[off], self.data[off + 1]]) as u32;
@@ -118,14 +149,14 @@ impl<'a> Fat<'a> {
             }
             16 => {
                 let off = self.fat_offset + ci * 2;
-                if off + 2 > self.data.len() {
+                if off.checked_add(2).is_none_or(|end| end > self.fat_end) {
                     return Err(Error::Corrupt);
                 }
                 u16::from_le_bytes([self.data[off], self.data[off + 1]]) as u32
             }
             _ => {
                 let off = self.fat_offset + ci * 4;
-                if off + 4 > self.data.len() {
+                if off.checked_add(4).is_none_or(|end| end > self.fat_end) {
                     return Err(Error::Corrupt);
                 }
                 u32::from_le_bytes(self.data[off..off + 4].try_into().unwrap()) & 0x0FFF_FFFF
@@ -234,25 +265,83 @@ impl<'a> Fat<'a> {
         Ok(off)
     }
 
-    /// Read a file's content from its directory entry.
+    /// Read a file's content from its directory entry. A truncated or
+    /// invalid cluster chain is an error, never a short file.
     pub fn read_file(&self, entry: &FatEntry) -> Result<Vec<u8>, Error> {
         if entry.is_dir {
             return Err(Error::BadFormat);
         }
-        let mut out = Vec::new();
+        let size = entry.size as usize;
+        if size == 0 {
+            return Ok(Vec::new());
+        }
+        if entry.cluster < 2 {
+            return Err(Error::Corrupt);
+        }
+        let mut out = Vec::with_capacity(size);
         let mut current = entry.cluster;
         let mut guard = 0;
-        while current != 0 && out.len() < entry.size as usize {
+        while out.len() < size {
             guard += 1;
-            if guard > self.cluster_count + 2 {
+            if guard > self.cluster_count + 2 || current == 0 {
                 return Err(Error::Corrupt);
             }
             let start = self.cluster_offset(current)?;
-            out.extend_from_slice(&self.data[start..start + self.bytes_per_cluster]);
-            current = self.next_cluster(current)?;
+            let take = (size - out.len()).min(self.bytes_per_cluster);
+            out.extend_from_slice(&self.data[start..start + take]);
+            if out.len() < size {
+                current = self.next_cluster(current)?;
+            }
         }
-        out.truncate(entry.size as usize);
         Ok(out)
+    }
+
+    /// Read up to `out.len()` bytes at `offset` by walking only the needed
+    /// clusters of the chain.
+    pub fn read_at(&self, entry: &FatEntry, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
+        if entry.is_dir {
+            return Err(Error::BadFormat);
+        }
+        let size = entry.size as usize;
+        let start = usize::try_from(offset).map_err(|_| Error::Corrupt)?;
+        if out.is_empty() || start >= size {
+            return Ok(0);
+        }
+        let n = out.len().min(size - start);
+        if entry.cluster < 2 {
+            return Err(Error::Corrupt);
+        }
+        let mut current = entry.cluster;
+        let mut cluster_no = 0usize;
+        let mut written = 0usize;
+        loop {
+            if current == 0 || cluster_no > self.cluster_count + 2 {
+                return Err(Error::Corrupt);
+            }
+            let cstart = cluster_no
+                .checked_mul(self.bytes_per_cluster)
+                .ok_or(Error::Corrupt)?;
+            let cend = cstart
+                .checked_add(self.bytes_per_cluster)
+                .ok_or(Error::Corrupt)?;
+            if cend > start && cstart < start + n {
+                let off = self.cluster_offset(current)?;
+                let from = start.max(cstart) - cstart;
+                let to = (start + n).min(cend) - cstart;
+                let dst = start.max(cstart) - start;
+                out[dst..dst + (to - from)].copy_from_slice(&self.data[off + from..off + to]);
+                written += to - from;
+            }
+            if cend >= start + n {
+                break;
+            }
+            current = self.next_cluster(current)?;
+            cluster_no += 1;
+        }
+        if written != n {
+            return Err(Error::Corrupt);
+        }
+        Ok(n)
     }
 }
 
@@ -342,6 +431,15 @@ impl Volume for FatVolume {
             .collect())
     }
     fn stat(&mut self, path: &str) -> Result<DirEntry, Error> {
+        let trimmed = path.strip_prefix('/').unwrap_or(path);
+        if trimmed.is_empty() {
+            return Ok(DirEntry {
+                name: "/".to_string(),
+                inode: 0,
+                kind: KIND_DIR,
+                size: 0,
+            });
+        }
         let entry = self.resolve(path)?;
         let name = path.rsplit('/').next().unwrap_or(path).to_string();
         Ok(DirEntry {
@@ -352,14 +450,8 @@ impl Volume for FatVolume {
         })
     }
     fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
-        let data = self.read_file(path)?;
-        let start = offset as usize;
-        if start >= data.len() {
-            return Ok(0);
-        }
-        let n = out.len().min(data.len() - start);
-        out[..n].copy_from_slice(&data[start..start + n]);
-        Ok(n)
+        let entry = self.resolve(path)?;
+        self.fat()?.read_at(&entry, offset, out)
     }
     fn write_at(&mut self, _: &str, _: u64, _: &[u8]) -> Result<(), Error> {
         Err(Error::BadFormat)
@@ -537,5 +629,99 @@ mod tests {
         let mut buf = [0u8; 3];
         assert_eq!(vfs.read_at("/fat/HELLO.TXT", 1, &mut buf).unwrap(), 3);
         assert_eq!(&buf, b"ei!");
+    }
+    #[test]
+    fn rejects_bad_fat_region_and_truncated_chains() {
+        // FAT table too small for the cluster count (341 clusters need 515
+        // bytes of FAT12 entries, but fat_size is one 512-byte sector).
+        let mut img = fat16_image();
+        img.resize(512 * 345, 0);
+        img[19..21].copy_from_slice(&345u16.to_le_bytes());
+        assert!(matches!(Fat::new(&img), Err(Error::BadFormat)));
+        // Image shorter than total sectors.
+        let mut img = fat16_image();
+        img.truncate(512 * 8);
+        assert!(matches!(Fat::new(&img), Err(Error::BadFormat)));
+
+        // Truncated chain: file says 1024 bytes but cluster 2 ends the chain.
+        let mut img = fat16_image();
+        img[512 * 3 + 28..512 * 3 + 32].copy_from_slice(&1024u32.to_le_bytes());
+        let fat = Fat::new(&img).unwrap();
+        let entry = fat.root_entries().unwrap().remove(0);
+        assert_eq!(fat.read_file(&entry), Err(Error::Corrupt));
+
+        // Nonzero size with cluster 0 is corrupt, not an empty file.
+        let mut img = fat16_image();
+        img[512 * 3 + 26..512 * 3 + 28].copy_from_slice(&0u16.to_le_bytes());
+        let fat = Fat::new(&img).unwrap();
+        let entry = fat.root_entries().unwrap().remove(0);
+        assert_eq!(fat.read_file(&entry), Err(Error::Corrupt));
+
+        // Empty file with cluster 0 is valid.
+        let mut img = fat16_image();
+        img[512 * 3 + 26..512 * 3 + 28].copy_from_slice(&0u16.to_le_bytes());
+        img[512 * 3 + 28..512 * 3 + 32].copy_from_slice(&0u32.to_le_bytes());
+        let fat = Fat::new(&img).unwrap();
+        let entry = fat.root_entries().unwrap().remove(0);
+        assert_eq!(fat.read_file(&entry).unwrap(), b"");
+    }
+
+    #[test]
+    fn read_at_walks_partial_clusters_and_vfs_root_stats() {
+        use crate::Vfs;
+        let mut img = fat16_image();
+        // Extend HELLO.TXT to 700 bytes over FAT12 clusters 2 -> 3.
+        img[512 + 3] = 3;
+        img[512 + 4] = 0xF0;
+        img[512 + 5] = 0xFF;
+        img[512 * 3 + 28..512 * 3 + 32].copy_from_slice(&700u32.to_le_bytes());
+        let data = 512 * 4;
+        img[data..data + 700].fill(b'x');
+        img[data..data + 5].copy_from_slice(b"hei!\n");
+        img[data + 512..data + 700].fill(b'y');
+        let fat = Fat::new(&img).unwrap();
+        let entry = fat.root_entries().unwrap().remove(0);
+        assert_eq!(fat.read_file(&entry).unwrap().len(), 700);
+        let mut out = [0u8; 10];
+        assert_eq!(fat.read_at(&entry, 505, &mut out).unwrap(), 10);
+        assert_eq!(&out[..7], b"xxxxxxx");
+        assert_eq!(&out[7..], b"yyy");
+        assert_eq!(fat.read_at(&entry, 700, &mut out).unwrap(), 0);
+
+        let mut vfs = Vfs::new();
+        vfs.mount("/fat", alloc::boxed::Box::new(FatVolume::new(img).unwrap()))
+            .unwrap();
+        let root = vfs.stat("/fat").unwrap();
+        assert_eq!(root.kind, KIND_DIR);
+        let file = vfs.stat("/fat/HELLO.TXT").unwrap();
+        assert_eq!(file.kind, KIND_FILE);
+        assert_eq!(file.size, 700);
+        let mut out = [0u8; 4];
+        assert_eq!(vfs.read_at("/fat/HELLO.TXT", 510, &mut out).unwrap(), 4);
+        assert_eq!(&out, b"xxyy");
+        assert!(vfs.rename("/fat/HELLO.TXT", "/fat/X.TXT").is_err());
+        assert!(vfs.remove("/fat/HELLO.TXT").is_err());
+    }
+
+    #[test]
+    fn mutating_a_valid_fat16_image_never_panics() {
+        let base = fat16_image();
+        for i in 0..base.len() {
+            let mut img = base.clone();
+            img[i] ^= 0x5A;
+            if let Ok(fat) = Fat::new(&img) {
+                if let Ok(entries) = fat.root_entries() {
+                    for entry in entries {
+                        if entry.is_dir {
+                            let _ = fat.read_directory(entry.cluster);
+                        } else {
+                            let _ = fat.read_file(&entry);
+                        }
+                        let mut buf = [0u8; 8];
+                        let _ = fat.read_at(&entry, 2, &mut buf);
+                    }
+                }
+            }
+        }
     }
 }
