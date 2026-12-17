@@ -307,4 +307,89 @@ mod tests {
         img[510] = 0;
         assert!(Fat::new(&img).is_err());
     }
+    #[test]
+    fn reads_fat12_and_directory_entries() {
+        let mut img = vec![0u8; 512 * 64];
+        img[11..13].copy_from_slice(&512u16.to_le_bytes());
+        img[13] = 1;
+        img[14..16].copy_from_slice(&1u16.to_le_bytes());
+        img[16] = 1;
+        img[17..19].copy_from_slice(&16u16.to_le_bytes());
+        img[19..21].copy_from_slice(&64u16.to_le_bytes());
+        img[22..24].copy_from_slice(&1u16.to_le_bytes());
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        let fat = 512usize;
+        let root = 1024usize;
+        let data = 1536usize;
+        // FAT12: cluster 2, 3 and 4 all point to end-of-chain.
+        img[fat + 3] = 0xFF;
+        img[fat + 4] = 0xFF;
+        img[fat + 5] = 0xFF;
+        img[fat + 6] = 0xFF;
+        img[fat + 7] = 0x0F;
+        // Root: file HELLO.TXT -> cluster 2 (4 bytes), dir SUB -> cluster 3.
+        let e = root;
+        img[e..e + 8].copy_from_slice(b"HELLO   ");
+        img[e + 8..e + 11].copy_from_slice(b"TXT");
+        img[e + 26..e + 28].copy_from_slice(&2u16.to_le_bytes());
+        img[e + 28..e + 32].copy_from_slice(&4u32.to_le_bytes());
+        let d = root + 32;
+        img[d..d + 8].copy_from_slice(b"SUB     ");
+        img[d + 11] = 0x10;
+        img[d + 26..d + 28].copy_from_slice(&3u16.to_le_bytes());
+        // Directory cluster 3: NEST.TXT -> cluster 4.
+        let n = data + 512;
+        img[n..n + 8].copy_from_slice(b"NEST    ");
+        img[n + 8..n + 11].copy_from_slice(b"TXT");
+        img[n + 26..n + 28].copy_from_slice(&4u16.to_le_bytes());
+        img[n + 28..n + 32].copy_from_slice(&3u32.to_le_bytes());
+        img[data..data + 4].copy_from_slice(b"hei!");
+        img[data + 2 * 512..data + 2 * 512 + 3].copy_from_slice(b"dyb");
+        let fat = Fat::new(&img).unwrap();
+        assert_eq!(fat.fat_bits(), 12);
+        let entries = fat.root_entries().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(fat.read_file(&entries[0]).unwrap(), b"hei!");
+        assert!(entries[1].is_dir);
+        let sub = fat.read_directory(entries[1].cluster).unwrap();
+        assert_eq!(sub.len(), 1);
+        assert_eq!(sub[0].name, "NEST.TXT");
+        assert_eq!(fat.read_file(&sub[0]).unwrap(), b"dyb");
+    }
+
+    #[test]
+    fn reads_fat32_root_and_file() {
+        let total_sectors = 66_500u32;
+        let mut img = vec![0u8; total_sectors as usize * 512];
+        img[11..13].copy_from_slice(&512u16.to_le_bytes());
+        img[13] = 1;
+        img[14..16].copy_from_slice(&1u16.to_le_bytes());
+        img[16] = 1;
+        img[17..19].copy_from_slice(&0u16.to_le_bytes());
+        img[22..24].copy_from_slice(&0u16.to_le_bytes());
+        img[32..36].copy_from_slice(&total_sectors.to_le_bytes());
+        img[36..40].copy_from_slice(&520u32.to_le_bytes());
+        img[44..48].copy_from_slice(&2u32.to_le_bytes());
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        let fat = 512usize;
+        let data = 512 + 520 * 512;
+        // FAT32: root cluster 2 -> end, file cluster 10 -> end.
+        img[fat + 2 * 4..fat + 2 * 4 + 4].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+        img[fat + 10 * 4..fat + 10 * 4 + 4].copy_from_slice(&0x0FFF_FFFFu32.to_le_bytes());
+        let e = data;
+        img[e..e + 8].copy_from_slice(b"LANG    ");
+        img[e + 8..e + 11].copy_from_slice(b"TXT");
+        img[e + 26..e + 28].copy_from_slice(&10u16.to_le_bytes());
+        img[e + 28..e + 32].copy_from_slice(&3u32.to_le_bytes());
+        let fd = data + 8 * 512;
+        img[fd..fd + 3].copy_from_slice(b"abc");
+        let fat = Fat::new(&img).unwrap();
+        assert_eq!(fat.fat_bits(), 32);
+        let entries = fat.root_entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "LANG.TXT");
+        assert_eq!(fat.read_file(&entries[0]).unwrap(), b"abc");
+    }
 }

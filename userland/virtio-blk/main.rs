@@ -9,9 +9,11 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use core::ptr::write_volatile;
 use core::sync::atomic::{Ordering, fence};
-use zelqa_fs::{BLOCK_SIZE, BlockDevice, FileSystem};
+use zelqa_fs::{BLOCK_SIZE, BlockDevice, FileSystem, Vfs};
 use zelqa_virtio_pci::{VirtioPci, copy_in, copy_out, rd64, wr8};
 
 const SECTOR: usize = 512;
@@ -137,27 +139,32 @@ impl BlockDevice for Disk<'_> {
 /// rollback on the real virtio-blk device.
 fn fs_smoke(ready: &mut Ready) -> Result<(), &'static str> {
     let bad = |_| "zelqa-fs operation failed";
-    let mut fs = FileSystem::format(Disk { ready }).map_err(bad)?;
-    fs.create_dir("/docs").map_err(bad)?;
-    fs.write_file("/docs/hilsen.txt", "Blåbærsyltetøy æøå".as_bytes())
+    let fs = FileSystem::format(Disk { ready }).map_err(bad)?;
+    let mut vfs = Vfs::new();
+    vfs.mount("/", alloc::boxed::Box::new(fs)).map_err(bad)?;
+    vfs.create_dir("/docs").map_err(bad)?;
+    vfs.write_file("/docs/hilsen.txt", "Blåbærsyltetøy æøå".as_bytes())
         .map_err(bad)?;
-    if fs.read_file("/docs/hilsen.txt").map_err(bad)? != "Blåbærsyltetøy æøå".as_bytes() {
+    if vfs.read_file("/docs/hilsen.txt").map_err(bad)? != "Blåbærsyltetøy æøå".as_bytes() {
         return Err("ZelqaFS read did not match the written UTF-8 data");
     }
-    fs.snapshot().map_err(bad)?;
-    fs.write_file("/docs/hilsen.txt", b"endret").map_err(bad)?;
-    if !fs.rollback().map_err(bad)? {
-        return Err("ZelqaFS rollback found no snapshot");
+    vfs.rename("/docs/hilsen.txt", "/docs/hilsen2.txt").map_err(bad)?;
+    if vfs.read_file("/docs/hilsen.txt").is_ok() {
+        return Err("ZelqaFS rename kept the old name");
     }
-    if fs.read_file("/docs/hilsen.txt").map_err(bad)? != "Blåbærsyltetøy æøå".as_bytes() {
+    vfs.snapshot("/").map_err(bad)?;
+    vfs.write_file("/docs/hilsen2.txt", b"endret").map_err(bad)?;
+    vfs.rollback("/").map_err(bad)?;
+    if vfs.read_file("/docs/hilsen2.txt").map_err(bad)? != "Blåbærsyltetøy æøå".as_bytes() {
         return Err("ZelqaFS rollback did not restore the snapshot");
     }
-    let entries = fs.list("/docs").map_err(bad)?;
-    if entries.len() != 1 || entries[0].name != "hilsen.txt" {
+    let entries = vfs.list("/docs").map_err(bad)?;
+    if entries.len() != 1 || entries[0].name != "hilsen2.txt" {
         return Err("ZelqaFS directory listing is wrong");
     }
-    fs.remove("/docs/hilsen.txt").map_err(bad)?;
-    fs.remove("/docs").map_err(bad)?;
+    vfs.remove("/docs/hilsen2.txt").map_err(bad)?;
+    vfs.remove("/docs").map_err(bad)?;
+    zelqa_fs::selftest_quick().map_err(|_| "zelqa-fs quick selftest failed")?;
     zelqa_rt::say("fs-ok\n");
     Ok(())
 }

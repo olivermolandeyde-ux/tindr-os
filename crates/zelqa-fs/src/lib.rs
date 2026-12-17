@@ -10,6 +10,8 @@ mod gpt;
 pub use gpt::*;
 mod fat;
 pub use fat::*;
+mod selftest;
+pub use selftest::*;
 
 #[cfg(test)]
 extern crate std;
@@ -34,6 +36,8 @@ pub enum Error {
     BadFormat,
     /// Cache has no free slot.
     CacheFull,
+    /// The filesystem or a directory bucket is full.
+    NoSpace,
 }
 
 /// A device that reads and writes whole ZelqaFS blocks.
@@ -343,22 +347,30 @@ mod tests {
     }
     struct Disk {
         data: alloc::vec::Vec<u8>,
+        pending: alloc::vec::Vec<(u64, [u8; BLOCK_SIZE])>,
         writes: u64,
         fail_at: Option<u64>,
+        order_violations: usize,
     }
 
     impl Disk {
         fn new(blocks: usize) -> Self {
             Self {
                 data: alloc::vec![0u8; blocks * BLOCK_SIZE],
+                pending: alloc::vec::Vec::new(),
                 writes: 0,
                 fail_at: None,
+                order_violations: 0,
             }
         }
     }
 
     impl BlockDevice for Disk {
         fn read_block(&mut self, block: u64, out: &mut [u8; BLOCK_SIZE]) -> Result<(), Error> {
+            if let Some((_, data)) = self.pending.iter().rev().find(|(b, _)| *b == block) {
+                *out = *data;
+                return Ok(());
+            }
             let start = block as usize * BLOCK_SIZE;
             if start + BLOCK_SIZE > self.data.len() {
                 return Err(Error::Io);
@@ -372,17 +384,25 @@ mod tests {
                 return Err(Error::Io);
             }
             self.writes += 1;
+            if block < 2 && self.pending.iter().any(|(b, _)| *b >= 2) {
+                // The superblock was written before data/metadata blocks were
+                // flushed; a real power cut could expose the new root early.
+                self.order_violations += 1;
+            }
             if self.fail_at == Some(self.writes) {
                 self.fail_at = None;
-                // Torn write: only the first half reaches the medium.
-                let half = BLOCK_SIZE / 2;
-                self.data[start..start + half].copy_from_slice(&data[..half]);
+                // Power cut: every unflushed write is lost.
+                self.pending.clear();
                 return Err(Error::Io);
             }
-            self.data[start..start + BLOCK_SIZE].copy_from_slice(data);
+            self.pending.push((block, *data));
             Ok(())
         }
         fn flush(&mut self) -> Result<(), Error> {
+            for (block, data) in self.pending.drain(..) {
+                let start = block as usize * BLOCK_SIZE;
+                self.data[start..start + BLOCK_SIZE].copy_from_slice(&data);
+            }
             Ok(())
         }
     }
@@ -464,7 +484,7 @@ mod tests {
                 fs.write_file("/base", &before).unwrap();
                 fs.write_file("/annet", b"stabil").unwrap();
             }
-            let fail_at = 1 + (round % 6);
+            let fail_at = 1 + (round % 10);
             disk.writes = 0;
             disk.fail_at = Some(fail_at);
             {
@@ -485,6 +505,7 @@ mod tests {
             fs.write_file("/recovered", b"ok").unwrap();
             assert_eq!(fs.read_file("/recovered").unwrap(), b"ok");
             assert_eq!(fs.read_file("/base").unwrap(), before);
+            assert_eq!(disk.order_violations, 0);
         }
     }
     #[test]
@@ -507,5 +528,27 @@ mod tests {
             .is_err()
         );
         assert!(vfs.read_file("/finnes-ikke.txt").is_err());
+    }
+    #[test]
+    fn rename_and_refuse_directory_overwrite() {
+        let mut fs = FileSystem::format(Disk::new(2048)).unwrap();
+        fs.create_dir("/dir").unwrap();
+        fs.write_file("/dir/a.txt", b"innhold").unwrap();
+        fs.rename("/dir/a.txt", "/dir/b.txt").unwrap();
+        assert!(fs.read_file("/dir/a.txt").is_err());
+        assert_eq!(fs.read_file("/dir/b.txt").unwrap(), b"innhold");
+        assert!(fs.write_file("/dir", b"nei").is_err());
+        assert_eq!(fs.stat("/dir").unwrap().kind, KIND_DIR);
+        // Cross-directory rename is refused, same name is a no-op.
+        fs.rename("/dir/b.txt", "/dir/b.txt").unwrap();
+        assert!(fs.rename("/dir/b.txt", "/b.txt").is_err());
+        let mut vfs = Vfs::new();
+        vfs.mount("/", alloc::boxed::Box::new(fs)).unwrap();
+        vfs.rename("/dir/b.txt", "/dir/c.txt").unwrap();
+        assert_eq!(vfs.read_file("/dir/c.txt").unwrap(), b"innhold");
+    }
+    #[test]
+    fn quick_selftest_passes() {
+        selftest_quick().unwrap();
     }
 }

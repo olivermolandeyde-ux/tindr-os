@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Copy-on-write ZelqaFS: inodes, hashed directories, files and snapshots (M8).
-use crate::{BLOCK_SIZE, BlockDevice, Error, Superblock, VERSION, crc32};
+use crate::{BLOCK_SIZE, BlockCache, BlockDevice, Error, Superblock, VERSION, crc32};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -67,6 +67,7 @@ fn valid_name(name: &str) -> bool {
 pub struct FileSystem<D: BlockDevice> {
     dev: D,
     sb: Superblock,
+    cache: alloc::boxed::Box<BlockCache<8>>,
 }
 
 impl<D: BlockDevice> core::fmt::Debug for FileSystem<D> {
@@ -85,9 +86,14 @@ impl<D: BlockDevice> FileSystem<D> {
             snapshot_root: 0,
             free_hint: 2,
         };
-        let mut fs = Self { dev, sb };
+        let mut fs = Self {
+            dev,
+            sb,
+            cache: alloc::boxed::Box::new(BlockCache::new()),
+        };
         let root = fs.alloc_dir()?;
         fs.sb.root = root;
+        fs.dev.flush()?;
         fs.sb.commit(&mut fs.dev)?;
         Ok(fs)
     }
@@ -95,7 +101,11 @@ impl<D: BlockDevice> FileSystem<D> {
     /// Mount an existing filesystem from the newest valid superblock.
     pub fn mount(mut dev: D) -> Result<Self, Error> {
         let sb = Superblock::load(&mut dev)?;
-        let mut fs = Self { dev, sb };
+        let mut fs = Self {
+            dev,
+            sb,
+            cache: alloc::boxed::Box::new(BlockCache::new()),
+        };
         fs.read_inode(sb.root)?;
         Ok(fs)
     }
@@ -117,13 +127,12 @@ impl<D: BlockDevice> FileSystem<D> {
     fn alloc_raw(&mut self, block: &[u8; BLOCK_SIZE]) -> Result<u64, Error> {
         let id = self.sb.free_hint;
         self.sb.free_hint = id.checked_add(1).ok_or(Error::Io)?;
-        self.dev.write_block(id, block)?;
+        self.cache.write(&mut self.dev, id, block)?;
         Ok(id)
     }
 
     fn read_checked(&mut self, id: u64) -> Result<[u8; BLOCK_SIZE], Error> {
-        let mut block = [0u8; BLOCK_SIZE];
-        self.dev.read_block(id, &mut block)?;
+        let block = *self.cache.read(&mut self.dev, id)?;
         verify_checked(&block)?;
         Ok(block)
     }
@@ -234,7 +243,7 @@ impl<D: BlockDevice> FileSystem<D> {
         }
         match (new_inode, found) {
             (Some(inode), slot_opt) => {
-                let slot = slot_opt.or(free_slot).ok_or(Error::CacheFull)?;
+                let slot = slot_opt.or(free_slot).ok_or(Error::NoSpace)?;
                 let off = slot * SLOT_SIZE;
                 bucket[off..off + 8].copy_from_slice(&inode.to_le_bytes());
                 bucket[off + 8] = name.len() as u8;
@@ -343,6 +352,9 @@ impl<D: BlockDevice> FileSystem<D> {
             self.sb.root = new_root;
         }
         self.sb.generation = self.sb.generation.checked_add(1).ok_or(Error::Io)?;
+        // Data and metadata blocks must reach the device before the superblock
+        // that makes them reachable is written.
+        self.dev.flush()?;
         self.sb.commit(&mut self.dev)
     }
 
@@ -354,6 +366,13 @@ impl<D: BlockDevice> FileSystem<D> {
         let parts = Self::split_path(path)?;
         if parts.is_empty() {
             return Err(Error::BadFormat);
+        }
+        // Only replace an existing file; replacing a directory is refused.
+        if let Ok(inode_id) = self.resolve(path) {
+            let old = self.read_inode(inode_id)?;
+            if Self::inode_kind(&old) != KIND_FILE {
+                return Err(Error::BadFormat);
+            }
         }
         let mut blocks = Vec::new();
         for chunk in data.chunks(BLOCK_DATA) {
@@ -488,6 +507,31 @@ impl<D: BlockDevice> FileSystem<D> {
         })
     }
 
+    /// Rename an entry within the same directory (atomic COW update).
+    pub fn rename(&mut self, old_path: &str, new_path: &str) -> Result<(), Error> {
+        let old_parts = Self::split_path(old_path)?;
+        let new_parts = Self::split_path(new_path)?;
+        if old_parts.is_empty() || new_parts.is_empty() || old_parts.len() != new_parts.len() {
+            return Err(Error::BadFormat);
+        }
+        let parents_equal = old_parts[..old_parts.len() - 1] == new_parts[..new_parts.len() - 1];
+        if !parents_equal {
+            return Err(Error::BadFormat);
+        }
+        let old_name = old_parts[old_parts.len() - 1];
+        let new_name = new_parts[new_parts.len() - 1];
+        if old_name == new_name {
+            return Ok(());
+        }
+        let inode_id = self.resolve(old_path)?;
+        let parent_parts = old_parts[..old_parts.len() - 1].to_vec();
+        let new_root = self.modify_dir_chain(self.sb.root, &parent_parts, |fs, dir_id| {
+            let interim = fs.set_in_dir(dir_id, old_name, None)?;
+            fs.set_in_dir(interim, new_name, Some(inode_id))
+        })?;
+        self.commit_new_root(new_root)
+    }
+
     /// Save the current root as the snapshot root.
     pub fn snapshot(&mut self) -> Result<(), Error> {
         self.sb.snapshot_root = self.sb.root;
@@ -518,6 +562,8 @@ pub trait Volume {
     fn create_dir(&mut self, path: &str) -> Result<u64, Error>;
     /// Remove a file or empty directory.
     fn remove(&mut self, path: &str) -> Result<(), Error>;
+    /// Rename within one directory.
+    fn rename(&mut self, old_path: &str, new_path: &str) -> Result<(), Error>;
     /// List a directory.
     fn list(&mut self, path: &str) -> Result<Vec<DirEntry>, Error>;
     /// Stat a path.
@@ -541,6 +587,9 @@ impl<D: BlockDevice> Volume for FileSystem<D> {
     fn remove(&mut self, path: &str) -> Result<(), Error> {
         FileSystem::remove(self, path)
     }
+    fn rename(&mut self, old_path: &str, new_path: &str) -> Result<(), Error> {
+        FileSystem::rename(self, old_path, new_path)
+    }
     fn list(&mut self, path: &str) -> Result<Vec<DirEntry>, Error> {
         FileSystem::list(self, path)
     }
@@ -555,18 +604,18 @@ impl<D: BlockDevice> Volume for FileSystem<D> {
     }
 }
 
-struct Mount {
+struct Mount<'a> {
     prefix: String,
-    volume: alloc::boxed::Box<dyn Volume>,
+    volume: alloc::boxed::Box<dyn Volume + 'a>,
 }
 
 /// Virtual file system mount table. Each volume owns a path prefix; the
 /// longest matching prefix wins.
-pub struct Vfs {
-    mounts: Vec<Mount>,
+pub struct Vfs<'a> {
+    mounts: Vec<Mount<'a>>,
 }
 
-impl core::fmt::Debug for Vfs {
+impl core::fmt::Debug for Vfs<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Vfs")
             .field("mounts", &self.mounts.len())
@@ -574,7 +623,7 @@ impl core::fmt::Debug for Vfs {
     }
 }
 
-impl Vfs {
+impl<'a> Vfs<'a> {
     /// Empty mount table.
     pub fn new() -> Self {
         Self { mounts: Vec::new() }
@@ -584,7 +633,7 @@ impl Vfs {
     pub fn mount(
         &mut self,
         prefix: &str,
-        volume: alloc::boxed::Box<dyn Volume>,
+        volume: alloc::boxed::Box<dyn Volume + 'a>,
     ) -> Result<(), Error> {
         if !prefix.starts_with('/')
             || (prefix != "/" && (prefix.ends_with('/') || prefix.len() < 2))
@@ -601,7 +650,7 @@ impl Vfs {
         Ok(())
     }
 
-    fn target(&mut self, path: &str) -> Result<(&mut dyn Volume, String), Error> {
+    fn target(&mut self, path: &str) -> Result<(&mut (dyn Volume + 'a), String), Error> {
         if !path.starts_with('/') {
             return Err(Error::BadFormat);
         }
@@ -647,6 +696,47 @@ impl Vfs {
         let (volume, relative) = self.target(path)?;
         volume.create_dir(&relative)
     }
+    /// Rename within one directory through the mount table.
+    pub fn rename(&mut self, old_path: &str, new_path: &str) -> Result<(), Error> {
+        let mut best: Option<(usize, usize)> = None;
+        for (i, m) in self.mounts.iter().enumerate() {
+            let matches = if m.prefix == "/" {
+                old_path.starts_with('/')
+            } else {
+                old_path == m.prefix
+                    || old_path
+                        .strip_prefix(&m.prefix)
+                        .is_some_and(|r| r.starts_with('/'))
+            };
+            if matches && best.is_none_or(|(_, len)| m.prefix.len() > len) {
+                best = Some((i, m.prefix.len()));
+            }
+        }
+        let (index, _) = best.ok_or(Error::BadFormat)?;
+        let prefix = self.mounts[index].prefix.clone();
+        let rel = |path: &str| -> Result<String, Error> {
+            if prefix == "/" {
+                if path.starts_with('/') {
+                    Ok(path.to_string())
+                } else {
+                    Err(Error::BadFormat)
+                }
+            } else if path == prefix {
+                Ok("/".to_string())
+            } else if let Some(rest) = path.strip_prefix(&prefix) {
+                if rest.starts_with('/') {
+                    Ok(rest.to_string())
+                } else {
+                    Err(Error::BadFormat)
+                }
+            } else {
+                Err(Error::BadFormat)
+            }
+        };
+        let old_rel = rel(old_path)?;
+        let new_rel = rel(new_path)?;
+        self.mounts[index].volume.rename(&old_rel, &new_rel)
+    }
     /// Remove an entry through the mount table.
     pub fn remove(&mut self, path: &str) -> Result<(), Error> {
         let (volume, relative) = self.target(path)?;
@@ -674,7 +764,7 @@ impl Vfs {
     }
 }
 
-impl Default for Vfs {
+impl Default for Vfs<'_> {
     fn default() -> Self {
         Self::new()
     }

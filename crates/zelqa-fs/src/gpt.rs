@@ -69,7 +69,7 @@ pub fn read_gpt<D: BlockDevice>(dev: &mut D, sector_size: u32) -> Result<Vec<Par
     if mbr[510] != 0x55 || mbr[511] != 0xAA || mbr[446 + 4] != 0xEE {
         return Err(Error::BadFormat);
     }
-    let mut header = [0u8; 92];
+    let mut header = [0u8; 512];
     read_at(dev, 512, &mut header)?;
     if &header[0..8] != b"EFI PART" {
         return Err(Error::BadFormat);

@@ -42,7 +42,7 @@ const MEM_VA: u64 = USER_BASE + 0x20_0000;
 const _: () = assert!(MEM_VA > AS_VA && STACK_GUARD > MEM_VA);
 /// Unmapped page directly under each user stack.
 const STACK_GUARD: u64 = USER_BASE + 0x30_0000;
-const USER_STACK: u64 = 256 * 1024;
+const USER_STACK: u64 = 512 * 1024;
 const BENCH_TRIPS: u32 = 100;
 /// A round trip slower than this on average means the call path is spinning.
 /// Measured under TCG at about 55–70 µs per trip. 200 µs is about three times
