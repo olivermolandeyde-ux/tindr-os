@@ -1537,3 +1537,28 @@ fn lift_kernel_relocs(bi: &BootInfo) -> Result<u32, &'static str> {
 pub fn describe() {
     kprintln!("paging: own tables, W^X, higher half only");
 }
+
+/// Tears down a dead Task's address space: unmaps every tracked user page,
+/// frees its frame (when the page owns one) and returns the space slot and
+/// page-table root frame. Shared kernel page tables are left untouched.
+/// The caller must have switched to another space first.
+pub fn destroy_space(space: usize, mappings: &[(u64, u64)]) {
+    if space == 0 {
+        return;
+    }
+    let root = {
+        let mut spaces = SPACES.lock();
+        let Some(mut mapper) = spaces.slots.get_mut(space - 1).and_then(|s| s.take()) else {
+            return;
+        };
+        let root = mapper.root();
+        for &(va, pa) in mappings {
+            if mapper.unmap(va).is_ok() && pa != 0 {
+                memory::free_raw_frame(pa);
+            }
+        }
+        root
+    };
+    memory::free_raw_frame(root);
+    shootdown_tlb();
+}

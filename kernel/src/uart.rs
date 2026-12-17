@@ -31,6 +31,47 @@ impl Port {
         }
     }
 
+    /// Reads one byte if the receiver has data ready.
+    pub fn get(&mut self) -> Option<u8> {
+        match self.uart {
+            Uart::Ns16550Io { port } if crate::arch::HAS_IO_PORTS => {
+                // SAFETY: `port` is the UART handed to `new`, which this Port owns.
+                if unsafe { crate::arch::inb(port + 5) } & 0x01 != 0 {
+                    // SAFETY: as above; RBR is at offset 0.
+                    Some(unsafe { crate::arch::inb(port) })
+                } else {
+                    None
+                }
+            }
+            Uart::Ns16550Io { .. } => None,
+            Uart::Ns16550Mmio { base, reg_shift } => {
+                let reg = |i: u64| crate::paging::kpa(base + (i << reg_shift)) as *const u32;
+                // SAFETY: MMIO register of the UART owned by this Port (identity mapped).
+                if unsafe { ptr::read_volatile(reg(5)) } & 0x01 != 0 {
+                    // SAFETY: as above.
+                    Some((unsafe { ptr::read_volatile(reg(0)) } & 0xff) as u8)
+                } else {
+                    None
+                }
+            }
+            Uart::Pl011 { base } => {
+                // PL011: FR bit 4 = receive FIFO empty; DR at 0x00.
+                // SAFETY: MMIO register of the UART owned by this Port (identity mapped).
+                let fr =
+                    unsafe { ptr::read_volatile(crate::paging::kpa(base + 0x18) as *const u32) };
+                if fr & 0x10 == 0 {
+                    // SAFETY: as above.
+                    Some(
+                        (unsafe { ptr::read_volatile(crate::paging::kpa(base) as *const u32) }
+                            & 0xff) as u8,
+                    )
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
     fn put(&mut self, b: u8) {
         match self.uart {
             Uart::Ns16550Io { port } if crate::arch::HAS_IO_PORTS => {

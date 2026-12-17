@@ -10,6 +10,7 @@
 use crate::devices;
 use crate::paging::{self, USER_BASE};
 use crate::sync::IrqSpinLock;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};
 use zelqa_elf::{Elf, Machine};
 use zelqa_gate::{Gate, MSG_BYTES, Message};
@@ -20,17 +21,18 @@ use zelqa_ledger::{
 use zelqa_paging::{Flags, PAGE_4K};
 use zelqa_registry::Registry;
 use zelqa_sched::{
-    ERR_BAD_HANDLE, ERR_BUSY, ERR_DENIED, ERR_EXISTS, ERR_FAULT, ERR_NOMEM, ERR_NOT_FOUND,
-    ERR_TOO_BIG, ERR_UNKNOWN, EVENT_EXIT, EVENT_KILL, KILL_PAGE_FAULT, KILL_UNDEFINED, OP_AS,
-    OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B, OP_COPY, OP_COPY_B, OP_DENIED,
-    OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD, OP_KEEP_BUSY, OP_KEEP_DENY,
-    OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_PING, OP_PONG, OP_WAKE, OP_XFER_A,
-    OP_XFER_B, SYS_CALL, SYS_CLOSE, SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO,
-    SYS_DEV_OPEN, SYS_DMA_ALLOC, SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ,
-    SYS_FS_READPATH, SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH,
-    SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP,
-    SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SPAWN, TASK_EVENT_BYTES,
-    TaskEvent,
+    ERR_AGAIN, ERR_BAD_HANDLE, ERR_BUSY, ERR_DENIED, ERR_EXISTS, ERR_FAULT, ERR_NOMEM,
+    ERR_NOT_FOUND, ERR_TOO_BIG, ERR_UNKNOWN, EVENT_EXIT, EVENT_KILL, KILL_PAGE_FAULT,
+    KILL_UNDEFINED, OP_AS, OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B, OP_COPY,
+    OP_COPY_B, OP_DENIED, OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD, OP_KEEP_BUSY,
+    OP_KEEP_DENY, OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_PING, OP_PONG, OP_WAKE,
+    OP_XFER_A, OP_XFER_B, SYS_CALL, SYS_CLOSE, SYS_CMDLINE, SYS_DEV_CONFIG, SYS_DEV_IRQ,
+    SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN, SYS_DMA_ALLOC, SYS_FS_CLOSE, SYS_FS_LIST,
+    SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH, SYS_FS_REMOVE, SYS_FS_RENAME,
+    SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST,
+    SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ,
+    SYS_PIPE_WRITE, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SPAWN,
+    SYS_SPAWN_CMD, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
 };
 
 const MAX_TASKS: usize = 8;
@@ -58,6 +60,8 @@ const INITRD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/initrd.img"));
 const HEAP_BASE: u64 = USER_BASE + 0x40_0000;
 const HEAP_MAX: u64 = 8 * 1024 * 1024;
 const NAME_MAX: usize = 64;
+/// Longest command line a child Task can receive (NUL-separated argv).
+const CMD_MAX: usize = 192;
 /// A zero page for freshly grown heap pages (`SYS_HEAP_GROW` maps zeroed pages).
 static ZERO_PAGE: [u8; PAGE_4K as usize] = [0u8; PAGE_4K as usize];
 
@@ -101,6 +105,12 @@ struct Task {
     heap_end: u64,
     /// Gate object that receives this Task's end event (D85).
     supervisor: Option<u32>,
+    /// Command line copied from the parent shell (M9 T4).
+    cmdline: [u8; CMD_MAX],
+    cmdline_len: u16,
+    /// User pages mapped into this Task as (virtual address, physical frame).
+    /// A zero frame means the page is owned elsewhere (shared memory).
+    frames: Vec<(u64, u64)>,
 }
 
 struct M6Score {
@@ -137,6 +147,11 @@ enum Wait {
         msg_len: u8,
         msg: [u8; MSG_BYTES],
         extra: Option<Xfer>,
+    },
+    PipeRead {
+        pipe: u64,
+        buf: u64,
+        cap: u64,
     },
 }
 
@@ -187,6 +202,10 @@ struct Score {
     dev_input: bool,
     fs_ok: bool,
     unix_ok: bool,
+    /// M9 T4: child Tasks spawned for commands, pipes created and interactive TTY input.
+    unix_children: u32,
+    unix_pipes: u32,
+    tty_ok: bool,
     phase: Phase,
     bench_gate: Option<u32>,
     /// Gate and handle for the Weave the idle loop spawns.
@@ -241,6 +260,8 @@ struct World {
     waiting: [Option<Wait>; zelqa_sched::MAX_WEAVES],
     score: Score,
     initrd: Option<zelqa_initrd::Archive<'static>>,
+    /// Address spaces of Tasks that ended; freed after the next Task activates.
+    dead_spaces: Vec<(usize, Vec<(u64, u64)>)>,
 }
 
 /// What the scheduler should do with the Weave that made the syscall.
@@ -273,6 +294,9 @@ impl World {
             name: "",
             heap_end: 0,
             supervisor: None,
+            cmdline: [0; CMD_MAX],
+            cmdline_len: 0,
+            frames: Vec::new(),
         };
         const GATE: KGate = KGate {
             live: false,
@@ -344,6 +368,9 @@ impl World {
                 dev_input: false,
                 fs_ok: false,
                 unix_ok: false,
+                unix_children: 0,
+                unix_pipes: 0,
+                tty_ok: false,
                 phase: Phase::None,
                 bench_gate: None,
                 wake_gate: 0,
@@ -365,6 +392,7 @@ impl World {
                 },
             },
             initrd: None,
+            dead_spaces: Vec::new(),
         }
     }
 }
@@ -409,11 +437,14 @@ fn create_task(world: &mut World) -> Result<u32, &'static str> {
         name: "",
         heap_end: HEAP_BASE,
         supervisor: None,
+        cmdline: [0; CMD_MAX],
+        cmdline_len: 0,
+        frames: Vec::new(),
     };
     Ok(id as u32)
 }
 
-fn load_elf_bytes(world: &World, task: u32, bytes: &[u8]) -> Result<u64, &'static str> {
+fn load_elf_bytes(world: &mut World, task: u32, bytes: &[u8]) -> Result<u64, &'static str> {
     let elf = Elf::parse(bytes, machine()).map_err(|_| "user ELF was refused")?;
     if elf.image_size() > ELF_MAX || elf.image_size() == 0 {
         return Err("user ELF is larger than the reserved window");
@@ -434,6 +465,7 @@ fn load_elf_bytes(world: &World, task: u32, bytes: &[u8]) -> Result<u64, &'stati
         let end = start + PAGE_4K as usize;
         paging::write_phys(pa, &buf[start..end])?;
         paging::map_user_space(space, va, pa, PAGE_4K, flags)?;
+        world.tasks[task as usize].frames.push((va, pa));
     }
     Ok(loaded.entry)
 }
@@ -477,12 +509,13 @@ fn flags_for_page(elf: &Elf<'_>, va: u64) -> Result<Option<Flags>, &'static str>
     }
 }
 
-fn map_stack(world: &World, task: u32) -> Result<u64, &'static str> {
+fn map_stack(world: &mut World, task: u32) -> Result<u64, &'static str> {
     let space = world.tasks[task as usize].space;
     let base = STACK_GUARD + PAGE_4K;
     for off in (0..USER_STACK).step_by(PAGE_4K as usize) {
         let pa = crate::memory::alloc_raw_frame().ok_or("no frame for a user stack")?;
         paging::map_user_space(space, base + off, pa, PAGE_4K, Flags::USER_DATA)?;
+        world.tasks[task as usize].frames.push((base + off, pa));
     }
     // The page at STACK_GUARD stays unmapped: a store below the stack faults.
     if paging::space_mapped(space, STACK_GUARD) {
@@ -491,10 +524,12 @@ fn map_stack(world: &World, task: u32) -> Result<u64, &'static str> {
     Ok(base + USER_STACK)
 }
 
-fn map_page(world: &World, task: u32, va: u64) -> Result<(), &'static str> {
+fn map_page(world: &mut World, task: u32, va: u64) -> Result<(), &'static str> {
     let space = world.tasks[task as usize].space;
     let pa = crate::memory::alloc_raw_frame().ok_or("no frame for a user page")?;
-    paging::map_user_space(space, va, pa, PAGE_4K, Flags::USER_DATA)
+    paging::map_user_space(space, va, pa, PAGE_4K, Flags::USER_DATA)?;
+    world.tasks[task as usize].frames.push((va, pa));
+    Ok(())
 }
 
 fn alloc_gate(world: &mut World) -> Result<u32, &'static str> {
@@ -683,11 +718,11 @@ fn born(
     }
 }
 
-fn prepare(world: &World, task: u32) -> Result<(u64, u64), &'static str> {
+fn prepare(world: &mut World, task: u32) -> Result<(u64, u64), &'static str> {
     prepare_bytes(world, task, USER_ELF)
 }
 
-fn prepare_bytes(world: &World, task: u32, bytes: &[u8]) -> Result<(u64, u64), &'static str> {
+fn prepare_bytes(world: &mut World, task: u32, bytes: &[u8]) -> Result<(u64, u64), &'static str> {
     let entry = load_elf_bytes(world, task, bytes)?;
     let sp = map_stack(world, task)?;
     Ok((entry, sp))
@@ -698,7 +733,7 @@ pub fn setup_elf() -> Result<Born, &'static str> {
     let mut w = IPC.lock();
     w.score.phase = Phase::Elf;
     let task = create_task(&mut w)?;
-    let (entry, sp) = prepare(&w, task)?;
+    let (entry, sp) = prepare(&mut w, task)?;
     Ok(born(task, entry, sp, OP_ELF, 0, 0, "elf"))
 }
 
@@ -709,8 +744,8 @@ pub fn setup_as() -> Result<[Born; 2], &'static str> {
     let mut out = [born(0, 0, 0, 0, 0, 0, ""), born(0, 0, 0, 0, 0, 0, "")];
     for (i, marker) in [1u64, 2].into_iter().enumerate() {
         let task = create_task(&mut w)?;
-        let (entry, sp) = prepare(&w, task)?;
-        map_page(&w, task, AS_VA)?;
+        let (entry, sp) = prepare(&mut w, task)?;
+        map_page(&mut w, task, AS_VA)?;
         out[i] = born(
             task,
             entry,
@@ -773,8 +808,8 @@ pub fn setup_ipc() -> Result<[Born; 2], &'static str> {
         },
         RECV,
     )?;
-    let (ep, sp) = prepare(&w, ping)?;
-    let (eo, so) = prepare(&w, pong)?;
+    let (ep, sp) = prepare(&mut w, ping)?;
+    let (eo, so) = prepare(&mut w, pong)?;
     Ok([
         born(ping, ep, sp, OP_PING, send_h, recv_h, "ping"),
         born(pong, eo, so, OP_PONG, 0, 0, "pong"),
@@ -833,7 +868,8 @@ pub fn setup_rights() -> Result<Born, &'static str> {
     let pa = crate::memory::alloc_raw_frame().ok_or("no frame for the rights scratch")?;
     paging::write_phys(pa, &h_mem.to_ne_bytes())?;
     paging::map_user_space(space, AS_VA, pa, PAGE_4K, Flags::USER_DATA)?;
-    let (entry, sp) = prepare(&w, task)?;
+    w.tasks[task as usize].frames.push((AS_VA, pa));
+    let (entry, sp) = prepare(&mut w, task)?;
     Ok(born(task, entry, sp, OP_DENIED, h_recv, h_send, "denied"))
 }
 
@@ -863,8 +899,8 @@ pub fn setup_bench() -> Result<[Born; 2], &'static str> {
         },
         RECV | REPLY,
     )?;
-    let (ep, sp) = prepare(&w, ping)?;
-    let (eo, so) = prepare(&w, pong)?;
+    let (ep, sp) = prepare(&mut w, ping)?;
+    let (eo, so) = prepare(&mut w, pong)?;
     Ok([
         born(ping, ep, sp, OP_BENCH, hping, 0, "bench"),
         born(pong, eo, so, OP_BENCH_PONG, hpong, 0, "bench-pong"),
@@ -886,9 +922,9 @@ pub fn setup_mem() -> Result<[Born; 3], &'static str> {
     let hw = mint(&mut w, writer, obj, MAP | READ | WRITE)?;
     let hr = mint(&mut w, reader, obj, MAP | READ)?;
     let hd = mint(&mut w, denied, obj, READ)?;
-    let (ew, sw) = prepare(&w, writer)?;
-    let (er, sr) = prepare(&w, reader)?;
-    let (ed, sd) = prepare(&w, denied)?;
+    let (ew, sw) = prepare(&mut w, writer)?;
+    let (er, sr) = prepare(&mut w, reader)?;
+    let (ed, sd) = prepare(&mut w, denied)?;
     Ok([
         born(writer, ew, sw, OP_MEMW, hw, 0, "memw"),
         born(reader, er, sr, OP_MEMR, hr, 0, "memr"),
@@ -934,8 +970,8 @@ pub fn setup_xfer() -> Result<[Born; 2], &'static str> {
         },
         MAP | READ | WRITE | GRANT,
     )?;
-    let (ea, sa) = prepare(&w, a)?;
-    let (eb, sb) = prepare(&w, b)?;
+    let (ea, sa) = prepare(&mut w, a)?;
+    let (eb, sb) = prepare(&mut w, b)?;
     let _ = hb;
     Ok([
         born(a, ea, sa, OP_XFER_A, hg, hm, "xfer-a"),
@@ -963,7 +999,7 @@ pub fn setup_fp() -> Result<[Born; 2], &'static str> {
     let patterns = [0x1122_3344_5566_7788u64, 0x99AA_BBCC_DDEE_0011u64];
     for (i, pat) in patterns.into_iter().enumerate() {
         let task = create_task(&mut w)?;
-        let (entry, sp) = prepare(&w, task)?;
+        let (entry, sp) = prepare(&mut w, task)?;
         out[i] = born(
             task,
             entry,
@@ -982,7 +1018,7 @@ pub fn setup_guard() -> Result<Born, &'static str> {
     let mut w = IPC.lock();
     w.score.phase = Phase::Guard;
     let task = create_task(&mut w)?;
-    let (entry, sp) = prepare(&w, task)?;
+    let (entry, sp) = prepare(&mut w, task)?;
     Ok(born(task, entry, sp, OP_GUARD, STACK_GUARD, 0, "guard"))
 }
 
@@ -1003,7 +1039,7 @@ pub fn setup_idle() -> Result<Born, &'static str> {
     )?;
     w.score.wake_gate = gate as u64;
     w.score.wake_ready = true;
-    let (entry, sp) = prepare(&w, task)?;
+    let (entry, sp) = prepare(&mut w, task)?;
     Ok(born(task, entry, sp, OP_BLOCK, handle, 0, "blocker"))
 }
 
@@ -1026,7 +1062,7 @@ pub fn take_idle_wake() -> Option<Born> {
         SEND,
     )
     .ok()?;
-    let (entry, sp) = prepare(&w, task).ok()?;
+    let (entry, sp) = prepare(&mut w, task).ok()?;
     Some(born(task, entry, sp, OP_WAKE, handle, 0, "waker"))
 }
 
@@ -1074,8 +1110,8 @@ pub fn setup_copy() -> Result<[Born; 2], &'static str> {
         },
         RECV | REPLY,
     )?;
-    let (ea, sa) = prepare(&w, a)?;
-    let (eb, sb) = prepare(&w, b)?;
+    let (ea, sa) = prepare(&mut w, a)?;
+    let (eb, sb) = prepare(&mut w, b)?;
     Ok([
         born(a, ea, sa, OP_COPY, hp, ha, "copy-a"),
         born(b, eb, sb, OP_COPY_B, hb, 0, "copy-b"),
@@ -1168,9 +1204,9 @@ pub fn setup_keep() -> Result<[Born; 3], &'static str> {
     let pa = crate::memory::alloc_raw_frame().ok_or("no frame for the deny scratch")?;
     paging::write_phys(pa, &h_deny_mem.to_ne_bytes())?;
     paging::map_user_space(space, AS_VA, pa, PAGE_4K, Flags::USER_DATA)?;
-    let (er, sr) = prepare(&w, recv)?;
-    let (eb, sb) = prepare(&w, busy)?;
-    let (ed, sd) = prepare(&w, deny)?;
+    let (er, sr) = prepare(&mut w, recv)?;
+    let (eb, sb) = prepare(&mut w, busy)?;
+    let (ed, sd) = prepare(&mut w, deny)?;
     Ok([
         born(
             busy,
@@ -1455,8 +1491,8 @@ pub fn setup_call() -> Result<[Born; 2], &'static str> {
         },
         RECV | REPLY | SEND,
     )?;
-    let (ea, sa) = prepare(&w, a)?;
-    let (eb, sb) = prepare(&w, b)?;
+    let (ea, sa) = prepare(&mut w, a)?;
+    let (eb, sb) = prepare(&mut w, b)?;
     Ok([
         born(a, ea, sa, OP_CALL_A, ha, 0, "call-a"),
         born(b, eb, sb, OP_CALL_B, hb, 0, "call-b"),
@@ -1498,9 +1534,9 @@ pub fn setup_drop() -> Result<[Born; 3], &'static str> {
         },
         SEND,
     )?;
-    let (ea, sa) = prepare(&w, a)?;
-    let (eb, sb) = prepare(&w, b)?;
-    let (ec, sc) = prepare(&w, c)?;
+    let (ea, sa) = prepare(&mut w, a)?;
+    let (eb, sb) = prepare(&mut w, b)?;
+    let (ec, sc) = prepare(&mut w, c)?;
     Ok([
         born(a, ea, sa, OP_DROP_A, ha, 0, "drop-a"),
         born(b, eb, sb, OP_DROP_B, hb, 0, "drop-b"),
@@ -1513,7 +1549,7 @@ pub fn setup_life() -> Result<Born, &'static str> {
     let mut w = IPC.lock();
     w.score.phase = Phase::Life;
     let task = create_task(&mut w)?;
-    let (entry, sp) = prepare(&w, task)?;
+    let (entry, sp) = prepare(&mut w, task)?;
     Ok(born(task, entry, sp, OP_LIFE, 0, 0, "life"))
 }
 
@@ -1532,7 +1568,7 @@ fn setup_initrd_task(phase: Phase, path: &str) -> Result<Born, &'static str> {
     };
     let task = create_task(&mut w)?;
     w.tasks[task as usize].name = name;
-    let (entry, sp) = prepare_bytes(&w, task, data)?;
+    let (entry, sp) = prepare_bytes(&mut w, task, data)?;
     Ok(born(task, entry, sp, 0, 0, 0, name))
 }
 
@@ -1599,6 +1635,8 @@ pub fn setup_unix_test() -> Result<Born, &'static str> {
 pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc: u64) {
     let mut wake_id = None;
     let mut gate_full = None;
+    let mut pipe_wakes: [Option<u32>; zelqa_sched::MAX_WEAVES] = [None; zelqa_sched::MAX_WEAVES];
+    let mut npipe = 0usize;
     let name = {
         let mut w = IPC.lock();
         let Some(t) = w.tasks.get(task as usize) else {
@@ -1608,6 +1646,14 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
             return;
         }
         let name = t.name;
+        // M9 T4: close the ending Task's pipe ends and wake readers that wait.
+        crate::unix::pipe_on_task_end(task);
+        for (i, wait) in w.waiting.iter().enumerate() {
+            if matches!(wait, Some(Wait::PipeRead { .. })) && npipe < pipe_wakes.len() {
+                pipe_wakes[npipe] = Some(i as u32);
+                npipe += 1;
+            }
+        }
         // M7 T4: free device ownership, IRQ bindings, MMIO and DMA before the
         // end event reaches the supervisor, so a new instance can open the device.
         let space = w.tasks[task as usize].space;
@@ -1668,6 +1714,10 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
             }
             release(&mut w, ObjectKind::Gate, gid);
         }
+        let frames = core::mem::take(&mut w.tasks[task as usize].frames);
+        let space = w.tasks[task as usize].space;
+        w.tasks[task as usize].live = false;
+        w.dead_spaces.push((space, frames));
         name
     };
     if kind == EVENT_KILL {
@@ -1685,6 +1735,20 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
     }
     if let Some(wid) = wake_id {
         crate::weave::wake(wid);
+    }
+    for id in pipe_wakes.into_iter().flatten() {
+        crate::weave::wake(id);
+    }
+}
+
+/// Frees address spaces of Tasks that ended, now that another Task is active.
+pub fn reap_ended() {
+    let dead: Vec<(usize, Vec<(u64, u64)>)> = {
+        let mut w = IPC.lock();
+        core::mem::take(&mut w.dead_spaces)
+    };
+    for (space, mappings) in dead {
+        paging::destroy_space(space, &mappings);
     }
 }
 
@@ -1749,6 +1813,7 @@ pub fn observe_write(text: &str) {
         "driver-input-ok" => w.score.dev_input = true,
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
+        "tty-ok" => w.score.tty_ok = true,
         "unix-bad" => w.score.bad = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
@@ -1853,7 +1918,13 @@ pub fn poll() -> Option<bool> {
         Phase::DriverGpu => w.score.dev_gpu,
         Phase::DriverInput => w.score.dev_input,
         Phase::FsTest => w.score.dev_block && w.score.fs_ok,
-        Phase::Unix => w.score.unix_ok && !w.score.bad,
+        Phase::Unix => {
+            w.score.unix_ok
+                && w.score.tty_ok
+                && w.score.unix_children >= 70
+                && w.score.unix_pipes >= 5
+                && !w.score.bad
+        }
     };
     if ok { Some(true) } else { None }
 }
@@ -1924,13 +1995,15 @@ pub fn on_kill(weave: u32) {
     for id in orphan.into_iter().flatten() {
         release(&mut w, ObjectKind::Gate, id);
     }
-    if let Some(wait) = wait {
-        let (gate, extra) = match wait {
-            Wait::Recv { gate, .. } | Wait::Call { gate, .. } => (gate, None),
-            Wait::Send { gate, extra, .. } => (gate, extra),
-        };
-        restore_xfer(&mut w, task, extra);
-        release(&mut w, ObjectKind::Gate, gate);
+    match wait {
+        Some(Wait::Recv { gate, .. }) | Some(Wait::Call { gate, .. }) => {
+            release(&mut w, ObjectKind::Gate, gate);
+        }
+        Some(Wait::Send { gate, extra, .. }) => {
+            restore_xfer(&mut w, task, extra);
+            release(&mut w, ObjectKind::Gate, gate);
+        }
+        Some(Wait::PipeRead { .. }) | None => {}
     }
 }
 
@@ -2025,6 +2098,7 @@ fn finish_wait(
             release(world, ObjectKind::Gate, gate);
             Some(rc)
         }
+        Wait::PipeRead { pipe, buf, cap } => Some(crate::unix::pipe_read(task, pipe, buf, cap)),
     }
 }
 
@@ -2061,6 +2135,7 @@ fn sys_heap_grow(world: &mut World, task: u32, pages: u64) -> u64 {
         return ERR_NOMEM;
     }
     let mut va = start;
+    let mut mapped: Vec<(u64, u64)> = Vec::new();
     for _ in 0..pages {
         let Some(pa) = crate::memory::alloc_raw_frame() else {
             return ERR_NOMEM;
@@ -2071,10 +2146,12 @@ fn sys_heap_grow(world: &mut World, task: u32, pages: u64) -> u64 {
             crate::memory::free_raw_frame(pa);
             return ERR_NOMEM;
         }
+        mapped.push((va, pa));
         va += PAGE_4K;
     }
     if let Some(t) = world.tasks.get_mut(task as usize) {
         t.heap_end = start + bytes;
+        t.frames.extend(mapped.iter().copied());
     }
     start
 }
@@ -2255,9 +2332,206 @@ fn dispatch(
         | SYS_FS_MKDIR | SYS_FS_REMOVE | SYS_FS_RENAME | SYS_FS_READPATH | SYS_FS_WRITEPATH => {
             crate::unix::syscall(task, num, a0, a1, a2, a3)
         }
+        SYS_PIPE_CREATE => match crate::unix::pipe_create(task) {
+            Ok(id) => {
+                if world.score.phase == Phase::Unix {
+                    world.score.unix_pipes += 1;
+                }
+                id
+            }
+            Err(rc) => rc,
+        },
+        SYS_PIPE_READ => {
+            let rc = crate::unix::pipe_read(task, a0, a1, a2);
+            if rc == ERR_AGAIN {
+                world.waiting[weave as usize] = Some(Wait::PipeRead {
+                    pipe: a0,
+                    buf: a1,
+                    cap: a2,
+                });
+                return Outcome::Block;
+            }
+            rc
+        }
+        SYS_PIPE_WRITE => {
+            let rc = crate::unix::pipe_write(task, a0, a1, a2);
+            if rc > 0 && rc <= 256 * 1024 {
+                wake_pipe_waiters(world, a0, wakes, nw);
+            }
+            rc
+        }
+        SYS_PIPE_CLOSE => {
+            let rc = crate::unix::pipe_close(task, a0, a1);
+            if rc == 0 {
+                wake_pipe_waiters(world, a0, wakes, nw);
+            }
+            rc
+        }
+        SYS_SPAWN_CMD => return sys_spawn_cmd(world, task, a0),
+        SYS_CMDLINE => sys_cmdline(world, task, a0, a1),
+        SYS_TTY_READ => sys_tty_read(a0, a1),
         _ => ERR_UNKNOWN,
     };
     Outcome::Done(rc)
+}
+
+/// Wakes weaves blocked in `SYS_PIPE_READ` on `pipe` after data or EOF arrives.
+fn wake_pipe_waiters(world: &World, pipe: u64, wakes: &mut [Option<u32>; 4], nw: &mut usize) {
+    for (i, wait) in world.waiting.iter().enumerate() {
+        if let Some(Wait::PipeRead { pipe: p, .. }) = wait
+            && *p == pipe
+        {
+            push_wake(wakes, nw, i as u32);
+        }
+    }
+}
+
+/// Copies this Task's command line (NUL-separated argv) into user memory.
+fn sys_cmdline(world: &World, task: u32, ptr: u64, cap: u64) -> u64 {
+    let Some(t) = world.tasks.get(task as usize).filter(|t| t.live) else {
+        return ERR_BAD_HANDLE;
+    };
+    let len = usize::from(t.cmdline_len);
+    if cap < len as u64 {
+        return ERR_TOO_BIG;
+    }
+    if len == 0 {
+        return 0;
+    }
+    match copy_to_user(ptr, &t.cmdline[..len]) {
+        Ok(()) => len as u64,
+        Err(rc) => rc,
+    }
+}
+
+/// Reads typed console bytes for the calling Task (non-blocking).
+fn sys_tty_read(ptr: u64, cap: u64) -> u64 {
+    let cap = cap.min(256) as usize;
+    if cap == 0 {
+        return 0;
+    }
+    if !paging::user_writable(ptr, cap as u64) {
+        return ERR_FAULT;
+    }
+    let mut buf = [0u8; 256];
+    let mut n = 0usize;
+    while n < cap {
+        let Some(b) = crate::log::read_char() else {
+            break;
+        };
+        buf[n] = b;
+        n += 1;
+    }
+    if n == 0 {
+        return ERR_AGAIN;
+    }
+    match copy_to_user(ptr, &buf[..n]) {
+        Ok(()) => n as u64,
+        Err(rc) => rc,
+    }
+}
+
+/// Spawns an initrd ELF as a Task with a command line and pipe ends (M9 T4).
+fn sys_spawn_cmd(world: &mut World, task: u32, params_ptr: u64) -> Outcome {
+    if !paging::user_range_ok(params_ptr, 56) {
+        return Outcome::Done(ERR_FAULT);
+    }
+    let mut raw = [0u8; 56];
+    if !crate::arch::user_copy(raw.as_mut_ptr(), params_ptr as *const u8, 56) {
+        return Outcome::Done(ERR_FAULT);
+    }
+    let field = |i: usize| {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&raw[i * 8..i * 8 + 8]);
+        u64::from_le_bytes(b)
+    };
+    let (name_ptr, name_len, supervisor, cmd_ptr, cmd_len, stdin_id, stdout_id) = (
+        field(0),
+        field(1),
+        field(2),
+        field(3),
+        field(4),
+        field(5),
+        field(6),
+    );
+    let (name_raw, n) = match user_str(name_ptr, name_len) {
+        Ok(v) => v,
+        Err(rc) => return Outcome::Done(rc),
+    };
+    let Ok(path) = core::str::from_utf8(&name_raw[..n]) else {
+        return Outcome::Done(ERR_FAULT);
+    };
+    if cmd_len > CMD_MAX as u64 {
+        return Outcome::Done(ERR_TOO_BIG);
+    }
+    let mut cmdline = [0u8; CMD_MAX];
+    if cmd_len > 0 {
+        if !paging::user_range_ok(cmd_ptr, cmd_len) {
+            return Outcome::Done(ERR_FAULT);
+        }
+        if !crate::arch::user_copy(cmdline.as_mut_ptr(), cmd_ptr as *const u8, cmd_len as usize) {
+            return Outcome::Done(ERR_FAULT);
+        }
+    }
+    if ensure_initrd(world).is_err() {
+        return Outcome::Done(ERR_UNKNOWN);
+    }
+    let (entry_name, data) = {
+        let Some(archive) = world.initrd.as_ref() else {
+            return Outcome::Done(ERR_UNKNOWN);
+        };
+        let Some(entry) = archive.entries().iter().find(|e| e.name == path) else {
+            return Outcome::Done(ERR_NOT_FOUND);
+        };
+        (entry.name, entry.data)
+    };
+    if Elf::parse(data, machine()).is_err() {
+        return Outcome::Done(ERR_FAULT);
+    }
+    let supervisor_id = if supervisor != 0 {
+        match gate_index(world, task, supervisor, SEND) {
+            Ok(gate) => Some(gate as u32),
+            Err(rc) => return Outcome::Done(rc),
+        }
+    } else {
+        None
+    };
+    let Ok(new_task) = create_task(world) else {
+        return Outcome::Done(ERR_NOMEM);
+    };
+    let (entry, sp) = match prepare_bytes(world, new_task, data) {
+        Ok(v) => v,
+        Err(_) => {
+            world.tasks[new_task as usize].live = false;
+            return Outcome::Done(ERR_NOMEM);
+        }
+    };
+    {
+        let t = &mut world.tasks[new_task as usize];
+        t.name = entry_name;
+        t.cmdline = cmdline;
+        t.cmdline_len = cmd_len as u16;
+    }
+    if stdin_id != 0 && crate::unix::pipe_inherit(new_task, stdin_id, false).is_err() {
+        world.tasks[new_task as usize].live = false;
+        return Outcome::Done(ERR_BAD_HANDLE);
+    }
+    if stdout_id != 0 && crate::unix::pipe_inherit(new_task, stdout_id, true).is_err() {
+        crate::unix::pipe_on_task_end(new_task);
+        world.tasks[new_task as usize].live = false;
+        return Outcome::Done(ERR_BAD_HANDLE);
+    }
+    if let Some(gid) = supervisor_id {
+        retain(world, ObjectKind::Gate, gid);
+        world.tasks[new_task as usize].supervisor = Some(gid);
+    }
+    if world.score.phase == Phase::Unix {
+        world.score.unix_children += 1;
+    }
+    Outcome::Spawn(
+        born(new_task, entry, sp, stdin_id, stdout_id, 0, entry_name),
+        new_task as u64,
+    )
 }
 
 fn push_wake(wakes: &mut [Option<u32>; 4], nw: &mut usize, id: u32) {

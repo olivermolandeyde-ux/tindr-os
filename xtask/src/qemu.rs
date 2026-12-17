@@ -93,6 +93,7 @@ pub fn reap(child: &mut Child) {
 
 enum Event {
     Line(String),
+    InputReady(&'static [u8]),
     Closed,
 }
 
@@ -154,11 +155,13 @@ pub fn run_test(
     } else {
         None
     };
+    let tty_input = name == "unix";
     let mut outcome = run_command(
         launch.command()?,
         name,
         expect_line,
         input_qmp,
+        tty_input,
         &tag,
         timeout,
         serial_log,
@@ -399,29 +402,38 @@ pub fn run_command(
     name: &str,
     expect_line: Option<&str>,
     input_qmp: Option<PathBuf>,
+    tty_input: bool,
     tag: &str,
     timeout: Duration,
     serial_log: &Path,
     on_result: &mut dyn FnMut(bool) -> Result<(), String>,
     on_timeout: &mut dyn FnMut() -> Option<String>,
 ) -> Result<Outcome, String> {
-    c.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    c.stdin(if tty_input {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     let start = Instant::now();
     let mut child = c
         .spawn()
         .map_err(|e| format!("failed to start {}: {e}", c.get_program().to_string_lossy()))?;
     let pid = child.id();
+    let mut stdin = child.stdin.take();
     let mut stdout = child.stdout.take().ok_or("no QEMU stdout")?;
     let mut stderr = child.stderr.take().ok_or("no QEMU stderr")?;
     let mut raw_log = std::fs::File::create(serial_log).map_err(|e| e.to_string())?;
+    let watch_tty = tty_input;
 
     let (tx, rx) = mpsc::channel();
     let reader = std::thread::spawn(move || {
         let mut dec = LineDecoder::default();
         let mut buf = [0u8; 4096];
         let mut injected = false;
+        let mut tty_ready_sent = false;
+        let mut tty_exit_sent = false;
         loop {
             match stdout.read(&mut buf) {
                 Ok(0) | Err(_) => break,
@@ -434,6 +446,19 @@ pub fn run_command(
                         {
                             injected = true;
                             inject_input(qmp);
+                        }
+                        if watch_tty && !tty_ready_sent && line.contains("unix-tty-ready") {
+                            tty_ready_sent = true;
+                            if tx.send(Event::InputReady(b"echo tty-ok\n")).is_err() {
+                                return;
+                            }
+                        }
+                        if watch_tty && tty_ready_sent && !tty_exit_sent && line.trim() == "tty-ok"
+                        {
+                            tty_exit_sent = true;
+                            if tx.send(Event::InputReady(b"exit\n")).is_err() {
+                                return;
+                            }
                         }
                         if tx.send(Event::Line(line)).is_err() {
                             return;
@@ -464,6 +489,12 @@ pub fn run_command(
             ));
         }
         match rx.recv_timeout(deadline - now) {
+            Ok(Event::InputReady(input)) => {
+                if let Some(si) = stdin.as_mut() {
+                    let _ = si.write_all(input);
+                    let _ = si.flush();
+                }
+            }
             Ok(Event::Line(line)) => {
                 let marker = parse_marker(&line);
                 let expected = expect_line.is_some_and(|e| line.trim() == e);
@@ -605,6 +636,7 @@ mod tests {
             name,
             None,
             None,
+            false,
             "fake",
             Duration::from_millis(timeout_ms),
             &log,
@@ -741,6 +773,7 @@ mod tests {
                 "loader-missing",
                 Some("zelqa-boot: error: kernel not found"),
                 None,
+                false,
                 "fake",
                 Duration::from_secs(5),
                 &log,

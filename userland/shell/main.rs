@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! M9 shell and coreutils: executes a script over the kernel Unix filesystem
-//! syscalls. Supports pipelines, redirection, base utilities and a line editor.
+//! M9 shell and coreutils: runs every command as a child Task with its own pipes,
+//! supports variables and expansion, redirection, pipelines and an interactive TTY.
 #![no_std]
 #![no_main]
 
@@ -11,11 +11,12 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_rt::{
-    SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH,
+    ERR_AGAIN, SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH,
     SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, syscall,
 };
 
 const MAX_FILE: usize = 128 * 1024;
+const CHILD_PROGRAM: &str = "system/shell.elf";
 
 fn fs_open(path: &str, flags: u64) -> u64 {
     syscall(
@@ -127,59 +128,169 @@ fn is_err(rc: u64) -> bool {
     rc >= u64::MAX - 64
 }
 
-/// Splits a command line into words, honoring single and double quotes and
-/// treating `|`, `>`, `>>` and `<` as separate tokens when unquoted.
-fn tokenize(line: &str) -> Vec<String> {
+fn lookup_var(vars: &[(String, String)], name: &str) -> String {
+    vars.iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
+}
+
+fn set_var(vars: &mut Vec<(String, String)>, name: &str, value: String) {
+    if let Some(pair) = vars.iter_mut().find(|(k, _)| k == name) {
+        pair.1 = value;
+    } else {
+        vars.push((name.to_string(), value));
+    }
+}
+
+/// Expands a `$NAME`, `${NAME}` or `$?` starting at `chars[i] == '$'`.
+fn expand_at(
+    chars: &[char],
+    i: usize,
+    vars: &[(String, String)],
+    last: i32,
+) -> (String, usize) {
+    if i + 1 >= chars.len() {
+        return ("$".to_string(), i + 1);
+    }
+    let c = chars[i + 1];
+    if c == '?' {
+        return (last.to_string(), i + 2);
+    }
+    if c == '$' {
+        return ("$".to_string(), i + 2);
+    }
+    if c == '{' {
+        let mut j = i + 2;
+        let mut name = String::new();
+        while j < chars.len() && chars[j] != '}' {
+            name.push(chars[j]);
+            j += 1;
+        }
+        if j < chars.len() {
+            return (lookup_var(vars, &name), j + 1);
+        }
+        return ("$".to_string(), i + 1);
+    }
+    if c.is_ascii_alphabetic() || c == '_' {
+        let mut j = i + 1;
+        let mut name = String::new();
+        while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
+            name.push(chars[j]);
+            j += 1;
+        }
+        return (lookup_var(vars, &name), j);
+    }
+    ("$".to_string(), i + 1)
+}
+
+/// Splits a command line into words, honoring quotes, `$` expansion and the
+/// operators `|`, `>`, `>>` and `<`.
+fn tokenize(line: &str, vars: &[(String, String)], last: i32) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
     let mut out = Vec::new();
     let mut cur = String::new();
+    let mut has = false;
     let mut quote: Option<char> = None;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
         if let Some(q) = quote {
             if c == q {
                 quote = None;
-            } else {
-                cur.push(c);
+                i += 1;
+                continue;
             }
+            if q == '"' && c == '$' {
+                let (val, next) = expand_at(&chars, i, vars, last);
+                cur.push_str(&val);
+                has = true;
+                i = next;
+                continue;
+            }
+            cur.push(c);
+            has = true;
+            i += 1;
             continue;
         }
         match c {
-            '\'' | '"' => quote = Some(c),
+            '\'' | '"' => {
+                quote = Some(c);
+                has = true;
+                i += 1;
+            }
+            '$' => {
+                let (val, next) = expand_at(&chars, i, vars, last);
+                cur.push_str(&val);
+                has = true;
+                i = next;
+            }
             ' ' | '\t' | '\r' => {
-                if !cur.is_empty() {
+                if has {
                     out.push(core::mem::take(&mut cur));
+                    has = false;
                 }
+                i += 1;
             }
             '|' => {
-                if !cur.is_empty() {
+                if has {
                     out.push(core::mem::take(&mut cur));
+                    has = false;
                 }
                 out.push("|".to_string());
+                i += 1;
             }
             '>' => {
-                if !cur.is_empty() {
+                if has {
                     out.push(core::mem::take(&mut cur));
+                    has = false;
                 }
-                if chars.peek() == Some(&'>') {
-                    chars.next();
+                if i + 1 < chars.len() && chars[i + 1] == '>' {
                     out.push(">>".to_string());
+                    i += 2;
                 } else {
                     out.push(">".to_string());
+                    i += 1;
                 }
             }
             '<' => {
-                if !cur.is_empty() {
+                if has {
                     out.push(core::mem::take(&mut cur));
+                    has = false;
                 }
                 out.push("<".to_string());
+                i += 1;
             }
-            _ => cur.push(c),
+            _ => {
+                cur.push(c);
+                has = true;
+                i += 1;
+            }
         }
     }
-    if !cur.is_empty() {
+    if has {
         out.push(cur);
     }
     out
+}
+
+fn valid_var_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Recognises `NAME=value` assignments before the command is tokenized.
+fn assignment_line(line: &str) -> Option<(&str, &str)> {
+    let eq = line.find('=')?;
+    let name = &line[..eq];
+    if !valid_var_name(name) {
+        return None;
+    }
+    Some((name, &line[eq + 1..]))
 }
 
 fn lines(data: &[u8]) -> Vec<&[u8]> {
@@ -513,11 +624,11 @@ fn run_command(args: &[String], input: &[u8]) -> Result<(i32, Vec<u8>), ()> {
         }
         "tee" => {
             let path = args.get(1).ok_or(())?;
-            let mut data = input.to_vec();
+            let data = input.to_vec();
             if is_err(fs_writepath(path, &data)) {
                 return Err(());
             }
-            Ok((0, core::mem::take(&mut data)))
+            Ok((0, data))
         }
         "ed" => {
             let path = args.get(1).ok_or(())?;
@@ -570,30 +681,132 @@ fn run_command(args: &[String], input: &[u8]) -> Result<(i32, Vec<u8>), ()> {
         }
         "true" => Ok((0, Vec::new())),
         "false" => Ok((1, Vec::new())),
-        _ => {
-            // Fall back to an existing file as a command? Report failure.
-            let _ = fs_stat(cmd);
-            Err(())
+        _ => Err(()),
+    }
+}
+
+/// Writes output to a child's stdout: the console when `out_id == 0`, else its pipe.
+fn write_out(out_id: u64, data: &[u8]) -> bool {
+    if data.is_empty() {
+        return true;
+    }
+    if out_id == 0 {
+        let mut off = 0usize;
+        while off < data.len() {
+            let end = (off + 200).min(data.len());
+            let n = zelqa_rt::write(&data[off..end]);
+            if is_err(n) || n == 0 {
+                return false;
+            }
+            off += n as usize;
+        }
+        return true;
+    }
+    let mut off = 0usize;
+    while off < data.len() {
+        let n = zelqa_rt::pipe_write(out_id, &data[off..]);
+        if n == ERR_AGAIN {
+            zelqa_rt::yield_now();
+            continue;
+        }
+        if is_err(n) {
+            return false;
+        }
+        if n == 0 {
+            zelqa_rt::yield_now();
+            continue;
+        }
+        off += n as usize;
+    }
+    true
+}
+
+fn read_pipe_all(id: u64) -> Result<Vec<u8>, ()> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 512];
+    loop {
+        let n = zelqa_rt::pipe_read(id, &mut buf);
+        if n == 0 {
+            return Ok(out);
+        }
+        if n == ERR_AGAIN {
+            zelqa_rt::yield_now();
+            continue;
+        }
+        if is_err(n) {
+            return Err(());
+        }
+        out.extend_from_slice(&buf[..n as usize]);
+        if out.len() > MAX_FILE {
+            return Err(());
         }
     }
 }
 
-/// Runs one pipeline segment with its redirections applied.
-fn run_segment(words: &[String], mut input: Vec<u8>) -> Result<(i32, Vec<u8>), ()> {
+/// Child Task entry: runs one command from its command line on its pipes.
+fn run_child(stdin_id: u64, stdout_id: u64, cmd: &[u8]) -> i32 {
     let mut args = Vec::new();
-    let mut redirect_in: Option<String> = None;
-    let mut redirect_out: Option<(String, bool)> = None;
-    let mut i = 0;
+    let mut start = 0usize;
+    for (i, &b) in cmd.iter().enumerate() {
+        if b == 0 {
+            args.push(to_string(&cmd[start..i]));
+            start = i + 1;
+        }
+    }
+    if start < cmd.len() {
+        args.push(to_string(&cmd[start..]));
+    }
+    if args.is_empty() {
+        zelqa_rt::say("unix-bad\n");
+        return 1;
+    }
+    let input = if stdin_id != 0 {
+        match read_pipe_all(stdin_id) {
+            Ok(v) => v,
+            Err(()) => {
+                zelqa_rt::say("unix-bad\n");
+                return 1;
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    match run_command(&args, &input) {
+        Ok((status, out)) => {
+            if !write_out(stdout_id, &out) {
+                zelqa_rt::say("unix-bad\n");
+                return 1;
+            }
+            status
+        }
+        Err(()) => {
+            zelqa_rt::say("unix-bad\n");
+            1
+        }
+    }
+}
+
+/// A pipeline stage: argv plus shell redirections.
+struct Stage {
+    args: Vec<String>,
+    in_file: Option<String>,
+    out_file: Option<(String, bool)>,
+}
+
+fn parse_stage(words: &[String]) -> Result<Stage, ()> {
+    let mut args = Vec::new();
+    let mut in_file = None;
+    let mut out_file = None;
+    let mut i = 0usize;
     while i < words.len() {
         match words[i].as_str() {
             "<" => {
-                let name = words.get(i + 1).ok_or(())?;
-                redirect_in = Some(name.clone());
+                in_file = Some(words.get(i + 1).ok_or(())?.clone());
                 i += 2;
             }
             ">" | ">>" => {
-                let name = words.get(i + 1).ok_or(())?;
-                redirect_out = Some((name.clone(), words[i] == ">>"));
+                let append = words[i] == ">>";
+                out_file = Some((words.get(i + 1).ok_or(())?.clone(), append));
                 i += 2;
             }
             _ => {
@@ -602,46 +815,185 @@ fn run_segment(words: &[String], mut input: Vec<u8>) -> Result<(i32, Vec<u8>), (
             }
         }
     }
-    if let Some(path) = redirect_in {
-        input = fs_readpath(&path).map_err(|_| ())?;
+    if args.is_empty() {
+        return Err(());
     }
-    let (status, mut out) = run_command(&args, &input)?;
-    if status != 0 {
-        return Ok((status, Vec::new()));
-    }
-    if let Some((path, append)) = redirect_out {
-        if append {
-            let mut fd = fs_open(&path, 2);
-            if is_err(fd) {
-                fd = fs_open(&path, 1);
-            }
-            if is_err(fd) {
-                return Err(());
-            }
-            while !out.is_empty() {
-                let n = fs_write(fd, &out);
-                if is_err(n) || n == 0 {
-                    return Err(());
-                }
-                out.drain(..n as usize);
-            }
-            if is_err(fs_close(fd)) {
-                return Err(());
-            }
-            out = Vec::new();
-        } else if is_err(fs_writepath(&path, &out)) {
-            return Err(());
-        } else {
-            out = Vec::new();
-        }
-    }
-    Ok((status, out))
+    Ok(Stage {
+        args,
+        in_file,
+        out_file,
+    })
 }
 
-fn run_line(line: &str) -> Result<Vec<u8>, ()> {
-    let tokens = tokenize(line);
+fn write_file(path: &str, data: &[u8], append: bool) -> Result<(), ()> {
+    if !append {
+        if is_err(fs_writepath(path, data)) {
+            return Err(());
+        }
+        return Ok(());
+    }
+    let mut fd = fs_open(path, 2);
+    if is_err(fd) {
+        fd = fs_open(path, 1);
+    }
+    if is_err(fd) {
+        return Err(());
+    }
+    let mut off = 0usize;
+    while off < data.len() {
+        let n = fs_write(fd, &data[off..]);
+        if is_err(n) || n == 0 {
+            return Err(());
+        }
+        off += n as usize;
+    }
+    if is_err(fs_close(fd)) {
+        return Err(());
+    }
+    Ok(())
+}
+
+fn drain_pipe(id: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf = [0u8; 512];
+    loop {
+        let n = zelqa_rt::pipe_read(id, &mut buf);
+        if n == 0 {
+            break;
+        }
+        if n == ERR_AGAIN {
+            zelqa_rt::yield_now();
+            continue;
+        }
+        if is_err(n) {
+            break;
+        }
+        out.extend_from_slice(&buf[..n as usize]);
+    }
+    out
+}
+
+fn spawn_child(gate: u64, args: &[String], stdin_id: u64, stdout_id: u64) -> u64 {
+    let mut cmd = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        if i > 0 {
+            cmd.push(0);
+        }
+        cmd.extend_from_slice(arg.as_bytes());
+    }
+    if cmd.is_empty() || cmd.len() > 180 {
+        return u64::MAX - 1;
+    }
+    zelqa_rt::spawn_cmd(CHILD_PROGRAM, gate, &cmd, stdin_id, stdout_id)
+}
+
+/// Runs one pipeline: each stage is its own Task; pipes connect the stages.
+fn run_pipeline(segments: &[Vec<String>], gate: u64) -> Result<i32, ()> {
+    let mut stages = Vec::new();
+    for seg in segments {
+        stages.push(parse_stage(seg)?);
+    }
+    let n = stages.len();
+    if n == 0 {
+        return Ok(0);
+    }
+    let mut inter: Vec<u64> = Vec::new();
+    for _ in 0..n.saturating_sub(1) {
+        let id = zelqa_rt::pipe_create();
+        if is_err(id) {
+            return Err(());
+        }
+        inter.push(id);
+    }
+    let mut file_inputs: Vec<(u64, Vec<u8>)> = Vec::new();
+    let mut out_capture: Option<(u64, String, bool)> = None;
+    let mut pids: Vec<u64> = Vec::new();
+    for (i, st) in stages.iter().enumerate() {
+        let stdin_id = if i > 0 {
+            inter[i - 1]
+        } else if let Some(path) = &st.in_file {
+            let data = fs_readpath(path).map_err(|_| ())?;
+            let id = zelqa_rt::pipe_create();
+            if is_err(id) {
+                return Err(());
+            }
+            file_inputs.push((id, data));
+            id
+        } else {
+            0
+        };
+        let stdout_id = if i + 1 < n {
+            inter[i]
+        } else if let Some((path, append)) = &st.out_file {
+            let id = zelqa_rt::pipe_create();
+            if is_err(id) {
+                return Err(());
+            }
+            out_capture = Some((id, path.clone(), *append));
+            id
+        } else {
+            0
+        };
+        let pid = spawn_child(gate, &st.args, stdin_id, stdout_id);
+        if is_err(pid) {
+            return Err(());
+        }
+        pids.push(pid);
+        if i == 0 && st.in_file.is_some() {
+            let _ = zelqa_rt::pipe_close(stdin_id, false);
+        }
+        if i + 1 == n && st.out_file.is_some() {
+            let _ = zelqa_rt::pipe_close(stdout_id, true);
+        }
+    }
+    // The shell keeps no copy of the pipes between stages.
+    for id in &inter {
+        let _ = zelqa_rt::pipe_close(*id, false);
+        let _ = zelqa_rt::pipe_close(*id, true);
+    }
+    for (id, data) in &file_inputs {
+        if !write_out(*id, data) {
+            return Err(());
+        }
+        if is_err(zelqa_rt::pipe_close(*id, true)) {
+            return Err(());
+        }
+    }
+    let mut statuses = vec![0i32; n];
+    let mut seen = vec![false; n];
+    let mut remaining = n;
+    while remaining > 0 {
+        let mut ev = [0u8; 32];
+        let r = zelqa_rt::recv(gate, &mut ev);
+        if r != 32 {
+            return Err(());
+        }
+        let task_id = u32::from_le_bytes([ev[0], ev[1], ev[2], ev[3]]) as u64;
+        let kind = u32::from_le_bytes([ev[4], ev[5], ev[6], ev[7]]);
+        let status = u32::from_le_bytes([ev[12], ev[13], ev[14], ev[15]]) as i32;
+        if let Some(idx) = pids.iter().position(|&p| p == task_id)
+            && !seen[idx]
+        {
+            seen[idx] = true;
+            statuses[idx] = if kind == 1 { status } else { 255 };
+            remaining -= 1;
+        }
+    }
+    if let Some((id, path, append)) = out_capture {
+        let data = drain_pipe(id);
+        let _ = zelqa_rt::pipe_close(id, false);
+        write_file(&path, &data, append)?;
+    }
+    if statuses.iter().any(|&s| s != 0) {
+        return Err(());
+    }
+    Ok(statuses[n - 1])
+}
+
+fn run_line(line: &str, gate: u64, vars: &[(String, String)], last: i32) -> Result<i32, ()> {
+    let tokens = tokenize(line, vars, last);
     if tokens.is_empty() {
-        return Ok(Vec::new());
+        return Ok(0);
     }
     let mut segments: Vec<Vec<String>> = Vec::new();
     let mut current: Vec<String> = Vec::new();
@@ -653,22 +1005,53 @@ fn run_line(line: &str) -> Result<Vec<u8>, ()> {
         }
     }
     segments.push(current);
-    let mut data = Vec::new();
-    for (i, seg) in segments.iter().enumerate() {
-        let (status, out) = run_segment(seg, data)?;
-        if status != 0 {
-            return Err(());
+    run_pipeline(&segments, gate)
+}
+
+/// Reads one typed line. Bytes past the newline stay in `pending` so a batch
+/// of typed input (several lines in one UART FIFO read) is never lost.
+fn read_tty_line(pending: &mut Vec<u8>) -> Option<String> {
+    loop {
+        if let Some(pos) = pending.iter().position(|&b| b == b'\r' || b == b'\n' || b == 4) {
+            let end = pending.remove(pos);
+            let raw: Vec<u8> = pending.drain(..pos).collect();
+            let _ = zelqa_rt::write(&[end]);
+            if end == 4 {
+                return None;
+            }
+            let mut line = String::new();
+            for &b in &raw {
+                if b == 8 || b == 127 {
+                    line.pop();
+                    continue;
+                }
+                line.push(b as char);
+            }
+            return Some(line);
         }
-        data = out;
-        if i + 1 == segments.len() {
-            return Ok(data);
+        let mut buf = [0u8; 16];
+        let n = zelqa_rt::tty_read(&mut buf);
+        if n == ERR_AGAIN {
+            zelqa_rt::yield_now();
+            continue;
+        }
+        if is_err(n) {
+            return None;
+        }
+        for &b in &buf[..n as usize] {
+            let _ = zelqa_rt::write(&[b]);
+            pending.push(b);
         }
     }
-    Ok(data)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
+pub extern "C" fn zelqa_main(a0: u64, a1: u64, _a2: u64) -> i32 {
+    let mut cmd = [0u8; 192];
+    let n = zelqa_rt::cmdline(&mut cmd);
+    if !is_err(n) && n > 0 {
+        return run_child(a0, a1, &cmd[..n as usize]);
+    }
     let mut script = vec![0u8; 32 * 1024];
     let n = zelqa_rt::initrd_read("system/unix-script.sh", &mut script);
     if is_err(n) || n == 0 {
@@ -676,6 +1059,14 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         return 1;
     }
     let text = to_string(&script[..n as usize]);
+    let gate = zelqa_rt::gate_create();
+    if is_err(gate) {
+        zelqa_rt::say("unix-bad\n");
+        return 1;
+    }
+    let mut vars: Vec<(String, String)> = Vec::new();
+    set_var(&mut vars, "HOME", "/".to_string());
+    let mut last = 0i32;
     let mut commands = 0u32;
     for line in text.lines() {
         let trimmed = line.trim();
@@ -683,9 +1074,15 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
             continue;
         }
         commands += 1;
-        match run_line(trimmed) {
-            Ok(out) => {
-                if !out.is_empty() && zelqa_rt::write(&out) != out.len() as u64 {
+        if let Some((name, raw)) = assignment_line(trimmed) {
+            let parts = tokenize(raw, &vars, last);
+            set_var(&mut vars, name, parts.join(" "));
+            continue;
+        }
+        match run_line(trimmed, gate, &vars, last) {
+            Ok(status) => {
+                last = status;
+                if status != 0 {
                     zelqa_rt::say("unix-bad\n");
                     return 1;
                 }
@@ -700,5 +1097,37 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         zelqa_rt::say("unix-bad\n");
         return 1;
     }
+    if zelqa_rt::write(b"unix-tty-ready\n") != 15 {
+        zelqa_rt::say("unix-bad\n");
+        return 1;
+    }
+    let mut pending: Vec<u8> = Vec::new();
+    loop {
+        let Some(line) = read_tty_line(&mut pending) else {
+            break;
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "exit" {
+            break;
+        }
+        if let Some((name, raw)) = assignment_line(trimmed) {
+            let parts = tokenize(raw, &vars, last);
+            set_var(&mut vars, name, parts.join(" "));
+            last = 0;
+            continue;
+        }
+        match run_line(trimmed, gate, &vars, last) {
+            Ok(status) => last = status,
+            Err(()) => {
+                zelqa_rt::say("unix-bad\n");
+                return 1;
+            }
+        }
+    }
+    let _ = last;
+    zelqa_rt::write(b"unix-ok\n");
     0
 }

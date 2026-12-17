@@ -292,7 +292,7 @@ impl Sched {
         let id = self
             .weaves
             .iter()
-            .position(|w| w.state == State::Free)
+            .position(|w| matches!(w.state, State::Free | State::Dead))
             .ok_or("no free Weave slot")? as u32;
         let top = KTOPS[id as usize].load(Ordering::Acquire);
         if top == 0 {
@@ -1336,6 +1336,7 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
             crate::arch::set_kernel_stack(top);
             crate::arch::set_user_sp(user_sp);
             crate::ipc::activate_task(task);
+            crate::ipc::reap_ended();
             crate::ipc::complete(next, task, frame);
             frame
         }

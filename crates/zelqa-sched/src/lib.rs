@@ -63,6 +63,10 @@ pub const ERR_EXISTS: u64 = u64::MAX - 7;
 
 /// A message, name, or memory size is outside the limit.
 pub const ERR_TOO_BIG: u64 = u64::MAX - 8;
+/// A non-blocking pipe or TTY operation has no data yet.
+pub const ERR_AGAIN: u64 = u64::MAX - 10;
+/// A pipe write had no reader left.
+pub const ERR_PIPE: u64 = u64::MAX - 11;
 
 /// M6 syscalls: user heap, initrd listing/read and Task spawn (D82).
 pub const SYS_HEAP_GROW: u64 = 16;
@@ -88,6 +92,14 @@ pub const SYS_FS_REMOVE: u64 = 33;
 pub const SYS_FS_RENAME: u64 = 34;
 pub const SYS_FS_READPATH: u64 = 35;
 pub const SYS_FS_WRITEPATH: u64 = 36;
+/// M9 T4: pipes, command processes, arguments and TTY input.
+pub const SYS_PIPE_CREATE: u64 = 37;
+pub const SYS_PIPE_READ: u64 = 38;
+pub const SYS_PIPE_WRITE: u64 = 39;
+pub const SYS_PIPE_CLOSE: u64 = 40;
+pub const SYS_SPAWN_CMD: u64 = 41;
+pub const SYS_CMDLINE: u64 = 42;
+pub const SYS_TTY_READ: u64 = 43;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -227,6 +239,13 @@ pub enum Syscall {
     FsRename,
     FsReadPath,
     FsWritePath,
+    PipeCreate,
+    PipeRead,
+    PipeWrite,
+    PipeClose,
+    SpawnCmd,
+    Cmdline,
+    TtyRead,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -268,6 +287,13 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_FS_RENAME => Some(Syscall::FsRename),
         SYS_FS_READPATH => Some(Syscall::FsReadPath),
         SYS_FS_WRITEPATH => Some(Syscall::FsWritePath),
+        SYS_PIPE_CREATE => Some(Syscall::PipeCreate),
+        SYS_PIPE_READ => Some(Syscall::PipeRead),
+        SYS_PIPE_WRITE => Some(Syscall::PipeWrite),
+        SYS_PIPE_CLOSE => Some(Syscall::PipeClose),
+        SYS_SPAWN_CMD => Some(Syscall::SpawnCmd),
+        SYS_CMDLINE => Some(Syscall::Cmdline),
+        SYS_TTY_READ => Some(Syscall::TtyRead),
         _ => None,
     }
 }
@@ -607,6 +633,13 @@ mod tests {
         assert_eq!(classify(SYS_DEV_IRQ), Some(Syscall::DevIrq));
         assert_eq!(classify(SYS_DMA_ALLOC), Some(Syscall::DmaAlloc));
         assert_eq!(classify(SYS_DEV_CONFIG), Some(Syscall::DevConfig));
+        assert_eq!(classify(SYS_PIPE_CREATE), Some(Syscall::PipeCreate));
+        assert_eq!(classify(SYS_PIPE_READ), Some(Syscall::PipeRead));
+        assert_eq!(classify(SYS_PIPE_WRITE), Some(Syscall::PipeWrite));
+        assert_eq!(classify(SYS_PIPE_CLOSE), Some(Syscall::PipeClose));
+        assert_eq!(classify(SYS_SPAWN_CMD), Some(Syscall::SpawnCmd));
+        assert_eq!(classify(SYS_CMDLINE), Some(Syscall::Cmdline));
+        assert_eq!(classify(SYS_TTY_READ), Some(Syscall::TtyRead));
         assert_eq!(classify(13), None);
         assert_eq!(classify(99), None);
         assert_eq!(ERR_DENIED, u64::MAX - 2);

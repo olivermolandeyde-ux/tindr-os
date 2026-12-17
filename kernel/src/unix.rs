@@ -5,11 +5,15 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_fs::{BLOCK_SIZE, BlockDevice, Error as FsError, FileSystem};
-use zelqa_sched::{ERR_BAD_HANDLE, ERR_BUSY, ERR_FAULT, ERR_NOMEM, ERR_NOT_FOUND, ERR_TOO_BIG};
+use zelqa_sched::{
+    ERR_AGAIN, ERR_BAD_HANDLE, ERR_BUSY, ERR_FAULT, ERR_NOMEM, ERR_NOT_FOUND, ERR_PIPE, ERR_TOO_BIG,
+};
 
 const ERR_IO: u64 = u64::MAX - 9;
 const RAM_BLOCKS: usize = 512;
 const MAX_IO: u64 = 256 * 1024;
+/// Bytes one pipe can hold before a writer gets `ERR_AGAIN`.
+const PIPE_CAP: usize = 256 * 1024;
 
 struct RamDisk {
     data: Vec<u8>,
@@ -62,9 +66,24 @@ struct Handle {
     dirty: bool,
 }
 
+struct Pipe {
+    buf: Vec<u8>,
+    readers: u32,
+    writers: u32,
+}
+
+/// One open end of a pipe, owned by a Task. `write` selects the write end.
+struct PipeEnd {
+    pipe: usize,
+    task: u32,
+    write: bool,
+}
+
 struct UnixState {
     fs: Option<FileSystem<RamDisk>>,
     handles: Vec<Option<Handle>>,
+    pipes: Vec<Option<Pipe>>,
+    ends: Vec<PipeEnd>,
 }
 
 impl UnixState {
@@ -72,6 +91,8 @@ impl UnixState {
         Self {
             fs: None,
             handles: Vec::new(),
+            pipes: Vec::new(),
+            ends: Vec::new(),
         }
     }
 
@@ -405,10 +426,189 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     }
 }
 
+/// Creates a pipe owned by `task` (both ends). Returns its 1-based id or an error.
+pub fn pipe_create(task: u32) -> Result<u64, u64> {
+    let mut guard = UNIX.lock();
+    let idx = match guard.pipes.iter().position(|p| p.is_none()) {
+        Some(i) => {
+            guard.pipes[i] = Some(Pipe {
+                buf: Vec::new(),
+                readers: 1,
+                writers: 1,
+            });
+            i
+        }
+        None => {
+            guard.pipes.push(Some(Pipe {
+                buf: Vec::new(),
+                readers: 1,
+                writers: 1,
+            }));
+            guard.pipes.len() - 1
+        }
+    };
+    guard.ends.push(PipeEnd {
+        pipe: idx,
+        task,
+        write: false,
+    });
+    guard.ends.push(PipeEnd {
+        pipe: idx,
+        task,
+        write: true,
+    });
+    Ok((idx + 1) as u64)
+}
+
+fn pipe_index(id: u64) -> Result<usize, u64> {
+    if id == 0 {
+        return Err(ERR_BAD_HANDLE);
+    }
+    let idx = (id - 1) as usize;
+    Ok(idx)
+}
+
+fn has_end(state: &UnixState, task: u32, idx: usize, write: bool) -> bool {
+    state
+        .ends
+        .iter()
+        .any(|e| e.pipe == idx && e.task == task && e.write == write)
+}
+
+/// Lets a spawned child inherit an open pipe end from its parent.
+pub fn pipe_inherit(task: u32, id: u64, write: bool) -> Result<(), u64> {
+    let mut guard = UNIX.lock();
+    let idx = pipe_index(id)?;
+    let Some(Some(pipe)) = guard.pipes.get_mut(idx) else {
+        return Err(ERR_BAD_HANDLE);
+    };
+    if write {
+        if pipe.readers == 0 {
+            return Err(ERR_PIPE);
+        }
+        pipe.writers += 1;
+    } else {
+        pipe.readers += 1;
+    }
+    guard.ends.push(PipeEnd {
+        pipe: idx,
+        task,
+        write,
+    });
+    Ok(())
+}
+
+/// Closes one end of `id` owned by `task`. Returns the number of closed ends (0/1).
+fn close_end(state: &mut UnixState, task: u32, idx: usize, write: bool) -> bool {
+    let Some(pos) = state
+        .ends
+        .iter()
+        .position(|e| e.pipe == idx && e.task == task && e.write == write)
+    else {
+        return false;
+    };
+    state.ends.swap_remove(pos);
+    if let Some(Some(pipe)) = state.pipes.get_mut(idx) {
+        if write {
+            pipe.writers = pipe.writers.saturating_sub(1);
+        } else {
+            pipe.readers = pipe.readers.saturating_sub(1);
+        }
+        if pipe.readers == 0 && pipe.writers == 0 {
+            state.pipes[idx] = None;
+        }
+    }
+    true
+}
+
+/// Closes one end of a pipe. `dir` 0 = read end, 1 = write end.
+pub fn pipe_close(task: u32, id: u64, dir: u64) -> u64 {
+    let Ok(idx) = pipe_index(id) else {
+        return ERR_BAD_HANDLE;
+    };
+    let mut guard = UNIX.lock();
+    if close_end(&mut guard, task, idx, dir != 0) {
+        0
+    } else {
+        ERR_BAD_HANDLE
+    }
+}
+
+/// Reads up to `cap` bytes into user memory. Returns the count, 0 at EOF, or `ERR_AGAIN`.
+pub fn pipe_read(task: u32, id: u64, ptr: u64, cap: u64) -> u64 {
+    let Ok(idx) = pipe_index(id) else {
+        return ERR_BAD_HANDLE;
+    };
+    let mut guard = UNIX.lock();
+    if !has_end(&guard, task, idx, false) {
+        return ERR_BAD_HANDLE;
+    }
+    let Some(Some(pipe)) = guard.pipes.get_mut(idx) else {
+        return ERR_BAD_HANDLE;
+    };
+    if pipe.buf.is_empty() {
+        return if pipe.writers == 0 { 0 } else { ERR_AGAIN };
+    }
+    let n = (pipe.buf.len() as u64).min(cap).min(MAX_IO) as usize;
+    if n == 0 {
+        return 0;
+    }
+    let chunk: Vec<u8> = pipe.buf[..n].to_vec();
+    if let Err(rc) = copy_out(ptr, &chunk) {
+        return rc;
+    }
+    pipe.buf.drain(..n);
+    n as u64
+}
+
+/// Writes user bytes into a pipe. Returns the number written, 0 when full, or an error.
+pub fn pipe_write(task: u32, id: u64, ptr: u64, len: u64) -> u64 {
+    let Ok(idx) = pipe_index(id) else {
+        return ERR_BAD_HANDLE;
+    };
+    let data = match copy_in(ptr, len.min(MAX_IO)) {
+        Ok(d) => d,
+        Err(rc) => return rc,
+    };
+    let mut guard = UNIX.lock();
+    if !has_end(&guard, task, idx, true) {
+        return ERR_BAD_HANDLE;
+    }
+    let Some(Some(pipe)) = guard.pipes.get_mut(idx) else {
+        return ERR_BAD_HANDLE;
+    };
+    if pipe.readers == 0 {
+        return ERR_PIPE;
+    }
+    let free = PIPE_CAP.saturating_sub(pipe.buf.len());
+    let n = data.len().min(free);
+    if n == 0 {
+        return 0;
+    }
+    pipe.buf.extend_from_slice(&data[..n]);
+    n as u64
+}
+
+/// Closes all pipe ends a Task still owns when the Task ends.
+pub fn pipe_on_task_end(task: u32) {
+    let mut guard = UNIX.lock();
+    let owned: Vec<(usize, bool)> = guard
+        .ends
+        .iter()
+        .filter(|e| e.task == task)
+        .map(|e| (e.pipe, e.write))
+        .collect();
+    for (idx, write) in owned {
+        close_end(&mut guard, task, idx, write);
+    }
+}
+
 /// Format a clean test volume.
 pub fn reset() -> Result<(), u64> {
     let mut guard = UNIX.lock();
     guard.handles.clear();
+    guard.pipes.clear();
+    guard.ends.clear();
     let dev = RamDisk::new(RAM_BLOCKS);
     guard.fs = Some(FileSystem::format(dev).map_err(map_err)?);
     Ok(())

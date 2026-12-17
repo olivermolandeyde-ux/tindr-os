@@ -391,3 +391,22 @@
   Varde-arbeidet fra tidligere (`f378d8c` på grenen `varde-integration`) er
   parkert til etter M22 og flettes ikke nå. Arbeidet fortsetter på
   `milestone-9` med M9 T4–T5 og deretter M10→M22 i rekkefølge.
+
+
+## 2026-12-17 M9 T4: prosesser, rør, TTY, skallmiljø og gjenvinning
+- Nye syscalls 37–43: `PIPE_CREATE/READ/WRITE/CLOSE`, `SPAWN_CMD`,
+  `CMDLINE`, `TTY_READ`. `kernel/src/unix.rs` har kjernerør (256 KiB,
+  Task-eide ender, opprydding ved Task-exit) og `Wait::PipeRead` blokkerer
+  lesing med vekking fra skriving, lukking og Task-exit.
+- `userland/shell` startet hver applet som egen Task (`system/shell.elf` med
+  NUL-separert argv via `SYS_CMDLINE`), koblet pipelines med kjernerør, ventet
+  på supervisor-Gate/TaskEvent med exit-status, fikk variabler/ekspansjon
+  (`NAME=verdi`, `$NAME`, `${NAME}`, `$?`) og interaktiv TTY over konsoll-UART.
+- `xtask` skriver `echo tty-ok` når `unix-tty-ready` vises og `exit` når
+  `tty-ok` er sett; skallet beholder bytes etter linjeskift i en ventebuffer.
+- Gjenvinning etter D86: Task sporer brukerrammer, `on_task_end` køer adresserom
+  og `reap_ended`/`paging::destroy_space` frigir rammer, tabeller og plasser;
+  døde Weave-plasser gjenbrukes. `MAX_TASKS`/`MAX_SPACES` er tilbake på 8.
+- Bevis: `unix` PASS x86-64 12.75 s og AArch64 18.15 s (81 barn, rør, TTY);
+  `tasks` PASS x86-64 10.36 s; `ipc` PASS x86-64 11.01 s; `cargo xtask check`
+  OK. Full suite og uavhengig vurdering gjenstår (T5).

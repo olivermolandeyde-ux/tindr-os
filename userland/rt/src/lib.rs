@@ -42,6 +42,13 @@ pub const SYS_FS_REMOVE: u64 = 33;
 pub const SYS_FS_RENAME: u64 = 34;
 pub const SYS_FS_READPATH: u64 = 35;
 pub const SYS_FS_WRITEPATH: u64 = 36;
+pub const SYS_PIPE_CREATE: u64 = 37;
+pub const SYS_PIPE_READ: u64 = 38;
+pub const SYS_PIPE_WRITE: u64 = 39;
+pub const SYS_PIPE_CLOSE: u64 = 40;
+pub const SYS_SPAWN_CMD: u64 = 41;
+pub const SYS_CMDLINE: u64 = 42;
+pub const SYS_TTY_READ: u64 = 43;
 pub const SYS_CLOSE: u64 = 12;
 pub const ERR_NOMEM: u64 = u64::MAX - 4;
 pub const ERR_BUSY: u64 = u64::MAX - 5;
@@ -49,6 +56,8 @@ pub const ERR_NOT_FOUND: u64 = u64::MAX - 6;
 pub const ERR_TOO_BIG: u64 = u64::MAX - 8;
 pub const ERR_DENIED: u64 = u64::MAX - 2;
 pub const ERR_FAULT: u64 = u64::MAX - 1;
+pub const ERR_AGAIN: u64 = u64::MAX - 10;
+pub const ERR_PIPE: u64 = u64::MAX - 11;
 
 #[cfg(target_arch = "x86_64")]
 pub fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
@@ -154,6 +163,70 @@ pub fn spawn(name: &str, supervisor: u64, arg0: u64) -> u64 {
         supervisor,
         arg0,
     )
+}
+
+/// Creates a pipe; returns its id or an error. The caller owns both ends.
+pub fn pipe_create() -> u64 {
+    syscall(SYS_PIPE_CREATE, 0, 0, 0, 0)
+}
+
+/// Reads up to `buf.len()` bytes from pipe `id`. Returns an error code,
+/// 0 at end of file, or the byte count.
+pub fn pipe_read(id: u64, buf: &mut [u8]) -> u64 {
+    syscall(SYS_PIPE_READ, id, buf.as_mut_ptr() as u64, buf.len() as u64, 0)
+}
+
+/// Writes bytes to pipe `id`; returns the byte count or `ERR_AGAIN`/error.
+pub fn pipe_write(id: u64, data: &[u8]) -> u64 {
+    syscall(
+        SYS_PIPE_WRITE,
+        id,
+        data.as_ptr() as u64,
+        data.len() as u64,
+        0,
+    )
+}
+
+/// Closes one end of pipe `id` (`write` selects the write end).
+pub fn pipe_close(id: u64, write: bool) -> u64 {
+    syscall(SYS_PIPE_CLOSE, id, u64::from(write), 0, 0)
+}
+
+/// Parameters for `SYS_SPAWN_CMD`, copied by the kernel from user memory.
+#[repr(C)]
+pub struct SpawnParams {
+    pub name_ptr: u64,
+    pub name_len: u64,
+    pub supervisor: u64,
+    pub cmd_ptr: u64,
+    pub cmd_len: u64,
+    pub stdin: u64,
+    pub stdout: u64,
+}
+
+/// Starts an initrd ELF as a supervised Task with a command line and pipe ends.
+/// The child receives `stdin` and `stdout` as its first two arguments.
+pub fn spawn_cmd(name: &str, supervisor: u64, cmd: &[u8], stdin: u64, stdout: u64) -> u64 {
+    let p = SpawnParams {
+        name_ptr: name.as_ptr() as u64,
+        name_len: name.len() as u64,
+        supervisor,
+        cmd_ptr: cmd.as_ptr() as u64,
+        cmd_len: cmd.len() as u64,
+        stdin,
+        stdout,
+    };
+    syscall(SYS_SPAWN_CMD, &p as *const SpawnParams as u64, 0, 0, 0)
+}
+
+/// Copies this Task's command line (NUL-separated argv) into `buf`.
+pub fn cmdline(buf: &mut [u8]) -> u64 {
+    syscall(SYS_CMDLINE, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
+}
+
+/// Reads typed console bytes; returns `ERR_AGAIN` when nothing is ready.
+pub fn tty_read(buf: &mut [u8]) -> u64 {
+    syscall(SYS_TTY_READ, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
 }
 
 /// Bytes in one `SYS_DEV_LIST` record (M7).

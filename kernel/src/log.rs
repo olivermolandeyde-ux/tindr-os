@@ -28,6 +28,11 @@ pub fn set_serial(p: Port) {
     *SERIAL.lock() = Some(p);
 }
 
+/// One typed console byte, if the console UART has one waiting.
+pub fn read_char() -> Option<u8> {
+    SERIAL.lock().as_mut().and_then(Port::get)
+}
+
 pub fn has_serial() -> bool {
     SERIAL.lock().is_some()
 }

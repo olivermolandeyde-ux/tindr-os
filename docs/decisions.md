@@ -1190,3 +1190,44 @@ another language by then, it is deleted and rewritten in Varde. The earlier
 Varde host commit `f378d8c` stays parked on branch `varde-integration` and is
 not merged before M22. Varde contract 0.8, V13, VTL 1.0; never clone or read
 the Varde repository's `secrets/` directory.
+
+
+## 2026-12-17 D95: M9 T4 – Task per kommando, kjernerør, TTY og gjenvunnet plass
+The shell (`userland/shell`) is a multicall ELF: the main Task reads the test
+script, and every applet invocation is spawned as its own Task
+(`system/shell.elf`) through `SYS_SPAWN_CMD` (41). Its parameter block is seven
+u64 fields `(name_ptr, name_len, supervisor, cmd_ptr, cmd_len, stdin_id,
+stdout_id)`; the kernel copies up to 192 bytes of NUL-separated argv into the
+child Task and lets it read the bytes with `SYS_CMDLINE` (42). Pipe ids arrive
+as the child's first two arguments. Arguments are copied into kernel memory so
+the child cannot point at the parent's address space.
+
+Pipes are kernel objects in `kernel/src/unix.rs` (`SYS_PIPE_CREATE` 37,
+`SYS_PIPE_READ` 38, `SYS_PIPE_WRITE` 39, `SYS_PIPE_CLOSE` 40) with Task-owned
+ends, a 256 KiB buffer and cleanup when a Task ends. Reads block through
+`Wait::PipeRead` and are woken by writes, closes and Task exit; writes are
+non-blocking and return 0/`ERR_PIPE` when full or without readers, so the child
+yields and retries. The shell waits for each child with the existing
+supervisor Gate and `TaskEvent` (`wait`/exit status) rather than adding another
+wait syscall.
+
+Interactive TTY input is `SYS_TTY_READ` (43), polling the already discovered
+console UART (16550 I/O or MMIO, PL011) for receiver data. The test runner
+types `echo tty-ok` over QEMU's serial stdin after `unix-tty-ready` and sends
+`exit` after `tty-ok` appears. The shell keeps bytes read past a newline in a
+pending buffer so one UART FIFO read cannot lose a second line.
+
+Shell variables are a small `NAME=value` table with `$NAME`, `${NAME}` and `$?`
+expansion (single quotes literal, double quotes expand). Assignment lines are
+not spawned as Tasks.
+
+D86's deferred reclamation is implemented as far as Task-exit resources:
+mapped user frames are tracked per Task, `on_task_end` queues the space and
+frames, and `ipc::reap_ended` frees them through `paging::destroy_space` after
+the next Task is activated. Task table (`MAX_TASKS`), address-space table
+(`MAX_SPACES`) and device table sizes stay at their original 8 slots, and dead
+Weave slots are reused, so the 81-command test runs with bounded tables.
+Known limits: pipelines of more than four children can fill a supervisor
+Gate's four-event queue; a child with no pipe or `<` gets empty stdin (the
+shell itself reads the TTY); output redirected to a file passes through a
+256 KiB pipe and is drained after the child exits.

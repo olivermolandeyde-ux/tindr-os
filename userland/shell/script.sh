@@ -66,4 +66,12 @@ wc -c /wc.txt > /wcwc.txt
 seq 3 3 > /threes.txt
 cat /threes.txt > /threes2.txt
 rm /threes.txt
-echo unix-ok
+greeting=hello
+who=zelqa
+echo "$greeting $who" > /vars.txt
+echo "${greeting}-suffix" >> /vars.txt
+cat /vars.txt | tr h H | rev > /pipe.txt
+seq 1 6 | grep 4 | tr 4 x > /pipe2.txt
+grep -q "hello zelqa" /vars.txt
+printf 'p\nq\nr\n' | grep q | rev > /pipe3.txt
+grep -q q /pipe3.txt
