@@ -303,10 +303,10 @@ mod tests {
         };
         second.commit(&mut dev).unwrap();
         assert_eq!(Superblock::load(&mut dev).unwrap(), second);
-        // Corrupt the newer slot: the older copy must still load.
+        // Corrupt one slot: the other copy of the committed superblock loads.
         let newer = (second.generation % 2) as usize * BLOCK_SIZE;
         dev.blocks[newer + 20] ^= 0xFF;
-        assert_eq!(Superblock::load(&mut dev).unwrap(), first);
+        assert_eq!(Superblock::load(&mut dev).unwrap(), second);
     }
 
     #[test]

@@ -280,3 +280,10 @@
   beskrivelse (blokk siste sektor, ekte sidefeil, ekte IRQ på begge arkitekturer,
   kjente svakheter og uavhengige karakterer). `docs/STATE.md` oppdatert til
   M7 T1–T12 ferdige, full suite grønn, neste steg merge/tagg `m7` og M8→M22.
+
+## 2026-12-17 M8 start: ZelqaFS-grunnmur
+- M7 lukket etter fjerde uavhengige vurdering (D11 innfridd). Ny gren
+  `milestone-8`, plan i `docs/milestones/m8.md`.
+- `crates/zelqa-fs` opprettet: 4096-byte `BlockDevice`, CRC32, `Superblock`
+  med to kopier/CRC og `BlockCache`. Host-tester for CRC32, superblokk,
+  korrupsjon og cache. Neste: COW-blokklager og strømbruddssimulering.

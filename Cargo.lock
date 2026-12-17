@@ -83,6 +83,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "zelqa-fs"
+version = "0.0.1"
+
+[[package]]
 name = "zelqa-gate"
 version = "0.0.1"
 
