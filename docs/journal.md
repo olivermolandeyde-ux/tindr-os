@@ -222,3 +222,14 @@
 - Bevis (TCG): `driver-gpu` PASS x86_64 14.7 s og AArch64 13.7 s;
   `driver-input` PASS x86_64 21.4 s og AArch64 21.3 s.
   `docs/milestones/m7.md`: T9, T10 og T11 krysset av.
+
+## 2026-12-17 M7 T12: rapport, skjerm-gullbilde og full suite
+- `docs/reports/m7.md` skrevet med tabell og karakterer per oppgave.
+- `screen-log` feilet fordi kjernen på x86-64 nå skriver tre `pci:`-linjer i
+  oppstartsloggen (MCFG/ECAM). Host-renderen i `xtask/src/scenes.rs` er
+  oppdatert med disse linjene, og `docs/golden/x86_64/screen-log.png` er
+  blesset med `ZELQA_BLESS=1 cargo xtask check`. AArch64 kjører uten ACPI i
+  denne testen og har ingen `pci:`-linjer; gullet der er uendret.
+- `screen-log` PASS x86_64 19.9 s og AArch64 19.0 s etter rettingen.
+- Full M0–M7-suite kjøres på nytt på begge arkitekturer; resultatet føres
+  inn her og i rapporten når den er ferdig.
