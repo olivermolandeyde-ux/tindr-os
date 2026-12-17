@@ -237,3 +237,17 @@
 - Full M0–M7-suite ferdig: x86-64 `all 53 QEMU test runs passed` (EXIT:0) og
   AArch64 `all 55 QEMU test runs passed` (EXIT:0). M7 T12 er dermed avkrysset;
   T12-oppdatering, commit og push gjenstår før uavhengig vurdering.
+
+## 2026-12-17 M7: rettinger etter første uavhengige vurdering
+- Nytt felles drivrammeverk `userland/virtio-pci` (PCI-kapabiliteter via
+  `zelqa_pci::Config`, BAR, feature-forhandling, køer, DMA, IRQ-gate og
+  venting). Alle fire drivere bruker det.
+- x86-64: IOAPIC-ruting av PCI INTx (GSI fra PCI interrupt-line) til
+  24 PCI-vektorer, `devices::fire_irq_line` videresender til bundne Gates, og
+  driverne blokkerer i `recv` på ekte enhetsavbrudd. AArch64 poller fortsatt.
+- Virtio-blk tar ekte sidefeil midt i I/O på forsøk 0; `driver-restart`
+  krever krasjrapporten. Delt `blk_request_buffers` med vertstest.
+- Virtio-nett varsler RX-kø og driver-feature_select er rettet; input
+  verifiserer evdev-koder (KEY_A, REL_X).
+- `devices` og alle fem `driver-*` PASS på begge arkitekturer etter
+  rettingene; commit f040d46. Ny uavhengig vurdering gjenstår.
