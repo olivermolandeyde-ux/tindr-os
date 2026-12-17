@@ -77,6 +77,17 @@ pub const SYS_DEV_IRQ: u64 = 23;
 pub const SYS_DMA_ALLOC: u64 = 24;
 /// Reads a snapshot of the opened device's PCI config space (M7 T6).
 pub const SYS_DEV_CONFIG: u64 = 25;
+pub const SYS_FS_OPEN: u64 = 26;
+pub const SYS_FS_READ: u64 = 27;
+pub const SYS_FS_WRITE: u64 = 28;
+pub const SYS_FS_CLOSE: u64 = 29;
+pub const SYS_FS_STAT: u64 = 30;
+pub const SYS_FS_LIST: u64 = 31;
+pub const SYS_FS_MKDIR: u64 = 32;
+pub const SYS_FS_REMOVE: u64 = 33;
+pub const SYS_FS_RENAME: u64 = 34;
+pub const SYS_FS_READPATH: u64 = 35;
+pub const SYS_FS_WRITEPATH: u64 = 36;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -205,6 +216,17 @@ pub enum Syscall {
     DevIrq,
     DmaAlloc,
     DevConfig,
+    FsOpen,
+    FsRead,
+    FsWrite,
+    FsClose,
+    FsStat,
+    FsList,
+    FsMkdir,
+    FsRemove,
+    FsRename,
+    FsReadPath,
+    FsWritePath,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -235,6 +257,17 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_DEV_IRQ => Some(Syscall::DevIrq),
         SYS_DMA_ALLOC => Some(Syscall::DmaAlloc),
         SYS_DEV_CONFIG => Some(Syscall::DevConfig),
+        SYS_FS_OPEN => Some(Syscall::FsOpen),
+        SYS_FS_READ => Some(Syscall::FsRead),
+        SYS_FS_WRITE => Some(Syscall::FsWrite),
+        SYS_FS_CLOSE => Some(Syscall::FsClose),
+        SYS_FS_STAT => Some(Syscall::FsStat),
+        SYS_FS_LIST => Some(Syscall::FsList),
+        SYS_FS_MKDIR => Some(Syscall::FsMkdir),
+        SYS_FS_REMOVE => Some(Syscall::FsRemove),
+        SYS_FS_RENAME => Some(Syscall::FsRename),
+        SYS_FS_READPATH => Some(Syscall::FsReadPath),
+        SYS_FS_WRITEPATH => Some(Syscall::FsWritePath),
         _ => None,
     }
 }

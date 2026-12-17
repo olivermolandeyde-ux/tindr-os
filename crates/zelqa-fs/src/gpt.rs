@@ -44,7 +44,7 @@ fn read_at<D: BlockDevice>(dev: &mut D, offset: u64, out: &mut [u8]) -> Result<(
 
 fn decode_utf16_name(raw: &[u8]) -> String {
     let mut out = String::new();
-    for pair in raw.chunks_exact(2) {
+    for pair in raw.as_chunks::<2>().0 {
         let code = u16::from_le_bytes([pair[0], pair[1]]);
         if code == 0 {
             break;
@@ -75,7 +75,7 @@ pub fn read_gpt<D: BlockDevice>(dev: &mut D, sector_size: u32) -> Result<Vec<Par
         return Err(Error::BadFormat);
     }
     let header_size = le_u32(&header, 12) as usize;
-    if header_size < 92 || header_size > 512 {
+    if !(92..=512).contains(&header_size) {
         return Err(Error::BadFormat);
     }
     let want = le_u32(&header, 16);
@@ -92,7 +92,7 @@ pub fn read_gpt<D: BlockDevice>(dev: &mut D, sector_size: u32) -> Result<Vec<Par
     let entry_count = le_u32(&header, 80) as usize;
     let entry_size = le_u32(&header, 84) as usize;
     let entries_crc = le_u32(&header, 88);
-    if entry_count == 0 || entry_count > 4096 || entry_size < 128 || entry_size % 8 != 0 {
+    if entry_count == 0 || entry_count > 4096 || entry_size < 128 || !entry_size.is_multiple_of(8) {
         return Err(Error::BadFormat);
     }
     let total = entry_count

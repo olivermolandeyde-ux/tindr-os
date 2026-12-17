@@ -154,15 +154,15 @@ fn crash_checks() -> Result<(), Error> {
                 if keep.is_ok() == keep2.is_ok() {
                     return Err(Error::Corrupt);
                 }
-                if let Ok(v) = keep {
-                    if v != b"flytt" {
-                        return Err(Error::Corrupt);
-                    }
+                if let Ok(v) = keep
+                    && v != b"flytt"
+                {
+                    return Err(Error::Corrupt);
                 }
-                if let Ok(v) = keep2 {
-                    if v != b"flytt" {
-                        return Err(Error::Corrupt);
-                    }
+                if let Ok(v) = keep2
+                    && v != b"flytt"
+                {
+                    return Err(Error::Corrupt);
                 }
             }
             _ => {

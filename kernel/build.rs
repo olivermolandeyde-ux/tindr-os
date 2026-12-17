@@ -418,6 +418,13 @@ fn main() {
             virtio_pci_extern.clone(),
         ],
     );
+    let shell = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/shell/main.rs"),
+        "shell.elf",
+        std::slice::from_ref(&rt_extern),
+    );
     let cprog = build_c_program(user_target, &manifest, &out_dir, &shim);
 
     // The initrd embedded in the kernel image.
@@ -430,6 +437,8 @@ fn main() {
     let virtio_net_bytes = read(&virtio_net);
     let virtio_gpu_bytes = read(&virtio_gpu);
     let virtio_input_bytes = read(&virtio_input);
+    let shell_bytes = read(&shell);
+    let unix_script_bytes = read(&root.join("userland/shell/script.sh"));
     let manifest_bytes =
         b"# Hello demo service\nname = hello\nprogram = services/hello.elf\nrestart = always\n";
     let block_manifest_bytes = b"# Virtio block driver\nname = virtio-blk\nprogram = drivers/virtio-blk.elf\nkind = driver\nmatch = 1af4:1001\nrestart = always\n";
@@ -462,6 +471,9 @@ fn main() {
         .expect("virtio-input name");
     b.add("drivers/virtio-input.manifest", input_manifest_bytes)
         .expect("virtio-input manifest name");
+    b.add("system/shell.elf", &shell_bytes).expect("shell name");
+    b.add("system/unix-script.sh", &unix_script_bytes)
+        .expect("unix script name");
     let archive = b.finish().expect("initrd archive");
     std::fs::write(out_dir.join("initrd.img"), &archive).expect("write initrd.img");
 }

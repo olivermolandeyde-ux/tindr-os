@@ -133,7 +133,7 @@ impl Superblock {
     pub fn commit<D: BlockDevice>(&self, dev: &mut D) -> Result<(), Error> {
         let mut block = [0u8; BLOCK_SIZE];
         block[..SUPERBLOCK_SIZE].copy_from_slice(&self.encode());
-        let slot = (self.generation % 2) as u64;
+        let slot = self.generation % 2;
         dev.write_block(slot, &block)?;
         dev.flush()?;
         let other = 1 - slot;
@@ -148,10 +148,10 @@ impl Superblock {
         for index in 0..2u64 {
             dev.read_block(index, &mut slot)?;
             let bytes: &[u8; SUPERBLOCK_SIZE] = slot[..SUPERBLOCK_SIZE].try_into().unwrap();
-            if let Ok(sb) = Self::decode(bytes) {
-                if best.is_none_or(|old| sb.generation > old.generation) {
-                    best = Some(sb);
-                }
+            if let Ok(sb) = Self::decode(bytes)
+                && best.is_none_or(|old| sb.generation > old.generation)
+            {
+                best = Some(sb);
             }
         }
         best.ok_or(Error::Corrupt)

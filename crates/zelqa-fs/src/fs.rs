@@ -821,13 +821,13 @@ impl<'a> Vfs<'a> {
             } else {
                 path.strip_prefix(&m.prefix).filter(|r| r.starts_with('/'))
             };
-            if let Some(rest) = rest {
-                if !found || m.prefix.len() > best_len {
-                    found = true;
-                    best = i;
-                    best_len = m.prefix.len();
-                    relative = rest.to_string();
-                }
+            if let Some(rest) = rest
+                && (!found || m.prefix.len() > best_len)
+            {
+                found = true;
+                best = i;
+                best_len = m.prefix.len();
+                relative = rest.to_string();
             }
         }
         if !found {

@@ -23,7 +23,7 @@ use zelqa_sched::{
     stride,
 };
 
-const KERNEL_STACK: usize = 16 * 1024;
+const KERNEL_STACK: usize = 64 * 1024;
 const USER_STACK: u64 = 8 * 1024;
 const TEXT_VA: u64 = USER_BASE;
 const STRING_VA: u64 = USER_BASE + PAGE_4K;
@@ -1515,7 +1515,7 @@ fn test_done() -> Option<bool> {
         TestKind::M6 => {
             // M7 driver tests include several user processes and disk I/O under TCG.
             // The M8 fs-test also creates 10 000 files on the real virtio disk.
-            let limit = if crate::test_mode() == Some("fs-test") {
+            let limit = if matches!(crate::test_mode(), Some("fs-test" | "unix")) {
                 600_000
             } else {
                 15000
@@ -1991,6 +1991,14 @@ pub fn test_driver_gpu() -> Result<(), &'static str> {
 pub fn test_fs() -> Result<(), &'static str> {
     init()?;
     let born = crate::ipc::setup_fs_test()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// M9: the shell runs a 50-command script over the Unix filesystem syscalls.
+pub fn test_unix() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_unix_test()?;
     spawn_born(&born)?;
     run_test(TestKind::M6)
 }

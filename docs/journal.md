@@ -366,3 +366,17 @@
   `cargo test -p zelqa-fs` 25/25, `fs-test` PASS x86-64 74.25 s og AArch64
   93.60 s, full suite x86-64 54/54 og AArch64 56/56 (EXIT:0),
   `cargo xtask check` OK. Tag `m8` lokalt; grenen `milestone-8` pushet.
+
+## 2026-12-17 M9 start: fil-syscalls, skall og 67-kommandoers test
+- Ny gren `milestone-9`. `kernel/src/unix.rs`: RAM-ZelqaFS (512 blokker) med
+  Task-eide håndtak og syscalls 26–36 for åpne/lese/skrive/lukke/stat/liste/
+  mkdir/remove/rename/readpath/writepath, brukerkopiering og feilkoder.
+- `userland/shell`: skall med pipelines, redirection og innebygde verktøy
+  (`ls`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `echo`, `grep`, `wc`, `head`, `tail`,
+  `sort`, `uniq`, `tr`, `rev`, `cut`, `seq`, `tee`, `ed` m.fl.), testskript
+  med 67 kommandoer i initrd. Kjerne-stabelen økt til 64 KiB for 4 KiB-arrays.
+- `unix` QEMU-test PASS x86-64 10.56 s og AArch64 15.51 s; `cargo xtask check`
+  OK; `cargo test -p zelqa-fs` 25/25; `tasks`, `ipc`, `fs-test` PASS x86-64.
+  M9 er ikke lukket: egne prosesser per kommando, interaktiv TTY, full suite
+  og uavhengig vurdering gjenstår. Plan/rapport i `docs/milestones/m9.md` og
+  `docs/reports/m9.md`.

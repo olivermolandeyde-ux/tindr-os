@@ -121,6 +121,7 @@ dependencies = [
  "zelqa-elf",
  "zelqa-fdt",
  "zelqa-frames",
+ "zelqa-fs",
  "zelqa-gate",
  "zelqa-gfx",
  "zelqa-heap",

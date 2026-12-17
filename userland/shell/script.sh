@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: Apache-2.0
+# M9 acceptance script: more than 50 commands exercising the Unix layer.
+mkdir /d
+echo alpha > /d/a.txt
+echo beta >> /d/a.txt
+echo gamma >> /d/a.txt
+cat /d/a.txt > /copy.txt
+cp /copy.txt /d/copy.txt
+ls /d > /list.txt
+grep beta /d/a.txt > /beta.txt
+wc -l /d/a.txt > /wc.txt
+head -n 2 /d/a.txt > /head.txt
+tail -n 1 /d/a.txt > /tail.txt
+sort /d/a.txt > /sorted.txt
+uniq /sorted.txt > /uniq.txt
+tr a A < /d/a.txt > /tr.txt
+rev /d/a.txt > /rev.txt
+seq 1 5 > /seq.txt
+cut -c 1 /seq.txt > /cut.txt
+tee /tee.txt < /d/a.txt > /teeout.txt
+printf 'a one\na two\nd 1\nw\nq\n' | ed /edit.txt
+cat /edit.txt > /edited.txt
+mkdir /nested
+mv /edited.txt /nested/edited.txt
+cp /nested/edited.txt /nested/backup.txt
+rm /nested/backup.txt
+echo delta > /nested/edited.txt
+cat /nested/edited.txt > /nested/final.txt
+grep -q delta /nested/final.txt
+echo "x y z" > /words.txt
+wc -w /words.txt > /wordcount.txt
+wc -c /nested/final.txt > /bytes.txt
+seq 1 10 > /ten.txt
+head -n 3 /ten.txt > /three.txt
+tail -n 3 /ten.txt > /last3.txt
+cp /three.txt /three.bak
+mv /three.bak /three.copy
+rm /three.copy
+cat /three.txt /last3.txt > /combo.txt
+wc -l /combo.txt > /combo.count
+grep 1 /combo.txt > /ones.txt
+head -n 1 /ones.txt > /one.txt
+cat /one.txt > /one2.txt
+rm /one.txt
+ls /nested > /nested.list
+grep final /nested.list > /found.txt
+cat /found.txt > /found2.txt
+cp /found2.txt /found3.txt
+rm /found2.txt
+mkdir /empty
+rm /empty
+echo done > /done.txt
+cat /done.txt > /done2.txt
+grep -q done /done.txt
+ls / > /root.list
+grep d/ /root.list > /has-dir.txt
+grep -q beta /beta.txt
+grep -q A /tr.txt
+grep -q delta /nested/edited.txt
+printf 'z\n' >> /done2.txt
+tail -n 1 /done2.txt > /last.txt
+cp /last.txt /last2.txt
+cat /last2.txt > /last3.txt
+rm /last.txt
+wc -c /wc.txt > /wcwc.txt
+seq 3 3 > /threes.txt
+cat /threes.txt > /threes2.txt
+rm /threes.txt
+echo unix-ok

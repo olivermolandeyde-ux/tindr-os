@@ -207,7 +207,7 @@ impl<'a> Fat<'a> {
 
     fn parse_dir(&self, bytes: &[u8]) -> Result<Vec<FatEntry>, Error> {
         let mut out = Vec::new();
-        for raw in bytes.chunks_exact(32) {
+        for raw in bytes.as_chunks::<32>().0 {
             if raw[0] == 0 {
                 break;
             }

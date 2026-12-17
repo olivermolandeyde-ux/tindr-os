@@ -1251,7 +1251,7 @@ pub fn space_mapped(space: usize, va: u64) -> bool {
 
 /// Base of per-Weave kernel stacks in the higher half, each with an unmapped guard page.
 pub const KSTACK_BASE: u64 = 0xFFFF_8080_0000_0000;
-const KSTACK_BYTES: u64 = 16 * 1024;
+const KSTACK_BYTES: u64 = 64 * 1024;
 const KSTACK_STRIDE: u64 = KSTACK_BYTES + PAGE_4K;
 
 /// Maps a kernel stack for Weave `index` and returns its top. The page below is unmapped.
