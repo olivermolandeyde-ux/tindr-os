@@ -266,3 +266,7 @@
 - Alle fem `driver-*` og `devices` PASS på nytt på x86-64 og AArch64
   (AArch64 16.2–19.9 s). Full suite startet på nytt; ny uavhengig vurdering
   gjenstår.
+
+- Full suite etter ARMed-endringene: x86-64 `all 53 QEMU test runs passed`
+  (EXIT:0), AArch64 `all 55 QEMU test runs passed` (EXIT:0), `cargo xtask
+  check` OK. Klar for ny uavhengig vurdering av M7.
