@@ -409,4 +409,6 @@
   døde Weave-plasser gjenbrukes. `MAX_TASKS`/`MAX_SPACES` er tilbake på 8.
 - Bevis: `unix` PASS x86-64 12.75 s og AArch64 18.15 s (81 barn, rør, TTY);
   `tasks` PASS x86-64 10.36 s; `ipc` PASS x86-64 11.01 s; `cargo xtask check`
-  OK. Full suite og uavhengig vurdering gjenstår (T5).
+  OK. Full suite sekvensielt: x86-64 55/55 (`unix` 10.57 s, `fs-test`
+  65.79 s) og AArch64 57/57 (`unix` 16.72 s, `fs-test` 136.13 s). Uavhengig
+  vurdering gjenstår (T5).
