@@ -1,0 +1,576 @@
+// SPDX-License-Identifier: Apache-2.0
+//! PCI device objects: one per PCI function, discovered from the ACPI MCFG
+//! table and ECAM (M7 T3, D90).
+//!
+//! A Task opens a device through its ledger handle. The kernel maps one BAR
+//! window into the Task on request, binds the device's interrupt to a Gate and
+//! hands out physically contiguous, zeroed DMA pages. All state is tied to the
+//! Task that owns the device: [`cleanup_task`] releases ownership, IRQ
+//! bindings, MMIO mappings and DMA frames when the Task dies (T4).
+
+use crate::memory;
+use crate::paging;
+use crate::sync::IrqSpinLock;
+use core::ptr;
+use zelqa_paging::{Flags, PAGE_4K};
+use zelqa_sched::{
+    ERR_BAD_HANDLE, ERR_BUSY, ERR_DENIED, ERR_FAULT, ERR_NOMEM, ERR_NOT_FOUND, ERR_TOO_BIG,
+};
+
+/// Most PCI functions the kernel tracks.
+pub const MAX_DEVICES: usize = 32;
+/// Bytes in one `SYS_DEV_LIST` record.
+pub const DEV_RECORD_BYTES: usize = 64;
+/// Standard PCI BARs per function.
+pub const MAX_BARS: usize = 6;
+/// Mappings (MMIO windows and DMA regions) one Task may hold.
+pub const MAX_TASK_MAPS: usize = 16;
+/// Largest single DMA allocation, in 4 KiB pages (1 MiB).
+pub const MAX_DMA_PAGES: u64 = 256;
+/// Matches the kernel Task table size.
+const MAX_TASKS: usize = 8;
+/// Only the first buses of an MCFG entry are scanned and mapped. Firmware
+/// tables on the supported machines put every device on the root bus.
+pub const MAX_ECAM_BUSES: u64 = 16;
+/// User virtual window for device MMIO and DMA mappings: the free tail of the
+/// user span above the per-Task heap.
+pub const EXTRA_VA_BASE: u64 = paging::USER_BASE + 0xC0_0000;
+const EXTRA_VA_LIMIT: u64 = paging::USER_BASE + paging::USER_SPAN;
+
+/// A decoded base address register.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bar {
+    pub base: u64,
+    pub size: u64,
+    pub io: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Dev {
+    live: bool,
+    cfg: u64,
+    segment: u16,
+    bus: u8,
+    dev: u8,
+    func: u8,
+    vendor: u16,
+    device: u16,
+    class: u8,
+    subclass: u8,
+    prog_if: u8,
+    bars: [Bar; MAX_BARS],
+    owner: Option<u32>,
+    irq_gate: Option<u32>,
+}
+
+const EMPTY_DEV: Dev = Dev {
+    live: false,
+    cfg: 0,
+    segment: 0,
+    bus: 0,
+    dev: 0,
+    func: 0,
+    vendor: 0,
+    device: 0,
+    class: 0,
+    subclass: 0,
+    prog_if: 0,
+    bars: [Bar {
+        base: 0,
+        size: 0,
+        io: false,
+    }; MAX_BARS],
+    owner: None,
+    irq_gate: None,
+};
+
+#[derive(Clone, Copy, Debug)]
+struct Map {
+    live: bool,
+    va: u64,
+    size: u64,
+    /// Physical base of a DMA allocation, or 0 for an MMIO window.
+    dma_pa: u64,
+    dma_pages: u64,
+}
+
+const EMPTY_MAP: Map = Map {
+    live: false,
+    va: 0,
+    size: 0,
+    dma_pa: 0,
+    dma_pages: 0,
+};
+
+#[derive(Clone, Copy, Debug)]
+struct TaskAllocs {
+    next_va: u64,
+    maps: [Map; MAX_TASK_MAPS],
+}
+
+const EMPTY_ALLOCS: TaskAllocs = TaskAllocs {
+    next_va: EXTRA_VA_BASE,
+    maps: [EMPTY_MAP; MAX_TASK_MAPS],
+};
+
+struct State {
+    devs: [Dev; MAX_DEVICES],
+    count: usize,
+    allocs: [TaskAllocs; MAX_TASKS],
+}
+
+impl State {
+    const fn empty() -> Self {
+        Self {
+            devs: [EMPTY_DEV; MAX_DEVICES],
+            count: 0,
+            allocs: [EMPTY_ALLOCS; MAX_TASKS],
+        }
+    }
+}
+
+static DEV: IrqSpinLock<State> = IrqSpinLock::new(State::empty());
+
+fn cfg_read32(addr: u64) -> u32 {
+    // SAFETY: `addr` is inside the firmware-described ECAM window, which paging
+    // mapped as device memory at the identity and direct-map addresses.
+    unsafe { ptr::read_volatile(paging::kpa(addr) as *const u32) }
+}
+
+fn cfg_write32(addr: u64, value: u32) {
+    // SAFETY: same as `cfg_read32`; the write goes to one config dword.
+    unsafe { ptr::write_volatile(paging::kpa(addr) as *mut u32, value) }
+}
+
+/// Reads the BARs of one function by writing all-ones masks and restoring the
+/// original values. Memory and I/O decode are turned off while probing.
+fn probe_bars(cfg: u64) -> [Bar; MAX_BARS] {
+    let mut bars = [Bar::default(); MAX_BARS];
+    let header = (cfg_read32(cfg + 0x0c) as u8) & 0x7f;
+    if header != 0 {
+        return bars;
+    }
+    let saved_cmd = cfg_read32(cfg + 0x04) & 0xffff;
+    cfg_write32(cfg + 0x04, saved_cmd & !0x3);
+    let mut i = 0usize;
+    while i < MAX_BARS {
+        let off = 0x10 + (i as u64) * 4;
+        let lo = cfg_read32(cfg + off);
+        if lo == 0 {
+            i += 1;
+            continue;
+        }
+        let io = lo & 1 != 0;
+        let kind = (lo >> 1) & 3;
+        if !io && (kind == 1 || kind == 3) {
+            i += 1;
+            continue;
+        }
+        let is_64 = !io && kind == 2;
+        let hi = if is_64 && i + 1 < MAX_BARS {
+            cfg_read32(cfg + off + 4)
+        } else {
+            0
+        };
+        cfg_write32(cfg + off, 0xffff_ffff);
+        if is_64 && i + 1 < MAX_BARS {
+            cfg_write32(cfg + off + 4, 0xffff_ffff);
+        }
+        let lo_mask = cfg_read32(cfg + off);
+        let hi_mask = if is_64 && i + 1 < MAX_BARS {
+            cfg_read32(cfg + off + 4)
+        } else {
+            0
+        };
+        if is_64 && i + 1 < MAX_BARS {
+            cfg_write32(cfg + off + 4, hi);
+        }
+        cfg_write32(cfg + off, lo);
+        let decoded = if is_64 {
+            zelqa_pci::bar_base(lo, Some(hi))
+                .ok()
+                .flatten()
+                .zip(zelqa_pci::bar_size(lo_mask, Some(hi_mask)).ok())
+        } else {
+            zelqa_pci::bar_base(lo, None)
+                .ok()
+                .flatten()
+                .zip(zelqa_pci::bar_size(lo_mask, None).ok())
+        };
+        if let Some((base, size)) = decoded
+            && size != 0
+        {
+            bars[i] = Bar {
+                base: base.base,
+                size,
+                io: base.io,
+            };
+        }
+        i += if is_64 { 2 } else { 1 };
+    }
+    cfg_write32(cfg + 0x04, saved_cmd);
+    bars
+}
+
+/// Scans the MCFG-described ECAM space and builds the device table. Returns the
+/// number of PCI functions found.
+pub fn init(acpi: Option<&zelqa_acpi::Acpi<'_, crate::phys::Identity<'_>>>) -> usize {
+    let mut st = DEV.lock();
+    st.count = 0;
+    let Some(acpi) = acpi else {
+        return 0;
+    };
+    let Some(mcfg) = acpi.mcfg() else {
+        crate::kprintln!("pci: ACPI has no valid MCFG table");
+        return 0;
+    };
+    crate::kprintln!("pci: MCFG has {} entries", mcfg.len());
+    for entry in mcfg.entries() {
+        crate::kprintln!(
+            "pci: ECAM base {:#x} segment {} buses {}..={}",
+            entry.base,
+            entry.segment,
+            entry.start_bus,
+            entry.end_bus
+        );
+        let span = (u64::from(entry.end_bus) - u64::from(entry.start_bus) + 1).min(MAX_ECAM_BUSES);
+        for bus_off in 0..span {
+            let bus = entry.start_bus + bus_off as u8;
+            for dev in 0..32u8 {
+                let mut multifunction = false;
+                for func in 0..8u8 {
+                    if func > 0 && !multifunction {
+                        break;
+                    }
+                    let Ok(cfg) = zelqa_pci::ecam_address(&entry, bus, dev, func, 0) else {
+                        continue;
+                    };
+                    let vd = cfg_read32(cfg);
+                    if vd == 0xffff_ffff || vd & 0xffff == 0xffff {
+                        continue;
+                    }
+                    let header = cfg_read32(cfg + 0x0c).to_le_bytes()[3];
+                    if func == 0 {
+                        multifunction = header & 0x80 != 0;
+                    }
+                    let at = st.count;
+                    if at >= MAX_DEVICES {
+                        return at;
+                    }
+                    let class = cfg_read32(cfg + 0x08);
+                    st.devs[at] = Dev {
+                        live: true,
+                        cfg,
+                        segment: entry.segment,
+                        bus,
+                        dev,
+                        func,
+                        vendor: (vd & 0xffff) as u16,
+                        device: (vd >> 16) as u16,
+                        class: (class >> 24) as u8,
+                        subclass: (class >> 16) as u8,
+                        prog_if: (class >> 8) as u8,
+                        bars: probe_bars(cfg),
+                        owner: None,
+                        irq_gate: None,
+                    };
+                    st.count = at + 1;
+                }
+            }
+        }
+    }
+    st.count
+}
+
+/// Number of discovered PCI functions.
+pub fn count() -> usize {
+    DEV.lock().count
+}
+
+/// Fills `out` with the description of device `index` (record layout: vendor
+/// and device ids, address and class bytes, then the six BAR sizes).
+pub fn describe(index: usize, out: &mut [u8; DEV_RECORD_BYTES]) -> bool {
+    let st = DEV.lock();
+    let Some(d) = st.devs.get(index).filter(|d| d.live) else {
+        return false;
+    };
+    out.fill(0);
+    out[0..2].copy_from_slice(&d.vendor.to_le_bytes());
+    out[2..4].copy_from_slice(&d.device.to_le_bytes());
+    out[4] = d.bus;
+    out[5] = d.dev;
+    out[6] = d.func;
+    out[7] = d.class;
+    out[8] = d.subclass;
+    out[9] = d.prog_if;
+    let nbars = d.bars.iter().filter(|b| b.size != 0).count() as u8;
+    out[10] = nbars;
+    out[11] = u8::from(d.owner.is_some());
+    out[12..14].copy_from_slice(&d.segment.to_le_bytes());
+    for (i, b) in d.bars.iter().enumerate() {
+        let at = 16 + i * 8;
+        out[at..at + 8].copy_from_slice(&b.size.to_le_bytes());
+    }
+    true
+}
+
+/// Opens device `index` for `task` if the vendor/device ids match and nobody
+/// else owns it. Enables memory decode and bus mastering.
+pub fn open(task: u32, index: usize, vendor: u16, device: u16) -> Result<u32, u64> {
+    let mut st = DEV.lock();
+    let Some(d) = st.devs.get_mut(index).filter(|d| d.live) else {
+        return Err(ERR_NOT_FOUND);
+    };
+    if d.vendor != vendor || d.device != device {
+        return Err(ERR_NOT_FOUND);
+    }
+    if d.owner.is_some() {
+        return Err(ERR_BUSY);
+    }
+    d.owner = Some(task);
+    let cfg = d.cfg;
+    drop(st);
+    // Enable memory space and bus mastering so the driver can map BARs and do DMA.
+    let cmd = cfg_read32(cfg + 0x04) & 0xffff;
+    cfg_write32(cfg + 0x04, cmd | (1 << 1) | (1 << 2));
+    Ok(index as u32)
+}
+
+/// Drops ownership and the IRQ binding of device `index` when its last handle
+/// is closed. Returns the bound Gate object id so the caller can release it.
+pub fn release_device(index: usize) -> Option<u32> {
+    let mut st = DEV.lock();
+    let d = st.devs.get_mut(index)?;
+    if !d.live {
+        return None;
+    }
+    d.owner = None;
+    d.irq_gate.take()
+}
+
+/// Maps BAR `bar` of device `index` into `space` for `task`. Returns the
+/// user virtual address of the window.
+pub fn map_bar(task: u32, space: usize, index: usize, bar: usize) -> Result<u64, u64> {
+    if bar >= MAX_BARS {
+        return Err(ERR_FAULT);
+    }
+    let mut st = DEV.lock();
+    let Some(d) = st.devs.get(index).filter(|d| d.live) else {
+        return Err(ERR_NOT_FOUND);
+    };
+    if d.owner != Some(task) {
+        return Err(ERR_DENIED);
+    }
+    let b = d.bars[bar];
+    if b.size == 0 {
+        return Err(ERR_FAULT);
+    }
+    if b.io {
+        return Err(ERR_DENIED);
+    }
+    let size = b.size.div_ceil(PAGE_4K) * PAGE_4K;
+    let ta = st.allocs.get_mut(task as usize).ok_or(ERR_BAD_HANDLE)?;
+    let va = ta.next_va;
+    let end = va.checked_add(size).ok_or(ERR_NOMEM)?;
+    if va < EXTRA_VA_BASE || end > EXTRA_VA_LIMIT {
+        return Err(ERR_NOMEM);
+    }
+    let slot = ta.maps.iter().position(|m| !m.live).ok_or(ERR_NOMEM)?;
+    drop(st);
+    let flags = Flags {
+        write: true,
+        execute: false,
+        user: true,
+        device: true,
+    };
+    let pages = size / PAGE_4K;
+    for i in 0..pages {
+        if paging::map_user_space(
+            space,
+            va + i * PAGE_4K,
+            b.base + i * PAGE_4K,
+            PAGE_4K,
+            flags,
+        )
+        .is_err()
+        {
+            for j in 0..i {
+                let _ = paging::unmap_user_page(space, va + j * PAGE_4K);
+            }
+            return Err(ERR_NOMEM);
+        }
+    }
+    let mut st = DEV.lock();
+    if let Some(ta) = st.allocs.get_mut(task as usize) {
+        ta.maps[slot] = Map {
+            live: true,
+            va,
+            size,
+            dma_pa: 0,
+            dma_pages: 0,
+        };
+        ta.next_va = end;
+    }
+    Ok(va)
+}
+
+/// Allocates `pages` physically contiguous zeroed frames, maps them into
+/// `space` and returns `(user_va, physical_address)`.
+pub fn alloc_dma(task: u32, space: usize, pages: u64) -> Result<(u64, u64), u64> {
+    if pages == 0 || pages > MAX_DMA_PAGES {
+        return Err(ERR_TOO_BIG);
+    }
+    let bytes = pages * PAGE_4K;
+    let mut st = DEV.lock();
+    let ta = st.allocs.get_mut(task as usize).ok_or(ERR_BAD_HANDLE)?;
+    let va = ta.next_va;
+    let end = va.checked_add(bytes).ok_or(ERR_NOMEM)?;
+    if va < EXTRA_VA_BASE || end > EXTRA_VA_LIMIT {
+        return Err(ERR_NOMEM);
+    }
+    let slot = ta.maps.iter().position(|m| !m.live).ok_or(ERR_NOMEM)?;
+    drop(st);
+    let pa = memory::alloc_contiguous(pages as usize).ok_or(ERR_NOMEM)?;
+    for i in 0..pages {
+        if paging::map_user_space(
+            space,
+            va + i * PAGE_4K,
+            pa + i * PAGE_4K,
+            PAGE_4K,
+            Flags::USER_DATA,
+        )
+        .is_err()
+        {
+            for j in 0..i {
+                let _ = paging::unmap_user_page(space, va + j * PAGE_4K);
+            }
+            memory::free_contiguous(pa, pages as usize);
+            return Err(ERR_NOMEM);
+        }
+    }
+    let mut st = DEV.lock();
+    if let Some(ta) = st.allocs.get_mut(task as usize) {
+        ta.maps[slot] = Map {
+            live: true,
+            va,
+            size: bytes,
+            dma_pa: pa,
+            dma_pages: pages,
+        };
+        ta.next_va = end;
+    }
+    Ok((va, pa))
+}
+
+/// Unmaps one mapping of `task` by its user address and frees its DMA frames,
+/// used when a later syscall step fails after the mapping was installed.
+pub fn free_map(task: u32, space: usize, va: u64) {
+    let mut m = EMPTY_MAP;
+    {
+        let mut st = DEV.lock();
+        let Some(ta) = st.allocs.get_mut(task as usize) else {
+            return;
+        };
+        if let Some(slot) = ta.maps.iter_mut().find(|m| m.live && m.va == va) {
+            m = *slot;
+            *slot = EMPTY_MAP;
+        }
+    }
+    if !m.live {
+        return;
+    }
+    for i in 0..(m.size / PAGE_4K) {
+        let _ = paging::unmap_user_page(space, m.va + i * PAGE_4K);
+    }
+    if m.dma_pa != 0 && m.dma_pages != 0 {
+        memory::free_contiguous(m.dma_pa, m.dma_pages as usize);
+    }
+}
+
+/// Binds device `index`'s interrupt to Gate object `gate`. Returns the previous
+/// binding, if any (the caller refuses a second binding).
+pub fn bind_irq(task: u32, index: usize, gate: u32) -> Result<(), u64> {
+    let mut st = DEV.lock();
+    let Some(d) = st.devs.get_mut(index).filter(|d| d.live) else {
+        return Err(ERR_NOT_FOUND);
+    };
+    if d.owner != Some(task) {
+        return Err(ERR_DENIED);
+    }
+    if d.irq_gate.is_some() {
+        return Err(ERR_BUSY);
+    }
+    d.irq_gate = Some(gate);
+    Ok(())
+}
+
+/// Delivers one interrupt event for device `index` through its bound Gate.
+/// Called by the kernel's interrupt paths (and by tests).
+pub fn fire_irq(index: usize) -> bool {
+    let gate = {
+        let st = DEV.lock();
+        match st.devs.get(index).filter(|d| d.live) {
+            Some(d) => d.irq_gate,
+            None => None,
+        }
+    };
+    match gate {
+        Some(g) => crate::ipc::deliver_device_irq(g, index as u32),
+        None => false,
+    }
+}
+
+/// Gate ids that must lose a reference when a Task ends.
+pub struct Cleanup {
+    pub gates: [Option<u32>; MAX_DEVICES],
+    pub n: usize,
+}
+
+/// Releases every device owned by `task`, unmaps its MMIO and DMA windows and
+/// frees its DMA frames. Returns the Gate ids whose references the caller must
+/// drop (M7 T4).
+pub fn cleanup_task(task: u32, space: usize) -> Cleanup {
+    let mut out = Cleanup {
+        gates: [None; MAX_DEVICES],
+        n: 0,
+    };
+    let mut maps = [EMPTY_MAP; MAX_TASK_MAPS];
+    let mut reset = false;
+    {
+        let mut st = DEV.lock();
+        let n = st.count;
+        for d in st.devs.iter_mut().take(n) {
+            if d.live && d.owner == Some(task) {
+                d.owner = None;
+                if let Some(g) = d.irq_gate.take()
+                    && out.n < out.gates.len()
+                {
+                    out.gates[out.n] = Some(g);
+                    out.n += 1;
+                }
+            }
+        }
+        if let Some(ta) = st.allocs.get_mut(task as usize) {
+            maps = ta.maps;
+            ta.maps = [EMPTY_MAP; MAX_TASK_MAPS];
+            ta.next_va = EXTRA_VA_BASE;
+            reset = true;
+        }
+    }
+    if !reset {
+        return out;
+    }
+    for m in maps {
+        if !m.live {
+            continue;
+        }
+        let pages = m.size / PAGE_4K;
+        for i in 0..pages {
+            let _ = paging::unmap_user_page(space, m.va + i * PAGE_4K);
+        }
+        if m.dma_pa != 0 && m.dma_pages != 0 {
+            memory::free_contiguous(m.dma_pa, m.dma_pages as usize);
+        }
+    }
+    out
+}

@@ -411,6 +411,14 @@ pub fn firmware_devices(
         {
             dev.push(h.address.address, HPET_SIZE)?;
         }
+        // PCIe ECAM: map the first buses of every MCFG entry so the kernel can
+        // read config space for device discovery (M7 T3).
+        if let Some(mcfg) = acpi.mcfg() {
+            for e in mcfg.entries() {
+                let buses = (u64::from(e.end_bus) - u64::from(e.start_bus) + 1).min(16);
+                dev.push(e.base, buses << 20)?;
+            }
+        }
     }
     if bi.device_tree != 0
         && let Some(header) = mem.read(bi.device_tree, 40)
@@ -1206,6 +1214,24 @@ pub fn activate(space: usize) {
     }
     crate::arch::switch_address_space(root);
     CURRENT[cpu].store(space, core::sync::atomic::Ordering::Release);
+}
+
+/// Flags of the leaf that maps `va` in `space`, by a software walk.
+pub fn space_flags(space: usize, va: u64) -> Option<Flags> {
+    if space == 0 {
+        let guard = OWN_TABLES.lock();
+        return guard
+            .as_ref()
+            .and_then(|t| t.low.translate(va))
+            .map(|t| t.flags);
+    }
+    let spaces = SPACES.lock();
+    spaces
+        .slots
+        .get(space - 1)
+        .and_then(|s| s.as_ref())
+        .and_then(|m| m.translate(va))
+        .map(|t| t.flags)
 }
 
 /// Whether `va` is a leaf in `space` (software walk, not the hardware TLB).

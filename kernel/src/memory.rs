@@ -6,6 +6,7 @@
 //! `GlobalAlloc` sits on this heap, so `alloc::vec::Vec` works once `init` has returned.
 
 use crate::kprintln;
+use crate::paging;
 use crate::phys;
 use crate::sync::SpinLock;
 use core::alloc::{GlobalAlloc, Layout};
@@ -102,6 +103,24 @@ pub fn alloc_raw_frame() -> Option<u64> {
 /// Returns a frame obtained from [`alloc_raw_frame`] to the allocator.
 pub fn free_raw_frame(pa: u64) {
     let _ = with_heap(|h| h.frames_mut().free(pa));
+}
+
+/// Allocates `count` physically contiguous, zeroed frames (M7 DMA).
+pub fn alloc_contiguous(count: usize) -> Option<u64> {
+    if count == 0 {
+        return None;
+    }
+    let pa = with_heap(|h| h.frames_mut().alloc_run(count as u64).ok())??;
+    // SAFETY: the run is unused and covered by `kpa` in the active kernel map.
+    unsafe { core::ptr::write_bytes(paging::kpa(pa) as *mut u8, 0, count * FRAME_SIZE as usize) };
+    Some(pa)
+}
+
+/// Returns a contiguous run from [`alloc_contiguous`] to the allocator.
+pub fn free_contiguous(pa: u64, count: usize) {
+    if count > 0 {
+        let _ = with_heap(|h| h.frames_mut().free_run(pa, count as u64));
+    }
 }
 
 /// The flattened device tree, if the loader passed a readable blob.

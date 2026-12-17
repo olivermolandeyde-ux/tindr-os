@@ -24,6 +24,10 @@ pub const MAP: u32 = 1 << 4;
 pub const READ: u32 = 1 << 5;
 /// Write the bytes of a shared-memory object.
 pub const WRITE: u32 = 1 << 6;
+/// Map a device BAR window into this Task's address space (M7).
+pub const MMIO: u32 = 1 << 7;
+/// Bind a device interrupt to a Gate (M7).
+pub const IRQ: u32 = 1 << 8;
 
 /// Slots in one Task's table.
 pub const MAX_SLOTS: usize = 32;
@@ -31,12 +35,15 @@ pub const MAX_SLOTS: usize = 32;
 pub const MAX_GATES: u32 = 4;
 /// Shared-memory bytes one Task may create.
 pub const MAX_MEMORY: u64 = 64 * 1024;
+/// DMA bytes one Task may have allocated at once.
+pub const MAX_DMA: u64 = 2 * 1024 * 1024;
 
 /// What a handle refers to. The kernel owns the object; the ledger only names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObjectKind {
     Gate,
     Memory,
+    Device,
 }
 
 /// A kernel object named by a handle.
@@ -62,7 +69,7 @@ impl Rights {
         }
     }
 
-    pub const ALL: Self = Self(SEND | RECV | REPLY | GRANT | MAP | READ | WRITE);
+    pub const ALL: Self = Self(SEND | RECV | REPLY | GRANT | MAP | READ | WRITE | MMIO | IRQ);
 
     pub const fn bits(self) -> u32 {
         self.0
@@ -167,6 +174,7 @@ pub struct Ledger {
     slots: [Slot; MAX_SLOTS],
     gates: u32,
     memory: u64,
+    dma: u64,
 }
 
 impl Default for Ledger {
@@ -181,6 +189,7 @@ impl Ledger {
             slots: [Slot::empty(); MAX_SLOTS],
             gates: 0,
             memory: 0,
+            dma: 0,
         }
     }
 
@@ -190,6 +199,10 @@ impl Ledger {
 
     pub const fn memory_bytes(&self) -> u64 {
         self.memory
+    }
+
+    pub const fn dma_bytes(&self) -> u64 {
+        self.dma
     }
 
     /// How many handles are live.
@@ -296,6 +309,21 @@ impl Ledger {
         Ok(())
     }
 
+    /// Gives back `bytes` of DMA budget.
+    pub fn refund_dma(&mut self, bytes: u64) {
+        self.dma = self.dma.saturating_sub(bytes);
+    }
+
+    /// Counts `bytes` of physically contiguous DMA memory against the budget.
+    pub fn charge_dma(&mut self, bytes: u64) -> Result<(), Error> {
+        let next = self.dma.saturating_add(bytes);
+        if bytes == 0 || next > MAX_DMA {
+            return Err(Error::Exhausted);
+        }
+        self.dma = next;
+        Ok(())
+    }
+
     fn index(&self, handle: Handle) -> Result<usize, Error> {
         if handle.is_null() {
             return Err(Error::BadHandle);
@@ -393,6 +421,11 @@ mod tests {
         ledger.charge_gate().unwrap();
         ledger.refund_memory(MAX_MEMORY);
         ledger.charge_memory(4096).unwrap();
+        ledger.charge_dma(4096).unwrap();
+        assert_eq!(ledger.charge_dma(MAX_DMA), Err(Error::Exhausted));
+        ledger.refund_dma(4096);
+        ledger.charge_dma(MAX_DMA).unwrap();
+        assert_eq!(ledger.dma_bytes(), MAX_DMA);
         assert!(ledger.has_room());
         assert_eq!(ledger.live_handles(), 0);
     }

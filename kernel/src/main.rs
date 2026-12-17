@@ -10,6 +10,7 @@ extern crate alloc;
 
 mod arch;
 mod checks;
+mod devices;
 mod ipc;
 mod log;
 mod memory;
@@ -233,6 +234,12 @@ fn dispatch(bi: &BootInfo) -> ! {
         .and_then(|a| a.console_uart())
         .or_else(|| dt_console(bi, &mem));
 
+    // M7 T3: build the PCI device table from the ACPI MCFG table and ECAM.
+    let found = devices::init(acpi.as_ref());
+    if acpi.is_some() {
+        kprintln!("pci: {found} device functions from MCFG/ECAM");
+    }
+
     let timer = time::init(bi, acpi.as_ref(), &mem);
     if timer.is_ok()
         && let Err(why) = smp::init(bi, acpi.as_ref(), &mem)
@@ -291,6 +298,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("c-program") => report("c-program", weave::test_c()),
         Some("rust-program") => report("rust-program", weave::test_rust()),
         Some("hearth") => report("hearth", weave::test_hearth()),
+        Some("devices") => report("devices", ipc::test_devices()),
         Some("fp") => report("fp", weave::test_fp()),
         Some("guard") => report("guard", weave::test_guard()),
         Some("idle") => report("idle", weave::test_idle()),

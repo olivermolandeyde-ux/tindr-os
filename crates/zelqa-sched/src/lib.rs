@@ -69,6 +69,12 @@ pub const SYS_HEAP_GROW: u64 = 16;
 pub const SYS_INITRD_LIST: u64 = 17;
 pub const SYS_INITRD_READ: u64 = 18;
 pub const SYS_SPAWN: u64 = 19;
+/// M7 syscalls: device enumeration, opening, MMIO, IRQ binding and DMA (D90).
+pub const SYS_DEV_LIST: u64 = 20;
+pub const SYS_DEV_OPEN: u64 = 21;
+pub const SYS_DEV_MMIO: u64 = 22;
+pub const SYS_DEV_IRQ: u64 = 23;
+pub const SYS_DMA_ALLOC: u64 = 24;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -191,6 +197,11 @@ pub enum Syscall {
     InitrdList,
     InitrdRead,
     Spawn,
+    DevList,
+    DevOpen,
+    DevMmio,
+    DevIrq,
+    DmaAlloc,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -215,6 +226,11 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_INITRD_LIST => Some(Syscall::InitrdList),
         SYS_INITRD_READ => Some(Syscall::InitrdRead),
         SYS_SPAWN => Some(Syscall::Spawn),
+        SYS_DEV_LIST => Some(Syscall::DevList),
+        SYS_DEV_OPEN => Some(Syscall::DevOpen),
+        SYS_DEV_MMIO => Some(Syscall::DevMmio),
+        SYS_DEV_IRQ => Some(Syscall::DevIrq),
+        SYS_DMA_ALLOC => Some(Syscall::DmaAlloc),
         _ => None,
     }
 }
@@ -548,6 +564,11 @@ mod tests {
         assert_eq!(classify(SYS_INITRD_LIST), Some(Syscall::InitrdList));
         assert_eq!(classify(SYS_INITRD_READ), Some(Syscall::InitrdRead));
         assert_eq!(classify(SYS_SPAWN), Some(Syscall::Spawn));
+        assert_eq!(classify(SYS_DEV_LIST), Some(Syscall::DevList));
+        assert_eq!(classify(SYS_DEV_OPEN), Some(Syscall::DevOpen));
+        assert_eq!(classify(SYS_DEV_MMIO), Some(Syscall::DevMmio));
+        assert_eq!(classify(SYS_DEV_IRQ), Some(Syscall::DevIrq));
+        assert_eq!(classify(SYS_DMA_ALLOC), Some(Syscall::DmaAlloc));
         assert_eq!(classify(13), None);
         assert_eq!(classify(99), None);
         assert_eq!(ERR_DENIED, u64::MAX - 2);

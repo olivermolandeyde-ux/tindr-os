@@ -378,6 +378,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "devices",
+        payload: Payload::Zelqa {
+            cmdline: "test=devices",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "elf",
         payload: Payload::Zelqa {
             cmdline: "test=elf",

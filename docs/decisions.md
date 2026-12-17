@@ -1148,3 +1148,17 @@ pending (D80). `qemu:tlb` adds a concurrent round: CPU 0 masks its interrupts,
 wakes CPU 1 into `shootdown_tlb`, then calls `shootdown_tlb` itself; both must
 finish. The test also now requires four CPUs, and `qemu:smp` requires exactly
 four (the QEMU configuration has four vCPUs).
+
+## 2026-12-17 D90: Device handles, MMIO window and DMA budget
+The kernel owns one `Dev` per PCI function discovered from MCFG/ECAM; only
+the first 16 buses of each MCFG entry are mapped and scanned (firmware on the
+supported machines keeps all devices on the root bus). A Task claims a device
+through `SYS_DEV_OPEN` with the expected vendor/device ids; a second open is
+`ERR_BUSY`. The Device handle carries `MMIO` and `IRQ` rights; closing it or
+ending the Task releases ownership and the IRQ Gate. BAR windows and DMA runs
+are mapped in the tail of the 16 MiB user span above the 8 MiB heap
+(`USER_BASE + 0xC0_0000 .. USER_BASE + 0x100_0000`); BAR pages use
+`user + device` flags, DMA pages are normal user data and capped at 2 MiB per
+Task through the Ledger. Interrupt events are 8 bytes (device u32, sequence
+u32) sent on the bound Gate; drivers poll when a device does not route its
+interrupt through the Gate yet.

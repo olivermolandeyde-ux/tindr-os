@@ -7,12 +7,15 @@
 //! The Registry binds a UTF-8 name to a capability so a Task can obtain a handle
 //! it was not born with (D55–D60).
 
+use crate::devices;
 use crate::paging::{self, USER_BASE};
 use crate::sync::IrqSpinLock;
+use core::sync::atomic::{AtomicU32, Ordering};
 use zelqa_elf::{Elf, Machine};
 use zelqa_gate::{Gate, MSG_BYTES, Message};
 use zelqa_ledger::{
-    self, GRANT, Handle, Ledger, MAP, ObjectId, ObjectKind, READ, RECV, REPLY, Rights, SEND, WRITE,
+    self, GRANT, Handle, IRQ, Ledger, MAP, MMIO, ObjectId, ObjectKind, READ, RECV, REPLY, Rights,
+    SEND, WRITE,
 };
 use zelqa_paging::{Flags, PAGE_4K};
 use zelqa_registry::Registry;
@@ -22,9 +25,10 @@ use zelqa_sched::{
     OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B, OP_COPY, OP_COPY_B, OP_DENIED,
     OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD, OP_KEEP_BUSY, OP_KEEP_DENY,
     OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_PING, OP_PONG, OP_WAKE, OP_XFER_A,
-    OP_XFER_B, SYS_CALL, SYS_CLOSE, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST,
-    SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER,
-    SYS_REPLY, SYS_SEND, SYS_SPAWN, TASK_EVENT_BYTES, TaskEvent,
+    OP_XFER_B, SYS_CALL, SYS_CLOSE, SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN,
+    SYS_DMA_ALLOC, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST, SYS_INITRD_READ,
+    SYS_MEM_CREATE, SYS_MEM_MAP, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND,
+    SYS_SPAWN, TASK_EVENT_BYTES, TaskEvent,
 };
 
 const MAX_TASKS: usize = 8;
@@ -536,6 +540,8 @@ fn retain(world: &mut World, kind: ObjectKind, id: u32) {
         ObjectKind::Memory => {
             world.mems[id as usize].refs = world.mems[id as usize].refs.saturating_add(1)
         }
+        // Device ownership is tracked by the device table, not by a refcount.
+        ObjectKind::Device => {}
     }
 }
 
@@ -588,6 +594,12 @@ fn release(world: &mut World, kind: ObjectKind, id: u32) {
                 {
                     task.ledger.refund_memory(bytes);
                 }
+            }
+        }
+        // Closing the last device handle drops ownership and the IRQ binding.
+        ObjectKind::Device => {
+            if let Some(gate) = devices::release_device(id as usize) {
+                release(world, ObjectKind::Gate, gate);
             }
         }
     }
@@ -1524,6 +1536,13 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
             return;
         }
         let name = t.name;
+        // M7 T4: free device ownership, IRQ bindings, MMIO and DMA before the
+        // end event reaches the supervisor, so a new instance can open the device.
+        let space = w.tasks[task as usize].space;
+        let cleanup = devices::cleanup_task(task, space);
+        for gid in cleanup.gates.into_iter().flatten() {
+            release(&mut w, ObjectKind::Gate, gid);
+        }
         let supervisor = w.tasks[task as usize].supervisor.take();
         let phase = w.score.phase;
         let is_hearth = name == "system/hearth.elf";
@@ -2120,6 +2139,11 @@ fn dispatch(
         SYS_INITRD_LIST => sys_initrd_list(world, a0, a1, a2),
         SYS_INITRD_READ => sys_initrd_read(world, a0, a1, a2, a3),
         SYS_SPAWN => return sys_spawn(world, task, a0, a1, a2, a3),
+        SYS_DEV_LIST => sys_dev_list(world, a0, a1, a2),
+        SYS_DEV_OPEN => sys_dev_open(world, task, a0, a1, a2),
+        SYS_DEV_MMIO => sys_dev_mmio(world, task, a0, a1),
+        SYS_DEV_IRQ => sys_dev_irq(world, task, a0, a1),
+        SYS_DMA_ALLOC => sys_dma_alloc(world, task, a0, a1),
         _ => ERR_UNKNOWN,
     };
     Outcome::Done(rc)
@@ -2302,6 +2326,183 @@ fn sys_mem_map(world: &mut World, task: u32, handle: u64, va: u64) -> u64 {
         }
     }
     0
+}
+
+/// Sequence number carried by device interrupt events.
+static IRQ_SEQ: AtomicU32 = AtomicU32::new(1);
+
+/// Sends one 8-byte interrupt event (`device` u32, sequence u32) on `gate` and
+/// wakes a waiting receiver. Called by the kernel's device interrupt paths.
+pub fn deliver_device_irq(gate: u32, device: u32) -> bool {
+    let seq = IRQ_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut wake = None;
+    let sent = {
+        let mut w = IPC.lock();
+        match w.gates.get_mut(gate as usize).filter(|g| g.live) {
+            Some(g) => {
+                let mut msg = Message {
+                    bytes: [0u8; MSG_BYTES],
+                    len: 8,
+                    extra: None,
+                    call: false,
+                };
+                msg.bytes[0..4].copy_from_slice(&device.to_le_bytes());
+                msg.bytes[4..8].copy_from_slice(&seq.to_le_bytes());
+                if g.inner.send(msg).is_ok() {
+                    wake = g.recv_waiter.take();
+                    true
+                } else {
+                    false
+                }
+            }
+            None => false,
+        }
+    };
+    if let Some(id) = wake {
+        crate::weave::wake(id);
+    }
+    sent
+}
+
+/// `SYS_DEV_LIST`: writes the 64-byte description of PCI function `index`.
+fn sys_dev_list(world: &mut World, index: u64, ptr: u64, cap: u64) -> u64 {
+    let _ = world;
+    if cap < devices::DEV_RECORD_BYTES as u64 {
+        return ERR_TOO_BIG;
+    }
+    let mut rec = [0u8; devices::DEV_RECORD_BYTES];
+    if !devices::describe(index as usize, &mut rec) {
+        return ERR_NOT_FOUND;
+    }
+    match copy_to_user(ptr, &rec) {
+        Ok(()) => rec.len() as u64,
+        Err(rc) => rc,
+    }
+}
+
+/// `SYS_DEV_OPEN`: claims PCI function `index` after checking vendor and device.
+fn sys_dev_open(world: &mut World, task: u32, index: u64, vendor: u64, device: u64) -> u64 {
+    if index >= devices::count() as u64 {
+        return ERR_NOT_FOUND;
+    }
+    if vendor > u16::MAX as u64 || device > u16::MAX as u64 {
+        return ERR_NOT_FOUND;
+    }
+    let idx = match devices::open(task, index as usize, vendor as u16, device as u16) {
+        Ok(i) => i,
+        Err(rc) => return rc,
+    };
+    match mint(
+        world,
+        task,
+        ObjectId {
+            kind: ObjectKind::Device,
+            id: idx,
+        },
+        MMIO | IRQ,
+    ) {
+        Ok(h) => h,
+        Err(_) => {
+            let _ = devices::release_device(idx as usize);
+            ERR_NOMEM
+        }
+    }
+}
+
+/// `SYS_DEV_MMIO`: maps one BAR of an opened device into the calling Task.
+fn sys_dev_mmio(world: &mut World, task: u32, handle: u64, bar: u64) -> u64 {
+    let (object, _) = match world.tasks[task as usize]
+        .ledger
+        .lookup(Handle::from_raw(handle), rights(MMIO))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            if e == zelqa_ledger::Error::Denied {
+                note_denied(world);
+            }
+            return ledger_err(e);
+        }
+    };
+    if object.kind != ObjectKind::Device {
+        return ERR_BAD_HANDLE;
+    }
+    let Some(space) = world
+        .tasks
+        .get(task as usize)
+        .filter(|t| t.live)
+        .map(|t| t.space)
+    else {
+        return ERR_BAD_HANDLE;
+    };
+    if bar > usize::MAX as u64 {
+        return ERR_FAULT;
+    }
+    match devices::map_bar(task, space, object.id as usize, bar as usize) {
+        Ok(va) => va,
+        Err(rc) => rc,
+    }
+}
+
+/// `SYS_DEV_IRQ`: binds the device's interrupt to a Gate the Task can receive on.
+fn sys_dev_irq(world: &mut World, task: u32, handle: u64, gate_handle: u64) -> u64 {
+    let (object, _) = match world.tasks[task as usize]
+        .ledger
+        .lookup(Handle::from_raw(handle), rights(IRQ))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            if e == zelqa_ledger::Error::Denied {
+                note_denied(world);
+            }
+            return ledger_err(e);
+        }
+    };
+    if object.kind != ObjectKind::Device {
+        return ERR_BAD_HANDLE;
+    }
+    let gate = match gate_index(world, task, gate_handle, RECV) {
+        Ok(g) => g as u32,
+        Err(rc) => {
+            if rc == ERR_DENIED {
+                note_denied(world);
+            }
+            return rc;
+        }
+    };
+    if let Err(rc) = devices::bind_irq(task, object.id as usize, gate) {
+        return rc;
+    }
+    retain(world, ObjectKind::Gate, gate);
+    0
+}
+
+/// `SYS_DMA_ALLOC`: contiguous zeroed DMA pages mapped into the Task. Returns
+/// the user address and stores the device-visible physical address at `out_ptr`.
+fn sys_dma_alloc(world: &mut World, task: u32, pages: u64, out_ptr: u64) -> u64 {
+    if out_ptr == 0 || !paging::user_writable(out_ptr, 8) {
+        return ERR_FAULT;
+    }
+    if pages == 0 || pages > devices::MAX_DMA_PAGES {
+        return ERR_TOO_BIG;
+    }
+    let bytes = pages * PAGE_4K;
+    if world.tasks[task as usize].ledger.charge_dma(bytes).is_err() {
+        return ERR_NOMEM;
+    }
+    let space = world.tasks[task as usize].space;
+    let (va, pa) = match devices::alloc_dma(task, space, pages) {
+        Ok(v) => v,
+        Err(rc) => {
+            world.tasks[task as usize].ledger.refund_dma(bytes);
+            return rc;
+        }
+    };
+    if let Err(rc) = write_u64_user(out_ptr, pa) {
+        devices::free_map(task, space, va);
+        world.tasks[task as usize].ledger.refund_dma(bytes);
+        return rc;
+    }
+    va
 }
 
 fn sys_close(world: &mut World, task: u32, handle: u64) -> u64 {
@@ -2758,4 +2959,169 @@ fn sys_reply(
     }
     push_wake(wakes, nw, caller);
     Outcome::Done(len)
+}
+
+/// M7 T3/T4 kernel test: discovers the PCI function of the QEMU ESP disk,
+/// checks owner isolation, BAR mapping flags, DMA allocation and IRQ-to-Gate
+/// delivery, then proves cleanup releases everything for the next Task.
+pub fn test_devices() -> Result<(), &'static str> {
+    let n = devices::count();
+    if n == 0 {
+        return Err("no PCI function was discovered from MCFG/ECAM");
+    }
+    let mut found = None;
+    for i in 0..n {
+        let mut rec = [0u8; devices::DEV_RECORD_BYTES];
+        if !devices::describe(i, &mut rec) {
+            continue;
+        }
+        let vendor = u16::from_le_bytes([rec[0], rec[1]]);
+        let device = u16::from_le_bytes([rec[2], rec[3]]);
+        if vendor == 0x1af4 && device != 0 {
+            found = Some((i, vendor, device));
+            break;
+        }
+    }
+    let (idx, vendor, device) = found.ok_or("no virtio PCI function was found")?;
+    let mut rec = [0u8; devices::DEV_RECORD_BYTES];
+    if !devices::describe(idx, &mut rec) {
+        return Err("device description failed");
+    }
+    if rec[10] == 0 {
+        return Err("the virtio function has no BARs");
+    }
+    // Ownership: one Task at a time, and the expected ids must match.
+    let _ = devices::release_device(idx);
+    devices::open(1, idx, vendor, device).map_err(|_| "own device open failed")?;
+    if devices::open(2, idx, vendor, device) != Err(ERR_BUSY) {
+        devices::cleanup_task(1, 0);
+        return Err("a second Task opened a device another Task owns");
+    }
+    if devices::open(1, idx, vendor, device) != Err(ERR_BUSY) {
+        devices::cleanup_task(1, 0);
+        return Err("a Task opened the same device twice");
+    }
+    if devices::open(2, idx, vendor ^ 1, device) != Err(ERR_NOT_FOUND) {
+        devices::cleanup_task(1, 0);
+        return Err("a wrong vendor id was accepted");
+    }
+    if devices::open(2, idx, vendor, device ^ 1) != Err(ERR_NOT_FOUND) {
+        devices::cleanup_task(1, 0);
+        return Err("a wrong device id was accepted");
+    }
+    // Map the first memory BAR into the kernel's user area (space 0).
+    let mut mapped = None;
+    for bar in 0..devices::MAX_BARS {
+        let at = 16 + bar * 8;
+        let size = u64::from_le_bytes([
+            rec[at],
+            rec[at + 1],
+            rec[at + 2],
+            rec[at + 3],
+            rec[at + 4],
+            rec[at + 5],
+            rec[at + 6],
+            rec[at + 7],
+        ]);
+        if size == 0 {
+            continue;
+        }
+        if let Ok(va) = devices::map_bar(1, 0, idx, bar) {
+            mapped = Some(va);
+            break;
+        }
+    }
+    let Some(va) = mapped else {
+        devices::cleanup_task(1, 0);
+        return Err("no memory BAR could be mapped");
+    };
+    let Some(flags) = paging::space_flags(0, va) else {
+        devices::cleanup_task(1, 0);
+        return Err("the mapped BAR is not in the page tables");
+    };
+    if !flags.user || !flags.device || flags.execute || !flags.write {
+        devices::cleanup_task(1, 0);
+        return Err("a device BAR was not mapped as writable user device memory");
+    }
+    if devices::map_bar(2, 0, idx, 0) != Err(ERR_DENIED) {
+        devices::cleanup_task(1, 0);
+        return Err("a non-owner Task mapped another Task's device BAR");
+    }
+    let c = devices::cleanup_task(1, 0);
+    if c.n != 0 {
+        return Err("cleanup reported an IRQ gate that was never bound");
+    }
+    if paging::space_mapped(0, va) {
+        return Err("cleanup left a device BAR mapped");
+    }
+    devices::open(2, idx, vendor, device)
+        .map_err(|_| "a device could not be reopened after cleanup")?;
+    // DMA: contiguous zeroed frames, mapped user data, freed by cleanup.
+    let (dva, pa) = devices::alloc_dma(2, 0, 2).map_err(|_| "DMA allocation failed")?;
+    if pa == 0 || !pa.is_multiple_of(PAGE_4K) {
+        devices::cleanup_task(2, 0);
+        return Err("DMA physical address is not page aligned");
+    }
+    // SAFETY: `pa` is a DMA frame just allocated and covered by `kpa`.
+    let first = unsafe { core::ptr::read_volatile(paging::kpa(pa) as *const u64) };
+    // SAFETY: the second page belongs to the same contiguous DMA run.
+    let second = unsafe { core::ptr::read_volatile(paging::kpa(pa + PAGE_4K) as *const u64) };
+    if first != 0 || second != 0 {
+        devices::cleanup_task(2, 0);
+        return Err("DMA pages were not zeroed");
+    }
+    let Some(dflags) = paging::space_flags(0, dva) else {
+        devices::cleanup_task(2, 0);
+        return Err("DMA pages are not mapped");
+    };
+    if !dflags.user || dflags.device || !dflags.write || dflags.execute {
+        devices::cleanup_task(2, 0);
+        return Err("DMA pages are not writable user normal memory");
+    }
+    // IRQ: bind a real Gate, fire, receive the 8-byte event, then clean up.
+    let gate = {
+        let mut w = IPC.lock();
+        let gate = alloc_gate(&mut w).map_err(|_| "no free gate for the IRQ test")?;
+        w.gates[gate as usize].refs = 1;
+        gate
+    };
+    devices::bind_irq(2, idx, gate).map_err(|_| "binding the IRQ gate failed")?;
+    if devices::bind_irq(2, idx, gate) != Err(ERR_BUSY) {
+        devices::cleanup_task(2, 0);
+        return Err("a second IRQ binding was accepted");
+    }
+    if !devices::fire_irq(idx) {
+        devices::cleanup_task(2, 0);
+        return Err("the device IRQ event was not delivered");
+    }
+    {
+        let mut w = IPC.lock();
+        let Some(msg) = w.gates[gate as usize].inner.recv().ok() else {
+            devices::cleanup_task(2, 0);
+            return Err("the IRQ event did not arrive on the Gate");
+        };
+        let from = u32::from_le_bytes([msg.bytes[0], msg.bytes[1], msg.bytes[2], msg.bytes[3]]);
+        if msg.len != 8 || from != idx as u32 {
+            devices::cleanup_task(2, 0);
+            return Err("the IRQ event carried the wrong device");
+        }
+    }
+    let cleanup = devices::cleanup_task(2, 0);
+    if paging::space_mapped(0, dva) {
+        return Err("cleanup left DMA pages mapped");
+    }
+    if cleanup.n != 1 || cleanup.gates[0] != Some(gate) {
+        return Err("cleanup did not return the bound IRQ gate");
+    }
+    {
+        let mut w = IPC.lock();
+        release(&mut w, ObjectKind::Gate, gate);
+        if w.gates[gate as usize].refs != 0 {
+            return Err("the IRQ gate was not released");
+        }
+    }
+    crate::kprintln!(
+        "devices: {n} functions, virtio {vendor:04x}:{device:04x}, BAR, DMA and IRQ gates work"
+    );
+    Ok(())
 }

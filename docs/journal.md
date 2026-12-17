@@ -140,3 +140,32 @@
   manglende tabell; fuzzen kaller også `mcfg()`. `cargo xtask check` er grønn.
 - Neste del av T3: kjernen bruker MCFG til å lage enhetsobjekter og syscall
   20–24.
+
+## 2026-12-17 M7 T3/T4 enhetsobjekter, syscall 20–24 og opprydding
+- `kernel/src/devices.rs` er ny: `init()` leser ACPI MCFG og scanner ECAM for
+  PCI-funksjoner (vendor/enhet, klasse, BAR-baser og -størrelser ved
+  all-ones-probing med minne-/I/O-dekoding slått av). Første 16 busser per
+  MCFG-entry kartlegges som enhetsminne i `paging::firmware_devices`, så
+  kjernen kan lese konfigurasjonsrommet på begge arkitekturer. Feilen med
+  `u8`-overløp i `end_bus - start_bus + 1` (0 busser da MCFG dekker 0..=255)
+  er rettet.
+- Nye syscall: `SYS_DEV_LIST` (20), `SYS_DEV_OPEN` (21), `SYS_DEV_MMIO` (22),
+  `SYS_DEV_IRQ` (23), `SYS_DMA_ALLOC` (24). Ledger har `ObjectKind::Device`,
+  rettighetene `MMIO` og `IRQ` og et DMA-budsjett (2 MiB per Task).
+  `SYS_DEV_OPEN` krever forventet vendor/enhet, nekter en enhet som en annen
+  Task eier (`ERR_BUSY`) og slår på minnedekoding og bus mastering.
+  `SYS_DEV_MMIO` mapper én BAR i brukervinduet over heapen som
+  `user+device`-minne; `SYS_DEV_IRQ` binder en Gate (krever `RECV`);
+  `SYS_DMA_ALLOC` gir fysisk sammenhengende, nullstilte sider og returnerer
+  både brukeradresse og fysisk adresse.
+- `devices::fire_irq` leverer en 8-bytes hendelse (enhet, sekvens) på Gate-en
+  og vekker en ventende mottaker. `devices::cleanup_task` kjøres fra
+  `on_task_end` og fra lukking av enhetshåndtaket: den slipper eierskap,
+  IRQ-binding, MMIO-mappinger og DMA-rammer, og lukker Gate-referansen.
+- Ny QEMU-test `devices` (kjerne-selvtest) sjekker funn av virtio-enheten
+  (QEMU-diskens ESP), dobbel åpning, feil vendor/enhet, BAR-mapping med
+  riktige sideflagg, fremmed Task nektet BAR, DMA-nullstilling og - frigiving,
+  IRQ-hendelse på Gate og gjenåpning etter opprydding. PASS på x86-64 (4
+  funksjoner) og AArch64 (2 funksjoner) under TCG; `cargo xtask check` =
+  `check: OK`. `docs/milestones/m7.md`: T3 og T4 krysset av.
+- Neste: T5 drivermanifest (`kind`/`match`) og Hearth, deretter virtio-blk.

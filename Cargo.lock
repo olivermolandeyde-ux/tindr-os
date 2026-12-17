@@ -123,6 +123,7 @@ dependencies = [
  "zelqa-initrd",
  "zelqa-ledger",
  "zelqa-paging",
+ "zelqa-pci",
  "zelqa-registry",
  "zelqa-sched",
 ]
