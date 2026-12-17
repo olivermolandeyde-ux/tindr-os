@@ -1179,3 +1179,14 @@ Virtio-blk-driveren bruker biblioteket direkte over en `BlockDevice`-adapter, og
 filer og håndtak i Ledger utsettes til Unix-laget i M9, der skall og
 kjerneverktøy trenger dem. Grunn: kjernen holder seg liten og M8 kan bevises
 uten å utvide syscall-flaten før filsystemet er stabilt.
+
+## 2026-12-17 D94: Varde is the frontend language and starts after M22
+Oliver's rule: Varde is ZELQA's frontend/app language, the way Swift is for
+Apple. The UI toolkit, desktop and all applications are written in Varde;
+kernel, drivers, services, runtime and graphics stay in Rust. No Varde host,
+UI or app work may continue until every milestone M0–M22 is finished and the
+OS is ready (M22 tagged). If any frontend, UI or app work was started in
+another language by then, it is deleted and rewritten in Varde. The earlier
+Varde host commit `f378d8c` stays parked on branch `varde-integration` and is
+not merged before M22. Varde contract 0.8, V13, VTL 1.0; never clone or read
+the Varde repository's `secrets/` directory.
