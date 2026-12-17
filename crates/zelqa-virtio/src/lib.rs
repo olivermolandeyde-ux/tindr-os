@@ -167,6 +167,21 @@ impl Buffer {
     }
 }
 
+/// Descriptor chain for one virtio-blk request: a 16-byte header the device
+/// reads, a 512-byte data sector (device reads on write, writes on read) and a
+/// one-byte status the device writes. Shared by the driver and the host test.
+pub fn blk_request_buffers(dma_pa: u64, write: bool) -> [Buffer; 3] {
+    [
+        Buffer::device_reads(dma_pa, 16),
+        if write {
+            Buffer::device_reads(dma_pa + 512, 512)
+        } else {
+            Buffer::device_writes(dma_pa + 512, 512)
+        },
+        Buffer::device_writes(dma_pa + 1024, 1),
+    ]
+}
+
 /// One completed request popped from the used ring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Used {
@@ -1224,5 +1239,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn block_request_chain_has_expected_directions_and_lengths() {
+        let write = blk_request_buffers(0x10_0000, true);
+        assert_eq!(write[0], Buffer::device_reads(0x10_0000, 16));
+        assert_eq!(write[1], Buffer::device_reads(0x10_0200, 512));
+        assert_eq!(write[2], Buffer::device_writes(0x10_0400, 1));
+        let read = blk_request_buffers(0x10_0000, false);
+        assert_eq!(read[0], Buffer::device_reads(0x10_0000, 16));
+        assert_eq!(read[1], Buffer::device_writes(0x10_0200, 512));
+        assert_eq!(read[2], Buffer::device_writes(0x10_0400, 1));
     }
 }

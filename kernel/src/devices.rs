@@ -61,6 +61,7 @@ struct Dev {
     bars: [Bar; MAX_BARS],
     owner: Option<u32>,
     irq_gate: Option<u32>,
+    irq_line: Option<u32>,
 }
 
 const EMPTY_DEV: Dev = Dev {
@@ -82,6 +83,7 @@ const EMPTY_DEV: Dev = Dev {
     }; MAX_BARS],
     owner: None,
     irq_gate: None,
+    irq_line: None,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -273,6 +275,7 @@ pub fn init(acpi: Option<&zelqa_acpi::Acpi<'_, crate::phys::Identity<'_>>>) -> u
                         bars: probe_bars(cfg),
                         owner: None,
                         irq_gate: None,
+                        irq_line: None,
                     };
                     st.count = at + 1;
                 }
@@ -345,6 +348,7 @@ pub fn release_device(index: usize) -> Option<u32> {
         return None;
     }
     d.owner = None;
+    d.irq_line = None;
     d.irq_gate.take()
 }
 
@@ -529,7 +533,33 @@ pub fn bind_irq(task: u32, index: usize, gate: u32) -> Result<(), u64> {
         return Err(ERR_BUSY);
     }
     d.irq_gate = Some(gate);
+    let cfg = d.cfg;
+    let line = cfg_read32(cfg + 0x3c) & 0xff;
+    let routed = line != 0xff && crate::arch::route_pci_irq(line);
+    if routed {
+        d.irq_line = Some(line);
+    }
     Ok(())
+}
+
+/// Delivers a hardware PCI interrupt to every device bound to `gsi`.
+#[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+pub fn fire_irq_line(gsi: u32) -> bool {
+    let mut hit = false;
+    let n = count();
+    for i in 0..n {
+        let bound = {
+            let st = DEV.lock();
+            st.devs
+                .get(i)
+                .filter(|d| d.live && d.irq_line == Some(gsi) && d.irq_gate.is_some())
+                .is_some()
+        };
+        if bound && fire_irq(i) {
+            hit = true;
+        }
+    }
+    hit
 }
 
 /// Delivers one interrupt event for device `index` through its bound Gate.
@@ -570,6 +600,7 @@ pub fn cleanup_task(task: u32, space: usize) -> Cleanup {
         for d in st.devs.iter_mut().take(n) {
             if d.live && d.owner == Some(task) {
                 d.owner = None;
+                d.irq_line = None;
                 if let Some(g) = d.irq_gate.take()
                     && out.n < out.gates.len()
                 {

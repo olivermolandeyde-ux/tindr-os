@@ -6,6 +6,11 @@ use core::arch::{asm, global_asm};
 pub mod apic;
 mod exceptions;
 
+/// Routes a PCI INTx GSI through the IOAPIC to the given vector slot.
+pub fn route_pci_irq(gsi: u32) -> bool {
+    apic::route_pci_irq(gsi)
+}
+
 pub const NAME: &str = "x86-64";
 /// The line at the bottom of the boot screen.
 pub const CAPTION: &str = concat!("ZELQA ", env!("CARGO_PKG_VERSION"), " · x86-64");

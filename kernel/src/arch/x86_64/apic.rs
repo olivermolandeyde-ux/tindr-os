@@ -2,6 +2,7 @@
 //! Local APIC, 8259 mask, HPET / PM-timer reference clock, and the 1 kHz LAPIC timer.
 
 use super::{inl, outb};
+use core::ptr;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use zelqa_acpi::{Acpi, Gas, PhysMem};
 
@@ -9,6 +10,9 @@ pub const VEC_TIMER: u8 = 0x30;
 pub const VEC_IPI: u8 = crate::smp::IPI_VECTOR;
 pub const VEC_TLB: u8 = 0x32;
 pub const VEC_SPURIOUS: u8 = 0xFF;
+/// First vector used for PCI INTx lines (16 vectors).
+pub const VEC_PCI_BASE: u8 = 0x50;
+pub const MAX_PCI_LINES: usize = 24;
 
 const MSR_APIC_BASE: u32 = 0x1B;
 const APIC_BASE_ENABLE: u64 = 1 << 11;
@@ -39,6 +43,8 @@ const HPET_ENABLE: u64 = 1;
 const PM_HZ: u64 = 3_579_545;
 
 static LAPIC_BASE: AtomicU64 = AtomicU64::new(0);
+static IOAPIC_BASE: AtomicU64 = AtomicU64::new(0);
+static IOAPIC_GSI_BASE: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Clock {
@@ -256,6 +262,17 @@ pub fn init<M: PhysMem>(acpi: &Acpi<'_, M>) -> Result<Setup, &'static str> {
     }
     let wanted = madt.local_apic();
     crate::paging::map_mmio(wanted, 0x1000)?;
+    for e in madt.entries() {
+        if let zelqa_acpi::MadtEntry::IoApic {
+            address, gsi_base, ..
+        } = e
+        {
+            crate::paging::map_mmio(u64::from(address), 0x1000)?;
+            IOAPIC_BASE.store(u64::from(address), Ordering::Release);
+            IOAPIC_GSI_BASE.store(gsi_base, Ordering::Release);
+            break;
+        }
+    }
     let base = enable_xapic(wanted)?;
     crate::paging::map_mmio(base, 0x1000)?;
     LAPIC_BASE.store(base, Ordering::Release);
@@ -422,7 +439,50 @@ pub fn eoi() {
     }
 }
 
+fn ioapic_write(base: u64, reg: u32, value: u32) {
+    // SAFETY: same as `ioapic_read`; two 32-bit registers select and write one entry.
+    unsafe {
+        ptr::write_volatile(base as *mut u32, reg);
+        ptr::write_volatile((base + 0x10) as *mut u32, value);
+    }
+}
+
+/// Routes GSI `gsi` to its PCI vector. PCI INTx is level triggered and active
+/// low, delivered to the current local APIC. Every device sharing a GSI gets
+/// the same vector, and the handler fans the interrupt out to all of them.
+pub fn route_pci_irq(gsi: u32) -> bool {
+    let base = IOAPIC_BASE.load(Ordering::Acquire);
+    if base == 0 || gsi as usize >= MAX_PCI_LINES {
+        return false;
+    }
+    let gsi_base = IOAPIC_GSI_BASE.load(Ordering::Acquire);
+    let Some(pin) = gsi.checked_sub(gsi_base).filter(|p| *p < 24) else {
+        return false;
+    };
+    let vector = VEC_PCI_BASE + gsi as u8;
+    let lapic = LAPIC_BASE.load(Ordering::Acquire);
+    if lapic == 0 {
+        return false;
+    }
+    let dest = lapic_read(lapic, LAPIC_ID) >> 24;
+    let reg = 0x10 + pin * 2;
+    // Edge-triggered: QEMU raises the line again when the device reasserts
+    // it after the driver acknowledges the ISR byte. This avoids a level
+    // interrupt storm while the driver is not running yet.
+    let low = u32::from(vector);
+    ioapic_write(base, reg + 1, dest << 24);
+    ioapic_write(base, reg, low);
+    true
+}
+
 pub fn handle_irq(vector: u64) -> bool {
+    let v = vector as u8;
+    if (VEC_PCI_BASE..VEC_PCI_BASE + MAX_PCI_LINES as u8).contains(&v) {
+        let gsi = u32::from(v - VEC_PCI_BASE);
+        crate::devices::fire_irq_line(gsi);
+        eoi();
+        return true;
+    }
     match vector as u8 {
         VEC_TIMER => {
             let ticks = rearm(

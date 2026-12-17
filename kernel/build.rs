@@ -306,6 +306,18 @@ fn main() {
     );
     let pci_extern = ("zelqa_pci", pci_rlib.to_string_lossy().into_owned());
     let virtio_extern = ("zelqa_virtio", virtio_rlib.to_string_lossy().into_owned());
+    let virtio_pci_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "zelqa_virtio_pci",
+        &root.join("userland/virtio-pci/main.rs"),
+        &[rt_extern.clone(), pci_extern.clone(), virtio_extern.clone()],
+    );
+    let virtio_pci_extern = (
+        "zelqa_virtio_pci",
+        virtio_pci_rlib.to_string_lossy().into_owned(),
+    );
 
     // C allocator shim: a static library with the C ABI for zelqa-alloc.
     let shim_src = root.join("userland/libc/src/alloc_shim.rs");
@@ -357,28 +369,44 @@ fn main() {
         &out_dir,
         &root.join("userland/virtio-blk/main.rs"),
         "virtio-blk.elf",
-        &[rt_extern.clone(), pci_extern.clone(), virtio_extern.clone()],
+        &[
+            rt_extern.clone(),
+            virtio_extern.clone(),
+            virtio_pci_extern.clone(),
+        ],
     );
     let virtio_net = build_bin(
         user_target,
         &out_dir,
         &root.join("userland/virtio-net/main.rs"),
         "virtio-net.elf",
-        &[rt_extern.clone(), pci_extern.clone(), virtio_extern.clone()],
+        &[
+            rt_extern.clone(),
+            virtio_extern.clone(),
+            virtio_pci_extern.clone(),
+        ],
     );
     let virtio_gpu = build_bin(
         user_target,
         &out_dir,
         &root.join("userland/virtio-gpu/main.rs"),
         "virtio-gpu.elf",
-        &[rt_extern.clone(), pci_extern.clone(), virtio_extern.clone()],
+        &[
+            rt_extern.clone(),
+            virtio_extern.clone(),
+            virtio_pci_extern.clone(),
+        ],
     );
     let virtio_input = build_bin(
         user_target,
         &out_dir,
         &root.join("userland/virtio-input/main.rs"),
         "virtio-input.elf",
-        &[rt_extern.clone(), pci_extern.clone(), virtio_extern.clone()],
+        &[
+            rt_extern.clone(),
+            virtio_extern.clone(),
+            virtio_pci_extern.clone(),
+        ],
     );
     let cprog = build_c_program(user_target, &manifest, &out_dir, &shim);
 

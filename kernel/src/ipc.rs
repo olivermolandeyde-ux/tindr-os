@@ -177,6 +177,7 @@ struct Score {
     /// M7: driver block I/O succeeded, a restarted driver succeeded, and Hearth
     /// logged the restart.
     dev_block: bool,
+    dev_crash: bool,
     dev_restart: bool,
     dev_restarted: bool,
     dev_net: bool,
@@ -329,6 +330,7 @@ impl World {
                 woke_ok: false,
                 idle_seen: false,
                 dev_block: false,
+                dev_crash: false,
                 dev_restart: false,
                 dev_restarted: false,
                 dev_net: false,
@@ -1730,6 +1732,16 @@ pub fn observe_write(text: &str) {
     if line.starts_with("driver-bad") {
         w.score.bad = true;
     }
+    if w.score.phase == Phase::DriverRestart
+        && let Some(rest) =
+            line.strip_prefix("hearth: crash report name=virtio-blk reason=page-fault ")
+    {
+        if rest.starts_with("pc=0x") && rest.contains(" addr=0x4000e00000") {
+            w.score.dev_crash = true;
+        } else {
+            w.score.bad = true;
+        }
+    }
     if w.score.phase == Phase::M6Hearth
         && let Some(rest) =
             line.strip_prefix("hearth: crash report name=hello reason=page-fault pc=0x")
@@ -1810,7 +1822,9 @@ pub fn poll() -> Option<bool> {
                 && !w.score.m6.hearth_exited
         }
         Phase::DriverBlock => w.score.dev_block,
-        Phase::DriverRestart => w.score.dev_block && w.score.dev_restart && w.score.dev_restarted,
+        Phase::DriverRestart => {
+            w.score.dev_block && w.score.dev_crash && w.score.dev_restart && w.score.dev_restarted
+        }
         Phase::DriverNet => w.score.dev_net,
         Phase::DriverGpu => w.score.dev_gpu,
         Phase::DriverInput => w.score.dev_input,
