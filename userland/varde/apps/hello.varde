@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+fn main() {
+    print("hei fra varde")
+    print("\(6 * 7)")
+}

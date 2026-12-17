@@ -25,6 +25,17 @@ lists only ZELQA's own packages).
 | `xtask/testdata/foreign-rgb.png`, `foreign-rgba.png` | 64×64 gradient generated on the build host with Pillow (to prove the PNG reader refuses foreign PNGs). Generated data, no third-party content. | Apache-2.0 (ours) |
 | `crates/zelqa-fdt/testdata/qemu-virt-acpi-off.dtb` | Device tree QEMU 10.0.13 generates for `-machine virt,acpi=off -m 512M -smp 2` (`dumpdtb`), trimmed to its blocks (header `totalsize` set to 7752). Machine description data produced by the tool, no code. | Generated data (QEMU is GPL-2.0; the output is a hardware description) |
 
+## Shipped first-party source from Varde (same owner)
+
+| Path | Origin | License |
+|---|---|---|
+| `third_party/varde/varde-wasm` | Varde's `no_std` WebAssembly decoder, validator and interpreter, copied from https://github.com/olivermolandeyde-ux/varde commit `6ddc0c7` (V13). | `LicenseRef-VTL-1.0` (VTL 1.0, Oliver Moland Eyde; see `third_party/varde/LICENSE`) |
+| `third_party/varde/varde-rt` | Varde host-contract 0.8 ABI constants from the same commit. | `LicenseRef-VTL-1.0` |
+| `userland/varde` | Tindr's Varde host and test apps (`hello`, `teller`, `filer`, `klokke`); `.wasm` files compiled from the adjacent `.varde` sources with `varde build` (V13). | `LicenseRef-VTL-1.0` |
+
+The SPDX check in `cargo xtask check` accepts both `Apache-2.0` and
+`LicenseRef-VTL-1.0` (D93). Varde's `secrets/` directory was never cloned or read.
+
 ## Project artwork (first-party)
 Oliver's own work, licensed with the project. Not third-party, but recorded here
 so the origin of every shipped asset is in one place (AGENTS.md part 8).

@@ -1515,7 +1515,7 @@ fn test_done() -> Option<bool> {
         TestKind::M6 => {
             // M7 driver tests include several user processes and disk I/O under TCG.
             // The M8 fs-test also creates 10 000 files on the real virtio disk.
-            let limit = if matches!(crate::test_mode(), Some("fs-test" | "unix")) {
+            let limit = if matches!(crate::test_mode(), Some("fs-test" | "unix" | "varde")) {
                 600_000
             } else {
                 15000
@@ -1999,6 +1999,14 @@ pub fn test_fs() -> Result<(), &'static str> {
 pub fn test_unix() -> Result<(), &'static str> {
     init()?;
     let born = crate::ipc::setup_unix_test()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// Varde contract 0.8: log, UI, async files and clock through the host.
+pub fn test_varde() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_varde_test()?;
     spawn_born(&born)?;
     run_test(TestKind::M6)
 }

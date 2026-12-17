@@ -380,3 +380,15 @@
   M9 er ikke lukket: egne prosesser per kommando, interaktiv TTY, full suite
   og uavhengig vurdering gjenstår. Plan/rapport i `docs/milestones/m9.md` og
   `docs/reports/m9.md`.
+
+## 2026-12-17 Varde-vert (kontrakt 0.8) på plass
+- Varde hentet fra https://github.com/olivermolandeyde-ux/varde med sparse
+  checkout (uten `secrets/`). `varde-wasm` og `varde-rt` (V13, `6ddc0c7`)
+  ligger i `third_party/varde` under VTL 1.0; `cargo xtask check` godtar både
+  Apache-2.0 og `LicenseRef-VTL-1.0` (D93).
+- `userland/varde` kjører Varde-moduler på `varde-wasm` med Log, Ui, Files,
+  Clock og async `resume` over M9-filsyscalls og ny `SYS_CLOCK` (37).
+- Nye `.varde`-kilder og `.wasm`: `hello`, `teller`, `filer`, `klokke`.
+- `PASS varde` x86-64 10.57 s og AArch64 15.41 s; `PASS unix` x86-64 11.00 s;
+  `cargo xtask check` OK. Detaljer og gjenstående deler i
+  `docs/reports/varde.md`.

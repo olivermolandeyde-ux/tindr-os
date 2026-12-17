@@ -88,6 +88,8 @@ pub const SYS_FS_REMOVE: u64 = 33;
 pub const SYS_FS_RENAME: u64 = 34;
 pub const SYS_FS_READPATH: u64 = 35;
 pub const SYS_FS_WRITEPATH: u64 = 36;
+/// M9/Varde: monotonic milliseconds since the timer started.
+pub const SYS_CLOCK: u64 = 37;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -227,6 +229,7 @@ pub enum Syscall {
     FsRename,
     FsReadPath,
     FsWritePath,
+    Clock,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -268,6 +271,7 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_FS_RENAME => Some(Syscall::FsRename),
         SYS_FS_READPATH => Some(Syscall::FsReadPath),
         SYS_FS_WRITEPATH => Some(Syscall::FsWritePath),
+        SYS_CLOCK => Some(Syscall::Clock),
         _ => None,
     }
 }

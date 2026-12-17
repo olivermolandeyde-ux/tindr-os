@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+app Klokke {
+    uses klokke: Clock
+    @tilstand var tekst = "-"
+    vis {
+        Kolonne {
+            Tekst(tekst)
+            Knapp("Vent") { await vent() }
+        }
+    }
+    async fn vent() {
+        let a = klokke.nå().millisekunder
+        await klokke.vent(millisekunder: 5)
+        let b = klokke.nå().millisekunder
+        tekst = "\(a <= b)"
+    }
+}

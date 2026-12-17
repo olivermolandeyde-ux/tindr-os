@@ -42,6 +42,7 @@ pub const SYS_FS_REMOVE: u64 = 33;
 pub const SYS_FS_RENAME: u64 = 34;
 pub const SYS_FS_READPATH: u64 = 35;
 pub const SYS_FS_WRITEPATH: u64 = 36;
+pub const SYS_CLOCK: u64 = 37;
 pub const SYS_CLOSE: u64 = 12;
 pub const ERR_NOMEM: u64 = u64::MAX - 4;
 pub const ERR_BUSY: u64 = u64::MAX - 5;
@@ -111,6 +112,11 @@ pub fn exit_now(code: i32) -> ! {
     loop {
         yield_now();
     }
+}
+
+/// Monotonic milliseconds since the kernel timer started (M9/Varde).
+pub fn clock_ms() -> u64 {
+    syscall(SYS_CLOCK, 0, 0, 0, 0)
 }
 
 /// Creates a Gate handle with all rights.

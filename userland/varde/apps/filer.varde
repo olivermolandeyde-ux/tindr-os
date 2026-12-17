@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+app Filer {
+    uses filer: Files
+    @tilstand var tekst = "-"
+    vis {
+        Kolonne {
+            Tekst(tekst)
+            Knapp("Skriv") { await skriv() }
+            Knapp("Les") { await les() }
+        }
+    }
+    async fn skriv() {
+        let mappe = filer.mappe(navn: "notater")
+        do {
+            let fil = try await mappe.opprett("a.txt")
+            try await fil.skriv("hei fra varde")
+            tekst = "skrevet"
+        } catch {
+            tekst = "feil \(feil)"
+        }
+    }
+    async fn les() {
+        let mappe = filer.mappe(navn: "notater")
+        do {
+            let fil = try await mappe.åpne("a.txt")
+            tekst = try await fil.lesAlt()
+        } catch {
+            tekst = "feil \(feil)"
+        }
+    }
+}

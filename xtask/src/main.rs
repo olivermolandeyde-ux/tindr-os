@@ -422,6 +422,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "varde",
+        payload: Payload::Zelqa {
+            cmdline: "test=varde",
+        },
+        base_timeout_secs: 180,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "driver-restart",
         payload: Payload::Zelqa {
             cmdline: "test=driver-restart",
@@ -979,11 +990,10 @@ fn spdx_check() -> Result<(), String> {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        if !text
-            .lines()
-            .take(3)
-            .any(|l| l.contains("SPDX-License-Identifier: Apache-2.0"))
-        {
+        if !text.lines().take(3).any(|l| {
+            l.contains("SPDX-License-Identifier: Apache-2.0")
+                || l.contains("SPDX-License-Identifier: LicenseRef-VTL-1.0")
+        }) {
             missing.push(f.to_string());
         }
     }

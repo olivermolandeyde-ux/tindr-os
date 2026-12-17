@@ -327,6 +327,29 @@ fn main() {
         &[],
     );
     let fs_extern = ("zelqa_fs", fs_rlib.to_string_lossy().into_owned());
+    // Varde runtime crates, vendored under third_party/varde (V11/V13).
+    let varde_wasm_dir = root.join("third_party/varde/varde-wasm/src");
+    let varde_rt_dir = root.join("third_party/varde/varde-rt/src");
+    let varde_wasm_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "varde_wasm",
+        &varde_wasm_dir.join("lib.rs"),
+        &[],
+    );
+    let varde_rt_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "varde_rt",
+        &varde_rt_dir.join("lib.rs"),
+        &[],
+    );
+    println!("cargo:rerun-if-changed={}", varde_wasm_dir.display());
+    println!("cargo:rerun-if-changed={}", varde_rt_dir.display());
+    let varde_wasm_extern = ("varde_wasm", varde_wasm_rlib.to_string_lossy().into_owned());
+    let varde_rt_extern = ("varde_rt", varde_rt_rlib.to_string_lossy().into_owned());
 
     // C allocator shim: a static library with the C ABI for zelqa-alloc.
     let shim_src = root.join("userland/libc/src/alloc_shim.rs");
@@ -425,6 +448,17 @@ fn main() {
         "shell.elf",
         std::slice::from_ref(&rt_extern),
     );
+    let varde = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/varde/main.rs"),
+        "varde.elf",
+        &[
+            rt_extern.clone(),
+            varde_wasm_extern.clone(),
+            varde_rt_extern.clone(),
+        ],
+    );
     let cprog = build_c_program(user_target, &manifest, &out_dir, &shim);
 
     // The initrd embedded in the kernel image.
@@ -439,6 +473,22 @@ fn main() {
     let virtio_input_bytes = read(&virtio_input);
     let shell_bytes = read(&shell);
     let unix_script_bytes = read(&root.join("userland/shell/script.sh"));
+    let varde_bytes = read(&varde);
+    let varde_hello = read(&root.join("userland/varde/apps/hello.wasm"));
+    let varde_teller = read(&root.join("userland/varde/apps/teller.wasm"));
+    let varde_filer = read(&root.join("userland/varde/apps/filer.wasm"));
+    let varde_klokke = read(&root.join("userland/varde/apps/klokke.wasm"));
+    for name in ["hello", "teller", "filer", "klokke"] {
+        println!(
+            "cargo:rerun-if-changed={}",
+            root.join(format!("userland/varde/apps/{name}.wasm"))
+                .display()
+        );
+    }
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("userland/varde/main.rs").display()
+    );
     let manifest_bytes =
         b"# Hello demo service\nname = hello\nprogram = services/hello.elf\nrestart = always\n";
     let block_manifest_bytes = b"# Virtio block driver\nname = virtio-blk\nprogram = drivers/virtio-blk.elf\nkind = driver\nmatch = 1af4:1001\nrestart = always\n";
@@ -474,6 +524,16 @@ fn main() {
     b.add("system/shell.elf", &shell_bytes).expect("shell name");
     b.add("system/unix-script.sh", &unix_script_bytes)
         .expect("unix script name");
+    b.add("system/varde.elf", &varde_bytes)
+        .expect("varde host name");
+    b.add("apps/varde/hello.wasm", &varde_hello)
+        .expect("varde hello");
+    b.add("apps/varde/teller.wasm", &varde_teller)
+        .expect("varde teller");
+    b.add("apps/varde/filer.wasm", &varde_filer)
+        .expect("varde filer");
+    b.add("apps/varde/klokke.wasm", &varde_klokke)
+        .expect("varde klokke");
     let archive = b.finish().expect("initrd archive");
     std::fs::write(out_dir.join("initrd.img"), &archive).expect("write initrd.img");
 }

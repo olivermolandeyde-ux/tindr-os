@@ -25,12 +25,12 @@ use zelqa_sched::{
     OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B, OP_COPY, OP_COPY_B, OP_DENIED,
     OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD, OP_KEEP_BUSY, OP_KEEP_DENY,
     OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_PING, OP_PONG, OP_WAKE, OP_XFER_A,
-    OP_XFER_B, SYS_CALL, SYS_CLOSE, SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO,
-    SYS_DEV_OPEN, SYS_DMA_ALLOC, SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ,
-    SYS_FS_READPATH, SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH,
-    SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP,
-    SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SPAWN, TASK_EVENT_BYTES,
-    TaskEvent,
+    OP_XFER_B, SYS_CALL, SYS_CLOCK, SYS_CLOSE, SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST,
+    SYS_DEV_MMIO, SYS_DEV_OPEN, SYS_DMA_ALLOC, SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR,
+    SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH, SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_STAT,
+    SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST,
+    SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER,
+    SYS_REPLY, SYS_SEND, SYS_SPAWN, TASK_EVENT_BYTES, TaskEvent,
 };
 
 const MAX_TASKS: usize = 8;
@@ -187,6 +187,7 @@ struct Score {
     dev_input: bool,
     fs_ok: bool,
     unix_ok: bool,
+    varde_ok: bool,
     phase: Phase,
     bench_gate: Option<u32>,
     /// Gate and handle for the Weave the idle loop spawns.
@@ -231,6 +232,7 @@ enum Phase {
     DriverInput,
     FsTest,
     Unix,
+    Varde,
 }
 
 struct World {
@@ -344,6 +346,7 @@ impl World {
                 dev_input: false,
                 fs_ok: false,
                 unix_ok: false,
+                varde_ok: false,
                 phase: Phase::None,
                 bench_gate: None,
                 wake_gate: 0,
@@ -1594,6 +1597,12 @@ pub fn setup_unix_test() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::Unix, "system/shell.elf")
 }
 
+/// Varde contract 0.8: the host runs Varde apps on varde-wasm over the Unix FS.
+pub fn setup_varde_test() -> Result<Born, &'static str> {
+    crate::unix::reset().map_err(|_| "unix volume format failed")?;
+    setup_initrd_task(Phase::Varde, "system/varde.elf")
+}
+
 /// Reports the end of a Task (last Weave exited or was killed) to its supervisor
 /// and logs a structured crash line (D85).
 pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc: u64) {
@@ -1750,6 +1759,8 @@ pub fn observe_write(text: &str) {
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
         "unix-bad" => w.score.bad = true,
+        "varde-ok" => w.score.varde_ok = true,
+        "varde-bad" => w.score.bad = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
     }
@@ -1854,6 +1865,7 @@ pub fn poll() -> Option<bool> {
         Phase::DriverInput => w.score.dev_input,
         Phase::FsTest => w.score.dev_block && w.score.fs_ok,
         Phase::Unix => w.score.unix_ok && !w.score.bad,
+        Phase::Varde => w.score.varde_ok && !w.score.bad,
     };
     if ok { Some(true) } else { None }
 }
@@ -2255,6 +2267,7 @@ fn dispatch(
         | SYS_FS_MKDIR | SYS_FS_REMOVE | SYS_FS_RENAME | SYS_FS_READPATH | SYS_FS_WRITEPATH => {
             crate::unix::syscall(task, num, a0, a1, a2, a3)
         }
+        SYS_CLOCK => crate::time::now() / 1_000_000,
         _ => ERR_UNKNOWN,
     };
     Outcome::Done(rc)

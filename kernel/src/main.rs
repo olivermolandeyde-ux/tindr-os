@@ -307,6 +307,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("driver-input") => report("driver-input", weave::test_driver_input()),
         Some("fs-test") => report("fs-test", weave::test_fs()),
         Some("unix") => report("unix", weave::test_unix()),
+        Some("varde") => report("varde", weave::test_varde()),
         Some("fp") => report("fp", weave::test_fp()),
         Some("guard") => report("guard", weave::test_guard()),
         Some("idle") => report("idle", weave::test_idle()),

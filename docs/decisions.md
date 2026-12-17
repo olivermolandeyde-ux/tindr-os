@@ -1179,3 +1179,18 @@ Virtio-blk-driveren bruker biblioteket direkte over en `BlockDevice`-adapter, og
 filer og håndtak i Ledger utsettes til Unix-laget i M9, der skall og
 kjerneverktøy trenger dem. Grunn: kjernen holder seg liten og M8 kan bevises
 uten å utvide syscall-flaten før filsystemet er stabilt.
+
+
+## 2026-12-17 D93: Varde host on varde-wasm, VTL 1.0 for Varde files
+Oliver supplied the Varde host contract 0.8 and the Varde repository URL.
+Varde is VTL 1.0 and its contract says Tindr must accept `LicenseRef-VTL-1.0`
+for the crates it takes in. Decision: vendor `varde-wasm` and `varde-rt` from
+Varde commit `6ddc0c7` under `third_party/varde`, keep their SPDX headers, and
+extend `cargo xtask check` to accept either SPDX identifier. The Varde clone
+under `build/varde` uses sparse checkout and never includes `secrets/`.
+The first Tindr host runs Varde modules on `varde-wasm` (interpreter, not AOT
+yet) in `userland/varde` over the M9 Unix syscalls plus new `SYS_CLOCK` (37,
+monotonic milliseconds). It implements Log, Ui, Files, Clock and async
+`resume`; Gate/services, Net, Media, hot reload (`render`), blocking host
+functions for services and AOT execution are still open and are listed in
+`docs/reports/varde.md`.
