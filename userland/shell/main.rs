@@ -971,13 +971,16 @@ fn spawn_child(gate: u64, args: &[String], stdin_id: u64, stdout_id: u64) -> u64
     zelqa_rt::spawn_cmd(CHILD_PROGRAM, gate, &cmd, stdin_id, stdout_id)
 }
 
-/// Closes a failed pipeline's pipes and reaps the children already spawned.
+/// Closes a failed pipeline's pipes and reaps already-spawned children whose
+/// events have not been consumed yet. Children reading the TTY are not waited
+/// for (their later events are ignored by the next pipeline's wait loop).
 fn cleanup_pipeline(
     gate: u64,
     inter: &[u64],
     file_inputs: &[(u64, Vec<u8>)],
     out_capture: &Option<(u64, String, bool)>,
-    pids: &[u64],
+    pids: &[(u64, bool)],
+    reaped: &[bool],
 ) {
     for id in inter {
         let _ = zelqa_rt::pipe_close(*id, false);
@@ -991,7 +994,10 @@ fn cleanup_pipeline(
         let _ = zelqa_rt::pipe_close(*id, false);
         let _ = zelqa_rt::pipe_close(*id, true);
     }
-    for _ in pids {
+    for (i, &(_pid, pipe_stdin)) in pids.iter().enumerate() {
+        if reaped.get(i).copied().unwrap_or(false) || !pipe_stdin {
+            continue;
+        }
         let mut ev = [0u8; 32];
         let _ = zelqa_rt::recv(gate, &mut ev);
     }
@@ -1015,7 +1021,9 @@ fn run_pipeline(segments: &[Vec<String>], gate: u64) -> Result<i32, ()> {
     let mut inter: Vec<u64> = Vec::new();
     let mut file_inputs: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut out_capture: Option<(u64, String, bool)> = None;
-    let mut pids: Vec<u64> = Vec::new();
+    // Each entry is (child Task id, whether its stdin is a pipe).
+    let mut pids: Vec<(u64, bool)> = Vec::new();
+    let mut reaped: Vec<bool> = Vec::new();
     let result = (|| -> Result<i32, ()> {
         for _ in 0..n.saturating_sub(1) {
             let id = zelqa_rt::pipe_create();
@@ -1054,7 +1062,8 @@ fn run_pipeline(segments: &[Vec<String>], gate: u64) -> Result<i32, ()> {
             if is_err(pid) {
                 return Err(());
             }
-            pids.push(pid);
+            pids.push((pid, stdin_id != 0));
+            reaped.push(false);
             if i == 0 && st.in_file.is_some() {
                 let _ = zelqa_rt::pipe_close(stdin_id, false);
             }
@@ -1081,7 +1090,6 @@ fn run_pipeline(segments: &[Vec<String>], gate: u64) -> Result<i32, ()> {
             write_file(&path, &data, append)?;
         }
         let mut statuses = vec![0i32; n];
-        let mut seen = vec![false; n];
         let mut remaining = n;
         while remaining > 0 {
             let mut ev = [0u8; 32];
@@ -1092,10 +1100,10 @@ fn run_pipeline(segments: &[Vec<String>], gate: u64) -> Result<i32, ()> {
             let task_id = u32::from_le_bytes([ev[0], ev[1], ev[2], ev[3]]) as u64;
             let kind = u32::from_le_bytes([ev[4], ev[5], ev[6], ev[7]]);
             let status = u32::from_le_bytes([ev[12], ev[13], ev[14], ev[15]]) as i32;
-            if let Some(idx) = pids.iter().position(|&p| p == task_id)
-                && !seen[idx]
+            if let Some(idx) = pids.iter().position(|&(p, _)| p == task_id)
+                && !reaped[idx]
             {
-                seen[idx] = true;
+                reaped[idx] = true;
                 statuses[idx] = if kind == 1 { status } else { 255 };
                 remaining -= 1;
             }
@@ -1106,7 +1114,7 @@ fn run_pipeline(segments: &[Vec<String>], gate: u64) -> Result<i32, ()> {
         Ok(statuses[n - 1])
     })();
     if result.is_err() {
-        cleanup_pipeline(gate, &inter, &file_inputs, &out_capture, &pids);
+        cleanup_pipeline(gate, &inter, &file_inputs, &out_capture, &pids, &reaped);
     }
     result
 }

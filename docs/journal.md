@@ -446,3 +446,13 @@
   `fs-test` 78.03 s) og AArch64 57/57 (`EXIT:0`; `unix` 22.70 s, `tasks`
   15.60 s, `ipc` 14.55 s, `smp` 16.25 s, `fs-test` 76.95 s). Runde 3 av
   vurderingen gjenstår.
+
+
+## 2026-12-17 M9 runde 3: oppryddingsheng rettet
+- Uavhengig runde 3: T1=5, T2=5, T3=5, T4=4, T5=4. Feil: når alle barn var
+  hentet inn og et barn hadde status 255, kalte feilstien `cleanup_pipeline`
+  som ventet på nye hendelser for samme barn (heng). Rettet: `pids` bærer
+  `(id, stdin_er_rør)` og `reaped` spores utenfor closure; opprydding henter
+  bare ikke-hentede barn med rør-stdin, og hopper over TTY-barn (deres senere
+  hendelser ignoreres av neste pipelines venteløkke). STATE-linjen oppdatert.
+  Fokuserte `unix`-tester og runde 4 gjenstår.
