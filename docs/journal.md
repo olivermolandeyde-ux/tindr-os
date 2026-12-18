@@ -475,3 +475,9 @@
   (M10 Grafikk: vector library, TrueType, PNG, compositor, Norwegian layout,
   HiDPI, golden screenshots, frame-time benchmark). Note: earlier STATE text
   wrongly said M10 was networking; M10 is graphics (M13 is networking).
+
+## 2026-12-18 Veikart for ZELQA
+- Oliver ba om et samlet veikart for ZELQA (det fantes bare én linje per
+  milepæl i AGENTS.md og `docs/vision.md`). Skrev `docs/roadmap.md` på norsk:
+  faser, status for M0–M22, bevis per milepæl, kobling mot de ti løftene og
+  arbeidet etter 1.0 (Varde, assistent, TTS). M0–M9 er lukket, M10 pågår.
