@@ -2,9 +2,10 @@
 # Third-party components
 
 AGENTS.md part 8: third-party code is only allowed as host build tools, audited cryptography,
-open-licensed fonts, official test suites and ports under `ports/`. Nothing third-party is
-linked into ZELQA itself as of M0. The Rust workspace has **no external crates** (`Cargo.lock`
-lists only ZELQA's own packages).
+open-licensed fonts, official test suites and ports under `ports/`. The only third-party code
+linked into ZELQA itself is the reviewed cryptography crate set in `crates/zelqa-net` (M13 TLS
+1.3, D107); every other external crate is a host tool or host test dependency and is not
+shipped in the kernel or the system image.
 
 ## Host build and test tools (not shipped)
 | Component | License | Use |
@@ -18,12 +19,67 @@ lists only ZELQA's own packages).
 | gcc 13.3.0 / gcc-13-aarch64-linux-gnu 13.3.0 | GPL-3.0 with GCC runtime exception | compiling the M6 C test program and libc for x86-64 and AArch64 (host build tool, not shipped) |
 | binutils-aarch64-linux-gnu 2.42 | GPL-3.0 | assembling AArch64 C programs and linking AArch64 C and Rust programs (host build tool, not shipped) |
 | git | GPL-2.0 | version control |
+| OpenSSL 3.0.13 | Apache-2.0 | generated the self-signed Ed25519 test certificate and key in `xtask/testdata/` once (not shipped) |
+| rustls 0.23.49 + ring 0.17.14 (with their transitive crates, pinned in `Cargo.lock`) | Apache-2.0 OR ISC OR MIT; ring Apache-2.0 AND ISC | host-only TLS 1.3 test server for `net-tls` in `xtask` and the `zelqa-net` loopback interop test; not linked into ZELQA |
+
+## Reviewed cryptography linked into `crates/zelqa-net` (D107)
+
+Used only by the M13 TLS 1.3 client (`crates/zelqa-net/src/tls.rs`) and the `net-tls` test program.
+No cryptography is implemented by ZELQA itself. Versions are pinned in `Cargo.lock`.
+
+| Crate | Version | License |
+|---|---|---|
+| `x25519-dalek` | 2.0.1 | BSD-3-Clause |
+| `ed25519-dalek` | 2.2.0 | BSD-3-Clause |
+| `curve25519-dalek` | 4.1.3 | BSD-3-Clause |
+| `curve25519-dalek-derive` | 0.1.1 | MIT/Apache-2.0 |
+| `p256` | 0.13.2 | Apache-2.0 OR MIT |
+| `ecdsa` | 0.16.9 | Apache-2.0 OR MIT |
+| `elliptic-curve` | 0.13.8 | Apache-2.0 OR MIT |
+| `primeorder` | 0.13.6 | Apache-2.0 OR MIT |
+| `crypto-bigint` | 0.5.5 | Apache-2.0 OR MIT |
+| `rfc6979` | 0.4.0 | Apache-2.0 OR MIT |
+| `sec1` | 0.7.3 | Apache-2.0 OR MIT |
+| `ff` | 0.13.1 | MIT/Apache-2.0 |
+| `group` | 0.13.0 | MIT/Apache-2.0 |
+| `base16ct` | 0.2.0 | Apache-2.0 OR MIT |
+| `der` | 0.7.10 | Apache-2.0 OR MIT |
+| `const-oid` | 0.9.6 | Apache-2.0 OR MIT |
+| `ed25519` | 2.2.3 | Apache-2.0 OR MIT |
+| `signature` | 2.2.0 | Apache-2.0 OR MIT |
+| `sha2` | 0.10.9 | MIT OR Apache-2.0 |
+| `hmac` | 0.12.1 | MIT OR Apache-2.0 |
+| `hkdf` | 0.12.4 | MIT OR Apache-2.0 |
+| `digest` | 0.10.7 | MIT OR Apache-2.0 |
+| `block-buffer` | 0.10.4 | MIT OR Apache-2.0 |
+| `crypto-common` | 0.1.7 | MIT OR Apache-2.0 |
+| `generic-array` | 0.14.7 | MIT |
+| `typenum` | 1.20.1 | MIT OR Apache-2.0 |
+| `chacha20poly1305` | 0.10.1 | Apache-2.0 OR MIT |
+| `chacha20` | 0.9.1 | Apache-2.0 OR MIT |
+| `cipher` | 0.4.4 | MIT OR Apache-2.0 |
+| `poly1305` | 0.8.0 | Apache-2.0 OR MIT |
+| `aead` | 0.5.2 | MIT OR Apache-2.0 |
+| `universal-hash` | 0.5.1 | MIT OR Apache-2.0 |
+| `inout` | 0.1.4 | MIT OR Apache-2.0 |
+| `opaque-debug` | 0.3.1 | MIT OR Apache-2.0 |
+| `subtle` | 2.6.1 | BSD-3-Clause |
+| `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 |
+| `cfg-if` | 1.0.5 | MIT OR Apache-2.0 |
+| `rand_core` | 0.6.4 | MIT OR Apache-2.0 |
+| `zeroize` | 1.9.2 | Apache-2.0 OR MIT |
+| `zeroize_derive` | 1.5.0 | Apache-2.0 OR MIT |
+| `proc-macro2` | 1.0.107 | MIT OR Apache-2.0 |
+| `quote` | 1.0.47 | MIT OR Apache-2.0 |
+| `syn` | 2.0.119 | MIT OR Apache-2.0 |
+| `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 
 ## Test fixtures
 | File | Origin | License |
 |---|---|---|
 | `xtask/testdata/foreign-rgb.png`, `foreign-rgba.png` | 64×64 gradient generated on the build host with Pillow (to prove the PNG reader refuses foreign PNGs). Generated data, no third-party content. | Apache-2.0 (ours) |
 | `crates/zelqa-fdt/testdata/qemu-virt-acpi-off.dtb` | Device tree QEMU 10.0.13 generates for `-machine virt,acpi=off -m 512M -smp 2` (`dumpdtb`), trimmed to its blocks (header `totalsize` set to 7752). Machine description data produced by the tool, no code. | Generated data (QEMU is GPL-2.0; the output is a hardware description) |
+| `xtask/testdata/tls-cert.der`, `tls-key.der` | Self-signed Ed25519 certificate for DNS `zelqa.test` and `localhost` with its PKCS#8 private key, generated once with OpenSSL 3.0.13 for the host TLS test server and `net-tls` (test-only; never used outside tests). | Apache-2.0 (generated data, ours) |
 
 ## Project artwork (first-party)
 Oliver's own work, licensed with the project. Not third-party, but recorded here

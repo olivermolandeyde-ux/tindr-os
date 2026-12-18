@@ -66,6 +66,17 @@ fn build_bin(
     dest_name: &str,
     externs: &[(&str, String)],
 ) -> PathBuf {
+    build_bin_with_deps(target, out_dir, src, dest_name, externs, &[])
+}
+
+fn build_bin_with_deps(
+    target: &str,
+    out_dir: &Path,
+    src: &Path,
+    dest_name: &str,
+    externs: &[(&str, String)],
+    dep_dirs: &[PathBuf],
+) -> PathBuf {
     let dest = out_dir.join(dest_name);
     let mut cmd = Command::new(rustc_bin());
     rustc_common(&mut cmd, target);
@@ -109,6 +120,9 @@ fn build_bin(
         .arg(&dest)
         .arg("-L")
         .arg(format!("dependency={}", out_dir.display()));
+    for dir in dep_dirs {
+        cmd.arg("-L").arg(format!("dependency={}", dir.display()));
+    }
     for (name, path) in externs {
         cmd.arg("--extern").arg(format!("{name}={path}"));
     }
@@ -116,6 +130,39 @@ fn build_bin(
     run(cmd, dest_name);
     println!("cargo:rerun-if-changed={}", src.display());
     dest
+}
+
+/// Builds `zelqa-net` and its reviewed crypto dependencies for the user target
+/// with a nested cargo invocation (raw rustc cannot resolve the crate graph).
+/// Returns the rlib path and the dependency directory to search with `-L`.
+fn build_nettest_net(root: &Path, target: &str) -> (PathBuf, Vec<PathBuf>) {
+    let target_dir = root.join("target").join("nettest-deps");
+    let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
+    cmd.current_dir(root)
+        .args([
+            "build",
+            "--quiet",
+            "--package",
+            "zelqa-net",
+            "--lib",
+            "--release",
+            "--target",
+            target,
+        ])
+        .arg("--target-dir")
+        .arg(&target_dir)
+        .env("CARGO_PROFILE_RELEASE_LTO", "false")
+        .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16");
+    run(cmd, &format!("cargo build zelqa-net for {target}"));
+    let release = target_dir.join(target).join("release");
+    // Proc macros are built for the host and live in the target dir root's deps.
+    (
+        release.join("libzelqa_net.rlib"),
+        vec![
+            release.join("deps"),
+            target_dir.join("release").join("deps"),
+        ],
+    )
 }
 
 fn c_toolchain(target: &str) -> String {
@@ -435,21 +482,23 @@ fn main() {
         "shell.elf",
         std::slice::from_ref(&rt_extern),
     );
-    let net_rlib = build_rlib(
-        &manifest,
-        user_target,
-        &out_dir,
-        "zelqa_net",
-        &root.join("crates/zelqa-net/src/lib.rs"),
-        &[],
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("crates/zelqa-net").display()
     );
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("xtask/testdata/tls-cert.der").display()
+    );
+    let (net_rlib, net_deps) = build_nettest_net(&root, user_target);
     let net_extern = ("zelqa_net", net_rlib.to_string_lossy().into_owned());
-    let nettest = build_bin(
+    let nettest = build_bin_with_deps(
         user_target,
         &out_dir,
         &root.join("userland/nettest/main.rs"),
         "nettest.elf",
         &[rt_extern.clone(), net_extern],
+        &net_deps,
     );
     let cprog = build_c_program(user_target, &manifest, &out_dir, &shim);
 

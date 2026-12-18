@@ -1529,6 +1529,8 @@ fn test_done() -> Option<bool> {
             // default limit when the AArch64 TCG boot already took most of it.
             let limit = if matches!(crate::test_mode(), Some("fs-test" | "unix" | "net-stress")) {
                 600_000
+            } else if crate::test_mode().is_some_and(|m| m.starts_with("net-")) {
+                120_000
             } else if crate::test_mode() == Some("driver-input") {
                 30_000
             } else {
@@ -2045,6 +2047,16 @@ pub fn test_net_dns() -> Result<(), &'static str> {
 pub fn test_net_http() -> Result<(), &'static str> {
     init()?;
     let borns = crate::ipc::setup_net_http()?;
+    for born in &borns {
+        spawn_born(born)?;
+    }
+    run_test(TestKind::M6)
+}
+
+/// M13: TLS 1.3 handshake and HTTPS exchange against the host test server.
+pub fn test_net_tls() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_net_tls()?;
     for born in &borns {
         spawn_born(born)?;
     }

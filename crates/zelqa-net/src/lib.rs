@@ -25,6 +25,7 @@ pub mod ipv4;
 pub mod ipv6;
 pub mod socket;
 pub mod tcp;
+pub mod tls;
 pub mod udp;
 
 #[cfg(test)]
@@ -35,6 +36,8 @@ mod socket_tests;
 mod tcp_tests;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(test)]
+mod tls_tests;
 
 /// Every error a protocol parser or builder can return.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -721,3 +721,14 @@
   delvise `send` og `ERR_AGAIN`. Testgrensen for `net-stress` er 600 000
   ticks som for `fs-test`/`unix` (D106). `net-stress` PASS x86-64 30.62 s
   og AArch64 39.09 s.
+- M13 T10: TLS 1.3-klient i `crates/zelqa-net/src/tls.rs` (sans-I/O) med
+  X25519, HKDF-SHA256, ChaCha20-Poly1305, Ed25519/P-256-signaturkontroll,
+  X.509-parsing og vertsnavnkontroll, bygget på reviderte crates ført i
+  `docs/third-party.md` (D107). Vertstestserveren er rustls 0.23 (ring) på
+  127.0.0.1:8443 med selvsignert Ed25519-sertifikat for `zelqa.test` i
+  `xtask/testdata/`. `nettest` modus 5 gjør `GET /hello` over TLS, sjekker
+  svaret og krever `HostnameMismatch` for feil navn. `kernel/build.rs` bygger
+  `zelqa-net` med nestet cargo til `target/nettest-deps`; x86-unknown-none
+  bruker serial/soft-backend for krypto fordi LLVM i rustc 1.99.1 krasjer med
+  SIMD-backendene der. `cargo test -p zelqa-net` 40/40 inkl. rustls-interop;
+  `net-tls` PASS x86-64 13.94 s og AArch64 18.91 s.

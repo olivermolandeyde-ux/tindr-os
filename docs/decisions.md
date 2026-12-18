@@ -1401,3 +1401,43 @@ the syscall result was not written. Fix: each blocking wait marks a per-Weave
 `wake_pending` is cleared when a new syscall starts so a stale wake cannot
 leak into a later wait. Pipe reader/writer counts stay derived from the end
 list. Verified by four consecutive AArch64 `unix` runs and two x86-64 runs.
+
+## 2026-12-18 D107: M13 TLS 1.3 client with reviewed cryptography
+The TLS 1.3 client lives in `crates/zelqa-net/src/tls.rs` as a sans-I/O state
+machine (`Client::new`, `take_out`, `feed`, `take_app`, `write_app`, `close`).
+It offers only `TLS_CHACHA20_POLY1305_SHA256` with X25519 key exchange,
+verifies Ed25519 or P-256 ECDSA certificate and CertificateVerify signatures,
+checks the X.509 DNS subjectAltName (including a single-label wildcard) against
+the requested server name, and trusts one caller-provided root certificate.
+Crypto primitives come only from reviewed crates (D107 list in
+`docs/third-party.md`): x25519-dalek, ed25519-dalek, p256, sha2, hmac, hkdf and
+chacha20poly1305. Options considered: TLS 1.2 with RSA, AES-GCM suites, or a
+full third-party TLS stack in the kernel; rejected to keep the stack small,
+`no_std`, and one suite that both architectures implement identically. The
+client does not implement session tickets, PSK resumption, early data, client
+certificates, RSA signatures or certificate-chain/expiry/revocation checks;
+the test configuration uses a single self-signed Ed25519 root for `zelqa.test`.
+
+x86_64-unknown-none disables SSE, and rustc 1.99.1's LLVM crashes (SIGILL or
+"Do not know how to split the result of this operator!") on the SIMD/autodetect
+backends of curve25519-dalek, poly1305 and sha2's x86 module for that target.
+`.cargo/config.toml` therefore passes `poly1305_force_soft` and
+`curve25519_dalek_backend="serial"` in the x86_64-unknown-none rustflags, and
+sha2 is built with its `force-soft` feature. The portable backends compute the
+same values on host, x86-64 and AArch64. AArch64 needs no override.
+
+`net-tls` connects to a rustls 0.23 (ring) TLS 1.3 server on 127.0.0.1:8443
+started by `xtask` with the test certificate in `xtask/testdata/` (generated
+once with OpenSSL 3.0.13; recorded in `docs/third-party.md`). `nettest` mode 5
+embeds the test root certificate, runs `GET /hello` over TLS and checks the
+HTTP response, then repeats the handshake with the wrong server name and
+requires `TlsError::HostnameMismatch` before any data is trusted. Guest
+entropy is the 16 DHCP lease bytes plus a fixed label until M14 adds a kernel
+random source (ASLR needs one too); `Client::new` derives its random, session
+id and ephemeral X25519 key from caller entropy with HKDF-SHA256. Because
+`zelqa-net` now has dependencies, `kernel/build.rs` builds it for the user
+target with a nested `cargo build` into `target/nettest-deps` (separate target
+dir avoids the outer build lock) and links `nettest` against that rlib plus
+both the target and host proc-macro dependency directories. Host tests include
+a loopback interop test against rustls. Verified: `cargo test -p zelqa-net`
+40 tests pass; `net-tls` PASS x86-64 13.94 s and AArch64 18.91 s.

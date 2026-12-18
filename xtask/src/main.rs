@@ -524,6 +524,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "net-tls",
+        payload: Payload::Zelqa {
+            cmdline: "test=net-tls",
+        },
+        base_timeout_secs: 120,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "net-stress",
         payload: Payload::Zelqa {
             cmdline: "test=net-stress",

@@ -57,6 +57,17 @@ pub fn start_for(test: &str) -> Result<TestServers, String> {
                 .threads
                 .push(std::thread::spawn(move || http_loop(listener, stop)));
         }
+        "net-tls" => {
+            let listener = TcpListener::bind("127.0.0.1:8443")
+                .map_err(|e| format!("bind TLS test server on 8443: {e}"))?;
+            listener
+                .set_nonblocking(true)
+                .map_err(|e| format!("set TLS listener non-blocking: {e}"))?;
+            let stop = servers.stop.clone();
+            servers
+                .threads
+                .push(std::thread::spawn(move || tls_loop(listener, stop)));
+        }
         "net-stress" => {
             let listener = TcpListener::bind("127.0.0.1:8081")
                 .map_err(|e| format!("bind stress test server on 8081: {e}"))?;
@@ -294,6 +305,85 @@ fn serve_stress(mut stream: TcpStream) -> std::io::Result<()> {
     }
     let _ = stream.flush();
     let _ = stream.shutdown(std::net::Shutdown::Both);
+    Ok(())
+}
+
+/// TLS 1.3 test server certificate and PKCS#8 key (test-only, generated with
+/// OpenSSL; recorded in docs/third-party.md).
+const TLS_CERT: &[u8] = include_bytes!("../testdata/tls-cert.der");
+const TLS_KEY: &[u8] = include_bytes!("../testdata/tls-key.der");
+
+#[allow(deprecated)]
+fn tls_server_config() -> Arc<rustls::ServerConfig> {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    let cert = CertificateDer::from(TLS_CERT.to_vec());
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(TLS_KEY.to_vec()));
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("TLS 1.3 supported")
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .expect("test certificate and key");
+    Arc::new(config)
+}
+
+fn tls_loop(listener: TcpListener, stop: Arc<AtomicBool>) {
+    let config = tls_server_config();
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = serve_tls(stream, config.clone());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+}
+
+/// Serves one HTTPS request over TLS 1.3. A client that rejects the certificate
+/// closes the connection before sending a request; that is not an error here.
+fn serve_tls(mut stream: TcpStream, config: Arc<rustls::ServerConfig>) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    let mut conn = match rustls::ServerConnection::new(config) {
+        Ok(c) => c,
+        Err(_) => return Ok(()),
+    };
+    let mut tls = rustls::Stream::new(&mut conn, &mut stream);
+    let mut req = Vec::new();
+    let mut chunk = [0u8; 512];
+    loop {
+        match tls.read(&mut chunk) {
+            Ok(0) | Err(_) => return Ok(()),
+            Ok(n) => {
+                req.extend_from_slice(&chunk[..n]);
+                if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+                if req.len() > 8192 {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    let (status, body): (&str, &[u8]) = if req.starts_with(b"GET /hello HTTP/1.1\r\n") {
+        ("200 OK", b"hello over tls\n")
+    } else {
+        ("404 Not Found", b"not found\n")
+    };
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    tls.write_all(head.as_bytes())?;
+    tls.write_all(body)?;
+    tls.flush()?;
+    tls.conn.send_close_notify();
+    let _ = tls.flush();
     Ok(())
 }
 

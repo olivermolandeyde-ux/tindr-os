@@ -2,21 +2,29 @@
 //! M13 network acceptance test program.
 //!
 //! Mode comes in `a0`: 1 = DHCPv4, 2 = DNS against the host test server on
-//! port 5353, 3 = HTTP/1.1 against the host test server on port 8080. Each
+//! port 5353, 3 = HTTP/1.1 against the host test server on port 8080, 4 = TCP
+//! bulk stress on port 8081, 5 = TLS 1.3 and HTTP over TLS on port 8443. Each
 //! mode first waits for the kernel stack's DHCPv4 lease, runs its checks over
 //! the socket syscalls and prints `net-<mode>-ok` on the serial console.
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+use alloc::vec::Vec;
+use zelqa_net::addr::Ipv4Addr;
 use zelqa_net::dns::{self, DnsError};
 use zelqa_net::http::{self, Request, Response, ResponseParser};
-use zelqa_net::addr::Ipv4Addr;
+use zelqa_net::tls::{Client as TlsClient, TlsError};
 use zelqa_rt::ERR_AGAIN;
 
 const HOST_IP: u32 = 0x0a00_0202; // 10.0.2.2, the host behind QEMU user networking.
 const DNS_PORT: u16 = 5353;
 const HTTP_PORT: u16 = 8080;
 const STRESS_PORT: u16 = 8081;
+const TLS_PORT: u16 = 8443;
+/// Test root certificate for `zelqa.test`, shared with the host TLS server.
+const TLS_ROOT: &[u8] = include_bytes!("../../xtask/testdata/tls-cert.der");
 const STRESS_DOWNLOAD_BYTES: usize = 256 * 1024;
 const STRESS_UPLOAD_BYTES: usize = 128 * 1024;
 const MAX_TRIES: u64 = 400_000;
@@ -26,6 +34,7 @@ fn report_bad(what: &str) -> ! {
         "dhcp" => zelqa_rt::say("net-dhcp-bad\n"),
         "dns" => zelqa_rt::say("net-dns-bad\n"),
         "http" => zelqa_rt::say("net-http-bad\n"),
+        "tls" => zelqa_rt::say("net-tls-bad\n"),
         "stress" => zelqa_rt::say("net-stress-bad\n"),
         _ => zelqa_rt::say("net-mode-bad\n"),
     }
@@ -39,6 +48,7 @@ fn report_ok(what: &str) -> ! {
         "dhcp" => zelqa_rt::say("net-dhcp-ok\n"),
         "dns" => zelqa_rt::say("net-dns-ok\n"),
         "http" => zelqa_rt::say("net-http-ok\n"),
+        "tls" => zelqa_rt::say("net-tls-ok\n"),
         "stress" => zelqa_rt::say("net-stress-ok\n"),
         _ => zelqa_rt::say("net-mode-ok\n"),
     }
@@ -308,6 +318,139 @@ fn test_http() -> ! {
     report_ok("http");
 }
 
+/// Runs one HTTPS exchange through a fresh TLS 1.3 client on `fd`.
+fn tls_get_hello(fd: u64, entropy: &[u8]) -> Result<Vec<u8>, ()> {
+    let mut client = TlsClient::new("zelqa.test", TLS_ROOT, entropy).map_err(|_| ())?;
+    send_all(fd, &client.take_out())?;
+    let mut response: Vec<u8> = Vec::new();
+    let mut request_sent = false;
+    let mut buf = [0u8; 2048];
+    let mut idle = 0u64;
+    loop {
+        if client.is_handshake_done() && !request_sent {
+            request_sent = true;
+            let request =
+                b"GET /hello HTTP/1.1\r\nHost: zelqa.test\r\nConnection: close\r\n\r\n";
+            let records = client.write_app(request).map_err(|_| ())?;
+            send_all(fd, &records)?;
+        }
+        let rc = zelqa_rt::sock_recv(fd, &mut buf);
+        if rc == ERR_AGAIN {
+            idle += 1;
+            if idle > MAX_TRIES {
+                return Err(());
+            }
+            zelqa_rt::yield_now();
+            continue;
+        }
+        if is_error(rc) {
+            return Err(());
+        }
+        if rc == 0 {
+            break;
+        }
+        idle = 0;
+        client
+            .feed(&buf[..rc as usize])
+            .map_err(|_| ())?;
+        let out = client.take_out();
+        if !out.is_empty() {
+            send_all(fd, &out)?;
+        }
+        response.extend_from_slice(&client.take_app());
+        if response.ends_with(b"hello over tls\n") || client.is_closed() {
+            break;
+        }
+    }
+    Ok(response)
+}
+
+fn test_tls() -> ! {
+    let info = wait_config();
+    if !config_valid(&info) {
+        report_bad("tls");
+    }
+    // Guest entropy: the DHCP lease bytes plus a fixed label until M14 adds a
+    // kernel random source (D107).
+    let mut entropy = [0u8; 32];
+    entropy[..16].copy_from_slice(&info);
+    entropy[16..].copy_from_slice(b"zelqa-tls-test!!");
+
+    // Positive: handshake with the rustls host server, certificate for zelqa.test.
+    let fd = match connect_tcp(TLS_PORT) {
+        Ok(fd) => fd,
+        Err(_) => report_bad("tls"),
+    };
+    let response = match tls_get_hello(fd, &entropy) {
+        Ok(v) => v,
+        Err(_) => report_bad("tls"),
+    };
+    let _ = zelqa_rt::sock_close(fd);
+    let mut parser = ResponseParser::new();
+    let parsed = match parser.feed(&response) {
+        Ok(Some(r)) => Some(r),
+        Ok(None) => parser.finish().ok(),
+        Err(_) => None,
+    };
+    match parsed {
+        Some(r) if r.status == 200 && r.body == b"hello over tls\n" => {}
+        _ => report_bad("tls"),
+    }
+
+    // Negative: the same server presented for another name must fail the
+    // certificate host name check before any data is trusted.
+    let fd = match connect_tcp(TLS_PORT) {
+        Ok(fd) => fd,
+        Err(_) => report_bad("tls"),
+    };
+    let mut wrong = match TlsClient::new("other.test", TLS_ROOT, &entropy) {
+        Ok(c) => c,
+        Err(_) => report_bad("tls"),
+    };
+    if send_all(fd, &wrong.take_out()).is_err() {
+        report_bad("tls");
+    }
+    let mut rejected = false;
+    let mut buf = [0u8; 2048];
+    let mut idle = 0u64;
+    loop {
+        let rc = zelqa_rt::sock_recv(fd, &mut buf);
+        if rc == ERR_AGAIN {
+            idle += 1;
+            if idle > MAX_TRIES {
+                break;
+            }
+            zelqa_rt::yield_now();
+            continue;
+        }
+        if rc == 0 || is_error(rc) {
+            break;
+        }
+        idle = 0;
+        match wrong.feed(&buf[..rc as usize]) {
+            Err(TlsError::HostnameMismatch) => {
+                rejected = true;
+                break;
+            }
+            Err(_) => break,
+            Ok(()) => {
+                let out = wrong.take_out();
+                if !out.is_empty() && send_all(fd, &out).is_err() {
+                    break;
+                }
+            }
+        }
+        if wrong.is_handshake_done() {
+            break;
+        }
+    }
+    let _ = zelqa_rt::sock_close(fd);
+    if !rejected {
+        report_bad("tls");
+    }
+    report_ok("tls");
+}
+
 fn stress_pattern(index: usize) -> u8 {
     let i = index as u32;
     ((i.wrapping_mul(131).wrapping_add(i >> 7)) & 0xff) as u8
@@ -421,6 +564,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         2 => test_dns(),
         3 => test_http(),
         4 => test_stress(),
+        5 => test_tls(),
         _ => report_bad("mode"),
     }
 }
