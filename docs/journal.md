@@ -456,3 +456,9 @@
   bare ikke-hentede barn med rør-stdin, og hopper over TTY-barn (deres senere
   hendelser ignoreres av neste pipelines venteløkke). STATE-linjen oppdatert.
   Fokuserte `unix`-tester og runde 4 gjenstår.
+- Rettelsen av oppryddingshenget (f99b35f): fokuserte `unix` x86-64 11.27 s
+  og AArch64 18.77 s PASS; x86-64 full suite 55/55 (`EXIT:0`). AArch64: to
+  fullkjøringer stoppet i `unix` etter 76 barn (TCG-tidsavhengig); isolert og
+  i `fs-test unix` (105.95 s + 22.30 s) og deretter i full7c besto `unix`
+  (22.30 s). Runner-restart avbrøt full7c etter 33 PASS; de 24 gjenstående
+  besto hver for seg, alle 57 PASS på f99b35f.
