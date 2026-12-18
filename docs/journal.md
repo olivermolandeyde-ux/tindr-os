@@ -441,3 +441,8 @@
   vurderingstabell. Fokuserte tester grønne: `unix` x86-64 10.44 s, AArch64
   20.41 s, `tasks` 10.53 s, `ipc` 10.91 s, `rights` 10.89 s. Full suite kjøres
   på nytt før runde 3.
+- Etter siste rettelser: full suite grønn sekvensielt med `ZELQA_ACCEL=tcg`,
+  x86-64 55/55 (`EXIT:0`; `unix` 18.07 s, `tasks` 16.07 s, `ipc` 13.78 s,
+  `fs-test` 78.03 s) og AArch64 57/57 (`EXIT:0`; `unix` 22.70 s, `tasks`
+  15.60 s, `ipc` 14.55 s, `smp` 16.25 s, `fs-test` 76.95 s). Runde 3 av
+  vurderingen gjenstår.
