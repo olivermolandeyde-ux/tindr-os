@@ -1241,6 +1241,12 @@ Known limits: pipelines of more than four children can fill a supervisor
 Gate's four-event queue; files have a 256 KiB ceiling; middle pipeline-stage
 redirection is rejected rather than ignored.
 
+## 2026-12-18 D106: Longer watchdog for the TCP stress test
+`net-stress` transfers 384 KiB over emulated virtio-net under TCG and needs
+more than the 15 000-tick default M6 watchdog. The limit for `net-stress` is
+therefore 600 000 ticks, the same as `fs-test` and `unix`. The test still
+checks every transferred byte and fails on any mismatch or stall.
+
 ## 2026-12-18 D105: Kernel-owned network stack with a user-space frame pump
 Options: (a) implement virtio-net inside the kernel, (b) keep the driver in
 user space and let the kernel own `zelqa-net` and the sockets, exchanging raw

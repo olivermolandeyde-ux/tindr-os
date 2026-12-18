@@ -311,6 +311,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("net-dhcp") => report("net-dhcp", weave::test_net_dhcp()),
         Some("net-dns") => report("net-dns", weave::test_net_dns()),
         Some("net-http") => report("net-http", weave::test_net_http()),
+        Some("net-stress") => report("net-stress", weave::test_net_stress()),
         Some("fp") => report("fp", weave::test_fp()),
         Some("guard") => report("guard", weave::test_guard()),
         Some("idle") => report("idle", weave::test_idle()),

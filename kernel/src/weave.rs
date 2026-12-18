@@ -1527,7 +1527,7 @@ fn test_done() -> Option<bool> {
             // The M8 fs-test also creates 10 000 files on the real virtio disk.
             // driver-input injects a sequence of keys over QMP, which can cross the
             // default limit when the AArch64 TCG boot already took most of it.
-            let limit = if matches!(crate::test_mode(), Some("fs-test" | "unix")) {
+            let limit = if matches!(crate::test_mode(), Some("fs-test" | "unix" | "net-stress")) {
                 600_000
             } else if crate::test_mode() == Some("driver-input") {
                 30_000
@@ -2045,6 +2045,16 @@ pub fn test_net_dns() -> Result<(), &'static str> {
 pub fn test_net_http() -> Result<(), &'static str> {
     init()?;
     let borns = crate::ipc::setup_net_http()?;
+    for born in &borns {
+        spawn_born(born)?;
+    }
+    run_test(TestKind::M6)
+}
+
+/// M13: TCP bulk download and upload stress against the host test server.
+pub fn test_net_stress() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_net_stress()?;
     for born in &borns {
         spawn_born(born)?;
     }

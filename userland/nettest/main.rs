@@ -16,6 +16,9 @@ use zelqa_rt::ERR_AGAIN;
 const HOST_IP: u32 = 0x0a00_0202; // 10.0.2.2, the host behind QEMU user networking.
 const DNS_PORT: u16 = 5353;
 const HTTP_PORT: u16 = 8080;
+const STRESS_PORT: u16 = 8081;
+const STRESS_DOWNLOAD_BYTES: usize = 256 * 1024;
+const STRESS_UPLOAD_BYTES: usize = 128 * 1024;
 const MAX_TRIES: u64 = 400_000;
 
 fn report_bad(what: &str) -> ! {
@@ -23,6 +26,7 @@ fn report_bad(what: &str) -> ! {
         "dhcp" => zelqa_rt::say("net-dhcp-bad\n"),
         "dns" => zelqa_rt::say("net-dns-bad\n"),
         "http" => zelqa_rt::say("net-http-bad\n"),
+        "stress" => zelqa_rt::say("net-stress-bad\n"),
         _ => zelqa_rt::say("net-mode-bad\n"),
     }
     loop {
@@ -35,6 +39,7 @@ fn report_ok(what: &str) -> ! {
         "dhcp" => zelqa_rt::say("net-dhcp-ok\n"),
         "dns" => zelqa_rt::say("net-dns-ok\n"),
         "http" => zelqa_rt::say("net-http-ok\n"),
+        "stress" => zelqa_rt::say("net-stress-ok\n"),
         _ => zelqa_rt::say("net-mode-ok\n"),
     }
     loop {
@@ -303,12 +308,119 @@ fn test_http() -> ! {
     report_ok("http");
 }
 
+fn stress_pattern(index: usize) -> u8 {
+    let i = index as u32;
+    ((i.wrapping_mul(131).wrapping_add(i >> 7)) & 0xff) as u8
+}
+
+/// Opens the stress server and sends the one-byte direction command.
+fn stress_connect(cmd: &[u8]) -> Result<u64, ()> {
+    let fd = connect_tcp(STRESS_PORT)?;
+    send_all(fd, cmd)?;
+    Ok(fd)
+}
+
+/// Receives an exact number of pattern bytes over TCP.
+fn stress_download() -> Result<(), ()> {
+    let fd = stress_connect(b"D")?;
+    let mut buf = [0u8; 4096];
+    let mut got = 0usize;
+    let mut idle = 0u64;
+    while got < STRESS_DOWNLOAD_BYTES {
+        let rc = zelqa_rt::sock_recv(fd, &mut buf);
+        if rc == ERR_AGAIN {
+            idle += 1;
+            if idle > MAX_TRIES {
+                let _ = zelqa_rt::sock_close(fd);
+                return Err(());
+            }
+            zelqa_rt::yield_now();
+            continue;
+        }
+        if rc == 0 || is_error(rc) {
+            let _ = zelqa_rt::sock_close(fd);
+            return Err(());
+        }
+        idle = 0;
+        let n = rc as usize;
+        if got + n > STRESS_DOWNLOAD_BYTES {
+            let _ = zelqa_rt::sock_close(fd);
+            return Err(());
+        }
+        for (j, byte) in buf[..n].iter().enumerate() {
+            if *byte != stress_pattern(got + j) {
+                let _ = zelqa_rt::sock_close(fd);
+                return Err(());
+            }
+        }
+        got += n;
+    }
+    let _ = zelqa_rt::sock_close(fd);
+    Ok(())
+}
+
+/// Uploads pattern bytes to the server and checks its verification reply.
+fn stress_upload() -> Result<(), ()> {
+    let fd = stress_connect(b"U")?;
+    let mut buf = [0u8; 4096];
+    let mut sent = 0usize;
+    while sent < STRESS_UPLOAD_BYTES {
+        let n = (STRESS_UPLOAD_BYTES - sent).min(buf.len());
+        for (j, byte) in buf[..n].iter_mut().enumerate() {
+            *byte = stress_pattern(sent + j);
+        }
+        if send_all(fd, &buf[..n]).is_err() {
+            let _ = zelqa_rt::sock_close(fd);
+            return Err(());
+        }
+        sent += n;
+    }
+    let mut reply = [0u8; 4];
+    let mut have = 0usize;
+    let mut idle = 0u64;
+    while have < 3 {
+        let rc = zelqa_rt::sock_recv(fd, &mut reply[have..]);
+        if rc == ERR_AGAIN {
+            idle += 1;
+            if idle > MAX_TRIES {
+                let _ = zelqa_rt::sock_close(fd);
+                return Err(());
+            }
+            zelqa_rt::yield_now();
+            continue;
+        }
+        if rc == 0 || is_error(rc) {
+            let _ = zelqa_rt::sock_close(fd);
+            return Err(());
+        }
+        idle = 0;
+        have += rc as usize;
+    }
+    let _ = zelqa_rt::sock_close(fd);
+    if &reply[..3] == b"ok\n" { Ok(()) } else { Err(()) }
+}
+
+fn test_stress() -> ! {
+    let info = wait_config();
+    if !config_valid(&info) {
+        report_bad("stress");
+    }
+    if stress_download().is_err() {
+        report_bad("stress");
+    }
+    if stress_upload().is_err() {
+        report_bad("stress");
+    }
+    report_ok("stress");
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     match a0 {
         1 => test_dhcp(),
         2 => test_dns(),
         3 => test_http(),
+        4 => test_stress(),
         _ => report_bad("mode"),
     }
 }

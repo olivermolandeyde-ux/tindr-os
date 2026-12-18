@@ -208,6 +208,7 @@ struct Score {
     net_dhcp: bool,
     net_dns: bool,
     net_http: bool,
+    net_stress: bool,
     /// M9 T4: child Tasks spawned for commands, pipes created and interactive TTY input.
     unix_children: u32,
     unix_pipes: u32,
@@ -263,6 +264,8 @@ enum Phase {
     NetDns,
     /// M13: HTTP/1.1 exchange with the host test server.
     NetHttp,
+    /// M13: TCP bulk transfer stress against the host test server.
+    NetStress,
 }
 
 struct World {
@@ -384,6 +387,7 @@ impl World {
                 net_dhcp: false,
                 net_dns: false,
                 net_http: false,
+                net_stress: false,
                 unix_children: 0,
                 unix_pipes: 0,
                 tty_ok: false,
@@ -1685,6 +1689,10 @@ pub fn setup_net_http() -> Result<[Born; 2], &'static str> {
     setup_net_test(Phase::NetHttp, 3)
 }
 
+pub fn setup_net_stress() -> Result<[Born; 2], &'static str> {
+    setup_net_test(Phase::NetStress, 4)
+}
+
 /// Reports the end of a Task (last Weave exited or was killed) to its supervisor
 /// and logs a structured crash line (D85).
 pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc: u64) {
@@ -1880,7 +1888,8 @@ pub fn observe_write(text: &str) {
         "net-dhcp-ok" => w.score.net_dhcp = true,
         "net-dns-ok" => w.score.net_dns = true,
         "net-http-ok" => w.score.net_http = true,
-        "net-dhcp-bad" | "net-dns-bad" | "net-http-bad" => w.score.bad = true,
+        "net-stress-ok" => w.score.net_stress = true,
+        "net-dhcp-bad" | "net-dns-bad" | "net-http-bad" | "net-stress-bad" => w.score.bad = true,
         "tty-ok" => w.score.tty_ok = true,
         "tty-child-ok" => w.score.tty_child_ok = true,
         "unix-bad" => w.score.bad = true,
@@ -1998,6 +2007,7 @@ pub fn poll() -> Option<bool> {
         Phase::NetDhcp => w.score.net_dhcp && !w.score.bad,
         Phase::NetDns => w.score.net_dns && !w.score.bad,
         Phase::NetHttp => w.score.net_http && !w.score.bad,
+        Phase::NetStress => w.score.net_stress && !w.score.bad,
     };
     if ok { Some(true) } else { None }
 }

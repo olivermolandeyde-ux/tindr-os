@@ -57,6 +57,17 @@ pub fn start_for(test: &str) -> Result<TestServers, String> {
                 .threads
                 .push(std::thread::spawn(move || http_loop(listener, stop)));
         }
+        "net-stress" => {
+            let listener = TcpListener::bind("127.0.0.1:8081")
+                .map_err(|e| format!("bind stress test server on 8081: {e}"))?;
+            listener
+                .set_nonblocking(true)
+                .map_err(|e| format!("set stress listener non-blocking: {e}"))?;
+            let stop = servers.stop.clone();
+            servers
+                .threads
+                .push(std::thread::spawn(move || stress_loop(listener, stop)));
+        }
         _ => {}
     }
     Ok(servers)
@@ -211,6 +222,77 @@ fn serve_http(mut stream: TcpStream) -> std::io::Result<()> {
     };
     stream.write_all(&response)?;
     stream.flush()?;
+    let _ = stream.shutdown(std::net::Shutdown::Both);
+    Ok(())
+}
+
+/// Bytes the stress server sends for a `D` request and expects for a `U` request.
+pub const STRESS_DOWNLOAD_BYTES: usize = 256 * 1024;
+pub const STRESS_UPLOAD_BYTES: usize = 128 * 1024;
+
+fn stress_pattern(index: usize) -> u8 {
+    let i = index as u32;
+    ((i.wrapping_mul(131).wrapping_add(i >> 7)) & 0xff) as u8
+}
+
+fn stress_loop(listener: TcpListener, stop: Arc<AtomicBool>) {
+    while !stop.load(Ordering::SeqCst) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = serve_stress(stream);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(2)),
+        }
+    }
+}
+
+/// One byte selects the direction: `D` downloads a pattern, `U` uploads and
+/// verifies it, answering `ok\n` or `bad\n`.
+fn serve_stress(mut stream: TcpStream) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut cmd = [0u8; 1];
+    stream.read_exact(&mut cmd)?;
+    match cmd[0] {
+        b'D' => {
+            let mut chunk = vec![0u8; 8192];
+            let mut sent = 0usize;
+            while sent < STRESS_DOWNLOAD_BYTES {
+                let n = (STRESS_DOWNLOAD_BYTES - sent).min(chunk.len());
+                for (j, byte) in chunk[..n].iter_mut().enumerate() {
+                    *byte = stress_pattern(sent + j);
+                }
+                stream.write_all(&chunk[..n])?;
+                sent += n;
+            }
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let _ = stream.flush();
+        }
+        b'U' => {
+            let mut buf = [0u8; 4096];
+            let mut got = 0usize;
+            let mut ok = true;
+            while got < STRESS_UPLOAD_BYTES {
+                let n = stream.read(&mut buf)?;
+                if n == 0 {
+                    ok = false;
+                    break;
+                }
+                for (j, byte) in buf[..n].iter().enumerate() {
+                    if *byte != stress_pattern(got + j) {
+                        ok = false;
+                    }
+                }
+                got += n;
+            }
+            stream.write_all(if ok { b"ok\n" } else { b"bad\n" })?;
+        }
+        _ => {}
+    }
+    let _ = stream.flush();
     let _ = stream.shutdown(std::net::Shutdown::Both);
     Ok(())
 }

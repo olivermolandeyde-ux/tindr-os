@@ -524,6 +524,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "net-stress",
+        payload: Payload::Zelqa {
+            cmdline: "test=net-stress",
+        },
+        base_timeout_secs: 180,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "driver-gpu",
         payload: Payload::Zelqa {
             cmdline: "test=driver-gpu",

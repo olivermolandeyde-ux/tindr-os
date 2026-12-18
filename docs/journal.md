@@ -714,3 +714,10 @@
   connection-close, POST-ekko og 404. `net-dns` PASS x86-64 14.51 s /
   AArch64 17.26 s; `net-http` PASS x86-64 15.30 s / AArch64 15.61 s;
   `cargo xtask check` OK.
+- M13 T11: `net-stress` med egen TCP-stressserver på 127.0.0.1:8081 i
+  `xtask/src/netserver.rs`: kommando `D` laster ned 256 KiB mønsterdata,
+  kommando `U` laster opp 128 KiB og serveren svarer `ok`/`bad` etter
+  kontroll. `userland/nettest` (modus 4) verifiserer hver byte, også ved
+  delvise `send` og `ERR_AGAIN`. Testgrensen for `net-stress` er 600 000
+  ticks som for `fs-test`/`unix` (D106). `net-stress` PASS x86-64 30.62 s
+  og AArch64 39.09 s.
