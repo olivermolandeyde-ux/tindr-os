@@ -132,6 +132,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "desktop",
+        payload: Payload::Zelqa {
+            cmdline: "test=desktop",
+        },
+        base_timeout_secs: 40,
+        // Desktop scene, app scripts and the accessibility report.
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "ui",
         payload: Payload::Zelqa { cmdline: "test=ui" },
         base_timeout_secs: 30,
@@ -773,6 +785,7 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-gfx",
     "zelqa-input",
     "zelqa-ui",
+    "zelqa-desktop",
     "zelqa-png",
     "zelqa-fdt",
     "zelqa-frames",
@@ -1296,6 +1309,33 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
             outcome.passed = false;
             outcome.summary = format!(
                 "FAIL [{}, {}]: ui accessibility dump mismatch: got {} lines, expected {}",
+                a.name(),
+                launch.accel.name(),
+                got.len(),
+                expected.len()
+            );
+        }
+    }
+    if t.name == "desktop" && outcome.passed {
+        let expected: Vec<String> = zelqa_desktop::desktop_a11y()
+            .into_iter()
+            .map(|l| format!("desktop-a11y: {l}"))
+            .chain(
+                zelqa_desktop::script_report()
+                    .into_iter()
+                    .map(|l| format!("desktop-script: {l}")),
+            )
+            .collect();
+        let got: Vec<String> = outcome
+            .log
+            .iter()
+            .map(|l| l.trim().to_string())
+            .filter(|l| l.starts_with("desktop-a11y: ") || l.starts_with("desktop-script: "))
+            .collect();
+        if got != expected {
+            outcome.passed = false;
+            outcome.summary = format!(
+                "FAIL [{}, {}]: desktop a11y/script mismatch: got {} lines, expected {}",
                 a.name(),
                 launch.accel.name(),
                 got.len(),

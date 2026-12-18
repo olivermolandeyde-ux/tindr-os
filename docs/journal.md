@@ -634,3 +634,16 @@
   `cargo xtask check` OK; `ui` PASS begge arkitekturer. Full x86-64-suite ble
   avbrutt av runner-restart etter 30 PASS uten FAIL; AArch64-suite gjenstår.
   Neste: M11-rapport/uavhengig vurdering og full suite, deretter M12.
+
+## 2026-12-18 M12 Skrivebord og apper
+- Ny `no_std`-kasse `zelqa-desktop`: vindusbehandler (flytende/flislagt,
+  fokus, z-rekkefølge, minimer/maksimer/lukk, arbeidsflater), toppanel,
+  dock, varsler, kommandopalett, innstillinger og appene Filer, Terminal,
+  Editor, Bilder, System, Kalkulator og Innstillinger. `Desktop::a11y` og
+  `script_report()` gir kanoniske linjer; `test=desktop` tegner scenen og
+  skriver `desktop-a11y:`/`desktop-script:` som xtask sammenlikner med
+  verten. Eksakte gullbilder for x86-64 og AArch64.
+- 6 vertstester (vinduer, palett, varsler/innstillinger, appskript/a11y,
+  deterministisk render, 4000 fuzz-skritt). `cargo xtask check` OK;
+  `desktop` PASS x86-64 6.43 s / AArch64 10.53 s. M12-rapport skrevet.
+  Neste: M13 nettverk, eller uavhengig vurdering og full suite først.

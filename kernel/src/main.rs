@@ -340,6 +340,17 @@ fn dispatch(bi: &BootInfo) -> ! {
             kprintln!("ZELQA-TEST: PASS gfx");
             arch::halt_forever()
         }
+        Some("desktop") => {
+            screen::desktop();
+            for line in zelqa_desktop::desktop_a11y() {
+                kprintln!("desktop-a11y: {line}");
+            }
+            for line in zelqa_desktop::script_report() {
+                kprintln!("desktop-script: {line}");
+            }
+            kprintln!("ZELQA-TEST: PASS desktop");
+            arch::halt_forever()
+        }
         Some("ui") => {
             screen::ui();
             for line in zelqa_ui::a11y_dump() {
@@ -405,6 +416,7 @@ fn shows_boot_bar() -> bool {
             | Some("screen-log")
             | Some("gfx")
             | Some("ui")
+            | Some("desktop")
     )
 }
 

@@ -23,6 +23,7 @@ name = "xtask"
 version = "0.0.1"
 dependencies = [
  "zelqa-design",
+ "zelqa-desktop",
  "zelqa-efi",
  "zelqa-fdt",
  "zelqa-gfx",
@@ -59,6 +60,16 @@ version = "0.0.1"
 [[package]]
 name = "zelqa-design"
 version = "0.0.1"
+
+[[package]]
+name = "zelqa-desktop"
+version = "0.0.1"
+dependencies = [
+ "zelqa-design",
+ "zelqa-font",
+ "zelqa-gfx",
+ "zelqa-ui",
+]
 
 [[package]]
 name = "zelqa-efi"
@@ -123,6 +134,7 @@ dependencies = [
  "zelqa-acpi",
  "zelqa-bootinfo",
  "zelqa-design",
+ "zelqa-desktop",
  "zelqa-efi",
  "zelqa-elf",
  "zelqa-fdt",

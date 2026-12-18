@@ -195,6 +195,13 @@ pub fn ui() {
     }
 }
 
+/// Draws the desktop and core-app scene (`test=desktop`).
+pub fn desktop() {
+    if let Some(s) = SCREEN.lock().as_mut() {
+        with_canvas(s, PresentMode::Now, zelqa_desktop::desktop_scene);
+    }
+}
+
 /// Benchmarks the vector showcase (`test=gfx-bench`): one warm-up frame, then
 /// `FRAMES` complete frames (draw, composite, present) timed with the 1 ns
 /// monotonic clock. Prints `ZELQA-METRIC gfx_frame_us <avg>` for the runner.

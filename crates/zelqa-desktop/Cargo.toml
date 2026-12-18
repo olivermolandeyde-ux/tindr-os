@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-desktop"
+description = "ZELQA desktop shell, window manager and core apps built on zelqa-ui (no_std)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zelqa-design = { path = "../zelqa-design" }
+zelqa-font = { path = "../zelqa-font" }
+zelqa-gfx = { path = "../zelqa-gfx" }
+zelqa-ui = { path = "../zelqa-ui" }
+
+[lints]
+workspace = true

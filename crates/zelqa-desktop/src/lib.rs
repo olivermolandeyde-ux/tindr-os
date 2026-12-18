@@ -1,0 +1,1505 @@
+// SPDX-License-Identifier: Apache-2.0
+//! ZELQA desktop shell: window manager, workspaces, command palette,
+//! notifications, settings and seven core apps built on `zelqa-ui`.
+//!
+//! `no_std` Rust with integer drawing on `zelqa-gfx`; D103 rebuilds the UI in
+//! Varde after M22. All state changes are deterministic and exposed as an
+//! accessibility report and a script report for host/QEMU comparison.
+
+#![no_std]
+
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use zelqa_design::{Palette, radius, type_scale as ts};
+use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, scale_for, system_fonts};
+pub use zelqa_ui::Key;
+use zelqa_ui::Theme;
+
+#[cfg(test)]
+mod tests;
+
+/// A built-in application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppId {
+    Files,
+    Terminal,
+    Editor,
+    Images,
+    Monitor,
+    Calculator,
+    Settings,
+}
+
+impl AppId {
+    pub const ALL: [AppId; 7] = [
+        AppId::Files,
+        AppId::Terminal,
+        AppId::Editor,
+        AppId::Images,
+        AppId::Monitor,
+        AppId::Calculator,
+        AppId::Settings,
+    ];
+
+    pub const fn title(self) -> &'static str {
+        match self {
+            AppId::Files => "Filer",
+            AppId::Terminal => "Terminal",
+            AppId::Editor => "Editor",
+            AppId::Images => "Bilder",
+            AppId::Monitor => "System",
+            AppId::Calculator => "Kalkulator",
+            AppId::Settings => "Innstillinger",
+        }
+    }
+
+    pub const fn slug(self) -> &'static str {
+        match self {
+            AppId::Files => "files",
+            AppId::Terminal => "terminal",
+            AppId::Editor => "editor",
+            AppId::Images => "images",
+            AppId::Monitor => "monitor",
+            AppId::Calculator => "calculator",
+            AppId::Settings => "settings",
+        }
+    }
+
+    pub const fn short(self) -> &'static str {
+        match self {
+            AppId::Files => "Fil",
+            AppId::Terminal => "Ter",
+            AppId::Editor => "Edi",
+            AppId::Images => "Bil",
+            AppId::Monitor => "Sys",
+            AppId::Calculator => "Kal",
+            AppId::Settings => "Inn",
+        }
+    }
+}
+
+/// Window arrangement for one workspace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutMode {
+    Floating,
+    Tiling,
+}
+
+impl LayoutMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            LayoutMode::Floating => "floating",
+            LayoutMode::Tiling => "tiling",
+        }
+    }
+
+    pub const fn toggled(self) -> LayoutMode {
+        match self {
+            LayoutMode::Floating => LayoutMode::Tiling,
+            LayoutMode::Tiling => LayoutMode::Floating,
+        }
+    }
+}
+
+/// One window in a workspace. Rectangles are derived from the layout mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Window {
+    pub id: u32,
+    pub app: AppId,
+    pub minimized: bool,
+    pub maximized: bool,
+}
+
+/// One workspace with its windows and active window.
+#[derive(Debug, Clone)]
+pub struct Workspace {
+    pub name: String,
+    pub windows: Vec<Window>,
+    pub active: Option<u32>,
+    pub layout: LayoutMode,
+}
+
+impl Workspace {
+    fn new(name: impl Into<String>) -> Self {
+        Workspace {
+            name: name.into(),
+            windows: Vec::new(),
+            active: None,
+            layout: LayoutMode::Floating,
+        }
+    }
+}
+
+/// A desktop notification card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notification {
+    pub title: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileEntry {
+    name: &'static str,
+    kind: &'static str,
+}
+
+const FILES: [FileEntry; 6] = [
+    FileEntry {
+        name: "Dokumenter",
+        kind: "mappe",
+    },
+    FileEntry {
+        name: "Bilder",
+        kind: "mappe",
+    },
+    FileEntry {
+        name: "Prosjekter",
+        kind: "mappe",
+    },
+    FileEntry {
+        name: "notater.txt",
+        kind: "tekst",
+    },
+    FileEntry {
+        name: "budsjett.csv",
+        kind: "data",
+    },
+    FileEntry {
+        name: "logo.png",
+        kind: "bilde",
+    },
+];
+
+const IMAGE_NAMES: [&str; 3] = ["Fjord", "Fjell", "Skog"];
+const SETTINGS_ROWS: [&str; 3] = ["Mørkt tema", "Animasjoner", "Varsler"];
+
+/// Complete desktop state: workspaces, shell and per-app state.
+#[derive(Debug, Clone)]
+pub struct Desktop {
+    pub theme: Theme,
+    pub workspaces: Vec<Workspace>,
+    pub current: usize,
+    next_id: u32,
+    pub palette_open: bool,
+    pub palette_query: String,
+    palette_index: usize,
+    pub notifications: Vec<Notification>,
+    animations: bool,
+    notifications_enabled: bool,
+    files_selected: usize,
+    term_lines: Vec<String>,
+    term_input: String,
+    editor_text: String,
+    image_index: usize,
+    monitor_tick: u32,
+    monitor_paused: bool,
+    calc_expr: String,
+    calc_result: i32,
+    settings_index: usize,
+}
+
+fn contains_ignore_case(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let h = hay.as_bytes();
+    let n = needle.as_bytes();
+    if n.len() > h.len() {
+        return false;
+    }
+    for i in 0..=h.len() - n.len() {
+        if h[i..i + n.len()]
+            .iter()
+            .zip(n)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_i32(s: &str) -> Option<i32> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let (neg, digits) = match t.as_bytes()[0] {
+        b'-' => (true, &t[1..]),
+        b'+' => (false, &t[1..]),
+        _ => (false, t),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut v: i32 = 0;
+    for b in digits.bytes() {
+        v = v.checked_mul(10)?.checked_add(i32::from(b - b'0'))?;
+    }
+    Some(if neg { -v } else { v })
+}
+
+fn eval_calc(expr: &str) -> Option<i32> {
+    let s = expr.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut op: Option<(usize, u8)> = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        if i > 0 && matches!(b, b'+' | b'-' | b'*') {
+            op = Some((i, b));
+            break;
+        }
+    }
+    let (i, b) = op?;
+    let a = parse_i32(&s[..i])?;
+    let c = parse_i32(&s[i + 1..])?;
+    match b {
+        b'+' => a.checked_add(c),
+        b'-' => a.checked_sub(c),
+        b'*' => a.checked_mul(c),
+        _ => None,
+    }
+}
+
+impl Default for Desktop {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Desktop {
+    pub fn new() -> Self {
+        Desktop {
+            theme: Theme::Dark,
+            workspaces: vec![Workspace::new("Hoved")],
+            current: 0,
+            next_id: 1,
+            palette_open: false,
+            palette_query: String::new(),
+            palette_index: 0,
+            notifications: Vec::new(),
+            animations: true,
+            notifications_enabled: true,
+            files_selected: 0,
+            term_lines: Vec::new(),
+            term_input: String::new(),
+            editor_text: String::new(),
+            image_index: 0,
+            monitor_tick: 0,
+            monitor_paused: false,
+            calc_expr: String::new(),
+            calc_result: 0,
+            settings_index: 0,
+        }
+    }
+
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspaces[self.current]
+    }
+
+    fn workspace_mut(&mut self) -> &mut Workspace {
+        &mut self.workspaces[self.current]
+    }
+
+    pub fn open_app(&mut self, app: AppId) {
+        self.palette_open = false;
+        if let Some(w) = self
+            .workspace_mut()
+            .windows
+            .iter_mut()
+            .find(|w| w.app == app)
+        {
+            w.minimized = false;
+            let id = w.id;
+            self.workspace_mut().active = Some(id);
+            self.bring_to_front(id);
+            return;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let ws = self.workspace_mut();
+        ws.windows.push(Window {
+            id,
+            app,
+            minimized: false,
+            maximized: false,
+        });
+        ws.active = Some(id);
+        self.bring_to_front(id);
+    }
+
+    fn bring_to_front(&mut self, id: u32) {
+        let ws = self.workspace_mut();
+        if let Some(pos) = ws.windows.iter().position(|w| w.id == id) {
+            let w = ws.windows.remove(pos);
+            ws.windows.push(w);
+        }
+    }
+
+    pub fn close_active(&mut self) {
+        if let Some(id) = self.workspace().active {
+            self.close_window(id);
+        }
+    }
+
+    pub fn close_window(&mut self, id: u32) {
+        let ws = self.workspace_mut();
+        ws.windows.retain(|w| w.id != id);
+        if ws.active == Some(id) {
+            ws.active = ws
+                .windows
+                .iter()
+                .rev()
+                .find(|w| !w.minimized)
+                .map(|w| w.id)
+                .or_else(|| ws.windows.last().map(|w| w.id));
+        }
+    }
+
+    pub fn cycle_focus(&mut self, dir: i32) -> bool {
+        let ws = self.workspace_mut();
+        if ws.windows.is_empty() {
+            ws.active = None;
+            return false;
+        }
+        let cur = ws
+            .active
+            .and_then(|a| ws.windows.iter().position(|w| w.id == a));
+        let next = match cur {
+            Some(cur) => (cur as i32 + dir).rem_euclid(ws.windows.len() as i32) as usize,
+            None if dir >= 0 => 0,
+            None => ws.windows.len() - 1,
+        };
+        let id = ws.windows[next].id;
+        ws.windows[next].minimized = false;
+        ws.active = Some(id);
+        self.bring_to_front(id);
+        true
+    }
+
+    pub fn toggle_minimize_active(&mut self) {
+        let ws = self.workspace_mut();
+        let Some(id) = ws.active else { return };
+        if let Some(w) = ws.windows.iter_mut().find(|w| w.id == id) {
+            w.minimized = !w.minimized;
+        }
+        if ws
+            .windows
+            .iter()
+            .find(|w| w.id == id)
+            .is_some_and(|w| w.minimized)
+        {
+            let next = ws.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
+            ws.active = next.or(Some(id));
+        }
+    }
+
+    pub fn toggle_maximize_active(&mut self) {
+        let ws = self.workspace_mut();
+        let Some(id) = ws.active else { return };
+        if let Some(w) = ws.windows.iter_mut().find(|w| w.id == id) {
+            w.maximized = !w.maximized;
+        }
+    }
+
+    pub fn toggle_tiling(&mut self) {
+        let ws = self.workspace_mut();
+        ws.layout = ws.layout.toggled();
+        for w in &mut ws.windows {
+            w.maximized = false;
+        }
+    }
+
+    pub fn new_workspace(&mut self) {
+        let n = self.workspaces.len() + 1;
+        self.workspaces.push(Workspace::new(format!("Arbeid {n}")));
+        self.current = self.workspaces.len() - 1;
+    }
+
+    pub fn switch_workspace(&mut self, index: usize) -> bool {
+        if index < self.workspaces.len() {
+            self.current = index;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn notify(&mut self, title: &str, body: &str) {
+        if !self.notifications_enabled {
+            return;
+        }
+        if self.notifications.len() >= 4 {
+            self.notifications.remove(0);
+        }
+        self.notifications.push(Notification {
+            title: String::from(title),
+            body: String::from(body),
+        });
+    }
+
+    pub fn dismiss_notifications(&mut self) {
+        self.notifications.clear();
+    }
+
+    pub fn toggle_palette(&mut self) {
+        self.palette_open = !self.palette_open;
+        self.palette_query.clear();
+        self.palette_index = 0;
+    }
+
+    fn palette_matches(&self) -> Vec<AppId> {
+        AppId::ALL
+            .into_iter()
+            .filter(|a| contains_ignore_case(a.title(), &self.palette_query))
+            .collect()
+    }
+
+    fn run_palette_selected(&mut self) {
+        let matches = self.palette_matches();
+        if matches.is_empty() {
+            return;
+        }
+        let idx = self.palette_index.min(matches.len() - 1);
+        let app = matches[idx];
+        self.open_app(app);
+        self.notify("Kommandopalett", &format!("Åpnet {}", app.title()));
+    }
+
+    fn app_key(&mut self, app: AppId, key: Key) -> bool {
+        match app {
+            AppId::Terminal => match key {
+                Key::Char(c) if !c.is_control() && self.term_input.len() < 64 => {
+                    self.term_input.push(c);
+                    true
+                }
+                Key::Backspace => self.term_input.pop().is_some(),
+                Key::Enter => {
+                    self.term_execute();
+                    true
+                }
+                _ => false,
+            },
+            AppId::Editor => match key {
+                Key::Char(c) if !c.is_control() && self.editor_text.len() < 512 => {
+                    self.editor_text.push(c);
+                    true
+                }
+                Key::Backspace => self.editor_text.pop().is_some(),
+                Key::Enter if self.editor_text.len() < 512 => {
+                    self.editor_text.push('\n');
+                    true
+                }
+                _ => false,
+            },
+            AppId::Files => match key {
+                Key::Down => {
+                    if self.files_selected + 1 < FILES.len() {
+                        self.files_selected += 1;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Key::Up => {
+                    if self.files_selected > 0 {
+                        self.files_selected -= 1;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Key::Enter => {
+                    self.notify(
+                        "Filer",
+                        &format!("Valgte {}", FILES[self.files_selected].name),
+                    );
+                    true
+                }
+                _ => false,
+            },
+            AppId::Images => match key {
+                Key::Right => {
+                    self.image_index = (self.image_index + 1) % IMAGE_NAMES.len();
+                    true
+                }
+                Key::Left => {
+                    self.image_index =
+                        (self.image_index + IMAGE_NAMES.len() - 1) % IMAGE_NAMES.len();
+                    true
+                }
+                _ => false,
+            },
+            AppId::Monitor => match key {
+                Key::Right => {
+                    self.monitor_tick = (self.monitor_tick + 1) % 100;
+                    true
+                }
+                Key::Left => {
+                    self.monitor_tick = (self.monitor_tick + 99) % 100;
+                    true
+                }
+                Key::Space => {
+                    self.monitor_paused = !self.monitor_paused;
+                    true
+                }
+                _ => false,
+            },
+            AppId::Calculator => match key {
+                Key::Char(c) if !c.is_control() && matches!(c, '0'..='9' | '+' | '-' | '*') => {
+                    if self.calc_expr.len() < 32 {
+                        self.calc_expr.push(c);
+                    }
+                    true
+                }
+                Key::Char('c') | Key::Char('C') | Key::Escape => {
+                    self.calc_expr.clear();
+                    self.calc_result = 0;
+                    true
+                }
+                Key::Backspace => self.calc_expr.pop().is_some(),
+                Key::Enter => {
+                    self.calc_result = eval_calc(&self.calc_expr).unwrap_or(0);
+                    true
+                }
+                _ => false,
+            },
+            AppId::Settings => match key {
+                Key::Down => {
+                    self.settings_index = (self.settings_index + 1) % SETTINGS_ROWS.len();
+                    true
+                }
+                Key::Up => {
+                    self.settings_index =
+                        (self.settings_index + SETTINGS_ROWS.len() - 1) % SETTINGS_ROWS.len();
+                    true
+                }
+                Key::Enter | Key::Space => {
+                    match self.settings_index {
+                        0 => self.theme = self.theme.toggled(),
+                        1 => self.animations = !self.animations,
+                        _ => self.notifications_enabled = !self.notifications_enabled,
+                    }
+                    true
+                }
+                _ => false,
+            },
+        }
+    }
+
+    fn term_execute(&mut self) {
+        let input = core::mem::take(&mut self.term_input);
+        let trimmed = input.trim();
+        self.term_lines.push(format!("zelqa> {trimmed}"));
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut parts = trimmed.splitn(2, ' ');
+        let cmd = parts.next().unwrap_or("");
+        let rest = parts.next().unwrap_or("").trim();
+        match cmd {
+            "hjelp" | "help" => {
+                self.term_lines.push(String::from(
+                    "kommandoer: hjelp, ls, klar, ekko <tekst>, tid",
+                ));
+            }
+            "ls" => {
+                let names: Vec<&str> = FILES.iter().map(|f| f.name).collect();
+                self.term_lines.push(names[..3].join("  "));
+                self.term_lines.push(names[3..].join("  "));
+            }
+            "klar" | "clear" => self.term_lines.clear(),
+            "ekko" | "echo" => self.term_lines.push(String::from(rest)),
+            "tid" => self.term_lines.push(String::from("12:00")),
+            _ => self.term_lines.push(format!("ukjent kommando: {cmd}")),
+        }
+    }
+
+    /// Delivers one key. Tab/Backtab cycle window focus; Escape closes the
+    /// palette or clears a calculator entry; other keys go to the active app.
+    pub fn handle(&mut self, key: Key) -> bool {
+        if self.palette_open {
+            match key {
+                Key::Escape => self.palette_open = false,
+                Key::Down => {
+                    let n = self.palette_matches().len();
+                    if n > 0 {
+                        self.palette_index = (self.palette_index + 1) % n;
+                    }
+                }
+                Key::Up => {
+                    let n = self.palette_matches().len();
+                    if n > 0 {
+                        self.palette_index = (self.palette_index + n - 1) % n;
+                    }
+                }
+                Key::Enter => self.run_palette_selected(),
+                Key::Backspace => {
+                    self.palette_query.pop();
+                    self.palette_index = 0;
+                }
+                Key::Char(c) if !c.is_control() && self.palette_query.len() < 32 => {
+                    self.palette_query.push(c);
+                    self.palette_index = 0;
+                }
+                _ => {}
+            }
+            return true;
+        }
+        match key {
+            Key::Tab => return self.cycle_focus(1),
+            Key::Backtab => return self.cycle_focus(-1),
+            _ => {}
+        }
+        let Some(id) = self.workspace().active else {
+            return false;
+        };
+        let Some(app) = self
+            .workspace()
+            .windows
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| w.app)
+        else {
+            return false;
+        };
+        self.app_key(app, key)
+    }
+
+    /// Canonical accessibility report for the current desktop state.
+    pub fn a11y(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let ws = self.workspace();
+        let active = ws
+            .active
+            .and_then(|id| ws.windows.iter().find(|w| w.id == id))
+            .map(|w| w.app.slug())
+            .unwrap_or("-");
+        out.push(format!(
+            "desktop theme={} workspace={} of={} layout={} active={} palette={} notifications={}",
+            self.theme.as_str(),
+            ws.name,
+            self.workspaces.len(),
+            ws.layout.as_str(),
+            active,
+            self.palette_open,
+            self.notifications.len()
+        ));
+        out.push(format!(
+            "panel brand=\"ZELQA\" workspace=\"{}\" clock=\"12:00\"",
+            ws.name
+        ));
+        for w in &ws.windows {
+            out.push(format!(
+                "window id={} app={} title=\"{}\" focused={} minimized={} maximized={}",
+                w.id,
+                w.app.slug(),
+                w.app.title(),
+                ws.active == Some(w.id),
+                w.minimized,
+                w.maximized
+            ));
+        }
+        if self.palette_open {
+            let matches = self.palette_matches();
+            out.push(format!(
+                "palette query=\"{}\" selected={} matches={}",
+                self.palette_query,
+                self.palette_index,
+                matches.len()
+            ));
+            for (i, a) in matches.iter().enumerate() {
+                out.push(format!(
+                    "palette-item index={i} app={} title=\"{}\"",
+                    a.slug(),
+                    a.title()
+                ));
+            }
+        }
+        for n in &self.notifications {
+            out.push(format!(
+                "notification title=\"{}\" body=\"{}\"",
+                n.title, n.body
+            ));
+        }
+        match active {
+            "files" => out.push(format!(
+                "app app=files selected={} count={} name=\"{}\" kind=\"{}\"",
+                self.files_selected,
+                FILES.len(),
+                FILES[self.files_selected].name,
+                FILES[self.files_selected].kind
+            )),
+            "terminal" => {
+                let last = self.term_lines.last().map(String::as_str).unwrap_or("");
+                out.push(format!(
+                    "app app=terminal lines={} input=\"{}\" last=\"{}\"",
+                    self.term_lines.len(),
+                    self.term_input,
+                    last
+                ));
+            }
+            "editor" => out.push(format!(
+                "app app=editor chars={} text=\"{}\"",
+                self.editor_text.chars().count(),
+                self.editor_text.replace('\n', "\\n")
+            )),
+            "images" => out.push(format!(
+                "app app=images index={} of={} name=\"{}\"",
+                self.image_index,
+                IMAGE_NAMES.len(),
+                IMAGE_NAMES[self.image_index]
+            )),
+            "monitor" => out.push(format!(
+                "app app=monitor tick={} paused={} cpu={}% ram={}MB",
+                self.monitor_tick,
+                self.monitor_paused,
+                18 + self.monitor_tick / 3,
+                420 + self.monitor_tick * 2
+            )),
+            "calculator" => out.push(format!(
+                "app app=calculator expr=\"{}\" result={}",
+                self.calc_expr, self.calc_result
+            )),
+            "settings" => out.push(format!(
+                "app app=settings index={} row=\"{}\" theme={} animations={} notifications={}",
+                self.settings_index,
+                SETTINGS_ROWS[self.settings_index],
+                self.theme.as_str(),
+                self.animations,
+                self.notifications_enabled
+            )),
+            _ => out.push(String::from("app app=none")),
+        }
+        out
+    }
+
+    /// Draws the desktop into `c`.
+    pub fn render(&self, c: &mut Canvas<'_>) {
+        let (w, h) = (c.width(), c.height());
+        let k = scale_for(w as u32, h as u32) as i32;
+        let p = self.theme.appearance().palette();
+        c.vertical_gradient(Rect::new(0, 0, w, h), p.background_top, p.background_bottom);
+        let panel_h = 36 * k;
+        // Top panel.
+        c.fill_rect(Rect::new(0, 0, w, panel_h), p.surface_raised);
+        draw_text(
+            c,
+            "ZELQA",
+            16 * k,
+            (panel_h + 14 * k) / 2,
+            style(ts::BODY, ts::WEIGHT_BOLD, k),
+            p.text,
+        );
+        let mut x = 110 * k;
+        for (i, ws) in self.workspaces.iter().enumerate() {
+            let label = format!("{}{}", i + 1, ws.name.chars().next().unwrap_or(' '));
+            let active = i == self.current;
+            let bw = 38 * k;
+            if active {
+                c.fill_round_rect(
+                    Rect::new(x, 8 * k, bw, panel_h - 16 * k),
+                    radius::SMALL as i32 * k,
+                    p.accent,
+                    180,
+                );
+            }
+            draw_text(
+                c,
+                &label,
+                x + 10 * k,
+                (panel_h + 12 * k) / 2,
+                style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+                if active { p.on_accent } else { p.text_muted },
+            );
+            x += bw + 6 * k;
+        }
+        let clock = "12:00";
+        let clock_w = text_w(clock, style(ts::CAPTION, ts::WEIGHT_REGULAR, k));
+        draw_text(
+            c,
+            clock,
+            w - 20 * k - clock_w,
+            (panel_h + 12 * k) / 2,
+            style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
+            p.text,
+        );
+        // Desktop area and dock.
+        let dock_h = 54 * k;
+        let area = Rect::new(
+            12 * k,
+            panel_h + 10 * k,
+            w - 24 * k,
+            h - panel_h - dock_h - 28 * k,
+        );
+        let ws = self.workspace();
+        let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
+        for (idx, win) in visible.iter().enumerate() {
+            let rect = window_rect(win, idx, visible.len(), area, k, ws.layout);
+            self.draw_window(c, win, rect, ws.active == Some(win.id), k, p);
+        }
+        // Dock.
+        let slots = AppId::ALL.len() as i32;
+        let slot_w = 44 * k;
+        let dock_w = (slots * slot_w + 20 * k).min(w - 24 * k);
+        let dx = (w - dock_w) / 2;
+        let dy = h - dock_h - 8 * k;
+        c.fill_round_rect(
+            Rect::new(dx, dy, dock_w, dock_h),
+            radius::LARGE as i32 * k,
+            p.surface_raised,
+            245,
+        );
+        let active_app = ws
+            .active
+            .and_then(|id| ws.windows.iter().find(|w| w.id == id))
+            .map(|w| w.app);
+        for (i, app) in AppId::ALL.into_iter().enumerate() {
+            let bx = dx + 10 * k + i as i32 * slot_w + (slot_w - 34 * k) / 2;
+            let by = dy + 9 * k;
+            let focused = active_app == Some(app);
+            let open = ws.windows.iter().any(|w| w.app == app);
+            c.fill_round_rect(
+                Rect::new(bx, by, 34 * k, 34 * k),
+                radius::MEDIUM as i32 * k,
+                if focused { p.accent } else { p.surface },
+                255,
+            );
+            if open {
+                c.fill_round_rect(
+                    Rect::new(bx + 12 * k, by + 38 * k, 10 * k, 2 * k),
+                    k,
+                    p.accent,
+                    220,
+                );
+            }
+            let sw = text_w(app.short(), style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+            draw_text(
+                c,
+                app.short(),
+                bx + (34 * k - sw) / 2,
+                by + 22 * k,
+                style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+                if focused { p.on_accent } else { p.text },
+            );
+        }
+        // Notification cards, top right under the panel, above the windows.
+        let mut ny = panel_h + 10 * k;
+        for n in self.notifications.iter().rev().take(3) {
+            let nw = 270 * k;
+            let nh = 50 * k;
+            let nx = w - nw - 12 * k;
+            c.fill_round_rect(
+                Rect::new(nx, ny, nw, nh),
+                radius::MEDIUM as i32 * k,
+                p.surface_raised,
+                245,
+            );
+            c.fill_rect(Rect::new(nx, ny + 8 * k, 3 * k, nh - 16 * k), p.accent);
+            draw_text(
+                c,
+                &n.title,
+                nx + 12 * k,
+                ny + 18 * k,
+                style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+                p.text,
+            );
+            draw_text(
+                c,
+                &n.body,
+                nx + 12 * k,
+                ny + 36 * k,
+                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
+                p.text_muted,
+            );
+            ny += nh + 8 * k;
+        }
+        // Command palette overlay.
+        if self.palette_open {
+            let pw = 420 * k;
+            let px0 = (w - pw) / 2;
+            let py0 = 90 * k;
+            let matches = self.palette_matches();
+            let ph = (86 + matches.len() as i32 * 34) * k;
+            c.fill_round_rect(
+                Rect::new(px0, py0, pw, ph),
+                radius::LARGE as i32 * k,
+                p.surface_raised,
+                250,
+            );
+            c.fill_round_rect(
+                Rect::new(px0 + 12 * k, py0 + 12 * k, pw - 24 * k, 34 * k),
+                radius::SMALL as i32 * k,
+                p.surface,
+                255,
+            );
+            let q = if self.palette_query.is_empty() {
+                "Skriv for å søke…"
+            } else {
+                self.palette_query.as_str()
+            };
+            draw_text(
+                c,
+                q,
+                px0 + 22 * k,
+                py0 + 35 * k,
+                style(ts::BODY, ts::WEIGHT_REGULAR, k),
+                p.text_muted,
+            );
+            for (i, a) in matches.iter().enumerate() {
+                let ry = py0 + (58 + i as i32 * 34) * k;
+                if i == self.palette_index.min(matches.len().saturating_sub(1)) {
+                    c.fill_round_rect(
+                        Rect::new(px0 + 10 * k, ry, pw - 20 * k, 30 * k),
+                        radius::SMALL as i32 * k,
+                        p.accent,
+                        64,
+                    );
+                }
+                draw_text(
+                    c,
+                    a.title(),
+                    px0 + 24 * k,
+                    ry + 21 * k,
+                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
+                    p.text,
+                );
+            }
+        }
+    }
+
+    fn draw_window(
+        &self,
+        c: &mut Canvas<'_>,
+        win: &Window,
+        r: Rect,
+        focused: bool,
+        k: i32,
+        p: &Palette,
+    ) {
+        c.fill_round_rect(r, radius::LARGE as i32 * k, p.surface_raised, 255);
+        if focused {
+            c.fill_round_rect(Rect::new(r.x, r.y, r.w, 2 * k), k, p.accent, 255);
+        }
+        let bar_h = 30 * k;
+        c.fill_rect(Rect::new(r.x, r.y, r.w, bar_h), p.surface);
+        let tw = text_w(win.app.title(), style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+        draw_text(
+            c,
+            win.app.title(),
+            r.x + (r.w - tw) / 2,
+            r.y + 20 * k,
+            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+            p.text,
+        );
+        // Window controls: minimize, maximize, close.
+        for i in 0..3 {
+            let cx = r.x + 14 * k + i * 16 * k;
+            let cy = r.y + 11 * k;
+            let col = if i == 2 {
+                p.accent_strong
+            } else {
+                p.text_muted
+            };
+            c.fill_round_rect(Rect::new(cx, cy, 8 * k, 8 * k), 4 * k, col, 255);
+        }
+        let content = Rect::new(
+            r.x + 12 * k,
+            r.y + bar_h + 10 * k,
+            r.w - 24 * k,
+            r.h - bar_h - 20 * k,
+        );
+        self.draw_app(c, win.app, content, k, p);
+    }
+
+    fn draw_app(&self, c: &mut Canvas<'_>, app: AppId, r: Rect, k: i32, p: &Palette) {
+        if r.w <= 0 || r.h <= 0 {
+            return;
+        }
+        let body = style(ts::BODY, ts::WEIGHT_REGULAR, k);
+        let caption = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
+        let bold = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
+        let line = line_h(ts::BODY, k);
+        match app {
+            AppId::Files => {
+                draw_text(c, "Filnavn", r.x, r.y + 14 * k, bold, p.text_muted);
+                draw_text(
+                    c,
+                    "Type",
+                    r.x + r.w * 62 / 100,
+                    r.y + 14 * k,
+                    bold,
+                    p.text_muted,
+                );
+                for (i, f) in FILES.iter().enumerate() {
+                    let ry = r.y + (24 + i as i32 * 30) * k;
+                    if ry + 24 * k > r.y + r.h {
+                        break;
+                    }
+                    if i == self.files_selected {
+                        c.fill_round_rect(
+                            Rect::new(r.x - 4 * k, ry, r.w + 8 * k, 26 * k),
+                            radius::SMALL as i32 * k,
+                            p.accent,
+                            60,
+                        );
+                    }
+                    draw_text(c, f.name, r.x, ry + 18 * k, body, p.text);
+                    draw_text(
+                        c,
+                        f.kind,
+                        r.x + r.w * 62 / 100,
+                        ry + 18 * k,
+                        caption,
+                        p.text_muted,
+                    );
+                }
+            }
+            AppId::Terminal => {
+                let rows = (r.h / line).max(1) as usize;
+                let start = self.term_lines.len().saturating_sub(rows.saturating_sub(1));
+                let mut y = r.y + 16 * k;
+                for line_text in &self.term_lines[start..] {
+                    draw_text(c, line_text, r.x, y, body, p.text);
+                    y += line;
+                }
+                draw_text(
+                    c,
+                    &format!("zelqa> {}", self.term_input),
+                    r.x,
+                    y,
+                    body,
+                    p.accent,
+                );
+            }
+            AppId::Editor => {
+                let mut y = r.y + 18 * k;
+                for raw in self.editor_text.split('\n') {
+                    let shown: String = raw.chars().take(48).collect();
+                    draw_text(c, &shown, r.x, y, body, p.text);
+                    y += line;
+                    if y > r.y + r.h - 4 * k {
+                        break;
+                    }
+                }
+                if self.editor_text.is_empty() {
+                    draw_text(c, "Skriv noe…", r.x, r.y + 18 * k, body, p.text_muted);
+                }
+            }
+            AppId::Images => {
+                let img = Rect::new(r.x, r.y, r.w, (r.h - 28 * k).max(40 * k));
+                c.vertical_gradient(img, p.accent, p.surface);
+                let sun = (img.w / 8).clamp(10 * k, 40 * k);
+                c.fill_round_rect(
+                    Rect::new(img.x + img.w * 72 / 100, img.y + 14 * k, sun, sun),
+                    sun / 2,
+                    p.accent_strong,
+                    255,
+                );
+                let base_y = img.y + img.h * (55 + self.image_index as i32 * 8) / 100;
+                c.fill_round_rect(
+                    Rect::new(img.x + 8 * k, base_y, img.w / 2, img.h - (base_y - img.y)),
+                    radius::LARGE as i32 * k,
+                    p.surface_raised,
+                    255,
+                );
+                c.fill_round_rect(
+                    Rect::new(
+                        img.x + img.w / 3,
+                        base_y + 10 * k,
+                        img.w / 2,
+                        img.h - (base_y - img.y) - 10 * k,
+                    ),
+                    radius::LARGE as i32 * k,
+                    p.surface,
+                    255,
+                );
+                let cap = format!(
+                    "{} · {} / {}",
+                    IMAGE_NAMES[self.image_index],
+                    self.image_index + 1,
+                    IMAGE_NAMES.len()
+                );
+                let cw = text_w(&cap, bold);
+                draw_text(
+                    c,
+                    &cap,
+                    img.x + (img.w - cw) / 2,
+                    img.y + img.h + 20 * k,
+                    bold,
+                    p.text,
+                );
+            }
+            AppId::Monitor => {
+                let load = 18 + self.monitor_tick as i32 / 3;
+                let ram = 420 + self.monitor_tick as i32 * 2;
+                draw_text(
+                    c,
+                    &format!("CPU {} %", load),
+                    r.x,
+                    r.y + 18 * k,
+                    bold,
+                    p.text,
+                );
+                let bw = r.w;
+                c.fill_round_rect(Rect::new(r.x, r.y + 26 * k, bw, 10 * k), 5 * k, p.line, 255);
+                c.fill_round_rect(
+                    Rect::new(r.x, r.y + 26 * k, bw * load / 100, 10 * k),
+                    5 * k,
+                    p.accent,
+                    255,
+                );
+                draw_text(
+                    c,
+                    &format!("Minne {} MB", ram),
+                    r.x,
+                    r.y + 60 * k,
+                    bold,
+                    p.text,
+                );
+                c.fill_round_rect(Rect::new(r.x, r.y + 68 * k, bw, 10 * k), 5 * k, p.line, 255);
+                c.fill_round_rect(
+                    Rect::new(r.x, r.y + 68 * k, bw * ram / 2048, 10 * k),
+                    5 * k,
+                    p.accent,
+                    255,
+                );
+                draw_text(
+                    c,
+                    if self.monitor_paused {
+                        "Pauses · Mellomrom"
+                    } else {
+                        "Live · Mellomrom"
+                    },
+                    r.x,
+                    r.y + 104 * k,
+                    caption,
+                    p.text_muted,
+                );
+            }
+            AppId::Calculator => {
+                c.fill_round_rect(
+                    Rect::new(r.x, r.y, r.w, 44 * k),
+                    radius::SMALL as i32 * k,
+                    p.surface,
+                    255,
+                );
+                let expr = if self.calc_expr.is_empty() {
+                    "0"
+                } else {
+                    self.calc_expr.as_str()
+                };
+                draw_text(c, expr, r.x + 10 * k, r.y + 28 * k, body, p.text);
+                draw_text(
+                    c,
+                    &format!("= {}", self.calc_result),
+                    r.x,
+                    r.y + 64 * k,
+                    bold,
+                    p.accent,
+                );
+                let keys = [
+                    "7", "8", "9", "+", "4", "5", "6", "-", "1", "2", "3", "*", "0", "C", "=", "",
+                ];
+                let gap = 6 * k;
+                let bw = (r.w - gap * 3) / 4;
+                let bh = ((r.h - 78 * k - gap * 3) / 4).clamp(18 * k, 34 * k);
+                for (i, label) in keys.iter().enumerate() {
+                    let cx = r.x + (i as i32 % 4) * (bw + gap);
+                    let cy = r.y + 78 * k + (i as i32 / 4) * (bh + gap);
+                    c.fill_round_rect(
+                        Rect::new(cx, cy, bw, bh),
+                        radius::SMALL as i32 * k,
+                        p.surface,
+                        255,
+                    );
+                    let lw = text_w(label, bold);
+                    draw_text(
+                        c,
+                        label,
+                        cx + (bw - lw) / 2,
+                        cy + (bh + 10 * k) / 2,
+                        bold,
+                        p.text,
+                    );
+                }
+            }
+            AppId::Settings => {
+                for (i, row) in SETTINGS_ROWS.iter().enumerate() {
+                    let ry = r.y + i as i32 * 34 * k;
+                    if i == self.settings_index {
+                        c.fill_round_rect(
+                            Rect::new(r.x - 4 * k, ry, r.w + 8 * k, 28 * k),
+                            radius::SMALL as i32 * k,
+                            p.accent,
+                            60,
+                        );
+                    }
+                    draw_text(c, row, r.x, ry + 18 * k, body, p.text);
+                    let value = match i {
+                        0 if matches!(self.theme, Theme::Dark) => "mørk",
+                        0 => "lys",
+                        1 if self.animations => "på",
+                        1 => "av",
+                        _ if self.notifications_enabled => "på",
+                        _ => "av",
+                    };
+                    let vw = text_w(value, caption);
+                    draw_text(c, value, r.x + r.w - vw, ry + 18 * k, caption, p.accent);
+                }
+            }
+        }
+    }
+}
+
+fn window_rect(
+    win: &Window,
+    idx: usize,
+    count: usize,
+    area: Rect,
+    k: i32,
+    layout: LayoutMode,
+) -> Rect {
+    if win.maximized {
+        return area;
+    }
+    match layout {
+        LayoutMode::Tiling => {
+            let gap = 10 * k;
+            let w = ((area.w - gap * (count as i32 - 1)) / count as i32).max(120 * k);
+            let x = area.x + idx as i32 * (w + gap);
+            Rect::new(x, area.y, w, area.h)
+        }
+        LayoutMode::Floating => {
+            let w = (area.w * 68 / 100).max(220 * k);
+            let h = (area.h * 72 / 100).max(180 * k);
+            let step = 26 * k;
+            let x = area.x + 8 * k + idx as i32 * step;
+            let y = area.y + 8 * k + idx as i32 * step;
+            Rect::new(x.min(area.x + area.w - w), y.min(area.y + area.h - h), w, h)
+        }
+    }
+}
+
+fn style(size: u32, weight: u32, k: i32) -> FontStyle {
+    FontStyle {
+        size: size.saturating_mul(k as u32),
+        weight,
+        tracking: ts::TRACKING_BODY,
+    }
+}
+
+fn text_w(text: &str, style: FontStyle) -> i32 {
+    (system_fonts().measure(text, &style) / FP).max(0)
+}
+
+fn line_h(size: u32, k: i32) -> i32 {
+    let s = (size as i32) * k;
+    ((s * ts::LINE_HEIGHT as i32) / 1000).max(k)
+}
+
+fn draw_text(
+    c: &mut Canvas<'_>,
+    text: &str,
+    x: i32,
+    baseline: i32,
+    style: FontStyle,
+    color: zelqa_design::Color,
+) {
+    c.text(text, x * FP, baseline * FP, &style, color);
+}
+
+/// Demo desktop drawn by `test=desktop`: tiled Files, Terminal and Calculator,
+/// a welcome notification and the dock.
+pub fn demo_desktop() -> Desktop {
+    let mut d = Desktop::new();
+    d.theme = Theme::Dark;
+    d.toggle_tiling();
+    d.open_app(AppId::Files);
+    d.open_app(AppId::Terminal);
+    for ch in "ls".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let _ = d.handle(Key::Enter);
+    d.open_app(AppId::Calculator);
+    for ch in "12+30".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let _ = d.handle(Key::Enter);
+    d.notify("Velkommen til ZELQA", "Skrivebordet er klart");
+    d
+}
+
+/// Draws the desktop scene (`test=desktop` and host render).
+pub fn desktop_scene(c: &mut Canvas<'_>) {
+    demo_desktop().render(c);
+}
+
+/// Canonical accessibility dump of the demo desktop.
+pub fn desktop_a11y() -> Vec<String> {
+    demo_desktop().a11y()
+}
+
+/// Fixed UI script per app, run on host and guest; each line is deterministic.
+pub fn script_report() -> Vec<String> {
+    let mut out = Vec::new();
+
+    // Files: selection and activation.
+    let mut d = Desktop::new();
+    d.open_app(AppId::Files);
+    let _ = d.handle(Key::Down);
+    let _ = d.handle(Key::Down);
+    let _ = d.handle(Key::Up);
+    let _ = d.handle(Key::Enter);
+    out.push(format!(
+        "files {}",
+        d.a11y().last().map(String::as_str).unwrap_or("")
+    ));
+    out.push(format!("files notifications={}", d.notifications.len()));
+
+    // Terminal: help, ls, echo, clear, unknown command.
+    let mut d = Desktop::new();
+    d.open_app(AppId::Terminal);
+    for cmd in ["hjelp", "ls", "ekko hei", "ukjent", "klar"] {
+        for ch in cmd.chars() {
+            let _ = d.handle(Key::Char(ch));
+        }
+        let _ = d.handle(Key::Enter);
+    }
+    out.push(format!(
+        "terminal {}",
+        d.a11y().last().map(String::as_str).unwrap_or("")
+    ));
+
+    // Editor: type, newline, backspace.
+    let mut d = Desktop::new();
+    d.open_app(AppId::Editor);
+    for ch in "Hei\nZelqa!".chars() {
+        if ch == '\n' {
+            let _ = d.handle(Key::Enter);
+        } else {
+            let _ = d.handle(Key::Char(ch));
+        }
+    }
+    let _ = d.handle(Key::Backspace);
+    out.push(format!(
+        "editor {}",
+        d.a11y().last().map(String::as_str).unwrap_or("")
+    ));
+
+    // Images: cycle right twice, left once.
+    let mut d = Desktop::new();
+    d.open_app(AppId::Images);
+    let _ = d.handle(Key::Right);
+    let _ = d.handle(Key::Right);
+    let _ = d.handle(Key::Left);
+    out.push(format!(
+        "images {}",
+        d.a11y().last().map(String::as_str).unwrap_or("")
+    ));
+
+    // Monitor: step, pause, step while paused.
+    let mut d = Desktop::new();
+    d.open_app(AppId::Monitor);
+    let _ = d.handle(Key::Right);
+    let _ = d.handle(Key::Right);
+    let _ = d.handle(Key::Space);
+    let _ = d.handle(Key::Right);
+    out.push(format!(
+        "monitor {}",
+        d.a11y().last().map(String::as_str).unwrap_or("")
+    ));
+
+    // Calculator: two expressions and clear.
+    let mut d = Desktop::new();
+    d.open_app(AppId::Calculator);
+    for ch in "12+30".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let _ = d.handle(Key::Enter);
+    out.push(format!(
+        "calculator add {}",
+        d.a11y().last().map(String::as_str).unwrap_or("")
+    ));
+    let _ = d.handle(Key::Escape);
+    out.push(format!(
+        "calculator clear {}",
+        d.a11y().last().map(String::as_str).unwrap_or("")
+    ));
+    for ch in "7*6".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let _ = d.handle(Key::Enter);
+    out.push(format!(
+        "calculator mul {}",
+        d.a11y().last().map(String::as_str).unwrap_or("")
+    ));
+
+    // Settings: toggle theme, animations, notifications; notifications mute.
+    let mut d = Desktop::new();
+    d.open_app(AppId::Settings);
+    let _ = d.handle(Key::Enter); // theme
+    let _ = d.handle(Key::Down);
+    let _ = d.handle(Key::Enter); // animations
+    let _ = d.handle(Key::Down);
+    let _ = d.handle(Key::Enter); // notifications off
+    let settings_line = d.a11y().last().cloned().unwrap_or_default();
+    out.push(format!("settings {settings_line}"));
+    d.open_app(AppId::Files);
+    let _ = d.handle(Key::Down);
+    let _ = d.handle(Key::Enter);
+    out.push(format!(
+        "settings muted_notifications={}",
+        d.notifications.len()
+    ));
+
+    // Window manager: tiling, maximize, minimize, close, focus, workspaces.
+    let mut d = Desktop::new();
+    d.open_app(AppId::Files);
+    d.open_app(AppId::Terminal);
+    d.open_app(AppId::Editor);
+    d.toggle_tiling();
+    d.toggle_maximize_active();
+    d.toggle_minimize_active();
+    d.cycle_focus(1);
+    d.close_active();
+    d.new_workspace();
+    d.open_app(AppId::Calculator);
+    let _ = d.switch_workspace(0);
+    let line = d.a11y().first().cloned().unwrap_or_default();
+    out.push(format!("wm {line} windows={}", d.workspace().windows.len()));
+    out.push(format!(
+        "wm workspace2 name={} current={}",
+        d.workspaces[1].name, d.current
+    ));
+
+    // Command palette: filter, move, run.
+    let mut d = Desktop::new();
+    d.toggle_palette();
+    for ch in "kal".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let _ = d.handle(Key::Enter);
+    out.push(format!(
+        "palette {}",
+        d.a11y().first().cloned().unwrap_or_default()
+    ));
+    out.push(format!(
+        "palette notifications={} title={}",
+        d.notifications.len(),
+        d.notifications
+            .last()
+            .map(|n| n.title.as_str())
+            .unwrap_or("")
+    ));
+
+    out
+}
