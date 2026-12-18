@@ -19,6 +19,7 @@ pub mod arp;
 pub mod dhcp;
 pub mod dns;
 pub mod eth;
+pub mod http;
 pub mod icmp;
 pub mod ipv4;
 pub mod ipv6;
@@ -26,6 +27,8 @@ pub mod socket;
 pub mod tcp;
 pub mod udp;
 
+#[cfg(test)]
+mod http_tests;
 #[cfg(test)]
 mod socket_tests;
 #[cfg(test)]

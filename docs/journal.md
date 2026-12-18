@@ -684,3 +684,12 @@
   IPv6 TCP med TIME_WAIT-opprydding, RST/omsendingstidsavbrudd og fuzz av
   vilkårlige og muterte pakker. `cargo xtask check` OK. Gjenstår i T6:
   syscalls og kernel-integrasjon (følger med T7 NIC-veien).
+- M13 T9 (del 1): `zelqa-net::http` med request-bygger (metode, sti, `Host`
+  med IPv6-klammer og port, `Connection: close`, `Content-Length` for body
+  og POST/PUT, egne hoder, validering mot CRLF-innsprøyting) og strømmende
+  svarparser (statuslinje, hoder med tak på 64 hoder/8 KiB, `Content-Length`,
+  chunked med størrelser, extensions og trailers, connection-close via
+  `finish`, HEAD/204/304 uten body, 100 Continue hoppes over, grense på
+  1 MiB body). 6 nye vertstester (35 totalt) med byte-for-byte-fragmentering,
+  feiltilfeller og fuzz av muterte svar. `cargo test -p zelqa-net` og clippy
+  OK. Gjenstår: `Client` over socket og QEMU-testen `net-http`.
