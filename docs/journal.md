@@ -430,3 +430,14 @@
   rettelsen. Ny full suite etter rettelsene: x86-64 55/55 (`EXIT:0`, `unix`
   9.90 s, `fs-test` 72.62 s) og AArch64 57/57 (`EXIT:0`, `unix` 28.66 s,
   `fs-test` 106.11 s). Ny uavhengig vurdering gjenstår.
+
+
+## 2026-12-17 M9 runde 2: siste funn rettet
+- Uavhengig runde 2: T1=5, T2=5, T3=4, T4=5, T5=4. Rettet: `uniq` og
+  `wc -w`/`wc -c` sjekkes nå i skriptet (112 kommandoer, 119 barn); feilet
+  pipeline lukker rør og venter inn startete barn; `spawn_born`-feil bruker
+  `abandon_task` og lukker arvede rør; `FS_WRITEPATH` avviser over 256 KiB;
+  drepte barn (status 255) feiler skriptet; rapport og STATE ryddet med
+  vurderingstabell. Fokuserte tester grønne: `unix` x86-64 10.44 s, AArch64
+  20.41 s, `tasks` 10.53 s, `ipc` 10.91 s, `rights` 10.89 s. Full suite kjøres
+  på nytt før runde 3.
