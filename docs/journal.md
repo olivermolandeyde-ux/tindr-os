@@ -471,3 +471,7 @@
   i `fs-test unix` og i full7c på samme commit; årsaken er ikke funnet. Direkte
   test av drept-barn-stien og oppdeling utsettes til tidlig M10.
 - `git tag m9` lokalt. Neste: M10 på gren `milestone-10`.
+- Checked out `milestone-10` from `m9`; wrote `docs/milestones/m10.md`
+  (M10 Grafikk: vector library, TrueType, PNG, compositor, Norwegian layout,
+  HiDPI, golden screenshots, frame-time benchmark). Note: earlier STATE text
+  wrongly said M10 was networking; M10 is graphics (M13 is networking).
