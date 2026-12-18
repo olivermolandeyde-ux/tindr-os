@@ -519,3 +519,24 @@
 - `gfx`-scenen tegner nå også «ZELQA TTF»/«AHO» med `TrueTypeFace` fra den
   innebygde testfonten og cachen. `cargo xtask check` OK (gullbilder blesset
   fra vertsrenderen); QEMU gylne bilder PASS: x86-64 10.16 s, AArch64 11.36 s.
+
+## 2026-12-18 M10 T3 PNG-dekoder
+- Ny `no_std`-kasse `crates/zelqa-png`: `decode` leser PNG-signatur, chunks
+  med CRC-32 (IHDR, PLTE, tRNS, IDAT, IEND; ukjente kritiske chunks avvises,
+  ukjente hjelpechunks hoppes over), zlib-header og Adler-32, raw deflate med
+  lagrede, faste og dynamiske Huffman-blokker (RFC 1951), alle fem radfiltre,
+  fargetypene 0/2/3/4/6 med bitdybde 1/2/4/8/16, palett med tRNS og Adam7.
+  Utdata er alltid 8-bit RGBA (`Rgba`, `Image`). Grenser: 16384 px per side,
+  16M piksler, 64 MiB IDAT. Hver feil har en egen `Error`-variant med melding.
+- Ni vertstester (`cargo test -p zelqa-png`): CRC-32/Adler-32 kjente vektorer,
+  inflate lagret/fast/dynamisk og feilstier, Pillow-fixturene i `xtask/testdata`
+  (dynamisk Huffman, filtre 1..4), alle fem filtre (også 16-bit RGBA), alle
+  fargetyper/bitdybder, palett/tRNS, Adam7 på 9×8/5×3/3×2/1×1, alle
+  feilvariantene og 1900 fuzz-kall (mutasjoner + tilfeldige headere med gyldig
+  CRC uten panikk).
+- Egen 64×64 RGBA-demo `assets/png/zelqa-demo.png` bygget av
+  `assets/png/build.py` (Python-stdlib, filtre 0..4). `gfx`-scenen dekoder den
+  og blander den inn øverst til høyre med bildeteksten «png-dekoder»;
+  `docs/third-party.md` og D98 oppdatert.
+- `ZELQA_BLESS=1 cargo xtask check` OK (bare `gfx`-gullbildene endret seg).
+  QEMU gylne bilder PASS: x86-64 10.00 s, AArch64 12.66 s.

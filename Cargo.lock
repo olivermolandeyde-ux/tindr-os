@@ -96,6 +96,7 @@ version = "0.0.1"
 dependencies = [
  "zelqa-design",
  "zelqa-font",
+ "zelqa-png",
 ]
 
 [[package]]
@@ -147,6 +148,10 @@ version = "0.0.1"
 
 [[package]]
 name = "zelqa-pci"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-png"
 version = "0.0.1"
 
 [[package]]

@@ -4,7 +4,8 @@
 //! It exercises the M10 T1 vector library end to end: flattened curves, non-zero
 //! winding holes, linear and radial gradients, strokes, drop shadows and blur,
 //! plus the M10 T2 TrueType rasteriser and font cache drawing with the shipped
-//! `ZelqaTest.ttf` glyf/loca/cmap font. The same function renders the golden
+//! `ZelqaTest.ttf` glyf/loca/cmap font, and the M10 T3 PNG decoder drawing the
+//! shipped 64x64 `zelqa-demo.png`. The same function renders the golden
 //! images on the host (`cargo xtask check`) and on x86-64 and AArch64 in QEMU.
 
 use alloc::vec;
@@ -246,6 +247,34 @@ pub fn vector_showcase(c: &mut Canvas<'_>) {
             (h * 95 / 100) * FP,
             &tt_style,
             p.accent,
+        );
+    }
+
+    // 8. PNG: decode the shipped RGBA demo (all five filters, palette-free
+    // colour type 6) and blend it over the background, top right.
+    const PNG_DEMO: &[u8] = include_bytes!("../../../assets/png/zelqa-demo.png");
+    if let Ok(img) = zelqa_png::decode(PNG_DEMO) {
+        let size = img.width().min(img.height()) as i32 * k;
+        let x0 = w - size - 24 * k;
+        let y0 = 24 * k;
+        for y in 0..img.height() {
+            for x in 0..img.width() {
+                if let Some(px) = img.pixel(x, y) {
+                    c.blend(
+                        x0 + x as i32 * k,
+                        y0 + y as i32 * k,
+                        Color::rgb(px.r, px.g, px.b),
+                        px.a,
+                    );
+                }
+            }
+        }
+        c.text_centred(
+            "png-dekoder",
+            (x0 + size / 2) * FP,
+            (y0 + size + 18 * k) * FP,
+            &caption,
+            p.text_muted,
         );
     }
 }

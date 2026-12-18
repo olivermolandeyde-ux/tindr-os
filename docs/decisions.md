@@ -1241,6 +1241,24 @@ Known limits: pipelines of more than four children can fill a supervisor
 Gate's four-event queue; files have a 256 KiB ceiling; middle pipeline-stage
 redirection is rejected rather than ignored.
 
+## 2026-12-18 D98: Runtime PNG decoder with all filters, colour types and Adam7
+`zelqa-png` is the OS's own PNG decoder, not the screenshot writer in `xtask`.
+Options for scope: (a) extend the fixed-Huffman, filter-0 reader used for
+goldens, (b) write a full decoder with raw deflate covering stored, fixed and
+dynamic Huffman blocks, all five row filters, all standard colour types and bit
+depths, PLTE with tRNS and Adam7. Choice: (b), so real PNG files from other
+tools can be loaded later, while the golden-image reader keeps its deliberate
+"ZELQA-written PNG only" guard (D6). `decode` outputs 8-bit RGBA (`Rgba`,
+`Image`); 16-bit samples keep their high byte and sub-byte greys scale to
+0..255. `tRNS` matches the raw sample value before downscaling. Limits are
+16384 px per side, 16M pixels and 64 MiB of IDAT; every malformed input returns
+a specific `Error` variant. There is no unsafe code. Tests cover CRC-32 and
+Adler-32 known vectors, stored/fixed/dynamic deflate, the Pillow fixtures in
+`xtask/testdata` (dynamic Huffman, filters 1..4), every colour type and depth,
+palette/tRNS, Adam7 on four sizes, error paths and mutation fuzz. Our own
+64x64 `assets/png/zelqa-demo.png` (built by `assets/png/build.py` with the
+Python standard library) is decoded and blended in the `gfx` showcase.
+
 ## 2026-12-18 D97: TrueType rasteriser, cache and test font
 `zelqa-font` gets a runtime TrueType reader (`truetype.rs`) for `glyf`/`loca`/
 `cmap`/`hmtx`, not a build-time converter: fonts stay real `.ttf` data and can
