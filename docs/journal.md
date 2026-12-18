@@ -462,3 +462,12 @@
   i `fs-test unix` (105.95 s + 22.30 s) og deretter i full7c besto `unix`
   (22.30 s). Runner-restart avbrøt full7c etter 33 PASS; de 24 gjenstående
   besto hver for seg, alle 57 PASS på f99b35f.
+
+
+## 2026-12-18 M9 lukket og tagget
+- Uavhengig runde 4: T1=5, T2=5, T3=5, T4=5, T5=5. Alle M9-oppgaver er
+  dermed ≥5. Kjente svakheter: `ipc.rs`/`shell/main.rs` er store samlefiler,
+  og AArch64 `unix` stoppet i to fullkjøringer etter 76 barn men besto isolert,
+  i `fs-test unix` og i full7c på samme commit; årsaken er ikke funnet. Direkte
+  test av drept-barn-stien og oppdeling utsettes til tidlig M10.
+- `git tag m9` lokalt. Neste: M10 på gren `milestone-10`.
