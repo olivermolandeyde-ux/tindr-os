@@ -10,6 +10,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 pub mod compositor;
+pub mod hidpi;
 pub mod log_lines;
 pub mod logo;
 pub mod scenes;
@@ -19,6 +20,9 @@ mod tests;
 pub mod vector;
 
 pub use compositor::{Compositor, DamageTracker, Layer, Vsync};
+pub use hidpi::Scale;
+#[cfg(test)]
+mod hidpi_tests;
 pub use vector::{blur_scratch_len, shadow_scratch_len};
 pub use zelqa_design::Color;
 pub use zelqa_font::{FP, FontStack, Style, Typeface, system_fonts};

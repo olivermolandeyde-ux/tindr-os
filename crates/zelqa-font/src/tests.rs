@@ -394,3 +394,22 @@ fn fjord_weights_are_distinct_and_ordered_by_ink() {
         "ink thin={thin} regular={regular} bold={bold}"
     );
 }
+
+#[test]
+fn style_scaled_multiplies_size_and_measure() {
+    let base = style(24, WEIGHT_REGULAR);
+    let doubled = base.scaled(2);
+    assert_eq!(doubled.size, 48);
+    assert_eq!(doubled.weight, base.weight);
+    assert_eq!(doubled.tracking, base.tracking);
+    let w0 = FJORD_SANS.measure("ZELQA", &base);
+    let w1 = FJORD_SANS.measure("ZELQA", &doubled);
+    assert!(w1 >= w0 * 2 && w1 <= w0 * 2 + 5 * FP, "{w0} -> {w1}");
+    let ink0 = ink_of(&FJORD_SANS, 'H', 44, WEIGHT_REGULAR);
+    let ink1_style = style(88, WEIGHT_REGULAR);
+    let mut ink1 = 0u32;
+    FJORD_SANS.draw_glyph('H', 0, 88 * FP, &ink1_style, &mut |_, _, a| {
+        ink1 += u32::from(a);
+    });
+    assert!(ink1 > ink0 * 2, "ink {ink0} -> {ink1}");
+}

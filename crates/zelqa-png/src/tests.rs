@@ -822,3 +822,27 @@ fn fuzz_decode_and_inflate_never_panic() {
         let _ = decode(&png);
     }
 }
+
+#[test]
+fn scaled_image_replicates_pixels_and_rejects_bad_sizes() {
+    let img = Image {
+        width: 2,
+        height: 2,
+        pixels: vec![
+            Rgba::new(1, 2, 3, 4),
+            Rgba::new(5, 6, 7, 8),
+            Rgba::new(9, 10, 11, 12),
+            Rgba::new(13, 14, 15, 16),
+        ],
+    };
+    let big = img.scaled(3).unwrap();
+    assert_eq!((big.width(), big.height()), (6, 6));
+    for y in 0..6 {
+        for x in 0..6 {
+            assert_eq!(big.pixel(x, y), img.pixel(x / 3, y / 3));
+        }
+    }
+    assert_eq!(img.scaled(1).unwrap(), img);
+    assert!(img.scaled(0).is_none());
+    assert!(img.scaled(u32::MAX).is_none());
+}

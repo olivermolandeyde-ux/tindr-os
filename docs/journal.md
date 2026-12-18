@@ -581,3 +581,16 @@
   `driver-input` har fått 30 000 ticks frist på gjesten for ARM TCG.
 - `cargo xtask check` OK; QEMU `driver-input` PASS x86-64 16.89 s og AArch64
   20.70 s. Neste: M10 T6 HiDPI-skalering.
+
+## 2026-12-18 M10 T6 HiDPI-skalering
+- Heltallsskalering for font, vektorer, bilder og flater (D101):
+  `Style::scaled` (em-størrelse), `Path::scaled` (alle punkter og konturer),
+  `Image::scaled` (nærmeste nabo, `None` ved 0/overløp) og `hidpi::Scale`
+  (1x–8x) med `length`, `rect`, `style`, `path`, `image` og `layer`.
+  `Scale::layer` skalerer et compositor-lag med posisjon, opasitet og synlighet.
+- Fem nye `hidpi`-tester pluss én i `zelqa-png` og én i `zelqa-font`;
+  `zelqa-gfx` har 39, `zelqa-png` 10 og `zelqa-font` 30 vertstester.
+  `gfx`-scenen dekoder demo-PNG-en gjennom `Scale::image` og tegner
+  «HiDPI 2×» med 2x-stil; gylne bilder for begge arkitekturer er oppdatert.
+- `cargo xtask check` OK; `gfx` PASS x86-64 8.71 s og AArch64 11.66 s.
+  Neste: M10 T7 og T8.

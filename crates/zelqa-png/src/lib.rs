@@ -202,6 +202,42 @@ impl Image {
         }
         self.pixels.get((y * self.width + x) as usize).copied()
     }
+
+    /// Scales the image by an integer HiDPI factor with nearest-neighbour
+    /// sampling: each logical pixel becomes a `factor × factor` block.
+    /// Returns `None` for factor 0, overflowing sizes or failed allocation.
+    pub fn scaled(&self, factor: u32) -> Option<Image> {
+        if factor == 0 {
+            return None;
+        }
+        let width = self.width.checked_mul(factor)?;
+        let height = self.height.checked_mul(factor)?;
+        let n = usize::try_from(u64::from(width).checked_mul(u64::from(height))?).ok()?;
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(n).ok()?;
+        pixels.resize(n, Rgba::new(0, 0, 0, 0));
+        let sw = self.width as usize;
+        let dw = width as usize;
+        let f = factor as usize;
+        for y in 0..self.height as usize {
+            for x in 0..sw {
+                let px = self.pixels[y * sw + x];
+                let dx = x * f;
+                let dy = y * f;
+                for yy in 0..f {
+                    let row = (dy + yy) * dw;
+                    for xx in 0..f {
+                        pixels[row + dx + xx] = px;
+                    }
+                }
+            }
+        }
+        Some(Image {
+            width,
+            height,
+            pixels,
+        })
+    }
 }
 
 /// CRC-32 (IEEE 802.3, reflected polynomial `0xEDB88320`) as PNG chunks use.

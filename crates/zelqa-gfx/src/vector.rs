@@ -118,6 +118,32 @@ impl Path {
         self.overflowed
     }
 
+    /// Returns a copy of this flattened path with every point multiplied by
+    /// `factor` (integer HiDPI scaling). A non-positive factor gives an empty
+    /// path; coordinates saturate at the `i32` limits.
+    pub fn scaled(&self, factor: i32) -> Path {
+        if factor <= 0 {
+            return Path::new();
+        }
+        let f = i64::from(factor);
+        let scale = |v: i32| -> i32 {
+            (i64::from(v) * f).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+        };
+        let mut out = Path {
+            pts: [Point::new(0, 0); MAX_POINTS],
+            contours: self.contours,
+            n_pts: self.n_pts,
+            n_contours: self.n_contours,
+            current: self.current,
+            resume: self.resume.map(|p| Point::new(scale(p.x), scale(p.y))),
+            overflowed: self.overflowed,
+        };
+        for i in 0..self.n_pts {
+            out.pts[i] = Point::new(scale(self.pts[i].x), scale(self.pts[i].y));
+        }
+        out
+    }
+
     /// Number of flattened points stored.
     pub fn len(&self) -> usize {
         self.n_pts

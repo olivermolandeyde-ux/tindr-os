@@ -121,6 +121,19 @@ pub struct Style {
     pub tracking: i32,
 }
 
+impl Style {
+    /// The same style on a display with an integer HiDPI factor.
+    ///
+    /// Only the em size changes; weight and tracking are relative to the em.
+    pub const fn scaled(self, factor: u32) -> Style {
+        Style {
+            size: self.size.saturating_mul(factor),
+            weight: self.weight,
+            tracking: self.tracking,
+        }
+    }
+}
+
 /// A typeface that can measure and draw glyphs.
 ///
 /// Implement this for a new face and put it at the front of a [`FontStack`]

@@ -1241,6 +1241,19 @@ Known limits: pipelines of more than four children can fill a supervisor
 Gate's four-event queue; files have a 256 KiB ceiling; middle pipeline-stage
 redirection is rejected rather than ignored.
 
+## 2026-12-18 D101: Integer HiDPI scaling in font, vectors, images and layers
+Options: (a) re-render every scene at a scale parameter, (b) whole-number
+scaling helpers for each primitive plus a validated `Scale` factor. Choice: (b),
+so every path stays integer-only and bit-identical across architectures.
+`Style::scaled` multiplies the em size only (weight and tracking are em-relative);
+`Path::scaled` multiplies flattened points and keeps contours; `Image::scaled`
+and `Scale::image` replicate each logical pixel into a factor × factor block
+(nearest neighbour, `None` on zero/overflow/allocation failure); `Scale::layer`
+does the same for a compositor `Layer` and moves its position, keeping opacity
+and visibility. Factors are 1x..=8x. `gfx` renders the demo PNG through
+`Scale::image` and draws «HiDPI 2×» with a 2x-scaled `Style`; the golden tests
+cover it on both architectures.
+
 ## 2026-12-18 D100: Norwegian keyboard layout in `zelqa-input`
 Options: (a) hardcode the mapping in the virtio-input driver, (b) a separate
 `no_std` crate with an evdev table, modifier state and host tests. Choice: (b).

@@ -12,7 +12,10 @@ use alloc::vec;
 use zelqa_design::{Appearance, radius, type_scale as ts};
 
 use crate::vector::{LinearGradient, Path, Point, RadialGradient, Stop};
-use crate::{Canvas, Color, FP, Rect, Style, blur_scratch_len, scale_for, shadow_scratch_len};
+use crate::{
+    Canvas, Color, FP, Rect, Scale, Style, Typeface, blur_scratch_len, scale_for,
+    shadow_scratch_len,
+};
 
 /// Adds a circle contour made of four cubic Béziers (kappa = 0.5523), in 1/256 px.
 /// `reverse` flips the winding direction so the circle can cut a hole.
@@ -257,15 +260,19 @@ pub fn vector_showcase(c: &mut Canvas<'_>) {
         let size = img.width().min(img.height()) as i32 * k;
         let x0 = w - size - 24 * k;
         let y0 = 24 * k;
-        for y in 0..img.height() {
-            for x in 0..img.width() {
-                if let Some(px) = img.pixel(x, y) {
-                    c.blend(
-                        x0 + x as i32 * k,
-                        y0 + y as i32 * k,
-                        Color::rgb(px.r, px.g, px.b),
-                        px.a,
-                    );
+        if let Some(scale) = Scale::new(k as u32)
+            && let Some(big) = scale.image(&img)
+        {
+            for y in 0..big.height() {
+                for x in 0..big.width() {
+                    if let Some(px) = big.pixel(x, y) {
+                        c.blend(
+                            x0 + x as i32,
+                            y0 + y as i32,
+                            Color::rgb(px.r, px.g, px.b),
+                            px.a,
+                        );
+                    }
                 }
             }
         }
@@ -274,6 +281,21 @@ pub fn vector_showcase(c: &mut Canvas<'_>) {
             (x0 + size / 2) * FP,
             (y0 + size + 18 * k) * FP,
             &caption,
+            p.text_muted,
+        );
+    }
+
+    // 8b. HiDPI: draw at a fixed 2x display factor independent of the screen
+    // factor, so the golden image exercises scaled font metrics and pixels.
+    if let Some(s2) = Scale::new(2) {
+        let hidpi_style = s2.style(&caption);
+        let label = "HiDPI 2×";
+        let tw = crate::system_fonts().measure(label, &hidpi_style) / FP;
+        c.text(
+            label,
+            (w - 24 * k - tw) * FP,
+            (h - 20 * k) * FP,
+            &hidpi_style,
             p.text_muted,
         );
     }
