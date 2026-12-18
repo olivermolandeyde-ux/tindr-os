@@ -427,4 +427,6 @@
   `wake_pending` fullførte ikke syscall-resultatet (D96). Rettet med
   `BLOCKING`-flagg, `ipc::complete` i `wake_pending`-stien og rydding av
   `wake_pending` ved ny syscall. 4/4 AArch64 og 2/2 x86-64 `unix` PASS etter
-  rettelsen; full suite kjøres på nytt.
+  rettelsen. Ny full suite etter rettelsene: x86-64 55/55 (`EXIT:0`, `unix`
+  9.90 s, `fs-test` 72.62 s) og AArch64 57/57 (`EXIT:0`, `unix` 28.66 s,
+  `fs-test` 106.11 s). Ny uavhengig vurdering gjenstår.
