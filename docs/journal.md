@@ -481,3 +481,17 @@
   milepæl i AGENTS.md og `docs/vision.md`). Skrev `docs/roadmap.md` på norsk:
   faser, status for M0–M22, bevis per milepæl, kobling mot de ti løftene og
   arbeidet etter 1.0 (Varde, assistent, TTS). M0–M9 er lukket, M10 pågår.
+
+## 2026-12-18 M10 T1 Vektorbibliotek
+- Skrev `crates/zelqa-gfx/src/vector.rs`: `Path` (linjer, `quad_to`,
+  `cubic_to`, `close`, kapasitet 256 punkter/16 konturer med overflow-flagg),
+  `fill_path` og `stroke_path` med 8×8 kantutjevning og non-zero winding,
+  `Paint` med solide farger, `LinearGradient` og `RadialGradient` (2–8 stopp,
+  0..=1000, ordnet 4×4 dither), `shadow` med box-blur av en maske og
+  `blur` på lerretet i tre separable box-pass (kantklemming, eksakt på
+  ensfarget). Heltallsaritmetikk, så vert og QEMU gir samme piksler.
+- 14 nye vertstester i `vector_tests.rs` (27/27 i `zelqa-gfx`).
+- Ny scene `zelqa_gfx::showcase::vector_showcase` (kort med skygge og
+  trestopp-gradient, radiell kule, ring med hull, gradient-strek, blur av
+  fargestriper) og ny QEMU-test `gfx` med gylne bilder på begge arkitekturer:
+  x86-64 PASS 8.39 s, AArch64 PASS 11.12 s. `cargo xtask check` OK.

@@ -6,14 +6,18 @@
 //! pixels on the host, on x86-64 and on AArch64 (host golden images equal QEMU captures).
 #![no_std]
 
+extern crate alloc;
 #[cfg(test)]
 extern crate std;
 pub mod log_lines;
 pub mod logo;
 pub mod scenes;
+pub mod showcase;
 #[cfg(test)]
 mod tests;
+pub mod vector;
 
+pub use vector::{blur_scratch_len, shadow_scratch_len};
 pub use zelqa_design::Color;
 pub use zelqa_font::{FP, FontStack, Style, Typeface, system_fonts};
 

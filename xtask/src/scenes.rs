@@ -45,6 +45,7 @@ pub const SCENES: &[&str] = &[
     "exception-fault",
     "screen-console",
     "screen-log",
+    "gfx",
 ];
 
 /// The kernel's log on a machine without a console UART (`test=screen-log`), line for line as
@@ -158,6 +159,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 lines.lines(),
             )
         }
+        "gfx" => zelqa_gfx::showcase::vector_showcase(&mut c),
         other => return Err(format!("no scene named {other:?}")),
     }
     let rgb = px

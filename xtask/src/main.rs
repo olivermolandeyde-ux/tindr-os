@@ -120,6 +120,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "gfx",
+        payload: Payload::Zelqa {
+            cmdline: "test=gfx",
+        },
+        base_timeout_secs: 30,
+        // The vector showcase: paths, gradients, shadows and blur.
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "panic",
         payload: Payload::Zelqa {
             cmdline: "test=panic",

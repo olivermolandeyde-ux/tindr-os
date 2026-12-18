@@ -333,6 +333,13 @@ fn dispatch(bi: &BootInfo) -> ! {
             };
             report("dt-console", r)
         }
+        Some("gfx") => {
+            // Draw the vector showcase; the runner compares the captured screen with
+            // the golden rendered by the same function on the host.
+            screen::showcase();
+            kprintln!("ZELQA-TEST: PASS gfx");
+            arch::halt_forever()
+        }
         Some("screen-log") => {
             // Run on a machine whose firmware describes no console UART (QEMU without a serial
             // port; on AArch64 a device tree without a console). The runner has no serial line
@@ -378,6 +385,7 @@ fn shows_boot_bar() -> bool {
             | Some("exception-fault")
             | Some("screen-console")
             | Some("screen-log")
+            | Some("gfx")
     )
 }
 

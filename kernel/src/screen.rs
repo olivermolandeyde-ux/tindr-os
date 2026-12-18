@@ -158,6 +158,13 @@ pub fn boot(progress: u32) {
     }
 }
 
+/// Draws the vector showcase (`test=gfx`).
+pub fn showcase() {
+    if let Some(s) = SCREEN.lock().as_ref() {
+        with_canvas(s, zelqa_gfx::showcase::vector_showcase);
+    }
+}
+
 /// Draws the screen console with the log's recent lines (no-op without a screen).
 pub fn console() {
     if let Some(s) = SCREEN.lock().as_ref() {
