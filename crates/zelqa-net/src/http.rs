@@ -569,3 +569,176 @@ impl ResponseParser {
         }
     }
 }
+
+/// Why a transport could not move bytes right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransportError {
+    /// No progress is possible until the peer or kernel makes progress.
+    WouldBlock,
+    /// The peer closed the connection.
+    Closed,
+    /// The socket or stream failed.
+    Failed,
+}
+
+/// A byte-stream transport owned by the caller. Implementations map socket
+/// syscalls (or an in-memory test pipe) onto these two non-blocking calls.
+pub trait Transport {
+    /// Accepts up to `data.len()` bytes and returns how many were consumed.
+    fn send(&mut self, data: &[u8]) -> Result<usize, TransportError>;
+    /// Copies up to `buf.len()` received bytes into `buf`.
+    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, TransportError>;
+}
+
+/// Errors from [`Client`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientError {
+    /// The request was invalid or the response was malformed.
+    Http(HttpError),
+    /// The transport failed.
+    Transport(TransportError),
+    /// `poll` was called after the response was already returned.
+    Done,
+    /// The caller's wait budget ran out before a complete response arrived.
+    Timeout,
+}
+
+impl ClientError {
+    /// A short English description, also used by `Display`.
+    pub fn message(self) -> &'static str {
+        match self {
+            ClientError::Http(e) => e.message(),
+            ClientError::Transport(TransportError::WouldBlock) => "transport would block",
+            ClientError::Transport(TransportError::Closed) => "transport closed",
+            ClientError::Transport(TransportError::Failed) => "transport failed",
+            ClientError::Done => "HTTP response already complete",
+            ClientError::Timeout => "HTTP request timed out",
+        }
+    }
+}
+
+impl core::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl From<HttpError> for ClientError {
+    fn from(e: HttpError) -> Self {
+        ClientError::Http(e)
+    }
+}
+
+/// Sans-I/O HTTP/1.1 client: it serializes one [`Request`], sends it through a
+/// non-blocking [`Transport`], and feeds every received chunk to a
+/// [`ResponseParser`]. Call [`Client::poll`] repeatedly, or use
+/// [`exchange`] to add a bounded wait loop.
+#[derive(Debug)]
+pub struct Client {
+    request: Vec<u8>,
+    sent: usize,
+    parser: ResponseParser,
+    done: bool,
+}
+
+impl Client {
+    /// Builds the request bytes and prepares the response parser.
+    pub fn new(req: &Request<'_>) -> Result<Self, HttpError> {
+        Ok(Client {
+            request: build_request(req)?,
+            sent: 0,
+            parser: ResponseParser::new(),
+            done: false,
+        })
+    }
+
+    /// The exact bytes this client sends on the wire.
+    pub fn request(&self) -> &[u8] {
+        &self.request
+    }
+
+    /// True once a response has been returned.
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// True once every request byte has been accepted by the transport.
+    pub fn is_request_sent(&self) -> bool {
+        self.sent >= self.request.len()
+    }
+
+    /// Advances the exchange without blocking. `Ok(None)` means the transport
+    /// would block or more bytes are needed; call again later.
+    pub fn poll<T: Transport>(
+        &mut self,
+        transport: &mut T,
+    ) -> Result<Option<Response>, ClientError> {
+        if self.done {
+            return Err(ClientError::Done);
+        }
+        while self.sent < self.request.len() {
+            match transport.send(&self.request[self.sent..]) {
+                Ok(0) => return Err(ClientError::Transport(TransportError::Closed)),
+                Ok(n) => {
+                    let left = self.request.len() - self.sent;
+                    self.sent += n.min(left);
+                }
+                Err(TransportError::WouldBlock) => return Ok(None),
+                Err(e) => return Err(ClientError::Transport(e)),
+            }
+        }
+        let mut buf = [0u8; 2048];
+        match transport.recv(&mut buf) {
+            Ok(0) => match self.parser.finish() {
+                Ok(resp) => {
+                    self.done = true;
+                    Ok(Some(resp))
+                }
+                Err(e) => Err(ClientError::Http(e)),
+            },
+            Ok(n) => {
+                let n = n.min(buf.len());
+                match self.parser.feed(&buf[..n])? {
+                    Some(resp) => {
+                        self.done = true;
+                        Ok(Some(resp))
+                    }
+                    None => Ok(None),
+                }
+            }
+            Err(TransportError::Closed) => match self.parser.finish() {
+                Ok(resp) => {
+                    self.done = true;
+                    Ok(Some(resp))
+                }
+                Err(e) => Err(ClientError::Http(e)),
+            },
+            Err(TransportError::WouldBlock) => Ok(None),
+            Err(e) => Err(ClientError::Transport(e)),
+        }
+    }
+}
+
+/// Runs one request to completion, calling `wait` when the transport would
+/// block. Fails with [`ClientError::Timeout`] after `max_waits` idle polls.
+pub fn exchange<T: Transport>(
+    req: &Request<'_>,
+    transport: &mut T,
+    max_waits: u32,
+    mut wait: impl FnMut(),
+) -> Result<Response, ClientError> {
+    let mut client = Client::new(req)?;
+    let mut waits = 0u32;
+    loop {
+        match client.poll(transport)? {
+            Some(resp) => return Ok(resp),
+            None => {
+                waits = waits.saturating_add(1);
+                if waits > max_waits {
+                    return Err(ClientError::Timeout);
+                }
+                wait();
+            }
+        }
+    }
+}

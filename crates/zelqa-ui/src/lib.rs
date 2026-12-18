@@ -823,7 +823,77 @@ const SLIDER_H: u16 = 32;
 const TABS_H: u16 = 32;
 const LIST_ROW_H: u16 = 28;
 
+/// Lays out the children of a row inside `inner_w`: returns the effective gap
+/// and each child's `(width, height)` clamped so widths plus gaps fit exactly
+/// inside `inner_w`. Shared by [`measure`] and [`place`] so both agree even
+/// when fixed children must shrink to satisfy tight constraints.
+fn row_layout(children: &[View], inner_w: i32, gap: i32, k: i32) -> (i32, Vec<(i32, i32)>) {
+    let n = children.len();
+    let inner_w = inner_w.max(0);
+    let gap = if n > 1 {
+        let max_gap = inner_w / (n as i32 - 1);
+        gap.clamp(0, max_gap)
+    } else {
+        gap.max(0)
+    };
+    let gaps = gap.saturating_mul(n.saturating_sub(1) as i32);
+    let child_space = inner_w.saturating_sub(gaps).max(0);
+    let mut measured: Vec<(i32, i32, bool)> = Vec::with_capacity(n);
+    let mut fixed_total = 0i32;
+    for child in children {
+        let (cw, ch) = measure(child, inner_w, k);
+        let cw = cw.max(0);
+        let ch = ch.max(0);
+        if !child.grow {
+            fixed_total = fixed_total.saturating_add(cw);
+        }
+        measured.push((cw, ch, child.grow));
+    }
+    // Fixed children keep their measured widths when they fit. When they do
+    // not, shrink them in order and give grow children no share; later widths
+    // are clamped to the remaining main-axis space.
+    let mut fixed_left = child_space;
+    let mut fixed_widths = Vec::with_capacity(n);
+    if fixed_total > child_space {
+        for (cw, _, grow) in &measured {
+            if *grow {
+                fixed_widths.push(0);
+            } else {
+                let w = (*cw).min(fixed_left);
+                fixed_widths.push(w);
+                fixed_left -= w;
+            }
+        }
+    } else {
+        for (cw, _, _) in &measured {
+            fixed_widths.push(*cw);
+        }
+    }
+    let mut effective_fixed = 0i32;
+    for ((_, _, grow), w) in measured.iter().zip(fixed_widths.iter()) {
+        if !*grow {
+            effective_fixed = effective_fixed.saturating_add(*w);
+        }
+    }
+    let n_grow = measured.iter().filter(|(_, _, grow)| *grow).count();
+    let grow_w = if n_grow > 0 {
+        (child_space - effective_fixed).max(0) / n_grow as i32
+    } else {
+        0
+    };
+    let cells = measured
+        .iter()
+        .zip(fixed_widths.iter())
+        .map(|((_, ch, grow), w)| {
+            let width = if *grow { grow_w } else { *w };
+            (width.min(child_space), *ch)
+        })
+        .collect();
+    (gap, cells)
+}
+
 fn measure(view: &View, avail_w: i32, k: i32) -> (i32, i32) {
+    let avail_w = avail_w.max(0);
     let pad = px(view.pad, k);
     let gap = px(view.gap, k);
     let body = text_style(ts::BODY, ts::WEIGHT_REGULAR, k);
@@ -832,12 +902,12 @@ fn measure(view: &View, avail_w: i32, k: i32) -> (i32, i32) {
     let (w, h) = match &view.kind {
         Kind::Label(text) => (text_w(text, &body), line_h(ts::BODY, k)),
         Kind::Button(text) => (text_w(text, &body) + px(PAD_X * 2, k), px(BTN_H, k)),
-        Kind::TextField { .. } => (avail_w.max(px(160, k)), px(FIELD_H, k)),
+        Kind::TextField { .. } => (avail_w, px(FIELD_H, k)),
         Kind::Checkbox(text) | Kind::Radio { label: text, .. } => {
             (px(18 + 8, k) + text_w(text, &body), px(ROW_H, k))
         }
         Kind::Switch(text) => (px(40 + 8, k) + text_w(text, &body), px(ROW_H, k)),
-        Kind::Slider { .. } => (avail_w.max(px(240, k)), px(SLIDER_H, k)),
+        Kind::Slider { .. } => (avail_w, px(SLIDER_H, k)),
         Kind::Tabs(items) => {
             let mut w = px(16, k);
             for (i, item) in items.iter().enumerate() {
@@ -854,55 +924,47 @@ fn measure(view: &View, avail_w: i32, k: i32) -> (i32, i32) {
                 w = w.max(text_w(item, &body) + px(20, k));
             }
             (
-                w.max(px(160, k)),
+                w.max(px(160, k)).min(avail_w),
                 (items.len().max(1) as i32) * px(LIST_ROW_H, k),
             )
         }
-        Kind::Divider => (avail_w.max(1), k),
+        Kind::Divider => (avail_w, k),
         Kind::Column | Kind::Card => {
-            let inner_w = (avail_w - 2 * pad).max(0);
-            let mut max_w = 0;
-            let mut total_h = 0;
+            let inner_w = avail_w.saturating_sub(2 * pad).max(0);
+            let mut max_w: i32 = 0;
+            let mut total_h: i32 = 0;
             for (i, child) in view.children.iter().enumerate() {
                 let (cw, ch) = measure(child, inner_w, k);
                 max_w = max_w.max(cw);
-                total_h += ch;
+                total_h = total_h.saturating_add(ch);
                 if i > 0 {
-                    total_h += gap;
+                    total_h = total_h.saturating_add(gap);
                 }
             }
-            ((max_w + 2 * pad).max(2 * pad), total_h + 2 * pad)
+            (
+                max_w.saturating_add(2 * pad).max(2 * pad),
+                total_h.saturating_add(2 * pad),
+            )
         }
         Kind::Row => {
-            let inner_w = (avail_w - 2 * pad).max(0);
-            let n_grow = view.children.iter().filter(|c| c.grow).count();
-            let gaps = gap * view.children.len().saturating_sub(1) as i32;
-            let mut fixed_w = 0;
-            let mut grow_h = 0;
-            let mut non_grow_h = 0;
-            let mut measured: Vec<(i32, i32, bool)> = Vec::new();
-            for child in &view.children {
-                let (cw, ch) = measure(child, inner_w, k);
-                if child.grow {
-                    grow_h = grow_h.max(ch);
-                } else {
-                    fixed_w += cw;
-                    non_grow_h = non_grow_h.max(ch);
+            let inner_w = avail_w.saturating_sub(2 * pad).max(0);
+            let (used_gap, cells) = row_layout(&view.children, inner_w, gap, k);
+            let mut total_w = 0i32;
+            let mut max_h = 0i32;
+            for (i, &(cw, ch)) in cells.iter().enumerate() {
+                if i > 0 {
+                    total_w = total_w.saturating_add(used_gap);
                 }
-                measured.push((cw, ch, child.grow));
+                total_w = total_w.saturating_add(cw);
+                max_h = max_h.max(ch);
             }
-            let grow_w = if n_grow > 0 {
-                ((inner_w - gaps - fixed_w) / n_grow as i32).max(0)
-            } else {
-                0
-            };
-            let mut total_w = fixed_w + gaps;
-            if n_grow > 0 {
-                total_w += grow_w * n_grow as i32;
-            }
-            (total_w + 2 * pad, grow_h.max(non_grow_h) + 2 * pad)
+            (
+                total_w.saturating_add(2 * pad),
+                max_h.saturating_add(2 * pad),
+            )
         }
     };
+    let w = w.min(avail_w);
     (w_override.unwrap_or(w), h_override.unwrap_or(h))
 }
 
@@ -921,6 +983,8 @@ fn place(view: &View, state: &State, rect: Rect, k: i32, bg: Color, out: &mut Ve
         (rect.w - 2 * pad).max(0),
         (rect.h - 2 * pad).max(0),
     );
+    let inner_right = inner.x.saturating_add(inner.w);
+    let inner_bottom = inner.y.saturating_add(inner.h);
     let p = state.theme.appearance().palette();
     match &view.kind {
         Kind::Column | Kind::Card => {
@@ -932,51 +996,36 @@ fn place(view: &View, state: &State, rect: Rect, k: i32, bg: Color, out: &mut Ve
             let mut y = inner.y;
             for (i, child) in view.children.iter().enumerate() {
                 if i > 0 {
-                    y += gap;
+                    y = y.saturating_add(gap).min(inner_bottom);
                 }
                 let (cw, ch) = measure(child, inner.w, k);
                 let cw = if child.grow { inner.w } else { cw.min(inner.w) };
+                let ch = ch.clamp(0, (inner_bottom - y).max(0));
                 let x = match view.align {
                     Align::Start => inner.x,
                     Align::Center => inner.x + (inner.w - cw) / 2,
                     Align::End => inner.x + inner.w - cw,
                 };
                 place(child, state, Rect::new(x, y, cw, ch), k, child_bg, out);
-                y += ch;
+                y = y.saturating_add(ch);
             }
         }
         Kind::Row => {
-            let n_grow = view.children.iter().filter(|c| c.grow).count();
-            let gaps = gap * view.children.len().saturating_sub(1) as i32;
-            let measured: Vec<(i32, i32)> = view
-                .children
-                .iter()
-                .map(|c| measure(c, inner.w, k))
-                .collect();
-            let fixed_w: i32 = measured
-                .iter()
-                .zip(view.children.iter())
-                .filter(|(_, c)| !c.grow)
-                .map(|((w, _), _)| *w)
-                .sum();
-            let grow_w = if n_grow > 0 {
-                ((inner.w - gaps - fixed_w) / n_grow as i32).max(0)
-            } else {
-                0
-            };
+            let (used_gap, cells) = row_layout(&view.children, inner.w, gap, k);
             let mut x = inner.x;
-            for (i, (child, &(cw, ch))) in view.children.iter().zip(measured.iter()).enumerate() {
+            for (i, (child, &(cw, ch))) in view.children.iter().zip(cells.iter()).enumerate() {
                 if i > 0 {
-                    x += gap;
+                    x = x.saturating_add(used_gap).min(inner_right);
                 }
-                let w = if child.grow { grow_w } else { cw };
+                let w = cw.clamp(0, (inner_right - x).max(0));
+                let ch = ch.clamp(0, inner.h);
                 let y = match view.align {
                     Align::Start => inner.y,
                     Align::Center => inner.y + (inner.h - ch) / 2,
                     Align::End => inner.y + inner.h - ch,
                 };
                 place(child, state, Rect::new(x, y, w, ch), k, bg, out);
-                x += w;
+                x = x.saturating_add(w);
             }
         }
         _ => {}

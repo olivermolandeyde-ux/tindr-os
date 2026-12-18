@@ -579,6 +579,19 @@ impl SocketTable {
         Ok(PollEvents(bits))
     }
 
+    /// Closes every open socket (used when the owning Task ends) and returns
+    /// the packets queued by those closes, including FIN and RST segments.
+    pub fn close_all(&mut self) -> Vec<Vec<u8>> {
+        let n = self.sockets.len();
+        for slot in 0..n {
+            let h = Handle(slot as u32);
+            if self.kind(h).is_ok() {
+                let _ = self.close(h);
+            }
+        }
+        self.take_packets()
+    }
+
     /// Closes a socket. UDP handles are freed immediately; TCP sends a FIN and
     /// the slot is freed when the connection finishes closing.
     pub fn close(&mut self, h: Handle) -> Result<(), SockError> {

@@ -6,7 +6,8 @@ use std::format;
 use std::vec;
 
 use crate::http::{
-    self, HttpError, MAX_BODY_BYTES, MAX_HEADER_BYTES, MAX_HEADERS, Request, ResponseParser,
+    self, Client, ClientError, HttpError, MAX_BODY_BYTES, MAX_HEADER_BYTES, MAX_HEADERS, Request,
+    ResponseParser, Transport, TransportError,
 };
 use crate::tests::Rng;
 
@@ -384,6 +385,225 @@ fn http_errors_are_reported() {
     let mut p = ResponseParser::new();
     assert_eq!(p.feed(b"HTTP/1.1 200 OK\r\n").unwrap(), None);
     assert_eq!(p.finish(), Err(HttpError::Incomplete));
+}
+
+#[test]
+fn http_client_exchange_fragmented_chunked_and_close() {
+    struct Pipe {
+        rx: Vec<u8>,
+        pos: usize,
+        tx: Vec<u8>,
+        send_step: usize,
+        recv_step: usize,
+        waits: u32,
+        closed: bool,
+    }
+    impl Pipe {
+        fn new(response: &[u8]) -> Self {
+            Pipe {
+                rx: response.to_vec(),
+                pos: 0,
+                tx: Vec::new(),
+                send_step: 3,
+                recv_step: 5,
+                waits: 0,
+                closed: false,
+            }
+        }
+    }
+    impl Transport for Pipe {
+        fn send(&mut self, data: &[u8]) -> Result<usize, TransportError> {
+            if self.waits.is_multiple_of(2) {
+                self.waits += 1;
+                return Err(TransportError::WouldBlock);
+            }
+            let n = data.len().min(self.send_step);
+            self.tx.extend_from_slice(&data[..n]);
+            Ok(n)
+        }
+        fn recv(&mut self, buf: &mut [u8]) -> Result<usize, TransportError> {
+            if self.waits.is_multiple_of(3) {
+                self.waits += 1;
+                return Err(TransportError::WouldBlock);
+            }
+            if self.closed || self.pos >= self.rx.len() {
+                return Err(TransportError::Closed);
+            }
+            let n = buf.len().min(self.recv_step).min(self.rx.len() - self.pos);
+            buf[..n].copy_from_slice(&self.rx[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    // Content-Length response with partial sends, partial receives and WouldBlock.
+    let req = Request {
+        method: "GET",
+        host: "zelqa.test",
+        port: 8080,
+        path: "/hello",
+        headers: &[],
+        body: &[],
+    };
+    let wire = b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world";
+    let mut pipe = Pipe::new(wire);
+    let mut client = Client::new(&req).unwrap();
+    let mut waits = 0u32;
+    let resp = loop {
+        match client.poll(&mut pipe).unwrap() {
+            Some(r) => break r,
+            None => {
+                waits += 1;
+                assert!(waits < 1000, "client did not finish");
+            }
+        }
+    };
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, b"hello world");
+    assert!(client.is_done());
+    assert_eq!(client.poll(&mut pipe), Err(ClientError::Done));
+    assert_eq!(
+        core::str::from_utf8(&pipe.tx).unwrap(),
+        "GET /hello HTTP/1.1\r\nHost: zelqa.test:8080\r\nConnection: close\r\n\r\n"
+    );
+
+    // POST with chunked response and trailers.
+    let post = Request {
+        method: "POST",
+        host: "zelqa.test",
+        port: 8080,
+        path: "/echo",
+        headers: &[("X-Test", "1")],
+        body: b"zelqa-body",
+    };
+    let wire = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\nX-T: 1\r\n\r\n";
+    let mut pipe = Pipe::new(wire);
+    let resp = http::exchange(&post, &mut pipe, 10_000, || {}).unwrap();
+    assert_eq!(resp.body, b"hello world");
+    let sent = core::str::from_utf8(&pipe.tx).unwrap();
+    assert!(sent.contains("Content-Length: 10\r\n"));
+    assert!(sent.contains("X-Test: 1\r\n\r\nzelqa-body"));
+
+    // Connection-close body completes when the transport reports Closed or 0.
+    let wire = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nclose-body";
+    let mut pipe = Pipe::new(wire);
+    let resp = http::exchange(&req, &mut pipe, 10_000, || {}).unwrap();
+    assert_eq!(resp.body, b"close-body");
+    // A zero-byte recv is also a clean close.
+    struct Zero(Pipe);
+    impl Transport for Zero {
+        fn send(&mut self, data: &[u8]) -> Result<usize, TransportError> {
+            self.0.send(data)
+        }
+        fn recv(&mut self, buf: &mut [u8]) -> Result<usize, TransportError> {
+            if self.0.pos >= self.0.rx.len() {
+                return Ok(0);
+            }
+            self.0.recv(buf)
+        }
+    }
+    let mut zero = Zero(Pipe::new(wire));
+    let resp = http::exchange(&req, &mut zero, 10_000, || {}).unwrap();
+    assert_eq!(resp.body, b"close-body");
+
+    // A closed connection before a Content-Length body is complete is Incomplete.
+    let mut pipe = Pipe::new(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nab");
+    assert_eq!(
+        http::exchange(&req, &mut pipe, 10_000, || {}),
+        Err(ClientError::Http(HttpError::Incomplete))
+    );
+
+    // A silent transport times out instead of looping forever.
+    struct Silent;
+    impl Transport for Silent {
+        fn send(&mut self, data: &[u8]) -> Result<usize, TransportError> {
+            Ok(data.len())
+        }
+        fn recv(&mut self, _buf: &mut [u8]) -> Result<usize, TransportError> {
+            Err(TransportError::WouldBlock)
+        }
+    }
+    let mut waits = 0;
+    let err = http::exchange(&req, &mut Silent, 3, || waits += 1).unwrap_err();
+    assert_eq!(err, ClientError::Timeout);
+    assert_eq!(waits, 3);
+
+    // Invalid requests fail before touching the transport.
+    let bad = Request {
+        method: "GE T",
+        host: "zelqa.test",
+        port: 80,
+        path: "/",
+        headers: &[],
+        body: &[],
+    };
+    assert_eq!(Client::new(&bad).unwrap_err(), HttpError::BadRequest);
+}
+
+#[test]
+fn http_client_fuzz_never_panics() {
+    struct Chaos {
+        rx: Vec<u8>,
+        pos: usize,
+        rng: Rng,
+    }
+    impl Transport for Chaos {
+        fn send(&mut self, data: &[u8]) -> Result<usize, TransportError> {
+            match self.rng.below(4) {
+                0 => Err(TransportError::WouldBlock),
+                1 => Err(TransportError::Failed),
+                2 => Ok(data.len().min(1 + self.rng.below(8))),
+                _ => Ok(data.len()),
+            }
+        }
+        fn recv(&mut self, buf: &mut [u8]) -> Result<usize, TransportError> {
+            match self.rng.below(5) {
+                0 => Err(TransportError::WouldBlock),
+                1 if self.pos >= self.rx.len() => Err(TransportError::Closed),
+                _ => {
+                    if self.pos >= self.rx.len() {
+                        return Ok(0);
+                    }
+                    let n = buf
+                        .len()
+                        .min(1 + self.rng.below(9))
+                        .min(self.rx.len() - self.pos);
+                    buf[..n].copy_from_slice(&self.rx[self.pos..self.pos + n]);
+                    self.pos += n;
+                    Ok(n)
+                }
+            }
+        }
+    }
+    let req = Request {
+        method: "GET",
+        host: "zelqa.test",
+        port: 80,
+        path: "/fuzz",
+        headers: &[],
+        body: &[],
+    };
+    let seed = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nDATA\r\n0\r\n\r\n";
+    let mut rng = Rng::new(0x4854_5450_434c_4945);
+    for _ in 0..1500 {
+        let mut data = seed.to_vec();
+        if rng.below(2) == 0 {
+            let i = rng.below(data.len());
+            data[i] ^= 1 << rng.below(8);
+        }
+        let mut chaos = Chaos {
+            rx: data,
+            pos: 0,
+            rng: Rng::new(rng.next()),
+        };
+        let mut client = Client::new(&req).unwrap();
+        for _ in 0..200 {
+            match client.poll(&mut chaos) {
+                Ok(Some(_)) | Err(_) => break,
+                Ok(None) => {}
+            }
+        }
+    }
 }
 
 #[test]

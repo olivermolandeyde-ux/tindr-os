@@ -44,6 +44,8 @@ pub enum ObjectKind {
     Gate,
     Memory,
     Device,
+    /// A network socket owned by one Task (M13 T6).
+    Socket,
 }
 
 /// A kernel object named by a handle.
@@ -466,6 +468,30 @@ mod tests {
     fn unknown_right_bits_are_rejected() {
         assert!(Rights::new(1 << 31).is_none());
         assert!(Rights::new(SEND | (1 << 20)).is_none());
+    }
+
+    #[test]
+    fn socket_handles_are_task_local_and_never_grantable() {
+        let socket = ObjectId {
+            kind: ObjectKind::Socket,
+            id: 7,
+        };
+        let rights = Rights::new(READ | WRITE).unwrap();
+        let mut first = Ledger::new();
+        let second = Ledger::new();
+        let handle = first.mint(socket, rights).unwrap();
+        assert!(first.lookup(handle, rights).is_ok());
+        assert_eq!(second.lookup(handle, Rights::EMPTY), Err(Error::BadHandle));
+        assert_eq!(
+            first.duplicate(handle, Rights::new(GRANT).unwrap()),
+            Err(Error::NotSubset)
+        );
+        assert_eq!(
+            first.take(handle, Rights::new(GRANT).unwrap()),
+            Err(Error::Denied)
+        );
+        assert_eq!(first.close(handle).unwrap(), socket);
+        assert!(second.lookup(handle, Rights::EMPTY).is_err());
     }
 
     /// Random sequences of mint, duplicate, lookup, take and close never panic, and a

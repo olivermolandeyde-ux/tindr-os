@@ -11,6 +11,7 @@ publish.workspace = true
 zelqa-design = { path = "../zelqa-design" }
 zelqa-font = { path = "../zelqa-font" }
 zelqa-gfx = { path = "../zelqa-gfx" }
+zelqa-png = { path = "../zelqa-png" }
 zelqa-ui = { path = "../zelqa-ui" }
 
 [lints]

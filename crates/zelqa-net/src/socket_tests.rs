@@ -606,3 +606,35 @@ fn socket_fuzz_packets_never_panic() {
     let (n, _) = b2.recv_from(hb, &mut buf).unwrap();
     assert_eq!(&buf[..n], b"ok");
 }
+
+#[test]
+fn socket_close_all_flushes_fin_for_task_cleanup() {
+    let client_ip = IpAddr::V4(Ipv4Addr::new(10, 0, 2, 15));
+    let server_addr = v4(10, 0, 2, 2, 8080);
+    let mut table = SocketTable::new(client_ip, 17);
+    let mut server = TcpConnection::listen_for(server_addr, client_ip, 888, 32768);
+    let h = table.open(SocketKind::Tcp).unwrap();
+    table.connect(h, server_addr).unwrap();
+    let local = table.local_addr(h).unwrap().unwrap();
+    let client_addr = SocketAddr {
+        ip: client_ip,
+        port: local.port,
+    };
+    pump(&mut table, client_addr, server_addr, &mut server, 0).unwrap();
+    assert_eq!(server.state(), TcpState::Established);
+    // Closing every socket in the table (what on_task_end does) must queue a
+    // FIN so the peer learns the connection is gone.
+    let packets = table.close_all();
+    assert!(
+        !packets.is_empty(),
+        "closing an established TCP socket queued no FIN"
+    );
+    for pkt in packets {
+        let payload = ipv4::parse(&pkt).unwrap().payload.to_vec();
+        if let Ok(out) = server.on_segment(&payload, 0) {
+            drop(out);
+        }
+    }
+    assert_eq!(server.state(), TcpState::CloseWait);
+    assert!(server.peer_closed());
+}

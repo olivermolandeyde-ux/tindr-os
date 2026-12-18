@@ -732,3 +732,40 @@
   bruker serial/soft-backend for krypto fordi LLVM i rustc 1.99.1 krasjer med
   SIMD-backendene der. `cargo test -p zelqa-net` 40/40 inkl. rustls-interop;
   `net-tls` PASS x86-64 13.94 s og AArch64 18.91 s.
+
+## 2026-12-18 M10–M13 uavhengig runde 1 og gap-retting
+- Fersk uavhengig vurdering ga under 5 på flere oppgaver og blokkerte lukking:
+  M10 T2 (feil testantall i milepæl/rapport: 14/13/28/30 i stedet for
+  12/11/29), M11 T2 (layout klemte ikke barn til forelder og manglet
+  constraint-fuzz/kollisjonstester) og T10 (tautologisk assert), M12 T1/T3
+  (palett, arbeidsflate og vindusknapper kunne ikke nås med inndata), T6
+  (terminalutdata/historikk ikke testet), T8 (falske monitorformler og
+  prosedyriske bilder), T9 (skript kalte API direkte, manglet bilde per app),
+  M13 T6 (sockets utenfor Ledger, NIC-syscalls uten eierkontroll, FIN/RST ikke
+  pumpet ved Task-exit, TX poppet før validering) og T9 (manglet
+  `http::Client`), samt T12 (uferdig rapport/fullsuite).
+- Rettet: `zelqa-ui` `place`/`row_layout` klemmer alle barn og deler
+  grow-beregning; 250-tre constraint-fuzz og kollisjonstester (13 tester).
+  `zelqa-desktop` har pekerinndata med treffområder for panel (`Flis`,
+  `Palett`, `+`, arbeidsflater), dock, vindusknapper og palettrader; terminal
+  har historikk med Opp/Ned og tester for alle fem kommandoene; bildeviseren
+  dekoder tre ekte PNG-er (`zelqa-fjord/fjell/skog.png`) med `zelqa-png`;
+  monitoren viser kaltefforåtte `SystemStats`-prøver (CPU/RAM) med pause;
+  `script_report` sender ekte inndata og skriver rammesjekksum per app
+  (10 host-tester, 4000 fuzz-skritt med tast og peker). Desktop-gullbildene er
+  blesset på nytt for begge arkitekturer.
+- `zelqa-net`: socket-håndtak er nå Ledger-objekter (`ObjectKind::Socket`,
+  `READ|WRITE`, Task-eier i id, aldri `GRANT`), én registrert NIC-eier for
+  `SYS_NET_*`, `SYS_NET_TX` validerer buffer før pop, `close_all` pumper
+  FIN/RST ved Task-exit, og ny `http::Client`/`exchange` over `Transport`
+  brukes av `nettest` (med forfalsket-fd-sjekk). 43 `zelqa-net`-tester og
+  7 `zelqa-ledger`-tester grønne.
+- TCG-flakene i AArch64-fullsuite ble forklart: AP kunne hoppe rett fra IPI
+  til en Weave før `start_ap_timer()` og kjøre uten 1 kHz-timer
+  (`kernel/src/weave.rs`); `ipc-bench` målte ett gjennomsnitt og feilet på én
+  vertsstans, så den bruker nå median per runde (`kernel/src/ipc.rs`).
+- Målrettede tester grønne på begge arkitekturer: `desktop`, `ui`, `gfx`,
+  `net-dhcp`, `net-dns`, `net-http`, `net-tls`, `net-stress`, `driver-net`,
+  `ipc-bench`, `smp`, `smp-stress`. `ZELQA_BLESS=1 cargo xtask check` og
+  vanlig `cargo xtask check` = `check: OK`. Fersk fullsuite kjøres på nytt før
+  ny uavhengig runde og tagger.

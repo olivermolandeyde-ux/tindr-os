@@ -14,7 +14,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 use zelqa_net::addr::Ipv4Addr;
 use zelqa_net::dns::{self, DnsError};
-use zelqa_net::http::{self, Request, Response, ResponseParser};
+use zelqa_net::http::{self, Request, Response, ResponseParser, Transport, TransportError};
 use zelqa_net::tls::{Client as TlsClient, TlsError};
 use zelqa_rt::ERR_AGAIN;
 
@@ -216,6 +216,40 @@ fn connect_tcp(port: u16) -> Result<u64, ()> {
     }
 }
 
+/// Maps the Task's non-blocking socket syscalls onto the shared HTTP client's
+/// transport trait.
+struct SysTransport {
+    fd: u64,
+}
+
+impl Transport for SysTransport {
+    fn send(&mut self, data: &[u8]) -> Result<usize, TransportError> {
+        let rc = zelqa_rt::sock_send(self.fd, data);
+        if rc == ERR_AGAIN {
+            Err(TransportError::WouldBlock)
+        } else if rc == 0 {
+            Err(TransportError::Closed)
+        } else if is_error(rc) {
+            Err(TransportError::Failed)
+        } else {
+            Ok(rc as usize)
+        }
+    }
+
+    fn recv(&mut self, buf: &mut [u8]) -> Result<usize, TransportError> {
+        let rc = zelqa_rt::sock_recv(self.fd, buf);
+        if rc == ERR_AGAIN {
+            Err(TransportError::WouldBlock)
+        } else if rc == 0 {
+            Err(TransportError::Closed)
+        } else if is_error(rc) {
+            Err(TransportError::Failed)
+        } else {
+            Ok(rc as usize)
+        }
+    }
+}
+
 fn http_request(method: &str, path: &str, body: &[u8]) -> Result<Response, ()> {
     let fd = connect_tcp(HTTP_PORT)?;
     let req = Request {
@@ -226,53 +260,12 @@ fn http_request(method: &str, path: &str, body: &[u8]) -> Result<Response, ()> {
         headers: &[("Accept", "*/*")],
         body,
     };
-    let bytes = match http::build_request(&req) {
-        Ok(b) => b,
-        Err(_) => {
-            let _ = zelqa_rt::sock_close(fd);
-            return Err(());
-        }
-    };
-    if send_all(fd, &bytes).is_err() {
-        let _ = zelqa_rt::sock_close(fd);
-        return Err(());
-    }
-    let mut parser = ResponseParser::new();
-    let mut buf = [0u8; 4096];
-    let mut tries = 0u64;
-    loop {
-        let rc = zelqa_rt::sock_recv(fd, &mut buf);
-        if rc == ERR_AGAIN {
-            tries += 1;
-            if tries > MAX_TRIES {
-                let _ = zelqa_rt::sock_close(fd);
-                return Err(());
-            }
-            zelqa_rt::yield_now();
-            continue;
-        }
-        if rc == 0 {
-            let r = parser.finish().map_err(|_| ());
-            let _ = zelqa_rt::sock_close(fd);
-            return r;
-        }
-        if is_error(rc) {
-            let _ = zelqa_rt::sock_close(fd);
-            return Err(());
-        }
-        tries = 0;
-        match parser.feed(&buf[..rc as usize]) {
-            Ok(Some(r)) => {
-                let _ = zelqa_rt::sock_close(fd);
-                return Ok(r);
-            }
-            Ok(None) => {}
-            Err(_) => {
-                let _ = zelqa_rt::sock_close(fd);
-                return Err(());
-            }
-        }
-    }
+    let mut transport = SysTransport { fd };
+    let result = http::exchange(&req, &mut transport, MAX_TRIES as u32, || {
+        zelqa_rt::yield_now();
+    });
+    let _ = zelqa_rt::sock_close(fd);
+    result.map_err(|_| ())
 }
 
 fn test_http() -> ! {
@@ -315,6 +308,12 @@ fn test_http() -> ! {
     if missing.status != 404 || http::header(&missing, "content-length") != Some("10") {
         report_bad("http");
     }
+    // A forged or stale descriptor (small integers are never Ledger handles)
+    // must be refused instead of reaching another Task's socket table.
+    let mut scratch = [0u8; 4];
+    if !is_error(zelqa_rt::sock_recv(1, &mut scratch)) {
+        report_bad("http");
+    }
     report_ok("http");
 }
 
@@ -329,8 +328,7 @@ fn tls_get_hello(fd: u64, entropy: &[u8]) -> Result<Vec<u8>, ()> {
     loop {
         if client.is_handshake_done() && !request_sent {
             request_sent = true;
-            let request =
-                b"GET /hello HTTP/1.1\r\nHost: zelqa.test\r\nConnection: close\r\n\r\n";
+            let request = b"GET /hello HTTP/1.1\r\nHost: zelqa.test\r\nConnection: close\r\n\r\n";
             let records = client.write_app(request).map_err(|_| ())?;
             send_all(fd, &records)?;
         }
@@ -350,9 +348,7 @@ fn tls_get_hello(fd: u64, entropy: &[u8]) -> Result<Vec<u8>, ()> {
             break;
         }
         idle = 0;
-        client
-            .feed(&buf[..rc as usize])
-            .map_err(|_| ())?;
+        client.feed(&buf[..rc as usize]).map_err(|_| ())?;
         let out = client.take_out();
         if !out.is_empty() {
             send_all(fd, &out)?;
@@ -540,7 +536,11 @@ fn stress_upload() -> Result<(), ()> {
         have += rc as usize;
     }
     let _ = zelqa_rt::sock_close(fd);
-    if &reply[..3] == b"ok\n" { Ok(()) } else { Err(()) }
+    if &reply[..3] == b"ok\n" {
+        Ok(())
+    } else {
+        Err(())
+    }
 }
 
 fn test_stress() -> ! {

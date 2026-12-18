@@ -1104,6 +1104,8 @@ pub fn maybe_switch(frame: *mut u8, from_user: bool, reason: Switch) -> *mut u8 
     if STOP.load(Ordering::Acquire) && cpu != 0 {
         crate::arch::halt_forever();
     }
+    #[cfg(target_arch = "aarch64")]
+    ensure_ap_timer_started(cpu);
     if !STARTED.load(Ordering::Acquire) {
         return frame;
     }
@@ -1885,18 +1887,26 @@ fn idle_frame(cpu: usize) -> *mut u8 {
 static AP_TIMER_STARTED: [AtomicBool; crate::smp::MAX_CPUS] =
     [const { AtomicBool::new(false) }; crate::smp::MAX_CPUS];
 
+/// Starts this CPU's 1 kHz timer once an SMP test asks for AP ticks. It is called
+/// from the idle loop and also from [`maybe_switch`] so an AP that takes a pending
+/// reschedule IPI straight into a Weave does not skip the idle-loop check.
+#[cfg(target_arch = "aarch64")]
+fn ensure_ap_timer_started(cpu: usize) {
+    if cpu != 0
+        && crate::smp::ap_timers_enabled()
+        && !AP_TIMER_STARTED[cpu].swap(true, Ordering::AcqRel)
+    {
+        crate::arch::start_ap_timer();
+    }
+}
+
 pub fn ap_idle_loop() -> ! {
     loop {
         if STOP.load(Ordering::Acquire) {
             crate::arch::halt_forever();
         }
         #[cfg(target_arch = "aarch64")]
-        if crate::smp::ap_timers_enabled() {
-            let cpu = crate::smp::current_cpu();
-            if !AP_TIMER_STARTED[cpu].swap(true, Ordering::AcqRel) {
-                crate::arch::start_ap_timer();
-            }
-        }
+        ensure_ap_timer_started(crate::smp::current_cpu());
         crate::paging::ap_tlb_probe();
         crate::arch::wait_for_interrupt();
     }

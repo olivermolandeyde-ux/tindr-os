@@ -50,9 +50,10 @@ const _: () = assert!(MEM_VA > AS_VA && STACK_GUARD > MEM_VA);
 const STACK_GUARD: u64 = USER_BASE + 0x30_0000;
 const USER_STACK: u64 = 512 * 1024;
 const BENCH_TRIPS: u32 = 100;
-/// A round trip slower than this on average means the call path is spinning.
-/// Measured under TCG at about 55–70 µs per trip. 200 µs is about three times
-/// that, with room for a slow TCG run, and a millisecond stall still fails.
+/// The median round trip must stay under this limit (D11/M5). Measured under
+/// TCG at about 55–70 µs per trip; a single host stall only affects one
+/// sample, while a genuinely spinning call path moves the median above the
+/// limit.
 const BENCH_MAX_NS: u64 = 200_000;
 
 const USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/userland.elf"));
@@ -191,6 +192,10 @@ struct Score {
     bench_trips: u32,
     bench_ns: u64,
     bench_start: u64,
+    bench_last: u64,
+    bench_median_ns: u64,
+    bench_max_ns: u64,
+    bench_samples: [u64; BENCH_TRIPS as usize],
     woke_ok: bool,
     idle_seen: bool,
     /// M7: driver block I/O succeeded, a restarted driver succeeded, and Hearth
@@ -271,7 +276,7 @@ enum Phase {
     NetStress,
 }
 
-struct World {
+pub(crate) struct World {
     tasks: [Task; MAX_TASKS],
     gates: [KGate; MAX_GATES],
     mems: [KMem; MAX_MEM],
@@ -376,6 +381,10 @@ impl World {
                 bench_trips: 0,
                 bench_ns: 0,
                 bench_start: 0,
+                bench_last: 0,
+                bench_median_ns: 0,
+                bench_max_ns: 0,
+                bench_samples: [0; BENCH_TRIPS as usize],
                 woke_ok: false,
                 idle_seen: false,
                 dev_block: false,
@@ -644,6 +653,8 @@ fn retain(world: &mut World, kind: ObjectKind, id: u32) {
         }
         // Device ownership is tracked by the device table, not by a refcount.
         ObjectKind::Device => {}
+        // Sockets are owned by the Task socket table (see crate::net).
+        ObjectKind::Socket => {}
     }
 }
 
@@ -704,6 +715,8 @@ fn release(world: &mut World, kind: ObjectKind, id: u32) {
                 release(world, ObjectKind::Gate, gate);
             }
         }
+        // Closing a socket handle closes the socket and flushes its FIN/RST.
+        ObjectKind::Socket => crate::net::close_socket_object(id),
     }
 }
 
@@ -1973,7 +1986,8 @@ pub fn poll() -> Option<bool> {
             w.score.bench_ok
                 && w.score.bench_trips == BENCH_TRIPS
                 && w.score.bench_ns > 0
-                && w.score.bench_ns / u64::from(BENCH_TRIPS) < BENCH_MAX_NS
+                && w.score.bench_median_ns > 0
+                && w.score.bench_median_ns < BENCH_MAX_NS
         }
         Phase::Mem => w.score.mem_ok && w.score.map_denied_ok,
         Phase::Xfer => w.score.xfer_a && w.score.xfer_b,
@@ -2471,7 +2485,7 @@ fn dispatch(
         SYS_TTY_READ => sys_tty_read(a0, a1),
         SYS_NET_OPEN | SYS_NET_INFO | SYS_NET_RX | SYS_NET_TX | SYS_SOCK_OPEN | SYS_SOCK_BIND
         | SYS_SOCK_CONNECT | SYS_SOCK_SEND | SYS_SOCK_RECV | SYS_SOCK_CLOSE | SYS_SOCK_POLL => {
-            crate::net::syscall(task, num, a0, a1, a2, a3)
+            crate::net::syscall(world, task, num, a0, a1, a2, a3)
         }
         _ => ERR_UNKNOWN,
     };
@@ -3051,6 +3065,49 @@ fn sys_dev_config(
     }
 }
 
+/// Mints a Task-local socket capability. Sockets carry only READ and WRITE,
+/// so they cannot be granted or taken through a Gate.
+pub(crate) fn net_mint_socket(world: &mut World, task: u32, socket_id: u32) -> Result<u64, u64> {
+    if world.tasks.get(task as usize).is_none_or(|t| !t.live) {
+        return Err(ERR_BAD_HANDLE);
+    }
+    let object = ObjectId {
+        kind: ObjectKind::Socket,
+        id: socket_id,
+    };
+    mint_adopt(world, task, object, rights(READ | WRITE))
+}
+
+/// Resolves a socket capability in the calling Task's Ledger. A handle from
+/// another Task or a non-socket handle is refused.
+pub(crate) fn net_lookup_socket(world: &World, task: u32, raw: u64) -> Result<u32, u64> {
+    let Some(t) = world.tasks.get(task as usize).filter(|t| t.live) else {
+        return Err(ERR_BAD_HANDLE);
+    };
+    let (object, _) = t
+        .ledger
+        .lookup(Handle::from_raw(raw), rights(READ | WRITE))
+        .map_err(ledger_err)?;
+    if object.kind != ObjectKind::Socket {
+        return Err(ERR_BAD_HANDLE);
+    }
+    Ok(object.id)
+}
+
+/// Closes a socket capability in the calling Task's Ledger and releases the
+/// socket object (which closes the socket and flushes its FIN/RST).
+pub(crate) fn net_close_socket(world: &mut World, task: u32, raw: u64) -> Result<(), u64> {
+    let Some(t) = world.tasks.get_mut(task as usize).filter(|t| t.live) else {
+        return Err(ERR_BAD_HANDLE);
+    };
+    let object = t.ledger.close(Handle::from_raw(raw)).map_err(ledger_err)?;
+    if object.kind != ObjectKind::Socket {
+        return Err(ERR_BAD_HANDLE);
+    }
+    release(world, object.kind, object.id);
+    Ok(())
+}
+
 fn sys_close(world: &mut World, task: u32, handle: u64) -> u64 {
     match world.tasks[task as usize]
         .ledger
@@ -3431,8 +3488,12 @@ fn sys_call(
     }
     retain(world, ObjectKind::Gate, gate as u32);
     world.gates[gate].caller = Some(weave);
-    if world.score.bench_gate == Some(gate as u32) && world.score.bench_start == 0 {
-        world.score.bench_start = crate::time::now();
+    if world.score.bench_gate == Some(gate as u32) {
+        let now = crate::time::now();
+        if world.score.bench_start == 0 {
+            world.score.bench_start = now;
+        }
+        world.score.bench_last = now;
     }
     if let Some(id) = world.gates[gate].recv_waiter.take() {
         push_wake(wakes, nw, id);
@@ -3495,14 +3556,27 @@ fn sys_reply(
         world.score.call_second_busy = world.gates[gate].inner.begin_call(probe).is_err();
     }
     if world.score.bench_gate == Some(gate as u32) {
+        let now = crate::time::now();
+        let trip = now.saturating_sub(world.score.bench_last);
+        let idx = world.score.bench_trips as usize;
+        if idx < BENCH_TRIPS as usize {
+            world.score.bench_samples[idx] = trip;
+        }
         world.score.bench_trips += 1;
         if world.score.bench_trips == BENCH_TRIPS {
-            world.score.bench_ns = crate::time::now().saturating_sub(world.score.bench_start);
+            world.score.bench_ns = now.saturating_sub(world.score.bench_start);
+            let mut sorted = world.score.bench_samples;
+            sorted.sort_unstable();
+            let mid = BENCH_TRIPS as usize / 2;
+            let median = (sorted[mid - 1] + sorted[mid]) / 2;
+            world.score.bench_median_ns = median;
+            world.score.bench_max_ns = sorted[BENCH_TRIPS as usize - 1];
             crate::kprintln!(
-                "ipc-bench: {} round-trips in {} ns ({} ns each)",
+                "ipc-bench: {} round-trips in {} ns, median {} ns, max {} ns",
                 BENCH_TRIPS,
                 world.score.bench_ns,
-                world.score.bench_ns / u64::from(BENCH_TRIPS)
+                median,
+                world.score.bench_max_ns
             );
         }
     }

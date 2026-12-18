@@ -16,7 +16,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use zelqa_design::{Palette, radius, type_scale as ts};
+use zelqa_design::{Color, Palette, radius, type_scale as ts};
 use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, scale_for, system_fonts};
 pub use zelqa_ui::Key;
 use zelqa_ui::Theme;
@@ -177,7 +177,35 @@ const FILES: [FileEntry; 6] = [
 ];
 
 const IMAGE_NAMES: [&str; 3] = ["Fjord", "Fjell", "Skog"];
+const IMAGE_PNGS: [&[u8]; 3] = [
+    include_bytes!("../../../assets/png/zelqa-fjord.png"),
+    include_bytes!("../../../assets/png/zelqa-fjell.png"),
+    include_bytes!("../../../assets/png/zelqa-skog.png"),
+];
 const SETTINGS_ROWS: [&str; 3] = ["Mørkt tema", "Animasjoner", "Varsler"];
+
+/// Viewport used by pointer hit-testing until a caller sets a different size.
+pub const DEFAULT_VIEWPORT_W: i32 = 1024;
+pub const DEFAULT_VIEWPORT_H: i32 = 768;
+
+/// A real system monitor sample supplied by the caller (kernel performance
+/// counters or a host measurement). The desktop never invents CPU/RAM values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SystemStats {
+    pub cpu_pct: u32,
+    pub ram_mb: u32,
+    pub ram_total_mb: u32,
+}
+
+impl SystemStats {
+    pub const fn new(cpu_pct: u32, ram_mb: u32, ram_total_mb: u32) -> Self {
+        SystemStats {
+            cpu_pct,
+            ram_mb,
+            ram_total_mb,
+        }
+    }
+}
 
 /// Complete desktop state: workspaces, shell and per-app state.
 #[derive(Debug, Clone)]
@@ -197,11 +225,17 @@ pub struct Desktop {
     term_input: String,
     editor_text: String,
     image_index: usize,
-    monitor_tick: u32,
+    system_stats: Option<SystemStats>,
+    monitor_samples: u32,
     monitor_paused: bool,
     calc_expr: String,
     calc_result: i32,
     settings_index: usize,
+    term_history: Vec<String>,
+    term_history_pos: usize,
+    viewport_w: i32,
+    viewport_h: i32,
+    input_events: u32,
 }
 
 fn contains_ignore_case(hay: &str, needle: &str) -> bool {
@@ -293,12 +327,34 @@ impl Desktop {
             term_input: String::new(),
             editor_text: String::new(),
             image_index: 0,
-            monitor_tick: 0,
+            system_stats: None,
+            monitor_samples: 0,
             monitor_paused: false,
             calc_expr: String::new(),
             calc_result: 0,
             settings_index: 0,
+            term_history: Vec::new(),
+            term_history_pos: 0,
+            viewport_w: DEFAULT_VIEWPORT_W,
+            viewport_h: DEFAULT_VIEWPORT_H,
+            input_events: 0,
         }
+    }
+
+    pub fn viewport(&self) -> (i32, i32) {
+        (self.viewport_w, self.viewport_h)
+    }
+
+    /// Sets the render/viewport size used for pointer hit-testing.
+    pub fn set_viewport(&mut self, width: i32, height: i32) {
+        if width > 0 && height > 0 {
+            self.viewport_w = width;
+            self.viewport_h = height;
+        }
+    }
+
+    fn k(&self) -> i32 {
+        scale_for(self.viewport_w as u32, self.viewport_h as u32) as i32
     }
 
     pub fn workspace(&self) -> &Workspace {
@@ -386,8 +442,13 @@ impl Desktop {
     }
 
     pub fn toggle_minimize_active(&mut self) {
+        if let Some(id) = self.workspace().active {
+            self.toggle_minimize_window(id);
+        }
+    }
+
+    fn toggle_minimize_window(&mut self, id: u32) {
         let ws = self.workspace_mut();
-        let Some(id) = ws.active else { return };
         if let Some(w) = ws.windows.iter_mut().find(|w| w.id == id) {
             w.minimized = !w.minimized;
         }
@@ -399,15 +460,42 @@ impl Desktop {
         {
             let next = ws.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
             ws.active = next.or(Some(id));
+        } else if ws.windows.iter().any(|w| w.id == id && !w.minimized) {
+            ws.active = Some(id);
+            self.bring_to_front(id);
         }
     }
 
     pub fn toggle_maximize_active(&mut self) {
+        if let Some(id) = self.workspace().active {
+            self.toggle_maximize_window(id);
+        }
+    }
+
+    fn toggle_maximize_window(&mut self, id: u32) {
         let ws = self.workspace_mut();
-        let Some(id) = ws.active else { return };
         if let Some(w) = ws.windows.iter_mut().find(|w| w.id == id) {
             w.maximized = !w.maximized;
         }
+    }
+
+    /// Accepts a real system monitor sample. Returns false while paused.
+    pub fn submit_system_stats(&mut self, stats: SystemStats) -> bool {
+        if self.monitor_paused {
+            return false;
+        }
+        let total = stats.ram_total_mb.max(1);
+        self.system_stats = Some(SystemStats {
+            cpu_pct: stats.cpu_pct.min(100),
+            ram_mb: stats.ram_mb.min(total),
+            ram_total_mb: total,
+        });
+        self.monitor_samples = self.monitor_samples.saturating_add(1);
+        true
+    }
+
+    pub fn system_stats(&self) -> Option<SystemStats> {
+        self.system_stats
     }
 
     pub fn toggle_tiling(&mut self) {
@@ -431,6 +519,69 @@ impl Desktop {
         } else {
             false
         }
+    }
+
+    /// Centre of a dock app button, for pointer input and layout tests.
+    pub fn dock_button_center(&self, app: AppId) -> (i32, i32) {
+        let i = AppId::ALL.iter().position(|a| *a == app).unwrap_or(0);
+        center(dock_button_rect(
+            i,
+            self.viewport_w,
+            self.viewport_h,
+            self.k(),
+        ))
+    }
+
+    pub fn palette_button_center(&self) -> (i32, i32) {
+        center(palette_button_rect(self.viewport_w, self.k()))
+    }
+
+    pub fn layout_button_center(&self) -> (i32, i32) {
+        center(layout_button_rect(self.viewport_w, self.k()))
+    }
+
+    pub fn workspace_button_center(&self, index: usize) -> Option<(i32, i32)> {
+        if index < self.workspaces.len() {
+            Some(center(workspace_button_rect(index, self.k())))
+        } else {
+            None
+        }
+    }
+
+    pub fn new_workspace_button_center(&self) -> (i32, i32) {
+        center(new_workspace_button_rect(self.workspaces.len(), self.k()))
+    }
+
+    /// Centre of the visible command-palette row at `index`.
+    pub fn palette_item_center(&self, index: usize) -> Option<(i32, i32)> {
+        let matches = self.palette_matches();
+        if index >= matches.len() {
+            return None;
+        }
+        let (w, k) = (self.viewport_w, self.k());
+        let pw = 420 * k;
+        let px0 = (w - pw) / 2;
+        let py0 = 90 * k;
+        let ry = py0 + (58 + index as i32 * 34) * k;
+        Some(center(Rect::new(px0 + 10 * k, ry, pw - 20 * k, 30 * k)))
+    }
+
+    /// Centre of a visible window's title-bar control (0 minimize,
+    /// 1 maximize, 2 close). Returns `None` for minimized or missing windows.
+    pub fn window_control_center(&self, id: u32, slot: usize) -> Option<(i32, i32)> {
+        let ws = self.workspace();
+        let k = self.k();
+        let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
+        let idx = visible.iter().position(|w| w.id == id)?;
+        let rect = window_rect(
+            visible[idx],
+            idx,
+            visible.len(),
+            desktop_area(self.viewport_w, self.viewport_h, k),
+            k,
+            ws.layout,
+        );
+        Some(center(window_control_rect(rect, slot, k)))
     }
 
     pub fn notify(&mut self, title: &str, body: &str) {
@@ -478,10 +629,36 @@ impl Desktop {
         match app {
             AppId::Terminal => match key {
                 Key::Char(c) if !c.is_control() && self.term_input.len() < 64 => {
+                    self.term_history_pos = self.term_history.len();
                     self.term_input.push(c);
                     true
                 }
-                Key::Backspace => self.term_input.pop().is_some(),
+                Key::Backspace => {
+                    self.term_history_pos = self.term_history.len();
+                    self.term_input.pop().is_some()
+                }
+                Key::Up => {
+                    if self.term_history.is_empty() || self.term_history_pos == 0 {
+                        false
+                    } else {
+                        self.term_history_pos -= 1;
+                        self.term_input = self.term_history[self.term_history_pos].clone();
+                        true
+                    }
+                }
+                Key::Down => {
+                    if self.term_history_pos >= self.term_history.len() {
+                        false
+                    } else {
+                        self.term_history_pos += 1;
+                        self.term_input = if self.term_history_pos == self.term_history.len() {
+                            String::new()
+                        } else {
+                            self.term_history[self.term_history_pos].clone()
+                        };
+                        true
+                    }
+                }
                 Key::Enter => {
                     self.term_execute();
                     true
@@ -539,14 +716,6 @@ impl Desktop {
                 _ => false,
             },
             AppId::Monitor => match key {
-                Key::Right => {
-                    self.monitor_tick = (self.monitor_tick + 1) % 100;
-                    true
-                }
-                Key::Left => {
-                    self.monitor_tick = (self.monitor_tick + 99) % 100;
-                    true
-                }
                 Key::Space => {
                     self.monitor_paused = !self.monitor_paused;
                     true
@@ -600,8 +769,13 @@ impl Desktop {
         let trimmed = input.trim();
         self.term_lines.push(format!("zelqa> {trimmed}"));
         if trimmed.is_empty() {
+            self.term_history_pos = self.term_history.len();
             return;
         }
+        if self.term_history.last().map(String::as_str) != Some(trimmed) {
+            self.term_history.push(String::from(trimmed));
+        }
+        self.term_history_pos = self.term_history.len();
         let mut parts = trimmed.splitn(2, ' ');
         let cmd = parts.next().unwrap_or("");
         let rest = parts.next().unwrap_or("").trim();
@@ -626,6 +800,7 @@ impl Desktop {
     /// Delivers one key. Tab/Backtab cycle window focus; Escape closes the
     /// palette or clears a calculator entry; other keys go to the active app.
     pub fn handle(&mut self, key: Key) -> bool {
+        self.input_events = self.input_events.saturating_add(1);
         if self.palette_open {
             match key {
                 Key::Escape => self.palette_open = false,
@@ -672,6 +847,103 @@ impl Desktop {
             return false;
         };
         self.app_key(app, key)
+    }
+
+    /// Delivers one left-button pointer click at viewport coordinates.
+    /// Hit areas match the drawn panel, dock, window title bars and palette.
+    pub fn handle_pointer(&mut self, x: i32, y: i32) -> bool {
+        self.input_events = self.input_events.saturating_add(1);
+        let (w, h) = (self.viewport_w, self.viewport_h);
+        let k = self.k();
+        if self.palette_open {
+            let pw = 420 * k;
+            let px0 = (w - pw) / 2;
+            let py0 = 90 * k;
+            let matches = self.palette_matches();
+            let ph = (86 + matches.len() as i32 * 34) * k;
+            for (i, _) in matches.iter().enumerate() {
+                let ry = py0 + (58 + i as i32 * 34) * k;
+                let item = Rect::new(px0 + 10 * k, ry, pw - 20 * k, 30 * k);
+                if inside(item, x, y) {
+                    self.palette_index = i;
+                    self.run_palette_selected();
+                    return true;
+                }
+            }
+            if inside(Rect::new(px0, py0, pw, ph), x, y) {
+                return true;
+            }
+            if inside(palette_button_rect(w, k), x, y) {
+                self.toggle_palette();
+                return true;
+            }
+            self.palette_open = false;
+            return true;
+        }
+        if inside(palette_button_rect(w, k), x, y) {
+            self.toggle_palette();
+            return true;
+        }
+        if inside(layout_button_rect(w, k), x, y) {
+            self.toggle_tiling();
+            return true;
+        }
+        for i in 0..self.workspaces.len() {
+            if inside(workspace_button_rect(i, k), x, y) {
+                return self.switch_workspace(i);
+            }
+        }
+        if inside(new_workspace_button_rect(self.workspaces.len(), k), x, y) {
+            self.new_workspace();
+            return true;
+        }
+        for (i, app) in AppId::ALL.into_iter().enumerate() {
+            if inside(dock_button_rect(i, w, h, k), x, y) {
+                self.open_app(app);
+                return true;
+            }
+        }
+        let visible: Vec<(u32, Rect)> = {
+            let ws = self.workspace();
+            let vis: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
+            vis.iter()
+                .enumerate()
+                .map(|(idx, win)| {
+                    (
+                        win.id,
+                        window_rect(win, idx, vis.len(), desktop_area(w, h, k), k, ws.layout),
+                    )
+                })
+                .collect()
+        };
+        for (id, r) in visible.into_iter().rev() {
+            if !inside(r, x, y) {
+                continue;
+            }
+            if y < r.y + 30 * k {
+                for slot in 0..3 {
+                    if inside(window_control_rect(r, slot, k), x, y) {
+                        match slot {
+                            0 => self.toggle_minimize_window(id),
+                            1 => self.toggle_maximize_window(id),
+                            _ => self.close_window(id),
+                        }
+                        return true;
+                    }
+                }
+            }
+            let still_open = self
+                .workspace()
+                .windows
+                .iter()
+                .any(|w| w.id == id && !w.minimized);
+            if still_open {
+                self.workspace_mut().active = Some(id);
+                self.bring_to_front(id);
+                return true;
+            }
+        }
+        false
     }
 
     /// Canonical accessibility report for the current desktop state.
@@ -758,13 +1030,27 @@ impl Desktop {
                 IMAGE_NAMES.len(),
                 IMAGE_NAMES[self.image_index]
             )),
-            "monitor" => out.push(format!(
-                "app app=monitor tick={} paused={} cpu={}% ram={}MB",
-                self.monitor_tick,
-                self.monitor_paused,
-                18 + self.monitor_tick / 3,
-                420 + self.monitor_tick * 2
-            )),
+            "monitor" => {
+                let (cpu, ram, total) = match self.system_stats {
+                    Some(s) => (
+                        format!("{}%", s.cpu_pct),
+                        format!("{}MB", s.ram_mb),
+                        format!("{}MB", s.ram_total_mb),
+                    ),
+                    None => (String::from("-"), String::from("-"), String::from("-")),
+                };
+                out.push(format!(
+                    "app app=monitor samples={} paused={} cpu={} ram={} total={} windows={} notifications={} input={}",
+                    self.monitor_samples,
+                    self.monitor_paused,
+                    cpu,
+                    ram,
+                    total,
+                    ws.windows.len(),
+                    self.notifications.len(),
+                    self.input_events
+                ));
+            }
             "calculator" => out.push(format!(
                 "app app=calculator expr=\"{}\" result={}",
                 self.calc_expr, self.calc_result
@@ -780,6 +1066,22 @@ impl Desktop {
             _ => out.push(String::from("app app=none")),
         }
         out
+    }
+
+    /// Deterministic FNV-1a checksum of a rendered 512x384 frame.
+    pub fn frame_digest(&self) -> u32 {
+        const W: u32 = 512;
+        const H: u32 = 384;
+        let mut buf = vec![0u32; (W * H) as usize];
+        if let Some(mut c) = Canvas::new(&mut buf, W, H) {
+            self.render(&mut c);
+        }
+        let mut hash = 0x811c_9dc5u32;
+        for &pixel in &buf {
+            hash ^= pixel;
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
+        hash
     }
 
     /// Draws the desktop into `c`.
@@ -822,6 +1124,58 @@ impl Desktop {
             );
             x += bw + 6 * k;
         }
+        let plus = new_workspace_button_rect(self.workspaces.len(), k);
+        c.fill_round_rect(plus, radius::SMALL as i32 * k, p.surface, 255);
+        let plus_w = text_w("+", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+        draw_text(
+            c,
+            "+",
+            plus.x + (plus.w - plus_w) / 2,
+            (panel_h + 12 * k) / 2,
+            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+            p.text_muted,
+        );
+        let layout_btn = layout_button_rect(w, k);
+        let tiling = matches!(self.workspace().layout, LayoutMode::Tiling);
+        c.fill_round_rect(
+            layout_btn,
+            radius::SMALL as i32 * k,
+            if tiling { p.accent } else { p.surface },
+            255,
+        );
+        let lw = text_w("Flis", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+        draw_text(
+            c,
+            "Flis",
+            layout_btn.x + (layout_btn.w - lw) / 2,
+            (panel_h + 12 * k) / 2,
+            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+            if tiling { p.on_accent } else { p.text },
+        );
+        let palette_btn = palette_button_rect(w, k);
+        c.fill_round_rect(
+            palette_btn,
+            radius::SMALL as i32 * k,
+            if self.palette_open {
+                p.accent
+            } else {
+                p.surface
+            },
+            255,
+        );
+        let plw = text_w("Palett", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+        draw_text(
+            c,
+            "Palett",
+            palette_btn.x + (palette_btn.w - plw) / 2,
+            (panel_h + 12 * k) / 2,
+            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+            if self.palette_open {
+                p.on_accent
+            } else {
+                p.text
+            },
+        );
         let clock = "12:00";
         let clock_w = text_w(clock, style(ts::CAPTION, ts::WEIGHT_REGULAR, k));
         draw_text(
@@ -1096,32 +1450,26 @@ impl Desktop {
             }
             AppId::Images => {
                 let img = Rect::new(r.x, r.y, r.w, (r.h - 28 * k).max(40 * k));
-                c.vertical_gradient(img, p.accent, p.surface);
-                let sun = (img.w / 8).clamp(10 * k, 40 * k);
-                c.fill_round_rect(
-                    Rect::new(img.x + img.w * 72 / 100, img.y + 14 * k, sun, sun),
-                    sun / 2,
-                    p.accent_strong,
-                    255,
-                );
-                let base_y = img.y + img.h * (55 + self.image_index as i32 * 8) / 100;
-                c.fill_round_rect(
-                    Rect::new(img.x + 8 * k, base_y, img.w / 2, img.h - (base_y - img.y)),
-                    radius::LARGE as i32 * k,
-                    p.surface_raised,
-                    255,
-                );
-                c.fill_round_rect(
-                    Rect::new(
-                        img.x + img.w / 3,
-                        base_y + 10 * k,
-                        img.w / 2,
-                        img.h - (base_y - img.y) - 10 * k,
-                    ),
-                    radius::LARGE as i32 * k,
-                    p.surface,
-                    255,
-                );
+                c.fill_round_rect(img, radius::SMALL as i32 * k, p.surface, 255);
+                if let Some(decoded) = decode_image(self.image_index) {
+                    let iw = decoded.width() as i32;
+                    let ih = decoded.height() as i32;
+                    if iw > 0 && ih > 0 {
+                        let scale = (img.w / iw).min(img.h / ih).max(1);
+                        let ox = img.x + (img.w - iw * scale) / 2;
+                        let oy = img.y + (img.h - ih * scale) / 2;
+                        for y in 0..ih {
+                            for x in 0..iw {
+                                if let Some(px) = decoded.pixel(x as u32, y as u32) {
+                                    c.fill_rect(
+                                        Rect::new(ox + x * scale, oy + y * scale, scale, scale),
+                                        Color::rgb(px.r, px.g, px.b),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
                 let cap = format!(
                     "{} · {} / {}",
                     IMAGE_NAMES[self.image_index],
@@ -1139,38 +1487,56 @@ impl Desktop {
                 );
             }
             AppId::Monitor => {
-                let load = 18 + self.monitor_tick as i32 / 3;
-                let ram = 420 + self.monitor_tick as i32 * 2;
-                draw_text(
-                    c,
-                    &format!("CPU {} %", load),
-                    r.x,
-                    r.y + 18 * k,
-                    bold,
-                    p.text,
-                );
+                let (cpu_pct, ram_mb, ram_total) = match self.system_stats {
+                    Some(s) => (
+                        Some(s.cpu_pct as i32),
+                        Some(s.ram_mb as i32),
+                        Some(s.ram_total_mb as i32),
+                    ),
+                    None => (None, None, None),
+                };
+                let cpu_label = match cpu_pct {
+                    Some(v) => format!("CPU {v} %"),
+                    None => String::from("CPU —"),
+                };
+                draw_text(c, &cpu_label, r.x, r.y + 18 * k, bold, p.text);
                 let bw = r.w;
                 c.fill_round_rect(Rect::new(r.x, r.y + 26 * k, bw, 10 * k), 5 * k, p.line, 255);
-                c.fill_round_rect(
-                    Rect::new(r.x, r.y + 26 * k, bw * load / 100, 10 * k),
-                    5 * k,
-                    p.accent,
-                    255,
-                );
+                if let Some(v) = cpu_pct {
+                    c.fill_round_rect(
+                        Rect::new(r.x, r.y + 26 * k, bw * v.clamp(0, 100) / 100, 10 * k),
+                        5 * k,
+                        p.accent,
+                        255,
+                    );
+                }
+                let ram_label = match (ram_mb, ram_total) {
+                    (Some(v), Some(t)) => format!("Minne {v} / {t} MB"),
+                    _ => String::from("Minne —"),
+                };
+                draw_text(c, &ram_label, r.x, r.y + 60 * k, bold, p.text);
+                c.fill_round_rect(Rect::new(r.x, r.y + 68 * k, bw, 10 * k), 5 * k, p.line, 255);
+                if let (Some(v), Some(t)) = (ram_mb, ram_total) {
+                    let fill = if t > 0 { bw * v.clamp(0, t) / t } else { 0 };
+                    c.fill_round_rect(
+                        Rect::new(r.x, r.y + 68 * k, fill, 10 * k),
+                        5 * k,
+                        p.accent,
+                        255,
+                    );
+                }
                 draw_text(
                     c,
-                    &format!("Minne {} MB", ram),
+                    &format!(
+                        "Vinduer {} · Varsler {} · Inndata {}",
+                        self.workspace().windows.len(),
+                        self.notifications.len(),
+                        self.input_events
+                    ),
                     r.x,
-                    r.y + 60 * k,
-                    bold,
-                    p.text,
-                );
-                c.fill_round_rect(Rect::new(r.x, r.y + 68 * k, bw, 10 * k), 5 * k, p.line, 255);
-                c.fill_round_rect(
-                    Rect::new(r.x, r.y + 68 * k, bw * ram / 2048, 10 * k),
-                    5 * k,
-                    p.accent,
-                    255,
+                    r.y + 104 * k,
+                    caption,
+                    p.text_muted,
                 );
                 draw_text(
                     c,
@@ -1180,7 +1546,7 @@ impl Desktop {
                         "Live · Mellomrom"
                     },
                     r.x,
-                    r.y + 104 * k,
+                    r.y + 128 * k,
                     caption,
                     p.text_muted,
                 );
@@ -1260,6 +1626,89 @@ impl Desktop {
     }
 }
 
+fn inside(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}
+
+fn center(r: Rect) -> (i32, i32) {
+    (r.x + r.w / 2, r.y + r.h / 2)
+}
+
+fn panel_h(k: i32) -> i32 {
+    36 * k
+}
+
+fn palette_button_rect(w: i32, k: i32) -> Rect {
+    let clock = "12:00";
+    let clock_w = text_w(clock, style(ts::CAPTION, ts::WEIGHT_REGULAR, k));
+    let label = "Palett";
+    let pw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
+    Rect::new(
+        w - 20 * k - clock_w - 12 * k - pw,
+        8 * k,
+        pw,
+        panel_h(k) - 16 * k,
+    )
+}
+
+fn layout_button_rect(w: i32, k: i32) -> Rect {
+    let label = "Flis";
+    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
+    let pb = palette_button_rect(w, k);
+    Rect::new(pb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
+}
+
+fn workspace_button_rect(index: usize, k: i32) -> Rect {
+    Rect::new(
+        110 * k + index as i32 * 44 * k,
+        8 * k,
+        38 * k,
+        panel_h(k) - 16 * k,
+    )
+}
+
+fn new_workspace_button_rect(count: usize, k: i32) -> Rect {
+    Rect::new(
+        110 * k + count as i32 * 44 * k,
+        8 * k,
+        24 * k,
+        panel_h(k) - 16 * k,
+    )
+}
+
+fn dock_button_rect(index: usize, w: i32, h: i32, k: i32) -> Rect {
+    let slots = AppId::ALL.len() as i32;
+    let slot_w = 44 * k;
+    let dock_w = (slots * slot_w + 20 * k).min(w - 24 * k);
+    let dx = (w - dock_w) / 2;
+    let dy = h - 54 * k - 8 * k;
+    let bx = dx + 10 * k + index as i32 * slot_w + (slot_w - 34 * k) / 2;
+    let by = dy + 9 * k;
+    Rect::new(bx, by, 34 * k, 34 * k)
+}
+
+fn desktop_area(w: i32, h: i32, k: i32) -> Rect {
+    Rect::new(
+        12 * k,
+        panel_h(k) + 10 * k,
+        w - 24 * k,
+        h - panel_h(k) - 54 * k - 28 * k,
+    )
+}
+
+fn window_control_rect(win_rect: Rect, slot: usize, k: i32) -> Rect {
+    Rect::new(
+        win_rect.x + (10 + slot as i32 * 16) * k,
+        win_rect.y + 2 * k,
+        16 * k,
+        26 * k,
+    )
+}
+
+fn decode_image(index: usize) -> Option<zelqa_png::Image> {
+    zelqa_png::decode(IMAGE_PNGS.get(index)?).ok()
+}
+
 fn window_rect(
     win: &Window,
     idx: usize,
@@ -1318,18 +1767,22 @@ fn draw_text(
 }
 
 /// Demo desktop drawn by `test=desktop`: tiled Files, Terminal and Calculator,
-/// a welcome notification and the dock.
+/// opened through real panel/dock pointer input, plus a welcome notification.
 pub fn demo_desktop() -> Desktop {
     let mut d = Desktop::new();
     d.theme = Theme::Dark;
-    d.toggle_tiling();
-    d.open_app(AppId::Files);
-    d.open_app(AppId::Terminal);
+    let (lx, ly) = d.layout_button_center();
+    let _ = d.handle_pointer(lx, ly);
+    for app in [AppId::Files, AppId::Terminal] {
+        let (x, y) = d.dock_button_center(app);
+        let _ = d.handle_pointer(x, y);
+    }
     for ch in "ls".chars() {
         let _ = d.handle(Key::Char(ch));
     }
     let _ = d.handle(Key::Enter);
-    d.open_app(AppId::Calculator);
+    let (cx, cy) = d.dock_button_center(AppId::Calculator);
+    let _ = d.handle_pointer(cx, cy);
     for ch in "12+30".chars() {
         let _ = d.handle(Key::Char(ch));
     }
@@ -1348,13 +1801,25 @@ pub fn desktop_a11y() -> Vec<String> {
     demo_desktop().a11y()
 }
 
+fn open_via_dock(d: &mut Desktop, app: AppId) {
+    let (x, y) = d.dock_button_center(app);
+    let _ = d.handle_pointer(x, y);
+}
+
+fn frame_line(name: &str, d: &Desktop) -> String {
+    format!("{name} frame={:08x}", d.frame_digest())
+}
+
 /// Fixed UI script per app, run on host and guest; each line is deterministic.
+/// Apps are opened from the dock with pointer clicks; window controls, layout,
+/// workspaces and the command palette are reached through real pointer input,
+/// and every app also emits a rendered-frame checksum.
 pub fn script_report() -> Vec<String> {
     let mut out = Vec::new();
 
     // Files: selection and activation.
     let mut d = Desktop::new();
-    d.open_app(AppId::Files);
+    open_via_dock(&mut d, AppId::Files);
     let _ = d.handle(Key::Down);
     let _ = d.handle(Key::Down);
     let _ = d.handle(Key::Up);
@@ -1364,11 +1829,12 @@ pub fn script_report() -> Vec<String> {
         d.a11y().last().map(String::as_str).unwrap_or("")
     ));
     out.push(format!("files notifications={}", d.notifications.len()));
+    out.push(frame_line("files", &d));
 
-    // Terminal: help, ls, echo, clear, unknown command.
+    // Terminal: help, ls, echo, time, unknown command, then history recall.
     let mut d = Desktop::new();
-    d.open_app(AppId::Terminal);
-    for cmd in ["hjelp", "ls", "ekko hei", "ukjent", "klar"] {
+    open_via_dock(&mut d, AppId::Terminal);
+    for cmd in ["hjelp", "ls", "ekko hei", "tid", "ukjent"] {
         for ch in cmd.chars() {
             let _ = d.handle(Key::Char(ch));
         }
@@ -1378,10 +1844,15 @@ pub fn script_report() -> Vec<String> {
         "terminal {}",
         d.a11y().last().map(String::as_str).unwrap_or("")
     ));
+    let _ = d.handle(Key::Up);
+    let recalled = d.term_input.clone();
+    let _ = d.handle(Key::Down);
+    out.push(format!("terminal history=\"{recalled}\""));
+    out.push(frame_line("terminal", &d));
 
     // Editor: type, newline, backspace.
     let mut d = Desktop::new();
-    d.open_app(AppId::Editor);
+    open_via_dock(&mut d, AppId::Editor);
     for ch in "Hei\nZelqa!".chars() {
         if ch == '\n' {
             let _ = d.handle(Key::Enter);
@@ -1394,10 +1865,11 @@ pub fn script_report() -> Vec<String> {
         "editor {}",
         d.a11y().last().map(String::as_str).unwrap_or("")
     ));
+    out.push(frame_line("editor", &d));
 
-    // Images: cycle right twice, left once.
+    // Images: cycle right twice, left once through decoded PNG scenes.
     let mut d = Desktop::new();
-    d.open_app(AppId::Images);
+    open_via_dock(&mut d, AppId::Images);
     let _ = d.handle(Key::Right);
     let _ = d.handle(Key::Right);
     let _ = d.handle(Key::Left);
@@ -1405,22 +1877,25 @@ pub fn script_report() -> Vec<String> {
         "images {}",
         d.a11y().last().map(String::as_str).unwrap_or("")
     ));
+    out.push(frame_line("images", &d));
 
-    // Monitor: step, pause, step while paused.
+    // Monitor: accepts real caller samples, pause freezes the shown values.
     let mut d = Desktop::new();
-    d.open_app(AppId::Monitor);
-    let _ = d.handle(Key::Right);
-    let _ = d.handle(Key::Right);
+    open_via_dock(&mut d, AppId::Monitor);
+    let _ = d.submit_system_stats(SystemStats::new(37, 512, 2048));
+    let _ = d.submit_system_stats(SystemStats::new(41, 520, 2048));
     let _ = d.handle(Key::Space);
-    let _ = d.handle(Key::Right);
+    let rejected = !d.submit_system_stats(SystemStats::new(99, 999, 2048));
     out.push(format!(
         "monitor {}",
         d.a11y().last().map(String::as_str).unwrap_or("")
     ));
+    out.push(format!("monitor paused_rejected={rejected}"));
+    out.push(frame_line("monitor", &d));
 
     // Calculator: two expressions and clear.
     let mut d = Desktop::new();
-    d.open_app(AppId::Calculator);
+    open_via_dock(&mut d, AppId::Calculator);
     for ch in "12+30".chars() {
         let _ = d.handle(Key::Char(ch));
     }
@@ -1442,10 +1917,11 @@ pub fn script_report() -> Vec<String> {
         "calculator mul {}",
         d.a11y().last().map(String::as_str).unwrap_or("")
     ));
+    out.push(frame_line("calculator", &d));
 
     // Settings: toggle theme, animations, notifications; notifications mute.
     let mut d = Desktop::new();
-    d.open_app(AppId::Settings);
+    open_via_dock(&mut d, AppId::Settings);
     let _ = d.handle(Key::Enter); // theme
     let _ = d.handle(Key::Down);
     let _ = d.handle(Key::Enter); // animations
@@ -1453,7 +1929,8 @@ pub fn script_report() -> Vec<String> {
     let _ = d.handle(Key::Enter); // notifications off
     let settings_line = d.a11y().last().cloned().unwrap_or_default();
     out.push(format!("settings {settings_line}"));
-    d.open_app(AppId::Files);
+    out.push(frame_line("settings", &d));
+    open_via_dock(&mut d, AppId::Files);
     let _ = d.handle(Key::Down);
     let _ = d.handle(Key::Enter);
     out.push(format!(
@@ -1461,29 +1938,40 @@ pub fn script_report() -> Vec<String> {
         d.notifications.len()
     ));
 
-    // Window manager: tiling, maximize, minimize, close, focus, workspaces.
+    // Window manager: layout button, window controls and workspace buttons.
     let mut d = Desktop::new();
-    d.open_app(AppId::Files);
-    d.open_app(AppId::Terminal);
-    d.open_app(AppId::Editor);
-    d.toggle_tiling();
-    d.toggle_maximize_active();
-    d.toggle_minimize_active();
-    d.cycle_focus(1);
-    d.close_active();
-    d.new_workspace();
-    d.open_app(AppId::Calculator);
-    let _ = d.switch_workspace(0);
+    open_via_dock(&mut d, AppId::Files);
+    open_via_dock(&mut d, AppId::Terminal);
+    open_via_dock(&mut d, AppId::Editor);
+    let (lx, ly) = d.layout_button_center();
+    let _ = d.handle_pointer(lx, ly);
+    if let Some((x, y)) = d.window_control_center(3, 1) {
+        let _ = d.handle_pointer(x, y);
+    }
+    if let Some((x, y)) = d.window_control_center(3, 0) {
+        let _ = d.handle_pointer(x, y);
+    }
+    if let Some((x, y)) = d.window_control_center(2, 2) {
+        let _ = d.handle_pointer(x, y);
+    }
+    let (nx, ny) = d.new_workspace_button_center();
+    let _ = d.handle_pointer(nx, ny);
+    open_via_dock(&mut d, AppId::Calculator);
+    if let Some((x, y)) = d.workspace_button_center(0) {
+        let _ = d.handle_pointer(x, y);
+    }
     let line = d.a11y().first().cloned().unwrap_or_default();
     out.push(format!("wm {line} windows={}", d.workspace().windows.len()));
     out.push(format!(
         "wm workspace2 name={} current={}",
         d.workspaces[1].name, d.current
     ));
+    out.push(frame_line("wm", &d));
 
-    // Command palette: filter, move, run.
+    // Command palette: open with panel click, filter, run.
     let mut d = Desktop::new();
-    d.toggle_palette();
+    let (x, y) = d.palette_button_center();
+    let _ = d.handle_pointer(x, y);
     for ch in "kal".chars() {
         let _ = d.handle(Key::Char(ch));
     }
@@ -1500,6 +1988,7 @@ pub fn script_report() -> Vec<String> {
             .map(|n| n.title.as_str())
             .unwrap_or("")
     ));
+    out.push(frame_line("palette", &d));
 
     out
 }

@@ -314,10 +314,10 @@ fn rendering_is_deterministic_light_and_dark_and_hidpi() {
     assert!(a.iter().filter(|&&p| p != a[0]).count() > 1000);
     // Both panels draw: the dark left half and light right half differ.
     let left = &a[200 * w..200 * w + 400];
-    let right = &a[200 * w..200 * w + 400];
-    assert_eq!(left, right);
     let right = &a[200 * w + 600..200 * w + 1000];
     assert_ne!(left, right);
+    assert!(left.iter().any(|&p| p != left[0]));
+    assert!(right.iter().any(|&p| p != right[0]));
 
     // A 2x render of a 468-logical-pixel panel fits in its 936x1000 canvas.
     let mut hi = std::vec![0u32; 936 * 1000];
@@ -482,4 +482,199 @@ fn fuzzed_key_and_pointer_sequences_never_panic_and_keep_invariants() {
 
 fn view_is_focusable(view: &View, id: Id) -> bool {
     find(view, id).is_some_and(|v| v.is_focusable() && !v.disabled)
+}
+
+fn assert_box_inside(b: &LayoutBox, bounds: Rect) {
+    let right = i64::from(b.rect.x) + i64::from(b.rect.w);
+    let bottom = i64::from(b.rect.y) + i64::from(b.rect.h);
+    let b_right = i64::from(bounds.x) + i64::from(bounds.w);
+    let b_bottom = i64::from(bounds.y) + i64::from(bounds.h);
+    assert!(b.rect.w >= 0 && b.rect.h >= 0, "negative box {b:?}");
+    assert!(
+        b.rect.x >= bounds.x && b.rect.y >= bounds.y && right <= b_right && bottom <= b_bottom,
+        "box {b:?} outside bounds {bounds:?}"
+    );
+}
+
+fn verify_tree(view: &View, boxes: &[LayoutBox], index: &mut usize, parent_inner: Rect, k: i32) {
+    let b = boxes[*index];
+    *index += 1;
+    assert_box_inside(&b, parent_inner);
+    let container = matches!(view.kind, Kind::Column | Kind::Row | Kind::Card);
+    if !container {
+        return;
+    }
+    let pad = px(view.pad, k);
+    let inner = Rect::new(
+        b.rect.x + pad,
+        b.rect.y + pad,
+        (b.rect.w - 2 * pad).max(0),
+        (b.rect.h - 2 * pad).max(0),
+    );
+    let mut direct = Vec::with_capacity(view.children.len());
+    for child in &view.children {
+        let child_index = *index;
+        verify_tree(child, boxes, index, inner, k);
+        direct.push(boxes[child_index].rect);
+    }
+    // Direct siblings with positive area must not overlap each other.
+    for i in 0..direct.len() {
+        for j in i + 1..direct.len() {
+            let a = direct[i];
+            let b = direct[j];
+            let overlap_w = (a.x + a.w).min(b.x + b.w) - a.x.max(b.x);
+            let overlap_h = (a.y + a.h).min(b.y + b.h) - a.y.max(b.y);
+            assert!(
+                overlap_w <= 0 || overlap_h <= 0,
+                "siblings overlap in {:?}: {a:?} and {b:?}",
+                view.kind
+            );
+        }
+    }
+}
+
+fn check_layout(view: &View, state: &State, max_w: i32, max_h: i32, scale: Scale) -> Layout {
+    let lay = layout(view, state, (13, 17), max_w, max_h, scale);
+    assert_eq!(lay.width, lay.boxes[0].rect.w);
+    assert_eq!(lay.height, lay.boxes[0].rect.h);
+    let bounds = Rect::new(13, 17, max_w.max(0), max_h.max(0));
+    let mut index = 0;
+    verify_tree(view, &lay.boxes, &mut index, bounds, scale.factor() as i32);
+    assert_eq!(index, lay.boxes.len(), "box count matches tree");
+    lay
+}
+
+#[test]
+fn tight_constraints_clamp_column_and_row_children_to_parent() {
+    let state = State::new(Theme::Dark);
+    let scale = Scale::new(1).unwrap();
+    // Three 36-px buttons with padding and gaps need more than 100 px height.
+    let column = View::new(1, Kind::Column)
+        .pad(8)
+        .gap(4)
+        .child(View::new(2, Kind::Button("En")))
+        .child(View::new(3, Kind::Button("To")))
+        .child(View::new(4, Kind::Button("Tre")));
+    let lay = check_layout(&column, &state, 120, 100, scale);
+    assert!(lay.height <= 100);
+    let third = lay.boxes.iter().find(|b| b.id == 4).unwrap();
+    assert!(third.rect.h < 36, "third child must be shrunk: {:?}", third);
+    let first = lay.boxes.iter().find(|b| b.id == 2).unwrap();
+    let second = lay.boxes.iter().find(|b| b.id == 3).unwrap();
+    assert_eq!(first.rect.h, 36);
+    assert_eq!(second.rect.h, 36);
+    assert!(first.rect.y + first.rect.h <= second.rect.y);
+    assert!(second.rect.y + second.rect.h <= third.rect.y);
+
+    // Fixed widths that exceed the row must shrink; grow children get no space
+    // when nothing is left, and heights clamp to the available inner height.
+    let row = View::new(1, Kind::Row)
+        .pad(4)
+        .gap(4)
+        .align(Align::End)
+        .child(View::new(2, Kind::Button("A")).width(80).height(90))
+        .child(View::new(3, Kind::Button("B")).grow())
+        .child(View::new(4, Kind::Button("C")).width(80));
+    let lay = check_layout(&row, &state, 120, 60, scale);
+    assert!(lay.width <= 120 && lay.height <= 60);
+    let nodes: Vec<LayoutBox> = lay.boxes.iter().filter(|b| b.id != 1).copied().collect();
+    let used: i32 = nodes.iter().map(|b| b.rect.w).sum();
+    assert!(
+        used <= 120 - 8 - 2 * 4,
+        "children fit inside inner width: {used}"
+    );
+    assert!(nodes.iter().all(|b| b.rect.h <= 52));
+    let a = nodes[0].rect;
+    let b = nodes[1].rect;
+    let c = nodes[2].rect;
+    assert!(a.x + a.w <= b.x && b.x + b.w <= c.x);
+
+    // Tiny constraints and zero-width parents must not panic or leak boxes.
+    let nested = View::new(1, Kind::Card).pad(9).gap(7).child(
+        View::new(2, Kind::Column)
+            .pad(8)
+            .gap(6)
+            .child(View::new(3, Kind::Button("Lang tekst")).width(90))
+            .child(View::new(4, Kind::Row).child(View::new(5, Kind::Switch("S")))),
+    );
+    for &(mw, mh) in &[(0, 0), (1, 1), (3, 5), (17, 11), (40, 30)] {
+        check_layout(&nested, &state, mw, mh, scale);
+        check_layout(&nested, &state, mw, mh, Scale::new(2).unwrap());
+    }
+}
+
+#[test]
+fn fuzzed_constraint_trees_stay_within_bounds_and_do_not_overlap() {
+    const LABELS: [&str; 3] = ["A", "hei", "blåbær"];
+    const TABS: [&str; 3] = ["En", "To", "Tre"];
+    fn make_view(seed: &mut u32, depth: u32, next_id: &mut Id) -> View {
+        let mut rnd = || {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 17;
+            *seed ^= *seed << 5;
+            *seed
+        };
+        let id = *next_id;
+        *next_id += 1;
+        let n = (rnd() as usize) % 12;
+        let kind = match n {
+            0 => Kind::Column,
+            1 => Kind::Row,
+            2 | 3 => Kind::Card,
+            4 => Kind::Label(LABELS[(rnd() as usize) % LABELS.len()]),
+            5 => Kind::Button(LABELS[(rnd() as usize) % LABELS.len()]),
+            6 => Kind::TextField { placeholder: "x" },
+            7 => Kind::Checkbox(LABELS[(rnd() as usize) % LABELS.len()]),
+            8 => Kind::Radio {
+                label: LABELS[(rnd() as usize) % LABELS.len()],
+                group: 1,
+            },
+            9 => Kind::Switch(LABELS[(rnd() as usize) % LABELS.len()]),
+            10 => Kind::Slider {
+                label: "V",
+                min: 0,
+                max: 100,
+            },
+            _ => Kind::List(&TABS),
+        };
+        let mut v = View::new(id, kind);
+        v.pad = (rnd() % 9) as u16;
+        v.gap = (rnd() % 7) as u16;
+        v.align = match rnd() % 3 {
+            0 => Align::Start,
+            1 => Align::Center,
+            _ => Align::End,
+        };
+        if rnd() % 3 == 0 {
+            v.width = Some((rnd() % 140) as u16);
+        }
+        if rnd() % 3 == 0 {
+            v.height = Some((rnd() % 100) as u16);
+        }
+        v.grow = rnd() % 4 == 0;
+        if depth > 0 && matches!(v.kind, Kind::Column | Kind::Row | Kind::Card) {
+            let count = (rnd() % 4) as usize;
+            for _ in 0..count {
+                let child = make_view(seed, depth - 1, next_id);
+                v.children.push(child);
+            }
+        }
+        v
+    }
+
+    let state = State::new(Theme::Dark);
+    let mut seed = 0xa5a5_1234u32;
+    for case in 0..250 {
+        let mut next_id = 1;
+        let view = make_view(&mut seed, 3, &mut next_id);
+        let max_w = ((seed ^ case) % 420) as i32;
+        let max_h = ((seed.wrapping_mul(7) ^ case) % 320) as i32;
+        let scale = if case % 2 == 0 {
+            Scale::new(1).unwrap()
+        } else {
+            Scale::new(2).unwrap()
+        };
+        let lay = check_layout(&view, &state, max_w, max_h, scale);
+        assert!(lay.width <= max_w && lay.height <= max_h);
+    }
 }

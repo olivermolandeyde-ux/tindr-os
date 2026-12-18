@@ -762,6 +762,7 @@ dependencies = [
  "zelqa-design",
  "zelqa-font",
  "zelqa-gfx",
+ "zelqa-png",
  "zelqa-ui",
 ]
 

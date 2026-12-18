@@ -17,9 +17,9 @@ use zelqa_net::ipv4;
 use zelqa_net::socket::{Handle, MAX_SOCKETS, SockError, SocketKind, SocketTable};
 use zelqa_net::udp;
 use zelqa_sched::{
-    ERR_AGAIN, ERR_BAD_HANDLE, ERR_BUSY, ERR_FAULT, ERR_NET, ERR_NOMEM, SYS_NET_INFO, SYS_NET_OPEN,
-    SYS_NET_RX, SYS_NET_TX, SYS_SOCK_BIND, SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN,
-    SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND,
+    ERR_AGAIN, ERR_BAD_HANDLE, ERR_BUSY, ERR_DENIED, ERR_FAULT, ERR_NET, ERR_NOMEM, SYS_NET_INFO,
+    SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX, SYS_SOCK_BIND, SYS_SOCK_CLOSE, SYS_SOCK_CONNECT,
+    SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND,
 };
 
 /// Largest Ethernet frame the driver side buffer holds.
@@ -54,6 +54,8 @@ struct NetState {
     arp_wait: Vec<(Ipv4Addr, Vec<u8>)>,
     arp_sent: Vec<(Ipv4Addr, u64)>,
     tables: Vec<(u32, SocketTable)>,
+    /// The Task that owns the NIC frame pump (SYS_NET_RX/SYS_NET_TX).
+    nic_owner: Option<u32>,
     ip_id: u16,
 }
 
@@ -115,6 +117,7 @@ impl NetState {
             arp_wait: Vec::new(),
             arp_sent: Vec::new(),
             tables: Vec::new(),
+            nic_owner: None,
             ip_id: 1,
         }
     }
@@ -370,29 +373,107 @@ impl NetState {
             .map(|(_, tb)| tb)
             .ok_or(SockError::TooMany)
     }
-}
 
-/// Registers the NIC frame pump with `SYS_NET_OPEN`; starts DHCPv4 discovery.
-pub fn on_nic_open(mac: MacAddr) {
-    let now = now_ms();
-    let mut guard = NET.lock();
-    if guard.is_none() {
-        let mut state = NetState::new(mac, now);
-        let first = state.dhcp.start(now);
-        state.send_dhcp(&first);
-        *guard = Some(state);
+    fn existing_table_mut(&mut self, task: u32) -> Result<&mut SocketTable, SockError> {
+        self.tables
+            .iter_mut()
+            .find(|(t, _)| *t == task)
+            .map(|(_, tb)| tb)
+            .ok_or(SockError::BadHandle)
     }
 }
 
-fn parse_handle(fd: u64) -> Result<Handle, u64> {
-    if fd == 0 || fd > MAX_SOCKETS as u64 {
+/// Socket objects encode the owner Task in the high bits and the table slot in
+/// the low byte. The kernel uses the object id for Task-local ownership checks.
+fn socket_object_id(task: u32, slot: u32) -> u32 {
+    (task << 8) | (slot & 0xff)
+}
+
+fn socket_slot_for_task(task: u32, object_id: u32) -> Result<Handle, u64> {
+    if object_id >> 8 != task {
+        return Err(ERR_DENIED);
+    }
+    let slot = object_id & 0xff;
+    if (slot as usize) >= MAX_SOCKETS {
         return Err(ERR_BAD_HANDLE);
     }
-    Ok(Handle((fd - 1) as u32))
+    Ok(Handle(slot))
 }
 
-/// Dispatches the M13 network and socket syscalls.
-pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 {
+fn resolve_socket(world: &crate::ipc::World, task: u32, raw: u64) -> Result<Handle, u64> {
+    let id = crate::ipc::net_lookup_socket(world, task, raw)?;
+    socket_slot_for_task(task, id)
+}
+
+/// True when `ptr..ptr+len` is a writable user buffer of bounded size.
+fn user_out_ok(ptr: u64, len: usize) -> bool {
+    if len > MAX_IO {
+        return false;
+    }
+    len == 0
+        || (crate::paging::user_range_ok(ptr, len as u64)
+            && crate::paging::user_writable(ptr, len as u64))
+}
+
+/// Closes one socket object and flushes any FIN/RST it queued. Called when a
+/// socket capability is closed either with SYS_SOCK_CLOSE/SYS_CLOSE or when a
+/// Task ends and its Ledger is closed.
+pub fn close_socket_object(object_id: u32) {
+    let owner = object_id >> 8;
+    let slot = object_id & 0xff;
+    if (slot as usize) >= MAX_SOCKETS {
+        return;
+    }
+    let now = now_ms();
+    let mut guard = NET.lock();
+    let Some(state) = guard.as_mut() else {
+        return;
+    };
+    let Some(pos) = state.tables.iter().position(|(t, _)| *t == owner) else {
+        return;
+    };
+    let packets = {
+        let table = &mut state.tables[pos].1;
+        let _ = table.close(Handle(slot));
+        table.take_packets()
+    };
+    for packet in packets {
+        state.send_ip(packet, now);
+    }
+}
+
+/// Registers the calling Task as the NIC frame pump and starts DHCPv4
+/// discovery. Only one Task may own the NIC at a time.
+pub fn on_nic_open(task: u32, mac: MacAddr) -> u64 {
+    let now = now_ms();
+    let mut guard = NET.lock();
+    if let Some(state) = guard.as_mut() {
+        if matches!(state.nic_owner, Some(owner) if owner != task) {
+            return ERR_BUSY;
+        }
+        state.nic_owner = Some(task);
+        state.mac = mac;
+        return 0;
+    }
+    let mut state = NetState::new(mac, now);
+    state.nic_owner = Some(task);
+    let first = state.dhcp.start(now);
+    state.send_dhcp(&first);
+    *guard = Some(state);
+    0
+}
+
+/// Dispatches the M13 network and socket syscalls. Socket handles are Ledger
+/// capabilities in the calling Task; raw NIC syscalls are limited to its owner.
+pub fn syscall(
+    world: &mut crate::ipc::World,
+    task: u32,
+    num: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    _a3: u64,
+) -> u64 {
     match num {
         SYS_NET_OPEN => {
             let bytes = match copy_in(a0, 6) {
@@ -402,8 +483,7 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
             let Ok(mac) = <[u8; 6]>::try_from(bytes.as_slice()) else {
                 return ERR_FAULT;
             };
-            on_nic_open(MacAddr(mac));
-            0
+            on_nic_open(task, MacAddr(mac))
         }
         SYS_NET_RX => {
             let frame = if a1 == 0 {
@@ -419,6 +499,9 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
             let Some(state) = guard.as_mut() else {
                 return ERR_NET;
             };
+            if state.nic_owner != Some(task) {
+                return ERR_DENIED;
+            }
             if !frame.is_empty() {
                 state.on_frame(&frame, now);
             }
@@ -426,20 +509,34 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
             0
         }
         SYS_NET_TX => {
+            // Validate the destination buffer before removing a frame so a bad
+            // pointer never loses queued packets.
             let mut guard = NET.lock();
             let Some(state) = guard.as_mut() else {
                 return ERR_AGAIN;
             };
-            let Some(frame) = state.tx.pop_front() else {
+            if state.nic_owner != Some(task) {
+                return ERR_DENIED;
+            }
+            let Some(frame) = state.tx.front() else {
                 return ERR_AGAIN;
             };
-            drop(guard);
-            if frame.len() > a1 as usize {
+            if frame.len() > a1 as usize || !user_out_ok(a0, frame.len()) {
                 return ERR_FAULT;
             }
+            let frame = state.tx.pop_front().expect("front was just checked");
+            drop(guard);
             match copy_out(a0, &frame) {
                 Ok(()) => frame.len() as u64,
-                Err(rc) => rc,
+                Err(rc) => {
+                    let mut guard = NET.lock();
+                    if let Some(state) = guard.as_mut()
+                        && state.tx.len() < MAX_TX
+                    {
+                        state.tx.push_front(frame);
+                    }
+                    rc
+                }
             }
         }
         SYS_NET_INFO => {
@@ -479,20 +576,29 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
             if state.config.is_none() {
                 return ERR_AGAIN;
             }
-            match state.table_for_task(task, now).and_then(|t| t.open(kind)) {
-                Ok(h) => h.0 as u64 + 1,
-                Err(e) => sock_error(e),
+            let handle = match state.table_for_task(task, now).and_then(|t| t.open(kind)) {
+                Ok(h) => h,
+                Err(e) => return sock_error(e),
+            };
+            let object_id = socket_object_id(task, handle.0);
+            match crate::ipc::net_mint_socket(world, task, object_id) {
+                Ok(raw) => raw,
+                Err(rc) => {
+                    if let Some(state) = guard.as_mut() {
+                        let _ = state.existing_table_mut(task).and_then(|t| t.close(handle));
+                    }
+                    rc
+                }
             }
         }
         SYS_SOCK_BIND => {
-            let h = match parse_handle(a0) {
+            let h = match resolve_socket(world, task, a0) {
                 Ok(h) => h,
                 Err(rc) => return rc,
             };
             if a1 > u64::from(u16::MAX) {
                 return ERR_FAULT;
             }
-            let now = now_ms();
             let mut guard = NET.lock();
             let Some(state) = guard.as_mut() else {
                 return ERR_AGAIN;
@@ -500,7 +606,7 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
             let Some(ip) = state.config.map(|c| c.ip) else {
                 return ERR_AGAIN;
             };
-            let table = match state.table_for_task(task, now) {
+            let table = match state.existing_table_mut(task) {
                 Ok(t) => t,
                 Err(e) => return sock_error(e),
             };
@@ -510,7 +616,7 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
             }
         }
         SYS_SOCK_CONNECT => {
-            let h = match parse_handle(a0) {
+            let h = match resolve_socket(world, task, a0) {
                 Ok(h) => h,
                 Err(rc) => return rc,
             };
@@ -527,7 +633,7 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
                 return ERR_AGAIN;
             }
             let result = {
-                let table = match state.table_for_task(task, now) {
+                let table = match state.existing_table_mut(task) {
                     Ok(t) => t,
                     Err(e) => return sock_error(e),
                 };
@@ -542,7 +648,7 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
             }
         }
         SYS_SOCK_SEND => {
-            let h = match parse_handle(a0) {
+            let h = match resolve_socket(world, task, a0) {
                 Ok(h) => h,
                 Err(rc) => return rc,
             };
@@ -562,7 +668,7 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
                 return ERR_AGAIN;
             }
             let result = {
-                let table = match state.table_for_task(task, now) {
+                let table = match state.existing_table_mut(task) {
                     Ok(t) => t,
                     Err(e) => return sock_error(e),
                 };
@@ -577,7 +683,7 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
             }
         }
         SYS_SOCK_RECV => {
-            let h = match parse_handle(a0) {
+            let h = match resolve_socket(world, task, a0) {
                 Ok(h) => h,
                 Err(rc) => return rc,
             };
@@ -596,7 +702,7 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
                     return ERR_AGAIN;
                 }
                 let r = {
-                    let table = match state.table_for_task(task, now) {
+                    let table = match state.existing_table_mut(task) {
                         Ok(t) => t,
                         Err(e) => return sock_error(e),
                     };
@@ -616,36 +722,19 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
             }
         }
         SYS_SOCK_CLOSE => {
-            let h = match parse_handle(a0) {
-                Ok(h) => h,
-                Err(rc) => return rc,
-            };
-            let now = now_ms();
-            let mut guard = NET.lock();
-            let Some(state) = guard.as_mut() else {
-                return ERR_BAD_HANDLE;
-            };
-            let result = {
-                let table = match state.table_for_task(task, now) {
-                    Ok(t) => t,
-                    Err(e) => return sock_error(e),
-                };
-                table.close(h)
-            };
-            match result {
-                Ok(()) => {
-                    state.pump_tables(now);
-                    0
-                }
-                Err(e) => sock_error(e),
+            if let Err(rc) = resolve_socket(world, task, a0) {
+                return rc;
+            }
+            match crate::ipc::net_close_socket(world, task, a0) {
+                Ok(()) => 0,
+                Err(rc) => rc,
             }
         }
         SYS_SOCK_POLL => {
-            let h = match parse_handle(a0) {
+            let h = match resolve_socket(world, task, a0) {
                 Ok(h) => h,
                 Err(rc) => return rc,
             };
-            let now = now_ms();
             let mut guard = NET.lock();
             let Some(state) = guard.as_mut() else {
                 return ERR_AGAIN;
@@ -654,7 +743,7 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
                 return ERR_AGAIN;
             }
             let result = {
-                let table = match state.table_for_task(task, now) {
+                let table = match state.existing_table_mut(task) {
                     Ok(t) => t,
                     Err(e) => return sock_error(e),
                 };
@@ -669,20 +758,23 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, _a3: u64) -> u64 
     }
 }
 
-/// Closes every socket a Task still owns when the Task ends.
+/// Closes every socket a Task still owns when the Task ends and flushes the
+/// resulting FIN/RST packets so peers learn the connections are gone.
 pub fn on_task_end(task: u32) {
+    let now = now_ms();
     let mut guard = NET.lock();
     let Some(state) = guard.as_mut() else {
         return;
     };
+    if state.nic_owner == Some(task) {
+        state.nic_owner = None;
+    }
     let Some(pos) = state.tables.iter().position(|(t, _)| *t == task) else {
         return;
     };
     let (_, mut table) = state.tables.remove(pos);
-    for slot in 0..MAX_SOCKETS as u32 {
-        let h = Handle(slot);
-        if table.kind(h).is_ok() {
-            let _ = table.close(h);
-        }
+    let packets = table.close_all();
+    for packet in packets {
+        state.send_ip(packet, now);
     }
 }

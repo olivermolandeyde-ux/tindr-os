@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Host tests for the desktop window manager, shell, apps, scripts and fuzzing.
+//! Host tests for the desktop window manager, pointer/keyboard routes, shell,
+//! real app data, scripts and fuzzing.
 
 use super::*;
 
@@ -69,9 +70,105 @@ fn windows_focus_tiling_maximize_minimize_close_and_workspaces() {
 }
 
 #[test]
+fn pointer_reaches_panel_dock_window_controls_workspaces_and_palette() {
+    let mut d = Desktop::new();
+    // Layout button toggles tiling, palette button opens the palette.
+    let (lx, ly) = d.layout_button_center();
+    assert!(d.handle_pointer(lx, ly));
+    assert_eq!(d.workspace().layout, LayoutMode::Tiling);
+    let (px, py) = d.palette_button_center();
+    assert!(d.handle_pointer(px, py));
+    assert!(d.palette_open);
+    // Clicking an empty panel spot outside the palette overlay closes it.
+    assert!(d.handle_pointer(6, 6));
+    assert!(!d.palette_open);
+
+    // Dock clicks open apps as real windows.
+    for app in [AppId::Files, AppId::Terminal, AppId::Editor] {
+        let (x, y) = d.dock_button_center(app);
+        assert!(d.handle_pointer(x, y));
+    }
+    assert_eq!(d.workspace().windows.len(), 3);
+    assert_eq!(d.workspace().active, Some(3));
+
+    // Title-bar controls: maximize, minimize, close (slots 1, 0, 2).
+    let (mx, my) = d.window_control_center(3, 1).unwrap();
+    assert!(d.handle_pointer(mx, my));
+    assert!(
+        d.workspace()
+            .windows
+            .iter()
+            .find(|w| w.id == 3)
+            .unwrap()
+            .maximized
+    );
+    let (nx, ny) = d.window_control_center(3, 0).unwrap();
+    assert!(d.handle_pointer(nx, ny));
+    assert!(
+        d.workspace()
+            .windows
+            .iter()
+            .find(|w| w.id == 3)
+            .unwrap()
+            .minimized
+    );
+    assert_eq!(d.workspace().active, Some(2));
+    let (cx, cy) = d.window_control_center(2, 2).unwrap();
+    assert!(d.handle_pointer(cx, cy));
+    assert!(!d.workspace().windows.iter().any(|w| w.id == 2));
+    assert_eq!(d.workspace().active, Some(1));
+
+    // New-workspace button and workspace tabs.
+    let (wx, wy) = d.new_workspace_button_center();
+    assert!(d.handle_pointer(wx, wy));
+    assert_eq!(d.workspaces.len(), 2);
+    assert_eq!(d.current, 1);
+    let (cx, cy) = d.dock_button_center(AppId::Calculator);
+    assert!(d.handle_pointer(cx, cy));
+    assert_eq!(d.workspace().windows.len(), 1);
+    let (sx, sy) = d.workspace_button_center(0).unwrap();
+    assert!(d.handle_pointer(sx, sy));
+    assert_eq!(d.current, 0);
+    assert_eq!(d.workspace().windows.len(), 2);
+    assert!(d.workspace_button_center(9).is_none());
+
+    // Clicking a window focuses and raises it; dock click restores minimized.
+    let (tx, ty) = d.dock_button_center(AppId::Terminal);
+    assert!(d.handle_pointer(tx, ty));
+    assert_eq!(d.workspace().windows.last().unwrap().app, AppId::Terminal);
+    let (fx, fy) = d.dock_button_center(AppId::Files);
+    assert!(d.handle_pointer(fx, fy));
+    assert_eq!(d.workspace().active, Some(1));
+    let (ix, iy) = d.dock_button_center(AppId::Images);
+    assert!(d.handle_pointer(ix, iy));
+    assert_eq!(d.workspace().windows.last().unwrap().app, AppId::Images);
+    let active = d.workspace().active.unwrap();
+    assert_eq!(
+        d.workspace()
+            .windows
+            .iter()
+            .find(|w| w.id == active)
+            .unwrap()
+            .app,
+        AppId::Images
+    );
+
+    // Palette rows are clickable as well.
+    let mut p = Desktop::new();
+    let (px, py) = p.palette_button_center();
+    assert!(p.handle_pointer(px, py));
+    let (rx, ry) = p.palette_item_center(5).unwrap();
+    assert!(p.handle_pointer(rx, ry));
+    assert!(!p.palette_open);
+    assert_eq!(p.workspace().active, Some(1));
+    assert_eq!(p.workspace().windows[0].app, AppId::Calculator);
+}
+
+#[test]
 fn command_palette_filters_selects_and_runs() {
     let mut d = Desktop::new();
-    d.toggle_palette();
+    let (px, py) = d.palette_button_center();
+    assert!(d.handle_pointer(px, py));
     assert!(d.palette_open);
     assert_eq!(d.palette_matches().len(), AppId::ALL.len());
     for ch in "kal".chars() {
@@ -84,14 +181,16 @@ fn command_palette_filters_selects_and_runs() {
     assert_eq!(d.workspace().windows[0].app, AppId::Calculator);
     assert_eq!(d.notifications.len(), 1);
     // Arrow selection and Escape.
-    d.toggle_palette();
+    let (px, py) = d.palette_button_center();
+    assert!(d.handle_pointer(px, py));
     let _ = d.handle(Key::Down);
     let _ = d.handle(Key::Down);
     let _ = d.handle(Key::Up);
     let _ = d.handle(Key::Escape);
     assert!(!d.palette_open);
     // A query with no matches does nothing on Enter.
-    d.toggle_palette();
+    let (px, py) = d.palette_button_center();
+    assert!(d.handle_pointer(px, py));
     for ch in "zzz".chars() {
         let _ = d.handle(Key::Char(ch));
     }
@@ -99,6 +198,121 @@ fn command_palette_filters_selects_and_runs() {
     let _ = d.handle(Key::Enter);
     assert!(d.palette_open);
     let _ = d.handle(Key::Escape);
+}
+
+#[test]
+fn terminal_commands_and_history_are_real() {
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Terminal);
+    let run = |d: &mut Desktop, text: &str| {
+        for ch in text.chars() {
+            let _ = d.handle(Key::Char(ch));
+        }
+        let _ = d.handle(Key::Enter);
+    };
+    run(&mut d, "hjelp");
+    assert!(d.term_lines[0] == "zelqa> hjelp");
+    assert_eq!(
+        d.term_lines[1],
+        "kommandoer: hjelp, ls, klar, ekko <tekst>, tid"
+    );
+    run(&mut d, "ls");
+    assert!(
+        d.term_lines
+            .iter()
+            .any(|l| l == "Dokumenter  Bilder  Prosjekter")
+    );
+    assert!(
+        d.term_lines
+            .iter()
+            .any(|l| l == "notater.txt  budsjett.csv  logo.png")
+    );
+    run(&mut d, "ekko hei med deg");
+    assert!(d.term_lines.iter().any(|l| l == "hei med deg"));
+    run(&mut d, "tid");
+    assert!(d.term_lines.iter().any(|l| l == "12:00"));
+    run(&mut d, "ukjent");
+    assert!(d.term_lines.iter().any(|l| l == "ukjent kommando: ukjent"));
+    // History recalls previous commands with Up/Down.
+    assert_eq!(d.term_history.len(), 5);
+    assert!(d.handle(Key::Up));
+    assert_eq!(d.term_input, "ukjent");
+    assert!(d.handle(Key::Up));
+    assert_eq!(d.term_input, "tid");
+    assert!(d.handle(Key::Down));
+    assert_eq!(d.term_input, "ukjent");
+    assert!(d.handle(Key::Down));
+    assert_eq!(d.term_input, "");
+    assert!(!d.handle(Key::Down));
+    // Clear empties the screen but keeps history for recall.
+    run(&mut d, "klar");
+    assert!(d.term_lines.is_empty());
+    assert!(d.handle(Key::Up));
+    assert_eq!(d.term_input, "klar");
+    // Backspace and echo still work.
+    let mut e = Desktop::new();
+    open_via_dock(&mut e, AppId::Terminal);
+    for ch in "ekko hei".chars() {
+        let _ = e.handle(Key::Char(ch));
+    }
+    let _ = e.handle(Key::Backspace);
+    let _ = e.handle(Key::Char('!'));
+    let _ = e.handle(Key::Enter);
+    assert!(e.term_lines.iter().any(|l| l == "he!"));
+}
+
+#[test]
+fn images_are_three_real_decoded_pngs() {
+    let mut digests = alloc::vec::Vec::new();
+    let mut image_data = alloc::vec::Vec::new();
+    for i in 0..3 {
+        let decoded = decode_image(i).expect("fixture PNG decodes");
+        assert_eq!((decoded.width(), decoded.height()), (64, 40));
+        let pixels = decoded.pixels();
+        assert_eq!(pixels.len(), 64 * 40);
+        let mut colors = alloc::vec::Vec::new();
+        for px in pixels {
+            colors.push(px.to_rgb24());
+        }
+        colors.sort_unstable();
+        colors.dedup();
+        assert!(colors.len() > 12, "image {i} has real varied pixels");
+        assert!(pixels.iter().all(|p| p.a == 255));
+        image_data.push(colors);
+        let mut d = Desktop::new();
+        open_via_dock(&mut d, AppId::Images);
+        d.image_index = i;
+        digests.push(d.frame_digest());
+    }
+    assert_ne!(image_data[0], image_data[1]);
+    assert_ne!(image_data[1], image_data[2]);
+    assert_ne!(image_data[0], image_data[2]);
+    assert_ne!(digests[0], digests[1]);
+    assert_ne!(digests[1], digests[2]);
+    assert_ne!(digests[0], digests[2]);
+}
+
+#[test]
+fn monitor_uses_real_samples_and_pause_freezes_values() {
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Monitor);
+    let start = d.a11y().last().cloned().unwrap();
+    assert!(start.contains("samples=0 paused=false cpu=- ram=- total=-"));
+    assert!(d.frame_digest() != 0);
+    assert!(d.submit_system_stats(SystemStats::new(37, 512, 2048)));
+    assert!(d.submit_system_stats(SystemStats::new(41, 520, 2048)));
+    let live = d.a11y().last().cloned().unwrap();
+    assert!(live.contains("samples=2 paused=false cpu=41% ram=520MB total=2048MB"));
+    assert!(d.handle(Key::Space));
+    let paused_digest = d.frame_digest();
+    assert!(!d.submit_system_stats(SystemStats::new(99, 999, 2048)));
+    let paused = d.a11y().last().cloned().unwrap();
+    assert!(paused.contains("samples=2 paused=true cpu=41% ram=520MB total=2048MB"));
+    assert_eq!(d.frame_digest(), paused_digest);
+    assert!(d.handle(Key::Space));
+    assert!(d.submit_system_stats(SystemStats::new(150, 4096, 2048)));
+    let resumed = d.a11y().last().cloned().unwrap();
+    assert!(resumed.contains("samples=3 paused=false cpu=100% ram=2048MB total=2048MB"));
 }
 
 #[test]
@@ -113,7 +327,7 @@ fn notifications_and_settings_gate_notifications_and_theme() {
     d.dismiss_notifications();
     assert!(d.notifications.is_empty());
     let mut d = Desktop::new();
-    d.open_app(AppId::Settings);
+    open_via_dock(&mut d, AppId::Settings);
     assert_eq!(d.theme, Theme::Dark);
     let _ = d.handle(Key::Enter);
     assert_eq!(d.theme, Theme::Light);
@@ -131,40 +345,74 @@ fn notifications_and_settings_gate_notifications_and_theme() {
 }
 
 #[test]
-fn each_app_handles_keyboard_scripts_and_a11y() {
+fn script_report_uses_real_input_and_has_per_app_frames() {
     let report = script_report();
-    assert_eq!(report.len(), 15);
+    assert_eq!(report.len(), 26);
     assert_eq!(report, script_report());
     let joined = report.join("\n");
     assert!(joined.contains("files app app=files selected=1 count=6 name=\"Bilder\""));
     assert!(joined.contains("files notifications=1"));
-    assert!(joined.contains("terminal app app=terminal lines=0"));
+    assert!(joined.contains(
+        "terminal app app=terminal lines=11 input=\"\" last=\"ukjent kommando: ukjent\""
+    ));
+    assert!(joined.contains("terminal history=\"ukjent\""));
     assert!(joined.contains("editor app app=editor chars=9 text=\"Hei\\nZelqa\""));
     assert!(joined.contains("images app app=images index=1 of=3 name=\"Fjell\""));
-    assert!(joined.contains("monitor app app=monitor tick=3 paused=true"));
+    assert!(
+        joined.contains(
+            "monitor app app=monitor samples=2 paused=true cpu=41% ram=520MB total=2048MB"
+        )
+    );
+    assert!(joined.contains("monitor paused_rejected=true"));
     assert!(joined.contains("calculator add app app=calculator expr=\"12+30\" result=42"));
     assert!(joined.contains("calculator mul app app=calculator expr=\"7*6\" result=42"));
     assert!(joined.contains("calculator clear app app=calculator expr=\"\" result=0"));
     assert!(joined.contains("settings app app=settings index=2 row=\"Varsler\""));
     assert!(joined.contains("settings muted_notifications=0"));
-    assert!(joined.contains("wm "));
-    assert!(joined.contains("windows=2"));
-    assert!(joined.contains("palette "));
+    assert!(joined.contains(
+        "wm desktop theme=dark workspace=Hoved of=2 layout=tiling active=files palette=false notifications=0 windows=2"
+    ));
+    assert!(joined.contains("wm workspace2 name=Arbeid 2 current=0"));
+    assert!(joined.contains(
+        "palette desktop theme=dark workspace=Hoved of=1 layout=floating active=calculator palette=false notifications=1"
+    ));
     assert!(joined.contains("palette notifications=1 title=Kommandopalett"));
-
+    for name in [
+        "files",
+        "terminal",
+        "editor",
+        "images",
+        "monitor",
+        "calculator",
+        "settings",
+        "wm",
+        "palette",
+    ] {
+        let prefix = format!("{name} frame=");
+        let line = report
+            .iter()
+            .find(|l| l.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("missing {name} frame"));
+        let hex = &line[prefix.len()..];
+        assert_eq!(hex.len(), 8, "{name} frame digest width");
+        assert!(u32::from_str_radix(hex, 16).is_ok());
+    }
     // Individual controls also work outside the script report.
     let mut d = Desktop::new();
-    d.open_app(AppId::Editor);
+    let (x, y) = d.dock_button_center(AppId::Editor);
+    assert!(d.handle_pointer(x, y));
     for ch in "aæ".chars() {
         let _ = d.handle(Key::Char(ch));
     }
     let _ = d.handle(Key::Backspace);
     assert_eq!(d.editor_text, "a");
-    d.open_app(AppId::Images);
+    let (x, y) = d.dock_button_center(AppId::Images);
+    assert!(d.handle_pointer(x, y));
     assert_eq!(d.image_index, 0);
     let _ = d.handle(Key::Left);
     assert_eq!(d.image_index, 2);
-    d.open_app(AppId::Calculator);
+    let (x, y) = d.dock_button_center(AppId::Calculator);
+    assert!(d.handle_pointer(x, y));
     let _ = d.handle(Key::Char('x'));
     assert_eq!(d.calc_expr, "");
     let _ = d.handle(Key::Char('7'));
@@ -172,16 +420,6 @@ fn each_app_handles_keyboard_scripts_and_a11y() {
     let _ = d.handle(Key::Char('2'));
     let _ = d.handle(Key::Enter);
     assert_eq!(d.calc_result, 5);
-    // Terminal supports backspace and echo.
-    let mut d = Desktop::new();
-    d.open_app(AppId::Terminal);
-    for ch in "ekko hei".chars() {
-        let _ = d.handle(Key::Char(ch));
-    }
-    let _ = d.handle(Key::Backspace);
-    let _ = d.handle(Key::Char('!'));
-    let _ = d.handle(Key::Enter);
-    assert!(d.term_lines.iter().any(|l| l == "he!"));
 }
 
 #[test]
@@ -190,7 +428,7 @@ fn demo_desktop_a11y_and_render_are_deterministic() {
     let b = desktop_a11y();
     assert_eq!(a, b);
     assert!(a[0].starts_with(
-        "desktop theme=dark workspace=Hoved of=1 layout=tiling active=calculator palette=false"
+        "desktop theme=dark workspace=Hoved of=1 layout=tiling active=calculator palette=false notifications=1"
     ));
     assert!(a.iter().any(|l| l.starts_with("panel brand=\"ZELQA\"")));
     assert!(
@@ -229,11 +467,15 @@ fn demo_desktop_a11y_and_render_are_deterministic() {
     }
     assert_eq!(first, second);
     assert!(first.iter().filter(|&&p| p != first[0]).count() > 10_000);
-    // Floating mode also draws without panics on both sizes.
+    // Floating mode and another viewport render without panics.
     let mut floating = Desktop::new();
+    floating.set_viewport(1280, 800);
     floating.theme = Theme::Light;
-    floating.open_app(AppId::Files);
-    floating.open_app(AppId::Settings);
+    let (x, y) = floating.dock_button_center(AppId::Files);
+    assert!(floating.handle_pointer(x, y));
+    let (x, y) = floating.dock_button_center(AppId::Settings);
+    assert!(floating.handle_pointer(x, y));
+    assert_eq!(floating.viewport(), (1280, 800));
     let (w2, h2) = (1280, 800);
     let mut buf = std::vec![0u32; w2 * h2];
     let mut c = Canvas::new(&mut buf, w2 as u32, h2 as u32).unwrap();
@@ -242,7 +484,7 @@ fn demo_desktop_a11y_and_render_are_deterministic() {
 }
 
 #[test]
-fn fuzzed_keys_never_panic_and_keep_desktop_invariants() {
+fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
     let mut d = Desktop::new();
     let mut seed = 0x9e37_79b9u32;
     let mut rnd = || {
@@ -267,7 +509,7 @@ fn fuzzed_keys_never_panic_and_keep_desktop_invariants() {
         Key::Backspace,
     ];
     for _ in 0..4000 {
-        match rnd() % 17 {
+        match rnd() % 20 {
             0 => d.open_app(AppId::ALL[(rnd() as usize) % AppId::ALL.len()]),
             1 => d.toggle_palette(),
             2 => d.toggle_tiling(),
@@ -281,6 +523,14 @@ fn fuzzed_keys_never_panic_and_keep_desktop_invariants() {
             7 => d.close_active(),
             8 => {
                 let _ = d.cycle_focus(if rnd() % 2 == 0 { 1 } else { -1 });
+            }
+            9 => {
+                let _ = d.submit_system_stats(SystemStats::new(rnd() % 140, rnd() % 3000, 2048));
+            }
+            10..=12 => {
+                let x = (rnd() % 1300) as i32;
+                let y = (rnd() % 850) as i32;
+                let _ = d.handle_pointer(x, y);
             }
             _ => {
                 let _ = d.handle(keys[(rnd() as usize) % keys.len()]);
@@ -298,5 +548,12 @@ fn fuzzed_keys_never_panic_and_keep_desktop_invariants() {
         assert!(d.image_index < IMAGE_NAMES.len());
         assert!(d.notifications.len() <= 4);
         assert!(d.settings_index < SETTINGS_ROWS.len());
+        assert!(d.term_history_pos <= d.term_history.len());
+        assert!(d.viewport_w > 0 && d.viewport_h > 0);
+        if let Some(s) = d.system_stats {
+            assert!(s.cpu_pct <= 100);
+            assert!(s.ram_mb <= s.ram_total_mb);
+            assert!(s.ram_total_mb >= 1);
+        }
     }
 }
