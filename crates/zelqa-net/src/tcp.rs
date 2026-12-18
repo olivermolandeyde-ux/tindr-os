@@ -344,12 +344,18 @@ impl TcpConnection {
         c
     }
 
-    /// A passive endpoint waiting for a SYN.
+    /// A passive endpoint waiting for a SYN from a peer with the same IP as
+    /// the local address (tests and loopback).
     pub fn listen(local: SocketAddr, iss: u32, rcv_wnd: u16) -> Self {
+        Self::listen_for(local, local.ip, iss, rcv_wnd)
+    }
+
+    /// A passive endpoint waiting for a SYN from `remote_ip`.
+    pub fn listen_for(local: SocketAddr, remote_ip: IpAddr, iss: u32, rcv_wnd: u16) -> Self {
         let mut c = Self::new(
             local,
             SocketAddr {
-                ip: local.ip,
+                ip: remote_ip,
                 port: 0,
             },
             iss,

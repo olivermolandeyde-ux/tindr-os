@@ -22,9 +22,12 @@ pub mod eth;
 pub mod icmp;
 pub mod ipv4;
 pub mod ipv6;
+pub mod socket;
 pub mod tcp;
 pub mod udp;
 
+#[cfg(test)]
+mod socket_tests;
 #[cfg(test)]
 mod tcp_tests;
 #[cfg(test)]

@@ -674,3 +674,13 @@
   tak, og halvlukking. 7 nye vertstester (23 totalt), blant annet 20 KiB
   over simulert lenke med 8 % tap, 6 % duplisering og 10 % reordering, og
   fuzz av parser og levende tilkobling. `cargo xtask check` OK.
+- M13 T6 (del 1): `zelqa-net::socket` med `SocketTable` for én Task:
+  `open`/`bind`/`connect`/`send`/`send_to`/`recv`/`recv_from`/`poll`/
+  `close`/`tick`/`on_packet`/`take_packets` over UDP og TCP, Task-eide
+  håndtak (maks 16), bundne køer for datagrammer og utgående pakker, og
+  `PollEvents` (READABLE/WRITABLE/HANGUP/ERROR). 6 nye vertstester (29
+  totalt): grenser og bind-konflikter, UDP v4/v6 rundtur med avkorting og
+  køtak, TCP tilkobling/overføring/halvlukking via simulerte IP-pakker,
+  IPv6 TCP med TIME_WAIT-opprydding, RST/omsendingstidsavbrudd og fuzz av
+  vilkårlige og muterte pakker. `cargo xtask check` OK. Gjenstår i T6:
+  syscalls og kernel-integrasjon (følger med T7 NIC-veien).
