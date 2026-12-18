@@ -22,10 +22,13 @@ pub mod eth;
 pub mod icmp;
 pub mod ipv4;
 pub mod ipv6;
+pub mod tcp;
 pub mod udp;
 
 #[cfg(test)]
-mod tests;
+mod tcp_tests;
+#[cfg(test)]
+pub(crate) mod tests;
 
 /// Every error a protocol parser or builder can return.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

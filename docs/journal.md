@@ -666,3 +666,11 @@
   hendelser for gjenbrukt plass kommer i spawn-rekkefølge. Verifisert med
   `unix` PASS 4/4 x86-64 og 2/2 AArch64 og `cargo xtask check` OK. Ny full
   suite på begge arkitekturer gjenstår før M10–M12 lukkes.
+- M13 T5: TCP-motor i `zelqa-net::tcp`: segmentkodek med pseudo-header-
+  sjekksum for IPv4/IPv6, MSS-opsjon, tilstandsmaskin (LISTEN, SYN_SENT,
+  SYN_RCVD, ESTABLISHED, FIN_WAIT_1/2, CLOSE_WAIT, CLOSING, LAST_ACK,
+  TIME_WAIT), go-back-N-omsending med eksponentiell backoff og grense,
+  flytstyring med mottaker-vindu og vindusoppdatering, out-of-order-kø med
+  tak, og halvlukking. 7 nye vertstester (23 totalt), blant annet 20 KiB
+  over simulert lenke med 8 % tap, 6 % duplisering og 10 % reordering, og
+  fuzz av parser og levende tilkobling. `cargo xtask check` OK.
