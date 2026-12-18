@@ -1241,6 +1241,20 @@ Known limits: pipelines of more than four children can fill a supervisor
 Gate's four-event queue; files have a 256 KiB ceiling; middle pipeline-stage
 redirection is rejected rather than ignored.
 
+## 2026-12-18 D100: Norwegian keyboard layout in `zelqa-input`
+Options: (a) hardcode the mapping in the virtio-input driver, (b) a separate
+`no_std` crate with an evdev table, modifier state and host tests. Choice: (b).
+`crates/zelqa-input` maps evdev codes to the Norwegian bokmål layout: æ on the
+key labelled æ (`KEY_APOSTROPHE`), ø on `KEY_SEMICOLON`, å on `KEY_LEFTBRACE`,
+with Shift/Caps Lock, AltGr symbols (`@ £ $ { [ ] } \\ ~ |`), control keys and
+keypad. `Keyboard` tracks left/right Shift, Ctrl, Alt and AltGr plus Caps Lock;
+`char_for` stays a pure function. The QEMU `driver-input` test injects the
+physical keys a, semicolon, apostrophe, bracket_left, then Shift+apostrophe and
+checks the driver sees `a ø æ å Æ`, followed by a relative mouse move. QMP key
+injection now waits 250 ms per press/release so the guest drains its queue under
+AArch64 TCG, the driver yields and retries when the used ring has no event yet,
+and the `driver-input` guest timeout is 30 000 ticks instead of 15 000.
+
 ## 2026-12-18 D99: Software compositor with damage tracking and a 60 Hz vsync gate
 M10 T4 needs layers, damage tracking and vsync. QEMU's GOP framebuffer has no
 vsync interrupt, and the virtio-gpu driver is a userland proof of concept that

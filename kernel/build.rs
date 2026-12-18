@@ -327,6 +327,15 @@ fn main() {
         &[],
     );
     let fs_extern = ("zelqa_fs", fs_rlib.to_string_lossy().into_owned());
+    let input_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "zelqa_input",
+        &root.join("crates/zelqa-input/src/lib.rs"),
+        &[],
+    );
+    let input_extern = ("zelqa_input", input_rlib.to_string_lossy().into_owned());
 
     // C allocator shim: a static library with the C ABI for zelqa-alloc.
     let shim_src = root.join("userland/libc/src/alloc_shim.rs");
@@ -416,6 +425,7 @@ fn main() {
             rt_extern.clone(),
             virtio_extern.clone(),
             virtio_pci_extern.clone(),
+            input_extern.clone(),
         ],
     );
     let shell = build_bin(

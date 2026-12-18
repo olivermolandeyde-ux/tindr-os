@@ -3,21 +3,23 @@
 //!
 //! Uses the shared `zelqa_virtio_pci` framework. The driver opens the virtio
 //! keyboard and mouse functions (both 1af4:1052, told apart by EV_BITS for
-//! EV_REL), sets up one event queue per device with eight 8-byte event
-//! buffers, announces readiness, verifies key code 30 (KEY_A) and relative X
+//! EV_REL), sets up one event queue per device with up to sixteen 8-byte event
+//! buffers, translates keyboard events through the Norwegian bokmål layout in
+//! `zelqa-input`, verifies the letters a, ø, æ, å and Æ plus relative X
 //! movement (code 0), and reports `driver-input-ok`.
 #![no_std]
 #![no_main]
 
 use core::ptr::read_volatile;
+use zelqa_input::{EventKind, KeyOut, Keyboard, Layout};
 use zelqa_virtio::Buffer;
 use zelqa_virtio_pci::{Queue, VirtioPci, alloc_dma, rd8, wr8};
 
 const EVENT_BYTES: u32 = 8;
-const EVENT_BUFFERS: usize = 8;
+/// Enough buffers for a short burst of key events to wait while the driver is descheduled.
+const EVENT_BUFFERS: usize = 16;
 const EV_KEY: u16 = 1;
 const EV_REL: u16 = 2;
-const KEY_A: u16 = 30;
 const REL_X: u16 = 0;
 
 struct Input {
@@ -30,10 +32,11 @@ struct Input {
 
 impl Input {
     fn next_event(&mut self) -> Option<(u16, u16, u32)> {
-        let used = self
-            .dev
-            .wait_used(&mut self.queue, self.gate, 20_000_000)
-            .ok()?;
+        // Poll the used ring instead of sleeping on the IRQ gate: a short wait
+        // timeout returns control so the driver retries after yielding, and a
+        // coalesced or dropped gate wake-up cannot stall it.
+        let _ = self.gate;
+        let used = self.dev.wait_used(&mut self.queue, None, 1024).ok()?;
         let offset = usize::from(used.id) * EVENT_BYTES as usize;
         if offset + EVENT_BYTES as usize > 4096 {
             return None;
@@ -82,7 +85,7 @@ fn setup_device(handle: u64) -> Result<(Input, bool), &'static str> {
         rx_va,
         rx_pa,
     };
-    for i in 0..EVENT_BUFFERS {
+    for i in 0..usize::from(input.queue.size).min(EVENT_BUFFERS) {
         input
             .queue
             .queue
@@ -145,25 +148,35 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
     };
     zelqa_rt::say("driver-input-ready\n");
-    // Wait on the keyboard interrupt gate until KEY_A is pressed, then wait
-    // on the mouse interrupt gate for relative X movement.
-    let mut key_ok = false;
-    while !key_ok {
+    // Wait on the keyboard interrupt gate until the Norwegian letters
+    // a, ø, æ, å and Æ (Shift + æ) arrive, then wait on the mouse interrupt
+    // gate for relative X movement.
+    let mut keys = Keyboard::new(Layout::Norwegian);
+    let expected = ['a', 'ø', 'æ', 'å', 'Æ'];
+    let mut matched = 0usize;
+    while matched < expected.len() {
+        // A wait timeout is normal between injected keys: yield and retry.
         let Some((kind, code, value)) = keyboard.next_event() else {
-            loop {
-                zelqa_rt::yield_now();
-            }
+            zelqa_rt::yield_now();
+            continue;
         };
-        if kind == EV_KEY && code == KEY_A && value == 1 {
-            key_ok = true;
+        if kind != EV_KEY {
+            continue;
+        }
+        let Some(kind) = EventKind::from_evdev(value) else {
+            continue;
+        };
+        if let Some(KeyOut::Char(c)) = keys.handle(code, kind)
+            && c == expected[matched]
+        {
+            matched += 1;
         }
     }
     let mut mouse_ok = false;
     while !mouse_ok {
         let Some((kind, code, value)) = mouse.next_event() else {
-            loop {
-                zelqa_rt::yield_now();
-            }
+            zelqa_rt::yield_now();
+            continue;
         };
         if kind == EV_REL && code == REL_X && value != 0 {
             mouse_ok = true;

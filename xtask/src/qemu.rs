@@ -97,24 +97,36 @@ enum Event {
     Closed,
 }
 
-/// Injects a key press/release and a relative mouse movement through QMP.
+/// Sends one key press or release with a small gap so the guest queue drains.
+fn inject_key(q: &mut crate::qmp::Qmp, key: &str, down: bool) {
+    let arg = format!(
+        r#"{{"events":[{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"{key}"}}}}}}]}}"#
+    );
+    if let Err(e) = q.execute("input-send-event", Some(&arg)) {
+        eprintln!("driver-input: {e}");
+    }
+    // Several keys can be in flight in the guest queue; give the driver time
+    // to drain each one before the next arrives.
+    std::thread::sleep(Duration::from_millis(250));
+}
+
+/// Injects Norwegian-layout key presses (a, ø, æ, å and Shift+æ) and a relative
+/// mouse movement through QMP. The physical qcodes are the keys a Norwegian
+/// keyboard labels ø (semicolon), æ (apostrophe) and å (bracket_left).
 fn inject_input(qmp: &Path) {
     for _ in 0..50 {
         let Ok(mut q) = crate::qmp::Qmp::connect(qmp, Duration::from_secs(5)) else {
             std::thread::sleep(Duration::from_millis(100));
             continue;
         };
-        let down =
-            r#"{"events":[{"type":"key","data":{"down":true,"key":{"type":"qcode","data":"a"}}}]}"#;
-        if let Err(e) = q.execute("input-send-event", Some(down)) {
-            eprintln!("driver-input: {e}");
+        for key in ["a", "semicolon", "apostrophe", "bracket_left"] {
+            inject_key(&mut q, key, true);
+            inject_key(&mut q, key, false);
         }
-        std::thread::sleep(Duration::from_millis(80));
-        let up = r#"{"events":[{"type":"key","data":{"down":false,"key":{"type":"qcode","data":"a"}}}]}"#;
-        if let Err(e) = q.execute("input-send-event", Some(up)) {
-            eprintln!("driver-input: {e}");
-        }
-        std::thread::sleep(Duration::from_millis(80));
+        inject_key(&mut q, "shift", true);
+        inject_key(&mut q, "apostrophe", true);
+        inject_key(&mut q, "apostrophe", false);
+        inject_key(&mut q, "shift", false);
         let rel = r#"{"events":[{"type":"rel","data":{"axis":"x","value":17}}]}"#;
         if let Err(e) = q.execute("input-send-event", Some(rel)) {
             eprintln!("driver-input: {e}");

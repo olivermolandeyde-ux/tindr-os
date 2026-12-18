@@ -562,3 +562,22 @@
   i et eget lag og komponerer det via delvis skade (D99).
 - `ZELQA_BLESS=1 cargo xtask check` OK. QEMU gylne bilder PASS: `gfx` x86-64
   9.22 s, AArch64 12.99 s; `boot-screen` x86-64 14.05 s, AArch64 17.89 s.
+
+## 2026-12-18 M10 T5 Norsk tastaturoppsett
+- Ny `no_std`-kasse `crates/zelqa-input` (D100): evdev-koder, `Layout::Norwegian`,
+  `EventKind` (Release/Press/Repeat), `Modifiers`, `KeyOut`, `char_for` og
+  tilstandsmaskinen `Keyboard`. æ, ø og å ligger på fysisk `KEY_APOSTROPHE`,
+  `KEY_SEMICOLON` og `KEY_LEFTBRACE`; store bokstaver, AltGr-symboler,
+  kontrolltaster og tastaturblokk er med. Fem vertstester, inkl. 301 koder × 8
+  modifikasjonskombinasjoner uten panikk.
+- `virtio-input.elf` oversetter nå tastaturhendelser gjennom `Keyboard` og
+  verifiserer `a ø æ å Æ` (Shift+æ) pluss relativ musebevegelse (EV_REL X).
+  QMP-injeksjonen sender de fysiske tastene a, semicolon, apostrophe,
+  bracket_left, Shift+apostrophe med 250 ms mellomrom. Driveren poller used-ring
+  med kort yield istedenfor å vente blokkerende på IRQ-gaten når køen er tom.
+- Feil funnet underveis: AArch64 TCG mistet de siste tastehendelsene når de kom
+  raskere enn gjesten drakk køen, og `wait_used` med 20 ms-frist parkerte
+  driveren for alltid i en yield-løkke når fristen gikk ut. Begge er rettet;
+  `driver-input` har fått 30 000 ticks frist på gjesten for ARM TCG.
+- `cargo xtask check` OK; QEMU `driver-input` PASS x86-64 16.89 s og AArch64
+  20.70 s. Neste: M10 T6 HiDPI-skalering.

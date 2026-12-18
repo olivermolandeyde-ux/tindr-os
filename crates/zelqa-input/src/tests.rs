@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Host tests for the Norwegian keyboard layout and keyboard state machine.
+
+use super::evdev::*;
+use super::*;
+
+fn mods(shift: bool, caps_lock: bool, alt_gr: bool) -> Modifiers {
+    Modifiers {
+        shift,
+        caps_lock,
+        alt_gr,
+        ctrl: false,
+        alt: false,
+    }
+}
+
+fn ch(kb: &mut Keyboard, code: u16) -> Option<char> {
+    match kb.handle(code, EventKind::Press) {
+        Some(KeyOut::Char(c)) => Some(c),
+        other => panic!("expected a character, got {other:?}"),
+    }
+}
+
+#[test]
+fn norwegian_letters_sit_on_the_norwegian_keys() {
+    let l = Layout::Norwegian;
+    let plain = mods(false, false, false);
+    let shifted = mods(true, false, false);
+    assert_eq!(char_for(l, KEY_LEFTBRACE, plain), Some('å'));
+    assert_eq!(char_for(l, KEY_LEFTBRACE, shifted), Some('Å'));
+    assert_eq!(char_for(l, KEY_SEMICOLON, plain), Some('ø'));
+    assert_eq!(char_for(l, KEY_SEMICOLON, shifted), Some('Ø'));
+    assert_eq!(char_for(l, KEY_APOSTROPHE, plain), Some('æ'));
+    assert_eq!(char_for(l, KEY_APOSTROPHE, shifted), Some('Æ'));
+    // Letters on the remaining rows.
+    for (code, lower, upper) in [
+        (KEY_Q, 'q', 'Q'),
+        (KEY_W, 'w', 'W'),
+        (KEY_E, 'e', 'E'),
+        (KEY_R, 'r', 'R'),
+        (KEY_T, 't', 'T'),
+        (KEY_Y, 'y', 'Y'),
+        (KEY_U, 'u', 'U'),
+        (KEY_I, 'i', 'I'),
+        (KEY_O, 'o', 'O'),
+        (KEY_P, 'p', 'P'),
+        (KEY_A, 'a', 'A'),
+        (KEY_S, 's', 'S'),
+        (KEY_D, 'd', 'D'),
+        (KEY_F, 'f', 'F'),
+        (KEY_G, 'g', 'G'),
+        (KEY_H, 'h', 'H'),
+        (KEY_J, 'j', 'J'),
+        (KEY_K, 'k', 'K'),
+        (KEY_L, 'l', 'L'),
+        (KEY_Z, 'z', 'Z'),
+        (KEY_X, 'x', 'X'),
+        (KEY_C, 'c', 'C'),
+        (KEY_V, 'v', 'V'),
+        (KEY_B, 'b', 'B'),
+        (KEY_N, 'n', 'N'),
+        (KEY_M, 'm', 'M'),
+    ] {
+        assert_eq!(char_for(l, code, plain), Some(lower));
+        assert_eq!(char_for(l, code, shifted), Some(upper));
+    }
+}
+
+#[test]
+fn symbols_and_altgr_match_the_norwegian_layout() {
+    let l = Layout::Norwegian;
+    let plain = mods(false, false, false);
+    let shifted = mods(true, false, false);
+    let altgr = mods(false, false, true);
+    for (code, base, up, third) in [
+        (KEY_GRAVE, '|', '§', None),
+        (KEY_1, '1', '!', None),
+        (KEY_2, '2', '"', Some('@')),
+        (KEY_3, '3', '#', Some('£')),
+        (KEY_4, '4', '¤', Some('$')),
+        (KEY_5, '5', '%', None),
+        (KEY_6, '6', '&', None),
+        (KEY_7, '7', '/', Some('{')),
+        (KEY_8, '8', '(', Some('[')),
+        (KEY_9, '9', ')', Some(']')),
+        (KEY_0, '0', '=', Some('}')),
+        (KEY_MINUS, '+', '?', Some('\\')),
+        (KEY_EQUAL, '\\', '`', None),
+        (KEY_RIGHTBRACE, '¨', '^', Some('~')),
+        (KEY_BACKSLASH, '\'', '*', None),
+        (KEY_102ND, '<', '>', Some('|')),
+        (KEY_COMMA, ',', ';', None),
+        (KEY_DOT, '.', ':', None),
+        (KEY_SLASH, '-', '_', None),
+        (KEY_SPACE, ' ', ' ', None),
+    ] {
+        assert_eq!(char_for(l, code, plain), Some(base), "code {code} base");
+        assert_eq!(char_for(l, code, shifted), Some(up), "code {code} shifted");
+        assert_eq!(
+            char_for(l, code, altgr),
+            Some(third.unwrap_or(base)),
+            "code {code} altgr"
+        );
+    }
+}
+
+#[test]
+fn keyboard_state_handles_shift_caps_altgr_and_right_alt() {
+    let mut kb = Keyboard::new(Layout::Norwegian);
+    assert_eq!(kb.layout(), Layout::Norwegian);
+    assert_eq!(kb.modifiers(), Modifiers::default());
+
+    // Both Shift keys: releasing one leaves the other active.
+    assert_eq!(kb.handle(KEY_LEFTSHIFT, EventKind::Press), None);
+    assert_eq!(kb.handle(KEY_RIGHTSHIFT, EventKind::Press), None);
+    assert!(kb.modifiers().shift);
+    assert_eq!(ch(&mut kb, KEY_LEFTBRACE), Some('Å'));
+    assert_eq!(kb.handle(KEY_LEFTSHIFT, EventKind::Release), None);
+    assert!(kb.modifiers().shift);
+    assert_eq!(ch(&mut kb, KEY_SEMICOLON), Some('Ø'));
+    assert_eq!(kb.handle(KEY_RIGHTSHIFT, EventKind::Release), None);
+    assert!(!kb.modifiers().shift);
+    assert_eq!(ch(&mut kb, KEY_SEMICOLON), Some('ø'));
+
+    // Caps Lock toggles on press, not on release or repeat, and flips æ, ø, å.
+    assert_eq!(kb.handle(KEY_CAPSLOCK, EventKind::Press), None);
+    assert!(kb.modifiers().caps_lock);
+    assert_eq!(ch(&mut kb, KEY_A), Some('A'));
+    assert_eq!(ch(&mut kb, KEY_APOSTROPHE), Some('Æ'));
+    assert_eq!(ch(&mut kb, KEY_2), Some('2'));
+    assert_eq!(kb.handle(KEY_CAPSLOCK, EventKind::Repeat), None);
+    assert_eq!(ch(&mut kb, KEY_A), Some('A'));
+    // Caps + Shift gives lowercase letters, as on every desktop.
+    assert_eq!(kb.handle(KEY_LEFTSHIFT, EventKind::Press), None);
+    assert_eq!(ch(&mut kb, KEY_LEFTBRACE), Some('å'));
+    assert_eq!(kb.handle(KEY_CAPSLOCK, EventKind::Press), None);
+    assert_eq!(kb.handle(KEY_CAPSLOCK, EventKind::Release), None);
+    assert!(!kb.modifiers().caps_lock);
+    assert_eq!(ch(&mut kb, KEY_LEFTBRACE), Some('Å'));
+    assert_eq!(kb.handle(KEY_LEFTSHIFT, EventKind::Release), None);
+
+    // Right Alt is AltGr; left Alt is not.
+    assert_eq!(kb.handle(KEY_LEFTALT, EventKind::Press), None);
+    assert!(kb.modifiers().alt);
+    assert!(!kb.modifiers().alt_gr);
+    assert_eq!(ch(&mut kb, KEY_2), Some('2'));
+    assert_eq!(kb.handle(KEY_LEFTALT, EventKind::Release), None);
+    assert_eq!(kb.handle(KEY_RIGHTALT, EventKind::Press), None);
+    assert!(kb.modifiers().alt_gr);
+    assert_eq!(ch(&mut kb, KEY_2), Some('@'));
+    assert_eq!(ch(&mut kb, KEY_8), Some('['));
+    assert_eq!(ch(&mut kb, KEY_MINUS), Some('\\'));
+    assert_eq!(kb.handle(KEY_RIGHTALT, EventKind::Release), None);
+    assert_eq!(ch(&mut kb, KEY_2), Some('2'));
+
+    // Ctrl is tracked for shortcut handling; the character still comes out.
+    assert_eq!(kb.handle(KEY_LEFTCTRL, EventKind::Press), None);
+    assert!(kb.modifiers().ctrl);
+    assert_eq!(ch(&mut kb, KEY_C), Some('c'));
+    assert_eq!(kb.handle(KEY_LEFTCTRL, EventKind::Release), None);
+    assert!(!kb.modifiers().ctrl);
+}
+
+#[test]
+fn control_keys_and_key_repeat_work() {
+    let mut kb = Keyboard::new(Layout::Norwegian);
+    let press = |kb: &mut Keyboard, code| kb.handle(code, EventKind::Press);
+    assert_eq!(press(&mut kb, KEY_ENTER), Some(KeyOut::Enter));
+    assert_eq!(press(&mut kb, KEY_KPENTER), Some(KeyOut::Enter));
+    assert_eq!(press(&mut kb, KEY_BACKSPACE), Some(KeyOut::Backspace));
+    assert_eq!(press(&mut kb, KEY_TAB), Some(KeyOut::Tab));
+    assert_eq!(press(&mut kb, KEY_ESC), Some(KeyOut::Escape));
+    assert_eq!(press(&mut kb, KEY_DELETE), Some(KeyOut::Delete));
+    assert_eq!(press(&mut kb, KEY_INSERT), Some(KeyOut::Insert));
+    assert_eq!(press(&mut kb, KEY_HOME), Some(KeyOut::Home));
+    assert_eq!(press(&mut kb, KEY_END), Some(KeyOut::End));
+    assert_eq!(press(&mut kb, KEY_PAGEUP), Some(KeyOut::PageUp));
+    assert_eq!(press(&mut kb, KEY_PAGEDOWN), Some(KeyOut::PageDown));
+    assert_eq!(press(&mut kb, KEY_LEFT), Some(KeyOut::Left));
+    assert_eq!(press(&mut kb, KEY_RIGHT), Some(KeyOut::Right));
+    assert_eq!(press(&mut kb, KEY_UP), Some(KeyOut::Up));
+    assert_eq!(press(&mut kb, KEY_DOWN), Some(KeyOut::Down));
+    assert_eq!(press(&mut kb, KEY_F1), Some(KeyOut::Function(1)));
+    assert_eq!(press(&mut kb, KEY_F10), Some(KeyOut::Function(10)));
+    assert_eq!(press(&mut kb, KEY_F11), Some(KeyOut::Function(11)));
+    assert_eq!(press(&mut kb, KEY_F12), Some(KeyOut::Function(12)));
+    for (code, c) in [
+        (KEY_KP0, '0'),
+        (KEY_KP1, '1'),
+        (KEY_KP5, '5'),
+        (KEY_KP9, '9'),
+        (KEY_KPDOT, '.'),
+        (KEY_KPMINUS, '-'),
+        (KEY_KPPLUS, '+'),
+        (KEY_KPSLASH, '/'),
+        (KEY_KPASTERISK, '*'),
+    ] {
+        assert_eq!(kb.handle(code, EventKind::Press), Some(KeyOut::Char(c)));
+    }
+
+    // Release produces nothing; repeat repeats the character.
+    assert_eq!(kb.handle(KEY_A, EventKind::Release), None);
+    assert_eq!(kb.handle(KEY_A, EventKind::Repeat), Some(KeyOut::Char('a')));
+    assert_eq!(
+        kb.handle(KEY_APOSTROPHE, EventKind::Repeat),
+        Some(KeyOut::Char('æ'))
+    );
+    assert_eq!(kb.handle(KEY_UNKNOWN, EventKind::Press), None);
+    assert_eq!(kb.handle(KEY_LEFTMETA, EventKind::Press), None);
+    assert_eq!(kb.handle(KEY_LEFTMETA, EventKind::Release), None);
+
+    assert_eq!(EventKind::from_evdev(0), Some(EventKind::Release));
+    assert_eq!(EventKind::from_evdev(1), Some(EventKind::Press));
+    assert_eq!(EventKind::from_evdev(2), Some(EventKind::Repeat));
+    assert_eq!(EventKind::from_evdev(3), None);
+    assert_eq!(EventKind::from_evdev(u32::MAX), None);
+}
+
+const KEY_UNKNOWN: u16 = 999;
+
+#[test]
+fn every_key_code_is_total_and_state_is_deterministic() {
+    // Every evdev code 0..=300 with every shift/caps/altgr combination must
+    // return cleanly (never panic), and repeating a press with the same
+    // modifiers gives the same result.
+    for code in 0..=300u16 {
+        for bits in 0..8u8 {
+            let m = mods(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+            let a = char_for(Layout::Norwegian, code, m);
+            let b = char_for(Layout::Norwegian, code, m);
+            assert_eq!(a, b);
+            if let Some(c) = a {
+                assert!(!c.is_control());
+            }
+        }
+        let mut kb = Keyboard::new(Layout::Norwegian);
+        let a = kb.handle(code, EventKind::Press);
+        let _ = kb.handle(code, EventKind::Release);
+        let mut kb2 = Keyboard::new(Layout::Norwegian);
+        assert_eq!(a, kb2.handle(code, EventKind::Press));
+    }
+}

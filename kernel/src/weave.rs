@@ -1525,8 +1525,12 @@ fn test_done() -> Option<bool> {
         TestKind::M6 => {
             // M7 driver tests include several user processes and disk I/O under TCG.
             // The M8 fs-test also creates 10 000 files on the real virtio disk.
+            // driver-input injects a sequence of keys over QMP, which can cross the
+            // default limit when the AArch64 TCG boot already took most of it.
             let limit = if matches!(crate::test_mode(), Some("fs-test" | "unix")) {
                 600_000
+            } else if crate::test_mode() == Some("driver-input") {
+                30_000
             } else {
                 15000
             };

@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Keyboard translation for ZELQA: evdev key codes to text and control keys.
+//!
+//! The virtio-input driver receives Linux `input-event-codes` key codes. This
+//! crate turns them into [`KeyOut`] values with a layout table; the Norwegian
+//! bokmål layout puts æ, ø and å on the keys where they sit on a Norwegian
+//! keyboard, handles Shift, Caps Lock (including æ, ø and å) and AltGr, and
+//! keeps left/right modifiers separate so releasing one Shift does not clear
+//! the other. No allocation and no `unsafe` code.
+
+#![no_std]
+
+#[cfg(test)]
+extern crate std;
+
+#[cfg(test)]
+mod tests;
+
+/// Linux evdev key codes used by the layout table and the virtio-input driver.
+pub mod evdev {
+    pub const KEY_ESC: u16 = 1;
+    pub const KEY_1: u16 = 2;
+    pub const KEY_2: u16 = 3;
+    pub const KEY_3: u16 = 4;
+    pub const KEY_4: u16 = 5;
+    pub const KEY_5: u16 = 6;
+    pub const KEY_6: u16 = 7;
+    pub const KEY_7: u16 = 8;
+    pub const KEY_8: u16 = 9;
+    pub const KEY_9: u16 = 10;
+    pub const KEY_0: u16 = 11;
+    pub const KEY_MINUS: u16 = 12;
+    pub const KEY_EQUAL: u16 = 13;
+    pub const KEY_BACKSPACE: u16 = 14;
+    pub const KEY_TAB: u16 = 15;
+    pub const KEY_Q: u16 = 16;
+    pub const KEY_W: u16 = 17;
+    pub const KEY_E: u16 = 18;
+    pub const KEY_R: u16 = 19;
+    pub const KEY_T: u16 = 20;
+    pub const KEY_Y: u16 = 21;
+    pub const KEY_U: u16 = 22;
+    pub const KEY_I: u16 = 23;
+    pub const KEY_O: u16 = 24;
+    pub const KEY_P: u16 = 25;
+    pub const KEY_LEFTBRACE: u16 = 26;
+    pub const KEY_RIGHTBRACE: u16 = 27;
+    pub const KEY_ENTER: u16 = 28;
+    pub const KEY_LEFTCTRL: u16 = 29;
+    pub const KEY_A: u16 = 30;
+    pub const KEY_S: u16 = 31;
+    pub const KEY_D: u16 = 32;
+    pub const KEY_F: u16 = 33;
+    pub const KEY_G: u16 = 34;
+    pub const KEY_H: u16 = 35;
+    pub const KEY_J: u16 = 36;
+    pub const KEY_K: u16 = 37;
+    pub const KEY_L: u16 = 38;
+    pub const KEY_SEMICOLON: u16 = 39;
+    pub const KEY_APOSTROPHE: u16 = 40;
+    pub const KEY_GRAVE: u16 = 41;
+    pub const KEY_LEFTSHIFT: u16 = 42;
+    pub const KEY_BACKSLASH: u16 = 43;
+    pub const KEY_Z: u16 = 44;
+    pub const KEY_X: u16 = 45;
+    pub const KEY_C: u16 = 46;
+    pub const KEY_V: u16 = 47;
+    pub const KEY_B: u16 = 48;
+    pub const KEY_N: u16 = 49;
+    pub const KEY_M: u16 = 50;
+    pub const KEY_COMMA: u16 = 51;
+    pub const KEY_DOT: u16 = 52;
+    pub const KEY_SLASH: u16 = 53;
+    pub const KEY_RIGHTSHIFT: u16 = 54;
+    pub const KEY_KPASTERISK: u16 = 55;
+    pub const KEY_LEFTALT: u16 = 56;
+    pub const KEY_SPACE: u16 = 57;
+    pub const KEY_CAPSLOCK: u16 = 58;
+    pub const KEY_F1: u16 = 59;
+    pub const KEY_F10: u16 = 68;
+    pub const KEY_F11: u16 = 87;
+    pub const KEY_F12: u16 = 88;
+    pub const KEY_KP7: u16 = 71;
+    pub const KEY_KP8: u16 = 72;
+    pub const KEY_KP9: u16 = 73;
+    pub const KEY_KPMINUS: u16 = 74;
+    pub const KEY_KP4: u16 = 75;
+    pub const KEY_KP5: u16 = 76;
+    pub const KEY_KP6: u16 = 77;
+    pub const KEY_KPPLUS: u16 = 78;
+    pub const KEY_KP1: u16 = 79;
+    pub const KEY_KP2: u16 = 80;
+    pub const KEY_KP3: u16 = 81;
+    pub const KEY_KP0: u16 = 82;
+    pub const KEY_KPDOT: u16 = 83;
+    pub const KEY_102ND: u16 = 86;
+    pub const KEY_KPENTER: u16 = 96;
+    pub const KEY_RIGHTCTRL: u16 = 97;
+    pub const KEY_KPSLASH: u16 = 98;
+    pub const KEY_RIGHTALT: u16 = 100;
+    pub const KEY_HOME: u16 = 102;
+    pub const KEY_UP: u16 = 103;
+    pub const KEY_PAGEUP: u16 = 104;
+    pub const KEY_LEFT: u16 = 105;
+    pub const KEY_RIGHT: u16 = 106;
+    pub const KEY_END: u16 = 107;
+    pub const KEY_DOWN: u16 = 108;
+    pub const KEY_PAGEDOWN: u16 = 109;
+    pub const KEY_INSERT: u16 = 110;
+    pub const KEY_DELETE: u16 = 111;
+    pub const KEY_LEFTMETA: u16 = 125;
+    pub const KEY_RIGHTMETA: u16 = 126;
+}
+
+/// The layouts ZELQA translates from evdev codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// Norwegian bokmål (ISO): æ on the apostrophe key, ø on semicolon, å on
+    /// the left-bracket key, plus AltGr symbols such as @, £, $ and braces.
+    Norwegian,
+}
+
+/// What happened to a key, as reported by virtio-input's `value` field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventKind {
+    Release,
+    Press,
+    Repeat,
+}
+
+impl EventKind {
+    /// `0` = release, `1` = press, `2` = repeat; other values are ignored.
+    pub fn from_evdev(value: u32) -> Option<Self> {
+        match value {
+            0 => Some(EventKind::Release),
+            1 => Some(EventKind::Press),
+            2 => Some(EventKind::Repeat),
+            _ => None,
+        }
+    }
+}
+
+/// Effective modifiers at the moment a key is handled.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub shift: bool,
+    pub caps_lock: bool,
+    /// Right Alt (AltGr on a Norwegian keyboard).
+    pub alt_gr: bool,
+    pub ctrl: bool,
+    /// Left Alt only; it is not AltGr.
+    pub alt: bool,
+}
+
+/// The result of handling one key event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyOut {
+    /// A printable character, including `' '` for the space bar and the
+    /// Norwegian letters æ/ø/å.
+    Char(char),
+    Enter,
+    Backspace,
+    Tab,
+    Escape,
+    Delete,
+    Insert,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Left,
+    Right,
+    Up,
+    Down,
+    /// Function key number 1..=12.
+    Function(u8),
+}
+
+/// Base/shifted characters and an optional AltGr character for a key code.
+/// The table follows the Norwegian bokmål layout used on ISO keyboards.
+fn key_chars(code: u16) -> Option<(char, char, Option<char>)> {
+    use evdev::*;
+    Some(match code {
+        // Row above the letters: | 1 2 3 4 5 6 7 8 9 0 + \
+        KEY_GRAVE => ('|', '§', None),
+        KEY_1 => ('1', '!', None),
+        KEY_2 => ('2', '"', Some('@')),
+        KEY_3 => ('3', '#', Some('£')),
+        KEY_4 => ('4', '¤', Some('$')),
+        KEY_5 => ('5', '%', None),
+        KEY_6 => ('6', '&', None),
+        KEY_7 => ('7', '/', Some('{')),
+        KEY_8 => ('8', '(', Some('[')),
+        KEY_9 => ('9', ')', Some(']')),
+        KEY_0 => ('0', '=', Some('}')),
+        KEY_MINUS => ('+', '?', Some('\\')),
+        KEY_EQUAL => ('\\', '`', None),
+        // QWERTY row with å and the diaeresis/circumflex key.
+        KEY_Q => ('q', 'Q', None),
+        KEY_W => ('w', 'W', None),
+        KEY_E => ('e', 'E', None),
+        KEY_R => ('r', 'R', None),
+        KEY_T => ('t', 'T', None),
+        KEY_Y => ('y', 'Y', None),
+        KEY_U => ('u', 'U', None),
+        KEY_I => ('i', 'I', None),
+        KEY_O => ('o', 'O', None),
+        KEY_P => ('p', 'P', None),
+        KEY_LEFTBRACE => ('å', 'Å', None),
+        KEY_RIGHTBRACE => ('¨', '^', Some('~')),
+        // Home row with ø and æ, and the apostrophe key right of æ.
+        KEY_A => ('a', 'A', None),
+        KEY_S => ('s', 'S', None),
+        KEY_D => ('d', 'D', None),
+        KEY_F => ('f', 'F', None),
+        KEY_G => ('g', 'G', None),
+        KEY_H => ('h', 'H', None),
+        KEY_J => ('j', 'J', None),
+        KEY_K => ('k', 'K', None),
+        KEY_L => ('l', 'L', None),
+        KEY_SEMICOLON => ('ø', 'Ø', None),
+        KEY_APOSTROPHE => ('æ', 'Æ', None),
+        KEY_BACKSLASH => ('\'', '*', None),
+        // Bottom row with the ISO key left of Z.
+        KEY_102ND => ('<', '>', Some('|')),
+        KEY_Z => ('z', 'Z', None),
+        KEY_X => ('x', 'X', None),
+        KEY_C => ('c', 'C', None),
+        KEY_V => ('v', 'V', None),
+        KEY_B => ('b', 'B', None),
+        KEY_N => ('n', 'N', None),
+        KEY_M => ('m', 'M', None),
+        KEY_COMMA => (',', ';', None),
+        KEY_DOT => ('.', ':', None),
+        KEY_SLASH => ('-', '_', None),
+        KEY_SPACE => (' ', ' ', None),
+        // Numeric keypad.
+        KEY_KP0 => ('0', '0', None),
+        KEY_KP1 => ('1', '1', None),
+        KEY_KP2 => ('2', '2', None),
+        KEY_KP3 => ('3', '3', None),
+        KEY_KP4 => ('4', '4', None),
+        KEY_KP5 => ('5', '5', None),
+        KEY_KP6 => ('6', '6', None),
+        KEY_KP7 => ('7', '7', None),
+        KEY_KP8 => ('8', '8', None),
+        KEY_KP9 => ('9', '9', None),
+        KEY_KPDOT => ('.', '.', None),
+        KEY_KPMINUS => ('-', '-', None),
+        KEY_KPPLUS => ('+', '+', None),
+        KEY_KPSLASH => ('/', '/', None),
+        KEY_KPASTERISK => ('*', '*', None),
+        _ => return None,
+    })
+}
+
+/// Translates a printable key code with the given modifiers, without any
+/// keyboard state. Returns `None` for control/modifier keys.
+pub fn char_for(layout: Layout, code: u16, mods: Modifiers) -> Option<char> {
+    match layout {
+        Layout::Norwegian => {}
+    }
+    let (base, shifted, altgr) = key_chars(code)?;
+    if mods.alt_gr
+        && let Some(c) = altgr
+    {
+        return Some(c);
+    }
+    if mods.caps_lock && base.is_alphabetic() {
+        // Caps Lock reverses the Shift choice for letters, including æ, ø and å.
+        Some(if mods.shift { base } else { shifted })
+    } else {
+        Some(if mods.shift { shifted } else { base })
+    }
+}
+
+/// Stateful keyboard translator. Left and right modifiers are tracked
+/// separately; Caps Lock toggles on press only; key repeat produces the same
+/// output as the original press without toggling anything.
+#[derive(Debug, Clone)]
+pub struct Keyboard {
+    layout: Layout,
+    shift_l: bool,
+    shift_r: bool,
+    ctrl_l: bool,
+    ctrl_r: bool,
+    alt_l: bool,
+    alt_r: bool,
+    caps_lock: bool,
+}
+
+impl Keyboard {
+    pub fn new(layout: Layout) -> Self {
+        Keyboard {
+            layout,
+            shift_l: false,
+            shift_r: false,
+            ctrl_l: false,
+            ctrl_r: false,
+            alt_l: false,
+            alt_r: false,
+            caps_lock: false,
+        }
+    }
+
+    pub fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    pub fn modifiers(&self) -> Modifiers {
+        Modifiers {
+            shift: self.shift_l || self.shift_r,
+            caps_lock: self.caps_lock,
+            alt_gr: self.alt_r,
+            ctrl: self.ctrl_l || self.ctrl_r,
+            alt: self.alt_l,
+        }
+    }
+
+    /// Handles one evdev key event. Returns `None` for releases, modifier
+    /// changes and keys the layout does not use.
+    pub fn handle(&mut self, code: u16, kind: EventKind) -> Option<KeyOut> {
+        use evdev::*;
+        match code {
+            KEY_CAPSLOCK => {
+                if kind == EventKind::Press {
+                    self.caps_lock = !self.caps_lock;
+                }
+                return None;
+            }
+            KEY_LEFTSHIFT | KEY_RIGHTSHIFT | KEY_LEFTCTRL | KEY_RIGHTCTRL | KEY_LEFTALT
+            | KEY_RIGHTALT | KEY_LEFTMETA | KEY_RIGHTMETA => {
+                if kind != EventKind::Repeat {
+                    let down = kind == EventKind::Press;
+                    match code {
+                        KEY_LEFTSHIFT => self.shift_l = down,
+                        KEY_RIGHTSHIFT => self.shift_r = down,
+                        KEY_LEFTCTRL => self.ctrl_l = down,
+                        KEY_RIGHTCTRL => self.ctrl_r = down,
+                        KEY_LEFTALT => self.alt_l = down,
+                        KEY_RIGHTALT => self.alt_r = down,
+                        _ => {} // Meta keys are recorded only as "not a character".
+                    }
+                }
+                return None;
+            }
+            _ => {}
+        }
+        if kind == EventKind::Release {
+            return None;
+        }
+        match code {
+            KEY_ENTER | KEY_KPENTER => return Some(KeyOut::Enter),
+            KEY_BACKSPACE => return Some(KeyOut::Backspace),
+            KEY_TAB => return Some(KeyOut::Tab),
+            KEY_ESC => return Some(KeyOut::Escape),
+            KEY_DELETE => return Some(KeyOut::Delete),
+            KEY_INSERT => return Some(KeyOut::Insert),
+            KEY_HOME => return Some(KeyOut::Home),
+            KEY_END => return Some(KeyOut::End),
+            KEY_PAGEUP => return Some(KeyOut::PageUp),
+            KEY_PAGEDOWN => return Some(KeyOut::PageDown),
+            KEY_LEFT => return Some(KeyOut::Left),
+            KEY_RIGHT => return Some(KeyOut::Right),
+            KEY_UP => return Some(KeyOut::Up),
+            KEY_DOWN => return Some(KeyOut::Down),
+            KEY_F1..=KEY_F10 => return Some(KeyOut::Function((code - KEY_F1 + 1) as u8)),
+            KEY_F11 => return Some(KeyOut::Function(11)),
+            KEY_F12 => return Some(KeyOut::Function(12)),
+            _ => {}
+        }
+        char_for(self.layout, code, self.modifiers()).map(KeyOut::Char)
+    }
+}
