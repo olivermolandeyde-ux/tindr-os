@@ -1100,8 +1100,16 @@ fn run_pipeline(segments: &[Vec<String>], gate: u64) -> Result<i32, ()> {
             let task_id = u32::from_le_bytes([ev[0], ev[1], ev[2], ev[3]]) as u64;
             let kind = u32::from_le_bytes([ev[4], ev[5], ev[6], ev[7]]);
             let status = u32::from_le_bytes([ev[12], ev[13], ev[14], ev[15]]) as i32;
-            if let Some(idx) = pids.iter().position(|&(p, _)| p == task_id)
-                && !reaped[idx]
+            // A child that exits before the next stage is spawned frees its
+            // Task slot, so a later stage can get the same Task id. Match the
+            // event to the first *unreaped* stage with that id: events for a
+            // reused slot are queued in spawn order, so this keeps stages
+            // aligned. Matching only by id used to leave the shell waiting
+            // forever for an event that had already been consumed.
+            if let Some(idx) = pids
+                .iter()
+                .enumerate()
+                .position(|(i, &(p, _))| p == task_id && !reaped[i])
             {
                 reaped[idx] = true;
                 statuses[idx] = if kind == 1 { status } else { 255 };

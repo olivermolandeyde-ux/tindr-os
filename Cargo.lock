@@ -161,6 +161,10 @@ name = "zelqa-manifest"
 version = "0.0.1"
 
 [[package]]
+name = "zelqa-net"
+version = "0.0.1"
+
+[[package]]
 name = "zelqa-paging"
 version = "0.0.1"
 

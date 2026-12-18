@@ -647,3 +647,22 @@
   deterministisk render, 4000 fuzz-skritt). `cargo xtask check` OK;
   `desktop` PASS x86-64 6.43 s / AArch64 10.53 s. M12-rapport skrevet.
   Neste: M13 nettverk, eller uavhengig vurdering og full suite først.
+
+## 2026-12-18 M13 start og M9-pipelinehenget rettet
+- Skrev `docs/milestones/m13.md` (T1–T12) og startet `crates/zelqa-net`
+  (`no_std`): `addr` (Mac/IPv4/IPv6/SocketAddr, RFC 5952-tekst inkl.
+  IPv4-mapped, sjekksum og pseudo-headere), `eth`, `arp` med cache, `ipv4`
+  (fragmenter avvises), `ipv6` (utvidelseshoder), `icmp` echo v4/v6, `udp`,
+  `dhcp` (DISCOVER/OFFER/REQUEST/ACK, NAK, T1/T2-fornyelse og utløp) og
+  `dns` (navnkoding, komprimerte svar med løkkevakt, A/AAAA/CNAME). 16
+  vertstester inkl. deterministisk fuzz og mutasjonstesting er grønne.
+- Full x86-64-suite nådde 64 PASS uten FAIL og stoppet deretter i `unix`
+  etter 73 barn (samme sted som tidligere på AArch64 etter 76 barn).
+  Diagnostikk med TaskEvent-trace viste at to steg i en pipeline kan få
+  samme Task-id: når første steg avslutter før neste steg startes, gjenbrukes
+  Task-plassen, og begge exit-hendelsene har samme id. Skallet matchet begge
+  til første pid og ventet på et tomt Gate (D104). Rettet i
+  `userland/shell/main.rs` ved å matche første ikke-hentede steg med id-en;
+  hendelser for gjenbrukt plass kommer i spawn-rekkefølge. Verifisert med
+  `unix` PASS 4/4 x86-64 og 2/2 AArch64 og `cargo xtask check` OK. Ny full
+  suite på begge arkitekturer gjenstår før M10–M12 lukkes.

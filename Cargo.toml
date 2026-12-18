@@ -10,6 +10,7 @@ members = [
     "crates/zelqa-font",
     "crates/zelqa-gfx",
     "crates/zelqa-input",
+    "crates/zelqa-net",
     "crates/zelqa-ui",
     "crates/zelqa-desktop",
     "crates/zelqa-png",

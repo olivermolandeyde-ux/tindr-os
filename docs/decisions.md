@@ -1241,6 +1241,21 @@ Known limits: pipelines of more than four children can fill a supervisor
 Gate's four-event queue; files have a 256 KiB ceiling; middle pipeline-stage
 redirection is rejected rather than ignored.
 
+## 2026-12-18 D104: Shell supervisor-event matching with reused Task ids
+The M9 `unix` test sometimes hung in a pipeline after a child exited. A
+trace showed why: when the first stage of a pipeline exits before the next
+stage is spawned, `create_task` reuses its Task slot, so two stages of the
+same pipeline have the same Task id. Their exit events both carry that id.
+The shell looked up the event by id and skipped an already-reaped entry,
+so the second event was dropped and the shell waited forever on an empty
+Gate. Fix in `userland/shell`: match an event to the first unreaped stage
+with that id. Events for a reused slot are queued in spawn order (a slot
+can only be reused after its earlier Task ended), so arrival order keeps
+stages aligned. Verified with 4/4 x86-64 and 2/2 AArch64 `unix` runs. A
+kernel-side generation id in `TaskEvent` would be the general fix; the
+shell is the only consumer that spawns several children and matches events
+by id, so it stays a shell change for now.
+
 ## 2026-12-18 D103: M11/M12 UI toolkit in Rust until Varde starts
 D94 makes Varde the language for the UI toolkit, desktop and apps, but Varde
 stays parked until after M22. The roadmap still needs M11 (UI toolkit) and M12
