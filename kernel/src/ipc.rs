@@ -2302,13 +2302,16 @@ pub fn syscall(weave: u32, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u
         Outcome::Spawn(born, task_id) => match crate::weave::spawn_born(&born) {
             Ok(_) => Outcome::Done(task_id),
             Err(_) => {
-                // No Weave was created: drop the supervisor reference and free the slot.
+                // No Weave was created: drop the supervisor reference, close any
+                // inherited pipe ends and queue the address space for reaping.
                 let mut w = IPC.lock();
-                let supervisor = w.tasks[task_id as usize].supervisor.take();
-                w.tasks[task_id as usize].live = false;
+                let tid = task_id as u32;
+                let supervisor = w.tasks[tid as usize].supervisor.take();
                 if let Some(gid) = supervisor {
                     release(&mut w, ObjectKind::Gate, gid);
                 }
+                crate::unix::pipe_on_task_end(tid);
+                abandon_task(&mut w, tid);
                 Outcome::Done(ERR_NOMEM)
             }
         },

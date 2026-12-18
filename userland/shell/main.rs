@@ -971,6 +971,32 @@ fn spawn_child(gate: u64, args: &[String], stdin_id: u64, stdout_id: u64) -> u64
     zelqa_rt::spawn_cmd(CHILD_PROGRAM, gate, &cmd, stdin_id, stdout_id)
 }
 
+/// Closes a failed pipeline's pipes and reaps the children already spawned.
+fn cleanup_pipeline(
+    gate: u64,
+    inter: &[u64],
+    file_inputs: &[(u64, Vec<u8>)],
+    out_capture: &Option<(u64, String, bool)>,
+    pids: &[u64],
+) {
+    for id in inter {
+        let _ = zelqa_rt::pipe_close(*id, false);
+        let _ = zelqa_rt::pipe_close(*id, true);
+    }
+    for (id, _) in file_inputs {
+        let _ = zelqa_rt::pipe_close(*id, false);
+        let _ = zelqa_rt::pipe_close(*id, true);
+    }
+    if let Some((id, _, _)) = out_capture {
+        let _ = zelqa_rt::pipe_close(*id, false);
+        let _ = zelqa_rt::pipe_close(*id, true);
+    }
+    for _ in pids {
+        let mut ev = [0u8; 32];
+        let _ = zelqa_rt::recv(gate, &mut ev);
+    }
+}
+
 /// Runs one pipeline: each stage is its own Task; pipes connect the stages.
 fn run_pipeline(segments: &[Vec<String>], gate: u64) -> Result<i32, ()> {
     let mut stages = Vec::new();
@@ -987,93 +1013,102 @@ fn run_pipeline(segments: &[Vec<String>], gate: u64) -> Result<i32, ()> {
         }
     }
     let mut inter: Vec<u64> = Vec::new();
-    for _ in 0..n.saturating_sub(1) {
-        let id = zelqa_rt::pipe_create();
-        if is_err(id) {
-            return Err(());
-        }
-        inter.push(id);
-    }
     let mut file_inputs: Vec<(u64, Vec<u8>)> = Vec::new();
     let mut out_capture: Option<(u64, String, bool)> = None;
     let mut pids: Vec<u64> = Vec::new();
-    for (i, st) in stages.iter().enumerate() {
-        let stdin_id = if i > 0 {
-            inter[i - 1]
-        } else if let Some(path) = &st.in_file {
-            let data = fs_readpath(path).map_err(|_| ())?;
+    let result = (|| -> Result<i32, ()> {
+        for _ in 0..n.saturating_sub(1) {
             let id = zelqa_rt::pipe_create();
             if is_err(id) {
                 return Err(());
             }
-            file_inputs.push((id, data));
-            id
-        } else {
-            0
-        };
-        let stdout_id = if i + 1 < n {
-            inter[i]
-        } else if let Some((path, append)) = &st.out_file {
-            let id = zelqa_rt::pipe_create();
-            if is_err(id) {
+            inter.push(id);
+        }
+        for (i, st) in stages.iter().enumerate() {
+            let stdin_id = if i > 0 {
+                inter[i - 1]
+            } else if let Some(path) = &st.in_file {
+                let data = fs_readpath(path).map_err(|_| ())?;
+                let id = zelqa_rt::pipe_create();
+                if is_err(id) {
+                    return Err(());
+                }
+                file_inputs.push((id, data));
+                id
+            } else {
+                0
+            };
+            let stdout_id = if i + 1 < n {
+                inter[i]
+            } else if let Some((path, append)) = &st.out_file {
+                let id = zelqa_rt::pipe_create();
+                if is_err(id) {
+                    return Err(());
+                }
+                out_capture = Some((id, path.clone(), *append));
+                id
+            } else {
+                0
+            };
+            let pid = spawn_child(gate, &st.args, stdin_id, stdout_id);
+            if is_err(pid) {
                 return Err(());
             }
-            out_capture = Some((id, path.clone(), *append));
-            id
-        } else {
-            0
-        };
-        let pid = spawn_child(gate, &st.args, stdin_id, stdout_id);
-        if is_err(pid) {
+            pids.push(pid);
+            if i == 0 && st.in_file.is_some() {
+                let _ = zelqa_rt::pipe_close(stdin_id, false);
+            }
+            if i + 1 == n && st.out_file.is_some() {
+                let _ = zelqa_rt::pipe_close(stdout_id, true);
+            }
+        }
+        // The shell keeps no copy of the pipes between stages.
+        for id in &inter {
+            let _ = zelqa_rt::pipe_close(*id, false);
+            let _ = zelqa_rt::pipe_close(*id, true);
+        }
+        for (id, data) in &file_inputs {
+            if !write_out(*id, data) {
+                return Err(());
+            }
+            if is_err(zelqa_rt::pipe_close(*id, true)) {
+                return Err(());
+            }
+        }
+        if let Some((id, path, append)) = out_capture.take() {
+            let data = drain_pipe(id);
+            let _ = zelqa_rt::pipe_close(id, false);
+            write_file(&path, &data, append)?;
+        }
+        let mut statuses = vec![0i32; n];
+        let mut seen = vec![false; n];
+        let mut remaining = n;
+        while remaining > 0 {
+            let mut ev = [0u8; 32];
+            let r = zelqa_rt::recv(gate, &mut ev);
+            if r != 32 {
+                return Err(());
+            }
+            let task_id = u32::from_le_bytes([ev[0], ev[1], ev[2], ev[3]]) as u64;
+            let kind = u32::from_le_bytes([ev[4], ev[5], ev[6], ev[7]]);
+            let status = u32::from_le_bytes([ev[12], ev[13], ev[14], ev[15]]) as i32;
+            if let Some(idx) = pids.iter().position(|&p| p == task_id)
+                && !seen[idx]
+            {
+                seen[idx] = true;
+                statuses[idx] = if kind == 1 { status } else { 255 };
+                remaining -= 1;
+            }
+        }
+        if statuses.iter().any(|&s| s == 255) {
             return Err(());
         }
-        pids.push(pid);
-        if i == 0 && st.in_file.is_some() {
-            let _ = zelqa_rt::pipe_close(stdin_id, false);
-        }
-        if i + 1 == n && st.out_file.is_some() {
-            let _ = zelqa_rt::pipe_close(stdout_id, true);
-        }
+        Ok(statuses[n - 1])
+    })();
+    if result.is_err() {
+        cleanup_pipeline(gate, &inter, &file_inputs, &out_capture, &pids);
     }
-    // The shell keeps no copy of the pipes between stages.
-    for id in &inter {
-        let _ = zelqa_rt::pipe_close(*id, false);
-        let _ = zelqa_rt::pipe_close(*id, true);
-    }
-    for (id, data) in &file_inputs {
-        if !write_out(*id, data) {
-            return Err(());
-        }
-        if is_err(zelqa_rt::pipe_close(*id, true)) {
-            return Err(());
-        }
-    }
-    if let Some((id, path, append)) = out_capture.take() {
-        let data = drain_pipe(id);
-        let _ = zelqa_rt::pipe_close(id, false);
-        write_file(&path, &data, append)?;
-    }
-    let mut statuses = vec![0i32; n];
-    let mut seen = vec![false; n];
-    let mut remaining = n;
-    while remaining > 0 {
-        let mut ev = [0u8; 32];
-        let r = zelqa_rt::recv(gate, &mut ev);
-        if r != 32 {
-            return Err(());
-        }
-        let task_id = u32::from_le_bytes([ev[0], ev[1], ev[2], ev[3]]) as u64;
-        let kind = u32::from_le_bytes([ev[4], ev[5], ev[6], ev[7]]);
-        let status = u32::from_le_bytes([ev[12], ev[13], ev[14], ev[15]]) as i32;
-        if let Some(idx) = pids.iter().position(|&p| p == task_id)
-            && !seen[idx]
-        {
-            seen[idx] = true;
-            statuses[idx] = if kind == 1 { status } else { 255 };
-            remaining -= 1;
-        }
-    }
-    Ok(statuses[n - 1])
+    result
 }
 
 fn run_line(line: &str, gate: u64, vars: &[(String, String)], last: i32) -> Result<i32, ()> {

@@ -109,3 +109,8 @@ grep -q 0 /true.txt
 false
 echo "$?" > /false.txt
 grep -q 1 /false.txt
+wc -l /uniq.txt > /uniq.count
+grep -q 3 /uniq.count
+grep -q beta /uniq.txt
+grep -q 3 /wordcount.txt
+grep -q 6 /bytes.txt

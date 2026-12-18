@@ -417,7 +417,10 @@ pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
                 Ok(p) => p,
                 Err(rc) => return rc,
             };
-            let data = match copy_in(a2, a3.min(MAX_IO)) {
+            if a3 > MAX_IO {
+                return ERR_TOO_BIG;
+            }
+            let data = match copy_in(a2, a3) {
                 Ok(d) => d,
                 Err(rc) => return rc,
             };
