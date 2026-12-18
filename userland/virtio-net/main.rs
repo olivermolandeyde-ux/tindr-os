@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Virtio-net driver (M7 T8).
+//! Virtio-net driver (M7 T8, extended in M13 T7).
 //!
 //! Uses the shared `zelqa_virtio_pci` framework. The driver reads its MAC from
-//! the device config, sets up RX queue 0 and TX queue 1, posts an RX buffer,
-//! notifies RX, sends one ARP request for the QEMU user-network gateway and
-//! verifies the ARP reply. The test environment is QEMU's user network, whose
-//! guest and gateway addresses are the documented defaults 10.0.2.15/10.0.2.2.
+//! the device config, sets up RX queue 0 and TX queue 1, verifies the device
+//! with one ARP exchange against the QEMU user-network gateway (the M7 test),
+//! then registers the NIC with the kernel stack and pumps Ethernet frames in
+//! both directions: received frames go to `SYS_NET_RX`, queued kernel frames
+//! are copied into the transmit buffer and submitted.
 #![no_std]
 #![no_main]
 
@@ -17,6 +18,7 @@ const NET_FEATURE_MAC: u64 = 1 << 5;
 const RX_BUFFER: u32 = 2048;
 const FRAME_AT: usize = 12;
 const TX_FRAME: usize = 14 + 28;
+const RX_COUNT: usize = 8;
 
 fn read_mac(dev_cfg: u64) -> [u8; 6] {
     let mut mac = [0u8; 6];
@@ -46,10 +48,11 @@ fn run_driver(handle: u64) -> Result<(), &'static str> {
     let mut tx: Queue = dev.setup_queue(1, 8)?;
     dev.driver_ok()?;
     let gate = dev.irq_gate();
-    let (rx_va, rx_pa) = alloc_dma(1)?;
+    // Four contiguous pages hold eight 2 KiB receive buffers.
+    let (rx_va, rx_pa) = alloc_dma((RX_COUNT * RX_BUFFER as usize / 4096) as u64)?;
     let (tx_va, tx_pa) = alloc_dma(1)?;
 
-    // Post the receive buffer and explicitly notify RX queue 0.
+    // M7 check: post the receive buffer, send one ARP request and check the reply.
     rx.queue
         .submit(&[Buffer::device_writes(rx_pa, RX_BUFFER)])
         .map_err(|_| "could not post the receive buffer")?;
@@ -104,7 +107,91 @@ fn run_driver(handle: u64) -> Result<(), &'static str> {
     {
         return Err("the ARP reply was for another address");
     }
-    Ok(())
+    zelqa_rt::say("driver-net-ok\n");
+
+    // M13: register the NIC with the kernel stack and pump frames.
+    if zelqa_rt::net_open(&mac) != 0 {
+        return Err("the kernel refused the network device");
+    }
+    let mut slot_of = [0xFFu8; 8];
+    for slot in 0..RX_COUNT {
+        let buf = Buffer::device_writes(rx_pa + (slot * RX_BUFFER as usize) as u64, RX_BUFFER);
+        let head = rx
+            .queue
+            .submit(&[buf])
+            .map_err(|_| "could not post receive buffers")?;
+        if (head as usize) < slot_of.len() {
+            slot_of[head as usize] = slot as u8;
+        }
+    }
+    dev.notify_queue(0, &rx);
+
+    let mut rx_frame = [0u8; RX_BUFFER as usize];
+    loop {
+        let mut progress = false;
+        // Forward every completed receive buffer to the kernel stack.
+        loop {
+            match rx.queue.poll_used() {
+                Ok(Some(done)) => {
+                    progress = true;
+                    dev.ack_irq();
+                    let head = done.id as usize;
+                    let slot = slot_of.get(head).copied().unwrap_or(0xFF) as usize;
+                    if done.written >= FRAME_AT as u32 && slot < RX_COUNT {
+                        let len = (done.written as usize - FRAME_AT)
+                            .min(RX_BUFFER as usize - FRAME_AT);
+                        // SAFETY: the slot lies inside the mapped DMA region.
+                        for (i, byte) in rx_frame[..len].iter_mut().enumerate() {
+                            *byte = unsafe {
+                                read_volatile((rx_va as *const u8).add(slot * RX_BUFFER as usize + FRAME_AT + i))
+                            };
+                        }
+                        let _ = zelqa_rt::net_rx(&rx_frame[..len]);
+                    }
+                    if slot < RX_COUNT {
+                        let buf = Buffer::device_writes(
+                            rx_pa + (slot * RX_BUFFER as usize) as u64,
+                            RX_BUFFER,
+                        );
+                        if let Ok(new_head) = rx.queue.submit(&[buf])
+                            && (new_head as usize) < slot_of.len()
+                        {
+                            slot_of[new_head as usize] = slot as u8;
+                        }
+                        dev.notify_queue(0, &rx);
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => return Err("virtqueue used ring was corrupt"),
+            }
+        }
+        // Transmit every frame the kernel has queued.
+        loop {
+            let n = zelqa_rt::net_tx(&mut rx_frame);
+            if n == 0 || n >= u64::MAX - 64 {
+                break;
+            }
+            progress = true;
+            let len = n as usize;
+            if len + FRAME_AT > RX_BUFFER as usize {
+                continue;
+            }
+            copy_out(tx_va + FRAME_AT as u64, &rx_frame[..len]);
+            submit_and_wait(
+                &dev,
+                &mut tx,
+                1,
+                &[Buffer::device_reads(tx_pa, (FRAME_AT + len) as u32)],
+                None,
+                1_000_000,
+            )?;
+        }
+        // Let kernel timers (DHCP, ARP, TCP) run even when the NIC is idle.
+        let _ = zelqa_rt::net_rx(&[]);
+        if !progress {
+            zelqa_rt::yield_now();
+        }
+    }
 }
 
 fn report_bad(why: &str) -> ! {
@@ -142,7 +229,6 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
         match run_driver(handle) {
             Ok(()) => {
-                zelqa_rt::say("driver-net-ok\n");
                 loop {
                     zelqa_rt::yield_now();
                 }

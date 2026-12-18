@@ -490,6 +490,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "net-dhcp",
+        payload: Payload::Zelqa {
+            cmdline: "test=net-dhcp",
+        },
+        base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "driver-gpu",
         payload: Payload::Zelqa {
             cmdline: "test=driver-gpu",
@@ -1201,8 +1212,9 @@ fn launch_for(
         extra_args.push("-device".to_string());
         extra_args.push("virtio-gpu-pci".to_string());
     }
-    if t.name == "driver-net" {
-        // QEMU user-mode network with a fixed MAC: slirp answers our ARP request.
+    if t.name == "driver-net" || t.name.starts_with("net-") {
+        // QEMU user-mode network with a fixed MAC: slirp answers our ARP request
+        // and DHCPv4, and test servers on the host are reachable via 10.0.2.2.
         extra_args.push("-netdev".to_string());
         extra_args.push("user,id=zelqanet".to_string());
         extra_args.push("-device".to_string());

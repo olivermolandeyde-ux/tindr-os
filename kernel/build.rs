@@ -435,6 +435,13 @@ fn main() {
         "shell.elf",
         std::slice::from_ref(&rt_extern),
     );
+    let nettest = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/nettest/main.rs"),
+        "nettest.elf",
+        std::slice::from_ref(&rt_extern),
+    );
     let cprog = build_c_program(user_target, &manifest, &out_dir, &shim);
 
     // The initrd embedded in the kernel image.
@@ -448,6 +455,7 @@ fn main() {
     let virtio_gpu_bytes = read(&virtio_gpu);
     let virtio_input_bytes = read(&virtio_input);
     let shell_bytes = read(&shell);
+    let nettest_bytes = read(&nettest);
     let unix_script_bytes = read(&root.join("userland/shell/script.sh"));
     let manifest_bytes =
         b"# Hello demo service\nname = hello\nprogram = services/hello.elf\nrestart = always\n";
@@ -482,6 +490,8 @@ fn main() {
     b.add("drivers/virtio-input.manifest", input_manifest_bytes)
         .expect("virtio-input manifest name");
     b.add("system/shell.elf", &shell_bytes).expect("shell name");
+    b.add("system/nettest.elf", &nettest_bytes)
+        .expect("nettest name");
     b.add("system/unix-script.sh", &unix_script_bytes)
         .expect("unix script name");
     let archive = b.finish().expect("initrd archive");

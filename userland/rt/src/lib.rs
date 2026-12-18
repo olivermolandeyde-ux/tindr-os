@@ -50,6 +50,17 @@ pub const SYS_SPAWN_CMD: u64 = 41;
 pub const SYS_CMDLINE: u64 = 42;
 pub const SYS_TTY_READ: u64 = 43;
 pub const SYS_CLOSE: u64 = 12;
+pub const SYS_NET_OPEN: u64 = 44;
+pub const SYS_NET_INFO: u64 = 45;
+pub const SYS_NET_RX: u64 = 46;
+pub const SYS_NET_TX: u64 = 47;
+pub const SYS_SOCK_OPEN: u64 = 48;
+pub const SYS_SOCK_BIND: u64 = 49;
+pub const SYS_SOCK_CONNECT: u64 = 50;
+pub const SYS_SOCK_SEND: u64 = 51;
+pub const SYS_SOCK_RECV: u64 = 52;
+pub const SYS_SOCK_CLOSE: u64 = 53;
+pub const SYS_SOCK_POLL: u64 = 54;
 pub const ERR_NOMEM: u64 = u64::MAX - 4;
 pub const ERR_BUSY: u64 = u64::MAX - 5;
 pub const ERR_NOT_FOUND: u64 = u64::MAX - 6;
@@ -58,6 +69,7 @@ pub const ERR_DENIED: u64 = u64::MAX - 2;
 pub const ERR_FAULT: u64 = u64::MAX - 1;
 pub const ERR_AGAIN: u64 = u64::MAX - 10;
 pub const ERR_PIPE: u64 = u64::MAX - 11;
+pub const ERR_NET: u64 = u64::MAX - 12;
 
 #[cfg(target_arch = "x86_64")]
 pub fn syscall(n: u64, a: u64, b: u64, c: u64, d: u64) -> u64 {
@@ -337,6 +349,73 @@ pub fn dev_config(handle: u64, offset: u64, buf: &mut [u8]) -> u64 {
 /// Closes a handle.
 pub fn close(handle: u64) -> u64 {
     syscall(SYS_CLOSE, handle, 0, 0, 0)
+}
+
+/// Registers this Task's NIC MAC with the kernel stack and starts DHCPv4.
+pub fn net_open(mac: &[u8; 6]) -> u64 {
+    syscall(SYS_NET_OPEN, mac.as_ptr() as u64, mac.len() as u64, 0, 0)
+}
+
+/// Reads the kernel network configuration: IPv4, mask, router and DNS.
+pub fn net_info(buf: &mut [u8; 16]) -> u64 {
+    syscall(SYS_NET_INFO, buf.as_mut_ptr() as u64, 0, 0, 0)
+}
+
+/// Hands one received Ethernet frame to the kernel stack; an empty slice ticks timers.
+pub fn net_rx(frame: &[u8]) -> u64 {
+    syscall(SYS_NET_RX, frame.as_ptr() as u64, frame.len() as u64, 0, 0)
+}
+
+/// Copies the next outgoing Ethernet frame into `buf`; returns its length or `ERR_AGAIN`.
+pub fn net_tx(buf: &mut [u8]) -> u64 {
+    syscall(SYS_NET_TX, buf.as_mut_ptr() as u64, buf.len() as u64, 0, 0)
+}
+
+/// Opens a socket: 0 = UDP, 1 = TCP. Returns a Task-local descriptor or an error.
+pub fn sock_open(kind: u64) -> u64 {
+    syscall(SYS_SOCK_OPEN, kind, 0, 0, 0)
+}
+
+/// Binds a socket to a local port (0 picks an ephemeral port).
+pub fn sock_bind(fd: u64, port: u16) -> u64 {
+    syscall(SYS_SOCK_BIND, fd, u64::from(port), 0, 0)
+}
+
+/// Connects a socket to an IPv4 address (`a.b.c.d` packed with `a` in the top byte) and port.
+pub fn sock_connect(fd: u64, ip: u32, port: u16) -> u64 {
+    syscall(SYS_SOCK_CONNECT, fd, u64::from(ip), u64::from(port), 0)
+}
+
+/// Sends bytes on a socket; returns the count accepted or an error.
+pub fn sock_send(fd: u64, data: &[u8]) -> u64 {
+    syscall(
+        SYS_SOCK_SEND,
+        fd,
+        data.as_ptr() as u64,
+        data.len() as u64,
+        0,
+    )
+}
+
+/// Receives bytes from a socket; `ERR_AGAIN` means no data yet.
+pub fn sock_recv(fd: u64, buf: &mut [u8]) -> u64 {
+    syscall(
+        SYS_SOCK_RECV,
+        fd,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+    )
+}
+
+/// Closes a socket.
+pub fn sock_close(fd: u64) -> u64 {
+    syscall(SYS_SOCK_CLOSE, fd, 0, 0, 0)
+}
+
+/// Polls socket readiness bits (1 readable, 2 writable, 4 hangup, 8 error).
+pub fn sock_poll(fd: u64) -> u64 {
+    syscall(SYS_SOCK_POLL, fd, 0, 0, 0)
 }
 
 struct SysGrow;

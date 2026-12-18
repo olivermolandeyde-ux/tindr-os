@@ -32,6 +32,7 @@ zelqa-registry = { path = "../crates/zelqa-registry" }
 zelqa-initrd = { path = "../crates/zelqa-initrd" }
 zelqa-pci = { path = "../crates/zelqa-pci" }
 zelqa-fs = { path = "../crates/zelqa-fs" }
+zelqa-net = { path = "../crates/zelqa-net" }
 
 [build-dependencies]
 zelqa-initrd = { path = "../crates/zelqa-initrd" }

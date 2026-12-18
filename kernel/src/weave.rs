@@ -2020,6 +2020,17 @@ pub fn test_unix() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M13: the virtio-net driver forwards frames to the kernel stack, which gets
+/// a DHCPv4 lease and reports it through `SYS_NET_INFO`.
+pub fn test_net_dhcp() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_net_dhcp()?;
+    for born in &borns {
+        spawn_born(born)?;
+    }
+    run_test(TestKind::M6)
+}
+
 /// M7: the virtio-input driver receives a key event and relative mouse movement.
 pub fn test_driver_input() -> Result<(), &'static str> {
     init()?;

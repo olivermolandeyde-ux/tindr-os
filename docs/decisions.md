@@ -1241,6 +1241,17 @@ Known limits: pipelines of more than four children can fill a supervisor
 Gate's four-event queue; files have a 256 KiB ceiling; middle pipeline-stage
 redirection is rejected rather than ignored.
 
+## 2026-12-18 D105: Kernel-owned network stack with a user-space frame pump
+Options: (a) implement virtio-net inside the kernel, (b) keep the driver in
+user space and let the kernel own `zelqa-net` and the sockets, exchanging raw
+Ethernet frames through syscalls. Choice: (b), matching the M13 plan and the
+M7 split where drivers live in user space. `SYS_NET_OPEN` registers the MAC
+and starts DHCPv4 in the kernel; `SYS_NET_RX`/`SYS_NET_TX` move frames and an
+empty RX call ticks timers, so the driver never needs a kernel callback. Each
+Task gets its own `SocketTable` behind Task-local descriptors 1..=16, and
+socket calls are non-blocking (`ERR_AGAIN` when nothing is ready, `ERR_NET`
+for failed or closed connections). Tables are closed when a Task ends.
+
 ## 2026-12-18 D104: Shell supervisor-event matching with reused Task ids
 The M9 `unix` test sometimes hung in a pipeline after a child exited. A
 trace showed why: when the first stage of a pipeline exits before the next

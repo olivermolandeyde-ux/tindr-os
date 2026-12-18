@@ -145,6 +145,7 @@ dependencies = [
  "zelqa-heap",
  "zelqa-initrd",
  "zelqa-ledger",
+ "zelqa-net",
  "zelqa-paging",
  "zelqa-pci",
  "zelqa-registry",

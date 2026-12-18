@@ -693,3 +693,15 @@
   1 MiB body). 6 nye vertstester (35 totalt) med byte-for-byte-fragmentering,
   feiltilfeller og fuzz av muterte svar. `cargo test -p zelqa-net` og clippy
   OK. Gjenstår: `Client` over socket og QEMU-testen `net-http`.
+- M13 T6/T7: kjernen eier nå nettstakken (`kernel/src/net.rs`): NIC-rammer
+  utveksles med virtio-net-driveren gjennom `SYS_NET_OPEN`/`SYS_NET_RX`/
+  `SYS_NET_TX`/`SYS_NET_INFO`, med Ethernet-innramming, ARP-cache med
+  ventekø og gjentatt ARP-forespørsel, og DHCPv4-oppstart drevet av kjernen
+  (DISCOVER/REQUEST via `zelqa_net::dhcp`, lease settes inn i konfigurasjonen).
+  Task-eide socket-håndtak (maks 8 tabeller, 16 sockets hver) nås med
+  `SYS_SOCK_OPEN/BIND/CONNECT/SEND/RECV/CLOSE/POLL`; ikke-blokkerende
+  `ERR_AGAIN` og `ERR_NET` (D105). Driveren beholder M7-ARP-sjekken og
+  pumper deretter 8 RX-buffere og alle utgående rammer i en yield-løkke.
+  `system/nettest.elf` venter på lease og skriver `net-dhcp-ok`.
+  `net-dhcp` PASS x86-64 11.36 s og AArch64 16.02 s; `driver-net` x86-64
+  fortsatt PASS 13.05 s; `cargo xtask check` OK.

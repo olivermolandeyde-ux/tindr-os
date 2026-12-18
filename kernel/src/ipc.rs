@@ -30,8 +30,10 @@ use zelqa_sched::{
     SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN, SYS_DMA_ALLOC, SYS_FS_CLOSE, SYS_FS_LIST,
     SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH, SYS_FS_REMOVE, SYS_FS_RENAME,
     SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST,
-    SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ,
-    SYS_PIPE_WRITE, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SPAWN,
+    SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_NET_INFO, SYS_NET_OPEN, SYS_NET_RX,
+    SYS_NET_TX, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_RECV,
+    SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SOCK_BIND, SYS_SOCK_CLOSE,
+    SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN,
     SYS_SPAWN_CMD, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
 };
 
@@ -202,6 +204,8 @@ struct Score {
     dev_input: bool,
     fs_ok: bool,
     unix_ok: bool,
+    /// M13: network acceptance evidence, one flag per QEMU test.
+    net_dhcp: bool,
     /// M9 T4: child Tasks spawned for commands, pipes created and interactive TTY input.
     unix_children: u32,
     unix_pipes: u32,
@@ -251,6 +255,8 @@ enum Phase {
     DriverInput,
     FsTest,
     Unix,
+    /// M13: DHCPv4 lease obtained through the virtio-net frame pump.
+    NetDhcp,
 }
 
 struct World {
@@ -369,6 +375,7 @@ impl World {
                 dev_input: false,
                 fs_ok: false,
                 unix_ok: false,
+                net_dhcp: false,
                 unix_children: 0,
                 unix_pipes: 0,
                 tty_ok: false,
@@ -1565,12 +1572,9 @@ pub fn setup_life() -> Result<Born, &'static str> {
     Ok(born(task, entry, sp, OP_LIFE, 0, 0, "life"))
 }
 
-fn setup_initrd_task(phase: Phase, path: &str) -> Result<Born, &'static str> {
-    let mut w = IPC.lock();
-    w.score.phase = phase;
-    ensure_initrd(&mut w)?;
+fn initrd_born(world: &mut World, path: &str) -> Result<Born, &'static str> {
     let (name, data) = {
-        let archive = w.initrd.as_ref().ok_or("the initrd image is missing")?;
+        let archive = world.initrd.as_ref().ok_or("the initrd image is missing")?;
         let entry = archive
             .entries()
             .iter()
@@ -1578,10 +1582,17 @@ fn setup_initrd_task(phase: Phase, path: &str) -> Result<Born, &'static str> {
             .ok_or("the initrd entry is missing")?;
         (entry.name, entry.data)
     };
-    let task = create_task(&mut w)?;
-    w.tasks[task as usize].name = name;
-    let (entry, sp) = prepare_bytes(&mut w, task, data)?;
+    let task = create_task(world)?;
+    world.tasks[task as usize].name = name;
+    let (entry, sp) = prepare_bytes(world, task, data)?;
     Ok(born(task, entry, sp, 0, 0, 0, name))
+}
+
+fn setup_initrd_task(phase: Phase, path: &str) -> Result<Born, &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = phase;
+    ensure_initrd(&mut w)?;
+    initrd_born(&mut w, path)
 }
 
 /// M6: load the C program from the initrd.
@@ -1642,6 +1653,17 @@ pub fn setup_unix_test() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::Unix, "system/shell.elf")
 }
 
+/// M13: Hearth starts the virtio-net driver and the network test program runs
+/// the DHCPv4 check against the kernel stack.
+pub fn setup_net_dhcp() -> Result<[Born; 2], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::NetDhcp;
+    ensure_initrd(&mut w)?;
+    let hearth = initrd_born(&mut w, "system/hearth.elf")?;
+    let test = initrd_born(&mut w, "system/nettest.elf")?;
+    Ok([hearth, test])
+}
+
 /// Reports the end of a Task (last Weave exited or was killed) to its supervisor
 /// and logs a structured crash line (D85).
 pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc: u64) {
@@ -1660,6 +1682,7 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
         let name = t.name;
         // M9 T4: close the ending Task's pipe ends and wake readers that wait.
         crate::unix::pipe_on_task_end(task);
+        crate::net::on_task_end(task);
         for (i, wait) in w.waiting.iter().enumerate() {
             if matches!(wait, Some(Wait::PipeRead { .. })) && npipe < pipe_wakes.len() {
                 pipe_wakes[npipe] = Some(i as u32);
@@ -1833,6 +1856,8 @@ pub fn observe_write(text: &str) {
         "driver-input-ok" => w.score.dev_input = true,
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
+        "net-dhcp-ok" => w.score.net_dhcp = true,
+        "net-dhcp-bad" => w.score.bad = true,
         "tty-ok" => w.score.tty_ok = true,
         "tty-child-ok" => w.score.tty_child_ok = true,
         "unix-bad" => w.score.bad = true,
@@ -1947,6 +1972,7 @@ pub fn poll() -> Option<bool> {
                 && w.score.unix_pipes >= 5
                 && !w.score.bad
         }
+        Phase::NetDhcp => w.score.net_dhcp && !w.score.bad,
     };
     if ok { Some(true) } else { None }
 }
@@ -2396,6 +2422,10 @@ fn dispatch(
         SYS_SPAWN_CMD => return sys_spawn_cmd(world, task, a0),
         SYS_CMDLINE => sys_cmdline(world, task, a0, a1),
         SYS_TTY_READ => sys_tty_read(a0, a1),
+        SYS_NET_OPEN | SYS_NET_INFO | SYS_NET_RX | SYS_NET_TX | SYS_SOCK_OPEN | SYS_SOCK_BIND
+        | SYS_SOCK_CONNECT | SYS_SOCK_SEND | SYS_SOCK_RECV | SYS_SOCK_CLOSE | SYS_SOCK_POLL => {
+            crate::net::syscall(task, num, a0, a1, a2, a3)
+        }
         _ => ERR_UNKNOWN,
     };
     Outcome::Done(rc)

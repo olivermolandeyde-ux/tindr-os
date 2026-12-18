@@ -67,6 +67,8 @@ pub const ERR_TOO_BIG: u64 = u64::MAX - 8;
 pub const ERR_AGAIN: u64 = u64::MAX - 10;
 /// A pipe write had no reader left.
 pub const ERR_PIPE: u64 = u64::MAX - 11;
+/// A network operation failed, was refused or has no connection.
+pub const ERR_NET: u64 = u64::MAX - 12;
 
 /// M6 syscalls: user heap, initrd listing/read and Task spawn (D82).
 pub const SYS_HEAP_GROW: u64 = 16;
@@ -100,6 +102,18 @@ pub const SYS_PIPE_CLOSE: u64 = 40;
 pub const SYS_SPAWN_CMD: u64 = 41;
 pub const SYS_CMDLINE: u64 = 42;
 pub const SYS_TTY_READ: u64 = 43;
+/// M13: NIC frame exchange, network state and Task socket syscalls.
+pub const SYS_NET_OPEN: u64 = 44;
+pub const SYS_NET_INFO: u64 = 45;
+pub const SYS_NET_RX: u64 = 46;
+pub const SYS_NET_TX: u64 = 47;
+pub const SYS_SOCK_OPEN: u64 = 48;
+pub const SYS_SOCK_BIND: u64 = 49;
+pub const SYS_SOCK_CONNECT: u64 = 50;
+pub const SYS_SOCK_SEND: u64 = 51;
+pub const SYS_SOCK_RECV: u64 = 52;
+pub const SYS_SOCK_CLOSE: u64 = 53;
+pub const SYS_SOCK_POLL: u64 = 54;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -246,6 +260,17 @@ pub enum Syscall {
     SpawnCmd,
     Cmdline,
     TtyRead,
+    NetOpen,
+    NetInfo,
+    NetRx,
+    NetTx,
+    SockOpen,
+    SockBind,
+    SockConnect,
+    SockSend,
+    SockRecv,
+    SockClose,
+    SockPoll,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -294,6 +319,17 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_SPAWN_CMD => Some(Syscall::SpawnCmd),
         SYS_CMDLINE => Some(Syscall::Cmdline),
         SYS_TTY_READ => Some(Syscall::TtyRead),
+        SYS_NET_OPEN => Some(Syscall::NetOpen),
+        SYS_NET_INFO => Some(Syscall::NetInfo),
+        SYS_NET_RX => Some(Syscall::NetRx),
+        SYS_NET_TX => Some(Syscall::NetTx),
+        SYS_SOCK_OPEN => Some(Syscall::SockOpen),
+        SYS_SOCK_BIND => Some(Syscall::SockBind),
+        SYS_SOCK_CONNECT => Some(Syscall::SockConnect),
+        SYS_SOCK_SEND => Some(Syscall::SockSend),
+        SYS_SOCK_RECV => Some(Syscall::SockRecv),
+        SYS_SOCK_CLOSE => Some(Syscall::SockClose),
+        SYS_SOCK_POLL => Some(Syscall::SockPoll),
         _ => None,
     }
 }
@@ -640,6 +676,17 @@ mod tests {
         assert_eq!(classify(SYS_SPAWN_CMD), Some(Syscall::SpawnCmd));
         assert_eq!(classify(SYS_CMDLINE), Some(Syscall::Cmdline));
         assert_eq!(classify(SYS_TTY_READ), Some(Syscall::TtyRead));
+        assert_eq!(classify(SYS_NET_OPEN), Some(Syscall::NetOpen));
+        assert_eq!(classify(SYS_NET_INFO), Some(Syscall::NetInfo));
+        assert_eq!(classify(SYS_NET_RX), Some(Syscall::NetRx));
+        assert_eq!(classify(SYS_NET_TX), Some(Syscall::NetTx));
+        assert_eq!(classify(SYS_SOCK_OPEN), Some(Syscall::SockOpen));
+        assert_eq!(classify(SYS_SOCK_BIND), Some(Syscall::SockBind));
+        assert_eq!(classify(SYS_SOCK_CONNECT), Some(Syscall::SockConnect));
+        assert_eq!(classify(SYS_SOCK_SEND), Some(Syscall::SockSend));
+        assert_eq!(classify(SYS_SOCK_RECV), Some(Syscall::SockRecv));
+        assert_eq!(classify(SYS_SOCK_CLOSE), Some(Syscall::SockClose));
+        assert_eq!(classify(SYS_SOCK_POLL), Some(Syscall::SockPoll));
         assert_eq!(classify(13), None);
         assert_eq!(classify(99), None);
         assert_eq!(ERR_DENIED, u64::MAX - 2);
