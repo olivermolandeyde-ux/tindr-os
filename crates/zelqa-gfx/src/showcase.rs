@@ -277,4 +277,37 @@ pub fn vector_showcase(c: &mut Canvas<'_>) {
             p.text_muted,
         );
     }
+
+    // 9. Compositor: draw a rounded badge into an offscreen layer and blend it
+    // through the layer compositor, which repaints only the damaged rectangle.
+    let (bw, bh) = (232 * k, 48 * k);
+    if let Some(mut layer) = crate::Layer::new(bw as u32, bh as u32) {
+        if let Some(mut lc) = layer.canvas() {
+            lc.fill_round_rect(
+                Rect::new(0, 0, bw, bh),
+                radius::MEDIUM as i32 * k,
+                p.accent_strong,
+                255,
+            );
+            lc.fill_round_rect(
+                Rect::new(2 * k, 2 * k, bw - 4 * k, bh - 4 * k),
+                (radius::MEDIUM as i32 - 2) * k,
+                p.surface_raised,
+                255,
+            );
+            lc.text(
+                "lag · damage · vsync",
+                14 * k * FP,
+                29 * k * FP,
+                &body,
+                p.text,
+            );
+        }
+        layer.set_position(w * 38 / 100, h * 26 / 100);
+        layer.set_opacity(235);
+        if let Some(mut comp) = crate::Compositor::overlay(w, h) {
+            comp.add_layer(layer);
+            comp.composite(c);
+        }
+    }
 }

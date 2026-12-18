@@ -144,6 +144,33 @@ fn present_converts_and_respects_stride() {
 }
 
 #[test]
+fn present_regions_converts_only_named_rectangles() {
+    let mut b = vec![0x00AA_BBCC; 4 * 4];
+    let c = canvas(&mut b, 4, 4);
+    let mut fb = vec![0u32; 5 * 4];
+    present_regions(
+        &c,
+        &mut fb,
+        4,
+        4,
+        5,
+        Format::Rgbx,
+        &[
+            Rect::new(1, 1, 2, 2),
+            Rect::new(-5, -5, 2, 2),
+            Rect::new(3, 3, 10, 10),
+            Rect::new(8, 8, 2, 2),
+        ],
+    );
+    for (i, &px) in fb.iter().enumerate() {
+        let in_region = matches!(i, 6 | 7 | 11 | 12 | 18);
+        assert_eq!(px, if in_region { 0xCCBBAA } else { 0 }, "fb[{i}]");
+    }
+    // A rectangle in the stride padding is ignored.
+    assert_eq!(fb[4], 0);
+}
+
+#[test]
 fn scale_follows_screen_size() {
     assert_eq!(scale_for(1280, 800), 1);
     assert_eq!(scale_for(2560, 1600), 2);

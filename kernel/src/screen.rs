@@ -10,11 +10,18 @@ use zelqa_bootinfo::{BootInfo, PixelFormat};
 use zelqa_design::Appearance;
 use zelqa_efi::memmap::{MemoryMap, kind};
 use zelqa_frames::{FRAME_SIZE, PhysRange};
-use zelqa_gfx::{Canvas, Format, scenes};
+use zelqa_gfx::{Canvas, Compositor, Format, Rect, scenes};
 
 /// Where the back buffer may start: above the first 16 MiB, which firmware and the loader
 /// like to use for their own things.
 const BACK_BUFFER_MIN: u64 = 16 << 20;
+
+/// One-shot screens force their frame out immediately; animated screens wait for vsync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PresentMode {
+    Now,
+    Vsync,
+}
 
 #[derive(Debug)]
 struct Screen {
@@ -24,6 +31,7 @@ struct Screen {
     height: u32,
     stride: u32,
     format: Format,
+    compositor: Compositor,
 }
 
 static SCREEN: SpinLock<Option<Screen>> = SpinLock::new(None);
@@ -99,6 +107,8 @@ pub fn init(bi: &BootInfo, back: PhysRange) -> Result<(u32, u32), &'static str> 
             b: fb.masks[2],
         },
     };
+    let compositor = Compositor::overlay(fb.width as i32, fb.height as i32)
+        .ok_or("unusable framebuffer size")?;
     *SCREEN.lock() = Some(Screen {
         fb: fb.memory.base,
         back: back.base,
@@ -106,13 +116,16 @@ pub fn init(bi: &BootInfo, back: PhysRange) -> Result<(u32, u32), &'static str> 
         height: fb.height,
         stride: fb.stride,
         format,
+        compositor,
     });
     Ok((fb.width, fb.height))
 }
 
-fn with_canvas(screen: &Screen, draw: impl FnOnce(&mut Canvas<'_>)) {
+fn with_canvas(screen: &mut Screen, mode: PresentMode, draw: impl FnOnce(&mut Canvas<'_>)) {
     let n = screen.width as usize * screen.height as usize;
     let fb_len = screen.stride as usize * (screen.height as usize - 1) + screen.width as usize;
+    let (width, height, stride, format) =
+        (screen.width, screen.height, screen.stride, screen.format);
     // SAFETY: `init` took `back` from a conventional (free) memory range of at least `n`
     // pixels that nothing else in the kernel uses, and the framebuffer range was validated
     // against its geometry. Both are identity mapped by the firmware's page tables. The
@@ -123,18 +136,22 @@ fn with_canvas(screen: &Screen, draw: impl FnOnce(&mut Canvas<'_>)) {
             core::slice::from_raw_parts_mut(screen.fb as *mut u32, fb_len),
         )
     };
-    let Some(mut canvas) = Canvas::new(back, screen.width, screen.height) else {
+    let Some(mut canvas) = Canvas::new(back, width, height) else {
         return;
     };
     draw(&mut canvas);
-    zelqa_gfx::present(
-        &canvas,
-        fb,
-        screen.width,
-        screen.height,
-        screen.stride,
-        screen.format,
-    );
+    // The scene functions repaint the whole canvas, so this frame damages all of it.
+    // The compositor owns the layer stack above that canvas and the ready-damage queue.
+    screen.compositor.mark_all();
+    screen.compositor.composite(&mut canvas);
+    let now_us = crate::time::now() / 1000;
+    let mut flush = |rects: &[Rect]| {
+        zelqa_gfx::present_regions(&canvas, &mut *fb, width, height, stride, format, rects);
+    };
+    let _ = match mode {
+        PresentMode::Now => screen.compositor.present_now(now_us, &mut flush),
+        PresentMode::Vsync => screen.compositor.present(now_us, &mut flush),
+    };
 }
 
 /// Whether the framebuffer and back buffer are online.
@@ -142,10 +159,16 @@ pub fn is_up() -> bool {
     SCREEN.lock().is_some()
 }
 
-/// Draws the boot screen (no-op without a screen).
+/// Draws the boot screen (no-op without a screen). Animation frames wait for the 60 Hz
+/// vsync gate; the completed frame at `BOOT_BAR_DONE` is presented immediately.
 pub fn boot(progress: u32) {
-    if let Some(s) = SCREEN.lock().as_ref() {
-        with_canvas(s, |c| {
+    let mode = if progress >= crate::BOOT_BAR_DONE {
+        PresentMode::Now
+    } else {
+        PresentMode::Vsync
+    };
+    if let Some(s) = SCREEN.lock().as_mut() {
+        with_canvas(s, mode, |c| {
             scenes::boot_screen(
                 c,
                 &scenes::BootScreen {
@@ -160,16 +183,16 @@ pub fn boot(progress: u32) {
 
 /// Draws the vector showcase (`test=gfx`).
 pub fn showcase() {
-    if let Some(s) = SCREEN.lock().as_ref() {
-        with_canvas(s, zelqa_gfx::showcase::vector_showcase);
+    if let Some(s) = SCREEN.lock().as_mut() {
+        with_canvas(s, PresentMode::Now, zelqa_gfx::showcase::vector_showcase);
     }
 }
 
 /// Draws the screen console with the log's recent lines (no-op without a screen).
 pub fn console() {
-    if let Some(s) = SCREEN.lock().as_ref() {
+    if let Some(s) = SCREEN.lock().as_mut() {
         let lines = crate::log::LINES.lock();
-        with_canvas(s, |c| {
+        with_canvas(s, PresentMode::Now, |c| {
             scenes::console_screen(
                 c,
                 &scenes::ConsoleScreen {
@@ -189,10 +212,10 @@ pub const CONSOLE_TITLE: &str = "logg";
 /// Draws the exception screen (vector, address, registers). Never blocks: if the screen
 /// is busy, the exception is only reported over serial.
 pub fn exception(info: &zelqa_gfx::scenes::ExceptionInfo<'_>) {
-    if let Some(guard) = SCREEN.try_lock()
-        && let Some(s) = guard.as_ref()
+    if let Some(mut guard) = SCREEN.try_lock()
+        && let Some(s) = guard.as_mut()
     {
-        with_canvas(s, |c| {
+        with_canvas(s, PresentMode::Now, |c| {
             scenes::panic_screen(
                 c,
                 &scenes::PanicScreen {
@@ -210,10 +233,10 @@ pub fn exception(info: &zelqa_gfx::scenes::ExceptionInfo<'_>) {
 /// Draws the panic screen. Never blocks: if the screen is busy (a panic while drawing), the
 /// panic is only reported over serial.
 pub fn panic(message: &str, location: &str) {
-    if let Some(guard) = SCREEN.try_lock()
-        && let Some(s) = guard.as_ref()
+    if let Some(mut guard) = SCREEN.try_lock()
+        && let Some(s) = guard.as_mut()
     {
-        with_canvas(s, |c| {
+        with_canvas(s, PresentMode::Now, |c| {
             scenes::panic_screen(
                 c,
                 &scenes::PanicScreen {

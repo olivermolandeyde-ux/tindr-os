@@ -9,6 +9,7 @@
 extern crate alloc;
 #[cfg(test)]
 extern crate std;
+pub mod compositor;
 pub mod log_lines;
 pub mod logo;
 pub mod scenes;
@@ -17,6 +18,7 @@ pub mod showcase;
 mod tests;
 pub mod vector;
 
+pub use compositor::{Compositor, DamageTracker, Layer, Vsync};
 pub use vector::{blur_scratch_len, shadow_scratch_len};
 pub use zelqa_design::Color;
 pub use zelqa_font::{FP, FontStack, Style, Typeface, system_fonts};
@@ -556,6 +558,46 @@ impl<'a> Canvas<'a> {
             y += line_height;
         }
         y
+    }
+}
+
+/// Copies only `regions` of `canvas` to a framebuffer with `stride` pixels per row,
+/// converting each pixel to `format`. Each rectangle is clipped to the canvas and
+/// to `fb_width` x `fb_height`; malformed or out-of-range rows are skipped.
+pub fn present_regions(
+    canvas: &Canvas<'_>,
+    fb: &mut [u32],
+    fb_width: u32,
+    fb_height: u32,
+    stride: u32,
+    format: Format,
+    regions: &[Rect],
+) {
+    let max_w = i32::try_from(fb_width).unwrap_or(i32::MAX);
+    let max_h = i32::try_from(fb_height).unwrap_or(i32::MAX);
+    let stride = stride as usize;
+    for &r in regions {
+        if r.w <= 0 || r.h <= 0 {
+            continue;
+        }
+        let x0 = r.x.max(0);
+        let y0 = r.y.max(0);
+        let x1 = r.x.saturating_add(r.w).min(canvas.width).min(max_w);
+        let y1 = r.y.saturating_add(r.h).min(canvas.height).min(max_h);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let (x0, x1) = (x0 as usize, x1 as usize);
+        for y in y0..y1 {
+            let src = (y as usize) * canvas.width as usize;
+            let dst = (y as usize) * stride;
+            let Some(row) = fb.get_mut(dst + x0..dst + x1) else {
+                continue;
+            };
+            for (i, &px) in canvas.px[src + x0..src + x1].iter().enumerate() {
+                row[i] = format.encode(px);
+            }
+        }
     }
 }
 

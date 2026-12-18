@@ -540,3 +540,25 @@
   `docs/third-party.md` og D98 oppdatert.
 - `ZELQA_BLESS=1 cargo xtask check` OK (bare `gfx`-gullbildene endret seg).
   QEMU gylne bilder PASS: x86-64 10.00 s, AArch64 12.66 s.
+
+## 2026-12-18 M10 T4 Compositor med damage tracking, lag og vsync
+- Ny `crates/zelqa-gfx/src/compositor.rs`: `DamageTracker` (16 rektangler,
+  klipping, sammenslåing av berørende/overlappende rektangler, fallback til
+  hele flaten), `Layer` (posisjon, tetthet, synlighet, `Canvas`-visning),
+  `Vsync` (16 666 µs-frist, `presented`/`coalesced`/`late`) og `Compositor`
+  (`new` med bakgrunnsfarge, `overlay` som beholder lerretet, `add_layer`,
+  `remove_layer`, `move_layer`, `set_layer_opacity`, `set_layer_visible`,
+  `invalidate_layer`, `mark_damage`, `mark_all`, `composite` for bare skadd
+  område, `present` ved vsync-frist og `present_now` for straks-presentasjon).
+  Ny `present_regions` i `zelqa-gfx` kopierer navngitte rektangler til
+  framebuffer med format og stride.
+- Seks nye compositor-tester og én `present_regions`-test (34/34 i
+  `zelqa-gfx`): klipping/sammenslåing/fallback, z-rekkefølge, tetthet,
+  synlighet, flytting med gjenoppretting av bakgrunn, overlay-modus, delvis
+  skade, vsync-coalescing/sene bilder/tvunget bilde.
+- `kernel/src/screen.rs` eier nå en overlay-compositor; boot-animasjonen
+  presenteres gjennom vsync-porten og siste bilde (og test-/konsoll-/panic-
+  skjermer) tvinges ut straks. `gfx`-scenen tegner merket «lag · damage · vsync»
+  i et eget lag og komponerer det via delvis skade (D99).
+- `ZELQA_BLESS=1 cargo xtask check` OK. QEMU gylne bilder PASS: `gfx` x86-64
+  9.22 s, AArch64 12.99 s; `boot-screen` x86-64 14.05 s, AArch64 17.89 s.

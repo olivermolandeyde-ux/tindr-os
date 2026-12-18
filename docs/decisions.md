@@ -1241,6 +1241,33 @@ Known limits: pipelines of more than four children can fill a supervisor
 Gate's four-event queue; files have a 256 KiB ceiling; middle pipeline-stage
 redirection is rejected rather than ignored.
 
+## 2026-12-18 D99: Software compositor with damage tracking and a 60 Hz vsync gate
+M10 T4 needs layers, damage tracking and vsync. QEMU's GOP framebuffer has no
+vsync interrupt, and the virtio-gpu driver is a userland proof of concept that
+only flushes once at boot, so waiting for a hardware vblank would block every
+screen. Options: (a) fake a full-screen present on every draw, (b) a pure
+software compositor with an explicit vsync gate driven by the monotonic clock.
+Choice: (b). `zelqa-gfx::compositor` has `Layer` (pixel buffer, position,
+opacity, visibility), `DamageTracker` (16 clipped rectangles, merged when they
+touch or overlap, full-surface fallback), `Vsync` (60 Hz / 16 666 us deadline,
+counts coalesced frames and presentations more than one interval late) and
+`Compositor` (`composite` only paints pending damage; `present` flushes ready
+damage when the deadline is due and keeps it queued otherwise; `present_now`
+forces a frame for one-shot screens and the final boot frame). A normal
+compositor fills damaged pixels with a background colour before painting
+layers, so moving, hiding or removing a layer restores what was underneath;
+`Compositor::overlay` leaves the caller's canvas pixels and therefore requires
+the caller to repaint the base under changed layers. `present_regions` copies
+only the named rectangles to the framebuffer in its format and stride. The
+kernel `screen.rs` owns an overlay compositor: scene functions still draw the
+base into the back buffer, the compositor owns the layer stack and damage
+queue, the boot animation runs through the vsync gate, and the finished boot
+frame plus test/console/panic screens are forced out immediately so QEMU
+screenshots never race a deadline. No hardware IRQ or double-buffered flip is
+claimed; M16/M17 can replace the clock and flush backend when a real display
+driver exists. The `gfx` showcase draws its badge into an offscreen layer and
+composites it through a partial damage rectangle (D21 integer-only golden).
+
 ## 2026-12-18 D98: Runtime PNG decoder with all filters, colour types and Adam7
 `zelqa-png` is the OS's own PNG decoder, not the screenshot writer in `xtask`.
 Options for scope: (a) extend the fixed-Huffman, filter-0 reader used for
