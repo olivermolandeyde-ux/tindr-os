@@ -594,3 +594,24 @@
   «HiDPI 2×» med 2x-stil; gylne bilder for begge arkitekturer er oppdatert.
 - `cargo xtask check` OK; `gfx` PASS x86-64 8.71 s og AArch64 11.66 s.
   Neste: M10 T7 og T8.
+
+## 2026-12-18 M10 T7 gylne skjermbildetester og T8 bildetid-benchmark
+- T7: Alle gylne QEMU-tester kjører på x86-64 og AArch64 med eksakt
+  sammenlikning (kanaltoleranse 0, 0 avvikende piksler). Ny xtask-test
+  `golden_tests_cover_both_arches_with_exact_policy` krever at hver gyllen
+  test har `only: None` og begge `docs/golden/<arch>/<scene>.png`; `gfx` og
+  `gfx-bench` deler `gfx.png`. `cargo xtask check` renderer alle scenene på
+  verten for begge arkitekturer. `gfx` PASS x86-64 8.71 s / AArch64 11.66 s.
+- T8 (D102): `test=gfx-bench` tegner én oppvarmingsramme og tre målte rammer
+  av hele showcase-scenen (tegning, compositor, present) og skriver
+  `ZELQA-METRIC gfx_frame_us`. Runneren sjekker måltall og `gfx`-gullbildet,
+  med grense 6 000 000 µs x86-64 / 4 500 000 µs AArch64 under TCG og
+  100 000 / 150 000 µs med maskinvareakselerasjon. `just bench` kjører
+  `gfx-bench` tre ganger per arkitektur, tar medianen, håndhever grensen og
+  skriver `median_us`, `limit_us` og `unit: "us"` i `build/bench.json`.
+- `gfx-bench` PASS x86-64 30.18 s (snitt 4 170 636 µs) og AArch64 27.98 s
+  (snitt 2 891 000 µs). `just bench` PASS under TCG: `boot_to_pass` 1.63 s /
+  5.70 s, `kernel_boot_to_pass` 13.26 s / 16.91 s, `gfx_frame_us` median
+  4 038 621 µs / 2 954 471 µs (begge under grensen).
+- `cargo xtask check` OK. M10 T1–T8 er ferdige; neste er M10-rapport og
+  uavhengig vurdering før M11.

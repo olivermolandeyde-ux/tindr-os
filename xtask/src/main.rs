@@ -132,6 +132,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "gfx-bench",
+        payload: Payload::Zelqa {
+            cmdline: "test=gfx-bench",
+        },
+        base_timeout_secs: 30,
+        // Frame-time benchmark; the screen must still match the gfx golden.
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "panic",
         payload: Payload::Zelqa {
             cmdline: "test=panic",
@@ -717,6 +729,29 @@ const QEMU_TESTS: &[QemuTest] = &[
 pub const GOLDEN_CHANNEL_TOLERANCE: u8 = 0;
 pub const GOLDEN_MAX_DIFF_PERMILLE: usize = 0;
 
+/// Regression limit for the guest `gfx-bench` mean frame time, in microseconds.
+/// A frame draws the whole vector showcase, composites and presents it. TCG
+/// limits are measured on this host (D77); hardware limits leave ample headroom
+/// for the same software path on a real CPU.
+pub fn gfx_frame_limit_us(a: Arch, accel: arch::Accel) -> u64 {
+    if accel.is_hardware() {
+        if a == Arch::X86_64 { 100_000 } else { 150_000 }
+    } else if a == Arch::X86_64 {
+        6_000_000
+    } else {
+        4_500_000
+    }
+}
+
+/// Extracts the `ZELQA-METRIC gfx_frame_us <n>` line from a guest log.
+fn gfx_frame_us(log: &[String]) -> Option<u64> {
+    log.iter().find_map(|line| {
+        line.trim()
+            .strip_prefix("ZELQA-METRIC gfx_frame_us ")
+            .and_then(|v| v.trim().parse().ok())
+    })
+}
+
 /// Host packages: linted and unit-tested on the build machine.
 const HOST_PACKAGES: &[&str] = &[
     "zelqa-efi",
@@ -1172,6 +1207,7 @@ static STRICT_ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
         Payload::SystemImage { .. } => "boot-screen",
+        _ if t.name == "gfx-bench" => "gfx",
         _ => t.name,
     }
 }
@@ -1214,7 +1250,7 @@ fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
         Payload::BrokenKernel { expect, .. } | Payload::SystemImage { expect } => Some(expect),
         _ => None,
     };
-    qemu::run_test(
+    let mut outcome = qemu::run_test(
         &launch,
         t.name,
         expect,
@@ -1222,7 +1258,30 @@ fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
         &dir.join("serial.log"),
         t.screen.then_some(screen.as_path()),
         golden.as_ref(),
-    )
+    )?;
+    if t.name == "gfx-bench" && outcome.passed {
+        let limit = gfx_frame_limit_us(a, launch.accel);
+        match gfx_frame_us(&outcome.log) {
+            Some(us) if us <= limit => {}
+            Some(us) => {
+                outcome.passed = false;
+                outcome.summary = format!(
+                    "FAIL [{}, {}]: gfx frame time {us} us exceeds the {limit} us limit",
+                    a.name(),
+                    launch.accel.name()
+                );
+            }
+            None => {
+                outcome.passed = false;
+                outcome.summary = format!(
+                    "FAIL [{}, {}]: missing ZELQA-METRIC gfx_frame_us",
+                    a.name(),
+                    launch.accel.name()
+                );
+            }
+        }
+    }
+    Ok(outcome)
 }
 
 /// `just test`: every QEMU test on each requested architecture.
@@ -1385,6 +1444,49 @@ fn bench() -> Result<(), String> {
             ));
         }
     }
+    // Image/frame time from `gfx-bench`, with the same median-of-runs and a
+    // hard regression limit (`GFX_FRAME_LIMIT_US`).
+    let gfx_t = QEMU_TESTS
+        .iter()
+        .find(|t| t.name == "gfx-bench")
+        .ok_or("gfx-bench test missing")?;
+    for a in ALL {
+        let mut times = Vec::new();
+        let mut used = Vec::new();
+        for _ in 0..RUNS {
+            let o = run_one(a, gfx_t)?;
+            if !o.passed {
+                return Err(format!("gfx-bench run failed: {}", o.summary));
+            }
+            used.push(
+                o.accel
+                    .ok_or("gfx-bench run did not report its accelerator")?,
+            );
+            times.push(gfx_frame_us(&o.log).ok_or("gfx-bench reported no frame metric")?);
+        }
+        let (accel, note) = bench_label(&used)?;
+        let limit = gfx_frame_limit_us(a, accel);
+        times.sort_unstable();
+        let median = times[RUNS / 2];
+        if median > limit {
+            return Err(format!(
+                "gfx-bench for {} median {median} us exceeds the {limit} us limit",
+                a.name()
+            ));
+        }
+        println!(
+            "bench {:<20} {:<8} accel={:<4} median={median}us limit={limit}us runs={:?} ({note})",
+            "gfx_frame_us",
+            a.name(),
+            accel.name(),
+            times
+        );
+        rows.push(format!(
+            "    {{\"benchmark\": \"gfx_frame_us\", \"unit\": \"us\", \"arch\": \"{}\", \"accel\": \"{}\", \"median_us\": {median}, \"limit_us\": {limit}, \"note\": \"{note}\"}}",
+            a.name(),
+            accel.name(),
+        ));
+    }
     let report = format!(
         "{{\n  \"unit\": \"seconds\",\n  \"results\": [\n{}\n  ]\n}}\n",
         rows.join(",\n")
@@ -1458,6 +1560,46 @@ mod tests {
                 "{} differs from zelqa_efi::pattern",
                 path.display()
             );
+        }
+    }
+
+    #[test]
+    fn golden_tests_cover_both_arches_with_exact_policy() {
+        assert_eq!(GOLDEN_CHANNEL_TOLERANCE, 0);
+        assert_eq!(GOLDEN_MAX_DIFF_PERMILLE, 0);
+        let mut golden_tests = 0usize;
+        for t in QEMU_TESTS.iter().filter(|t| t.golden) {
+            golden_tests += 1;
+            assert!(t.only.is_none(), "{} is restricted to one arch", t.name);
+            let scene = golden_scene(t);
+            for a in ALL {
+                let path = repo_root()
+                    .join("docs/golden")
+                    .join(a.name())
+                    .join(format!("{scene}.png"));
+                assert!(path.is_file(), "missing golden {}", path.display());
+            }
+        }
+        assert!(golden_tests >= 8, "only {golden_tests} golden tests");
+    }
+
+    #[test]
+    fn gfx_frame_metric_is_parsed_and_limited() {
+        let log = vec![
+            "gfx-bench: frames=3 avg_us=1234 min_us=1000 max_us=1500".to_string(),
+            "ZELQA-METRIC gfx_frame_us 1234".to_string(),
+        ];
+        assert_eq!(gfx_frame_us(&log), Some(1234));
+        assert_eq!(gfx_frame_us(&["no metric".to_string()]), None);
+        assert_eq!(
+            gfx_frame_us(&["ZELQA-METRIC gfx_frame_us oops".to_string()]),
+            None
+        );
+        for a in ALL {
+            let tcg = gfx_frame_limit_us(a, Accel::Tcg);
+            let hw = gfx_frame_limit_us(a, Accel::Kvm);
+            assert!(tcg > 0 && hw > 0);
+            assert!(tcg > hw, "TCG limit must leave emulation headroom");
         }
     }
 

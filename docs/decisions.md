@@ -1241,6 +1241,19 @@ Known limits: pipelines of more than four children can fill a supervisor
 Gate's four-event queue; files have a 256 KiB ceiling; middle pipeline-stage
 redirection is rejected rather than ignored.
 
+## 2026-12-18 D102: Frame-time benchmark and regression limits
+Options: (a) wall-clock time of a QEMU run, (b) an in-guest benchmark that
+reports the mean render time of complete frames through `ZELQA-METRIC`, with
+limits checked by the runner. Choice: (b), because QEMU startup dominates wall
+time and is already measured by the boot benchmarks. `test=gfx-bench` warms up
+one showcase frame, times three full frames with the monotonic clock (draw,
+composite, present) and prints `ZELQA-METRIC gfx_frame_us <avg>`. The runner
+fails the test above 6 000 000 µs on x86-64 and 4 500 000 µs on AArch64 under
+TCG (measured about 4.17 s and 2.89 s per frame under TCG on this host), and
+above 100 000 µs / 150 000 µs with hardware acceleration. `just bench` runs
+`gfx-bench` three times per arch, uses the median, enforces the same limit and
+writes `median_us`, `limit_us` and `unit: "us"` into `build/bench.json`.
+
 ## 2026-12-18 D101: Integer HiDPI scaling in font, vectors, images and layers
 Options: (a) re-render every scene at a scale parameter, (b) whole-number
 scaling helpers for each primitive plus a validated `Scale` factor. Choice: (b),

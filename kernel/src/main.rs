@@ -340,6 +340,13 @@ fn dispatch(bi: &BootInfo) -> ! {
             kprintln!("ZELQA-TEST: PASS gfx");
             arch::halt_forever()
         }
+        Some("gfx-bench") => match screen::showcase_bench() {
+            Ok(()) => {
+                kprintln!("ZELQA-TEST: PASS gfx-bench");
+                arch::halt_forever()
+            }
+            Err(why) => report("gfx-bench", Err(why)),
+        },
         Some("screen-log") => {
             // Run on a machine whose firmware describes no console UART (QEMU without a serial
             // port; on AArch64 a device tree without a console). The runner has no serial line

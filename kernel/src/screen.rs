@@ -188,6 +188,37 @@ pub fn showcase() {
     }
 }
 
+/// Benchmarks the vector showcase (`test=gfx-bench`): one warm-up frame, then
+/// `FRAMES` complete frames (draw, composite, present) timed with the 1 ns
+/// monotonic clock. Prints `ZELQA-METRIC gfx_frame_us <avg>` for the runner.
+pub fn showcase_bench() -> Result<(), &'static str> {
+    if !is_up() {
+        return Err("no screen for the frame benchmark");
+    }
+    const FRAMES: u32 = 3;
+    showcase();
+    let mut total = 0u64;
+    let mut min = u64::MAX;
+    let mut max = 0u64;
+    for _ in 0..FRAMES {
+        let start = crate::time::now();
+        showcase();
+        let dt = crate::time::now().saturating_sub(start);
+        total = total.saturating_add(dt);
+        min = min.min(dt);
+        max = max.max(dt);
+    }
+    let avg_us = total / u64::from(FRAMES) / 1000;
+    let min_us = min / 1000;
+    let max_us = max / 1000;
+    crate::kprintln!("gfx-bench: frames={FRAMES} avg_us={avg_us} min_us={min_us} max_us={max_us}");
+    crate::kprintln!("ZELQA-METRIC gfx_frame_us {avg_us}");
+    if avg_us == 0 {
+        return Err("frame clock did not advance");
+    }
+    Ok(())
+}
+
 /// Draws the screen console with the log's recent lines (no-op without a screen).
 pub fn console() {
     if let Some(s) = SCREEN.lock().as_mut() {
