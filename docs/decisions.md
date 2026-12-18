@@ -1241,6 +1241,26 @@ Known limits: pipelines of more than four children can fill a supervisor
 Gate's four-event queue; files have a 256 KiB ceiling; middle pipeline-stage
 redirection is rejected rather than ignored.
 
+## 2026-12-18 D97: TrueType rasteriser, cache and test font
+`zelqa-font` gets a runtime TrueType reader (`truetype.rs`) for `glyf`/`loca`/
+`cmap`/`hmtx`, not a build-time converter: fonts stay real `.ttf` data and can
+be loaded in the kernel or userland later. Options for anti-aliasing: (a) 8×8
+point sampling like the polygon filler, (b) analytic coverage, (c) 8 vertical
+sub-samples per pixel with exact horizontal span coverage. Choice: (c); it is
+integer-only (bit-identical on host, x86-64, AArch64) and much cheaper than
+64 point tests per pixel. Quadratic contours are flattened with midpoint
+subdivision until the control point is within 1/16 px of the chord; fills use
+non-zero winding. Outlines use the heap (`alloc::vec`) and are capped at 4096
+points, 256 contours and 32 768 flattened vertices, with bitmaps capped at
+2048 px per side and em sizes at 4096 px. The LRU bitmap cache has a byte
+budget; one glyph larger than the budget is cached alone and cleared by the
+next glyph. `TrueTypeFace` snaps the pen to a whole pixel so the cached bitmap
+is independent of the fractional pen position; missing characters fall back
+through `FontStack`. Our own 14-glyph `ZelqaTest.ttf` (lines, quadratic
+contours with implied on-curve points, counters, a scaled composite `g`, cmap
+formats 4 and 12, non-BMP alias U+1D40D) tests the rasteriser on the host and
+in the QEMU `gfx` showcase (D89 naming, first-party asset).
+
 ## 2026-12-17 D96: M9 scheduler wake race on IPC waits
 The first AArch64 full-suite rerun stalled in a three-stage shell pipeline.
 `weave::wake` ignored a wake for a Weave whose state was still `Running`

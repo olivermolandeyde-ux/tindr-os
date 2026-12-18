@@ -495,3 +495,27 @@
   trestopp-gradient, radiell kule, ring med hull, gradient-strek, blur av
   fargestriper) og ny QEMU-test `gfx` med gylne bilder på begge arkitekturer:
   x86-64 PASS 8.39 s, AArch64 PASS 11.12 s. `cargo xtask check` OK.
+
+## 2026-12-18 M10 T2 TrueType-rasterizer og fontcache
+- Ny `crates/zelqa-font/src/truetype.rs`: `TrueTypeFont::parse` leser sfnt
+  (ekte TrueType `0x00010000`/`true`), `head`, `hhea`, `maxp`, `hmtx`, `cmap`
+  (format 4 og 12, validering og binærsøk), `loca` (kort og lang) og `glyf`
+  (enkle og sammensatte glyfer, F2Dot14-skalering/2x2, dybdegrense 4).
+  Rasterizeren bruker bare heltall: kvadriske kurver flates ut med
+  midtpunktdeling til 1/16 px, deretter skanlinjefylling med 8 vertikale
+  delprøver per piksel, eksakt horisontal dekning og non-zero winding. 4096
+  punkter, 256 konturer og 32 768 flate punkter per glyf; bitmap maks 2048 px.
+- `FontCache` (LRU med bytebudsjett, én glyf større enn budsjettet caches
+  alene) og `TrueTypeFace` (RefCell rundt cachen, `Typeface`-impl, penneorigin
+  snapset til hele piksler, manglende tegn faller tilbake via `FontStack`).
+- Egen testfont `assets/fonts/tt-test/ZelqaTest.ttf` (14 glyfer, bygget av
+  `build.py` med bare Python-stdlib): linjer, kvadriske konturer med implisitte
+  on-curve-punkter, hull, sammensatt `g` med skalering, cmap 4 og 12 med
+  ikke-BMP-alias. `docs/third-party.md` og D97 oppdatert.
+- 13 nye vertstester i `truetype_tests.rs` (28/28 i `zelqa-font`): tabeller og
+  cmap, kort/lang loca, fyll/hull/AA, kurver, sammensatt glyf med skala,
+  cache-treff/-utkast, Typeface/FontStack, konkrete feilkoder og 4000
+  fuzz-mutasjoner.
+- `gfx`-scenen tegner nå også «ZELQA TTF»/«AHO» med `TrueTypeFace` fra den
+  innebygde testfonten og cachen. `cargo xtask check` OK (gullbilder blesset
+  fra vertsrenderen); QEMU gylne bilder PASS: x86-64 10.16 s, AArch64 11.36 s.

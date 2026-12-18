@@ -13,6 +13,7 @@
 //! Fjord cut; the same class maps to a ZELQA Sans stroke width.
 #![no_std]
 
+extern crate alloc;
 #[cfg(test)]
 extern crate std;
 #[cfg(test)]
@@ -21,6 +22,11 @@ mod glyphs_parser;
 mod otf_parser;
 #[cfg(test)]
 mod tests;
+pub mod truetype;
+#[cfg(test)]
+mod truetype_tests;
+
+pub use truetype::{CacheStats, FontCache, FontError, GlyphBitmap, TrueTypeFace, TrueTypeFont};
 
 /// A glyph: advance width in font units and its segments in [`SEGMENTS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

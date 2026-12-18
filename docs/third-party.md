@@ -37,3 +37,4 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 | `assets/fonts/fjord-sans/FjordSans-Regular.otf` | Fjord Sans Regular (weight 400), same family and origin. | Apache-2.0 (Oliver-provided) |
 | `assets/fonts/fjord-sans/FjordSans-Bold.otf` | Fjord Sans Bold (weight 700), same family and origin. | Apache-2.0 (Oliver-provided) |
 | `assets/fonts/fjord-sans/FjordSans.glyphs` | Glyphs source for the Regular cut (build scripts and previews sit beside it and are not shipped in the kernel). | Apache-2.0 (Oliver-provided) |
+| `assets/fonts/tt-test/ZelqaTest.ttf` | ZelqaTest, our own 14-glyph TrueType test font built by `assets/fonts/tt-test/build.py` from first-party polygons, quadratic contours and one scaled composite glyph, with cmap formats 4 and 12. Used by the M10 T2 TrueType tests and the `gfx` showcase (D97); the build script is not shipped in the kernel. | Apache-2.0 (first-party) |

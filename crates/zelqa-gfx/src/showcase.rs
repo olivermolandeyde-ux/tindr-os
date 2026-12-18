@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The vector showcase screen drawn by `test=gfx`.
+//! The graphics showcase screen drawn by `test=gfx`.
 //!
 //! It exercises the M10 T1 vector library end to end: flattened curves, non-zero
-//! winding holes, linear and radial gradients, strokes, drop shadows and blur.
-//! The same function renders the golden images on the host (`cargo xtask check`)
-//! and on x86-64 and AArch64 in QEMU.
+//! winding holes, linear and radial gradients, strokes, drop shadows and blur,
+//! plus the M10 T2 TrueType rasteriser and font cache drawing with the shipped
+//! `ZelqaTest.ttf` glyf/loca/cmap font. The same function renders the golden
+//! images on the host (`cargo xtask check`) and on x86-64 and AArch64 in QEMU.
 
 use alloc::vec;
 use zelqa_design::{Appearance, radius, type_scale as ts};
@@ -212,4 +213,39 @@ pub fn vector_showcase(c: &mut Canvas<'_>) {
         &caption,
         p.text_muted,
     );
+
+    // 7. TrueType: glyphs read from the shipped glyf/loca/cmap font and
+    // rasterised with the integer scanline rasteriser, cached per glyph.
+    const TT_FONT: &[u8] = include_bytes!("../../../assets/fonts/tt-test/ZelqaTest.ttf");
+    let tt_style = Style {
+        size: ts::TITLE * k as u32,
+        weight: ts::WEIGHT_REGULAR,
+        tracking: ts::TRACKING_BODY,
+    };
+    let tt_x = w * 56 / 100;
+    c.text(
+        "TrueType glyf/loca/cmap",
+        tt_x * FP,
+        (h * 81 / 100) * FP,
+        &caption,
+        p.text_muted,
+    );
+    if let Ok(face) = zelqa_font::TrueTypeFace::new(TT_FONT, 128 * 1024) {
+        c.text_with(
+            &face,
+            "ZELQA TTF",
+            tt_x * FP,
+            (h * 89 / 100) * FP,
+            &tt_style,
+            p.text,
+        );
+        c.text_with(
+            &face,
+            "AHO",
+            tt_x * FP,
+            (h * 95 / 100) * FP,
+            &tt_style,
+            p.accent,
+        );
+    }
 }
