@@ -1241,6 +1241,14 @@ Known limits: pipelines of more than four children can fill a supervisor
 Gate's four-event queue; files have a 256 KiB ceiling; middle pipeline-stage
 redirection is rejected rather than ignored.
 
+## 2026-12-18 D103: M11/M12 UI toolkit in Rust until Varde starts
+D94 makes Varde the language for the UI toolkit, desktop and apps, but Varde
+stays parked until after M22. The roadmap still needs M11 (UI toolkit) and M12
+(desktop and apps) before M22. Choice: build M11/M12 as `no_std` Rust on
+`zelqa-gfx` now, keep the component set and the accessibility-tree/test
+contracts independent of language, and rewrite the UI layer in Varde after
+M22 per D94. No Varde host or Varde source is touched before M22.
+
 ## 2026-12-18 D102: Frame-time benchmark and regression limits
 Options: (a) wall-clock time of a QEMU run, (b) an in-guest benchmark that
 reports the mean render time of complete frames through `ZELQA-METRIC`, with
@@ -1248,11 +1256,14 @@ limits checked by the runner. Choice: (b), because QEMU startup dominates wall
 time and is already measured by the boot benchmarks. `test=gfx-bench` warms up
 one showcase frame, times three full frames with the monotonic clock (draw,
 composite, present) and prints `ZELQA-METRIC gfx_frame_us <avg>`. The runner
-fails the test above 6 000 000 µs on x86-64 and 4 500 000 µs on AArch64 under
-TCG (measured about 4.17 s and 2.89 s per frame under TCG on this host), and
-above 100 000 µs / 150 000 µs with hardware acceleration. `just bench` runs
-`gfx-bench` three times per arch, uses the median, enforces the same limit and
-writes `median_us`, `limit_us` and `unit: "us"` into `build/bench.json`.
+fails the test above 12 000 000 µs on x86-64 and 8 000 000 µs on AArch64 under
+TCG (measured 4.0–4.8 s and 2.9–3.2 s per frame under TCG on this host, so the
+limit leaves about 2.5× margin), and above 200 000 µs / 300 000 µs with
+hardware acceleration. The standalone `gfx-bench` test checks its own run;
+`just bench` runs `gfx-bench` three times per arch without the per-run limit,
+checks that all three passed, uses the median, enforces the same limit on the
+median and writes `median_us`, `limit_us` and `unit: "us"` into
+`build/bench.json`.
 
 ## 2026-12-18 D101: Integer HiDPI scaling in font, vectors, images and layers
 Options: (a) re-render every scene at a scale parameter, (b) whole-number

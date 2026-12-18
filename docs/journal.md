@@ -615,3 +615,22 @@
   4 038 621 µs / 2 954 471 µs (begge under grensen).
 - `cargo xtask check` OK. M10 T1–T8 er ferdige; neste er M10-rapport og
   uavhengig vurdering før M11.
+
+## 2026-12-18 M10 audit-retting og M11 UI-toolkit
+- M10-funn lukket: `gfx-bench` håndhever median i `just bench` (enkeltkjøring
+  håndhever eget måltall), TCG-grenser utvidet til 12 000 000 / 8 000 000 µs,
+  `virtio-input` ryddet for død IRQ-gate. Etter retting PASS: `driver-input`
+  x86-64 17.46 s / AArch64 20.58 s, `gfx-bench` x86-64 31.46 s / AArch64
+  30.34 s, `ui` x86-64 6.81 s / AArch64 10.79 s. M10-rapport skrevet.
+- M11 T1–T10 (D103): ny `no_std`-kasse `zelqa-ui` med deklarativ `View`,
+  `State`, tema `Dark`/`Light`, logisk layout med tekstmåling og HiDPI,
+  komponenter (knapp, etikett, kort, tekstfelt, skille, avkryssing, radio,
+  bryter, skyveknapp, faner, liste), fjæranimasjoner via `Spring`,
+  a11y-tre med stabile id-er, tastaturnavigasjon og museklikk. `ui_scene`
+  tegner mørk og lys panel side om side; `test=ui` skriver a11y-dump,
+  syntetisk tastaturdump og gylden skjerm; xtask sammenlikner begge dumpene
+  mot vertsberegningen. 11 vertstester (layout, a11y, tastatur, klikk,
+  fjærer, HiDPI, deterministisk render, 5000 fuzz-skritt med tast og mus).
+  `cargo xtask check` OK; `ui` PASS begge arkitekturer. Full x86-64-suite ble
+  avbrutt av runner-restart etter 30 PASS uten FAIL; AArch64-suite gjenstår.
+  Neste: M11-rapport/uavhengig vurdering og full suite, deretter M12.

@@ -26,6 +26,7 @@ dependencies = [
  "zelqa-efi",
  "zelqa-fdt",
  "zelqa-gfx",
+ "zelqa-ui",
 ]
 
 [[package]]
@@ -136,6 +137,7 @@ dependencies = [
  "zelqa-pci",
  "zelqa-registry",
  "zelqa-sched",
+ "zelqa-ui",
 ]
 
 [[package]]
@@ -171,6 +173,15 @@ name = "zelqa-uefi-app"
 version = "0.0.1"
 dependencies = [
  "zelqa-efi",
+]
+
+[[package]]
+name = "zelqa-ui"
+version = "0.0.1"
+dependencies = [
+ "zelqa-design",
+ "zelqa-font",
+ "zelqa-gfx",
 ]
 
 [[package]]

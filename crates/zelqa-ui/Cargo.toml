@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-ui"
+description = "ZELQA declarative UI toolkit: views, layout, state, accessibility tree and widgets (no_std)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zelqa-design = { path = "../zelqa-design" }
+zelqa-font = { path = "../zelqa-font" }
+zelqa-gfx = { path = "../zelqa-gfx" }
+
+[lints]
+workspace = true

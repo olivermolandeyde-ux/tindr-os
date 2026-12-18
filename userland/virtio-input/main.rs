@@ -6,7 +6,9 @@
 //! EV_REL), sets up one event queue per device with up to sixteen 8-byte event
 //! buffers, translates keyboard events through the Norwegian bokmål layout in
 //! `zelqa-input`, verifies the letters a, ø, æ, å and Æ plus relative X
-//! movement (code 0), and reports `driver-input-ok`.
+//! movement (code 0), and reports `driver-input-ok`. Both queues are polled
+//! with a short yield so a burst of injected keys cannot stall the driver;
+//! the IRQ gates stay bound for the kernel's interrupt path.
 #![no_std]
 #![no_main]
 
@@ -25,17 +27,16 @@ const REL_X: u16 = 0;
 struct Input {
     dev: VirtioPci,
     queue: Queue,
-    gate: Option<u64>,
+    /// Bound IRQ gate for this device; the kernel routes its interrupts here.
+    _gate: Option<u64>,
     rx_va: u64,
     rx_pa: u64,
 }
 
 impl Input {
     fn next_event(&mut self) -> Option<(u16, u16, u32)> {
-        // Poll the used ring instead of sleeping on the IRQ gate: a short wait
-        // timeout returns control so the driver retries after yielding, and a
-        // coalesced or dropped gate wake-up cannot stall it.
-        let _ = self.gate;
+        // Poll the used ring with a short timeout and yield between tries, so
+        // coalesced IRQ wake-ups or a full event burst cannot stall the driver.
         let used = self.dev.wait_used(&mut self.queue, None, 1024).ok()?;
         let offset = usize::from(used.id) * EVENT_BYTES as usize;
         if offset + EVENT_BYTES as usize > 4096 {
@@ -81,7 +82,7 @@ fn setup_device(handle: u64) -> Result<(Input, bool), &'static str> {
     let mut input = Input {
         dev,
         queue,
-        gate,
+        _gate: gate,
         rx_va,
         rx_pa,
     };
@@ -148,9 +149,8 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
     };
     zelqa_rt::say("driver-input-ready\n");
-    // Wait on the keyboard interrupt gate until the Norwegian letters
-    // a, ø, æ, å and Æ (Shift + æ) arrive, then wait on the mouse interrupt
-    // gate for relative X movement.
+    // Read keyboard events until the Norwegian letters a, ø, æ, å and Æ
+    // (Shift + æ) arrive, then read the mouse queue for relative X movement.
     let mut keys = Keyboard::new(Layout::Norwegian);
     let expected = ['a', 'ø', 'æ', 'å', 'Æ'];
     let mut matched = 0usize;

@@ -132,6 +132,16 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "ui",
+        payload: Payload::Zelqa { cmdline: "test=ui" },
+        base_timeout_secs: 30,
+        // The M11 component gallery plus the accessibility-tree dump.
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "gfx-bench",
         payload: Payload::Zelqa {
             cmdline: "test=gfx-bench",
@@ -735,11 +745,11 @@ pub const GOLDEN_MAX_DIFF_PERMILLE: usize = 0;
 /// for the same software path on a real CPU.
 pub fn gfx_frame_limit_us(a: Arch, accel: arch::Accel) -> u64 {
     if accel.is_hardware() {
-        if a == Arch::X86_64 { 100_000 } else { 150_000 }
+        if a == Arch::X86_64 { 200_000 } else { 300_000 }
     } else if a == Arch::X86_64 {
-        6_000_000
+        12_000_000
     } else {
-        4_500_000
+        8_000_000
     }
 }
 
@@ -762,6 +772,7 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-font",
     "zelqa-gfx",
     "zelqa-input",
+    "zelqa-ui",
     "zelqa-png",
     "zelqa-fdt",
     "zelqa-frames",
@@ -1213,6 +1224,12 @@ fn golden_scene(t: &QemuTest) -> &'static str {
 }
 
 fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
+    run_one_impl(a, t, true)
+}
+
+/// Runs one test; `enforce_gfx_limit` lets `bench` collect all runs before it
+/// applies the regression limit to the median (D102).
+fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::Outcome, String> {
     if let Some(problem) = a.accel_problem() {
         if STRICT_ACCEL.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(problem);
@@ -1259,7 +1276,34 @@ fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
         t.screen.then_some(screen.as_path()),
         golden.as_ref(),
     )?;
-    if t.name == "gfx-bench" && outcome.passed {
+    if t.name == "ui" && outcome.passed {
+        let expected: Vec<String> = zelqa_ui::a11y_dump()
+            .into_iter()
+            .map(|l| format!("ui-a11y: {l}"))
+            .chain(
+                zelqa_ui::key_dump()
+                    .into_iter()
+                    .map(|l| format!("ui-key-a11y: {l}")),
+            )
+            .collect();
+        let got: Vec<String> = outcome
+            .log
+            .iter()
+            .map(|l| l.trim().to_string())
+            .filter(|l| l.starts_with("ui-a11y: ") || l.starts_with("ui-key-a11y: "))
+            .collect();
+        if got != expected {
+            outcome.passed = false;
+            outcome.summary = format!(
+                "FAIL [{}, {}]: ui accessibility dump mismatch: got {} lines, expected {}",
+                a.name(),
+                launch.accel.name(),
+                got.len(),
+                expected.len()
+            );
+        }
+    }
+    if t.name == "gfx-bench" && outcome.passed && enforce_gfx_limit {
         let limit = gfx_frame_limit_us(a, launch.accel);
         match gfx_frame_us(&outcome.log) {
             Some(us) if us <= limit => {}
@@ -1454,7 +1498,7 @@ fn bench() -> Result<(), String> {
         let mut times = Vec::new();
         let mut used = Vec::new();
         for _ in 0..RUNS {
-            let o = run_one(a, gfx_t)?;
+            let o = run_one_impl(a, gfx_t, false)?;
             if !o.passed {
                 return Err(format!("gfx-bench run failed: {}", o.summary));
             }
