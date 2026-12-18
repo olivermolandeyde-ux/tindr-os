@@ -206,6 +206,8 @@ struct Score {
     unix_ok: bool,
     /// M13: network acceptance evidence, one flag per QEMU test.
     net_dhcp: bool,
+    net_dns: bool,
+    net_http: bool,
     /// M9 T4: child Tasks spawned for commands, pipes created and interactive TTY input.
     unix_children: u32,
     unix_pipes: u32,
@@ -257,6 +259,10 @@ enum Phase {
     Unix,
     /// M13: DHCPv4 lease obtained through the virtio-net frame pump.
     NetDhcp,
+    /// M13: DNS query answered by the host test server.
+    NetDns,
+    /// M13: HTTP/1.1 exchange with the host test server.
+    NetHttp,
 }
 
 struct World {
@@ -376,6 +382,8 @@ impl World {
                 fs_ok: false,
                 unix_ok: false,
                 net_dhcp: false,
+                net_dns: false,
+                net_http: false,
                 unix_children: 0,
                 unix_pipes: 0,
                 tty_ok: false,
@@ -1654,14 +1662,27 @@ pub fn setup_unix_test() -> Result<Born, &'static str> {
 }
 
 /// M13: Hearth starts the virtio-net driver and the network test program runs
-/// the DHCPv4 check against the kernel stack.
-pub fn setup_net_dhcp() -> Result<[Born; 2], &'static str> {
+/// `mode` (1 DHCPv4, 2 DNS, 3 HTTP) against the kernel stack.
+fn setup_net_test(phase: Phase, mode: u64) -> Result<[Born; 2], &'static str> {
     let mut w = IPC.lock();
-    w.score.phase = Phase::NetDhcp;
+    w.score.phase = phase;
     ensure_initrd(&mut w)?;
     let hearth = initrd_born(&mut w, "system/hearth.elf")?;
-    let test = initrd_born(&mut w, "system/nettest.elf")?;
+    let mut test = initrd_born(&mut w, "system/nettest.elf")?;
+    test.arg0 = mode;
     Ok([hearth, test])
+}
+
+pub fn setup_net_dhcp() -> Result<[Born; 2], &'static str> {
+    setup_net_test(Phase::NetDhcp, 1)
+}
+
+pub fn setup_net_dns() -> Result<[Born; 2], &'static str> {
+    setup_net_test(Phase::NetDns, 2)
+}
+
+pub fn setup_net_http() -> Result<[Born; 2], &'static str> {
+    setup_net_test(Phase::NetHttp, 3)
 }
 
 /// Reports the end of a Task (last Weave exited or was killed) to its supervisor
@@ -1857,7 +1878,9 @@ pub fn observe_write(text: &str) {
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
         "net-dhcp-ok" => w.score.net_dhcp = true,
-        "net-dhcp-bad" => w.score.bad = true,
+        "net-dns-ok" => w.score.net_dns = true,
+        "net-http-ok" => w.score.net_http = true,
+        "net-dhcp-bad" | "net-dns-bad" | "net-http-bad" => w.score.bad = true,
         "tty-ok" => w.score.tty_ok = true,
         "tty-child-ok" => w.score.tty_child_ok = true,
         "unix-bad" => w.score.bad = true,
@@ -1973,6 +1996,8 @@ pub fn poll() -> Option<bool> {
                 && !w.score.bad
         }
         Phase::NetDhcp => w.score.net_dhcp && !w.score.bad,
+        Phase::NetDns => w.score.net_dns && !w.score.bad,
+        Phase::NetHttp => w.score.net_http && !w.score.bad,
     };
     if ok { Some(true) } else { None }
 }

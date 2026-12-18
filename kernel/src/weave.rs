@@ -2031,6 +2031,26 @@ pub fn test_net_dhcp() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M13: DNS queries over the kernel stack reach the host test server.
+pub fn test_net_dns() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_net_dns()?;
+    for born in &borns {
+        spawn_born(born)?;
+    }
+    run_test(TestKind::M6)
+}
+
+/// M13: HTTP/1.1 requests over the kernel stack reach the host test server.
+pub fn test_net_http() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_net_http()?;
+    for born in &borns {
+        spawn_born(born)?;
+    }
+    run_test(TestKind::M6)
+}
+
 /// M7: the virtio-input driver receives a key event and relative mouse movement.
 pub fn test_driver_input() -> Result<(), &'static str> {
     init()?;

@@ -705,3 +705,12 @@
   `system/nettest.elf` venter på lease og skriver `net-dhcp-ok`.
   `net-dhcp` PASS x86-64 11.36 s og AArch64 16.02 s; `driver-net` x86-64
   fortsatt PASS 13.05 s; `cargo xtask check` OK.
+- M13 T8/T9: `xtask/src/netserver.rs` starter vertstestservere på 127.0.0.1
+  (DNS UDP 5353 med A 10.0.2.2 for `zelqa.test` og NXDOMAIN ellers; HTTP TCP
+  8080 med `/hello`, `/chunked`, `/close`, `/post`-ekko og 404) og stopper dem
+  når testen er ferdig. `userland/nettest` (bygget med `zelqa-net` som
+  rlib) kjører DNS- og HTTP-sjekker over socket-syscallene: positivt og
+  negativt DNS-svar, feil transaksjons-id, Content-Length, chunked,
+  connection-close, POST-ekko og 404. `net-dns` PASS x86-64 14.51 s /
+  AArch64 17.26 s; `net-http` PASS x86-64 15.30 s / AArch64 15.61 s;
+  `cargo xtask check` OK.

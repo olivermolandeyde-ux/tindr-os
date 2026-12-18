@@ -435,12 +435,21 @@ fn main() {
         "shell.elf",
         std::slice::from_ref(&rt_extern),
     );
+    let net_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "zelqa_net",
+        &root.join("crates/zelqa-net/src/lib.rs"),
+        &[],
+    );
+    let net_extern = ("zelqa_net", net_rlib.to_string_lossy().into_owned());
     let nettest = build_bin(
         user_target,
         &out_dir,
         &root.join("userland/nettest/main.rs"),
         "nettest.elf",
-        std::slice::from_ref(&rt_extern),
+        &[rt_extern.clone(), net_extern],
     );
     let cprog = build_c_program(user_target, &manifest, &out_dir, &shim);
 

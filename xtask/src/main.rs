@@ -5,6 +5,7 @@
 
 mod arch;
 mod image;
+mod netserver;
 mod png;
 mod ppm;
 mod qemu;
@@ -495,6 +496,28 @@ const QEMU_TESTS: &[QemuTest] = &[
             cmdline: "test=net-dhcp",
         },
         base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "net-dns",
+        payload: Payload::Zelqa {
+            cmdline: "test=net-dns",
+        },
+        base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "net-http",
+        payload: Payload::Zelqa {
+            cmdline: "test=net-http",
+        },
+        base_timeout_secs: 120,
         screen: false,
         golden: false,
         only: None,
@@ -1293,6 +1316,8 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         Payload::BrokenKernel { expect, .. } | Payload::SystemImage { expect } => Some(expect),
         _ => None,
     };
+    // Host test servers for the network tests stay up for the whole QEMU run.
+    let _servers = netserver::start_for(t.name)?;
     let mut outcome = qemu::run_test(
         &launch,
         t.name,
