@@ -35,6 +35,7 @@ zelqa-fs = { path = "../crates/zelqa-fs" }
 zelqa-net = { path = "../crates/zelqa-net" }
 zelqa-package = { path = "../crates/zelqa-package" }
 zelqa-rng = { path = "../crates/zelqa-rng" }
+zelqa-update = { path = "../crates/zelqa-update" }
 
 [build-dependencies]
 zelqa-initrd = { path = "../crates/zelqa-initrd" }

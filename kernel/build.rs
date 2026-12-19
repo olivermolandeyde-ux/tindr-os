@@ -517,6 +517,13 @@ fn main() {
         "security.elf",
         std::slice::from_ref(&rt_extern),
     );
+    let systemtest = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/systemtest/main.rs"),
+        "systemtest.elf",
+        std::slice::from_ref(&rt_extern),
+    );
     let sysfuzz = build_bin(
         user_target,
         &out_dir,
@@ -568,6 +575,7 @@ fn main() {
     let aslrtest_bytes = read(&aslrtest);
     let wxtest_bytes = read(&wxtest);
     let security_bytes = read(&security);
+    let systemtest_bytes = read(&systemtest);
     let sysfuzz_bytes = read(&sysfuzz);
     let nettest_bytes = read(&nettest);
 
@@ -667,6 +675,8 @@ fn main() {
         .expect("wxtest name");
     b.add("system/security.elf", &security_bytes)
         .expect("security name");
+    b.add("system/systemtest.elf", &systemtest_bytes)
+        .expect("systemtest name");
     b.add("system/sysfuzz.elf", &sysfuzz_bytes)
         .expect("sysfuzz name");
     b.add("apps/limited.zelqapk", &limited_pkg)

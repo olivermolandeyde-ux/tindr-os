@@ -241,6 +241,7 @@ struct Score {
     dev_input: bool,
     fs_ok: bool,
     unix_ok: bool,
+    system_ok: bool,
     /// M13: network acceptance evidence, one flag per QEMU test.
     net_dhcp: bool,
     net_dns: bool,
@@ -340,6 +341,8 @@ enum Phase {
     Security,
     /// M14 T10: deterministic syscall fuzzer from several Tasks.
     SysFuzz,
+    /// M15 T4: read-only `/system` view from a ZELSYS1 slot.
+    SystemTest,
 }
 
 #[derive(Clone, Copy)]
@@ -540,6 +543,7 @@ impl World {
                 dev_input: false,
                 fs_ok: false,
                 unix_ok: false,
+                system_ok: false,
                 net_dhcp: false,
                 net_dns: false,
                 net_http: false,
@@ -2002,6 +2006,46 @@ pub fn setup_unix_test() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::Unix, "system/shell.elf")
 }
 
+/// M15 T4: install a small ZELSYS1 image in slot B and run the read-only
+/// `/system` acceptance program.
+pub fn setup_system_test() -> Result<Born, &'static str> {
+    crate::unix::reset().map_err(|_| "unix volume format failed")?;
+    let version = zelqa_update::Version {
+        major: 1,
+        minor: 2,
+        patch: 3,
+    };
+    let build_id = 0x5a4c_0001;
+    let mut builder = zelqa_update::SystemBuilder::new(version, build_id)
+        .map_err(|_| "system image builder refused the version")?;
+    builder
+        .add("hello.txt", b"hello from zelsys\n")
+        .map_err(|_| "system image add hello failed")?;
+    builder
+        .add("dir/nested.txt", b"nested\n")
+        .map_err(|_| "system image add nested failed")?;
+    builder
+        .add("empty.txt", b"")
+        .map_err(|_| "system image add empty failed")?;
+    let bytes = builder.build().map_err(|_| "system image build failed")?;
+    let info = crate::unix::install_system_image(bytes, zelqa_update::ab::Slot::B)
+        .map_err(|_| "system image install failed")?;
+    if info.version != version
+        || info.build_id != build_id
+        || info.files != 3
+        || info.slot != zelqa_update::ab::Slot::B
+    {
+        return Err("system image metadata did not match");
+    }
+    crate::kprintln!(
+        "system: read-only image {} build {:#x} slot B ({} files)",
+        info.version,
+        info.build_id,
+        info.files
+    );
+    setup_initrd_task(Phase::SystemTest, "system/systemtest.elf")
+}
+
 /// M14 T3/T4: the non-sandboxed app harness, the RAM notes used by the file
 /// picker tests, and a registered `echo` gate for the registry permission test.
 pub fn setup_app_test() -> Result<Born, &'static str> {
@@ -2404,6 +2448,8 @@ pub fn observe_write(text: &str) {
         "driver-input-ok" => w.score.dev_input = true,
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
+        "system-ok" => w.score.system_ok = true,
+        "system-bad" => w.score.bad = true,
         "net-dhcp-ok" => w.score.net_dhcp = true,
         "net-dns-ok" => w.score.net_dns = true,
         "net-http-ok" => w.score.net_http = true,
@@ -2543,6 +2589,7 @@ pub fn poll() -> Option<bool> {
                 && w.score.unix_pipes >= 5
                 && !w.score.bad
         }
+        Phase::SystemTest => w.score.system_ok && !w.score.bad,
         Phase::NetDhcp => w.score.net_dhcp && !w.score.bad,
         Phase::NetDns => w.score.net_dns && !w.score.bad,
         Phase::NetHttp => w.score.net_http && !w.score.bad,

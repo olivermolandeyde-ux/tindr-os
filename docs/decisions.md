@@ -1844,3 +1844,22 @@ and stays Pending, an exhausted slot becomes Bad and falls back, and a bad
 Good slot is marked Bad. Fallback uses the other Good slot if its image also
 verifies; otherwise recovery is set. `confirm` marks the active Pending slot
 Good with zero tries and is idempotent on an already Good active slot.
+
+
+## D121 — Read-only `/system` view in the kernel (M15 T4)
+
+The kernel stores one validated ZELSYS1 image as the virtual `/system`
+volume, tagged with the A/B slot it came from. Reads (`FS_READPATH`, read-only
+`FS_OPEN`/`FS_READ`, `FS_STAT`, `FS_LIST`) serve image files through
+`SystemImage::parse`; `/system` is a synthetic directory, nested files create
+synthetic directories, and two root pseudo-files expose `version` (header
+version text plus newline) and `slot` (`A` or `B`). These two names override
+any same-named root entry in the image. Paths are matched only when the first
+component is exactly `system`, and relative components inside `/system` must
+be non-empty and not `.` or `..`; this keeps alias paths such as
+`/system/../x` out of the writable user volume. Every mutating call whose
+old or new path starts with `/system` (`FS_MKDIR`, `FS_REMOVE`, `FS_RENAME`,
+`FS_WRITEPATH`, write/append/create opens and `FS_WRITE` on a system handle)
+returns `ERR_DENIED` before touching either volume. The picked-file helpers
+use the same check, so a grant cannot write into `/system`. User files stay
+in the existing RAM ZelqaFS until the disk-backed `/home` volume arrives.

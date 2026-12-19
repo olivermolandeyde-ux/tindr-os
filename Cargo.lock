@@ -848,6 +848,7 @@ dependencies = [
  "zelqa-rng",
  "zelqa-sched",
  "zelqa-ui",
+ "zelqa-update",
 ]
 
 [[package]]

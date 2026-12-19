@@ -10,6 +10,8 @@ use zelqa_sched::{
     ERR_AGAIN, ERR_BAD_HANDLE, ERR_BUSY, ERR_DENIED, ERR_FAULT, ERR_NOMEM, ERR_NOT_FOUND, ERR_PIPE,
     ERR_TOO_BIG,
 };
+use zelqa_update::ab::Slot;
+use zelqa_update::{SystemImage, Version};
 
 const ERR_IO: u64 = u64::MAX - 9;
 const RAM_BLOCKS: usize = 512;
@@ -66,6 +68,173 @@ struct Handle {
     offset: u64,
     writable: bool,
     dirty: bool,
+    /// True for a handle opened read-only on the virtual `/system` volume.
+    readonly_system: bool,
+}
+
+/// A validated ZELSYS1 system image selected for the read-only `/system` view.
+struct SystemView {
+    bytes: Vec<u8>,
+    slot: Slot,
+}
+
+/// Metadata of the installed read-only system image.
+#[derive(Clone, Copy, Debug)]
+pub struct SystemInfo {
+    pub version: Version,
+    pub build_id: u64,
+    pub files: usize,
+    pub slot: Slot,
+}
+
+fn system_rel_path(path: &str) -> Option<&str> {
+    if path == "/system" {
+        Some("")
+    } else {
+        path.strip_prefix("/system/")
+    }
+}
+
+fn is_system_path(path: &str) -> bool {
+    system_rel_path(path).is_some()
+}
+
+fn system_rel_valid(rel: &str) -> bool {
+    if rel.is_empty() {
+        return true;
+    }
+    if rel.starts_with('/') || rel.ends_with('/') {
+        return false;
+    }
+    rel.split('/')
+        .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+fn system_dir_exists(image: &SystemImage<'_>, rel: &str) -> bool {
+    if rel.is_empty() {
+        return true;
+    }
+    for index in 0..image.file_count() {
+        let Some(file) = image.file(index) else {
+            continue;
+        };
+        let path = file.path.as_bytes();
+        let wanted = rel.as_bytes();
+        if path.len() > wanted.len() && path.starts_with(wanted) && path[wanted.len()] == b'/' {
+            return true;
+        }
+    }
+    false
+}
+
+const SYSTEM_VERSION_FILE: &str = "version";
+const SYSTEM_SLOT_FILE: &str = "slot";
+
+impl SystemView {
+    fn image(&self) -> Result<SystemImage<'_>, u64> {
+        SystemImage::parse(&self.bytes).map_err(|_| ERR_FAULT)
+    }
+
+    fn virtual_file(&self, rel: &str) -> Option<Result<Vec<u8>, u64>> {
+        match rel {
+            SYSTEM_VERSION_FILE => Some(self.image().map(|image| {
+                let mut out = image.version_text().as_bytes().to_vec();
+                out.push(b'\n');
+                out
+            })),
+            SYSTEM_SLOT_FILE => Some(Ok(vec![
+                match self.slot {
+                    Slot::A => b'A',
+                    Slot::B => b'B',
+                },
+                b'\n',
+            ])),
+            _ => None,
+        }
+    }
+
+    fn read(&self, rel: &str) -> Result<Vec<u8>, u64> {
+        if !system_rel_valid(rel) || rel.is_empty() {
+            return Err(ERR_NOT_FOUND);
+        }
+        if let Some(file) = self.virtual_file(rel) {
+            return file;
+        }
+        let image = self.image()?;
+        image
+            .read(rel)
+            .map(|data| data.to_vec())
+            .ok_or(ERR_NOT_FOUND)
+    }
+
+    fn stat(&self, rel: &str) -> Result<(u8, u64), u64> {
+        if !system_rel_valid(rel) {
+            return Err(ERR_NOT_FOUND);
+        }
+        if rel.is_empty() {
+            return Ok((zelqa_fs::KIND_DIR, 0));
+        }
+        if let Some(file) = self.virtual_file(rel) {
+            return file.map(|data| (zelqa_fs::KIND_FILE, data.len() as u64));
+        }
+        let image = self.image()?;
+        if let Some(file) = image.find(rel) {
+            return Ok((zelqa_fs::KIND_FILE, file.data.len() as u64));
+        }
+        if system_dir_exists(&image, rel) {
+            Ok((zelqa_fs::KIND_DIR, 0))
+        } else {
+            Err(ERR_NOT_FOUND)
+        }
+    }
+
+    fn list(&self, rel: &str) -> Result<Vec<u8>, u64> {
+        if !system_rel_valid(rel) {
+            return Err(ERR_NOT_FOUND);
+        }
+        let image = self.image()?;
+        if !system_dir_exists(&image, rel) {
+            return Err(ERR_NOT_FOUND);
+        }
+        let prefix = if rel.is_empty() {
+            String::new()
+        } else {
+            let mut p = String::from(rel);
+            p.push('/');
+            p
+        };
+        let mut names: Vec<(String, bool)> = Vec::new();
+        for index in 0..image.file_count() {
+            let Some(file) = image.file(index) else {
+                continue;
+            };
+            let Some(rest) = file.path.strip_prefix(&prefix) else {
+                continue;
+            };
+            let (first, dir) = match rest.find('/') {
+                Some(pos) => (&rest[..pos], true),
+                None => (rest, false),
+            };
+            if !names.iter().any(|(name, _)| name == first) {
+                names.push((String::from(first), dir));
+            }
+        }
+        if rel.is_empty() {
+            names.retain(|(name, _)| name != SYSTEM_VERSION_FILE && name != SYSTEM_SLOT_FILE);
+            names.push((String::from(SYSTEM_SLOT_FILE), false));
+            names.push((String::from(SYSTEM_VERSION_FILE), false));
+        }
+        names.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        let mut out = Vec::new();
+        for (name, dir) in names {
+            out.extend_from_slice(name.as_bytes());
+            if dir {
+                out.push(b'/');
+            }
+            out.push(b'\n');
+        }
+        Ok(out)
+    }
 }
 
 struct Pipe {
@@ -81,6 +250,8 @@ struct PipeEnd {
 
 struct UnixState {
     fs: Option<FileSystem<RamDisk>>,
+    /// Read-only system volume selected from a ZELSYS1 slot, when installed.
+    system: Option<SystemView>,
     handles: Vec<Option<Handle>>,
     pipes: Vec<Option<Pipe>>,
     ends: Vec<PipeEnd>,
@@ -90,6 +261,7 @@ impl UnixState {
     const fn new() -> Self {
         Self {
             fs: None,
+            system: None,
             handles: Vec::new(),
             pipes: Vec::new(),
             ends: Vec::new(),
@@ -222,23 +394,42 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 Err(rc) => return rc,
             };
             let flags = a2;
-            let fs = match state.fs() {
-                Ok(fs) => fs,
-                Err(rc) => return rc,
-            };
-            let (data, writable, dirty) = match flags {
-                0 => match fs.read_file(&path) {
-                    Ok(d) => (d, false, false),
-                    Err(e) => return map_err(e),
-                },
-                1 => {
-                    if let Err(e) = fs.write_file(&path, b"") {
-                        return map_err(e);
-                    }
-                    (Vec::new(), true, false)
+            let (data, writable, dirty, readonly_system) = if let Some(rel) = system_rel_path(&path)
+            {
+                if !matches!(flags, 0..=2) {
+                    return ERR_FAULT;
                 }
-                2 => (fs.read_file(&path).unwrap_or_default(), true, false),
-                _ => return ERR_FAULT,
+                if flags != 0 {
+                    return ERR_DENIED;
+                }
+                let view = match state.system.as_ref() {
+                    Some(view) => view,
+                    None => return ERR_NOT_FOUND,
+                };
+                match view.read(rel) {
+                    Ok(data) => (data, false, false, true),
+                    Err(rc) => return rc,
+                }
+            } else {
+                let fs = match state.fs() {
+                    Ok(fs) => fs,
+                    Err(rc) => return rc,
+                };
+                let (data, writable, dirty) = match flags {
+                    0 => match fs.read_file(&path) {
+                        Ok(d) => (d, false, false),
+                        Err(e) => return map_err(e),
+                    },
+                    1 => {
+                        if let Err(e) = fs.write_file(&path, b"") {
+                            return map_err(e);
+                        }
+                        (Vec::new(), true, false)
+                    }
+                    2 => (fs.read_file(&path).unwrap_or_default(), true, false),
+                    _ => return ERR_FAULT,
+                };
+                (data, writable, dirty, false)
             };
             let offset = if flags == 2 { data.len() as u64 } else { 0 };
             let index = match state.handles.iter().position(|h| h.is_none()) {
@@ -255,6 +446,7 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 offset,
                 writable,
                 dirty,
+                readonly_system,
             });
             (index + 3) as u64
         }
@@ -295,6 +487,10 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
             let Some(mut handle) = state.handles[idx].take() else {
                 return ERR_BAD_HANDLE;
             };
+            if handle.readonly_system {
+                state.handles[idx] = Some(handle);
+                return ERR_DENIED;
+            }
             if !handle.writable {
                 state.handles[idx] = Some(handle);
                 return ERR_NOT_FOUND;
@@ -348,17 +544,29 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 Ok(p) => p,
                 Err(rc) => return rc,
             };
-            let fs = match state.fs() {
-                Ok(fs) => fs,
-                Err(rc) => return rc,
-            };
-            let entry = match fs.stat(&path) {
-                Ok(e) => e,
-                Err(e) => return map_err(e),
+            let (kind, size) = if let Some(rel) = system_rel_path(&path) {
+                let view = match state.system.as_ref() {
+                    Some(view) => view,
+                    None => return ERR_NOT_FOUND,
+                };
+                match view.stat(rel) {
+                    Ok(entry) => entry,
+                    Err(rc) => return rc,
+                }
+            } else {
+                let fs = match state.fs() {
+                    Ok(fs) => fs,
+                    Err(rc) => return rc,
+                };
+                let entry = match fs.stat(&path) {
+                    Ok(e) => e,
+                    Err(e) => return map_err(e),
+                };
+                (entry.kind, entry.size)
             };
             let mut out = [0u8; 16];
-            out[0] = entry.kind;
-            out[8..16].copy_from_slice(&entry.size.to_le_bytes());
+            out[0] = kind;
+            out[8..16].copy_from_slice(&size.to_le_bytes());
             match copy_out(a2, &out) {
                 Ok(()) => 0,
                 Err(rc) => rc,
@@ -369,22 +577,34 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 Ok(p) => p,
                 Err(rc) => return rc,
             };
-            let fs = match state.fs() {
-                Ok(fs) => fs,
-                Err(rc) => return rc,
-            };
-            let entries = match fs.list(&path) {
-                Ok(e) => e,
-                Err(e) => return map_err(e),
-            };
-            let mut out = Vec::new();
-            for entry in entries {
-                out.extend_from_slice(entry.name.as_bytes());
-                if entry.kind == zelqa_fs::KIND_DIR {
-                    out.push(b'/');
+            let out = if let Some(rel) = system_rel_path(&path) {
+                let view = match state.system.as_ref() {
+                    Some(view) => view,
+                    None => return ERR_NOT_FOUND,
+                };
+                match view.list(rel) {
+                    Ok(out) => out,
+                    Err(rc) => return rc,
                 }
-                out.push(b'\n');
-            }
+            } else {
+                let fs = match state.fs() {
+                    Ok(fs) => fs,
+                    Err(rc) => return rc,
+                };
+                let entries = match fs.list(&path) {
+                    Ok(e) => e,
+                    Err(e) => return map_err(e),
+                };
+                let mut out = Vec::new();
+                for entry in entries {
+                    out.extend_from_slice(entry.name.as_bytes());
+                    if entry.kind == zelqa_fs::KIND_DIR {
+                        out.push(b'/');
+                    }
+                    out.push(b'\n');
+                }
+                out
+            };
             if out.len() as u64 > a3 {
                 return ERR_TOO_BIG;
             }
@@ -399,6 +619,9 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 Ok(p) => p,
                 Err(rc) => return rc,
             };
+            if is_system_path(&path) {
+                return ERR_DENIED;
+            }
             let fs = match state.fs() {
                 Ok(fs) => fs,
                 Err(rc) => return rc,
@@ -413,6 +636,9 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 Ok(p) => p,
                 Err(rc) => return rc,
             };
+            if is_system_path(&path) {
+                return ERR_DENIED;
+            }
             let fs = match state.fs() {
                 Ok(fs) => fs,
                 Err(rc) => return rc,
@@ -431,6 +657,9 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 Ok(p) => p,
                 Err(rc) => return rc,
             };
+            if is_system_path(&old) || is_system_path(&new) {
+                return ERR_DENIED;
+            }
             let fs = match state.fs() {
                 Ok(fs) => fs,
                 Err(rc) => return rc,
@@ -445,13 +674,24 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 Ok(p) => p,
                 Err(rc) => return rc,
             };
-            let fs = match state.fs() {
-                Ok(fs) => fs,
-                Err(rc) => return rc,
-            };
-            let data = match fs.read_file(&path) {
-                Ok(d) => d,
-                Err(e) => return map_err(e),
+            let data = if let Some(rel) = system_rel_path(&path) {
+                let view = match state.system.as_ref() {
+                    Some(view) => view,
+                    None => return ERR_NOT_FOUND,
+                };
+                match view.read(rel) {
+                    Ok(data) => data,
+                    Err(rc) => return rc,
+                }
+            } else {
+                let fs = match state.fs() {
+                    Ok(fs) => fs,
+                    Err(rc) => return rc,
+                };
+                match fs.read_file(&path) {
+                    Ok(d) => d,
+                    Err(e) => return map_err(e),
+                }
             };
             if data.len() as u64 > a3 {
                 return ERR_TOO_BIG;
@@ -467,6 +707,9 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 Ok(p) => p,
                 Err(rc) => return rc,
             };
+            if is_system_path(&path) {
+                return ERR_DENIED;
+            }
             if a3 > MAX_IO {
                 return ERR_TOO_BIG;
             }
@@ -665,9 +908,31 @@ pub fn pipe_on_task_end(task: u32) {
     }
 }
 
-/// True when `path` names an existing regular file on the RAM volume.
+/// Installs a validated ZELSYS1 system image as the read-only `/system` view.
+/// The image belongs to the selected A/B slot; parsing happens before the
+/// Unix lock is taken and invalid images change nothing.
+pub fn install_system_image(bytes: Vec<u8>, slot: Slot) -> Result<SystemInfo, u64> {
+    let parsed = SystemImage::parse(&bytes).map_err(|_| ERR_FAULT)?;
+    let info = SystemInfo {
+        version: parsed.version(),
+        build_id: parsed.build_id(),
+        files: parsed.file_count(),
+        slot,
+    };
+    let mut guard = UNIX.lock();
+    guard.system = Some(SystemView { bytes, slot });
+    Ok(info)
+}
+
+/// True when `path` names an existing regular file on the user volume or `/system`.
 pub fn file_exists(path: &str) -> bool {
     let mut guard = UNIX.lock();
+    if let Some(rel) = system_rel_path(path) {
+        return matches!(
+            guard.system.as_ref().and_then(|view| view.stat(rel).ok()),
+            Some((kind, _)) if kind == zelqa_fs::KIND_FILE
+        );
+    }
     let Ok(fs) = guard.fs() else {
         return false;
     };
@@ -677,12 +942,19 @@ pub fn file_exists(path: &str) -> bool {
 /// Reads a whole file by path (used by picked-file handles).
 pub fn read_file_path(path: &str) -> Result<Vec<u8>, u64> {
     let mut guard = UNIX.lock();
+    if let Some(rel) = system_rel_path(path) {
+        let view = guard.system.as_ref().ok_or(ERR_NOT_FOUND)?;
+        return view.read(rel);
+    }
     let fs = guard.fs()?;
     fs.read_file(path).map_err(map_err)
 }
 
 /// Overwrites a file by path (used by picked-file handles and test setup).
 pub fn write_file_path(path: &str, data: &[u8]) -> Result<(), u64> {
+    if is_system_path(path) {
+        return Err(ERR_DENIED);
+    }
     let mut guard = UNIX.lock();
     let fs = guard.fs()?;
     fs.write_file(path, data).map(|_| ()).map_err(map_err)
@@ -690,6 +962,9 @@ pub fn write_file_path(path: &str, data: &[u8]) -> Result<(), u64> {
 
 /// Creates a directory by path (used by test setup).
 pub fn mkdir_path(path: &str) -> Result<(), u64> {
+    if is_system_path(path) {
+        return Err(ERR_DENIED);
+    }
     let mut guard = UNIX.lock();
     let fs = guard.fs()?;
     fs.create_dir(path).map(|_| ()).map_err(map_err)

@@ -1532,9 +1532,12 @@ fn test_done() -> Option<bool> {
             // default limit when the AArch64 TCG boot already took most of it.
             let limit = if matches!(crate::test_mode(), Some("fs-test" | "unix" | "net-stress")) {
                 600_000
-            } else if crate::test_mode()
-                .is_some_and(|m| m == "app-test" || m == "syscall-fuzz" || m.starts_with("net-"))
-            {
+            } else if crate::test_mode().is_some_and(|m| {
+                m == "app-test"
+                    || m == "system-test"
+                    || m == "syscall-fuzz"
+                    || m.starts_with("net-")
+            }) {
                 120_000
             } else if crate::test_mode() == Some("driver-input") {
                 30_000
@@ -2076,6 +2079,15 @@ pub fn test_fs() -> Result<(), &'static str> {
 pub fn test_unix() -> Result<(), &'static str> {
     init()?;
     let born = crate::ipc::setup_unix_test()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// M15 T4: the read-only `/system` view serves the ZELSYS1 slot and rejects
+/// every mutating call with `ERR_DENIED`.
+pub fn test_system() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_system_test()?;
     spawn_born(&born)?;
     run_test(TestKind::M6)
 }

@@ -1086,3 +1086,20 @@
   torn/feilet skriving og 24 gjentatte oppdaterings-/tilbakerullsykluser.
   `cargo test -p zelqa-update` = 27/27, clippy `-D warnings` grønn.
 - Neste: T4 skrivebeskyttet `/system` i kjernen.
+
+## 2026-12-19 M15 T4: skrivebeskyttet `/system` i kjernen
+
+- `kernel/src/unix.rs` har fått en virtuell, skrivebeskyttet `/system`-visning
+  fra en validert ZELSYS1-slot (D121). `install_system_image` parser bildet før
+  låsen tas og lagrer bytes pluss valgt slot; lesing, stat og kataloglisting
+  går gjennom `SystemImage`. Pseudo-filene `/system/version` og
+  `/system/slot` viser versjon og valgt slot.
+- Alle muterende kall med sti under `/system` avvises med `ERR_DENIED`:
+  opprett/skriv/append-åpning, skriving på åpnet systemhåndtak, mkdir, remove,
+  rename (gammel eller ny sti), writepath og hjelperne for filgrants.
+  `/system/../x` og andre aliaser faller også inn under avvisningen.
+- Ny QEMU-test `system-test` (`userland/systemtest`) bygger et ZELSYS1-bilde
+  med tre filer (inkludert nøstet og tom fil) i slot B og sjekker versjon,
+  slot, filer, lister, stat og alle avvisninger pluss at brukerdisken fortsatt
+  virker. PASS x86-64 19,11 s og AArch64 20,15 s; `unix` x86-64 PASS.
+- `cargo xtask check` grønn. Neste: T5 virtio-blk og installasjonsprogram.
