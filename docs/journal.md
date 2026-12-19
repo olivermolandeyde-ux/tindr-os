@@ -865,3 +865,27 @@
   zelqa-rng` 9/9, `cargo xtask check` = `check: OK`, `rng` PASS på x86-64
   (14.64 s) og AArch64 (17.31 s).
 
+
+## 2026-12-19 M14 T6: ASLR for bruker-ELF, stakk og heap
+
+- `kernel/src/rng.rs` har fått `next_u64`. ELF-lasteren i `kernel/src/ipc.rs`
+  velger tilfeldig sidejustert base i `[USER_BASE, AS_VA - image_size)` og
+  sender base til `flags_for_page`, så W^X-flagg følger PT_LOAD etter slide.
+  Stakken beholder 512 KiB og umappet guard-side, men guard-siden flyttes i et
+  vindu på 64 sider; `setup_guard` sender Taskens faktiske guard-adresse
+  (`sp - USER_STACK - PAGE_4K`) til OP_GUARD. `Task.heap_base` er tilfeldig i
+  et vindu på 1024 sider over `HEAP_BASE`, og `SYS_HEAP_GROW` måler 8 MiB-taket
+  mot denne basen. Begge layoutgrensene er låst med `const`-asserts.
+- Ny `userland/aslrtest`: ingen faste adresser. Henter kodeadresse fra
+  `zelqa_main`, stakkpeker via inline asm og heapadresse fra `SYS_HEAP_GROW`,
+  verifiserer at heap-siden er skrivbar og skriver
+  `aslr <rolle> <kode> <stack> <heap>` i hex. Kjernen parser linjen og sjekker
+  kodevindu, stakkvindu og heapbase; `setup_aslr` starter fire Tasks av samme
+  ELF, og `aslr`-testen krever alle fire og minst to ulike verdier for kode,
+  stack og heap. `Phase::Aslr`, `aslrtest.elf` i initrd og `aslr` i xtask.
+- Verifisert: `cargo xtask check` = `check: OK`; `aslr` PASS på x86-64
+  (13.85 s) og AArch64 (18.36 s) under TCG, med ulike adresser i alle tre
+  vinduer (f.eks. x86-64 kode `0x400003562e`/`0x40000bb62e`, stack
+  `0x4000393f90`/`0x4000385f90`, heap `0x4000644000`/`0x4000521000`).
+  Regresjon: `guard`, `elf`, `tasks`, `rust-program` og `app-test` grønne på
+  x86-64; `guard`, `elf` og `tasks` grønne på AArch64. Neste: M14 T7 W^X.

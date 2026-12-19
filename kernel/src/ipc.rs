@@ -50,9 +50,13 @@ const ELF_MAX: u64 = 0x8_0000;
 const AS_VA: u64 = USER_BASE + 0x10_0000;
 const MEM_VA: u64 = USER_BASE + 0x20_0000;
 const _: () = assert!(MEM_VA > AS_VA && STACK_GUARD > MEM_VA);
-/// Unmapped page directly under each user stack.
+/// Lowest guard page of the randomized user stack window. The guard page moves
+/// up to `STACK_SLIDE_PAGES - 1` pages (64 page-aligned slots) and the 512 KiB
+/// stack stays below the heap window (M14 T6).
 const STACK_GUARD: u64 = USER_BASE + 0x30_0000;
+const STACK_SLIDE_PAGES: u64 = 64;
 const USER_STACK: u64 = 512 * 1024;
+const _: () = assert!(STACK_GUARD + STACK_SLIDE_PAGES * PAGE_4K + USER_STACK <= HEAP_BASE,);
 const BENCH_TRIPS: u32 = 100;
 /// The median round trip must stay under this limit (D11/M5). Measured under
 /// TCG at about 55–70 µs per trip; a single host stall only affects one
@@ -63,9 +67,15 @@ const BENCH_MAX_NS: u64 = 200_000;
 const USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/userland.elf"));
 /// The M6 initrd image (`ZELQAIN1`, D81), built by `kernel/build.rs`.
 const INITRD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/initrd.img"));
-/// Per-Task heap window above the fixed M4 mappings (D82).
+/// Per-Task heap window above the fixed M4 mappings (D82). The base slides up
+/// to `HEAP_SLIDE_PAGES` pages so the 8 MiB heap still fits under 16 MiB.
 const HEAP_BASE: u64 = USER_BASE + 0x40_0000;
+const HEAP_SLIDE_PAGES: u64 = 1024;
 const HEAP_MAX: u64 = 8 * 1024 * 1024;
+const _: () = assert!(HEAP_BASE + HEAP_SLIDE_PAGES * PAGE_4K + HEAP_MAX == USER_BASE + 0x100_0000,);
+/// Number of Tasks the ASLR test spawns; four makes an accidental all-equal
+/// draw negligible while still fitting in the task and weave tables.
+const ASLR_TASKS: usize = 4;
 const NAME_MAX: usize = 64;
 /// Longest command line a child Task can receive (NUL-separated argv).
 const CMD_MAX: usize = 192;
@@ -108,7 +118,9 @@ struct Task {
     ledger: Ledger,
     /// Initrd path or a fixed test name; used in logs and crash reports.
     name: &'static str,
-    /// Next virtual address for `SYS_HEAP_GROW`; 0 until the Task gets a heap.
+    /// Base and next virtual address for `SYS_HEAP_GROW`; the base is random
+    /// inside the heap window since M14 T6.
+    heap_base: u64,
     heap_end: u64,
     /// Gate object that receives this Task's end event (D85).
     supervisor: Option<u32>,
@@ -237,6 +249,8 @@ struct Score {
     app_files_released: u32,
     /// M14 T5: `SYS_RANDOM` test program reported `rng-ok`.
     rng_ok: bool,
+    /// M14 T6: one sample per ASLR test Task (user-observed code, stack, heap).
+    aslr: [AslrSample; ASLR_TASKS],
     phase: Phase,
     bench_gate: Option<u32>,
     /// Gate and handle for the Weave the idle loop spawns.
@@ -295,7 +309,29 @@ enum Phase {
     AppTest,
     /// M14: `SYS_RANDOM` returns fresh bytes.
     Rng,
+    /// M14: user-observed ELF, stack and heap addresses differ between spawns.
+    Aslr,
 }
+
+#[derive(Clone, Copy)]
+struct AslrSample {
+    seen: bool,
+    code: u64,
+    stack: u64,
+    heap: u64,
+    /// Stack top the kernel gave this Task, and its randomized heap base.
+    sp: u64,
+    heap_base: u64,
+}
+
+const ASLR_EMPTY: AslrSample = AslrSample {
+    seen: false,
+    code: 0,
+    stack: 0,
+    heap: 0,
+    sp: 0,
+    heap_base: 0,
+};
 
 /// Every marker the app test must print (bits 0..=38).
 const APP_MARKERS: &[(&str, u32)] = &[
@@ -390,6 +426,7 @@ impl World {
             space: 0,
             ledger: Ledger::new(),
             name: "",
+            heap_base: 0,
             heap_end: 0,
             supervisor: None,
             sandbox: None,
@@ -485,6 +522,7 @@ impl World {
                 app_seen: 0,
                 app_files_released: 0,
                 rng_ok: false,
+                aslr: [ASLR_EMPTY; ASLR_TASKS],
                 phase: Phase::None,
                 bench_gate: None,
                 wake_gate: 0,
@@ -544,12 +582,15 @@ fn create_task(world: &mut World) -> Result<u32, &'static str> {
         .iter()
         .position(|t| !t.live)
         .ok_or("no free Task")?;
+    let heap_slide = crate::rng::next_u64() % (HEAP_SLIDE_PAGES + 1);
+    let heap_base = HEAP_BASE + heap_slide * PAGE_4K;
     world.tasks[id] = Task {
         live: true,
         space,
         ledger: Ledger::new(),
         name: "",
-        heap_end: HEAP_BASE,
+        heap_base,
+        heap_end: heap_base,
         supervisor: None,
         sandbox: None,
         stop_requested: false,
@@ -575,14 +616,20 @@ fn load_elf_bytes(world: &mut World, task: u32, bytes: &[u8]) -> Result<u64, &'s
         return Err("user ELF is larger than the reserved window");
     }
     let space = world.tasks[task as usize].space;
+    // M14 T6: slide the ELF image inside [USER_BASE, AS_VA). The image is page
+    // aligned and always fits below `AS_VA`, so it cannot collide with the fixed
+    // M4 test mappings or the randomized stack/heap windows.
+    let max_slide_pages = (AS_VA - USER_BASE - elf.image_size()) / PAGE_4K;
+    let slide = crate::rng::next_u64() % (max_slide_pages + 1);
+    let load_base = USER_BASE + slide * PAGE_4K;
     let mut buf = alloc::vec![0u8; elf.image_size() as usize];
     let loaded = elf
-        .load_into(&mut buf, USER_BASE)
+        .load_into(&mut buf, load_base)
         .map_err(|_| "user ELF did not load")?;
     let pages = (elf.image_size() / PAGE_4K) as usize;
     for i in 0..pages {
-        let va = USER_BASE + i as u64 * PAGE_4K;
-        let Some(flags) = flags_for_page(&elf, va)? else {
+        let va = load_base + i as u64 * PAGE_4K;
+        let Some(flags) = flags_for_page(&elf, va, load_base)? else {
             continue;
         };
         let pa = crate::memory::alloc_raw_frame().ok_or("no frame for the user ELF")?;
@@ -598,8 +645,8 @@ fn load_elf_bytes(world: &mut World, task: u32, bytes: &[u8]) -> Result<u64, &'s
 /// Flags for a page that overlaps any `PT_LOAD`. A page is mapped when the segment
 /// starts in the middle of it (the entry point often does); a page that is both
 /// writable and executable is refused.
-fn flags_for_page(elf: &Elf<'_>, va: u64) -> Result<Option<Flags>, &'static str> {
-    let link = elf.image_base() + (va - USER_BASE);
+fn flags_for_page(elf: &Elf<'_>, va: u64, load_base: u64) -> Result<Option<Flags>, &'static str> {
+    let link = elf.image_base() + (va - load_base);
     let page_end = link + PAGE_4K;
     let mut any = false;
     let mut exec = false;
@@ -636,14 +683,18 @@ fn flags_for_page(elf: &Elf<'_>, va: u64) -> Result<Option<Flags>, &'static str>
 
 fn map_stack(world: &mut World, task: u32) -> Result<u64, &'static str> {
     let space = world.tasks[task as usize].space;
-    let base = STACK_GUARD + PAGE_4K;
+    // M14 T6: choose the guard page inside a 64-page window; the stack height
+    // changes with it and the page directly below the stack stays unmapped.
+    let slide = crate::rng::next_u64() % STACK_SLIDE_PAGES;
+    let guard = STACK_GUARD + slide * PAGE_4K;
+    let base = guard + PAGE_4K;
     for off in (0..USER_STACK).step_by(PAGE_4K as usize) {
         let pa = crate::memory::alloc_raw_frame().ok_or("no frame for a user stack")?;
         paging::map_user_space(space, base + off, pa, PAGE_4K, Flags::USER_DATA)?;
         world.tasks[task as usize].frames.push((base + off, pa));
     }
-    // The page at STACK_GUARD stays unmapped: a store below the stack faults.
-    if paging::space_mapped(space, STACK_GUARD) {
+    // The chosen guard page stays unmapped: a store below the stack faults.
+    if paging::space_mapped(space, guard) {
         return Err("the user stack guard page is mapped");
     }
     Ok(base + USER_STACK)
@@ -1154,7 +1205,36 @@ pub fn setup_guard() -> Result<Born, &'static str> {
     w.score.phase = Phase::Guard;
     let task = create_task(&mut w)?;
     let (entry, sp) = prepare(&mut w, task)?;
-    Ok(born(task, entry, sp, OP_GUARD, STACK_GUARD, 0, "guard"))
+    // The stack is randomized (M14 T6), so pass this Task's actual guard page.
+    let guard = sp - USER_STACK - PAGE_4K;
+    Ok(born(task, entry, sp, OP_GUARD, guard, 0, "guard"))
+}
+
+/// M14 T6: four Tasks run the same ELF; each reports its own code, stack and
+/// heap addresses. The pass condition requires all four inside the documented
+/// windows and at least two different values in every window.
+pub fn setup_aslr() -> Result<[Born; ASLR_TASKS], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Aslr;
+    ensure_initrd(&mut w)?;
+    let names = ["aslr-0", "aslr-1", "aslr-2", "aslr-3"];
+    let mut out = [born(0, 0, 0, 0, 0, 0, ""); ASLR_TASKS];
+    for (role, slot) in out.iter_mut().enumerate() {
+        let mut b = initrd_born(&mut w, "system/aslrtest.elf")?;
+        b.arg0 = role as u64;
+        b.name = names[role];
+        let heap_base = w.tasks[b.task as usize].heap_base;
+        w.score.aslr[role] = AslrSample {
+            seen: false,
+            code: 0,
+            stack: 0,
+            heap: 0,
+            sp: b.sp,
+            heap_base,
+        };
+        *slot = b;
+    }
+    Ok(out)
 }
 
 /// A Weave that blocks in recv. The idle loop later spawns the sender.
@@ -1989,6 +2069,56 @@ pub fn activate_task(task: u32) {
     }
 }
 
+fn parse_hex64(s: &str) -> Option<u64> {
+    if s.is_empty() || s.len() > 16 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    u64::from_str_radix(s, 16).ok()
+}
+
+/// Parses `aslr <role> <code> <stack> <heap>` from the T6 test program and
+/// checks the addresses against this Task's ELF, stack and heap windows.
+fn note_aslr_line(world: &mut World, rest: &str) {
+    let mut parts = rest.split(' ');
+    let fields = (
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+        parts.next(),
+    );
+    let (Some(role), Some(code), Some(stack), Some(heap), None) = fields else {
+        world.score.bad = true;
+        return;
+    };
+    let Some(role) = role.parse::<usize>().ok().filter(|r| *r < ASLR_TASKS) else {
+        world.score.bad = true;
+        return;
+    };
+    let (Some(code), Some(stack), Some(heap)) =
+        (parse_hex64(code), parse_hex64(stack), parse_hex64(heap))
+    else {
+        world.score.bad = true;
+        return;
+    };
+    let sample = &mut world.score.aslr[role];
+    if world.score.phase != Phase::Aslr || sample.seen || sample.sp == 0 {
+        world.score.bad = true;
+        return;
+    }
+    let code_ok = (USER_BASE..AS_VA).contains(&code);
+    let stack_ok = stack >= sample.sp.saturating_sub(USER_STACK) && stack < sample.sp;
+    let heap_ok = heap == sample.heap_base && heap >= HEAP_BASE && heap % PAGE_4K == 0;
+    if !(code_ok && stack_ok && heap_ok) {
+        world.score.bad = true;
+        return;
+    }
+    sample.seen = true;
+    sample.code = code;
+    sample.stack = stack;
+    sample.heap = heap;
+}
+
 /// Notes a line a user Weave wrote, for the test outcome.
 pub fn observe_write(text: &str) {
     let mut w = IPC.lock();
@@ -2060,9 +2190,15 @@ pub fn observe_write(text: &str) {
         "tty-child-ok" => w.score.tty_child_ok = true,
         "rng-ok" => w.score.rng_ok = true,
         "rng-bad" => w.score.bad = true,
+        "aslr-bad" => w.score.bad = true,
         "unix-bad" => w.score.bad = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
+    }
+    if let Some(rest) = line.strip_prefix("aslr ") {
+        note_aslr_line(&mut w, rest);
+    } else if line.starts_with("aslr") && line != "aslr-bad" {
+        w.score.bad = true;
     }
     if line.starts_with("driver-bad") {
         w.score.bad = true;
@@ -2180,6 +2316,14 @@ pub fn poll() -> Option<bool> {
         Phase::NetStress => w.score.net_stress && !w.score.bad,
         Phase::AppTest => w.score.app_seen == APP_ALL && w.score.app_files_released >= 1,
         Phase::Rng => w.score.rng_ok && !w.score.bad,
+        Phase::Aslr => {
+            let s = &w.score.aslr;
+            s.iter().all(|x| x.seen)
+                && s.iter().any(|x| x.code != s[0].code)
+                && s.iter().any(|x| x.stack != s[0].stack)
+                && s.iter().any(|x| x.heap != s[0].heap)
+                && !w.score.bad
+        }
     };
     if ok { Some(true) } else { None }
 }
@@ -2379,14 +2523,14 @@ fn sys_heap_grow(world: &mut World, task: u32, pages: u64) -> u64 {
     if pages == 0 || pages > 2048 {
         return ERR_TOO_BIG;
     }
-    let (start, space) = {
+    let (start, space, heap_base) = {
         let Some(t) = world.tasks.get(task as usize).filter(|t| t.live) else {
             return ERR_BAD_HANDLE;
         };
-        (t.heap_end, t.space)
+        (t.heap_end, t.space, t.heap_base)
     };
     let bytes = pages * PAGE_4K;
-    if start < HEAP_BASE || start.saturating_add(bytes) > HEAP_BASE + HEAP_MAX {
+    if start < heap_base || start.saturating_add(bytes) > heap_base.saturating_add(HEAP_MAX) {
         return ERR_NOMEM;
     }
     let mut va = start;

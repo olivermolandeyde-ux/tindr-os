@@ -66,3 +66,10 @@ pub fn fill(out: &mut [u8]) {
         drbg.fill(out);
     }
 }
+
+/// One random 64-bit word for ASLR slides (M14 T6).
+pub fn next_u64() -> u64 {
+    let mut bytes = [0u8; 8];
+    fill(&mut bytes);
+    u64::from_le_bytes(bytes)
+}

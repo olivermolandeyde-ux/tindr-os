@@ -491,6 +491,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "aslr",
+        payload: Payload::Zelqa {
+            cmdline: "test=aslr",
+        },
+        base_timeout_secs: 60,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "driver-restart",
         payload: Payload::Zelqa {
             cmdline: "test=driver-restart",

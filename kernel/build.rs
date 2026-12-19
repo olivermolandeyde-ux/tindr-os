@@ -496,6 +496,13 @@ fn main() {
         "rngtest.elf",
         std::slice::from_ref(&rt_extern),
     );
+    let aslrtest = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/aslrtest/main.rs"),
+        "aslrtest.elf",
+        std::slice::from_ref(&rt_extern),
+    );
     println!(
         "cargo:rerun-if-changed={}",
         root.join("crates/zelqa-package").display()
@@ -537,6 +544,7 @@ fn main() {
     let shell_bytes = read(&shell);
     let apptest_bytes = read(&apptest);
     let rngtest_bytes = read(&rngtest);
+    let aslrtest_bytes = read(&aslrtest);
     let nettest_bytes = read(&nettest);
 
     // M14 T3: signed test application packages. The limited app may read only
@@ -629,6 +637,8 @@ fn main() {
         .expect("apptest name");
     b.add("system/rngtest.elf", &rngtest_bytes)
         .expect("rngtest name");
+    b.add("system/aslrtest.elf", &aslrtest_bytes)
+        .expect("aslrtest name");
     b.add("apps/limited.zelqapk", &limited_pkg)
         .expect("limited package name");
     b.add("apps/trusted.zelqapk", &trusted_pkg)

@@ -2073,6 +2073,17 @@ pub fn test_rng() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M14 T6: four spawns of the same ELF report different ELF, stack and heap
+/// addresses inside the documented windows.
+pub fn test_aslr() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_aslr()?;
+    for born in &borns {
+        spawn_born(born)?;
+    }
+    run_test(TestKind::M6)
+}
+
 /// M13: the virtio-net driver forwards frames to the kernel stack, which gets
 /// a DHCPv4 lease and reports it through `SYS_NET_INFO`.
 pub fn test_net_dhcp() -> Result<(), &'static str> {

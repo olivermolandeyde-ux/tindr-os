@@ -1563,3 +1563,39 @@ SHA-256/ChaCha20, chunking, reseed forward motion, 64 KiB fill distribution,
 2 000 random seeds/lengths with no panic) and the `rng` QEMU test on x86-64
 (14.64 s) and AArch64 (17.31 s).
 
+
+## D111 — ASLR for user ELF, stack and heap (M14 T6)
+
+`kernel/src/rng.rs` now exposes `next_u64`, used by the loader in
+`kernel/src/ipc.rs`. The ELF image is placed at a random page-aligned base in
+`[USER_BASE, AS_VA - image_size]`, so every image stays below the fixed M4
+test mapping (`AS_VA = USER_BASE + 0x10_0000`) and relocations use the random
+bias. `flags_for_page` takes the load base, so W^X page flags still match the
+PT_LOAD segments after sliding.
+
+The user stack keeps its 512 KiB size and its unmapped guard page, but the
+guard moves inside a 64-page window starting at `STACK_GUARD` (`USER_BASE +
+0x30_0000`). The worst-case stack top still ends below the heap window. The
+`guard` test now receives this Task's real guard address from `setup_guard`,
+because the old fixed address is no longer the guard page. `Task` stores a
+randomized `heap_base` in a 1024-page window above `HEAP_BASE`; `SYS_HEAP_GROW`
+checks the 8 MiB limit against that base, which still fits under the 16 MiB
+user span (`const` assertions pin both layout bounds). Existing fixed M4 test
+addresses (`AS_VA`, `MEM_VA`) are unchanged and documented as a narrow fixed
+window. Options considered: no ASLR (rejected: plan requires it), sliding the
+fixed test mappings too (rejected: would break the M3/M4 tests and Hearth crash
+reports), and widening the stack window (rejected: no room below the heap).
+
+The new `userland/aslrtest` program has no fixed address. It takes the address
+of `zelqa_main`, reads the stack pointer with inline assembly, calls
+`SYS_HEAP_GROW` for one page and checks that the page is writable. It writes
+`aslr <role> <code> <stack> <heap>` (hex). The kernel parses the line, checks
+the code in `[USER_BASE, AS_VA)`, the stack local inside that Task's 512 KiB
+stack, and the heap equal to the Task's randomized heap base. The `aslr` QEMU
+test (`setup_aslr`) spawns four Tasks of the same ELF and requires all four to
+report, with at least two different code values, two different stack values
+and two different heap values. Four spawns keep an accidental all-equal draw
+negligible (`(1/64)^3` for the stack window alone). Verified: `cargo xtask
+check` green; `aslr` PASS on x86-64 (13.85 s) and AArch64 (18.36 s) under TCG;
+regression tests `guard`, `elf`, `tasks`, `rust-program` and `app-test` green on
+x86-64 and `guard`, `elf`, `tasks` green on AArch64.
