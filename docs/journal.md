@@ -1051,3 +1051,18 @@
   skal planlegges etter M22. La til `docs/ideas/updates-and-accounts-deferred.md`
   og en linje i veikartet. Azure-serveren er tilgjengelig hvis den trengs da;
   M15 forblir lokal A/B-oppdatering uten serverkrav.
+
+## 2026-12-19 M15 T1: zelqa-update og ZELSYS1-systembilde
+
+- Ny `no_std`-kasse `crates/zelqa-update` (D119): ZELSYS1 med 256-byte hode
+  (versjon, build-id, payload SHA-256/CRC-32, hode-CRC-32, total lengde),
+  kanonisk filtabell med 160-byte oppføringer og pakkede fildata. Strenge
+  grenser (1024 filer, 96-byte stier, 64 MiB per fil, 256 MiB bilde),
+  sorterte unike stier og SHA-256 per fil. `SystemBuilder` og
+  `SystemImage::parse` med egne feil og null kopiering av fildata.
+- 13 host-tester: kjente CRC/SHA-vektorer, versjonsparsing, bygg/les/finn,
+  alle hode-, tabell- og filfeil, grenser, 4000 muterte bilder, 3000
+  tilfeldige buffere og 2000 tilfeldige stier uten panikk.
+- `cargo test -p zelqa-update` = 13/13, `cargo clippy -p zelqa-update
+  --all-targets -- -D warnings` grønn.
+- Neste: T2 A/B-lager.

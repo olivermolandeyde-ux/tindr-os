@@ -1807,3 +1807,18 @@ The boot decision is made by the kernel before starting userland; the
 multi-boot QEMU test keeps one raw disk across QEMU runs. This makes
 "a broken update ends in the previous version without help" observable as a
 real next-boot result instead of a simulated in-process rollback.
+
+
+## D119 — ZELSYS1 system image layout (M15 T1)
+
+`crates/zelqa-update` defines a sealed little-endian ZELSYS1 container: a
+256-byte header (magic, version, flags, file count, table length, nonzero
+build id, canonical `major.minor.patch` text, payload SHA-256 and CRC-32,
+header CRC-32 and total length) followed by a canonical file table (160-byte
+entries with path, absolute packed offset, size, per-file SHA-256) and tightly
+packed file data. Paths are normalized relative UTF-8 (max 96 bytes), sorted
+strictly, and data offsets must equal the next packed offset with no gaps or
+trailing bytes. Limits: 1024 files, 64 MiB per file, 256 MiB per image.
+`SystemBuilder` writes the canonical form; `SystemImage::parse` validates
+everything before returning zero-copy file slices and never panics. CRC-32 is
+only a fast checksum; SHA-256 comes from the reviewed `sha2` crate.

@@ -22,7 +22,7 @@ shipped in the kernel or the system image.
 | OpenSSL 3.0.13 | Apache-2.0 | generated the self-signed Ed25519 test certificate and key in `xtask/testdata/` once (not shipped) |
 | rustls 0.23.49 + ring 0.17.14 (with their transitive crates, pinned in `Cargo.lock`) | Apache-2.0 OR ISC OR MIT; ring Apache-2.0 AND ISC | host-only TLS 1.3 test server for `net-tls` in `xtask` and the `zelqa-net` loopback interop test; not linked into ZELQA |
 
-## Reviewed cryptography linked into `crates/zelqa-net` (D107) and `crates/zelqa-package` (M14)
+## Reviewed cryptography linked into `crates/zelqa-net` (D107), `crates/zelqa-package` (M14) and `crates/zelqa-update` (M15)
 
 Used by the M13 TLS 1.3 client (`crates/zelqa-net/src/tls.rs`) and the `net-tls` test program, and
 by the M14 package format for SHA-256 and Ed25519 signature verification
