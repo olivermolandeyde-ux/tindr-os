@@ -1036,3 +1036,11 @@
   `m14` lokalt og pushet `milestone-10`.
 - Neste milepæl: M15 Systembilde og oppdatering. Først skrives
   `docs/milestones/m15.md`.
+
+## 2026-12-19 M15 planlagt
+
+- Skrev `docs/milestones/m15.md` (12 oppgaver) og D118: ZELSYS1
+  skrivebeskyttet systembilde på egen virtio-blk-disk, A/B-metadata i to
+  CRC-beskyttede sektor-kopier i ny `zelqa-update`-kasse, oppstartsvalg i
+  kjernen og fleroppstarts QEMU-test mot samme disk for automatisk tilbakefall.
+- Oppdaterte veikartet: M14 er lukket, M15 er planlagt. Neste: M15 T1.

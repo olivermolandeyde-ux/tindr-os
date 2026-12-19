@@ -1789,3 +1789,21 @@ runner.
 
 Focused QEMU tests after the fixes: `app-test` and `net-tls` passed on x86-64
 and AArch64. The full suite is rerun on the fixed commit before M14 closes.
+
+
+## D118 — M15 system image and A/B update design
+
+Options for the system volume: (a) a read-only ZelqaFS image on a separate
+raw disk, (b) a sealed read-only ZELSYS1 archive read by the kernel/userland,
+(c) store the system files only in the ESP. Chosen: (b) on a separate
+virtio-blk raw disk, with one slot per A/B copy and a separate ZelqaFS user
+data disk, so writes to the system volume are rejected by construction rather
+than by a filesystem flag.
+Options for A/B metadata: (a) a FAT file written by firmware, (b) two CRC'
+protected sector copies with a generation counter, like the ZelqaFS
+superblock. Chosen: (b), implemented in the new host-tested `zelqa-update`
+crate so power-loss and torn-write behaviour can be simulated on the host.
+The boot decision is made by the kernel before starting userland; the
+multi-boot QEMU test keeps one raw disk across QEMU runs. This makes
+"a broken update ends in the previous version without help" observable as a
+real next-boot result instead of a simulated in-process rollback.

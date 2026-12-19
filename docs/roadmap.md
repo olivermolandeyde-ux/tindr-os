@@ -22,7 +22,7 @@ bevisene i `docs/reports/mN.md`, og den løpende statusen i `docs/STATE.md`.
 | 1 | M0–M6 | Grunnmur, skjerm, minne, Tasks, SMP og brukerrom | Lukket (M0–M5 tagget `m0`–`m4`; M6 lukket) |
 | 2 | M7–M9 | Drivere, ZelqaFS og Unix-lag med skall | Lukket (`m7`, `m8`, `m9` tagget lokalt) |
 | 3 | M10–M12 | Grafikk, UI-toolkit og skrivebord med apper | Lukket (`m10`, `m11`, `m12` tagget lokalt) |
-| 4 | M13–M15 | Nettverk, app-sikkerhet og oppdatering | M13 lukket (`m13` tagget lokalt). M14–M15 planlagt |
+| 4 | M13–M15 | Nettverk, app-sikkerhet og oppdatering | M13 lukket (`m13`), M14 lukket (`m14`); M15 planlagt |
 | 5 | M16–M18 | Ytelse, ekte maskinvare og lyd/media | Planlagt |
 | 6 | M19–M21 | Kompatibilitet/SDK, ZELQA-opplevelsen og nettleser | Planlagt |
 | 7 | M22 | ZELQA 1.0 | Planlagt |
@@ -97,7 +97,7 @@ bevisene i `docs/reports/mN.md`, og den løpende statusen i `docs/STATE.md`.
 - **M15 Systembilde og oppdatering** – skrivebeskyttet systemvolum,
   A/B-oppdatering med automatisk tilbakerulling, gjenopprettingsmodus,
   installasjonsprogram. Bevis: en ødelagt oppdatering ender i forrige versjon uten
-  hjelp. Status: planlagt.
+  hjelp. Status: planlagt (plan i `docs/milestones/m15.md`).
 
 ### Fase 5 – Ytelse, maskinvare og media (planlagt)
 - **M16 Ytelse** – profilering og optimalisering til alle ti løftene i
