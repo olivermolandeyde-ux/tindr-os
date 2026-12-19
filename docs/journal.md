@@ -1044,3 +1044,10 @@
   CRC-beskyttede sektor-kopier i ny `zelqa-update`-kasse, oppstartsvalg i
   kjernen og fleroppstarts QEMU-test mot samme disk for automatisk tilbakefall.
 - Oppdaterte veikartet: M14 er lukket, M15 er planlagt. Neste: M15 T1.
+
+## 2026-12-19 Etter M22: automatiske oppdateringer og kontoer utsatt
+
+- Oliver avklarte at automatiske oppdateringer fra server og innlogging/kontoer
+  skal planlegges etter M22. La til `docs/ideas/updates-and-accounts-deferred.md`
+  og en linje i veikartet. Azure-serveren er tilgjengelig hvis den trengs da;
+  M15 forblir lokal A/B-oppdatering uten serverkrav.

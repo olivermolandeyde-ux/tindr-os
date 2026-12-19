@@ -144,6 +144,9 @@ bevisene i `docs/reports/mN.md`, og den løpende statusen i `docs/STATE.md`.
 | 10. Hele systembildet under 300 MB | M15, M16, M22 |
 
 ## Etter ZELQA 1.0
+- **Automatisk oppdatering og kontoer:** valgfri HTTPS-oppdateringstjeneste og
+  pålogging, utsatt til etter M22 (`docs/ideas/updates-and-accounts-deferred.md`).
+  Azure-serveren kan brukes da; ZELQA skal fortsatt virke uten nett og konto.
 - **Varde-frontend:** UI-verktøy, skrivebord og alle apper skrives på nytt i
   Varde (kontrakt 0.8, V13, VTL 1.0) når M22 er tagget (D94).
 - **Lokal assistent:** on-device modell for spørsmål og hjelp; utsatt idé, ingen
