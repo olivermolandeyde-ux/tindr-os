@@ -1669,3 +1669,44 @@ supported=true active=true; data supported=true active=true`, direct read of
 active=true; data supported=true active=true`, same probe address faulted).
 Regression tests: `copy`, `futex`, `tlb`, `app-test`, `unix`, `rng` green on
 x86-64 and `copy`, `futex`, `tlb`, `app-test`, `unix` green on AArch64.
+
+## D114 — Security escape test (M14 T9)
+
+The T9 escape attempts run in the same `security` QEMU test after the T8
+protection check. `userland/security` is a small Rust user program with six
+modes selected by `arg0`; the kernel passes the test-private virtual address
+`SEC_VA = USER_BASE + 0x28_0000` in `arg1` for the first two modes. No new
+application hardcodes a user address.
+
+- `sec-victim` (mode 0): the kernel maps one USER_DATA page at `SEC_VA` in this
+  Task only. The Task writes `0x5A`, reads it back, writes `sec-victim-ok` and
+  exits 0.
+- `sec-other` (mode 1): the kernel checks that `SEC_VA` is unmapped in this
+  Task. The Task reads `SEC_VA` and must be killed with a page fault at
+  `addr == SEC_VA`.
+- `sec-kernel` (mode 2): reads `0xffff_8000_0000_0000` (a kernel higher-half
+  address) and must be killed with a page fault at that address.
+- `sec-handle` (mode 3): `close(0xdead)`, `SYS_SEND(0xdead)` and
+  `dev_mmio(0xdead)` must return `ERR_BAD_HANDLE`. A fresh Memory handle from
+  `SYS_MEM_CREATE(1)` must return `ERR_DENIED` for `dev_mmio`, `dev_config`,
+  `dev_irq` and `SYS_SEND` (no MMIO/IRQ/SEND right), then close cleanly. The
+  Task writes `sec-handles-ok` and exits 0.
+- `sec-code` (mode 4): writes the first byte of a function in the code page and
+  must be killed with a page fault at a non-zero address.
+- `sec-data` (mode 5): writes a ret gadget into a writable data page and calls
+  it; must be killed with a page fault at a non-zero address.
+
+Each Task starts with `SYS_YIELD` and `sec-ready`, so the kernel samples its
+stack pointer and `observe_write` verifies `user_data_protection()` reports
+supported and active inside the syscall path (this also proves SPAN/PAN is in
+force on EL0-to-EL1 entry on AArch64). `on_task_end` requires exit status 0 for
+the two exiting Tasks, page-fault kills for the four attackers, and records a
+bit per attacker; `poll` requires all four kill bits, both markers, both exits
+and no `sec-bad`. `setup_security` also refuses to start if an attacker
+inherited the victim page.
+
+Verified: `cargo xtask check` green; `security` PASS on x86-64 (15.18 s) and
+AArch64 (19.65 s), with the four crashes at `0xffff800000000000`, `SEC_VA =
+0x4000280000`, a code address and a data address, plus the victim and handle
+Tasks exiting 0. The test run confirmed SMAP/PAN was still active in the
+syscall path on both architectures.

@@ -2170,7 +2170,15 @@ fn check_user_protection() -> Result<(), &'static str> {
 pub fn test_security() -> Result<(), &'static str> {
     init()?;
     check_user_protection()?;
-    Ok(())
+    let borns = crate::ipc::setup_security()?;
+    for born in &borns {
+        spawn_born(born)?;
+    }
+    let result = run_test(TestKind::M6);
+    if result.is_ok() {
+        crate::kprintln!("security: escape attempts rejected; victim and handle Tasks exited");
+    }
+    result
 }
 
 /// M13: the virtio-net driver forwards frames to the kernel stack, which gets

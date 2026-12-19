@@ -49,7 +49,13 @@ const MAX_MEM_PAGES: usize = 4;
 const ELF_MAX: u64 = 0x8_0000;
 const AS_VA: u64 = USER_BASE + 0x10_0000;
 const MEM_VA: u64 = USER_BASE + 0x20_0000;
+/// Private page the M14 T9 security test maps only in its victim Task; the
+/// attacker Task reads the same virtual address and must fault.
+const SEC_VA: u64 = USER_BASE + 0x28_0000;
+/// Kernel higher-half address the M14 T9 attacker Task tries to read.
+const SEC_KERNEL_VA: u64 = 0xffff_8000_0000_0000;
 const _: () = assert!(MEM_VA > AS_VA && STACK_GUARD > MEM_VA);
+const _: () = assert!(SEC_VA > MEM_VA && SEC_VA + zelqa_paging::PAGE_4K < STACK_GUARD);
 /// Lowest guard page of the randomized user stack window. The guard page moves
 /// up to `STACK_SLIDE_PAGES - 1` pages (64 page-aligned slots) and the 512 KiB
 /// stack stays below the heap window (M14 T6).
@@ -253,6 +259,12 @@ struct Score {
     aslr: [AslrSample; ASLR_TASKS],
     /// M14 T7: bit per W^X Task killed for a page fault (code, data, stack).
     wx_killed: u32,
+    /// M14 T9: security markers, normal exits (bit per Task) and kill bits
+    /// (other Task's space, kernel address, code write, data execute).
+    sec_victim_ok: bool,
+    sec_handles_ok: bool,
+    sec_exits: u32,
+    sec_killed: u32,
     phase: Phase,
     bench_gate: Option<u32>,
     /// Gate and handle for the Weave the idle loop spawns.
@@ -315,6 +327,8 @@ enum Phase {
     Aslr,
     /// M14: write to code and execute from data or stack fault per Task.
     Wx,
+    /// M14 T9: escape attempts are rejected and the system stays alive.
+    Security,
 }
 
 #[derive(Clone, Copy)]
@@ -528,6 +542,10 @@ impl World {
                 rng_ok: false,
                 aslr: [ASLR_EMPTY; ASLR_TASKS],
                 wx_killed: 0,
+                sec_victim_ok: false,
+                sec_handles_ok: false,
+                sec_exits: 0,
+                sec_killed: 0,
                 phase: Phase::None,
                 bench_gate: None,
                 wake_gate: 0,
@@ -1255,6 +1273,40 @@ pub fn setup_wx() -> Result<[Born; 3], &'static str> {
         b.arg0 = mode as u64;
         b.name = names[mode];
         w.tasks[b.task as usize].name = names[mode];
+        *slot = b;
+    }
+    Ok(out)
+}
+
+/// M14 T9: Tasks that attempt to escape their sandbox. The victim Task maps
+/// `SEC_VA` in its own space, the attacker reads another Task's address, one
+/// reads a kernel address, one tries invalid and wrong-rights handles, and two
+/// try a code write and a data execute; the kernel must reject each attempt.
+pub fn setup_security() -> Result<[Born; 6], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Security;
+    ensure_initrd(&mut w)?;
+    let names = [
+        "sec-victim",
+        "sec-other",
+        "sec-kernel",
+        "sec-handle",
+        "sec-code",
+        "sec-data",
+    ];
+    let mut out = [born(0, 0, 0, 0, 0, 0, ""); 6];
+    for (mode, slot) in out.iter_mut().enumerate() {
+        let mut b = initrd_born(&mut w, "system/security.elf")?;
+        b.arg0 = mode as u64;
+        b.arg1 = if mode < 2 { SEC_VA } else { 0 };
+        b.name = names[mode];
+        w.tasks[b.task as usize].name = names[mode];
+        let space = w.tasks[b.task as usize].space;
+        if mode == 0 {
+            map_page(&mut w, b.task, SEC_VA)?;
+        } else if paging::space_mapped(space, SEC_VA) {
+            return Err("the security attacker inherited the victim page");
+        }
         *slot = b;
     }
     Ok(out)
@@ -2010,6 +2062,41 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
                     w.score.wx_killed |= bit;
                 }
             }
+            Phase::Security => {
+                let bit = match name {
+                    "sec-other" => 1u32,
+                    "sec-kernel" => 2u32,
+                    "sec-code" => 4u32,
+                    "sec-data" => 8u32,
+                    _ => 0,
+                };
+                if bit != 0 {
+                    let addr_ok = match name {
+                        "sec-other" => addr == SEC_VA,
+                        "sec-kernel" => addr == SEC_KERNEL_VA,
+                        _ => addr != 0,
+                    };
+                    if kind != EVENT_KILL || reason != KILL_PAGE_FAULT || !addr_ok {
+                        w.score.bad = true;
+                    } else {
+                        w.score.sec_killed |= bit;
+                    }
+                } else if name == "sec-victim" {
+                    if kind == EVENT_EXIT && status == 0 {
+                        w.score.sec_exits |= 1;
+                    } else {
+                        w.score.bad = true;
+                    }
+                } else if name == "sec-handle" {
+                    if kind == EVENT_EXIT && status == 0 {
+                        w.score.sec_exits |= 2;
+                    } else {
+                        w.score.bad = true;
+                    }
+                } else {
+                    w.score.bad = true;
+                }
+            }
             Phase::M6C => {
                 w.score.m6.c_status = Some(if kind == EVENT_EXIT { status } else { u32::MAX });
             }
@@ -2158,6 +2245,12 @@ fn note_aslr_line(world: &mut World, rest: &str) {
 /// Notes a line a user Weave wrote, for the test outcome.
 pub fn observe_write(text: &str) {
     let mut w = IPC.lock();
+    if w.score.phase == Phase::Security {
+        let (sup, act) = crate::arch::user_data_protection();
+        if !sup || !act {
+            w.score.bad = true;
+        }
+    }
     match text {
         "elf-ok" => w.score.elf_ok = true,
         "as-ok" => w.score.as_ok += 1,
@@ -2229,6 +2322,10 @@ pub fn observe_write(text: &str) {
         "aslr-bad" => w.score.bad = true,
         "wx-ready" => {}
         "wx-bad" => w.score.bad = true,
+        "sec-ready" => {}
+        "sec-victim-ok" => w.score.sec_victim_ok = true,
+        "sec-handles-ok" => w.score.sec_handles_ok = true,
+        "sec-bad" => w.score.bad = true,
         "unix-bad" => w.score.bad = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
@@ -2363,6 +2460,13 @@ pub fn poll() -> Option<bool> {
                 && !w.score.bad
         }
         Phase::Wx => w.score.wx_killed == 0x7 && !w.score.bad,
+        Phase::Security => {
+            w.score.sec_victim_ok
+                && w.score.sec_handles_ok
+                && w.score.sec_exits == 0x3
+                && w.score.sec_killed == 0xf
+                && !w.score.bad
+        }
     };
     if ok { Some(true) } else { None }
 }

@@ -935,3 +935,22 @@
   støtte/aktiv og samme probe-adresse feilet). Regresjon: `copy`, `futex`,
   `tlb`, `app-test`, `unix` og `rng` grønne på x86-64; `copy`, `futex`, `tlb`,
   `app-test` og `unix` grønne på AArch64. Neste: M14 T9 rømningstester.
+
+## 2026-12-19 M14 T9: rømningstester i `security`
+
+- Nytt `userland/security` med seks moduser: offer som skriver og leser sin
+  private side `SEC_VA`, angriper som leser samme virtuelle adresse i eget
+  adresserom, angriper som leser kjerneminne `0xffff800000000000`, Task som
+  prøver ugyldige håndtak (`close`, `SYS_SEND`, `dev_mmio`) og et Memory-handle
+  som enhet (`dev_mmio`, `dev_config`, `dev_irq`, `SYS_SEND`), skriving til
+  kode og kjøring fra data. `SEC_VA` er `USER_BASE + 0x28_0000` og sendes i
+  `arg1`; appen hardkoder ingen brukeradresse.
+- `setup_security` mapper siden bare i offerets adresserom og feiler hvis en
+  angriper arver den. `on_task_end` krever sidefeil med riktig adresse for de
+  fire angriperne og exit 0 for offer og håndtak-Tasken; `observe_write`
+  sjekker at `user_data_protection()` er støttet og aktiv i syscall-stien, noe
+  som også viser at SPAN/PAN gjelder ved EL0→EL1-inngang på AArch64.
+- Verifisert: `cargo xtask check` = `check: OK`; `security` PASS på x86-64
+  (15,18 s) og AArch64 (19,65 s). Loggen viser fire `weave: ... killed (page
+  fault)` på `0xffff800000000000`, `0x4000280000`, en kodeadresse og en
+  dataadresse, og `sec-victim`/`sec-handle` exit 0. Neste: M14 T10 sysfuzz.
