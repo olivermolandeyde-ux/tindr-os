@@ -1181,3 +1181,15 @@
   `check: OK`. Full suite etter siste kodeendring: `cargo xtask test x86` =
   77/77 PASS (`/tmp/full-x86-3.log`) og `cargo xtask test arm` = 79/79 PASS
   (`/tmp/full-arm-3.log`), til sammen 156/156, `EXIT=0`.
+
+
+## 2026-12-19 M15 lukket og tagget
+
+- Endelig uavhengig runde på `c924d9b` ga **alle tolv oppgavene = 5**
+  (SPEC 8/10, DESIGN 5/10, CORRECTNESS 7/10, QUALITY 5/10). Revisoren
+  bekreftet T10-rettingen, T1–T12-mappingen og fullsuite-loggene 77/77 x86-64
+  og 79/79 AArch64, og kjørte `install-test` x86-64 og `zelqa-update`-testene
+  på nytt med PASS.
+- `docs/reports/m15.md` oppdatert med endelig runde, `docs/milestones/m15.md`
+  T12 krysset av, `docs/STATE.md` satt til M16 som neste milepæl. M15 tagget
+  lokalt som `m15` og gren `milestone-10` pushet.
