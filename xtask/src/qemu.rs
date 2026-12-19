@@ -175,7 +175,7 @@ pub fn run_test(
     } else {
         None
     };
-    let tty_input = name == "unix" || name == "recovery-test";
+    let tty_input = name == "unix" || name == "recovery-test" || name == "recovery-flag-test";
     let mut outcome = run_command(
         launch.command()?,
         name,
@@ -447,6 +447,7 @@ pub fn run_command(
     let mut raw_log = std::fs::File::create(serial_log).map_err(|e| e.to_string())?;
     let watch_tty = tty_input;
     let recovery_tty = name == "recovery-test";
+    let recovery_flag_tty = name == "recovery-flag-test";
 
     let (tx, rx) = mpsc::channel();
     let reader = std::thread::spawn(move || {
@@ -455,6 +456,7 @@ pub fn run_command(
         let mut injected = false;
         let mut tty_stage = 0u8;
         let mut recovery_stage = 0u8;
+        let mut recovery_flag_stage = 0u8;
         loop {
             match stdout.read(&mut buf) {
                 Ok(0) | Err(_) => break,
@@ -500,6 +502,31 @@ pub fn run_command(
                         {
                             recovery_stage = 2;
                             if tx.send(Event::InputReady(b"reinstall\n")).is_err() {
+                                return;
+                            }
+                        }
+                        if recovery_flag_tty
+                            && recovery_flag_stage == 0
+                            && line.contains("recovery: ready")
+                        {
+                            recovery_flag_stage = 1;
+                            if tx.send(Event::InputReady(b"list\n")).is_err() {
+                                return;
+                            }
+                        } else if recovery_flag_tty
+                            && recovery_flag_stage == 1
+                            && line.trim() == "recovery: list"
+                        {
+                            recovery_flag_stage = 2;
+                            if tx.send(Event::InputReady(b"a\n")).is_err() {
+                                return;
+                            }
+                        } else if recovery_flag_tty
+                            && recovery_flag_stage == 2
+                            && line.trim() == "recovery: selected slot A"
+                        {
+                            recovery_flag_stage = 3;
+                            if tx.send(Event::InputReady(b"boot\n")).is_err() {
                                 return;
                             }
                         }

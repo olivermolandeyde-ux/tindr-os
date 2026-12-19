@@ -21,7 +21,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use disk::{Ready, block_request, setup};
 use zelqa_rt::{
-    DevInfo, ERR_NOT_FOUND, SYS_FS_READPATH, SYS_FS_WRITEPATH, dev_list, dev_open, exit_now, say,
+    DevInfo, ERR_NOT_FOUND, SYS_FS_LIST, SYS_FS_READPATH, SYS_FS_WRITEPATH, dev_list, dev_open,
+    exit_now, say,
     syscall, yield_now,
 };
 use zelqa_update::Version;
@@ -148,13 +149,26 @@ fn apply_broken() -> Result<(), &'static str> {
     if target != Slot::A {
         return Err("broken update did not target slot A");
     }
-    // Corrupt the first block of the newly written image so verification fails
-    // on the next boot and the boot loader has to fall back to slot B.
-    let base = slot_block(Slot::A);
-    let mut block = [0u8; zelqa_update::disk::BLOCK_SIZE];
-    block_request(&mut ready, base, false, &mut block)?;
-    block[0] ^= 0xff;
-    block_request(&mut ready, base, true, &mut block)?;
+    // Swap in a valid ZELSYS1 image of the same length and version while the
+    // metadata still holds the hash of the original image. Parsing succeeds,
+    // so only the SHA-256 hash check can reject the tampered slot and trigger
+    // the automatic rollback on the next boot.
+    let mut swapped = zelqa_update::SystemBuilder::new(V3, 0x1003)
+        .map_err(|_| "swapped builder failed")?;
+    swapped
+        .add("etc/version", b"3.0.0")
+        .map_err(|_| "swapped add failed")?;
+    swapped
+        .add("hello.txt", b"hello from swappy\n")
+        .map_err(|_| "swapped add failed")?;
+    let swapped = swapped.build().map_err(|_| "swapped build failed")?;
+    if swapped.len() != image.len() {
+        return Err("swapped image has a different length");
+    }
+    if zelqa_update::SystemImage::parse(&swapped).is_err() {
+        return Err("swapped image is not valid ZELSYS1");
+    }
+    ab::write_slot(&mut ready, Slot::A, &swapped)?;
     let loaded = ab::load_meta(&mut ready)?;
     if loaded.active() != Slot::A
         || loaded.slot(Slot::A).state() != SlotState::Pending
@@ -162,8 +176,11 @@ fn apply_broken() -> Result<(), &'static str> {
     {
         return Err("broken update metadata is wrong");
     }
+    if loaded.slot(Slot::A).image_sha256() == zelqa_update::sha256(&swapped) {
+        return Err("swapped image unexpectedly matches metadata hash");
+    }
     if ab::verify_slot(&mut ready, &loaded, Slot::A).is_ok() {
-        return Err("corrupted slot A still verified");
+        return Err("swapped slot A still verified");
     }
     say("update-broken-ok\n");
     Ok(())
@@ -173,6 +190,22 @@ fn read_system(path: &str) -> Option<Vec<u8>> {
     let mut buf = vec![0u8; 128];
     let rc = syscall(
         SYS_FS_READPATH,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    );
+    if rc >= u64::MAX - 64 {
+        return None;
+    }
+    buf.truncate(rc as usize);
+    Some(buf)
+}
+
+fn list_path(path: &str) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; 4096];
+    let rc = syscall(
+        SYS_FS_LIST,
         path.as_ptr() as u64,
         path.len() as u64,
         buf.as_mut_ptr() as u64,
@@ -265,6 +298,32 @@ fn prepare_recovery() -> Result<(), &'static str> {
     Ok(())
 }
 
+fn prepare_recovery_flag() -> Result<(), &'static str> {
+    let mut ready = open_block_device()?;
+    let mut meta = ab::load_meta(&mut ready)?;
+    if meta.active() != Slot::A
+        || meta.slot(Slot::A).state() != SlotState::Good
+        || meta.slot(Slot::A).version() != V1
+        || meta.slot(Slot::B).state() != SlotState::Empty
+        || meta.recovery()
+    {
+        return Err("expected fresh slot A Good before setting the recovery flag");
+    }
+    // Only the flag is set; slot A stays valid and Good.
+    meta.set_recovery(true);
+    ab::commit_meta(&mut ready, &mut meta)?;
+    let check = ab::load_meta(&mut ready)?;
+    if !check.recovery()
+        || check.active() != Slot::A
+        || check.slot(Slot::A).state() != SlotState::Good
+        || ab::verify_slot(&mut ready, &check, Slot::A)? != V1
+    {
+        return Err("recovery flag metadata is wrong");
+    }
+    say("recovery-flag-prepared-ok\n");
+    Ok(())
+}
+
 fn probe_install_boot() -> ! {
     let Some((version, slot)) = wait_system() else {
         say("update-bad\n");
@@ -274,16 +333,37 @@ fn probe_install_boot() -> ! {
         say("update-bad\n");
         exit_now(1);
     }
-    if read_system("/home/note.txt").as_deref() != Some(b"user data stays\n".as_slice()) {
-        say("update-bad\n");
-        exit_now(1);
-    }
-    let rc = writepath("/system/evil.txt", b"x");
-    if rc < u64::MAX - 64 {
+    if writepath("/home/note.txt", b"user data stays\n") != 16 {
         say("update-bad\n");
         exit_now(1);
     }
     if read_system("/home/note.txt").as_deref() != Some(b"user data stays\n".as_slice()) {
+        say("update-bad\n");
+        exit_now(1);
+    }
+    let Some(root) = list_path("/") else {
+        say("update-bad\n");
+        exit_now(1);
+    };
+    let Some(home) = list_path("/home") else {
+        say("update-bad\n");
+        exit_now(1);
+    };
+    if root.split(|b| *b == b'\n').any(|line| line == b"home")
+        || !home
+            .split(|b| *b == b'\n')
+            .any(|line| line == b"note.txt")
+    {
+        say("update-bad\n");
+        exit_now(1);
+    }
+    if writepath("/system/evil.txt", b"x") < u64::MAX - 64 {
+        say("update-bad\n");
+        exit_now(1);
+    }
+    if read_system("/system/version").as_deref() != Some(b"2.0.0\n".as_slice())
+        || read_system("/home/note.txt").as_deref() != Some(b"user data stays\n".as_slice())
+    {
         say("update-bad\n");
         exit_now(1);
     }
@@ -326,6 +406,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         7 => probe_slot(b"1.0.0\n", b"B\n", "recovery-ok\n"),
         8 => probe_install_boot(),
         9 => probe_ab_boot(),
+        10 => prepare_recovery_flag(),
+        11 => probe_slot(b"1.0.0\n", b"A\n", "recovery-flag-ok\n"),
         _ => Err("unknown updater mode"),
     };
     match result {

@@ -14,8 +14,12 @@ mod ab;
 #[path = "../virtio-blk/disk.rs"]
 mod disk;
 
+use alloc::vec;
 use disk::{Ready, setup};
-use zelqa_rt::{DevInfo, dev_list, dev_open, exit_now, say, write};
+use zelqa_rt::{
+    DevInfo, SYS_FS_LIST, SYS_FS_READPATH, SYS_FS_WRITEPATH, dev_list, dev_open, exit_now, say,
+    syscall, write,
+};
 use zelqa_update::Version;
 use zelqa_update::ab::{MAX_BOOT_TRIES, Slot, SlotState};
 
@@ -50,6 +54,76 @@ fn open_block_device() -> Result<Ready, &'static str> {
             }
         }
     }
+}
+
+fn fs_readpath(path: &str) -> Result<alloc::vec::Vec<u8>, u64> {
+    let mut buf = vec![0u8; 4096];
+    let rc = syscall(
+        SYS_FS_READPATH,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    );
+    if rc >= u64::MAX - 64 {
+        return Err(rc);
+    }
+    buf.truncate(rc as usize);
+    Ok(buf)
+}
+
+fn fs_writepath(path: &str, data: &[u8]) -> u64 {
+    syscall(
+        SYS_FS_WRITEPATH,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        data.as_ptr() as u64,
+        data.len() as u64,
+    )
+}
+
+fn fs_list(path: &str) -> Result<alloc::vec::Vec<u8>, u64> {
+    let mut buf = vec![0u8; 4096];
+    let rc = syscall(
+        SYS_FS_LIST,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    );
+    if rc >= u64::MAX - 64 {
+        return Err(rc);
+    }
+    buf.truncate(rc as usize);
+    Ok(buf)
+}
+
+fn check_separate_userdata() -> Result<(), &'static str> {
+    // The installer initialises and verifies the separate `/home` userdata
+    // volume through syscalls; `/home` is not a directory in the root volume.
+    fs_writepath("/home/install-marker.txt", b"userdata volume ready\n");
+    if fs_readpath("/home/install-marker.txt").map_err(|_| "userdata marker read failed")?
+        != b"userdata volume ready\n"
+    {
+        return Err("userdata volume did not read back");
+    }
+    let root = fs_list("/").map_err(|_| "could not list root volume")?;
+    if root.split(|b| *b == b'\n').any(|line| line == b"home") {
+        return Err("/home is a directory in the root volume");
+    }
+    let home = fs_list("/home").map_err(|_| "could not list userdata volume")?;
+    if !home
+        .split(|b| *b == b'\n')
+        .any(|line| line == b"install-marker.txt")
+    {
+        return Err("userdata volume does not contain the installer marker");
+    }
+    let denied = fs_writepath("/system/evil.txt", b"x");
+    if denied != u64::MAX - 2 {
+        return Err("writing to /system was not denied");
+    }
+    say("install-userdata-ok\n");
+    Ok(())
 }
 
 fn run() -> Result<(), &'static str> {
@@ -111,6 +185,7 @@ fn run() -> Result<(), &'static str> {
         return Err("old slot A image did not verify after update");
     }
     say("install-update-ok\n");
+    check_separate_userdata()?;
     say("install-ok\n");
     Ok(())
 }

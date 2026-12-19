@@ -2327,6 +2327,7 @@ pub fn test_update_stage(phase: &str) -> Result<(), &'static str> {
         "update-apply" => crate::ipc::setup_update_apply()?,
         "update-break" => crate::ipc::setup_update_break()?,
         "recovery-prepare" => crate::ipc::setup_recovery_prepare()?,
+        "recovery-flag-prepare" => crate::ipc::setup_recovery_flag_prepare()?,
         _ => return Err("unknown updater stage"),
     };
     spawn_born(&born)?;
@@ -2341,6 +2342,7 @@ pub fn test_update_probe(phase: &str) -> Result<(), &'static str> {
         "recovery-test" => crate::ipc::setup_recovery_test()?,
         "install-boot" => crate::ipc::setup_install_boot()?,
         "ab-boot" => crate::ipc::setup_ab_boot()?,
+        "recovery-flag-test" => crate::ipc::setup_recovery_flag_test()?,
         _ => return Err("unknown update probe stage"),
     };
     for born in &borns {

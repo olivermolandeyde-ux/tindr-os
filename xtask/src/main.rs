@@ -528,6 +528,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "recovery-flag-test",
+        payload: Payload::Zelqa {
+            cmdline: "test=recovery-flag-test",
+        },
+        base_timeout_secs: 120,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "ab-image-boot",
         payload: Payload::Zelqa {
             cmdline: "test=ab-boot",
@@ -1348,26 +1359,29 @@ fn make_images(arches: &[Arch]) -> Result<(), String> {
     const LIMIT: u64 = 300 * 1024 * 1024;
     let sys = make_system_image()?;
     let sys_size = std::fs::metadata(&sys).map(|m| m.len()).unwrap_or(0);
-    if sys_size > LIMIT {
-        return Err(format!(
-            "system image {} is {sys_size} bytes (limit {LIMIT})",
-            sys.display()
-        ));
-    }
     println!("system image: {} ({sys_size} bytes)", sys.display());
     for &a in arches {
         let out = make_image(a)?;
-        let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
-        println!("image: {} ({} MiB)", out.display(), size >> 20);
+        let esp_size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        println!("image: {} ({} MiB)", out.display(), esp_size >> 20);
         let ab = make_ab_disk_image(a)?;
         let ab_size = std::fs::metadata(&ab).map(|m| m.len()).unwrap_or(0);
-        if ab_size > LIMIT {
+        let total = sys_size
+            .checked_add(esp_size)
+            .and_then(|n| n.checked_add(ab_size))
+            .ok_or("image size overflow")?;
+        if total > LIMIT {
             return Err(format!(
-                "A/B disk image {} is {ab_size} bytes (limit {LIMIT})",
-                ab.display()
+                "system image set for {} is {total} bytes (limit {LIMIT})",
+                a.name()
             ));
         }
-        println!("ab disk: {} ({} MiB)", ab.display(), ab_size >> 20);
+        println!(
+            "ab disk: {} ({} MiB); total system image {} bytes",
+            ab.display(),
+            ab_size >> 20,
+            total
+        );
     }
     Ok(())
 }
@@ -1501,6 +1515,18 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
                     ("recovery-test", "test=recovery-test"),
                 ],
                 "3 boots on one A/B disk (install, corrupt both slots, recovery menu + reinstall)",
+            );
+        }
+        "recovery-flag-test" => {
+            return run_multiboot(
+                a,
+                t,
+                &[
+                    ("update-install", "test=update-install"),
+                    ("recovery-flag-prepare", "test=recovery-flag-prepare"),
+                    ("recovery-flag-test", "test=recovery-flag-test"),
+                ],
+                "3 boots on one A/B disk (install, set recovery flag only, recovery list + slot A + boot)",
             );
         }
         "install-test" => {
@@ -1816,20 +1842,26 @@ fn make_ab_disk_image(a: Arch) -> Result<std::path::PathBuf, String> {
 /// M15 T11: boots the host-built ZELSYS1 + A/B disk image and proves the
 /// kernel serves `/system` from slot A.
 fn run_ab_image_boot(a: Arch, _t: &QemuTest) -> Result<qemu::Outcome, String> {
-    const LIMIT: usize = 300 * 1024 * 1024;
+    const LIMIT: u64 = 300 * 1024 * 1024;
     let dir = image::build_dir(a, "ab-image-boot");
     std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-    let disk = dir.join("disk.img");
-    let bytes = ab_disk_bytes()?;
-    if bytes.len() > LIMIT {
-        return Err(format!(
-            "A/B disk image is {} bytes (limit {LIMIT})",
-            bytes.len()
-        ));
-    }
-    std::fs::write(&disk, &bytes).map_err(|e| format!("write {}: {e}", disk.display()))?;
+    let sys = make_system_image()?;
+    let disk = make_ab_disk_image(a)?;
+    let sys_size = std::fs::metadata(&sys).map(|m| m.len()).unwrap_or(0);
+    let disk_size = std::fs::metadata(&disk).map(|m| m.len()).unwrap_or(0);
     let esp = dir.join("esp.img");
     image::make_zelqa_esp(a, Some("test=ab-boot"), &esp)?;
+    let esp_size = std::fs::metadata(&esp).map(|m| m.len()).unwrap_or(0);
+    let total = sys_size
+        .checked_add(disk_size)
+        .and_then(|n| n.checked_add(esp_size))
+        .ok_or("image size overflow")?;
+    if total > LIMIT {
+        return Err(format!(
+            "system image set for {} is {total} bytes (limit {LIMIT})",
+            a.name()
+        ));
+    }
     let launch = qemu::Launch {
         arch: a,
         accel: a.accel(),
@@ -1862,9 +1894,10 @@ fn run_ab_image_boot(a: Arch, _t: &QemuTest) -> Result<qemu::Outcome, String> {
     )?;
     if out.passed {
         out.summary = format!(
-            "PASS [ab-image-boot, {}]: host-built ZELSYS1/A/B disk ({} bytes) booted slot A",
+            "PASS [ab-image-boot, {}]: xtask image artifacts (total {} bytes) booted from {}",
             a.name(),
-            bytes.len()
+            total,
+            disk.display()
         );
     } else {
         out.summary = format!("FAIL [ab-image-boot, {}]: {}", a.name(), out.summary);
@@ -2368,7 +2401,11 @@ mod ab_image_tests {
         let parsed = zelqa_update::SystemImage::parse(&image).unwrap();
         let mut disk = ab_disk_bytes().unwrap();
         assert_eq!(disk.len() as u64, zelqa_update::disk::DISK_BYTES);
-        assert!(disk.len() as u64 <= LIMIT);
+        let combined = image.len() as u64 + disk.len() as u64 + 64 * 1024 * 1024;
+        assert!(
+            combined <= LIMIT,
+            "combined system image {combined} > {LIMIT}"
+        );
         let off = zelqa_update::disk::slot_offset(zelqa_update::ab::Slot::A) as usize;
         let stored = &disk[off..off + image.len()];
         let stored_hash = zelqa_update::sha256(stored);

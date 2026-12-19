@@ -339,6 +339,14 @@ fn dispatch(bi: &BootInfo) -> ! {
             weave::test_update_stage("recovery-prepare"),
         ),
         Some("recovery-test") => report("recovery-test", weave::test_update_probe("recovery-test")),
+        Some("recovery-flag-prepare") => report(
+            "recovery-flag-prepare",
+            weave::test_update_stage("recovery-flag-prepare"),
+        ),
+        Some("recovery-flag-test") => report(
+            "recovery-flag-test",
+            weave::test_update_probe("recovery-flag-test"),
+        ),
         Some("install-boot") => report("install-boot", weave::test_update_probe("install-boot")),
         Some("ab-boot") => report("ab-boot", weave::test_update_probe("ab-boot")),
         Some("app-test") => report("app-test", weave::test_app()),

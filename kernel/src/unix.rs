@@ -2,6 +2,7 @@
 //! M9 Unix layer: RAM-backed ZelqaFS and file handles exposed through syscalls.
 use crate::ipc::World;
 use crate::sync::SpinLock;
+use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -15,6 +16,8 @@ use zelqa_update::{SystemImage, Version};
 
 const ERR_IO: u64 = u64::MAX - 9;
 const RAM_BLOCKS: usize = 512;
+/// Separate userdata volume mounted at `/home` (1 MiB).
+const HOME_BLOCKS: usize = 256;
 const MAX_IO: u64 = 256 * 1024;
 /// Bytes one pipe can hold before a writer gets `ERR_AGAIN`.
 const PIPE_CAP: usize = 256 * 1024;
@@ -70,6 +73,32 @@ struct Handle {
     dirty: bool,
     /// True for a handle opened read-only on the virtual `/system` volume.
     readonly_system: bool,
+    /// True when the handle belongs to the separate `/home` userdata volume.
+    on_home: bool,
+}
+
+/// Maps a `/home` path to a path inside the separate userdata volume.
+fn home_rel(path: &str) -> Option<Result<String, u64>> {
+    if path == "/home" {
+        return Some(Ok(String::from("/")));
+    }
+    let rest = path.strip_prefix("/home/")?;
+    if rest.is_empty()
+        || rest
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Some(Err(ERR_FAULT));
+    }
+    Some(Ok(format!("/{rest}")))
+}
+
+/// Returns `(on_home, mapped_path)` for a filesystem path.
+fn map_path(path: &str) -> Result<(bool, String), u64> {
+    match home_rel(path) {
+        Some(rel) => Ok((true, rel?)),
+        None => Ok((false, String::from(path))),
+    }
 }
 
 /// A validated ZELSYS1 system image selected for the read-only `/system` view.
@@ -250,6 +279,8 @@ struct PipeEnd {
 
 struct UnixState {
     fs: Option<FileSystem<RamDisk>>,
+    /// Separate userdata volume mounted at `/home`.
+    home: Option<FileSystem<RamDisk>>,
     /// Read-only system volume selected from a ZELSYS1 slot, when installed.
     system: Option<SystemView>,
     handles: Vec<Option<Handle>>,
@@ -261,6 +292,7 @@ impl UnixState {
     const fn new() -> Self {
         Self {
             fs: None,
+            home: None,
             system: None,
             handles: Vec::new(),
             pipes: Vec::new(),
@@ -274,6 +306,18 @@ impl UnixState {
             self.fs = Some(FileSystem::format(dev).map_err(map_err)?);
         }
         self.fs.as_mut().ok_or(ERR_IO)
+    }
+
+    fn home(&mut self) -> Result<&mut FileSystem<RamDisk>, u64> {
+        if self.home.is_none() {
+            let dev = RamDisk::new(HOME_BLOCKS);
+            self.home = Some(FileSystem::format(dev).map_err(map_err)?);
+        }
+        self.home.as_mut().ok_or(ERR_IO)
+    }
+
+    fn volume(&mut self, on_home: bool) -> Result<&mut FileSystem<RamDisk>, u64> {
+        if on_home { self.home() } else { self.fs() }
     }
 }
 
@@ -394,6 +438,14 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 Err(rc) => return rc,
             };
             let flags = a2;
+            let (on_home, stored_path) = if system_rel_path(&path).is_some() {
+                (false, path.clone())
+            } else {
+                match map_path(&path) {
+                    Ok(pair) => pair,
+                    Err(rc) => return rc,
+                }
+            };
             let (data, writable, dirty, readonly_system) = if let Some(rel) = system_rel_path(&path)
             {
                 if !matches!(flags, 0..=2) {
@@ -411,22 +463,22 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                     Err(rc) => return rc,
                 }
             } else {
-                let fs = match state.fs() {
+                let fs = match state.volume(on_home) {
                     Ok(fs) => fs,
                     Err(rc) => return rc,
                 };
                 let (data, writable, dirty) = match flags {
-                    0 => match fs.read_file(&path) {
+                    0 => match fs.read_file(&stored_path) {
                         Ok(d) => (d, false, false),
                         Err(e) => return map_err(e),
                     },
                     1 => {
-                        if let Err(e) = fs.write_file(&path, b"") {
+                        if let Err(e) = fs.write_file(&stored_path, b"") {
                             return map_err(e);
                         }
                         (Vec::new(), true, false)
                     }
-                    2 => (fs.read_file(&path).unwrap_or_default(), true, false),
+                    2 => (fs.read_file(&stored_path).unwrap_or_default(), true, false),
                     _ => return ERR_FAULT,
                 };
                 (data, writable, dirty, false)
@@ -441,12 +493,13 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
             };
             state.handles[index] = Some(Handle {
                 owner: task,
-                path,
+                path: stored_path,
                 data,
                 offset,
                 writable,
                 dirty,
                 readonly_system,
+                on_home,
             });
             (index + 3) as u64
         }
@@ -525,7 +578,7 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 return ERR_BAD_HANDLE;
             };
             if handle.writable && handle.dirty {
-                let rc = match state.fs() {
+                let rc = match state.volume(handle.on_home) {
                     Ok(fs) => fs
                         .write_file(&handle.path, &handle.data)
                         .map_err(map_err)
@@ -554,11 +607,15 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                     Err(rc) => return rc,
                 }
             } else {
-                let fs = match state.fs() {
+                let (on_home, fspath) = match map_path(&path) {
+                    Ok(v) => v,
+                    Err(rc) => return rc,
+                };
+                let fs = match state.volume(on_home) {
                     Ok(fs) => fs,
                     Err(rc) => return rc,
                 };
-                let entry = match fs.stat(&path) {
+                let entry = match fs.stat(&fspath) {
                     Ok(e) => e,
                     Err(e) => return map_err(e),
                 };
@@ -587,11 +644,15 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                     Err(rc) => return rc,
                 }
             } else {
-                let fs = match state.fs() {
+                let (on_home, fspath) = match map_path(&path) {
+                    Ok(v) => v,
+                    Err(rc) => return rc,
+                };
+                let fs = match state.volume(on_home) {
                     Ok(fs) => fs,
                     Err(rc) => return rc,
                 };
-                let entries = match fs.list(&path) {
+                let entries = match fs.list(&fspath) {
                     Ok(e) => e,
                     Err(e) => return map_err(e),
                 };
@@ -622,11 +683,15 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
             if is_system_path(&path) {
                 return ERR_DENIED;
             }
-            let fs = match state.fs() {
+            let (on_home, fspath) = match map_path(&path) {
+                Ok(v) => v,
+                Err(rc) => return rc,
+            };
+            let fs = match state.volume(on_home) {
                 Ok(fs) => fs,
                 Err(rc) => return rc,
             };
-            match fs.create_dir(&path) {
+            match fs.create_dir(&fspath) {
                 Ok(_) => 0,
                 Err(e) => map_err(e),
             }
@@ -639,11 +704,15 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
             if is_system_path(&path) {
                 return ERR_DENIED;
             }
-            let fs = match state.fs() {
+            let (on_home, fspath) = match map_path(&path) {
+                Ok(v) => v,
+                Err(rc) => return rc,
+            };
+            let fs = match state.volume(on_home) {
                 Ok(fs) => fs,
                 Err(rc) => return rc,
             };
-            match fs.remove(&path) {
+            match fs.remove(&fspath) {
                 Ok(()) => 0,
                 Err(e) => map_err(e),
             }
@@ -660,11 +729,22 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
             if is_system_path(&old) || is_system_path(&new) {
                 return ERR_DENIED;
             }
-            let fs = match state.fs() {
+            let (old_home, old_path) = match map_path(&old) {
+                Ok(v) => v,
+                Err(rc) => return rc,
+            };
+            let (new_home, new_path) = match map_path(&new) {
+                Ok(v) => v,
+                Err(rc) => return rc,
+            };
+            if old_home != new_home {
+                return ERR_DENIED;
+            }
+            let fs = match state.volume(old_home) {
                 Ok(fs) => fs,
                 Err(rc) => return rc,
             };
-            match fs.rename(&old, &new) {
+            match fs.rename(&old_path, &new_path) {
                 Ok(()) => 0,
                 Err(e) => map_err(e),
             }
@@ -684,11 +764,15 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                     Err(rc) => return rc,
                 }
             } else {
-                let fs = match state.fs() {
+                let (on_home, fspath) = match map_path(&path) {
+                    Ok(v) => v,
+                    Err(rc) => return rc,
+                };
+                let fs = match state.volume(on_home) {
                     Ok(fs) => fs,
                     Err(rc) => return rc,
                 };
-                match fs.read_file(&path) {
+                match fs.read_file(&fspath) {
                     Ok(d) => d,
                     Err(e) => return map_err(e),
                 }
@@ -717,11 +801,15 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 Ok(d) => d,
                 Err(rc) => return rc,
             };
-            let fs = match state.fs() {
+            let (on_home, fspath) = match map_path(&path) {
+                Ok(v) => v,
+                Err(rc) => return rc,
+            };
+            let fs = match state.volume(on_home) {
                 Ok(fs) => fs,
                 Err(rc) => return rc,
             };
-            match fs.write_file(&path, &data) {
+            match fs.write_file(&fspath, &data) {
                 Ok(_) => data.len() as u64,
                 Err(e) => map_err(e),
             }
@@ -933,10 +1021,13 @@ pub fn file_exists(path: &str) -> bool {
             Some((kind, _)) if kind == zelqa_fs::KIND_FILE
         );
     }
-    let Ok(fs) = guard.fs() else {
+    let Ok((on_home, fspath)) = map_path(path) else {
         return false;
     };
-    matches!(fs.stat(path), Ok(e) if e.kind == zelqa_fs::KIND_FILE)
+    let Ok(fs) = guard.volume(on_home) else {
+        return false;
+    };
+    matches!(fs.stat(&fspath), Ok(e) if e.kind == zelqa_fs::KIND_FILE)
 }
 
 /// Reads a whole file by path (used by picked-file handles).
@@ -946,8 +1037,9 @@ pub fn read_file_path(path: &str) -> Result<Vec<u8>, u64> {
         let view = guard.system.as_ref().ok_or(ERR_NOT_FOUND)?;
         return view.read(rel);
     }
-    let fs = guard.fs()?;
-    fs.read_file(path).map_err(map_err)
+    let (on_home, fspath) = map_path(path)?;
+    let fs = guard.volume(on_home)?;
+    fs.read_file(&fspath).map_err(map_err)
 }
 
 /// Overwrites a file by path (used by picked-file handles and test setup).
@@ -956,8 +1048,9 @@ pub fn write_file_path(path: &str, data: &[u8]) -> Result<(), u64> {
         return Err(ERR_DENIED);
     }
     let mut guard = UNIX.lock();
-    let fs = guard.fs()?;
-    fs.write_file(path, data).map(|_| ()).map_err(map_err)
+    let (on_home, fspath) = map_path(path)?;
+    let fs = guard.volume(on_home)?;
+    fs.write_file(&fspath, data).map(|_| ()).map_err(map_err)
 }
 
 /// Creates a directory by path (used by test setup).
@@ -966,8 +1059,9 @@ pub fn mkdir_path(path: &str) -> Result<(), u64> {
         return Err(ERR_DENIED);
     }
     let mut guard = UNIX.lock();
-    let fs = guard.fs()?;
-    fs.create_dir(path).map(|_| ()).map_err(map_err)
+    let (on_home, fspath) = map_path(path)?;
+    let fs = guard.volume(on_home)?;
+    fs.create_dir(&fspath).map(|_| ()).map_err(map_err)
 }
 
 /// Format a clean test volume.
@@ -978,5 +1072,7 @@ pub fn reset() -> Result<(), u64> {
     guard.ends.clear();
     let dev = RamDisk::new(RAM_BLOCKS);
     guard.fs = Some(FileSystem::format(dev).map_err(map_err)?);
+    let home = RamDisk::new(HOME_BLOCKS);
+    guard.home = Some(FileSystem::format(home).map_err(map_err)?);
     Ok(())
 }

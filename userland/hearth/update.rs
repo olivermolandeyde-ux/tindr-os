@@ -177,6 +177,7 @@ fn recovery_menu(
             selected = Slot::B;
             say("recovery: selected slot B\n");
         } else if cmd.eq_ignore_ascii_case("list") {
+            say("recovery: list\n");
             print_slots(meta);
         } else if cmd.eq_ignore_ascii_case("reinstall") {
             let version = Version {

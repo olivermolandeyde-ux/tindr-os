@@ -259,6 +259,11 @@ struct Score {
     recovery_reinstalled: bool,
     install_boot_ok: bool,
     ab_boot_ok: bool,
+    install_userdata: bool,
+    recovery_flag_prepared: bool,
+    recovery_flag_ok: bool,
+    recovery_listed: bool,
+    recovery_booted: bool,
     /// M13: network acceptance evidence, one flag per QEMU test.
     net_dhcp: bool,
     net_dns: bool,
@@ -373,6 +378,8 @@ enum Phase {
     RecoveryTest,
     InstallBoot,
     AbBoot,
+    RecoveryFlagPrepare,
+    RecoveryFlagTest,
 }
 
 #[derive(Clone, Copy)]
@@ -591,6 +598,11 @@ impl World {
                 recovery_reinstalled: false,
                 install_boot_ok: false,
                 ab_boot_ok: false,
+                install_userdata: false,
+                recovery_flag_prepared: false,
+                recovery_flag_ok: false,
+                recovery_listed: false,
+                recovery_booted: false,
                 net_dhcp: false,
                 net_dns: false,
                 net_http: false,
@@ -2185,10 +2197,9 @@ pub fn setup_recovery_test() -> Result<[Born; 2], &'static str> {
 /// M15 T10: Hearth boots the system installed by `install-test` while the
 /// updater probe checks `/system` and `/home` are separate volumes.
 pub fn setup_install_boot() -> Result<[Born; 2], &'static str> {
+    // The kernel formats the root and the separate `/home` userdata volumes;
+    // the probe creates the user file through syscalls to prove separation.
     crate::unix::reset().map_err(|_| "unix volume format failed")?;
-    crate::unix::mkdir_path("/home").map_err(|_| "could not create /home")?;
-    crate::unix::write_file_path("/home/note.txt", b"user data stays\n")
-        .map_err(|_| "could not create /home/note.txt")?;
     let mut w = IPC.lock();
     w.score.phase = Phase::InstallBoot;
     ensure_initrd(&mut w)?;
@@ -2201,6 +2212,14 @@ pub fn setup_install_boot() -> Result<[Born; 2], &'static str> {
 /// M15 T11: boot a host-built A/B disk image and check `/system` from slot A.
 pub fn setup_ab_boot() -> Result<[Born; 2], &'static str> {
     setup_update_boot_pair(9, Phase::AbBoot)
+}
+
+pub fn setup_recovery_flag_prepare() -> Result<Born, &'static str> {
+    setup_updater(10, Phase::RecoveryFlagPrepare)
+}
+
+pub fn setup_recovery_flag_test() -> Result<[Born; 2], &'static str> {
+    setup_update_boot_pair(11, Phase::RecoveryFlagTest)
 }
 
 /// M15 T6: `SYS_SYSTEM_SET(slot, ptr, len)` copies a validated ZELSYS1 image
@@ -2622,7 +2641,12 @@ pub fn observe_write(text: &str) {
         "recovery: mode" => w.score.recovery_mode_seen = true,
         "recovery: reinstalled slot B version 1.0.0" => w.score.recovery_reinstalled = true,
         "install-boot-ok" => w.score.install_boot_ok = true,
+        "install-userdata-ok" => w.score.install_userdata = true,
         "ab-boot-ok" => w.score.ab_boot_ok = true,
+        "recovery-flag-prepared-ok" => w.score.recovery_flag_prepared = true,
+        "recovery-flag-ok" => w.score.recovery_flag_ok = true,
+        "recovery: list" => w.score.recovery_listed = true,
+        "recovery: booting slot A" => w.score.recovery_booted = true,
         "net-dhcp-ok" => w.score.net_dhcp = true,
         "net-dns-ok" => w.score.net_dns = true,
         "net-http-ok" => w.score.net_http = true,
@@ -2773,6 +2797,7 @@ pub fn poll() -> Option<bool> {
             w.score.install_format
                 && w.score.install_first
                 && w.score.install_update
+                && w.score.install_userdata
                 && w.score.install_ok
                 && !w.score.bad
         }
@@ -2792,6 +2817,13 @@ pub fn poll() -> Option<bool> {
         }
         Phase::InstallBoot => w.score.install_boot_ok && w.score.update_confirmed && !w.score.bad,
         Phase::AbBoot => w.score.ab_boot_ok && !w.score.bad,
+        Phase::RecoveryFlagPrepare => w.score.recovery_flag_prepared && !w.score.bad,
+        Phase::RecoveryFlagTest => {
+            w.score.recovery_flag_ok
+                && w.score.recovery_listed
+                && w.score.recovery_booted
+                && !w.score.bad
+        }
         Phase::NetDhcp => w.score.net_dhcp && !w.score.bad,
         Phase::NetDns => w.score.net_dns && !w.score.bad,
         Phase::NetHttp => w.score.net_http && !w.score.bad,

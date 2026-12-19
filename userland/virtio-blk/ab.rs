@@ -149,6 +149,7 @@ pub fn verify_slot(
 
 /// True when the image stored in `slot` matches the metadata record and is a
 /// valid ZELSYS1 image. Used as the `on_boot` verification callback.
+#[allow(dead_code)]
 pub fn slot_matches(ready: &mut Ready, slot: Slot, info: &zelqa_update::ab::SlotInfo) -> bool {
     if info.image_len() == 0 {
         return false;
@@ -168,12 +169,14 @@ pub fn slot_matches(ready: &mut Ready, slot: Slot, info: &zelqa_update::ab::Slot
 }
 
 /// Commits updated metadata to the disk.
+#[allow(dead_code)]
 pub fn commit_meta(ready: &mut Ready, meta: &mut AbMetadata) -> Result<(), &'static str> {
     let mut disk = AbDisk { ready };
     ab::commit(&mut disk, meta).map_err(|_| "A/B metadata commit failed")
 }
 
 /// Confirms the active Pending slot as Good and commits the change.
+#[allow(dead_code)]
 pub fn confirm_meta(
     ready: &mut Ready,
     meta: &mut AbMetadata,
