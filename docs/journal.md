@@ -1024,3 +1024,15 @@
 - `cargo xtask fuzz-soak 1` etter D117-hardningen: RC=0, 3 kjøringer, 12 036
   kall, 0 drepte; 30-minuttersloggene er bevart.
 - Rapporten har runde 1-karakterene og fiksene; uavhengig runde 2 gjenstår.
+
+## 2026-12-19 M14 lukket og tagget m14
+
+- Uavhengig runde 2 på `5552202`: alle tolv oppgavene T1–T12 fikk karakter 5.
+  Runde 2 bekreftet fiksene i `78791d7` med live `app-test` og `net-tls` på
+  begge arkitekturer, `cargo xtask check` (`check: OK`), host-testene, den
+  rene 142/142-suiten og 30-minutters soak-loggen. Ingen blokkerende gap.
+- Rapport `docs/reports/m14.md` har runde 1- og runde 2-tabellene, bevis,
+  kjente svakheter og karakterer; alle M14-oppgavene er krysset av. Tagget
+  `m14` lokalt og pushet `milestone-10`.
+- Neste milepæl: M15 Systembilde og oppdatering. Først skrives
+  `docs/milestones/m15.md`.
