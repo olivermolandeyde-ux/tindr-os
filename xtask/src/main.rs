@@ -1552,8 +1552,8 @@ fn test(arches: &[Arch], only: Option<&str>) -> Result<(), String> {
 
 /// `xtask fuzz-soak [minutes]`: boots the short syscall-fuzz QEMU test repeatedly on both
 /// architectures in parallel for the given number of minutes (default 30), summing the
-/// reported syscalls and killed Tasks. Any failed run, missing leak-free marker, kernel
-/// panic or timeout stops the soak with an error. Per-architecture logs are written to
+/// reported syscalls and killed Tasks. Any failed run, missing leak-free marker, killed
+/// Task, kernel panic or timeout stops the soak with an error. Per-architecture logs are written to
 /// `build/fuzz-soak/<arch>.log` (M14 T11).
 fn fuzz_soak(minutes: u64) -> Result<(), String> {
     let t = QEMU_TESTS
@@ -1604,6 +1604,11 @@ fn fuzz_soak(minutes: u64) -> Result<(), String> {
             };
             if !leak_free {
                 let line = format!("soak [{}] FAIL: missing leak-free marker", a.name());
+                let _ = writeln!(file, "{line}");
+                return Err(line);
+            }
+            if k > 0 {
+                let line = format!("soak [{}] FAIL: killed={k} Tasks", a.name());
                 let _ = writeln!(file, "{line}");
                 return Err(line);
             }

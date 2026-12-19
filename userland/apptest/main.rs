@@ -203,6 +203,11 @@ fn harness() {
     if is_err(tid) {
         fail();
     }
+    // The limited app released all four grants on exit. This grant must recycle
+    // one of those slots; the kernel checks that `files::reuse_count()` grew.
+    if is_err(file_pick_grant(tid, "/notes/revoke.txt", 1, 0)) {
+        fail();
+    }
     check(wait_exit(gate), "app-trusted-exit-ok");
 
     let tid = app_start("zelqa.spinner", gate, 3);
@@ -358,6 +363,11 @@ fn trusted() {
     check(
         file_pick_grant(1, "/notes/secret.txt", 1, 0) == ERR_DENIED,
         "app-trusted-no-pick-ok",
+    );
+    let reused = collect();
+    check(
+        !is_err(reused) && close(reused) == 0,
+        "app-reuse-grant-ok",
     );
     say("app-trusted-ok");
 }

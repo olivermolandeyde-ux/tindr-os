@@ -997,3 +997,18 @@
   drepte Tasks, ingen kjernepanikk og ingen ramme- eller heaplekkasje i noen
   kjøring (`build/fuzz-soak/summary.log`).
 - Neste: M14 T12 full suite, rapport og uavhengig vurdering.
+
+## 2026-12-19 M14 uavhengig runde 1 og fikser av T4/T5
+
+- Uavhengig vurdering av `6a0e3eb` ga T1–T3 og T6–T11 karakter 5, mens T4
+  (filgrant-slott ble aldri tømt), T5 (`net-tls` brukte fortsatt DHCP-bytes og
+  en fast etikett i stedet for `SYS_RANDOM`) og T12 (rapport/pågående
+  fullsuite) fikk 4. Alle øvrige oppgaver hadde karakter ≥ 5.
+- Rettet T4: `files::release` tømmer slotten, `create` gjenbruker den, og
+  `app-test` krever `app-reuse-grant-ok`, `reuse_count() > 0` og
+  `live_count() == 0`. Rettet T5: `net-tls` fyller TLS-entropien fra
+  `SYS_RANDOM`. Rettet T11-hull: `fuzz-soak` feiler på `killed > 0` (D117).
+- `cargo xtask check` grønn (`check: OK`). Fokustester: `app-test` og
+  `net-tls` PASS på både x86-64 og AArch64 (17,36 s / 18,13 s for `net-tls`
+  på x86-64/AArch64; `app-test` 17,36 s på x86-64 og PASS på AArch64).
+- Neste: ren fullsuite på fikse-commit og uavhengig runde 2.

@@ -362,7 +362,7 @@ const ASLR_EMPTY: AslrSample = AslrSample {
     heap_base: 0,
 };
 
-/// Every marker the app test must print (bits 0..=38).
+/// Every marker the app test must print (bits 0..=39).
 const APP_MARKERS: &[(&str, u32)] = &[
     ("app-list-ok", 0),
     ("app-unsigned-denied-ok", 1),
@@ -403,8 +403,9 @@ const APP_MARKERS: &[(&str, u32)] = &[
     ("app-trusted-no-launch-ok", 36),
     ("app-trusted-no-pick-ok", 37),
     ("app-trusted-ok", 38),
+    ("app-reuse-grant-ok", 39),
 ];
-const APP_ALL: u64 = (1u64 << 39) - 1;
+const APP_ALL: u64 = (1u64 << 40) - 1;
 
 fn app_marker(line: &str) -> Option<u64> {
     for &(name, bit) in APP_MARKERS {
@@ -2547,7 +2548,12 @@ pub fn poll() -> Option<bool> {
         Phase::NetHttp => w.score.net_http && !w.score.bad,
         Phase::NetTls => w.score.net_tls && !w.score.bad,
         Phase::NetStress => w.score.net_stress && !w.score.bad,
-        Phase::AppTest => w.score.app_seen == APP_ALL && w.score.app_files_released >= 1,
+        Phase::AppTest => {
+            w.score.app_seen == APP_ALL
+                && w.score.app_files_released >= 1
+                && files::reuse_count() > 0
+                && files::live_count() == 0
+        }
         Phase::Rng => w.score.rng_ok && !w.score.bad,
         Phase::Aslr => {
             let s = &w.score.aslr;

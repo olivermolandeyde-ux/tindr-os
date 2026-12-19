@@ -1771,3 +1771,21 @@ The full 30-minute soak on `a536ead`/`4c7651b` finished on both architectures
 simultaneously: x86-64 42 runs, 168 504 calls, 0 killed, 1823.0 s; AArch64 56
 runs, 224 672 calls, 0 killed, 1820.7 s; total 98 runs, 393 176 calls, 0 killed,
 no panic and no memory leak on any run. Logs are in `build/fuzz-soak/`.
+
+
+## D117 — M14 audit round 1: grant slot reuse, TLS via SYS_RANDOM, soak kills (M14 T4/T5/T11)
+
+The first independent M14 audit found two defects and one gap in the soak
+runner.
+- `kernel/src/files.rs`: `release` now clears the `Option<Grant>` slot, so
+  `create` reuses released slots instead of growing the table forever.
+  `REUSED` counts recycled slots; `Phase::AppTest` requires
+  `files::reuse_count() > 0` and `files::live_count() == 0`.
+  `userland/apptest` grants and closes one more file to the trusted app and
+  requires marker `app-reuse-grant-ok` (40 markers total).
+- `userland/nettest`: `net-tls` now fills its 32-byte TLS entropy from
+  `SYS_RANDOM` (kernel DRBG) instead of DHCP lease bytes plus a fixed label.
+- `xtask fuzz-soak`: a run with `killed > 0` is a failure, not just a count.
+
+Focused QEMU tests after the fixes: `app-test` and `net-tls` passed on x86-64
+and AArch64. The full suite is rerun on the fixed commit before M14 closes.

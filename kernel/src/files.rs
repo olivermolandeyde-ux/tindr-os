@@ -10,6 +10,7 @@
 use crate::sync::SpinLock;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 use zelqa_ledger::{READ, WRITE};
 use zelqa_sched::{ERR_BAD_HANDLE, ERR_DENIED, ERR_FAULT, ERR_NOMEM, ERR_TOO_BIG};
 
@@ -19,7 +20,6 @@ pub(crate) const DEFAULT_TTL_MS: u64 = 10 * 60 * 1000;
 const MAX_GRANT_FILE: usize = 256 * 1024;
 
 struct Grant {
-    live: bool,
     owner: u32,
     path: String,
     rights: u32,
@@ -27,6 +27,8 @@ struct Grant {
 }
 
 static FILES: SpinLock<Vec<Option<Grant>>> = SpinLock::new(Vec::new());
+/// Number of times `create` recycled a released slot (regression evidence for M14 T4).
+static REUSED: AtomicU64 = AtomicU64::new(0);
 
 fn now_ms() -> u64 {
     crate::time::now() / 1_000_000
@@ -36,7 +38,6 @@ fn now_ms() -> u64 {
 pub(crate) fn create(owner: u32, path: String, rights: u32, expires_ms: u64) -> Result<u32, u64> {
     let mut table = FILES.lock();
     let grant = Some(Grant {
-        live: true,
         owner,
         path,
         rights,
@@ -44,6 +45,7 @@ pub(crate) fn create(owner: u32, path: String, rights: u32, expires_ms: u64) -> 
     });
     if let Some(idx) = table.iter().position(|g| g.is_none()) {
         table[idx] = grant;
+        REUSED.fetch_add(1, Ordering::Relaxed);
         return Ok(idx as u32);
     }
     if table.len() >= u32::MAX as usize {
@@ -53,21 +55,24 @@ pub(crate) fn create(owner: u32, path: String, rights: u32, expires_ms: u64) -> 
     Ok((table.len() - 1) as u32)
 }
 
-/// Drops a grant. Returns true when the slot was live (cleanup evidence).
+/// Drops a grant and clears its slot so `create` can reuse it. Returns true
+/// when the slot held a live grant (cleanup evidence).
 pub(crate) fn release(id: u32) -> bool {
     let mut table = FILES.lock();
     let Some(slot) = table.get_mut(id as usize) else {
         return false;
     };
-    let Some(grant) = slot.as_mut() else {
-        return false;
-    };
-    if !grant.live {
-        return false;
-    }
-    grant.live = false;
-    grant.path = String::new();
-    true
+    slot.take().is_some()
+}
+
+/// Number of released slots reused by later grants (M14 T4 regression check).
+pub(crate) fn reuse_count() -> u64 {
+    REUSED.load(Ordering::Relaxed)
+}
+
+/// Number of live grants in the table; must be zero once every Task ended.
+pub(crate) fn live_count() -> usize {
+    FILES.lock().iter().filter(|g| g.is_some()).count()
 }
 
 /// Owner Task of a live grant, if any.
@@ -76,7 +81,6 @@ pub(crate) fn owner(id: u32) -> Option<u32> {
     table
         .get(id as usize)
         .and_then(|g| g.as_ref())
-        .filter(|g| g.live)
         .map(|g| g.owner)
 }
 
@@ -85,11 +89,7 @@ pub(crate) fn owner(id: u32) -> Option<u32> {
 /// expired grant is `ERR_DENIED`.
 fn check(id: u32, owner: u32, need: u32) -> Result<String, u64> {
     let table = FILES.lock();
-    let Some(grant) = table
-        .get(id as usize)
-        .and_then(|g| g.as_ref())
-        .filter(|g| g.live)
-    else {
+    let Some(grant) = table.get(id as usize).and_then(|g| g.as_ref()) else {
         return Err(ERR_BAD_HANDLE);
     };
     if grant.owner != owner {

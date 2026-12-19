@@ -16,7 +16,7 @@ use zelqa_net::addr::Ipv4Addr;
 use zelqa_net::dns::{self, DnsError};
 use zelqa_net::http::{self, Request, Response, ResponseParser, Transport, TransportError};
 use zelqa_net::tls::{Client as TlsClient, TlsError};
-use zelqa_rt::ERR_AGAIN;
+use zelqa_rt::{ERR_AGAIN, SYS_RANDOM, syscall};
 
 const HOST_IP: u32 = 0x0a00_0202; // 10.0.2.2, the host behind QEMU user networking.
 const DNS_PORT: u16 = 5353;
@@ -366,11 +366,19 @@ fn test_tls() -> ! {
     if !config_valid(&info) {
         report_bad("tls");
     }
-    // Guest entropy: the DHCP lease bytes plus a fixed label until M14 adds a
-    // kernel random source (D107).
+    // Guest entropy comes from the M14 kernel RNG (`SYS_RANDOM`), not from
+    // DHCP lease bytes or a fixed label.
     let mut entropy = [0u8; 32];
-    entropy[..16].copy_from_slice(&info);
-    entropy[16..].copy_from_slice(b"zelqa-tls-test!!");
+    let got = syscall(
+        SYS_RANDOM,
+        entropy.as_mut_ptr() as u64,
+        entropy.len() as u64,
+        0,
+        0,
+    );
+    if got != entropy.len() as u64 {
+        report_bad("tls");
+    }
 
     // Positive: handshake with the rustls host server, certificate for zelqa.test.
     let fd = match connect_tcp(TLS_PORT) {
