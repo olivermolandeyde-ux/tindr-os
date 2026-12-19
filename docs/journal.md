@@ -1012,3 +1012,15 @@
   `net-tls` PASS på både x86-64 og AArch64 (17,36 s / 18,13 s for `net-tls`
   på x86-64/AArch64; `app-test` 17,36 s på x86-64 og PASS på AArch64).
 - Neste: ren fullsuite på fikse-commit og uavhengig runde 2.
+
+## 2026-12-19 M14 T12: ren fullsuite etter fikser
+
+- Kjørte `cargo xtask test all` med TCG på `78791d7` i én sammenhengende
+  kjøring: `all 142 QEMU test runs passed`, 0 FAIL, 45 min 24 s.
+  x86-64 70/70 PASS (1144,0 s), AArch64 72/72 PASS (1401,4 s). Nye tester:
+  `app-test` 17,76/18,66 s, `rng` 14,81/17,75 s, `aslr` 14,82/17,75 s, `wx`
+  14,25/17,80 s, `security` 14,63/18,68 s, `syscall-fuzz` 35,64/27,74 s,
+  `net-tls` 15,81/18,74 s.
+- `cargo xtask fuzz-soak 1` etter D117-hardningen: RC=0, 3 kjøringer, 12 036
+  kall, 0 drepte; 30-minuttersloggene er bevart.
+- Rapporten har runde 1-karakterene og fiksene; uavhengig runde 2 gjenstår.
