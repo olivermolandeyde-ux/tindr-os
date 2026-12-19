@@ -769,3 +769,15 @@
   `ipc-bench`, `smp`, `smp-stress`. `ZELQA_BLESS=1 cargo xtask check` og
   vanlig `cargo xtask check` = `check: OK`. Fersk fullsuite kjøres på nytt før
   ny uavhengig runde og tagger.
+
+## 2026-12-19 M10–M13 fullsuite grønn etter gap-retting
+- `48d91a1` (gap-rettingene + rapporter/roadmap): full QEMU-suite kjørt
+  sekvensielt med `ZELQA_ACCEL=tcg`: x86-64 **64/64 PASS** (`EXIT=0`) og
+  AArch64 **66/66 PASS** (`EXIT=0`). AArch64-tidene: `net-dhcp` 16.43 s,
+  `net-dns` 15.57 s, `net-http` 16.50 s, `net-tls` 16.81 s, `net-stress`
+  34.95 s, `desktop` 18.75 s, `ui` 13.71 s, `smp` 16.64 s, `smp-stress`
+  17.18 s, `ipc-bench` 13.55 s, `fs-test` 71.47 s, `unix` 19.78 s.
+- M10 testantall rettet (12 vektortester, 29 fonttester, 10 PNG-tester),
+  M11/M12/M13-rapporter oppdatert med runde 1-funn og rettinger, `m13.md` T12
+  krysset av, `roadmap.md` og `STATE.md` oppdatert. Neste: fersk uavhengig
+  runde 2; hvis alle oppgaver ≥ 5, tagges `m10`–`m13` lokalt og M14 startes.
