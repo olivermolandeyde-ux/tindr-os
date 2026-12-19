@@ -1142,3 +1142,25 @@
   78/78, 0 FAIL); `cargo xtask image x86` og `arm` bygger ZELSYS1-bilde og
   A/B-disk under 300 MB. Rapport `docs/reports/m15.md` skrevet. Neste:
   uavhengig vurdering (D11) og tagg `m15`.
+
+
+## 2026-12-19 M15 uavhengig runde 1 og rettinger
+
+- Fersk uavhengig vurdering av `bf8c4cb` ga samlet 4/5 (T1–T7 5, T8–T12 4).
+  Funn: T10 hadde `/home` som vanlig katalog i rot-ZelqaFS og forhåndsfylt av
+  testoppsettet; T8 testet bare ødelagt magi, ikke hash av et gyldig byttet
+  bilde; T9 manglet recovery-flagg alene, `list` og `boot`; T11 sjekket
+  størrelser hver for seg og startet en regenerert disk; rapporten manglet
+  kjente svakheter og karakterer per oppgave.
+- Rettet i `e11618a` (D126): eget `/home`-ZelqaFS-volum med egen formatering
+  i `reset()`, sti-mapping og volumbeskyttet rename; installatør skriver/leser
+  `/home/install-marker.txt`, sjekker at rotvolumet ikke lister `home` og at
+  `/system`-skriv avvises; install-boot-proben oppretter `/home/note.txt` selv.
+  T8 bytter inn et gyldig ZELSYS1-bilde med samme lengde/versjon og samme
+  build-id, slik at bare SHA-256-hash avviser. Ny `recovery-flag-test` kjører
+  tre oppstarter mot samme disk med bare recovery-flagget satt og TTY-script
+  `list` → `a` → `boot`. T11 sjekker samlet bildesett (134 222 424 byte per
+  ark) og `ab-image-boot` starter faktisk `build/zelqa-ab-<ark>.img`.
+- Målrettede tester PASS på x86-64 og AArch64: `update-boot`, `install-test`,
+  `recovery-test`, `recovery-flag-test`, `ab-image-boot`; `unix` x86-64 PASS.
+  `cargo xtask check` = `check: OK`. Ny full suite startet i bakgrunnen.

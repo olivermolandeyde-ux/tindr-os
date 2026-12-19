@@ -1931,3 +1931,34 @@ Good), checks both are under 300 MB, and a host test parses the image,
 reloads metadata and checks the slot hash. `ab-image-boot` boots that
 host-built disk on QEMU and requires `ab-boot-ok` after `/system` serves the
 image's `etc/version` from slot A.
+
+
+## D126 — Separate `/home` volume and audit hardening (M15 T8–T11)
+
+Following the first M15 independent review, the kernel Unix layer now keeps
+two independent ZelqaFS instances: the root volume and a separate userdata
+volume mounted at `/home` (`HOME_BLOCKS` = 256 blocks, 1 MiB; `reset()`
+formats both). Paths `/home` and `/home/<path>` are mapped to the userdata
+filesystem; `/home` is not an entry in the root volume, and a rename that
+would cross between root and `/home` returns `ERR_DENIED`. Handles remember
+which volume they belong to so close/write-back reaches the right filesystem,
+and `FS_STAT`, `FS_LIST`, mkdir/remove/rename, read/write-path and picked-file
+helpers all use the mapped path. `install-test` stage 1 now also writes and
+reads `/home/install-marker.txt` through syscalls, lists both volumes to prove
+`/home` is not a root directory, and requires `install-userdata-ok`; stage 2
+creates `/home/note.txt` itself and checks root listing, `/home` listing and
+`/system` write denial. Both volumes are still RAM-backed, so user data is
+separate from `/system` but does not persist across reboot until the deferred
+disk-backed `/home` work.
+
+The T8 manipulation case now replaces slot A with a valid ZELSYS1 image of
+the same length and version (same builder files, changed hello content) while
+the metadata keeps the original SHA-256; parsing succeeds and only the hash
+check rejects the slot, so rollback exercises hash-only tamper detection.
+T9 adds `recovery-flag-test`: a disk with slot A Good and only the recovery
+flag set enters recovery, `list` reprints status, `a` selects slot A and
+`boot` validates and boots it, clearing recovery; `recovery-test` still covers
+both slots Bad plus `b`/`reinstall`. T11 checks the combined system image set
+(ESP 64 MiB + A/B disk 64 MiB + 4 KiB + ZELSYS1 image, 134,222,424 bytes per
+arch) under one 300 MiB assertion, and `ab-image-boot` boots the actual
+`build/zelqa-ab-<arch>.img` artifact produced by `xtask image`.
