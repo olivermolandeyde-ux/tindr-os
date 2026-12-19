@@ -286,6 +286,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "tickless",
+        payload: Payload::Zelqa {
+            cmdline: "test=tickless",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "no-dt-gic",
         payload: Payload::Zelqa {
             cmdline: "test=no-dt-gic",

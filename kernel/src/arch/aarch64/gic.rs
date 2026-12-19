@@ -41,6 +41,7 @@ static GICR_BASE: AtomicU64 = AtomicU64::new(0);
 static GIC_VERSION: AtomicU32 = AtomicU32::new(0);
 static TIMER_GSIV: AtomicU32 = AtomicU32::new(0);
 static TIMER_PERIOD: AtomicU64 = AtomicU64::new(0);
+static TIMER_FREQ: AtomicU64 = AtomicU64::new(0);
 static LAST_CVAL: [AtomicU64; crate::smp::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 
@@ -318,6 +319,7 @@ fn program_timer(freq: u64, gsiv: u32) -> Result<u64, &'static str> {
     }
     let period = freq / 1000;
     TIMER_PERIOD.store(period, Ordering::Release);
+    TIMER_FREQ.store(freq, Ordering::Release);
     TIMER_GSIV.store(gsiv, Ordering::Release);
     // Compare-value, not TVAL: a late IRQ must not stretch the period, or the
     // tick count drifts from CNTVCT (visible under TCG).
@@ -391,7 +393,43 @@ pub fn start_ap_timer(cpu: usize) -> Result<(), &'static str> {
     LAST_CVAL[cpu].store(cval, Ordering::Release);
     write_cval(gsiv, cval);
     write_ctl(gsiv, 1);
+    crate::time::set_timer_mode(cpu, crate::time::TIMER_PERIODIC);
     Ok(())
+}
+
+/// Stops the periodic tick on this CPU (M16 T2 tickless idle).
+pub fn timer_stop() {
+    let gsiv = TIMER_GSIV.load(Ordering::Acquire);
+    if gsiv != 0 {
+        write_ctl(gsiv, 0);
+    }
+}
+
+/// Arms one one-shot generic timer interrupt after `delta_ns` nanoseconds.
+pub fn timer_arm_deadline(delta_ns: u64) {
+    let gsiv = TIMER_GSIV.load(Ordering::Acquire);
+    let freq = TIMER_FREQ.load(Ordering::Acquire);
+    if gsiv == 0 || freq == 0 {
+        return;
+    }
+    let ticks = (delta_ns.saturating_mul(freq) / 1_000_000_000).max(1);
+    let cval = crate::arch::ticks().saturating_add(ticks);
+    write_cval(gsiv, cval);
+    write_ctl(gsiv, 1);
+}
+
+/// Restarts the periodic 1 kHz tick on this CPU after a stop or a one-shot.
+pub fn timer_resume_periodic() {
+    let gsiv = TIMER_GSIV.load(Ordering::Acquire);
+    let period = TIMER_PERIOD.load(Ordering::Acquire);
+    if gsiv == 0 || period == 0 {
+        return;
+    }
+    let cpu = crate::smp::current_cpu();
+    let cval = crate::arch::ticks().saturating_add(period);
+    LAST_CVAL[cpu].store(cval, Ordering::Release);
+    write_cval(gsiv, cval);
+    write_ctl(gsiv, 1);
 }
 
 /// Sends SGI `id` to one CPU.
@@ -479,6 +517,7 @@ pub fn init<M: PhysMem>(
         }
     }
     program_timer(freq, gsiv)?;
+    crate::time::set_timer_mode(0, crate::time::TIMER_PERIODIC);
     Ok(Setup {
         kind,
         gicd,
@@ -568,8 +607,22 @@ pub fn handle_irq() -> bool {
         return true;
     }
     if id == TIMER_GSIV.load(Ordering::Acquire) {
-        let ticks = rearm();
-        crate::time::on_ticks(ticks);
+        crate::time::note_timer_irq();
+        let cpu = crate::smp::current_cpu();
+        match crate::time::timer_mode(cpu) {
+            crate::time::TIMER_PERIODIC => {
+                let ticks = rearm();
+                crate::time::on_ticks(ticks);
+            }
+            crate::time::TIMER_DEADLINE => {
+                // The generic timer is level-triggered: disable it before
+                // returning, or the expired compare value fires forever.
+                crate::arch::timer_stop();
+                crate::time::set_timer_mode(cpu, crate::time::TIMER_DISARMED);
+                crate::time::on_ticks(1);
+            }
+            _ => {}
+        }
         eoi(iar);
         return true;
     }

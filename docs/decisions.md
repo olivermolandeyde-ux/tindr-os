@@ -1965,3 +1965,23 @@ both slots Bad plus `b`/`reinstall`. T11 checks the combined system image set
 (ESP 64 MiB + A/B disk 64 MiB + 4 KiB + ZELSYS1 image, 134,222,424 bytes per
 arch) under one 300 MiB assertion, and `ab-image-boot` boots the actual
 `build/zelqa-ab-<arch>.img` artifact produced by `xtask image`.
+
+
+## D127 — Tickless kernel: periodic tick only while Weaves run (M16 T2)
+
+The 1 kHz timer is one-shot on both architectures, re-armed by each periodic
+interrupt. M16 adds three per-CPU operations behind `arch`:
+`timer_stop`, `timer_arm_deadline(delta_ns)` and `timer_resume_periodic`, plus
+a per-CPU mode (`PERIODIC`, `DISARMED`, `DEADLINE`) and a timer-IRQ counter in
+`kernel/src/time.rs`. The idle Weave stops the periodic tick on CPU 0 when its
+run queue is empty and sleeps in WFI; a device IRQ or IPI wakes the CPU, and
+the tick resumes when a Weave is entered (`maybe_switch`) or when idle finds
+ready work. A one-shot deadline is not re-armed after it fires. On AArch64 the
+handler disables the generic timer before returning from a deadline interrupt,
+because the compare value is level-triggered and would otherwise fire forever
+(found by `tickless` timing out under TCG; the x86 LAPIC is edge-like once
+TICR expires). `tickless` proves zero timer interrupts in a 30 ms quiet window,
+exactly one wake for a 60 ms deadline (observed 171 us late on x86-64 and
+451 us late on AArch64 under TCG), no repeat, and that the periodic tick
+resumes afterwards. Limitation: application CPUs still keep their own timer
+when an SMP test enables it; only the boot CPU idle path parks the tick.

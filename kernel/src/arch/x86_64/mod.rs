@@ -11,6 +11,21 @@ pub fn route_pci_irq(gsi: u32) -> bool {
     apic::route_pci_irq(gsi)
 }
 
+/// Stops this CPU's periodic timer (tickless idle).
+pub fn timer_stop() {
+    apic::timer_stop();
+}
+
+/// Arms one one-shot timer interrupt `delta_ns` from now on this CPU.
+pub fn timer_arm_deadline(delta_ns: u64) {
+    apic::timer_arm_deadline(delta_ns);
+}
+
+/// Restarts this CPU's periodic 1 kHz tick.
+pub fn timer_resume_periodic() {
+    apic::timer_resume_periodic();
+}
+
 pub const NAME: &str = "x86-64";
 /// The line at the bottom of the boot screen.
 pub const CAPTION: &str = concat!("ZELQA ", env!("CARGO_PKG_VERSION"), " · x86-64");

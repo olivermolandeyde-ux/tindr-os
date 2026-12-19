@@ -289,6 +289,7 @@ pub fn init<M: PhysMem>(acpi: &Acpi<'_, M>) -> Result<Setup, &'static str> {
     NEXT_NS[0].store(TICK_NS, Ordering::Release);
     lapic_write(base, LAPIC_LVT_TIMER, u32::from(VEC_TIMER));
     lapic_write(base, LAPIC_TICR, ticks_per_period);
+    crate::time::set_timer_mode(0, crate::time::TIMER_PERIODIC);
     Ok(Setup {
         lapic: base,
         clock,
@@ -367,7 +368,46 @@ pub fn init_ap(cpu: usize) -> Result<(), &'static str> {
     NEXT_NS[cpu].store(TICK_NS, Ordering::Release);
     lapic_write(base, LAPIC_LVT_TIMER, u32::from(VEC_TIMER));
     lapic_write(base, LAPIC_TICR, per_ms);
+    crate::time::set_timer_mode(cpu, crate::time::TIMER_PERIODIC);
     Ok(())
+}
+
+/// Stops the periodic tick on this CPU (M16 T2 tickless idle).
+pub fn timer_stop() {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    if base != 0 {
+        lapic_write(base, LAPIC_LVT_TIMER, LVT_MASKED | u32::from(VEC_TIMER));
+        lapic_write(base, LAPIC_TICR, 0);
+    }
+}
+
+/// Arms one one-shot LAPIC timer interrupt after `delta_ns` nanoseconds.
+pub fn timer_arm_deadline(delta_ns: u64) {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    let per_ms = u64::from(PER_MS.load(Ordering::Acquire));
+    if base == 0 || per_ms == 0 {
+        return;
+    }
+    let count = (delta_ns.saturating_mul(per_ms) / 1_000_000).clamp(1, u64::from(u32::MAX));
+    lapic_write(base, LAPIC_LVT_TIMER, u32::from(VEC_TIMER));
+    lapic_write(base, LAPIC_TICR, count as u32);
+}
+
+/// Restarts the periodic 1 kHz tick on this CPU after a stop or a one-shot.
+pub fn timer_resume_periodic() {
+    let base = LAPIC_BASE.load(Ordering::Acquire);
+    let per_ms = PER_MS.load(Ordering::Acquire);
+    if base == 0 || per_ms == 0 {
+        return;
+    }
+    let cpu = crate::smp::current_cpu();
+    if let Some(clock) = crate::time::x86_clock() {
+        LAST_RAW[cpu].store(clock_read(clock), Ordering::Release);
+    }
+    ACC_NS[cpu].store(0, Ordering::Release);
+    NEXT_NS[cpu].store(TICK_NS, Ordering::Release);
+    lapic_write(base, LAPIC_LVT_TIMER, u32::from(VEC_TIMER));
+    lapic_write(base, LAPIC_TICR, per_ms);
 }
 
 /// Sends an INIT IPI to one CPU by its local APIC id.
@@ -485,11 +525,20 @@ pub fn handle_irq(vector: u64) -> bool {
     }
     match vector as u8 {
         VEC_TIMER => {
-            let ticks = rearm(
-                LAPIC_BASE.load(Ordering::Acquire),
-                crate::smp::current_cpu(),
-            );
-            crate::time::on_ticks(ticks);
+            crate::time::note_timer_irq();
+            let cpu = crate::smp::current_cpu();
+            match crate::time::timer_mode(cpu) {
+                crate::time::TIMER_PERIODIC => {
+                    let ticks = rearm(LAPIC_BASE.load(Ordering::Acquire), cpu);
+                    crate::time::on_ticks(ticks);
+                }
+                crate::time::TIMER_DEADLINE => {
+                    crate::arch::timer_stop();
+                    crate::time::set_timer_mode(cpu, crate::time::TIMER_DISARMED);
+                    crate::time::on_ticks(1);
+                }
+                _ => {}
+            }
             eoi();
             true
         }

@@ -1107,6 +1107,8 @@ pub fn maybe_switch(frame: *mut u8, from_user: bool, reason: Switch) -> *mut u8 
     if !STARTED.load(Ordering::Acquire) {
         return frame;
     }
+    // A Weave is about to run again: idle may have stopped this CPU's tick.
+    crate::time::ensure_tick_running();
     if from_user {
         save_fp();
         check_kernel_sp();
@@ -1974,10 +1976,25 @@ pub fn task_of(id: u32) -> Option<u32> {
     g.weaves.get(id as usize).map(|w| w.task)
 }
 
+/// True when `cpu` has a Weave waiting in its own queue.
+fn idle_has_local_work(cpu: usize) -> bool {
+    let g = SCHED.lock();
+    g.cpus[cpu].current.is_some() || !g.cpus[cpu].queue.is_empty()
+}
+
 extern "C" fn idle_entry() -> ! {
     loop {
-        if crate::smp::current_cpu() == 0 {
+        let cpu = crate::smp::current_cpu();
+        if cpu == 0 {
             idle_hook();
+            // M16 T2 tickless idle: with no ready Weave the periodic tick is
+            // stopped, so the CPU sleeps until a device IRQ or IPI wakes it.
+            // If a wake created work, the tick is resumed and enters it.
+            if idle_has_local_work(cpu) {
+                crate::time::ensure_tick_running();
+            } else {
+                crate::time::idle_stop_tick();
+            }
         }
         crate::arch::wait_for_interrupt();
     }

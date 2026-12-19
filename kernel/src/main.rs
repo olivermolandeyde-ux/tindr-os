@@ -289,6 +289,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("paging") => report("paging", paging::test_paging()),
         Some("page-fault") => report("page-fault", paging::test_page_fault()),
         Some("timer") => report("timer", time::test_timer()),
+        Some("tickless") => report("tickless", time::test_tickless()),
         Some("no-dt-gic") => report("no-dt-gic", time::test_no_dt_gic()),
         Some("weaves") => report("weaves", weave::test_weaves()),
         Some("weave-crash") => report("weave-crash", weave::test_weave_crash()),

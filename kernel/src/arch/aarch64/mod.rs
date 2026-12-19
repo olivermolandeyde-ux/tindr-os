@@ -517,6 +517,21 @@ pub fn start_ap_timer() {
     let _ = gic::start_ap_timer(crate::smp::current_cpu());
 }
 
+/// Stops this CPU's periodic timer (tickless idle).
+pub fn timer_stop() {
+    gic::timer_stop();
+}
+
+/// Arms one one-shot timer interrupt `delta_ns` from now on this CPU.
+pub fn timer_arm_deadline(delta_ns: u64) {
+    gic::timer_arm_deadline(delta_ns);
+}
+
+/// Restarts this CPU's periodic 1 kHz tick.
+pub fn timer_resume_periodic() {
+    gic::timer_resume_periodic();
+}
+
 /// Full memory barrier, used before a futex wake so the user's store is visible.
 pub fn memory_barrier() {
     // SAFETY: dsb ish only waits for prior memory accesses to be visible.

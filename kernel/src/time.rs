@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Monotonic clock (`now()` in nanoseconds) and the 1 kHz tick (D35).
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use zelqa_acpi::Acpi;
 use zelqa_bootinfo::BootInfo;
 use zelqa_design::spring::Spring;
@@ -15,6 +15,78 @@ static TICKS: [AtomicU64; crate::smp::MAX_CPUS] =
     [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
 static EPOCH_HW: AtomicU64 = AtomicU64::new(0);
 static HZ: AtomicU64 = AtomicU64::new(0);
+
+/// Per-CPU timer mode (M16 T2 tickless kernel).
+/// The periodic scheduler tick runs while Weaves are runnable; an idle CPU
+/// with no work and no deadline stops its timer, and an explicit deadline is a
+/// single one-shot interrupt that is not re-armed.
+pub const TIMER_PERIODIC: u8 = 0;
+pub const TIMER_DISARMED: u8 = 1;
+pub const TIMER_DEADLINE: u8 = 2;
+static TIMER_MODE: [AtomicU8; crate::smp::MAX_CPUS] =
+    [const { AtomicU8::new(TIMER_PERIODIC) }; crate::smp::MAX_CPUS];
+/// Timer interrupts delivered per CPU, used by the tickless test and profiling.
+static TIMER_IRQS: [AtomicU64; crate::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+
+/// Current timer mode for `cpu`.
+pub fn timer_mode(cpu: usize) -> u8 {
+    TIMER_MODE
+        .get(cpu)
+        .map_or(TIMER_DISARMED, |m| m.load(Ordering::Acquire))
+}
+
+/// Records the timer mode for `cpu`.
+pub fn set_timer_mode(cpu: usize, mode: u8) {
+    if let Some(m) = TIMER_MODE.get(cpu) {
+        m.store(mode, Ordering::Release);
+    }
+}
+
+/// Counts one timer interrupt on this CPU (called by the architecture IRQ stub).
+pub fn note_timer_irq() {
+    let cpu = crate::smp::current_cpu();
+    if let Some(c) = TIMER_IRQS.get(cpu) {
+        c.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Timer interrupts delivered on this CPU since the timer started.
+pub fn timer_irqs() -> u64 {
+    TIMER_IRQS[crate::smp::current_cpu()].load(Ordering::Relaxed)
+}
+
+/// Stops the periodic tick on this CPU (tickless idle).
+pub fn idle_stop_tick() {
+    let cpu = crate::smp::current_cpu();
+    if timer_mode(cpu) == TIMER_PERIODIC {
+        crate::arch::timer_stop();
+        set_timer_mode(cpu, TIMER_DISARMED);
+    }
+}
+
+/// Re-enables the periodic tick on this CPU if idle stopped it.
+pub fn ensure_tick_running() {
+    let cpu = crate::smp::current_cpu();
+    if timer_mode(cpu) == TIMER_DISARMED {
+        crate::arch::timer_resume_periodic();
+        set_timer_mode(cpu, TIMER_PERIODIC);
+    }
+}
+
+/// Arms one one-shot timer interrupt `delta_ns` from now on this CPU.
+pub fn arm_one_shot(delta_ns: u64) {
+    let cpu = crate::smp::current_cpu();
+    crate::arch::timer_arm_deadline(delta_ns);
+    set_timer_mode(cpu, TIMER_DEADLINE);
+}
+
+/// Resumes the periodic tick after a stopped or one-shot timer.
+pub fn resume_periodic() {
+    let cpu = crate::smp::current_cpu();
+    crate::arch::timer_resume_periodic();
+    set_timer_mode(cpu, TIMER_PERIODIC);
+}
 
 #[cfg(target_arch = "x86_64")]
 static X86_CLOCK: spin_cell::ClockCell = spin_cell::ClockCell::new();
@@ -119,6 +191,79 @@ fn hw_now() -> Option<u64> {
 /// Monotonic nanoseconds since the timer was initialised. Zero before `init`.
 pub fn now() -> u64 {
     hw_now().unwrap_or(0)
+}
+
+/// M16 T2: proves the tickless design. With the periodic tick stopped, no
+/// timer interrupt arrives during a quiet window. A one-shot deadline wakes
+/// the CPU exactly once, on time, and does not repeat. The periodic tick then
+/// resumes and keeps counting.
+pub fn test_tickless() -> Result<(), &'static str> {
+    if HZ.load(Ordering::Acquire) == 0 {
+        return Err("the timer was not initialised");
+    }
+    const QUIET_NS: u64 = 30_000_000;
+    const DEADLINE_NS: u64 = 60_000_000;
+    const LATE_MAX_NS: u64 = 15_000_000;
+    let cpu = crate::smp::current_cpu();
+    // 1. Quiet window with no timer programmed: no timer interrupt at all.
+    crate::arch::timer_stop();
+    set_timer_mode(cpu, TIMER_DISARMED);
+    let irq0 = timer_irqs();
+    let t0 = now();
+    while now().saturating_sub(t0) < QUIET_NS {
+        core::hint::spin_loop();
+    }
+    let quiet = now().saturating_sub(t0);
+    if timer_irqs() != irq0 {
+        return Err("a timer interrupt fired while the tick was stopped");
+    }
+    if quiet < QUIET_NS {
+        return Err("the reference clock did not advance in the quiet window");
+    }
+    // 2. One-shot deadline: exactly one interrupt, no later than the tolerance.
+    let irq1 = timer_irqs();
+    let start = now();
+    let deadline = start + DEADLINE_NS;
+    arm_one_shot(DEADLINE_NS);
+    while now() < deadline {
+        crate::arch::wait_for_interrupt();
+    }
+    let woke = now();
+    let irqs = timer_irqs().saturating_sub(irq1);
+    if irqs != 1 {
+        return Err("the one-shot deadline did not wake the CPU exactly once");
+    }
+    let late = woke.saturating_sub(deadline);
+    if late > LATE_MAX_NS {
+        return Err("the one-shot deadline woke too late");
+    }
+    if timer_mode(cpu) != TIMER_DISARMED {
+        return Err("the one-shot timer was re-armed after firing");
+    }
+    // 3. The one-shot does not repeat, and the periodic tick resumes cleanly.
+    let irq2 = timer_irqs();
+    let q0 = now();
+    while now().saturating_sub(q0) < QUIET_NS {
+        core::hint::spin_loop();
+    }
+    if timer_irqs() != irq2 {
+        return Err("the one-shot timer repeated");
+    }
+    resume_periodic();
+    let ticks0 = tick_count();
+    let s0 = now();
+    while tick_count() == ticks0 && now().saturating_sub(s0) < 50_000_000 {
+        crate::arch::wait_for_interrupt();
+    }
+    if tick_count() == ticks0 {
+        return Err("the periodic tick did not resume");
+    }
+    crate::kprintln!(
+        "tickless: no timer IRQ in {} ms quiet; one-shot woke {} us after deadline; no repeat; tick resumed",
+        quiet / 1_000_000,
+        late / 1000
+    );
+    Ok(())
 }
 
 /// Enables the interrupt controller and the 1 kHz tick, and starts the monotonic clock.
