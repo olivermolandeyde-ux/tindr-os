@@ -987,3 +987,13 @@
   til `build/fuzz-soak/<arch>.log` og sammendrag i `summary.log`.
 - 1-minutters røyktest: 2 kjøringer per ark (4 totalt), 16 048 kall, 0 drepte,
   begge ark sluttet med leak-free-markøren. Full 30-minutters soak startes nå.
+
+## 2026-12-19 M14 T11: 30-minutters fuzz-soak fullført
+
+- Kjørte `cargo xtask fuzz-soak 30` (samme som `just fuzz-30m`) med begge
+  arkitekturer i parallelle tråder. Resultat: x86-64 42 kjøringer, 168 504
+  kall, 0 drepte Tasks, 1823,0 s; AArch64 56 kjøringer, 224 672 kall, 0
+  drepte Tasks, 1820,7 s; totalt 98 kjøringer og 393 176 syscall-kall, 0
+  drepte Tasks, ingen kjernepanikk og ingen ramme- eller heaplekkasje i noen
+  kjøring (`build/fuzz-soak/summary.log`).
+- Neste: M14 T12 full suite, rapport og uavhengig vurdering.

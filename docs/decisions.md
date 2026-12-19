@@ -1767,3 +1767,7 @@ It starts a new run only while at least 5 seconds remain, so the final elapsed
 time is about the requested duration plus at most one short QEMU run. Not part
 of `ci` because it is a long soak. A 1-minute smoke run passed: 2 runs per arch
 (4 total), 16 048 calls, 0 killed, both logs ended with the leak-free marker.
+The full 30-minute soak on `a536ead`/`4c7651b` finished on both architectures
+simultaneously: x86-64 42 runs, 168 504 calls, 0 killed, 1823.0 s; AArch64 56
+runs, 224 672 calls, 0 killed, 1820.7 s; total 98 runs, 393 176 calls, 0 killed,
+no panic and no memory leak on any run. Logs are in `build/fuzz-soak/`.
