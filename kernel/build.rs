@@ -165,6 +165,38 @@ fn build_nettest_net(root: &Path, target: &str) -> (PathBuf, Vec<PathBuf>) {
     )
 }
 
+/// Builds `zelqa-update` (and its reviewed sha2 dependencies) for the user
+/// target with a nested cargo invocation (raw rustc cannot resolve the graph).
+/// Returns the rlib path and the dependency directories to search with `-L`.
+fn build_zelqa_update(root: &Path, target: &str) -> (PathBuf, Vec<PathBuf>) {
+    let target_dir = root.join("target").join("update-deps");
+    let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
+    cmd.current_dir(root)
+        .args([
+            "build",
+            "--quiet",
+            "--package",
+            "zelqa-update",
+            "--lib",
+            "--release",
+            "--target",
+            target,
+        ])
+        .arg("--target-dir")
+        .arg(&target_dir)
+        .env("CARGO_PROFILE_RELEASE_LTO", "false")
+        .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16");
+    run(cmd, &format!("cargo build zelqa-update for {target}"));
+    let release = target_dir.join(target).join("release");
+    (
+        release.join("libzelqa_update.rlib"),
+        vec![
+            release.join("deps"),
+            target_dir.join("release").join("deps"),
+        ],
+    )
+}
+
 fn c_toolchain(target: &str) -> String {
     if target.starts_with("aarch64") {
         std::env::var("ZELQA_CROSS_CC").unwrap_or_else(|_| "aarch64-linux-gnu-gcc-13".to_string())
@@ -374,6 +406,8 @@ fn main() {
         &[],
     );
     let fs_extern = ("zelqa_fs", fs_rlib.to_string_lossy().into_owned());
+    let (update_rlib, update_deps) = build_zelqa_update(&root, user_target);
+    let update_extern = ("zelqa_update", update_rlib.to_string_lossy().into_owned());
     let input_rlib = build_rlib(
         &manifest,
         user_target,
@@ -429,7 +463,7 @@ fn main() {
         "service.elf",
         std::slice::from_ref(&rt_extern),
     );
-    let virtio_blk = build_bin(
+    let virtio_blk = build_bin_with_deps(
         user_target,
         &out_dir,
         &root.join("userland/virtio-blk/main.rs"),
@@ -439,7 +473,23 @@ fn main() {
             virtio_extern.clone(),
             virtio_pci_extern.clone(),
             fs_extern.clone(),
+            update_extern.clone(),
         ],
+        &update_deps,
+    );
+    let installer = build_bin_with_deps(
+        user_target,
+        &out_dir,
+        &root.join("userland/installer/main.rs"),
+        "installer.elf",
+        &[
+            rt_extern.clone(),
+            virtio_extern.clone(),
+            virtio_pci_extern.clone(),
+            fs_extern.clone(),
+            update_extern.clone(),
+        ],
+        &update_deps,
     );
     let virtio_net = build_bin(
         user_target,
@@ -566,6 +616,7 @@ fn main() {
     let rust_bytes = read(&rustprog);
     let service_bytes = read(&service);
     let virtio_blk_bytes = read(&virtio_blk);
+    let installer_bytes = read(&installer);
     let virtio_net_bytes = read(&virtio_net);
     let virtio_gpu_bytes = read(&virtio_gpu);
     let virtio_input_bytes = read(&virtio_input);
@@ -677,6 +728,8 @@ fn main() {
         .expect("security name");
     b.add("system/systemtest.elf", &systemtest_bytes)
         .expect("systemtest name");
+    b.add("system/installer.elf", &installer_bytes)
+        .expect("installer name");
     b.add("system/sysfuzz.elf", &sysfuzz_bytes)
         .expect("sysfuzz name");
     b.add("apps/limited.zelqapk", &limited_pkg)

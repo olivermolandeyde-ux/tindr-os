@@ -1863,3 +1863,22 @@ old or new path starts with `/system` (`FS_MKDIR`, `FS_REMOVE`, `FS_RENAME`,
 returns `ERR_DENIED` before touching either volume. The picked-file helpers
 use the same check, so a grant cannot write into `/system`. User files stay
 in the existing RAM ZelqaFS until the disk-backed `/home` volume arrives.
+
+
+## D122 — A/B system disk layout and shared installer code (M15 T5)
+
+The raw A/B disk starts with one 4096-byte header block. The two 512-byte
+metadata copies from D120 live at LBA 0 and 1 inside it. Slot A starts at
+block 1 (byte 4096) and slot B at byte 4096 + 32 MiB; each slot is 32 MiB and
+4 KiB aligned, so the disk is 64 MiB + 4 KiB total (well under 300 MB). The
+layout constants live in `zelqa_update::disk` and are host-tested for
+alignment, non-overlap and header fit. The virtio-blk device setup and
+sector/4096-byte block requests live in `userland/virtio-blk/disk.rs`, and
+the A/B operations (`load_meta`, `write_slot`, `read_slot`,
+`install_first`, `install_update`, `verify_slot`, `sample_image`, `smoke`)
+live in `userland/virtio-blk/ab.rs`. Both are compiled into the virtio-blk
+driver and `userland/installer` through a path module. The installer writes
+the slot image before committing metadata, so the metadata never points at an
+unwritten slot; it formats slot A Good/B Empty and then updates slot B
+Pending. Its QEMU test `install-test` verifies both slot images by SHA-256,
+ZELSYS1 validation and metadata fields.

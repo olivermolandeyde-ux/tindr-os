@@ -242,6 +242,10 @@ struct Score {
     fs_ok: bool,
     unix_ok: bool,
     system_ok: bool,
+    install_format: bool,
+    install_first: bool,
+    install_update: bool,
+    install_ok: bool,
     /// M13: network acceptance evidence, one flag per QEMU test.
     net_dhcp: bool,
     net_dns: bool,
@@ -343,6 +347,8 @@ enum Phase {
     SysFuzz,
     /// M15 T4: read-only `/system` view from a ZELSYS1 slot.
     SystemTest,
+    /// M15 T5: installer formats an A/B disk and writes an update.
+    InstallTest,
 }
 
 #[derive(Clone, Copy)]
@@ -544,6 +550,10 @@ impl World {
                 fs_ok: false,
                 unix_ok: false,
                 system_ok: false,
+                install_format: false,
+                install_first: false,
+                install_update: false,
+                install_ok: false,
                 net_dhcp: false,
                 net_dns: false,
                 net_http: false,
@@ -2081,6 +2091,12 @@ pub fn setup_app_test() -> Result<Born, &'static str> {
     Ok(harness)
 }
 
+/// M15 T5: the installer formats a fresh A/B raw disk, installs version 1.0.0
+/// into slot A and writes an update into slot B through `zelqa_update`.
+pub fn setup_install_test() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::InstallTest, "system/installer.elf")
+}
+
 /// M14 T5: the `SYS_RANDOM` QEMU test program.
 pub fn setup_rng_test() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::Rng, "system/rngtest.elf")
@@ -2450,6 +2466,11 @@ pub fn observe_write(text: &str) {
         "unix-ok" => w.score.unix_ok = true,
         "system-ok" => w.score.system_ok = true,
         "system-bad" => w.score.bad = true,
+        "install-format-ok" => w.score.install_format = true,
+        "install-first-ok" => w.score.install_first = true,
+        "install-update-ok" => w.score.install_update = true,
+        "install-ok" => w.score.install_ok = true,
+        "install-bad" => w.score.bad = true,
         "net-dhcp-ok" => w.score.net_dhcp = true,
         "net-dns-ok" => w.score.net_dns = true,
         "net-http-ok" => w.score.net_http = true,
@@ -2481,6 +2502,9 @@ pub fn observe_write(text: &str) {
         w.score.bad = true;
     }
     if line.starts_with("driver-bad") {
+        w.score.bad = true;
+    }
+    if line.starts_with("install-bad") {
         w.score.bad = true;
     }
     if w.score.phase == Phase::DriverRestart
@@ -2590,6 +2614,13 @@ pub fn poll() -> Option<bool> {
                 && !w.score.bad
         }
         Phase::SystemTest => w.score.system_ok && !w.score.bad,
+        Phase::InstallTest => {
+            w.score.install_format
+                && w.score.install_first
+                && w.score.install_update
+                && w.score.install_ok
+                && !w.score.bad
+        }
         Phase::NetDhcp => w.score.net_dhcp && !w.score.bad,
         Phase::NetDns => w.score.net_dns && !w.score.bad,
         Phase::NetHttp => w.score.net_http && !w.score.bad,

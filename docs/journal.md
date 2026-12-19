@@ -1103,3 +1103,18 @@
   slot, filer, lister, stat og alle avvisninger pluss at brukerdisken fortsatt
   virker. PASS x86-64 19,11 s og AArch64 20,15 s; `unix` x86-64 PASS.
 - `cargo xtask check` grønn. Neste: T5 virtio-blk og installasjonsprogram.
+
+## 2026-12-19 M15 T5: virtio-blk og installasjonsprogram
+
+- `zelqa_update::disk` (D122): diskhode 4096 byte, to 32 MiB slots fra blokk 1
+  og 8193, totalt 64 MiB + 4 KiB. Host-test sjekker justering, ikke-overlapp,
+  metadataplass og 300 MB-grensen.
+- Virtio-blk-driverens lavnivåkode er flyttet til `userland/virtio-blk/disk.rs`
+  og A/B-operasjonene til `userland/virtio-blk/ab.rs`; begge kompileres inn i
+  både driveren og nye `userland/installer`. Driveren har egen A/B-modus
+  (bit 33) som kjører `ab::smoke`; installatøren formaterer fersk disk, skriver
+  1.0.0 til slot A, oppdaterer til 2.0.0 i slot B og verifiserer bilder og
+  metadata mot `zelqa_update`.
+- Ny QEMU-test `install-test` med 64 MiB rådisk: PASS x86-64 16,02 s og
+  AArch64 19,78 s. `driver-block` x86-64 PASS etter refaktoreringen.
+  `cargo test -p zelqa-update` 28/28. Neste: T6 oppstartsvalg og bekreftelse.

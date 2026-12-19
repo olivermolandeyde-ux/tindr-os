@@ -484,6 +484,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "install-test",
+        payload: Payload::Zelqa {
+            cmdline: "test=install-test",
+        },
+        base_timeout_secs: 120,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "app-test",
         payload: Payload::Zelqa {
             cmdline: "test=app-test",
@@ -1318,12 +1329,15 @@ fn launch_for(
     if t.name == "driver-block"
         || t.name == "driver-restart"
         || t.name == "fs-test"
+        || t.name == "install-test"
         || t.name == "app-test"
     {
-        // A small raw disk (1 MiB = 2048 sectors) for the virtio-blk driver.
+        // A raw disk for the virtio-blk driver or installer.
         let disk = dir.join("disk.img");
         let disk_bytes = if t.name == "fs-test" {
             160 * 1024 * 1024
+        } else if t.name == "install-test" {
+            zelqa_update::disk::DISK_BYTES as usize
         } else {
             1024 * 1024
         };

@@ -54,6 +54,7 @@ mod tests;
 mod ab_tests;
 
 pub mod ab;
+pub mod disk;
 
 /// Magic at the start of every system image.
 pub const MAGIC: &[u8; 8] = b"ZELSYS1\0";

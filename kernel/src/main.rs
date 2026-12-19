@@ -324,6 +324,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("fs-test") => report("fs-test", weave::test_fs()),
         Some("unix") => report("unix", weave::test_unix()),
         Some("system-test") => report("system-test", weave::test_system()),
+        Some("install-test") => report("install-test", weave::test_install()),
         Some("app-test") => report("app-test", weave::test_app()),
         Some("rng") => report("rng", weave::test_rng()),
         Some("aslr") => report("aslr", weave::test_aslr()),

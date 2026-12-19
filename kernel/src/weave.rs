@@ -1535,6 +1535,7 @@ fn test_done() -> Option<bool> {
             } else if crate::test_mode().is_some_and(|m| {
                 m == "app-test"
                     || m == "system-test"
+                    || m == "install-test"
                     || m == "syscall-fuzz"
                     || m.starts_with("net-")
             }) {
@@ -2301,6 +2302,14 @@ pub fn test_net_stress() -> Result<(), &'static str> {
 pub fn test_driver_input() -> Result<(), &'static str> {
     init()?;
     let born = crate::ipc::setup_driver_input()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// M15 T5: the installer formats an A/B disk and writes an update.
+pub fn test_install() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_install_test()?;
     spawn_born(&born)?;
     run_test(TestKind::M6)
 }
