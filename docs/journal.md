@@ -1164,3 +1164,20 @@
 - Målrettede tester PASS på x86-64 og AArch64: `update-boot`, `install-test`,
   `recovery-test`, `recovery-flag-test`, `ab-image-boot`; `unix` x86-64 PASS.
   `cargo xtask check` = `check: OK`. Ny full suite startet i bakgrunnen.
+
+
+## 2026-12-19 M15 runde 2-funn og full suite på nytt
+
+- Uavhengig runde 2 på `8f474f3` ga T1–T9 og T11 = 5, T10 = 4 og T12 = 4.
+  T10-funnet var reelt: rotlistingen ble sammenlignet med `home`, mens
+  `FS_LIST` viser kataloger som `home/`, så testen ville ikke fanget at
+  `/home` ble en rotkatalog igjen. T12-funnet var at vurderingsblokken brukte
+  feil oppgavenavn for T1–T7 og at lukkingen manglet.
+- Rettet i `c20589c`: `root_has_home` avviser både `home` og `home/` i
+  installatør og install-boot-probe, og begge steder testes at
+  tverrvolum-rename fra `/home` til rot avvises (`ERR_DENIED`). Rapporten
+  følger milepælens T1–T12 og dokumenterer svakheter.
+- `install-test` PASS på nytt på x86-64 og AArch64; `cargo xtask check` =
+  `check: OK`. Full suite etter siste kodeendring: `cargo xtask test x86` =
+  77/77 PASS (`/tmp/full-x86-3.log`) og `cargo xtask test arm` = 79/79 PASS
+  (`/tmp/full-arm-3.log`), til sammen 156/156, `EXIT=0`.
