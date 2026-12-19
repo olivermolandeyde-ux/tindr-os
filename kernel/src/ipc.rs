@@ -70,6 +70,9 @@ const BENCH_TRIPS: u32 = 100;
 /// limit.
 const BENCH_MAX_NS: u64 = 200_000;
 
+/// M14 T10: syscalls each fuzz Task sends before it reports completion.
+const SYSCALL_FUZZ_ITERS: u64 = 1000;
+
 const USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/userland.elf"));
 /// The M6 initrd image (`ZELQAIN1`, D81), built by `kernel/build.rs`.
 const INITRD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/initrd.img"));
@@ -265,6 +268,12 @@ struct Score {
     sec_handles_ok: bool,
     sec_exits: u32,
     sec_killed: u32,
+    /// M14 T10: fuzz tasks completed (bit per Task), clean exits (bit per
+    /// Task), syscall count and killed Tasks.
+    fuzz_done: u32,
+    fuzz_exited: u32,
+    fuzz_calls: u64,
+    fuzz_killed: u32,
     phase: Phase,
     bench_gate: Option<u32>,
     /// Gate and handle for the Weave the idle loop spawns.
@@ -329,6 +338,8 @@ enum Phase {
     Wx,
     /// M14 T9: escape attempts are rejected and the system stays alive.
     Security,
+    /// M14 T10: deterministic syscall fuzzer from several Tasks.
+    SysFuzz,
 }
 
 #[derive(Clone, Copy)]
@@ -546,6 +557,10 @@ impl World {
                 sec_handles_ok: false,
                 sec_exits: 0,
                 sec_killed: 0,
+                fuzz_done: 0,
+                fuzz_exited: 0,
+                fuzz_calls: 0,
+                fuzz_killed: 0,
                 phase: Phase::None,
                 bench_gate: None,
                 wake_gate: 0,
@@ -583,7 +598,38 @@ fn ensure_initrd(world: &mut World) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Parses the initrd before a test measures its memory baseline (M14 T10).
+pub fn prepare_initrd() -> Result<(), &'static str> {
+    let mut w = IPC.lock();
+    ensure_initrd(&mut w)
+}
+
 static IPC: IrqSpinLock<World> = IrqSpinLock::new(World::empty());
+/// True from `setup_sysfuzz` onward, so blocking syscall paths return an error
+/// instead of sleeping forever and the syscall hook counts fuzz calls cheaply.
+static FUZZ_PHASE: AtomicBool = AtomicBool::new(false);
+
+/// True while the syscall fuzzer is running.
+pub fn sysfuzz_active() -> bool {
+    FUZZ_PHASE.load(Ordering::Relaxed)
+}
+
+/// Counts one syscall made during the fuzz test (M14 T10).
+pub fn note_fuzz_call() {
+    if !sysfuzz_active() {
+        return;
+    }
+    let mut w = IPC.lock();
+    if w.score.phase == Phase::SysFuzz {
+        w.score.fuzz_calls = w.score.fuzz_calls.saturating_add(1);
+    }
+}
+
+/// `(calls, killed Tasks)` observed by the syscall fuzzer.
+pub fn sysfuzz_stats() -> (u64, u32) {
+    let w = IPC.lock();
+    (w.score.fuzz_calls, w.score.fuzz_killed)
+}
 
 fn machine() -> Machine {
     if cfg!(target_arch = "x86_64") {
@@ -1309,6 +1355,35 @@ pub fn setup_security() -> Result<[Born; 6], &'static str> {
         }
         *slot = b;
     }
+    Ok(out)
+}
+
+/// M14 T10: four fuzz Tasks with fixed seeds run a deterministic stream of
+/// arbitrary syscall numbers and arguments while the kernel counts calls and
+/// killed Tasks. Blocking waits are disabled in Phase::SysFuzz, and syscalls
+/// that could spawn Tasks, mutate the RAM filesystem or create pipes are
+/// refused so the run stays bounded and repeatable.
+pub fn setup_sysfuzz() -> Result<[Born; 4], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::SysFuzz;
+    ensure_initrd(&mut w)?;
+    let seeds = [
+        0x51f0_0001_7a3c_9e11u64,
+        0x51f0_0002_c4d5_2b73u64,
+        0x51f0_0003_8e6f_41a9u64,
+        0x51f0_0004_b2a7_d0c5u64,
+    ];
+    let names = ["fuzz-0", "fuzz-1", "fuzz-2", "fuzz-3"];
+    let mut out = [born(0, 0, 0, 0, 0, 0, ""); 4];
+    for (i, slot) in out.iter_mut().enumerate() {
+        let mut b = initrd_born(&mut w, "system/sysfuzz.elf")?;
+        b.arg0 = seeds[i];
+        b.arg1 = SYSCALL_FUZZ_ITERS;
+        b.name = names[i];
+        w.tasks[b.task as usize].name = names[i];
+        *slot = b;
+    }
+    FUZZ_PHASE.store(true, Ordering::Release);
     Ok(out)
 }
 
@@ -2097,6 +2172,27 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
                     w.score.bad = true;
                 }
             }
+            Phase::SysFuzz => {
+                let bit = match name {
+                    "fuzz-0" => 1u32,
+                    "fuzz-1" => 2u32,
+                    "fuzz-2" => 4u32,
+                    "fuzz-3" => 8u32,
+                    _ => 0,
+                };
+                if bit == 0 {
+                    w.score.bad = true;
+                } else {
+                    if kind == EVENT_EXIT && status == 0 {
+                        w.score.fuzz_exited |= bit;
+                    } else if kind == EVENT_KILL {
+                        w.score.fuzz_killed = w.score.fuzz_killed.saturating_add(1);
+                    } else {
+                        w.score.bad = true;
+                    }
+                    w.score.fuzz_done |= bit;
+                }
+            }
             Phase::M6C => {
                 w.score.m6.c_status = Some(if kind == EVENT_EXIT { status } else { u32::MAX });
             }
@@ -2326,6 +2422,8 @@ pub fn observe_write(text: &str) {
         "sec-victim-ok" => w.score.sec_victim_ok = true,
         "sec-handles-ok" => w.score.sec_handles_ok = true,
         "sec-bad" => w.score.bad = true,
+        "sysfuzz-done" => {}
+        "sysfuzz-bad" => w.score.bad = true,
         "unix-bad" => w.score.bad = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
@@ -2465,6 +2563,12 @@ pub fn poll() -> Option<bool> {
                 && w.score.sec_handles_ok
                 && w.score.sec_exits == 0x3
                 && w.score.sec_killed == 0xf
+                && !w.score.bad
+        }
+        Phase::SysFuzz => {
+            w.score.fuzz_done == 0xf
+                && w.score.fuzz_calls > 0
+                && w.dead_spaces.is_empty()
                 && !w.score.bad
         }
     };
@@ -2852,6 +2956,25 @@ fn dispatch(
     wakes: &mut [Option<u32>; zelqa_sched::MAX_WEAVES],
     nw: &mut usize,
 ) -> Outcome {
+    if world.score.phase == Phase::SysFuzz
+        && matches!(
+            num,
+            SYS_SPAWN
+                | SYS_SPAWN_CMD
+                | SYS_APP_START
+                | SYS_APP_STOP
+                | SYS_NET_OPEN
+                | SYS_FS_MKDIR
+                | SYS_FS_REMOVE
+                | SYS_FS_RENAME
+                | SYS_FS_WRITE
+                | SYS_FS_WRITEPATH
+                | SYS_PIPE_CREATE
+        )
+    {
+        note_denied(world);
+        return Outcome::Done(ERR_DENIED);
+    }
     if is_sandboxed(world, task) {
         let blocked = matches!(
             num,
@@ -2915,7 +3038,7 @@ fn dispatch(
         },
         SYS_PIPE_READ => {
             let rc = crate::unix::pipe_read(task, a0, a1, a2);
-            if rc == ERR_AGAIN {
+            if rc == ERR_AGAIN && world.score.phase != Phase::SysFuzz {
                 world.waiting[weave as usize] = Some(Wait::PipeRead {
                     pipe: a0,
                     buf: a1,
@@ -4126,6 +4249,10 @@ fn sys_send(
         }
     };
     if world.gates[gate].inner.is_full() {
+        if world.score.phase == Phase::SysFuzz {
+            restore_xfer(world, task, extra);
+            return Outcome::Done(ERR_AGAIN);
+        }
         retain(world, ObjectKind::Gate, gate as u32);
         world.gates[gate].send_waiter = Some(weave);
         world.waiting[weave as usize] = Some(Wait::Send {
@@ -4179,6 +4306,9 @@ fn sys_recv(
         }
     };
     if world.gates[gate].inner.is_empty() {
+        if world.score.phase == Phase::SysFuzz {
+            return Outcome::Done(ERR_AGAIN);
+        }
         if world.gates[gate].recv_waiter.is_some() {
             return Outcome::Done(ERR_BUSY);
         }
@@ -4329,6 +4459,9 @@ fn sys_call(
     };
     if world.gates[gate].caller.is_some() || world.gates[gate].inner.has_caller() {
         return Outcome::Done(ERR_BUSY);
+    }
+    if world.score.phase == Phase::SysFuzz {
+        return Outcome::Done(ERR_AGAIN);
     }
     let message = Message {
         bytes,

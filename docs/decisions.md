@@ -1710,3 +1710,46 @@ AArch64 (19.65 s), with the four crashes at `0xffff800000000000`, `SEC_VA =
 0x4000280000`, a code address and a data address, plus the victim and handle
 Tasks exiting 0. The test run confirmed SMAP/PAN was still active in the
 syscall path on both architectures.
+
+## D115 — Deterministic syscall fuzzer (M14 T10)
+
+`userland/sysfuzz` is a small Rust program seeded by `arg0` with SplitMix64
+and run for `arg1` iterations (1000 in the short test). Each iteration draws a
+syscall number from 0..=67, occasionally a full 64-bit random number (unknown
+syscalls), and four arguments. Arguments mix a valid ASCII buffer (never a path
+separator, so a random path cannot match a real file), small handle guesses,
+`0xdead`, kernel and unmapped addresses, huge and negative values. `SYS_EXIT`
+is replaced with an unknown number so the Task reaches its completion marker;
+`SYS_WRITE` never receives the valid buffer so random bytes do not flood the
+console.
+
+The kernel runs four fuzz Tasks in `Phase::SysFuzz` with fixed seeds. A syscall
+hook at the top of `weave::handle_syscall` counts every call while the phase is
+active; `on_task_end` records a bit per fuzz Task, counts clean exits and killed
+Tasks, and rejects unknown Task names or non-zero exits. `poll` passes when all
+four Tasks are done (exit or kill), at least one call was counted, no bad
+marker occurred, and `dead_spaces` is empty. Blocking waits are disabled during
+this phase: gate send with a full queue, empty gate receive, gate call, empty
+pipe read and futex wait return `ERR_AGAIN` instead of blocking. Syscalls that
+could change the harness or persistent state are refused with `ERR_DENIED`:
+spawn, spawn-cmd, app start/stop, raw NIC open, filesystem mutations and pipe
+creation. Device, memory, registry, socket and read-only FS paths are still
+reached with arbitrary arguments, and every error returns an error code or
+kills the Task.
+
+The test parses the initrd and formats the RAM filesystem before taking a
+baseline of free physical frames and kernel heap objects, then requires the
+same values after all four Tasks have ended and their address spaces are
+reaped. Reaping the last dead spaces moved into the idle branch before
+`test_done`, because after `run_test` returns the other CPUs are halted and a
+TLB shootdown would wait forever. The leak check immediately caught a real
+leak: `paging::destroy_space` freed mapped pages and the page-table root, but
+not the private user root in slot 0, which stays alive because it shares the
+low kernel entries. It is now read from root slot 0 and freed once after the
+mappings are removed.
+
+Verified: `cargo xtask check` green; `syscall-fuzz` PASS on x86-64 (40.09 s,
+`calls=4012 killed=0 free_frames=122140 (start 122140) heap_objects=3 (start
+3)`) and AArch64 (31.98 s, `calls=4012 killed=0 free_frames=126607 (start
+126607) heap_objects=3 (start 3)`), both with `sysfuzz: no panic and no memory
+leak`. T9 `security` remains green from D114.

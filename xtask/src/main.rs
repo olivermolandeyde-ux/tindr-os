@@ -525,6 +525,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::ArmMax,
     },
     QemuTest {
+        name: "syscall-fuzz",
+        payload: Payload::Zelqa {
+            cmdline: "test=syscall-fuzz",
+        },
+        base_timeout_secs: 20,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "driver-restart",
         payload: Payload::Zelqa {
             cmdline: "test=driver-restart",

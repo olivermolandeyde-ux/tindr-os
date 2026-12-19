@@ -328,6 +328,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("aslr") => report("aslr", weave::test_aslr()),
         Some("wx") => report("wx", weave::test_wx()),
         Some("security") => report("security", weave::test_security()),
+        Some("syscall-fuzz") => report("syscall-fuzz", weave::test_syscall_fuzz()),
         Some("net-dhcp") => report("net-dhcp", weave::test_net_dhcp()),
         Some("net-dns") => report("net-dns", weave::test_net_dns()),
         Some("net-http") => report("net-http", weave::test_net_http()),

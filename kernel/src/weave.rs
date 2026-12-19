@@ -1355,6 +1355,9 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
             any_running,
         } => {
             if cpu == 0 {
+                // The last Task that ended left its address space in `dead_spaces`;
+                // reap it before a test can pass and check its memory baseline.
+                crate::ipc::reap_ended();
                 // A test can pass while one Weave is still blocked (a send that is
                 // waiting on a full gate). Ending here is what makes that observable.
                 if let Some(pass) = test_done() {
@@ -1529,7 +1532,9 @@ fn test_done() -> Option<bool> {
             // default limit when the AArch64 TCG boot already took most of it.
             let limit = if matches!(crate::test_mode(), Some("fs-test" | "unix" | "net-stress")) {
                 600_000
-            } else if crate::test_mode().is_some_and(|m| m == "app-test" || m.starts_with("net-")) {
+            } else if crate::test_mode()
+                .is_some_and(|m| m == "app-test" || m == "syscall-fuzz" || m.starts_with("net-"))
+            {
                 120_000
             } else if crate::test_mode() == Some("driver-input") {
                 30_000
@@ -1603,6 +1608,7 @@ pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
             return maybe_switch(frame, true, Switch::Exit);
         }
     }
+    crate::ipc::note_fuzz_call();
     let (num, a0, a1, a2) = crate::arch::syscall_args(frame);
     match classify(num) {
         Some(zelqa_sched::Syscall::Write) => {
@@ -1692,6 +1698,11 @@ fn sys_wait(frame: *mut u8, addr: u64, expected: u64) -> *mut u8 {
     };
     if current != expected {
         crate::arch::set_syscall_result(frame, 0);
+        return maybe_switch(frame, true, Switch::Preempt);
+    }
+    // M14 T10: the syscall fuzzer must never sleep forever on a random wait.
+    if crate::ipc::sysfuzz_active() {
+        crate::arch::set_syscall_result(frame, zelqa_sched::ERR_AGAIN);
         return maybe_switch(frame, true, Switch::Preempt);
     }
     let cpu = crate::smp::current_cpu();
@@ -2163,6 +2174,48 @@ fn check_user_protection() -> Result<(), &'static str> {
     crate::kprintln!(
         "security: direct kernel read of {va:#x} faulted; user_copy read/write succeeded"
     );
+    Ok(())
+}
+
+fn fuzz_free_frames() -> Result<u64, &'static str> {
+    crate::memory::with_heap(|h| h.frames().free_frames()).ok_or("the frame allocator is offline")
+}
+
+fn fuzz_heap_objects() -> Result<u64, &'static str> {
+    crate::memory::stats()
+        .map(|s| s.user_objects)
+        .ok_or("the kernel heap is offline")
+}
+
+/// M14 T10: deterministic syscall fuzzer from four Tasks. All four Tasks must
+/// finish (exit or be killed) with no bad marker; the kernel counts syscalls
+/// and killed Tasks, and compares free frames and heap objects with the
+/// baseline taken after the fuzzer's one-time setup.
+pub fn test_syscall_fuzz() -> Result<(), &'static str> {
+    init()?;
+    crate::ipc::prepare_initrd()?;
+    crate::unix::reset().map_err(|_| "unix volume format failed")?;
+    let frames_start = fuzz_free_frames()?;
+    let heap_start = fuzz_heap_objects()?;
+    let borns = crate::ipc::setup_sysfuzz()?;
+    for born in &borns {
+        spawn_born(born)?;
+    }
+    let result = run_test(TestKind::M6);
+    let (calls, killed) = crate::ipc::sysfuzz_stats();
+    let frames_end = fuzz_free_frames()?;
+    let heap_end = fuzz_heap_objects()?;
+    crate::kprintln!(
+        "sysfuzz: calls={calls} killed={killed} free_frames={frames_end} (start {frames_start}) heap_objects={heap_end} (start {heap_start})"
+    );
+    result?;
+    if frames_end != frames_start {
+        return Err("the syscall fuzzer leaked physical frames");
+    }
+    if heap_end != heap_start {
+        return Err("the syscall fuzzer leaked kernel heap objects");
+    }
+    crate::kprintln!("sysfuzz: no panic and no memory leak after {calls} calls");
     Ok(())
 }
 

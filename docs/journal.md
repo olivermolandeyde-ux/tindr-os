@@ -954,3 +954,26 @@
   (15,18 s) og AArch64 (19,65 s). Loggen viser fire `weave: ... killed (page
   fault)` på `0xffff800000000000`, `0x4000280000`, en kodeadresse og en
   dataadresse, og `sec-victim`/`sec-handle` exit 0. Neste: M14 T10 sysfuzz.
+
+## 2026-12-19 M14 T10: deterministisk syscall-fuzzer
+
+- Nytt `userland/sysfuzz` (SplitMix64, fire faste frø, 1000 kall per Task) med
+  vilkårlige numre, pekere og lengder: gyldig ASCII-buffer, små håndtak,
+  `0xdead`, kjerne- og umappede adresser, enorme og negative verdier.
+  `SYS_EXIT` byttes mot ukjent nummer og `SYS_WRITE` får aldri gyldig buffer,
+  så Tasken alltid kommer til `sysfuzz-done` og loggen holder seg ren.
+- Kjerne: `Phase::SysFuzz` teller alle syscall i `handle_syscall`, lar
+  blokkerende ventinger (gate send/recv/call, pipe read, futex wait) returnere
+  `ERR_AGAIN`, og avviser spawn/app/nett/FS-mutasjoner/pipe_create med
+  `ERR_DENIED`. `on_task_end` krever kjente fuzz-navn og null-exit eller drap;
+  `poll` krever alle fire ferdige, minst ett kall, tom `dead_spaces` og ingen
+  `bad`-markør. `next_frame` reaper døde adresserom i idle-grenen før
+  `test_done`, slik at målingen skjer etter at alle rammer er frigitt.
+- `paging::destroy_space` frigjør nå også den private brukerrot-tabellen i
+  slot 0 (den lever videre fordi den deler kernel-oppføringene). Lekkasjen ble
+  fanget av fuzz-testens ramme-telling: 4 rammer (én per Task) før fiksen.
+- Verifisert: `syscall-fuzz` PASS x86-64 (40,09 s, `calls=4012 killed=0
+  free_frames=122140 (start 122140) heap_objects=3 (start 3)`) og AArch64
+  (31,98 s, `calls=4012 killed=0 free_frames=126607 (start 126607)
+  heap_objects=3 (start 3)`), begge `no panic and no memory leak`. Også
+  rettet T9-avkrysningen i m14.md. Neste: M14 T11 fuzz-soak.

@@ -1557,13 +1557,23 @@ pub fn destroy_space(space: usize, mappings: &[(u64, u64)]) {
             return;
         };
         let root = mapper.root();
+        // M14 T10: the private user page-table root in slot 0 also stays alive
+        // while it shares the low kernel entries, so `unmap` never frees it.
+        let user_root = mapper
+            .read_root_slot(0)
+            .ok()
+            .map(|entry| entry & 0x0000_ffff_ffff_f000)
+            .unwrap_or(0);
         for &(va, pa) in mappings {
             if mapper.unmap(va).is_ok() && pa != 0 {
                 memory::free_raw_frame(pa);
             }
         }
-        root
+        (root, user_root)
     };
-    memory::free_raw_frame(root);
+    memory::free_raw_frame(root.0);
+    if root.1 != 0 && root.1 != root.0 {
+        memory::free_raw_frame(root.1);
+    }
     shootdown_tlb();
 }
