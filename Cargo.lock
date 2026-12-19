@@ -871,6 +871,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "zelqa-package"
+version = "0.0.1"
+dependencies = [
+ "ed25519-dalek",
+ "sha2",
+]
+
+[[package]]
 name = "zelqa-paging"
 version = "0.0.1"
 

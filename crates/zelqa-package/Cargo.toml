@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-package"
+description = "The ZELQAPK1 application package format: strict manifest parser, SHA-256 and Ed25519 verification (no_std)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Reviewed cryptography crate, recorded in docs/third-party.md.
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
+ed25519-dalek = { version = "2.1", default-features = false, features = ["fast", "zeroize", "alloc"] }
+
+[lints]
+workspace = true

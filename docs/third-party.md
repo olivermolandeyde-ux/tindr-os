@@ -22,10 +22,12 @@ shipped in the kernel or the system image.
 | OpenSSL 3.0.13 | Apache-2.0 | generated the self-signed Ed25519 test certificate and key in `xtask/testdata/` once (not shipped) |
 | rustls 0.23.49 + ring 0.17.14 (with their transitive crates, pinned in `Cargo.lock`) | Apache-2.0 OR ISC OR MIT; ring Apache-2.0 AND ISC | host-only TLS 1.3 test server for `net-tls` in `xtask` and the `zelqa-net` loopback interop test; not linked into ZELQA |
 
-## Reviewed cryptography linked into `crates/zelqa-net` (D107)
+## Reviewed cryptography linked into `crates/zelqa-net` (D107) and `crates/zelqa-package` (M14)
 
-Used only by the M13 TLS 1.3 client (`crates/zelqa-net/src/tls.rs`) and the `net-tls` test program.
-No cryptography is implemented by ZELQA itself. Versions are pinned in `Cargo.lock`.
+Used by the M13 TLS 1.3 client (`crates/zelqa-net/src/tls.rs`) and the `net-tls` test program, and
+by the M14 package format for SHA-256 and Ed25519 signature verification
+(`crates/zelqa-package`, D108). No cryptography is implemented by ZELQA itself. Versions are
+pinned in `Cargo.lock`.
 
 | Crate | Version | License |
 |---|---|---|
@@ -80,6 +82,7 @@ No cryptography is implemented by ZELQA itself. Versions are pinned in `Cargo.lo
 | `xtask/testdata/foreign-rgb.png`, `foreign-rgba.png` | 64×64 gradient generated on the build host with Pillow (to prove the PNG reader refuses foreign PNGs). Generated data, no third-party content. | Apache-2.0 (ours) |
 | `crates/zelqa-fdt/testdata/qemu-virt-acpi-off.dtb` | Device tree QEMU 10.0.13 generates for `-machine virt,acpi=off -m 512M -smp 2` (`dumpdtb`), trimmed to its blocks (header `totalsize` set to 7752). Machine description data produced by the tool, no code. | Generated data (QEMU is GPL-2.0; the output is a hardware description) |
 | `xtask/testdata/tls-cert.der`, `tls-key.der` | Self-signed Ed25519 certificate for DNS `zelqa.test` and `localhost` with its PKCS#8 private key, generated once with OpenSSL 3.0.13 for the host TLS test server and `net-tls` (test-only; never used outside tests). | Apache-2.0 (generated data, ours) |
+| `xtask/testdata/package-root.pub`, `package-signing.key` | Test-only Ed25519 root public key (32 raw bytes) and its signing seed (32 raw bytes), generated once with OpenSSL 3.0.13 (`genpkey -algorithm ED25519`) for M14 package tests and the signed test app package in the kernel build. The kernel embeds only the public key; the test signing key never ships in a real image (D108). | Apache-2.0 (generated data, ours) |
 
 ## Project artwork (first-party)
 Oliver's own work, licensed with the project. Not third-party, but recorded here

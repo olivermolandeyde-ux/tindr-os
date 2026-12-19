@@ -1441,3 +1441,35 @@ dir avoids the outer build lock) and links `nettest` against that rlib plus
 both the target and host proc-macro dependency directories. Host tests include
 a loopback interop test against rustls. Verified: `cargo test -p zelqa-net`
 40 tests pass; `net-tls` PASS x86-64 13.94 s and AArch64 18.91 s.
+
+## 2026-12-19 D108: ZELQAPK1 package format and versioned root keys
+
+An application package is one binary container: a 40-byte header (magic
+`ZELQAPK1`, format version 1, zero flags, nonzero key id, manifest length,
+ELF length, signature length 64, zero reserved bytes), a 64-byte Ed25519
+signature, the UTF-8 manifest text and the ELF image. The manifest is strict
+line-based text (`key = value`, LF only): required `name` (1..=48),
+`version` (`major.minor.patch`, each 0..=65535), `entry` (relative path,
+1..=64) and `sha256` (64 lowercase hex digits). Permissions are explicit
+`perm.file.read`, `perm.file.write` (normalized absolute paths up to 128
+bytes, never `/`), `perm.net = udp|tcp`, `perm.device = hhhh:hhhh`,
+`perm.registry = name` and `perm.gate = name`. The manifest is at most 4096
+bytes, at most 32 permission lines and at most 16 entries per list. Every
+parse failure is a distinct `Error` variant; the parser never panics.
+
+The Ed25519 signature covers `ZELQAPK1-SIGN-v1\0`, the 40-byte header and the
+manifest bytes; the manifest carries the ELF SHA-256, so the ELF is bound to
+the signature. SHA-256 and Ed25519 come from the reviewed `sha2` and
+`ed25519-dalek` crates (no own crypto). Root keys are selected by the header
+key id, so keys rotate without a format change. The repository contains one
+test-only pair (`xtask/testdata/package-root.pub`,
+`xtask/testdata/package-signing.key`): the kernel embeds the public key, and
+the host build uses the seed to sign the test app package. A real image
+replaces both; the test key is never trusted on a production root list.
+Options considered: JSON manifest (needs a JSON parser and is harder to bound),
+TOML (larger parser), a directory tar archive (needs a tar parser and still
+needs the same manifest), and a single signature over manifest+ELF bytes
+instead of the ELF hash (forces re-reading the whole ELF for every check and
+makes the manifest unable to state its own ELF digest). Verified: 19 host
+tests in `zelqa-package` including header/field error variants, boundaries,
+deterministic package/manifest/signature fuzzing and root-key selection.

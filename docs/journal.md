@@ -798,3 +798,22 @@
   sandkasse via Ledger-rettigheter, filvelger-grants, kernel RNG + ASLR,
   brukerroms-W^X, SMEP/SMAP/PAN, rømningstester, syscall-fuzzer og
   30-minutters fuzz-soak. Første oppgave er T1 `zelqa-package`.
+
+## 2026-12-19 M14 T1/T2: zelqa-package med ZELQAPK1 og Ed25519
+- Ny `no_std`-kasse `crates/zelqa-package` (D108): 40-bytes hode med magi
+  `ZELQAPK1`, versjon, flagg, nøkkel-id, manifest- og ELF-lengder og
+  signaturlengde; 64-byte Ed25519-signatur; streng tekstmanifest med `name`,
+  `version`, `entry`, `sha256` og lister over fil-, nett-, enhets-, Registry-
+  og Gate-rettigheter. Tak: manifest 4096 byte, 32 rettighetslinjer, 16 per
+  liste, navn 48, entry 64, sti 128 byte; egne `Error`-varianter for hver feil
+  og ingen panikk på ugyldige data.
+- SHA-256 og Ed25519 bruker reviderte `sha2` og `ed25519-dalek` (ført i
+  `docs/third-party.md`); signaturmeldingen er domene `ZELQAPK1-SIGN-v1\0` +
+  hode + manifest, og manifestets `sha256` binder ELF-en. Rotnøkler velges med
+  `key_id`; testnøkkelparet `xtask/testdata/package-root.pub` og
+  `package-signing.key` er laget med OpenSSL og markert som test-only.
+- 19 host-tester i `zelqa-package`: SHA-256-vektorer, full pakke/manifest,
+  alle hodefeil, alle feltfeil, grensetilfeller, 4000 muterte pakker, 3000
+  tilfeldige manifester, 2000 ugyldige signaturer og 1500 muterte signerte
+  pakker; ingen panikk og ingen ugyldig signatur godtas. `cargo test -p
+  zelqa-package` = 19/19 og clippy `-D warnings` er grønn.
