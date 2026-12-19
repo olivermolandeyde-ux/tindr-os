@@ -21,9 +21,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use disk::{Ready, block_request, setup};
 use zelqa_rt::{
-    DevInfo, ERR_NOT_FOUND, SYS_FS_LIST, SYS_FS_READPATH, SYS_FS_WRITEPATH, dev_list, dev_open,
-    exit_now, say,
-    syscall, yield_now,
+    DevInfo, ERR_NOT_FOUND, SYS_FS_LIST, SYS_FS_READPATH, SYS_FS_RENAME, SYS_FS_WRITEPATH,
+    dev_list, dev_open, exit_now, say, syscall, yield_now,
 };
 use zelqa_update::Version;
 use zelqa_update::ab::{MAX_BOOT_TRIES, Slot, SlotState};
@@ -324,6 +323,23 @@ fn prepare_recovery_flag() -> Result<(), &'static str> {
     Ok(())
 }
 
+fn rename_path(old: &str, new: &str) -> u64 {
+    syscall(
+        SYS_FS_RENAME,
+        old.as_ptr() as u64,
+        old.len() as u64,
+        new.as_ptr() as u64,
+        new.len() as u64,
+    )
+}
+
+fn root_has_home(entries: &[u8]) -> bool {
+    entries.split(|b| *b == b'\n').any(|line| {
+        let name = line.strip_suffix(b"/").unwrap_or(line);
+        name == b"home"
+    })
+}
+
 fn probe_install_boot() -> ! {
     let Some((version, slot)) = wait_system() else {
         say("update-bad\n");
@@ -349,11 +365,15 @@ fn probe_install_boot() -> ! {
         say("update-bad\n");
         exit_now(1);
     };
-    if root.split(|b| *b == b'\n').any(|line| line == b"home")
+    if root_has_home(&root)
         || !home
             .split(|b| *b == b'\n')
             .any(|line| line == b"note.txt")
     {
+        say("update-bad\n");
+        exit_now(1);
+    }
+    if rename_path("/home/note.txt", "/stolen.txt") != u64::MAX - 2 {
         say("update-bad\n");
         exit_now(1);
     }

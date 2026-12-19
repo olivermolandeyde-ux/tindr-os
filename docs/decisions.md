@@ -1940,7 +1940,10 @@ two independent ZelqaFS instances: the root volume and a separate userdata
 volume mounted at `/home` (`HOME_BLOCKS` = 256 blocks, 1 MiB; `reset()`
 formats both). Paths `/home` and `/home/<path>` are mapped to the userdata
 filesystem; `/home` is not an entry in the root volume, and a rename that
-would cross between root and `/home` returns `ERR_DENIED`. Handles remember
+would cross between root and `/home` returns `ERR_DENIED`. The installer and
+install-boot probe reject both `home` and `home/` in the root listing (FS_LIST
+marks directories with a trailing slash) and assert that a cross-volume
+rename from `/home` to the root is denied. Handles remember
 which volume they belong to so close/write-back reaches the right filesystem,
 and `FS_STAT`, `FS_LIST`, mkdir/remove/rename, read/write-path and picked-file
 helpers all use the mapped path. `install-test` stage 1 now also writes and

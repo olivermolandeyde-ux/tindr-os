@@ -17,8 +17,8 @@ mod disk;
 use alloc::vec;
 use disk::{Ready, setup};
 use zelqa_rt::{
-    DevInfo, SYS_FS_LIST, SYS_FS_READPATH, SYS_FS_WRITEPATH, dev_list, dev_open, exit_now, say,
-    syscall, write,
+    DevInfo, SYS_FS_LIST, SYS_FS_READPATH, SYS_FS_RENAME, SYS_FS_WRITEPATH, dev_list, dev_open,
+    exit_now, say, syscall, write,
 };
 use zelqa_update::Version;
 use zelqa_update::ab::{MAX_BOOT_TRIES, Slot, SlotState};
@@ -98,6 +98,23 @@ fn fs_list(path: &str) -> Result<alloc::vec::Vec<u8>, u64> {
     Ok(buf)
 }
 
+fn fs_rename(old: &str, new: &str) -> u64 {
+    syscall(
+        SYS_FS_RENAME,
+        old.as_ptr() as u64,
+        old.len() as u64,
+        new.as_ptr() as u64,
+        new.len() as u64,
+    )
+}
+
+fn root_has_home(entries: &[u8]) -> bool {
+    entries.split(|b| *b == b'\n').any(|line| {
+        let name = line.strip_suffix(b"/").unwrap_or(line);
+        name == b"home"
+    })
+}
+
 fn check_separate_userdata() -> Result<(), &'static str> {
     // The installer initialises and verifies the separate `/home` userdata
     // volume through syscalls; `/home` is not a directory in the root volume.
@@ -108,8 +125,11 @@ fn check_separate_userdata() -> Result<(), &'static str> {
         return Err("userdata volume did not read back");
     }
     let root = fs_list("/").map_err(|_| "could not list root volume")?;
-    if root.split(|b| *b == b'\n').any(|line| line == b"home") {
+    if root_has_home(&root) {
         return Err("/home is a directory in the root volume");
+    }
+    if fs_rename("/home/install-marker.txt", "/moved.txt") != u64::MAX - 2 {
+        return Err("cross-volume rename was not denied");
     }
     let home = fs_list("/home").map_err(|_| "could not list userdata volume")?;
     if !home
