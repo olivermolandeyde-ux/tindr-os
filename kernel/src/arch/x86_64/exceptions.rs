@@ -1004,21 +1004,111 @@ extern "C" fn arm_hook(resume: u64) {
     trap::arm(resume);
 }
 
+core::arch::global_asm!(
+    ".globl paging_probe_read",
+    "paging_probe_read:",
+    // rdi = address. Save it, arm the hook, restore, try a byte load.
+    "push rdi",
+    "lea rdi, [rip + paging_probe_read_resume]",
+    "call {arm}",
+    "pop rdi",
+    "mov al, byte ptr [rdi]",
+    "xor eax, eax",
+    "ret",
+    "paging_probe_read_resume:",
+    "mov eax, 1",
+    "ret",
+    arm = sym arm_hook,
+);
+
 unsafe extern "C" {
+    fn paging_probe_read(addr: *const u8) -> u32;
     fn paging_probe_write(addr: *mut u8) -> u32;
     fn paging_probe_exec(addr: *const u8) -> u32;
     fn user_memcpy(dst: *mut u8, src: *const u8, len: usize) -> u32;
 }
 
+/// True when CPUID reports SMEP and SMAP support (leaf 7, EBX bits 7 and 20).
+fn smep_smap_supported() -> (bool, bool) {
+    let ebx = core::arch::x86_64::__cpuid_count(7, 0).ebx;
+    (ebx & (1 << 7) != 0, ebx & (1 << 20) != 0)
+}
+
+/// Current CR4 SMEP/SMAP bits on this CPU.
+fn smep_smap_active() -> (bool, bool) {
+    let cr4: u64;
+    // SAFETY: reading CR4 is allowed at CPL 0 and has no side effects.
+    unsafe { asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags)) };
+    (cr4 & (1 << 20) != 0, cr4 & (1 << 21) != 0)
+}
+
+/// Enables SMEP and SMAP in CR4 when the CPU supports them.
+fn enable_smep_smap() {
+    let (smep, smap) = smep_smap_supported();
+    let mut bits = 0u64;
+    if smep {
+        bits |= 1 << 20;
+    }
+    if smap {
+        bits |= 1 << 21;
+    }
+    if bits == 0 {
+        return;
+    }
+    // SAFETY: only supported CR4 control bits are set, at CPL 0.
+    unsafe {
+        asm!(
+            "mov {cr4}, cr4",
+            "or {cr4}, {bits}",
+            "mov cr4, {cr4}",
+            cr4 = out(reg) _,
+            bits = in(reg) bits,
+            options(nostack),
+        );
+    }
+}
+
+/// `(supported, active)`: SMEP blocks kernel execution of user pages.
+pub fn user_exec_protection() -> (bool, bool) {
+    let (supported, _) = smep_smap_supported();
+    (supported, supported && smep_smap_active().0)
+}
+
+/// `(supported, active)`: SMAP blocks kernel data access to user pages unless AC is set.
+pub fn user_data_protection() -> (bool, bool) {
+    let (_, supported) = smep_smap_supported();
+    (supported, supported && smep_smap_active().1)
+}
+
 /// Copies `len` bytes. A fault resumes and returns false; the kernel does not stop.
+/// Interrupts are masked while SMAP is lifted so no other context can run with AC set.
 pub fn user_copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
     if len == 0 {
         return true;
     }
+    let smap = smep_smap_active().1;
+    let irq = super::irq_save();
+    if smap {
+        // SAFETY: AC is cleared again below and interrupts are masked.
+        unsafe { asm!("stac", options(nomem, nostack)) };
+    }
     // SAFETY: a fault in the copy is caught by the page-fault hook and resumed.
     let faulted = unsafe { user_memcpy(dst, src, len) } != 0;
+    if smap {
+        // SAFETY: clears AC before returning to normal kernel code.
+        unsafe { asm!("clac", options(nomem, nostack)) };
+    }
     let _ = trap::take();
+    super::irq_restore(irq);
     !faulted
+}
+
+/// Attempts a read at `addr`. Returns the fault if it was caught.
+pub fn probe_read(addr: *const u8) -> Option<Fault> {
+    // SAFETY: a fault here is caught and resumed by the page-fault handler.
+    let faulted = unsafe { paging_probe_read(addr) } != 0;
+    let f = trap::take();
+    if faulted { f } else { None }
 }
 
 /// Attempts a write at `addr`. Returns the fault if it was caught.
@@ -1153,6 +1243,7 @@ unsafe extern "C" {
 /// Programs STAR / LSTAR / SFMASK and enables `syscall`.
 pub fn init_user_mode() -> Result<(), &'static str> {
     super::fp_enable();
+    enable_smep_smap();
     let lstar = kva(syscall_entry as *const () as u64);
     let star = (0x20u64 << 48) | ((GDT_CODE as u64) << 32);
     let fmask = 0x257FDu64;

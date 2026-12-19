@@ -177,9 +177,10 @@ pub fn switch_address_space(root: u64) {
 
 pub use exceptions::{
     BootCtx, build_kernel_frame, build_user_frame, capture_boot_and_enter, frame_pc, frame_user_df,
-    init_user_mode, kernel_df_clear, probe_exec, probe_write, raise_exception_fault_test,
-    raise_exception_screen_test, read_user_sp, resume_boot, set_kernel_stack, set_syscall_result,
-    set_user_sp, syscall_arg3, syscall_args, user_copy, vectors_are_distinct,
+    init_user_mode, kernel_df_clear, probe_exec, probe_read, probe_write,
+    raise_exception_fault_test, raise_exception_screen_test, read_user_sp, resume_boot,
+    set_kernel_stack, set_syscall_result, set_user_sp, syscall_arg3, syscall_args, user_copy,
+    user_data_protection, user_exec_protection, vectors_are_distinct,
 };
 
 /// Saved SIMD state. The kernel is soft-float and only touches these registers here (D61).
@@ -461,6 +462,7 @@ extern "C" fn ap_entry(cpu: usize) -> ! {
     // SAFETY: this CPU's vector table and per-CPU state are exclusive to it.
     unsafe { exceptions::init_exceptions() };
     fp_enable();
+    let _ = exceptions::enable_pan();
     if let Err(why) = gic::init_ap(cpu) {
         crate::log::serial_line(format_args!("cpu {cpu}: GIC init failed ({why})"));
         halt_forever();

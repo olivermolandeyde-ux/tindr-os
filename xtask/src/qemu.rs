@@ -26,6 +26,8 @@ pub struct Launch {
     pub serial: bool,
     /// Extra QEMU arguments (M7: the small raw disk for the driver tests).
     pub extra_args: Vec<String>,
+    /// Replaces the default `-cpu` model (M14: AArch64 PAN needs an ARMv8.1 CPU).
+    pub cpu: Option<String>,
 }
 
 impl Launch {
@@ -34,7 +36,13 @@ impl Launch {
         std::fs::copy(&fw.vars, &self.vars)
             .map_err(|e| format!("copy {} -> {}: {e}", fw.vars.display(), self.vars.display()))?;
         let mut c = Command::new(self.arch.qemu_binary());
-        c.args(self.arch.machine_args(self.accel, self.acpi));
+        let mut machine_args = self.arch.machine_args(self.accel, self.acpi);
+        if let Some(cpu) = &self.cpu
+            && let Some(pos) = machine_args.iter().position(|a| a == "-cpu")
+        {
+            machine_args[pos + 1] = cpu.clone();
+        }
+        c.args(machine_args);
         c.args(["-nodefaults", "-no-reboot", "-monitor", "none", "-serial"]);
         c.arg(if self.serial { "stdio" } else { "none" });
         c.arg("-drive").arg(format!(

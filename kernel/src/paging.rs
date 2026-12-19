@@ -1013,8 +1013,13 @@ pub fn ap_tlb_probe() {
         return;
     }
     let va = TLB_PROBE_VA.load(core::sync::atomic::Ordering::Acquire);
-    // SAFETY: the test maps `va` as a readable user page in space 0.
-    let val = unsafe { (va as *const u32).read_volatile() };
+    // The test maps `va` as a readable user page in space 0. Read it through
+    // `user_copy` so SMAP/PAN does not fault the kernel-side probe.
+    let mut bytes = [0u8; 4];
+    if !crate::arch::user_copy(bytes.as_mut_ptr(), va as *const u8, 4) {
+        return;
+    }
+    let val = u32::from_ne_bytes(bytes);
     TLB_PROBE_VAL[round * crate::smp::MAX_CPUS + cpu]
         .store(val, core::sync::atomic::Ordering::Release);
     TLB_PROBE_ACK[round].fetch_or(bit, core::sync::atomic::Ordering::AcqRel);

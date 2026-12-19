@@ -663,12 +663,10 @@ fn spawn_futex_waker(waiters: u64, rounds: u64) -> Result<u32, &'static str> {
 }
 
 fn reset_shared() {
-    // SAFETY: no Weave is running yet; SHARED_VA is the writable shared page in space 0.
-    unsafe {
-        for i in 0..4 {
-            (SHARED_VA as *mut u32).add(i).write_volatile(0);
-        }
-    }
+    // SHARED_VA is a writable user page in space 0; go through `user_copy` so
+    // SMAP/PAN allows the store (M14 T8).
+    let zeros = [0u8; 16];
+    let _ = crate::arch::user_copy(SHARED_VA as *mut u8, zeros.as_ptr(), zeros.len());
 }
 
 fn set_smp_mode(on: bool) {
@@ -1678,9 +1676,21 @@ fn sys_wait(frame: *mut u8, addr: u64, expected: u64) -> *mut u8 {
         space: paging::current_space_id(),
         addr: addr & !3,
     };
-    // SAFETY: `user_range_ok` proved the word is mapped in this address space.
-    let read = || unsafe { (addr as *const u32).read_volatile() as u64 };
-    if read() != expected {
+    // M14 T8: read the futex word through `user_copy`, because a direct kernel
+    // load faults under SMAP/PAN.
+    let read = || -> Option<u64> {
+        let mut bytes = [0u8; 4];
+        if crate::arch::user_copy(bytes.as_mut_ptr(), addr as *const u8, 4) {
+            Some(u64::from(u32::from_ne_bytes(bytes)))
+        } else {
+            None
+        }
+    };
+    let Some(current) = read() else {
+        crate::arch::set_syscall_result(frame, zelqa_sched::ERR_FAULT);
+        return maybe_switch(frame, true, Switch::None);
+    };
+    if current != expected {
         crate::arch::set_syscall_result(frame, 0);
         return maybe_switch(frame, true, Switch::Preempt);
     }
@@ -1692,7 +1702,7 @@ fn sys_wait(frame: *mut u8, addr: u64, expected: u64) -> *mut u8 {
             Some(id) => {
                 if !g.waiters.wait(key, id) {
                     Err(zelqa_sched::ERR_BUSY)
-                } else if read() != expected {
+                } else if read() != Some(expected) {
                     // The waker changed the word after we checked it, before we registered.
                     g.waiters.remove(id);
                     Ok(false)
@@ -1766,9 +1776,11 @@ fn sys_write(ptr: u64, len: u64) -> u64 {
     }
     let mut buf = [0u8; 256];
     let n = len as usize;
-    // SAFETY: `user_range_ok` proved this is a mapped user range; IRQs are masked.
-    unsafe {
-        core::ptr::copy_nonoverlapping(ptr as *const u8, buf.as_mut_ptr(), n);
+    // M14 T8: copy through the SMAP/PAN-aware primitive; a direct load from user
+    // memory would fault while the protection is enabled.
+    if !crate::arch::user_copy(buf.as_mut_ptr(), ptr as *const u8, n) {
+        SCHED.lock().bad_writes += 1;
+        return zelqa_sched::ERR_FAULT;
     }
     let text = core::str::from_utf8(&buf[..n]).unwrap_or("?");
     crate::kprintln!("{text}");
@@ -2092,6 +2104,73 @@ pub fn test_wx() -> Result<(), &'static str> {
         spawn_born(born)?;
     }
     run_test(TestKind::M6)
+}
+
+/// M14 T8: SMEP/SMAP or PAN is active when the CPU supports it, a direct
+/// kernel read of a user page faults, and `user_copy` reads and writes it.
+fn check_user_protection() -> Result<(), &'static str> {
+    let (exec_sup, exec_act) = crate::arch::user_exec_protection();
+    let (data_sup, data_act) = crate::arch::user_data_protection();
+    crate::kprintln!(
+        "security: exec supported={exec_sup} active={exec_act}; data supported={data_sup} active={data_act}"
+    );
+    if exec_sup && !exec_act {
+        return Err("user execute protection is supported but not active");
+    }
+    if !data_sup {
+        return Err("the CPU does not support SMAP/PAN for the security test");
+    }
+    if !data_act {
+        return Err("SMAP/PAN is supported but not active");
+    }
+    let pa = crate::memory::alloc_raw_frame().ok_or("no frame for the protection probe")?;
+    let va = USER_BASE + 0x7_0000;
+    let pattern = [0x5A, 0xA5, 0x3C, 0xC3];
+    if let Err(why) = crate::paging::write_phys(pa, &pattern) {
+        crate::memory::free_raw_frame(pa);
+        return Err(why);
+    }
+    if let Err(why) = crate::paging::map_user(va, pa, PAGE_4K, Flags::USER_DATA) {
+        crate::memory::free_raw_frame(pa);
+        return Err(why);
+    }
+    let result = (|| -> Result<(), &'static str> {
+        let fault = crate::arch::probe_read(va as *const u8)
+            .ok_or("a direct kernel read of user memory did not fault")?;
+        if fault.write || fault.exec || fault.addr != va {
+            return Err("the user-memory read fault had the wrong kind or address");
+        }
+        let mut buf = [0u8; 4];
+        if !crate::arch::user_copy(buf.as_mut_ptr(), va as *const u8, 4) {
+            return Err("user_copy could not read user memory");
+        }
+        if buf != pattern {
+            return Err("user_copy read the wrong bytes from user memory");
+        }
+        let written = [0x11, 0x22, 0x33, 0x44];
+        if !crate::arch::user_copy(va as *mut u8, written.as_ptr(), 4) {
+            return Err("user_copy could not write user memory");
+        }
+        let mut back = [0u8; 4];
+        if !crate::arch::user_copy(back.as_mut_ptr(), va as *const u8, 4) || back != written {
+            return Err("user_copy write did not reach user memory");
+        }
+        Ok(())
+    })();
+    let _ = crate::paging::unmap_user_page(0, va);
+    crate::memory::free_raw_frame(pa);
+    result?;
+    crate::kprintln!(
+        "security: direct kernel read of {va:#x} faulted; user_copy read/write succeeded"
+    );
+    Ok(())
+}
+
+/// M14 T8/T9: kernel user-access protection and escape attempts.
+pub fn test_security() -> Result<(), &'static str> {
+    init()?;
+    check_user_protection()?;
+    Ok(())
 }
 
 /// M13: the virtio-net driver forwards frames to the kernel stack, which gets

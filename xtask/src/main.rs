@@ -47,6 +47,9 @@ enum Machine {
     /// without ACPI on QEMU's device tree with the console properties hidden (D22). The
     /// runner judges the test by the screen alone (`qemu::run_screen_test`).
     NoConsole,
+    /// Standard ACPI machine, but AArch64 TCG uses QEMU's `max` CPU so FEAT_PAN is
+    /// available for the security test (M14 T8).
+    ArmMax,
 }
 
 /// What a QEMU test boots.
@@ -509,6 +512,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         golden: false,
         only: None,
         machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "security",
+        payload: Payload::Zelqa {
+            cmdline: "test=security",
+        },
+        base_timeout_secs: 60,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::ArmMax,
     },
     QemuTest {
         name: "driver-restart",
@@ -1321,10 +1335,11 @@ fn launch_for(
         vars: dir.join("vars.fd"),
         qmp: Some(dir.join("qmp.sock")),
         headless,
-        acpi: t.machine == Machine::Standard
+        acpi: matches!(t.machine, Machine::Standard | Machine::ArmMax)
             || (t.machine == Machine::NoConsole && a == Arch::X86_64),
         serial: t.machine != Machine::NoConsole,
         extra_args,
+        cpu: (t.machine == Machine::ArmMax && a == Arch::Aarch64).then(|| "max".to_string()),
     };
     Ok(launch)
 }

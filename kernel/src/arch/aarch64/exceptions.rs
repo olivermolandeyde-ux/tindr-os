@@ -551,6 +551,28 @@ pub unsafe fn activate_own_tables(low: u64, high: u64) -> Result<(), &'static st
 }
 
 core::arch::global_asm!(
+    ".globl paging_probe_read",
+    "paging_probe_read:",
+    "stp x19, x30, [sp, #-32]!",
+    "str x0, [sp, #16]",
+    "mov x19, sp",
+    "adr x0, paging_probe_read_resume",
+    "bl {arm}",
+    "ldr x0, [x19, #16]",
+    "ldrb w1, [x0]",
+    "mov sp, x19",
+    "ldp x19, x30, [sp], #32",
+    "mov w0, #0",
+    "ret",
+    "paging_probe_read_resume:",
+    "mov sp, x19",
+    "ldp x19, x30, [sp], #32",
+    "mov w0, #1",
+    "ret",
+    arm = sym arm_hook,
+);
+
+core::arch::global_asm!(
     // Both probes keep a frame {x19, x30} for their whole body: the resume path restores
     // the stack from x19 and the return address from the frame, because `blr` overwrites
     // x30 before the target's fetch faults.
@@ -629,20 +651,135 @@ extern "C" fn arm_hook(resume: u64) {
 }
 
 unsafe extern "C" {
+    fn paging_probe_read(addr: *const u8) -> u32;
     fn paging_probe_write(addr: *mut u8) -> u32;
     fn paging_probe_exec(addr: *const u8) -> u32;
     fn user_memcpy(dst: *mut u8, src: *const u8, len: usize) -> u32;
 }
 
+/// True when ID_AA64MMFR1_EL1.PAN is non-zero (FEAT_PAN or FEAT_PAN+UAO).
+fn pan_supported() -> bool {
+    let mmfr1: u64;
+    // SAFETY: reading an ID register has no side effects.
+    unsafe {
+        asm!(
+            "mrs {}, id_aa64mmfr1_el1",
+            out(reg) mmfr1,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    (mmfr1 >> 20) & 0xf != 0
+}
+
+/// Raw PSTATE.PAN read via `mrs x0, pan` (encoding 0xd5384260).
+fn pstate_pan_raw() -> u64 {
+    let v: u64;
+    // SAFETY: reading PSTATE.PAN has no side effects; only called when FEAT_PAN exists.
+    unsafe {
+        asm!(
+            ".inst 0xd5384260",
+            out("x0") v,
+            options(nomem, nostack, preserves_flags)
+        )
+    };
+    v
+}
+
+/// True when PSTATE.PAN is set (`mrs x0, pan` returns it in bit 22).
+fn pstate_pan() -> bool {
+    pstate_pan_raw() & (1 << 22) != 0
+}
+
+/// True when SCTLR_EL1.SPAN is set (bit 23), so EL1 entries from EL0 set PAN.
+fn pan_span_set() -> bool {
+    let sctlr: u64;
+    // SAFETY: reading SCTLR_EL1 has no side effects.
+    unsafe {
+        asm!(
+            "mrs {}, sctlr_el1",
+            out(reg) sctlr,
+            options(nomem, nostack, preserves_flags),
+        );
+    }
+    sctlr & (1 << 23) != 0
+}
+
+/// Clears PSTATE.PAN for a bounded user copy (`msr pan, #0`, encoding 0xd500409f).
+fn pan_clear() {
+    // SAFETY: only called when FEAT_PAN exists; PAN is restored by `pan_set`.
+    unsafe { asm!(".inst 0xd500409f", options(nomem, nostack, preserves_flags)) };
+}
+
+/// Sets PSTATE.PAN after a user copy (`msr pan, #1`, encoding 0xd500419f).
+fn pan_set() {
+    // SAFETY: only called when FEAT_PAN exists; sets the privileged-access-never bit.
+    unsafe { asm!(".inst 0xd500419f", options(nomem, nostack, preserves_flags)) };
+}
+
+/// Enables PAN on this CPU when supported: SCTLR_EL1.SPAN makes EL1 entries from
+/// EL0 set PSTATE.PAN, and PSTATE.PAN starts set while in kernel mode.
+pub(super) fn enable_pan() -> bool {
+    if !pan_supported() {
+        return false;
+    }
+    // SAFETY: SCTLR_EL1.SPAN is enabled only when FEAT_PAN exists.
+    unsafe {
+        let mut sctlr: u64;
+        asm!(
+            "mrs {}, sctlr_el1",
+            out(reg) sctlr,
+            options(nomem, nostack, preserves_flags),
+        );
+        sctlr |= 1 << 23;
+        asm!(
+            "msr sctlr_el1, {}",
+            "isb",
+            in(reg) sctlr,
+            options(nomem, nostack),
+        );
+    }
+    pan_set();
+    true
+}
+
+/// `(supported, active)`: user pages are executable only at EL0 (PXN is always set).
+pub fn user_exec_protection() -> (bool, bool) {
+    (true, true)
+}
+
+/// `(supported, active)`: PAN blocks kernel data access to user pages unless cleared.
+pub fn user_data_protection() -> (bool, bool) {
+    let supported = pan_supported();
+    (supported, supported && pan_span_set() && pstate_pan())
+}
+
 /// Copies `len` bytes. A fault resumes and returns false; the kernel does not stop.
+/// Interrupts are masked while PAN is cleared so no other context runs without it.
 pub fn user_copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
     if len == 0 {
         return true;
     }
+    let protect = pan_supported() && pan_span_set();
+    let irq = super::irq_save();
+    if protect {
+        pan_clear();
+    }
     // SAFETY: a fault in the copy is caught by the data-abort hook and resumed.
     let faulted = unsafe { user_memcpy(dst, src, len) } != 0;
+    if protect {
+        pan_set();
+    }
     let _ = trap::take();
+    super::irq_restore(irq);
     !faulted
+}
+
+/// Attempts a read at `addr`. Returns the fault if it was caught.
+pub fn probe_read(addr: *const u8) -> Option<Fault> {
+    // SAFETY: a fault here is caught and resumed by the synchronous handler.
+    let faulted = unsafe { paging_probe_read(addr) } != 0;
+    let f = trap::take();
+    if faulted { f } else { None }
 }
 
 /// Attempts a write at `addr`. Returns the fault if it was caught.
@@ -706,9 +843,10 @@ unsafe extern "C" {
     fn exception_return();
 }
 
-/// Nothing extra: the vector table already has a lower-EL path.
+/// The vector table already has a lower-EL path; enable PAN when the CPU has it.
 pub fn init_user_mode() -> Result<(), &'static str> {
     super::fp_enable();
+    let _ = enable_pan();
     Ok(())
 }
 

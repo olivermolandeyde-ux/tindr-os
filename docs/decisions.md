@@ -1622,3 +1622,50 @@ write fault at `pc=0x400009936f addr=0x4000099307`, data fetch at
 `0x40000b14e0`, stack fetch at `0x40003a1fe0`) and AArch64 (16.98 s: write
 fault at `pc=0x400003b268 addr=0x400003b1e0`, data fetch at `0x40000db000`,
 stack fetch at `0x40003a9fe0`). `cargo xtask check` is green.
+
+## D113 — SMEP/SMAP on x86-64 and PAN on AArch64 (M14 T8)
+
+x86-64: `init_user_mode` reads CPUID leaf 7 subleaf 0 and sets CR4.SMEP (bit
+20) and CR4.SMAP (bit 21) when EBX reports bits 7 and 20. It runs on the boot
+CPU and in the AP entry, so every CPU gets the bits. `user_copy` masks
+interrupts with `irq_save`, executes `stac` only when SMAP is active, runs the
+`user_memcpy` stub, then executes `clac` and restores interrupts. This keeps
+AC clear outside the bounded copy, and a copy fault still resumes and clears
+AC before returning.
+
+AArch64: `enable_pan` reads `ID_AA64MMFR1_EL1.PAN` (bits 23:20). When FEAT_PAN
+is present it sets `SCTLR_EL1.SPAN` (bit 23), issues `isb`, and sets
+`PSTATE.PAN`. It runs from `init_user_mode` on the boot CPU and from
+`ap_entry` on application CPUs. `user_copy` clears PAN with the raw `msr pan,
+#0` encoding (`.inst 0xd500409f`), runs the copy, and restores it with `.inst
+0xd500419f` while interrupts are masked. The LLVM integrated assembler for
+the AArch64 target rejects the `pan` pstate name without the armv8.1 feature,
+so the two verified encodings are emitted directly. The PSTATE.PAN read
+returns bit 22 (observed raw value `0x400000`), not bit 0. A CPU without
+FEAT_PAN (QEMU `cortex-a72`) reports `pan_supported() == false`; `user_copy`
+then never executes the PAN instructions, because the SPAN bit position reads
+as one there and caused an undefined-instruction fault before the guard was
+added.
+
+`probe_read` was added on both architectures alongside `probe_write`: it arms
+the trap hook, loads one byte from the address, and returns the caught
+`Fault`. The kernel's direct user accesses were audited and moved to
+`user_copy`: `sys_write` (was a direct `copy_nonoverlapping`), the futex word
+read in `sys_wait`, the TLB test's cross-CPU probe read in `ap_tlb_probe`, and
+`reset_shared` in the M5 tests. All syscall path buffers already used
+`user_copy`.
+
+The `security` QEMU test (T9 will extend it with user escape attempts) first
+checks protection: `user_exec_protection()` and `user_data_protection()`
+report `(supported, active)`, the test requires SMAP/PAN to be supported and
+active, maps a user page in space 0, requires `probe_read` to fault with a
+non-write, non-execute fault at that address, and requires `user_copy` to read
+the pattern and write/read back new bytes. To give AArch64 TCG FEAT_PAN, the
+test boots with `-cpu max` through the new `Machine::ArmMax` runner variant;
+other AArch64 tests keep `cortex-a72`, and AArch64 HFV uses `host`. Verified:
+`cargo xtask check` green; `security` PASS on x86-64 (13.92 s: `exec
+supported=true active=true; data supported=true active=true`, direct read of
+`0x4000070000` faulted) and AArch64 (17.90 s: `exec supported=true
+active=true; data supported=true active=true`, same probe address faulted).
+Regression tests: `copy`, `futex`, `tlb`, `app-test`, `unix`, `rng` green on
+x86-64 and `copy`, `futex`, `tlb`, `app-test`, `unix` green on AArch64.

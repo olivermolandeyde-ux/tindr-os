@@ -907,3 +907,31 @@
   stakkhenting `0x40003a1fe0`) og AArch64 (16,98 s: skrivefeil
   `pc=0x400003b268 addr=0x400003b1e0`, datahenting `0x40000db000`,
   stakkhenting `0x40003a9fe0`). Neste: M14 T8 SMEP/SMAP/PAN.
+
+## 2026-12-19 M14 T8: SMEP/SMAP på x86-64 og PAN på AArch64
+
+- x86-64: `init_user_mode` (boot-CPU og AP-ene) leser CPUID blad 7 og setter
+  CR4.SMEP (bit 20) og CR4.SMAP (bit 21) når CPU-en støtter det. `user_copy`
+  maskerer avbrudd, kjører `stac` bare når SMAP er aktiv, kopierer og kjører
+  `clac` før avbrudd gjenopprettes.
+- AArch64: `enable_pan` sjekker `ID_AA64MMFR1_EL1.PAN` (bits 23:20), setter
+  `SCTLR_EL1.SPAN` (bit 23), `isb` og PSTATE.PAN. Kalles fra `init_user_mode`
+  og `ap_entry`. `user_copy` bruker rå `.inst 0xd500409f` / `.inst
+  0xd500419f` for `msr pan, #0/#1` fordi LLVM-assembleren avviser `pan` uten
+  armv8.1-målet; PSTATE.PAN leses med `mrs x0, pan` og ligger i bit 22
+  (`0x400000`). På `cortex-a72` uten FEAT_PAN var SPAN-biten 1 og ga udefinert
+  instruksjon; `user_copy` sjekker nå `pan_supported()` før PAN-koden kjøres.
+- `probe_read` lagt til på begge arkitekturer. Direkte kjernelese av
+  brukerminne erstattet med `user_copy` i `sys_write`, futex-lesingen i
+  `sys_wait`, TLB-proben i `ap_tlb_probe` og `reset_shared` i M5-testene.
+- Ny `security`-test (T9 utvider den senere): sjekker at SMAP/PAN er støttet og
+  aktivt, mapper en side i space 0, krever at `probe_read` feiler med riktig
+  adresse og at `user_copy` leser og skriver siden. AArch64 TCG bruker ny
+  `Machine::ArmMax` (`-cpu max`) for denne testen slik at FEAT_PAN finnes;
+  andre tester beholder `cortex-a72`.
+- Verifisert: `cargo xtask check` = `check: OK`; `security` PASS på x86-64
+  (13,92 s, `exec supported=true active=true; data supported=true active=true`,
+  direkte lesing av `0x4000070000` feilet) og AArch64 (17,90 s, samme
+  støtte/aktiv og samme probe-adresse feilet). Regresjon: `copy`, `futex`,
+  `tlb`, `app-test`, `unix` og `rng` grønne på x86-64; `copy`, `futex`, `tlb`,
+  `app-test` og `unix` grønne på AArch64. Neste: M14 T9 rømningstester.
