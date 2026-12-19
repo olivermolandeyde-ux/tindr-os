@@ -1064,6 +1064,42 @@ pub fn mkdir_path(path: &str) -> Result<(), u64> {
     fs.create_dir(&fspath).map(|_| ()).map_err(map_err)
 }
 
+/// Removes a file or a directory tree and returns the number of removed
+/// entries. Used by `SYS_APP_UNINSTALL` so an uninstall leaves no files behind
+/// (M16 T8).
+pub fn remove_tree(path: &str) -> Result<u32, u64> {
+    if is_system_path(path) {
+        return Err(ERR_DENIED);
+    }
+    let mut guard = UNIX.lock();
+    let (on_home, fspath) = map_path(path)?;
+    let fs = guard.volume(on_home)?;
+    remove_tree_at(fs, &fspath, 0)
+}
+
+fn remove_tree_at(fs: &mut FileSystem<RamDisk>, path: &str, depth: u32) -> Result<u32, u64> {
+    if depth > 8 {
+        return Err(ERR_TOO_BIG);
+    }
+    let entry = fs.stat(path).map_err(map_err)?;
+    if entry.kind != zelqa_fs::KIND_DIR {
+        fs.remove(path).map_err(map_err)?;
+        return Ok(1);
+    }
+    let entries = fs.list(path).map_err(map_err)?;
+    let mut removed = 0u32;
+    for child in entries {
+        let child_path = if path == "/" {
+            format!("/{}", child.name)
+        } else {
+            format!("{}/{}", path.trim_end_matches('/'), child.name)
+        };
+        removed += remove_tree_at(fs, &child_path, depth + 1)?;
+    }
+    fs.remove(path).map_err(map_err)?;
+    Ok(removed)
+}
+
 /// Format a clean test volume.
 pub fn reset() -> Result<(), u64> {
     let mut guard = UNIX.lock();

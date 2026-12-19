@@ -3,6 +3,8 @@
 
 use crate::kprintln;
 use crate::phys::Identity;
+use alloc::format;
+use alloc::vec::Vec;
 use zelqa_acpi::{Acpi, PhysMem};
 use zelqa_bootinfo::{BootInfo, PixelFormat, Range};
 use zelqa_efi::memmap::{MemoryMap, kind};
@@ -163,6 +165,86 @@ pub fn kernel_boot(
         if st.user_objects != 0 {
             return Err("kernel heap is not empty at end of kernel-boot");
         }
+    }
+    Ok(())
+}
+
+/// M16 T7: builds the search index over 100 000 files and measures the worst
+/// query. Reports `ZELQA-METRIC search_query_us <worst>` and a separate index
+/// build time in the log. The answer sets are checked, so a fast wrong search
+/// cannot pass.
+/// M16 T8: the filesystem recovers from 50 simulated power cuts in a row.
+pub fn fs_crash() -> Result<(), &'static str> {
+    zelqa_fs::selftest_quick().map_err(|_| "zelqa-fs quick selftest failed")
+}
+
+pub fn search_bench() -> Result<(), &'static str> {
+    let mut index = zelqa_search::Index::new();
+    let build_start = crate::time::now();
+    for i in 0..100_000u32 {
+        index.insert(&format!("/var/lib/dir{}/fil-{:06}.txt", i % 100, i));
+    }
+    index.insert("/docs/rapport-aarsregnskap-2026.txt");
+    index.build();
+    let build_us = crate::time::now().saturating_sub(build_start) / 1000;
+    if index.len() != 100_001 {
+        return Err("the search index does not hold 100 001 files");
+    }
+    let queries = [
+        ("FIL-050000", 1usize, 1usize),
+        ("fil-05", 10_000, 25),
+        ("RAPPORT", 1, 10),
+        ("fil-", 100_000, 100),
+        ("finnes-ikke", 0, 10),
+    ];
+    let mut out = Vec::new();
+    let mut worst_us = 0u64;
+    for (query, expect_total, cap) in queries {
+        let start = crate::time::now();
+        let total = index.search(query, cap, &mut out);
+        let us = crate::time::now().saturating_sub(start) / 1000;
+        worst_us = worst_us.max(us);
+        if total != expect_total {
+            return Err("the search returned the wrong number of matches");
+        }
+        match query {
+            "FIL-050000" => {
+                if out.len() != 1 || out[0] != "/var/lib/dir0/fil-050000.txt" {
+                    return Err("the search missed fil-050000.txt");
+                }
+            }
+            "RAPPORT" => {
+                if out.len() != 1 || out[0] != "/docs/rapport-aarsregnskap-2026.txt" {
+                    return Err("the search missed the hand-inserted report");
+                }
+            }
+            "fil-05" | "fil-" => {
+                if out.len() != cap
+                    || !out.iter().all(|p| {
+                        zelqa_search::file_name(p)
+                            .to_ascii_lowercase()
+                            .starts_with(query.to_ascii_lowercase().as_str())
+                    })
+                {
+                    return Err("the search returned a wrong prefix hit");
+                }
+            }
+            _ => {
+                if !out.is_empty() {
+                    return Err("the search invented a match");
+                }
+            }
+        }
+    }
+    kprintln!(
+        "search-bench: {} files, index built in {} us, worst query {} us",
+        index.len(),
+        build_us,
+        worst_us
+    );
+    crate::kprintln!("ZELQA-METRIC search_query_us {worst_us}");
+    if worst_us == 0 {
+        return Err("the search clock did not advance");
     }
     Ok(())
 }

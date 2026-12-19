@@ -49,7 +49,9 @@ pub const BOOT_BAR_DONE: u32 = 1000;
 pub const SYSTEM_UP: &str = "ZELQA is up; memory is online; starting Hearth.";
 
 /// Size of the boot stack every CPU path starts on (only the boot CPU in M1).
-pub const BOOT_STACK_SIZE: usize = 64 * 1024;
+/// M16 T8: 128 KiB leaves room for the in-kernel filesystem self-test, whose
+/// worst-case frame is about 42 KiB on the call chain from `kernel_main`.
+pub const BOOT_STACK_SIZE: usize = 128 * 1024;
 
 #[repr(C, align(16))]
 pub struct Stack([u8; BOOT_STACK_SIZE]);
@@ -293,6 +295,8 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("no-dt-gic") => report("no-dt-gic", time::test_no_dt_gic()),
         Some("weaves") => report("weaves", weave::test_weaves()),
         Some("weave-crash") => report("weave-crash", weave::test_weave_crash()),
+        Some("crash-storm") => report("crash-storm", weave::test_crash_storm()),
+        Some("fs-crash") => report("fs-crash", checks::fs_crash()),
         Some("syscalls") => report("syscalls", weave::test_syscalls()),
         Some("sched-lock") => report("sched-lock", weave::test_sched_lock()),
         Some("prio") => report("prio", weave::test_prio()),
@@ -351,6 +355,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("install-boot") => report("install-boot", weave::test_update_probe("install-boot")),
         Some("ab-boot") => report("ab-boot", weave::test_update_probe("ab-boot")),
         Some("app-test") => report("app-test", weave::test_app()),
+        Some("uninstall") => report("uninstall", weave::test_uninstall()),
         Some("rng") => report("rng", weave::test_rng()),
         Some("aslr") => report("aslr", weave::test_aslr()),
         Some("wx") => report("wx", weave::test_wx()),
@@ -423,6 +428,22 @@ fn dispatch(bi: &BootInfo) -> ! {
             }
             Err(why) => report("gfx-bench", Err(why)),
         },
+        Some("boot-bench") => {
+            // M16 T3: cold boot to a usable desktop. The runner measures QEMU
+            // start to PASS and the screen must match the desktop golden.
+            screen::desktop();
+            kprintln!("ZELQA-TEST: PASS boot-bench");
+            arch::halt_forever()
+        }
+        Some("mem-bench") => report("mem-bench", screen::empty_desktop_bench().map(|_| ())),
+        Some("app-frame-bench") => match screen::app_frame_bench() {
+            Ok(()) => {
+                kprintln!("ZELQA-TEST: PASS app-frame-bench");
+                arch::halt_forever()
+            }
+            Err(why) => report("app-frame-bench", Err(why)),
+        },
+        Some("search-bench") => report("search-bench", checks::search_bench()),
         Some("screen-log") => {
             // Run on a machine whose firmware describes no console UART (QEMU without a serial
             // port; on AArch64 a device tree without a console). The runner has no serial line

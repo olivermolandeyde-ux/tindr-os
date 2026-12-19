@@ -848,6 +848,7 @@ dependencies = [
  "zelqa-registry",
  "zelqa-rng",
  "zelqa-sched",
+ "zelqa-search",
  "zelqa-ui",
  "zelqa-update",
 ]
@@ -908,6 +909,10 @@ dependencies = [
 
 [[package]]
 name = "zelqa-sched"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-search"
 version = "0.0.1"
 
 [[package]]

@@ -202,33 +202,90 @@ pub fn desktop() {
     }
 }
 
-/// Benchmarks the vector showcase (`test=gfx-bench`): one warm-up frame, then
-/// `FRAMES` complete frames (draw, composite, present) timed with the 1 ns
-/// monotonic clock. Prints `ZELQA-METRIC gfx_frame_us <avg>` for the runner.
+/// Benchmarks the vector showcase (`test=gfx-bench`, M16 T6): one warm-up
+/// frame, then `FRAMES` complete frames (draw, composite, present) timed with
+/// the 1 ns monotonic clock. Reports the median (`gfx_frame_us`) and the 99th
+/// percentile as the worst of 12 samples (`gfx_p99_us`).
 pub fn showcase_bench() -> Result<(), &'static str> {
     if !is_up() {
         return Err("no screen for the frame benchmark");
     }
-    const FRAMES: u32 = 3;
+    const FRAMES: usize = 12;
     showcase();
-    let mut total = 0u64;
-    let mut min = u64::MAX;
-    let mut max = 0u64;
-    for _ in 0..FRAMES {
+    let mut times = [0u64; FRAMES];
+    for slot in &mut times {
         let start = crate::time::now();
         showcase();
-        let dt = crate::time::now().saturating_sub(start);
-        total = total.saturating_add(dt);
-        min = min.min(dt);
-        max = max.max(dt);
+        *slot = crate::time::now().saturating_sub(start);
     }
-    let avg_us = total / u64::from(FRAMES) / 1000;
-    let min_us = min / 1000;
-    let max_us = max / 1000;
-    crate::kprintln!("gfx-bench: frames={FRAMES} avg_us={avg_us} min_us={min_us} max_us={max_us}");
-    crate::kprintln!("ZELQA-METRIC gfx_frame_us {avg_us}");
-    if avg_us == 0 {
+    let mut sorted = times;
+    sorted.sort_unstable();
+    let median_us = (sorted[FRAMES / 2 - 1] + sorted[FRAMES / 2]) / 2 / 1000;
+    // With 12 samples the worst frame is the 99th-percentile upper bound.
+    let p99_us = sorted[FRAMES - 1] / 1000;
+    let min_us = sorted[0] / 1000;
+    let max_us = sorted[FRAMES - 1] / 1000;
+    crate::kprintln!(
+        "gfx-bench: frames={FRAMES} median_us={median_us} p99_us={p99_us} min_us={min_us} max_us={max_us}"
+    );
+    crate::kprintln!("ZELQA-METRIC gfx_frame_us {median_us}");
+    crate::kprintln!("ZELQA-METRIC gfx_p99_us {p99_us}");
+    if median_us == 0 || p99_us == 0 {
         return Err("frame clock did not advance");
+    }
+    if p99_us < median_us {
+        return Err("p99 frame time is below the median");
+    }
+    Ok(())
+}
+
+/// Draws the empty desktop (`test=mem-bench`, M16 T4) and returns the memory
+/// footprint in bytes while the desktop state is alive.
+pub fn empty_desktop_bench() -> Result<u64, &'static str> {
+    let mut guard = SCREEN.lock();
+    let Some(s) = guard.as_mut() else {
+        return Err("no screen for the memory benchmark");
+    };
+    let desktop = zelqa_desktop::Desktop::new();
+    with_canvas(s, PresentMode::Now, |c| desktop.render(c));
+    let bytes = crate::memory::footprint_bytes();
+    if bytes == 0 {
+        return Err("no memory footprint reported");
+    }
+    crate::kprintln!(
+        "mem-bench: empty desktop uses {} KiB ({} MiB)\n",
+        bytes / 1024,
+        bytes / (1024 * 1024)
+    );
+    crate::kprintln!("ZELQA-METRIC mem_desktop_kib {}", bytes / 1024);
+    Ok(bytes)
+}
+
+/// Measures the first frame of a core app (`test=app-frame-bench`, M16 T5):
+/// a fresh desktop opens the Files app and the first complete render
+/// (draw, composite, present) is timed.
+pub fn app_frame_bench() -> Result<(), &'static str> {
+    let mut guard = SCREEN.lock();
+    let Some(s) = guard.as_mut() else {
+        return Err("no screen for the app frame benchmark");
+    };
+    let mut desktop = zelqa_desktop::Desktop::new();
+    desktop.open_app(zelqa_desktop::AppId::Files);
+    let start = crate::time::now();
+    with_canvas(s, PresentMode::Now, |c| desktop.render(c));
+    let ns = crate::time::now().saturating_sub(start);
+    let us = ns / 1000;
+    if !desktop
+        .a11y()
+        .iter()
+        .any(|line| line.starts_with("window ") && line.contains("app=files"))
+    {
+        return Err("the Files app window was not open for the first frame");
+    }
+    crate::kprintln!("app-frame-bench: first_frame_us={us}");
+    crate::kprintln!("ZELQA-METRIC app_first_frame_us {us}");
+    if us == 0 {
+        return Err("app frame clock did not advance");
     }
     Ok(())
 }

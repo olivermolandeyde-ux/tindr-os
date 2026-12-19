@@ -29,8 +29,8 @@ use zelqa_sched::{
     KILL_UNDEFINED, OP_AS, OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B, OP_COPY,
     OP_COPY_B, OP_DENIED, OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD, OP_KEEP_BUSY,
     OP_KEEP_DENY, OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_PING, OP_PONG, OP_WAKE,
-    OP_XFER_A, OP_XFER_B, SYS_APP_LIST, SYS_APP_START, SYS_APP_STOP, SYS_CALL, SYS_CLOSE,
-    SYS_CMDLINE, SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN,
+    OP_XFER_A, OP_XFER_B, SYS_APP_LIST, SYS_APP_START, SYS_APP_STOP, SYS_APP_UNINSTALL, SYS_CALL,
+    SYS_CLOSE, SYS_CMDLINE, SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN,
     SYS_DMA_ALLOC, SYS_FILE_PICK, SYS_FILE_READ, SYS_FILE_REVOKE, SYS_FILE_WRITE, SYS_FS_CLOSE,
     SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH, SYS_FS_REMOVE,
     SYS_FS_RENAME, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE, SYS_HEAP_GROW,
@@ -242,6 +242,7 @@ struct Score {
     fs_ok: bool,
     unix_ok: bool,
     system_ok: bool,
+    uninstall_ok: bool,
     install_format: bool,
     install_first: bool,
     install_update: bool,
@@ -353,6 +354,8 @@ enum Phase {
     NetStress,
     /// M14: signed app packages, sandbox rights and picked files.
     AppTest,
+    /// M16 T8: uninstall leaves zero files, and no telemetry or account exists.
+    Uninstall,
     /// M14: `SYS_RANDOM` returns fresh bytes.
     Rng,
     /// M14: user-observed ELF, stack and heap addresses differ between spawns.
@@ -581,6 +584,7 @@ impl World {
                 fs_ok: false,
                 unix_ok: false,
                 system_ok: false,
+                uninstall_ok: false,
                 install_format: false,
                 install_first: false,
                 install_update: false,
@@ -2105,6 +2109,12 @@ pub fn setup_system_test() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::SystemTest, "system/systemtest.elf")
 }
 
+/// M16 T8: a clean RAM volume and the uninstall acceptance program.
+pub fn setup_uninstall_test() -> Result<Born, &'static str> {
+    crate::unix::reset().map_err(|_| "unix volume format failed")?;
+    setup_initrd_task(Phase::Uninstall, "system/uninstall.elf")
+}
+
 /// M14 T3/T4: the non-sandboxed app harness, the RAM notes used by the file
 /// picker tests, and a registered `echo` gate for the registry permission test.
 pub fn setup_app_test() -> Result<Born, &'static str> {
@@ -2607,6 +2617,9 @@ pub fn observe_write(text: &str) {
     if line == "app-bad" || (line.starts_with("app-") && line.ends_with("-bad")) {
         w.score.bad = true;
     }
+    if line == "uninstall-bad" {
+        w.score.bad = true;
+    }
     match line {
         "c-ok" => w.score.m6.c_ok = true,
         "rust-ok" => w.score.m6.rust_ok = true,
@@ -2623,6 +2636,7 @@ pub fn observe_write(text: &str) {
         "unix-ok" => w.score.unix_ok = true,
         "system-ok" => w.score.system_ok = true,
         "system-bad" => w.score.bad = true,
+        "uninstall-ok" => w.score.uninstall_ok = true,
         "install-format-ok" => w.score.install_format = true,
         "install-first-ok" => w.score.install_first = true,
         "install-update-ok" => w.score.install_update = true,
@@ -2793,6 +2807,7 @@ pub fn poll() -> Option<bool> {
                 && !w.score.bad
         }
         Phase::SystemTest => w.score.system_ok && !w.score.bad,
+        Phase::Uninstall => w.score.uninstall_ok && !w.score.bad,
         Phase::InstallTest => {
             w.score.install_format
                 && w.score.install_first
@@ -3250,6 +3265,7 @@ fn dispatch(
                 | SYS_SPAWN_CMD
                 | SYS_APP_START
                 | SYS_APP_STOP
+                | SYS_APP_UNINSTALL
                 | SYS_NET_OPEN
                 | SYS_FS_MKDIR
                 | SYS_FS_REMOVE
@@ -3275,6 +3291,7 @@ fn dispatch(
                 | SYS_NET_RX
                 | SYS_NET_TX
                 | SYS_APP_START
+                | SYS_APP_UNINSTALL
                 | SYS_DMA_ALLOC
                 | SYS_SYSTEM_SET
         );
@@ -3289,6 +3306,7 @@ fn dispatch(
         SYS_APP_LIST => sys_app_list(world, a0, a1, a2),
         SYS_APP_START => return sys_app_start(world, task, a0, a1, a2, a3),
         SYS_APP_STOP => sys_app_stop(world, task, a0),
+        SYS_APP_UNINSTALL => sys_app_uninstall(world, task, a0, a1),
         SYS_FILE_PICK => sys_file_pick(world, task, a0, a1, a2, a3),
         SYS_FILE_REVOKE => sys_file_revoke(world, task, a0, a1),
         SYS_FILE_READ => sys_file_read(world, task, a0, a1, a2, a3),
@@ -3935,6 +3953,48 @@ fn sys_app_stop(world: &mut World, task: u32, target: u64) -> u64 {
     world.tasks[tid as usize].stop_requested = true;
     STOP_PENDING.store(true, Ordering::Release);
     0
+}
+
+/// `SYS_APP_UNINSTALL`: removes the app's data directory `/apps/<name>`,
+/// including every file below it, and returns 0. Only a non-sandboxed caller
+/// may uninstall, and a running app with that name must stop first (M16 T8).
+fn sys_app_uninstall(world: &mut World, task: u32, name_ptr: u64, name_len: u64) -> u64 {
+    if is_sandboxed(world, task) {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    if name_len == 0 {
+        return ERR_DENIED;
+    }
+    let (raw, n) = match user_str(name_ptr, name_len) {
+        Ok(v) => v,
+        Err(rc) => return rc,
+    };
+    let Ok(name) = core::str::from_utf8(&raw[..n]) else {
+        return ERR_FAULT;
+    };
+    let valid = !name.is_empty()
+        && name.len() <= 48
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    if !valid {
+        return ERR_DENIED;
+    }
+    if world
+        .tasks
+        .iter()
+        .any(|t| t.live && t.sandbox.is_some() && t.name == name)
+    {
+        return ERR_BUSY;
+    }
+    let mut dir = String::from("/apps/");
+    dir.push_str(name);
+    match crate::unix::remove_tree(&dir) {
+        Ok(_) => 0,
+        Err(rc) => rc,
+    }
 }
 
 /// `SYS_FILE_PICK`: with a non-zero target, a non-sandboxed picker grants a
@@ -4854,6 +4914,7 @@ fn sys_reply(
                 median,
                 world.score.bench_max_ns
             );
+            crate::kprintln!("ZELQA-METRIC ipc_roundtrip_ns {median}");
         }
     }
     push_wake(wakes, nw, caller);

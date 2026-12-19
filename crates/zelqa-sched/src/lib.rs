@@ -126,6 +126,8 @@ pub const SYS_FILE_WRITE: u64 = 61;
 pub const SYS_RANDOM: u64 = 62;
 /// M15: install the read-only `/system` view from a ZELSYS1 slot (Hearth).
 pub const SYS_SYSTEM_SET: u64 = 63;
+/// M16 T8: non-sandboxed uninstall of an app's data directory.
+pub const SYS_APP_UNINSTALL: u64 = 64;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -292,6 +294,7 @@ pub enum Syscall {
     FileWrite,
     Random,
     SystemSet,
+    AppUninstall,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -360,6 +363,7 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_FILE_WRITE => Some(Syscall::FileWrite),
         SYS_RANDOM => Some(Syscall::Random),
         SYS_SYSTEM_SET => Some(Syscall::SystemSet),
+        SYS_APP_UNINSTALL => Some(Syscall::AppUninstall),
         _ => None,
     }
 }

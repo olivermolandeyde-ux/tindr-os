@@ -175,6 +175,8 @@ struct Sched {
 enum TestKind {
     Weaves,
     WeaveCrash,
+    /// Seven Weaves fault at once while one survivor keeps running (M16 T8).
+    CrashStorm,
     Syscalls,
     /// Two looping Weaves with different priorities (M5 T2).
     Prio,
@@ -756,6 +758,25 @@ pub fn test_weave_crash() -> Result<(), &'static str> {
     run_test(TestKind::WeaveCrash)
 }
 
+/// Every free Weave slot faults at once (undefined instruction and page fault),
+/// while one survivor keeps writing. Kills must match the storm exactly and the
+/// survivor must run again after the last kill (M16 T8).
+pub fn test_crash_storm() -> Result<(), &'static str> {
+    init()?;
+    spawn_loop(crate::userprog::NAMES[0])?;
+    for i in 0..CRASH_STORM_KILLS {
+        if i % 2 == 0 {
+            spawn_crash()?;
+        } else {
+            spawn_fault()?;
+        }
+    }
+    run_test(TestKind::CrashStorm)
+}
+
+/// Number of faulting Weaves in the crash storm: every slot except the survivor.
+const CRASH_STORM_KILLS: u32 = (zelqa_sched::MAX_WEAVES - 1) as u32;
+
 /// One looping Weave, the probe and the yielder: an unknown syscall number returns the
 /// error value to user mode, a Weave that calls `exit` never runs again while the others
 /// do, and every `yield` hands the CPU to another Weave before the yielder runs again.
@@ -903,6 +924,17 @@ fn fail_reason() -> &'static str {
                 "a Weave that did not fault was killed"
             } else {
                 "not every other Weave kept running after the crashes"
+            }
+        }
+        Some(TestKind::CrashStorm) => {
+            if g.kills != CRASH_STORM_KILLS {
+                "the crash storm did not kill exactly one Weave per fault"
+            } else if !g.killed_undefined || !g.killed_page_fault {
+                "the storm did not cover both undefined instructions and page faults"
+            } else if g.after_kill & 1 == 0 {
+                "the surviving Weave did not run again after the last crash"
+            } else {
+                "a faulting Weave stayed alive after the crash storm"
             }
         }
         Some(TestKind::Syscalls) => {
@@ -1437,6 +1469,21 @@ fn test_done() -> Option<bool> {
                 && dead == 2
                 && g.after_kill == ALL_LOOPERS;
             if after_kill {
+                return Some(true);
+            }
+            if elapsed >= TEST_TICKS {
+                return Some(false);
+            }
+            None
+        }
+        TestKind::CrashStorm => {
+            let dead = g.weaves.iter().filter(|w| w.state == State::Dead).count();
+            let ok = g.killed_undefined
+                && g.killed_page_fault
+                && g.kills == CRASH_STORM_KILLS
+                && dead == CRASH_STORM_KILLS as usize
+                && g.after_kill == 1;
+            if ok {
                 return Some(true);
             }
             if elapsed >= TEST_TICKS {
@@ -2118,6 +2165,15 @@ pub fn test_system() -> Result<(), &'static str> {
 pub fn test_app() -> Result<(), &'static str> {
     init()?;
     let born = crate::ipc::setup_app_test()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// M16 T8: uninstall leaves zero files behind and the system carries no
+/// telemetry, ads or account services.
+pub fn test_uninstall() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_uninstall_test()?;
     spawn_born(&born)?;
     run_test(TestKind::M6)
 }

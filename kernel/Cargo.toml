@@ -36,6 +36,7 @@ zelqa-net = { path = "../crates/zelqa-net" }
 zelqa-package = { path = "../crates/zelqa-package" }
 zelqa-rng = { path = "../crates/zelqa-rng" }
 zelqa-update = { path = "../crates/zelqa-update" }
+zelqa-search = { path = "../crates/zelqa-search" }
 
 [build-dependencies]
 zelqa-initrd = { path = "../crates/zelqa-initrd" }

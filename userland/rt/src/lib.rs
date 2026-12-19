@@ -74,6 +74,7 @@ pub const SYS_FILE_READ: u64 = 60;
 pub const SYS_FILE_WRITE: u64 = 61;
 pub const SYS_RANDOM: u64 = 62;
 pub const SYS_SYSTEM_SET: u64 = 63;
+pub const SYS_APP_UNINSTALL: u64 = 64;
 pub const ERR_BAD_HANDLE: u64 = u64::MAX - 3;
 pub const ERR_NOMEM: u64 = u64::MAX - 4;
 pub const ERR_BUSY: u64 = u64::MAX - 5;
@@ -162,6 +163,17 @@ pub fn app_start(name: &str, supervisor: u64, arg0: u64) -> u64 {
 /// Requests that a running app Task stops at its next syscall.
 pub fn app_stop(task: u64) -> u64 {
     syscall(SYS_APP_STOP, task, 0, 0, 0)
+}
+
+/// Removes every file and directory of an installed app (M16 T8).
+pub fn app_uninstall(name: &str) -> u64 {
+    syscall(
+        SYS_APP_UNINSTALL,
+        name.as_ptr() as u64,
+        name.len() as u64,
+        0,
+        0,
+    )
 }
 
 /// Collects the next file grant the picker queued for this app (`ERR_AGAIN` if none).

@@ -171,6 +171,51 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "boot-bench",
+        payload: Payload::Zelqa {
+            cmdline: "test=boot-bench",
+        },
+        base_timeout_secs: 40,
+        // Cold boot to the desktop: the screen must match the desktop golden.
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "mem-bench",
+        payload: Payload::Zelqa {
+            cmdline: "test=mem-bench",
+        },
+        base_timeout_secs: 40,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "app-frame-bench",
+        payload: Payload::Zelqa {
+            cmdline: "test=app-frame-bench",
+        },
+        base_timeout_secs: 40,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "search-bench",
+        payload: Payload::Zelqa {
+            cmdline: "test=search-bench",
+        },
+        base_timeout_secs: 60,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "panic",
         payload: Payload::Zelqa {
             cmdline: "test=panic",
@@ -330,6 +375,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "crash-storm",
+        payload: Payload::Zelqa {
+            cmdline: "test=crash-storm",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "syscalls",
         payload: Payload::Zelqa {
             cmdline: "test=syscalls",
@@ -473,6 +529,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "fs-crash",
+        payload: Payload::Zelqa {
+            cmdline: "test=fs-crash",
+        },
+        base_timeout_secs: 120,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "unix",
         payload: Payload::Zelqa {
             cmdline: "test=unix",
@@ -566,6 +633,17 @@ const QEMU_TESTS: &[QemuTest] = &[
             cmdline: "test=app-test",
         },
         base_timeout_secs: 120,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "uninstall",
+        payload: Payload::Zelqa {
+            cmdline: "test=uninstall",
+        },
+        base_timeout_secs: 60,
         screen: false,
         golden: false,
         only: None,
@@ -963,27 +1041,229 @@ const QEMU_TESTS: &[QemuTest] = &[
 pub const GOLDEN_CHANNEL_TOLERANCE: u8 = 0;
 pub const GOLDEN_MAX_DIFF_PERMILLE: usize = 0;
 
-/// Regression limit for the guest `gfx-bench` mean frame time, in microseconds.
-/// A frame draws the whole vector showcase, composites and presents it. TCG
-/// limits are measured on this host (D77); hardware limits leave ample headroom
-/// for the same software path on a real CPU.
-pub fn gfx_frame_limit_us(a: Arch, accel: arch::Accel) -> u64 {
+/// Where a benchmark value comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MetricSource {
+    /// A guest line `ZELQA-METRIC <name> <value>`.
+    Guest(&'static str),
+    /// Wall time from QEMU start to the test's PASS line, in whole milliseconds.
+    ElapsedMs,
+}
+
+/// One measured metric: its name in `build/bench.json`, the QEMU test that
+/// produces it, its unit, its source and the limits (M16 T1/T9). Hardware
+/// limits are the promises in `AGENTS.md` part 7; TCG limits are measured on
+/// this host (D77) and the results are marked "estimert".
+#[derive(Debug, Clone, Copy)]
+pub struct MetricSpec {
+    pub name: &'static str,
+    pub test: &'static str,
+    pub unit: &'static str,
+    pub source: MetricSource,
+    pub hw_limit: u64,
+    pub tcg_x86_limit: u64,
+    pub tcg_arm_limit: u64,
+}
+
+pub const BENCH_METRICS: &[MetricSpec] = &[
+    MetricSpec {
+        name: "boot_to_desktop_ms",
+        test: "boot-bench",
+        unit: "ms",
+        source: MetricSource::ElapsedMs,
+        hw_limit: 3_000,
+        tcg_x86_limit: 30_000,
+        tcg_arm_limit: 30_000,
+    },
+    MetricSpec {
+        name: "mem_desktop_kib",
+        test: "mem-bench",
+        unit: "KiB",
+        source: MetricSource::Guest("mem_desktop_kib"),
+        hw_limit: 153_600,
+        tcg_x86_limit: 153_600,
+        tcg_arm_limit: 153_600,
+    },
+    MetricSpec {
+        name: "app_first_frame_us",
+        test: "app-frame-bench",
+        unit: "us",
+        source: MetricSource::Guest("app_first_frame_us"),
+        hw_limit: 100_000,
+        tcg_x86_limit: 5_000_000,
+        tcg_arm_limit: 6_000_000,
+    },
+    MetricSpec {
+        name: "gfx_frame_us",
+        test: "gfx-bench",
+        unit: "us",
+        source: MetricSource::Guest("gfx_frame_us"),
+        hw_limit: 16_600,
+        tcg_x86_limit: 12_000_000,
+        tcg_arm_limit: 8_000_000,
+    },
+    MetricSpec {
+        name: "gfx_p99_us",
+        test: "gfx-bench",
+        unit: "us",
+        source: MetricSource::Guest("gfx_p99_us"),
+        hw_limit: 16_600,
+        tcg_x86_limit: 15_000_000,
+        tcg_arm_limit: 10_000_000,
+    },
+    MetricSpec {
+        name: "search_query_us",
+        test: "search-bench",
+        unit: "us",
+        source: MetricSource::Guest("search_query_us"),
+        hw_limit: 50_000,
+        tcg_x86_limit: 50_000,
+        tcg_arm_limit: 50_000,
+    },
+    MetricSpec {
+        name: "ipc_roundtrip_ns",
+        test: "ipc-bench",
+        unit: "ns",
+        source: MetricSource::Guest("ipc_roundtrip_ns"),
+        hw_limit: 200_000,
+        tcg_x86_limit: 200_000,
+        tcg_arm_limit: 200_000,
+    },
+    MetricSpec {
+        name: "boot_to_pass",
+        test: "boot",
+        unit: "ms",
+        source: MetricSource::ElapsedMs,
+        hw_limit: 10_000,
+        tcg_x86_limit: 15_000,
+        tcg_arm_limit: 20_000,
+    },
+    MetricSpec {
+        name: "kernel_boot_to_pass",
+        test: "kernel-boot",
+        unit: "ms",
+        source: MetricSource::ElapsedMs,
+        hw_limit: 8_000,
+        tcg_x86_limit: 25_000,
+        tcg_arm_limit: 30_000,
+    },
+];
+
+/// The limit for a metric on one architecture and accelerator.
+pub fn metric_limit(spec: &MetricSpec, a: Arch, accel: arch::Accel) -> u64 {
     if accel.is_hardware() {
-        if a == Arch::X86_64 { 200_000 } else { 300_000 }
+        spec.hw_limit
     } else if a == Arch::X86_64 {
-        12_000_000
+        spec.tcg_x86_limit
     } else {
-        8_000_000
+        spec.tcg_arm_limit
     }
 }
 
-/// Extracts the `ZELQA-METRIC gfx_frame_us <n>` line from a guest log.
-fn gfx_frame_us(log: &[String]) -> Option<u64> {
+/// Extracts one `ZELQA-METRIC <name> <value>` value from a guest log.
+fn metric_value(log: &[String], name: &str) -> Option<u64> {
+    let prefix = format!("ZELQA-METRIC {name} ");
     log.iter().find_map(|line| {
         line.trim()
-            .strip_prefix("ZELQA-METRIC gfx_frame_us ")
+            .strip_prefix(&prefix)
             .and_then(|v| v.trim().parse().ok())
     })
+}
+
+/// True when `median` is more than 10 % above `baseline` (M16 T9).
+pub fn is_regression(median: u64, baseline: u64) -> bool {
+    if baseline == 0 {
+        return median > 0;
+    }
+    median.saturating_mul(10) > baseline.saturating_mul(11)
+}
+
+/// One saved baseline value in `docs/bench-baseline.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaselineEntry {
+    pub metric: String,
+    pub unit: String,
+    pub arch: String,
+    pub accel: String,
+    pub value: u64,
+}
+
+fn json_string_field(line: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\": \"");
+    let start = line.find(&pat)? + pat.len();
+    let rest = &line[start..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+fn json_number_field(line: &str, key: &str) -> Option<u64> {
+    let pat = format!("\"{key}\": ");
+    let start = line.find(&pat)? + pat.len();
+    let rest = &line[start..];
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    rest[..end].parse().ok()
+}
+
+/// Parses `docs/bench-baseline.json`: one flat object per line inside the
+/// `baseline` array. Any object line missing a field is an error.
+fn parse_baseline(text: &str) -> Result<Vec<BaselineEntry>, String> {
+    let mut out = Vec::new();
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if !line.starts_with('{') || !line.contains("\"metric\":") {
+            continue;
+        }
+        let field = |key: &str| {
+            json_string_field(line, key)
+                .ok_or_else(|| format!("baseline line {} has no {key}", i + 1))
+        };
+        out.push(BaselineEntry {
+            metric: field("metric")?,
+            unit: field("unit")?,
+            arch: field("arch")?,
+            accel: field("accel")?,
+            value: json_number_field(line, "value")
+                .ok_or_else(|| format!("baseline line {} has no numeric value", i + 1))?,
+        });
+    }
+    Ok(out)
+}
+
+fn format_baseline(entries: &[BaselineEntry]) -> String {
+    let mut sorted = entries.to_vec();
+    sorted.sort_by(|a, b| (&a.metric, &a.arch, &a.accel).cmp(&(&b.metric, &b.arch, &b.accel)));
+    let rows: Vec<String> = sorted
+        .iter()
+        .map(|e| {
+            format!(
+                "    {{\"metric\": \"{}\", \"unit\": \"{}\", \"arch\": \"{}\", \"accel\": \"{}\", \"value\": {}}}",
+                e.metric, e.unit, e.arch, e.accel, e.value
+            )
+        })
+        .collect();
+    format!(
+        "{{\n  \"schema\": 1,\n  \"baseline\": [\n{}\n  ]\n}}\n",
+        rows.join(",\n")
+    )
+}
+
+/// Replaces the entries measured in this run and keeps other architectures
+/// and accelerators, so a TCG host never erases hardware numbers.
+fn merge_baseline(existing: &[BaselineEntry], measured: &[BaselineEntry]) -> Vec<BaselineEntry> {
+    let mut out: Vec<BaselineEntry> = existing
+        .iter()
+        .filter(|e| {
+            !measured
+                .iter()
+                .any(|m| m.metric == e.metric && m.arch == e.arch && m.accel == e.accel)
+        })
+        .cloned()
+        .collect();
+    out.extend(measured.iter().cloned());
+    out.sort_by(|a, b| (&a.metric, &a.arch, &a.accel).cmp(&(&b.metric, &b.arch, &b.accel)));
+    out
 }
 
 /// Host packages: linted and unit-tested on the build machine.
@@ -1016,6 +1296,7 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-alloc",
     "zelqa-pci",
     "zelqa-virtio",
+    "zelqa-search",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.
@@ -1042,14 +1323,24 @@ fn main() -> ExitCode {
             let minutes = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(30);
             fuzz_soak(minutes)
         }
-        Some("bench") => refuse_bless("bench")
-            .and_then(|_| strict_accel())
-            .and_then(|_| bench()),
+        Some("bench") => {
+            let update = match args.get(1).map(String::as_str) {
+                None => Ok(false),
+                Some("--update-baseline") => Ok(true),
+                Some(other) => Err(format!(
+                    "unknown bench option {other:?}; usage: cargo xtask bench [--update-baseline]"
+                )),
+            };
+            update
+                .and_then(|u| refuse_bless("bench").map(|_| u))
+                .and_then(|u| strict_accel().map(|_| u))
+                .and_then(bench)
+        }
         Some("ci") => refuse_bless("ci")
             .and_then(|_| strict_accel())
             .and_then(|_| check())
             .and_then(|_| test(&ALL, None))
-            .and_then(|_| bench()),
+            .and_then(|_| bench(false)),
         _ => Err(usage()),
     };
     match result {
@@ -1484,6 +1775,7 @@ fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
         Payload::SystemImage { .. } => "boot-screen",
         _ if t.name == "gfx-bench" => "gfx",
+        _ if t.name == "boot-bench" => "desktop",
         _ => t.name,
     }
 }
@@ -1651,24 +1943,33 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         }
     }
     if t.name == "gfx-bench" && outcome.passed && enforce_gfx_limit {
-        let limit = gfx_frame_limit_us(a, launch.accel);
-        match gfx_frame_us(&outcome.log) {
-            Some(us) if us <= limit => {}
-            Some(us) => {
-                outcome.passed = false;
-                outcome.summary = format!(
-                    "FAIL [{}, {}]: gfx frame time {us} us exceeds the {limit} us limit",
-                    a.name(),
-                    launch.accel.name()
-                );
-            }
-            None => {
-                outcome.passed = false;
-                outcome.summary = format!(
-                    "FAIL [{}, {}]: missing ZELQA-METRIC gfx_frame_us",
-                    a.name(),
-                    launch.accel.name()
-                );
+        // M16 T6: both the median and the p99 frame time must be under the limit.
+        for name in ["gfx_frame_us", "gfx_p99_us"] {
+            let spec = BENCH_METRICS
+                .iter()
+                .find(|s| s.name == name)
+                .ok_or("gfx metric missing from the catalog")?;
+            let limit = metric_limit(spec, a, launch.accel);
+            match metric_value(&outcome.log, name) {
+                Some(us) if us <= limit => {}
+                Some(us) => {
+                    outcome.passed = false;
+                    outcome.summary = format!(
+                        "FAIL [{}, {}]: {name} {us} us exceeds the {limit} us limit",
+                        a.name(),
+                        launch.accel.name()
+                    );
+                    break;
+                }
+                None => {
+                    outcome.passed = false;
+                    outcome.summary = format!(
+                        "FAIL [{}, {}]: missing ZELQA-METRIC {name}",
+                        a.name(),
+                        launch.accel.name()
+                    );
+                    break;
+                }
             }
         }
     }
@@ -2155,33 +2456,37 @@ fn run_qemu(arches: &[Arch], name: Option<&str>) -> Result<(), String> {
     qemu::run_interactive(&launch, Duration::from_secs(limit))
 }
 
-/// `just bench`: boot time per architecture (median of runs), from QEMU start to the PASS
-/// line: `boot_to_pass` boots the M0 UEFI app (firmware cost alone), `kernel_boot_to_pass`
-/// the real system (firmware + zelqa-boot + kernel, `test=kernel-boot`).
-/// Numbers from emulation (TCG) are marked "estimert" per the setup rules.
-fn bench() -> Result<(), String> {
+/// `just bench` (M16 T1/T9): measures every metric in [`BENCH_METRICS`] on both
+/// architectures (median of three runs), enforces its limit, compares with
+/// `docs/bench-baseline.json` (more than 10 % worse fails) and writes
+/// `build/bench.json`. With `update_baseline` the baseline is rewritten only
+/// after every limit and regression check passed.
+fn bench(update_baseline: bool) -> Result<(), String> {
     const RUNS: usize = 3;
-    const BENCHES: &[(&str, &str)] = &[
-        ("boot_to_pass", "boot"),
-        ("kernel_boot_to_pass", "kernel-boot"),
-    ];
-    let mut rows = Vec::new();
-    for (bench_name, test_name) in BENCHES {
+    let mut measured: Vec<(usize, Arch, arch::Accel, u64, &'static str)> = Vec::new();
+    for spec_i in 0..BENCH_METRICS.len() {
+        let first = &BENCH_METRICS[spec_i];
+        if BENCH_METRICS[..spec_i].iter().any(|s| s.test == first.test) {
+            continue;
+        }
         let t = QEMU_TESTS
             .iter()
-            .find(|t| t.name == *test_name)
-            .ok_or("bench test missing")?;
+            .find(|t| t.name == first.test)
+            .ok_or_else(|| format!("bench test {} missing", first.test))?;
+        let specs_for_test: Vec<usize> = (0..BENCH_METRICS.len())
+            .filter(|&i| BENCH_METRICS[i].test == first.test)
+            .collect();
         for a in ALL {
-            let mut times = Vec::new();
-            let mut used = Vec::new();
+            let mut runs: Vec<(arch::Accel, u64, Vec<String>)> = Vec::new();
             for _ in 0..RUNS {
-                let o = run_one(a, t)?;
+                let o = run_one_impl(a, t, false)?;
                 if !o.passed {
                     return Err(format!("bench run failed: {}", o.summary));
                 }
-                used.push(o.accel.ok_or("bench run did not report its accelerator")?);
-                times.push(o.elapsed.as_secs_f64());
+                let accel = o.accel.ok_or("bench run did not report its accelerator")?;
+                runs.push((accel, o.elapsed.as_millis() as u64, o.log));
             }
+            let used: Vec<arch::Accel> = runs.iter().map(|r| r.0).collect();
             let (accel, note) = bench_label(&used)?;
             if !accel.is_hardware() && a.expects_hardware_accel() {
                 return Err(format!(
@@ -2190,71 +2495,119 @@ fn bench() -> Result<(), String> {
                     arch::KVM_HINT
                 ));
             }
-            times.sort_by(f64::total_cmp);
-            let median = times[RUNS / 2];
-            println!(
-                "bench {bench_name:<20} {:<8} accel={:<4} median={median:.2}s runs={:?} ({note})",
-                a.name(),
-                accel.name(),
-                times.iter().map(|t| format!("{t:.2}")).collect::<Vec<_>>()
-            );
-            rows.push(format!(
-                "    {{\"benchmark\": \"{bench_name}\", \"arch\": \"{}\", \"accel\": \"{}\", \"median_s\": {median:.3}, \"note\": \"{note}\"}}",
-                a.name(),
-                accel.name(),
-            ));
+            for &si in &specs_for_test {
+                let spec = &BENCH_METRICS[si];
+                let mut values = Vec::new();
+                for (_, ms, log) in &runs {
+                    let v = match spec.source {
+                        MetricSource::ElapsedMs => *ms,
+                        MetricSource::Guest(name) => metric_value(log, name).ok_or_else(|| {
+                            format!("{} reported no ZELQA-METRIC {name}", spec.test)
+                        })?,
+                    };
+                    values.push(v);
+                }
+                values.sort_unstable();
+                let median = values[RUNS / 2];
+                let limit = metric_limit(spec, a, accel);
+                if median > limit {
+                    return Err(format!(
+                        "{} for {} median {median} {} exceeds the {limit} {} limit",
+                        spec.name,
+                        a.name(),
+                        spec.unit,
+                        spec.unit
+                    ));
+                }
+                println!(
+                    "bench {:<22} {:<8} accel={:<4} median={median} {} limit={limit} {} runs={values:?} ({note})",
+                    spec.name,
+                    a.name(),
+                    accel.name(),
+                    spec.unit,
+                    spec.unit
+                );
+                measured.push((si, a, accel, median, note));
+            }
         }
     }
-    // Image/frame time from `gfx-bench`, with the same median-of-runs and a
-    // hard regression limit (`GFX_FRAME_LIMIT_US`).
-    let gfx_t = QEMU_TESTS
-        .iter()
-        .find(|t| t.name == "gfx-bench")
-        .ok_or("gfx-bench test missing")?;
-    for a in ALL {
-        let mut times = Vec::new();
-        let mut used = Vec::new();
-        for _ in 0..RUNS {
-            let o = run_one_impl(a, gfx_t, false)?;
-            if !o.passed {
-                return Err(format!("gfx-bench run failed: {}", o.summary));
-            }
-            used.push(
-                o.accel
-                    .ok_or("gfx-bench run did not report its accelerator")?,
-            );
-            times.push(gfx_frame_us(&o.log).ok_or("gfx-bench reported no frame metric")?);
-        }
-        let (accel, note) = bench_label(&used)?;
-        let limit = gfx_frame_limit_us(a, accel);
-        times.sort_unstable();
-        let median = times[RUNS / 2];
-        if median > limit {
-            return Err(format!(
-                "gfx-bench for {} median {median} us exceeds the {limit} us limit",
-                a.name()
+    let baseline_path = repo_root().join("docs/bench-baseline.json");
+    let baseline = if baseline_path.is_file() {
+        parse_baseline(
+            &std::fs::read_to_string(&baseline_path)
+                .map_err(|e| format!("read {}: {e}", baseline_path.display()))?,
+        )?
+    } else {
+        Vec::new()
+    };
+    let mut rows = Vec::new();
+    let mut regressions = Vec::new();
+    let mut new_entries = Vec::new();
+    for &(si, a, accel, median, note) in &measured {
+        let spec = &BENCH_METRICS[si];
+        let limit = metric_limit(spec, a, accel);
+        let saved = baseline
+            .iter()
+            .find(|b| b.metric == spec.name && b.arch == a.name() && b.accel == accel.name());
+        let baseline_value = saved.map(|b| b.value);
+        if let Some(b) = saved
+            && is_regression(median, b.value)
+        {
+            regressions.push(format!(
+                "{} [{} {}]: median {median} {} is more than 10 % above baseline {} {}",
+                spec.name,
+                a.name(),
+                accel.name(),
+                spec.unit,
+                b.value,
+                b.unit
             ));
         }
-        println!(
-            "bench {:<20} {:<8} accel={:<4} median={median}us limit={limit}us runs={:?} ({note})",
-            "gfx_frame_us",
-            a.name(),
-            accel.name(),
-            times
-        );
+        if saved.is_none() {
+            println!(
+                "bench {} [{} {}]: no baseline entry yet",
+                spec.name,
+                a.name(),
+                accel.name()
+            );
+        }
+        let ratio = baseline_value.and_then(|b| median.saturating_mul(1000).checked_div(b));
         rows.push(format!(
-            "    {{\"benchmark\": \"gfx_frame_us\", \"unit\": \"us\", \"arch\": \"{}\", \"accel\": \"{}\", \"median_us\": {median}, \"limit_us\": {limit}, \"note\": \"{note}\"}}",
+            "    {{\"metric\": \"{}\", \"unit\": \"{}\", \"arch\": \"{}\", \"accel\": \"{}\", \"median\": {median}, \"limit\": {limit}, \"baseline\": {}, \"vs_baseline_permille\": {}, \"note\": \"{note}\"}}",
+            spec.name,
+            spec.unit,
             a.name(),
             accel.name(),
+            baseline_value.map_or("null".to_string(), |v| v.to_string()),
+            ratio.map_or("null".to_string(), |v| v.to_string()),
         ));
+        new_entries.push(BaselineEntry {
+            metric: spec.name.to_string(),
+            unit: spec.unit.to_string(),
+            arch: a.name().to_string(),
+            accel: accel.name().to_string(),
+            value: median,
+        });
     }
     let report = format!(
-        "{{\n  \"unit\": \"seconds\",\n  \"results\": [\n{}\n  ]\n}}\n",
+        "{{\n  \"schema\": 1,\n  \"results\": [\n{}\n  ]\n}}\n",
         rows.join(",\n")
     );
     let out = repo_root().join("build").join("bench.json");
     std::fs::write(&out, report).map_err(|e| e.to_string())?;
     println!("bench: wrote {}", out.display());
+    if !regressions.is_empty() {
+        return Err(format!(
+            "bench regression over 10 %:\n  {}",
+            regressions.join("\n  ")
+        ));
+    }
+    if update_baseline {
+        let merged = merge_baseline(&baseline, &new_entries);
+        std::fs::write(&baseline_path, format_baseline(&merged))
+            .map_err(|e| format!("write {}: {e}", baseline_path.display()))?;
+        println!("bench: updated {}", baseline_path.display());
+    }
     Ok(())
 }
 
@@ -2345,23 +2698,160 @@ mod tests {
     }
 
     #[test]
-    fn gfx_frame_metric_is_parsed_and_limited() {
+    fn metric_parser_reads_exact_names_and_ignores_garbage() {
         let log = vec![
-            "gfx-bench: frames=3 avg_us=1234 min_us=1000 max_us=1500".to_string(),
+            "gfx-bench: frames=12 median_us=1234 p99_us=1500".to_string(),
             "ZELQA-METRIC gfx_frame_us 1234".to_string(),
+            "ZELQA-METRIC gfx_p99_us 1500".to_string(),
+            "ZELQA-METRIC gfx_frame_us oops".to_string(),
         ];
-        assert_eq!(gfx_frame_us(&log), Some(1234));
-        assert_eq!(gfx_frame_us(&["no metric".to_string()]), None);
+        assert_eq!(metric_value(&log, "gfx_frame_us"), Some(1234));
+        assert_eq!(metric_value(&log, "gfx_p99_us"), Some(1500));
+        assert_eq!(metric_value(&log, "gfx_p99"), None);
         assert_eq!(
-            gfx_frame_us(&["ZELQA-METRIC gfx_frame_us oops".to_string()]),
+            metric_value(&["no metric".to_string()], "gfx_frame_us"),
             None
         );
-        for a in ALL {
-            let tcg = gfx_frame_limit_us(a, Accel::Tcg);
-            let hw = gfx_frame_limit_us(a, Accel::Kvm);
-            assert!(tcg > 0 && hw > 0);
-            assert!(tcg > hw, "TCG limit must leave emulation headroom");
+    }
+
+    #[test]
+    fn metric_catalog_covers_the_promises_with_limits() {
+        let names = [
+            "boot_to_desktop_ms",
+            "mem_desktop_kib",
+            "app_first_frame_us",
+            "gfx_frame_us",
+            "gfx_p99_us",
+            "search_query_us",
+        ];
+        for name in names {
+            let spec = BENCH_METRICS
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap_or_else(|| panic!("missing metric {name}"));
+            assert!(!spec.unit.is_empty(), "{name} has no unit");
+            assert!(spec.hw_limit > 0 && spec.tcg_x86_limit > 0 && spec.tcg_arm_limit > 0);
+            assert!(
+                QEMU_TESTS.iter().any(|t| t.name == spec.test),
+                "{name} names missing test {}",
+                spec.test
+            );
         }
+        for (i, a) in BENCH_METRICS.iter().enumerate() {
+            assert!(
+                !BENCH_METRICS[..i].iter().any(|b| b.name == a.name),
+                "duplicate metric {}",
+                a.name
+            );
+        }
+        let spec = |n: &str| BENCH_METRICS.iter().find(|s| s.name == n).unwrap();
+        assert_eq!(spec("boot_to_desktop_ms").hw_limit, 3_000);
+        assert_eq!(spec("mem_desktop_kib").hw_limit, 150 * 1024);
+        assert_eq!(spec("app_first_frame_us").hw_limit, 100_000);
+        assert_eq!(spec("gfx_p99_us").hw_limit, 16_600);
+        assert_eq!(spec("search_query_us").hw_limit, 50_000);
+        for a in ALL {
+            for accel in [Accel::Tcg, Accel::Kvm, Accel::Hvf] {
+                let search = metric_limit(spec("search_query_us"), a, accel);
+                assert_eq!(
+                    search, 50_000,
+                    "search must meet the promise even under {accel:?}"
+                );
+                let mem = metric_limit(spec("mem_desktop_kib"), a, accel);
+                assert!(mem <= 153_600);
+                let gfx = metric_limit(spec("gfx_frame_us"), a, accel);
+                let p99 = metric_limit(spec("gfx_p99_us"), a, accel);
+                assert!(gfx > 0 && p99 > 0);
+                let app = metric_limit(spec("app_first_frame_us"), a, accel);
+                if !accel.is_hardware() {
+                    assert!(app > spec("app_first_frame_us").hw_limit);
+                    assert!(gfx >= p99 / 2 && p99 > 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn regression_threshold_is_ten_percent() {
+        assert!(!is_regression(100, 100));
+        assert!(!is_regression(110, 100));
+        assert!(is_regression(111, 100));
+        assert!(!is_regression(1001, 1000));
+        assert!(is_regression(1101, 1000));
+        assert!(is_regression(1, 0));
+        assert!(!is_regression(0, 0));
+    }
+
+    #[test]
+    fn baseline_roundtrips_parses_errors_and_merges() {
+        let entries = vec![
+            BaselineEntry {
+                metric: "gfx_p99_us".into(),
+                unit: "us".into(),
+                arch: "aarch64".into(),
+                accel: "tcg".into(),
+                value: 3206951,
+            },
+            BaselineEntry {
+                metric: "boot_to_desktop_ms".into(),
+                unit: "ms".into(),
+                arch: "x86_64".into(),
+                accel: "tcg".into(),
+                value: 16667,
+            },
+        ];
+        let text = format_baseline(&entries);
+        let parsed = parse_baseline(&text).unwrap();
+        assert_eq!(parsed.len(), 2);
+        assert!(parsed.contains(&entries[0]));
+        assert!(parsed.contains(&entries[1]));
+        assert_eq!(format_baseline(&parsed), text);
+        let err = parse_baseline("{\"metric\": \"x\"}\n").unwrap_err();
+        assert!(err.contains("no unit"), "{err}");
+        let err = parse_baseline(
+            "{\"metric\": \"x\", \"unit\": \"ms\", \"arch\": \"x86_64\", \"accel\": \"tcg\", \"value\": oops}\n",
+        )
+        .unwrap_err();
+        assert!(err.contains("numeric value"), "{err}");
+        // A hardware host updating its numbers keeps TCG entries, and vice versa.
+        let measured = vec![BaselineEntry {
+            metric: "gfx_p99_us".into(),
+            unit: "us".into(),
+            arch: "x86_64".into(),
+            accel: "kvm".into(),
+            value: 9000,
+        }];
+        let merged = merge_baseline(&entries, &measured);
+        assert_eq!(merged.len(), 3);
+        assert!(
+            merged
+                .iter()
+                .any(|e| e.accel == "tcg" && e.arch == "aarch64")
+        );
+        assert!(
+            merged
+                .iter()
+                .any(|e| e.accel == "tcg" && e.arch == "x86_64")
+        );
+        assert!(merged.iter().any(|e| e.accel == "kvm" && e.value == 9000));
+        // Re-measuring an entry replaces it.
+        let again = vec![BaselineEntry {
+            metric: "boot_to_desktop_ms".into(),
+            unit: "ms".into(),
+            arch: "x86_64".into(),
+            accel: "tcg".into(),
+            value: 15000,
+        }];
+        let merged = merge_baseline(&merged, &again);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(
+            merged
+                .iter()
+                .find(|e| e.metric == "boot_to_desktop_ms")
+                .unwrap()
+                .value,
+            15000
+        );
     }
 
     #[test]

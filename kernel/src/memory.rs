@@ -53,6 +53,9 @@ struct MemorySystem {
 }
 
 static MEMORY: SpinLock<Option<MemorySystem>> = SpinLock::new(None);
+/// Memory outside the frame allocator's counting: the kernel image and the
+/// screen back buffer (both reserved before the allocator is built).
+static BASE_BYTES: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// The kernel's global allocator. Returns null until [`init`] succeeds.
 struct KernelAlloc;
@@ -89,6 +92,14 @@ pub fn stats() -> Option<Stats> {
 
 pub fn is_online() -> bool {
     MEMORY.lock().is_some()
+}
+
+/// Physical memory ZELQA uses: the kernel image, the screen back buffer and
+/// every frame the allocator has handed out (kernel heap, Tasks, drivers).
+/// Used by `mem-bench` (M16 T4) and the memory profiling view.
+pub fn footprint_bytes() -> u64 {
+    let frames = with_heap(|h| h.frames().used_frames()).unwrap_or(0);
+    BASE_BYTES.load(core::sync::atomic::Ordering::Acquire) + frames * FRAME_SIZE
 }
 
 /// Allocates one zeroed physical frame from the kernel's frame allocator.
@@ -269,6 +280,8 @@ pub fn init(
     unsafe { crate::arch::switch_to_identity_map(crate::log::serial_mmio_base())? };
 
     let heap = Heap::new(frames, IdentityMem);
+    let base = bi.kernel_image.size + back.map_or(0, |b| b.size);
+    BASE_BYTES.store(base, core::sync::atomic::Ordering::Release);
     *MEMORY.lock() = Some(MemorySystem { heap });
     // Keep this line stable: exact MiB counts belong in tests, not in the boot log
     // (the screen-log golden must not depend on the firmware's memory map).
