@@ -1193,3 +1193,14 @@
 - `docs/reports/m15.md` oppdatert med endelig runde, `docs/milestones/m15.md`
   T12 krysset av, `docs/STATE.md` satt til M16 som neste milepæl. M15 tagget
   lokalt som `m15` og gren `milestone-10` pushet.
+
+
+## 2026-12-19 M16-plan skrevet
+
+- `docs/milestones/m16.md` opprettet med mål, design og T1–T10 for ytelse:
+  målegrunnlag og `bench.json`, tickless kjerne, oppstart under 3 s, minne
+  under 150 MB, app-første-bilde under 100 ms, compositor p99 under 16,6 ms,
+  systemsøk under 50 ms med 100 000 filer, løfte 6–10, regresjonsvakt mot
+  `docs/bench-baseline.json` (over 10 % feiler `ci`) og rapport/vurdering.
+- `docs/STATE.md` og `docs/roadmap.md` oppdatert; ingen M16-kode er skrevet
+  ennå.

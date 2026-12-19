@@ -102,7 +102,7 @@ bevisene i `docs/reports/mN.md`, og den løpende statusen i `docs/STATE.md`.
 ### Fase 5 – Ytelse, maskinvare og media (planlagt)
 - **M16 Ytelse** – profilering og optimalisering til alle ti løftene i
   `AGENTS.md` del 7 er innfridd; tickless kjerne. Bevis: `just bench` innfrir
-  løftene; over 10 % regresjon feiler `just ci`. Status: planlagt.
+  løftene; over 10 % regresjon feiler `just ci`. Status: planlagt (plan i `docs/milestones/m16.md`).
 - **M17 Ekte maskinvare** – xHCI med USB-tastatur, -mus og -lagring, NVMe, AHCI,
   e1000e, HD Audio (alle testet mot QEMU-enheter), ACPI med AML-tolk,
   oppstartsbilder for HP-PC-en og VMware Fusion. Bevis: QEMU-test per driver;
