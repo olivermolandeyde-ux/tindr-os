@@ -1137,5 +1137,8 @@
   `build/zelqa-ab-<arch>.img`; host-test og `ab-image-boot` verifiserer at
   systembildet er under 300 MB og at A/B-disken starter med `/system` fra
   slot A. Alle nye tester PASS på x86-64 og AArch64 (TCG).
-- Neste: T12 `cargo xtask check`, full suite på begge arkitekturer, rapport
-  `docs/reports/m15.md` og uavhengig vurdering før tagg `m15`.
+- T12: `cargo xtask check` = `check: OK`; full suite `cargo xtask test all`
+  under TCG = **154/154 QEMU-testkjøringer PASS** (x86-64 76/76, AArch64
+  78/78, 0 FAIL); `cargo xtask image x86` og `arm` bygger ZELSYS1-bilde og
+  A/B-disk under 300 MB. Rapport `docs/reports/m15.md` skrevet. Neste:
+  uavhengig vurdering (D11) og tagg `m15`.
