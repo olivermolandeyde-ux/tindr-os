@@ -1536,6 +1536,10 @@ fn test_done() -> Option<bool> {
                 m == "app-test"
                     || m == "system-test"
                     || m == "install-test"
+                    || m.starts_with("update-")
+                    || m.starts_with("recovery-")
+                    || m == "install-boot"
+                    || m == "ab-boot"
                     || m == "syscall-fuzz"
                     || m.starts_with("net-")
             }) {
@@ -2311,6 +2315,37 @@ pub fn test_install() -> Result<(), &'static str> {
     init()?;
     let born = crate::ipc::setup_install_test()?;
     spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// M15 T6/T7: one-boot updater stages (fresh install, healthy update, broken
+/// update) and two-boot stages with Hearth boot selection.
+pub fn test_update_stage(phase: &str) -> Result<(), &'static str> {
+    init()?;
+    let born = match phase {
+        "update-install" => crate::ipc::setup_update_install()?,
+        "update-apply" => crate::ipc::setup_update_apply()?,
+        "update-break" => crate::ipc::setup_update_break()?,
+        "recovery-prepare" => crate::ipc::setup_recovery_prepare()?,
+        _ => return Err("unknown updater stage"),
+    };
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+pub fn test_update_probe(phase: &str) -> Result<(), &'static str> {
+    init()?;
+    let borns = match phase {
+        "update-confirm" => crate::ipc::setup_update_confirm()?,
+        "update-boot" => crate::ipc::setup_update_boot()?,
+        "recovery-test" => crate::ipc::setup_recovery_test()?,
+        "install-boot" => crate::ipc::setup_install_boot()?,
+        "ab-boot" => crate::ipc::setup_ab_boot()?,
+        _ => return Err("unknown update probe stage"),
+    };
+    for born in &borns {
+        spawn_born(born)?;
+    }
     run_test(TestKind::M6)
 }
 

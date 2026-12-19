@@ -107,6 +107,9 @@ fn run_test(attempt: u64, fs_mode: bool, ab_mode: bool) -> Result<bool, &'static
         }
         match setup(handle) {
             Ok(Some(mut ready)) => {
+                if !ab_mode && !fs_mode && ab::load_meta(&mut ready).is_ok() {
+                    return Ok(true);
+                }
                 if ab_mode {
                     if attempt == 0 {
                         ab::smoke(&mut ready)?;

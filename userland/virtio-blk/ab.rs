@@ -147,6 +147,42 @@ pub fn verify_slot(
     Ok(image.version())
 }
 
+/// True when the image stored in `slot` matches the metadata record and is a
+/// valid ZELSYS1 image. Used as the `on_boot` verification callback.
+pub fn slot_matches(ready: &mut Ready, slot: Slot, info: &zelqa_update::ab::SlotInfo) -> bool {
+    if info.image_len() == 0 {
+        return false;
+    }
+    let Ok(bytes) = read_slot(ready, slot, info.image_len()) else {
+        return false;
+    };
+    if sha256(&bytes) != info.image_sha256() {
+        return false;
+    }
+    match SystemImage::parse(&bytes) {
+        Ok(image) => {
+            image.version() == info.version() && image.build_id() == info.build_id()
+        }
+        Err(_) => false,
+    }
+}
+
+/// Commits updated metadata to the disk.
+pub fn commit_meta(ready: &mut Ready, meta: &mut AbMetadata) -> Result<(), &'static str> {
+    let mut disk = AbDisk { ready };
+    ab::commit(&mut disk, meta).map_err(|_| "A/B metadata commit failed")
+}
+
+/// Confirms the active Pending slot as Good and commits the change.
+pub fn confirm_meta(
+    ready: &mut Ready,
+    meta: &mut AbMetadata,
+    slot: Slot,
+) -> Result<(), &'static str> {
+    ab::confirm(meta, slot).map_err(|_| "A/B confirm failed")?;
+    commit_meta(ready, meta)
+}
+
 /// Builds a small deterministic ZELSYS1 image for install/update tests.
 pub fn sample_image(version: Version, build_id: u64) -> Result<Vec<u8>, &'static str> {
     let mut builder = SystemBuilder::new(version, build_id)

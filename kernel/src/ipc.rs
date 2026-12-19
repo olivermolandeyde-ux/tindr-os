@@ -38,7 +38,7 @@ use zelqa_sched::{
     SYS_NET_RX, SYS_NET_TX, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE,
     SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SOCK_BIND,
     SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND,
-    SYS_SPAWN, SYS_SPAWN_CMD, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
+    SYS_SPAWN, SYS_SPAWN_CMD, SYS_SYSTEM_SET, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
 };
 
 const MAX_TASKS: usize = 8;
@@ -246,6 +246,19 @@ struct Score {
     install_first: bool,
     install_update: bool,
     install_ok: bool,
+    update_install_ok: bool,
+    update_applied: bool,
+    update_confirm_ok: bool,
+    update_confirmed: bool,
+    update_broken: bool,
+    update_rollback: bool,
+    update_rolled_back: bool,
+    recovery_prepared: bool,
+    recovery_ok: bool,
+    recovery_mode_seen: bool,
+    recovery_reinstalled: bool,
+    install_boot_ok: bool,
+    ab_boot_ok: bool,
     /// M13: network acceptance evidence, one flag per QEMU test.
     net_dhcp: bool,
     net_dns: bool,
@@ -349,6 +362,17 @@ enum Phase {
     SystemTest,
     /// M15 T5: installer formats an A/B disk and writes an update.
     InstallTest,
+    /// M15 T6/T7: fresh install, healthy update, confirmation, broken update
+    /// and automatic rollback.
+    UpdateInstall,
+    UpdateApply,
+    UpdateConfirm,
+    UpdateBreak,
+    UpdateBoot,
+    RecoveryPrepare,
+    RecoveryTest,
+    InstallBoot,
+    AbBoot,
 }
 
 #[derive(Clone, Copy)]
@@ -554,6 +578,19 @@ impl World {
                 install_first: false,
                 install_update: false,
                 install_ok: false,
+                update_install_ok: false,
+                update_applied: false,
+                update_confirm_ok: false,
+                update_confirmed: false,
+                update_broken: false,
+                update_rollback: false,
+                update_rolled_back: false,
+                recovery_prepared: false,
+                recovery_ok: false,
+                recovery_mode_seen: false,
+                recovery_reinstalled: false,
+                install_boot_ok: false,
+                ab_boot_ok: false,
                 net_dhcp: false,
                 net_dns: false,
                 net_http: false,
@@ -2097,6 +2134,107 @@ pub fn setup_install_test() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::InstallTest, "system/installer.elf")
 }
 
+/// M15 T6/T7: one updater Task with the given mode in `arg0`.
+fn setup_updater(mode: u64, phase: Phase) -> Result<Born, &'static str> {
+    let mut born = setup_initrd_task(phase, "system/updater.elf")?;
+    born.arg0 = mode;
+    Ok(born)
+}
+
+pub fn setup_update_install() -> Result<Born, &'static str> {
+    setup_updater(1, Phase::UpdateInstall)
+}
+
+pub fn setup_update_apply() -> Result<Born, &'static str> {
+    setup_updater(2, Phase::UpdateApply)
+}
+
+pub fn setup_update_break() -> Result<Born, &'static str> {
+    setup_updater(3, Phase::UpdateBreak)
+}
+
+/// M15 T6/T7: Hearth performs boot selection/confirmation while the updater
+/// probe checks the kernel's `/system` view after boot.
+fn setup_update_boot_pair(mode: u64, phase: Phase) -> Result<[Born; 2], &'static str> {
+    crate::unix::reset().map_err(|_| "unix volume format failed")?;
+    let mut w = IPC.lock();
+    w.score.phase = phase;
+    ensure_initrd(&mut w)?;
+    let hearth = initrd_born(&mut w, "system/hearth.elf")?;
+    let mut probe = initrd_born(&mut w, "system/updater.elf")?;
+    probe.arg0 = mode;
+    Ok([hearth, probe])
+}
+
+pub fn setup_update_confirm() -> Result<[Born; 2], &'static str> {
+    setup_update_boot_pair(4, Phase::UpdateConfirm)
+}
+
+pub fn setup_update_boot() -> Result<[Born; 2], &'static str> {
+    setup_update_boot_pair(5, Phase::UpdateBoot)
+}
+
+pub fn setup_recovery_prepare() -> Result<Born, &'static str> {
+    setup_updater(6, Phase::RecoveryPrepare)
+}
+
+pub fn setup_recovery_test() -> Result<[Born; 2], &'static str> {
+    setup_update_boot_pair(7, Phase::RecoveryTest)
+}
+
+/// M15 T10: Hearth boots the system installed by `install-test` while the
+/// updater probe checks `/system` and `/home` are separate volumes.
+pub fn setup_install_boot() -> Result<[Born; 2], &'static str> {
+    crate::unix::reset().map_err(|_| "unix volume format failed")?;
+    crate::unix::mkdir_path("/home").map_err(|_| "could not create /home")?;
+    crate::unix::write_file_path("/home/note.txt", b"user data stays\n")
+        .map_err(|_| "could not create /home/note.txt")?;
+    let mut w = IPC.lock();
+    w.score.phase = Phase::InstallBoot;
+    ensure_initrd(&mut w)?;
+    let hearth = initrd_born(&mut w, "system/hearth.elf")?;
+    let mut probe = initrd_born(&mut w, "system/updater.elf")?;
+    probe.arg0 = 8;
+    Ok([hearth, probe])
+}
+
+/// M15 T11: boot a host-built A/B disk image and check `/system` from slot A.
+pub fn setup_ab_boot() -> Result<[Born; 2], &'static str> {
+    setup_update_boot_pair(9, Phase::AbBoot)
+}
+
+/// M15 T6: `SYS_SYSTEM_SET(slot, ptr, len)` copies a validated ZELSYS1 image
+/// from a non-sandboxed manager Task (Hearth) into the kernel's read-only
+/// `/system` view and tags it with the selected A/B slot.
+fn sys_system_set(world: &World, task: u32, slot: u64, ptr: u64, len: u64) -> u64 {
+    if world
+        .tasks
+        .get(task as usize)
+        .is_some_and(|t| t.sandbox.is_some())
+    {
+        return ERR_DENIED;
+    }
+    let slot = match slot {
+        0 => zelqa_update::ab::Slot::A,
+        1 => zelqa_update::ab::Slot::B,
+        _ => return ERR_FAULT,
+    };
+    if len == 0 || len > zelqa_update::disk::SLOT_BYTES {
+        return ERR_TOO_BIG;
+    }
+    if !paging::user_range_ok(ptr, len) {
+        return ERR_FAULT;
+    }
+    let mut bytes = alloc::vec![0u8; len as usize];
+    if !crate::arch::user_copy(bytes.as_mut_ptr(), ptr as *const u8, len as usize) {
+        return ERR_FAULT;
+    }
+    match crate::unix::install_system_image(bytes, slot) {
+        Ok(_) => 0,
+        Err(rc) => rc,
+    }
+}
+
 /// M14 T5: the `SYS_RANDOM` QEMU test program.
 pub fn setup_rng_test() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::Rng, "system/rngtest.elf")
@@ -2471,6 +2609,20 @@ pub fn observe_write(text: &str) {
         "install-update-ok" => w.score.install_update = true,
         "install-ok" => w.score.install_ok = true,
         "install-bad" => w.score.bad = true,
+        "update-install-ok" => w.score.update_install_ok = true,
+        "update-applied-ok" => w.score.update_applied = true,
+        "update-confirm-ok" => w.score.update_confirm_ok = true,
+        "hearth: confirmed update slot B" => w.score.update_confirmed = true,
+        "update-broken-ok" => w.score.update_broken = true,
+        "update-rollback-ok" => w.score.update_rollback = true,
+        "hearth: rolled back to slot B" => w.score.update_rolled_back = true,
+        "update-bad" => w.score.bad = true,
+        "recovery-prepared-ok" => w.score.recovery_prepared = true,
+        "recovery-ok" => w.score.recovery_ok = true,
+        "recovery: mode" => w.score.recovery_mode_seen = true,
+        "recovery: reinstalled slot B version 1.0.0" => w.score.recovery_reinstalled = true,
+        "install-boot-ok" => w.score.install_boot_ok = true,
+        "ab-boot-ok" => w.score.ab_boot_ok = true,
         "net-dhcp-ok" => w.score.net_dhcp = true,
         "net-dns-ok" => w.score.net_dns = true,
         "net-http-ok" => w.score.net_http = true,
@@ -2505,6 +2657,9 @@ pub fn observe_write(text: &str) {
         w.score.bad = true;
     }
     if line.starts_with("install-bad") {
+        w.score.bad = true;
+    }
+    if line == "update-bad" || line.starts_with("update-bad:") {
         w.score.bad = true;
     }
     if w.score.phase == Phase::DriverRestart
@@ -2621,6 +2776,22 @@ pub fn poll() -> Option<bool> {
                 && w.score.install_ok
                 && !w.score.bad
         }
+        Phase::UpdateInstall => w.score.update_install_ok && !w.score.bad,
+        Phase::UpdateApply => w.score.update_applied && !w.score.bad,
+        Phase::UpdateConfirm => {
+            w.score.update_confirm_ok && w.score.update_confirmed && !w.score.bad
+        }
+        Phase::UpdateBreak => w.score.update_broken && !w.score.bad,
+        Phase::UpdateBoot => w.score.update_rollback && w.score.update_rolled_back && !w.score.bad,
+        Phase::RecoveryPrepare => w.score.recovery_prepared && !w.score.bad,
+        Phase::RecoveryTest => {
+            w.score.recovery_ok
+                && w.score.recovery_mode_seen
+                && w.score.recovery_reinstalled
+                && !w.score.bad
+        }
+        Phase::InstallBoot => w.score.install_boot_ok && w.score.update_confirmed && !w.score.bad,
+        Phase::AbBoot => w.score.ab_boot_ok && !w.score.bad,
         Phase::NetDhcp => w.score.net_dhcp && !w.score.bad,
         Phase::NetDns => w.score.net_dns && !w.score.bad,
         Phase::NetHttp => w.score.net_http && !w.score.bad,
@@ -3054,6 +3225,7 @@ fn dispatch(
                 | SYS_FS_WRITE
                 | SYS_FS_WRITEPATH
                 | SYS_PIPE_CREATE
+                | SYS_SYSTEM_SET
         )
     {
         note_denied(world);
@@ -3072,6 +3244,7 @@ fn dispatch(
                 | SYS_NET_TX
                 | SYS_APP_START
                 | SYS_DMA_ALLOC
+                | SYS_SYSTEM_SET
         );
         if blocked {
             note_denied(world);
@@ -3080,6 +3253,7 @@ fn dispatch(
     }
     let rc = match num {
         SYS_RANDOM => sys_random(a0, a1),
+        SYS_SYSTEM_SET => sys_system_set(world, task, a0, a1, a2),
         SYS_APP_LIST => sys_app_list(world, a0, a1, a2),
         SYS_APP_START => return sys_app_start(world, task, a0, a1, a2, a3),
         SYS_APP_STOP => sys_app_stop(world, task, a0),

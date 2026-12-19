@@ -73,6 +73,7 @@ pub const SYS_FILE_REVOKE: u64 = 59;
 pub const SYS_FILE_READ: u64 = 60;
 pub const SYS_FILE_WRITE: u64 = 61;
 pub const SYS_RANDOM: u64 = 62;
+pub const SYS_SYSTEM_SET: u64 = 63;
 pub const ERR_BAD_HANDLE: u64 = u64::MAX - 3;
 pub const ERR_NOMEM: u64 = u64::MAX - 4;
 pub const ERR_BUSY: u64 = u64::MAX - 5;

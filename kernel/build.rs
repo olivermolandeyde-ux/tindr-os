@@ -445,7 +445,7 @@ fn main() {
         "rustprog.elf",
         std::slice::from_ref(&rt_extern),
     );
-    let hearth = build_bin(
+    let hearth = build_bin_with_deps(
         user_target,
         &out_dir,
         &root.join("userland/hearth/main.rs"),
@@ -454,7 +454,12 @@ fn main() {
             rt_extern.clone(),
             sched_extern.clone(),
             manifest_extern.clone(),
+            virtio_extern.clone(),
+            virtio_pci_extern.clone(),
+            fs_extern.clone(),
+            update_extern.clone(),
         ],
+        &update_deps,
     );
     let service = build_bin(
         user_target,
@@ -482,6 +487,20 @@ fn main() {
         &out_dir,
         &root.join("userland/installer/main.rs"),
         "installer.elf",
+        &[
+            rt_extern.clone(),
+            virtio_extern.clone(),
+            virtio_pci_extern.clone(),
+            fs_extern.clone(),
+            update_extern.clone(),
+        ],
+        &update_deps,
+    );
+    let updater = build_bin_with_deps(
+        user_target,
+        &out_dir,
+        &root.join("userland/updater/main.rs"),
+        "updater.elf",
         &[
             rt_extern.clone(),
             virtio_extern.clone(),
@@ -617,6 +636,7 @@ fn main() {
     let service_bytes = read(&service);
     let virtio_blk_bytes = read(&virtio_blk);
     let installer_bytes = read(&installer);
+    let updater_bytes = read(&updater);
     let virtio_net_bytes = read(&virtio_net);
     let virtio_gpu_bytes = read(&virtio_gpu);
     let virtio_input_bytes = read(&virtio_input);
@@ -730,6 +750,8 @@ fn main() {
         .expect("systemtest name");
     b.add("system/installer.elf", &installer_bytes)
         .expect("installer name");
+    b.add("system/updater.elf", &updater_bytes)
+        .expect("updater name");
     b.add("system/sysfuzz.elf", &sysfuzz_bytes)
         .expect("sysfuzz name");
     b.add("apps/limited.zelqapk", &limited_pkg)

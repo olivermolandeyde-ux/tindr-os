@@ -495,6 +495,50 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "update-install",
+        payload: Payload::Zelqa {
+            cmdline: "test=update-install",
+        },
+        base_timeout_secs: 120,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "update-boot",
+        payload: Payload::Zelqa {
+            cmdline: "test=update-boot",
+        },
+        base_timeout_secs: 120,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "recovery-test",
+        payload: Payload::Zelqa {
+            cmdline: "test=recovery-test",
+        },
+        base_timeout_secs: 120,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "ab-image-boot",
+        payload: Payload::Zelqa {
+            cmdline: "test=ab-boot",
+        },
+        base_timeout_secs: 120,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "app-test",
         payload: Payload::Zelqa {
             cmdline: "test=app-test",
@@ -1301,10 +1345,29 @@ fn esp_for(a: Arch, t: &QemuTest) -> Result<std::path::PathBuf, String> {
 /// `just image`: bootable ESP images for each architecture: zelqa-boot plus the kernel, with
 /// no command line (normal boot).
 fn make_images(arches: &[Arch]) -> Result<(), String> {
+    const LIMIT: u64 = 300 * 1024 * 1024;
+    let sys = make_system_image()?;
+    let sys_size = std::fs::metadata(&sys).map(|m| m.len()).unwrap_or(0);
+    if sys_size > LIMIT {
+        return Err(format!(
+            "system image {} is {sys_size} bytes (limit {LIMIT})",
+            sys.display()
+        ));
+    }
+    println!("system image: {} ({sys_size} bytes)", sys.display());
     for &a in arches {
         let out = make_image(a)?;
         let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
         println!("image: {} ({} MiB)", out.display(), size >> 20);
+        let ab = make_ab_disk_image(a)?;
+        let ab_size = std::fs::metadata(&ab).map(|m| m.len()).unwrap_or(0);
+        if ab_size > LIMIT {
+            return Err(format!(
+                "A/B disk image {} is {ab_size} bytes (limit {LIMIT})",
+                ab.display()
+            ));
+        }
+        println!("ab disk: {} ({} MiB)", ab.display(), ab_size >> 20);
     }
     Ok(())
 }
@@ -1330,13 +1393,14 @@ fn launch_for(
         || t.name == "driver-restart"
         || t.name == "fs-test"
         || t.name == "install-test"
+        || t.name == "update-install"
         || t.name == "app-test"
     {
         // A raw disk for the virtio-blk driver or installer.
         let disk = dir.join("disk.img");
         let disk_bytes = if t.name == "fs-test" {
             160 * 1024 * 1024
-        } else if t.name == "install-test" {
+        } else if t.name == "install-test" || t.name == "update-install" {
             zelqa_update::disk::DISK_BYTES as usize
         } else {
             1024 * 1024
@@ -1411,6 +1475,47 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
             return Err(problem);
         }
         eprintln!("{problem}!!!! Continuing under TCG because this is not `ci`/`bench`.\n");
+    }
+    match t.name {
+        "update-boot" => {
+            return run_multiboot(
+                a,
+                t,
+                &[
+                    ("update-install", "test=update-install"),
+                    ("update-apply", "test=update-apply"),
+                    ("update-confirm", "test=update-confirm"),
+                    ("update-break", "test=update-break"),
+                    ("update-boot", "test=update-boot"),
+                ],
+                "5 boots on one A/B disk (install, update+confirm, broken update, rollback)",
+            );
+        }
+        "recovery-test" => {
+            return run_multiboot(
+                a,
+                t,
+                &[
+                    ("update-install", "test=update-install"),
+                    ("recovery-prepare", "test=recovery-prepare"),
+                    ("recovery-test", "test=recovery-test"),
+                ],
+                "3 boots on one A/B disk (install, corrupt both slots, recovery menu + reinstall)",
+            );
+        }
+        "install-test" => {
+            return run_multiboot(
+                a,
+                t,
+                &[
+                    ("install-test", "test=install-test"),
+                    ("install-boot", "test=install-boot"),
+                ],
+                "2 boots on one A/B disk (installer, boot installed system with separate /home)",
+            );
+        }
+        "ab-image-boot" => return run_ab_image_boot(a, t),
+        _ => {}
     }
     let esp = esp_for(a, t)?;
     let launch = launch_for(a, t, esp, true)?;
@@ -1531,6 +1636,241 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         }
     }
     Ok(outcome)
+}
+
+/// M15 T6/T7/T9/T10: boots the same A/B raw disk across several QEMU runs,
+/// keeping the disk file between stages.
+fn run_multiboot(
+    a: Arch,
+    t: &QemuTest,
+    stages: &[(&str, &str)],
+    ok_summary: &str,
+) -> Result<qemu::Outcome, String> {
+    let dir = image::build_dir(a, t.name);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let disk = dir.join("disk.img");
+    std::fs::write(&disk, vec![0u8; zelqa_update::disk::DISK_BYTES as usize])
+        .map_err(|e| format!("write {}: {e}", disk.display()))?;
+    let start = Instant::now();
+    let mut all_log = Vec::new();
+    for &(stage, cmdline) in stages {
+        let stage_dir = dir.join(stage);
+        std::fs::create_dir_all(&stage_dir)
+            .map_err(|e| format!("create {}: {e}", stage_dir.display()))?;
+        let esp = stage_dir.join("esp.img");
+        image::make_zelqa_esp(a, Some(cmdline), &esp)?;
+        let extra_args = vec![
+            "-drive".to_string(),
+            format!(
+                "if=none,id=zelqadb,format=raw,file.locking=off,file={}",
+                disk.display()
+            ),
+            "-device".to_string(),
+            "virtio-blk-pci,drive=zelqadb".to_string(),
+        ];
+        let launch = qemu::Launch {
+            arch: a,
+            accel: a.accel(),
+            esp,
+            vars: stage_dir.join("vars.fd"),
+            qmp: Some(stage_dir.join("qmp.sock")),
+            headless: true,
+            acpi: true,
+            serial: true,
+            extra_args,
+            cpu: None,
+        };
+        let timeout = Duration::from_secs(120) * arch::timeout_scale(launch.accel);
+        let outcome = qemu::run_test(
+            &launch,
+            stage,
+            None,
+            timeout,
+            &stage_dir.join("serial.log"),
+            None,
+            None,
+        )?;
+        all_log.extend(outcome.log.iter().cloned());
+        all_log.push(format!("[stage {stage}] {}", outcome.summary));
+        if !outcome.passed {
+            return Ok(qemu::Outcome {
+                passed: false,
+                summary: format!(
+                    "FAIL [{}, {}]: stage {} failed: {}",
+                    t.name,
+                    a.name(),
+                    stage,
+                    outcome.summary
+                ),
+                elapsed: start.elapsed(),
+                log: all_log,
+                pid: outcome.pid,
+                accel: outcome.accel,
+            });
+        }
+    }
+    Ok(qemu::Outcome {
+        passed: true,
+        summary: format!("PASS [{}, {}]: {ok_summary}", t.name, a.name()),
+        elapsed: start.elapsed(),
+        log: all_log,
+        pid: 0,
+        accel: Some(a.accel()),
+    })
+}
+
+/// Host-side 512-byte sector access to a raw A/B disk image.
+struct RawMeta<'a> {
+    bytes: &'a mut [u8],
+}
+
+impl zelqa_update::ab::MetaDevice for RawMeta<'_> {
+    fn read_sector(
+        &mut self,
+        lba: u64,
+        out: &mut [u8; zelqa_update::ab::META_SECTOR_SIZE],
+    ) -> Result<(), zelqa_update::ab::AbError> {
+        let off = (lba as usize) * 512;
+        let end = off + 512;
+        if end > self.bytes.len() {
+            return Err(zelqa_update::ab::AbError::Io);
+        }
+        out.copy_from_slice(&self.bytes[off..end]);
+        Ok(())
+    }
+
+    fn write_sector(
+        &mut self,
+        lba: u64,
+        data: &[u8; zelqa_update::ab::META_SECTOR_SIZE],
+    ) -> Result<(), zelqa_update::ab::AbError> {
+        let off = (lba as usize) * 512;
+        let end = off + 512;
+        if end > self.bytes.len() {
+            return Err(zelqa_update::ab::AbError::Io);
+        }
+        self.bytes[off..end].copy_from_slice(data);
+        Ok(())
+    }
+}
+
+/// Builds the ZELSYS1 system image shipped in `xtask image` (M15 T11).
+fn system_image_bytes() -> Result<Vec<u8>, String> {
+    let version = zelqa_update::Version {
+        major: 1,
+        minor: 0,
+        patch: 0,
+    };
+    let mut builder = zelqa_update::SystemBuilder::new(version, 0x100)
+        .map_err(|e| format!("system image builder: {e:?}"))?;
+    builder
+        .add("etc/version", b"1.0.0\n")
+        .map_err(|e| format!("system image add: {e:?}"))?;
+    builder
+        .add("hello.txt", b"hello from zelsys\n")
+        .map_err(|e| format!("system image add: {e:?}"))?;
+    builder
+        .build()
+        .map_err(|e| format!("system image build: {e:?}"))
+}
+
+/// Builds a complete raw A/B disk image with the system image in slot A.
+fn ab_disk_bytes() -> Result<Vec<u8>, String> {
+    let image = system_image_bytes()?;
+    if image.len() as u64 > zelqa_update::disk::SLOT_BYTES {
+        return Err("system image does not fit in a slot".into());
+    }
+    let parsed = zelqa_update::SystemImage::parse(&image)
+        .map_err(|e| format!("system image validation: {e:?}"))?;
+    let mut bytes = vec![0u8; zelqa_update::disk::DISK_BYTES as usize];
+    let off = zelqa_update::disk::slot_offset(zelqa_update::ab::Slot::A) as usize;
+    bytes[off..off + image.len()].copy_from_slice(&image);
+    let mut raw = RawMeta { bytes: &mut bytes };
+    zelqa_update::ab::format(
+        &mut raw,
+        parsed.version(),
+        parsed.build_id(),
+        image.len() as u64,
+        zelqa_update::sha256(&image),
+    )
+    .map_err(|e| format!("A/B format: {e:?}"))?;
+    Ok(bytes)
+}
+
+fn make_system_image() -> Result<std::path::PathBuf, String> {
+    let out = repo_root().join("build/zelqa-system.zelsys");
+    let bytes = system_image_bytes()?;
+    std::fs::write(&out, bytes).map_err(|e| format!("write {}: {e}", out.display()))?;
+    Ok(out)
+}
+
+fn make_ab_disk_image(a: Arch) -> Result<std::path::PathBuf, String> {
+    let out = repo_root()
+        .join("build")
+        .join(format!("zelqa-ab-{}.img", a.name()));
+    let bytes = ab_disk_bytes()?;
+    std::fs::write(&out, bytes).map_err(|e| format!("write {}: {e}", out.display()))?;
+    Ok(out)
+}
+
+/// M15 T11: boots the host-built ZELSYS1 + A/B disk image and proves the
+/// kernel serves `/system` from slot A.
+fn run_ab_image_boot(a: Arch, _t: &QemuTest) -> Result<qemu::Outcome, String> {
+    const LIMIT: usize = 300 * 1024 * 1024;
+    let dir = image::build_dir(a, "ab-image-boot");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let disk = dir.join("disk.img");
+    let bytes = ab_disk_bytes()?;
+    if bytes.len() > LIMIT {
+        return Err(format!(
+            "A/B disk image is {} bytes (limit {LIMIT})",
+            bytes.len()
+        ));
+    }
+    std::fs::write(&disk, &bytes).map_err(|e| format!("write {}: {e}", disk.display()))?;
+    let esp = dir.join("esp.img");
+    image::make_zelqa_esp(a, Some("test=ab-boot"), &esp)?;
+    let launch = qemu::Launch {
+        arch: a,
+        accel: a.accel(),
+        esp,
+        vars: dir.join("vars.fd"),
+        qmp: Some(dir.join("qmp.sock")),
+        headless: true,
+        acpi: true,
+        serial: true,
+        extra_args: vec![
+            "-drive".to_string(),
+            format!(
+                "if=none,id=zelqadb,format=raw,file.locking=off,file={}",
+                disk.display()
+            ),
+            "-device".to_string(),
+            "virtio-blk-pci,drive=zelqadb".to_string(),
+        ],
+        cpu: None,
+    };
+    let timeout = Duration::from_secs(120) * arch::timeout_scale(launch.accel);
+    let mut out = qemu::run_test(
+        &launch,
+        "ab-boot",
+        None,
+        timeout,
+        &dir.join("serial.log"),
+        None,
+        None,
+    )?;
+    if out.passed {
+        out.summary = format!(
+            "PASS [ab-image-boot, {}]: host-built ZELSYS1/A/B disk ({} bytes) booted slot A",
+            a.name(),
+            bytes.len()
+        );
+    } else {
+        out.summary = format!("FAIL [ab-image-boot, {}]: {}", a.name(), out.summary);
+        out.passed = false;
+    }
+    Ok(out)
 }
 
 /// `just test`: every QEMU test on each requested architecture.
@@ -2013,5 +2353,33 @@ mod tests {
         let e = bench_label(&[Accel::Kvm, Accel::Tcg, Accel::Kvm]).unwrap_err();
         assert!(e.contains("kvm then tcg"), "{e}");
         assert!(bench_label(&[]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod ab_image_tests {
+    use super::*;
+
+    #[test]
+    fn zelsys_image_and_ab_disk_fit_and_verify() {
+        const LIMIT: u64 = 300 * 1024 * 1024;
+        let image = system_image_bytes().unwrap();
+        assert!(image.len() as u64 <= LIMIT);
+        let parsed = zelqa_update::SystemImage::parse(&image).unwrap();
+        let mut disk = ab_disk_bytes().unwrap();
+        assert_eq!(disk.len() as u64, zelqa_update::disk::DISK_BYTES);
+        assert!(disk.len() as u64 <= LIMIT);
+        let off = zelqa_update::disk::slot_offset(zelqa_update::ab::Slot::A) as usize;
+        let stored = &disk[off..off + image.len()];
+        let stored_hash = zelqa_update::sha256(stored);
+        let stored_ok = zelqa_update::SystemImage::parse(stored).is_ok();
+        let mut raw = RawMeta { bytes: &mut disk };
+        let meta = zelqa_update::ab::load(&mut raw).unwrap();
+        assert_eq!(meta.active(), zelqa_update::ab::Slot::A);
+        let slot = meta.slot(zelqa_update::ab::Slot::A);
+        assert_eq!(slot.state(), zelqa_update::ab::SlotState::Good);
+        assert_eq!(slot.version(), parsed.version());
+        assert_eq!(slot.image_sha256(), stored_hash);
+        assert!(stored_ok);
     }
 }

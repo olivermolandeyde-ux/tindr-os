@@ -325,6 +325,22 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("unix") => report("unix", weave::test_unix()),
         Some("system-test") => report("system-test", weave::test_system()),
         Some("install-test") => report("install-test", weave::test_install()),
+        Some("update-install") => {
+            report("update-install", weave::test_update_stage("update-install"))
+        }
+        Some("update-apply") => report("update-apply", weave::test_update_stage("update-apply")),
+        Some("update-break") => report("update-break", weave::test_update_stage("update-break")),
+        Some("update-confirm") => {
+            report("update-confirm", weave::test_update_probe("update-confirm"))
+        }
+        Some("update-boot") => report("update-boot", weave::test_update_probe("update-boot")),
+        Some("recovery-prepare") => report(
+            "recovery-prepare",
+            weave::test_update_stage("recovery-prepare"),
+        ),
+        Some("recovery-test") => report("recovery-test", weave::test_update_probe("recovery-test")),
+        Some("install-boot") => report("install-boot", weave::test_update_probe("install-boot")),
+        Some("ab-boot") => report("ab-boot", weave::test_update_probe("ab-boot")),
         Some("app-test") => report("app-test", weave::test_app()),
         Some("rng") => report("rng", weave::test_rng()),
         Some("aslr") => report("aslr", weave::test_aslr()),

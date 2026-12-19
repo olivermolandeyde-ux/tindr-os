@@ -175,7 +175,7 @@ pub fn run_test(
     } else {
         None
     };
-    let tty_input = name == "unix";
+    let tty_input = name == "unix" || name == "recovery-test";
     let mut outcome = run_command(
         launch.command()?,
         name,
@@ -446,6 +446,7 @@ pub fn run_command(
     let mut stderr = child.stderr.take().ok_or("no QEMU stderr")?;
     let mut raw_log = std::fs::File::create(serial_log).map_err(|e| e.to_string())?;
     let watch_tty = tty_input;
+    let recovery_tty = name == "recovery-test";
 
     let (tx, rx) = mpsc::channel();
     let reader = std::thread::spawn(move || {
@@ -453,6 +454,7 @@ pub fn run_command(
         let mut buf = [0u8; 4096];
         let mut injected = false;
         let mut tty_stage = 0u8;
+        let mut recovery_stage = 0u8;
         loop {
             match stdout.read(&mut buf) {
                 Ok(0) | Err(_) => break,
@@ -484,6 +486,20 @@ pub fn run_command(
                         } else if watch_tty && tty_stage == 3 && line.trim() == "tty-child-ok" {
                             tty_stage = 4;
                             if tx.send(Event::InputReady(b"exit\n")).is_err() {
+                                return;
+                            }
+                        }
+                        if recovery_tty && recovery_stage == 0 && line.contains("recovery: ready") {
+                            recovery_stage = 1;
+                            if tx.send(Event::InputReady(b"b\n")).is_err() {
+                                return;
+                            }
+                        } else if recovery_tty
+                            && recovery_stage == 1
+                            && line.trim() == "recovery: selected slot B"
+                        {
+                            recovery_stage = 2;
+                            if tx.send(Event::InputReady(b"reinstall\n")).is_err() {
                                 return;
                             }
                         }

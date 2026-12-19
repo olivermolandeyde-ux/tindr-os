@@ -124,6 +124,8 @@ pub const SYS_FILE_READ: u64 = 60;
 pub const SYS_FILE_WRITE: u64 = 61;
 /// M14: kernel random bytes for user Tasks and ASLR.
 pub const SYS_RANDOM: u64 = 62;
+/// M15: install the read-only `/system` view from a ZELSYS1 slot (Hearth).
+pub const SYS_SYSTEM_SET: u64 = 63;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -289,6 +291,7 @@ pub enum Syscall {
     FileRead,
     FileWrite,
     Random,
+    SystemSet,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -356,6 +359,7 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_FILE_READ => Some(Syscall::FileRead),
         SYS_FILE_WRITE => Some(Syscall::FileWrite),
         SYS_RANDOM => Some(Syscall::Random),
+        SYS_SYSTEM_SET => Some(Syscall::SystemSet),
         _ => None,
     }
 }
@@ -713,6 +717,7 @@ mod tests {
         assert_eq!(classify(SYS_SOCK_RECV), Some(Syscall::SockRecv));
         assert_eq!(classify(SYS_SOCK_CLOSE), Some(Syscall::SockClose));
         assert_eq!(classify(SYS_SOCK_POLL), Some(Syscall::SockPoll));
+        assert_eq!(classify(SYS_SYSTEM_SET), Some(Syscall::SystemSet));
         assert_eq!(classify(13), None);
         assert_eq!(classify(99), None);
         assert_eq!(ERR_DENIED, u64::MAX - 2);

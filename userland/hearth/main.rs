@@ -10,6 +10,12 @@
 
 extern crate alloc;
 
+#[path = "../virtio-blk/disk.rs"]
+mod disk;
+#[path = "../virtio-blk/ab.rs"]
+mod ab;
+mod update;
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -123,6 +129,31 @@ fn read_manifest(path: &str, services: &mut Vec<Service>) -> bool {
     true
 }
 
+fn start_and_log(svc: &mut Service, gate: u64) {
+    if svc.kind == Kind::Driver
+        && let Some(pci) = svc.pci
+        && !device_present(pci)
+    {
+        return;
+    }
+    if start_service(svc, gate) {
+        match (svc.kind, svc.pci) {
+            (Kind::Driver, Some(pci)) => zelqa_rt::say(&format!(
+                "hearth: started driver {} attempt {} match {:04x}:{:04x}\n",
+                svc.name, svc.attempt, pci.vendor, pci.device
+            )),
+            (Kind::Driver, None) => zelqa_rt::say(&format!(
+                "hearth: started driver {} attempt {}\n",
+                svc.name, svc.attempt
+            )),
+            _ => zelqa_rt::say(&format!(
+                "hearth: started {} attempt {}\n",
+                svc.name, svc.attempt
+            )),
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     FS_TEST_MODE.store(a0 != 0, Ordering::Relaxed);
@@ -153,34 +184,54 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         zelqa_rt::say("hearth: no manifests in initrd\n");
         zelqa_rt::exit_now(1);
     }
+    // M15 T6: choose the A/B slot before starting services and install its
+    // system image as the kernel's read-only `/system` view.
+    let mut pending_update = None;
+    match update::prepare() {
+        Ok(update::BootSelection::Booted {
+            slot,
+            pending,
+            fallback,
+            update,
+        }) => {
+            let name = update::slot_name(slot);
+            if pending {
+                zelqa_rt::say(&format!("hearth: booting pending slot {name}\n"));
+            } else if fallback {
+                zelqa_rt::say(&format!("hearth: rolled back to slot {name}\n"));
+            } else {
+                zelqa_rt::say(&format!("hearth: booting slot {name}\n"));
+            }
+            pending_update = update;
+        }
+        Ok(update::BootSelection::Skipped) => {}
+        Err(why) => {
+            zelqa_rt::say(&format!("hearth: system update skipped: {why}\n"));
+        }
+    }
     let gate = zelqa_rt::gate_create();
     if gate >= u64::MAX - 64 {
         zelqa_rt::say(&format!("hearth: gate failed (error {:#x})\n", gate));
         zelqa_rt::exit_now(1);
     }
-    for svc in services.iter_mut() {
-        if svc.kind == Kind::Driver
-            && let Some(pci) = svc.pci
-            && !device_present(pci)
-        {
+    let mut deferred = Vec::new();
+    for (index, svc) in services.iter_mut().enumerate() {
+        if pending_update.is_some() && svc.name == "virtio-blk" {
+            // Confirm the pending slot before the block driver opens the disk.
+            deferred.push(index);
             continue;
         }
-        if start_service(svc, gate) {
-            match (svc.kind, svc.pci) {
-                (Kind::Driver, Some(pci)) => zelqa_rt::say(&format!(
-                    "hearth: started driver {} attempt {} match {:04x}:{:04x}\n",
-                    svc.name, svc.attempt, pci.vendor, pci.device
-                )),
-                (Kind::Driver, None) => zelqa_rt::say(&format!(
-                    "hearth: started driver {} attempt {}\n",
-                    svc.name, svc.attempt
-                )),
-                _ => zelqa_rt::say(&format!(
-                    "hearth: started {} attempt {}\n",
-                    svc.name, svc.attempt
-                )),
-            }
+        start_and_log(svc, gate);
+    }
+    if let Some(boot) = pending_update.take() {
+        let name = update::slot_name(boot.slot());
+        match boot.confirm() {
+            Ok(()) => zelqa_rt::say(&format!("hearth: confirmed update slot {name}\n")),
+            Err(why) => zelqa_rt::say(&format!("hearth: update confirm failed: {why}\n")),
         }
+    }
+    for index in deferred {
+        start_and_log(&mut services[index], gate);
     }
     let mut evbuf = [0u8; TASK_EVENT_BYTES];
     loop {

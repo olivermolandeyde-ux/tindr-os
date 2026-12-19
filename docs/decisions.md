@@ -1882,3 +1882,52 @@ the slot image before committing metadata, so the metadata never points at an
 unwritten slot; it formats slot A Good/B Empty and then updates slot B
 Pending. Its QEMU test `install-test` verifies both slot images by SHA-256,
 ZELSYS1 validation and metadata fields.
+
+
+## D123 — Hearth boot selection, confirmation and `SYS_SYSTEM_SET` (M15 T6)
+
+Hearth opens the virtio-blk device before starting services, loads the A/B
+metadata, and runs `zelqa_update::ab::on_boot` with a real slot verification
+callback that reads the image through the shared `disk.rs`/`ab.rs` code and
+checks SHA-256, ZELSYS1 parsing, version and build id. Any changed tries or
+fallback state is committed immediately. The chosen image is passed to the
+kernel with the new syscall `SYS_SYSTEM_SET` (63, slot, pointer, length),
+which is allowed only for non-sandboxed Tasks (Hearth), copies at most one
+slot, validates the ZELSYS1 image through `unix::install_system_image`, and
+then the read-only `/system` view is available before services start. A
+Pending slot keeps the block device open while Hearth starts the other
+services; Hearth then calls `ab::confirm`, commits Good, closes the device
+and only then starts `virtio-blk`, so the driver never races the boot
+selection for the disk. The driver also stays idle when it finds valid A/B
+metadata instead of running its destructive sector test over a slot image.
+
+## D124 — Multi-boot A/B tests and recovery mode (M15 T7–T9)
+
+`xtask` runs `update-boot`, `recovery-test` and `install-test` as multi-stage
+QEMU runs that keep one raw disk file across boots. `update-boot` stages:
+`update-install` (1.0.0 Good in slot A), `update-apply` (healthy 2.0.0
+Pending in B), `update-confirm` (Hearth boots B, probe checks `/system` and
+`hearth: confirmed update slot B`), `update-break` (3.0.0 Pending in A with
+its first block corrupted) and `update-boot` (Hearth marks A Bad, rolls back
+to B Good, probe prints `update-rollback-ok`). `recovery-test` follows with
+both slots corrupted and the recovery flag set. Hearth enters a serial
+recovery menu that prints both slot versions/states, active slot and flag;
+commands `a`/`b` select a slot, `list` reprints status, `boot` validates and
+boots the selected slot, and `reinstall` writes a fresh 1.0.0 recovery image
+into the selected slot, marks it Good/active, clears recovery and continues
+normal boot. The QEMU runner feeds `b` and `reinstall` over serial for the
+test and requires the recovery markers plus the `/system` probe.
+
+## D125 — Install separation, host-built A/B image and size check (M15 T10–T11)
+
+`install-test` is a two-boot test: the installer formats the disk, installs
+1.0.0 in A and updates 2.0.0 Pending in B; the second boot lets Hearth boot
+and confirm B while a probe checks `/system/version` and `/system/slot`, a
+pre-created `/home/note.txt` in the separate user volume, and that writing
+`/system/evil.txt` is refused without changing `/home`. `xtask image` now
+also builds `build/zelqa-system.zelsys` (canonical ZELSYS1 1.0.0) and
+`build/zelqa-ab-<arch>.img` (64 MiB + 4 KiB raw disk with slot A formatted
+Good), checks both are under 300 MB, and a host test parses the image,
+reloads metadata and checks the slot hash. `ab-image-boot` boots that
+host-built disk on QEMU and requires `ab-boot-ok` after `/system` serves the
+image's `etc/version` from slot A.

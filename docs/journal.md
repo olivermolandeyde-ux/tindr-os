@@ -1118,3 +1118,24 @@
 - Ny QEMU-test `install-test` med 64 MiB rådisk: PASS x86-64 16,02 s og
   AArch64 19,78 s. `driver-block` x86-64 PASS etter refaktoreringen.
   `cargo test -p zelqa-update` 28/28. Neste: T6 oppstartsvalg og bekreftelse.
+
+
+## 2026-12-19 M15 T6–T11: oppstartsvalg, fleroppstartstester, gjenoppretting og bilde
+
+- Hearth (`userland/hearth/update.rs`, D123) åpner virtio-blk før tjenester,
+  leser A/B-metadata, kjører `on_boot` med ekte slotverifisering (SHA-256,
+  ZELSYS1, versjon, build-id), committer endringer og sender valgt bilde til
+  kjernen med `SYS_SYSTEM_SET` (63). Pending slot bekreftes etter at de andre
+  tjenestene har startet; blokkdriveren starter først etter at enheten er
+  lukket og holder seg passiv når disken har gyldig A/B-metadata.
+- `update-boot` kjører fem QEMU-oppstarter mot samme disk (install, sunn
+  oppdatering, bekreftelse, ødelagt oppdatering, tilbakefall) og
+  `recovery-test` tre (install, begge slots ødelagte, seriell recovery-meny
+  med valg av B og reinstallasjon). `install-test` kjører to oppstarter og
+  sjekker at `/home`-brukerdata er separat fra `/system`.
+- `xtask image` lager nå `build/zelqa-system.zelsys` og
+  `build/zelqa-ab-<arch>.img`; host-test og `ab-image-boot` verifiserer at
+  systembildet er under 300 MB og at A/B-disken starter med `/system` fra
+  slot A. Alle nye tester PASS på x86-64 og AArch64 (TCG).
+- Neste: T12 `cargo xtask check`, full suite på begge arkitekturer, rapport
+  `docs/reports/m15.md` og uavhengig vurdering før tagg `m15`.
