@@ -1753,3 +1753,17 @@ Verified: `cargo xtask check` green; `syscall-fuzz` PASS on x86-64 (40.09 s,
 3)`) and AArch64 (31.98 s, `calls=4012 killed=0 free_frames=126607 (start
 126607) heap_objects=3 (start 3)`), both with `sysfuzz: no panic and no memory
 leak`. T9 `security` remains green from D114.
+
+## D116 — Fuzz soak runner (M14 T11)
+
+`cargo xtask fuzz-soak [minutes]` (default 30; `just fuzz-30m` passes 30) boots
+the `syscall-fuzz` QEMU test repeatedly on x86-64 and AArch64 in two parallel
+scoped threads for the requested wall-clock time. Each run must report PASS,
+contain the `sysfuzz: calls=<N> killed=<K>` line and the `sysfuzz: no panic and
+no memory leak after <N> calls` marker; any failure, timeout or panic stops the
+soak with an error. The runner sums calls, killed Tasks and runs, prints each
+line, and writes `build/fuzz-soak/<arch>.log` plus `build/fuzz-soak/summary.log`.
+It starts a new run only while at least 5 seconds remain, so the final elapsed
+time is about the requested duration plus at most one short QEMU run. Not part
+of `ci` because it is a long soak. A 1-minute smoke run passed: 2 runs per arch
+(4 total), 16 048 calls, 0 killed, both logs ended with the leak-free marker.

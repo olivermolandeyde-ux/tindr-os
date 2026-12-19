@@ -977,3 +977,13 @@
   (31,98 s, `calls=4012 killed=0 free_frames=126607 (start 126607)
   heap_objects=3 (start 3)`), begge `no panic and no memory leak`. Også
   rettet T9-avkrysningen i m14.md. Neste: M14 T11 fuzz-soak.
+
+## 2026-12-19 M14 T11: fuzz-soak-verktøy
+
+- `cargo xtask fuzz-soak [minutter]` (standard 30) og `just fuzz-30m` kjører
+  `syscall-fuzz` gjentatte ganger på x86-64 og AArch64 i parallelle tråder til
+  tidsfristen. Hver kjøring må være PASS med `sysfuzz: calls=... killed=...` og
+  `no panic and no memory leak`; ellers stopper soak med feil. Logger per ark
+  til `build/fuzz-soak/<arch>.log` og sammendrag i `summary.log`.
+- 1-minutters røyktest: 2 kjøringer per ark (4 totalt), 16 048 kall, 0 drepte,
+  begge ark sluttet med leak-free-markøren. Full 30-minutters soak startes nå.

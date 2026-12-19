@@ -36,3 +36,7 @@ bench:
 # Bootable disk images under build/.
 image arch="all":
     cargo xtask image {{arch}}
+
+# 30-minute syscall fuzz soak in QEMU on both architectures (parallel, logs in build/fuzz-soak/).
+fuzz-30m:
+    cargo xtask fuzz-soak 30

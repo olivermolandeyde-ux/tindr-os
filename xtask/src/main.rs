@@ -15,8 +15,9 @@ mod serial;
 mod util;
 
 use arch::{ALL, Arch};
+use std::io::Write;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use util::{cmd, repo_root, run};
 
 /// An automated QEMU test: a UEFI test application and the marker name it must report.
@@ -948,6 +949,10 @@ fn main() -> ExitCode {
             let runs = args.get(3).and_then(|n| n.parse().ok()).unwrap_or(50);
             stress(&a, name, runs)
         }),
+        Some("fuzz-soak") => {
+            let minutes = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(30);
+            fuzz_soak(minutes)
+        }
         Some("bench") => refuse_bless("bench")
             .and_then(|_| strict_accel())
             .and_then(|_| bench()),
@@ -1004,7 +1009,7 @@ fn bless_refusal(command: &str, value: Option<&std::ffi::OsStr>) -> Result<(), S
 }
 
 fn usage() -> String {
-    "usage: cargo xtask <check | build [arch] | image [arch] | test [arch] [name] | run <arch> [name] | stress <arch> [name] [runs] | bench | ci>\n       arch = x86 | arm | all".into()
+    "usage: cargo xtask <check | build [arch] | image [arch] | test [arch] [name] | run <arch> [name] | stress <arch> [name] [runs] | fuzz-soak [minutes] | bench | ci>\n       arch = x86 | arm | all".into()
 }
 
 fn arch_arg(args: &[String], i: usize) -> Result<Vec<Arch>, String> {
@@ -1543,6 +1548,129 @@ fn test(arches: &[Arch], only: Option<&str>) -> Result<(), String> {
             summaries.len()
         ))
     }
+}
+
+/// `xtask fuzz-soak [minutes]`: boots the short syscall-fuzz QEMU test repeatedly on both
+/// architectures in parallel for the given number of minutes (default 30), summing the
+/// reported syscalls and killed Tasks. Any failed run, missing leak-free marker, kernel
+/// panic or timeout stops the soak with an error. Per-architecture logs are written to
+/// `build/fuzz-soak/<arch>.log` (M14 T11).
+fn fuzz_soak(minutes: u64) -> Result<(), String> {
+    let t = QEMU_TESTS
+        .iter()
+        .find(|t| t.name == "syscall-fuzz")
+        .ok_or("the syscall-fuzz test is missing")?;
+    let duration = Duration::from_secs(minutes.max(1) * 60);
+    let dir = repo_root().join("build/fuzz-soak");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    let run_arch = |a: Arch| -> Result<(usize, u64, u32), String> {
+        let path = dir.join(format!("{}.log", a.name()));
+        let mut file =
+            std::fs::File::create(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
+        let start = Instant::now();
+        let deadline = start + duration;
+        let mut runs = 0usize;
+        let mut calls = 0u64;
+        let mut killed = 0u32;
+        while Instant::now() + Duration::from_secs(5) < deadline {
+            let o = run_one(a, t)?;
+            if !o.passed {
+                let line = format!("soak [{}] FAIL: {}", a.name(), o.summary);
+                let _ = writeln!(file, "{line}");
+                return Err(line);
+            }
+            let mut calls_run = None;
+            let mut killed_run = None;
+            let mut leak_free = false;
+            for raw in &o.log {
+                let line = raw.trim().trim_end_matches('\r');
+                if let Some(rest) = line.strip_prefix("sysfuzz: calls=") {
+                    let mut toks = rest.split_whitespace();
+                    calls_run = toks.next().and_then(|v| v.parse::<u64>().ok());
+                    for tok in toks {
+                        if let Some(v) = tok.strip_prefix("killed=") {
+                            killed_run = v.parse::<u32>().ok();
+                        }
+                    }
+                }
+                if line.starts_with("sysfuzz: no panic and no memory leak") {
+                    leak_free = true;
+                }
+            }
+            let (Some(c), Some(k)) = (calls_run, killed_run) else {
+                let line = format!("soak [{}] FAIL: missing sysfuzz counts", a.name());
+                let _ = writeln!(file, "{line}");
+                return Err(line);
+            };
+            if !leak_free {
+                let line = format!("soak [{}] FAIL: missing leak-free marker", a.name());
+                let _ = writeln!(file, "{line}");
+                return Err(line);
+            }
+            runs += 1;
+            calls += c;
+            killed += k;
+            let line = format!(
+                "soak [{}] run {runs}: calls={c} killed={k} total_calls={calls} total_killed={killed} elapsed={:.1}s",
+                a.name(),
+                start.elapsed().as_secs_f64()
+            );
+            println!("{line}");
+            writeln!(file, "{line}").map_err(|e| e.to_string())?;
+            file.flush().map_err(|e| e.to_string())?;
+        }
+        let line = format!(
+            "soak [{}] DONE runs={runs} calls={calls} killed={killed} elapsed={:.1}s with no panic and no memory leak",
+            a.name(),
+            start.elapsed().as_secs_f64()
+        );
+        println!("{line}");
+        writeln!(file, "{line}").map_err(|e| e.to_string())?;
+        file.flush().map_err(|e| e.to_string())?;
+        Ok((runs, calls, killed))
+    };
+    let results = std::thread::scope(|scope| {
+        let handles: Vec<_> = ALL
+            .iter()
+            .map(|&a| scope.spawn(move || run_arch(a)))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("soak thread panicked".into()))
+            })
+            .collect::<Vec<Result<(usize, u64, u32), String>>>()
+    });
+    let mut summary = String::new();
+    let mut total_runs = 0usize;
+    let mut total_calls = 0u64;
+    let mut total_killed = 0u32;
+    let mut failure = None;
+    for (a, r) in ALL.iter().zip(results) {
+        match r {
+            Ok((runs, calls, killed)) => {
+                total_runs += runs;
+                total_calls += calls;
+                total_killed += killed;
+                summary.push_str(&format!(
+                    "soak [{}] FINAL runs={runs} calls={calls} killed={killed}\n",
+                    a.name()
+                ));
+            }
+            Err(e) => failure = Some(e),
+        }
+    }
+    summary.push_str(&format!(
+        "soak TOTAL runs={total_runs} calls={total_calls} killed={total_killed} elapsed_minutes={minutes}\n"
+    ));
+    let summary_path = dir.join("summary.log");
+    let _ = std::fs::write(&summary_path, &summary);
+    print!("{summary}");
+    if let Some(e) = failure {
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// `just stress <arch> <test> <runs>`: runs one QEMU test many times and counts failures, to
