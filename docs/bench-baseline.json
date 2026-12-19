@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "baseline": [
+    {"metric": "app_first_frame_us", "unit": "us", "arch": "aarch64", "accel": "tcg", "value": 1102341},
+    {"metric": "app_first_frame_us", "unit": "us", "arch": "x86_64", "accel": "tcg", "value": 1033680},
+    {"metric": "boot_to_desktop_ms", "unit": "ms", "arch": "aarch64", "accel": "tcg", "value": 20287},
+    {"metric": "boot_to_desktop_ms", "unit": "ms", "arch": "x86_64", "accel": "tcg", "value": 17655},
+    {"metric": "boot_to_pass", "unit": "ms", "arch": "aarch64", "accel": "tcg", "value": 5824},
+    {"metric": "boot_to_pass", "unit": "ms", "arch": "x86_64", "accel": "tcg", "value": 2016},
+    {"metric": "gfx_frame_us", "unit": "us", "arch": "aarch64", "accel": "tcg", "value": 3078155},
+    {"metric": "gfx_frame_us", "unit": "us", "arch": "x86_64", "accel": "tcg", "value": 4550745},
+    {"metric": "gfx_p99_us", "unit": "us", "arch": "aarch64", "accel": "tcg", "value": 3492516},
+    {"metric": "gfx_p99_us", "unit": "us", "arch": "x86_64", "accel": "tcg", "value": 4786319},
+    {"metric": "ipc_roundtrip_ns", "unit": "ns", "arch": "aarch64", "accel": "tcg", "value": 25664},
+    {"metric": "ipc_roundtrip_ns", "unit": "ns", "arch": "x86_64", "accel": "tcg", "value": 27335},
+    {"metric": "kernel_boot_to_pass", "unit": "ms", "arch": "aarch64", "accel": "tcg", "value": 16673},
+    {"metric": "kernel_boot_to_pass", "unit": "ms", "arch": "x86_64", "accel": "tcg", "value": 14846},
+    {"metric": "mem_desktop_kib", "unit": "KiB", "arch": "aarch64", "accel": "tcg", "value": 6904},
+    {"metric": "mem_desktop_kib", "unit": "KiB", "arch": "x86_64", "accel": "tcg", "value": 30844},
+    {"metric": "search_query_us", "unit": "us", "arch": "aarch64", "accel": "tcg", "value": 4454},
+    {"metric": "search_query_us", "unit": "us", "arch": "x86_64", "accel": "tcg", "value": 7500}
+  ]
+}

@@ -1985,3 +1985,51 @@ exactly one wake for a 60 ms deadline (observed 171 us late on x86-64 and
 451 us late on AArch64 under TCG), no repeat, and that the periodic tick
 resumes afterwards. Limitation: application CPUs still keep their own timer
 when an SMP test enables it; only the boot CPU idle path parks the tick.
+
+## D128 — Målekatalog, referanse og systemsøk (M16 T1, T3–T7, T9)
+
+`xtask` has one metric catalog (`BENCH_METRICS`) with a name, unit, guest
+`ZELQA-METRIC` source or host elapsed time, and a limit per architecture and
+accelerator. Hardware accelerator runs use the promise limits; TCG runs use
+separate estimated limits and mark each row `"note": "estimert"` (hardware
+rows use `"measured"`). `bench` runs every distinct test three times, takes
+the median, rejects a run whose limit is exceeded, compares the median with
+`docs/bench-baseline.json` (more than 10 % worse fails), writes
+`build/bench.json` with unit, limit, baseline and vs-baseline permille, and
+only `bench --update-baseline` rewrites the baseline after all checks pass.
+`ci` calls the same `bench(false)` check. Host unit tests cover the catalog,
+limits, baseline format/merge, metric parsing and regression threshold.
+
+New guest tests measure the promise metrics: `boot-bench` cold-boots to the
+desktop golden (host elapsed time), `mem-bench` reports kernel image +
+back buffer + used frames while the empty desktop is alive,
+`app-frame-bench` times the first complete Files frame, `gfx-bench` times 12
+showcase frames and reports median plus worst-frame p99, and `search-bench`
+builds a prefix index over 100 001 paths (`crates/zelqa-search`) and reports
+the worst of five queries, including a 100 000-hit prefix query capped at
+100 results. `ipc-bench` reports its median round trip in ns. `fs-crash`
+runs the `zelqa-fs` quick self-test in the kernel (50 simulated power cuts,
+GPT and FAT checks); the boot stack is 128 KiB because that self-test's
+worst inlined frame is about 42 KiB.
+
+## D129 — Crashtrygghet og avinstallering (M16 T8)
+
+`crash-storm` fills every Weave slot except one survivor with seven faulting
+Weaves (alternating undefined instruction and page fault), requires exactly
+seven kills, both fault kinds, and the survivor writing again after the last
+kill. `fs-crash` covers filesystem power-cut recovery, while the existing
+`driver-restart`, `hearth`, `update-*`, `recovery-*` and `app-test` suites
+cover service/driver crash survival, atomic A/B updates and the default
+sandbox on both architectures.
+
+`SYS_APP_UNINSTALL` (64) is a non-sandboxed syscall that validates an app
+name, refuses if a live sandboxed Task with that name is running, and removes
+`/apps/<name>` recursively through a new `unix::remove_tree` helper. The
+`uninstall` QEMU test on both architectures creates nested app files plus an
+unrelated app and a root note, checks invalid/missing names, uninstalls the
+app and proves every one of its files is gone while unrelated files remain,
+then uninstalls the other app and proves `/apps` is empty. It also scans
+initrd entries and verified app package names for telemetry, analytics,
+advertising, tracker, account and cookie terms. Limitation: factory apps
+are signed packages in the read-only initrd and cannot be removed at
+runtime; uninstall removes the app's writable data directory.
