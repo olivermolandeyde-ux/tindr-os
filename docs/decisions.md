@@ -1599,3 +1599,26 @@ negligible (`(1/64)^3` for the stack window alone). Verified: `cargo xtask
 check` green; `aslr` PASS on x86-64 (13.85 s) and AArch64 (18.36 s) under TCG;
 regression tests `guard`, `elf`, `tasks`, `rust-program` and `app-test` green on
 x86-64 and `guard`, `elf`, `tasks` green on AArch64.
+
+## D112 — User W^X enforcement proof (M14 T7)
+
+The page flags already gave every user PT_LOAD page only read, read-execute
+(`USER_CODE`) or read-write (`USER_DATA`/`USER_RO`) after M4, and stack and
+heap pages use `USER_DATA`. `flags_for_page` refuses an ELF page that is both
+writable and executable, and after the T6 slide it still matches segments by
+load base. `SYS_HEAP_GROW` maps zeroed pages `USER_DATA`, so the heap is NX.
+
+T7 adds the user-mode proof instead of relying on the kernel-mode `paging`
+test alone. `userland/wxtest` has three modes: mode 0 stores to the page that
+holds a real function, mode 1 writes a return gadget into a writable static
+data page and jumps to it, and mode 2 writes a return gadget to a stack slot
+and jumps to it. The program has no fixed address, makes one harmless
+`SYS_YIELD`/line write so the kernel stack check runs, and prints `wx-bad` if
+the forbidden operation returns. `setup_wx` starts one Task per mode;
+`on_task_end` requires each of the three named Tasks (`wx-code`, `wx-data`,
+`wx-stack`) to end with `EVENT_KILL` and `KILL_PAGE_FAULT`, and fails on a
+normal exit or any `wx-bad`. The `wx` QEMU test passed on x86-64 (13.58 s:
+write fault at `pc=0x400009936f addr=0x4000099307`, data fetch at
+`0x40000b14e0`, stack fetch at `0x40003a1fe0`) and AArch64 (16.98 s: write
+fault at `pc=0x400003b268 addr=0x400003b1e0`, data fetch at `0x40000db000`,
+stack fetch at `0x40003a9fe0`). `cargo xtask check` is green.

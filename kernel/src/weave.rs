@@ -2084,6 +2084,16 @@ pub fn test_aslr() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M14 T7: writes to code and execution from data and stack fault per Task.
+pub fn test_wx() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_wx()?;
+    for born in &borns {
+        spawn_born(born)?;
+    }
+    run_test(TestKind::M6)
+}
+
 /// M13: the virtio-net driver forwards frames to the kernel stack, which gets
 /// a DHCPv4 lease and reports it through `SYS_NET_INFO`.
 pub fn test_net_dhcp() -> Result<(), &'static str> {

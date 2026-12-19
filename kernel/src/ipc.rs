@@ -251,6 +251,8 @@ struct Score {
     rng_ok: bool,
     /// M14 T6: one sample per ASLR test Task (user-observed code, stack, heap).
     aslr: [AslrSample; ASLR_TASKS],
+    /// M14 T7: bit per W^X Task killed for a page fault (code, data, stack).
+    wx_killed: u32,
     phase: Phase,
     bench_gate: Option<u32>,
     /// Gate and handle for the Weave the idle loop spawns.
@@ -311,6 +313,8 @@ enum Phase {
     Rng,
     /// M14: user-observed ELF, stack and heap addresses differ between spawns.
     Aslr,
+    /// M14: write to code and execute from data or stack fault per Task.
+    Wx,
 }
 
 #[derive(Clone, Copy)]
@@ -523,6 +527,7 @@ impl World {
                 app_files_released: 0,
                 rng_ok: false,
                 aslr: [ASLR_EMPTY; ASLR_TASKS],
+                wx_killed: 0,
                 phase: Phase::None,
                 bench_gate: None,
                 wake_gate: 0,
@@ -1232,6 +1237,24 @@ pub fn setup_aslr() -> Result<[Born; ASLR_TASKS], &'static str> {
             sp: b.sp,
             heap_base,
         };
+        *slot = b;
+    }
+    Ok(out)
+}
+
+/// M14 T7: three Tasks try the forbidden W^X operations. Each must be killed
+/// for a page fault; a normal exit or a success marker fails the test.
+pub fn setup_wx() -> Result<[Born; 3], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Wx;
+    ensure_initrd(&mut w)?;
+    let names = ["wx-code", "wx-data", "wx-stack"];
+    let mut out = [born(0, 0, 0, 0, 0, 0, ""); 3];
+    for (mode, slot) in out.iter_mut().enumerate() {
+        let mut b = initrd_born(&mut w, "system/wxtest.elf")?;
+        b.arg0 = mode as u64;
+        b.name = names[mode];
+        w.tasks[b.task as usize].name = names[mode];
         *slot = b;
     }
     Ok(out)
@@ -1974,6 +1997,19 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
         let phase = w.score.phase;
         let is_hearth = name == "system/hearth.elf";
         match phase {
+            Phase::Wx => {
+                let bit = match name {
+                    "wx-code" => 1u32,
+                    "wx-data" => 2u32,
+                    "wx-stack" => 4u32,
+                    _ => 0,
+                };
+                if bit == 0 || kind != EVENT_KILL || reason != KILL_PAGE_FAULT {
+                    w.score.bad = true;
+                } else {
+                    w.score.wx_killed |= bit;
+                }
+            }
             Phase::M6C => {
                 w.score.m6.c_status = Some(if kind == EVENT_EXIT { status } else { u32::MAX });
             }
@@ -2191,6 +2227,8 @@ pub fn observe_write(text: &str) {
         "rng-ok" => w.score.rng_ok = true,
         "rng-bad" => w.score.bad = true,
         "aslr-bad" => w.score.bad = true,
+        "wx-ready" => {}
+        "wx-bad" => w.score.bad = true,
         "unix-bad" => w.score.bad = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
@@ -2324,6 +2362,7 @@ pub fn poll() -> Option<bool> {
                 && s.iter().any(|x| x.heap != s[0].heap)
                 && !w.score.bad
         }
+        Phase::Wx => w.score.wx_killed == 0x7 && !w.score.bad,
     };
     if ok { Some(true) } else { None }
 }

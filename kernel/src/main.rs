@@ -326,6 +326,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("app-test") => report("app-test", weave::test_app()),
         Some("rng") => report("rng", weave::test_rng()),
         Some("aslr") => report("aslr", weave::test_aslr()),
+        Some("wx") => report("wx", weave::test_wx()),
         Some("net-dhcp") => report("net-dhcp", weave::test_net_dhcp()),
         Some("net-dns") => report("net-dns", weave::test_net_dns()),
         Some("net-http") => report("net-http", weave::test_net_http()),

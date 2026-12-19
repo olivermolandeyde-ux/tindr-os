@@ -889,3 +889,21 @@
   `0x4000393f90`/`0x4000385f90`, heap `0x4000644000`/`0x4000521000`).
   Regresjon: `guard`, `elf`, `tasks`, `rust-program` og `app-test` grønne på
   x86-64; `guard`, `elf` og `tasks` grønne på AArch64. Neste: M14 T7 W^X.
+
+## 2026-12-19 M14 T7: W^X for brukersegmenter, stakk og heap
+
+- Sidetabellflagene ga allerede kode R-X (`USER_CODE`), data/stakk/heap RW
+  (`USER_DATA`) og avviser ELF-sider som er både skrivbare og kjørbare; etter
+  T6-skyven matcher `flags_for_page` fortsatt PT_LOAD mot last-base.
+- Ny `userland/wxtest` med tre modi: skriving til siden med en ekte funksjon,
+  kjøring av en ret-gadget i en skrivbar statisk dataside, og kjøring av en
+  ret-gadget på stakkplassen. Ingen faste adresser. Programmet tar en trygg
+  `SYS_YIELD` og skriver `wx-ready` først, og ville skrevet `wx-bad` hvis den
+  forbudte operasjonen returnerte. `setup_wx` starter én Task per modus;
+  `on_task_end` krever `EVENT_KILL` + `KILL_PAGE_FAULT` for `wx-code`,
+  `wx-data` og `wx-stack`, ellers feiler testen.
+- Verifisert: `cargo xtask check` = `check: OK`; `wx` PASS på x86-64 (13,58 s:
+  skrivefeil `pc=0x400009936f addr=0x4000099307`, datahenting `0x40000b14e0`,
+  stakkhenting `0x40003a1fe0`) og AArch64 (16,98 s: skrivefeil
+  `pc=0x400003b268 addr=0x400003b1e0`, datahenting `0x40000db000`,
+  stakkhenting `0x40003a9fe0`). Neste: M14 T8 SMEP/SMAP/PAN.
