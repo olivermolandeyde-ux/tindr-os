@@ -792,3 +792,9 @@
 - Lokale tagger: `m10` (0029ba7), `m11` (a6909a4), `m12` (2b0d619), `m13` på
   lukkecommiten. Neste milepæl: M14 App-modell og sikkerhet (plan i
   `docs/milestones/m14.md`).
+
+## 2026-12-19 M14-plan
+- Skrev `docs/milestones/m14.md` (T1–T12): signerte app-pakker med manifest,
+  sandkasse via Ledger-rettigheter, filvelger-grants, kernel RNG + ASLR,
+  brukerroms-W^X, SMEP/SMAP/PAN, rømningstester, syscall-fuzzer og
+  30-minutters fuzz-soak. Første oppgave er T1 `zelqa-package`.
