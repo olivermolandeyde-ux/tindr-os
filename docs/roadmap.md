@@ -21,8 +21,8 @@ bevisene i `docs/reports/mN.md`, og den løpende statusen i `docs/STATE.md`.
 |---|---|---|---|
 | 1 | M0–M6 | Grunnmur, skjerm, minne, Tasks, SMP og brukerrom | Lukket (M0–M5 tagget `m0`–`m4`; M6 lukket) |
 | 2 | M7–M9 | Drivere, ZelqaFS og Unix-lag med skall | Lukket (`m7`, `m8`, `m9` tagget lokalt) |
-| 3 | M10–M12 | Grafikk, UI-toolkit og skrivebord med apper | Implementert; venter fullsuite og uavhengig runde før tagg |
-| 4 | M13–M15 | Nettverk, app-sikkerhet og oppdatering | M13 implementert; venter lukking. M14–M15 planlagt |
+| 3 | M10–M12 | Grafikk, UI-toolkit og skrivebord med apper | Lukket (`m10`, `m11`, `m12` tagget lokalt) |
+| 4 | M13–M15 | Nettverk, app-sikkerhet og oppdatering | M13 lukket (`m13` tagget lokalt). M14–M15 planlagt |
 | 5 | M16–M18 | Ytelse, ekte maskinvare og lyd/media | Planlagt |
 | 6 | M19–M21 | Kompatibilitet/SDK, ZELQA-opplevelsen og nettleser | Planlagt |
 | 7 | M22 | ZELQA 1.0 | Planlagt |
@@ -69,26 +69,27 @@ bevisene i `docs/reports/mN.md`, og den løpende statusen i `docs/STATE.md`.
 - **M10 Grafikk** – vektorbibliotek (baner, kantutjevning, gradienter, skygger,
   blur), TrueType-rasterizer, PNG-dekoder, compositor med damage tracking og
   vsync, norsk tastaturoppsett, HiDPI. Bevis: gylne skjermbilder og
-  bildetid-benchmark. Status: implementert på gren `milestone-10`; runde 1-funn
-  rettet, venter fullsuite og ny uavhengig runde før tagg.
+  bildetid-benchmark. Status: lukket (`m10`); fullsuite 64/64 x86-64 og 66/66
+  AArch64, uavhengig runde 2 ga alle 5.
 - **M11 UI-toolkit** – visninger, tilstand, layout, fjæranimasjoner, lys og mørk
   modus, tilgjengelighetstre, tastaturnavigasjon, komponentbibliotek. Bevis:
   gylne bilder per komponent i begge moduser og tester av tilgjengelighetstreet.
-  Status: implementert; layoutklemming og constraint-fuzz rettet etter runde 1.
+  Status: lukket (`m11`); layoutklemming og constraint-fuzz rettet, uavhengig
+  runde 2 ga alle 5.
 - **M12 Skrivebord og apper** – vindusbehandling (flytende og tiling,
   arbeidsflater), kommandopalett, varsler, innstillinger, filbehandler, terminal,
   teksteditor, bildeviser, systemmonitor, kalkulator. Bevis: UI-skript per app som
   sender input og sjekker tilgjengelighetstre og skjermbilde. Fasit for utseende
   og oppførsel: `design/reference/zelqa-os-elfanto.html` (D54), inkludert Metal
-  Honey. Status: implementert; pekerinndata, ekte bilder, monitorprøver og
-  rammesjekksum per app rettet etter runde 1.
+  Honey. Status: lukket (`m12`); pekerinndata, ekte bilder, monitorprøver og
+  rammesjekksum per app rettet, uavhengig runde 2 ga alle 5.
 
-### Fase 4 – Nettverk, sikkerhet og oppdatering (M13 implementert, M14–M15 planlagt)
+### Fase 4 – Nettverk, sikkerhet og oppdatering (M13 lukket, M14–M15 planlagt)
 - **M13 Nettverk** – egen TCP/IP-stakk (IPv4, IPv6, UDP, TCP, DHCP, DNS),
   sockets, TLS 1.3, HTTP-klient. Bevis: DHCP, DNS og HTTP mot en testserver på
-  verten; TCP-stresstest. Status: implementert; Ledger-socket-håndtak,
-  NIC-eierkontroll, FIN/RST-rydding og `http::Client` rettet etter runde 1,
-  venter fullsuite og ny uavhengig runde før tagg.
+  verten; TCP-stresstest. Status: lukket (`m13`); Ledger-socket-håndtak,
+  NIC-eierkontroll, FIN/RST-rydding og `http::Client` rettet, uavhengig runde
+  2 ga alle 5.
 - **M14 App-modell og sikkerhet** – app-pakker med manifest, sandkasse,
   filvelger som deler ut tilgang, signering, ASLR, W^X, SMEP/SMAP/PAN,
   syscall-fuzzer. Bevis: rømningstester; 30 minutter fuzzing uten kjernepanikk.

@@ -781,3 +781,14 @@
   M11/M12/M13-rapporter oppdatert med runde 1-funn og rettinger, `m13.md` T12
   krysset av, `roadmap.md` og `STATE.md` oppdatert. Neste: fersk uavhengig
   runde 2; hvis alle oppgaver ≥ 5, tagges `m10`–`m13` lokalt og M14 startes.
+
+## 2026-12-19 M10–M13 lukket og tagget
+- Uavhengig runde 2 på `e4b39e0` ga alle oppgaver ≥ 5 for M10 (T1–T8), M11
+  (T1–T10), M12 (T1–T10) og M13 (T1–T12); D11 er innfridd. Fullsuite på
+  `48d91a1`: x86-64 64/64 PASS og AArch64 66/66 PASS (`EXIT=0`). De
+  mekaniske dokumentrettingene (M10 utdatert fullsuite-linje og gfx-tider,
+  M13 TLS-ordlyd til ChaCha20-Poly1305/D107, runde 2-tabeller og veikart/STATE)
+  er gjort.
+- Lokale tagger: `m10` (0029ba7), `m11` (a6909a4), `m12` (2b0d619), `m13` på
+  lukkecommiten. Neste milepæl: M14 App-modell og sikkerhet (plan i
+  `docs/milestones/m14.md`).
