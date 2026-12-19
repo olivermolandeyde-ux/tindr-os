@@ -489,6 +489,13 @@ fn main() {
         "apptest.elf",
         &[rt_extern.clone(), sched_extern.clone()],
     );
+    let rngtest = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/rngtest/main.rs"),
+        "rngtest.elf",
+        std::slice::from_ref(&rt_extern),
+    );
     println!(
         "cargo:rerun-if-changed={}",
         root.join("crates/zelqa-package").display()
@@ -529,6 +536,7 @@ fn main() {
     let virtio_input_bytes = read(&virtio_input);
     let shell_bytes = read(&shell);
     let apptest_bytes = read(&apptest);
+    let rngtest_bytes = read(&rngtest);
     let nettest_bytes = read(&nettest);
 
     // M14 T3: signed test application packages. The limited app may read only
@@ -619,6 +627,8 @@ fn main() {
     b.add("system/shell.elf", &shell_bytes).expect("shell name");
     b.add("system/apptest.elf", &apptest_bytes)
         .expect("apptest name");
+    b.add("system/rngtest.elf", &rngtest_bytes)
+        .expect("rngtest name");
     b.add("apps/limited.zelqapk", &limited_pkg)
         .expect("limited package name");
     b.add("apps/trusted.zelqapk", &trusted_pkg)

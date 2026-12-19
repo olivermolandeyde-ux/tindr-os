@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-rng"
+description = "ChaCha20-based deterministic random bit generator for the ZELQA kernel (no_std)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Reviewed cryptography crate (D110), recorded in docs/third-party.md.
+chacha20 = { version = "0.9", default-features = false }
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
+
+[lints]
+workspace = true

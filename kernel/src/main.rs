@@ -20,6 +20,7 @@ mod net;
 mod paging;
 mod phys;
 mod power;
+mod rng;
 mod screen;
 mod selftest;
 mod smp;
@@ -245,6 +246,18 @@ fn dispatch(bi: &BootInfo) -> ! {
     }
 
     let timer = time::init(bi, acpi.as_ref(), &mem);
+    {
+        // M14 T5: mix boot facts, cycle counter, nanosecond clock and a stack
+        // address into the first RNG seed before interrupts are enabled.
+        let anchor = 0u8;
+        let mut entropy = [0u8; 40];
+        entropy[0..8].copy_from_slice(&entered.to_le_bytes());
+        entropy[8..16].copy_from_slice(&bi.acpi_rsdp.to_le_bytes());
+        entropy[16..24].copy_from_slice(&(bi as *const BootInfo as u64).to_le_bytes());
+        entropy[24..32].copy_from_slice(&(&anchor as *const u8 as u64).to_le_bytes());
+        entropy[32..40].copy_from_slice(&arch::ticks().to_le_bytes());
+        rng::init(&entropy);
+    }
     if timer.is_ok()
         && let Err(why) = smp::init(bi, acpi.as_ref(), &mem)
     {
@@ -311,6 +324,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("fs-test") => report("fs-test", weave::test_fs()),
         Some("unix") => report("unix", weave::test_unix()),
         Some("app-test") => report("app-test", weave::test_app()),
+        Some("rng") => report("rng", weave::test_rng()),
         Some("net-dhcp") => report("net-dhcp", weave::test_net_dhcp()),
         Some("net-dns") => report("net-dns", weave::test_net_dns()),
         Some("net-http") => report("net-http", weave::test_net_http()),

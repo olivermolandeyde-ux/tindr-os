@@ -36,9 +36,9 @@ use zelqa_sched::{
     SYS_FS_RENAME, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE, SYS_HEAP_GROW,
     SYS_INITRD_LIST, SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_NET_INFO, SYS_NET_OPEN,
     SYS_NET_RX, SYS_NET_TX, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE,
-    SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SOCK_BIND, SYS_SOCK_CLOSE,
-    SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN,
-    SYS_SPAWN_CMD, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
+    SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SOCK_BIND,
+    SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND,
+    SYS_SPAWN, SYS_SPAWN_CMD, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
 };
 
 const MAX_TASKS: usize = 8;
@@ -235,6 +235,8 @@ struct Score {
     /// released when an app Task exited with handles still open.
     app_seen: u64,
     app_files_released: u32,
+    /// M14 T5: `SYS_RANDOM` test program reported `rng-ok`.
+    rng_ok: bool,
     phase: Phase,
     bench_gate: Option<u32>,
     /// Gate and handle for the Weave the idle loop spawns.
@@ -291,6 +293,8 @@ enum Phase {
     NetStress,
     /// M14: signed app packages, sandbox rights and picked files.
     AppTest,
+    /// M14: `SYS_RANDOM` returns fresh bytes.
+    Rng,
 }
 
 /// Every marker the app test must print (bits 0..=38).
@@ -480,6 +484,7 @@ impl World {
                 tty_child_ok: false,
                 app_seen: 0,
                 app_files_released: 0,
+                rng_ok: false,
                 phase: Phase::None,
                 bench_gate: None,
                 wake_gate: 0,
@@ -1801,6 +1806,11 @@ pub fn setup_app_test() -> Result<Born, &'static str> {
     Ok(harness)
 }
 
+/// M14 T5: the `SYS_RANDOM` QEMU test program.
+pub fn setup_rng_test() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::Rng, "system/rngtest.elf")
+}
+
 /// M13: Hearth starts the virtio-net driver and the network test program runs
 /// `mode` (1 DHCPv4, 2 DNS, 3 HTTP) against the kernel stack.
 fn setup_net_test(phase: Phase, mode: u64) -> Result<[Born; 2], &'static str> {
@@ -2048,6 +2058,8 @@ pub fn observe_write(text: &str) {
         }
         "tty-ok" => w.score.tty_ok = true,
         "tty-child-ok" => w.score.tty_child_ok = true,
+        "rng-ok" => w.score.rng_ok = true,
+        "rng-bad" => w.score.bad = true,
         "unix-bad" => w.score.bad = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
         _ => {}
@@ -2167,6 +2179,7 @@ pub fn poll() -> Option<bool> {
         Phase::NetTls => w.score.net_tls && !w.score.bad,
         Phase::NetStress => w.score.net_stress && !w.score.bad,
         Phase::AppTest => w.score.app_seen == APP_ALL && w.score.app_files_released >= 1,
+        Phase::Rng => w.score.rng_ok && !w.score.bad,
     };
     if ok { Some(true) } else { None }
 }
@@ -2572,6 +2585,7 @@ fn dispatch(
         }
     }
     let rc = match num {
+        SYS_RANDOM => sys_random(a0, a1),
         SYS_APP_LIST => sys_app_list(world, a0, a1, a2),
         SYS_APP_START => return sys_app_start(world, task, a0, a1, a2, a3),
         SYS_APP_STOP => sys_app_stop(world, task, a0),
@@ -3103,6 +3117,19 @@ pub fn take_stop_request(task: u32) -> bool {
 
 fn now_ms() -> u64 {
     crate::time::now() / 1_000_000
+}
+
+/// `SYS_RANDOM`: fills up to 4096 bytes of user memory from the kernel RNG.
+fn sys_random(ptr: u64, len: u64) -> u64 {
+    if len > 4096 {
+        return ERR_TOO_BIG;
+    }
+    let mut buf = alloc::vec![0u8; len as usize];
+    crate::rng::fill(&mut buf);
+    match copy_to_user(ptr, &buf) {
+        Ok(()) => len,
+        Err(rc) => rc,
+    }
 }
 
 /// `SYS_APP_LIST`: copies the manifest name of verified app package `index`.

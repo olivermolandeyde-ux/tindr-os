@@ -480,6 +480,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "rng",
+        payload: Payload::Zelqa {
+            cmdline: "test=rng",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "driver-restart",
         payload: Payload::Zelqa {
             cmdline: "test=driver-restart",
@@ -866,6 +877,7 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-initrd",
     "zelqa-manifest",
     "zelqa-package",
+    "zelqa-rng",
     "zelqa-alloc",
     "zelqa-pci",
     "zelqa-virtio",

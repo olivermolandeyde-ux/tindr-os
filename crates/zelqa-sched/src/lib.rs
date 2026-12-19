@@ -122,6 +122,8 @@ pub const SYS_FILE_PICK: u64 = 58;
 pub const SYS_FILE_REVOKE: u64 = 59;
 pub const SYS_FILE_READ: u64 = 60;
 pub const SYS_FILE_WRITE: u64 = 61;
+/// M14: kernel random bytes for user Tasks and ASLR.
+pub const SYS_RANDOM: u64 = 62;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -286,6 +288,7 @@ pub enum Syscall {
     FileRevoke,
     FileRead,
     FileWrite,
+    Random,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -352,6 +355,7 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_FILE_REVOKE => Some(Syscall::FileRevoke),
         SYS_FILE_READ => Some(Syscall::FileRead),
         SYS_FILE_WRITE => Some(Syscall::FileWrite),
+        SYS_RANDOM => Some(Syscall::Random),
         _ => None,
     }
 }

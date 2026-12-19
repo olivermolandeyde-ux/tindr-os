@@ -2065,6 +2065,14 @@ pub fn test_app() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M14 T5: `SYS_RANDOM` returns fresh bytes and rejects bad buffers.
+pub fn test_rng() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_rng_test()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// M13: the virtio-net driver forwards frames to the kernel stack, which gets
 /// a DHCPv4 lease and reports it through `SYS_NET_INFO`.
 pub fn test_net_dhcp() -> Result<(), &'static str> {

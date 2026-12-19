@@ -845,6 +845,7 @@ dependencies = [
  "zelqa-paging",
  "zelqa-pci",
  "zelqa-registry",
+ "zelqa-rng",
  "zelqa-sched",
  "zelqa-ui",
 ]
@@ -894,6 +895,14 @@ version = "0.0.1"
 [[package]]
 name = "zelqa-registry"
 version = "0.0.1"
+
+[[package]]
+name = "zelqa-rng"
+version = "0.0.1"
+dependencies = [
+ "chacha20",
+ "sha2",
+]
 
 [[package]]
 name = "zelqa-sched"

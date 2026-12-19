@@ -844,3 +844,24 @@
 - Verifisert: `cargo test -p zelqa-package -p zelqa-ledger -p zelqa-sched`
   grønn, `cargo xtask check` = `check: OK`, `app-test` PASS på x86-64 (15.99 s)
   og AArch64 (19.01 s) under TCG. Neste: M14 T5 kernel RNG.
+
+## 2026-12-19 M14 T5: kernel RNG med ChaCha20 og SYS_RANDOM
+
+- Ny `no_std`-kasse `crates/zelqa-rng` (D110): `Drbg` med ChaCha20 fra
+  `chacha20` og nøkkel/nonce-avledning med `sha2` (begge reviderte, ført i
+  `docs/third-party.md`), `reseed` som hasher gammel nøkkel/nonce + ny entropi,
+  `Debug` som skjuler nøkkelen. 9 host-tester grønne, inkludert manuell
+  SHA-256/ChaCha20-sammenligning og 2000 tilfeldige frø/lengder.
+- `kernel/src/rng.rs`: global DRBG i `IrqSpinLock`; `init` i `kernel_main`
+  blander ACPI RSDP, BootInfo-peker, stakkadresse, cycle-teller, `time::now()`
+  og CPU-id før avbrudd slås på; DHCPv4-lease i `net.rs` reseeder med MAC,
+  IP/maske/ruter/DNS og tid; `fill` auto-seeder fra klokker om nødvendig.
+  `SYS_RANDOM` (62) fyller inntil 4096 skrivbare brukerbyte.
+- `userland/rngtest` + QEMU-testen `rng` (30 s): to 32-byte lesninger må
+  være ulike og ikke null, 1024 byte må ha minst 100 ulike verdier, lengde 0
+  gir 0, ugyldig peker gir `ERR_FAULT` og 4097 gir `ERR_TOO_BIG`.
+- `.cargo/config.toml` tvinger `chacha20_force_soft` på x86_64-unknown-none
+  sammen med de andre soft-kryptobackendene. Verifisert: `cargo test -p
+  zelqa-rng` 9/9, `cargo xtask check` = `check: OK`, `rng` PASS på x86-64
+  (14.64 s) og AArch64 (17.31 s).
+

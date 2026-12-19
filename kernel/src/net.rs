@@ -251,6 +251,16 @@ impl NetState {
         if self.config.is_none()
             && let Some(lease) = self.dhcp.lease()
         {
+            // M14 T5: a DHCP lease (MAC plus assigned addresses and time) is
+            // fresh entropy for ASLR and later `SYS_RANDOM` calls.
+            let mut material = [0u8; 32];
+            material[0..6].copy_from_slice(&self.mac.0);
+            material[6..10].copy_from_slice(&lease.ip.octets());
+            material[10..14].copy_from_slice(&lease.subnet_mask.octets());
+            material[14..18].copy_from_slice(&lease.router.map(|a| a.octets()).unwrap_or([0; 4]));
+            material[18..22].copy_from_slice(&lease.dns.map(|a| a.octets()).unwrap_or([0; 4]));
+            material[22..30].copy_from_slice(&now.to_le_bytes());
+            crate::rng::reseed(&material);
             self.config = Some(Config {
                 ip: lease.ip,
                 mask: lease.subnet_mask,

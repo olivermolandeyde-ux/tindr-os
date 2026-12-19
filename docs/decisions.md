@@ -1531,3 +1531,35 @@ signed with a different key and an ELF-tampered package. The test requires 39
 named markers from the harness and both apps plus at least one File object
 released by Task exit; any `app-bad` line fails. Verified: `app-test` passes on
 x86-64 and AArch64 under TCG, and `cargo xtask check` is green.
+
+## D110 — Kernel RNG with ChaCha20 (M14 T5)
+
+`crates/zelqa-rng` is a `no_std` DRBG built only from the reviewed `chacha20`
+and `sha2` crates. `Drbg::from_entropy` derives a 32-byte ChaCha20 key and a
+12-byte nonce with SHA-256 over distinct domains (`ZELQA-RNG-key-v1\0`,
+`ZELQA-RNG-nonce-v1\0`, each input length-prefixed), then fills output with
+the RFC 8439 keystream. `Drbg::reseed` hashes the old key and nonce together
+with the new entropy and restarts the cipher, so reseeding (even with the same
+bytes) cannot rewind or repeat an earlier stream. `Debug` redacts key and
+nonce. The x86-64 kernel target forces `chacha20_force_soft` in
+`.cargo/config.toml` (like the other soft crypto backends, D107) so the
+portable backend is compiled and host/x86-64/AArch64 produce identical streams.
+
+`kernel/src/rng.rs` owns the global generator in an IRQ-safe spin lock.
+`init` runs after `time::init` and before interrupts are enabled and mixes the
+ACPI RSDP, boot-info pointer, a stack address, the early cycle counter, the
+current cycle counter, `time::now()` and the CPU id. A DHCPv4 lease in
+`kernel/src/net.rs` calls `reseed` with the interface MAC, assigned IP, mask,
+router, DNS, and lease time. If a caller arrives before `init`, `fill` seeds
+from the cycle counter, `time::now()` and the tick count. `SYS_RANDOM`
+(number 62, `(ptr, len)`) fills up to 4096 writable user bytes through
+`copy_to_user`; `len > 4096` is `ERR_TOO_BIG`, and bad buffers are
+`ERR_FAULT`. It is allowed for sandboxed apps. Options considered: a custom
+ChaCha20 implementation (rejected: never write own crypto), a simple xorshift
+or LFSR (rejected: not cryptographic, predictable from boot), and using the
+TLS crate's key schedule (rejected: not a general RNG API). Verified: 9 host
+tests in `zelqa-rng` (determinism, domain derivation matched against manual
+SHA-256/ChaCha20, chunking, reseed forward motion, 64 KiB fill distribution,
+2 000 random seeds/lengths with no panic) and the `rng` QEMU test on x86-64
+(14.64 s) and AArch64 (17.31 s).
+
