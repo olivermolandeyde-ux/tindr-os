@@ -1066,3 +1066,23 @@
 - `cargo test -p zelqa-update` = 13/13, `cargo clippy -p zelqa-update
   --all-targets -- -D warnings` grønn.
 - Neste: T2 A/B-lager.
+
+## 2026-12-19 M15 T2–T3: A/B-lager og oppdateringstilstandsmaskin
+
+- A/B-metadata i `crates/zelqa-update/src/ab.rs` (D120): to 512-byte
+  sektor-kopier på LBA 0/1 med magi `ZELQAAB1`, generasjon, aktiv slot,
+  gjenopprettingsflagg, to slot-records (tilstand, versjon, build-id, lengde,
+  SHA-256, 0–3 forsøk) og CRC-32. `commit` skriver eldre kopi først og nyere
+  sist, slik at torn skriving eller feilet skriving alltid etterlater en gyldig
+  kopi; to gyldige kopier med ulik generasjon velger høyest, og samme
+  generasjon med ulikt innhold avvises.
+- Tilstandsmaskin med `begin_update`, `on_boot`, `confirm` og `BootDecision`:
+  Pending-oppdatering teller ned forsøk, feil hash eller utløpte forsøk gir
+  automatisk tilbakefall til andre Good-slot, og gjenopprettingsflagget settes
+  når ingen Good-slot gjenstår. Eksplisitt recovery blokkerer oppdatering og
+  bekreftelse.
+- 14 nye host-tester (27 totalt): runde- og commit-persistering, alle
+  overganger, feil hash, utløpte forsøk, bekreftelse, forhåndsbetingelser,
+  torn/feilet skriving og 24 gjentatte oppdaterings-/tilbakerullsykluser.
+  `cargo test -p zelqa-update` = 27/27, clippy `-D warnings` grønn.
+- Neste: T4 skrivebeskyttet `/system` i kjernen.

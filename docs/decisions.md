@@ -1822,3 +1822,25 @@ trailing bytes. Limits: 1024 files, 64 MiB per file, 256 MiB per image.
 `SystemBuilder` writes the canonical form; `SystemImage::parse` validates
 everything before returning zero-copy file slices and never panics. CRC-32 is
 only a fast checksum; SHA-256 comes from the reviewed `sha2` crate.
+
+
+## D120 — A/B metadata and update state machine (M15 T2–T3)
+
+The A/B store uses two 512-byte sectors selected by LBA 0 and LBA 1. Each
+sector holds `ZELQAAB1`, a nonzero generation, the active slot, an explicit
+recovery flag, two 152-byte slot records with state, version, build id, image
+length, SHA-256 and remaining boot tries (0..=3 for Pending), and a CRC-32 over
+the whole sector. Commit writes the new generation to the older sector first
+and the newer one second, so a torn or failed single write always leaves one
+valid copy with the previous or new generation; two valid copies must agree,
+except that a higher generation wins. Slot invariants are checked on both load
+and encode. Pending tries count down by one on every `on_boot` verification;
+0 means the next boot falls back without retrying. `begin_update` requires a
+Good active slot, no recovery flag and a non-Pending target, marks the
+inactive slot Pending (active points at it), keeping the old slot Good.
+`on_boot` verifies the active image through a callback: a bad Pending slot is
+marked Bad and falls back at once, a Pending slot with tries left decrements
+and stays Pending, an exhausted slot becomes Bad and falls back, and a bad
+Good slot is marked Bad. Fallback uses the other Good slot if its image also
+verifies; otherwise recovery is set. `confirm` marks the active Pending slot
+Good with zero tries and is idempotent on an already Good active slot.

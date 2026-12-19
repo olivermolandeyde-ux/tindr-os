@@ -50,6 +50,11 @@ use sha2::{Digest, Sha256};
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod ab_tests;
+
+pub mod ab;
+
 /// Magic at the start of every system image.
 pub const MAGIC: &[u8; 8] = b"ZELSYS1\0";
 /// System image format version written and accepted by this crate.
