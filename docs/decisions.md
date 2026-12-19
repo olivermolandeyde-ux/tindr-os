@@ -1473,3 +1473,61 @@ instead of the ELF hash (forces re-reading the whole ELF for every check and
 makes the manifest unable to state its own ELF digest). Verified: 19 host
 tests in `zelqa-package` including header/field error variants, boundaries,
 deterministic package/manifest/signature fuzzing and root-key selection.
+
+## D109 — App sandbox, app syscalls and picked-file grants (M14 T3/T4)
+
+Syscall numbers 55–61 extend the table: `SYS_APP_LIST` (55),
+`SYS_APP_START` (56), `SYS_APP_STOP` (57), `SYS_FILE_PICK` (58),
+`SYS_FILE_REVOKE` (59), `SYS_FILE_READ` (60) and `SYS_FILE_WRITE` (61).
+`SYS_APP_LIST(index, ptr, cap)` copies the manifest name of the index-th
+verified package under `apps/*.zelqapk`; invalid packages are skipped.
+`SYS_APP_START(ptr, len, supervisor, arg0)` accepts either an initrd package
+path or a verified manifest name, verifies the package with
+`zelqa_package::verify` against `TEST_ROOTS`, maps the supervisor gate if
+given, and starts the manifest's ELF as a Task carrying an `AppSandbox` built
+from the manifest permission lists. Signature, key and ELF-hash failures are
+`ERR_DENIED`; a malformed container is `ERR_FAULT`; a missing package is
+`ERR_NOT_FOUND`. `SYS_APP_STOP(task)` sets `stop_requested`; the syscall entry
+path (behind an atomic "pending" flag so the normal path takes no extra lock)
+ends the Task with exit status 0 and the normal supervisor exit event.
+
+The sandbox is checked before kernel state: a sandboxed Task cannot
+`SYS_SPAWN`/`SYS_SPAWN_CMD`, register Registry names, read the initrd, use
+raw NIC syscalls or allocate DMA; it cannot start apps; it may stop only
+itself. `SYS_REG_LOOKUP` requires the name in `perm.registry` or `perm.gate`.
+`SYS_DEV_OPEN` requires the `vendor:device` in `perm.device` (checked before
+the index). `SYS_SOCK_OPEN` requires `perm.net = udp|tcp` (checked before the
+network state, so an allowed socket with the stack down returns `ERR_AGAIN`).
+Unix path syscalls (`FS_OPEN`, `FS_STAT`, `FS_LIST`, `FS_MKDIR`, `FS_REMOVE`,
+`FS_RENAME`, `FS_READPATH`, `FS_WRITEPATH`) check the manifest path rules
+before the Unix lock: a rule matches the exact path or a descendant under `/`
+(`/notes` matches `/notes/a`, not `/notes-other`); read flags need
+`file_read`, write/create/append/mkdir/remove/rename need `file_write`.
+Open descriptors already carry the permission they were opened with.
+
+A file grant is `ObjectKind::File` (new Ledger kind, rights `READ` or
+`READ|WRITE`, never `GRANT`), stored in `kernel/src/files.rs` with owner Task,
+validated path, rights and expiry (default 10 minutes; TTL low byte of
+`SYS_FILE_PICK`'s fourth argument, high bits are milliseconds). Only a
+non-sandboxed Task can grant (`a0 = target task`, not itself, target must be a
+live sandboxed Task, path must be a normalized file path that exists);
+`a0 = 0` collects the next queued raw handle (`ERR_AGAIN` when empty). The
+picker gets the raw handle and can revoke it with `SYS_FILE_REVOKE(target,
+handle)`, which closes the handle in the target's Ledger, removes a still
+queued grant and releases the file object. `SYS_FILE_READ(handle, ptr, len,
+offset)` and `SYS_FILE_WRITE(handle, ptr, len, offset)` require the File
+handle in the caller's Ledger with the matching right and check expiry on
+every call; writes preserve surrounding bytes and zero-fill gaps up to
+256 KiB. Closing the handle, revoking, or Task exit (`close_all` ->
+`release(ObjectKind::File)`) frees the grant.
+
+The `app-test` QEMU test boots a non-sandboxed `system/apptest.elf` harness
+with a 1 MiB virtio-blk disk (so the trusted app can open device `1af4:1001`),
+a RAM volume with `/notes/*` files and a registered `echo` gate. The initrd
+carries signed `zelqa.limited` (read `/notes/public.txt`, write
+`/notes/out.txt`), `zelqa.trusted` (UDP/TCP, device, registry) and
+`zelqa.spinner` packages, plus an all-zero-signature package, a package
+signed with a different key and an ELF-tampered package. The test requires 39
+named markers from the harness and both apps plus at least one File object
+released by Task exit; any `app-bad` line fails. Verified: `app-test` passes on
+x86-64 and AArch64 under TCG, and `cargo xtask check` is green.

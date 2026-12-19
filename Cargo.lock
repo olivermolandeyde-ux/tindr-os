@@ -841,6 +841,7 @@ dependencies = [
  "zelqa-initrd",
  "zelqa-ledger",
  "zelqa-net",
+ "zelqa-package",
  "zelqa-paging",
  "zelqa-pci",
  "zelqa-registry",

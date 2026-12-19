@@ -1531,7 +1531,7 @@ fn test_done() -> Option<bool> {
             // default limit when the AArch64 TCG boot already took most of it.
             let limit = if matches!(crate::test_mode(), Some("fs-test" | "unix" | "net-stress")) {
                 600_000
-            } else if crate::test_mode().is_some_and(|m| m.starts_with("net-")) {
+            } else if crate::test_mode().is_some_and(|m| m == "app-test" || m.starts_with("net-")) {
                 120_000
             } else if crate::test_mode() == Some("driver-input") {
                 30_000
@@ -1580,6 +1580,31 @@ pub fn kill_current(frame: *mut u8, why: &'static str, addr: u64) -> *mut u8 {
 
 /// Handles a syscall from the architecture stub. Returns the frame to resume.
 pub fn handle_syscall(frame: *mut u8) -> *mut u8 {
+    // M14 T3: a stop request from the app launcher ends the Task at its next
+    // syscall, with a clean exit event for the supervisor (D109). The atomic
+    // check keeps the normal syscall path free of extra locks.
+    if crate::ipc::stop_check_needed() {
+        let cpu = crate::smp::current_cpu();
+        let (cur_id, cur_task) = {
+            let g = SCHED.lock();
+            match g.cpus[cpu].current {
+                Some(id) => (Some(id), Some(g.weaves[id as usize].task)),
+                None => (None, None),
+            }
+        };
+        if let (Some(id), Some(task)) = (cur_id, cur_task)
+            && crate::ipc::take_stop_request(task)
+        {
+            {
+                let mut g = SCHED.lock();
+                g.weaves[id as usize].exit_status = 0;
+                g.weaves[id as usize].end_reason = zelqa_sched::KILL_NONE;
+            }
+            crate::ipc::on_kill(id);
+            crate::arch::set_syscall_result(frame, 0);
+            return maybe_switch(frame, true, Switch::Exit);
+        }
+    }
     let (num, a0, a1, a2) = crate::arch::syscall_args(frame);
     match classify(num) {
         Some(zelqa_sched::Syscall::Write) => {
@@ -2028,6 +2053,14 @@ pub fn test_fs() -> Result<(), &'static str> {
 pub fn test_unix() -> Result<(), &'static str> {
     init()?;
     let born = crate::ipc::setup_unix_test()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// M14 T3/T4: signed app packages, the permission sandbox and picked files.
+pub fn test_app() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_app_test()?;
     spawn_born(&born)?;
     run_test(TestKind::M6)
 }

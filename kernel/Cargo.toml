@@ -33,9 +33,11 @@ zelqa-initrd = { path = "../crates/zelqa-initrd" }
 zelqa-pci = { path = "../crates/zelqa-pci" }
 zelqa-fs = { path = "../crates/zelqa-fs" }
 zelqa-net = { path = "../crates/zelqa-net" }
+zelqa-package = { path = "../crates/zelqa-package" }
 
 [build-dependencies]
 zelqa-initrd = { path = "../crates/zelqa-initrd" }
+zelqa-package = { path = "../crates/zelqa-package" }
 
 [lints]
 workspace = true

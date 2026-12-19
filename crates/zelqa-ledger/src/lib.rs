@@ -46,6 +46,8 @@ pub enum ObjectKind {
     Device,
     /// A network socket owned by one Task (M13 T6).
     Socket,
+    /// A file granted to one Task by the file picker (M14 T4).
+    File,
 }
 
 /// A kernel object named by a handle.

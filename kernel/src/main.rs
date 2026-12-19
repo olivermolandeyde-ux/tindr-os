@@ -8,9 +8,11 @@
 
 extern crate alloc;
 
+mod apps;
 mod arch;
 mod checks;
 mod devices;
+mod files;
 mod ipc;
 mod log;
 mod memory;
@@ -308,6 +310,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("driver-input") => report("driver-input", weave::test_driver_input()),
         Some("fs-test") => report("fs-test", weave::test_fs()),
         Some("unix") => report("unix", weave::test_unix()),
+        Some("app-test") => report("app-test", weave::test_app()),
         Some("net-dhcp") => report("net-dhcp", weave::test_net_dhcp()),
         Some("net-dns") => report("net-dns", weave::test_net_dns()),
         Some("net-http") => report("net-http", weave::test_net_http()),

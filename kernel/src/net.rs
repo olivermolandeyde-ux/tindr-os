@@ -568,6 +568,9 @@ pub fn syscall(
                 1 => SocketKind::Tcp,
                 _ => return ERR_FAULT,
             };
+            if !crate::ipc::sandbox_net_allowed(world, task, a0) {
+                return ERR_DENIED;
+            }
             let now = now_ms();
             let mut guard = NET.lock();
             let Some(state) = guard.as_mut() else {

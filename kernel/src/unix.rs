@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! M9 Unix layer: RAM-backed ZelqaFS and file handles exposed through syscalls.
+use crate::ipc::World;
 use crate::sync::SpinLock;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_fs::{BLOCK_SIZE, BlockDevice, Error as FsError, FileSystem};
 use zelqa_sched::{
-    ERR_AGAIN, ERR_BAD_HANDLE, ERR_BUSY, ERR_FAULT, ERR_NOMEM, ERR_NOT_FOUND, ERR_PIPE, ERR_TOO_BIG,
+    ERR_AGAIN, ERR_BAD_HANDLE, ERR_BUSY, ERR_DENIED, ERR_FAULT, ERR_NOMEM, ERR_NOT_FOUND, ERR_PIPE,
+    ERR_TOO_BIG,
 };
 
 const ERR_IO: u64 = u64::MAX - 9;
@@ -161,8 +163,56 @@ fn handle_index(handles: &[Option<Handle>], owner: u32, fd: u64) -> Result<usize
     }
 }
 
+/// Applies the caller's manifest file permissions before the filesystem lock
+/// is taken. The IPC lock is always taken before the Unix lock (the order
+/// `on_task_end` uses), so this check must run outside `UNIX.lock()`.
+fn check_sandbox(
+    world: &World,
+    task: u32,
+    num: u64,
+    a0: u64,
+    a1: u64,
+    a2: u64,
+    a3: u64,
+) -> Result<(), u64> {
+    let check = |ptr: u64, len: u64, write: bool| -> Result<(), u64> {
+        let path = path_arg(ptr, len)?;
+        if crate::ipc::sandbox_path_allowed(world, task, &path, write) {
+            Ok(())
+        } else {
+            Err(ERR_DENIED)
+        }
+    };
+    match num {
+        26 => {
+            let path = path_arg(a0, a1)?;
+            let write = match a2 {
+                0 => false,
+                1 | 2 => true,
+                _ => return Err(ERR_FAULT),
+            };
+            if crate::ipc::sandbox_path_allowed(world, task, &path, write) {
+                Ok(())
+            } else {
+                Err(ERR_DENIED)
+            }
+        }
+        30 | 31 | 35 => check(a0, a1, false),
+        32 | 33 | 36 => check(a0, a1, true),
+        34 => {
+            check(a0, a1, true)?;
+            check(a2, a3, true)
+        }
+        27..=29 => Ok(()),
+        _ => Ok(()),
+    }
+}
+
 /// Dispatch an M9 filesystem syscall for `task` (the caller).
-pub fn syscall(task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
+pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 {
+    if let Err(rc) = check_sandbox(world, task, num, a0, a1, a2, a3) {
+        return rc;
+    }
     let mut guard = UNIX.lock();
     let state = &mut *guard;
     match num {
@@ -613,6 +663,36 @@ pub fn pipe_on_task_end(task: u32) {
     for (idx, write) in owned {
         close_end(&mut guard, task, idx, write);
     }
+}
+
+/// True when `path` names an existing regular file on the RAM volume.
+pub fn file_exists(path: &str) -> bool {
+    let mut guard = UNIX.lock();
+    let Ok(fs) = guard.fs() else {
+        return false;
+    };
+    matches!(fs.stat(path), Ok(e) if e.kind == zelqa_fs::KIND_FILE)
+}
+
+/// Reads a whole file by path (used by picked-file handles).
+pub fn read_file_path(path: &str) -> Result<Vec<u8>, u64> {
+    let mut guard = UNIX.lock();
+    let fs = guard.fs()?;
+    fs.read_file(path).map_err(map_err)
+}
+
+/// Overwrites a file by path (used by picked-file handles and test setup).
+pub fn write_file_path(path: &str, data: &[u8]) -> Result<(), u64> {
+    let mut guard = UNIX.lock();
+    let fs = guard.fs()?;
+    fs.write_file(path, data).map(|_| ()).map_err(map_err)
+}
+
+/// Creates a directory by path (used by test setup).
+pub fn mkdir_path(path: &str) -> Result<(), u64> {
+    let mut guard = UNIX.lock();
+    let fs = guard.fs()?;
+    fs.create_dir(path).map(|_| ()).map_err(map_err)
 }
 
 /// Format a clean test volume.

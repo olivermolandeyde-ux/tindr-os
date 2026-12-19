@@ -7,11 +7,14 @@
 //! The Registry binds a UTF-8 name to a capability so a Task can obtain a handle
 //! it was not born with (D55–D60).
 
+use crate::apps::{self, AppSandbox};
 use crate::devices;
+use crate::files;
 use crate::paging::{self, USER_BASE};
 use crate::sync::IrqSpinLock;
+use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use zelqa_elf::{Elf, Machine};
 use zelqa_gate::{Gate, MSG_BYTES, Message};
 use zelqa_ledger::{
@@ -26,13 +29,14 @@ use zelqa_sched::{
     KILL_UNDEFINED, OP_AS, OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B, OP_COPY,
     OP_COPY_B, OP_DENIED, OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD, OP_KEEP_BUSY,
     OP_KEEP_DENY, OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_PING, OP_PONG, OP_WAKE,
-    OP_XFER_A, OP_XFER_B, SYS_CALL, SYS_CLOSE, SYS_CMDLINE, SYS_DEV_CONFIG, SYS_DEV_IRQ,
-    SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN, SYS_DMA_ALLOC, SYS_FS_CLOSE, SYS_FS_LIST,
-    SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH, SYS_FS_REMOVE, SYS_FS_RENAME,
-    SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST,
-    SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_NET_INFO, SYS_NET_OPEN, SYS_NET_RX,
-    SYS_NET_TX, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_RECV,
-    SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SOCK_BIND, SYS_SOCK_CLOSE,
+    OP_XFER_A, OP_XFER_B, SYS_APP_LIST, SYS_APP_START, SYS_APP_STOP, SYS_CALL, SYS_CLOSE,
+    SYS_CMDLINE, SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN,
+    SYS_DMA_ALLOC, SYS_FILE_PICK, SYS_FILE_READ, SYS_FILE_REVOKE, SYS_FILE_WRITE, SYS_FS_CLOSE,
+    SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH, SYS_FS_REMOVE,
+    SYS_FS_RENAME, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE, SYS_HEAP_GROW,
+    SYS_INITRD_LIST, SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_NET_INFO, SYS_NET_OPEN,
+    SYS_NET_RX, SYS_NET_TX, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE,
+    SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SOCK_BIND, SYS_SOCK_CLOSE,
     SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN,
     SYS_SPAWN_CMD, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
 };
@@ -108,6 +112,13 @@ struct Task {
     heap_end: u64,
     /// Gate object that receives this Task's end event (D85).
     supervisor: Option<u32>,
+    /// App manifest permissions; `None` for system and non-sandboxed Tasks (M14 T3).
+    sandbox: Option<AppSandbox>,
+    /// Set by `SYS_APP_STOP`; handled at the Task's next syscall (M14 T3).
+    stop_requested: bool,
+    /// Raw file handles the picker minted for this Task and it has not
+    /// collected with `SYS_FILE_PICK(0)` yet (M14 T4).
+    pending_files: Vec<u64>,
     /// Command line copied from the parent shell (M9 T4).
     cmdline: [u8; CMD_MAX],
     cmdline_len: u16,
@@ -220,6 +231,10 @@ struct Score {
     unix_pipes: u32,
     tty_ok: bool,
     tty_child_ok: bool,
+    /// M14 T3/T4: app test markers seen (bit per marker) and File objects
+    /// released when an app Task exited with handles still open.
+    app_seen: u64,
+    app_files_released: u32,
     phase: Phase,
     bench_gate: Option<u32>,
     /// Gate and handle for the Weave the idle loop spawns.
@@ -274,6 +289,61 @@ enum Phase {
     NetTls,
     /// M13: TCP bulk transfer stress against the host test server.
     NetStress,
+    /// M14: signed app packages, sandbox rights and picked files.
+    AppTest,
+}
+
+/// Every marker the app test must print (bits 0..=38).
+const APP_MARKERS: &[(&str, u32)] = &[
+    ("app-list-ok", 0),
+    ("app-unsigned-denied-ok", 1),
+    ("app-badsig-denied-ok", 2),
+    ("app-tampered-denied-ok", 3),
+    ("app-missing-ok", 4),
+    ("app-revoke-ok", 5),
+    ("app-limited-exit-ok", 6),
+    ("app-trusted-exit-ok", 7),
+    ("app-stop-ok", 8),
+    ("app-stop-exit-ok", 9),
+    ("app-test-ok", 10),
+    ("app-spinner-start", 11),
+    ("app-net-denied-ok", 12),
+    ("app-dev-denied-ok", 13),
+    ("app-launch-denied-ok", 14),
+    ("app-pick-denied-ok", 15),
+    ("app-lookup-denied-ok", 16),
+    ("app-register-denied-ok", 17),
+    ("app-spawn-denied-ok", 18),
+    ("app-public-read-ok", 19),
+    ("app-secret-denied-ok", 20),
+    ("app-open-denied-ok", 21),
+    ("app-out-write-ok", 22),
+    ("app-write-denied-ok", 23),
+    ("app-stat-denied-ok", 24),
+    ("app-picked-read-ok", 25),
+    ("app-picked-write-ok", 26),
+    ("app-readonly-read-ok", 27),
+    ("app-readonly-write-denied-ok", 28),
+    ("app-expire-ok", 29),
+    ("app-revoked-ok", 30),
+    ("app-cleanup-ok", 31),
+    ("app-limited-ok", 32),
+    ("app-net-allowed-ok", 33),
+    ("app-dev-allowed-ok", 34),
+    ("app-lookup-allowed-ok", 35),
+    ("app-trusted-no-launch-ok", 36),
+    ("app-trusted-no-pick-ok", 37),
+    ("app-trusted-ok", 38),
+];
+const APP_ALL: u64 = (1u64 << 39) - 1;
+
+fn app_marker(line: &str) -> Option<u64> {
+    for &(name, bit) in APP_MARKERS {
+        if name == line {
+            return Some(1u64 << bit);
+        }
+    }
+    None
 }
 
 pub(crate) struct World {
@@ -318,6 +388,9 @@ impl World {
             name: "",
             heap_end: 0,
             supervisor: None,
+            sandbox: None,
+            stop_requested: false,
+            pending_files: Vec::new(),
             cmdline: [0; CMD_MAX],
             cmdline_len: 0,
             frames: Vec::new(),
@@ -405,6 +478,8 @@ impl World {
                 unix_pipes: 0,
                 tty_ok: false,
                 tty_child_ok: false,
+                app_seen: 0,
+                app_files_released: 0,
                 phase: Phase::None,
                 bench_gate: None,
                 wake_gate: 0,
@@ -471,6 +546,9 @@ fn create_task(world: &mut World) -> Result<u32, &'static str> {
         name: "",
         heap_end: HEAP_BASE,
         supervisor: None,
+        sandbox: None,
+        stop_requested: false,
+        pending_files: Vec::new(),
         cmdline: [0; CMD_MAX],
         cmdline_len: 0,
         frames: Vec::new(),
@@ -655,6 +733,8 @@ fn retain(world: &mut World, kind: ObjectKind, id: u32) {
         ObjectKind::Device => {}
         // Sockets are owned by the Task socket table (see crate::net).
         ObjectKind::Socket => {}
+        // A picked-file grant is one handle and one object; no refcount.
+        ObjectKind::File => {}
     }
 }
 
@@ -717,6 +797,10 @@ fn release(world: &mut World, kind: ObjectKind, id: u32) {
         }
         // Closing a socket handle closes the socket and flushes its FIN/RST.
         ObjectKind::Socket => crate::net::close_socket_object(id),
+        // Closing a file grant frees its slot and drops the stored path.
+        ObjectKind::File => {
+            files::release(id);
+        }
     }
 }
 
@@ -1682,6 +1766,41 @@ pub fn setup_unix_test() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::Unix, "system/shell.elf")
 }
 
+/// M14 T3/T4: the non-sandboxed app harness, the RAM notes used by the file
+/// picker tests, and a registered `echo` gate for the registry permission test.
+pub fn setup_app_test() -> Result<Born, &'static str> {
+    crate::unix::reset().map_err(|_| "unix volume format failed")?;
+    crate::unix::mkdir_path("/notes").map_err(|_| "could not create /notes")?;
+    crate::unix::write_file_path("/notes/public.txt", b"public notice\n")
+        .map_err(|_| "could not create public note")?;
+    crate::unix::write_file_path("/notes/secret.txt", b"secret: picker granted\n")
+        .map_err(|_| "could not create secret note")?;
+    crate::unix::write_file_path("/notes/readonly.txt", b"readonly file\n")
+        .map_err(|_| "could not create readonly note")?;
+    crate::unix::write_file_path("/notes/expire.txt", b"expire me\n")
+        .map_err(|_| "could not create expire note")?;
+    crate::unix::write_file_path("/notes/revoke.txt", b"revoke me\n")
+        .map_err(|_| "could not create revoke note")?;
+    let mut w = IPC.lock();
+    w.score.phase = Phase::AppTest;
+    ensure_initrd(&mut w)?;
+    let gate = alloc_gate(&mut w)?;
+    w.registry
+        .register(
+            b"echo",
+            Xfer {
+                kind: ObjectKind::Gate,
+                id: gate,
+                rights: rights(SEND | RECV | REPLY),
+            },
+        )
+        .map_err(|_| "could not register echo")?;
+    retain(&mut w, ObjectKind::Gate, gate);
+    let mut harness = initrd_born(&mut w, "system/apptest.elf")?;
+    harness.arg0 = 0;
+    Ok(harness)
+}
+
 /// M13: Hearth starts the virtio-net driver and the network test program runs
 /// `mode` (1 DHCPv4, 2 DNS, 3 HTTP) against the kernel stack.
 fn setup_net_test(phase: Phase, mode: u64) -> Result<[Born; 2], &'static str> {
@@ -1751,8 +1870,15 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
         w.tasks[task as usize]
             .ledger
             .close_all(|object, _rights| held.push(object));
+        let files_closed = held
+            .iter()
+            .filter(|object| object.kind == ObjectKind::File)
+            .count() as u32;
         for object in held {
             release(&mut w, object.kind, object.id);
+        }
+        if w.score.phase == Phase::AppTest {
+            w.score.app_files_released += files_closed;
         }
         let supervisor = w.tasks[task as usize].supervisor.take();
         let phase = w.score.phase;
@@ -1892,6 +2018,12 @@ pub fn observe_write(text: &str) {
         _ => {}
     }
     let line = text.trim_end();
+    if let Some(bit) = app_marker(line) {
+        w.score.app_seen |= bit;
+    }
+    if line == "app-bad" || (line.starts_with("app-") && line.ends_with("-bad")) {
+        w.score.bad = true;
+    }
     match line {
         "c-ok" => w.score.m6.c_ok = true,
         "rust-ok" => w.score.m6.rust_ok = true,
@@ -2034,6 +2166,7 @@ pub fn poll() -> Option<bool> {
         Phase::NetHttp => w.score.net_http && !w.score.bad,
         Phase::NetTls => w.score.net_tls && !w.score.bad,
         Phase::NetStress => w.score.net_stress && !w.score.bad,
+        Phase::AppTest => w.score.app_seen == APP_ALL && w.score.app_files_released >= 1,
     };
     if ok { Some(true) } else { None }
 }
@@ -2419,7 +2552,33 @@ fn dispatch(
     wakes: &mut [Option<u32>; zelqa_sched::MAX_WEAVES],
     nw: &mut usize,
 ) -> Outcome {
+    if is_sandboxed(world, task) {
+        let blocked = matches!(
+            num,
+            SYS_SPAWN
+                | SYS_SPAWN_CMD
+                | SYS_REG_REGISTER
+                | SYS_INITRD_LIST
+                | SYS_INITRD_READ
+                | SYS_NET_OPEN
+                | SYS_NET_RX
+                | SYS_NET_TX
+                | SYS_APP_START
+                | SYS_DMA_ALLOC
+        );
+        if blocked {
+            note_denied(world);
+            return Outcome::Done(ERR_DENIED);
+        }
+    }
     let rc = match num {
+        SYS_APP_LIST => sys_app_list(world, a0, a1, a2),
+        SYS_APP_START => return sys_app_start(world, task, a0, a1, a2, a3),
+        SYS_APP_STOP => sys_app_stop(world, task, a0),
+        SYS_FILE_PICK => sys_file_pick(world, task, a0, a1, a2, a3),
+        SYS_FILE_REVOKE => sys_file_revoke(world, task, a0, a1),
+        SYS_FILE_READ => sys_file_read(world, task, a0, a1, a2, a3),
+        SYS_FILE_WRITE => sys_file_write(world, task, a0, a1, a2, a3),
         SYS_GATE_CREATE => sys_gate_create(world, task),
         SYS_SEND => return sys_send(world, weave, task, a0, a1, a2, a3, wakes, nw),
         SYS_RECV => return sys_recv(world, weave, task, a0, a1, a2, a3, wakes, nw),
@@ -2442,7 +2601,7 @@ fn dispatch(
         SYS_DEV_CONFIG => sys_dev_config(world, task, a0, a1, a2, a3),
         SYS_FS_OPEN | SYS_FS_READ | SYS_FS_WRITE | SYS_FS_CLOSE | SYS_FS_STAT | SYS_FS_LIST
         | SYS_FS_MKDIR | SYS_FS_REMOVE | SYS_FS_RENAME | SYS_FS_READPATH | SYS_FS_WRITEPATH => {
-            crate::unix::syscall(task, num, a0, a1, a2, a3)
+            crate::unix::syscall(world, task, num, a0, a1, a2, a3)
         }
         SYS_PIPE_CREATE => match crate::unix::pipe_create(task) {
             Ok(id) => {
@@ -2878,6 +3037,375 @@ pub fn deliver_device_irq(gate: u32, device: u32) -> bool {
     sent
 }
 
+/// The manifest sandbox of a live sandboxed Task, if any.
+fn sandbox_of(world: &World, task: u32) -> Option<&AppSandbox> {
+    world
+        .tasks
+        .get(task as usize)
+        .filter(|t| t.live)
+        .and_then(|t| t.sandbox.as_ref())
+}
+
+fn is_sandboxed(world: &World, task: u32) -> bool {
+    sandbox_of(world, task).is_some()
+}
+
+/// Path permission check for the Unix filesystem syscalls (M14 T3).
+pub(crate) fn sandbox_path_allowed(world: &World, task: u32, path: &str, write: bool) -> bool {
+    match sandbox_of(world, task) {
+        None => true,
+        Some(sb) => sb.allows_path(path, write),
+    }
+}
+
+/// Socket permission check for `SYS_SOCK_OPEN` (M14 T3).
+pub(crate) fn sandbox_net_allowed(world: &World, task: u32, kind: u64) -> bool {
+    match sandbox_of(world, task) {
+        None => true,
+        Some(sb) => sb.allows_socket(kind),
+    }
+}
+
+/// Device permission check for `SYS_DEV_OPEN` (M14 T3).
+fn sandbox_device_allowed(world: &World, task: u32, vendor: u16, device: u16) -> bool {
+    match sandbox_of(world, task) {
+        None => true,
+        Some(sb) => sb.allows_device(vendor, device),
+    }
+}
+
+/// True when a `SYS_APP_STOP` request is outstanding; read without locks on
+/// the normal syscall path.
+static STOP_PENDING: AtomicBool = AtomicBool::new(false);
+
+pub fn stop_check_needed() -> bool {
+    STOP_PENDING.load(Ordering::Acquire)
+}
+
+/// Consumes a stop request for `task`. Used by the syscall entry path (M14 T3).
+pub fn take_stop_request(task: u32) -> bool {
+    if !STOP_PENDING.load(Ordering::Acquire) {
+        return false;
+    }
+    let mut w = IPC.lock();
+    let hit = match w.tasks.get_mut(task as usize).filter(|t| t.live) {
+        Some(t) if t.stop_requested => {
+            t.stop_requested = false;
+            true
+        }
+        _ => false,
+    };
+    if !w.tasks.iter().any(|t| t.live && t.stop_requested) {
+        STOP_PENDING.store(false, Ordering::Release);
+    }
+    hit
+}
+
+fn now_ms() -> u64 {
+    crate::time::now() / 1_000_000
+}
+
+/// `SYS_APP_LIST`: copies the manifest name of verified app package `index`.
+fn sys_app_list(world: &mut World, index: u64, ptr: u64, cap: u64) -> u64 {
+    if ensure_initrd(world).is_err() {
+        return ERR_UNKNOWN;
+    }
+    let names = match world.initrd.as_ref() {
+        Some(archive) => apps::app_names(archive),
+        None => return ERR_UNKNOWN,
+    };
+    let Some(name) = names.get(index as usize) else {
+        return ERR_NOT_FOUND;
+    };
+    if cap < name.len() as u64 {
+        return ERR_TOO_BIG;
+    }
+    match copy_to_user(ptr, name.as_bytes()) {
+        Ok(()) => name.len() as u64,
+        Err(rc) => rc,
+    }
+}
+
+/// `SYS_APP_START`: verifies the signed package by name or path and starts it
+/// as a Task whose sandbox is its manifest permission set (M14 T3).
+fn sys_app_start(
+    world: &mut World,
+    task: u32,
+    name_ptr: u64,
+    name_len: u64,
+    supervisor: u64,
+    arg0: u64,
+) -> Outcome {
+    if is_sandboxed(world, task) {
+        note_denied(world);
+        return Outcome::Done(ERR_DENIED);
+    }
+    let (raw, n) = match user_str(name_ptr, name_len) {
+        Ok(v) => v,
+        Err(rc) => return Outcome::Done(rc),
+    };
+    let Ok(query) = core::str::from_utf8(&raw[..n]) else {
+        return Outcome::Done(ERR_FAULT);
+    };
+    if ensure_initrd(world).is_err() {
+        return Outcome::Done(ERR_UNKNOWN);
+    }
+    let found = {
+        let Some(archive) = world.initrd.as_ref() else {
+            return Outcome::Done(ERR_UNKNOWN);
+        };
+        apps::find_app(archive, query)
+    };
+    let (_entry_path, pkg) = match found {
+        Ok(v) => v,
+        Err(rc) => return Outcome::Done(rc),
+    };
+    let supervisor_id = if supervisor != 0 {
+        match gate_index(world, task, supervisor, SEND) {
+            Ok(gate) => Some(gate as u32),
+            Err(rc) => return Outcome::Done(rc),
+        }
+    } else {
+        None
+    };
+    let Ok(new_task) = create_task(world) else {
+        return Outcome::Done(ERR_NOMEM);
+    };
+    let sandbox = AppSandbox::from_package(&pkg);
+    let (entry, sp) = match prepare_bytes(world, new_task, pkg.elf) {
+        Ok(v) => v,
+        Err(_) => {
+            abandon_task(world, new_task);
+            return Outcome::Done(ERR_FAULT);
+        }
+    };
+    let task_name = pkg.manifest.name;
+    world.tasks[new_task as usize].name = task_name;
+    world.tasks[new_task as usize].sandbox = Some(sandbox);
+    if let Some(gid) = supervisor_id {
+        retain(world, ObjectKind::Gate, gid);
+        world.tasks[new_task as usize].supervisor = Some(gid);
+    }
+    Outcome::Spawn(
+        born(new_task, entry, sp, arg0, 0, 0, task_name),
+        new_task as u64,
+    )
+}
+
+/// `SYS_APP_STOP`: asks a Task (normally a sandboxed app) to exit cleanly at
+/// its next syscall. Sandboxed apps may only stop themselves (M14 T3).
+fn sys_app_stop(world: &mut World, task: u32, target: u64) -> u64 {
+    let Ok(tid) = u32::try_from(target) else {
+        return ERR_NOT_FOUND;
+    };
+    if world.tasks.get(tid as usize).is_none_or(|t| !t.live) {
+        return ERR_NOT_FOUND;
+    }
+    if is_sandboxed(world, task) && tid != task {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    world.tasks[tid as usize].stop_requested = true;
+    STOP_PENDING.store(true, Ordering::Release);
+    0
+}
+
+/// `SYS_FILE_PICK`: with a non-zero target, a non-sandboxed picker grants a
+/// path to a sandboxed app (returns the raw handle minted in its Ledger); with
+/// target 0, the app collects its next queued grant (M14 T4).
+fn sys_file_pick(
+    world: &mut World,
+    task: u32,
+    target: u64,
+    path_ptr: u64,
+    path_len: u64,
+    mode_ttl: u64,
+) -> u64 {
+    if target == 0 {
+        let Some(t) = world.tasks.get_mut(task as usize).filter(|t| t.live) else {
+            return ERR_BAD_HANDLE;
+        };
+        if t.pending_files.is_empty() {
+            return ERR_AGAIN;
+        }
+        return t.pending_files.remove(0);
+    }
+    if is_sandboxed(world, task) {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    let Ok(tid) = u32::try_from(target) else {
+        return ERR_NOT_FOUND;
+    };
+    if tid == task {
+        return ERR_DENIED;
+    }
+    let Some(t) = world.tasks.get(tid as usize).filter(|t| t.live) else {
+        return ERR_NOT_FOUND;
+    };
+    if t.sandbox.is_none() {
+        return ERR_DENIED;
+    }
+    let (raw, n) = match user_str(path_ptr, path_len) {
+        Ok(v) => v,
+        Err(rc) => return rc,
+    };
+    let Ok(path_str) = core::str::from_utf8(&raw[..n]) else {
+        return ERR_FAULT;
+    };
+    if !zelqa_package::manifest::valid_file_path(path_str) {
+        return ERR_FAULT;
+    }
+    if !crate::unix::file_exists(path_str) {
+        return ERR_NOT_FOUND;
+    }
+    let bits = match mode_ttl & 0xff {
+        1 => READ,
+        2 => READ | WRITE,
+        _ => return ERR_FAULT,
+    };
+    let ttl = mode_ttl >> 8;
+    let ttl = if ttl == 0 { files::DEFAULT_TTL_MS } else { ttl };
+    let expires = now_ms().saturating_add(ttl);
+    let id = match files::create(tid, String::from(path_str), bits, expires) {
+        Ok(id) => id,
+        Err(rc) => return rc,
+    };
+    let object = ObjectId {
+        kind: ObjectKind::File,
+        id,
+    };
+    let raw_handle = match mint_adopt(world, tid, object, rights(bits)) {
+        Ok(h) => h,
+        Err(rc) => {
+            files::release(id);
+            return rc;
+        }
+    };
+    world.tasks[tid as usize].pending_files.push(raw_handle);
+    raw_handle
+}
+
+/// `SYS_FILE_REVOKE`: the picker closes a raw file handle in the target app's
+/// Ledger and releases the grant; a queued but uncollected grant is dropped.
+fn sys_file_revoke(world: &mut World, task: u32, target: u64, handle: u64) -> u64 {
+    if is_sandboxed(world, task) {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    let Ok(tid) = u32::try_from(target) else {
+        return ERR_NOT_FOUND;
+    };
+    if tid == task {
+        return ERR_DENIED;
+    }
+    let Some(t) = world.tasks.get(tid as usize).filter(|t| t.live) else {
+        return ERR_NOT_FOUND;
+    };
+    if t.sandbox.is_none() {
+        return ERR_DENIED;
+    }
+    let h = Handle::from_raw(handle);
+    let object = match world.tasks[tid as usize].ledger.lookup(h, Rights::EMPTY) {
+        Ok((object, _)) => object,
+        Err(e) => return ledger_err(e),
+    };
+    if object.kind != ObjectKind::File || files::owner(object.id) != Some(tid) {
+        return ERR_BAD_HANDLE;
+    }
+    let closed = match world.tasks[tid as usize].ledger.close(h) {
+        Ok(object) => object,
+        Err(e) => return ledger_err(e),
+    };
+    world.tasks[tid as usize]
+        .pending_files
+        .retain(|&queued| queued != handle);
+    release(world, closed.kind, closed.id);
+    0
+}
+
+fn file_lookup(world: &mut World, task: u32, handle: u64, need: u32) -> Result<ObjectId, u64> {
+    let h = Handle::from_raw(handle);
+    let (object, _) = match world
+        .tasks
+        .get(task as usize)
+        .filter(|t| t.live)
+        .ok_or(ERR_BAD_HANDLE)?
+        .ledger
+        .lookup(h, rights(need))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            if e == zelqa_ledger::Error::Denied {
+                note_denied(world);
+            }
+            return Err(ledger_err(e));
+        }
+    };
+    if object.kind != ObjectKind::File {
+        return Err(ERR_BAD_HANDLE);
+    }
+    Ok(object)
+}
+
+/// `SYS_FILE_READ`: reads from a picked-file handle at an explicit offset.
+fn sys_file_read(
+    world: &mut World,
+    task: u32,
+    handle: u64,
+    ptr: u64,
+    len: u64,
+    offset: u64,
+) -> u64 {
+    let object = match file_lookup(world, task, handle, READ) {
+        Ok(o) => o,
+        Err(rc) => return rc,
+    };
+    if len == 0 {
+        return 0;
+    }
+    if len > 64 * 1024 {
+        return ERR_TOO_BIG;
+    }
+    let data = match files::read(object.id, task, offset, len as usize) {
+        Ok(d) => d,
+        Err(rc) => return rc,
+    };
+    match copy_to_user(ptr, &data) {
+        Ok(()) => data.len() as u64,
+        Err(rc) => rc,
+    }
+}
+
+/// `SYS_FILE_WRITE`: writes to a picked-file handle at an explicit offset.
+fn sys_file_write(
+    world: &mut World,
+    task: u32,
+    handle: u64,
+    ptr: u64,
+    len: u64,
+    offset: u64,
+) -> u64 {
+    let object = match file_lookup(world, task, handle, WRITE) {
+        Ok(o) => o,
+        Err(rc) => return rc,
+    };
+    if len > 64 * 1024 {
+        return ERR_TOO_BIG;
+    }
+    if len > 0 && !paging::user_range_ok(ptr, len) {
+        return ERR_FAULT;
+    }
+    let mut data = alloc::vec![0u8; len as usize];
+    if len > 0 && !crate::arch::user_copy(data.as_mut_ptr(), ptr as *const u8, len as usize) {
+        return ERR_FAULT;
+    }
+    match files::write(object.id, task, offset, &data) {
+        Ok(n) => n as u64,
+        Err(rc) => rc,
+    }
+}
+
 /// `SYS_DEV_LIST`: writes the 64-byte description of PCI function `index`.
 fn sys_dev_list(world: &mut World, index: u64, ptr: u64, cap: u64) -> u64 {
     let _ = world;
@@ -2896,10 +3424,14 @@ fn sys_dev_list(world: &mut World, index: u64, ptr: u64, cap: u64) -> u64 {
 
 /// `SYS_DEV_OPEN`: claims PCI function `index` after checking vendor and device.
 fn sys_dev_open(world: &mut World, task: u32, index: u64, vendor: u64, device: u64) -> u64 {
-    if index >= devices::count() as u64 {
+    if vendor > u16::MAX as u64 || device > u16::MAX as u64 {
         return ERR_NOT_FOUND;
     }
-    if vendor > u16::MAX as u64 || device > u16::MAX as u64 {
+    if !sandbox_device_allowed(world, task, vendor as u16, device as u16) {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    if index >= devices::count() as u64 {
         return ERR_NOT_FOUND;
     }
     let idx = match devices::open(task, index as usize, vendor as u16, device as u16) {
@@ -3170,6 +3702,13 @@ fn sys_reg_lookup(world: &mut World, task: u32, ptr: u64, len: u64) -> u64 {
         return ERR_FAULT;
     };
     let name = &buf[..len as usize];
+    if let Some(sb) = sandbox_of(world, task) {
+        let allowed = core::str::from_utf8(name).is_ok_and(|n| sb.allows_lookup(n));
+        if !allowed {
+            note_denied(world);
+            return ERR_DENIED;
+        }
+    }
     let cap = match world.registry.lookup(name) {
         Ok(c) => *c,
         Err(zelqa_registry::Error::NotFound) => return ERR_NOT_FOUND,

@@ -469,6 +469,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "app-test",
+        payload: Payload::Zelqa {
+            cmdline: "test=app-test",
+        },
+        base_timeout_secs: 120,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "driver-restart",
         payload: Payload::Zelqa {
             cmdline: "test=driver-restart",
@@ -1230,7 +1241,11 @@ fn launch_for(
 ) -> Result<qemu::Launch, String> {
     let dir = image::build_dir(a, t.name);
     let mut extra_args = Vec::new();
-    if t.name == "driver-block" || t.name == "driver-restart" || t.name == "fs-test" {
+    if t.name == "driver-block"
+        || t.name == "driver-restart"
+        || t.name == "fs-test"
+        || t.name == "app-test"
+    {
         // A small raw disk (1 MiB = 2048 sectors) for the virtio-blk driver.
         let disk = dir.join("disk.img");
         let disk_bytes = if t.name == "fs-test" {

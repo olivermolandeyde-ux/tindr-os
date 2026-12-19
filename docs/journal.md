@@ -817,3 +817,30 @@
   tilfeldige manifester, 2000 ugyldige signaturer og 1500 muterte signerte
   pakker; ingen panikk og ingen ugyldig signatur godtas. `cargo test -p
   zelqa-package` = 19/19 og clippy `-D warnings` er grønn.
+
+## 2026-12-19 M14 T3/T4: app-laster, sandkasse og filvelger
+
+- `kernel/src/apps.rs`: `AppSandbox` fra manifestet og oppslag/verifisering av
+  `apps/*.zelqapk` gjennom `zelqa_package::verify` mot testrotnøkkelen. Nye
+  syscalls 55–61 (D109): `SYS_APP_LIST`, `SYS_APP_START`, `SYS_APP_STOP`,
+  `SYS_FILE_PICK`, `SYS_FILE_REVOKE`, `SYS_FILE_READ`, `SYS_FILE_WRITE`, med
+  konstanter i `zelqa-sched`, `zelqa-rt` og klassifisering i `Syscall`.
+- Sandkassen avviser spawn, Registry-registrering, initrd-lesing, rå NIC-kall,
+  DMA og app-start for sandkasse-Tasks; `SYS_SOCK_OPEN`, `SYS_DEV_OPEN`,
+  `SYS_REG_LOOKUP` og alle sti-baserte FS-kall sjekker manifestrettighetene
+  før kernel-tilstand. `SYS_APP_STOP` setter et stoppflagg som syscall-inngangen
+  håndterer (atomisk hurtigsjekk) og avslutter Tasken med exit 0 og vanlig
+  supervisor-event.
+- `kernel/src/files.rs` + `ObjectKind::File`: fil-grants med eier, sti,
+  rettigheter og utløp; picker kan gi (raw håndtak i appens Ledger), trekke
+  tilbake og appen kan samle/lese/skrive; Task-exit frigir åpne grants via
+  `close_all`. `kernel/src/unix.rs` har nye hjelpere for sti-lesing/skriving og
+  sjekker sandkassen før Unix-låsen (låserekkefølge IPC før Unix beholdt).
+- `kernel/build.rs` bygger `userland/apptest/main.rs` (harness + limited +
+  trusted + spinner) og signerer seks testpakker (tre gyldige, usignert,
+  feil nøkkel, tuklet ELF) inn i initrd; `xtask` har `app-test` med 1 MiB
+  virtio-blk-disk. `app-test` krever 39 markører og minst én File frigitt ved
+  Task-exit.
+- Verifisert: `cargo test -p zelqa-package -p zelqa-ledger -p zelqa-sched`
+  grønn, `cargo xtask check` = `check: OK`, `app-test` PASS på x86-64 (15.99 s)
+  og AArch64 (19.01 s) under TCG. Neste: M14 T5 kernel RNG.

@@ -20,6 +20,8 @@ pub const SYS_WRITE: u64 = 0;
 pub const SYS_YIELD: u64 = 1;
 pub const SYS_EXIT: u64 = 2;
 pub const SYS_GATE_CREATE: u64 = 3;
+pub const SYS_REG_REGISTER: u64 = 10;
+pub const SYS_REG_LOOKUP: u64 = 11;
 pub const SYS_RECV: u64 = 5;
 pub const SYS_HEAP_GROW: u64 = 16;
 pub const SYS_INITRD_LIST: u64 = 17;
@@ -61,6 +63,14 @@ pub const SYS_SOCK_SEND: u64 = 51;
 pub const SYS_SOCK_RECV: u64 = 52;
 pub const SYS_SOCK_CLOSE: u64 = 53;
 pub const SYS_SOCK_POLL: u64 = 54;
+pub const SYS_APP_LIST: u64 = 55;
+pub const SYS_APP_START: u64 = 56;
+pub const SYS_APP_STOP: u64 = 57;
+pub const SYS_FILE_PICK: u64 = 58;
+pub const SYS_FILE_REVOKE: u64 = 59;
+pub const SYS_FILE_READ: u64 = 60;
+pub const SYS_FILE_WRITE: u64 = 61;
+pub const ERR_BAD_HANDLE: u64 = u64::MAX - 3;
 pub const ERR_NOMEM: u64 = u64::MAX - 4;
 pub const ERR_BUSY: u64 = u64::MAX - 5;
 pub const ERR_NOT_FOUND: u64 = u64::MAX - 6;
@@ -120,6 +130,77 @@ pub fn write(bytes: &[u8]) -> u64 {
 /// Writes a string to the serial console (through the kernel's `write`).
 pub fn say(s: &str) {
     let _ = write(s.as_bytes());
+}
+
+/// Lists the verified application package at `index` into `buf`; returns the
+/// name length or an error.
+pub fn app_list(index: u64, buf: &mut [u8]) -> u64 {
+    syscall(
+        SYS_APP_LIST,
+        index,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        0,
+    )
+}
+
+/// Starts a verified package by name or initrd path, optionally supervised by a gate.
+pub fn app_start(name: &str, supervisor: u64, arg0: u64) -> u64 {
+    syscall(
+        SYS_APP_START,
+        name.as_ptr() as u64,
+        name.len() as u64,
+        supervisor,
+        arg0,
+    )
+}
+
+/// Requests that a running app Task stops at its next syscall.
+pub fn app_stop(task: u64) -> u64 {
+    syscall(SYS_APP_STOP, task, 0, 0, 0)
+}
+
+/// Collects the next file grant the picker queued for this app (`ERR_AGAIN` if none).
+pub fn file_pick_collect() -> u64 {
+    syscall(SYS_FILE_PICK, 0, 0, 0, 0)
+}
+
+/// Picker-only: grants `path` to `target` (mode 1 read, 2 read+write).
+pub fn file_pick_grant(target: u64, path: &str, mode: u64, ttl_ms: u64) -> u64 {
+    syscall(
+        SYS_FILE_PICK,
+        target,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        (mode & 0xff) | (ttl_ms << 8),
+    )
+}
+
+/// Picker-only: revokes a raw file handle in `target`.
+pub fn file_revoke(target: u64, handle: u64) -> u64 {
+    syscall(SYS_FILE_REVOKE, target, handle, 0, 0)
+}
+
+/// Reads from a picked-file handle at `offset`.
+pub fn file_read(handle: u64, offset: u64, buf: &mut [u8]) -> u64 {
+    syscall(
+        SYS_FILE_READ,
+        handle,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        offset,
+    )
+}
+
+/// Writes to a picked-file handle at `offset`.
+pub fn file_write(handle: u64, offset: u64, data: &[u8]) -> u64 {
+    syscall(
+        SYS_FILE_WRITE,
+        handle,
+        data.as_ptr() as u64,
+        data.len() as u64,
+        offset,
+    )
 }
 
 pub fn yield_now() {

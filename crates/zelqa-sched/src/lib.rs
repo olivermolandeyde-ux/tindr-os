@@ -114,6 +114,14 @@ pub const SYS_SOCK_SEND: u64 = 51;
 pub const SYS_SOCK_RECV: u64 = 52;
 pub const SYS_SOCK_CLOSE: u64 = 53;
 pub const SYS_SOCK_POLL: u64 = 54;
+/// M14: signed app packages, picked-file grants and picked-file I/O.
+pub const SYS_APP_LIST: u64 = 55;
+pub const SYS_APP_START: u64 = 56;
+pub const SYS_APP_STOP: u64 = 57;
+pub const SYS_FILE_PICK: u64 = 58;
+pub const SYS_FILE_REVOKE: u64 = 59;
+pub const SYS_FILE_READ: u64 = 60;
+pub const SYS_FILE_WRITE: u64 = 61;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -271,6 +279,13 @@ pub enum Syscall {
     SockRecv,
     SockClose,
     SockPoll,
+    AppList,
+    AppStart,
+    AppStop,
+    FilePick,
+    FileRevoke,
+    FileRead,
+    FileWrite,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -330,6 +345,13 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_SOCK_RECV => Some(Syscall::SockRecv),
         SYS_SOCK_CLOSE => Some(Syscall::SockClose),
         SYS_SOCK_POLL => Some(Syscall::SockPoll),
+        SYS_APP_LIST => Some(Syscall::AppList),
+        SYS_APP_START => Some(Syscall::AppStart),
+        SYS_APP_STOP => Some(Syscall::AppStop),
+        SYS_FILE_PICK => Some(Syscall::FilePick),
+        SYS_FILE_REVOKE => Some(Syscall::FileRevoke),
+        SYS_FILE_READ => Some(Syscall::FileRead),
+        SYS_FILE_WRITE => Some(Syscall::FileWrite),
         _ => None,
     }
 }

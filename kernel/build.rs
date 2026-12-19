@@ -482,6 +482,21 @@ fn main() {
         "shell.elf",
         std::slice::from_ref(&rt_extern),
     );
+    let apptest = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/apptest/main.rs"),
+        "apptest.elf",
+        &[rt_extern.clone(), sched_extern.clone()],
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("crates/zelqa-package").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("xtask/testdata/package-signing.key").display()
+    );
     println!(
         "cargo:rerun-if-changed={}",
         root.join("crates/zelqa-net").display()
@@ -513,7 +528,61 @@ fn main() {
     let virtio_gpu_bytes = read(&virtio_gpu);
     let virtio_input_bytes = read(&virtio_input);
     let shell_bytes = read(&shell);
+    let apptest_bytes = read(&apptest);
     let nettest_bytes = read(&nettest);
+
+    // M14 T3: signed test application packages. The limited app may read only
+    // `/notes/public.txt` and write `/notes/out.txt`; the trusted app adds
+    // UDP/TCP sockets, device 1af4:1001 and the registry name `echo`; the
+    // spinner has no permissions and is used for `SYS_APP_STOP`. `bad-sig` is
+    // signed with a different key, `unsigned` carries an all-zero signature and
+    // `tampered` has one ELF byte flipped after signing.
+    let seed: [u8; 32] = read(&root.join("xtask/testdata/package-signing.key"))
+        .try_into()
+        .expect("package-signing.key must be 32 bytes");
+    let sign = |name: &str, perms: &[&str], key: &[u8; 32]| -> Vec<u8> {
+        let digest = zelqa_package::sha256(&apptest_bytes);
+        let manifest = zelqa_package::render_manifest(name, "1.0.0", "app.elf", &digest, perms);
+        zelqa_package::sign_package(zelqa_package::TEST_KEY_ID, &manifest, &apptest_bytes, key)
+            .expect("sign test app package")
+    };
+    let limited_pkg = sign(
+        "zelqa.limited",
+        &[
+            "perm.file.read = /notes/public.txt",
+            "perm.file.write = /notes/out.txt",
+        ],
+        &seed,
+    );
+    let trusted_pkg = sign(
+        "zelqa.trusted",
+        &[
+            "perm.net = udp",
+            "perm.net = tcp",
+            "perm.device = 1af4:1001",
+            "perm.registry = echo",
+        ],
+        &seed,
+    );
+    let spinner_pkg = sign("zelqa.spinner", &[], &seed);
+    let bad_sig_pkg = sign("zelqa.badsig", &[], &[0x5a; 32]);
+    let mut unsigned_pkg = {
+        let digest = zelqa_package::sha256(&apptest_bytes);
+        let manifest =
+            zelqa_package::render_manifest("zelqa.unsigned", "1.0.0", "app.elf", &digest, &[]);
+        zelqa_package::assemble(
+            zelqa_package::TEST_KEY_ID,
+            &manifest,
+            &apptest_bytes,
+            [0u8; 64],
+        )
+        .expect("assemble unsigned test package")
+    };
+    unsigned_pkg[0] ^= 0; // keep the all-zero signature; parsing succeeds, verification fails
+    let mut tampered_pkg = sign("zelqa.tampered", &[], &seed);
+    if let Some(last) = tampered_pkg.last_mut() {
+        *last ^= 0xff;
+    }
     let unix_script_bytes = read(&root.join("userland/shell/script.sh"));
     let manifest_bytes =
         b"# Hello demo service\nname = hello\nprogram = services/hello.elf\nrestart = always\n";
@@ -548,6 +617,20 @@ fn main() {
     b.add("drivers/virtio-input.manifest", input_manifest_bytes)
         .expect("virtio-input manifest name");
     b.add("system/shell.elf", &shell_bytes).expect("shell name");
+    b.add("system/apptest.elf", &apptest_bytes)
+        .expect("apptest name");
+    b.add("apps/limited.zelqapk", &limited_pkg)
+        .expect("limited package name");
+    b.add("apps/trusted.zelqapk", &trusted_pkg)
+        .expect("trusted package name");
+    b.add("apps/spinner.zelqapk", &spinner_pkg)
+        .expect("spinner package name");
+    b.add("apps/bad-sig.zelqapk", &bad_sig_pkg)
+        .expect("bad signature package name");
+    b.add("apps/unsigned.zelqapk", &unsigned_pkg)
+        .expect("unsigned package name");
+    b.add("apps/tampered.zelqapk", &tampered_pkg)
+        .expect("tampered package name");
     b.add("system/nettest.elf", &nettest_bytes)
         .expect("nettest name");
     b.add("system/unix-script.sh", &unix_script_bytes)
