@@ -738,6 +738,10 @@ name = "zelqa-alloc"
 version = "0.0.1"
 
 [[package]]
+name = "zelqa-aml"
+version = "0.0.1"
+
+[[package]]
 name = "zelqa-boot"
 version = "0.0.1"
 dependencies = [

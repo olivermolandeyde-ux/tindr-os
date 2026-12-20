@@ -1299,3 +1299,20 @@
   e1000e, HD Audio, HP-PC-/VMware Fusion-bilder med `NEEDS-OLIVER`, rapport
   og uavhengig vurdering. STATE peker nå på M17 T1.
 
+
+## 2026-12-20 M17 T1 zelqa-aml ferdig
+- Ny `no_std` + `alloc`-kasse `crates/zelqa-aml`: AML-kodek med PkgLength og
+  NameString, navnerom (Scope, Device, Processor, PowerResource, ThermalZone,
+  Method, Name, Alias, OperationRegion, Field/IndexField/BankField, Mutex,
+  Event, External, DataRegion, modulnivå If/Else), og metodeevaluering med
+  grenser for steg, anropsdybde, løkketelling, buffer, streng og pakke.
+  Operation Region-felt leses og skrives via `RegionIo`; `NoIo` finnes for
+  oppslag uten I/O. EISA-id dekodes til sju tegn.
+- Rettet under første kompilering: opcode-bytes måtte konsumeres før
+  `eval_op` (ellers uendelig rekursjon på `Add`), testnavn må være maks fire
+  tegn, barnesortering er BTreeSet-rekkefølge (store bokstaver før `_`), og
+  metoder uten `Return` gir `Uninitialized`.
+- `cargo test -p zelqa-aml`: 9/9 PASS (kodek, lasting/navnerom, aritmetikk/
+  bitvis/BCD, kall/lokaler/kontrollflyt, pakker/buffer/referanser/
+  konverteringer, bufferfelt i metode, Operation Region-felt, grenser/feil,
+  fuzz 3000 runder uten panic). `cargo xtask check` = `check: OK`.

@@ -1272,6 +1272,7 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-elf",
     "zelqa-bootinfo",
     "zelqa-acpi",
+    "zelqa-aml",
     "zelqa-design",
     "zelqa-font",
     "zelqa-gfx",
