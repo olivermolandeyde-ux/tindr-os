@@ -23,6 +23,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use zelqa_manifest::{Kind, Manifest, PciMatch, Restart};
 
 static FS_TEST_MODE: AtomicBool = AtomicBool::new(false);
+static AUDIO_TEST_MODE: AtomicBool = AtomicBool::new(false);
 use zelqa_sched::{
     EVENT_EXIT, EVENT_KILL, KILL_PAGE_FAULT, KILL_UNDEFINED, TaskEvent, TASK_EVENT_BYTES,
 };
@@ -55,6 +56,10 @@ fn start_service(svc: &mut Service, gate: u64) -> bool {
     if FS_TEST_MODE.load(Ordering::Relaxed) && svc.name == "virtio-blk" {
         // Mark the first move of the block driver as the M8 filesystem test run.
         arg |= 1u64 << 32;
+    }
+    if AUDIO_TEST_MODE.load(Ordering::Relaxed) && svc.name == "audio" {
+        // Tell the audio service to spawn its test client (M18 T5).
+        arg |= 1u64 << 33;
     }
     let id = zelqa_rt::spawn(&svc.program, gate, arg);
     if id >= u64::MAX - 64 {
@@ -156,7 +161,8 @@ fn start_and_log(svc: &mut Service, gate: u64) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
-    FS_TEST_MODE.store(a0 != 0, Ordering::Relaxed);
+    FS_TEST_MODE.store(a0 & 1 != 0, Ordering::Relaxed);
+    AUDIO_TEST_MODE.store(a0 & 2 != 0, Ordering::Relaxed);
     let mut services: Vec<Service> = Vec::new();
     let mut name = [0u8; 128];
     let mut index = 0u64;

@@ -348,6 +348,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("ahci") => report("ahci", weave::test_ahci()),
         Some("e1000e") => report("e1000e", weave::test_e1000e()),
         Some("hda") => report("hda", weave::test_hda()),
+        Some("audio") => report("audio", weave::test_audio()),
         Some("fs-test") => report("fs-test", weave::test_fs()),
         Some("unix") => report("unix", weave::test_unix()),
         Some("system-test") => report("system-test", weave::test_system()),

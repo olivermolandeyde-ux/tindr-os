@@ -190,6 +190,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "audio",
+        payload: Payload::Zelqa {
+            cmdline: "test=audio",
+        },
+        base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "boot-screen",
         payload: Payload::Zelqa {
             cmdline: "test=boot-screen",
@@ -1971,13 +1982,28 @@ fn launch_for(
         extra_args.push("-device".to_string());
         extra_args.push("e1000e,netdev=zelqanet,mac=52:54:00:12:34:57,romfile=".to_string());
     }
-    if t.name == "hda" {
+    if t.name == "hda" || t.name == "audio" {
+        let audiodev = if t.name == "audio" {
+            let capture = dir.join("capture.wav");
+            let _ = std::fs::remove_file(&capture);
+            format!(
+                "wav,id=zelqasnd,path={},out.frequency=48000,out.format=s16,out.channels=2",
+                capture.display()
+            )
+        } else {
+            "none,id=zelqasnd".to_string()
+        };
         extra_args.push("-audiodev".to_string());
-        extra_args.push("none,id=zelqasnd".to_string());
+        extra_args.push(audiodev);
         extra_args.push("-device".to_string());
         extra_args.push("intel-hda".to_string());
         extra_args.push("-device".to_string());
-        extra_args.push("hda-duplex,audiodev=zelqasnd".to_string());
+        if t.name == "audio" {
+            // Output-only codec: the WAV backend records the DAC stream.
+            extra_args.push("hda-output,audiodev=zelqasnd".to_string());
+        } else {
+            extra_args.push("hda-duplex,audiodev=zelqasnd".to_string());
+        }
     }
     if t.name == "vmware-fusion-boot" {
         let vmdk = repo_root().join("build/zelqa-vmware-fusion-aarch64.vmdk");
@@ -2190,6 +2216,17 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
             );
         }
     }
+    if t.name == "audio"
+        && outcome.passed
+        && let Err(why) = verify_audio_capture(&dir.join("capture.wav"))
+    {
+        outcome.passed = false;
+        outcome.summary = format!(
+            "FAIL [{}, {}]: audio capture: {why}",
+            a.name(),
+            launch.accel.name()
+        );
+    }
     if t.name == "gfx-bench" && outcome.passed && enforce_gfx_limit {
         // M16 T6: both the median and the p99 frame time must be under the limit.
         for name in ["gfx_frame_us", "gfx_p99_us"] {
@@ -2222,6 +2259,119 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         }
     }
     Ok(outcome)
+}
+
+/// M18 T6: checks the QEMU WAV capture of the `audio` test against the
+/// expected mix of the WAV fixture and the two sine tones. The driver's
+/// 500 Hz self-test tone can precede the mix, so the check searches for the
+/// aligned start of the mixed signal.
+fn verify_audio_capture(path: &std::path::Path) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let wav = zelqa_audio::wav::decode(&bytes).map_err(|e| format!("decode capture: {e}"))?;
+    if wav.sample_rate != 48_000 || wav.channels != 2 {
+        return Err(format!(
+            "capture is {} Hz with {} channels, expected 48000 Hz stereo",
+            wav.sample_rate, wav.channels
+        ));
+    }
+    let fixture = zelqa_audio::wav::decode(include_bytes!("../../assets/wav/zelqa-demo.wav"))
+        .map_err(|e| format!("decode fixture: {e}"))?;
+    if fixture.samples.len() != 48_000 {
+        return Err(format!(
+            "fixture has {} samples, expected 48000",
+            fixture.samples.len()
+        ));
+    }
+    let expected_frames = fixture.frames();
+    let mut expected = fixture.samples;
+    for hz in [440u32, 660u32] {
+        let mut tone = zelqa_audio::signal::Tone::new(hz, 48_000, 4_000);
+        let mut buf = vec![0i16; 12_000 * 2];
+        tone.fill_stereo(&mut buf);
+        for (slot, sample) in expected.iter_mut().zip(buf.iter()) {
+            *slot = zelqa_audio::saturate_i16(i32::from(*slot) + i32::from(*sample));
+        }
+    }
+    let capture = &wav.samples;
+    let capture_frames = capture.len() / 2;
+    if capture_frames < expected_frames {
+        return Err(format!(
+            "capture has only {capture_frames} frames, expected at least {expected_frames}"
+        ));
+    }
+    // Align on the first 64 frames with a small tolerance.
+    let block = 64usize;
+    let mut start = None;
+    for frame in 0..=capture_frames - block {
+        let fits = (0..block).all(|i| {
+            let f = i * 2;
+            (i32::from(capture[frame * 2 + f]) - i32::from(expected[f])).abs() <= 2
+                && (i32::from(capture[frame * 2 + f + 1]) - i32::from(expected[f + 1])).abs() <= 2
+        });
+        if fits {
+            start = Some(frame);
+            break;
+        }
+    }
+    let start = start.ok_or("no aligned start of the mixed signal in the capture")?;
+    // Walk the expected signal in 64-frame blocks. The QEMU audio backend can
+    // replay the cyclic DMA buffer when the guest is late under TCG, so the
+    // capture may contain extra frames between blocks; the expected signal
+    // must still appear in order and match sample for sample.
+    let tolerance = 2i32;
+    let mut cursor = start;
+    let mut matched_frames = 0usize;
+    let mut repeats = 0usize;
+    let mut repeated_frames = 0usize;
+    let mut e = 0usize;
+    while e + block <= expected_frames {
+        if cursor + block > capture_frames {
+            return Err(format!(
+                "capture ends before the whole mix (at expected frame {e})"
+            ));
+        }
+        let mut chosen = None;
+        for f in cursor..=capture_frames - block {
+            let mut worst = 0i32;
+            for i in 0..block * 2 {
+                let diff = (i32::from(capture[f * 2 + i]) - i32::from(expected[e * 2 + i])).abs();
+                worst = worst.max(diff);
+                if worst > tolerance {
+                    break;
+                }
+            }
+            if worst <= tolerance {
+                chosen = Some(f);
+                break;
+            }
+        }
+        let Some(found) = chosen else {
+            return Err(format!(
+                "capture does not contain expected frame {e} after frame {cursor}"
+            ));
+        };
+        if found != cursor {
+            repeats += 1;
+            repeated_frames += found - cursor;
+            if repeats > 8 || repeated_frames > 8_192 {
+                return Err(format!(
+                    "capture has too many audio backend repeats ({repeats}, {repeated_frames} frames)"
+                ));
+            }
+        }
+        cursor = found + block;
+        matched_frames += block;
+        e += block;
+    }
+    if matched_frames != expected_frames {
+        return Err(format!(
+            "matched {matched_frames} of {expected_frames} expected frames"
+        ));
+    }
+    eprintln!(
+        "audio capture verified: start frame {start}, {expected_frames} frames match sample for sample, {repeats} backend repeats ({repeated_frames} frames), capture {capture_frames} frames"
+    );
+    Ok(())
 }
 
 /// M15 T6/T7/T9/T10: boots the same A/B raw disk across several QEMU runs,

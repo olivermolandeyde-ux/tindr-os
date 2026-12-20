@@ -1691,3 +1691,27 @@
   `zelqa_audio` som rlib for brukermålet og lenker den i `hda.elf`.
 - M17-testen `hda` passer fortsatt etter omskrivingen: PASS x86-64 14,08 s og
   AArch64 18,62 s. T4 er krysset av; neste er T5 lydtjeneste og testklient.
+
+## 2026-12-20 M18 T5/T6 Lydtjeneste, testklient og QEMU-opptak
+- `userland/audio/main.rs`: lydtjeneste med Gate `audio`; meldinger
+  `PLAY_WAV`, `PLAY_TONE` og `START`; varig delt-minne-region (4 sider) som
+  åpnes mot `hda`-driveren med `OPEN`; `Mixer` med to perioders forhåndsfylling
+  (240 rammer per periode), skriving til ringen med `free_frames`, `RUN` når to
+  256-rammers perioder er bufret, og `STOP` når driveren har lest alt.
+- `userland/audiotest/main.rs`: testklient som spiller WAV-fixturen og to toner
+  (440 Hz + 660 Hz, 4000 amplitude, 12 000 rammer) og sjekker statistikken
+  (`frames=24000`, 0 underkjøringer, 0 feil, nok spilte perioder).
+- Kjernen: `Phase::Audio`, `setup_audio()` (arg0 = 2), `audio-ok`/`audio-bad`,
+  `weave::test_audio()` og `test=audio`. Hearth sender bit 33 til
+  `audio`-tjenesten, som da spawmer `programs/audiotest.elf`; WAV-fixturen
+  legges i initrd som `media/zelqa-demo.wav`.
+- `userland/hda/main.rs`: fire 256-rammers DMA-perioder (21 ms slakk) og
+  24 stille perioder etter siste dataperiode før strømmen stoppes, slik at
+  QEMU-backenden rekker å tømme bufferen til WAV-fila.
+- xtask: `audio`-testen bruker `-audiodev wav` (48 kHz, s16, stereo) og
+  `hda-output`, og `verify_audio_capture` sammenlikner opptaket med forventet
+  blanding (WAV + to Bhaskara-toner) i 64-rammers blokker; QEMU-backenden kan
+  gjenta den sykliske DMA-bufferen når gjesten er sen under TCG, så inntil 8
+  gjentak (≤ 8192 rammer) godtas, ellers må alt matche sample for sample.
+- PASS `audio`: x86-64 16,44 s, AArch64 19,13 s. `hda` fortsatt PASS:
+  x86-64 15,21 s, AArch64 17,61 s. `cargo xtask check` grønn.

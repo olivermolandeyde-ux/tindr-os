@@ -15,6 +15,7 @@
 #![no_std]
 #![no_main]
 
+use core::sync::atomic::{Ordering, fence};
 use zelqa_audio::shm;
 use zelqa_rt::{
     ERR_NOT_FOUND, close, dev_irq, dev_list, dev_mmio, dev_open, dma_alloc, gate_create, mem_map,
@@ -90,7 +91,7 @@ const STREAM_TAG: u32 = 1;
 const PERIOD_FRAMES: u32 = shm::PERIOD_FRAMES as u32;
 const FRAME_BYTES: u32 = shm::FRAME_BYTES as u32;
 const PERIOD_BYTES: u32 = PERIOD_FRAMES * FRAME_BYTES;
-const PERIODS: u32 = 2;
+const PERIODS: u32 = 4;
 const CYCLIC_BYTES: u32 = PERIOD_BYTES * PERIODS;
 
 /// Fixed user address where both the driver and the audio service map the
@@ -338,7 +339,7 @@ impl Controller {
             | (u32::from(verb) << 8)
             | u32::from(payload);
         dma_wr32(self.corb.va + u64::from(wp) * 4, cmd);
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        fence(Ordering::SeqCst);
         wr16(self.mmio + REG_CORBWP, wp);
 
         let mut spins = 0u64;
@@ -535,7 +536,7 @@ fn stream_start(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
     wr32(sd + SD_BDPL, bdl.pa as u32);
     wr32(sd + SD_BDPU, (bdl.pa >> 32) as u32);
     wr8(sd + SD_STS, STS_CLEAR);
-    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    fence(Ordering::SeqCst);
     let ctl_bits =
         (rd32(sd + SD_CTL) & !(CTL_TAG_MASK | CTL_RUN)) | (STREAM_TAG << CTL_TAG_SHIFT);
     wr32(sd + SD_CTL, ctl_bits | CTL_RUN);
@@ -603,6 +604,7 @@ fn pump_session(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
     let mut errors = shm_rd(shm::OFF_ERRORS);
     let mut slot_has_data = [false; PERIODS as usize];
     let mut slot = 0usize;
+    let mut quiet_periods = 0u32;
     let mut spins = 0u64;
 
     loop {
@@ -624,9 +626,10 @@ fn pump_session(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
         }
         wr8(sd + SD_STS, STS_BCIS);
 
-        // Refill the period that just finished; it plays again two periods
-        // later.
+        // Refill the period that just finished; it plays again one cycle of
+        // four periods later.
         let write = shm_rd(shm::OFF_WRITE_FRAMES);
+        fence(Ordering::SeqCst);
         let state = shm_rd(shm::OFF_STATE);
         let mut copied = 0u32;
         let base = periods.va + slot as u64 * u64::from(PERIOD_BYTES);
@@ -646,18 +649,23 @@ fn pump_session(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
             shm_wr(shm::OFF_UNDERRUNS, underruns);
         }
         played = played.wrapping_add(1);
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        fence(Ordering::SeqCst);
         shm_wr(shm::OFF_READ_FRAMES, read);
         shm_wr(shm::OFF_PLAYED_PERIODS, played);
         slot = (slot + 1) % PERIODS as usize;
 
-        if state != shm::STATE_RUN && !slot_has_data[0] && !slot_has_data[1] {
-            break;
+        if state != shm::STATE_RUN && !slot_has_data.iter().any(|&has| has) {
+            // Keep playing silence for a while after the last data period so
+            // a host audio backend flushes its buffer before the stream stops.
+            quiet_periods += 1;
+            if quiet_periods >= 24 {
+                break;
+            }
         }
     }
 
     stream_stop(sd)?;
-    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    fence(Ordering::SeqCst);
     shm_wr(shm::OFF_STATE, shm::STATE_STOPPED);
     Ok(())
 }

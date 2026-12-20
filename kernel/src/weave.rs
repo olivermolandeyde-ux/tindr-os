@@ -2455,6 +2455,15 @@ pub fn test_hda() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M18 T5/T6: the audio service mixes a WAV and two tones through the HD Audio
+/// driver while QEMU records the output to a WAV file.
+pub fn test_audio() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_audio()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// M15 T5: the installer formats an A/B disk and writes an update.
 pub fn test_install() -> Result<(), &'static str> {
     init()?;

@@ -246,6 +246,7 @@ struct Score {
     ahci_ok: bool,
     e1000e_ok: bool,
     hda_ok: bool,
+    audio_ok: bool,
     fs_ok: bool,
     unix_ok: bool,
     system_ok: bool,
@@ -361,6 +362,8 @@ enum Phase {
     E1000e,
     /// M17 T9: the HD Audio driver programs a tone and completes stream periods.
     Hda,
+    /// M18 T5: the audio service mixes a WAV and two tones through the driver.
+    Audio,
     FsTest,
     Unix,
     /// M13: DHCPv4 lease obtained through the virtio-net frame pump.
@@ -609,6 +612,7 @@ impl World {
                 ahci_ok: false,
                 e1000e_ok: false,
                 hda_ok: false,
+                audio_ok: false,
                 fs_ok: false,
                 unix_ok: false,
                 system_ok: false,
@@ -2119,6 +2123,16 @@ pub fn setup_hda() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::Hda, "system/hearth.elf")
 }
 
+/// M18 T5: Hearth, the audio service and its test client with a WAV capture
+/// device.
+pub fn setup_audio() -> Result<Born, &'static str> {
+    let mut born = setup_initrd_task(Phase::Audio, "system/hearth.elf")?;
+    // Bit 1 tells Hearth to pass bit 33 to the audio service, which then
+    // spawns the test client.
+    born.arg0 = 2;
+    Ok(born)
+}
+
 /// M8: Hearth plus the virtio-blk driver, which also exercises ZelqaFS on the disk.
 pub fn setup_fs_test() -> Result<Born, &'static str> {
     let mut born = setup_initrd_task(Phase::FsTest, "system/hearth.elf")?;
@@ -2702,6 +2716,7 @@ pub fn observe_write(text: &str) {
         "ahci-ok" => w.score.ahci_ok = true,
         "e1000e-ok" => w.score.e1000e_ok = true,
         "hda-ok" => w.score.hda_ok = true,
+        "audio-ok" => w.score.audio_ok = true,
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
         "system-ok" => w.score.system_ok = true,
@@ -2774,6 +2789,9 @@ pub fn observe_write(text: &str) {
         w.score.bad = true;
     }
     if line.starts_with("hda-bad") {
+        w.score.bad = true;
+    }
+    if line.starts_with("audio-bad") {
         w.score.bad = true;
     }
     if line.starts_with("install-bad") {
@@ -2886,6 +2904,7 @@ pub fn poll() -> Option<bool> {
         Phase::Ahci => w.score.ahci_ok && !w.score.bad,
         Phase::E1000e => w.score.e1000e_ok && !w.score.bad,
         Phase::Hda => w.score.hda_ok && !w.score.bad,
+        Phase::Audio => w.score.audio_ok && !w.score.bad,
         Phase::FsTest => w.score.dev_block && w.score.fs_ok,
         Phase::Unix => {
             w.score.unix_ok

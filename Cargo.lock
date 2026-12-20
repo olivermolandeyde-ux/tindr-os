@@ -716,11 +716,13 @@ name = "xtask"
 version = "0.0.1"
 dependencies = [
  "rustls",
+ "zelqa-audio",
  "zelqa-design",
  "zelqa-desktop",
  "zelqa-efi",
  "zelqa-fdt",
  "zelqa-gfx",
+ "zelqa-jpeg",
  "zelqa-ui",
  "zelqa-update",
 ]
@@ -740,6 +742,10 @@ version = "0.0.1"
 
 [[package]]
 name = "zelqa-aml"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-audio"
 version = "0.0.1"
 
 [[package]]
@@ -826,6 +832,10 @@ version = "0.0.1"
 
 [[package]]
 name = "zelqa-input"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-jpeg"
 version = "0.0.1"
 
 [[package]]

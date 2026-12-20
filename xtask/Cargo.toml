@@ -18,5 +18,7 @@ zelqa-ui = { path = "../crates/zelqa-ui" }
 zelqa-desktop = { path = "../crates/zelqa-desktop" }
 zelqa-fdt = { path = "../crates/zelqa-fdt" }
 zelqa-update = { path = "../crates/zelqa-update" }
+zelqa-audio = { path = "../crates/zelqa-audio" }
+zelqa-jpeg = { path = "../crates/zelqa-jpeg" }
 # Host-only TLS test server for `net-tls` (D107).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

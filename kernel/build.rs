@@ -588,6 +588,20 @@ fn main() {
         "hda.elf",
         &[rt_extern.clone(), audio_extern.clone()],
     );
+    let audio_service = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/audio/main.rs"),
+        "audio.elf",
+        &[rt_extern.clone(), audio_extern.clone()],
+    );
+    let audiotest = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/audiotest/main.rs"),
+        "audiotest.elf",
+        std::slice::from_ref(&rt_extern),
+    );
     let shell = build_bin(
         user_target,
         &out_dir,
@@ -696,6 +710,9 @@ fn main() {
     let ahci_bytes = read(&ahci);
     let e1000e_bytes = read(&e1000e);
     let hda_bytes = read(&hda);
+    let audio_bytes = read(&audio_service);
+    let audiotest_bytes = read(&audiotest);
+    let demo_wav_bytes = read(&root.join("assets/wav/zelqa-demo.wav"));
     let shell_bytes = read(&shell);
     let apptest_bytes = read(&apptest);
     let rngtest_bytes = read(&rngtest);
@@ -771,6 +788,7 @@ fn main() {
     let ahci_manifest_bytes = b"# AHCI controller driver\nname = ahci\nprogram = drivers/ahci.elf\nkind = driver\nmatch = 8086:2922\nrestart = always\n";
     let e1000e_manifest_bytes = b"# e1000e network driver\nname = e1000e\nprogram = drivers/e1000e.elf\nkind = driver\nmatch = 8086:10d3\nrestart = always\n";
     let hda_manifest_bytes = b"# HD Audio controller driver\nname = hda\nprogram = drivers/hda.elf\nkind = driver\nmatch = 8086:2668\nrestart = always\n";
+    let audio_manifest_bytes = b"# Audio service\nname = audio\nprogram = services/audio.elf\nkind = service\nrestart = always\n";
     let mut b = zelqa_initrd::Builder::new();
     b.add("system/hearth.elf", &hearth_bytes)
         .expect("hearth name");
@@ -813,6 +831,14 @@ fn main() {
     b.add("drivers/hda.elf", &hda_bytes).expect("hda name");
     b.add("drivers/hda.manifest", hda_manifest_bytes)
         .expect("hda manifest name");
+    b.add("services/audio.elf", &audio_bytes)
+        .expect("audio service name");
+    b.add("services/audio.manifest", audio_manifest_bytes)
+        .expect("audio manifest name");
+    b.add("programs/audiotest.elf", &audiotest_bytes)
+        .expect("audiotest name");
+    b.add("media/zelqa-demo.wav", &demo_wav_bytes)
+        .expect("demo wav name");
     b.add("system/shell.elf", &shell_bytes).expect("shell name");
     b.add("system/apptest.elf", &apptest_bytes)
         .expect("apptest name");
