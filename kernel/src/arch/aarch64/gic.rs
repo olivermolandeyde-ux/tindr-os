@@ -617,8 +617,8 @@ pub fn handle_irq() -> bool {
             crate::time::TIMER_DEADLINE => {
                 // The generic timer is level-triggered: disable it before
                 // returning, or the expired compare value fires forever.
-                crate::arch::timer_stop();
                 crate::time::set_timer_mode(cpu, crate::time::TIMER_DISARMED);
+                crate::arch::timer_stop();
                 crate::time::on_ticks(1);
             }
             _ => {}

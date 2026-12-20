@@ -1250,5 +1250,30 @@
   (exit 0, 0 FAIL, logg `/tmp/full-x86-m16.log`) og `cargo xtask test arm` =
   `all 87 QEMU test runs passed` (exit 0, 0 FAIL, logg
   `/tmp/full-arm-m16.log`). Begge dekker alle M0–M15-testene og de nye
-  M16-testene. `docs/reports/m16.md` har fått fullsuite-resultatene; STATE,
+  M16-testene.   `docs/reports/m16.md` har fått fullsuite-resultatene; STATE,
   rapport og journal er oppdatert. Neste: uavhengig vurdering av T1–T10.
+
+## 2026-12-20 M16 uavhengig runde 1 og rettinger
+- Fersk underagent vurderte `94f4605`: T1–T9 fikk 5 bortsett fra T2=4, og
+  T10=4. Underagenten kjørte `cargo xtask check` (OK), `tickless` PASS
+  x86-64 17,19 s / AArch64 18,95 s og kontrollerte fullsuite-loggene.
+- Blokkerende funn i T2: AArch64 `msr daifclr, #2; wfi` kunne ta en ventende
+  frist før WFI slik at handleren disarmed timeren og WFI sov for alltid;
+  `arm_one_shot` armet maskinvaren før `TIMER_DEADLINE`; og idle hadde en død
+  `was == false`-gren som ville spinnet med avbrudd maskert. Rettet: AArch64
+  `wait_for_interrupt` er `dsb sy; wfi; msr daifclr, #2; isb` (Armv8 WFI
+  vekkes av ventende fysisk IRQ også med PSTATE.I satt og tar den ikke mens
+  maskert); alle timer-overganger maskerer IRQ og setter modus før
+  maskinvaren; deadline-handlerne setter `DISARMED` først; idle har én maskert
+  beslutning og kaller alltid `wait_for_interrupt`.
+- `tickless` halter nå med parkert tick og vekkes av en self-IPI (ikke timer)
+  før 30 ms hvilevinduet måles; det beviser HLT/WFI med parkert tick og at
+  timeravbruddstellingen står stille. Rettet også småfunn: `bench
+  --update-baseline` skriver reell referanse/avvik i stedet for null,
+  manglende referanserad feiler uten `--update-baseline`, T7-gapet er omtalt,
+  og `record_write` har én delt futex-IPI-sti.
+- Etter rettingene: `cargo xtask check` = `check: OK`; `tickless` PASS
+  x86-64 15,07 s (self-IPI-halt, 0 timeravbrudd, vekking 204 µs) og AArch64
+  18,10 s (self-IPI-halt, 0 timeravbrudd, vekking 391 µs); `futex` og `idle`
+  PASS begge arkitekturer. Ny full suite og runde 2 av vurderingen gjenstår.
+

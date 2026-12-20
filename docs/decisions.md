@@ -1996,10 +1996,28 @@ same unmask step; mode changes also happen before arming so a handler never
 sees `DISARMED` with a live timer. Second, CPU 0 could stop its tick after the
 idle queue check while another CPU had just queued work, and a futex waiter on
 an application CPU could finish a test while CPU 0 slept tickless. The idle
-loop now masks interrupts across the queue check/stop/halt decision, and an
-application CPU that records a futex result sends an IPI to CPU 0 so the only
+loop now masks interrupts across the queue check/stop/halt decision, and an application CPU that records a futex result sends an IPI to CPU 0 so the only
 CPU that may finish a test re-checks it. `tickless`, `futex`, `smp-stress`,
 `idle`, `smp`, `timer` and `weaves` were re-run on both architectures.
+
+The first independent M16 review found two remaining timer-ordering defects.
+(1) On AArch64 `bit` `msr daifclr, #2; wfi` could take a pending deadline IRQ
+before WFI, leaving the handler to disarm the timer and then WFI sleeping
+forever. Armv8 WFI wakes on a pending physical IRQ even when PSTATE.I is set,
+and a masked pending IRQ is not taken; `wait_for_interrupt` is now `dsb sy;
+wfi; msr daifclr, #2; isb`, so the CPU really halts and the pending IRQ is
+taken immediately after wake. (2) `arm_one_shot` armed the hardware before
+setting `TIMER_DEADLINE`; all timer transitions (`idle_stop_tick`,
+`ensure_tick_running`, `arm_one_shot`, `resume_periodic`, and the deadline
+handlers) now mask IRQs and set the mode before touching hardware. The idle
+entry always masks, checks work, resumes the tick or leaves it parked, and
+calls `wait_for_interrupt` to halt then unmask, with no busy-spin fallback.
+The tickless quiet window now halts with the tick parked and wakes through a
+self-IPI (not a timer), proving HLT/WFI works with no periodic timer and no
+timer IRQ is counted. `bench --update-baseline` now writes real baseline and
+ratio columns for every row, and `bench` fails when a baseline entry is
+missing unless `--update-baseline` is given.
+
 
 ## D128 — Målekatalog, referanse og systemsøk (M16 T1, T3–T7, T9)
 

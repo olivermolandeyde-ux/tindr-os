@@ -60,8 +60,12 @@ pub fn timer_irqs() -> u64 {
 pub fn idle_stop_tick() {
     let cpu = crate::smp::current_cpu();
     if timer_mode(cpu) == TIMER_PERIODIC {
-        crate::arch::timer_stop();
-        set_timer_mode(cpu, TIMER_DISARMED);
+        let was = crate::arch::irq_save();
+        if timer_mode(cpu) == TIMER_PERIODIC {
+            set_timer_mode(cpu, TIMER_DISARMED);
+            crate::arch::timer_stop();
+        }
+        crate::arch::irq_restore(was);
     }
 }
 
@@ -69,26 +73,36 @@ pub fn idle_stop_tick() {
 pub fn ensure_tick_running() {
     let cpu = crate::smp::current_cpu();
     if timer_mode(cpu) == TIMER_DISARMED {
-        // Set the mode before arming: an interrupt that arrives right after the
-        // arm must see PERIODIC and rearm, not DISARMED and drop the tick.
-        set_timer_mode(cpu, TIMER_PERIODIC);
-        crate::arch::timer_resume_periodic();
+        let was = crate::arch::irq_save();
+        if timer_mode(cpu) == TIMER_DISARMED {
+            // Set the mode before arming: an interrupt that arrives right after
+            // the arm must see PERIODIC and rearm, not DISARMED and drop the tick.
+            set_timer_mode(cpu, TIMER_PERIODIC);
+            crate::arch::timer_resume_periodic();
+        }
+        crate::arch::irq_restore(was);
     }
 }
 
-/// Arms one one-shot timer interrupt `delta_ns` from now on this CPU.
+/// Arms one one-shot timer interrupt `delta_ns` from now on this CPU. The
+/// mode is set before the hardware is armed, with IRQs masked, so a handler
+/// can never see a stale mode next to the new deadline.
 pub fn arm_one_shot(delta_ns: u64) {
     let cpu = crate::smp::current_cpu();
-    crate::arch::timer_arm_deadline(delta_ns);
+    let was = crate::arch::irq_save();
     set_timer_mode(cpu, TIMER_DEADLINE);
+    crate::arch::timer_arm_deadline(delta_ns);
+    crate::arch::irq_restore(was);
 }
 
 /// Resumes the periodic tick after a stopped or one-shot timer.
 pub fn resume_periodic() {
     let cpu = crate::smp::current_cpu();
+    let was = crate::arch::irq_save();
     // Mode first, so the handler never sees DISARMED with the timer armed.
     set_timer_mode(cpu, TIMER_PERIODIC);
     crate::arch::timer_resume_periodic();
+    crate::arch::irq_restore(was);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -209,18 +223,24 @@ pub fn test_tickless() -> Result<(), &'static str> {
     const LATE_MAX_NS: u64 = 15_000_000;
     let cpu = crate::smp::current_cpu();
     // 1. Quiet window with no timer programmed: no timer interrupt at all.
-    // Mask interrupts around the stop so a tick cannot be rearmed by the
+    // `idle_stop_tick` masks around the stop so a tick cannot be rearmed by the
     // handler; let any tick that was already pending land before the baseline.
-    let was = crate::arch::irq_save();
-    crate::arch::timer_stop();
-    set_timer_mode(cpu, TIMER_DISARMED);
-    crate::arch::irq_restore(was);
+    idle_stop_tick();
+    if timer_mode(cpu) != TIMER_DISARMED {
+        return Err("the periodic tick was not running before the tickless test");
+    }
     let settle = now();
     while now().saturating_sub(settle) < 2_000_000 {
         core::hint::spin_loop();
     }
     let irq0 = timer_irqs();
     let t0 = now();
+    // Halt once with the tick parked and wake through a self-IPI, not a timer.
+    // This exercises HLT/WFI with the periodic timer stopped and proves the
+    // wakeup is an IPI while the timer interrupt count stays unchanged.
+    let _was = crate::arch::irq_save();
+    crate::smp::send_ipi(cpu, crate::smp::IPI_VECTOR);
+    crate::arch::wait_for_interrupt();
     while now().saturating_sub(t0) < QUIET_NS {
         core::hint::spin_loop();
     }
@@ -232,23 +252,21 @@ pub fn test_tickless() -> Result<(), &'static str> {
         return Err("the reference clock did not advance in the quiet window");
     }
     // 2. One-shot deadline: exactly one interrupt, no later than the tolerance.
-    // Arm with interrupts masked so the mode and the timer are never split.
-    // The wait loop checks the condition with interrupts masked and then halts
-    // atomically, closing the lost-wakeup window between the check and HLT/WFI.
+    // `arm_one_shot` masks IRQs and sets the mode before arming, so the mode
+    // and hardware deadline are never split. The wait loop checks the condition
+    // with interrupts masked and then parks the CPU; wait_for_interrupt closes
+    // the lost-wakeup window on both architectures (x86 STI;HLT, AArch64 WFI
+    // wakes on a masked pending IRQ, then DAIFClr takes it).
     let irq1 = timer_irqs();
     let start = now();
     let deadline = start + DEADLINE_NS;
-    let was = crate::arch::irq_save();
     arm_one_shot(DEADLINE_NS);
-    crate::arch::irq_restore(was);
     loop {
         let was = crate::arch::irq_save();
         if timer_mode(cpu) == TIMER_DISARMED {
             crate::arch::irq_restore(was);
             break;
         }
-        // Interrupts are masked here; wait_for_interrupt unmasks and halts in
-        // one step, so a deadline that fires before the halt wakes us anyway.
         crate::arch::wait_for_interrupt();
     }
     let woke = now();

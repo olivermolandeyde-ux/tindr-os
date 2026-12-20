@@ -97,9 +97,21 @@ pub fn irq_restore(was_enabled: bool) {
 }
 
 /// Parks the CPU until the next interrupt (then returns with IRQs enabled).
+/// Callers may enter with IRQs masked: WFI wakes on a pending IRQ even when
+/// PSTATE.I is set, and IRQs are unmasked after WFI so the pending interrupt
+/// is taken instead of being consumed before the halt.
 pub fn wait_for_interrupt() {
-    // SAFETY: WFI wakes on the timer PPI; IRQs must be unmasked.
-    unsafe { asm!("msr daifclr, #2", "wfi", options(nomem, nostack)) };
+    // SAFETY: WFI is a wake-up event for a pending physical IRQ regardless of
+    // PSTATE.I; unmasking only afterwards cannot skip the halt.
+    unsafe {
+        asm!(
+            "dsb sy",
+            "wfi",
+            "msr daifclr, #2",
+            "isb",
+            options(nomem, nostack)
+        )
+    };
 }
 
 /// Install an identity map of 0–2 GiB so every conventional RAM frame is writable (D27).

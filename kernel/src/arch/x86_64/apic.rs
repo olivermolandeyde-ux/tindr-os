@@ -533,8 +533,8 @@ pub fn handle_irq(vector: u64) -> bool {
                     crate::time::on_ticks(ticks);
                 }
                 crate::time::TIMER_DEADLINE => {
-                    crate::arch::timer_stop();
                     crate::time::set_timer_mode(cpu, crate::time::TIMER_DISARMED);
+                    crate::arch::timer_stop();
                     crate::time::on_ticks(1);
                 }
                 _ => {}

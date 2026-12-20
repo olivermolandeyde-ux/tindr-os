@@ -2542,6 +2542,7 @@ fn bench(update_baseline: bool) -> Result<(), String> {
     };
     let mut rows = Vec::new();
     let mut regressions = Vec::new();
+    let mut missing = Vec::new();
     let mut new_entries = Vec::new();
     for &(si, a, accel, median, note) in &measured {
         let spec = &BENCH_METRICS[si];
@@ -2549,7 +2550,6 @@ fn bench(update_baseline: bool) -> Result<(), String> {
         let saved = baseline
             .iter()
             .find(|b| b.metric == spec.name && b.arch == a.name() && b.accel == accel.name());
-        let baseline_value = saved.map(|b| b.value);
         if let Some(b) = saved
             && is_regression(median, b.value)
         {
@@ -2570,8 +2570,10 @@ fn bench(update_baseline: bool) -> Result<(), String> {
                 a.name(),
                 accel.name()
             );
+            missing.push(format!("{} [{} {}]", spec.name, a.name(), accel.name()));
         }
-        let ratio = baseline_value.and_then(|b| median.saturating_mul(1000).checked_div(b));
+        let (baseline_value, ratio) =
+            bench_baseline_view(median, saved.map(|b| b.value), update_baseline);
         rows.push(format!(
             "    {{\"metric\": \"{}\", \"unit\": \"{}\", \"arch\": \"{}\", \"accel\": \"{}\", \"median\": {median}, \"limit\": {limit}, \"baseline\": {}, \"vs_baseline_permille\": {}, \"note\": \"{note}\"}}",
             spec.name,
@@ -2602,6 +2604,12 @@ fn bench(update_baseline: bool) -> Result<(), String> {
             regressions.join("\n  ")
         ));
     }
+    if !missing.is_empty() && !update_baseline {
+        return Err(format!(
+            "bench has no baseline entry for:\n  {}\nrun `cargo xtask bench --update-baseline` after a green run",
+            missing.join("\n  ")
+        ));
+    }
     if update_baseline {
         let merged = merge_baseline(&baseline, &new_entries);
         std::fs::write(&baseline_path, format_baseline(&merged))
@@ -2609,6 +2617,19 @@ fn bench(update_baseline: bool) -> Result<(), String> {
         println!("bench: updated {}", baseline_path.display());
     }
     Ok(())
+}
+
+/// Baseline value and ratio (median × 1000 / baseline) written to `bench.json`.
+/// `--update-baseline` makes the measured median the new baseline, so those
+/// rows are never written with null baseline columns.
+fn bench_baseline_view(
+    median: u64,
+    saved: Option<u64>,
+    update_baseline: bool,
+) -> (Option<u64>, Option<u64>) {
+    let baseline = if update_baseline { Some(median) } else { saved };
+    let ratio = baseline.and_then(|b| median.saturating_mul(1000).checked_div(b));
+    (baseline, ratio)
 }
 
 /// Label for a set of bench runs, from the accelerator each run actually used.
@@ -2769,6 +2790,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn bench_baseline_view_reports_update_and_saved_values() {
+        assert_eq!(
+            bench_baseline_view(120, None, true),
+            (Some(120), Some(1000))
+        );
+        assert_eq!(
+            bench_baseline_view(120, Some(120), true),
+            (Some(120), Some(1000))
+        );
+        assert_eq!(
+            bench_baseline_view(120, Some(100), false),
+            (Some(100), Some(1200))
+        );
+        assert_eq!(bench_baseline_view(120, None, false), (None, None));
     }
 
     #[test]
