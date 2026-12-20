@@ -1715,3 +1715,16 @@
   gjentak (≤ 8192 rammer) godtas, ellers må alt matche sample for sample.
 - PASS `audio`: x86-64 16,44 s, AArch64 19,13 s. `hda` fortsatt PASS:
   x86-64 15,21 s, AArch64 17,61 s. `cargo xtask check` grønn.
+
+## 2026-12-20 M18 T7 JPEG i gjesten og latensmåling
+- `kernel/src/media.rs`: dekoder `assets/jpeg/zelqa-{demo,gray,full}.jpg` i
+  kjernen med `zelqa-jpeg`, sjekker pikselantallet, logger
+  `media-jpeg: <navn> <w>x<h> checksum=... p00=... pm=... pz=...` og avviser
+  en avkortet JPEG. `test=media` kaller `media::test_media()`; xtask `media`
+  dekoder de samme filene på verten og krever at logglinjene er identiske.
+  PASS x86-64 14,68 s, AArch64 18,26 s.
+- Lydtjenesten pacer nå produsenten: den venter til ringen har maks to
+  240-rammers perioder (10 ms) før neste periode skrives, og `audio-stats`
+  rapporterer målt `latency_us` (verste tilfelle: ringens maksimale fylling +
+  fire 256-rammers DMA-perioder + 480-rammers mikser-forhåndsfylling).
+  Målt 41 333 µs ved x86-64-kjøringen; `audio` fortsatt PASS (16,11 s).

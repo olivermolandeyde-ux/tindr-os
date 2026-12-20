@@ -16,6 +16,7 @@ mod devices;
 mod files;
 mod ipc;
 mod log;
+mod media;
 mod memory;
 mod net;
 mod paging;
@@ -349,6 +350,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("e1000e") => report("e1000e", weave::test_e1000e()),
         Some("hda") => report("hda", weave::test_hda()),
         Some("audio") => report("audio", weave::test_audio()),
+        Some("media") => report("media", media::test_media()),
         Some("fs-test") => report("fs-test", weave::test_fs()),
         Some("unix") => report("unix", weave::test_unix()),
         Some("system-test") => report("system-test", weave::test_system()),

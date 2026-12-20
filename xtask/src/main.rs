@@ -201,6 +201,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "media",
+        payload: Payload::Zelqa {
+            cmdline: "test=media",
+        },
+        base_timeout_secs: 45,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "boot-screen",
         payload: Payload::Zelqa {
             cmdline: "test=boot-screen",
@@ -2227,6 +2238,13 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
             launch.accel.name()
         );
     }
+    if t.name == "media"
+        && outcome.passed
+        && let Err(why) = verify_media_log(&outcome.log)
+    {
+        outcome.passed = false;
+        outcome.summary = format!("FAIL [{}, {}]: media: {why}", a.name(), launch.accel.name());
+    }
     if t.name == "gfx-bench" && outcome.passed && enforce_gfx_limit {
         // M16 T6: both the median and the p99 frame time must be under the limit.
         for name in ["gfx_frame_us", "gfx_p99_us"] {
@@ -2259,6 +2277,39 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         }
     }
     Ok(outcome)
+}
+
+/// M18 T7: checks the kernel's JPEG decode log lines against the host decode
+/// of the same first-party fixtures.
+fn verify_media_log(log: &[String]) -> Result<(), String> {
+    let fixtures: [(&str, &[u8]); 3] = [
+        ("demo", include_bytes!("../../assets/jpeg/zelqa-demo.jpg")),
+        ("gray", include_bytes!("../../assets/jpeg/zelqa-gray.jpg")),
+        ("full", include_bytes!("../../assets/jpeg/zelqa-full.jpg")),
+    ];
+    for (name, bytes) in fixtures {
+        let image = zelqa_jpeg::decode(bytes).map_err(|e| format!("decode {name}: {e}"))?;
+        let w = image.width;
+        let h = image.height;
+        let pixel = |x: u32, y: u32| -> u32 {
+            image.pixel(x, y).map_or(0, |p| {
+                (u32::from(p.r) << 16) | (u32::from(p.g) << 8) | u32::from(p.b)
+            })
+        };
+        let expected = format!(
+            "media-jpeg: {name} {w}x{h} checksum={:08x} p00={:06x} pm={:06x} pz={:06x}",
+            image.checksum(),
+            pixel(0, 0),
+            pixel(w / 2, h / 2),
+            pixel(w - 1, h - 1)
+        );
+        let found = log.iter().any(|line| line.trim() == expected);
+        if !found {
+            return Err(format!("missing or different kernel log line: {expected}"));
+        }
+        eprintln!("media fixture {name}: {expected}");
+    }
+    Ok(())
 }
 
 /// M18 T6: checks the QEMU WAV capture of the `audio` test against the

@@ -856,6 +856,7 @@ dependencies = [
  "zelqa-gfx",
  "zelqa-heap",
  "zelqa-initrd",
+ "zelqa-jpeg",
  "zelqa-ledger",
  "zelqa-net",
  "zelqa-package",

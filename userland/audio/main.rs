@@ -123,6 +123,8 @@ struct Stats {
     errors: u32,
     played: u32,
     mixer_underruns: u64,
+    /// Worst-case buffered audio in microseconds at 48 kHz.
+    latency_us: u64,
 }
 
 struct Service {
@@ -286,6 +288,7 @@ impl Service {
         let mut write = shm_rd(shm::OFF_WRITE_FRAMES);
         let start_write = write;
         let mut started = false;
+        let mut max_ring_frames = 0u32;
         let mut stem = [0i16; PERIOD_FRAMES * 2];
         let mut pcm = [0i16; PERIOD_FRAMES * 2];
 
@@ -329,12 +332,14 @@ impl Service {
                 return Err("mixer period failed");
             }
 
-            // Wait for room for one 240-frame period in the ring.
+            // Pace the producer: keep at most two 240-frame periods (10 ms)
+            // queued in the ring so playback latency stays low.
             let mut read = shm_rd(shm::OFF_READ_FRAMES);
             if !wait_until(|| {
                 read = shm_rd(shm::OFF_READ_FRAMES);
                 fence(Ordering::SeqCst);
-                shm::free_frames(write, read) >= PERIOD_FRAMES
+                let ahead = write.wrapping_sub(read) as usize;
+                ahead <= PERIOD_FRAMES && shm::free_frames(write, read) >= PERIOD_FRAMES
             }) {
                 return Err("shared ring did not drain");
             }
@@ -344,9 +349,10 @@ impl Service {
             fence(Ordering::SeqCst);
             write = write.wrapping_add(PERIOD_FRAMES as u32);
             shm_wr(shm::OFF_WRITE_FRAMES, write);
+            max_ring_frames = max_ring_frames.max(write.wrapping_sub(read));
 
-            if !started && write.wrapping_sub(start_write) >= (shm::PERIOD_FRAMES as u32) {
-                // Start the DMA stream once two 256-frame periods are buffered.
+            if !started && write.wrapping_sub(start_write) >= (PERIOD_FRAMES * 2) as u32 {
+                // Start the DMA stream once two 5 ms mixer periods are buffered.
                 fence(Ordering::SeqCst);
                 shm_wr(shm::OFF_STATE, shm::STATE_RUN);
                 started = true;
@@ -367,6 +373,16 @@ impl Service {
         let played = shm_rd(shm::OFF_PLAYED_PERIODS);
         let underruns = shm_rd(shm::OFF_UNDERRUNS);
         let errors = shm_rd(shm::OFF_ERRORS);
+        // Worst-case playback latency measured during this stream: the largest
+        // ring occupancy plus the four 256-frame DMA periods the driver may
+        // hold ahead of the codec and the 480-frame mixer lookahead (two
+        // 240-frame periods).
+        let dma_frames = 4 * shm::PERIOD_FRAMES as u32;
+        let lookahead_frames = (PERIOD_FRAMES * 2) as u32;
+        let buffered_max = max_ring_frames
+            .saturating_add(dma_frames)
+            .saturating_add(lookahead_frames);
+        let buffered_us = u64::from(buffered_max) * 1_000_000 / u64::from(SAMPLE_RATE);
         let mixer_underruns = mixer.underruns();
         mixer.clear();
         Ok(Stats {
@@ -375,6 +391,7 @@ impl Service {
             errors,
             played,
             mixer_underruns,
+            latency_us: buffered_us,
         })
     }
 }
@@ -473,12 +490,13 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 match service.play() {
                     Ok(stats) => {
                         let line = alloc::format!(
-                            "audio-stats frames={} underruns={} errors={} played={} mixed={}\n",
+                            "audio-stats frames={} underruns={} errors={} played={} mixed={} latency_us={}\n",
                             stats.frames,
                             stats.underruns,
                             stats.errors,
                             stats.played,
-                            stats.mixer_underruns
+                            stats.mixer_underruns,
+                            stats.latency_us
                         );
                         say(&line);
                         reply(reply_name, STATUS_OK, Some(&stats));
