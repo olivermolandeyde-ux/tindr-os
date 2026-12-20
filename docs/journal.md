@@ -1604,3 +1604,15 @@
   kontrollerte fullsuite-loggene (94/94, 96/96, rc 0). STATE-linjen er rettet og
   runden er skrevet inn i rapporten. Neste: fersk bekreftelsesrunde og tagg
   `m17`.
+
+## 2026-12-20 M17 lukket og tagget
+- Fersk bekreftelsesrunde 3 på `c3d8ef4` (kode `48a8f95`) ga T1=5, T2=5, T3=5,
+  T4=5, T5=5, T6=5, T7=5, T8=5, T9=5, T10=5 og T11=5. D11 (alle oppgaver ≥ 5)
+  er innfridd og ingen blokkerende funn gjenstår. Underagenten kjørte `cargo
+  xtask check` = `check: OK`, bekreftet at STATE-linjen og T11-avkrysningen er
+  konsistente, kontrollerte fullsuite-loggene (94/94 x86-64, 96/96 AArch64,
+  begge rc 0) og at bare dokumentasjon er endret siden runde 2.
+- `docs/reports/m17.md` har runden og alle tre vurderingsrundene; `m17` er
+  tagget lokalt, og grenen `milestone-10` er pushet. M17 Ekte maskinvare er
+  lukket.
+- Neste: M18 Lyd og media. Skriv `docs/milestones/m18.md` og start T1.
