@@ -245,6 +245,7 @@ struct Score {
     nvme_ok: bool,
     ahci_ok: bool,
     e1000e_ok: bool,
+    hda_ok: bool,
     fs_ok: bool,
     unix_ok: bool,
     system_ok: bool,
@@ -358,6 +359,8 @@ enum Phase {
     Ahci,
     /// M17 T8: the e1000e driver exchanges ARP and ICMP with the host network.
     E1000e,
+    /// M17 T9: the HD Audio driver programs a tone and completes stream periods.
+    Hda,
     FsTest,
     Unix,
     /// M13: DHCPv4 lease obtained through the virtio-net frame pump.
@@ -605,6 +608,7 @@ impl World {
                 nvme_ok: false,
                 ahci_ok: false,
                 e1000e_ok: false,
+                hda_ok: false,
                 fs_ok: false,
                 unix_ok: false,
                 system_ok: false,
@@ -2110,6 +2114,11 @@ pub fn setup_e1000e() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::E1000e, "system/hearth.elf")
 }
 
+/// M17 T9: Hearth plus the HD Audio driver for the QEMU audio test.
+pub fn setup_hda() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::Hda, "system/hearth.elf")
+}
+
 /// M8: Hearth plus the virtio-blk driver, which also exercises ZelqaFS on the disk.
 pub fn setup_fs_test() -> Result<Born, &'static str> {
     let mut born = setup_initrd_task(Phase::FsTest, "system/hearth.elf")?;
@@ -2692,6 +2701,7 @@ pub fn observe_write(text: &str) {
         "nvme-ok" => w.score.nvme_ok = true,
         "ahci-ok" => w.score.ahci_ok = true,
         "e1000e-ok" => w.score.e1000e_ok = true,
+        "hda-ok" => w.score.hda_ok = true,
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
         "system-ok" => w.score.system_ok = true,
@@ -2761,6 +2771,9 @@ pub fn observe_write(text: &str) {
         w.score.bad = true;
     }
     if line.starts_with("e1000e-bad") {
+        w.score.bad = true;
+    }
+    if line.starts_with("hda-bad") {
         w.score.bad = true;
     }
     if line.starts_with("install-bad") {
@@ -2872,6 +2885,7 @@ pub fn poll() -> Option<bool> {
         Phase::Nvme => w.score.nvme_ok && !w.score.bad,
         Phase::Ahci => w.score.ahci_ok && !w.score.bad,
         Phase::E1000e => w.score.e1000e_ok && !w.score.bad,
+        Phase::Hda => w.score.hda_ok && !w.score.bad,
         Phase::FsTest => w.score.dev_block && w.score.fs_ok,
         Phase::Unix => {
             w.score.unix_ok

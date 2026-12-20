@@ -2447,6 +2447,14 @@ pub fn test_e1000e() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M17 T9: the HD Audio driver programs a tone and completes stream periods.
+pub fn test_hda() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_hda()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// M15 T5: the installer formats an A/B disk and writes an update.
 pub fn test_install() -> Result<(), &'static str> {
     init()?;

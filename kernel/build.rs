@@ -572,6 +572,13 @@ fn main() {
         "e1000e.elf",
         std::slice::from_ref(&rt_extern),
     );
+    let hda = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/hda/main.rs"),
+        "hda.elf",
+        std::slice::from_ref(&rt_extern),
+    );
     let shell = build_bin(
         user_target,
         &out_dir,
@@ -679,6 +686,7 @@ fn main() {
     let nvme_bytes = read(&nvme);
     let ahci_bytes = read(&ahci);
     let e1000e_bytes = read(&e1000e);
+    let hda_bytes = read(&hda);
     let shell_bytes = read(&shell);
     let apptest_bytes = read(&apptest);
     let rngtest_bytes = read(&rngtest);
@@ -753,6 +761,7 @@ fn main() {
     let nvme_manifest_bytes = b"# NVMe controller driver\nname = nvme\nprogram = drivers/nvme.elf\nkind = driver\nmatch = 1b36:0010\nrestart = always\n";
     let ahci_manifest_bytes = b"# AHCI controller driver\nname = ahci\nprogram = drivers/ahci.elf\nkind = driver\nmatch = 8086:2922\nrestart = always\n";
     let e1000e_manifest_bytes = b"# e1000e network driver\nname = e1000e\nprogram = drivers/e1000e.elf\nkind = driver\nmatch = 8086:10d3\nrestart = always\n";
+    let hda_manifest_bytes = b"# HD Audio controller driver\nname = hda\nprogram = drivers/hda.elf\nkind = driver\nmatch = 8086:2668\nrestart = always\n";
     let mut b = zelqa_initrd::Builder::new();
     b.add("system/hearth.elf", &hearth_bytes)
         .expect("hearth name");
@@ -792,6 +801,9 @@ fn main() {
         .expect("e1000e name");
     b.add("drivers/e1000e.manifest", e1000e_manifest_bytes)
         .expect("e1000e manifest name");
+    b.add("drivers/hda.elf", &hda_bytes).expect("hda name");
+    b.add("drivers/hda.manifest", hda_manifest_bytes)
+        .expect("hda manifest name");
     b.add("system/shell.elf", &shell_bytes).expect("shell name");
     b.add("system/apptest.elf", &apptest_bytes)
         .expect("apptest name");

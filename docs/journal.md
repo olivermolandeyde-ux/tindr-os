@@ -1490,3 +1490,31 @@
   (19,13 s); `cargo xtask check` = `check: OK`. T8 krysset av i
   `docs/milestones/m17.md`.
 - Neste: M17 T9 HD Audio.
+
+## 2026-12-20 M17 T9 HD Audio
+- Ny driver `userland/hda/main.rs` matchet til QEMU `intel-hda`
+  (`8086:2668`): BAR 0 MMIO, IRQ-Gate via `SYS_DEV_IRQ`, kontroller-reset med
+  GCTL.CRST og kodekod-deteksjon via STATESTS. CORB/RIRB settes opp med største
+  ringeringsstørrelse kontrolleren oppgir (256 oppføringer hos QEMU), CORB i en
+  DMA-side og RIRB ved offset 2 KiB. RIRBCTL har både DMA- og IRQ-Enable fordi
+  QEMU bare slipper neste CORB-kommando når RIRBSTS.RINTFL kløres; driveren
+  klarerer biten etter hver mottatt respons.
+- Kodek-oppslaget leser rotnodens funksjonsgrupper (nodeantall i bits 7:0,
+  startnode i bits 23:16), finner audio function group, og går gjennom alle
+  widgets. Første utgangskonverter (type 0) og pin complex (type 4, fortrinnsvis
+  linjeutgang, høyttaler eller hodetelefon) velges. Stien programmeres med D0,
+  strøm-ID 1 på kanal 0, format `0x0011` (48 kHz, 16-bit, stereo) og
+  pin-utgang (OUT_EN).
+- Første utgangsstrøm-deskriptor (etter inngangsdeskriptorene) resettes, og
+  periodebufferen fylles med en 500 Hz-tone (parabel-tilnærming av sinus, 960
+  bilder = ti hele perioder over to perioder på 480 bilder à 1920 byte). BDL
+  har to oppføringer med IOC og 16-byte justerte adresser. Testen starter
+  strømmen, venter på BCIS for to perioder, avviser FIFOE og DESE, krever at
+  LPIB har beveget seg, stopper strømmen og logger `hda-ok`.
+- Integrasjon: `Phase::Hda`, `setup_hda`, `weave::test_hda`, `test=hda`,
+  initrd-manifest `match = 8086:2668`, og xtask-testen `hda` legger til
+  `-audiodev none,id=zelqasnd`, `-device intel-hda` og
+  `-device hda-duplex,audiodev=zelqasnd`.
+- `cargo xtask test x86 hda` PASS (16,33 s) og `arm hda` PASS (20,29 s);
+  `cargo xtask check` = `check: OK`. T9 krysset av i `docs/milestones/m17.md`.
+- Neste: M17 T10 oppstartsbilder og sjekkliste.
