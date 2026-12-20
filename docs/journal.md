@@ -1634,3 +1634,20 @@
   mikserens livssyklus og metting, og 20 000 tilfeldige fuzz-steg med
   kapasitetsinvariant. Clippy uten advarsler. Kassen er lagt i workspace og
   `HOST_PACKAGES`. T1 er krysset av; neste er T2 WAV-kodek.
+
+## 2026-12-20 M18 T2 WAV-kodek
+- `zelqa_audio::wav` leser RIFF/WAVE: chunk-vandring med paddebyte og hopp
+  over ukjente chunks, `fmt `-validering (PCM 8/16/24/32, float 32,
+  WAVE_FORMAT_EXTENSIBLE med PCM/float-subformat, mono/stereo, block-align
+  og byte-rate), `data`-lengde i hele rammer og grenser på 8 MiB, 64 chunks
+  og 384 kHz. Float konverteres til Q15 med ren heltalls bitmanipulering
+  (NaN blir stillhet, inf/overløp metter). `encode_pcm16` skriver kanonisk
+  44-byte-hode.
+- Førstepartsfixture `assets/wav/zelqa-demo.wav` (96 044 byte, 24 000 rammer,
+  440 Hz amplitude 8000 i første kvartal, 660 Hz amplitude 6000 i andre) er
+  bygget av `assets/wav/build.py` (Python-stdlib) og ført i
+  `docs/third-party.md`. Dekodet og kodet tilbake gir eksakt samme byte.
+- Seks nye WAV-tester (fixture + Goertzel + peak, alle bitdybder/float/extensible,
+  chunks og padding, skriver-validering, alle 14 feilvarianter og 5 000
+  fuzz-tilfeller) er grønne: `cargo test -p zelqa-audio` 12/12; clippy uten
+  advarsler. T2 er krysset av; neste er T3 JPEG-dekoder.

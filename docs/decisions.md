@@ -2066,3 +2066,22 @@ initrd entries and verified app package names for telemetry, analytics,
 advertising, tracker, account and cookie terms. Limitation: factory apps
 are signed packages in the read-only initrd and cannot be removed at
 runtime; uninstall removes the app's writable data directory.
+
+## D130 — Lydveien: 48 kHz stereo, 5 ms-perioder og Registry-Gater (M18)
+
+The audio output path is fixed at 48 kHz, 16-bit signed, interleaved stereo.
+The mixer (`crates/zelqa-audio`) works in 240-frame periods (5 ms) and gives
+each stream a bounded queue of two periods (10 ms) by default, so latency and
+memory are bounded by construction. Gains are Q8 (0..=256) per channel; sums
+are 32-bit and saturate to 16-bit; a running stream that runs dry during a
+period adds one underrun. The tone generator is pure integer (32-bit phase
+accumulator plus Bhaskara I's sine), so host and guest compute identical
+samples and expected signals need no hardcoded tables.
+
+The HD Audio driver stays a `kind = driver` task matched to `8086:2668`. It
+registers its control Gate in the Registry as `hda`; the audio service is a
+`kind = service` task that mixes client streams and feeds the driver period
+by period; clients reach the service through its `audio` Gate. `test=audio`
+uses QEMU's `-audiodev wav` backend to record the guest's playback into a WAV
+file, which `xtask` decodes with `zelqa-audio::wav` and compares with the
+expected signal (fixture playback and the 440 Hz + 660 Hz mix).
