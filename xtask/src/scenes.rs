@@ -77,6 +77,10 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
     writeln!(out, "paging: dropped the low identity of the kernel image")?;
     writeln!(out, "paging: own tables, W^X, higher half only")?;
     if a == Arch::X86_64 {
+        // M17 T2: the AML namespace load and the INTx base from _PRT are logged
+        // on every ACPI machine, including the no-UART screen-log machine.
+        writeln!(out, "acpi-aml: 1 definition blocks, 260 objects")?;
+        writeln!(out, "pci: INTx GSI base 10 from ACPI _PRT")?;
         writeln!(out, "pci: MCFG has 1 entries")?;
         writeln!(out, "pci: ECAM base 0xe0000000 segment 0 buses 0..=255")?;
         writeln!(out, "pci: 4 device functions from MCFG/ECAM")?;
