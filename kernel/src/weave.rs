@@ -2399,6 +2399,14 @@ pub fn test_driver_input() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M17 T3: the xHCI driver resets the controller, runs ring commands and resets a port.
+pub fn test_xhci() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_xhci()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// M15 T5: the installer formats an A/B disk and writes an update.
 pub fn test_install() -> Result<(), &'static str> {
     init()?;

@@ -239,6 +239,7 @@ struct Score {
     dev_net: bool,
     dev_gpu: bool,
     dev_input: bool,
+    dev_xhci: bool,
     fs_ok: bool,
     unix_ok: bool,
     system_ok: bool,
@@ -340,6 +341,8 @@ enum Phase {
     DriverGpu,
     // M7: the virtio-input driver receives a key event and mouse movement.
     DriverInput,
+    /// M17 T3: the xHCI driver brings up a QEMU controller and resets a port.
+    Xhci,
     FsTest,
     Unix,
     /// M13: DHCPv4 lease obtained through the virtio-net frame pump.
@@ -581,6 +584,7 @@ impl World {
                 dev_net: false,
                 dev_gpu: false,
                 dev_input: false,
+                dev_xhci: false,
                 fs_ok: false,
                 unix_ok: false,
                 system_ok: false,
@@ -2056,6 +2060,11 @@ pub fn setup_driver_input() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::DriverInput, "system/hearth.elf")
 }
 
+/// M17 T3: Hearth plus the xHCI driver for the QEMU xHCI core test.
+pub fn setup_xhci() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::Xhci, "system/hearth.elf")
+}
+
 /// M8: Hearth plus the virtio-blk driver, which also exercises ZelqaFS on the disk.
 pub fn setup_fs_test() -> Result<Born, &'static str> {
     let mut born = setup_initrd_task(Phase::FsTest, "system/hearth.elf")?;
@@ -2632,6 +2641,7 @@ pub fn observe_write(text: &str) {
         "driver-net-ok" => w.score.dev_net = true,
         "driver-gpu-ok" => w.score.dev_gpu = true,
         "driver-input-ok" => w.score.dev_input = true,
+        "xhci-ok" => w.score.dev_xhci = true,
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
         "system-ok" => w.score.system_ok = true,
@@ -2797,6 +2807,7 @@ pub fn poll() -> Option<bool> {
         Phase::DriverNet => w.score.dev_net,
         Phase::DriverGpu => w.score.dev_gpu,
         Phase::DriverInput => w.score.dev_input,
+        Phase::Xhci => w.score.dev_xhci,
         Phase::FsTest => w.score.dev_block && w.score.fs_ok,
         Phase::Unix => {
             w.score.unix_ok

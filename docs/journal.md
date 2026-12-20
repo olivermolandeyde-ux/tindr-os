@@ -1348,3 +1348,23 @@
   DWordAcc/QWordAcc (HPET kompenseres i `KernelIo`); bare PCI_config,
   SystemMemory og SystemIO-støtte; PCI_config skrives bytevis.
 - Neste: M17 T3 xHCI-kjerne.
+
+## 2026-12-20 M17 T3 xHCI-kjerne
+- Ny brukerromsdriver `userland/xhci/main.rs` (no_std, `zelqa_rt`): leser
+  xHCI-kapabiliteter (første dword gir CAPLENGTH og HCIVERSION; QEMU svarer
+  bare på 32-bits MMIO, og DBOFF/RTSOFF er byte-offset, ikke dword), gjør
+  HCRST og venter på CNR/HCH, setter opp DCBAA, CONFIG, kommandoring (256
+  TRB-er), event-ring med ERST (256 TRB-er), ERDP og IMAN, binder IRQ-gate via
+  `SYS_DEV_IRQ`, starter kontrolleren med RS|INTE og sjekker HCE.
+- Kommandoringen sender Enable Slot (slot 1) og No Op; event-ringen polles med
+  syklusbit, ERDP med EHB og USBSTS.EINT ryddes. Portreset finner tilkoblet
+  port (CCS), skriver PORTSC med PR og verifiserer CCS+PED, PLS=0 (U0) og
+  gyldig speed, og tømmer port-status-hendelser.
+- Integrasjon: `kernel/build.rs` bygger `xhci.elf` og legger inn manifest
+  `kind = driver`, `match = 1b36:000d`; `kernel/src/ipc.rs` har `Phase::Xhci`,
+  `setup_xhci` og `xhci-ok`; `weave::test_xhci` og `test=xhci` i `main.rs`;
+  xtask-testen `xhci` legger til `qemu-xhci,id=xhci` og `usb-kbd,bus=xhci.0`.
+- `cargo xtask test x86 xhci` PASS (13,63 s) og `cargo xtask test arm xhci`
+  PASS (18,29 s); begge loggfører `xhci: slot 1`, `xhci: port 5` og
+  `xhci-ok`. `cargo xtask check` = `check: OK`.
+- Neste: M17 T4 USB HID (tastatur og mus over xHCI med QMP-injeksjon).
