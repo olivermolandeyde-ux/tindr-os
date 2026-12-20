@@ -1276,4 +1276,8 @@
   x86-64 15,07 s (self-IPI-halt, 0 timeravbrudd, vekking 204 µs) og AArch64
   18,10 s (self-IPI-halt, 0 timeravbrudd, vekking 391 µs); `futex` og `idle`
   PASS begge arkitekturer. Ny full suite og runde 2 av vurderingen gjenstår.
+- Ny full suite på `83048b4` etter rettingene, med `ZELQA_ACCEL=tcg`:
+  `cargo xtask test x86` = `all 85 QEMU test runs passed` (exit 0, 0 FAIL,
+  logg `/tmp/full-x86-m16.log`) og `cargo xtask test arm` = `all 87 QEMU test
+  runs passed` (exit 0, 0 FAIL, logg `/tmp/full-arm-m16.log`).
 
