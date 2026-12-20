@@ -1465,3 +1465,28 @@
   arkitekturer; `cargo xtask check` = `check: OK`. T7 krysset av i
   `docs/milestones/m17.md`.
 - Neste: M17 T8 e1000e.
+
+## 2026-12-20 M17 T8 e1000e
+- Ny driver `userland/e1000e/main.rs` matchet til QEMU `e1000e`
+  (`8086:10d3`): BAR 0 MMIO, IRQ-Gate via `SYS_DEV_IRQ` med maskerte
+  interruptvektorer (IMC/IMS og ICR leses for å tømme årsaker), og
+  kontroller-reset via CTRL.RST og CTRL.SLU.
+- MAC-adressen leses fra RAL0/RAH0 med EEPROM-ord 0..2 (EERD) som fallback,
+  og kontrolleres mot adressen QEMU er satt opp med (`52:54:00:12:34:57`).
+- Legacy RX- og TX-ringer: 8 deskriptorer på 16 byte i hver ring, 2048-byte
+  RX-buffere, 256-byte TX-buffere, RDBAL/RDLEN/RDH/RDT og
+  TDBAL/TDLEN/TDH/TDT, TIPG, TCTL og RCTL. Fullføring polles på DD-biten i
+  deskriptoren; RX-deskriptorer leveres tilbake via RDT.
+- Testen sender en ARP-forespørsel fra 10.0.2.15 til gatewayen 10.0.2.2 og
+  kontrollerer at svaret kommer fra 10.0.2.2 med vår MAC og adresse. Deretter
+  bygges en IPv4-pakke med ICMP ekko (type 8, identifikator 0x5a1a, sekvens 1
+  og lasten `ZELQA-E1000E-OK!`) med IPv4- og ICMP-sjekksum, og svaret
+  kontrolleres (type 0, samme identifikator, sekvens og last) før `e1000e-ok`.
+- Integrasjon: `Phase::E1000e`, `setup_e1000e`, `weave::test_e1000e`,
+  `test=e1000e`, initrd-manifest `match = 8086:10d3`, og xtask-testen
+  `e1000e` legger til `-netdev user,id=zelqanet` og
+  `-device e1000e,netdev=zelqanet,mac=52:54:00:12:34:57,romfile=`.
+- `cargo xtask test x86 e1000e` PASS (16,38 s) og `arm e1000e` PASS
+  (19,13 s); `cargo xtask check` = `check: OK`. T8 krysset av i
+  `docs/milestones/m17.md`.
+- Neste: M17 T9 HD Audio.

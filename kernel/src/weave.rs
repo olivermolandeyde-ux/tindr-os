@@ -2439,6 +2439,14 @@ pub fn test_ahci() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M17 T8: the e1000e driver exchanges ARP and ICMP with the host network.
+pub fn test_e1000e() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_e1000e()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// M15 T5: the installer formats an A/B disk and writes an update.
 pub fn test_install() -> Result<(), &'static str> {
     init()?;

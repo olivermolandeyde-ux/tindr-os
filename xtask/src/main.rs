@@ -168,6 +168,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "e1000e",
+        payload: Payload::Zelqa {
+            cmdline: "test=e1000e",
+        },
+        base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "boot-screen",
         payload: Payload::Zelqa {
             cmdline: "test=boot-screen",
@@ -1856,6 +1867,12 @@ fn launch_for(
         extra_args.push("ich9-ahci,id=ahci".to_string());
         extra_args.push("-device".to_string());
         extra_args.push("ide-hd,drive=ahcidisk,bus=ahci.0,serial=ZELQAHD".to_string());
+    }
+    if t.name == "e1000e" {
+        extra_args.push("-netdev".to_string());
+        extra_args.push("user,id=zelqanet".to_string());
+        extra_args.push("-device".to_string());
+        extra_args.push("e1000e,netdev=zelqanet,mac=52:54:00:12:34:57,romfile=".to_string());
     }
     if t.name == "driver-net" || t.name.starts_with("net-") {
         // QEMU user-mode network with a fixed MAC: slirp answers our ARP request

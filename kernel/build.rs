@@ -565,6 +565,13 @@ fn main() {
         "ahci.elf",
         std::slice::from_ref(&rt_extern),
     );
+    let e1000e = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/e1000e/main.rs"),
+        "e1000e.elf",
+        std::slice::from_ref(&rt_extern),
+    );
     let shell = build_bin(
         user_target,
         &out_dir,
@@ -671,6 +678,7 @@ fn main() {
     let xhci_bytes = read(&xhci);
     let nvme_bytes = read(&nvme);
     let ahci_bytes = read(&ahci);
+    let e1000e_bytes = read(&e1000e);
     let shell_bytes = read(&shell);
     let apptest_bytes = read(&apptest);
     let rngtest_bytes = read(&rngtest);
@@ -744,6 +752,7 @@ fn main() {
     let xhci_manifest_bytes = b"# xHCI USB controller driver\nname = xhci\nprogram = drivers/xhci.elf\nkind = driver\nmatch = 1b36:000d\nrestart = always\n";
     let nvme_manifest_bytes = b"# NVMe controller driver\nname = nvme\nprogram = drivers/nvme.elf\nkind = driver\nmatch = 1b36:0010\nrestart = always\n";
     let ahci_manifest_bytes = b"# AHCI controller driver\nname = ahci\nprogram = drivers/ahci.elf\nkind = driver\nmatch = 8086:2922\nrestart = always\n";
+    let e1000e_manifest_bytes = b"# e1000e network driver\nname = e1000e\nprogram = drivers/e1000e.elf\nkind = driver\nmatch = 8086:10d3\nrestart = always\n";
     let mut b = zelqa_initrd::Builder::new();
     b.add("system/hearth.elf", &hearth_bytes)
         .expect("hearth name");
@@ -779,6 +788,10 @@ fn main() {
     b.add("drivers/ahci.elf", &ahci_bytes).expect("ahci name");
     b.add("drivers/ahci.manifest", ahci_manifest_bytes)
         .expect("ahci manifest name");
+    b.add("drivers/e1000e.elf", &e1000e_bytes)
+        .expect("e1000e name");
+    b.add("drivers/e1000e.manifest", e1000e_manifest_bytes)
+        .expect("e1000e manifest name");
     b.add("system/shell.elf", &shell_bytes).expect("shell name");
     b.add("system/apptest.elf", &apptest_bytes)
         .expect("apptest name");
