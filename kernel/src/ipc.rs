@@ -241,6 +241,7 @@ struct Score {
     dev_input: bool,
     dev_xhci: bool,
     xhci_hid: bool,
+    xhci_storage: bool,
     fs_ok: bool,
     unix_ok: bool,
     system_ok: bool,
@@ -346,6 +347,8 @@ enum Phase {
     Xhci,
     /// M17 T4: xHCI HID keyboard and mouse receive injected QMP input.
     XhciHid,
+    /// M17 T5: xHCI USB mass storage writes and reads a sector.
+    XhciStorage,
     FsTest,
     Unix,
     /// M13: DHCPv4 lease obtained through the virtio-net frame pump.
@@ -589,6 +592,7 @@ impl World {
                 dev_input: false,
                 dev_xhci: false,
                 xhci_hid: false,
+                xhci_storage: false,
                 fs_ok: false,
                 unix_ok: false,
                 system_ok: false,
@@ -2074,6 +2078,11 @@ pub fn setup_xhci_hid() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::XhciHid, "system/hearth.elf")
 }
 
+/// M17 T5: Hearth plus the xHCI driver for the USB mass storage test.
+pub fn setup_xhci_storage() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::XhciStorage, "system/hearth.elf")
+}
+
 /// M8: Hearth plus the virtio-blk driver, which also exercises ZelqaFS on the disk.
 pub fn setup_fs_test() -> Result<Born, &'static str> {
     let mut born = setup_initrd_task(Phase::FsTest, "system/hearth.elf")?;
@@ -2652,6 +2661,7 @@ pub fn observe_write(text: &str) {
         "driver-input-ok" => w.score.dev_input = true,
         "xhci-ok" => w.score.dev_xhci = true,
         "xhci-hid-ok" => w.score.xhci_hid = true,
+        "xhci-storage-ok" => w.score.xhci_storage = true,
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
         "system-ok" => w.score.system_ok = true,
@@ -2819,6 +2829,7 @@ pub fn poll() -> Option<bool> {
         Phase::DriverInput => w.score.dev_input,
         Phase::Xhci => w.score.dev_xhci,
         Phase::XhciHid => w.score.dev_xhci && w.score.xhci_hid,
+        Phase::XhciStorage => w.score.dev_xhci && w.score.xhci_storage,
         Phase::FsTest => w.score.dev_block && w.score.fs_ok,
         Phase::Unix => {
             w.score.unix_ok

@@ -135,6 +135,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "xhci-storage",
+        payload: Payload::Zelqa {
+            cmdline: "test=xhci-storage",
+        },
+        base_timeout_secs: 60,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "boot-screen",
         payload: Payload::Zelqa {
             cmdline: "test=boot-screen",
@@ -1775,14 +1786,27 @@ fn launch_for(
         extra_args.push("-device".to_string());
         extra_args.push("virtio-gpu-pci".to_string());
     }
-    if t.name == "xhci" || t.name == "xhci-hid" {
+    if t.name == "xhci" || t.name == "xhci-hid" || t.name == "xhci-storage" {
         extra_args.push("-device".to_string());
         extra_args.push("qemu-xhci,id=xhci".to_string());
-        extra_args.push("-device".to_string());
-        extra_args.push("usb-kbd,bus=xhci.0".to_string());
-        if t.name == "xhci-hid" {
+        if t.name == "xhci-storage" {
+            let disk = dir.join("usb.img");
+            std::fs::write(&disk, vec![0u8; 1024 * 1024])
+                .map_err(|e| format!("write {}: {e}", disk.display()))?;
+            extra_args.push("-drive".to_string());
+            extra_args.push(format!(
+                "if=none,id=usbstick,format=raw,file.locking=off,file={}",
+                disk.display()
+            ));
             extra_args.push("-device".to_string());
-            extra_args.push("usb-mouse,bus=xhci.0".to_string());
+            extra_args.push("usb-storage,drive=usbstick,bus=xhci.0".to_string());
+        } else {
+            extra_args.push("-device".to_string());
+            extra_args.push("usb-kbd,bus=xhci.0".to_string());
+            if t.name == "xhci-hid" {
+                extra_args.push("-device".to_string());
+                extra_args.push("usb-mouse,bus=xhci.0".to_string());
+            }
         }
     }
     if t.name == "driver-net" || t.name.starts_with("net-") {

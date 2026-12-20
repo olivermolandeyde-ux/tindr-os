@@ -90,6 +90,17 @@ fn dma_rd8(a: u64) -> u8 {
     unsafe { core::ptr::read_volatile(a as *const u8) }
 }
 
+fn dma_wr8(a: u64, v: u8) {
+    // SAFETY: `a` is inside a DMA page mapped into this Task.
+    unsafe { core::ptr::write_volatile(a as *mut u8, v) }
+}
+
+fn put_bytes(a: u64, bytes: &[u8]) {
+    for (i, b) in bytes.iter().enumerate() {
+        dma_wr8(a + i as u64, *b);
+    }
+}
+
 fn dma_wr32(a: u64, v: u32) {
     // SAFETY: `a` is a 4-byte aligned address inside a DMA page mapped into this Task.
     unsafe { core::ptr::write_volatile(a as *mut u32, v) }
@@ -498,6 +509,22 @@ impl Controller {
     }
 }
 
+fn write_ep_context(
+    dev: &Device,
+    dci: u32,
+    ep_type: u32,
+    maxp: u16,
+    interval: u8,
+    ring: &Ring,
+) {
+    let base = dev.in_ctx.va + (u64::from(dci) + 1) * dev.ctx_size;
+    dma_wr32(base, u32::from(interval) << 16);
+    let ep_info2 = (3 << 1) | (ep_type << 3) | (u32::from(maxp) << 16);
+    dma_wr32(base + 4, ep_info2);
+    dma_wr64(base + 8, ring.dequeue_ptr());
+    dma_wr32(base + 16, u32::from(maxp));
+}
+
 struct Device {
     slot: u8,
     port: u8,
@@ -600,13 +627,7 @@ impl Controller {
         zero_page(dev.in_ctx.va);
         dev.input_control(0, 0x1 | (1 << DCI_EP1_IN));
         dev.write_slot_context(DCI_EP1_IN);
-        let base = dev.in_ctx.va + 4 * dev.ctx_size;
-        let ep_info = (u32::from(interval.max(1)) << 16);
-        let ep_info2 = (3 << 1) | (7 << 3) | (u32::from(max_packet) << 16);
-        dma_wr32(base, ep_info);
-        dma_wr32(base + 4, ep_info2);
-        dma_wr64(base + 8, ring.dequeue_ptr());
-        dma_wr32(base + 16, u32::from(max_packet));
+        write_ep_context(dev, DCI_EP1_IN, 7, max_packet, interval.max(1), ring);
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         let slot = self.command(
             CMD_CONFIGURE_ENDPOINT,
@@ -618,6 +639,56 @@ impl Controller {
             return Err("Configure Endpoint returned the wrong slot");
         }
         Ok(())
+    }
+
+    fn configure_bulk_endpoints(
+        &mut self,
+        dev: &Device,
+        in_ring: &Ring,
+        in_dci: u32,
+        in_maxp: u16,
+        out_ring: &Ring,
+        out_dci: u32,
+        out_maxp: u16,
+    ) -> Result<(), &'static str> {
+        zero_page(dev.in_ctx.va);
+        dev.input_control(0, 0x1 | (1 << in_dci) | (1 << out_dci));
+        let entries = in_dci.max(out_dci);
+        dev.write_slot_context(entries);
+        write_ep_context(dev, in_dci, 6, in_maxp, 0, in_ring);
+        write_ep_context(dev, out_dci, 2, out_maxp, 0, out_ring);
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        let slot = self.command(
+            CMD_CONFIGURE_ENDPOINT,
+            dev.in_ctx.pa,
+            dev.slot,
+            "Configure Endpoint did not complete",
+        )?;
+        if slot != dev.slot {
+            return Err("Configure Endpoint returned the wrong slot");
+        }
+        Ok(())
+    }
+
+    fn bulk_transfer(
+        &mut self,
+        slot: u8,
+        dci: u32,
+        ring: &mut Ring,
+        pa: u64,
+        len: u32,
+        what: &'static str,
+    ) -> Result<u32, &'static str> {
+        ring.reserve(1)?;
+        ring.push(pa, len, (TRB_NORMAL << 10) | TRB_IOC)?;
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        wr32(self.db + u64::from(slot) * 4, dci);
+        let event = self.wait_transfer(slot, dci, what)?;
+        let residual = event[2] & 0x00ff_ffff;
+        if residual > len {
+            return Err("USB transfer returned a bad residual length");
+        }
+        Ok(len - residual)
     }
 
     fn control_transfer(
@@ -711,14 +782,189 @@ impl Hid {
     }
 }
 
+struct Storage {
+    slot: u8,
+    in_dci: u32,
+    out_dci: u32,
+    in_ring: Ring,
+    out_ring: Ring,
+    buf: Dma,
+    tag: u32,
+}
+
+enum DeviceKind {
+    Hid(Hid),
+    Storage(Storage),
+}
+
+fn pattern(i: u32) -> u8 {
+    (i as u8).wrapping_mul(7).wrapping_add(0x5a)
+}
+
+impl Storage {
+    fn bulk_out(
+        &mut self,
+        ctl: &mut Controller,
+        pa: u64,
+        len: u32,
+        what: &'static str,
+    ) -> Result<(), &'static str> {
+        let actual = ctl.bulk_transfer(
+            self.slot,
+            self.out_dci,
+            &mut self.out_ring,
+            pa,
+            len,
+            what,
+        )?;
+        if actual != len {
+            return Err("USB bulk OUT transfer was short");
+        }
+        Ok(())
+    }
+
+    fn bulk_in(
+        &mut self,
+        ctl: &mut Controller,
+        pa: u64,
+        len: u32,
+        what: &'static str,
+    ) -> Result<u32, &'static str> {
+        ctl.bulk_transfer(self.slot, self.in_dci, &mut self.in_ring, pa, len, what)
+    }
+
+    /// One Bulk-Only Transport command with one 10-byte SCSI CDB.
+    fn bot(
+        &mut self,
+        ctl: &mut Controller,
+        cdb: [u8; 10],
+        data_len: u32,
+        dir_in: bool,
+    ) -> Result<(), &'static str> {
+        self.tag = self.tag.wrapping_add(1);
+        let va = self.buf.va;
+        for i in 0..31u64 {
+            dma_wr8(va + i, 0);
+        }
+        put_bytes(va, &0x4342_5355u32.to_le_bytes());
+        put_bytes(va + 4, &self.tag.to_le_bytes());
+        put_bytes(va + 8, &data_len.to_le_bytes());
+        dma_wr8(va + 12, if dir_in { 0x80 } else { 0 });
+        dma_wr8(va + 13, 0);
+        dma_wr8(va + 14, 10);
+        put_bytes(va + 15, &cdb);
+        self.bulk_out(ctl, self.buf.pa, 31, "USB CBW OUT did not complete")?;
+        if data_len > 0 {
+            let data_pa = self.buf.pa + 64;
+            if dir_in {
+                let actual = self.bulk_in(ctl, data_pa, data_len, "USB data IN did not complete")?;
+                if actual != data_len {
+                    return Err("USB data IN transfer was short");
+                }
+            } else {
+                self.bulk_out(ctl, data_pa, data_len, "USB data OUT did not complete")?;
+            }
+        }
+        let actual = self.bulk_in(ctl, self.buf.pa + 1024, 13, "USB CSW IN did not complete")?;
+        if actual != 13 {
+            return Err("USB CSW was short");
+        }
+        let csw = self.buf.va + 1024;
+        if dma_rd8(csw) != 0x55
+            || dma_rd8(csw + 1) != 0x53
+            || dma_rd8(csw + 2) != 0x42
+            || dma_rd8(csw + 3) != 0x53
+        {
+            return Err("USB CSW signature is wrong");
+        }
+        let tag = u32::from_le_bytes([
+            dma_rd8(csw + 4),
+            dma_rd8(csw + 5),
+            dma_rd8(csw + 6),
+            dma_rd8(csw + 7),
+        ]);
+        if tag != self.tag {
+            return Err("USB CSW tag does not match the CBW");
+        }
+        if dma_rd8(csw + 12) != 0 {
+            return Err("USB storage command reported an error");
+        }
+        Ok(())
+    }
+
+    fn validate(&mut self, ctl: &mut Controller) -> Result<(), &'static str> {
+        self.bot(ctl, [0u8; 10], 0, false)?;
+        let mut cdb = [0u8; 10];
+        cdb[0] = 0x12;
+        cdb[4] = 36;
+        self.bot(ctl, cdb, 36, true)?;
+        let mut cdb = [0u8; 10];
+        cdb[0] = 0x25;
+        self.bot(ctl, cdb, 8, true)?;
+        let cap = self.buf.va + 64;
+        let last_lba = u32::from_be_bytes([
+            dma_rd8(cap),
+            dma_rd8(cap + 1),
+            dma_rd8(cap + 2),
+            dma_rd8(cap + 3),
+        ]);
+        let block_len = u32::from_be_bytes([
+            dma_rd8(cap + 4),
+            dma_rd8(cap + 5),
+            dma_rd8(cap + 6),
+            dma_rd8(cap + 7),
+        ]);
+        if block_len != 512 {
+            return Err("USB storage block size is not 512");
+        }
+        if last_lba < 16 {
+            return Err("USB storage capacity is too small");
+        }
+        let lba: u32 = 2;
+        let data = self.buf.va + 64;
+        for i in 0..512u32 {
+            dma_wr8(data + u64::from(i), pattern(i));
+        }
+        let mut cdb = [0u8; 10];
+        cdb[0] = 0x2a;
+        cdb[2] = (lba >> 24) as u8;
+        cdb[3] = (lba >> 16) as u8;
+        cdb[4] = (lba >> 8) as u8;
+        cdb[5] = lba as u8;
+        cdb[8] = 1;
+        self.bot(ctl, cdb, 512, false)?;
+        for i in 0..512u32 {
+            dma_wr8(data + u64::from(i), 0);
+        }
+        let mut cdb = [0u8; 10];
+        cdb[0] = 0x28;
+        cdb[2] = (lba >> 24) as u8;
+        cdb[3] = (lba >> 16) as u8;
+        cdb[4] = (lba >> 8) as u8;
+        cdb[5] = lba as u8;
+        cdb[8] = 1;
+        self.bot(ctl, cdb, 512, true)?;
+        for i in 0..512u32 {
+            if dma_rd8(data + u64::from(i)) != pattern(i) {
+                return Err("USB storage read-back data mismatch");
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Reads the device and configuration descriptors, checks for a HID boot
-/// keyboard or mouse interface, sets the configuration and boot protocol, and
-/// configures its interrupt IN endpoint.
-fn setup_hid(ctl: &mut Controller, dev: &mut Device) -> Result<Option<Hid>, &'static str> {
-    // Device descriptor, first 8 bytes at the default EP0 packet size.
+/// keyboard or mouse interface or a bulk-only mass storage interface, sets the
+/// configuration and configures the endpoints.
+fn setup_device(ctl: &mut Controller, dev: &mut Device) -> Result<Option<DeviceKind>, &'static str> {
     ctl.get_descriptor(dev, 1, 0, 8)?;
-    let maxp0 = u16::from(dma_rd8(dev.data.va + 7));
-    if maxp0 == 0 || maxp0 > 64 || !maxp0.is_power_of_two() {
+    let bcd_usb = u16::from_le_bytes([dma_rd8(dev.data.va + 2), dma_rd8(dev.data.va + 3)]);
+    let maxp0 = if bcd_usb >= 0x0300 {
+        512u16
+    } else {
+        u16::from(dma_rd8(dev.data.va + 7))
+    };
+    if maxp0 == 0 || maxp0 > 512 || !maxp0.is_power_of_two() {
         return Err("USB device reported a bad EP0 packet size");
     }
     if maxp0 != dev.ep0_max_packet {
@@ -731,12 +977,8 @@ fn setup_hid(ctl: &mut Controller, dev: &mut Device) -> Result<Option<Hid>, &'st
         return Err("USB device has no configuration");
     }
 
-    // Configuration descriptor header, then the full descriptor.
     ctl.get_descriptor(dev, 2, 0, 9)?;
-    let total = u16::from_le_bytes([
-        dma_rd8(dev.data.va + 2),
-        dma_rd8(dev.data.va + 3),
-    ]);
+    let total = u16::from_le_bytes([dma_rd8(dev.data.va + 2), dma_rd8(dev.data.va + 3)]);
     if !(9..=1024).contains(&total) {
         return Err("USB configuration descriptor length is out of range");
     }
@@ -745,7 +987,10 @@ fn setup_hid(ctl: &mut Controller, dev: &mut Device) -> Result<Option<Hid>, &'st
     let mut config_value = 0u8;
     let mut interface = 0u8;
     let mut pending: Option<HidKind> = None;
-    let mut found: Option<(HidKind, u8, u8, u16, u8)> = None;
+    let mut found_hid: Option<(HidKind, u8, u8, u16, u8)> = None;
+    let mut storage_interface = false;
+    let mut bulk_in: Option<(u32, u16)> = None;
+    let mut bulk_out: Option<(u32, u16)> = None;
     let mut off = 0usize;
     while off + 2 <= usize::from(total) {
         let len = usize::from(dma_rd8(dev.data.va + off as u64));
@@ -772,21 +1017,31 @@ fn setup_hid(ctl: &mut Controller, dev: &mut Device) -> Result<Option<Hid>, &'st
                 } else {
                     None
                 };
+                storage_interface = class == 8 && subclass == 6 && protocol == 0x50;
             }
             5 if len >= 7 => {
+                let addr = dma_rd8(at + 2);
+                let attrs = dma_rd8(at + 3);
+                let maxp = u16::from_le_bytes([dma_rd8(at + 4), dma_rd8(at + 5)]) & 0x07ff;
                 if let Some(kind) = pending {
-                    let addr = dma_rd8(at + 2);
-                    let attrs = dma_rd8(at + 3);
-                    if addr == 0x81 && attrs & 3 == 3 && found.is_none() {
-                        let maxp = u16::from_le_bytes([
-                            dma_rd8(at + 4),
-                            dma_rd8(at + 5),
-                        ]) & 0x07ff;
+                    if addr == 0x81 && attrs & 3 == 3 && found_hid.is_none() {
                         let interval = dma_rd8(at + 6);
                         if maxp == 0 || maxp > 64 {
                             return Err("USB HID endpoint packet size is out of range");
                         }
-                        found = Some((kind, interface, addr, maxp, interval));
+                        found_hid = Some((kind, interface, addr, maxp, interval));
+                    }
+                }
+                if storage_interface && attrs & 3 == 2 {
+                    let ep = u32::from(addr & 0x0f);
+                    if ep != 0 && maxp > 0 && maxp <= 1024 {
+                        if addr & 0x80 != 0 {
+                            if bulk_in.is_none() {
+                                bulk_in = Some((ep * 2 + 1, maxp));
+                            }
+                        } else if bulk_out.is_none() {
+                            bulk_out = Some((ep * 2, maxp));
+                        }
                     }
                 }
             }
@@ -794,28 +1049,53 @@ fn setup_hid(ctl: &mut Controller, dev: &mut Device) -> Result<Option<Hid>, &'st
         }
         off += len;
     }
-    let Some((kind, interface, _endpoint, max_packet, interval)) = found else {
-        return Ok(None);
-    };
-    if config_value == 0 {
-        return Err("USB configuration has no configuration value");
+    if let Some((kind, interface, _endpoint, max_packet, interval)) = found_hid {
+        if config_value == 0 {
+            return Err("USB configuration has no configuration value");
+        }
+        ctl.control_transfer(dev, 0x00, 0x09, u16::from(config_value), 0, 0)?;
+        ctl.control_transfer(dev, 0x21, 0x0b, 0, u16::from(interface), 0)?;
+        let ring = Ring::new()?;
+        ctl.configure_hid_endpoint(dev, &ring, max_packet, interval)?;
+        return Ok(Some(DeviceKind::Hid(Hid {
+            slot: dev.slot,
+            kind,
+            ring,
+            data: Dma {
+                va: dev.data.va,
+                pa: dev.data.pa,
+            },
+            max_packet,
+        })));
     }
-    // SET_CONFIGURATION (host to device, standard, device recipient).
-    ctl.control_transfer(dev, 0x00, 0x09, u16::from(config_value), 0, 0)?;
-    // SET_PROTOCOL (host to interface, class, interface recipient) = boot protocol.
-    ctl.control_transfer(dev, 0x21, 0x0b, 0, u16::from(interface), 0)?;
-    let ring = Ring::new()?;
-    ctl.configure_hid_endpoint(dev, &ring, max_packet, interval)?;
-    Ok(Some(Hid {
-        slot: dev.slot,
-        kind,
-        ring,
-        data: Dma {
-            va: dev.data.va,
-            pa: dev.data.pa,
-        },
-        max_packet,
-    }))
+    if let (Some((in_dci, in_maxp)), Some((out_dci, out_maxp))) = (bulk_in, bulk_out) {
+        if config_value == 0 {
+            return Err("USB configuration has no configuration value");
+        }
+        ctl.control_transfer(dev, 0x00, 0x09, u16::from(config_value), 0, 0)?;
+        let in_ring = Ring::new()?;
+        let out_ring = Ring::new()?;
+        ctl.configure_bulk_endpoints(
+            dev,
+            &in_ring,
+            in_dci,
+            in_maxp,
+            &out_ring,
+            out_dci,
+            out_maxp,
+        )?;
+        let buf = alloc_page()?;
+        return Ok(Some(DeviceKind::Storage(Storage {
+            slot: dev.slot,
+            in_dci,
+            out_dci,
+            in_ring,
+            out_ring,
+            buf,
+            tag: 0,
+        })));
+    }
+    Ok(None)
 }
 
 fn say_field(prefix: &str, value: u8) {
@@ -873,9 +1153,10 @@ fn run(handle: u64) -> Result<(), &'static str> {
     say_field("xhci: port ", ports[0]);
     zelqa_rt::say("xhci-ok\n");
 
-    // M17 T4: address every connected device and configure HID devices.
+    // M17 T4/T5: address every connected device and configure HID or storage.
     let mut keyboard: Option<Hid> = None;
     let mut mouse: Option<Hid> = None;
+    let mut storage: Option<Storage> = None;
     for i in 0..count {
         let slot = if i == 0 {
             first_slot
@@ -887,12 +1168,21 @@ fn run(handle: u64) -> Result<(), &'static str> {
         };
         let mut dev = Device::new(slot, ports[i], speeds[i], ctl.ctx_size)?;
         ctl.address_device(&mut dev)?;
-        if let Some(hid) = setup_hid(&mut ctl, &mut dev)? {
-            match hid.kind {
+        match setup_device(&mut ctl, &mut dev)? {
+            Some(DeviceKind::Hid(hid)) => match hid.kind {
                 HidKind::Keyboard if keyboard.is_none() => keyboard = Some(hid),
                 HidKind::Mouse if mouse.is_none() => mouse = Some(hid),
                 _ => {}
-            }
+            },
+            Some(DeviceKind::Storage(store)) if storage.is_none() => storage = Some(store),
+            _ => {}
+        }
+    }
+    if let Some(mut store) = storage {
+        store.validate(&mut ctl)?;
+        zelqa_rt::say("xhci-storage-ok\n");
+        loop {
+            zelqa_rt::yield_now();
         }
     }
     let (Some(mut keyboard), Some(mut mouse)) = (keyboard, mouse) else {

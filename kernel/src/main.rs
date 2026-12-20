@@ -333,6 +333,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("driver-input") => report("driver-input", weave::test_driver_input()),
         Some("xhci") => report("xhci", weave::test_xhci()),
         Some("xhci-hid") => report("xhci-hid", weave::test_xhci_hid()),
+        Some("xhci-storage") => report("xhci-storage", weave::test_xhci_storage()),
         Some("fs-test") => report("fs-test", weave::test_fs()),
         Some("unix") => report("unix", weave::test_unix()),
         Some("system-test") => report("system-test", weave::test_system()),

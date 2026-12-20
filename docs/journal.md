@@ -1394,3 +1394,25 @@
   (19,60 s); `cargo test -p zelqa-input` 6/6 PASS; `cargo xtask check` =
   `check: OK`. T4 krysset av i `docs/milestones/m17.md`.
 - Neste: M17 T5 USB-lagring.
+
+## 2026-12-20 M17 T5 USB-lagring
+- `userland/xhci/main.rs`: oppdager mass storage-grensesnitt (klasse 8,
+  underklasse 6, protokoll 0x50) i konfigurasjonsdeskriptoren og konfigurerer
+  bulk IN- og bulk OUT-endepunkter i én Configure Endpoint-kommando. Felles
+  `write_ep_context` brukes av HID (interrupt IN) og lagring (bulk).
+- Bulk-Only Transport: CBW (31 byte), valgfri datafase og CSW (13 byte) med
+  signatur-, tag- og statuskontroll. SCSI-kommandoer: TEST UNIT READY,
+  INQUIRY, READ CAPACITY(10), WRITE(10) og READ(10). Testen sjekker blokkstørrelse
+  512 og kapasitet, skriver mønster til LBA 2, leser tilbake og sammenligner
+  alle 512 byte før `xhci-storage-ok`.
+- SuperSpeed: QEMU `usb-storage` kobler seg på USB3-porten og oppgir bcdUSB
+  3.0 med bMaxPacketSize0 = 9 (2^9 = 512); EP0 max packet settes til 512 via
+  Evaluate Context, og bulk max packet godtas opptil 1024.
+- Integrasjon: `Phase::XhciStorage`, `setup_xhci_storage`,
+  `weave::test_xhci_storage`, `test=xhci-storage`; xtask-testen legger til
+  `qemu-xhci,id=xhci` og `usb-storage,drive=usbstick` med 1 MiB raw-fil.
+- `cargo xtask test x86 xhci-storage` PASS (16,91 s), `arm xhci-storage` PASS
+  (17,76 s), huset `usb.img` har mønsteret på sektor 2; `xhci` og `xhci-hid`
+  PASS fortsatt på begge arkitekturer; `cargo xtask check` = `check: OK`.
+  T5 krysset av i `docs/milestones/m17.md`.
+- Neste: M17 T6 NVMe.
