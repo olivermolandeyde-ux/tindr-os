@@ -1593,3 +1593,14 @@
   selvtest-prober uten kobling til VFS/nett/lyd, VMDK-omskriving fra QEMUs
   VMDK-leser og faste verdier i `scenes::screen_log_lines`. T11 er krysset av i
   `docs/milestones/m17.md`. Neste: fersk bekreftelsesrunde og tagg `m17`.
+
+## 2026-12-20 M17 uavhengig runde 2
+- Fersk bekreftelsesrunde på `e488658` (kode `48a8f95`) ga T1=5, T2=5, T3=5,
+  T4=5, T5=5, T6=5, T7=5, T8=5, T9=5, T10=5 og T11=4. Eneste blokkerende funn
+  var en utdatert `**Oppgave:**`-linje i `docs/STATE.md` som fortsatt sa at T11
+  var neste uavkryssede oppgave. Underagenten bekreftet at rapportens
+  plassholder, skrivefeil og T11-avkryssing var rettet; den kjørte `cargo xtask
+  check` = `check: OK`, `acpi` x86-64 PASS 14,67 s og AArch64 PASS 18,22 s, og
+  kontrollerte fullsuite-loggene (94/94, 96/96, rc 0). STATE-linjen er rettet og
+  runden er skrevet inn i rapporten. Neste: fersk bekreftelsesrunde og tagg
+  `m17`.
