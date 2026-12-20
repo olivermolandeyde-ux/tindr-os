@@ -243,6 +243,7 @@ struct Score {
     xhci_hid: bool,
     xhci_storage: bool,
     nvme_ok: bool,
+    ahci_ok: bool,
     fs_ok: bool,
     unix_ok: bool,
     system_ok: bool,
@@ -352,6 +353,8 @@ enum Phase {
     XhciStorage,
     /// M17 T6: the NVMe driver identifies the controller and reads/writes a sector.
     Nvme,
+    /// M17 T7: the AHCI driver sets up a port and reads/writes a sector.
+    Ahci,
     FsTest,
     Unix,
     /// M13: DHCPv4 lease obtained through the virtio-net frame pump.
@@ -597,6 +600,7 @@ impl World {
                 xhci_hid: false,
                 xhci_storage: false,
                 nvme_ok: false,
+                ahci_ok: false,
                 fs_ok: false,
                 unix_ok: false,
                 system_ok: false,
@@ -2092,6 +2096,11 @@ pub fn setup_nvme() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::Nvme, "system/hearth.elf")
 }
 
+/// M17 T7: Hearth plus the AHCI driver for the QEMU SATA test.
+pub fn setup_ahci() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::Ahci, "system/hearth.elf")
+}
+
 /// M8: Hearth plus the virtio-blk driver, which also exercises ZelqaFS on the disk.
 pub fn setup_fs_test() -> Result<Born, &'static str> {
     let mut born = setup_initrd_task(Phase::FsTest, "system/hearth.elf")?;
@@ -2672,6 +2681,7 @@ pub fn observe_write(text: &str) {
         "xhci-hid-ok" => w.score.xhci_hid = true,
         "xhci-storage-ok" => w.score.xhci_storage = true,
         "nvme-ok" => w.score.nvme_ok = true,
+        "ahci-ok" => w.score.ahci_ok = true,
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
         "system-ok" => w.score.system_ok = true,
@@ -2735,6 +2745,9 @@ pub fn observe_write(text: &str) {
         w.score.bad = true;
     }
     if line.starts_with("nvme-bad") {
+        w.score.bad = true;
+    }
+    if line.starts_with("ahci-bad") {
         w.score.bad = true;
     }
     if line.starts_with("install-bad") {
@@ -2844,6 +2857,7 @@ pub fn poll() -> Option<bool> {
         Phase::XhciHid => w.score.dev_xhci && w.score.xhci_hid,
         Phase::XhciStorage => w.score.dev_xhci && w.score.xhci_storage,
         Phase::Nvme => w.score.nvme_ok && !w.score.bad,
+        Phase::Ahci => w.score.ahci_ok && !w.score.bad,
         Phase::FsTest => w.score.dev_block && w.score.fs_ok,
         Phase::Unix => {
             w.score.unix_ok

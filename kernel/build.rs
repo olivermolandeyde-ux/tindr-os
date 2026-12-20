@@ -558,6 +558,13 @@ fn main() {
         "nvme.elf",
         std::slice::from_ref(&rt_extern),
     );
+    let ahci = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/ahci/main.rs"),
+        "ahci.elf",
+        std::slice::from_ref(&rt_extern),
+    );
     let shell = build_bin(
         user_target,
         &out_dir,
@@ -663,6 +670,7 @@ fn main() {
     let virtio_input_bytes = read(&virtio_input);
     let xhci_bytes = read(&xhci);
     let nvme_bytes = read(&nvme);
+    let ahci_bytes = read(&ahci);
     let shell_bytes = read(&shell);
     let apptest_bytes = read(&apptest);
     let rngtest_bytes = read(&rngtest);
@@ -735,6 +743,7 @@ fn main() {
     let input_manifest_bytes = b"# Virtio input driver\nname = virtio-input\nprogram = drivers/virtio-input.elf\nkind = driver\nmatch = 1af4:1052\nrestart = always\n";
     let xhci_manifest_bytes = b"# xHCI USB controller driver\nname = xhci\nprogram = drivers/xhci.elf\nkind = driver\nmatch = 1b36:000d\nrestart = always\n";
     let nvme_manifest_bytes = b"# NVMe controller driver\nname = nvme\nprogram = drivers/nvme.elf\nkind = driver\nmatch = 1b36:0010\nrestart = always\n";
+    let ahci_manifest_bytes = b"# AHCI controller driver\nname = ahci\nprogram = drivers/ahci.elf\nkind = driver\nmatch = 8086:2922\nrestart = always\n";
     let mut b = zelqa_initrd::Builder::new();
     b.add("system/hearth.elf", &hearth_bytes)
         .expect("hearth name");
@@ -767,6 +776,9 @@ fn main() {
     b.add("drivers/nvme.elf", &nvme_bytes).expect("nvme name");
     b.add("drivers/nvme.manifest", nvme_manifest_bytes)
         .expect("nvme manifest name");
+    b.add("drivers/ahci.elf", &ahci_bytes).expect("ahci name");
+    b.add("drivers/ahci.manifest", ahci_manifest_bytes)
+        .expect("ahci manifest name");
     b.add("system/shell.elf", &shell_bytes).expect("shell name");
     b.add("system/apptest.elf", &apptest_bytes)
         .expect("apptest name");

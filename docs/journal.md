@@ -1440,3 +1440,28 @@
   arkitekturer; `cargo xtask check` = `check: OK`. T6 krysset av i
   `docs/milestones/m17.md`.
 - Neste: M17 T7 AHCI.
+
+## 2026-12-20 M17 T7 AHCI
+- Ny driver `userland/ahci/main.rs` matchet til QEMU `ich9-ahci`
+  (`8086:2922`): BAR 5 (ABAR) MMIO, DMA-side med kommandoliste (32
+  oppføringer), mottatt FIS-område og kommandotabell, egen databuffer og
+  IRQ-Gate via `SYS_DEV_IRQ`.
+- HBA resettes med GHC.HR og GHC.AE. Porten velges ut fra PI og PxSSTS
+  DET = 3 (QEMU lar PxSIG stå på 0xffffffff etter HBA-reset, så
+  enhetsidentiteten bekreftes med `IDENTIFY DEVICE` og serien `ZELQAHD`).
+  Portmotoren stoppes, PxSCTL resettes, PxCLB/PxFB programmeres, og FRE/ST
+  startes med venting på FR/CR.
+- Kommandoer legges i slot 0 med én PRDT-oppføring og H2D-register-FIS:
+  `IDENTIFY DEVICE` (0xEC), `WRITE DMA EXT` (0x35) og `READ DMA EXT` (0x25)
+  mot LBA 2. Fullføring polles via PxCI, og PxIS.TFES og PxTFD-feilbiter
+  sjekkes. Testen skriver mønsteret, nuller bufferen, leser tilbake og
+  sammenligner alle 512 byte før `ahci-ok`.
+- Integrasjon: `Phase::Ahci`, `setup_ahci`, `weave::test_ahci`, `test=ahci`,
+  initrd-manifest `match = 8086:2922`, og xtask-testen `ahci` legger til
+  `-drive if=none,id=ahcidisk` med 1 MiB raw-fil, `-device ich9-ahci,id=ahci`
+  og `-device ide-hd,drive=ahcidisk,bus=ahci.0,serial=ZELQAHD`.
+- `cargo xtask test x86 ahci` PASS (15,78 s) og `arm ahci` PASS (17,92 s);
+  `ahci.img` har mønsteret `5a 61 68 6f ...` på sektor 2 på begge
+  arkitekturer; `cargo xtask check` = `check: OK`. T7 krysset av i
+  `docs/milestones/m17.md`.
+- Neste: M17 T8 e1000e.

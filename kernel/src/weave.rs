@@ -2431,6 +2431,14 @@ pub fn test_nvme() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M17 T7: the AHCI driver sets up a port and writes and reads a sector.
+pub fn test_ahci() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_ahci()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// M15 T5: the installer formats an A/B disk and writes an update.
 pub fn test_install() -> Result<(), &'static str> {
     init()?;
