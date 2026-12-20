@@ -334,6 +334,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("xhci") => report("xhci", weave::test_xhci()),
         Some("xhci-hid") => report("xhci-hid", weave::test_xhci_hid()),
         Some("xhci-storage") => report("xhci-storage", weave::test_xhci_storage()),
+        Some("nvme") => report("nvme", weave::test_nvme()),
         Some("fs-test") => report("fs-test", weave::test_fs()),
         Some("unix") => report("unix", weave::test_unix()),
         Some("system-test") => report("system-test", weave::test_system()),

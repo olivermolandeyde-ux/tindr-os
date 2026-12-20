@@ -1416,3 +1416,27 @@
   PASS fortsatt på begge arkitekturer; `cargo xtask check` = `check: OK`.
   T5 krysset av i `docs/milestones/m17.md`.
 - Neste: M17 T6 NVMe.
+
+## 2026-12-20 M17 T6 NVMe
+- Ny driver `userland/nvme/main.rs` matchet til QEMU NVMe (`1b36:0010`):
+  BAR 0 MMIO, `SYS_DMA_ALLOC`-sider for admin-køer, I/O-køer og databuffer,
+  og IRQ-Gate via `SYS_DEV_IRQ`. Kontrolleren resettes med CC.EN = 0,
+  admin-kørene programmeres i AQA/ASQ/ACQ, og CC.EN = 1 med CSS = NVM,
+  MPS = 4 KiB, IOSQES = 6 og IOCQES = 4; driveren venter på CSTS.RDY.
+- Admin-kommandoer over kommandoringen med dørklokker og fasemerkede
+  fullføringer: `Identify Controller` (sjekker modelltekst og serienummeret
+  `ZELQA01`), `Identify Namespace 1` (NSZE og LBADS = 9 for 512-byte sektor),
+  og `Create I/O Completion Queue` + `Create I/O Submission Queue` for kø 1.
+- I/O-kommandoene `Write` og `Read` bruker PRP1 mot en DMA-side, SLBA 2 og
+  NLB 1. Testen skriver mønsteret, nuller bufferen, leser tilbake og
+  sammenligner alle 512 byte før `nvme-ok`. Interruptvektorene maskeres mens
+  fullføringene polles, slik at testen er deterministisk.
+- Integrasjon: `Phase::Nvme`, `setup_nvme`, `weave::test_nvme`, `test=nvme`,
+  initrd-manifest `match = 1b36:0010`, og xtask-testen `nvme` legger til
+  `-drive if=none,id=nvmedisk` med 1 MiB raw-fil og
+  `-device nvme,drive=nvmedisk,serial=ZELQA01`.
+- `cargo xtask test x86 nvme` PASS (15,52 s) og `arm nvme` PASS (19,88 s);
+  `nvme.img` har mønsteret `5a 61 68 6f ...` på sektor 2 på begge
+  arkitekturer; `cargo xtask check` = `check: OK`. T6 krysset av i
+  `docs/milestones/m17.md`.
+- Neste: M17 T7 AHCI.

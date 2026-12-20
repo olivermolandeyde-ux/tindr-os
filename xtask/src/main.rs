@@ -146,6 +146,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "nvme",
+        payload: Payload::Zelqa {
+            cmdline: "test=nvme",
+        },
+        base_timeout_secs: 60,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "boot-screen",
         payload: Payload::Zelqa {
             cmdline: "test=boot-screen",
@@ -1808,6 +1819,18 @@ fn launch_for(
                 extra_args.push("usb-mouse,bus=xhci.0".to_string());
             }
         }
+    }
+    if t.name == "nvme" {
+        let disk = dir.join("nvme.img");
+        std::fs::write(&disk, vec![0u8; 1024 * 1024])
+            .map_err(|e| format!("write {}: {e}", disk.display()))?;
+        extra_args.push("-drive".to_string());
+        extra_args.push(format!(
+            "if=none,id=nvmedisk,format=raw,file.locking=off,file={}",
+            disk.display()
+        ));
+        extra_args.push("-device".to_string());
+        extra_args.push("nvme,drive=nvmedisk,serial=ZELQA01".to_string());
     }
     if t.name == "driver-net" || t.name.starts_with("net-") {
         // QEMU user-mode network with a fixed MAC: slirp answers our ARP request

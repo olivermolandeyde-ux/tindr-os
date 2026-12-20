@@ -2423,6 +2423,14 @@ pub fn test_xhci_storage() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M17 T6: the NVMe driver identifies the controller and writes and reads a sector.
+pub fn test_nvme() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_nvme()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// M15 T5: the installer formats an A/B disk and writes an update.
 pub fn test_install() -> Result<(), &'static str> {
     init()?;

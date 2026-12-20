@@ -551,6 +551,13 @@ fn main() {
         "xhci.elf",
         &[rt_extern.clone(), input_extern.clone()],
     );
+    let nvme = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/nvme/main.rs"),
+        "nvme.elf",
+        std::slice::from_ref(&rt_extern),
+    );
     let shell = build_bin(
         user_target,
         &out_dir,
@@ -655,6 +662,7 @@ fn main() {
     let virtio_gpu_bytes = read(&virtio_gpu);
     let virtio_input_bytes = read(&virtio_input);
     let xhci_bytes = read(&xhci);
+    let nvme_bytes = read(&nvme);
     let shell_bytes = read(&shell);
     let apptest_bytes = read(&apptest);
     let rngtest_bytes = read(&rngtest);
@@ -726,6 +734,7 @@ fn main() {
     let gpu_manifest_bytes = b"# Virtio gpu driver\nname = virtio-gpu\nprogram = drivers/virtio-gpu.elf\nkind = driver\nmatch = 1af4:1050\nrestart = always\n";
     let input_manifest_bytes = b"# Virtio input driver\nname = virtio-input\nprogram = drivers/virtio-input.elf\nkind = driver\nmatch = 1af4:1052\nrestart = always\n";
     let xhci_manifest_bytes = b"# xHCI USB controller driver\nname = xhci\nprogram = drivers/xhci.elf\nkind = driver\nmatch = 1b36:000d\nrestart = always\n";
+    let nvme_manifest_bytes = b"# NVMe controller driver\nname = nvme\nprogram = drivers/nvme.elf\nkind = driver\nmatch = 1b36:0010\nrestart = always\n";
     let mut b = zelqa_initrd::Builder::new();
     b.add("system/hearth.elf", &hearth_bytes)
         .expect("hearth name");
@@ -755,6 +764,9 @@ fn main() {
     b.add("drivers/xhci.elf", &xhci_bytes).expect("xhci name");
     b.add("drivers/xhci.manifest", xhci_manifest_bytes)
         .expect("xhci manifest name");
+    b.add("drivers/nvme.elf", &nvme_bytes).expect("nvme name");
+    b.add("drivers/nvme.manifest", nvme_manifest_bytes)
+        .expect("nvme manifest name");
     b.add("system/shell.elf", &shell_bytes).expect("shell name");
     b.add("system/apptest.elf", &apptest_bytes)
         .expect("apptest name");
