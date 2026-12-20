@@ -1579,3 +1579,17 @@
 - `docs/reports/m17.md` er skrevet med hva som ble bygget, bevis, kjente
   svakheter, selvvurdering per oppgave og fullsuite-resultatene. Neste: fersk
   uavhengig vurdering, skriv den inn i rapporten, og tagg `m17`.
+
+## 2026-12-20 M17 uavhengig runde 1 og lukking
+- Fersk uavhengig vurdering på `5d6d759` (kode `48a8f95`) ga T1=5, T2=5, T3=5,
+  T4=5, T5=5, T6=5, T7=5, T8=5, T9=5, T10=5 og T11=4; D11 var ikke innfridd i
+  denne runden fordi T11 var åpen (plassholder i rapporten, T11 ikke krysset
+  av, to skrivefeil). Underagenten kjørte `cargo xtask check` = `check: OK`,
+  `acpi` x86-64 og AArch64, `kernel-boot` x86-64, `hp-pc-boot` x86-64,
+  `vmware-fusion-boot` AArch64 og `hda` x86-64, og kontrollerte
+  fullsuite-loggene (94/94 x86-64, 96/96 AArch64, rc 0).
+- Rapporten har fått runde 1, skrivefeilene er rettet, og kjente svakheter er
+  utvidet med at IRQ-gate-veien ikke er bevist (polling), driverne som
+  selvtest-prober uten kobling til VFS/nett/lyd, VMDK-omskriving fra QEMUs
+  VMDK-leser og faste verdier i `scenes::screen_log_lines`. T11 er krysset av i
+  `docs/milestones/m17.md`. Neste: fersk bekreftelsesrunde og tagg `m17`.
