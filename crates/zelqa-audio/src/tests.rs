@@ -283,3 +283,48 @@ fn goertzel(samples: &[i16], hz: u32) -> f64 {
     let power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
     (power / (n * n)).sqrt()
 }
+
+#[test]
+fn shared_memory_layout_and_counters() {
+    use crate::shm;
+    const {
+        assert!(shm::SHARED_BYTES == (shm::SHARED_PAGES as usize) * 4096);
+        assert!(shm::SHARED_BYTES == shm::HEADER_BYTES + shm::RING_FRAMES * shm::FRAME_BYTES);
+        assert!(shm::USER_VA & 0xfff == 0);
+        assert!(shm::HEADER_BYTES >= shm::OFF_PERIOD_FRAMES + 4);
+        assert!(shm::SHARED_PAGES <= 4);
+        assert!((shm::PERIOD_FRAMES * shm::FRAME_BYTES).is_multiple_of(128));
+        assert!(shm::DMA_PERIODS >= 2);
+    }
+    // Frame offsets stay inside the ring and wrap at RING_FRAMES.
+    let last = shm::frame_offset(shm::RING_FRAMES as u32 - 1);
+    assert_eq!(last + shm::FRAME_BYTES, shm::SHARED_BYTES);
+    assert_eq!(shm::frame_offset(0), shm::HEADER_BYTES);
+    assert_eq!(
+        shm::frame_offset(shm::RING_FRAMES as u32),
+        shm::HEADER_BYTES
+    );
+    assert_eq!(
+        shm::frame_offset(1234),
+        shm::HEADER_BYTES + 1234 * shm::FRAME_BYTES
+    );
+    assert_eq!(
+        shm::ring_index(u32::MAX),
+        (u32::MAX as usize) % shm::RING_FRAMES
+    );
+    // Free-space accounting with monotonic wrapping counters.
+    assert_eq!(shm::free_frames(0, 0), shm::RING_FRAMES);
+    assert_eq!(shm::free_frames(100, 40), shm::RING_FRAMES - 60);
+    // Inconsistent counters saturate to a full ring, never negative.
+    assert_eq!(shm::free_frames(10, 20), 0);
+    let write = 7u32;
+    let read = write.wrapping_sub(100);
+    assert_eq!(shm::free_frames(write, read), shm::RING_FRAMES - 100);
+    // Volatile helpers round-trip through a local scratch region.
+    let mut scratch = [0u32; 16];
+    let base = scratch.as_mut_ptr() as u64;
+    shm::write_u32(base, 4, 0xdead_beef);
+    assert_eq!(shm::read_u32(base, 4), 0xdead_beef);
+    shm::write_u16(base, 8, -1234);
+    assert_eq!(shm::read_u16(base, 8), -1234);
+}

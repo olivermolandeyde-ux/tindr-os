@@ -33,7 +33,6 @@ use zelqa_rt::{
     send, send_handle, spawn, yield_now,
 };
 
-const SHM_VA: u64 = 0x0000_0040_0020_0000;
 const PERIOD_FRAMES: usize = zelqa_audio::PERIOD_FRAMES;
 const SAMPLE_RATE: u32 = zelqa_audio::SAMPLE_RATE;
 const WAV_BUFFER_BYTES: usize = 131_072;
@@ -45,25 +44,11 @@ const STATUS_OK: u8 = 0;
 const STATUS_ERROR: u8 = 1;
 
 fn shm_rd(off: usize) -> u32 {
-    // SAFETY: `off` is a fixed word offset inside the mapped shared region.
-    unsafe { core::ptr::read_volatile((SHM_VA + off as u64) as *const u32) }
+    shm::read_u32(shm::USER_VA, off)
 }
 
 fn shm_wr(off: usize, value: u32) {
-    // SAFETY: `off` is a fixed word offset inside the mapped shared region.
-    unsafe { core::ptr::write_volatile((SHM_VA + off as u64) as *mut u32, value) }
-}
-
-fn shm_wr_frame(frame: u32, left: i16, right: i16) {
-    let Some(off) = shm::frame_offset(frame) else {
-        return;
-    };
-    let at = SHM_VA + off as u64;
-    // SAFETY: `at` and `at + 2` are 2-byte aligned and inside the mapped ring.
-    unsafe {
-        core::ptr::write_volatile(at as *mut i16, left);
-        core::ptr::write_volatile((at + 2) as *mut i16, right);
-    }
+    shm::write_u32(shm::USER_VA, off, value);
 }
 
 /// Spins with yields until `f` holds; returns false after about two million
@@ -123,7 +108,7 @@ struct Stats {
     errors: u32,
     played: u32,
     mixer_underruns: u64,
-    /// Worst-case buffered audio in microseconds at 48 kHz.
+    /// Derived upper bound of buffered audio in microseconds at 48 kHz.
     latency_us: u64,
 }
 
@@ -142,10 +127,17 @@ impl Service {
         }
     }
 
-    fn queue_wav(&mut self, path: &str) {
+    /// Starts a fresh queue after an earlier error so a bad request never
+    /// sticks for the rest of the service lifetime.
+    fn begin_batch_after_error(&mut self) {
         if self.error.is_some() {
-            return;
+            self.error = None;
+            self.pending.clear();
         }
+    }
+
+    fn queue_wav(&mut self, path: &str) {
+        self.begin_batch_after_error();
         let mut bytes = vec![0u8; WAV_BUFFER_BYTES];
         let n = initrd_read(path, &mut bytes);
         if n >= u64::MAX - 64 {
@@ -184,9 +176,7 @@ impl Service {
     }
 
     fn queue_tone(&mut self, hz: u32, amp: i16, frames: u32) {
-        if self.error.is_some() {
-            return;
-        }
+        self.begin_batch_after_error();
         if !(20..=20_000).contains(&hz) || frames == 0 || frames > SAMPLE_RATE * 8 || amp == 0 {
             self.error = Some("tone parameters are out of range");
             self.pending.clear();
@@ -217,7 +207,7 @@ impl Service {
             let _ = close(driver);
             return Err("could not create the shared audio memory");
         }
-        let rc = mem_map(mem, SHM_VA);
+        let rc = mem_map(mem, shm::USER_VA);
         if rc != 0 {
             let _ = close(mem);
             let _ = close(driver);
@@ -245,7 +235,8 @@ impl Service {
 
     /// Mixes all pending sources into the ring for the driver.
     fn play(&mut self) -> Result<Stats, &'static str> {
-        if let Some(why) = self.error {
+        if let Some(why) = self.error.take() {
+            self.pending.clear();
             return Err(why);
         }
         let sources = core::mem::take(&mut self.pending);
@@ -257,6 +248,9 @@ impl Service {
             return Err("audio sources are empty");
         }
         self.open_shared()?;
+        let played_base = shm_rd(shm::OFF_PLAYED_PERIODS);
+        let underruns_base = shm_rd(shm::OFF_UNDERRUNS);
+        let errors_base = shm_rd(shm::OFF_ERRORS);
 
         let mut mixer = match Mixer::new(zelqa_audio::DEFAULT_CAPACITY_FRAMES) {
             Ok(m) => m,
@@ -344,7 +338,7 @@ impl Service {
                 return Err("shared ring did not drain");
             }
             for i in 0..PERIOD_FRAMES {
-                shm_wr_frame(write.wrapping_add(i as u32), pcm[i * 2], pcm[i * 2 + 1]);
+                shm::write_frame(shm::USER_VA, write.wrapping_add(i as u32), pcm[i * 2], pcm[i * 2 + 1]);
             }
             fence(Ordering::SeqCst);
             write = write.wrapping_add(PERIOD_FRAMES as u32);
@@ -370,14 +364,17 @@ impl Service {
             return Err("audio driver did not acknowledge the stop");
         }
         fence(Ordering::SeqCst);
-        let played = shm_rd(shm::OFF_PLAYED_PERIODS);
-        let underruns = shm_rd(shm::OFF_UNDERRUNS);
-        let errors = shm_rd(shm::OFF_ERRORS);
-        // Worst-case playback latency measured during this stream: the largest
-        // ring occupancy plus the four 256-frame DMA periods the driver may
-        // hold ahead of the codec and the 480-frame mixer lookahead (two
-        // 240-frame periods).
-        let dma_frames = 4 * shm::PERIOD_FRAMES as u32;
+        // Report per-session totals: the header counters persist across
+        // sessions in the same shared region.
+        let played = shm_rd(shm::OFF_PLAYED_PERIODS).wrapping_sub(played_base);
+        let underruns = shm_rd(shm::OFF_UNDERRUNS).wrapping_sub(underruns_base);
+        let errors = shm_rd(shm::OFF_ERRORS).wrapping_sub(errors_base);
+        // Derived upper bound on playback latency during this stream: the
+        // largest ring occupancy observed plus the four 256-frame DMA periods
+        // the driver may hold ahead of the codec and the 480-frame mixer
+        // lookahead (two 240-frame periods). This is a frame-count bound, not
+        // a wall-clock measurement.
+        let dma_frames = shm::DMA_PERIODS * shm::PERIOD_FRAMES as u32;
         let lookahead_frames = (PERIOD_FRAMES * 2) as u32;
         let buffered_max = max_ring_frames
             .saturating_add(dma_frames)

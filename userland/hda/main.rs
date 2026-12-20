@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! HD Audio driver (M17 T9, M18 T4): controller reset, CORB/RIRB command rings,
 //! codec and widget enumeration, an output converter plus pin complex path,
-//! and a two-period cyclic DMA stream.
+//! and a four-period cyclic DMA stream.
 //!
 //! At startup the driver runs the M17 self-test: it programs a 500 Hz tone,
 //! waits for two period completions and logs `hda-ok`. It then publishes a
@@ -91,12 +91,8 @@ const STREAM_TAG: u32 = 1;
 const PERIOD_FRAMES: u32 = shm::PERIOD_FRAMES as u32;
 const FRAME_BYTES: u32 = shm::FRAME_BYTES as u32;
 const PERIOD_BYTES: u32 = PERIOD_FRAMES * FRAME_BYTES;
-const PERIODS: u32 = 4;
+const PERIODS: u32 = shm::DMA_PERIODS;
 const CYCLIC_BYTES: u32 = PERIOD_BYTES * PERIODS;
-
-/// Fixed user address where both the driver and the audio service map the
-/// shared audio region (the kernel's `MEM_VA` slot).
-const SHM_VA: u64 = 0x0000_0040_0020_0000;
 
 fn rd8(a: u64) -> u8 {
     // SAFETY: `a` is a byte register inside the mapped BAR 0 window.
@@ -150,28 +146,21 @@ fn dma_wr32(a: u64, v: u32) {
 
 /// Volatile 32-bit read in the shared audio region.
 fn shm_rd(off: usize) -> u32 {
-    // SAFETY: `off` is a fixed word offset inside the mapped shared region.
-    unsafe { core::ptr::read_volatile((SHM_VA + off as u64) as *const u32) }
+    shm::read_u32(shm::USER_VA, off)
 }
 
 /// Volatile 32-bit write in the shared audio region.
 fn shm_wr(off: usize, value: u32) {
-    // SAFETY: `off` is a fixed word offset inside the mapped shared region.
-    unsafe { core::ptr::write_volatile((SHM_VA + off as u64) as *mut u32, value) }
+    shm::write_u32(shm::USER_VA, off, value);
 }
 
 /// Copies one stereo frame out of the shared ring into the DMA period buffer.
-fn copy_ring_frame(frame: u32, dst: u64) -> Result<(), &'static str> {
-    let Some(off) = shm::frame_offset(frame) else {
-        return Err("shared ring offset out of range");
-    };
+fn copy_ring_frame(frame: u32, dst: u64) {
+    let off = shm::frame_offset(frame);
     for byte in 0..4u64 {
-        // SAFETY: the shared region spans `SHM_VA .. SHM_VA + shm::SHARED_BYTES`
-        // and `off + byte` is inside the ring; `dst + byte` is inside the DMA page.
-        let value = unsafe { core::ptr::read_volatile((SHM_VA + off as u64 + byte) as *const u8) };
+        let value = shm::read_u8(shm::USER_VA, off + byte as usize);
         dma_wr8(dst + byte, value);
     }
-    Ok(())
 }
 
 struct Dma {
@@ -394,7 +383,7 @@ fn tone_sample(frame: u32) -> i16 {
     if negative { -magnitude } else { magnitude }
 }
 
-/// Fills both DMA periods (512 frames) with the 500 Hz self-test tone.
+/// Fills all four DMA periods (1024 frames) with the 500 Hz self-test tone.
 fn fill_tone(va: u64) {
     for frame in 0..(PERIOD_FRAMES * PERIODS) {
         let sample = tone_sample(frame).to_le_bytes();
@@ -406,7 +395,7 @@ fn fill_tone(va: u64) {
     }
 }
 
-/// Zeroes both DMA periods.
+/// Zeroes all four DMA periods.
 fn zero_periods(va: u64) {
     for frame in 0..(PERIOD_FRAMES * PERIODS) {
         let at = va + u64::from(frame) * u64::from(FRAME_BYTES);
@@ -519,7 +508,7 @@ fn stream_reset(sd: u64) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Programs the two-period cyclic buffer and starts the stream.
+/// Programs the four-period cyclic buffer and starts the stream.
 fn stream_start(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
     stream_reset(sd)?;
     for i in 0..PERIODS {
@@ -603,7 +592,6 @@ fn pump_session(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
     let mut underruns = shm_rd(shm::OFF_UNDERRUNS);
     let mut errors = shm_rd(shm::OFF_ERRORS);
     let mut slot_has_data = [false; PERIODS as usize];
-    let mut slot = 0usize;
     let mut quiet_periods = 0u32;
     let mut spins = 0u64;
 
@@ -626,8 +614,12 @@ fn pump_session(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
         }
         wr8(sd + SD_STS, STS_BCIS);
 
-        // Refill the period that just finished; it plays again one cycle of
-        // four periods later.
+        // Refill the period that just finished. Follow the link position in
+        // the buffer instead of a local counter so a late interrupt still
+        // targets the slot the codec is about to reuse next cycle.
+        let lpib = rd32(sd + SD_LPIB) % CYCLIC_BYTES;
+        let current = (lpib / PERIOD_BYTES) as usize % PERIODS as usize;
+        let slot = (current + PERIODS as usize - 1) % PERIODS as usize;
         let write = shm_rd(shm::OFF_WRITE_FRAMES);
         fence(Ordering::SeqCst);
         let state = shm_rd(shm::OFF_STATE);
@@ -636,7 +628,7 @@ fn pump_session(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
         for frame in 0..PERIOD_FRAMES {
             let dst = base + u64::from(frame) * u64::from(FRAME_BYTES);
             if read != write && copied < shm::RING_FRAMES as u32 {
-                copy_ring_frame(read, dst)?;
+                copy_ring_frame(read, dst);
                 read = read.wrapping_add(1);
                 copied += 1;
             } else {
@@ -652,7 +644,6 @@ fn pump_session(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
         fence(Ordering::SeqCst);
         shm_wr(shm::OFF_READ_FRAMES, read);
         shm_wr(shm::OFF_PLAYED_PERIODS, played);
-        slot = (slot + 1) % PERIODS as usize;
 
         if state != shm::STATE_RUN && !slot_has_data.iter().any(|&has| has) {
             // Keep playing silence for a while after the last data period so
@@ -715,7 +706,7 @@ fn run(handle: u64) -> Result<(), &'static str> {
     if mem == 0 || mem >= u64::MAX - 64 {
         return Err("OPEN did not carry a shared memory handle");
     }
-    if mem_map(mem, SHM_VA) != 0 {
+    if mem_map(mem, shm::USER_VA) != 0 {
         return Err("could not map the shared audio memory");
     }
     if shm_rd(shm::OFF_MAGIC) != shm::MAGIC

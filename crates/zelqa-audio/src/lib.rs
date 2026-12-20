@@ -33,9 +33,6 @@ pub const PERIOD_FRAMES: usize = 240;
 /// Default stream queue capacity: two periods (10 ms).
 pub const DEFAULT_CAPACITY_FRAMES: usize = PERIOD_FRAMES * 2;
 
-/// Interleaved stereo samples, as stored in stream queues.
-pub type Stereo = [i16];
-
 /// Turns mono samples into interleaved stereo by copying each sample to both
 /// channels. Returns the number of stereo samples written (always even).
 pub fn mono_to_stereo(input: &[i16], out: &mut [i16]) -> usize {

@@ -3,7 +3,7 @@
 //! their dimensions, checksums and selected pixels. xtask compares these
 //! lines with its own host decode of the same files.
 
-use zelqa_jpeg::{Image, decode};
+use zelqa_jpeg::decode;
 
 fn log_fixture(name: &str, bytes: &[u8]) -> Result<(), &'static str> {
     let image = decode(bytes).map_err(|_| "JPEG fixture did not decode in the kernel")?;
@@ -24,22 +24,10 @@ fn log_fixture(name: &str, bytes: &[u8]) -> Result<(), &'static str> {
         pixel(w / 2, h / 2),
         pixel(w - 1, h - 1)
     ));
-    image.pixels_ok()
-}
-
-/// Small helper trait so the fixture logger keeps one expression; checks that
-/// the full pixel buffer matches the advertised dimensions.
-trait PixelCheck {
-    fn pixels_ok(&self) -> Result<(), &'static str>;
-}
-
-impl PixelCheck for Image {
-    fn pixels_ok(&self) -> Result<(), &'static str> {
-        if self.pixels.len() as u64 != u64::from(self.width) * u64::from(self.height) {
-            return Err("JPEG pixel count does not match the dimensions");
-        }
-        Ok(())
+    if image.pixels.len() as u64 != u64::from(w) * u64::from(h) {
+        return Err("JPEG pixel count does not match the dimensions");
     }
+    Ok(())
 }
 
 /// Decodes the demo, gray and full fixtures, rejects a truncated JPEG and
