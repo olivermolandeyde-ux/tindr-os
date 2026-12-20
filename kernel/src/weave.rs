@@ -1871,6 +1871,13 @@ fn record_write(text: &str) {
             _ => g.futex_bad = true,
         }
         g.cpu_written[cpu] |= 1u32.checked_shl(id).unwrap_or(0);
+        let notify = cpu != 0 && g.test.is_some();
+        drop(g);
+        if notify {
+            // CPU 0 is the only CPU that may finish a test, and its idle loop
+            // can park the tick: wake it so it re-checks the pass condition.
+            crate::smp::send_ipi(0, crate::smp::IPI_VECTOR);
+        }
         return;
     }
     if g.weaves[id as usize].name == crate::userprog::FUTEX_WAKE_NAME {
@@ -1880,6 +1887,11 @@ fn record_write(text: &str) {
             g.futex_waker_done = true;
         }
         g.cpu_written[cpu] |= 1u32.checked_shl(id).unwrap_or(0);
+        let notify = cpu != 0 && g.test.is_some();
+        drop(g);
+        if notify {
+            crate::smp::send_ipi(0, crate::smp::IPI_VECTOR);
+        }
         return;
     }
     if g.weaves[id as usize].name == crate::userprog::PROBE_NAME {
@@ -2036,12 +2048,27 @@ extern "C" fn idle_entry() -> ! {
             idle_hook();
             // M16 T2 tickless idle: with no ready Weave the periodic tick is
             // stopped, so the CPU sleeps until a device IRQ or IPI wakes it.
-            // If a wake created work, the tick is resumed and enters it.
-            if idle_has_local_work(cpu) {
-                crate::time::ensure_tick_running();
-            } else {
+            // Mask interrupts across the decision and the halt so work queued
+            // on another CPU cannot slip between the queue check and HLT/WFI
+            // (lost-wakeup window). wait_for_interrupt unmasks and halts in one
+            // step, so a pending IPI or device IRQ wakes us before work is lost.
+            let was = crate::arch::irq_save();
+            let mut work = idle_has_local_work(cpu);
+            if !work {
                 crate::time::idle_stop_tick();
+                work = idle_has_local_work(cpu);
             }
+            if work {
+                crate::time::ensure_tick_running();
+                crate::arch::irq_restore(was);
+                crate::arch::wait_for_interrupt();
+            } else if was {
+                // Interrupts are still masked: halt-then-unmask is atomic.
+                crate::arch::wait_for_interrupt();
+            } else {
+                crate::arch::irq_restore(was);
+            }
+            continue;
         }
         crate::arch::wait_for_interrupt();
     }

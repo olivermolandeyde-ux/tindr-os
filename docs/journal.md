@@ -1204,3 +1204,25 @@
   `docs/bench-baseline.json` (over 10 % feiler `ci`) og rapport/vurdering.
 - `docs/STATE.md` og `docs/roadmap.md` oppdatert; ingen M16-kode er skrevet
   ennå.
+
+## 2026-12-19 M16 T1–T9 implementert og målt
+
+- T2 tickless kjerne i `474999b`; `tickless` PASS på begge arkitekturer
+  (null timeravbrudd i 30 ms hvile; vekking 171 µs x86-64 og 451 µs AArch64
+  etter frist).
+- T1/T3–T7/T9 i `5b3dba6` og `a268367`: ny `zelqa-search`-indeks for 100 000
+  filer, `ZELQA-METRIC`-målinger for oppstart, minne, appførste bilde,
+  compositor og IPC, tre kjøringer per måling, grenser per arkitektur og
+  akselerator, referanseformat og 10 %-regresjonsvakt i `xtask bench`/`ci`,
+  `docs/bench-baseline.json` (18 rader, TCG) og
+  `docs/reports/m16-profiling.md`.
+- T8 i `5b3dba6`: `crash-storm` (sju samtidige feil + overlevende),
+  `fs-crash` (50 simulerte strømbrudd i `zelqa-fs`), `SYS_APP_UNINSTALL` med
+  rekursiv fjerning og `uninstall`-testen som beviser null appfiler og ingen
+  telemetri/konto i initrd/appnavn. Alle tre PASS på x86-64 og AArch64.
+  `fs-crash` avdekket at den innebygde selvtesten brukte ca. 42 KiB stack;
+  oppstartsstakken er økt fra 64 til 128 KiB (D129).
+- `cargo xtask check` = `check: OK` etter siste kodeendring;
+  `cargo xtask bench --update-baseline` grønn for alle 18 målinger.
+- `docs/reports/m16.md` og `docs/milestones/m16.md` oppdatert; full suite
+  x86-64 og AArch64 kjører på endelig kode før uavhengig vurdering og tagg.
