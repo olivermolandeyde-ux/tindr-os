@@ -1281,3 +1281,17 @@
   logg `/tmp/full-x86-m16.log`) og `cargo xtask test arm` = `all 87 QEMU test
   runs passed` (exit 0, 0 FAIL, logg `/tmp/full-arm-m16.log`).
 
+## 2026-12-20 M16 lukket og tagget
+- Fersk underagent vurderte runde 2 på `56ff677` (kode `83048b4`) og ga
+  T1–T10 alle 5 uten blokkerende funn (D11 innfridd). Den bekreftet at alle
+  funnene fra runde 1 var rettet, kjørte `cargo xtask check` = `check: OK`,
+  `tickless` PASS x86-64 14,85 s / AArch64 18,14 s, `futex` x86-64 PASS
+  15,38 s og `idle` AArch64 PASS 18,45 s, og kontrollerte fullsuite-loggene
+  85/85 og 87/87 med rc 0. Ikke-blokkerende merknad om `arm_one_shot`-forutsetning
+  er ført opp under kjente svakheter i `docs/reports/m16.md`.
+- `docs/reports/m16.md` har begge vurderingsrundene og fullsuite-bevis;
+  T10 er krysset av i `docs/milestones/m16.md`; STATE og journal er oppdatert.
+  `git tag m16` lokalt og grenen `milestone-10` pushet. M16 Ytelse er lukket.
+- Neste: M17 Ekte maskinvare på samme gren; skriv `docs/milestones/m17.md`
+  med xHCI, NVMe, AHCI, e1000e, HD Audio, ACPI/AML og oppstartsbilder.
+
