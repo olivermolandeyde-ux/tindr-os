@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-audio"
+description = "PCM helpers, deterministic tone generator, low-latency mixer and WAV codec (no_std)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

@@ -1616,3 +1616,21 @@
   tagget lokalt, og grenen `milestone-10` er pushet. M17 Ekte maskinvare er
   lukket.
 - Neste: M18 Lyd og media. Skriv `docs/milestones/m18.md` og start T1.
+
+## 2026-12-20 M18-plan og T1 PCM, signal og mikser
+- Skrev `docs/milestones/m18.md` (T1–T8): ekte lydtjeneste med miksing og
+  5 ms-perioder, HD Audio-driveren som strømtjener via Registry, WAV- og
+  JPEG-kasser, QEMU-testen `audio` med `-audiodev wav`-opptak og `media`-testen
+  for JPEG i gjesten.
+- Ny `no_std`-kasse `crates/zelqa-audio`: `mono_to_stereo`, `stereo_to_mono`
+  og `saturate_i16`; `signal::Tone` med 32-bits faseregner og Bhaskara I for
+  sinus i heltall; `mixer::Mixer` med opptil åtte strømmer, avgrenset kø
+  (standard to perioder = 10 ms), Q8-venstre/høyre-gevinst, `write` med delvis
+  mottaking, `finish`/`close`/`set_gain`, 32-bits sum med metting og telling av
+  underkjøringer. Ingen `unsafe`.
+- Seks host-tester er grønne (`cargo test -p zelqa-audio` 6/6): sinusens
+  nøkkelpunkter og symmetri, Goertzel-måling av 440 Hz (fundamentet > 1000x
+  energi ved 660/1000/200 Hz), RMS og determinisme, mono/stereo-hjelpere,
+  mikserens livssyklus og metting, og 20 000 tilfeldige fuzz-steg med
+  kapasitetsinvariant. Clippy uten advarsler. Kassen er lagt i workspace og
+  `HOST_PACKAGES`. T1 er krysset av; neste er T2 WAV-kodek.

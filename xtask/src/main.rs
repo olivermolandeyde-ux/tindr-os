@@ -1396,6 +1396,7 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-ui",
     "zelqa-desktop",
     "zelqa-png",
+    "zelqa-audio",
     "zelqa-fdt",
     "zelqa-frames",
     "zelqa-heap",
