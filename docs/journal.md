@@ -1294,4 +1294,8 @@
   `git tag m16` lokalt og grenen `milestone-10` pushet. M16 Ytelse er lukket.
 - Neste: M17 Ekte maskinvare på samme gren; skriv `docs/milestones/m17.md`
   med xHCI, NVMe, AHCI, e1000e, HD Audio, ACPI/AML og oppstartsbilder.
+- Skrev `docs/milestones/m17.md` med mål, design, T1–T11 og akseptansetester:
+  `zelqa-aml` og ACPI-integrasjon, xHCI (kjerne, HID, lagring), NVMe, AHCI,
+  e1000e, HD Audio, HP-PC-/VMware Fusion-bilder med `NEEDS-OLIVER`, rapport
+  og uavhengig vurdering. STATE peker nå på M17 T1.
 
