@@ -250,6 +250,16 @@ fn dispatch(bi: &BootInfo) -> ! {
     if acpi.is_some() {
         kprintln!("pci: {found} device functions from MCFG/ECAM");
     }
+    let test = test_mode();
+    // Device discovery and the ACPI test are the only users of the namespace.
+    // Free it before the rest of boot so the normal boot path keeps no ACPI
+    // heap allocations (the kernel-boot test checks that the heap is empty).
+    let aml = if test == Some("acpi") {
+        aml
+    } else {
+        drop(aml);
+        None
+    };
 
     let timer = time::init(bi, acpi.as_ref(), &mem);
     {
@@ -286,7 +296,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         }
     }
 
-    match test_mode() {
+    match test {
         Some("kernel-boot") => {
             let r = checks::kernel_boot(bi, &map, &mem, acpi.as_ref(), entered);
             report("kernel-boot", r)
