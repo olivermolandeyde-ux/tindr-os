@@ -1672,3 +1672,22 @@
   APP/COM/fill-bytes og 4 500 fuzz-tilfeller. Clippy uten advarsler. Kassen
   er lagt i workspace og `HOST_PACKAGES`. T3 er krysset av; neste er T4
   HD Audio-driveren som strømtjener.
+
+## 2026-12-20 M18 T4 HD Audio-driveren som strømtjener
+- `crates/zelqa-audio/src/shm.rs`: protokoll for delt minne mellom lydtjeneste
+  og driver: 4 sider (16 KiB), 4 KiB hode med magic `ZLQA`, tilstand
+  (`STOPPED`/`RUN`/`STOP`), monotone tellere for skrevne/leste rammer,
+  spilte perioder, underkjøringer og feil, samt konstanter for 3072-rammers
+  ring (64 ms) og 256-rammers DMA-periode (5,33 ms, 1024 byte).
+- `userland/hda/main.rs` er skrevet om til strømtjener: kontroller-, kodek-
+  og strømoppsettet fra M17 er beholdt, selvtesten spiller 500 Hz-tonen i to
+  perioder og logger `hda-ok`; deretter registreres Gate `hda` i Registry
+  (`hda-ready`). Driveren tar imot `OPEN` med et delt-minne-håndtak, mapper
+  regionen på `MEM_VA`, venter på `RUN`, fyller den sykliske to-perioders
+  DMA-bufferen fra ringen ved hver `BCIS`, teller underkjøringer og feil og
+  stopper når tjenesten setter `STOP` (ack `STOPPED`).
+- `userland/rt` har fått `mem_create`, `mem_map`, `send`, `send_handle`,
+  `recv_handle`, `reg_register` og `reg_lookup`; `kernel/build.rs` bygger
+  `zelqa_audio` som rlib for brukermålet og lenker den i `hda.elf`.
+- M17-testen `hda` passer fortsatt etter omskrivingen: PASS x86-64 14,08 s og
+  AArch64 18,62 s. T4 er krysset av; neste er T5 lydtjeneste og testklient.

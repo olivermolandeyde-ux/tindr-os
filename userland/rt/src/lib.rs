@@ -22,6 +22,7 @@ pub const SYS_EXIT: u64 = 2;
 pub const SYS_GATE_CREATE: u64 = 3;
 pub const SYS_SEND: u64 = 4;
 pub const SYS_MEM_CREATE: u64 = 8;
+pub const SYS_MEM_MAP: u64 = 9;
 pub const SYS_REG_REGISTER: u64 = 10;
 pub const SYS_REG_LOOKUP: u64 = 11;
 pub const SYS_RECV: u64 = 5;
@@ -239,6 +240,72 @@ pub fn gate_create() -> u64 {
 /// Receives one message on `gate` into `buf`; returns the byte count or an error.
 pub fn recv(gate: u64, buf: &mut [u8]) -> u64 {
     syscall(SYS_RECV, gate, buf.as_mut_ptr() as u64, buf.len() as u64, 0)
+}
+
+/// Receives one message on `gate` and stores the moved capability handle in
+/// `handle` (0 when the message carried none); returns the byte count or an error.
+pub fn recv_handle(gate: u64, buf: &mut [u8], handle: &mut u64) -> u64 {
+    syscall(
+        SYS_RECV,
+        gate,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+        (handle as *mut u64) as u64,
+    )
+}
+
+/// Sends `data` on `gate`; returns the byte count or an error.
+pub fn send(gate: u64, data: &[u8]) -> u64 {
+    syscall(
+        SYS_SEND,
+        gate,
+        data.as_ptr() as u64,
+        data.len() as u64,
+        0,
+    )
+}
+
+/// Sends `data` on `gate` and moves `handle` with the message.
+pub fn send_handle(gate: u64, data: &[u8], handle: u64) -> u64 {
+    syscall(
+        SYS_SEND,
+        gate,
+        data.as_ptr() as u64,
+        data.len() as u64,
+        handle,
+    )
+}
+
+/// Creates a shared memory object of `pages` zeroed pages (at most 4).
+pub fn mem_create(pages: u64) -> u64 {
+    syscall(SYS_MEM_CREATE, pages, 0, 0, 0)
+}
+
+/// Maps a shared memory handle at `va` (page aligned); 0 on success.
+pub fn mem_map(handle: u64, va: u64) -> u64 {
+    syscall(SYS_MEM_MAP, handle, va, 0, 0)
+}
+
+/// Publishes `gate` in the Registry under `name`; 0 on success.
+pub fn reg_register(name: &str, gate: u64) -> u64 {
+    syscall(
+        SYS_REG_REGISTER,
+        name.as_ptr() as u64,
+        name.len() as u64,
+        gate,
+        0,
+    )
+}
+
+/// Looks up a Registry name; returns a Gate handle or an error.
+pub fn reg_lookup(name: &str) -> u64 {
+    syscall(
+        SYS_REG_LOOKUP,
+        name.as_ptr() as u64,
+        name.len() as u64,
+        0,
+        0,
+    )
 }
 
 /// Copies the name of initrd entry `index` into `buf`; returns its length or an error.

@@ -417,6 +417,15 @@ fn main() {
         &[],
     );
     let input_extern = ("zelqa_input", input_rlib.to_string_lossy().into_owned());
+    let audio_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "zelqa_audio",
+        &root.join("crates/zelqa-audio/src/lib.rs"),
+        &[],
+    );
+    let audio_extern = ("zelqa_audio", audio_rlib.to_string_lossy().into_owned());
 
     // C allocator shim: a static library with the C ABI for zelqa-alloc.
     let shim_src = root.join("userland/libc/src/alloc_shim.rs");
@@ -577,7 +586,7 @@ fn main() {
         &out_dir,
         &root.join("userland/hda/main.rs"),
         "hda.elf",
-        std::slice::from_ref(&rt_extern),
+        &[rt_extern.clone(), audio_extern.clone()],
     );
     let shell = build_bin(
         user_target,

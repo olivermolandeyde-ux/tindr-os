@@ -20,6 +20,7 @@ extern crate std;
 mod tests;
 
 pub mod mixer;
+pub mod shm;
 pub mod signal;
 pub mod wav;
 

@@ -1,16 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
-//! HD Audio driver (M17 T9): controller reset, CORB/RIRB command rings, codec
-//! and widget enumeration, an output converter plus pin complex path, a stream
-//! descriptor with a two-period cyclic buffer, and a 500 Hz tone in the period
-//! buffer whose completions are verified without descriptor or FIFO errors.
+//! HD Audio driver (M17 T9, M18 T4): controller reset, CORB/RIRB command rings,
+//! codec and widget enumeration, an output converter plus pin complex path,
+//! and a two-period cyclic DMA stream.
 //!
-//! The driver is a user-space service (`kind = driver`) matched to the QEMU
-//! intel-hda PCI function (`8086:2668`). It maps BAR 0 with `SYS_DEV_MMIO`, uses
-//! `SYS_DMA_ALLOC` for the command rings, BDL and period buffer, and binds the
-//! device interrupt to a Gate with `SYS_DEV_IRQ`. Completions are polled so the
-//! test is deterministic.
+//! At startup the driver runs the M17 self-test: it programs a 500 Hz tone,
+//! waits for two period completions and logs `hda-ok`. It then publishes a
+//! Gate in the Registry as `hda`. The audio service opens a stream by sending
+//! an `OPEN` message that carries a 16 KiB shared-memory handle; the driver
+//! maps it, waits for the shared state to become `RUN`, and copies 256-frame
+//! periods (5.33 ms) from the shared ring into the cyclic DMA buffer as each
+//! period completes. It counts underruns and stream errors in the shared
+//! header and stops when the service sets the state to `STOP`.
+
 #![no_std]
 #![no_main]
+
+use zelqa_audio::shm;
+use zelqa_rt::{
+    ERR_NOT_FOUND, close, dev_irq, dev_list, dev_mmio, dev_open, dma_alloc, gate_create, mem_map,
+    recv_handle, reg_register, say, yield_now,
+};
 
 const HDA_VENDOR: u16 = 0x8086;
 const HDA_DEVICE: u16 = 0x2668;
@@ -20,7 +29,6 @@ const REG_VMIN: u64 = 0x02;
 const REG_VMAJ: u64 = 0x03;
 const REG_GCTL: u64 = 0x08;
 const REG_STATESTS: u64 = 0x0e;
-const REG_WALLCLK: u64 = 0x30;
 const REG_CORBLBASE: u64 = 0x40;
 const REG_CORBUBASE: u64 = 0x44;
 const REG_CORBWP: u64 = 0x48;
@@ -79,11 +87,15 @@ const WIDGET_POWER: u32 = 1 << 10;
 /// 48 kHz, 16-bit, two channels: 0x0011 as defined by the stream format verb.
 const STREAM_FORMAT: u16 = 0x0011;
 const STREAM_TAG: u32 = 1;
-const STREAM_FRAMES: u32 = 480;
-const FRAME_BYTES: u32 = 4;
-const PERIOD_BYTES: u32 = STREAM_FRAMES * FRAME_BYTES;
+const PERIOD_FRAMES: u32 = shm::PERIOD_FRAMES as u32;
+const FRAME_BYTES: u32 = shm::FRAME_BYTES as u32;
+const PERIOD_BYTES: u32 = PERIOD_FRAMES * FRAME_BYTES;
 const PERIODS: u32 = 2;
 const CYCLIC_BYTES: u32 = PERIOD_BYTES * PERIODS;
+
+/// Fixed user address where both the driver and the audio service map the
+/// shared audio region (the kernel's `MEM_VA` slot).
+const SHM_VA: u64 = 0x0000_0040_0020_0000;
 
 fn rd8(a: u64) -> u8 {
     // SAFETY: `a` is a byte register inside the mapped BAR 0 window.
@@ -135,6 +147,32 @@ fn dma_wr32(a: u64, v: u32) {
     unsafe { core::ptr::write_volatile(a as *mut u32, v) }
 }
 
+/// Volatile 32-bit read in the shared audio region.
+fn shm_rd(off: usize) -> u32 {
+    // SAFETY: `off` is a fixed word offset inside the mapped shared region.
+    unsafe { core::ptr::read_volatile((SHM_VA + off as u64) as *const u32) }
+}
+
+/// Volatile 32-bit write in the shared audio region.
+fn shm_wr(off: usize, value: u32) {
+    // SAFETY: `off` is a fixed word offset inside the mapped shared region.
+    unsafe { core::ptr::write_volatile((SHM_VA + off as u64) as *mut u32, value) }
+}
+
+/// Copies one stereo frame out of the shared ring into the DMA period buffer.
+fn copy_ring_frame(frame: u32, dst: u64) -> Result<(), &'static str> {
+    let Some(off) = shm::frame_offset(frame) else {
+        return Err("shared ring offset out of range");
+    };
+    for byte in 0..4u64 {
+        // SAFETY: the shared region spans `SHM_VA .. SHM_VA + shm::SHARED_BYTES`
+        // and `off + byte` is inside the ring; `dst + byte` is inside the DMA page.
+        let value = unsafe { core::ptr::read_volatile((SHM_VA + off as u64 + byte) as *const u8) };
+        dma_wr8(dst + byte, value);
+    }
+    Ok(())
+}
+
 struct Dma {
     va: u64,
     pa: u64,
@@ -142,7 +180,7 @@ struct Dma {
 
 fn alloc_page() -> Result<Dma, &'static str> {
     let mut pa = 0u64;
-    let va = zelqa_rt::dma_alloc(1, &mut pa);
+    let va = dma_alloc(1, &mut pa);
     if va >= u64::MAX - 64 || pa == 0 || pa & 0xfff != 0 || va & 0xfff != 0 {
         return Err("DMA page allocation failed");
     }
@@ -159,7 +197,7 @@ fn wait_true<F: FnMut() -> bool>(mut f: F, what: &'static str) -> Result<(), &'s
         }
         spins += 1;
         if spins % 1024 == 0 {
-            zelqa_rt::yield_now();
+            yield_now();
         }
         if spins > 20_000_000 {
             return Err(what);
@@ -197,11 +235,11 @@ impl Controller {
         if mmio == 0 || mmio >= u64::MAX - 64 || mmio & 0xfff != 0 {
             return Err("HDA BAR 0 is not mapped");
         }
-        let gate = zelqa_rt::gate_create();
+        let gate = gate_create();
         if gate >= u64::MAX - 64 {
             return Err("could not create the HDA IRQ gate");
         }
-        if zelqa_rt::dev_irq(handle, gate) != 0 {
+        if dev_irq(handle, gate) != 0 {
             return Err("could not bind the HDA interrupt");
         }
         let gcap = rd16(mmio + REG_GCAP);
@@ -325,7 +363,7 @@ impl Controller {
             }
             spins += 1;
             if spins % 1024 == 0 {
-                zelqa_rt::yield_now();
+                yield_now();
             }
             if spins > 20_000_000 {
                 return Err("HDA codec command timed out");
@@ -338,33 +376,40 @@ impl Controller {
     }
 }
 
-/// One waveform frame for the 500 Hz tone: 48 kHz / 96 frames = 500 Hz.
-/// The cyclic buffer holds 960 frames, so ten whole periods fit without a
-/// discontinuity when the buffer wraps. A parabola approximates a sine wave.
+/// Sample of the 500 Hz self-test tone: 48 kHz / 96 frames = 500 Hz. A
+/// parabola approximates a sine wave.
 fn tone_sample(frame: u32) -> i16 {
-    const CYCLE_UNITS: u32 = 960;
-    let phase = (frame * 10) % CYCLE_UNITS;
-    let (half, negative) = if phase < CYCLE_UNITS / 2 {
+    const CYCLE_FRAMES: u32 = 96;
+    let phase = ((frame % CYCLE_FRAMES) * 1000 / CYCLE_FRAMES) % 1000;
+    let (half, negative) = if phase < 500 {
         (phase, false)
     } else {
-        (phase - CYCLE_UNITS / 2, true)
+        (phase - 500, true)
     };
-    let t = (half * 1000) / (CYCLE_UNITS / 2);
-    let product = u64::from(t) * u64::from(1000 - t);
+    let product = u64::from(half) * u64::from(1000 - half);
     let denom = 5_000_000 - 4 * product;
     let amplitude = 8_000u64;
-    let mag = (16 * product * amplitude / denom) as i16;
-    if negative { -mag } else { mag }
+    let magnitude = (16 * product * amplitude / denom) as i16;
+    if negative { -magnitude } else { magnitude }
 }
 
+/// Fills both DMA periods (512 frames) with the 500 Hz self-test tone.
 fn fill_tone(va: u64) {
-    for frame in 0..(STREAM_FRAMES * PERIODS) {
+    for frame in 0..(PERIOD_FRAMES * PERIODS) {
         let sample = tone_sample(frame).to_le_bytes();
         let at = va + u64::from(frame) * u64::from(FRAME_BYTES);
         dma_wr8(at, sample[0]);
         dma_wr8(at + 1, sample[1]);
         dma_wr8(at + 2, sample[0]);
         dma_wr8(at + 3, sample[1]);
+    }
+}
+
+/// Zeroes both DMA periods.
+fn zero_periods(va: u64) {
+    for frame in 0..(PERIOD_FRAMES * PERIODS) {
+        let at = va + u64::from(frame) * u64::from(FRAME_BYTES);
+        dma_wr32(at, 0);
     }
 }
 
@@ -456,33 +501,8 @@ fn configure_path(ctl: &mut Controller, path: &Path) -> Result<(), &'static str>
     Ok(())
 }
 
-fn run(handle: u64) -> Result<(), &'static str> {
-    let mmio = zelqa_rt::dev_mmio(handle, 0);
-    if mmio >= u64::MAX - 64 {
-        return Err("could not map the HDA BAR 0");
-    }
-    let mut ctl = Controller::new(mmio, handle)?;
-    ctl.reset()?;
-    ctl.setup_rings()?;
-
-    let path = find_path(&mut ctl)?;
-    configure_path(&mut ctl, &path)?;
-
-    let gcap = rd16(mmio + REG_GCAP);
-    let inputs = u16::from(((gcap >> 8) & 0xf) as u8);
-    let outputs = (gcap >> 12) & 0xf;
-    if outputs == 0 {
-        return Err("HDA controller has no output stream");
-    }
-    let _ = rd32(mmio + REG_WALLCLK);
-
-    let bdl = alloc_page()?;
-    let periods = alloc_page()?;
-    fill_tone(periods.va);
-
-    // First output stream descriptor follows the input descriptors.
-    let sd = mmio + SD_BASE + u64::from(inputs) * SD_STRIDE;
-
+/// Resets the stream descriptor and clears its status bits.
+fn stream_reset(sd: u64) -> Result<(), &'static str> {
     let ctl0 = rd32(sd + SD_CTL);
     wr32(sd + SD_CTL, ctl0 | CTL_SRST);
     wait_true(
@@ -494,8 +514,13 @@ fn run(handle: u64) -> Result<(), &'static str> {
         || rd32(sd + SD_CTL) & CTL_SRST == 0,
         "HDA stream reset did not finish",
     )?;
+    wr8(sd + SD_STS, STS_CLEAR);
+    Ok(())
+}
 
-    // Two periods, each with an interrupt-on-completion marker.
+/// Programs the two-period cyclic buffer and starts the stream.
+fn stream_start(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
+    stream_reset(sd)?;
     for i in 0..PERIODS {
         let entry = bdl.va + u64::from(i) * 16;
         let addr = periods.pa + u64::from(i) * u64::from(PERIOD_BYTES);
@@ -504,7 +529,6 @@ fn run(handle: u64) -> Result<(), &'static str> {
         dma_wr32(entry + 8, PERIOD_BYTES);
         dma_wr32(entry + 12, 1);
     }
-
     wr32(sd + SD_CBL, CYCLIC_BYTES);
     wr16(sd + SD_LVI, (PERIODS - 1) as u16);
     wr16(sd + SD_FMT, STREAM_FORMAT);
@@ -512,10 +536,30 @@ fn run(handle: u64) -> Result<(), &'static str> {
     wr32(sd + SD_BDPU, (bdl.pa >> 32) as u32);
     wr8(sd + SD_STS, STS_CLEAR);
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-
-    let ctl_bits = (rd32(sd + SD_CTL) & !(CTL_TAG_MASK | CTL_RUN)) | (STREAM_TAG << CTL_TAG_SHIFT);
+    let ctl_bits =
+        (rd32(sd + SD_CTL) & !(CTL_TAG_MASK | CTL_RUN)) | (STREAM_TAG << CTL_TAG_SHIFT);
     wr32(sd + SD_CTL, ctl_bits | CTL_RUN);
+    Ok(())
+}
 
+/// Stops the stream after the current period and clears its status bits.
+fn stream_stop(sd: u64) -> Result<(), &'static str> {
+    let ctl_bits = rd32(sd + SD_CTL) & !CTL_RUN;
+    wr32(sd + SD_CTL, ctl_bits);
+    wait_true(
+        || rd32(sd + SD_CTL) & CTL_RUN == 0,
+        "HDA stream did not stop",
+    )?;
+    wr8(sd + SD_STS, STS_CLEAR);
+    Ok(())
+}
+
+/// M17 self-test: plays the 500 Hz tone for two periods and checks that the
+/// stream completes without FIFO or descriptor errors and that the link
+/// position advances.
+fn self_test(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
+    fill_tone(periods.va);
+    stream_start(sd, bdl, periods)?;
     wait_true(
         || rd8(sd + SD_STS) & STS_BCIS != 0,
         "HDA stream did not complete the first period",
@@ -540,16 +584,143 @@ fn run(handle: u64) -> Result<(), &'static str> {
         return Err("HDA link position in buffer did not advance");
     }
     wr8(sd + SD_STS, STS_CLEAR);
+    stream_stop(sd)
+}
 
-    wr32(sd + SD_CTL, ctl_bits);
+/// Runs one streaming session: waits for `RUN` in the shared header, pumps
+/// DMA periods until the service sets `STOP`, then acks with `STOPPED`.
+fn pump_session(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
     wait_true(
-        || rd32(sd + SD_CTL) & CTL_RUN == 0,
-        "HDA stream did not stop",
+        || shm_rd(shm::OFF_STATE) == shm::STATE_RUN,
+        "audio stream was not started",
     )?;
-    wr8(sd + SD_STS, STS_CLEAR);
-    zelqa_rt::say("hda-ok\n");
+    zero_periods(periods.va);
+    stream_start(sd, bdl, periods)?;
+
+    let mut played = 0u32;
+    let mut read = shm_rd(shm::OFF_READ_FRAMES);
+    let mut underruns = shm_rd(shm::OFF_UNDERRUNS);
+    let mut errors = shm_rd(shm::OFF_ERRORS);
+    let mut slot_has_data = [false; PERIODS as usize];
+    let mut slot = 0usize;
+    let mut spins = 0u64;
+
     loop {
-        zelqa_rt::yield_now();
+        let sts = rd8(sd + SD_STS);
+        if sts & STS_BCIS == 0 {
+            spins += 1;
+            if spins % 256 == 0 {
+                yield_now();
+            }
+            if spins > 200_000_000 {
+                return Err("audio stream period timed out");
+            }
+            continue;
+        }
+        spins = 0;
+        if sts & (STS_FIFOE | STS_DESE) != 0 {
+            errors = errors.wrapping_add(1);
+            shm_wr(shm::OFF_ERRORS, errors);
+        }
+        wr8(sd + SD_STS, STS_BCIS);
+
+        // Refill the period that just finished; it plays again two periods
+        // later.
+        let write = shm_rd(shm::OFF_WRITE_FRAMES);
+        let state = shm_rd(shm::OFF_STATE);
+        let mut copied = 0u32;
+        let base = periods.va + slot as u64 * u64::from(PERIOD_BYTES);
+        for frame in 0..PERIOD_FRAMES {
+            let dst = base + u64::from(frame) * u64::from(FRAME_BYTES);
+            if read != write && copied < shm::RING_FRAMES as u32 {
+                copy_ring_frame(read, dst)?;
+                read = read.wrapping_add(1);
+                copied += 1;
+            } else {
+                dma_wr32(dst, 0);
+            }
+        }
+        slot_has_data[slot] = copied > 0;
+        if copied == 0 && state == shm::STATE_RUN {
+            underruns = underruns.wrapping_add(1);
+            shm_wr(shm::OFF_UNDERRUNS, underruns);
+        }
+        played = played.wrapping_add(1);
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        shm_wr(shm::OFF_READ_FRAMES, read);
+        shm_wr(shm::OFF_PLAYED_PERIODS, played);
+        slot = (slot + 1) % PERIODS as usize;
+
+        if state != shm::STATE_RUN && !slot_has_data[0] && !slot_has_data[1] {
+            break;
+        }
+    }
+
+    stream_stop(sd)?;
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    shm_wr(shm::OFF_STATE, shm::STATE_STOPPED);
+    Ok(())
+}
+
+fn run(handle: u64) -> Result<(), &'static str> {
+    let mmio = dev_mmio(handle, 0);
+    if mmio >= u64::MAX - 64 {
+        return Err("could not map the HDA BAR 0");
+    }
+    let mut ctl = Controller::new(mmio, handle)?;
+    ctl.reset()?;
+    ctl.setup_rings()?;
+
+    let path = find_path(&mut ctl)?;
+    configure_path(&mut ctl, &path)?;
+
+    let gcap = rd16(mmio + REG_GCAP);
+    let inputs = u16::from(((gcap >> 8) & 0xf) as u8);
+    let outputs = (gcap >> 12) & 0xf;
+    if outputs == 0 {
+        return Err("HDA controller has no output stream");
+    }
+
+    let bdl = alloc_page()?;
+    let periods = alloc_page()?;
+    // First output stream descriptor follows the input descriptors.
+    let sd = mmio + SD_BASE + u64::from(inputs) * SD_STRIDE;
+
+    self_test(sd, &bdl, &periods)?;
+    say("hda-ok\n");
+
+    let gate = gate_create();
+    if gate >= u64::MAX - 64 {
+        return Err("could not create the hda service gate");
+    }
+    if reg_register("hda", gate) != 0 {
+        return Err("could not register the hda gate");
+    }
+    say("hda-ready\n");
+
+    let mut buf = [0u8; 32];
+    let mut mem = 0u64;
+    let n = recv_handle(gate, &mut buf, &mut mem);
+    if n >= u64::MAX - 64 || n < 4 || &buf[..4] != b"OPEN" {
+        return Err("hda service did not receive OPEN");
+    }
+    if mem == 0 || mem >= u64::MAX - 64 {
+        return Err("OPEN did not carry a shared memory handle");
+    }
+    if mem_map(mem, SHM_VA) != 0 {
+        return Err("could not map the shared audio memory");
+    }
+    if shm_rd(shm::OFF_MAGIC) != shm::MAGIC
+        || shm_rd(shm::OFF_RING_FRAMES) != shm::RING_FRAMES as u32
+        || shm_rd(shm::OFF_PERIOD_FRAMES) != PERIOD_FRAMES
+    {
+        return Err("shared audio header is invalid");
+    }
+    let _ = close(mem);
+    say("hda-stream-ready\n");
+    loop {
+        pump_session(sd, &bdl, &periods)?;
+        say("hda-stream-stopped\n");
     }
 }
 
@@ -570,8 +741,8 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut index = 0u64;
     loop {
         let mut info = zelqa_rt::DevInfo::default();
-        let rc = zelqa_rt::dev_list(index, &mut info);
-        if rc == zelqa_rt::ERR_NOT_FOUND {
+        let rc = dev_list(index, &mut info);
+        if rc == ERR_NOT_FOUND {
             report_bad("no HD Audio device found");
         }
         if rc != 0 {
@@ -582,16 +753,16 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         if info.vendor != HDA_VENDOR || info.device != HDA_DEVICE {
             continue;
         }
-        let handle = zelqa_rt::dev_open(this, info.vendor, info.device);
+        let handle = dev_open(this, info.vendor, info.device);
         if handle >= u64::MAX - 64 {
             report_bad("could not open the HD Audio device");
         }
         match run(handle) {
             Ok(()) => loop {
-                zelqa_rt::yield_now();
+                yield_now();
             },
             Err(why) => {
-                zelqa_rt::close(handle);
+                close(handle);
                 report_bad(why);
             }
         }
