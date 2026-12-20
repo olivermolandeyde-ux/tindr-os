@@ -1226,3 +1226,20 @@
   `cargo xtask bench --update-baseline` grønn for alle 18 målinger.
 - `docs/reports/m16.md` og `docs/milestones/m16.md` oppdatert; full suite
   x86-64 og AArch64 kjører på endelig kode før uavhengig vurdering og tagg.
+
+## 2026-12-19 Fullsuite avdekket tickless-racere, rettet i `32d5428`
+
+- Første fullsuite-kjøring fikk `tickless` x86-64 til å henge: frist-vakten
+  sjekket klokken med avbrudd på og kjørte deretter `sti; hlt`; en frist som
+  traff mellom sjekk og halt ble konsumert med disarmed one-shot og CPU-en sov
+  permanent. `test_tickless` maskerer nå avbrudd rundt stopp/arm, tømmer en
+  allerede ventende tick før måling, sjekker fristen med avbrudd maskert og
+  halter i samme oppvåkking, og setter timer-modus før armering.
+- En målrettet regresjon fikk `futex` x86-64 til å henge: CPU 0 stoppet
+  ticken i idle mens en AP avsluttet futex-testen, og bare CPU 0 kan fullføre
+  en test. Idle-løkken maskerer nå avbrudd gjennom køsjekk/stopp/halt, og en
+  AP som skriver et futex-resultat sender IPI til CPU 0 så testbetingelsen
+  sjekkes på nytt.
+- Etter rettingen: `tickless` 3×3 ganger på begge arkitekturer PASS,
+  `futex`/`smp-stress` PASS på begge, og `timer`, `idle`, `smp`, `weaves` PASS
+  på begge; `cargo xtask check` = `check: OK`. Ny full suite startet.

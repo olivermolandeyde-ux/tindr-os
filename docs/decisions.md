@@ -1986,6 +1986,21 @@ exactly one wake for a 60 ms deadline (observed 171 us late on x86-64 and
 resumes afterwards. Limitation: application CPUs still keep their own timer
 when an SMP test enables it; only the boot CPU idle path parks the tick.
 
+A full-suite run exposed two lost-wakeup races in the tickless paths. First,
+the tickless deadline wait checked the clock with interrupts enabled and then
+ran `sti; hlt`; a deadline interrupt that landed between the check and the
+halt was consumed, leaving the CPU halted with the one-shot disarmed. The test
+now masks interrupts around the stop/arm, drains any already pending tick
+before measuring, checks the condition with interrupts masked, and halts in the
+same unmask step; mode changes also happen before arming so a handler never
+sees `DISARMED` with a live timer. Second, CPU 0 could stop its tick after the
+idle queue check while another CPU had just queued work, and a futex waiter on
+an application CPU could finish a test while CPU 0 slept tickless. The idle
+loop now masks interrupts across the queue check/stop/halt decision, and an
+application CPU that records a futex result sends an IPI to CPU 0 so the only
+CPU that may finish a test re-checks it. `tickless`, `futex`, `smp-stress`,
+`idle`, `smp`, `timer` and `weaves` were re-run on both architectures.
+
 ## D128 — Målekatalog, referanse og systemsøk (M16 T1, T3–T7, T9)
 
 `xtask` has one metric catalog (`BENCH_METRICS`) with a name, unit, guest
