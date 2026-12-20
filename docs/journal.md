@@ -1316,3 +1316,35 @@
   bitvis/BCD, kall/lokaler/kontrollflyt, pakker/buffer/referanser/
   konverteringer, bufferfelt i metode, Operation Region-felt, grenser/feil,
   fuzz 3000 runder uten panic). `cargo xtask check` = `check: OK`.
+
+## 2026-12-20 M17 T2 ACPI-integrasjon i kjernen
+- `crates/zelqa-aml` utvidet: `PCI_Config`-operasjonsregioner slås opp til (bus,
+  enhet, funksjon, register) fra nærmeste `_BBN` og enhetens `_ADR`, og
+  `RegionIo` har `read_pci`/`write_pci` med standard ingen tilgang. Framover-
+  referanser i pakker lagres som `Reference::Unresolved` og løses med
+  `Namespace::resolve`. En `Scope` etter en `Device` beholder `Device`-typen,
+  så `_SB.PCI0` ikke lenger forsvinner fra enhetslisten.
+- `crates/zelqa-acpi/src/aml.rs`: `load_namespace` laster DSDT og alle SSDT-er,
+  og hjelperne `hardware_id`, `device_present`, `device_hardware_id`,
+  `device_resources`, `first_interrupt`, `first_memory`, `first_io_port` og
+  `prt_first_gsi` (løser også `Reference::Unresolved`).
+- `kernel/src/acpi_aml.rs`: `KernelIo` leser SystemMemory via UEFI-minnekartet
+  og HPET-vinduet (HPET svarer bare på 32-bits lesing, så den leser justert
+  dword og velger byte), SystemIO via `inb`/`outb` på x86, og PCI_config via
+  ECAM fra første MCFG-oppføring for de første 16 bussene. `devices::init` får
+  PCI INTx-base fra AML `_PRT`; gammel byte-skanning av DSDT er fjernet.
+- Ny QEMU-test `acpi` (`test=acpi`) på x86-64 og AArch64: x86 fant 265 objekter
+  og 34 enheter, `\_SB.HPET` PNP0103 til stede, `\_SB.PCI0` PNP0A08 med 182
+  byte `_CRS`, `_PRT` første GSI 10 lik `devices::intx_base()`, COM1 på I/O
+  0x3F8, PNP0303 og PNP0F13 til stede; arm fant 235 objekter og 46 enheter,
+  `\_SB.PCI0` PNP0A08 med 116 byte `_CRS`, `_PRT` første GSI 35, `\_SB.COM0`
+  ARMH0011 med minne 0x09000000 lengde 0x1000, og fire ACPI0007-CPU-er.
+- Host-tester: `zelqa-aml` 12/12 (nye: PCI config-felter, framoverreferanse,
+  Scope etter Device), `zelqa-acpi` 15/15 (ny: AML-navnerom, `_STA`/`_HID`/
+  `_CRS`/`_PRT` og ressursdeskriptorer). `cargo xtask test x86 acpi` og
+  `cargo xtask test arm acpi` PASS; `driver-block` PASS på begge arkitekturer;
+  `cargo xtask check` = `check: OK`. T2 krysset av i `docs/milestones/m17.md`.
+- Kjente svakheter: AML-felt leses bytevis selv om feltflagget sier WordAcc/
+  DWordAcc/QWordAcc (HPET kompenseres i `KernelIo`); bare PCI_config,
+  SystemMemory og SystemIO-støtte; PCI_config skrives bytevis.
+- Neste: M17 T3 xHCI-kjerne.

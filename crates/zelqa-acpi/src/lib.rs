@@ -10,6 +10,9 @@
 #[cfg(test)]
 extern crate std;
 
+extern crate alloc;
+
+pub mod aml;
 pub mod aml_scan;
 pub mod madt;
 pub mod timers;

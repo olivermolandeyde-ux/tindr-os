@@ -729,6 +729,7 @@ dependencies = [
 name = "zelqa-acpi"
 version = "0.0.1"
 dependencies = [
+ "zelqa-aml",
  "zelqa-efi",
  "zelqa-pci",
 ]
@@ -832,6 +833,7 @@ name = "zelqa-kernel"
 version = "0.0.1"
 dependencies = [
  "zelqa-acpi",
+ "zelqa-aml",
  "zelqa-bootinfo",
  "zelqa-design",
  "zelqa-desktop",

@@ -364,6 +364,11 @@ impl Namespace {
 
     /// Finds the object a NameString refers to from `scope`: root and `^` names resolve
     /// directly; a single segment searches `scope` and every ancestor up to the root.
+    /// Resolves a NameString written in `scope` to an existing object.
+    pub fn resolve(&self, scope: &Path, name: &ParsedName) -> Option<Path> {
+        self.find_path(scope, name)
+    }
+
     pub(crate) fn find_path(&self, scope: &Path, name: &ParsedName) -> Option<Path> {
         if name.root || name.parents > 0 || name.segs.len() != 1 {
             let p = name.resolve_decl(scope).ok()?;
@@ -423,7 +428,11 @@ impl Namespace {
         if let Some(node) = self.nodes.get_mut(path)
             && node.object.is_container()
         {
-            node.object = object;
+            // A later `Scope` on an existing Device, Processor and so on keeps the more
+            // specific kind; re-declaring a Device replaces a plain Scope placeholder.
+            if !matches!(object, Object::Scope) || matches!(node.object, Object::Scope) {
+                node.object = object;
+            }
         }
     }
 

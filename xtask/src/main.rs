@@ -102,6 +102,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "acpi",
+        payload: Payload::Zelqa {
+            cmdline: "test=acpi",
+        },
+        base_timeout_secs: 40,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "boot-screen",
         payload: Payload::Zelqa {
             cmdline: "test=boot-screen",

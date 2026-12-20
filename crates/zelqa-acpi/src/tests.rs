@@ -2,8 +2,10 @@
 //! Host tests: a fake physical memory holding hand-built tables.
 
 use super::*;
+use crate::aml;
 use std::vec;
 use std::vec::Vec;
+use zelqa_aml::{Namespace, Path, RegionIo};
 
 /// Flat fake memory starting at physical address `BASE`.
 #[derive(Debug)]
@@ -556,4 +558,265 @@ fn mcfg_is_parsed_and_validated() {
     // No MCFG table at all.
     let mem = build(vec![], None);
     assert!(Acpi::new(&mem, BASE).unwrap().mcfg().is_none());
+}
+
+// ---------------------------------------------------------------------------------------
+// M17 T2: the AML namespace and device/resource helpers.
+// ---------------------------------------------------------------------------------------
+
+struct NoIo;
+
+impl RegionIo for NoIo {
+    fn read(&self, _space: u8, _offset: u64) -> Option<u8> {
+        None
+    }
+
+    fn write(&self, _space: u8, _offset: u64, _value: u8) -> bool {
+        false
+    }
+}
+
+fn ap_enc(value: usize) -> Vec<u8> {
+    if value <= 0x3F {
+        vec![value as u8]
+    } else if value <= 0xFFF {
+        vec![0x40 | ((value & 0x0F) as u8), (value >> 4) as u8]
+    } else if value <= 0xFFFFF {
+        vec![
+            0x80 | ((value & 0x0F) as u8),
+            ((value >> 4) & 0xFF) as u8,
+            ((value >> 12) & 0xFF) as u8,
+        ]
+    } else {
+        vec![
+            0xC0 | ((value & 0x0F) as u8),
+            ((value >> 4) & 0xFF) as u8,
+            ((value >> 12) & 0xFF) as u8,
+            ((value >> 20) & 0xFF) as u8,
+        ]
+    }
+}
+
+fn ap_pkglen(body_len: usize) -> Vec<u8> {
+    for size in 1..=4usize {
+        let enc = ap_enc(body_len + size);
+        if enc.len() == size {
+            return enc;
+        }
+    }
+    unreachable!("test package too large")
+}
+
+fn ap_int(value: u64) -> Vec<u8> {
+    if value == 0 {
+        vec![0x00]
+    } else if value == 1 {
+        vec![0x01]
+    } else if value <= 0xFF {
+        vec![0x0A, value as u8]
+    } else if value <= 0xFFFF {
+        let mut out = vec![0x0B];
+        out.extend_from_slice(&(value as u16).to_le_bytes());
+        out
+    } else if value <= 0xFFFF_FFFF {
+        let mut out = vec![0x0C];
+        out.extend_from_slice(&(value as u32).to_le_bytes());
+        out
+    } else {
+        let mut out = vec![0x0E];
+        out.extend_from_slice(&value.to_le_bytes());
+        out
+    }
+}
+
+fn ap_name(name: &str) -> Vec<u8> {
+    let (root, rest) = match name.strip_prefix('\\') {
+        Some(r) => (true, r),
+        None => (false, name),
+    };
+    let parts: Vec<&[u8]> = rest.split('.').map(|p| p.as_bytes()).collect();
+    let mut out = Vec::new();
+    if root {
+        out.push(0x5C);
+    }
+    match parts.len() {
+        1 => {}
+        2 => out.push(0x2E),
+        n => {
+            out.push(0x2F);
+            out.push(n as u8);
+        }
+    }
+    for p in parts {
+        let mut seg = *b"____";
+        seg[..p.len()].copy_from_slice(p);
+        out.extend_from_slice(&seg);
+    }
+    out
+}
+
+fn ap_pkg(prefix: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut out = prefix.to_vec();
+    out.extend_from_slice(&ap_pkglen(body.len()));
+    out.extend_from_slice(body);
+    out
+}
+
+fn ap_name_op(name: &str, value: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x08];
+    out.extend_from_slice(&ap_name(name));
+    out.extend_from_slice(value);
+    out
+}
+
+fn ap_buffer(data: &[u8]) -> Vec<u8> {
+    let mut body = ap_int(data.len() as u64);
+    body.extend_from_slice(data);
+    ap_pkg(&[0x11], &body)
+}
+
+fn ap_package(elements: &[Vec<u8>]) -> Vec<u8> {
+    let mut body = vec![elements.len() as u8];
+    for e in elements {
+        body.extend_from_slice(e);
+    }
+    ap_pkg(&[0x12], &body)
+}
+
+fn ap_device(name: &str, body: &[u8]) -> Vec<u8> {
+    let mut b = ap_name(name);
+    b.extend_from_slice(body);
+    ap_pkg(&[0x5B, 0x82], &b)
+}
+
+fn ap_scope(name: &str, body: &[u8]) -> Vec<u8> {
+    let mut b = ap_name(name);
+    b.extend_from_slice(body);
+    ap_pkg(&[0x10], &b)
+}
+
+/// DSDT and SSDT exercising `_STA`, `_HID`, `_CRS` and a `_PRT` whose link device is
+/// declared later in the namespace.
+fn aml_pair() -> (Vec<u8>, Vec<u8>) {
+    let io_crs = ap_buffer(&[0x47, 0x01, 0x00, 0x0C, 0x00, 0x0C, 0x00, 0x08, 0x79, 0x00]);
+
+    let mut pci0 = ap_name_op("_HID", &ap_int(0x080A_D041));
+    pci0.extend_from_slice(&ap_name_op("_CRS", &io_crs));
+    // Method (_STA) { Return (0x0F) }
+    let mut sta = vec![0x14];
+    let mut st = ap_name("_STA");
+    st.extend_from_slice(&[0x00, 0xA4]);
+    st.extend_from_slice(&ap_int(0x0F));
+    sta.extend_from_slice(&ap_pkglen(st.len()));
+    sta.extend_from_slice(&st);
+    pci0.extend_from_slice(&sta);
+    // _PRT = Package { Package { 0xFFFF, 0, GSI0, 0 } }, where GSI0 comes later.
+    let entry = ap_package(&[ap_int(0xFFFF), ap_int(0), ap_name("GSI0"), ap_int(0)]);
+    let prt = ap_package(&[entry]);
+    pci0.extend_from_slice(&ap_name_op("_PRT", &prt));
+
+    let mut gsi0 = ap_name_op("_HID", &ap_int(0x080D_D041));
+    let irq = ap_buffer(&[
+        0x89, 0x06, 0x00, 0x01, 0x01, 0x23, 0x00, 0x00, 0x00, 0x79, 0x00,
+    ]);
+    gsi0.extend_from_slice(&ap_name_op("_CRS", &irq));
+
+    // COM1 without _STA: absent _STA means present.
+    let mut com1 = ap_name_op("_HID", &ap_int(0x0105_D041));
+    com1.extend_from_slice(&ap_name_op("_CRS", &io_crs));
+
+    // A disabled keyboard (PNP0303) with _STA = 0.
+    let mut kbd = ap_name_op("_HID", &ap_int(0x0303_D041));
+    kbd.extend_from_slice(&ap_name_op("_STA", &ap_int(0)));
+
+    let mut sb = Vec::new();
+    sb.extend_from_slice(&ap_device("PCI0", &pci0));
+    sb.extend_from_slice(&ap_device("GSI0", &gsi0));
+    sb.extend_from_slice(&ap_device("COM1", &com1));
+    sb.extend_from_slice(&ap_device("KBD0", &kbd));
+    let dsdt = ap_scope("\\_SB", &sb);
+
+    // SSDT adds a CPU device with a string _HID.
+    let mut cpu = ap_name_op("_HID", &{
+        let mut v = vec![0x0D];
+        v.extend_from_slice(b"ACPI0007");
+        v.push(0x00);
+        v
+    });
+    cpu.extend_from_slice(&ap_name_op("_UID", &ap_int(1)));
+    let ssdt = ap_scope("\\_SB", &ap_device("CPU0", &cpu));
+    (dsdt, ssdt)
+}
+
+#[test]
+fn namespace_loads_devices_and_resources() {
+    let (dsdt_aml, ssdt_aml) = aml_pair();
+    let mem = build(
+        vec![table(b"SSDT", &ssdt_aml)],
+        Some(table(b"DSDT", &dsdt_aml)),
+    );
+    let acpi = Acpi::new(&mem, BASE).unwrap();
+    let mut ns = Namespace::new();
+    assert_eq!(aml::load_namespace(&acpi, &mut ns).unwrap(), 2);
+
+    let pci0 = Path::parse("\\_SB.PCI0").unwrap();
+    let gsi0 = Path::parse("\\_SB.GSI0").unwrap();
+    let com1 = Path::parse("\\_SB.COM1").unwrap();
+    let kbd0 = Path::parse("\\_SB.KBD0").unwrap();
+    let cpu0 = Path::parse("\\_SB.CPU0").unwrap();
+    assert!(aml::device_present(&ns, &pci0, &NoIo).unwrap());
+    assert!(aml::device_present(&ns, &com1, &NoIo).unwrap());
+    assert!(!aml::device_present(&ns, &kbd0, &NoIo).unwrap());
+    assert!(aml::device_present(&ns, &cpu0, &NoIo).unwrap());
+
+    assert_eq!(
+        aml::device_hardware_id(&ns, &pci0, &NoIo)
+            .unwrap()
+            .as_deref(),
+        Some(&b"PNP0A08"[..])
+    );
+    assert_eq!(
+        aml::device_hardware_id(&ns, &com1, &NoIo)
+            .unwrap()
+            .as_deref(),
+        Some(&b"PNP0501"[..])
+    );
+    assert_eq!(
+        aml::device_hardware_id(&ns, &cpu0, &NoIo)
+            .unwrap()
+            .as_deref(),
+        Some(&b"ACPI0007"[..])
+    );
+    assert_eq!(
+        aml::device_hardware_id(&ns, &kbd0, &NoIo)
+            .unwrap()
+            .as_deref(),
+        Some(&b"PNP0303"[..])
+    );
+
+    let res = aml::device_resources(&ns, &com1, &NoIo).unwrap().unwrap();
+    assert_eq!(aml::first_io_port(&res), Some(0x0C00));
+    let res = aml::device_resources(&ns, &pci0, &NoIo).unwrap().unwrap();
+    assert_eq!(aml::first_io_port(&res), Some(0x0C00));
+    assert!(aml::has_resources(&ns, &pci0));
+    assert!(aml::has_status(&ns, &kbd0));
+    assert!(!aml::has_status(&ns, &com1));
+
+    // The _PRT names GSI0 before it exists; the reference resolves after load.
+    assert_eq!(aml::prt_first_gsi(&ns, &pci0, &NoIo).unwrap(), Some(0x23));
+    assert_eq!(aml::prt_first_gsi(&ns, &gsi0, &NoIo).unwrap(), None);
+    let res = aml::device_resources(&ns, &gsi0, &NoIo).unwrap().unwrap();
+    assert_eq!(aml::first_interrupt(&res), Some(0x23));
+    assert_eq!(aml::first_memory(&res), None);
+
+    // Resource descriptor decoders.
+    let fixed_mem = [
+        0x86, 0x09, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0x00, 0x10, 0x00, 0x00, 0x79, 0x00,
+    ];
+    assert_eq!(aml::first_memory(&fixed_mem), Some((0x0900_0000, 0x1000)));
+    assert_eq!(aml::first_memory(&[0x79, 0x00]), None);
+    assert_eq!(aml::first_interrupt(&[0x22, 0x00, 0x00, 0x79, 0x00]), None);
+    assert_eq!(aml::first_interrupt(&[0x79, 0x00]), None);
+    assert_eq!(aml::hardware_id(&zelqa_aml::Value::Integer(0)), None);
+    assert_eq!(aml::device_id_text(b"PNP0A08"), "PNP0A08");
 }

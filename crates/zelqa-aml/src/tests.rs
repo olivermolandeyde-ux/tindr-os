@@ -1093,6 +1093,154 @@ fn reads_and_writes_operation_region_fields() {
 }
 
 // ---------------------------------------------------------------------------------------
+// PCI_Config Operation Regions and forward references.
+// ---------------------------------------------------------------------------------------
+
+/// A fake PCI configuration space that records every access.
+struct PciIo {
+    calls: RefCell<Vec<(u8, u8, u8, u16)>>,
+    bytes: RefCell<Vec<u8>>,
+}
+
+impl PciIo {
+    fn new(regs: &[(u16, u8)]) -> Self {
+        let mut bytes = vec![0u8; 0x1000];
+        for &(reg, value) in regs {
+            bytes[usize::from(reg)] = value;
+        }
+        Self {
+            calls: RefCell::new(Vec::new()),
+            bytes: RefCell::new(bytes),
+        }
+    }
+}
+
+impl RegionIo for PciIo {
+    fn read(&self, _space: u8, _offset: u64) -> Option<u8> {
+        None
+    }
+
+    fn write(&self, _space: u8, _offset: u64, _value: u8) -> bool {
+        false
+    }
+
+    fn read_pci(&self, bus: u8, device: u8, function: u8, register: u16) -> Option<u8> {
+        self.calls
+            .borrow_mut()
+            .push((bus, device, function, register));
+        self.bytes.borrow().get(usize::from(register)).copied()
+    }
+
+    fn write_pci(&self, bus: u8, device: u8, function: u8, register: u16, value: u8) -> bool {
+        self.calls
+            .borrow_mut()
+            .push((bus, device, function, register));
+        if let Some(b) = self.bytes.borrow_mut().get_mut(usize::from(register)) {
+            *b = value;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[test]
+fn reads_and_writes_pci_config_fields() {
+    // \_SB.PCI0 (_BBN = 2) -> SF8 (_ADR 0x001F0000) -> PIRQ, a PCI_Config region at 0x60.
+    let mut field = name_bytes("PIRQ");
+    field.push(0x01);
+    field.extend(seg_bytes("PRQA"));
+    field.extend(encode_pkg_value(8));
+    field.extend(seg_bytes("PRQB"));
+    field.extend(encode_pkg_value(8));
+
+    let mut opregion = name_bytes("PIRQ");
+    opregion.push(0x02);
+    opregion.extend(int_bytes(0x60));
+    opregion.extend(int_bytes(0x0C));
+
+    let mut b = Builder::new();
+    b.scope("\\_SB", |b| {
+        b.device("PCI0", |b| {
+            b.name_op("_BBN", &int_bytes(2));
+            b.device("SF8", |b| {
+                b.name_op("_ADR", &int_bytes(0x001F_0000));
+                b.raw(&[0x5B, 0x80]);
+                b.raw(&opregion);
+                b.package_op(&[0x5B, 0x81], &field);
+                b.method("RD0", 0, |b| {
+                    b.op(0xA4).name("PRQA");
+                });
+                b.method("WRB", 0, |b| {
+                    b.op(0x70).int(0xAB).name("PRQB");
+                });
+            });
+        });
+    });
+    let ns = load_one(&b.done());
+    let io = PciIo::new(&[(0x60, 0x42)]);
+    assert_eq!(
+        ns.evaluate_path("\\_SB.PCI0.SF8.RD0", &io).unwrap(),
+        Value::Integer(0x42)
+    );
+    assert_eq!(*io.calls.borrow().last().unwrap(), (2, 0x1F, 0, 0x60));
+    ns.evaluate_path("\\_SB.PCI0.SF8.WRB", &io).unwrap();
+    assert_eq!(*io.calls.borrow().last().unwrap(), (2, 0x1F, 0, 0x61));
+    assert_eq!(io.bytes.borrow()[0x61], 0xAB);
+    assert_eq!(
+        ns.evaluate_path("\\_SB.PCI0.SF8.PRQB", &io).unwrap(),
+        Value::Integer(0xAB)
+    );
+    // Without PCI access the field read fails instead of returning zero.
+    assert_eq!(
+        ns.evaluate_path("\\_SB.PCI0.SF8.RD0", &NoIo).err(),
+        Some(Error::Unsupported(0x5F))
+    );
+}
+
+#[test]
+fn package_forward_references_resolve_later() {
+    let mut p = Builder::new();
+    p.package(1, &[name_bytes("LATE")]);
+
+    let mut b = Builder::new();
+    b.name_op("PKF", &p.done());
+    b.name_op("LATE", &int_bytes(77));
+    let ns = load_one(&b.done());
+
+    let value = ns.evaluate_path("\\PKF", &NoIo).unwrap();
+    let Value::Package(elems) = &value else {
+        panic!("PKF is not a package");
+    };
+    let Value::Reference(Reference::Unresolved { scope, name }) = &elems[0] else {
+        panic!("expected an unresolved reference, got {:?}", elems[0]);
+    };
+    assert_eq!(scope, &Path::root());
+    let late = ns.resolve(scope, name).unwrap();
+    assert_eq!(late, Path::parse("\\LATE").unwrap());
+    assert_eq!(ns.evaluate(&late, &NoIo).unwrap(), Value::Integer(77));
+}
+
+#[test]
+fn scope_after_device_keeps_device_kind() {
+    let mut b = Builder::new();
+    b.device("DEV0", |b| {
+        b.name_op("A", &one());
+    });
+    b.scope("\\DEV0", |b| {
+        b.name_op("B", &one());
+    });
+    let ns = load_one(&b.done());
+    let dev = Path::parse("\\DEV0").unwrap();
+    assert_eq!(ns.lookup(&dev), Some(&Object::Device));
+    assert_eq!(ns.devices(), vec![dev]);
+    assert_eq!(
+        ns.evaluate_path("\\DEV0.B", &NoIo).unwrap(),
+        Value::Integer(1)
+    );
+}
+
+// ---------------------------------------------------------------------------------------
 // Limits and error paths.
 // ---------------------------------------------------------------------------------------
 

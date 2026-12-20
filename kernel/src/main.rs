@@ -8,6 +8,7 @@
 
 extern crate alloc;
 
+mod acpi_aml;
 mod apps;
 mod arch;
 mod checks;
@@ -241,8 +242,11 @@ fn dispatch(bi: &BootInfo) -> ! {
         .and_then(|a| a.console_uart())
         .or_else(|| dt_console(bi, &mem));
 
+    // M17 T2: load the ACPI namespace (DSDT and SSDTs) with the AML interpreter.
+    let aml = acpi_aml::load(acpi.as_ref(), mem);
+
     // M7 T3: build the PCI device table from the ACPI MCFG table and ECAM.
-    let found = devices::init(acpi.as_ref());
+    let found = devices::init(acpi.as_ref(), aml.as_ref());
     if acpi.is_some() {
         kprintln!("pci: {found} device functions from MCFG/ECAM");
     }
@@ -287,6 +291,7 @@ fn dispatch(bi: &BootInfo) -> ! {
             let r = checks::kernel_boot(bi, &map, &mem, acpi.as_ref(), entered);
             report("kernel-boot", r)
         }
+        Some("acpi") => report("acpi", acpi_aml::test(acpi.as_ref(), aml.as_ref())),
         Some("alloc") => report("alloc", memory::test_alloc()),
         Some("paging") => report("paging", paging::test_paging()),
         Some("page-fault") => report("page-fault", paging::test_page_fault()),

@@ -220,37 +220,19 @@ fn probe_bars(cfg: u64) -> [Bar; MAX_BARS] {
 
 /// Scans the MCFG-described ECAM space and builds the device table. Returns the
 /// number of PCI functions found.
-fn intx_base_from_dsdt(dsdt: &[u8]) -> Option<u32> {
-    // QEMU's ACPI _PRT names its four link devices GSI0..GSI3; each has an
-    // extended interrupt descriptor (0x89 0x06, flags, count, 32-bit GSI).
-    let needle = b"GSI0";
-    let at = dsdt.windows(needle.len()).rposition(|w| w == needle)?;
-    let tail = &dsdt[at..];
-    let limit = tail.len().min(400);
-    let mut i = 0usize;
-    while i + 8 <= limit {
-        if tail[i] == 0x89 && tail[i + 1] == 0x06 {
-            // QEMU's AML extended-interrupt descriptor: tag, len, flags,
-            // count, then the 32-bit interrupt value shifted down by the
-            // count/flags byte pair observed in the table.
-            let raw = u32::from_le_bytes([tail[i + 4], tail[i + 5], tail[i + 6], tail[i + 7]]);
-            let gsi = raw >> 8;
-            if (32..1020).contains(&gsi) {
-                return Some(gsi);
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
-pub fn init(acpi: Option<&zelqa_acpi::Acpi<'_, crate::phys::Identity<'_>>>) -> usize {
+pub fn init(
+    acpi: Option<&zelqa_acpi::Acpi<'_, crate::phys::Identity<'_>>>,
+    aml: Option<&crate::acpi_aml::Aml<'_>>,
+) -> usize {
     let mut st = DEV.lock();
     st.count = 0;
     let Some(acpi) = acpi else {
         return 0;
     };
-    st.intx_base = acpi.dsdt().and_then(|d| intx_base_from_dsdt(d.bytes));
+    st.intx_base = aml.and_then(|a| a.intx_base());
+    if let Some(base) = st.intx_base {
+        crate::kprintln!("pci: INTx GSI base {base} from ACPI _PRT");
+    }
     let Some(mcfg) = acpi.mcfg() else {
         crate::kprintln!("pci: ACPI has no valid MCFG table");
         return 0;
@@ -317,6 +299,11 @@ pub fn init(acpi: Option<&zelqa_acpi::Acpi<'_, crate::phys::Identity<'_>>>) -> u
 /// Number of discovered PCI functions.
 pub fn count() -> usize {
     DEV.lock().count
+}
+
+/// First PCI INTx GSI from the ACPI `_PRT`, when the kernel found one.
+pub fn intx_base() -> Option<u32> {
+    DEV.lock().intx_base
 }
 
 /// Fills `out` with the description of device `index` (record layout: vendor

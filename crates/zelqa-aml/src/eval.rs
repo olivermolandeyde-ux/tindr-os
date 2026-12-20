@@ -16,7 +16,7 @@ use core::fmt::Write as _;
 
 use crate::Error;
 use crate::codec::{Cursor, starts_name};
-use crate::namespace::{FieldLocation, Method, Namespace, Object, ParsedName, Path};
+use crate::namespace::{FieldLocation, Method, NameSeg, Namespace, Object, ParsedName, Path};
 use crate::value::{Reference, Value};
 
 /// Byte access to Operation Region address spaces (ACPI 6.5, 5.2.3.2).
@@ -25,6 +25,16 @@ pub trait RegionIo {
     fn read(&self, space: u8, offset: u64) -> Option<u8>;
     /// Writes one byte to `(space, offset)`; `false` when it is not writable.
     fn write(&self, space: u8, offset: u64, value: u8) -> bool;
+    /// Reads one byte of PCI configuration space (space 2, `PCI_Config`) from the device
+    /// at `(bus, device, function)`, register `register` (0..0xFFF). The evaluator resolves
+    /// the bus from `_BBN` and device and function from `_ADR` before calling this.
+    fn read_pci(&self, _bus: u8, _device: u8, _function: u8, _register: u16) -> Option<u8> {
+        None
+    }
+    /// Writes one byte of PCI configuration space; the default has no PCI access.
+    fn write_pci(&self, _bus: u8, _device: u8, _function: u8, _register: u16, _value: u8) -> bool {
+        false
+    }
 }
 
 /// A [`RegionIo`] that has no accessible address space.
@@ -607,6 +617,11 @@ impl<'a> Machine<'a> {
         if bits == 0 || bits > 64 || nbytes == 0 || nbytes > 8 {
             return Err(Error::Unsupported(0x5B81));
         }
+        let pci = if op.space == 2 {
+            Some(self.pci_target(region)?)
+        } else {
+            None
+        };
         let mut raw = 0u64;
         for i in 0..nbytes {
             let addr = op
@@ -614,10 +629,16 @@ impl<'a> Machine<'a> {
                 .checked_add(byte_start)
                 .and_then(|a| a.checked_add(i as u64))
                 .ok_or(Error::OutOfRange)?;
-            let b = self
-                .io
-                .read(op.space, addr)
-                .ok_or(Error::Unsupported(0x5F))?;
+            let b = if let Some((bus, dev, func)) = pci {
+                let reg = u16::try_from(addr).map_err(|_| Error::OutOfRange)?;
+                self.io
+                    .read_pci(bus, dev, func, reg)
+                    .ok_or(Error::Unsupported(0x5F))?
+            } else {
+                self.io
+                    .read(op.space, addr)
+                    .ok_or(Error::Unsupported(0x5F))?
+            };
             raw |= u64::from(b) << (8 * i);
         }
         let mask = if bits == 64 {
@@ -655,24 +676,82 @@ impl<'a> Machine<'a> {
         };
         let value_bits = (v & mask) << shift;
         let field_mask = mask << shift;
+        let pci = if op.space == 2 {
+            Some(self.pci_target(region)?)
+        } else {
+            None
+        };
         for i in 0..nbytes {
             let addr = op
                 .offset
                 .checked_add(byte_start)
                 .and_then(|a| a.checked_add(i as u64))
                 .ok_or(Error::OutOfRange)?;
-            let old = self
-                .io
-                .read(op.space, addr)
-                .ok_or(Error::Unsupported(0x5F))?;
             let byte_mask = ((field_mask >> (8 * i)) & 0xFF) as u8;
             let insert = ((value_bits >> (8 * i)) & 0xFF) as u8;
-            let new = (old & !byte_mask) | (insert & byte_mask);
-            if !self.io.write(op.space, addr, new) {
-                return Err(Error::Unsupported(0x5F));
+            if let Some((bus, dev, func)) = pci {
+                let reg = u16::try_from(addr).map_err(|_| Error::OutOfRange)?;
+                let old = self
+                    .io
+                    .read_pci(bus, dev, func, reg)
+                    .ok_or(Error::Unsupported(0x5F))?;
+                let new = (old & !byte_mask) | (insert & byte_mask);
+                if !self.io.write_pci(bus, dev, func, reg, new) {
+                    return Err(Error::Unsupported(0x5F));
+                }
+            } else {
+                let old = self
+                    .io
+                    .read(op.space, addr)
+                    .ok_or(Error::Unsupported(0x5F))?;
+                let new = (old & !byte_mask) | (insert & byte_mask);
+                if !self.io.write(op.space, addr, new) {
+                    return Err(Error::Unsupported(0x5F));
+                }
             }
         }
         Ok(())
+    }
+
+    /// Resolves a PCI_Config Operation Region to `(bus, device, function)`: the enclosing
+    /// device's `_ADR` gives device and function, the nearest ancestor's `_BBN` the bus
+    /// (ACPI 6.5, 5.2.3.2).
+    fn pci_target(&self, region: &Path) -> Result<(u8, u8, u8), Error> {
+        let device = region.parent().ok_or(Error::NotFound)?;
+        let adr_path = device.child(NameSeg::new(*b"_ADR"));
+        let adr = match self.ns.lookup(&adr_path) {
+            Some(Object::Name(Value::Integer(v))) => *v,
+            Some(_) => self
+                .ns
+                .evaluate(&adr_path, &NoIo)?
+                .as_integer()
+                .ok_or(Error::Type)?,
+            None => 0,
+        };
+        let function = (adr & 0x07) as u8;
+        let device_no = ((adr >> 16) & 0x1F) as u8;
+        let mut bus = 0u8;
+        let mut cur = device.parent();
+        while let Some(parent) = cur {
+            let bbn_path = parent.child(NameSeg::new(*b"_BBN"));
+            match self.ns.lookup(&bbn_path) {
+                Some(Object::Name(Value::Integer(v))) => {
+                    bus = (*v & 0xFF) as u8;
+                    break;
+                }
+                Some(_) => {
+                    if let Ok(v) = self.ns.evaluate(&bbn_path, &NoIo)
+                        && let Some(n) = v.as_integer()
+                    {
+                        bus = (n & 0xFF) as u8;
+                        break;
+                    }
+                }
+                None => {}
+            }
+            cur = parent.parent();
+        }
+        Ok((bus, device_no, function))
     }
 
     fn exec(&mut self, frame: &mut Frame, code: &[u8]) -> Result<Flow, Error> {
@@ -907,9 +986,10 @@ impl<'a> Machine<'a> {
         }
         let name = cur.name_string()?;
         let Some(located) = self.locate(frame, &name) else {
-            return Ok(Value::Reference(Reference::Name(
-                name.resolve_decl(&frame.scope)?,
-            )));
+            return Ok(Value::Reference(Reference::Unresolved {
+                scope: frame.scope.clone(),
+                name,
+            }));
         };
         let path = located_path(located);
         match self.read_path(frame, &path, 0) {
@@ -1292,6 +1372,10 @@ impl<'a> Machine<'a> {
                 .ok_or(Error::BadTarget),
             Value::Reference(Reference::Index(container, index)) => index_into(&container, index),
             Value::Reference(Reference::Value(v)) => Ok(*v),
+            Value::Reference(Reference::Unresolved { scope, name }) => {
+                let p = self.ns.resolve(&scope, &name).ok_or(Error::NotFound)?;
+                self.read_path(frame, &p, 0)
+            }
             other => Ok(other),
         }
     }

@@ -14,6 +14,7 @@ bench = false
 
 [dependencies]
 zelqa-acpi = { path = "../crates/zelqa-acpi" }
+zelqa-aml = { path = "../crates/zelqa-aml" }
 zelqa-bootinfo = { path = "../crates/zelqa-bootinfo" }
 zelqa-efi = { path = "../crates/zelqa-efi" }
 zelqa-design = { path = "../crates/zelqa-design" }

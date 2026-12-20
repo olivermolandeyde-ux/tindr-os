@@ -4,7 +4,7 @@
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-use crate::namespace::Path;
+use crate::namespace::{ParsedName, Path};
 
 /// A reference produced by `RefOf`, `Index` or `CondRefOf`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +19,9 @@ pub enum Reference {
     Index(Box<Value>, usize),
     /// A value with no location behind it.
     Value(Box<Value>),
+    /// A name written in a package before the object existed (a forward reference);
+    /// `scope` is where the name was written and `name` is the NameString to resolve.
+    Unresolved { scope: Path, name: ParsedName },
 }
 
 /// An evaluated AML value.
