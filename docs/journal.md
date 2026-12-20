@@ -1550,3 +1550,32 @@
   at bildene bare er prøvd i QEMU og at M17-driverne matcher QEMUs
   enhets-ID-er.
 - Neste: M17 T11 rapport, full suite og uavhengig vurdering.
+
+## 2026-12-20 M17 T11 full suite, funn og rettinger
+- Første fullsuite-runder på `4180a8d` avdekket to regresjoner som ikke ble sett
+  av de målrettede M17-testene. Begge ble rettet i egne små commits før nye
+  komplette kjøringer:
+  - `kernel-boot` feilet på x86-64 (`kernel heap is not empty at end of
+    kernel-boot`): ACPI/AML-navnerommet fra T2 ble liggende på kjerneheapen
+    (1264 objekter, 138 256 byte). `dispatch` frigjør nå navnerommet etter
+    `devices::init` og beholder det bare for `test=acpi` (`a4fb6d9`). Etter
+    rettingen loggfører `kernel-boot` `heap: 0 objects, 0 bytes in use, 0 frames
+    held` på begge arkitekturer. `acpi`-testen og `cargo xtask check` er
+    fortsatt grønne.
+  - `screen-log` feilet på x86-64 (tid ut; 66 485 av 1 024 000 piksler ulike):
+    de nye ACPI-logglinjene `acpi-aml: 1 definition blocks, 260 objects` og
+    `pci: INTx GSI base 10 from ACPI _PRT` fra T2 kom på skjermloggen, men
+    host-rendereren i `xtask/src/scenes.rs` og `docs/golden/x86_64/screen-log.png`
+    manglet dem. `screen_log_lines` skriver nå de to linjene for x86-64, og
+    gullbildet ble blesset på nytt med `ZELQA_BLESS=1 cargo xtask check`
+    (host-render, ikke skjermdump) i `48a8f95`. AArch64-gullbildet var uendret
+    fordi NoConsole-maskinen der bruker device tree uten ACPI. `screen-log` PASS
+    x86-64 35,60 s og AArch64 30,70 s.
+- Etter rettingene ble hele suiten kjørt på `48a8f95` under TCG:
+  `cargo xtask test x86` = `all 94 QEMU test runs passed` (exit 0, 0 FAIL,
+  logg `/tmp/full-x86-m17.log`) og `cargo xtask test arm` = `all 96 QEMU test
+  runs passed` (exit 0, 0 FAIL, logg `/tmp/full-arm-m17.log`). `cargo xtask
+  check` = `check: OK`.
+- `docs/reports/m17.md` er skrevet med hva som ble bygget, bevis, kjente
+  svakheter, selvvurdering per oppgave og fullsuite-resultatene. Neste: fersk
+  uavhengig vurdering, skriv den inn i rapporten, og tagg `m17`.
