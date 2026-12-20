@@ -240,6 +240,7 @@ struct Score {
     dev_gpu: bool,
     dev_input: bool,
     dev_xhci: bool,
+    xhci_hid: bool,
     fs_ok: bool,
     unix_ok: bool,
     system_ok: bool,
@@ -343,6 +344,8 @@ enum Phase {
     DriverInput,
     /// M17 T3: the xHCI driver brings up a QEMU controller and resets a port.
     Xhci,
+    /// M17 T4: xHCI HID keyboard and mouse receive injected QMP input.
+    XhciHid,
     FsTest,
     Unix,
     /// M13: DHCPv4 lease obtained through the virtio-net frame pump.
@@ -585,6 +588,7 @@ impl World {
                 dev_gpu: false,
                 dev_input: false,
                 dev_xhci: false,
+                xhci_hid: false,
                 fs_ok: false,
                 unix_ok: false,
                 system_ok: false,
@@ -2065,6 +2069,11 @@ pub fn setup_xhci() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::Xhci, "system/hearth.elf")
 }
 
+/// M17 T4: Hearth plus the xHCI driver for the USB HID test.
+pub fn setup_xhci_hid() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::XhciHid, "system/hearth.elf")
+}
+
 /// M8: Hearth plus the virtio-blk driver, which also exercises ZelqaFS on the disk.
 pub fn setup_fs_test() -> Result<Born, &'static str> {
     let mut born = setup_initrd_task(Phase::FsTest, "system/hearth.elf")?;
@@ -2642,6 +2651,7 @@ pub fn observe_write(text: &str) {
         "driver-gpu-ok" => w.score.dev_gpu = true,
         "driver-input-ok" => w.score.dev_input = true,
         "xhci-ok" => w.score.dev_xhci = true,
+        "xhci-hid-ok" => w.score.xhci_hid = true,
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
         "system-ok" => w.score.system_ok = true,
@@ -2808,6 +2818,7 @@ pub fn poll() -> Option<bool> {
         Phase::DriverGpu => w.score.dev_gpu,
         Phase::DriverInput => w.score.dev_input,
         Phase::Xhci => w.score.dev_xhci,
+        Phase::XhciHid => w.score.dev_xhci && w.score.xhci_hid,
         Phase::FsTest => w.score.dev_block && w.score.fs_ok,
         Phase::Unix => {
             w.score.unix_ok

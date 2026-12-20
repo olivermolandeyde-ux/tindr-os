@@ -112,6 +112,103 @@ pub mod evdev {
     pub const KEY_RIGHTMETA: u16 = 126;
 }
 
+/// USB HID boot-protocol keyboard usages (HID Usage Page 0x07) mapped to
+/// ZELQA's evdev key codes, so USB keyboards share the layout state machine.
+pub mod hid {
+    use super::evdev::*;
+
+    /// Translates one HID keyboard usage (modifier usages 0xE0..=0xE7 or
+    /// keyboard/keypad usages) to an evdev key code. Unknown usages return `None`.
+    pub fn evdev_key(usage: u8) -> Option<u16> {
+        Some(match usage {
+            0x04 => KEY_A,
+            0x05 => KEY_B,
+            0x06 => KEY_C,
+            0x07 => KEY_D,
+            0x08 => KEY_E,
+            0x09 => KEY_F,
+            0x0A => KEY_G,
+            0x0B => KEY_H,
+            0x0C => KEY_I,
+            0x0D => KEY_J,
+            0x0E => KEY_K,
+            0x0F => KEY_L,
+            0x10 => KEY_M,
+            0x11 => KEY_N,
+            0x12 => KEY_O,
+            0x13 => KEY_P,
+            0x14 => KEY_Q,
+            0x15 => KEY_R,
+            0x16 => KEY_S,
+            0x17 => KEY_T,
+            0x18 => KEY_U,
+            0x19 => KEY_V,
+            0x1A => KEY_W,
+            0x1B => KEY_X,
+            0x1C => KEY_Y,
+            0x1D => KEY_Z,
+            0x1E => KEY_1,
+            0x1F => KEY_2,
+            0x20 => KEY_3,
+            0x21 => KEY_4,
+            0x22 => KEY_5,
+            0x23 => KEY_6,
+            0x24 => KEY_7,
+            0x25 => KEY_8,
+            0x26 => KEY_9,
+            0x27 => KEY_0,
+            0x28 => KEY_ENTER,
+            0x29 => KEY_ESC,
+            0x2A => KEY_BACKSPACE,
+            0x2B => KEY_TAB,
+            0x2C => KEY_SPACE,
+            0x2D => KEY_MINUS,
+            0x2E => KEY_EQUAL,
+            0x2F => KEY_LEFTBRACE,
+            0x30 => KEY_RIGHTBRACE,
+            0x31 => KEY_BACKSLASH,
+            0x33 => KEY_SEMICOLON,
+            0x34 => KEY_APOSTROPHE,
+            0x35 => KEY_GRAVE,
+            0x36 => KEY_COMMA,
+            0x37 => KEY_DOT,
+            0x38 => KEY_SLASH,
+            0x39 => KEY_CAPSLOCK,
+            0x3A => KEY_F1,
+            0x3B => KEY_F1 + 1,
+            0x3C => KEY_F1 + 2,
+            0x3D => KEY_F1 + 3,
+            0x3E => KEY_F1 + 4,
+            0x3F => KEY_F1 + 5,
+            0x40 => KEY_F1 + 6,
+            0x41 => KEY_F1 + 7,
+            0x42 => KEY_F1 + 8,
+            0x43 => KEY_F1 + 9,
+            0x44 => KEY_F11,
+            0x45 => KEY_F12,
+            0x49 => KEY_INSERT,
+            0x4A => KEY_HOME,
+            0x4B => KEY_PAGEUP,
+            0x4C => KEY_DELETE,
+            0x4D => KEY_END,
+            0x4E => KEY_PAGEDOWN,
+            0x4F => KEY_RIGHT,
+            0x50 => KEY_LEFT,
+            0x51 => KEY_DOWN,
+            0x52 => KEY_UP,
+            0xE0 => KEY_LEFTCTRL,
+            0xE1 => KEY_LEFTSHIFT,
+            0xE2 => KEY_LEFTALT,
+            0xE3 => KEY_LEFTMETA,
+            0xE4 => KEY_RIGHTCTRL,
+            0xE5 => KEY_RIGHTSHIFT,
+            0xE6 => KEY_RIGHTALT,
+            0xE7 => KEY_RIGHTMETA,
+            _ => return None,
+        })
+    }
+}
+
 /// The layouts ZELQA translates from evdev codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layout {

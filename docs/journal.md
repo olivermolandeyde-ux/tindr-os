@@ -1368,3 +1368,29 @@
   PASS (18,29 s); begge loggfører `xhci: slot 1`, `xhci: port 5` og
   `xhci-ok`. `cargo xtask check` = `check: OK`.
 - Neste: M17 T4 USB HID (tastatur og mus over xHCI med QMP-injeksjon).
+
+## 2026-12-20 M17 T4 USB HID
+- Utvidet `userland/xhci/main.rs` med enhetsadressering: DCBAA-oppføring,
+  input-kontekst (32/64-byte kontekst fra HCCPARAMS1 CSZ), Address Device,
+  Evaluate Context for EP0 max packet og Configure Endpoint for EP1 IN.
+  Kontrolletapper bygger Setup/Data/Status-TRB-er på EP0-ringen; Setup Stage
+  må ha IDT-biten (bit 6) for at QEMU skal behandle den umiddelbare
+  setup-pakken. Deskriptorer (enhet, konfigurasjon, HID, rapport) leses med
+  GET_DESCRIPTOR, og HID-grensesnittet settes til boot-protokoll.
+- `crates/zelqa-input`: `hid::evdev_key` mapper HID-boot-bruk (tastatur,
+  tall, tegnsetting, F1–F12, navigasjon, modifikatorer) til evdev-koder; ny
+  host-test `hid_boot_usages_use_the_norwegian_layout`.
+- Driveren parser 8-byte tastaturrapporter (modifikator + 6 bruk) og bygger
+  tegn via `zelqa_input::Keyboard`, og samler dx fra muserapporter. Den logger
+  `xhci-hid-ready` når begge enhetene er konfigurert og `xhci-hid-ok` når
+  forventet tegnsekvens (`a`, `ø`, `æ`, `å`, `Æ`) og dx-sum 17 er mottatt.
+- Integrasjon: `Phase::XhciHid`, `setup_xhci_hid`, `weave::test_xhci_hid`,
+  `test=xhci-hid` i `main.rs`; xtask-testen `xhci-hid` legger til
+  `qemu-xhci,id=xhci`, `usb-kbd,bus=xhci.0` og `usb-mouse,bus=xhci.0`, og
+  `xtask/src/qemu.rs` sender QMP-injeksjonen når serien inneholder
+  `xhci-hid-ready`.
+- `cargo xtask test x86 xhci-hid` PASS (17,85 s), `cargo xtask test arm
+  xhci-hid` PASS (20,96 s); `x86 xhci` PASS (14,60 s) og `arm xhci` PASS
+  (19,60 s); `cargo test -p zelqa-input` 6/6 PASS; `cargo xtask check` =
+  `check: OK`. T4 krysset av i `docs/milestones/m17.md`.
+- Neste: M17 T5 USB-lagring.

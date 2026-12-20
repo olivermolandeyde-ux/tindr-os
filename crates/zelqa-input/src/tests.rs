@@ -240,3 +240,33 @@ fn every_key_code_is_total_and_state_is_deterministic() {
         assert_eq!(a, kb2.handle(code, EventKind::Press));
     }
 }
+
+#[test]
+fn hid_boot_usages_use_the_norwegian_layout() {
+    use super::hid::evdev_key;
+    assert_eq!(evdev_key(0x04), Some(KEY_A));
+    assert_eq!(evdev_key(0x2F), Some(KEY_LEFTBRACE));
+    assert_eq!(evdev_key(0x33), Some(KEY_SEMICOLON));
+    assert_eq!(evdev_key(0x34), Some(KEY_APOSTROPHE));
+    assert_eq!(evdev_key(0x44), Some(KEY_F11));
+    assert_eq!(evdev_key(0xE1), Some(KEY_LEFTSHIFT));
+    assert_eq!(evdev_key(0xE5), Some(KEY_RIGHTSHIFT));
+    assert_eq!(evdev_key(0x00), None);
+    assert_eq!(evdev_key(0x32), None);
+    assert_eq!(evdev_key(0xFF), None);
+    let mut kb = Keyboard::new(Layout::Norwegian);
+    let ch = |kb: &mut Keyboard, usage: u8| match kb
+        .handle(evdev_key(usage).unwrap(), EventKind::Press)
+    {
+        Some(KeyOut::Char(c)) => Some(c),
+        _ => None,
+    };
+    assert_eq!(ch(&mut kb, 0x04), Some('a'));
+    assert_eq!(ch(&mut kb, 0x33), Some('ø'));
+    assert_eq!(ch(&mut kb, 0x34), Some('æ'));
+    assert_eq!(ch(&mut kb, 0x2F), Some('å'));
+    kb.handle(KEY_LEFTSHIFT, EventKind::Press);
+    assert_eq!(ch(&mut kb, 0x34), Some('Æ'));
+    kb.handle(KEY_LEFTSHIFT, EventKind::Release);
+    assert_eq!(ch(&mut kb, 0x34), Some('æ'));
+}

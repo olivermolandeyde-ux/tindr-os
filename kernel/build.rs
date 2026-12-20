@@ -549,7 +549,7 @@ fn main() {
         &out_dir,
         &root.join("userland/xhci/main.rs"),
         "xhci.elf",
-        std::slice::from_ref(&rt_extern),
+        &[rt_extern.clone(), input_extern.clone()],
     );
     let shell = build_bin(
         user_target,

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! xHCI driver core (M17 T3): capability decode, controller reset and start,
-//! DCBAA/command ring/event ring setup, Enable Slot and No Op commands and a
-//! port reset with link verification.
+//! xHCI driver (M17 T3/T4): controller reset and start, command and event
+//! rings, port reset, device addressing, control transfers, configuration
+//! descriptors, and HID boot-protocol keyboard and mouse input.
 //!
-//! The driver is a user-space service (`kind = driver`) matched to the
-//! QEMU xHCI PCI function. It uses DMA pages, the BAR 0 MMIO window and an
+//! The driver is a user-space service (`kind = driver`) matched to the QEMU
+//! xHCI PCI function. It uses DMA pages, the BAR 0 MMIO window and an
 //! interrupt Gate from the kernel device API. Events are polled from the
-//! event ring so the core test is deterministic; the Gate is bound and the
+//! event ring so tests are deterministic; the Gate is bound and the
 //! controller interrupt is enabled and acknowledged through USBSTS.EINT.
 #![no_std]
 #![no_main]
@@ -14,8 +14,9 @@
 const XHCI_VENDOR: u16 = 0x1b36;
 const XHCI_DEVICE: u16 = 0x000d;
 
-const RING_TRBS: usize = 256;
 const TRB_BYTES: u64 = 16;
+const RING_TRBS: usize = 256;
+const RING_LINK_SLOT: usize = 255;
 
 const USBCMD_RS: u32 = 1;
 const USBCMD_HCRST: u32 = 1 << 1;
@@ -26,16 +27,43 @@ const USBSTS_CNR: u32 = 1 << 11;
 const USBSTS_HCH: u32 = 1;
 
 const CMD_ENABLE_SLOT: u32 = 9;
+const CMD_ADDRESS_DEVICE: u32 = 11;
+const CMD_CONFIGURE_ENDPOINT: u32 = 12;
+const CMD_EVALUATE_CONTEXT: u32 = 13;
 const CMD_NOOP: u32 = 23;
+
+const EVT_TRANSFER: u32 = 32;
 const EVT_CMD_COMPLETION: u32 = 33;
 const EVT_PORT_STATUS: u32 = 34;
 const COMPLETION_SUCCESS: u32 = 1;
+const COMPLETION_SHORT_PACKET: u32 = 13;
+
+const TRB_LINK: u32 = 6;
+const TRB_NORMAL: u32 = 1;
+const TRB_SETUP: u32 = 2;
+const TRB_DATA: u32 = 3;
+const TRB_STATUS: u32 = 4;
+const TRB_TC: u32 = 2;
+const TRB_ISP: u32 = 4;
+const TRB_CHAIN: u32 = 16;
+const TRB_IDT: u32 = 64;
+const TRB_IOC: u32 = 32;
+const TRB_DIR_IN: u32 = 1 << 16;
 
 const PORTSC_CCS: u32 = 1;
 const PORTSC_PED: u32 = 1 << 1;
 const PORTSC_PR: u32 = 1 << 4;
 const PORTSC_LWS: u32 = 1 << 16;
 const PORTSC_CHANGE: u32 = 0x00FE_0000;
+
+const DCI_EP0: u32 = 1;
+const DCI_EP1_IN: u32 = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HidKind {
+    Keyboard,
+    Mouse,
+}
 
 fn rd32(a: u64) -> u32 {
     // SAFETY: `a` is a 4-byte aligned register inside the mapped BAR 0 window.
@@ -57,14 +85,29 @@ fn dma_rd32(a: u64) -> u32 {
     unsafe { core::ptr::read_volatile(a as *const u32) }
 }
 
+fn dma_rd8(a: u64) -> u8 {
+    // SAFETY: `a` is inside a DMA page mapped into this Task.
+    unsafe { core::ptr::read_volatile(a as *const u8) }
+}
+
 fn dma_wr32(a: u64, v: u32) {
     // SAFETY: `a` is a 4-byte aligned address inside a DMA page mapped into this Task.
     unsafe { core::ptr::write_volatile(a as *mut u32, v) }
 }
 
+fn dma_wr64(a: u64, v: u64) {
+    dma_wr32(a, v as u32);
+    dma_wr32(a + 4, (v >> 32) as u32);
+}
+
 struct Dma {
     va: u64,
     pa: u64,
+}
+
+fn zero_page(va: u64) {
+    // SAFETY: `va` is the start of a DMA page mapped writable into this Task.
+    unsafe { core::ptr::write_bytes(va as *mut u8, 0, 4096) };
 }
 
 fn alloc_page() -> Result<Dma, &'static str> {
@@ -73,9 +116,64 @@ fn alloc_page() -> Result<Dma, &'static str> {
     if va >= u64::MAX - 64 || pa == 0 || pa & 0xfff != 0 || va & 0xfff != 0 {
         return Err("DMA page allocation failed");
     }
-    // SAFETY: the page was just allocated for this Task and is writable.
-    unsafe { core::ptr::write_bytes(va as *mut u8, 0, 4096) };
+    zero_page(va);
     Ok(Dma { va, pa })
+}
+
+/// A transfer or command ring in one DMA page. A Link TRB closes the segment
+/// before a transfer descriptor would cross the end of the page.
+struct Ring {
+    va: u64,
+    pa: u64,
+    index: usize,
+    cycle: bool,
+}
+
+impl Ring {
+    fn new() -> Result<Self, &'static str> {
+        let page = alloc_page()?;
+        Ok(Self {
+            va: page.va,
+            pa: page.pa,
+            index: 0,
+            cycle: true,
+        })
+    }
+
+    fn dequeue_ptr(&self) -> u64 {
+        let at = self.pa + (self.index as u64) * TRB_BYTES;
+        at | u64::from(self.cycle)
+    }
+
+    /// Makes room for `slots` consecutive TRBs, wrapping with a Link TRB if needed.
+    fn reserve(&mut self, slots: usize) -> Result<(), &'static str> {
+        if slots == 0 || slots > RING_LINK_SLOT {
+            return Err("xHCI transfer descriptor is too long");
+        }
+        if self.index + slots > RING_LINK_SLOT {
+            let at = self.va + (self.index as u64) * TRB_BYTES;
+            dma_wr32(at, self.pa as u32);
+            dma_wr32(at + 4, (self.pa >> 32) as u32);
+            dma_wr32(at + 8, 0);
+            dma_wr32(at + 12, (TRB_LINK << 10) | TRB_TC | u32::from(self.cycle));
+            self.index = 0;
+            self.cycle = !self.cycle;
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, ptr: u64, status: u32, kind_flags: u32) -> Result<(), &'static str> {
+        if self.index >= RING_LINK_SLOT {
+            return Err("xHCI ring overflow");
+        }
+        let at = self.va + (self.index as u64) * TRB_BYTES;
+        dma_wr32(at, ptr as u32);
+        dma_wr32(at + 4, (ptr >> 32) as u32);
+        dma_wr32(at + 8, status);
+        dma_wr32(at + 12, kind_flags | u32::from(self.cycle));
+        self.index += 1;
+        Ok(())
+    }
 }
 
 struct Controller {
@@ -84,12 +182,11 @@ struct Controller {
     db: u64,
     max_slots: u8,
     max_ports: u8,
+    ctx_size: u64,
     dcbaa: Dma,
-    cmd: Dma,
+    cmd: Ring,
     evt: Dma,
     erst: Dma,
-    cmd_idx: usize,
-    cmd_cycle: bool,
     evt_idx: usize,
     evt_cycle: bool,
 }
@@ -118,6 +215,8 @@ impl Controller {
         if hcc & 1 == 0 {
             return Err("xHCI does not support 64-bit addresses");
         }
+        let ctx_size = if hcc & 4 != 0 { 64 } else { 32 };
+        // DBOFF and RTSOFF are byte offsets from BAR 0.
         let dboff = u64::from(rd32(mmio + 0x14));
         let rtsoff = u64::from(rd32(mmio + 0x18));
         if dboff == 0 || rtsoff == 0 {
@@ -132,12 +231,11 @@ impl Controller {
             db,
             max_slots,
             max_ports,
+            ctx_size,
             dcbaa: alloc_page()?,
-            cmd: alloc_page()?,
+            cmd: Ring::new()?,
             evt: alloc_page()?,
             erst: alloc_page()?,
-            cmd_idx: 0,
-            cmd_cycle: true,
             evt_idx: 0,
             evt_cycle: true,
         })
@@ -196,7 +294,7 @@ impl Controller {
         wr64(self.rt + 0x38, self.evt.pa);
         wr32(self.rt + 0x20, 1 << 1);
 
-        wr64(self.op + 0x18, self.cmd.pa | 1);
+        wr64(self.op + 0x18, self.cmd.dequeue_ptr());
 
         let gate = zelqa_rt::gate_create();
         if gate >= u64::MAX - 64 {
@@ -212,27 +310,6 @@ impl Controller {
             wr32(self.op + 4, USBSTS_HCE);
             return Err("xHCI reported a host controller error at start");
         }
-        Ok(())
-    }
-
-    fn push_command(&mut self, trb_type: u32, parameter: u64) -> Result<(), &'static str> {
-        if trb_type > 0x3f || self.cmd_idx >= RING_TRBS {
-            return Err("bad command TRB");
-        }
-        let at = self.cmd.va + (self.cmd_idx as u64) * TRB_BYTES;
-        dma_wr32(at, parameter as u32);
-        dma_wr32(at + 4, (parameter >> 32) as u32);
-        dma_wr32(at + 8, 0);
-        let control = (trb_type << 10) | u32::from(self.cmd_cycle);
-        dma_wr32(at + 12, control);
-        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-        self.cmd_idx += 1;
-        if self.cmd_idx == RING_TRBS {
-            self.cmd_idx = 0;
-            self.cmd_cycle = !self.cmd_cycle;
-        }
-        // Doorbell 0, target 0: new command TRBs on the command ring.
-        wr32(self.db, 0);
         Ok(())
     }
 
@@ -276,14 +353,25 @@ impl Controller {
         }
     }
 
-    fn wait_command(&mut self, what: &'static str) -> Result<u8, &'static str> {
+    /// Sends one command TRB on the command ring and waits for its completion.
+    fn command(
+        &mut self,
+        trb_type: u32,
+        parameter: u64,
+        slot: u8,
+        what: &'static str,
+    ) -> Result<u8, &'static str> {
+        self.cmd.reserve(1)?;
+        self.cmd
+            .push(parameter, 0, (trb_type << 10) | (u32::from(slot) << 24))?;
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        // Doorbell 0, target 0: new command TRBs on the command ring.
+        wr32(self.db, 0);
         let mut events = 0usize;
         loop {
-            let event = self
-                .next_event(4_000_000)?
-                .ok_or(what)?;
+            let event = self.next_event(20_000_000)?.ok_or(what)?;
             events += 1;
-            if events > 16 {
+            if events > 32 {
                 return Err(what);
             }
             let typ = (event[3] >> 10) & 0x3f;
@@ -291,13 +379,47 @@ impl Controller {
                 continue;
             }
             if typ != EVT_CMD_COMPLETION {
-                return Err("unexpected xHCI event on the command ring");
+                return Err("unexpected xHCI event while waiting for a command");
             }
             let code = (event[2] >> 24) & 0xff;
             if code != COMPLETION_SUCCESS {
-                return Err("xHCI command completion was not successful");
+                return Err(what);
             }
             return Ok((event[3] >> 24) as u8);
+        }
+    }
+
+    /// Waits for a transfer event for one slot and endpoint id.
+    fn wait_transfer(
+        &mut self,
+        slot: u8,
+        dci: u32,
+        what: &'static str,
+    ) -> Result<[u32; 4], &'static str> {
+        let mut events = 0usize;
+        loop {
+            let event = self.next_event(20_000_000)?.ok_or(what)?;
+            events += 1;
+            if events > 64 {
+                return Err(what);
+            }
+            let typ = (event[3] >> 10) & 0x3f;
+            if typ == EVT_PORT_STATUS {
+                continue;
+            }
+            if typ != EVT_TRANSFER {
+                return Err("unexpected xHCI event while waiting for a transfer");
+            }
+            let event_slot = ((event[3] >> 24) & 0xff) as u8;
+            let event_dci = (event[3] >> 16) & 0x1f;
+            if event_slot != slot || event_dci != dci {
+                continue;
+            }
+            let code = (event[2] >> 24) & 0xff;
+            if code != COMPLETION_SUCCESS && code != COMPLETION_SHORT_PACKET {
+                return Err("USB transfer did not complete successfully");
+            }
+            return Ok(event);
         }
     }
 
@@ -305,25 +427,27 @@ impl Controller {
         self.op + 0x400 + u64::from(port - 1) * 0x10
     }
 
-    /// Finds a connected port, resets it and verifies the enabled U0 link.
-    fn reset_connected_port(&mut self) -> Result<u8, &'static str> {
-        let mut port = 0u8;
-        let mut spins = 0u64;
-        'search: loop {
-            for p in 1..=self.max_ports {
-                if rd32(self.port_reg(p)) & PORTSC_CCS != 0 {
-                    port = p;
-                    break 'search;
-                }
+    /// Lists the connected ports, up to four, with their PORTSC value.
+    fn connected_ports(&self) -> ([u8; 4], [u32; 4], usize) {
+        let mut ports = [0u8; 4];
+        let mut states = [0u32; 4];
+        let mut count = 0usize;
+        for p in 1..=self.max_ports {
+            if count == ports.len() {
+                break;
             }
-            spins += 1;
-            if spins % 1024 == 0 {
-                zelqa_rt::yield_now();
-            }
-            if spins > 4_000_000 {
-                return Err("no USB device is connected to xHCI");
+            let v = rd32(self.port_reg(p));
+            if v & PORTSC_CCS != 0 {
+                ports[count] = p;
+                states[count] = v;
+                count += 1;
             }
         }
+        (ports, states, count)
+    }
+
+    /// Resets one connected port and verifies the enabled U0 link; returns its speed.
+    fn reset_port(&self, port: u8) -> Result<u8, &'static str> {
         let reg = self.port_reg(port);
         let before = rd32(reg);
         let write = (before & !(PORTSC_CHANGE | PORTSC_LWS)) | PORTSC_PR;
@@ -340,7 +464,7 @@ impl Controller {
                     if pls != 0 {
                         return Err("USB port did not reach the U0 link state");
                     }
-                    let speed = (v >> 10) & 0x0f;
+                    let speed = ((v >> 10) & 0x0f) as u8;
                     if speed == 0 {
                         return Err("USB port reported an unknown speed");
                     }
@@ -359,16 +483,340 @@ impl Controller {
             wr32(self.op + 4, USBSTS_HCE);
             return Err("host controller error after port reset");
         }
-        // Consume the port status change event(s) the reset produced.
+        Ok(((rd32(reg) >> 10) & 0x0f) as u8)
+    }
+
+    fn drain_events(&mut self, count: usize) {
         let mut drained = 0usize;
-        while drained < 8 && self.next_event(50_000)?.is_some() {
-            drained += 1;
+        while drained < count {
+            match self.next_event(50_000) {
+                Ok(Some(_)) => drained += 1,
+                _ => break,
+            }
         }
         wr32(self.op + 4, USBSTS_EINT);
-        Ok(port)
     }
 }
 
+struct Device {
+    slot: u8,
+    port: u8,
+    speed: u8,
+    ctx_size: u64,
+    in_ctx: Dma,
+    out_ctx: Dma,
+    ep0: Ring,
+    data: Dma,
+    ep0_max_packet: u16,
+}
+
+impl Device {
+    fn new(slot: u8, port: u8, speed: u8, ctx_size: u64) -> Result<Self, &'static str> {
+        Ok(Self {
+            slot,
+            port,
+            speed,
+            ctx_size,
+            in_ctx: alloc_page()?,
+            out_ctx: alloc_page()?,
+            ep0: Ring::new()?,
+            data: alloc_page()?,
+            ep0_max_packet: 8,
+        })
+    }
+
+    fn input_control(&self, drop: u32, add: u32) {
+        dma_wr32(self.in_ctx.va, drop);
+        dma_wr32(self.in_ctx.va + 4, add);
+    }
+
+    fn write_slot_context(&self, entries: u32) {
+        let base = self.in_ctx.va + self.ctx_size;
+        let dev_info = (u32::from(self.speed) << 20) | (entries << 27);
+        dma_wr32(base, dev_info);
+        dma_wr32(base + 4, u32::from(self.port) << 16);
+        dma_wr32(base + 8, 0);
+        dma_wr32(base + 12, 0);
+    }
+
+    fn write_ep0_context(&self) {
+        let base = self.in_ctx.va + 2 * self.ctx_size;
+        dma_wr32(base, 0);
+        let info2 = (3 << 1) | (4 << 3) | (u32::from(self.ep0_max_packet) << 16);
+        dma_wr32(base + 4, info2);
+        dma_wr64(base + 8, self.ep0.dequeue_ptr());
+        dma_wr32(base + 16, 8);
+    }
+}
+
+impl Controller {
+    fn address_device(&mut self, dev: &mut Device) -> Result<(), &'static str> {
+        dma_wr64(
+            self.dcbaa.va + u64::from(dev.slot) * 8,
+            dev.out_ctx.pa,
+        );
+        zero_page(dev.in_ctx.va);
+        dev.input_control(0, 0x3); // Slot Context + EP0
+        dev.write_slot_context(1);
+        dev.write_ep0_context();
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        let slot = self.command(
+            CMD_ADDRESS_DEVICE,
+            dev.in_ctx.pa,
+            dev.slot,
+            "Address Device did not complete",
+        )?;
+        if slot != dev.slot {
+            return Err("Address Device returned the wrong slot");
+        }
+        Ok(())
+    }
+
+    fn update_ep0_max_packet(&mut self, dev: &mut Device, maxp: u16) -> Result<(), &'static str> {
+        zero_page(dev.in_ctx.va);
+        dev.input_control(0, 0x3);
+        dev.write_slot_context(1);
+        dev.write_ep0_context();
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        let slot = self.command(
+            CMD_EVALUATE_CONTEXT,
+            dev.in_ctx.pa,
+            dev.slot,
+            "Evaluate Context did not complete",
+        )?;
+        if slot != dev.slot {
+            return Err("Evaluate Context returned the wrong slot");
+        }
+        Ok(())
+    }
+
+    fn configure_hid_endpoint(
+        &mut self,
+        dev: &Device,
+        ring: &Ring,
+        max_packet: u16,
+        interval: u8,
+    ) -> Result<(), &'static str> {
+        zero_page(dev.in_ctx.va);
+        dev.input_control(0, 0x1 | (1 << DCI_EP1_IN));
+        dev.write_slot_context(DCI_EP1_IN);
+        let base = dev.in_ctx.va + 4 * dev.ctx_size;
+        let ep_info = (u32::from(interval.max(1)) << 16);
+        let ep_info2 = (3 << 1) | (7 << 3) | (u32::from(max_packet) << 16);
+        dma_wr32(base, ep_info);
+        dma_wr32(base + 4, ep_info2);
+        dma_wr64(base + 8, ring.dequeue_ptr());
+        dma_wr32(base + 16, u32::from(max_packet));
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        let slot = self.command(
+            CMD_CONFIGURE_ENDPOINT,
+            dev.in_ctx.pa,
+            dev.slot,
+            "Configure Endpoint did not complete",
+        )?;
+        if slot != dev.slot {
+            return Err("Configure Endpoint returned the wrong slot");
+        }
+        Ok(())
+    }
+
+    fn control_transfer(
+        &mut self,
+        dev: &mut Device,
+        request_type: u8,
+        request: u8,
+        value: u16,
+        index: u16,
+        length: u16,
+    ) -> Result<(), &'static str> {
+        let dir_in = request_type & 0x80 != 0;
+        let setup_bytes = [
+            request_type,
+            request,
+            value as u8,
+            (value >> 8) as u8,
+            index as u8,
+            (index >> 8) as u8,
+            length as u8,
+            (length >> 8) as u8,
+        ];
+        let mut setup = 0u64;
+        for (i, b) in setup_bytes.iter().enumerate() {
+            setup |= u64::from(*b) << (8 * i);
+        }
+        let trbs = if length > 0 { 3 } else { 2 };
+        dev.ep0.reserve(trbs)?;
+        let trt = if length == 0 {
+            0
+        } else if dir_in {
+            3
+        } else {
+            2
+        };
+        dev.ep0.push(
+            setup,
+            8,
+            (TRB_SETUP << 10) | (trt << 16) | TRB_CHAIN | TRB_IDT,
+        )?;
+        if length > 0 {
+            let dir = if dir_in { TRB_DIR_IN | TRB_ISP } else { 0 };
+            dev.ep0.push(
+                dev.data.pa,
+                u32::from(length),
+                (TRB_DATA << 10) | dir | TRB_CHAIN,
+            )?;
+        }
+        // Status stage direction is opposite the data stage direction.
+        let status_dir = if length > 0 && dir_in { 0 } else { TRB_DIR_IN };
+        dev.ep0
+            .push(0, 0, (TRB_STATUS << 10) | TRB_IOC | status_dir)?;
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        wr32(self.db + u64::from(dev.slot) * 4, DCI_EP0);
+        let event = self.wait_transfer(dev.slot, DCI_EP0, "control transfer did not complete")?;
+        let code = (event[2] >> 24) & 0xff;
+        if code != COMPLETION_SUCCESS && code != COMPLETION_SHORT_PACKET {
+            return Err("control transfer failed");
+        }
+        Ok(())
+    }
+
+    fn get_descriptor(
+        &mut self,
+        dev: &mut Device,
+        desc_type: u8,
+        index: u8,
+        length: u16,
+    ) -> Result<(), &'static str> {
+        let value = (u16::from(desc_type) << 8) | u16::from(index);
+        self.control_transfer(dev, 0x80, 0x06, value, 0, length)
+    }
+}
+
+struct Hid {
+    slot: u8,
+    kind: HidKind,
+    ring: Ring,
+    data: Dma,
+    max_packet: u16,
+}
+
+impl Hid {
+    fn post(&mut self, ctl: &Controller) -> Result<(), &'static str> {
+        self.ring.reserve(1)?;
+        self.ring
+            .push(self.data.pa, u32::from(self.max_packet), (TRB_NORMAL << 10) | TRB_IOC)?;
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        wr32(ctl.db + u64::from(self.slot) * 4, DCI_EP1_IN);
+        Ok(())
+    }
+}
+
+/// Reads the device and configuration descriptors, checks for a HID boot
+/// keyboard or mouse interface, sets the configuration and boot protocol, and
+/// configures its interrupt IN endpoint.
+fn setup_hid(ctl: &mut Controller, dev: &mut Device) -> Result<Option<Hid>, &'static str> {
+    // Device descriptor, first 8 bytes at the default EP0 packet size.
+    ctl.get_descriptor(dev, 1, 0, 8)?;
+    let maxp0 = u16::from(dma_rd8(dev.data.va + 7));
+    if maxp0 == 0 || maxp0 > 64 || !maxp0.is_power_of_two() {
+        return Err("USB device reported a bad EP0 packet size");
+    }
+    if maxp0 != dev.ep0_max_packet {
+        dev.ep0_max_packet = maxp0;
+        ctl.update_ep0_max_packet(dev, maxp0)?;
+    }
+    ctl.get_descriptor(dev, 1, 0, 18)?;
+    let num_configs = dma_rd8(dev.data.va + 17);
+    if num_configs == 0 {
+        return Err("USB device has no configuration");
+    }
+
+    // Configuration descriptor header, then the full descriptor.
+    ctl.get_descriptor(dev, 2, 0, 9)?;
+    let total = u16::from_le_bytes([
+        dma_rd8(dev.data.va + 2),
+        dma_rd8(dev.data.va + 3),
+    ]);
+    if !(9..=1024).contains(&total) {
+        return Err("USB configuration descriptor length is out of range");
+    }
+    ctl.get_descriptor(dev, 2, 0, total)?;
+
+    let mut config_value = 0u8;
+    let mut interface = 0u8;
+    let mut pending: Option<HidKind> = None;
+    let mut found: Option<(HidKind, u8, u8, u16, u8)> = None;
+    let mut off = 0usize;
+    while off + 2 <= usize::from(total) {
+        let len = usize::from(dma_rd8(dev.data.va + off as u64));
+        let dtype = dma_rd8(dev.data.va + off as u64 + 1);
+        if len < 2 || off + len > usize::from(total) {
+            return Err("USB configuration descriptor is malformed");
+        }
+        let at = dev.data.va + off as u64;
+        match dtype {
+            2 if len >= 9 => {
+                config_value = dma_rd8(at + 5);
+            }
+            4 if len >= 9 => {
+                interface = dma_rd8(at + 2);
+                let class = dma_rd8(at + 5);
+                let subclass = dma_rd8(at + 6);
+                let protocol = dma_rd8(at + 7);
+                pending = if class == 3 && subclass == 1 {
+                    match protocol {
+                        1 => Some(HidKind::Keyboard),
+                        2 => Some(HidKind::Mouse),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+            }
+            5 if len >= 7 => {
+                if let Some(kind) = pending {
+                    let addr = dma_rd8(at + 2);
+                    let attrs = dma_rd8(at + 3);
+                    if addr == 0x81 && attrs & 3 == 3 && found.is_none() {
+                        let maxp = u16::from_le_bytes([
+                            dma_rd8(at + 4),
+                            dma_rd8(at + 5),
+                        ]) & 0x07ff;
+                        let interval = dma_rd8(at + 6);
+                        if maxp == 0 || maxp > 64 {
+                            return Err("USB HID endpoint packet size is out of range");
+                        }
+                        found = Some((kind, interface, addr, maxp, interval));
+                    }
+                }
+            }
+            _ => {}
+        }
+        off += len;
+    }
+    let Some((kind, interface, _endpoint, max_packet, interval)) = found else {
+        return Ok(None);
+    };
+    if config_value == 0 {
+        return Err("USB configuration has no configuration value");
+    }
+    // SET_CONFIGURATION (host to device, standard, device recipient).
+    ctl.control_transfer(dev, 0x00, 0x09, u16::from(config_value), 0, 0)?;
+    // SET_PROTOCOL (host to interface, class, interface recipient) = boot protocol.
+    ctl.control_transfer(dev, 0x21, 0x0b, 0, u16::from(interface), 0)?;
+    let ring = Ring::new()?;
+    ctl.configure_hid_endpoint(dev, &ring, max_packet, interval)?;
+    Ok(Some(Hid {
+        slot: dev.slot,
+        kind,
+        ring,
+        data: Dma {
+            va: dev.data.va,
+            pa: dev.data.pa,
+        },
+        max_packet,
+    }))
+}
 
 fn say_field(prefix: &str, value: u8) {
     let mut buf = [0u8; 64];
@@ -392,6 +840,10 @@ fn say_field(prefix: &str, value: u8) {
     let _ = zelqa_rt::write(&buf[..at]);
 }
 
+fn key_in(list: &[u8], usage: u8) -> bool {
+    list.iter().any(|&k| k == usage)
+}
+
 fn run(handle: u64) -> Result<(), &'static str> {
     let mmio = zelqa_rt::dev_mmio(handle, 0);
     if mmio >= u64::MAX - 64 {
@@ -401,18 +853,138 @@ fn run(handle: u64) -> Result<(), &'static str> {
     ctl.reset()?;
     ctl.start(handle)?;
 
-    ctl.push_command(CMD_ENABLE_SLOT, 0)?;
-    let slot = ctl.wait_command("Enable Slot did not complete")?;
-    if slot == 0 || slot > ctl.max_slots {
-        return Err("Enable Slot returned an invalid slot id");
+    // Core bring-up proved by the xhci test: Enable Slot, No Op and port reset.
+    let first_slot = match ctl.command(CMD_ENABLE_SLOT, 0, 0, "Enable Slot did not complete") {
+        Ok(s) if s != 0 && s <= ctl.max_slots => s,
+        Ok(_) => return Err("Enable Slot returned an invalid slot id"),
+        Err(why) => return Err(why),
+    };
+    ctl.command(CMD_NOOP, 0, 0, "No Op command did not complete")?;
+    let (ports, _states, count) = ctl.connected_ports();
+    if count == 0 {
+        return Err("no USB device is connected to xHCI");
     }
-    ctl.push_command(CMD_NOOP, 0)?;
-    let _ = ctl.wait_command("No Op command did not complete")?;
+    let mut speeds = [0u8; 4];
+    for i in 0..count {
+        speeds[i] = ctl.reset_port(ports[i])?;
+    }
+    ctl.drain_events(8);
+    say_field("xhci: slot ", first_slot);
+    say_field("xhci: port ", ports[0]);
+    zelqa_rt::say("xhci-ok\n");
 
-    let port = ctl.reset_connected_port()?;
-    say_field("xhci: slot ", slot);
-    say_field("xhci: port ", port);
-    Ok(())
+    // M17 T4: address every connected device and configure HID devices.
+    let mut keyboard: Option<Hid> = None;
+    let mut mouse: Option<Hid> = None;
+    for i in 0..count {
+        let slot = if i == 0 {
+            first_slot
+        } else {
+            match ctl.command(CMD_ENABLE_SLOT, 0, 0, "Enable Slot did not complete") {
+                Ok(s) if s != 0 && s <= ctl.max_slots => s,
+                _ => continue,
+            }
+        };
+        let mut dev = Device::new(slot, ports[i], speeds[i], ctl.ctx_size)?;
+        ctl.address_device(&mut dev)?;
+        if let Some(hid) = setup_hid(&mut ctl, &mut dev)? {
+            match hid.kind {
+                HidKind::Keyboard if keyboard.is_none() => keyboard = Some(hid),
+                HidKind::Mouse if mouse.is_none() => mouse = Some(hid),
+                _ => {}
+            }
+        }
+    }
+    let (Some(mut keyboard), Some(mut mouse)) = (keyboard, mouse) else {
+        loop {
+            zelqa_rt::yield_now();
+        }
+    };
+    keyboard.post(&ctl)?;
+    mouse.post(&ctl)?;
+    zelqa_rt::say("xhci-hid-ready\n");
+
+    let mut keys = zelqa_input::Keyboard::new(zelqa_input::Layout::Norwegian);
+    let expected = ['a', 'ø', 'æ', 'å', 'Æ'];
+    let mut matched = 0usize;
+    let mut prev_mods = 0u8;
+    let mut prev_keys = [0u8; 6];
+    let mut mouse_dx = 0i32;
+    loop {
+        let Some(event) = ctl.next_event(4_000_000)? else {
+            continue;
+        };
+        let typ = (event[3] >> 10) & 0x3f;
+        if typ != EVT_TRANSFER {
+            continue;
+        }
+        let code = (event[2] >> 24) & 0xff;
+        if code != COMPLETION_SUCCESS && code != COMPLETION_SHORT_PACKET {
+            return Err("HID interrupt transfer failed");
+        }
+        let slot = ((event[3] >> 24) & 0xff) as u8;
+        let dci = (event[3] >> 16) & 0x1f;
+        if dci != DCI_EP1_IN {
+            continue;
+        }
+        if slot == keyboard.slot {
+            let mods = dma_rd8(keyboard.data.va);
+            for bit in 0..8u8 {
+                let old = prev_mods & (1 << bit) != 0;
+                let now = mods & (1 << bit) != 0;
+                if old != now
+                    && let Some(key_code) = zelqa_input::hid::evdev_key(0xe0 + bit)
+                {
+                    let kind = if now {
+                        zelqa_input::EventKind::Press
+                    } else {
+                        zelqa_input::EventKind::Release
+                    };
+                    keys.handle(key_code, kind);
+                }
+            }
+            let mut now_keys = [0u8; 6];
+            for (i, slot_ref) in now_keys.iter_mut().enumerate() {
+                *slot_ref = dma_rd8(keyboard.data.va + 2 + i as u64);
+            }
+            for &usage in &now_keys {
+                if usage == 0 || key_in(&prev_keys, usage) {
+                    continue;
+                }
+                if let Some(key_code) = zelqa_input::hid::evdev_key(usage)
+                    && let Some(zelqa_input::KeyOut::Char(c)) =
+                        keys.handle(key_code, zelqa_input::EventKind::Press)
+                    && matched < expected.len()
+                    && c == expected[matched]
+                {
+                    matched += 1;
+                }
+            }
+            for &usage in &prev_keys {
+                if usage == 0 || key_in(&now_keys, usage) {
+                    continue;
+                }
+                if let Some(key_code) = zelqa_input::hid::evdev_key(usage) {
+                    keys.handle(key_code, zelqa_input::EventKind::Release);
+                }
+            }
+            prev_mods = mods;
+            prev_keys = now_keys;
+            keyboard.post(&ctl)?;
+        } else if slot == mouse.slot {
+            let dx = dma_rd8(mouse.data.va + 1) as i8;
+            mouse_dx += i32::from(dx);
+            mouse.post(&ctl)?;
+        } else {
+            continue;
+        }
+        if matched == expected.len() && mouse_dx == 17 {
+            zelqa_rt::say("xhci-hid-ok\n");
+            loop {
+                zelqa_rt::yield_now();
+            }
+        }
+    }
 }
 
 fn report_bad(why: &str) -> ! {
@@ -449,12 +1021,9 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
             report_bad("could not open the xHCI device");
         }
         match run(handle) {
-            Ok(()) => {
-                zelqa_rt::say("xhci-ok\n");
-                loop {
-                    zelqa_rt::yield_now();
-                }
-            }
+            Ok(()) => loop {
+                zelqa_rt::yield_now();
+            },
             Err(why) => {
                 zelqa_rt::close(handle);
                 report_bad(why);

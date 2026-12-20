@@ -2407,6 +2407,14 @@ pub fn test_xhci() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M17 T4: the xHCI driver receives HID keyboard and mouse reports from QMP.
+pub fn test_xhci_hid() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_xhci_hid()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// M15 T5: the installer formats an A/B disk and writes an update.
 pub fn test_install() -> Result<(), &'static str> {
     init()?;

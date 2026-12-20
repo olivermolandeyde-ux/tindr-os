@@ -170,7 +170,7 @@ pub fn run_test(
     // On a timeout, record where each vCPU is, so a hang can be diagnosed from the log alone
     // (this is how the aarch64 TCG lost-wake-up hang was found, D16).
     let mut on_timeout = || launch.qmp.as_deref().and_then(vcpu_state);
-    let input_qmp = if name == "driver-input" {
+    let input_qmp = if name == "driver-input" || name == "xhci-hid" {
         launch.qmp.clone()
     } else {
         None
@@ -465,7 +465,8 @@ pub fn run_command(
                     for line in dec.feed(&buf[..n]) {
                         if let Some(qmp) = input_qmp.as_deref()
                             && !injected
-                            && line.contains("driver-input-ready")
+                            && (line.contains("driver-input-ready")
+                                || line.contains("xhci-hid-ready"))
                         {
                             injected = true;
                             inject_input(qmp);
