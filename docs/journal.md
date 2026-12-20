@@ -1243,3 +1243,12 @@
 - Etter rettingen: `tickless` 3×3 ganger på begge arkitekturer PASS,
   `futex`/`smp-stress` PASS på begge, og `timer`, `idle`, `smp`, `weaves` PASS
   på begge; `cargo xtask check` = `check: OK`. Ny full suite startet.
+
+## 2026-12-20 M16 full suite grønn
+- Full suite på endelig kode (`32d5428` + dokumentcommit), sekvensielt med
+  `ZELQA_ACCEL=tcg`: `cargo xtask test x86` = `all 85 QEMU test runs passed`
+  (exit 0, 0 FAIL, logg `/tmp/full-x86-m16.log`) og `cargo xtask test arm` =
+  `all 87 QEMU test runs passed` (exit 0, 0 FAIL, logg
+  `/tmp/full-arm-m16.log`). Begge dekker alle M0–M15-testene og de nye
+  M16-testene. `docs/reports/m16.md` har fått fullsuite-resultatene; STATE,
+  rapport og journal er oppdatert. Neste: uavhengig vurdering av T1–T10.
