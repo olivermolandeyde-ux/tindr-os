@@ -16,6 +16,7 @@ members = [
     "crates/zelqa-desktop",
     "crates/zelqa-png",
     "crates/zelqa-audio",
+    "crates/zelqa-jpeg",
     "crates/zelqa-fdt",
     "crates/zelqa-frames",
     "crates/zelqa-heap",
@@ -42,7 +43,7 @@ members = [
     "xtask",
 ]
 # Host-buildable members. UEFI-only crates are built by `cargo xtask` with an explicit --target.
-default-members = ["crates/zelqa-efi", "crates/zelqa-elf", "crates/zelqa-bootinfo", "crates/zelqa-acpi", "crates/zelqa-aml", "crates/zelqa-design", "crates/zelqa-font", "crates/zelqa-gfx", "crates/zelqa-input", "crates/zelqa-ui", "crates/zelqa-desktop", "crates/zelqa-png", "crates/zelqa-audio", "crates/zelqa-fdt", "crates/zelqa-frames", "crates/zelqa-heap", "crates/zelqa-paging", "crates/zelqa-sched", "crates/zelqa-ledger", "crates/zelqa-gate", "crates/zelqa-registry", "crates/zelqa-initrd", "crates/zelqa-manifest", "crates/zelqa-package", "crates/zelqa-rng", "crates/zelqa-update", "crates/zelqa-alloc", "crates/zelqa-pci", "crates/zelqa-virtio", "crates/zelqa-fs", "crates/zelqa-search", "xtask"]
+default-members = ["crates/zelqa-efi", "crates/zelqa-elf", "crates/zelqa-bootinfo", "crates/zelqa-acpi", "crates/zelqa-aml", "crates/zelqa-design", "crates/zelqa-font", "crates/zelqa-gfx", "crates/zelqa-input", "crates/zelqa-ui", "crates/zelqa-desktop", "crates/zelqa-png", "crates/zelqa-audio", "crates/zelqa-jpeg", "crates/zelqa-fdt", "crates/zelqa-frames", "crates/zelqa-heap", "crates/zelqa-paging", "crates/zelqa-sched", "crates/zelqa-ledger", "crates/zelqa-gate", "crates/zelqa-registry", "crates/zelqa-initrd", "crates/zelqa-manifest", "crates/zelqa-package", "crates/zelqa-rng", "crates/zelqa-update", "crates/zelqa-alloc", "crates/zelqa-pci", "crates/zelqa-virtio", "crates/zelqa-fs", "crates/zelqa-search", "xtask"]
 
 [workspace.package]
 version = "0.0.1"

@@ -1651,3 +1651,24 @@
   chunks og padding, skriver-validering, alle 14 feilvarianter og 5 000
   fuzz-tilfeller) er grønne: `cargo test -p zelqa-audio` 12/12; clippy uten
   advarsler. T2 er krysset av; neste er T3 JPEG-dekoder.
+
+## 2026-12-20 M18 T3 JPEG-dekoder
+- Ny `no_std`-kasse `crates/zelqa-jpeg`: baseline sekvensiell JPEG (SOF0)
+  med DQT (8-bit), kanoniske DC/AC Huffman-tabeller med overfull-sjekk,
+  DRI/RSTm-restart, byte-stuffing, én interleaved scan, 8-bit grå og YCbCr
+  4:4:4/4:2:2/4:2:0. Heltalls-IDCT i to separable pass (Q13-kosinusbasis,
+  64-bits akkumulering), nærmeste-oppsampling og heltalls YCbCr->RGB.
+  Progressive/aritmetiske frames, 12-bit presisjon, 16-bit DQT, fler-scan og
+  ugyldige samplingsfaktorer avvises med navngitte feil. Grenser: 4096 px per
+  side og 4 194 304 piksler. Ingen `unsafe`.
+- Førstepartsfixturene `assets/jpeg/zelqa-{demo,gray,full}.jpg` med PPM-referanser
+  er bygget av `assets/jpeg/build.py` (Python-stdlib, egen FDCT/quant/Huffman/
+  stuffing-koder): demo 64x48 4:2:0 med flate felt, gray 37x23 med delvise
+  kant-MCU-er og DRI=2, full 32x24 4:4:4 med fargefelt. Ført i
+  `docs/third-party.md`.
+- Sju host-tester er grønne (`cargo test -p zelqa-jpeg` 7/7): demo mot PPM
+  (maks feil 12, snitt 1,78), gray med restart (maks 2, snitt 0,25), full
+  4:4:4 (maks 10, snitt 1,28), sjekksum-determinisme, alle feilvarianter,
+  APP/COM/fill-bytes og 4 500 fuzz-tilfeller. Clippy uten advarsler. Kassen
+  er lagt i workspace og `HOST_PACKAGES`. T3 er krysset av; neste er T4
+  HD Audio-driveren som strømtjener.

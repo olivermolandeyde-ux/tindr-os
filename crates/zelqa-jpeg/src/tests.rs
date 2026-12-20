@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Host tests for the baseline JPEG decoder against first-party fixtures.
+
+extern crate alloc;
+
+use alloc::borrow::ToOwned;
+use alloc::vec;
+use alloc::vec::Vec;
+
+use super::*;
+
+const DEMO_JPG: &[u8] = include_bytes!("../../../assets/jpeg/zelqa-demo.jpg");
+const DEMO_PPM: &[u8] = include_bytes!("../../../assets/jpeg/zelqa-demo.ppm");
+const GRAY_JPG: &[u8] = include_bytes!("../../../assets/jpeg/zelqa-gray.jpg");
+const GRAY_PPM: &[u8] = include_bytes!("../../../assets/jpeg/zelqa-gray.ppm");
+const FULL_JPG: &[u8] = include_bytes!("../../../assets/jpeg/zelqa-full.jpg");
+const FULL_PPM: &[u8] = include_bytes!("../../../assets/jpeg/zelqa-full.ppm");
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        self.0 >> 11
+    }
+}
+
+/// Parses the P6 PPM references written by `assets/jpeg/build.py`.
+fn parse_ppm(data: &[u8]) -> (u32, u32, Vec<Rgb>) {
+    assert_eq!(&data[..3], b"P6\n");
+    let mut at = 3usize;
+    let mut tokens = Vec::new();
+    while tokens.len() < 3 {
+        let start = at;
+        while data[at] != b'\n' && data[at] != b' ' {
+            at += 1;
+        }
+        tokens.push(core::str::from_utf8(&data[start..at]).unwrap().to_owned());
+        at += 1;
+    }
+    assert_eq!(tokens[2], "255");
+    let w: u32 = tokens[0].parse().unwrap();
+    let h: u32 = tokens[1].parse().unwrap();
+    let body = &data[at..];
+    assert_eq!(body.len(), (w * h * 3) as usize);
+    let pixels = body
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|p| Rgb {
+            r: p[0],
+            g: p[1],
+            b: p[2],
+        })
+        .collect();
+    (w, h, pixels)
+}
+
+/// Compares a decode with its PPM reference and returns (max, mean) absolute
+/// error per channel.
+fn compare(image: &Image, ppm: &[u8]) -> (i32, f64) {
+    let (w, h, pixels) = parse_ppm(ppm);
+    assert_eq!(image.width, w);
+    assert_eq!(image.height, h);
+    assert_eq!(image.pixels.len(), pixels.len());
+    let mut max = 0i32;
+    let mut sum = 0u64;
+    for (got, want) in image.pixels.iter().zip(pixels.iter()) {
+        for (a, b) in [(got.r, want.r), (got.g, want.g), (got.b, want.b)] {
+            let diff = (i32::from(a) - i32::from(b)).abs();
+            max = max.max(diff);
+            sum += diff as u64;
+        }
+    }
+    (max, sum as f64 / (pixels.len() * 3) as f64)
+}
+
+#[test]
+fn demo_four_two_zero_matches_reference() {
+    let image = decode(DEMO_JPG).unwrap();
+    assert_eq!((image.width, image.height), (64, 48));
+    let (max, mean) = compare(&image, DEMO_PPM);
+    std::eprintln!("demo: max {max} mean {mean:.3}");
+    assert!(max <= 20, "demo max error {max}");
+    assert!(mean <= 3.0, "demo mean error {mean}");
+    // Flat white patch interior survives subsampling and quantisation.
+    let white = image.pixel(24, 20).unwrap();
+    for (got, want) in [(white.r, 245), (white.g, 245), (white.b, 245)] {
+        assert!(
+            (i32::from(got) - want).abs() <= 6,
+            "white patch {got} != {want}"
+        );
+    }
+    let black = image.pixel(48, 36).unwrap();
+    for got in [black.r, black.g, black.b] {
+        assert!(got <= 32, "black patch {got}");
+    }
+    let red = image.pixel(8, 44).unwrap();
+    assert!(red.r > 190 && red.g < 80 && red.b < 70, "red strip {red:?}");
+    let green = image.pixel(55, 3).unwrap();
+    assert!(
+        green.g > 120 && green.r < 80 && green.b < 100,
+        "green strip {green:?}"
+    );
+    assert_eq!(image.pixel(64, 0), None);
+    assert_eq!(image.pixel(0, 48), None);
+}
+
+#[test]
+fn grayscale_with_restarts_matches_reference() {
+    let image = decode(GRAY_JPG).unwrap();
+    assert_eq!((image.width, image.height), (37, 23));
+    let (max, mean) = compare(&image, GRAY_PPM);
+    std::eprintln!("gray: max {max} mean {mean:.3}");
+    assert!(max <= 6, "gray max error {max}");
+    assert!(mean <= 1.5, "gray mean error {mean}");
+    // Every grayscale pixel has equal channels.
+    for pixel in &image.pixels {
+        assert!(pixel.r == pixel.g && pixel.g == pixel.b);
+    }
+}
+
+#[test]
+fn four_four_four_matches_reference() {
+    let image = decode(FULL_JPG).unwrap();
+    assert_eq!((image.width, image.height), (32, 24));
+    let (max, mean) = compare(&image, FULL_PPM);
+    std::eprintln!("full: max {max} mean {mean:.3}");
+    assert!(max <= 16, "full max error {max}");
+    assert!(mean <= 2.5, "full mean error {mean}");
+}
+
+#[test]
+fn checksum_is_deterministic_and_sensitive() {
+    let a = decode(DEMO_JPG).unwrap();
+    let b = decode(DEMO_JPG).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a.checksum(), b.checksum());
+    assert_ne!(a.checksum(), 0);
+    let mut altered = a.clone();
+    altered.pixels[0].r ^= 1;
+    assert_ne!(a.checksum(), altered.checksum());
+    let gray = decode(GRAY_JPG).unwrap();
+    assert_ne!(gray.checksum(), FULL_JPG.len() as u32);
+}
+
+/// Finds the first occurrence of a marker code (`0xFF, code`) at or after `from`.
+fn find_marker(data: &[u8], code: u8, from: usize) -> usize {
+    let mut i = from;
+    while i + 1 < data.len() {
+        if data[i] == 0xff && data[i + 1] == code {
+            return i;
+        }
+        i += 1;
+    }
+    panic!("marker {code:#04x} not found");
+}
+
+/// Start of the entropy-coded payload after the SOS header.
+fn entropy_start(data: &[u8]) -> usize {
+    let sos = find_marker(data, 0xda, 2);
+    let len = usize::from(u16::from_be_bytes([data[sos + 2], data[sos + 3]]));
+    sos + 2 + len
+}
+
+#[test]
+fn malformed_streams_are_rejected_with_named_errors() {
+    assert_eq!(decode(&[]).unwrap_err(), Error::MissingSoi);
+    assert_eq!(decode(&[0xff, 0xd8]).unwrap_err(), Error::Truncated);
+    let mut bad = DEMO_JPG.to_vec();
+    bad[0] = 0;
+    assert_eq!(decode(&bad).unwrap_err(), Error::MissingSoi);
+    let mut bad = DEMO_JPG.to_vec();
+    bad[2] = 0x12;
+    assert_eq!(decode(&bad).unwrap_err(), Error::BadMarker);
+    // Unknown marker code.
+    let mut bad = DEMO_JPG.to_vec();
+    bad[3] = 0x02;
+    assert_eq!(decode(&bad).unwrap_err(), Error::BadMarker);
+    // Truncated in the middle of a segment or entropy stream.
+    assert_eq!(
+        decode(&DEMO_JPG[..DEMO_JPG.len() / 2]).unwrap_err(),
+        Error::Truncated
+    );
+    assert_eq!(
+        decode(&DEMO_JPG[..DEMO_JPG.len() - 1]).unwrap_err(),
+        Error::Truncated
+    );
+    // Segment length below two.
+    let mut bad = DEMO_JPG.to_vec();
+    bad[4] = 0;
+    bad[5] = 1;
+    assert_eq!(decode(&bad).unwrap_err(), Error::BadMarker);
+
+    // Progressive (SOF2) and arithmetic (SOF9) frames are refused.
+    let sof = find_marker(DEMO_JPG, 0xc0, 2);
+    for marker in [0xc1u8, 0xc2, 0xc3, 0xc9, 0xca] {
+        let mut bad = DEMO_JPG.to_vec();
+        bad[sof + 1] = marker;
+        assert_eq!(decode(&bad).unwrap_err(), Error::UnsupportedFrame);
+    }
+    // 12-bit precision.
+    let mut bad = DEMO_JPG.to_vec();
+    bad[sof + 4] = 12;
+    assert_eq!(decode(&bad).unwrap_err(), Error::UnsupportedPrecision);
+    // Zero width, four components, bad sampling and chroma denser than luma.
+    let mut bad = DEMO_JPG.to_vec();
+    bad[sof + 7] = 0;
+    bad[sof + 8] = 0;
+    assert_eq!(decode(&bad).unwrap_err(), Error::BadFrame);
+    let mut bad = DEMO_JPG.to_vec();
+    bad[sof + 9] = 4;
+    assert_eq!(decode(&bad).unwrap_err(), Error::BadFrame);
+    let mut bad = DEMO_JPG.to_vec();
+    bad[sof + 11] = 0x31;
+    assert_eq!(decode(&bad).unwrap_err(), Error::BadFrame);
+    let mut bad = DEMO_JPG.to_vec();
+    bad[sof + 11] = 0x11;
+    bad[sof + 14] = 0x22;
+    assert_eq!(decode(&bad).unwrap_err(), Error::BadFrame);
+    // Duplicate component ids.
+    let sof_full = find_marker(FULL_JPG, 0xc0, 2);
+    let mut bad = FULL_JPG.to_vec();
+    bad[sof_full + 13] = bad[sof_full + 10];
+    assert_eq!(decode(&bad).unwrap_err(), Error::BadFrame);
+    // Image over the limit.
+    let mut bad = DEMO_JPG.to_vec();
+    bad[sof + 5] = 0x10;
+    bad[sof + 6] = 0x01;
+    bad[sof + 7] = 0x10;
+    bad[sof + 8] = 0x01;
+    assert_eq!(decode(&bad).unwrap_err(), Error::TooLarge);
+
+    // 16-bit quantisation table precision is not baseline.
+    let dqt = find_marker(DEMO_JPG, 0xdb, 2);
+    let mut bad = DEMO_JPG.to_vec();
+    bad[dqt + 4] = 0x10;
+    assert_eq!(decode(&bad).unwrap_err(), Error::BadQuantTable);
+    // Missing quant table referenced by the frame.
+    let mut bad = DEMO_JPG.to_vec();
+    bad[sof + 12] = 3;
+    assert_eq!(decode(&bad).unwrap_err(), Error::MissingTable);
+
+    // Bad Huffman table id and an over-subscribed table.
+    let dht = find_marker(DEMO_JPG, 0xc4, 2);
+    let mut bad = DEMO_JPG.to_vec();
+    bad[dht + 4] = 0x04;
+    assert_eq!(decode(&bad).unwrap_err(), Error::BadHuffmanTable);
+    // Over-subscribed table: insert a DHT with two codes of length 1.
+    let mut over = Vec::new();
+    over.extend_from_slice(&DEMO_JPG[..2]);
+    over.extend_from_slice(&[0xff, 0xc4, 0x00, 20, 0x00]);
+    over.extend_from_slice(&[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    over.extend_from_slice(&[0x00, 0x01]);
+    over.extend_from_slice(&DEMO_JPG[2..]);
+    assert_eq!(decode(&over).unwrap_err(), Error::BadHuffmanTable);
+
+    // Scan errors.
+    let sos = find_marker(DEMO_JPG, 0xda, 2);
+    let mut bad = DEMO_JPG.to_vec();
+    bad[sos + 4] = 1;
+    assert_eq!(decode(&bad).unwrap_err(), Error::BadScan);
+    let mut bad = DEMO_JPG.to_vec();
+    bad[sos + 5] = 9;
+    assert_eq!(decode(&bad).unwrap_err(), Error::UnknownComponent);
+    let mut bad = DEMO_JPG.to_vec();
+    bad[sos + 8] = 0x33;
+    assert_eq!(decode(&bad).unwrap_err(), Error::MissingTable);
+    // Spectral selection outside baseline interleaved (Ss != 0).
+    let mut bad = DEMO_JPG.to_vec();
+    let tail = sos + 2 + usize::from(u16::from_be_bytes([DEMO_JPG[sos + 2], DEMO_JPG[sos + 3]]));
+    bad[tail - 3] = 1;
+    assert_eq!(decode(&bad).unwrap_err(), Error::UnsupportedScan);
+
+    // A marker inside the entropy-coded data where a stuffed byte is required.
+    let start = entropy_start(DEMO_JPG);
+    let mut bad = DEMO_JPG.to_vec();
+    bad[start] = 0xff;
+    bad[start + 1] = 0xc0;
+    assert_eq!(decode(&bad).unwrap_err(), Error::BadEntropy);
+
+    // A wrong restart marker in the grayscale fixture (DRI = 2).
+    let gray_start = entropy_start(GRAY_JPG);
+    let mut rst = None;
+    for i in gray_start..GRAY_JPG.len() - 1 {
+        if GRAY_JPG[i] == 0xff && (0xd0..=0xd7).contains(&GRAY_JPG[i + 1]) {
+            rst = Some(i);
+            break;
+        }
+    }
+    let rst = rst.expect("grayscale fixture must contain a restart marker");
+    let mut bad = GRAY_JPG.to_vec();
+    bad[rst + 1] = 0xd0 + ((GRAY_JPG[rst + 1] - 0xd0 + 1) & 7);
+    assert_eq!(decode(&bad).unwrap_err(), Error::BadRestart);
+    // Removing the restart marker makes the scan fail on the raw bytes.
+    let mut bad = GRAY_JPG.to_vec();
+    bad[rst] = 0x00;
+    bad[rst + 1] = 0x00;
+    assert!(decode(&bad).is_err());
+
+    // Wrong frame markers after SOI (EOI without a scan, second SOI).
+    assert_eq!(
+        decode(&[0xff, 0xd8, 0xff, 0xd9]).unwrap_err(),
+        Error::BadMarker
+    );
+    assert_eq!(
+        decode(&[0xff, 0xd8, 0xff, 0xd8]).unwrap_err(),
+        Error::BadMarker
+    );
+
+    // Every error variant has a message.
+    for err in [
+        Error::Truncated,
+        Error::BadMarker,
+        Error::MissingSoi,
+        Error::UnsupportedFrame,
+        Error::UnsupportedPrecision,
+        Error::BadFrame,
+        Error::TooLarge,
+        Error::BadQuantTable,
+        Error::BadHuffmanTable,
+        Error::BadScan,
+        Error::UnsupportedScan,
+        Error::UnknownComponent,
+        Error::MissingTable,
+        Error::BadEntropy,
+        Error::BadRestart,
+    ] {
+        assert!(!alloc::format!("{err}").is_empty());
+    }
+}
+
+#[test]
+fn trailing_markers_and_application_segments_are_accepted() {
+    // Insert an APP0 and a COM segment after SOI and before EOI; the decoder
+    // must skip them both.
+    let mut file = Vec::new();
+    file.extend_from_slice(&DEMO_JPG[..2]);
+    file.extend_from_slice(&[0xff, 0xe0, 0x00, 0x06, b'J', b'F', b'I', b'F']);
+    file.extend_from_slice(&[0xff, 0xfe, 0x00, 0x04, b'h', b'i']);
+    file.extend_from_slice(&DEMO_JPG[2..]);
+    let a = decode(DEMO_JPG).unwrap();
+    let b = decode(&file).unwrap();
+    assert_eq!(a, b);
+    // Extra 0xFF fill bytes before a marker are legal.
+    let mut filled = Vec::new();
+    filled.extend_from_slice(&DEMO_JPG[..2]);
+    filled.extend_from_slice(&[0xff, 0xff, 0xff]);
+    filled.extend_from_slice(&DEMO_JPG[2..]);
+    assert_eq!(decode(&filled).unwrap(), a);
+}
+
+#[test]
+fn decoder_fuzz_never_panics() {
+    let mut rng = Rng(0xfeed_face_dead_beef);
+    let fixtures: [&[u8]; 3] = [DEMO_JPG, GRAY_JPG, FULL_JPG];
+    for round in 0..3000 {
+        let base = fixtures[round % fixtures.len()];
+        let mut file = base.to_vec();
+        let edits = 1 + (rng.next() % 4) as usize;
+        for _ in 0..edits {
+            let at = (rng.next() as usize) % file.len();
+            file[at] = (rng.next() & 0xff) as u8;
+        }
+        if let Ok(image) = decode(&file) {
+            assert_eq!(image.pixels.len(), (image.width * image.height) as usize);
+        }
+    }
+    for round in 0..1500 {
+        let len = (rng.next() % 200) as usize;
+        let mut file = vec![0u8; len];
+        for byte in &mut file {
+            *byte = (rng.next() & 0xff) as u8;
+        }
+        if file.len() >= 2 && round % 2 == 0 {
+            file[0] = 0xff;
+            file[1] = 0xd8;
+        }
+        if let Ok(image) = decode(&file) {
+            assert!(image.width <= MAX_DIMENSION && image.height <= MAX_DIMENSION);
+            assert_eq!(image.pixels.len(), (image.width * image.height) as usize);
+        }
+    }
+}

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-jpeg"
+description = "Defensive baseline JPEG decoder with integer IDCT and 4:4:4/4:2:0/grayscale support (no_std)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
