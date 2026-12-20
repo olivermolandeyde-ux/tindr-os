@@ -1494,10 +1494,10 @@
 ## 2026-12-20 M17 T9 HD Audio
 - Ny driver `userland/hda/main.rs` matchet til QEMU `intel-hda`
   (`8086:2668`): BAR 0 MMIO, IRQ-Gate via `SYS_DEV_IRQ`, kontroller-reset med
-  GCTL.CRST og kodekod-deteksjon via STATESTS. CORB/RIRB settes opp med største
+  GCTL.CRST og kodek-deteksjon via STATESTS. CORB/RIRB settes opp med største
   ringeringsstørrelse kontrolleren oppgir (256 oppføringer hos QEMU), CORB i en
   DMA-side og RIRB ved offset 2 KiB. RIRBCTL har både DMA- og IRQ-Enable fordi
-  QEMU bare slipper neste CORB-kommando når RIRBSTS.RINTFL kløres; driveren
+  QEMU bare slipper neste CORB-kommando når RIRBSTS.RINTFL nullstilles; driveren
   klarerer biten etter hver mottatt respons.
 - Kodek-oppslaget leser rotnodens funksjonsgrupper (nodeantall i bits 7:0,
   startnode i bits 23:16), finner audio function group, og går gjennom alle
@@ -1518,3 +1518,35 @@
 - `cargo xtask test x86 hda` PASS (16,33 s) og `arm hda` PASS (20,29 s);
   `cargo xtask check` = `check: OK`. T9 krysset av i `docs/milestones/m17.md`.
 - Neste: M17 T10 oppstartsbilder og sjekkliste.
+
+## 2026-12-20 M17 T10 oppstartsbilder og sjekkliste
+- `xtask/src/image.rs` har fått GPT-byggeren `gpt_disk_bytes` og
+  størrelsesfunksjonen `gpt_image_len`: protective MBR (type 0xEE), primær
+  GPT-header med CRC32, 128 partisjonsinnføringer med EFI System GUID og
+  navnet «ZELQA ESP», primær og backup av innføringstabellen, backup-header
+  med CRC32 og ESP-innholdet kopiert inn i partisjon 1 fra LBA 2048.
+  `vmdk_descriptor` lager en `monolithicFlat`-beskrivelse som peker på
+  raw-bildet. Host-tester dekker MBR, begge headere, CRC-er, GUID-er,
+  partisjonsgrenser, kopiert ESP og VMDK-extent, og avviser ESP-bilder som
+  ikke er hele sektorer.
+- `cargo xtask image` lager nå i tillegg `build/zelqa-hp-pc-x86_64.img`,
+  `build/zelqa-vmware-fusion-aarch64.img` og
+  `build/zelqa-vmware-fusion-aarch64.vmdk` (352 byte). Begge bildene er
+  68 174 336 byte; total systembildemengde per arkitektur er 202 396 760
+  byte (x86-64) og 202 397 112 byte (AArch64), under grensen på 300 MiB.
+- Nye QEMU-tester i `xtask`: `hp-pc-boot` (bare x86-64) starter GPT-bildet
+  gjennom OVMF og `vmware-fusion-boot` (bare AArch64) starter GPT-bildet via
+  VMDK-beskrivelsen gjennom AAVMF, med en blank raw-disk som første disk.
+  Begge sjekker oppstartslinjen `ZELQA is up; memory is online; starting
+  Hearth.` og at skjermen er en ekte oppstartsskjerm (skjermsjekk, ikke
+  gullbilde; `image-boot` dekker gullbildet på begge arkitekturer).
+- `cargo xtask test x86 hp-pc-boot` PASS (17,47 s) og `cargo xtask test arm
+  vmware-fusion-boot` PASS (19,37 s); `cargo xtask image x86` og `image arm`
+  OK; `cargo xtask check` = `check: OK`. T10 krysset av i
+  `docs/milestones/m17.md`.
+- `docs/NEEDS-OLIVER.md` har fått en norsk steg-for-steg-sjekkliste for
+  HP-PC (minnepinne, firmware, oppstart, enhetssjekk) og VMware Fusion
+  (virtuell maskin/firmware, oppstart, enhetssjekk), med tydelig merking av
+  at bildene bare er prøvd i QEMU og at M17-driverne matcher QEMUs
+  enhets-ID-er.
+- Neste: M17 T11 rapport, full suite og uavhengig vurdering.

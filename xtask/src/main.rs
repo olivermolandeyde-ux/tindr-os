@@ -1087,6 +1087,33 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "hp-pc-boot",
+        payload: Payload::SystemImage {
+            expect: "ZELQA is up; memory is online; starting Hearth.",
+        },
+        base_timeout_secs: 40,
+        // The GPT disk for the HP PC must boot through OVMF and show a real boot screen.
+        // Golden tests run on both arches, and image-boot already compares the boot-screen
+        // golden on both; here the serial boot line and the screen check are the verdict.
+        screen: true,
+        golden: false,
+        only: Some(Arch::X86_64),
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "vmware-fusion-boot",
+        payload: Payload::SystemImage {
+            expect: "ZELQA is up; memory is online; starting Hearth.",
+        },
+        base_timeout_secs: 40,
+        // The ARM64 GPT disk is opened through its VMware VMDK descriptor and must boot
+        // through AAVMF with a real boot screen (see hp-pc-boot for why golden is false).
+        screen: true,
+        golden: false,
+        only: Some(Arch::Aarch64),
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "loader-missing",
         payload: Payload::BrokenKernel {
             broken: image::BrokenKernel::Missing,
@@ -1734,11 +1761,23 @@ fn esp_for(a: Arch, t: &QemuTest) -> Result<std::path::PathBuf, String> {
         Payload::BrokenKernel { broken, .. } => image::make_broken_esp(a, broken, &esp)?,
         Payload::SystemImage { .. } => {
             // Boot a copy, so a running `just run` never shares the file with a test.
-            let img = make_image(a)?;
             let dir = image::build_dir(a, t.name);
             std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-            std::fs::copy(&img, &esp)
-                .map_err(|e| format!("copy {} -> {}: {e}", img.display(), esp.display()))?;
+            if t.name == "vmware-fusion-boot" {
+                // The test boots the VMDK added in `launch_for`; the default
+                // drive is a small blank disk that boot order skips.
+                let _ = make_platform_image(a)?;
+                std::fs::write(&esp, vec![0u8; 1024 * 1024])
+                    .map_err(|e| format!("write {}: {e}", esp.display()))?;
+            } else {
+                let img = if t.name == "hp-pc-boot" {
+                    make_platform_image(a)?.remove(0)
+                } else {
+                    make_image(a)?
+                };
+                std::fs::copy(&img, &esp)
+                    .map_err(|e| format!("copy {} -> {}: {e}", img.display(), esp.display()))?;
+            }
         }
     }
     Ok(esp)
@@ -1757,10 +1796,15 @@ fn make_images(arches: &[Arch]) -> Result<(), String> {
         println!("image: {} ({} MiB)", out.display(), esp_size >> 20);
         let ab = make_ab_disk_image(a)?;
         let ab_size = std::fs::metadata(&ab).map(|m| m.len()).unwrap_or(0);
-        let total = sys_size
+        let mut total = sys_size
             .checked_add(esp_size)
             .and_then(|n| n.checked_add(ab_size))
             .ok_or("image size overflow")?;
+        for platform in make_platform_image(a)? {
+            let size = std::fs::metadata(&platform).map(|m| m.len()).unwrap_or(0);
+            println!("platform image: {} ({} bytes)", platform.display(), size);
+            total = total.checked_add(size).ok_or("image size overflow")?;
+        }
         if total > LIMIT {
             return Err(format!(
                 "system image set for {} is {total} bytes (limit {LIMIT})",
@@ -1784,6 +1828,46 @@ fn make_image(a: Arch) -> Result<std::path::PathBuf, String> {
         .join(format!("zelqa-{}.img", a.name()));
     image::make_zelqa_esp(a, None, &out)?;
     Ok(out)
+}
+
+const HP_DISK_GUID: [u8; 16] = [
+    0x5a, 0x45, 0x4c, 0x51, 0x41, 0x48, 0x50, 0x40, 0x80, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+];
+const HP_PART_GUID: [u8; 16] = [
+    0x5a, 0x45, 0x4c, 0x51, 0x41, 0x48, 0x50, 0x40, 0x80, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+];
+const FUSION_DISK_GUID: [u8; 16] = [
+    0x5a, 0x45, 0x4c, 0x51, 0x41, 0x46, 0x55, 0x40, 0x80, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+];
+const FUSION_PART_GUID: [u8; 16] = [
+    0x5a, 0x45, 0x4c, 0x51, 0x41, 0x46, 0x55, 0x40, 0x80, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02,
+];
+
+/// M17 T10: a GPT disk image for the target machine. HP-PC gets a raw x86-64
+/// GPT disk; VMware Fusion gets an ARM64 GPT disk plus a flat VMDK descriptor.
+fn make_platform_image(a: Arch) -> Result<Vec<std::path::PathBuf>, String> {
+    match a {
+        Arch::X86_64 => {
+            let out = repo_root().join("build/zelqa-hp-pc-x86_64.img");
+            image::make_zelqa_gpt(a, &out, HP_DISK_GUID, HP_PART_GUID)?;
+            Ok(vec![out])
+        }
+        Arch::Aarch64 => {
+            let out = repo_root().join("build/zelqa-vmware-fusion-aarch64.img");
+            image::make_zelqa_gpt(a, &out, FUSION_DISK_GUID, FUSION_PART_GUID)?;
+            // Platform ESPs are 64 MiB (see image::make_zelqa_gpt); use the
+            // same size computation as the image builder for the extent.
+            let sectors = image::gpt_image_len(64 * 1024 * 1024) / 512;
+            if std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0) != sectors * 512 {
+                return Err(format!("unexpected platform image size: {}", out.display()));
+            }
+            let flat = "zelqa-vmware-fusion-aarch64.img";
+            let desc = image::vmdk_descriptor(flat, sectors, 0x5a4c_0001);
+            let vmdk = out.with_extension("vmdk");
+            std::fs::write(&vmdk, desc).map_err(|e| format!("write {}: {e}", vmdk.display()))?;
+            Ok(vec![out, vmdk])
+        }
+    }
 }
 
 fn launch_for(
@@ -1892,6 +1976,16 @@ fn launch_for(
         extra_args.push("intel-hda".to_string());
         extra_args.push("-device".to_string());
         extra_args.push("hda-duplex,audiodev=zelqasnd".to_string());
+    }
+    if t.name == "vmware-fusion-boot" {
+        let vmdk = repo_root().join("build/zelqa-vmware-fusion-aarch64.vmdk");
+        extra_args.push("-drive".to_string());
+        extra_args.push(format!(
+            "if=none,id=fusiondisk,format=vmdk,file.locking=off,file={}",
+            vmdk.display()
+        ));
+        extra_args.push("-device".to_string());
+        extra_args.push("virtio-blk-pci,drive=fusiondisk".to_string());
     }
     if t.name == "driver-net" || t.name.starts_with("net-") {
         // QEMU user-mode network with a fixed MAC: slirp answers our ARP request
@@ -3092,7 +3186,8 @@ mod ab_image_tests {
         let parsed = zelqa_update::SystemImage::parse(&image).unwrap();
         let mut disk = ab_disk_bytes().unwrap();
         assert_eq!(disk.len() as u64, zelqa_update::disk::DISK_BYTES);
-        let combined = image.len() as u64 + disk.len() as u64 + 64 * 1024 * 1024;
+        let platform = image::gpt_image_len(64 * 1024 * 1024);
+        let combined = image.len() as u64 + disk.len() as u64 + 64 * 1024 * 1024 + platform;
         assert!(
             combined <= LIMIT,
             "combined system image {combined} > {LIMIT}"
