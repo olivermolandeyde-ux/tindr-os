@@ -31,3 +31,17 @@ select, stack, start, store, switch, traps, type, unreachable.
 `elem.wast` is omitted because WABT rejects its legacy element-segment syntax;
 table and indirect-call behaviour is covered by `call_indirect.wast` and
 `crates/zelqa-wasm/src/tests.rs`.
+
+## What the harness runs
+
+The harness in `tests/spec.rs` is a JSON command runner; it decodes binary
+modules only (there is no WAT parser). It executes 14,778 binary assertions:
+13,590 `assert_return`, 786 `assert_invalid`, 129 binary `assert_malformed`,
+249 `assert_trap`, 5 `assert_exhaustion`, 14 `assert_unlinkable`, 1
+`assert_uninstantiable` and 4 standalone actions. `assert_unlinkable` and
+`assert_uninstantiable` require the expected error (for example
+`Trap::MemoryOutOfBounds` for `data segment does not fit` and
+`Trap::Unreachable` for the trapping start function). The 220 `assert_malformed`
+commands whose fixture is raw `.wat` text (`module_type: "text"`) cannot be
+checked without a WAT parser; the harness counts and skips them separately so
+they do not pass trivially.

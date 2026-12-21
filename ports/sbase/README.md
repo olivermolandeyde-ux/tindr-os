@@ -12,14 +12,17 @@ see `LICENSE`), fetched at commit `c546c3a5724c81cee9a11d816a38ccdf17472129`
 | `uniq` | `uniq.c` | drops adjacent duplicate lines (`uniq`) |
 
 The program sources, `arg.h`, `text.h`, `libutil/*.c` and `LICENSE` are
-unchanged copies of the upstream files. Changes for ZELQA:
+copies of the upstream files with one small source change:
+
+- `uniq.c` initialises `loff` (`size_t loff = 0;`) to silence
+  `-Wmaybe-uninitialized` with `-Werror`.
+
+Other ZELQA-side adjustments:
 
 - `util.h` is trimmed to the declarations used by these programs; the
   upstream regex, compat, libutf and unrelated libutil parts are not built.
-- `uniq.c` initialises `loff` to silence `-Wmaybe-uninitialized` with
-  `-Werror`.
 - The missing POSIX helpers were added to `userland/libc` instead of
-  changing the ports: `getline`, `isblank` and `SIZE_MAX`.
+  changing the ports further: `getline`, `isblank` and `SIZE_MAX`.
 
 The programs are built by the kernel build with `sdk/zelqa-cc` (same driver
 as the SDK app template), placed in the initrd as `ports/{cat,head,uniq}.elf`

@@ -1795,3 +1795,39 @@
   tillegg til lekkasjen; testen er ikke svekket og ny fullsuite ga 0
   underruns. `cargo xtask check` = `check: OK`; rapport `docs/reports/m19.md`
   er skrevet og uavhengig vurdering gjenstår før tagg `m19`.
+
+## 2026-12-21 M19 vurdering runde 1 og rettinger
+- Uavhengig vurdering runde 1 på `0414d3e` (kode `abd8912`) ga T1=4, T2=5,
+  T3=5, T4=4, T5=5, T6=4, T7=5, T8=4; D11 var ikke innfridd. Funnene:
+  `handles_on_task_end` flushet ikke skrivebufferet, no_std-flyten var utestet
+  og avrundet `nearest`/`sqrt` unøyaktig, spec-harnessen godtok trivielle
+  tekstmalformed-fixturer og svake unlinkable/uninstantiable-sjekker, og
+  rapporten hadde feil commit/assertionstall.
+- Rettinger i `382bc8b`:
+  - `unix::handles_on_task_end` flusher skitne skrivbare håndtak som
+    `SYS_FS_CLOSE` før frigjøring; `posixprog` skriver `/unclosed.txt` uten
+    `close()` og `weave::test_posix` krever at innholdet er flushet. `posix`
+    er grønn på x86-64 (20,31 s) og AArch64 (22,00 s).
+  - `zelqa-wasm` har alltid kompilerte `*_soft`-funksjoner for f32/f64,
+    `f64_nearest_soft` med partallsavrunding og `f64_sqrt_soft` med
+    heltalls-`isqrt_u128`; NaN kvietes med bevart payload og negativ `sqrt`
+    gir kanonisk NaN i begge stier. `tests.rs` gated bak `feature = "std"`,
+    `cargo test -p zelqa-wasm --no-default-features --lib` kompilerer (0
+    tester), og 4 nye `soft_float_tests` sammenlikner mot `std` på
+    spesialverdier og 10 000–20 000 tilfeldige bitmønstre. `wasi-demo.wasm`
+    (1093 byte) sjekker 23 f32/f64-resultater med eksakte bitmønstre, så
+    gjestens `no_std`-tolk prøves i QEMU; `wasm` PASS på begge arkitekturer.
+  - `tests/spec.rs` hopper over 220 `.wat`-tekstfixturer og teller dem
+    separat; 14 778 binære assertions kjøres, `assert_unlinkable` krever
+    `Trap::MemoryOutOfBounds` for «data segment does not fit» og
+    `assert_uninstantiable` krever `Trap::Unreachable`. Rapport, milestone og
+    `tests/spec/README.md` kaller harnessen en JSON-kommandoløper.
+  - `templates/app/build.sh` lagt til og prøvd for begge arkitekturer;
+    `ports/sbase/README.md` rettet; rapportens tall og commit oppdatert.
+- `cargo test -p zelqa-wasm`: 17 lib-tester + `spec_tests` PASS; clippy ren;
+  `cargo xtask check` = `check: OK`.
+- Full suite på nytt på `382bc8b`: x86-64 `all 100 QEMU test runs passed`
+  (exit 0, 0 FAIL; `/tmp/full-x86-m19r2.log`) og AArch64 `all 102 QEMU test
+  runs passed` (exit 0, 0 FAIL; `/tmp/full-arm-m19r2.log`). `syscall-fuzz`
+  og `audio` PASS på begge; `syscall-fuzz` med like start/slutt-tall.
+- Neste: uavhengig vurdering runde 2, kryss av T8, tagg `m19` og push.
