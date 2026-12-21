@@ -2036,3 +2036,15 @@
   `let _ = index;` fjernet; plan, rapport, journal og STATE oppdatert.
   `cargo test` (9/7/19), clippy og `x86 experience` PASS. Neste: ny full suite
   på endelig kode og fersk vurdering runde 3 før tagg `m20`.
+
+## 2026-12-21 M20 lukket og tagget
+- Full suite på endelig kode (`9b76324`): `cargo xtask test x86` 101/101 og
+  `cargo xtask test arm` 103/103 PASS, exit 0, med `desktop` og `experience`
+  grønne på begge arkitekturer; `cargo xtask check` = `check: OK`.
+- Fersk uavhengig vurdering runde 3 på `9b0f97c` ga **T1–T10 = 5** og bekreftet
+  D11 (SPEC 6/10, DESIGN 4/10, CORRECTNESS 6/10, QUALITY 4/10). Etter runden:
+  kommentar i `experience_timetravel` rettet («selected»), rapportheader og
+  T6-formulering oppdatert, ny host-test
+  `installed_packages_reports_the_denied_system_write` (10 tester i
+  `zelqa-experience`), T10 krysset av i planen, rapport og STATE oppdatert.
+  Tag `m20` satt og grenen `milestone-10` pushet. Neste milepæl: M21 Nettleser.

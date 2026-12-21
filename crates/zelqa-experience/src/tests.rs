@@ -276,6 +276,32 @@ fn access_report_lists_declared_granted_denied_and_extra() {
 }
 
 #[test]
+fn installed_packages_reports_the_denied_system_write() {
+    assert!(!crate::permissions::policy_allows(
+        "perm.file.write = /system/config"
+    ));
+    assert!(!crate::permissions::policy_allows(
+        "perm.file.write = /system"
+    ));
+    assert!(crate::permissions::policy_allows(
+        "perm.file.write = /notes/out.txt"
+    ));
+    assert!(crate::permissions::policy_allows("perm.net = tcp"));
+    let report = crate::permissions::installed_packages();
+    let apps = report.apps();
+    assert_eq!(apps.len(), 3);
+    assert_eq!(apps[0].app, "zelqa.limited");
+    assert_eq!(apps[1].app, "zelqa.trusted");
+    assert_eq!(apps[2].app, "zelqa.spinner");
+    assert_eq!(
+        report.denied(1),
+        vec![String::from("perm.file.write = /system/config")]
+    );
+    assert!(report.denied(0).is_empty());
+    assert!(report.denied(2).is_empty());
+}
+
+#[test]
 fn backup_manifest_roundtrips_and_verifies_content() {
     let mut manifest = BackupManifest::new(1_700_000_000);
     assert!(!manifest.add("", b"x"));

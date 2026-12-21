@@ -234,7 +234,7 @@ pub fn experience_timetravel() -> Result<(), &'static str> {
         return Err("a repeated rollback must keep the old content and revision count");
     }
     // M20 T3: feed the real VFS revisions into the desktop time-travel view and
-    // roll the note back through its UI to the oldest stored revision.
+    // roll the note back through its UI to the selected stored revision.
     let mut loaded: Vec<(u64, String, String)> = Vec::new();
     for revision in crate::unix::revisions(path) {
         let bytes = crate::unix::revision_content(path, revision.timestamp)
