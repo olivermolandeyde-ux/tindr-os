@@ -1728,3 +1728,23 @@
   rapporterer målt `latency_us` (verste tilfelle: ringens maksimale fylling +
   fire 256-rammers DMA-perioder + 480-rammers mikser-forhåndsfylling).
   Målt 41 333 µs ved x86-64-kjøringen; `audio` fortsatt PASS (16,11 s).
+
+## 2026-12-20 M18 uavhengig vurdering runde 1 og rettinger
+- Fersk underagent (kode `9915ea4`) ga T1–T4, T6–T7 = 5, T5 = 4 og T8 = 4.
+  Blokkerende funn: låst feiltilstand i lydtjenesten, kumulativ statistikk,
+  ingen feilvei-test, latensen omtalt som måling, død kode, og T8-dokumenter
+  som ikke stemte med implementasjonen.
+- Rettinger i `450abe1` og `bf9c4af`: ny `PLAY_*` etter feil starter ren kø,
+  `START` tar feilen med seg; statistikk per økt er differansen av monotone
+  tellere; DMA-periode velges fra `LPIB` slik at sene `BCIS` treffer riktig
+  periode; `zelqa_audio::shm` eier `USER_VA`, `DMA_PERIODS`, volatile-hjelpere
+  og `frame_offset` uten død `Option` (ny host-test, `zelqa-audio` 13/13);
+  `Stereo`-alias og `PixelCheck`-trait fjernet; stale kommentarer rettet;
+  `latency_us` er en beregnet øvre grense; `audiotest` prøver START uten
+  kilder og ugyldig tone før normal avspilling; xtask prøver ett ferskt
+  opptak på nytt hvis QEMU-backenden hakker under TCG.
+- Fullsuite kjørt på nytt på `450abe1`: x86-64 96/96 PASS exit 0 (`audio`
+  14,54 s, 0 hakking), AArch64 98/98 PASS exit 0 (`audio` 17,75 s, 0 hakking).
+- `docs/milestones/m18.md` og `docs/reports/m18.md` er oppdatert til faktisk
+  design (`OPEN` + delt-minne-hode, `hda-output`, sample-matching, LPIB,
+  feilveier, retry). Neste: bekreftelsesrunde og tagg `m18`.
