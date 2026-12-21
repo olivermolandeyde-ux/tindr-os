@@ -2048,3 +2048,25 @@
   `installed_packages_reports_the_denied_system_write` (10 tester i
   `zelqa-experience`), T10 krysset av i planen, rapport og STATE oppdatert.
   Tag `m20` satt og grenen `milestone-10` pushet. Neste milepæl: M21 Nettleser.
+
+## 2026-12-21 M21 Nettleser T1–T7
+- Ny gren `milestone-11`. Plan `docs/milestones/m21.md`.
+- Ny `no_std`-kasse `zelqa-browser` (uten `unsafe`):
+  `html.rs` (T1, 6 tester), `css.rs` (T2, 4 tester), `layout.rs` (T3, 5 tester),
+  `render.rs` (T4, 3 tester, `paint_at` med oversetting/klipping),
+  `js.rs` (T5, 5 tester, heltallstolk med DOM-binding) og `pages.rs`
+  (`hjem`, `artikkel`, `skjema`); 24 host-tester inkl. fuzz, clippy ren.
+- Skrivebordet (T6): `AppId::Browser` «Nett» i dokk og øktindeks; verktøylinje,
+  historikk, Tab/Enter/Space/Escape, skriving i tekstfelt, peker på lenker og
+  kontroller, `browser_script_report` (24 linjer) i `script_report` (109),
+  a11y-linjer `app app=browser`, `browser-item`, `browser-text`; tre nye
+  desktop-tester (23 totalt).
+- QEMU (T7): `browser`, `browser-article`, `browser-form` i `QEMU_TESTS` og
+  `SCENES`, `verify_browser_log`, kernel `/screen.rs` scener og
+  `kernel/src/main.rs`-arm. Gullbilder fanget fra QEMU på x86 og arm for
+  `browser*`, `desktop` og `experience`. Første gullbilde manglet mellomrom
+  mellom inline-elementer, viste ikke `textContent`-overstyringer på blokker og
+  brukte ikke HTML-bildeattributter; rettet i `59bcc1b` og gullbildene fanget på
+  nytt. `cargo xtask check` = `check: OK`. Full suite startet i bakgrunnen.
+- Neste: full suite x86/arm, rapport `docs/reports/m21.md` ferdig, fersk
+  vurdering, T8, tagg `m21`, push `milestone-11`.
