@@ -1831,3 +1831,16 @@
   runs passed` (exit 0, 0 FAIL; `/tmp/full-arm-m19r2.log`). `syscall-fuzz`
   og `audio` PASS på begge; `syscall-fuzz` med like start/slutt-tall.
 - Neste: uavhengig vurdering runde 2, kryss av T8, tagg `m19` og push.
+
+## 2026-12-21 M19 lukket og tagget
+- Uavhengig vurdering runde 2 (fersk underagent, kode `382bc8b`/`e9337a8`)
+  ga T1–T8 = 5 og bekreftet D11 (SPEC 7, DESIGN 6, CORRECTNESS 7, QUALITY 6).
+  Underagenten kjørte host-testene (17 lib-tester, `spec_tests` med 14 778
+  binære assertions og 220 overhoppede tekstfixturer, `--no-default-features
+  --lib` kompilerer, clippy ren), `x86 wasm` og `x86 posix` i QEMU og
+  kontrollerte begge fullsuite-loggene (100/100 x86-64, 102/102 AArch64,
+  exit 0). Ikke-blokkerende merknader er ført i `docs/reports/m19.md`.
+- Etter runden ble `docs/third-party.md` (1093-byte `wasi-demo.wasm` med 23
+  f32/f64-sjekker), `docs/STATE.md`, `docs/milestones/m19.md` (T8 krysset av)
+  og rapporten oppdatert. `m19` er tagget lokalt og grenen `milestone-10`
+  pushet; neste er M20.
