@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# ZELQA SDK C compiler driver. Builds C programs against ZELQA's own libc.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ARCH="x86_64"
+OUT=""
+SRCS=()
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --arch)
+            shift
+            case "${1:-}" in
+                arm64|aarch64) ARCH="aarch64" ;;
+                x86|x86_64|amd64) ARCH="x86_64" ;;
+                *) echo "zelqa-cc: unknown arch '${1:-}'" >&2; exit 2 ;;
+            esac
+            shift
+            ;;
+        --arch=*)
+            case "${1#*=}" in
+                arm64|aarch64) ARCH="aarch64" ;;
+                x86|x86_64|amd64) ARCH="x86_64" ;;
+                *) echo "zelqa-cc: unknown arch '${1#*=}'" >&2; exit 2 ;;
+            esac
+            shift
+            ;;
+        -o)
+            shift
+            OUT="${1:-}"
+            if [ -z "$OUT" ]; then
+                echo "zelqa-cc: -o needs a path" >&2
+                exit 2
+            fi
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: zelqa-cc [--arch x86_64|aarch64] -o OUT source.c [source.c...]"
+            exit 0
+            ;;
+        -*)
+            echo "zelqa-cc: unknown option '$1'" >&2
+            exit 2
+            ;;
+        *)
+            SRCS+=("$1")
+            shift
+            ;;
+    esac
+done
+
+if [ "${#SRCS[@]}" -eq 0 ]; then
+    echo "zelqa-cc: no source files" >&2
+    exit 2
+fi
+if [ -z "$OUT" ]; then
+    OUT="${SRCS[0]%.*}.elf"
+fi
+
+if [ "$ARCH" = "aarch64" ]; then
+    TARGET="aarch64-unknown-none"
+    CC="${ZELQA_CROSS_CC:-aarch64-linux-gnu-gcc-13}"
+else
+    TARGET="x86_64-unknown-none"
+    CC="${ZELQA_HOST_CC:-gcc}"
+fi
+RUSTC="${RUSTC:-rustc}"
+
+BUILD="$ROOT/build/sdk/$ARCH"
+mkdir -p "$BUILD"
+ALLOC_RLIB="$BUILD/libzelqa_alloc.rlib"
+SHIM="$BUILD/libzelqa_alloc_shim.a"
+
+if [ ! -f "$ALLOC_RLIB" ] || [ "$ROOT/crates/zelqa-alloc/src/lib.rs" -nt "$ALLOC_RLIB" ]; then
+    "$RUSTC" --edition=2024 --target "$TARGET" -C opt-level=s -C panic=abort \
+        -C debuginfo=0 --crate-name zelqa_alloc --crate-type=rlib \
+        -C relocation-model=pie -o "$ALLOC_RLIB" \
+        "$ROOT/crates/zelqa-alloc/src/lib.rs"
+fi
+if [ ! -f "$SHIM" ] || [ "$ROOT/userland/libc/src/alloc_shim.rs" -nt "$SHIM" ]; then
+    "$RUSTC" --edition=2024 --target "$TARGET" -C opt-level=s -C panic=abort \
+        -C debuginfo=0 --crate-name zelqa_alloc_shim --crate-type=staticlib \
+        -C relocation-model=pie -o "$SHIM" \
+        -L "dependency=$BUILD" --extern "zelqa_alloc=$ALLOC_RLIB" \
+        "$ROOT/userland/libc/src/alloc_shim.rs"
+fi
+
+LIBC="$ROOT/userland/libc"
+TMP="$(mktemp -d "$BUILD/obj.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+CFLAGS=(-c -ffreestanding -fno-builtin -fno-stack-protector
+    -fno-asynchronous-unwind-tables -fno-unwind-tables -fPIE -O2
+    -Wall -Wextra -Werror -nostdinc -I "$LIBC/include")
+
+OBJS=()
+compile_c() {
+    local src="$1"
+    local obj="$TMP/$(basename "$src" .c).o"
+    "$CC" "${CFLAGS[@]}" -o "$obj" "$src"
+    OBJS+=("$obj")
+}
+
+if [ "$ARCH" = "aarch64" ]; then
+    START="$LIBC/src/start_aarch64.S"
+    SYSCALL_ARCH="$LIBC/src/aarch64/syscall.S"
+else
+    START="$LIBC/src/start_x86_64.S"
+    SYSCALL_ARCH="$LIBC/src/x86_64/syscall.S"
+fi
+"$CC" -c -fPIE -nostdinc -I "$LIBC/include" -o "$TMP/start.o" "$START"
+OBJS+=("$TMP/start.o")
+"$CC" -c -fPIE -nostdinc -I "$LIBC/include" -o "$TMP/syscall_arch.o" "$SYSCALL_ARCH"
+OBJS+=("$TMP/syscall_arch.o")
+
+for name in crt syscall posix stdio stdlib ctype string malloc; do
+    compile_c "$LIBC/src/$name.c"
+done
+for src in "${SRCS[@]}"; do
+    compile_c "$src"
+done
+
+mkdir -p "$(dirname "$OUT")"
+"$CC" -nostdlib -pie -Wl,-e,_start -Wl,--no-dynamic-linker \
+    -Wl,--build-id=none -Wl,-z,noexecstack -Wl,-s -o "$OUT" \
+    "${OBJS[@]}" "$SHIM"

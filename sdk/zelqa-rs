@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# ZELQA SDK Rust compiler driver. Builds no_std Rust programs with userland/rt.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ARCH="x86_64"
+OUT=""
+SRC=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --arch)
+            shift
+            case "${1:-}" in
+                arm64|aarch64) ARCH="aarch64" ;;
+                x86|x86_64|amd64) ARCH="x86_64" ;;
+                *) echo "zelqa-rs: unknown arch '${1:-}'" >&2; exit 2 ;;
+            esac
+            shift
+            ;;
+        --arch=*)
+            case "${1#*=}" in
+                arm64|aarch64) ARCH="aarch64" ;;
+                x86|x86_64|amd64) ARCH="x86_64" ;;
+                *) echo "zelqa-rs: unknown arch '${1#*=}'" >&2; exit 2 ;;
+            esac
+            shift
+            ;;
+        -o)
+            shift
+            OUT="${1:-}"
+            if [ -z "$OUT" ]; then
+                echo "zelqa-rs: -o needs a path" >&2
+                exit 2
+            fi
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: zelqa-rs [--arch x86_64|aarch64] -o OUT source.rs"
+            exit 0
+            ;;
+        -*)
+            echo "zelqa-rs: unknown option '$1'" >&2
+            exit 2
+            ;;
+        *)
+            if [ -n "$SRC" ]; then
+                echo "zelqa-rs: one source file at a time" >&2
+                exit 2
+            fi
+            SRC="$1"
+            shift
+            ;;
+    esac
+done
+
+if [ -z "$SRC" ]; then
+    echo "zelqa-rs: no source file" >&2
+    exit 2
+fi
+if [ -z "$OUT" ]; then
+    OUT="${SRC%.*}.elf"
+fi
+
+if [ "$ARCH" = "aarch64" ]; then
+    TARGET="aarch64-unknown-none"
+    CC="${ZELQA_CROSS_CC:-aarch64-linux-gnu-gcc-13}"
+else
+    TARGET="x86_64-unknown-none"
+    CC=""
+fi
+RUSTC="${RUSTC:-rustc}"
+
+BUILD="$ROOT/build/sdk/$ARCH"
+mkdir -p "$BUILD"
+ALLOC_RLIB="$BUILD/libzelqa_alloc.rlib"
+RT_RLIB="$BUILD/libzelqa_rt.rlib"
+
+if [ ! -f "$ALLOC_RLIB" ] || [ "$ROOT/crates/zelqa-alloc/src/lib.rs" -nt "$ALLOC_RLIB" ]; then
+    "$RUSTC" --edition=2024 --target "$TARGET" -C opt-level=s -C panic=abort \
+        -C debuginfo=0 --crate-name zelqa_alloc --crate-type=rlib \
+        -C relocation-model=pie -o "$ALLOC_RLIB" \
+        "$ROOT/crates/zelqa-alloc/src/lib.rs"
+fi
+if [ ! -f "$RT_RLIB" ] || [ "$ROOT/userland/rt/src/lib.rs" -nt "$RT_RLIB" ]; then
+    "$RUSTC" --edition=2024 --target "$TARGET" -C opt-level=s -C panic=abort \
+        -C debuginfo=0 --crate-name zelqa_rt --crate-type=rlib \
+        -C relocation-model=pie -o "$RT_RLIB" \
+        -L "dependency=$BUILD" --extern "zelqa_alloc=$ALLOC_RLIB" \
+        "$ROOT/userland/rt/src/lib.rs"
+fi
+
+mkdir -p "$(dirname "$OUT")"
+LINK_ARGS=()
+if [ "$ARCH" = "aarch64" ]; then
+    LINK_ARGS=(-C "linker=$CC" -C link-arg=-Wl,-pie
+        -C link-arg=-Wl,--no-dynamic-linker -C link-arg=-Wl,-e,_start
+        -C link-arg=-nostdlib -C link-arg=-Wl,--build-id=none
+        -C link-arg=-Wl,-z,noexecstack -C link-arg=-Wl,-s)
+else
+    LINK_ARGS=(-C link-arg=-pie -C link-arg=--no-dynamic-linker
+        -C link-arg=-e -C link-arg=_start)
+fi
+"$RUSTC" --edition=2024 --target "$TARGET" -C opt-level=s -C panic=abort \
+    -C debuginfo=0 --crate-name zelqa_sdk_app --crate-type=bin \
+    -C relocation-model=pie "${LINK_ARGS[@]}" -o "$OUT" \
+    -L "dependency=$BUILD" --extern "zelqa_rt=$RT_RLIB" "$SRC"

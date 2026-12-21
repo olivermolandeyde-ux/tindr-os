@@ -719,12 +719,47 @@ fn main() {
         "posixprog",
         &root.join("userland/posixprog/main.c"),
     );
+    // M19 T3: build the app templates through the public SDK drivers.
+    let sdk_arch = if target.starts_with("aarch64") {
+        "aarch64"
+    } else {
+        "x86_64"
+    };
+    let sdk_cc = root.join("sdk/zelqa-cc");
+    let sdk_rs = root.join("sdk/zelqa-rs");
+    let sdk_app_c = out_dir.join("sdkapp.elf");
+    let sdk_app_rs = out_dir.join("sdkapp-rs.elf");
+    for path in [
+        sdk_cc.clone(),
+        sdk_rs.clone(),
+        root.join("templates/app/main.c"),
+        root.join("templates/app/main.rs"),
+    ] {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    let mut cmd = Command::new("bash");
+    cmd.arg(&sdk_cc)
+        .arg("--arch")
+        .arg(sdk_arch)
+        .arg("-o")
+        .arg(&sdk_app_c)
+        .arg(root.join("templates/app/main.c"));
+    run(cmd, "sdk template C");
+    let mut cmd = Command::new("bash");
+    cmd.arg(&sdk_rs)
+        .arg("--arch")
+        .arg(sdk_arch)
+        .arg("-o")
+        .arg(&sdk_app_rs)
+        .arg(root.join("templates/app/main.rs"));
+    run(cmd, "sdk template Rust");
 
     // The initrd embedded in the kernel image.
     let read = |p: &Path| std::fs::read(p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
     let hearth_bytes = read(&hearth);
     let c_bytes = read(&cprog);
     let posix_bytes = read(&posixprog);
+    let sdkapp_bytes = read(&sdk_app_c);
     let rust_bytes = read(&rustprog);
     let service_bytes = read(&service);
     let virtio_blk_bytes = read(&virtio_blk);
@@ -823,6 +858,8 @@ fn main() {
     b.add("programs/hello-c.elf", &c_bytes).expect("c name");
     b.add("programs/posixprog.elf", &posix_bytes)
         .expect("posix name");
+    b.add("programs/sdkapp.elf", &sdkapp_bytes)
+        .expect("sdk app name");
     b.add("programs/hello-rust.elf", &rust_bytes)
         .expect("rust name");
     b.add("services/hello.elf", &service_bytes)
