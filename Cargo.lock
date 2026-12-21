@@ -960,6 +960,10 @@ name = "zelqa-virtio"
 version = "0.0.1"
 
 [[package]]
+name = "zelqa-wasm"
+version = "0.0.1"
+
+[[package]]
 name = "zeroize"
 version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
