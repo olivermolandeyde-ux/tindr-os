@@ -209,6 +209,27 @@ pub fn experience() {
     }
 }
 
+/// Draws the M21 browser home scene (`test=browser`).
+pub fn browser() {
+    if let Some(s) = SCREEN.lock().as_mut() {
+        with_canvas(s, PresentMode::Now, zelqa_desktop::browser_scene);
+    }
+}
+
+/// Draws the M21 browser article scene (`test=browser-article`).
+pub fn browser_article() {
+    if let Some(s) = SCREEN.lock().as_mut() {
+        with_canvas(s, PresentMode::Now, zelqa_desktop::browser_article_scene);
+    }
+}
+
+/// Draws the M21 browser form scene (`test=browser-form`).
+pub fn browser_form() {
+    if let Some(s) = SCREEN.lock().as_mut() {
+        with_canvas(s, PresentMode::Now, zelqa_desktop::browser_form_scene);
+    }
+}
+
 /// Benchmarks the vector showcase (`test=gfx-bench`, M16 T6): one warm-up
 /// frame, then `FRAMES` complete frames (draw, composite, present) timed with
 /// the 1 ns monotonic clock. Reports the median (`gfx_frame_us`) and the 99th

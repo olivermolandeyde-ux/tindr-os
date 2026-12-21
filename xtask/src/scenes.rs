@@ -49,6 +49,9 @@ pub const SCENES: &[&str] = &[
     "ui",
     "desktop",
     "experience",
+    "browser",
+    "browser-article",
+    "browser-form",
 ];
 
 /// The kernel's log on a machine without a console UART (`test=screen-log`), line for line as
@@ -170,6 +173,9 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
         "ui" => zelqa_ui::ui_scene(&mut c),
         "desktop" => zelqa_desktop::desktop_scene(&mut c),
         "experience" => zelqa_desktop::experience_scene(&mut c),
+        "browser" => zelqa_desktop::browser_scene(&mut c),
+        "browser-article" => zelqa_desktop::browser_article_scene(&mut c),
+        "browser-form" => zelqa_desktop::browser_form_scene(&mut c),
         other => return Err(format!("no scene named {other:?}")),
     }
     let rgb = px

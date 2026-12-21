@@ -315,6 +315,42 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "browser",
+        payload: Payload::Zelqa {
+            cmdline: "test=browser",
+        },
+        base_timeout_secs: 40,
+        // M21: browser home page scene, a11y dump and UI scripts.
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "browser-article",
+        payload: Payload::Zelqa {
+            cmdline: "test=browser-article",
+        },
+        base_timeout_secs: 40,
+        // M21: browser article scene.
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
+        name: "browser-form",
+        payload: Payload::Zelqa {
+            cmdline: "test=browser-form",
+        },
+        base_timeout_secs: 40,
+        // M21: browser form scene with JavaScript state.
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "ui",
         payload: Payload::Zelqa { cmdline: "test=ui" },
         base_timeout_secs: 30,
@@ -2297,6 +2333,21 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
             launch.accel.name()
         );
     }
+    if let Some(page) = match t.name {
+        "browser" => Some("hjem"),
+        "browser-article" => Some("artikkel"),
+        "browser-form" => Some("skjema"),
+        _ => None,
+    } && outcome.passed
+        && let Err(why) = verify_browser_log(&outcome.log, page)
+    {
+        outcome.passed = false;
+        outcome.summary = format!(
+            "FAIL [{}, {}]: browser: {why}",
+            a.name(),
+            launch.accel.name()
+        );
+    }
     if t.name == "audio" && outcome.passed {
         let capture = dir.join("capture.wav");
         if let Err(first) = verify_audio_capture(&capture) {
@@ -2380,6 +2431,42 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         }
     }
     Ok(outcome)
+}
+
+/// M21: checks a browser QEMU test: the page marker, the accessibility dump
+/// of the browser scene and the UI script output must equal the host values.
+fn verify_browser_log(log: &[String], page: &str) -> Result<(), String> {
+    let expected: Vec<String> = core::iter::once(format!("browser-page: {page}"))
+        .chain(
+            zelqa_desktop::browser_scene_a11y(page)
+                .into_iter()
+                .map(|l| format!("browser-a11y: {l}")),
+        )
+        .chain(
+            zelqa_desktop::browser_script_report()
+                .into_iter()
+                .map(|l| format!("browser-script: {l}")),
+        )
+        .chain(core::iter::once(String::from("browser-ok")))
+        .collect();
+    let got: Vec<String> = log
+        .iter()
+        .map(|l| l.trim().to_string())
+        .filter(|l| {
+            l.starts_with("browser-page: ")
+                || l.starts_with("browser-a11y: ")
+                || l.starts_with("browser-script: ")
+                || l == "browser-ok"
+        })
+        .collect();
+    if got != expected {
+        return Err(format!(
+            "browser a11y/script mismatch: got {} lines, expected {}",
+            got.len(),
+            expected.len()
+        ));
+    }
+    Ok(())
 }
 
 /// M20 T9: checks the M20 experience test: the kernel-side VFS checks, the

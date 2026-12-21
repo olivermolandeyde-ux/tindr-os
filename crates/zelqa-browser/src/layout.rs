@@ -316,6 +316,58 @@ impl Ctx<'_> {
         let children_y = box_y + border + pad[0];
         let mut chain: Vec<&Element> = ancestors.to_vec();
         chain.push(el);
+        // A script `textContent` override replaces the element's whole text.
+        if let Some(id) = el.attr("id")
+            && let Some(over) = self.form.text(id)
+        {
+            let mut cy = children_y;
+            let mut line = Vec::new();
+            let mut line_used = 0i32;
+            let mut line_h = 0i32;
+            let color = style.color.unwrap_or(self.palette.text);
+            self.add_words(
+                over,
+                style.font_px,
+                style.bold,
+                color,
+                style.underline,
+                None,
+                content_x,
+                content_w,
+                &mut cy,
+                &mut line,
+                &mut line_used,
+                &mut line_h,
+                style.align,
+            );
+            self.flush_line(
+                &mut line,
+                &mut cy,
+                style,
+                content_x,
+                content_w,
+                &mut line_h,
+                &mut line_used,
+            );
+            let height = (cy - children_y).max(1);
+            let total_h = (border * 2 + pad[0] + pad[2] + height).max(1);
+            if style.background.is_some() || border > 0 {
+                self.push_paint(Paint::Panel {
+                    rect: PxRect::new(box_x, box_y, outer_w, total_h),
+                    color: style.background,
+                    border,
+                    border_color: style.border_color.or(Some(self.palette.line)),
+                });
+            }
+            if style.list_bullet {
+                self.push_paint(Paint::Bullet {
+                    x: content_x - 10,
+                    y: children_y + line_height(style.font_px) / 2,
+                    color,
+                });
+            }
+            return style.margin_top + total_h + style.margin_bottom;
+        }
         // First collect child paints off to the side so the panel can go behind.
         let saved_paints = core::mem::take(&mut self.paints);
         let saved_interactive = core::mem::take(&mut self.interactive);
@@ -529,9 +581,17 @@ impl Ctx<'_> {
                     }
                     "img" => {
                         self.flush_line(line, cy, style, x, width, line_h, line_used);
-                        let iw = child_style.width.unwrap_or(160).clamp(16, 600);
+                        let attr_px = |name: &str| -> Option<i32> {
+                            el.attr(name).and_then(|v| v.trim().parse::<i32>().ok())
+                        };
+                        let iw = child_style
+                            .width
+                            .or_else(|| attr_px("width"))
+                            .unwrap_or(160)
+                            .clamp(16, 600);
                         let ih = child_style
                             .height
+                            .or_else(|| attr_px("height"))
                             .unwrap_or((iw * 2 / 3).max(16))
                             .clamp(16, 600);
                         let src = el.attr("src").unwrap_or("").to_string();
@@ -693,14 +753,41 @@ impl Ctx<'_> {
         align: Align,
     ) {
         let lh = line_height(px);
+        let leading = text.chars().next().is_some_and(char::is_whitespace);
+        // Split into words that keep a trailing space when whitespace follows,
+        // so spaces between inline elements are preserved.
+        let mut tokens: Vec<(String, bool)> = Vec::new();
+        let mut cur = String::new();
+        let mut pending_space = false;
+        for ch in text.chars() {
+            if ch.is_whitespace() {
+                if !cur.is_empty() {
+                    pending_space = true;
+                }
+            } else {
+                if !cur.is_empty() && pending_space {
+                    tokens.push((core::mem::take(&mut cur), true));
+                    pending_space = false;
+                }
+                cur.push(ch);
+            }
+        }
+        if !cur.is_empty() {
+            tokens.push((cur, pending_space));
+        }
         let mut first = true;
-        for token in text.split_whitespace() {
+        for (token, space_after) in tokens {
             let mut word = String::new();
-            if !first {
+            if first {
+                if leading && !line.is_empty() {
+                    word.push(' ');
+                }
+                first = false;
+            }
+            word.push_str(&token);
+            if space_after {
                 word.push(' ');
             }
-            first = false;
-            word.push_str(token);
             let mut w = text_width(&word, px, bold);
             if *line_used + w > max_w && *line_used > 0 {
                 let align_style = Style {

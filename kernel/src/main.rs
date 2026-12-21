@@ -491,6 +491,24 @@ fn dispatch(bi: &BootInfo) -> ! {
             }
             Err(why) => report("experience", Err(why)),
         },
+        Some(test @ ("browser" | "browser-article" | "browser-form")) => {
+            let (page, scene): (&str, fn()) = match test {
+                "browser" => ("hjem", screen::browser),
+                "browser-article" => ("artikkel", screen::browser_article),
+                _ => ("skjema", screen::browser_form),
+            };
+            scene();
+            kprintln!("browser-page: {page}");
+            for line in zelqa_desktop::browser_scene_a11y(page) {
+                kprintln!("browser-a11y: {line}");
+            }
+            for line in zelqa_desktop::browser_script_report() {
+                kprintln!("browser-script: {line}");
+            }
+            kprintln!("browser-ok");
+            kprintln!("ZELQA-TEST: PASS {test}");
+            arch::halt_forever()
+        }
         Some("screen-log") => {
             // Run on a machine whose firmware describes no console UART (QEMU without a serial
             // port; on AArch64 a device tree without a console). The runner has no serial line
@@ -540,6 +558,9 @@ fn shows_boot_bar() -> bool {
             | Some("ui")
             | Some("desktop")
             | Some("experience")
+            | Some("browser")
+            | Some("browser-article")
+            | Some("browser-form")
     )
 }
 
