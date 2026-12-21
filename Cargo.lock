@@ -764,6 +764,15 @@ name = "zelqa-bootinfo"
 version = "0.0.1"
 
 [[package]]
+name = "zelqa-browser"
+version = "0.0.1"
+dependencies = [
+ "zelqa-design",
+ "zelqa-gfx",
+ "zelqa-png",
+]
+
+[[package]]
 name = "zelqa-design"
 version = "0.0.1"
 

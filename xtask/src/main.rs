@@ -1494,6 +1494,7 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-virtio",
     "zelqa-search",
     "zelqa-experience",
+    "zelqa-browser",
     "zelqa-wasm",
     "xtask",
 ];

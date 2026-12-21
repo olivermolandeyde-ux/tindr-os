@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-browser"
+description = "ZELQA browser engine: HTML, CSS subset, layout, rendering and a small JavaScript interpreter (no_std)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zelqa-design = { path = "../zelqa-design" }
+zelqa-gfx = { path = "../zelqa-gfx" }
+zelqa-png = { path = "../zelqa-png" }
+
+[lints]
+workspace = true
