@@ -39,17 +39,37 @@ fn text_w(text: &str, px: u32, bold: bool) -> i32 {
     (system_fonts().measure(text, &font(px, bold)) / FP).max(0)
 }
 
-/// Paints the layout onto `c` with the page palette. `image` resolves an
-/// `<img src>` to PNG bytes, or `None` when the image is missing (drawn as a
-/// placeholder frame with the alt text omitted).
-pub fn paint(
+fn intersect(r: PxRect, clip: PxRect) -> Option<PxRect> {
+    let x0 = r.x.max(clip.x);
+    let y0 = r.y.max(clip.y);
+    let x1 = (r.x + r.w).min(clip.x + clip.w);
+    let y1 = (r.y + r.h).min(clip.y + clip.h);
+    if x1 > x0 && y1 > y0 {
+        Some(PxRect::new(x0, y0, x1 - x0, y1 - y0))
+    } else {
+        None
+    }
+}
+
+/// Paints the layout onto `c` with the page palette, translated by `origin`
+/// and clipped to `clip`. `image` resolves an `<img src>` to PNG bytes.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_at(
     c: &mut Canvas<'_>,
     layout: &Layout,
     palette: &Palette,
     page: Color,
+    origin: (i32, i32),
+    clip: PxRect,
     image: fn(&str) -> Option<&'static [u8]>,
 ) {
-    c.fill_rect(Rect::new(0, 0, c.width(), c.height()), page);
+    let canvas = PxRect::new(0, 0, c.width(), c.height());
+    let clip = intersect(clip, canvas).unwrap_or(PxRect::new(0, 0, 0, 0));
+    if clip.w <= 0 || clip.h <= 0 {
+        return;
+    }
+    c.fill_rect(Rect::new(clip.x, clip.y, clip.w, clip.h), page);
+    let shift = |r: PxRect| PxRect::new(r.x + origin.0, r.y + origin.1, r.w, r.h);
     for item in &layout.paints {
         match item {
             Paint::Panel {
@@ -58,17 +78,35 @@ pub fn paint(
                 border,
                 border_color,
             } => {
-                let r = Rect::new(rect.x, rect.y, rect.w, rect.h);
+                let Some(clipped) = intersect(shift(*rect), clip) else {
+                    continue;
+                };
+                let r = Rect::new(clipped.x, clipped.y, clipped.w, clipped.h);
                 if let Some(bg) = color {
                     c.fill_rect(r, *bg);
                 }
                 let bw = (*border).max(0);
                 let bc = border_color.unwrap_or(palette.line);
                 if bw > 0 {
-                    c.fill_rect(Rect::new(r.x, r.y, r.w, bw), bc);
-                    c.fill_rect(Rect::new(r.x, r.y + r.h - bw, r.w, bw), bc);
-                    c.fill_rect(Rect::new(r.x, r.y, bw, r.h), bc);
-                    c.fill_rect(Rect::new(r.x + r.w - bw, r.y, bw, r.h), bc);
+                    let full = shift(*rect);
+                    c.fill_rect(
+                        Rect::new(clipped.x, full.y, clipped.w, bw.min(clipped.h)),
+                        bc,
+                    );
+                    let by = full.y + full.h - bw;
+                    if by < clipped.y + clipped.h && by >= clipped.y {
+                        c.fill_rect(Rect::new(clipped.x, by, clipped.w, bw), bc);
+                    }
+                    if full.x >= clipped.x {
+                        c.fill_rect(
+                            Rect::new(full.x, clipped.y, bw.min(clipped.w), clipped.h),
+                            bc,
+                        );
+                    }
+                    let bx = full.x + full.w - bw;
+                    if bx >= clipped.x && bx < clipped.x + clipped.w {
+                        c.fill_rect(Rect::new(bx, clipped.y, bw, clipped.h), bc);
+                    }
                 }
             }
             Paint::Text {
@@ -81,36 +119,54 @@ pub fn paint(
                 underline,
                 width,
             } => {
-                draw_str(c, text, *x, *baseline, *px, *bold, *color);
+                let sx = *x + origin.0;
+                let by = *baseline + origin.1;
+                if sx < clip.x
+                    || sx + *width > clip.x + clip.w
+                    || by > clip.y + clip.h
+                    || by - (*px as i32) < clip.y
+                {
+                    continue;
+                }
+                draw_str(c, text, sx, by, *px, *bold, *color);
                 if *underline {
-                    let uy = *baseline + 2;
-                    c.fill_rect(Rect::new(*x, uy, (*width).max(1), 1), *color);
+                    c.fill_rect(Rect::new(sx, by + 2, (*width).max(1), 1), *color);
                 }
             }
             Paint::Bullet { x, y, color } => {
-                c.fill_round_rect(Rect::new(*x, *y - 3, 6, 6), 3, *color, 255);
+                let bx = *x + origin.0;
+                let by = *y + origin.1;
+                if bx >= clip.x
+                    && bx + 6 <= clip.x + clip.w
+                    && by >= clip.y
+                    && by + 3 <= clip.y + clip.h
+                {
+                    c.fill_round_rect(Rect::new(bx, by - 3, 6, 6), 3, *color, 255);
+                }
             }
             Paint::Image { rect, src } => {
-                let target = Rect::new(rect.x, rect.y, rect.w, rect.h);
+                let target = shift(*rect);
+                let Some(clipped) = intersect(target, clip) else {
+                    continue;
+                };
                 match image(src).and_then(|bytes| zelqa_png::decode(bytes).ok()) {
-                    Some(img) => paint_png(c, &img, target),
+                    Some(img) => paint_png(c, &img, target, clipped),
                     None => {
-                        c.fill_rect(target, palette.surface);
+                        let r = Rect::new(clipped.x, clipped.y, clipped.w, clipped.h);
+                        c.fill_rect(r, palette.surface);
                         c.fill_rect(Rect::new(target.x, target.y, target.w, 1), palette.line);
-                        c.fill_rect(
-                            Rect::new(target.x, target.y + target.h - 1, target.w, 1),
-                            palette.line,
-                        );
                         let label = format!("bilde mangler: {src}");
-                        draw_str(
-                            c,
-                            &label,
-                            target.x + 8,
-                            target.y + 18,
-                            12,
-                            false,
-                            palette.text_muted,
-                        );
+                        if clipped.y + 18 <= clip.y + clip.h && target.y + 18 >= clip.y {
+                            draw_str(
+                                c,
+                                &label,
+                                target.x + 8,
+                                target.y + 18,
+                                12,
+                                false,
+                                palette.text_muted,
+                            );
+                        }
                     }
                 }
             }
@@ -121,27 +177,46 @@ pub fn paint(
                 checked,
                 focused,
                 ..
-            } => paint_input(c, *rect, *kind, text, *checked, *focused, palette),
+            } => {
+                let target = shift(*rect);
+                if target.x < clip.x
+                    || target.y < clip.y
+                    || target.x + target.w > clip.x + clip.w
+                    || target.y + target.h > clip.y + clip.h
+                {
+                    continue;
+                }
+                paint_input(c, target, *kind, text, *checked, *focused, palette);
+            }
         }
     }
 }
 
-fn paint_png(c: &mut Canvas<'_>, img: &zelqa_png::Image, target: Rect) {
+/// Convenience wrapper: paints at the origin, clipped to the canvas.
+pub fn paint(
+    c: &mut Canvas<'_>,
+    layout: &Layout,
+    palette: &Palette,
+    page: Color,
+    image: fn(&str) -> Option<&'static [u8]>,
+) {
+    let clip = PxRect::new(0, 0, c.width(), c.height());
+    paint_at(c, layout, palette, page, (0, 0), clip, image);
+}
+
+fn paint_png(c: &mut Canvas<'_>, img: &zelqa_png::Image, target: PxRect, clipped: PxRect) {
     if target.w <= 0 || target.h <= 0 {
         return;
     }
     let (iw, ih) = (img.width().max(1), img.height().max(1));
-    for ty in 0..target.h {
-        let sy = (ty as u32 * ih / target.h as u32).min(ih - 1);
-        for tx in 0..target.w {
-            let sx = (tx as u32 * iw / target.w as u32).min(iw - 1);
+    for y in clipped.y..clipped.y + clipped.h {
+        let ty = (y - target.y) as u32;
+        let sy = (ty * ih / target.h as u32).min(ih - 1);
+        for x in clipped.x..clipped.x + clipped.w {
+            let tx = (x - target.x) as u32;
+            let sx = (tx * iw / target.w as u32).min(iw - 1);
             if let Some(px) = img.pixel(sx, sy) {
-                c.blend(
-                    target.x + tx,
-                    target.y + ty,
-                    Color::rgb(px.r, px.g, px.b),
-                    px.a,
-                );
+                c.blend(x, y, Color::rgb(px.r, px.g, px.b), px.a);
             }
         }
     }
@@ -170,9 +245,8 @@ fn paint_input(
                 },
                 1,
             );
-            let label = if text.is_empty() { "" } else { text };
             let x = r.x + 8;
-            draw_str(c, label, x, r.y + 18, 15, false, palette.text);
+            draw_str(c, text, x, r.y + 18, 15, false, palette.text);
             if focused {
                 let cx = x + text_w(text, 15, false) + 1;
                 c.fill_rect(Rect::new(cx, r.y + 5, 1, r.h - 10), palette.accent);
@@ -299,13 +373,6 @@ pub fn layout_digest(layout: &Layout) -> u32 {
     hash
 }
 
-/// Paints a placeholder page with the given message (used for error pages).
-pub fn paint_message(c: &mut Canvas<'_>, palette: &Palette, page: Color, title: &str, body: &str) {
-    c.fill_rect(Rect::new(0, 0, c.width(), c.height()), page);
-    draw_str(c, title, 20, 48, 26, true, palette.text);
-    draw_str(c, body, 20, 82, 15, false, palette.text_muted);
-}
-
 /// Painted-pixel digest used by UI scripts to compare renders.
 pub fn paint_digest(layout: &Layout) -> String {
     let mut hash = 0x811c_9dc5u32;
@@ -369,10 +436,8 @@ mod tests {
         );
         let background = zelqa_gfx::rgb(zelqa_design::Appearance::Light.palette().surface_raised);
         assert!(px.iter().any(|&p| p != background));
-        // Two renders of the same page are bit-identical.
         let (px2, _) = frame(home, 640, 520);
         assert_eq!(px, px2);
-        // A different page gives a different render and digest.
         let form = pages::page("skjema").unwrap();
         let (px3, layout3) = frame(form, 640, 520);
         assert_ne!(px, px3);
@@ -396,5 +461,33 @@ mod tests {
             pages::image,
         );
         assert!(px.iter().any(|&p| p == zelqa_gfx::rgb(palette.line)));
+    }
+
+    #[test]
+    fn paint_at_translates_and_clips_to_the_window() {
+        let home = pages::page("hjem").unwrap();
+        let doc = html::parse(home.html).unwrap();
+        let sheet = Stylesheet::parse(home.css).unwrap();
+        let palette = zelqa_design::Appearance::Light.palette();
+        let layout = layout_document(&doc, &sheet, palette, 240, &FormState::new());
+        let mut px = vec![0u32; 300 * 220];
+        let bg = zelqa_gfx::rgb(palette.background);
+        px.fill(bg);
+        let mut c = Canvas::new(&mut px, 300, 220).unwrap();
+        let clip = PxRect::new(20, 30, 200, 120);
+        paint_at(
+            &mut c,
+            &layout,
+            palette,
+            palette.surface_raised,
+            (20, 30),
+            clip,
+            pages::image,
+        );
+        // Pixels outside the clip keep the background.
+        assert_eq!(px[0], bg);
+        assert_eq!(px[219 * 300 + 299], bg);
+        // Inside the clip some page pixel differs.
+        assert!(px.iter().skip(30 * 300 + 20).take(120).any(|&p| p != bg));
     }
 }

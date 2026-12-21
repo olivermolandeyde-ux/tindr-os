@@ -347,9 +347,23 @@ fn notifications_and_settings_gate_notifications_and_theme() {
 #[test]
 fn script_report_uses_real_input_and_has_per_app_frames() {
     let report = script_report();
-    assert_eq!(report.len(), 85);
+    assert_eq!(report.len(), 109);
     assert_eq!(report, script_report());
     let joined = report.join("\n");
+    assert!(joined.contains("browser start page=hjem url=zelqa://hjem status=\"Klar\""));
+    assert!(joined.contains("browser link page=artikkel url=zelqa://artikkel"));
+    assert!(joined.contains("browser back page=hjem"));
+    assert!(joined.contains("browser forward page=artikkel"));
+    assert!(joined.contains(
+        "browser missing ok=false page=artikkel status=\"Fant ikke siden: finnes-ikke\""
+    ));
+    assert!(joined.contains("browser focus name=navn"));
+    assert!(joined.contains("browser typed value=\"Åse\""));
+    assert!(joined.contains("browser checkbox checked=true"));
+    assert!(joined.contains("browser submit text=\"Hei Åse (true)\""));
+    assert!(joined.contains("browser counter text=\"Talt 2 ganger\""));
+    assert!(joined.contains("browser-text id=\"tall\" text=\"Talt 2 ganger\""));
+    assert!(joined.contains("browser-home frame="));
     assert!(joined.contains("files app app=files selected=1 count=6 name=\"Bilder\""));
     assert!(joined.contains("files notifications=1"));
     assert!(joined.contains(
@@ -1430,4 +1444,149 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
             assert!(s.ram_total_mb >= 1);
         }
     }
+}
+
+#[test]
+fn browser_keyboard_navigates_links_and_history() {
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Browser);
+    assert_eq!(d.browser_page(), "hjem");
+    assert_eq!(d.browser_url(), "zelqa://hjem");
+    assert!(d.handle(Key::Tab));
+    assert_eq!(d.browser.form.focus.as_deref(), Some("link:artikkel.html"));
+    assert!(d.handle(Key::Enter));
+    assert_eq!(d.browser_page(), "artikkel");
+    assert_eq!(d.browser_status(), "Klar");
+    // Back link on the article goes home; history forward returns.
+    assert!(d.handle(Key::Tab));
+    assert_eq!(d.browser.form.focus.as_deref(), Some("link:hjem.html"));
+    assert!(d.handle(Key::Enter));
+    assert_eq!(d.browser_page(), "hjem");
+    assert!(d.browser_back());
+    assert_eq!(d.browser_page(), "artikkel");
+    assert!(d.browser_forward());
+    assert_eq!(d.browser_page(), "hjem");
+    assert!(!d.browser_forward());
+    assert!(!d.browser_navigate("ukjent"));
+    assert_eq!(d.browser_page(), "hjem");
+    assert_eq!(d.browser_status(), "Fant ikke siden: ukjent");
+    assert!(d.browser_navigate("skjema.html"));
+    assert_eq!(d.browser_page(), "skjema");
+}
+
+#[test]
+fn browser_form_and_javascript_run_through_real_keys() {
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Browser);
+    assert!(d.browser_navigate("skjema"));
+    assert!(d.handle(Key::Tab)); // navn
+    for ch in "Åse".chars() {
+        assert!(d.handle(Key::Char(ch)));
+    }
+    assert_eq!(d.browser_input("navn"), "Åse");
+    assert!(d.handle(Key::Backspace));
+    assert_eq!(d.browser_input("navn"), "Ås");
+    assert!(d.handle(Key::Char('e')));
+    assert!(d.handle(Key::Tab)); // abonner
+    assert!(d.handle(Key::Space));
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l.contains("kind=checkbox id=\"abonner\" checked=true"))
+    );
+    assert!(d.handle(Key::Tab)); // send
+    assert!(d.handle(Key::Enter));
+    assert_eq!(d.browser_text("svar"), Some("Hei Åse (true)"));
+    assert!(d.handle(Key::Tab)); // teller
+    assert!(d.handle(Key::Enter));
+    assert!(d.handle(Key::Enter));
+    assert_eq!(d.browser_text("tall"), Some("Talt 2 ganger"));
+    assert!(d.handle(Key::Escape));
+    assert!(d.browser.form.focus.is_none());
+    let joined = browser_script_report().join("\n");
+    assert!(joined.contains("browser typed value=\"Åse\""));
+    assert!(joined.contains("browser submit text=\"Hei Åse (true)\""));
+    assert!(joined.contains("browser counter text=\"Talt 2 ganger\""));
+}
+
+#[test]
+fn browser_pointer_follows_link_and_toggles_checkbox() {
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Browser);
+    let (cx, cy) = d.window_control_center(1, 1).unwrap();
+    assert!(d.handle_pointer(cx, cy));
+    let (w, h) = d.viewport();
+    let k = d.k();
+    let ws = d.workspace();
+    let win = ws.windows.iter().find(|w| w.id == 1).unwrap();
+    let rect = window_rect(win, 0, 1, desktop_area(w, h, k), k, ws.layout);
+    let content = Rect::new(
+        rect.x + 12 * k,
+        rect.y + 40 * k,
+        rect.w - 24 * k,
+        rect.h - 50 * k,
+    );
+    let page = Rect::new(content.x, content.y + 28 * k, content.w, content.h - 28 * k);
+    let layout = d.browser_layout(page.w, d.browser_page_palette());
+    let link = layout
+        .interactive
+        .iter()
+        .find(|i| matches!(i.action, zelqa_browser::layout::Action::Link { .. }))
+        .unwrap();
+    let lx = page.x + link.rect.x + 2;
+    let ly = page.y + link.rect.y + 2;
+    assert!(d.handle_pointer(lx, ly));
+    assert_eq!(d.browser_page(), "artikkel");
+    // Toolbar back button returns to the start page.
+    let back_x = content.x + 10;
+    let back_y = content.y + 10;
+    assert!(d.handle_pointer(back_x, back_y));
+    assert_eq!(d.browser_page(), "hjem");
+    // Checkbox on the form page.
+    assert!(d.browser_navigate("skjema"));
+    let layout = d.browser_layout(page.w, d.browser_page_palette());
+    let checkbox = layout
+        .interactive
+        .iter()
+        .find(|i| matches!(i.action, zelqa_browser::layout::Action::Checkbox { .. }))
+        .unwrap();
+    assert!(d.handle_pointer(page.x + checkbox.rect.x + 2, page.y + checkbox.rect.y + 2));
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l.contains("kind=checkbox id=\"abonner\" checked=true"))
+    );
+}
+
+#[test]
+fn browser_scenes_render_distinct_golden_frames() {
+    let render = |scene: fn(&mut Canvas<'_>)| {
+        let mut buf = vec![0u32; 1024 * 768];
+        {
+            let mut c = Canvas::new(&mut buf, 1024, 768).unwrap();
+            scene(&mut c);
+        }
+        buf
+    };
+    let home = render(browser_scene);
+    let article = render(browser_article_scene);
+    let form = render(browser_form_scene);
+    assert_ne!(home, article);
+    assert_ne!(article, form);
+    assert_ne!(home, form);
+    let a11y = browser_scene_a11y("skjema").join("\n");
+    assert!(a11y.contains("app app=browser page=\"skjema\""));
+    assert!(a11y.contains("browser-text id=\"tall\" text=\"Talt 2 ganger\""));
+    assert!(a11y.contains("kind=text id=\"navn\" value=\"Åse\""));
+    assert!(a11y.contains("kind=checkbox id=\"abonner\" checked=true"));
+    assert!(
+        browser_scene_a11y("hjem")
+            .join("\n")
+            .contains("page=\"hjem\"")
+    );
+    assert!(
+        browser_scene_a11y("artikkel")
+            .join("\n")
+            .contains("page=\"artikkel\"")
+    );
 }

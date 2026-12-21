@@ -170,6 +170,11 @@ impl FormState {
             .map(|(_, v)| v.as_str())
     }
 
+    /// All `textContent` overrides set by scripts, in insertion order.
+    pub fn text_overrides(&self) -> &[(String, String)] {
+        &self.texts
+    }
+
     pub fn set_text(&mut self, id: &str, text: &str) {
         if let Some(slot) = self.texts.iter_mut().find(|(key, _)| key == id) {
             slot.1 = text.to_string();

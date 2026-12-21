@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+zelqa-browser = { path = "../zelqa-browser" }
 zelqa-design = { path = "../zelqa-design" }
 zelqa-experience = { path = "../zelqa-experience" }
 zelqa-font = { path = "../zelqa-font" }

@@ -39,10 +39,11 @@ pub enum AppId {
     Monitor,
     Calculator,
     Settings,
+    Browser,
 }
 
 impl AppId {
-    pub const ALL: [AppId; 7] = [
+    pub const ALL: [AppId; 8] = [
         AppId::Files,
         AppId::Terminal,
         AppId::Editor,
@@ -50,6 +51,7 @@ impl AppId {
         AppId::Monitor,
         AppId::Calculator,
         AppId::Settings,
+        AppId::Browser,
     ];
 
     pub const fn title(self) -> &'static str {
@@ -61,6 +63,7 @@ impl AppId {
             AppId::Monitor => "System",
             AppId::Calculator => "Kalkulator",
             AppId::Settings => "Innstillinger",
+            AppId::Browser => "Nett",
         }
     }
 
@@ -73,6 +76,7 @@ impl AppId {
             AppId::Monitor => "monitor",
             AppId::Calculator => "calculator",
             AppId::Settings => "settings",
+            AppId::Browser => "browser",
         }
     }
 
@@ -85,6 +89,7 @@ impl AppId {
             AppId::Monitor => "Sys",
             AppId::Calculator => "Kal",
             AppId::Settings => "Inn",
+            AppId::Browser => "Net",
         }
     }
 }
@@ -307,6 +312,54 @@ impl NoteHistory {
     }
 }
 
+/// State of the M21 browser app: current page, history, form values, the
+/// loaded page script and a short status line.
+#[derive(Debug, Clone)]
+struct BrowserState {
+    page: String,
+    history: Vec<String>,
+    hist_pos: usize,
+    form: zelqa_browser::layout::FormState,
+    js: Option<zelqa_browser::js::Js>,
+    status: String,
+}
+
+impl BrowserState {
+    fn new() -> Self {
+        let mut state = BrowserState {
+            page: String::new(),
+            history: Vec::new(),
+            hist_pos: 0,
+            form: zelqa_browser::layout::FormState::new(),
+            js: None,
+            status: String::from("Klar"),
+        };
+        state.history.push(String::from("hjem"));
+        state.hist_pos = 0;
+        state.load("hjem");
+        state
+    }
+
+    fn page(&self) -> &'static zelqa_browser::pages::Page {
+        zelqa_browser::pages::page(&self.page).unwrap_or_else(zelqa_browser::pages::start)
+    }
+
+    fn load(&mut self, id: &str) -> bool {
+        let Some(page) = zelqa_browser::pages::page(id) else {
+            self.status = format!("Fant ikke siden: {id}");
+            return false;
+        };
+        self.form = zelqa_browser::layout::FormState::new();
+        self.js = None;
+        if let Ok(doc) = zelqa_browser::html::parse(page.html) {
+            self.js = zelqa_browser::js::Js::load(&doc, &mut self.form).ok();
+        }
+        self.page = String::from(page.id);
+        self.status = String::from("Klar");
+        true
+    }
+}
+
 /// Complete desktop state: workspaces, shell and per-app state.
 #[derive(Debug, Clone)]
 pub struct Desktop {
@@ -365,6 +418,7 @@ pub struct Desktop {
     viewport_w: i32,
     viewport_h: i32,
     input_events: u32,
+    browser: BrowserState,
 }
 
 fn contains_ignore_case(hay: &str, needle: &str) -> bool {
@@ -503,6 +557,7 @@ impl Desktop {
             viewport_w: DEFAULT_VIEWPORT_W,
             viewport_h: DEFAULT_VIEWPORT_H,
             input_events: 0,
+            browser: BrowserState::new(),
         }
     }
 
@@ -1712,6 +1767,7 @@ impl Desktop {
                 AppId::Settings => "settings",
                 AppId::Terminal => "terminal",
                 AppId::Monitor => "monitor",
+                AppId::Browser => "browser",
             });
         }
         changed
@@ -1854,7 +1910,358 @@ impl Desktop {
                 }
                 _ => false,
             },
+            AppId::Browser => self.browser_key(key),
         }
+    }
+
+    /// Layout of the current browser page at `width` CSS pixels.
+    fn browser_layout(&self, width: i32, palette: &Palette) -> zelqa_browser::layout::Layout {
+        let page = self.browser.page();
+        let doc = zelqa_browser::html::parse(page.html).unwrap_or(zelqa_browser::html::Document {
+            root: zelqa_browser::html::Element {
+                tag: String::from("#document"),
+                attrs: Vec::new(),
+                children: Vec::new(),
+            },
+        });
+        let sheet = zelqa_browser::css::Stylesheet::parse(page.css).unwrap_or_default();
+        zelqa_browser::layout::layout_document(
+            &doc,
+            &sheet,
+            palette,
+            width.max(160),
+            &self.browser.form,
+        )
+    }
+
+    /// Current browser page id.
+    pub fn browser_page(&self) -> &str {
+        &self.browser.page
+    }
+
+    /// Current browser URL shown in the toolbar.
+    pub fn browser_url(&self) -> String {
+        format!("zelqa://{}", self.browser.page)
+    }
+
+    /// Short browser status line.
+    pub fn browser_status(&self) -> &str {
+        &self.browser.status
+    }
+
+    /// Navigates the browser to a built-in page (`hjem`, `artikkel`, `skjema`
+    /// with or without `.html`) and records it in the history.
+    pub fn browser_navigate(&mut self, url: &str) -> bool {
+        let Some(page) = zelqa_browser::pages::page(url) else {
+            self.browser.status = format!("Fant ikke siden: {url}");
+            return false;
+        };
+        if !self.browser.load(page.id) {
+            return false;
+        }
+        self.browser.history.truncate(self.browser.hist_pos + 1);
+        if self.browser.history.last().map(String::as_str) != Some(page.id) {
+            self.browser.history.push(String::from(page.id));
+        }
+        self.browser.hist_pos = self.browser.history.len() - 1;
+        true
+    }
+
+    /// Goes back in the browser history.
+    pub fn browser_back(&mut self) -> bool {
+        if self.browser.hist_pos == 0 {
+            return false;
+        }
+        self.browser.hist_pos -= 1;
+        let id = self.browser.history[self.browser.hist_pos].clone();
+        self.browser.load(&id)
+    }
+
+    /// Goes forward in the browser history.
+    pub fn browser_forward(&mut self) -> bool {
+        if self.browser.hist_pos + 1 >= self.browser.history.len() {
+            return false;
+        }
+        self.browser.hist_pos += 1;
+        let id = self.browser.history[self.browser.hist_pos].clone();
+        self.browser.load(&id)
+    }
+
+    /// Text set on an element by a page script, if any.
+    pub fn browser_text(&self, id: &str) -> Option<&str> {
+        self.browser.form.text(id)
+    }
+
+    /// Value of a form field in the browser page.
+    pub fn browser_input(&self, id: &str) -> &str {
+        self.browser.form.value(id)
+    }
+
+    fn browser_focus_key(action: &zelqa_browser::layout::Action) -> String {
+        match action {
+            zelqa_browser::layout::Action::Link { href } => format!("link:{href}"),
+            zelqa_browser::layout::Action::TextInput { id }
+            | zelqa_browser::layout::Action::Checkbox { id }
+            | zelqa_browser::layout::Action::Button { id } => id.clone(),
+        }
+    }
+
+    fn browser_page_palette(&self) -> &'static Palette {
+        self.theme.appearance().palette()
+    }
+
+    fn browser_items(&self) -> Vec<zelqa_browser::layout::Interactive> {
+        let p = self.browser_page_palette();
+        self.browser_layout(760, p).interactive
+    }
+
+    /// Moves keyboard focus to the next or previous link or form control.
+    pub fn browser_focus_next(&mut self, dir: i32) -> bool {
+        let items = self.browser_items();
+        if items.is_empty() {
+            return false;
+        }
+        let keys: Vec<String> = items
+            .iter()
+            .map(|i| Self::browser_focus_key(&i.action))
+            .collect();
+        let current = self
+            .browser
+            .form
+            .focus
+            .as_ref()
+            .and_then(|focus| keys.iter().position(|k| k == focus));
+        let next = match current {
+            Some(pos) => (pos as i32 + dir).rem_euclid(keys.len() as i32) as usize,
+            None if dir >= 0 => 0,
+            None => keys.len() - 1,
+        };
+        self.browser.form.focus = Some(keys[next].clone());
+        true
+    }
+
+    /// Focuses a specific browser control by its key (text/checkbox/button id
+    /// or `link:<href>`). Returns false when the page has no such control.
+    pub fn browser_focus_target(&mut self, key: &str) -> bool {
+        let items = self.browser_items();
+        let exists = items
+            .iter()
+            .any(|i| Self::browser_focus_key(&i.action) == key);
+        if exists {
+            self.browser.form.focus = Some(String::from(key));
+        }
+        exists
+    }
+
+    fn browser_activate_focused(&mut self) -> bool {
+        let Some(focus) = self.browser.form.focus.clone() else {
+            return false;
+        };
+        let items = self.browser_items();
+        let Some(item) = items
+            .iter()
+            .find(|i| Self::browser_focus_key(&i.action) == focus)
+        else {
+            return false;
+        };
+        let action = item.action.clone();
+        self.browser_activate_action(&action)
+    }
+
+    fn browser_activate_action(&mut self, action: &zelqa_browser::layout::Action) -> bool {
+        use zelqa_browser::layout::Action;
+        match action {
+            Action::Link { href } => self.browser_navigate(href),
+            Action::TextInput { id } => {
+                self.browser.form.focus = Some(id.clone());
+                true
+            }
+            Action::Checkbox { id } => {
+                let now = !self.browser.form.checked(id);
+                self.browser.form.set_checked(id, now);
+                self.browser.form.focus = Some(id.clone());
+                true
+            }
+            Action::Button { id } => {
+                self.browser.form.focus = Some(id.clone());
+                let handler = self.browser_onclick(id);
+                if let Some(handler) = handler {
+                    match self.browser.js.as_mut() {
+                        Some(js) => {
+                            if js.run_handler(&handler, &mut self.browser.form).is_err() {
+                                self.browser.status = String::from("Skriptfeil");
+                                return false;
+                            }
+                        }
+                        None => {
+                            if let Ok(doc) = zelqa_browser::html::parse(self.browser.page().html) {
+                                match zelqa_browser::js::Js::load(&doc, &mut self.browser.form) {
+                                    Ok(mut js) => {
+                                        let _ = js.run_handler(&handler, &mut self.browser.form);
+                                        self.browser.js = Some(js);
+                                    }
+                                    Err(_) => {
+                                        self.browser.status = String::from("Skriptfeil");
+                                        return false;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    fn browser_onclick(&self, id: &str) -> Option<String> {
+        let doc = zelqa_browser::html::parse(self.browser.page().html).ok()?;
+        doc.root
+            .find_id(id)
+            .and_then(|el| el.attr("onclick"))
+            .map(String::from)
+    }
+
+    fn browser_focused_is_text(&self) -> Option<String> {
+        let focus = self.browser.form.focus.clone()?;
+        let items = self.browser_items();
+        items.iter().find_map(|item| match &item.action {
+            zelqa_browser::layout::Action::TextInput { id }
+                if Self::browser_focus_key(&item.action) == focus =>
+            {
+                Some(id.clone())
+            }
+            _ => None,
+        })
+    }
+
+    fn browser_key(&mut self, key: Key) -> bool {
+        match key {
+            Key::Escape => {
+                if self.browser.form.focus.is_some() {
+                    self.browser.form.focus = None;
+                    true
+                } else {
+                    false
+                }
+            }
+            Key::Char(c) => {
+                if let Some(id) = self.browser_focused_is_text() {
+                    self.browser.form.push_value(&id, c);
+                    true
+                } else if c == ' ' {
+                    self.browser_activate_focused()
+                } else {
+                    false
+                }
+            }
+            Key::Backspace => {
+                if let Some(id) = self.browser_focused_is_text() {
+                    self.browser.form.pop_value(&id);
+                    true
+                } else {
+                    false
+                }
+            }
+            Key::Enter => self.browser_activate_focused(),
+            Key::Space => self.browser_activate_focused(),
+            _ => false,
+        }
+    }
+
+    fn browser_pointer(&mut self, _id: u32, r: Rect, x: i32, y: i32, k: i32) -> bool {
+        let bar_h = 30 * k;
+        let content = Rect::new(
+            r.x + 12 * k,
+            r.y + bar_h + 10 * k,
+            r.w - 24 * k,
+            r.h - bar_h - 20 * k,
+        );
+        if !inside(content, x, y) {
+            return false;
+        }
+        let tb_h = 28 * k;
+        let back = Rect::new(content.x, content.y, 54 * k, tb_h - 4 * k);
+        let fwd = Rect::new(content.x + 58 * k, content.y, 48 * k, tb_h - 4 * k);
+        if inside(back, x, y) {
+            let _ = self.browser_back();
+            return true;
+        }
+        if inside(fwd, x, y) {
+            let _ = self.browser_forward();
+            return true;
+        }
+        let page_rect = Rect::new(content.x, content.y + tb_h, content.w, content.h - tb_h);
+        if !inside(page_rect, x, y) {
+            return true;
+        }
+        let palette = self.browser_page_palette();
+        let layout = self.browser_layout(page_rect.w, palette);
+        let lx = x - page_rect.x;
+        let ly = y - page_rect.y;
+        if let Some(item) = zelqa_browser::layout::hit_test(&layout, lx, ly) {
+            let action = item.action.clone();
+            self.browser.form.focus = Some(Self::browser_focus_key(&action));
+            self.browser_activate_action(&action);
+        } else {
+            self.browser.form.focus = None;
+        }
+        true
+    }
+
+    fn draw_browser(&self, c: &mut Canvas<'_>, r: Rect, k: i32, p: &Palette) {
+        let tb_h = 28 * k;
+        c.fill_rect(Rect::new(r.x, r.y, r.w, tb_h), p.surface);
+        let caption = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
+        let back = Rect::new(r.x, r.y, 54 * k, tb_h - 4 * k);
+        let fwd = Rect::new(r.x + 58 * k, r.y, 48 * k, tb_h - 4 * k);
+        let can_back = self.browser.hist_pos > 0;
+        let can_fwd = self.browser.hist_pos + 1 < self.browser.history.len();
+        for (rect, label, enabled) in [(back, "Tilbake", can_back), (fwd, "Frem", can_fwd)] {
+            c.fill_round_rect(
+                rect,
+                radius::SMALL as i32 * k,
+                if enabled { p.accent } else { p.surface_raised },
+                255,
+            );
+            draw_text(
+                c,
+                label,
+                rect.x + 8 * k,
+                rect.y + 16 * k,
+                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
+                if enabled { p.on_accent } else { p.text_muted },
+            );
+        }
+        let addr = Rect::new(r.x + 112 * k, r.y, (r.w - 112 * k).max(0), tb_h - 4 * k);
+        c.fill_round_rect(addr, radius::SMALL as i32 * k, p.surface_raised, 255);
+        let url = format!(
+            "zelqa://{} · {}",
+            self.browser.page,
+            self.browser.page().title
+        );
+        draw_text(
+            c,
+            &url,
+            addr.x + 8 * k,
+            addr.y + 16 * k,
+            caption,
+            p.text_muted,
+        );
+        let page_rect = Rect::new(r.x, r.y + tb_h, r.w, r.h - tb_h);
+        if page_rect.w <= 0 || page_rect.h <= 0 {
+            return;
+        }
+        let layout = self.browser_layout(page_rect.w, p);
+        zelqa_browser::render::paint_at(
+            c,
+            &layout,
+            p,
+            p.surface_raised,
+            (page_rect.x, page_rect.y),
+            zelqa_browser::layout::PxRect::new(page_rect.x, page_rect.y, page_rect.w, page_rect.h),
+            zelqa_browser::pages::image,
+        );
     }
 
     fn term_execute(&mut self) {
@@ -2061,13 +2468,12 @@ impl Desktop {
             }
             return true;
         }
-        match key {
-            Key::Tab => return self.cycle_focus(1),
-            Key::Backtab => return self.cycle_focus(-1),
-            _ => {}
-        }
         let Some(id) = self.workspace().active else {
-            return false;
+            return match key {
+                Key::Tab => self.cycle_focus(1),
+                Key::Backtab => self.cycle_focus(-1),
+                _ => false,
+            };
         };
         let Some(app) = self
             .workspace()
@@ -2078,6 +2484,19 @@ impl Desktop {
         else {
             return false;
         };
+        if app == AppId::Browser {
+            match key {
+                Key::Tab => return self.browser_focus_next(1),
+                Key::Backtab => return self.browser_focus_next(-1),
+                _ => {}
+            }
+        } else {
+            match key {
+                Key::Tab => return self.cycle_focus(1),
+                Key::Backtab => return self.cycle_focus(-1),
+                _ => {}
+            }
+        }
         self.app_key(app, key)
     }
 
@@ -2354,6 +2773,17 @@ impl Desktop {
                     }
                 }
             }
+            if let Some(app) = self
+                .workspace()
+                .windows
+                .iter()
+                .find(|w| w.id == id)
+                .map(|w| w.app)
+                && app == AppId::Browser
+                && self.browser_pointer(id, r, x, y, k)
+            {
+                return true;
+            }
             let still_open = self
                 .workspace()
                 .windows
@@ -2626,6 +3056,47 @@ impl Desktop {
                 self.animations,
                 self.notifications_enabled
             )),
+            "browser" => {
+                let palette = self.theme.appearance().palette();
+                let layout = self.browser_layout(760, palette);
+                let interactive = &layout.interactive;
+                let links = interactive
+                    .iter()
+                    .filter(|i| matches!(i.action, zelqa_browser::layout::Action::Link { .. }))
+                    .count();
+                let controls = interactive.len() - links;
+                out.push(format!(
+                    "app app=browser page=\"{}\" url=\"zelqa://{}\" title=\"{}\" links={} controls={} focus=\"{}\" status=\"{}\"",
+                    self.browser.page,
+                    self.browser.page,
+                    self.browser.page().title,
+                    links,
+                    controls,
+                    self.browser.form.focus.as_deref().unwrap_or("-"),
+                    self.browser.status
+                ));
+                for (index, item) in interactive.iter().enumerate() {
+                    match &item.action {
+                        zelqa_browser::layout::Action::Link { href } => out.push(format!(
+                            "browser-item index={index} kind=link href=\"{href}\""
+                        )),
+                        zelqa_browser::layout::Action::TextInput { id } => out.push(format!(
+                            "browser-item index={index} kind=text id=\"{id}\" value=\"{}\"",
+                            self.browser.form.value(id)
+                        )),
+                        zelqa_browser::layout::Action::Checkbox { id } => out.push(format!(
+                            "browser-item index={index} kind=checkbox id=\"{id}\" checked={}",
+                            self.browser.form.checked(id)
+                        )),
+                        zelqa_browser::layout::Action::Button { id } => out.push(format!(
+                            "browser-item index={index} kind=button id=\"{id}\""
+                        )),
+                    }
+                }
+                for (id, text) in self.browser.form.text_overrides() {
+                    out.push(format!("browser-text id=\"{id}\" text=\"{text}\""));
+                }
+            }
             _ => out.push(String::from("app app=none")),
         }
         out
@@ -3825,6 +4296,7 @@ impl Desktop {
                     draw_text(c, value, r.x + r.w - vw, ry + 18 * k, caption, p.accent);
                 }
             }
+            AppId::Browser => self.draw_browser(c, r, k, p),
         }
     }
 }
@@ -4209,6 +4681,138 @@ pub fn experience_scene(c: &mut Canvas<'_>) {
 /// Canonical accessibility dump of the experience scene.
 pub fn experience_a11y() -> Vec<String> {
     experience_desktop().a11y()
+}
+
+/// Desktop with the browser app open and maximized on `page`; the form demo
+/// fills the fields and runs the page script through real key input.
+fn browser_desktop(page: &str) -> Desktop {
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Browser);
+    if let Some((x, y)) = d.window_control_center(1, 1) {
+        let _ = d.handle_pointer(x, y);
+    }
+    let _ = d.browser_navigate(page);
+    if page == "skjema" {
+        let _ = d.browser_focus_target("navn");
+        for ch in "Åse".chars() {
+            let _ = d.handle(Key::Char(ch));
+        }
+        let _ = d.browser_focus_target("abonner");
+        let _ = d.handle(Key::Space);
+        let _ = d.browser_focus_target("send");
+        let _ = d.handle(Key::Enter);
+        let _ = d.browser_focus_target("teller");
+        let _ = d.handle(Key::Enter);
+        let _ = d.handle(Key::Enter);
+    }
+    d
+}
+
+/// Draws the browser home page scene (`test=browser`).
+pub fn browser_scene(c: &mut Canvas<'_>) {
+    browser_desktop("hjem").render(c);
+}
+
+/// Draws the browser article scene (`test=browser-article`).
+pub fn browser_article_scene(c: &mut Canvas<'_>) {
+    browser_desktop("artikkel").render(c);
+}
+
+/// Draws the browser form scene (`test=browser-form`).
+pub fn browser_form_scene(c: &mut Canvas<'_>) {
+    browser_desktop("skjema").render(c);
+}
+
+/// Canonical accessibility dump of the browser scene for `page`.
+pub fn browser_scene_a11y(page: &str) -> Vec<String> {
+    browser_desktop(page).a11y()
+}
+
+/// Deterministic browser interaction script: link navigation with Tab and
+/// Enter, history back/forward, text entry, checkbox, buttons and JavaScript.
+pub fn browser_script_report() -> Vec<String> {
+    let mut out = Vec::new();
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Browser);
+    let dump = |d: &Desktop, out: &mut Vec<String>| {
+        for line in d.a11y() {
+            if line.starts_with("app app=browser")
+                || line.starts_with("browser-item")
+                || line.starts_with("browser-text")
+            {
+                out.push(format!("browser {line}"));
+            }
+        }
+    };
+    out.push(format!(
+        "browser start page={} url={} status=\"{}\"",
+        d.browser_page(),
+        d.browser_url(),
+        d.browser_status()
+    ));
+    dump(&d, &mut out);
+    // Tab focuses the first link and Enter follows it.
+    let _ = d.handle(Key::Tab);
+    let _ = d.handle(Key::Enter);
+    out.push(format!(
+        "browser link page={} url={}",
+        d.browser_page(),
+        d.browser_url()
+    ));
+    // History back and forward return to the article.
+    let _ = d.browser_back();
+    out.push(format!("browser back page={}", d.browser_page()));
+    let _ = d.browser_forward();
+    out.push(format!("browser forward page={}", d.browser_page()));
+    out.push(frame_line("browser-article", &d));
+    // Unknown URL fails cleanly without changing the page.
+    let ok = d.browser_navigate("finnes-ikke");
+    out.push(format!(
+        "browser missing ok={ok} page={} status=\"{}\"",
+        d.browser_page(),
+        d.browser_status()
+    ));
+    // Form page: type, toggle the checkbox, submit and run the counter.
+    let _ = d.browser_navigate("skjema");
+    let _ = d.handle(Key::Tab);
+    out.push(format!(
+        "browser focus name={}",
+        d.browser_focused_is_text()
+            .unwrap_or_else(|| String::from("-"))
+    ));
+    for ch in "Åse".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    out.push(format!(
+        "browser typed value=\"{}\"",
+        d.browser_input("navn")
+    ));
+    let _ = d.handle(Key::Tab);
+    let _ = d.handle(Key::Space);
+    out.push(format!(
+        "browser checkbox checked={}",
+        d.a11y()
+            .iter()
+            .any(|l| l.contains("kind=checkbox id=\"abonner\" checked=true"))
+    ));
+    let _ = d.handle(Key::Tab);
+    let _ = d.handle(Key::Enter);
+    out.push(format!(
+        "browser submit text=\"{}\"",
+        d.browser_text("svar").unwrap_or("-")
+    ));
+    let _ = d.handle(Key::Tab);
+    let _ = d.handle(Key::Enter);
+    let _ = d.handle(Key::Enter);
+    out.push(format!(
+        "browser counter text=\"{}\"",
+        d.browser_text("tall").unwrap_or("-")
+    ));
+    dump(&d, &mut out);
+    out.push(frame_line("browser-form", &d));
+    let _ = d.browser_navigate("hjem");
+    out.push(frame_line("browser-home", &d));
+    out
 }
 
 /// M20 feature check lines: each feature name is followed by `ok` when the
@@ -4748,6 +5352,9 @@ pub fn script_report() -> Vec<String> {
     out.push(format!("backup verified {verified}"));
     let _ = d.handle(Key::Escape);
     out.push(frame_line("backup", &d));
+
+    // Browser: link navigation, history, form, checkbox and page scripts.
+    out.extend(browser_script_report());
 
     out
 }
