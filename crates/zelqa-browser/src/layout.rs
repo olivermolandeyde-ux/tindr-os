@@ -1,0 +1,1050 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Block and inline layout for the ZELQA browser. Produces positioned paint
+//! items and the interactive regions (links and form controls) from an HTML
+//! document and a stylesheet. All arithmetic is integer and deterministic.
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use zelqa_design::{Color, Palette, type_scale as ts};
+use zelqa_gfx::{FP, Style as FontStyle, Typeface, system_fonts};
+
+use crate::css::{Align, Display, Style, Stylesheet};
+use crate::html::{Document, Element, Node};
+
+/// Maximum number of paint items in one page.
+pub const MAX_ITEMS: usize = 2048;
+/// Maximum nesting depth of the layout walk.
+pub const MAX_LAYOUT_DEPTH: usize = 48;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PxRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl PxRect {
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Self {
+        PxRect { x, y, w, h }
+    }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputKind {
+    Text,
+    Checkbox,
+    Button,
+    Submit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Paint {
+    Panel {
+        rect: PxRect,
+        color: Option<Color>,
+        border: i32,
+        border_color: Option<Color>,
+    },
+    Text {
+        x: i32,
+        baseline: i32,
+        text: String,
+        px: u32,
+        bold: bool,
+        color: Color,
+        underline: bool,
+        width: i32,
+    },
+    Bullet {
+        x: i32,
+        y: i32,
+        color: Color,
+    },
+    Image {
+        rect: PxRect,
+        src: String,
+    },
+    Input {
+        rect: PxRect,
+        kind: InputKind,
+        id: String,
+        text: String,
+        checked: bool,
+        focused: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Link { href: String },
+    TextInput { id: String },
+    Checkbox { id: String },
+    Button { id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Interactive {
+    pub rect: PxRect,
+    pub action: Action,
+}
+
+/// Form values, checkbox states, DOM text overrides and keyboard focus that
+/// layout and paint consult.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FormState {
+    values: Vec<(String, String)>,
+    checked: Vec<(String, bool)>,
+    texts: Vec<(String, String)>,
+    pub focus: Option<String>,
+}
+
+impl FormState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn value(&self, id: &str) -> &str {
+        self.values
+            .iter()
+            .rev()
+            .find(|(key, _)| key == id)
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("")
+    }
+
+    pub fn set_value(&mut self, id: &str, text: &str) {
+        if let Some(slot) = self.values.iter_mut().find(|(key, _)| key == id) {
+            slot.1 = text.to_string();
+        } else if self.values.len() < 64 {
+            self.values.push((id.to_string(), text.to_string()));
+        }
+    }
+
+    pub fn push_value(&mut self, id: &str, ch: char) {
+        if ch.is_control() {
+            return;
+        }
+        let mut text = self.value(id).to_string();
+        if text.len() + ch.len_utf8() > 64 {
+            return;
+        }
+        text.push(ch);
+        self.set_value(id, &text);
+    }
+
+    pub fn pop_value(&mut self, id: &str) {
+        let mut text = self.value(id).to_string();
+        if text.pop().is_some() {
+            self.set_value(id, &text);
+        }
+    }
+
+    pub fn checked(&self, id: &str) -> bool {
+        self.checked
+            .iter()
+            .rev()
+            .find(|(key, _)| key == id)
+            .is_some_and(|(_, v)| *v)
+    }
+
+    pub fn set_checked(&mut self, id: &str, on: bool) {
+        if let Some(slot) = self.checked.iter_mut().find(|(key, _)| key == id) {
+            slot.1 = on;
+        } else if self.checked.len() < 64 {
+            self.checked.push((id.to_string(), on));
+        }
+    }
+
+    /// Text override for an element id (used by JavaScript `textContent`).
+    pub fn text(&self, id: &str) -> Option<&str> {
+        self.texts
+            .iter()
+            .rev()
+            .find(|(key, _)| key == id)
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn set_text(&mut self, id: &str, text: &str) {
+        if let Some(slot) = self.texts.iter_mut().find(|(key, _)| key == id) {
+            slot.1 = text.to_string();
+        } else if self.texts.len() < 64 {
+            self.texts.push((id.to_string(), text.to_string()));
+        }
+    }
+}
+
+/// Result of laying out a page: paint items and interactive regions.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Layout {
+    pub width: i32,
+    pub height: i32,
+    pub paints: Vec<Paint>,
+    pub interactive: Vec<Interactive>,
+}
+
+struct Ctx<'a> {
+    sheet: &'a Stylesheet,
+    palette: &'a Palette,
+    form: &'a FormState,
+    paints: Vec<Paint>,
+    interactive: Vec<Interactive>,
+    overflow: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Frag {
+    text: String,
+    px: u32,
+    bold: bool,
+    color: Color,
+    underline: bool,
+    href: Option<String>,
+    width: i32,
+}
+
+fn font_style(px: u32, bold: bool) -> FontStyle {
+    FontStyle {
+        size: px,
+        weight: if bold {
+            ts::WEIGHT_BOLD
+        } else {
+            ts::WEIGHT_REGULAR
+        },
+        tracking: ts::TRACKING_BODY,
+    }
+}
+
+pub fn text_width(text: &str, px: u32, bold: bool) -> i32 {
+    (system_fonts().measure(text, &font_style(px, bold)) / FP).max(0)
+}
+
+/// Line height in pixels for a font size.
+pub fn line_height(px: u32) -> i32 {
+    (px as i32 * 13 / 10 + 2).max(12)
+}
+
+/// Lays out the body of `doc` at `width` CSS pixels.
+pub fn layout_document(
+    doc: &Document,
+    sheet: &Stylesheet,
+    palette: &Palette,
+    width: i32,
+    form: &FormState,
+) -> Layout {
+    let width = width.clamp(160, 2000);
+    let mut ctx = Ctx {
+        sheet,
+        palette,
+        form,
+        paints: Vec::new(),
+        interactive: Vec::new(),
+        overflow: false,
+    };
+    let root_style = Style::defaults_for("html", &Style::default());
+    let body = doc.body().unwrap_or(&doc.root);
+    let style = sheet.resolve(body, &[], &root_style, width);
+    let height = ctx
+        .layout_block(body, body, &[], &style, 0, 0, width, 0)
+        .max(1);
+    if ctx.paints.len() > MAX_ITEMS {
+        ctx.paints.truncate(MAX_ITEMS);
+    }
+    Layout {
+        width,
+        height,
+        paints: ctx.paints,
+        interactive: ctx.interactive,
+    }
+}
+
+impl Ctx<'_> {
+    fn push_paint(&mut self, paint: Paint) {
+        if self.paints.len() < MAX_ITEMS {
+            self.paints.push(paint);
+        } else {
+            self.overflow = true;
+        }
+    }
+
+    fn push_interactive(&mut self, rect: PxRect, action: Action) {
+        if self.interactive.len() < 128 {
+            self.interactive.push(Interactive { rect, action });
+        }
+    }
+
+    /// Lays out a block element and appends its paints. `ancestors` includes
+    /// the element itself as the last entry for its children's selectors.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_block(
+        &mut self,
+        el: &Element,
+        _ancestors_top: &Element,
+        ancestors: &[&Element],
+        style: &Style,
+        x: i32,
+        y: i32,
+        max_w: i32,
+        depth: usize,
+    ) -> i32 {
+        if depth > MAX_LAYOUT_DEPTH || self.overflow {
+            return 0;
+        }
+        let outer_w = style
+            .width
+            .map(|w| {
+                w.min(max_w - style.margin_left - style.margin_right)
+                    .max(20)
+            })
+            .unwrap_or((max_w - style.margin_left - style.margin_right).max(20));
+        let border = style.border.max(0);
+        let pad = style.padding;
+        let box_x = x + style.margin_left;
+        let box_y = y + style.margin_top;
+        let content_x = box_x + border + pad[3];
+        let content_w = (outer_w - 2 * border - pad[1] - pad[3]).max(10);
+        let children_y = box_y + border + pad[0];
+        let mut chain: Vec<&Element> = ancestors.to_vec();
+        chain.push(el);
+        // First collect child paints off to the side so the panel can go behind.
+        let saved_paints = core::mem::take(&mut self.paints);
+        let saved_interactive = core::mem::take(&mut self.interactive);
+        let saved_overflow = self.overflow;
+        let children_h = self.layout_children(
+            el,
+            &chain,
+            style,
+            content_x,
+            children_y,
+            content_w,
+            depth + 1,
+        );
+        let child_paints = core::mem::replace(&mut self.paints, saved_paints);
+        let child_interactive = core::mem::replace(&mut self.interactive, saved_interactive);
+        let child_overflow = self.overflow;
+        self.overflow = saved_overflow;
+        if child_paints.len() > MAX_ITEMS || child_interactive.len() > 128 {
+            self.overflow = true;
+        }
+        if self.overflow && depth > 0 {
+            // Keep whatever fit.
+        }
+        let mut height = border * 2 + pad[0] + pad[2] + children_h;
+        if let Some(h) = style.height {
+            height = height.max(h.min(4000));
+        }
+        height = height.max(1);
+        if style.background.is_some() || border > 0 {
+            self.push_paint(Paint::Panel {
+                rect: PxRect::new(box_x, box_y, outer_w, height),
+                color: style.background,
+                border,
+                border_color: style.border_color.or(Some(self.palette.line)),
+            });
+        }
+        if style.list_bullet {
+            self.push_paint(Paint::Bullet {
+                x: content_x - 10,
+                y: children_y + line_height(style.font_px) / 2,
+                color: style.color.unwrap_or(self.palette.text),
+            });
+        }
+        for paint in child_paints {
+            self.push_paint(paint);
+        }
+        for item in child_interactive {
+            self.push_interactive(item.rect, item.action);
+        }
+        if child_overflow {
+            self.overflow = true;
+        }
+        style.margin_top + height + style.margin_bottom
+    }
+
+    /// Lays out children in block flow, gathering consecutive inline nodes
+    /// into inline runs.
+    #[allow(clippy::too_many_arguments)]
+    fn layout_children(
+        &mut self,
+        el: &Element,
+        chain: &[&Element],
+        parent_style: &Style,
+        x: i32,
+        y: i32,
+        width: i32,
+        depth: usize,
+    ) -> i32 {
+        let mut cy = y;
+        let mut inline: Vec<&Node> = Vec::new();
+        for child in &el.children {
+            let is_block = match child {
+                Node::Text(_) => false,
+                Node::Element(child_el) => {
+                    let style = self.sheet.resolve(child_el, chain, parent_style, width);
+                    style.display == Display::Block
+                }
+            };
+            if is_block {
+                if !inline.is_empty() {
+                    cy += self.layout_inline_run(&inline, chain, parent_style, x, cy, width, depth);
+                    inline.clear();
+                }
+                if let Node::Element(child_el) = child {
+                    let style = self.sheet.resolve(child_el, chain, parent_style, width);
+                    if style.display == Display::None {
+                        continue;
+                    }
+                    cy += self.layout_block(
+                        child_el,
+                        child_el,
+                        chain,
+                        &style,
+                        x,
+                        cy,
+                        width,
+                        depth + 1,
+                    );
+                }
+            } else if let Node::Element(child_el) = child {
+                let style = self.sheet.resolve(child_el, chain, parent_style, width);
+                if style.display != Display::None {
+                    inline.push(child);
+                }
+            } else {
+                inline.push(child);
+            }
+        }
+        if !inline.is_empty() {
+            cy += self.layout_inline_run(&inline, chain, parent_style, x, cy, width, depth);
+        }
+        (cy - y).max(1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn layout_inline_run(
+        &mut self,
+        nodes: &[&Node],
+        chain: &[&Element],
+        parent_style: &Style,
+        x: i32,
+        y: i32,
+        width: i32,
+        depth: usize,
+    ) -> i32 {
+        let mut cy = y;
+        let mut line: Vec<Frag> = Vec::new();
+        let mut line_used = 0i32;
+        let mut line_h = 0i32;
+        for node in nodes {
+            self.add_inline_node(
+                node,
+                chain,
+                parent_style,
+                None,
+                x,
+                width,
+                &mut cy,
+                &mut line,
+                &mut line_used,
+                &mut line_h,
+                depth,
+            );
+        }
+        self.flush_line(
+            &mut line,
+            &mut cy,
+            parent_style,
+            x,
+            width,
+            &mut line_h,
+            &mut line_used,
+        );
+        (cy - y).max(1)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_inline_node(
+        &mut self,
+        node: &Node,
+        chain: &[&Element],
+        style: &Style,
+        href: Option<String>,
+        x: i32,
+        width: i32,
+        cy: &mut i32,
+        line: &mut Vec<Frag>,
+        line_used: &mut i32,
+        line_h: &mut i32,
+        depth: usize,
+    ) {
+        match node {
+            Node::Text(text) => {
+                let color = if href.is_some() {
+                    style.color.unwrap_or(self.palette.accent)
+                } else {
+                    style.color.unwrap_or(self.palette.text)
+                };
+                self.add_words(
+                    text,
+                    style.font_px,
+                    style.bold,
+                    color,
+                    style.underline || href.is_some(),
+                    href,
+                    x,
+                    width,
+                    cy,
+                    line,
+                    line_used,
+                    line_h,
+                    style.align,
+                );
+            }
+            Node::Element(el) => {
+                let child_style = self.sheet.resolve(el, chain, style, width);
+                if child_style.display == Display::None {
+                    return;
+                }
+                if child_style.display == Display::Block {
+                    self.flush_line(line, cy, style, x, width, line_h, line_used);
+                    let used =
+                        self.layout_block(el, el, chain, &child_style, x, *cy, width, depth + 1);
+                    *cy += used;
+                    return;
+                }
+                match el.tag.as_str() {
+                    "br" => {
+                        self.flush_line(line, cy, style, x, width, line_h, line_used);
+                        *cy += line_height(child_style.font_px) / 2;
+                    }
+                    "img" => {
+                        self.flush_line(line, cy, style, x, width, line_h, line_used);
+                        let iw = child_style.width.unwrap_or(160).clamp(16, 600);
+                        let ih = child_style
+                            .height
+                            .unwrap_or((iw * 2 / 3).max(16))
+                            .clamp(16, 600);
+                        let src = el.attr("src").unwrap_or("").to_string();
+                        let rect = PxRect::new(x, *cy, iw.min(width), ih);
+                        self.push_paint(Paint::Image { rect, src });
+                        *cy += rect.h + 8;
+                    }
+                    "input" | "button" => {
+                        self.flush_line(line, cy, style, x, width, line_h, line_used);
+                        self.place_control(el, &child_style, x, width, cy, line_h);
+                    }
+                    _ => {
+                        let next_href = if el.tag == "a" {
+                            el.attr("href").map(str::to_string).or(href)
+                        } else {
+                            href
+                        };
+                        let mut inner_chain: Vec<&Element> = chain.to_vec();
+                        inner_chain.push(el);
+                        if let Some(id) = el.attr("id")
+                            && let Some(override_text) = self.form.text(id)
+                        {
+                            let color = if next_href.is_some() {
+                                child_style.color.unwrap_or(self.palette.accent)
+                            } else {
+                                child_style.color.unwrap_or(self.palette.text)
+                            };
+                            self.add_words(
+                                override_text,
+                                child_style.font_px,
+                                child_style.bold,
+                                color,
+                                child_style.underline || next_href.is_some(),
+                                next_href,
+                                x,
+                                width,
+                                cy,
+                                line,
+                                line_used,
+                                line_h,
+                                child_style.align,
+                            );
+                            return;
+                        }
+                        for sub in &el.children {
+                            self.add_inline_node(
+                                sub,
+                                &inner_chain,
+                                &child_style,
+                                next_href.clone(),
+                                x,
+                                width,
+                                cy,
+                                line,
+                                line_used,
+                                line_h,
+                                depth + 1,
+                            );
+                        }
+                        // Empty inline elements (e.g. a span with only text via
+                        // textContent) have nothing more to paint.
+                    }
+                }
+            }
+        }
+    }
+
+    fn place_control(
+        &mut self,
+        el: &Element,
+        style: &Style,
+        x: i32,
+        width: i32,
+        cy: &mut i32,
+        _line_h: &mut i32,
+    ) {
+        let kind_attr = el.attr("type").unwrap_or("text");
+        let id = el.attr("id").unwrap_or("").to_string();
+        let focused = self.form.focus.as_deref() == Some(id.as_str());
+        match el.tag.as_str() {
+            "button" | "input" if kind_attr == "submit" && el.tag == "input" => {
+                let label = el.attr("value").unwrap_or("Send").to_string();
+                let bw = (text_width(&label, style.font_px, true) + 28).clamp(64, width.max(64));
+                let rect = PxRect::new(x, *cy, bw, 28);
+                self.push_paint(Paint::Input {
+                    rect,
+                    kind: InputKind::Submit,
+                    id: id.clone(),
+                    text: label,
+                    checked: false,
+                    focused,
+                });
+                self.push_interactive(rect, Action::Button { id });
+                *cy += 36;
+            }
+            "input" if kind_attr == "checkbox" => {
+                let rect = PxRect::new(x, *cy + 2, 18, 18);
+                let checked = self.form.checked(&id);
+                self.push_paint(Paint::Input {
+                    rect,
+                    kind: InputKind::Checkbox,
+                    id: id.clone(),
+                    text: String::new(),
+                    checked,
+                    focused,
+                });
+                self.push_interactive(rect, Action::Checkbox { id });
+                *cy += 28;
+            }
+            "button" => {
+                let label = el.text();
+                let bw = (text_width(&label, style.font_px, true) + 28).clamp(64, width.max(64));
+                let rect = PxRect::new(x, *cy, bw, 28);
+                self.push_paint(Paint::Input {
+                    rect,
+                    kind: InputKind::Button,
+                    id: id.clone(),
+                    text: label,
+                    checked: false,
+                    focused,
+                });
+                self.push_interactive(rect, Action::Button { id });
+                *cy += 36;
+            }
+            "input" => {
+                let w = style.width.unwrap_or(220).clamp(80, width.max(80));
+                let rect = PxRect::new(x, *cy, w, 26);
+                let value = self.form.value(&id).to_string();
+                self.push_paint(Paint::Input {
+                    rect,
+                    kind: InputKind::Text,
+                    id: id.clone(),
+                    text: value,
+                    checked: false,
+                    focused,
+                });
+                self.push_interactive(rect, Action::TextInput { id });
+                *cy += 34;
+            }
+            _ => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_words(
+        &mut self,
+        text: &str,
+        px: u32,
+        bold: bool,
+        color: Color,
+        underline: bool,
+        href: Option<String>,
+        x: i32,
+        max_w: i32,
+        cy: &mut i32,
+        line: &mut Vec<Frag>,
+        line_used: &mut i32,
+        line_h: &mut i32,
+        align: Align,
+    ) {
+        let lh = line_height(px);
+        let mut first = true;
+        for token in text.split_whitespace() {
+            let mut word = String::new();
+            if !first {
+                word.push(' ');
+            }
+            first = false;
+            word.push_str(token);
+            let mut w = text_width(&word, px, bold);
+            if *line_used + w > max_w && *line_used > 0 {
+                let align_style = Style {
+                    align,
+                    ..Style::default()
+                };
+                self.flush_line(line, cy, &align_style, x, max_w, line_h, line_used);
+                *line_h = lh;
+                word = word.trim_start().to_string();
+                w = text_width(&word, px, bold);
+            }
+            if w > max_w {
+                // Break a very long word into chunks that fit.
+                let mut chunk = String::new();
+                for ch in word.chars() {
+                    let mut next = chunk.clone();
+                    next.push(ch);
+                    if text_width(&next, px, bold) > max_w && !chunk.is_empty() {
+                        let cw = text_width(&chunk, px, bold);
+                        if *line_used + cw > max_w && *line_used > 0 {
+                            let align_style = Style {
+                                align,
+                                ..Style::default()
+                            };
+                            self.flush_line(line, cy, &align_style, x, max_w, line_h, line_used);
+                        }
+                        line.push(Frag {
+                            text: core::mem::take(&mut chunk),
+                            px,
+                            bold,
+                            color,
+                            underline,
+                            href: href.clone(),
+                            width: cw,
+                        });
+                        *line_used += cw;
+                        *line_h = (*line_h).max(lh);
+                    }
+                    chunk.push(ch);
+                }
+                if !chunk.is_empty() {
+                    let cw = text_width(&chunk, px, bold);
+                    if *line_used + cw > max_w && *line_used > 0 {
+                        let align_style = Style {
+                            align,
+                            ..Style::default()
+                        };
+                        self.flush_line(line, cy, &align_style, x, max_w, line_h, line_used);
+                    }
+                    let align_style = Style {
+                        align,
+                        ..Style::default()
+                    };
+                    let _ = align_style;
+                    line.push(Frag {
+                        text: chunk,
+                        px,
+                        bold,
+                        color,
+                        underline,
+                        href: href.clone(),
+                        width: cw,
+                    });
+                    *line_used += cw;
+                    *line_h = (*line_h).max(lh);
+                }
+                continue;
+            }
+            if !word.is_empty() {
+                line.push(Frag {
+                    text: word,
+                    px,
+                    bold,
+                    color,
+                    underline,
+                    href: href.clone(),
+                    width: w,
+                });
+                *line_used += w;
+                *line_h = (*line_h).max(lh);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn flush_line(
+        &mut self,
+        line: &mut Vec<Frag>,
+        cy: &mut i32,
+        align_style: &Style,
+        x: i32,
+        width: i32,
+        line_h: &mut i32,
+        line_used: &mut i32,
+    ) {
+        if line.is_empty() {
+            *line_h = 0;
+            *line_used = 0;
+            return;
+        }
+        let total: i32 = line.iter().map(|f| f.width).sum();
+        let mut tx = x + match align_style.align {
+            Align::Left => 0,
+            Align::Center => ((width - total) / 2).max(0),
+            Align::Right => (width - total).max(0),
+        };
+        let lh = (*line_h).max(1);
+        let mut link_run: Option<(String, PxRect)> = None;
+        for frag in line.iter() {
+            let rect = PxRect::new(tx, *cy, frag.width, lh);
+            let baseline = *cy + lh - 4;
+            self.push_paint(Paint::Text {
+                x: tx,
+                baseline,
+                text: frag.text.clone(),
+                px: frag.px,
+                bold: frag.bold,
+                color: frag.color,
+                underline: frag.underline,
+                width: frag.width,
+            });
+            match (&frag.href, &mut link_run) {
+                (Some(href), Some((run_href, run_rect))) if run_href == href => {
+                    let new_right = rect.x + rect.w;
+                    let right = (run_rect.x + run_rect.w).max(new_right);
+                    run_rect.w = right - run_rect.x;
+                    run_rect.h = run_rect.h.max(rect.h);
+                }
+                (Some(href), _) => {
+                    if let Some((old_href, old_rect)) = link_run.take() {
+                        self.push_interactive(old_rect, Action::Link { href: old_href });
+                    }
+                    link_run = Some((href.clone(), rect));
+                }
+                (None, _) => {
+                    if let Some((old_href, old_rect)) = link_run.take() {
+                        self.push_interactive(old_rect, Action::Link { href: old_href });
+                    }
+                }
+            }
+            tx += frag.width;
+        }
+        if let Some((href, rect)) = link_run {
+            self.push_interactive(rect, Action::Link { href });
+        }
+        *cy += lh;
+        line.clear();
+        *line_h = 0;
+        *line_used = 0;
+    }
+}
+
+/// Finds the interactive region under a point, topmost last.
+pub fn hit_test(layout: &Layout, x: i32, y: i32) -> Option<&Interactive> {
+    layout
+        .interactive
+        .iter()
+        .rev()
+        .find(|item| item.rect.contains(x, y))
+}
+
+/// Returns the interactive regions in keyboard focus order.
+pub fn focus_order(layout: &Layout) -> Vec<Interactive> {
+    layout.interactive.clone()
+}
+
+/// Resolves a form submission: returns the field values as `id=value` lines.
+pub fn form_summary(form: &FormState, doc: &Document) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut els = Vec::new();
+    doc.root.walk(&mut els);
+    for el in els {
+        if el.tag != "input" && el.tag != "button" {
+            continue;
+        }
+        let Some(id) = el.attr("id") else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let kind = el.attr("type").unwrap_or("text");
+        match kind {
+            "checkbox" => out.push(format!("{id}={}", u8::from(form.checked(id)))),
+            "submit" | "button" => {}
+            _ if el.tag == "button" => {}
+            _ => out.push(format!("{id}={}", form.value(id))),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::css::Stylesheet;
+    use crate::html;
+    use alloc::vec;
+    use zelqa_design::Appearance;
+
+    fn sample() -> (Document, Stylesheet) {
+        let doc = html::parse(
+            "<body><h1>Tittel</h1><p class=\"lead\">Hei på deg, blåbærsyltetøy og mere tekst som brytes over flere linjer i en smal spalte.</p><ul><li>en</li><li>to</li></ul><p><a href=\"article.html\">Les mer</a></p><form><input id=\"navn\" type=\"text\"><input id=\"ok\" type=\"checkbox\"><button id=\"send\">Send inn</button></form></body>",
+        )
+        .unwrap();
+        let sheet = Stylesheet::parse("body { background: #ffffff; color: #111111 } .lead { color: #333333 } h1 { color: #222222 }").unwrap();
+        (doc, sheet)
+    }
+
+    #[test]
+    fn lays_out_blocks_inline_text_lists_and_forms() {
+        let (doc, sheet) = sample();
+        let palette = Appearance::Light.palette();
+        let form = FormState::new();
+        let layout = layout_document(&doc, &sheet, palette, 320, &form);
+        assert!(layout.height > 200);
+        assert!(
+            layout
+                .paints
+                .iter()
+                .any(|p| matches!(p, Paint::Text { text, .. } if text.contains("Tittel")))
+        );
+        assert_eq!(
+            layout
+                .paints
+                .iter()
+                .filter(|p| matches!(p, Paint::Bullet { .. }))
+                .count(),
+            2
+        );
+        assert!(layout.paints.iter().any(|p| matches!(
+            p,
+            Paint::Input {
+                kind: InputKind::Text,
+                ..
+            }
+        )));
+        assert!(layout.paints.iter().any(|p| matches!(
+            p,
+            Paint::Input {
+                kind: InputKind::Checkbox,
+                ..
+            }
+        )));
+        assert!(
+            layout
+                .interactive
+                .iter()
+                .any(|i| matches!(i.action, Action::Link { .. }))
+        );
+        assert!(
+            layout
+                .interactive
+                .iter()
+                .any(|i| matches!(i.action, Action::Checkbox { .. }))
+        );
+    }
+
+    #[test]
+    fn narrow_layout_wraps_more_lines_than_wide() {
+        let (doc, sheet) = sample();
+        let palette = Appearance::Light.palette();
+        let form = FormState::new();
+        let wide = layout_document(&doc, &sheet, palette, 600, &form);
+        let narrow = layout_document(&doc, &sheet, palette, 220, &form);
+        let lines = |l: &Layout| {
+            let mut ys: Vec<i32> = l
+                .paints
+                .iter()
+                .filter_map(|p| match p {
+                    Paint::Text {
+                        px: 16, baseline, ..
+                    } => Some(*baseline),
+                    _ => None,
+                })
+                .collect();
+            ys.sort_unstable();
+            ys.dedup();
+            ys.len()
+        };
+        assert!(lines(&narrow) > lines(&wide));
+        assert!(narrow.height > wide.height);
+    }
+
+    #[test]
+    fn form_state_reaches_paint_and_summary() {
+        let (doc, sheet) = sample();
+        let palette = Appearance::Light.palette();
+        let mut form = FormState::new();
+        form.set_value("navn", "Åse");
+        form.set_checked("ok", true);
+        form.set_text("tittel", "Ny");
+        let layout = layout_document(&doc, &sheet, palette, 400, &form);
+        assert!(
+            layout.paints.iter().any(
+                |p| matches!(p, Paint::Input { id, text, .. } if id == "navn" && text == "Åse")
+            )
+        );
+        assert!(
+            layout
+                .paints
+                .iter()
+                .any(|p| matches!(p, Paint::Input { id, checked, .. } if id == "ok" && *checked))
+        );
+        assert_eq!(
+            form_summary(&form, &doc),
+            vec!["navn=Åse".to_string(), "ok=1".to_string()]
+        );
+    }
+
+    #[test]
+    fn hit_test_finds_links_and_controls() {
+        let (doc, sheet) = sample();
+        let palette = Appearance::Light.palette();
+        let layout = layout_document(&doc, &sheet, palette, 400, &FormState::new());
+        let link = layout
+            .interactive
+            .iter()
+            .find(|i| matches!(i.action, Action::Link { .. }))
+            .unwrap();
+        let hit = hit_test(&layout, link.rect.x + 2, link.rect.y + 2).unwrap();
+        assert_eq!(hit.action, link.action);
+        assert!(hit_test(&layout, -50, -50).is_none());
+        assert_eq!(focus_order(&layout).len(), layout.interactive.len());
+    }
+
+    #[test]
+    fn fuzz_layout_never_panics() {
+        let palette = Appearance::Light.palette();
+        let alphabet = b"<>/=\"'&; abcdivpscript\xc3\xa5\xc3\xb8";
+        let mut state = 0x0bad_f00du32;
+        for _ in 0..200 {
+            let mut s = String::new();
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let len = (state >> 16) as usize % 120;
+            for _ in 0..len {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                s.push(char::from(
+                    alphabet[(state >> 16) as usize % alphabet.len()],
+                ));
+            }
+            if let Ok(doc) = html::parse(&s) {
+                let sheet = Stylesheet::parse(
+                    "p { color: red; margin: 2px } div { padding: 1px; border: 1px solid gray }",
+                )
+                .unwrap();
+                let layout = layout_document(&doc, &sheet, palette, 260, &FormState::new());
+                assert!(layout.height >= 1);
+            }
+        }
+    }
+}

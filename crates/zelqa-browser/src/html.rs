@@ -7,8 +7,7 @@
 //! are bounded, and truncated or broken markup yields an error instead of a
 //! panic.
 
-use alloc::string::{String, ToString};
-use alloc::vec;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 /// Maximum element nesting depth.

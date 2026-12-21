@@ -13,7 +13,9 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod css;
 pub mod html;
+pub mod layout;
 
 #[cfg(test)]
 mod tests;
