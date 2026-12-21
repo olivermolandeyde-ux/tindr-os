@@ -202,6 +202,13 @@ pub fn desktop() {
     }
 }
 
+/// Draws the M20 experience scene (`test=experience`).
+pub fn experience() {
+    if let Some(s) = SCREEN.lock().as_mut() {
+        with_canvas(s, PresentMode::Now, zelqa_desktop::experience_scene);
+    }
+}
+
 /// Benchmarks the vector showcase (`test=gfx-bench`, M16 T6): one warm-up
 /// frame, then `FRAMES` complete frames (draw, composite, present) timed with
 /// the 1 ns monotonic clock. Reports the median (`gfx_frame_us`) and the 99th

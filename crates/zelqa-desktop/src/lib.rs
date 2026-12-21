@@ -17,6 +17,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_design::{Color, Palette, radius, type_scale as ts};
+use zelqa_experience::backup::{BackupError, BackupManifest};
 use zelqa_experience::permissions::AccessReport;
 use zelqa_experience::session::{Session, SessionError};
 use zelqa_experience::timetravel::{Revision, Timeline};
@@ -338,6 +339,11 @@ pub struct Desktop {
     access_report: AccessReport,
     pub access_open: bool,
     access_selected: usize,
+    backup_manifest_text: Option<String>,
+    backup_contents: Vec<(String, Vec<u8>)>,
+    backup_status: String,
+    pub backup_open: bool,
+    backup_focus: usize,
     pub notifications: Vec<Notification>,
     animations: bool,
     notifications_enabled: bool,
@@ -476,6 +482,11 @@ impl Desktop {
             },
             access_open: false,
             access_selected: 0,
+            backup_manifest_text: None,
+            backup_contents: Vec::new(),
+            backup_status: String::from("ingen"),
+            backup_open: false,
+            backup_focus: 0,
             notifications: Vec::new(),
             animations: true,
             notifications_enabled: true,
@@ -530,6 +541,7 @@ impl Desktop {
         self.clipboard_open = false;
         self.session_open = false;
         self.access_open = false;
+        self.backup_open = false;
         if let Some(w) = self
             .workspace_mut()
             .windows
@@ -727,6 +739,174 @@ impl Desktop {
         center(access_button_rect(self.viewport_w, self.k()))
     }
 
+    pub fn backup_button_center(&self) -> (i32, i32) {
+        center(backup_button_rect(self.viewport_w, self.k()))
+    }
+
+    /// Centre of the backup overlay action button (0 backup, 1 verify, 2 restore).
+    pub fn backup_action_center(&self, slot: usize) -> Option<(i32, i32)> {
+        if slot > 2 {
+            return None;
+        }
+        Some(center(backup_action_rect(
+            self.viewport_w,
+            self.k(),
+            self.backup_rows(),
+            slot,
+        )))
+    }
+
+    fn backup_rows(&self) -> usize {
+        self.backup_contents.len()
+    }
+
+    /// Opens or closes the built-in backup overlay.
+    pub fn toggle_backup(&mut self) {
+        self.backup_open = !self.backup_open;
+        self.palette_open = false;
+        self.search_open = false;
+        self.timetravel_open = false;
+        self.history_open = false;
+        self.clipboard_open = false;
+        self.session_open = false;
+        self.access_open = false;
+        self.backup_focus = 0;
+    }
+
+    /// The user data files a backup covers: the note and the clipboard history
+    /// text.
+    fn backup_user_files(&self) -> Vec<(String, Vec<u8>)> {
+        let mut files = Vec::new();
+        files.push((
+            String::from("/notater.txt"),
+            self.notes.current().as_bytes().to_vec(),
+        ));
+        let clips: Vec<&str> = self
+            .clipboard
+            .entries()
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect();
+        files.push((String::from("/utklipp.txt"), clips.join("\n").into_bytes()));
+        files
+    }
+
+    /// Creates a backup manifest from the current user data and keeps the
+    /// backed-up contents for verification and restore.
+    pub fn create_backup(&mut self) -> bool {
+        let files = self.backup_user_files();
+        let mut manifest = BackupManifest::new(self.clock);
+        for (path, content) in &files {
+            if !manifest.add(path, content) {
+                return false;
+            }
+        }
+        self.backup_manifest_text = Some(manifest.to_text());
+        self.backup_contents = files;
+        self.backup_status = String::from("lagret");
+        true
+    }
+
+    /// Verifies the saved backup manifest against the live user data.
+    pub fn verify_backup(&mut self) -> bool {
+        let Some(text) = self.backup_manifest_text.clone() else {
+            self.backup_status = String::from("ingen");
+            return false;
+        };
+        let Ok(manifest) = BackupManifest::from_text(&text) else {
+            self.backup_status = String::from("avvik");
+            return false;
+        };
+        let files = self.backup_user_files();
+        let refs: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(path, content)| (path.as_str(), content.as_slice()))
+            .collect();
+        match manifest.verify(&refs) {
+            Ok(()) => {
+                self.backup_status = String::from("verifisert");
+                true
+            }
+            Err(BackupError::Missing) => {
+                self.backup_status = String::from("mangler");
+                false
+            }
+            Err(_) => {
+                self.backup_status = String::from("avvik");
+                false
+            }
+        }
+    }
+
+    /// Restores the backed-up note and clipboard contents, records a `backup`
+    /// revision of the note and opens the editor with the restored text.
+    fn restore_backup(&mut self) -> bool {
+        let Some(text) = self.backup_manifest_text.clone() else {
+            return false;
+        };
+        let Ok(manifest) = BackupManifest::from_text(&text) else {
+            self.backup_status = String::from("avvik");
+            return false;
+        };
+        let refs: Vec<(&str, &[u8])> = self
+            .backup_contents
+            .iter()
+            .map(|(path, content)| (path.as_str(), content.as_slice()))
+            .collect();
+        if manifest.verify(&refs).is_err() {
+            self.backup_status = String::from("avvik");
+            return false;
+        }
+        let note = self
+            .backup_contents
+            .iter()
+            .find(|(path, _)| path == "/notater.txt")
+            .map(|(_, content)| content.clone());
+        let clip = self
+            .backup_contents
+            .iter()
+            .find(|(path, _)| path == "/utklipp.txt")
+            .map(|(_, content)| content.clone());
+        let Some(note) = note else {
+            return false;
+        };
+        let Ok(note_text) = String::from_utf8(note) else {
+            return false;
+        };
+        self.clock = self.clock.saturating_add(CLOCK_STEP);
+        let stamp = self.clock;
+        self.notes.record(stamp, "backup", &note_text);
+        self.editor_text = note_text;
+        if let Some(clip) = clip
+            && let Ok(clip_text) = String::from_utf8(clip)
+        {
+            self.clipboard.clear();
+            for line in clip_text.lines().rev() {
+                if !line.is_empty() {
+                    let _ = self.clipboard.copy(line);
+                }
+            }
+        }
+        self.open_app(AppId::Editor);
+        self.backup_open = false;
+        self.backup_status = String::from("gjenopprettet");
+        true
+    }
+
+    fn activate_backup_focus(&mut self) {
+        match self.backup_focus {
+            0 => {
+                let _ = self.create_backup();
+            }
+            1 => {
+                let _ = self.verify_backup();
+            }
+            _ => {
+                let _ = self.restore_backup();
+            }
+        }
+    }
+
     /// Centre of the visible access row at `index`.
     pub fn access_item_center(&self, index: usize) -> Option<(i32, i32)> {
         if index >= self.access_report.apps().len() {
@@ -749,6 +929,7 @@ impl Desktop {
         self.history_open = false;
         self.clipboard_open = false;
         self.session_open = false;
+        self.backup_open = false;
         self.access_selected = 0;
     }
 
@@ -769,6 +950,7 @@ impl Desktop {
         self.history_open = false;
         self.clipboard_open = false;
         self.access_open = false;
+        self.backup_open = false;
         self.session_focus = if self.saved_session.is_some() { 1 } else { 0 };
     }
 
@@ -919,6 +1101,7 @@ impl Desktop {
         self.history_open = false;
         self.session_open = false;
         self.access_open = false;
+        self.backup_open = false;
         self.clipboard_selected = 0;
     }
 
@@ -1148,6 +1331,7 @@ impl Desktop {
         self.clipboard_open = false;
         self.session_open = false;
         self.access_open = false;
+        self.backup_open = false;
     }
 
     /// Opens or closes the shared undo/redo history overlay.
@@ -1159,6 +1343,7 @@ impl Desktop {
         self.clipboard_open = false;
         self.session_open = false;
         self.access_open = false;
+        self.backup_open = false;
         self.history_focus = if self.undo_stack.can_undo() { 0 } else { 1 };
     }
 
@@ -1284,6 +1469,7 @@ impl Desktop {
         self.clipboard_open = false;
         self.session_open = false;
         self.access_open = false;
+        self.backup_open = false;
         self.timetravel_selected = self.notes.timeline.len().saturating_sub(1);
     }
 
@@ -1342,6 +1528,7 @@ impl Desktop {
         self.clipboard_open = false;
         self.session_open = false;
         self.access_open = false;
+        self.backup_open = false;
         self.search_query.clear();
         self.search_selected = 0;
     }
@@ -1599,6 +1786,16 @@ impl Desktop {
     /// palette or clears a calculator entry; other keys go to the active app.
     pub fn handle(&mut self, key: Key) -> bool {
         self.input_events = self.input_events.saturating_add(1);
+        if self.backup_open {
+            match key {
+                Key::Escape => self.backup_open = false,
+                Key::Left => self.backup_focus = (self.backup_focus + 2) % 3,
+                Key::Right => self.backup_focus = (self.backup_focus + 1) % 3,
+                Key::Enter => self.activate_backup_focus(),
+                _ => {}
+            }
+            return true;
+        }
         if self.access_open {
             match key {
                 Key::Escape => self.access_open = false,
@@ -1770,6 +1967,29 @@ impl Desktop {
         self.input_events = self.input_events.saturating_add(1);
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
+        if self.backup_open {
+            let rows = self.backup_rows();
+            for slot in 0..3 {
+                if inside(backup_action_rect(w, k, rows, slot), x, y) {
+                    self.backup_focus = slot;
+                    self.activate_backup_focus();
+                    return true;
+                }
+            }
+            if inside(backup_panel_rect(w, k, rows), x, y) {
+                return true;
+            }
+            if inside(backup_button_rect(w, k), x, y) {
+                self.toggle_backup();
+                return true;
+            }
+            self.backup_open = false;
+            return true;
+        }
+        if inside(backup_button_rect(w, k), x, y) {
+            self.toggle_backup();
+            return true;
+        }
         if self.access_open {
             let shown = self.access_report.apps().len();
             for i in 0..shown {
@@ -2089,6 +2309,27 @@ impl Desktop {
                 ));
             }
         }
+        if self.backup_open {
+            let saved = self.backup_manifest_text.is_some();
+            out.push(format!(
+                "backup open=true saved={saved} files={} status=\"{}\"",
+                self.backup_rows(),
+                self.backup_status
+            ));
+            if let Some(text) = &self.backup_manifest_text
+                && let Ok(manifest) = BackupManifest::from_text(text)
+            {
+                for (i, file) in manifest.files.iter().enumerate() {
+                    out.push(format!(
+                        "backup-file index={i} path=\"{}\" size={} checksum={:016x}",
+                        file.path, file.size, file.checksum
+                    ));
+                }
+            }
+            out.push(String::from("backup-button action=backup enabled=true"));
+            out.push(format!("backup-button action=verify enabled={saved}"));
+            out.push(format!("backup-button action=restore enabled={saved}"));
+        }
         if self.access_open {
             let lines = self.access_report.lines();
             out.push(format!(
@@ -2326,6 +2567,30 @@ impl Desktop {
             (panel_h + 12 * k) / 2,
             style(ts::CAPTION, ts::WEIGHT_BOLD, k),
             p.text_muted,
+        );
+        let bak_btn = backup_button_rect(w, k);
+        c.fill_round_rect(
+            bak_btn,
+            radius::SMALL as i32 * k,
+            if self.backup_open {
+                p.accent
+            } else {
+                p.surface
+            },
+            255,
+        );
+        let bakw = text_w("Backup", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+        draw_text(
+            c,
+            "Backup",
+            bak_btn.x + (bak_btn.w - bakw) / 2,
+            (panel_h + 12 * k) / 2,
+            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+            if self.backup_open {
+                p.on_accent
+            } else {
+                p.text
+            },
         );
         let acc_btn = access_button_rect(w, k);
         c.fill_round_rect(
@@ -2736,6 +3001,90 @@ impl Desktop {
                     ry + 21 * k,
                     style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
                     p.text_muted,
+                );
+            }
+        }
+        // Built-in backup overlay.
+        if self.backup_open {
+            let rows = self.backup_rows();
+            let panel = backup_panel_rect(w, k, rows);
+            c.fill_round_rect(panel, radius::LARGE as i32 * k, p.surface_raised, 250);
+            draw_text(
+                c,
+                "Sikkerhetskopi",
+                panel.x + 16 * k,
+                panel.y + 28 * k,
+                style(ts::BODY, ts::WEIGHT_BOLD, k),
+                p.text,
+            );
+            draw_text(
+                c,
+                &format!("Status: {}", self.backup_status),
+                panel.x + 160 * k,
+                panel.y + 28 * k,
+                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
+                p.text_muted,
+            );
+            if rows == 0 {
+                draw_text(
+                    c,
+                    "Ingen backup ennå",
+                    panel.x + 24 * k,
+                    panel.y + 58 * k + 18 * k,
+                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
+                    p.text_muted,
+                );
+            }
+            if let Some(text) = &self.backup_manifest_text
+                && let Ok(manifest) = BackupManifest::from_text(text)
+            {
+                for (i, file) in manifest.files.iter().enumerate() {
+                    let y = panel.y + (58 + i as i32 * 26 + 18) * k;
+                    let line = format!(
+                        "{} · {} B · {:08x}",
+                        file.path,
+                        file.size,
+                        (file.checksum & 0xffff_ffff) as u32
+                    );
+                    draw_text(
+                        c,
+                        &line,
+                        panel.x + 24 * k,
+                        y,
+                        style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
+                        p.text,
+                    );
+                }
+            }
+            let labels = ["Lag backup", "Verifiser", "Gjenopprett"];
+            for (slot, label) in labels.iter().enumerate() {
+                let r = backup_action_rect(w, k, rows, slot);
+                let enabled = slot == 0 || self.backup_manifest_text.is_some();
+                let focused = self.backup_focus == slot;
+                c.fill_round_rect(
+                    r,
+                    radius::SMALL as i32 * k,
+                    if enabled && focused {
+                        p.accent
+                    } else {
+                        p.surface
+                    },
+                    255,
+                );
+                let lw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+                draw_text(
+                    c,
+                    label,
+                    r.x + (r.w - lw) / 2,
+                    r.y + (r.h + 10 * k) / 2,
+                    style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+                    if !enabled {
+                        p.text_muted
+                    } else if focused {
+                        p.on_accent
+                    } else {
+                        p.text
+                    },
                 );
             }
         }
@@ -3361,6 +3710,33 @@ fn search_button_rect(w: i32, k: i32) -> Rect {
     Rect::new(lb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
 }
 
+fn backup_button_rect(w: i32, k: i32) -> Rect {
+    let label = "Backup";
+    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
+    let ab = access_button_rect(w, k);
+    Rect::new(ab.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
+}
+
+fn backup_panel_rect(w: i32, k: i32, rows: usize) -> Rect {
+    let pw = 576 * k;
+    Rect::new(
+        (w - pw) / 2,
+        90 * k,
+        pw,
+        (104 + 26 * rows.max(1) as i32) * k,
+    )
+}
+
+fn backup_action_rect(w: i32, k: i32, rows: usize, slot: usize) -> Rect {
+    let panel = backup_panel_rect(w, k, rows);
+    Rect::new(
+        panel.x + (16 + slot as i32 * 184) * k,
+        panel.y + (58 + 26 * rows.max(1) as i32 + 8) * k,
+        176 * k,
+        30 * k,
+    )
+}
+
 fn access_button_rect(w: i32, k: i32) -> Rect {
     let label = "Tilgang";
     let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
@@ -3666,6 +4042,52 @@ pub fn desktop_scene(c: &mut Canvas<'_>) {
 /// Canonical accessibility dump of the demo desktop.
 pub fn desktop_a11y() -> Vec<String> {
     demo_desktop().a11y()
+}
+
+/// M20 experience scene: the demo desktop with a created and verified backup
+/// overlay open.
+fn experience_desktop() -> Desktop {
+    let mut d = demo_desktop();
+    let (bx, by) = d.backup_button_center();
+    let _ = d.handle_pointer(bx, by);
+    let (s0x, s0y) = d.backup_action_center(0).unwrap();
+    let _ = d.handle_pointer(s0x, s0y);
+    let (s1x, s1y) = d.backup_action_center(1).unwrap();
+    let _ = d.handle_pointer(s1x, s1y);
+    d
+}
+
+/// Draws the M20 experience scene (`test=experience` and host render).
+pub fn experience_scene(c: &mut Canvas<'_>) {
+    experience_desktop().render(c);
+}
+
+/// Canonical accessibility dump of the experience scene.
+pub fn experience_a11y() -> Vec<String> {
+    experience_desktop().a11y()
+}
+
+/// M20 feature check lines: each feature name is followed by `ok` when the
+/// script report has a matching frame for it.
+pub fn experience_features() -> Vec<String> {
+    const FEATURES: [(&str, &str); 7] = [
+        ("search", "search"),
+        ("timetravel", "timetravel"),
+        ("undo", "history"),
+        ("clipboard", "clipboard"),
+        ("session", "session"),
+        ("access", "access"),
+        ("backup", "backup"),
+    ];
+    let script = script_report();
+    let mut out = Vec::new();
+    for (feature, frame) in FEATURES {
+        let prefix = format!("{frame} frame=");
+        if script.iter().any(|line| line.starts_with(&prefix)) {
+            out.push(format!("experience-{feature}: ok"));
+        }
+    }
+    out
 }
 
 fn open_via_dock(d: &mut Desktop, app: AppId) {
@@ -4126,6 +4548,62 @@ pub fn script_report() -> Vec<String> {
     }
     let _ = d.handle(Key::Escape);
     out.push(frame_line("access", &d));
+
+    // Built-in backup: create a manifest of the user files, verify it, change
+    // the note, detect the mismatch, restore from the backup and verify again.
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Editor);
+    for ch in "Hei".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let _ = d.handle(Key::Escape);
+    let (bx, by) = d.backup_button_center();
+    let _ = d.handle_pointer(bx, by);
+    let (s0x, s0y) = d.backup_action_center(0).unwrap();
+    let _ = d.handle_pointer(s0x, s0y);
+    let (s1x, s1y) = d.backup_action_center(1).unwrap();
+    let _ = d.handle_pointer(s1x, s1y);
+    for line in d.a11y() {
+        if line.starts_with("backup ")
+            || line.starts_with("backup-file ")
+            || line.starts_with("backup-button ")
+        {
+            out.push(line);
+        }
+    }
+    let _ = d.handle(Key::Escape);
+    open_via_dock(&mut d, AppId::Editor);
+    let _ = d.handle(Key::Char('!'));
+    let _ = d.handle(Key::Escape);
+    let (bx, by) = d.backup_button_center();
+    let _ = d.handle_pointer(bx, by);
+    let (s1x, s1y) = d.backup_action_center(1).unwrap();
+    let _ = d.handle_pointer(s1x, s1y);
+    let mismatch = d
+        .a11y()
+        .into_iter()
+        .find(|l| l.starts_with("backup "))
+        .unwrap_or_default();
+    out.push(format!("backup mismatch {mismatch}"));
+    let (s2x, s2y) = d.backup_action_center(2).unwrap();
+    let _ = d.handle_pointer(s2x, s2y);
+    out.push(format!(
+        "backup restored {}",
+        d.a11y().last().cloned().unwrap_or_default()
+    ));
+    out.push(format!("backup note=\"{}\"", d.note_content()));
+    let (bx, by) = d.backup_button_center();
+    let _ = d.handle_pointer(bx, by);
+    let (s1x, s1y) = d.backup_action_center(1).unwrap();
+    let _ = d.handle_pointer(s1x, s1y);
+    let verified = d
+        .a11y()
+        .into_iter()
+        .find(|l| l.starts_with("backup "))
+        .unwrap_or_default();
+    out.push(format!("backup verified {verified}"));
+    let _ = d.handle(Key::Escape);
+    out.push(frame_line("backup", &d));
 
     out
 }

@@ -1973,3 +1973,35 @@
   for «Tilgang»-knappen; `cargo test -p zelqa-desktop` (16), clippy,
   `cargo xtask check`, `x86/arm experience` og `x86/arm desktop` PASS. Neste:
   M20 T8 (innebygd backup).
+
+## 2026-12-21 M20 T8 innebygd backup
+- Skrivebordet har fått «Backup»-overlegget med `BackupManifest` for brukerdata
+  (`/notater.txt` og `/utklipp.txt`): Lag backup, Verifiser og Gjenopprett
+  (peker og piltaster + Enter). Endret notat gir `status="avvik"`; gjenoppretting
+  legger inn et `backup`-angre-steg, gjenoppretter notat og utklipp og åpner
+  Editor med `Hei`. a11y-linjer `backup`, `backup-file`, `backup-button`,
+  UI-skript (`backup`-frame), ny host-test (17 i `zelqa-desktop`).
+- QEMU-bevis i `test=experience` (`checks::experience_backup`): ekte filer i
+  ZelqaFS (`/home/notat.txt`, `/home/budsjett.csv`) → manifest 173 byte,
+  verifiser OK, endret fil gir `Mismatch`, gjenopprettede byte verifiserer OK,
+  ødelagt manifestsum gir `Checksum` (`experience-backup: files 2 manifest
+  173 bytes verify=ok mismatch=detected restore=ok`). Gullbildene er gjenskapt
+  for «Backup»-knappen; `cargo test -p zelqa-desktop` (17), clippy,
+  `cargo xtask check`, `x86/arm experience` og `x86/arm desktop` PASS. Neste:
+  M20 T9 (full QEMU-`experience`-test med a11y/skript-sammenlikning og
+  gyllent bilde).
+
+## 2026-12-21 M20 T9 full experience-QEMU-test
+- `test=experience` tegner nå `experience`-scenen (demo-skrivebordet med
+  «Backup»-overlegg etter lagret og verifisert kopi), logger
+  `experience-a11y:` (a11y for scenen), `experience-script:` (alle 89
+  skriptlinjer), én `experience-<funksjon>: ok` for søk, tidsreise, angre,
+  utklipp, økt, tilgang og backup, og til slutt `experience-ok`.
+- `verify_experience_log` i xtask krever kjernelinjene for de fire VFS-sjekkene
+  og sammenlikner a11y-, skript-, funksjons- og ok-linjene eksakt med verten;
+  `experience` er satt til `screen: true, golden: true` med nye gullbilder
+  `docs/golden/{x86_64,aarch64}/experience.png` (blesset fra QEMU på begge
+  arkitekturer, host-render matcher eksakt). Ny host-test for scenen og
+  funksjonslisten (18 i `zelqa-desktop`); `cargo xtask check` = `check: OK`;
+  `x86/arm experience` PASS. Neste: M20 T10 (full suite, rapport, vurdering,
+  tagg `m20`).

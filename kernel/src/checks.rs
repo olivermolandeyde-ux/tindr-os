@@ -377,11 +377,99 @@ pub fn experience_permissions() -> Result<(), &'static str> {
     Ok(())
 }
 
+fn backup_refs(files: &[(String, Vec<u8>)]) -> Vec<(&str, &[u8])> {
+    files
+        .iter()
+        .map(|(path, content)| (path.as_str(), content.as_slice()))
+        .collect()
+}
+
+/// M20 T8: built-in backup against the real user filesystem. Two user files
+/// are written, a manifest is created and verified, a tampered file is
+/// detected as a mismatch, the backup bytes are restored and verify again,
+/// and a corrupted manifest is rejected.
+pub fn experience_backup() -> Result<(), &'static str> {
+    use zelqa_experience::backup::{BackupError, BackupManifest};
+    crate::unix::reset().map_err(|_| "unix reset failed")?;
+    let note_path = "/home/notat.txt";
+    let csv_path = "/home/budsjett.csv";
+    let note = "backup av notater\n".as_bytes();
+    let csv = "kategori,belop\nmat,420\n".as_bytes();
+    crate::unix::write_file_path(note_path, note).map_err(|_| "note write failed")?;
+    crate::unix::write_file_path(csv_path, csv).map_err(|_| "csv write failed")?;
+    let mut manifest = BackupManifest::new(1_700_000_000);
+    let mut backed: Vec<(String, Vec<u8>)> = Vec::new();
+    for path in [note_path, csv_path] {
+        let content = crate::unix::read_file_path(path).map_err(|_| "backup read failed")?;
+        if !manifest.add(path, &content) {
+            return Err("manifest rejected a backed-up file");
+        }
+        backed.push((String::from(path), content));
+    }
+    let text = manifest.to_text();
+    let manifest_len = text.len();
+    let parsed = BackupManifest::from_text(&text).map_err(|_| "manifest did not parse")?;
+    let live = backup_refs(&backed);
+    parsed
+        .verify(&live)
+        .map_err(|_| "fresh backup did not verify")?;
+    // Tamper with the note on disk and prove the mismatch is detected.
+    let tampered = "endret etter backup\n".as_bytes();
+    crate::unix::write_file_path(note_path, tampered).map_err(|_| "tamper write failed")?;
+    let mut changed: Vec<(String, Vec<u8>)> = Vec::new();
+    for path in [note_path, csv_path] {
+        let content = crate::unix::read_file_path(path).map_err(|_| "verify read failed")?;
+        changed.push((String::from(path), content));
+    }
+    let changed_refs = backup_refs(&changed);
+    if parsed.verify(&changed_refs) != Err(BackupError::Mismatch) {
+        return Err("a changed user file was not detected as a mismatch");
+    }
+    // Restore the backed-up bytes and prove the manifest verifies again.
+    let saved_note = backed
+        .iter()
+        .find(|(path, _)| path == note_path)
+        .map(|(_, content)| content.clone())
+        .ok_or("backup lost the note bytes")?;
+    crate::unix::write_file_path(note_path, &saved_note).map_err(|_| "restore write failed")?;
+    let restored = crate::unix::read_file_path(note_path).map_err(|_| "restore read failed")?;
+    if restored != note {
+        return Err("restored note differs from the backup bytes");
+    }
+    let mut after: Vec<(String, Vec<u8>)> = Vec::new();
+    for path in [note_path, csv_path] {
+        let content = crate::unix::read_file_path(path).map_err(|_| "post-restore read failed")?;
+        after.push((String::from(path), content));
+    }
+    let after_refs = backup_refs(&after);
+    parsed
+        .verify(&after_refs)
+        .map_err(|_| "restored files did not verify")?;
+    // A corrupted manifest checksum is rejected.
+    let mut broken = text.into_bytes();
+    if broken.len() >= 2 {
+        let pos = broken.len() - 2;
+        let digit = &mut broken[pos];
+        *digit = if *digit == b'0' { b'1' } else { b'0' };
+    }
+    let broken_text = String::from_utf8(broken).map_err(|_| "broken manifest is not UTF-8")?;
+    if BackupManifest::from_text(&broken_text) != Err(BackupError::Checksum) {
+        return Err("a corrupted manifest checksum was accepted");
+    }
+    kprintln!(
+        "experience-backup: files {} manifest {} bytes verify=ok mismatch=detected restore=ok",
+        parsed.files.len(),
+        manifest_len
+    );
+    Ok(())
+}
+
 /// M20 experience checks that run inside the kernel before the UI scripts.
 pub fn experience() -> Result<(), &'static str> {
     experience_timetravel()?;
     experience_session()?;
-    experience_permissions()
+    experience_permissions()?;
+    experience_backup()
 }
 
 pub fn search_bench() -> Result<(), &'static str> {

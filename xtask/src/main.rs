@@ -308,9 +308,9 @@ const QEMU_TESTS: &[QemuTest] = &[
             cmdline: "test=experience",
         },
         base_timeout_secs: 40,
-        // M20: time travel in the VFS and the UIfeature scripts.
-        screen: false,
-        golden: false,
+        // M20: VFS checks, feature UI scripts, a11y dump and the experience scene.
+        screen: true,
+        golden: true,
         only: None,
         machine: Machine::Standard,
     },
@@ -2285,6 +2285,17 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
             );
         }
     }
+    if t.name == "experience"
+        && outcome.passed
+        && let Err(why) = verify_experience_log(&outcome.log)
+    {
+        outcome.passed = false;
+        outcome.summary = format!(
+            "FAIL [{}, {}]: experience: {why}",
+            a.name(),
+            launch.accel.name()
+        );
+    }
     if t.name == "audio" && outcome.passed {
         let capture = dir.join("capture.wav");
         if let Err(first) = verify_audio_capture(&capture) {
@@ -2368,6 +2379,52 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         }
     }
     Ok(outcome)
+}
+
+/// M20 T9: checks the M20 experience test: the kernel-side VFS checks, the
+/// accessibility dump and UI script of the experience scene, one `ok` line per
+/// feature and the final `experience-ok`.
+fn verify_experience_log(log: &[String]) -> Result<(), String> {
+    let lines: Vec<&str> = log.iter().map(|l| l.trim()).collect();
+    for required in [
+        "experience-timetravel: ",
+        "experience-session: ",
+        "experience-permissions: ",
+        "experience-backup: ",
+    ] {
+        if !lines.iter().any(|l| l.starts_with(required)) {
+            return Err(format!("missing kernel check line: {required}"));
+        }
+    }
+    let expected: Vec<String> = zelqa_desktop::experience_a11y()
+        .into_iter()
+        .map(|l| format!("experience-a11y: {l}"))
+        .chain(
+            zelqa_desktop::script_report()
+                .into_iter()
+                .map(|l| format!("experience-script: {l}")),
+        )
+        .chain(zelqa_desktop::experience_features())
+        .chain(core::iter::once(String::from("experience-ok")))
+        .collect();
+    let got: Vec<String> = log
+        .iter()
+        .map(|l| l.trim().to_string())
+        .filter(|l| {
+            l.starts_with("experience-a11y: ")
+                || l.starts_with("experience-script: ")
+                || (l.starts_with("experience-") && l.ends_with(": ok"))
+                || l == "experience-ok"
+        })
+        .collect();
+    if got != expected {
+        return Err(format!(
+            "experience a11y/script mismatch: got {} lines, expected {}",
+            got.len(),
+            expected.len()
+        ));
+    }
+    Ok(())
 }
 
 /// M19 T5: checks the serial lines the guest WASI host prints for the demo module.

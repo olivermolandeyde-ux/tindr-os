@@ -347,7 +347,7 @@ fn notifications_and_settings_gate_notifications_and_theme() {
 #[test]
 fn script_report_uses_real_input_and_has_per_app_frames() {
     let report = script_report();
-    assert_eq!(report.len(), 78);
+    assert_eq!(report.len(), 89);
     assert_eq!(report, script_report());
     let joined = report.join("\n");
     assert!(joined.contains("files app app=files selected=1 count=6 name=\"Bilder\""));
@@ -433,6 +433,16 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     assert!(
         joined.contains("access-app index=5 app Kalkulator: declared=- granted=- denied=- extra=-")
     );
+    assert!(joined.contains("backup open=true saved=true files=2 status=\"verifisert\""));
+    assert!(
+        joined.contains("backup mismatch backup open=true saved=true files=2 status=\"avvik\"")
+    );
+    assert!(joined.contains("backup restored app app=editor"));
+    assert!(joined.contains("backup note=\"Hei\""));
+    assert!(
+        joined
+            .contains("backup verified backup open=true saved=true files=2 status=\"verifisert\"")
+    );
     for name in [
         "files",
         "terminal",
@@ -450,6 +460,7 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
         "clipboard",
         "session",
         "access",
+        "backup",
     ] {
         let prefix = format!("{name} frame=");
         let line = report
@@ -544,6 +555,144 @@ fn demo_desktop_a11y_and_render_are_deterministic() {
     let mut c = Canvas::new(&mut buf, w2 as u32, h2 as u32).unwrap();
     floating.render(&mut c);
     assert!(buf.iter().any(|&p| p != buf[0]));
+}
+
+#[test]
+fn experience_scene_shows_a_verified_backup_and_all_features_pass() {
+    let a11y = experience_a11y();
+    assert!(
+        a11y.iter()
+            .any(|l| l == "backup open=true saved=true files=2 status=\"verifisert\"")
+    );
+    assert!(
+        a11y.iter()
+            .any(|l| l.starts_with("backup-file index=0 path=\"/notater.txt\""))
+    );
+    let mut px = vec![0u32; 1024 * 768];
+    let mut c = Canvas::new(&mut px, 1024, 768).unwrap();
+    experience_scene(&mut c);
+    assert!(px.iter().any(|&p| p != px[0]));
+    let features = experience_features();
+    assert_eq!(
+        features,
+        vec![
+            "experience-search: ok",
+            "experience-timetravel: ok",
+            "experience-undo: ok",
+            "experience-clipboard: ok",
+            "experience-session: ok",
+            "experience-access: ok",
+            "experience-backup: ok",
+        ]
+    );
+    assert_eq!(experience_a11y(), experience_a11y());
+}
+
+#[test]
+fn backup_manifest_detects_changes_and_restores_user_files() {
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Editor);
+    for ch in "Hei".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let _ = d.handle(Key::Escape);
+    assert_eq!(d.note_content(), "Hei");
+    // Verify and restore are disabled before a backup exists.
+    let (bx, by) = d.backup_button_center();
+    assert!(d.handle_pointer(bx, by));
+    assert!(d.backup_open);
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l == "backup open=true saved=false files=0 status=\"ingen\"")
+    );
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l == "backup-button action=verify enabled=false")
+    );
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l == "backup-button action=restore enabled=false")
+    );
+    assert!(!d.verify_backup());
+    assert!(!d.restore_backup());
+    assert_eq!(d.note_content(), "Hei");
+    assert!(d.backup_action_center(3).is_none());
+    // Create and verify.
+    let (s0x, s0y) = d.backup_action_center(0).unwrap();
+    assert!(d.handle_pointer(s0x, s0y));
+    let (s1x, s1y) = d.backup_action_center(1).unwrap();
+    assert!(d.handle_pointer(s1x, s1y));
+    let lines = d.a11y();
+    for line in [
+        "backup open=true saved=true files=2 status=\"verifisert\"",
+        "backup-file index=0 path=\"/notater.txt\" size=3 checksum=",
+        "backup-file index=1 path=\"/utklipp.txt\" size=0 checksum=",
+        "backup-button action=backup enabled=true",
+        "backup-button action=verify enabled=true",
+        "backup-button action=restore enabled=true",
+    ] {
+        assert!(
+            lines.iter().any(|l| l == line || l.starts_with(line)),
+            "missing {line}"
+        );
+    }
+    // Keyboard: focus moves between the three actions and Enter verifies.
+    let _ = d.handle(Key::Left);
+    assert!(d.a11y().iter().any(|l| l.contains("status=\"verifisert\"")));
+    let _ = d.handle(Key::Escape);
+    assert!(!d.backup_open);
+    // Change the note after the backup: verify must report a mismatch.
+    open_via_dock(&mut d, AppId::Editor);
+    let _ = d.handle(Key::Char('!'));
+    let _ = d.handle(Key::Escape);
+    assert_eq!(d.note_content(), "Hei!");
+    let (bx, by) = d.backup_button_center();
+    assert!(d.handle_pointer(bx, by));
+    let (s1x, s1y) = d.backup_action_center(1).unwrap();
+    assert!(d.handle_pointer(s1x, s1y));
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l == "backup open=true saved=true files=2 status=\"avvik\"")
+    );
+    // Restore brings back the backed-up note and closes the overlay.
+    let (s2x, s2y) = d.backup_action_center(2).unwrap();
+    assert!(d.handle_pointer(s2x, s2y));
+    assert!(!d.backup_open);
+    assert_eq!(d.note_content(), "Hei");
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l == "app app=editor chars=3 text=\"Hei\"")
+    );
+    // Verify passes again after the restore.
+    let (bx, by) = d.backup_button_center();
+    assert!(d.handle_pointer(bx, by));
+    let (s1x, s1y) = d.backup_action_center(1).unwrap();
+    assert!(d.handle_pointer(s1x, s1y));
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l == "backup open=true saved=true files=2 status=\"verifisert\"")
+    );
+    let _ = d.handle(Key::Escape);
+    // The clipboard history text is part of the backup and is restored too.
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Editor);
+    for ch in "Hei".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    assert!(d.copy_active_to_clipboard());
+    assert!(d.create_backup());
+    d.clipboard.clear();
+    assert!(d.clipboard.is_empty());
+    assert!(!d.verify_backup());
+    assert!(d.restore_backup());
+    assert_eq!(d.clipboard.current(), Some("Hei"));
+    assert!(d.verify_backup());
 }
 
 #[test]
@@ -1146,6 +1295,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
             19 => d.toggle_clipboard(),
             20 => d.toggle_session(),
             21 => d.toggle_access(),
+            22 => d.toggle_backup(),
             12..=14 => {
                 let x = (rnd() % 1300) as i32;
                 let y = (rnd() % 850) as i32;
@@ -1192,6 +1342,16 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         assert!(d.access_selected < d.access_report.apps().len().max(1));
         assert!(
             !(d.access_open
+                && (d.palette_open
+                    || d.search_open
+                    || d.timetravel_open
+                    || d.history_open
+                    || d.clipboard_open
+                    || d.session_open
+                    || d.backup_open))
+        );
+        assert!(
+            !(d.backup_open
                 && (d.palette_open
                     || d.search_open
                     || d.timetravel_open
