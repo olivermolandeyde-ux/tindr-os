@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # WebAssembly spec tests
 
 Selected WebAssembly 1.0 core tests from `WebAssembly/spec`, tag `wg-1.0`

@@ -45,17 +45,18 @@ The drivers cache the allocator shim and runtime rlib under
 
 Supported C library areas:
 
-- stdio: `fopen`/`fclose`/`fread`/`fwrite`/`fgetc`/`fgets`/`fputc`/`fputs`/
-  `puts`/`fflush`/`fseek`/`ftell`/`rewind`/`feof`/`ferror`/`fileno` and the
-  `printf` family with integer, pointer, character and string conversions.
-  Floating-point conversions are not implemented.
+- stdio: `fopen`/`fclose`/`fread`/`fwrite`/`fgetc`/`fgets`/`getline`/
+  `fputc`/`fputs`/`puts`/`fflush`/`fseek`/`ftell`/`rewind`/`feof`/`ferror`/
+  `fileno` and the `printf` family with integer, pointer, character and string
+  conversions. Floating-point conversions are not implemented.
 - Files and directories: `open`/`close`/`read`/`write`/`lseek`/`stat`/
   `fstat`/`mkdir`/`rmdir`/`unlink`/`rename`/`access`/`opendir`/`readdir`/
   `closedir`.
 - Processes and descriptors: `pipe`, `dup` is not implemented, `fork`/`exec`
   are not implemented; a Task spawns another ELF with `SYS_SPAWN_CMD`.
 - Text and numbers: `strtol` family, `qsort`, `bsearch`, `strtok`, `strdup`,
-  `strerror`, `ctype` helpers, `rand`/`srand`.
+  `strerror`, `ctype` helpers (including `isblank`), `SIZE_MAX` in
+  `stdint.h`, `rand`/`srand`.
 - Time: `clock_gettime` (`CLOCK_MONOTONIC` and `CLOCK_REALTIME` both use the
   kernel nanosecond clock), `time`, `nanosleep`, `sleep`, `usleep`.
 
