@@ -347,7 +347,7 @@ fn notifications_and_settings_gate_notifications_and_theme() {
 #[test]
 fn script_report_uses_real_input_and_has_per_app_frames() {
     let report = script_report();
-    assert_eq!(report.len(), 69);
+    assert_eq!(report.len(), 78);
     assert_eq!(report, script_report());
     let joined = report.join("\n");
     assert!(joined.contains("files app app=files selected=1 count=6 name=\"Bilder\""));
@@ -420,6 +420,19 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     ));
     assert!(joined.contains("session app app app=terminal lines=0 input=\"\" last=\"\""));
     assert!(joined.contains("session clipboard entries=1 current=\"notat\" undo_depth=5"));
+    assert!(joined.contains("access open=true apps=7 selected=2"));
+    assert!(joined.contains(
+        "access-app index=0 app Filer: declared=files.read:/,files.write:/,net.tcp granted=files.read:/,files.write:/ denied=net.tcp extra=-"
+    ));
+    assert!(joined.contains(
+        "access-app index=3 app Bilder: declared=files.read:/Bilder,net.tcp granted=files.read:/Bilder denied=net.tcp extra=-"
+    ));
+    assert!(joined.contains(
+        "access-app index=4 app System: declared=files.write:/,system.metrics granted=system.metrics denied=files.write:/ extra=-"
+    ));
+    assert!(
+        joined.contains("access-app index=5 app Kalkulator: declared=- granted=- denied=- extra=-")
+    );
     for name in [
         "files",
         "terminal",
@@ -436,6 +449,7 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
         "history",
         "clipboard",
         "session",
+        "access",
     ] {
         let prefix = format!("{name} frame=");
         let line = report
@@ -530,6 +544,64 @@ fn demo_desktop_a11y_and_render_are_deterministic() {
     let mut c = Canvas::new(&mut buf, w2 as u32, h2 as u32).unwrap();
     floating.render(&mut c);
     assert!(buf.iter().any(|&p| p != buf[0]));
+}
+
+#[test]
+fn access_view_lists_declared_granted_and_denied_rights() {
+    let mut d = Desktop::new();
+    assert_eq!(d.access_len(), 7);
+    let (ax, ay) = d.access_button_center();
+    assert!(d.handle_pointer(ax, ay));
+    assert!(d.access_open);
+    let lines = d.a11y();
+    let expected = [
+        "access open=true apps=7 selected=0",
+        "access-app index=0 app Filer: declared=files.read:/,files.write:/,net.tcp granted=files.read:/,files.write:/ denied=net.tcp extra=-",
+        "access-app index=1 app Terminal: declared=files.read:/,shell.exec granted=files.read:/,shell.exec denied=- extra=-",
+        "access-app index=2 app Editor: declared=files.read:/notater.txt,files.write:/notater.txt granted=files.read:/notater.txt,files.write:/notater.txt denied=- extra=-",
+        "access-app index=3 app Bilder: declared=files.read:/Bilder,net.tcp granted=files.read:/Bilder denied=net.tcp extra=-",
+        "access-app index=4 app System: declared=files.write:/,system.metrics granted=system.metrics denied=files.write:/ extra=-",
+        "access-app index=5 app Kalkulator: declared=- granted=- denied=- extra=-",
+        "access-app index=6 app Innstillinger: declared=settings.write granted=settings.write denied=- extra=-",
+    ];
+    for line in expected {
+        assert!(lines.iter().any(|l| l == line), "missing {line}");
+    }
+    // Navigation wraps and a pointer click selects a row.
+    let _ = d.handle(Key::Up);
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l == "access open=true apps=7 selected=6")
+    );
+    let _ = d.handle(Key::Down);
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l == "access open=true apps=7 selected=0")
+    );
+    let (rx, ry) = d.access_item_center(4).unwrap();
+    assert!(d.handle_pointer(rx, ry));
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l == "access open=true apps=7 selected=4")
+    );
+    assert!(d.access_item_center(7).is_none());
+    let _ = d.handle(Key::Escape);
+    assert!(!d.access_open);
+    // Overlays are mutually exclusive.
+    d.toggle_access();
+    d.toggle_palette();
+    assert!(d.palette_open && !d.access_open);
+    d.toggle_access();
+    assert!(d.access_open && !d.palette_open);
+    d.toggle_search();
+    assert!(!d.access_open);
+    d.toggle_access();
+    let (sx, sy) = d.session_button_center();
+    assert!(d.handle_pointer(sx, sy));
+    assert!(!d.access_open);
 }
 
 #[test]
@@ -1073,6 +1145,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
             }
             19 => d.toggle_clipboard(),
             20 => d.toggle_session(),
+            21 => d.toggle_access(),
             12..=14 => {
                 let x = (rnd() % 1300) as i32;
                 let y = (rnd() % 850) as i32;
@@ -1116,6 +1189,16 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         }
         assert!(d.to_session().validate().is_ok());
         assert!(d.session_focus <= 1);
+        assert!(d.access_selected < d.access_report.apps().len().max(1));
+        assert!(
+            !(d.access_open
+                && (d.palette_open
+                    || d.search_open
+                    || d.timetravel_open
+                    || d.history_open
+                    || d.clipboard_open
+                    || d.session_open))
+        );
         assert!(
             !(d.session_open
                 && (d.palette_open

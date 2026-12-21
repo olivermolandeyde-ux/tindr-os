@@ -17,6 +17,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_design::{Color, Palette, radius, type_scale as ts};
+use zelqa_experience::permissions::AccessReport;
 use zelqa_experience::session::{Session, SessionError};
 use zelqa_experience::timetravel::{Revision, Timeline};
 use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, scale_for, system_fonts};
@@ -206,6 +207,38 @@ const NOTES_SEED: [(u64, &str, &str); 3] = [
 ];
 /// Logical clock step for new revisions.
 const CLOCK_STEP: u64 = 1000;
+
+/// Declared and granted rights of each built-in desktop app (M20 T7). Rights
+/// that an app declares but does not hold appear as denied in the access view.
+const ACCESS_TABLE: [(&str, &[&str], &[&str]); 7] = [
+    (
+        "Filer",
+        &["files.read:/", "files.write:/", "net.tcp"],
+        &["files.read:/", "files.write:/"],
+    ),
+    (
+        "Terminal",
+        &["files.read:/", "shell.exec"],
+        &["files.read:/", "shell.exec"],
+    ),
+    (
+        "Editor",
+        &["files.read:/notater.txt", "files.write:/notater.txt"],
+        &["files.read:/notater.txt", "files.write:/notater.txt"],
+    ),
+    (
+        "Bilder",
+        &["files.read:/Bilder", "net.tcp"],
+        &["files.read:/Bilder"],
+    ),
+    (
+        "System",
+        &["files.write:/", "system.metrics"],
+        &["system.metrics"],
+    ),
+    ("Kalkulator", &[], &[]),
+    ("Innstillinger", &["settings.write"], &["settings.write"]),
+];
 const IMAGE_PNGS: [&[u8]; 3] = [
     include_bytes!("../../../assets/png/zelqa-fjord.png"),
     include_bytes!("../../../assets/png/zelqa-fjell.png"),
@@ -302,6 +335,9 @@ pub struct Desktop {
     saved_session: Option<String>,
     pub session_open: bool,
     session_focus: usize,
+    access_report: AccessReport,
+    pub access_open: bool,
+    access_selected: usize,
     pub notifications: Vec<Notification>,
     animations: bool,
     notifications_enabled: bool,
@@ -431,6 +467,15 @@ impl Desktop {
             saved_session: None,
             session_open: false,
             session_focus: 0,
+            access_report: {
+                let mut report = AccessReport::new();
+                for (app, declared, granted) in ACCESS_TABLE {
+                    let _ = report.add(app, declared, granted);
+                }
+                report
+            },
+            access_open: false,
+            access_selected: 0,
             notifications: Vec::new(),
             animations: true,
             notifications_enabled: true,
@@ -484,6 +529,7 @@ impl Desktop {
         self.history_open = false;
         self.clipboard_open = false;
         self.session_open = false;
+        self.access_open = false;
         if let Some(w) = self
             .workspace_mut()
             .windows
@@ -677,6 +723,35 @@ impl Desktop {
         center(session_button_rect(self.viewport_w, self.k()))
     }
 
+    pub fn access_button_center(&self) -> (i32, i32) {
+        center(access_button_rect(self.viewport_w, self.k()))
+    }
+
+    /// Centre of the visible access row at `index`.
+    pub fn access_item_center(&self, index: usize) -> Option<(i32, i32)> {
+        if index >= self.access_report.apps().len() {
+            return None;
+        }
+        Some(center(access_item_rect(self.viewport_w, self.k(), index)))
+    }
+
+    /// Number of apps in the access report.
+    pub fn access_len(&self) -> usize {
+        self.access_report.apps().len()
+    }
+
+    /// Opens or closes the app access overview.
+    pub fn toggle_access(&mut self) {
+        self.access_open = !self.access_open;
+        self.palette_open = false;
+        self.search_open = false;
+        self.timetravel_open = false;
+        self.history_open = false;
+        self.clipboard_open = false;
+        self.session_open = false;
+        self.access_selected = 0;
+    }
+
     /// Centre of the session overlay action button (0 save, 1 restore).
     pub fn session_action_center(&self, slot: usize) -> Option<(i32, i32)> {
         if slot > 1 {
@@ -693,6 +768,7 @@ impl Desktop {
         self.timetravel_open = false;
         self.history_open = false;
         self.clipboard_open = false;
+        self.access_open = false;
         self.session_focus = if self.saved_session.is_some() { 1 } else { 0 };
     }
 
@@ -842,6 +918,7 @@ impl Desktop {
         self.timetravel_open = false;
         self.history_open = false;
         self.session_open = false;
+        self.access_open = false;
         self.clipboard_selected = 0;
     }
 
@@ -1070,6 +1147,7 @@ impl Desktop {
         self.history_open = false;
         self.clipboard_open = false;
         self.session_open = false;
+        self.access_open = false;
     }
 
     /// Opens or closes the shared undo/redo history overlay.
@@ -1080,6 +1158,7 @@ impl Desktop {
         self.timetravel_open = false;
         self.clipboard_open = false;
         self.session_open = false;
+        self.access_open = false;
         self.history_focus = if self.undo_stack.can_undo() { 0 } else { 1 };
     }
 
@@ -1204,6 +1283,7 @@ impl Desktop {
         self.history_open = false;
         self.clipboard_open = false;
         self.session_open = false;
+        self.access_open = false;
         self.timetravel_selected = self.notes.timeline.len().saturating_sub(1);
     }
 
@@ -1261,6 +1341,7 @@ impl Desktop {
         self.history_open = false;
         self.clipboard_open = false;
         self.session_open = false;
+        self.access_open = false;
         self.search_query.clear();
         self.search_selected = 0;
     }
@@ -1518,6 +1599,25 @@ impl Desktop {
     /// palette or clears a calculator entry; other keys go to the active app.
     pub fn handle(&mut self, key: Key) -> bool {
         self.input_events = self.input_events.saturating_add(1);
+        if self.access_open {
+            match key {
+                Key::Escape => self.access_open = false,
+                Key::Down => {
+                    let n = self.access_report.apps().len();
+                    if n > 0 {
+                        self.access_selected = (self.access_selected + 1) % n;
+                    }
+                }
+                Key::Up => {
+                    let n = self.access_report.apps().len();
+                    if n > 0 {
+                        self.access_selected = (self.access_selected + n - 1) % n;
+                    }
+                }
+                _ => {}
+            }
+            return true;
+        }
         if self.session_open {
             match key {
                 Key::Escape => self.session_open = false,
@@ -1670,6 +1770,28 @@ impl Desktop {
         self.input_events = self.input_events.saturating_add(1);
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
+        if self.access_open {
+            let shown = self.access_report.apps().len();
+            for i in 0..shown {
+                if inside(access_item_rect(w, k, i), x, y) {
+                    self.access_selected = i;
+                    return true;
+                }
+            }
+            if inside(access_panel_rect(w, k, shown), x, y) {
+                return true;
+            }
+            if inside(access_button_rect(w, k), x, y) {
+                self.toggle_access();
+                return true;
+            }
+            self.access_open = false;
+            return true;
+        }
+        if inside(access_button_rect(w, k), x, y) {
+            self.toggle_access();
+            return true;
+        }
         if self.session_open {
             for slot in 0..2 {
                 if inside(session_action_rect(w, k, slot), x, y) {
@@ -1967,6 +2089,17 @@ impl Desktop {
                 ));
             }
         }
+        if self.access_open {
+            let lines = self.access_report.lines();
+            out.push(format!(
+                "access open=true apps={} selected={}",
+                lines.len(),
+                self.access_selected
+            ));
+            for (i, line) in lines.iter().enumerate() {
+                out.push(format!("access-app index={i} {line}"));
+            }
+        }
         if self.session_open {
             let session = self.to_session();
             let active = session
@@ -2193,6 +2326,30 @@ impl Desktop {
             (panel_h + 12 * k) / 2,
             style(ts::CAPTION, ts::WEIGHT_BOLD, k),
             p.text_muted,
+        );
+        let acc_btn = access_button_rect(w, k);
+        c.fill_round_rect(
+            acc_btn,
+            radius::SMALL as i32 * k,
+            if self.access_open {
+                p.accent
+            } else {
+                p.surface
+            },
+            255,
+        );
+        let accw = text_w("Tilgang", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+        draw_text(
+            c,
+            "Tilgang",
+            acc_btn.x + (acc_btn.w - accw) / 2,
+            (panel_h + 12 * k) / 2,
+            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+            if self.access_open {
+                p.on_accent
+            } else {
+                p.text
+            },
         );
         let sess_btn = session_button_rect(w, k);
         c.fill_round_rect(
@@ -2579,6 +2736,49 @@ impl Desktop {
                     ry + 21 * k,
                     style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
                     p.text_muted,
+                );
+            }
+        }
+        // App access overview.
+        if self.access_open {
+            let rows = self.access_report.apps().len();
+            let panel = access_panel_rect(w, k, rows);
+            c.fill_round_rect(panel, radius::LARGE as i32 * k, p.surface_raised, 250);
+            draw_text(
+                c,
+                "Tilgang",
+                panel.x + 16 * k,
+                panel.y + 28 * k,
+                style(ts::BODY, ts::WEIGHT_BOLD, k),
+                p.text,
+            );
+            draw_text(
+                c,
+                "Deklarert · innvilget · avslått",
+                panel.x + 84 * k,
+                panel.y + 28 * k,
+                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
+                p.text_muted,
+            );
+            for (i, access) in self.access_report.apps().iter().enumerate() {
+                let r = access_item_rect(w, k, i);
+                if i == self.access_selected.min(rows - 1) {
+                    c.fill_round_rect(r, radius::SMALL as i32 * k, p.accent, 64);
+                }
+                let denied = self.access_report.denied(i).len();
+                let line = format!(
+                    "{} — {} innvilget · {} avslått",
+                    access.app,
+                    access.granted.len(),
+                    denied
+                );
+                draw_text(
+                    c,
+                    &line,
+                    r.x + 14 * k,
+                    r.y + 20 * k,
+                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
+                    p.text,
                 );
             }
         }
@@ -3159,6 +3359,24 @@ fn search_button_rect(w: i32, k: i32) -> Rect {
     let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
     let lb = layout_button_rect(w, k);
     Rect::new(lb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
+}
+
+fn access_button_rect(w: i32, k: i32) -> Rect {
+    let label = "Tilgang";
+    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
+    let sb = session_button_rect(w, k);
+    Rect::new(sb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
+}
+
+fn access_panel_rect(w: i32, k: i32, rows: usize) -> Rect {
+    let pw = 560 * k;
+    Rect::new((w - pw) / 2, 90 * k, pw, (86 + 32 * rows.max(1) as i32) * k)
+}
+
+fn access_item_rect(w: i32, k: i32, index: usize) -> Rect {
+    let panel = access_panel_rect(w, k, index + 1);
+    let ry = panel.y + (58 + index as i32 * 32) * k;
+    Rect::new(panel.x + 10 * k, ry, panel.w - 20 * k, 28 * k)
 }
 
 fn session_button_rect(w: i32, k: i32) -> Rect {
@@ -3893,6 +4111,21 @@ pub fn script_report() -> Vec<String> {
         d.to_session().undo_depth
     ));
     out.push(frame_line("session", &d));
+
+    // App access overview: open from the panel, move the selection and list
+    // declared, granted and denied rights for every built-in app.
+    let mut d = Desktop::new();
+    let (ax, ay) = d.access_button_center();
+    let _ = d.handle_pointer(ax, ay);
+    let _ = d.handle(Key::Down);
+    let _ = d.handle(Key::Down);
+    for line in d.a11y() {
+        if line.starts_with("access ") || line.starts_with("access-app ") {
+            out.push(line);
+        }
+    }
+    let _ = d.handle(Key::Escape);
+    out.push(frame_line("access", &d));
 
     out
 }

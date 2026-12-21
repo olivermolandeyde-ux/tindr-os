@@ -1955,3 +1955,21 @@
   host-test (15 i `zelqa-desktop`). Desktop-gullbildene er gjenskapt for
   «Økt»-knappen; `cargo xtask check` = `check: OK`. Neste: M20 T7
   (innsyn i app-tilganger).
+
+## 2026-12-21 M20 T7 innsyn i app-tilganger
+- Skrivebordet har fått en tilgangsoversikt (`zelqa_experience::permissions::
+  AccessReport`) med en «Tilgang»-knapp i panelet: hver innebygde app viser
+  deklarerte, innvilgede og avslåtte rettigheter (Filer og Bilder har avslått
+  `net.tcp`, System har avslått `files.write:/`). Rader kan velges med piler
+  eller peker, Escape lukker; a11y-linjer `access` og `access-app` med hele
+  rapportlinjen fra modellen, nytt UI-skript og ny host-test (16 i
+  `zelqa-desktop`).
+- QEMU-bevis i `test=experience` (`checks::experience_permissions`): bygger
+  rapporten fra de signerte app-pakkene i initrd (`zelqa.limited`,
+  `zelqa.trusted`, `zelqa.spinner`), sjekker eksakte manifestlinjer og at
+  `AppSandbox` for `zelqa.limited` avslår `/notes/secret.txt` og skriving til
+  `/notes/public.txt` (`experience-permissions: packages 3 lines 3
+  denied-probe=files.read:/notes/secret.txt`). Desktop-gullbildene er gjenskapt
+  for «Tilgang»-knappen; `cargo test -p zelqa-desktop` (16), clippy,
+  `cargo xtask check`, `x86/arm experience` og `x86/arm desktop` PASS. Neste:
+  M20 T8 (innebygd backup).

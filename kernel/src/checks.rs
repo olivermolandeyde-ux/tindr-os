@@ -301,10 +301,87 @@ pub fn experience_session() -> Result<(), &'static str> {
     Ok(())
 }
 
+fn permission_strings(pkg: &zelqa_package::Package<'_>) -> Vec<String> {
+    let perms = &pkg.manifest.permissions;
+    let mut out = Vec::new();
+    for path in &perms.file_read {
+        out.push(format!("files.read:{path}"));
+    }
+    for path in &perms.file_write {
+        out.push(format!("files.write:{path}"));
+    }
+    if perms.udp {
+        out.push(String::from("net.udp"));
+    }
+    if perms.tcp {
+        out.push(String::from("net.tcp"));
+    }
+    for (vendor, device) in &perms.devices {
+        out.push(format!("device:{vendor:04x}:{device:04x}"));
+    }
+    for name in &perms.registry {
+        out.push(format!("registry:{name}"));
+    }
+    for name in &perms.gates {
+        out.push(format!("gate:{name}"));
+    }
+    out
+}
+
+/// M20 T7: builds the access report from the real signed app packages in the
+/// initrd and checks that the limited app's sandbox denies undeclared paths.
+pub fn experience_permissions() -> Result<(), &'static str> {
+    const INITRD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/initrd.img"));
+    let archive = zelqa_initrd::Archive::parse(INITRD).map_err(|_| "initrd parse failed")?;
+    let names = crate::apps::app_names(&archive);
+    let expected = ["zelqa.limited", "zelqa.trusted", "zelqa.spinner"];
+    if names.as_slice() != expected {
+        return Err("the signed app list differs from the expected packages");
+    }
+    let mut report = zelqa_experience::permissions::AccessReport::new();
+    for name in &names {
+        let (_, pkg) = crate::apps::find_app(&archive, name).map_err(|_| "app lookup failed")?;
+        let rights = permission_strings(&pkg);
+        let refs: Vec<&str> = rights.iter().map(String::as_str).collect();
+        if !report.add(name, &refs, &refs) {
+            return Err("empty app name in the access report");
+        }
+    }
+    let lines = report.lines();
+    let expected_lines = [
+        "app zelqa.limited: declared=files.read:/notes/public.txt,files.write:/notes/out.txt granted=files.read:/notes/public.txt,files.write:/notes/out.txt denied=- extra=-",
+        "app zelqa.trusted: declared=device:1af4:1001,net.tcp,net.udp,registry:echo granted=device:1af4:1001,net.tcp,net.udp,registry:echo denied=- extra=-",
+        "app zelqa.spinner: declared=- granted=- denied=- extra=-",
+    ];
+    if lines.len() != expected_lines.len() {
+        return Err("the access report does not list every signed package");
+    }
+    for (got, want) in lines.iter().zip(expected_lines.iter()) {
+        if got != want {
+            return Err("the access report differs from the signed manifests");
+        }
+    }
+    let (_, limited) = crate::apps::find_app(&archive, "zelqa.limited")
+        .map_err(|_| "limited package lookup failed")?;
+    let sandbox = crate::apps::AppSandbox::from_package(&limited);
+    if !sandbox.allows_path("/notes/public.txt", false)
+        || !sandbox.allows_path("/notes/out.txt", true)
+        || sandbox.allows_path("/notes/secret.txt", false)
+        || sandbox.allows_path("/notes/public.txt", true)
+    {
+        return Err("the limited sandbox does not allow exactly its declared paths");
+    }
+    kprintln!(
+        "experience-permissions: packages 3 lines 3 denied-probe=files.read:/notes/secret.txt"
+    );
+    Ok(())
+}
+
 /// M20 experience checks that run inside the kernel before the UI scripts.
 pub fn experience() -> Result<(), &'static str> {
     experience_timetravel()?;
-    experience_session()
+    experience_session()?;
+    experience_permissions()
 }
 
 pub fn search_bench() -> Result<(), &'static str> {
