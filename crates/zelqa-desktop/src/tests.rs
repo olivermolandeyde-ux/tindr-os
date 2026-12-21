@@ -347,7 +347,7 @@ fn notifications_and_settings_gate_notifications_and_theme() {
 #[test]
 fn script_report_uses_real_input_and_has_per_app_frames() {
     let report = script_report();
-    assert_eq!(report.len(), 43);
+    assert_eq!(report.len(), 50);
     assert_eq!(report, script_report());
     let joined = report.join("\n");
     assert!(joined.contains("files app app=files selected=1 count=6 name=\"Bilder\""));
@@ -397,6 +397,12 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     ));
     assert!(joined.contains("timetravel after timetravel-revision index=4 time=5000 size=31"));
     assert!(joined.contains("label=\"rollback\""));
+    assert!(joined.contains("history open=true undo=5 redo=0 focus=undo last=\"settings\""));
+    assert!(joined.contains("history-button action=undo enabled=true"));
+    assert!(joined.contains("history-button action=redo enabled=false"));
+    assert!(joined.contains("history undo undo=4 redo=1 theme=dark settings=0 editor=ab"));
+    assert!(joined.contains("history undo2 undo=3 redo=2 files=1"));
+    assert!(joined.contains("history redo undo=4 redo=1 files=2"));
     for name in [
         "files",
         "terminal",
@@ -410,6 +416,7 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
         "search",
         "search-folder",
         "timetravel",
+        "history",
     ] {
         let prefix = format!("{name} frame=");
         let line = report
@@ -504,6 +511,109 @@ fn demo_desktop_a11y_and_render_are_deterministic() {
     let mut c = Canvas::new(&mut buf, w2 as u32, h2 as u32).unwrap();
     floating.render(&mut c);
     assert!(buf.iter().any(|&p| p != buf[0]));
+}
+
+#[test]
+fn undo_history_covers_edits_files_calculator_and_settings() {
+    let mut d = Desktop::new();
+    assert!(!d.undo());
+    assert!(!d.redo());
+    open_via_dock(&mut d, AppId::Editor);
+    for ch in "ab".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    assert_eq!(d.editor_text, "ab");
+    assert_eq!(d.undo_depth(), 2);
+    assert!(d.undo());
+    assert_eq!(d.editor_text, "a");
+    assert_eq!((d.undo_depth(), d.redo_depth()), (1, 1));
+    assert!(d.undo());
+    assert_eq!(d.editor_text, "");
+    assert!(!d.undo());
+    assert!(d.redo());
+    assert_eq!(d.editor_text, "a");
+    // A new edit discards the redo branch.
+    let _ = d.handle(Key::Char('c'));
+    assert_eq!(d.editor_text, "ac");
+    assert_eq!(d.redo_depth(), 0);
+    assert!(!d.redo());
+
+    // Files, calculator and settings share the same stack.
+    open_via_dock(&mut d, AppId::Files);
+    let _ = d.handle(Key::Down);
+    assert_eq!(d.files_selected, 1);
+    open_via_dock(&mut d, AppId::Calculator);
+    for ch in "1+2".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let _ = d.handle(Key::Enter);
+    assert_eq!(d.calc_result, 3);
+    assert!(d.undo_depth() >= 7);
+    open_via_dock(&mut d, AppId::Settings);
+    let _ = d.handle(Key::Enter);
+    assert_eq!(d.theme, Theme::Light);
+
+    // Open the history overlay from the panel and undo through the buttons.
+    let (hx, hy) = d.history_button_center();
+    assert!(d.handle_pointer(hx, hy));
+    assert!(d.history_open);
+    let lines = d.a11y();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("history open=true") && l.contains("last=\"settings\""))
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "history-button action=undo enabled=true")
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "history-button action=redo enabled=false")
+    );
+    let (ux, uy) = d.history_action_center(0).unwrap();
+    assert!(d.handle_pointer(ux, uy));
+    assert_eq!(d.theme, Theme::Dark);
+    assert!(d.history_open);
+    let _ = d.handle(Key::Escape);
+    assert!(!d.history_open);
+    assert!(d.history_action_center(2).is_none());
+
+    // The history overlay and the other overlays are mutually exclusive.
+    d.toggle_history();
+    let (px, py) = d.palette_button_center();
+    assert!(d.handle_pointer(px, py));
+    assert!(!d.history_open);
+    d.toggle_palette();
+    assert!(d.palette_open);
+    d.toggle_history();
+    assert!(d.history_open && !d.palette_open);
+    d.toggle_search();
+    assert!(!d.history_open);
+    d.toggle_history();
+    d.toggle_timetravel();
+    assert!(!d.history_open);
+    // Undo restores calculator state as well.
+    let mut c = Desktop::new();
+    open_via_dock(&mut c, AppId::Calculator);
+    for ch in "9*9".chars() {
+        let _ = c.handle(Key::Char(ch));
+    }
+    let _ = c.handle(Key::Enter);
+    assert_eq!(c.calc_result, 81);
+    assert!(c.undo());
+    assert_eq!((c.calc_expr.as_str(), c.calc_result), ("9*9", 0));
+    assert!(c.undo());
+    assert_eq!(c.calc_expr, "9*");
+    assert!(c.undo());
+    assert_eq!(c.calc_expr, "9");
+    assert!(c.undo());
+    assert_eq!(c.calc_expr, "");
+    assert!(!c.undo());
+    assert!(c.redo());
+    assert_eq!(c.calc_expr, "9");
 }
 
 #[test]
@@ -758,6 +868,13 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
                 }
             }
             15 => d.toggle_timetravel(),
+            16 => d.toggle_history(),
+            17 => {
+                let _ = d.undo();
+            }
+            18 => {
+                let _ = d.redo();
+            }
             12..=14 => {
                 let x = (rnd() % 1300) as i32;
                 let y = (rnd() % 850) as i32;
@@ -787,6 +904,9 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         assert_eq!(d.notes.contents.len(), d.notes.timeline.len());
         assert!(d.notes.timeline.len() >= NOTES_SEED.len());
         assert!(!(d.timetravel_open && (d.palette_open || d.search_open)));
+        assert!(d.history_focus <= 1);
+        assert_eq!(d.undo_snapshot().split('|').count(), 9);
+        assert!(!(d.history_open && (d.palette_open || d.search_open || d.timetravel_open)));
         if let Some(s) = d.system_stats {
             assert!(s.cpu_pct <= 100);
             assert!(s.ram_mb <= s.ram_total_mb);

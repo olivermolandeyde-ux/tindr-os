@@ -1901,3 +1901,22 @@
   host-tester (12 i `zelqa-desktop`). Desktop-gullbildene for begge arkitekturer
   er gjenskapt for «Tid»-knappen; `x86 desktop` og `arm desktop` PASS,
   `cargo xtask check` = `check: OK`. Neste: M20 T4 (angre overalt).
+
+## 2026-12-21 M20 T4 angre overalt
+- Skrivebordet har fått en felles angre/utfør om-stack (`zelqa-experience`
+  `UndoStack`, tak 64) over et snapshot av redigerbar tilstand: Editor-tekst,
+  Fil-valg, bildeindeks, kalkulatoruttrykk/resultat, tema og brytere for
+  animasjoner/varsler samt Innstillinger-rad. Hver endring i `app_key`
+  registrerer forrige snapshot med siste handling; innstillinger, filer,
+  bilder, kalkulator og editor deler dermed én historikk.
+- «Angre»-knapp i panelet åpner historikkoverlegget med synlige «Angre»- og
+  «Gjør om»-knapper, antall steg og siste handling; pekerklikk, piltaster
+  (venstre/høyre) og Enter styrer, Escape lukker. A11y-linjer `history` og
+  `history-button`, nytt UI-skript i `script_report` (skriver i Editor, velger
+  i Filer, bytter tema i Innstillinger, angrer med peker og Enter og gjør om
+  med tastatur) og ny host-test (13 i `zelqa-desktop`).
+- `zelqa-experience::hex_encode/hex_decode` er gjort offentlige for
+  snapshot-kodingen. Desktop-gullbildene er gjenskapt for «Angre»-knappen;
+  `cargo test -p zelqa-desktop -p zelqa-experience` (13 + 9), clippy,
+  `cargo xtask check`, `x86 desktop` og `arm desktop` PASS. Neste: M20 T5
+  (utklippshistorikk).

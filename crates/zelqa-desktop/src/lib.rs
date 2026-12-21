@@ -290,6 +290,10 @@ pub struct Desktop {
     clock: u64,
     pub timetravel_open: bool,
     timetravel_selected: usize,
+    undo_stack: zelqa_experience::undo::UndoStack,
+    pub history_open: bool,
+    history_focus: usize,
+    history_last_action: String,
     pub notifications: Vec<Notification>,
     animations: bool,
     notifications_enabled: bool,
@@ -408,6 +412,10 @@ impl Desktop {
             clock: NOTES_SEED[NOTES_SEED.len() - 1].0,
             timetravel_open: false,
             timetravel_selected: 0,
+            undo_stack: zelqa_experience::undo::UndoStack::new(64),
+            history_open: false,
+            history_focus: 0,
+            history_last_action: String::new(),
             notifications: Vec::new(),
             animations: true,
             notifications_enabled: true,
@@ -458,6 +466,7 @@ impl Desktop {
         self.palette_open = false;
         self.search_open = false;
         self.timetravel_open = false;
+        self.history_open = false;
         if let Some(w) = self
             .workspace_mut()
             .windows
@@ -635,6 +644,28 @@ impl Desktop {
         center(timetravel_button_rect(self.viewport_w, self.k()))
     }
 
+    pub fn history_button_center(&self) -> (i32, i32) {
+        center(history_button_rect(self.viewport_w, self.k()))
+    }
+
+    /// Centre of the history overlay action button (0 undo, 1 redo).
+    pub fn history_action_center(&self, slot: usize) -> Option<(i32, i32)> {
+        if slot > 1 {
+            return None;
+        }
+        Some(center(history_action_rect(self.viewport_w, self.k(), slot)))
+    }
+
+    /// Number of available undo steps.
+    pub fn undo_depth(&self) -> usize {
+        self.undo_stack.undo_depth()
+    }
+
+    /// Number of available redo steps.
+    pub fn redo_depth(&self) -> usize {
+        self.undo_stack.redo_depth()
+    }
+
     /// Number of recorded revisions of notater.txt.
     pub fn note_revisions(&self) -> &[Revision] {
         self.notes.timeline.revisions()
@@ -742,6 +773,129 @@ impl Desktop {
         self.palette_index = 0;
         self.search_open = false;
         self.timetravel_open = false;
+        self.history_open = false;
+    }
+
+    /// Opens or closes the shared undo/redo history overlay.
+    pub fn toggle_history(&mut self) {
+        self.history_open = !self.history_open;
+        self.palette_open = false;
+        self.search_open = false;
+        self.timetravel_open = false;
+        self.history_focus = if self.undo_stack.can_undo() { 0 } else { 1 };
+    }
+
+    /// Undoes the most recent edit across editor, files, images, calculator
+    /// and settings. Returns false when the undo stack is empty.
+    pub fn undo(&mut self) -> bool {
+        let current = self.undo_snapshot();
+        let Some(previous) = self.undo_stack.undo(&current) else {
+            return false;
+        };
+        if !self.apply_undo_snapshot(&previous) {
+            return false;
+        }
+        self.notify("Angre", "Angret siste endring");
+        true
+    }
+
+    /// Redoes the most recently undone edit. Returns false when the redo stack
+    /// is empty.
+    pub fn redo(&mut self) -> bool {
+        let current = self.undo_snapshot();
+        let Some(next) = self.undo_stack.redo(&current) else {
+            return false;
+        };
+        if !self.apply_undo_snapshot(&next) {
+            return false;
+        }
+        self.notify("Gjør om", "Gjorde om siste endring");
+        true
+    }
+
+    fn activate_history_focus(&mut self) {
+        if self.history_focus == 0 {
+            let _ = self.undo();
+        } else {
+            let _ = self.redo();
+        }
+    }
+
+    /// Encodes the undoable state: files selection, settings row, image index,
+    /// theme and switches, calculator expression/result and editor text.
+    fn undo_snapshot(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.files_selected,
+            self.settings_index,
+            self.image_index,
+            self.theme.as_str(),
+            u8::from(self.animations),
+            u8::from(self.notifications_enabled),
+            zelqa_experience::hex_encode(self.calc_expr.as_bytes()),
+            self.calc_result,
+            zelqa_experience::hex_encode(self.editor_text.as_bytes())
+        )
+    }
+
+    fn apply_undo_snapshot(&mut self, snapshot: &str) -> bool {
+        let parts: Vec<&str> = snapshot.split('|').collect();
+        if parts.len() != 9 {
+            return false;
+        }
+        let parse_index = |text: &str, max: usize| -> Option<usize> {
+            text.parse::<usize>().ok().filter(|value| *value < max)
+        };
+        let Some(files) = parse_index(parts[0], FILES.len()) else {
+            return false;
+        };
+        let Some(settings) = parse_index(parts[1], SETTINGS_ROWS.len()) else {
+            return false;
+        };
+        let Some(image) = parse_index(parts[2], IMAGE_NAMES.len()) else {
+            return false;
+        };
+        let theme = match parts[3] {
+            "dark" => Theme::Dark,
+            "light" => Theme::Light,
+            _ => return false,
+        };
+        let animations = match parts[4] {
+            "0" => false,
+            "1" => true,
+            _ => return false,
+        };
+        let notifications = match parts[5] {
+            "0" => false,
+            "1" => true,
+            _ => return false,
+        };
+        let Some(calc_expr) =
+            zelqa_experience::hex_decode(parts[6]).and_then(|bytes| String::from_utf8(bytes).ok())
+        else {
+            return false;
+        };
+        let Ok(calc_result) = parts[7].parse::<i32>() else {
+            return false;
+        };
+        let Some(editor) =
+            zelqa_experience::hex_decode(parts[8]).and_then(|bytes| String::from_utf8(bytes).ok())
+        else {
+            return false;
+        };
+        if editor.len() > 512 || calc_expr.len() > 32 {
+            return false;
+        }
+        self.files_selected = files;
+        self.settings_index = settings;
+        self.image_index = image;
+        self.theme = theme;
+        self.animations = animations;
+        self.notifications_enabled = notifications;
+        self.calc_expr = calc_expr;
+        self.calc_result = calc_result;
+        self.editor_text = editor;
+        true
     }
 
     /// Opens or closes the time-travel view for notater.txt.
@@ -749,6 +903,7 @@ impl Desktop {
         self.timetravel_open = !self.timetravel_open;
         self.palette_open = false;
         self.search_open = false;
+        self.history_open = false;
         self.timetravel_selected = self.notes.timeline.len().saturating_sub(1);
     }
 
@@ -803,6 +958,7 @@ impl Desktop {
         self.search_open = !self.search_open;
         self.palette_open = false;
         self.timetravel_open = false;
+        self.history_open = false;
         self.search_query.clear();
         self.search_selected = 0;
     }
@@ -866,6 +1022,24 @@ impl Desktop {
     }
 
     fn app_key(&mut self, app: AppId, key: Key) -> bool {
+        let before = self.undo_snapshot();
+        let changed = self.app_key_inner(app, key);
+        if changed && self.undo_snapshot() != before {
+            self.undo_stack.record(&before);
+            self.history_last_action = String::from(match app {
+                AppId::Files => "files",
+                AppId::Editor => "editor",
+                AppId::Images => "images",
+                AppId::Calculator => "calculator",
+                AppId::Settings => "settings",
+                AppId::Terminal => "terminal",
+                AppId::Monitor => "monitor",
+            });
+        }
+        changed
+    }
+
+    fn app_key_inner(&mut self, app: AppId, key: Key) -> bool {
         match app {
             AppId::Terminal => match key {
                 Key::Char(c) if !c.is_control() && self.term_input.len() < 64 => {
@@ -1042,6 +1216,16 @@ impl Desktop {
     /// palette or clears a calculator entry; other keys go to the active app.
     pub fn handle(&mut self, key: Key) -> bool {
         self.input_events = self.input_events.saturating_add(1);
+        if self.history_open {
+            match key {
+                Key::Escape => self.history_open = false,
+                Key::Left => self.history_focus = 0,
+                Key::Right => self.history_focus = 1,
+                Key::Enter => self.activate_history_focus(),
+                _ => {}
+            }
+            return true;
+        }
         if self.timetravel_open {
             match key {
                 Key::Escape => self.timetravel_open = false,
@@ -1144,6 +1328,28 @@ impl Desktop {
         self.input_events = self.input_events.saturating_add(1);
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
+        if self.history_open {
+            for slot in 0..2 {
+                if inside(history_action_rect(w, k, slot), x, y) {
+                    self.history_focus = slot;
+                    self.activate_history_focus();
+                    return true;
+                }
+            }
+            if inside(history_panel_rect(w, k), x, y) {
+                return true;
+            }
+            if inside(history_button_rect(w, k), x, y) {
+                self.toggle_history();
+                return true;
+            }
+            self.history_open = false;
+            return true;
+        }
+        if inside(history_button_rect(w, k), x, y) {
+            self.toggle_history();
+            return true;
+        }
         if self.timetravel_open {
             let shown = self.notes.timeline.len();
             for i in 0..shown {
@@ -1355,6 +1561,27 @@ impl Desktop {
                 ));
             }
         }
+        if self.history_open {
+            out.push(format!(
+                "history open=true undo={} redo={} focus={} last=\"{}\"",
+                self.undo_stack.undo_depth(),
+                self.undo_stack.redo_depth(),
+                if self.history_focus == 0 {
+                    "undo"
+                } else {
+                    "redo"
+                },
+                self.history_last_action
+            ));
+            out.push(format!(
+                "history-button action=undo enabled={}",
+                self.undo_stack.can_undo()
+            ));
+            out.push(format!(
+                "history-button action=redo enabled={}",
+                self.undo_stack.can_redo()
+            ));
+        }
         if self.timetravel_open {
             let revisions = self.notes.timeline.revisions();
             out.push(format!(
@@ -1510,6 +1737,30 @@ impl Desktop {
             (panel_h + 12 * k) / 2,
             style(ts::CAPTION, ts::WEIGHT_BOLD, k),
             p.text_muted,
+        );
+        let hist_btn = history_button_rect(w, k);
+        c.fill_round_rect(
+            hist_btn,
+            radius::SMALL as i32 * k,
+            if self.history_open {
+                p.accent
+            } else {
+                p.surface
+            },
+            255,
+        );
+        let histw = text_w("Angre", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+        draw_text(
+            c,
+            "Angre",
+            hist_btn.x + (hist_btn.w - histw) / 2,
+            (panel_h + 12 * k) / 2,
+            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+            if self.history_open {
+                p.on_accent
+            } else {
+                p.text
+            },
         );
         let tid_btn = timetravel_button_rect(w, k);
         c.fill_round_rect(
@@ -1824,6 +2075,70 @@ impl Desktop {
                     ry + 21 * k,
                     style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
                     p.text_muted,
+                );
+            }
+        }
+        // Shared undo/redo history overlay.
+        if self.history_open {
+            let panel = history_panel_rect(w, k);
+            c.fill_round_rect(panel, radius::LARGE as i32 * k, p.surface_raised, 250);
+            draw_text(
+                c,
+                "Historikk",
+                panel.x + 16 * k,
+                panel.y + 28 * k,
+                style(ts::BODY, ts::WEIGHT_BOLD, k),
+                p.text,
+            );
+            let last = if self.history_last_action.is_empty() {
+                "-"
+            } else {
+                self.history_last_action.as_str()
+            };
+            draw_text(
+                c,
+                &format!(
+                    "Angre {} · Gjør om {} · Siste: {last}",
+                    self.undo_stack.undo_depth(),
+                    self.undo_stack.redo_depth()
+                ),
+                panel.x + 16 * k,
+                panel.y + 54 * k,
+                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
+                p.text_muted,
+            );
+            for slot in 0..2 {
+                let r = history_action_rect(w, k, slot);
+                let enabled = if slot == 0 {
+                    self.undo_stack.can_undo()
+                } else {
+                    self.undo_stack.can_redo()
+                };
+                let focused = self.history_focus == slot;
+                let bg = if !enabled {
+                    p.surface
+                } else if focused {
+                    p.accent
+                } else {
+                    p.surface
+                };
+                c.fill_round_rect(r, radius::SMALL as i32 * k, bg, 255);
+                let fg = if !enabled {
+                    p.text_muted
+                } else if focused {
+                    p.on_accent
+                } else {
+                    p.text
+                };
+                let label = if slot == 0 { "Angre" } else { "Gjør om" };
+                let lw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+                draw_text(
+                    c,
+                    label,
+                    r.x + (r.w - lw) / 2,
+                    r.y + (r.h + 10 * k) / 2,
+                    style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+                    fg,
                 );
             }
         }
@@ -2208,6 +2523,27 @@ fn search_button_rect(w: i32, k: i32) -> Rect {
     let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
     let lb = layout_button_rect(w, k);
     Rect::new(lb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
+}
+
+fn history_button_rect(w: i32, k: i32) -> Rect {
+    let label = "Angre";
+    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
+    let tb = timetravel_button_rect(w, k);
+    Rect::new(tb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
+}
+
+fn history_panel_rect(w: i32, k: i32) -> Rect {
+    Rect::new((w - 360 * k) / 2, 90 * k, 360 * k, 118 * k)
+}
+
+fn history_action_rect(w: i32, k: i32, slot: usize) -> Rect {
+    let panel = history_panel_rect(w, k);
+    Rect::new(
+        panel.x + (16 + slot as i32 * 174) * k,
+        panel.y + 72 * k,
+        154 * k,
+        32 * k,
+    )
 }
 
 fn timetravel_button_rect(w: i32, k: i32) -> Rect {
@@ -2718,6 +3054,54 @@ pub fn script_report() -> Vec<String> {
     out.push(format!("timetravel after {last_rev}"));
     let _ = d.handle(Key::Escape);
     out.push(frame_line("timetravel", &d));
+
+    // Undo everywhere: editor typing, files selection and a settings toggle
+    // share one history with visible controls. Pointer click undoes, Enter
+    // undoes again, Right+Enter redoes, Escape closes.
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Editor);
+    for ch in "ab".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    open_via_dock(&mut d, AppId::Files);
+    let _ = d.handle(Key::Down);
+    let _ = d.handle(Key::Down);
+    open_via_dock(&mut d, AppId::Settings);
+    let _ = d.handle(Key::Enter);
+    let (hx, hy) = d.history_button_center();
+    let _ = d.handle_pointer(hx, hy);
+    for line in d.a11y() {
+        if line.starts_with("history ") || line.starts_with("history-button ") {
+            out.push(line);
+        }
+    }
+    let (ux, uy) = d.history_action_center(0).unwrap();
+    let _ = d.handle_pointer(ux, uy);
+    out.push(format!(
+        "history undo undo={} redo={} theme={} settings={} editor={}",
+        d.undo_depth(),
+        d.redo_depth(),
+        d.theme.as_str(),
+        d.settings_index,
+        d.editor_text
+    ));
+    let _ = d.handle(Key::Enter);
+    out.push(format!(
+        "history undo2 undo={} redo={} files={}",
+        d.undo_depth(),
+        d.redo_depth(),
+        d.files_selected
+    ));
+    let _ = d.handle(Key::Right);
+    let _ = d.handle(Key::Enter);
+    out.push(format!(
+        "history redo undo={} redo={} files={}",
+        d.undo_depth(),
+        d.redo_depth(),
+        d.files_selected
+    ));
+    let _ = d.handle(Key::Escape);
+    out.push(frame_line("history", &d));
 
     out
 }

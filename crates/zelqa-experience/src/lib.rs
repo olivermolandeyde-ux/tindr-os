@@ -39,7 +39,7 @@ pub fn checksum(bytes: &[u8]) -> u64 {
 }
 
 /// Lower-case hex encoding.
-pub(crate) fn hex_encode(bytes: &[u8]) -> String {
+pub fn hex_encode(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
@@ -50,7 +50,7 @@ pub(crate) fn hex_encode(bytes: &[u8]) -> String {
 }
 
 /// Strict hex decoding; returns `None` for odd length or non-hex bytes.
-pub(crate) fn hex_decode(text: &str) -> Option<Vec<u8>> {
+pub fn hex_decode(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();
     if !bytes.len().is_multiple_of(2) {
         return None;
