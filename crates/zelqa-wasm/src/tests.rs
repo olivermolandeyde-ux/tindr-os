@@ -524,3 +524,29 @@ fn host_function_roundtrip() {
         .expect("invoke");
     assert_eq!(out, vec![Value::I32(99)]);
 }
+
+#[test]
+fn wasi_demo_module_matches_guest_contract() {
+    let bytes = include_bytes!("../../../assets/wasm/wasi-demo.wasm");
+    let module = Module::parse(bytes).expect("valid wasi demo module");
+    let io = CaptureIo {
+        ticks: 123_456_789,
+        random_seed: 0x1234_5678,
+        ..CaptureIo::default()
+    };
+    let mut host = Wasi::new(io, vec![String::from("wasi-demo"), String::from("--check")]);
+    let mut inst = Instance::instantiate(module, &host_funcs(), &mut host).expect("inst");
+    let res = inst.invoke_export("_start", &[], &mut host);
+    assert_eq!(res, Err(Error::Trap(Trap::Exit(0))));
+    assert_eq!(host.io.stdout, b"hello from wasm\n");
+    assert_eq!(host.exit_code, Some(0));
+    let mem = inst.memory();
+    assert_eq!(&mem[64..82], b"wasi-demo\0--check\0");
+    assert_eq!(u32::from_le_bytes([mem[16], mem[17], mem[18], mem[19]]), 64);
+    assert_eq!(u32::from_le_bytes([mem[20], mem[21], mem[22], mem[23]]), 74);
+    assert!(
+        u64::from_le_bytes(mem[8..16].try_into().unwrap()) == 123_456_789,
+        "clock_time_get must store the host time"
+    );
+    assert!(mem[256..272].iter().any(|&b| b != 0));
+}

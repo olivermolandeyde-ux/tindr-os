@@ -254,6 +254,9 @@ struct Score {
     /// M19 T3: the SDK template program reported `sdk-app-ok`.
     sdk_ok: bool,
     sdk_status: Option<u32>,
+    /// M19 T5: the WASI demo guest reported `wasm-ok`.
+    wasm_ok: bool,
+    wasm_status: Option<u32>,
     fs_ok: bool,
     unix_ok: bool,
     system_ok: bool,
@@ -373,6 +376,8 @@ enum Phase {
     Posix,
     /// M19 T3: the SDK app template runs and exits with status 0.
     SdkApp,
+    /// M19 T5: the WASI demo guest runs through zelqa-wasm and exits 0.
+    Wasm,
     /// M18 T5: the audio service mixes a WAV and two tones through the driver.
     Audio,
     FsTest,
@@ -628,6 +633,8 @@ impl World {
                 posix_status: None,
                 sdk_ok: false,
                 sdk_status: None,
+                wasm_ok: false,
+                wasm_status: None,
                 fs_ok: false,
                 unix_ok: false,
                 system_ok: false,
@@ -2068,6 +2075,11 @@ pub fn setup_sdk_app() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::SdkApp, "programs/sdkapp.elf")
 }
 
+/// M19 T5: run the WASI preview1 demo guest from the initrd.
+pub fn setup_wasm() -> Result<Born, &'static str> {
+    setup_initrd_task(Phase::Wasm, "system/wasmtest.elf")
+}
+
 /// M19 T2: run the POSIX C library test program with a two-argument cmdline.
 pub fn setup_posix_test() -> Result<Born, &'static str> {
     crate::unix::reset().map_err(|_| "unix volume format failed")?;
@@ -2544,6 +2556,9 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
             Phase::SdkApp => {
                 w.score.sdk_status = Some(if kind == EVENT_EXIT { status } else { u32::MAX });
             }
+            Phase::Wasm => {
+                w.score.wasm_status = Some(if kind == EVENT_EXIT { status } else { u32::MAX });
+            }
             Phase::M6Rust => {
                 w.score.m6.rust_status = Some(if kind == EVENT_EXIT { status } else { u32::MAX });
             }
@@ -2762,6 +2777,7 @@ pub fn observe_write(text: &str) {
         "audio-ok" => w.score.audio_ok = true,
         "posix-ok" => w.score.posix_ok = true,
         "sdk-app-ok" => w.score.sdk_ok = true,
+        "wasm-ok" => w.score.wasm_ok = true,
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
         "system-ok" => w.score.system_ok = true,
@@ -2814,7 +2830,7 @@ pub fn observe_write(text: &str) {
         "sysfuzz-bad" => w.score.bad = true,
         "unix-bad" => w.score.bad = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
-        "posix-bad" | "sdk-app-bad" => w.score.bad = true,
+        "posix-bad" | "sdk-app-bad" | "wasm-bad" => w.score.bad = true,
         _ => {}
     }
     if let Some(rest) = line.strip_prefix("aslr ") {
@@ -2953,6 +2969,7 @@ pub fn poll() -> Option<bool> {
         Phase::Audio => w.score.audio_ok && !w.score.bad,
         Phase::Posix => w.score.posix_ok && w.score.posix_status == Some(0) && !w.score.bad,
         Phase::SdkApp => w.score.sdk_ok && w.score.sdk_status == Some(0) && !w.score.bad,
+        Phase::Wasm => w.score.wasm_ok && w.score.wasm_status == Some(0) && !w.score.bad,
         Phase::FsTest => w.score.dev_block && w.score.fs_ok,
         Phase::Unix => {
             w.score.unix_ok

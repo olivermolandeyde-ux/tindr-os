@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Module and function-body validation for WebAssembly 1.0.
 
+use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::error::Error;

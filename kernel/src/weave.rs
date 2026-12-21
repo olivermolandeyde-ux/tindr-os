@@ -2104,6 +2104,14 @@ pub fn test_sdk_app() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M19 T5: the WASI preview1 demo guest runs in zelqa-wasm and exits 0.
+pub fn test_wasm() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_wasm()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// M19 T2: the POSIX C library program runs its checks and exits 0.
 pub fn test_posix() -> Result<(), &'static str> {
     init()?;

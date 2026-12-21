@@ -234,6 +234,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "wasm",
+        payload: Payload::Zelqa {
+            cmdline: "test=wasm",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "boot-screen",
         payload: Payload::Zelqa {
             cmdline: "test=boot-screen",
@@ -2287,6 +2298,13 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         outcome.passed = false;
         outcome.summary = format!("FAIL [{}, {}]: media: {why}", a.name(), launch.accel.name());
     }
+    if t.name == "wasm"
+        && outcome.passed
+        && let Err(why) = verify_wasm_log(&outcome.log)
+    {
+        outcome.passed = false;
+        outcome.summary = format!("FAIL [{}, {}]: wasm: {why}", a.name(), launch.accel.name());
+    }
     if t.name == "gfx-bench" && outcome.passed && enforce_gfx_limit {
         // M16 T6: both the median and the p99 frame time must be under the limit.
         for name in ["gfx_frame_us", "gfx_p99_us"] {
@@ -2319,6 +2337,23 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         }
     }
     Ok(outcome)
+}
+
+/// M19 T5: checks the serial lines the guest WASI host prints for the demo module.
+fn verify_wasm_log(log: &[String]) -> Result<(), String> {
+    const REQUIRED: &[&str] = &[
+        "wasm-output: hello from wasm",
+        "wasm-clock: ok",
+        "wasm-random: ok",
+        "wasm-args: ok",
+        "wasm-ok",
+    ];
+    for expected in REQUIRED {
+        if !log.iter().any(|line| line.trim() == *expected) {
+            return Err(format!("missing serial line: {expected}"));
+        }
+    }
+    Ok(())
 }
 
 /// M18 T7: checks the kernel's JPEG decode log lines against the host decode

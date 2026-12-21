@@ -734,6 +734,7 @@ fn main() {
         sdk_rs.clone(),
         root.join("templates/app/main.c"),
         root.join("templates/app/main.rs"),
+        root.join("userland/wasmtest/main.rs"),
     ] {
         println!("cargo:rerun-if-changed={}", path.display());
     }
@@ -754,12 +755,54 @@ fn main() {
         .arg(root.join("templates/app/main.rs"));
     run(cmd, "sdk template Rust");
 
+    // M19 T5: build zelqa-wasm as a no_std+alloc rlib and the guest WASI host.
+    let wasm_src = root.join("crates/zelqa-wasm/src");
+    let wasm_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "zelqa_wasm",
+        &wasm_src.join("lib.rs"),
+        &[],
+    );
+    let wasm_extern = ("zelqa_wasm", wasm_rlib.to_string_lossy().into_owned());
+    let wasmtest = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/wasmtest/main.rs"),
+        "wasmtest.elf",
+        &[rt_extern.clone(), wasm_extern],
+    );
+    for name in [
+        "lib.rs",
+        "decode.rs",
+        "error.rs",
+        "instr.rs",
+        "module.rs",
+        "runtime.rs",
+        "types.rs",
+        "validate.rs",
+        "wasi.rs",
+    ] {
+        println!("cargo:rerun-if-changed={}", wasm_src.join(name).display());
+    }
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("assets/wasm/build.py").display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("assets/wasm/wasi-demo.wasm").display()
+    );
+
     // The initrd embedded in the kernel image.
     let read = |p: &Path| std::fs::read(p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
     let hearth_bytes = read(&hearth);
     let c_bytes = read(&cprog);
     let posix_bytes = read(&posixprog);
     let sdkapp_bytes = read(&sdk_app_c);
+    let wasmtest_bytes = read(&wasmtest);
+    let wasm_demo_bytes = read(&root.join("assets/wasm/wasi-demo.wasm"));
     let rust_bytes = read(&rustprog);
     let service_bytes = read(&service);
     let virtio_blk_bytes = read(&virtio_blk);
@@ -860,6 +903,10 @@ fn main() {
         .expect("posix name");
     b.add("programs/sdkapp.elf", &sdkapp_bytes)
         .expect("sdk app name");
+    b.add("system/wasmtest.elf", &wasmtest_bytes)
+        .expect("wasmtest name");
+    b.add("wasm/wasi-demo.wasm", &wasm_demo_bytes)
+        .expect("wasi demo name");
     b.add("programs/hello-rust.elf", &rust_bytes)
         .expect("rust name");
     b.add("services/hello.elf", &service_bytes)
