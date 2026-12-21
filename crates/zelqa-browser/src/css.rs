@@ -173,7 +173,8 @@ impl Stylesheet {
         style.height = None;
         style.list_bullet = defaults.list_bullet;
         // Matching rules sorted by specificity, then source order.
-        let mut matched: Vec<(u32, usize, &Vec<(String, String)>)> = Vec::new();
+        type MatchedDecls<'a> = Vec<(u32, usize, &'a Vec<(String, String)>)>;
+        let mut matched: MatchedDecls<'_> = Vec::new();
         for (order, rule) in self.rules.iter().enumerate() {
             let mut best: Option<u32> = None;
             for sel in &rule.selectors {
@@ -437,8 +438,10 @@ impl Default for Style {
 impl Style {
     /// Element defaults without inherited properties.
     pub fn defaults_for(tag: &str, _parent: &Style) -> Style {
-        let mut s = Style::default();
-        s.display = Display::Inline;
+        let mut s = Style {
+            display: Display::Inline,
+            ..Style::default()
+        };
         match tag {
             "html" | "body" | "div" | "section" | "article" | "header" | "footer" | "nav"
             | "main" | "ul" | "ol" | "form" | "p" | "h1" | "h2" | "h3" | "h4" | "blockquote"
@@ -615,10 +618,10 @@ fn apply_property(style: &mut Style, name: &str, value: &str, viewport_px: i32, 
         "font-size" => {
             if let Some(px) = parse_length(value, viewport_px) {
                 style.font_px = (px as u32).clamp(10, 96);
-            } else if let Some(em) = value.strip_suffix("em") {
-                if let Ok(v) = em.trim().parse::<i32>() {
-                    style.font_px = ((parent.font_px as i32) * v).clamp(10, 96) as u32;
-                }
+            } else if let Some(em) = value.strip_suffix("em")
+                && let Ok(v) = em.trim().parse::<i32>()
+            {
+                style.font_px = ((parent.font_px as i32) * v).clamp(10, 96) as u32;
             }
         }
         "font-weight" => {
@@ -715,10 +718,8 @@ fn apply_property(style: &mut Style, name: &str, value: &str, viewport_px: i32, 
         "height" => {
             style.height = parse_length(value, viewport_px);
         }
-        "list-style" => {
-            if value == "none" {
-                style.list_bullet = false;
-            }
+        "list-style" if value == "none" => {
+            style.list_bullet = false;
         }
         _ => {}
     }

@@ -15,7 +15,10 @@ extern crate std;
 
 pub mod css;
 pub mod html;
+pub mod js;
 pub mod layout;
+pub mod pages;
+pub mod render;
 
 #[cfg(test)]
 mod tests;
