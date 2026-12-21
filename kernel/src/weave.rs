@@ -2096,6 +2096,14 @@ fn run_ipc(borns: &[crate::ipc::Born]) -> Result<(), &'static str> {
     run_test(TestKind::Ipc)
 }
 
+/// M19 T2: the POSIX C library program runs its checks and exits 0.
+pub fn test_posix() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_posix_test()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// M6: the C program runs, writes `c-ok`, and exits with status 0.
 pub fn test_c() -> Result<(), &'static str> {
     init()?;

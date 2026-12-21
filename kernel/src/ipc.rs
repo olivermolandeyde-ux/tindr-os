@@ -33,12 +33,13 @@ use zelqa_sched::{
     SYS_CLOSE, SYS_CMDLINE, SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN,
     SYS_DMA_ALLOC, SYS_FILE_PICK, SYS_FILE_READ, SYS_FILE_REVOKE, SYS_FILE_WRITE, SYS_FS_CLOSE,
     SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH, SYS_FS_REMOVE,
-    SYS_FS_RENAME, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE, SYS_HEAP_GROW,
-    SYS_INITRD_LIST, SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_NET_INFO, SYS_NET_OPEN,
-    SYS_NET_RX, SYS_NET_TX, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE,
-    SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SOCK_BIND,
-    SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND,
-    SYS_SPAWN, SYS_SPAWN_CMD, SYS_SYSTEM_SET, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
+    SYS_FS_RENAME, SYS_FS_SEEK, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE,
+    SYS_HEAP_GROW, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_NET_INFO,
+    SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ,
+    SYS_PIPE_WRITE, SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND,
+    SYS_SOCK_BIND, SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV,
+    SYS_SOCK_SEND, SYS_SPAWN, SYS_SPAWN_CMD, SYS_SYSTEM_SET, SYS_TIME, SYS_TTY_READ,
+    TASK_EVENT_BYTES, TaskEvent,
 };
 
 const MAX_TASKS: usize = 8;
@@ -247,6 +248,9 @@ struct Score {
     e1000e_ok: bool,
     hda_ok: bool,
     audio_ok: bool,
+    /// M19 T2: the POSIX test program reported `posix-ok`.
+    posix_ok: bool,
+    posix_status: Option<u32>,
     fs_ok: bool,
     unix_ok: bool,
     system_ok: bool,
@@ -362,6 +366,8 @@ enum Phase {
     E1000e,
     /// M17 T9: the HD Audio driver programs a tone and completes stream periods.
     Hda,
+    /// M19 T2: the POSIX C library test program runs and exits with status 0.
+    Posix,
     /// M18 T5: the audio service mixes a WAV and two tones through the driver.
     Audio,
     FsTest,
@@ -613,6 +619,8 @@ impl World {
                 e1000e_ok: false,
                 hda_ok: false,
                 audio_ok: false,
+                posix_ok: false,
+                posix_status: None,
                 fs_ok: false,
                 unix_ok: false,
                 system_ok: false,
@@ -2048,6 +2056,23 @@ pub fn setup_c() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::M6C, "programs/hello-c.elf")
 }
 
+/// M19 T2: run the POSIX C library test program with a two-argument cmdline.
+pub fn setup_posix_test() -> Result<Born, &'static str> {
+    crate::unix::reset().map_err(|_| "unix volume format failed")?;
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Posix;
+    ensure_initrd(&mut w)?;
+    let born = initrd_born(&mut w, "programs/posixprog.elf")?;
+    let cmd = b"posixprog\0--check\0";
+    if cmd.len() > CMD_MAX {
+        return Err("posix cmdline too long");
+    }
+    let t = &mut w.tasks[born.task as usize];
+    t.cmdline[..cmd.len()].copy_from_slice(cmd);
+    t.cmdline_len = cmd.len() as u16;
+    Ok(born)
+}
+
 /// M6: load the Rust program from the initrd.
 pub fn setup_rust() -> Result<Born, &'static str> {
     setup_initrd_task(Phase::M6Rust, "programs/hello-rust.elf")
@@ -2501,6 +2526,9 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
             Phase::M6C => {
                 w.score.m6.c_status = Some(if kind == EVENT_EXIT { status } else { u32::MAX });
             }
+            Phase::Posix => {
+                w.score.posix_status = Some(if kind == EVENT_EXIT { status } else { u32::MAX });
+            }
             Phase::M6Rust => {
                 w.score.m6.rust_status = Some(if kind == EVENT_EXIT { status } else { u32::MAX });
             }
@@ -2717,6 +2745,7 @@ pub fn observe_write(text: &str) {
         "e1000e-ok" => w.score.e1000e_ok = true,
         "hda-ok" => w.score.hda_ok = true,
         "audio-ok" => w.score.audio_ok = true,
+        "posix-ok" => w.score.posix_ok = true,
         "fs-ok" => w.score.fs_ok = true,
         "unix-ok" => w.score.unix_ok = true,
         "system-ok" => w.score.system_ok = true,
@@ -2769,6 +2798,7 @@ pub fn observe_write(text: &str) {
         "sysfuzz-bad" => w.score.bad = true,
         "unix-bad" => w.score.bad = true,
         "c-bad" | "rust-bad" | "svc-bad" => w.score.m6.bad = true,
+        "posix-bad" => w.score.bad = true,
         _ => {}
     }
     if let Some(rest) = line.strip_prefix("aslr ") {
@@ -2905,6 +2935,7 @@ pub fn poll() -> Option<bool> {
         Phase::E1000e => w.score.e1000e_ok && !w.score.bad,
         Phase::Hda => w.score.hda_ok && !w.score.bad,
         Phase::Audio => w.score.audio_ok && !w.score.bad,
+        Phase::Posix => w.score.posix_ok && w.score.posix_status == Some(0) && !w.score.bad,
         Phase::FsTest => w.score.dev_block && w.score.fs_ok,
         Phase::Unix => {
             w.score.unix_ok
@@ -3439,10 +3470,10 @@ fn dispatch(
         SYS_DEV_IRQ => sys_dev_irq(world, task, a0, a1),
         SYS_DMA_ALLOC => sys_dma_alloc(world, task, a0, a1),
         SYS_DEV_CONFIG => sys_dev_config(world, task, a0, a1, a2, a3),
+        SYS_TIME => crate::time::now(),
         SYS_FS_OPEN | SYS_FS_READ | SYS_FS_WRITE | SYS_FS_CLOSE | SYS_FS_STAT | SYS_FS_LIST
-        | SYS_FS_MKDIR | SYS_FS_REMOVE | SYS_FS_RENAME | SYS_FS_READPATH | SYS_FS_WRITEPATH => {
-            crate::unix::syscall(world, task, num, a0, a1, a2, a3)
-        }
+        | SYS_FS_MKDIR | SYS_FS_REMOVE | SYS_FS_RENAME | SYS_FS_READPATH | SYS_FS_WRITEPATH
+        | SYS_FS_SEEK => crate::unix::syscall(world, task, num, a0, a1, a2, a3),
         SYS_PIPE_CREATE => match crate::unix::pipe_create(task) {
             Ok(id) => {
                 if world.score.phase == Phase::Unix {

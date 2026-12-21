@@ -128,6 +128,10 @@ pub const SYS_RANDOM: u64 = 62;
 pub const SYS_SYSTEM_SET: u64 = 63;
 /// M16 T8: non-sandboxed uninstall of an app's data directory.
 pub const SYS_APP_UNINSTALL: u64 = 64;
+/// M19: set a file handle offset (SET/CUR/END) and return the new offset.
+pub const SYS_FS_SEEK: u64 = 65;
+/// M19: monotonic nanoseconds from the kernel timer.
+pub const SYS_TIME: u64 = 66;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -295,6 +299,8 @@ pub enum Syscall {
     Random,
     SystemSet,
     AppUninstall,
+    FsSeek,
+    Time,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -364,6 +370,8 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_RANDOM => Some(Syscall::Random),
         SYS_SYSTEM_SET => Some(Syscall::SystemSet),
         SYS_APP_UNINSTALL => Some(Syscall::AppUninstall),
+        SYS_FS_SEEK => Some(Syscall::FsSeek),
+        SYS_TIME => Some(Syscall::Time),
         _ => None,
     }
 }

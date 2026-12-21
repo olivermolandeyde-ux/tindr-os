@@ -212,6 +212,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "posix",
+        payload: Payload::Zelqa {
+            cmdline: "test=posix",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "boot-screen",
         payload: Payload::Zelqa {
             cmdline: "test=boot-screen",

@@ -205,7 +205,14 @@ fn c_toolchain(target: &str) -> String {
     }
 }
 
-fn build_c_program(target: &str, manifest: &Path, out_dir: &Path, shim: &Path) -> PathBuf {
+fn build_c_program(
+    target: &str,
+    manifest: &Path,
+    out_dir: &Path,
+    shim: &Path,
+    program: &str,
+    main_src: &Path,
+) -> PathBuf {
     let cc = c_toolchain(target);
     let libc = manifest.join("../userland/libc");
     let include = libc.join("include");
@@ -226,15 +233,20 @@ fn build_c_program(target: &str, manifest: &Path, out_dir: &Path, shim: &Path) -
                 libc.join("src/x86_64/syscall.S")
             },
         ),
+        ("crt", libc.join("src/crt.c")),
         ("syscall", libc.join("src/syscall.c")),
+        ("posix", libc.join("src/posix.c")),
+        ("stdio", libc.join("src/stdio.c")),
+        ("stdlib", libc.join("src/stdlib.c")),
+        ("ctype", libc.join("src/ctype.c")),
         ("string", libc.join("src/string.c")),
         ("malloc", libc.join("src/malloc.c")),
-        ("main", manifest.join("../userland/cprog/main.c")),
+        ("main", main_src.to_path_buf()),
     ];
     let mut objs = Vec::new();
-    for (name, src) in &sources {
+    for (source, src) in &sources {
         println!("cargo:rerun-if-changed={}", src.display());
-        let obj = out_dir.join(format!("cprog_{name}.o"));
+        let obj = out_dir.join(format!("{program}_{source}.o"));
         let mut cmd = Command::new(&cc);
         cmd.arg("-c")
             .arg("-ffreestanding")
@@ -253,7 +265,7 @@ fn build_c_program(target: &str, manifest: &Path, out_dir: &Path, shim: &Path) -
             .arg("-o")
             .arg(&obj)
             .arg(src);
-        run(cmd, &format!("compile {name}"));
+        run(cmd, &format!("compile {program} {source}"));
         objs.push(obj);
     }
     println!("cargo:rerun-if-changed={}", include.display());
@@ -263,7 +275,7 @@ fn build_c_program(target: &str, manifest: &Path, out_dir: &Path, shim: &Path) -
     );
     println!("cargo:rerun-if-env-changed=ZELQA_CROSS_CC");
     println!("cargo:rerun-if-env-changed=ZELQA_HOST_CC");
-    let dest = out_dir.join("cprog.elf");
+    let dest = out_dir.join(format!("{program}.elf"));
     let mut cmd = Command::new(&cc);
     cmd.arg("-nostdlib")
         .arg("-pie")
@@ -278,7 +290,7 @@ fn build_c_program(target: &str, manifest: &Path, out_dir: &Path, shim: &Path) -
         cmd.arg(obj);
     }
     cmd.arg(shim);
-    run(cmd, "link cprog");
+    run(cmd, &format!("link {program}"));
     dest
 }
 
@@ -691,12 +703,28 @@ fn main() {
         &[rt_extern.clone(), net_extern],
         &net_deps,
     );
-    let cprog = build_c_program(user_target, &manifest, &out_dir, &shim);
+    let cprog = build_c_program(
+        user_target,
+        &manifest,
+        &out_dir,
+        &shim,
+        "cprog",
+        &root.join("userland/cprog/main.c"),
+    );
+    let posixprog = build_c_program(
+        user_target,
+        &manifest,
+        &out_dir,
+        &shim,
+        "posixprog",
+        &root.join("userland/posixprog/main.c"),
+    );
 
     // The initrd embedded in the kernel image.
     let read = |p: &Path| std::fs::read(p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
     let hearth_bytes = read(&hearth);
     let c_bytes = read(&cprog);
+    let posix_bytes = read(&posixprog);
     let rust_bytes = read(&rustprog);
     let service_bytes = read(&service);
     let virtio_blk_bytes = read(&virtio_blk);
@@ -793,6 +821,8 @@ fn main() {
     b.add("system/hearth.elf", &hearth_bytes)
         .expect("hearth name");
     b.add("programs/hello-c.elf", &c_bytes).expect("c name");
+    b.add("programs/posixprog.elf", &posix_bytes)
+        .expect("posix name");
     b.add("programs/hello-rust.elf", &rust_bytes)
         .expect("rust name");
     b.add("services/hello.elf", &service_bytes)

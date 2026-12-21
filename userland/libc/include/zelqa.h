@@ -30,6 +30,27 @@
 #define SYS_DEV_MMIO 22UL
 #define SYS_DEV_IRQ 23UL
 #define SYS_DMA_ALLOC 24UL
+#define SYS_FS_OPEN 26UL
+#define SYS_FS_READ 27UL
+#define SYS_FS_WRITE 28UL
+#define SYS_FS_CLOSE 29UL
+#define SYS_FS_STAT 30UL
+#define SYS_FS_LIST 31UL
+#define SYS_FS_MKDIR 32UL
+#define SYS_FS_REMOVE 33UL
+#define SYS_FS_RENAME 34UL
+#define SYS_FS_READPATH 35UL
+#define SYS_FS_WRITEPATH 36UL
+#define SYS_PIPE_CREATE 37UL
+#define SYS_PIPE_READ 38UL
+#define SYS_PIPE_WRITE 39UL
+#define SYS_PIPE_CLOSE 40UL
+#define SYS_SPAWN_CMD 41UL
+#define SYS_CMDLINE 42UL
+#define SYS_TTY_READ 43UL
+#define SYS_RANDOM 62UL
+#define SYS_FS_SEEK 65UL
+#define SYS_TIME 66UL
 
 #define ERR_UNKNOWN (~0UL)
 #define ERR_FAULT (~1UL)
@@ -40,6 +61,9 @@
 #define ERR_NOT_FOUND (~6UL)
 #define ERR_EXISTS (~7UL)
 #define ERR_TOO_BIG (~8UL)
+#define ERR_IO (~9UL)
+#define ERR_AGAIN (~10UL)
+#define ERR_PIPE (~11UL)
 
 long zelqa_syscall(unsigned long n, unsigned long a, unsigned long b,
                    unsigned long c, unsigned long d);

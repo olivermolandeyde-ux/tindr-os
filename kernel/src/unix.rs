@@ -419,7 +419,7 @@ fn check_sandbox(
             check(a0, a1, true)?;
             check(a2, a3, true)
         }
-        27..=29 => Ok(()),
+        27..=29 | 65 => Ok(()),
         _ => Ok(()),
     }
 }
@@ -448,7 +448,7 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
             };
             let (data, writable, dirty, readonly_system) = if let Some(rel) = system_rel_path(&path)
             {
-                if !matches!(flags, 0..=2) {
+                if !matches!(flags, 0..=4) {
                     return ERR_FAULT;
                 }
                 if flags != 0 {
@@ -479,6 +479,11 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                         (Vec::new(), true, false)
                     }
                     2 => (fs.read_file(&stored_path).unwrap_or_default(), true, false),
+                    3 => match fs.read_file(&stored_path) {
+                        Ok(d) => (d, true, false),
+                        Err(e) => return map_err(e),
+                    },
+                    4 => (fs.read_file(&stored_path).unwrap_or_default(), true, false),
                     _ => return ERR_FAULT,
                 };
                 (data, writable, dirty, false)
@@ -813,6 +818,30 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 Ok(_) => data.len() as u64,
                 Err(e) => map_err(e),
             }
+        }
+        65 => {
+            let idx = match handle_index(&state.handles, task, a0) {
+                Ok(i) => i,
+                Err(rc) => return rc,
+            };
+            let Some(handle) = state.handles[idx].as_mut() else {
+                return ERR_BAD_HANDLE;
+            };
+            let base = match a2 {
+                0 => 0i128,
+                1 => handle.offset as i128,
+                2 => handle.data.len() as i128,
+                _ => return ERR_FAULT,
+            };
+            let target = base + (a1 as i64 as i128);
+            if target < 0 {
+                return ERR_FAULT;
+            }
+            if target > MAX_IO as i128 {
+                return ERR_TOO_BIG;
+            }
+            handle.offset = target as u64;
+            target as u64
         }
         _ => ERR_FAULT,
     }

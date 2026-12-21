@@ -333,6 +333,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("ipc-bench") => report("ipc-bench", weave::test_ipc_bench()),
         Some("mem") => report("mem", weave::test_mem()),
         Some("xfer") => report("xfer", weave::test_xfer()),
+        Some("posix") => report("posix", weave::test_posix()),
         Some("c-program") => report("c-program", weave::test_c()),
         Some("rust-program") => report("rust-program", weave::test_rust()),
         Some("hearth") => report("hearth", weave::test_hearth()),
