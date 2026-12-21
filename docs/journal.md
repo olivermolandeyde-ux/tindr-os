@@ -1844,3 +1844,19 @@
   f32/f64-sjekker), `docs/STATE.md`, `docs/milestones/m19.md` (T8 krysset av)
   og rapporten oppdatert. `m19` er tagget lokalt og grenen `milestone-10`
   pushet; neste er M20.
+
+## 2026-12-21 M20 plan og T1
+- `docs/milestones/m20.md` skrevet: mål for ZELQA-opplevelsen (systemsøk,
+  tidsreise, angre overalt, utklippshistorikk, øktgjenoppretting, tilgangsinnsyn
+  og innebygd backup), design for `zelqa-experience`, `zelqa-search`,
+  skrivebordet, VFS/kjernen og QEMU-testen `experience`, T1–T10 og
+  akseptansetester.
+- T1: ny `no_std`-kasse `crates/zelqa-experience` med `clipboard`, `undo`,
+  `session`, `timetravel`, `permissions` og `backup`. Økt- og backup-formatene
+  er versjonerte tekst med hex-kodet innhold og FNV-1a-sjekksum; alle dekodere
+  avviser ugyldig data med egne feiltyper og fuzzes på verten (4 000 runder med
+  bitflipp, avkorting, sletting og innsetting). `zelqa-search::Index::query`
+  rangerer treff som eksakt, prefiks og delstreng, med stabile bånd og tak på
+  antall treff.
+- `cargo test -p zelqa-experience -p zelqa-search` (9 + 7 host-tester) og
+  clippy `-D warnings` grønne. Neste: M20 T2 (søkeoverlegg i skrivebordet).

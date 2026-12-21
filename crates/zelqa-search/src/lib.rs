@@ -105,6 +105,63 @@ impl Index {
     pub fn is_sorted(&self) -> bool {
         self.sorted
     }
+
+    /// Searches for paths whose folded file name equals, starts with or
+    /// contains `query` (ASCII case-insensitive). Results are ordered by rank
+    /// (exact, prefix, substring) and then by folded name and path, and at most
+    /// `max` are written into `out`. Returns the total number of matches. An
+    /// empty query or an unbuilt index matches nothing.
+    pub fn query<'a>(&'a self, query: &str, max: usize, out: &mut Vec<Hit<'a>>) -> usize {
+        out.clear();
+        let needle = fold(query);
+        if needle.is_empty() || !self.sorted {
+            return 0;
+        }
+        let mut ranked: Vec<(&Entry, u8)> = Vec::new();
+        for entry in &self.entries {
+            let rank = if entry.key.as_ref() == needle.as_slice() {
+                RANK_EXACT
+            } else if entry.key.starts_with(&needle) {
+                RANK_PREFIX
+            } else if entry
+                .key
+                .windows(needle.len())
+                .any(|window| window == needle.as_slice())
+            {
+                RANK_SUBSTRING
+            } else {
+                continue;
+            };
+            ranked.push((entry, rank));
+        }
+        ranked.sort_unstable_by(|(a, ra), (b, rb)| {
+            ra.cmp(rb)
+                .then_with(|| a.key.cmp(&b.key))
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        let total = ranked.len();
+        for (entry, rank) in ranked.into_iter().take(max) {
+            out.push(Hit {
+                path: &entry.path,
+                rank,
+            });
+        }
+        total
+    }
+}
+
+/// Exact file-name match.
+pub const RANK_EXACT: u8 = 0;
+/// File name starts with the query.
+pub const RANK_PREFIX: u8 = 1;
+/// File name contains the query.
+pub const RANK_SUBSTRING: u8 = 2;
+
+/// One ranked search hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hit<'a> {
+    pub path: &'a str,
+    pub rank: u8,
 }
 
 #[cfg(test)]
@@ -203,6 +260,56 @@ mod tests {
         assert_eq!(total, 1);
         assert_eq!(hits, alloc::vec!["/docs/rapport-aarsregnskap-2026.txt"]);
         assert_eq!(find(&index, "finnes-ikke", 10).0, 0);
+    }
+
+    #[test]
+    fn ranked_query_orders_exact_then_prefix_then_substring() {
+        let mut index = Index::new();
+        for p in [
+            "/a/notat-report.txt",
+            "/b/report.txt",
+            "/c/report-2026.txt",
+            "/d/Report.txt",
+            "/e/unrelated.txt",
+        ] {
+            index.insert(p);
+        }
+        // An unbuilt index returns nothing.
+        let mut out = Vec::new();
+        assert_eq!(index.query("report", 10, &mut out), 0);
+        drop(out);
+        index.build();
+        let mut out = Vec::new();
+        let total = index.query("report.txt", 2, &mut out);
+        assert_eq!(total, 3);
+        assert_eq!(
+            out,
+            alloc::vec![
+                Hit {
+                    path: "/b/report.txt",
+                    rank: RANK_EXACT,
+                },
+                Hit {
+                    path: "/d/Report.txt",
+                    rank: RANK_EXACT,
+                },
+            ]
+        );
+        let total = index.query("report", 10, &mut out);
+        assert_eq!(total, 4);
+        assert_eq!(out[0].rank, RANK_PREFIX);
+        assert_eq!(out[0].path, "/c/report-2026.txt");
+        assert_eq!(out[1].path, "/b/report.txt");
+        assert_eq!(out[2].path, "/d/Report.txt");
+        assert_eq!(out[3].rank, RANK_SUBSTRING);
+        assert_eq!(out[3].path, "/a/notat-report.txt");
+        let total = index.query("port", 10, &mut out);
+        assert_eq!(total, 4);
+        assert!(out.iter().all(|hit| hit.rank == RANK_SUBSTRING));
+        assert_eq!(index.query("zzz", 10, &mut out), 0);
+        assert_eq!(index.query("", 10, &mut out), 0);
+        assert_eq!(index.query("report", 0, &mut out), 4);
+        assert!(out.is_empty());
     }
 
     #[test]
