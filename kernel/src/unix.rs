@@ -1059,15 +1059,27 @@ pub fn file_exists(path: &str) -> bool {
     matches!(fs.stat(&fspath), Ok(e) if e.kind == zelqa_fs::KIND_FILE)
 }
 
-/// Drops every file handle still open for an ending Task so its data and path
-/// allocations are released (M19 T8 regression fix for `syscall-fuzz`).
+/// Closes every file handle still open for an ending Task, flushing dirty
+/// writable handles like `SYS_FS_CLOSE` before releasing their path and data
+/// allocations (M19 T8 regression fix for `syscall-fuzz`).
 pub fn handles_on_task_end(task: u32) {
     let mut guard = UNIX.lock();
     let state = &mut *guard;
-    for slot in state.handles.iter_mut() {
-        if slot.as_ref().is_some_and(|h| h.owner == task) {
-            *slot = None;
+    let mut i = 0;
+    while i < state.handles.len() {
+        let owned = state.handles[i].as_ref().is_some_and(|h| h.owner == task);
+        if !owned {
+            i += 1;
+            continue;
         }
+        if let Some(handle) = state.handles[i].take()
+            && handle.writable
+            && handle.dirty
+            && let Ok(fs) = state.volume(handle.on_home)
+        {
+            let _ = fs.write_file(&handle.path, &handle.data);
+        }
+        i += 1;
     }
 }
 

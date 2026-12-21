@@ -292,6 +292,14 @@ int main(int argc, char **argv) {
     check_files();
     check_pipe();
     check_time();
+    /* Task exit must flush a dirty file handle even without close(). */
+    int unclosed = open("/unclosed.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (unclosed < 3) {
+        fail("open-unclosed");
+    }
+    if (write(unclosed, "unflushed\n", 10) != 10) {
+        fail("write-unclosed");
+    }
     static const char ok[] = "posix-ok";
     (void)!write(1, ok, sizeof(ok) - 1);
     return 0;

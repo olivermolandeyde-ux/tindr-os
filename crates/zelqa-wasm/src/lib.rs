@@ -23,5 +23,5 @@ pub use runtime::{Host, HostFunc, Instance, NoHost};
 pub use types::{Expect, FuncType, Limits, ValType, Value};
 pub use wasi::{CaptureIo, Wasi, WasiFunc, WasiIo, host_funcs as wasi_host_funcs};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests;

@@ -104,6 +104,61 @@ def main() -> None:
         call(5)
         body.extend(b"\x0b")
 
+    def op(code: int) -> None:
+        body.append(code)
+
+    def f32c(bits: int) -> None:
+        body.extend(b"\x43" + bits.to_bytes(4, "little"))
+
+    def f64c(bits: int) -> None:
+        body.extend(b"\x44" + bits.to_bytes(8, "little"))
+
+    def i64c(bits: int) -> None:
+        body.extend(b"\x42" + sleb(bits - (1 << 64) if bits >= (1 << 63) else bits))
+
+    def f64_unary_check(in_bits: int, opcode: int, out_bits: int, code: int) -> None:
+        # Checks an exact f64 result via i64.reinterpret_f64 and i64.ne.
+        f64c(in_bits)
+        op(opcode)
+        op(0xBD)  # i64.reinterpret_f64
+        i64c(out_bits)
+        op(0x52)  # i64.ne
+        if_exit(code)
+
+    def f32_unary_check(in_bits: int, opcode: int, out_bits: int, code: int) -> None:
+        # Checks an exact f32 result via i32.reinterpret_f32 and i32.ne.
+        f32c(in_bits)
+        op(opcode)
+        op(0xBC)  # i32.reinterpret_f32
+        i32c(out_bits - (1 << 32) if out_bits >= (1 << 31) else out_bits)
+        op(0x47)  # i32.ne
+        if_exit(code)
+
+    def f64_nan_check(in_bits: int, opcode: int, code: int) -> None:
+        # Result must be NaN with the quiet bit set (bits & 0x7ff8.. == mask).
+        mask = 0x7FF8000000000000
+        f64c(in_bits)
+        op(opcode)
+        op(0xBD)  # i64.reinterpret_f64
+        i64c(mask)
+        op(0x83)  # i64.and
+        i64c(mask)
+        op(0x51)  # i64.eq
+        op(0x45)  # i32.eqz
+        if_exit(code)
+
+    def f32_nan_check(in_bits: int, opcode: int, code: int) -> None:
+        mask = 0x7FC00000
+        f32c(in_bits)
+        op(opcode)
+        op(0xBC)  # i32.reinterpret_f32
+        i32c(mask)
+        op(0x71)  # i32.and
+        i32c(mask)
+        op(0x46)  # i32.eq
+        op(0x45)  # i32.eqz
+        if_exit(code)
+
     # argv count from args_sizes_get(0, 4) must be 2 and errno must be 0.
     i32c(0)
     i32c(4)
@@ -168,6 +223,44 @@ def main() -> None:
     i32c(len(msg))
     body.append(0x47)
     if_exit(1)
+
+    # Floating-point checks. In the guest the interpreter is compiled as
+    # no_std, so these exercise the soft ceil/floor/trunc/nearest/sqrt paths.
+    F64_CEIL = 0x9B
+    F64_FLOOR = 0x9C
+    F64_TRUNC = 0x9D
+    F64_NEAREST = 0x9E
+    F64_SQRT = 0x9F
+    F32_CEIL = 0x8D
+    F32_FLOOR = 0x8E
+    F32_TRUNC = 0x8F
+    F32_NEAREST = 0x90
+    F32_SQRT = 0x91
+
+    f64_unary_check(0x3FF4000000000000, F64_CEIL, 0x4000000000000000, 10)  # ceil(1.25)=2
+    f64_unary_check(0x0000000000000001, F64_CEIL, 0x3FF0000000000000, 11)  # ceil(min subnormal)=1
+    f64_unary_check(0xBFF4000000000000, F64_FLOOR, 0xC000000000000000, 12)  # floor(-1.25)=-2
+    f64_unary_check(0x8000000000000001, F64_FLOOR, 0xBFF0000000000000, 13)  # floor(-min subnormal)=-1
+    f64_unary_check(0xBFFC000000000000, F64_TRUNC, 0xBFF0000000000000, 14)  # trunc(-1.75)=-1
+    f64_unary_check(0x4004000000000000, F64_NEAREST, 0x4000000000000000, 15)  # nearest(2.5)=2
+    f64_unary_check(0x400C000000000000, F64_NEAREST, 0x4010000000000000, 16)  # nearest(3.5)=4
+    f64_unary_check(0xBFE0000000000000, F64_NEAREST, 0x8000000000000000, 17)  # nearest(-0.5)=-0
+    f64_unary_check(0x4000000000000000, F64_SQRT, 0x3FF6A09E667F3BCD, 18)  # sqrt(2)
+    f64_unary_check(0x0000000000000001, F64_SQRT, 0x1E60000000000000, 19)  # sqrt(2^-1074)
+    f64_unary_check(0x7FF0000000000000, F64_SQRT, 0x7FF0000000000000, 20)  # sqrt(+inf)
+    f64_unary_check(0xC000000000000000, F64_SQRT, 0x7FF8000000000000, 21)  # sqrt(-2)=canonical NaN
+    f64_nan_check(0x7FF0000000000001, F64_CEIL, 22)  # ceil(sNaN) is a quiet NaN
+
+    f32_unary_check(0x3FA00000, F32_CEIL, 0x40000000, 30)  # ceil(1.25)=2
+    f32_unary_check(0xBFA00000, F32_FLOOR, 0xC0000000, 31)  # floor(-1.25)=-2
+    f32_unary_check(0xBFE00000, F32_TRUNC, 0xBF800000, 32)  # trunc(-1.75)=-1
+    f32_unary_check(0x40200000, F32_NEAREST, 0x40000000, 33)  # nearest(2.5)=2
+    f32_unary_check(0x40600000, F32_NEAREST, 0x40800000, 34)  # nearest(3.5)=4
+    f32_unary_check(0xBF000000, F32_NEAREST, 0x80000000, 35)  # nearest(-0.5)=-0
+    f32_unary_check(0x40000000, F32_SQRT, 0x3FB504F3, 36)  # sqrt(2)
+    f32_unary_check(0x00000001, F32_SQRT, 0x1A3504F3, 37)  # sqrt(2^-149)
+    f32_unary_check(0xBF800000, F32_SQRT, 0x7FC00000, 38)  # sqrt(-1)=canonical NaN
+    f32_nan_check(0x7F800001, F32_CEIL, 39)  # ceil(sNaN) is a quiet NaN
 
     # proc_exit(0).
     i32c(0)

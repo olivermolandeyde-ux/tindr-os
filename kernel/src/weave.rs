@@ -2125,7 +2125,14 @@ pub fn test_posix() -> Result<(), &'static str> {
     init()?;
     let born = crate::ipc::setup_posix_test()?;
     spawn_born(&born)?;
-    run_test(TestKind::M6)
+    run_test(TestKind::M6)?;
+    let flushed = crate::unix::read_file_path("/unclosed.txt")
+        .map(|data| data.as_slice() == b"unflushed\n")
+        .unwrap_or(false);
+    if !flushed {
+        return Err("dirty file handle was not flushed on task exit");
+    }
+    Ok(())
 }
 
 /// M6: the C program runs, writes `c-ok`, and exits with status 0.

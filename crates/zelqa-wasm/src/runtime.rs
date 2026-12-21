@@ -1336,88 +1336,200 @@ fn f64_trunc_bits(bits: u64) -> u64 {
     bits & !mask
 }
 
-#[cfg(feature = "std")]
-fn f64_ceil(x: u64) -> u64 {
-    quiet_f64(f64::from_bits(x).ceil().to_bits())
-}
-#[cfg(not(feature = "std"))]
-fn f64_ceil(x: u64) -> u64 {
-    let v = f64::from_bits(x);
-    let t = f64_trunc_bits(x);
-    let tv = f64::from_bits(t);
-    if tv < v { (tv + 1.0).to_bits() } else { t }
+#[allow(dead_code)]
+fn f64_ceil_soft(x: u64) -> u64 {
+    let bits = quiet_f64(x);
+    let v = f64::from_bits(bits);
+    if v.is_nan() || v.is_infinite() || v == 0.0 {
+        return bits;
+    }
+    let t_bits = f64_trunc_bits(bits);
+    let t = f64::from_bits(t_bits);
+    if t < v { (t + 1.0).to_bits() } else { t_bits }
 }
 
-#[cfg(feature = "std")]
-fn f64_floor(x: u64) -> u64 {
-    quiet_f64(f64::from_bits(x).floor().to_bits())
+fn f64_ceil(x: u64) -> u64 {
+    #[cfg(feature = "std")]
+    {
+        let v = f64::from_bits(x);
+        if v.is_nan() {
+            quiet_f64(x)
+        } else {
+            quiet_f64(v.ceil().to_bits())
+        }
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        f64_ceil_soft(x)
+    }
 }
-#[cfg(not(feature = "std"))]
+
+#[allow(dead_code)]
+fn f64_floor_soft(x: u64) -> u64 {
+    let bits = quiet_f64(x);
+    let v = f64::from_bits(bits);
+    if v.is_nan() || v.is_infinite() || v == 0.0 {
+        return bits;
+    }
+    let t_bits = f64_trunc_bits(bits);
+    let t = f64::from_bits(t_bits);
+    if t > v { (t - 1.0).to_bits() } else { t_bits }
+}
+
 fn f64_floor(x: u64) -> u64 {
-    let v = f64::from_bits(x);
-    let t = f64_trunc_bits(x);
-    let tv = f64::from_bits(t);
-    if tv > v { (tv - 1.0).to_bits() } else { t }
+    #[cfg(feature = "std")]
+    {
+        let v = f64::from_bits(x);
+        if v.is_nan() {
+            quiet_f64(x)
+        } else {
+            quiet_f64(v.floor().to_bits())
+        }
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        f64_floor_soft(x)
+    }
 }
 
 fn f64_trunc(x: u64) -> u64 {
     quiet_f64(f64_trunc_bits(x))
 }
 
-#[cfg(feature = "std")]
-fn f64_nearest(x: u64) -> u64 {
-    quiet_f64(f64::from_bits(x).round_ties_even().to_bits())
-}
-#[cfg(not(feature = "std"))]
-fn f64_nearest(x: u64) -> u64 {
-    let v = f64::from_bits(x);
-    let t = f64::from_bits(f64_trunc_bits(x));
-    let frac = v - t;
-    let abs = if frac < 0.0 { -frac } else { frac };
-    if abs > 0.5 {
-        if v < 0.0 {
-            (t - 1.0).to_bits()
-        } else {
-            (t + 1.0).to_bits()
-        }
-    } else if abs == 0.5 {
-        let odd = (t as i64) & 1 != 0;
-        if odd {
-            if v < 0.0 {
-                (t - 1.0).to_bits()
-            } else {
-                (t + 1.0).to_bits()
-            }
-        } else {
-            t.to_bits()
-        }
+#[allow(dead_code)]
+fn f64_nearest_soft(x: u64) -> u64 {
+    let bits = quiet_f64(x);
+    let v = f64::from_bits(bits);
+    if v.is_nan() || v.is_infinite() || v == 0.0 {
+        return bits;
+    }
+    let exp = ((bits >> 52) & 0x7ff) as i32 - 1023;
+    if exp >= 52 {
+        return bits;
+    }
+    let sign = bits & 0x8000_0000_0000_0000;
+    let abs = f64::from_bits(bits & !0x8000_0000_0000_0000);
+    let t = abs as u64;
+    let frac = abs - t as f64;
+    let rounded = if frac > 0.5 || (frac == 0.5 && (t & 1) == 1) {
+        t + 1
     } else {
-        t.to_bits()
+        t
+    };
+    if rounded == 0 {
+        return sign;
+    }
+    let r = rounded as f64;
+    if sign != 0 {
+        (-r).to_bits()
+    } else {
+        r.to_bits()
     }
 }
 
-#[cfg(feature = "std")]
-fn f64_sqrt(x: u64) -> u64 {
-    quiet_f64(f64::from_bits(x).sqrt().to_bits())
+fn f64_nearest(x: u64) -> u64 {
+    #[cfg(feature = "std")]
+    {
+        let v = f64::from_bits(x);
+        if v.is_nan() {
+            quiet_f64(x)
+        } else {
+            quiet_f64(v.round_ties_even().to_bits())
+        }
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        f64_nearest_soft(x)
+    }
 }
-#[cfg(not(feature = "std"))]
-fn f64_sqrt(x: u64) -> u64 {
-    let v = f64::from_bits(x);
-    if v.is_nan() || v < 0.0 {
+
+#[allow(dead_code)]
+fn isqrt_u128(n: u128) -> u128 {
+    let mut lo = 0u128;
+    let mut hi = 1u128 << 54;
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        if mid * mid <= n {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// Correctly rounded f64 square root for `no_std` targets: normalize the
+/// significand, take a 54-bit integer square root and round to nearest even.
+#[allow(dead_code)]
+fn f64_sqrt_soft(x: u64) -> u64 {
+    let bits = quiet_f64(x);
+    let v = f64::from_bits(bits);
+    if v.is_nan() {
+        return bits;
+    }
+    if v == 0.0 || v == f64::INFINITY {
+        return bits;
+    }
+    if v < 0.0 {
         return canon_f64();
     }
-    if v == 0.0 || v.is_infinite() {
-        return x;
-    }
-    let mut g = if v > 1.0 { v / 2.0 } else { 1.0 };
-    for _ in 0..64 {
-        let next = 0.5 * (g + v / g);
-        if next == g {
-            break;
+    let exp_raw = ((bits >> 52) & 0x7ff) as i32;
+    let mant = bits & 0x000f_ffff_ffff_ffff;
+    let (m, exp_ub) = if exp_raw == 0 {
+        let mut mm = mant;
+        let mut k = 0i32;
+        while mm & (1u64 << 52) == 0 {
+            mm <<= 1;
+            k += 1;
         }
-        g = next;
+        (mm, -1022 - k)
+    } else {
+        ((1u64 << 52) | mant, exp_raw - 1023)
+    };
+    let e = exp_ub - 52;
+    let n = if e & 1 != 0 {
+        (m as u128) << 1
+    } else {
+        m as u128
+    };
+    let h = e.div_euclid(2);
+    let rad = n << 52;
+    let r = isqrt_u128(rad);
+    let rem = rad - r * r;
+    let mut s = if rem > r { r + 1 } else { r };
+    let mut out_exp = h + 26;
+    if s == (1u128 << 53) {
+        s >>= 1;
+        out_exp += 1;
     }
-    g.to_bits()
+    let biased = out_exp + 1023;
+    if biased <= 0 {
+        return 0;
+    }
+    if biased >= 2047 {
+        return f64::INFINITY.to_bits();
+    }
+    ((biased as u64) << 52) | ((s as u64) & 0x000f_ffff_ffff_ffff)
+}
+
+fn f64_sqrt(x: u64) -> u64 {
+    #[cfg(feature = "std")]
+    {
+        let v = f64::from_bits(x);
+        if v.is_nan() {
+            quiet_f64(x)
+        } else if v < 0.0 {
+            // x86 `sqrtsd` returns a negative NaN for negative inputs; the
+            // soft path returns canonical NaN, so normalize both.
+            canon_f64()
+        } else {
+            quiet_f64(v.sqrt().to_bits())
+        }
+    }
+    #[cfg(not(feature = "std"))]
+    {
+        f64_sqrt_soft(x)
+    }
 }
 
 fn quiet_f32(x: u32) -> u32 {
@@ -1440,66 +1552,140 @@ fn quiet_f64(x: u64) -> u64 {
     }
 }
 
+// Every f32 value is exactly representable as f64, so the `no_std` roots
+// convert to f64, reuse the soft f64 operation and convert back. Rounding
+// back to f32 is exact for ceil/floor/trunc/nearest and correctly rounded
+// for sqrt (f64 has more than 2*24+2 significand bits, so no double
+// rounding). NaN payloads are quieted before conversion.
+
+#[allow(dead_code)]
+fn f32_ceil_soft(x: u32) -> u32 {
+    if f32::from_bits(x).is_nan() {
+        return quiet_f32(x);
+    }
+    let v = f64::from_bits(f64_ceil_soft((f32::from_bits(x) as f64).to_bits()));
+    (v as f32).to_bits()
+}
+
 fn f32_ceil(x: u32) -> u32 {
     #[cfg(feature = "std")]
     {
-        quiet_f32(f32::from_bits(x).ceil().to_bits())
+        let v = f32::from_bits(x);
+        if v.is_nan() {
+            quiet_f32(x)
+        } else {
+            quiet_f32(v.ceil().to_bits())
+        }
     }
     #[cfg(not(feature = "std"))]
     {
-        let v = f64::from_bits(f64_ceil((f32::from_bits(x) as f64).to_bits()));
-        (v as f32).to_bits()
+        f32_ceil_soft(x)
     }
+}
+
+#[allow(dead_code)]
+fn f32_floor_soft(x: u32) -> u32 {
+    if f32::from_bits(x).is_nan() {
+        return quiet_f32(x);
+    }
+    let v = f64::from_bits(f64_floor_soft((f32::from_bits(x) as f64).to_bits()));
+    (v as f32).to_bits()
 }
 
 fn f32_floor(x: u32) -> u32 {
     #[cfg(feature = "std")]
     {
-        quiet_f32(f32::from_bits(x).floor().to_bits())
+        let v = f32::from_bits(x);
+        if v.is_nan() {
+            quiet_f32(x)
+        } else {
+            quiet_f32(v.floor().to_bits())
+        }
     }
     #[cfg(not(feature = "std"))]
     {
-        let v = f64::from_bits(f64_floor((f32::from_bits(x) as f64).to_bits()));
-        (v as f32).to_bits()
+        f32_floor_soft(x)
     }
+}
+
+#[allow(dead_code)]
+fn f32_trunc_soft(x: u32) -> u32 {
+    if f32::from_bits(x).is_nan() {
+        return quiet_f32(x);
+    }
+    let v = f64::from_bits(f64_trunc_bits((f32::from_bits(x) as f64).to_bits()));
+    (v as f32).to_bits()
 }
 
 fn f32_trunc(x: u32) -> u32 {
     #[cfg(feature = "std")]
     {
-        quiet_f32(f32::from_bits(x).trunc().to_bits())
+        let v = f32::from_bits(x);
+        if v.is_nan() {
+            quiet_f32(x)
+        } else {
+            quiet_f32(v.trunc().to_bits())
+        }
     }
     #[cfg(not(feature = "std"))]
     {
-        let v = f64::from_bits(f64_trunc_bits((f32::from_bits(x) as f64).to_bits()));
-        (v as f32).to_bits()
+        f32_trunc_soft(x)
     }
+}
+
+#[allow(dead_code)]
+fn f32_nearest_soft(x: u32) -> u32 {
+    if f32::from_bits(x).is_nan() {
+        return quiet_f32(x);
+    }
+    let v = f64::from_bits(f64_nearest_soft((f32::from_bits(x) as f64).to_bits()));
+    (v as f32).to_bits()
 }
 
 fn f32_nearest(x: u32) -> u32 {
     #[cfg(feature = "std")]
     {
-        quiet_f32(f32::from_bits(x).round_ties_even().to_bits())
+        let v = f32::from_bits(x);
+        if v.is_nan() {
+            quiet_f32(x)
+        } else {
+            quiet_f32(v.round_ties_even().to_bits())
+        }
     }
     #[cfg(not(feature = "std"))]
     {
-        let v = f64::from_bits(f64_nearest((f32::from_bits(x) as f64).to_bits()));
-        (v as f32).to_bits()
+        f32_nearest_soft(x)
     }
+}
+
+#[allow(dead_code)]
+fn f32_sqrt_soft(x: u32) -> u32 {
+    let f = f32::from_bits(x);
+    if f.is_nan() {
+        return quiet_f32(x);
+    }
+    if f < 0.0 {
+        return canon_f32();
+    }
+    let v = f64::from_bits(f64_sqrt_soft((f as f64).to_bits()));
+    (v as f32).to_bits()
 }
 
 fn f32_sqrt(x: u32) -> u32 {
     #[cfg(feature = "std")]
     {
-        quiet_f32(f32::from_bits(x).sqrt().to_bits())
+        let v = f32::from_bits(x);
+        if v.is_nan() {
+            quiet_f32(x)
+        } else if v < 0.0 {
+            canon_f32()
+        } else {
+            quiet_f32(v.sqrt().to_bits())
+        }
     }
     #[cfg(not(feature = "std"))]
     {
-        if f32::from_bits(x).is_nan() || f32::from_bits(x) < 0.0 {
-            return canon_f32();
-        }
-        let v = f64::from_bits(f64_sqrt((f32::from_bits(x) as f64).to_bits()));
-        (v as f32).to_bits()
+        f32_sqrt_soft(x)
     }
 }
 
@@ -1510,5 +1696,275 @@ pub fn describe_value(v: Value) -> String {
         Value::I64(x) => format!("i64:{x}"),
         Value::F32(b) => format!("f32:{b:#010x}"),
         Value::F64(b) => format!("f64:{b:#018x}"),
+    }
+}
+
+/// Host tests that exercise the `no_std` soft float helpers directly and
+/// compare them with the host standard library.
+#[cfg(all(test, feature = "std"))]
+mod soft_float_tests {
+    use super::*;
+
+    fn lcg(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        *state
+    }
+
+    const F64_CASES: &[u64] = &[
+        0x0000_0000_0000_0000,
+        0x8000_0000_0000_0000,
+        0x0000_0000_0000_0001,
+        0x8000_0000_0000_0001,
+        0x0000_0000_0000_0002,
+        0x000f_ffff_ffff_ffff,
+        0x800f_ffff_ffff_ffff,
+        0x3fdf_ffff_ffff_ffff, // 0.49999999999999994
+        0xbfdf_ffff_ffff_ffff,
+        0x3fe0_0000_0000_0000, // 0.5
+        0xbfe0_0000_0000_0000,
+        0x3fe8_0000_0000_0000, // 0.75
+        0xbfe8_0000_0000_0000,
+        0x3ff0_0000_0000_0000, // 1.0
+        0xbff0_0000_0000_0000,
+        0x3ff0_0000_0000_0001,
+        0x3ff8_0000_0000_0000, // 1.5
+        0xbff8_0000_0000_0000,
+        0x4004_0000_0000_0000, // 2.5
+        0xc004_0000_0000_0000,
+        0x400c_0000_0000_0000, // 3.5
+        0xc00c_0000_0000_0000,
+        0x4014_0000_0000_0000, // 5.0
+        0xc014_0000_0000_0000,
+        0x432f_ffff_ffff_ffff, // 2^52 - 0.5
+        0x4330_0000_0000_0000, // 2^52
+        0x4340_0000_0000_0000,
+        0x7ff0_0000_0000_0000, // +inf
+        0xfff0_0000_0000_0000, // -inf
+        0x7fef_ffff_ffff_ffff, // max finite
+    ];
+
+    const F32_CASES: &[u32] = &[
+        0x0000_0000,
+        0x8000_0000,
+        0x0000_0001,
+        0x8000_0001,
+        0x007f_ffff,
+        0x807f_ffff,
+        0x3eff_ffff, // 0.49999997
+        0xbeff_ffff,
+        0x3f00_0000, // 0.5
+        0xbf00_0000,
+        0x3f40_0000, // 0.75
+        0xbf40_0000,
+        0x3f80_0000, // 1.0
+        0xbf80_0000,
+        0x3fc0_0000, // 1.5
+        0xbfc0_0000,
+        0x4020_0000, // 2.5
+        0xc020_0000,
+        0x4060_0000, // 3.5
+        0xc060_0000,
+        0x4b00_0000, // 2^23
+        0x4b80_0000, // 2^24
+        0x7f80_0000, // +inf
+        0xff80_0000, // -inf
+        0x7f7f_ffff, // max finite
+    ];
+
+    #[test]
+    fn f64_rounding_soft_matches_std() {
+        for &bits in F64_CASES {
+            let v = f64::from_bits(bits);
+            assert_eq!(
+                f64_ceil_soft(bits),
+                quiet_f64(v.ceil().to_bits()),
+                "ceil {bits:#018x}"
+            );
+            assert_eq!(
+                f64_floor_soft(bits),
+                quiet_f64(v.floor().to_bits()),
+                "floor {bits:#018x}"
+            );
+            assert_eq!(
+                f64_nearest_soft(bits),
+                quiet_f64(v.round_ties_even().to_bits()),
+                "nearest {bits:#018x}"
+            );
+            assert_eq!(
+                f64_sqrt_soft(bits),
+                if v < 0.0 {
+                    canon_f64()
+                } else {
+                    quiet_f64(v.sqrt().to_bits())
+                },
+                "sqrt {bits:#018x}"
+            );
+        }
+        let mut state = 0x1234_5678_9abc_def0u64;
+        for _ in 0..10_000 {
+            let bits = lcg(&mut state);
+            let v = f64::from_bits(bits);
+            assert_eq!(f64_ceil_soft(bits), quiet_f64(v.ceil().to_bits()));
+            assert_eq!(f64_floor_soft(bits), quiet_f64(v.floor().to_bits()));
+            assert_eq!(
+                f64_nearest_soft(bits),
+                quiet_f64(v.round_ties_even().to_bits())
+            );
+            assert_eq!(
+                f64_sqrt_soft(bits),
+                if v.is_nan() {
+                    quiet_f64(bits)
+                } else if v < 0.0 {
+                    canon_f64()
+                } else {
+                    quiet_f64(v.sqrt().to_bits())
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn f64_sqrt_soft_matches_std_on_non_negative_values() {
+        let mut state = 0x0f0f_0f0f_dead_beefu64;
+        for i in 0..20_000u64 {
+            // Positive finite values across normal and subnormal exponents.
+            let exp = lcg(&mut state) % 0x7ff;
+            let sign = 0u64;
+            let mant = lcg(&mut state) & 0x000f_ffff_ffff_ffff;
+            let bits = sign | (exp << 52) | mant;
+            let v = f64::from_bits(bits);
+            assert_eq!(
+                f64_sqrt_soft(bits),
+                quiet_f64(v.sqrt().to_bits()),
+                "sqrt #{i} {bits:#018x}"
+            );
+        }
+        for &bits in &[
+            0x0000_0000_0000_0001u64,
+            0x0000_0000_0000_0004,
+            0x3ff0_0000_0000_0000,
+            0x4000_0000_0000_0000,
+            0x400c_0000_0000_0000,
+            0x7fef_ffff_ffff_ffff,
+            0x7ff0_0000_0000_0000,
+            0x8000_0000_0000_0000,
+        ] {
+            assert_eq!(
+                f64_sqrt_soft(bits),
+                quiet_f64(f64::from_bits(bits).sqrt().to_bits()),
+                "sqrt {bits:#018x}"
+            );
+        }
+        assert_eq!(f64_sqrt_soft(0xbff0_0000_0000_0000), canon_f64());
+        assert_eq!(f64_sqrt_soft(0x8000_0000_0000_0001), canon_f64());
+    }
+
+    #[test]
+    fn soft_float_operations_quiet_nan_payloads() {
+        // Signaling NaNs keep their payload and get the quiet bit set.
+        assert_eq!(f64_ceil_soft(0x7ff0_0000_0000_0001), 0x7ff8_0000_0000_0001);
+        assert_eq!(f64_floor_soft(0xfff0_0000_0000_0002), 0xfff8_0000_0000_0002);
+        assert_eq!(
+            f64_nearest_soft(0x7ff0_0000_0000_0003),
+            0x7ff8_0000_0000_0003
+        );
+        assert_eq!(f64_sqrt_soft(0x7ff0_0000_0000_0004), 0x7ff8_0000_0000_0004);
+        assert_eq!(f32_ceil_soft(0x7f80_0001), 0x7fc0_0001);
+        assert_eq!(f32_floor_soft(0xff80_0002), 0xffc0_0002);
+        assert_eq!(f32_nearest_soft(0x7f80_0003), 0x7fc0_0003);
+        assert_eq!(f32_sqrt_soft(0x7f80_0004), 0x7fc0_0004);
+        // Already quiet NaNs pass through unchanged.
+        assert_eq!(f64_ceil_soft(canon_f64()), canon_f64());
+        assert_eq!(f32_trunc_soft(canon_f32()), canon_f32());
+        assert_eq!(f32_sqrt_soft(canon_f32()), canon_f32());
+        // Quiet bit set on every NaN result from the soft paths.
+        for &bits in &[
+            0x7ff0_0000_0000_0001u64,
+            0x7ff8_0000_0000_0000,
+            0xfff0_0000_0000_0005,
+        ] {
+            for got in [
+                f64_ceil_soft(bits),
+                f64_floor_soft(bits),
+                f64_trunc(bits),
+                f64_nearest_soft(bits),
+                f64_sqrt_soft(bits),
+            ] {
+                assert!(f64::from_bits(got).is_nan());
+                assert_ne!(got & 0x0008_0000_0000_0000, 0);
+            }
+        }
+        for &bits in &[0x7f80_0001u32, 0x7fc0_0000, 0xff80_0007] {
+            for got in [
+                f32_ceil_soft(bits),
+                f32_floor_soft(bits),
+                f32_trunc_soft(bits),
+                f32_nearest_soft(bits),
+                f32_sqrt_soft(bits),
+            ] {
+                assert!(f32::from_bits(got).is_nan());
+                assert_ne!(got & 0x0040_0000, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn f32_rounding_and_sqrt_soft_match_std() {
+        for &bits in F32_CASES {
+            let v = f32::from_bits(bits);
+            assert_eq!(
+                f32_ceil_soft(bits),
+                quiet_f32(v.ceil().to_bits()),
+                "ceil {bits:#010x}"
+            );
+            assert_eq!(
+                f32_floor_soft(bits),
+                quiet_f32(v.floor().to_bits()),
+                "floor {bits:#010x}"
+            );
+            assert_eq!(
+                f32_trunc_soft(bits),
+                quiet_f32(v.trunc().to_bits()),
+                "trunc {bits:#010x}"
+            );
+            assert_eq!(
+                f32_nearest_soft(bits),
+                quiet_f32(v.round_ties_even().to_bits()),
+                "nearest {bits:#010x}"
+            );
+            assert_eq!(
+                f32_sqrt_soft(bits),
+                if v < 0.0 {
+                    canon_f32()
+                } else {
+                    quiet_f32(v.sqrt().to_bits())
+                },
+                "sqrt {bits:#010x}"
+            );
+        }
+        let mut state = 0xfeed_face_cafe_beefu64;
+        for _ in 0..10_000 {
+            let bits = lcg(&mut state) as u32;
+            let v = f32::from_bits(bits);
+            assert_eq!(f32_ceil_soft(bits), quiet_f32(v.ceil().to_bits()));
+            assert_eq!(f32_floor_soft(bits), quiet_f32(v.floor().to_bits()));
+            assert_eq!(f32_trunc_soft(bits), quiet_f32(v.trunc().to_bits()));
+            assert_eq!(
+                f32_nearest_soft(bits),
+                quiet_f32(v.round_ties_even().to_bits())
+            );
+            assert_eq!(
+                f32_sqrt_soft(bits),
+                if v.is_nan() {
+                    quiet_f32(bits)
+                } else if v < 0.0 {
+                    canon_f32()
+                } else {
+                    quiet_f32(v.sqrt().to_bits())
+                }
+            );
+        }
     }
 }

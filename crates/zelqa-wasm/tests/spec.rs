@@ -385,7 +385,14 @@ fn invoke(
     }
 }
 
-fn run_file(path: &Path) -> Result<(u64, u64), String> {
+fn is_text_module(cmd: &Json, filename: &str) -> bool {
+    cmd.get("module_type")
+        .and_then(Json::as_str)
+        .is_some_and(|t| t == "text")
+        || filename.ends_with(".wat")
+}
+
+fn run_file(path: &Path) -> Result<(u64, u64, u64), String> {
     let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let json = Parser::parse(text.as_bytes()).map_err(|e| format!("json: {e}"))?;
     let commands = json
@@ -398,6 +405,7 @@ fn run_file(path: &Path) -> Result<(u64, u64), String> {
     let mut named: BTreeMap<String, usize> = BTreeMap::new();
     let mut assertions = 0u64;
     let mut modules = 0u64;
+    let mut skipped_text = 0u64;
     for cmd in commands {
         let line = cmd.get("line").and_then(Json::as_u32).unwrap_or(0);
         let ty = cmd.get("type").and_then(Json::as_str).unwrap_or("");
@@ -501,15 +509,13 @@ fn run_file(path: &Path) -> Result<(u64, u64), String> {
             }
             "assert_invalid" => {
                 let name = filename.ok_or_else(|| ctx("no filename".into()))?;
+                if is_text_module(cmd, name) {
+                    skipped_text += 1;
+                    continue;
+                }
                 let bytes = read_file(dir, name);
-                let text_module = cmd
-                    .get("module_type")
-                    .and_then(Json::as_str)
-                    .is_some_and(|t| t == "text")
-                    || name.ends_with(".wat");
                 match Module::parse(&bytes) {
                     Err(Error::Invalid(_)) => {}
-                    Err(Error::Malformed(_)) if text_module => {}
                     other => {
                         return Err(ctx(format!("expected invalid, got {other:?}")));
                     }
@@ -518,6 +524,13 @@ fn run_file(path: &Path) -> Result<(u64, u64), String> {
             }
             "assert_malformed" => {
                 let name = filename.ok_or_else(|| ctx("no filename".into()))?;
+                if is_text_module(cmd, name) {
+                    // The fixture is raw `.wat` text; this harness decodes
+                    // binary modules only, so text-level malformed modules
+                    // are counted separately instead of passing trivially.
+                    skipped_text += 1;
+                    continue;
+                }
                 let bytes = read_file(dir, name);
                 match Module::parse(&bytes) {
                     Err(Error::Malformed(_)) => {}
@@ -527,14 +540,44 @@ fn run_file(path: &Path) -> Result<(u64, u64), String> {
                 }
                 assertions += 1;
             }
-            "assert_uninstantiable" | "assert_unlinkable" => {
+            "assert_unlinkable" => {
                 let name = filename.ok_or_else(|| ctx("no filename".into()))?;
+                let expect = cmd.get("text").and_then(Json::as_str).unwrap_or("");
+                if expect.is_empty() {
+                    return Err(ctx("unlinkable without reason".into()));
+                }
                 let bytes = read_file(dir, name);
                 let module = Module::parse(&bytes).map_err(|e| ctx(format!("parse: {e}")))?;
                 let funcs = spectest_funcs();
                 let mut host = SpectestHost;
-                if Instance::instantiate(module, &funcs, &mut host).is_ok() {
-                    return Err(ctx("expected instantiation failure".into()));
+                match Instance::instantiate(module, &funcs, &mut host).err() {
+                    Some(Error::Trap(Trap::MemoryOutOfBounds))
+                        if expect.contains("data segment does not fit") => {}
+                    other => {
+                        return Err(ctx(format!(
+                            "expected unlinkable ({expect}), got {other:?}"
+                        )));
+                    }
+                }
+                assertions += 1;
+            }
+            "assert_uninstantiable" => {
+                let name = filename.ok_or_else(|| ctx("no filename".into()))?;
+                let expect = cmd.get("text").and_then(Json::as_str).unwrap_or("");
+                if expect.is_empty() {
+                    return Err(ctx("uninstantiable without reason".into()));
+                }
+                let bytes = read_file(dir, name);
+                let module = Module::parse(&bytes).map_err(|e| ctx(format!("parse: {e}")))?;
+                let funcs = spectest_funcs();
+                let mut host = SpectestHost;
+                match Instance::instantiate(module, &funcs, &mut host).err() {
+                    Some(Error::Trap(Trap::Unreachable)) if expect == "unreachable" => {}
+                    other => {
+                        return Err(ctx(format!(
+                            "expected uninstantiable ({expect}), got {other:?}"
+                        )));
+                    }
                 }
                 assertions += 1;
             }
@@ -549,7 +592,7 @@ fn run_file(path: &Path) -> Result<(u64, u64), String> {
             }
         }
     }
-    Ok((assertions, modules))
+    Ok((assertions, modules, skipped_text))
 }
 
 #[test]
@@ -574,6 +617,7 @@ fn run_spec_tests() {
     assert!(!files.is_empty(), "no spec json files found");
     let mut total_assertions = 0u64;
     let mut total_modules = 0u64;
+    let mut total_skipped = 0u64;
     let mut failures: BTreeMap<String, String> = BTreeMap::new();
     for file in &files {
         let name = file
@@ -583,10 +627,11 @@ fn run_spec_tests() {
             .to_string();
         let result = catch_unwind(AssertUnwindSafe(|| run_file(file)));
         match result {
-            Ok(Ok((a, m))) => {
+            Ok(Ok((a, m, s))) => {
                 total_assertions += a;
                 total_modules += m;
-                eprintln!("spec {name}: {a} assertions, {m} modules OK");
+                total_skipped += s;
+                eprintln!("spec {name}: {a} assertions, {m} modules OK ({s} text modules skipped)");
             }
             Ok(Err(e)) => {
                 failures.insert(name, e);
@@ -608,8 +653,9 @@ fn run_spec_tests() {
         panic!("{msg}");
     }
     eprintln!(
-        "spec: {} files, {total_modules} modules, {total_assertions} assertions passed",
+        "spec: {} files, {total_modules} modules, {total_assertions} binary assertions passed, {total_skipped} text-module assertions skipped (no WAT parser)",
         files.len()
     );
-    assert!(total_assertions > 10_000);
+    assert!(total_assertions > 14_000);
+    assert_eq!(total_skipped, 220, "expected 220 text-module assertions");
 }
