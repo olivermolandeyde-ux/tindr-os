@@ -26,6 +26,10 @@ int isspace(int c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
 }
 
+int isblank(int c) {
+    return c == ' ' || c == '\t';
+}
+
 int isprint(int c) {
     return c >= 0x20 && c <= 0x7e;
 }

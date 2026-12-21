@@ -755,6 +755,59 @@ fn main() {
         .arg(root.join("templates/app/main.rs"));
     run(cmd, "sdk template Rust");
 
+    // M19 T7: build the three ported sbase programs with sdk/zelqa-cc.
+    let port_common = [
+        root.join("ports/sbase/libutil/concat.c"),
+        root.join("ports/sbase/libutil/writeall.c"),
+        root.join("ports/sbase/libutil/eprintf.c"),
+        root.join("ports/sbase/libutil/fshut.c"),
+        root.join("ports/sbase/libutil/strtonum.c"),
+        root.join("ports/sbase/libutil/ealloc.c"),
+    ];
+    let port_srcs = [
+        ("cat", root.join("ports/sbase/cat.c")),
+        ("head", root.join("ports/sbase/head.c")),
+        ("uniq", root.join("ports/sbase/uniq.c")),
+    ];
+    for path in [
+        root.join("ports/sbase/util.h"),
+        root.join("ports/sbase/arg.h"),
+        root.join("ports/sbase/text.h"),
+    ]
+    .iter()
+    .chain(port_common.iter())
+    {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+    let mut port_elfs = Vec::new();
+    for (name, src) in &port_srcs {
+        println!("cargo:rerun-if-changed={}", src.display());
+        let dest = out_dir.join(format!("ports-{name}.elf"));
+        let mut cmd = Command::new("bash");
+        cmd.arg(&sdk_cc)
+            .arg("--arch")
+            .arg(sdk_arch)
+            .arg("-o")
+            .arg(&dest)
+            .arg(src);
+        for common in &port_common {
+            cmd.arg(common);
+        }
+        run(cmd, &format!("sdk port {name}"));
+        port_elfs.push(dest);
+    }
+    let portstest = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/portstest/main.rs"),
+        "portstest.elf",
+        std::slice::from_ref(&rt_extern),
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("userland/portstest/main.rs").display()
+    );
+
     // M19 T5: build zelqa-wasm as a no_std+alloc rlib and the guest WASI host.
     let wasm_src = root.join("crates/zelqa-wasm/src");
     let wasm_rlib = build_rlib(
@@ -803,6 +856,10 @@ fn main() {
     let sdkapp_bytes = read(&sdk_app_c);
     let wasmtest_bytes = read(&wasmtest);
     let wasm_demo_bytes = read(&root.join("assets/wasm/wasi-demo.wasm"));
+    let port_cat_bytes = read(&port_elfs[0]);
+    let port_head_bytes = read(&port_elfs[1]);
+    let port_uniq_bytes = read(&port_elfs[2]);
+    let portstest_bytes = read(&portstest);
     let rust_bytes = read(&rustprog);
     let service_bytes = read(&service);
     let virtio_blk_bytes = read(&virtio_blk);
@@ -907,6 +964,14 @@ fn main() {
         .expect("wasmtest name");
     b.add("wasm/wasi-demo.wasm", &wasm_demo_bytes)
         .expect("wasi demo name");
+    b.add("system/portstest.elf", &portstest_bytes)
+        .expect("portstest name");
+    b.add("ports/cat.elf", &port_cat_bytes)
+        .expect("cat port name");
+    b.add("ports/head.elf", &port_head_bytes)
+        .expect("head port name");
+    b.add("ports/uniq.elf", &port_uniq_bytes)
+        .expect("uniq port name");
     b.add("programs/hello-rust.elf", &rust_bytes)
         .expect("rust name");
     b.add("services/hello.elf", &service_bytes)

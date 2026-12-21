@@ -184,6 +184,54 @@ char *fgets(char *buf, int size, FILE *stream) {
     return buf;
 }
 
+ssize_t getline(char **lineptr, size_t *n, FILE *stream) {
+    if (!lineptr || !n || !stream) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (!*lineptr || *n == 0) {
+        *n = 128;
+        *lineptr = malloc(*n);
+        if (!*lineptr) {
+            *n = 0;
+            errno = ENOMEM;
+            return -1;
+        }
+    }
+    size_t len = 0;
+    for (;;) {
+        int c = fgetc(stream);
+        if (c == EOF) {
+            if (ferror(stream)) {
+                return -1;
+            }
+            if (len == 0) {
+                return -1;
+            }
+            break;
+        }
+        if (len + 2 > *n) {
+            size_t cap = *n * 2;
+            if (cap < len + 2) {
+                cap = len + 2;
+            }
+            char *grown = realloc(*lineptr, cap);
+            if (!grown) {
+                errno = ENOMEM;
+                return -1;
+            }
+            *lineptr = grown;
+            *n = cap;
+        }
+        (*lineptr)[len++] = (char)c;
+        if (c == '\n') {
+            break;
+        }
+    }
+    (*lineptr)[len] = 0;
+    return (ssize_t)len;
+}
+
 int fputc(int c, FILE *stream) {
     unsigned char ch = (unsigned char)c;
     if (fwrite(&ch, 1, 1, stream) != 1) {

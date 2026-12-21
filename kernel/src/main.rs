@@ -336,6 +336,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("posix") => report("posix", weave::test_posix()),
         Some("sdk-app") => report("sdk-app", weave::test_sdk_app()),
         Some("wasm") => report("wasm", weave::test_wasm()),
+        Some("ports") => report("ports", weave::test_ports()),
         Some("c-program") => report("c-program", weave::test_c()),
         Some("rust-program") => report("rust-program", weave::test_rust()),
         Some("hearth") => report("hearth", weave::test_hearth()),

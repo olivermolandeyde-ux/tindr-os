@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <stdarg.h>
+#include <sys/types.h>
 
 #define EOF (-1)
 #define BUFSIZ 1024
@@ -27,6 +28,7 @@ int getc(FILE *stream);
 int getchar(void);
 int ungetc(int c, FILE *stream);
 char *fgets(char *buf, int size, FILE *stream);
+ssize_t getline(char **lineptr, size_t *n, FILE *stream);
 int fputc(int c, FILE *stream);
 int putc(int c, FILE *stream);
 int putchar(int c);

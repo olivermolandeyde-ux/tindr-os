@@ -245,6 +245,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "ports",
+        payload: Payload::Zelqa {
+            cmdline: "test=ports",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "boot-screen",
         payload: Payload::Zelqa {
             cmdline: "test=boot-screen",
@@ -2305,6 +2316,13 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         outcome.passed = false;
         outcome.summary = format!("FAIL [{}, {}]: wasm: {why}", a.name(), launch.accel.name());
     }
+    if t.name == "ports"
+        && outcome.passed
+        && let Err(why) = verify_ports_log(&outcome.log)
+    {
+        outcome.passed = false;
+        outcome.summary = format!("FAIL [{}, {}]: ports: {why}", a.name(), launch.accel.name());
+    }
     if t.name == "gfx-bench" && outcome.passed && enforce_gfx_limit {
         // M16 T6: both the median and the p99 frame time must be under the limit.
         for name in ["gfx_frame_us", "gfx_p99_us"] {
@@ -2347,6 +2365,22 @@ fn verify_wasm_log(log: &[String]) -> Result<(), String> {
         "wasm-random: ok",
         "wasm-args: ok",
         "wasm-ok",
+    ];
+    for expected in REQUIRED {
+        if !log.iter().any(|line| line.trim() == *expected) {
+            return Err(format!("missing serial line: {expected}"));
+        }
+    }
+    Ok(())
+}
+
+/// M19 T7: checks the port lines printed by the ported program driver.
+fn verify_ports_log(log: &[String]) -> Result<(), String> {
+    const REQUIRED: &[&str] = &[
+        "ports-cat: ok",
+        "ports-head: ok",
+        "ports-uniq: ok",
+        "ports-ok",
     ];
     for expected in REQUIRED {
         if !log.iter().any(|line| line.trim() == *expected) {

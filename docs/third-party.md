@@ -20,6 +20,7 @@ shipped in the kernel or the system image.
 | binutils-aarch64-linux-gnu 2.42 | GPL-3.0 | assembling AArch64 C programs and linking AArch64 C and Rust programs (host build tool, not shipped) |
 | git | GPL-2.0 | version control |
 | OpenSSL 3.0.13 | Apache-2.0 | generated the self-signed Ed25519 test certificate and key in `xtask/testdata/` once (not shipped) |
+| WABT 1.0.42 | Apache-2.0 | host build tool used once to convert the WebAssembly spec `.wast` tests to the JSON/WASM/WAT fixtures under `crates/zelqa-wasm/tests/spec/`; not shipped in the kernel |
 | rustls 0.23.49 + ring 0.17.14 (with their transitive crates, pinned in `Cargo.lock`) | Apache-2.0 OR ISC OR MIT; ring Apache-2.0 AND ISC | host-only TLS 1.3 test server for `net-tls` in `xtask` and the `zelqa-net` loopback interop test; not linked into ZELQA |
 
 ## Reviewed cryptography linked into `crates/zelqa-net` (D107), `crates/zelqa-package` (M14) and `crates/zelqa-update` (M15)
@@ -84,6 +85,12 @@ pinned in `Cargo.lock`.
 | `xtask/testdata/tls-cert.der`, `tls-key.der` | Self-signed Ed25519 certificate for DNS `zelqa.test` and `localhost` with its PKCS#8 private key, generated once with OpenSSL 3.0.13 for the host TLS test server and `net-tls` (test-only; never used outside tests). | Apache-2.0 (generated data, ours) |
 | `xtask/testdata/package-root.pub`, `package-signing.key` | Test-only Ed25519 root public key (32 raw bytes) and its signing seed (32 raw bytes), generated once with OpenSSL 3.0.13 (`genpkey -algorithm ED25519`) for M14 package tests and the signed test app package in the kernel build. The kernel embeds only the public key; the test signing key never ships in a real image (D108). | Apache-2.0 (generated data, ours) |
 
+## Ported programs under `ports/` (M19 T7)
+
+| Path | Origin | License |
+|---|---|---|
+| `ports/sbase/` | `cat.c`, `head.c`, `uniq.c`, `arg.h`, `text.h`, `libutil/*.c` and `LICENSE` copied unchanged from sbase commit `c546c3a5724c81cee9a11d816a38ccdf17472129` (https://git.suckless.org/sbase). `util.h` is trimmed to the declarations used; `uniq.c` initialises `loff` to 0 for `-Werror=maybe-uninitialized`. Built with `sdk/zelqa-cc` into the initrd and tested by the `ports` QEMU test on x86-64 and AArch64. See `ports/sbase/README.md`. | MIT |
+
 ## Project artwork (first-party)
 Oliver's own work, licensed with the project. Not third-party, but recorded here
 so the origin of every shipped asset is in one place (AGENTS.md part 8).
@@ -99,4 +106,5 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 | `assets/fonts/tt-test/ZelqaTest.ttf` | ZelqaTest, our own 14-glyph TrueType test font built by `assets/fonts/tt-test/build.py` from first-party polygons, quadratic contours and one scaled composite glyph, with cmap formats 4 and 12. Used by the M10 T2 TrueType tests and the `gfx` showcase (D97); the build script is not shipped in the kernel. | Apache-2.0 (first-party) |
 | `assets/jpeg/zelqa-demo.jpg`, `zelqa-gray.jpg`, `zelqa-full.jpg` (+ `.ppm` references) | Our own baseline JPEG fixtures built by `assets/jpeg/build.py` with the Python standard library from deterministic pixel formulas: 64x48 YCbCr 4:2:0 colour gradient with flat patches, 37x23 grayscale with DRI = 2, and 32x24 YCbCr 4:4:4 colour bars. Used by the M18 JPEG tests and the `media` QEMU test; the build script is not shipped in the kernel. | Apache-2.0 (first-party) |
 | `assets/wav/zelqa-demo.wav` | Our own 48 kHz 16-bit stereo WAV demo (0.5 s: 440 Hz at amplitude 8000, then 660 Hz at amplitude 6000) built by `assets/wav/build.py` with the Python standard library. Used by the M18 WAV tests and the `audio` QEMU test; the build script is not shipped in the kernel. | Apache-2.0 (first-party) |
+| `assets/wasm/wasi-demo.wasm` | Our own 476-byte WASI preview1 demo module built by `assets/wasm/build.py` with the Python standard library: checks `argc == 2`, `args_get`, `clock_time_get`, `random_get`, writes `hello from wasm` on fd 1 and exits 0. Used by the M19 T5 `wasm` QEMU test; the build script is not shipped in the kernel. | Apache-2.0 (first-party) |
 | `assets/png/zelqa-demo.png` | Our own 64x64 RGBA PNG badge (blue/teal diagonal ribbons, rounded transparent corners, all five row filters) built by `assets/png/build.py` with the Python standard library. Used by the M10 T3 `gfx` showcase (D98); the build script is not shipped in the kernel. | Apache-2.0 (first-party) |

@@ -2112,6 +2112,14 @@ pub fn test_wasm() -> Result<(), &'static str> {
     run_test(TestKind::M6)
 }
 
+/// M19 T7: the ported C programs run under pipes and exit 0.
+pub fn test_ports() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_ports()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// M19 T2: the POSIX C library program runs its checks and exits 0.
 pub fn test_posix() -> Result<(), &'static str> {
     init()?;

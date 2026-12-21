@@ -12,4 +12,6 @@ typedef long int64_t;
 typedef unsigned long uint64_t;
 typedef unsigned long uintptr_t;
 
+#define SIZE_MAX 18446744073709551615UL
+
 #endif
