@@ -1059,6 +1059,18 @@ pub fn file_exists(path: &str) -> bool {
     matches!(fs.stat(&fspath), Ok(e) if e.kind == zelqa_fs::KIND_FILE)
 }
 
+/// Drops every file handle still open for an ending Task so its data and path
+/// allocations are released (M19 T8 regression fix for `syscall-fuzz`).
+pub fn handles_on_task_end(task: u32) {
+    let mut guard = UNIX.lock();
+    let state = &mut *guard;
+    for slot in state.handles.iter_mut() {
+        if slot.as_ref().is_some_and(|h| h.owner == task) {
+            *slot = None;
+        }
+    }
+}
+
 /// Reads a whole file by path (used by picked-file handles).
 pub fn read_file_path(path: &str) -> Result<Vec<u8>, u64> {
     let mut guard = UNIX.lock();

@@ -2457,6 +2457,7 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
         let name = t.name;
         // M9 T4: close the ending Task's pipe ends and wake readers that wait.
         crate::unix::pipe_on_task_end(task);
+        crate::unix::handles_on_task_end(task);
         crate::net::on_task_end(task);
         for (i, wait) in w.waiting.iter().enumerate() {
             if matches!(wait, Some(Wait::PipeRead { .. })) && npipe < pipe_wakes.len() {
