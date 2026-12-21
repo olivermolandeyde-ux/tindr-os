@@ -19,7 +19,8 @@ use alloc::vec::Vec;
 use zelqa_design::{Color, Palette, radius, type_scale as ts};
 use zelqa_experience::backup::{BackupError, BackupManifest};
 use zelqa_experience::permissions::AccessReport;
-use zelqa_experience::session::{Session, SessionError};
+use zelqa_experience::permissions::installed_packages;
+use zelqa_experience::session::{NoteRevision, Session, SessionError, SessionUi, WorkspaceState};
 use zelqa_experience::timetravel::{Revision, Timeline};
 use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, scale_for, system_fonts};
 pub use zelqa_ui::Key;
@@ -209,37 +210,6 @@ const NOTES_SEED: [(u64, &str, &str); 3] = [
 /// Logical clock step for new revisions.
 const CLOCK_STEP: u64 = 1000;
 
-/// Declared and granted rights of each built-in desktop app (M20 T7). Rights
-/// that an app declares but does not hold appear as denied in the access view.
-const ACCESS_TABLE: [(&str, &[&str], &[&str]); 7] = [
-    (
-        "Filer",
-        &["files.read:/", "files.write:/", "net.tcp"],
-        &["files.read:/", "files.write:/"],
-    ),
-    (
-        "Terminal",
-        &["files.read:/", "shell.exec"],
-        &["files.read:/", "shell.exec"],
-    ),
-    (
-        "Editor",
-        &["files.read:/notater.txt", "files.write:/notater.txt"],
-        &["files.read:/notater.txt", "files.write:/notater.txt"],
-    ),
-    (
-        "Bilder",
-        &["files.read:/Bilder", "net.tcp"],
-        &["files.read:/Bilder"],
-    ),
-    (
-        "System",
-        &["files.write:/", "system.metrics"],
-        &["system.metrics"],
-    ),
-    ("Kalkulator", &[], &[]),
-    ("Innstillinger", &["settings.write"], &["settings.write"]),
-];
 const IMAGE_PNGS: [&[u8]; 3] = [
     include_bytes!("../../../assets/png/zelqa-fjord.png"),
     include_bytes!("../../../assets/png/zelqa-fjell.png"),
@@ -304,6 +274,37 @@ impl NoteHistory {
     fn current(&self) -> &str {
         self.contents.last().map(String::as_str).unwrap_or("")
     }
+
+    /// All revisions as `(timestamp, label, content)`, oldest first.
+    fn snapshot(&self) -> Vec<NoteRevision> {
+        self.timeline
+            .revisions()
+            .iter()
+            .zip(self.contents.iter())
+            .map(|(rev, content)| NoteRevision {
+                timestamp: rev.timestamp,
+                label: rev.label.clone(),
+                content: content.clone(),
+            })
+            .collect()
+    }
+
+    /// Replaces the history with saved revisions. Returns false when an entry
+    /// is rejected or the timeline would not hold every saved revision.
+    fn restore(&mut self, entries: &[NoteRevision]) -> bool {
+        let mut history = NoteHistory {
+            timeline: Timeline::new(NOTES_PATH),
+            contents: Vec::new(),
+        };
+        for entry in entries {
+            history.record(entry.timestamp, &entry.label, &entry.content);
+        }
+        if history.contents.len() != entries.len() {
+            return false;
+        }
+        *self = history;
+        true
+    }
 }
 
 /// Complete desktop state: workspaces, shell and per-app state.
@@ -332,7 +333,6 @@ pub struct Desktop {
     clipboard: zelqa_experience::clipboard::Clipboard,
     pub clipboard_open: bool,
     clipboard_selected: usize,
-    restored_undo_depth: u32,
     saved_session: Option<String>,
     pub session_open: bool,
     session_focus: usize,
@@ -344,6 +344,8 @@ pub struct Desktop {
     backup_status: String,
     pub backup_open: bool,
     backup_focus: usize,
+    backup_selected: usize,
+    backup_skip: Vec<bool>,
     pub notifications: Vec<Notification>,
     animations: bool,
     notifications_enabled: bool,
@@ -469,17 +471,10 @@ impl Desktop {
             clipboard: zelqa_experience::clipboard::Clipboard::new(),
             clipboard_open: false,
             clipboard_selected: 0,
-            restored_undo_depth: 0,
             saved_session: None,
             session_open: false,
             session_focus: 0,
-            access_report: {
-                let mut report = AccessReport::new();
-                for (app, declared, granted) in ACCESS_TABLE {
-                    let _ = report.add(app, declared, granted);
-                }
-                report
-            },
+            access_report: installed_packages(),
             access_open: false,
             access_selected: 0,
             backup_manifest_text: None,
@@ -487,6 +482,8 @@ impl Desktop {
             backup_status: String::from("ingen"),
             backup_open: false,
             backup_focus: 0,
+            backup_selected: 0,
+            backup_skip: Vec::new(),
             notifications: Vec::new(),
             animations: true,
             notifications_enabled: true,
@@ -781,13 +778,15 @@ impl Desktop {
             String::from("/notater.txt"),
             self.notes.current().as_bytes().to_vec(),
         ));
-        let clips: Vec<&str> = self
-            .clipboard
-            .entries()
-            .iter()
-            .map(|entry| entry.text.as_str())
-            .collect();
-        files.push((String::from("/utklipp.txt"), clips.join("\n").into_bytes()));
+        let mut clips = String::new();
+        for entry in self.clipboard.entries() {
+            clips.push_str(&format!(
+                "{} {}\n",
+                u8::from(entry.pinned),
+                zelqa_experience::hex_encode(entry.text.as_bytes())
+            ));
+        }
+        files.push((String::from("/utklipp.txt"), clips.into_bytes()));
         files
     }
 
@@ -802,6 +801,8 @@ impl Desktop {
             }
         }
         self.backup_manifest_text = Some(manifest.to_text());
+        self.backup_skip = vec![false; files.len()];
+        self.backup_selected = 0;
         self.backup_contents = files;
         self.backup_status = String::from("lagret");
         true
@@ -857,37 +858,56 @@ impl Desktop {
             self.backup_status = String::from("avvik");
             return false;
         }
-        let note = self
-            .backup_contents
-            .iter()
-            .find(|(path, _)| path == "/notater.txt")
-            .map(|(_, content)| content.clone());
-        let clip = self
-            .backup_contents
-            .iter()
-            .find(|(path, _)| path == "/utklipp.txt")
-            .map(|(_, content)| content.clone());
-        let Some(note) = note else {
+        if self.backup_skip.iter().all(|skip| *skip) {
+            self.backup_status = String::from("ingen valgt");
             return false;
+        }
+        let selected = |path: &str| -> Option<Vec<u8>> {
+            self.backup_contents
+                .iter()
+                .enumerate()
+                .find_map(|(i, (p, content))| {
+                    if p == path && !self.backup_skip.get(i).copied().unwrap_or(false) {
+                        Some(content.clone())
+                    } else {
+                        None
+                    }
+                })
         };
-        let Ok(note_text) = String::from_utf8(note) else {
-            return false;
-        };
-        self.clock = self.clock.saturating_add(CLOCK_STEP);
-        let stamp = self.clock;
-        self.notes.record(stamp, "backup", &note_text);
-        self.editor_text = note_text;
+        let note = selected("/notater.txt");
+        let clip = selected("/utklipp.txt");
+        let mut restored_note = false;
+        if let Some(note) = note {
+            let Ok(note_text) = String::from_utf8(note) else {
+                return false;
+            };
+            self.clock = self.clock.saturating_add(CLOCK_STEP);
+            let stamp = self.clock;
+            self.notes.record(stamp, "backup", &note_text);
+            self.editor_text = note_text;
+            restored_note = true;
+        }
         if let Some(clip) = clip
             && let Ok(clip_text) = String::from_utf8(clip)
         {
-            self.clipboard.clear();
-            for line in clip_text.lines().rev() {
-                if !line.is_empty() {
-                    let _ = self.clipboard.copy(line);
+            let mut pairs: Vec<(String, bool)> = Vec::new();
+            for line in clip_text.lines() {
+                if let Some((pin, hex)) = line.split_once(' ')
+                    && let Some(bytes) = zelqa_experience::hex_decode(hex)
+                    && let Ok(text) = String::from_utf8(bytes)
+                {
+                    pairs.push((text, pin == "1"));
                 }
             }
+            let refs: Vec<(&str, bool)> = pairs
+                .iter()
+                .map(|(text, pinned)| (text.as_str(), *pinned))
+                .collect();
+            self.clipboard = zelqa_experience::clipboard::Clipboard::from_pairs(&refs);
         }
-        self.open_app(AppId::Editor);
+        if restored_note {
+            self.open_app(AppId::Editor);
+        }
         self.backup_open = false;
         self.backup_status = String::from("gjenopprettet");
         true
@@ -954,30 +974,50 @@ impl Desktop {
         self.session_focus = if self.saved_session.is_some() { 1 } else { 0 };
     }
 
-    /// Captures the restorable desktop state (workspaces, open apps of the
-    /// current workspace, active app, clipboard and undo depth).
+    /// Captures the restorable desktop state: every workspace's open apps and
+    /// active app, clipboard, undo snapshots, editor text, UI settings and
+    /// note revisions.
     pub fn to_session(&self) -> Session {
-        let ws = self.workspace();
-        let open_apps: Vec<u8> = ws
-            .windows
-            .iter()
-            .filter_map(|w| AppId::ALL.iter().position(|a| *a == w.app).map(|i| i as u8))
-            .collect();
-        let active_app = ws
-            .active
-            .and_then(|id| ws.windows.iter().find(|w| w.id == id))
-            .and_then(|w| AppId::ALL.iter().position(|a| *a == w.app))
-            .map(|i| i as u8);
+        let mut workspaces = Vec::with_capacity(self.workspaces.len());
+        for ws in &self.workspaces {
+            let open_apps: Vec<u8> = ws
+                .windows
+                .iter()
+                .filter_map(|w| AppId::ALL.iter().position(|a| *a == w.app).map(|i| i as u8))
+                .collect();
+            let active_app = ws
+                .active
+                .and_then(|id| ws.windows.iter().find(|w| w.id == id))
+                .and_then(|w| AppId::ALL.iter().position(|a| *a == w.app))
+                .map(|i| i as u8);
+            workspaces.push(WorkspaceState {
+                open_apps,
+                active_app,
+            });
+        }
+        let current = &workspaces[self.current];
+        let undo_entries: Vec<String> = self.undo_stack.snapshots().to_vec();
         Session {
             current_workspace: self.current as u32,
             workspace_count: self.workspaces.len() as u32,
-            open_apps,
-            active_app,
+            open_apps: current.open_apps.clone(),
+            active_app: current.active_app,
+            workspaces,
             clipboard: self.clipboard.clone(),
-            undo_depth: self
-                .restored_undo_depth
-                .saturating_add(self.undo_stack.undo_depth() as u32)
-                .min(1000),
+            undo_depth: undo_entries.len() as u32,
+            undo_entries,
+            editor_text: self.editor_text.clone(),
+            ui: SessionUi {
+                light_theme: self.theme == Theme::Light,
+                animations: self.animations,
+                notifications: self.notifications_enabled,
+                settings_index: self.settings_index as u8,
+                files_selected: self.files_selected as u8,
+                image_index: self.image_index as u8,
+                calc_expr: self.calc_expr.clone(),
+                calc_result: self.calc_result,
+            },
+            notes: self.notes.snapshot(),
         }
     }
 
@@ -1006,26 +1046,56 @@ impl Desktop {
                 })
             })
             .collect();
+        for (index, ws) in session.workspaces.iter().enumerate() {
+            d.current = index;
+            for app_index in &ws.open_apps {
+                if usize::from(*app_index) >= AppId::ALL.len() {
+                    return None;
+                }
+                let app = AppId::ALL[usize::from(*app_index)];
+                d.open_app(app);
+            }
+            if let Some(active) = ws.active_app {
+                let app = *AppId::ALL.get(usize::from(active))?;
+                let id = {
+                    let ws = d.workspace_mut();
+                    let win = ws.windows.iter_mut().find(|w| w.app == app)?;
+                    win.minimized = false;
+                    win.id
+                };
+                d.workspace_mut().active = Some(id);
+                d.bring_to_front(id);
+            } else {
+                d.workspace_mut().active = None;
+            }
+        }
         d.current = session.current_workspace as usize;
-        for app_index in &session.open_apps {
-            let app = *AppId::ALL.get(usize::from(*app_index))?;
-            d.open_app(app);
-        }
-        if let Some(active) = session.active_app {
-            let app = *AppId::ALL.get(usize::from(active))?;
-            let id = {
-                let ws = d.workspace_mut();
-                let win = ws.windows.iter_mut().find(|w| w.app == app)?;
-                win.minimized = false;
-                win.id
-            };
-            d.workspace_mut().active = Some(id);
-            d.bring_to_front(id);
-        } else {
-            d.workspace_mut().active = None;
-        }
         d.clipboard = session.clipboard.clone();
-        d.restored_undo_depth = session.undo_depth;
+        d.undo_stack.restore(&session.undo_entries);
+        d.editor_text = session.editor_text.clone();
+        d.theme = if session.ui.light_theme {
+            Theme::Light
+        } else {
+            Theme::Dark
+        };
+        d.animations = session.ui.animations;
+        d.notifications_enabled = session.ui.notifications;
+        d.settings_index = usize::from(session.ui.settings_index) % SETTINGS_ROWS.len();
+        d.files_selected = usize::from(session.ui.files_selected) % FILES.len();
+        d.image_index = usize::from(session.ui.image_index) % IMAGE_NAMES.len();
+        d.calc_expr = session.ui.calc_expr.clone();
+        d.calc_result = session.ui.calc_result;
+        if !session.notes.is_empty() {
+            if !d.notes.restore(&session.notes) {
+                return None;
+            }
+            d.clock = session
+                .notes
+                .iter()
+                .map(|note| note.timestamp)
+                .max()
+                .unwrap_or(d.clock);
+        }
         Some(d)
     }
 
@@ -1384,10 +1454,11 @@ impl Desktop {
     }
 
     /// Encodes the undoable state: files selection, settings row, image index,
-    /// theme and switches, calculator expression/result and editor text.
+    /// theme and switches, calculator expression/result, editor text and
+    /// terminal input.
     fn undo_snapshot(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.files_selected,
             self.settings_index,
             self.image_index,
@@ -1396,13 +1467,14 @@ impl Desktop {
             u8::from(self.notifications_enabled),
             zelqa_experience::hex_encode(self.calc_expr.as_bytes()),
             self.calc_result,
-            zelqa_experience::hex_encode(self.editor_text.as_bytes())
+            zelqa_experience::hex_encode(self.editor_text.as_bytes()),
+            zelqa_experience::hex_encode(self.term_input.as_bytes())
         )
     }
 
     fn apply_undo_snapshot(&mut self, snapshot: &str) -> bool {
         let parts: Vec<&str> = snapshot.split('|').collect();
-        if parts.len() != 9 {
+        if parts.len() != 10 {
             return false;
         }
         let parse_index = |text: &str, max: usize| -> Option<usize> {
@@ -1445,7 +1517,12 @@ impl Desktop {
         else {
             return false;
         };
-        if editor.len() > 512 || calc_expr.len() > 32 {
+        let Some(term) =
+            zelqa_experience::hex_decode(parts[9]).and_then(|bytes| String::from_utf8(bytes).ok())
+        else {
+            return false;
+        };
+        if editor.len() > 512 || calc_expr.len() > 32 || term.len() > 64 {
             return false;
         }
         self.files_selected = files;
@@ -1457,6 +1534,30 @@ impl Desktop {
         self.calc_expr = calc_expr;
         self.calc_result = calc_result;
         self.editor_text = editor;
+        self.term_input = term;
+        true
+    }
+
+    /// Replaces the note history with revisions loaded from a real file store
+    /// (for example the VFS revision log). Returns false when the entries are
+    /// rejected; the existing history is kept in that case.
+    pub fn load_note_revisions(&mut self, entries: &[(u64, String, String)]) -> bool {
+        let notes: Vec<NoteRevision> = entries
+            .iter()
+            .map(|(timestamp, label, content)| NoteRevision {
+                timestamp: *timestamp,
+                label: label.clone(),
+                content: content.clone(),
+            })
+            .collect();
+        if notes.is_empty() || !self.notes.restore(&notes) {
+            return false;
+        }
+        self.clock = notes
+            .iter()
+            .map(|n| n.timestamp)
+            .max()
+            .unwrap_or(self.clock);
         true
     }
 
@@ -1787,10 +1888,22 @@ impl Desktop {
     pub fn handle(&mut self, key: Key) -> bool {
         self.input_events = self.input_events.saturating_add(1);
         if self.backup_open {
+            let rows = self.backup_rows();
             match key {
                 Key::Escape => self.backup_open = false,
                 Key::Left => self.backup_focus = (self.backup_focus + 2) % 3,
                 Key::Right => self.backup_focus = (self.backup_focus + 1) % 3,
+                Key::Down if rows > 0 => {
+                    self.backup_selected = (self.backup_selected + 1) % rows;
+                }
+                Key::Up if rows > 0 => {
+                    self.backup_selected = (self.backup_selected + rows - 1) % rows;
+                }
+                Key::Space if rows > 0 => {
+                    if let Some(skip) = self.backup_skip.get_mut(self.backup_selected) {
+                        *skip = !*skip;
+                    }
+                }
                 Key::Enter => self.activate_backup_focus(),
                 _ => {}
             }
@@ -1969,6 +2082,15 @@ impl Desktop {
         let k = self.k();
         if self.backup_open {
             let rows = self.backup_rows();
+            for row in 0..rows {
+                if inside(backup_file_rect(w, k, row), x, y) {
+                    self.backup_selected = row;
+                    if let Some(skip) = self.backup_skip.get_mut(row) {
+                        *skip = !*skip;
+                    }
+                    return true;
+                }
+            }
             for slot in 0..3 {
                 if inside(backup_action_rect(w, k, rows, slot), x, y) {
                     self.backup_focus = slot;
@@ -2320,8 +2442,9 @@ impl Desktop {
                 && let Ok(manifest) = BackupManifest::from_text(text)
             {
                 for (i, file) in manifest.files.iter().enumerate() {
+                    let include = !self.backup_skip.get(i).copied().unwrap_or(false);
                     out.push(format!(
-                        "backup-file index={i} path=\"{}\" size={} checksum={:016x}",
+                        "backup-file index={i} path=\"{}\" size={} checksum={:016x} include={include}",
                         file.path, file.size, file.checksum
                     ));
                 }
@@ -3039,9 +3162,17 @@ impl Desktop {
                 && let Ok(manifest) = BackupManifest::from_text(text)
             {
                 for (i, file) in manifest.files.iter().enumerate() {
-                    let y = panel.y + (58 + i as i32 * 26 + 18) * k;
+                    let r = backup_file_rect(w, k, i);
+                    if i == self.backup_selected.min(rows - 1) {
+                        c.fill_round_rect(r, radius::SMALL as i32 * k, p.accent, 64);
+                    }
+                    let mark = if self.backup_skip.get(i).copied().unwrap_or(false) {
+                        " (hoppet over)"
+                    } else {
+                        ""
+                    };
                     let line = format!(
-                        "{} · {} B · {:08x}",
+                        "{}{mark} · {} B · {:08x}",
                         file.path,
                         file.size,
                         (file.checksum & 0xffff_ffff) as u32
@@ -3049,8 +3180,8 @@ impl Desktop {
                     draw_text(
                         c,
                         &line,
-                        panel.x + 24 * k,
-                        y,
+                        r.x + 14 * k,
+                        r.y + 20 * k,
                         style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
                         p.text,
                     );
@@ -3725,6 +3856,12 @@ fn backup_panel_rect(w: i32, k: i32, rows: usize) -> Rect {
         pw,
         (104 + 26 * rows.max(1) as i32) * k,
     )
+}
+
+fn backup_file_rect(w: i32, k: i32, index: usize) -> Rect {
+    let panel = backup_panel_rect(w, k, index + 1);
+    let ry = panel.y + (58 + index as i32 * 26) * k;
+    Rect::new(panel.x + 12 * k, ry, panel.w - 24 * k, 24 * k)
 }
 
 fn backup_action_rect(w: i32, k: i32, rows: usize, slot: usize) -> Rect {

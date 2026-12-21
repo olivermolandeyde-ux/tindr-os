@@ -902,25 +902,39 @@ fn main() {
         zelqa_package::sign_package(zelqa_package::TEST_KEY_ID, &manifest, &apptest_bytes, key)
             .expect("sign test app package")
     };
-    let limited_pkg = sign(
-        "zelqa.limited",
-        &[
-            "perm.file.read = /notes/public.txt",
-            "perm.file.write = /notes/out.txt",
-        ],
-        &seed,
-    );
-    let trusted_pkg = sign(
-        "zelqa.trusted",
-        &[
-            "perm.net = udp",
-            "perm.net = tcp",
-            "perm.device = 1af4:1001",
-            "perm.registry = echo",
-        ],
-        &seed,
-    );
-    let spinner_pkg = sign("zelqa.spinner", &[], &seed);
+    // M20 T7: the installed packages' manifest rights come from one shared
+    // file that the desktop access view also reads.
+    let permissions_text = std::fs::read_to_string(root.join("assets/apps/permissions.txt"))
+        .expect("assets/apps/permissions.txt");
+    let mut app_specs: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in permissions_text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (app, right) = line.split_once('|').unwrap_or((line, ""));
+        let index = match app_specs.iter().position(|(name, _)| *name == app) {
+            Some(index) => index,
+            None => {
+                app_specs.push((app, Vec::new()));
+                app_specs.len() - 1
+            }
+        };
+        if !right.is_empty() {
+            app_specs[index].1.push(right);
+        }
+    }
+    let sign_named = |name: &str| -> Vec<u8> {
+        let perms = app_specs
+            .iter()
+            .find(|(app, _)| *app == name)
+            .map(|(_, perms)| perms.as_slice())
+            .expect("installed app permissions");
+        sign(name, perms, &seed)
+    };
+    let limited_pkg = sign_named("zelqa.limited");
+    let trusted_pkg = sign_named("zelqa.trusted");
+    let spinner_pkg = sign_named("zelqa.spinner");
     let bad_sig_pkg = sign("zelqa.badsig", &[], &[0x5a; 32]);
     let mut unsigned_pkg = {
         let digest = zelqa_package::sha256(&apptest_bytes);

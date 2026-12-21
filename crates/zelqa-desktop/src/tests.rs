@@ -347,7 +347,7 @@ fn notifications_and_settings_gate_notifications_and_theme() {
 #[test]
 fn script_report_uses_real_input_and_has_per_app_frames() {
     let report = script_report();
-    assert_eq!(report.len(), 89);
+    assert_eq!(report.len(), 85);
     assert_eq!(report, script_report());
     let joined = report.join("\n");
     assert!(joined.contains("files app app=files selected=1 count=6 name=\"Bilder\""));
@@ -420,18 +420,17 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     ));
     assert!(joined.contains("session app app app=terminal lines=0 input=\"\" last=\"\""));
     assert!(joined.contains("session clipboard entries=1 current=\"notat\" undo_depth=5"));
-    assert!(joined.contains("access open=true apps=7 selected=2"));
+    assert!(joined.contains("access open=true apps=3 selected=2"));
     assert!(joined.contains(
-        "access-app index=0 app Filer: declared=files.read:/,files.write:/,net.tcp granted=files.read:/,files.write:/ denied=net.tcp extra=-"
+        "access-app index=0 app zelqa.limited: declared=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt granted=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt denied=- extra=-"
     ));
     assert!(joined.contains(
-        "access-app index=3 app Bilder: declared=files.read:/Bilder,net.tcp granted=files.read:/Bilder denied=net.tcp extra=-"
-    ));
-    assert!(joined.contains(
-        "access-app index=4 app System: declared=files.write:/,system.metrics granted=system.metrics denied=files.write:/ extra=-"
+        "access-app index=1 app zelqa.trusted: declared=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo granted=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo denied=- extra=-"
     ));
     assert!(
-        joined.contains("access-app index=5 app Kalkulator: declared=- granted=- denied=- extra=-")
+        joined.contains(
+            "access-app index=2 app zelqa.spinner: declared=- granted=- denied=- extra=-"
+        )
     );
     assert!(joined.contains("backup open=true saved=true files=2 status=\"verifisert\""));
     assert!(
@@ -679,39 +678,77 @@ fn backup_manifest_detects_changes_and_restores_user_files() {
             .any(|l| l == "backup open=true saved=true files=2 status=\"verifisert\"")
     );
     let _ = d.handle(Key::Escape);
-    // The clipboard history text is part of the backup and is restored too.
+    // The clipboard history is part of the backup and is restored losslessly,
+    // including newlines and pin state.
     let mut d = Desktop::new();
     open_via_dock(&mut d, AppId::Editor);
     for ch in "Hei".chars() {
         let _ = d.handle(Key::Char(ch));
     }
     assert!(d.copy_active_to_clipboard());
+    assert!(d.clipboard.copy("linje 1\nlinje 2"));
+    assert!(d.clipboard.toggle_pin(0));
     assert!(d.create_backup());
     d.clipboard.clear();
     assert!(d.clipboard.is_empty());
     assert!(!d.verify_backup());
     assert!(d.restore_backup());
-    assert_eq!(d.clipboard.current(), Some("Hei"));
+    assert_eq!(d.clipboard.len(), 2);
+    assert_eq!(d.clipboard.current(), Some("linje 1\nlinje 2"));
+    assert!(d.clipboard.entries()[0].pinned);
+    assert_eq!(d.clipboard.entries()[1].text, "Hei");
+    assert!(!d.clipboard.entries()[1].pinned);
     assert!(d.verify_backup());
+    // A row can be skipped so only the selected files are restored.
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Editor);
+    for ch in "Hei".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let _ = d.handle(Key::Escape);
+    assert!(d.copy_active_to_clipboard());
+    assert!(d.create_backup());
+    let _ = d.handle(Key::Char('!'));
+    let _ = d.handle(Key::Escape);
+    assert_eq!(d.note_content(), "Hei!");
+    d.clipboard.clear();
+    d.toggle_backup();
+    // The first row is /notater.txt; Space skips it for restore.
+    let _ = d.handle(Key::Space);
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l.contains("backup-file index=0 path=\"/notater.txt\"")
+                && l.ends_with("include=false"))
+    );
+    let (s2x, s2y) = d.backup_action_center(2).unwrap();
+    assert!(d.handle_pointer(s2x, s2y));
+    assert_eq!(d.note_content(), "Hei!");
+    assert_eq!(d.clipboard.current(), Some("Hei"));
+    // Every row skipped refuses to restore.
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Editor);
+    let _ = d.handle(Key::Char('x'));
+    let _ = d.handle(Key::Escape);
+    assert!(d.create_backup());
+    d.backup_skip = vec![true; d.backup_rows()];
+    assert!(!d.restore_backup());
+    assert_eq!(d.backup_status, "ingen valgt");
 }
 
 #[test]
 fn access_view_lists_declared_granted_and_denied_rights() {
     let mut d = Desktop::new();
-    assert_eq!(d.access_len(), 7);
+    assert_eq!(d.access_len(), 3);
     let (ax, ay) = d.access_button_center();
     assert!(d.handle_pointer(ax, ay));
     assert!(d.access_open);
     let lines = d.a11y();
     let expected = [
-        "access open=true apps=7 selected=0",
-        "access-app index=0 app Filer: declared=files.read:/,files.write:/,net.tcp granted=files.read:/,files.write:/ denied=net.tcp extra=-",
-        "access-app index=1 app Terminal: declared=files.read:/,shell.exec granted=files.read:/,shell.exec denied=- extra=-",
-        "access-app index=2 app Editor: declared=files.read:/notater.txt,files.write:/notater.txt granted=files.read:/notater.txt,files.write:/notater.txt denied=- extra=-",
-        "access-app index=3 app Bilder: declared=files.read:/Bilder,net.tcp granted=files.read:/Bilder denied=net.tcp extra=-",
-        "access-app index=4 app System: declared=files.write:/,system.metrics granted=system.metrics denied=files.write:/ extra=-",
-        "access-app index=5 app Kalkulator: declared=- granted=- denied=- extra=-",
-        "access-app index=6 app Innstillinger: declared=settings.write granted=settings.write denied=- extra=-",
+        "access open=true apps=3 selected=0",
+        "access-app index=0 app zelqa.limited: declared=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt granted=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt denied=- extra=-",
+        "access-app index=1 app zelqa.trusted: declared=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo granted=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo denied=- extra=-",
+        "access-app index=2 app zelqa.spinner: declared=- granted=- denied=- extra=-",
     ];
     for line in expected {
         assert!(lines.iter().any(|l| l == line), "missing {line}");
@@ -721,22 +758,22 @@ fn access_view_lists_declared_granted_and_denied_rights() {
     assert!(
         d.a11y()
             .iter()
-            .any(|l| l == "access open=true apps=7 selected=6")
+            .any(|l| l == "access open=true apps=3 selected=2")
     );
     let _ = d.handle(Key::Down);
     assert!(
         d.a11y()
             .iter()
-            .any(|l| l == "access open=true apps=7 selected=0")
+            .any(|l| l == "access open=true apps=3 selected=0")
     );
-    let (rx, ry) = d.access_item_center(4).unwrap();
+    let (rx, ry) = d.access_item_center(1).unwrap();
     assert!(d.handle_pointer(rx, ry));
     assert!(
         d.a11y()
             .iter()
-            .any(|l| l == "access open=true apps=7 selected=4")
+            .any(|l| l == "access open=true apps=3 selected=1")
     );
-    assert!(d.access_item_center(7).is_none());
+    assert!(d.access_item_center(3).is_none());
     let _ = d.handle(Key::Escape);
     assert!(!d.access_open);
     // Overlays are mutually exclusive.
@@ -768,7 +805,7 @@ fn session_roundtrips_workspaces_apps_and_clipboard() {
     let _ = d.handle(Key::Escape);
     open_via_dock(&mut d, AppId::Terminal);
     let text = d.to_session_text();
-    assert!(text.starts_with("ZELQA-SESSION 1\n"));
+    assert!(text.starts_with("ZELQA-SESSION 2\n"));
     let restored = Desktop::restore_from_text(&text).expect("session restores");
     assert_eq!(restored.workspaces.len(), 2);
     assert_eq!(restored.current, 0);
@@ -793,6 +830,7 @@ fn session_roundtrips_workspaces_apps_and_clipboard() {
     assert!(Desktop::restore_from_text("").is_err());
     assert!(Desktop::restore_from_text(&text[..text.len() / 2]).is_err());
     let mut bad = Session::new();
+    bad.workspaces[0].active_app = Some(4);
     bad.active_app = Some(4);
     assert!(Desktop::restore_from_text(&bad.to_text()).is_err());
 
@@ -1326,7 +1364,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         assert!(d.notes.timeline.len() >= NOTES_SEED.len());
         assert!(!(d.timetravel_open && (d.palette_open || d.search_open)));
         assert!(d.history_focus <= 1);
-        assert_eq!(d.undo_snapshot().split('|').count(), 9);
+        assert_eq!(d.undo_snapshot().split('|').count(), 10);
         assert!(!(d.history_open && (d.palette_open || d.search_open || d.timetravel_open)));
         assert!(
             !(d.clipboard_open

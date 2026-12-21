@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+# Manifest permissions of the installed signed test packages. Read by
+# kernel/build.rs when signing the initrd packages and by
+# zelqa-experience::permissions::installed_packages for the access view.
+zelqa.limited|perm.file.read = /notes/public.txt
+zelqa.limited|perm.file.write = /notes/out.txt
+zelqa.trusted|perm.net = udp
+zelqa.trusted|perm.net = tcp
+zelqa.trusted|perm.device = 1af4:1001
+zelqa.trusted|perm.registry = echo
+zelqa.spinner|

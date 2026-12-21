@@ -1197,6 +1197,24 @@ pub fn revisions(path: &str) -> Vec<Revision> {
         .unwrap_or_default()
 }
 
+/// M20 T3: returns the stored bytes of the newest revision at or before `at`.
+pub fn revision_content(path: &str, at: u64) -> Result<Vec<u8>, u64> {
+    let guard = UNIX.lock();
+    let entry = guard
+        .history
+        .iter()
+        .find(|h| h.path == path)
+        .ok_or(ERR_NOT_FOUND)?;
+    let target = entry.timeline.at(at).ok_or(ERR_NOT_FOUND)?;
+    let index = entry
+        .timeline
+        .revisions()
+        .iter()
+        .position(|r| r.timestamp == target.timestamp)
+        .ok_or(ERR_NOT_FOUND)?;
+    entry.contents.get(index).cloned().ok_or(ERR_NOT_FOUND)
+}
+
 /// M20 T3: rolls `path` back to the newest revision at or before `at`. The old
 /// content is written back to the real filesystem and recorded as a new
 /// `rollback` revision. Returns `ERR_BUSY` when that revision is already the

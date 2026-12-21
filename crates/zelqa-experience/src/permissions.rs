@@ -92,6 +92,40 @@ impl AccessReport {
     }
 }
 
+/// The installed signed app packages and their manifest rights, read from the
+/// shared permission file that also signs the initrd packages.
+const INSTALLED: &str = include_str!("../../../assets/apps/permissions.txt");
+
+/// Builds the access report for the installed packages. Every declared right
+/// is granted by the package sandbox; undeclared paths are refused.
+pub fn installed_packages() -> AccessReport {
+    let mut report = AccessReport::new();
+    let mut names: Vec<&str> = Vec::new();
+    let mut entries: Vec<Vec<&str>> = Vec::new();
+    for line in INSTALLED.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (app, right) = line.split_once('|').unwrap_or((line, ""));
+        let index = match names.iter().position(|name| *name == app) {
+            Some(index) => index,
+            None => {
+                names.push(app);
+                entries.push(Vec::new());
+                names.len() - 1
+            }
+        };
+        if !right.is_empty() {
+            entries[index].push(right);
+        }
+    }
+    for (name, rights) in names.iter().zip(entries.iter()) {
+        let _ = report.add(name, rights, rights);
+    }
+    report
+}
+
 fn sorted_unique(rights: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = rights
         .iter()

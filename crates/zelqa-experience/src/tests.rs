@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use crate::backup::{BackupError, BackupManifest};
 use crate::clipboard::{Clipboard, MAX_ENTRIES};
 use crate::permissions::AccessReport;
-use crate::session::{Session, SessionError};
+use crate::session::{NoteRevision, Session, SessionError, SessionUi, WorkspaceState};
 use crate::timetravel::Timeline;
 use crate::undo::UndoStack;
 use crate::{checksum, hex_decode, hex_encode};
@@ -101,18 +101,61 @@ fn session_roundtrips_and_validates() {
     let mut session = Session::new();
     session.workspace_count = 3;
     session.current_workspace = 2;
+    session.workspaces = vec![
+        WorkspaceState {
+            open_apps: vec![0],
+            active_app: Some(0),
+        },
+        WorkspaceState::default(),
+        WorkspaceState {
+            open_apps: vec![1, 4, 7],
+            active_app: Some(4),
+        },
+    ];
     session.open_apps = vec![1, 4, 7];
     session.active_app = Some(4);
-    session.undo_depth = 12;
+    session.undo_entries = vec![String::from("snap-a"), String::from("snap-b")];
+    session.undo_depth = 2;
+    session.editor_text = String::from("Hei\nZelqa");
+    session.ui = SessionUi {
+        light_theme: true,
+        animations: false,
+        notifications: true,
+        settings_index: 2,
+        files_selected: 3,
+        image_index: 1,
+        calc_expr: String::from("12+30"),
+        calc_result: 42,
+    };
+    session.notes = vec![
+        NoteRevision {
+            timestamp: 1000,
+            label: String::from("første"),
+            content: String::from("utkast\n"),
+        },
+        NoteRevision {
+            timestamp: 2000,
+            label: String::from("andre"),
+            content: String::from("ferdig\nblåbær\n"),
+        },
+    ];
     assert!(session.clipboard.copy("blåbær"));
     assert!(session.clipboard.copy("rapport\nlinje 2"));
     assert!(session.clipboard.toggle_pin(1));
     let text = session.to_text();
+    assert!(text.starts_with("ZELQA-SESSION 2\n"));
     let restored = Session::from_text(&text).expect("roundtrip");
     assert_eq!(restored, session);
+    // A saved session keeps every workspace, the editor text, UI settings and
+    // the note revisions, not only the current workspace.
+    assert_eq!(restored.workspaces.len(), 3);
+    assert_eq!(restored.workspaces[0].open_apps, vec![0]);
+    assert_eq!(restored.editor_text, "Hei\nZelqa");
+    assert_eq!(restored.notes.len(), 2);
+    assert!(restored.ui.light_theme && !restored.ui.animations);
 
     // Unknown version, bad checksum, truncated body.
-    let other_version = text.replace("ZELQA-SESSION 1", "ZELQA-SESSION 9");
+    let other_version = text.replace("ZELQA-SESSION 2", "ZELQA-SESSION 9");
     assert_eq!(
         Session::from_text(&other_version),
         Err(SessionError::Checksum)
@@ -142,25 +185,31 @@ fn session_roundtrips_and_validates() {
     bad.workspace_count = 0;
     assert_eq!(bad.validate(), Err(SessionError::Range));
     let mut bad = Session::new();
+    bad.workspaces[0].open_apps = vec![0; 65];
     bad.open_apps = vec![0; 65];
     assert_eq!(bad.validate(), Err(SessionError::Range));
     let mut bad = Session::new();
     bad.undo_depth = 1001;
+    assert_eq!(bad.validate(), Err(SessionError::Range));
+    let mut bad = Session::new();
+    bad.workspace_count = 2;
     assert_eq!(bad.validate(), Err(SessionError::Range));
 }
 
 #[test]
 fn session_decoder_rejects_bad_lines_without_panicking() {
     let mut session = Session::new();
+    session.workspaces[0].open_apps = vec![2];
+    session.workspaces[0].active_app = Some(2);
     session.open_apps = vec![2];
     session.active_app = Some(2);
     let valid = session.to_text();
     let body = &valid[..valid.rfind("\nsum ").unwrap() + 1];
     let cases = [
-        "ZELQA-SESSION 1\nworkspaces 0 1\nwrong\n",
-        "ZELQA-SESSION 1\nworkspaces 0 1\napps 1 999 999\nundo 0\nclip 0\n",
-        "ZELQA-SESSION 1\nworkspaces 0 1\napps 0 none\nundo 0\nclip 1\nclip 0 5 6162\n",
-        "ZELQA-SESSION 1\nworkspaces 0 1\napps 0 none\nundo 0\nclip 1\nclip 2 1 00\n",
+        "ZELQA-SESSION 2\nworkspaces 0 1\nwrong\n",
+        "ZELQA-SESSION 2\nworkspaces 0 1\nws 1 999 999\nundo 0\nclip 0\n",
+        "ZELQA-SESSION 2\nworkspaces 0 1\nws 0 none\nundo 0\nclip 1\nclip 0 5 6162\n",
+        "ZELQA-SESSION 2\nworkspaces 0 1\nws 0 none\nundo 0\nclip 1\nclip 2 1 00\n",
     ];
     for case in cases {
         let mut text = String::from(case);
@@ -291,8 +340,22 @@ fn lcg(state: &mut u64) -> u64 {
 fn fuzz_session_and_backup_decoders() {
     let mut session = Session::new();
     session.workspace_count = 2;
+    session.workspaces = vec![
+        WorkspaceState {
+            open_apps: vec![0, 3],
+            active_app: Some(3),
+        },
+        WorkspaceState::default(),
+    ];
     session.open_apps = vec![0, 3];
     session.active_app = Some(3);
+    session.undo_entries = vec![String::from("snap")];
+    session.undo_depth = 1;
+    session.notes = vec![NoteRevision {
+        timestamp: 1000,
+        label: String::from("lagret"),
+        content: String::from("blåbær\n"),
+    }];
     assert!(session.clipboard.copy("blåbær"));
     let valid_session = session.to_text();
     let mut manifest = BackupManifest::new(42);

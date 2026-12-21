@@ -233,8 +233,31 @@ pub fn experience_timetravel() -> Result<(), &'static str> {
     {
         return Err("a repeated rollback must keep the old content and revision count");
     }
+    // M20 T3: feed the real VFS revisions into the desktop time-travel view and
+    // roll the note back through its UI to the oldest stored revision.
+    let mut loaded: Vec<(u64, String, String)> = Vec::new();
+    for revision in crate::unix::revisions(path) {
+        let bytes = crate::unix::revision_content(path, revision.timestamp)
+            .map_err(|_| "revision content missing")?;
+        let text = String::from_utf8(bytes).map_err(|_| "revision is not UTF-8")?;
+        loaded.push((revision.timestamp, revision.label, text));
+    }
+    let mut d = Desktop::new();
+    if !d.load_note_revisions(&loaded) {
+        return Err("the desktop refused the VFS revisions");
+    }
+    d.toggle_timetravel();
+    let _ = d.handle(Key::Up);
+    let _ = d.handle(Key::Up);
+    let _ = d.handle(Key::Enter);
+    if d.note_content() != "første versjon\n" {
+        return Err("desktop time travel did not restore the old VFS content");
+    }
+    if d.note_revisions().len() != 3 {
+        return Err("desktop time travel did not keep the VFS revisions");
+    }
     kprintln!(
-        "experience-timetravel: file {} revisions {} -> {} restored {} bytes",
+        "experience-timetravel: file {} revisions {} -> {} restored {} bytes desktop=ok",
         path,
         revisions.len(),
         after.len(),
@@ -305,25 +328,25 @@ fn permission_strings(pkg: &zelqa_package::Package<'_>) -> Vec<String> {
     let perms = &pkg.manifest.permissions;
     let mut out = Vec::new();
     for path in &perms.file_read {
-        out.push(format!("files.read:{path}"));
+        out.push(format!("perm.file.read = {path}"));
     }
     for path in &perms.file_write {
-        out.push(format!("files.write:{path}"));
+        out.push(format!("perm.file.write = {path}"));
     }
     if perms.udp {
-        out.push(String::from("net.udp"));
+        out.push(String::from("perm.net = udp"));
     }
     if perms.tcp {
-        out.push(String::from("net.tcp"));
+        out.push(String::from("perm.net = tcp"));
     }
     for (vendor, device) in &perms.devices {
-        out.push(format!("device:{vendor:04x}:{device:04x}"));
+        out.push(format!("perm.device = {vendor:04x}:{device:04x}"));
     }
     for name in &perms.registry {
-        out.push(format!("registry:{name}"));
+        out.push(format!("perm.registry = {name}"));
     }
     for name in &perms.gates {
-        out.push(format!("gate:{name}"));
+        out.push(format!("perm.gate = {name}"));
     }
     out
 }
@@ -348,18 +371,17 @@ pub fn experience_permissions() -> Result<(), &'static str> {
         }
     }
     let lines = report.lines();
-    let expected_lines = [
-        "app zelqa.limited: declared=files.read:/notes/public.txt,files.write:/notes/out.txt granted=files.read:/notes/public.txt,files.write:/notes/out.txt denied=- extra=-",
-        "app zelqa.trusted: declared=device:1af4:1001,net.tcp,net.udp,registry:echo granted=device:1af4:1001,net.tcp,net.udp,registry:echo denied=- extra=-",
-        "app zelqa.spinner: declared=- granted=- denied=- extra=-",
-    ];
-    if lines.len() != expected_lines.len() {
-        return Err("the access report does not list every signed package");
+    let expected_lines = zelqa_experience::permissions::installed_packages().lines();
+    if lines != expected_lines {
+        return Err("the access report differs from the shared installed-package rights");
     }
-    for (got, want) in lines.iter().zip(expected_lines.iter()) {
-        if got != want {
-            return Err("the access report differs from the signed manifests");
-        }
+    if lines.len() != 3
+        || zelqa_experience::permissions::installed_packages()
+            .apps()
+            .len()
+            != 3
+    {
+        return Err("the access report does not list the three installed packages");
     }
     let (_, limited) = crate::apps::find_app(&archive, "zelqa.limited")
         .map_err(|_| "limited package lookup failed")?;

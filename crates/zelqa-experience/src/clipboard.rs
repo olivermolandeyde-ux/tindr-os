@@ -129,4 +129,18 @@ impl Clipboard {
         clipboard.trim();
         clipboard
     }
+
+    /// Builds a history from `(text, pinned)` pairs in newest-first order.
+    /// Empty or oversized texts are skipped.
+    pub fn from_pairs(pairs: &[(&str, bool)]) -> Self {
+        let entries: Vec<ClipEntry> = pairs
+            .iter()
+            .filter(|(text, _)| !text.is_empty() && text.len() <= MAX_TEXT)
+            .map(|(text, pinned)| ClipEntry {
+                text: String::from(*text),
+                pinned: *pinned,
+            })
+            .collect();
+        Self::from_entries(entries)
+    }
 }

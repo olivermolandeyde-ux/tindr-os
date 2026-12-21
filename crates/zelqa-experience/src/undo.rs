@@ -78,4 +78,19 @@ impl UndoStack {
         self.undo.clear();
         self.redo.clear();
     }
+
+    /// The recorded undo snapshots, oldest first (used by saved sessions).
+    pub fn snapshots(&self) -> &[String] {
+        &self.undo
+    }
+
+    /// Replaces the undo history with saved `snapshots`; the redo branch is
+    /// cleared and the list is capped at `limit`.
+    pub fn restore(&mut self, snapshots: &[String]) {
+        self.undo.clear();
+        self.redo.clear();
+        for snapshot in snapshots {
+            self.record(snapshot);
+        }
+    }
 }

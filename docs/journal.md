@@ -2005,3 +2005,21 @@
   funksjonslisten (18 i `zelqa-desktop`); `cargo xtask check` = `check: OK`;
   `x86/arm experience` PASS. Neste: M20 T10 (full suite, rapport, vurdering,
   tagg `m20`).
+
+## 2026-12-21 M20 T10 rettinger etter uavhengig vurdering runde 1
+- Runde 1 ga T3=3, T4=4, T6=3, T7=3, T8=4 og T10=4. Etter rettingene:
+  skrivebordet laster ekte VFS-revisjoner (`load_note_revisions` +
+  `unix::revision_content`) og ruller tilbake gjennom «Tid»-overlegget i
+  `experience_timetravel`; `term_input` inngår i angre-snapshotet (ti felt);
+  øktformatet er «ZELQA-SESSION 2» med alle arbeidsflater, utklipp,
+  angre-snapshots, editorinnhold, UI-innstillinger og notatrevisjoner (falsk
+  `restored_undo_depth` fjernet; `experience_session` 684 byte);
+  `assets/apps/permissions.txt` er felles kilde for pakkesignering og
+  `installed_packages()` slik at tilgangsvisningen viser de virkelige
+  manifestrettighetene; backup koder utklipp som `pin heks` (flerlinjet og pin
+  bevares) og filrader kan hoppes over før gjenoppretting. Plan og rapport er
+  avgrenset ærlig (kjerneside-API uten nye syscalls, ingen automatisk
+  øktlagring, in-memory backup i skrivebordet). Gullbildet `experience.png`
+  begge ark er gjenskapt; `cargo test` (9/7/18), clippy, `cargo xtask check` =
+  `check: OK`, `x86/arm experience` og `x86/arm desktop` PASS. Neste: fersk
+  vurdering runde 2, ny full suite på endelig kode og tagg `m20`.
