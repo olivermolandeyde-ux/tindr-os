@@ -425,7 +425,7 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
         "access-app index=0 app zelqa.limited: declared=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt granted=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt denied=- extra=-"
     ));
     assert!(joined.contains(
-        "access-app index=1 app zelqa.trusted: declared=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo granted=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo denied=- extra=-"
+        "access-app index=1 app zelqa.trusted: declared=perm.device = 1af4:1001,perm.file.write = /system/config,perm.net = tcp,perm.net = udp,perm.registry = echo granted=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo denied=perm.file.write = /system/config extra=-"
     ));
     assert!(
         joined.contains(
@@ -747,7 +747,7 @@ fn access_view_lists_declared_granted_and_denied_rights() {
     let expected = [
         "access open=true apps=3 selected=0",
         "access-app index=0 app zelqa.limited: declared=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt granted=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt denied=- extra=-",
-        "access-app index=1 app zelqa.trusted: declared=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo granted=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo denied=- extra=-",
+        "access-app index=1 app zelqa.trusted: declared=perm.device = 1af4:1001,perm.file.write = /system/config,perm.net = tcp,perm.net = udp,perm.registry = echo granted=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo denied=perm.file.write = /system/config extra=-",
         "access-app index=2 app zelqa.spinner: declared=- granted=- denied=- extra=-",
     ];
     for line in expected {
@@ -870,6 +870,25 @@ fn session_roundtrips_workspaces_apps_and_clipboard() {
     assert!(d.session_open);
     assert_eq!(d.workspace().windows.len(), 1);
     let _ = d.handle(Key::Escape);
+}
+
+#[test]
+fn session_roundtrips_with_a_non_last_active_window() {
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Editor);
+    open_via_dock(&mut d, AppId::Files);
+    let first = d.workspace().windows[0].id;
+    d.workspace_mut().active = Some(first);
+    let text = d.to_session_text();
+    let restored = Desktop::restore_from_text(&text).expect("non-last active restores");
+    assert_eq!(restored.workspace().windows.len(), 2);
+    assert_eq!(restored.workspace().windows[0].app, AppId::Editor);
+    assert_eq!(restored.workspace().windows[1].app, AppId::Files);
+    assert_eq!(
+        restored.workspace().active,
+        Some(restored.workspace().windows[0].id)
+    );
+    assert_eq!(restored.to_session_text(), text);
 }
 
 #[test]

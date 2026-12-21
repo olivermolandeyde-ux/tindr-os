@@ -2023,3 +2023,16 @@
   begge ark er gjenskapt; `cargo test` (9/7/18), clippy, `cargo xtask check` =
   `check: OK`, `x86/arm experience` og `x86/arm desktop` PASS. Neste: fersk
   vurdering runde 2, ny full suite på endelig kode og tagg `m20`.
+
+## 2026-12-21 M20 T10 rettinger etter uavhengig vurdering runde 2
+- Runde 2 ga T3=4, T6=4, T7=4, T8=4 og T10=3. Rettet: øktgjenoppretting beholder
+  vindusrekkefølgen når aktivt vindu ikke er sist (ny test, 19 i
+  `zelqa-desktop`); `selected_revision_timestamp` + `unix::rollback_file` gjør
+  at skrivebordets valg ruller den ekte VFS-filen; `policy_allows` avslår
+  skriving under `/system` slik at `zelqa.trusted` viser avslått rettighet i
+  tilgangsvisningen (delt rettighetsfil, også `rerun-if-changed` i
+  `kernel/build.rs`); `experience_backup` lagrer manifest og kopier under
+  `/home/backup` i VFS og gjenoppretter fra lagret kopi (`stored=ok`). Død linje
+  `let _ = index;` fjernet; plan, rapport, journal og STATE oppdatert.
+  `cargo test` (9/7/19), clippy og `x86 experience` PASS. Neste: ny full suite
+  på endelig kode og fersk vurdering runde 3 før tagg `m20`.

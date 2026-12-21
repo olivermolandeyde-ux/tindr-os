@@ -96,12 +96,22 @@ impl AccessReport {
 /// shared permission file that also signs the initrd packages.
 const INSTALLED: &str = include_str!("../../../assets/apps/permissions.txt");
 
-/// Builds the access report for the installed packages. Every declared right
-/// is granted by the package sandbox; undeclared paths are refused.
+/// System paths are read-only for applications; a declared write rule that
+/// targets `/system` is denied by the sandbox policy.
+pub fn policy_allows(right: &str) -> bool {
+    match right.strip_prefix("perm.file.write = ") {
+        Some(path) => !(path == "/system" || path.starts_with("/system/")),
+        None => true,
+    }
+}
+
+/// Builds the access report for the installed packages: every declared right
+/// is granted unless the sandbox policy refuses it (writes under `/system`).
 pub fn installed_packages() -> AccessReport {
     let mut report = AccessReport::new();
     let mut names: Vec<&str> = Vec::new();
-    let mut entries: Vec<Vec<&str>> = Vec::new();
+    let mut declared: Vec<Vec<&str>> = Vec::new();
+    let mut granted: Vec<Vec<&str>> = Vec::new();
     for line in INSTALLED.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -112,16 +122,20 @@ pub fn installed_packages() -> AccessReport {
             Some(index) => index,
             None => {
                 names.push(app);
-                entries.push(Vec::new());
+                declared.push(Vec::new());
+                granted.push(Vec::new());
                 names.len() - 1
             }
         };
         if !right.is_empty() {
-            entries[index].push(right);
+            declared[index].push(right);
+            if policy_allows(right) {
+                granted[index].push(right);
+            }
         }
     }
-    for (name, rights) in names.iter().zip(entries.iter()) {
-        let _ = report.add(name, rights, rights);
+    for index in 0..names.len() {
+        let _ = report.add(names[index], &declared[index], &granted[index]);
     }
     report
 }

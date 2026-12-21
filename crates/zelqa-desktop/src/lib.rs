@@ -1064,7 +1064,6 @@ impl Desktop {
                     win.id
                 };
                 d.workspace_mut().active = Some(id);
-                d.bring_to_front(id);
             } else {
                 d.workspace_mut().active = None;
             }
@@ -1538,6 +1537,15 @@ impl Desktop {
         true
     }
 
+    /// Timestamp of the revision selected in the time-travel overlay, if any.
+    pub fn selected_revision_timestamp(&self) -> Option<u64> {
+        self.notes
+            .timeline
+            .revisions()
+            .get(self.timetravel_selected)
+            .map(|revision| revision.timestamp)
+    }
+
     /// Replaces the note history with revisions loaded from a real file store
     /// (for example the VFS revision log). Returns false when the entries are
     /// rejected; the existing history is kept in that case.
@@ -1591,10 +1599,9 @@ impl Desktop {
     /// Rolls notater.txt back to the selected revision: the editor buffer gets
     /// the old content and the rollback is recorded as a new revision.
     fn restore_note_revision(&mut self) {
-        let Some((index, content, label, was_newest)) = self.timetravel_target() else {
+        let Some((_index, content, label, was_newest)) = self.timetravel_target() else {
             return;
         };
-        let _ = index;
         if was_newest {
             self.timetravel_open = false;
             self.notify("Tidsreise", "Nyeste versjon er aktiv");

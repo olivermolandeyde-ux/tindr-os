@@ -248,13 +248,23 @@ pub fn experience_timetravel() -> Result<(), &'static str> {
     }
     d.toggle_timetravel();
     let _ = d.handle(Key::Up);
-    let _ = d.handle(Key::Up);
+    let target = d
+        .selected_revision_timestamp()
+        .ok_or("desktop time travel has no selected revision")?;
     let _ = d.handle(Key::Enter);
-    if d.note_content() != "første versjon\n" {
-        return Err("desktop time travel did not restore the old VFS content");
+    if d.note_content() != "andre versjon\n" {
+        return Err("desktop time travel did not restore the selected VFS content");
     }
-    if d.note_revisions().len() != 3 {
-        return Err("desktop time travel did not keep the VFS revisions");
+    if d.note_revisions().len() != 4 {
+        return Err("desktop time travel did not record the rollback");
+    }
+    // The revision chosen in the desktop drives the real VFS rollback.
+    crate::unix::rollback_file(path, target)
+        .map_err(|_| "VFS rollback of desktop target failed")?;
+    let rolled =
+        crate::unix::read_file_path(path).map_err(|_| "read after desktop rollback failed")?;
+    if rolled != "andre versjon\n".as_bytes() || d.note_content() != "andre versjon\n" {
+        return Err("the VFS file and the desktop disagree after the desktop rollback");
     }
     kprintln!(
         "experience-timetravel: file {} revisions {} -> {} restored {} bytes desktop=ok",
@@ -365,8 +375,13 @@ pub fn experience_permissions() -> Result<(), &'static str> {
     for name in &names {
         let (_, pkg) = crate::apps::find_app(&archive, name).map_err(|_| "app lookup failed")?;
         let rights = permission_strings(&pkg);
-        let refs: Vec<&str> = rights.iter().map(String::as_str).collect();
-        if !report.add(name, &refs, &refs) {
+        let declared: Vec<&str> = rights.iter().map(String::as_str).collect();
+        let granted: Vec<&str> = declared
+            .iter()
+            .copied()
+            .filter(|right| zelqa_experience::permissions::policy_allows(right))
+            .collect();
+        if !report.add(name, &declared, &granted) {
             return Err("empty app name in the access report");
         }
     }
@@ -435,24 +450,39 @@ pub fn experience_backup() -> Result<(), &'static str> {
     parsed
         .verify(&live)
         .map_err(|_| "fresh backup did not verify")?;
+    // T8: persist the manifest and backup copies in the user filesystem so a
+    // restart can restore from the stored backup instead of test memory.
+    crate::unix::mkdir_path("/home/backup").map_err(|_| "backup dir failed")?;
+    let stored_manifest = "/home/backup/manifest.zelqa";
+    crate::unix::write_file_path(stored_manifest, text.as_bytes())
+        .map_err(|_| "manifest write failed")?;
+    let stored_note = "/home/backup/notat.txt";
+    let stored_csv = "/home/backup/budsjett.csv";
+    crate::unix::write_file_path(stored_note, note).map_err(|_| "backup copy write failed")?;
+    crate::unix::write_file_path(stored_csv, csv).map_err(|_| "backup copy write failed")?;
+    drop(manifest);
+    drop(backed);
     // Tamper with the note on disk and prove the mismatch is detected.
     let tampered = "endret etter backup\n".as_bytes();
     crate::unix::write_file_path(note_path, tampered).map_err(|_| "tamper write failed")?;
+    let stored_text =
+        crate::unix::read_file_path(stored_manifest).map_err(|_| "stored manifest read failed")?;
+    let stored_parsed = BackupManifest::from_text(
+        core::str::from_utf8(&stored_text).map_err(|_| "stored manifest is not UTF-8")?,
+    )
+    .map_err(|_| "stored manifest did not parse")?;
     let mut changed: Vec<(String, Vec<u8>)> = Vec::new();
     for path in [note_path, csv_path] {
         let content = crate::unix::read_file_path(path).map_err(|_| "verify read failed")?;
         changed.push((String::from(path), content));
     }
     let changed_refs = backup_refs(&changed);
-    if parsed.verify(&changed_refs) != Err(BackupError::Mismatch) {
+    if stored_parsed.verify(&changed_refs) != Err(BackupError::Mismatch) {
         return Err("a changed user file was not detected as a mismatch");
     }
-    // Restore the backed-up bytes and prove the manifest verifies again.
-    let saved_note = backed
-        .iter()
-        .find(|(path, _)| path == note_path)
-        .map(|(_, content)| content.clone())
-        .ok_or("backup lost the note bytes")?;
+    // Restore from the stored backup copies in the VFS and verify again.
+    let saved_note =
+        crate::unix::read_file_path(stored_note).map_err(|_| "stored backup note read failed")?;
     crate::unix::write_file_path(note_path, &saved_note).map_err(|_| "restore write failed")?;
     let restored = crate::unix::read_file_path(note_path).map_err(|_| "restore read failed")?;
     if restored != note {
@@ -464,11 +494,11 @@ pub fn experience_backup() -> Result<(), &'static str> {
         after.push((String::from(path), content));
     }
     let after_refs = backup_refs(&after);
-    parsed
+    stored_parsed
         .verify(&after_refs)
         .map_err(|_| "restored files did not verify")?;
     // A corrupted manifest checksum is rejected.
-    let mut broken = text.into_bytes();
+    let mut broken = stored_text;
     if broken.len() >= 2 {
         let pos = broken.len() - 2;
         let digit = &mut broken[pos];
@@ -479,7 +509,7 @@ pub fn experience_backup() -> Result<(), &'static str> {
         return Err("a corrupted manifest checksum was accepted");
     }
     kprintln!(
-        "experience-backup: files {} manifest {} bytes verify=ok mismatch=detected restore=ok",
+        "experience-backup: files {} manifest {} bytes stored=ok verify=ok mismatch=detected restore=ok",
         parsed.files.len(),
         manifest_len
     );

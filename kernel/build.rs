@@ -300,6 +300,7 @@ fn main() {
         return;
     }
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../assets/apps/permissions.txt");
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf();
     let root = manifest.join("..");

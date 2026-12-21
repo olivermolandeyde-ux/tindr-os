@@ -8,4 +8,5 @@ zelqa.trusted|perm.net = udp
 zelqa.trusted|perm.net = tcp
 zelqa.trusted|perm.device = 1af4:1001
 zelqa.trusted|perm.registry = echo
+zelqa.trusted|perm.file.write = /system/config
 zelqa.spinner|
