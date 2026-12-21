@@ -1936,3 +1936,22 @@
   `zelqa-desktop`). Desktop-gullbildene er gjenskapt for «Klipp»-knappen;
   `cargo test -p zelqa-desktop` (14), clippy, `cargo xtask check`, `x86 desktop`
   og `arm desktop` PASS. Neste: M20 T6 (full øktgjenoppretting).
+
+## 2026-12-21 M20 T6 full øktgjenoppretting
+- Skrivebordet kan nå lagre og gjenopprette økten i det versjonerte
+  sjekksum-formatet fra `zelqa-experience::session`: arbeidsflater,
+  arbeidsflatens åpne apper, aktiv app, utklippshistorikk og angre-dybde.
+  `Desktop::to_session_text`, `Desktop::restore_from_text` og «Økt»-overlegg
+  med «Lagre økt»/«Gjenopprett» (tastatur og peker); gjenoppretting bygger et
+  rent skrivebord fra økten og beholder den lagrede økten. Ugyldig eller
+  avkortet økttekst avvises med dekoderens feil. Nye arbeidsflater er begrenset
+  til `MAX_WORKSPACES` slik at økten alltid er gyldig.
+- QEMU-bevis i `test=experience` (`checks::experience_session`): økten lagres
+  til `/home/session.zelqa` i ZelqaFS, leses tilbake fra disk som etter en
+  omstart, gjenoppbygges med `Desktop::restore_from_text` og sammenliknes
+  eksakt (`experience-session: file /home/session.zelqa 93 bytes, workspaces 2
+  apps 2 active Some(1) clipboard 1`). `experience` og `desktop` PASS på begge
+  arkitekturer; a11y-linjer `session`/`session-button`, nytt UI-skript og ny
+  host-test (15 i `zelqa-desktop`). Desktop-gullbildene er gjenskapt for
+  «Økt»-knappen; `cargo xtask check` = `check: OK`. Neste: M20 T7
+  (innsyn i app-tilganger).

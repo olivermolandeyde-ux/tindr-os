@@ -473,7 +473,7 @@ fn dispatch(bi: &BootInfo) -> ! {
             Err(why) => report("app-frame-bench", Err(why)),
         },
         Some("search-bench") => report("search-bench", checks::search_bench()),
-        Some("experience") => report("experience", checks::experience_timetravel()),
+        Some("experience") => report("experience", checks::experience()),
         Some("screen-log") => {
             // Run on a machine whose firmware describes no console UART (QEMU without a serial
             // port; on AArch64 a device tree without a console). The runner has no serial line

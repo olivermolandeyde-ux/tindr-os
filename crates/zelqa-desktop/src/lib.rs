@@ -17,6 +17,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_design::{Color, Palette, radius, type_scale as ts};
+use zelqa_experience::session::{Session, SessionError};
 use zelqa_experience::timetravel::{Revision, Timeline};
 use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, scale_for, system_fonts};
 pub use zelqa_ui::Key;
@@ -297,6 +298,10 @@ pub struct Desktop {
     clipboard: zelqa_experience::clipboard::Clipboard,
     pub clipboard_open: bool,
     clipboard_selected: usize,
+    restored_undo_depth: u32,
+    saved_session: Option<String>,
+    pub session_open: bool,
+    session_focus: usize,
     pub notifications: Vec<Notification>,
     animations: bool,
     notifications_enabled: bool,
@@ -422,6 +427,10 @@ impl Desktop {
             clipboard: zelqa_experience::clipboard::Clipboard::new(),
             clipboard_open: false,
             clipboard_selected: 0,
+            restored_undo_depth: 0,
+            saved_session: None,
+            session_open: false,
+            session_focus: 0,
             notifications: Vec::new(),
             animations: true,
             notifications_enabled: true,
@@ -474,6 +483,7 @@ impl Desktop {
         self.timetravel_open = false;
         self.history_open = false;
         self.clipboard_open = false;
+        self.session_open = false;
         if let Some(w) = self
             .workspace_mut()
             .windows
@@ -614,6 +624,10 @@ impl Desktop {
     }
 
     pub fn new_workspace(&mut self) {
+        // Saved sessions hold at most `MAX_WORKSPACES` workspaces.
+        if self.workspaces.len() >= zelqa_experience::session::MAX_WORKSPACES as usize {
+            return;
+        }
         let n = self.workspaces.len() + 1;
         self.workspaces.push(Workspace::new(format!("Arbeid {n}")));
         self.current = self.workspaces.len() - 1;
@@ -659,6 +673,137 @@ impl Desktop {
         center(clipboard_button_rect(self.viewport_w, self.k()))
     }
 
+    pub fn session_button_center(&self) -> (i32, i32) {
+        center(session_button_rect(self.viewport_w, self.k()))
+    }
+
+    /// Centre of the session overlay action button (0 save, 1 restore).
+    pub fn session_action_center(&self, slot: usize) -> Option<(i32, i32)> {
+        if slot > 1 {
+            return None;
+        }
+        Some(center(session_action_rect(self.viewport_w, self.k(), slot)))
+    }
+
+    /// Opens or closes the saved session overlay.
+    pub fn toggle_session(&mut self) {
+        self.session_open = !self.session_open;
+        self.palette_open = false;
+        self.search_open = false;
+        self.timetravel_open = false;
+        self.history_open = false;
+        self.clipboard_open = false;
+        self.session_focus = if self.saved_session.is_some() { 1 } else { 0 };
+    }
+
+    /// Captures the restorable desktop state (workspaces, open apps of the
+    /// current workspace, active app, clipboard and undo depth).
+    pub fn to_session(&self) -> Session {
+        let ws = self.workspace();
+        let open_apps: Vec<u8> = ws
+            .windows
+            .iter()
+            .filter_map(|w| AppId::ALL.iter().position(|a| *a == w.app).map(|i| i as u8))
+            .collect();
+        let active_app = ws
+            .active
+            .and_then(|id| ws.windows.iter().find(|w| w.id == id))
+            .and_then(|w| AppId::ALL.iter().position(|a| *a == w.app))
+            .map(|i| i as u8);
+        Session {
+            current_workspace: self.current as u32,
+            workspace_count: self.workspaces.len() as u32,
+            open_apps,
+            active_app,
+            clipboard: self.clipboard.clone(),
+            undo_depth: self
+                .restored_undo_depth
+                .saturating_add(self.undo_stack.undo_depth() as u32)
+                .min(1000),
+        }
+    }
+
+    /// Serializes the current desktop state to the saved-session text format.
+    pub fn to_session_text(&self) -> String {
+        self.to_session().to_text()
+    }
+
+    /// Rebuilds a desktop from a saved-session text. Invalid or truncated
+    /// sessions are rejected with the decoder's error.
+    pub fn restore_from_text(text: &str) -> Result<Desktop, SessionError> {
+        let session = Session::from_text(text)?;
+        Desktop::from_session(&session).ok_or(SessionError::Range)
+    }
+
+    fn from_session(session: &Session) -> Option<Desktop> {
+        session.validate().ok()?;
+        let workspace_count = session.workspace_count as usize;
+        let mut d = Desktop::new();
+        d.workspaces = (0..workspace_count)
+            .map(|i| {
+                Workspace::new(if i == 0 {
+                    String::from("Hoved")
+                } else {
+                    format!("Arbeid {}", i + 1)
+                })
+            })
+            .collect();
+        d.current = session.current_workspace as usize;
+        for app_index in &session.open_apps {
+            let app = *AppId::ALL.get(usize::from(*app_index))?;
+            d.open_app(app);
+        }
+        if let Some(active) = session.active_app {
+            let app = *AppId::ALL.get(usize::from(active))?;
+            let id = {
+                let ws = d.workspace_mut();
+                let win = ws.windows.iter_mut().find(|w| w.app == app)?;
+                win.minimized = false;
+                win.id
+            };
+            d.workspace_mut().active = Some(id);
+            d.bring_to_front(id);
+        } else {
+            d.workspace_mut().active = None;
+        }
+        d.clipboard = session.clipboard.clone();
+        d.restored_undo_depth = session.undo_depth;
+        Some(d)
+    }
+
+    /// Saves the current state as the in-memory session snapshot.
+    pub fn save_session(&mut self) -> bool {
+        self.saved_session = Some(self.to_session_text());
+        true
+    }
+
+    /// Restores the desktop from the in-memory session snapshot, keeping the
+    /// snapshot so it can be restored again.
+    fn restore_saved_session(&mut self) -> bool {
+        let Some(text) = self.saved_session.clone() else {
+            return false;
+        };
+        let Ok(session) = Session::from_text(&text) else {
+            return false;
+        };
+        let Some(restored) = Desktop::from_session(&session) else {
+            return false;
+        };
+        let saved = self.saved_session.clone();
+        *self = restored;
+        self.saved_session = saved;
+        self.session_open = false;
+        true
+    }
+
+    fn activate_session_focus(&mut self) {
+        if self.session_focus == 0 {
+            let _ = self.save_session();
+        } else {
+            let _ = self.restore_saved_session();
+        }
+    }
+
     /// Centre of the visible clipboard history row at `index`.
     pub fn clipboard_entry_center(&self, index: usize) -> Option<(i32, i32)> {
         if index >= self.clipboard.len() {
@@ -696,6 +841,7 @@ impl Desktop {
         self.search_open = false;
         self.timetravel_open = false;
         self.history_open = false;
+        self.session_open = false;
         self.clipboard_selected = 0;
     }
 
@@ -715,7 +861,7 @@ impl Desktop {
     }
 
     /// Copies the active app's text to the front of the clipboard history.
-    fn copy_active_to_clipboard(&mut self) -> bool {
+    pub fn copy_active_to_clipboard(&mut self) -> bool {
         let Some(text) = self.copy_source_text() else {
             return false;
         };
@@ -923,6 +1069,7 @@ impl Desktop {
         self.timetravel_open = false;
         self.history_open = false;
         self.clipboard_open = false;
+        self.session_open = false;
     }
 
     /// Opens or closes the shared undo/redo history overlay.
@@ -932,6 +1079,7 @@ impl Desktop {
         self.search_open = false;
         self.timetravel_open = false;
         self.clipboard_open = false;
+        self.session_open = false;
         self.history_focus = if self.undo_stack.can_undo() { 0 } else { 1 };
     }
 
@@ -1055,6 +1203,7 @@ impl Desktop {
         self.search_open = false;
         self.history_open = false;
         self.clipboard_open = false;
+        self.session_open = false;
         self.timetravel_selected = self.notes.timeline.len().saturating_sub(1);
     }
 
@@ -1111,6 +1260,7 @@ impl Desktop {
         self.timetravel_open = false;
         self.history_open = false;
         self.clipboard_open = false;
+        self.session_open = false;
         self.search_query.clear();
         self.search_selected = 0;
     }
@@ -1368,6 +1518,16 @@ impl Desktop {
     /// palette or clears a calculator entry; other keys go to the active app.
     pub fn handle(&mut self, key: Key) -> bool {
         self.input_events = self.input_events.saturating_add(1);
+        if self.session_open {
+            match key {
+                Key::Escape => self.session_open = false,
+                Key::Left => self.session_focus = 0,
+                Key::Right => self.session_focus = 1,
+                Key::Enter => self.activate_session_focus(),
+                _ => {}
+            }
+            return true;
+        }
         if self.clipboard_open {
             match key {
                 Key::Escape => self.clipboard_open = false,
@@ -1510,6 +1670,28 @@ impl Desktop {
         self.input_events = self.input_events.saturating_add(1);
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
+        if self.session_open {
+            for slot in 0..2 {
+                if inside(session_action_rect(w, k, slot), x, y) {
+                    self.session_focus = slot;
+                    self.activate_session_focus();
+                    return true;
+                }
+            }
+            if inside(session_panel_rect(w, k), x, y) {
+                return true;
+            }
+            if inside(session_button_rect(w, k), x, y) {
+                self.toggle_session();
+                return true;
+            }
+            self.session_open = false;
+            return true;
+        }
+        if inside(session_button_rect(w, k), x, y) {
+            self.toggle_session();
+            return true;
+        }
         if self.clipboard_open {
             let shown = self.clipboard.len();
             for i in 0..shown {
@@ -1785,6 +1967,25 @@ impl Desktop {
                 ));
             }
         }
+        if self.session_open {
+            let session = self.to_session();
+            let active = session
+                .active_app
+                .and_then(|i| AppId::ALL.get(usize::from(i)))
+                .map(|a| a.slug())
+                .unwrap_or("-");
+            let saved = self.saved_session.is_some();
+            out.push(format!(
+                "session open=true saved={saved} workspaces={} current={} apps={} active={active} clipboard={} undo={}",
+                session.workspace_count,
+                session.current_workspace,
+                session.open_apps.len(),
+                session.clipboard.len(),
+                session.undo_depth
+            ));
+            out.push(String::from("session-button action=save enabled=true"));
+            out.push(format!("session-button action=restore enabled={saved}"));
+        }
         if self.clipboard_open {
             let pinned = self
                 .clipboard
@@ -1992,6 +2193,30 @@ impl Desktop {
             (panel_h + 12 * k) / 2,
             style(ts::CAPTION, ts::WEIGHT_BOLD, k),
             p.text_muted,
+        );
+        let sess_btn = session_button_rect(w, k);
+        c.fill_round_rect(
+            sess_btn,
+            radius::SMALL as i32 * k,
+            if self.session_open {
+                p.accent
+            } else {
+                p.surface
+            },
+            255,
+        );
+        let sessw = text_w("Økt", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+        draw_text(
+            c,
+            "Økt",
+            sess_btn.x + (sess_btn.w - sessw) / 2,
+            (panel_h + 12 * k) / 2,
+            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+            if self.session_open {
+                p.on_accent
+            } else {
+                p.text
+            },
         );
         let clip_btn = clipboard_button_rect(w, k);
         c.fill_round_rect(
@@ -2354,6 +2579,62 @@ impl Desktop {
                     ry + 21 * k,
                     style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
                     p.text_muted,
+                );
+            }
+        }
+        // Saved session overlay.
+        if self.session_open {
+            let panel = session_panel_rect(w, k);
+            c.fill_round_rect(panel, radius::LARGE as i32 * k, p.surface_raised, 250);
+            draw_text(
+                c,
+                "Økt",
+                panel.x + 16 * k,
+                panel.y + 28 * k,
+                style(ts::BODY, ts::WEIGHT_BOLD, k),
+                p.text,
+            );
+            draw_text(
+                c,
+                if self.saved_session.is_some() {
+                    "Økt lagret"
+                } else {
+                    "Ingen lagret økt"
+                },
+                panel.x + 60 * k,
+                panel.y + 28 * k,
+                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
+                p.text_muted,
+            );
+            let labels = ["Lagre økt", "Gjenopprett"];
+            for (slot, label) in labels.iter().enumerate() {
+                let r = session_action_rect(w, k, slot);
+                let enabled = slot == 0 || self.saved_session.is_some();
+                let focused = self.session_focus == slot;
+                c.fill_round_rect(
+                    r,
+                    radius::SMALL as i32 * k,
+                    if enabled && focused {
+                        p.accent
+                    } else {
+                        p.surface
+                    },
+                    255,
+                );
+                let lw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+                draw_text(
+                    c,
+                    label,
+                    r.x + (r.w - lw) / 2,
+                    r.y + (r.h + 10 * k) / 2,
+                    style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+                    if !enabled {
+                        p.text_muted
+                    } else if focused {
+                        p.on_accent
+                    } else {
+                        p.text
+                    },
                 );
             }
         }
@@ -2878,6 +3159,27 @@ fn search_button_rect(w: i32, k: i32) -> Rect {
     let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
     let lb = layout_button_rect(w, k);
     Rect::new(lb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
+}
+
+fn session_button_rect(w: i32, k: i32) -> Rect {
+    let label = "Økt";
+    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
+    let cb = clipboard_button_rect(w, k);
+    Rect::new(cb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
+}
+
+fn session_panel_rect(w: i32, k: i32) -> Rect {
+    Rect::new((w - 400 * k) / 2, 90 * k, 400 * k, 118 * k)
+}
+
+fn session_action_rect(w: i32, k: i32, slot: usize) -> Rect {
+    let panel = session_panel_rect(w, k);
+    Rect::new(
+        panel.x + (16 + slot as i32 * 190) * k,
+        panel.y + 72 * k,
+        178 * k,
+        32 * k,
+    )
 }
 
 fn clipboard_button_rect(w: i32, k: i32) -> Rect {
@@ -3539,6 +3841,58 @@ pub fn script_report() -> Vec<String> {
         "clipboard pasted input=\"{pasted}\" last=\"{last}\""
     ));
     out.push(frame_line("clipboard", &d));
+
+    // Session restore: save two workspaces with apps and clipboard, change the
+    // state, restore from the saved session and compare.
+    let mut d = Desktop::new();
+    let (nx, ny) = d.new_workspace_button_center();
+    let _ = d.handle_pointer(nx, ny);
+    if let Some((x, y)) = d.workspace_button_center(0) {
+        let _ = d.handle_pointer(x, y);
+    }
+    open_via_dock(&mut d, AppId::Editor);
+    for ch in "notat".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let (kx, ky) = d.clipboard_button_center();
+    let _ = d.handle_pointer(kx, ky);
+    let (cx, cy) = d.clipboard_action_center(1).unwrap();
+    let _ = d.handle_pointer(cx, cy);
+    let _ = d.handle(Key::Escape);
+    open_via_dock(&mut d, AppId::Terminal);
+    let (ox, oy) = d.session_button_center();
+    let _ = d.handle_pointer(ox, oy);
+    let (sx, sy) = d.session_action_center(0).unwrap();
+    let _ = d.handle_pointer(sx, sy);
+    for line in d.a11y() {
+        if line.starts_with("session ") || line.starts_with("session-button ") {
+            out.push(line);
+        }
+    }
+    let _ = d.handle(Key::Escape);
+    open_via_dock(&mut d, AppId::Calculator);
+    if let Some((x, y)) = d.workspace_button_center(1) {
+        let _ = d.handle_pointer(x, y);
+    }
+    let (ox, oy) = d.session_button_center();
+    let _ = d.handle_pointer(ox, oy);
+    let (rx, ry) = d.session_action_center(1).unwrap();
+    let _ = d.handle_pointer(rx, ry);
+    out.push(format!(
+        "session restored {}",
+        d.a11y().first().cloned().unwrap_or_default()
+    ));
+    out.push(format!(
+        "session app {}",
+        d.a11y().last().cloned().unwrap_or_default()
+    ));
+    out.push(format!(
+        "session clipboard entries={} current=\"{}\" undo_depth={}",
+        d.clipboard_len(),
+        d.clipboard.current().unwrap_or(""),
+        d.to_session().undo_depth
+    ));
+    out.push(frame_line("session", &d));
 
     out
 }

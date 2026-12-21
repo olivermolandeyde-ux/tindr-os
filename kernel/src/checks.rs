@@ -4,9 +4,11 @@
 use crate::kprintln;
 use crate::phys::Identity;
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use zelqa_acpi::{Acpi, PhysMem};
 use zelqa_bootinfo::{BootInfo, PixelFormat, Range};
+use zelqa_desktop::{AppId, Desktop, Key};
 use zelqa_efi::memmap::{MemoryMap, kind};
 
 pub fn kernel_boot(
@@ -239,6 +241,70 @@ pub fn experience_timetravel() -> Result<(), &'static str> {
         content.len()
     );
     Ok(())
+}
+
+/// M20 T6: saves a desktop session to the real user filesystem, reads it
+/// back from disk as after a restart and proves the rebuilt desktop matches.
+pub fn experience_session() -> Result<(), &'static str> {
+    crate::unix::reset().map_err(|_| "unix reset failed")?;
+    let mut d = Desktop::new();
+    d.new_workspace();
+    let _ = d.switch_workspace(0);
+    d.open_app(AppId::Editor);
+    for ch in "økt".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    d.open_app(AppId::Terminal);
+    for ch in "ls".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    d.toggle_clipboard();
+    if !d.copy_active_to_clipboard() {
+        return Err("clipboard copy from the terminal failed");
+    }
+    let _ = d.handle(Key::Escape);
+    let text = d.to_session_text();
+    let path = "/home/session.zelqa";
+    crate::unix::write_file_path(path, text.as_bytes())
+        .map_err(|_| "session write to the user filesystem failed")?;
+    let stored = crate::unix::read_file_path(path)
+        .map_err(|_| "session read from the user filesystem failed")?;
+    let stored_text = String::from_utf8(stored).map_err(|_| "stored session is not UTF-8")?;
+    if stored_text != text {
+        return Err("session file on disk differs from the saved text");
+    }
+    drop(d);
+    let restored =
+        Desktop::restore_from_text(&stored_text).map_err(|_| "saved session does not restore")?;
+    if restored.to_session_text() != text {
+        return Err("restored desktop session differs from the saved one");
+    }
+    let session = restored.to_session();
+    if session.workspace_count != 2
+        || session.current_workspace != 0
+        || session.open_apps.len() != 2
+        || session.active_app != Some(1)
+        || session.clipboard.len() != 1
+        || session.clipboard.current() != Some("ls")
+    {
+        return Err("restored session fields do not match the saved desktop");
+    }
+    kprintln!(
+        "experience-session: file {} {} bytes, workspaces {} apps {} active {:?} clipboard {}",
+        path,
+        stored_text.len(),
+        session.workspace_count,
+        session.open_apps.len(),
+        session.active_app,
+        session.clipboard.len()
+    );
+    Ok(())
+}
+
+/// M20 experience checks that run inside the kernel before the UI scripts.
+pub fn experience() -> Result<(), &'static str> {
+    experience_timetravel()?;
+    experience_session()
 }
 
 pub fn search_bench() -> Result<(), &'static str> {

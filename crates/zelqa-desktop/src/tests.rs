@@ -347,7 +347,7 @@ fn notifications_and_settings_gate_notifications_and_theme() {
 #[test]
 fn script_report_uses_real_input_and_has_per_app_frames() {
     let report = script_report();
-    assert_eq!(report.len(), 62);
+    assert_eq!(report.len(), 69);
     assert_eq!(report, script_report());
     let joined = report.join("\n");
     assert!(joined.contains("files app app=files selected=1 count=6 name=\"Bilder\""));
@@ -410,6 +410,16 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     assert!(joined.contains("clipboard-entry index=0 pinned=true text=\"blåbær\""));
     assert!(joined.contains("clipboard-button action=clear enabled=false"));
     assert!(joined.contains("clipboard pasted input=\"ekko blåbær\" last=\"blåbær\""));
+    assert!(joined.contains(
+        "session open=true saved=true workspaces=2 current=0 apps=2 active=terminal clipboard=1 undo=5"
+    ));
+    assert!(joined.contains("session-button action=save enabled=true"));
+    assert!(joined.contains("session-button action=restore enabled=true"));
+    assert!(joined.contains(
+        "session restored desktop theme=dark workspace=Hoved of=2 layout=floating active=terminal palette=false notifications=0"
+    ));
+    assert!(joined.contains("session app app app=terminal lines=0 input=\"\" last=\"\""));
+    assert!(joined.contains("session clipboard entries=1 current=\"notat\" undo_depth=5"));
     for name in [
         "files",
         "terminal",
@@ -425,6 +435,7 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
         "timetravel",
         "history",
         "clipboard",
+        "session",
     ] {
         let prefix = format!("{name} frame=");
         let line = report
@@ -519,6 +530,87 @@ fn demo_desktop_a11y_and_render_are_deterministic() {
     let mut c = Canvas::new(&mut buf, w2 as u32, h2 as u32).unwrap();
     floating.render(&mut c);
     assert!(buf.iter().any(|&p| p != buf[0]));
+}
+
+#[test]
+fn session_roundtrips_workspaces_apps_and_clipboard() {
+    let mut d = Desktop::new();
+    d.new_workspace();
+    d.switch_workspace(0);
+    open_via_dock(&mut d, AppId::Editor);
+    for ch in "notat".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    d.toggle_clipboard();
+    let (cx, cy) = d.clipboard_action_center(1).unwrap();
+    assert!(d.handle_pointer(cx, cy));
+    let _ = d.handle(Key::Escape);
+    open_via_dock(&mut d, AppId::Terminal);
+    let text = d.to_session_text();
+    assert!(text.starts_with("ZELQA-SESSION 1\n"));
+    let restored = Desktop::restore_from_text(&text).expect("session restores");
+    assert_eq!(restored.workspaces.len(), 2);
+    assert_eq!(restored.current, 0);
+    assert_eq!(restored.workspaces[1].name, "Arbeid 2");
+    assert_eq!(restored.workspace().windows.len(), 2);
+    assert_eq!(restored.workspace().windows[0].app, AppId::Editor);
+    assert_eq!(restored.workspace().windows[1].app, AppId::Terminal);
+    assert_eq!(
+        restored.workspace().active,
+        Some(restored.workspace().windows[1].id)
+    );
+    assert_eq!(restored.clipboard_len(), 1);
+    assert_eq!(restored.clipboard.current(), Some("notat"));
+    assert_eq!(restored.to_session().undo_depth, 5);
+    assert_eq!(restored.to_session_text(), text);
+    // Editing after a restore adds to the undo hint and re-saves stably.
+    let mut changed = Desktop::restore_from_text(&text).unwrap();
+    open_via_dock(&mut changed, AppId::Settings);
+    let _ = changed.handle(Key::Enter);
+    assert_eq!(changed.to_session().undo_depth, 6);
+    // Invalid texts and inconsistent sessions are rejected.
+    assert!(Desktop::restore_from_text("").is_err());
+    assert!(Desktop::restore_from_text(&text[..text.len() / 2]).is_err());
+    let mut bad = Session::new();
+    bad.active_app = Some(4);
+    assert!(Desktop::restore_from_text(&bad.to_text()).is_err());
+
+    // The session overlay saves and restores through the UI.
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Files);
+    let (sx, sy) = d.session_button_center();
+    assert!(d.handle_pointer(sx, sy));
+    assert!(d.session_open);
+    let lines = d.a11y();
+    assert!(lines.iter().any(|l| l
+        == "session open=true saved=false workspaces=1 current=0 apps=1 active=files clipboard=0 undo=0"));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "session-button action=restore enabled=false")
+    );
+    let (save_x, save_y) = d.session_action_center(0).unwrap();
+    assert!(d.handle_pointer(save_x, save_y));
+    assert!(d.a11y().iter().any(|l| l.contains("saved=true")));
+    let _ = d.handle(Key::Escape);
+    open_via_dock(&mut d, AppId::Calculator);
+    d.new_workspace();
+    d.toggle_session();
+    let (rx, ry) = d.session_action_center(1).unwrap();
+    assert!(d.handle_pointer(rx, ry));
+    assert!(!d.session_open);
+    assert_eq!(d.workspaces.len(), 1);
+    assert_eq!(d.workspace().windows.len(), 1);
+    assert_eq!(d.workspace().windows[0].app, AppId::Files);
+    assert!(d.session_action_center(2).is_none());
+    // A broken saved snapshot is rejected and leaves the desktop unchanged.
+    d.toggle_session();
+    d.saved_session = Some(String::from("ZELQA-SESSION 1\n"));
+    let (rx, ry) = d.session_action_center(1).unwrap();
+    assert!(d.handle_pointer(rx, ry));
+    assert!(d.session_open);
+    assert_eq!(d.workspace().windows.len(), 1);
+    let _ = d.handle(Key::Escape);
 }
 
 #[test]
@@ -980,6 +1072,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
                 let _ = d.redo();
             }
             19 => d.toggle_clipboard(),
+            20 => d.toggle_session(),
             12..=14 => {
                 let x = (rnd() % 1300) as i32;
                 let y = (rnd() % 850) as i32;
@@ -1021,6 +1114,16 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         } else {
             assert!(d.clipboard_selected < d.clipboard.len());
         }
+        assert!(d.to_session().validate().is_ok());
+        assert!(d.session_focus <= 1);
+        assert!(
+            !(d.session_open
+                && (d.palette_open
+                    || d.search_open
+                    || d.timetravel_open
+                    || d.history_open
+                    || d.clipboard_open))
+        );
         if let Some(s) = d.system_stats {
             assert!(s.cpu_pct <= 100);
             assert!(s.ram_mb <= s.ram_total_mb);
