@@ -772,9 +772,11 @@ name = "zelqa-desktop"
 version = "0.0.1"
 dependencies = [
  "zelqa-design",
+ "zelqa-experience",
  "zelqa-font",
  "zelqa-gfx",
  "zelqa-png",
+ "zelqa-search",
  "zelqa-ui",
 ]
 

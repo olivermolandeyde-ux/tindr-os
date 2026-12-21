@@ -347,7 +347,7 @@ fn notifications_and_settings_gate_notifications_and_theme() {
 #[test]
 fn script_report_uses_real_input_and_has_per_app_frames() {
     let report = script_report();
-    assert_eq!(report.len(), 26);
+    assert_eq!(report.len(), 35);
     assert_eq!(report, script_report());
     let joined = report.join("\n");
     assert!(joined.contains("files app app=files selected=1 count=6 name=\"Bilder\""));
@@ -377,6 +377,15 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
         "palette desktop theme=dark workspace=Hoved of=1 layout=floating active=calculator palette=false notifications=1"
     ));
     assert!(joined.contains("palette notifications=1 title=Kommandopalett"));
+    assert!(joined.contains("search search query=\"fj\" selected=0 matches=2 shown=2"));
+    assert!(joined.contains("search search-item index=0 path=\"/Bilder/Fjell.png\" rank=prefix"));
+    assert!(joined.contains("search search-item index=1 path=\"/Bilder/Fjord.png\" rank=prefix"));
+    assert!(joined.contains("search opened=/Bilder/Fjord.png app=images image=Fjord"));
+    assert!(joined.contains("search exact opened=/Bilder/Skog.png app=images image=Skog"));
+    assert!(joined.contains("search empty enter_open=true open=false"));
+    assert!(joined.contains(
+        "search folder app app=files selected=0 count=6 name=\"Dokumenter\" kind=\"mappe\" opened=/Dokumenter"
+    ));
     for name in [
         "files",
         "terminal",
@@ -387,6 +396,8 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
         "settings",
         "wm",
         "palette",
+        "search",
+        "search-folder",
     ] {
         let prefix = format!("{name} frame=");
         let line = report
@@ -484,6 +495,120 @@ fn demo_desktop_a11y_and_render_are_deterministic() {
 }
 
 #[test]
+fn system_search_ranks_navigates_and_opens_items() {
+    let mut d = Desktop::new();
+    let (sx, sy) = d.search_button_center();
+    assert!(d.handle_pointer(sx, sy));
+    assert!(d.search_open);
+    assert!(!d.palette_open);
+    assert!(d.search_item_center(0).is_none());
+    let summary = |d: &Desktop| {
+        d.a11y()
+            .into_iter()
+            .find(|l| l.starts_with("search "))
+            .unwrap()
+    };
+    assert!(summary(&d).contains("query=\"\" selected=0 matches=0 shown=0"));
+    // Prefix hits are case-insensitive and ranked before substrings.
+    for ch in "FJ".chars() {
+        assert!(d.handle(Key::Char(ch)));
+    }
+    let items: alloc::vec::Vec<String> = d
+        .a11y()
+        .into_iter()
+        .filter(|l| l.starts_with("search-item "))
+        .collect();
+    assert_eq!(items.len(), 2);
+    assert!(items[0].contains("index=0 path=\"/Bilder/Fjell.png\" rank=prefix"));
+    assert!(items[1].contains("index=1 path=\"/Bilder/Fjord.png\" rank=prefix"));
+    assert!(d.search_item_center(2).is_none());
+    // Navigation wraps around the result list.
+    assert!(d.handle(Key::Down));
+    assert!(d.handle(Key::Down));
+    assert!(summary(&d).contains("selected=0"));
+    assert!(d.handle(Key::Up));
+    assert!(summary(&d).contains("selected=1"));
+    // Backspace edits the query and resets the selection.
+    assert!(d.handle(Key::Backspace));
+    assert!(summary(&d).contains("query=\"F\" selected=0"));
+    for ch in "il".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    // "Fil" matches nothing in the real desktop entries.
+    assert!(summary(&d).contains("matches=0 shown=0"));
+    assert_eq!(
+        d.a11y()
+            .iter()
+            .filter(|l| l.starts_with("search-item "))
+            .count(),
+        0
+    );
+    let _ = d.handle(Key::Escape);
+    assert!(!d.search_open);
+
+    // Exact and substring ranks for one query pair.
+    d.toggle_search();
+    for ch in "notater.txt".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l.contains("path=\"/notater.txt\" rank=exact"))
+    );
+    an_open_search(&mut d, "tater");
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l.contains("path=\"/notater.txt\" rank=substring"))
+    );
+    // Opening a text file through pointer input uses the Files app row.
+    let (hx, hy) = d.search_item_center(0).unwrap();
+    assert!(d.handle_pointer(hx, hy));
+    assert!(!d.search_open);
+    assert_eq!(d.search_last_opened(), Some("/notater.txt"));
+    assert_eq!(d.workspace().windows[0].app, AppId::Files);
+    assert_eq!(d.files_selected, 3);
+    assert_eq!(d.notifications.last().unwrap().body, "Åpnet notater.txt");
+    // The palette and search overlay are mutually exclusive; a click outside
+    // the search panel closes it.
+    d.toggle_search();
+    let (px, py) = d.palette_button_center();
+    assert!(d.handle_pointer(px, py));
+    assert!(d.palette_open);
+    assert!(!d.search_open);
+    let (sx, sy) = d.search_button_center();
+    assert!(d.handle_pointer(sx, sy));
+    assert!(d.search_open);
+    assert!(!d.palette_open);
+    assert!(d.handle_pointer(4, 4));
+    assert!(!d.search_open);
+    // An image scene opens with the matching image index.
+    d.toggle_search();
+    for ch in "skog.png".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l.contains("path=\"/Bilder/Skog.png\" rank=exact"))
+    );
+    let _ = d.handle(Key::Enter);
+    assert_eq!(d.image_index, 2);
+    assert_eq!(d.workspace().windows.last().unwrap().app, AppId::Images);
+}
+
+fn an_open_search(d: &mut Desktop, query: &str) {
+    if !d.search_open {
+        d.toggle_search();
+    }
+    d.search_query.clear();
+    for ch in query.chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+}
+
+#[test]
 fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
     let mut d = Desktop::new();
     let mut seed = 0x9e37_79b9u32;
@@ -509,7 +634,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         Key::Backspace,
     ];
     for _ in 0..4000 {
-        match rnd() % 20 {
+        match rnd() % 22 {
             0 => d.open_app(AppId::ALL[(rnd() as usize) % AppId::ALL.len()]),
             1 => d.toggle_palette(),
             2 => d.toggle_tiling(),
@@ -527,7 +652,13 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
             9 => {
                 let _ = d.submit_system_stats(SystemStats::new(rnd() % 140, rnd() % 3000, 2048));
             }
-            10..=12 => {
+            10 => d.toggle_search(),
+            11 => {
+                if let Some((x, y)) = d.search_item_center((rnd() as usize) % 10) {
+                    let _ = d.handle_pointer(x, y);
+                }
+            }
+            12..=14 => {
                 let x = (rnd() % 1300) as i32;
                 let y = (rnd() % 850) as i32;
                 let _ = d.handle_pointer(x, y);
@@ -550,6 +681,8 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         assert!(d.settings_index < SETTINGS_ROWS.len());
         assert!(d.term_history_pos <= d.term_history.len());
         assert!(d.viewport_w > 0 && d.viewport_h > 0);
+        assert!(!(d.palette_open && d.search_open));
+        assert!(d.search_selected < d.search_results().len().max(1));
         if let Some(s) = d.system_stats {
             assert!(s.cpu_pct <= 100);
             assert!(s.ram_mb <= s.ram_total_mb);

@@ -177,6 +177,22 @@ const FILES: [FileEntry; 6] = [
 ];
 
 const IMAGE_NAMES: [&str; 3] = ["Fjord", "Fjell", "Skog"];
+
+/// Real desktop paths indexed for the system search overlay: the files shown in
+/// Files and the image scenes shown in Images.
+const SEARCH_PATHS: [&str; 9] = [
+    "/Dokumenter",
+    "/Bilder",
+    "/Prosjekter",
+    "/notater.txt",
+    "/budsjett.csv",
+    "/logo.png",
+    "/Bilder/Fjord.png",
+    "/Bilder/Fjell.png",
+    "/Bilder/Skog.png",
+];
+/// Maximum number of search hits shown in the overlay at once.
+const SEARCH_MAX: usize = 8;
 const IMAGE_PNGS: [&[u8]; 3] = [
     include_bytes!("../../../assets/png/zelqa-fjord.png"),
     include_bytes!("../../../assets/png/zelqa-fjell.png"),
@@ -217,6 +233,11 @@ pub struct Desktop {
     pub palette_open: bool,
     pub palette_query: String,
     palette_index: usize,
+    search_index: zelqa_search::Index,
+    pub search_open: bool,
+    pub search_query: String,
+    search_selected: usize,
+    search_last_opened: Option<String>,
     pub notifications: Vec<Notification>,
     animations: bool,
     notifications_enabled: bool,
@@ -319,6 +340,18 @@ impl Desktop {
             palette_open: false,
             palette_query: String::new(),
             palette_index: 0,
+            search_index: {
+                let mut index = zelqa_search::Index::new();
+                for path in SEARCH_PATHS {
+                    index.insert(path);
+                }
+                index.build();
+                index
+            },
+            search_open: false,
+            search_query: String::new(),
+            search_selected: 0,
+            search_last_opened: None,
             notifications: Vec::new(),
             animations: true,
             notifications_enabled: true,
@@ -367,6 +400,7 @@ impl Desktop {
 
     pub fn open_app(&mut self, app: AppId) {
         self.palette_open = false;
+        self.search_open = false;
         if let Some(w) = self
             .workspace_mut()
             .windows
@@ -536,6 +570,24 @@ impl Desktop {
         center(palette_button_rect(self.viewport_w, self.k()))
     }
 
+    pub fn search_button_center(&self) -> (i32, i32) {
+        center(search_button_rect(self.viewport_w, self.k()))
+    }
+
+    /// Centre of the visible search hit at `index`.
+    pub fn search_item_center(&self, index: usize) -> Option<(i32, i32)> {
+        let shown = self.search_results().len();
+        if index >= shown {
+            return None;
+        }
+        Some(center(search_item_rect(self.viewport_w, self.k(), index)))
+    }
+
+    /// Path of the most recent search hit that was opened, if any.
+    pub fn search_last_opened(&self) -> Option<&str> {
+        self.search_last_opened.as_deref()
+    }
+
     pub fn layout_button_center(&self) -> (i32, i32) {
         center(layout_button_rect(self.viewport_w, self.k()))
     }
@@ -605,6 +657,55 @@ impl Desktop {
         self.palette_open = !self.palette_open;
         self.palette_query.clear();
         self.palette_index = 0;
+        self.search_open = false;
+    }
+
+    /// Opens or closes the system search overlay.
+    pub fn toggle_search(&mut self) {
+        self.search_open = !self.search_open;
+        self.palette_open = false;
+        self.search_query.clear();
+        self.search_selected = 0;
+    }
+
+    fn search_results(&self) -> Vec<zelqa_search::Hit<'_>> {
+        let mut out = Vec::new();
+        let _ = self
+            .search_index
+            .query(&self.search_query, SEARCH_MAX, &mut out);
+        out
+    }
+
+    fn open_search_selected(&mut self) {
+        let results = self.search_results();
+        if results.is_empty() {
+            return;
+        }
+        let idx = self.search_selected.min(results.len() - 1);
+        let path = String::from(results[idx].path);
+        self.open_search_path(&path);
+    }
+
+    /// Opens a search hit in the app that owns it: Files for folders and root
+    /// files, Images for the image scenes under `/Bilder`.
+    fn open_search_path(&mut self, path: &str) {
+        let name = zelqa_search::file_name(path);
+        if let Some(pos) = FILES.iter().position(|f| f.name == name) {
+            self.open_app(AppId::Files);
+            self.files_selected = pos;
+        } else if let Some(stem) = name.strip_suffix(".png")
+            && let Some(pos) = IMAGE_NAMES.iter().position(|n| *n == stem)
+        {
+            self.open_app(AppId::Images);
+            self.image_index = pos;
+        } else {
+            self.open_app(AppId::Files);
+        }
+        self.search_last_opened = Some(String::from(path));
+        self.search_open = false;
+        self.search_query.clear();
+        self.search_selected = 0;
+        self.notify("Systemsøk", &format!("Åpnet {name}"));
     }
 
     fn palette_matches(&self) -> Vec<AppId> {
@@ -801,6 +902,34 @@ impl Desktop {
     /// palette or clears a calculator entry; other keys go to the active app.
     pub fn handle(&mut self, key: Key) -> bool {
         self.input_events = self.input_events.saturating_add(1);
+        if self.search_open {
+            match key {
+                Key::Escape => self.search_open = false,
+                Key::Down => {
+                    let n = self.search_results().len();
+                    if n > 0 {
+                        self.search_selected = (self.search_selected + 1) % n;
+                    }
+                }
+                Key::Up => {
+                    let n = self.search_results().len();
+                    if n > 0 {
+                        self.search_selected = (self.search_selected + n - 1) % n;
+                    }
+                }
+                Key::Enter => self.open_search_selected(),
+                Key::Backspace => {
+                    self.search_query.pop();
+                    self.search_selected = 0;
+                }
+                Key::Char(c) if !c.is_control() && self.search_query.len() < 64 => {
+                    self.search_query.push(c);
+                    self.search_selected = 0;
+                }
+                _ => {}
+            }
+            return true;
+        }
         if self.palette_open {
             match key {
                 Key::Escape => self.palette_open = false,
@@ -855,6 +984,33 @@ impl Desktop {
         self.input_events = self.input_events.saturating_add(1);
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
+        if self.search_open {
+            let shown = self.search_results().len();
+            for i in 0..shown {
+                if inside(search_item_rect(w, k, i), x, y) {
+                    self.search_selected = i;
+                    self.open_search_selected();
+                    return true;
+                }
+            }
+            if inside(search_panel_rect(w, k, shown), x, y) {
+                return true;
+            }
+            if inside(search_button_rect(w, k), x, y) {
+                self.toggle_search();
+                return true;
+            }
+            if inside(palette_button_rect(w, k), x, y) {
+                self.toggle_palette();
+                return true;
+            }
+            self.search_open = false;
+            return true;
+        }
+        if inside(search_button_rect(w, k), x, y) {
+            self.toggle_search();
+            return true;
+        }
         if self.palette_open {
             let pw = 420 * k;
             let px0 = (w - pw) / 2;
@@ -996,6 +1152,26 @@ impl Desktop {
                 ));
             }
         }
+        if self.search_open {
+            let mut results = Vec::new();
+            let total = self
+                .search_index
+                .query(&self.search_query, SEARCH_MAX, &mut results);
+            out.push(format!(
+                "search query=\"{}\" selected={} matches={} shown={}",
+                self.search_query,
+                self.search_selected,
+                total,
+                results.len()
+            ));
+            for (i, hit) in results.iter().enumerate() {
+                out.push(format!(
+                    "search-item index={i} path=\"{}\" rank={}",
+                    hit.path,
+                    rank_name(hit.rank)
+                ));
+            }
+        }
         for n in &self.notifications {
             out.push(format!(
                 "notification title=\"{}\" body=\"{}\"",
@@ -1134,6 +1310,30 @@ impl Desktop {
             (panel_h + 12 * k) / 2,
             style(ts::CAPTION, ts::WEIGHT_BOLD, k),
             p.text_muted,
+        );
+        let search_btn = search_button_rect(w, k);
+        c.fill_round_rect(
+            search_btn,
+            radius::SMALL as i32 * k,
+            if self.search_open {
+                p.accent
+            } else {
+                p.surface
+            },
+            255,
+        );
+        let sw = text_w("Søk", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+        draw_text(
+            c,
+            "Søk",
+            search_btn.x + (search_btn.w - sw) / 2,
+            (panel_h + 12 * k) / 2,
+            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+            if self.search_open {
+                p.on_accent
+            } else {
+                p.text
+            },
         );
         let layout_btn = layout_button_rect(w, k);
         let tiling = matches!(self.workspace().layout, LayoutMode::Tiling);
@@ -1325,6 +1525,81 @@ impl Desktop {
                     ry + 21 * k,
                     style(ts::BODY, ts::WEIGHT_REGULAR, k),
                     p.text,
+                );
+            }
+        }
+        // System search overlay.
+        if self.search_open {
+            let mut results = Vec::new();
+            let _ = self
+                .search_index
+                .query(&self.search_query, SEARCH_MAX, &mut results);
+            let pw = 440 * k;
+            let px0 = (w - pw) / 2;
+            let py0 = 90 * k;
+            let ph = (86 + results.len().max(1) as i32 * 34) * k;
+            c.fill_round_rect(
+                Rect::new(px0, py0, pw, ph),
+                radius::LARGE as i32 * k,
+                p.surface_raised,
+                250,
+            );
+            c.fill_round_rect(
+                Rect::new(px0 + 12 * k, py0 + 12 * k, pw - 24 * k, 34 * k),
+                radius::SMALL as i32 * k,
+                p.surface,
+                255,
+            );
+            let q = if self.search_query.is_empty() {
+                "Søk etter filer…"
+            } else {
+                self.search_query.as_str()
+            };
+            draw_text(
+                c,
+                q,
+                px0 + 22 * k,
+                py0 + 35 * k,
+                style(ts::BODY, ts::WEIGHT_REGULAR, k),
+                p.text_muted,
+            );
+            if results.is_empty() {
+                draw_text(
+                    c,
+                    "Ingen treff",
+                    px0 + 24 * k,
+                    py0 + (58 + 21) * k,
+                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
+                    p.text_muted,
+                );
+            }
+            for (i, hit) in results.iter().enumerate() {
+                let ry = py0 + (58 + i as i32 * 34) * k;
+                if i == self.search_selected.min(results.len() - 1) {
+                    c.fill_round_rect(
+                        Rect::new(px0 + 10 * k, ry, pw - 20 * k, 30 * k),
+                        radius::SMALL as i32 * k,
+                        p.accent,
+                        64,
+                    );
+                }
+                draw_text(
+                    c,
+                    hit.path,
+                    px0 + 24 * k,
+                    ry + 21 * k,
+                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
+                    p.text,
+                );
+                let tag = rank_label_ui(hit.rank);
+                let tw = text_w(tag, style(ts::CAPTION, ts::WEIGHT_REGULAR, k));
+                draw_text(
+                    c,
+                    tag,
+                    px0 + pw - 24 * k - tw,
+                    ry + 21 * k,
+                    style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
+                    p.text_muted,
                 );
             }
         }
@@ -1636,6 +1911,43 @@ fn center(r: Rect) -> (i32, i32) {
 
 fn panel_h(k: i32) -> i32 {
     36 * k
+}
+
+fn search_button_rect(w: i32, k: i32) -> Rect {
+    let label = "Søk";
+    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
+    let lb = layout_button_rect(w, k);
+    Rect::new(lb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
+}
+
+fn search_panel_rect(w: i32, k: i32, shown: usize) -> Rect {
+    let pw = 440 * k;
+    let px0 = (w - pw) / 2;
+    let py0 = 90 * k;
+    let ph = (86 + shown.max(1) as i32 * 34) * k;
+    Rect::new(px0, py0, pw, ph)
+}
+
+fn search_item_rect(w: i32, k: i32, index: usize) -> Rect {
+    let panel = search_panel_rect(w, k, index + 1);
+    let ry = panel.y + (58 + index as i32 * 34) * k;
+    Rect::new(panel.x + 10 * k, ry, panel.w - 20 * k, 30 * k)
+}
+
+fn rank_name(rank: u8) -> &'static str {
+    match rank {
+        zelqa_search::RANK_EXACT => "exact",
+        zelqa_search::RANK_PREFIX => "prefix",
+        _ => "substring",
+    }
+}
+
+fn rank_label_ui(rank: u8) -> &'static str {
+    match rank {
+        zelqa_search::RANK_EXACT => "eksakt",
+        zelqa_search::RANK_PREFIX => "prefiks",
+        _ => "delstreng",
+    }
 }
 
 fn palette_button_rect(w: i32, k: i32) -> Rect {
@@ -1989,6 +2301,79 @@ pub fn script_report() -> Vec<String> {
             .unwrap_or("")
     ));
     out.push(frame_line("palette", &d));
+
+    // System search: open from the panel, rank prefix hits, navigate, open.
+    let mut d = Desktop::new();
+    let (sx, sy) = d.search_button_center();
+    let _ = d.handle_pointer(sx, sy);
+    for ch in "fj".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    for line in d.a11y() {
+        if line.starts_with("search ") || line.starts_with("search-item ") {
+            out.push(format!("search {line}"));
+        }
+    }
+    let _ = d.handle(Key::Down);
+    let _ = d.handle(Key::Enter);
+    let active_app = d
+        .workspace()
+        .windows
+        .iter()
+        .find(|w| Some(w.id) == d.workspace().active)
+        .map(|w| w.app.slug())
+        .unwrap_or("-");
+    out.push(format!(
+        "search opened={} app={active_app} image={}",
+        d.search_last_opened().unwrap_or("-"),
+        IMAGE_NAMES[d.image_index]
+    ));
+    out.push(frame_line("search", &d));
+
+    // System search: exact hit opened with a pointer click, no-match Enter and
+    // Escape, then a folder opened through Enter.
+    let mut d = Desktop::new();
+    d.toggle_search();
+    for ch in "skog.png".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    if let Some((hx, hy)) = d.search_item_center(0) {
+        let _ = d.handle_pointer(hx, hy);
+    }
+    let exact_app = d
+        .workspace()
+        .windows
+        .iter()
+        .find(|w| Some(w.id) == d.workspace().active)
+        .map(|w| w.app.slug())
+        .unwrap_or("-");
+    out.push(format!(
+        "search exact opened={} app={exact_app} image={}",
+        d.search_last_opened().unwrap_or("-"),
+        IMAGE_NAMES[d.image_index]
+    ));
+    d.toggle_search();
+    for ch in "zzz".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let _ = d.handle(Key::Enter);
+    let still_open = d.search_open;
+    let _ = d.handle(Key::Escape);
+    out.push(format!(
+        "search empty enter_open={still_open} open={}",
+        d.search_open
+    ));
+    d.toggle_search();
+    for ch in "dok".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let _ = d.handle(Key::Enter);
+    let folder_line = d.a11y().last().cloned().unwrap_or_default();
+    out.push(format!(
+        "search folder {folder_line} opened={}",
+        d.search_last_opened().unwrap_or("-")
+    ));
+    out.push(frame_line("search-folder", &d));
 
     out
 }

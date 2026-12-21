@@ -1860,3 +1860,19 @@
   antall treff.
 - `cargo test -p zelqa-experience -p zelqa-search` (9 + 7 host-tester) og
   clippy `-D warnings` grønne. Neste: M20 T2 (søkeoverlegg i skrivebordet).
+
+## 2026-12-21 M20 T2 systemsøk i skrivebordet
+- `crates/zelqa-desktop` bruker `zelqa_search::Index::query` i et søkeoverlegg.
+  Panelet har fått en «Søk»-knapp; overlegget viser treff rangert som eksakt,
+  prefiks og delstreng med tastaturnavigasjon (pil opp/ned med vikling, Enter,
+  Escape, Backspace) og pekeråpning av treff. Treff åpnes i appen som eier
+  filen: mapper og rotfiler i Filer (riktig rad valgt), bildescenene under
+  `/Bilder` i Bilder (riktig bildeindeks). Overlegget og kommandopaletten er
+  gjensidig utelukkende, og a11y rapporterer `search`/`search-item`-linjer.
+- `script_report` har fått to nye skript (tastatur med prefikstreff og
+  pekeråpning av eksakt treff, tomt treff med Enter/Escape og mappeåpning);
+  `search`/`search-folder` rammesjekksummer sammenliknes mellom vert og gjest.
+- `cargo test -p zelqa-desktop -p zelqa-search` (11 + 7 tester), clippy og
+  `cargo xtask check` grønne. Desktop-gullbildene for begge arkitekturer er
+  gjenskapt fordi panelknappen er ny; `x86 desktop` og `arm desktop` PASS.
+  Neste: M20 T3 (tidsreise for filer).

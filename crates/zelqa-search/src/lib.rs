@@ -18,14 +18,14 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 /// One indexed file: the full path and the lower-cased file name used as key.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Entry {
     key: Box<[u8]>,
     path: Box<str>,
 }
 
 /// A searchable set of file paths.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Index {
     entries: Vec<Entry>,
     sorted: bool,
