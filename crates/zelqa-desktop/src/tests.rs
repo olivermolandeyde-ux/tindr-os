@@ -347,7 +347,7 @@ fn notifications_and_settings_gate_notifications_and_theme() {
 #[test]
 fn script_report_uses_real_input_and_has_per_app_frames() {
     let report = script_report();
-    assert_eq!(report.len(), 50);
+    assert_eq!(report.len(), 62);
     assert_eq!(report, script_report());
     let joined = report.join("\n");
     assert!(joined.contains("files app app=files selected=1 count=6 name=\"Bilder\""));
@@ -403,6 +403,13 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     assert!(joined.contains("history undo undo=4 redo=1 theme=dark settings=0 editor=ab"));
     assert!(joined.contains("history undo2 undo=3 redo=2 files=1"));
     assert!(joined.contains("history redo undo=4 redo=1 files=2"));
+    assert!(joined.contains("clipboard open=true selected=0 entries=1 pinned=0"));
+    assert!(joined.contains("clipboard-entry index=0 pinned=false text=\"blåbær\""));
+    assert!(joined.contains("clipboard-button action=clear enabled=true"));
+    assert!(joined.contains("clipboard open=true selected=0 entries=1 pinned=1"));
+    assert!(joined.contains("clipboard-entry index=0 pinned=true text=\"blåbær\""));
+    assert!(joined.contains("clipboard-button action=clear enabled=false"));
+    assert!(joined.contains("clipboard pasted input=\"ekko blåbær\" last=\"blåbær\""));
     for name in [
         "files",
         "terminal",
@@ -417,6 +424,7 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
         "search-folder",
         "timetravel",
         "history",
+        "clipboard",
     ] {
         let prefix = format!("{name} frame=");
         let line = report
@@ -511,6 +519,102 @@ fn demo_desktop_a11y_and_render_are_deterministic() {
     let mut c = Canvas::new(&mut buf, w2 as u32, h2 as u32).unwrap();
     floating.render(&mut c);
     assert!(buf.iter().any(|&p| p != buf[0]));
+}
+
+#[test]
+fn clipboard_history_copies_pastes_pins_and_clears_across_apps() {
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Editor);
+    for ch in "Hei".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    d.toggle_clipboard();
+    assert!(d.clipboard_open);
+    let lines = d.a11y();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "clipboard open=true selected=0 entries=0 pinned=0")
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "clipboard-button action=paste enabled=false")
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "clipboard-button action=copy enabled=true")
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|l| l == "clipboard-button action=clear enabled=false")
+    );
+    assert!(d.clipboard_entry_center(0).is_none());
+    assert!(d.clipboard_action_center(3).is_none());
+    // Copy from the active editor with the overlay button.
+    let (cx, cy) = d.clipboard_action_center(1).unwrap();
+    assert!(d.handle_pointer(cx, cy));
+    assert_eq!(d.clipboard_len(), 1);
+    assert_eq!(d.clipboard.current(), Some("Hei"));
+    // Enter pastes into the active editor and records an undo step.
+    let undo_before = d.undo_depth();
+    assert!(d.handle(Key::Enter));
+    assert_eq!(d.editor_text, "HeiHei");
+    assert_eq!(d.undo_depth(), undo_before + 1);
+    assert!(d.undo());
+    assert_eq!(d.editor_text, "Hei");
+    // Copying the same text again keeps one deduplicated entry.
+    let (cx, cy) = d.clipboard_action_center(1).unwrap();
+    assert!(d.handle_pointer(cx, cy));
+    assert_eq!(d.clipboard_len(), 1);
+    // Pin and copy from the terminal, then clear unpinned entries.
+    let _ = d.handle(Key::Escape);
+    open_via_dock(&mut d, AppId::Terminal);
+    for ch in "ls".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    d.toggle_clipboard();
+    let _ = d.handle(Key::Space);
+    let (cx, cy) = d.clipboard_action_center(1).unwrap();
+    assert!(d.handle_pointer(cx, cy));
+    assert_eq!(d.clipboard_len(), 2);
+    assert_eq!(d.clipboard.current(), Some("ls"));
+    assert!(d.clipboard.entries()[1].pinned);
+    let (tx, ty) = d.clipboard_action_center(2).unwrap();
+    assert!(d.handle_pointer(tx, ty));
+    assert_eq!(d.clipboard_len(), 1);
+    assert_eq!(d.clipboard.current(), Some("Hei"));
+    // A pointer click on the pinned row pastes it into the terminal input.
+    let (ex, ey) = d.clipboard_entry_center(0).unwrap();
+    assert!(d.handle_pointer(ex, ey));
+    assert_eq!(d.term_input, "lsHei");
+    // Overlays are mutually exclusive and a click outside closes the panel.
+    let _ = d.handle(Key::Escape);
+    d.toggle_clipboard();
+    assert!(d.clipboard_open);
+    let (px, py) = d.palette_button_center();
+    assert!(d.handle_pointer(px, py));
+    assert!(!d.clipboard_open && !d.palette_open);
+    d.toggle_palette();
+    d.toggle_clipboard();
+    assert!(d.clipboard_open && !d.palette_open);
+    let (sx, sy) = d.search_button_center();
+    assert!(d.handle_pointer(sx, sy));
+    assert!(!d.clipboard_open);
+    d.toggle_search();
+    assert!(d.handle_pointer(4, 4));
+    assert!(!d.search_open);
+    // An app without copyable text cannot copy; an empty history cannot paste.
+    let mut e = Desktop::new();
+    open_via_dock(&mut e, AppId::Monitor);
+    e.toggle_clipboard();
+    let (cx, cy) = e.clipboard_action_center(1).unwrap();
+    assert!(e.handle_pointer(cx, cy));
+    assert_eq!(e.clipboard_len(), 0);
+    assert!(!e.paste_clipboard_selected());
+    let _ = e.handle(Key::Escape);
 }
 
 #[test]
@@ -875,6 +979,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
             18 => {
                 let _ = d.redo();
             }
+            19 => d.toggle_clipboard(),
             12..=14 => {
                 let x = (rnd() % 1300) as i32;
                 let y = (rnd() % 850) as i32;
@@ -907,6 +1012,15 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         assert!(d.history_focus <= 1);
         assert_eq!(d.undo_snapshot().split('|').count(), 9);
         assert!(!(d.history_open && (d.palette_open || d.search_open || d.timetravel_open)));
+        assert!(
+            !(d.clipboard_open
+                && (d.palette_open || d.search_open || d.timetravel_open || d.history_open))
+        );
+        if d.clipboard.is_empty() {
+            assert_eq!(d.clipboard_selected, 0);
+        } else {
+            assert!(d.clipboard_selected < d.clipboard.len());
+        }
         if let Some(s) = d.system_stats {
             assert!(s.cpu_pct <= 100);
             assert!(s.ram_mb <= s.ram_total_mb);

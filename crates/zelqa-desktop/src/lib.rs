@@ -294,6 +294,9 @@ pub struct Desktop {
     pub history_open: bool,
     history_focus: usize,
     history_last_action: String,
+    clipboard: zelqa_experience::clipboard::Clipboard,
+    pub clipboard_open: bool,
+    clipboard_selected: usize,
     pub notifications: Vec<Notification>,
     animations: bool,
     notifications_enabled: bool,
@@ -416,6 +419,9 @@ impl Desktop {
             history_open: false,
             history_focus: 0,
             history_last_action: String::new(),
+            clipboard: zelqa_experience::clipboard::Clipboard::new(),
+            clipboard_open: false,
+            clipboard_selected: 0,
             notifications: Vec::new(),
             animations: true,
             notifications_enabled: true,
@@ -467,6 +473,7 @@ impl Desktop {
         self.search_open = false;
         self.timetravel_open = false;
         self.history_open = false;
+        self.clipboard_open = false;
         if let Some(w) = self
             .workspace_mut()
             .windows
@@ -648,6 +655,147 @@ impl Desktop {
         center(history_button_rect(self.viewport_w, self.k()))
     }
 
+    pub fn clipboard_button_center(&self) -> (i32, i32) {
+        center(clipboard_button_rect(self.viewport_w, self.k()))
+    }
+
+    /// Centre of the visible clipboard history row at `index`.
+    pub fn clipboard_entry_center(&self, index: usize) -> Option<(i32, i32)> {
+        if index >= self.clipboard.len() {
+            return None;
+        }
+        Some(center(clipboard_entry_rect(
+            self.viewport_w,
+            self.k(),
+            index,
+        )))
+    }
+
+    /// Centre of the clipboard overlay action button (0 paste, 1 copy, 2 clear).
+    pub fn clipboard_action_center(&self, slot: usize) -> Option<(i32, i32)> {
+        if slot > 2 {
+            return None;
+        }
+        Some(center(clipboard_action_rect(
+            self.viewport_w,
+            self.k(),
+            self.clipboard.len(),
+            slot,
+        )))
+    }
+
+    /// Number of clipboard history entries.
+    pub fn clipboard_len(&self) -> usize {
+        self.clipboard.len()
+    }
+
+    /// Opens or closes the clipboard history overlay.
+    pub fn toggle_clipboard(&mut self) {
+        self.clipboard_open = !self.clipboard_open;
+        self.palette_open = false;
+        self.search_open = false;
+        self.timetravel_open = false;
+        self.history_open = false;
+        self.clipboard_selected = 0;
+    }
+
+    /// Text the active app would copy into the shared clipboard.
+    fn copy_source_text(&self) -> Option<String> {
+        let id = self.workspace().active?;
+        let app = self.workspace().windows.iter().find(|w| w.id == id)?.app;
+        let text = match app {
+            AppId::Editor => self.editor_text.clone(),
+            AppId::Terminal => self.term_input.clone(),
+            AppId::Calculator => self.calc_expr.clone(),
+            AppId::Files => String::from(FILES[self.files_selected].name),
+            AppId::Images => String::from(IMAGE_NAMES[self.image_index]),
+            _ => String::new(),
+        };
+        if text.is_empty() { None } else { Some(text) }
+    }
+
+    /// Copies the active app's text to the front of the clipboard history.
+    fn copy_active_to_clipboard(&mut self) -> bool {
+        let Some(text) = self.copy_source_text() else {
+            return false;
+        };
+        self.clipboard.copy(&text)
+    }
+
+    /// Pastes the selected clipboard entry into the active text surface and
+    /// moves the entry to the front. Returns true when text was inserted.
+    fn paste_clipboard_selected(&mut self) -> bool {
+        if self.clipboard.is_empty() {
+            return false;
+        }
+        let index = self
+            .clipboard_selected
+            .min(self.clipboard.len().saturating_sub(1));
+        let Some(text) = self.clipboard.select(index) else {
+            return false;
+        };
+        self.clipboard_selected = 0;
+        let Some(id) = self.workspace().active else {
+            return false;
+        };
+        let Some(app) = self
+            .workspace()
+            .windows
+            .iter()
+            .find(|w| w.id == id)
+            .map(|w| w.app)
+        else {
+            return false;
+        };
+        let before = self.undo_snapshot();
+        let pasted = match app {
+            AppId::Editor => {
+                let mut inserted = false;
+                for ch in text.chars() {
+                    if self.editor_text.len() + ch.len_utf8() > 512 {
+                        break;
+                    }
+                    self.editor_text.push(ch);
+                    inserted = true;
+                }
+                inserted
+            }
+            AppId::Terminal => {
+                let mut inserted = false;
+                for ch in text.chars() {
+                    if ch.is_control() {
+                        continue;
+                    }
+                    if self.term_input.len() + ch.len_utf8() > 64 {
+                        break;
+                    }
+                    self.term_input.push(ch);
+                    inserted = true;
+                }
+                inserted
+            }
+            AppId::Calculator => {
+                let mut inserted = false;
+                for ch in text.chars() {
+                    if self.calc_expr.len() >= 32 {
+                        break;
+                    }
+                    if matches!(ch, '0'..='9' | '+' | '-' | '*') {
+                        self.calc_expr.push(ch);
+                        inserted = true;
+                    }
+                }
+                inserted
+            }
+            _ => false,
+        };
+        if pasted && self.undo_snapshot() != before {
+            self.undo_stack.record(&before);
+            self.history_last_action = String::from("clipboard");
+        }
+        pasted
+    }
+
     /// Centre of the history overlay action button (0 undo, 1 redo).
     pub fn history_action_center(&self, slot: usize) -> Option<(i32, i32)> {
         if slot > 1 {
@@ -774,6 +922,7 @@ impl Desktop {
         self.search_open = false;
         self.timetravel_open = false;
         self.history_open = false;
+        self.clipboard_open = false;
     }
 
     /// Opens or closes the shared undo/redo history overlay.
@@ -782,6 +931,7 @@ impl Desktop {
         self.palette_open = false;
         self.search_open = false;
         self.timetravel_open = false;
+        self.clipboard_open = false;
         self.history_focus = if self.undo_stack.can_undo() { 0 } else { 1 };
     }
 
@@ -904,6 +1054,7 @@ impl Desktop {
         self.palette_open = false;
         self.search_open = false;
         self.history_open = false;
+        self.clipboard_open = false;
         self.timetravel_selected = self.notes.timeline.len().saturating_sub(1);
     }
 
@@ -959,6 +1110,7 @@ impl Desktop {
         self.palette_open = false;
         self.timetravel_open = false;
         self.history_open = false;
+        self.clipboard_open = false;
         self.search_query.clear();
         self.search_selected = 0;
     }
@@ -1216,6 +1368,36 @@ impl Desktop {
     /// palette or clears a calculator entry; other keys go to the active app.
     pub fn handle(&mut self, key: Key) -> bool {
         self.input_events = self.input_events.saturating_add(1);
+        if self.clipboard_open {
+            match key {
+                Key::Escape => self.clipboard_open = false,
+                Key::Down => {
+                    let n = self.clipboard.len();
+                    if n > 0 {
+                        self.clipboard_selected = (self.clipboard_selected + 1) % n;
+                    }
+                }
+                Key::Up => {
+                    let n = self.clipboard.len();
+                    if n > 0 {
+                        self.clipboard_selected = (self.clipboard_selected + n - 1) % n;
+                    }
+                }
+                Key::Space => {
+                    if !self.clipboard.is_empty() {
+                        let index = self
+                            .clipboard_selected
+                            .min(self.clipboard.len().saturating_sub(1));
+                        let _ = self.clipboard.toggle_pin(index);
+                    }
+                }
+                Key::Enter => {
+                    let _ = self.paste_clipboard_selected();
+                }
+                _ => {}
+            }
+            return true;
+        }
         if self.history_open {
             match key {
                 Key::Escape => self.history_open = false,
@@ -1328,6 +1510,48 @@ impl Desktop {
         self.input_events = self.input_events.saturating_add(1);
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
+        if self.clipboard_open {
+            let shown = self.clipboard.len();
+            for i in 0..shown {
+                if inside(clipboard_entry_rect(w, k, i), x, y) {
+                    self.clipboard_selected = i;
+                    let _ = self.paste_clipboard_selected();
+                    return true;
+                }
+            }
+            for slot in 0..3 {
+                if inside(clipboard_action_rect(w, k, shown, slot), x, y) {
+                    match slot {
+                        0 => {
+                            let _ = self.paste_clipboard_selected();
+                        }
+                        1 => {
+                            let _ = self.copy_active_to_clipboard();
+                        }
+                        _ => {
+                            self.clipboard.clear_unpinned();
+                            self.clipboard_selected = self
+                                .clipboard_selected
+                                .min(self.clipboard.len().saturating_sub(1));
+                        }
+                    }
+                    return true;
+                }
+            }
+            if inside(clipboard_panel_rect(w, k, shown), x, y) {
+                return true;
+            }
+            if inside(clipboard_button_rect(w, k), x, y) {
+                self.toggle_clipboard();
+                return true;
+            }
+            self.clipboard_open = false;
+            return true;
+        }
+        if inside(clipboard_button_rect(w, k), x, y) {
+            self.toggle_clipboard();
+            return true;
+        }
         if self.history_open {
             for slot in 0..2 {
                 if inside(history_action_rect(w, k, slot), x, y) {
@@ -1561,6 +1785,37 @@ impl Desktop {
                 ));
             }
         }
+        if self.clipboard_open {
+            let pinned = self
+                .clipboard
+                .entries()
+                .iter()
+                .filter(|entry| entry.pinned)
+                .count();
+            out.push(format!(
+                "clipboard open=true selected={} entries={} pinned={}",
+                self.clipboard_selected,
+                self.clipboard.len(),
+                pinned
+            ));
+            for (i, entry) in self.clipboard.entries().iter().enumerate() {
+                out.push(format!(
+                    "clipboard-entry index={i} pinned={} text=\"{}\"",
+                    entry.pinned,
+                    entry.text.replace('\n', "\\n")
+                ));
+            }
+            let can_clear = self.clipboard.entries().iter().any(|entry| !entry.pinned);
+            out.push(format!(
+                "clipboard-button action=paste enabled={}",
+                !self.clipboard.is_empty()
+            ));
+            out.push(format!(
+                "clipboard-button action=copy enabled={}",
+                self.copy_source_text().is_some()
+            ));
+            out.push(format!("clipboard-button action=clear enabled={can_clear}"));
+        }
         if self.history_open {
             out.push(format!(
                 "history open=true undo={} redo={} focus={} last=\"{}\"",
@@ -1737,6 +1992,30 @@ impl Desktop {
             (panel_h + 12 * k) / 2,
             style(ts::CAPTION, ts::WEIGHT_BOLD, k),
             p.text_muted,
+        );
+        let clip_btn = clipboard_button_rect(w, k);
+        c.fill_round_rect(
+            clip_btn,
+            radius::SMALL as i32 * k,
+            if self.clipboard_open {
+                p.accent
+            } else {
+                p.surface
+            },
+            255,
+        );
+        let clipw = text_w("Klipp", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+        draw_text(
+            c,
+            "Klipp",
+            clip_btn.x + (clip_btn.w - clipw) / 2,
+            (panel_h + 12 * k) / 2,
+            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+            if self.clipboard_open {
+                p.on_accent
+            } else {
+                p.text
+            },
         );
         let hist_btn = history_button_rect(w, k);
         c.fill_round_rect(
@@ -2075,6 +2354,82 @@ impl Desktop {
                     ry + 21 * k,
                     style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
                     p.text_muted,
+                );
+            }
+        }
+        // Clipboard history overlay.
+        if self.clipboard_open {
+            let rows = self.clipboard.len();
+            let panel = clipboard_panel_rect(w, k, rows);
+            c.fill_round_rect(panel, radius::LARGE as i32 * k, p.surface_raised, 250);
+            draw_text(
+                c,
+                "Utklipp",
+                panel.x + 16 * k,
+                panel.y + 28 * k,
+                style(ts::BODY, ts::WEIGHT_BOLD, k),
+                p.text,
+            );
+            draw_text(
+                c,
+                "Mellomrom: pin · Enter: lim inn",
+                panel.x + 110 * k,
+                panel.y + 28 * k,
+                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
+                p.text_muted,
+            );
+            if rows == 0 {
+                draw_text(
+                    c,
+                    "Tom utklippshistorikk",
+                    panel.x + 24 * k,
+                    panel.y + 58 * k + 21 * k,
+                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
+                    p.text_muted,
+                );
+            }
+            for (i, entry) in self.clipboard.entries().iter().enumerate() {
+                let r = clipboard_entry_rect(w, k, i);
+                if i == self.clipboard_selected.min(rows - 1) {
+                    c.fill_round_rect(r, radius::SMALL as i32 * k, p.accent, 64);
+                }
+                let preview: String = entry.text.replace('\n', " ").chars().take(40).collect();
+                let text = if entry.pinned {
+                    format!("* {preview}")
+                } else {
+                    preview
+                };
+                draw_text(
+                    c,
+                    &text,
+                    r.x + 14 * k,
+                    r.y + 20 * k,
+                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
+                    p.text,
+                );
+            }
+            let labels = ["Lim inn", "Kopier", "Tøm"];
+            for (slot, label) in labels.iter().enumerate() {
+                let r = clipboard_action_rect(w, k, rows, slot);
+                let enabled = match slot {
+                    0 => !self.clipboard.is_empty(),
+                    1 => self.copy_source_text().is_some(),
+                    _ => self.clipboard.entries().iter().any(|entry| !entry.pinned),
+                };
+                c.fill_round_rect(
+                    r,
+                    radius::SMALL as i32 * k,
+                    if enabled { p.accent } else { p.surface },
+                    220,
+                );
+                let lw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+                draw_text(
+                    c,
+                    label,
+                    r.x + (r.w - lw) / 2,
+                    r.y + (r.h + 10 * k) / 2,
+                    style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+                    if enabled { p.on_accent } else { p.text_muted },
                 );
             }
         }
@@ -2523,6 +2878,39 @@ fn search_button_rect(w: i32, k: i32) -> Rect {
     let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
     let lb = layout_button_rect(w, k);
     Rect::new(lb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
+}
+
+fn clipboard_button_rect(w: i32, k: i32) -> Rect {
+    let label = "Klipp";
+    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
+    let hb = history_button_rect(w, k);
+    Rect::new(hb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
+}
+
+fn clipboard_panel_rect(w: i32, k: i32, rows: usize) -> Rect {
+    let pw = 464 * k;
+    Rect::new(
+        (w - pw) / 2,
+        90 * k,
+        pw,
+        (102 + 34 * rows.max(1) as i32) * k,
+    )
+}
+
+fn clipboard_entry_rect(w: i32, k: i32, index: usize) -> Rect {
+    let panel = clipboard_panel_rect(w, k, index + 1);
+    let ry = panel.y + (58 + index as i32 * 34) * k;
+    Rect::new(panel.x + 10 * k, ry, panel.w - 20 * k, 30 * k)
+}
+
+fn clipboard_action_rect(w: i32, k: i32, rows: usize, slot: usize) -> Rect {
+    let panel = clipboard_panel_rect(w, k, rows);
+    Rect::new(
+        panel.x + (12 + slot as i32 * 150) * k,
+        panel.y + (58 + 34 * rows.max(1) as i32 + 6) * k,
+        140 * k,
+        30 * k,
+    )
 }
 
 fn history_button_rect(w: i32, k: i32) -> Rect {
@@ -3102,6 +3490,55 @@ pub fn script_report() -> Vec<String> {
     ));
     let _ = d.handle(Key::Escape);
     out.push(frame_line("history", &d));
+
+    // Clipboard history: copy from the editor, paste into the terminal, pin
+    // the entry, copy from the terminal and clear unpinned entries.
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Editor);
+    for ch in "blåbær".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let (kx, ky) = d.clipboard_button_center();
+    let _ = d.handle_pointer(kx, ky);
+    let (cx, cy) = d.clipboard_action_center(1).unwrap();
+    let _ = d.handle_pointer(cx, cy);
+    for line in d.a11y() {
+        if line.starts_with("clipboard ")
+            || line.starts_with("clipboard-entry ")
+            || line.starts_with("clipboard-button ")
+        {
+            out.push(line);
+        }
+    }
+    let _ = d.handle(Key::Escape);
+    open_via_dock(&mut d, AppId::Terminal);
+    for ch in "ekko ".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let (kx, ky) = d.clipboard_button_center();
+    let _ = d.handle_pointer(kx, ky);
+    let _ = d.handle(Key::Space); // pin the pasted entry
+    let _ = d.handle(Key::Enter);
+    let pasted = d.term_input.clone();
+    let (cx, cy) = d.clipboard_action_center(1).unwrap();
+    let _ = d.handle_pointer(cx, cy); // copy "ekko blåbær" from the terminal
+    let (tx, ty) = d.clipboard_action_center(2).unwrap();
+    let _ = d.handle_pointer(tx, ty); // clear unpinned entries
+    for line in d.a11y() {
+        if line.starts_with("clipboard ")
+            || line.starts_with("clipboard-entry ")
+            || line.starts_with("clipboard-button ")
+        {
+            out.push(line);
+        }
+    }
+    let _ = d.handle(Key::Escape);
+    let _ = d.handle(Key::Enter);
+    let last = d.term_lines.last().cloned().unwrap_or_default();
+    out.push(format!(
+        "clipboard pasted input=\"{pasted}\" last=\"{last}\""
+    ));
+    out.push(frame_line("clipboard", &d));
 
     out
 }

@@ -1920,3 +1920,19 @@
   `cargo test -p zelqa-desktop -p zelqa-experience` (13 + 9), clippy,
   `cargo xtask check`, `x86 desktop` og `arm desktop` PASS. Neste: M20 T5
   (utklippshistorikk).
+
+## 2026-12-21 M20 T5 utklippshistorikk
+- Skrivebordet har fått en delt utklippshistorikk (`zelqa-experience`
+  `Clipboard`: dedup, pin, tak 32, maks 4096 tegn) med «Klipp»-knapp i panelet
+  og et overlegg som viser nyeste først med pin-merking. Mellomrom pinner valgt
+  rad, Enter eller pekerklikk på en rad limer inn i aktiv app (Editor,
+  Terminal og Kalkulator), og tre knapper gjør «Lim inn», «Kopier» (kopierer
+  aktiv apps tekst: editor, terminalinndata, kalkulatoruttrykk, filnavn eller
+  bildenavn) og «Tøm» (fjerner ikke-pinnede rader). Liming inn registrerer et
+  angre-steg i den felles historikken.
+- A11y-linjer `clipboard`, `clipboard-entry` og `clipboard-button`; nytt
+  UI-skript i `script_report` kopierer fra Editor, limer inn i Terminal, pinner,
+  kopierer fra Terminal og tømmer ikke-pinnede; ny host-test (14 i
+  `zelqa-desktop`). Desktop-gullbildene er gjenskapt for «Klipp»-knappen;
+  `cargo test -p zelqa-desktop` (14), clippy, `cargo xtask check`, `x86 desktop`
+  og `arm desktop` PASS. Neste: M20 T6 (full øktgjenoppretting).
