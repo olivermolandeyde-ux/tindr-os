@@ -1748,3 +1748,14 @@
 - `docs/milestones/m18.md` og `docs/reports/m18.md` er oppdatert til faktisk
   design (`OPEN` + delt-minne-hode, `hda-output`, sample-matching, LPIB,
   feilveier, retry). Neste: bekreftelsesrunde og tagg `m18`.
+
+## 2026-12-20 M18 lukket og tagget
+- Bekreftelsesrunde 2 (fersk underagent, kode `aa968dd` med siste kodeendring
+  `450abe1`) ga T1–T8 = 5 og bekreftet D11. Underagenten kjørte selv host-testene
+  (13 og 7 grønne), `cargo xtask check` = OK, `audio` x86-64 og AArch64,
+  `media` x86-64 og kontrollerte fullsuite-loggene (96/96 x86-64, 98/98
+  AArch64). Ikke-blokkerende merknader: latensgrense er beregnet, driveromstart
+  midt i økt er dokumentert begrensning, HDA- og lydtjenestefilene kan deles
+  opp senere.
+- `docs/reports/m18.md` har runde 1 og 2; `docs/STATE.md` peker på M19.
+  M18 er tagget `m18` lokalt og grenen `milestone-10` pushes.
