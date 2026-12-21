@@ -1759,3 +1759,39 @@
   opp senere.
 - `docs/reports/m18.md` har runde 1 og 2; `docs/STATE.md` peker på M19.
   M18 er tagget `m18` lokalt og grenen `milestone-10` pushes.
+
+## 2026-12-21 M19 T1–T7 implementert
+- T1/T2 (`4b930ab`): eget POSIX-lag i `userland/libc` med nye headere og
+  funksjoner, fd-tabell, argv/stdin/stdout, `SYS_FS_SEEK` (65), `SYS_TIME`
+  (66) og utvidet open-flagg (3/4); `userland/posixprog` prøver stdio,
+  formatering, strenger, sortering, filer/kataloger, rør, errno og tid.
+  `posix`-testen er grønn på x86-64 og AArch64.
+- T3 (`6188012`): `sdk/zelqa-cc`, `sdk/zelqa-rs`, `templates/app` med C-,
+  Rust- og manifestfil, `sdk-app`-test og `docs/sdk.md`.
+- T4/T6 (`1dab705`): `crates/zelqa-wasm`, en `no_std`+`alloc`-tolk for
+  WebAssembly 1.0 med dekoder, validator, interpreter, feller, fuzz og 13
+  enhetstester; 48 offisielle `WebAssembly/spec`-tester fra `wg-1.0`
+  konvertert med WABT 1.0.42 til JSON/WASM/WAT og kjørt av `tests/spec.rs`
+  (564 moduler, 14 978 assertions).
+- T5 (`536fd8c`): WASI preview1 i `zelqa-wasm`, `assets/wasm/build.py` og
+  `wasi-demo.wasm`, `userland/wasmtest` med `Wasi<GuestIo>` over
+  `SYS_TIME`/`SYS_RANDOM`, `Phase::Wasm` og xtask `verify_wasm_log`.
+- T7 (`a3b3760`): sbase `cat`, `head` og `uniq` (MIT, uendret oppstrøms
+  commit `c546c3a5`, `util.h` trimmet og én initialisering i `uniq.c`) under
+  `ports/sbase`, bygget med `sdk/zelqa-cc`, drevet over `SYS_SPAWN_CMD`-rør
+  av `userland/portstest` med stdin/stdout- og returkodekontroll.
+- T7 utvidet libc med `getline`, `isblank` og `SIZE_MAX`. Etter første
+  fullsuite-runde ble en ekte lekkasje funnet: de nye open-flaggene 3/4
+  kunne opprette Unix-filhåndtak som ikke ble frigjort når Task-en avsluttet,
+  slik at `syscall-fuzz` på AArch64 så to ekstra rammer/heap-objekter
+  (`abd8912`). `unix::handles_on_task_end` frigjør nå alle håndtak eid av en
+  avsluttende Task; `syscall-fuzz` er grønn på begge arkitekturer med
+  `free_frames` og `heap_objects` lik startverdiene.
+- Full suite på endelig kode etter fiksen: x86-64 `all 100 QEMU test runs
+  passed` (exit 0, 0 FAIL) og AArch64 `all 102 QEMU test runs passed`
+  (exit 0, 0 FAIL); `posix`, `sdk-app`, `wasm` og `ports` PASS på begge,
+  `syscall-fuzz` og `audio` PASS (24 000 rammer, 0 underruns) på begge.
+  Første AArch64-runde hadde én forbigående `audio`-underrun under TCG i
+  tillegg til lekkasjen; testen er ikke svekket og ny fullsuite ga 0
+  underruns. `cargo xtask check` = `check: OK`; rapport `docs/reports/m19.md`
+  er skrevet og uavhengig vurdering gjenstår før tagg `m19`.
