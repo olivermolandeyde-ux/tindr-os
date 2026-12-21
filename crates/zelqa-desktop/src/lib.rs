@@ -17,6 +17,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_design::{Color, Palette, radius, type_scale as ts};
+use zelqa_experience::timetravel::{Revision, Timeline};
 use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, scale_for, system_fonts};
 pub use zelqa_ui::Key;
 use zelqa_ui::Theme;
@@ -193,6 +194,17 @@ const SEARCH_PATHS: [&str; 9] = [
 ];
 /// Maximum number of search hits shown in the overlay at once.
 const SEARCH_MAX: usize = 8;
+
+/// File whose revisions the time-travel view manages (M20 T3).
+const NOTES_PATH: &str = "/notater.txt";
+/// Seed revisions of notater.txt: (timestamp, label, content), oldest first.
+const NOTES_SEED: [(u64, &str, &str); 3] = [
+    (1000, "første", "Første utkast\n"),
+    (2000, "andre", "Andre utkast\nblåbærsyltetøy\n"),
+    (3000, "ferdig", "Ferdig notat\nblåbærsyltetøy æøå\n"),
+];
+/// Logical clock step for new revisions.
+const CLOCK_STEP: u64 = 1000;
 const IMAGE_PNGS: [&[u8]; 3] = [
     include_bytes!("../../../assets/png/zelqa-fjord.png"),
     include_bytes!("../../../assets/png/zelqa-fjell.png"),
@@ -223,6 +235,42 @@ impl SystemStats {
     }
 }
 
+/// Revision history of one desktop file: metadata timeline from
+/// `zelqa-experience` plus the stored content of each revision.
+#[derive(Debug, Clone)]
+struct NoteHistory {
+    timeline: Timeline,
+    contents: Vec<String>,
+}
+
+impl NoteHistory {
+    fn new() -> Self {
+        let mut history = NoteHistory {
+            timeline: Timeline::new(NOTES_PATH),
+            contents: Vec::new(),
+        };
+        for (stamp, label, content) in NOTES_SEED {
+            history.record(stamp, label, content);
+        }
+        history
+    }
+
+    fn record(&mut self, stamp: u64, label: &str, content: &str) {
+        let before = self.timeline.len();
+        let accepted = self.timeline.record(stamp, label, content.as_bytes());
+        if accepted && self.timeline.len() > before {
+            self.contents.push(String::from(content));
+        }
+        while self.contents.len() > self.timeline.len() {
+            self.contents.remove(0);
+        }
+    }
+
+    fn current(&self) -> &str {
+        self.contents.last().map(String::as_str).unwrap_or("")
+    }
+}
+
 /// Complete desktop state: workspaces, shell and per-app state.
 #[derive(Debug, Clone)]
 pub struct Desktop {
@@ -238,6 +286,10 @@ pub struct Desktop {
     pub search_query: String,
     search_selected: usize,
     search_last_opened: Option<String>,
+    notes: NoteHistory,
+    clock: u64,
+    pub timetravel_open: bool,
+    timetravel_selected: usize,
     pub notifications: Vec<Notification>,
     animations: bool,
     notifications_enabled: bool,
@@ -352,6 +404,10 @@ impl Desktop {
             search_query: String::new(),
             search_selected: 0,
             search_last_opened: None,
+            notes: NoteHistory::new(),
+            clock: NOTES_SEED[NOTES_SEED.len() - 1].0,
+            timetravel_open: false,
+            timetravel_selected: 0,
             notifications: Vec::new(),
             animations: true,
             notifications_enabled: true,
@@ -401,6 +457,7 @@ impl Desktop {
     pub fn open_app(&mut self, app: AppId) {
         self.palette_open = false;
         self.search_open = false;
+        self.timetravel_open = false;
         if let Some(w) = self
             .workspace_mut()
             .windows
@@ -574,6 +631,32 @@ impl Desktop {
         center(search_button_rect(self.viewport_w, self.k()))
     }
 
+    pub fn timetravel_button_center(&self) -> (i32, i32) {
+        center(timetravel_button_rect(self.viewport_w, self.k()))
+    }
+
+    /// Number of recorded revisions of notater.txt.
+    pub fn note_revisions(&self) -> &[Revision] {
+        self.notes.timeline.revisions()
+    }
+
+    /// Current content of notater.txt.
+    pub fn note_content(&self) -> &str {
+        self.notes.current()
+    }
+
+    /// Centre of the visible time-travel revision row at `index`.
+    pub fn timetravel_item_center(&self, index: usize) -> Option<(i32, i32)> {
+        if index >= self.notes.timeline.len() {
+            return None;
+        }
+        Some(center(timetravel_item_rect(
+            self.viewport_w,
+            self.k(),
+            index,
+        )))
+    }
+
     /// Centre of the visible search hit at `index`.
     pub fn search_item_center(&self, index: usize) -> Option<(i32, i32)> {
         let shown = self.search_results().len();
@@ -658,12 +741,68 @@ impl Desktop {
         self.palette_query.clear();
         self.palette_index = 0;
         self.search_open = false;
+        self.timetravel_open = false;
+    }
+
+    /// Opens or closes the time-travel view for notater.txt.
+    pub fn toggle_timetravel(&mut self) {
+        self.timetravel_open = !self.timetravel_open;
+        self.palette_open = false;
+        self.search_open = false;
+        self.timetravel_selected = self.notes.timeline.len().saturating_sub(1);
+    }
+
+    /// Saves the editor buffer as a new revision of notater.txt when it
+    /// changed. Returns true when a new revision was recorded.
+    fn save_note_from_editor(&mut self) -> bool {
+        if self.editor_text.is_empty() || self.editor_text == self.notes.current() {
+            return false;
+        }
+        self.clock = self.clock.saturating_add(CLOCK_STEP);
+        let stamp = self.clock;
+        let text = self.editor_text.clone();
+        self.notes.record(stamp, "lagret", &text);
+        self.notify("Tidsreise", "Lagret ny versjon av notater.txt");
+        true
+    }
+
+    /// Rolls notater.txt back to the selected revision: the editor buffer gets
+    /// the old content and the rollback is recorded as a new revision.
+    fn restore_note_revision(&mut self) {
+        let Some((index, content, label, was_newest)) = self.timetravel_target() else {
+            return;
+        };
+        let _ = index;
+        if was_newest {
+            self.timetravel_open = false;
+            self.notify("Tidsreise", "Nyeste versjon er aktiv");
+            return;
+        }
+        self.clock = self.clock.saturating_add(CLOCK_STEP);
+        let stamp = self.clock;
+        self.notes.record(stamp, "rollback", &content);
+        self.editor_text = content;
+        self.open_app(AppId::Editor);
+        self.timetravel_open = false;
+        self.notify("Tidsreise", &format!("Rullet tilbake til {label}"));
+    }
+
+    fn timetravel_target(&self) -> Option<(usize, String, String, bool)> {
+        let revisions = self.notes.timeline.revisions();
+        if revisions.is_empty() {
+            return None;
+        }
+        let index = self.timetravel_selected.min(revisions.len() - 1);
+        let content = self.notes.contents.get(index)?.clone();
+        let label = revisions[index].label.clone();
+        Some((index, content, label, index + 1 == revisions.len()))
     }
 
     /// Opens or closes the system search overlay.
     pub fn toggle_search(&mut self) {
         self.search_open = !self.search_open;
         self.palette_open = false;
+        self.timetravel_open = false;
         self.search_query.clear();
         self.search_selected = 0;
     }
@@ -776,6 +915,7 @@ impl Desktop {
                     self.editor_text.push('\n');
                     true
                 }
+                Key::Escape => self.save_note_from_editor(),
                 _ => false,
             },
             AppId::Files => match key {
@@ -902,6 +1042,26 @@ impl Desktop {
     /// palette or clears a calculator entry; other keys go to the active app.
     pub fn handle(&mut self, key: Key) -> bool {
         self.input_events = self.input_events.saturating_add(1);
+        if self.timetravel_open {
+            match key {
+                Key::Escape => self.timetravel_open = false,
+                Key::Down => {
+                    let n = self.notes.timeline.len();
+                    if n > 0 {
+                        self.timetravel_selected = (self.timetravel_selected + 1) % n;
+                    }
+                }
+                Key::Up => {
+                    let n = self.notes.timeline.len();
+                    if n > 0 {
+                        self.timetravel_selected = (self.timetravel_selected + n - 1) % n;
+                    }
+                }
+                Key::Enter => self.restore_note_revision(),
+                _ => {}
+            }
+            return true;
+        }
         if self.search_open {
             match key {
                 Key::Escape => self.search_open = false,
@@ -984,6 +1144,29 @@ impl Desktop {
         self.input_events = self.input_events.saturating_add(1);
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
+        if self.timetravel_open {
+            let shown = self.notes.timeline.len();
+            for i in 0..shown {
+                if inside(timetravel_item_rect(w, k, i), x, y) {
+                    self.timetravel_selected = i;
+                    self.restore_note_revision();
+                    return true;
+                }
+            }
+            if inside(timetravel_panel_rect(w, k, shown), x, y) {
+                return true;
+            }
+            if inside(timetravel_button_rect(w, k), x, y) {
+                self.toggle_timetravel();
+                return true;
+            }
+            self.timetravel_open = false;
+            return true;
+        }
+        if inside(timetravel_button_rect(w, k), x, y) {
+            self.toggle_timetravel();
+            return true;
+        }
         if self.search_open {
             let shown = self.search_results().len();
             for i in 0..shown {
@@ -1172,6 +1355,23 @@ impl Desktop {
                 ));
             }
         }
+        if self.timetravel_open {
+            let revisions = self.notes.timeline.revisions();
+            out.push(format!(
+                "timetravel file=\"{}\" selected={} revisions={} current_size={} current_checksum={:016x}",
+                NOTES_PATH,
+                self.timetravel_selected,
+                revisions.len(),
+                self.notes.current().len(),
+                zelqa_experience::checksum(self.notes.current().as_bytes())
+            ));
+            for (i, revision) in revisions.iter().enumerate() {
+                out.push(format!(
+                    "timetravel-revision index={i} time={} size={} checksum={:016x} label=\"{}\"",
+                    revision.timestamp, revision.size, revision.checksum, revision.label
+                ));
+            }
+        }
         for n in &self.notifications {
             out.push(format!(
                 "notification title=\"{}\" body=\"{}\"",
@@ -1310,6 +1510,30 @@ impl Desktop {
             (panel_h + 12 * k) / 2,
             style(ts::CAPTION, ts::WEIGHT_BOLD, k),
             p.text_muted,
+        );
+        let tid_btn = timetravel_button_rect(w, k);
+        c.fill_round_rect(
+            tid_btn,
+            radius::SMALL as i32 * k,
+            if self.timetravel_open {
+                p.accent
+            } else {
+                p.surface
+            },
+            255,
+        );
+        let tidw = text_w("Tid", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+        draw_text(
+            c,
+            "Tid",
+            tid_btn.x + (tid_btn.w - tidw) / 2,
+            (panel_h + 12 * k) / 2,
+            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+            if self.timetravel_open {
+                p.on_accent
+            } else {
+                p.text
+            },
         );
         let search_btn = search_button_rect(w, k);
         c.fill_round_rect(
@@ -1601,6 +1825,72 @@ impl Desktop {
                     style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
                     p.text_muted,
                 );
+            }
+        }
+        // Time-travel overlay for notater.txt.
+        if self.timetravel_open {
+            let revisions = self.notes.timeline.revisions();
+            let pw = 520 * k;
+            let px0 = (w - pw) / 2;
+            let py0 = 90 * k;
+            let ph = (86 + revisions.len().max(1) as i32 * 34) * k;
+            c.fill_round_rect(
+                Rect::new(px0, py0, pw, ph),
+                radius::LARGE as i32 * k,
+                p.surface_raised,
+                250,
+            );
+            c.fill_round_rect(
+                Rect::new(px0 + 12 * k, py0 + 12 * k, pw - 24 * k, 34 * k),
+                radius::SMALL as i32 * k,
+                p.surface,
+                255,
+            );
+            draw_text(
+                c,
+                &format!("Tidsreise · {NOTES_PATH}"),
+                px0 + 22 * k,
+                py0 + 35 * k,
+                style(ts::BODY, ts::WEIGHT_REGULAR, k),
+                p.text_muted,
+            );
+            for (i, revision) in revisions.iter().enumerate() {
+                let ry = py0 + (58 + i as i32 * 34) * k;
+                if i == self.timetravel_selected.min(revisions.len() - 1) {
+                    c.fill_round_rect(
+                        Rect::new(px0 + 10 * k, ry, pw - 20 * k, 30 * k),
+                        radius::SMALL as i32 * k,
+                        p.accent,
+                        64,
+                    );
+                }
+                let text = format!(
+                    "#{} {} · {} B · {:08x}",
+                    i + 1,
+                    revision.label,
+                    revision.size,
+                    (revision.checksum & 0xffff_ffff) as u32
+                );
+                draw_text(
+                    c,
+                    &text,
+                    px0 + 24 * k,
+                    ry + 21 * k,
+                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
+                    p.text,
+                );
+                if i + 1 == revisions.len() {
+                    let tag = "nå";
+                    let tw = text_w(tag, style(ts::CAPTION, ts::WEIGHT_REGULAR, k));
+                    draw_text(
+                        c,
+                        tag,
+                        px0 + pw - 24 * k - tw,
+                        ry + 21 * k,
+                        style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
+                        p.text_muted,
+                    );
+                }
             }
         }
     }
@@ -1918,6 +2208,27 @@ fn search_button_rect(w: i32, k: i32) -> Rect {
     let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
     let lb = layout_button_rect(w, k);
     Rect::new(lb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
+}
+
+fn timetravel_button_rect(w: i32, k: i32) -> Rect {
+    let label = "Tid";
+    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
+    let sb = search_button_rect(w, k);
+    Rect::new(sb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
+}
+
+fn timetravel_panel_rect(w: i32, k: i32, shown: usize) -> Rect {
+    let pw = 520 * k;
+    let px0 = (w - pw) / 2;
+    let py0 = 90 * k;
+    let ph = (86 + shown.max(1) as i32 * 34) * k;
+    Rect::new(px0, py0, pw, ph)
+}
+
+fn timetravel_item_rect(w: i32, k: i32, index: usize) -> Rect {
+    let panel = timetravel_panel_rect(w, k, index + 1);
+    let ry = panel.y + (58 + index as i32 * 34) * k;
+    Rect::new(panel.x + 10 * k, ry, panel.w - 20 * k, 30 * k)
 }
 
 fn search_panel_rect(w: i32, k: i32, shown: usize) -> Rect {
@@ -2374,6 +2685,39 @@ pub fn script_report() -> Vec<String> {
         d.search_last_opened().unwrap_or("-")
     ));
     out.push(frame_line("search-folder", &d));
+
+    // Time travel: the editor saves a new revision, the panel opens the
+    // timeline, an older revision is selected and rolled back into the editor.
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Editor);
+    for ch in "Hei".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    let _ = d.handle(Key::Escape);
+    let (tx, ty) = d.timetravel_button_center();
+    let _ = d.handle_pointer(tx, ty);
+    for line in d.a11y() {
+        if line.starts_with("timetravel ") || line.starts_with("timetravel-revision ") {
+            out.push(format!("timetravel {line}"));
+        }
+    }
+    let _ = d.handle(Key::Up);
+    let _ = d.handle(Key::Up);
+    let _ = d.handle(Key::Enter);
+    out.push(format!(
+        "timetravel restored {}",
+        d.a11y().last().map(String::as_str).unwrap_or("")
+    ));
+    let (tx, ty) = d.timetravel_button_center();
+    let _ = d.handle_pointer(tx, ty);
+    let last_rev = d
+        .a11y()
+        .into_iter()
+        .rfind(|l| l.starts_with("timetravel-revision "))
+        .unwrap_or_default();
+    out.push(format!("timetravel after {last_rev}"));
+    let _ = d.handle(Key::Escape);
+    out.push(frame_line("timetravel", &d));
 
     out
 }

@@ -855,6 +855,7 @@ dependencies = [
  "zelqa-desktop",
  "zelqa-efi",
  "zelqa-elf",
+ "zelqa-experience",
  "zelqa-fdt",
  "zelqa-frames",
  "zelqa-fs",

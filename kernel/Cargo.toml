@@ -21,6 +21,7 @@ zelqa-design = { path = "../crates/zelqa-design" }
 zelqa-gfx = { path = "../crates/zelqa-gfx" }
 zelqa-ui = { path = "../crates/zelqa-ui" }
 zelqa-desktop = { path = "../crates/zelqa-desktop" }
+zelqa-experience = { path = "../crates/zelqa-experience" }
 zelqa-fdt = { path = "../crates/zelqa-fdt" }
 zelqa-frames = { path = "../crates/zelqa-frames" }
 zelqa-heap = { path = "../crates/zelqa-heap" }

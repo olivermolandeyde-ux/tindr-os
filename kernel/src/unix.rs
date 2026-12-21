@@ -6,6 +6,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use zelqa_experience::timetravel::{Revision, Timeline};
 use zelqa_fs::{BLOCK_SIZE, BlockDevice, Error as FsError, FileSystem};
 use zelqa_sched::{
     ERR_AGAIN, ERR_BAD_HANDLE, ERR_BUSY, ERR_DENIED, ERR_FAULT, ERR_NOMEM, ERR_NOT_FOUND, ERR_PIPE,
@@ -277,6 +278,17 @@ struct PipeEnd {
     write: bool,
 }
 
+/// Maximum number of files that keep a revision history (M20 T3).
+const MAX_HISTORY_FILES: usize = 64;
+
+/// Revision history of one user file: metadata from `zelqa-experience` and the
+/// stored content of each revision, kept in lock step with the timeline.
+struct FileHistory {
+    path: String,
+    timeline: Timeline,
+    contents: Vec<Vec<u8>>,
+}
+
 struct UnixState {
     fs: Option<FileSystem<RamDisk>>,
     /// Separate userdata volume mounted at `/home`.
@@ -286,6 +298,8 @@ struct UnixState {
     handles: Vec<Option<Handle>>,
     pipes: Vec<Option<Pipe>>,
     ends: Vec<PipeEnd>,
+    /// M20 T3: per-file revision history, oldest file first.
+    history: Vec<FileHistory>,
 }
 
 impl UnixState {
@@ -297,6 +311,46 @@ impl UnixState {
             handles: Vec::new(),
             pipes: Vec::new(),
             ends: Vec::new(),
+            history: Vec::new(),
+        }
+    }
+
+    /// Records `data` as a new revision of `path` labeled `label`. Timestamps
+    /// come from the kernel clock and are made strictly increasing per path.
+    fn record_history(&mut self, path: &str, label: &str, data: &[u8]) {
+        if data.len() as u64 > MAX_IO {
+            return;
+        }
+        if !self.history.iter().any(|h| h.path == path) {
+            if self.history.len() >= MAX_HISTORY_FILES {
+                self.history.remove(0);
+            }
+            self.history.push(FileHistory {
+                path: String::from(path),
+                timeline: Timeline::new(path),
+                contents: Vec::new(),
+            });
+        }
+        let stamp = {
+            let mut stamp = crate::time::now();
+            if let Some(entry) = self.history.iter().find(|h| h.path == path)
+                && let Some(last) = entry.timeline.newest()
+                && stamp <= last.timestamp
+            {
+                stamp = last.timestamp.saturating_add(1);
+            }
+            stamp
+        };
+        let Some(entry) = self.history.iter_mut().find(|h| h.path == path) else {
+            return;
+        };
+        let before = entry.timeline.len();
+        let accepted = entry.timeline.record(stamp, label, data);
+        if accepted && entry.timeline.len() > before {
+            entry.contents.push(data.to_vec());
+        }
+        while entry.contents.len() > entry.timeline.len() {
+            entry.contents.remove(0);
         }
     }
 
@@ -583,17 +637,23 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 return ERR_BAD_HANDLE;
             };
             if handle.writable && handle.dirty {
-                let rc = match state.volume(handle.on_home) {
+                let failed = match state.volume(handle.on_home) {
                     Ok(fs) => fs
                         .write_file(&handle.path, &handle.data)
                         .map_err(map_err)
                         .err(),
                     Err(rc) => Some(rc),
                 };
-                if let Some(rc) = rc {
+                if let Some(rc) = failed {
                     state.handles[idx] = Some(handle);
                     return rc;
                 }
+                let user_path = if handle.on_home {
+                    format!("/home{}", handle.path)
+                } else {
+                    handle.path.clone()
+                };
+                state.record_history(&user_path, "saved", &handle.data);
             }
             0
         }
@@ -810,12 +870,18 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 Ok(v) => v,
                 Err(rc) => return rc,
             };
-            let fs = match state.volume(on_home) {
-                Ok(fs) => fs,
-                Err(rc) => return rc,
+            let result = {
+                let fs = match state.volume(on_home) {
+                    Ok(fs) => fs,
+                    Err(rc) => return rc,
+                };
+                fs.write_file(&fspath, &data)
             };
-            match fs.write_file(&fspath, &data) {
-                Ok(_) => data.len() as u64,
+            match result {
+                Ok(_) => {
+                    state.record_history(&path, "saved", &data);
+                    data.len() as u64
+                }
                 Err(e) => map_err(e),
             }
         }
@@ -1075,9 +1141,19 @@ pub fn handles_on_task_end(task: u32) {
         if let Some(handle) = state.handles[i].take()
             && handle.writable
             && handle.dirty
-            && let Ok(fs) = state.volume(handle.on_home)
         {
-            let _ = fs.write_file(&handle.path, &handle.data);
+            let wrote = match state.volume(handle.on_home) {
+                Ok(fs) => fs.write_file(&handle.path, &handle.data).is_ok(),
+                Err(_) => false,
+            };
+            if wrote {
+                let user_path = if handle.on_home {
+                    format!("/home{}", handle.path)
+                } else {
+                    handle.path.clone()
+                };
+                state.record_history(&user_path, "saved", &handle.data);
+            }
         }
         i += 1;
     }
@@ -1102,8 +1178,64 @@ pub fn write_file_path(path: &str, data: &[u8]) -> Result<(), u64> {
     }
     let mut guard = UNIX.lock();
     let (on_home, fspath) = map_path(path)?;
-    let fs = guard.volume(on_home)?;
-    fs.write_file(&fspath, data).map(|_| ()).map_err(map_err)
+    {
+        let fs = guard.volume(on_home)?;
+        fs.write_file(&fspath, data).map_err(map_err)?;
+    }
+    guard.record_history(path, "saved", data);
+    Ok(())
+}
+
+/// M20 T3: returns the recorded revisions of `path`, oldest first.
+pub fn revisions(path: &str) -> Vec<Revision> {
+    let guard = UNIX.lock();
+    guard
+        .history
+        .iter()
+        .find(|h| h.path == path)
+        .map(|h| h.timeline.revisions().to_vec())
+        .unwrap_or_default()
+}
+
+/// M20 T3: rolls `path` back to the newest revision at or before `at`. The old
+/// content is written back to the real filesystem and recorded as a new
+/// `rollback` revision. Returns `ERR_BUSY` when that revision is already the
+/// newest one, and `ERR_NOT_FOUND` when the file has no revision that old.
+pub fn rollback_file(path: &str, at: u64) -> Result<Revision, u64> {
+    if is_system_path(path) {
+        return Err(ERR_DENIED);
+    }
+    let (on_home, fspath) = map_path(path)?;
+    let mut guard = UNIX.lock();
+    let (target, content) = {
+        let entry = guard
+            .history
+            .iter()
+            .find(|h| h.path == path)
+            .ok_or(ERR_NOT_FOUND)?;
+        let target = entry.timeline.at(at).cloned().ok_or(ERR_NOT_FOUND)?;
+        if entry
+            .timeline
+            .newest()
+            .is_some_and(|newest| newest.timestamp == target.timestamp)
+        {
+            return Err(ERR_BUSY);
+        }
+        let index = entry
+            .timeline
+            .revisions()
+            .iter()
+            .position(|r| r.timestamp == target.timestamp)
+            .ok_or(ERR_NOT_FOUND)?;
+        let content = entry.contents.get(index).cloned().ok_or(ERR_NOT_FOUND)?;
+        (target, content)
+    };
+    {
+        let fs = guard.volume(on_home)?;
+        fs.write_file(&fspath, &content).map_err(map_err)?;
+    }
+    guard.record_history(path, "rollback", &content);
+    Ok(target)
 }
 
 /// Creates a directory by path (used by test setup).
@@ -1159,6 +1291,7 @@ pub fn reset() -> Result<(), u64> {
     guard.handles.clear();
     guard.pipes.clear();
     guard.ends.clear();
+    guard.history.clear();
     let dev = RamDisk::new(RAM_BLOCKS);
     guard.fs = Some(FileSystem::format(dev).map_err(map_err)?);
     let home = RamDisk::new(HOME_BLOCKS);

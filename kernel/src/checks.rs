@@ -178,6 +178,69 @@ pub fn fs_crash() -> Result<(), &'static str> {
     zelqa_fs::selftest_quick().map_err(|_| "zelqa-fs quick selftest failed")
 }
 
+/// M20 T3: real VFS time travel. Two versions of a user file are written,
+/// the revision list is checked, the file is rolled back to the first version
+/// and the old bytes must be back on disk. A rollback to the newest revision
+/// is refused.
+pub fn experience_timetravel() -> Result<(), &'static str> {
+    crate::unix::reset().map_err(|_| "unix reset failed")?;
+    let path = "/home/notat.txt";
+    let first = "første versjon\n".as_bytes();
+    let second = "andre versjon\n".as_bytes();
+    crate::unix::write_file_path(path, first).map_err(|_| "write of version one failed")?;
+    crate::unix::write_file_path(path, second).map_err(|_| "write of version two failed")?;
+    let revisions = crate::unix::revisions(path);
+    if revisions.len() != 2 {
+        return Err("expected two recorded revisions");
+    }
+    if revisions[0].checksum != zelqa_experience::checksum(first)
+        || revisions[1].checksum != zelqa_experience::checksum(second)
+        || revisions[0].size != first.len() as u64
+        || revisions[1].size != second.len() as u64
+    {
+        return Err("revision metadata does not match the written content");
+    }
+    if revisions[0].timestamp >= revisions[1].timestamp {
+        return Err("revision timestamps are not increasing");
+    }
+    let first_at = revisions[0].timestamp;
+    let restored =
+        crate::unix::rollback_file(path, first_at).map_err(|_| "rollback to version one failed")?;
+    if restored.timestamp != first_at || restored.checksum != zelqa_experience::checksum(first) {
+        return Err("rollback returned the wrong target revision");
+    }
+    let content = crate::unix::read_file_path(path).map_err(|_| "read after rollback failed")?;
+    if content != first {
+        return Err("the file does not have the old content after rollback");
+    }
+    let after = crate::unix::revisions(path);
+    if after.len() != 3 || after[2].label != "rollback" {
+        return Err("the rollback was not recorded as a new revision");
+    }
+    if crate::unix::rollback_file(path, u64::MAX).is_ok() {
+        return Err("a rollback to the newest revision must be refused");
+    }
+    if crate::unix::rollback_file(path, 0).is_ok() {
+        return Err("a rollback before the first revision must be refused");
+    }
+    // Rolling back to content that is already current is idempotent and does
+    // not add a duplicate revision.
+    if crate::unix::rollback_file(path, first_at).is_err()
+        || crate::unix::revisions(path).len() != 3
+        || crate::unix::read_file_path(path).map_err(|_| "read after repeat failed")? != first
+    {
+        return Err("a repeated rollback must keep the old content and revision count");
+    }
+    kprintln!(
+        "experience-timetravel: file {} revisions {} -> {} restored {} bytes",
+        path,
+        revisions.len(),
+        after.len(),
+        content.len()
+    );
+    Ok(())
+}
+
 pub fn search_bench() -> Result<(), &'static str> {
     let mut index = zelqa_search::Index::new();
     let build_start = crate::time::now();

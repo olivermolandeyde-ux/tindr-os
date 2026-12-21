@@ -1876,3 +1876,28 @@
   `cargo xtask check` grønne. Desktop-gullbildene for begge arkitekturer er
   gjenskapt fordi panelknappen er ny; `x86 desktop` og `arm desktop` PASS.
   Neste: M20 T3 (tidsreise for filer).
+
+## 2026-12-21 M20 T3 tidsreise for filer
+- Kjernen/VFS: `kernel/src/unix.rs` har fått en revisjonslogg per brukerfil
+  (`zelqa_experience::timetravel::Timeline` + lagret innhold per revisjon, opp
+  til 64 filer og 64 revisjoner per fil). Hver vellykket skriving via
+  `SYS_FS_WRITEPATH`, fillukking/-flushing, `write_file_path` og flush ved
+  task-slutt registrerer en `saved`-revisjon med monotone tidsstempler fra
+  kjerneklokken. `unix::revisions`, `unix::rollback_file` skriver gammelt
+  innhold tilbake til ZelqaFS og registrerer en `rollback`-revisjon;
+  tilbakerulling til nyeste revisjon avvises og gjentatt tilbakerulling er
+  idempotent.
+- `checks::experience_timetravel` (QEMU `test=experience`): skriver to
+  versjoner av `/home/notat.txt`, sjekker sjekksum/størrelse/tidsstempler,
+  ruller tilbake til første versjon og beviser at filen har de gamle bytene;
+  `x86 experience` PASS med logglinjen `experience-timetravel: file
+  /home/notat.txt revisions 2 -> 3 restored 16 bytes`. QEMU-testen `experience`
+  er lagt inn i `QEMU_TESTS` (utvides med UI-skript og gullbilde i T9).
+- Skrivebordet: «Tid»-knapp i panelet åpner tidsreiseoverlegget for
+  `/notater.txt` med tre startrevisjoner. Escape i Editor lagrer endret
+  innhold som ny revisjon; piltaster/Enter og pekerklikk ruller valgt revisjon
+  tilbake i Editor og registrerer en `rollback`-revisjon. A11y-linjer
+  `timetravel`/`timetravel-revision`, nytt UI-skript i `script_report` og nye
+  host-tester (12 i `zelqa-desktop`). Desktop-gullbildene for begge arkitekturer
+  er gjenskapt for «Tid»-knappen; `x86 desktop` og `arm desktop` PASS,
+  `cargo xtask check` = `check: OK`. Neste: M20 T4 (angre overalt).

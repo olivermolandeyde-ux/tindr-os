@@ -347,7 +347,7 @@ fn notifications_and_settings_gate_notifications_and_theme() {
 #[test]
 fn script_report_uses_real_input_and_has_per_app_frames() {
     let report = script_report();
-    assert_eq!(report.len(), 35);
+    assert_eq!(report.len(), 43);
     assert_eq!(report, script_report());
     let joined = report.join("\n");
     assert!(joined.contains("files app app=files selected=1 count=6 name=\"Bilder\""));
@@ -386,6 +386,17 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     assert!(joined.contains(
         "search folder app app=files selected=0 count=6 name=\"Dokumenter\" kind=\"mappe\" opened=/Dokumenter"
     ));
+    let hei_sum = zelqa_experience::checksum(b"Hei");
+    assert!(joined.contains(&format!(
+        "timetravel timetravel file=\"/notater.txt\" selected=3 revisions=4 current_size=3 current_checksum={hei_sum:016x}"
+    )));
+    assert!(joined.contains("timetravel timetravel-revision index=0 time=1000 size=15 checksum="));
+    assert!(joined.contains("label=\"lagret\""));
+    assert!(joined.contains(
+        "timetravel restored app app=editor chars=28 text=\"Andre utkast\\nblåbærsyltetøy\\n\""
+    ));
+    assert!(joined.contains("timetravel after timetravel-revision index=4 time=5000 size=31"));
+    assert!(joined.contains("label=\"rollback\""));
     for name in [
         "files",
         "terminal",
@@ -398,6 +409,7 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
         "palette",
         "search",
         "search-folder",
+        "timetravel",
     ] {
         let prefix = format!("{name} frame=");
         let line = report
@@ -492,6 +504,93 @@ fn demo_desktop_a11y_and_render_are_deterministic() {
     let mut c = Canvas::new(&mut buf, w2 as u32, h2 as u32).unwrap();
     floating.render(&mut c);
     assert!(buf.iter().any(|&p| p != buf[0]));
+}
+
+#[test]
+fn time_travel_saves_lists_and_rolls_back_a_note() {
+    let mut d = Desktop::new();
+    assert_eq!(d.note_revisions().len(), 3);
+    assert_eq!(d.note_content(), "Ferdig notat\nblåbærsyltetøy æøå\n");
+    open_via_dock(&mut d, AppId::Editor);
+    for ch in "Hei".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    // Escape saves the changed buffer as a new revision.
+    assert!(d.handle(Key::Escape));
+    assert_eq!(d.note_revisions().len(), 4);
+    assert_eq!(d.note_content(), "Hei");
+    assert_eq!(d.note_revisions()[3].label, "lagret");
+    assert_eq!(d.note_revisions()[3].timestamp, 4000);
+    assert_eq!(d.note_revisions()[3].size, 3);
+    assert_eq!(
+        d.note_revisions()[3].checksum,
+        zelqa_experience::checksum(b"Hei")
+    );
+    // Saving unchanged content records nothing.
+    assert!(!d.handle(Key::Escape));
+    assert_eq!(d.note_revisions().len(), 4);
+
+    // Open the timeline from the panel; the newest revision is selected.
+    let (tx, ty) = d.timetravel_button_center();
+    assert!(d.handle_pointer(tx, ty));
+    assert!(d.timetravel_open);
+    let lines = d.a11y();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("timetravel file=\"/notater.txt\" selected=3 revisions=4"))
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.starts_with("timetravel-revision "))
+            .count(),
+        4
+    );
+    // Selecting the newest revision and pressing Enter changes nothing.
+    let _ = d.handle(Key::Enter);
+    assert!(!d.timetravel_open);
+    assert_eq!(d.note_revisions().len(), 4);
+    assert_eq!(
+        d.notifications.last().unwrap().body,
+        "Nyeste versjon er aktiv"
+    );
+
+    // Select the second revision and roll back to it.
+    d.toggle_timetravel();
+    let _ = d.handle(Key::Up);
+    let _ = d.handle(Key::Up);
+    let _ = d.handle(Key::Enter);
+    assert!(!d.timetravel_open);
+    assert_eq!(d.note_revisions().len(), 5);
+    assert_eq!(d.note_revisions()[4].label, "rollback");
+    assert_eq!(d.note_content(), "Andre utkast\nblåbærsyltetøy\n");
+    assert_eq!(d.editor_text, "Andre utkast\nblåbærsyltetøy\n");
+    assert_eq!(d.workspace().windows[0].app, AppId::Editor);
+    assert_eq!(
+        d.notifications.last().unwrap().body,
+        "Rullet tilbake til andre"
+    );
+    assert!(
+        d.a11y()
+            .last()
+            .unwrap()
+            .contains("text=\"Andre utkast\\nblåbærsyltetøy\\n\"")
+    );
+
+    // Pointer click on the oldest revision restores the first draft.
+    d.toggle_timetravel();
+    let (hx, hy) = d.timetravel_item_center(0).unwrap();
+    assert!(d.handle_pointer(hx, hy));
+    assert_eq!(d.note_content(), "Første utkast\n");
+    assert_eq!(d.editor_text, "Første utkast\n");
+    assert_eq!(d.note_revisions().len(), 6);
+    assert!(d.timetravel_item_center(9).is_none());
+    // A click outside the panel closes the timeline without a change.
+    d.toggle_timetravel();
+    assert!(d.handle_pointer(4, 4));
+    assert!(!d.timetravel_open);
+    assert_eq!(d.note_revisions().len(), 6);
 }
 
 #[test]
@@ -658,6 +757,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
                     let _ = d.handle_pointer(x, y);
                 }
             }
+            15 => d.toggle_timetravel(),
             12..=14 => {
                 let x = (rnd() % 1300) as i32;
                 let y = (rnd() % 850) as i32;
@@ -683,6 +783,10 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         assert!(d.viewport_w > 0 && d.viewport_h > 0);
         assert!(!(d.palette_open && d.search_open));
         assert!(d.search_selected < d.search_results().len().max(1));
+        assert!(d.timetravel_selected < d.notes.timeline.len().max(1));
+        assert_eq!(d.notes.contents.len(), d.notes.timeline.len());
+        assert!(d.notes.timeline.len() >= NOTES_SEED.len());
+        assert!(!(d.timetravel_open && (d.palette_open || d.search_open)));
         if let Some(s) = d.system_stats {
             assert!(s.cpu_pct <= 100);
             assert!(s.ram_mb <= s.ram_total_mb);

@@ -303,6 +303,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "experience",
+        payload: Payload::Zelqa {
+            cmdline: "test=experience",
+        },
+        base_timeout_secs: 40,
+        // M20: time travel in the VFS and the UIfeature scripts.
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "ui",
         payload: Payload::Zelqa { cmdline: "test=ui" },
         base_timeout_secs: 30,
