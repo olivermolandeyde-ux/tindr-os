@@ -2073,3 +2073,10 @@
   runneren restartet midt i (62/106 PASS var fullført); ny kjøring ga 106/106.
   Neste: fersk vurdering, eventuelle rettinger, T8, tagg `m21`, push
   `milestone-11`.
+
+## 2026-12-22 M21 Nettleser lukket
+- Vurdering runde 2 (HEAD `a9ca85a`, kode `fb5880e`): T1–T7 = 5, T8 = 4 av åtte
+  for tre faktafeil i rapportteksten. Rettet kodehash, testfordeling (CSS 5,
+  JS 4) og fjernet feil påstand om døde hjelpere; T8 krysset av; vurderingen
+  sier M21 kan lukkes uten kodeendring. Tag `m21` satt lokalt og grenen
+  `milestone-11` pushet. Neste: M22 ZELQA 1.0.
