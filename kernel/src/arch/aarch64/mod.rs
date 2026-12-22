@@ -114,13 +114,17 @@ pub fn wait_for_interrupt() {
     };
 }
 
-/// Install an identity map of 0–2 GiB so every conventional RAM frame is writable (D27).
+/// Install an identity map covering all of RAM, so every conventional frame is writable (D27).
 ///
 /// # Safety
 /// See [`mmu::switch_to_identity_map`].
-pub unsafe fn switch_to_identity_map(uart_mmio: Option<u64>) -> Result<(), &'static str> {
+pub unsafe fn switch_to_identity_map(
+    uart_mmio: Option<u64>,
+    ram: impl Iterator<Item = (u64, u64)>,
+    framebuffer: (u64, u64),
+) -> Result<(), &'static str> {
     // SAFETY: forwarded to `mmu::switch_to_identity_map`, which documents the contract.
-    unsafe { mmu::switch_to_identity_map(uart_mmio) }
+    unsafe { mmu::switch_to_identity_map(uart_mmio, ram, framebuffer) }
 }
 
 /// Installs the exception vector table (D30).

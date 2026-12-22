@@ -136,7 +136,11 @@ pub fn wait_for_interrupt() {
 ///
 /// # Safety
 /// Always safe; `unsafe` to match the AArch64 signature.
-pub unsafe fn switch_to_identity_map(_uart_mmio: Option<u64>) -> Result<(), &'static str> {
+pub unsafe fn switch_to_identity_map(
+    _uart_mmio: Option<u64>,
+    _ram: impl Iterator<Item = (u64, u64)>,
+    _framebuffer: (u64, u64),
+) -> Result<(), &'static str> {
     Ok(())
 }
 

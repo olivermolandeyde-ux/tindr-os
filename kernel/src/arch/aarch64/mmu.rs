@@ -5,17 +5,23 @@
 //! (the first huge DRAM range starting at 0x4030_0000 is typically unmapped). Writing a
 //! frame the allocator hands out from that range then raises a synchronous exception.
 //! Until T4's full W^X tables, we identity-map 0–2 GiB with 2 MiB blocks: RAM as normal
-//! write-back, the console UART's 2 MiB window as device memory (decision D27).
+//! write-back, the console UART's 2 MiB window as device memory (decision D27). Above
+//! that, every GiB holding RAM is one block, because the firmware may load the kernel and
+//! its stack anywhere in memory.
 
 use core::arch::asm;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 const PAGE: u64 = 4096;
 const BLOCK: u64 = 2 << 20;
+const GIB: u64 = 1 << 30;
 const ENTRIES: usize = 512;
 
 /// MAIR attribute 0: Normal, inner/outer write-back, write-allocate (0xFF).
 const MAIR_NORMAL: u64 = 0xFF;
+/// MAIR attribute 2: Normal, non-cacheable, for a framebuffer outside RAM.
+const MAIR_UNCACHED: u64 = 0x44;
+const ATTR_UNCACHED: u64 = 2;
 /// MAIR attribute 1: Device-nGnRnE (0x00).
 const MAIR_DEVICE: u64 = 0x00;
 const ATTR_NORMAL: u64 = 0;
@@ -42,12 +48,17 @@ static mut L2_HI: Table = Table::ZERO; // 1–2 GiB
 
 static SWITCHED: AtomicBool = AtomicBool::new(false);
 
-/// Identity-maps 0–2 GiB and switches TTBR0 at the current exception level.
+/// Identity-maps 0–2 GiB, each higher GiB holding a `ram` range (start, end) and the
+/// `framebuffer` (base, size), then switches TTBR0 at the current exception level.
 ///
 /// # Safety
 /// Called once, on the boot CPU, with exceptions masked, while the firmware's identity
 /// map of the kernel image is still active. The new tables also identity-map the kernel.
-pub unsafe fn switch_to_identity_map(uart_mmio: Option<u64>) -> Result<(), &'static str> {
+pub unsafe fn switch_to_identity_map(
+    uart_mmio: Option<u64>,
+    ram: impl Iterator<Item = (u64, u64)>,
+    framebuffer: (u64, u64),
+) -> Result<(), &'static str> {
     if SWITCHED.swap(true, Ordering::SeqCst) {
         return Ok(());
     }
@@ -83,6 +94,11 @@ pub unsafe fn switch_to_identity_map(uart_mmio: Option<u64>) -> Result<(), &'sta
 
     l1.0[0] = l2_lo_pa | VALID | TABLE;
     l1.0[1] = l2_hi_pa | VALID | TABLE;
+    for (start, end) in ram {
+        map_gib(l1, start, end, ATTR_NORMAL);
+    }
+    let (base, size) = framebuffer;
+    map_gib(l1, base, base.saturating_add(size), ATTR_UNCACHED);
     l0.0[0] = l1_pa | VALID | TABLE;
 
     let el = current_el();
@@ -94,6 +110,21 @@ pub unsafe fn switch_to_identity_map(uart_mmio: Option<u64>) -> Result<(), &'sta
         _ => return Err("cannot install page tables at this exception level"),
     }
     Ok(())
+}
+
+/// Gives every GiB from 2 GiB up that `start..end` touches a block of its own, unless it
+/// already has one. One L1 table reaches 512 GiB.
+fn map_gib(l1: &mut Table, start: u64, end: u64, attr: u64) {
+    if end <= start {
+        return;
+    }
+    let first = (start / GIB).max(2);
+    let last = ((end - 1) / GIB).min(ENTRIES as u64 - 1);
+    for i in first..=last {
+        if l1.0[i as usize] == 0 {
+            l1.0[i as usize] = (i * GIB) | VALID | (attr << 2) | AP_EL1_RW | SH_INNER | AF;
+        }
+    }
 }
 
 fn fill_l2(l2: &mut Table, base: u64, device_block: Option<u64>) {
@@ -134,7 +165,7 @@ fn tcr_value() -> u64 {
 }
 
 fn mair_value() -> u64 {
-    MAIR_NORMAL | (MAIR_DEVICE << 8)
+    MAIR_NORMAL | (MAIR_DEVICE << 8) | (MAIR_UNCACHED << 16)
 }
 
 unsafe fn activate_el1(ttbr: u64) {

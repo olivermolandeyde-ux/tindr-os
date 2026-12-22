@@ -1282,6 +1282,19 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // As much memory as a desktop virtual machine gets. The firmware puts
+        // the kernel high, above what a small machine ever uses.
+        name: "boot-4g",
+        payload: Payload::SystemImage {
+            expect: "display: desktop ready",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "hp-pc-boot",
         payload: Payload::SystemImage {
             expect: "display: desktop ready",
@@ -2243,6 +2256,11 @@ fn launch_for(
         } else {
             extra_args.push("hda-duplex,audiodev=zelqasnd".to_string());
         }
+    }
+    if t.name == "boot-4g" {
+        // Given last, this replaces the usual memory size.
+        extra_args.push("-m".to_string());
+        extra_args.push("4G".to_string());
     }
     if t.name == "iso-boot" {
         let iso = repo_root().join(format!("build/zelqa-{}.iso", a.name()));

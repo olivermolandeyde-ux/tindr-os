@@ -288,7 +288,17 @@ pub fn init(
     };
     // Map every conventional frame before the heap or a test writes to one (D27).
     // SAFETY: boot CPU, exceptions masked, firmware still identity-maps the kernel image.
-    unsafe { crate::arch::switch_to_identity_map(crate::log::serial_mmio_base())? };
+    unsafe {
+        crate::arch::switch_to_identity_map(
+            crate::log::serial_mmio_base(),
+            // Every kind that is real memory: loader, boot and runtime services,
+            // conventional, ACPI reclaim and NVS. Not reserved or MMIO.
+            map.iter()
+                .filter(|d| matches!(d.kind, 1..=7 | 9 | 10))
+                .filter_map(|d| Some((d.phys_start, d.phys_end()?))),
+            (bi.framebuffer.memory.base, bi.framebuffer.memory.size),
+        )?
+    };
 
     let heap = Heap::new(frames, IdentityMem);
     let base = bi.kernel_image.size + back.map_or(0, |b| b.size);
