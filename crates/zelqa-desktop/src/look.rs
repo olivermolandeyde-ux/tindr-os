@@ -324,6 +324,20 @@ pub fn icon(c: &mut Canvas<'_>, glyph: impl Into<Glyph>, r: Rect) {
     sprite(c, data, pitch, ICON_SIDE, at);
 }
 
+/// The owner's window buttons (`docs/third-party.md`): minimise, maximise and
+/// close, 64×64 RGBA each, side by side.
+const BUTTONS: &[u8] = include_bytes!("../../../assets/icons/zelqa-window-buttons.rgba");
+
+/// Draws window button `slot` (0 minimise, 1 maximise, 2 close) centred in `r`.
+pub fn window_button(c: &mut Canvas<'_>, slot: usize, r: Rect) {
+    let side = r.w.min(r.h);
+    let Some(data) = BUTTONS.get(slot * 64 * 4..) else {
+        return;
+    };
+    let at = (r.x + (r.w - side) / 2, r.y + (r.h - side) / 2, side);
+    sprite(c, data, 3 * 64 * 4, 64, at);
+}
+
 /// A dark glass slot that an app icon sits in.
 pub fn slot(c: &mut Canvas<'_>, r: Rect, radius: i32, lit: bool, k: i32) {
     shadow(c, r, radius, 4 * k, 8 * k, 100);

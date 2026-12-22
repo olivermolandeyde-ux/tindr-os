@@ -4156,20 +4156,7 @@ impl Desktop {
         // Window controls: minimize, maximize, close.
         for slot in 0..3 {
             let b = window_control_rect(r, slot, k);
-            look::metal(c, b, 8 * k, false, k);
-            if slot == 2 && focused {
-                c.fill_round_rect(b, 8 * k, p.danger, 150);
-            }
-            let glyph = [
-                look::Glyph::Minimize,
-                look::Glyph::Maximize,
-                look::Glyph::Close,
-            ][slot];
-            look::icon(
-                c,
-                glyph,
-                Rect::new(b.x + 7 * k, b.y + 6 * k, 14 * k, 14 * k),
-            );
+            look::window_button(c, slot, b);
         }
         self.draw_app(c, win.app, window_content(r, k), k, p);
     }
@@ -4740,9 +4727,9 @@ fn desktop_area(w: i32, h: i32, k: i32) -> Rect {
 fn window_control_rect(win_rect: Rect, slot: usize, k: i32) -> Rect {
     Rect::new(
         win_rect.x + win_rect.w - (10 + (3 - slot as i32) * 34) * k + 6 * k,
-        win_rect.y + 8 * k,
+        win_rect.y + 7 * k,
         28 * k,
-        26 * k,
+        28 * k,
     )
 }
 

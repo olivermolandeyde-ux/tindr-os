@@ -118,6 +118,7 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 | `assets/wallpaper/zelqa-titan.jpg`, `zelqa-honning.jpg`, `zelqa-fjell.jpg` | Supplied by the owner (Oliver) on 2026-12-22 in `ZELQA_Visual_Assets_Update.zip`; scaled to 1920x1080 and re-encoded as baseline JPEG | selectable in Settings |
 | `assets/wallpaper/zelqa-krom.jpg` | Supplied by the owner (Oliver) on 2026-12-22 as an image in chat; scaled to 1920x1080 and re-encoded as baseline JPEG | selectable in Settings |
 | `assets/brand/zelqa-mark-original.png`, `zelqa-mark-512.alpha` | ZELQA's logo, supplied by the owner (Oliver) on 2026-12-22; the `.alpha` file is its shape with the black background removed | boot screen, panic screen and top bar |
+| `assets/icons/zelqa-window-buttons*` | Three round window buttons supplied by the owner (Oliver) on 2026-12-22 as an image in chat; cut out with a circular mask and scaled to 64×64 | minimise, maximise and close |
 | `assets/icons/*` | Icon and control sheets supplied by the owner (Oliver) on 2026-12-22 | dock, icon column, window buttons, pointer |
 
 ## JetBrains Mono
