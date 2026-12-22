@@ -4156,7 +4156,9 @@ impl Desktop {
         // Window controls: minimize, maximize, close.
         for slot in 0..3 {
             let b = window_control_rect(r, slot, k);
-            look::window_button(c, slot, b);
+            // The rectangle takes the click; the button itself is smaller.
+            let face = Rect::new(b.x + 4 * k, b.y + 4 * k, b.w - 8 * k, b.h - 8 * k);
+            look::window_button(c, slot, face);
         }
         self.draw_app(c, win.app, window_content(r, k), k, p);
     }
@@ -4726,10 +4728,10 @@ fn desktop_area(w: i32, h: i32, k: i32) -> Rect {
 
 fn window_control_rect(win_rect: Rect, slot: usize, k: i32) -> Rect {
     Rect::new(
-        win_rect.x + win_rect.w - (10 + (3 - slot as i32) * 34) * k + 6 * k,
-        win_rect.y + 7 * k,
-        28 * k,
-        28 * k,
+        win_rect.x + win_rect.w - (10 + (3 - slot as i32) * 22) * k,
+        win_rect.y + 10 * k,
+        22 * k,
+        22 * k,
     )
 }
 

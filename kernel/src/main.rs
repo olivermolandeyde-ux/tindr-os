@@ -102,6 +102,7 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     if bi.check_header().is_err() {
         arch::halt_forever();
     }
+    screen::early_mark(&bi.framebuffer, 0);
 
     // The memory map gates every physical read below.
     let mm = &bi.memory_map;
@@ -116,6 +117,7 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
         arch::halt_forever();
     };
     let mem = phys::Identity { map };
+    screen::early_mark(&bi.framebuffer, 1);
 
     let cmdline = read_cmdline(bi, &mem);
     *BOOT.lock() = Some(BootState {
@@ -149,6 +151,7 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
     }
     kprintln!("cmdline: \"{cmdline}\"");
 
+    screen::early_mark(&bi.framebuffer, 2);
     let dt = memory::device_tree_range(bi, &mem);
     let (reserved, nres) = memory::boot_reservations(bi, dt);
     let back = match screen::back_buffer_bytes(bi) {
@@ -164,9 +167,11 @@ pub unsafe extern "C" fn kernel_main(info: *const BootInfo) -> ! {
             None
         }
     };
+    screen::early_mark(&bi.framebuffer, 3);
     if let Err(why) = memory::init(bi, &map, back, dt) {
         kprintln!("memory: failed ({why})");
     }
+    screen::early_mark(&bi.framebuffer, 4);
     if let Some(b) = back {
         match screen::init(bi, b) {
             Ok((w, h)) => {

@@ -359,6 +359,27 @@ pub fn app_frame_bench() -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Draws white square number `step` near the top left corner, straight into the firmware's
+/// framebuffer. For a machine that stays black: the squares show how far the kernel got
+/// before it could draw anything else. The boot screen paints over them.
+pub fn early_mark(fb: &zelqa_bootinfo::Framebuffer, step: u32) {
+    const SIDE: u32 = 12;
+    let (x0, y0) = (16 + step * 2 * SIDE, 16);
+    if fb.memory.base == 0 || x0 + SIDE > fb.width || y0 + SIDE > fb.height {
+        return;
+    }
+    for y in y0..y0 + SIDE {
+        for x in x0..x0 + SIDE {
+            let at = (u64::from(y) * u64::from(fb.stride) + u64::from(x)) * 4;
+            if at + 4 <= fb.memory.size {
+                // SAFETY: inside the framebuffer the loader described, which stays identity
+                // mapped until the kernel switches to its own tables.
+                unsafe { ((fb.memory.base + at) as *mut u32).write_volatile(u32::MAX) };
+            }
+        }
+    }
+}
+
 /// Draws the screen console with the log's recent lines (no-op without a screen).
 pub fn console() {
     if let Some(s) = SCREEN.lock().as_mut() {

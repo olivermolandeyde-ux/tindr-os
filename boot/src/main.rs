@@ -108,6 +108,8 @@ fn load(fw: Firmware, image: Handle, out: &mut Out, start: u64) -> Result<Never,
     // SAFETY: AllocatePages just gave us `pages` pages at `base`, identity mapped.
     let dest = unsafe { core::slice::from_raw_parts_mut(base as *mut u8, pages * PAGE as usize) };
     let loaded = elf.load_into(dest, base).map_err(elf_error)?;
+    // SAFETY: the pages just allocated and written.
+    unsafe { arch::sync_code(base, pages as u64 * PAGE) };
     let _ = writeln!(
         out,
         "kernel: {} KiB at {:#x}, entry {:#x}, {} relocations",
