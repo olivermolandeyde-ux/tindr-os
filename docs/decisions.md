@@ -2124,3 +2124,13 @@ bruke opp minnet. Budsjett per app bør inn i app-manifestet før 1.0.
 Når flere tråder sendte på samme Gate, kunne en tråd bli stående blokkert for
 alltid: `finish_wait` nullstilte `send_waiter` (og `recv_waiter`) uten å sjekke
 at feltet fortsatt gjaldt tråden selv. Feltene nullstilles nå bare da.
+
+## D134 — Skjermen er en rettighet (UI-plan steg A2)
+
+Kjernen gir Hearth et skjermhåndtak ved oppstart. Alternativer: (1) publisere
+det i Registry (da får alle som slår opp navnet det), (2) flytte det over en
+Gate (går tapt når skjermtjenesten krasjer), (3) la holderen gi en kopi uten
+Grant til et barn den selv har startet. Valgt: (3), med `SYS_DISPLAY_GRANT` og
+`SYS_DISPLAY_MAP`. Bare én oppgave har framebufferen mappet om gangen; den blir
+ledig når oppgaven avsluttes. Skjermhåndtaket kan ikke publiseres. Kjernen
+tegner ikke mens skjermen er utlånt, bortsett fra panikkskjermen.

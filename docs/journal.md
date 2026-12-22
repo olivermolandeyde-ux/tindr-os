@@ -2109,3 +2109,10 @@
   0 feil. Testen lar `drop-c` gi opp etter 40 forsøk mens porten er opptatt, så
   den er trolig tidsavhengig. Det er ikke vist om feilen fantes før 2026-12-22.
   Åpen: finn årsaken; testen er ikke endret.
+
+## 2026-12-22 Skrivebordsplanen steg A2
+- Skjermen kan mappes av en egen prosess (D134). Ny test `display`: kjøreren
+  sammenlikner skjermbildet piksel for piksel med mønsteret. Plantet feil (andre
+  maler tegner ikke) ga FAIL. Grønn på x86-64 og AArch64, sammen med
+  `syscall-fuzz` og `security`; `cargo xtask check` OK. Hele suiten er ikke
+  kjørt på nytt etter A2.

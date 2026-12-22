@@ -31,13 +31,13 @@ use zelqa_sched::{
     OP_KEEP_DENY, OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_MLIFE_A, OP_MLIFE_B,
     OP_PING, OP_PONG, OP_WAKE, OP_XFER_A, OP_XFER_B, SYS_APP_LIST, SYS_APP_START, SYS_APP_STOP,
     SYS_APP_UNINSTALL, SYS_CALL, SYS_CLOSE, SYS_CMDLINE, SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST,
-    SYS_DEV_MMIO, SYS_DEV_OPEN, SYS_DMA_ALLOC, SYS_FILE_PICK, SYS_FILE_READ, SYS_FILE_REVOKE,
-    SYS_FILE_WRITE, SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ,
-    SYS_FS_READPATH, SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_SEEK, SYS_FS_STAT, SYS_FS_WRITE,
-    SYS_FS_WRITEPATH, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST, SYS_INITRD_READ,
-    SYS_MEM_CREATE, SYS_MEM_MAP, SYS_NET_INFO, SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX,
-    SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_RANDOM, SYS_RECV,
-    SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SOCK_BIND, SYS_SOCK_CLOSE,
+    SYS_DEV_MMIO, SYS_DEV_OPEN, SYS_DISPLAY_GRANT, SYS_DISPLAY_MAP, SYS_DMA_ALLOC, SYS_FILE_PICK,
+    SYS_FILE_READ, SYS_FILE_REVOKE, SYS_FILE_WRITE, SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR,
+    SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH, SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_SEEK,
+    SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST,
+    SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_NET_INFO, SYS_NET_OPEN, SYS_NET_RX,
+    SYS_NET_TX, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_RANDOM,
+    SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SOCK_BIND, SYS_SOCK_CLOSE,
     SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN,
     SYS_SPAWN_CMD, SYS_SYSTEM_SET, SYS_TIME, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
 };
@@ -159,6 +159,10 @@ struct Task {
     /// Command line copied from the parent shell (M9 T4).
     cmdline: [u8; CMD_MAX],
     cmdline_len: u16,
+    /// The Task that spawned this one, while that Task lives.
+    parent: Option<u32>,
+    /// Pages of the framebuffer mapped here, as (address, page count).
+    display_map: Option<(u64, u64)>,
     /// Shared-memory mappings made by `SYS_MEM_MAP`.
     shm: Vec<ShmMap>,
     /// User pages mapped into this Task as (virtual address, physical frame).
@@ -237,6 +241,7 @@ struct Score {
     mem_ok: bool,
     mlife_a: bool,
     room_ok: bool,
+    display_ok: bool,
     mlife_b: bool,
     mlife_frames: u64,
     map_denied_ok: bool,
@@ -359,6 +364,7 @@ enum Phase {
     Mem,
     MemLife,
     Room,
+    Display,
     Xfer,
     Fp,
     Guard,
@@ -576,6 +582,8 @@ impl World {
             pending_files: Vec::new(),
             cmdline: [0; CMD_MAX],
             cmdline_len: 0,
+            parent: None,
+            display_map: None,
             shm: Vec::new(),
             frames: Vec::new(),
         };
@@ -632,6 +640,7 @@ impl World {
                 mem_ok: false,
                 mlife_a: false,
                 room_ok: false,
+                display_ok: false,
                 mlife_b: false,
                 mlife_frames: 0,
                 map_denied_ok: false,
@@ -823,6 +832,8 @@ fn create_task(world: &mut World) -> Result<u32, &'static str> {
         pending_files: Vec::new(),
         cmdline: [0; CMD_MAX],
         cmdline_len: 0,
+        parent: None,
+        display_map: None,
         shm: Vec::new(),
         frames: Vec::new(),
     };
@@ -1022,6 +1033,8 @@ fn retain(world: &mut World, kind: ObjectKind, id: u32) {
         ObjectKind::Device => {}
         // Sockets are owned by the Task socket table (see crate::net).
         ObjectKind::Socket => {}
+        // There is one screen; who has it mapped is tracked in the World.
+        ObjectKind::Display => {}
         // A picked-file grant is one handle and one object; no refcount.
         ObjectKind::File => {}
     }
@@ -1089,6 +1102,7 @@ fn release(world: &mut World, kind: ObjectKind, id: u32) {
         }
         // Closing a socket handle closes the socket and flushes its FIN/RST.
         ObjectKind::Socket => crate::net::close_socket_object(id),
+        ObjectKind::Display => {}
         // Closing a file grant frees its slot and drops the stored path.
         ObjectKind::File => {
             files::release(id);
@@ -2211,6 +2225,25 @@ fn setup_initrd_task(phase: Phase, path: &str) -> Result<Born, &'static str> {
     initrd_born(&mut w, path)
 }
 
+/// The first Task holds the screen and hands it on (`test=display`).
+pub fn setup_display() -> Result<Born, &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Display;
+    ensure_initrd(&mut w)?;
+    let born = initrd_born(&mut w, "system/displaytest.elf")?;
+    give_screen(&mut w, born.task)?;
+    Ok(born)
+}
+
+/// The boot-time display handle, with the right to grant copies.
+fn give_screen(world: &mut World, task: u32) -> Result<(), &'static str> {
+    let object = ObjectId {
+        kind: ObjectKind::Display,
+        id: 0,
+    };
+    mint(world, task, object, MAP | GRANT).map(|_| ())
+}
+
 /// A large program, a large surface and many Tasks (`test=room`).
 pub fn setup_room() -> Result<Born, &'static str> {
     let mut w = IPC.lock();
@@ -2269,7 +2302,9 @@ pub fn setup_hearth() -> Result<Born, &'static str> {
 
 /// Normal boot: load Hearth without a test pass condition.
 pub fn setup_hearth_plain() -> Result<Born, &'static str> {
-    setup_initrd_task(Phase::None, "system/hearth.elf")
+    let born = setup_initrd_task(Phase::None, "system/hearth.elf")?;
+    give_screen(&mut IPC.lock(), born.task)?;
+    Ok(born)
 }
 
 /// M7: Hearth plus the virtio-blk driver for the block I/O test.
@@ -2630,6 +2665,14 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
             .filter(|object| object.kind == ObjectKind::File)
             .count() as u32;
         unmap_shared(&mut w, task);
+        // The screen is free for the next Task, and the kernel may draw again.
+        if let Some((va, pages)) = w.tasks[task as usize].display_map.take() {
+            paging::unmap_user_range(space, va, pages);
+            crate::screen::set_handed_over(false);
+        }
+        for child in w.tasks.iter_mut().filter(|t| t.parent == Some(task)) {
+            child.parent = None;
+        }
         for object in held {
             release(&mut w, object.kind, object.id);
         }
@@ -2903,7 +2946,7 @@ pub fn observe_write(text: &str) {
         "mlife-a-ok" => w.score.mlife_a = true,
         "mlife-b-ok" => w.score.mlife_b = true,
         "mlife-bad" => w.score.bad = true,
-        "room-bad" => w.score.bad = true,
+        "room-bad" | "display-bad" => w.score.bad = true,
         // The next frame allocation is aimed at the shared page the writing Task
         // has mapped at `MEM_VA`: a page freed too early is handed out again at
         // once, and the program sees the aliasing.
@@ -2937,6 +2980,7 @@ pub fn observe_write(text: &str) {
     }
     match line {
         "room-ok" => w.score.room_ok = true,
+        "display-ok" => w.score.display_ok = true,
         "c-ok" => w.score.m6.c_ok = true,
         "rust-ok" => w.score.m6.rust_ok = true,
         "svc-start" => w.score.m6.svc_start = true,
@@ -3111,6 +3155,7 @@ pub fn poll() -> Option<bool> {
                 && w.score.bench_median_ns < BENCH_MAX_NS
         }
         Phase::Mem => w.score.mem_ok && w.score.map_denied_ok,
+        Phase::Display => w.score.display_ok && w.tasks.iter().all(|t| !t.live),
         // As `MemLife`: nothing may be left once the thirteen Tasks are gone.
         Phase::Room => {
             w.score.room_ok
@@ -3580,6 +3625,7 @@ fn sys_spawn(
         return Outcome::Done(ERR_NOMEM);
     };
     world.tasks[new_task as usize].name = name;
+    world.tasks[new_task as usize].parent = Some(task);
     let (entry, sp) = match prepare_bytes(world, new_task, data) {
         Ok(v) => v,
         Err(_) => {
@@ -3721,6 +3767,8 @@ fn dispatch(
         SYS_DMA_ALLOC => sys_dma_alloc(world, task, a0, a1),
         SYS_DEV_CONFIG => sys_dev_config(world, task, a0, a1, a2, a3),
         SYS_TIME => crate::time::now(),
+        SYS_DISPLAY_GRANT => sys_display_grant(world, task, a0),
+        SYS_DISPLAY_MAP => sys_display_map(world, task, a0, a1),
         SYS_FS_OPEN | SYS_FS_READ | SYS_FS_WRITE | SYS_FS_CLOSE | SYS_FS_STAT | SYS_FS_LIST
         | SYS_FS_MKDIR | SYS_FS_REMOVE | SYS_FS_RENAME | SYS_FS_READPATH | SYS_FS_WRITEPATH
         | SYS_FS_SEEK => crate::unix::syscall(world, task, num, a0, a1, a2, a3),
@@ -4141,6 +4189,87 @@ fn forget_charges(world: &mut World, task: u32) {
     for m in world.mems.iter_mut().filter(|m| m.owner == task) {
         m.charged = false;
     }
+}
+
+/// Copies the display handle into a Task the caller spawned. The copy has no
+/// Grant, and the caller keeps its own, so it can serve a restarted child.
+fn sys_display_grant(world: &mut World, task: u32, child: u64) -> u64 {
+    let allowed = world.tasks[task as usize]
+        .ledger
+        .rights_of_kind(ObjectKind::Display)
+        .is_some_and(|r| r.contains(rights(GRANT)));
+    let is_child = world
+        .tasks
+        .get(child as usize)
+        .is_some_and(|t| t.live && t.parent == Some(task));
+    if !allowed || !is_child {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    let object = ObjectId {
+        kind: ObjectKind::Display,
+        id: 0,
+    };
+    match mint(world, child as u32, object, MAP) {
+        Ok(_) => 0,
+        Err(_) => ERR_NOMEM,
+    }
+}
+
+/// Maps the framebuffer into the calling Task, if it holds the display handle
+/// and no other Task has the screen.
+fn sys_display_map(world: &mut World, task: u32, va: u64, info_ptr: u64) -> u64 {
+    let allowed = world.tasks[task as usize]
+        .ledger
+        .rights_of_kind(ObjectKind::Display)
+        .is_some_and(|r| r.contains(rights(MAP)));
+    if !allowed {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    if world
+        .tasks
+        .iter()
+        .any(|t| t.live && t.display_map.is_some())
+    {
+        return ERR_BUSY;
+    }
+    let Some(screen) = crate::screen::hardware() else {
+        return ERR_NOT_FOUND;
+    };
+    if !va.is_multiple_of(PAGE_4K) || va < USER_BASE || !screen.base.is_multiple_of(PAGE_4K) {
+        return ERR_FAULT;
+    }
+    if !paging::user_writable(info_ptr, 16) {
+        return ERR_FAULT;
+    }
+    let space = world.tasks[task as usize].space;
+    let pages = screen.bytes.div_ceil(PAGE_4K);
+    // The same memory type as the kernel's own mapping of the framebuffer.
+    let flags = Flags {
+        write: true,
+        execute: false,
+        user: true,
+        device: true,
+    };
+    for i in 0..pages {
+        let pa = screen.base + i * PAGE_4K;
+        if paging::map_user_space(space, va + i * PAGE_4K, pa, PAGE_4K, flags).is_err() {
+            paging::unmap_user_range(space, va, i);
+            return ERR_FAULT;
+        }
+    }
+    let mut info = [0u8; 16];
+    for (slot, word) in info.chunks_mut(4).zip(screen.info) {
+        slot.copy_from_slice(&word.to_le_bytes());
+    }
+    if let Err(rc) = copy_to_user(info_ptr, &info) {
+        paging::unmap_user_range(space, va, pages);
+        return rc;
+    }
+    world.tasks[task as usize].display_map = Some((va, pages));
+    crate::screen::set_handed_over(true);
+    0
 }
 
 /// Sequence number carried by device interrupt events.
@@ -4870,7 +4999,7 @@ fn sys_reg_register(world: &mut World, task: u32, ptr: u64, len: u64, handle: u6
         }
     };
     let published = have.intersection(rights(SEND | RECV | REPLY | MAP | READ | WRITE));
-    if published.is_empty() {
+    if published.is_empty() || object.kind == ObjectKind::Display {
         note_denied(world);
         return ERR_DENIED;
     }

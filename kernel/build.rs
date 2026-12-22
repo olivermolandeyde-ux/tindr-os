@@ -671,6 +671,13 @@ fn main() {
         "uninstall.elf",
         std::slice::from_ref(&rt_extern),
     );
+    let displaytest = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/displaytest/main.rs"),
+        "displaytest.elf",
+        std::slice::from_ref(&rt_extern),
+    );
     let roomtest = build_bin(
         user_target,
         &out_dir,
@@ -893,6 +900,7 @@ fn main() {
     let systemtest_bytes = read(&systemtest);
     let uninstall_bytes = read(&uninstall);
     let roomtest_bytes = read(&roomtest);
+    let displaytest_bytes = read(&displaytest);
     let sysfuzz_bytes = read(&sysfuzz);
     let nettest_bytes = read(&nettest);
 
@@ -1056,6 +1064,8 @@ fn main() {
         .expect("systemtest name");
     b.add("system/uninstall.elf", &uninstall_bytes)
         .expect("uninstall name");
+    b.add("system/displaytest.elf", &displaytest_bytes)
+        .expect("displaytest name");
     b.add("system/roomtest.elf", &roomtest_bytes)
         .expect("roomtest name");
     b.add("system/installer.elf", &installer_bytes)

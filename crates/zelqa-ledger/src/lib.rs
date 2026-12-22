@@ -48,6 +48,8 @@ pub enum ObjectKind {
     Socket,
     /// A file granted to one Task by the file picker (M14 T4).
     File,
+    /// The screen's framebuffer.
+    Display,
 }
 
 /// A kernel object named by a handle.
@@ -279,6 +281,14 @@ impl Ledger {
         let (object, rights) = self.lookup(handle, need)?;
         let _ = self.close(handle)?;
         Ok((object, rights))
+    }
+
+    /// The rights of the first live handle to an object of `kind`.
+    pub fn rights_of_kind(&self, kind: ObjectKind) -> Option<Rights> {
+        self.slots
+            .iter()
+            .find(|s| s.live && s.object.kind == kind)
+            .map(|s| s.rights)
     }
 
     /// True when [`Self::mint`] can take a slot.

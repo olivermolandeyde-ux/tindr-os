@@ -132,6 +132,10 @@ pub const SYS_APP_UNINSTALL: u64 = 64;
 pub const SYS_FS_SEEK: u64 = 65;
 /// M19: monotonic nanoseconds from the kernel timer.
 pub const SYS_TIME: u64 = 66;
+/// Copies the caller's display handle (which needs Grant) into a child Task.
+pub const SYS_DISPLAY_GRANT: u64 = 67;
+/// Maps the framebuffer into a Task that holds the display handle.
+pub const SYS_DISPLAY_MAP: u64 = 68;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -304,6 +308,8 @@ pub enum Syscall {
     AppUninstall,
     FsSeek,
     Time,
+    DisplayGrant,
+    DisplayMap,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -375,6 +381,8 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_APP_UNINSTALL => Some(Syscall::AppUninstall),
         SYS_FS_SEEK => Some(Syscall::FsSeek),
         SYS_TIME => Some(Syscall::Time),
+        SYS_DISPLAY_GRANT => Some(Syscall::DisplayGrant),
+        SYS_DISPLAY_MAP => Some(Syscall::DisplayMap),
         _ => None,
     }
 }
@@ -721,6 +729,8 @@ mod tests {
         assert_eq!(classify(SYS_SPAWN_CMD), Some(Syscall::SpawnCmd));
         assert_eq!(classify(SYS_CMDLINE), Some(Syscall::Cmdline));
         assert_eq!(classify(SYS_TTY_READ), Some(Syscall::TtyRead));
+        assert_eq!(classify(SYS_DISPLAY_GRANT), Some(Syscall::DisplayGrant));
+        assert_eq!(classify(SYS_DISPLAY_MAP), Some(Syscall::DisplayMap));
         assert_eq!(classify(SYS_NET_OPEN), Some(Syscall::NetOpen));
         assert_eq!(classify(SYS_NET_INFO), Some(Syscall::NetInfo));
         assert_eq!(classify(SYS_NET_RX), Some(Syscall::NetRx));

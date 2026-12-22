@@ -2664,6 +2664,14 @@ pub fn test_mem() -> Result<(), &'static str> {
     run_ipc(&borns)
 }
 
+/// The screen is a capability that one Task at a time can map.
+pub fn test_display() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_display()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// A large program, a large shared surface and thirteen Tasks at once.
 pub fn test_room() -> Result<(), &'static str> {
     init()?;

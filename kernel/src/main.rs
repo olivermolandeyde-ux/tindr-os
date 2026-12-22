@@ -334,6 +334,13 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("mem") => report("mem", weave::test_mem()),
         Some("mem-life") => report("mem-life", weave::test_mem_life()),
         Some("room") => report("room", weave::test_room()),
+        Some("display") => match weave::test_display() {
+            Ok(()) => {
+                kprintln!("ZELQA-TEST: PASS display");
+                arch::halt_forever()
+            }
+            Err(why) => report("display", Err(why)),
+        },
         Some("xfer") => report("xfer", weave::test_xfer()),
         Some("posix") => report("posix", weave::test_posix()),
         Some("sdk-app") => report("sdk-app", weave::test_sdk_app()),

@@ -288,6 +288,27 @@ pub fn mem_map(handle: u64, va: u64) -> u64 {
     syscall(SYS_MEM_MAP, handle, va, 0, 0)
 }
 
+/// Geometry of the mapped framebuffer. `format` 1 is RGBX, 2 is BGRX.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DisplayInfo {
+    pub width: u32,
+    pub height: u32,
+    /// Pixels per scan line.
+    pub stride: u32,
+    pub format: u32,
+}
+
+/// Gives the child Task `task` a copy of this Task's display handle.
+pub fn display_grant(task: u64) -> u64 {
+    syscall(67, task, 0, 0, 0)
+}
+
+/// Maps the framebuffer at `va` and fills in `info`; 0 on success.
+pub fn display_map(va: u64, info: &mut DisplayInfo) -> u64 {
+    syscall(68, va, (info as *mut DisplayInfo) as u64, 0, 0)
+}
+
 /// Publishes `gate` in the Registry under `name`; 0 on success.
 pub fn reg_register(name: &str, gate: u64) -> u64 {
     syscall(

@@ -36,6 +36,39 @@ struct Screen {
 
 static SCREEN: SpinLock<Option<Screen>> = SpinLock::new(None);
 
+/// Set while a user Task has the framebuffer mapped: the kernel then leaves the
+/// screen alone, except for the panic screen.
+static HANDED_OVER: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn set_handed_over(on: bool) {
+    HANDED_OVER.store(on, core::sync::atomic::Ordering::Release);
+}
+
+/// The framebuffer as a user Task may map it.
+#[derive(Clone, Copy)]
+pub struct Hardware {
+    pub base: u64,
+    pub bytes: u64,
+    /// Width, height, stride and format (1 RGBX, 2 BGRX), as user code reads it.
+    pub info: [u32; 4],
+}
+
+/// `None` without a screen, or with a pixel format user code cannot write.
+pub fn hardware() -> Option<Hardware> {
+    let guard = SCREEN.lock();
+    let s = guard.as_ref()?;
+    let format = match s.format {
+        Format::Rgbx => 1,
+        Format::Bgrx => 2,
+        _ => return None,
+    };
+    Some(Hardware {
+        base: s.fb,
+        bytes: u64::from(s.stride) * u64::from(s.height) * 4,
+        info: [s.width, s.height, s.stride, format],
+    })
+}
+
 /// Bytes the back buffer needs, rounded up to a whole frame.
 pub fn back_buffer_bytes(bi: &BootInfo) -> Result<u64, &'static str> {
     bi.framebuffer.validate()?;
@@ -144,6 +177,9 @@ fn with_canvas(screen: &mut Screen, mode: PresentMode, draw: impl FnOnce(&mut Ca
     // The compositor owns the layer stack above that canvas and the ready-damage queue.
     screen.compositor.mark_all();
     screen.compositor.composite(&mut canvas);
+    if HANDED_OVER.load(core::sync::atomic::Ordering::Acquire) {
+        return;
+    }
     let now_us = crate::time::now() / 1000;
     let mut flush = |rects: &[Rect]| {
         zelqa_gfx::present_regions(&canvas, &mut *fb, width, height, stride, format, rects);
@@ -345,6 +381,8 @@ pub fn exception(info: &zelqa_gfx::scenes::ExceptionInfo<'_>) {
     if let Some(mut guard) = SCREEN.try_lock()
         && let Some(s) = guard.as_mut()
     {
+        // A panic takes the screen back from whoever holds it.
+        set_handed_over(false);
         with_canvas(s, PresentMode::Now, |c| {
             scenes::panic_screen(
                 c,
@@ -366,6 +404,8 @@ pub fn panic(message: &str, location: &str) {
     if let Some(mut guard) = SCREEN.try_lock()
         && let Some(s) = guard.as_mut()
     {
+        // A panic takes the screen back from whoever holds it.
+        set_handed_over(false);
         with_canvas(s, PresentMode::Now, |c| {
             scenes::panic_screen(
                 c,

@@ -1158,6 +1158,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "display",
+        payload: Payload::Zelqa {
+            cmdline: "test=display",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "xfer",
         payload: Payload::Zelqa {
             cmdline: "test=xfer",
@@ -2182,6 +2193,32 @@ fn golden_scene(t: &QemuTest) -> &'static str {
     }
 }
 
+/// Every pixel must be the gradient the second painter of `test=display` drew.
+fn check_display_pattern(png: &std::path::Path) -> Result<(), String> {
+    let ppm = png.with_extension("ppm");
+    let data = std::fs::read(&ppm).map_err(|e| format!("read screendump: {e}"))?;
+    let img = ppm::Image::parse_ppm(&data)?;
+    let mut wrong = 0usize;
+    for y in 0..img.height {
+        for x in 0..img.width {
+            let want = [
+                (x * 255 / img.width) as u8,
+                (y * 255 / img.height) as u8,
+                0xc0,
+            ];
+            let at = (y * img.width + x) * 3;
+            wrong += usize::from(img.rgb[at..at + 3] != want);
+        }
+    }
+    if wrong != 0 {
+        return Err(format!(
+            "screen is not the painter's pattern: {wrong} of {} pixels differ",
+            img.width * img.height
+        ));
+    }
+    Ok(())
+}
+
 fn run_one(a: Arch, t: &QemuTest) -> Result<qemu::Outcome, String> {
     run_one_impl(a, t, true)
 }
@@ -2290,6 +2327,14 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         t.screen.then_some(screen.as_path()),
         golden.as_ref(),
     )?;
+    // The guest only says it painted; the captured pixels are the proof.
+    if t.name == "display"
+        && outcome.passed
+        && let Err(why) = check_display_pattern(&screen)
+    {
+        outcome.passed = false;
+        outcome.summary = format!("FAIL [{}, {}]: {why}", a.name(), launch.accel.name());
+    }
     if t.name == "ui" && outcome.passed {
         let expected: Vec<String> = zelqa_ui::a11y_dump()
             .into_iter()
