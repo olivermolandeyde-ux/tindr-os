@@ -80,7 +80,7 @@ impl Screen {
 
     /// Copies the scene into the back buffer (all of it, or only what the old
     /// pointer covered), draws the pointer and presents the changed rectangles.
-    fn show(&mut self, desktop: &Desktop, pointer: Option<(i32, i32)>, whole: bool) {
+    fn show(&mut self, pointer: Option<(i32, i32)>, whole: bool) {
         let (w, h) = (self.width as i32, self.height as i32);
         let mut dirty = Vec::new();
         if whole {
@@ -101,7 +101,7 @@ impl Screen {
             return;
         };
         if let Some((x, y)) = pointer {
-            draw_pointer(&mut canvas, desktop.theme(), x, y);
+            draw_pointer(&mut canvas, x, y);
             dirty.push(pointer_rect(w, h, x, y));
         }
         self.pointer = pointer;
@@ -167,7 +167,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     desktop.set_viewport(width as i32, height as i32);
     screen.render(&desktop);
     // No pointer until a pointing device says something.
-    screen.show(&desktop, None, true);
+    screen.show(None, true);
 
     let mut input = gate_create();
     let restarted = reg_register("input", input) != 0;
@@ -218,6 +218,6 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         if changed {
             screen.render(&desktop);
         }
-        screen.show(&desktop, shown_pointer, changed);
+        screen.show(shown_pointer, changed);
     }
 }

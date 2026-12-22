@@ -228,98 +228,110 @@ pub fn metal(c: &mut Canvas<'_>, r: Rect, radius: i32, lit: bool, k: i32) {
     outline(c, r, radius, 110, k);
 }
 
-/// The app's own symbol, drawn inside `r` on a 24-unit grid.
-pub fn icon(c: &mut Canvas<'_>, app: AppId, r: Rect, color: Color) {
-    let side = r.w.min(r.h) * FP;
-    let ox = r.x * FP + (r.w * FP - side) / 2;
-    let oy = r.y * FP + (r.h * FP - side) / 2;
-    let u = |v: i32| v * side / 24;
-    let line = (side / 14).max(FP);
-    let poly = |pts: &[(i32, i32)], close: bool| {
-        let mut p = Path::new();
-        for (i, &(x, y)) in pts.iter().enumerate() {
-            if i == 0 {
-                p.move_to(ox + u(x), oy + u(y));
-            } else {
-                p.line_to(ox + u(x), oy + u(y));
-            }
-        }
-        if close {
-            p.close();
-        }
-        p
-    };
-    let ring = |cx: i32, cy: i32, rad: i32| {
-        let (cx, cy, r) = (ox + u(cx), oy + u(cy), u(rad));
-        let mut p = Path::new();
-        p.move_to(cx + r, cy)
-            .quad_to(cx + r, cy + r, cx, cy + r)
-            .quad_to(cx - r, cy + r, cx - r, cy)
-            .quad_to(cx - r, cy - r, cx, cy - r)
-            .quad_to(cx + r, cy - r, cx + r, cy)
-            .close();
-        p
-    };
-    let mut draw = |p: &Path| c.stroke_path(p, line, color, 255);
-    match app {
-        AppId::Files => draw(&poly(
-            &[(2, 5), (9, 5), (11, 8), (22, 8), (22, 20), (2, 20)],
-            true,
-        )),
-        AppId::Terminal => {
-            draw(&poly(&[(4, 6), (11, 12), (4, 18)], false));
-            draw(&poly(&[(13, 18), (20, 18)], false));
-        }
-        AppId::Editor => {
-            draw(&poly(&[(5, 2), (15, 2), (20, 7), (20, 22), (5, 22)], true));
-            draw(&poly(&[(8, 10), (17, 10)], false));
-            draw(&poly(&[(8, 14), (17, 14)], false));
-            draw(&poly(&[(8, 18), (13, 18)], false));
-        }
-        AppId::Images => {
-            draw(&poly(&[(2, 4), (22, 4), (22, 20), (2, 20)], true));
-            draw(&poly(
-                &[(3, 18), (9, 11), (13, 15), (16, 12), (21, 17)],
-                false,
-            ));
-            draw(&ring(16, 9, 2));
-        }
-        AppId::Monitor => draw(&poly(
-            &[(2, 13), (7, 13), (10, 5), (14, 19), (17, 13), (22, 13)],
-            false,
-        )),
-        AppId::Calculator => {
-            draw(&poly(&[(5, 2), (19, 2), (19, 22), (5, 22)], true));
-            draw(&poly(&[(8, 6), (16, 6)], false));
-            for y in [12, 17] {
-                for x in [9, 12, 15] {
-                    draw(&ring(x, y, 1));
-                }
-            }
-        }
-        AppId::Settings => {
-            draw(&ring(12, 12, 4));
-            draw(&ring(12, 12, 8));
-            for (a, b) in [
-                ((12, 1), (12, 4)),
-                ((12, 20), (12, 23)),
-                ((1, 12), (4, 12)),
-                ((20, 12), (23, 12)),
-                ((4, 4), (6, 6)),
-                ((18, 18), (20, 20)),
-                ((20, 4), (18, 6)),
-                ((4, 20), (6, 18)),
-            ] {
-                draw(&poly(&[a, b], false));
-            }
-        }
-        AppId::Browser => {
-            draw(&ring(12, 12, 10));
-            draw(&poly(&[(2, 12), (22, 12)], false));
-            draw(&poly(&[(12, 2), (8, 7), (8, 17), (12, 22)], false));
-            draw(&poly(&[(12, 2), (16, 7), (16, 17), (12, 22)], false));
+/// The owner's icons (`docs/third-party.md`): a row of 64×64 RGBA sprites.
+const ICONS: &[u8] = include_bytes!("../../../assets/icons/zelqa-desktop-icons.rgba");
+const ICON_SIDE: u32 = 64;
+const ICON_COUNT: u32 = 18;
+
+/// A picture on the icon sheet, in sheet order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Glyph {
+    Folder,
+    Terminal,
+    Document,
+    Picture,
+    Monitor,
+    Calculator,
+    Gear,
+    Globe,
+    Minimize,
+    Maximize,
+    Close,
+    Pointer,
+    Trash,
+    Home,
+    Search,
+    Power,
+    FileImage,
+    FileText,
+}
+
+impl From<AppId> for Glyph {
+    fn from(app: AppId) -> Self {
+        match app {
+            AppId::Files => Glyph::Folder,
+            AppId::Terminal => Glyph::Terminal,
+            AppId::Editor => Glyph::Document,
+            AppId::Images => Glyph::Picture,
+            AppId::Monitor => Glyph::Monitor,
+            AppId::Calculator => Glyph::Calculator,
+            AppId::Settings => Glyph::Gear,
+            AppId::Browser => Glyph::Globe,
         }
     }
+}
+
+/// Draws a `source`×`source` RGBA picture, `pitch` bytes per row, scaled into
+/// the square `side`×`side` at (`x`, `y`).
+fn sprite(
+    c: &mut Canvas<'_>,
+    data: &[u8],
+    pitch: usize,
+    source: u32,
+    (x, y, side): (i32, i32, i32),
+) {
+    let side = side.max(1) as u32;
+    for ty in 0..side {
+        for tx in 0..side {
+            // Average the source pixels under this one, weighted by alpha.
+            let x0 = tx * source / side;
+            let x1 = ((tx + 1) * source / side).max(x0 + 1);
+            let y0 = ty * source / side;
+            let y1 = ((ty + 1) * source / side).max(y0 + 1);
+            let (mut r, mut g, mut b, mut a, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let at = sy as usize * pitch + sx as usize * 4;
+                    let Some(&[pr, pg, pb, pa]) = data.get(at..at + 4) else {
+                        continue;
+                    };
+                    let pa = u32::from(pa);
+                    r += u32::from(pr) * pa;
+                    g += u32::from(pg) * pa;
+                    b += u32::from(pb) * pa;
+                    a += pa;
+                    n += 1;
+                }
+            }
+            if a == 0 {
+                continue;
+            }
+            let colour = Color::rgb((r / a) as u8, (g / a) as u8, (b / a) as u8);
+            c.blend(x + tx as i32, y + ty as i32, colour, (a / n) as u8);
+        }
+    }
+}
+
+/// Draws an icon centred in `r`.
+pub fn icon(c: &mut Canvas<'_>, glyph: impl Into<Glyph>, r: Rect) {
+    let side = r.w.min(r.h);
+    let index = glyph.into() as usize;
+    let pitch = (ICON_COUNT * ICON_SIDE) as usize * 4;
+    let Some(data) = ICONS.get(index * ICON_SIDE as usize * 4..) else {
+        return;
+    };
+    let at = (r.x + (r.w - side) / 2, r.y + (r.h - side) / 2, side);
+    sprite(c, data, pitch, ICON_SIDE, at);
+}
+
+/// A dark glass slot that an app icon sits in.
+pub fn slot(c: &mut Canvas<'_>, r: Rect, radius: i32, lit: bool, k: i32) {
+    shadow(c, r, radius, 4 * k, 8 * k, 100);
+    c.fill_round_rect(r, radius, hex(0x10141a), if lit { 110 } else { 170 });
+    if lit {
+        c.fill_round_rect(r, radius, hex(0xffffff), 90);
+    }
+    outline(c, r, radius, 90, k);
 }
 
 /// The owner's wallpaper (`docs/third-party.md`).
@@ -377,46 +389,10 @@ pub fn wallpaper(c: &mut Canvas<'_>) {
     c.copy_from(&pixels);
 }
 
-/// The owner's mark (`docs/third-party.md`), with transparency.
-const MARK: &[u8] = include_bytes!("../../../assets/brand/zelqa-mark-128.png");
+/// The owner's mark (`docs/third-party.md`), 128×128 RGBA.
+const MARK: &[u8] = include_bytes!("../../../assets/brand/zelqa-mark-128.rgba");
 
 /// Draws the ZELQA mark scaled into the square `side`×`side` at (`x`, `y`).
 pub fn mark(c: &mut Canvas<'_>, x: i32, y: i32, side: i32) {
-    let Ok(img) = zelqa_png::decode(MARK) else {
-        return;
-    };
-    let (iw, ih) = (img.width(), img.height());
-    let side = side.max(1) as u32;
-    for ty in 0..side {
-        for tx in 0..side {
-            // Average the source pixels under this one, weighted by alpha.
-            let (x0, x1) = (
-                tx * iw / side,
-                ((tx + 1) * iw / side).max(tx * iw / side + 1),
-            );
-            let (y0, y1) = (
-                ty * ih / side,
-                ((ty + 1) * ih / side).max(ty * ih / side + 1),
-            );
-            let (mut r, mut g, mut b, mut a, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
-            for sy in y0..y1 {
-                for sx in x0..x1 {
-                    let Some(p) = img.pixel(sx, sy) else {
-                        continue;
-                    };
-                    let pa = u32::from(p.a);
-                    r += u32::from(p.r) * pa;
-                    g += u32::from(p.g) * pa;
-                    b += u32::from(p.b) * pa;
-                    a += pa;
-                    n += 1;
-                }
-            }
-            if a == 0 {
-                continue;
-            }
-            let colour = Color::rgb((r / a) as u8, (g / a) as u8, (b / a) as u8);
-            c.blend(x + tx as i32, y + ty as i32, colour, (a / n) as u8);
-        }
-    }
+    sprite(c, MARK, 128 * 4, 128, (x, y, side));
 }

@@ -191,7 +191,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 desktop.handle(zelqa_desktop::Key::Char(ch));
             }
             desktop.render(&mut c);
-            zelqa_desktop::draw_pointer(&mut c, desktop.theme(), x, y);
+            zelqa_desktop::draw_pointer(&mut c, x, y);
         }
         "experience" => zelqa_desktop::experience_scene(&mut c),
         "browser" => zelqa_desktop::browser_scene(&mut c),

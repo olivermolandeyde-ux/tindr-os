@@ -3168,9 +3168,9 @@ impl Desktop {
     fn draw_backdrop(&self, c: &mut Canvas<'_>, k: i32, p: &Palette) {
         for (i, app) in COLUMN.into_iter().enumerate() {
             let r = column_rect(i, k);
-            look::metal(c, r, 11 * k, false, k);
-            let glyph = Rect::new(r.x + 11 * k, r.y + 11 * k, r.w - 22 * k, r.h - 22 * k);
-            look::icon(c, app, glyph, p.text);
+            look::slot(c, r, 11 * k, false, k);
+            let glyph = Rect::new(r.x + 6 * k, r.y + 6 * k, r.w - 12 * k, r.h - 12 * k);
+            look::icon(c, app, glyph);
             let st = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
             let tw = text_w(app.title(), st);
             let x = r.x + (r.w - tw) / 2;
@@ -3503,10 +3503,9 @@ impl Desktop {
         for (i, app) in AppId::ALL.into_iter().enumerate() {
             let r = dock_button_rect(i, w, h, k);
             let focused = active_app == Some(app);
-            look::metal(c, r, 11 * k, focused, k);
-            let glyph = Rect::new(r.x + 11 * k, r.y + 11 * k, r.w - 22 * k, r.h - 22 * k);
-            let ink = if focused { p.background_bottom } else { p.text };
-            look::icon(c, app, glyph, ink);
+            look::slot(c, r, 11 * k, focused, k);
+            let glyph = Rect::new(r.x + 6 * k, r.y + 6 * k, r.w - 12 * k, r.h - 12 * k);
+            look::icon(c, app, glyph);
             if ws.windows.iter().any(|w| w.app == app) {
                 let lamp = Rect::new(r.x + r.w / 2 - 7 * k, r.y + r.h + 3 * k, 14 * k, 3 * k);
                 c.fill_round_rect(lamp, 2 * k, p.accent_strong, 255);
@@ -4105,19 +4104,16 @@ impl Desktop {
             if slot == 2 && focused {
                 c.fill_round_rect(b, 8 * k, p.danger, 150);
             }
-            let (cx, cy) = center(b);
-            match slot {
-                0 => c.fill_rect(Rect::new(cx - 5 * k, cy + 3 * k, 10 * k, 2 * k), p.text),
-                1 => {
-                    let frame = Rect::new(cx - 5 * k, cy - 5 * k, 10 * k, 10 * k);
-                    c.stroke_path(&look::round_path(frame, 2 * k), 2 * k * FP, p.text, 255);
-                }
-                _ => {
-                    let at = |dx: i32, dy: i32| ((cx + dx * k) * FP, (cy + dy * k) * FP);
-                    c.stroke(&[at(-4, -4), at(4, 4)], 2 * k * FP, p.text, 255);
-                    c.stroke(&[at(4, -4), at(-4, 4)], 2 * k * FP, p.text, 255);
-                }
-            }
+            let glyph = [
+                look::Glyph::Minimize,
+                look::Glyph::Maximize,
+                look::Glyph::Close,
+            ][slot];
+            look::icon(
+                c,
+                glyph,
+                Rect::new(b.x + 7 * k, b.y + 6 * k, 14 * k, 14 * k),
+            );
         }
         let content = Rect::new(
             r.x + 12 * k,
@@ -4150,7 +4146,7 @@ impl Desktop {
                         c.fill_round_rect(chip, 8 * k, p.text, 28);
                     }
                     let glyph = Rect::new(r.x + 4 * k, y + 2 * k, 16 * k, 16 * k);
-                    look::icon(c, AppId::Files, glyph, p.text_muted);
+                    look::icon(c, look::Glyph::Folder, glyph);
                     draw_text(c, place, r.x + 28 * k, y + 15 * k, caption, p.text);
                 }
                 let x = r.x + side + 18 * k;
@@ -4172,11 +4168,11 @@ impl Desktop {
                     }
                     let glyph = Rect::new(x, ry + 4 * k, 18 * k, 18 * k);
                     let symbol = match f.kind {
-                        "mappe" => AppId::Files,
-                        "bilde" => AppId::Images,
-                        _ => AppId::Editor,
+                        "mappe" => look::Glyph::Folder,
+                        "bilde" => look::Glyph::FileImage,
+                        _ => look::Glyph::FileText,
                     };
-                    look::icon(c, symbol, glyph, p.text);
+                    look::icon(c, symbol, glyph);
                     draw_text(c, f.name, x + 30 * k, ry + 18 * k, body, p.text);
                     draw_text(c, f.kind, kind_x, ry + 18 * k, caption, p.text_muted);
                 }
@@ -5474,7 +5470,7 @@ pub fn script_report() -> Vec<String> {
 }
 
 /// Side of the square that holds the pointer at scale 1.
-const POINTER_BOX: i32 = 18;
+const POINTER_BOX: i32 = 26;
 
 /// The rectangle [`draw_pointer`] touches for a pointer at `(x, y)`.
 pub fn pointer_rect(screen_width: i32, screen_height: i32, x: i32, y: i32) -> Rect {
@@ -5482,19 +5478,12 @@ pub fn pointer_rect(screen_width: i32, screen_height: i32, x: i32, y: i32) -> Re
     Rect::new(x, y, POINTER_BOX * k, POINTER_BOX * k)
 }
 
-/// Draws the arrow pointer with its tip at `(x, y)`: the text colour with a
-/// background-coloured edge, so it shows on any surface of the theme.
-pub fn draw_pointer(c: &mut Canvas<'_>, theme: Theme, x: i32, y: i32) {
+/// Draws the arrow pointer with its tip at `(x, y)`.
+pub fn draw_pointer(c: &mut Canvas<'_>, x: i32, y: i32) {
     let k = scale_for(c.width() as u32, c.height() as u32) as i32;
-    let p = theme.appearance().palette();
-    let (edge, fill) = (p.background_bottom, p.text);
-    // Width of each row of the arrow, from the tip down.
-    const ROWS: [i32; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 6, 6, 3, 3, 2, 2];
-    for (row, &width) in ROWS.iter().enumerate() {
-        let top = y + row as i32 * k;
-        c.fill_rect(Rect::new(x, top, width * k, k), edge);
-        if width > 2 && row + 1 < ROWS.len() {
-            c.fill_rect(Rect::new(x + k, top, (width - 2) * k, k), fill);
-        }
-    }
+    look::icon(
+        c,
+        look::Glyph::Pointer,
+        Rect::new(x, y, POINTER_BOX * k, POINTER_BOX * k),
+    );
 }
