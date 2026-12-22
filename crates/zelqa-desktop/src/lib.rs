@@ -26,7 +26,12 @@ use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, scale_for, syste
 pub use zelqa_ui::Key;
 use zelqa_ui::Theme;
 
+use control::Tool;
+use settings::settings_row_rect;
+
+pub mod control;
 pub mod look;
+mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -221,7 +226,18 @@ const IMAGE_PNGS: [&[u8]; 3] = [
     include_bytes!("../../../assets/png/zelqa-fjell.png"),
     include_bytes!("../../../assets/png/zelqa-skog.png"),
 ];
-const SETTINGS_ROWS: [&str; 4] = ["Mørkt tema", "Animasjoner", "Varsler", "Bakgrunn"];
+const SETTINGS_ROWS: [&str; 8] = [
+    "Mørkt tema",
+    "Animasjoner",
+    "Varsler",
+    "Bakgrunn",
+    "Side om side",
+    "Sikkerhetskopi",
+    "Tilganger",
+    "Økt",
+];
+/// Rows from here on open a panel instead of changing a value.
+const SETTINGS_PANELS: usize = 5;
 
 /// Viewport used by pointer hit-testing until a caller sets a different size.
 pub const DEFAULT_VIEWPORT_W: i32 = 1024;
@@ -389,6 +405,9 @@ pub struct Desktop {
     pub workspaces: Vec<Workspace>,
     pub current: usize,
     next_id: u32,
+    pub control_open: bool,
+    /// The control center item the keyboard is on.
+    control_focus: Option<usize>,
     pub palette_open: bool,
     pub palette_query: String,
     palette_index: usize,
@@ -524,6 +543,8 @@ impl Desktop {
             workspaces: vec![Workspace::new("Hoved")],
             current: 0,
             next_id: 1,
+            control_open: false,
+            control_focus: None,
             palette_open: false,
             palette_query: String::new(),
             palette_index: 0,
@@ -798,38 +819,6 @@ impl Desktop {
         ))
     }
 
-    pub fn palette_button_center(&self) -> (i32, i32) {
-        center(palette_button_rect(self.viewport_w, self.k()))
-    }
-
-    pub fn search_button_center(&self) -> (i32, i32) {
-        center(search_button_rect(self.viewport_w, self.k()))
-    }
-
-    pub fn timetravel_button_center(&self) -> (i32, i32) {
-        center(timetravel_button_rect(self.viewport_w, self.k()))
-    }
-
-    pub fn history_button_center(&self) -> (i32, i32) {
-        center(history_button_rect(self.viewport_w, self.k()))
-    }
-
-    pub fn clipboard_button_center(&self) -> (i32, i32) {
-        center(clipboard_button_rect(self.viewport_w, self.k()))
-    }
-
-    pub fn session_button_center(&self) -> (i32, i32) {
-        center(session_button_rect(self.viewport_w, self.k()))
-    }
-
-    pub fn access_button_center(&self) -> (i32, i32) {
-        center(access_button_rect(self.viewport_w, self.k()))
-    }
-
-    pub fn backup_button_center(&self) -> (i32, i32) {
-        center(backup_button_rect(self.viewport_w, self.k()))
-    }
-
     /// Centre of the backup overlay action button (0 backup, 1 verify, 2 restore).
     pub fn backup_action_center(&self, slot: usize) -> Option<(i32, i32)> {
         if slot > 2 {
@@ -849,14 +838,9 @@ impl Desktop {
 
     /// Opens or closes the built-in backup overlay.
     pub fn toggle_backup(&mut self) {
-        self.backup_open = !self.backup_open;
-        self.palette_open = false;
-        self.search_open = false;
-        self.timetravel_open = false;
-        self.history_open = false;
-        self.clipboard_open = false;
-        self.session_open = false;
-        self.access_open = false;
+        let open = !self.backup_open;
+        self.close_overlays();
+        self.backup_open = open;
         self.backup_focus = 0;
     }
 
@@ -1032,14 +1016,9 @@ impl Desktop {
 
     /// Opens or closes the app access overview.
     pub fn toggle_access(&mut self) {
-        self.access_open = !self.access_open;
-        self.palette_open = false;
-        self.search_open = false;
-        self.timetravel_open = false;
-        self.history_open = false;
-        self.clipboard_open = false;
-        self.session_open = false;
-        self.backup_open = false;
+        let open = !self.access_open;
+        self.close_overlays();
+        self.access_open = open;
         self.access_selected = 0;
     }
 
@@ -1053,14 +1032,9 @@ impl Desktop {
 
     /// Opens or closes the saved session overlay.
     pub fn toggle_session(&mut self) {
-        self.session_open = !self.session_open;
-        self.palette_open = false;
-        self.search_open = false;
-        self.timetravel_open = false;
-        self.history_open = false;
-        self.clipboard_open = false;
-        self.access_open = false;
-        self.backup_open = false;
+        let open = !self.session_open;
+        self.close_overlays();
+        self.session_open = open;
         self.session_focus = if self.saved_session.is_some() { 1 } else { 0 };
     }
 
@@ -1255,14 +1229,9 @@ impl Desktop {
 
     /// Opens or closes the clipboard history overlay.
     pub fn toggle_clipboard(&mut self) {
-        self.clipboard_open = !self.clipboard_open;
-        self.palette_open = false;
-        self.search_open = false;
-        self.timetravel_open = false;
-        self.history_open = false;
-        self.session_open = false;
-        self.access_open = false;
-        self.backup_open = false;
+        let open = !self.clipboard_open;
+        self.close_overlays();
+        self.clipboard_open = open;
         self.clipboard_selected = 0;
     }
 
@@ -1417,10 +1386,6 @@ impl Desktop {
         self.search_last_opened.as_deref()
     }
 
-    pub fn layout_button_center(&self) -> (i32, i32) {
-        center(layout_button_rect(self.viewport_w, self.k()))
-    }
-
     pub fn workspace_button_center(&self, index: usize) -> Option<(i32, i32)> {
         if index < self.workspaces.len() {
             Some(center(workspace_button_rect(index, self.k())))
@@ -1483,28 +1448,18 @@ impl Desktop {
     }
 
     pub fn toggle_palette(&mut self) {
-        self.palette_open = !self.palette_open;
+        let open = !self.palette_open;
+        self.close_overlays();
+        self.palette_open = open;
         self.palette_query.clear();
         self.palette_index = 0;
-        self.search_open = false;
-        self.timetravel_open = false;
-        self.history_open = false;
-        self.clipboard_open = false;
-        self.session_open = false;
-        self.access_open = false;
-        self.backup_open = false;
     }
 
     /// Opens or closes the shared undo/redo history overlay.
     pub fn toggle_history(&mut self) {
-        self.history_open = !self.history_open;
-        self.palette_open = false;
-        self.search_open = false;
-        self.timetravel_open = false;
-        self.clipboard_open = false;
-        self.session_open = false;
-        self.access_open = false;
-        self.backup_open = false;
+        let open = !self.history_open;
+        self.close_overlays();
+        self.history_open = open;
         self.history_focus = if self.undo_stack.can_undo() { 0 } else { 1 };
     }
 
@@ -1668,14 +1623,9 @@ impl Desktop {
 
     /// Opens or closes the time-travel view for notater.txt.
     pub fn toggle_timetravel(&mut self) {
-        self.timetravel_open = !self.timetravel_open;
-        self.palette_open = false;
-        self.search_open = false;
-        self.history_open = false;
-        self.clipboard_open = false;
-        self.session_open = false;
-        self.access_open = false;
-        self.backup_open = false;
+        let open = !self.timetravel_open;
+        self.close_overlays();
+        self.timetravel_open = open;
         self.timetravel_selected = self.notes.timeline.len().saturating_sub(1);
     }
 
@@ -1726,14 +1676,9 @@ impl Desktop {
 
     /// Opens or closes the system search overlay.
     pub fn toggle_search(&mut self) {
-        self.search_open = !self.search_open;
-        self.palette_open = false;
-        self.timetravel_open = false;
-        self.history_open = false;
-        self.clipboard_open = false;
-        self.session_open = false;
-        self.access_open = false;
-        self.backup_open = false;
+        let open = !self.search_open;
+        self.close_overlays();
+        self.search_open = open;
         self.search_query.clear();
         self.search_selected = 0;
     }
@@ -1952,33 +1897,33 @@ impl Desktop {
         }
     }
 
-    /// Flips the switch on settings row `row`, or steps to the next wallpaper.
+    /// Flips the switch on settings row `row`, steps to the next wallpaper or opens the row's panel.
     fn change_setting(&mut self, row: usize) {
         match row {
             0 => self.theme = self.theme.toggled(),
             1 => self.animations = !self.animations,
             2 => self.notifications_enabled = !self.notifications_enabled,
-            _ => self.wallpaper = (self.wallpaper + 1) % look::WALLPAPERS.len(),
+            3 => self.wallpaper = (self.wallpaper + 1) % look::WALLPAPERS.len(),
+            4 => self.toggle_tiling(),
+            5 => self.toggle_backup(),
+            6 => self.toggle_access(),
+            _ => self.toggle_session(),
+        }
+    }
+
+    /// The same from a click, which Undo can take back.
+    fn change_setting_undoable(&mut self, row: usize) {
+        let before = self.undo_snapshot();
+        self.change_setting(row);
+        if self.undo_snapshot() != before {
+            self.undo_stack.record(&before);
+            self.history_last_action = String::from("settings");
         }
     }
 
     /// Index into [`look::WALLPAPERS`] of the chosen background.
     pub fn wallpaper(&self) -> usize {
         self.wallpaper
-    }
-
-    /// Where settings row `row` is on screen, when Settings is open.
-    pub fn settings_row_center(&self, row: usize) -> Option<(i32, i32)> {
-        let k = self.k();
-        let ws = self.workspace();
-        let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
-        let (index, win) = visible
-            .iter()
-            .enumerate()
-            .find(|(_, w)| w.app == AppId::Settings)?;
-        let area = desktop_area(self.viewport_w, self.viewport_h, k);
-        let r = window_rect(win, index, visible.len(), area, k, ws.layout);
-        Some(center(settings_row_rect(window_content(r, k), row, k)))
     }
 
     /// Layout of the current browser page at `width` CSS pixels.
@@ -2366,6 +2311,10 @@ impl Desktop {
     /// palette or clears a calculator entry; other keys go to the active app.
     pub fn handle(&mut self, key: Key) -> bool {
         self.input_events = self.input_events.saturating_add(1);
+        if self.control_open {
+            self.control_key(key);
+            return true;
+        }
         if self.backup_open {
             let rows = self.backup_rows();
             match key {
@@ -2571,6 +2520,19 @@ impl Desktop {
         self.input_events = self.input_events.saturating_add(1);
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
+        // The top bar's icons answer whatever panel is open.
+        if inside(control::search_button_rect(w, k), x, y) {
+            self.toggle_search();
+            return true;
+        }
+        if inside(control::control_button_rect(w, k), x, y) {
+            self.toggle_control();
+            return true;
+        }
+        if self.control_open {
+            self.control_pointer(x, y);
+            return true;
+        }
         if self.backup_open {
             let rows = self.backup_rows();
             for row in 0..rows {
@@ -2592,15 +2554,7 @@ impl Desktop {
             if inside(backup_panel_rect(w, k, rows), x, y) {
                 return true;
             }
-            if inside(backup_button_rect(w, k), x, y) {
-                self.toggle_backup();
-                return true;
-            }
             self.backup_open = false;
-            return true;
-        }
-        if inside(backup_button_rect(w, k), x, y) {
-            self.toggle_backup();
             return true;
         }
         if self.access_open {
@@ -2614,15 +2568,7 @@ impl Desktop {
             if inside(access_panel_rect(w, k, shown), x, y) {
                 return true;
             }
-            if inside(access_button_rect(w, k), x, y) {
-                self.toggle_access();
-                return true;
-            }
             self.access_open = false;
-            return true;
-        }
-        if inside(access_button_rect(w, k), x, y) {
-            self.toggle_access();
             return true;
         }
         if self.session_open {
@@ -2636,15 +2582,7 @@ impl Desktop {
             if inside(session_panel_rect(w, k), x, y) {
                 return true;
             }
-            if inside(session_button_rect(w, k), x, y) {
-                self.toggle_session();
-                return true;
-            }
             self.session_open = false;
-            return true;
-        }
-        if inside(session_button_rect(w, k), x, y) {
-            self.toggle_session();
             return true;
         }
         if self.clipboard_open {
@@ -2678,15 +2616,7 @@ impl Desktop {
             if inside(clipboard_panel_rect(w, k, shown), x, y) {
                 return true;
             }
-            if inside(clipboard_button_rect(w, k), x, y) {
-                self.toggle_clipboard();
-                return true;
-            }
             self.clipboard_open = false;
-            return true;
-        }
-        if inside(clipboard_button_rect(w, k), x, y) {
-            self.toggle_clipboard();
             return true;
         }
         if self.history_open {
@@ -2700,15 +2630,7 @@ impl Desktop {
             if inside(history_panel_rect(w, k), x, y) {
                 return true;
             }
-            if inside(history_button_rect(w, k), x, y) {
-                self.toggle_history();
-                return true;
-            }
             self.history_open = false;
-            return true;
-        }
-        if inside(history_button_rect(w, k), x, y) {
-            self.toggle_history();
             return true;
         }
         if self.timetravel_open {
@@ -2723,15 +2645,7 @@ impl Desktop {
             if inside(timetravel_panel_rect(w, k, shown), x, y) {
                 return true;
             }
-            if inside(timetravel_button_rect(w, k), x, y) {
-                self.toggle_timetravel();
-                return true;
-            }
             self.timetravel_open = false;
-            return true;
-        }
-        if inside(timetravel_button_rect(w, k), x, y) {
-            self.toggle_timetravel();
             return true;
         }
         if self.search_open {
@@ -2746,19 +2660,7 @@ impl Desktop {
             if inside(search_panel_rect(w, k, shown), x, y) {
                 return true;
             }
-            if inside(search_button_rect(w, k), x, y) {
-                self.toggle_search();
-                return true;
-            }
-            if inside(palette_button_rect(w, k), x, y) {
-                self.toggle_palette();
-                return true;
-            }
             self.search_open = false;
-            return true;
-        }
-        if inside(search_button_rect(w, k), x, y) {
-            self.toggle_search();
             return true;
         }
         if self.palette_open {
@@ -2779,19 +2681,7 @@ impl Desktop {
             if inside(Rect::new(px0, py0, pw, ph), x, y) {
                 return true;
             }
-            if inside(palette_button_rect(w, k), x, y) {
-                self.toggle_palette();
-                return true;
-            }
             self.palette_open = false;
-            return true;
-        }
-        if inside(palette_button_rect(w, k), x, y) {
-            self.toggle_palette();
-            return true;
-        }
-        if inside(layout_button_rect(w, k), x, y) {
-            self.toggle_tiling();
             return true;
         }
         for i in 0..self.workspaces.len() {
@@ -2856,12 +2746,30 @@ impl Desktop {
             {
                 return true;
             }
+            let content = window_content(r, k);
+            let calculator = self
+                .workspace()
+                .windows
+                .iter()
+                .any(|w| w.id == id && w.app == AppId::Calculator);
+            let key = (0..CALC_KEYS.len())
+                .find(|&i| calculator && inside(calc_key_rect(content, i, k), x, y));
+            if let Some(key) = key {
+                self.workspace_mut().active = Some(id);
+                self.bring_to_front(id);
+                return self.app_key(
+                    AppId::Calculator,
+                    match CALC_KEYS[key] {
+                        '=' => Key::Enter,
+                        c => Key::Char(c),
+                    },
+                );
+            }
             let settings = self
                 .workspace()
                 .windows
                 .iter()
                 .any(|w| w.id == id && w.app == AppId::Settings);
-            let content = window_content(r, k);
             let row = (0..SETTINGS_ROWS.len()).find(|&i| {
                 let row = settings_row_rect(content, i, k);
                 settings
@@ -2871,9 +2779,11 @@ impl Desktop {
             if let Some(row) = row {
                 self.workspace_mut().active = Some(id);
                 self.settings_index = row;
-                let before = self.undo_snapshot();
-                self.change_setting(row);
-                self.undo_stack.record(&before);
+                if let Some(choice) = settings::thumb_at(content, x, y, k) {
+                    self.pick_wallpaper(choice);
+                    return true;
+                }
+                self.change_setting_undoable(row);
                 return true;
             }
             let still_open = self
@@ -2927,6 +2837,7 @@ impl Desktop {
                 w.maximized
             ));
         }
+        self.control_a11y(&mut out);
         if self.palette_open {
             let matches = self.palette_matches();
             out.push(format!(
@@ -3221,7 +3132,9 @@ impl Desktop {
     }
 
     /// The icon column and the big clock, under the windows.
-    fn draw_backdrop(&self, c: &mut Canvas<'_>, k: i32, p: &Palette) {
+    fn draw_backdrop(&self, c: &mut Canvas<'_>, k: i32) {
+        // The wallpaper is the same in both themes, so what is written on it is too.
+        let p = Theme::Dark.appearance().palette();
         for (i, app) in COLUMN.into_iter().enumerate() {
             let r = column_rect(i, k);
             look::slot(c, p, r, 11 * k, false, k);
@@ -3271,7 +3184,7 @@ impl Desktop {
         let k = scale_for(w as u32, h as u32) as i32;
         let p = self.theme.appearance().palette();
         let panel_h = panel_h(k);
-        self.draw_backdrop(c, k, p);
+        self.draw_backdrop(c, k);
         // Top panel: glass with the chrome line under it.
         look::glass(c, p, Rect::new(0, 0, w, panel_h), 0, k);
         look::chrome_line(c, p, panel_h - k, k);
@@ -3289,244 +3202,37 @@ impl Desktop {
             let label = format!("{}", i + 1);
             let active = i == self.current;
             let bw = 38 * k;
+            let small = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
             if active {
-                c.fill_round_rect(
-                    Rect::new(x, 8 * k, bw, panel_h - 16 * k),
-                    radius::SMALL as i32 * k,
-                    p.accent,
-                    180,
-                );
+                let pill = Rect::new(x, 8 * k, bw, panel_h - 16 * k);
+                c.fill_round_rect(pill, 8 * k, p.accent, 60);
             }
-            draw_text(
-                c,
-                &label,
-                x + 10 * k,
-                (panel_h + 12 * k) / 2,
-                style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-                if active { p.on_accent } else { p.text_muted },
-            );
+            let ink = if active { p.text } else { p.text_muted };
+            let at = x + (bw - text_w(&label, small)) / 2;
+            draw_text(c, &label, at, (panel_h + 10 * k) / 2, small, ink);
             x += bw + 6 * k;
         }
         let plus = new_workspace_button_rect(self.workspaces.len(), k);
-        c.fill_round_rect(plus, radius::SMALL as i32 * k, p.surface, 255);
-        let plus_w = text_w("+", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-        draw_text(
-            c,
-            "+",
-            plus.x + (plus.w - plus_w) / 2,
-            (panel_h + 12 * k) / 2,
-            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-            p.text_muted,
-        );
-        let bak_btn = backup_button_rect(w, k);
-        c.fill_round_rect(
-            bak_btn,
-            radius::SMALL as i32 * k,
-            if self.backup_open {
-                p.accent
-            } else {
-                p.surface
-            },
-            if self.backup_open { 200 } else { 0 },
-        );
-        let bakw = text_w("Backup", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-        draw_text(
-            c,
-            "Backup",
-            bak_btn.x + (bak_btn.w - bakw) / 2,
-            (panel_h + 12 * k) / 2,
-            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-            if self.backup_open {
-                p.on_accent
-            } else {
-                p.text
-            },
-        );
-        let acc_btn = access_button_rect(w, k);
-        c.fill_round_rect(
-            acc_btn,
-            radius::SMALL as i32 * k,
-            if self.access_open {
-                p.accent
-            } else {
-                p.surface
-            },
-            if self.access_open { 200 } else { 0 },
-        );
-        let accw = text_w("Tilgang", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-        draw_text(
-            c,
-            "Tilgang",
-            acc_btn.x + (acc_btn.w - accw) / 2,
-            (panel_h + 12 * k) / 2,
-            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-            if self.access_open {
-                p.on_accent
-            } else {
-                p.text
-            },
-        );
-        let sess_btn = session_button_rect(w, k);
-        c.fill_round_rect(
-            sess_btn,
-            radius::SMALL as i32 * k,
-            if self.session_open {
-                p.accent
-            } else {
-                p.surface
-            },
-            if self.session_open { 200 } else { 0 },
-        );
-        let sessw = text_w("Økt", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-        draw_text(
-            c,
-            "Økt",
-            sess_btn.x + (sess_btn.w - sessw) / 2,
-            (panel_h + 12 * k) / 2,
-            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-            if self.session_open {
-                p.on_accent
-            } else {
-                p.text
-            },
-        );
-        let clip_btn = clipboard_button_rect(w, k);
-        c.fill_round_rect(
-            clip_btn,
-            radius::SMALL as i32 * k,
-            if self.clipboard_open {
-                p.accent
-            } else {
-                p.surface
-            },
-            if self.clipboard_open { 200 } else { 0 },
-        );
-        let clipw = text_w("Klipp", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-        draw_text(
-            c,
-            "Klipp",
-            clip_btn.x + (clip_btn.w - clipw) / 2,
-            (panel_h + 12 * k) / 2,
-            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-            if self.clipboard_open {
-                p.on_accent
-            } else {
-                p.text
-            },
-        );
-        let hist_btn = history_button_rect(w, k);
-        c.fill_round_rect(
-            hist_btn,
-            radius::SMALL as i32 * k,
-            if self.history_open {
-                p.accent
-            } else {
-                p.surface
-            },
-            if self.history_open { 200 } else { 0 },
-        );
-        let histw = text_w("Angre", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-        draw_text(
-            c,
-            "Angre",
-            hist_btn.x + (hist_btn.w - histw) / 2,
-            (panel_h + 12 * k) / 2,
-            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-            if self.history_open {
-                p.on_accent
-            } else {
-                p.text
-            },
-        );
-        let tid_btn = timetravel_button_rect(w, k);
-        c.fill_round_rect(
-            tid_btn,
-            radius::SMALL as i32 * k,
-            if self.timetravel_open {
-                p.accent
-            } else {
-                p.surface
-            },
-            if self.timetravel_open { 200 } else { 0 },
-        );
-        let tidw = text_w("Tid", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-        draw_text(
-            c,
-            "Tid",
-            tid_btn.x + (tid_btn.w - tidw) / 2,
-            (panel_h + 12 * k) / 2,
-            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-            if self.timetravel_open {
-                p.on_accent
-            } else {
-                p.text
-            },
-        );
-        let search_btn = search_button_rect(w, k);
-        c.fill_round_rect(
-            search_btn,
-            radius::SMALL as i32 * k,
-            if self.search_open {
-                p.accent
-            } else {
-                p.surface
-            },
-            if self.search_open { 200 } else { 0 },
-        );
-        let sw = text_w("Søk", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-        draw_text(
-            c,
-            "Søk",
-            search_btn.x + (search_btn.w - sw) / 2,
-            (panel_h + 12 * k) / 2,
-            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-            if self.search_open {
-                p.on_accent
-            } else {
-                p.text
-            },
-        );
-        let layout_btn = layout_button_rect(w, k);
-        let tiling = matches!(self.workspace().layout, LayoutMode::Tiling);
-        c.fill_round_rect(
-            layout_btn,
-            radius::SMALL as i32 * k,
-            p.accent,
-            if tiling { 200 } else { 0 },
-        );
-        let lw = text_w("Flis", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-        draw_text(
-            c,
-            "Flis",
-            layout_btn.x + (layout_btn.w - lw) / 2,
-            (panel_h + 12 * k) / 2,
-            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-            if tiling { p.on_accent } else { p.text },
-        );
-        let palette_btn = palette_button_rect(w, k);
-        c.fill_round_rect(
-            palette_btn,
-            radius::SMALL as i32 * k,
-            if self.palette_open {
-                p.accent
-            } else {
-                p.surface
-            },
-            if self.palette_open { 200 } else { 0 },
-        );
-        let plw = text_w("Palett", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-        draw_text(
-            c,
-            "Palett",
-            palette_btn.x + (palette_btn.w - plw) / 2,
-            (panel_h + 12 * k) / 2,
-            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-            if self.palette_open {
-                p.on_accent
-            } else {
-                p.text
-            },
-        );
+        let (px, py) = ((plus.x + plus.w / 2) * 256, (plus.y + plus.h / 2) * 256);
+        let arm = 5 * 256 * k;
+        for line in [
+            [(px - arm, py), (px + arm, py)],
+            [(px, py - arm), (px, py + arm)],
+        ] {
+            c.stroke(&line, 3 * 256 * k / 2, p.text_muted, 255);
+        }
+        // What has the keyboard now, after a thin divider.
+        let divider = Rect::new(plus.x + plus.w + 8 * k, 12 * k, k, panel_h - 24 * k);
+        c.fill_round_rect(divider, 0, p.glass_edge, 60);
+        let front = self.workspace();
+        let name = front
+            .active
+            .and_then(|id| front.windows.iter().find(|w| w.id == id))
+            .map_or("Skrivebord", |w| w.app.title());
+        let small = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
+        let at = divider.x + 14 * k;
+        draw_text(c, name, at, (panel_h + 10 * k) / 2, small, p.text);
+        self.draw_bar_buttons(c, k, p);
         if let Some((time, date)) = &self.wall_time {
             // The date is under the big clock; the bar has room for the time.
             let _ = date;
@@ -3575,6 +3281,7 @@ impl Desktop {
             let regular = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
             draw_text(c, &n.body, x, card.y + 39 * k, regular, p.text);
         }
+        self.draw_control(c, k, p);
         // Command palette overlay.
         if self.palette_open {
             let pw = 420 * k;
@@ -3582,12 +3289,7 @@ impl Desktop {
             let py0 = 90 * k;
             let matches = self.palette_matches();
             let ph = (86 + matches.len() as i32 * 34) * k;
-            c.fill_round_rect(
-                Rect::new(px0, py0, pw, ph),
-                radius::LARGE as i32 * k,
-                p.surface_raised,
-                250,
-            );
+            look::overlay(c, p, Rect::new(px0, py0, pw, ph), k);
             c.fill_round_rect(
                 Rect::new(px0 + 12 * k, py0 + 12 * k, pw - 24 * k, 34 * k),
                 radius::SMALL as i32 * k,
@@ -3637,12 +3339,7 @@ impl Desktop {
             let px0 = (w - pw) / 2;
             let py0 = 90 * k;
             let ph = (86 + results.len().max(1) as i32 * 34) * k;
-            c.fill_round_rect(
-                Rect::new(px0, py0, pw, ph),
-                radius::LARGE as i32 * k,
-                p.surface_raised,
-                250,
-            );
+            look::overlay(c, p, Rect::new(px0, py0, pw, ph), k);
             c.fill_round_rect(
                 Rect::new(px0 + 12 * k, py0 + 12 * k, pw - 24 * k, 34 * k),
                 radius::SMALL as i32 * k,
@@ -3706,7 +3403,7 @@ impl Desktop {
         if self.backup_open {
             let rows = self.backup_rows();
             let panel = backup_panel_rect(w, k, rows);
-            c.fill_round_rect(panel, radius::LARGE as i32 * k, p.surface_raised, 250);
+            look::overlay(c, p, panel, k);
             draw_text(
                 c,
                 "Sikkerhetskopi",
@@ -3798,7 +3495,7 @@ impl Desktop {
         if self.access_open {
             let rows = self.access_report.apps().len();
             let panel = access_panel_rect(w, k, rows);
-            c.fill_round_rect(panel, radius::LARGE as i32 * k, p.surface_raised, 250);
+            look::overlay(c, p, panel, k);
             draw_text(
                 c,
                 "Tilgang",
@@ -3840,7 +3537,7 @@ impl Desktop {
         // Saved session overlay.
         if self.session_open {
             let panel = session_panel_rect(w, k);
-            c.fill_round_rect(panel, radius::LARGE as i32 * k, p.surface_raised, 250);
+            look::overlay(c, p, panel, k);
             draw_text(
                 c,
                 "Økt",
@@ -3897,7 +3594,7 @@ impl Desktop {
         if self.clipboard_open {
             let rows = self.clipboard.len();
             let panel = clipboard_panel_rect(w, k, rows);
-            c.fill_round_rect(panel, radius::LARGE as i32 * k, p.surface_raised, 250);
+            look::overlay(c, p, panel, k);
             draw_text(
                 c,
                 "Utklipp",
@@ -3972,7 +3669,7 @@ impl Desktop {
         // Shared undo/redo history overlay.
         if self.history_open {
             let panel = history_panel_rect(w, k);
-            c.fill_round_rect(panel, radius::LARGE as i32 * k, p.surface_raised, 250);
+            look::overlay(c, p, panel, k);
             draw_text(
                 c,
                 "Historikk",
@@ -4040,12 +3737,7 @@ impl Desktop {
             let px0 = (w - pw) / 2;
             let py0 = 90 * k;
             let ph = (86 + revisions.len().max(1) as i32 * 34) * k;
-            c.fill_round_rect(
-                Rect::new(px0, py0, pw, ph),
-                radius::LARGE as i32 * k,
-                p.surface_raised,
-                250,
-            );
+            look::overlay(c, p, Rect::new(px0, py0, pw, ph), k);
             c.fill_round_rect(
                 Rect::new(px0 + 12 * k, py0 + 12 * k, pw - 24 * k, 34 * k),
                 radius::SMALL as i32 * k,
@@ -4119,7 +3811,14 @@ impl Desktop {
         look::shadow(c, p, r, round, (drop, blur), alpha);
         look::glass(c, p, r, round, k);
         let bar_h = TITLE_H * k;
-        c.fill_rect(Rect::new(r.x + k, r.y + bar_h, r.w - 2 * k, k), p.line);
+        look::well(
+            c,
+            p,
+            Rect::new(r.x + k, r.y + bar_h, r.w - 2 * k, r.h - bar_h - k),
+            round - k,
+        );
+        let edge = Rect::new(r.x + k, r.y + bar_h, r.w - 2 * k, k);
+        c.fill_round_rect(edge, 0, p.glass_edge, 36);
         let title = win.app.title().to_uppercase();
         draw_text(
             c,
@@ -4325,80 +4024,55 @@ impl Desktop {
                 );
             }
             AppId::Calculator => {
-                c.fill_round_rect(
-                    Rect::new(r.x, r.y, r.w, 44 * k),
-                    radius::SMALL as i32 * k,
-                    p.surface,
-                    255,
-                );
-                let expr = if self.calc_expr.is_empty() {
-                    "0"
-                } else {
-                    self.calc_expr.as_str()
-                };
-                draw_text(c, expr, r.x + 10 * k, r.y + 28 * k, body, p.text);
-                draw_text(
-                    c,
-                    &format!("= {}", self.calc_result),
-                    r.x,
-                    r.y + 64 * k,
-                    bold,
-                    p.accent,
-                );
-                let keys = [
-                    "7", "8", "9", "+", "4", "5", "6", "-", "1", "2", "3", "*", "0", "C", "=", "",
-                ];
-                let gap = 6 * k;
-                let bw = (r.w - gap * 3) / 4;
-                let bh = ((r.h - 78 * k - gap * 3) / 4).clamp(18 * k, 34 * k);
-                for (i, label) in keys.iter().enumerate() {
-                    let cx = r.x + (i as i32 % 4) * (bw + gap);
-                    let cy = r.y + 78 * k + (i as i32 / 4) * (bh + gap);
-                    c.fill_round_rect(
-                        Rect::new(cx, cy, bw, bh),
-                        radius::SMALL as i32 * k,
-                        p.surface,
-                        255,
-                    );
-                    let lw = text_w(label, bold);
-                    draw_text(
-                        c,
-                        label,
-                        cx + (bw - lw) / 2,
-                        cy + (bh + 10 * k) / 2,
-                        bold,
-                        p.text,
-                    );
+                let shown = Rect::new(r.x, r.y, r.w, CALC_DISPLAY * k);
+                c.fill_round_rect(shown, 10 * k, p.background_bottom, 170);
+                let right = r.x + r.w - 14 * k;
+                let ew = text_w(&self.calc_expr, caption);
+                let at = r.y + 22 * k;
+                draw_text(c, &self.calc_expr, right - ew, at, caption, p.text_muted);
+                let result = format!("{}", self.calc_result);
+                let big = style(ts::HEADING, ts::WEIGHT_REGULAR, k);
+                let rw = text_w(&result, big);
+                draw_text(c, &result, right - rw, r.y + 56 * k, big, p.text);
+                let dark = Theme::Dark.appearance().palette();
+                for (i, key) in CALC_KEYS.into_iter().enumerate() {
+                    let face = calc_key_rect(r, i, k);
+                    let equals = key == '=';
+                    look::metal(c, p, face, 9 * k, equals, k);
+                    let label = String::from(if key == '*' { '×' } else { key });
+                    let title = style(ts::BODY, ts::WEIGHT_BOLD, k);
+                    let ink = if equals { dark.on_accent } else { dark.text };
+                    let x = face.x + (face.w - text_w(&label, title)) / 2;
+                    draw_text(c, &label, x, face.y + (face.h + 11 * k) / 2, title, ink);
                 }
             }
-            AppId::Settings => {
-                for (i, row) in SETTINGS_ROWS.iter().enumerate() {
-                    let ry = settings_row_rect(r, i, k).y;
-                    if i == self.settings_index {
-                        c.fill_round_rect(
-                            settings_row_rect(r, i, k),
-                            radius::SMALL as i32 * k,
-                            p.accent,
-                            60,
-                        );
-                    }
-                    draw_text(c, row, r.x, ry + 18 * k, body, p.text);
-                    let value = match i {
-                        0 if matches!(self.theme, Theme::Dark) => "mørk",
-                        0 => "lys",
-                        1 if self.animations => "på",
-                        1 => "av",
-                        2 if self.notifications_enabled => "på",
-                        2 => "av",
-                        _ => look::WALLPAPERS[self.wallpaper].0,
-                    };
-                    let vw = text_w(value, caption);
-                    draw_text(c, value, r.x + r.w - vw, ry + 18 * k, caption, p.accent);
-                }
-            }
+            AppId::Settings => self.draw_settings(c, r, k, p),
             AppId::Browser => self.draw_browser(c, r, k, p),
         }
     }
+}
+
+/// Height of the calculator's display at scale 1.
+const CALC_DISPLAY: i32 = 70;
+/// The calculator's keys, row by row; the last one is twice as wide.
+const CALC_KEYS: [char; 15] = [
+    '7', '8', '9', '+', '4', '5', '6', '-', '1', '2', '3', '*', '0', 'C', '=',
+];
+
+/// Where calculator key `i` is inside the content area `r`.
+fn calc_key_rect(r: Rect, i: usize, k: i32) -> Rect {
+    let gap = 8 * k;
+    let top = (CALC_DISPLAY + 12) * k;
+    let w = (r.w - gap * 3) / 4;
+    let h = ((r.h - top - gap * 3) / 4).clamp(18 * k, 48 * k);
+    let (column, row) = (i as i32 % 4, i as i32 / 4);
+    let wide = if i == CALC_KEYS.len() - 1 { w + gap } else { 0 };
+    Rect::new(
+        r.x + column * (w + gap),
+        r.y + top + row * (h + gap),
+        w + wide,
+        h,
+    )
 }
 
 /// The area inside a window that its app draws in.
@@ -4409,16 +4083,6 @@ fn window_content(r: Rect, k: i32) -> Rect {
         r.y + bar_h + 10 * k,
         r.w - 24 * k,
         r.h - bar_h - 20 * k,
-    )
-}
-
-/// Row `i` of Settings inside the content area `content`.
-fn settings_row_rect(content: Rect, i: usize, k: i32) -> Rect {
-    Rect::new(
-        content.x - 4 * k,
-        content.y + i as i32 * 34 * k,
-        content.w + 8 * k,
-        28 * k,
     )
 }
 
@@ -4458,20 +4122,6 @@ fn column_rect(index: usize, k: i32) -> Rect {
     )
 }
 
-fn search_button_rect(w: i32, k: i32) -> Rect {
-    let label = "Søk";
-    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
-    let lb = layout_button_rect(w, k);
-    Rect::new(lb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
-}
-
-fn backup_button_rect(w: i32, k: i32) -> Rect {
-    let label = "Backup";
-    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
-    let ab = access_button_rect(w, k);
-    Rect::new(ab.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
-}
-
 fn backup_panel_rect(w: i32, k: i32, rows: usize) -> Rect {
     let pw = 576 * k;
     Rect::new(
@@ -4498,13 +4148,6 @@ fn backup_action_rect(w: i32, k: i32, rows: usize, slot: usize) -> Rect {
     )
 }
 
-fn access_button_rect(w: i32, k: i32) -> Rect {
-    let label = "Tilgang";
-    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
-    let sb = session_button_rect(w, k);
-    Rect::new(sb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
-}
-
 fn access_panel_rect(w: i32, k: i32, rows: usize) -> Rect {
     let pw = 560 * k;
     Rect::new((w - pw) / 2, 90 * k, pw, (86 + 32 * rows.max(1) as i32) * k)
@@ -4514,13 +4157,6 @@ fn access_item_rect(w: i32, k: i32, index: usize) -> Rect {
     let panel = access_panel_rect(w, k, index + 1);
     let ry = panel.y + (58 + index as i32 * 32) * k;
     Rect::new(panel.x + 10 * k, ry, panel.w - 20 * k, 28 * k)
-}
-
-fn session_button_rect(w: i32, k: i32) -> Rect {
-    let label = "Økt";
-    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
-    let cb = clipboard_button_rect(w, k);
-    Rect::new(cb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
 }
 
 fn session_panel_rect(w: i32, k: i32) -> Rect {
@@ -4535,13 +4171,6 @@ fn session_action_rect(w: i32, k: i32, slot: usize) -> Rect {
         178 * k,
         32 * k,
     )
-}
-
-fn clipboard_button_rect(w: i32, k: i32) -> Rect {
-    let label = "Klipp";
-    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
-    let hb = history_button_rect(w, k);
-    Rect::new(hb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
 }
 
 fn clipboard_panel_rect(w: i32, k: i32, rows: usize) -> Rect {
@@ -4570,13 +4199,6 @@ fn clipboard_action_rect(w: i32, k: i32, rows: usize, slot: usize) -> Rect {
     )
 }
 
-fn history_button_rect(w: i32, k: i32) -> Rect {
-    let label = "Angre";
-    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
-    let tb = timetravel_button_rect(w, k);
-    Rect::new(tb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
-}
-
 fn history_panel_rect(w: i32, k: i32) -> Rect {
     Rect::new((w - 360 * k) / 2, 90 * k, 360 * k, 118 * k)
 }
@@ -4589,13 +4211,6 @@ fn history_action_rect(w: i32, k: i32, slot: usize) -> Rect {
         154 * k,
         32 * k,
     )
-}
-
-fn timetravel_button_rect(w: i32, k: i32) -> Rect {
-    let label = "Tid";
-    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
-    let sb = search_button_rect(w, k);
-    Rect::new(sb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
 }
 
 fn timetravel_panel_rect(w: i32, k: i32, shown: usize) -> Rect {
@@ -4640,26 +4255,6 @@ fn rank_label_ui(rank: u8) -> &'static str {
         zelqa_search::RANK_PREFIX => "prefiks",
         _ => "delstreng",
     }
-}
-
-fn palette_button_rect(w: i32, k: i32) -> Rect {
-    let clock = "12:00";
-    let clock_w = text_w(clock, style(ts::CAPTION, ts::WEIGHT_REGULAR, k));
-    let label = "Palett";
-    let pw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
-    Rect::new(
-        w - 20 * k - clock_w - 12 * k - pw,
-        8 * k,
-        pw,
-        panel_h(k) - 16 * k,
-    )
-}
-
-fn layout_button_rect(w: i32, k: i32) -> Rect {
-    let label = "Flis";
-    let bw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k)) + 20 * k;
-    let pb = palette_button_rect(w, k);
-    Rect::new(pb.x - 6 * k - bw, 8 * k, bw, panel_h(k) - 16 * k)
 }
 
 fn workspace_button_rect(index: usize, k: i32) -> Rect {
@@ -4816,8 +4411,7 @@ fn draw_text(
 pub fn demo_desktop() -> Desktop {
     let mut d = Desktop::new();
     d.theme = Theme::Dark;
-    let (lx, ly) = d.layout_button_center();
-    let _ = d.handle_pointer(lx, ly);
+    let _ = d.click_tool(Tool::Tiling);
     for app in [AppId::Files, AppId::Terminal] {
         let (x, y) = d.dock_button_center(app);
         let _ = d.handle_pointer(x, y);
@@ -4850,8 +4444,7 @@ pub fn desktop_a11y() -> Vec<String> {
 /// overlay open.
 fn experience_desktop() -> Desktop {
     let mut d = demo_desktop();
-    let (bx, by) = d.backup_button_center();
-    let _ = d.handle_pointer(bx, by);
+    let _ = d.click_tool(Tool::Backup);
     let (s0x, s0y) = d.backup_action_center(0).unwrap();
     let _ = d.handle_pointer(s0x, s0y);
     let (s1x, s1y) = d.backup_action_center(1).unwrap();
@@ -5166,8 +4759,7 @@ pub fn script_report() -> Vec<String> {
     open_via_dock(&mut d, AppId::Files);
     open_via_dock(&mut d, AppId::Terminal);
     open_via_dock(&mut d, AppId::Editor);
-    let (lx, ly) = d.layout_button_center();
-    let _ = d.handle_pointer(lx, ly);
+    let _ = d.click_tool(Tool::Tiling);
     if let Some((x, y)) = d.window_control_center(3, 1) {
         let _ = d.handle_pointer(x, y);
     }
@@ -5193,8 +4785,7 @@ pub fn script_report() -> Vec<String> {
 
     // Command palette: open with panel click, filter, run.
     let mut d = Desktop::new();
-    let (x, y) = d.palette_button_center();
-    let _ = d.handle_pointer(x, y);
+    let _ = d.click_tool(Tool::Palette);
     for ch in "kal".chars() {
         let _ = d.handle(Key::Char(ch));
     }
@@ -5215,8 +4806,7 @@ pub fn script_report() -> Vec<String> {
 
     // System search: open from the panel, rank prefix hits, navigate, open.
     let mut d = Desktop::new();
-    let (sx, sy) = d.search_button_center();
-    let _ = d.handle_pointer(sx, sy);
+    let _ = d.click_tool(Tool::Search);
     for ch in "fj".chars() {
         let _ = d.handle(Key::Char(ch));
     }
@@ -5294,8 +4884,7 @@ pub fn script_report() -> Vec<String> {
         let _ = d.handle(Key::Char(ch));
     }
     let _ = d.handle(Key::Escape);
-    let (tx, ty) = d.timetravel_button_center();
-    let _ = d.handle_pointer(tx, ty);
+    let _ = d.click_tool(Tool::TimeTravel);
     for line in d.a11y() {
         if line.starts_with("timetravel ") || line.starts_with("timetravel-revision ") {
             out.push(format!("timetravel {line}"));
@@ -5308,8 +4897,7 @@ pub fn script_report() -> Vec<String> {
         "timetravel restored {}",
         d.a11y().last().map(String::as_str).unwrap_or("")
     ));
-    let (tx, ty) = d.timetravel_button_center();
-    let _ = d.handle_pointer(tx, ty);
+    let _ = d.click_tool(Tool::TimeTravel);
     let last_rev = d
         .a11y()
         .into_iter()
@@ -5332,8 +4920,7 @@ pub fn script_report() -> Vec<String> {
     let _ = d.handle(Key::Down);
     open_via_dock(&mut d, AppId::Settings);
     let _ = d.handle(Key::Enter);
-    let (hx, hy) = d.history_button_center();
-    let _ = d.handle_pointer(hx, hy);
+    let _ = d.click_tool(Tool::History);
     for line in d.a11y() {
         if line.starts_with("history ") || line.starts_with("history-button ") {
             out.push(line);
@@ -5374,8 +4961,7 @@ pub fn script_report() -> Vec<String> {
     for ch in "blåbær".chars() {
         let _ = d.handle(Key::Char(ch));
     }
-    let (kx, ky) = d.clipboard_button_center();
-    let _ = d.handle_pointer(kx, ky);
+    let _ = d.click_tool(Tool::Clipboard);
     let (cx, cy) = d.clipboard_action_center(1).unwrap();
     let _ = d.handle_pointer(cx, cy);
     for line in d.a11y() {
@@ -5391,8 +4977,7 @@ pub fn script_report() -> Vec<String> {
     for ch in "ekko ".chars() {
         let _ = d.handle(Key::Char(ch));
     }
-    let (kx, ky) = d.clipboard_button_center();
-    let _ = d.handle_pointer(kx, ky);
+    let _ = d.click_tool(Tool::Clipboard);
     let _ = d.handle(Key::Space); // pin the pasted entry
     let _ = d.handle(Key::Enter);
     let pasted = d.term_input.clone();
@@ -5428,14 +5013,12 @@ pub fn script_report() -> Vec<String> {
     for ch in "notat".chars() {
         let _ = d.handle(Key::Char(ch));
     }
-    let (kx, ky) = d.clipboard_button_center();
-    let _ = d.handle_pointer(kx, ky);
+    let _ = d.click_tool(Tool::Clipboard);
     let (cx, cy) = d.clipboard_action_center(1).unwrap();
     let _ = d.handle_pointer(cx, cy);
     let _ = d.handle(Key::Escape);
     open_via_dock(&mut d, AppId::Terminal);
-    let (ox, oy) = d.session_button_center();
-    let _ = d.handle_pointer(ox, oy);
+    let _ = d.click_tool(Tool::Session);
     let (sx, sy) = d.session_action_center(0).unwrap();
     let _ = d.handle_pointer(sx, sy);
     for line in d.a11y() {
@@ -5448,8 +5031,7 @@ pub fn script_report() -> Vec<String> {
     if let Some((x, y)) = d.workspace_button_center(1) {
         let _ = d.handle_pointer(x, y);
     }
-    let (ox, oy) = d.session_button_center();
-    let _ = d.handle_pointer(ox, oy);
+    let _ = d.click_tool(Tool::Session);
     let (rx, ry) = d.session_action_center(1).unwrap();
     let _ = d.handle_pointer(rx, ry);
     out.push(format!(
@@ -5471,8 +5053,7 @@ pub fn script_report() -> Vec<String> {
     // App access overview: open from the panel, move the selection and list
     // declared, granted and denied rights for every built-in app.
     let mut d = Desktop::new();
-    let (ax, ay) = d.access_button_center();
-    let _ = d.handle_pointer(ax, ay);
+    let _ = d.click_tool(Tool::Access);
     let _ = d.handle(Key::Down);
     let _ = d.handle(Key::Down);
     for line in d.a11y() {
@@ -5491,8 +5072,7 @@ pub fn script_report() -> Vec<String> {
         let _ = d.handle(Key::Char(ch));
     }
     let _ = d.handle(Key::Escape);
-    let (bx, by) = d.backup_button_center();
-    let _ = d.handle_pointer(bx, by);
+    let _ = d.click_tool(Tool::Backup);
     let (s0x, s0y) = d.backup_action_center(0).unwrap();
     let _ = d.handle_pointer(s0x, s0y);
     let (s1x, s1y) = d.backup_action_center(1).unwrap();
@@ -5509,8 +5089,7 @@ pub fn script_report() -> Vec<String> {
     open_via_dock(&mut d, AppId::Editor);
     let _ = d.handle(Key::Char('!'));
     let _ = d.handle(Key::Escape);
-    let (bx, by) = d.backup_button_center();
-    let _ = d.handle_pointer(bx, by);
+    let _ = d.click_tool(Tool::Backup);
     let (s1x, s1y) = d.backup_action_center(1).unwrap();
     let _ = d.handle_pointer(s1x, s1y);
     let mismatch = d
@@ -5526,8 +5105,7 @@ pub fn script_report() -> Vec<String> {
         d.a11y().last().cloned().unwrap_or_default()
     ));
     out.push(format!("backup note=\"{}\"", d.note_content()));
-    let (bx, by) = d.backup_button_center();
-    let _ = d.handle_pointer(bx, by);
+    let _ = d.click_tool(Tool::Backup);
     let (s1x, s1y) = d.backup_action_center(1).unwrap();
     let _ = d.handle_pointer(s1x, s1y);
     let verified = d

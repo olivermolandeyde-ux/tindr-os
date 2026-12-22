@@ -51,6 +51,8 @@ pub const SCENES: &[&str] = &[
     "desktop-empty",
     "desktop-typed",
     "desktop-wallpaper",
+    "desktop-control",
+    "desktop-settings-light",
     "experience",
     "browser",
     "browser-article",
@@ -213,6 +215,26 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.render(&mut c);
             zelqa_desktop::draw_pointer(&mut c, x, y);
         }
+        // The control center over an open window.
+        "desktop-control" => {
+            let mut desktop = zelqa_desktop::demo_desktop();
+            desktop.set_viewport(c.width(), c.height());
+            desktop.dismiss_notifications();
+            let (x, y) = desktop.control_button_center();
+            desktop.handle_pointer(x, y);
+            desktop.render(&mut c);
+        }
+        // Settings in the light theme.
+        "desktop-settings-light" => {
+            let mut desktop = zelqa_desktop::Desktop::new();
+            desktop.set_viewport(c.width(), c.height());
+            let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Settings);
+            desktop.handle_pointer(x, y);
+            desktop.handle(zelqa_desktop::Key::Enter);
+            let (x, y) = desktop.control_button_center();
+            desktop.handle_pointer(x, y);
+            desktop.render(&mut c);
+        }
         "experience" => zelqa_desktop::experience_scene(&mut c),
         "browser" => zelqa_desktop::browser_scene(&mut c),
         "browser-article" => zelqa_desktop::browser_article_scene(&mut c),
@@ -238,30 +260,60 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
 /// glyph boxes; those rectangles are masked. `bless` here never overwrites them —
 /// bless those with `ZELQA_BLESS=1 cargo xtask test`.
 pub fn check(arches: &[Arch], bless: bool) -> Result<(), String> {
-    for &a in arches {
-        for name in SCENES {
-            let img = render(a, name)?;
-            let out = crate::image::build_dir(a, name).join("host-render.png");
-            if let Some(d) = out.parent() {
-                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&out, crate::png::encode(&img)).map_err(|e| e.to_string())?;
-            let exception = matches!(*name, "exception-screen" | "exception-fault");
-            Golden {
-                path: crate::util::repo_root()
-                    .join("docs/golden")
-                    .join(a.name())
-                    .join(format!("{name}.png")),
-                channel_tolerance: crate::GOLDEN_CHANNEL_TOLERANCE,
-                max_diff_permille: crate::GOLDEN_MAX_DIFF_PERMILLE,
-                bless: bless && !exception,
-                masks: golden_masks(a, name),
-            }
-            .check(&img)
-            .map_err(|e| format!("host render of {name} [{}]: {e}", a.name()))?;
+    // One thread per CPU: every scene is independent, and there are many.
+    let jobs: Vec<(Arch, &str)> = arches
+        .iter()
+        .flat_map(|&a| SCENES.iter().map(move |&name| (a, name)))
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    while let Some(&(a, name)) =
+                        jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                    {
+                        if let Err(e) = check_scene(a, name, bless) {
+                            eprintln!("{e}");
+                            failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().map_err(|_| String::from("a render panicked"))?;
         }
+        match failed.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => Ok(()),
+            n => Err(format!("{n} host renders differ from their goldens")),
+        }
+    })
+}
+
+fn check_scene(a: Arch, name: &str, bless: bool) -> Result<(), String> {
+    let img = render(a, name)?;
+    let out = crate::image::build_dir(a, name).join("host-render.png");
+    if let Some(d) = out.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     }
-    Ok(())
+    std::fs::write(&out, crate::png::encode(&img)).map_err(|e| e.to_string())?;
+    // Blessed only from the machine that faulted (`test <arch> exception-…`).
+    let exception = matches!(name, "exception-screen" | "exception-fault");
+    Golden {
+        path: crate::util::repo_root()
+            .join("docs/golden")
+            .join(a.name())
+            .join(format!("{name}.png")),
+        channel_tolerance: crate::GOLDEN_CHANNEL_TOLERANCE,
+        max_diff_permille: crate::GOLDEN_MAX_DIFF_PERMILLE,
+        bless: bless && !exception,
+        masks: golden_masks(a, name),
+    }
+    .check(&img)
+    .map_err(|e| format!("host render of {name} [{}]: {e}", a.name()))
 }
 
 fn exception_info<'a>(

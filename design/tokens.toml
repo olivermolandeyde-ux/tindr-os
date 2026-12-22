@@ -6,21 +6,21 @@
 # crates/zelqa-design/src/tokens_parser.rs), so readability cannot be broken by accident.
 #
 # The palette is named after the Norwegian landscape it comes from:
-#   polar night and fjord water (dark), snow and grey rock (light), ice (accent),
+#   polar night and fjord water (dark), snow and grey rock (light), chrome (accent),
 #   moss (success), cloudberry (warning), lingonberry (danger).
 
 [color.dark]
 background        = "#0B1216"  # polar night
 background_top    = "#10202A"  # sky just above the ridge
-background_bottom = "#070C0F"  # deep fjord
-surface           = "#121B20"
-surface_raised    = "#19252C"
-line              = "#26353D"
+background_bottom = "#090C10"  # deep fjord
+surface           = "#14181D"
+surface_raised    = "#1D2228"
+line              = "#2C333B"
 text              = "#E8EEF1"  # snow
-text_muted        = "#93A5AE"  # rime
-accent            = "#74C7DD"  # glacier ice
-accent_strong     = "#A9E0EE"
-on_accent         = "#062029"
+text_muted        = "#9BA6B1"  # rime
+accent            = "#C6D2DC"  # polished chrome
+accent_strong     = "#F1F6FA"
+on_accent         = "#0F151B"
 success           = "#7FC79E"  # moss
 warning           = "#F2B45E"  # cloudberry
 danger            = "#EF6F76"  # lingonberry
@@ -43,8 +43,8 @@ surface_raised    = "#FFFFFF"
 line              = "#D5DEE0"
 text              = "#0F181C"  # slate
 text_muted        = "#4E5F66"
-accent            = "#176F88"  # fjord
-accent_strong     = "#0D5367"
+accent            = "#465A69"  # brushed steel
+accent_strong     = "#26343F"
 on_accent         = "#FFFFFF"
 success           = "#24774B"
 warning           = "#8F5A0E"

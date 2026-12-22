@@ -46,7 +46,7 @@ fn contrast_matches_wcag_reference_values() {
 #[test]
 fn low_contrast_is_refused() {
     let src = real().replacen(
-        "text_muted        = \"#93A5AE\"",
+        "text_muted        = \"#9BA6B1\"",
         "text_muted        = \"#2A3A42\"",
         1,
     );

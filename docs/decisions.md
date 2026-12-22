@@ -2219,3 +2219,23 @@ Kode som lastes, synkroniseres nå med instruksjonsbufferen. USB-enheter nullsti
 gangen med ventetid og prøves fire ganger, og en tapt melding tar ikke lenger enheten ned.
 `desktop-input` og `desktop-tablet` sender nå 600 bevegelser, nok til at overføringsringen
 går rundt; en plantet feil der gjør at `desktop-input` feiler.
+
+## D142 — Ryddig topplinje, kontrollsenter og krom i stedet for turkis (2026-12-22)
+
+Oliver ville ha bort ordene «Backup, Tilgang, Økt, Klipp, Angre, Tid, Søk, Flis, Palett» fra
+topplinja, mest mulig ikoner, og navn bare der de trengs. Han ga også utseendet karakteren 2.
+
+- Topplinja har to ikoner til høyre: søk og kontrollsenter. Til venstre står
+  arbeidsflatene og navnet på appen som er i bruk, slik fasiten har det.
+- Kontrollsenteret har ti ikoner. Fem står uten navn (måne, bjelle, apper, angre, tannhjul), og
+  fem har navn fordi ikonet ikke forklarer dem. Skjermleseren får navn på alle.
+- Sikkerhetskopi, tilganger og økt åpnes fra Innstillinger.
+- Fasiten (`design/reference`) er sølv og krom uten farge. Aksentfargen er derfor endret
+  fra isblå til krom i `design/tokens.toml`. Vinduene har en mørk flate bak innholdet.
+- Bakgrunnene vises som små bilder. De ligger ferdig nedskalert i
+  `assets/wallpaper/zelqa-thumbs-112x70.rgb`, fordi det er for tregt å dekode fem fotografier
+  hver gang vinduet tegnes. En test sammenlikner dem med originalene.
+- Kalkulatorens knapper kunne ikke klikkes på. Det kan de nå, og det er testet.
+
+Testene som åpnet panelene fra topplinja, åpner dem nå med klikk der de ligger. Innstillinger
+er da åpent når en økt lagres, så forventet antall vinduer i de testene er én høyere.

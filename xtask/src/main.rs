@@ -1661,6 +1661,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("check") => check(),
+        // Only the host renders of the screens, for a quick look while drawing.
+        Some("scenes") => scenes::check(&ALL, bless_requested()),
         Some("build") => arch_arg(&args, 1).and_then(|a| build(&a)),
         Some("image") => arch_arg(&args, 1).and_then(|a| make_images(&a)),
         Some("test") => arch_arg(&args, 1).and_then(|a| test(&a, args.get(2).map(String::as_str))),

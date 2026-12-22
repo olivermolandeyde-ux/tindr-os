@@ -352,3 +352,151 @@ pub fn wallpaper(c: &mut Canvas<'_>, choice: usize) {
     let pixels = wallpaper_pixels(choice, w as u32, h as u32);
     c.copy_from(&pixels);
 }
+
+/// Small pictures of [`WALLPAPERS`], in the same order: decoding five full
+/// photographs to draw Settings would take far too long.
+const THUMBS: &[u8] = include_bytes!("../../../assets/wallpaper/zelqa-thumbs-112x70.rgb");
+pub(crate) const THUMB_W: usize = 112;
+pub(crate) const THUMB_H: usize = 70;
+
+/// Pixel (`x`, `y`) of thumbnail `choice`.
+pub(crate) fn thumb_pixel(choice: usize, x: usize, y: usize) -> Color {
+    let at = ((choice * THUMB_H + y) * THUMB_W + x) * 3;
+    match THUMBS.get(at..at + 3) {
+        Some(&[r, g, b]) => Color::rgb(r, g, b),
+        _ => Color::rgb(0, 0, 0),
+    }
+}
+
+/// Draws wallpaper `choice` small, with round corners.
+pub(crate) fn thumbnail(c: &mut Canvas<'_>, choice: usize, r: Rect, radius: i32) {
+    for y in 0..r.h {
+        for x in 0..r.w {
+            let cover = round_cover(r.w, r.h, radius, x, y);
+            if cover == 0 {
+                continue;
+            }
+            // The mean of the source pixels under this one.
+            let span = |v: i32, side: i32, source: usize| {
+                let from = v as usize * source / side as usize;
+                let to = ((v + 1) as usize * source / side as usize).max(from + 1);
+                from..to
+            };
+            let (mut sum, mut n) = ([0u32; 3], 0);
+            for sy in span(y, r.h, THUMB_H) {
+                for sx in span(x, r.w, THUMB_W) {
+                    let p = thumb_pixel(choice, sx, sy);
+                    for (s, v) in sum.iter_mut().zip([p.r, p.g, p.b]) {
+                        *s += u32::from(v);
+                    }
+                    n += 1;
+                }
+            }
+            let mean = sum.map(|s| (s / n) as u8);
+            let colour = Color::rgb(mean[0], mean[1], mean[2]);
+            c.blend(r.x + x, r.y + y, colour, cover);
+        }
+    }
+}
+
+/// How much of pixel (`x`, `y`) lies inside a `w`×`h` rectangle with round corners.
+fn round_cover(w: i32, h: i32, radius: i32, x: i32, y: i32) -> u8 {
+    // Distances into the corner square, from its centre, in half pixels.
+    let past = |v: i32, side: i32| {
+        let v = 2 * v + 1;
+        (2 * radius - v).max(v - 2 * (side - radius)).max(0)
+    };
+    let (dx, dy) = (i64::from(past(x, w)), i64::from(past(y, h)));
+    if dx == 0 || dy == 0 {
+        return 255;
+    }
+    // 128 units to a half pixel; full cover half a pixel inside the edge.
+    let d = zelqa_gfx::isqrt((dx * dx + dy * dy) * 128 * 128) as i32;
+    (radius * 256 + 128 - d).clamp(0, 255) as u8
+}
+
+/// Polished chrome in stripes from top to bottom: position in thousandths and grey-blue.
+const SATIN: [(i32, u32); 5] = [
+    (0, 0x00fb_fdfe),
+    (220, 0x00dd_e5ec),
+    (520, 0x00b3_c0cb),
+    (560, 0x00a4_b2be),
+    (1000, 0x00e3_eaf0),
+];
+/// Dark titanium, the same light on a dark metal.
+const TITANIUM: [(i32, u32); 5] = [
+    (0, 0x0069_7580),
+    (220, 0x0043_4d57),
+    (520, 0x0023_2a31),
+    (560, 0x001a_2026),
+    (1000, 0x0039_424b),
+];
+
+/// A metal button face: bright chrome when `lit`, dark titanium when not.
+pub(crate) fn metal(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, lit: bool, k: i32) {
+    shadow(c, p, r, radius, (3 * k, 6 * k), 90);
+    let stops = if lit { &SATIN } else { &TITANIUM };
+    for y in 0..r.h {
+        let t = y * 1000 / (r.h - 1).max(1);
+        let i = stops.iter().rposition(|s| s.0 <= t).unwrap_or(0);
+        let (a, b) = (stops[i], stops[(i + 1).min(stops.len() - 1)]);
+        let part = (t - a.0) * 255 / (b.0 - a.0).max(1);
+        let colour = hex(zelqa_gfx::mix(a.1, b.1, part as u8));
+        for x in 0..r.w {
+            c.blend(
+                r.x + x,
+                r.y + y,
+                colour,
+                round_cover(r.w, r.h, radius, x, y),
+            );
+        }
+    }
+    outline(c, p, r, radius, if lit { 200 } else { 70 }, k);
+}
+
+/// A switch: a knob of chrome in a track that lights up when it is on.
+pub(crate) fn switch(c: &mut Canvas<'_>, p: &Palette, r: Rect, on: bool, k: i32) {
+    let (fill, alpha) = if on { (p.accent, 255) } else { (p.slot, 150) };
+    c.fill_round_rect(r, r.h / 2, fill, alpha);
+    outline(c, p, r, r.h / 2, if on { 150 } else { 70 }, k);
+    let side = r.h - 6 * k;
+    let x = if on {
+        r.x + r.w - side - 3 * k
+    } else {
+        r.x + 3 * k
+    };
+    // A lit track is bright in the dark theme: only there is the knob dark.
+    let bright = p.accent.g > p.on_accent.g;
+    let knob = Rect::new(x, r.y + 3 * k, side, side);
+    metal(c, p, knob, side / 2, !(on && bright), k);
+}
+
+/// A panel inside a window that groups what belongs together.
+pub(crate) fn card(c: &mut Canvas<'_>, p: &Palette, r: Rect, k: i32) {
+    c.fill_round_rect(r, 12 * k, p.surface_raised, 120);
+    outline(c, p, r, 12 * k, 28, k);
+}
+
+/// The part of a window under its title bar: darker (or lighter) than the glass around
+/// it, so that text is easy to read whatever the wallpaper is.
+pub(crate) fn well(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32) {
+    for y in 0..r.h {
+        // Only the lower corners are round.
+        let row = y.max(r.h / 2);
+        let cut = (0..radius)
+            .take_while(|&x| round_cover(r.w, r.h, radius, x, row) < 128)
+            .count() as i32;
+        let line = Rect::new(r.x + cut, r.y + y, r.w - 2 * cut, 1);
+        c.fill_round_rect(line, 0, p.background_bottom, 122);
+    }
+}
+
+/// The glass a panel over the desktop is drawn on: tinted enough to read on whatever
+/// is behind it.
+pub(crate) fn overlay(c: &mut Canvas<'_>, p: &Palette, r: Rect, k: i32) {
+    let round = 18 * k;
+    shadow(c, p, r, round, (14 * k, 28 * k), 170);
+    glass(c, p, r, round, k);
+    c.fill_round_rect(r, round, p.surface_raised, 150);
+    outline(c, p, r, round, 60, k);
+}

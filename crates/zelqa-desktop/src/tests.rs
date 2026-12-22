@@ -73,11 +73,9 @@ fn windows_focus_tiling_maximize_minimize_close_and_workspaces() {
 fn pointer_reaches_panel_dock_window_controls_workspaces_and_palette() {
     let mut d = Desktop::new();
     // Layout button toggles tiling, palette button opens the palette.
-    let (lx, ly) = d.layout_button_center();
-    assert!(d.handle_pointer(lx, ly));
+    assert!(d.click_tool(Tool::Tiling));
     assert_eq!(d.workspace().layout, LayoutMode::Tiling);
-    let (px, py) = d.palette_button_center();
-    assert!(d.handle_pointer(px, py));
+    assert!(d.click_tool(Tool::Palette));
     assert!(d.palette_open);
     // Clicking an empty panel spot outside the palette overlay closes it.
     assert!(d.handle_pointer(6, 6));
@@ -155,8 +153,7 @@ fn pointer_reaches_panel_dock_window_controls_workspaces_and_palette() {
 
     // Palette rows are clickable as well.
     let mut p = Desktop::new();
-    let (px, py) = p.palette_button_center();
-    assert!(p.handle_pointer(px, py));
+    assert!(p.click_tool(Tool::Palette));
     let (rx, ry) = p.palette_item_center(5).unwrap();
     assert!(p.handle_pointer(rx, ry));
     assert!(!p.palette_open);
@@ -164,11 +161,88 @@ fn pointer_reaches_panel_dock_window_controls_workspaces_and_palette() {
     assert_eq!(p.workspace().windows[0].app, AppId::Calculator);
 }
 
+/// The control center is icons with names a screen reader gets, works from the
+/// keyboard, stays open for switches and closes for everything else.
+#[test]
+fn control_center_switches_opens_tools_and_closes() {
+    let mut d = Desktop::new();
+    let (x, y) = d.control_button_center();
+    assert!(d.control_item_center(0).is_none());
+    assert!(d.handle_pointer(x, y));
+    let lines = d.a11y();
+    for line in [
+        "control open=true focus=- items=10",
+        "control-switch index=0 name=\"Mørkt tema\" on=true",
+        "control-switch index=6 name=\"Side om side\" on=false",
+        "control-button index=4 name=\"Innstillinger\"",
+    ] {
+        assert!(lines.iter().any(|l| l == line), "missing {line}");
+    }
+    // Two switches in a row without reopening the panel; undo takes one back.
+    for index in [0, 6] {
+        let (x, y) = d.control_item_center(index).unwrap();
+        assert!(d.handle_pointer(x, y));
+        assert!(d.control_open);
+    }
+    assert_eq!(d.theme, Theme::Light);
+    assert_eq!(d.workspace().layout, LayoutMode::Tiling);
+    assert!(d.undo());
+    assert_eq!(d.theme, Theme::Dark);
+    // Between the items nothing happens; outside, the panel closes.
+    let panel = control::panel_rect(d.viewport_w, 1);
+    assert!(d.handle_pointer(panel.x + 2, panel.y + 2));
+    assert!(d.control_open);
+    assert!(d.handle_pointer(panel.x - 5, panel.y + 40));
+    assert!(!d.control_open);
+    assert!(d.workspace().windows.is_empty());
+    // Keyboard: the fifth item is Settings.
+    d.toggle_control();
+    for _ in 0..5 {
+        assert!(d.handle(Key::Right));
+    }
+    assert!(d.handle(Key::Enter));
+    assert!(!d.control_open);
+    assert_eq!(d.workspace().windows[0].app, AppId::Settings);
+    // Every tool is still reachable by clicking.
+    for (tool, open) in [
+        (Tool::Search, (|d| d.search_open) as fn(&Desktop) -> bool),
+        (Tool::Palette, |d| d.palette_open),
+        (Tool::Clipboard, |d| d.clipboard_open),
+        (Tool::History, |d| d.history_open),
+        (Tool::TimeTravel, |d| d.timetravel_open),
+        (Tool::Session, |d| d.session_open),
+        (Tool::Access, |d| d.access_open),
+        (Tool::Backup, |d| d.backup_open),
+    ] {
+        assert!(d.click_tool(tool), "{tool:?}");
+        assert!(open(&d), "{tool:?} did not open");
+        assert!(d.handle(Key::Escape));
+        assert!(!open(&d), "{tool:?} did not close");
+    }
+}
+
+/// Nothing in the control center touches or leaves the panel, at any screen size.
+#[test]
+fn control_center_items_fit_their_panel() {
+    for (w, k) in [(800, 1), (1024, 1), (2560, 2)] {
+        let panel = control::panel_rect(w, k);
+        assert!(panel.x >= 0 && panel.x + panel.w <= w);
+        let rects: Vec<Rect> = (0..10).map(|i| control::item_rect(i, w, k)).collect();
+        for (i, r) in rects.iter().enumerate() {
+            assert!(r.x >= panel.x && r.x + r.w <= panel.x + panel.w, "{i}");
+            assert!(r.y >= panel.y && r.y + r.h <= panel.y + panel.h, "{i}");
+            for (j, o) in rects.iter().enumerate().skip(i + 1) {
+                let apart = r.x + r.w <= o.x || r.y + r.h <= o.y || o.x + o.w <= r.x;
+                assert!(apart, "{i} touches {j}");
+            }
+        }
+    }
+}
+
 #[test]
 fn command_palette_filters_selects_and_runs() {
     let mut d = Desktop::new();
-    let (px, py) = d.palette_button_center();
-    assert!(d.handle_pointer(px, py));
+    assert!(d.click_tool(Tool::Palette));
     assert!(d.palette_open);
     assert_eq!(d.palette_matches().len(), AppId::ALL.len());
     for ch in "kal".chars() {
@@ -181,16 +255,14 @@ fn command_palette_filters_selects_and_runs() {
     assert_eq!(d.workspace().windows[0].app, AppId::Calculator);
     assert_eq!(d.notifications.len(), 1);
     // Arrow selection and Escape.
-    let (px, py) = d.palette_button_center();
-    assert!(d.handle_pointer(px, py));
+    assert!(d.click_tool(Tool::Palette));
     let _ = d.handle(Key::Down);
     let _ = d.handle(Key::Down);
     let _ = d.handle(Key::Up);
     let _ = d.handle(Key::Escape);
     assert!(!d.palette_open);
     // A query with no matches does nothing on Enter.
-    let (px, py) = d.palette_button_center();
-    assert!(d.handle_pointer(px, py));
+    assert!(d.click_tool(Tool::Palette));
     for ch in "zzz".chars() {
         let _ = d.handle(Key::Char(ch));
     }
@@ -425,14 +497,14 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     assert!(joined.contains("clipboard-button action=clear enabled=false"));
     assert!(joined.contains("clipboard pasted input=\"ekko blåbær\" last=\"blåbær\""));
     assert!(joined.contains(
-        "session open=true saved=true workspaces=2 current=0 apps=2 active=terminal clipboard=1 undo=5"
+        "session open=true saved=true workspaces=2 current=0 apps=3 active=settings clipboard=1 undo=5"
     ));
     assert!(joined.contains("session-button action=save enabled=true"));
     assert!(joined.contains("session-button action=restore enabled=true"));
     assert!(joined.contains(
-        "session restored desktop theme=dark workspace=Hoved of=2 layout=floating active=terminal palette=false notifications=0"
+        "session restored desktop theme=dark workspace=Hoved of=2 layout=floating active=settings palette=false notifications=0"
     ));
-    assert!(joined.contains("session app app app=terminal lines=0 input=\"\" last=\"\""));
+    assert!(joined.contains("session app app app=settings index=7 row=\"Økt\" theme=dark"));
     assert!(joined.contains("session clipboard entries=1 current=\"notat\" undo_depth=5"));
     assert!(joined.contains("access open=true apps=3 selected=2"));
     assert!(joined.contains(
@@ -611,8 +683,7 @@ fn backup_manifest_detects_changes_and_restores_user_files() {
     let _ = d.handle(Key::Escape);
     assert_eq!(d.note_content(), "Hei");
     // Verify and restore are disabled before a backup exists.
-    let (bx, by) = d.backup_button_center();
-    assert!(d.handle_pointer(bx, by));
+    assert!(d.click_tool(Tool::Backup));
     assert!(d.backup_open);
     assert!(
         d.a11y()
@@ -662,8 +733,7 @@ fn backup_manifest_detects_changes_and_restores_user_files() {
     let _ = d.handle(Key::Char('!'));
     let _ = d.handle(Key::Escape);
     assert_eq!(d.note_content(), "Hei!");
-    let (bx, by) = d.backup_button_center();
-    assert!(d.handle_pointer(bx, by));
+    assert!(d.click_tool(Tool::Backup));
     let (s1x, s1y) = d.backup_action_center(1).unwrap();
     assert!(d.handle_pointer(s1x, s1y));
     assert!(
@@ -682,8 +752,7 @@ fn backup_manifest_detects_changes_and_restores_user_files() {
             .any(|l| l == "app app=editor chars=3 text=\"Hei\"")
     );
     // Verify passes again after the restore.
-    let (bx, by) = d.backup_button_center();
-    assert!(d.handle_pointer(bx, by));
+    assert!(d.click_tool(Tool::Backup));
     let (s1x, s1y) = d.backup_action_center(1).unwrap();
     assert!(d.handle_pointer(s1x, s1y));
     assert!(
@@ -754,8 +823,7 @@ fn backup_manifest_detects_changes_and_restores_user_files() {
 fn access_view_lists_declared_granted_and_denied_rights() {
     let mut d = Desktop::new();
     assert_eq!(d.access_len(), 3);
-    let (ax, ay) = d.access_button_center();
-    assert!(d.handle_pointer(ax, ay));
+    assert!(d.click_tool(Tool::Access));
     assert!(d.access_open);
     let lines = d.a11y();
     let expected = [
@@ -799,8 +867,7 @@ fn access_view_lists_declared_granted_and_denied_rights() {
     d.toggle_search();
     assert!(!d.access_open);
     d.toggle_access();
-    let (sx, sy) = d.session_button_center();
-    assert!(d.handle_pointer(sx, sy));
+    assert!(d.click_tool(Tool::Session));
     assert!(!d.access_open);
 }
 
@@ -851,12 +918,11 @@ fn session_roundtrips_workspaces_apps_and_clipboard() {
     // The session overlay saves and restores through the UI.
     let mut d = Desktop::new();
     open_via_dock(&mut d, AppId::Files);
-    let (sx, sy) = d.session_button_center();
-    assert!(d.handle_pointer(sx, sy));
+    assert!(d.click_tool(Tool::Session));
     assert!(d.session_open);
     let lines = d.a11y();
     assert!(lines.iter().any(|l| l
-        == "session open=true saved=false workspaces=1 current=0 apps=1 active=files clipboard=0 undo=0"));
+        == "session open=true saved=false workspaces=1 current=0 apps=2 active=settings clipboard=0 undo=0"));
     assert!(
         lines
             .iter()
@@ -873,8 +939,9 @@ fn session_roundtrips_workspaces_apps_and_clipboard() {
     assert!(d.handle_pointer(rx, ry));
     assert!(!d.session_open);
     assert_eq!(d.workspaces.len(), 1);
-    assert_eq!(d.workspace().windows.len(), 1);
-    assert_eq!(d.workspace().windows[0].app, AppId::Files);
+    // Settings is where the session panel was opened from, so it was saved too.
+    let apps: Vec<AppId> = d.workspace().windows.iter().map(|w| w.app).collect();
+    assert_eq!(apps, [AppId::Files, AppId::Settings]);
     assert!(d.session_action_center(2).is_none());
     // A broken saved snapshot is rejected and leaves the desktop unchanged.
     d.toggle_session();
@@ -882,7 +949,7 @@ fn session_roundtrips_workspaces_apps_and_clipboard() {
     let (rx, ry) = d.session_action_center(1).unwrap();
     assert!(d.handle_pointer(rx, ry));
     assert!(d.session_open);
-    assert_eq!(d.workspace().windows.len(), 1);
+    assert_eq!(d.workspace().windows.len(), 2);
     let _ = d.handle(Key::Escape);
 }
 
@@ -978,16 +1045,14 @@ fn clipboard_history_copies_pastes_pins_and_clears_across_apps() {
     let _ = d.handle(Key::Escape);
     d.toggle_clipboard();
     assert!(d.clipboard_open);
-    let (px, py) = d.palette_button_center();
-    assert!(d.handle_pointer(px, py));
-    assert!(!d.clipboard_open && !d.palette_open);
+    assert!(d.click_tool(Tool::Palette));
+    assert!(!d.clipboard_open && d.palette_open);
+    d.toggle_palette();
     d.toggle_palette();
     d.toggle_clipboard();
     assert!(d.clipboard_open && !d.palette_open);
-    let (sx, sy) = d.search_button_center();
-    assert!(d.handle_pointer(sx, sy));
-    assert!(!d.clipboard_open);
-    d.toggle_search();
+    assert!(d.click_tool(Tool::Search));
+    assert!(!d.clipboard_open && d.search_open);
     assert!(d.handle_pointer(4, 4));
     assert!(!d.search_open);
     // An app without copyable text cannot copy; an empty history cannot paste.
@@ -1042,8 +1107,7 @@ fn undo_history_covers_edits_files_calculator_and_settings() {
     assert_eq!(d.theme, Theme::Light);
 
     // Open the history overlay from the panel and undo through the buttons.
-    let (hx, hy) = d.history_button_center();
-    assert!(d.handle_pointer(hx, hy));
+    assert!(d.click_tool(Tool::History));
     assert!(d.history_open);
     let lines = d.a11y();
     assert!(
@@ -1071,10 +1135,8 @@ fn undo_history_covers_edits_files_calculator_and_settings() {
 
     // The history overlay and the other overlays are mutually exclusive.
     d.toggle_history();
-    let (px, py) = d.palette_button_center();
-    assert!(d.handle_pointer(px, py));
+    assert!(d.click_tool(Tool::Palette));
     assert!(!d.history_open);
-    d.toggle_palette();
     assert!(d.palette_open);
     d.toggle_history();
     assert!(d.history_open && !d.palette_open);
@@ -1129,8 +1191,7 @@ fn time_travel_saves_lists_and_rolls_back_a_note() {
     assert_eq!(d.note_revisions().len(), 4);
 
     // Open the timeline from the panel; the newest revision is selected.
-    let (tx, ty) = d.timetravel_button_center();
-    assert!(d.handle_pointer(tx, ty));
+    assert!(d.click_tool(Tool::TimeTravel));
     assert!(d.timetravel_open);
     let lines = d.a11y();
     assert!(
@@ -1194,8 +1255,7 @@ fn time_travel_saves_lists_and_rolls_back_a_note() {
 #[test]
 fn system_search_ranks_navigates_and_opens_items() {
     let mut d = Desktop::new();
-    let (sx, sy) = d.search_button_center();
-    assert!(d.handle_pointer(sx, sy));
+    assert!(d.click_tool(Tool::Search));
     assert!(d.search_open);
     assert!(!d.palette_open);
     assert!(d.search_item_center(0).is_none());
@@ -1270,12 +1330,10 @@ fn system_search_ranks_navigates_and_opens_items() {
     // The palette and search overlay are mutually exclusive; a click outside
     // the search panel closes it.
     d.toggle_search();
-    let (px, py) = d.palette_button_center();
-    assert!(d.handle_pointer(px, py));
+    assert!(d.click_tool(Tool::Palette));
     assert!(d.palette_open);
     assert!(!d.search_open);
-    let (sx, sy) = d.search_button_center();
-    assert!(d.handle_pointer(sx, sy));
+    assert!(d.click_tool(Tool::Search));
     assert!(d.search_open);
     assert!(!d.palette_open);
     assert!(d.handle_pointer(4, 4));
@@ -1672,5 +1730,65 @@ fn notifications_leave_titles_and_window_buttons_alone() {
             assert!(card.y + card.h <= dock_rect(w, h, k).y);
             assert!(card.x > 0 && card.x + card.w <= w);
         }
+    }
+}
+
+/// The calculator is used with the mouse: every key does what it says.
+#[test]
+fn calculator_keys_can_be_clicked() {
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Calculator);
+    let area = desktop_area(d.viewport_w, d.viewport_h, 1);
+    let ws = d.workspace();
+    let content = window_content(
+        window_rect(&ws.windows[0], 0, 1, area, 1, LayoutMode::Floating),
+        1,
+    );
+    let press = |d: &mut Desktop, key: char| {
+        let i = CALC_KEYS.iter().position(|&c| c == key).unwrap();
+        let (x, y) = center(calc_key_rect(content, i, 1));
+        assert!(d.handle_pointer(x, y), "{key}");
+    };
+    for key in "12*30=".chars() {
+        press(&mut d, key);
+    }
+    assert_eq!(d.calc_result, 360);
+    press(&mut d, 'C');
+    assert_eq!((d.calc_expr.as_str(), d.calc_result), ("", 0));
+    for key in "987-654=".chars() {
+        press(&mut d, key);
+    }
+    assert_eq!(d.calc_result, 333);
+}
+
+/// A click on a background's picture picks exactly that one, and Undo takes it back.
+#[test]
+fn clicking_a_picture_in_settings_picks_that_wallpaper() {
+    let mut d = Desktop::new();
+    assert!(d.wallpaper_thumb_center(0).is_none());
+    open_via_dock(&mut d, AppId::Settings);
+    for choice in [3, 1, 4, 0, 2] {
+        let (x, y) = d.wallpaper_thumb_center(choice).unwrap();
+        assert!(d.handle_pointer(x, y));
+        assert_eq!(d.wallpaper(), choice);
+    }
+    assert!(d.undo());
+    assert_eq!(d.wallpaper(), 0);
+}
+
+/// The small pictures show the wallpapers they stand for, in the same order.
+#[test]
+fn thumbnails_match_their_wallpapers() {
+    use look::{THUMB_H, THUMB_W, thumb_pixel};
+    for (choice, (name, _)) in look::WALLPAPERS.iter().enumerate() {
+        let (w, h) = (THUMB_W as u32, THUMB_H as u32);
+        let full = look::wallpaper_pixels(choice, w, h);
+        let mut off = 0u64;
+        for (i, px) in full.iter().enumerate() {
+            let small = thumb_pixel(choice, i % THUMB_W, i / THUMB_W);
+            off += u64::from(small.g.abs_diff((px >> 8) as u8));
+        }
+        let mean = off / full.len() as u64;
+        assert!(mean < 24, "{name}: {mean} per pixel");
     }
 }
