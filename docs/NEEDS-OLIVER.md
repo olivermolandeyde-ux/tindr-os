@@ -6,6 +6,18 @@ Ting bare et menneske kan gjøre. Alt annet gjør jeg selv.
 Oliver sov og delegerte de åpne valgene (2026-12-15, D67). De er derfor ikke
 lenger åpne. Si ifra om et valg skal gjøres om.
 
+## Spørsmål: skal jeg pushe til `milestone-11`?
+
+Hovedøkta har meldt at du vil jeg kan bruke `milestone-11`. Jeg har ikke hørt
+det fra deg, så jeg er fortsatt på `claude/ui-grunnmur` (startet fra
+`milestone-11`, som ikke har fått nye commits). Svar «bruk milestone-11», så
+flytter jeg arbeidet dit uten force-push.
+
+Delte filer jeg har endret (2026-12-22): `.gitignore`, `AGENTS.md`,
+`crates/zelqa-{frames,ledger,sched}`, `kernel/build.rs`,
+`kernel/src/{devices,ipc,main,memory,paging,weave}.rs`,
+`userland/{apptest/main.rs,rt/src/lib.rs,src/main.rs}`, `xtask/src/main.rs`.
+
 ## Avgjort av D67
 1. **Bakgrunnsbildet.** Referansebildet leveres ikke i systemet. Når et
    bakgrunnsbilde trengs, tegnes det av ZELQAs eget merke og tokens.

@@ -2104,3 +2104,8 @@
   rettingen. Etter: `cargo xtask stress x86 room 20` hadde 0 feil.
 - `sys_heap_grow` lekket allerede mappede sider hvis den gikk tom for minne
   midt i; de gis nå tilbake.
+- Full QEMU-suite på `2195674`: x86-64 106/106, AArch64 107/108. `drop` på
+  AArch64 ga `drop-bad` én gang; `cargo xtask stress arm drop 25` etterpå hadde
+  0 feil. Testen lar `drop-c` gi opp etter 40 forsøk mens porten er opptatt, så
+  den er trolig tidsavhengig. Det er ikke vist om feilen fantes før 2026-12-22.
+  Åpen: finn årsaken; testen er ikke endret.
