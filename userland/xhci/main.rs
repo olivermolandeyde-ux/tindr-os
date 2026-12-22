@@ -229,9 +229,7 @@ impl Controller {
             return Err("xHCI capabilities are out of range");
         }
         let hcc = rd32(mmio + 0x10);
-        if hcc & 1 == 0 {
-            return Err("xHCI does not support 64-bit addresses");
-        }
+        // Bit 0 clear means 32-bit addresses only; DMA pages are all below 4 GiB.
         let ctx_size = if hcc & 4 != 0 { 64 } else { 32 };
         // DBOFF and RTSOFF are byte offsets from BAR 0.
         let dboff = u64::from(rd32(mmio + 0x14));

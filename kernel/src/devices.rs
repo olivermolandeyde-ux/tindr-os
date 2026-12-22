@@ -62,6 +62,8 @@ struct Dev {
     owner: Option<u32>,
     irq_gate: Option<u32>,
     irq_line: Option<u32>,
+    /// What the `_PRT` routes this function's interrupt pin to.
+    prt_gsi: Option<u32>,
 }
 
 const EMPTY_DEV: Dev = Dev {
@@ -84,6 +86,7 @@ const EMPTY_DEV: Dev = Dev {
     owner: None,
     irq_gate: None,
     irq_line: None,
+    prt_gsi: None,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -290,6 +293,13 @@ pub fn init(
                         owner: None,
                         irq_gate: None,
                         irq_line: None,
+                        // Only the root bus is in the host bridge's own `_PRT`.
+                        prt_gsi: match cfg_read32(cfg + 0x3c).to_le_bytes()[1] {
+                            pin @ 1..=4 if bus == entry.start_bus => {
+                                aml.and_then(|a| a.pci_gsi(dev, pin - 1))
+                            }
+                            _ => None,
+                        },
                     };
                     st.count = at + 1;
                 }
@@ -607,14 +617,17 @@ pub fn bind_irq(task: u32, index: usize, gate: u32) -> Result<(), u64> {
     d.irq_gate = Some(gate);
     let cfg = d.cfg;
     let slot = d.dev;
+    let routed_by_prt = d.prt_gsi;
     let reg = cfg_read32(cfg + 0x3c);
     let line = reg & 0xff;
     let pin = (reg >> 8) & 0xff;
     let mut gsi = line;
     if gsi == 0xff {
         // Firmware left interrupt-line unset (AArch64 ACPI): use the _PRT
-        // swizzle (pin A=0 + slot) mod 4 over the GSI link devices.
-        if let Some(base) = intx_base
+        // entry for this pin, or else the usual swizzle (pin A=0 + slot) mod 4.
+        if let Some(found) = routed_by_prt {
+            gsi = found;
+        } else if let Some(base) = intx_base
             && (1..=4).contains(&pin)
         {
             gsi = base + ((u32::from(slot) + pin - 1) % 4);

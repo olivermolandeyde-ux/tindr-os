@@ -805,6 +805,10 @@ fn namespace_loads_devices_and_resources() {
     // The _PRT names GSI0 before it exists; the reference resolves after load.
     assert_eq!(aml::prt_first_gsi(&ns, &pci0, &NoIo).unwrap(), Some(0x23));
     assert_eq!(aml::prt_first_gsi(&ns, &gsi0, &NoIo).unwrap(), None);
+    // The entry is for slot 0, pin INTA, and nothing else.
+    assert_eq!(aml::prt_gsi(&ns, &pci0, &NoIo, 0, 0).unwrap(), Some(0x23));
+    assert_eq!(aml::prt_gsi(&ns, &pci0, &NoIo, 0, 1).unwrap(), None);
+    assert_eq!(aml::prt_gsi(&ns, &pci0, &NoIo, 6, 0).unwrap(), None);
     let res = aml::device_resources(&ns, &gsi0, &NoIo).unwrap().unwrap();
     assert_eq!(aml::first_interrupt(&res), Some(0x23));
     assert_eq!(aml::first_memory(&res), None);

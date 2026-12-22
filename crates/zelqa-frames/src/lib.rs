@@ -237,6 +237,28 @@ impl<'a> FrameAllocator<'a> {
         Ok(base + bit * FRAME_SIZE)
     }
 
+    /// Like [`alloc_run`](Self::alloc_run), but the whole run ends at or below `limit`:
+    /// for devices that cannot address all of memory.
+    pub fn alloc_run_below(&mut self, count: u64, limit: u64) -> Result<u64, AllocError> {
+        let size = count
+            .checked_mul(FRAME_SIZE)
+            .ok_or(AllocError::OutOfMemory)?;
+        let fits = |base: u64| base.checked_add(size).is_some_and(|end| end <= limit);
+        let base = self.alloc_run(count)?;
+        if fits(base) {
+            return Ok(base);
+        }
+        // Next-fit had moved past the limit: start again from the lowest address.
+        let _ = self.free_run(base, count);
+        (self.cursor_region, self.cursor_frame) = (0, 0);
+        let base = self.alloc_run(count)?;
+        if fits(base) {
+            return Ok(base);
+        }
+        let _ = self.free_run(base, count);
+        Err(AllocError::OutOfMemory)
+    }
+
     /// Returns a frame obtained from [`alloc`] or [`alloc_run`] (`count == 1`).
     pub fn free(&mut self, addr: u64) -> Result<(), FreeError> {
         self.free_run(addr, 1)
@@ -724,6 +746,29 @@ mod tests {
         assert_eq!(core::mem::size_of::<Region>(), 24);
         assert_eq!(FRAME_SIZE, PAGE_SIZE);
         assert_eq!(FRAME_SIZE, 1 << FRAME_SHIFT);
+    }
+
+    #[test]
+    fn a_run_below_a_limit_is_found_or_refused() {
+        with_map(
+            &[
+                desc(kind::CONVENTIONAL, 0x1000, 4),
+                desc(kind::CONVENTIONAL, 0x1_0000_0000, 4),
+            ],
+            |map| {
+                let mut arena = Arena {
+                    regions: vec![],
+                    bitmap: vec![],
+                };
+                let mut a = build(&mut arena, &map, &[]);
+                assert!(a.seek(0x1_0000_0000), "next-fit now points high");
+                let low = a.alloc_run_below(4, 1 << 32).unwrap();
+                assert_eq!(low, 0x1000);
+                assert_eq!(a.alloc_run_below(1, 1 << 32), Err(AllocError::OutOfMemory));
+                assert_eq!(a.free_frames(), 4, "a refused run is given back");
+                assert!(a.alloc().unwrap() >= 1 << 32, "the rest is still there");
+            },
+        );
     }
 
     #[test]

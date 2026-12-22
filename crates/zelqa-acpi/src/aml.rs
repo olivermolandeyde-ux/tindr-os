@@ -171,6 +171,27 @@ pub fn prt_first_gsi(
     device: &Path,
     io: &dyn RegionIo,
 ) -> Result<Option<u32>, Error> {
+    prt_find(ns, device, io, None)
+}
+
+/// The GSI that `device._PRT` gives interrupt pin `pin` (0 for INTA) of the
+/// function in PCI slot `slot`; `None` when no entry names them.
+pub fn prt_gsi(
+    ns: &Namespace,
+    device: &Path,
+    io: &dyn RegionIo,
+    slot: u8,
+    pin: u8,
+) -> Result<Option<u32>, Error> {
+    prt_find(ns, device, io, Some((slot, pin)))
+}
+
+fn prt_find(
+    ns: &Namespace,
+    device: &Path,
+    io: &dyn RegionIo,
+    wanted: Option<(u8, u8)>,
+) -> Result<Option<u32>, Error> {
     let prt = device.child(PRT);
     if ns.lookup(&prt).is_none() {
         return Ok(None);
@@ -182,12 +203,28 @@ pub fn prt_first_gsi(
         let Value::Package(fields) = entry else {
             continue;
         };
+        if let Some((slot, pin)) = wanted {
+            let number = |i: usize| match fields.get(i) {
+                Some(Value::Integer(v)) => Some(*v),
+                _ => None,
+            };
+            if number(0).map(|a| a >> 16) != Some(u64::from(slot))
+                || number(1) != Some(u64::from(pin))
+            {
+                continue;
+            }
+        }
         let Some(source) = fields.get(2) else {
             continue;
         };
         match source {
             Value::Integer(v) => {
-                let g = u32::try_from(*v).ok();
+                // Source 0 means the source index is the GSI itself.
+                let v = match (*v, fields.get(3)) {
+                    (0, Some(Value::Integer(index))) => *index,
+                    (v, _) => v,
+                };
+                let g = u32::try_from(v).ok();
                 if let Some(g) = g
                     && g != u32::MAX
                 {

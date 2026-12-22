@@ -145,6 +145,14 @@ impl<'a> Aml<'a> {
         None
     }
 
+    /// The GSI the host bridge's `_PRT` gives pin `pin` (0 for INTA) of `slot`.
+    pub fn pci_gsi(&self, slot: u8, pin: u8) -> Option<u32> {
+        let host = self.pci_host()?;
+        zelqa_acpi::aml::prt_gsi(&self.ns, &host, &self.io, slot, pin)
+            .ok()
+            .flatten()
+    }
+
     /// The GSI of the first PCI INTx routing entry in the host bridge's `_PRT`.
     pub fn intx_base(&self) -> Option<u32> {
         let host = self.pci_host()?;

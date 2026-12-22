@@ -127,12 +127,13 @@ pub fn free_raw_frame(pa: u64) {
     let _ = with_heap(|h| h.frames_mut().free(pa));
 }
 
-/// Allocates `count` physically contiguous, zeroed frames (M7 DMA).
+/// Allocates `count` physically contiguous, zeroed frames for DMA (M7), below 4 GiB
+/// so that a device with 32-bit addresses reaches them (VirtualBox's xHCI is one).
 pub fn alloc_contiguous(count: usize) -> Option<u64> {
     if count == 0 {
         return None;
     }
-    let pa = with_heap(|h| h.frames_mut().alloc_run(count as u64).ok())??;
+    let pa = with_heap(|h| h.frames_mut().alloc_run_below(count as u64, 1 << 32).ok())??;
     // SAFETY: the run is unused and covered by `kpa` in the active kernel map.
     unsafe { core::ptr::write_bytes(paging::kpa(pa) as *mut u8, 0, count * FRAME_SIZE as usize) };
     Some(pa)
