@@ -48,6 +48,7 @@ pub const SCENES: &[&str] = &[
     "gfx",
     "ui",
     "desktop",
+    "desktop-empty",
     "experience",
     "browser",
     "browser-article",
@@ -172,6 +173,12 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
         "gfx" => zelqa_gfx::showcase::vector_showcase(&mut c),
         "ui" => zelqa_ui::ui_scene(&mut c),
         "desktop" => zelqa_desktop::desktop_scene(&mut c),
+        // What a normal boot shows: the display service's first frame.
+        "desktop-empty" => {
+            let mut desktop = zelqa_desktop::Desktop::new();
+            desktop.set_viewport(c.width(), c.height());
+            desktop.render(&mut c);
+        }
         "experience" => zelqa_desktop::experience_scene(&mut c),
         "browser" => zelqa_desktop::browser_scene(&mut c),
         "browser-article" => zelqa_desktop::browser_article_scene(&mut c),

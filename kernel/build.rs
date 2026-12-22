@@ -165,6 +165,54 @@ fn build_nettest_net(root: &Path, target: &str) -> (PathBuf, Vec<PathBuf>) {
     )
 }
 
+/// Builds `zelqa-desktop` and its crates (two of them have build scripts) for
+/// the user target with a nested cargo invocation.
+fn build_desktop_deps(root: &Path, target: &str) -> (PathBuf, PathBuf, Vec<PathBuf>) {
+    let target_dir = root.join("target").join("desktop-deps");
+    let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
+    cmd.current_dir(root)
+        .args([
+            "build",
+            "--quiet",
+            "--package",
+            "zelqa-desktop",
+            "--package",
+            "zelqa-gfx",
+            "--lib",
+            "--release",
+            "--target",
+            target,
+        ])
+        .arg("--target-dir")
+        .arg(&target_dir)
+        .env("CARGO_PROFILE_RELEASE_LTO", "false")
+        .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16");
+    run(cmd, &format!("cargo build zelqa-desktop for {target}"));
+    let release = target_dir.join(target).join("release");
+    for input in [
+        "crates/zelqa-browser",
+        "crates/zelqa-design",
+        "crates/zelqa-desktop",
+        "crates/zelqa-experience",
+        "crates/zelqa-font",
+        "crates/zelqa-gfx",
+        "crates/zelqa-png",
+        "crates/zelqa-search",
+        "crates/zelqa-ui",
+        "design",
+    ] {
+        println!("cargo:rerun-if-changed={}", root.join(input).display());
+    }
+    (
+        release.join("libzelqa_desktop.rlib"),
+        release.join("libzelqa_gfx.rlib"),
+        vec![
+            release.join("deps"),
+            target_dir.join("release").join("deps"),
+        ],
+    )
+}
+
 /// Builds `zelqa-update` (and its reviewed sha2 dependencies) for the user
 /// target with a nested cargo invocation (raw rustc cannot resolve the graph).
 /// Returns the rlib path and the dependency directories to search with `-L`.
@@ -678,6 +726,19 @@ fn main() {
         "displaytest.elf",
         std::slice::from_ref(&rt_extern),
     );
+    let (desktop_rlib, gfx_rlib, desktop_deps) = build_desktop_deps(&root, user_target);
+    let display = build_bin_with_deps(
+        user_target,
+        &out_dir,
+        &root.join("userland/display/main.rs"),
+        "display.elf",
+        &[
+            rt_extern.clone(),
+            ("zelqa_desktop", desktop_rlib.to_string_lossy().into_owned()),
+            ("zelqa_gfx", gfx_rlib.to_string_lossy().into_owned()),
+        ],
+        &desktop_deps,
+    );
     let roomtest = build_bin(
         user_target,
         &out_dir,
@@ -900,6 +961,7 @@ fn main() {
     let systemtest_bytes = read(&systemtest);
     let uninstall_bytes = read(&uninstall);
     let roomtest_bytes = read(&roomtest);
+    let display_bytes = read(&display);
     let displaytest_bytes = read(&displaytest);
     let sysfuzz_bytes = read(&sysfuzz);
     let nettest_bytes = read(&nettest);
@@ -1064,6 +1126,13 @@ fn main() {
         .expect("systemtest name");
     b.add("system/uninstall.elf", &uninstall_bytes)
         .expect("uninstall name");
+    b.add("services/display.elf", &display_bytes)
+        .expect("display name");
+    b.add(
+        "services/display.manifest",
+        b"# Desktop\nname = display\nprogram = services/display.elf\nkind = service\nrestart = always\ngrant = screen\nboot = normal\n",
+    )
+    .expect("display manifest name");
     b.add("system/displaytest.elf", &displaytest_bytes)
         .expect("displaytest name");
     b.add("system/roomtest.elf", &roomtest_bytes)

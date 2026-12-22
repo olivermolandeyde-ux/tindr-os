@@ -7,6 +7,8 @@
 //! - `name` (required): ASCII letters, digits, `-` or `_`, at most 32 bytes.
 //! - `program` (required): an initrd path, at most 64 bytes, no `..`.
 //! - `restart` (optional): `always` (default) or `never`.
+//! - `grant` (optional): `screen` gives the program the display handle.
+//! - `boot` (optional): `normal` starts the program on a normal boot.
 //! - `kind` (optional): `service` (default) or `driver` (M7).
 //! - `match` (optional): `<vendor>:<device>` in hex, for drivers (M7).
 //!
@@ -42,6 +44,8 @@ pub enum Error {
     BadKind,
     BadMatch,
     MatchOnService,
+    BadGrant,
+    BadBoot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +74,11 @@ pub struct Manifest<'a> {
     pub restart: Restart,
     pub kind: Kind,
     pub pci: Option<PciMatch>,
+    /// `grant = screen`: Hearth gives the program a copy of the display handle.
+    pub screen: bool,
+    /// `boot = normal`: started on a normal boot. Everything else only runs
+    /// when a test boot asks for it, so a new program is off by default.
+    pub normal_boot: bool,
 }
 
 fn trim(s: &str) -> &str {
@@ -121,6 +130,8 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest<'_>, Error> {
     let mut restart: Option<Restart> = None;
     let mut kind: Option<Kind> = None;
     let mut pci: Option<PciMatch> = None;
+    let mut screen = false;
+    let mut normal_boot = false;
     let mut lines = 0usize;
     for raw in text.lines() {
         lines += 1;
@@ -181,6 +192,25 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest<'_>, Error> {
                 }
                 pci = Some(parse_match(value)?);
             }
+            "grant" => {
+                // The only grant so far: a copy of Hearth's display handle.
+                if screen {
+                    return Err(Error::DuplicateKey);
+                }
+                if value != "screen" {
+                    return Err(Error::BadGrant);
+                }
+                screen = true;
+            }
+            "boot" => {
+                if normal_boot {
+                    return Err(Error::DuplicateKey);
+                }
+                if value != "normal" {
+                    return Err(Error::BadBoot);
+                }
+                normal_boot = true;
+            }
             _ => return Err(Error::UnknownKey),
         }
     }
@@ -196,6 +226,8 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest<'_>, Error> {
         restart: restart.unwrap_or(Restart::Always),
         kind,
         pci,
+        screen,
+        normal_boot,
     })
 }
 
@@ -308,6 +340,30 @@ mod tests {
         assert_eq!(
             parse(b"name = a\nprogram = a\nkind = kernel\n").unwrap_err(),
             Error::BadKind
+        );
+        assert!(
+            parse(b"name = a\nprogram = a\ngrant = screen\n")
+                .unwrap()
+                .screen
+        );
+        assert!(!parse(b"name = a\nprogram = a\n").unwrap().screen);
+        assert!(!parse(b"name = a\nprogram = a\n").unwrap().normal_boot);
+        assert!(
+            parse(b"name = a\nprogram = a\nboot = normal\n")
+                .unwrap()
+                .normal_boot
+        );
+        assert_eq!(
+            parse(b"name = a\nprogram = a\nboot = always\n").unwrap_err(),
+            Error::BadBoot
+        );
+        assert_eq!(
+            parse(b"name = a\nprogram = a\ngrant = disk\n").unwrap_err(),
+            Error::BadGrant
+        );
+        assert_eq!(
+            parse(b"name = a\nprogram = a\ngrant = screen\ngrant = screen\n").unwrap_err(),
+            Error::DuplicateKey
         );
         assert_eq!(
             parse(b"name = a\nprogram = a\nmatch = 1af4:1001\n").unwrap_err(),

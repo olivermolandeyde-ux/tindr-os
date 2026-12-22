@@ -6,17 +6,12 @@ Ting bare et menneske kan gjøre. Alt annet gjør jeg selv.
 Oliver sov og delegerte de åpne valgene (2026-12-15, D67). De er derfor ikke
 lenger åpne. Si ifra om et valg skal gjøres om.
 
-## Spørsmål: skal jeg pushe til `milestone-11`?
+## Viktig: ikke start eldre bilder på en ekte maskin
 
-Hovedøkta har meldt at du vil jeg kan bruke `milestone-11`. Jeg har ikke hørt
-det fra deg, så jeg er fortsatt på `claude/ui-grunnmur` (startet fra
-`milestone-11`, som ikke har fått nye commits). Svar «bruk milestone-11», så
-flytter jeg arbeidet dit uten force-push.
-
-Delte filer jeg har endret (2026-12-22): `.gitignore`, `AGENTS.md`,
-`crates/zelqa-{frames,ledger,sched}`, `kernel/build.rs`,
-`kernel/src/{devices,ipc,main,memory,paging,weave}.rs`,
-`userland/{apptest/main.rs,rt/src/lib.rs,src/main.rs}`, `xtask/src/main.rs`.
+Bilder bygget før 2026-12-22 (commit før `boot = normal`) starter selvtestene
+til driverne ved vanlig oppstart. De skriver et mønster på disker de kjenner
+igjen, midt i partisjonstabellen. Bygg bildene på nytt før du prøver noe på
+HP-PC-en eller i VMware.
 
 ## Avgjort av D67
 1. **Bakgrunnsbildet.** Referansebildet leveres ikke i systemet. Når et

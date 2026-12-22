@@ -2116,3 +2116,8 @@
   maler tegner ikke) ga FAIL. Grønn på x86-64 og AArch64, sammen med
   `syscall-fuzz` og `security`; `cargo xtask check` OK. Hele suiten er ikke
   kjørt på nytt etter A2.
+
+## 2026-12-22 Skrivebordsplanen steg A3 og en farlig oppstartsfeil
+- Vanlig oppstart viser nå skrivebordet, tegnet av en egen prosess (D135).
+- En vanlig oppstart skrev testmønster til diskene (D136). Rettet. Ny test
+  `boot-keeps-disks` feilet før rettingen og er grønn etter.

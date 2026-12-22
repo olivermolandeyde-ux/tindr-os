@@ -1169,6 +1169,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // A normal boot with real-looking disks attached must not write to them.
+        name: "boot-keeps-disks",
+        payload: Payload::SystemImage {
+            expect: "display: desktop ready",
+        },
+        base_timeout_secs: 40,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "xfer",
         payload: Payload::Zelqa {
             cmdline: "test=xfer",
@@ -1224,10 +1236,10 @@ const QEMU_TESTS: &[QemuTest] = &[
     QemuTest {
         name: "image-boot",
         payload: Payload::SystemImage {
-            expect: "ZELQA is up; memory is online; starting Hearth.",
+            expect: "display: desktop ready",
         },
         base_timeout_secs: 30,
-        // A normal boot shows the boot screen: compared with the boot-screen golden.
+        // A normal boot must end on the desktop: compared with the host render.
         screen: true,
         golden: true,
         only: None,
@@ -1236,7 +1248,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     QemuTest {
         name: "hp-pc-boot",
         payload: Payload::SystemImage {
-            expect: "ZELQA is up; memory is online; starting Hearth.",
+            expect: "display: desktop ready",
         },
         base_timeout_secs: 40,
         // The GPT disk for the HP PC must boot through OVMF and show a real boot screen.
@@ -1250,7 +1262,7 @@ const QEMU_TESTS: &[QemuTest] = &[
     QemuTest {
         name: "vmware-fusion-boot",
         payload: Payload::SystemImage {
-            expect: "ZELQA is up; memory is online; starting Hearth.",
+            expect: "display: desktop ready",
         },
         base_timeout_secs: 40,
         // The ARM64 GPT disk is opened through its VMware VMDK descriptor and must boot
@@ -2089,6 +2101,34 @@ fn launch_for(
             }
         }
     }
+    if t.name == "boot-keeps-disks" {
+        let buses = [
+            ("keepvirtio", &["virtio-blk-pci,drive=keepvirtio"][..]),
+            ("keepnvme", &["nvme,drive=keepnvme,serial=KEEP01"][..]),
+            (
+                "keepahci",
+                &["ich9-ahci,id=ahci", "ide-hd,drive=keepahci,bus=ahci.0"][..],
+            ),
+            (
+                "keepusb",
+                &["qemu-xhci,id=xhci", "usb-storage,drive=keepusb,bus=xhci.0"][..],
+            ),
+        ];
+        for (id, devices) in buses {
+            let disk = dir.join(format!("{id}.img"));
+            std::fs::write(&disk, vec![KEPT_BYTE; KEPT_DISK_BYTES])
+                .map_err(|e| format!("write {}: {e}", disk.display()))?;
+            extra_args.push("-drive".to_string());
+            extra_args.push(format!(
+                "if=none,id={id},format=raw,file.locking=off,file={}",
+                disk.display()
+            ));
+            for device in devices {
+                extra_args.push("-device".to_string());
+                extra_args.push((*device).to_string());
+            }
+        }
+    }
     if t.name == "nvme" {
         let disk = dir.join("nvme.img");
         std::fs::write(&disk, vec![0u8; 1024 * 1024])
@@ -2186,12 +2226,17 @@ static STRICT_ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// must show exactly the boot screen.
 fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
-        Payload::SystemImage { .. } => "boot-screen",
+        // A normal boot ends on the desktop, drawn by the display service.
+        Payload::SystemImage { .. } => "desktop-empty",
         _ if t.name == "gfx-bench" => "gfx",
         _ if t.name == "boot-bench" => "desktop",
         _ => t.name,
     }
 }
+
+/// Content of the disks `boot-keeps-disks` attaches.
+const KEPT_BYTE: u8 = 0xa5;
+const KEPT_DISK_BYTES: usize = 1024 * 1024;
 
 /// Every pixel must be the gradient the second painter of `test=display` drew.
 fn check_display_pattern(png: &std::path::Path) -> Result<(), String> {
@@ -2327,6 +2372,29 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         t.screen.then_some(screen.as_path()),
         golden.as_ref(),
     )?;
+    if t.name == "boot-keeps-disks" && outcome.passed {
+        let touched: Vec<&str> = ["keepvirtio", "keepnvme", "keepahci", "keepusb"]
+            .into_iter()
+            .filter(|id| {
+                std::fs::read(dir.join(format!("{id}.img")))
+                    .map(|d| d.len() != KEPT_DISK_BYTES || d.iter().any(|&b| b != KEPT_BYTE))
+                    .unwrap_or(true)
+            })
+            .collect();
+        let drivers = outcome
+            .log
+            .iter()
+            .filter(|l| l.contains("hearth: started driver"))
+            .count();
+        if !touched.is_empty() || drivers != 0 {
+            outcome.passed = false;
+            outcome.summary = format!(
+                "FAIL [{}, {}]: a normal boot started {drivers} self-testing drivers and wrote to {touched:?}",
+                a.name(),
+                launch.accel.name()
+            );
+        }
+    }
     // The guest only says it painted; the captured pixels are the proof.
     if t.name == "display"
         && outcome.passed

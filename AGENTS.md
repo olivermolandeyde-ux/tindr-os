@@ -54,6 +54,11 @@ En milepæl er ferdig når alle oppgaver er krysset av, `just ci` er grønn, all
 
 Rapporten `docs/reports/mN.md` er kort og på norsk: hva som ble bygget, bevis (testutdata, benchmark-tall, skjermbilder i `docs/reports/img/`), kjente svakheter, og en streng karakter 1–6 per oppgave med begrunnelse. 6 krever grønt på begge arkitekturer, ryddig kode og ingen kjente feil. Alt under 4 fikses før du går videre. Har verktøyet ditt underagenter, setter en fersk underagent uten din kontekst karakterene etter å ha kjørt testene selv. Ellers gjør du det i en egen runde med blanke ark.
 
+**Hver UI-endring (Olivers regel, 2026-12-22):** for hver UI-ting startes en
+fersk underagent uten din kontekst. Den kjører testene selv og gir en streng
+karakter 1–6. Kravet er minst 5. Alt under 5 rettes, og vurderes på nytt, før
+neste UI-steg regnes som ferdig. Karakter og funn føres i `docs/journal.md`.
+
 Deretter: merge til `main`, tagg `mN`, og start neste milepæl med en gang.
 
 ## 5. Faste beslutninger (ikke ta dem på nytt)

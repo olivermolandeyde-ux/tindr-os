@@ -24,6 +24,8 @@ use zelqa_manifest::{Kind, Manifest, PciMatch, Restart};
 
 static FS_TEST_MODE: AtomicBool = AtomicBool::new(false);
 static AUDIO_TEST_MODE: AtomicBool = AtomicBool::new(false);
+/// Set when the kernel handed Hearth the display handle.
+static HAS_SCREEN: AtomicBool = AtomicBool::new(false);
 use zelqa_sched::{
     EVENT_EXIT, EVENT_KILL, KILL_PAGE_FAULT, KILL_UNDEFINED, TaskEvent, TASK_EVENT_BYTES,
 };
@@ -38,6 +40,10 @@ struct Service {
     kind: Kind,
     /// PCI ids a driver claims, for logs.
     pci: Option<PciMatch>,
+    /// `grant = screen` in the manifest.
+    screen: bool,
+    /// `boot = normal` in the manifest.
+    normal_boot: bool,
     attempt: u32,
     task: Option<u64>,
 }
@@ -68,6 +74,9 @@ fn start_service(svc: &mut Service, gate: u64) -> bool {
             svc.name, id
         ));
         return false;
+    }
+    if svc.screen && zelqa_rt::display_grant(id) != 0 {
+        zelqa_rt::say(&format!("hearth: could not give {} the screen\n", svc.name));
     }
     svc.task = Some(id);
     true
@@ -113,6 +122,8 @@ fn read_manifest(path: &str, services: &mut Vec<Service>) -> bool {
         restart,
         kind,
         pci,
+        screen,
+        normal_boot,
     } = manifest;
     if services.iter().any(|s| s.name == name) {
         zelqa_rt::say(&format!("hearth: duplicate service {name}\n"));
@@ -128,6 +139,8 @@ fn read_manifest(path: &str, services: &mut Vec<Service>) -> bool {
         restart,
         kind,
         pci,
+        screen,
+        normal_boot,
         attempt: 0,
         task: None,
     });
@@ -163,6 +176,7 @@ fn start_and_log(svc: &mut Service, gate: u64) {
 pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     FS_TEST_MODE.store(a0 & 1 != 0, Ordering::Relaxed);
     AUDIO_TEST_MODE.store(a0 & 2 != 0, Ordering::Relaxed);
+    HAS_SCREEN.store(a0 & 4 != 0, Ordering::Relaxed);
     let mut services: Vec<Service> = Vec::new();
     let mut name = [0u8; 128];
     let mut index = 0u64;
@@ -185,6 +199,15 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
         manifests += 1;
         let _ = read_manifest(entry, &mut services);
+    }
+    if a0 & 8 != 0 {
+        // A normal boot. The demo service and the drivers are still self-tests
+        // that crash on purpose and write to whatever disk they find.
+        services.retain(|s| s.normal_boot);
+    }
+    if !HAS_SCREEN.load(Ordering::Relaxed) {
+        // Without a screen there is nothing to grant, so those services stay off.
+        services.retain(|s| !s.screen);
     }
     if manifests == 0 {
         zelqa_rt::say("hearth: no manifests in initrd\n");

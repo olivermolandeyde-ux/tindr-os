@@ -33,7 +33,7 @@ Ett steg om gangen, hvert med grønn test på x86-64 og ARM64 før neste.
 |---|---|---|
 | A1 ✔ | Plass nok: flere oppgaver, større programbilde og heap, store delte minneobjekter. | Et program større enn 512 KiB starter, deler en 1920×1080-flate med en annen prosess, og den andre leser riktig innhold. |
 | A2 ✔ | Skjermen som rettighet: kjernen gir framebufferen til én prosess (via Hearth). Andre får nektet. | Prosessen fyller skjermen med et mønster som skjermbildet viser. En prosess uten håndtaket får `ERR_DENIED`. |
-| A3 | `display`-tjeneste i egen prosess tegner skrivebordet ved vanlig oppstart. Kjernen slutter å tegne det. | Skjermbilde etter oppstart uten `test=` viser bakgrunn og panel. |
+| A3 ✔ | `display`-tjeneste i egen prosess tegner skrivebordet ved vanlig oppstart. Kjernen slutter å tegne det. | Skjermbilde etter oppstart uten `test=` viser bakgrunn og panel. |
 | B1 | `xhci` blir en ekte driver: velger etter PCI-klasse, sover til avbrudd, sender hendelser til `display`. `virtio-input` det samme. | QMP flytter musa: pekeren flytter seg på skjermbildet, og ikke annet. |
 | B2 | Vinduer og fokus: klikk velger vindu, tastatur går til valgt vindu, dra flytter. | QMP klikker og skriver: teksten vises i riktig vindu og ikke i det andre. |
 | C1 | Flater: en klient får en delt flate, tegner i den og melder hva som er endret. | To klientprosesser; begge vises, det øverste dekker det nederste. |

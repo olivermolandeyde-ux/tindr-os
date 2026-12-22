@@ -2302,8 +2302,14 @@ pub fn setup_hearth() -> Result<Born, &'static str> {
 
 /// Normal boot: load Hearth without a test pass condition.
 pub fn setup_hearth_plain() -> Result<Born, &'static str> {
-    let born = setup_initrd_task(Phase::None, "system/hearth.elf")?;
-    give_screen(&mut IPC.lock(), born.task)?;
+    let mut born = setup_initrd_task(Phase::None, "system/hearth.elf")?;
+    // Bit 3: a normal boot, not a test.
+    born.arg0 = 8;
+    if crate::screen::hardware().is_some() {
+        give_screen(&mut IPC.lock(), born.task)?;
+        // Tells Hearth to start the services that need the screen.
+        born.arg0 |= 4;
+    }
     Ok(born)
 }
 
@@ -3494,7 +3500,7 @@ fn user_str(ptr: u64, len: u64) -> Result<([u8; NAME_MAX], usize), u64> {
 
 /// Grows the calling Task's heap by `pages` zeroed pages (D82).
 fn sys_heap_grow(world: &mut World, task: u32, pages: u64) -> u64 {
-    if pages == 0 || pages > 2048 {
+    if pages == 0 || pages > HEAP_MAX / PAGE_4K {
         return ERR_TOO_BIG;
     }
     let (start, space, heap_base) = {

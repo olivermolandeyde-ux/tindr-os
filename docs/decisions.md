@@ -2134,3 +2134,21 @@ Grant til et barn den selv har startet. Valgt: (3), med `SYS_DISPLAY_GRANT` og
 `SYS_DISPLAY_MAP`. Bare én oppgave har framebufferen mappet om gangen; den blir
 ledig når oppgaven avsluttes. Skjermhåndtaket kan ikke publiseres. Kjernen
 tegner ikke mens skjermen er utlånt, bortsett fra panikkskjermen.
+
+## D135 — Skrivebordet tegnes av en egen tjeneste (UI-plan steg A3)
+
+`services/display.elf` kjører `zelqa-desktop` i brukerrom og får skjermen av
+Hearth (`grant = screen`). Gullbildet for vanlig oppstart er derfor endret fra
+oppstartsskjermen til det tomme skrivebordet (`desktop-empty`, tegnet av
+verten). `image-boot`, `hp-pc-boot` og `vmware-fusion-boot` venter nå på
+`display: desktop ready`.
+
+## D136 — Vanlig oppstart starter bare det som ber om det
+
+Alle manifester ble startet ved vanlig oppstart. Driverne er fortsatt
+selvtester: diskdriverne skriver til sektor 2, og `hello` og `virtio-blk`
+krasjer med vilje. Testen `boot-keeps-disks` viste 510 endrede byte på
+virtio- og USB-disk. Alternativer: (1) la hver driver få et flagg om å ikke
+teste, (2) starte bare manifester merket `boot = normal`. Valgt: (2), fordi et
+nytt program da er av som standard. En driver får `boot = normal` først når den
+ikke skriver noe uoppfordret.
