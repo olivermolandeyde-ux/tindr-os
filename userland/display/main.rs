@@ -75,6 +75,8 @@ impl Screen {
     fn render(&mut self, desktop: &Desktop) {
         if self.wallpaper_choice != desktop.wallpaper() {
             self.wallpaper_choice = desktop.wallpaper();
+            // Freed first: two of them do not fit next to the rest on a large screen.
+            self.wallpaper = Vec::new();
             self.wallpaper = wallpaper_pixels(self.wallpaper_choice, self.width, self.height);
         }
         if let Some(mut canvas) = Canvas::new(&mut self.scene, self.width, self.height) {

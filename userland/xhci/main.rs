@@ -1223,7 +1223,17 @@ fn serve(
     if let Some(t) = tablet.as_mut() {
         t.post(ctl)?;
     }
+    for (found, name) in [
+        (keyboard.is_some(), "xhci: keyboard\n"),
+        (mouse.is_some(), "xhci: mouse\n"),
+        (tablet.is_some(), "xhci: tablet\n"),
+    ] {
+        if found {
+            zelqa_rt::say(name);
+        }
+    }
     zelqa_rt::say("xhci: input ready\n");
+    let mut reported = false;
     let mut sink = Sink(0);
     let mut prev_mods = 0u8;
     let mut prev_keys = [0u8; 6];
@@ -1240,6 +1250,14 @@ fn serve(
             let code = (event[2] >> 24) & 0xff;
             let ok = code == COMPLETION_SUCCESS || code == COMPLETION_SHORT_PACKET;
             let slot = ((event[3] >> 24) & 0xff) as u8;
+            if !reported {
+                reported = true;
+                zelqa_rt::say(if ok {
+                    "xhci: first report\n"
+                } else {
+                    "xhci: first report failed\n"
+                });
+            }
             if let Some(k) = keyboard.as_mut().filter(|k| k.slot == slot) {
                 if !ok {
                     keyboard = None; // unplugged or broken; keep the rest working

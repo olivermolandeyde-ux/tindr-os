@@ -47,3 +47,27 @@ mod tests {
         assert_eq!(Status::BUFFER_TOO_SMALL.0 & !Status::ERROR_BIT, 5);
     }
 }
+
+/// The resolution with the most pixels that fits in `limit` (width, height).
+pub fn largest_mode(
+    modes: impl Iterator<Item = (u32, u32)>,
+    limit: (u32, u32),
+) -> Option<(u32, u32)> {
+    modes
+        .filter(|&(w, h)| w <= limit.0 && h <= limit.1)
+        .max_by_key(|&(w, h)| u64::from(w) * u64::from(h))
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::largest_mode;
+
+    #[test]
+    fn the_largest_mode_inside_the_limit_wins() {
+        let modes = [(800, 600), (3840, 2160), (2560, 1600), (1920, 1080)];
+        let pick = |limit| largest_mode(modes.into_iter(), limit);
+        assert_eq!(pick((2880, 1800)), Some((2560, 1600)));
+        assert_eq!(pick((2560, 1440)), Some((1920, 1080)), "too tall");
+        assert_eq!(pick((640, 480)), None);
+    }
+}

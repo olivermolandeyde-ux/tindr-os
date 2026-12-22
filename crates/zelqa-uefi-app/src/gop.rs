@@ -38,6 +38,13 @@ impl Gop {
         unsafe { (*self.gop).mode.as_ref().map_or(0, |m| m.max_mode) }
     }
 
+    /// The resolutions the device offers.
+    pub fn resolutions(&self) -> impl Iterator<Item = (u32, u32)> + '_ {
+        (0..self.mode_count())
+            .filter_map(|m| self.mode_info(m).ok())
+            .map(|i| (i.horizontal_resolution, i.vertical_resolution))
+    }
+
     /// Switches to a mode with exactly `width` x `height`.
     pub fn set_resolution(&mut self, width: u32, height: u32) -> Result<(), &'static str> {
         let wanted = (0..self.mode_count()).find(|&m| {

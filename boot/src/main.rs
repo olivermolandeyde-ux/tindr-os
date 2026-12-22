@@ -23,18 +23,10 @@ use zelqa_uefi_app::serial::SerialPort;
 const KERNEL_PATH: &str = "\\zelqa\\kernel.elf";
 const CMDLINE_PATH: &str = "\\zelqa\\cmdline.txt";
 /// Screen modes in order of preference (decision D19).
-#[cfg(target_arch = "x86_64")]
 const MODES: &[(u32, u32)] = &[(1280, 800), (1024, 768), (800, 600)];
-/// Arm virtual machines on a Mac have large screens: take a large mode if there is one.
+/// Arm virtual machines on a Mac have large screens: take the largest mode up to this.
 #[cfg(target_arch = "aarch64")]
-const MODES: &[(u32, u32)] = &[
-    (1920, 1080),
-    (1680, 1050),
-    (1440, 900),
-    (1280, 800),
-    (1024, 768),
-    (800, 600),
-];
+const LARGEST: (u32, u32) = (2880, 1864);
 const PAGE: u64 = 4096;
 
 /// Where loader messages go: the serial port (and the screen for errors).
@@ -148,6 +140,19 @@ fn load(fw: Firmware, image: Handle, out: &mut Out, start: u64) -> Result<Never,
     // 3. Screen.
     let framebuffer = match fw.gop() {
         Some(mut gop) => {
+            #[cfg(target_arch = "aarch64")]
+            let chosen = {
+                let _ = write!(out, "screen modes:");
+                for (w, h) in gop.resolutions() {
+                    let _ = write!(out, " {w}x{h}");
+                }
+                let _ = writeln!(out);
+                let largest = zelqa_efi::largest_mode(gop.resolutions(), LARGEST);
+                largest
+                    .filter(|&(w, h)| gop.set_resolution(w, h).is_ok())
+                    .or_else(|| gop.set_preferred(MODES))
+            };
+            #[cfg(target_arch = "x86_64")]
             let chosen = gop.set_preferred(MODES);
             match gop.framebuffer() {
                 Some(fb) if fb.format <= 2 => {
