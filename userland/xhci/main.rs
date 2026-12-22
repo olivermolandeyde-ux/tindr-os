@@ -11,8 +11,10 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
 use zelqa_input::event::Input;
-use zelqa_input::report::Tablet;
+use zelqa_input::report::{Layout, Motion};
 
 /// Serial bus controller, USB, xHCI: any vendor's.
 const XHCI_CLASS: (u8, u8, u8) = (0x0c, 0x03, 0x30);
@@ -33,12 +35,15 @@ const CMD_ENABLE_SLOT: u32 = 9;
 const CMD_ADDRESS_DEVICE: u32 = 11;
 const CMD_CONFIGURE_ENDPOINT: u32 = 12;
 const CMD_EVALUATE_CONTEXT: u32 = 13;
+const CMD_RESET_ENDPOINT: u32 = 14;
+const CMD_SET_TR_DEQUEUE: u32 = 16;
 const CMD_NOOP: u32 = 23;
 
 const EVT_TRANSFER: u32 = 32;
 const EVT_CMD_COMPLETION: u32 = 33;
 const COMPLETION_SUCCESS: u32 = 1;
 const COMPLETION_SHORT_PACKET: u32 = 13;
+const COMPLETION_STALL: u32 = 6;
 
 const TRB_LINK: u32 = 6;
 const TRB_NORMAL: u32 = 1;
@@ -63,7 +68,8 @@ const DCI_EP1_IN: u32 = 3;
 enum HidKind {
     Keyboard,
     Mouse,
-    Tablet(Tablet),
+    /// Reports as its own descriptor lays them out.
+    Pointer(Layout),
 }
 
 fn rd32(a: u64) -> u32 {
@@ -439,8 +445,23 @@ impl Controller {
         }
     }
 
-    /// Waits for a transfer event for one slot and endpoint id.
+    /// Waits for a transfer event for one slot and endpoint id; a failed one is an error.
     fn wait_transfer(
+        &mut self,
+        slot: u8,
+        dci: u32,
+        what: &'static str,
+    ) -> Result<[u32; 4], &'static str> {
+        let event = self.wait_transfer_event(slot, dci, what)?;
+        let code = (event[2] >> 24) & 0xff;
+        if code != COMPLETION_SUCCESS && code != COMPLETION_SHORT_PACKET {
+            return Err("USB transfer did not complete successfully");
+        }
+        Ok(event)
+    }
+
+    /// The same, whatever the event says.
+    fn wait_transfer_event(
         &mut self,
         slot: u8,
         dci: u32,
@@ -461,10 +482,6 @@ impl Controller {
             let event_dci = (event[3] >> 16) & 0x1f;
             if event_slot != slot || event_dci != dci {
                 continue;
-            }
-            let code = (event[2] >> 24) & 0xff;
-            if code != COMPLETION_SUCCESS && code != COMPLETION_SHORT_PACKET {
-                return Err("USB transfer did not complete successfully");
             }
             return Ok(event);
         }
@@ -731,6 +748,8 @@ impl Controller {
         Ok(len - residual)
     }
 
+    /// A control transfer. A refusal (stall) is final; other failures are tried again.
+    /// The control endpoint is usable afterwards either way.
     fn control_transfer(
         &mut self,
         dev: &mut Device,
@@ -740,6 +759,43 @@ impl Controller {
         index: u16,
         length: u16,
     ) -> Result<(), &'static str> {
+        for _ in 0..3 {
+            let code =
+                self.control_once(dev, request_type, request, value, index, length)?;
+            if code == COMPLETION_SUCCESS || code == COMPLETION_SHORT_PACKET {
+                return Ok(());
+            }
+            zelqa_rt::say(&alloc::format!(
+                "xhci: slot {} request {request_type:02x} {request:02x} value {value:04x} length {length}: code {code}\n",
+                dev.slot
+            ));
+            // The endpoint is halted: reset it and go on after the failed transfer.
+            // (After some errors it is not halted, and the reset itself is refused.)
+            let endpoint = DCI_EP0 << 6; // lands in bits 16.. of the command
+            let _ = self.command(CMD_RESET_ENDPOINT | endpoint, 0, dev.slot, "");
+            self.command(
+                CMD_SET_TR_DEQUEUE | endpoint,
+                dev.ep0.dequeue_ptr(),
+                dev.slot,
+                "the control endpoint could not be restarted",
+            )?;
+            if code == COMPLETION_STALL {
+                return Err("the USB device refused a request");
+            }
+        }
+        Err("a USB control transfer failed three times")
+    }
+
+    /// One attempt at a control transfer; returns the completion code.
+    fn control_once(
+        &mut self,
+        dev: &mut Device,
+        request_type: u8,
+        request: u8,
+        value: u16,
+        index: u16,
+        length: u16,
+    ) -> Result<u32, &'static str> {
         let dir_in = request_type & 0x80 != 0;
         let setup_bytes = [
             request_type,
@@ -785,12 +841,9 @@ impl Controller {
             .push(0, 0, (TRB_STATUS << 10) | TRB_IOC | status_dir)?;
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         wr32(self.db + u64::from(dev.slot) * 4, DCI_EP0);
-        let event = self.wait_transfer(dev.slot, DCI_EP0, "control transfer did not complete")?;
-        let code = (event[2] >> 24) & 0xff;
-        if code != COMPLETION_SUCCESS && code != COMPLETION_SHORT_PACKET {
-            return Err("control transfer failed");
-        }
-        Ok(())
+        let event =
+            self.wait_transfer_event(dev.slot, DCI_EP0, "control transfer did not complete")?;
+        Ok((event[2] >> 24) & 0xff)
     }
 
     fn get_descriptor(
@@ -803,6 +856,25 @@ impl Controller {
         let value = (u16::from(desc_type) << 8) | u16::from(index);
         self.control_transfer(dev, 0x80, 0x06, value, 0, length)
     }
+}
+
+/// Reads the report descriptor of `interface` and finds the pointer in it.
+fn read_layout(
+    ctl: &mut Controller,
+    dev: &mut Device,
+    interface: u8,
+    length: u16,
+) -> Result<Option<Layout>, &'static str> {
+    let mut bytes = [0u8; 1024];
+    let Some(bytes) = bytes.get_mut(..usize::from(length)) else {
+        return Ok(None);
+    };
+    // GET_DESCRIPTOR (report) is asked of the interface.
+    ctl.control_transfer(dev, 0x81, 0x06, 0x2200, u16::from(interface), length)?;
+    for (i, b) in bytes.iter_mut().enumerate() {
+        *b = dma_rd8(dev.data.va + i as u64);
+    }
+    Ok(Layout::parse(bytes))
 }
 
 struct Hid {
@@ -1034,6 +1106,7 @@ fn setup_device(ctl: &mut Controller, dev: &mut Device) -> Result<Option<DeviceK
     // (interface, report descriptor length, max packet, interval).
     let mut tablet: Option<(u8, u16, u16, u8)> = None;
     let mut other_hid: Option<(u8, u16)> = None;
+    let mut boot_report_length = 0u16;
     let mut storage_interface = false;
     let mut bulk_in: Option<(u32, u16)> = None;
     let mut bulk_out: Option<(u32, u16)> = None;
@@ -1068,8 +1141,11 @@ fn setup_device(ctl: &mut Controller, dev: &mut Device) -> Result<Option<DeviceK
             }
             // The HID descriptor gives the length of the report descriptor.
             0x21 if len >= 9 => {
+                let report = u16::from_le_bytes([dma_rd8(at + 7), dma_rd8(at + 8)]);
                 if let Some((_, length)) = other_hid.as_mut() {
-                    *length = u16::from_le_bytes([dma_rd8(at + 7), dma_rd8(at + 8)]);
+                    *length = report;
+                } else if matches!(pending, Some(HidKind::Mouse)) {
+                    boot_report_length = report;
                 }
             }
             5 if len >= 7 => {
@@ -1111,12 +1187,20 @@ fn setup_device(ctl: &mut Controller, dev: &mut Device) -> Result<Option<DeviceK
         }
         off += len;
     }
-    if let Some((kind, interface, _endpoint, max_packet, interval)) = found_hid {
+    if let Some((mut kind, interface, _endpoint, max_packet, interval)) = found_hid {
         if config_value == 0 {
             return Err("USB configuration has no configuration value");
         }
         ctl.control_transfer(dev, 0x00, 0x09, u16::from(config_value), 0, 0)?;
-        ctl.control_transfer(dev, 0x21, 0x0b, 0, u16::from(interface), 0)?;
+        // Ask for boot reports. A device that refuses keeps its own format: for a
+        // keyboard that is the same eight bytes in practice, for a mouse we look it up.
+        let boot = ctl.control_transfer(dev, 0x21, 0x0b, 0, u16::from(interface), 0);
+        if boot.is_err()
+            && matches!(kind, HidKind::Mouse)
+            && let Ok(Some(layout)) = read_layout(ctl, dev, interface, boot_report_length)
+        {
+            kind = HidKind::Pointer(layout);
+        }
         let ring = Ring::new()?;
         ctl.configure_hid_endpoint(dev, &ring, max_packet, interval)?;
         return Ok(Some(DeviceKind::Hid(Hid {
@@ -1135,21 +1219,14 @@ fn setup_device(ctl: &mut Controller, dev: &mut Device) -> Result<Option<DeviceK
             return Err("USB configuration has no configuration value");
         }
         ctl.control_transfer(dev, 0x00, 0x09, u16::from(config_value), 0, 0)?;
-        // GET_DESCRIPTOR (report) is asked of the interface.
-        ctl.control_transfer(dev, 0x81, 0x06, 0x2200, u16::from(interface), length)?;
-        let mut bytes = [0u8; 1024];
-        let bytes = &mut bytes[..usize::from(length)];
-        for (i, b) in bytes.iter_mut().enumerate() {
-            *b = dma_rd8(dev.data.va + i as u64);
-        }
-        let Some(layout) = Tablet::parse(bytes) else {
+        let Some(layout) = read_layout(ctl, dev, interface, length)? else {
             return Ok(None);
         };
         let ring = Ring::new()?;
         ctl.configure_hid_endpoint(dev, &ring, max_packet, interval)?;
         return Ok(Some(DeviceKind::Hid(Hid {
             slot: dev.slot,
-            kind: HidKind::Tablet(layout),
+            kind: HidKind::Pointer(layout),
             ring,
             data: Dma {
                 va: dev.data.va,
@@ -1262,7 +1339,7 @@ fn serve(
     for (found, name) in [
         (keyboard.is_some(), "xhci: keyboard\n"),
         (mouse.is_some(), "xhci: mouse\n"),
-        (tablet.is_some(), "xhci: tablet\n"),
+        (tablet.is_some(), "xhci: pointer with its own report format\n"),
     ] {
         if found {
             zelqa_rt::say(name);
@@ -1348,10 +1425,16 @@ fn serve(
                     *b = dma_rd8(t.data.va + i as u64);
                 }
                 t.post(ctl)?;
-                if let HidKind::Tablet(layout) = t.kind
-                    && let Some((x, y, buttons)) = layout.decode(report)
-                {
-                    sink.send(Input::Position { x, y, buttons });
+                if let HidKind::Pointer(layout) = t.kind {
+                    match layout.decode(report) {
+                        Some(Motion::At { x, y, buttons }) => {
+                            sink.send(Input::Position { x, y, buttons });
+                        }
+                        Some(Motion::By { dx, dy, buttons }) => {
+                            sink.send(Input::Pointer { dx, dy, buttons });
+                        }
+                        None => {}
+                    }
                 }
             }
         }
@@ -1425,7 +1508,7 @@ fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
             Some(DeviceKind::Hid(hid)) => match hid.kind {
                 HidKind::Keyboard if keyboard.is_none() => keyboard = Some(hid),
                 HidKind::Mouse if mouse.is_none() => mouse = Some(hid),
-                HidKind::Tablet(_) if tablet.is_none() => tablet = Some(hid),
+                HidKind::Pointer(_) if tablet.is_none() => tablet = Some(hid),
                 _ => {}
             },
             Some(DeviceKind::Storage(store)) if storage.is_none() => storage = Some(store),

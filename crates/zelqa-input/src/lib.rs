@@ -514,8 +514,9 @@ pub mod usb {
     }
 }
 
-/// Absolute pointers (tablets, as virtual machines offer them), read from the
-/// device's HID report descriptor (HID 1.11, section 6.2.2).
+/// Pointers whose reports are laid out by the device's HID report descriptor (HID 1.11,
+/// section 6.2.2): tablets, as virtual machines offer them, and mice that refuse the
+/// boot protocol.
 pub mod report {
     /// Full scale of a decoded coordinate.
     pub const FULL: u16 = 0x7fff;
@@ -530,13 +531,23 @@ pub mod report {
 
     /// Where the position and buttons sit in one input report.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub struct Tablet {
+    pub struct Layout {
         /// The first byte every such report starts with; 0 when there is none.
         id: u8,
         x: Axis,
         y: Axis,
         buttons_bit: u32,
         buttons: u32,
+        relative: bool,
+    }
+
+    /// What one report says.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Motion {
+        /// A position, 0 to [`FULL`] on each axis.
+        At { x: u16, y: u16, buttons: u8 },
+        /// A movement.
+        By { dx: i16, dy: i16, buttons: u8 },
     }
 
     #[derive(Clone, Copy, Default)]
@@ -551,8 +562,8 @@ pub mod report {
 
     const USAGES: usize = 16;
 
-    impl Tablet {
-        /// The absolute X/Y pointer a report descriptor describes, if it has one.
+    impl Layout {
+        /// The X/Y pointer a report descriptor describes, if it has one.
         /// Malformed input gives `None`.
         pub fn parse(mut bytes: &[u8]) -> Option<Self> {
             let mut g = Globals::default();
@@ -608,7 +619,7 @@ pub mod report {
                         if !constant && g.page == 9 && g.size == 1 && first == 1 {
                             buttons = Some((g.id, start, g.count.min(8)));
                         }
-                        if !constant && g.page == 1 && !relative && g.size > 0 {
+                        if !constant && g.page == 1 && g.size > 0 {
                             for i in 0..g.count as usize {
                                 let usage = usages[i.min(listed.checked_sub(1)?)];
                                 let axis = Axis {
@@ -618,8 +629,8 @@ pub mod report {
                                     max: g.max,
                                 };
                                 match usage {
-                                    0x30 if x.is_none() => x = Some((g.id, axis)),
-                                    0x31 if y.is_none() => y = Some((g.id, axis)),
+                                    0x30 if x.is_none() => x = Some((g.id, axis, relative)),
+                                    0x31 if y.is_none() => y = Some((g.id, axis, relative)),
                                     _ => {}
                                 }
                             }
@@ -635,8 +646,8 @@ pub mod report {
                     _ => {}
                 }
             }
-            let ((id, x), (y_id, y)) = (x?, y?);
-            if y_id != id || x.max <= x.min || y.max <= y.min {
+            let ((id, x, relative), (y_id, y, y_relative)) = (x?, y?);
+            if y_id != id || y_relative != relative || x.max <= x.min || y.max <= y.min {
                 return None;
             }
             let (buttons_bit, buttons) = match buttons {
@@ -649,12 +660,12 @@ pub mod report {
                 y,
                 buttons_bit,
                 buttons,
+                relative,
             })
         }
 
-        /// Position (0 to [`FULL`] on each axis) and buttons of one report;
-        /// `None` for a report that is short or of another kind.
-        pub fn decode(&self, report: &[u8]) -> Option<(u16, u16, u8)> {
+        /// What one report says; `None` when it is short or of another kind.
+        pub fn decode(&self, report: &[u8]) -> Option<Motion> {
             if self.id != 0 && report.first() != Some(&self.id) {
                 return None;
             }
@@ -665,16 +676,33 @@ pub mod report {
                     Some(out | u32::from((byte >> (bit % 8)) & 1) << i)
                 })
             };
-            let axis = |a: Axis| -> Option<u16> {
+            let number = |a: Axis| -> Option<i64> {
                 let mut value = i64::from(bits(a.bit, a.size)?);
                 if a.min < 0 && a.size < 32 && value >= 1 << (a.size - 1) {
                     value -= 1 << a.size;
                 }
-                let (min, max) = (i64::from(a.min), i64::from(a.max));
-                Some(((value.clamp(min, max) - min) * i64::from(FULL) / (max - min)) as u16)
+                Some(value)
             };
             let buttons = bits(self.buttons_bit, self.buttons)? as u8;
-            Some((axis(self.x)?, axis(self.y)?, buttons))
+            if self.relative {
+                let axis =
+                    |a| number(a).map(|v| v.clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16);
+                return Some(Motion::By {
+                    dx: axis(self.x)?,
+                    dy: axis(self.y)?,
+                    buttons,
+                });
+            }
+            let axis = |a: Axis| -> Option<u16> {
+                let (min, max) = (i64::from(a.min), i64::from(a.max));
+                let value = number(a)?.clamp(min, max);
+                Some(((value - min) * i64::from(FULL) / (max - min)) as u16)
+            };
+            Some(Motion::At {
+                x: axis(self.x)?,
+                y: axis(self.y)?,
+                buttons,
+            })
         }
     }
 
@@ -691,13 +719,17 @@ pub mod report {
             0x02, 0xc0,
         ];
 
+        fn at(x: u16, y: u16, buttons: u8) -> Motion {
+            Motion::At { x, y, buttons }
+        }
+
         #[test]
         fn a_tablet_report_gives_position_and_buttons() {
-            let t = Tablet::parse(TABLET).expect("tablet");
-            assert_eq!(t.decode(&[0, 0, 0, 0, 0]), Some((0, 0, 0)));
+            let t = Layout::parse(TABLET).expect("tablet");
+            assert_eq!(t.decode(&[0, 0, 0, 0, 0]), Some(at(0, 0, 0)));
             assert_eq!(
                 t.decode(&[0b101, 0x34, 0x12, 0xff, 0x7f]),
-                Some((0x1234, 0x7fff, 0b101))
+                Some(at(0x1234, 0x7fff, 0b101))
             );
             assert_eq!(t.decode(&[0, 0, 0, 0]), None, "short report");
         }
@@ -706,19 +738,33 @@ pub mod report {
         fn a_report_id_is_checked_and_skipped() {
             let mut bytes = TABLET.to_vec();
             bytes.splice(6..6, [0x85, 0x02]);
-            let t = Tablet::parse(&bytes).expect("tablet with an id");
-            assert_eq!(t.decode(&[2, 1, 5, 0, 6, 0]), Some((5, 6, 1)));
+            let t = Layout::parse(&bytes).expect("tablet with an id");
+            assert_eq!(t.decode(&[2, 1, 5, 0, 6, 0]), Some(at(5, 6, 1)));
             assert_eq!(t.decode(&[3, 1, 5, 0, 6, 0]), None, "another report");
         }
 
         #[test]
-        fn relative_mice_and_bad_bytes_are_refused() {
-            let mut relative = TABLET.to_vec();
-            let at = relative.len() - 2;
-            relative[at] = 0x06;
-            assert_eq!(Tablet::parse(&relative), None);
+        fn a_mouse_report_gives_movement_with_its_sign() {
+            // The tablet with 8-bit axes from -127 to 127 and the relative flag.
+            let mut bytes = TABLET[..34].to_vec();
+            bytes.extend_from_slice(&[
+                0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x02, 0x81, 0x06, 0xc0,
+            ]);
+            let mouse = Layout::parse(&bytes).expect("mouse");
+            assert_eq!(
+                mouse.decode(&[1, 5, 0xfd, 0]),
+                Some(Motion::By {
+                    dx: 5,
+                    dy: -3,
+                    buttons: 1
+                })
+            );
+        }
+
+        #[test]
+        fn bad_bytes_are_refused() {
             for end in 0..TABLET.len() - 1 {
-                assert_eq!(Tablet::parse(&TABLET[..end]), None, "cut at {end}");
+                assert_eq!(Layout::parse(&TABLET[..end]), None, "cut at {end}");
             }
             // Every single-byte corruption parses or not, without panicking,
             // and whatever parses decodes without panicking.
@@ -726,7 +772,7 @@ pub mod report {
                 for value in 0..=255u8 {
                     let mut bytes = TABLET.to_vec();
                     bytes[at] = value;
-                    if let Some(t) = Tablet::parse(&bytes) {
+                    if let Some(t) = Layout::parse(&bytes) {
                         let _ = t.decode(&[0xff; 16]);
                     }
                 }
