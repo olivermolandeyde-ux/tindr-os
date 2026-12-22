@@ -1160,6 +1160,10 @@ static SPACES: crate::sync::SpinLock<SpaceTable> = crate::sync::SpinLock::new(Sp
 static CURRENT: [core::sync::atomic::AtomicUsize; crate::smp::MAX_CPUS] =
     [const { core::sync::atomic::AtomicUsize::new(0) }; crate::smp::MAX_CPUS];
 
+/// The root each CPU last loaded; 0 before the first switch.
+static CURRENT_ROOT: [core::sync::atomic::AtomicU64; crate::smp::MAX_CPUS] =
+    [const { core::sync::atomic::AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+
 fn current_space() -> usize {
     CURRENT[crate::smp::current_cpu()].load(core::sync::atomic::Ordering::Acquire)
 }
@@ -1223,9 +1227,6 @@ fn encode_table(pa: u64) -> u64 {
 /// Loads the address space. Space 0 is the kernel tables installed at boot.
 pub fn activate(space: usize) {
     let cpu = crate::smp::current_cpu();
-    if CURRENT[cpu].load(core::sync::atomic::Ordering::Acquire) == space {
-        return;
-    }
     let root = if space == 0 {
         KERNEL_ROOT.load(core::sync::atomic::Ordering::Acquire)
     } else {
@@ -1238,8 +1239,15 @@ pub fn activate(space: usize) {
     if root == 0 {
         return;
     }
+    // A space number is reused after its Task ends, so the root decides too.
+    if CURRENT[cpu].load(core::sync::atomic::Ordering::Acquire) == space
+        && CURRENT_ROOT[cpu].load(core::sync::atomic::Ordering::Acquire) == root
+    {
+        return;
+    }
     crate::arch::switch_address_space(root);
     CURRENT[cpu].store(space, core::sync::atomic::Ordering::Release);
+    CURRENT_ROOT[cpu].store(root, core::sync::atomic::Ordering::Release);
 }
 
 /// Flags of the leaf that maps `va` in `space`, by a software walk.
@@ -1406,6 +1414,8 @@ pub fn write_phys(pa: u64, bytes: &[u8]) -> Result<(), &'static str> {
     unsafe {
         core::ptr::copy_nonoverlapping(bytes.as_ptr(), kpa(pa) as *mut u8, bytes.len());
     }
+    // Programs are loaded through here.
+    crate::arch::sync_code(kpa(pa), bytes.len());
     Ok(())
 }
 

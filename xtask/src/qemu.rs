@@ -216,6 +216,23 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
         }
         Ok(())
     };
+    // Long enough to wrap the driver's transfer ring (255 reports), and back to where
+    // it started: a report lost or read twice leaves the pointer off the golden.
+    for i in 0..600 {
+        let step = if i % 2 == 0 { 1 } else { -1 };
+        let (kind, value) = if tablet {
+            ("abs", 0x4000 + step * 64)
+        } else {
+            ("rel", step)
+        };
+        q.execute(
+            "input-send-event",
+            Some(&format!(
+                r#"{{"events":[{{"type":"{kind}","data":{{"axis":"x","value":{value}}}}}]}}"#
+            )),
+        )?;
+        std::thread::sleep(Duration::from_millis(12));
+    }
     click(&mut q, (x, y))?;
     desktop.handle_pointer(x, y);
     for (key, ch) in [("a", 'a'), ("semicolon", 'ø'), ("apostrophe", 'æ')] {

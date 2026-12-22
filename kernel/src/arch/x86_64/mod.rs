@@ -505,3 +505,6 @@ pub fn flush_tlb() {
         );
     }
 }
+
+/// x86-64 keeps instruction fetch coherent with stores: nothing to do.
+pub fn sync_code(_va: u64, _len: usize) {}

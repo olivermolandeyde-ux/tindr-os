@@ -2210,3 +2210,12 @@ USB-kontroller er i bruk. Bevist ved å slå av USB-avbruddet i QEMU: `desktop-i
 består med vekkingen og feiler uten. Kjernen finner også seriellporten (PL011) i DSDT,
 og ARM-lasteren velger større skjerm når fastvaren tilbyr det. De to siste er ikke
 prøvd i VirtualBox ennå.
+
+**Tillegg til D141 (samme kveld):** Mus og tastatur virket først, men frøs etter en stund.
+Loggen viste at USB-driveren krasjet på instruksjonen etter `recv`: `switch_address_space`
+manglet en `isb` mellom TTBR0 og `tlbi`, så en ekte prosessor kunne beholde oversettelser
+fra forrige oppgave. QEMU kan ikke vise dette, så rettingen er ikke bevist av en test.
+Kode som lastes, synkroniseres nå med instruksjonsbufferen. USB-enheter nullstilles én om
+gangen med ventetid og prøves fire ganger, og en tapt melding tar ikke lenger enheten ned.
+`desktop-input` og `desktop-tablet` sender nå 600 bevegelser, nok til at overføringsringen
+går rundt; en plantet feil der gjør at `desktop-input` feiler.

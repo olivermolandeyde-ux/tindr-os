@@ -177,11 +177,17 @@ pub unsafe fn enter_higher_half(stack_end: u64) -> ! {
 ///
 /// User translations are not global, but the kernel's low identity map is, so a full
 /// EL1 invalidation is required. The direct map in TTBR1 is refilled on the next access.
+///
+/// The ISB between the two is essential: until it, the core may still walk the old
+/// tables, and an entry fetched after the invalidation outlives the switch. The next
+/// Task then runs on a page of the last one. QEMU's emulation never does that.
 pub fn switch_address_space(root: u64) {
     // SAFETY: `root` is a TTBR0 the caller built. We are at EL1 after the boot drop.
     unsafe {
         core::arch::asm!(
+            "dsb ishst",
             "msr ttbr0_el1, {root}",
+            "isb",
             "tlbi vmalle1",
             "dsb ish",
             "isb",
@@ -413,13 +419,6 @@ pub fn bring_up_ap(cpu: usize, hw_id: u64) -> Result<(), &'static str> {
             return Err("AP trampoline is too large");
         }
         core::ptr::copy_nonoverlapping(src, page, len);
-        // Clean the data cache lines covering the trampoline before the AP fetches it.
-        let mut a = page as usize;
-        let end = a + len;
-        while a < end {
-            asm!("dc cvau, {}", in(reg) a, options(nostack));
-            a += 64;
-        }
         let mb = crate::paging::kpa(frame + crate::smp::MAILBOX_OFF) as *mut u64;
         mb.add(0).write_volatile(root);
         mb.add(1).write_volatile(ttbr1);
@@ -427,7 +426,13 @@ pub fn bring_up_ap(cpu: usize, hw_id: u64) -> Result<(), &'static str> {
         mb.add(3).write_volatile(mair);
         mb.add(4).write_volatile(stack);
         mb.add(5).write_volatile(ap_entry as *const () as u64);
-        asm!("dsb ish", "ic iallu", "dsb ish", "isb", options(nostack));
+        // The AP starts with its caches off: write the page back to memory itself.
+        let mut a = page as usize;
+        while a < page as usize + 4096 {
+            asm!("dc cvac, {}", in(reg) a, options(nostack));
+            a += 64;
+        }
+        asm!("dsb sy", "ic ialluis", "dsb ish", "isb", options(nostack));
     }
     // SAFETY: PSCI CPU_ON is the firmware call that starts an application CPU.
     let ret = unsafe { psci_cpu_on(hw_id, frame, cpu as u64) };
@@ -546,6 +551,24 @@ pub fn timer_arm_deadline(delta_ns: u64) {
 /// Restarts this CPU's periodic 1 kHz tick.
 pub fn timer_resume_periodic() {
     gic::timer_resume_periodic();
+}
+
+/// Makes `len` bytes of code just written at `va` visible to instruction fetch on every
+/// CPU, whatever address they run at.
+pub fn sync_code(va: u64, len: usize) {
+    let ctr: u64;
+    // SAFETY: reading CTR_EL0 has no side effects.
+    unsafe { asm!("mrs {}, ctr_el0", out(reg) ctr, options(nomem, nostack)) };
+    let line = 4u64 << ((ctr >> 16) & 0xf);
+    let end = va + len as u64;
+    let mut a = va & !(line - 1);
+    while a < end {
+        // SAFETY: the caller wrote these bytes; cleaning a line only writes it back.
+        unsafe { asm!("dc cvau, {}", in(reg) a, options(nostack)) };
+        a += line;
+    }
+    // SAFETY: barriers and an instruction cache invalidation change no data.
+    unsafe { asm!("dsb ish", "ic ialluis", "dsb ish", "isb", options(nostack)) };
 }
 
 /// Full memory barrier, used before a futex wake so the user's store is visible.

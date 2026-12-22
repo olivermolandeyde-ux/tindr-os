@@ -24,7 +24,7 @@ pub const DEV_RECORD_BYTES: usize = 64;
 /// Standard PCI BARs per function.
 pub const MAX_BARS: usize = 6;
 /// Mappings (MMIO windows and DMA regions) one Task may hold.
-pub const MAX_TASK_MAPS: usize = 32;
+pub const MAX_TASK_MAPS: usize = 64;
 /// Largest single DMA allocation, in 4 KiB pages (1 MiB).
 pub const MAX_DMA_PAGES: u64 = 256;
 /// Matches the kernel Task table size.

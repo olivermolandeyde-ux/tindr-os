@@ -32,6 +32,7 @@ const USBSTS_CNR: u32 = 1 << 11;
 const USBSTS_HCH: u32 = 1;
 
 const CMD_ENABLE_SLOT: u32 = 9;
+const CMD_DISABLE_SLOT: u32 = 10;
 const CMD_ADDRESS_DEVICE: u32 = 11;
 const CMD_CONFIGURE_ENDPOINT: u32 = 12;
 const CMD_EVALUATE_CONTEXT: u32 = 13;
@@ -70,6 +71,15 @@ enum HidKind {
     Mouse,
     /// Reports as its own descriptor lays them out.
     Pointer(Layout),
+}
+
+/// Lets other work run for `ms` milliseconds.
+fn pause_ms(ms: u64) {
+    let now = || zelqa_rt::syscall(zelqa_rt::SYS_TIME, 0, 0, 0, 0);
+    let end = now() + ms * 1_000_000;
+    while now() < end {
+        zelqa_rt::yield_now();
+    }
 }
 
 fn rd32(a: u64) -> u32 {
@@ -230,6 +240,8 @@ struct Controller {
     evt_cycle: bool,
     /// Gate the kernel signals when the controller interrupts.
     irq: u64,
+    /// HID reports that arrived while a command was waited for.
+    early: alloc::vec::Vec<[u32; 4]>,
 }
 
 impl Controller {
@@ -296,6 +308,7 @@ impl Controller {
             evt_idx: 0,
             evt_cycle: true,
             irq: 0,
+            early: alloc::vec::Vec::new(),
         })
     }
 
@@ -435,6 +448,9 @@ impl Controller {
             }
             let typ = (event[3] >> 10) & 0x3f;
             if typ != EVT_CMD_COMPLETION {
+                if typ == EVT_TRANSFER && (event[3] >> 16) & 0x1f == DCI_EP1_IN {
+                    self.early.push(event);
+                }
                 continue;
             }
             let code = (event[2] >> 24) & 0xff;
@@ -549,17 +565,6 @@ impl Controller {
             return Err("host controller error after port reset");
         }
         Ok(((rd32(reg) >> 10) & 0x0f) as u8)
-    }
-
-    fn drain_events(&mut self, count: usize) {
-        let mut drained = 0usize;
-        while drained < count {
-            match self.next_event(50_000) {
-                Ok(Some(_)) => drained += 1,
-                _ => break,
-            }
-        }
-        wr32(self.op + 4, USBSTS_EINT);
     }
 }
 
@@ -886,6 +891,19 @@ struct Hid {
 }
 
 impl Hid {
+    /// Restarts the endpoint after a failed transfer and asks for the next report.
+    fn restart(&mut self, ctl: &mut Controller) -> Result<(), &'static str> {
+        let endpoint = DCI_EP1_IN << 6;
+        let _ = ctl.command(CMD_RESET_ENDPOINT | endpoint, 0, self.slot, "");
+        ctl.command(
+            CMD_SET_TR_DEQUEUE | endpoint,
+            self.ring.dequeue_ptr(),
+            self.slot,
+            "a HID endpoint could not be restarted",
+        )?;
+        self.post(ctl)
+    }
+
     fn post(&mut self, ctl: &Controller) -> Result<(), &'static str> {
         self.ring.reserve(1)?;
         self.ring
@@ -1347,6 +1365,7 @@ fn serve(
     }
     zelqa_rt::say("xhci: input ready\n");
     let mut reported = false;
+    let mut failures = 0u32;
     let mut sink = Sink(0);
     let mut prev_mods = 0u8;
     let mut prev_keys = [0u8; 6];
@@ -1356,7 +1375,14 @@ fn serve(
         // after this raises a new one.
         wr32(ctl.rt + 0x20, 0b11);
         wr32(ctl.op + 4, USBSTS_EINT);
-        while let Some(event) = ctl.next_event(0)? {
+        loop {
+            let event = match ctl.early.is_empty() {
+                false => ctl.early.remove(0),
+                true => match ctl.next_event(0)? {
+                    Some(event) => event,
+                    None => break,
+                },
+            };
             if (event[3] >> 10) & 0x3f != EVT_TRANSFER || (event[3] >> 16) & 0x1f != DCI_EP1_IN {
                 continue;
             }
@@ -1371,11 +1397,25 @@ fn serve(
                     "xhci: first report failed\n"
                 });
             }
-            if let Some(k) = keyboard.as_mut().filter(|k| k.slot == slot) {
-                if !ok {
-                    keyboard = None; // unplugged or broken; keep the rest working
-                    continue;
+            if ok {
+                failures = 0;
+            } else {
+                // One lost packet must not end the device; an unplugged one never
+                // comes back, so stop asking after a while.
+                failures += 1;
+                let device = [&mut keyboard, &mut mouse, &mut tablet]
+                    .into_iter()
+                    .find(|d| d.as_ref().is_some_and(|h| h.slot == slot));
+                if let Some(device) = device
+                    && let Some(hid) = device
+                    && (failures > 50 || hid.restart(ctl).is_err())
+                {
+                    zelqa_rt::say("xhci: lost a device\n");
+                    *device = None;
                 }
+                continue;
+            }
+            if let Some(k) = keyboard.as_mut().filter(|k| k.slot == slot) {
                 let mods = dma_rd8(k.data.va);
                 let mut now = [0u8; 6];
                 for (i, usage) in now.iter_mut().enumerate() {
@@ -1405,20 +1445,12 @@ fn serve(
                 prev_mods = mods;
                 prev_keys = now;
             } else if let Some(m) = mouse.as_mut().filter(|m| m.slot == slot) {
-                if !ok {
-                    mouse = None;
-                    continue;
-                }
                 let buttons = dma_rd8(m.data.va);
                 let dx = i16::from(dma_rd8(m.data.va + 1) as i8);
                 let dy = i16::from(dma_rd8(m.data.va + 2) as i8);
                 m.post(ctl)?;
                 sink.send(Input::Pointer { dx, dy, buttons });
             } else if let Some(t) = tablet.as_mut().filter(|t| t.slot == slot) {
-                if !ok {
-                    tablet = None;
-                    continue;
-                }
                 let mut report = [0u8; 64];
                 let report = &mut report[..usize::from(t.max_packet)];
                 for (i, b) in report.iter_mut().enumerate() {
@@ -1458,6 +1490,9 @@ fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
         Err(why) => return Err(why),
     };
     ctl.command(CMD_NOOP, 0, 0, "No Op command did not complete")?;
+    // The controller's reset resets the devices too: let them finish and settle
+    // (USB 2.0, 7.1.7.3: 100 ms) before touching a port.
+    pause_ms(100);
     let (ports, _states, count) = ctl.connected_ports();
     if count == 0 {
         if normal {
@@ -1466,43 +1501,54 @@ fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
         }
         return Err("no USB device is connected to xHCI");
     }
-    let mut speeds = [0u8; 4];
-    for i in 0..count {
-        speeds[i] = ctl.reset_port(ports[i])?;
-    }
-    ctl.drain_events(8);
-    say_field("xhci: slot ", first_slot);
-    say_field("xhci: port ", ports[0]);
-    zelqa_rt::say("xhci-ok\n");
 
     // M17 T4/T5: address every connected device and configure HID or storage.
     let mut keyboard: Option<Hid> = None;
     let mut mouse: Option<Hid> = None;
     let mut storage: Option<Storage> = None;
     let mut tablet: Option<Hid> = None;
-    for i in 0..count {
-        let slot = if i == 0 {
-            first_slot
-        } else {
-            match ctl.command(CMD_ENABLE_SLOT, 0, 0, "Enable Slot did not complete") {
-                Ok(s) if s != 0 && s <= ctl.max_slots => s,
-                _ => continue,
+    for (i, &port) in ports[..count].iter().enumerate() {
+        // A device answers address 0 from its reset until it is addressed, so the next
+        // one is reset only after that. A failed device is tried again from its reset.
+        let mut attempt = 0;
+        let kind = loop {
+            attempt += 1;
+            let slot = if i == 0 && attempt == 1 {
+                first_slot
+            } else {
+                match ctl.command(CMD_ENABLE_SLOT, 0, 0, "Enable Slot did not complete") {
+                    Ok(s) if s != 0 && s <= ctl.max_slots => s,
+                    _ => break None,
+                }
+            };
+            let set_up = ctl.reset_port(port).and_then(|speed| {
+                if i == 0 && attempt == 1 {
+                    say_field("xhci: slot ", first_slot);
+                    say_field("xhci: port ", port);
+                    zelqa_rt::say("xhci-ok\n");
+                }
+                // Recovery time after a reset (USB 2.0, 7.1.7.5: at least 10 ms).
+                pause_ms(20);
+                let mut dev = Device::new(slot, port, speed, ctl.ctx_size)?;
+                ctl.address_device(&mut dev)?;
+                pause_ms(5);
+                setup_device(&mut ctl, &mut dev)
+            });
+            match set_up {
+                Ok(kind) => break kind,
+                Err(why) if !normal => return Err(why),
+                Err(why) => {
+                    zelqa_rt::say(&alloc::format!(
+                        "xhci: port {port} attempt {attempt}: {why}\n"
+                    ));
+                    let _ = ctl.command(CMD_DISABLE_SLOT, 0, slot, "");
+                    // On a real machine one odd device must not take the keyboard down.
+                    if attempt == 4 {
+                        break None;
+                    }
+                    pause_ms(50);
+                }
             }
-        };
-        let mut dev = Device::new(slot, ports[i], speeds[i], ctl.ctx_size)?;
-        let set_up = ctl
-            .address_device(&mut dev)
-            .and_then(|()| setup_device(&mut ctl, &mut dev));
-        let kind = match set_up {
-            Ok(kind) => kind,
-            // On a real machine one odd device must not take the keyboard down.
-            Err(why) if normal => {
-                zelqa_rt::say("xhci: skipped a device: ");
-                zelqa_rt::say(why);
-                zelqa_rt::say("\n");
-                continue;
-            }
-            Err(why) => return Err(why),
         };
         match kind {
             Some(DeviceKind::Hid(hid)) => match hid.kind {
