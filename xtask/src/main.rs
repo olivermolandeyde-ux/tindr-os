@@ -620,6 +620,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         only: None,
         machine: Machine::Standard,
     },
+    // The interrupt controller of newer machines, VirtualBox among them.
+    QemuTest {
+        name: "smp-gic3",
+        payload: Payload::Zelqa {
+            cmdline: "test=smp",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: Some(Arch::Aarch64),
+        machine: Machine::Standard,
+    },
     QemuTest {
         name: "smp",
         payload: Payload::Zelqa {
@@ -2257,6 +2269,10 @@ fn launch_for(
             extra_args.push("hda-duplex,audiodev=zelqasnd".to_string());
         }
     }
+    if t.name == "smp-gic3" {
+        extra_args.push("-machine".to_string());
+        extra_args.push("gic-version=3".to_string());
+    }
     if t.name == "boot-4g" {
         // Given last, this replaces the usual memory size.
         extra_args.push("-m".to_string());
@@ -2463,7 +2479,8 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
     let _servers = netserver::start_for(t.name)?;
     let mut outcome = qemu::run_test(
         &launch,
-        t.name,
+        // `smp-gic3` is the guest's `smp` test on a different machine.
+        if t.name == "smp-gic3" { "smp" } else { t.name },
         expect,
         timeout,
         &dir.join("serial.log"),

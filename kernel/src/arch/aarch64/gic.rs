@@ -436,7 +436,9 @@ pub fn timer_resume_periodic() {
 pub fn send_ipi(cpu: usize, id: u8) {
     let version = GIC_VERSION.load(Ordering::Acquire);
     if version >= 3 {
-        let val = ((1u64 << cpu) << 16) | u64::from(id & 0xF);
+        // ICC_SGI1R_EL1: target list in bits 0..16, Aff1 in 16..24, the SGI in 24..28
+        // (not the layout of GICv2's GICD_SGIR below).
+        let val = (1u64 << (cpu % 16)) | (((cpu / 16) as u64) << 16) | (u64::from(id & 0xF) << 24);
         // SAFETY: writing ICC_SGI1R_EL1 generates an SGI to the target CPU.
         unsafe {
             asm!("msr icc_sgi1r_el1, {}", in(reg) val, options(nomem, nostack));
