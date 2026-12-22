@@ -3281,11 +3281,11 @@ impl Desktop {
             k,
         );
         look::chrome_line(c, panel_h - k, k);
-        zelqa_gfx::logo::draw(c, 8 * k, 4 * k, 32 * k, p.text);
+        zelqa_gfx::logo::draw(c, 10 * k, 9 * k, 22 * k, p.text);
         draw_text(
             c,
             "ZELQA",
-            44 * k,
+            38 * k,
             (panel_h + 14 * k) / 2,
             style(ts::BODY, ts::WEIGHT_BOLD, k),
             p.text,
