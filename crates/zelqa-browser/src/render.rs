@@ -305,7 +305,6 @@ fn outline(c: &mut Canvas<'_>, r: Rect, color: Color, w: i32) {
     c.fill_rect(Rect::new(r.x + r.w - w, r.y, w, r.h), color);
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

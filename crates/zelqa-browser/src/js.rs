@@ -1125,5 +1125,4 @@ mod tests {
             let _ = js.run_handler(&s, &mut form);
         }
     }
-
 }

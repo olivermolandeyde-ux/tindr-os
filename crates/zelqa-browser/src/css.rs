@@ -846,7 +846,8 @@ mod tests {
 
     #[test]
     fn strong_inside_lead_inherits_size_and_gets_bold() {
-        let sheet = Stylesheet::parse(".lead { font-size: 18px } b { font-weight: normal }").unwrap();
+        let sheet =
+            Stylesheet::parse(".lead { font-size: 18px } b { font-weight: normal }").unwrap();
         let lead = Element {
             tag: "p".to_string(),
             attrs: vec![("class".to_string(), "lead".to_string())],
