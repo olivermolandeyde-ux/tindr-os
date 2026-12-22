@@ -1630,3 +1630,47 @@ fn clicking_the_background_row_changes_the_wallpaper_and_the_session_keeps_it() 
     assert!(d.undo());
     assert_eq!(d.wallpaper(), 0, "undo goes back to the previous one");
 }
+
+#[test]
+fn files_columns_never_run_into_each_other() {
+    for k in 1..=3 {
+        let regular = |size| style(size, ts::WEIGHT_REGULAR, k);
+        let (mut with, mut without) = (0, 0);
+        for width in 220..1400 {
+            let r = Rect::new(40, 80, width * k, 400 * k);
+            let columns = files_columns(r, k);
+            if let Some(side) = columns.sidebar {
+                with += 1;
+                for place in PLACES {
+                    let end = r.x + 28 * k + text_w(place, regular(ts::CAPTION));
+                    assert!(end < r.x + side, "{place} leaves the sidebar at {width}");
+                }
+                assert!(r.x + side < columns.name - 30 * k);
+            } else {
+                without += 1;
+            }
+            for f in FILES {
+                let name_end = columns.name + text_w(f.name, regular(ts::BODY));
+                assert!(name_end < columns.kind, "{} at {width}", f.name);
+                let kind_end = columns.kind + text_w(f.kind, regular(ts::CAPTION));
+                assert!(kind_end <= r.x + r.w, "{} at {width}", f.kind);
+            }
+        }
+        assert!(with > 0 && without > 0, "both layouts were seen");
+    }
+}
+
+#[test]
+fn notifications_leave_titles_and_window_buttons_alone() {
+    for (w, h) in [(1024, 768), (1280, 800), (1920, 1080), (2560, 1440)] {
+        let k = scale_for(w as u32, h as u32) as i32;
+        let area = desktop_area(w, h, k);
+        for i in 0..3 {
+            let card = notification_rect(i, w, h, k);
+            // Three tiled or one maximised window: all have their title bar here.
+            assert!(card.y > area.y + TITLE_H * k, "card {i} at {w}x{h}");
+            assert!(card.y + card.h <= dock_rect(w, h, k).y);
+            assert!(card.x > 0 && card.x + card.w <= w);
+        }
+    }
+}

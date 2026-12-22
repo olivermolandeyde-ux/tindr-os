@@ -8,9 +8,8 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use zelqa_design::Color;
-use zelqa_gfx::vector::Path;
-use zelqa_gfx::{Canvas, FP, Rect};
+use zelqa_design::{Color, Palette};
+use zelqa_gfx::{Canvas, Rect};
 
 use crate::AppId;
 
@@ -18,71 +17,16 @@ const fn hex(v: u32) -> Color {
     Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-/// Fills a rounded rectangle with a top-to-bottom gradient (stops in
-/// thousandths). Row by row, which is many times faster than a vector fill.
-fn fill_round_gradient(c: &mut Canvas<'_>, r: Rect, rad: i32, stops: &[(u16, u32)], alpha: u8) {
-    let rad = rad.min(r.w / 2).min(r.h / 2).max(0);
-    let mut segment = 0;
-    for row in 0..r.h {
-        let at = (row * 1000 / r.h.max(1)) as u16;
-        while segment + 2 < stops.len() && at > stops[segment + 1].0 {
-            segment += 1;
-        }
-        let ((a0, c0), (a1, c1)) = (stops[segment], stops[segment + 1]);
-        let t = u32::from(at.clamp(a0, a1) - a0) * 256 / u32::from((a1 - a0).max(1));
-        let channel = |shift: u32| {
-            let (x, y) = ((c0 >> shift) & 0xff, (c1 >> shift) & 0xff);
-            (x * (256 - t) + y * t) >> 8
-        };
-        let color = hex(channel(16) << 16 | channel(8) << 8 | channel(0));
-        let from_edge = row.min(r.h - 1 - row);
-        if from_edge < rad {
-            // Rows through the corners: each end is anti-aliased by distance.
-            let dy = 2 * (rad - from_edge) - 1;
-            let mut inset = rad;
-            for x in 0..rad {
-                let dx = 2 * (rad - x) - 1;
-                let d = zelqa_gfx::isqrt(i64::from(dx * dx + dy * dy) * 65536) as i32;
-                // Coverage in 1/512 pixel: how far inside the circle.
-                let cover = (rad * 512 - d + 256).clamp(0, 512);
-                if cover >= 512 {
-                    inset = x;
-                    break;
-                }
-                let a = (cover * i32::from(alpha) / 512) as u8;
-                c.blend(r.x + x, r.y + row, color, a);
-                c.blend(r.x + r.w - 1 - x, r.y + row, color, a);
-            }
-            let line = Rect::new(r.x + inset, r.y + row, r.w - 2 * inset, 1);
-            c.fill_round_rect(line, 0, color, alpha);
-        } else {
-            c.fill_round_rect(Rect::new(r.x, r.y + row, r.w, 1), 0, color, alpha);
-        }
-    }
-}
-
-/// A rectangle with rounded corners.
-pub fn round_path(r: Rect, radius: i32) -> Path {
-    let rad = radius.min(r.w / 2).min(r.h / 2).max(0) * FP;
-    let (x0, y0) = (r.x * FP, r.y * FP);
-    let (x1, y1) = ((r.x + r.w) * FP, (r.y + r.h) * FP);
-    let mut p = Path::new();
-    p.move_to(x0 + rad, y0)
-        .line_to(x1 - rad, y0)
-        .quad_to(x1, y0, x1, y0 + rad)
-        .line_to(x1, y1 - rad)
-        .quad_to(x1, y1, x1 - rad, y1)
-        .line_to(x0 + rad, y1)
-        .quad_to(x0, y1, x0, y1 - rad)
-        .line_to(x0, y0 + rad)
-        .quad_to(x0, y0, x0 + rad, y0)
-        .close();
-    p
-}
-
 /// A soft drop shadow under `r`: stacked rounded rectangles, each a little
 /// larger and fainter, so it fades out without an edge.
-pub fn shadow(c: &mut Canvas<'_>, r: Rect, radius: i32, drop: i32, blur: i32, alpha: u8) {
+pub fn shadow(
+    c: &mut Canvas<'_>,
+    p: &Palette,
+    r: Rect,
+    radius: i32,
+    (drop, blur): (i32, i32),
+    alpha: u8,
+) {
     const STEPS: i32 = 12;
     let layer = (u32::from(alpha) / STEPS as u32).max(1) as u8;
     for step in 0..STEPS {
@@ -93,13 +37,20 @@ pub fn shadow(c: &mut Canvas<'_>, r: Rect, radius: i32, drop: i32, blur: i32, al
             r.w + 2 * grow,
             r.h + 2 * grow,
         );
-        c.fill_round_rect(ring, radius + grow.max(0), hex(0x000000), layer);
+        c.fill_round_rect(ring, radius + grow.max(0), p.shadow, layer);
     }
 }
 
 /// Smoked glass: what is behind is blurred and tinted, with a light top edge
 /// and a thin bright border.
-pub fn glass(c: &mut Canvas<'_>, r: Rect, radius: i32, dark: bool, k: i32) {
+pub fn glass(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, k: i32) {
+    // Light glass needs more tint and a stronger edge to be seen.
+    let Color {
+        r: tr,
+        g: tg,
+        b: tb,
+    } = p.glass_tint;
+    let dark = u32::from(tr) + u32::from(tg) + u32::from(tb) < 3 * 128;
     // Remember the pixels outside the rounded corners: the blur is a rectangle.
     let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
     let corners = [
@@ -132,8 +83,7 @@ pub fn glass(c: &mut Canvas<'_>, r: Rect, radius: i32, dark: bool, k: i32) {
         c.blend(x, y, hex(px & 0x00ff_ffff), 255);
     }
     // Plain rectangle fills, not vector paths: windows are large.
-    let tint = if dark { 0x181c22 } else { 0xf2f4f6 };
-    c.fill_round_rect(r, rad, hex(tint), if dark { 128 } else { 176 });
+    c.fill_round_rect(r, rad, p.glass_tint, if dark { 128 } else { 176 });
     let sheen = (r.h / 2).min(90 * k).max(1);
     for row in 0..sheen {
         // Rows inside the corners stay clear of the rounded edge.
@@ -145,14 +95,14 @@ pub fn glass(c: &mut Canvas<'_>, r: Rect, radius: i32, dark: bool, k: i32) {
         };
         let a = (34 * (sheen - row) / sheen) as u8;
         let line = Rect::new(r.x + inset, r.y + row, r.w - 2 * inset, 1);
-        c.fill_round_rect(line, 0, hex(0xffffff), a);
+        c.fill_round_rect(line, 0, p.glass_edge, a);
     }
-    outline(c, r, rad, if dark { 52 } else { 140 }, k);
+    outline(c, p, r, rad, if dark { 52 } else { 140 }, k);
 }
 
 /// A thin white border along a rounded rectangle, with a brighter top edge.
-fn outline(c: &mut Canvas<'_>, r: Rect, rad: i32, alpha: u8, k: i32) {
-    let white = hex(0xffffff);
+fn outline(c: &mut Canvas<'_>, p: &Palette, r: Rect, rad: i32, alpha: u8, k: i32) {
+    let white = p.glass_edge;
     let straight = r.w - 2 * rad;
     c.fill_round_rect(Rect::new(r.x + rad, r.y, straight, k), 0, white, alpha);
     c.fill_round_rect(Rect::new(r.x + rad, r.y + k, straight, k), 0, white, 40);
@@ -190,42 +140,16 @@ fn outline(c: &mut Canvas<'_>, r: Rect, rad: i32, alpha: u8, k: i32) {
 }
 
 /// The chrome line under the top bar: bright in the middle, gone at the ends.
-pub fn chrome_line(c: &mut Canvas<'_>, y: i32, k: i32) {
+pub fn chrome_line(c: &mut Canvas<'_>, p: &Palette, y: i32, k: i32) {
     let w = c.width();
     for x in 0..w {
         // 0 at the ends, 1000 in the middle.
         let t = 1000 - ((x * 2 - w).abs() * 1000 / w.max(1));
         let a = (t * 255 / 720).clamp(0, 255) as u8;
         for row in 0..2 * k {
-            c.blend(x, y + row, hex(0xdfe7ee), a);
+            c.blend(x, y + row, p.chrome, a);
         }
     }
-}
-
-/// A raised chrome button face with rounded corners.
-pub fn metal(c: &mut Canvas<'_>, r: Rect, radius: i32, lit: bool, k: i32) {
-    shadow(c, r, radius, 4 * k, 8 * k, 110);
-    let stops: &[(u16, u32)] = if lit {
-        &[
-            (0, 0xf7fafc),
-            (260, 0xc6cfd8),
-            (470, 0x8996a3),
-            (510, 0x3a444e),
-            (680, 0x7e8a97),
-            (1000, 0xe2e9ef),
-        ]
-    } else {
-        &[
-            (0, 0xb4bdc7),
-            (300, 0x76828e),
-            (490, 0x454e58),
-            (520, 0x11161b),
-            (720, 0x566170),
-            (1000, 0x9ca7b3),
-        ]
-    };
-    fill_round_gradient(c, r, radius, stops, 255);
-    outline(c, r, radius, 110, k);
 }
 
 /// The owner's icons (`docs/third-party.md`): a row of 64×64 RGBA sprites.
@@ -283,24 +207,28 @@ fn sprite(
     let side = side.max(1) as u32;
     for ty in 0..side {
         for tx in 0..side {
-            // Average the source pixels under this one, weighted by alpha.
-            let x0 = tx * source / side;
-            let x1 = ((tx + 1) * source / side).max(x0 + 1);
-            let y0 = ty * source / side;
-            let y1 = ((ty + 1) * source / side).max(y0 + 1);
-            let (mut r, mut g, mut b, mut a, mut n) = (0u32, 0u32, 0u32, 0u32, 0u32);
-            for sy in y0..y1 {
-                for sx in x0..x1 {
+            // The exact square of source under this pixel, in units of 1/`side` of a
+            // source pixel: edge pixels count by how much of them it covers. Whole
+            // pixels only would make thin rims uneven when shrinking.
+            let (left, right) = (tx * source, (tx + 1) * source);
+            let (top, bottom) = (ty * source, (ty + 1) * source);
+            let cover = |at: u32, from: u32, to: u32| {
+                u64::from(((at + 1) * side).min(to) - (at * side).max(from))
+            };
+            let (mut r, mut g, mut b, mut a, mut n) = (0u64, 0u64, 0u64, 0u64, 0u64);
+            for sy in top / side..bottom.div_ceil(side) {
+                for sx in left / side..right.div_ceil(side) {
                     let at = sy as usize * pitch + sx as usize * 4;
                     let Some(&[pr, pg, pb, pa]) = data.get(at..at + 4) else {
                         continue;
                     };
-                    let pa = u32::from(pa);
-                    r += u32::from(pr) * pa;
-                    g += u32::from(pg) * pa;
-                    b += u32::from(pb) * pa;
-                    a += pa;
-                    n += 1;
+                    let part = cover(sx, left, right) * cover(sy, top, bottom);
+                    let weight = u64::from(pa) * part;
+                    r += u64::from(pr) * weight;
+                    g += u64::from(pg) * weight;
+                    b += u64::from(pb) * weight;
+                    a += weight;
+                    n += part;
                 }
             }
             if a == 0 {
@@ -339,13 +267,13 @@ pub fn window_button(c: &mut Canvas<'_>, slot: usize, r: Rect) {
 }
 
 /// A dark glass slot that an app icon sits in.
-pub fn slot(c: &mut Canvas<'_>, r: Rect, radius: i32, lit: bool, k: i32) {
-    shadow(c, r, radius, 4 * k, 8 * k, 100);
-    c.fill_round_rect(r, radius, hex(0x10141a), if lit { 110 } else { 170 });
+pub fn slot(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, lit: bool, k: i32) {
+    shadow(c, p, r, radius, (4 * k, 8 * k), 100);
+    c.fill_round_rect(r, radius, p.slot, if lit { 110 } else { 170 });
     if lit {
-        c.fill_round_rect(r, radius, hex(0xffffff), 90);
+        c.fill_round_rect(r, radius, p.glass_edge, 90);
     }
-    outline(c, r, radius, 90, k);
+    outline(c, p, r, radius, 90, k);
 }
 
 /// The owner's wallpapers (`docs/third-party.md`), as shown in Settings. The

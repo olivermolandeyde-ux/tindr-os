@@ -46,6 +46,11 @@ pub const PALETTE_KEYS: &[&str] = &[
     "panic_surface",
     "panic_text",
     "panic_accent",
+    "glass_tint",
+    "glass_edge",
+    "chrome",
+    "slot",
+    "shadow",
 ];
 
 pub const PALETTES: &[&str] = &["dark", "light"];
@@ -68,6 +73,7 @@ pub const CONTRAST_RULES: &[(&str, &str, f64)] = &[
     ("panic_text", "panic_background", 7.0),
     ("panic_text", "panic_surface", 7.0),
     ("panic_accent", "panic_background", 3.0),
+    ("text", "glass_tint", 7.0),
 ];
 
 pub const TYPE_KEYS: &[&str] = &[

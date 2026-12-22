@@ -28,6 +28,11 @@ panic_background  = "#1A0B0E"
 panic_surface     = "#2A1216"
 panic_text        = "#F7E9EA"
 panic_accent      = "#FF8A90"
+glass_tint        = "#181C22"  # smoked glass over the wallpaper
+glass_edge        = "#FFFFFF"  # its bright border and sheen
+chrome            = "#DFE7EE"  # the line under the top bar
+slot              = "#10141A"  # the dark well an app icon sits in
+shadow            = "#000000"
 
 [color.light]
 background        = "#F3F5F4"  # snow in daylight
@@ -48,6 +53,11 @@ panic_background  = "#FBEFF0"
 panic_surface     = "#FFFFFF"
 panic_text        = "#2B0D11"
 panic_accent      = "#B62F38"
+glass_tint        = "#F2F4F6"  # smoked glass over the wallpaper
+glass_edge        = "#FFFFFF"  # its bright border and sheen
+chrome            = "#DFE7EE"  # the line under the top bar
+slot              = "#10141A"  # the dark well an app icon sits in
+shadow            = "#000000"
 
 [type]
 # Sizes in logical pixels (multiplied by the screen's scale factor).

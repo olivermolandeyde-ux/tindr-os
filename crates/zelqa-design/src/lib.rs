@@ -49,6 +49,11 @@ pub struct Palette {
     pub panic_surface: Color,
     pub panic_text: Color,
     pub panic_accent: Color,
+    pub glass_tint: Color,
+    pub glass_edge: Color,
+    pub chrome: Color,
+    pub slot: Color,
+    pub shadow: Color,
 }
 
 /// Light or dark appearance.

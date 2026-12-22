@@ -3224,7 +3224,7 @@ impl Desktop {
     fn draw_backdrop(&self, c: &mut Canvas<'_>, k: i32, p: &Palette) {
         for (i, app) in COLUMN.into_iter().enumerate() {
             let r = column_rect(i, k);
-            look::slot(c, r, 11 * k, false, k);
+            look::slot(c, p, r, 11 * k, false, k);
             let glyph = Rect::new(r.x + 6 * k, r.y + 6 * k, r.w - 12 * k, r.h - 12 * k);
             look::icon(c, app, glyph);
             let st = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
@@ -3273,14 +3273,8 @@ impl Desktop {
         let panel_h = panel_h(k);
         self.draw_backdrop(c, k, p);
         // Top panel: glass with the chrome line under it.
-        look::glass(
-            c,
-            Rect::new(0, 0, w, panel_h),
-            0,
-            self.theme == Theme::Dark,
-            k,
-        );
-        look::chrome_line(c, panel_h - k, k);
+        look::glass(c, p, Rect::new(0, 0, w, panel_h), 0, k);
+        look::chrome_line(c, p, panel_h - k, k);
         zelqa_gfx::logo::draw(c, 10 * k, 9 * k, 22 * k, p.text);
         draw_text(
             c,
@@ -3550,8 +3544,8 @@ impl Desktop {
         }
         // Dock: a glass shelf of chrome buttons.
         let shelf = dock_rect(w, h, k);
-        look::shadow(c, shelf, 18 * k, 12 * k, 24 * k, 150);
-        look::glass(c, shelf, 18 * k, self.theme == Theme::Dark, k);
+        look::shadow(c, p, shelf, 18 * k, (12 * k, 24 * k), 150);
+        look::glass(c, p, shelf, 18 * k, k);
         let active_app = ws
             .active
             .and_then(|id| ws.windows.iter().find(|w| w.id == id))
@@ -3559,7 +3553,7 @@ impl Desktop {
         for (i, app) in AppId::ALL.into_iter().enumerate() {
             let r = dock_button_rect(i, w, h, k);
             let focused = active_app == Some(app);
-            look::slot(c, r, 11 * k, focused, k);
+            look::slot(c, p, r, 11 * k, focused, k);
             let glyph = Rect::new(r.x + 6 * k, r.y + 6 * k, r.w - 12 * k, r.h - 12 * k);
             look::icon(c, app, glyph);
             if ws.windows.iter().any(|w| w.app == app) {
@@ -3567,36 +3561,19 @@ impl Desktop {
                 c.fill_round_rect(lamp, 2 * k, p.accent_strong, 255);
             }
         }
-        // Notification cards, top right under the panel, above the windows.
-        let mut ny = panel_h + 10 * k;
-        for n in self.notifications.iter().rev().take(3) {
-            let nw = 270 * k;
-            let nh = 50 * k;
-            let nx = w - nw - 12 * k;
-            c.fill_round_rect(
-                Rect::new(nx, ny, nw, nh),
-                radius::MEDIUM as i32 * k,
-                p.surface_raised,
-                245,
-            );
-            c.fill_rect(Rect::new(nx, ny + 8 * k, 3 * k, nh - 16 * k), p.accent);
-            draw_text(
-                c,
-                &n.title,
-                nx + 12 * k,
-                ny + 18 * k,
-                style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-                p.text,
-            );
-            draw_text(
-                c,
-                &n.body,
-                nx + 12 * k,
-                ny + 36 * k,
-                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
-                p.text_muted,
-            );
-            ny += nh + 8 * k;
+        // Notification cards, bottom right over the dock: the newest lowest, and clear of
+        // the windows' titles and buttons.
+        for (i, n) in self.notifications.iter().rev().take(3).enumerate() {
+            let card = notification_rect(i, w, h, k);
+            look::shadow(c, p, card, radius::LARGE as i32 * k, (6 * k, 14 * k), 110);
+            look::glass(c, p, card, radius::LARGE as i32 * k, k);
+            let bar = Rect::new(card.x + 10 * k, card.y + 12 * k, 3 * k, card.h - 24 * k);
+            c.fill_round_rect(bar, k, p.accent, 255);
+            let x = card.x + 22 * k;
+            let bold = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
+            draw_text(c, &n.title, x, card.y + 21 * k, bold, p.text);
+            let regular = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
+            draw_text(c, &n.body, x, card.y + 39 * k, regular, p.text);
         }
         // Command palette overlay.
         if self.palette_open {
@@ -4133,15 +4110,14 @@ impl Desktop {
         k: i32,
         p: &Palette,
     ) {
-        let dark = self.theme == Theme::Dark;
         let round = 14 * k;
         let (drop, blur, alpha) = if focused {
             (26 * k, 34 * k, 190)
         } else {
             (16 * k, 24 * k, 130)
         };
-        look::shadow(c, r, round, drop, blur, alpha);
-        look::glass(c, r, round, dark, k);
+        look::shadow(c, p, r, round, (drop, blur), alpha);
+        look::glass(c, p, r, round, k);
         let bar_h = TITLE_H * k;
         c.fill_rect(Rect::new(r.x + k, r.y + bar_h, r.w - 2 * k, k), p.line);
         let title = win.app.title().to_uppercase();
@@ -4173,24 +4149,22 @@ impl Desktop {
         let line = line_h(ts::BODY, k);
         match app {
             AppId::Files => {
-                let side = (r.w / 5).min(160 * k);
-                c.fill_rect(Rect::new(r.x + side, r.y - 10 * k, k, r.h + 20 * k), p.line);
-                for (i, place) in ["Hjem", "Dokumenter", "Prosjekter", "Bilder", "Nedlastinger"]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let y = r.y + (6 + i as i32 * 32) * k;
-                    if i == 0 {
-                        let chip = Rect::new(r.x - 4 * k, y - 4 * k, side - 4 * k, 28 * k);
-                        c.fill_round_rect(chip, 8 * k, p.text, 28);
+                let columns = files_columns(r, k);
+                if let Some(side) = columns.sidebar {
+                    c.fill_rect(Rect::new(r.x + side, r.y - 10 * k, k, r.h + 20 * k), p.line);
+                    for (i, place) in PLACES.into_iter().enumerate() {
+                        let y = r.y + (6 + i as i32 * 32) * k;
+                        if i == 0 {
+                            let chip = Rect::new(r.x - 4 * k, y - 4 * k, side - 4 * k, 28 * k);
+                            c.fill_round_rect(chip, 8 * k, p.text, 28);
+                        }
+                        let glyph = Rect::new(r.x + 4 * k, y + 2 * k, 16 * k, 16 * k);
+                        look::icon(c, look::Glyph::Folder, glyph);
+                        draw_text(c, place, r.x + 28 * k, y + 15 * k, caption, p.text);
                     }
-                    let glyph = Rect::new(r.x + 4 * k, y + 2 * k, 16 * k, 16 * k);
-                    look::icon(c, look::Glyph::Folder, glyph);
-                    draw_text(c, place, r.x + 28 * k, y + 15 * k, caption, p.text);
                 }
-                let x = r.x + side + 18 * k;
-                let kind_x = r.x + r.w * 68 / 100;
-                draw_text(c, "Filnavn", x + 30 * k, r.y + 14 * k, bold, p.text_muted);
+                let (x, kind_x) = (columns.name - 30 * k, columns.kind);
+                draw_text(c, "Filnavn", columns.name, r.y + 14 * k, bold, p.text_muted);
                 draw_text(c, "Type", kind_x, r.y + 14 * k, bold, p.text_muted);
                 for (i, f) in FILES.iter().enumerate() {
                     let ry = r.y + (24 + i as i32 * 30) * k;
@@ -4212,7 +4186,7 @@ impl Desktop {
                         _ => look::Glyph::FileText,
                     };
                     look::icon(c, symbol, glyph);
-                    draw_text(c, f.name, x + 30 * k, ry + 18 * k, body, p.text);
+                    draw_text(c, f.name, columns.name, ry + 18 * k, body, p.text);
                     draw_text(c, f.kind, kind_x, ry + 18 * k, caption, p.text_muted);
                 }
             }
@@ -4765,6 +4739,47 @@ fn window_rect(
             let y = area.y + 8 * k + idx as i32 * step;
             Rect::new(x.min(area.x + area.w - w), y.min(area.y + area.h - h), w, h)
         }
+    }
+}
+
+/// Notification card `i`, the newest being 0 and lowest.
+fn notification_rect(i: usize, w: i32, h: i32, k: i32) -> Rect {
+    let (cw, ch) = (270 * k, 52 * k);
+    let bottom = dock_rect(w, h, k).y - 14 * k;
+    Rect::new(
+        w - cw - 16 * k,
+        bottom - (i as i32 + 1) * ch - i as i32 * 10 * k,
+        cw,
+        ch,
+    )
+}
+
+/// The places in the sidebar of Files.
+const PLACES: [&str; 5] = ["Hjem", "Dokumenter", "Prosjekter", "Bilder", "Nedlastinger"];
+
+/// Where the columns of Files start. They are measured, so no text runs into the next.
+struct FilesColumns {
+    /// Width of the sidebar; `None` when the window is too narrow for one.
+    sidebar: Option<i32>,
+    name: i32,
+    kind: i32,
+}
+
+fn files_columns(content: Rect, k: i32) -> FilesColumns {
+    let widest = |texts: &mut dyn Iterator<Item = &str>, size: u32| {
+        let st = style(size, ts::WEIGHT_REGULAR, k);
+        texts.map(|t| text_w(t, st)).max().unwrap_or(0)
+    };
+    let names = widest(&mut FILES.iter().map(|f| f.name), ts::BODY);
+    let kinds = widest(&mut FILES.iter().map(|f| f.kind), ts::CAPTION);
+    let side = widest(&mut PLACES.into_iter(), ts::CAPTION) + (28 + 12) * k;
+    let list = (18 + 30) * k + names + 16 * k + kinds;
+    let sidebar = (side + list <= content.w).then_some(side);
+    let name = content.x + sidebar.map_or(0, |s| s + 18 * k) + 30 * k;
+    FilesColumns {
+        sidebar,
+        name,
+        kind: (content.x + content.w * 68 / 100).max(name + names + 16 * k),
     }
 }
 
