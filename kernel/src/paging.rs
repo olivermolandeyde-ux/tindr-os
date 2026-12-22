@@ -850,7 +850,7 @@ pub fn kernel_root() -> u64 {
 pub const USER_BASE: u64 = 0x0000_0040_0000_0000;
 /// Bytes reserved for user text, strings, stacks and shared mappings.
 /// 16 MiB, still inside one x86 PDPT slot above the identity map of RAM (D55).
-pub const USER_SPAN: u64 = 256 << 20;
+pub const USER_SPAN: u64 = 512 << 20;
 
 /// Maps `len` bytes of user memory at `va` to `pa` in the kernel address space (Task 0).
 pub fn map_user(va: u64, pa: u64, len: u64, flags: Flags) -> Result<(), &'static str> {

@@ -334,6 +334,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("mem") => report("mem", weave::test_mem()),
         Some("mem-life") => report("mem-life", weave::test_mem_life()),
         Some("room") => report("room", weave::test_room()),
+        Some("display-restart") => report("display-restart", weave::test_display_restart()),
         Some("display") => match weave::test_display() {
             Ok(()) => {
                 kprintln!("ZELQA-TEST: PASS display");

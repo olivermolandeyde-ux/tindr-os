@@ -15,6 +15,8 @@ use zelqa_rt::{
 
 const FB_VA: u64 = 0x40_0000_0000 + 0x600_0000;
 const INTRUDER: u64 = 1;
+/// A grandchild of the screen's holder: it only waits to be refused.
+const GRANDCHILD: u64 = 2;
 /// Painter arguments are also the blue channel of their pattern.
 const FIRST: u64 = 0x40;
 const SECOND: u64 = 0xc0;
@@ -87,6 +89,11 @@ fn parent() {
     must(!failed(report) && reg_register("display-report", report) == 0);
 
     must(!failed(spawn("system/displaytest.elf", 0, INTRUDER)));
+    let mut buf = [0u8; 8];
+    must(recv(report, &mut buf) == 4 && &buf[..3] == b"kid");
+    // Only its own children can be given the screen.
+    must(display_grant(u64::from(buf[3])) == ERR_DENIED);
+    lookup("display-kid-done");
     expect(report, b"refused");
 
     let first = spawn("system/displaytest.elf", 0, FIRST);
@@ -101,6 +108,9 @@ fn parent() {
     let second = spawn("system/displaytest.elf", 0, SECOND);
     must(!failed(second) && display_grant(second) == 0);
     expect(report, b"painted");
+    // The kernel now tries to draw its console; the lent screen must not change.
+    say("display-probe\n");
+    tell(lookup("display-finish"), b"go");
     say("display-ok\n");
 }
 
@@ -111,24 +121,29 @@ fn painter(blue: u64) {
     paint(&info, blue as u32);
     // A painter cannot pass the screen on: it was granted without that right.
     must(display_grant(0) == ERR_DENIED);
-    let hold = if blue == FIRST {
-        let gate = gate_create();
-        must(!failed(gate) && reg_register("display-release", gate) == 0);
-        gate
+    let name = if blue == FIRST {
+        "display-release"
     } else {
-        0
+        "display-finish"
     };
+    let hold = gate_create();
+    must(!failed(hold) && reg_register(name, hold) == 0);
     tell(lookup("display-report"), b"painted");
-    if blue == FIRST {
-        expect(hold, b"go");
-    }
+    expect(hold, b"go");
 }
 
 fn intruder() {
     let mut info = DisplayInfo::default();
     must(display_map(FB_VA, &mut info) == ERR_DENIED);
     must(display_grant(0) == ERR_DENIED);
-    tell(lookup("display-report"), b"refused");
+    let kid = spawn("system/displaytest.elf", 0, GRANDCHILD);
+    must(!failed(kid) && kid < 256);
+    let report = lookup("display-report");
+    tell(report, &[b'k', b'i', b'd', kid as u8]);
+    // Stay until the holder has tried to grant the grandchild.
+    let done = gate_create();
+    must(!failed(done) && reg_register("display-kid-done", done) == 0);
+    tell(report, b"refused");
 }
 
 #[unsafe(no_mangle)]
@@ -136,6 +151,9 @@ pub extern "C" fn zelqa_main(arg: u64, _a1: u64, _a2: u64) -> i32 {
     match arg {
         0 => parent(),
         INTRUDER => intruder(),
+        GRANDCHILD => {
+            lookup("display-kid-done");
+        }
         blue => painter(blue),
     }
     exit_now(0)

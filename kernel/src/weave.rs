@@ -2664,6 +2664,14 @@ pub fn test_mem() -> Result<(), &'static str> {
     run_ipc(&borns)
 }
 
+/// The display service comes back after it has exited.
+pub fn test_display_restart() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_display_restart()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
 /// The screen is a capability that one Task at a time can map.
 pub fn test_display() -> Result<(), &'static str> {
     init()?;

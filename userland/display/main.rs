@@ -18,31 +18,39 @@ use zelqa_gfx::{Canvas, Format, Rect, present_regions};
 use zelqa_input::event::{Input, LEN, Pointer};
 use zelqa_input::{EventKind, KeyOut, Keyboard, Layout};
 use zelqa_rt::{
-    DisplayInfo, ERR_BUSY, ERR_DENIED, display_map, exit_now, gate_create, recv, reg_register, say,
-    yield_now,
+    DisplayInfo, ERR_BUSY, ERR_DENIED, display_map, exit_now, gate_create, recv, reg_lookup,
+    reg_register, say, yield_now,
 };
 
 const FB_VA: u64 = 0x40_0000_0000 + 0x600_0000;
 /// The largest screen the back buffer and the mapping window allow.
-const MAX_PIXELS: usize = 2560 * 1600;
+const MAX_PIXELS: usize = 4096 * 2304;
 
-fn fail(why: &str) -> ! {
+/// Says why there will be no desktop and sleeps: exiting would only make
+/// Hearth start the same Task against the same screen again.
+fn give_up(why: &str) -> ! {
     say("display: ");
     say(why);
     say("\n");
-    exit_now(1)
+    let gate = gate_create();
+    let mut buf = [0u8; 32];
+    loop {
+        let _ = recv(gate, &mut buf);
+    }
 }
 
 /// Waits for Hearth's grant and for any earlier display Task to end.
 fn map_screen() -> DisplayInfo {
     let mut info = DisplayInfo::default();
-    loop {
+    // Hearth grants the screen right after starting this Task.
+    for _ in 0..1_000_000u32 {
         match display_map(FB_VA, &mut info) {
             0 => return info,
             ERR_DENIED | ERR_BUSY => yield_now(),
-            _ => fail("no usable screen"),
+            _ => give_up("no usable screen"),
         }
     }
+    give_up("was not given the screen")
 }
 
 /// The buffers between the desktop and the screen.
@@ -127,7 +135,7 @@ fn desktop_key(out: KeyOut) -> Option<Key> {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
+pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let info = map_screen();
     let (width, height, stride) = (info.width, info.height, info.stride);
     let format = if info.format == 1 {
@@ -137,7 +145,7 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
     };
     let pixels = width as usize * height as usize;
     if pixels == 0 || pixels > MAX_PIXELS || stride < width {
-        fail("unsupported screen size");
+        give_up("unsupported screen size");
     }
     let fb_len = stride as usize * (height as usize - 1) + width as usize;
     // SAFETY: the kernel mapped `stride * height` pixels at `FB_VA` for this
@@ -161,11 +169,23 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
     // No pointer until a pointing device says something.
     screen.show(&desktop, None, true);
 
-    let input = gate_create();
-    if reg_register("input", input) != 0 {
-        fail("could not publish the input gate");
+    let mut input = gate_create();
+    let restarted = reg_register("input", input) != 0;
+    if restarted {
+        // An earlier display Task published the name; drivers already send to
+        // that Gate, so take over receiving from it.
+        input = reg_lookup("input");
+        if input >= u64::MAX - 64 {
+            give_up("could not reach the input gate");
+        }
+        say("display: desktop ready again\n");
+    } else {
+        say("display: desktop ready\n");
+        if (a0 >> 35) & 1 != 0 {
+            // `test=display-restart`: die once, with the screen in hand.
+            exit_now(1);
+        }
     }
-    say("display: desktop ready\n");
 
     let mut pointer = Pointer::new(width as i32, height as i32);
     let mut keys = Keyboard::new(Layout::Norwegian);

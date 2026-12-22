@@ -28,6 +28,11 @@ static AUDIO_TEST_MODE: AtomicBool = AtomicBool::new(false);
 static HAS_SCREEN: AtomicBool = AtomicBool::new(false);
 /// Set on a normal boot, so programs do not run their self-tests.
 static NORMAL_BOOT: AtomicBool = AtomicBool::new(false);
+/// `test=display-restart`: the first display Task must exit once.
+static DISPLAY_CRASH_TEST: AtomicBool = AtomicBool::new(false);
+/// A program that keeps dying is left alone after this many restarts, so it
+/// cannot eat the machine.
+const MAX_RESTARTS: u32 = 8;
 use zelqa_sched::{
     EVENT_EXIT, EVENT_KILL, KILL_PAGE_FAULT, KILL_UNDEFINED, TaskEvent, TASK_EVENT_BYTES,
 };
@@ -73,6 +78,9 @@ fn start_service(svc: &mut Service, gate: u64) -> bool {
     }
     if NORMAL_BOOT.load(Ordering::Relaxed) {
         arg |= 1u64 << 34;
+    }
+    if DISPLAY_CRASH_TEST.load(Ordering::Relaxed) && svc.name == "display" && svc.attempt == 0 {
+        arg |= 1u64 << 35;
     }
     let id = zelqa_rt::spawn(&svc.program, gate, arg);
     if id >= u64::MAX - 64 {
@@ -210,6 +218,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     AUDIO_TEST_MODE.store(a0 & 2 != 0, Ordering::Relaxed);
     HAS_SCREEN.store(a0 & 4 != 0, Ordering::Relaxed);
     NORMAL_BOOT.store(a0 & 8 != 0, Ordering::Relaxed);
+    DISPLAY_CRASH_TEST.store(a0 & 16 != 0, Ordering::Relaxed);
     let mut services: Vec<Service> = Vec::new();
     let mut name = [0u8; 128];
     let mut index = 0u64;
@@ -329,7 +338,10 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             }
             _ => {}
         }
-        if svc.restart == Restart::Always {
+        if svc.restart == Restart::Always && svc.attempt >= MAX_RESTARTS {
+            zelqa_rt::say(&format!("hearth: gave up on {}\n", svc.name));
+            svc.task = None;
+        } else if svc.restart == Restart::Always {
             svc.attempt += 1;
             if start_service(svc, gate) {
                 zelqa_rt::say(&format!("hearth: restarted {}\n", svc.name));

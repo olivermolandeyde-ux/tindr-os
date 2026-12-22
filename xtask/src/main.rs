@@ -1205,6 +1205,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // The display service exits once and must draw the desktop again.
+        name: "display-restart",
+        payload: Payload::Zelqa {
+            cmdline: "test=display-restart",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "xfer",
         payload: Payload::Zelqa {
             cmdline: "test=xfer",
@@ -1275,7 +1287,7 @@ const QEMU_TESTS: &[QemuTest] = &[
             expect: "display: desktop ready",
         },
         base_timeout_secs: 40,
-        // The GPT disk for the HP PC must boot through OVMF and show a real boot screen.
+        // The GPT disk for the HP PC must boot through OVMF and show a desktop.
         // Golden tests run on both arches, and image-boot already compares the boot-screen
         // golden on both; here the serial boot line and the screen check are the verdict.
         screen: true,
@@ -1290,7 +1302,7 @@ const QEMU_TESTS: &[QemuTest] = &[
         },
         base_timeout_secs: 40,
         // The ARM64 GPT disk is opened through its VMware VMDK descriptor and must boot
-        // through AAVMF with a real boot screen (see hp-pc-boot for why golden is false).
+        // through AAVMF with a desktop (see hp-pc-boot for why golden is false).
         screen: true,
         golden: false,
         only: Some(Arch::Aarch64),
@@ -2293,6 +2305,7 @@ static STRICT_ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
         _ if t.name == "desktop-input" => "desktop-typed",
+        _ if t.name == "display-restart" => "desktop-empty",
         // A normal boot ends on the desktop, drawn by the display service.
         Payload::SystemImage { .. } => "desktop-empty",
         _ if t.name == "gfx-bench" => "gfx",

@@ -85,9 +85,10 @@ const USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/userland.elf")
 const INITRD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/initrd.img"));
 /// Per-Task heap window above the fixed M4 mappings (D82). The base slides up
 /// to `HEAP_SLIDE_PAGES` pages so the 8 MiB heap still fits under 16 MiB.
-const HEAP_BASE: u64 = USER_BASE + 0x800_0000;
+const HEAP_BASE: u64 = USER_BASE + 0xc00_0000;
 const HEAP_SLIDE_PAGES: u64 = 1024;
-const HEAP_MAX: u64 = 64 * 1024 * 1024;
+/// Room for the display service's three buffers on a 4096×2304 screen.
+const HEAP_MAX: u64 = 128 * 1024 * 1024;
 const _: () =
     assert!(HEAP_BASE + HEAP_SLIDE_PAGES * PAGE_4K + HEAP_MAX <= USER_BASE + paging::USER_SPAN);
 /// Number of Tasks the ASLR test spawns; four makes an accidental all-equal
@@ -365,6 +366,7 @@ enum Phase {
     MemLife,
     Room,
     Display,
+    DisplayRestart,
     Xfer,
     Fp,
     Guard,
@@ -1863,6 +1865,7 @@ pub fn prove_failures() -> Result<(), &'static str> {
     prove_reused_call_slot()?;
     prove_failed_reply_is_released()?;
     prove_no_stale_refund()?;
+    prove_screen_cannot_be_published()?;
     prove_late_completion_keeps_waiters()?;
     let (task, mem) = {
         let mut w = IPC.lock();
@@ -1950,6 +1953,35 @@ fn prove_no_stale_refund() -> Result<(), &'static str> {
     drop(w);
     on_task_end(next, EVENT_EXIT, 0, 0, 0, 0);
     on_task_end(holder, EVENT_EXIT, 0, 0, 0, 0);
+    Ok(())
+}
+
+/// Publishing the display handle would hand the screen to whoever looks the
+/// name up.
+fn prove_screen_cannot_be_published() -> Result<(), &'static str> {
+    let mut w = IPC.lock();
+    let task = create_task(&mut w)?;
+    give_screen(&mut w, task)?;
+    let object = ObjectId {
+        kind: ObjectKind::Display,
+        id: 0,
+    };
+    let handle = mint(&mut w, task, object, MAP | GRANT)?;
+    let name_va = MEM_VA;
+    let space = w.tasks[task as usize].space;
+    let page = crate::memory::alloc_raw_frame().ok_or("no frame for the name")?;
+    paging::write_phys(page, b"screen")?;
+    paging::map_user_space(space, name_va, page, PAGE_4K, Flags::USER_DATA)?;
+    w.tasks[task as usize].frames.push((name_va, page));
+    drop(w);
+    let back = paging::current_space_id() as usize;
+    paging::activate(space);
+    let rc = sys_reg_register(&mut IPC.lock(), task, name_va, 6, handle);
+    paging::activate(back);
+    on_task_end(task, EVENT_EXIT, 0, 0, 0, 0);
+    if rc != ERR_DENIED {
+        return Err("the display handle could be published in the Registry");
+    }
     Ok(())
 }
 
@@ -2232,6 +2264,14 @@ pub fn setup_display() -> Result<Born, &'static str> {
     ensure_initrd(&mut w)?;
     let born = initrd_born(&mut w, "system/displaytest.elf")?;
     give_screen(&mut w, born.task)?;
+    Ok(born)
+}
+
+/// A normal boot whose display service exits once (`test=display-restart`).
+pub fn setup_display_restart() -> Result<Born, &'static str> {
+    let mut born = setup_hearth_plain()?;
+    IPC.lock().score.phase = Phase::DisplayRestart;
+    born.arg0 |= 16;
     Ok(born)
 }
 
@@ -2987,6 +3027,11 @@ pub fn observe_write(text: &str) {
     match line {
         "room-ok" => w.score.room_ok = true,
         "display-ok" => w.score.display_ok = true,
+        // The screen is lent out: a kernel redraw now must not reach it.
+        "display-probe" if w.score.phase == Phase::Display => crate::screen::console(),
+        "display: desktop ready again" if w.score.phase == Phase::DisplayRestart => {
+            crate::kprintln!("ZELQA-TEST: PASS display-restart");
+        }
         "c-ok" => w.score.m6.c_ok = true,
         "rust-ok" => w.score.m6.rust_ok = true,
         "svc-start" => w.score.m6.svc_start = true,
@@ -3162,6 +3207,8 @@ pub fn poll() -> Option<bool> {
         }
         Phase::Mem => w.score.mem_ok && w.score.map_denied_ok,
         Phase::Display => w.score.display_ok && w.tasks.iter().all(|t| !t.live),
+        // Runs until the runner has photographed the screen.
+        Phase::DisplayRestart => false,
         // As `MemLife`: nothing may be left once the thirteen Tasks are gone.
         Phase::Room => {
             w.score.room_ok
