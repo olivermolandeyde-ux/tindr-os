@@ -37,7 +37,6 @@ const CMD_NOOP: u32 = 23;
 
 const EVT_TRANSFER: u32 = 32;
 const EVT_CMD_COMPLETION: u32 = 33;
-const EVT_PORT_STATUS: u32 = 34;
 const COMPLETION_SUCCESS: u32 = 1;
 const COMPLETION_SHORT_PACKET: u32 = 13;
 
@@ -47,8 +46,6 @@ const TRB_SETUP: u32 = 2;
 const TRB_DATA: u32 = 3;
 const TRB_STATUS: u32 = 4;
 const TRB_TC: u32 = 2;
-const TRB_ISP: u32 = 4;
-const TRB_CHAIN: u32 = 16;
 const TRB_IDT: u32 = 64;
 const TRB_IOC: u32 = 32;
 const TRB_DIR_IN: u32 = 1 << 16;
@@ -70,13 +67,34 @@ enum HidKind {
 }
 
 fn rd32(a: u64) -> u32 {
+    // A hypervisor can only decode plain loads and stores, and the compiler may pick
+    // another form for a volatile access.
+    #[cfg(target_arch = "aarch64")]
+    {
+        let v: u32;
+        // SAFETY: `a` is a 4-byte aligned register inside the mapped BAR 0 window.
+        unsafe { core::arch::asm!("ldr {:w}, [{}]", out(reg) v, in(reg) a, options(nostack)) };
+        v
+    }
+    #[cfg(not(target_arch = "aarch64"))]
     // SAFETY: `a` is a 4-byte aligned register inside the mapped BAR 0 window.
-    unsafe { core::ptr::read_volatile(a as *const u32) }
+    unsafe {
+        core::ptr::read_volatile(a as *const u32)
+    }
 }
 
 fn wr32(a: u64, v: u32) {
+    // SAFETY: `a` is a 4-byte aligned register inside the mapped BAR 0 window. The barrier
+    // makes DMA memory written before it visible to the controller first.
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        core::arch::asm!("dsb sy", "str {:w}, [{}]", in(reg) v, in(reg) a, options(nostack))
+    };
+    #[cfg(not(target_arch = "aarch64"))]
     // SAFETY: `a` is a 4-byte aligned register inside the mapped BAR 0 window.
-    unsafe { core::ptr::write_volatile(a as *mut u32, v) }
+    unsafe {
+        core::ptr::write_volatile(a as *mut u32, v)
+    }
 }
 
 fn wr64(a: u64, v: u64) {
@@ -229,6 +247,8 @@ impl Controller {
             return Err("xHCI capabilities are out of range");
         }
         let hcc = rd32(mmio + 0x10);
+        let params2 = rd32(mmio + 8);
+        let scratchpads = u64::from(((params2 >> 21) & 0x1f) << 5 | params2 >> 27);
         // Bit 0 clear means 32-bit addresses only; DMA pages are all below 4 GiB.
         let ctx_size = if hcc & 4 != 0 { 64 } else { 32 };
         // DBOFF and RTSOFF are byte offsets from BAR 0.
@@ -236,6 +256,22 @@ impl Controller {
         let rtsoff = u64::from(rd32(mmio + 0x18));
         if dboff == 0 || rtsoff == 0 {
             return Err("xHCI doorbell or runtime offset is zero");
+        }
+        let dcbaa = alloc_page()?;
+        if scratchpads > 0 {
+            // Pages the controller keeps for itself: a table of them, then the pages.
+            if scratchpads > 128 {
+                return Err("xHCI asks for too many scratchpad pages");
+            }
+            let mut pa = 0u64;
+            let va = zelqa_rt::dma_alloc(1 + scratchpads, &mut pa);
+            if va >= u64::MAX - 64 || pa == 0 {
+                return Err("scratchpad allocation failed");
+            }
+            for i in 0..scratchpads {
+                dma_wr64(va + i * 8, pa + (1 + i) * 4096);
+            }
+            dma_wr64(dcbaa.va, pa);
         }
         let op = mmio + caplength;
         let rt = mmio.checked_add(rtsoff).ok_or("bad runtime offset")?;
@@ -247,7 +283,7 @@ impl Controller {
             max_slots,
             max_ports,
             ctx_size,
-            dcbaa: alloc_page()?,
+            dcbaa,
             cmd: Ring::new()?,
             evt: alloc_page()?,
             erst: alloc_page()?,
@@ -392,11 +428,8 @@ impl Controller {
                 return Err(what);
             }
             let typ = (event[3] >> 10) & 0x3f;
-            if typ == EVT_PORT_STATUS {
-                continue;
-            }
             if typ != EVT_CMD_COMPLETION {
-                return Err("unexpected xHCI event while waiting for a command");
+                continue;
             }
             let code = (event[2] >> 24) & 0xff;
             if code != COMPLETION_SUCCESS {
@@ -421,11 +454,8 @@ impl Controller {
                 return Err(what);
             }
             let typ = (event[3] >> 10) & 0x3f;
-            if typ == EVT_PORT_STATUS {
-                continue;
-            }
             if typ != EVT_TRANSFER {
-                return Err("unexpected xHCI event while waiting for a transfer");
+                continue;
             }
             let event_slot = ((event[3] >> 24) & 0xff) as u8;
             let event_dci = (event[3] >> 16) & 0x1f;
@@ -467,7 +497,8 @@ impl Controller {
     fn reset_port(&self, port: u8) -> Result<u8, &'static str> {
         let reg = self.port_reg(port);
         let before = rd32(reg);
-        let write = (before & !(PORTSC_CHANGE | PORTSC_LWS)) | PORTSC_PR;
+        // Writing 1 to PED would disable the port.
+        let write = (before & !(PORTSC_CHANGE | PORTSC_LWS | PORTSC_PED)) | PORTSC_PR;
         wr32(reg, write);
         let mut spins = 0u64;
         loop {
@@ -528,7 +559,9 @@ fn write_ep_context(
     let ep_info2 = (3 << 1) | (ep_type << 3) | (u32::from(maxp) << 16);
     dma_wr32(base + 4, ep_info2);
     dma_wr64(base + 8, ring.dequeue_ptr());
-    dma_wr32(base + 16, u32::from(maxp));
+    // Interrupt endpoints also need the most they move per service interval.
+    let esit = if ep_type == 7 { u32::from(maxp) } else { 0 };
+    dma_wr32(base + 16, (esit << 16) | u32::from(maxp));
 }
 
 struct Device {
@@ -554,7 +587,7 @@ impl Device {
             out_ctx: alloc_page()?,
             ep0: Ring::new()?,
             data: alloc_page()?,
-            ep0_max_packet: 8,
+            ep0_max_packet: zelqa_input::usb::first_ep0_packet(speed),
         })
     }
 
@@ -633,7 +666,8 @@ impl Controller {
         zero_page(dev.in_ctx.va);
         dev.input_control(0, 0x1 | (1 << DCI_EP1_IN));
         dev.write_slot_context(DCI_EP1_IN);
-        write_ep_context(dev, DCI_EP1_IN, 7, max_packet, interval.max(1), ring);
+        let interval = zelqa_input::usb::interrupt_interval(dev.speed, interval);
+        write_ep_context(dev, DCI_EP1_IN, 7, max_packet, interval, ring);
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         let slot = self.command(
             CMD_CONFIGURE_ENDPOINT,
@@ -721,6 +755,8 @@ impl Controller {
         for (i, b) in setup_bytes.iter().enumerate() {
             setup |= u64::from(*b) << (8 * i);
         }
+        // Setup, data and status are transfer descriptors of their own (xHCI 4.11.2.2):
+        // not chained, and only the status stage reports an event.
         let trbs = if length > 0 { 3 } else { 2 };
         dev.ep0.reserve(trbs)?;
         let trt = if length == 0 {
@@ -733,14 +769,14 @@ impl Controller {
         dev.ep0.push(
             setup,
             8,
-            (TRB_SETUP << 10) | (trt << 16) | TRB_CHAIN | TRB_IDT,
+            (TRB_SETUP << 10) | (trt << 16) | TRB_IDT,
         )?;
         if length > 0 {
-            let dir = if dir_in { TRB_DIR_IN | TRB_ISP } else { 0 };
+            let dir = if dir_in { TRB_DIR_IN } else { 0 };
             dev.ep0.push(
                 dev.data.pa,
                 u32::from(length),
-                (TRB_DATA << 10) | dir | TRB_CHAIN,
+                (TRB_DATA << 10) | dir,
             )?;
         }
         // Status stage direction is opposite the data stage direction.
@@ -965,7 +1001,7 @@ impl Storage {
 fn setup_device(ctl: &mut Controller, dev: &mut Device) -> Result<Option<DeviceKind>, &'static str> {
     ctl.get_descriptor(dev, 1, 0, 8)?;
     let bcd_usb = u16::from_le_bytes([dma_rd8(dev.data.va + 2), dma_rd8(dev.data.va + 3)]);
-    let maxp0 = if bcd_usb >= 0x0300 {
+    let maxp0 = if dev.speed >= 4 && bcd_usb >= 0x0300 {
         512u16
     } else {
         u16::from(dma_rd8(dev.data.va + 7))

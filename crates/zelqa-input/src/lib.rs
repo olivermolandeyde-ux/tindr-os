@@ -470,6 +470,50 @@ impl Keyboard {
     }
 }
 
+/// USB numbers an xHCI driver derives from a port's speed (xHCI 1.2, 4.3 and 6.2.3.6).
+/// Speeds are PORTSC's: 1 full, 2 low, 3 high, 4 and up SuperSpeed.
+pub mod usb {
+    /// The endpoint context's interval, an exponent of 125 µs, for an interrupt
+    /// endpoint whose descriptor says `b_interval`.
+    pub fn interrupt_interval(speed: u8, b_interval: u8) -> u8 {
+        let given = b_interval.max(1);
+        if speed >= 3 {
+            // Already an exponent, counted from 1.
+            (given - 1).min(15)
+        } else {
+            // Milliseconds: 8 periods each, rounded down to a power of two.
+            3 + given.ilog2() as u8
+        }
+    }
+
+    /// Max packet size of the control endpoint before the device has told its own.
+    pub fn first_ep0_packet(speed: u8) -> u16 {
+        match speed {
+            0..=2 => 8,
+            3 => 64,
+            _ => 512,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn intervals_follow_the_speed() {
+            // Full speed, 10 ms: 64 periods of 125 µs, 8 ms.
+            assert_eq!(interrupt_interval(1, 10), 6);
+            assert_eq!(interrupt_interval(2, 1), 3);
+            assert_eq!(interrupt_interval(1, 255), 10);
+            assert_eq!(interrupt_interval(1, 0), 3);
+            // High speed, 4: 8 periods, 1 ms.
+            assert_eq!(interrupt_interval(3, 4), 3);
+            assert_eq!(interrupt_interval(3, 255), 15);
+            assert_eq!([1, 3, 4].map(first_ep0_packet), [8, 64, 512]);
+        }
+    }
+}
+
 /// Absolute pointers (tablets, as virtual machines offer them), read from the
 /// device's HID report descriptor (HID 1.11, section 6.2.2).
 pub mod report {

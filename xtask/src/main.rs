@@ -2166,12 +2166,16 @@ fn launch_for(
         extra_args.push("virtio-gpu-pci".to_string());
     }
     if t.name == "desktop-input" || t.name == "desktop-tablet" {
-        let pointer = if t.name == "desktop-tablet" {
-            "usb-tablet,bus=xhci.0"
+        // Full speed, as VirtualBox's devices are; QEMU's run at high speed.
+        let [keyboard, pointer] = if t.name == "desktop-tablet" {
+            [
+                "usb-kbd,bus=xhci.0,usb_version=1",
+                "usb-tablet,bus=xhci.0,usb_version=1",
+            ]
         } else {
-            "usb-mouse,bus=xhci.0"
+            ["usb-kbd,bus=xhci.0", "usb-mouse,bus=xhci.0"]
         };
-        for device in ["qemu-xhci,id=xhci", "usb-kbd,bus=xhci.0", pointer] {
+        for device in ["qemu-xhci,id=xhci", keyboard, pointer] {
             extra_args.push("-device".to_string());
             extra_args.push(device.to_string());
         }
