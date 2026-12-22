@@ -2126,3 +2126,7 @@
 - Mus og tastatur når skrivebordet ved vanlig oppstart (D137). Ny test
   `desktop-input`: flytter musa til dokken, klikker editoren, skriver «aøæ», og
   skjermbildet må være likt vertens tegning. Grønn på begge arkitekturer.
+
+## 2026-12-22 Skrivebordsplanen steg E1
+- ISO for x86-64 og ARM64 (D138). Test `iso-boot` starter fra CD til
+  skrivebordet i QEMU. Ikke prøvd i VirtualBox eller Fusion.

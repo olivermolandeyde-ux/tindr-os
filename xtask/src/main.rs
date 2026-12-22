@@ -1193,6 +1193,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // The ISO for VirtualBox and VMware Fusion boots to the desktop.
+        name: "iso-boot",
+        payload: Payload::SystemImage {
+            expect: "display: desktop ready",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "xfer",
         payload: Payload::Zelqa {
             cmdline: "test=xfer",
@@ -1939,7 +1951,13 @@ fn esp_for(a: Arch, t: &QemuTest) -> Result<std::path::PathBuf, String> {
             // Boot a copy, so a running `just run` never shares the file with a test.
             let dir = image::build_dir(a, t.name);
             std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
-            if t.name == "vmware-fusion-boot" {
+            if t.name == "iso-boot" {
+                // Boots the CD added in `launch_for`; the default drive is blank.
+                let iso = repo_root().join(format!("build/zelqa-{}.iso", a.name()));
+                image::make_zelqa_iso(a, &iso)?;
+                std::fs::write(&esp, vec![0u8; 1024 * 1024])
+                    .map_err(|e| format!("write {}: {e}", esp.display()))?;
+            } else if t.name == "vmware-fusion-boot" {
                 // The test boots the VMDK added in `launch_for`; the default
                 // drive is a small blank disk that boot order skips.
                 let _ = make_platform_image(a)?;
@@ -2022,6 +2040,14 @@ const FUSION_PART_GUID: [u8; 16] = [
 /// M17 T10: a GPT disk image for the target machine. HP-PC gets a raw x86-64
 /// GPT disk; VMware Fusion gets an ARM64 GPT disk plus a flat VMDK descriptor.
 fn make_platform_image(a: Arch) -> Result<Vec<std::path::PathBuf>, String> {
+    let iso = repo_root().join(format!("build/zelqa-{}.iso", a.name()));
+    image::make_zelqa_iso(a, &iso)?;
+    let mut images = make_disk_images(a)?;
+    images.push(iso);
+    Ok(images)
+}
+
+fn make_disk_images(a: Arch) -> Result<Vec<std::path::PathBuf>, String> {
     match a {
         Arch::X86_64 => {
             let out = repo_root().join("build/zelqa-hp-pc-x86_64.img");
@@ -2204,6 +2230,24 @@ fn launch_for(
             extra_args.push("hda-output,audiodev=zelqasnd".to_string());
         } else {
             extra_args.push("hda-duplex,audiodev=zelqasnd".to_string());
+        }
+    }
+    if t.name == "iso-boot" {
+        let iso = repo_root().join(format!("build/zelqa-{}.iso", a.name()));
+        extra_args.push("-drive".to_string());
+        extra_args.push(format!(
+            "if=none,id=zelqacd,media=cdrom,readonly=on,file.locking=off,file={}",
+            iso.display()
+        ));
+        extra_args.push("-device".to_string());
+        match a {
+            // q35 has its SATA controller built in.
+            Arch::X86_64 => extra_args.push("ide-cd,drive=zelqacd,bus=ide.0".to_string()),
+            Arch::Aarch64 => {
+                extra_args.push("virtio-scsi-pci,id=scsi".to_string());
+                extra_args.push("-device".to_string());
+                extra_args.push("scsi-cd,drive=zelqacd,bus=scsi.0".to_string());
+            }
         }
     }
     if t.name == "vmware-fusion-boot" {

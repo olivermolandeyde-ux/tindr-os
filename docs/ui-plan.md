@@ -39,7 +39,7 @@ Ett steg om gangen, hvert med grønn test på x86-64 og ARM64 før neste.
 | C1 | Flater: en klient får en delt flate, tegner i den og melder hva som er endret. | To klientprosesser; begge vises, det øverste dekker det nederste. |
 | D1 | Vindusprotokoll som tre av noder med egenskaper og hendelser. UI-biblioteket skrives på nytt over `zelqa-gfx`. | Vertstester av oppsett og treffpunkt; klikk på en knapp endrer teksten på skjermbildet. |
 | D2 | Første ekte apper (terminal med skallet, teksteditor) i egne prosesser. | QMP skriver en kommando; utdata vises. Appen drepes; skrivebordet lever. |
-| E1 | ISO-bilde (ARM64 og x86-64) med UEFI-oppstart, for VMware Fusion og VirtualBox. | QEMU starter fra ISO-fila og skjermbildet viser skrivebordet. Selve prøven i VMware og VirtualBox gjør Oliver. |
+| E1 ✔ | ISO-bilde (ARM64 og x86-64) med UEFI-oppstart, for VMware Fusion og VirtualBox. | QEMU starter fra ISO-fila og skjermbildet viser skrivebordet. Selve prøven i VMware og VirtualBox gjør Oliver. |
 
 E1 kan gjøres rett etter A3, så Oliver får se noe tidlig. Mus og tastatur i
 VMware venter til B1 er ferdig.

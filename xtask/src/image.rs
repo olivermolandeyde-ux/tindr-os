@@ -124,28 +124,171 @@ pub fn make_broken_esp(arch: Arch, broken: BrokenKernel, out: &Path) -> Result<(
 
 /// Creates a FAT32 ESP image at `out` with `efi` installed as the removable-media boot file.
 pub fn make_esp(arch: Arch, efi: &Path, out: &Path) -> Result<(), String> {
+    make_esp_sized(arch, efi, out, ESP_SECTORS)
+}
+
+/// As [`make_esp`] with `sectors` 512-byte sectors: FAT32 at the usual size,
+/// the variant mformat picks for smaller images.
+fn make_esp_sized(arch: Arch, efi: &Path, out: &Path, sectors: u64) -> Result<(), String> {
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     }
     let _ = std::fs::remove_file(out);
     let f = std::fs::File::create(out).map_err(|e| format!("create {}: {e}", out.display()))?;
-    f.set_len(ESP_SECTORS * 512).map_err(|e| e.to_string())?;
+    f.set_len(sectors * 512).map_err(|e| e.to_string())?;
     drop(f);
     let img = out.to_string_lossy().to_string();
-    run(cmd("mformat").args([
-        "-i",
-        &img,
-        "-F",
-        "-T",
-        &ESP_SECTORS.to_string(),
-        "-v",
-        "ZELQA",
-        "::",
-    ]))?;
+    let count = sectors.to_string();
+    let mut format = vec!["-i", &img, "-T", &count, "-v", "ZELQA"];
+    if sectors == ESP_SECTORS {
+        format.push("-F");
+    }
+    format.push("::");
+    run(cmd("mformat").args(format))?;
     run(cmd("mmd").args(["-i", &img, "::/EFI", "::/EFI/BOOT"]))?;
     let dest = format!("::/EFI/BOOT/{}", arch.boot_file_name());
     run(cmd("mcopy").args(["-i", &img, &efi.to_string_lossy(), &dest]))?;
     Ok(())
+}
+
+/// The EFI system partition inside the ISO image: 16 MiB of FAT16. El Torito
+/// counts it in 512-byte sectors in a 16-bit field, so it must stay below 32 MiB.
+const ISO_ESP_SECTORS: u64 = 32_768;
+const ISO_SECTOR: usize = 2048;
+/// Where the boot catalog, the root directory and the boot image start.
+const ISO_CATALOG_LBA: u32 = 19;
+const ISO_ROOT_LBA: u32 = 22;
+const ISO_IMAGE_LBA: u32 = 23;
+
+/// A number stored little-endian and then big-endian, as ISO 9660 wants it.
+fn both32(out: &mut [u8], value: u32) {
+    out[..4].copy_from_slice(&value.to_le_bytes());
+    out[4..8].copy_from_slice(&value.to_be_bytes());
+}
+
+fn both16(out: &mut [u8], value: u16) {
+    out[..2].copy_from_slice(&value.to_le_bytes());
+    out[2..4].copy_from_slice(&value.to_be_bytes());
+}
+
+/// One directory record; returns its length.
+fn iso_record(out: &mut [u8], name: &[u8], lba: u32, len: u32, directory: bool) -> usize {
+    let size = (33 + name.len()).next_multiple_of(2);
+    out[0] = size as u8;
+    both32(&mut out[2..10], lba);
+    both32(&mut out[10..18], len);
+    out[25] = if directory { 2 } else { 0 };
+    both16(&mut out[28..32], 1);
+    out[32] = name.len() as u8;
+    out[33..33 + name.len()].copy_from_slice(name);
+    size
+}
+
+/// An ISO 9660 image that UEFI firmware boots through El Torito: `esp` is the
+/// FAT system partition, listed as `EFI.IMG` in the root directory.
+pub fn iso_bytes(esp: &[u8]) -> Result<Vec<u8>, String> {
+    let esp_sectors = esp.len() / 512;
+    if esp.is_empty() || !esp.len().is_multiple_of(ISO_SECTOR) || esp_sectors > 0xffff {
+        return Err(format!(
+            "a boot image of {} bytes cannot go on an ISO",
+            esp.len()
+        ));
+    }
+    let total = ISO_IMAGE_LBA as usize + esp.len() / ISO_SECTOR;
+    let mut iso = vec![0u8; total * ISO_SECTOR];
+    let at = |lba: u32| lba as usize * ISO_SECTOR;
+
+    // Primary volume descriptor.
+    let p = &mut iso[at(16)..at(17)];
+    p[0] = 1;
+    p[1..6].copy_from_slice(b"CD001");
+    p[6] = 1;
+    p[8..72].fill(b' ');
+    p[40..45].copy_from_slice(b"ZELQA");
+    both32(&mut p[80..88], total as u32);
+    both16(&mut p[120..124], 1);
+    both16(&mut p[124..128], 1);
+    both16(&mut p[128..132], ISO_SECTOR as u16);
+    both32(&mut p[132..140], 10); // path table size: the root entry only
+    p[140..144].copy_from_slice(&20u32.to_le_bytes());
+    p[148..152].copy_from_slice(&21u32.to_be_bytes());
+    iso_record(
+        &mut p[156..190],
+        &[0],
+        ISO_ROOT_LBA,
+        ISO_SECTOR as u32,
+        true,
+    );
+    p[190..813].fill(b' ');
+    p[881] = 1;
+
+    // Boot record pointing at the El Torito catalog, then the terminator.
+    let b = &mut iso[at(17)..at(18)];
+    b[1..6].copy_from_slice(b"CD001");
+    b[6] = 1;
+    b[7..30].copy_from_slice(b"EL TORITO SPECIFICATION");
+    b[71..75].copy_from_slice(&ISO_CATALOG_LBA.to_le_bytes());
+    let t = &mut iso[at(18)..at(19)];
+    t[0] = 255;
+    t[1..6].copy_from_slice(b"CD001");
+    t[6] = 1;
+
+    // Boot catalog: a validation entry for the EFI platform, then one entry
+    // without emulation.
+    let c = &mut iso[at(ISO_CATALOG_LBA)..at(ISO_CATALOG_LBA) + 64];
+    c[0] = 1;
+    c[1] = 0xef;
+    c[30] = 0x55;
+    c[31] = 0xaa;
+    let sum = c[..32].chunks(2).fold(0u16, |s, w| {
+        s.wrapping_add(u16::from_le_bytes([w[0], w[1]]))
+    });
+    c[28..30].copy_from_slice(&0u16.wrapping_sub(sum).to_le_bytes());
+    c[32] = 0x88;
+    c[38..40].copy_from_slice(&(esp_sectors as u16).to_le_bytes());
+    c[40..44].copy_from_slice(&ISO_IMAGE_LBA.to_le_bytes());
+
+    // Path tables (little- and big-endian) with the root directory.
+    for (lba, big) in [(20u32, false), (21, true)] {
+        let e = &mut iso[at(lba)..at(lba) + 10];
+        e[0] = 1;
+        let (root, parent) = if big {
+            (ISO_ROOT_LBA.to_be_bytes(), 1u16.to_be_bytes())
+        } else {
+            (ISO_ROOT_LBA.to_le_bytes(), 1u16.to_le_bytes())
+        };
+        e[2..6].copy_from_slice(&root);
+        e[6..8].copy_from_slice(&parent);
+    }
+
+    // Root directory: itself, its parent and the boot image.
+    let r = &mut iso[at(ISO_ROOT_LBA)..at(ISO_IMAGE_LBA)];
+    let mut off = iso_record(r, &[0], ISO_ROOT_LBA, ISO_SECTOR as u32, true);
+    off += iso_record(&mut r[off..], &[1], ISO_ROOT_LBA, ISO_SECTOR as u32, true);
+    iso_record(
+        &mut r[off..],
+        b"EFI.IMG;1",
+        ISO_IMAGE_LBA,
+        esp.len() as u32,
+        false,
+    );
+
+    iso[at(ISO_IMAGE_LBA)..].copy_from_slice(esp);
+    Ok(iso)
+}
+
+/// Builds the bootable ISO for `arch` (VirtualBox, VMware Fusion, real DVD drives).
+pub fn make_zelqa_iso(arch: Arch, out: &Path) -> Result<(), String> {
+    let loader = build_efi(arch, LOADER_PACKAGE)?;
+    let kernel = build_kernel(arch)?;
+    let esp = out.with_extension("esp.img");
+    make_esp_sized(arch, &loader, &esp, ISO_ESP_SECTORS)?;
+    let img = esp.to_string_lossy().to_string();
+    run(cmd("mmd").args(["-i", &img, "::/zelqa"]))?;
+    run(cmd("mcopy").args(["-i", &img, &kernel.to_string_lossy(), "::/zelqa/kernel.elf"]))?;
+    let bytes = std::fs::read(&esp).map_err(|e| format!("read {}: {e}", esp.display()))?;
+    std::fs::write(out, iso_bytes(&bytes)?).map_err(|e| format!("write {}: {e}", out.display()))?;
+    std::fs::remove_file(&esp).map_err(|e| e.to_string())
 }
 
 /// Size in bytes of a GPT disk image that wraps an ESP of `esp_bytes` bytes.
@@ -308,6 +451,29 @@ pub fn build_dir(arch: Arch, what: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_iso_carries_the_boot_image_and_a_valid_el_torito_catalog() {
+        let esp: Vec<u8> = (0..8 * 2048).map(|i| (i % 251) as u8).collect();
+        let iso = super::iso_bytes(&esp).unwrap();
+        assert_eq!(&iso[16 * 2048 + 1..16 * 2048 + 6], b"CD001");
+        assert_eq!(
+            &iso[17 * 2048 + 7..17 * 2048 + 30],
+            b"EL TORITO SPECIFICATION"
+        );
+        let catalog = &iso[19 * 2048..19 * 2048 + 64];
+        let sum = catalog[..32].chunks(2).fold(0u16, |s, w| {
+            s.wrapping_add(u16::from_le_bytes([w[0], w[1]]))
+        });
+        assert_eq!(sum, 0, "the validation entry must sum to zero");
+        assert_eq!((catalog[1], catalog[30], catalog[31]), (0xef, 0x55, 0xaa));
+        assert_eq!((catalog[32], catalog[33]), (0x88, 0));
+        assert_eq!(u16::from_le_bytes([catalog[38], catalog[39]]), 32);
+        let lba = u32::from_le_bytes(catalog[40..44].try_into().unwrap()) as usize;
+        assert_eq!(&iso[lba * 2048..], &esp[..]);
+        assert!(super::iso_bytes(&vec![0; 65_536 * 512]).is_err());
+        assert!(super::iso_bytes(&[0; 100]).is_err());
+    }
+
     use super::*;
 
     fn le32(bytes: &[u8], off: usize) -> u32 {

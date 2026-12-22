@@ -2163,3 +2163,11 @@ og peker. Ved vanlig oppstart rører den aldri USB-lagring.
 Svakheter: kjernen ruter bare INTx, og har ingen tidsbegrenset venting. Ruter
 ikke maskinen avbruddet riktig, er musa og tastaturet døde. USB-huber og mus
 uten boot-protokoll støttes ikke. `virtio-input` er ikke gjort om ennå.
+
+## D138 — ISO-bilde for virtuelle maskiner (UI-plan steg E1)
+
+`cargo xtask image` lager `build/zelqa-<arch>.iso` med en egen ISO 9660/El
+Torito-skriver i `xtask` (ingen eksterne verktøy). Oppstartspartisjonen er 16
+MiB FAT, fordi El Torito teller den i et 16-bits felt. For at kjernen skulle få
+plass, fjernes symboltabellene fra de innebygde brukerprogrammene på x86-64
+(ARM64 gjorde det allerede); kjernefila gikk fra 40 MB til 3,3 MB.

@@ -84,7 +84,11 @@ fn build_bin_with_deps(
         .arg(dest_name.trim_end_matches(".elf").replace('-', "_"))
         .arg("--crate-type=bin")
         .arg("-C")
-        .arg("relocation-model=pie");
+        .arg("relocation-model=pie")
+        // The programs are embedded in the kernel: symbol tables would make it
+        // many times larger (the AArch64 link already drops them).
+        .arg("-C")
+        .arg("strip=symbols");
     if target.starts_with("aarch64") {
         // rust-lld refuses the absolute relocations in the sysroot `alloc` for a
         // PIE AArch64 image; GNU ld emits R_AARCH64_RELATIVE for them instead, and

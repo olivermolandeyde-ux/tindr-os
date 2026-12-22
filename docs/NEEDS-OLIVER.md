@@ -13,6 +13,26 @@ til driverne ved vanlig oppstart. De skriver et mønster på disker de kjenner
 igjen, midt i partisjonstabellen. Bygg bildene på nytt før du prøver noe på
 HP-PC-en eller i VMware.
 
+## Prøv skrivebordet i VirtualBox eller VMware Fusion
+
+Jeg har bare startet ISO-en i QEMU. Om den virker i VirtualBox og Fusion, vet
+jeg ikke før du har prøvd.
+
+1. Bygg: `cargo xtask image arm` (Mac med Apple Silicon bruker ARM64, ikke x86).
+   Fila blir `build/zelqa-aarch64.iso`.
+2. Lag en ny virtuell maskin, type «Other / ARM 64-bit», med UEFI, minst 2 GB
+   minne og ISO-en som CD. Ingen harddisk trengs.
+3. Slå på en USB 3-kontroller (xHCI). Uten den virker ikke mus og tastatur.
+4. Start. Du skal se skrivebordet med topplinje og dokk.
+5. Prøv å klikke «Edi» i dokken og skrive æ, ø og å.
+
+Si fra hva du ser. Disse tingene kan svikte utenfor QEMU:
+
+- Skjermen blir stående på oppstartsskjermen: skjermtjenesten fikk ikke bildet.
+- Skrivebordet vises, men mus og tastatur er døde: avbruddet fra
+  USB-kontrolleren rutes ikke, eller maskinen har en USB-hub eller en mus uten
+  «boot-protokoll», som driveren ikke støtter ennå.
+
 ## Avgjort av D67
 1. **Bakgrunnsbildet.** Referansebildet leveres ikke i systemet. Når et
    bakgrunnsbilde trengs, tegnes det av ZELQAs eget merke og tokens.
