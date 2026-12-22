@@ -470,18 +470,242 @@ impl Keyboard {
     }
 }
 
+/// Absolute pointers (tablets, as virtual machines offer them), read from the
+/// device's HID report descriptor (HID 1.11, section 6.2.2).
+pub mod report {
+    /// Full scale of a decoded coordinate.
+    pub const FULL: u16 = 0x7fff;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    struct Axis {
+        bit: u32,
+        size: u32,
+        min: i32,
+        max: i32,
+    }
+
+    /// Where the position and buttons sit in one input report.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Tablet {
+        /// The first byte every such report starts with; 0 when there is none.
+        id: u8,
+        x: Axis,
+        y: Axis,
+        buttons_bit: u32,
+        buttons: u32,
+    }
+
+    #[derive(Clone, Copy, Default)]
+    struct Globals {
+        page: u32,
+        min: i32,
+        max: i32,
+        size: u32,
+        count: u32,
+        id: u8,
+    }
+
+    const USAGES: usize = 16;
+
+    impl Tablet {
+        /// The absolute X/Y pointer a report descriptor describes, if it has one.
+        /// Malformed input gives `None`.
+        pub fn parse(mut bytes: &[u8]) -> Option<Self> {
+            let mut g = Globals::default();
+            // Bits used so far by the input report of each id.
+            let mut used = [0u32; 256];
+            let mut usages = [0u32; USAGES];
+            let mut listed = 0usize;
+            let mut first = 0u32;
+            let (mut x, mut y, mut buttons) = (None, None, None);
+            while let Some((&prefix, rest)) = bytes.split_first() {
+                if prefix == 0xfe {
+                    // A long item: its size byte, a tag byte and the data.
+                    let size = usize::from(*rest.first()?);
+                    bytes = rest.get(size + 2..)?;
+                    continue;
+                }
+                let len = [0usize, 1, 2, 4][usize::from(prefix & 3)];
+                let data = rest.get(..len)?;
+                bytes = &rest[len..];
+                let mut raw = [0u8; 4];
+                raw[..len].copy_from_slice(data);
+                let value = u32::from_le_bytes(raw);
+                let signed = match len {
+                    1 => i32::from(value as u8 as i8),
+                    2 => i32::from(value as u16 as i16),
+                    _ => value as i32,
+                };
+                match prefix & 0xfc {
+                    0x04 => g.page = value,
+                    0x14 => g.min = signed,
+                    // A maximum below the minimum was written unsigned.
+                    0x24 => g.max = if signed < g.min { value as i32 } else { signed },
+                    0x74 => g.size = value,
+                    0x84 => g.id = u8::try_from(value).ok()?,
+                    0x94 => g.count = value,
+                    // Push and pop: no pointer we know of needs them.
+                    0xa4 | 0xb4 => return None,
+                    0x08 => {
+                        if listed < USAGES {
+                            usages[listed] = value;
+                            listed += 1;
+                        }
+                    }
+                    0x18 => first = value,
+                    0x80 => {
+                        if g.size > 32 || g.count > 256 {
+                            return None;
+                        }
+                        let id = usize::from(g.id);
+                        let start = used[id] + if g.id == 0 { 0 } else { 8 };
+                        let constant = value & 1 != 0;
+                        let relative = value & 4 != 0;
+                        if !constant && g.page == 9 && g.size == 1 && first == 1 {
+                            buttons = Some((g.id, start, g.count.min(8)));
+                        }
+                        if !constant && g.page == 1 && !relative && g.size > 0 {
+                            for i in 0..g.count as usize {
+                                let usage = usages[i.min(listed.checked_sub(1)?)];
+                                let axis = Axis {
+                                    bit: start + i as u32 * g.size,
+                                    size: g.size,
+                                    min: g.min,
+                                    max: g.max,
+                                };
+                                match usage {
+                                    0x30 if x.is_none() => x = Some((g.id, axis)),
+                                    0x31 if y.is_none() => y = Some((g.id, axis)),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        used[id] = used[id].checked_add(g.size * g.count)?;
+                        if used[id] > 8 * 1024 {
+                            return None;
+                        }
+                        (listed, first) = (0, 0);
+                    }
+                    // Output, collection, feature and end collection.
+                    0x90 | 0xa0 | 0xb0 | 0xc0 => (listed, first) = (0, 0),
+                    _ => {}
+                }
+            }
+            let ((id, x), (y_id, y)) = (x?, y?);
+            if y_id != id || x.max <= x.min || y.max <= y.min {
+                return None;
+            }
+            let (buttons_bit, buttons) = match buttons {
+                Some((b, bit, count)) if b == id => (bit, count),
+                _ => (0, 0),
+            };
+            Some(Self {
+                id,
+                x,
+                y,
+                buttons_bit,
+                buttons,
+            })
+        }
+
+        /// Position (0 to [`FULL`] on each axis) and buttons of one report;
+        /// `None` for a report that is short or of another kind.
+        pub fn decode(&self, report: &[u8]) -> Option<(u16, u16, u8)> {
+            if self.id != 0 && report.first() != Some(&self.id) {
+                return None;
+            }
+            let bits = |at: u32, size: u32| -> Option<u32> {
+                (0..size).try_fold(0u32, |out, i| {
+                    let bit = at + i;
+                    let byte = *report.get(bit as usize / 8)?;
+                    Some(out | u32::from((byte >> (bit % 8)) & 1) << i)
+                })
+            };
+            let axis = |a: Axis| -> Option<u16> {
+                let mut value = i64::from(bits(a.bit, a.size)?);
+                if a.min < 0 && a.size < 32 && value >= 1 << (a.size - 1) {
+                    value -= 1 << a.size;
+                }
+                let (min, max) = (i64::from(a.min), i64::from(a.max));
+                Some(((value.clamp(min, max) - min) * i64::from(FULL) / (max - min)) as u16)
+            };
+            let buttons = bits(self.buttons_bit, self.buttons)? as u8;
+            Some((axis(self.x)?, axis(self.y)?, buttons))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A tablet written out from the HID item format: three buttons, five
+        /// bits of padding, then X and Y in 16 bits from 0 to 32767.
+        const TABLET: &[u8] = &[
+            0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15, 0x00,
+            0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81, 0x01,
+            0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81,
+            0x02, 0xc0,
+        ];
+
+        #[test]
+        fn a_tablet_report_gives_position_and_buttons() {
+            let t = Tablet::parse(TABLET).expect("tablet");
+            assert_eq!(t.decode(&[0, 0, 0, 0, 0]), Some((0, 0, 0)));
+            assert_eq!(
+                t.decode(&[0b101, 0x34, 0x12, 0xff, 0x7f]),
+                Some((0x1234, 0x7fff, 0b101))
+            );
+            assert_eq!(t.decode(&[0, 0, 0, 0]), None, "short report");
+        }
+
+        #[test]
+        fn a_report_id_is_checked_and_skipped() {
+            let mut bytes = TABLET.to_vec();
+            bytes.splice(6..6, [0x85, 0x02]);
+            let t = Tablet::parse(&bytes).expect("tablet with an id");
+            assert_eq!(t.decode(&[2, 1, 5, 0, 6, 0]), Some((5, 6, 1)));
+            assert_eq!(t.decode(&[3, 1, 5, 0, 6, 0]), None, "another report");
+        }
+
+        #[test]
+        fn relative_mice_and_bad_bytes_are_refused() {
+            let mut relative = TABLET.to_vec();
+            let at = relative.len() - 2;
+            relative[at] = 0x06;
+            assert_eq!(Tablet::parse(&relative), None);
+            for end in 0..TABLET.len() - 1 {
+                assert_eq!(Tablet::parse(&TABLET[..end]), None, "cut at {end}");
+            }
+            // Every single-byte corruption parses or not, without panicking,
+            // and whatever parses decodes without panicking.
+            for at in 0..TABLET.len() {
+                for value in 0..=255u8 {
+                    let mut bytes = TABLET.to_vec();
+                    bytes[at] = value;
+                    if let Some(t) = Tablet::parse(&bytes) {
+                        let _ = t.decode(&[0xff; 16]);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Events input drivers send to the display service, and the pointer they move.
 pub mod event {
     /// Bytes of one encoded event.
     pub const LEN: usize = 8;
     const POINTER: u8 = 1;
     const KEY: u8 = 2;
+    const POSITION: u8 = 3;
 
     /// One thing the user did.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Input {
         /// Relative movement and the buttons held now (bit 0 is the left one).
         Pointer { dx: i16, dy: i16, buttons: u8 },
+        /// A position on the whole screen, 0 to [`crate::report::FULL`], and buttons.
+        Position { x: u16, y: u16, buttons: u8 },
         /// An evdev key code going down or up.
         Key { code: u16, down: bool },
     }
@@ -495,6 +719,12 @@ pub mod event {
                     out[1] = buttons;
                     out[2..4].copy_from_slice(&dx.to_le_bytes());
                     out[4..6].copy_from_slice(&dy.to_le_bytes());
+                }
+                Self::Position { x, y, buttons } => {
+                    out[0] = POSITION;
+                    out[1] = buttons;
+                    out[2..4].copy_from_slice(&x.to_le_bytes());
+                    out[4..6].copy_from_slice(&y.to_le_bytes());
                 }
                 Self::Key { code, down } => {
                     out[0] = KEY;
@@ -512,6 +742,11 @@ pub mod event {
                 POINTER => Some(Self::Pointer {
                     dx: i16::from_le_bytes(word(2)),
                     dy: i16::from_le_bytes(word(4)),
+                    buttons: b[1],
+                }),
+                POSITION => Some(Self::Position {
+                    x: u16::from_le_bytes(word(2)),
+                    y: u16::from_le_bytes(word(4)),
                     buttons: b[1],
                 }),
                 KEY if b[1] <= 1 => Some(Self::Key {
@@ -545,6 +780,18 @@ pub mod event {
             }
         }
 
+        /// Puts the pointer at a tablet position; `true` when the left button has
+        /// just gone down.
+        pub fn place(&mut self, x: u16, y: u16, buttons: u8) -> bool {
+            let scale = |v: u16, side: i32| {
+                let full = i64::from(crate::report::FULL);
+                (i64::from(v).min(full) * i64::from(side - 1) / full) as i32
+            };
+            self.x = scale(x, self.width);
+            self.y = scale(y, self.height);
+            self.apply(0, 0, buttons)
+        }
+
         /// Moves the pointer; `true` when the left button has just gone down.
         pub fn apply(&mut self, dx: i16, dy: i16, buttons: u8) -> bool {
             self.x = (self.x + i32::from(dx)).clamp(0, self.width - 1);
@@ -567,6 +814,11 @@ pub mod event {
                     dx: -155,
                     dy: 364,
                     buttons: 5,
+                },
+                Input::Position {
+                    x: 0x1234,
+                    y: 0x7fff,
+                    buttons: 1,
                 },
                 Input::Key {
                     code: 40,

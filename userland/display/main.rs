@@ -209,6 +209,12 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 }
                 shown_pointer = Some((pointer.x, pointer.y));
             }
+            Some(Input::Position { x, y, buttons }) => {
+                if pointer.place(x, y, buttons) {
+                    changed = desktop.handle_pointer(pointer.x, pointer.y);
+                }
+                shown_pointer = Some((pointer.x, pointer.y));
+            }
             Some(Input::Key { code, down }) => {
                 let kind = if down {
                     EventKind::Press

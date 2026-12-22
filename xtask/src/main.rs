@@ -1205,6 +1205,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // The same with the absolute pointer VirtualBox offers instead of a mouse.
+        name: "desktop-tablet",
+        payload: Payload::SystemImage {
+            expect: "xhci: input ready",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // The ISO for VirtualBox and VMware Fusion boots to the desktop.
         name: "iso-boot",
         payload: Payload::SystemImage {
@@ -2153,12 +2165,13 @@ fn launch_for(
         extra_args.push("-device".to_string());
         extra_args.push("virtio-gpu-pci".to_string());
     }
-    if t.name == "desktop-input" {
-        for device in [
-            "qemu-xhci,id=xhci",
-            "usb-kbd,bus=xhci.0",
-            "usb-mouse,bus=xhci.0",
-        ] {
+    if t.name == "desktop-input" || t.name == "desktop-tablet" {
+        let pointer = if t.name == "desktop-tablet" {
+            "usb-tablet,bus=xhci.0"
+        } else {
+            "usb-mouse,bus=xhci.0"
+        };
+        for device in ["qemu-xhci,id=xhci", "usb-kbd,bus=xhci.0", pointer] {
             extra_args.push("-device".to_string());
             extra_args.push(device.to_string());
         }
@@ -2338,7 +2351,7 @@ static STRICT_ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// must show exactly the boot screen.
 fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
-        _ if t.name == "desktop-input" => "desktop-wallpaper",
+        _ if t.name == "desktop-input" || t.name == "desktop-tablet" => "desktop-wallpaper",
         _ if t.name == "display-restart" => "desktop-empty",
         // A normal boot ends on the desktop, drawn by the display service.
         Payload::SystemImage { .. } => "desktop-empty",

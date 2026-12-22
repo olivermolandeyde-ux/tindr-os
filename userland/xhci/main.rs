@@ -12,6 +12,7 @@
 #![no_main]
 
 use zelqa_input::event::Input;
+use zelqa_input::report::Tablet;
 
 /// Serial bus controller, USB, xHCI: any vendor's.
 const XHCI_CLASS: (u8, u8, u8) = (0x0c, 0x03, 0x30);
@@ -65,6 +66,7 @@ const DCI_EP1_IN: u32 = 3;
 enum HidKind {
     Keyboard,
     Mouse,
+    Tablet(Tablet),
 }
 
 fn rd32(a: u64) -> u32 {
@@ -994,6 +996,10 @@ fn setup_device(ctl: &mut Controller, dev: &mut Device) -> Result<Option<DeviceK
     let mut interface = 0u8;
     let mut pending: Option<HidKind> = None;
     let mut found_hid: Option<(HidKind, u8, u8, u16, u8)> = None;
+    // The first other HID interface that could be a tablet:
+    // (interface, report descriptor length, max packet, interval).
+    let mut tablet: Option<(u8, u16, u16, u8)> = None;
+    let mut other_hid: Option<(u8, u16)> = None;
     let mut storage_interface = false;
     let mut bulk_in: Option<(u32, u16)> = None;
     let mut bulk_out: Option<(u32, u16)> = None;
@@ -1023,7 +1029,14 @@ fn setup_device(ctl: &mut Controller, dev: &mut Device) -> Result<Option<DeviceK
                 } else {
                     None
                 };
+                other_hid = (class == 3 && pending.is_none()).then_some((interface, 0));
                 storage_interface = class == 8 && subclass == 6 && protocol == 0x50;
+            }
+            // The HID descriptor gives the length of the report descriptor.
+            0x21 if len >= 9 => {
+                if let Some((_, length)) = other_hid.as_mut() {
+                    *length = u16::from_le_bytes([dma_rd8(at + 7), dma_rd8(at + 8)]);
+                }
             }
             5 if len >= 7 => {
                 let addr = dma_rd8(at + 2);
@@ -1037,6 +1050,15 @@ fn setup_device(ctl: &mut Controller, dev: &mut Device) -> Result<Option<DeviceK
                         }
                         found_hid = Some((kind, interface, addr, maxp, interval));
                     }
+                }
+                if let Some((number, length)) = other_hid
+                    && addr == 0x81
+                    && attrs & 3 == 3
+                    && tablet.is_none()
+                    && (1..=1024).contains(&length)
+                    && (1..=64).contains(&maxp)
+                {
+                    tablet = Some((number, length, maxp, dma_rd8(at + 6)));
                 }
                 if storage_interface && attrs & 3 == 2 {
                     let ep = u32::from(addr & 0x0f);
@@ -1066,6 +1088,34 @@ fn setup_device(ctl: &mut Controller, dev: &mut Device) -> Result<Option<DeviceK
         return Ok(Some(DeviceKind::Hid(Hid {
             slot: dev.slot,
             kind,
+            ring,
+            data: Dma {
+                va: dev.data.va,
+                pa: dev.data.pa,
+            },
+            max_packet,
+        })));
+    }
+    if let Some((interface, length, max_packet, interval)) = tablet {
+        if config_value == 0 {
+            return Err("USB configuration has no configuration value");
+        }
+        ctl.control_transfer(dev, 0x00, 0x09, u16::from(config_value), 0, 0)?;
+        // GET_DESCRIPTOR (report) is asked of the interface.
+        ctl.control_transfer(dev, 0x81, 0x06, 0x2200, u16::from(interface), length)?;
+        let mut bytes = [0u8; 1024];
+        let bytes = &mut bytes[..usize::from(length)];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = dma_rd8(dev.data.va + i as u64);
+        }
+        let Some(layout) = Tablet::parse(bytes) else {
+            return Ok(None);
+        };
+        let ring = Ring::new()?;
+        ctl.configure_hid_endpoint(dev, &ring, max_packet, interval)?;
+        return Ok(Some(DeviceKind::Hid(Hid {
+            slot: dev.slot,
+            kind: HidKind::Tablet(layout),
             ring,
             data: Dma {
                 va: dev.data.va,
@@ -1164,12 +1214,16 @@ fn serve(
     ctl: &mut Controller,
     mut keyboard: Option<Hid>,
     mut mouse: Option<Hid>,
+    mut tablet: Option<Hid>,
 ) -> Result<(), &'static str> {
     if let Some(k) = keyboard.as_mut() {
         k.post(ctl)?;
     }
     if let Some(m) = mouse.as_mut() {
         m.post(ctl)?;
+    }
+    if let Some(t) = tablet.as_mut() {
+        t.post(ctl)?;
     }
     zelqa_rt::say("xhci: input ready\n");
     let mut sink = Sink(0);
@@ -1231,6 +1285,22 @@ fn serve(
                 let dy = i16::from(dma_rd8(m.data.va + 2) as i8);
                 m.post(ctl)?;
                 sink.send(Input::Pointer { dx, dy, buttons });
+            } else if let Some(t) = tablet.as_mut().filter(|t| t.slot == slot) {
+                if !ok {
+                    tablet = None;
+                    continue;
+                }
+                let mut report = [0u8; 64];
+                let report = &mut report[..usize::from(t.max_packet)];
+                for (i, b) in report.iter_mut().enumerate() {
+                    *b = dma_rd8(t.data.va + i as u64);
+                }
+                t.post(ctl)?;
+                if let HidKind::Tablet(layout) = t.kind
+                    && let Some((x, y, buttons)) = layout.decode(report)
+                {
+                    sink.send(Input::Position { x, y, buttons });
+                }
             }
         }
         let _ = zelqa_rt::recv(ctl.irq, &mut wake);
@@ -1274,6 +1344,7 @@ fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
     let mut keyboard: Option<Hid> = None;
     let mut mouse: Option<Hid> = None;
     let mut storage: Option<Storage> = None;
+    let mut tablet: Option<Hid> = None;
     for i in 0..count {
         let slot = if i == 0 {
             first_slot
@@ -1302,6 +1373,7 @@ fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
             Some(DeviceKind::Hid(hid)) => match hid.kind {
                 HidKind::Keyboard if keyboard.is_none() => keyboard = Some(hid),
                 HidKind::Mouse if mouse.is_none() => mouse = Some(hid),
+                HidKind::Tablet(_) if tablet.is_none() => tablet = Some(hid),
                 _ => {}
             },
             Some(DeviceKind::Storage(store)) if storage.is_none() => storage = Some(store),
@@ -1310,11 +1382,11 @@ fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
     }
     if normal {
         // Never the storage check here: it writes to the stick.
-        if keyboard.is_none() && mouse.is_none() {
+        if keyboard.is_none() && mouse.is_none() && tablet.is_none() {
             zelqa_rt::say("xhci: no keyboard or mouse\n");
             sleep_forever();
         }
-        return serve(&mut ctl, keyboard, mouse);
+        return serve(&mut ctl, keyboard, mouse, tablet);
     }
     if let Some(mut store) = storage {
         store.validate(&mut ctl)?;

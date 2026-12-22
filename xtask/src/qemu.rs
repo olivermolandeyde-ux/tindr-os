@@ -166,7 +166,8 @@ fn wait_screen(sock: &Path, png: &Path, golden: &Golden) -> Result<(i32, i32), S
 /// `desktop-input`: once the empty desktop is up, moves the mouse to the
 /// editor's dock button, clicks it and types a, ø and æ. Then opens Settings from
 /// the dock and clicks the background row; the caller checks the new wallpaper.
-fn drive_desktop(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
+/// With `tablet` the pointer is placed by absolute position, as a USB tablet reports it.
+fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Result<(), String> {
     let empty = Golden {
         path: golden.path.with_file_name("desktop-empty.png"),
         ..golden.clone()
@@ -189,14 +190,22 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String>
     // The guest's pointer starts in the middle of the screen.
     let mut at = (width / 2, height / 2);
     let mut click = |q: &mut crate::qmp::Qmp, (x, y): (i32, i32)| -> Result<(), String> {
-        send(
-            q,
+        let movement = if tablet {
+            // Rounded up, so the guest's scaling lands on the same pixel.
+            let scale = |v: i32, side: i32| (v * 0x7fff + side - 2) / (side - 1);
+            format!(
+                r#"{{"type":"abs","data":{{"axis":"x","value":{}}}}},{{"type":"abs","data":{{"axis":"y","value":{}}}}}"#,
+                scale(x, width),
+                scale(y, height)
+            )
+        } else {
             format!(
                 r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
                 x - at.0,
                 y - at.1
-            ),
-        )?;
+            )
+        };
+        send(q, movement)?;
         at = (x, y);
         std::thread::sleep(Duration::from_secs(1));
         for down in [true, false] {
@@ -255,9 +264,9 @@ pub fn run_test(
     let mut capture = |passed: bool| -> Result<(), String> {
         match (passed, screen_out, &launch.qmp) {
             (true, Some(png), Some(sock)) => {
-                if name == "desktop-input" {
+                if name == "desktop-input" || name == "desktop-tablet" {
                     let golden = golden.ok_or("desktop-input needs a golden")?;
-                    drive_desktop(sock, png, golden)?;
+                    drive_desktop(sock, png, golden, name == "desktop-tablet")?;
                     // Blessing comes from the host render, never from here.
                     return wait_screen(sock, png, golden).map(|_| ());
                 }
