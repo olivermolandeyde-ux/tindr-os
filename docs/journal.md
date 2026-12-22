@@ -2082,3 +2082,15 @@
   `milestone-11` pushet. Runde 3 bekreftet dok-fiksene og at ingen kode er endret
   siden `fb5880e`; siste skrivefeil (CSS 4 -> CSS 5) rettet før tagg. Neste:
   M22 ZELQA 1.0.
+
+## 2026-12-22 Minnefeil i delt minne rettet (side-økt, gren `claude/ui-grunnmur`)
+- `sys_mem_map` telte ingen referanse, så `release` frigjorde sider som fortsatt
+  var mappet. Ny test `mem-life` feilet før rettingen (`mlife-bad`) og er grønn
+  etter. Rettet som beskrevet i D131, sammen med beslektede funn for
+  enhetsvinduer, DMA, refusjon til gjenbrukt oppgaveplass og `SYS_TTY_READ`.
+- `assets/wav/zelqa-demo.wav` manglet i repoet (`.gitignore` utelot `*.wav`),
+  så `xtask` kompilerte ikke fra en fersk klone. Unntak lagt inn for denne ene
+  syntetiske fila.
+- Kjent, ikke rettet: et Gate-objekt som frigjøres med meldinger i køen, slipper
+  ikke referansene til håndtakene i dem (lekkasje, ikke bruk etter frigivelse).
+- Plan for skrivebordet skrevet: `docs/ui-plan.md`.

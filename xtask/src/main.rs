@@ -1136,6 +1136,17 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        name: "mem-life",
+        payload: Payload::Zelqa {
+            cmdline: "test=mem-life",
+        },
+        base_timeout_secs: 30,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "xfer",
         payload: Payload::Zelqa {
             cmdline: "test=xfer",

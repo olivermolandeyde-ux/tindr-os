@@ -28,24 +28,26 @@ use zelqa_sched::{
     ERR_NOT_FOUND, ERR_TOO_BIG, ERR_UNKNOWN, EVENT_EXIT, EVENT_KILL, KILL_PAGE_FAULT,
     KILL_UNDEFINED, OP_AS, OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B, OP_COPY,
     OP_COPY_B, OP_DENIED, OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD, OP_KEEP_BUSY,
-    OP_KEEP_DENY, OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_PING, OP_PONG, OP_WAKE,
-    OP_XFER_A, OP_XFER_B, SYS_APP_LIST, SYS_APP_START, SYS_APP_STOP, SYS_APP_UNINSTALL, SYS_CALL,
-    SYS_CLOSE, SYS_CMDLINE, SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN,
-    SYS_DMA_ALLOC, SYS_FILE_PICK, SYS_FILE_READ, SYS_FILE_REVOKE, SYS_FILE_WRITE, SYS_FS_CLOSE,
-    SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH, SYS_FS_REMOVE,
-    SYS_FS_RENAME, SYS_FS_SEEK, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE,
-    SYS_HEAP_GROW, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_NET_INFO,
-    SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ,
-    SYS_PIPE_WRITE, SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND,
-    SYS_SOCK_BIND, SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV,
-    SYS_SOCK_SEND, SYS_SPAWN, SYS_SPAWN_CMD, SYS_SYSTEM_SET, SYS_TIME, SYS_TTY_READ,
-    TASK_EVENT_BYTES, TaskEvent,
+    OP_KEEP_DENY, OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_MLIFE_A, OP_MLIFE_B,
+    OP_PING, OP_PONG, OP_WAKE, OP_XFER_A, OP_XFER_B, SYS_APP_LIST, SYS_APP_START, SYS_APP_STOP,
+    SYS_APP_UNINSTALL, SYS_CALL, SYS_CLOSE, SYS_CMDLINE, SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST,
+    SYS_DEV_MMIO, SYS_DEV_OPEN, SYS_DMA_ALLOC, SYS_FILE_PICK, SYS_FILE_READ, SYS_FILE_REVOKE,
+    SYS_FILE_WRITE, SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ,
+    SYS_FS_READPATH, SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_SEEK, SYS_FS_STAT, SYS_FS_WRITE,
+    SYS_FS_WRITEPATH, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST, SYS_INITRD_READ,
+    SYS_MEM_CREATE, SYS_MEM_MAP, SYS_NET_INFO, SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX,
+    SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_RANDOM, SYS_RECV,
+    SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SOCK_BIND, SYS_SOCK_CLOSE,
+    SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN,
+    SYS_SPAWN_CMD, SYS_SYSTEM_SET, SYS_TIME, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
 };
 
 const MAX_TASKS: usize = 8;
 const MAX_GATES: usize = 16;
 const MAX_MEM: usize = 8;
 const MAX_MEM_PAGES: usize = 4;
+/// Live shared-memory mappings one Task may hold.
+const MAX_SHM_MAPS: usize = 16;
 /// The user ELF must fit under the fixed test mappings.
 const ELF_MAX: u64 = 0x8_0000;
 const AS_VA: u64 = USER_BASE + 0x10_0000;
@@ -122,6 +124,15 @@ struct KMem {
     pages: u8,
 }
 
+/// One mapping of a shared object into a Task. It holds a reference, so the
+/// pages stay allocated until the mapping is gone.
+#[derive(Clone, Copy)]
+struct ShmMap {
+    va: u64,
+    mem: u32,
+    pages: u8,
+}
+
 struct Task {
     live: bool,
     space: usize,
@@ -144,6 +155,8 @@ struct Task {
     /// Command line copied from the parent shell (M9 T4).
     cmdline: [u8; CMD_MAX],
     cmdline_len: u16,
+    /// Shared-memory mappings made by `SYS_MEM_MAP`.
+    shm: Vec<ShmMap>,
     /// User pages mapped into this Task as (virtual address, physical frame).
     /// A zero frame means the page is owned elsewhere (shared memory).
     frames: Vec<(u64, u64)>,
@@ -218,6 +231,9 @@ struct Score {
     life_ok: bool,
     fp_ok: u32,
     mem_ok: bool,
+    mlife_a: bool,
+    mlife_b: bool,
+    mlife_frames: u64,
     map_denied_ok: bool,
     xfer_a: bool,
     xfer_b: bool,
@@ -336,6 +352,7 @@ enum Phase {
     Rights,
     Bench,
     Mem,
+    MemLife,
     Xfer,
     Fp,
     Guard,
@@ -450,7 +467,7 @@ const ASLR_EMPTY: AslrSample = AslrSample {
     heap_base: 0,
 };
 
-/// Every marker the app test must print (bits 0..=39).
+/// Every marker the app test must print (bits 0..=40).
 const APP_MARKERS: &[(&str, u32)] = &[
     ("app-list-ok", 0),
     ("app-unsigned-denied-ok", 1),
@@ -492,8 +509,9 @@ const APP_MARKERS: &[(&str, u32)] = &[
     ("app-trusted-no-pick-ok", 37),
     ("app-trusted-ok", 38),
     ("app-reuse-grant-ok", 39),
+    ("app-tty-denied-ok", 40),
 ];
-const APP_ALL: u64 = (1u64 << 40) - 1;
+const APP_ALL: u64 = (1u64 << 41) - 1;
 
 fn app_marker(line: &str) -> Option<u64> {
     for &(name, bit) in APP_MARKERS {
@@ -552,6 +570,7 @@ impl World {
             pending_files: Vec::new(),
             cmdline: [0; CMD_MAX],
             cmdline_len: 0,
+            shm: Vec::new(),
             frames: Vec::new(),
         };
         const GATE: KGate = KGate {
@@ -606,6 +625,9 @@ impl World {
                 life_ok: false,
                 fp_ok: 0,
                 mem_ok: false,
+                mlife_a: false,
+                mlife_b: false,
+                mlife_frames: 0,
                 map_denied_ok: false,
                 xfer_a: false,
                 xfer_b: false,
@@ -795,6 +817,7 @@ fn create_task(world: &mut World) -> Result<u32, &'static str> {
         pending_files: Vec::new(),
         cmdline: [0; CMD_MAX],
         cmdline_len: 0,
+        shm: Vec::new(),
         frames: Vec::new(),
     };
     Ok(id as u32)
@@ -1045,6 +1068,15 @@ fn release(world: &mut World, kind: ObjectKind, id: u32) {
         }
         // Closing the last device handle drops ownership and the IRQ binding.
         ObjectKind::Device => {
+            if let Some(owner) = devices::owner(id as usize)
+                && let Some(space) = world
+                    .tasks
+                    .get(owner as usize)
+                    .filter(|t| t.live)
+                    .map(|t| t.space)
+            {
+                devices::unmap_windows(owner, space, id as usize);
+            }
             if let Some(gate) = devices::release_device(id as usize) {
                 release(world, ObjectKind::Gate, gate);
             }
@@ -1313,6 +1345,28 @@ pub fn setup_mem() -> Result<[Born; 3], &'static str> {
         born(writer, ew, sw, OP_MEMW, hw, 0, "memw"),
         born(reader, er, sr, OP_MEMR, hr, 0, "memr"),
         born(denied, ed, sd, OP_MAPDENY, hd, 0, "nomap"),
+    ])
+}
+
+/// Two Tasks exercise the lifetime of shared mappings (`test=mem-life`).
+pub fn setup_mem_life() -> Result<[Born; 2], &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::MemLife;
+    w.score.mlife_frames = crate::memory::raw_frames();
+    let a = create_task(&mut w)?;
+    let b = create_task(&mut w)?;
+    let gate = alloc_gate(&mut w)?;
+    let obj = ObjectId {
+        kind: ObjectKind::Gate,
+        id: gate,
+    };
+    let ha = mint(&mut w, a, obj, SEND)?;
+    let hb = mint(&mut w, b, obj, RECV)?;
+    let (ea, sa) = prepare(&mut w, a)?;
+    let (eb, sb) = prepare(&mut w, b)?;
+    Ok([
+        born(a, ea, sa, OP_MLIFE_A, ha, 0, "mlife-a"),
+        born(b, eb, sb, OP_MLIFE_B, hb, 0, "mlife-b"),
     ])
 }
 
@@ -1788,6 +1842,7 @@ pub fn prove_failures() -> Result<(), &'static str> {
     }
     prove_reused_call_slot()?;
     prove_failed_reply_is_released()?;
+    prove_no_stale_refund()?;
     let (task, mem) = {
         let mut w = IPC.lock();
         let task = create_task(&mut w)?;
@@ -1840,6 +1895,40 @@ pub fn prove_failures() -> Result<(), &'static str> {
     if !w.tasks[task as usize].ledger.names(object) {
         return Err("a failed send did not restore the capability to the sender");
     }
+    Ok(())
+}
+
+/// An object that outlives its creator must not be refunded to the Task that
+/// later takes the creator's slot.
+fn prove_no_stale_refund() -> Result<(), &'static str> {
+    let mut w = IPC.lock();
+    let first = create_task(&mut w)?;
+    let holder = create_task(&mut w)?;
+    let made = sys_mem_create(&mut w, first, 1);
+    let (object, _) = w.tasks[first as usize]
+        .ledger
+        .lookup(Handle::from_raw(made), rights(MAP))
+        .map_err(|_| "could not create the shared object")?;
+    let held = mint(&mut w, holder, object, MAP | READ)?;
+    drop(w);
+    on_task_end(first, EVENT_EXIT, 0, 0, 0, 0);
+    let mut w = IPC.lock();
+    let next = create_task(&mut w)?;
+    if next != first {
+        return Err("the ended Task's slot was not reused");
+    }
+    if sys_mem_create(&mut w, next, 1) >= ERR_TOO_BIG {
+        return Err("could not create the second object");
+    }
+    if sys_close(&mut w, holder, held) != 0 {
+        return Err("could not close the last handle");
+    }
+    if w.tasks[next as usize].ledger.memory_bytes() != PAGE_4K {
+        return Err("an old object was refunded to the new Task in its slot");
+    }
+    drop(w);
+    on_task_end(next, EVENT_EXIT, 0, 0, 0, 0);
+    on_task_end(holder, EVENT_EXIT, 0, 0, 0, 0);
     Ok(())
 }
 
@@ -2481,9 +2570,11 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
             .iter()
             .filter(|object| object.kind == ObjectKind::File)
             .count() as u32;
+        unmap_shared(&mut w, task);
         for object in held {
             release(&mut w, object.kind, object.id);
         }
+        forget_charges(&mut w, task);
         if w.score.phase == Phase::AppTest {
             w.score.app_files_released += files_closed;
         }
@@ -2750,6 +2841,19 @@ pub fn observe_write(text: &str) {
         "life-ok" => w.score.life_ok = true,
         "fp-ok" => w.score.fp_ok += 1,
         "mem-ok" => w.score.mem_ok = true,
+        "mlife-a-ok" => w.score.mlife_a = true,
+        "mlife-b-ok" => w.score.mlife_b = true,
+        "mlife-bad" => w.score.bad = true,
+        // The next frame allocation is aimed at the shared page the writing Task
+        // has mapped at `MEM_VA`: a page freed too early is handed out again at
+        // once, and the program sees the aliasing.
+        "mlife-seek" if w.score.phase == Phase::MemLife => {
+            let space = paging::current_space_id() as usize;
+            let sought = paging::space_phys(space, MEM_VA).is_some_and(crate::memory::seek_frames);
+            if !sought {
+                w.score.bad = true;
+            }
+        }
         "map-denied-ok" => w.score.map_denied_ok = true,
         "xfer-a-ok" => w.score.xfer_a = true,
         "xfer-b-ok" => w.score.xfer_b = true,
@@ -2946,6 +3050,15 @@ pub fn poll() -> Option<bool> {
                 && w.score.bench_median_ns < BENCH_MAX_NS
         }
         Phase::Mem => w.score.mem_ok && w.score.map_denied_ok,
+        // Both Tasks must be gone, every object freed and every frame back.
+        Phase::MemLife => {
+            w.score.mlife_a
+                && w.score.mlife_b
+                && w.tasks.iter().all(|t| !t.live)
+                && w.dead_spaces.is_empty()
+                && w.mems.iter().all(|m| !m.live)
+                && crate::memory::raw_frames() == w.score.mlife_frames
+        }
         Phase::Xfer => w.score.xfer_a && w.score.xfer_b,
         // Each Weave yields while the other holds a different pattern, so a missing
         // save/restore fails the value check. The save path is the same one a timer
@@ -3485,6 +3598,7 @@ fn dispatch(
                 | SYS_APP_UNINSTALL
                 | SYS_DMA_ALLOC
                 | SYS_SYSTEM_SET
+                | SYS_TTY_READ
         );
         if blocked {
             note_denied(world);
@@ -3907,6 +4021,9 @@ fn sys_mem_map(world: &mut World, task: u32, handle: u64, va: u64) -> u64 {
     } else {
         Flags::USER_RO
     };
+    if world.tasks[task as usize].shm.len() >= MAX_SHM_MAPS {
+        return ERR_NOMEM;
+    }
     let pages = mem.pages;
     let mut frames = [0u64; MAX_MEM_PAGES];
     frames[..pages as usize].copy_from_slice(&mem.frames[..pages as usize]);
@@ -3921,7 +4038,37 @@ fn sys_mem_map(world: &mut World, task: u32, handle: u64, va: u64) -> u64 {
             return ERR_FAULT;
         }
     }
+    retain(world, ObjectKind::Memory, object.id);
+    world.tasks[task as usize].shm.push(ShmMap {
+        va,
+        mem: object.id,
+        pages,
+    });
     0
+}
+
+/// Removes every shared mapping of an ending Task, then drops the references
+/// the mappings held. The order matters: a page may only be freed once no
+/// translation points at it.
+fn unmap_shared(world: &mut World, task: u32) {
+    let space = world.tasks[task as usize].space;
+    for map in core::mem::take(&mut world.tasks[task as usize].shm) {
+        for i in 0..u64::from(map.pages) {
+            let _ = paging::unmap_user_page(space, map.va + i * PAGE_4K);
+        }
+        release(world, ObjectKind::Memory, map.mem);
+    }
+}
+
+/// Objects charged to an ended Task must not later be refunded to whichever
+/// Task reuses its slot.
+fn forget_charges(world: &mut World, task: u32) {
+    for g in world.gates.iter_mut().filter(|g| g.owner == task) {
+        g.charged = false;
+    }
+    for m in world.mems.iter_mut().filter(|m| m.owner == task) {
+        m.charged = false;
+    }
 }
 
 /// Sequence number carried by device interrupt events.
@@ -5271,6 +5418,42 @@ pub fn test_devices() -> Result<(), &'static str> {
             return Err("the IRQ gate was not released");
         }
     }
+    // Closing the handle takes the register window away and stops DMA.
+    let (task, space) = {
+        let mut w = IPC.lock();
+        let task = create_task(&mut w)?;
+        (task, w.tasks[task as usize].space)
+    };
+    let handle = {
+        let mut w = IPC.lock();
+        let handle = sys_dev_open(&mut w, task, idx as u64, vendor.into(), device.into());
+        if handle >= ERR_TOO_BIG {
+            return Err("the device could not be opened for the close test");
+        }
+        handle
+    };
+    let bar = (0..devices::MAX_BARS)
+        .find_map(|bar| devices::map_bar(task, space, idx, bar).ok())
+        .ok_or("no BAR to map for the close test")?;
+    if !paging::space_mapped(space, bar) || !devices::bus_master_enabled(idx) {
+        return Err("an open device had no window or no bus mastering");
+    }
+    if sys_close(&mut IPC.lock(), task, handle) != 0 {
+        return Err("closing the device handle failed");
+    }
+    if paging::space_mapped(space, bar) {
+        return Err("a closed device handle left its registers mapped");
+    }
+    if devices::bus_master_enabled(idx) {
+        return Err("a closed device could still do DMA");
+    }
+    // The same for a driver that dies with the handle open.
+    devices::open(task, idx, vendor, device).map_err(|_| "reopen failed")?;
+    let _ = devices::cleanup_task(task, space);
+    if devices::bus_master_enabled(idx) {
+        return Err("an ended driver's device could still do DMA");
+    }
+    on_task_end(task, EVENT_EXIT, 0, 0, 0, 0);
     crate::kprintln!(
         "devices: {n} functions, virtio {vendor:04x}:{device:04x}, BAR, DMA and IRQ gates work"
     );

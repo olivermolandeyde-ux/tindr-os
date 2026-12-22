@@ -20,7 +20,7 @@ use zelqa_rt::{
     ERR_AGAIN, ERR_BAD_HANDLE, ERR_DENIED, ERR_NOT_FOUND, SYS_FS_OPEN, SYS_FS_READPATH,
     SYS_FS_STAT, SYS_FS_WRITEPATH, SYS_REG_LOOKUP, SYS_REG_REGISTER, app_list, app_start, app_stop,
     close, dev_list, dev_open, exit_now, file_pick_collect, file_pick_grant, file_read, file_revoke,
-    file_write, gate_create, recv, say, sock_open, spawn, syscall, yield_now,
+    file_write, gate_create, recv, say, sock_open, spawn, syscall, tty_read, yield_now,
 };
 use zelqa_sched::{EVENT_EXIT, KILL_NONE, TASK_EVENT_BYTES};
 
@@ -238,6 +238,8 @@ fn limited() {
         "app-pick-denied-ok",
     );
     check(reg_lookup("echo") == ERR_DENIED, "app-lookup-denied-ok");
+    // Console input belongs to the shell; a sandboxed app must not read it.
+    check(tty_read(&mut [0u8; 8]) == ERR_DENIED, "app-tty-denied-ok");
     let gate = gate_create();
     if is_err(gate) {
         fail();

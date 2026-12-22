@@ -14,6 +14,8 @@
 *.aac
 *.ogg
 *.opus
+# Synthetic test tone built by assets/wav/build.py, needed to compile xtask.
+!assets/wav/zelqa-demo.wav
 voice/
 
 # ZELQA TTS Mac build artifacts

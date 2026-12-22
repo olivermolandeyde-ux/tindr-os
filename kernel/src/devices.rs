@@ -89,6 +89,8 @@ const EMPTY_DEV: Dev = Dev {
 #[derive(Clone, Copy, Debug)]
 struct Map {
     live: bool,
+    /// Device index of an MMIO window; unused for DMA.
+    device: u32,
     va: u64,
     size: u64,
     /// Physical base of a DMA allocation, or 0 for an MMIO window.
@@ -98,6 +100,7 @@ struct Map {
 
 const EMPTY_MAP: Map = Map {
     live: false,
+    device: 0,
     va: 0,
     size: 0,
     dma_pa: 0,
@@ -357,6 +360,50 @@ pub fn open(task: u32, index: usize, vendor: u16, device: u16) -> Result<u32, u6
     Ok(index as u32)
 }
 
+/// The Task that owns device `index`, if any.
+pub fn owner(index: usize) -> Option<u32> {
+    DEV.lock().devs.get(index).filter(|d| d.live)?.owner
+}
+
+/// Stops the device from starting memory transactions of its own. Must happen
+/// before the DMA frames its driver allocated can be reused.
+fn disable_bus_master(cfg: u64) {
+    let cmd = cfg_read32(cfg + 0x04) & 0xffff;
+    cfg_write32(cfg + 0x04, cmd & !(1 << 2));
+}
+
+/// Whether device `index` may currently do DMA.
+pub fn bus_master_enabled(index: usize) -> bool {
+    let cfg = match DEV.lock().devs.get(index).filter(|d| d.live) {
+        Some(d) => d.cfg,
+        None => return false,
+    };
+    cfg_read32(cfg + 0x04) & (1 << 2) != 0
+}
+
+/// Removes the MMIO windows `task` has into device `index`, so a Task that
+/// closed its handle cannot keep driving a device another Task may open next.
+pub fn unmap_windows(task: u32, space: usize, index: usize) {
+    let mut gone = [EMPTY_MAP; MAX_TASK_MAPS];
+    {
+        let mut st = DEV.lock();
+        let Some(ta) = st.allocs.get_mut(task as usize) else {
+            return;
+        };
+        for (slot, out) in ta.maps.iter_mut().zip(gone.iter_mut()) {
+            if slot.live && slot.dma_pa == 0 && slot.device == index as u32 {
+                *out = *slot;
+                *slot = EMPTY_MAP;
+            }
+        }
+    }
+    for m in gone.iter().filter(|m| m.live) {
+        for i in 0..(m.size / PAGE_4K) {
+            let _ = paging::unmap_user_page(space, m.va + i * PAGE_4K);
+        }
+    }
+}
+
 /// Drops ownership and the IRQ binding of device `index` when its last handle
 /// is closed. Returns the bound Gate object id so the caller can release it.
 pub fn release_device(index: usize) -> Option<u32> {
@@ -367,7 +414,11 @@ pub fn release_device(index: usize) -> Option<u32> {
     }
     d.owner = None;
     d.irq_line = None;
-    d.irq_gate.take()
+    let gate = d.irq_gate.take();
+    let cfg = d.cfg;
+    drop(st);
+    disable_bus_master(cfg);
+    gate
 }
 
 /// Maps BAR `bar` of device `index` into `space` for `task`. Returns the
@@ -426,6 +477,7 @@ pub fn map_bar(task: u32, space: usize, index: usize, bar: usize) -> Result<u64,
     if let Some(ta) = st.allocs.get_mut(task as usize) {
         ta.maps[slot] = Map {
             live: true,
+            device: index as u32,
             va,
             size,
             dma_pa: 0,
@@ -474,6 +526,7 @@ pub fn alloc_dma(task: u32, space: usize, pages: u64) -> Result<(u64, u64), u64>
     if let Some(ta) = st.allocs.get_mut(task as usize) {
         ta.maps[slot] = Map {
             live: true,
+            device: 0,
             va,
             size: bytes,
             dma_pa: pa,
@@ -631,6 +684,7 @@ pub fn cleanup_task(task: u32, space: usize) -> Cleanup {
         let n = st.count;
         for d in st.devs.iter_mut().take(n) {
             if d.live && d.owner == Some(task) {
+                disable_bus_master(d.cfg);
                 d.owner = None;
                 d.irq_line = None;
                 if let Some(g) = d.irq_gate.take()

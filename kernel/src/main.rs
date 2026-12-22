@@ -332,6 +332,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("kguard") => report("kguard", weave::test_kguard()),
         Some("ipc-bench") => report("ipc-bench", weave::test_ipc_bench()),
         Some("mem") => report("mem", weave::test_mem()),
+        Some("mem-life") => report("mem-life", weave::test_mem_life()),
         Some("xfer") => report("xfer", weave::test_xfer()),
         Some("posix") => report("posix", weave::test_posix()),
         Some("sdk-app") => report("sdk-app", weave::test_sdk_app()),

@@ -23,6 +23,10 @@ Du spør aldri, venter aldri på godkjenning og avslutter aldri en runde med et 
 
 Trenger noe et menneske (test på ekte PC, VMware Fusion, vurdering av utseende), skriver du en enkel steg-for-steg-sjekkliste på norsk i `docs/NEEDS-OLIVER.md` og fortsetter med annet arbeid.
 
+Lange kommandoer (bygg, QEMU-tester) kjøres i bakgrunnen. Mens du venter, gjør
+du annet nyttig arbeid: les kode, skriv dokumentasjon, forbered neste steg. Ikke
+endre filer som bygget som kjører, leser.
+
 ## 2. Bevis, ikke påstander
 
 - «Ferdig» betyr at en automatisk test beviser det i QEMU på både x86-64 og ARM64. Ekte testutdata limes inn i rapporten.

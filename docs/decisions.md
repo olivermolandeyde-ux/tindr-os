@@ -2085,3 +2085,24 @@ by period; clients reach the service through its `audio` Gate. `test=audio`
 uses QEMU's `-audiodev wav` backend to record the guest's playback into a WAV
 file, which `xtask` decodes with `zelqa-audio::wav` and compares with the
 expected signal (fixture playback and the 440 Hz + 660 Hz mix).
+
+## D131 — Delte mappinger holder en referanse; enhetsvinduer og DMA følger håndtaket
+
+`SYS_MEM_MAP` mappet sider uten å telle dem. `MEM_CREATE`, `MEM_MAP`, `CLOSE`
+ga derfor en skrivbar mapping til frigitte rammer. Alternativer: (1) la `CLOSE`
+fjerne mappingene, (2) la hver mapping holde en referanse, (3) kopiere ved
+`CLOSE`. Valgt: (2). Det bevarer D71 (mappingen overlever at håndtaket flyttes)
+og krever ikke at kjernen sporer hvilket håndtak en mapping kom fra. Mappingene
+fjernes når oppgaven avsluttes, før håndtakene lukkes. Høyst 16 mappinger per
+oppgave. Det finnes fortsatt ingen `unmap`-systemkall.
+
+Beslektet: når et enhetshåndtak lukkes, fjernes oppgavens MMIO-vinduer i
+enheten. Busmastering slås av ved `CLOSE` og når driveren dør, før DMA-rammer
+kan gjenbrukes. Uten IOMMU kan en driver med DMA fortsatt nå alt minne; drivere
+må derfor nullstille enheten før de bruker den. Objekter som overlever
+oppgaven som betalte for dem, refunderes ikke til en ny oppgave i samme plass.
+`SYS_TTY_READ` er sperret for sandkasse-apper.
+
+Testen `mem-life` bruker et testgrep i kjernen: linjen `mlife-seek` flytter
+ramme-allokatorens peker til den delte siden, slik at en for tidlig frigjort
+side gis ut igjen med en gang. Uten det skjuler «next-fit» feilen.

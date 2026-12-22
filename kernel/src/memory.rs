@@ -102,6 +102,17 @@ pub fn footprint_bytes() -> u64 {
     BASE_BYTES.load(core::sync::atomic::Ordering::Acquire) + frames * FRAME_SIZE
 }
 
+/// Test hook: the next frame search starts at `pa`.
+pub fn seek_frames(pa: u64) -> bool {
+    with_heap(|h| h.frames_mut().seek(pa)).unwrap_or(false)
+}
+
+/// Frames handed out directly (user pages, page tables, DMA), not counting the
+/// ones the kernel heap holds. Lets a test prove that nothing leaked.
+pub fn raw_frames() -> u64 {
+    with_heap(|h| h.frames().used_frames() - h.stats().held_frames()).unwrap_or(0)
+}
+
 /// Allocates one zeroed physical frame from the kernel's frame allocator.
 pub fn alloc_raw_frame() -> Option<u64> {
     let pa = with_heap(|h| h.frames_mut().alloc().ok())??;

@@ -56,6 +56,8 @@ const OP_LIFE: u64 = 24;
 const OP_DROP_A: u64 = 25;
 const OP_DROP_B: u64 = 26;
 const OP_DROP_C: u64 = 27;
+const OP_MLIFE_A: u64 = 28;
+const OP_MLIFE_B: u64 = 29;
 
 /// Immutable bytes. A receive into this page must fault instead of killing the kernel.
 static RO_SINK: [u8; 4] = *b"sink";
@@ -215,6 +217,8 @@ fn rust_main(op: u64, a: u64, b: u64) {
         OP_DROP_A => op_drop_a(a),
         OP_DROP_B => op_drop_b(a),
         OP_DROP_C => op_drop_c(a),
+        OP_MLIFE_A => op_mlife_a(a),
+        OP_MLIFE_B => op_mlife_b(a),
         _ => write_str("bad-op"),
     }
     let _ = b;
@@ -778,6 +782,125 @@ fn op_life() {
         }
     }
     write_str("life-ok");
+}
+
+fn peek(va: u64) -> u8 {
+    // SAFETY: the caller mapped a shared page at `va`.
+    unsafe { (va as *const u8).read_volatile() }
+}
+
+fn poke(va: u64, byte: u8) {
+    // SAFETY: the caller mapped a writable shared page at `va`.
+    unsafe { (va as *mut u8).write_volatile(byte) }
+}
+
+/// Creates an object of `pages` pages; `None` on failure.
+fn mem_new(pages: u64) -> Option<u64> {
+    let h = syscall(SYS_MEM_CREATE, pages, 0, 0, 0);
+    (h < err_too_big_floor()).then_some(h)
+}
+
+fn map_at(handle: u64, va: u64) -> u64 {
+    syscall(SYS_MEM_MAP, handle, va, 0, 0)
+}
+
+fn close_handle(handle: u64) -> u64 {
+    syscall(SYS_CLOSE, handle, 0, 0, 0)
+}
+
+/// A new object mapped at `va` must be zeroed and must not be the page behind
+/// `keep`, which still holds `marker`.
+fn fresh_is_private(va: u64, keep: u64, marker: u8) -> bool {
+    // Aim the allocator at the page behind `keep`.
+    write_str("mlife-seek");
+    let Some(h) = mem_new(1) else {
+        return false;
+    };
+    if map_at(h, va) != 0 || peek(va) != 0 {
+        return false;
+    }
+    poke(va, !marker);
+    peek(keep) == marker
+}
+
+/// A mapping keeps the pages alive after the handle is closed (M22 memory
+/// safety). Also: a second map at a used address fails without damage.
+fn mlife_a(gate: u64) -> bool {
+    let Some(one) = mem_new(1) else {
+        return false;
+    };
+    if map_at(one, MEM_VA) != 0 {
+        return false;
+    }
+    poke(MEM_VA, 0x5a);
+    if map_at(one, MEM_VA) != ERR_FAULT || peek(MEM_VA) != 0x5a {
+        return false;
+    }
+    // The second page of `two` collides with `one`: the first page must be
+    // rolled back, so `one` can be mapped there afterwards.
+    let below = MEM_VA - 0x1000;
+    let Some(two) = mem_new(2) else {
+        return false;
+    };
+    if map_at(two, below) != ERR_FAULT || close_handle(two) != 0 {
+        return false;
+    }
+    if map_at(one, below) != 0 || peek(below) != 0x5a {
+        return false;
+    }
+    if close_handle(one) != 0 || map_at(one, MEM_VA + 0x2000) != ERR_BAD_HANDLE {
+        return false;
+    }
+    if !fresh_is_private(MEM_VA + 0x4000, MEM_VA, 0x5a) || peek(below) != 0x5a {
+        return false;
+    }
+    // Hand an object to the other Task and exit while it still uses it.
+    let Some(moved) = mem_new(1) else {
+        return false;
+    };
+    if map_at(moved, MEM_VA + 0x8000) != 0 {
+        return false;
+    }
+    poke(MEM_VA + 0x8000, 0x77);
+    let msg = *b"move";
+    syscall(SYS_SEND, gate, msg.as_ptr() as u64, 4, moved) == 4
+}
+
+fn mlife_b(gate: u64) -> bool {
+    let mut buf = [0u8; 8];
+    let mut got = 0u64;
+    let n = syscall(
+        SYS_RECV,
+        gate,
+        buf.as_mut_ptr() as u64,
+        4,
+        &mut got as *mut u64 as u64,
+    );
+    if n != 4 || map_at(got, MEM_VA) != 0 {
+        return false;
+    }
+    // Let the sender exit; its handles and mappings are released.
+    yield_times(200);
+    if peek(MEM_VA) != 0x77 || !fresh_is_private(MEM_VA + 0x4000, MEM_VA, 0x77) {
+        return false;
+    }
+    close_handle(got) == 0 && fresh_is_private(MEM_VA + 0x8000, MEM_VA, 0x77)
+}
+
+fn op_mlife_a(gate: u64) {
+    write_str(if mlife_a(gate) {
+        "mlife-a-ok"
+    } else {
+        "mlife-bad"
+    });
+}
+
+fn op_mlife_b(gate: u64) {
+    write_str(if mlife_b(gate) {
+        "mlife-b-ok"
+    } else {
+        "mlife-bad"
+    });
 }
 
 #[panic_handler]

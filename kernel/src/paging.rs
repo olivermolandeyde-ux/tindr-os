@@ -1240,6 +1240,16 @@ pub fn space_flags(space: usize, va: u64) -> Option<Flags> {
 }
 
 /// Whether `va` is a leaf in `space` (software walk, not the hardware TLB).
+pub fn space_phys(space: usize, va: u64) -> Option<u64> {
+    if space == 0 {
+        let guard = OWN_TABLES.lock();
+        return guard.as_ref()?.low.translate(va).map(|t| t.pa_base);
+    }
+    let spaces = SPACES.lock();
+    let mapper = spaces.slots.get(space - 1)?.as_ref()?;
+    mapper.translate(va).map(|t| t.pa_base)
+}
+
 pub fn space_mapped(space: usize, va: u64) -> bool {
     if space == 0 {
         let guard = OWN_TABLES.lock();

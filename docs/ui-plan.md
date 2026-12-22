@@ -1,0 +1,57 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Plan: et skrivebord som virker
+
+Mål: en vanlig oppstart (uten `test=`) viser et skrivebord, mus og tastatur
+virker, og hver app er en egen prosess som eier sitt vindu. Oliver skal kunne
+prøve det i VMware Fusion og VirtualBox på en Mac med Apple Silicon (ARM64).
+
+## Utgangspunktet (kontrollert i koden)
+
+- Vanlig oppstart starter bare Hearth. Skrivebordet tegnes i kjernen, og bare
+  med `test=desktop`. Det finnes ingen vindustjener.
+- Inndatadriverne (`xhci`, `virtio-input`) er testprogrammer: de venter på
+  bestemte tastetrykk, melder `…-ok` og går så i evig `yield`-løkke. Ingen
+  hendelser sendes videre.
+- `xhci` matcher bare QEMUs kontroller (`1b36:000d`). VMware og VirtualBox har
+  andre ID-er, så driveren må velge etter PCI-klasse `0c0330`. Om de setter
+  tastaturet bak en USB-hub, må driveren også forstå huber. Det er ikke prøvd.
+- Grenser som er for små: 8 oppgaver og 8 adresserom, 8 delte minneobjekter à
+  16 KiB, programbilde maks 512 KiB, heap maks 8 MiB (én 1920×1080-flate er
+  ca. 8 MiB), meldinger 32 byte og 4 meldinger i kø per Gate.
+
+## Slik testes det
+
+Testkjøreren på verten er dommeren. Den tar skjermbilder over QMP, sender mus og
+tastetrykk, tar nytt bilde og sammenlikner piksler. En test består aldri bare
+fordi programmet selv skriver PASS. Hver ny test skal først vises å feile.
+
+## Steg
+
+Ett steg om gangen, hvert med grønn test på x86-64 og ARM64 før neste.
+
+| # | Steg | Test |
+|---|---|---|
+| A1 | Plass nok: flere oppgaver, større programbilde og heap, store delte minneobjekter. | Et program større enn 512 KiB starter, deler en 1920×1080-flate med en annen prosess, og den andre leser riktig innhold. |
+| A2 | Skjermen som rettighet: kjernen gir framebufferen til én prosess (via Hearth). Andre får nektet. | Prosessen fyller skjermen med et mønster som skjermbildet viser. En prosess uten håndtaket får `ERR_DENIED`. |
+| A3 | `display`-tjeneste i egen prosess tegner skrivebordet ved vanlig oppstart. Kjernen slutter å tegne det. | Skjermbilde etter oppstart uten `test=` viser bakgrunn og panel. |
+| B1 | `xhci` blir en ekte driver: velger etter PCI-klasse, sover til avbrudd, sender hendelser til `display`. `virtio-input` det samme. | QMP flytter musa: pekeren flytter seg på skjermbildet, og ikke annet. |
+| B2 | Vinduer og fokus: klikk velger vindu, tastatur går til valgt vindu, dra flytter. | QMP klikker og skriver: teksten vises i riktig vindu og ikke i det andre. |
+| C1 | Flater: en klient får en delt flate, tegner i den og melder hva som er endret. | To klientprosesser; begge vises, det øverste dekker det nederste. |
+| D1 | Vindusprotokoll som tre av noder med egenskaper og hendelser. UI-biblioteket skrives på nytt over `zelqa-gfx`. | Vertstester av oppsett og treffpunkt; klikk på en knapp endrer teksten på skjermbildet. |
+| D2 | Første ekte apper (terminal med skallet, teksteditor) i egne prosesser. | QMP skriver en kommando; utdata vises. Appen drepes; skrivebordet lever. |
+| E1 | ISO-bilde (ARM64 og x86-64) med UEFI-oppstart, for VMware Fusion og VirtualBox. | QEMU starter fra ISO-fila og skjermbildet viser skrivebordet. Selve prøven i VMware og VirtualBox gjør Oliver. |
+
+E1 kan gjøres rett etter A3, så Oliver får se noe tidlig. Mus og tastatur i
+VMware venter til B1 er ferdig.
+
+## Valg som holder døra åpen for Varde
+
+Protokollen i D1 er et tre av noder med egenskaper og hendelser, slik
+Varde-verten trenger (se grenen `varde-integration`). Rust-appene bruker den
+samme protokollen, så en WebAssembly-vert kan kobles på uten å endre
+`display`-tjenesten. Varde-verten bygges ikke før hovedøkta sier fra.
+
+## Beholdes og skrives om
+
+`zelqa-gfx` og fontleserne beholdes. `zelqa-ui` og `zelqa-desktop` erstattes.
+Gamle tester fjernes ikke før en ny test dekker samme oppførsel.

@@ -2661,6 +2661,14 @@ pub fn test_mem() -> Result<(), &'static str> {
     run_ipc(&borns)
 }
 
+/// A shared mapping keeps its pages alive after the handle is closed or the
+/// creator exits, and nothing leaks once both Tasks are gone.
+pub fn test_mem_life() -> Result<(), &'static str> {
+    init()?;
+    let borns = crate::ipc::setup_mem_life()?;
+    run_ipc(&borns)
+}
+
 /// A handle moves from one Task to another and is not usable by the sender afterwards.
 pub fn test_xfer() -> Result<(), &'static str> {
     init()?;

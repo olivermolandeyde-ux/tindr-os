@@ -231,6 +231,9 @@ pub const OP_LIFE: u64 = 24;
 pub const OP_DROP_A: u64 = 25;
 pub const OP_DROP_B: u64 = 26;
 pub const OP_DROP_C: u64 = 27;
+/// Shared memory must outlive every mapping of it (`test=mem-life`).
+pub const OP_MLIFE_A: u64 = 28;
+pub const OP_MLIFE_B: u64 = 29;
 
 /// Recognised syscalls. Unknown numbers are an error, never a panic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

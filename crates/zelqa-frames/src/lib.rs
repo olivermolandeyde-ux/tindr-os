@@ -200,6 +200,18 @@ impl<'a> FrameAllocator<'a> {
         self.alloc_run(1)
     }
 
+    /// Makes the next search start at the frame that holds `addr`. Allocation is
+    /// next-fit, so tests use this to force a freed frame to be handed out again
+    /// right away. Returns `false` if the address is not managed.
+    pub fn seek(&mut self, addr: u64) -> bool {
+        let Some((region, frame)) = self.locate(addr) else {
+            return false;
+        };
+        self.cursor_region = region;
+        self.cursor_frame = frame;
+        true
+    }
+
     /// `count` physically contiguous frames. The run lies inside a single region.
     pub fn alloc_run(&mut self, count: u64) -> Result<u64, AllocError> {
         if count == 0 {
