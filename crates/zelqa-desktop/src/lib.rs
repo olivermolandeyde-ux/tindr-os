@@ -5531,7 +5531,7 @@ pub fn script_report() -> Vec<String> {
 }
 
 /// Side of the square that holds the pointer at scale 1.
-const POINTER_BOX: i32 = 26;
+const POINTER_BOX: i32 = 16;
 
 /// The rectangle [`draw_pointer`] touches for a pointer at `(x, y)`.
 pub fn pointer_rect(screen_width: i32, screen_height: i32, x: i32, y: i32) -> Rect {
