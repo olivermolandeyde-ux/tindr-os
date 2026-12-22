@@ -2068,5 +2068,8 @@
   mellom inline-elementer, viste ikke `textContent`-overstyringer på blokker og
   brukte ikke HTML-bildeattributter; rettet i `59bcc1b` og gullbildene fanget på
   nytt. `cargo xtask check` = `check: OK`. Full suite startet i bakgrunnen.
-- Neste: full suite x86/arm, rapport `docs/reports/m21.md` ferdig, fersk
-  vurdering, T8, tagg `m21`, push `milestone-11`.
+- Full suite på endelig kode (`8601d34`, kode `59bcc1b`): x86 104/104 PASS og
+  arm 106/106 PASS, exit 0. Arm-kjøringen måtte startes på nytt én gang etter at
+  runneren restartet midt i (62/106 PASS var fullført); ny kjøring ga 106/106.
+  Neste: fersk vurdering, eventuelle rettinger, T8, tagg `m21`, push
+  `milestone-11`.
