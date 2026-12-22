@@ -2152,3 +2152,14 @@ virtio- og USB-disk. Alternativer: (1) la hver driver få et flagg om å ikke
 teste, (2) starte bare manifester merket `boot = normal`. Valgt: (2), fordi et
 nytt program da er av som standard. En driver får `boot = normal` først når den
 ikke skriver noe uoppfordret.
+
+## D137 — Mus og tastatur til skrivebordet (UI-plan steg B1)
+
+`xhci` velger kontroller etter PCI-klasse `0c0330` (`match = class:...`), ikke
+etter leverandør, og sover til avbrudd i stedet for å spinne. Driveren sender
+8-byte hendelser (`zelqa_input::event`) til `display`, som eier tastaturoppsett
+og peker. Ved vanlig oppstart rører den aldri USB-lagring.
+
+Svakheter: kjernen ruter bare INTx, og har ingen tidsbegrenset venting. Ruter
+ikke maskinen avbruddet riktig, er musa og tastaturet døde. USB-huber og mus
+uten boot-protokoll støttes ikke. `virtio-input` er ikke gjort om ennå.

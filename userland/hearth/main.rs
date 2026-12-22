@@ -26,6 +26,8 @@ static FS_TEST_MODE: AtomicBool = AtomicBool::new(false);
 static AUDIO_TEST_MODE: AtomicBool = AtomicBool::new(false);
 /// Set when the kernel handed Hearth the display handle.
 static HAS_SCREEN: AtomicBool = AtomicBool::new(false);
+/// Set on a normal boot, so programs do not run their self-tests.
+static NORMAL_BOOT: AtomicBool = AtomicBool::new(false);
 use zelqa_sched::{
     EVENT_EXIT, EVENT_KILL, KILL_PAGE_FAULT, KILL_UNDEFINED, TaskEvent, TASK_EVENT_BYTES,
 };
@@ -40,6 +42,8 @@ struct Service {
     kind: Kind,
     /// PCI ids a driver claims, for logs.
     pci: Option<PciMatch>,
+    /// `match = class:...`, when the driver takes any vendor's function.
+    pci_class: Option<u32>,
     /// `grant = screen` in the manifest.
     screen: bool,
     /// `boot = normal` in the manifest.
@@ -66,6 +70,9 @@ fn start_service(svc: &mut Service, gate: u64) -> bool {
     if AUDIO_TEST_MODE.load(Ordering::Relaxed) && svc.name == "audio" {
         // Tell the audio service to spawn its test client (M18 T5).
         arg |= 1u64 << 33;
+    }
+    if NORMAL_BOOT.load(Ordering::Relaxed) {
+        arg |= 1u64 << 34;
     }
     let id = zelqa_rt::spawn(&svc.program, gate, arg);
     if id >= u64::MAX - 64 {
@@ -105,6 +112,24 @@ fn device_present(pci: PciMatch) -> bool {
     }
 }
 
+/// True when some PCI function has this class, subclass and interface.
+fn class_present(class: u32) -> bool {
+    let mut index = 0u64;
+    loop {
+        let mut info = zelqa_rt::DevInfo::default();
+        if zelqa_rt::dev_list(index, &mut info) != 0 {
+            return false;
+        }
+        let found = u32::from(info.class) << 16
+            | u32::from(info.subclass) << 8
+            | u32::from(info.prog_if);
+        if found == class {
+            return true;
+        }
+        index += 1;
+    }
+}
+
 fn read_manifest(path: &str, services: &mut Vec<Service>) -> bool {
     let mut buf = [0u8; zelqa_manifest::MAX_BYTES];
     let n = zelqa_rt::initrd_read(path, &mut buf);
@@ -122,6 +147,7 @@ fn read_manifest(path: &str, services: &mut Vec<Service>) -> bool {
         restart,
         kind,
         pci,
+        pci_class,
         screen,
         normal_boot,
     } = manifest;
@@ -139,6 +165,7 @@ fn read_manifest(path: &str, services: &mut Vec<Service>) -> bool {
         restart,
         kind,
         pci,
+        pci_class,
         screen,
         normal_boot,
         attempt: 0,
@@ -151,6 +178,11 @@ fn start_and_log(svc: &mut Service, gate: u64) {
     if svc.kind == Kind::Driver
         && let Some(pci) = svc.pci
         && !device_present(pci)
+    {
+        return;
+    }
+    if let Some(class) = svc.pci_class
+        && !class_present(class)
     {
         return;
     }
@@ -177,6 +209,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     FS_TEST_MODE.store(a0 & 1 != 0, Ordering::Relaxed);
     AUDIO_TEST_MODE.store(a0 & 2 != 0, Ordering::Relaxed);
     HAS_SCREEN.store(a0 & 4 != 0, Ordering::Relaxed);
+    NORMAL_BOOT.store(a0 & 8 != 0, Ordering::Relaxed);
     let mut services: Vec<Service> = Vec::new();
     let mut name = [0u8; 128];
     let mut index = 0u64;

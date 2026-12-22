@@ -74,6 +74,8 @@ pub struct Manifest<'a> {
     pub restart: Restart,
     pub kind: Kind,
     pub pci: Option<PciMatch>,
+    /// `match = class:CCSSPP`: any PCI function of this class, whoever made it.
+    pub pci_class: Option<u32>,
     /// `grant = screen`: Hearth gives the program a copy of the display handle.
     pub screen: bool,
     /// `boot = normal`: started on a normal boot. Everything else only runs
@@ -130,6 +132,7 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest<'_>, Error> {
     let mut restart: Option<Restart> = None;
     let mut kind: Option<Kind> = None;
     let mut pci: Option<PciMatch> = None;
+    let mut pci_class: Option<u32> = None;
     let mut screen = false;
     let mut normal_boot = false;
     let mut lines = 0usize;
@@ -187,10 +190,13 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest<'_>, Error> {
                 });
             }
             "match" => {
-                if pci.is_some() {
+                if pci.is_some() || pci_class.is_some() {
                     return Err(Error::DuplicateKey);
                 }
-                pci = Some(parse_match(value)?);
+                match value.strip_prefix("class:") {
+                    Some(class) => pci_class = Some(parse_class(class)?),
+                    None => pci = Some(parse_match(value)?),
+                }
             }
             "grant" => {
                 // The only grant so far: a copy of Hearth's display handle.
@@ -217,7 +223,7 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest<'_>, Error> {
     let name = name.ok_or(Error::MissingName)?;
     let program = program.ok_or(Error::MissingProgram)?;
     let kind = kind.unwrap_or(Kind::Service);
-    if pci.is_some() && kind != Kind::Driver {
+    if (pci.is_some() || pci_class.is_some()) && kind != Kind::Driver {
         return Err(Error::MatchOnService);
     }
     Ok(Manifest {
@@ -226,12 +232,21 @@ pub fn parse(bytes: &[u8]) -> Result<Manifest<'_>, Error> {
         restart: restart.unwrap_or(Restart::Always),
         kind,
         pci,
+        pci_class,
         screen,
         normal_boot,
     })
 }
 
 /// Parses `<vendor>:<device>` with 1 to 4 hex digits each.
+/// Six hex digits: base class, subclass and programming interface.
+fn parse_class(value: &str) -> Result<u32, Error> {
+    if value.len() != 6 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Error::BadMatch);
+    }
+    u32::from_str_radix(value, 16).map_err(|_| Error::BadMatch)
+}
+
 fn parse_match(value: &str) -> Result<PciMatch, Error> {
     let Some((vendor, device)) = value.split_once(':') else {
         return Err(Error::BadMatch);
@@ -369,6 +384,12 @@ mod tests {
             parse(b"name = a\nprogram = a\nmatch = 1af4:1001\n").unwrap_err(),
             Error::MatchOnService
         );
+        let m = parse(b"name = a\nprogram = a\nkind = driver\nmatch = class:0c0330\n").unwrap();
+        assert_eq!((m.pci, m.pci_class), (None, Some(0x000c_0330)));
+        for bad in ["class:", "class:0c033", "class:0c03300", "class:+c0330"] {
+            let text = std::format!("name = a\nprogram = a\nkind = driver\nmatch = {bad}\n");
+            assert_eq!(parse(text.as_bytes()).unwrap_err(), Error::BadMatch);
+        }
         for bad in [
             "1af4",
             "1af4:",

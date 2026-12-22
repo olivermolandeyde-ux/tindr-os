@@ -49,6 +49,7 @@ pub const SCENES: &[&str] = &[
     "ui",
     "desktop",
     "desktop-empty",
+    "desktop-typed",
     "experience",
     "browser",
     "browser-article",
@@ -178,6 +179,19 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             let mut desktop = zelqa_desktop::Desktop::new();
             desktop.set_viewport(c.width(), c.height());
             desktop.render(&mut c);
+        }
+        // What `desktop-input` must end on: the editor opened from the dock by
+        // a click, three typed letters, and the pointer where it clicked.
+        "desktop-typed" => {
+            let mut desktop = zelqa_desktop::Desktop::new();
+            desktop.set_viewport(c.width(), c.height());
+            let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Editor);
+            desktop.handle_pointer(x, y);
+            for ch in ['a', 'ø', 'æ'] {
+                desktop.handle(zelqa_desktop::Key::Char(ch));
+            }
+            desktop.render(&mut c);
+            zelqa_desktop::draw_pointer(&mut c, desktop.theme(), x, y);
         }
         "experience" => zelqa_desktop::experience_scene(&mut c),
         "browser" => zelqa_desktop::browser_scene(&mut c),

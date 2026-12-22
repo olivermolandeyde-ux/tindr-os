@@ -469,3 +469,131 @@ impl Keyboard {
         char_for(self.layout, code, self.modifiers()).map(KeyOut::Char)
     }
 }
+
+/// Events input drivers send to the display service, and the pointer they move.
+pub mod event {
+    /// Bytes of one encoded event.
+    pub const LEN: usize = 8;
+    const POINTER: u8 = 1;
+    const KEY: u8 = 2;
+
+    /// One thing the user did.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Input {
+        /// Relative movement and the buttons held now (bit 0 is the left one).
+        Pointer { dx: i16, dy: i16, buttons: u8 },
+        /// An evdev key code going down or up.
+        Key { code: u16, down: bool },
+    }
+
+    impl Input {
+        pub fn encode(self) -> [u8; LEN] {
+            let mut out = [0u8; LEN];
+            match self {
+                Self::Pointer { dx, dy, buttons } => {
+                    out[0] = POINTER;
+                    out[1] = buttons;
+                    out[2..4].copy_from_slice(&dx.to_le_bytes());
+                    out[4..6].copy_from_slice(&dy.to_le_bytes());
+                }
+                Self::Key { code, down } => {
+                    out[0] = KEY;
+                    out[1] = u8::from(down);
+                    out[2..4].copy_from_slice(&code.to_le_bytes());
+                }
+            }
+            out
+        }
+
+        pub fn decode(bytes: &[u8]) -> Option<Self> {
+            let b: &[u8; LEN] = bytes.try_into().ok()?;
+            let word = |at: usize| [b[at], b[at + 1]];
+            match b[0] {
+                POINTER => Some(Self::Pointer {
+                    dx: i16::from_le_bytes(word(2)),
+                    dy: i16::from_le_bytes(word(4)),
+                    buttons: b[1],
+                }),
+                KEY if b[1] <= 1 => Some(Self::Key {
+                    code: u16::from_le_bytes(word(2)),
+                    down: b[1] == 1,
+                }),
+                _ => None,
+            }
+        }
+    }
+
+    /// The pointer on a screen. It starts in the middle and cannot leave it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Pointer {
+        pub x: i32,
+        pub y: i32,
+        width: i32,
+        height: i32,
+        left: bool,
+    }
+
+    impl Pointer {
+        pub fn new(width: i32, height: i32) -> Self {
+            let (width, height) = (width.max(1), height.max(1));
+            Self {
+                x: width / 2,
+                y: height / 2,
+                width,
+                height,
+                left: false,
+            }
+        }
+
+        /// Moves the pointer; `true` when the left button has just gone down.
+        pub fn apply(&mut self, dx: i16, dy: i16, buttons: u8) -> bool {
+            self.x = (self.x + i32::from(dx)).clamp(0, self.width - 1);
+            self.y = (self.y + i32::from(dy)).clamp(0, self.height - 1);
+            let left = buttons & 1 != 0;
+            let pressed = left && !self.left;
+            self.left = left;
+            pressed
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn events_round_trip_and_bad_bytes_are_refused() {
+            for event in [
+                Input::Pointer {
+                    dx: -155,
+                    dy: 364,
+                    buttons: 5,
+                },
+                Input::Key {
+                    code: 40,
+                    down: true,
+                },
+                Input::Key {
+                    code: 40,
+                    down: false,
+                },
+            ] {
+                assert_eq!(Input::decode(&event.encode()), Some(event));
+            }
+            assert_eq!(Input::decode(&[0; LEN]), None);
+            assert_eq!(Input::decode(&[KEY, 2, 0, 0, 0, 0, 0, 0]), None);
+            assert_eq!(Input::decode(&[POINTER; 7]), None);
+        }
+
+        #[test]
+        fn the_pointer_stays_on_screen_and_reports_one_press() {
+            let mut p = Pointer::new(100, 50);
+            assert_eq!((p.x, p.y), (50, 25));
+            assert!(!p.apply(i16::MAX, i16::MIN, 0));
+            assert_eq!((p.x, p.y), (99, 0));
+            assert!(p.apply(0, 0, 1));
+            assert!(!p.apply(1, 1, 1));
+            assert!(!p.apply(0, 0, 0));
+            assert!(p.apply(0, 0, 1));
+        }
+    }
+}

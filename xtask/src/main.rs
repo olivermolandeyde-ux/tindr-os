@@ -1181,6 +1181,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // Mouse and keyboard reach the desktop on a normal boot.
+        name: "desktop-input",
+        payload: Payload::SystemImage {
+            expect: "xhci: input ready",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "xfer",
         payload: Payload::Zelqa {
             cmdline: "test=xfer",
@@ -2078,6 +2090,16 @@ fn launch_for(
         extra_args.push("-device".to_string());
         extra_args.push("virtio-gpu-pci".to_string());
     }
+    if t.name == "desktop-input" {
+        for device in [
+            "qemu-xhci,id=xhci",
+            "usb-kbd,bus=xhci.0",
+            "usb-mouse,bus=xhci.0",
+        ] {
+            extra_args.push("-device".to_string());
+            extra_args.push(device.to_string());
+        }
+    }
     if t.name == "xhci" || t.name == "xhci-hid" || t.name == "xhci-storage" {
         extra_args.push("-device".to_string());
         extra_args.push("qemu-xhci,id=xhci".to_string());
@@ -2226,6 +2248,7 @@ static STRICT_ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// must show exactly the boot screen.
 fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
+        _ if t.name == "desktop-input" => "desktop-typed",
         // A normal boot ends on the desktop, drawn by the display service.
         Payload::SystemImage { .. } => "desktop-empty",
         _ if t.name == "gfx-bench" => "gfx",
@@ -2384,7 +2407,9 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         let drivers = outcome
             .log
             .iter()
-            .filter(|l| l.contains("hearth: started driver"))
+            // The input driver is meant to run; the disks below prove it wrote
+            // nothing to the USB stick on the same controller.
+            .filter(|l| l.contains("hearth: started driver") && !l.contains("started driver xhci "))
             .count();
         if !touched.is_empty() || drivers != 0 {
             outcome.passed = false;

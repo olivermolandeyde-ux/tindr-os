@@ -11,8 +11,10 @@
 #![no_std]
 #![no_main]
 
-const XHCI_VENDOR: u16 = 0x1b36;
-const XHCI_DEVICE: u16 = 0x000d;
+use zelqa_input::event::Input;
+
+/// Serial bus controller, USB, xHCI: any vendor's.
+const XHCI_CLASS: (u8, u8, u8) = (0x0c, 0x03, 0x30);
 
 const TRB_BYTES: u64 = 16;
 const RING_TRBS: usize = 256;
@@ -200,6 +202,8 @@ struct Controller {
     erst: Dma,
     evt_idx: usize,
     evt_cycle: bool,
+    /// Gate the kernel signals when the controller interrupts.
+    irq: u64,
 }
 
 impl Controller {
@@ -249,6 +253,7 @@ impl Controller {
             erst: alloc_page()?,
             evt_idx: 0,
             evt_cycle: true,
+            irq: 0,
         })
     }
 
@@ -314,6 +319,7 @@ impl Controller {
         if zelqa_rt::dev_irq(handle, gate) != 0 {
             return Err("could not bind the xHCI interrupt");
         }
+        self.irq = gate;
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         wr32(self.op, USBCMD_RS | USBCMD_INTE);
         self.wait_status(USBSTS_HCH, false, "xHCI did not start")?;
@@ -1124,7 +1130,114 @@ fn key_in(list: &[u8], usage: u8) -> bool {
     list.iter().any(|&k| k == usage)
 }
 
-fn run(handle: u64) -> Result<(), &'static str> {
+/// Never returns: the Task has nothing left to do and must not spin.
+fn sleep_forever() -> ! {
+    let gate = zelqa_rt::gate_create();
+    let mut buf = [0u8; 8];
+    loop {
+        let _ = zelqa_rt::recv(gate, &mut buf);
+    }
+}
+
+/// Where input events go, once the display service has published its Gate.
+struct Sink(u64);
+
+impl Sink {
+    fn send(&mut self, event: Input) {
+        if self.0 == 0 {
+            let gate = zelqa_rt::reg_lookup("input");
+            if gate >= u64::MAX - 64 {
+                return; // no display yet: the event has nowhere to go
+            }
+            self.0 = gate;
+        }
+        let bytes = event.encode();
+        // The queue is short. Wait while the display catches up.
+        while zelqa_rt::send(self.0, &bytes) == zelqa_rt::ERR_BUSY {
+            zelqa_rt::yield_now();
+        }
+    }
+}
+
+/// Turns HID boot reports into events, sleeping between interrupts.
+fn serve(
+    ctl: &mut Controller,
+    mut keyboard: Option<Hid>,
+    mut mouse: Option<Hid>,
+) -> Result<(), &'static str> {
+    if let Some(k) = keyboard.as_mut() {
+        k.post(ctl)?;
+    }
+    if let Some(m) = mouse.as_mut() {
+        m.post(ctl)?;
+    }
+    zelqa_rt::say("xhci: input ready\n");
+    let mut sink = Sink(0);
+    let mut prev_mods = 0u8;
+    let mut prev_keys = [0u8; 6];
+    let mut wake = [0u8; 8];
+    loop {
+        // Acknowledge the interrupt before draining: anything that arrives
+        // after this raises a new one.
+        wr32(ctl.rt + 0x20, 0b11);
+        wr32(ctl.op + 4, USBSTS_EINT);
+        while let Some(event) = ctl.next_event(0)? {
+            if (event[3] >> 10) & 0x3f != EVT_TRANSFER || (event[3] >> 16) & 0x1f != DCI_EP1_IN {
+                continue;
+            }
+            let code = (event[2] >> 24) & 0xff;
+            let ok = code == COMPLETION_SUCCESS || code == COMPLETION_SHORT_PACKET;
+            let slot = ((event[3] >> 24) & 0xff) as u8;
+            if let Some(k) = keyboard.as_mut().filter(|k| k.slot == slot) {
+                if !ok {
+                    keyboard = None; // unplugged or broken; keep the rest working
+                    continue;
+                }
+                let mods = dma_rd8(k.data.va);
+                let mut now = [0u8; 6];
+                for (i, usage) in now.iter_mut().enumerate() {
+                    *usage = dma_rd8(k.data.va + 2 + i as u64);
+                }
+                k.post(ctl)?;
+                let mut key = |usage: u8, down: bool| {
+                    if let Some(code) = zelqa_input::hid::evdev_key(usage) {
+                        sink.send(Input::Key { code, down });
+                    }
+                };
+                for bit in 0..8u8 {
+                    if (prev_mods ^ mods) & (1 << bit) != 0 {
+                        key(0xe0 + bit, mods & (1 << bit) != 0);
+                    }
+                }
+                for &usage in prev_keys.iter().filter(|&&u| u != 0) {
+                    if !key_in(&now, usage) {
+                        key(usage, false);
+                    }
+                }
+                for &usage in now.iter().filter(|&&u| u != 0) {
+                    if !key_in(&prev_keys, usage) {
+                        key(usage, true);
+                    }
+                }
+                prev_mods = mods;
+                prev_keys = now;
+            } else if let Some(m) = mouse.as_mut().filter(|m| m.slot == slot) {
+                if !ok {
+                    mouse = None;
+                    continue;
+                }
+                let buttons = dma_rd8(m.data.va);
+                let dx = i16::from(dma_rd8(m.data.va + 1) as i8);
+                let dy = i16::from(dma_rd8(m.data.va + 2) as i8);
+                m.post(ctl)?;
+                sink.send(Input::Pointer { dx, dy, buttons });
+            }
+        }
+        let _ = zelqa_rt::recv(ctl.irq, &mut wake);
+    }
+}
+
+fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
     let mmio = zelqa_rt::dev_mmio(handle, 0);
     if mmio >= u64::MAX - 64 {
         return Err("could not map the xHCI BAR 0");
@@ -1142,6 +1255,10 @@ fn run(handle: u64) -> Result<(), &'static str> {
     ctl.command(CMD_NOOP, 0, 0, "No Op command did not complete")?;
     let (ports, _states, count) = ctl.connected_ports();
     if count == 0 {
+        if normal {
+            zelqa_rt::say("xhci: no USB device\n");
+            sleep_forever();
+        }
         return Err("no USB device is connected to xHCI");
     }
     let mut speeds = [0u8; 4];
@@ -1167,8 +1284,21 @@ fn run(handle: u64) -> Result<(), &'static str> {
             }
         };
         let mut dev = Device::new(slot, ports[i], speeds[i], ctl.ctx_size)?;
-        ctl.address_device(&mut dev)?;
-        match setup_device(&mut ctl, &mut dev)? {
+        let set_up = ctl
+            .address_device(&mut dev)
+            .and_then(|()| setup_device(&mut ctl, &mut dev));
+        let kind = match set_up {
+            Ok(kind) => kind,
+            // On a real machine one odd device must not take the keyboard down.
+            Err(why) if normal => {
+                zelqa_rt::say("xhci: skipped a device: ");
+                zelqa_rt::say(why);
+                zelqa_rt::say("\n");
+                continue;
+            }
+            Err(why) => return Err(why),
+        };
+        match kind {
             Some(DeviceKind::Hid(hid)) => match hid.kind {
                 HidKind::Keyboard if keyboard.is_none() => keyboard = Some(hid),
                 HidKind::Mouse if mouse.is_none() => mouse = Some(hid),
@@ -1177,6 +1307,14 @@ fn run(handle: u64) -> Result<(), &'static str> {
             Some(DeviceKind::Storage(store)) if storage.is_none() => storage = Some(store),
             _ => {}
         }
+    }
+    if normal {
+        // Never the storage check here: it writes to the stick.
+        if keyboard.is_none() && mouse.is_none() {
+            zelqa_rt::say("xhci: no keyboard or mouse\n");
+            sleep_forever();
+        }
+        return serve(&mut ctl, keyboard, mouse);
     }
     if let Some(mut store) = storage {
         store.validate(&mut ctl)?;
@@ -1290,7 +1428,8 @@ fn report_bad(why: &str) -> ! {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
+pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
+    let normal = (a0 >> 34) & 1 != 0;
     let mut index = 0u64;
     loop {
         let mut info = zelqa_rt::DevInfo::default();
@@ -1303,14 +1442,14 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
         let this = index;
         index += 1;
-        if info.vendor != XHCI_VENDOR || info.device != XHCI_DEVICE {
+        if (info.class, info.subclass, info.prog_if) != XHCI_CLASS {
             continue;
         }
         let handle = zelqa_rt::dev_open(this, info.vendor, info.device);
         if handle >= u64::MAX - 64 {
             report_bad("could not open the xHCI device");
         }
-        match run(handle) {
+        match run(handle, normal) {
             Ok(()) => loop {
                 zelqa_rt::yield_now();
             },

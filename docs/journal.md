@@ -2121,3 +2121,8 @@
 - Vanlig oppstart viser nå skrivebordet, tegnet av en egen prosess (D135).
 - En vanlig oppstart skrev testmønster til diskene (D136). Rettet. Ny test
   `boot-keeps-disks` feilet før rettingen og er grønn etter.
+
+## 2026-12-22 Skrivebordsplanen steg B1
+- Mus og tastatur når skrivebordet ved vanlig oppstart (D137). Ny test
+  `desktop-input`: flytter musa til dokken, klikker editoren, skriver «aøæ», og
+  skjermbildet må være likt vertens tegning. Grønn på begge arkitekturer.

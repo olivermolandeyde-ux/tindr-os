@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The display service: the desktop, drawn by a user Task (UI plan step A3).
+//! The display service: the desktop, drawn and driven by a user Task (UI plan
+//! steps A3 and B1).
 //!
 //! Hearth starts it with a granted display handle. It renders the desktop into
-//! a back buffer of its own and copies it to the framebuffer. It then waits on
-//! the `input` Gate, where input drivers will deliver events.
+//! a scene buffer, puts the pointer on top in a back buffer and copies what
+//! changed to the framebuffer. Input drivers send events to its `input` Gate.
 #![no_std]
 #![no_main]
 
 extern crate alloc;
 
 use alloc::vec;
-use zelqa_desktop::Desktop;
+use alloc::vec::Vec;
+use zelqa_desktop::{Desktop, Key, draw_pointer, pointer_rect};
 use zelqa_gfx::{Canvas, Format, Rect, present_regions};
+use zelqa_input::event::{Input, LEN, Pointer};
+use zelqa_input::{EventKind, KeyOut, Keyboard, Layout};
 use zelqa_rt::{
     DisplayInfo, ERR_BUSY, ERR_DENIED, display_map, exit_now, gate_create, recv, reg_register, say,
     yield_now,
@@ -40,6 +44,84 @@ fn map_screen() -> DisplayInfo {
     }
 }
 
+/// The buffers between the desktop and the screen.
+struct Screen {
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: Format,
+    fb: &'static mut [u32],
+    /// The desktop without the pointer.
+    scene: Vec<u32>,
+    /// What is shown: the scene with the pointer on it.
+    back: Vec<u32>,
+    /// Where the pointer was last drawn.
+    pointer: Option<(i32, i32)>,
+}
+
+impl Screen {
+    fn render(&mut self, desktop: &Desktop) {
+        if let Some(mut canvas) = Canvas::new(&mut self.scene, self.width, self.height) {
+            desktop.render(&mut canvas);
+        }
+    }
+
+    /// Copies the scene into the back buffer (all of it, or only what the old
+    /// pointer covered), draws the pointer and presents the changed rectangles.
+    fn show(&mut self, desktop: &Desktop, pointer: Option<(i32, i32)>, whole: bool) {
+        let (w, h) = (self.width as i32, self.height as i32);
+        let mut dirty = Vec::new();
+        if whole {
+            self.back.copy_from_slice(&self.scene);
+            dirty.push(Rect::new(0, 0, w, h));
+        } else if let Some((x, y)) = self.pointer {
+            let old = pointer_rect(w, h, x, y);
+            for row in old.y.max(0)..(old.y + old.h).min(h) {
+                let from = old.x.max(0) as usize;
+                let to = (old.x + old.w).min(w).max(0) as usize;
+                let base = row as usize * self.width as usize;
+                self.back[base + from..base + to]
+                    .copy_from_slice(&self.scene[base + from..base + to]);
+            }
+            dirty.push(old);
+        }
+        let Some(mut canvas) = Canvas::new(&mut self.back, self.width, self.height) else {
+            return;
+        };
+        if let Some((x, y)) = pointer {
+            draw_pointer(&mut canvas, desktop.theme(), x, y);
+            dirty.push(pointer_rect(w, h, x, y));
+        }
+        self.pointer = pointer;
+        present_regions(
+            &canvas,
+            self.fb,
+            self.width,
+            self.height,
+            self.stride,
+            self.format,
+            &dirty,
+        );
+    }
+}
+
+/// The desktop key a translated key press means, if any.
+fn desktop_key(out: KeyOut) -> Option<Key> {
+    Some(match out {
+        KeyOut::Char(' ') => Key::Space,
+        KeyOut::Char(c) => Key::Char(c),
+        KeyOut::Enter => Key::Enter,
+        KeyOut::Backspace => Key::Backspace,
+        KeyOut::Tab => Key::Tab,
+        KeyOut::Escape => Key::Escape,
+        KeyOut::Up => Key::Up,
+        KeyOut::Down => Key::Down,
+        KeyOut::Left => Key::Left,
+        KeyOut::Right => Key::Right,
+        _ => return None,
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
     let info = map_screen();
@@ -57,27 +139,60 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
     // SAFETY: the kernel mapped `stride * height` pixels at `FB_VA` for this
     // Task, and nothing else in it refers to that window.
     let fb = unsafe { core::slice::from_raw_parts_mut(FB_VA as *mut u32, fb_len) };
-    let mut back = vec![0u32; pixels];
+    let mut screen = Screen {
+        width,
+        height,
+        stride,
+        format,
+        fb,
+        scene: vec![0u32; pixels],
+        back: vec![0u32; pixels],
+        pointer: None,
+    };
 
     let mut desktop = Desktop::new();
     desktop.set_viewport(width as i32, height as i32);
-    {
-        let Some(mut canvas) = Canvas::new(&mut back, width, height) else {
-            fail("no canvas");
-        };
-        desktop.render(&mut canvas);
-        let whole = Rect::new(0, 0, width as i32, height as i32);
-        present_regions(&canvas, fb, width, height, stride, format, &[whole]);
-    }
-    say("display: desktop ready\n");
+    screen.render(&desktop);
+    // No pointer until a pointing device says something.
+    screen.show(&desktop, None, true);
 
     let input = gate_create();
     if reg_register("input", input) != 0 {
         fail("could not publish the input gate");
     }
+    say("display: desktop ready\n");
+
+    let mut pointer = Pointer::new(width as i32, height as i32);
+    let mut keys = Keyboard::new(Layout::Norwegian);
+    let mut shown_pointer = None;
     let mut event = [0u8; 32];
     loop {
-        // No driver sends yet (step B1); the Task sleeps here.
-        let _ = recv(input, &mut event);
+        if recv(input, &mut event) != LEN as u64 {
+            continue;
+        }
+        let mut changed = false;
+        match Input::decode(&event[..LEN]) {
+            Some(Input::Pointer { dx, dy, buttons }) => {
+                if pointer.apply(dx, dy, buttons) {
+                    changed = desktop.handle_pointer(pointer.x, pointer.y);
+                }
+                shown_pointer = Some((pointer.x, pointer.y));
+            }
+            Some(Input::Key { code, down }) => {
+                let kind = if down {
+                    EventKind::Press
+                } else {
+                    EventKind::Release
+                };
+                if let Some(key) = keys.handle(code, kind).and_then(desktop_key) {
+                    changed = desktop.handle(key);
+                }
+            }
+            None => continue,
+        }
+        if changed {
+            screen.render(&desktop);
+        }
+        screen.show(&desktop, shown_pointer, changed);
     }
 }

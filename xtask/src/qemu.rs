@@ -143,6 +143,70 @@ fn inject_input(qmp: &Path) {
     }
 }
 
+/// Waits until the screen equals `golden`; the error says how it last differed.
+fn wait_screen(sock: &Path, png: &Path, golden: &Golden) -> Result<(i32, i32), String> {
+    let strict = Golden {
+        bless: false,
+        ..golden.clone()
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let seen = capture_screen(sock, png).and_then(|img| {
+            strict.check(&img)?;
+            Ok((img.width as i32, img.height as i32))
+        });
+        match seen {
+            Ok(size) => return Ok(size),
+            Err(why) if Instant::now() >= deadline => return Err(why),
+            Err(_) => std::thread::sleep(SCREEN_POLL),
+        }
+    }
+}
+
+/// `desktop-input`: once the empty desktop is up, moves the mouse to the
+/// editor's dock button, clicks it and types a, ø and æ.
+fn drive_desktop(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
+    let empty = Golden {
+        path: golden.path.with_file_name("desktop-empty.png"),
+        ..golden.clone()
+    };
+    let (width, height) =
+        wait_screen(sock, png, &empty).map_err(|e| format!("before any input: {e}"))?;
+    let mut desktop = zelqa_desktop::Desktop::new();
+    desktop.set_viewport(width, height);
+    let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Editor);
+    let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+    let mut send = |events: String| -> Result<(), String> {
+        q.execute(
+            "input-send-event",
+            Some(&format!(r#"{{"events":[{events}]}}"#)),
+        )?;
+        // Let the guest take each step before the next one.
+        std::thread::sleep(Duration::from_millis(400));
+        Ok(())
+    };
+    // The guest's pointer starts in the middle of the screen.
+    send(format!(
+        r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
+        x - width / 2,
+        y - height / 2
+    ))?;
+    std::thread::sleep(Duration::from_secs(1));
+    for down in [true, false] {
+        send(format!(
+            r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#
+        ))?;
+    }
+    for key in ["a", "semicolon", "apostrophe"] {
+        for down in [true, false] {
+            send(format!(
+                r#"{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"{key}"}}}}}}"#
+            ))?;
+        }
+    }
+    Ok(())
+}
+
 /// Boots `launch`, waits for `ZELQA-TEST: PASS|FAIL <name>` within `timeout`, and returns.
 ///
 /// With `screen_out` set, the screen is captured over QMP right after the guest reports PASS,
@@ -160,6 +224,12 @@ pub fn run_test(
     let mut capture = |passed: bool| -> Result<(), String> {
         match (passed, screen_out, &launch.qmp) {
             (true, Some(png), Some(sock)) => {
+                if name == "desktop-input" {
+                    let golden = golden.ok_or("desktop-input needs a golden")?;
+                    drive_desktop(sock, png, golden)?;
+                    // Blessing comes from the host render, never from here.
+                    return wait_screen(sock, png, golden).map(|_| ());
+                }
                 let img = capture_screen(sock, png)?;
                 golden.map_or(Ok(()), |g| g.check(&img))
             }

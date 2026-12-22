@@ -580,6 +580,10 @@ impl Desktop {
         }
     }
 
+    pub fn theme(&self) -> Theme {
+        self.theme
+    }
+
     pub fn viewport(&self) -> (i32, i32) {
         (self.viewport_w, self.viewport_h)
     }
@@ -5374,4 +5378,30 @@ pub fn script_report() -> Vec<String> {
     out.extend(browser_script_report());
 
     out
+}
+
+/// Side of the square that holds the pointer at scale 1.
+const POINTER_BOX: i32 = 18;
+
+/// The rectangle [`draw_pointer`] touches for a pointer at `(x, y)`.
+pub fn pointer_rect(screen_width: i32, screen_height: i32, x: i32, y: i32) -> Rect {
+    let k = scale_for(screen_width as u32, screen_height as u32) as i32;
+    Rect::new(x, y, POINTER_BOX * k, POINTER_BOX * k)
+}
+
+/// Draws the arrow pointer with its tip at `(x, y)`: the text colour with a
+/// background-coloured edge, so it shows on any surface of the theme.
+pub fn draw_pointer(c: &mut Canvas<'_>, theme: Theme, x: i32, y: i32) {
+    let k = scale_for(c.width() as u32, c.height() as u32) as i32;
+    let p = theme.appearance().palette();
+    let (edge, fill) = (p.background_bottom, p.text);
+    // Width of each row of the arrow, from the tip down.
+    const ROWS: [i32; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 6, 6, 3, 3, 2, 2];
+    for (row, &width) in ROWS.iter().enumerate() {
+        let top = y + row as i32 * k;
+        c.fill_rect(Rect::new(x, top, width * k, k), edge);
+        if width > 2 && row + 1 < ROWS.len() {
+            c.fill_rect(Rect::new(x + k, top, (width - 2) * k, k), fill);
+        }
+    }
 }
