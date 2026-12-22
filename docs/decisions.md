@@ -2181,3 +2181,13 @@ levert av Oliver og erstatter D67 punkt 1 (ikke levere referansebildet).
 Gullbildene er laget på nytt. Kjent: fargene i `look.rs` står ikke i
 `design/tokens.toml` ennå, og klokka vises ikke før systemet leser
 maskinklokka.
+
+## D140 — Ny logo, tegnet fra en dekningsmaske (2026-12-22)
+
+Oliver leverte en ny logo (sekskant som renner ut i en dråpe) til oppstarten og
+topplinjen, uten den svarte bakgrunnen. Den erstatter kulen med Z (D31, D89).
+Valg: (a) tegne omrisset på nytt som polygoner, (b) lagre formen som en
+dekningsmaske. Valgt (b): masken er lik originalen, mens (a) ville vært en
+tilnærming for hånd. Masken er 256 KiB, og tegnes i fargen flaten trenger.
+Logotesten i `zelqa-gfx` er skrevet om for den nye formen: den sjekker tre
+punkter på merket, to tomme punkter, tre størrelser, farge og klipping.

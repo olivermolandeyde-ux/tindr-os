@@ -252,54 +252,27 @@ fn fill_polygon_diagonals_have_a_coverage_ramp() {
 }
 
 #[test]
-fn logo_draws_ribbon_sphere_with_z_slash() {
-    let w = 420;
-    let h = crate::logo::height_for_width(w);
-    assert_eq!(h, w, "the mark is square");
-    let mut b = vec![0u32; (w * h) as usize];
-    let mut c = canvas(&mut b, w as u32, h as u32);
+fn logo_draws_hexagon_pouring_into_a_drop() {
+    for w in [64, 420, 700] {
+        let h = crate::logo::height_for_width(w);
+        assert_eq!(h, w, "the mark is square");
+        let mut b = vec![0u32; (w * h) as usize];
+        let mut c = canvas(&mut b, w as u32, h as u32);
+        c.fill(Color::rgb(0, 0, 0));
+        crate::logo::draw(&mut c, 0, 0, w, Color::rgb(255, 255, 255));
+        let at = |x: i32, y: i32| c.get(w * x / 1000, h * y / 1000);
+        assert_eq!(at(498, 58), Some(0x00FF_FFFF), "top edge at {w}");
+        assert_eq!(at(129, 425), Some(0x00FF_FFFF), "left edge at {w}");
+        assert_eq!(at(792, 850), Some(0x00FF_FFFF), "drop at {w}");
+        assert_eq!(at(498, 280), Some(0), "hollow hexagon at {w}");
+        assert_eq!(at(40, 40), Some(0), "background removed at {w}");
+    }
+    // Colour follows the caller, and a mark hanging over an edge is clipped.
+    let mut b = vec![0u32; 100 * 100];
+    let mut c = canvas(&mut b, 100, 100);
     c.fill(Color::rgb(0, 0, 0));
-    crate::logo::draw(&mut c, 0, 0, w, Color::rgb(255, 255, 255));
-    // The diagonal slash crosses the centre of the mark.
-    assert_eq!(c.get(w / 2, h / 2), Some(0x00FF_FFFF), "slash at centre");
-    // The top bar is solid above the centre, and the bottom bar below it.
-    assert_eq!(
-        c.get(w * 55 / 100, h * 28 / 100),
-        Some(0x00FF_FFFF),
-        "top bar"
-    );
-    assert_eq!(
-        c.get(w * 55 / 100, h * 73 / 100),
-        Some(0x00FF_FFFF),
-        "bottom bar"
-    );
-    // The open sky between the top bar and the slash stays empty, as does the corner.
-    assert_eq!(
-        c.get(w * 30 / 100, h * 45 / 100),
-        Some(0),
-        "gap above the slash"
-    );
-    assert_eq!(
-        c.get(w * 4 / 100, h * 4 / 100),
-        Some(0),
-        "corner outside the orb"
-    );
-    // Chrome shading uses three tones: dark outline, mid core and bright highlight.
-    let mut b = vec![0u32; (w * h) as usize];
-    let mut c = canvas(&mut b, w as u32, h as u32);
-    c.fill(Color::rgb(0, 0, 0));
-    crate::logo::draw_chrome(
-        &mut c,
-        0,
-        0,
-        w,
-        Color::rgb(80, 90, 100),
-        Color::rgb(180, 190, 200),
-        Color::rgb(255, 255, 255),
-    );
-    assert!(b.contains(&0x0050_5A64), "dark outline");
-    assert!(b.contains(&0x00B4_BEC8), "mid core");
-    assert!(b.contains(&0x00FF_FFFF), "highlight");
+    crate::logo::draw(&mut c, -50, -50, 420, Color::rgb(80, 90, 100));
+    assert!(b.contains(&0x0050_5A64), "drawn in the given colour");
     // Aspect of the design box itself.
     assert_eq!(
         crate::logo::height_for_width(crate::logo::W),

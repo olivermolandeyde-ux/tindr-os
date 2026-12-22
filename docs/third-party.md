@@ -98,7 +98,7 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 
 | File | Origin | License |
 |---|---|---|
-| `assets/brand/zelqa-logo.png` | Official ZELQA mark, designed by Oliver Torden in 2026: a chrome ribbon sphere with a Z slash, RGBA 1024×1024 with a transparent background, rendered from the vector reconstruction in `crates/zelqa-gfx/src/logo.rs`. He owns the artwork. The kernel draws the mark in our own rasteriser (D31, D89), not this bitmap. | Apache-2.0 (Oliver-provided) |
+| `assets/brand/zelqa-logo.png` | The ZELQA mark designed by the owner (Oliver), 2026-12-22 version, white on a transparent ground, 1024×1024 RGBA. The system draws it from `zelqa-mark-512.alpha` (D140), not from this file. | Apache-2.0 (Oliver-provided) |
 | `assets/brand/zelqa-logo-tight.png` | Tight square crop of the same mark (no new design). | Apache-2.0 (Oliver-provided) |
 | `assets/fonts/fjord-sans/FjordSans-Thin.otf` | Fjord Sans Thin (weight 100), designed by Oliver Torden in 2026. CFF outlines and GPOS kerning, 90 glyphs. He owns the typeface. Flattened to polygons at build time (D34). | Apache-2.0 (Oliver-provided) |
 | `assets/fonts/fjord-sans/FjordSans-Regular.otf` | Fjord Sans Regular (weight 400), same family and origin. | Apache-2.0 (Oliver-provided) |
@@ -117,8 +117,8 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 | `assets/wallpaper/zelqa-gull.jpg` | Supplied by the owner (Oliver) on 2026-12-22 to be ZELQA's wallpaper; re-encoded as baseline JPEG | shipped in the desktop |
 | `assets/wallpaper/zelqa-titan.jpg`, `zelqa-honning.jpg`, `zelqa-fjell.jpg` | Supplied by the owner (Oliver) on 2026-12-22 in `ZELQA_Visual_Assets_Update.zip`; scaled to 1920x1080 and re-encoded as baseline JPEG | selectable in Settings |
 | `assets/wallpaper/zelqa-krom.jpg` | Supplied by the owner (Oliver) on 2026-12-22 as an image in chat; scaled to 1920x1080 and re-encoded as baseline JPEG | selectable in Settings |
-| `assets/brand/zelqa-mark-128.png`, `zelqa-logo-2026-original.png` | ZELQA's logo, supplied by the owner (Oliver) on 2026-12-22 | the mark in the top bar |
-| `assets/icons/*`, `assets/brand/zelqa-mark-128.rgba` | Icon and control sheets supplied by the owner (Oliver) on 2026-12-22 | dock, icon column, window buttons, pointer |
+| `assets/brand/zelqa-mark-original.png`, `zelqa-mark-512.alpha` | ZELQA's logo, supplied by the owner (Oliver) on 2026-12-22; the `.alpha` file is its shape with the black background removed | boot screen, panic screen and top bar |
+| `assets/icons/*` | Icon and control sheets supplied by the owner (Oliver) on 2026-12-22 | dock, icon column, window buttons, pointer |
 
 ## JetBrains Mono
 

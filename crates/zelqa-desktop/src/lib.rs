@@ -3281,7 +3281,7 @@ impl Desktop {
             k,
         );
         look::chrome_line(c, panel_h - k, k);
-        look::mark(c, 10 * k, 4 * k, 32 * k);
+        zelqa_gfx::logo::draw(c, 8 * k, 4 * k, 32 * k, p.text);
         draw_text(
             c,
             "ZELQA",

@@ -80,7 +80,7 @@ pub fn boot_screen(c: &mut Canvas<'_>, s: &BootScreen<'_>) {
         255,
     );
 
-    // Official mark (the chrome ribbon orb with a Z slash), a smaller wordmark,
+    // Official mark (the hexagon that pours into a drop), a smaller wordmark,
     // the tagline and the progress bar, as a centred lockup in the sky above the
     // ridges.
     let cx = w * FP / 2;
@@ -107,16 +107,7 @@ pub fn boot_screen(c: &mut Canvas<'_>, s: &BootScreen<'_>) {
     // well clear of the far ridge (~71 % down).
     let mid = h * 38 / 100;
     let logo_top = mid - stack_h / 2;
-    let highlight = color_of(mix(rgb(p.text), 0xFFFFFF, 160));
-    crate::logo::draw_chrome(
-        c,
-        w / 2 - logo_w / 2,
-        logo_top,
-        logo_w,
-        p.text_muted,
-        p.text,
-        highlight,
-    );
+    crate::logo::draw(c, w / 2 - logo_w / 2, logo_top, logo_w, p.text);
 
     let mark_base = logo_top + logo_h + gap_logo + mark_h;
     c.text_centred("ZELQA", cx, mark_base * FP, &mark, p.text);

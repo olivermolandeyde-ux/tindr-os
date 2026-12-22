@@ -410,11 +410,3 @@ pub fn wallpaper(c: &mut Canvas<'_>, choice: usize) {
     let pixels = wallpaper_pixels(choice, w as u32, h as u32);
     c.copy_from(&pixels);
 }
-
-/// The owner's mark (`docs/third-party.md`), 128×128 RGBA.
-const MARK: &[u8] = include_bytes!("../../../assets/brand/zelqa-mark-128.rgba");
-
-/// Draws the ZELQA mark scaled into the square `side`×`side` at (`x`, `y`).
-pub fn mark(c: &mut Canvas<'_>, x: i32, y: i32, side: i32) {
-    sprite(c, MARK, 128 * 4, 128, (x, y, side));
-}
