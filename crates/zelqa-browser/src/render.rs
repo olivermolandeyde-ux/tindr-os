@@ -4,7 +4,6 @@
 //! computed CSS style, so host renders and QEMU captures are pixel-identical.
 
 use alloc::format;
-use alloc::string::String;
 use zelqa_design::{Color, Palette, type_scale as ts};
 use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, system_fonts};
 
@@ -306,90 +305,6 @@ fn outline(c: &mut Canvas<'_>, r: Rect, color: Color, w: i32) {
     c.fill_rect(Rect::new(r.x + r.w - w, r.y, w, r.h), color);
 }
 
-/// A short deterministic digest of the layout (paint kinds and text), used by
-/// UI scripts to compare pages between host and guest.
-pub fn layout_digest(layout: &Layout) -> u32 {
-    let mut hash = 0x811c_9dc5u32;
-    let mut mix = |v: u32| {
-        hash ^= v;
-        hash = hash.wrapping_mul(0x0100_0193);
-    };
-    mix(layout.paints.len() as u32);
-    for item in &layout.paints {
-        match item {
-            Paint::Panel { rect, border, .. } => {
-                mix(1);
-                mix(rect.x as u32);
-                mix(rect.y as u32);
-                mix(rect.w as u32);
-                mix(rect.h as u32);
-                mix(*border as u32);
-            }
-            Paint::Text {
-                x,
-                baseline,
-                text,
-                width,
-                ..
-            } => {
-                mix(2);
-                mix(*x as u32);
-                mix(*baseline as u32);
-                mix(*width as u32);
-                for b in text.bytes() {
-                    mix(u32::from(b));
-                }
-            }
-            Paint::Bullet { x, y, .. } => {
-                mix(3);
-                mix(*x as u32);
-                mix(*y as u32);
-            }
-            Paint::Image { rect, src } => {
-                mix(4);
-                mix(rect.x as u32);
-                mix(rect.w as u32);
-                for b in src.bytes() {
-                    mix(u32::from(b));
-                }
-            }
-            Paint::Input {
-                rect,
-                kind,
-                id,
-                text,
-                ..
-            } => {
-                mix(5);
-                mix(*kind as u32);
-                mix(rect.x as u32);
-                mix(rect.y as u32);
-                for b in id.bytes().chain(text.bytes()) {
-                    mix(u32::from(b));
-                }
-            }
-        }
-    }
-    hash
-}
-
-/// Painted-pixel digest used by UI scripts to compare renders.
-pub fn paint_digest(layout: &Layout) -> String {
-    let mut hash = 0x811c_9dc5u32;
-    for item in &layout.paints {
-        let text: String = match item {
-            Paint::Text { text, .. } => text.clone(),
-            Paint::Input { text, .. } => text.clone(),
-            Paint::Image { src, .. } => src.clone(),
-            _ => String::new(),
-        };
-        for b in text.bytes() {
-            hash ^= u32::from(b);
-            hash = hash.wrapping_mul(0x0100_0193);
-        }
-    }
-    format!("{hash:08x}")
-}
 
 #[cfg(test)]
 mod tests {
@@ -441,7 +356,7 @@ mod tests {
         let form = pages::page("skjema").unwrap();
         let (px3, layout3) = frame(form, 640, 520);
         assert_ne!(px, px3);
-        assert_ne!(paint_digest(&layout), paint_digest(&layout3));
+        assert_ne!(layout.paints.len(), layout3.paints.len());
     }
 
     #[test]

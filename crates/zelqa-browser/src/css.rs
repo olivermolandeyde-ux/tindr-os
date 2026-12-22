@@ -154,12 +154,17 @@ impl Stylesheet {
         // Tag defaults override inherited values, inherited properties stay
         // unless the element sets them.
         let defaults = Style::defaults_for(&element.tag, parent);
+        let tag_sets_font = matches!(element.tag.as_str(), "h1" | "h2" | "h3" | "h4" | "small");
         style.color = defaults.color.or(parent.color);
-        style.font_px = defaults.font_px;
-        style.bold = defaults.bold;
-        style.italic = defaults.italic;
-        style.align = defaults.align;
-        style.underline = defaults.underline;
+        style.font_px = if tag_sets_font {
+            defaults.font_px
+        } else {
+            parent.font_px
+        };
+        style.bold = defaults.bold || parent.bold;
+        style.italic = defaults.italic || parent.italic;
+        style.align = parent.align;
+        style.underline = parent.underline;
         style.display = defaults.display;
         style.margin_top = defaults.margin_top;
         style.margin_bottom = defaults.margin_bottom;
@@ -837,5 +842,33 @@ mod tests {
             }
         }
         let _ = sheet;
+    }
+
+    #[test]
+    fn strong_inside_lead_inherits_size_and_gets_bold() {
+        let sheet = Stylesheet::parse(".lead { font-size: 18px } b { font-weight: normal }").unwrap();
+        let lead = Element {
+            tag: "p".to_string(),
+            attrs: vec![("class".to_string(), "lead".to_string())],
+            children: Vec::new(),
+        };
+        let parent = sheet.resolve(&lead, &[], &Style::default(), 800);
+        assert_eq!(parent.font_px, 18);
+        let strong = Element {
+            tag: "strong".to_string(),
+            attrs: Vec::new(),
+            children: Vec::new(),
+        };
+        let child = sheet.resolve(&strong, &[&lead], &parent, 800);
+        assert_eq!(child.font_px, 18);
+        assert!(child.bold);
+        let em = Element {
+            tag: "em".to_string(),
+            attrs: Vec::new(),
+            children: Vec::new(),
+        };
+        let italic = sheet.resolve(&em, &[&lead], &parent, 800);
+        assert_eq!(italic.font_px, 18);
+        assert!(italic.italic);
     }
 }

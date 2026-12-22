@@ -1484,9 +1484,14 @@ fn browser_form_and_javascript_run_through_real_keys() {
         assert!(d.handle(Key::Char(ch)));
     }
     assert_eq!(d.browser_input("navn"), "Åse");
+    assert!(d.handle(Key::Space));
+    for ch in "Berg".chars() {
+        assert!(d.handle(Key::Char(ch)));
+    }
+    assert_eq!(d.browser_input("navn"), "Åse Berg");
     assert!(d.handle(Key::Backspace));
-    assert_eq!(d.browser_input("navn"), "Ås");
-    assert!(d.handle(Key::Char('e')));
+    assert_eq!(d.browser_input("navn"), "Åse Ber");
+    assert!(d.handle(Key::Char('g')));
     assert!(d.handle(Key::Tab)); // abonner
     assert!(d.handle(Key::Space));
     assert!(
@@ -1496,7 +1501,7 @@ fn browser_form_and_javascript_run_through_real_keys() {
     );
     assert!(d.handle(Key::Tab)); // send
     assert!(d.handle(Key::Enter));
-    assert_eq!(d.browser_text("svar"), Some("Hei Åse (true)"));
+    assert_eq!(d.browser_text("svar"), Some("Hei Åse Berg (true)"));
     assert!(d.handle(Key::Tab)); // teller
     assert!(d.handle(Key::Enter));
     assert!(d.handle(Key::Enter));

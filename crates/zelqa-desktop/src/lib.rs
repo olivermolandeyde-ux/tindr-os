@@ -319,6 +319,8 @@ struct BrowserState {
     page: String,
     history: Vec<String>,
     hist_pos: usize,
+    doc: zelqa_browser::html::Document,
+    sheet: zelqa_browser::css::Stylesheet,
     form: zelqa_browser::layout::FormState,
     js: Option<zelqa_browser::js::Js>,
     status: String,
@@ -330,6 +332,14 @@ impl BrowserState {
             page: String::new(),
             history: Vec::new(),
             hist_pos: 0,
+            doc: zelqa_browser::html::Document {
+                root: zelqa_browser::html::Element {
+                    tag: String::from("#document"),
+                    attrs: Vec::new(),
+                    children: Vec::new(),
+                },
+            },
+            sheet: zelqa_browser::css::Stylesheet::default(),
             form: zelqa_browser::layout::FormState::new(),
             js: None,
             status: String::from("Klar"),
@@ -351,9 +361,18 @@ impl BrowserState {
         };
         self.form = zelqa_browser::layout::FormState::new();
         self.js = None;
-        if let Ok(doc) = zelqa_browser::html::parse(page.html) {
-            self.js = zelqa_browser::js::Js::load(&doc, &mut self.form).ok();
-        }
+        let doc = zelqa_browser::html::parse(page.html).unwrap_or_else(|_| {
+            zelqa_browser::html::Document {
+                root: zelqa_browser::html::Element {
+                    tag: String::from("#document"),
+                    attrs: Vec::new(),
+                    children: Vec::new(),
+                },
+            }
+        });
+        self.sheet = zelqa_browser::css::Stylesheet::parse(page.css).unwrap_or_default();
+        self.js = zelqa_browser::js::Js::load(&doc, &mut self.form).ok();
+        self.doc = doc;
         self.page = String::from(page.id);
         self.status = String::from("Klar");
         true
@@ -1916,18 +1935,9 @@ impl Desktop {
 
     /// Layout of the current browser page at `width` CSS pixels.
     fn browser_layout(&self, width: i32, palette: &Palette) -> zelqa_browser::layout::Layout {
-        let page = self.browser.page();
-        let doc = zelqa_browser::html::parse(page.html).unwrap_or(zelqa_browser::html::Document {
-            root: zelqa_browser::html::Element {
-                tag: String::from("#document"),
-                attrs: Vec::new(),
-                children: Vec::new(),
-            },
-        });
-        let sheet = zelqa_browser::css::Stylesheet::parse(page.css).unwrap_or_default();
         zelqa_browser::layout::layout_document(
-            &doc,
-            &sheet,
+            &self.browser.doc,
+            &self.browser.sheet,
             palette,
             width.max(160),
             &self.browser.form,
@@ -2094,16 +2104,15 @@ impl Desktop {
                             }
                         }
                         None => {
-                            if let Ok(doc) = zelqa_browser::html::parse(self.browser.page().html) {
-                                match zelqa_browser::js::Js::load(&doc, &mut self.browser.form) {
-                                    Ok(mut js) => {
-                                        let _ = js.run_handler(&handler, &mut self.browser.form);
-                                        self.browser.js = Some(js);
-                                    }
-                                    Err(_) => {
-                                        self.browser.status = String::from("Skriptfeil");
-                                        return false;
-                                    }
+                            let doc = self.browser.doc.clone();
+                            match zelqa_browser::js::Js::load(&doc, &mut self.browser.form) {
+                                Ok(mut js) => {
+                                    let _ = js.run_handler(&handler, &mut self.browser.form);
+                                    self.browser.js = Some(js);
+                                }
+                                Err(_) => {
+                                    self.browser.status = String::from("Skriptfeil");
+                                    return false;
                                 }
                             }
                         }
@@ -2115,8 +2124,9 @@ impl Desktop {
     }
 
     fn browser_onclick(&self, id: &str) -> Option<String> {
-        let doc = zelqa_browser::html::parse(self.browser.page().html).ok()?;
-        doc.root
+        self.browser
+            .doc
+            .root
             .find_id(id)
             .and_then(|el| el.attr("onclick"))
             .map(String::from)
@@ -2164,7 +2174,14 @@ impl Desktop {
                 }
             }
             Key::Enter => self.browser_activate_focused(),
-            Key::Space => self.browser_activate_focused(),
+            Key::Space => {
+                if let Some(id) = self.browser_focused_is_text() {
+                    self.browser.form.push_value(&id, ' ');
+                    true
+                } else {
+                    self.browser_activate_focused()
+                }
+            }
             _ => false,
         }
     }

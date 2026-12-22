@@ -13,7 +13,7 @@ use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::html::{Document, Node};
+use crate::html::Document;
 use crate::layout::FormState;
 
 /// Maximum script source length.
@@ -1021,17 +1021,6 @@ impl Js {
     }
 }
 
-/// Collects the text of a `<script>` node (helper for callers that walk the DOM).
-pub fn script_text(nodes: &[Node]) -> String {
-    let mut out = String::new();
-    for node in nodes {
-        if let Node::Text(t) = node {
-            out.push_str(t);
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1137,9 +1126,4 @@ mod tests {
         }
     }
 
-    #[test]
-    fn script_text_helper_joins_nodes() {
-        let nodes = vec![Node::Text(String::from("a")), Node::Text(String::from("b"))];
-        assert_eq!(script_text(&nodes), "ab");
-    }
 }
