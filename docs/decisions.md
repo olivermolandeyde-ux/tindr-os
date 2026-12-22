@@ -2171,3 +2171,13 @@ Torito-skriver i `xtask` (ingen eksterne verktøy). Oppstartspartisjonen er 16
 MiB FAT, fordi El Torito teller den i et 16-bits felt. For at kjernen skulle få
 plass, fjernes symboltabellene fra de innebygde brukerprogrammene på x86-64
 (ARM64 gjorde det allerede); kjernefila gikk fra 40 MB til 3,3 MB.
+
+## D139 — Skrivebordet etter Olivers referanse, bakgrunn og logo (2026-12-22)
+
+Oliver forkastet det flate skrivebordet («skal være premium»). Utseendet
+følger nå `design/reference/zelqa-os-elfanto.html` (D54): metallknapper, glass
+med uskarphet og skygge, ikonkolonne, kromlinje. Bakgrunnen og logoen er
+levert av Oliver og erstatter D67 punkt 1 (ikke levere referansebildet).
+Gullbildene er laget på nytt. Kjent: fargene i `look.rs` står ikke i
+`design/tokens.toml` ennå, og klokka vises ikke før systemet leser
+maskinklokka.

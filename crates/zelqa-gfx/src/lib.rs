@@ -220,6 +220,14 @@ impl<'a> Canvas<'a> {
         )
     }
 
+    /// Replaces the whole canvas with `pixels` (same size, XRGB); ignored if
+    /// the length differs.
+    pub fn copy_from(&mut self, pixels: &[u32]) {
+        if pixels.len() == self.px.len() {
+            self.px.copy_from_slice(pixels);
+        }
+    }
+
     pub fn fill(&mut self, color: Color) {
         let c = rgb(color);
         let n = (self.width * self.height) as usize;
@@ -262,6 +270,21 @@ impl<'a> Canvas<'a> {
         let (x0, y0, x1, y1) = self.clip(r);
         let fp = i64::from(FP);
         let rad = i64::from(radius) * fp;
+        if radius == 0 && x0 < x1 {
+            // No corners: blend whole rows (the same pixels, much faster).
+            let src = rgb(color);
+            let a = alpha;
+            for y in y0..y1 {
+                let base = y as usize * self.width as usize;
+                let row = &mut self.px[base + x0 as usize..base + x1 as usize];
+                match a {
+                    0 => return,
+                    255 => row.fill(src),
+                    _ => row.iter_mut().for_each(|p| *p = mix(*p, src, a)),
+                }
+            }
+            return;
+        }
         for y in y0..y1 {
             for x in x0..x1 {
                 // Distance from the pixel centre to the nearest corner centre, if in a corner.

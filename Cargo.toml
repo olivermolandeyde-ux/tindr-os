@@ -76,3 +76,11 @@ panic = "abort"
 opt-level = "s"
 lto = true
 codegen-units = 1
+
+# Drawing runs for every frame the user sees: speed over size here.
+[profile.release.package.zelqa-gfx]
+opt-level = 3
+[profile.release.package.zelqa-desktop]
+opt-level = 3
+[profile.release.package.zelqa-jpeg]
+opt-level = 3

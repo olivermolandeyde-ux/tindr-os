@@ -44,6 +44,21 @@ Ett steg om gangen, hvert med grønn test på x86-64 og ARM64 før neste.
 E1 kan gjøres rett etter A3, så Oliver får se noe tidlig. Mus og tastatur i
 VMware venter til B1 er ferdig.
 
+## Ekte programmer (Olivers krav, 2026-12-22)
+
+Appene skal være ekte, fullverdige programmer, ikke kulisser. Hver blir en egen
+prosess med eget vindu (etter D1), og regnes ikke som ferdig før den gjør
+jobben sin på ekte data, testet i QEMU:
+
+| Rekkefølge | App | Minstekrav |
+|---|---|---|
+| 1 | Filer | Viser ZelqaFS på disk: opprette, gi nytt navn, flytte, slette, åpne. |
+| 2 | Terminal | Kjører det ekte skallet med rør, historikk og rulling. |
+| 3 | Teksteditor | Åpne og lagre filer, markering, kopier/lim, angre, søk. |
+| 4 | Innstillinger | Valgene lagres og virker etter omstart. |
+| 5 | Bildeviser, systemmonitor, kalkulator | Ekte bilder, ekte tall fra kjernen. |
+| 6 | Nettleser | Henter sider over nettverket. |
+
 ## Valg som holder døra åpen for Varde
 
 Protokollen i D1 er et tre av noder med egenskaper og hendelser, slik

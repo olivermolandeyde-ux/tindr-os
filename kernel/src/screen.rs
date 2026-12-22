@@ -335,8 +335,13 @@ pub fn app_frame_bench() -> Result<(), &'static str> {
     };
     let mut desktop = zelqa_desktop::Desktop::new();
     desktop.open_app(zelqa_desktop::AppId::Files);
+    // The display service decodes the wallpaper once at start; a frame copies it.
+    let wallpaper = zelqa_desktop::look::wallpaper_pixels(s.width, s.height);
     let start = crate::time::now();
-    with_canvas(s, PresentMode::Now, |c| desktop.render(c));
+    with_canvas(s, PresentMode::Now, |c| {
+        c.copy_from(&wallpaper);
+        desktop.render_over(c);
+    });
     let ns = crate::time::now().saturating_sub(start);
     let us = ns / 1000;
     if !desktop

@@ -12,6 +12,7 @@ extern crate alloc;
 
 use alloc::vec;
 use alloc::vec::Vec;
+use zelqa_desktop::look::wallpaper_pixels;
 use zelqa_desktop::{Desktop, Key, draw_pointer, pointer_rect};
 use zelqa_gfx::{Canvas, Format, Rect, present_regions};
 use zelqa_input::event::{Input, LEN, Pointer};
@@ -51,6 +52,8 @@ struct Screen {
     stride: u32,
     format: Format,
     fb: &'static mut [u32],
+    /// The wallpaper at screen size, decoded once.
+    wallpaper: Vec<u32>,
     /// The desktop without the pointer.
     scene: Vec<u32>,
     /// What is shown: the scene with the pointer on it.
@@ -62,7 +65,8 @@ struct Screen {
 impl Screen {
     fn render(&mut self, desktop: &Desktop) {
         if let Some(mut canvas) = Canvas::new(&mut self.scene, self.width, self.height) {
-            desktop.render(&mut canvas);
+            canvas.copy_from(&self.wallpaper);
+            desktop.render_over(&mut canvas);
         }
     }
 
@@ -145,6 +149,7 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         stride,
         format,
         fb,
+        wallpaper: wallpaper_pixels(width, height),
         scene: vec![0u32; pixels],
         back: vec![0u32; pixels],
         pointer: None,

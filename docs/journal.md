@@ -2130,3 +2130,22 @@
 ## 2026-12-22 Skrivebordsplanen steg E1
 - ISO for x86-64 og ARM64 (D138). Test `iso-boot` starter fra CD til
   skrivebordet i QEMU. Ikke prøvd i VirtualBox eller Fusion.
+
+## 2026-12-22 Uavhengig vurdering av A2 og A3 (commit 7cdd4e0): A2 = 4, A3 = 2
+Kravet er 5, så ingen av dem er godkjent ennå. Vurderingen kjørte `check` og
+hele suiten (108 x86-64, 110 AArch64; eneste feil var fire oppstartstester som
+feiler fra en lang mappesti fordi QMP-socketen får mer enn 108 tegn).
+Funn: (1) skjermtjenesten kan ikke starte på nytt fordi navnet `input` blir
+stående, så Hearth går i evig omstart; (2) det samme på skjermer over
+2560×1600; (3) tre sikringer i D134 mangler test; (4) `boot-bench` og
+`mem-bench` måler fortsatt kjernens skrivebord; (5) tjenesten spinner hvis den
+ikke får skjermen; (6) hevet grense for heap per kall er ikke testet; (7)
+klokka 12:00 var påfunnet (fjernet senere); (8) utdaterte kommentarer.
+
+## 2026-12-22 Nytt utseende, bakgrunn og logo
+- D139. `check`, `desktop-input`, `image-boot`, `iso-boot`, `desktop`,
+  `experience`, `browser`, `mem-bench` og `app-frame-bench` grønne på begge.
+- Første bilde av filvinduet: 6,4 s (x86, TCG) rett etter endringen, 1,6 s
+  etter at vektorfyll på store flater ble byttet ut. Før endringen: 1,0 s.
+  Løftet er under 100 ms; ytelsen er ikke god nok ennå. Ikke vurdert av
+  underagent ennå.

@@ -109,3 +109,10 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 | `assets/wav/zelqa-demo.wav` | Our own 48 kHz 16-bit stereo WAV demo (0.5 s: 440 Hz at amplitude 8000, then 660 Hz at amplitude 6000) built by `assets/wav/build.py` with the Python standard library. Used by the M18 WAV tests and the `audio` QEMU test; the build script is not shipped in the kernel. | Apache-2.0 (first-party) |
 | `assets/wasm/wasi-demo.wasm` | Our own 1093-byte WASI preview1 demo module built by `assets/wasm/build.py` with the Python standard library: checks `argc == 2`, `args_get`, `clock_time_get`, `random_get`, 23 f32/f64 results (ceil/floor/trunc/nearest/sqrt, subnormals, signs and NaN quieting) against exact bit patterns, writes `hello from wasm` on fd 1 and exits 0. Used by the M19 T5 `wasm` QEMU test; the build script is not shipped in the kernel. | Apache-2.0 (first-party) |
 | `assets/png/zelqa-demo.png` | Our own 64x64 RGBA PNG badge (blue/teal diagonal ribbons, rounded transparent corners, all five row filters) built by `assets/png/build.py` with the Python standard library. Used by the M10 T3 `gfx` showcase (D98); the build script is not shipped in the kernel. | Apache-2.0 (first-party) |
+
+## Wallpaper
+
+| Component | Origin | Use |
+|---|---|---|
+| `assets/wallpaper/zelqa-gull.jpg` | Supplied by the owner (Oliver) on 2026-12-22 to be ZELQA's wallpaper; re-encoded as baseline JPEG | shipped in the desktop |
+| `assets/brand/zelqa-mark-128.png`, `zelqa-logo-2026-original.png` | ZELQA's logo, supplied by the owner (Oliver) on 2026-12-22 | the mark in the top bar |

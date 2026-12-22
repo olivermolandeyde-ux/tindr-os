@@ -26,6 +26,7 @@ use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, scale_for, syste
 pub use zelqa_ui::Key;
 use zelqa_ui::Theme;
 
+pub mod look;
 #[cfg(test)]
 mod tests;
 
@@ -382,6 +383,8 @@ impl BrowserState {
 /// Complete desktop state: workspaces, shell and per-app state.
 #[derive(Debug, Clone)]
 pub struct Desktop {
+    /// Time and date to show; `None` while the system has no wall clock.
+    wall_time: Option<(String, String)>,
     pub theme: Theme,
     pub workspaces: Vec<Workspace>,
     pub current: usize,
@@ -514,6 +517,7 @@ impl Default for Desktop {
 impl Desktop {
     pub fn new() -> Self {
         Desktop {
+            wall_time: None,
             theme: Theme::Dark,
             workspaces: vec![Workspace::new("Hoved")],
             current: 0,
@@ -582,6 +586,11 @@ impl Desktop {
 
     pub fn theme(&self) -> Theme {
         self.theme
+    }
+
+    /// Shows `time` (`"00:13"`) and `date` in the top bar and the big clock.
+    pub fn set_clock(&mut self, time: &str, date: &str) {
+        self.wall_time = Some((String::from(time), String::from(date)));
     }
 
     pub fn viewport(&self) -> (i32, i32) {
@@ -2765,6 +2774,13 @@ impl Desktop {
                 return true;
             }
         }
+        // The icon column lies under the windows, which start to its right.
+        for (i, app) in COLUMN.into_iter().enumerate() {
+            if inside(column_rect(i, k), x, y) {
+                self.open_app(app);
+                return true;
+            }
+        }
         let visible: Vec<(u32, Rect)> = {
             let ws = self.workspace();
             let vis: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
@@ -2782,7 +2798,7 @@ impl Desktop {
             if !inside(r, x, y) {
                 continue;
             }
-            if y < r.y + 30 * k {
+            if y < r.y + TITLE_H * k {
                 for slot in 0..3 {
                     if inside(window_control_rect(r, slot, k), x, y) {
                         match slot {
@@ -2839,8 +2855,11 @@ impl Desktop {
             self.notifications.len()
         ));
         out.push(format!(
-            "panel brand=\"ZELQA\" workspace=\"{}\" clock=\"12:00\"",
-            ws.name
+            "panel brand=\"ZELQA\" workspace=\"{}\" clock=\"{}\"",
+            ws.name,
+            self.wall_time
+                .as_ref()
+                .map_or("", |(time, _)| time.as_str())
         ));
         for w in &ws.windows {
             out.push(format!(
@@ -3141,24 +3160,83 @@ impl Desktop {
 
     /// Draws the desktop into `c`.
     pub fn render(&self, c: &mut Canvas<'_>) {
+        look::wallpaper(c);
+        self.render_over(c);
+    }
+
+    /// The icon column and the big clock, under the windows.
+    fn draw_backdrop(&self, c: &mut Canvas<'_>, k: i32, p: &Palette) {
+        for (i, app) in COLUMN.into_iter().enumerate() {
+            let r = column_rect(i, k);
+            look::metal(c, r, 11 * k, false, k);
+            let glyph = Rect::new(r.x + 11 * k, r.y + 11 * k, r.w - 22 * k, r.h - 22 * k);
+            look::icon(c, app, glyph, p.text);
+            let st = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
+            let tw = text_w(app.title(), st);
+            let x = r.x + (r.w - tw) / 2;
+            draw_text(
+                c,
+                app.title(),
+                x + k,
+                r.y + r.h + 18 * k,
+                st,
+                p.background_bottom,
+            );
+            draw_text(c, app.title(), x, r.y + r.h + 17 * k, st, p.text);
+        }
+        if let Some((time, date)) = &self.wall_time {
+            let right = c.width() - 36 * k;
+            let big = style(84, ts::WEIGHT_THIN, k);
+            let top = panel_h(k) + 26 * k;
+            draw_text(
+                c,
+                time,
+                right - text_w(time, big),
+                top + 70 * k,
+                big,
+                p.text,
+            );
+            let small = style(ts::BODY, ts::WEIGHT_REGULAR, k);
+            draw_text(
+                c,
+                date,
+                right - text_w(date, small),
+                top + 100 * k,
+                small,
+                p.text,
+            );
+        }
+    }
+
+    /// Everything above the wallpaper, so a caller can keep the wallpaper and
+    /// repaint only this.
+    pub fn render_over(&self, c: &mut Canvas<'_>) {
         let (w, h) = (c.width(), c.height());
         let k = scale_for(w as u32, h as u32) as i32;
         let p = self.theme.appearance().palette();
-        c.vertical_gradient(Rect::new(0, 0, w, h), p.background_top, p.background_bottom);
-        let panel_h = 36 * k;
-        // Top panel.
-        c.fill_rect(Rect::new(0, 0, w, panel_h), p.surface_raised);
+        let panel_h = panel_h(k);
+        self.draw_backdrop(c, k, p);
+        // Top panel: glass with the chrome line under it.
+        look::glass(
+            c,
+            Rect::new(0, 0, w, panel_h),
+            0,
+            self.theme == Theme::Dark,
+            k,
+        );
+        look::chrome_line(c, panel_h - k, k);
+        look::mark(c, 10 * k, 4 * k, 32 * k);
         draw_text(
             c,
             "ZELQA",
-            16 * k,
+            44 * k,
             (panel_h + 14 * k) / 2,
             style(ts::BODY, ts::WEIGHT_BOLD, k),
             p.text,
         );
         let mut x = 110 * k;
-        for (i, ws) in self.workspaces.iter().enumerate() {
-            let label = format!("{}{}", i + 1, ws.name.chars().next().unwrap_or(' '));
+        for i in 0..self.workspaces.len() {
+            let label = format!("{}", i + 1);
             let active = i == self.current;
             let bw = 38 * k;
             if active {
@@ -3199,7 +3277,7 @@ impl Desktop {
             } else {
                 p.surface
             },
-            255,
+            if self.backup_open { 200 } else { 0 },
         );
         let bakw = text_w("Backup", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
         draw_text(
@@ -3223,7 +3301,7 @@ impl Desktop {
             } else {
                 p.surface
             },
-            255,
+            if self.access_open { 200 } else { 0 },
         );
         let accw = text_w("Tilgang", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
         draw_text(
@@ -3247,7 +3325,7 @@ impl Desktop {
             } else {
                 p.surface
             },
-            255,
+            if self.session_open { 200 } else { 0 },
         );
         let sessw = text_w("Økt", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
         draw_text(
@@ -3271,7 +3349,7 @@ impl Desktop {
             } else {
                 p.surface
             },
-            255,
+            if self.clipboard_open { 200 } else { 0 },
         );
         let clipw = text_w("Klipp", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
         draw_text(
@@ -3295,7 +3373,7 @@ impl Desktop {
             } else {
                 p.surface
             },
-            255,
+            if self.history_open { 200 } else { 0 },
         );
         let histw = text_w("Angre", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
         draw_text(
@@ -3319,7 +3397,7 @@ impl Desktop {
             } else {
                 p.surface
             },
-            255,
+            if self.timetravel_open { 200 } else { 0 },
         );
         let tidw = text_w("Tid", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
         draw_text(
@@ -3343,7 +3421,7 @@ impl Desktop {
             } else {
                 p.surface
             },
-            255,
+            if self.search_open { 200 } else { 0 },
         );
         let sw = text_w("Søk", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
         draw_text(
@@ -3363,8 +3441,8 @@ impl Desktop {
         c.fill_round_rect(
             layout_btn,
             radius::SMALL as i32 * k,
-            if tiling { p.accent } else { p.surface },
-            255,
+            p.accent,
+            if tiling { 200 } else { 0 },
         );
         let lw = text_w("Flis", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
         draw_text(
@@ -3384,7 +3462,7 @@ impl Desktop {
             } else {
                 p.surface
             },
-            255,
+            if self.palette_open { 200 } else { 0 },
         );
         let plw = text_w("Palett", style(ts::CAPTION, ts::WEIGHT_BOLD, k));
         draw_text(
@@ -3399,74 +3477,40 @@ impl Desktop {
                 p.text
             },
         );
-        let clock = "12:00";
-        let clock_w = text_w(clock, style(ts::CAPTION, ts::WEIGHT_REGULAR, k));
-        draw_text(
-            c,
-            clock,
-            w - 20 * k - clock_w,
-            (panel_h + 12 * k) / 2,
-            style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
-            p.text,
-        );
+        if let Some((time, date)) = &self.wall_time {
+            // The date is under the big clock; the bar has room for the time.
+            let _ = date;
+            let st = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
+            let tw = text_w(time, st);
+            draw_text(c, time, (w - tw) / 2, (panel_h + 12 * k) / 2, st, p.text);
+        }
         // Desktop area and dock.
-        let dock_h = 54 * k;
-        let area = Rect::new(
-            12 * k,
-            panel_h + 10 * k,
-            w - 24 * k,
-            h - panel_h - dock_h - 28 * k,
-        );
+        let area = desktop_area(w, h, k);
         let ws = self.workspace();
         let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
         for (idx, win) in visible.iter().enumerate() {
             let rect = window_rect(win, idx, visible.len(), area, k, ws.layout);
             self.draw_window(c, win, rect, ws.active == Some(win.id), k, p);
         }
-        // Dock.
-        let slots = AppId::ALL.len() as i32;
-        let slot_w = 44 * k;
-        let dock_w = (slots * slot_w + 20 * k).min(w - 24 * k);
-        let dx = (w - dock_w) / 2;
-        let dy = h - dock_h - 8 * k;
-        c.fill_round_rect(
-            Rect::new(dx, dy, dock_w, dock_h),
-            radius::LARGE as i32 * k,
-            p.surface_raised,
-            245,
-        );
+        // Dock: a glass shelf of chrome buttons.
+        let shelf = dock_rect(w, h, k);
+        look::shadow(c, shelf, 18 * k, 12 * k, 24 * k, 150);
+        look::glass(c, shelf, 18 * k, self.theme == Theme::Dark, k);
         let active_app = ws
             .active
             .and_then(|id| ws.windows.iter().find(|w| w.id == id))
             .map(|w| w.app);
         for (i, app) in AppId::ALL.into_iter().enumerate() {
-            let bx = dx + 10 * k + i as i32 * slot_w + (slot_w - 34 * k) / 2;
-            let by = dy + 9 * k;
+            let r = dock_button_rect(i, w, h, k);
             let focused = active_app == Some(app);
-            let open = ws.windows.iter().any(|w| w.app == app);
-            c.fill_round_rect(
-                Rect::new(bx, by, 34 * k, 34 * k),
-                radius::MEDIUM as i32 * k,
-                if focused { p.accent } else { p.surface },
-                255,
-            );
-            if open {
-                c.fill_round_rect(
-                    Rect::new(bx + 12 * k, by + 38 * k, 10 * k, 2 * k),
-                    k,
-                    p.accent,
-                    220,
-                );
+            look::metal(c, r, 11 * k, focused, k);
+            let glyph = Rect::new(r.x + 11 * k, r.y + 11 * k, r.w - 22 * k, r.h - 22 * k);
+            let ink = if focused { p.background_bottom } else { p.text };
+            look::icon(c, app, glyph, ink);
+            if ws.windows.iter().any(|w| w.app == app) {
+                let lamp = Rect::new(r.x + r.w / 2 - 7 * k, r.y + r.h + 3 * k, 14 * k, 3 * k);
+                c.fill_round_rect(lamp, 2 * k, p.accent_strong, 255);
             }
-            let sw = text_w(app.short(), style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-            draw_text(
-                c,
-                app.short(),
-                bx + (34 * k - sw) / 2,
-                by + 22 * k,
-                style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-                if focused { p.on_accent } else { p.text },
-            );
         }
         // Notification cards, top right under the panel, above the windows.
         let mut ny = panel_h + 10 * k;
@@ -4034,31 +4078,46 @@ impl Desktop {
         k: i32,
         p: &Palette,
     ) {
-        c.fill_round_rect(r, radius::LARGE as i32 * k, p.surface_raised, 255);
-        if focused {
-            c.fill_round_rect(Rect::new(r.x, r.y, r.w, 2 * k), k, p.accent, 255);
-        }
-        let bar_h = 30 * k;
-        c.fill_rect(Rect::new(r.x, r.y, r.w, bar_h), p.surface);
-        let tw = text_w(win.app.title(), style(ts::CAPTION, ts::WEIGHT_BOLD, k));
+        let dark = self.theme == Theme::Dark;
+        let round = 14 * k;
+        let (drop, blur, alpha) = if focused {
+            (26 * k, 34 * k, 190)
+        } else {
+            (16 * k, 24 * k, 130)
+        };
+        look::shadow(c, r, round, drop, blur, alpha);
+        look::glass(c, r, round, dark, k);
+        let bar_h = TITLE_H * k;
+        c.fill_rect(Rect::new(r.x + k, r.y + bar_h, r.w - 2 * k, k), p.line);
+        let title = win.app.title().to_uppercase();
         draw_text(
             c,
-            win.app.title(),
-            r.x + (r.w - tw) / 2,
-            r.y + 20 * k,
+            &title,
+            r.x + 16 * k,
+            r.y + 26 * k,
             style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-            p.text,
+            if focused { p.text } else { p.text_muted },
         );
         // Window controls: minimize, maximize, close.
-        for i in 0..3 {
-            let cx = r.x + 14 * k + i * 16 * k;
-            let cy = r.y + 11 * k;
-            let col = if i == 2 {
-                p.accent_strong
-            } else {
-                p.text_muted
-            };
-            c.fill_round_rect(Rect::new(cx, cy, 8 * k, 8 * k), 4 * k, col, 255);
+        for slot in 0..3 {
+            let b = window_control_rect(r, slot, k);
+            look::metal(c, b, 8 * k, false, k);
+            if slot == 2 && focused {
+                c.fill_round_rect(b, 8 * k, p.danger, 150);
+            }
+            let (cx, cy) = center(b);
+            match slot {
+                0 => c.fill_rect(Rect::new(cx - 5 * k, cy + 3 * k, 10 * k, 2 * k), p.text),
+                1 => {
+                    let frame = Rect::new(cx - 5 * k, cy - 5 * k, 10 * k, 10 * k);
+                    c.stroke_path(&look::round_path(frame, 2 * k), 2 * k * FP, p.text, 255);
+                }
+                _ => {
+                    let at = |dx: i32, dy: i32| ((cx + dx * k) * FP, (cy + dy * k) * FP);
+                    c.stroke(&[at(-4, -4), at(4, 4)], 2 * k * FP, p.text, 255);
+                    c.stroke(&[at(4, -4), at(-4, 4)], 2 * k * FP, p.text, 255);
+                }
+            }
         }
         let content = Rect::new(
             r.x + 12 * k,
@@ -4079,15 +4138,25 @@ impl Desktop {
         let line = line_h(ts::BODY, k);
         match app {
             AppId::Files => {
-                draw_text(c, "Filnavn", r.x, r.y + 14 * k, bold, p.text_muted);
-                draw_text(
-                    c,
-                    "Type",
-                    r.x + r.w * 62 / 100,
-                    r.y + 14 * k,
-                    bold,
-                    p.text_muted,
-                );
+                let side = (r.w / 5).min(160 * k);
+                c.fill_rect(Rect::new(r.x + side, r.y - 10 * k, k, r.h + 20 * k), p.line);
+                for (i, place) in ["Hjem", "Dokumenter", "Prosjekter", "Bilder", "Nedlastinger"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let y = r.y + (6 + i as i32 * 32) * k;
+                    if i == 0 {
+                        let chip = Rect::new(r.x - 4 * k, y - 4 * k, side - 4 * k, 28 * k);
+                        c.fill_round_rect(chip, 8 * k, p.text, 28);
+                    }
+                    let glyph = Rect::new(r.x + 4 * k, y + 2 * k, 16 * k, 16 * k);
+                    look::icon(c, AppId::Files, glyph, p.text_muted);
+                    draw_text(c, place, r.x + 28 * k, y + 15 * k, caption, p.text);
+                }
+                let x = r.x + side + 18 * k;
+                let kind_x = r.x + r.w * 68 / 100;
+                draw_text(c, "Filnavn", x + 30 * k, r.y + 14 * k, bold, p.text_muted);
+                draw_text(c, "Type", kind_x, r.y + 14 * k, bold, p.text_muted);
                 for (i, f) in FILES.iter().enumerate() {
                     let ry = r.y + (24 + i as i32 * 30) * k;
                     if ry + 24 * k > r.y + r.h {
@@ -4095,21 +4164,21 @@ impl Desktop {
                     }
                     if i == self.files_selected {
                         c.fill_round_rect(
-                            Rect::new(r.x - 4 * k, ry, r.w + 8 * k, 26 * k),
+                            Rect::new(x - 6 * k, ry, r.x + r.w - x + 10 * k, 26 * k),
                             radius::SMALL as i32 * k,
                             p.accent,
-                            60,
+                            70,
                         );
                     }
-                    draw_text(c, f.name, r.x, ry + 18 * k, body, p.text);
-                    draw_text(
-                        c,
-                        f.kind,
-                        r.x + r.w * 62 / 100,
-                        ry + 18 * k,
-                        caption,
-                        p.text_muted,
-                    );
+                    let glyph = Rect::new(x, ry + 4 * k, 18 * k, 18 * k);
+                    let symbol = match f.kind {
+                        "mappe" => AppId::Files,
+                        "bilde" => AppId::Images,
+                        _ => AppId::Editor,
+                    };
+                    look::icon(c, symbol, glyph, p.text);
+                    draw_text(c, f.name, x + 30 * k, ry + 18 * k, body, p.text);
+                    draw_text(c, f.kind, kind_x, ry + 18 * k, caption, p.text_muted);
                 }
             }
             AppId::Terminal => {
@@ -4330,8 +4399,32 @@ fn center(r: Rect) -> (i32, i32) {
     (r.x + r.w / 2, r.y + r.h / 2)
 }
 
+/// Height of a window's title bar at scale 1.
+const TITLE_H: i32 = 42;
+/// Side and spacing of the chrome buttons in the dock at scale 1.
+const DOCK_BUTTON: i32 = 46;
+const DOCK_GAP: i32 = 10;
+/// The apps that also sit in the icon column on the left.
+const COLUMN: [AppId; 3] = [AppId::Files, AppId::Terminal, AppId::Settings];
+
 fn panel_h(k: i32) -> i32 {
-    36 * k
+    40 * k
+}
+
+fn dock_rect(w: i32, h: i32, k: i32) -> Rect {
+    let n = AppId::ALL.len() as i32;
+    let dw = (n * (DOCK_BUTTON + DOCK_GAP) - DOCK_GAP + 24) * k;
+    let dh = (DOCK_BUTTON + 18) * k;
+    Rect::new((w - dw) / 2, h - dh - 14 * k, dw, dh)
+}
+
+fn column_rect(index: usize, k: i32) -> Rect {
+    Rect::new(
+        34 * k,
+        panel_h(k) + (22 + index as i32 * 88) * k,
+        46 * k,
+        46 * k,
+    )
 }
 
 fn search_button_rect(w: i32, k: i32) -> Rect {
@@ -4557,30 +4650,30 @@ fn new_workspace_button_rect(count: usize, k: i32) -> Rect {
 }
 
 fn dock_button_rect(index: usize, w: i32, h: i32, k: i32) -> Rect {
-    let slots = AppId::ALL.len() as i32;
-    let slot_w = 44 * k;
-    let dock_w = (slots * slot_w + 20 * k).min(w - 24 * k);
-    let dx = (w - dock_w) / 2;
-    let dy = h - 54 * k - 8 * k;
-    let bx = dx + 10 * k + index as i32 * slot_w + (slot_w - 34 * k) / 2;
-    let by = dy + 9 * k;
-    Rect::new(bx, by, 34 * k, 34 * k)
+    let shelf = dock_rect(w, h, k);
+    Rect::new(
+        shelf.x + (12 + index as i32 * (DOCK_BUTTON + DOCK_GAP)) * k,
+        shelf.y + 9 * k,
+        DOCK_BUTTON * k,
+        DOCK_BUTTON * k,
+    )
 }
 
 fn desktop_area(w: i32, h: i32, k: i32) -> Rect {
+    let top = panel_h(k) + 14 * k;
     Rect::new(
-        12 * k,
-        panel_h(k) + 10 * k,
-        w - 24 * k,
-        h - panel_h(k) - 54 * k - 28 * k,
+        112 * k,
+        top,
+        w - 126 * k,
+        dock_rect(w, h, k).y - 12 * k - top,
     )
 }
 
 fn window_control_rect(win_rect: Rect, slot: usize, k: i32) -> Rect {
     Rect::new(
-        win_rect.x + (10 + slot as i32 * 16) * k,
-        win_rect.y + 2 * k,
-        16 * k,
+        win_rect.x + win_rect.w - (10 + (3 - slot as i32) * 34) * k + 6 * k,
+        win_rect.y + 8 * k,
+        28 * k,
         26 * k,
     )
 }
