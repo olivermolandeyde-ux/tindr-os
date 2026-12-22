@@ -2079,4 +2079,6 @@
   for tre faktafeil i rapportteksten. Rettet kodehash, testfordeling (CSS 5,
   JS 4) og fjernet feil påstand om døde hjelpere; T8 krysset av; vurderingen
   sier M21 kan lukkes uten kodeendring. Tag `m21` satt lokalt og grenen
-  `milestone-11` pushet. Neste: M22 ZELQA 1.0.
+  `milestone-11` pushet. Runde 3 bekreftet dok-fiksene og at ingen kode er endret
+  siden `fb5880e`; siste skrivefeil (CSS 4 -> CSS 5) rettet før tagg. Neste:
+  M22 ZELQA 1.0.
