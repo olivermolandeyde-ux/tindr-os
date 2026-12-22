@@ -850,7 +850,7 @@ pub fn kernel_root() -> u64 {
 pub const USER_BASE: u64 = 0x0000_0040_0000_0000;
 /// Bytes reserved for user text, strings, stacks and shared mappings.
 /// 16 MiB, still inside one x86 PDPT slot above the identity map of RAM (D55).
-pub const USER_SPAN: u64 = 16 << 20;
+pub const USER_SPAN: u64 = 256 << 20;
 
 /// Maps `len` bytes of user memory at `va` to `pa` in the kernel address space (Task 0).
 pub fn map_user(va: u64, pa: u64, len: u64, flags: Flags) -> Result<(), &'static str> {
@@ -922,6 +922,27 @@ pub fn unmap_user_page(space: usize, va: u64) -> Result<(), &'static str> {
     // The translation may be cached on another CPU that uses this space.
     shootdown_tlb();
     Ok(())
+}
+
+/// Removes `pages` user pages from `va` with one TLB shootdown at the end.
+/// The frames are left allocated, so they must not be freed before this returns.
+pub fn unmap_user_range(space: usize, va: u64, pages: u64) {
+    if pages == 0 || space == 0 {
+        for i in 0..pages {
+            let _ = unmap_user_page(space, va + i * PAGE_4K);
+        }
+        return;
+    }
+    {
+        let mut spaces = SPACES.lock();
+        let Some(mapper) = spaces.slots.get_mut(space - 1).and_then(|s| s.as_mut()) else {
+            return;
+        };
+        for i in 0..pages {
+            let _ = mapper.unmap((va + i * PAGE_4K) & !0xfff);
+        }
+    }
+    shootdown_tlb();
 }
 
 /// The current CPU's user address-space index (0 is the kernel's own tables).
@@ -1039,7 +1060,7 @@ pub fn test_tlb() -> Result<(), &'static str> {
         (kpa(old) as *mut u32).write_volatile(1);
         (kpa(new) as *mut u32).write_volatile(2);
     }
-    let va = USER_BASE + 0x6_0000;
+    let va = USER_BASE + 0x11_0000;
     map_user(va, old, PAGE_4K, Flags::USER_DATA)?;
     TLB_PROBE_VA.store(va, core::sync::atomic::Ordering::Release);
 
@@ -1123,7 +1144,7 @@ fn map_user_in<P: zelqa_paging::Pages>(
     })
 }
 
-const MAX_SPACES: usize = 8;
+const MAX_SPACES: usize = 32;
 /// Index of the first PDPT/L1 slot reserved for user addresses (256 GiB). Below that
 /// the identity map of RAM is shared and supervisor-only: the user bit is clear, so
 /// user mode can neither read nor write it (D55).

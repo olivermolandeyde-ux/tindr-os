@@ -278,7 +278,7 @@ pub fn send_handle(gate: u64, data: &[u8], handle: u64) -> u64 {
     )
 }
 
-/// Creates a shared memory object of `pages` zeroed pages (at most 4).
+/// Creates a shared memory object of `pages` zeroed pages (at most 4096).
 pub fn mem_create(pages: u64) -> u64 {
     syscall(SYS_MEM_CREATE, pages, 0, 0, 0)
 }

@@ -28,14 +28,14 @@ pub const MAX_TASK_MAPS: usize = 16;
 /// Largest single DMA allocation, in 4 KiB pages (1 MiB).
 pub const MAX_DMA_PAGES: u64 = 256;
 /// Matches the kernel Task table size.
-const MAX_TASKS: usize = 8;
+const MAX_TASKS: usize = 32;
 /// Only the first buses of an MCFG entry are scanned and mapped. Firmware
 /// tables on the supported machines put every device on the root bus.
 pub const MAX_ECAM_BUSES: u64 = 16;
 /// User virtual window for device MMIO and DMA mappings: the free tail of the
 /// user span above the per-Task heap.
 pub const EXTRA_VA_BASE: u64 = paging::USER_BASE + 0xC0_0000;
-const EXTRA_VA_LIMIT: u64 = paging::USER_BASE + paging::USER_SPAN;
+const EXTRA_VA_LIMIT: u64 = paging::USER_BASE + 0x200_0000;
 
 /// A decoded base address register.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

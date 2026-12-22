@@ -2094,3 +2094,13 @@
 - Kjent, ikke rettet: et Gate-objekt som frigjøres med meldinger i køen, slipper
   ikke referansene til håndtakene i dem (lekkasje, ikke bruk etter frigivelse).
 - Plan for skrivebordet skrevet: `docs/ui-plan.md`.
+
+## 2026-12-22 Skrivebordsplanen steg A1 og en tapt vekking
+- Grensene hevet (D132). Ny test `room`: program over 512 KiB, heap over
+  8 MiB, 1920×1080-flate delt med en annen prosess, tretten oppgaver samtidig,
+  og ingen rammer igjen etterpå.
+- `room` hang i 3 av 10 kjøringer. Årsak: en gammel feil i `finish_wait`
+  (D133). Deterministisk kontroll lagt til i testen `call`; den feilet før
+  rettingen. Etter: `cargo xtask stress x86 room 20` hadde 0 feil.
+- `sys_heap_grow` lekket allerede mappede sider hvis den gikk tom for minne
+  midt i; de gis nå tilbake.

@@ -32,9 +32,9 @@ pub const IRQ: u32 = 1 << 8;
 /// Slots in one Task's table.
 pub const MAX_SLOTS: usize = 32;
 /// Gates one Task may create.
-pub const MAX_GATES: u32 = 4;
+pub const MAX_GATES: u32 = 32;
 /// Shared-memory bytes one Task may create.
-pub const MAX_MEMORY: u64 = 64 * 1024;
+pub const MAX_MEMORY: u64 = 64 * 1024 * 1024;
 /// DMA bytes one Task may have allocated at once.
 pub const MAX_DMA: u64 = 2 * 1024 * 1024;
 

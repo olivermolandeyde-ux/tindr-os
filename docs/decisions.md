@@ -2106,3 +2106,21 @@ oppgaven som betalte for dem, refunderes ikke til en ny oppgave i samme plass.
 Testen `mem-life` bruker et testgrep i kjernen: linjen `mlife-seek` flytter
 ramme-allokatorens peker til den delte siden, slik at en for tidlig frigjort
 side gis ut igjen med en gang. Uten det skjuler «next-fit» feilen.
+
+## D132 — Grenser for et skrivebord (UI-plan steg A1)
+
+Kjernen hadde plass til 8 oppgaver og 8 tråder, 16 MiB brukerrom, 512 KiB
+programbilde, 8 MiB heap og 16 KiB delt minne per objekt. Alternativer: (1)
+dynamiske tabeller, (2) større faste tabeller. Valgt: (2), fordi tabellene kan
+leses uten allokering i avbruddsstien. Nå: 32 oppgaver og tråder, 64 Gater, 32
+minneobjekter à 16 MiB, 256 MiB brukerrom, 16 MiB programbilde (store bilder
+lastes i et eget vindu), 64 MiB heap og 64 MiB delt minne per oppgave.
+
+Svakhet: budsjettet gjelder også sandkasse-apper, så mange apper sammen kan
+bruke opp minnet. Budsjett per app bør inn i app-manifestet før 1.0.
+
+## D133 — En sen fullføring sletter ikke en annen venter
+
+Når flere tråder sendte på samme Gate, kunne en tråd bli stående blokkert for
+alltid: `finish_wait` nullstilte `send_waiter` (og `recv_waiter`) uten å sjekke
+at feltet fortsatt gjaldt tråden selv. Feltene nullstilles nå bare da.

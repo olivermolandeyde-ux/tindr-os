@@ -42,14 +42,18 @@ use zelqa_sched::{
     SYS_SPAWN_CMD, SYS_SYSTEM_SET, SYS_TIME, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
 };
 
-const MAX_TASKS: usize = 8;
-const MAX_GATES: usize = 16;
-const MAX_MEM: usize = 8;
-const MAX_MEM_PAGES: usize = 4;
+const MAX_TASKS: usize = 32;
+const MAX_GATES: usize = 64;
+const MAX_MEM: usize = 32;
+/// Largest shared object: 16 MiB, enough for a 1920×1080 surface twice over.
+const MAX_MEM_PAGES: usize = 4096;
 /// Live shared-memory mappings one Task may hold.
 const MAX_SHM_MAPS: usize = 16;
-/// The user ELF must fit under the fixed test mappings.
-const ELF_MAX: u64 = 0x8_0000;
+/// Small images load under the fixed test mappings; larger ones get a window
+/// of their own.
+const ELF_MAX: u64 = 16 << 20;
+const BIG_ELF_BASE: u64 = USER_BASE + 0x200_0000;
+const BIG_ELF_END: u64 = USER_BASE + 0x400_0000;
 const AS_VA: u64 = USER_BASE + 0x10_0000;
 const MEM_VA: u64 = USER_BASE + 0x20_0000;
 /// Private page the M14 T9 security test maps only in its victim Task; the
@@ -81,10 +85,11 @@ const USER_ELF: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/userland.elf")
 const INITRD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/initrd.img"));
 /// Per-Task heap window above the fixed M4 mappings (D82). The base slides up
 /// to `HEAP_SLIDE_PAGES` pages so the 8 MiB heap still fits under 16 MiB.
-const HEAP_BASE: u64 = USER_BASE + 0x40_0000;
+const HEAP_BASE: u64 = USER_BASE + 0x800_0000;
 const HEAP_SLIDE_PAGES: u64 = 1024;
-const HEAP_MAX: u64 = 8 * 1024 * 1024;
-const _: () = assert!(HEAP_BASE + HEAP_SLIDE_PAGES * PAGE_4K + HEAP_MAX == USER_BASE + 0x100_0000,);
+const HEAP_MAX: u64 = 64 * 1024 * 1024;
+const _: () =
+    assert!(HEAP_BASE + HEAP_SLIDE_PAGES * PAGE_4K + HEAP_MAX <= USER_BASE + paging::USER_SPAN);
 /// Number of Tasks the ASLR test spawns; four makes an accidental all-equal
 /// draw negligible while still fitting in the task and weave tables.
 const ASLR_TASKS: usize = 4;
@@ -120,8 +125,7 @@ struct KMem {
     owner: u32,
     charged: bool,
     bytes: u64,
-    frames: [u64; MAX_MEM_PAGES],
-    pages: u8,
+    frames: Vec<u64>,
 }
 
 /// One mapping of a shared object into a Task. It holds a reference, so the
@@ -130,7 +134,7 @@ struct KMem {
 struct ShmMap {
     va: u64,
     mem: u32,
-    pages: u8,
+    pages: u64,
 }
 
 struct Task {
@@ -232,6 +236,7 @@ struct Score {
     fp_ok: u32,
     mem_ok: bool,
     mlife_a: bool,
+    room_ok: bool,
     mlife_b: bool,
     mlife_frames: u64,
     map_denied_ok: bool,
@@ -353,6 +358,7 @@ enum Phase {
     Bench,
     Mem,
     MemLife,
+    Room,
     Xfer,
     Fp,
     Guard,
@@ -589,8 +595,7 @@ impl World {
             owner: 0,
             charged: false,
             bytes: 0,
-            frames: [0; MAX_MEM_PAGES],
-            pages: 0,
+            frames: Vec::new(),
         };
         Self {
             tasks: [TASK; MAX_TASKS],
@@ -626,6 +631,7 @@ impl World {
                 fp_ok: 0,
                 mem_ok: false,
                 mlife_a: false,
+                room_ok: false,
                 mlife_b: false,
                 mlife_frames: 0,
                 map_denied_ok: false,
@@ -840,9 +846,14 @@ fn load_elf_bytes(world: &mut World, task: u32, bytes: &[u8]) -> Result<u64, &'s
     // M14 T6: slide the ELF image inside [USER_BASE, AS_VA). The image is page
     // aligned and always fits below `AS_VA`, so it cannot collide with the fixed
     // M4 test mappings or the randomized stack/heap windows.
-    let max_slide_pages = (AS_VA - USER_BASE - elf.image_size()) / PAGE_4K;
+    let (window, end) = if elf.image_size() <= AS_VA - USER_BASE {
+        (USER_BASE, AS_VA)
+    } else {
+        (BIG_ELF_BASE, BIG_ELF_END)
+    };
+    let max_slide_pages = (end - window - elf.image_size()) / PAGE_4K;
     let slide = crate::rng::next_u64() % (max_slide_pages + 1);
-    let load_base = USER_BASE + slide * PAGE_4K;
+    let load_base = window + slide * PAGE_4K;
     let mut buf = alloc::vec![0u8; elf.image_size() as usize];
     let loaded = elf
         .load_into(&mut buf, load_base)
@@ -957,17 +968,13 @@ fn alloc_mem(world: &mut World, pages: usize) -> Result<u32, &'static str> {
         .iter()
         .position(|m| !m.live)
         .ok_or("no free memory object")?;
-    let mut frames = [0u64; MAX_MEM_PAGES];
-    for (n, f) in frames.iter_mut().take(pages).enumerate() {
-        match crate::memory::alloc_raw_frame() {
-            Some(pa) => *f = pa,
-            None => {
-                for pa in frames.iter().take(n).copied() {
-                    crate::memory::free_raw_frame(pa);
-                }
-                return Err("no frame for shared memory");
-            }
-        }
+    let mut frames = Vec::with_capacity(pages);
+    for _ in 0..pages {
+        let Some(pa) = crate::memory::alloc_raw_frame() else {
+            free_frames(&frames);
+            return Err("no frame for shared memory");
+        };
+        frames.push(pa);
     }
     world.mems[id] = KMem {
         live: true,
@@ -976,9 +983,14 @@ fn alloc_mem(world: &mut World, pages: usize) -> Result<u32, &'static str> {
         charged: false,
         bytes: (pages as u64).saturating_mul(PAGE_4K),
         frames,
-        pages: pages as u8,
     };
     Ok(id as u32)
+}
+
+fn free_frames(frames: &[u64]) {
+    for &pa in frames {
+        crate::memory::free_raw_frame(pa);
+    }
 }
 
 /// A new handle. The object gains one reference.
@@ -1049,14 +1061,8 @@ fn release(world: &mut World, kind: ObjectKind, id: u32) {
                 let owner = m.owner;
                 let charged = m.charged;
                 let bytes = m.bytes;
-                for pa in m.frames.iter_mut() {
-                    if *pa != 0 {
-                        crate::memory::free_raw_frame(*pa);
-                        *pa = 0;
-                    }
-                }
+                free_frames(&core::mem::take(&mut m.frames));
                 m.live = false;
-                m.pages = 0;
                 m.bytes = 0;
                 m.charged = false;
                 if charged
@@ -1843,6 +1849,7 @@ pub fn prove_failures() -> Result<(), &'static str> {
     prove_reused_call_slot()?;
     prove_failed_reply_is_released()?;
     prove_no_stale_refund()?;
+    prove_late_completion_keeps_waiters()?;
     let (task, mem) = {
         let mut w = IPC.lock();
         let task = create_task(&mut w)?;
@@ -1929,6 +1936,49 @@ fn prove_no_stale_refund() -> Result<(), &'static str> {
     drop(w);
     on_task_end(next, EVENT_EXIT, 0, 0, 0, 0);
     on_task_end(holder, EVENT_EXIT, 0, 0, 0, 0);
+    Ok(())
+}
+
+/// A woken sender or receiver that completes late must not erase the Weave
+/// that started waiting on the same Gate in the meantime, or that one is never
+/// woken.
+fn prove_late_completion_keeps_waiters() -> Result<(), &'static str> {
+    let mut w = IPC.lock();
+    let task = create_task(&mut w)?;
+    let gate = alloc_gate(&mut w)?;
+    let mut wakes = [None; zelqa_sched::MAX_WEAVES];
+    let mut nw = 0;
+    // Weave 2 was woken by a receiver; Weave 3 is now the waiting sender.
+    w.gates[gate as usize].refs = 2;
+    w.gates[gate as usize].send_waiter = Some(3);
+    let sent = Wait::Send {
+        gate,
+        msg_len: 1,
+        msg: [7; MSG_BYTES],
+        extra: None,
+    };
+    if finish_wait(&mut w, task, 2, sent, &mut wakes, &mut nw) != Some(1) {
+        return Err("the woken sender did not send");
+    }
+    if w.gates[gate as usize].send_waiter != Some(3) {
+        return Err("a late send completion erased another waiting sender");
+    }
+    // Weave 4 was woken by that send; Weave 5 is now the waiting receiver.
+    w.gates[gate as usize].refs = 2;
+    w.gates[gate as usize].send_waiter = None;
+    w.gates[gate as usize].recv_waiter = Some(5);
+    let received = Wait::Recv {
+        gate,
+        buf: 0,
+        cap: 0,
+        xfer_ptr: 0,
+    };
+    let _ = finish_wait(&mut w, task, 4, received, &mut wakes, &mut nw);
+    if w.gates[gate as usize].recv_waiter != Some(5) {
+        return Err("a late receive completion erased another waiting receiver");
+    }
+    drop(w);
+    on_task_end(task, EVENT_EXIT, 0, 0, 0, 0);
     Ok(())
 }
 
@@ -2159,6 +2209,15 @@ fn setup_initrd_task(phase: Phase, path: &str) -> Result<Born, &'static str> {
     w.score.phase = phase;
     ensure_initrd(&mut w)?;
     initrd_born(&mut w, path)
+}
+
+/// A large program, a large surface and many Tasks (`test=room`).
+pub fn setup_room() -> Result<Born, &'static str> {
+    let mut w = IPC.lock();
+    w.score.phase = Phase::Room;
+    ensure_initrd(&mut w)?;
+    w.score.mlife_frames = crate::memory::raw_frames();
+    initrd_born(&mut w, "system/roomtest.elf")
 }
 
 /// M6: load the C program from the initrd.
@@ -2844,6 +2903,7 @@ pub fn observe_write(text: &str) {
         "mlife-a-ok" => w.score.mlife_a = true,
         "mlife-b-ok" => w.score.mlife_b = true,
         "mlife-bad" => w.score.bad = true,
+        "room-bad" => w.score.bad = true,
         // The next frame allocation is aimed at the shared page the writing Task
         // has mapped at `MEM_VA`: a page freed too early is handed out again at
         // once, and the program sees the aliasing.
@@ -2876,6 +2936,7 @@ pub fn observe_write(text: &str) {
         w.score.bad = true;
     }
     match line {
+        "room-ok" => w.score.room_ok = true,
         "c-ok" => w.score.m6.c_ok = true,
         "rust-ok" => w.score.m6.rust_ok = true,
         "svc-start" => w.score.m6.svc_start = true,
@@ -3050,6 +3111,14 @@ pub fn poll() -> Option<bool> {
                 && w.score.bench_median_ns < BENCH_MAX_NS
         }
         Phase::Mem => w.score.mem_ok && w.score.map_denied_ok,
+        // As `MemLife`: nothing may be left once the thirteen Tasks are gone.
+        Phase::Room => {
+            w.score.room_ok
+                && w.tasks.iter().all(|t| !t.live)
+                && w.dead_spaces.is_empty()
+                && w.mems.iter().all(|m| !m.live)
+                && crate::memory::raw_frames() == w.score.mlife_frames
+        }
         // Both Tasks must be gone, every object freed and every frame back.
         Phase::MemLife => {
             w.score.mlife_a
@@ -3278,10 +3347,17 @@ pub fn complete(weave: u32, task: u32, frame: *mut u8) {
     crate::arch::set_syscall_result(frame, result.unwrap_or(ERR_BUSY));
 }
 
+/// Clears a Gate's waiter slot only if it still names `weave`.
+fn forget_waiter(slot: &mut Option<u32>, weave: u32) {
+    if *slot == Some(weave) {
+        *slot = None;
+    }
+}
+
 fn finish_wait(
     world: &mut World,
     task: u32,
-    _weave: u32,
+    weave: u32,
     wait: Wait,
     wakes: &mut [Option<u32>; zelqa_sched::MAX_WEAVES],
     nw: &mut usize,
@@ -3294,7 +3370,7 @@ fn finish_wait(
             xfer_ptr,
         } => {
             let rc = pop_recv(world, task, gate as usize, buf, cap, xfer_ptr);
-            world.gates[gate as usize].recv_waiter = None;
+            forget_waiter(&mut world.gates[gate as usize].recv_waiter, weave);
             // A failed receive leaves the message queued, so the sender stays blocked.
             if rc < ERR_TOO_BIG
                 && let Some(id) = world.gates[gate as usize].send_waiter.take()
@@ -3322,7 +3398,7 @@ fn finish_wait(
             let rc = if world.gates[gate as usize].inner.is_full() {
                 // Do not park the wait again. A later schedule would complete
                 // it into whatever frame this Weave happens to be in.
-                world.gates[gate as usize].send_waiter = None;
+                forget_waiter(&mut world.gates[gate as usize].send_waiter, weave);
                 restore_xfer(world, task, extra);
                 ERR_BUSY
             } else {
@@ -3334,14 +3410,14 @@ fn finish_wait(
                 };
                 match world.gates[gate as usize].inner.send(message) {
                     Ok(()) => {
-                        world.gates[gate as usize].send_waiter = None;
+                        forget_waiter(&mut world.gates[gate as usize].send_waiter, weave);
                         if let Some(id) = world.gates[gate as usize].recv_waiter.take() {
                             push_wake(wakes, nw, id);
                         }
                         u64::from(msg_len)
                     }
                     Err(_) => {
-                        world.gates[gate as usize].send_waiter = None;
+                        forget_waiter(&mut world.gates[gate as usize].send_waiter, weave);
                         restore_xfer(world, task, extra);
                         ERR_BUSY
                     }
@@ -3388,14 +3464,22 @@ fn sys_heap_grow(world: &mut World, task: u32, pages: u64) -> u64 {
     }
     let mut va = start;
     let mut mapped: Vec<(u64, u64)> = Vec::new();
+    let give_back = |mapped: &[(u64, u64)]| {
+        paging::unmap_user_range(space, start, mapped.len() as u64);
+        for &(_, pa) in mapped {
+            crate::memory::free_raw_frame(pa);
+        }
+    };
     for _ in 0..pages {
         let Some(pa) = crate::memory::alloc_raw_frame() else {
+            give_back(&mapped);
             return ERR_NOMEM;
         };
         if paging::write_phys(pa, &ZERO_PAGE).is_err()
             || paging::map_user_space(space, va, pa, PAGE_4K, Flags::USER_DATA).is_err()
         {
             crate::memory::free_raw_frame(pa);
+            give_back(&mapped);
             return ERR_NOMEM;
         }
         mapped.push((va, pa));
@@ -3980,13 +4064,8 @@ fn sys_mem_create(world: &mut World, task: u32, pages: u64) -> u64 {
         Err(_) => {
             release(world, ObjectKind::Memory, id);
             // alloc left refs at 0, so release will not free the frames.
-            for pa in world.mems[id as usize].frames {
-                if pa != 0 {
-                    crate::memory::free_raw_frame(pa);
-                }
-            }
+            free_frames(&core::mem::take(&mut world.mems[id as usize].frames));
             world.mems[id as usize].live = false;
-            world.mems[id as usize].pages = 0;
             world.tasks[task as usize].ledger.refund_memory(bytes);
             ERR_NOMEM
         }
@@ -4024,17 +4103,12 @@ fn sys_mem_map(world: &mut World, task: u32, handle: u64, va: u64) -> u64 {
     if world.tasks[task as usize].shm.len() >= MAX_SHM_MAPS {
         return ERR_NOMEM;
     }
-    let pages = mem.pages;
-    let mut frames = [0u64; MAX_MEM_PAGES];
-    frames[..pages as usize].copy_from_slice(&mem.frames[..pages as usize]);
+    let pages = mem.frames.len() as u64;
     let space = world.tasks[task as usize].space;
-    for i in 0..pages as u64 {
-        if paging::map_user_space(space, va + i * PAGE_4K, frames[i as usize], PAGE_4K, flags)
-            .is_err()
-        {
-            for j in 0..i {
-                let _ = paging::unmap_user_page(space, va + j * PAGE_4K);
-            }
+    for (i, &frame) in mem.frames.iter().enumerate() {
+        let i = i as u64;
+        if paging::map_user_space(space, va + i * PAGE_4K, frame, PAGE_4K, flags).is_err() {
+            paging::unmap_user_range(space, va, i);
             return ERR_FAULT;
         }
     }
@@ -4053,9 +4127,7 @@ fn sys_mem_map(world: &mut World, task: u32, handle: u64, va: u64) -> u64 {
 fn unmap_shared(world: &mut World, task: u32) {
     let space = world.tasks[task as usize].space;
     for map in core::mem::take(&mut world.tasks[task as usize].shm) {
-        for i in 0..u64::from(map.pages) {
-            let _ = paging::unmap_user_page(space, map.va + i * PAGE_4K);
-        }
+        paging::unmap_user_range(space, map.va, map.pages);
         release(world, ObjectKind::Memory, map.mem);
     }
 }

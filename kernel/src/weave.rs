@@ -38,7 +38,9 @@ const YIELD_OFF: usize = 0x280;
 const FUTEX_WAIT_OFF: usize = 0x300;
 const FUTEX_WAKE_OFF: usize = 0x500;
 /// Fixed user address of the shared page used by the M5 tests.
-pub const SHARED_VA: u64 = USER_BASE + 0x4_0000;
+pub const SHARED_VA: u64 = USER_BASE + 0x10_0000;
+// Every Weave stack and its guard page must end below the shared page.
+const _: () = assert!(STACKS_VA + MAX_WEAVES as u64 * (USER_STACK + PAGE_4K) <= SHARED_VA);
 /// How long `test=sched-lock` holds the scheduler lock: several tick periods.
 const LOCK_HOLD_NS: u64 = 5_000_000;
 const SLICE_CAP: usize = 64;
@@ -1590,6 +1592,7 @@ fn test_done() -> Option<bool> {
                     || m == "install-boot"
                     || m == "ab-boot"
                     || m == "syscall-fuzz"
+                    || m == "room"
                     || m.starts_with("net-")
             }) {
                 120_000
@@ -2659,6 +2662,14 @@ pub fn test_mem() -> Result<(), &'static str> {
     init()?;
     let borns = crate::ipc::setup_mem()?;
     run_ipc(&borns)
+}
+
+/// A large program, a large shared surface and thirteen Tasks at once.
+pub fn test_room() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_room()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
 }
 
 /// A shared mapping keeps its pages alive after the handle is closed or the

@@ -380,7 +380,7 @@ pub fn classify(number: u64) -> Option<Syscall> {
 }
 
 /// Maximum Weaves the M3 scheduler tracks (including a crash Weave in that test).
-pub const MAX_WEAVES: usize = 8;
+pub const MAX_WEAVES: usize = 32;
 
 /// The priority of a Weave. It is a weight, not a rank: a heavier Weave gets a
 /// larger share of the CPU, and every Weave still runs (D76).
