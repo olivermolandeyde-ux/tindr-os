@@ -23,7 +23,18 @@ use zelqa_uefi_app::serial::SerialPort;
 const KERNEL_PATH: &str = "\\zelqa\\kernel.elf";
 const CMDLINE_PATH: &str = "\\zelqa\\cmdline.txt";
 /// Screen modes in order of preference (decision D19).
+#[cfg(target_arch = "x86_64")]
 const MODES: &[(u32, u32)] = &[(1280, 800), (1024, 768), (800, 600)];
+/// Arm virtual machines on a Mac have large screens: take a large mode if there is one.
+#[cfg(target_arch = "aarch64")]
+const MODES: &[(u32, u32)] = &[
+    (1920, 1080),
+    (1680, 1050),
+    (1440, 900),
+    (1280, 800),
+    (1024, 768),
+    (800, 600),
+];
 const PAGE: u64 = 4096;
 
 /// Where loader messages go: the serial port (and the screen for errors).

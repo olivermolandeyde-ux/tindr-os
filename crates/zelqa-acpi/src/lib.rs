@@ -186,6 +186,10 @@ impl<'a, M: PhysMem + ?Sized> Acpi<'a, M> {
             return Some((u, UartSource::Spcr));
         }
         let dsdt = self.dsdt()?;
+        // VirtualBox on Arm describes its PL011 here and has no SPCR.
+        if let Some(base) = aml_scan::pl011(dsdt.body()) {
+            return Some((Uart::Pl011 { base }, UartSource::Dsdt));
+        }
         aml_scan::com_port(dsdt.body()).map(|port| (Uart::Ns16550Io { port }, UartSource::Dsdt))
     }
 }

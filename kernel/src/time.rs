@@ -163,7 +163,11 @@ pub fn on_ticks(n: u64) {
         return;
     }
     let cpu = crate::smp::current_cpu();
-    TICKS[cpu].fetch_add(n, Ordering::Relaxed);
+    let before = TICKS[cpu].fetch_add(n, Ordering::Relaxed);
+    // Every 8 ms, on one CPU: 125 Hz is how often a mouse reports.
+    if cpu == 0 && before / 8 != (before + n) / 8 {
+        crate::devices::poll_usb();
+    }
     crate::weave::on_tick_n(n);
 }
 

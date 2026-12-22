@@ -116,3 +116,37 @@ fn crs_port(b: &[u8]) -> Option<u16> {
     let bytes = pkg.get(used2..)?;
     first_io_port(&bytes[..size.min(bytes.len())])
 }
+
+/// `NameOp '_HID' StringPrefix "ARMH0011"`: Arm's PL011.
+const HID_ARMH0011: [u8; 15] = *b"\x08_HID\x0dARMH0011\x00";
+
+/// Register base of the first statically described PL011 in `aml`: its `_CRS`
+/// buffer's Memory32Fixed descriptor.
+pub fn pl011(aml: &[u8]) -> Option<u64> {
+    let mut from = 0;
+    while let Some(rel) = find(aml.get(from..)?, &HID_ARMH0011) {
+        let after = from + rel + HID_ARMH0011.len();
+        let mut window = &aml[after..aml.len().min(after + WINDOW)];
+        if let Some(next_dev) = find(window, &DEVICE_OP) {
+            window = &window[..next_dev];
+        }
+        if let Some(base) = find(window, &CRS_BUFFER).and_then(|c| crs_memory(&window[c + 6..])) {
+            return Some(base);
+        }
+        from = after;
+    }
+    None
+}
+
+/// The base of a Memory32Fixed descriptor that starts a resource template.
+fn crs_memory(b: &[u8]) -> Option<u64> {
+    let (pkg_len, used) = pkg_length(b)?;
+    let pkg = b.get(used..pkg_len)?;
+    let (_, used2) = integer(pkg)?;
+    let res = pkg.get(used2..)?.get(..12)?;
+    if res[..3] != [0x86, 9, 0] {
+        return None;
+    }
+    let base = u32::from_le_bytes([res[4], res[5], res[6], res[7]]);
+    (base != 0).then_some(u64::from(base))
+}

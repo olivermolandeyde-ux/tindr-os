@@ -2052,7 +2052,10 @@ extern "C" fn idle_entry() -> ! {
             // then DAIFClr), so a pending IPI/device IRQ is never lost.
             let _was = crate::arch::irq_save();
             let mut work = idle_has_local_work(cpu);
-            if !work {
+            if !work && crate::devices::usb_bound() {
+                // USB input is polled from this CPU's tick (`devices::poll_usb`).
+                crate::time::ensure_tick_running();
+            } else if !work {
                 crate::time::idle_stop_tick();
                 work = idle_has_local_work(cpu);
             }

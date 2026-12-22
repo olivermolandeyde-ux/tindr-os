@@ -2149,3 +2149,13 @@ klokka 12:00 var påfunnet (fjernet senere); (8) utdaterte kommentarer.
   etter at vektorfyll på store flater ble byttet ut. Før endringen: 1,0 s.
   Løftet er under 100 ms; ytelsen er ikke god nok ennå. Ikke vurdert av
   underagent ennå.
+
+## 2026-12-22 — VirtualBox og karakterer
+
+- Skrivebordet kommer opp i VirtualBox på Olivers Mac; mus og tastatur var døde. Feil og
+  rettinger står i D141.
+- Uavhengig vurdering av 03d3be5: skjermtjeneste 4, mus og tastatur 4, utseende 3,
+  tester 4. Kravet er 5. Åpent: minne ved bakgrunnsbytte på 4K, målinger av det ekte
+  skrivebordet, `input` skal bare kunne sendes til, tastegjentakelse og Shift+Tab,
+  til- og frakobling av USB, tekst som overlapper i Filer, varsel over vindusknappene,
+  farger i tokens, tester med Shift/AltGr og input etter omstart.

@@ -824,3 +824,19 @@ fn namespace_loads_devices_and_resources() {
     assert_eq!(aml::hardware_id(&zelqa_aml::Value::Integer(0)), None);
     assert_eq!(aml::device_id_text(b"PNP0A08"), "PNP0A08");
 }
+
+#[test]
+fn finds_a_pl011_that_only_the_dsdt_describes() {
+    let mut body = b"\x5b\x82\x2a\x55ART0\x08_HID\x0dARMH0011\x00\x08_CRS\x11\x11\x0a\x0e".to_vec();
+    body.extend_from_slice(&[
+        0x86, 9, 0, 1, 0x00, 0xf0, 0xdd, 0xff, 0x00, 0x10, 0, 0, 0x79, 0,
+    ]);
+    let mem = build(vec![], Some(table(b"DSDT", &body)));
+    assert_eq!(
+        Acpi::new(&mem, BASE).unwrap().console_uart(),
+        Some((Uart::Pl011 { base: 0xffdd_f000 }, UartSource::Dsdt))
+    );
+    for end in 0..body.len() {
+        let _ = aml_scan::pl011(&body[..end]);
+    }
+}

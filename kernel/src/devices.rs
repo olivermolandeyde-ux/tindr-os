@@ -615,6 +615,9 @@ pub fn bind_irq(task: u32, index: usize, gate: u32) -> Result<(), u64> {
         return Err(ERR_BUSY);
     }
     d.irq_gate = Some(gate);
+    if (d.class, d.subclass, d.prog_if) == (0x0c, 3, 0x30) {
+        USB_BOUND.store(true, core::sync::atomic::Ordering::Release);
+    }
     let cfg = d.cfg;
     let slot = d.dev;
     let routed_by_prt = d.prt_gsi;
@@ -658,6 +661,35 @@ pub fn fire_irq_line(gsi: u32) -> bool {
         }
     }
     hit
+}
+
+/// True once a USB controller's interrupt has a Gate: from then on the boot CPU
+/// keeps its tick, to run [`poll_usb`].
+pub fn usb_bound() -> bool {
+    USB_BOUND.load(core::sync::atomic::Ordering::Acquire)
+}
+
+static USB_BOUND: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Wakes every bound USB controller, as its interrupt would. Machines route PCI
+/// interrupts in more ways than we know of (VirtualBox on Arm is one), and a
+/// lost one would leave keyboard and mouse dead; the driver finds nothing to do
+/// when nothing happened.
+pub fn poll_usb() {
+    let n = count();
+    for i in 0..n {
+        let usb = {
+            let st = DEV.lock();
+            st.devs.get(i).is_some_and(|d| {
+                d.live
+                    && d.irq_gate.is_some()
+                    && (d.class, d.subclass, d.prog_if) == (0x0c, 3, 0x30)
+            })
+        };
+        if usb {
+            fire_irq(i);
+        }
+    }
 }
 
 /// Delivers one interrupt event for device `index` through its bound Gate.

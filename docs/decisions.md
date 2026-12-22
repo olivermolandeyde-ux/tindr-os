@@ -2191,3 +2191,22 @@ dekningsmaske. Valgt (b): masken er lik originalen, mens (a) ville vært en
 tilnærming for hånd. Masken er 256 KiB, og tegnes i fargen flaten trenger.
 Logotesten i `zelqa-gfx` er skrevet om for den nye formen: den sjekker tre
 punkter på merket, to tomme punkter, tre størrelser, farge og klipping.
+
+## D141 — ZELQA i VirtualBox på Apple Silicon (2026-12-22)
+
+Oliver kjørte ARM-ISO-en i VirtualBox 7.2. Loggene hans viste feil som QEMU-testene
+ikke fanget, fordi testmaskinen har lite minne, GICv2 og en 64-bits USB-kontroller:
+
+1. Lasteren synkroniserte ikke instruksjonsbufferen etter kopiering av kjernen.
+2. Det tidlige minnekartet dekket bare 0–2 GiB. Test: `boot-4g`.
+3. Signal mellom kjernene brukte GICv2-formatet på GICv3. Test: `smp-gic3`.
+4. xHCI-driveren avviste 32-bits kontrollere. DMA-minne tas nå under 4 GiB.
+5. VirtualBox tilbyr USB-tablet i stedet for mus. Test: `desktop-tablet`.
+
+USB-avbruddet ser ikke ut til å komme fram der. Valg: (a) bare rette rutingen, (b) i
+tillegg vekke USB-driveren fra klokka hvert 8. ms. Valgt (b): da er mus og tastatur ikke
+avhengig av at rutingen er forstått. Prisen er at prosessor 0 beholder klokka mens en
+USB-kontroller er i bruk. Bevist ved å slå av USB-avbruddet i QEMU: `desktop-input`
+består med vekkingen og feiler uten. Kjernen finner også seriellporten (PL011) i DSDT,
+og ARM-lasteren velger større skjerm når fastvaren tilbyr det. De to siste er ikke
+prøvd i VirtualBox ennå.
