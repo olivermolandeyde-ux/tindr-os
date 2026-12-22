@@ -258,6 +258,10 @@ pub enum KeyOut {
     Enter,
     Backspace,
     Tab,
+    /// Shift+Tab.
+    Backtab,
+    /// Ctrl+Space, or the key with the logo.
+    Find,
     Escape,
     Delete,
     Insert,
@@ -427,6 +431,9 @@ impl Keyboard {
             }
             KEY_LEFTSHIFT | KEY_RIGHTSHIFT | KEY_LEFTCTRL | KEY_RIGHTCTRL | KEY_LEFTALT
             | KEY_RIGHTALT | KEY_LEFTMETA | KEY_RIGHTMETA => {
+                if kind == EventKind::Press && matches!(code, KEY_LEFTMETA | KEY_RIGHTMETA) {
+                    return Some(KeyOut::Find);
+                }
                 if kind != EventKind::Repeat {
                     let down = kind == EventKind::Press;
                     match code {
@@ -449,7 +456,9 @@ impl Keyboard {
         match code {
             KEY_ENTER | KEY_KPENTER => return Some(KeyOut::Enter),
             KEY_BACKSPACE => return Some(KeyOut::Backspace),
+            KEY_TAB if self.modifiers().shift => return Some(KeyOut::Backtab),
             KEY_TAB => return Some(KeyOut::Tab),
+            KEY_SPACE if self.modifiers().ctrl => return Some(KeyOut::Find),
             KEY_ESC => return Some(KeyOut::Escape),
             KEY_DELETE => return Some(KeyOut::Delete),
             KEY_INSERT => return Some(KeyOut::Insert),

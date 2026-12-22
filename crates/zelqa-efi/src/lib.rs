@@ -13,6 +13,7 @@ pub mod memmap;
 pub mod pattern;
 pub mod raw;
 pub mod rsdp;
+pub mod time;
 pub mod ucs2;
 
 /// A UEFI status code (`EFI_STATUS`).

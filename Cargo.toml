@@ -70,6 +70,10 @@ panic = "abort"
 opt-level = 3
 [profile.dev.package.zelqa-gfx]
 opt-level = 3
+[profile.dev.package.zelqa-desktop]
+opt-level = 3
+[profile.dev.package.zelqa-jpeg]
+opt-level = 3
 
 [profile.release]
 panic = "abort"

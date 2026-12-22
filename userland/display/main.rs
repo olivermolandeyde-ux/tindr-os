@@ -18,7 +18,7 @@ use zelqa_gfx::{Canvas, Format, Rect, present_regions};
 use zelqa_input::event::{Input, LEN, Pointer};
 use zelqa_input::{EventKind, KeyOut, Keyboard, Layout};
 use zelqa_rt::{
-    DisplayInfo, ERR_BUSY, ERR_DENIED, display_map, exit_now, gate_create, recv, reg_lookup,
+    DisplayInfo, ERR_BUSY, ERR_DENIED, alarm, clock, display_map, exit_now, gate_create, pending, recv, reg_lookup,
     reg_register, say, yield_now,
 };
 
@@ -132,6 +132,8 @@ fn desktop_key(out: KeyOut) -> Option<Key> {
         KeyOut::Enter => Key::Enter,
         KeyOut::Backspace => Key::Backspace,
         KeyOut::Tab => Key::Tab,
+        KeyOut::Backtab => Key::Backtab,
+        KeyOut::Find => Key::Find,
         KeyOut::Escape => Key::Escape,
         KeyOut::Up => Key::Up,
         KeyOut::Down => Key::Down,
@@ -139,6 +141,13 @@ fn desktop_key(out: KeyOut) -> Option<Key> {
         KeyOut::Right => Key::Right,
         _ => return None,
     })
+}
+
+/// Wakes this Task when the minute on the wall clock changes.
+fn set_minute_alarm(gate: u64) {
+    if let Some(now) = clock() {
+        let _ = alarm(gate, (60 - now % 60) * 1_000_000_000);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -173,6 +182,9 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
 
     let mut desktop = Desktop::new();
     desktop.set_viewport(width as i32, height as i32);
+    if let Some(now) = clock() {
+        desktop.set_wall_seconds(now);
+    }
     screen.render(&desktop);
     // No pointer until a pointing device says something.
     screen.show(None, true);
@@ -199,21 +211,29 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut keys = Keyboard::new(Layout::Norwegian);
     let mut shown_pointer = None;
     let mut event = [0u8; 32];
+    let mut changed = false;
+    let mut taken = 0;
+    set_minute_alarm(input);
     loop {
-        if recv(input, &mut event) != LEN as u64 {
-            continue;
+        let n = recv(input, &mut event);
+        if n == 1 {
+            // A new minute: the alarm.
+            if let Some(now) = clock() {
+                desktop.set_wall_seconds(now);
+                changed = true;
+            }
+            set_minute_alarm(input);
         }
-        let mut changed = false;
-        match Input::decode(&event[..LEN]) {
+        match (n == LEN as u64).then(|| Input::decode(&event[..LEN])).flatten() {
             Some(Input::Pointer { dx, dy, buttons }) => {
                 if pointer.apply(dx, dy, buttons) {
-                    changed = desktop.handle_pointer(pointer.x, pointer.y);
+                    changed |= desktop.handle_pointer(pointer.x, pointer.y);
                 }
                 shown_pointer = Some((pointer.x, pointer.y));
             }
             Some(Input::Position { x, y, buttons }) => {
                 if pointer.place(x, y, buttons) {
-                    changed = desktop.handle_pointer(pointer.x, pointer.y);
+                    changed |= desktop.handle_pointer(pointer.x, pointer.y);
                 }
                 shown_pointer = Some((pointer.x, pointer.y));
             }
@@ -224,14 +244,23 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                     EventKind::Release
                 };
                 if let Some(key) = keys.handle(code, kind).and_then(desktop_key) {
-                    changed = desktop.handle(key);
+                    changed |= desktop.handle(key);
                 }
             }
-            None => continue,
+            None => {}
         }
+        // Take everything that has happened before drawing it: a picture that is out of
+        // date before it is shown only makes the keyboard feel slow.
+        // But not forever: a hand that never rests must see the pointer move.
+        taken += 1;
+        if taken < 32 && pending(input) > 0 {
+            continue;
+        }
+        taken = 0;
         if changed {
             screen.render(&desktop);
         }
         screen.show(shown_pointer, changed);
+        changed = false;
     }
 }

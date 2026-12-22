@@ -1217,6 +1217,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // The machine's clock is on the desktop, and moves on by itself.
+        name: "clock",
+        payload: Payload::SystemImage {
+            expect: "display: desktop ready",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // The ISO for VirtualBox and VMware Fusion boots to the desktop.
         name: "iso-boot",
         payload: Payload::SystemImage {
@@ -2167,6 +2179,11 @@ fn launch_for(
         extra_args.push("-device".to_string());
         extra_args.push("virtio-gpu-pci".to_string());
     }
+    if t.name == "clock" {
+        // Half a minute before the time the golden shows.
+        extra_args.push("-rtc".to_string());
+        extra_args.push("base=2026-11-15T00:12:30".to_string());
+    }
     if t.name == "desktop-input" || t.name == "desktop-tablet" {
         // Full speed, as VirtualBox's devices are; QEMU's run at high speed.
         let [keyboard, pointer] = if t.name == "desktop-tablet" {
@@ -2359,6 +2376,7 @@ fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
         _ if t.name == "desktop-input" || t.name == "desktop-tablet" => "desktop-wallpaper",
         _ if t.name == "display-restart" => "desktop-empty",
+        _ if t.name == "clock" => "desktop-clock",
         // A normal boot ends on the desktop, drawn by the display service.
         Payload::SystemImage { .. } => "desktop-empty",
         _ if t.name == "gfx-bench" => "gfx",

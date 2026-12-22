@@ -149,7 +149,7 @@ fn wait_screen(sock: &Path, png: &Path, golden: &Golden) -> Result<(i32, i32), S
         bless: false,
         ..golden.clone()
     };
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + Duration::from_secs(40);
     loop {
         let seen = capture_screen(sock, png).and_then(|img| {
             strict.check(&img)?;
@@ -165,7 +165,7 @@ fn wait_screen(sock: &Path, png: &Path, golden: &Golden) -> Result<(i32, i32), S
 
 /// `desktop-input`: once the empty desktop is up, moves the mouse to the
 /// editor's dock button, clicks it and types a, ø and æ. Then opens Settings from
-/// the dock and clicks the background row; the caller checks the new wallpaper.
+/// the search field and clicks the background row; the caller checks the new wallpaper.
 /// With `tablet` the pointer is placed by absolute position, as a USB tablet reports it.
 fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Result<(), String> {
     let empty = Golden {
@@ -235,16 +235,21 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
     }
     click(&mut q, (x, y))?;
     desktop.handle_pointer(x, y);
-    for (key, ch) in [("a", 'a'), ("semicolon", 'ø'), ("apostrophe", 'æ')] {
+    use zelqa_desktop::Key;
+    let tap = |q: &mut crate::qmp::Qmp, key: &str| -> Result<(), String> {
         for down in [true, false] {
             send(
-                &mut q,
+                q,
                 format!(
                     r#"{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"{key}"}}}}}}"#
                 ),
             )?;
         }
-        desktop.handle(zelqa_desktop::Key::Char(ch));
+        Ok(())
+    };
+    for (key, ch) in [("a", 'a'), ("semicolon", 'ø'), ("apostrophe", 'æ')] {
+        tap(&mut q, key)?;
+        desktop.handle(Key::Char(ch));
     }
     let typed = Golden {
         path: golden.path.with_file_name("desktop-typed.png"),
@@ -255,11 +260,19 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
     drop(q);
     wait_screen(sock, png, &typed).map_err(|e| format!("after typing: {e}"))?;
     let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
-    let settings = desktop.dock_button_center(zelqa_desktop::AppId::Settings);
-    click(&mut q, settings)?;
-    desktop.handle_pointer(settings.0, settings.1);
+    // The key with the logo opens the search field; its first answer is Settings.
+    for (key, event) in [
+        ("meta_l", Key::Find),
+        ("i", Key::Char('i')),
+        ("n", Key::Char('n')),
+        ("n", Key::Char('n')),
+        ("ret", Key::Enter),
+    ] {
+        tap(&mut q, key)?;
+        desktop.handle(event);
+    }
     let row = desktop
-        .settings_row_center(3)
+        .settings_row_center(zelqa_desktop::settings::Row::Wallpaper)
         .ok_or("Settings has no background row")?;
     click(&mut q, row)
 }
@@ -286,6 +299,18 @@ pub fn run_test(
                     drive_desktop(sock, png, golden, name == "desktop-tablet")?;
                     // Blessing comes from the host render, never from here.
                     return wait_screen(sock, png, golden).map(|_| ());
+                }
+                if name == "clock" {
+                    // It must first show the minute the machine was started in.
+                    let golden = golden.ok_or("clock needs a golden")?;
+                    let before = Golden {
+                        path: golden.path.with_file_name("desktop-clock-before.png"),
+                        ..golden.clone()
+                    };
+                    wait_screen(sock, png, &before).map_err(|e| format!("at 00:12: {e}"))?;
+                    return wait_screen(sock, png, golden)
+                        .map(|_| ())
+                        .map_err(|e| format!("at 00:13: {e}"));
                 }
                 let img = capture_screen(sock, png)?;
                 golden.map_or(Ok(()), |g| g.check(&img))

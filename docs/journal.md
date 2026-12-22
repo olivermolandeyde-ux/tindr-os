@@ -2159,3 +2159,14 @@ klokka 12:00 var påfunnet (fjernet senere); (8) utdaterte kommentarer.
   skrivebordet, `input` skal bare kunne sendes til, tastegjentakelse og Shift+Tab,
   til- og frakobling av USB, tekst som overlapper i Filer, varsel over vindusknappene,
   farger i tokens, tester med Shift/AltGr og input etter omstart.
+
+## 2026-12-22 — Kontrollsenter, søk og nytt utseende
+
+- Oliver bekrefter at mus og tastatur virker i VirtualBox uten å fryse.
+- Topplinja har bare ikoner (D142). Uavhengig vurdering av `0eb5ae5`: topplinje og
+  kontrollsenter 4, Innstillinger 4, helhet 3, kode og tester 4. Kravet er 5.
+- Rettet etter vurderingen: hakkete kanter, striper i skyggene, uklart glass, trange navn,
+  knapper som så like ut, piltaster i kontrollsenteret, tall i stedet for navn i koden.
+- Nytt søkefelt (D143).
+- Klokka viser ekte tid (D144). Test: `clock`, bevist med plantet feil.
+- Åpent: undersider inne i Innstillinger, gullbilde i dobbel skala.

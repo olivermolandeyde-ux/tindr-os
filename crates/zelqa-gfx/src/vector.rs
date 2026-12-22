@@ -6,6 +6,8 @@
 //! machine, so a scene gives the same pixels on the host, on x86-64 and on
 //! AArch64.
 
+use alloc::vec;
+
 use crate::{BAYER, Canvas, Color, FP, Rect, dist_to_seg, isqrt, mix, rgb};
 
 /// Maximum number of points (after curve flattening) in one [`Path`].
@@ -720,62 +722,104 @@ fn box_axis_u8(data: &mut [u8], w: usize, h: usize, r: usize, horizontal: bool) 
 }
 
 /// In-place box blur of 0x00RRGGBB pixels, three passes of both axes.
+/// Three box blurs along each axis, close to a Gaussian.
 fn box_blur_rgb(data: &mut [u32], w: usize, h: usize, radius: usize) {
     if radius == 0 || w == 0 || h == 0 {
         return;
     }
     let r = radius.min(MAX_BLUR_RADIUS as usize);
+    let mut line = vec![0u64; w];
+    let mut rows = vec![0u32; w * (2 * r + 1)];
     for _ in 0..3 {
-        box_axis_rgb(data, w, h, r, true);
-        box_axis_rgb(data, w, h, r, false);
+        for row in data.chunks_exact_mut(w) {
+            box_row(row, &mut line, r);
+        }
+        box_columns(data, w, h, &mut line, &mut rows, r);
     }
 }
 
-fn box_axis_rgb(data: &mut [u32], w: usize, h: usize, r: usize, horizontal: bool) {
-    let win = 2 * r + 1;
-    let mut ring = [[0u32; 3]; 2 * MAX_BLUR_RADIUS as usize + 1];
-    let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
-    let max_pos = inner as isize - 1;
-    let unpack = |p: u32| [(p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF];
-    for line in 0..outer {
-        let idx = |k: usize| {
-            if horizontal {
-                line * w + k
-            } else {
-                k * w + line
-            }
-        };
-        let mut sum = [0u32; 3];
-        for k in 0..win {
-            let pos = (k as isize - r as isize).clamp(0, max_pos) as usize;
-            let c = unpack(data[idx(pos)]);
-            for ch in 0..3 {
-                sum[ch] += c[ch];
-            }
+/// The three channels of a pixel, 21 bits apart, so that they can be summed at once.
+fn spread(p: u32) -> u64 {
+    let p = u64::from(p);
+    (p & 0xff_0000) << 26 | (p & 0xff00) << 13 | (p & 0xff)
+}
+
+/// Divides each channel of a sum over `win` pixels by `win`, rounded.
+struct Mean {
+    half: u64,
+    inverse: u64,
+}
+
+impl Mean {
+    fn new(win: usize) -> Self {
+        let win = win as u64;
+        // Exact: the largest sum is 511 pixels of 255, far below 2^32 / win.
+        Mean {
+            half: win / 2 * (1 | 1 << 21 | 1 << 42),
+            inverse: (1 << 32) / win + 1,
         }
-        for x in 0..inner {
-            let i = idx(x);
-            let orig = unpack(data[i]);
-            ring[x % win] = orig;
-            let q = |s: u32| (s + win as u32 / 2) / win as u32;
-            data[i] = (q(sum[0]) << 16) | (q(sum[1]) << 8) | q(sum[2]);
-            if x + 1 >= inner {
-                break;
-            }
-            let rem_pos = (x as isize - r as isize).clamp(0, max_pos) as usize;
-            let out_val = if rem_pos == x {
-                orig
-            } else {
-                ring[rem_pos % win]
-            };
-            for ch in 0..3 {
-                sum[ch] -= out_val[ch];
-            }
-            let add_pos = (x as isize + r as isize + 1).min(max_pos) as usize;
-            let c = unpack(data[idx(add_pos)]);
-            for ch in 0..3 {
-                sum[ch] += c[ch];
-            }
+    }
+
+    fn of(&self, sum: u64) -> u32 {
+        let sum = sum + self.half;
+        let channel = |shift: u32| ((((sum >> shift) & 0x1f_ffff) * self.inverse) >> 32) as u32;
+        channel(42) << 16 | channel(21) << 8 | channel(0)
+    }
+}
+
+fn box_row(row: &mut [u32], line: &mut [u64], r: usize) {
+    for (to, &from) in line.iter_mut().zip(row.iter()) {
+        *to = spread(from);
+    }
+    let last = row.len() - 1;
+    let mean = Mean::new(2 * r + 1);
+    let mut sum = line[0] * (r as u64 + 1);
+    for k in 1..=r {
+        sum += line[k.min(last)];
+    }
+    for (x, out) in row.iter_mut().enumerate() {
+        *out = mean.of(sum);
+        sum += line[(x + r + 1).min(last)];
+        sum -= line[x.saturating_sub(r)];
+    }
+}
+
+/// The same down the columns, a whole row at a time: `sums` holds one sum for each
+/// column and `rows` the rows that are overwritten but still inside the window.
+fn box_columns(data: &mut [u32], w: usize, h: usize, sums: &mut [u64], rows: &mut [u32], r: usize) {
+    let (last, win) = (h - 1, 2 * r + 1);
+    let mean = Mean::new(win);
+    for (sum, &p) in sums.iter_mut().zip(&data[..w]) {
+        *sum = spread(p) * (r as u64 + 1);
+    }
+    for k in 1..=r {
+        let at = k.min(last) * w;
+        for (sum, &p) in sums.iter_mut().zip(&data[at..at + w]) {
+            *sum += spread(p);
+        }
+    }
+    for y in 0..h {
+        let slot = y % win * w;
+        let (here, below) = data[y * w..].split_at_mut(w);
+        rows[slot..slot + w].copy_from_slice(here);
+        for (out, &sum) in here.iter_mut().zip(sums.iter()) {
+            *out = mean.of(sum);
+        }
+        let leaving = y.saturating_sub(r) % win * w;
+        let entering = (y + r + 1).min(last);
+        // The last row may already be overwritten; its original is among `rows`.
+        let entering = if entering > y {
+            let at = (entering - y - 1) * w;
+            &below[at..at + w]
+        } else {
+            &rows[slot..slot + w]
+        };
+        for ((sum, &new), &old) in sums
+            .iter_mut()
+            .zip(entering)
+            .zip(&rows[leaving..leaving + w])
+        {
+            *sum = *sum + spread(new) - spread(old);
         }
     }
 }
@@ -930,6 +974,64 @@ impl Canvas<'_> {
             }
         }
         true
+    }
+
+    /// Like [`Self::blur`], for large radii: the blur itself runs on a picture `shrink`
+    /// times smaller each way, which is then drawn back smoothly. The eye cannot tell,
+    /// and it takes a fraction of the time.
+    pub fn soft_blur(&mut self, region: Rect, radius: i32, shrink: i32) {
+        let (x0, y0, x1, y1) = self.clip(region);
+        if x1 <= x0 || y1 <= y0 || radius <= 0 || shrink < 1 {
+            return;
+        }
+        let f = shrink as usize;
+        let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        let (sw, sh) = (w.div_ceil(f), h.div_ceil(f));
+        let start = |y: usize| (y0 as usize + y) * self.width as usize + x0 as usize;
+        let mut small = vec![0u32; sw * sh];
+        let mut sums = vec![0u64; sw];
+        for (sy, out) in small.chunks_exact_mut(sw).enumerate() {
+            sums.fill(0);
+            let rows = sy * f..((sy + 1) * f).min(h);
+            let count = rows.len();
+            for y in rows {
+                let row = &self.px[start(y)..start(y) + w];
+                for (sum, cell) in sums.iter_mut().zip(row.chunks(f)) {
+                    *sum += cell.iter().map(|&p| spread(p)).sum::<u64>();
+                }
+            }
+            let full = Mean::new(f * count);
+            let edge = Mean::new((w - (sw - 1) * f) * count);
+            for (sx, (out, &sum)) in out.iter_mut().zip(&sums).enumerate() {
+                *out = if sx + 1 == sw { &edge } else { &full }.of(sum);
+            }
+        }
+        box_blur_rgb(&mut small, sw, sh, (radius as usize / f).max(1));
+
+        // Each pixel lies between four small ones, whose centres are `f` apart.
+        // Positions are in 1/256 of a small pixel.
+        let place = |v: usize, n: usize| {
+            let at = ((2 * v + 1) * 128 / f).saturating_sub(128);
+            let cell = (at / 256).min(n - 1);
+            (cell, (cell + 1).min(n - 1), (at % 256) as u64)
+        };
+        // Lanes of 21 bits hold a channel times 256.
+        let blend = |a: u64, b: u64, t: u64| a * (256 - t) + b * t;
+        let eight = |v: u64| (v >> 8) & (0xff | 0xff << 21 | 0xff << 42);
+        let columns: vec::Vec<(usize, usize, u64)> = (0..w).map(|x| place(x, sw)).collect();
+        let mut line = vec![0u64; sw];
+        for y in 0..h {
+            let (above, below, t) = place(y, sh);
+            let (a, b) = (&small[above * sw..][..sw], &small[below * sw..][..sw]);
+            for ((out, &a), &b) in line.iter_mut().zip(a).zip(b) {
+                *out = eight(blend(spread(a), spread(b), t));
+            }
+            let from = (y0 as usize + y) * self.width as usize + x0 as usize;
+            for (out, &(a, b, t)) in self.px[from..from + w].iter_mut().zip(&columns) {
+                let v = eight(blend(line[a], line[b], t));
+                *out = (v >> 26) as u32 & 0xff_0000 | (v >> 13) as u32 & 0xff00 | v as u32 & 0xff;
+            }
+        }
     }
 
     /// Blurs the pixels inside `region` in place with a box blur in three

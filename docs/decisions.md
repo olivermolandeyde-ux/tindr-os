@@ -2239,3 +2239,48 @@ topplinja, mest mulig ikoner, og navn bare der de trengs. Han ga også utseendet
 
 Testene som åpnet panelene fra topplinja, åpner dem nå med klikk der de ligger. Innstillinger
 er da åpent når en økt lagres, så forventet antall vinduer i de testene er én høyere.
+
+## D143 — Ett søkefelt for alt (2026-12-22)
+
+Oliver ville ha et søk midt på skjermen, slik andre systemer har. Valg: (a) la filsøket og
+kommandopaletten være to ting, (b) ett felt som finner apper, innstillinger og filer og regner
+ut stykker. Valgt (b), med ZELQAs eget utseende og navnet «Søk».
+
+- Åpnes med forstørrelsesglasset, Ctrl+mellomrom eller tasten med logoen (Windows/Cmd). Den
+  tasten ga tidligere ingenting; testen som krevde det, er rettet.
+- Navn som begynner med ordet, kommer før navn som bare inneholder det.
+- Regnestykker regnes med eksakte brøker, så 0,1 + 0,2 er 0,3. Enter kopierer svaret.
+- Tomt felt viser appene.
+
+Kontrollsenteret er tegnet på nytt etter en uavhengig vurdering (4, 4, 3, 4): fire brytere med
+navn, bakgrunnene som bilder, og runde knapper uten navn. «Angre» angrer nå med en gang;
+historikken ligger i Innstillinger. Skygger og kanter er jevne, og glasset er klarere.
+Vindusknappene er fortsatt små og runde, fordi Oliver har bestemt det.
+
+## D144 — Ekte klokke, og en alarm i stedet for å telle (2026-12-22)
+
+Klokka i topplinja og på bakgrunnen viser maskinens egen tid. Lasteren leser den med UEFI
+`GetTime` før kjernen starter (`BootInfo` versjon 2), og kjernen teller videre fra der. Den
+vises som maskinen har den; tidssoner finnes ikke ennå. Har maskinen ingen klokke, vises ingen.
+
+Skjermtjenesten må våkne når minuttet skifter. Valg: (a) våkne ofte og se etter, (b) et nytt
+systemkall, `SYS_ALARM`, som sender én tom melding til en Gate etter en gitt tid. Valgt (b):
+prosessoren sover hele minuttet med ett avbrudd til slutt. Test: `clock` starter maskinen
+00:12:30 og krever først 00:12, så 00:13 på skjermen. Med en plantet feil der alarmen aldri
+ringer, feiler den. De andre skrivebordstestene ser bort fra klokka.
+
+## D145 — Raskere tegning (2026-12-22)
+
+Testen `desktop-input` begynte å miste taster: ett bilde tok over et sekund å tegne på en stor
+skjerm, så tastene hopet seg opp. Målt på verten i 2560×1440 med søket åpent: 1311 ms før,
+70 ms etter. Løftet er 16,6 ms, så dette er ikke nok ennå.
+
+- Tekst fylles linje for linje mellom kantene i stedet for å måle hver piksel mot hver kant.
+  Resultatet er likt; en test sammenlikner med den gamle måten.
+- Uskarpheten summerer tre farger samtidig og går radvis nedover. Likt resultat, også testet.
+- Glasset gjør uskarpt et bilde som er mindre i begge retninger (`soft_blur`). Det gir små
+  forskjeller; en test setter grensen.
+- Skjermtjenesten tar imot alt som venter før den tegner (`SYS_PENDING`), men høyst 32
+  hendelser, så pekeren alltid beveger seg.
+
+Neste: ta vare på det ferdige bildet av det som ligger under, og tegn bare det som er endret.

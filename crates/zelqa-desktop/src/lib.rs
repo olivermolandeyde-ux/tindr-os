@@ -27,11 +27,16 @@ pub use zelqa_ui::Key;
 use zelqa_ui::Theme;
 
 use control::Tool;
-use settings::settings_row_rect;
+use line_icons::LineIcon;
+use settings::{ROWS, Row, settings_row_rect};
 
+pub mod clock;
 pub mod control;
+mod finder;
+mod line_icons;
 pub mod look;
-mod settings;
+mod pages;
+pub mod settings;
 #[cfg(test)]
 mod tests;
 
@@ -226,19 +231,6 @@ const IMAGE_PNGS: [&[u8]; 3] = [
     include_bytes!("../../../assets/png/zelqa-fjell.png"),
     include_bytes!("../../../assets/png/zelqa-skog.png"),
 ];
-const SETTINGS_ROWS: [&str; 8] = [
-    "Mørkt tema",
-    "Animasjoner",
-    "Varsler",
-    "Bakgrunn",
-    "Side om side",
-    "Sikkerhetskopi",
-    "Tilganger",
-    "Økt",
-];
-/// Rows from here on open a panel instead of changing a value.
-const SETTINGS_PANELS: usize = 5;
-
 /// Viewport used by pointer hit-testing until a caller sets a different size.
 pub const DEFAULT_VIEWPORT_W: i32 = 1024;
 pub const DEFAULT_VIEWPORT_H: i32 = 768;
@@ -399,8 +391,8 @@ impl BrowserState {
 /// Complete desktop state: workspaces, shell and per-app state.
 #[derive(Debug, Clone)]
 pub struct Desktop {
-    /// Time and date to show; `None` while the system has no wall clock.
-    wall_time: Option<(String, String)>,
+    /// The time, the date and the short date; `None` when the machine has no clock.
+    wall_time: Option<(String, String, String)>,
     pub theme: Theme,
     pub workspaces: Vec<Workspace>,
     pub current: usize,
@@ -612,11 +604,6 @@ impl Desktop {
         self.theme
     }
 
-    /// Shows `time` (`"00:13"`) and `date` in the top bar and the big clock.
-    pub fn set_clock(&mut self, time: &str, date: &str) {
-        self.wall_time = Some((String::from(time), String::from(date)));
-    }
-
     pub fn viewport(&self) -> (i32, i32) {
         (self.viewport_w, self.viewport_h)
     }
@@ -821,15 +808,7 @@ impl Desktop {
 
     /// Centre of the backup overlay action button (0 backup, 1 verify, 2 restore).
     pub fn backup_action_center(&self, slot: usize) -> Option<(i32, i32)> {
-        if slot > 2 {
-            return None;
-        }
-        Some(center(backup_action_rect(
-            self.viewport_w,
-            self.k(),
-            self.backup_rows(),
-            slot,
-        )))
+        self.backup_open.then(|| self.page_button_center(slot))?
     }
 
     fn backup_rows(&self) -> usize {
@@ -1003,10 +982,7 @@ impl Desktop {
 
     /// Centre of the visible access row at `index`.
     pub fn access_item_center(&self, index: usize) -> Option<(i32, i32)> {
-        if index >= self.access_report.apps().len() {
-            return None;
-        }
-        Some(center(access_item_rect(self.viewport_w, self.k(), index)))
+        self.access_open.then(|| self.page_row_center(index))?
     }
 
     /// Number of apps in the access report.
@@ -1024,10 +1000,7 @@ impl Desktop {
 
     /// Centre of the session overlay action button (0 save, 1 restore).
     pub fn session_action_center(&self, slot: usize) -> Option<(i32, i32)> {
-        if slot > 1 {
-            return None;
-        }
-        Some(center(session_action_rect(self.viewport_w, self.k(), slot)))
+        self.session_open.then(|| self.page_button_center(slot))?
     }
 
     /// Opens or closes the saved session overlay.
@@ -1144,7 +1117,7 @@ impl Desktop {
         };
         d.animations = session.ui.animations;
         d.notifications_enabled = session.ui.notifications;
-        d.settings_index = usize::from(session.ui.settings_index) % SETTINGS_ROWS.len();
+        d.settings_index = usize::from(session.ui.settings_index) % ROWS.len();
         d.wallpaper = usize::from(session.ui.wallpaper) % look::WALLPAPERS.len();
         d.files_selected = usize::from(session.ui.files_selected) % FILES.len();
         d.image_index = usize::from(session.ui.image_index) % IMAGE_NAMES.len();
@@ -1334,10 +1307,7 @@ impl Desktop {
 
     /// Centre of the history overlay action button (0 undo, 1 redo).
     pub fn history_action_center(&self, slot: usize) -> Option<(i32, i32)> {
-        if slot > 1 {
-            return None;
-        }
-        Some(center(history_action_rect(self.viewport_w, self.k(), slot)))
+        self.history_open.then(|| self.page_button_center(slot))?
     }
 
     /// Number of available undo steps.
@@ -1370,15 +1340,6 @@ impl Desktop {
             self.k(),
             index,
         )))
-    }
-
-    /// Centre of the visible search hit at `index`.
-    pub fn search_item_center(&self, index: usize) -> Option<(i32, i32)> {
-        let shown = self.search_results().len();
-        if index >= shown {
-            return None;
-        }
-        Some(center(search_item_rect(self.viewport_w, self.k(), index)))
     }
 
     /// Path of the most recent search hit that was opened, if any.
@@ -1530,7 +1491,7 @@ impl Desktop {
         let Some(files) = parse_index(parts[0], FILES.len()) else {
             return false;
         };
-        let Some(settings) = parse_index(parts[1], SETTINGS_ROWS.len()) else {
+        let Some(settings) = parse_index(parts[1], ROWS.len()) else {
             return false;
         };
         let Some(image) = parse_index(parts[2], IMAGE_NAMES.len()) else {
@@ -1689,16 +1650,6 @@ impl Desktop {
             .search_index
             .query(&self.search_query, SEARCH_MAX, &mut out);
         out
-    }
-
-    fn open_search_selected(&mut self) {
-        let results = self.search_results();
-        if results.is_empty() {
-            return;
-        }
-        let idx = self.search_selected.min(results.len() - 1);
-        let path = String::from(results[idx].path);
-        self.open_search_path(&path);
     }
 
     /// Opens a search hit in the app that owns it: Files for folders and root
@@ -1879,16 +1830,15 @@ impl Desktop {
             },
             AppId::Settings => match key {
                 Key::Down => {
-                    self.settings_index = (self.settings_index + 1) % SETTINGS_ROWS.len();
+                    self.settings_index = (self.settings_index + 1) % ROWS.len();
                     true
                 }
                 Key::Up => {
-                    self.settings_index =
-                        (self.settings_index + SETTINGS_ROWS.len() - 1) % SETTINGS_ROWS.len();
+                    self.settings_index = (self.settings_index + ROWS.len() - 1) % ROWS.len();
                     true
                 }
                 Key::Enter | Key::Space => {
-                    self.change_setting(self.settings_index);
+                    self.change_setting(ROWS[self.settings_index]);
                     true
                 }
                 _ => false,
@@ -1898,21 +1848,22 @@ impl Desktop {
     }
 
     /// Flips the switch on settings row `row`, steps to the next wallpaper or opens the row's panel.
-    fn change_setting(&mut self, row: usize) {
+    fn change_setting(&mut self, row: Row) {
         match row {
-            0 => self.theme = self.theme.toggled(),
-            1 => self.animations = !self.animations,
-            2 => self.notifications_enabled = !self.notifications_enabled,
-            3 => self.wallpaper = (self.wallpaper + 1) % look::WALLPAPERS.len(),
-            4 => self.toggle_tiling(),
-            5 => self.toggle_backup(),
-            6 => self.toggle_access(),
-            _ => self.toggle_session(),
+            Row::DarkTheme => self.theme = self.theme.toggled(),
+            Row::Motion => self.animations = !self.animations,
+            Row::Notices => self.notifications_enabled = !self.notifications_enabled,
+            Row::Wallpaper => self.wallpaper = (self.wallpaper + 1) % look::WALLPAPERS.len(),
+            Row::Tiling => self.toggle_tiling(),
+            Row::Backup => self.toggle_backup(),
+            Row::Access => self.toggle_access(),
+            Row::Session => self.toggle_session(),
+            Row::History => self.toggle_history(),
         }
     }
 
     /// The same from a click, which Undo can take back.
-    fn change_setting_undoable(&mut self, row: usize) {
+    fn change_setting_undoable(&mut self, row: Row) {
         let before = self.undo_snapshot();
         self.change_setting(row);
         if self.undo_snapshot() != before {
@@ -2311,6 +2262,10 @@ impl Desktop {
     /// palette or clears a calculator entry; other keys go to the active app.
     pub fn handle(&mut self, key: Key) -> bool {
         self.input_events = self.input_events.saturating_add(1);
+        if key == Key::Find {
+            self.toggle_search();
+            return true;
+        }
         if self.control_open {
             self.control_key(key);
             return true;
@@ -2430,13 +2385,13 @@ impl Desktop {
             match key {
                 Key::Escape => self.search_open = false,
                 Key::Down => {
-                    let n = self.search_results().len();
+                    let n = self.finder_results().len();
                     if n > 0 {
                         self.search_selected = (self.search_selected + 1) % n;
                     }
                 }
                 Key::Up => {
-                    let n = self.search_results().len();
+                    let n = self.finder_results().len();
                     if n > 0 {
                         self.search_selected = (self.search_selected + n - 1) % n;
                     }
@@ -2446,9 +2401,12 @@ impl Desktop {
                     self.search_query.pop();
                     self.search_selected = 0;
                 }
-                Key::Char(c) if !c.is_control() && self.search_query.len() < 64 => {
+                Key::Char(c) if !c.is_control() && self.search_query.len() < 48 => {
                     self.search_query.push(c);
                     self.search_selected = 0;
+                }
+                Key::Space if !self.search_query.is_empty() && self.search_query.len() < 48 => {
+                    self.search_query.push(' ');
                 }
                 _ => {}
             }
@@ -2533,56 +2491,7 @@ impl Desktop {
             self.control_pointer(x, y);
             return true;
         }
-        if self.backup_open {
-            let rows = self.backup_rows();
-            for row in 0..rows {
-                if inside(backup_file_rect(w, k, row), x, y) {
-                    self.backup_selected = row;
-                    if let Some(skip) = self.backup_skip.get_mut(row) {
-                        *skip = !*skip;
-                    }
-                    return true;
-                }
-            }
-            for slot in 0..3 {
-                if inside(backup_action_rect(w, k, rows, slot), x, y) {
-                    self.backup_focus = slot;
-                    self.activate_backup_focus();
-                    return true;
-                }
-            }
-            if inside(backup_panel_rect(w, k, rows), x, y) {
-                return true;
-            }
-            self.backup_open = false;
-            return true;
-        }
-        if self.access_open {
-            let shown = self.access_report.apps().len();
-            for i in 0..shown {
-                if inside(access_item_rect(w, k, i), x, y) {
-                    self.access_selected = i;
-                    return true;
-                }
-            }
-            if inside(access_panel_rect(w, k, shown), x, y) {
-                return true;
-            }
-            self.access_open = false;
-            return true;
-        }
-        if self.session_open {
-            for slot in 0..2 {
-                if inside(session_action_rect(w, k, slot), x, y) {
-                    self.session_focus = slot;
-                    self.activate_session_focus();
-                    return true;
-                }
-            }
-            if inside(session_panel_rect(w, k), x, y) {
-                return true;
-            }
-            self.session_open = false;
+        if self.page_pointer(x, y) {
             return true;
         }
         if self.clipboard_open {
@@ -2619,20 +2528,6 @@ impl Desktop {
             self.clipboard_open = false;
             return true;
         }
-        if self.history_open {
-            for slot in 0..2 {
-                if inside(history_action_rect(w, k, slot), x, y) {
-                    self.history_focus = slot;
-                    self.activate_history_focus();
-                    return true;
-                }
-            }
-            if inside(history_panel_rect(w, k), x, y) {
-                return true;
-            }
-            self.history_open = false;
-            return true;
-        }
         if self.timetravel_open {
             let shown = self.notes.timeline.len();
             for i in 0..shown {
@@ -2649,18 +2544,7 @@ impl Desktop {
             return true;
         }
         if self.search_open {
-            let shown = self.search_results().len();
-            for i in 0..shown {
-                if inside(search_item_rect(w, k, i), x, y) {
-                    self.search_selected = i;
-                    self.open_search_selected();
-                    return true;
-                }
-            }
-            if inside(search_panel_rect(w, k, shown), x, y) {
-                return true;
-            }
-            self.search_open = false;
+            self.finder_pointer(x, y);
             return true;
         }
         if self.palette_open {
@@ -2770,7 +2654,7 @@ impl Desktop {
                 .windows
                 .iter()
                 .any(|w| w.id == id && w.app == AppId::Settings);
-            let row = (0..SETTINGS_ROWS.len()).find(|&i| {
+            let row = (0..ROWS.len()).find(|&i| {
                 let row = settings_row_rect(content, i, k);
                 settings
                     && inside(content, x, y.min(content.y + content.h - 1))
@@ -2778,12 +2662,13 @@ impl Desktop {
             });
             if let Some(row) = row {
                 self.workspace_mut().active = Some(id);
+                self.bring_to_front(id);
                 self.settings_index = row;
                 if let Some(choice) = settings::thumb_at(content, x, y, k) {
                     self.pick_wallpaper(choice);
                     return true;
                 }
-                self.change_setting_undoable(row);
+                self.change_setting_undoable(ROWS[row]);
                 return true;
             }
             let still_open = self
@@ -2824,7 +2709,7 @@ impl Desktop {
             ws.name,
             self.wall_time
                 .as_ref()
-                .map_or("", |(time, _)| time.as_str())
+                .map_or("", |(time, ..)| time.as_str())
         ));
         for w in &ws.windows {
             out.push(format!(
@@ -2854,26 +2739,7 @@ impl Desktop {
                 ));
             }
         }
-        if self.search_open {
-            let mut results = Vec::new();
-            let total = self
-                .search_index
-                .query(&self.search_query, SEARCH_MAX, &mut results);
-            out.push(format!(
-                "search query=\"{}\" selected={} matches={} shown={}",
-                self.search_query,
-                self.search_selected,
-                total,
-                results.len()
-            ));
-            for (i, hit) in results.iter().enumerate() {
-                out.push(format!(
-                    "search-item index={i} path=\"{}\" rank={}",
-                    hit.path,
-                    rank_name(hit.rank)
-                ));
-            }
-        }
+        self.finder_a11y(&mut out);
         if self.backup_open {
             let saved = self.backup_manifest_text.is_some();
             out.push(format!(
@@ -3057,7 +2923,7 @@ impl Desktop {
             "settings" => out.push(format!(
                 "app app=settings index={} row=\"{}\" theme={} animations={} notifications={} wallpaper={}",
                 self.settings_index,
-                SETTINGS_ROWS[self.settings_index],
+                ROWS[self.settings_index].name(),
                 self.theme.as_str(),
                 self.animations,
                 self.notifications_enabled,
@@ -3143,38 +3009,9 @@ impl Desktop {
             let st = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
             let tw = text_w(app.title(), st);
             let x = r.x + (r.w - tw) / 2;
-            draw_text(
-                c,
-                app.title(),
-                x + k,
-                r.y + r.h + 18 * k,
-                st,
-                p.background_bottom,
-            );
-            draw_text(c, app.title(), x, r.y + r.h + 17 * k, st, p.text);
+            look::text_on_wallpaper(c, p, app.title(), (x, r.y + r.h + 17 * k), st, k);
         }
-        if let Some((time, date)) = &self.wall_time {
-            let right = c.width() - 36 * k;
-            let big = style(84, ts::WEIGHT_THIN, k);
-            let top = panel_h(k) + 26 * k;
-            draw_text(
-                c,
-                time,
-                right - text_w(time, big),
-                top + 70 * k,
-                big,
-                p.text,
-            );
-            let small = style(ts::BODY, ts::WEIGHT_REGULAR, k);
-            draw_text(
-                c,
-                date,
-                right - text_w(date, small),
-                top + 100 * k,
-                small,
-                p.text,
-            );
-        }
+        self.draw_big_clock(c, k, p);
     }
 
     /// Everything above the wallpaper, so a caller can keep the wallpaper and
@@ -3233,13 +3070,7 @@ impl Desktop {
         let at = divider.x + 14 * k;
         draw_text(c, name, at, (panel_h + 10 * k) / 2, small, p.text);
         self.draw_bar_buttons(c, k, p);
-        if let Some((time, date)) = &self.wall_time {
-            // The date is under the big clock; the bar has room for the time.
-            let _ = date;
-            let st = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
-            let tw = text_w(time, st);
-            draw_text(c, time, (w - tw) / 2, (panel_h + 12 * k) / 2, st, p.text);
-        }
+        self.draw_bar_clock(c, k, p);
         // Desktop area and dock.
         let area = desktop_area(w, h, k);
         let ws = self.workspace();
@@ -3329,267 +3160,7 @@ impl Desktop {
                 );
             }
         }
-        // System search overlay.
-        if self.search_open {
-            let mut results = Vec::new();
-            let _ = self
-                .search_index
-                .query(&self.search_query, SEARCH_MAX, &mut results);
-            let pw = 440 * k;
-            let px0 = (w - pw) / 2;
-            let py0 = 90 * k;
-            let ph = (86 + results.len().max(1) as i32 * 34) * k;
-            look::overlay(c, p, Rect::new(px0, py0, pw, ph), k);
-            c.fill_round_rect(
-                Rect::new(px0 + 12 * k, py0 + 12 * k, pw - 24 * k, 34 * k),
-                radius::SMALL as i32 * k,
-                p.surface,
-                255,
-            );
-            let q = if self.search_query.is_empty() {
-                "Søk etter filer…"
-            } else {
-                self.search_query.as_str()
-            };
-            draw_text(
-                c,
-                q,
-                px0 + 22 * k,
-                py0 + 35 * k,
-                style(ts::BODY, ts::WEIGHT_REGULAR, k),
-                p.text_muted,
-            );
-            if results.is_empty() {
-                draw_text(
-                    c,
-                    "Ingen treff",
-                    px0 + 24 * k,
-                    py0 + (58 + 21) * k,
-                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
-                    p.text_muted,
-                );
-            }
-            for (i, hit) in results.iter().enumerate() {
-                let ry = py0 + (58 + i as i32 * 34) * k;
-                if i == self.search_selected.min(results.len() - 1) {
-                    c.fill_round_rect(
-                        Rect::new(px0 + 10 * k, ry, pw - 20 * k, 30 * k),
-                        radius::SMALL as i32 * k,
-                        p.accent,
-                        64,
-                    );
-                }
-                draw_text(
-                    c,
-                    hit.path,
-                    px0 + 24 * k,
-                    ry + 21 * k,
-                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
-                    p.text,
-                );
-                let tag = rank_label_ui(hit.rank);
-                let tw = text_w(tag, style(ts::CAPTION, ts::WEIGHT_REGULAR, k));
-                draw_text(
-                    c,
-                    tag,
-                    px0 + pw - 24 * k - tw,
-                    ry + 21 * k,
-                    style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
-                    p.text_muted,
-                );
-            }
-        }
-        // Built-in backup overlay.
-        if self.backup_open {
-            let rows = self.backup_rows();
-            let panel = backup_panel_rect(w, k, rows);
-            look::overlay(c, p, panel, k);
-            draw_text(
-                c,
-                "Sikkerhetskopi",
-                panel.x + 16 * k,
-                panel.y + 28 * k,
-                style(ts::BODY, ts::WEIGHT_BOLD, k),
-                p.text,
-            );
-            draw_text(
-                c,
-                &format!("Status: {}", self.backup_status),
-                panel.x + 160 * k,
-                panel.y + 28 * k,
-                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
-                p.text_muted,
-            );
-            if rows == 0 {
-                draw_text(
-                    c,
-                    "Ingen backup ennå",
-                    panel.x + 24 * k,
-                    panel.y + 58 * k + 18 * k,
-                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
-                    p.text_muted,
-                );
-            }
-            if let Some(text) = &self.backup_manifest_text
-                && let Ok(manifest) = BackupManifest::from_text(text)
-            {
-                for (i, file) in manifest.files.iter().enumerate() {
-                    let r = backup_file_rect(w, k, i);
-                    if i == self.backup_selected.min(rows - 1) {
-                        c.fill_round_rect(r, radius::SMALL as i32 * k, p.accent, 64);
-                    }
-                    let mark = if self.backup_skip.get(i).copied().unwrap_or(false) {
-                        " (hoppet over)"
-                    } else {
-                        ""
-                    };
-                    let line = format!(
-                        "{}{mark} · {} B · {:08x}",
-                        file.path,
-                        file.size,
-                        (file.checksum & 0xffff_ffff) as u32
-                    );
-                    draw_text(
-                        c,
-                        &line,
-                        r.x + 14 * k,
-                        r.y + 20 * k,
-                        style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
-                        p.text,
-                    );
-                }
-            }
-            let labels = ["Lag backup", "Verifiser", "Gjenopprett"];
-            for (slot, label) in labels.iter().enumerate() {
-                let r = backup_action_rect(w, k, rows, slot);
-                let enabled = slot == 0 || self.backup_manifest_text.is_some();
-                let focused = self.backup_focus == slot;
-                c.fill_round_rect(
-                    r,
-                    radius::SMALL as i32 * k,
-                    if enabled && focused {
-                        p.accent
-                    } else {
-                        p.surface
-                    },
-                    255,
-                );
-                let lw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-                draw_text(
-                    c,
-                    label,
-                    r.x + (r.w - lw) / 2,
-                    r.y + (r.h + 10 * k) / 2,
-                    style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-                    if !enabled {
-                        p.text_muted
-                    } else if focused {
-                        p.on_accent
-                    } else {
-                        p.text
-                    },
-                );
-            }
-        }
-        // App access overview.
-        if self.access_open {
-            let rows = self.access_report.apps().len();
-            let panel = access_panel_rect(w, k, rows);
-            look::overlay(c, p, panel, k);
-            draw_text(
-                c,
-                "Tilgang",
-                panel.x + 16 * k,
-                panel.y + 28 * k,
-                style(ts::BODY, ts::WEIGHT_BOLD, k),
-                p.text,
-            );
-            draw_text(
-                c,
-                "Deklarert · innvilget · avslått",
-                panel.x + 84 * k,
-                panel.y + 28 * k,
-                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
-                p.text_muted,
-            );
-            for (i, access) in self.access_report.apps().iter().enumerate() {
-                let r = access_item_rect(w, k, i);
-                if i == self.access_selected.min(rows - 1) {
-                    c.fill_round_rect(r, radius::SMALL as i32 * k, p.accent, 64);
-                }
-                let denied = self.access_report.denied(i).len();
-                let line = format!(
-                    "{} — {} innvilget · {} avslått",
-                    access.app,
-                    access.granted.len(),
-                    denied
-                );
-                draw_text(
-                    c,
-                    &line,
-                    r.x + 14 * k,
-                    r.y + 20 * k,
-                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
-                    p.text,
-                );
-            }
-        }
-        // Saved session overlay.
-        if self.session_open {
-            let panel = session_panel_rect(w, k);
-            look::overlay(c, p, panel, k);
-            draw_text(
-                c,
-                "Økt",
-                panel.x + 16 * k,
-                panel.y + 28 * k,
-                style(ts::BODY, ts::WEIGHT_BOLD, k),
-                p.text,
-            );
-            draw_text(
-                c,
-                if self.saved_session.is_some() {
-                    "Økt lagret"
-                } else {
-                    "Ingen lagret økt"
-                },
-                panel.x + 60 * k,
-                panel.y + 28 * k,
-                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
-                p.text_muted,
-            );
-            let labels = ["Lagre økt", "Gjenopprett"];
-            for (slot, label) in labels.iter().enumerate() {
-                let r = session_action_rect(w, k, slot);
-                let enabled = slot == 0 || self.saved_session.is_some();
-                let focused = self.session_focus == slot;
-                c.fill_round_rect(
-                    r,
-                    radius::SMALL as i32 * k,
-                    if enabled && focused {
-                        p.accent
-                    } else {
-                        p.surface
-                    },
-                    255,
-                );
-                let lw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-                draw_text(
-                    c,
-                    label,
-                    r.x + (r.w - lw) / 2,
-                    r.y + (r.h + 10 * k) / 2,
-                    style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-                    if !enabled {
-                        p.text_muted
-                    } else if focused {
-                        p.on_accent
-                    } else {
-                        p.text
-                    },
-                );
-            }
-        }
+        self.draw_finder(c, k, p);
         // Clipboard history overlay.
         if self.clipboard_open {
             let rows = self.clipboard.len();
@@ -3666,70 +3237,7 @@ impl Desktop {
                 );
             }
         }
-        // Shared undo/redo history overlay.
-        if self.history_open {
-            let panel = history_panel_rect(w, k);
-            look::overlay(c, p, panel, k);
-            draw_text(
-                c,
-                "Historikk",
-                panel.x + 16 * k,
-                panel.y + 28 * k,
-                style(ts::BODY, ts::WEIGHT_BOLD, k),
-                p.text,
-            );
-            let last = if self.history_last_action.is_empty() {
-                "-"
-            } else {
-                self.history_last_action.as_str()
-            };
-            draw_text(
-                c,
-                &format!(
-                    "Angre {} · Gjør om {} · Siste: {last}",
-                    self.undo_stack.undo_depth(),
-                    self.undo_stack.redo_depth()
-                ),
-                panel.x + 16 * k,
-                panel.y + 54 * k,
-                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
-                p.text_muted,
-            );
-            for slot in 0..2 {
-                let r = history_action_rect(w, k, slot);
-                let enabled = if slot == 0 {
-                    self.undo_stack.can_undo()
-                } else {
-                    self.undo_stack.can_redo()
-                };
-                let focused = self.history_focus == slot;
-                let bg = if !enabled {
-                    p.surface
-                } else if focused {
-                    p.accent
-                } else {
-                    p.surface
-                };
-                c.fill_round_rect(r, radius::SMALL as i32 * k, bg, 255);
-                let fg = if !enabled {
-                    p.text_muted
-                } else if focused {
-                    p.on_accent
-                } else {
-                    p.text
-                };
-                let label = if slot == 0 { "Angre" } else { "Gjør om" };
-                let lw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-                draw_text(
-                    c,
-                    label,
-                    r.x + (r.w - lw) / 2,
-                    r.y + (r.h + 10 * k) / 2,
-                    style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-                    fg,
-                );
-            }
-        }
+        self.draw_page(c, k, p, false);
         // Time-travel overlay for notater.txt.
         if self.timetravel_open {
             let revisions = self.notes.timeline.revisions();
@@ -4122,57 +3630,6 @@ fn column_rect(index: usize, k: i32) -> Rect {
     )
 }
 
-fn backup_panel_rect(w: i32, k: i32, rows: usize) -> Rect {
-    let pw = 576 * k;
-    Rect::new(
-        (w - pw) / 2,
-        90 * k,
-        pw,
-        (104 + 26 * rows.max(1) as i32) * k,
-    )
-}
-
-fn backup_file_rect(w: i32, k: i32, index: usize) -> Rect {
-    let panel = backup_panel_rect(w, k, index + 1);
-    let ry = panel.y + (58 + index as i32 * 26) * k;
-    Rect::new(panel.x + 12 * k, ry, panel.w - 24 * k, 24 * k)
-}
-
-fn backup_action_rect(w: i32, k: i32, rows: usize, slot: usize) -> Rect {
-    let panel = backup_panel_rect(w, k, rows);
-    Rect::new(
-        panel.x + (16 + slot as i32 * 184) * k,
-        panel.y + (58 + 26 * rows.max(1) as i32 + 8) * k,
-        176 * k,
-        30 * k,
-    )
-}
-
-fn access_panel_rect(w: i32, k: i32, rows: usize) -> Rect {
-    let pw = 560 * k;
-    Rect::new((w - pw) / 2, 90 * k, pw, (86 + 32 * rows.max(1) as i32) * k)
-}
-
-fn access_item_rect(w: i32, k: i32, index: usize) -> Rect {
-    let panel = access_panel_rect(w, k, index + 1);
-    let ry = panel.y + (58 + index as i32 * 32) * k;
-    Rect::new(panel.x + 10 * k, ry, panel.w - 20 * k, 28 * k)
-}
-
-fn session_panel_rect(w: i32, k: i32) -> Rect {
-    Rect::new((w - 400 * k) / 2, 90 * k, 400 * k, 118 * k)
-}
-
-fn session_action_rect(w: i32, k: i32, slot: usize) -> Rect {
-    let panel = session_panel_rect(w, k);
-    Rect::new(
-        panel.x + (16 + slot as i32 * 190) * k,
-        panel.y + 72 * k,
-        178 * k,
-        32 * k,
-    )
-}
-
 fn clipboard_panel_rect(w: i32, k: i32, rows: usize) -> Rect {
     let pw = 464 * k;
     Rect::new(
@@ -4199,20 +3656,6 @@ fn clipboard_action_rect(w: i32, k: i32, rows: usize, slot: usize) -> Rect {
     )
 }
 
-fn history_panel_rect(w: i32, k: i32) -> Rect {
-    Rect::new((w - 360 * k) / 2, 90 * k, 360 * k, 118 * k)
-}
-
-fn history_action_rect(w: i32, k: i32, slot: usize) -> Rect {
-    let panel = history_panel_rect(w, k);
-    Rect::new(
-        panel.x + (16 + slot as i32 * 174) * k,
-        panel.y + 72 * k,
-        154 * k,
-        32 * k,
-    )
-}
-
 fn timetravel_panel_rect(w: i32, k: i32, shown: usize) -> Rect {
     let pw = 520 * k;
     let px0 = (w - pw) / 2;
@@ -4227,33 +3670,11 @@ fn timetravel_item_rect(w: i32, k: i32, index: usize) -> Rect {
     Rect::new(panel.x + 10 * k, ry, panel.w - 20 * k, 30 * k)
 }
 
-fn search_panel_rect(w: i32, k: i32, shown: usize) -> Rect {
-    let pw = 440 * k;
-    let px0 = (w - pw) / 2;
-    let py0 = 90 * k;
-    let ph = (86 + shown.max(1) as i32 * 34) * k;
-    Rect::new(px0, py0, pw, ph)
-}
-
-fn search_item_rect(w: i32, k: i32, index: usize) -> Rect {
-    let panel = search_panel_rect(w, k, index + 1);
-    let ry = panel.y + (58 + index as i32 * 34) * k;
-    Rect::new(panel.x + 10 * k, ry, panel.w - 20 * k, 30 * k)
-}
-
 fn rank_name(rank: u8) -> &'static str {
     match rank {
         zelqa_search::RANK_EXACT => "exact",
         zelqa_search::RANK_PREFIX => "prefix",
         _ => "substring",
-    }
-}
-
-fn rank_label_ui(rank: u8) -> &'static str {
-    match rank {
-        zelqa_search::RANK_EXACT => "eksakt",
-        zelqa_search::RANK_PREFIX => "prefiks",
-        _ => "delstreng",
     }
 }
 

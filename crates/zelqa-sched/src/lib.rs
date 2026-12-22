@@ -136,6 +136,12 @@ pub const SYS_TIME: u64 = 66;
 pub const SYS_DISPLAY_GRANT: u64 = 67;
 /// Maps the framebuffer into a Task that holds the display handle.
 pub const SYS_DISPLAY_MAP: u64 = 68;
+/// Seconds since 1970 on the machine's wall clock.
+pub const SYS_CLOCK: u64 = 69;
+/// Sends one empty message to a Gate this Task receives from, after a delay.
+pub const SYS_ALARM: u64 = 70;
+/// How many messages wait in a Gate this Task receives from.
+pub const SYS_PENDING: u64 = 71;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -310,6 +316,9 @@ pub enum Syscall {
     Time,
     DisplayGrant,
     DisplayMap,
+    Clock,
+    Alarm,
+    Pending,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -383,6 +392,9 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_TIME => Some(Syscall::Time),
         SYS_DISPLAY_GRANT => Some(Syscall::DisplayGrant),
         SYS_DISPLAY_MAP => Some(Syscall::DisplayMap),
+        SYS_CLOCK => Some(Syscall::Clock),
+        SYS_ALARM => Some(Syscall::Alarm),
+        SYS_PENDING => Some(Syscall::Pending),
         _ => None,
     }
 }
@@ -731,6 +743,9 @@ mod tests {
         assert_eq!(classify(SYS_TTY_READ), Some(Syscall::TtyRead));
         assert_eq!(classify(SYS_DISPLAY_GRANT), Some(Syscall::DisplayGrant));
         assert_eq!(classify(SYS_DISPLAY_MAP), Some(Syscall::DisplayMap));
+        assert_eq!(classify(SYS_CLOCK), Some(Syscall::Clock));
+        assert_eq!(classify(SYS_ALARM), Some(Syscall::Alarm));
+        assert_eq!(classify(SYS_PENDING), Some(Syscall::Pending));
         assert_eq!(classify(SYS_NET_OPEN), Some(Syscall::NetOpen));
         assert_eq!(classify(SYS_NET_INFO), Some(Syscall::NetInfo));
         assert_eq!(classify(SYS_NET_RX), Some(Syscall::NetRx));

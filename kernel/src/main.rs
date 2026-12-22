@@ -268,6 +268,7 @@ fn dispatch(bi: &BootInfo) -> ! {
     };
 
     let timer = time::init(bi, acpi.as_ref(), &mem);
+    time::set_wall(bi.wall_seconds);
     {
         // M14 T5: mix boot facts, cycle counter, nanosecond clock and a stack
         // address into the first RNG seed before interrupts are enabled.

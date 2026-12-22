@@ -156,7 +156,8 @@ pub enum ResetType {
 #[derive(Debug)]
 pub struct RuntimeServices {
     pub hdr: TableHeader,
-    pub get_time: Slot,
+    pub get_time:
+        extern "efiapi" fn(time: *mut crate::time::Time, capabilities: *mut c_void) -> Status,
     pub set_time: Slot,
     pub get_wakeup_time: Slot,
     pub set_wakeup_time: Slot,

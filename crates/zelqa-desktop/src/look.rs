@@ -11,14 +11,14 @@ use alloc::vec::Vec;
 use zelqa_design::{Color, Palette};
 use zelqa_gfx::{Canvas, Rect};
 
-use crate::AppId;
+use crate::{AppId, draw_text, text_w};
 
 const fn hex(v: u32) -> Color {
     Color::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-/// A soft drop shadow under `r`: stacked rounded rectangles, each a little
-/// larger and fainter, so it fades out without an edge.
+/// A soft drop shadow under `r`: it fades out evenly, whatever its size. What `r`
+/// covers gets none, so glass on top stays clear.
 pub fn shadow(
     c: &mut Canvas<'_>,
     p: &Palette,
@@ -27,17 +27,39 @@ pub fn shadow(
     (drop, blur): (i32, i32),
     alpha: u8,
 ) {
-    const STEPS: i32 = 12;
-    let layer = (u32::from(alpha) / STEPS as u32).max(1) as u8;
-    for step in 0..STEPS {
-        let grow = blur * (step + 1) / STEPS - blur / 2;
-        let ring = Rect::new(
-            r.x - grow,
-            r.y - grow + drop,
-            r.w + 2 * grow,
-            r.h + 2 * grow,
-        );
-        c.fill_round_rect(ring, radius + grow.max(0), p.shadow, layer);
+    let radius = radius.min(r.w / 2).min(r.h / 2).max(0);
+    let (reach, inner) = (blur, blur / 2);
+    let span = (reach + inner).max(1);
+    // Twice the distance from the shape's straight core, per axis.
+    let past = |v: i32, side: i32| {
+        let v = 2 * v + 1;
+        (2 * radius - v).max(v - 2 * (side - radius))
+    };
+    for y in -reach..r.h + reach {
+        let row = r.y + drop + y;
+        let covered = if row >= r.y && row < r.y + r.h {
+            radius..r.w - radius
+        } else {
+            0..0
+        };
+        for x in (-reach..covered.start).chain(covered.end..r.w + reach) {
+            let at = r.x + x;
+            let (dx, dy) = (past(x, r.w), past(y, r.h));
+            // Signed distance to the edge, in quarter pixels.
+            let d = if dx > 0 && dy > 0 {
+                let (dx, dy) = (i64::from(dx), i64::from(dy));
+                zelqa_gfx::isqrt(4 * (dx * dx + dy * dy)) as i32 - 4 * radius
+            } else {
+                2 * dx.max(dy) - 4 * radius
+            };
+            let t = (4 * reach - d).clamp(0, 4 * span) * 256 / (4 * span);
+            // Smoothstep: no edge where it starts or ends.
+            let fade = t * t * (768 - 2 * t) / (256 * 256);
+            let a = (i32::from(alpha) * fade * 3 / (256 * 4)).clamp(0, 255);
+            if a > 0 {
+                c.blend(at, row, p.shadow, a as u8);
+            }
+        }
     }
 }
 
@@ -51,91 +73,99 @@ pub fn glass(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, k: i32) {
         b: tb,
     } = p.glass_tint;
     let dark = u32::from(tr) + u32::from(tg) + u32::from(tb) < 3 * 128;
-    // Remember the pixels outside the rounded corners: the blur is a rectangle.
+    // The blur, the tint and the sheen are plain rectangles; what the round corners cut
+    // off is put back afterwards, a part of a pixel where the edge crosses it.
     let rad = radius.min(r.w / 2).min(r.h / 2).max(0);
-    let corners = [
-        (r.x, r.y, r.x + rad, r.y + rad),
-        (r.x + r.w - rad, r.y, r.x + r.w - rad, r.y + rad),
-        (r.x, r.y + r.h - rad, r.x + rad, r.y + r.h - rad),
-        (
-            r.x + r.w - rad,
-            r.y + r.h - rad,
-            r.x + r.w - rad,
-            r.y + r.h - rad,
-        ),
-    ];
     let mut kept = Vec::new();
-    for (x0, y0, cx, cy) in corners {
-        for y in y0..y0 + rad {
-            for x in x0..x0 + rad {
-                let (dx, dy) = (x - cx, y - cy);
-                if dx * dx + dy * dy > rad * rad
-                    && let Some(px) = c.get(x, y)
-                {
-                    kept.push((x, y, px));
-                }
+    for y in (0..rad).chain(r.h - rad..r.h) {
+        for x in (0..rad).chain(r.w - rad..r.w) {
+            let cover = round_cover(r.w, r.h, rad, x, y);
+            if cover < 255
+                && let Some(px) = c.get(r.x + x, r.y + y)
+            {
+                kept.push((r.x + x, r.y + y, px, 255 - cover));
             }
         }
     }
-    let mut scratch = vec![0u32; zelqa_gfx::vector::blur_scratch_len(r)];
-    c.blur(r, 11 * k, &mut scratch);
-    for (x, y, px) in kept {
-        c.blend(x, y, hex(px & 0x00ff_ffff), 255);
-    }
-    // Plain rectangle fills, not vector paths: windows are large.
-    c.fill_round_rect(r, rad, p.glass_tint, if dark { 128 } else { 176 });
+    c.soft_blur(r, 10 * k, 2 * k);
+    c.fill_round_rect(r, 0, p.glass_tint, if dark { 118 } else { 176 });
     let sheen = (r.h / 2).min(90 * k).max(1);
     for row in 0..sheen {
-        // Rows inside the corners stay clear of the rounded edge.
-        let inset = if row < rad {
-            let d = rad - row;
-            rad - zelqa_gfx::isqrt(i64::from(rad * rad - d * d)) as i32
-        } else {
-            0
-        };
-        let a = (34 * (sheen - row) / sheen) as u8;
-        let line = Rect::new(r.x + inset, r.y + row, r.w - 2 * inset, 1);
-        c.fill_round_rect(line, 0, p.glass_edge, a);
+        let a = (40 * (sheen - row) / sheen) as u8;
+        c.fill_round_rect(Rect::new(r.x, r.y + row, r.w, 1), 0, p.glass_edge, a);
     }
-    outline(c, p, r, rad, if dark { 52 } else { 140 }, k);
+    for (x, y, px, part) in kept {
+        c.blend(x, y, hex(px & 0x00ff_ffff), part);
+    }
+    if rad > 0 {
+        outline(c, p, r, rad, if dark { 52 } else { 140 }, k);
+    }
 }
 
-/// A thin white border along a rounded rectangle, with a brighter top edge.
+/// A thin bright border along the inside of a rounded rectangle, brighter at the top.
 fn outline(c: &mut Canvas<'_>, p: &Palette, r: Rect, rad: i32, alpha: u8, k: i32) {
-    let white = p.glass_edge;
-    let straight = r.w - 2 * rad;
-    c.fill_round_rect(Rect::new(r.x + rad, r.y, straight, k), 0, white, alpha);
-    c.fill_round_rect(Rect::new(r.x + rad, r.y + k, straight, k), 0, white, 40);
-    c.fill_round_rect(
-        Rect::new(r.x + rad, r.y + r.h - k, straight, k),
-        0,
-        white,
-        alpha,
-    );
-    let side = r.h - 2 * rad;
-    c.fill_round_rect(Rect::new(r.x, r.y + rad, k, side), 0, white, alpha);
-    c.fill_round_rect(
-        Rect::new(r.x + r.w - k, r.y + rad, k, side),
-        0,
-        white,
-        alpha,
-    );
-    for dy in 0..rad {
-        for dx in 0..rad {
-            // Distance from the corner's centre to this pixel's centre, doubled.
-            let (ex, ey) = (2 * (rad - dx) - 1, 2 * (rad - dy) - 1);
-            let d = zelqa_gfx::isqrt(i64::from(ex * ex + ey * ey)) as i32;
-            if d <= 2 * rad && d > 2 * (rad - k) {
-                for (x, y) in [
-                    (r.x + dx, r.y + dy),
-                    (r.x + r.w - 1 - dx, r.y + dy),
-                    (r.x + dx, r.y + r.h - 1 - dy),
-                    (r.x + r.w - 1 - dx, r.y + r.h - 1 - dy),
-                ] {
-                    c.blend(x, y, white, alpha);
-                }
+    let rad = rad.min(r.w / 2).min(r.h / 2).max(k);
+    // Light falls from above: the top gets half as much again and it fades down the corner.
+    let light = |y: i32| {
+        let extra = i32::from(alpha) * (rad - y).max(0) / (2 * rad);
+        (i32::from(alpha) + extra).min(255) as u8
+    };
+    for y in 0..r.h {
+        let a = light(y);
+        if y < k || y >= r.h - k {
+            let line = Rect::new(r.x + rad, r.y + y, r.w - 2 * rad, 1);
+            c.fill_round_rect(line, 0, p.glass_edge, a);
+        }
+        let corner = y < rad || y >= r.h - rad;
+        for x in 0..if corner { rad } else { k } {
+            let outer = round_cover(r.w, r.h, rad, x, y);
+            let inside = (x - k, y - k);
+            let within = inside.0 >= 0 && inside.1 >= 0 && inside.1 < r.h - 2 * k;
+            let inner = if within {
+                round_cover(r.w - 2 * k, r.h - 2 * k, rad - k, inside.0, inside.1)
+            } else {
+                0
+            };
+            let part = u32::from(outer.saturating_sub(inner)) * u32::from(a) / 255;
+            if part > 0 {
+                c.blend(r.x + x, r.y + y, p.glass_edge, part as u8);
+                c.blend(r.x + r.w - 1 - x, r.y + y, p.glass_edge, part as u8);
             }
         }
+    }
+}
+
+/// A ring around what the keyboard is on.
+pub(crate) fn ring(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, k: i32) {
+    let d = 4 * k;
+    let around = Rect::new(r.x - d, r.y - d, r.w + 2 * d, r.h + 2 * d);
+    let (w, h) = (around.w, around.h);
+    for y in 0..h {
+        for x in 0..w {
+            let t = 2 * k;
+            let within = x >= t && y >= t && x < w - t && y < h - t;
+            let inner = if within {
+                round_cover(w - 2 * t, h - 2 * t, radius + d - t, x - t, y - t)
+            } else {
+                0
+            };
+            let part = round_cover(w, h, radius + d, x, y).saturating_sub(inner);
+            if part > 0 {
+                c.blend(around.x + x, around.y + y, p.accent_strong, part);
+            }
+        }
+    }
+}
+
+/// Wallpaper `choice` as a small picture in a thin frame, with a ring when it is in use.
+pub(crate) fn picture(c: &mut Canvas<'_>, p: &Palette, choice: usize, r: Rect, on: bool, k: i32) {
+    let round = 7 * k;
+    thumbnail(c, choice, r, round);
+    outline(c, p, r, round, 90, k);
+    if on {
+        // Two pixels in, so the space to the next picture stays the same.
+        let inside = Rect::new(r.x + 2 * k, r.y + 2 * k, r.w - 4 * k, r.h - 4 * k);
+        ring(c, p, inside, round - 2 * k, k);
     }
 }
 
@@ -456,19 +486,20 @@ pub(crate) fn metal(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, lit: 
 
 /// A switch: a knob of chrome in a track that lights up when it is on.
 pub(crate) fn switch(c: &mut Canvas<'_>, p: &Palette, r: Rect, on: bool, k: i32) {
-    let (fill, alpha) = if on { (p.accent, 255) } else { (p.slot, 150) };
-    c.fill_round_rect(r, r.h / 2, fill, alpha);
-    outline(c, p, r, r.h / 2, if on { 150 } else { 70 }, k);
+    metal(c, p, r, r.h / 2, on, k);
     let side = r.h - 6 * k;
     let x = if on {
         r.x + r.w - side - 3 * k
     } else {
         r.x + 3 * k
     };
-    // A lit track is bright in the dark theme: only there is the knob dark.
-    let bright = p.accent.g > p.on_accent.g;
+    // The knob stands out on the bright track, and is dimmer on the dark one.
     let knob = Rect::new(x, r.y + 3 * k, side, side);
-    metal(c, p, knob, side / 2, !(on && bright), k);
+    if on {
+        c.fill_round_rect(knob, side / 2, p.slot, 235);
+    } else {
+        c.fill_round_rect(knob, side / 2, hex(0x0084_909b), 255);
+    }
 }
 
 /// A panel inside a window that groups what belongs together.
@@ -487,7 +518,7 @@ pub(crate) fn well(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32) {
             .take_while(|&x| round_cover(r.w, r.h, radius, x, row) < 128)
             .count() as i32;
         let line = Rect::new(r.x + cut, r.y + y, r.w - 2 * cut, 1);
-        c.fill_round_rect(line, 0, p.background_bottom, 122);
+        c.fill_round_rect(line, 0, p.background_bottom, 96);
     }
 }
 
@@ -499,4 +530,37 @@ pub(crate) fn overlay(c: &mut Canvas<'_>, p: &Palette, r: Rect, k: i32) {
     glass(c, p, r, round, k);
     c.fill_round_rect(r, round, p.surface_raised, 150);
     outline(c, p, r, round, 60, k);
+}
+
+/// Text straight on the wallpaper: light, with a soft shadow that keeps it readable over
+/// bright places. (`x`, `y`) is where the baseline starts.
+pub(crate) fn text_on_wallpaper(
+    c: &mut Canvas<'_>,
+    p: &Palette,
+    text: &str,
+    (x, y): (i32, i32),
+    face: zelqa_gfx::Style,
+    k: i32,
+) {
+    let (pad, up) = (12 * k, face.size as i32);
+    let (w, h) = (text_w(text, face) + 2 * pad, up * 3 / 2 + 2 * pad);
+    let mut px = vec![0u32; w as usize * h as usize];
+    if let Some(mut mask) = Canvas::new(&mut px, w as u32, h as u32) {
+        let white = Color::rgb(255, 255, 255);
+        draw_text(&mut mask, text, pad, pad + up, face, white);
+        let area = Rect::new(0, 0, w, h);
+        let mut scratch = vec![0u32; zelqa_gfx::vector::blur_scratch_len(area)];
+        mask.blur(area, 4 * k, &mut scratch);
+    }
+    for (row, line) in px.chunks_exact(w as usize).enumerate() {
+        for (column, shade) in line.iter().enumerate() {
+            // The blur spreads the letters thin; twice as dark reads as a shadow again.
+            let a = ((shade & 0xff) * 5 / 2).min(200) as u8;
+            if a > 0 {
+                let at = (x - pad + column as i32, y - pad - up + row as i32 + k);
+                c.blend(at.0, at.1, p.shadow, a);
+            }
+        }
+    }
+    draw_text(c, text, x, y, face, p.text);
 }

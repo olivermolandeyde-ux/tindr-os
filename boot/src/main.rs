@@ -250,6 +250,7 @@ fn load(fw: Firmware, image: Handle, out: &mut Out, start: u64) -> Result<Never,
     };
     info.loader_start_ticks = start;
     info.ticks_per_second = arch::ticks_per_second();
+    info.wall_seconds = fw.wall_seconds().unwrap_or(0);
     let _ = writeln!(out, "handing over to the kernel");
 
     // 6. Exit boot services. From here on: no firmware calls, no output. The serial handle is

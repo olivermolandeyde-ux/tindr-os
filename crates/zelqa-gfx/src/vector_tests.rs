@@ -519,3 +519,138 @@ fn vector_drawing_is_deterministic() {
     assert_eq!(a, b);
     assert!(a.iter().any(|&p| p != a[0]), "the scene drew something");
 }
+
+/// One box blur the plain way, one line at a time: what the fast one must equal.
+fn box_axis_rgb(data: &mut [u32], w: usize, h: usize, r: usize, horizontal: bool) {
+    let win = 2 * r + 1;
+    let mut ring = [[0u32; 3]; 2 * MAX_BLUR_RADIUS as usize + 1];
+    let (outer, inner) = if horizontal { (h, w) } else { (w, h) };
+    let max_pos = inner as isize - 1;
+    let unpack = |p: u32| [(p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF];
+    for line in 0..outer {
+        let idx = |k: usize| {
+            if horizontal {
+                line * w + k
+            } else {
+                k * w + line
+            }
+        };
+        let mut sum = [0u32; 3];
+        for k in 0..win {
+            let pos = (k as isize - r as isize).clamp(0, max_pos) as usize;
+            let c = unpack(data[idx(pos)]);
+            for ch in 0..3 {
+                sum[ch] += c[ch];
+            }
+        }
+        for x in 0..inner {
+            let i = idx(x);
+            let orig = unpack(data[i]);
+            ring[x % win] = orig;
+            let q = |s: u32| (s + win as u32 / 2) / win as u32;
+            data[i] = (q(sum[0]) << 16) | (q(sum[1]) << 8) | q(sum[2]);
+            if x + 1 >= inner {
+                break;
+            }
+            let rem_pos = (x as isize - r as isize).clamp(0, max_pos) as usize;
+            let out_val = if rem_pos == x {
+                orig
+            } else {
+                ring[rem_pos % win]
+            };
+            for ch in 0..3 {
+                sum[ch] -= out_val[ch];
+            }
+            let add_pos = (x as isize + r as isize + 1).min(max_pos) as usize;
+            let c = unpack(data[idx(add_pos)]);
+            for ch in 0..3 {
+                sum[ch] += c[ch];
+            }
+        }
+    }
+}
+
+#[test]
+fn fast_blur_equals_plain_blur() {
+    let mut seed = 5u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        seed >> 8
+    };
+    for (w, h, r) in [
+        (1, 1, 1),
+        (1, 9, 3),
+        (9, 1, 3),
+        (3, 4, 40),
+        (31, 17, 1),
+        (64, 48, 10),
+        (50, 70, 22),
+        (300, 20, 255),
+    ] {
+        let mut fast: Vec<u32> = (0..w * h).map(|_| next() & 0xff_ffff).collect();
+        if r == 255 {
+            fast.fill(0xff_ffff);
+        }
+        let mut plain = fast.clone();
+        box_blur_rgb(&mut fast, w, h, r);
+        for _ in 0..3 {
+            box_axis_rgb(&mut plain, w, h, r, true);
+            box_axis_rgb(&mut plain, w, h, r, false);
+        }
+        assert_eq!(fast, plain, "{w}x{h} radius {r}");
+    }
+}
+
+/// The quick blur of a picture differs from the full one by at most a few steps, and a
+/// plain colour stays exactly as it was.
+#[test]
+fn soft_blur_is_close_to_blur() {
+    let (w, h) = (203u32, 117u32);
+    let scene = |x: usize, y: usize| {
+        if (x / 40 + y / 30).is_multiple_of(2) {
+            0x00c0_8040
+        } else {
+            0x0020_3050
+        }
+    };
+    for (radius, shrink) in [(10, 2), (20, 4)] {
+        let mut a: Vec<u32> = (0..(w * h) as usize)
+            .map(|i| scene(i % w as usize, i / w as usize))
+            .collect();
+        let mut b = a.clone();
+        let r = Rect::new(3, 5, 190, 101);
+        let mut scratch = vec![0; blur_scratch_len(r)];
+        assert!(
+            Canvas::new(&mut a, w, h)
+                .unwrap()
+                .blur(r, radius, &mut scratch)
+        );
+        Canvas::new(&mut b, w, h)
+            .unwrap()
+            .soft_blur(r, radius, shrink);
+        let worst = a.iter().zip(&b).map(|(&a, &b)| {
+            [16, 8, 0]
+                .map(|s| ((a >> s) & 0xff).abs_diff((b >> s) & 0xff))
+                .into_iter()
+                .max()
+                .unwrap()
+        });
+        let worst = worst.max().unwrap();
+        assert!(worst <= 14, "radius {radius}: off by {worst}");
+        assert_eq!(a[0], b[0], "outside the region");
+    }
+    let mut flat = vec![0x0012_3456; 50 * 40];
+    Canvas::new(&mut flat, 50, 40)
+        .unwrap()
+        .soft_blur(Rect::new(0, 0, 50, 40), 20, 4);
+    assert!(flat.iter().all(|&p| p == 0x0012_3456));
+    // Regions partly or wholly outside, and tiny ones, are fine.
+    for r in [
+        Rect::new(-9, -9, 12, 12),
+        Rect::new(48, 38, 90, 90),
+        Rect::new(70, 0, 5, 5),
+        Rect::new(3, 3, 1, 1),
+    ] {
+        Canvas::new(&mut flat, 50, 40).unwrap().soft_blur(r, 20, 4);
+    }
+}

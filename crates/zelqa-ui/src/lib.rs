@@ -213,6 +213,8 @@ pub enum Key {
     Escape,
     Char(char),
     Backspace,
+    /// Opens the search field (Ctrl+Space, or the key with the logo).
+    Find,
 }
 
 /// Mutable UI state: theme, focused id, control values and running springs.

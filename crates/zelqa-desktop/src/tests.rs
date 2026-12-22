@@ -171,15 +171,15 @@ fn control_center_switches_opens_tools_and_closes() {
     assert!(d.handle_pointer(x, y));
     let lines = d.a11y();
     for line in [
-        "control open=true focus=- items=10",
-        "control-switch index=0 name=\"Mørkt tema\" on=true",
-        "control-switch index=6 name=\"Side om side\" on=false",
-        "control-button index=4 name=\"Innstillinger\"",
+        "control open=true focus=- items=14",
+        "control-switch index=0 name=\"Mørkt\" on=true",
+        "control-switch index=3 name=\"Side om side\" on=false",
+        "control-button index=13 name=\"Innstillinger\"",
     ] {
         assert!(lines.iter().any(|l| l == line), "missing {line}");
     }
     // Two switches in a row without reopening the panel; undo takes one back.
-    for index in [0, 6] {
+    for index in [0, 3] {
         let (x, y) = d.control_item_center(index).unwrap();
         assert!(d.handle_pointer(x, y));
         assert!(d.control_open);
@@ -195,11 +195,17 @@ fn control_center_switches_opens_tools_and_closes() {
     assert!(d.handle_pointer(panel.x - 5, panel.y + 40));
     assert!(!d.control_open);
     assert!(d.workspace().windows.is_empty());
-    // Keyboard: the fifth item is Settings.
+    // Keyboard: the last item is Settings; down goes from row to row.
     d.toggle_control();
-    for _ in 0..5 {
-        assert!(d.handle(Key::Right));
-    }
+    assert!(d.handle(Key::Right));
+    assert!(d.handle(Key::Down));
+    assert_eq!(d.control_focus, Some(4));
+    assert!(d.handle(Key::Down));
+    assert_eq!(d.control_focus, Some(9));
+    assert!(d.handle(Key::Up));
+    assert!(d.handle(Key::Up));
+    assert_eq!(d.control_focus, Some(0));
+    assert!(d.handle(Key::Left));
     assert!(d.handle(Key::Enter));
     assert!(!d.control_open);
     assert_eq!(d.workspace().windows[0].app, AppId::Settings);
@@ -227,12 +233,19 @@ fn control_center_items_fit_their_panel() {
     for (w, k) in [(800, 1), (1024, 1), (2560, 2)] {
         let panel = control::panel_rect(w, k);
         assert!(panel.x >= 0 && panel.x + panel.w <= w);
-        let rects: Vec<Rect> = (0..10).map(|i| control::item_rect(i, w, k)).collect();
+        let rects: Vec<Rect> = (0..control::ITEMS)
+            .map(|i| control::item_rect(i, w, k))
+            .chain((0..4).map(|i| control::name_rect(i, w, k)))
+            .collect();
         for (i, r) in rects.iter().enumerate() {
             assert!(r.x >= panel.x && r.x + r.w <= panel.x + panel.w, "{i}");
             assert!(r.y >= panel.y && r.y + r.h <= panel.y + panel.h, "{i}");
             for (j, o) in rects.iter().enumerate().skip(i + 1) {
-                let apart = r.x + r.w <= o.x || r.y + r.h <= o.y || o.x + o.w <= r.x;
+                // Side by side, eight pixels at least: names must not read as one.
+                let apart = r.x + r.w + 8 * k <= o.x
+                    || o.x + o.w + 8 * k <= r.x
+                    || r.y + r.h <= o.y
+                    || o.y + o.h <= r.y;
                 assert!(apart, "{i} touches {j}");
             }
         }
@@ -1288,10 +1301,10 @@ fn system_search_ranks_navigates_and_opens_items() {
     // Backspace edits the query and resets the selection.
     assert!(d.handle(Key::Backspace));
     assert!(summary(&d).contains("query=\"F\" selected=0"));
-    for ch in "il".chars() {
+    for ch in "iq".chars() {
         let _ = d.handle(Key::Char(ch));
     }
-    // "Fil" matches nothing in the real desktop entries.
+    // "Fiq" matches nothing on the desktop.
     assert!(summary(&d).contains("matches=0 shown=0"));
     assert_eq!(
         d.a11y()
@@ -1445,7 +1458,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         assert!(d.files_selected < FILES.len());
         assert!(d.image_index < IMAGE_NAMES.len());
         assert!(d.notifications.len() <= 4);
-        assert!(d.settings_index < SETTINGS_ROWS.len());
+        assert!(d.settings_index < ROWS.len());
         assert!(d.term_history_pos <= d.term_history.len());
         assert!(d.viewport_w > 0 && d.viewport_h > 0);
         assert!(!(d.palette_open && d.search_open));
@@ -1790,5 +1803,151 @@ fn thumbnails_match_their_wallpapers() {
         }
         let mean = off / full.len() as u64;
         assert!(mean < 24, "{name}: {mean} per pixel");
+    }
+}
+
+/// The search field finds apps, settings and files, does sums, and works with the mouse.
+#[test]
+fn search_finds_apps_settings_files_and_answers() {
+    let ask = |text: &str| {
+        let mut d = Desktop::new();
+        assert!(d.click_tool(Tool::Search));
+        for c in text.chars() {
+            let key = if c == ' ' { Key::Space } else { Key::Char(c) };
+            assert!(d.handle(key));
+        }
+        d
+    };
+    let mut d = ask("kal");
+    assert_eq!(d.finder_results(), [finder::Found::App(AppId::Calculator)]);
+    assert!(d.handle(Key::Enter));
+    assert!(!d.search_open);
+    assert_eq!(d.workspace().windows[0].app, AppId::Calculator);
+
+    let mut d = ask("bak");
+    assert_eq!(d.finder_results(), [finder::Found::Setting(Row::Wallpaper)]);
+    let (x, y) = d.search_item_center(0).unwrap();
+    assert!(d.handle_pointer(x, y));
+    assert_eq!(d.workspace().windows[0].app, AppId::Settings);
+    assert_eq!(ROWS[d.settings_index], Row::Wallpaper);
+
+    // Things whose names start with the words come first.
+    let d = ask("bil");
+    assert_eq!(d.finder_results()[0], finder::Found::App(AppId::Images));
+    assert!(d.a11y().iter().any(|l| l.contains("path=\"/Bilder\"")));
+
+    // A sum is answered while it is typed; Enter copies the answer.
+    let mut d = ask("12 * (3+4)");
+    assert!(
+        d.a11y()
+            .iter()
+            .any(|l| l == "search-answer index=0 text=\"84\"")
+    );
+    assert!(d.handle(Key::Enter));
+    assert_eq!(d.clipboard.current(), Some("84"));
+
+    // The shortcut opens and closes it from anywhere.
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Editor);
+    assert!(d.handle(Key::Find));
+    assert!(d.search_open);
+    assert!(d.handle(Key::Find));
+    assert!(!d.search_open);
+
+    // An empty field offers the apps.
+    let mut d = ask("");
+    let (x, y) = d.search_app_center(1).unwrap();
+    assert!(d.handle_pointer(x, y));
+    assert_eq!(d.workspace().windows[0].app, AppId::ALL[1]);
+}
+
+#[test]
+fn sums_are_exact_and_nonsense_has_no_answer() {
+    for (text, want) in [
+        ("0,1+0.2", "0,3"),
+        ("2+3*4", "14"),
+        ("(2+3)*4", "20"),
+        ("10/4", "2,5"),
+        ("1/3", "0,333333"),
+        ("-5+2", "-3"),
+        ("7 : 2 × 2", "7"),
+        ("1/3*3-1", "0"),
+    ] {
+        assert_eq!(finder::answer(text).as_deref(), Some(want), "{text}");
+    }
+    for text in [
+        "",
+        "42",
+        "-7",
+        "2+",
+        "1/0",
+        "(1+2",
+        "1+2)",
+        "a+b",
+        "+",
+        "1..2+3",
+        "notater-2",
+    ] {
+        assert_eq!(finder::answer(text), None, "{text}");
+    }
+    // Neither depth nor size may break it.
+    let deep = "(".repeat(5000) + "1+1";
+    assert_eq!(finder::answer(&deep), None);
+    let huge = ["999999999999999"; 40].join("*");
+    assert_eq!(finder::answer(&huge), None);
+    // Random text never panics.
+    let mut seed = 7u32;
+    for _ in 0..20_000 {
+        let text: String = (0..12)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                b"0159+-*/(),. x"[(seed >> 16) as usize % 14] as char
+            })
+            .collect();
+        let _ = finder::answer(&text);
+    }
+}
+
+/// A row's place in the list is its number: the saved session depends on it.
+#[test]
+fn settings_rows_are_in_order() {
+    for (i, row) in ROWS.into_iter().enumerate() {
+        assert_eq!(row as usize, i);
+    }
+}
+
+/// Backup, access, session and history open inside Settings, with a way back; in a narrow
+/// window they are a panel that still fits the screen.
+#[test]
+fn settings_pages_open_in_the_window_and_go_back() {
+    for tool in [Tool::Backup, Tool::Access, Tool::Session, Tool::History] {
+        let mut d = Desktop::new();
+        assert!(d.click_tool(tool));
+        assert!(d.page_in_settings(), "{tool:?}");
+        let r = d.settings_content().unwrap();
+        let (x, y) = d.page_back_center().unwrap();
+        assert!(inside(r, x, y), "{tool:?}");
+        for slot in 0..3 {
+            if let Some((x, y)) = d.page_button_center(slot) {
+                assert!(inside(r, x, y), "{tool:?} button {slot}");
+            }
+        }
+        assert!(d.handle_pointer(x, y));
+        assert!(d.page_back_center().is_none());
+        // The list is back: its rows answer again.
+        let (x, y) = d.settings_row_center(Row::DarkTheme).unwrap();
+        assert!(d.handle_pointer(x, y));
+        assert_eq!(d.theme, Theme::Light);
+
+        // Four windows side by side leave no room in Settings.
+        let mut d = Desktop::new();
+        for app in [AppId::Files, AppId::Terminal, AppId::Editor] {
+            open_via_dock(&mut d, app);
+        }
+        d.toggle_tiling();
+        assert!(d.click_tool(tool));
+        assert!(!d.page_in_settings(), "{tool:?}");
+        let (x, y) = d.page_back_center().unwrap();
+        assert!(x > 0 && y > panel_h(1));
     }
 }

@@ -2056,7 +2056,14 @@ extern "C" fn idle_entry() -> ! {
                 // USB input is polled from this CPU's tick (`devices::poll_usb`).
                 crate::time::ensure_tick_running();
             } else if !work {
-                crate::time::idle_stop_tick();
+                match crate::ipc::next_alarm() {
+                    // Sleep until then: one interrupt, no ticks on the way.
+                    Some(at) => {
+                        let left = at.saturating_sub(crate::time::now());
+                        crate::time::arm_one_shot(left.max(1));
+                    }
+                    None => crate::time::idle_stop_tick(),
+                }
                 work = idle_has_local_work(cpu);
             }
             if work {

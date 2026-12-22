@@ -69,12 +69,12 @@ pub fn idle_stop_tick() {
     }
 }
 
-/// Re-enables the periodic tick on this CPU if idle stopped it.
+/// Re-enables the periodic tick on this CPU if idle stopped it or slept until a deadline.
 pub fn ensure_tick_running() {
     let cpu = crate::smp::current_cpu();
-    if timer_mode(cpu) == TIMER_DISARMED {
+    if timer_mode(cpu) != TIMER_PERIODIC {
         let was = crate::arch::irq_save();
-        if timer_mode(cpu) == TIMER_DISARMED {
+        if timer_mode(cpu) != TIMER_PERIODIC {
             // Set the mode before arming: an interrupt that arrives right after
             // the arm must see PERIODIC and rearm, not DISARMED and drop the tick.
             set_timer_mode(cpu, TIMER_PERIODIC);
@@ -168,6 +168,9 @@ pub fn on_ticks(n: u64) {
     if cpu == 0 && before / 8 != (before + n) / 8 {
         crate::devices::poll_usb();
     }
+    if cpu == 0 {
+        crate::ipc::ring_alarms(now());
+    }
     crate::weave::on_tick_n(n);
 }
 
@@ -206,6 +209,25 @@ fn hw_now() -> Option<u64> {
         let t = crate::arch::ticks();
         let start = EPOCH_HW.load(Ordering::Relaxed);
         Some(t.saturating_sub(start).saturating_mul(1_000_000_000) / hz)
+    }
+}
+
+/// The machine's wall clock when `now()` was zero, in seconds since 1970; 0 if unknown.
+static WALL_BASE: AtomicU64 = AtomicU64::new(0);
+
+/// Remembers what the machine's clock said at boot.
+pub fn set_wall(seconds: u64) {
+    WALL_BASE.store(
+        seconds.saturating_sub(now() / 1_000_000_000),
+        Ordering::Relaxed,
+    );
+}
+
+/// Seconds since 1970 on the wall clock, if the machine has one.
+pub fn wall() -> Option<u64> {
+    match WALL_BASE.load(Ordering::Relaxed) {
+        0 => None,
+        base => Some(base + now() / 1_000_000_000),
     }
 }
 

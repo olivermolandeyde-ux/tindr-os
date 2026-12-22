@@ -309,6 +309,24 @@ pub fn display_map(va: u64, info: &mut DisplayInfo) -> u64 {
     syscall(68, va, (info as *mut DisplayInfo) as u64, 0, 0)
 }
 
+/// Seconds since 1970 on the machine's wall clock, if it has one.
+pub fn clock() -> Option<u64> {
+    Some(syscall(69, 0, 0, 0, 0)).filter(|&s| s < u64::MAX - 64)
+}
+
+/// Asks for one message of a single byte to `gate` after `ns` nanoseconds; 0 on success.
+pub fn alarm(gate: u64, ns: u64) -> u64 {
+    syscall(70, gate, ns, 0, 0)
+}
+
+/// How many messages wait in `gate`.
+pub fn pending(gate: u64) -> u64 {
+    match syscall(71, gate, 0, 0, 0) {
+        n if n < u64::MAX - 64 => n,
+        _ => 0,
+    }
+}
+
 /// Publishes `gate` in the Registry under `name`; 0 on success.
 pub fn reg_register(name: &str, gate: u64) -> u64 {
     syscall(

@@ -79,6 +79,13 @@ impl Firmware {
         ptr::from_ref(self.rt()) as usize
     }
 
+    /// Seconds since 1970 as the machine's own clock shows them, when it has one.
+    pub fn wall_seconds(&self) -> Option<u64> {
+        let mut time = zelqa_efi::time::Time::default();
+        let status = (self.rt().get_time)(&mut time, ptr::null_mut());
+        (!status.is_error()).then(|| time.wall_seconds())?
+    }
+
     pub fn system_table_address(&self) -> usize {
         ptr::from_ref(self.st) as usize
     }

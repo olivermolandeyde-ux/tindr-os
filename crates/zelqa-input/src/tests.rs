@@ -206,7 +206,11 @@ fn control_keys_and_key_repeat_work() {
         Some(KeyOut::Char('æ'))
     );
     assert_eq!(kb.handle(KEY_UNKNOWN, EventKind::Press), None);
-    assert_eq!(kb.handle(KEY_LEFTMETA, EventKind::Press), None);
+    // The key with the logo opens the search field (D143).
+    assert_eq!(
+        kb.handle(KEY_LEFTMETA, EventKind::Press),
+        Some(KeyOut::Find)
+    );
     assert_eq!(kb.handle(KEY_LEFTMETA, EventKind::Release), None);
 
     assert_eq!(EventKind::from_evdev(0), Some(EventKind::Release));
@@ -269,4 +273,26 @@ fn hid_boot_usages_use_the_norwegian_layout() {
     assert_eq!(ch(&mut kb, 0x34), Some('Æ'));
     kb.handle(KEY_LEFTSHIFT, EventKind::Release);
     assert_eq!(ch(&mut kb, 0x34), Some('æ'));
+}
+
+#[test]
+fn shortcuts_have_their_own_keys() {
+    let mut kb = Keyboard::new(Layout::Norwegian);
+    let _ = kb.handle(KEY_LEFTSHIFT, EventKind::Press);
+    assert_eq!(kb.handle(KEY_TAB, EventKind::Press), Some(KeyOut::Backtab));
+    let _ = kb.handle(KEY_LEFTSHIFT, EventKind::Release);
+    assert_eq!(kb.handle(KEY_TAB, EventKind::Press), Some(KeyOut::Tab));
+    let _ = kb.handle(KEY_LEFTCTRL, EventKind::Press);
+    assert_eq!(kb.handle(KEY_SPACE, EventKind::Press), Some(KeyOut::Find));
+    let _ = kb.handle(KEY_LEFTCTRL, EventKind::Release);
+    assert_eq!(
+        kb.handle(KEY_SPACE, EventKind::Press),
+        Some(KeyOut::Char(' '))
+    );
+    assert_eq!(
+        kb.handle(KEY_LEFTMETA, EventKind::Press),
+        Some(KeyOut::Find)
+    );
+    assert_eq!(kb.handle(KEY_LEFTMETA, EventKind::Repeat), None);
+    assert_eq!(kb.handle(KEY_LEFTMETA, EventKind::Release), None);
 }

@@ -13,25 +13,22 @@ til driverne ved vanlig oppstart. De skriver et mønster på disker de kjenner
 igjen, midt i partisjonstabellen. Bygg bildene på nytt før du prøver noe på
 HP-PC-en eller i VMware.
 
-## Prøv skrivebordet i VirtualBox eller VMware Fusion
+## Prøv skrivebordet i VirtualBox
 
-Jeg har bare startet ISO-en i QEMU. Om den virker i VirtualBox og Fusion, vet
-jeg ikke før du har prøvd.
+Dette virker: Oliver har kjørt ARM-ISO-en på en MacBook Air M5 med mus og tastatur
+(2026-12-22). VMware Fusion er ikke prøvd ennå.
 
-1. Bygg: `cargo xtask image arm` (Mac med Apple Silicon bruker ARM64, ikke x86).
-   Fila blir `build/zelqa-aarch64.iso`.
-2. Lag en ny virtuell maskin, type «Other / ARM 64-bit», med UEFI, minst 2 GB
-   minne og ISO-en som CD. Ingen harddisk trengs.
-3. Slå på en USB 3-kontroller (xHCI). Uten den virker ikke mus og tastatur.
-4. Start. Du skal se skrivebordet med topplinje og dokk.
-5. Prøv å klikke «Edi» i dokken og skrive æ, ø og å.
+1. Lag en ny maskin: Type «Other», ARM 64-bit. Velg `zelqa-aarch64.iso` som bilde.
+2. Minne 4096 MB, 2 prosessorer, EFI på. Ingen harddisk trengs.
+3. Under USB: velg xHCI (USB 3.0). Under System, pekeenhet: USB Mouse eller USB Tablet.
+4. Start. Skrivebordet kommer opp etter noen sekunder.
 
-Si fra hva du ser. Disse tingene kan svikte utenfor QEMU:
+Etter hver ny ISO, se gjerne på dette:
 
-- Skjermen blir stående på oppstartsskjermen: skjermtjenesten fikk ikke bildet.
-- Skrivebordet vises, men mus og tastatur er døde: avbruddet fra
-  USB-kontrolleren rutes ikke, eller maskinen har en USB-hub eller en mus uten
-  «boot-protokoll», som driveren ikke støtter ennå.
+- Klokka: vises riktig tid og dato, og skifter den av seg selv?
+- Søket: trykk på forstørrelsesglasset eller Ctrl+mellomrom, og skriv `inn` eller `12*7`.
+- Kontrollsenteret: ikonet helt til høyre i topplinja.
+- Kjennes noe tregt?
 
 ## Avgjort av D67
 1. **Bakgrunnsbildet.** Referansebildet leveres ikke i systemet. Når et

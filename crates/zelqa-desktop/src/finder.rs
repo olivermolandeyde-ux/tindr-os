@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The search field in the middle of the screen: apps, settings and files by name, and
+//! the answer to a sum while it is typed.
+
+use super::*;
+
+const WIDTH: i32 = 600;
+const TOP: i32 = 120;
+const FIELD_H: i32 = 58;
+const ROW_H: i32 = 46;
+const PAD: i32 = 8;
+/// Height of the row of apps under an empty field.
+const APPS_H: i32 = 92;
+
+/// One thing the search field can offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Found {
+    Answer(String),
+    App(AppId),
+    Setting(Row),
+    File(String),
+}
+
+/// An exact fraction, so that 0,1 + 0,2 is 0,3.
+#[derive(Clone, Copy)]
+struct Ratio(i128, i128);
+
+impl Ratio {
+    fn new(num: i128, den: i128) -> Option<Self> {
+        if den == 0 {
+            return None;
+        }
+        let (mut a, mut b) = (num.unsigned_abs(), den.unsigned_abs());
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        let g = i128::try_from(a.max(1)).ok()? * den.signum();
+        let limit = 1i128 << 60;
+        let out = Self(num / g, den / g);
+        // Small enough that the next step cannot overflow.
+        (out.0.abs() < limit && out.1 < limit).then_some(out)
+    }
+
+    fn apply(self, op: u8, b: Self) -> Option<Self> {
+        match op {
+            b'+' => Self::new(self.0 * b.1 + b.0 * self.1, self.1 * b.1),
+            b'-' => Self::new(self.0 * b.1 - b.0 * self.1, self.1 * b.1),
+            b'*' => Self::new(self.0 * b.0, self.1 * b.1),
+            _ => Self::new(self.0 * b.1, self.1 * b.0),
+        }
+    }
+
+    /// Up to six decimals, rounded, with a Norwegian decimal comma.
+    fn text(self) -> String {
+        const SCALE: i128 = 1_000_000;
+        let n = (self.0.abs() * SCALE + self.1 / 2) / self.1;
+        let sign = if self.0 < 0 && n != 0 { "-" } else { "" };
+        let (whole, part) = (n / SCALE, n % SCALE);
+        if part == 0 {
+            return format!("{sign}{whole}");
+        }
+        let part = format!("{part:06}");
+        format!("{sign}{whole},{}", part.trim_end_matches('0'))
+    }
+}
+
+/// Reads sums, products and brackets from left to right.
+struct Sum<'a> {
+    text: &'a [u8],
+    at: usize,
+}
+
+impl Sum<'_> {
+    fn peek(&mut self) -> Option<u8> {
+        while self.text.get(self.at) == Some(&b' ') {
+            self.at += 1;
+        }
+        self.text.get(self.at).copied()
+    }
+
+    /// Terms joined by one of `ops`; `deep` counts the brackets around them.
+    fn chain(&mut self, product: bool, deep: u8) -> Option<Ratio> {
+        let ops: &[u8] = if product { b"*/" } else { b"+-" };
+        let mut left = self.term(product, deep)?;
+        while let Some(op) = self.peek().filter(|b| ops.contains(b)) {
+            self.at += 1;
+            left = left.apply(op, self.term(product, deep)?)?;
+        }
+        Some(left)
+    }
+
+    fn term(&mut self, product: bool, deep: u8) -> Option<Ratio> {
+        if !product {
+            return self.chain(true, deep);
+        }
+        match self.peek()? {
+            b'-' if deep < 16 => {
+                self.at += 1;
+                Ratio(0, 1).apply(b'-', self.term(true, deep + 1)?)
+            }
+            b'(' if deep < 16 => {
+                self.at += 1;
+                let inner = self.chain(false, deep + 1)?;
+                (self.peek()? == b')').then(|| self.at += 1)?;
+                Some(inner)
+            }
+            _ => self.number(),
+        }
+    }
+
+    fn number(&mut self) -> Option<Ratio> {
+        let (mut value, mut den, mut digits, mut comma) = (0i128, 1i128, 0, false);
+        while let Some(&b) = self.text.get(self.at) {
+            match b {
+                b'0'..=b'9' if digits < 15 => {
+                    value = value * 10 + i128::from(b - b'0');
+                    digits += 1;
+                    if comma {
+                        den *= 10;
+                    }
+                }
+                b',' | b'.' if !comma => comma = true,
+                _ => break,
+            }
+            self.at += 1;
+        }
+        (digits > 0).then(|| Ratio::new(value, den))?
+    }
+}
+
+/// The answer to `text`, if it is a sum and not just a number.
+pub(crate) fn answer(text: &str) -> Option<String> {
+    let text = text.replace(['×', 'x'], "*").replace(['÷', ':'], "/");
+    let mut sum = Sum {
+        text: text.as_bytes(),
+        at: 0,
+    };
+    let value = sum.chain(false, 0)?;
+    let done = sum.peek().is_none();
+    let has_op = text
+        .trim_start_matches([' ', '-'])
+        .contains(['+', '-', '*', '/']);
+    (done && has_op).then(|| value.text())
+}
+
+pub(crate) fn search_panel_rect(w: i32, k: i32, below: i32) -> Rect {
+    let pw = (WIDTH * k).min(w - 32 * k);
+    Rect::new((w - pw) / 2, TOP * k, pw, FIELD_H * k + below)
+}
+
+pub(crate) fn search_item_rect(w: i32, k: i32, index: usize) -> Rect {
+    let panel = search_panel_rect(w, k, 0);
+    Rect::new(
+        panel.x + PAD * k,
+        panel.y + (FIELD_H + PAD + index as i32 * ROW_H) * k,
+        panel.w - 2 * PAD * k,
+        ROW_H * k,
+    )
+}
+
+fn suggestion_rect(w: i32, k: i32, index: usize) -> Rect {
+    let panel = search_panel_rect(w, k, 0);
+    let cell = (panel.w - 2 * PAD * k) / AppId::ALL.len() as i32;
+    Rect::new(
+        panel.x + PAD * k + index as i32 * cell,
+        panel.y + (FIELD_H + 6) * k,
+        cell,
+        (APPS_H - 12) * k,
+    )
+}
+
+impl Desktop {
+    /// What the field offers for the words in it, best first.
+    pub(crate) fn finder_results(&self) -> Vec<Found> {
+        let query = self.search_query.trim();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let mut out: Vec<Found> = answer(query).map(Found::Answer).into_iter().collect();
+        // Names that start with the words come before names that only contain them.
+        for start in [true, false] {
+            let hit = |name: &str| {
+                let at_start = name
+                    .get(..query.len())
+                    .is_some_and(|head| contains_ignore_case(head, query));
+                at_start == start && contains_ignore_case(name, query)
+            };
+            out.extend(
+                AppId::ALL
+                    .into_iter()
+                    .filter(|a| hit(a.title()))
+                    .map(Found::App),
+            );
+            out.extend(
+                ROWS.into_iter()
+                    .filter(|r| hit(r.name()))
+                    .map(Found::Setting),
+            );
+        }
+        let files = self.search_results();
+        out.extend(files.iter().map(|f| Found::File(String::from(f.path))));
+        out.truncate(SEARCH_MAX);
+        out
+    }
+
+    /// Height of what is under the field.
+    fn finder_below(&self, k: i32) -> i32 {
+        let shown = self.finder_results().len() as i32;
+        if self.search_query.trim().is_empty() {
+            APPS_H * k
+        } else {
+            (2 * PAD + shown.max(1) * ROW_H) * k
+        }
+    }
+
+    pub fn search_item_center(&self, index: usize) -> Option<(i32, i32)> {
+        (index < self.finder_results().len())
+            .then(|| center(search_item_rect(self.viewport_w, self.k(), index)))
+    }
+
+    /// App `index` in the row under an empty field.
+    pub fn search_app_center(&self, index: usize) -> Option<(i32, i32)> {
+        (self.search_open && self.search_query.trim().is_empty() && index < AppId::ALL.len())
+            .then(|| center(suggestion_rect(self.viewport_w, self.k(), index)))
+    }
+
+    pub(crate) fn open_search_selected(&mut self) {
+        let results = self.finder_results();
+        let index = self.search_selected.min(results.len().saturating_sub(1));
+        match results.into_iter().nth(index) {
+            None => {}
+            Some(Found::File(path)) => self.open_search_path(&path),
+            Some(Found::App(app)) => {
+                self.close_overlays();
+                self.open_app(app);
+            }
+            Some(Found::Setting(row)) => {
+                self.close_overlays();
+                self.open_app(AppId::Settings);
+                self.settings_index = row as usize;
+            }
+            Some(Found::Answer(text)) => {
+                self.close_overlays();
+                self.clipboard.copy(&text);
+                self.notify("Søk", &format!("Kopierte {text}"));
+            }
+        }
+    }
+
+    /// A click while the search field is open.
+    pub(crate) fn finder_pointer(&mut self, x: i32, y: i32) {
+        let (w, k) = (self.viewport_w, self.k());
+        if self.search_query.trim().is_empty() {
+            let hit = (0..AppId::ALL.len()).find(|&i| inside(suggestion_rect(w, k, i), x, y));
+            if let Some(i) = hit {
+                self.close_overlays();
+                self.open_app(AppId::ALL[i]);
+                return;
+            }
+        }
+        let shown = self.finder_results().len();
+        if let Some(i) = (0..shown).find(|&i| inside(search_item_rect(w, k, i), x, y)) {
+            self.search_selected = i;
+            self.open_search_selected();
+        } else if !inside(search_panel_rect(w, k, self.finder_below(k)), x, y) {
+            self.search_open = false;
+        }
+    }
+
+    pub(crate) fn finder_a11y(&self, out: &mut Vec<String>) {
+        if !self.search_open {
+            return;
+        }
+        let mut files = Vec::new();
+        let total = self
+            .search_index
+            .query(&self.search_query, SEARCH_MAX, &mut files);
+        let found = self.finder_results();
+        let shown_files = found.iter().filter(|f| matches!(f, Found::File(_))).count();
+        out.push(format!(
+            "search query=\"{}\" selected={} matches={} shown={}",
+            self.search_query,
+            self.search_selected,
+            total + found.len() - shown_files,
+            found.len()
+        ));
+        for (i, item) in found.iter().enumerate() {
+            out.push(match item {
+                Found::Answer(text) => format!("search-answer index={i} text=\"{text}\""),
+                Found::App(app) => format!("search-app index={i} name=\"{}\"", app.title()),
+                Found::Setting(row) => {
+                    format!("search-setting index={i} name=\"{}\"", row.name())
+                }
+                Found::File(path) => {
+                    let rank = files.iter().find(|h| h.path == path).map_or(0, |h| h.rank);
+                    format!(
+                        "search-item index={i} path=\"{path}\" rank={}",
+                        rank_name(rank)
+                    )
+                }
+            });
+        }
+    }
+
+    pub(crate) fn draw_finder(&self, c: &mut Canvas<'_>, k: i32, p: &Palette) {
+        if !self.search_open {
+            return;
+        }
+        let w = c.width();
+        let panel = search_panel_rect(w, k, self.finder_below(k));
+        look::overlay(c, p, panel, k);
+        let field = Rect::new(panel.x, panel.y, panel.w, FIELD_H * k);
+        let glass = Rect::new(field.x + 16 * k, field.y, 26 * k, field.h);
+        line_icons::draw(c, LineIcon::Search, glass, 24 * k, p.text);
+        let big = style(ts::TITLE, ts::WEIGHT_REGULAR, k);
+        let (tx, ty) = (field.x + 56 * k, field.y + 36 * k);
+        if self.search_query.is_empty() {
+            draw_text(c, "Søk eller regn ut", tx + 4 * k, ty, big, p.text_muted);
+        }
+        draw_text(c, &self.search_query, tx, ty, big, p.text);
+        let caret = tx + text_w(&self.search_query, big) + k;
+        c.fill_rect(Rect::new(caret, field.y + 18 * k, 2 * k, 23 * k), p.accent);
+        let line = Rect::new(field.x + k, field.y + field.h, field.w - 2 * k, k);
+        c.fill_round_rect(line, 0, p.line, 200);
+
+        let small = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
+        if self.search_query.trim().is_empty() {
+            for (i, app) in AppId::ALL.into_iter().enumerate() {
+                let cell = suggestion_rect(w, k, i);
+                let face = Rect::new(
+                    cell.x + (cell.w - 44 * k) / 2,
+                    cell.y + 6 * k,
+                    44 * k,
+                    44 * k,
+                );
+                draw_app_face(c, p, app, face, k);
+                let x = cell.x + (cell.w - text_w(app.title(), small)) / 2;
+                draw_text(c, app.title(), x, cell.y + 70 * k, small, p.text_muted);
+            }
+            return;
+        }
+        let body = style(ts::BODY, ts::WEIGHT_REGULAR, k);
+        let found = self.finder_results();
+        if found.is_empty() {
+            let row = search_item_rect(w, k, 0);
+            draw_text(c, "Ingen treff", tx, row.y + 29 * k, body, p.text_muted);
+        }
+        for (i, item) in found.iter().enumerate() {
+            let row = search_item_rect(w, k, i);
+            if i == self.search_selected.min(found.len() - 1) {
+                c.fill_round_rect(row, 12 * k, p.accent, 46);
+            }
+            let face = Rect::new(row.x + 6 * k, row.y + 7 * k, 32 * k, 32 * k);
+            let metal = |c: &mut Canvas<'_>, glyph| {
+                look::metal(c, p, face, 9 * k, false, k);
+                let ink = Theme::Dark.appearance().palette().text;
+                line_icons::draw(c, glyph, face, 18 * k, ink);
+            };
+            let (name, kind) = match item {
+                Found::Answer(text) => {
+                    draw_app_face(c, p, AppId::Calculator, face, k);
+                    (format!("= {text}"), "Enter kopierer")
+                }
+                Found::App(app) => {
+                    draw_app_face(c, p, *app, face, k);
+                    (String::from(app.title()), "App")
+                }
+                Found::Setting(setting) => {
+                    metal(c, setting.icon());
+                    (String::from(setting.name()), "Innstilling")
+                }
+                Found::File(path) => {
+                    let name = zelqa_search::file_name(path);
+                    let (glyph, kind) = if name.ends_with(".png") {
+                        (look::Glyph::FileImage, "Bilde")
+                    } else if name.contains('.') {
+                        (look::Glyph::FileText, "Fil")
+                    } else {
+                        (look::Glyph::Folder, "Mappe")
+                    };
+                    look::icon(c, glyph, face);
+                    (String::from(name), kind)
+                }
+            };
+            draw_text(c, &name, tx - 2 * k, row.y + 29 * k, body, p.text);
+            let x = row.x + row.w - 12 * k - text_w(kind, small);
+            draw_text(c, kind, x, row.y + 28 * k, small, p.text_muted);
+        }
+    }
+}
+
+/// An app's icon in its dark well, at any size.
+pub(crate) fn draw_app_face(c: &mut Canvas<'_>, p: &Palette, app: AppId, r: Rect, k: i32) {
+    look::slot(c, p, r, r.w / 4, false, k);
+    let d = r.w / 8;
+    look::icon(
+        c,
+        app,
+        Rect::new(r.x + d, r.y + d, r.w - 2 * d, r.h - 2 * d),
+    );
+}

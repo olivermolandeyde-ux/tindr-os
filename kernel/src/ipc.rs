@@ -14,7 +14,7 @@ use crate::paging::{self, USER_BASE};
 use crate::sync::IrqSpinLock;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use zelqa_elf::{Elf, Machine};
 use zelqa_gate::{Gate, MSG_BYTES, Message};
 use zelqa_ledger::{
@@ -29,22 +29,25 @@ use zelqa_sched::{
     KILL_UNDEFINED, OP_AS, OP_BENCH, OP_BENCH_PONG, OP_BLOCK, OP_CALL_A, OP_CALL_B, OP_COPY,
     OP_COPY_B, OP_DENIED, OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD, OP_KEEP_BUSY,
     OP_KEEP_DENY, OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_MLIFE_A, OP_MLIFE_B,
-    OP_PING, OP_PONG, OP_WAKE, OP_XFER_A, OP_XFER_B, SYS_APP_LIST, SYS_APP_START, SYS_APP_STOP,
-    SYS_APP_UNINSTALL, SYS_CALL, SYS_CLOSE, SYS_CMDLINE, SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST,
-    SYS_DEV_MMIO, SYS_DEV_OPEN, SYS_DISPLAY_GRANT, SYS_DISPLAY_MAP, SYS_DMA_ALLOC, SYS_FILE_PICK,
-    SYS_FILE_READ, SYS_FILE_REVOKE, SYS_FILE_WRITE, SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR,
-    SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH, SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_SEEK,
-    SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_INITRD_LIST,
-    SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_NET_INFO, SYS_NET_OPEN, SYS_NET_RX,
-    SYS_NET_TX, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_RANDOM,
-    SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SOCK_BIND, SYS_SOCK_CLOSE,
-    SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN,
-    SYS_SPAWN_CMD, SYS_SYSTEM_SET, SYS_TIME, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
+    OP_PING, OP_PONG, OP_WAKE, OP_XFER_A, OP_XFER_B, SYS_ALARM, SYS_APP_LIST, SYS_APP_START,
+    SYS_APP_STOP, SYS_APP_UNINSTALL, SYS_CALL, SYS_CLOCK, SYS_CLOSE, SYS_CMDLINE, SYS_DEV_CONFIG,
+    SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN, SYS_DISPLAY_GRANT, SYS_DISPLAY_MAP,
+    SYS_DMA_ALLOC, SYS_FILE_PICK, SYS_FILE_READ, SYS_FILE_REVOKE, SYS_FILE_WRITE, SYS_FS_CLOSE,
+    SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH, SYS_FS_REMOVE,
+    SYS_FS_RENAME, SYS_FS_SEEK, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE,
+    SYS_HEAP_GROW, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_NET_INFO,
+    SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX, SYS_PENDING, SYS_PIPE_CLOSE, SYS_PIPE_CREATE,
+    SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER,
+    SYS_REPLY, SYS_SEND, SYS_SOCK_BIND, SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN,
+    SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN, SYS_SPAWN_CMD, SYS_SYSTEM_SET,
+    SYS_TIME, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
 };
 
 const MAX_TASKS: usize = 32;
 const MAX_GATES: usize = 64;
 const MAX_MEM: usize = 32;
+/// Alarms that can be set at once, one for each Gate.
+const MAX_ALARMS: usize = 8;
 /// Largest shared object: 16 MiB, enough for a 1920×1080 surface twice over.
 const MAX_MEM_PAGES: usize = 4096;
 /// Live shared-memory mappings one Task may hold.
@@ -541,6 +544,8 @@ pub(crate) struct World {
     gates: [KGate; MAX_GATES],
     mems: [KMem; MAX_MEM],
     registry: Registry<Xfer>,
+    /// Gates that get an empty message at a time (`time::now`).
+    alarms: [Option<(u32, u64)>; MAX_ALARMS],
     waiting: [Option<Wait>; zelqa_sched::MAX_WEAVES],
     score: Score,
     initrd: Option<zelqa_initrd::Archive<'static>>,
@@ -612,6 +617,7 @@ impl World {
             gates: [GATE; MAX_GATES],
             mems: [MEM; MAX_MEM],
             registry: Registry::new(),
+            alarms: [None; MAX_ALARMS],
             waiting: [None; zelqa_sched::MAX_WEAVES],
             score: Score {
                 bad: false,
@@ -1059,6 +1065,7 @@ fn release(world: &mut World, kind: ObjectKind, id: u32) {
                 g.recv_waiter = None;
                 g.send_waiter = None;
                 g.charged = false;
+                set_alarm(world, id, None);
                 if charged
                     && let Some(task) = world.tasks.get_mut(owner as usize).filter(|t| t.live)
                 {
@@ -3820,6 +3827,20 @@ fn dispatch(
         SYS_DMA_ALLOC => sys_dma_alloc(world, task, a0, a1),
         SYS_DEV_CONFIG => sys_dev_config(world, task, a0, a1, a2, a3),
         SYS_TIME => crate::time::now(),
+        SYS_CLOCK => crate::time::wall().unwrap_or(ERR_NOT_FOUND),
+        SYS_ALARM => sys_alarm(world, task, a0, a1),
+        SYS_PENDING => match gate_index(world, task, a0, RECV) {
+            Ok(gate) => {
+                let g = &world.gates[gate];
+                g.inner.len() as u64 + u64::from(g.send_waiter.is_some())
+            }
+            Err(rc) => {
+                if rc == ERR_DENIED {
+                    note_denied(world);
+                }
+                rc
+            }
+        },
         SYS_DISPLAY_GRANT => sys_display_grant(world, task, a0),
         SYS_DISPLAY_MAP => sys_display_map(world, task, a0, a1),
         SYS_FS_OPEN | SYS_FS_READ | SYS_FS_WRITE | SYS_FS_CLOSE | SYS_FS_STAT | SYS_FS_LIST
@@ -4359,6 +4380,87 @@ pub fn deliver_device_irq(gate: u32, device: u32) -> bool {
         crate::weave::wake(id);
     }
     sent
+}
+
+/// The next time an alarm goes off, or `u64::MAX`: read on every tick without a lock.
+static NEXT_ALARM: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// When the next alarm goes off (`time::now`), if one is set.
+pub fn next_alarm() -> Option<u64> {
+    Some(NEXT_ALARM.load(Ordering::Acquire)).filter(|&at| at != u64::MAX)
+}
+
+/// Replaces the alarm of `gate`. False when every place is taken.
+fn set_alarm(world: &mut World, gate: u32, at: Option<u64>) -> bool {
+    let mine = |a: &Option<(u32, u64)>| a.is_some_and(|(g, _)| g == gate);
+    if let Some(slot) = world.alarms.iter_mut().find(|a| mine(a)) {
+        *slot = None;
+    }
+    let mut ok = true;
+    if let Some(at) = at {
+        match world.alarms.iter_mut().find(|a| a.is_none()) {
+            Some(slot) => *slot = Some((gate, at)),
+            None => ok = false,
+        }
+    }
+    let next = world.alarms.iter().flatten().map(|a| a.1).min();
+    NEXT_ALARM.store(next.unwrap_or(u64::MAX), Ordering::Release);
+    ok
+}
+
+/// `SYS_ALARM`: one empty message to `handle` after `delay` nanoseconds; 0 calls it off.
+fn sys_alarm(world: &mut World, task: u32, handle: u64, delay: u64) -> u64 {
+    let gate = match gate_index(world, task, handle, RECV) {
+        Ok(gate) => gate as u32,
+        Err(rc) => {
+            if rc == ERR_DENIED {
+                note_denied(world);
+            }
+            return rc;
+        }
+    };
+    let at = (delay != 0).then(|| crate::time::now().saturating_add(delay).min(u64::MAX - 1));
+    if !set_alarm(world, gate, at) {
+        return ERR_NOMEM;
+    }
+    // The boot CPU keeps the time; it may be asleep with its timer stopped.
+    if at.is_some() && crate::smp::current_cpu() != 0 {
+        crate::smp::send_ipi(0, crate::smp::IPI_VECTOR);
+    }
+    0
+}
+
+/// Called from the boot CPU's timer interrupt: delivers the alarms that are due.
+pub fn ring_alarms(now: u64) {
+    if now < NEXT_ALARM.load(Ordering::Acquire) {
+        return;
+    }
+    let mut wakes = [None; MAX_ALARMS];
+    {
+        let mut w = IPC.lock();
+        for (i, wake) in wakes.iter_mut().enumerate() {
+            let Some((gate, _)) = w.alarms[i].filter(|a| a.1 <= now) else {
+                continue;
+            };
+            let g = &mut w.gates[gate as usize];
+            let empty = Message {
+                bytes: [0; MSG_BYTES],
+                len: 1,
+                extra: None,
+                call: false,
+            };
+            if g.inner.send(empty).is_ok() {
+                *wake = g.recv_waiter.take();
+                set_alarm(&mut w, gate, None);
+            } else {
+                // The queue is full: its owner is busy. Try again in 10 ms.
+                set_alarm(&mut w, gate, Some(now + 10_000_000));
+            }
+        }
+    }
+    for id in wakes.into_iter().flatten() {
+        crate::weave::wake(id);
+    }
 }
 
 /// The manifest sandbox of a live sandboxed Task, if any.

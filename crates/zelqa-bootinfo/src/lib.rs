@@ -12,7 +12,7 @@
 /// "ZELQABI1" in little-endian byte order.
 pub const MAGIC: u64 = u64::from_le_bytes(*b"ZELQABI1");
 /// Bumped on every incompatible layout change.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// A physical address range.
 #[repr(C)]
@@ -142,6 +142,8 @@ pub struct BootInfo {
     pub loader_end_ticks: u64,
     /// Frequency of the counter above in Hz, 0 if unknown.
     pub ticks_per_second: u64,
+    /// Seconds since 1970 on the machine's own clock, in its local time; 0 if unknown.
+    pub wall_seconds: u64,
 }
 
 /// Why a `BootInfo` header was refused.
@@ -183,6 +185,7 @@ impl BootInfo {
             loader_start_ticks: 0,
             loader_end_ticks: 0,
             ticks_per_second: 0,
+            wall_seconds: 0,
         }
     }
 
@@ -238,7 +241,7 @@ mod tests {
         assert_eq!(offset_of!(BootInfo, kernel_image), 136);
         assert_eq!(offset_of!(BootInfo, cmdline), 152);
         assert_eq!(offset_of!(BootInfo, ticks_per_second), 184);
-        assert_eq!(size_of::<BootInfo>(), 192);
+        assert_eq!(size_of::<BootInfo>(), 200);
         assert_eq!(&MAGIC.to_le_bytes(), b"ZELQABI1");
     }
 
@@ -246,8 +249,11 @@ mod tests {
     fn header_check() {
         let mut b = BootInfo::new();
         assert_eq!(b.check_header(), Ok(()));
-        b.version = 2;
-        assert_eq!(b.check_header(), Err(HeaderError::WrongVersion(2)));
+        b.version = VERSION + 1;
+        assert_eq!(
+            b.check_header(),
+            Err(HeaderError::WrongVersion(VERSION + 1))
+        );
         b = BootInfo::new();
         b.size = 191;
         assert_eq!(b.check_header(), Err(HeaderError::WrongSize(191)));

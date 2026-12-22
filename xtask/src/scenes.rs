@@ -52,7 +52,11 @@ pub const SCENES: &[&str] = &[
     "desktop-typed",
     "desktop-wallpaper",
     "desktop-control",
+    "desktop-clock-before",
+    "desktop-clock",
     "desktop-settings-light",
+    "desktop-search",
+    "desktop-page",
     "experience",
     "browser",
     "browser-article",
@@ -178,9 +182,17 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
         "ui" => zelqa_ui::ui_scene(&mut c),
         "desktop" => zelqa_desktop::desktop_scene(&mut c),
         // What a normal boot shows: the display service's first frame.
-        "desktop-empty" => {
+        // The clock is masked out except in the two scenes that are about it.
+        "desktop-empty" | "desktop-clock-before" | "desktop-clock" => {
             let mut desktop = zelqa_desktop::Desktop::new();
             desktop.set_viewport(c.width(), c.height());
+            // Sunday 15 November 2026, as in the reference pictures.
+            let minute = if name == "desktop-clock-before" {
+                12
+            } else {
+                13
+            };
+            desktop.set_wall_seconds(1_794_700_800 + minute * 60);
             desktop.render(&mut c);
         }
         // What `desktop-input` must end on: the editor opened from the dock by
@@ -209,7 +221,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Settings);
             desktop.handle_pointer(x, y);
             let (x, y) = desktop
-                .settings_row_center(3)
+                .settings_row_center(zelqa_desktop::settings::Row::Wallpaper)
                 .ok_or("Settings did not open")?;
             desktop.handle_pointer(x, y);
             desktop.render(&mut c);
@@ -222,6 +234,27 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.dismiss_notifications();
             let (x, y) = desktop.control_button_center();
             desktop.handle_pointer(x, y);
+            desktop.render(&mut c);
+        }
+        // The search field with a word that finds apps, settings and files.
+        "desktop-search" => {
+            let mut desktop = zelqa_desktop::Desktop::new();
+            desktop.set_viewport(c.width(), c.height());
+            desktop.toggle_search();
+            for ch in "b".chars() {
+                desktop.handle(zelqa_desktop::Key::Char(ch));
+            }
+            desktop.render(&mut c);
+        }
+        // A page of Settings: a backup that has just been made and checked.
+        "desktop-page" => {
+            let mut desktop = zelqa_desktop::Desktop::new();
+            desktop.set_viewport(c.width(), c.height());
+            desktop.click_tool(zelqa_desktop::control::Tool::Backup);
+            for slot in [0, 1] {
+                let (x, y) = desktop.backup_action_center(slot).ok_or("no backup page")?;
+                desktop.handle_pointer(x, y);
+            }
             desktop.render(&mut c);
         }
         // Settings in the light theme.
@@ -398,6 +431,21 @@ fn exception_info<'a>(
 /// Load-dependent glyph rectangles for a QEMU capture of `name` (D40). Empty for
 /// screens that must stay bit-identical between the host renderer and QEMU.
 pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
+    if matches!(
+        name,
+        "desktop-empty" | "desktop-typed" | "desktop-wallpaper"
+    ) {
+        let (w, h) = screen_size(a);
+        return zelqa_desktop::clock::clock_areas(w as i32, h as i32)
+            .iter()
+            .map(|r| crate::ppm::Mask {
+                x: r.x as u32,
+                y: r.y as u32,
+                w: r.w as u32,
+                h: r.h as u32,
+            })
+            .collect();
+    }
     if name != "exception-screen" && name != "exception-fault" {
         return Vec::new();
     }

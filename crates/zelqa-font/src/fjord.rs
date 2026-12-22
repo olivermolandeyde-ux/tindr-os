@@ -2,6 +2,8 @@
 //! Fjord Sans: three typographic weights rasterised with 8×8 integer coverage.
 
 use crate::{FP, Style, Typeface, WEIGHT_BOLD, WEIGHT_THIN, typographic_weight};
+use alloc::vec;
+use alloc::vec::Vec;
 
 /// One cmap glyph: advance in font units and a range of contours in [`CONTOURS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,118 +84,66 @@ fn kern_units(kerns: &[(u32, i16)], left: char, right: char) -> i16 {
 /// Sub-pixel grid for polygon coverage (8×8 = 64 steps), same as the logo path.
 const POLY_AA: i64 = 8;
 
-fn winding(pts: &[(i32, i32)], x: i64, y: i64) -> i32 {
-    let mut wind = 0i32;
-    let n = pts.len();
-    for i in 0..n {
-        let (ax, ay) = (i64::from(pts[i].0), i64::from(pts[i].1));
-        let (bx, by) = (i64::from(pts[(i + 1) % n].0), i64::from(pts[(i + 1) % n].1));
-        if ay == by {
-            continue;
-        }
-        let upward = ay <= y && by > y;
-        let downward = by <= y && ay > y;
-        if !(upward || downward) {
-            continue;
-        }
-        let xint = ax + (y - ay) * (bx - ax) / (by - ay);
-        if xint > x {
-            wind += if upward { 1 } else { -1 };
-        }
-    }
-    wind
-}
-
-fn dist_to_seg(px: i64, py: i64, ax: i64, ay: i64, bx: i64, by: i64) -> i64 {
-    let (dx, dy) = (bx - ax, by - ay);
-    let (rx, ry) = (px - ax, py - ay);
-    let len2 = dx * dx + dy * dy;
-    if len2 == 0 {
-        return crate::isqrt(rx * rx + ry * ry);
-    }
-    let t = (rx * dx + ry * dy).clamp(0, len2);
-    let (qx, qy) = (dx * t / len2, dy * t / len2);
-    let (ex, ey) = (rx - qx, ry - qy);
-    crate::isqrt(ex * ex + ey * ey)
-}
-
-fn winding_all(contours: &[&[(i32, i32)]], x: i64, y: i64) -> i32 {
-    let mut wind = 0i32;
-    for pts in contours {
-        if pts.len() >= 3 {
-            wind += winding(pts, x, y);
-        }
-    }
-    wind
-}
-
-fn min_edge_dist(contours: &[&[(i32, i32)]], x: i64, y: i64) -> i64 {
-    let mut best = i64::MAX;
-    for pts in contours {
-        let n = pts.len();
-        if n < 2 {
-            continue;
-        }
-        for i in 0..n {
-            let (ax, ay) = (i64::from(pts[i].0), i64::from(pts[i].1));
-            let (bx, by) = (i64::from(pts[(i + 1) % n].0), i64::from(pts[(i + 1) % n].1));
-            best = best.min(dist_to_seg(x, y, ax, ay, bx, by));
-        }
-    }
-    best
-}
-
+/// Fills the contours with the non-zero rule, from 8×8 samples in each pixel. Each row
+/// of samples is cut into spans where it crosses an edge, so the work follows the
+/// outline and not the area.
 fn fill_contours(contours: &[&[(i32, i32)]], plot: &mut dyn FnMut(i32, i32, u8)) {
-    if contours.iter().all(|c| c.len() < 3) {
-        return;
-    }
     let fp = i64::from(FP);
-    let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
-    for pts in contours {
-        for &(x, y) in *pts {
-            x0 = x0.min(i64::from(x));
-            y0 = y0.min(i64::from(y));
-            x1 = x1.max(i64::from(x));
-            y1 = y1.max(i64::from(y));
-        }
-    }
-    if x0 > x1 {
+    let step = fp / POLY_AA;
+    let points = || contours.iter().filter(|c| c.len() >= 3).copied().flatten();
+    let (Some(x0), Some(x1)) = (points().map(|p| p.0).min(), points().map(|p| p.0).max()) else {
         return;
-    }
-    x0 -= fp;
-    y0 -= fp;
-    x1 += fp;
-    y1 += fp;
-    let px0 = x0.div_euclid(fp);
-    let px1 = x1.div_euclid(fp);
-    let py0 = y0.div_euclid(fp);
-    let py1 = y1.div_euclid(fp);
-    let samples = POLY_AA * POLY_AA;
+    };
+    let (Some(y0), Some(y1)) = (points().map(|p| p.1).min(), points().map(|p| p.1).max()) else {
+        return;
+    };
+    let (px0, px1) = (i64::from(x0).div_euclid(fp), i64::from(x1).div_euclid(fp));
+    let (py0, py1) = (i64::from(y0).div_euclid(fp), i64::from(y1).div_euclid(fp));
+    let width = (px1 - px0 + 1) as usize;
+    let mut inside = vec![0u32; width];
+    let mut crossings: Vec<(i64, i32)> = Vec::new();
     for py in py0..=py1 {
-        for px in px0..=px1 {
-            let (cx, cy) = (px * fp + fp / 2, py * fp + fp / 2);
-            let best = min_edge_dist(contours, cx, cy);
-            let cover = if best >= fp {
-                if winding_all(contours, cx, cy) != 0 {
-                    255
-                } else {
-                    0
-                }
-            } else {
-                let mut inside = 0i64;
-                for sy in 0..POLY_AA {
-                    let sy_c = py * fp + (sy * 2 + 1) * fp / (2 * POLY_AA);
-                    for sx in 0..POLY_AA {
-                        let sx_c = px * fp + (sx * 2 + 1) * fp / (2 * POLY_AA);
-                        if winding_all(contours, sx_c, sy_c) != 0 {
-                            inside += 1;
-                        }
+        inside.fill(0);
+        for sub in 0..POLY_AA {
+            let y = py * fp + sub * step + step / 2;
+            crossings.clear();
+            for pts in contours.iter().filter(|c| c.len() >= 3) {
+                let mut a = pts[pts.len() - 1];
+                for &b in *pts {
+                    let (ax, ay) = (i64::from(a.0), i64::from(a.1));
+                    let (bx, by) = (i64::from(b.0), i64::from(b.1));
+                    a = b;
+                    let turn = i32::from(ay <= y && by > y) - i32::from(by <= y && ay > y);
+                    if turn != 0 {
+                        crossings.push((ax + (y - ay) * (bx - ax) / (by - ay), turn));
                     }
                 }
-                ((inside * 255 + samples / 2) / samples) as u8
-            };
+            }
+            crossings.sort_unstable_by_key(|c| c.0);
+            let mut wind = 0i32;
+            for pair in crossings.windows(2) {
+                wind += pair[0].1;
+                if wind == 0 {
+                    continue;
+                }
+                // Samples from the first crossing up to the second, counted from `px0`.
+                let first = |x: i64| (x - px0 * fp - step / 2 + step - 1).div_euclid(step).max(0);
+                let (mut at, end) = (first(pair[0].0), first(pair[1].0));
+                while at < end {
+                    let pixel = at / POLY_AA;
+                    let next = ((pixel + 1) * POLY_AA).min(end);
+                    if let Some(count) = inside.get_mut(pixel as usize) {
+                        *count += (next - at) as u32;
+                    }
+                    at = next;
+                }
+            }
+        }
+        let samples = (POLY_AA * POLY_AA) as u32;
+        for (column, &count) in inside.iter().enumerate() {
+            let cover = ((count * 255 + samples / 2) / samples) as u8;
             if cover > 0 {
-                plot(px as i32, py as i32, cover);
+                plot((px0 + column as i64) as i32, py as i32, cover);
             }
         }
     }
@@ -263,5 +213,152 @@ impl Typeface for FjordSans {
             refs[i] = &storage[ranges[i]..ranges[i + 1]];
         }
         fill_contours(&refs[..ncont], plot);
+    }
+}
+
+/// The slow way to fill, sample by sample: what [`fill_contours`] must equal.
+#[cfg(test)]
+mod reference {
+    use super::{FP, POLY_AA};
+    use alloc::vec::Vec;
+
+    fn winding(pts: &[(i32, i32)], x: i64, y: i64) -> i32 {
+        let mut wind = 0i32;
+        let n = pts.len();
+        for i in 0..n {
+            let (ax, ay) = (i64::from(pts[i].0), i64::from(pts[i].1));
+            let (bx, by) = (i64::from(pts[(i + 1) % n].0), i64::from(pts[(i + 1) % n].1));
+            if ay == by {
+                continue;
+            }
+            let upward = ay <= y && by > y;
+            let downward = by <= y && ay > y;
+            if !(upward || downward) {
+                continue;
+            }
+            let xint = ax + (y - ay) * (bx - ax) / (by - ay);
+            if xint > x {
+                wind += if upward { 1 } else { -1 };
+            }
+        }
+        wind
+    }
+
+    fn dist_to_seg(px: i64, py: i64, ax: i64, ay: i64, bx: i64, by: i64) -> i64 {
+        let (dx, dy) = (bx - ax, by - ay);
+        let (rx, ry) = (px - ax, py - ay);
+        let len2 = dx * dx + dy * dy;
+        if len2 == 0 {
+            return crate::isqrt(rx * rx + ry * ry);
+        }
+        let t = (rx * dx + ry * dy).clamp(0, len2);
+        let (qx, qy) = (dx * t / len2, dy * t / len2);
+        let (ex, ey) = (rx - qx, ry - qy);
+        crate::isqrt(ex * ex + ey * ey)
+    }
+
+    fn winding_all(contours: &[&[(i32, i32)]], x: i64, y: i64) -> i32 {
+        let mut wind = 0i32;
+        for pts in contours {
+            if pts.len() >= 3 {
+                wind += winding(pts, x, y);
+            }
+        }
+        wind
+    }
+
+    fn min_edge_dist(contours: &[&[(i32, i32)]], x: i64, y: i64) -> i64 {
+        let mut best = i64::MAX;
+        for pts in contours {
+            let n = pts.len();
+            if n < 2 {
+                continue;
+            }
+            for i in 0..n {
+                let (ax, ay) = (i64::from(pts[i].0), i64::from(pts[i].1));
+                let (bx, by) = (i64::from(pts[(i + 1) % n].0), i64::from(pts[(i + 1) % n].1));
+                best = best.min(dist_to_seg(x, y, ax, ay, bx, by));
+            }
+        }
+        best
+    }
+
+    pub fn fill_contours(contours: &[&[(i32, i32)]], plot: &mut dyn FnMut(i32, i32, u8)) {
+        if contours.iter().all(|c| c.len() < 3) {
+            return;
+        }
+        let fp = i64::from(FP);
+        let (mut x0, mut y0, mut x1, mut y1) = (i64::MAX, i64::MAX, i64::MIN, i64::MIN);
+        for pts in contours {
+            for &(x, y) in *pts {
+                x0 = x0.min(i64::from(x));
+                y0 = y0.min(i64::from(y));
+                x1 = x1.max(i64::from(x));
+                y1 = y1.max(i64::from(y));
+            }
+        }
+        if x0 > x1 {
+            return;
+        }
+        x0 -= fp;
+        y0 -= fp;
+        x1 += fp;
+        y1 += fp;
+        let px0 = x0.div_euclid(fp);
+        let px1 = x1.div_euclid(fp);
+        let py0 = y0.div_euclid(fp);
+        let py1 = y1.div_euclid(fp);
+        let samples = POLY_AA * POLY_AA;
+        for py in py0..=py1 {
+            for px in px0..=px1 {
+                let (cx, cy) = (px * fp + fp / 2, py * fp + fp / 2);
+                let best = min_edge_dist(contours, cx, cy);
+                let cover = if best >= fp {
+                    if winding_all(contours, cx, cy) != 0 {
+                        255
+                    } else {
+                        0
+                    }
+                } else {
+                    let mut inside = 0i64;
+                    for sy in 0..POLY_AA {
+                        let sy_c = py * fp + (sy * 2 + 1) * fp / (2 * POLY_AA);
+                        for sx in 0..POLY_AA {
+                            let sx_c = px * fp + (sx * 2 + 1) * fp / (2 * POLY_AA);
+                            if winding_all(contours, sx_c, sy_c) != 0 {
+                                inside += 1;
+                            }
+                        }
+                    }
+                    ((inside * 255 + samples / 2) / samples) as u8
+                };
+                if cover > 0 {
+                    plot(px as i32, py as i32, cover);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spans_equal_samples() {
+        let mut seed = 99u32;
+        let mut next = |n: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 12) % n
+        };
+        for round in 0..400 {
+            let contours: Vec<Vec<(i32, i32)>> = (0..1 + next(3))
+                .map(|_| {
+                    (0..3 + next(9))
+                        .map(|_| (next(6000) as i32 - 1500, next(6000) as i32 - 1500))
+                        .collect()
+                })
+                .collect();
+            let refs: Vec<&[(i32, i32)]> = contours.iter().map(Vec::as_slice).collect();
+            let (mut fast, mut slow) = (Vec::new(), Vec::new());
+            super::fill_contours(&refs, &mut |x, y, a| fast.push((x, y, a)));
+            fill_contours(&refs, &mut |x, y, a| slow.push((x, y, a)));
+            assert_eq!(fast, slow, "round {round}");
+        }
     }
 }

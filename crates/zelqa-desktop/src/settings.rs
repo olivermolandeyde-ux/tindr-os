@@ -3,15 +3,73 @@
 
 use super::*;
 
-const ROW_H: i32 = 42;
+/// The rows, in the order they are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Row {
+    DarkTheme,
+    Motion,
+    Notices,
+    Wallpaper,
+    Tiling,
+    Backup,
+    Access,
+    Session,
+    History,
+}
+
+pub(crate) const ROWS: [Row; 9] = [
+    Row::DarkTheme,
+    Row::Motion,
+    Row::Notices,
+    Row::Wallpaper,
+    Row::Tiling,
+    Row::Backup,
+    Row::Access,
+    Row::Session,
+    Row::History,
+];
+/// Rows from here on open a panel instead of changing a value.
+const PANELS: usize = 5;
+
+impl Row {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Row::DarkTheme => "Mørkt tema",
+            Row::Motion => "Animasjoner",
+            Row::Notices => "Varsler",
+            Row::Wallpaper => "Bakgrunn",
+            Row::Tiling => "Side om side",
+            Row::Backup => "Sikkerhetskopi",
+            Row::Access => "Tilganger",
+            Row::Session => "Økt",
+            Row::History => "Historikk",
+        }
+    }
+
+    pub(crate) fn icon(self) -> LineIcon {
+        match self {
+            Row::DarkTheme => LineIcon::Moon,
+            Row::Motion => LineIcon::Motion,
+            Row::Notices => LineIcon::Bell,
+            Row::Wallpaper => LineIcon::Picture,
+            Row::Tiling => LineIcon::Tiles,
+            Row::Backup => LineIcon::Archive,
+            Row::Access => LineIcon::Lock,
+            Row::Session => LineIcon::Window,
+            Row::History => LineIcon::Undo,
+        }
+    }
+}
+
+const ROW_H: i32 = 40;
 /// Space between the card of values and the card of panels.
-const CARD_GAP: i32 = 14;
+const CARD_GAP: i32 = 12;
 /// A wallpaper picture and the space after it.
 const THUMB: (i32, i32, i32) = (48, 30, 8);
 
 /// Row `i` inside the content area `content`.
 pub(crate) fn settings_row_rect(content: Rect, i: usize, k: i32) -> Rect {
-    let gap = if i < SETTINGS_PANELS { 0 } else { CARD_GAP };
+    let gap = if i < PANELS { 0 } else { CARD_GAP };
     Rect::new(
         content.x,
         content.y + (i as i32 * ROW_H + gap) * k,
@@ -24,7 +82,7 @@ pub(crate) fn settings_row_rect(content: Rect, i: usize, k: i32) -> Rect {
 fn thumb_rect(content: Rect, choice: usize, k: i32) -> Option<Rect> {
     let (w, h, gap) = THUMB;
     let count = look::WALLPAPERS.len() as i32;
-    let row = settings_row_rect(content, 3, k);
+    let row = settings_row_rect(content, Row::Wallpaper as usize, k);
     let all = (count * (w + gap) - gap + 14) * k;
     (row.w >= all + 160 * k).then(|| {
         Rect::new(
@@ -44,7 +102,7 @@ pub(crate) fn thumb_at(content: Rect, x: i32, y: i32, k: i32) -> Option<usize> {
 
 impl Desktop {
     /// The content area of the Settings window, when it is open.
-    fn settings_content(&self) -> Option<Rect> {
+    pub(crate) fn settings_content(&self) -> Option<Rect> {
         let k = self.k();
         let ws = self.workspace();
         let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
@@ -59,9 +117,9 @@ impl Desktop {
 
     /// The name on settings row `row`, when Settings is open: a click there acts on
     /// the row itself, not on one of its pictures.
-    pub fn settings_row_center(&self, row: usize) -> Option<(i32, i32)> {
+    pub fn settings_row_center(&self, row: Row) -> Option<(i32, i32)> {
         let k = self.k();
-        let r = settings_row_rect(self.settings_content()?, row, k);
+        let r = settings_row_rect(self.settings_content()?, row as usize, k);
         Some((r.x + 80 * k, r.y + r.h / 2))
     }
 
@@ -81,61 +139,58 @@ impl Desktop {
     }
 
     pub(crate) fn draw_settings(&self, c: &mut Canvas<'_>, r: Rect, k: i32, p: &Palette) {
-        let body = style(ts::BODY, ts::WEIGHT_REGULAR, k);
+        if self.page_in_settings() {
+            self.draw_page(c, k, p, true);
+            return;
+        }
+        // Smaller words when the window is narrow, so they stay clear of the switches.
+        let size = if r.w < 230 * k { ts::CAPTION } else { ts::BODY };
+        let body = style(size, ts::WEIGHT_REGULAR, k);
         let caption = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
-        for (from, to) in [(0, SETTINGS_PANELS), (SETTINGS_PANELS, SETTINGS_ROWS.len())] {
+        for (from, to) in [(0, PANELS), (PANELS, ROWS.len())] {
             let first = settings_row_rect(r, from, k);
             let h = (to - from) as i32 * ROW_H * k;
             look::card(c, p, Rect::new(first.x, first.y, first.w, h), k);
         }
-        for (i, name) in SETTINGS_ROWS.iter().enumerate() {
+        for (i, which) in ROWS.into_iter().enumerate() {
             let row = settings_row_rect(r, i, k);
-            if i != 0 && i != SETTINGS_PANELS {
-                let inset = if row.w >= 260 * k { 48 } else { 14 } * k;
+            if i != 0 && i != PANELS {
+                let inset = 48 * k;
                 let line = Rect::new(row.x + inset, row.y, row.w - inset, k);
-                c.fill_round_rect(line, 0, p.glass_edge, 22);
+                c.fill_round_rect(line, 0, p.line, 200);
             }
             if i == self.settings_index {
                 let mark = Rect::new(row.x + 3 * k, row.y + 3 * k, row.w - 6 * k, row.h - 6 * k);
                 c.fill_round_rect(mark, 9 * k, p.accent, 34);
             }
-            // A narrow window keeps the names and the controls, and lets the icons go.
-            let icons = row.w >= 260 * k;
-            let face = Rect::new(row.x + 10 * k, row.y + 7 * k, 28 * k, 28 * k);
-            if icons {
-                look::metal(c, p, face, 8 * k, false, k);
-                let ink = Theme::Dark.appearance().palette().text;
-                control::draw_glyph(c, control::ROW_GLYPHS[i], face, 16 * k, ink);
-            }
-            let at = row.x + if icons { 50 } else { 14 } * k;
-            draw_text(c, name, at, row.y + 26 * k, body, p.text);
+            let face = Rect::new(row.x + 10 * k, row.y + 6 * k, 28 * k, 28 * k);
+            look::metal(c, p, face, 8 * k, false, k);
+            let ink = Theme::Dark.appearance().palette().text;
+            line_icons::draw(c, which.icon(), face, 16 * k, ink);
+            let at = row.x + 48 * k;
+            draw_text(c, which.name(), at, row.y + 25 * k, body, p.text);
             let right = row.x + row.w - 14 * k;
-            match i {
-                3 if thumb_rect(r, 0, k).is_some() => {
+            match which {
+                Row::Wallpaper if thumb_rect(r, 0, k).is_some() => {
                     for choice in 0..look::WALLPAPERS.len() {
                         let Some(at) = thumb_rect(r, choice, k) else {
                             continue;
                         };
-                        if choice == self.wallpaper {
-                            let ring =
-                                Rect::new(at.x - 3 * k, at.y - 3 * k, at.w + 6 * k, at.h + 6 * k);
-                            c.fill_round_rect(ring, 8 * k, p.accent_strong, 255);
-                        }
-                        look::thumbnail(c, choice, at, 6 * k);
+                        look::picture(c, p, choice, at, choice == self.wallpaper, k);
                     }
                 }
-                3 => {
+                Row::Wallpaper => {
                     let value = look::WALLPAPERS[self.wallpaper].0;
                     let x = right - text_w(value, caption);
                     draw_text(c, value, x, row.y + 25 * k, caption, p.text_muted);
                 }
-                _ if i < SETTINGS_PANELS => {
-                    let track = Rect::new(right - 42 * k, row.y + 9 * k, 42 * k, 24 * k);
-                    look::switch(c, p, track, self.switch_on(i), k);
+                _ if i < PANELS => {
+                    let track = Rect::new(right - 40 * k, row.y + 9 * k, 40 * k, 22 * k);
+                    look::switch(c, p, track, self.switch_on(which), k);
                 }
                 _ => {
                     let at = Rect::new(right - 12 * k, row.y, 12 * k, row.h);
-                    control::draw_chevron(c, at, k, p.text_muted);
+                    line_icons::draw_chevron(c, at, k, p.text_muted);
                 }
             }
         }
