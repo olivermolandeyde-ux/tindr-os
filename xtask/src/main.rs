@@ -2304,7 +2304,7 @@ static STRICT_ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// must show exactly the boot screen.
 fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
-        _ if t.name == "desktop-input" => "desktop-typed",
+        _ if t.name == "desktop-input" => "desktop-wallpaper",
         _ if t.name == "display-restart" => "desktop-empty",
         // A normal boot ends on the desktop, drawn by the display service.
         Payload::SystemImage { .. } => "desktop-empty",

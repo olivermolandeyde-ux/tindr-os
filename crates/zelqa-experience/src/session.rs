@@ -60,6 +60,8 @@ pub struct SessionUi {
     pub image_index: u8,
     pub calc_expr: String,
     pub calc_result: i32,
+    /// Chosen background; written last, and 0 in sessions saved before it.
+    pub wallpaper: u8,
 }
 
 impl Default for SessionUi {
@@ -73,6 +75,7 @@ impl Default for SessionUi {
             image_index: 0,
             calc_expr: String::new(),
             calc_result: 0,
+            wallpaper: 0,
         }
     }
 }
@@ -204,7 +207,7 @@ impl Session {
             ));
         }
         body.push_str(&format!(
-            "ui {} {} {} {} {} {} {} {}\n",
+            "ui {} {} {} {} {} {} {} {} {}\n",
             u8::from(self.ui.light_theme),
             u8::from(self.ui.animations),
             u8::from(self.ui.notifications),
@@ -212,7 +215,8 @@ impl Session {
             self.ui.files_selected,
             self.ui.image_index,
             hex_encode(self.ui.calc_expr.as_bytes()),
-            self.ui.calc_result
+            self.ui.calc_result,
+            self.ui.wallpaper
         ));
         body.push_str(&format!(
             "editor {}\n",
@@ -396,6 +400,11 @@ impl Session {
         let calc_result = calc_token
             .parse::<i32>()
             .map_err(|_| SessionError::Format)?;
+        let wallpaper = match ui_parts.next() {
+            Some(token) => u8::try_from(parse_u32(token).ok_or(SessionError::Format)?)
+                .map_err(|_| SessionError::Format)?,
+            None => 0,
+        };
         if ui_parts.next().is_some() {
             return Err(SessionError::Format);
         }
@@ -408,6 +417,7 @@ impl Session {
             image_index,
             calc_expr,
             calc_result,
+            wallpaper,
         };
 
         let editor_line = lines.next().ok_or(SessionError::Format)?;

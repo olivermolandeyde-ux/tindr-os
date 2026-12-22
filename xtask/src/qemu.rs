@@ -164,7 +164,8 @@ fn wait_screen(sock: &Path, png: &Path, golden: &Golden) -> Result<(i32, i32), S
 }
 
 /// `desktop-input`: once the empty desktop is up, moves the mouse to the
-/// editor's dock button, clicks it and types a, ø and æ.
+/// editor's dock button, clicks it and types a, ø and æ. Then opens Settings from
+/// the dock and clicks the background row; the caller checks the new wallpaper.
 fn drive_desktop(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
     let empty = Golden {
         path: golden.path.with_file_name("desktop-empty.png"),
@@ -176,7 +177,7 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String>
     desktop.set_viewport(width, height);
     let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Editor);
     let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
-    let mut send = |events: String| -> Result<(), String> {
+    let send = |q: &mut crate::qmp::Qmp, events: String| -> Result<(), String> {
         q.execute(
             "input-send-event",
             Some(&format!(r#"{{"events":[{events}]}}"#)),
@@ -186,25 +187,55 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String>
         Ok(())
     };
     // The guest's pointer starts in the middle of the screen.
-    send(format!(
-        r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
-        x - width / 2,
-        y - height / 2
-    ))?;
-    std::thread::sleep(Duration::from_secs(1));
-    for down in [true, false] {
-        send(format!(
-            r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#
-        ))?;
-    }
-    for key in ["a", "semicolon", "apostrophe"] {
+    let mut at = (width / 2, height / 2);
+    let mut click = |q: &mut crate::qmp::Qmp, (x, y): (i32, i32)| -> Result<(), String> {
+        send(
+            q,
+            format!(
+                r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
+                x - at.0,
+                y - at.1
+            ),
+        )?;
+        at = (x, y);
+        std::thread::sleep(Duration::from_secs(1));
         for down in [true, false] {
-            send(format!(
-                r#"{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"{key}"}}}}}}"#
-            ))?;
+            send(
+                q,
+                format!(r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#),
+            )?;
         }
+        Ok(())
+    };
+    click(&mut q, (x, y))?;
+    desktop.handle_pointer(x, y);
+    for (key, ch) in [("a", 'a'), ("semicolon", 'ø'), ("apostrophe", 'æ')] {
+        for down in [true, false] {
+            send(
+                &mut q,
+                format!(
+                    r#"{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"{key}"}}}}}}"#
+                ),
+            )?;
+        }
+        desktop.handle(zelqa_desktop::Key::Char(ch));
     }
-    Ok(())
+    let typed = Golden {
+        path: golden.path.with_file_name("desktop-typed.png"),
+        bless: false,
+        ..golden.clone()
+    };
+    // QMP serves one client at a time, and a screen capture is a client too.
+    drop(q);
+    wait_screen(sock, png, &typed).map_err(|e| format!("after typing: {e}"))?;
+    let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+    let settings = desktop.dock_button_center(zelqa_desktop::AppId::Settings);
+    click(&mut q, settings)?;
+    desktop.handle_pointer(settings.0, settings.1);
+    let row = desktop
+        .settings_row_center(3)
+        .ok_or("Settings has no background row")?;
+    click(&mut q, row)
 }
 
 /// Boots `launch`, waits for `ZELQA-TEST: PASS|FAIL <name>` within `timeout`, and returns.

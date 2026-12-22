@@ -60,8 +60,9 @@ struct Screen {
     stride: u32,
     format: Format,
     fb: &'static mut [u32],
-    /// The wallpaper at screen size, decoded once.
+    /// The chosen wallpaper at screen size, decoded when the choice changes.
     wallpaper: Vec<u32>,
+    wallpaper_choice: usize,
     /// The desktop without the pointer.
     scene: Vec<u32>,
     /// What is shown: the scene with the pointer on it.
@@ -72,6 +73,10 @@ struct Screen {
 
 impl Screen {
     fn render(&mut self, desktop: &Desktop) {
+        if self.wallpaper_choice != desktop.wallpaper() {
+            self.wallpaper_choice = desktop.wallpaper();
+            self.wallpaper = wallpaper_pixels(self.wallpaper_choice, self.width, self.height);
+        }
         if let Some(mut canvas) = Canvas::new(&mut self.scene, self.width, self.height) {
             canvas.copy_from(&self.wallpaper);
             desktop.render_over(&mut canvas);
@@ -157,7 +162,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         stride,
         format,
         fb,
-        wallpaper: wallpaper_pixels(width, height),
+        wallpaper: wallpaper_pixels(0, width, height),
+        wallpaper_choice: 0,
         scene: vec![0u32; pixels],
         back: vec![0u32; pixels],
         pointer: None,

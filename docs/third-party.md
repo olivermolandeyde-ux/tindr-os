@@ -115,7 +115,8 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 | Component | Origin | Use |
 |---|---|---|
 | `assets/wallpaper/zelqa-gull.jpg` | Supplied by the owner (Oliver) on 2026-12-22 to be ZELQA's wallpaper; re-encoded as baseline JPEG | shipped in the desktop |
-| `assets/wallpaper/zelqa-titan.jpg`, `zelqa-honning.jpg`, `zelqa-fjell.jpg` | Supplied by the owner (Oliver) on 2026-12-22 in `ZELQA_Visual_Assets_Update.zip`; scaled to 1920x1080 and re-encoded as baseline JPEG | in the repository, not yet selectable |
+| `assets/wallpaper/zelqa-titan.jpg`, `zelqa-honning.jpg`, `zelqa-fjell.jpg` | Supplied by the owner (Oliver) on 2026-12-22 in `ZELQA_Visual_Assets_Update.zip`; scaled to 1920x1080 and re-encoded as baseline JPEG | selectable in Settings |
+| `assets/wallpaper/zelqa-krom.jpg` | Supplied by the owner (Oliver) on 2026-12-22 as an image in chat; scaled to 1920x1080 and re-encoded as baseline JPEG | selectable in Settings |
 | `assets/brand/zelqa-mark-128.png`, `zelqa-logo-2026-original.png` | ZELQA's logo, supplied by the owner (Oliver) on 2026-12-22 | the mark in the top bar |
 | `assets/icons/*`, `assets/brand/zelqa-mark-128.rgba` | Icon and control sheets supplied by the owner (Oliver) on 2026-12-22 | dock, icon column, window buttons, pointer |
 

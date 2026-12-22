@@ -1397,7 +1397,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         assert!(d.notes.timeline.len() >= NOTES_SEED.len());
         assert!(!(d.timetravel_open && (d.palette_open || d.search_open)));
         assert!(d.history_focus <= 1);
-        assert_eq!(d.undo_snapshot().split('|').count(), 10);
+        assert_eq!(d.undo_snapshot().split('|').count(), 11);
         assert!(!(d.history_open && (d.palette_open || d.search_open || d.timetravel_open)));
         assert!(
             !(d.clipboard_open
@@ -1594,4 +1594,39 @@ fn browser_scenes_render_distinct_golden_frames() {
             .join("\n")
             .contains("page=\"artikkel\"")
     );
+}
+
+#[test]
+fn clicking_the_background_row_changes_the_wallpaper_and_the_session_keeps_it() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    open_via_dock(&mut d, AppId::Settings);
+    let k = d.k();
+    let (id, window) = {
+        let ws = d.workspace();
+        let win = &ws.windows[0];
+        (
+            win.id,
+            window_rect(win, 0, 1, desktop_area(1280, 800, k), k, ws.layout),
+        )
+    };
+    let row = settings_row_rect(window_content(window, k), 3, k);
+    let (x, y) = center(row);
+    let before = d.frame_digest();
+
+    assert!(d.handle_pointer(x, y));
+    assert_eq!(d.wallpaper(), 1, "one click picks the next wallpaper");
+    assert_eq!(d.workspace().active, Some(id));
+    assert_ne!(d.frame_digest(), before, "the screen shows the new one");
+    let line = d.a11y().last().cloned().unwrap_or_default();
+    assert!(
+        line.contains("row=\"Bakgrunn\"") && line.ends_with("wallpaper=Titan"),
+        "{line}"
+    );
+
+    let restored = Desktop::restore_from_text(&d.to_session_text()).expect("session");
+    assert_eq!(restored.wallpaper(), 1);
+
+    assert!(d.undo());
+    assert_eq!(d.wallpaper(), 0, "undo goes back to the previous one");
 }

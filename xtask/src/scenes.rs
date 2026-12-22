@@ -50,6 +50,7 @@ pub const SCENES: &[&str] = &[
     "desktop",
     "desktop-empty",
     "desktop-typed",
+    "desktop-wallpaper",
     "experience",
     "browser",
     "browser-article",
@@ -190,6 +191,25 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             for ch in ['a', 'ø', 'æ'] {
                 desktop.handle(zelqa_desktop::Key::Char(ch));
             }
+            desktop.render(&mut c);
+            zelqa_desktop::draw_pointer(&mut c, x, y);
+        }
+        // Where `desktop-input` goes next: Settings opened from the dock and one
+        // click on the background row.
+        "desktop-wallpaper" => {
+            let mut desktop = zelqa_desktop::Desktop::new();
+            desktop.set_viewport(c.width(), c.height());
+            let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Editor);
+            desktop.handle_pointer(x, y);
+            for ch in ['a', 'ø', 'æ'] {
+                desktop.handle(zelqa_desktop::Key::Char(ch));
+            }
+            let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Settings);
+            desktop.handle_pointer(x, y);
+            let (x, y) = desktop
+                .settings_row_center(3)
+                .ok_or("Settings did not open")?;
+            desktop.handle_pointer(x, y);
             desktop.render(&mut c);
             zelqa_desktop::draw_pointer(&mut c, x, y);
         }

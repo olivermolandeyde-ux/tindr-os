@@ -334,14 +334,36 @@ pub fn slot(c: &mut Canvas<'_>, r: Rect, radius: i32, lit: bool, k: i32) {
     outline(c, r, radius, 90, k);
 }
 
-/// The owner's wallpaper (`docs/third-party.md`).
-const WALLPAPER: &[u8] = include_bytes!("../../../assets/wallpaper/zelqa-gull.jpg");
+/// The owner's wallpapers (`docs/third-party.md`), as shown in Settings. The
+/// first is the default.
+pub const WALLPAPERS: [(&str, &[u8]); 5] = [
+    (
+        "Gull",
+        include_bytes!("../../../assets/wallpaper/zelqa-gull.jpg"),
+    ),
+    (
+        "Titan",
+        include_bytes!("../../../assets/wallpaper/zelqa-titan.jpg"),
+    ),
+    (
+        "Honning",
+        include_bytes!("../../../assets/wallpaper/zelqa-honning.jpg"),
+    ),
+    (
+        "Fjell",
+        include_bytes!("../../../assets/wallpaper/zelqa-fjell.jpg"),
+    ),
+    (
+        "Krom",
+        include_bytes!("../../../assets/wallpaper/zelqa-krom.jpg"),
+    ),
+];
 
-/// The wallpaper scaled to cover `width`×`height`, as XRGB pixels. Decoding is
+/// Wallpaper `choice` scaled to cover `width`×`height`, as XRGB pixels. Decoding is
 /// slow next to copying, so a caller that draws often keeps the result.
-pub fn wallpaper_pixels(width: u32, height: u32) -> Vec<u32> {
+pub fn wallpaper_pixels(choice: usize, width: u32, height: u32) -> Vec<u32> {
     let mut out = vec![0x0010_1418u32; width as usize * height as usize];
-    let Ok(img) = zelqa_jpeg::decode(WALLPAPER) else {
+    let Ok(img) = zelqa_jpeg::decode(WALLPAPERS[choice % WALLPAPERS.len()].1) else {
         return out;
     };
     let (iw, ih) = (u64::from(img.width), u64::from(img.height));
@@ -382,10 +404,10 @@ pub fn wallpaper_pixels(width: u32, height: u32) -> Vec<u32> {
     out
 }
 
-/// Fills the whole canvas with the wallpaper.
-pub fn wallpaper(c: &mut Canvas<'_>) {
+/// Fills the whole canvas with wallpaper `choice`.
+pub fn wallpaper(c: &mut Canvas<'_>, choice: usize) {
     let (w, h) = (c.width(), c.height());
-    let pixels = wallpaper_pixels(w as u32, h as u32);
+    let pixels = wallpaper_pixels(choice, w as u32, h as u32);
     c.copy_from(&pixels);
 }
 

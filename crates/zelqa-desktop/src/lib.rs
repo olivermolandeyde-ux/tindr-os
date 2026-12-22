@@ -221,7 +221,7 @@ const IMAGE_PNGS: [&[u8]; 3] = [
     include_bytes!("../../../assets/png/zelqa-fjell.png"),
     include_bytes!("../../../assets/png/zelqa-skog.png"),
 ];
-const SETTINGS_ROWS: [&str; 3] = ["Mørkt tema", "Animasjoner", "Varsler"];
+const SETTINGS_ROWS: [&str; 4] = ["Mørkt tema", "Animasjoner", "Varsler", "Bakgrunn"];
 
 /// Viewport used by pointer hit-testing until a caller sets a different size.
 pub const DEFAULT_VIEWPORT_W: i32 = 1024;
@@ -435,6 +435,8 @@ pub struct Desktop {
     calc_expr: String,
     calc_result: i32,
     settings_index: usize,
+    /// Index into [`look::WALLPAPERS`].
+    wallpaper: usize,
     term_history: Vec<String>,
     term_history_pos: usize,
     viewport_w: i32,
@@ -575,6 +577,7 @@ impl Desktop {
             calc_expr: String::new(),
             calc_result: 0,
             settings_index: 0,
+            wallpaper: 0,
             term_history: Vec::new(),
             term_history_pos: 0,
             viewport_w: DEFAULT_VIEWPORT_W,
@@ -1103,6 +1106,7 @@ impl Desktop {
                 image_index: self.image_index as u8,
                 calc_expr: self.calc_expr.clone(),
                 calc_result: self.calc_result,
+                wallpaper: self.wallpaper as u8,
             },
             notes: self.notes.snapshot(),
         }
@@ -1167,6 +1171,7 @@ impl Desktop {
         d.animations = session.ui.animations;
         d.notifications_enabled = session.ui.notifications;
         d.settings_index = usize::from(session.ui.settings_index) % SETTINGS_ROWS.len();
+        d.wallpaper = usize::from(session.ui.wallpaper) % look::WALLPAPERS.len();
         d.files_selected = usize::from(session.ui.files_selected) % FILES.len();
         d.image_index = usize::from(session.ui.image_index) % IMAGE_NAMES.len();
         d.calc_expr = session.ui.calc_expr.clone();
@@ -1544,7 +1549,7 @@ impl Desktop {
     /// terminal input.
     fn undo_snapshot(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.files_selected,
             self.settings_index,
             self.image_index,
@@ -1554,13 +1559,14 @@ impl Desktop {
             zelqa_experience::hex_encode(self.calc_expr.as_bytes()),
             self.calc_result,
             zelqa_experience::hex_encode(self.editor_text.as_bytes()),
-            zelqa_experience::hex_encode(self.term_input.as_bytes())
+            zelqa_experience::hex_encode(self.term_input.as_bytes()),
+            self.wallpaper
         )
     }
 
     fn apply_undo_snapshot(&mut self, snapshot: &str) -> bool {
         let parts: Vec<&str> = snapshot.split('|').collect();
-        if parts.len() != 10 {
+        if parts.len() != 11 {
             return false;
         }
         let parse_index = |text: &str, max: usize| -> Option<usize> {
@@ -1608,9 +1614,13 @@ impl Desktop {
         else {
             return false;
         };
+        let Some(wallpaper) = parse_index(parts[10], look::WALLPAPERS.len()) else {
+            return false;
+        };
         if editor.len() > 512 || calc_expr.len() > 32 || term.len() > 64 {
             return false;
         }
+        self.wallpaper = wallpaper;
         self.files_selected = files;
         self.settings_index = settings;
         self.image_index = image;
@@ -1933,17 +1943,42 @@ impl Desktop {
                     true
                 }
                 Key::Enter | Key::Space => {
-                    match self.settings_index {
-                        0 => self.theme = self.theme.toggled(),
-                        1 => self.animations = !self.animations,
-                        _ => self.notifications_enabled = !self.notifications_enabled,
-                    }
+                    self.change_setting(self.settings_index);
                     true
                 }
                 _ => false,
             },
             AppId::Browser => self.browser_key(key),
         }
+    }
+
+    /// Flips the switch on settings row `row`, or steps to the next wallpaper.
+    fn change_setting(&mut self, row: usize) {
+        match row {
+            0 => self.theme = self.theme.toggled(),
+            1 => self.animations = !self.animations,
+            2 => self.notifications_enabled = !self.notifications_enabled,
+            _ => self.wallpaper = (self.wallpaper + 1) % look::WALLPAPERS.len(),
+        }
+    }
+
+    /// Index into [`look::WALLPAPERS`] of the chosen background.
+    pub fn wallpaper(&self) -> usize {
+        self.wallpaper
+    }
+
+    /// Where settings row `row` is on screen, when Settings is open.
+    pub fn settings_row_center(&self, row: usize) -> Option<(i32, i32)> {
+        let k = self.k();
+        let ws = self.workspace();
+        let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
+        let (index, win) = visible
+            .iter()
+            .enumerate()
+            .find(|(_, w)| w.app == AppId::Settings)?;
+        let area = desktop_area(self.viewport_w, self.viewport_h, k);
+        let r = window_rect(win, index, visible.len(), area, k, ws.layout);
+        Some(center(settings_row_rect(window_content(r, k), row, k)))
     }
 
     /// Layout of the current browser page at `width` CSS pixels.
@@ -2821,6 +2856,26 @@ impl Desktop {
             {
                 return true;
             }
+            let settings = self
+                .workspace()
+                .windows
+                .iter()
+                .any(|w| w.id == id && w.app == AppId::Settings);
+            let content = window_content(r, k);
+            let row = (0..SETTINGS_ROWS.len()).find(|&i| {
+                let row = settings_row_rect(content, i, k);
+                settings
+                    && inside(content, x, y.min(content.y + content.h - 1))
+                    && inside(row, x, y)
+            });
+            if let Some(row) = row {
+                self.workspace_mut().active = Some(id);
+                self.settings_index = row;
+                let before = self.undo_snapshot();
+                self.change_setting(row);
+                self.undo_stack.record(&before);
+                return true;
+            }
             let still_open = self
                 .workspace()
                 .windows
@@ -3089,12 +3144,13 @@ impl Desktop {
                 self.calc_expr, self.calc_result
             )),
             "settings" => out.push(format!(
-                "app app=settings index={} row=\"{}\" theme={} animations={} notifications={}",
+                "app app=settings index={} row=\"{}\" theme={} animations={} notifications={} wallpaper={}",
                 self.settings_index,
                 SETTINGS_ROWS[self.settings_index],
                 self.theme.as_str(),
                 self.animations,
-                self.notifications_enabled
+                self.notifications_enabled,
+                look::WALLPAPERS[self.wallpaper].0
             )),
             "browser" => {
                 let palette = self.theme.appearance().palette();
@@ -3160,7 +3216,7 @@ impl Desktop {
 
     /// Draws the desktop into `c`.
     pub fn render(&self, c: &mut Canvas<'_>) {
-        look::wallpaper(c);
+        look::wallpaper(c, self.wallpaper);
         self.render_over(c);
     }
 
@@ -4115,13 +4171,7 @@ impl Desktop {
                 Rect::new(b.x + 7 * k, b.y + 6 * k, 14 * k, 14 * k),
             );
         }
-        let content = Rect::new(
-            r.x + 12 * k,
-            r.y + bar_h + 10 * k,
-            r.w - 24 * k,
-            r.h - bar_h - 20 * k,
-        );
-        self.draw_app(c, win.app, content, k, p);
+        self.draw_app(c, win.app, window_content(r, k), k, p);
     }
 
     fn draw_app(&self, c: &mut Canvas<'_>, app: AppId, r: Rect, k: i32, p: &Palette) {
@@ -4360,10 +4410,10 @@ impl Desktop {
             }
             AppId::Settings => {
                 for (i, row) in SETTINGS_ROWS.iter().enumerate() {
-                    let ry = r.y + i as i32 * 34 * k;
+                    let ry = settings_row_rect(r, i, k).y;
                     if i == self.settings_index {
                         c.fill_round_rect(
-                            Rect::new(r.x - 4 * k, ry, r.w + 8 * k, 28 * k),
+                            settings_row_rect(r, i, k),
                             radius::SMALL as i32 * k,
                             p.accent,
                             60,
@@ -4375,8 +4425,9 @@ impl Desktop {
                         0 => "lys",
                         1 if self.animations => "på",
                         1 => "av",
-                        _ if self.notifications_enabled => "på",
-                        _ => "av",
+                        2 if self.notifications_enabled => "på",
+                        2 => "av",
+                        _ => look::WALLPAPERS[self.wallpaper].0,
                     };
                     let vw = text_w(value, caption);
                     draw_text(c, value, r.x + r.w - vw, ry + 18 * k, caption, p.accent);
@@ -4385,6 +4436,27 @@ impl Desktop {
             AppId::Browser => self.draw_browser(c, r, k, p),
         }
     }
+}
+
+/// The area inside a window that its app draws in.
+fn window_content(r: Rect, k: i32) -> Rect {
+    let bar_h = TITLE_H * k;
+    Rect::new(
+        r.x + 12 * k,
+        r.y + bar_h + 10 * k,
+        r.w - 24 * k,
+        r.h - bar_h - 20 * k,
+    )
+}
+
+/// Row `i` of Settings inside the content area `content`.
+fn settings_row_rect(content: Rect, i: usize, k: i32) -> Rect {
+    Rect::new(
+        content.x - 4 * k,
+        content.y + i as i32 * 34 * k,
+        content.w + 8 * k,
+        28 * k,
+    )
 }
 
 fn inside(r: Rect, x: i32, y: i32) -> bool {

@@ -126,6 +126,7 @@ fn session_roundtrips_and_validates() {
         image_index: 1,
         calc_expr: String::from("12+30"),
         calc_result: 42,
+        wallpaper: 3,
     };
     session.notes = vec![
         NoteRevision {
@@ -444,4 +445,22 @@ fn fuzz_session_and_backup_decoders() {
             }
         }
     }
+}
+
+#[test]
+fn a_session_saved_before_wallpapers_still_loads() {
+    let text = Session::new().to_text();
+    let mut body = String::new();
+    let lines: Vec<&str> = text.lines().collect();
+    for line in &lines[..lines.len() - 1] {
+        let line = match line.strip_prefix("ui ") {
+            Some(_) => line.rsplit_once(' ').expect("fields").0,
+            None => line,
+        };
+        body.push_str(line);
+        body.push('\n');
+    }
+    body.push_str(&crate::sum_line(&body));
+    let old = Session::from_text(&body).expect("eight ui fields");
+    assert_eq!(old.ui.wallpaper, 0);
 }
