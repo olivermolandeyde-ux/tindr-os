@@ -291,7 +291,15 @@ impl Desktop {
             let r = item_rect(i, w, k);
             let round = match item(i) {
                 Item::Switch(row) => {
-                    let ink = look::metal(c, p, r, 14 * k, self.switch_on(row), k);
+                    // On is honey gold, like every other thing that is on.
+                    let ink = if self.switch_on(row) {
+                        look::shadow(c, p, r, 14 * k, (3 * k, 6 * k), 70);
+                        c.fill_round_rect(r, 14 * k, p.signal, 255);
+                        look::outline(c, p, r, 14 * k, 80, k);
+                        p.on_signal
+                    } else {
+                        look::metal(c, p, r, 14 * k, false, k)
+                    };
                     line_icons::draw(c, row.icon(), r, 26 * k, ink);
                     let at = name_rect(i, w, k);
                     draw_text(c, row.name(), at.x, at.y + 11 * k, small, p.text);

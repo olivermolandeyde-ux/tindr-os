@@ -473,7 +473,7 @@ fn pictures() {
         for c in "1/3+2=".chars() {
             b.key(Key::Char(c));
         }
-        b.app.resize(600, b.app.natural_height() * 1, 2);
+        b.app.resize(600, b.app.natural_height(), 2);
         let h = b.app.natural_height();
         let mut px = vec![0u32; (600 * h) as usize];
         let mut c = Canvas::new(&mut px, 600, h as u32).expect("a canvas");

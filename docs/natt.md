@@ -16,3 +16,11 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - Planen er lagt om: skrivebordet og appene skal over til Varde nå.
 
 ## Natta
+- **Varde-apper virker i ZELQA.** Kalkulatoren i docken er skrevet i Varde og kjører som en egen
+  prosess i et vindu. Testet i QEMU på ARM og x86, piksel for piksel. Går prosessen ned, lukkes
+  vinduet og skrivebordet lever videre.
+- Verten for Varde dekker alle visningstyper, klikk, skriving, rulling, dra og slipp,
+  tegneflaten (`Lerret`) og filer. 22 tester med apper bygget av Varde-kompilatoren.
+- Varde-økta har svart: de lager det vi mangler (flerlinjefelt og mapper først). Designkritikken
+  deres ga 4 av 6, med ti punkter. Punkt 1–3 tas neste.
+

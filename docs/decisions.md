@@ -2409,3 +2409,25 @@ Erstatter D94 og D103. Oliver ga beskjed om at skrivebordet og appene skal skriv
 det var oppgaven hele tiden. Kjerne, drivere, tegnemotor og skjermtjeneste blir i Rust.
 Valg for hvor UI-treet tegnes: (a) i skjermtjenesten, (b) i verten i appens prosess. Valgt (b):
 en feil i en app rammer bare appen, og skjermtjenesten trenger bare å sette sammen flater.
+
+## D156 — Varde-apper i egne prosesser (2026-12-23)
+
+Kalkulatoren er nå `apps/kalkulator.varde` og kjører i `varde.elf`, en egen Task.
+
+- Skjermtjenesten lager det delte minnet og bestemmer størrelsen, så en app ikke kan få den til
+  å lese utenfor (krav fra Varde-økta).
+- Skjermtjenesten venter aldri på en app: ikke-blokkerende sending, kø per app, og en app som
+  aldri leser, mister de eldste meldingene.
+- Ett bilde om gangen: appen tegner ikke igjen før skjermtjenesten har sagt at bildet er tatt.
+- Appen tegner på ugjennomsiktig flate. Alternativet, gjennomsiktighet ved å tegne to ganger,
+  dobler arbeidet, og designkritikken ba om mindre gjennomsiktige flater uansett.
+- Nytt systemkall `share` (78): en kopi av egen Gate som bare kan sende. Håndtak flyttes når de
+  sendes, så en app kunne ellers ikke både gi bort og lese sin egen kanal.
+- Ny farge `signal` (honninggull): det som er på, valgt eller i fokus, likt i begge utseender.
+
+Kjente svakheter: `varde.elf` startes uten sandkasse (verten gir likevel bare det pakken ber om),
+Ctrl-snarveier og høyreklikk når ikke appene ennå, og den gamle Rust-kalkulatoren ligger igjen i
+skrivebordet til scenene bruker Varde-appen.
+
+Test: `zelqa-varde` (ekte `.tindrapp`), `zelqa-window`, `a_hosted_app_gets_its_window_and_what_is_done_in_it`
+og QEMU `app-window` på begge arkitekturer. Uten videresending av taster feiler `app-window`.

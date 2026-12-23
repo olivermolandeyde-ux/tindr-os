@@ -190,7 +190,7 @@ pub fn ring(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, k: i32) {
             };
             let part = round_cover(w, h, radius + d, x, y).saturating_sub(inner);
             if part > 0 {
-                c.blend(around.x + x, around.y + y, p.accent_strong, part);
+                c.blend(around.x + x, around.y + y, p.signal, part);
             }
         }
     }
@@ -259,22 +259,22 @@ pub fn metal(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, lit: bool, k
     if bright { INK_DARK } else { INK_LIGHT }
 }
 
-/// A switch: a knob of chrome in a track that lights up when it is on.
+/// A switch: a white knob in a track that is honey gold when it is on and grey when it is
+/// off, the same in both appearances.
 pub fn switch(c: &mut Canvas<'_>, p: &Palette, r: Rect, on: bool, k: i32) {
-    let ink = metal(c, p, r, r.h / 2, on, k);
+    let round = r.h / 2;
+    shadow(c, p, r, round, (2 * k, 4 * k), 60);
+    let track = if on { p.signal } else { hex(0x0074_7d86) };
+    c.fill_round_rect(r, round, track, 255);
+    outline(c, p, r, round, 60, k);
     let side = r.h - 6 * k;
     let x = if on {
         r.x + r.w - side - 3 * k
     } else {
         r.x + 3 * k
     };
-    // The knob is dimmer when the switch is off.
     let knob = Rect::new(x, r.y + 3 * k, side, side);
-    if on {
-        c.fill_round_rect(knob, side / 2, ink, 245);
-    } else {
-        c.fill_round_rect(knob, side / 2, hex(0x0084_909b), 255);
-    }
+    c.fill_round_rect(knob, side / 2, hex(0x00f7_f9fb), 255);
 }
 
 /// A panel inside a window that groups what belongs together.
@@ -293,7 +293,7 @@ pub fn well(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32) {
             .take_while(|&x| round_cover(r.w, r.h, radius, x, row) < 128)
             .count() as i32;
         let line = Rect::new(r.x + cut, r.y + y, r.w - 2 * cut, 1);
-        c.fill_round_rect(line, 0, p.background_bottom, 96);
+        c.fill_round_rect(line, 0, p.surface, 215);
     }
 }
 
