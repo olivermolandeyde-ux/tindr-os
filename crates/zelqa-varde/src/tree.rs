@@ -143,6 +143,11 @@ impl Node {
         }
     }
 
+    /// A button that says it cannot be used now.
+    pub fn is_off(&self) -> bool {
+        self.kind == Kind::Button && self.hint.ends_with("ikke tilgjengelig")
+    }
+
     /// A field the user writes in.
     pub fn is_text(&self) -> bool {
         matches!(self.kind, Kind::Field | Kind::TextArea)

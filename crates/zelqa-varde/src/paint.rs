@@ -199,6 +199,7 @@ impl Scene<'_> {
                     y += line;
                 }
             }
+            Kind::Button if n.text.is_empty() => {}
             Kind::Button => {
                 // A key as tall as those of a grid is round.
                 let key = r.h >= 48 * k;
@@ -217,7 +218,8 @@ impl Scene<'_> {
                         if !line {
                             c.fill_round_rect(r, round, p.text, if key { 84 } else { 14 });
                         }
-                        p.text
+                        // One that cannot be used now is written faintly.
+                        if n.is_off() { p.text_muted } else { p.text }
                     }
                     Look::Tinted => {
                         c.fill_round_rect(r, round, p.signal, 96);

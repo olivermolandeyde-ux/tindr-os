@@ -1127,7 +1127,7 @@ fn a_cut_sum_never_starts_in_the_middle_of_a_times_sign() {
                 b.key(Key::Char(c));
             }
             let shown = lines(&b).1;
-            let long = lead.len() + n * 3 > 20;
+            let long = lead.len() + n * 2 > 20;
             assert_eq!(shown.starts_with("..."), long, "{n} {lead}: {shown}");
             assert!(shown.chars().count() <= 23, "{n} {lead}: {shown}");
         }
@@ -1744,4 +1744,219 @@ fn a_file_opened_is_found_again_among_the_recent() {
     b.click("Nylige");
     settle(&mut b);
     assert!(!buttons(&b).contains(&"aa.txt".into()));
+}
+
+fn names(b: &Bench) -> Vec<String> {
+    let lists = b.nodes().iter().rposition(|n| n.kind == Kind::Scroll);
+    let list = lists.expect("a list");
+    let mut out = Vec::new();
+    let mut at = vec![list];
+    while let Some(i) = at.pop() {
+        let n = &b.nodes()[i];
+        if n.kind == Kind::Button {
+            out.push(n.text.clone());
+        }
+        at.extend(n.children.iter().rev());
+    }
+    out
+}
+
+/// Chooses a folder and goes into it.
+fn enter(b: &mut Bench, name: &str) {
+    b.click(name);
+    settle(b);
+    b.click(name);
+    settle(b);
+}
+
+#[test]
+fn a_folder_that_was_removed_stays_removed() {
+    let mut b = filer();
+    b.machine.clone().write("/home/bilder/a.txt", b"a").unwrap();
+    settle(&mut b);
+    enter(&mut b, "bilder");
+    b.click("a.txt");
+    settle(&mut b);
+    b.click("‹");
+    settle(&mut b);
+    // Emptied and removed behind the app's back, as another program would.
+    b.machine.0.borrow_mut().files.remove("/home/bilder/a.txt");
+    b.machine
+        .0
+        .borrow_mut()
+        .folders
+        .retain(|f| f != "/home/bilder");
+    for step in ["›", "Nylige"] {
+        b.click(step);
+        settle(&mut b);
+        let folders = b.machine.0.borrow().folders.clone();
+        assert!(!folders.contains(&"/home/bilder".into()), "{step}");
+    }
+}
+
+#[test]
+fn the_recent_files_outlive_the_app_each_once_and_ten_of_them() {
+    let mut b = filer();
+    // High enough for all the lines to be seen.
+    b.app.resize(860, 900, 1);
+    for i in 0..12 {
+        let name = format!("/home/z{i:02}");
+        b.machine.clone().write(&name, b"x").unwrap();
+    }
+    settle(&mut b);
+    b.click("bilder");
+    settle(&mut b);
+    b.click("Hjem");
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    catch_up(&mut b);
+    // A new process on the same disk goes on with the same list.
+    let mut app = App::load(FILER, "/home", Box::new(b.machine.clone())).expect("loads");
+    app.resize(860, 900, 1);
+    app.start();
+    b.app = app;
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    assert_eq!(kept(&b, "/home/.nylige"), "aa.txt\nnotat.txt");
+    b.click("notat.txt");
+    settle(&mut b);
+    assert_eq!(kept(&b, "/home/.nylige"), "notat.txt\naa.txt");
+    for i in 0..10 {
+        b.click(&format!("z{i:02}"));
+        settle(&mut b);
+    }
+    let kept = kept(&b, "/home/.nylige");
+    assert_eq!(kept.lines().count(), 10, "{kept}");
+    assert!(!kept.contains("notat.txt"), "{kept}");
+}
+
+#[test]
+fn searching_shows_what_matches_and_only_that_is_chosen() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    let search = b.nodes().iter().position(|n| n.hint == "Søk").unwrap();
+    let at = b.centre(search);
+    b.click_at(at);
+    b.write("AA");
+    settle(&mut b);
+    assert_eq!(names(&b), ["aa.txt"]);
+    // The file that was chosen is not shown, and not chosen.
+    b.click("Slett");
+    settle(&mut b);
+    assert!(!buttons(&b).contains(&"Slett for godt".into()));
+    let at = b.centre(search);
+    b.click_at(at);
+    b.ctrl('a');
+    b.write("zz");
+    settle(&mut b);
+    b.shows("Ingen treff");
+    // Going elsewhere forgets what was looked for.
+    enter_from_side(&mut b, "bilder");
+    b.click("Hjem");
+    settle(&mut b);
+    assert_eq!(names(&b), ["bilder", "aa.txt", "notat.txt"]);
+}
+
+/// The button of the side bar with this name: the first one.
+fn enter_from_side(b: &mut Bench, name: &str) {
+    let at = b
+        .nodes()
+        .iter()
+        .position(|n| n.kind == Kind::Button && n.text == name)
+        .expect(name);
+    let at = b.centre(at);
+    b.click_at(at);
+    settle(b);
+}
+
+#[test]
+fn back_and_forward_walk_where_one_has_been() {
+    let mut b = filer();
+    b.machine.clone().make_folder("/home/bilder/inni").unwrap();
+    settle(&mut b);
+    enter(&mut b, "bilder");
+    enter(&mut b, "inni");
+    b.shows("Hjem › bilder › inni");
+    for (step, place) in [
+        ("‹", "Hjem › bilder"),
+        ("‹", "Hjem"),
+        ("›", "Hjem › bilder"),
+        ("›", "Hjem › bilder › inni"),
+        ("‹", "Hjem › bilder"),
+    ] {
+        b.click(step);
+        settle(&mut b);
+        b.shows(place);
+    }
+    // Somewhere new: there is nothing to go forward to any more.
+    enter_from_side(&mut b, "Hjem");
+    assert!(b.nodes()[b.find(Kind::Button, "›")].is_off());
+    assert!(!b.nodes()[b.find(Kind::Button, "‹")].is_off());
+}
+
+#[test]
+fn choosing_the_folder_one_is_in_reads_it_again() {
+    let mut b = filer();
+    settle(&mut b);
+    b.machine.clone().write("/home/ny.md", b"x").unwrap();
+    enter_from_side(&mut b, "Hjem");
+    b.shows("Markdown");
+    assert!(names(&b).contains(&"ny.md".into()));
+}
+
+#[test]
+fn a_folder_of_the_systems_own_keeps_its_name() {
+    let mut b = new_home();
+    b.click("Apper");
+    settle(&mut b);
+    let field = b.centre(b.last_field());
+    b.click_at(field);
+    b.ctrl('a');
+    b.write("annet");
+    for press in ["Gi nytt navn", "Slett"] {
+        assert!(b.nodes()[b.find(Kind::Button, press)].is_off(), "{press}");
+    }
+    b.click("Gi nytt navn");
+    settle(&mut b);
+    let folders = b.machine.0.borrow().folders.clone();
+    assert!(folders.contains(&"/home/Apper".into()), "{folders:?}");
+    assert!(!folders.contains(&"/home/annet".into()), "{folders:?}");
+}
+
+#[test]
+fn a_long_folder_name_stays_beside_its_sign_in_the_side_bar() {
+    let name = "Prosjektoppgaver og regninger 2026";
+    let mut b = filer();
+    b.machine
+        .clone()
+        .make_folder(&format!("/home/{name}"))
+        .unwrap();
+    enter_from_side(&mut b, "Hjem");
+    let at = b
+        .nodes()
+        .iter()
+        .position(|n| n.kind == Kind::Button && n.text == name)
+        .unwrap();
+    let button = b.app.layout.rects[at];
+    let signs = b.nodes().iter().enumerate();
+    let beside = signs.filter(|(_, n)| n.kind == Kind::Icon).any(|(i, _)| {
+        let r = b.app.layout.rects[i];
+        r.x + r.w <= button.x && r.y >= button.y && r.y + r.h <= button.y + button.h
+    });
+    assert!(beside, "{button:?}");
+}
+
+#[test]
+fn a_parenthesis_typed_is_the_one_that_was_typed() {
+    for keys in ["(", ")", "2)", "(2+3))"] {
+        let mut b = Bench::open(KALKULATOR, 700, 1);
+        for c in keys.chars() {
+            b.key(Key::Char(c));
+        }
+        assert_eq!(lines(&b).1, keys);
+    }
 }

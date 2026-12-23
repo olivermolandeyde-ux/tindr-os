@@ -133,6 +133,15 @@ Spurt Varde-økta 2026-12-23.
 Meldt Varde-økta 2026-12-23. Alle tre og markeringen (punkt 11) finnes nå på `v10` (6860a73).
 Verten har stil `stor`, `tonet` og `Ikon`; markeringen bygges med Editor.
 
+## 13. Funnet med den nye filbehandleren (2026-12-23)
+
+- En knapp som ikke kan brukes nå (`.av(sann)`). I dag sier appen det med en etikett som
+  slutter på «ikke tilgjengelig».
+- Kolonner i en liste: en `Tekst` med `maksBredde` i en rekke får i ZELQA akkurat den
+  bredden. En egen `.bredde(…)` ville sagt det tydeligere.
+- Node-numrene flytter seg når en rad over forsvinner, så en annen knapp kan arve tastaturet.
+- Tegnnavnene `klokke`, `ned` og `apper` (utover de Varde har).
+
 ## Rekkefølge
 
 1 → 3 → 2 → 5 og 4 → 7 → 6 → 8 → 10 → 9.

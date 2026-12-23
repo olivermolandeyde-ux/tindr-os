@@ -2278,3 +2278,10 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
 - Oliver: filbehandleren mer som macOS sin i oppbygning (d8b72ce), en annen skrift
   (Inter, 45d1e56) og standardmapper: Nylige, Nedlastinger, Apper, Bilder, Foto. Tolket:
   Bilder og Foto kan slettes, de andre ikke. «Nylige» er filene som er åpnet i Filer.
+
+## 2026-12-23 Filbehandleren, vurdering atten
+- da0132c: sikkerhet/datasikkerhet 3, utseende og bruk 4, tester 3.
+- Funn: en fjernet mappe kom tilbake når den ble listet opp (fram-knappen, «Nylige»);
+  «Nylige» ble tømt ved omstart; lange mappenavn brøt sidefeltet; `)` skrev `(`; ingen
+  måte å lese mappa på nytt; avslåtte knapper så like ut; syv plantede feil overlevde.
+- Rettet, med prøver for hver. `app-files` og `app-window` grønne på begge arkitekturer.

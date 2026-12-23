@@ -349,7 +349,9 @@ app Filer {
     /// Goes somewhere new: what was gone back from is forgotten.
     async fn gå(til: String) {
         if til == sti.sammen("/") {
+            // There already: read again, something may have been made meanwhile.
             viserNylige = false
+            await les()
             return
         }
         bak.leggTil(sti.sammen("/"))
@@ -623,17 +625,21 @@ app Filer {
                 Kolonne(avstand: .s, justering: .strekk) {
                     Rekke(avstand: .s) {
                         if bak.erTom {
-                            Knapp("‹") {}.stil(.dempet)
+                            Knapp("‹") {}.stil(.dempet).etikett("Tilbake, ikke tilgjengelig")
                         } else {
                             Knapp("‹") { await tilbake() }.snarvei("\u{8}")
                         }
                         if fram.erTom {
-                            Knapp("›") {}.stil(.dempet)
+                            Knapp("›") {}.stil(.dempet).etikett("Fram, ikke tilgjengelig")
                         } else {
                             Knapp("›") { await frem() }
                         }
                         Tekst(tittel()).stil(.uthevet)
-                        Tekstfelt(søk, hint: "Søk") { ny in søk = ny }
+                        Tekstfelt(søk, hint: "Søk") { ny in
+                            søk = ny
+                            // What is not shown is not chosen.
+                            if !valgt.erTom && !valgt.små().inneholder(ny.små()) { glem() }
+                        }
                     }.minHøyde(36)
                     if !viser && !viserNylige {
                         Rekke(avstand: .s, fordeling: .mellomrom) {
@@ -720,8 +726,8 @@ app Filer {
                 Knapp("Ny mappe") { await nyMappe() }
                 Knapp("Ny fil") { await nyFil() }
                 if valgt.erTom || låst() {
-                    Knapp("Gi nytt navn") {}.stil(.dempet)
-                    Knapp("Slett") {}.stil(.dempet)
+                    Knapp("Gi nytt navn") {}.stil(.dempet).etikett("Gi nytt navn, ikke tilgjengelig")
+                    Knapp("Slett") {}.stil(.dempet).etikett("Slett, ikke tilgjengelig")
                 } else {
                     Knapp("Gi nytt navn") { await giNyttNavn() }
                     Knapp("Slett") { sikker = true }
@@ -741,6 +747,7 @@ app Filer {
             }.minHøyde(24)
         }.vedStart {
             await settOpp()
+            await lesNylige()
             await les()
             lastet = true
         }

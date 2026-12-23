@@ -234,7 +234,13 @@ app Kalkulator {
     fn endenAv(tekst: String, plass: Int) -> String {
         var biter = tekst.bytes
         var kuttet = false
-        while biter.antall > plass {
+        // Counted in signs, not bytes: `×` and `−` are more than one.
+        var tegn = 0
+        for bit in biter {
+            if bit < 128 || bit >= 192 { tegn += 1 }
+        }
+        while tegn > plass {
+            if biter[0] < 128 || biter[0] >= 192 { tegn -= 1 }
             var rest: [UInt8] = []
             var i = 1
             while i < biter.antall {
@@ -341,6 +347,11 @@ app Kalkulator {
                     Tekst(svar).stil(.stor)
                 }
             }
+            // The two parentheses of a keyboard: keys without a face.
+            Rekke {
+                Knapp("") { skrivInn("(") }.snarvei("(")
+                Knapp("") { skrivInn(")") }.snarvei(")")
+            }
             Rutenett(kolonner: 4, avstand: .s) {
                 Knapp("⌫") { slett() }.stil(.dempet).snarvei("\u{8}")
                 Knapp("C") { tøm() }.stil(.dempet).snarvei("\u{1b}")
@@ -358,7 +369,7 @@ app Kalkulator {
                 Knapp("2") { skrivInn("2") }.snarvei("2")
                 Knapp("3") { skrivInn("3") }.snarvei("3")
                 Knapp("+") { skrivInn("+") }.stil(.uthevet).snarvei("+")
-                Knapp("( )") { parentes() }.snarvei("(").snarvei(")")
+                Knapp("( )") { parentes() }
                 Knapp("0") { skrivInn("0") }.snarvei("0")
                 Knapp(",") { skrivInn(",") }.snarvei(",")
                 Knapp("=") { visSvar() }.stil(.uthevet).snarvei("\n")

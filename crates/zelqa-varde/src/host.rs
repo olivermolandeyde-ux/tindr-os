@@ -315,14 +315,14 @@ impl HostState {
                 let made = match self.exists(&path) {
                     true => Err(Status::Denied),
                     false => self
-                        .make_way(base)
+                        .ready(base)
                         .and_then(|()| self.system.make_folder(&path)),
                 };
                 self.answer(made.map(|()| 0))
             }
             "dir_create" => {
                 let made = self
-                    .make_way(base)
+                    .ready(base)
                     .and_then(|()| self.system.write(&path, b""));
                 self.opened(made, path)
             }
@@ -351,8 +351,11 @@ impl HostState {
             return self.answer(Err(Status::BadArgument));
         };
         if from == 0 {
-            // A folder nobody has written in yet is empty.
-            let _ = self.make_way(base);
+            // A folder of the app's own that nobody has written in yet is empty. One of
+            // the user's that is gone stays gone.
+            if self.makes(base) {
+                let _ = self.make_way(base);
+            }
             self.listings.retain(|l| l.0 != handle);
             match self.system.list(base) {
                 Ok(entries) => self.listings.push((handle, entries)),
@@ -402,6 +405,26 @@ impl HostState {
             self.system.rename(&old, &new)
         };
         self.answer(done.map(|()| 0))
+    }
+
+    /// Whether a folder that is not there is made when it is used: the app's own
+    /// storage and what is below it, and the home folder itself.
+    fn makes(&self, folder: &str) -> bool {
+        self.handles.iter().any(|h| match &h.1 {
+            Handle::Files(own) => folder
+                .strip_prefix(own.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/')),
+            Handle::Home(home) => folder == home,
+            _ => false,
+        })
+    }
+
+    /// The folder something is to be made in.
+    fn ready(&mut self, folder: &str) -> Result<(), Status> {
+        match self.makes(folder) {
+            true => self.make_way(folder),
+            false => self.system.list(folder).map(|_| ()),
+        }
     }
 
     /// Makes the folder and all above it. That it is there already is as good.

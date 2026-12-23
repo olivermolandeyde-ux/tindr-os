@@ -229,6 +229,8 @@ impl<'a> Arrange<'a> {
                     (w.unwrap_or(0), line * lines.len() as i32)
                 }
             }
+            // A button without a name is only there for its key.
+            Kind::Button if n.text.is_empty() => (0, 0),
             Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),
             Kind::Icon => (ICON * k, ICON * k),
             Kind::Field => (FIELD_W * k, CONTROL_H * k),
@@ -278,15 +280,27 @@ impl<'a> Arrange<'a> {
                     row.height = row.height.max(h);
                     row.items.push((child, w, fills));
                 }
+                // The name of a list line that is too long for the room left beside its
+                // sign ends in dots, and stays on the line.
+                Some(row)
+                    if n.number(prop::SPREAD, 0) == 3
+                        && self.is_line(child)
+                        && room - row.width - gap >= 40 * self.k =>
+                {
+                    let w = room - row.width - gap;
+                    row.width = room;
+                    row.height = row.height.max(h);
+                    row.items.push((child, w, fills));
+                }
                 Some(row) if n.number(prop::SPREAD, 0) == 3 => {
                     // Spread apart, as a list row is: a long button gives way, and ends
                     // in dots, rather than pushing the rest to a line of its own.
                     let over = row.width + gap + w - room;
-                    let least = 96 * self.k;
-                    let long = row
-                        .items
-                        .iter_mut()
-                        .find(|i| self.node(i.0).kind == Kind::Button && i.1 - over >= least);
+                    // The name of a list line gives way further than other buttons.
+                    let long = row.items.iter_mut().find(|i| {
+                        let least = if self.is_line(i.0) { 40 } else { 96 };
+                        self.node(i.0).kind == Kind::Button && i.1 - over >= least * self.k
+                    });
                     match long {
                         Some(long) => {
                             long.1 -= over;
