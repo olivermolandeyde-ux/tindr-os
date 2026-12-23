@@ -340,6 +340,11 @@ fn each_layout_has_its_own_letters_and_signs() {
     assert_eq!(typed(Layout::EnglishUs, KEY_2, true), '@');
     assert_eq!(typed(Layout::EnglishUk, KEY_2, true), '"');
     assert_eq!(typed(Layout::EnglishUk, KEY_3, true), '£');
+    // The signs that tell the Nordic layouts apart, shifted and not.
+    let corner = |n| [false, true].map(|s| typed(Layout::from_number(n), KEY_GRAVE, s));
+    assert_eq!(corner(0), ['|', '§']);
+    assert_eq!(corner(1), ['§', '½']);
+    assert_eq!(corner(2), ['½', '§']);
     assert_eq!(Layout::from_number(99), Layout::Norwegian);
     // Changing it keeps what is held down.
     let mut keys = Keyboard::new(Layout::Norwegian);

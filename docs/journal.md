@@ -2330,3 +2330,12 @@ Fersk underagent: papirkurv og move_to 4, skjerm 4, tall 4, hover og vindusknapp
 Rettet etterpå: sletting på full disk, liste som ikke tømmes før den skrives, ærlig melding når
 stedet ikke huskes, lange navn, pekerens størrelse, «200 %» på små skjermer, 4K-grensen og
 skjevt «1»-tall. Nye prøver for hver. Ikke vurdert på nytt ennå.
+
+## 2026-12-23: vurdering av Innstillinger og rettelsene (ae15f3f)
+
+Fersk underagent: design 3, tastaturoppsett 4, rettelser 4. Rettet etterpå: én ramme, egne
+tegn, tydelig valgt rad, vanlig skrift i lister, temabilder, animasjonsbryter, tom side midtstilt,
+lys segmentvelger, bakgrunner i fire bredder, prøver for lista over hvor ting kom fra og for
+tegnene på tastaturene. Ikke vurdert på nytt ennå. Står igjen: fargede ikonfliser, lik radhøyde
+overalt, prøve for at skjermtjenesten bruker valgt tastatur, AltGr+E og døde taster (é), og at
+4K gir 300 %.

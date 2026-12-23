@@ -75,7 +75,7 @@ impl System for Machine {
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Status> {
         let folder = &path[..path.rfind('/').unwrap_or(0)];
         let mut disk = self.0.borrow_mut();
-        if disk.full || disk.refused == path {
+        if disk.full || (disk.refused == path && !data.is_empty()) {
             return Err(Status::Io);
         }
         if !disk.folders.iter().any(|f| f == folder) {
@@ -3044,6 +3044,7 @@ fn a_thing_is_deleted_also_when_its_place_cannot_be_noted() {
     settle(&mut b);
     throw_away(&mut b, "notat.txt");
     let list = kept(&b, "/home/.papirkurv/.liste");
+    assert!(list.contains("notat.txt\t"));
     b.machine.0.borrow_mut().refused = "/home/.papirkurv/.liste".into();
     throw_away(&mut b, "aa.txt");
     b.shows("Slettet aa.txt. Stedet ble ikke husket");
@@ -3080,4 +3081,16 @@ fn ticked(b: &Bench) -> Vec<String> {
         .filter(|&i| ticks.iter().any(|y| (y - b.centre(i).1).abs() <= 2))
         .map(|i| nodes[i].text.clone())
         .collect()
+}
+
+#[test]
+fn the_list_of_origins_keeps_what_it_had() {
+    let mut b = filer();
+    settle(&mut b);
+    throw_away(&mut b, "notat.txt");
+    throw_away(&mut b, "aa.txt");
+    let list = kept(&b, "/home/.papirkurv/.liste");
+    for name in ["notat.txt\t", "aa.txt\t"] {
+        assert!(list.contains(name), "{list:?}");
+    }
 }

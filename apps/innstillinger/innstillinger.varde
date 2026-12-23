@@ -158,8 +158,8 @@ app ZelqaInnstillinger {
                         }
                     }
                 }
-            }.utfylling(.xs)
-            }.maksBredde(196)
+            }.utfylling(.s)
+            }.maksBredde(210)
             Rull {
                 Kolonne(avstand: .m, justering: .strekk) {
                     Tekst(valgt()).stil(.uthevet)
@@ -272,7 +272,7 @@ app ZelqaInnstillinger {
                                 Bryter(på("naturlig")) { snu("naturlig") }
                             }
                         }.utfylling(.m).stil(.dempet)
-                        Tekst("Farten gjelder mus, ikke tegnebrett eller virtuelle maskiner som peker rett på stedet.").stil(.dempet)
+                        Tekst("Farten gjelder mus, ikke tegnebrett.").stil(.dempet)
                     }
                     if valgt() == "Bruker" {
                         Tekst("Velg et bilde av deg selv").stil(.dempet)
@@ -340,8 +340,12 @@ app ZelqaInnstillinger {
                         Tekst("Språket på skjermen er norsk bokmål. Flere språk kommer.").stil(.dempet)
                     }
                     if !mangler(valgt()).erTom {
-                        Tekst("Ikke støttet ennå").stil(.uthevet)
-                        Tekst(mangler(valgt())).stil(.dempet)
+                        // An empty page says why, under its own sign.
+                        Kolonne(avstand: .s, justering: .midt) {
+                            Ikon(tegnFor(valgt()))
+                            Tekst("Ikke støttet ennå")
+                            Tekst(mangler(valgt())).stil(.dempet)
+                        }.utfylling(.xl)
                     }
                     if valgt() == "Sikkerhet" {
                         Kolonne(avstand: .s, justering: .strekk) {

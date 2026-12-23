@@ -315,7 +315,13 @@ impl Scene<'_> {
                     Look::Strong if line => p.text,
                     // The chosen segment is raised from its track, not painted over.
                     Look::Strong if self.is_segment(n) => {
-                        c.fill_round_rect(r, 8 * k, p.text, 56);
+                        // Lighter than its track: white in the light theme.
+                        if p.text.r < 128 {
+                            c.fill_round_rect(r, 8 * k, p.surface_raised, 255);
+                            rim(c, r, 8 * k, p.text, 40, k);
+                        } else {
+                            c.fill_round_rect(r, 8 * k, p.text, 56);
+                        }
                         p.text
                     }
                     Look::Normal if self.is_segment(n) => p.text_muted,
@@ -355,6 +361,10 @@ impl Scene<'_> {
                 }
                 // A single sign, as on a key pad, is drawn large enough to aim at.
                 let mut style = label_style(k);
+                // The lines of a list are read, not pressed: only the chosen one is heavy.
+                if line && n.look() != Look::Strong {
+                    style.weight = ts::WEIGHT_REGULAR;
+                }
                 if key {
                     // The signs of the sums are drawn larger than the figures.
                     let sign = matches!(n.text.as_str(), "÷" | "×" | "−" | "+" | "=" | "⌫");
