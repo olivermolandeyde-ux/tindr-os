@@ -56,6 +56,7 @@ pub const SCENES: &[&str] = &[
     "desktop-wallpaper",
     "desktop-settings-app",
     "desktop-settings-walls",
+    "desktop-wallpaper-again",
     "desktop-app",
     "desktop-app-clicked",
     "desktop-app-closed",
@@ -297,7 +298,8 @@ pub enum AppStep {
 }
 
 /// The desktop of `desktop-input` with the Settings app in its own process: just
-/// opened (`step` 0), with its page of wallpapers (1), and after one is picked (2).
+/// opened (`step` 0), with its page of wallpapers (1), after one is picked (2), and
+/// after another (3).
 /// With it, where the pointer is then.
 pub fn settings_desktop(
     w: i32,
@@ -333,10 +335,9 @@ pub fn settings_desktop(
     }
     let mut at = left;
     let picture = format!("bakgrunn:{PICKED_WALLPAPER}");
-    for button in ["Bakgrunn", picture.as_str()]
-        .iter()
-        .take(usize::from(step))
-    {
+    // A second change shows that the screen follows more than the first one.
+    let buttons = ["Bakgrunn", picture.as_str(), "bakgrunn:2"];
+    for button in buttons.iter().take(usize::from(step)) {
         at = app.button(button)?;
         app.desktop.move_over_apps(at.0, at.1);
         app.desktop.handle_pointer(at.0, at.1);
@@ -864,11 +865,15 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
         }
         // Where `desktop-input` goes next: the Settings app, its page of wallpapers and
         // a click on one of them.
-        "desktop-settings-app" | "desktop-settings-walls" | "desktop-wallpaper" => {
+        "desktop-settings-app"
+        | "desktop-settings-walls"
+        | "desktop-wallpaper"
+        | "desktop-wallpaper-again" => {
             let step = match name {
                 "desktop-settings-app" => 0,
                 "desktop-settings-walls" => 1,
-                _ => 2,
+                "desktop-wallpaper" => 2,
+                _ => 3,
             };
             let (desktop, (x, y)) = settings_desktop(c.width(), c.height(), step)?;
             desktop.render(&mut c);
@@ -1128,6 +1133,7 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-wallpaper"
             | "desktop-settings-app"
             | "desktop-settings-walls"
+            | "desktop-wallpaper-again"
             | "desktop-app"
             | "desktop-app-clicked"
             | "desktop-app-closed"

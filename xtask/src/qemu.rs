@@ -327,7 +327,12 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
     // The Settings app starts in a process of its own; then its page of wallpapers,
     // and one of them.
     see("desktop-settings-app", "after the settings app was opened")?;
-    for (step, name) in [(1, Some("desktop-settings-walls")), (2, None)] {
+    let steps = [
+        (1, Some("desktop-settings-walls")),
+        (2, Some("desktop-wallpaper")),
+        (3, None),
+    ];
+    for (step, name) in steps {
         let (_, at) = crate::scenes::settings_desktop(width, height, step)?;
         let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
         go(&mut q, at)?;
@@ -335,7 +340,7 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
         button(&mut q, false)?;
         drop(q);
         if let Some(name) = name {
-            see(name, "after the page of wallpapers was chosen")?;
+            see(name, "after a click in the settings app")?;
         }
     }
     Ok(())

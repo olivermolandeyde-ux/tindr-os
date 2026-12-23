@@ -1,0 +1,28 @@
+# Innstillinger: det Oliver har bedt om
+
+Alt her skal virke på ordentlig. En bryter vises ikke før det den styrer finnes.
+
+## Kan lages nå
+- Mus: pekerfart og retningen på rulling.
+- Skrivebord: vise eller skjule den store klokka og ikonene.
+- Klokke: 24 eller 12 timer, og dato i topplinja.
+- Bruker: profilbilde (dyrene i `design/avatars/`).
+- Om ZELQA: versjon, skjermstørrelse, minne, prosessorer og oppetid.
+- Tastatur: norsk, svensk, dansk, engelsk (USA og Storbritannia), så de andre europeiske.
+
+## Språk, i denne rekkefølgen
+1. Norsk bokmål, nynorsk, engelsk.
+2. Svensk, dansk, tysk, fransk, spansk, italiensk, portugisisk, nederlandsk, polsk, finsk
+   (skriftene må få noen flere tegn).
+3. Russisk, ukrainsk, gresk (flere bokstaver i skriftene).
+4. Arabisk, hindi, kinesisk, japansk (ny tekstmotor og store skrifter; ikke lovet).
+
+## Trenger noe som ikke finnes ennå
+- Wi-Fi: driver for nettkortet, WPA-pålogging og en side som viser nettverkene. I en
+  virtuell maskin ser ZELQA et kablet nettkort, så Wi-Fi må prøves på en ekte maskin.
+- Bluetooth: driver for radioen (USB), paring og profiler for mus, tastatur og lyd.
+- Lyd: volum og lydene (oppstart, ugyldig klikk, varsel, sletting).
+- Lysstyrke, batteri og strømsparing: ACPI-støtte på ekte maskin.
+- Skrivere, kamera og mikrofon.
+
+Oliver vil ha «absolutt alt»; nye ønsker føres her.

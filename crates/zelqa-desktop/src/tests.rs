@@ -1847,6 +1847,67 @@ fn the_keys_go_through_every_wallpaper_and_each_is_kept() {
 }
 
 #[test]
+fn left_and_right_change_the_wallpaper_on_its_own_row_only() {
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Settings);
+    for (at, row) in ROWS.into_iter().enumerate() {
+        assert_eq!(d.settings_index, at);
+        if row != Row::Wallpaper {
+            d.handle(Key::Right);
+            d.handle(Key::Left);
+            d.handle(Key::Left);
+            assert_eq!(d.wallpaper(), 0, "{}", row.name());
+        }
+        assert!(d.handle(Key::Down));
+    }
+}
+
+#[test]
+fn a_wallpaper_picked_in_the_control_center_can_be_undone() {
+    let mut d = Desktop::new();
+    d.toggle_control();
+    let first = control::ITEMS - 4 - look::WALLPAPERS.len();
+    let (x, y) = d.control_item_center(first + 8).unwrap();
+    assert!(d.handle_pointer(x, y));
+    assert_eq!((d.wallpaper(), d.undo_depth()), (8, 1));
+    assert_eq!(d.history_last_action, "settings");
+    // The same one again is no change, and nothing to undo.
+    assert!(d.handle_pointer(x, y));
+    assert_eq!(d.undo_depth(), 1);
+    assert!(d.undo());
+    assert_eq!(d.wallpaper(), 0);
+}
+
+/// The ring in the control center is around the chosen picture, whichever it is.
+#[test]
+fn the_control_center_rings_the_chosen_wallpaper() {
+    let drawn = |choice: usize| {
+        let mut d = Desktop::new();
+        d.wallpaper = choice;
+        d.toggle_control();
+        let mut px = vec![0u32; 1280 * 800];
+        let mut c = Canvas::new(&mut px, 1280, 800).unwrap();
+        let p = d.theme.appearance().palette();
+        // Without the wallpaper behind, so that only the panel differs.
+        c.fill(p.surface);
+        d.draw_control(&mut c, 1, p);
+        px
+    };
+    let first = control::ITEMS - 4 - look::WALLPAPERS.len();
+    let around = |choice: usize| {
+        let r = control::item_rect(first + choice, 1280, 1);
+        Rect::new(r.x - 1, r.y - 1, r.w + 2, r.h + 2)
+    };
+    let (zero, nine) = (drawn(0), drawn(9));
+    for choice in [0, 9] {
+        assert!(differs(&zero, &nine, 1280, around(choice)), "{choice}");
+    }
+    for choice in [3, 7, 11] {
+        assert!(!differs(&zero, &nine, 1280, around(choice)), "{choice}");
+    }
+}
+
+#[test]
 fn every_picture_in_the_control_center_picks_its_own_wallpaper() {
     let mut d = Desktop::new();
     d.toggle_control();

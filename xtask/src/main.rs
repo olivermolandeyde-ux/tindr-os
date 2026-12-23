@@ -2421,7 +2421,7 @@ static STRICT_ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// must show exactly the boot screen.
 fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
-        _ if t.name == "desktop-input" || t.name == "desktop-tablet" => "desktop-wallpaper",
+        _ if t.name == "desktop-input" || t.name == "desktop-tablet" => "desktop-wallpaper-again",
         _ if t.name == "app-window" => "desktop-overview-chosen",
         _ if t.name == "app-files" => "desktop-files",
         _ if t.name == "display-restart" => "desktop-empty",
