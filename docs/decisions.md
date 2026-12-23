@@ -2502,3 +2502,12 @@ and which would leave under 1 MiB to spare; (2) raise the limit; (3) move the pi
 the program into files in the initrd and read them when chosen. We raise the limit to 24 MiB:
 the address window for large images is 32 MiB, so at least 8 MiB remains for the random slide.
 (3) is the better home for the pictures and is left as later work.
+
+## ISO boot images over 32 MiB (2026-12-23)
+
+The kernel with its programs grew to 37 MiB, more than the El Torito sector count can say
+(32 MiB). Options: (1) shrink pictures and programs, which would not last; (2) have the
+loader read the kernel from the ISO 9660 file system, a new reader in the loader; (3) write a
+count of 1, which the UEFI reference firmware reads as the rest of the disc, with the boot
+image placed last. We take (3) and test it with `iso-boot` under QEMU's edk2. VMware Fusion
+and VirtualBox are not tested by us; if one refuses the disc, (2) is the next step.

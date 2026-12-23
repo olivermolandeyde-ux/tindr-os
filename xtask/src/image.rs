@@ -151,9 +151,10 @@ fn make_esp_sized(arch: Arch, efi: &Path, out: &Path, sectors: u64) -> Result<()
     Ok(())
 }
 
-/// The EFI system partition inside the ISO image: 30 MiB of FAT16. El Torito
-/// counts it in 512-byte sectors in a 16-bit field, so it must stay below 32 MiB.
-const ISO_ESP_SECTORS: u64 = 61_440;
+/// The EFI system partition inside the ISO image: 56 MiB. El Torito counts it in
+/// 512-byte sectors in a 16-bit field, which holds less than 32 MiB; a larger one is
+/// marked with a count of 1, which UEFI firmware reads as "to the end of the disc".
+const ISO_ESP_SECTORS: u64 = 114_688;
 const ISO_SECTOR: usize = 2048;
 /// Where the boot catalog, the root directory and the boot image start.
 const ISO_CATALOG_LBA: u32 = 19;
@@ -188,7 +189,7 @@ fn iso_record(out: &mut [u8], name: &[u8], lba: u32, len: u32, directory: bool) 
 /// FAT system partition, listed as `EFI.IMG` in the root directory.
 pub fn iso_bytes(esp: &[u8]) -> Result<Vec<u8>, String> {
     let esp_sectors = esp.len() / 512;
-    if esp.is_empty() || !esp.len().is_multiple_of(ISO_SECTOR) || esp_sectors > 0xffff {
+    if esp.is_empty() || !esp.len().is_multiple_of(ISO_SECTOR) {
         return Err(format!(
             "a boot image of {} bytes cannot go on an ISO",
             esp.len()
@@ -245,7 +246,9 @@ pub fn iso_bytes(esp: &[u8]) -> Result<Vec<u8>, String> {
     });
     c[28..30].copy_from_slice(&0u16.wrapping_sub(sum).to_le_bytes());
     c[32] = 0x88;
-    c[38..40].copy_from_slice(&(esp_sectors as u16).to_le_bytes());
+    // The boot image is the last thing on the disc, so "the rest of it" is the image.
+    let counted = u16::try_from(esp_sectors).unwrap_or(1);
+    c[38..40].copy_from_slice(&counted.to_le_bytes());
     c[40..44].copy_from_slice(&ISO_IMAGE_LBA.to_le_bytes());
 
     // Path tables (little- and big-endian) with the root directory.
@@ -470,7 +473,13 @@ mod tests {
         assert_eq!(u16::from_le_bytes([catalog[38], catalog[39]]), 32);
         let lba = u32::from_le_bytes(catalog[40..44].try_into().unwrap()) as usize;
         assert_eq!(&iso[lba * 2048..], &esp[..]);
-        assert!(super::iso_bytes(&vec![0; 65_536 * 512]).is_err());
+        // Too large for the count: 1, and the image ends the disc.
+        let large: Vec<u8> = (0..65_536 * 512).map(|i| (i % 249) as u8).collect();
+        let iso = super::iso_bytes(&large).unwrap();
+        let catalog = &iso[19 * 2048..19 * 2048 + 64];
+        assert_eq!(u16::from_le_bytes([catalog[38], catalog[39]]), 1);
+        let lba = u32::from_le_bytes(catalog[40..44].try_into().unwrap()) as usize;
+        assert!(iso[lba * 2048..] == large[..]);
         assert!(super::iso_bytes(&[0; 100]).is_err());
     }
 
