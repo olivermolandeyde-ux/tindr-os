@@ -75,6 +75,8 @@ pub struct FileSystem<D: BlockDevice> {
     dev: D,
     sb: Superblock,
     cache: alloc::boxed::Box<BlockCache<8>>,
+    /// Blocks before `free_hint` that nothing reaches, found by the last [`Self::collect`].
+    free: Vec<u64>,
 }
 
 impl<D: BlockDevice> core::fmt::Debug for FileSystem<D> {
@@ -97,6 +99,7 @@ impl<D: BlockDevice> FileSystem<D> {
             dev,
             sb,
             cache: alloc::boxed::Box::new(BlockCache::new()),
+            free: Vec::new(),
         };
         let root = fs.alloc_dir()?;
         fs.sb.root = root;
@@ -112,6 +115,7 @@ impl<D: BlockDevice> FileSystem<D> {
             dev,
             sb,
             cache: alloc::boxed::Box::new(BlockCache::new()),
+            free: Vec::new(),
         };
         fs.read_inode(sb.root)?;
         Ok(fs)
@@ -128,10 +132,87 @@ impl<D: BlockDevice> FileSystem<D> {
     }
 
     fn alloc_raw(&mut self, block: &[u8; BLOCK_SIZE]) -> Result<u64, Error> {
-        let id = self.sb.free_hint;
-        self.sb.free_hint = id.checked_add(1).ok_or(Error::Io)?;
+        let id = match self.free.pop() {
+            Some(id) => id,
+            None => {
+                let id = self.sb.free_hint;
+                if self.dev.block_count().is_some_and(|all| id >= all) {
+                    return Err(Error::NoSpace);
+                }
+                self.sb.free_hint = id.checked_add(1).ok_or(Error::Io)?;
+                id
+            }
+        };
         self.cache.write(&mut self.dev, id, block)?;
         Ok(id)
+    }
+
+    /// Before a change that may need `need` blocks: finds those that can be used again
+    /// when the end of the device is near. Only ever between changes, so that no block
+    /// of a change under way is taken for free.
+    fn make_room(&mut self, need: usize) -> Result<(), Error> {
+        let Some(all) = self.dev.block_count() else {
+            return Ok(());
+        };
+        let room = self.free.len() as u64 + all.saturating_sub(self.sb.free_hint);
+        if room < need as u64 + 64 {
+            self.collect(all)?;
+        }
+        Ok(())
+    }
+
+    /// Marks what the live tree and the snapshot reach; the rest before `free_hint` is
+    /// free. Older trees are gone once a newer one has been committed.
+    fn collect(&mut self, all: u64) -> Result<(), Error> {
+        let end = self.sb.free_hint.min(all);
+        let mut used = alloc::vec![false; end as usize];
+        let mut inodes = alloc::vec![self.sb.root];
+        if self.sb.snapshot_root != 0 {
+            inodes.push(self.sb.snapshot_root);
+        }
+        // `true` when the block was not marked before.
+        let mark = |used: &mut [bool], id: u64| {
+            let slot = used.get_mut(id as usize).ok_or(Error::Corrupt)?;
+            Ok::<bool, Error>(!core::mem::replace(slot, true))
+        };
+        while let Some(id) = inodes.pop() {
+            if !mark(&mut used, id)? {
+                continue;
+            }
+            let inode = self.read_inode(id)?;
+            if Self::inode_kind(&inode) == KIND_FILE {
+                for block in Self::decode_file_inode(&inode)?.1 {
+                    mark(&mut used, block)?;
+                }
+                continue;
+            }
+            for bucket in 0..BUCKETS {
+                let mut next = self.dir_bucket(&inode, bucket)?;
+                let mut guard = 0;
+                while next != 0 && mark(&mut used, next)? {
+                    guard += 1;
+                    if guard > MAX_CHAIN_BLOCKS {
+                        return Err(Error::Corrupt);
+                    }
+                    let block = self.read_checked(next)?;
+                    for slot in 0..SLOTS_PER_BUCKET {
+                        let off = slot * SLOT_SIZE;
+                        let child = u64::from_le_bytes(block[off..off + 8].try_into().unwrap());
+                        if child != 0 {
+                            inodes.push(child);
+                        }
+                    }
+                    next = u64::from_le_bytes(
+                        block[BUCKET_NEXT_OFF..BUCKET_NEXT_OFF + 8]
+                            .try_into()
+                            .unwrap(),
+                    );
+                }
+            }
+        }
+        // The two superblock slots come first. Lowest last, so that it is taken first.
+        self.free = (2..end).rev().filter(|&id| !used[id as usize]).collect();
+        Ok(())
     }
 
     fn read_checked(&mut self, id: u64) -> Result<[u8; BLOCK_SIZE], Error> {
@@ -401,6 +482,7 @@ impl<D: BlockDevice> FileSystem<D> {
         if parts.is_empty() {
             return Err(Error::BadFormat);
         }
+        self.make_room(data.len().div_ceil(BLOCK_DATA) + parts.len() * 4)?;
         // Only replace an existing file; replacing a directory is refused.
         if let Ok(inode_id) = self.resolve(path) {
             let old = self.read_inode(inode_id)?;
@@ -475,6 +557,7 @@ impl<D: BlockDevice> FileSystem<D> {
         if self.resolve(path).is_ok() {
             return Err(Error::BadFormat);
         }
+        self.make_room(parts.len() * 4)?;
         let dir_id = self.alloc_dir()?;
         let leaf = parts[parts.len() - 1];
         let parent_parts = parts[..parts.len() - 1].to_vec();
@@ -496,6 +579,7 @@ impl<D: BlockDevice> FileSystem<D> {
         if Self::inode_kind(&inode) == KIND_DIR && !self.list(path)?.is_empty() {
             return Err(Error::BadFormat);
         }
+        self.make_room(parts.len() * 4)?;
         let leaf = parts[parts.len() - 1];
         let parent_parts = parts[..parts.len() - 1].to_vec();
         let new_root = self.modify_dir_chain(self.sb.root, &parent_parts, |fs, parent_id| {
@@ -587,6 +671,7 @@ impl<D: BlockDevice> FileSystem<D> {
         if self.resolve(new_path).is_ok() {
             return Err(Error::BadFormat);
         }
+        self.make_room(old_parts.len() * 8)?;
         let parent_parts = old_parts[..old_parts.len() - 1].to_vec();
         let new_root = self.modify_dir_chain(self.sb.root, &parent_parts, |fs, dir_id| {
             let interim = fs.set_in_dir(dir_id, old_name, None)?;
@@ -639,6 +724,7 @@ impl<D: BlockDevice> FileSystem<D> {
         if data.is_empty() {
             return Ok(());
         }
+        self.make_room(data.len().div_ceil(BLOCK_DATA) + 2 + Self::split_path(path)?.len() * 4)?;
         let new_size = old_size.max(end);
         let new_count = new_size.div_ceil(BLOCK_DATA);
         let mut blocks = Vec::with_capacity(new_count);

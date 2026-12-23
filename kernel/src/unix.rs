@@ -63,6 +63,9 @@ impl BlockDevice for RamDisk {
     fn flush(&mut self) -> Result<(), FsError> {
         Ok(())
     }
+    fn block_count(&self) -> Option<u64> {
+        Some((self.data.len() / BLOCK_SIZE) as u64)
+    }
 }
 
 struct Handle {

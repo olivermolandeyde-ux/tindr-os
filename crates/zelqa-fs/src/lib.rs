@@ -48,6 +48,11 @@ pub trait BlockDevice {
     fn write_block(&mut self, block: u64, data: &[u8; BLOCK_SIZE]) -> Result<(), Error>;
     /// Flush completed writes to stable storage.
     fn flush(&mut self) -> Result<(), Error>;
+    /// How many blocks the device has, when it says. A device that does is never written
+    /// past its end, and blocks nothing uses any more are used again.
+    fn block_count(&self) -> Option<u64> {
+        None
+    }
 }
 
 impl<D: BlockDevice + ?Sized> BlockDevice for &mut D {
@@ -59,6 +64,9 @@ impl<D: BlockDevice + ?Sized> BlockDevice for &mut D {
     }
     fn flush(&mut self) -> Result<(), Error> {
         (**self).flush()
+    }
+    fn block_count(&self) -> Option<u64> {
+        (**self).block_count()
     }
 }
 
@@ -245,6 +253,9 @@ impl<const N: usize> BlockCache<N> {
         Ok(index)
     }
 }
+
+#[cfg(test)]
+mod reuse_tests;
 
 #[cfg(test)]
 mod tests {
