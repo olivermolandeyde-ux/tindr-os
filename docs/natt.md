@@ -47,3 +47,6 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - **Hele QEMU-suiten på siste kode er grønn: x86 117 av 117, ARM 120 av 120.**
 - Ny ARM-ISO: `zelqa-arm-23des-morgen.iso`.
 
+- Vurdering ti og elleve: 4, 4, 4 begge ganger. Funnene fra elleve er rettet og prøvd
+  (feil fil kunne få en annens tekst, lange svar ble kuttet, lange filnavn, 4K-vindu).
+  Vurdering tolv kjører.

@@ -2225,3 +2225,11 @@ smalere); lista ble klemt under en åpen fil (nå side om side); testene fanget 
 også i QEMU `call`). Står: ingen QEMU-test av at en for stor fil gir feil, av grensen for en
 app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hvert tastetrykk
 (Filer lagrer løpende). Ikke vurdert på nytt ennå.
+
+## 2026-12-23 Varde-appene, vurdering ti og elleve
+- Vurdering ti: sikkerhet/datasikkerhet 4, utseende 4, tester 4.
+- Vurdering elleve (0db8a0e): 4, 4, 4. Funn: en lesing fra en annen mappe kunne
+  lande i feil fil, lange svar mistet de første sifrene, lange filnavn brøt
+  raden, og et vindu på en 4K-skjerm fikk ikke hele bildet.
+- Rettet i a73385e, med en prøve per funn. Plantede feil fanges. `app-window`,
+  `app-files` og `call` grønne på x86-64 og ARM64. Vurdering tolv kjører.
