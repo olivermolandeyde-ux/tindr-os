@@ -3592,3 +3592,121 @@ fn the_wheel_goes_to_the_app_under_the_pointer() {
     d.wheel(at.0, at.1, -2);
     assert!(d.app_events().is_empty());
 }
+
+/// Two workspaces, Files hosted in the first, which is shown.
+fn two_spaces() -> Desktop {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Files);
+    d.open_app(AppId::Files);
+    d.new_workspace();
+    d.switch_workspace(0);
+    d.app_events();
+    d
+}
+
+#[test]
+fn nothing_typed_or_pointed_gets_behind_the_overview() {
+    let mut d = two_spaces();
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    d.toggle_overview();
+    for key in [
+        Key::Char('x'),
+        Key::Backspace,
+        Key::Tab,
+        Key::Delete,
+        Key::Up,
+    ] {
+        d.handle(key);
+        assert!(d.app_events().is_empty(), "{key:?}");
+        assert!(d.overview_open(), "{key:?}");
+    }
+    // Over where the window is, between the cards.
+    d.move_over_apps(r.x + r.w / 2, r.y + 8);
+    d.wheel(r.x + r.w / 2, r.y + 60, -1);
+    assert!(d.app_events().is_empty());
+    // Arrows choose, Enter goes there.
+    d.handle(Key::Right);
+    assert_eq!((d.current, d.overview_open()), (1, true));
+    d.handle(Key::Left);
+    d.handle(Key::Right);
+    d.handle(Key::Enter);
+    assert_eq!((d.current, d.overview_open()), (1, false));
+}
+
+#[test]
+fn the_top_bar_answers_above_the_overview_and_panels_close_it() {
+    let mut d = two_spaces();
+    d.toggle_overview();
+    let (x, y) = d.workspace_button_center(1).expect("a second button");
+    d.handle_pointer(x, y);
+    assert_eq!((d.current, d.overview_open()), (1, true));
+    let (x, y) = d.search_button_center();
+    d.handle_pointer(x, y);
+    assert!(d.search_open && !d.overview_open());
+    d.toggle_overview();
+    d.toggle_control();
+    assert!(!d.overview_open());
+}
+
+#[test]
+fn the_cards_light_up_and_the_caret_does_not_show_through() {
+    let mut d = two_spaces();
+    d.open_app(AppId::Editor);
+    let mut px = vec![0u32; 1280 * 800];
+    d.render(&mut Canvas::new(&mut px, 1280, 800).unwrap());
+    assert!(d.caret().is_some());
+    d.toggle_overview();
+    d.render(&mut Canvas::new(&mut px, 1280, 800).unwrap());
+    assert!(d.caret().is_none());
+    let card = d.overview_card(1).expect("a card");
+    let light = d.hover(card.x + 20, card.y + 20).expect("lit");
+    assert_eq!(light.rect, card);
+    assert!(d.hover(5, 790).is_none());
+    // What is drawn when the desktop is kept in layers is the same picture.
+    let wallpaper = vec![0u32; 1280 * 800];
+    let mut layers = crate::layers::Layers::default();
+    let mut shut = vec![0u32; 1280 * 800];
+    d.render_layers(
+        &mut Canvas::new(&mut shut, 1280, 800).unwrap(),
+        &wallpaper,
+        &mut layers,
+        true,
+    );
+    d.overview_open = false;
+    let mut open = vec![0u32; 1280 * 800];
+    d.render_layers(
+        &mut Canvas::new(&mut open, 1280, 800).unwrap(),
+        &wallpaper,
+        &mut layers,
+        true,
+    );
+    assert_ne!(shut, open);
+}
+
+#[test]
+fn the_wheel_is_told_from_the_corner_of_the_window_and_stops_at_panels() {
+    let mut d = two_spaces();
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    d.wheel(r.x + 41, r.y + 142, 1);
+    let events = d.app_events();
+    let [AppEvent::Wheel { x, y, dy, .. }] = events[..] else {
+        panic!("{events:?}");
+    };
+    let body = crate::hosted::body(r, 1);
+    assert_eq!((x, y, dy), (r.x + 41 - body.x, r.y + 142 - body.y, -48));
+    assert!(x < 41 && y < 142 - 30, "{x} {y}");
+    for open in [
+        Desktop::toggle_control as fn(&mut Desktop),
+        |d| {
+            d.toggle_search();
+        },
+        Desktop::toggle_backup,
+    ] {
+        let mut d = two_spaces();
+        open(&mut d);
+        d.app_events();
+        d.wheel(r.x + 41, r.y + 142, 1);
+        assert!(d.app_events().is_empty());
+    }
+}

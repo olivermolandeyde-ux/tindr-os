@@ -364,7 +364,7 @@ impl Desktop {
         if let Some(hit) = first(&mut bar.into_iter(), 9) {
             return Some(hit);
         }
-        if self.overview_open {
+        if self.overview_open && y >= panel_h(k) {
             return self.overview_hover(x, y).map(|r| (r, 14 * k));
         }
         if self.control_open {

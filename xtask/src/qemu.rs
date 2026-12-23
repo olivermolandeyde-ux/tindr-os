@@ -517,6 +517,12 @@ fn drive_files(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Resul
                     ))?;
                 }
             }
+            Act::WheelUp(notches) => {
+                for _ in 0..notches {
+                    send(r#"{"type":"btn","data":{"down":true,"button":"wheel-up"}}"#.into())?;
+                    send(r#"{"type":"btn","data":{"down":false,"button":"wheel-up"}}"#.into())?;
+                }
+            }
             Act::Stopped => {
                 stops += 1;
                 wait_exits(serial, stops)?;

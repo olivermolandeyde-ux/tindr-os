@@ -1213,14 +1213,29 @@ fn setup_device(ctl: &mut Controller, dev: &mut Device) -> Result<Option<DeviceK
             return Err("USB configuration has no configuration value");
         }
         ctl.control_transfer(dev, 0x00, 0x09, u16::from(config_value), 0, 0)?;
-        // Ask for boot reports. A device that refuses keeps its own format: for a
-        // keyboard that is the same eight bytes in practice, for a mouse we look it up.
-        let boot = ctl.control_transfer(dev, 0x21, 0x0b, 0, u16::from(interface), 0);
-        if boot.is_err()
-            && matches!(kind, HidKind::Mouse)
-            && let Ok(Some(layout)) = read_layout(ctl, dev, interface, boot_report_length)
-        {
-            kind = HidKind::Pointer(layout);
+        // A boot report of a mouse is three bytes: no wheel. So a mouse is asked what
+        // its own reports hold, and keeps them when they have a wheel in them. Keyboards,
+        // and mice without one or that cannot say, are asked for boot reports.
+        let own = match kind {
+            HidKind::Mouse => read_layout(ctl, dev, interface, boot_report_length)
+                .ok()
+                .flatten(),
+            _ => None,
+        };
+        match own.filter(|layout| layout.has_wheel()) {
+            Some(layout) => {
+                // SET_PROTOCOL 1: its own reports. One that refuses sends them anyway.
+                let _ = ctl.control_transfer(dev, 0x21, 0x0b, 1, u16::from(interface), 0);
+                kind = HidKind::Pointer(layout);
+            }
+            None => {
+                let boot = ctl.control_transfer(dev, 0x21, 0x0b, 0, u16::from(interface), 0);
+                if boot.is_err()
+                    && let Some(layout) = own
+                {
+                    kind = HidKind::Pointer(layout);
+                }
+            }
         }
         let ring = Ring::new()?;
         ctl.configure_hid_endpoint(dev, &ring, max_packet, interval)?;
@@ -1491,15 +1506,8 @@ fn serve(
                 let buttons = dma_rd8(m.data.va);
                 let dx = i16::from(dma_rd8(m.data.va + 1) as i8);
                 let dy = i16::from(dma_rd8(m.data.va + 2) as i8);
-                // A mouse with a wheel says it in a fourth byte, also in boot reports. It
-                // is cleared once read: a mouse that sends three leaves it alone.
-                let steps = dma_rd8(m.data.va + 3) as i8;
-                dma_wr8(m.data.va + 3, 0);
                 m.post(ctl)?;
                 sink.send(Input::Pointer { dx, dy, buttons });
-                if steps != 0 {
-                    sink.send(Input::Wheel { steps });
-                }
             } else if let Some(t) = tablet.as_mut().filter(|t| t.slot == slot) {
                 let mut report = [0u8; 64];
                 let report = &mut report[..usize::from(t.max_packet)];

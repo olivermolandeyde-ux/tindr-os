@@ -737,6 +737,10 @@ pub mod report {
             })
         }
 
+        pub fn has_wheel(&self) -> bool {
+            self.wheel.is_some()
+        }
+
         /// How far the wheel turned in this report: 0 when it says nothing of one.
         pub fn wheel(&self, report: &[u8]) -> i8 {
             let Some(axis) = self.wheel else {
@@ -864,6 +868,7 @@ pub mod report {
                 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0,
             ]);
             let t = Layout::parse(&bytes).expect("tablet with a wheel");
+            assert!(t.has_wheel());
             assert_eq!(t.wheel(&[0, 0, 0, 0, 0, 1]), 1);
             assert_eq!(t.wheel(&[0, 0, 0, 0, 0, 0xfe]), -2);
             assert_eq!(t.wheel(&[0, 0, 0, 0, 0]), 0, "short");

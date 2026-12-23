@@ -2835,7 +2835,7 @@ impl Desktop {
         self.keyboard = false;
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
-        if self.overview_open {
+        if self.overview_open && y >= panel_h(k) {
             self.overview_pointer(x, y);
             return true;
         }

@@ -169,7 +169,7 @@ impl Desktop {
             (0..self.notifications.len().min(3))
                 .any(|i| overlap(notification_rect(i, w, h, k), caret.rect))
         };
-        if self.caret.get().is_some_and(covered) {
+        if self.overview_open || self.caret.get().is_some_and(covered) {
             self.caret.set(None);
         }
     }

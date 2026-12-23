@@ -63,6 +63,7 @@ pub const SCENES: &[&str] = &[
     "desktop-overview",
     "desktop-overview-chosen",
     "desktop-files",
+    "desktop-files-scrolled",
     "desktop-files-reopened",
     "desktop-files-refused",
     "desktop-files-deleted",
@@ -343,6 +344,9 @@ impl Calculator {
                     let mods = zelqa_varde::Mods::default();
                     self.app.input(zelqa_varde::Input::Key(key, mods));
                 }
+                AppEvent::Wheel { x, y, dy, .. } => {
+                    self.app.input(zelqa_varde::Input::Scroll { x, y, dy });
+                }
                 AppEvent::Pointer { what, x, y, .. } => {
                     let kind = match what {
                         AppPointer::Move => zelqa_varde::PointerKind::Move,
@@ -478,8 +482,9 @@ pub fn calculator_desktop(
 const AREA: &str = "\n";
 
 /// The pictures `app-files` stops at, in the order it gets to them.
-pub const FILES_SCENES: [&str; 4] = [
+pub const FILES_SCENES: [&str; 5] = [
     "desktop-files",
+    "desktop-files-scrolled",
     "desktop-files-reopened",
     "desktop-files-refused",
     "desktop-files-deleted",
@@ -490,6 +495,8 @@ pub enum Act {
     Click((i32, i32)),
     /// Keys, by the names QEMU has for them.
     Keys(Vec<String>),
+    /// Notches of the wheel towards what is above, where the pointer is.
+    WheelUp(u32),
     /// The window was closed: the app's process has to be stopped.
     Stopped,
     See(&'static str),
@@ -533,6 +540,18 @@ impl Files {
         self.click(at)
     }
 
+    /// Turns the wheel `notches` towards what is above.
+    fn wheel_up(&mut self, notches: u32) -> Result<(), String> {
+        for _ in 0..notches {
+            self.app.desktop.wheel(self.pointer.0, self.pointer.1, 1);
+            self.app.hear()?;
+        }
+        self.app.settle();
+        self.app.picture()?;
+        self.acts.push(Act::WheelUp(notches));
+        Ok(())
+    }
+
     /// Types small letters; `<` rubs out.
     fn write(&mut self, text: &str) -> Result<(), String> {
         use zelqa_desktop::Key;
@@ -540,6 +559,7 @@ impl Files {
         for c in text.chars() {
             let (key, name) = match c {
                 '<' => (Key::Backspace, "backspace".to_string()),
+                '\n' => (Key::Enter, "ret".to_string()),
                 c => (Key::Char(c), c.to_string()),
             };
             self.app.desktop.handle(key);
@@ -613,6 +633,10 @@ pub fn files_desktop(w: i32, h: i32, until: &str) -> Result<FilesScene, String> 
     files.press("a")?;
     files.press(AREA)?;
     files.write("hei")?;
+    // More lines than the field shows, and back up to the first with two fingers.
+    files.write(&"\n".repeat(30))?;
+    files.wheel_up(12)?;
+    see!("desktop-files-scrolled");
     // What a new process finds is what is on the disk.
     files = files.reopen()?;
     files.press("dok")?;
@@ -1028,6 +1052,7 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-overview"
             | "desktop-overview-chosen"
             | "desktop-files"
+            | "desktop-files-scrolled"
             | "desktop-files-reopened"
             | "desktop-files-refused"
             | "desktop-files-deleted"

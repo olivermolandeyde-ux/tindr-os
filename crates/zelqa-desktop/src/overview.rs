@@ -6,7 +6,7 @@
 //! workspace beside, up shows them all, down puts that away.
 
 use crate::hosted::AppEvent;
-use crate::{Desktop, Key, draw_text, inside, style, text_w};
+use crate::{Desktop, Key, draw_text, inside, look, panel_h, style, text_w};
 use zelqa_design::{Palette, type_scale as ts};
 use zelqa_gfx::{Canvas, Rect};
 
@@ -31,11 +31,10 @@ impl Desktop {
 
     /// `true` when `key` was one of the desktop's own.
     pub(crate) fn shortcut_of_the_desktop(&mut self, key: Key) -> bool {
-        if self.overview_open && key == Key::Escape {
-            self.overview_open = false;
-            return true;
-        }
-        if !(self.held_alt && self.hosted.held_keys.1) {
+        let both = self.held_alt && self.hosted.held_keys.1;
+        // While all are shown the keyboard is for choosing among them: nothing gets to
+        // the windows that are behind.
+        if !self.overview_open && !both {
             return false;
         }
         match key {
@@ -47,9 +46,9 @@ impl Desktop {
                 self.switch_workspace(self.current + 1);
             }
             Key::Up if !self.overview_open => self.toggle_overview(),
-            Key::Down if self.overview_open => self.overview_open = false,
-            Key::Up | Key::Down => {}
-            _ => return false,
+            Key::Down if both => self.overview_open = false,
+            Key::Escape | Key::Enter => self.overview_open = false,
+            _ => return self.overview_open,
         }
         true
     }
@@ -115,7 +114,9 @@ impl Desktop {
             return;
         }
         let (w, h) = (c.width(), c.height());
-        c.fill_round_rect(Rect::new(0, 0, w, h), 0, p.background_bottom, 200);
+        // Below the top bar, which goes on answering.
+        let below = Rect::new(0, panel_h(k), w, h - panel_h(k));
+        c.fill_round_rect(below, 0, p.background_bottom, 215);
         let small = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
         for (i, ws) in self.workspaces.iter().enumerate() {
             let Some(card) = self.overview_card(i) else {
@@ -132,6 +133,17 @@ impl Desktop {
                 c.fill_round_rect(rim, 16 * k, p.signal, 255);
             }
             c.fill_round_rect(card, 14 * k, p.surface, 255);
+            if ws.windows.iter().all(|win| win.minimized) {
+                let at = card.x + (card.w - text_w("Tomt", small)) / 2;
+                draw_text(
+                    c,
+                    "Tomt",
+                    at,
+                    card.y + card.h / 2 + 4 * k,
+                    small,
+                    p.text_muted,
+                );
+            }
             // Its windows, as small as the card is to the screen.
             let scale = |v: i32, of: i32, to: i32| {
                 (i64::from(v) * i64::from(to) / i64::from(of.max(1))) as i32
@@ -143,12 +155,25 @@ impl Desktop {
                     scale(r.w, w, card.w),
                     scale(r.h, h, card.h),
                 );
+                // A window with its title bar, and its app's sign in the middle.
                 c.fill_round_rect(small_window, 6 * k, p.text, 46);
-                let name = win.app.title();
-                if text_w(name, small) + 8 * k <= small_window.w {
-                    let at = small_window.x + (small_window.w - text_w(name, small)) / 2;
-                    let line = small_window.y + small_window.h / 2 + 4 * k;
-                    draw_text(c, name, at, line, small, p.text);
+                let bar = (small_window.h / 10).max(4 * k);
+                let top = Rect::new(small_window.x, small_window.y, small_window.w, bar);
+                c.fill_round_rect(top, 4 * k, p.text, 50);
+                let side = (small_window.w.min(small_window.h) / 3).min(40 * k);
+                if side >= 12 * k {
+                    let sign = Rect::new(
+                        small_window.x + (small_window.w - side) / 2,
+                        small_window.y + (small_window.h - side) / 2 - 8 * k,
+                        side,
+                        side,
+                    );
+                    look::app_icon(c, p, win.app, sign, k);
+                    let name = win.app.title();
+                    if text_w(name, small) + 8 * k <= small_window.w {
+                        let at = small_window.x + (small_window.w - text_w(name, small)) / 2;
+                        draw_text(c, name, at, sign.y + sign.h + 16 * k, small, p.text);
+                    }
                 }
             }
             let label = ws.name.as_str();
