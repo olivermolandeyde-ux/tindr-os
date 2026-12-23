@@ -268,11 +268,9 @@ app Filer {
             if !melding.erTom {
                 Tekst(melding).stil(.dempet)
             }
-        }.vedStørrelse { bredde, høyde in
-            if !lastet {
-                lastet = true
-                await les()
-            }
+        }.vedStart {
+            await les()
+            lastet = true
         }
     }
 }
