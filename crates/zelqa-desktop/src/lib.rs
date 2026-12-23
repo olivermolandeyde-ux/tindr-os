@@ -2803,6 +2803,11 @@ impl Desktop {
             self.toggle_control();
             return true;
         }
+        if let Some(i) = self.notification_at(x, y) {
+            // Card 0 is the newest.
+            self.notifications.remove(self.notifications.len() - 1 - i);
+            return true;
+        }
         if self.control_open {
             self.control_pointer(x, y);
             return true;
@@ -2812,11 +2817,6 @@ impl Desktop {
         }
         if self.search_open {
             self.finder_pointer(x, y);
-            return true;
-        }
-        if let Some(i) = self.notification_at(x, y) {
-            // Card 0 is the newest.
-            self.notifications.remove(self.notifications.len() - 1 - i);
             return true;
         }
         for i in 0..self.workspaces.len() {

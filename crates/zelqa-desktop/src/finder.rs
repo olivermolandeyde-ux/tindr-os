@@ -528,7 +528,8 @@ impl Desktop {
                 }
                 Found::App(app) => {
                     look::app_icon(c, p, *app, face, k);
-                    (String::from(app.title()), "")
+                    // Said, since a file can have the same name as an app.
+                    (String::from(app.title()), "App")
                 }
                 Found::Panel(panel) => {
                     metal(c, panel.icon());

@@ -10,7 +10,7 @@ const ROW_H: i32 = 44;
 const BUTTON_H: i32 = 38;
 const GAP: i32 = 12;
 /// Widest useful page.
-const WIDTH: i32 = 560;
+const WIDTH: i32 = 480;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -350,8 +350,9 @@ impl Desktop {
         }
         let w = (WIDTH * k).min(self.viewport_w - 64 * k);
         let x = (self.viewport_w - w) / 2;
-        let y = panel_h(k) + 60 * k;
-        (Rect::new(x, y, w, page_height(rows, k)), false)
+        let h = page_height(rows, k);
+        let y = ((self.viewport_h - h) / 2).max(panel_h(k) + 20 * k);
+        (Rect::new(x, y, w, h), false)
     }
 
     /// True when a page is open in the Settings window, in place of the list.
@@ -580,8 +581,14 @@ impl Desktop {
         let face = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
         for (slot, &(label, enabled, focused)) in page.buttons.iter().enumerate() {
             let r = button_rect(at, shown.len(), page.buttons.len(), slot, k);
-            let ink = if enabled {
-                look::metal(c, p, r, 10 * k, slot == 0, k)
+            let ink = if enabled && slot == 0 {
+                // What the page is for.
+                look::shadow(c, p, r, 10 * k, (3 * k, 6 * k), 70);
+                c.fill_round_rect(r, 10 * k, p.signal, 255);
+                look::outline(c, p, r, 10 * k, 80, k);
+                p.on_signal
+            } else if enabled {
+                look::metal(c, p, r, 10 * k, false, k)
             } else {
                 c.fill_round_rect(r, 10 * k, p.slot, 60);
                 p.text_muted

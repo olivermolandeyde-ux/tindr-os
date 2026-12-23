@@ -457,7 +457,7 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     assert!(joined.contains("browser focus name=navn"));
     assert!(joined.contains("browser typed value=\"Åse\""));
     assert!(joined.contains("browser checkbox checked=true"));
-    assert!(joined.contains("browser submit text=\"Hei Åse (true)\""));
+    assert!(joined.contains("browser submit text=\"Takk, Åse! Du får nyheter.\""));
     assert!(joined.contains("browser counter text=\"Talt 2 ganger\""));
     assert!(joined.contains("browser-text id=\"tall\" text=\"Talt 2 ganger\""));
     assert!(joined.contains("browser-home frame="));
@@ -1592,7 +1592,10 @@ fn browser_form_and_javascript_run_through_real_keys() {
     );
     assert!(d.handle(Key::Tab)); // send
     assert!(d.handle(Key::Enter));
-    assert_eq!(d.browser_text("svar"), Some("Hei Åse Berg (true)"));
+    assert_eq!(
+        d.browser_text("svar"),
+        Some("Takk, Åse Berg! Du får nyheter.")
+    );
     assert!(d.handle(Key::Tab)); // teller
     assert!(d.handle(Key::Enter));
     assert!(d.handle(Key::Enter));
@@ -1601,7 +1604,7 @@ fn browser_form_and_javascript_run_through_real_keys() {
     assert!(d.browser.form.focus.is_none());
     let joined = browser_script_report().join("\n");
     assert!(joined.contains("browser typed value=\"Åse\""));
-    assert!(joined.contains("browser submit text=\"Hei Åse (true)\""));
+    assert!(joined.contains("browser submit text=\"Takk, Åse! Du får nyheter.\""));
     assert!(joined.contains("browser counter text=\"Talt 2 ganger\""));
 }
 

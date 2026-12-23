@@ -223,10 +223,11 @@ impl Desktop {
         if apart {
             self.draw_front(c, k, p);
         }
-        self.draw_notifications(c, k, p);
-        self.hide_covered_caret(w, h, k);
         self.draw_control(c, k, p);
         self.draw_page(c, k, p, false);
+        // A notification is for now: it lies over what is dimmed.
+        self.draw_notifications(c, k, p);
+        self.hide_covered_caret(w, h, k);
     }
 
     /// Everything above the wallpaper, so a caller can keep the wallpaper and

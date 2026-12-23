@@ -103,7 +103,13 @@ function tell() {
 function send() {
   var navn = document.getElementById("navn").value;
   var ok = document.getElementById("abonner").checked;
-  document.getElementById("svar").textContent = "Hei " + navn + " (" + ok + ")";
+  var svar = "Takk, " + navn + "! ";
+  if (ok) {
+    svar = svar + "Du får nyheter.";
+  } else {
+    svar = svar + "Ingen nyheter.";
+  }
+  document.getElementById("svar").textContent = svar;
 }
 </script>
 </body>"#,

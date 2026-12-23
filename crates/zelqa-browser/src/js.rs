@@ -1060,11 +1060,11 @@ mod tests {
         form.set_value("navn", "Åse");
         form.set_checked("abonner", true);
         js.run_handler("send()", &mut form).unwrap();
-        assert_eq!(form.text("svar"), Some("Hei Åse (true)"));
+        assert_eq!(form.text("svar"), Some("Takk, Åse! Du får nyheter."));
         assert_eq!(js.global("count"), Some(&Value::Num(2)));
         // The unchanged page text is readable through textContent.
         js.call("send", &[], &mut form).unwrap();
-        assert_eq!(form.text("svar"), Some("Hei Åse (true)"));
+        assert_eq!(form.text("svar"), Some("Takk, Åse! Du får nyheter."));
     }
 
     #[test]
