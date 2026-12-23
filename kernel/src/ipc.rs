@@ -56,7 +56,7 @@ const MAX_MEM_PAGES: usize = 10240;
 const MAX_SHM_MAPS: usize = 16;
 /// Small images load under the fixed test mappings; larger ones get a window
 /// of their own.
-const ELF_MAX: u64 = 16 << 20;
+const ELF_MAX: u64 = 24 << 20;
 const BIG_ELF_BASE: u64 = USER_BASE + 0x200_0000;
 const BIG_ELF_END: u64 = USER_BASE + 0x400_0000;
 const AS_VA: u64 = USER_BASE + 0x10_0000;

@@ -3,6 +3,7 @@
 //! icon in the top bar. Everything else is a row in Settings.
 
 use super::*;
+use crate::settings::THUMBS_PER_LINE;
 
 /// The switches, with their names: people should not have to guess what one turns off.
 const SWITCHES: [Row; 4] = [Row::DarkTheme, Row::Notices, Row::Motion, Row::Tiling];
@@ -80,7 +81,7 @@ pub(crate) fn search_button_rect(w: i32, k: i32) -> Rect {
 }
 
 pub(crate) fn panel_rect(w: i32, k: i32) -> Rect {
-    Rect::new(w - 380 * k, panel_h(k) + 8 * k, 368 * k, 236 * k)
+    Rect::new(w - 380 * k, panel_h(k) + 8 * k, 368 * k, 262 * k)
 }
 
 /// The face of item `index`.
@@ -88,11 +89,21 @@ pub(crate) fn item_rect(index: usize, w: i32, k: i32) -> Rect {
     let panel = panel_rect(w, k);
     let (count, column, top, fw, fh) = match item(index) {
         Item::Switch(..) => (SWITCHES.len(), index, 18, 60, 46),
-        Item::Wallpaper(i) => (PICTURES, i, 108, 58, 36),
+        // Two lines of pictures.
+        Item::Wallpaper(i) => {
+            let line = (i / THUMBS_PER_LINE) as i32;
+            (
+                THUMBS_PER_LINE,
+                i % THUMBS_PER_LINE,
+                106 + line * 40,
+                50,
+                31,
+            )
+        }
         Item::Button(..) => (
             BUTTONS.len(),
             index - SWITCHES.len() - PICTURES,
-            174,
+            200,
             44,
             44,
         ),
@@ -284,7 +295,7 @@ impl Desktop {
         let panel = panel_rect(w, k);
         look::overlay(c, p, panel, k);
         let small = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
-        for top in [96, 160] {
+        for top in [96, 186] {
             let line = Rect::new(panel.x + 16 * k, panel.y + top * k, panel.w - 32 * k, k);
             c.fill_round_rect(line, 0, p.line, 200);
         }

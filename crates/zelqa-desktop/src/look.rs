@@ -136,7 +136,7 @@ pub fn window_button(c: &mut Canvas<'_>, slot: usize, r: Rect) {
 
 /// The owner's wallpapers (`docs/third-party.md`), as shown in Settings. The
 /// first is the default.
-pub const WALLPAPERS: [(&str, &[u8]); 5] = [
+pub const WALLPAPERS: [(&str, &[u8]); 12] = [
     (
         "Gull",
         include_bytes!("../../../assets/wallpaper/zelqa-gull.jpg"),
@@ -156,6 +156,34 @@ pub const WALLPAPERS: [(&str, &[u8]); 5] = [
     (
         "Krom",
         include_bytes!("../../../assets/wallpaper/zelqa-krom.jpg"),
+    ),
+    (
+        "Natt",
+        include_bytes!("../../../assets/wallpaper/zelqa-natt.jpg"),
+    ),
+    (
+        "Dag",
+        include_bytes!("../../../assets/wallpaper/zelqa-dag.jpg"),
+    ),
+    (
+        "Reinsdyr",
+        include_bytes!("../../../assets/wallpaper/zelqa-reinsdyr.jpg"),
+    ),
+    (
+        "Rorbuer",
+        include_bytes!("../../../assets/wallpaper/zelqa-rorbuer.jpg"),
+    ),
+    (
+        "Bjørk",
+        include_bytes!("../../../assets/wallpaper/zelqa-bjork.jpg"),
+    ),
+    (
+        "Isbre",
+        include_bytes!("../../../assets/wallpaper/zelqa-isbre.jpg"),
+    ),
+    (
+        "Midnattsol",
+        include_bytes!("../../../assets/wallpaper/zelqa-midnattsol.jpg"),
     ),
 ];
 
@@ -211,7 +239,7 @@ pub fn wallpaper(c: &mut Canvas<'_>, choice: usize) {
     c.copy_from(&pixels);
 }
 
-/// Small pictures of [`WALLPAPERS`], in the same order: decoding five full
+/// Small pictures of [`WALLPAPERS`], in the same order: decoding all the full
 /// photographs to draw Settings would take far too long.
 const THUMBS: &[u8] = include_bytes!("../../../assets/wallpaper/zelqa-thumbs-112x70.rgb");
 pub(crate) const THUMB_W: usize = 112;

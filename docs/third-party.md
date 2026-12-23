@@ -158,7 +158,9 @@ with Google Gemini on 2026-12-23; not yet shown anywhere.
 
 ## Flere bilder til senere
 
-Made by the owner (Oliver) with Google Gemini on 2026-12-23; none are shown yet.
+Made by the owner (Oliver) with Google Gemini on 2026-12-23. The wallpapers 12, 13 and 15 to
+19 are copied to `assets/wallpaper/` by `assets/wallpaper/build.py` and can be chosen as the
+background; the other pictures are not shown yet.
 
 | Path | What |
 |---|---|

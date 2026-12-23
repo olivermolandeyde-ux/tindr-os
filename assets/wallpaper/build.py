@@ -13,7 +13,8 @@ from PIL import Image
 
 HERE = Path(__file__).parent
 # In the order of `look::WALLPAPERS`.
-NAMES = ["gull", "titan", "honning", "fjell", "krom"]
+NAMES = ["gull", "titan", "honning", "fjell", "krom", "natt", "dag", "reinsdyr", "rorbuer",
+         "bjork", "isbre", "midnattsol"]
 MAX_PIXELS = 4_194_304  # zelqa_jpeg::MAX_PIXELS
 
 for name in NAMES if len(sys.argv) > 1 else []:

@@ -173,10 +173,10 @@ fn control_center_switches_opens_tools_and_closes() {
     assert!(d.handle_pointer(x, y));
     let lines = d.a11y();
     for line in [
-        "control open=true focus=- items=13",
+        "control open=true focus=- items=20",
         "control-switch index=0 name=\"Mørkt tema\" on=true",
         "control-switch index=3 name=\"Side om side\" on=false",
-        "control-button index=12 name=\"Innstillinger\"",
+        "control-button index=19 name=\"Innstillinger\"",
     ] {
         assert!(lines.iter().any(|l| l == line), "missing {line}");
     }
@@ -203,7 +203,11 @@ fn control_center_switches_opens_tools_and_closes() {
     assert!(d.handle(Key::Down));
     assert_eq!(d.control_focus, Some(4));
     assert!(d.handle(Key::Down));
-    assert_eq!(d.control_focus, Some(9));
+    // The second line of pictures, then the buttons.
+    assert_eq!(d.control_focus, Some(10));
+    assert!(d.handle(Key::Down));
+    assert!(d.control_focus.is_some_and(|i| i >= 16));
+    assert!(d.handle(Key::Up));
     assert!(d.handle(Key::Up));
     assert!(d.handle(Key::Up));
     assert_eq!(d.control_focus, Some(0));
@@ -1801,7 +1805,7 @@ fn clicking_a_picture_in_settings_picks_that_wallpaper() {
     let mut d = Desktop::new();
     assert!(d.wallpaper_thumb_center(0).is_none());
     open_via_dock(&mut d, AppId::Settings);
-    for choice in [3, 1, 4, 0, 2] {
+    for choice in [3, 11, 1, 6, 4, 9, 2, 10, 5, 8, 7, 0, 2] {
         let (x, y) = d.wallpaper_thumb_center(choice).unwrap();
         assert!(d.handle_pointer(x, y));
         assert_eq!(d.wallpaper(), choice);

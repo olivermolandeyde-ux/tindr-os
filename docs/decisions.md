@@ -2493,3 +2493,12 @@ Oliver ba om det (meldt av Varde-økta 2026-12-23): `.zel` i stedet for `.tindra
 uendret (`VARDEPKG`, formatbyte 1), så bare filnavnet er byttet. Eldre beslutninger og
 journalnotater beholder det gamle navnet.
 
+
+## Program images may be 24 MiB (2026-12-23)
+
+Twelve wallpapers built into the desktop made its program 18.5 MiB, over the kernel's 16 MiB,
+and the desktop did not start. Options: (1) shrink the pictures, which the owner wants sharp
+and which would leave under 1 MiB to spare; (2) raise the limit; (3) move the pictures out of
+the program into files in the initrd and read them when chosen. We raise the limit to 24 MiB:
+the address window for large images is 32 MiB, so at least 8 MiB remains for the random slide.
+(3) is the better home for the pictures and is left as later work.
