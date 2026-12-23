@@ -2275,3 +2275,6 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
 - Oliver: filbehandleren skal ligge nærmere macOS sin i oppbygning, uten å kopiere den.
   Påbegynt.
 - Vurdering sytten (utseende, før disse endringene): 4.
+- Oliver: filbehandleren mer som macOS sin i oppbygning (d8b72ce), en annen skrift
+  (Inter, 45d1e56) og standardmapper: Nylige, Nedlastinger, Apper, Bilder, Foto. Tolket:
+  Bilder og Foto kan slettes, de andre ikke. «Nylige» er filene som er åpnet i Filer.

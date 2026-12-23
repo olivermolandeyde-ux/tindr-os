@@ -21,7 +21,8 @@ fn størrelseSomTekst(antall: Int) -> String {
 
 /// A name a file or folder can have.
 fn godtNavn(navn: String) -> Bool {
-    if navn.erTom || navn == "." || navn == ".." { return false }
+    // A name that begins with a dot is the app's own, and is not shown.
+    if navn.erTom || navn.starterMed(".") { return false }
     return !navn.inneholder("/")
 }
 
@@ -60,6 +61,45 @@ fn typeAv(post: Oppføring) -> String {
     if slutt == "png" || slutt == "jpg" { return "Bilde" }
     return "Fil"
 }
+
+fn har(tekster: [String], tekst: String) -> Bool {
+    for t in tekster {
+        if t == tekst { return true }
+    }
+    return false
+}
+
+fn navnI(linje: String) -> String {
+    let deler = linje.splitt("/")
+    return deler[deler.antall - 1]
+}
+
+fn mappenI(linje: String) -> String {
+    var deler = linje.splitt("/")
+    let _ = deler.fjernSiste()
+    if deler.erTom { return "Hjem" }
+    return "Hjem › " + deler.sammen(" › ")
+}
+
+/// The folders every home has, in the order the side bar has them.
+fn standardMapper() -> [String] {
+    return ["Nedlastinger", "Apper", "Bilder", "Foto"]
+}
+
+/// Folders of the system's own: what is in them can be changed, they cannot.
+fn erFast(navn: String) -> Bool {
+    return navn == "Nedlastinger" || navn == "Apper"
+}
+
+fn tegnFor(mappenavn: String) -> String {
+    if mappenavn == "Nedlastinger" { return "ned" }
+    if mappenavn == "Apper" { return "apper" }
+    if mappenavn == "Bilder" || mappenavn == "Foto" { return "bilde" }
+    return "mappe"
+}
+
+/// How many files are remembered as recently opened.
+const HUSK = 10
 
 /// The disk keeps names of up to this many bytes.
 const NAVN_STØRST = 47
@@ -105,6 +145,102 @@ app Filer {
     @tilstand var fram: [String] = []
     /// What the names in the list have to hold to be shown.
     @tilstand var søk = ""
+    /// The files opened here lately, as "folder/name", the newest first.
+    @tilstand var nylige: [String] = []
+    @tilstand var viserNylige = false
+
+    /// Whether what is chosen is a folder of the system's own.
+    fn låst() -> Bool {
+        return sti.erTom && valgtErMappe && erFast(valgt)
+    }
+
+    /// The first time, the home folder gets the folders every home has. What the
+    /// user removes afterwards stays removed.
+    async fn settOpp() {
+        do {
+            let rot = hjem.mappe()
+            var finnes: [String] = []
+            for post in try await rot.liste() {
+                finnes.leggTil(post.navn)
+            }
+            if har(finnes, ".oppsett") { return }
+            for navnet in standardMapper() {
+                if !har(finnes, navnet) { try await rot.nyMappe(navnet) }
+            }
+            let _ = try await rot.opprett(".oppsett")
+        } catch {
+            melding = "Kunne ikke lage standardmappene"
+        }
+    }
+
+    async fn lesNylige() {
+        do {
+            let fil = try await hjem.mappe().åpne(".nylige")
+            let tekst = try await fil.lesAlt()
+            var ut: [String] = []
+            for linje in tekst.splitt("\n") {
+                if !linje.erTom { ut.leggTil(linje) }
+            }
+            nylige = ut
+        } catch {
+            nylige = []
+        }
+    }
+
+    /// Puts a file of the shown folder first among the recent ones.
+    async fn husk(filnavn: String) {
+        var hele = sti
+        hele.leggTil(filnavn)
+        let her = hele.sammen("/")
+        var ut: [String] = [her]
+        for linje in nylige {
+            if linje != her && ut.antall < HUSK { ut.leggTil(linje) }
+        }
+        nylige = ut
+        do {
+            let fil = try await hjem.mappe().opprett(".nylige")
+            try await fil.erstatt(ut.sammen("\n"))
+        } catch {
+            melding = "Kunne ikke huske fila"
+        }
+    }
+
+    /// Shows the recent files that are still where they were.
+    async fn visNylige() {
+        glem()
+        melding = ""
+        søk = ""
+        await lesNylige()
+        var finnes: [String] = []
+        for linje in nylige {
+            var deler = linje.splitt("/")
+            let filnavn = deler[deler.antall - 1]
+            let _ = deler.fjernSiste()
+            do {
+                for post in try await mappeI(deler).liste() {
+                    if post.navn == filnavn && !post.erMappe { finnes.leggTil(linje) }
+                }
+            } catch {
+                // The folder is gone, and the file with it.
+            }
+        }
+        nylige = finnes
+        viserNylige = true
+    }
+
+    async fn åpneNylig(linje: String) {
+        var deler = linje.splitt("/")
+        let filnavn = deler[deler.antall - 1]
+        let _ = deler.fjernSiste()
+        await gå(deler.sammen("/"))
+        viserNylige = false
+        for post in poster {
+            if post.navn == filnavn {
+                await velg(post)
+                return
+            }
+        }
+    }
 
     fn mappe() -> Dir {
         return mappeI(sti)
@@ -119,11 +255,13 @@ app Filer {
     }
 
     fn hvor() -> String {
+        if viserNylige { return "Nylige" }
         if sti.erTom { return "Hjem" }
         return "Hjem › " + sti.sammen(" › ")
     }
 
     fn tittel() -> String {
+        if viserNylige { return "Nylige" }
         if sti.erTom { return "Hjem" }
         return sti[sti.antall - 1]
     }
@@ -138,7 +276,8 @@ app Filer {
     }
 
     fn antallSomTekst() -> String {
-        let antall = treff().antall
+        var antall = treff().antall
+        if viserNylige { antall = nylige.antall }
         if antall == 1 { return "1 element" }
         return "\(antall) elementer"
     }
@@ -161,7 +300,11 @@ app Filer {
     async fn les() {
         do {
             let alle = try await mappe().liste()
-            poster = alle.sortertMed { a, b in kommerFør(a, b) }
+            var synlige: [Oppføring] = []
+            for post in alle {
+                if !post.navn.starterMed(".") { synlige.leggTil(post) }
+            }
+            poster = synlige.sortertMed { a, b in kommerFør(a, b) }
             ulest = false
         } catch {
             poster = []
@@ -170,10 +313,18 @@ app Filer {
         }
         do {
             let hjemme = try await hjem.mappe().liste()
-            var mapper: [String] = []
+            var egne: [String] = []
             let sortert = hjemme.sortertMed { a, b in kommerFør(a, b) }
             for post in sortert {
-                if post.erMappe { mapper.leggTil(post.navn) }
+                if post.erMappe && !post.navn.starterMed(".") { egne.leggTil(post.navn) }
+            }
+            // The folders every home has stand first, then the user's own.
+            var mapper: [String] = []
+            for navnet in standardMapper() {
+                if har(egne, navnet) { mapper.leggTil(navnet) }
+            }
+            for navnet in egne {
+                if !har(standardMapper(), navnet) { mapper.leggTil(navnet) }
             }
             steder = mapper
         } catch {
@@ -189,6 +340,7 @@ app Filer {
             sti = til.splitt("/")
         }
         glem()
+        viserNylige = false
         søk = ""
         melding = ""
         await les()
@@ -196,7 +348,10 @@ app Filer {
 
     /// Goes somewhere new: what was gone back from is forgotten.
     async fn gå(til: String) {
-        if til == sti.sammen("/") { return }
+        if til == sti.sammen("/") {
+            viserNylige = false
+            return
+        }
         bak.leggTil(sti.sammen("/"))
         fram = []
         await vis_mappe(til)
@@ -261,12 +416,17 @@ app Filer {
             påDisk = tekst
             vises = post.navn
             viser = true
+            await husk(post.navn)
         } catch {
             if valg == nummer { melding = "Ikke en tekstfil" }
         }
     }
 
     async fn nyMappe() {
+        if viserNylige {
+            melding = "Gå til en mappe først"
+            return
+        }
         if !feilMedNavn(navn).erTom {
             melding = feilMedNavn(navn)
             return
@@ -285,6 +445,10 @@ app Filer {
     }
 
     async fn nyFil() {
+        if viserNylige {
+            melding = "Gå til en mappe først"
+            return
+        }
         if !feilMedNavn(navn).erTom {
             melding = feilMedNavn(navn)
             return
@@ -310,6 +474,10 @@ app Filer {
 
     async fn giNyttNavn() {
         if valgt.erTom || navn == valgt { return }
+        if låst() {
+            melding = "\(valgt) hører til systemet og kan ikke endres"
+            return
+        }
         if skriver {
             melding = "Lagrer ennå. Prøv igjen."
             return
@@ -331,7 +499,7 @@ app Filer {
     }
 
     async fn slett() {
-        if valgt.erTom || !sikker { return }
+        if valgt.erTom || !sikker || låst() { return }
         if skriver {
             melding = "Lagrer ennå. Prøv igjen."
             return
@@ -426,16 +594,24 @@ app Filer {
                         Tekst("Steder").stil(.dempet)
                         Rekke(avstand: .s, fordeling: .mellomrom) {
                             Ikon("hjem")
-                            if sti.erTom {
+                            if sti.erTom && !viserNylige {
                                 Knapp("Hjem") { await gå("") }.stil(.uthevet)
                             } else {
                                 Knapp("Hjem") { await gå("") }.stil(.dempet)
                             }
                         }
+                        Rekke(avstand: .s, fordeling: .mellomrom) {
+                            Ikon("klokke")
+                            if viserNylige {
+                                Knapp("Nylige") { await visNylige() }.stil(.uthevet)
+                            } else {
+                                Knapp("Nylige") { await visNylige() }.stil(.dempet)
+                            }
+                        }
                         for sted in steder {
                             Rekke(avstand: .s, fordeling: .mellomrom) {
-                                Ikon("mappe")
-                                if !sti.erTom && sti[0] == sted {
+                                Ikon(tegnFor(sted))
+                                if !viserNylige && !sti.erTom && sti[0] == sted {
                                     Knapp(sted) { await gå(sted) }.stil(.uthevet)
                                 } else {
                                     Knapp(sted) { await gå(sted) }.stil(.dempet)
@@ -459,7 +635,7 @@ app Filer {
                         Tekst(tittel()).stil(.uthevet)
                         Tekstfelt(søk, hint: "Søk") { ny in søk = ny }
                     }.minHøyde(36)
-                    if !viser {
+                    if !viser && !viserNylige {
                         Rekke(avstand: .s, fordeling: .mellomrom) {
                             Tekst(" ").maksBredde(20)
                             Tekst("Navn").stil(.dempet)
@@ -467,41 +643,60 @@ app Filer {
                             Tekst("Type").stil(.dempet).maksBredde(110)
                         }.utfylling(.s)
                     }
-                    Rekke(avstand: .s, justering: .strekk) {
+                    if viserNylige {
                         Rull {
                             Kolonne(avstand: .ingen, justering: .strekk) {
-                                if lastet && !ulest && poster.erTom {
+                                if nylige.erTom {
                                     Rekke(fordeling: .midt) {
-                                        Tekst("Mappa er tom").stil(.dempet)
-                                    }
-                                } else if !poster.erTom && treff().erTom {
-                                    Rekke(fordeling: .midt) {
-                                        Tekst("Ingen treff").stil(.dempet)
+                                        Tekst("Ingen filer er åpnet ennå").stil(.dempet)
                                     }
                                 }
-                                for post in treff() {
+                                for linje in nylige {
                                     Rekke(avstand: .s, fordeling: .mellomrom) {
-                                        if post.erMappe {
-                                            Ikon("mappe").etikett("mappe")
-                                        } else {
-                                            Ikon("fil")
-                                        }
-                                        if post.navn == valgt {
-                                            Knapp(post.navn) { await velg(post) }.stil(.uthevet)
-                                        } else {
-                                            Knapp(post.navn) { await velg(post) }.stil(.dempet)
-                                        }
-                                        // Beside a file there is room for the names only.
-                                        if !viser {
-                                            Tekst(størrelseI(post)).stil(.dempet).maksBredde(90)
-                                            Tekst(typeAv(post)).stil(.dempet).maksBredde(110)
-                                        }
+                                        Ikon("fil")
+                                        Knapp(navnI(linje)) { await åpneNylig(linje) }.stil(.dempet)
+                                        Tekst(mappenI(linje)).stil(.dempet).maksBredde(220)
                                     }
                                 }
                             }.utfylling(.s)
-                        }.maksBredde(listebredde())
-                        if viser {
-                            Tekstområde(innhold, hint: "Tom fil") { ny in await lagre(ny) }
+                        }
+                    } else {
+                        Rekke(avstand: .s, justering: .strekk) {
+                            Rull {
+                                Kolonne(avstand: .ingen, justering: .strekk) {
+                                    if lastet && !ulest && poster.erTom {
+                                        Rekke(fordeling: .midt) {
+                                            Tekst("Mappa er tom").stil(.dempet)
+                                        }
+                                    } else if !poster.erTom && treff().erTom {
+                                        Rekke(fordeling: .midt) {
+                                            Tekst("Ingen treff").stil(.dempet)
+                                        }
+                                    }
+                                    for post in treff() {
+                                        Rekke(avstand: .s, fordeling: .mellomrom) {
+                                            if post.erMappe {
+                                                Ikon("mappe").etikett("mappe")
+                                            } else {
+                                                Ikon("fil")
+                                            }
+                                            if post.navn == valgt {
+                                                Knapp(post.navn) { await velg(post) }.stil(.uthevet)
+                                            } else {
+                                                Knapp(post.navn) { await velg(post) }.stil(.dempet)
+                                            }
+                                            // Beside a file there is room for the names only.
+                                            if !viser {
+                                                Tekst(størrelseI(post)).stil(.dempet).maksBredde(90)
+                                                Tekst(typeAv(post)).stil(.dempet).maksBredde(110)
+                                            }
+                                        }
+                                    }
+                                }.utfylling(.s)
+                            }.maksBredde(listebredde())
+                            if viser {
+                                Tekstområde(innhold, hint: "Tom fil") { ny in await lagre(ny) }
+                            }
                         }
                     }
                     Rekke(fordeling: .mellomrom) {
@@ -524,7 +719,7 @@ app Filer {
                 Tekstfelt(navn, hint: "Navn") { ny in navn = ny }
                 Knapp("Ny mappe") { await nyMappe() }
                 Knapp("Ny fil") { await nyFil() }
-                if valgt.erTom {
+                if valgt.erTom || låst() {
                     Knapp("Gi nytt navn") {}.stil(.dempet)
                     Knapp("Slett") {}.stil(.dempet)
                 } else {
@@ -545,6 +740,7 @@ app Filer {
                 }
             }.minHøyde(24)
         }.vedStart {
+            await settOpp()
             await les()
             lastet = true
         }

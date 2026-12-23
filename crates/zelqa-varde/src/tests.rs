@@ -697,6 +697,8 @@ fn filer() -> Bench {
     {
         let mut m = machine.clone();
         m.make_folder("/home").unwrap();
+        // A home that has been set up: the standard folders are not made again.
+        m.write("/home/.oppsett", b"").unwrap();
         m.make_folder("/home/bilder").unwrap();
         m.write("/home/notat.txt", "blåbær\n".as_bytes()).unwrap();
         m.write("/home/aa.txt", b"x").unwrap();
@@ -1203,7 +1205,17 @@ fn what_cannot_be_done_is_said_in_words() {
     b.click("Ny fil");
     settle(&mut b);
     b.shows("Navnet er for langt");
-    assert_eq!(b.machine.0.borrow().files.len(), 3);
+    // Nothing new, the app's own files aside.
+    let files = b
+        .machine
+        .0
+        .borrow()
+        .files
+        .keys()
+        .cloned()
+        .collect::<Vec<_>>();
+    let own = files.iter().filter(|f| !f.contains("/.")).count();
+    assert_eq!(own, 3, "{files:?}");
     b.machine.0.borrow_mut().full = true;
     b.click_at(field);
     b.ctrl('a');
@@ -1534,8 +1546,8 @@ fn a_folder_and_a_file_have_their_own_signs_and_the_name_fills_the_line() {
         .collect();
     let names: Vec<&str> = icons.iter().map(|&i| b.nodes()[i].text.as_str()).collect();
     // The side bar has the home folder and the folders in it; then the list.
-    assert_eq!(names, ["hjem", "mappe", "mappe", "fil", "fil"]);
-    let icons = icons[2..].to_vec();
+    assert_eq!(names, ["hjem", "klokke", "mappe", "mappe", "fil", "fil"]);
+    let icons = icons[3..].to_vec();
     // Each sign stands before its name, and the name has the rest of the line.
     let name = b.app.layout.rects[b.find(Kind::Button, "aa.txt")];
     let sign = b.app.layout.rects[icons[1]];
@@ -1610,4 +1622,120 @@ fn one_key_writes_both_parentheses() {
         b.click(name);
     }
     assert_eq!(lines(&b), ("2×(3+(4))".into(), "14".into()));
+}
+
+/// A home nobody has used.
+fn new_home() -> Bench {
+    let machine = Machine::default();
+    machine.clone().make_folder("/home").unwrap();
+    let mut app = App::load(FILER, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(860, 560, 1);
+    app.start();
+    let mut b = Bench {
+        app,
+        machine,
+        h: 560,
+        k: 1,
+    };
+    settle(&mut b);
+    b
+}
+
+#[test]
+fn a_new_home_gets_its_folders_and_two_of_them_stay() {
+    let mut b = new_home();
+    let folders = b.machine.0.borrow().folders.clone();
+    for name in ["Nedlastinger", "Apper", "Bilder", "Foto"] {
+        assert!(folders.contains(&format!("/home/{name}")), "{folders:?}");
+    }
+    // The app's own file is not listed.
+    b.shows("4 elementer");
+    // The side bar has them in their own order, before any of the user's.
+    let field = b.centre(b.last_field());
+    b.click_at(field);
+    b.write("aaa");
+    b.click("Ny mappe");
+    settle(&mut b);
+    let names = buttons(&b);
+    assert_eq!(
+        names[..7],
+        [
+            "Hjem",
+            "Nylige",
+            "Nedlastinger",
+            "Apper",
+            "Bilder",
+            "Foto",
+            "aaa"
+        ],
+        "{names:?}"
+    );
+    for fixed in ["Nedlastinger", "Apper"] {
+        b.click(fixed);
+        settle(&mut b);
+        b.click("Slett");
+        settle(&mut b);
+        assert!(!buttons(&b).contains(&"Slett for godt".into()), "{fixed}");
+        assert!(
+            b.machine
+                .0
+                .borrow()
+                .folders
+                .contains(&format!("/home/{fixed}")),
+            "{fixed}"
+        );
+    }
+    // Pictures may go, and do not come back.
+    b.click("Bilder");
+    settle(&mut b);
+    // Chosen a second time it would be entered, so the question is asked once.
+    b.click("Slett");
+    settle(&mut b);
+    b.click("Slett for godt");
+    settle(&mut b);
+    assert!(
+        !b.machine
+            .0
+            .borrow()
+            .folders
+            .contains(&"/home/Bilder".into())
+    );
+    b.app.start();
+    settle(&mut b);
+    assert!(
+        !b.machine
+            .0
+            .borrow()
+            .folders
+            .contains(&"/home/Bilder".into())
+    );
+}
+
+#[test]
+fn a_file_opened_is_found_again_among_the_recent() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("Nylige");
+    settle(&mut b);
+    b.shows("Ingen filer er åpnet ennå");
+    b.click("Hjem");
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    b.click("Nylige");
+    settle(&mut b);
+    let names = buttons(&b);
+    let at = |n: &str| names.iter().rposition(|x| x == n).expect(n);
+    assert!(at("aa.txt") < at("notat.txt"), "{names:?}");
+    assert_eq!(kept(&b, "/home/.nylige"), "aa.txt\nnotat.txt");
+    b.click("notat.txt");
+    settle(&mut b);
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær\n");
+    // One that is gone is not offered.
+    b.machine.0.borrow_mut().files.remove("/home/aa.txt");
+    b.click("Nylige");
+    settle(&mut b);
+    assert!(!buttons(&b).contains(&"aa.txt".into()));
 }
