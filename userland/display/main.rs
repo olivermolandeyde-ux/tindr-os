@@ -12,6 +12,7 @@ extern crate alloc;
 
 use alloc::vec;
 use alloc::vec::Vec;
+use zelqa_desktop::caret::{BLINK_MS, Caret};
 use zelqa_desktop::look::wallpaper_pixels;
 use zelqa_desktop::{Desktop, Key, draw_pointer, pointer_rect};
 use zelqa_gfx::{Canvas, Format, Rect, present_regions};
@@ -100,6 +101,8 @@ struct Screen {
     behind_search: Option<Vec<u32>>,
     /// Where the pointer was last drawn.
     pointer: Option<(i32, i32)>,
+    /// The caret that was last drawn.
+    caret: Option<Caret>,
 }
 
 impl Screen {
@@ -131,33 +134,43 @@ impl Screen {
 
     /// Copies the scene into the back buffer (all of it, or only what the old
     /// pointer covered), draws the pointer and presents the changed rectangles.
-    fn show(&mut self, pointer: Option<(i32, i32)>, whole: bool) {
+    /// Puts the scene back where something was drawn on it.
+    fn uncover(&mut self, r: Rect) {
+        let width = self.width as usize;
+        let from = r.x.clamp(0, self.width as i32) as usize;
+        let to = (r.x + r.w).clamp(0, self.width as i32) as usize;
+        for row in r.y.max(0)..(r.y + r.h).min(self.height as i32) {
+            let base = row as usize * width;
+            self.back[base + from..base + to].copy_from_slice(&self.scene[base + from..base + to]);
+        }
+    }
+
+    fn show(&mut self, pointer: Option<(i32, i32)>, caret: Option<Caret>, whole: bool) {
         let (w, h) = (self.width as i32, self.height as i32);
         let mut dirty = Vec::new();
         if whole {
             changed_areas(&self.back, &self.scene, self.width, &mut dirty);
             self.back.copy_from_slice(&self.scene);
-            if let Some((x, y)) = self.pointer {
-                dirty.push(pointer_rect(w, h, x, y));
+        }
+        let old = self.pointer.map(|(x, y)| pointer_rect(w, h, x, y));
+        for r in old.into_iter().chain(self.caret.map(|c| c.rect)) {
+            if !whole {
+                self.uncover(r);
             }
-        } else if let Some((x, y)) = self.pointer {
-            let old = pointer_rect(w, h, x, y);
-            for row in old.y.max(0)..(old.y + old.h).min(h) {
-                let from = old.x.max(0) as usize;
-                let to = (old.x + old.w).min(w).max(0) as usize;
-                let base = row as usize * self.width as usize;
-                self.back[base + from..base + to]
-                    .copy_from_slice(&self.scene[base + from..base + to]);
-            }
-            dirty.push(old);
+            dirty.push(r);
         }
         let Some(mut canvas) = Canvas::new(&mut self.back, self.width, self.height) else {
             return;
         };
+        if let Some(caret) = caret {
+            caret.draw(&mut canvas);
+            dirty.push(caret.rect);
+        }
         if let Some((x, y)) = pointer {
             draw_pointer(&mut canvas, x, y);
             dirty.push(pointer_rect(w, h, x, y));
         }
+        self.caret = caret;
         self.pointer = pointer;
         present_regions(
             &canvas,
@@ -178,6 +191,9 @@ fn desktop_key(out: KeyOut) -> Option<Key> {
         KeyOut::Char(c) => Key::Char(c),
         KeyOut::Enter => Key::Enter,
         KeyOut::Backspace => Key::Backspace,
+        KeyOut::Delete => Key::Delete,
+        KeyOut::Home => Key::Home,
+        KeyOut::End => Key::End,
         KeyOut::Tab => Key::Tab,
         KeyOut::Backtab => Key::Backtab,
         KeyOut::Find => Key::Find,
@@ -190,10 +206,13 @@ fn desktop_key(out: KeyOut) -> Option<Key> {
     })
 }
 
-/// Wakes this Task when the minute on the wall clock changes.
-fn set_minute_alarm(gate: u64) {
-    if let Some(now) = clock() {
-        if alarm(gate, (60 - now % 60) * 1_000_000_000) != 0 {
+/// Wakes this Task when the minute on the wall clock changes, or before that when the caret
+/// is to blink. Without either, the machine is left to sleep.
+fn set_alarm(gate: u64, blinks: bool) {
+    let minute = clock().map(|now| (60 - now % 60) * 1_000_000_000);
+    let blink = blinks.then_some(BLINK_MS * 1_000_000);
+    if let Some(delay) = minute.into_iter().chain(blink).min() {
+        if alarm(gate, delay) != 0 {
             say("display: the clock will not move: no alarm\n");
         }
     }
@@ -228,6 +247,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         back: vec![0u32; pixels],
         behind_search: None,
         pointer: None,
+        caret: None,
     };
 
     let mut desktop = Desktop::new();
@@ -237,7 +257,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     }
     screen.render(&desktop);
     // No pointer until a pointing device says something.
-    screen.show(None, true);
+    screen.show(None, desktop.caret(), true);
 
     // What people type is for this service alone: others can only send to the Gate.
     let input = gate_create();
@@ -256,17 +276,23 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut event = [0u8; 32];
     let mut changed = false;
     let mut taken = 0;
-    set_minute_alarm(input);
+    let mut minute = clock().map(|now| now / 60);
+    // Whether the caret is in the shown half of its blinking.
+    let mut lit = true;
+    let mut rang = false;
+    set_alarm(input, desktop.caret().is_some());
     loop {
         let n = recv(input, &mut event);
         if n == 1 {
-            // A new minute: the alarm.
-            if let Some(now) = clock() {
+            // The alarm: a new minute, or time for the caret to blink.
+            if let Some(now) = clock().filter(|now| Some(now / 60) != minute) {
+                minute = Some(now / 60);
                 desktop.set_wall_seconds(now);
                 screen.behind_search = None;
                 changed = true;
             }
-            set_minute_alarm(input);
+            lit = !lit;
+            rang = true;
         }
         match (n == LEN as u64).then(|| Input::decode(&event[..LEN])).flatten() {
             Some(Input::Pointer { dx, dy, buttons }) => {
@@ -299,8 +325,14 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         taken = 0;
         if changed {
             screen.render(&desktop);
+            // Never hidden right after a key or a click.
+            lit = true;
         }
-        screen.show(shown_pointer, changed);
+        screen.show(shown_pointer, desktop.caret().filter(|_| lit), changed);
+        if changed || rang {
+            set_alarm(input, desktop.caret().is_some());
+        }
         changed = false;
+        rang = false;
     }
 }

@@ -453,7 +453,7 @@ impl Desktop {
         }
         draw_text(c, shown, tx, ty, big, p.text);
         let caret = tx + text_w(shown, big) + k;
-        c.fill_rect(Rect::new(caret, field.y + 18 * k, 2 * k, 23 * k), p.accent);
+        self.note_caret(Rect::new(caret, field.y + 17 * k, 2 * k, 25 * k), p.accent);
         let line = Rect::new(field.x + k, field.y + field.h, field.w - 2 * k, k);
         c.fill_round_rect(line, 0, p.line, 200);
 

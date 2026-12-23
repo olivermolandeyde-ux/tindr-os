@@ -213,6 +213,9 @@ pub enum Key {
     Escape,
     Char(char),
     Backspace,
+    Delete,
+    Home,
+    End,
     /// Opens the search field (Ctrl+Space, or the key with the logo).
     Find,
 }

@@ -51,7 +51,8 @@ fn intersect(r: PxRect, clip: PxRect) -> Option<PxRect> {
 }
 
 /// Paints the layout onto `c` with the page palette, translated by `origin`
-/// and clipped to `clip`, `scale` screen pixels to each CSS pixel. `image` resolves an `<img src>` to PNG bytes.
+/// and clipped to `clip`, `scale` screen pixels to each CSS pixel. `image` resolves an
+/// `<img src>` to PNG bytes. Returns where the caret belongs when a text field has focus.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_at(
     c: &mut Canvas<'_>,
@@ -61,14 +62,15 @@ pub fn paint_at(
     (origin, scale): ((i32, i32), i32),
     clip: PxRect,
     image: fn(&str) -> Option<&'static [u8]>,
-) {
+) -> Option<Rect> {
     let canvas = PxRect::new(0, 0, c.width(), c.height());
     let clip = intersect(clip, canvas).unwrap_or(PxRect::new(0, 0, 0, 0));
     if clip.w <= 0 || clip.h <= 0 {
-        return;
+        return None;
     }
     c.fill_rect(Rect::new(clip.x, clip.y, clip.w, clip.h), page);
     let k = scale.max(1);
+    let mut caret = None;
     let shift = |r: PxRect| PxRect::new(r.x * k + origin.0, r.y * k + origin.1, r.w * k, r.h * k);
     for item in &layout.paints {
         match item {
@@ -189,10 +191,12 @@ pub fn paint_at(
                 {
                     continue;
                 }
-                paint_input(c, (target, k), *kind, text, *checked, *focused, palette);
+                let at = paint_input(c, (target, k), *kind, text, *checked, *focused, palette);
+                caret = caret.or(at);
             }
         }
     }
+    caret
 }
 
 /// Convenience wrapper: paints at the origin, clipped to the canvas.
@@ -204,7 +208,9 @@ pub fn paint(
     image: fn(&str) -> Option<&'static [u8]>,
 ) {
     let clip = PxRect::new(0, 0, c.width(), c.height());
-    paint_at(c, layout, palette, page, ((0, 0), 1), clip, image);
+    if let Some(caret) = paint_at(c, layout, palette, page, ((0, 0), 1), clip, image) {
+        c.fill_rect(caret, palette.accent);
+    }
 }
 
 fn paint_png(c: &mut Canvas<'_>, img: &zelqa_png::Image, target: PxRect, clipped: PxRect) {
@@ -250,7 +256,7 @@ fn paint_input(
     checked: bool,
     focused: bool,
     palette: &Palette,
-) {
+) -> Option<Rect> {
     let r = Rect::new(rect.x, rect.y, rect.w, rect.h);
     let px = 15 * k as u32;
     let edge = if focused {
@@ -271,7 +277,7 @@ fn paint_input(
             draw_str(c, text, x, r.y + 18 * k, px, false, palette.text);
             if focused {
                 let cx = x + text_w(text, px, false) + k;
-                c.fill_rect(Rect::new(cx, r.y + 5 * k, k, r.h - 10 * k), palette.accent);
+                return Some(Rect::new(cx, r.y + 5 * k, 2 * k, r.h - 10 * k));
             }
         }
         InputKind::Checkbox => {
@@ -292,6 +298,7 @@ fn paint_input(
             draw_str(c, text, r.x + (r.w - tw) / 2, r.y + 19 * k, px, true, fg);
         }
     }
+    None
 }
 
 #[cfg(test)]

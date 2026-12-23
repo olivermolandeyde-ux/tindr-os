@@ -2341,3 +2341,22 @@ skjermen til 1024×768 så klikk traff feil; lange navn på sidene gikk utenfor 
 side» ble ikke lagret; utklippet kunne ikke styres helt med tastatur; et tastatur som ble
 trukket ut, kunne holde en tast nede for alltid; to navn på samme innboks. Glasset viser nå
 bakgrunnen tydeligere og aldri vinduene under, og nye vinduer åpnes nær midten.
+
+## D151 — Streken som viser hvor du skriver (2026-12-23)
+
+Oliver så ikke at mellomrom virket, og ikke at editoren tok imot tekst: det var ingen tydelig
+strek der man skriver. Tegningen av skrivebordet noterer nå bare hvor streken skal stå, og
+skjermtjenesten legger den oppå, som pekeren. Da kan den blinke (530 ms) uten at noe annet
+tegnes på nytt. Den er alltid synlig rett etter en tast eller et klikk, og finnes bare der det
+kan skrives: editoren, terminalen, søket og tekstfelt i Nett. Uten strek får maskinen hvile
+til neste minutt, som før.
+
+I editoren kan streken flyttes med piltaster, Home, End og klikk, og Delete virker. Klikk i et
+felt i Nett gjør også vinduet aktivt; før gikk teksten til et annet vindu.
+
+`desktop-input` krever nå at hver piksel stemmer etter skriving, at streken slukker og tennes,
+og at et mellomrom flytter den. Før fikk bildet avvike med mer enn en hel bokstav. Bevist med
+plantet feil (streken slukker aldri).
+
+Vinduer flyttet seg da de ble klikket, fordi plassen fulgte rekkefølgen. Nå har hvert vindu sin
+egen plass. Neste: dra vinduer med pekeren.

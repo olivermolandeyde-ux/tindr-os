@@ -275,14 +275,26 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
         }
         desktop.handle(event);
     }
-    let typed = Golden {
-        path: golden.path.with_file_name("desktop-typed.png"),
-        bless: false,
-        ..golden.clone()
-    };
     // QMP serves one client at a time, and a screen capture is a client too.
     drop(q);
-    wait_screen(sock, png, &typed).map_err(|e| format!("after typing: {e}"))?;
+    // Every pixel: a letter, or the caret, is less than what other pictures may differ by.
+    let see = |scene: &str, what: &str| {
+        let exact = Golden {
+            path: golden.path.with_file_name(format!("{scene}.png")),
+            max_diff_permille: 0,
+            ..golden.clone()
+        };
+        wait_screen(sock, png, &exact).map_err(|e| format!("{what}: {e}"))
+    };
+    see("desktop-typed", "after typing")?;
+    see("desktop-typed-off", "the caret does not go out")?;
+    see("desktop-typed", "the caret does not come back")?;
+    // A space has no ink: the caret is what shows that the key works.
+    let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+    tap(&mut q, "spc")?;
+    desktop.handle(Key::Space);
+    drop(q);
+    see("desktop-typed-space", "after one more space")?;
     let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
     // The key with the logo opens the search field; its first answer is Settings.
     for (key, event) in [

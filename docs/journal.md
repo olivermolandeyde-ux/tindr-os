@@ -2179,3 +2179,12 @@ klokka 12:00 var påfunnet (fjernet senere); (8) utdaterte kommentarer.
 - `input` er nå en innboks, og taster gjentar seg (D146).
 - Hele QEMU-suiten på `69de46c` ble stoppet omtrent halvveis, uten feil så langt, fordi nye
   endringer ble bygget inn i den. Den kjøres på nytt på neste commit.
+
+## 2026-12-23 — Tredje vurdering, skrifter og streken
+
+- Vurdering av `37031d6`: 5, 3, 4, 4, 3. Rettet: se D148, D149 og D150.
+- Oliver så ikke hvor teksten kom, eller at mellomrom virket. Nå er det en blinkende strek
+  (D151), og den kan flyttes med klikk og piltaster. Vinduer står stille når de klikkes.
+- `cargo xtask check` = `check: OK`; `desktop-input` PASS på begge arkitekturer.
+- Åpent: tegning bruker for lang tid på store skjermer, vinduer kan ikke dras, ingenting
+  reagerer når pekeren går over det, og full QEMU-suite på endelig kode.

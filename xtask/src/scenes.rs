@@ -50,6 +50,8 @@ pub const SCENES: &[&str] = &[
     "desktop",
     "desktop-empty",
     "desktop-typed",
+    "desktop-typed-off",
+    "desktop-typed-space",
     "desktop-wallpaper",
     "desktop-control",
     "desktop-clock-before",
@@ -213,14 +215,23 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.render(&mut c);
         }
         // What `desktop-input` must end on: the editor opened from the dock by
-        // a click, three typed letters, and the pointer where it clicked.
-        "desktop-typed" => {
+        // a click, a few typed letters, and the pointer where it clicked. Then the same
+        // while the caret is hidden, and after one more space.
+        "desktop-typed" | "desktop-typed-off" | "desktop-typed-space" => {
             let mut desktop = zelqa_desktop::Desktop::new();
             desktop.set_viewport(c.width(), c.height());
             let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Editor);
             desktop.handle_pointer(x, y);
             type_words(&mut desktop);
-            desktop.render(&mut c);
+            if name == "desktop-typed-off" {
+                zelqa_desktop::look::wallpaper(&mut c, desktop.wallpaper());
+                desktop.render_behind_search(&mut c);
+            } else {
+                if name == "desktop-typed-space" {
+                    desktop.handle(zelqa_desktop::Key::Space);
+                }
+                desktop.render(&mut c);
+            }
             zelqa_desktop::draw_pointer(&mut c, x, y);
         }
         // Where `desktop-input` goes next: Settings opened from the dock and one
@@ -457,7 +468,12 @@ fn exception_info<'a>(
 pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
     if matches!(
         name,
-        "desktop-empty" | "desktop-typed" | "desktop-wallpaper" | "desktop-search"
+        "desktop-empty"
+            | "desktop-typed"
+            | "desktop-typed-off"
+            | "desktop-typed-space"
+            | "desktop-wallpaper"
+            | "desktop-search"
     ) {
         let (w, h) = screen_size(a);
         return zelqa_desktop::clock::clock_areas(w as i32, h as i32)

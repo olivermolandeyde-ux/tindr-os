@@ -16,6 +16,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::cell::Cell;
 use zelqa_design::{Color, Palette, radius, type_scale as ts};
 use zelqa_experience::backup::{BackupError, BackupManifest};
 use zelqa_experience::permissions::AccessReport;
@@ -28,10 +29,12 @@ use zelqa_gfx::{
 pub use zelqa_ui::Key;
 use zelqa_ui::Theme;
 
+use caret::{Caret, CodeView};
 use control::Tool;
 use line_icons::LineIcon;
 use settings::{ROWS, Row, settings_row_rect};
 
+pub mod caret;
 pub mod clock;
 pub mod control;
 mod finder;
@@ -146,6 +149,9 @@ pub struct Window {
     pub app: AppId,
     pub minimized: bool,
     pub maximized: bool,
+    /// Its place on the desktop. The order of the windows says which is in front; the place
+    /// stays, so a window does not move when it is clicked.
+    place: usize,
 }
 
 /// One workspace with its windows and active window.
@@ -456,6 +462,10 @@ pub struct Desktop {
     term_lines: Vec<String>,
     term_input: String,
     editor_text: String,
+    /// The byte the editor's caret is before. Beyond the end means after the last letter.
+    editor_caret: usize,
+    /// Where the caret was in the picture drawn last.
+    caret: Cell<Option<Caret>>,
     image_index: usize,
     system_stats: Option<SystemStats>,
     monitor_samples: u32,
@@ -579,6 +589,8 @@ impl Desktop {
             term_lines: Vec::new(),
             term_input: String::new(),
             editor_text: String::new(),
+            editor_caret: usize::MAX,
+            caret: Cell::new(None),
             image_index: 0,
             system_stats: None,
             monitor_samples: 0,
@@ -647,14 +659,33 @@ impl Desktop {
         let id = self.next_id;
         self.next_id += 1;
         let ws = self.workspace_mut();
+        let taken = |place: &usize| ws.windows.iter().any(|w| w.place == *place);
+        let place = (0..).find(|place| !taken(place)).unwrap_or(0);
         ws.windows.push(Window {
             id,
             app,
             minimized: false,
             maximized: false,
+            place,
         });
         ws.active = Some(id);
         self.bring_to_front(id);
+    }
+
+    /// The windows that show, the front one last, and where they are.
+    fn window_rects(&self, (w, h): (i32, i32), k: i32) -> Vec<(&Window, Rect)> {
+        let ws = self.workspace();
+        let area = desktop_area(w, h, k);
+        let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
+        let count = visible.len();
+        let rect = |win: &Window| {
+            let place = match ws.layout {
+                LayoutMode::Floating => win.place,
+                LayoutMode::Tiling => visible.iter().filter(|w| w.place < win.place).count(),
+            };
+            window_rect(win, place, count, area, k, ws.layout)
+        };
+        visible.iter().map(|&win| (win, rect(win))).collect()
     }
 
     fn bring_to_front(&mut self, id: u32) {
@@ -935,6 +966,7 @@ impl Desktop {
             let stamp = self.clock;
             self.notes.record(stamp, "backup", &note_text);
             self.editor_text = note_text;
+            self.editor_caret = usize::MAX;
             restored_note = true;
         }
         if let Some(clip) = clip
@@ -1276,7 +1308,7 @@ impl Desktop {
                     if self.editor_text.len() + ch.len_utf8() > 512 {
                         break;
                     }
-                    self.editor_text.push(ch);
+                    self.editor_insert(ch);
                     inserted = true;
                 }
                 inserted
@@ -1367,18 +1399,11 @@ impl Desktop {
     /// Centre of a visible window's title-bar control (0 minimize,
     /// 1 maximize, 2 close). Returns `None` for minimized or missing windows.
     pub fn window_control_center(&self, id: u32, slot: usize) -> Option<(i32, i32)> {
-        let ws = self.workspace();
         let k = self.k();
-        let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
-        let idx = visible.iter().position(|w| w.id == id)?;
-        let rect = window_rect(
-            visible[idx],
-            idx,
-            visible.len(),
-            desktop_area(self.viewport_w, self.viewport_h, k),
-            k,
-            ws.layout,
-        );
+        let (_, rect) = self
+            .window_rects((self.viewport_w, self.viewport_h), k)
+            .into_iter()
+            .find(|(w, _)| w.id == id)?;
         Some(center(window_control_rect(rect, slot, k)))
     }
 
@@ -1528,7 +1553,16 @@ impl Desktop {
         self.notifications_enabled = notifications;
         self.calc_expr = calc_expr;
         self.calc_result = calc_result;
-        self.editor_text = editor;
+        if self.editor_text != editor {
+            // After what came back or went away.
+            let same = self.editor_text.chars().rev().zip(editor.chars().rev());
+            let tail: usize = same
+                .take_while(|(a, b)| a == b)
+                .map(|(a, _)| a.len_utf8())
+                .sum();
+            self.editor_caret = editor.len() - tail;
+            self.editor_text = editor;
+        }
         self.term_input = term;
         true
     }
@@ -1602,6 +1636,7 @@ impl Desktop {
         let stamp = self.clock;
         self.notes.record(stamp, "rollback", &content);
         self.editor_text = content;
+        self.editor_caret = usize::MAX;
         self.open_app(AppId::Editor);
         self.timetravel_open = false;
         self.notify("Tidsreise", &format!("Rullet tilbake til {label}"));
@@ -1669,6 +1704,82 @@ impl Desktop {
         changed
     }
 
+    /// The caret in the editor, always between two letters of the text there is now.
+    fn editor_at(&self) -> usize {
+        let mut at = self.editor_caret.min(self.editor_text.len());
+        while !self.editor_text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    }
+
+    fn editor_insert(&mut self, c: char) {
+        let at = self.editor_at();
+        self.editor_text.insert(at, c);
+        self.editor_caret = at + c.len_utf8();
+    }
+
+    /// The keys that move the caret or remove a letter beside it.
+    fn editor_move(&mut self, key: Key) -> bool {
+        let at = self.editor_at();
+        let text = &self.editor_text;
+        let before = text[..at].chars().next_back().map(|c| at - c.len_utf8());
+        let after = text[at..].chars().next().map(|c| at + c.len_utf8());
+        let to = match key {
+            Key::Left => before,
+            Key::Right => after,
+            Key::Backspace => {
+                let Some(before) = before else {
+                    return false;
+                };
+                self.editor_text.remove(before);
+                self.editor_caret = before;
+                return true;
+            }
+            Key::Delete => {
+                if after.is_none() {
+                    return false;
+                }
+                self.editor_text.remove(at);
+                self.editor_caret = at;
+                return true;
+            }
+            Key::Up | Key::Down | Key::Home | Key::End => {
+                let Some(view) = self.editor_view() else {
+                    return false;
+                };
+                let (from, to) = view.lines[view.row(at)];
+                match key {
+                    Key::Home => Some(from),
+                    // A long line goes on after the last letter that fits.
+                    Key::End => Some(to),
+                    key => view.beside(text, at, key == Key::Down),
+                }
+            }
+            _ => None,
+        };
+        if let Some(to) = to {
+            self.editor_caret = to;
+        }
+        to.is_some_and(|to| to != at)
+    }
+
+    /// How the text lies in the editor's window, when that is the active one.
+    fn editor_view(&self) -> Option<CodeView> {
+        let k = self.k();
+        let active = self.workspace().active;
+        let (_, r) = self
+            .window_rects((self.viewport_w, self.viewport_h), k)
+            .into_iter()
+            .find(|(w, _)| Some(w.id) == active && w.app == AppId::Editor)?;
+        Some(CodeView::new(
+            &self.editor_text,
+            self.editor_at(),
+            window_content(r, k),
+            k,
+        ))
+    }
+
     fn app_key_inner(&mut self, app: AppId, key: Key) -> bool {
         match app {
             AppId::Terminal => match key {
@@ -1710,17 +1821,16 @@ impl Desktop {
                 _ => false,
             },
             AppId::Editor => match key {
-                Key::Char(c) if !c.is_control() && self.editor_text.len() < 512 => {
-                    self.editor_text.push(c);
+                Key::Char(c) if !c.is_control() && self.editor_text.len() + c.len_utf8() <= 512 => {
+                    self.editor_insert(c);
                     true
                 }
-                Key::Backspace => self.editor_text.pop().is_some(),
                 Key::Enter if self.editor_text.len() < 512 => {
-                    self.editor_text.push('\n');
+                    self.editor_insert('\n');
                     true
                 }
                 Key::Escape => self.save_note_from_editor(),
-                _ => false,
+                key => self.editor_move(key),
             },
             AppId::Files => match key {
                 Key::Down => {
@@ -1926,14 +2036,11 @@ impl Desktop {
     /// Size of the page's part of the browser window, in CSS pixels.
     fn browser_view(&self) -> (i32, i32) {
         let k = self.k();
-        let ws = self.workspace();
-        let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
-        let at = visible.iter().position(|w| w.app == AppId::Browser);
-        let Some((i, win)) = at.map(|i| (i, visible[i])) else {
+        let rects = self.window_rects((self.viewport_w, self.viewport_h), k);
+        let Some(&(_, r)) = rects.iter().find(|(w, _)| w.app == AppId::Browser) else {
             return (760, 480);
         };
-        let area = desktop_area(self.viewport_w, self.viewport_h, k);
-        let r = window_content(window_rect(win, i, visible.len(), area, k, ws.layout), k);
+        let r = window_content(r, k);
         ((r.w / k).max(1), (r.h / k - BROWSER_BAR).max(1))
     }
 
@@ -2170,7 +2277,7 @@ impl Desktop {
         true
     }
 
-    fn draw_browser(&self, c: &mut Canvas<'_>, r: Rect, k: i32, p: &Palette) {
+    fn draw_browser(&self, c: &mut Canvas<'_>, (r, k): (Rect, i32), typing: bool, p: &Palette) {
         let tb_h = BROWSER_BAR * k;
         let [back, fwd] = browser_arrows(r, k);
         let can_back = self.browser.hist_pos > 0;
@@ -2213,7 +2320,7 @@ impl Desktop {
             }) if rect.w >= page_rect.w / k => *color,
             _ => p.surface_raised,
         };
-        zelqa_browser::render::paint_at(
+        let field = zelqa_browser::render::paint_at(
             c,
             &layout,
             page_palette,
@@ -2222,6 +2329,9 @@ impl Desktop {
             zelqa_browser::layout::PxRect::new(page_rect.x, page_rect.y, page_rect.w, page_rect.h),
             zelqa_browser::pages::image,
         );
+        if let Some(caret) = field.filter(|_| typing) {
+            self.note_caret(caret, page_palette.accent);
+        }
         let view = page_rect.h / k;
         if layout.height > view {
             // Where in the page this is.
@@ -2521,19 +2631,11 @@ impl Desktop {
                 return true;
             }
         }
-        let visible: Vec<(u32, Rect)> = {
-            let ws = self.workspace();
-            let vis: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
-            vis.iter()
-                .enumerate()
-                .map(|(idx, win)| {
-                    (
-                        win.id,
-                        window_rect(win, idx, vis.len(), desktop_area(w, h, k), k, ws.layout),
-                    )
-                })
-                .collect()
-        };
+        let visible: Vec<(u32, Rect)> = self
+            .window_rects((w, h), k)
+            .into_iter()
+            .map(|(win, r)| (win.id, r))
+            .collect();
         for (id, r) in visible.into_iter().rev() {
             if !inside(r, x, y) {
                 continue;
@@ -2559,6 +2661,9 @@ impl Desktop {
                 && app == AppId::Browser
                 && self.browser_pointer(id, r, x, y, k)
             {
+                // What is typed next goes where the click was.
+                self.workspace_mut().active = Some(id);
+                self.bring_to_front(id);
                 return true;
             }
             let content = window_content(r, k);
@@ -2608,6 +2713,17 @@ impl Desktop {
                 .iter()
                 .any(|w| w.id == id && !w.minimized);
             if still_open {
+                // The place in the text is found in the picture that was clicked.
+                let editor = self
+                    .workspace()
+                    .windows
+                    .iter()
+                    .any(|w| w.id == id && w.app == AppId::Editor);
+                if editor && y >= r.y + TITLE_H * k {
+                    let at = self.editor_at();
+                    let view = CodeView::new(&self.editor_text, at, content, k);
+                    self.editor_caret = view.at(&self.editor_text, x, y);
+                }
                 self.workspace_mut().active = Some(id);
                 self.bring_to_front(id);
                 return true;
@@ -2933,9 +3049,12 @@ impl Desktop {
     pub fn render_over(&self, c: &mut Canvas<'_>) {
         self.render_behind_search(c);
         self.render_search(c);
+        if let Some(caret) = self.caret() {
+            caret.draw(c);
+        }
     }
 
-    /// The search field, over what [`Self::render_behind_search`] drew.
+    /// The search field, over what [`Self::render_behind_search`] drew. Without the caret.
     pub fn render_search(&self, c: &mut Canvas<'_>) {
         let k = scale_for(c.width() as u32, c.height() as u32) as i32;
         self.draw_finder(c, k, self.theme.appearance().palette());
@@ -2948,6 +3067,7 @@ impl Desktop {
         let k = scale_for(w as u32, h as u32) as i32;
         let p = self.theme.appearance().palette();
         let panel_h = panel_h(k);
+        self.caret.set(None);
         self.draw_backdrop(c, k);
         // Top panel: glass with the chrome line under it.
         look::glass(c, p, Rect::new(0, 0, w, panel_h), 0, k);
@@ -3003,16 +3123,11 @@ impl Desktop {
         self.draw_bar_buttons(c, k, p);
         self.draw_bar_clock(c, k, p);
         // Desktop area and dock.
-        let area = desktop_area(w, h, k);
         let ws = self.workspace();
-        let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
         // A window's glass shows the wallpaper, not the windows under it: their buttons and
         // text would only be smudges behind its own.
-        let places: Vec<Rect> = visible
-            .iter()
-            .enumerate()
-            .map(|(idx, win)| window_rect(win, idx, visible.len(), area, k, ws.layout))
-            .collect();
+        let (visible, places): (Vec<&Window>, Vec<Rect>) =
+            self.window_rects((w, h), k).into_iter().unzip();
         let clear: Vec<Option<Vec<u32>>> = places
             .iter()
             .enumerate()
@@ -3058,6 +3173,7 @@ impl Desktop {
             let regular = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
             draw_text(c, &n.body, x, card.y + 39 * k, regular, p.text);
         }
+        self.hide_covered_caret(w, h, k);
         self.draw_control(c, k, p);
         self.draw_page(c, k, p, false);
     }
@@ -3104,40 +3220,43 @@ impl Desktop {
             let face = Rect::new(b.x + 4 * k, b.y + 4 * k, b.w - 8 * k, b.h - 8 * k);
             look::window_button(c, slot, face);
         }
-        self.draw_app(c, win.app, window_content(r, k), k, p);
+        // Panels and the search field take the keyboard from the window.
+        let typing = focused && !self.control_open && !self.search_open && !self.page_open();
+        self.draw_app(c, win.app, (window_content(r, k), k), typing, p);
     }
 
-    /// Text in letters of equal width, broken where the window ends, with the caret after
-    /// the last of it. When there is more than fits, the end is what shows. `ink` gives the
-    /// colour of the text that starts at a byte.
+    /// Text in letters of equal width, broken where the window ends. `at` is where the caret
+    /// is, and `ink` gives the colour of the text that starts at a byte.
     fn draw_code(
         &self,
         c: &mut Canvas<'_>,
         (r, k): (Rect, i32),
-        text: &str,
+        (text, at): (&str, usize),
         ink: impl Fn(usize) -> Color,
-        p: &Palette,
+        caret: Option<Color>,
     ) {
-        let mut face = style(ts::BODY - 1, ts::WEIGHT_REGULAR, k);
-        face.tracking = 0;
+        let view = CodeView::new(text, at, r, k);
         let mono = TextFace::new(Family::Mono, false).stack();
-        let letter = (mono.advance('m', &face)).max(1);
-        let columns = ((r.w * FP / letter) as usize).max(1);
-        let line = 21 * k;
-        let room = ((r.h - 4 * k) / line).max(1) as usize;
-        let lines = wrapped(text, columns);
-        let first = lines.len().saturating_sub(room);
-        for (i, &(from, to)) in lines[first..].iter().enumerate() {
-            let y = r.y + 16 * k + i as i32 * line;
-            c.text_with(&mono, &text[from..to], r.x * FP, y * FP, &face, ink(from));
+        let shown = view.lines.iter().enumerate().skip(view.first);
+        for (row, &(from, to)) in shown.take(view.room) {
+            let y = view.baseline(row);
+            let line = &text[from..to];
+            c.text_with(&mono, line, r.x * FP, y * FP, &view.face, ink(from));
         }
-        let &(from, to) = lines.last().unwrap_or(&(0, 0));
-        let y = r.y + 16 * k + (lines.len() - first - 1) as i32 * line;
-        let x = r.x + text[from..to].chars().count() as i32 * letter / FP;
-        c.fill_rect(Rect::new(x + k, y - 13 * k, 2 * k, 17 * k), p.accent);
+        if let Some(color) = caret {
+            self.note_caret(view.caret(text, at), color);
+        }
     }
 
-    fn draw_app(&self, c: &mut Canvas<'_>, app: AppId, r: Rect, k: i32, p: &Palette) {
+    fn draw_app(
+        &self,
+        c: &mut Canvas<'_>,
+        app: AppId,
+        (r, k): (Rect, i32),
+        typing: bool,
+        p: &Palette,
+    ) {
+        let caret = typing.then_some(p.accent);
         if r.w <= 0 || r.h <= 0 {
             return;
         }
@@ -3198,13 +3317,14 @@ impl Desktop {
                 self.draw_code(
                     c,
                     (r, k),
-                    &text,
+                    (&text, text.len()),
                     |at| if at >= typed { p.accent } else { p.text },
-                    p,
+                    caret,
                 );
             }
             AppId::Editor => {
-                self.draw_code(c, (r, k), &self.editor_text, |_| p.text, p);
+                let text = (self.editor_text.as_str(), self.editor_at());
+                self.draw_code(c, (r, k), text, |_| p.text, caret);
                 if self.editor_text.is_empty() {
                     let face = style(ts::BODY - 1, ts::WEIGHT_REGULAR, k);
                     let at = ((r.x + 12 * k) * FP, (r.y + 16 * k) * FP);
@@ -3337,7 +3457,7 @@ impl Desktop {
                 }
             }
             AppId::Settings => self.draw_settings(c, r, k, p),
-            AppId::Browser => self.draw_browser(c, r, k, p),
+            AppId::Browser => self.draw_browser(c, (r, k), typing, p),
         }
     }
 }
@@ -3382,30 +3502,6 @@ fn window_content(r: Rect, k: i32) -> Rect {
         r.w - 24 * k,
         r.h - bar_h - 20 * k,
     )
-}
-
-/// Where the lines of `text` start and end when none is longer than `columns` letters.
-/// There is always at least one, also for an empty text.
-fn wrapped(text: &str, columns: usize) -> Vec<(usize, usize)> {
-    let mut lines = Vec::new();
-    let mut from = 0;
-    let mut count = 0;
-    for (at, ch) in text.char_indices() {
-        if ch == '\n' {
-            lines.push((from, at));
-            from = at + 1;
-            count = 0;
-            continue;
-        }
-        if count == columns {
-            lines.push((from, at));
-            from = at;
-            count = 0;
-        }
-        count += 1;
-    }
-    lines.push((from, text.len()));
-    lines
 }
 
 fn overlap(a: Rect, b: Rect) -> bool {

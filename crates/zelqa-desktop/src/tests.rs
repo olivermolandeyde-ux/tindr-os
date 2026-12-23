@@ -2196,6 +2196,7 @@ fn typing_in_search_never_changes_what_is_behind_it() {
         let mut px = kept.clone();
         let mut c = Canvas::new(&mut px, w as u32, h as u32).unwrap();
         d.render_search(&mut c);
+        d.caret().unwrap().draw(&mut c);
         assert!(px == flat(&d, w, h), "{key:?}");
     }
 }
@@ -2334,7 +2335,7 @@ fn tiny_screens_do_not_hang() {
 #[test]
 fn text_wraps_at_the_window_and_keeps_every_letter() {
     let cut = |text: &str, columns| -> Vec<String> {
-        let lines = wrapped(text, columns);
+        let lines = crate::caret::wrapped(text, columns);
         lines
             .iter()
             .map(|&(a, b)| String::from(&text[a..b]))
@@ -2361,5 +2362,154 @@ fn text_wraps_at_the_window_and_keeps_every_letter() {
             let (x, y) = (i as i32 % w, i as i32 / w);
             assert!(a == b || inside(r, x, y), "{w}x{h} at {x},{y}");
         }
+    }
+}
+
+fn drawn_caret(d: &Desktop) -> Option<Rect> {
+    let mut px = vec![0u32; 1280 * 800];
+    let mut c = Canvas::new(&mut px, 1280, 800).unwrap();
+    d.render_behind_search(&mut c);
+    d.render_search(&mut c);
+    d.caret().map(|caret| caret.rect)
+}
+
+fn typing_desktop(app: AppId) -> Desktop {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    open_via_dock(&mut d, app);
+    d
+}
+
+/// Every letter moves the caret, the space bar too: that is how one sees that it works.
+#[test]
+fn the_caret_follows_every_key() {
+    for app in [AppId::Editor, AppId::Terminal] {
+        let mut d = typing_desktop(app);
+        let mut last = drawn_caret(&d).unwrap();
+        for key in [Key::Char('i'), Key::Space, Key::Char('å'), Key::Space] {
+            assert!(d.handle(key));
+            let now = drawn_caret(&d).unwrap();
+            assert!(now.x >= last.x + 6 && now.y == last.y, "{app:?} {key:?}");
+            last = now;
+        }
+        assert!(d.handle(Key::Backspace));
+        assert!(drawn_caret(&d).unwrap().x < last.x);
+    }
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    assert_eq!(drawn_caret(&d), None);
+    let _ = d.handle(Key::Find);
+    let empty = drawn_caret(&d).unwrap();
+    let _ = d.handle(Key::Char('a'));
+    let letter = drawn_caret(&d).unwrap();
+    let _ = d.handle(Key::Space);
+    let space = drawn_caret(&d).unwrap();
+    assert!(empty.x < letter.x && letter.x + 2 < space.x);
+}
+
+/// Only the place that takes what is typed has a caret.
+#[test]
+fn there_is_no_caret_where_nothing_is_typed() {
+    let mut d = typing_desktop(AppId::Editor);
+    assert!(drawn_caret(&d).is_some());
+    d.toggle_control();
+    assert_eq!(drawn_caret(&d), None);
+    d.toggle_control();
+    open_via_dock(&mut d, AppId::Files);
+    assert_eq!(drawn_caret(&d), None);
+}
+
+#[test]
+fn a_click_in_the_text_moves_the_caret_there() {
+    let mut d = typing_desktop(AppId::Editor);
+    for ch in "en to\ntre æøå fire".chars() {
+        let _ = d.handle(if ch == '\n' {
+            Key::Enter
+        } else {
+            Key::Char(ch)
+        });
+    }
+    let end = drawn_caret(&d).unwrap();
+    // Four letters to the left, past "fire".
+    let four = {
+        for _ in 0..4 {
+            assert!(d.handle(Key::Left));
+        }
+        drawn_caret(&d).unwrap()
+    };
+    assert!(d.handle(Key::End));
+    assert_eq!(drawn_caret(&d), Some(end));
+    open_via_dock(&mut d, AppId::Files);
+    open_via_dock(&mut d, AppId::Editor);
+    let _ = d.handle_pointer(four.x, four.y + 4);
+    assert_eq!(drawn_caret(&d), Some(four));
+    let _ = d.handle(Key::Char('X'));
+    assert_eq!(d.editor_text, "en to\ntre æøå Xfire");
+    // Up to the end of the shorter line, and back into the longer one.
+    assert!(d.handle(Key::Up));
+    let _ = d.handle(Key::Char('!'));
+    assert_eq!(d.editor_text, "en to!\ntre æøå Xfire");
+    assert!(d.handle(Key::Home));
+    assert!(d.handle(Key::Delete));
+    assert!(d.handle(Key::Down));
+    let _ = d.handle(Key::Char('-'));
+    assert_eq!(d.editor_text, "n to!\n-tre æøå Xfire");
+    // Below the text is after its last letter.
+    let _ = d.handle_pointer(end.x + 90, end.y + 120);
+    assert!(d.handle(Key::Backspace));
+    assert_eq!(d.editor_text, "n to!\n-tre æøå Xfir");
+    // Undo puts the caret where the letter came back.
+    assert!(d.undo());
+    let _ = d.handle(Key::Char('?'));
+    assert_eq!(d.editor_text, "n to!\n-tre æøå Xfire?");
+}
+
+/// The caret stays in the window however long the text is, also when it is moved up.
+#[test]
+fn the_caret_stays_in_view() {
+    let mut d = typing_desktop(AppId::Editor);
+    for _ in 0..60 {
+        let _ = d.handle(Key::Char('a'));
+        let _ = d.handle(Key::Enter);
+    }
+    let bottom = drawn_caret(&d).unwrap();
+    let mut top = bottom.y;
+    for _ in 0..60 {
+        assert!(d.handle(Key::Up));
+        let at = drawn_caret(&d).unwrap();
+        assert!(at.y <= bottom.y);
+        top = top.min(at.y);
+    }
+    assert!(!d.handle(Key::Up));
+    assert_eq!(drawn_caret(&d).unwrap().y, top);
+}
+
+/// A window stays where it is when it comes to the front, floating or side by side.
+#[test]
+fn windows_do_not_move_when_they_are_clicked() {
+    for layout in [LayoutMode::Floating, LayoutMode::Tiling] {
+        let mut d = typing_desktop(AppId::Files);
+        for app in [AppId::Terminal, AppId::Calculator] {
+            open_via_dock(&mut d, app);
+        }
+        d.workspace_mut().layout = layout;
+        let places = |d: &Desktop| {
+            let mut at: Vec<_> = d
+                .window_rects((1280, 800), 1)
+                .into_iter()
+                .map(|(w, r)| (w.id, r))
+                .collect();
+            at.sort_by_key(|(id, _)| *id);
+            at
+        };
+        let before = places(&d);
+        for app in [AppId::Files, AppId::Terminal, AppId::Files] {
+            open_via_dock(&mut d, app);
+            assert_eq!(places(&d), before, "{layout:?}");
+        }
+        // One that closes leaves its place to the next.
+        d.close_active();
+        open_via_dock(&mut d, AppId::Images);
+        assert_eq!(places(&d).last().map(|p| p.1), before.first().map(|p| p.1));
     }
 }

@@ -133,14 +133,8 @@ impl Desktop {
     /// The content area of the Settings window, when it is open.
     pub(crate) fn settings_content(&self) -> Option<Rect> {
         let k = self.k();
-        let ws = self.workspace();
-        let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
-        let (index, win) = visible
-            .iter()
-            .enumerate()
-            .find(|(_, w)| w.app == AppId::Settings)?;
-        let area = desktop_area(self.viewport_w, self.viewport_h, k);
-        let r = window_rect(win, index, visible.len(), area, k, ws.layout);
+        let rects = self.window_rects((self.viewport_w, self.viewport_h), k);
+        let &(_, r) = rects.iter().find(|(w, _)| w.app == AppId::Settings)?;
         Some(window_content(r, k))
     }
 
