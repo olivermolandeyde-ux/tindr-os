@@ -2749,7 +2749,12 @@ impl Desktop {
             }
             return true;
         }
-        let Some(id) = self.workspace().active else {
+        // A minimized window can be the active one, to be brought back; it hears nothing.
+        let seen = |id: &u32| {
+            let windows = &self.workspace().windows;
+            windows.iter().any(|w| w.id == *id && !w.minimized)
+        };
+        let Some(id) = self.workspace().active.filter(seen) else {
             return match key {
                 Key::Tab => self.cycle_focus(1),
                 Key::Backtab => self.cycle_focus(-1),
@@ -3930,9 +3935,18 @@ fn window_rect(
     match layout {
         LayoutMode::Tiling => {
             let gap = 10 * k;
-            let w = ((area.w - gap * (count as i32 - 1)) / count as i32).max(120 * k);
-            let x = area.x + idx as i32 * (w + gap);
-            Rect::new(x, area.y, w, area.h)
+            // Side by side while each is wide enough to use, else in rows. The last row
+            // shares the whole width between those it has.
+            let count = count.max(1) as i32;
+            // Never more than two rows: a third leaves too little height to use.
+            let fit = (area.w + gap) / (260 * k + gap);
+            let columns = fit.max((count + 1) / 2).clamp(1, count);
+            let rows = (count + columns - 1) / columns;
+            let (row, column) = (idx as i32 / columns, idx as i32 % columns);
+            let here = (count - row * columns).min(columns);
+            let w = (area.w - gap * (here - 1)) / here;
+            let h = (area.h - gap * (rows - 1)) / rows;
+            Rect::new(area.x + column * (w + gap), area.y + row * (h + gap), w, h)
         }
         LayoutMode::Floating => {
             let w = (area.w * 68 / 100).max(220 * k);

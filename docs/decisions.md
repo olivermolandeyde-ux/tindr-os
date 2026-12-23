@@ -2431,3 +2431,10 @@ skrivebordet til scenene bruker Varde-appen.
 
 Test: `zelqa-varde` (ekte `.tindrapp`), `zelqa-window`, `a_hosted_app_gets_its_window_and_what_is_done_in_it`
 og QEMU `app-window` på begge arkitekturer. Uten videresending av taster feiler `app-window`.
+
+## D157 — Flislegging i høyst to rader (2026-12-23)
+
+Runde seks viste at sju vinduer side om side gikk utenfor skjermen. Valg: (a) rulle sidelengs,
+(b) legge dem i to rader. Valgt (b): alt skal være synlig. Vinduene er minst 260 brede så lenge to
+rader holder, og siste rad deler hele bredden. Testen om smale Innstillinger bruker nå sju vinduer
+i stedet for fire, fordi fire ikke lenger gjør vinduet smalt; påstandene er de samme.

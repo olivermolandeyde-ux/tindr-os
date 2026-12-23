@@ -26,6 +26,8 @@ pub struct Layers {
     plain: Option<u64>,
     /// The desktop without any windows, while one of them is being moved.
     empty: Option<Vec<u32>>,
+    /// The caret that is part of the kept picture: that of a front window under the dock.
+    caret: Option<Caret>,
 }
 
 /// The light on what the pointer is over.
@@ -296,7 +298,13 @@ impl Desktop {
             self.draw_front(c, k, self.theme.appearance().palette());
             return Some(r);
         }
-        self.caret.set(None);
+        // Kept pixels of a window under the dock hold its text already, so the caret in
+        // it is not noted again by drawing.
+        self.caret.set(
+            layers
+                .caret
+                .filter(|_| from == Some(Stage::Shell) && !apart),
+        );
         c.copy_from(if from.is_some() {
             &layers.pixels
         } else {
@@ -308,6 +316,7 @@ impl Desktop {
                 self.draw_stages(c, from, want, &mut layers.empty);
                 from = Some(want);
                 layers.keep(want, self.stage_key(want, size, k), c, keep);
+                layers.caret = self.caret.get().filter(|_| !apart);
             }
         }
         if from != Some(Stage::BehindSearch) {

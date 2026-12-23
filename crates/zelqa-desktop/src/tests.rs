@@ -1972,9 +1972,16 @@ fn settings_pages_open_in_the_window_and_go_back() {
         assert!(d.handle_pointer(x, y));
         assert_eq!(d.theme, Theme::Light);
 
-        // Four windows side by side leave no room in Settings.
+        // Seven tiled windows leave no room in Settings.
         let mut d = Desktop::new();
-        for app in [AppId::Files, AppId::Terminal, AppId::Editor] {
+        for app in [
+            AppId::Files,
+            AppId::Terminal,
+            AppId::Editor,
+            AppId::Images,
+            AppId::Monitor,
+            AppId::Calculator,
+        ] {
             open_via_dock(&mut d, app);
         }
         d.toggle_tiling();
@@ -3222,4 +3229,79 @@ fn a_hosted_app_gets_its_window_and_what_is_done_in_it() {
     d.app_events();
     d.app_ended(AppId::Calculator);
     assert!(d.workspace().windows.is_empty());
+}
+
+#[test]
+fn keys_do_not_reach_a_minimized_window() {
+    let mut d = Desktop::new();
+    d.open_app(AppId::Editor);
+    d.handle(Key::Char('a'));
+    d.toggle_minimize_active();
+    let before = d.editor_text.clone();
+    d.handle(Key::Char('b'));
+    d.handle(Key::Enter);
+    assert_eq!(d.editor_text, before);
+}
+
+#[test]
+fn the_caret_stays_when_the_window_lies_over_the_dock() {
+    use crate::layers::Layers;
+    let (w, h) = (1280, 800);
+    let mut d = Desktop::new();
+    d.set_viewport(w, h);
+    d.open_app(AppId::Editor);
+    d.handle(Key::Char('H'));
+    let wall = vec![0x0030_3840u32; (w * h) as usize];
+    let mut px = wall.clone();
+    let mut layers = Layers::default();
+    let id = d.workspace().active.unwrap();
+    let (x, y) = d.window_control_center(id, 2).unwrap();
+    let mut draw = |d: &Desktop| {
+        let mut c = Canvas::new(&mut px, w as u32, h as u32).unwrap();
+        d.render_layers(&mut c, &wall, &mut layers, true);
+        d.caret().map(|c| c.rect)
+    };
+    assert!(draw(&d).is_some());
+    d.handle_pointer(x - 300, y);
+    d.drag(x - 300, y + 140);
+    draw(&d);
+    d.drop_window();
+    let first = draw(&d);
+    assert!(first.is_some());
+    // A second picture with nothing new is made from what was kept.
+    assert_eq!(draw(&d), first);
+    d.handle_pointer(x - 300, y + 300);
+    assert_eq!(draw(&d), first);
+}
+
+#[test]
+fn many_tiled_windows_stay_on_the_screen_without_overlapping() {
+    for (w, h) in [(1280, 800), (1920, 1080), (1024, 768)] {
+        let mut d = Desktop::new();
+        d.set_viewport(w, h);
+        for app in AppId::ALL {
+            d.open_app(app);
+        }
+        d.toggle_tiling();
+        let k = d.k();
+        let area = desktop_area(w, h, k);
+        let rects = d.window_rects((w, h), k);
+        assert_eq!(rects.len(), 8);
+        for (i, (_, a)) in rects.iter().enumerate() {
+            assert!(
+                a.x >= area.x && a.x + a.w <= area.x + area.w,
+                "{w}x{h}: {a:?}"
+            );
+            assert!(
+                a.y >= area.y && a.y + a.h <= area.y + area.h,
+                "{w}x{h}: {a:?}"
+            );
+            assert!(a.w >= 200 * k && a.h >= 150 * k, "{w}x{h}: {a:?}");
+            for (_, b) in &rects[i + 1..] {
+                let apart = a.x + a.w <= b.x || b.x + b.w <= a.x;
+                let below = a.y + a.h <= b.y || b.y + b.h <= a.y;
+                assert!(apart || below, "{w}x{h}: {a:?} and {b:?}");
+            }
+        }
+    }
 }
