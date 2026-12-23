@@ -322,8 +322,12 @@ fn terminal_commands_and_history_are_real() {
     );
     run(&mut d, "ekko hei med deg");
     assert!(d.term_lines.iter().any(|l| l == "hei med deg"));
+    // The real time, or that there is none.
     run(&mut d, "tid");
-    assert!(d.term_lines.iter().any(|l| l == "12:00"));
+    assert_eq!(d.term_lines.last().unwrap(), "maskinen har ingen klokke");
+    d.set_wall_seconds(1_794_701_565);
+    run(&mut d, "tid");
+    assert_eq!(d.term_lines.last().unwrap(), "00:12  Søndag 15. november");
     run(&mut d, "ukjent");
     assert!(d.term_lines.iter().any(|l| l == "ukjent kommando: ukjent"));
     // History recalls previous commands with Up/Down.
@@ -457,8 +461,8 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     assert!(joined.contains("browser counter text=\"Talt 2 ganger\""));
     assert!(joined.contains("browser-text id=\"tall\" text=\"Talt 2 ganger\""));
     assert!(joined.contains("browser-home frame="));
-    assert!(joined.contains("files app app=files selected=1 count=6 name=\"Bilder\""));
-    assert!(joined.contains("files notifications=1"));
+    assert!(joined.contains("files app app=files selected=0 count=3 name=\"Fjord.png\""));
+    assert!(joined.contains("files notifications=0"));
     assert!(joined.contains(
         "terminal app app=terminal lines=11 input=\"\" last=\"ukjent kommando: ukjent\""
     ));
@@ -599,7 +603,7 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     let _ = d.handle(Key::Char('-'));
     let _ = d.handle(Key::Char('2'));
     let _ = d.handle(Key::Enter);
-    assert_eq!(d.calc_result, 5);
+    assert_eq!(d.calc_result(), "5");
 }
 
 #[test]
@@ -1124,7 +1128,7 @@ fn undo_history_covers_edits_files_calculator_and_settings() {
         let _ = d.handle(Key::Char(ch));
     }
     let _ = d.handle(Key::Enter);
-    assert_eq!(d.calc_result, 3);
+    assert_eq!(d.calc_result(), "3");
     assert!(d.undo_depth() >= 7);
     open_via_dock(&mut d, AppId::Settings);
     let _ = d.handle(Key::Enter);
@@ -1177,9 +1181,12 @@ fn undo_history_covers_edits_files_calculator_and_settings() {
         let _ = c.handle(Key::Char(ch));
     }
     let _ = c.handle(Key::Enter);
-    assert_eq!(c.calc_result, 81);
+    assert_eq!(c.calc_result(), "81");
     assert!(c.undo());
-    assert_eq!((c.calc_expr.as_str(), c.calc_result), ("9*9", 0));
+    assert_eq!(
+        (c.calc_expr.as_str(), c.calc_result().as_str()),
+        ("9*9", "0")
+    );
     assert!(c.undo());
     assert_eq!(c.calc_expr, "9*");
     assert!(c.undo());
@@ -1774,13 +1781,13 @@ fn calculator_keys_can_be_clicked() {
     for key in "12*30=".chars() {
         press(&mut d, key);
     }
-    assert_eq!(d.calc_result, 360);
+    assert_eq!(d.calc_result(), "360");
     press(&mut d, 'C');
-    assert_eq!((d.calc_expr.as_str(), d.calc_result), ("", 0));
+    assert_eq!((d.calc_expr.as_str(), d.calc_result().as_str()), ("", "0"));
     for key in "987-654=".chars() {
         press(&mut d, key);
     }
-    assert_eq!(d.calc_result, 333);
+    assert_eq!(d.calc_result(), "333");
 }
 
 /// A click on a background's picture picks exactly that one, and Undo takes it back.
@@ -2320,8 +2327,8 @@ fn hover_marks_what_can_be_clicked() {
     let mut d = Desktop::new();
     d.set_viewport(1280, 800);
     let (x, y) = d.dock_button_center(AppId::Files);
-    let (r, _) = d.hover(x, y).unwrap();
-    assert!(inside(r, x, y));
+    let light = d.hover(x, y).unwrap();
+    assert!(inside(light.rect, x, y));
     assert_eq!(d.hover(700, 400), None);
     let _ = d.handle_pointer(x, y);
     let (cx, cy) = d.window_control_center(1, 2).unwrap();
@@ -2759,13 +2766,13 @@ fn notifications_go_away() {
     for name in ["a", "b", "c"] {
         d.notify(name, "");
     }
-    // The newest is the lowest: the one above it is "b".
-    let card = notification_rect(1, 1280, 800, 1);
+    // The newest is the lowest.
+    let card = notification_rect(0, 1280, 800, 1);
     let at = (card.x + 5, card.y + 5);
     assert!(d.hover(at.0, at.1).is_some());
     assert!(d.handle_pointer(at.0, at.1));
     let left: Vec<&str> = d.notifications.iter().map(|n| n.title.as_str()).collect();
-    assert_eq!(left, ["a", "c"]);
+    assert_eq!(left, ["a", "b"]);
 }
 
 /// The editor takes a real text, and says so when it is full instead of going quiet.
@@ -2872,5 +2879,255 @@ fn windows_do_not_move_when_they_are_clicked() {
         d.close_active();
         open_via_dock(&mut d, AppId::Images);
         assert_eq!(places(&d).last().map(|p| p.1), before.first().map(|p| p.1));
+    }
+}
+
+/// The sums on the calculator are worked out as at school.
+#[test]
+fn the_calculator_is_right() {
+    let mut d = typing_desktop(AppId::Calculator);
+    for (sum, answer) in [
+        ("2+3+4", "9"),
+        ("1+2*3", "7"),
+        ("(1+2)*3", "9"),
+        ("99999*99999", "9999800001"),
+        ("10/4", "2,5"),
+        ("0.1+0,2", "0,3"),
+        ("1/3", "ca. 0,333333"),
+        ("7", "7"),
+        ("5-", "Går ikke"),
+        ("1/0", "Går ikke"),
+    ] {
+        let _ = d.handle(Key::Escape);
+        for ch in sum.chars() {
+            assert!(d.handle(Key::Char(ch)), "{ch}");
+        }
+        assert_eq!(d.calc_result(), "0");
+        let _ = d.handle(Key::Enter);
+        assert_eq!(d.calc_result(), answer, "{sum}");
+    }
+    // A sign goes on with the answer, a digit starts again.
+    let _ = d.handle(Key::Escape);
+    for ch in "8/2=*3=".chars() {
+        let _ = d.handle(Key::Char(ch));
+    }
+    assert_eq!(
+        (d.calc_expr.as_str(), d.calc_result().as_str()),
+        ("4*3", "12")
+    );
+    let _ = d.handle(Key::Char('5'));
+    assert_eq!((d.calc_expr.as_str(), d.calc_result().as_str()), ("5", "0"));
+}
+
+/// Files is used with the mouse: a click chooses, one more opens, the sidebar goes there.
+#[test]
+fn files_can_be_clicked() {
+    let mut d = typing_desktop(AppId::Files);
+    let r = window_content(d.window_rects((1280, 800), 1)[0].1, 1);
+    let side = files_columns(r, 1).sidebar.unwrap();
+    let row = |i| center(files_row_rect(r, i, 1));
+    let place = |i| center(files_place_rect(r, i, side, 1));
+    let click = |d: &mut Desktop, (x, y): (i32, i32)| {
+        assert!(inside(d.hover(x, y).unwrap().rect, x, y));
+        assert!(d.handle_pointer(x, y));
+    };
+    click(&mut d, row(1));
+    assert_eq!((d.files_place, d.files_selected), (0, 1));
+    click(&mut d, row(1));
+    assert_eq!((d.files_place, d.files_selected), (3, 0));
+    click(&mut d, row(2));
+    click(&mut d, row(2));
+    assert_eq!(d.image_index, 2);
+    let front = |d: &Desktop| d.window_rects((1280, 800), 1).last().unwrap().0.app;
+    assert_eq!(front(&d), AppId::Images);
+    open_via_dock(&mut d, AppId::Files);
+    click(&mut d, place(4));
+    assert_eq!(d.file_entry(), None);
+    let _ = (d.handle(Key::Enter), d.handle(Key::Down));
+    assert!(d.handle(Key::Backspace));
+    assert_eq!((d.files_place, d.files_selected), (0, 0));
+    click(&mut d, row(3));
+    click(&mut d, row(3));
+    assert_eq!(front(&d), AppId::Editor);
+}
+
+/// However many windows are open, some of each one can be seen.
+#[test]
+fn no_window_hides_another_completely() {
+    for (w, h) in SIZES {
+        let mut d = Desktop::new();
+        d.set_viewport(w, h);
+        for app in AppId::ALL {
+            open_via_dock(&mut d, app);
+        }
+        let rects = d.window_rects((w, h), d.k());
+        for (i, &(win, r)) in rects.iter().enumerate() {
+            let seen = (r.y..r.y + r.h).step_by(3).any(|y| {
+                (r.x..r.x + r.w)
+                    .step_by(3)
+                    .any(|x| !rects[i + 1..].iter().any(|&(_, o)| inside(o, x, y)))
+            });
+            assert!(seen, "{:?} at {w}x{h}", win.app);
+        }
+    }
+}
+
+/// A window that is moved over the icon column takes the clicks there.
+#[test]
+fn a_click_does_not_go_through_a_window() {
+    let mut d = typing_desktop(AppId::Editor);
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    let _ = d.handle_pointer(r.x + 100, r.y + 10);
+    assert!(d.drag(r.x + 100 - r.x, r.y + 10));
+    d.drop_window();
+    let (x, y) = center(column_rect(1, 1));
+    assert!(inside(d.window_rects((1280, 800), 1)[0].1, x, y));
+    assert_eq!(d.hover(x, y), None);
+    let _ = d.handle_pointer(x, y);
+    assert_eq!(d.workspace().windows.len(), 1);
+}
+
+/// The light is on exactly what the click does something with, can be seen in both themes,
+/// and never falls on what lies over it.
+#[test]
+fn the_light_is_on_the_right_thing() {
+    let mut d = typing_desktop(AppId::Calculator);
+    let r = window_content(d.window_rects((1280, 800), 1)[0].1, 1);
+    for (i, key) in CALC_KEYS.into_iter().enumerate() {
+        let face = calc_key_rect(r, i, 1);
+        let (x, y) = center(face);
+        assert_eq!(d.hover(x, y).unwrap().rect, face, "{key}");
+    }
+    open_via_dock(&mut d, AppId::Settings);
+    for row in ROWS {
+        let (x, y) = d.settings_row_center(row).unwrap();
+        let light = d.hover(x, y).unwrap().rect;
+        assert_eq!(center(light).1, y, "{row:?}");
+    }
+    for theme in [Theme::Dark, Theme::Light] {
+        d.theme = theme;
+        let mut px = vec![0u32; 1280 * 800];
+        let mut c = Canvas::new(&mut px, 1280, 800).unwrap();
+        d.render(&mut c);
+        let (x, y) = d.settings_row_center(ROWS[2]).unwrap();
+        let before = c.get(x, y).unwrap() & 0xff;
+        d.hover(x, y).unwrap().draw(&mut c);
+        let after = c.get(x, y).unwrap() & 0xff;
+        assert!(before.abs_diff(after) >= 12, "{theme:?} {before} {after}");
+    }
+    // The calculator lies under Settings now: what is half covered stays dark.
+    let front = d.window_rects((1280, 800), 1).last().unwrap().1;
+    let mut lit = 0;
+    for y in (0..800).step_by(5) {
+        for x in (0..1280).step_by(5) {
+            if let Some(light) = d.hover(x, y).filter(|_| !inside(front, x, y)) {
+                assert!(!overlap(light.rect, front), "{x},{y}");
+                lit += 1;
+            }
+        }
+    }
+    assert!(lit > 0);
+}
+
+/// Side by side the windows have their places: none can be dragged out of it.
+#[test]
+fn tiled_windows_are_not_dragged() {
+    let mut d = typing_desktop(AppId::Files);
+    d.workspace_mut().layout = LayoutMode::Tiling;
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    let _ = d.handle_pointer(r.x + 100, r.y + 10);
+    assert!(!d.drag(r.x + 200, r.y + 60));
+    d.workspace_mut().layout = LayoutMode::Floating;
+    assert_eq!(d.workspace().windows[0].moved, None);
+}
+
+/// Whatever changes in a window behind the front one is drawn, and so is what comes over
+/// the windows while the search field is open.
+#[test]
+fn what_changes_behind_is_drawn_again() {
+    let (w, h) = (1280, 800);
+    let wall = look::wallpaper_pixels(0, 1280, 800);
+    type Change = (AppId, fn(&mut Desktop));
+    let changes: [Change; 9] = [
+        (AppId::Files, |d| d.files_selected = 2),
+        (AppId::Files, |d| d.files_place = 3),
+        (AppId::Terminal, |d| d.term_input.push('x')),
+        (AppId::Editor, |d| d.editor_text.push('x')),
+        (AppId::Images, |d| d.image_index = 1),
+        (AppId::Monitor, |d| d.input_events += 1),
+        (AppId::Calculator, |d| d.calc_expr.push('5')),
+        (AppId::Settings, |d| d.settings_index = 4),
+        (AppId::Browser, |d| d.browser.scroll = 40),
+    ];
+    for (i, (app, change)) in changes.into_iter().enumerate() {
+        for search in [false, true] {
+            let mut d = typing_desktop(app);
+            d.workspace_mut().layout = LayoutMode::Tiling;
+            open_via_dock(
+                &mut d,
+                if app == AppId::Files {
+                    AppId::Images
+                } else {
+                    AppId::Files
+                },
+            );
+            if search {
+                d.toggle_search();
+            }
+            let mut layers = layers::Layers::default();
+            let mut px = wall.clone();
+            let mut draw = |d: &Desktop| {
+                let mut c = Canvas::new(&mut px, w, h).unwrap();
+                d.render_layers(&mut c, &wall, &mut layers, true);
+                px.clone()
+            };
+            let before = draw(&d);
+            change(&mut d);
+            let after = draw(&d);
+            assert!(before != after, "change {i}, search {search}");
+            d.notify("Hei", "på deg");
+            assert!(after != draw(&d), "notification, search {search}");
+        }
+    }
+}
+
+/// A click in a web field puts the caret where it was, also when the text has slid.
+#[test]
+fn a_click_in_a_web_field_moves_the_caret() {
+    let mut d = typing_desktop(AppId::Browser);
+    assert!(d.browser_navigate("skjema"));
+    while d.browser_focused_is_text().is_none() {
+        assert!(d.browser_focus_next(1));
+    }
+    let id = d.browser_focused_is_text().unwrap();
+    let caret = |d: &Desktop| drawn_caret(d).unwrap();
+    for (text, back) in [("abcdefghij", 4), (&"blåbær".repeat(12), 9)] {
+        let _ = d.handle(Key::End);
+        while !d.browser.form.value(&id).is_empty() {
+            let _ = d.handle(Key::Backspace);
+        }
+        for ch in text.chars() {
+            let _ = d.handle(Key::Char(ch));
+        }
+        let end = caret(&d);
+        let width = text_w(
+            "j",
+            FontStyle {
+                size: 15,
+                weight: 400,
+                tracking: 0,
+            },
+        )
+        .max(4);
+        let _ = d.handle_pointer(end.x - back * width, end.y + 4);
+        let at = d.browser.form.caret(&id);
+        assert!(at > 0 && at < text.len(), "{at} in {text}");
+        let there = caret(&d);
+        assert!(
+            (there.x - (end.x - back * width)).abs() < 12,
+            "{there:?} {end:?}"
+        );
+        let _ = d.handle(Key::Char('X'));
+        assert_eq!(d.browser.form.value(&id).find('X'), Some(at));
     }
 }

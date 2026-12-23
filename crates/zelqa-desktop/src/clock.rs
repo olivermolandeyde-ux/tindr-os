@@ -55,7 +55,7 @@ pub fn clock_areas(w: i32, h: i32) -> [Rect; 2] {
     let k = scale_for(w as u32, h as u32) as i32;
     [
         Rect::new(w / 2 - 110 * k, 0, 220 * k, panel_h(k) - k),
-        Rect::new(w - 296 * k, panel_h(k) + 4 * k, 280 * k, 148 * k),
+        Rect::new(w - 296 * k, panel_h(k) + 4 * k, 280 * k, 158 * k),
     ]
 }
 

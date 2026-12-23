@@ -362,3 +362,18 @@ fn nothing_is_drawn_outside_the_limits() {
         }
     }
 }
+
+/// Limits inside limits only make the place smaller.
+#[test]
+fn limits_do_not_reach_outside_the_ones_around_them() {
+    let mut px = vec![0u32; 100];
+    let mut c = canvas(&mut px, 10, 10);
+    let white = Color::rgb(255, 255, 255);
+    c.within(Rect::new(2, 2, 3, 3), |c| {
+        c.within(Rect::new(0, 0, 10, 10), |c| {
+            c.fill_rect(Rect::new(0, 0, 10, 10), white)
+        });
+        c.within(Rect::new(7, 7, 2, 2), |c| c.blend(7, 7, white, 255));
+    });
+    assert_eq!(px.iter().filter(|&&p| p != 0).count(), 9);
+}

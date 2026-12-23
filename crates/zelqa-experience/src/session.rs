@@ -61,7 +61,8 @@ pub struct SessionUi {
     pub files_selected: u8,
     pub image_index: u8,
     pub calc_expr: String,
-    pub calc_result: i32,
+    /// Whether the calculator shows the answer to `calc_expr`.
+    pub calc_shown: bool,
     /// Chosen background; written last, and 0 in sessions saved before it.
     pub wallpaper: u8,
 }
@@ -76,7 +77,7 @@ impl Default for SessionUi {
             files_selected: 0,
             image_index: 0,
             calc_expr: String::new(),
-            calc_result: 0,
+            calc_shown: false,
             wallpaper: 0,
         }
     }
@@ -219,7 +220,7 @@ impl Session {
             self.ui.files_selected,
             self.ui.image_index,
             hex_encode(self.ui.calc_expr.as_bytes()),
-            self.ui.calc_result,
+            u8::from(self.ui.calc_shown),
             self.ui.wallpaper
         ));
         body.push_str(&format!(
@@ -406,10 +407,11 @@ impl Session {
         let calc_bytes =
             hex_decode(ui_parts.next().ok_or(SessionError::Format)?).ok_or(SessionError::Format)?;
         let calc_expr = String::from_utf8(calc_bytes).map_err(|_| SessionError::Format)?;
-        let calc_token = ui_parts.next().ok_or(SessionError::Format)?;
-        let calc_result = calc_token
-            .parse::<i32>()
-            .map_err(|_| SessionError::Format)?;
+        let calc_shown = match ui_parts.next().ok_or(SessionError::Format)? {
+            "0" => false,
+            "1" => true,
+            _ => return Err(SessionError::Format),
+        };
         let wallpaper = match ui_parts.next() {
             Some(token) => u8::try_from(parse_u32(token).ok_or(SessionError::Format)?)
                 .map_err(|_| SessionError::Format)?,
@@ -426,7 +428,7 @@ impl Session {
             files_selected,
             image_index,
             calc_expr,
-            calc_result,
+            calc_shown,
             wallpaper,
         };
 

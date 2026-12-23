@@ -28,9 +28,19 @@ pub struct Layers {
     empty: Option<Vec<u32>>,
 }
 
-/// The light on what the pointer is over, as [`Desktop::hover`] gives it.
-pub fn draw_light(c: &mut Canvas<'_>, (r, radius): (Rect, i32)) {
-    c.fill_round_rect(r, radius, Color::rgb(255, 255, 255), 34);
+/// The light on what the pointer is over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Light {
+    pub rect: Rect,
+    radius: i32,
+    color: Color,
+    alpha: u8,
+}
+
+impl Light {
+    pub fn draw(&self, c: &mut Canvas<'_>) {
+        c.fill_round_rect(self.rect, self.radius, self.color, self.alpha);
+    }
 }
 
 /// FNV-1a over text, so whatever has a `Debug` form can be part of a key.
@@ -74,7 +84,7 @@ impl Desktop {
     /// Everything that shows inside the window of `app`.
     fn content_key(&self, app: AppId) -> u64 {
         match app {
-            AppId::Files => Key::of(self.files_selected),
+            AppId::Files => Key::of((self.files_place, self.files_selected)),
             AppId::Terminal => Key::of((&self.term_lines, &self.term_input)),
             AppId::Editor => Key::of((&self.editor_text, self.editor_at(), self.editor_first)),
             AppId::Images => Key::of(self.image_index),
@@ -85,7 +95,7 @@ impl Desktop {
                 self.input_events,
                 self.notifications.len(),
             )),
-            AppId::Calculator => Key::of((&self.calc_expr, self.calc_result)),
+            AppId::Calculator => Key::of((&self.calc_expr, self.calc_shown)),
             AppId::Settings => {
                 let on = ROWS.map(|row| self.switch_on(row));
                 Key::of((
@@ -308,7 +318,22 @@ impl Desktop {
 
     /// What the pointer is over that answers a click, and how round it is. Whoever shows the
     /// picture lights it up.
-    pub fn hover(&self, x: i32, y: i32) -> Option<(Rect, i32)> {
+    pub fn hover(&self, x: i32, y: i32) -> Option<Light> {
+        let (rect, radius) = self.hover_place(x, y)?;
+        // White cannot be seen on what is nearly white already.
+        let (color, alpha) = match self.theme {
+            Theme::Dark => (Color::rgb(255, 255, 255), 34),
+            Theme::Light => (Color::rgb(16, 24, 32), 30),
+        };
+        Some(Light {
+            rect,
+            radius,
+            color,
+            alpha,
+        })
+    }
+
+    fn hover_place(&self, x: i32, y: i32) -> Option<(Rect, i32)> {
         let (w, h, k) = (self.viewport_w, self.viewport_h, self.k());
         if self.dragging.is_some() {
             return None;
@@ -353,15 +378,23 @@ impl Desktop {
         ) {
             return Some(hit);
         }
+        // What lies over a window: light on something half covered would fall on the cover.
+        let mut over = vec![dock_rect(w, h, k)];
+        over.extend((0..self.notifications.len().min(3)).map(|i| notification_rect(i, w, h, k)));
+        let bare = |hit: Option<(Rect, i32)>, over: &[Rect]| {
+            hit.filter(|(r, _)| !over.iter().any(|&o| overlap(o, *r)))
+        };
         for (win, r) in self.window_rects((w, h), k).into_iter().rev() {
             if !inside(r, x, y) {
+                over.push(r);
                 continue;
             }
             if y < r.y + TITLE_H * k {
-                return first(&mut (0..3).map(|slot| window_control_rect(r, slot, k)), 11);
+                let hit = first(&mut (0..3).map(|slot| window_control_rect(r, slot, k)), 11);
+                return bare(hit, &over);
             }
             let content = window_content(r, k);
-            return match win.app {
+            let hit = match win.app {
                 AppId::Calculator => first(
                     &mut (0..CALC_KEYS.len()).map(|i| calc_key_rect(content, i, k)),
                     10,
@@ -373,10 +406,20 @@ impl Desktop {
                     }),
                     9,
                 ),
+                AppId::Files if inside(content, x, y) => {
+                    let side = files_columns(content, k).sidebar;
+                    let places = (0..PLACES.len())
+                        .filter_map(|i| side.map(|side| files_place_rect(content, i, side, k)));
+                    let rows = files_in(self.files_place).len();
+                    let rows = (0..rows).map(|i| files_row_rect(content, i, k));
+                    first(&mut places.chain(rows), 8)
+                }
                 _ => None,
             };
+            return bare(hit, &over);
         }
-        first(&mut (0..COLUMN.len()).map(|i| column_rect(i, k)), 11)
+        let hit = first(&mut (0..COLUMN.len()).map(|i| column_rect(i, k)), 11);
+        bare(hit, &over)
     }
 
     /// The pointer moved with the button down. `true` when a window moved with it.

@@ -2379,3 +2379,18 @@ egen plass. Neste: dra vinduer med pekeren.
   i Filer. De som ikke har en app ennå, ligger i `assets/icons/apps/`.
 - `call` hang på begge arkitekturer: prøven for to navn på samme innboks tok låsen to ganger i
   én setning. Feilen var i prøven, ikke i kjernen. Funnet av hele QEMU-suiten.
+
+## D153 — Femte vurdering (2026-12-23)
+
+Vurderingen av `07cf8d0` ga 5 på skriving og 4 på resten. Rettet, med prøver:
+
+- Kalkulatoren regnet feil med mer enn to tall. Den bruker nå samme utregning som søket, med
+  brøk, desimaler og parenteser. Økta lagrer bare om svaret vises, ikke svaret.
+- `tid` i terminalen skrev alltid 12:00. Den viser nå klokka, eller at maskinen ikke har noen.
+- Filer kan brukes med mus: klikk velger, ett klikk til åpner, og sidefeltet virker.
+- Klikk gikk gjennom et vindu som lå over ikonene. Lyset under pekeren falt på vinduer foran, og
+  syntes ikke i lyst tema. Mange åpne vinduer skjulte hverandre helt.
+- I Nett følger knapper fargene på siden, ord står ved siden av avkryssingen, og klikk i et felt
+  flytter streken.
+- Prøvene stopper nå om vår egen tekst har tegn skriften mangler, og fanger ni plantede feil,
+  sju av dem fra vurderingen.

@@ -195,16 +195,20 @@ pub(crate) fn answer(text: &str) -> Option<String> {
     {
         return None;
     }
+    let has_op = text
+        .trim_start_matches([' ', '-'])
+        .contains(['+', '-', '*', '/', '%']);
+    has_op.then(|| calculate(text))?
+}
+
+/// What `text` comes to, if it is a sum that can be worked out or just a number.
+pub(crate) fn calculate(text: &str) -> Option<String> {
     let mut sum = Sum {
         text: text.as_bytes(),
         at: 0,
     };
     let value = sum.chain(false, 0)?;
-    let done = sum.peek().is_none();
-    let has_op = text
-        .trim_start_matches([' ', '-'])
-        .contains(['+', '-', '*', '/', '%']);
-    (done && has_op).then(|| value.text())
+    sum.peek().is_none().then(|| value.text())
 }
 
 /// Where the field is from the top: a good fifth down, a little above the middle.
@@ -362,7 +366,9 @@ impl Desktop {
             }
             Some(Found::Answer(text)) => {
                 self.close_overlays();
-                self.clipboard.copy(&text);
+                // The number alone can be pasted where numbers are taken.
+                let text = text.trim_start_matches("ca. ");
+                self.clipboard.copy(text);
                 self.notify("Søk", &format!("Kopierte {text}"));
             }
         }

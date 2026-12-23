@@ -134,7 +134,7 @@ fn move_window(desktop: &mut zelqa_desktop::Desktop) -> Result<(i32, i32), Strin
 /// The pointer, and the light on what it is over.
 fn pointed_at(c: &mut Canvas<'_>, desktop: &zelqa_desktop::Desktop, (x, y): (i32, i32)) {
     if let Some(light) = desktop.hover(x, y) {
-        zelqa_desktop::layers::draw_light(c, light);
+        light.draw(c);
     }
     zelqa_desktop::draw_pointer(c, x, y);
 }

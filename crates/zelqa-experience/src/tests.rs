@@ -127,7 +127,7 @@ fn session_roundtrips_and_validates() {
         files_selected: 3,
         image_index: 1,
         calc_expr: String::from("12+30"),
-        calc_result: 42,
+        calc_shown: true,
         wallpaper: 3,
     };
     session.notes = vec![

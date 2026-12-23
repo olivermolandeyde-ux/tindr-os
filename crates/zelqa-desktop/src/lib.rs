@@ -64,7 +64,7 @@ impl AppId {
     fn content_height(self) -> i32 {
         match self {
             AppId::Settings => settings::LIST_H,
-            AppId::Calculator => 240,
+            AppId::Calculator => 280,
             _ => 120,
         }
     }
@@ -252,6 +252,21 @@ const IMAGE_PNGS: [&[u8]; 3] = [
     include_bytes!("../../../assets/png/zelqa-fjord.png"),
     include_bytes!("../../../assets/png/zelqa-fjell.png"),
     include_bytes!("../../../assets/png/zelqa-skog.png"),
+];
+/// The folder Bilder: what the picture viewer shows.
+const PICTURES: [FileEntry; 3] = [
+    FileEntry {
+        name: "Fjord.png",
+        kind: "bilde",
+    },
+    FileEntry {
+        name: "Fjell.png",
+        kind: "bilde",
+    },
+    FileEntry {
+        name: "Skog.png",
+        kind: "bilde",
+    },
 ];
 /// Viewport used by pointer hit-testing until a caller sets a different size.
 pub const DEFAULT_VIEWPORT_W: i32 = 1024;
@@ -486,6 +501,8 @@ pub struct Desktop {
     pub notifications: Vec<Notification>,
     animations: bool,
     notifications_enabled: bool,
+    /// Index into [`PLACES`]: the folder that Files shows.
+    files_place: usize,
     files_selected: usize,
     term_lines: Vec<String>,
     term_input: String,
@@ -505,7 +522,8 @@ pub struct Desktop {
     monitor_samples: u32,
     monitor_paused: bool,
     calc_expr: String,
-    calc_result: i32,
+    /// Whether the answer to `calc_expr` is shown.
+    calc_shown: bool,
     settings_index: usize,
     /// Index into [`look::WALLPAPERS`].
     wallpaper: usize,
@@ -515,50 +533,6 @@ pub struct Desktop {
     viewport_h: i32,
     input_events: u32,
     browser: BrowserState,
-}
-
-fn parse_i32(s: &str) -> Option<i32> {
-    let t = s.trim();
-    if t.is_empty() {
-        return None;
-    }
-    let (neg, digits) = match t.as_bytes()[0] {
-        b'-' => (true, &t[1..]),
-        b'+' => (false, &t[1..]),
-        _ => (false, t),
-    };
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let mut v: i32 = 0;
-    for b in digits.bytes() {
-        v = v.checked_mul(10)?.checked_add(i32::from(b - b'0'))?;
-    }
-    Some(if neg { -v } else { v })
-}
-
-fn eval_calc(expr: &str) -> Option<i32> {
-    let s = expr.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let bytes = s.as_bytes();
-    let mut op: Option<(usize, u8)> = None;
-    for (i, &b) in bytes.iter().enumerate() {
-        if i > 0 && matches!(b, b'+' | b'-' | b'*') {
-            op = Some((i, b));
-            break;
-        }
-    }
-    let (i, b) = op?;
-    let a = parse_i32(&s[..i])?;
-    let c = parse_i32(&s[i + 1..])?;
-    match b {
-        b'+' => a.checked_add(c),
-        b'-' => a.checked_sub(c),
-        b'*' => a.checked_mul(c),
-        _ => None,
-    }
 }
 
 impl Default for Desktop {
@@ -619,6 +593,7 @@ impl Desktop {
             notifications: Vec::new(),
             animations: true,
             notifications_enabled: true,
+            files_place: 0,
             files_selected: 0,
             term_lines: Vec::new(),
             term_input: String::new(),
@@ -633,7 +608,7 @@ impl Desktop {
             monitor_samples: 0,
             monitor_paused: false,
             calc_expr: String::new(),
-            calc_result: 0,
+            calc_shown: false,
             settings_index: 0,
             wallpaper: 0,
             term_history: Vec::new(),
@@ -764,16 +739,19 @@ impl Desktop {
             ws.active = None;
             return false;
         }
-        let cur = ws
-            .active
-            .and_then(|a| ws.windows.iter().position(|w| w.id == a));
+        // As they were opened: the order they lie in changes with every step.
+        let mut order: Vec<u32> = ws.windows.iter().map(|w| w.id).collect();
+        order.sort_unstable();
+        let cur = ws.active.and_then(|a| order.iter().position(|&id| id == a));
         let next = match cur {
             Some(cur) => (cur as i32 + dir).rem_euclid(ws.windows.len() as i32) as usize,
             None if dir >= 0 => 0,
             None => ws.windows.len() - 1,
         };
-        let id = ws.windows[next].id;
-        ws.windows[next].minimized = false;
+        let id = order[next];
+        if let Some(win) = ws.windows.iter_mut().find(|w| w.id == id) {
+            win.minimized = false;
+        }
         ws.active = Some(id);
         self.bring_to_front(id);
         true
@@ -1124,7 +1102,7 @@ impl Desktop {
                 files_selected: self.files_selected as u8,
                 image_index: self.image_index as u8,
                 calc_expr: self.calc_expr.clone(),
-                calc_result: self.calc_result,
+                calc_shown: self.calc_shown,
                 wallpaper: self.wallpaper as u8,
             },
             notes: self.notes.snapshot(),
@@ -1197,7 +1175,7 @@ impl Desktop {
         d.files_selected = usize::from(session.ui.files_selected) % FILES.len();
         d.image_index = usize::from(session.ui.image_index) % IMAGE_NAMES.len();
         d.calc_expr = session.ui.calc_expr.clone();
-        d.calc_result = session.ui.calc_result;
+        d.calc_shown = session.ui.calc_shown;
         if !session.notes.is_empty() {
             if !d.notes.restore(&session.notes) {
                 return None;
@@ -1302,7 +1280,9 @@ impl Desktop {
             AppId::Editor => self.editor_text.clone(),
             AppId::Terminal => self.term_input.clone(),
             AppId::Calculator => self.calc_expr.clone(),
-            AppId::Files => String::from(FILES[self.files_selected].name),
+            AppId::Files => self
+                .file_entry()
+                .map_or_else(String::new, |f| String::from(f.name)),
             AppId::Images => String::from(IMAGE_NAMES[self.image_index]),
             _ => String::new(),
         };
@@ -1375,9 +1355,8 @@ impl Desktop {
                     if self.calc_expr.len() >= 32 {
                         break;
                     }
-                    if matches!(ch, '0'..='9' | '+' | '-' | '*') {
-                        self.calc_expr.push(ch);
-                        inserted = true;
+                    if is_calc_key(ch) {
+                        inserted |= self.calc_type(ch);
                     }
                 }
                 inserted
@@ -1543,7 +1522,7 @@ impl Desktop {
             u8::from(self.animations),
             u8::from(self.notifications_enabled),
             zelqa_experience::hex_encode(self.calc_expr.as_bytes()),
-            self.calc_result,
+            u8::from(self.calc_shown),
             zelqa_experience::hex_encode(self.editor_text.as_bytes()),
             zelqa_experience::hex_encode(self.term_input.as_bytes()),
             self.wallpaper
@@ -1587,8 +1566,10 @@ impl Desktop {
         else {
             return false;
         };
-        let Ok(calc_result) = parts[7].parse::<i32>() else {
-            return false;
+        let calc_shown = match parts[7] {
+            "0" => false,
+            "1" => true,
+            _ => return false,
         };
         let Some(editor) =
             zelqa_experience::hex_decode(parts[8]).and_then(|bytes| String::from_utf8(bytes).ok())
@@ -1607,6 +1588,9 @@ impl Desktop {
             return false;
         }
         self.wallpaper = wallpaper;
+        if self.files_selected != files {
+            self.files_place = 0;
+        }
         self.files_selected = files;
         self.settings_index = settings;
         self.image_index = image;
@@ -1614,7 +1598,7 @@ impl Desktop {
         self.animations = animations;
         self.notifications_enabled = notifications;
         self.calc_expr = calc_expr;
-        self.calc_result = calc_result;
+        self.calc_shown = calc_shown;
         if self.editor_text != editor {
             // After what came back or went away.
             let same = self.editor_text.chars().rev().zip(editor.chars().rev());
@@ -1731,6 +1715,7 @@ impl Desktop {
         let name = zelqa_search::file_name(path);
         if let Some(pos) = FILES.iter().position(|f| f.name == name) {
             self.open_app(AppId::Files);
+            self.files_place = 0;
             self.files_selected = pos;
         } else if let Some(stem) = name.strip_suffix(".png")
             && let Some(pos) = IMAGE_NAMES.iter().position(|n| *n == stem)
@@ -1857,6 +1842,81 @@ impl Desktop {
         ))
     }
 
+    /// The file or folder that is chosen in Files.
+    fn file_entry(&self) -> Option<FileEntry> {
+        files_in(self.files_place).get(self.files_selected).copied()
+    }
+
+    fn go_to_place(&mut self, place: usize) {
+        self.files_place = place;
+        self.files_selected = 0;
+    }
+
+    /// Opens what is chosen in Files: a folder here, a file in the app for it.
+    fn open_file(&mut self) {
+        let Some(entry) = self.file_entry() else {
+            return;
+        };
+        let stem = entry.name.split('.').next().unwrap_or("");
+        if let Some(place) = PLACES.iter().position(|&p| p == entry.name) {
+            self.go_to_place(place);
+        } else if let Some(i) = IMAGE_NAMES.iter().position(|&n| n == stem) {
+            self.image_index = i;
+            self.open_app(AppId::Images);
+        } else if entry.name == "notater.txt" {
+            if self.editor_text.is_empty() {
+                self.editor_text = String::from(self.notes.current());
+                self.editor_caret = usize::MAX;
+            }
+            self.open_app(AppId::Editor);
+        } else {
+            self.notify("Filer", &format!("Fant ingen app for {}", entry.name));
+        }
+    }
+
+    /// A click in Files: a place in the sidebar, or a row. A click on the chosen row opens it.
+    fn files_pointer(&mut self, r: Rect, x: i32, y: i32, k: i32) {
+        if let Some(side) = files_columns(r, k).sidebar {
+            let hit = (0..PLACES.len()).find(|&i| inside(files_place_rect(r, i, side, k), x, y));
+            if let Some(place) = hit {
+                self.go_to_place(place);
+                return;
+            }
+        }
+        let rows = files_in(self.files_place).len();
+        if let Some(row) = (0..rows).find(|&i| inside(files_row_rect(r, i, k), x, y)) {
+            if self.files_selected == row {
+                self.open_file();
+            } else {
+                self.files_selected = row;
+            }
+        }
+    }
+
+    /// One more key in the sum. After an answer a digit starts a new sum, and a sign goes on
+    /// with the answer.
+    fn calc_type(&mut self, c: char) -> bool {
+        if self.calc_shown {
+            let answer = self.calc_result();
+            let goes_on =
+                "+-*/%".contains(c) && answer.starts_with(|c: char| c == '-' || c.is_ascii_digit());
+            self.calc_expr = if goes_on { answer } else { String::new() };
+            self.calc_shown = false;
+        }
+        if self.calc_expr.len() < 32 {
+            self.calc_expr.push(if c == '.' { ',' } else { c });
+        }
+        true
+    }
+
+    /// What the calculator shows under the sum.
+    fn calc_result(&self) -> String {
+        if !self.calc_shown {
+            return String::from("0");
+        }
+        finder::calculate(&self.calc_expr).unwrap_or_else(|| String::from("Går ikke"))
+    }
+
     fn app_key_inner(&mut self, app: AppId, key: Key) -> bool {
         match app {
             AppId::Terminal => match key {
@@ -1917,7 +1977,7 @@ impl Desktop {
             },
             AppId::Files => match key {
                 Key::Down => {
-                    if self.files_selected + 1 < FILES.len() {
+                    if self.files_selected + 1 < files_in(self.files_place).len() {
                         self.files_selected += 1;
                         true
                     } else {
@@ -1933,10 +1993,11 @@ impl Desktop {
                     }
                 }
                 Key::Enter => {
-                    self.notify(
-                        "Filer",
-                        &format!("Valgte {}", FILES[self.files_selected].name),
-                    );
+                    self.open_file();
+                    true
+                }
+                Key::Backspace if self.files_place != 0 => {
+                    self.go_to_place(0);
                     true
                 }
                 _ => false,
@@ -1961,20 +2022,18 @@ impl Desktop {
                 _ => false,
             },
             AppId::Calculator => match key {
-                Key::Char(c) if !c.is_control() && matches!(c, '0'..='9' | '+' | '-' | '*') => {
-                    if self.calc_expr.len() < 32 {
-                        self.calc_expr.push(c);
-                    }
-                    true
-                }
-                Key::Char('c') | Key::Char('C') | Key::Escape => {
+                Key::Char(c) if is_calc_key(c) => self.calc_type(c),
+                Key::Char('c' | 'C') | Key::Escape => {
                     self.calc_expr.clear();
-                    self.calc_result = 0;
+                    self.calc_shown = false;
                     true
                 }
-                Key::Backspace => self.calc_expr.pop().is_some(),
-                Key::Enter => {
-                    self.calc_result = eval_calc(&self.calc_expr).unwrap_or(0);
+                Key::Backspace => {
+                    self.calc_shown = false;
+                    self.calc_expr.pop().is_some()
+                }
+                Key::Enter | Key::Char('=') => {
+                    self.calc_shown = !self.calc_expr.is_empty();
                     true
                 }
                 _ => false,
@@ -2365,6 +2424,17 @@ impl Desktop {
         let ly = (y - page_rect.y) / k + self.browser.scroll;
         if let Some(item) = zelqa_browser::layout::hit_test(&layout, lx, ly) {
             let action = item.action.clone();
+            if let zelqa_browser::layout::Action::TextInput { id } = &action {
+                let form = &self.browser.form;
+                let slide = if form.focus.as_deref() == Some(id) {
+                    zelqa_browser::render::field_slide(form, id, item.rect.w)
+                } else {
+                    0
+                };
+                let at = zelqa_browser::render::field_at(form.value(id), slide, lx - item.rect.x);
+                self.browser.form.put_caret(id, at);
+                self.browser.form.hold_slide(slide);
+            }
             self.browser.form.focus = Some(Self::browser_focus_key(&action));
             self.browser_activate_action(&action);
         } else {
@@ -2482,7 +2552,12 @@ impl Desktop {
             }
             "klar" | "clear" => self.term_lines.clear(),
             "ekko" | "echo" => self.term_lines.push(String::from(rest)),
-            "tid" => self.term_lines.push(String::from("12:00")),
+            "tid" => {
+                let now = self.wall_time.as_ref();
+                let line = now.map(|(time, date, _)| format!("{time}  {date}"));
+                self.term_lines
+                    .push(line.unwrap_or_else(|| String::from("maskinen har ingen klokke")));
+            }
             _ => self.term_lines.push(format!("ukjent kommando: {cmd}")),
         }
     }
@@ -2738,13 +2813,6 @@ impl Desktop {
                 return true;
             }
         }
-        // The icon column lies under the windows, which start to its right.
-        for (i, app) in COLUMN.into_iter().enumerate() {
-            if inside(column_rect(i, k), x, y) {
-                self.open_app(app);
-                return true;
-            }
-        }
         let visible: Vec<(u32, Rect)> = self
             .window_rects((w, h), k)
             .into_iter()
@@ -2827,6 +2895,11 @@ impl Desktop {
                 .iter()
                 .any(|w| w.id == id && !w.minimized);
             if still_open {
+                let files = self
+                    .workspace()
+                    .windows
+                    .iter()
+                    .any(|w| w.id == id && w.app == AppId::Files);
                 // The place in the text is found in the picture that was clicked.
                 let editor = self
                     .workspace()
@@ -2844,6 +2917,16 @@ impl Desktop {
                 self.dragging = (y < r.y + TITLE_H * k).then_some((id, x - r.x, y - r.y));
                 self.workspace_mut().active = Some(id);
                 self.bring_to_front(id);
+                if files && inside(content, x, y) {
+                    self.files_pointer(content, x, y, k);
+                }
+                return true;
+            }
+        }
+        // The icon column lies under the windows.
+        for (i, app) in COLUMN.into_iter().enumerate() {
+            if inside(column_rect(i, k), x, y) {
+                self.open_app(app);
                 return true;
             }
         }
@@ -3019,9 +3102,9 @@ impl Desktop {
             "files" => out.push(format!(
                 "app app=files selected={} count={} name=\"{}\" kind=\"{}\"",
                 self.files_selected,
-                FILES.len(),
-                FILES[self.files_selected].name,
-                FILES[self.files_selected].kind
+                files_in(self.files_place).len(),
+                self.file_entry().map_or("-", |f| f.name),
+                self.file_entry().map_or("-", |f| f.kind)
             )),
             "terminal" => {
                 let last = self.term_lines.last().map(String::as_str).unwrap_or("");
@@ -3066,7 +3149,8 @@ impl Desktop {
             }
             "calculator" => out.push(format!(
                 "app app=calculator expr=\"{}\" result={}",
-                self.calc_expr, self.calc_result
+                self.calc_expr,
+                self.calc_result()
             )),
             "settings" => out.push(format!(
                 "app app=settings index={} row=\"{}\" theme={} animations={} notifications={} wallpaper={}",
@@ -3279,9 +3363,24 @@ impl Desktop {
             c.fill_round_rect(bar, k, p.accent, 255);
             let x = card.x + 22 * k;
             let bold = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
-            draw_text(c, &n.title, x, card.y + 21 * k, bold, p.text);
+            let room = card.x + card.w - 14 * k - x;
+            draw_text(
+                c,
+                &fit(&n.title, bold, room),
+                x,
+                card.y + 21 * k,
+                bold,
+                p.text,
+            );
             let regular = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
-            draw_text(c, &n.body, x, card.y + 39 * k, regular, p.text);
+            draw_text(
+                c,
+                &fit(&n.body, regular, room),
+                x,
+                card.y + 39 * k,
+                regular,
+                p.text,
+            );
         }
     }
 
@@ -3389,8 +3488,8 @@ impl Desktop {
                     c.fill_rect(Rect::new(r.x + side, r.y - 10 * k, k, r.h + 20 * k), p.line);
                     for (i, place) in PLACES.into_iter().enumerate() {
                         let y = r.y + (6 + i as i32 * 32) * k;
-                        if i == 0 {
-                            let chip = Rect::new(r.x - 4 * k, y - 4 * k, side - 4 * k, 28 * k);
+                        if i == self.files_place {
+                            let chip = files_place_rect(r, i, side, k);
                             c.fill_round_rect(chip, 8 * k, p.text, 28);
                         }
                         let glyph = Rect::new(r.x + 4 * k, y + 2 * k, 16 * k, 16 * k);
@@ -3401,18 +3500,19 @@ impl Desktop {
                 let (x, kind_x) = (columns.name - 30 * k, columns.kind);
                 draw_text(c, "Filnavn", columns.name, r.y + 14 * k, bold, p.text_muted);
                 draw_text(c, "Type", kind_x, r.y + 14 * k, bold, p.text_muted);
-                for (i, f) in FILES.iter().enumerate() {
-                    let ry = r.y + (24 + i as i32 * 30) * k;
+                let files = files_in(self.files_place);
+                if files.is_empty() {
+                    let y = r.y + 42 * k;
+                    draw_text(c, "Mappen er tom", columns.name, y, body, p.text_muted);
+                }
+                for (i, f) in files.iter().enumerate() {
+                    let row = files_row_rect(r, i, k);
+                    let ry = row.y;
                     if ry + 24 * k > r.y + r.h {
                         break;
                     }
                     if i == self.files_selected {
-                        c.fill_round_rect(
-                            Rect::new(x - 6 * k, ry, r.x + r.w - x + 10 * k, 26 * k),
-                            radius::SMALL as i32 * k,
-                            p.accent,
-                            70,
-                        );
+                        c.fill_round_rect(row, radius::SMALL as i32 * k, p.accent, 70);
                     }
                     let glyph = Rect::new(x, ry + 4 * k, 18 * k, 18 * k);
                     let symbol = match f.kind {
@@ -3547,10 +3647,10 @@ impl Desktop {
                 );
                 draw_text(
                     c,
-                    if self.monitor_paused {
-                        "Pauses · Mellomrom"
-                    } else {
-                        "Live · Mellomrom"
+                    match (&self.system_stats, self.monitor_paused) {
+                        (None, _) => "Ingen målinger ennå",
+                        (_, true) => "Pauset · mellomrom fortsetter",
+                        _ => "Måler nå · mellomrom stopper",
                     },
                     r.x,
                     r.y + 128 * k,
@@ -3562,10 +3662,11 @@ impl Desktop {
                 let shown = Rect::new(r.x, r.y, r.w, CALC_DISPLAY * k);
                 c.fill_round_rect(shown, 10 * k, p.background_bottom, 170);
                 let right = r.x + r.w - 14 * k;
-                let ew = text_w(&self.calc_expr, caption);
+                let sum = self.calc_expr.replace('*', "×");
+                let ew = text_w(&sum, caption);
                 let at = r.y + 22 * k;
-                draw_text(c, &self.calc_expr, right - ew, at, caption, p.text_muted);
-                let result = format!("{}", self.calc_result);
+                draw_text(c, &sum, right - ew, at, caption, p.text_muted);
+                let result = self.calc_result();
                 let big = style(ts::HEADING, ts::WEIGHT_REGULAR, k);
                 let rw = text_w(&result, big);
                 draw_text(c, &result, right - rw, r.y + 56 * k, big, p.text);
@@ -3588,16 +3689,21 @@ impl Desktop {
 /// Height of the calculator's display at scale 1.
 const CALC_DISPLAY: i32 = 70;
 /// The calculator's keys, row by row; the last one is twice as wide.
-const CALC_KEYS: [char; 15] = [
-    '7', '8', '9', '+', '4', '5', '6', '-', '1', '2', '3', '*', '0', 'C', '=',
+const CALC_KEYS: [char; 19] = [
+    'C', '(', ')', '/', '7', '8', '9', '*', '4', '5', '6', '-', '1', '2', '3', '+', '0', ',', '=',
 ];
+
+/// What can be part of a sum.
+fn is_calc_key(c: char) -> bool {
+    c.is_ascii_digit() || "+-*/(),.%".contains(c)
+}
 
 /// Where calculator key `i` is inside the content area `r`.
 fn calc_key_rect(r: Rect, i: usize, k: i32) -> Rect {
     let gap = 8 * k;
     let top = (CALC_DISPLAY + 12) * k;
     let w = (r.w - gap * 3) / 4;
-    let h = ((r.h - top - gap * 3) / 4).clamp(18 * k, 48 * k);
+    let h = ((r.h - top - gap * 4) / 5).clamp(18 * k, 48 * k);
     let (column, row) = (i as i32 % 4, i as i32 / 4);
     let wide = if i == CALC_KEYS.len() - 1 { w + gap } else { 0 };
     Rect::new(
@@ -3765,11 +3871,19 @@ fn window_rect(
             let w = (area.w * 68 / 100).max(220 * k);
             // At least what the app needs, as far as the screen allows.
             let needs = (win.app.content_height() + TITLE_H + 20) * k;
-            let h = (area.h * 72 / 100).max(needs).min(area.h);
-            // From a little left of the middle, and far enough apart to see each title
-            // and grab each window.
-            let x = area.x + ((area.w - w) / 2 - 30 * k).max(8 * k) + idx as i32 * 46 * k;
-            let y = area.y + ((area.h - h) / 3).max(8 * k) + idx as i32 * (TITLE_H + 2) * k;
+            let usual = area.h * 72 / 100;
+            let h = usual.max(needs).min(area.h);
+            // From a little left of the middle, and far enough apart to see each title and
+            // grab each window. When there is no room for one more, a new row of them starts
+            // a little to the left.
+            let (across, down) = (46 * k, (TITLE_H + 2) * k);
+            let left = ((area.w - w) / 2 - 30 * k).max(8 * k);
+            let top = ((area.h - usual) / 3).max(8 * k);
+            let steps = ((area.w - w - left) / across).min((area.h - usual - top) / down);
+            let row = steps.max(0) + 1;
+            let (lap, step) = (idx as i32 / row, idx as i32 % row);
+            let x = area.x + (left - lap * 30 * k).max(0) + step * across;
+            let y = area.y + top + step * down;
             let (x, y) = match win.moved {
                 None => (x.min(area.x + area.w - w), y.min(area.y + area.h - h)),
                 // Enough of the title always stays in reach.
@@ -3795,6 +3909,35 @@ fn notification_rect(i: usize, w: i32, h: i32, k: i32) -> Rect {
         bottom - (i as i32 + 1) * ch - i as i32 * 10 * k,
         cw,
         ch,
+    )
+}
+
+/// What is in place `place` of [`PLACES`].
+fn files_in(place: usize) -> &'static [FileEntry] {
+    match place {
+        0 => &FILES,
+        3 => &PICTURES,
+        _ => &[],
+    }
+}
+
+/// Where row `i` of the list in Files is, and place `i` of its sidebar.
+fn files_row_rect(r: Rect, i: usize, k: i32) -> Rect {
+    let x = files_columns(r, k).name - 36 * k;
+    Rect::new(
+        x,
+        r.y + (24 + i as i32 * 30) * k,
+        r.x + r.w - x + 4 * k,
+        26 * k,
+    )
+}
+
+fn files_place_rect(r: Rect, i: usize, side: i32, k: i32) -> Rect {
+    Rect::new(
+        r.x - 4 * k,
+        r.y + (2 + i as i32 * 32) * k,
+        side - 4 * k,
+        28 * k,
     )
 }
 
@@ -3847,6 +3990,14 @@ fn draw_text(
     style: FontStyle,
     color: zelqa_design::Color,
 ) {
+    // Letters the font lacks are drawn as empty boxes: no text of our own may have any.
+    #[cfg(test)]
+    for ch in text.chars() {
+        assert!(
+            system_fonts().has_glyph(ch),
+            "no glyph for {ch:?} in {text:?}"
+        );
+    }
     c.text(text, x * FP, baseline * FP, &style, color);
 }
 

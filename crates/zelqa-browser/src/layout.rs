@@ -80,6 +80,10 @@ pub enum Paint {
         focused: bool,
         /// The byte of `text` the caret is before.
         caret: usize,
+        /// See [`FormState::hold_slide`].
+        slide: i32,
+        /// The page's own colours for a button: behind and in front.
+        colors: Option<(Color, Color)>,
     },
 }
 
@@ -111,6 +115,9 @@ pub struct FormState {
     /// A field, and how many bytes of its text are after the caret. Every other field has
     /// the caret at the end.
     caret: Option<(String, usize)>,
+    /// How far the text of that field was slid to the left when it was last clicked, in
+    /// CSS pixels: it stays there as long as the caret can be seen.
+    slide: i32,
 }
 
 impl FormState {
@@ -148,10 +155,24 @@ impl FormState {
         at
     }
 
-    fn put_caret(&mut self, id: &str, at: usize) -> bool {
+    /// Puts the caret before byte `at`; `false` when it was there already.
+    pub fn put_caret(&mut self, id: &str, at: usize) -> bool {
         let moved = at != self.caret(id);
+        if self.caret.as_ref().is_none_or(|(field, _)| field != id) {
+            self.slide = 0;
+        }
         self.caret = Some((id.to_string(), self.value(id).len() - at));
         moved
+    }
+
+    pub fn hold_slide(&mut self, slide: i32) {
+        self.slide = slide;
+    }
+
+    /// See [`Self::hold_slide`].
+    pub fn held_slide(&self, id: &str) -> i32 {
+        let held = self.caret.as_ref().is_some_and(|(field, _)| field == id);
+        if held { self.slide } else { 0 }
     }
 
     /// Moves the caret one letter; `false` at the end of the text.
@@ -274,7 +295,12 @@ struct Frag {
     underline: bool,
     href: Option<String>,
     width: i32,
+    /// The id of a checkbox that stands here instead of text.
+    checkbox: Option<String>,
 }
+
+/// The side of a checkbox.
+const CHECKBOX: i32 = 18;
 
 fn font_style(px: u32, bold: bool) -> FontStyle {
     FontStyle {
@@ -664,6 +690,26 @@ impl Ctx<'_> {
                         self.push_paint(Paint::Image { rect, src });
                         *cy += rect.h + 8;
                     }
+                    // A checkbox stands in the line, with its words after it.
+                    "input" if el.attr("type") == Some("checkbox") => {
+                        let wide = CHECKBOX + 4;
+                        if *line_used + wide > width {
+                            self.flush_line(line, cy, style, x, width, line_h, line_used);
+                        }
+                        line.push(Frag {
+                            text: String::new(),
+                            px: style.font_px,
+                            bold: false,
+                            face: TextFace::default(),
+                            color: self.palette.text,
+                            underline: false,
+                            href: None,
+                            width: wide,
+                            checkbox: Some(el.attr("id").unwrap_or("").to_string()),
+                        });
+                        *line_used += wide;
+                        *line_h = (*line_h).max(CHECKBOX + 8);
+                    }
                     "input" | "button" => {
                         self.flush_line(line, cy, style, x, width, line_h, line_used);
                         self.place_control(el, &child_style, x, width, cy, line_h);
@@ -737,6 +783,8 @@ impl Ctx<'_> {
         let kind_attr = el.attr("type").unwrap_or("text");
         let id = el.attr("id").unwrap_or("").to_string();
         let focused = self.form.focus.as_deref() == Some(id.as_str());
+        let ink = style.color.unwrap_or(self.palette.text);
+        let colors = style.background.map(|behind| (behind, ink));
         match el.tag.as_str() {
             "button" | "input" if kind_attr == "submit" && el.tag == "input" => {
                 let label = el.attr("value").unwrap_or("Send").to_string();
@@ -751,24 +799,11 @@ impl Ctx<'_> {
                     checked: false,
                     focused,
                     caret: 0,
+                    slide: 0,
+                    colors,
                 });
                 self.push_interactive(rect, Action::Button { id });
                 *cy += 36;
-            }
-            "input" if kind_attr == "checkbox" => {
-                let rect = PxRect::new(x, *cy + 2, 18, 18);
-                let checked = self.form.checked(&id);
-                self.push_paint(Paint::Input {
-                    rect,
-                    kind: InputKind::Checkbox,
-                    id: id.clone(),
-                    text: String::new(),
-                    checked,
-                    focused,
-                    caret: 0,
-                });
-                self.push_interactive(rect, Action::Checkbox { id });
-                *cy += 28;
             }
             "button" => {
                 let label = el.text();
@@ -783,6 +818,8 @@ impl Ctx<'_> {
                     checked: false,
                     focused,
                     caret: 0,
+                    slide: 0,
+                    colors,
                 });
                 self.push_interactive(rect, Action::Button { id });
                 *cy += 36;
@@ -799,6 +836,8 @@ impl Ctx<'_> {
                     checked: false,
                     focused,
                     caret: self.form.caret(&id),
+                    slide: self.form.held_slide(&id),
+                    colors: None,
                 });
                 self.push_interactive(rect, Action::TextInput { id });
                 *cy += 34;
@@ -896,6 +935,7 @@ impl Ctx<'_> {
                             underline,
                             href: href.clone(),
                             width: cw,
+                            checkbox: None,
                         });
                         *line_used += cw;
                         *line_h = (*line_h).max(lh);
@@ -925,6 +965,7 @@ impl Ctx<'_> {
                         underline,
                         href: href.clone(),
                         width: cw,
+                        checkbox: None,
                     });
                     *line_used += cw;
                     *line_h = (*line_h).max(lh);
@@ -941,6 +982,7 @@ impl Ctx<'_> {
                     underline,
                     href: href.clone(),
                     width: w,
+                    checkbox: None,
                 });
                 *line_used += w;
                 *line_h = (*line_h).max(lh);
@@ -973,8 +1015,26 @@ impl Ctx<'_> {
         let lh = (*line_h).max(1);
         let mut link_run: Option<(String, PxRect)> = None;
         for frag in line.iter() {
+            if let Some(id) = &frag.checkbox {
+                let rect = PxRect::new(tx, *cy + (lh - CHECKBOX) / 2, CHECKBOX, CHECKBOX);
+                self.push_paint(Paint::Input {
+                    rect,
+                    kind: InputKind::Checkbox,
+                    id: id.clone(),
+                    text: String::new(),
+                    checked: self.form.checked(id),
+                    focused: self.form.focus.as_deref() == Some(id),
+                    caret: 0,
+                    slide: 0,
+                    colors: None,
+                });
+                self.push_interactive(rect, Action::Checkbox { id: id.clone() });
+                tx += frag.width;
+                continue;
+            }
             let rect = PxRect::new(tx, *cy, frag.width, lh);
-            let baseline = *cy + lh - 4;
+            // Words beside something taller stand in the middle of the line.
+            let baseline = *cy + lh - 4 - (lh - line_height(frag.px)).max(0) / 2;
             self.push_paint(Paint::Text {
                 x: tx,
                 baseline,
@@ -1121,6 +1181,29 @@ mod tests {
                 .iter()
                 .any(|i| matches!(i.action, Action::Checkbox { .. }))
         );
+    }
+
+    /// The words after a checkbox stand beside it, and a button has the page's colours.
+    #[test]
+    fn a_checkbox_stands_in_the_line_and_buttons_take_the_colours_of_the_page() {
+        let html = r#"<body><p><input id="a" type="checkbox"> Ja takk</p><button id="b" class="x">OK</button></body>"#;
+        let doc = html::parse(html).unwrap();
+        let sheet = Stylesheet::parse(".x { background: #26343f; color: #ffffff }").unwrap();
+        let palette = zelqa_design::Appearance::Light.palette();
+        let layout = layout_document(&doc, &sheet, palette, 400, &FormState::new());
+        let boxed = layout.interactive[0].rect;
+        let words = layout.paints.iter().find_map(|p| match p {
+            Paint::Text { x, baseline, .. } => Some((*x, *baseline)),
+            _ => None,
+        });
+        let (x, baseline) = words.unwrap();
+        assert!(x >= boxed.x + boxed.w && baseline > boxed.y && baseline <= boxed.y + boxed.h);
+        let colors = layout.paints.iter().find_map(|p| match p {
+            Paint::Input { id, colors, .. } if id == "b" => *colors,
+            _ => None,
+        });
+        let own = (Color::rgb(0x26, 0x34, 0x3f), Color::rgb(255, 255, 255));
+        assert_eq!(colors, Some(own));
     }
 
     #[test]

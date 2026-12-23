@@ -13,7 +13,7 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_desktop::caret::{BLINK_MS, Caret};
-use zelqa_desktop::layers::{Layers, draw_light};
+use zelqa_desktop::layers::{Layers, Light};
 use zelqa_desktop::look::wallpaper_pixels;
 use zelqa_desktop::{Desktop, Key, draw_pointer, pointer_rect};
 use zelqa_gfx::{Canvas, Format, Rect, present_regions};
@@ -107,7 +107,7 @@ struct Screen {
     /// The caret that was last drawn.
     caret: Option<Caret>,
     /// What was last lit up under the pointer.
-    lit: Option<(Rect, i32)>,
+    lit: Option<Light>,
 }
 
 impl Screen {
@@ -142,7 +142,7 @@ impl Screen {
     fn show(
         &mut self,
         pointer: Option<(i32, i32)>,
-        light: Option<(Rect, i32)>,
+        light: Option<Light>,
         caret: Option<Caret>,
         whole: bool,
     ) {
@@ -161,7 +161,7 @@ impl Screen {
             }
         }
         let old = self.pointer.map(|(x, y)| pointer_rect(w, h, x, y));
-        let lit = self.lit.map(|(r, _)| r);
+        let lit = self.lit.map(|light| light.rect);
         for r in old.into_iter().chain(self.caret.map(|c| c.rect)).chain(lit) {
             self.uncover(r);
             dirty.push(r);
@@ -170,8 +170,8 @@ impl Screen {
             return;
         };
         if let Some(light) = light {
-            draw_light(&mut canvas, light);
-            dirty.push(light.0);
+            light.draw(&mut canvas);
+            dirty.push(light.rect);
         }
         if let Some(caret) = caret {
             caret.draw(&mut canvas);
@@ -318,9 +318,6 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 desktop.set_wall_seconds(now);
                 changed = true;
             }
-            if let Some(now) = clock().filter(|_| !desktop.notifications.is_empty()) {
-                changed |= desktop.age_notifications(now);
-            }
             lit = !lit;
             rang = true;
         }
@@ -351,6 +348,9 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             continue;
         }
         taken = 0;
+        if let Some(now) = clock().filter(|_| !desktop.notifications.is_empty()) {
+            changed |= desktop.age_notifications(now);
+        }
         if changed {
             screen.render(&desktop);
             // Never hidden right after a key or a click.

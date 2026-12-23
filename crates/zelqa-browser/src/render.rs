@@ -7,7 +7,7 @@ use alloc::format;
 use zelqa_design::{Color, Palette, type_scale as ts};
 use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, system_fonts};
 
-use crate::layout::{InputKind, Layout, Paint, PxRect};
+use crate::layout::{FormState, InputKind, Layout, Paint, PxRect};
 
 fn font(px: u32, bold: bool) -> FontStyle {
     FontStyle {
@@ -182,6 +182,8 @@ pub fn paint_at(
                 checked,
                 focused,
                 caret: before,
+                slide,
+                colors,
                 ..
             } => {
                 let target = shift(*rect);
@@ -196,7 +198,7 @@ pub fn paint_at(
                     c,
                     (target, k),
                     *kind,
-                    (text, *before),
+                    (text, *before, *slide, *colors),
                     *checked,
                     *focused,
                     palette,
@@ -257,11 +259,33 @@ fn paint_png(c: &mut Canvas<'_>, img: &zelqa_png::Image, target: PxRect, clipped
     }
 }
 
+/// How far the text in a field `room` wide is moved to the left: as far as it was `held`,
+/// or as near to that as shows the caret.
+fn slide_for(to_caret: i32, room: i32, held: i32, k: i32) -> i32 {
+    held.clamp((to_caret + 3 * k - room).max(0), to_caret)
+}
+
+/// How far the text in field `id`, `width` CSS pixels wide, is moved to the left.
+pub fn field_slide(form: &FormState, id: &str, width: i32) -> i32 {
+    let to_caret = text_w(&form.value(id)[..form.caret(id)], 15, false);
+    slide_for(to_caret, width - 16, form.held_slide(id), 1)
+}
+
+/// The byte of `text` that a click `x` from the left of a field is nearest to, when the text
+/// is moved `slide` to the left. All in CSS pixels.
+pub fn field_at(text: &str, slide: i32, x: i32) -> usize {
+    let x = x - 8 + slide;
+    let places = text.char_indices().map(|(at, _)| at).chain([text.len()]);
+    places
+        .min_by_key(|&at| (text_w(&text[..at], 15, false) - x).abs())
+        .unwrap_or(text.len())
+}
+
 fn paint_input(
     c: &mut Canvas<'_>,
     (rect, k): (PxRect, i32),
     kind: InputKind,
-    (text, before): (&str, usize),
+    (text, before, held, colors): (&str, usize, i32, Option<(Color, Color)>),
     checked: bool,
     focused: bool,
     palette: &Palette,
@@ -286,7 +310,7 @@ fn paint_input(
             let room = Rect::new(r.x + 8 * k, r.y + k, r.w - 16 * k, r.h - 2 * k);
             let to_caret = text_w(&text[..before], px, false);
             let slide = if focused {
-                (to_caret + 3 * k - room.w).max(0)
+                slide_for(to_caret, room.w, held * k, k)
             } else {
                 0
             };
@@ -307,10 +331,10 @@ fn paint_input(
             }
         }
         InputKind::Button | InputKind::Submit => {
-            let (bg, fg) = if kind == InputKind::Submit {
-                (palette.accent, palette.on_accent)
-            } else {
-                (palette.surface, palette.text)
+            let (bg, fg) = match (colors, kind) {
+                (Some(own), _) => own,
+                (None, InputKind::Submit) => (palette.accent, palette.on_accent),
+                _ => (palette.surface, palette.text),
             };
             field(c, 7, bg);
             let tw = text_w(text, px, true);
