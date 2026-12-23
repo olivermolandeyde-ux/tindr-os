@@ -1606,6 +1606,93 @@ fn a_folder_and_a_file_have_their_own_signs_and_the_name_fills_the_line() {
     }
 }
 
+/// The pictures beside the names of the list, in the order of the list.
+fn pictures_shown(b: &Bench) -> Vec<(String, Rect)> {
+    let signs = b.nodes().iter().enumerate();
+    signs
+        .filter(|(_, n)| n.kind == Kind::Icon && n.text.starts_with("fil-"))
+        .map(|(i, n)| (n.text.clone(), b.app.layout.rects[i]))
+        .collect()
+}
+
+#[test]
+fn every_kind_of_file_has_a_picture_of_its_own() {
+    let machine = Machine::default();
+    {
+        let mut m = machine.clone();
+        m.make_folder("/home").unwrap();
+        m.write("/home/.oppsett", b"").unwrap();
+        // A folder that only has the name of one of the home folders.
+        m.make_folder("/home/a").unwrap();
+        m.make_folder("/home/a/Bilder").unwrap();
+        for name in ["b.JPEG", "c.mp3", "d.mp4", "e.zip", "f.zel", "g.txt"] {
+            m.write(&format!("/home/{name}"), b"x").unwrap();
+        }
+    }
+    let mut b = filer();
+    let mut app = App::load(FILER, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(860, 560, 1);
+    app.start();
+    b.app = app;
+    b.machine = machine;
+    settle(&mut b);
+    let shown = pictures_shown(&b);
+    let names: Vec<&str> = shown.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "fil-mappe",
+            "fil-bilde",
+            "fil-musikk",
+            "fil-video",
+            "fil-zip",
+            "fil-app",
+            "fil-tekst",
+        ]
+    );
+    // Each is drawn, at the size a list line has room for, and no two alike.
+    let p = Appearance::Dark.palette();
+    let mut px = vec![0u32; (W * b.h) as usize];
+    let mut c = Canvas::new(&mut px, W as u32, b.h as u32).expect("a canvas");
+    c.fill(p.surface);
+    b.app.draw(&mut c, p);
+    let cuts: Vec<Vec<u32>> = shown
+        .iter()
+        .map(|(_, r)| {
+            let all = (r.y - 3..r.y + r.h + 3)
+                .flat_map(|y| (r.x - 3..r.x + r.w + 3).map(move |x| (x, y)));
+            // What is amber or dark slate, so that the ground of a line does not count.
+            all.map(|(x, y)| {
+                let v = c.get(x, y).unwrap();
+                u32::from((v >> 16) & 255 > 150 && v & 255 < 110)
+            })
+            .collect()
+        })
+        .collect();
+    for (i, one) in cuts.iter().enumerate() {
+        assert!(one.iter().sum::<u32>() > 150, "{}", names[i]);
+        for (j, other) in cuts.iter().enumerate().skip(i + 1) {
+            let apart = one.iter().zip(other).filter(|(a, b)| a != b).count();
+            assert!(apart > 20, "{} is like {}: {apart}", names[i], names[j]);
+        }
+    }
+    // Away from home, a folder is a plain folder whatever it is called.
+    b.click("a");
+    b.click("a");
+    settle(&mut b);
+    let names: Vec<String> = pictures_shown(&b).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["fil-mappe"]);
+    // The recent files carry the same pictures.
+    b.click("‹");
+    settle(&mut b);
+    b.click("g.txt");
+    settle(&mut b);
+    b.click("Nylige");
+    settle(&mut b);
+    let names: Vec<String> = pictures_shown(&b).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["fil-tekst"]);
+}
+
 #[test]
 fn a_short_answer_is_large_and_the_keys_are_of_three_kinds() {
     let mut b = Bench::open(KALKULATOR, 700, 1);

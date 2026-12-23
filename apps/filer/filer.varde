@@ -53,7 +53,7 @@ fn størrelseI(post: Oppføring) -> String {
     return størrelseSomTekst(post.størrelse)
 }
 
-/// What kind of thing it is, as far as its name says.
+/// The end of a name, in small letters, or nothing.
 fn endelse(navn: String) -> String {
     let deler = navn.små().splitt(".")
     if deler.antall < 2 { return "" }
@@ -63,7 +63,7 @@ fn endelse(navn: String) -> String {
 /// The picture of a file, by the end of its name.
 fn bildeAvFil(navn: String) -> String {
     let slutt = endelse(navn)
-    if slutt == "png" || slutt == "jpg" { return "fil-bilde" }
+    if slutt == "png" || slutt == "jpg" || slutt == "jpeg" { return "fil-bilde" }
     if slutt == "wav" || slutt == "mp3" { return "fil-musikk" }
     if slutt == "mp4" { return "fil-video" }
     if slutt == "zip" { return "fil-zip" }
@@ -82,6 +82,7 @@ fn bildeAvMappe(navn: String, hjemme: Bool) -> String {
     return "fil-mappe"
 }
 
+/// What kind of thing it is, as far as its name says.
 fn typeAv(post: Oppføring) -> String {
     if post.erMappe { return "Mappe" }
     let slutt = endelse(post.navn)
@@ -89,7 +90,7 @@ fn typeAv(post: Oppføring) -> String {
     if slutt == "txt" { return "Tekst" }
     if slutt == "md" { return "Markdown" }
     if slutt == "varde" { return "Varde-kode" }
-    if slutt == "png" || slutt == "jpg" { return "Bilde" }
+    if slutt == "png" || slutt == "jpg" || slutt == "jpeg" { return "Bilde" }
     if slutt == "wav" || slutt == "mp3" { return "Lyd" }
     if slutt == "mp4" { return "Film" }
     if slutt == "zip" { return "Arkiv" }
