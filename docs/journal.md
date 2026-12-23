@@ -2349,3 +2349,5 @@ oppsettene, melding når en fil legges i Hjem fordi mappa er borte, lagret 200 %
 vises som automatisk. Står igjen: døde taster (é, ü, ñ), mapper med innhold kan ikke kastes,
 ingen sletting av én ting fra papirkurven, faden har ingen prøve i skjermtjenesten og starter før
 appens første bilde, og ingen prøve bytter tastatur i QEMU. Ikke vurdert på nytt.
+
+Oliver ga Innstillinger 5 etter rettelsene over (2026-12-23). Det oppfyller kravet for designet.
