@@ -2444,3 +2444,10 @@ i stedet for fire, fordi fire ikke lenger gjør vinduet smalt; påstandene er de
 Klokka viste maskinens UTC. Valg: (a) en tidssoneinnstilling nå, (b) norsk tid med sommertid fast
 til det finnes en innstilling. Valgt (b): eieren er i Norge, og en innstilling uten flere valg er
 bare pynt. Appenes `Clock` gir fortsatt UTC i millisekunder, slik kontrakten sier.
+
+## D159 — Lengre frist for `display-restart` (2026-12-23)
+
+I full suite på AArch64 feilet `display-restart` én gang: kjernen ga opp etter 15 s mens
+testkjøreren fortsatt skrev og tok skjermbilde. Alene går den grønt. Fristen er nå 120 s, som for
+de andre testene testkjøreren jobber i etter gjestens PASS. Det som kreves av testen, er uendret
+(AGENTS.md del 2: lengre frist for emulering, aldri svakere tester).

@@ -1596,6 +1596,8 @@ fn test_done() -> Option<bool> {
                     || m == "ab-boot"
                     || m == "syscall-fuzz"
                     || m == "room"
+                    // The runner types and looks at the screen after the guest's PASS.
+                    || m == "display-restart"
                     || m.starts_with("net-")
             }) {
                 120_000
