@@ -2252,5 +2252,5 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
   på svaret når operatoren ble slettet; lista viste gamle størrelser.
 - Rettet: Filer lagrer én fil om gangen i rekkefølge, kalkulatoren husker hva
   regnestykket startet fra, og lista leses på nytt etter lagring. En prøve per funn.
-- Kjent: kjernen holder opptil 64 versjoner av hver av 64 filer uten en samlet grense
-  i bytes. Skal få en grense.
+- Kjernen holdt opptil 64 versjoner av hver av 64 filer uten en samlet grense i bytes.
+  Nå er grensen 4 MiB; de eldste går først. Prøvd i `call`, og en plantet feil fanges.

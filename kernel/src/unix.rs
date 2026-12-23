@@ -283,6 +283,8 @@ struct PipeEnd {
 
 /// Maximum number of files that keep a revision history (M20 T3).
 const MAX_HISTORY_FILES: usize = 64;
+/// The most all old versions together may take of the kernel's memory.
+const MAX_HISTORY_BYTES: usize = 4 << 20;
 
 /// Revision history of one user file: metadata from `zelqa-experience` and the
 /// stored content of each revision, kept in lock step with the timeline.
@@ -354,6 +356,31 @@ impl UnixState {
         }
         while entry.contents.len() > entry.timeline.len() {
             entry.contents.remove(0);
+        }
+        self.trim_history();
+    }
+
+    fn history_bytes(&self) -> usize {
+        let all = self.history.iter().flat_map(|h| &h.contents);
+        all.map(Vec::len).sum()
+    }
+
+    /// Lets the oldest versions of the files longest in the list go, until the rest
+    /// fit. The last version of the last file stays: one is never more than `MAX_IO`.
+    fn trim_history(&mut self) {
+        while self.history_bytes() > MAX_HISTORY_BYTES {
+            let alone = self.history.len() == 1;
+            let Some(first) = self.history.first_mut() else {
+                return;
+            };
+            if first.contents.len() > 1 {
+                first.contents.remove(0);
+                first.timeline.forget_oldest();
+            } else if alone {
+                return;
+            } else {
+                self.history.remove(0);
+            }
         }
     }
 
@@ -1261,7 +1288,35 @@ pub fn rollback_file(path: &str, at: u64) -> Result<Revision, u64> {
     Ok(target)
 }
 
-/// Creates a directory by path (used by test setup).
+/// Old versions stay within their bytes (run by `test=call`).
+pub fn prove_history_bound() -> Result<(), &'static str> {
+    // Saves of many large files, then of one of them over and over: more than
+    // there is room for both ways, and the newest version is still there.
+    let mut state = UnixState::new();
+    let mut data = vec![0u8; MAX_IO as usize];
+    for i in 0..60u8 {
+        data[0] = i;
+        let name = if i < 30 {
+            format!("/home/h{i}")
+        } else {
+            String::from("/home/one")
+        };
+        state.record_history(&name, "saved", &data);
+        if state.history_bytes() > MAX_HISTORY_BYTES {
+            return Err("old versions take more than they may");
+        }
+        let kept = state.history.iter().find(|h| h.path == name);
+        let newest = kept.and_then(|h| h.contents.last());
+        if newest.is_none_or(|c| c[0] != i) {
+            return Err("the version just saved is gone");
+        }
+        if kept.is_some_and(|h| h.contents.len() != h.timeline.len()) {
+            return Err("a version has no contents");
+        }
+    }
+    Ok(())
+}
+
 pub fn prove_reuse() -> Result<(), &'static str> {
     // Many more saves than /home has blocks: only reuse makes room for them.
     for i in 0..600u32 {
@@ -1274,6 +1329,7 @@ pub fn prove_reuse() -> Result<(), &'static str> {
         .ok_or("the last save is not what was read")
 }
 
+/// Creates a directory by path (used by test setup).
 pub fn mkdir_path(path: &str) -> Result<(), u64> {
     if is_system_path(path) {
         return Err(ERR_DENIED);

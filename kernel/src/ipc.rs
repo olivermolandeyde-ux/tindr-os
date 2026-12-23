@@ -1964,6 +1964,7 @@ fn prove_host() -> Result<(), &'static str> {
 pub fn prove_failures() -> Result<(), &'static str> {
     prove_host()?;
     crate::unix::prove_reuse()?;
+    crate::unix::prove_history_bound()?;
     let gate = {
         let mut w = IPC.lock();
         let id = alloc_gate(&mut w)?;

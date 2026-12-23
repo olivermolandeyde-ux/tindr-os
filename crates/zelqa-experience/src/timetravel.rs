@@ -41,6 +41,13 @@ impl Timeline {
         &self.path
     }
 
+    /// Drops the oldest revision, unless it is the only one.
+    pub fn forget_oldest(&mut self) {
+        if self.revisions.len() > 1 {
+            self.revisions.remove(0);
+        }
+    }
+
     /// All revisions, oldest first.
     pub fn revisions(&self) -> &[Revision] {
         &self.revisions
