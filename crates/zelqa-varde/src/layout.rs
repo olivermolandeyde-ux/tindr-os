@@ -241,6 +241,29 @@ impl<'a> Arrange<'a> {
                     row.height = row.height.max(h);
                     row.items.push((child, w, fills));
                 }
+                Some(row) if n.number(prop::SPREAD, 0) == 3 => {
+                    // Spread apart, as a list row is: a long button gives way, and ends
+                    // in dots, rather than pushing the rest to a line of its own.
+                    let over = row.width + gap + w - room;
+                    let least = 96 * self.k;
+                    let long = row
+                        .items
+                        .iter_mut()
+                        .find(|i| self.node(i.0).kind == Kind::Button && i.1 - over >= least);
+                    match long {
+                        Some(long) => {
+                            long.1 -= over;
+                            row.width = room;
+                            row.height = row.height.max(h);
+                            row.items.push((child, w, fills));
+                        }
+                        None => rows.push(Line {
+                            items: vec![(child, w, fills)],
+                            width: w,
+                            height: h,
+                        }),
+                    }
+                }
                 _ => rows.push(Line {
                     items: vec![(child, w, fills)],
                     width: w,

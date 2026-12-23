@@ -36,6 +36,9 @@ app Filer {
     @tilstand var innhold = ""
     /// The file `innhold` came from. Changes are saved there and nowhere else.
     @tilstand var vises = ""
+    /// Counts the choices: a file read for an earlier one is dropped, also when another
+    /// folder has a file of the same name.
+    @tilstand var valg = 0
     @tilstand var viser = false
     @tilstand var navn = ""
     @tilstand var melding = ""
@@ -63,6 +66,7 @@ app Filer {
     }
 
     fn glem() {
+        valg += 1
         navn = ""
         valgt = ""
         viser = false
@@ -102,6 +106,7 @@ app Filer {
         }
         glem()
         melding = ""
+        let nummer = valg
         valgt = post.navn
         valgtErMappe = post.erMappe
         navn = post.navn
@@ -114,12 +119,12 @@ app Filer {
             let fil = try await mappe().åpne(post.navn)
             let tekst = try await fil.lesAlt()
             // Something else may have been chosen while this was read.
-            if valgt != post.navn || viser { return }
+            if valg != nummer || viser { return }
             innhold = tekst
             vises = post.navn
             viser = true
         } catch {
-            if valgt == post.navn { melding = "Ikke en tekstfil" }
+            if valg == nummer { melding = "Ikke en tekstfil" }
         }
     }
 

@@ -983,3 +983,112 @@ fn a_long_sum_stays_on_one_line_and_in_the_window() {
     }
     assert!(lines(&b).1.contains('×'));
 }
+
+#[test]
+fn a_read_for_another_folder_is_dropped() {
+    let mut b = filer();
+    b.machine
+        .clone()
+        .write("/home/bilder/notat.txt", b"OTHER")
+        .unwrap();
+    // Four clicks before the app has had its first answer.
+    let click = |b: &mut Bench, name: &str| {
+        let at = b.centre(b.find(Kind::Button, name));
+        b.click_at(at);
+    };
+    settle(&mut b);
+    click(&mut b, "notat.txt");
+    click(&mut b, "bilder");
+    click(&mut b, "bilder");
+    click(&mut b, "notat.txt");
+    settle(&mut b);
+    if let Some(at) = b.nodes().iter().position(|n| n.kind == Kind::TextArea) {
+        assert_eq!(b.nodes()[at].text, "OTHER");
+        let at = b.centre(at);
+        b.click_at(at);
+        b.write("z");
+        settle(&mut b);
+    }
+    let kept = b.machine.0.borrow().files["/home/bilder/notat.txt"].clone();
+    assert!(String::from_utf8_lossy(&kept).contains("OTHER"), "{kept:?}");
+}
+
+#[test]
+fn choosing_something_else_or_going_up_takes_the_question_with_it() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    b.click("Slett");
+    b.shows("Slette notat.txt?");
+    b.click("aa.txt");
+    settle(&mut b);
+    assert!(!buttons(&b).contains(&"Slett for godt".into()));
+    b.click("bilder");
+    settle(&mut b);
+    b.click("bilder");
+    settle(&mut b);
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.write("inni");
+    b.click("Ny mappe");
+    settle(&mut b);
+    b.click("inni");
+    settle(&mut b);
+    b.click("Opp");
+    settle(&mut b);
+    assert!(!buttons(&b).contains(&"Slett".into()), "{:?}", buttons(&b));
+}
+
+#[test]
+fn a_long_name_ends_in_dots_and_keeps_its_line() {
+    let name = "aaa Årsrapport for styret og revisor, endelig utgave versjon to.txt";
+    let mut b = filer();
+    b.machine
+        .clone()
+        .write(&format!("/home/{name}"), b"x")
+        .unwrap();
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.write("ny");
+    b.click("Ny mappe");
+    settle(&mut b);
+    let button = b.app.layout.rects[b.find(Kind::Button, name)];
+    let size = b
+        .nodes()
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.kind == Kind::Text && n.text == "1 byte")
+        .map(|(i, _)| b.app.layout.rects[i])
+        .find(|r| r.y < button.y + button.h && button.y < r.y + r.h);
+    let size = size.expect("the size is on the same line as the name");
+    assert!(button.x + button.w <= size.x, "{button:?} {size:?}");
+    let style = crate::layout::label_style(1);
+    let shown = crate::paint::fit(name, &style, button.w - 16);
+    assert!(shown.ends_with("..."), "{shown}");
+    assert!(crate::layout::width_of(&shown, &style) <= button.w - 16);
+}
+
+#[test]
+fn an_answer_is_never_shown_without_its_first_digits() {
+    let answer = sum("123456789012345/7=");
+    // Longer than a line of large text holds, and still all there.
+    assert!(answer.starts_with("ca. 17636684144620"), "{answer}");
+    assert!(answer.len() > 20, "{answer}");
+}
+
+#[test]
+fn a_cut_sum_never_starts_in_the_middle_of_a_times_sign() {
+    for n in 8..15 {
+        for lead in ["", "1"] {
+            let mut b = Bench::open(KALKULATOR, 400, 1);
+            for c in lead.chars().chain("*1".repeat(n).chars()) {
+                b.key(Key::Char(c));
+            }
+            let shown = lines(&b).1;
+            let long = lead.len() + n * 3 > 20;
+            assert_eq!(shown.starts_with("..."), long, "{n} {lead}: {shown}");
+            assert!(shown.chars().count() <= 23, "{n} {lead}: {shown}");
+        }
+    }
+}

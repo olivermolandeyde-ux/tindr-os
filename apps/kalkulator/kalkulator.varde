@@ -307,7 +307,15 @@ app Kalkulator {
                 }
             }
             Rekke(fordeling: .slutt) {
-                Tekst(endenAv(vist(), 20)).stil(.uthevet)
+                // An answer is shown whole, smaller when it is long: its first digits
+                // matter the most. A sum being written shows its end.
+                if svar.erTom {
+                    Tekst(endenAv(vist(), 20)).stil(.uthevet)
+                } else if svar.antall > 20 {
+                    Tekst(svar)
+                } else {
+                    Tekst(svar).stil(.uthevet)
+                }
             }
             Rutenett(kolonner: 4, avstand: .s) {
                 Knapp("C") { tøm() }.snarvei("\u{1b}")

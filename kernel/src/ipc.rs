@@ -50,8 +50,8 @@ const MAX_GATES: usize = 64;
 const MAX_MEM: usize = 32;
 /// One alarm for each Gate, so there is always room for one more Gate's.
 const MAX_ALARMS: usize = MAX_GATES;
-/// Largest shared object: 16 MiB, enough for a 1920×1080 surface twice over.
-const MAX_MEM_PAGES: usize = 4096;
+/// Largest shared object: 40 MiB, enough for a window that fills a 4096×2304 screen.
+const MAX_MEM_PAGES: usize = 10240;
 /// Live shared-memory mappings one Task may hold.
 const MAX_SHM_MAPS: usize = 16;
 /// Small images load under the fixed test mappings; larger ones get a window

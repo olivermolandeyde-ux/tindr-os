@@ -22,9 +22,9 @@ pub const HOSTED: [(AppId, u64, &str); 2] = [
 /// Where the pictures of the apps are mapped, one stretch for each: above the heap and
 /// below the end of what a Task can map (512 MB from the start).
 const PICTURES_VA: u64 = 0x40_0000_0000 + 0x1600_0000;
-const STRETCH: u64 = 16 << 20;
+const STRETCH: u64 = 40 << 20;
 /// As many apps as have room there.
-const MAX_CLIENTS: usize = 8;
+const MAX_CLIENTS: usize = 4;
 
 struct Client {
     app: AppId,

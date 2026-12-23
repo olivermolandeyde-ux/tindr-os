@@ -175,14 +175,7 @@ impl Scene<'_> {
                     style.size = ts::TITLE * k as u32;
                 }
                 // Text too wide for the button ends in dots.
-                let room = r.w - 16 * k;
-                let mut text = String::from(n.text.as_str());
-                if width_of(&text, &style) > room {
-                    while !text.is_empty() && width_of(&format!("{text}..."), &style) > room {
-                        text.pop();
-                    }
-                    text.push_str("...");
-                }
+                let text = fit(&n.text, &style, r.w - 16 * k);
                 let x = r.x + (r.w - width_of(&text, &style)) / 2;
                 write(c, &text, (x, baseline(r, &style)), &style, ink);
             }
@@ -414,6 +407,18 @@ impl Scene<'_> {
             write(c, &self.tree.nodes[child].text, at, &style, ink);
         }
     }
+}
+
+/// `text`, or as much of it as `room` pixels hold, followed by dots.
+pub(crate) fn fit(text: &str, style: &Style, room: i32) -> String {
+    let mut text = String::from(text);
+    if width_of(&text, style) > room {
+        while !text.is_empty() && width_of(&format!("{text}..."), style) > room {
+            text.pop();
+        }
+        text.push_str("...");
+    }
+    text
 }
 
 /// Where the text of a text area is, inside its frame.

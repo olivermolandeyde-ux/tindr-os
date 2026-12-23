@@ -3465,3 +3465,22 @@ fn an_app_that_ends_leaves_no_picture_behind() {
     d.render(&mut Canvas::new(&mut px, 1280, 800).unwrap());
     assert!(!px.contains(&0x00ff_0000));
 }
+
+#[test]
+fn a_window_larger_than_its_picture_is_plain_below_it() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Calculator);
+    d.open_app(AppId::Calculator);
+    d.app_events();
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    let (w, h) = (r.w - 2, r.h - 43);
+    let red = vec![0x00ff_0000u32; (w * (h - 40)) as usize];
+    assert!(d.set_app_picture(AppId::Calculator, w, h - 40, &red));
+    let mut px = vec![0u32; 1280 * 800];
+    d.render(&mut Canvas::new(&mut px, 1280, 800).unwrap());
+    let at = |x: i32, y: i32| px[(y * 1280 + x) as usize];
+    let surface = zelqa_gfx::rgb(d.theme.appearance().palette().surface);
+    assert_eq!(at(r.x + w / 2, r.y + 42 + h - 20), surface);
+    assert_eq!(at(r.x + w / 2, r.y + 80), 0x00ff_0000);
+}
