@@ -83,6 +83,9 @@ impl Layers {
 impl Desktop {
     /// Everything that shows inside the window of `app`.
     fn content_key(&self, app: AppId) -> u64 {
+        if let Some(hosted) = self.hosted.get(app) {
+            return Key::of(hosted.serial);
+        }
         match app {
             AppId::Files => Key::of((self.files_place, self.files_selected)),
             AppId::Terminal => Key::of((&self.term_lines, &self.term_input)),

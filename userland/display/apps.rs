@@ -1,0 +1,332 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The apps that run in processes of their own: started when their window opens, told what
+//! happens in it, and asked for nothing. This Task never waits for one of them.
+
+use alloc::collections::VecDeque;
+use alloc::vec::Vec;
+use zelqa_desktop::hosted::{AppEvent, AppPointer};
+use zelqa_desktop::{AppId, Desktop, Key};
+use zelqa_rt::{
+    TASK_MESSAGE, app_stop, bell, close, gate_create, invite, mem_create, mem_map, mem_unmap,
+    pending, recv_handle, say, spawn, try_send, try_send_handle,
+};
+use zelqa_window::{FromApp, Pointer, ToApp, key};
+
+/// The apps there are processes for, and their numbers in `varde.elf`.
+pub const HOSTED: [(AppId, u64); 1] = [(AppId::Calculator, 0)];
+
+/// Where the pictures of the apps are mapped, one stretch for each: above the heap and
+/// below the end of what a Task can map (512 MB from the start).
+const PICTURES_VA: u64 = 0x40_0000_0000 + 0x1600_0000;
+const STRETCH: u64 = 16 << 20;
+/// As many apps as have room there.
+const MAX_CLIENTS: usize = 8;
+
+struct Client {
+    app: AppId,
+    task: u64,
+    /// What the app says comes here.
+    from: u64,
+    /// The app is told things here, once it has said hello.
+    to: Option<u64>,
+    /// Width and height of the picture that is mapped.
+    picture: Option<(i32, i32)>,
+    /// What it has not taken yet, with the handle that goes along.
+    queue: VecDeque<(ToApp, u64)>,
+}
+
+#[derive(Default)]
+pub struct Apps {
+    clients: Vec<Option<Client>>,
+}
+
+fn failed(rc: u64) -> bool {
+    rc >= u64::MAX - 64
+}
+
+fn stretch(slot: usize) -> u64 {
+    PICTURES_VA + slot as u64 * STRETCH
+}
+
+fn code_of(k: Key) -> Option<(u32, bool)> {
+    let code = match k {
+        Key::Char(c) => c as u32,
+        Key::Space => ' ' as u32,
+        Key::Enter => key::ENTER,
+        Key::Tab | Key::Backtab => key::TAB,
+        Key::Escape => key::ESCAPE,
+        Key::Backspace => key::BACKSPACE,
+        Key::Delete => key::DELETE,
+        Key::Left => key::LEFT,
+        Key::Right => key::RIGHT,
+        Key::Up => key::UP,
+        Key::Down => key::DOWN,
+        Key::Home => key::HOME,
+        Key::End => key::END,
+        _ => return None,
+    };
+    Some((code, k == Key::Backtab))
+}
+
+impl Client {
+    fn tell(&mut self, message: ToApp, handle: u64) {
+        match (&message, self.queue.back_mut()) {
+            // Only where the pointer is now is of use.
+            (
+                ToApp::Pointer {
+                    kind: Pointer::Move,
+                    ..
+                },
+                Some(last),
+            ) if matches!(
+                last.0,
+                ToApp::Pointer {
+                    kind: Pointer::Move,
+                    ..
+                }
+            ) =>
+            {
+                last.0 = message;
+            }
+            _ => self.queue.push_back((message, handle)),
+        }
+        // One that never listens is not kept up with.
+        while self.queue.len() > 64 {
+            if let Some((_, handle)) = self.queue.pop_front()
+                && handle != 0
+            {
+                let _ = close(handle);
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        let Some(to) = self.to else {
+            return;
+        };
+        while let Some(&(message, handle)) = self.queue.front() {
+            let bytes = message.encode();
+            let sent = if handle == 0 {
+                try_send(to, &bytes)
+            } else {
+                try_send_handle(to, &bytes, handle)
+            };
+            if failed(sent) {
+                return;
+            }
+            self.queue.pop_front();
+        }
+    }
+}
+
+impl Apps {
+    fn find(&mut self, app: AppId) -> Option<(usize, &mut Client)> {
+        let mut all = self.clients.iter_mut().enumerate();
+        all.find_map(|(i, c)| c.as_mut().filter(|c| c.app == app).map(|c| (i, c)))
+    }
+
+    /// Whether something is waiting to be taken, so that somebody should try again soon.
+    pub fn waiting(&self) -> bool {
+        self.clients
+            .iter()
+            .flatten()
+            .any(|c| c.to.is_some() && !c.queue.is_empty())
+    }
+
+    fn start(&mut self, app: AppId, input: u64) -> bool {
+        let Some(&(_, number)) = HOSTED.iter().find(|h| h.0 == app) else {
+            return false;
+        };
+        if self.clients.iter().flatten().count() >= MAX_CLIENTS {
+            return false;
+        }
+        let from = gate_create();
+        if failed(from) || bell(from, input) != 0 {
+            return false;
+        }
+        let task = spawn("varde.elf", from, number);
+        if failed(task) || invite(task, from) != 0 {
+            let _ = close(from);
+            return false;
+        }
+        let client = Client {
+            app,
+            task,
+            from,
+            to: None,
+            picture: None,
+            queue: VecDeque::new(),
+        };
+        match self.clients.iter_mut().find(|c| c.is_none()) {
+            Some(free) => *free = Some(client),
+            None => self.clients.push(Some(client)),
+        }
+        true
+    }
+
+    /// Lets go of everything that was the app's here.
+    fn forget(&mut self, app: AppId) {
+        let Some((slot, client)) = self.find(app) else {
+            return;
+        };
+        for (_, handle) in client.queue.drain(..) {
+            if handle != 0 {
+                let _ = close(handle);
+            }
+        }
+        if let Some(to) = client.to {
+            let _ = close(to);
+        }
+        if client.picture.is_some() {
+            let _ = mem_unmap(stretch(slot));
+        }
+        let _ = close(client.from);
+        self.clients[slot] = None;
+    }
+
+    /// A picture of a new size: the memory is made here, so that its size is known.
+    fn resize(&mut self, app: AppId, (w, h, k, dark): (i32, i32, i32, bool)) {
+        let Some((slot, client)) = self.find(app) else {
+            return;
+        };
+        let mut handle = 0;
+        if client.picture != Some((w, h)) {
+            let bytes = w as u64 * h as u64 * 4;
+            if bytes > STRETCH {
+                return;
+            }
+            if client.picture.take().is_some() {
+                let _ = mem_unmap(stretch(slot));
+            }
+            handle = mem_create(bytes.div_ceil(4096));
+            if failed(handle) || mem_map(handle, stretch(slot)) != 0 {
+                say("display: no memory for a window\n");
+                return;
+            }
+            client.picture = Some((w, h));
+        }
+        // An older size that has not left yet is of no use any more.
+        client.queue.retain(|(m, old)| {
+            let stale = matches!(m, ToApp::Size { .. });
+            if stale && *old != 0 && handle != 0 {
+                let _ = close(*old);
+            }
+            !stale || (handle == 0 && *old != 0)
+        });
+        client.tell(
+            ToApp::Size {
+                w: w as u16,
+                h: h as u16,
+                scale: k as u8,
+                dark,
+            },
+            handle,
+        );
+    }
+
+    /// Takes what the desktop has for the apps.
+    pub fn pass_on(&mut self, desktop: &mut Desktop, input: u64) {
+        for event in desktop.app_events() {
+            match event {
+                AppEvent::Open(app) => {
+                    if !self.start(app, input) {
+                        say("display: an app could not be started\n");
+                        desktop.app_ended(app);
+                    }
+                }
+                AppEvent::Close(app) => {
+                    if let Some((_, c)) = self.find(app) {
+                        let _ = app_stop(c.task);
+                    }
+                    self.forget(app);
+                }
+                AppEvent::Size { app, w, h, k, dark } => self.resize(app, (w, h, k, dark)),
+                AppEvent::Pointer { app, what, x, y } => {
+                    let kind = match what {
+                        AppPointer::Move => Pointer::Move,
+                        AppPointer::Down => Pointer::Down,
+                        AppPointer::Up => Pointer::Up,
+                        AppPointer::Leave => Pointer::Leave,
+                    };
+                    let (x, y) = (x as i16, y as i16);
+                    if let Some((_, c)) = self.find(app) {
+                        c.tell(ToApp::Pointer { kind, x, y }, 0);
+                    }
+                }
+                AppEvent::Key { app, key } => {
+                    if let Some((code, shift)) = code_of(key)
+                        && let Some((_, c)) = self.find(app)
+                    {
+                        let message = ToApp::Key {
+                            code,
+                            shift,
+                            ctrl: false,
+                        };
+                        c.tell(message, 0);
+                    }
+                }
+            }
+        }
+        self.clients.iter_mut().flatten().for_each(Client::flush);
+    }
+
+    /// Hears what the apps have said. `true` when the picture of the desktop changed.
+    pub fn listen(&mut self, desktop: &mut Desktop) -> bool {
+        let mut changed = false;
+        for slot in 0..self.clients.len() {
+            // Not for ever: an app that never stops talking must not hold the desktop.
+            for _ in 0..8 {
+                let Some(client) = &mut self.clients[slot] else {
+                    break;
+                };
+                if pending(client.from) == 0 {
+                    break;
+                }
+                let app = client.app;
+                let mut message = [0u8; 32];
+                let mut handle = 0;
+                let n = recv_handle(client.from, &mut message, &mut handle);
+                if failed(n) {
+                    break;
+                }
+                if n as usize == TASK_MESSAGE {
+                    say("display: an app ended\n");
+                    self.forget(app);
+                    desktop.app_ended(app);
+                    changed = true;
+                    break;
+                }
+                match FromApp::decode(&message[..n as usize]) {
+                    Some(FromApp::Hello { width, height }) if client.to.is_none() => {
+                        client.to = (handle != 0).then_some(handle);
+                        desktop.set_app_size(app, width.into(), height.into());
+                        continue;
+                    }
+                    Some(FromApp::Frame) => {
+                        if let Some((w, h)) = client.picture {
+                            // SAFETY: this Task made the memory for `w` by `h` pixels
+                            // and has it mapped here. The app has finished writing and
+                            // waits for `Shown`; if it writes all the same, only its
+                            // own window looks wrong.
+                            let px = unsafe {
+                                core::slice::from_raw_parts(
+                                    stretch(slot) as *const u32,
+                                    w as usize * h as usize,
+                                )
+                            };
+                            changed |= desktop.set_app_picture(app, w, h, px);
+                        }
+                        client.tell(ToApp::Shown, 0);
+                    }
+                    _ => {}
+                }
+                // A handle nobody asked for is not kept.
+                if handle != 0 {
+                    let _ = close(handle);
+                }
+            }
+        }
+        self.clients.iter_mut().flatten().for_each(Client::flush);
+        changed
+    }
+}

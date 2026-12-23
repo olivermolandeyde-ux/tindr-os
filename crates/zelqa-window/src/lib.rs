@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What the display service and an app in its own process say to each other.
+//!
+//! The display makes a Gate for the app, starts it and invites it to that Gate. The app
+//! makes a Gate of its own, and says [`FromApp::Hello`] with a handle that can only send
+//! to it. The display decides how large the pictures are: it makes the shared memory they
+//! come in and moves it to the app with [`ToApp::Size`]. The app draws there and says
+//! [`FromApp::Frame`] when a picture is finished; it does not draw again before
+//! [`ToApp::Shown`]. The display never waits for an app.
+#![no_std]
+
+/// The most one message takes. A message of 32 bytes is the kernel's word that a Task
+/// has ended, so none of these is that long.
+pub const MAX: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FromApp {
+    /// With the handle to send to the app on. `height` is how high its views want to be
+    /// at `width`, both at scale 1.
+    Hello { width: u16, height: u16 },
+    /// A picture is finished.
+    Frame,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pointer {
+    Move = 0,
+    Down = 1,
+    Up = 2,
+    Right = 3,
+    Leave = 4,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToApp {
+    /// The inside of the window in screen pixels, `scale` of them to each of the app's.
+    /// With the handle of the shared memory for pictures of that size, when it is new.
+    Size {
+        w: u16,
+        h: u16,
+        scale: u8,
+        dark: bool,
+    },
+    /// Where the pointer is, from the corner of the inside of the window.
+    Pointer { kind: Pointer, x: i16, y: i16 },
+    /// A key: its character, or one of the codes of [`key`]. Then what is held down.
+    Key { code: u32, shift: bool, ctrl: bool },
+    /// The caret is to be shown or hidden.
+    Caret { on: bool },
+    /// The last picture has been taken.
+    Shown,
+}
+
+/// Codes for keys that write nothing. Above the last character there is.
+pub mod key {
+    pub const ENTER: u32 = 0x11_0000;
+    pub const TAB: u32 = 0x11_0001;
+    pub const ESCAPE: u32 = 0x11_0002;
+    pub const BACKSPACE: u32 = 0x11_0003;
+    pub const DELETE: u32 = 0x11_0004;
+    pub const LEFT: u32 = 0x11_0005;
+    pub const RIGHT: u32 = 0x11_0006;
+    pub const UP: u32 = 0x11_0007;
+    pub const DOWN: u32 = 0x11_0008;
+    pub const HOME: u32 = 0x11_0009;
+    pub const END: u32 = 0x11_000a;
+    pub const PAGE_UP: u32 = 0x11_000b;
+    pub const PAGE_DOWN: u32 = 0x11_000c;
+}
+
+const TAG_HELLO: u8 = 1;
+const TAG_FRAME: u8 = 3;
+const TAG_SIZE: u8 = 16;
+const TAG_POINTER: u8 = 17;
+const TAG_KEY: u8 = 18;
+const TAG_CARET: u8 = 19;
+const TAG_SHOWN: u8 = 20;
+
+/// A message ready to send.
+#[derive(Debug, Clone, Copy)]
+pub struct Bytes {
+    data: [u8; MAX],
+    len: usize,
+}
+
+impl core::ops::Deref for Bytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.data[..self.len]
+    }
+}
+
+fn bytes(parts: &[&[u8]]) -> Bytes {
+    let mut data = [0; MAX];
+    let mut len = 0;
+    for part in parts {
+        data[len..len + part.len()].copy_from_slice(part);
+        len += part.len();
+    }
+    Bytes { data, len }
+}
+
+fn two(m: &[u8], at: usize) -> Option<[u8; 2]> {
+    m.get(at..at + 2)?.try_into().ok()
+}
+
+impl FromApp {
+    pub fn encode(self) -> Bytes {
+        match self {
+            Self::Hello { width, height } => {
+                bytes(&[&[TAG_HELLO], &width.to_le_bytes(), &height.to_le_bytes()])
+            }
+            Self::Frame => bytes(&[&[TAG_FRAME]]),
+        }
+    }
+
+    /// What an app said. It is not trusted: anything else is `None`.
+    pub fn decode(m: &[u8]) -> Option<Self> {
+        let pair = || {
+            Some((
+                u16::from_le_bytes(two(m, 1)?),
+                u16::from_le_bytes(two(m, 3)?),
+            ))
+        };
+        match (*m.first()?, m.len()) {
+            (TAG_HELLO, 5) => pair().map(|(width, height)| Self::Hello { width, height }),
+            (TAG_FRAME, 1) => Some(Self::Frame),
+            _ => None,
+        }
+    }
+}
+
+impl ToApp {
+    pub fn encode(self) -> Bytes {
+        match self {
+            Self::Size { w, h, scale, dark } => bytes(&[
+                &[TAG_SIZE],
+                &w.to_le_bytes(),
+                &h.to_le_bytes(),
+                &[scale, u8::from(dark)],
+            ]),
+            Self::Pointer { kind, x, y } => bytes(&[
+                &[TAG_POINTER, kind as u8],
+                &x.to_le_bytes(),
+                &y.to_le_bytes(),
+            ]),
+            Self::Key { code, shift, ctrl } => bytes(&[
+                &[TAG_KEY],
+                &code.to_le_bytes(),
+                &[u8::from(shift), u8::from(ctrl)],
+            ]),
+            Self::Caret { on } => bytes(&[&[TAG_CARET, u8::from(on)]]),
+            Self::Shown => bytes(&[&[TAG_SHOWN]]),
+        }
+    }
+
+    pub fn decode(m: &[u8]) -> Option<Self> {
+        match (*m.first()?, m.len()) {
+            (TAG_SIZE, 7) => Some(Self::Size {
+                w: u16::from_le_bytes(two(m, 1)?),
+                h: u16::from_le_bytes(two(m, 3)?),
+                scale: m[5],
+                dark: m[6] != 0,
+            }),
+            (TAG_POINTER, 6) => Some(Self::Pointer {
+                kind: match m[1] {
+                    0 => Pointer::Move,
+                    1 => Pointer::Down,
+                    2 => Pointer::Up,
+                    3 => Pointer::Right,
+                    4 => Pointer::Leave,
+                    _ => return None,
+                },
+                x: i16::from_le_bytes(two(m, 2)?),
+                y: i16::from_le_bytes(two(m, 4)?),
+            }),
+            (TAG_KEY, 7) => Some(Self::Key {
+                code: u32::from_le_bytes(m.get(1..5)?.try_into().ok()?),
+                shift: m[5] != 0,
+                ctrl: m[6] != 0,
+            }),
+            (TAG_CARET, 2) => Some(Self::Caret { on: m[1] != 0 }),
+            (TAG_SHOWN, 1) => Some(Self::Shown),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_comes_back_as_it_was_sent() {
+        for m in [
+            FromApp::Hello {
+                width: 300,
+                height: 411,
+            },
+            FromApp::Frame,
+        ] {
+            assert_eq!(FromApp::decode(&m.encode()), Some(m));
+        }
+        for m in [
+            ToApp::Size {
+                w: 600,
+                h: 880,
+                scale: 2,
+                dark: true,
+            },
+            ToApp::Pointer {
+                kind: Pointer::Right,
+                x: -3,
+                y: 900,
+            },
+            ToApp::Key {
+                code: key::PAGE_DOWN,
+                shift: true,
+                ctrl: false,
+            },
+            ToApp::Key {
+                code: 'æ' as u32,
+                shift: false,
+                ctrl: true,
+            },
+            ToApp::Caret { on: true },
+            ToApp::Shown,
+        ] {
+            assert_eq!(ToApp::decode(&m.encode()), Some(m));
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_message_is_nothing() {
+        let mut seed = 3u32;
+        for len in 0..=32 {
+            for tag in 0..=40u8 {
+                let mut m = [0u8; 32];
+                for b in &mut m {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    *b = (seed >> 16) as u8;
+                }
+                m[0] = tag;
+                let _ = ToApp::decode(&m[..len]);
+                if let Some(said) = FromApp::decode(&m[..len]) {
+                    assert_eq!(&*said.encode(), &m[..len]);
+                }
+            }
+        }
+        assert_eq!(FromApp::decode(&[]), None);
+        assert_eq!(FromApp::decode(&[TAG_FRAME, 0]), None);
+    }
+}

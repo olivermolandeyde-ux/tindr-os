@@ -10,6 +10,8 @@
 
 extern crate alloc;
 
+mod apps;
+
 use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -293,23 +295,30 @@ fn point(desktop: &mut Desktop, pointer: &Pointer, pressed: bool) -> bool {
     if pressed {
         desktop.handle_pointer(pointer.x, pointer.y)
     } else if pointer.held() {
-        desktop.drag(pointer.x, pointer.y)
+        let moved = desktop.drag(pointer.x, pointer.y);
+        desktop.move_over_apps(pointer.x, pointer.y);
+        moved
     } else {
         desktop.drop_window();
+        desktop.app_release((pointer.x, pointer.y));
+        desktop.move_over_apps(pointer.x, pointer.y);
         false
     }
 }
 
 /// Wakes this Task when the minute on the wall clock changes, or before that when the caret
 /// is to blink. Without either, the machine is left to sleep.
-fn set_alarm(gate: u64, desktop: &Desktop) {
+fn set_alarm(gate: u64, desktop: &Desktop, apps_wait: bool) {
     let minute = clock().map(|now| (60 - now % 60) * 1_000_000_000);
     let blink = desktop.caret().map(|_| BLINK_MS * 1_000_000);
+    // What an app has not taken yet is offered again soon.
+    let again = apps_wait.then_some(20_000_000);
     // A notification is looked at every second until it goes away, and so is the machine
     // while System shows how busy it is.
     let looks = !desktop.notifications.is_empty() || desktop.wants_stats();
     let notice = looks.then_some(1_000_000_000);
-    if let Some(delay) = minute.into_iter().chain(blink).chain(notice).min() {
+    let soon = blink.into_iter().chain(again);
+    if let Some(delay) = minute.into_iter().chain(soon).chain(notice).min() {
         if alarm(gate, delay) != 0 {
             say("display: the clock will not move: no alarm\n");
         }
@@ -390,10 +399,15 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     // Whether the caret is in the shown half of its blinking.
     let mut lit = true;
     let mut rang = false;
-    set_alarm(input, &desktop);
+    let mut hosted = apps::Apps::default();
+    for (app, _) in apps::HOSTED {
+        desktop.host_app(app);
+    }
+    set_alarm(input, &desktop, false);
     loop {
         let n = recv(input, &mut event);
-        if n == 1 {
+        // One byte: an alarm (0), or the bell of an app (1).
+        if n == 1 && event[0] == 0 {
             // The alarm: a new minute, or time for the caret to blink.
             if let Some(now) = clock().filter(|now| Some(now / 60) != minute) {
                 minute = Some(now / 60);
@@ -438,6 +452,9 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         {
             changed |= desktop.submit_system_stats(stats);
         }
+        hosted.pass_on(&mut desktop, input);
+        changed |= hosted.listen(&mut desktop);
+        hosted.pass_on(&mut desktop, input);
         if changed {
             screen.render(&desktop);
             // Never hidden right after a key or a click.
@@ -445,8 +462,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
         let light = shown_pointer.and_then(|(x, y)| desktop.hover(x, y));
         screen.show(shown_pointer, light, desktop.caret().filter(|_| lit), changed);
-        if changed || rang {
-            set_alarm(input, &desktop);
+        if changed || rang || hosted.waiting() {
+            set_alarm(input, &desktop, hosted.waiting());
         }
         changed = false;
         rang = false;

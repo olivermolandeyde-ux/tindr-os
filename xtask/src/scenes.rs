@@ -54,6 +54,8 @@ pub const SCENES: &[&str] = &[
     "desktop-typed-space",
     "desktop-moved",
     "desktop-wallpaper",
+    "desktop-app",
+    "desktop-app-closed",
     "desktop-control",
     "desktop-clock-before",
     "desktop-clock",
@@ -148,6 +150,94 @@ fn type_words(desktop: &mut zelqa_desktop::Desktop) {
             zelqa_desktop::Key::Char(ch)
         });
     }
+}
+
+/// An app of a scene: no files and a clock that stands still.
+struct StillMachine;
+
+impl zelqa_varde::System for StillMachine {
+    fn wall_ms(&self) -> i64 {
+        0
+    }
+    fn monotonic_ns(&self) -> i64 {
+        0
+    }
+    fn log(&mut self, _: &str) {}
+    fn read(&mut self, _: &str) -> Result<Vec<u8>, zelqa_varde::Status> {
+        Err(zelqa_varde::Status::Io)
+    }
+    fn write(&mut self, _: &str, _: &[u8]) -> Result<(), zelqa_varde::Status> {
+        Err(zelqa_varde::Status::Io)
+    }
+    fn remove(&mut self, _: &str) -> Result<(), zelqa_varde::Status> {
+        Err(zelqa_varde::Status::Io)
+    }
+    fn list(&mut self, _: &str) -> Result<Vec<zelqa_varde::Entry>, zelqa_varde::Status> {
+        Err(zelqa_varde::Status::Io)
+    }
+    fn make_folder(&mut self, _: &str) -> Result<(), zelqa_varde::Status> {
+        Err(zelqa_varde::Status::Io)
+    }
+    fn rename(&mut self, _: &str, _: &str) -> Result<(), zelqa_varde::Status> {
+        Err(zelqa_varde::Status::Io)
+    }
+}
+
+/// The calculator opened from the dock and `7+6` typed in it, as the display service and
+/// the app's process do it between them. Returns the desktop and where the pointer is.
+fn calculator_desktop(w: i32, h: i32) -> Result<(zelqa_desktop::Desktop, (i32, i32)), String> {
+    use zelqa_desktop::hosted::AppEvent;
+    use zelqa_desktop::{AppId, Desktop, Key};
+    let mut desktop = Desktop::new();
+    desktop.set_viewport(w, h);
+    desktop.host_app(AppId::Calculator);
+    let at = desktop.dock_button_center(AppId::Calculator);
+    desktop.handle_pointer(at.0, at.1);
+    let package = include_bytes!("../../apps/kalkulator.tindrapp");
+    let mut app = zelqa_varde::App::load(package, "/home", Box::new(StillMachine))?;
+    app.start();
+    app.resize(320, 4000, 1);
+    desktop.set_app_size(AppId::Calculator, 320, app.natural_height());
+    let mut size = None;
+    for key in [Key::Char('7'), Key::Char('+'), Key::Char('6'), Key::Enter] {
+        desktop.handle(key);
+    }
+    for event in desktop.app_events() {
+        match event {
+            AppEvent::Size { w, h, k, .. } => {
+                size = Some((w, h));
+                app.resize(w, h, k);
+            }
+            AppEvent::Key { key, .. } => {
+                let key = match key {
+                    Key::Char(c) => zelqa_varde::Key::Char(c),
+                    Key::Enter => zelqa_varde::Key::Enter,
+                    other => return Err(format!("the scene has no {other:?}")),
+                };
+                app.input(zelqa_varde::Input::Key(key, zelqa_varde::Mods::default()));
+            }
+            _ => {}
+        }
+    }
+    let (aw, ah) = size.ok_or("the app was given no size")?;
+    let mut px = vec![0u32; (aw * ah) as usize];
+    let mut c = Canvas::new(&mut px, aw as u32, ah as u32).ok_or("bad app size")?;
+    let palette = Appearance::Dark.palette();
+    c.fill(palette.surface);
+    app.draw(&mut c, palette);
+    if !desktop.set_app_picture(AppId::Calculator, aw, ah, &px) {
+        return Err("the picture was not taken".into());
+    }
+    Ok((desktop, at))
+}
+
+/// Where the close button of the calculator's window is in `desktop-app`.
+pub fn app_close_button(w: i32, h: i32) -> Result<(i32, i32), String> {
+    let (desktop, _) = calculator_desktop(w, h)?;
+    let id = desktop.workspace().active.ok_or("no window")?;
+    desktop
+        .window_control_center(id, 2)
+        .ok_or_else(|| "no close button".into())
 }
 
 /// Renders scene `name` for `a` exactly as the kernel draws it.
@@ -281,6 +371,20 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.handle_pointer(x, y);
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, (x, y));
+        }
+        // A Varde app in its own process, after a sum has been typed in it; then the
+        // desktop after its close button.
+        "desktop-app" => {
+            let (desktop, at) = calculator_desktop(c.width(), c.height())?;
+            desktop.render(&mut c);
+            pointed_at(&mut c, &desktop, at);
+        }
+        "desktop-app-closed" => {
+            let (mut desktop, _) = calculator_desktop(c.width(), c.height())?;
+            let at = app_close_button(c.width(), c.height())?;
+            desktop.handle_pointer(at.0, at.1);
+            desktop.render(&mut c);
+            pointed_at(&mut c, &desktop, at);
         }
         // The control center over an open window.
         "desktop-control" => {
@@ -505,6 +609,8 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-typed-space"
             | "desktop-moved"
             | "desktop-wallpaper"
+            | "desktop-app"
+            | "desktop-app-closed"
             | "desktop-search"
     ) {
         let (w, h) = screen_size(a);

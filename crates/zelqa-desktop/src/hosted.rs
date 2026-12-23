@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Apps that run in a process of their own. The desktop keeps the window: its title, its
+//! place and its buttons. What is inside it is a picture the app made, and what the user
+//! does there goes back to the app. Nothing here talks to processes; the display service
+//! takes the events and brings the pictures.
+
+use alloc::vec::Vec;
+use zelqa_gfx::{Canvas, Rect};
+
+use crate::{AppId, Desktop, Key, TITLE_H, inside};
+
+/// What an app is to be told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppEvent {
+    /// Its window was opened: it is to be started.
+    Open(AppId),
+    /// Its window is gone: it is to be stopped.
+    Close(AppId),
+    /// The inside of its window in pixels, `k` of them to each of its own.
+    Size {
+        app: AppId,
+        w: i32,
+        h: i32,
+        k: i32,
+        dark: bool,
+    },
+    /// Where the pointer is, from the corner of the inside of the window.
+    Pointer {
+        app: AppId,
+        what: AppPointer,
+        x: i32,
+        y: i32,
+    },
+    Key {
+        app: AppId,
+        key: Key,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppPointer {
+    Move,
+    Down,
+    Up,
+    Leave,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Hosted {
+    pub app: AppId,
+    open: bool,
+    told: Option<(i32, i32, i32, bool)>,
+    /// The size the app would like the inside of its window to be, at scale 1.
+    pub wanted: Option<(i32, i32)>,
+    /// Width, height and pixels of the last picture.
+    picture: Option<(i32, i32, Vec<u32>)>,
+    /// Counts the pictures, so that a new one is seen to be new.
+    pub serial: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HostedApps {
+    pub apps: Vec<Hosted>,
+    queue: Vec<AppEvent>,
+    /// The app whose window the button went down in, while it is held.
+    held: Option<AppId>,
+    /// The app the pointer is over.
+    over: Option<AppId>,
+}
+
+impl HostedApps {
+    pub fn get(&self, app: AppId) -> Option<&Hosted> {
+        self.apps.iter().find(|a| a.app == app)
+    }
+
+    fn get_mut(&mut self, app: AppId) -> Option<&mut Hosted> {
+        self.apps.iter_mut().find(|a| a.app == app)
+    }
+}
+
+/// The inside of the window at `r`: all of it under the title bar.
+pub(crate) fn body(r: Rect, k: i32) -> Rect {
+    let bar = TITLE_H * k;
+    Rect::new(r.x + k, r.y + bar, r.w - 2 * k, r.h - bar - k)
+}
+
+impl Desktop {
+    /// From now on `app` is a process of its own.
+    pub fn host_app(&mut self, app: AppId) {
+        if self.hosted.get(app).is_none() {
+            self.hosted.apps.push(Hosted {
+                app,
+                open: false,
+                told: None,
+                wanted: None,
+                picture: None,
+                serial: 0,
+            });
+        }
+    }
+
+    pub fn is_hosted(&self, app: AppId) -> bool {
+        self.hosted.get(app).is_some()
+    }
+
+    /// How large the app would like the inside of its window to be, at scale 1.
+    pub fn set_app_size(&mut self, app: AppId, w: i32, h: i32) {
+        if let Some(a) = self.hosted.get_mut(app) {
+            a.wanted = Some((w.clamp(200, 4000), h.clamp(80, 4000)));
+        }
+    }
+
+    /// The app's newest picture, `0x00RRGGBB` pixels row by row. `true` when it shows.
+    pub fn set_app_picture(&mut self, app: AppId, w: i32, h: i32, px: &[u32]) -> bool {
+        let len = w.max(0) as usize * h.max(0) as usize;
+        let Some(a) = self.hosted.get_mut(app) else {
+            return false;
+        };
+        if !a.open || len == 0 || px.len() < len {
+            return false;
+        }
+        let kept = match &mut a.picture {
+            Some((_, _, kept)) if kept.len() == len => {
+                kept.copy_from_slice(&px[..len]);
+                core::mem::take(kept)
+            }
+            _ => px[..len].to_vec(),
+        };
+        a.picture = Some((w, h, kept));
+        a.serial += 1;
+        true
+    }
+
+    /// The app's process is gone: so is its window.
+    pub fn app_ended(&mut self, app: AppId) {
+        for ws in &mut self.workspaces {
+            ws.windows.retain(|w| w.app != app);
+            if ws
+                .active
+                .is_some_and(|id| ws.windows.iter().all(|w| w.id != id))
+            {
+                ws.active = ws.windows.iter().rev().find(|w| !w.minimized).map(|w| w.id);
+            }
+        }
+        if let Some(a) = self.hosted.get_mut(app) {
+            a.open = false;
+            a.told = None;
+            a.picture = None;
+        }
+    }
+
+    /// What the apps are to be told since the last time.
+    pub fn app_events(&mut self) -> Vec<AppEvent> {
+        let (w, h) = (self.viewport_w, self.viewport_h);
+        let k = self.k();
+        let dark = self.theme.appearance() == zelqa_design::Appearance::Dark;
+        let mut out = Vec::new();
+        for i in 0..self.hosted.apps.len() {
+            let app = self.hosted.apps[i].app;
+            let exists = self
+                .workspaces
+                .iter()
+                .any(|ws| ws.windows.iter().any(|w| w.app == app));
+            // Minimized and elsewhere it keeps the size it had.
+            let size = self
+                .window_rects((w, h), k)
+                .iter()
+                .find(|(win, _)| win.app == app)
+                .map(|&(_, r)| body(r, k));
+            let a = &mut self.hosted.apps[i];
+            if exists != a.open {
+                a.open = exists;
+                a.told = None;
+                if !exists {
+                    a.picture = None;
+                }
+                out.push(if exists {
+                    AppEvent::Open(app)
+                } else {
+                    AppEvent::Close(app)
+                });
+            }
+            if let Some(r) = size.filter(|_| a.open) {
+                let now = (r.w, r.h, k, dark);
+                if a.told != Some(now) && r.w > 0 && r.h > 0 {
+                    a.told = Some(now);
+                    out.push(AppEvent::Size {
+                        app,
+                        w: r.w,
+                        h: r.h,
+                        k,
+                        dark,
+                    });
+                }
+            }
+        }
+        out.append(&mut self.hosted.queue);
+        out
+    }
+
+    fn body_of(&self, app: AppId) -> Option<Rect> {
+        let (w, h) = (self.viewport_w, self.viewport_h);
+        let k = self.k();
+        let rects = self.window_rects((w, h), k);
+        let found = rects.iter().find(|(win, _)| win.app == app);
+        found.map(|&(_, r)| body(r, k))
+    }
+
+    fn app_pointer(&mut self, app: AppId, what: AppPointer, (x, y): (i32, i32)) {
+        if let Some(r) = self.body_of(app) {
+            let (x, y) = (x - r.x, y - r.y);
+            let queue = &mut self.hosted.queue;
+            // Only the newest of a row of moves is of any use.
+            if what == AppPointer::Move
+                && let Some(AppEvent::Pointer {
+                    app: last,
+                    what: AppPointer::Move,
+                    x: lx,
+                    y: ly,
+                }) = queue.last_mut()
+                && *last == app
+            {
+                (*lx, *ly) = (x, y);
+                return;
+            }
+            queue.push(AppEvent::Pointer { app, what, x, y });
+        }
+    }
+
+    /// The button went down inside the window of a hosted app.
+    pub(crate) fn app_press(&mut self, app: AppId, at: (i32, i32)) {
+        self.hosted.held = Some(app);
+        self.app_pointer(app, AppPointer::Down, at);
+    }
+
+    /// The button is up again, if it was held in an app.
+    pub fn app_release(&mut self, at: (i32, i32)) {
+        if let Some(app) = self.hosted.held.take() {
+            self.app_pointer(app, AppPointer::Up, at);
+        }
+    }
+
+    /// The pointer moved. While the button is held the app it went down in hears of it;
+    /// else the app under it does.
+    pub fn move_over_apps(&mut self, x: i32, y: i32) {
+        if let Some(app) = self.hosted.held {
+            self.app_pointer(app, AppPointer::Move, (x, y));
+            return;
+        }
+        let (w, h) = (self.viewport_w, self.viewport_h);
+        let k = self.k();
+        let over = if self.control_open || self.search_open || self.page_open() {
+            None
+        } else {
+            let rects = self.window_rects((w, h), k);
+            let top = rects.iter().rev().find(|(_, r)| inside(*r, x, y));
+            top.filter(|(win, r)| self.is_hosted(win.app) && inside(body(*r, k), x, y))
+                .map(|(win, _)| win.app)
+        };
+        if let Some(before) = self.hosted.over.filter(|&b| Some(b) != over) {
+            self.hosted.queue.push(AppEvent::Pointer {
+                app: before,
+                what: AppPointer::Leave,
+                x: 0,
+                y: 0,
+            });
+        }
+        self.hosted.over = over;
+        if let Some(app) = over {
+            self.app_pointer(app, AppPointer::Move, (x, y));
+        }
+    }
+
+    pub(crate) fn app_gets_key(&mut self, app: AppId, key: Key) {
+        self.hosted.queue.push(AppEvent::Key { app, key });
+    }
+
+    /// Draws the inside of a hosted app's window: its picture, with the corners of the
+    /// window, or nothing while there is none.
+    pub(crate) fn draw_hosted(&self, c: &mut Canvas<'_>, app: AppId, r: Rect, k: i32) {
+        let Some((w, h, px)) = self.hosted.get(app).and_then(|a| a.picture.as_ref()) else {
+            return;
+        };
+        let round = 13 * k;
+        for y in 0..r.h.min(*h) {
+            for x in 0..r.w.min(*w) {
+                // Only the lower corners of the window are round.
+                let cover = zelqa_look::round_cover(r.w, r.h, round, x, y.max(r.h / 2));
+                let colour = zelqa_look::hex(px[(y * w + x) as usize] & 0x00ff_ffff);
+                c.blend(r.x + x, r.y + y, colour, cover);
+            }
+        }
+    }
+}

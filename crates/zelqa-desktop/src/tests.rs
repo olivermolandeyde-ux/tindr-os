@@ -3131,3 +3131,86 @@ fn a_click_in_a_web_field_moves_the_caret() {
         assert_eq!(d.browser.form.value(&id).find('X'), Some(at));
     }
 }
+
+#[test]
+fn a_hosted_app_gets_its_window_and_what_is_done_in_it() {
+    use crate::hosted::{AppEvent, AppPointer, body};
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Calculator);
+    assert!(d.app_events().is_empty());
+    d.open_app(AppId::Calculator);
+    let events = d.app_events();
+    assert_eq!(events[0], AppEvent::Open(AppId::Calculator));
+    let AppEvent::Size { w, h, k: 1, .. } = events[1] else {
+        panic!("{events:?}");
+    };
+    assert!(w > 100 && h > 100);
+    // The window takes the size the app asks for.
+    d.set_app_size(AppId::Calculator, 300, 400);
+    let events = d.app_events();
+    assert!(
+        matches!(
+            events[..],
+            [AppEvent::Size {
+                w: 300,
+                h: 399 | 400,
+                ..
+            }]
+        ),
+        "{events:?}"
+    );
+    let rects = d.window_rects((1280, 800), 1);
+    let inside_it = body(rects[0].1, 1);
+    let at = (inside_it.x + 10, inside_it.y + 20);
+    assert!(d.handle_pointer(at.0, at.1));
+    d.drag(at.0 + 5, at.1);
+    d.move_over_apps(at.0 + 5, at.1);
+    d.move_over_apps(at.0 + 7, at.1);
+    d.app_release((at.0 + 7, at.1));
+    let pointer = |what, x, y| AppEvent::Pointer {
+        app: AppId::Calculator,
+        what,
+        x,
+        y,
+    };
+    assert_eq!(
+        d.app_events(),
+        [
+            pointer(AppPointer::Down, 10, 20),
+            pointer(AppPointer::Move, 17, 20),
+            pointer(AppPointer::Up, 17, 20),
+        ]
+    );
+    // Keys go to it, and the desktop's own calculator hears nothing.
+    d.handle(Key::Char('7'));
+    assert_eq!(
+        d.app_events(),
+        [AppEvent::Key {
+            app: AppId::Calculator,
+            key: Key::Char('7')
+        }]
+    );
+    assert_eq!(d.calc_expr, "");
+    // Its picture shows in the window, and only while there is one.
+    let mut before = vec![0u32; 1280 * 800];
+    d.render(&mut Canvas::new(&mut before, 1280, 800).unwrap());
+    let (w, h) = (inside_it.w, inside_it.h);
+    let red = vec![0x00ff_0000u32; (w * h) as usize];
+    assert!(d.set_app_picture(AppId::Calculator, w, h, &red));
+    let mut after = vec![0u32; 1280 * 800];
+    d.render(&mut Canvas::new(&mut after, 1280, 800).unwrap());
+    let px = |p: &[u32], x: i32, y: i32| p[(y * 1280 + x) as usize];
+    assert_eq!(px(&after, at.0, at.1), 0x00ff_0000);
+    assert_ne!(px(&before, at.0, at.1), 0x00ff_0000);
+    // The corner of the window stays round.
+    assert_ne!(px(&after, inside_it.x, inside_it.y + h - 1), 0x00ff_0000);
+    d.close_active();
+    assert_eq!(d.app_events(), [AppEvent::Close(AppId::Calculator)]);
+    assert!(!d.set_app_picture(AppId::Calculator, w, h, &red));
+    // A process that dies takes its window with it.
+    d.open_app(AppId::Calculator);
+    d.app_events();
+    d.app_ended(AppId::Calculator);
+    assert!(d.workspace().windows.is_empty());
+}

@@ -164,6 +164,8 @@ pub const SYS_INVITE: u64 = 75;
 pub const SYS_HOST: u64 = 76;
 /// Takes away a mapping made by `SYS_MEM_MAP`.
 pub const SYS_MEM_UNMAP: u64 = 77;
+/// A second handle to one of the caller's Gates that can only send, to give away.
+pub const SYS_SHARE: u64 = 78;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -347,6 +349,7 @@ pub enum Syscall {
     Invite,
     Host,
     MemUnmap,
+    Share,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -429,6 +432,7 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_INVITE => Some(Syscall::Invite),
         SYS_HOST => Some(Syscall::Host),
         SYS_MEM_UNMAP => Some(Syscall::MemUnmap),
+        SYS_SHARE => Some(Syscall::Share),
         _ => None,
     }
 }
@@ -786,6 +790,7 @@ mod tests {
         assert_eq!(classify(SYS_INVITE), Some(Syscall::Invite));
         assert_eq!(classify(SYS_HOST), Some(Syscall::Host));
         assert_eq!(classify(SYS_MEM_UNMAP), Some(Syscall::MemUnmap));
+        assert_eq!(classify(SYS_SHARE), Some(Syscall::Share));
         assert_eq!(classify(SYS_NET_OPEN), Some(Syscall::NetOpen));
         assert_eq!(classify(SYS_NET_INFO), Some(Syscall::NetInfo));
         assert_eq!(classify(SYS_NET_RX), Some(Syscall::NetRx));

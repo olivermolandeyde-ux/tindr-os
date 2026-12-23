@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: Apache-2.0
+//! One Varde app in a process of its own. The display service starts it, invites it to a
+//! Gate and tells it what the user does; the app's pictures go back in shared memory the
+//! display made. `arg0` says which app.
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::boxed::Box;
+use alloc::vec::Vec;
+use zelqa_design::Appearance;
+use zelqa_gfx::Canvas;
+use zelqa_rt::{
+    alarm, clock, exit_now, gate_create, host, mem_map, mem_unmap, pending, recv_handle,
+    say, send, send_handle, share, uptime_ns, yield_now,
+};
+use zelqa_varde::{App, Entry, Input, Key, Mods, PointerKind, Status, System};
+use zelqa_window::{FromApp, Pointer, ToApp, key};
+
+/// The apps this program carries, by number.
+const APPS: [&[u8]; 1] = [include_bytes!("../../apps/kalkulator.tindrapp")];
+/// Where the picture is mapped, clear of the program and its heap.
+const PICTURE_VA: u64 = 0x40_0000_0000 + 0x1800_0000;
+
+/// What the machine does for the app. An app that asks for files gets an honest answer
+/// that they cannot be had here yet (`docs/STUBS.md`).
+struct Machine;
+
+impl System for Machine {
+    fn wall_ms(&self) -> i64 {
+        clock().map_or(0, |s| (s * 1000) as i64)
+    }
+    fn monotonic_ns(&self) -> i64 {
+        uptime_ns() as i64
+    }
+    fn log(&mut self, line: &str) {
+        say("app: ");
+        say(line);
+        say("\n");
+    }
+    fn read(&mut self, _: &str) -> Result<Vec<u8>, Status> {
+        Err(Status::Io)
+    }
+    fn write(&mut self, _: &str, _: &[u8]) -> Result<(), Status> {
+        Err(Status::Io)
+    }
+    fn remove(&mut self, _: &str) -> Result<(), Status> {
+        Err(Status::Io)
+    }
+    fn list(&mut self, _: &str) -> Result<Vec<Entry>, Status> {
+        Err(Status::Io)
+    }
+    fn make_folder(&mut self, _: &str) -> Result<(), Status> {
+        Err(Status::Io)
+    }
+    fn rename(&mut self, _: &str, _: &str) -> Result<(), Status> {
+        Err(Status::Io)
+    }
+}
+
+/// The shared memory the pictures go into.
+struct Picture {
+    w: u32,
+    h: u32,
+    scale: i32,
+    dark: bool,
+}
+
+impl Picture {
+    fn pixels(&self) -> &'static mut [u32] {
+        let len = self.w as usize * self.h as usize;
+        // SAFETY: the display made the memory for `w` by `h` pixels and it is mapped
+        // here until the next one comes; this Task has one Weave and draws from it only.
+        unsafe { core::slice::from_raw_parts_mut(PICTURE_VA as *mut u32, len) }
+    }
+}
+
+fn key_of(code: u32) -> Option<Key> {
+    Some(match code {
+        key::ENTER => Key::Enter,
+        key::TAB => Key::Tab,
+        key::ESCAPE => Key::Escape,
+        key::BACKSPACE => Key::Backspace,
+        key::DELETE => Key::Delete,
+        key::LEFT => Key::Left,
+        key::RIGHT => Key::Right,
+        key::UP => Key::Up,
+        key::DOWN => Key::Down,
+        key::HOME => Key::Home,
+        key::END => Key::End,
+        key::PAGE_UP => Key::PageUp,
+        key::PAGE_DOWN => Key::PageDown,
+        other => Key::Char(char::from_u32(other)?),
+    })
+}
+
+fn must(ok: bool, what: &str) {
+    if !ok {
+        say("app: ");
+        say(what);
+        say("\n");
+        exit_now(1)
+    }
+}
+
+fn failed(rc: u64) -> bool {
+    rc >= u64::MAX - 64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
+    // The parent invites this Task right after starting it.
+    let mut display = host();
+    for _ in 0..1_000_000u32 {
+        if !failed(display) {
+            break;
+        }
+        yield_now();
+        display = host();
+    }
+    must(!failed(display), "nobody invited it");
+
+    let package = APPS.get(a0 as usize).copied().unwrap_or(&[]);
+    let mut app = match App::load(package, "/home", Box::new(Machine)) {
+        Ok(app) => app,
+        Err(why) => {
+            say(&why);
+            exit_now(1)
+        }
+    };
+    app.start();
+    // How high the views want to be at a usual width.
+    const WIDTH: i32 = 320;
+    app.resize(WIDTH, 4000, 1);
+    let height = app.natural_height().clamp(80, 4000);
+
+    let events = gate_create();
+    let theirs = share(events);
+    must(!failed(events) && !failed(theirs), "no gate");
+    let hello = FromApp::Hello {
+        width: WIDTH as u16,
+        height: height as u16,
+    };
+    must(!failed(send_handle(display, &hello.encode(), theirs)), "the display is gone");
+
+    let mut picture: Option<Picture> = None;
+    // The display has the last picture and has not said it is done with it.
+    let mut showing = false;
+    let mut message = [0u8; 32];
+    loop {
+        if let Some(ns) = app.next_due()
+            && alarm(events, ns.max(1) as u64) != 0
+        {
+            say("app: no alarm\n");
+        }
+        let mut handle = 0;
+        let n = recv_handle(events, &mut message, &mut handle);
+        must(!failed(n), "the gate is gone");
+        match ToApp::decode(&message[..n as usize]) {
+            Some(ToApp::Size { w, h, scale, dark }) => {
+                if handle != 0 {
+                    if picture.is_some() {
+                        let _ = mem_unmap(PICTURE_VA);
+                    }
+                    must(mem_map(handle, PICTURE_VA) == 0, "the picture cannot be mapped");
+                    let _ = zelqa_rt::close(handle);
+                    showing = false;
+                }
+                let (w, h) = (u32::from(w), u32::from(h));
+                let scale = i32::from(scale.clamp(1, 8));
+                picture = Some(Picture { w, h, scale, dark });
+                app.resize(w as i32, h as i32, scale);
+            }
+            Some(ToApp::Pointer { kind, x, y }) => {
+                let kind = match kind {
+                    Pointer::Move => PointerKind::Move,
+                    Pointer::Down => PointerKind::Down,
+                    Pointer::Up => PointerKind::Up,
+                    Pointer::Right => PointerKind::Right,
+                    Pointer::Leave => PointerKind::Leave,
+                };
+                app.input(Input::Pointer {
+                    kind,
+                    x: i32::from(x),
+                    y: i32::from(y),
+                });
+            }
+            Some(ToApp::Key { code, shift, ctrl }) => {
+                if let Some(key) = key_of(code) {
+                    let mods = Mods {
+                        shift,
+                        ctrl,
+                        alt: false,
+                    };
+                    app.input(Input::Key(key, mods));
+                }
+            }
+            Some(ToApp::Caret { on }) => app.show_caret(on),
+            Some(ToApp::Shown) => showing = false,
+            // The alarm, or nothing that is known.
+            None => app.tick(),
+        }
+        // All that has happened is taken in before it is drawn.
+        if pending(events) > 0 {
+            continue;
+        }
+        let Some(p) = &picture else {
+            continue;
+        };
+        if showing || !app.is_stale() {
+            continue;
+        }
+        let palette = if p.dark {
+            Appearance::Dark.palette()
+        } else {
+            Appearance::Light.palette()
+        };
+        if let Some(mut canvas) = Canvas::new(p.pixels(), p.w, p.h) {
+            canvas.fill(palette.surface);
+            app.draw(&mut canvas, palette);
+            must(!failed(send(display, &FromApp::Frame.encode())), "the display is gone");
+            showing = true;
+        }
+    }
+}

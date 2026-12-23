@@ -38,9 +38,9 @@ use zelqa_sched::{
     SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_HOST, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_INVITE,
     SYS_MEM_CREATE, SYS_MEM_MAP, SYS_MEM_UNMAP, SYS_NET_INFO, SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX,
     SYS_PENDING, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_RANDOM,
-    SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SOCK_BIND, SYS_SOCK_CLOSE,
-    SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN,
-    SYS_SPAWN_CMD, SYS_SYSTEM_SET, SYS_TIME, SYS_TRY_SEND, SYS_TTY_READ, SYS_USAGE,
+    SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SHARE, SYS_SOCK_BIND,
+    SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND,
+    SYS_SPAWN, SYS_SPAWN_CMD, SYS_SYSTEM_SET, SYS_TIME, SYS_TRY_SEND, SYS_TTY_READ, SYS_USAGE,
     TASK_EVENT_BYTES, TaskEvent, USAGE_BUSY_NS, USAGE_CPUS, USAGE_MEMORY, USAGE_MEMORY_TOTAL,
 };
 
@@ -1885,6 +1885,15 @@ fn prove_host() -> Result<(), &'static str> {
         }
         if ring_bell(&mut w, gate).is_some() || w.gates[rung].inner.len() != 1 {
             return Err("the bell rang twice");
+        }
+        let copy = sys_share(&mut w, parent, waits);
+        if gate_index(&w, parent, copy, RECV) != Err(ERR_DENIED)
+            || gate_index(&w, parent, copy, SEND) != Ok(rung)
+            || sys_share(&mut w, parent, copy) != ERR_DENIED
+            || sys_share(&mut w, child, given) != ERR_DENIED
+            || sys_close(&mut w, parent, copy) != 0
+        {
+            return Err("a shared handle got more than the right to send");
         }
         // The child fills the Gate and ends: its end is still told.
         for _ in 0..3 {
@@ -4045,6 +4054,7 @@ fn dispatch(
         SYS_INVITE => sys_invite(world, task, a0, a1),
         SYS_HOST => sys_host(world, task),
         SYS_MEM_UNMAP => sys_mem_unmap(world, task, a0),
+        SYS_SHARE => sys_share(world, task, a0),
         SYS_RECV => return sys_recv(world, weave, task, a0, a1, a2, a3, wakes, nw),
         SYS_CALL => return sys_call(world, weave, task, a0, a1, a2, wakes, nw),
         SYS_REPLY => return sys_reply(world, weave, task, a0, a1, a2, wakes, nw),
@@ -4734,6 +4744,31 @@ fn sys_invite(world: &mut World, task: u32, child: u64, handle: u64) -> u64 {
     // When the caller ends, a send fails instead of waiting for ever.
     world.gates[gate as usize].inbox_of = Some(task);
     0
+}
+
+/// The caller must be the one who reads the Gate. The new handle can send and be given
+/// away, and nothing else; a send on it fails once the caller has ended.
+fn sys_share(world: &mut World, task: u32, handle: u64) -> u64 {
+    let gate = match gate_index(world, task, handle, RECV) {
+        Ok(gate) => gate as u32,
+        Err(rc) => {
+            if rc == ERR_DENIED {
+                note_denied(world);
+            }
+            return rc;
+        }
+    };
+    let object = ObjectId {
+        kind: ObjectKind::Gate,
+        id: gate,
+    };
+    match mint(world, task, object, SEND | GRANT) {
+        Ok(copy) => {
+            world.gates[gate as usize].inbox_of = Some(task);
+            copy
+        }
+        Err(_) => ERR_NOMEM,
+    }
 }
 
 /// Once: the handle is the child's from then on.

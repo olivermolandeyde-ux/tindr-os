@@ -330,6 +330,66 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
     button(&mut q, false)
 }
 
+/// `app-window`: opens the calculator from the dock, which starts its process, types a
+/// sum on the keyboard and compares the screen; then closes it with its button.
+fn drive_app(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
+    let exact = |scene: &str| Golden {
+        path: golden.path.with_file_name(format!("{scene}.png")),
+        max_diff_permille: 0,
+        bless: false,
+        ..golden.clone()
+    };
+    let (width, height) = wait_screen(sock, png, &exact("desktop-empty"))
+        .map_err(|e| format!("before any input: {e}"))?;
+    let mut desktop = zelqa_desktop::Desktop::new();
+    desktop.set_viewport(width, height);
+    let dock = desktop.dock_button_center(zelqa_desktop::AppId::Calculator);
+    let close = crate::scenes::app_close_button(width, height)?;
+    let send = |events: String| -> Result<(), String> {
+        // Connected anew each time: a screen capture is a client too.
+        let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+        q.execute(
+            "input-send-event",
+            Some(&format!(r#"{{"events":[{events}]}}"#)),
+        )?;
+        std::thread::sleep(Duration::from_millis(400));
+        Ok(())
+    };
+    let go = |from: (i32, i32), to: (i32, i32)| {
+        send(format!(
+            r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
+            to.0 - from.0,
+            to.1 - from.1
+        ))
+    };
+    let click = || -> Result<(), String> {
+        for down in [true, false] {
+            send(format!(
+                r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#
+            ))?;
+        }
+        Ok(())
+    };
+    go((width / 2, height / 2), dock)?;
+    click()?;
+    // The process has to be there to hear the keys.
+    std::thread::sleep(Duration::from_secs(5));
+    // On a Norwegian keyboard the key right of 0 writes `+`.
+    for key in ["7", "minus", "6", "ret"] {
+        send(format!(
+            "{},{}",
+            key_event(key, true),
+            key_event(key, false)
+        ))?;
+    }
+    wait_screen(sock, png, &exact("desktop-app")).map_err(|e| format!("the sum: {e}"))?;
+    go(dock, close)?;
+    click()?;
+    wait_screen(sock, png, &exact("desktop-app-closed"))
+        .map(|_| ())
+        .map_err(|e| format!("after closing: {e}"))
+}
+
 /// Boots `launch`, waits for `ZELQA-TEST: PASS|FAIL <name>` within `timeout`, and returns.
 ///
 /// With `screen_out` set, the screen is captured over QMP right after the guest reports PASS,
@@ -352,6 +412,10 @@ pub fn run_test(
                     drive_desktop(sock, png, golden, name == "desktop-tablet")?;
                     // Blessing comes from the host render, never from here.
                     return wait_screen(sock, png, golden).map(|_| ());
+                }
+                if name == "app-window" {
+                    let golden = golden.ok_or("app-window needs a golden")?;
+                    return drive_app(sock, png, golden);
                 }
                 if name == "clock" {
                     // It must first show the minute the machine was started in.

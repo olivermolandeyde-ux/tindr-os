@@ -733,6 +733,7 @@ dependencies = [
  "zelqa-jpeg",
  "zelqa-ui",
  "zelqa-update",
+ "zelqa-varde",
 ]
 
 [[package]]
@@ -1007,6 +1008,10 @@ version = "0.0.1"
 
 [[package]]
 name = "zelqa-wasm"
+version = "0.0.1"
+
+[[package]]
+name = "zelqa-window"
 version = "0.0.1"
 
 [[package]]

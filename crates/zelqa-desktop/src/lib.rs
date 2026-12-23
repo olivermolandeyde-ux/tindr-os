@@ -38,6 +38,7 @@ pub mod caret;
 pub mod clock;
 pub mod control;
 mod finder;
+pub mod hosted;
 pub mod layers;
 mod line_icons;
 pub mod look;
@@ -515,6 +516,7 @@ pub struct Desktop {
     editor_column: Option<usize>,
     /// The window that follows the pointer, and where in it the pointer holds.
     dragging: Option<(u32, i32, i32)>,
+    hosted: hosted::HostedApps,
     /// Where the caret was in the picture drawn last.
     caret: Cell<Option<Caret>>,
     image_index: usize,
@@ -602,6 +604,7 @@ impl Desktop {
             editor_first: usize::MAX,
             editor_column: None,
             dragging: None,
+            hosted: hosted::HostedApps::default(),
             caret: Cell::new(None),
             image_index: 0,
             system_stats: None,
@@ -700,7 +703,14 @@ impl Desktop {
                 LayoutMode::Floating => win.place,
                 LayoutMode::Tiling => visible.iter().filter(|w| w.place < win.place).count(),
             };
-            window_rect(win, place, count, area, k, ws.layout)
+            // An app in its own process says how large it wants to be.
+            let wanted = self.hosted.get(win.app).and_then(|a| a.wanted);
+            match wanted {
+                Some(size) if ws.layout == LayoutMode::Floating && !win.maximized => {
+                    sized_rect(win, place, size, area, k)
+                }
+                _ => window_rect(win, place, count, area, k, ws.layout),
+            }
         };
         visible.iter().map(|&win| (win, rect(win))).collect()
     }
@@ -1740,6 +1750,10 @@ impl Desktop {
     }
 
     fn app_key(&mut self, app: AppId, key: Key) -> bool {
+        if self.is_hosted(app) {
+            self.app_gets_key(app, key);
+            return false;
+        }
         let before = self.undo_snapshot();
         let changed = self.app_key_inner(app, key);
         if app == AppId::Editor {
@@ -2847,6 +2861,20 @@ impl Desktop {
                 .iter()
                 .find(|w| w.id == id)
                 .map(|w| w.app)
+                && self.is_hosted(app)
+                && inside(hosted::body(r, k), x, y)
+            {
+                self.workspace_mut().active = Some(id);
+                self.bring_to_front(id);
+                self.app_press(app, (x, y));
+                return true;
+            }
+            if let Some(app) = self
+                .workspace()
+                .windows
+                .iter()
+                .find(|w| w.id == id)
+                .map(|w| w.app)
                 && app == AppId::Browser
                 && self.browser_pointer(id, r, x, y, k)
             {
@@ -3442,7 +3470,11 @@ impl Desktop {
         let bar = TITLE_H * k;
         let body = Rect::new(r.x + k, r.y + bar, r.w - 2 * k, r.h - bar - k);
         c.within(body, |c| {
-            self.draw_app(c, win.app, (window_content(r, k), k), typing, p);
+            if self.is_hosted(win.app) {
+                self.draw_hosted(c, win.app, body, k);
+            } else {
+                self.draw_app(c, win.app, (window_content(r, k), k), typing, p);
+            }
         });
         let caret = self.caret.get().filter(|_| typing).map(|caret| caret.rect);
         if caret.is_some_and(|at| !inside(body, at.x, at.y) || !inside(body, at.x, at.y + at.h)) {
@@ -3854,6 +3886,27 @@ fn window_control_rect(win_rect: Rect, slot: usize, k: i32) -> Rect {
 
 fn decode_image(index: usize) -> Option<zelqa_png::Image> {
     zelqa_png::decode(IMAGE_PNGS.get(index)?).ok()
+}
+
+/// A floating window whose inside is `w` by `h` at scale 1, as far as the screen allows.
+fn sized_rect(win: &Window, idx: usize, (w, h): (i32, i32), area: Rect, k: i32) -> Rect {
+    let w = (w * k + 2 * k).min(area.w);
+    let h = ((h + TITLE_H) * k + k).min(area.h);
+    let (across, down) = (46 * k, (TITLE_H + 2) * k);
+    let step = idx as i32 % 6;
+    let x = area.x + (area.w - w) / 2 + step * across;
+    let y = area.y + (area.h - h) / 3 + step * down;
+    let (x, y) = match win.moved {
+        None => (x.min(area.x + area.w - w), y.min(area.y + area.h - h)),
+        Some((x, y)) => {
+            let part = (120 * k).min(w);
+            (
+                (area.x + x).clamp(part - w, area.x + area.w - part),
+                (area.y + y).clamp(area.y - 8 * k, area.y + area.h - TITLE_H * k),
+            )
+        }
+    };
+    Rect::new(x, y, w, h)
 }
 
 fn window_rect(

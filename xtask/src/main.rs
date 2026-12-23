@@ -1205,6 +1205,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // A Varde app in a process of its own, in a window on the desktop.
+        name: "app-window",
+        payload: Payload::SystemImage {
+            expect: "xhci: input ready",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // The same with the absolute pointer VirtualBox offers instead of a mouse.
         name: "desktop-tablet",
         payload: Payload::SystemImage {
@@ -1652,6 +1664,7 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-ui",
     "zelqa-look",
     "zelqa-varde",
+    "zelqa-window",
     "zelqa-desktop",
     "zelqa-png",
     "zelqa-audio",
@@ -2204,7 +2217,7 @@ fn launch_for(
     }
     if matches!(
         t.name,
-        "desktop-input" | "desktop-tablet" | "display-restart"
+        "desktop-input" | "desktop-tablet" | "display-restart" | "app-window"
     ) {
         // Full speed, as VirtualBox's devices are; QEMU's run at high speed.
         let [keyboard, pointer] = if t.name == "desktop-tablet" {
@@ -2396,6 +2409,7 @@ static STRICT_ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
         _ if t.name == "desktop-input" || t.name == "desktop-tablet" => "desktop-wallpaper",
+        _ if t.name == "app-window" => "desktop-app-closed",
         _ if t.name == "display-restart" => "desktop-empty",
         _ if t.name == "clock" => "desktop-clock",
         // A normal boot ends on the desktop, drawn by the display service.

@@ -182,6 +182,10 @@ fn build_desktop_deps(root: &Path, target: &str) -> (PathBuf, PathBuf, Vec<PathB
             "zelqa-desktop",
             "--package",
             "zelqa-gfx",
+            "--package",
+            "zelqa-varde",
+            "--package",
+            "zelqa-design",
             "--lib",
             "--release",
             "--target",
@@ -208,6 +212,8 @@ fn build_desktop_deps(root: &Path, target: &str) -> (PathBuf, PathBuf, Vec<PathB
         "crates/zelqa-png",
         "crates/zelqa-search",
         "crates/zelqa-ui",
+        "crates/zelqa-varde",
+        "third_party/varde",
         "design",
     ] {
         println!("cargo:rerun-if-changed={}", root.join(input).display());
@@ -736,6 +742,34 @@ fn main() {
         std::slice::from_ref(&rt_extern),
     );
     let (desktop_rlib, gfx_rlib, desktop_deps) = build_desktop_deps(&root, user_target);
+    let window_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "zelqa_window",
+        &root.join("crates/zelqa-window/src/lib.rs"),
+        &[],
+    );
+    let window_extern = ("zelqa_window", window_rlib.to_string_lossy().into_owned());
+    let library = |name: &str| {
+        let path = desktop_rlib.with_file_name(format!("lib{name}.rlib"));
+        path.to_string_lossy().into_owned()
+    };
+    let varde_app = build_bin_with_deps(
+        user_target,
+        &out_dir,
+        &root.join("userland/varde/main.rs"),
+        "varde.elf",
+        &[
+            rt_extern.clone(),
+            ("zelqa_varde", library("zelqa_varde")),
+            ("zelqa_design", library("zelqa_design")),
+            ("zelqa_gfx", gfx_rlib.to_string_lossy().into_owned()),
+            window_extern.clone(),
+        ],
+        &desktop_deps,
+    );
+    println!("cargo:rerun-if-changed={}", root.join("apps").display());
     let display = build_bin_with_deps(
         user_target,
         &out_dir,
@@ -746,8 +780,13 @@ fn main() {
             ("zelqa_desktop", desktop_rlib.to_string_lossy().into_owned()),
             ("zelqa_gfx", gfx_rlib.to_string_lossy().into_owned()),
             input_extern.clone(),
+            window_extern.clone(),
         ],
         &desktop_deps,
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("userland/display/apps.rs").display()
     );
     let roomtest = build_bin(
         user_target,
@@ -972,6 +1011,7 @@ fn main() {
     let uninstall_bytes = read(&uninstall);
     let roomtest_bytes = read(&roomtest);
     let display_bytes = read(&display);
+    let varde_bytes = read(&varde_app);
     let displaytest_bytes = read(&displaytest);
     let sysfuzz_bytes = read(&sysfuzz);
     let nettest_bytes = read(&nettest);
@@ -1136,6 +1176,7 @@ fn main() {
         .expect("systemtest name");
     b.add("system/uninstall.elf", &uninstall_bytes)
         .expect("uninstall name");
+    b.add("varde.elf", &varde_bytes).expect("varde name");
     b.add("services/display.elf", &display_bytes)
         .expect("display name");
     b.add(
