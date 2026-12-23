@@ -21,6 +21,8 @@ const WAIT_NS: u64 = 100_000_000;
 /// has been seen to be missing.
 const LOOK_NS: u64 = 1_000_000_000;
 const POLL_NS: u64 = 10_000_000;
+/// How often a diagnostic start says how many bytes have come.
+const REPORT_NS: u64 = 5_000_000_000;
 /// How many bytes a diagnostic start writes out.
 const SHOWN: u32 = 14;
 
@@ -115,10 +117,22 @@ impl Controller {
             say_byte("ps2: pointer answered", pointer.unwrap_or(0));
         }
         self.write(DATA, 0xf4);
-        let _ = self.read();
+        let keyboard = self.read();
+        if diag {
+            // 0xfa is yes; 0 is no answer at all.
+            say_byte("ps2: keyboard answered", keyboard.unwrap_or(0));
+        }
         self.empty();
         self.write(COMMAND, 0x60);
         self.write(DATA, quiet & !0x30 | 0x03);
+        // The ports are turned on again after the settings are written: some controllers
+        // take the settings and leave a port off.
+        self.write(COMMAND, 0xae);
+        self.write(COMMAND, 0xa8);
+        if diag {
+            self.write(COMMAND, 0x20);
+            say_byte("ps2: settings now", self.read().unwrap_or(0));
+        }
         Some(wheel)
     }
 }
@@ -200,6 +214,12 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut event = [0u8; 32];
     let mut polling = false;
     let mut shown = 0u32;
+    // A diagnostic start says a few times how things stand, and then is quiet.
+    let mut reports = 0u32;
+    let mut reported = zelqa_rt::uptime_ns();
+    if diag {
+        zelqa_rt::say("ps2: PRESS KEYS AND TOUCH THE PAD NOW\n");
+    }
     // Woken by the alarm and not by the controller.
     let mut looked = false;
     loop {
@@ -236,6 +256,11 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             } else if let Some((code, kind)) = keys.push(byte) {
                 sink.send(Input::Key { code, kind });
             }
+        }
+        if diag && reports < 4 && zelqa_rt::uptime_ns() - reported > REPORT_NS {
+            reports += 1;
+            reported = zelqa_rt::uptime_ns();
+            say_byte("ps2: bytes so far", shown as u8);
         }
         // With no display to take them, events are only decoded.
         zelqa_rt::alarm(gate, if polling { POLL_NS } else { LOOK_NS });
