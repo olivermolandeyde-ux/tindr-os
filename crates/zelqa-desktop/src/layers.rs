@@ -120,6 +120,7 @@ impl Desktop {
                     &b.form,
                     &b.status,
                     b.scroll,
+                    self.keyboard,
                 ))
             }
         }

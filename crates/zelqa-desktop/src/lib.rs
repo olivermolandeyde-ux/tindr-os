@@ -2531,6 +2531,23 @@ impl Desktop {
         if let Some(caret) = field.filter(|_| typing) {
             self.note_caret(caret, page_palette.accent);
         }
+        // What the keyboard is on is marked: a link or a button shows nothing by itself.
+        // A field shows it already, with its edge and caret.
+        let marked = self.keyboard && self.browser_focused_is_text().is_none();
+        let focused = self.browser.form.focus.as_ref().filter(|_| marked);
+        let at = focused.and_then(|focus| {
+            let mut all = layout.interactive.iter();
+            all.find(|i| &Self::browser_focus_key(&i.action) == focus)
+        });
+        if let Some(item) = at {
+            let r = Rect::new(
+                page_rect.x + item.rect.x * k,
+                page_rect.y + (item.rect.y - self.browser.scroll) * k,
+                item.rect.w * k,
+                item.rect.h * k,
+            );
+            c.within(page_rect, |c| look::ring(c, p, r, 4 * k, k));
+        }
         let view = page_rect.h / k;
         if layout.height > view {
             // Where in the page this is.

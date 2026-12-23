@@ -3305,3 +3305,27 @@ fn many_tiled_windows_stay_on_the_screen_without_overlapping() {
         }
     }
 }
+
+#[test]
+fn the_keyboard_shows_where_it_is_on_a_page() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.open_app(AppId::Browser);
+    let draw = |d: &Desktop| {
+        let mut px = vec![0u32; 1280 * 800];
+        d.render(&mut Canvas::new(&mut px, 1280, 800).unwrap());
+        px
+    };
+    let before = draw(&d);
+    d.handle(Key::Tab);
+    let first = draw(&d);
+    let gold = |px: &[u32]| {
+        let signal = d.theme.appearance().palette().signal;
+        let value = zelqa_gfx::rgb(signal);
+        px.iter().filter(|&&p| p == value).count()
+    };
+    assert!(gold(&first) > gold(&before) + 50, "{}", gold(&first));
+    // The ring goes along with the focus.
+    d.handle(Key::Tab);
+    assert_ne!(draw(&d), first);
+}

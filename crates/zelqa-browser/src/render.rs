@@ -125,29 +125,28 @@ pub fn paint_at(
                 let sx = *x * k + origin.0;
                 let by = *baseline * k + origin.1;
                 let (px, width) = (*px * k as u32, *width * k);
-                if sx < clip.x
-                    || sx + width > clip.x + clip.w
-                    || by > clip.y + clip.h
-                    || by - (px as i32) < clip.y
+                // What is partly inside is drawn and cut by the edge.
+                if sx + width <= clip.x
+                    || sx >= clip.x + clip.w
+                    || by - (px as i32) >= clip.y + clip.h
+                    || by + 3 * k <= clip.y
                 {
                     continue;
                 }
                 let style = font(px, *bold);
-                c.text_with(&face.stack(), text, sx * FP, by * FP, &style, *color);
-                if *underline {
-                    c.fill_rect(Rect::new(sx, by + 2 * k, width.max(1), k), *color);
-                }
+                c.within(Rect::new(clip.x, clip.y, clip.w, clip.h), |c| {
+                    c.text_with(&face.stack(), text, sx * FP, by * FP, &style, *color);
+                    if *underline {
+                        c.fill_rect(Rect::new(sx, by + 2 * k, width.max(1), k), *color);
+                    }
+                });
             }
             Paint::Bullet { x, y, color } => {
                 let bx = *x * k + origin.0;
                 let by = *y * k + origin.1;
-                if bx >= clip.x
-                    && bx + 6 * k <= clip.x + clip.w
-                    && by >= clip.y
-                    && by + 3 * k <= clip.y + clip.h
-                {
+                c.within(Rect::new(clip.x, clip.y, clip.w, clip.h), |c| {
                     c.fill_round_rect(Rect::new(bx, by - 3 * k, 6 * k, 6 * k), 3 * k, *color, 255);
-                }
+                });
             }
             Paint::Image { rect, src } => {
                 let target = shift(*rect);
