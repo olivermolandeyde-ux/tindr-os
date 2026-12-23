@@ -22,11 +22,11 @@ use zelqa_window::{FromApp, Pointer, ToApp, key};
 /// inside of its window to be. A height of 0 means as high as its views are.
 const APPS: [(&[u8], i32, i32); 2] = [
     (
-        include_bytes!("../../apps/kalkulator/kalkulator.tindrapp"),
+        include_bytes!("../../apps/kalkulator/kalkulator.zel"),
         320,
         0,
     ),
-    (include_bytes!("../../apps/filer/filer.tindrapp"), 860, 560),
+    (include_bytes!("../../apps/filer/filer.zel"), 860, 560),
 ];
 /// Where the picture is mapped, clear of the program and its heap.
 const PICTURE_VA: u64 = 0x40_0000_0000 + 0x1800_0000;

@@ -138,7 +138,7 @@ impl core::fmt::Debug for App {
 }
 
 impl App {
-    /// Loads a `.tindrapp`. `homes` is the folder where every app has one of its own.
+    /// Loads a `.zel`. `homes` is the folder where every app has one of its own.
     pub fn load(bytes: &[u8], homes: &str, system: Box<dyn System>) -> Result<Self, String> {
         let package = package::read(bytes).map_err(|e| format!("{e:?}"))?;
         let module =

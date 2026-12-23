@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Reads a `.tindrapp`: the magic `VARDEPKG`, a format byte, the length of a JSON manifest
+//! Reads a `.zel`: the magic `VARDEPKG`, a format byte, the length of a JSON manifest
 //! (u32, little endian), the manifest and the module.
 
 use crate::Grant;

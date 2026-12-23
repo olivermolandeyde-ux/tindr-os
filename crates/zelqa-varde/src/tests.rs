@@ -17,10 +17,10 @@ use zelqa_design::{Appearance, Palette};
 use zelqa_gfx::Canvas;
 use zelqa_gfx::Rect;
 
-const BRETT: &[u8] = include_bytes!("../testdata/brett.tindrapp");
-const KALKULATOR: &[u8] = include_bytes!("../../../apps/kalkulator/kalkulator.tindrapp");
-const NOTAT: &[u8] = include_bytes!("../testdata/notat.tindrapp");
-const LAGER: &[u8] = include_bytes!("../testdata/lager.tindrapp");
+const BRETT: &[u8] = include_bytes!("../testdata/brett.zel");
+const KALKULATOR: &[u8] = include_bytes!("../../../apps/kalkulator/kalkulator.zel");
+const NOTAT: &[u8] = include_bytes!("../testdata/notat.zel");
+const LAGER: &[u8] = include_bytes!("../testdata/lager.zel");
 
 #[derive(Default)]
 struct Disk {
@@ -709,7 +709,7 @@ fn the_shipped_app_is_built_from_its_source() {
     assert!(lock.contains(&line), "build the app again: {line}");
 }
 
-const FILER: &[u8] = include_bytes!("../../../apps/filer/filer.tindrapp");
+const FILER: &[u8] = include_bytes!("../../../apps/filer/filer.zel");
 
 /// A file manager on a machine with a few files already there.
 fn filer() -> Bench {

@@ -274,7 +274,7 @@ struct Calculator {
 
 impl Calculator {
     fn open(desktop: zelqa_desktop::Desktop, at: (i32, i32)) -> Result<Self, String> {
-        let package = include_bytes!("../../apps/kalkulator/kalkulator.tindrapp");
+        let package = include_bytes!("../../apps/kalkulator/kalkulator.zel");
         Self::start(
             desktop,
             at,
@@ -517,7 +517,7 @@ impl Files {
         dock: (i32, i32),
         machine: StillMachine,
     ) -> Result<Calculator, String> {
-        let package = include_bytes!("../../apps/filer/filer.tindrapp");
+        let package = include_bytes!("../../apps/filer/filer.zel");
         let id = zelqa_desktop::AppId::Files;
         Calculator::start(desktop, dock, id, package, (860, 560), machine)
     }

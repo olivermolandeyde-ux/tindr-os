@@ -2486,3 +2486,10 @@ for styreplaten i en ekte PC ennå. Alternativer: (a) vente på en styreplatedri
 gest en snarvei nå og lese to-finger-rulling som hjul. Valgt (b): Ctrl+Alt+venstre/høyre
 bytter skrivebord, Ctrl+Alt+opp viser alle, Ctrl+Alt+ned eller Esc lukker. Gestene på en ekte
 styreplate kommer med driveren (I2C-HID) og kaller de samme funksjonene.
+
+## D164: App-filene heter `.zel`
+
+Oliver ba om det (meldt av Varde-økta 2026-12-23): `.zel` i stedet for `.tindrapp`. Innholdet er
+uendret (`VARDEPKG`, formatbyte 1), så bare filnavnet er byttet. Eldre beslutninger og
+journalnotater beholder det gamle navnet.
+
