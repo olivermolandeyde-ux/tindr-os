@@ -4226,3 +4226,17 @@ fn the_size_of_everything_can_be_chosen() {
     assert!(d.set_app_setting(s::SCALE, 2));
     assert_eq!(d.k(), 1);
 }
+
+#[test]
+fn the_keyboard_layout_is_kept_with_the_session_and_undone() {
+    use zelqa_window::setting as s;
+    let mut d = Desktop::new();
+    assert_eq!(d.keyboard_layout(), 0);
+    assert!(d.set_app_setting(s::LAYOUT, 4));
+    assert_eq!(d.keyboard_layout(), 4);
+    assert!(!d.set_app_setting(s::LAYOUT, 5));
+    let restored = Desktop::restore_from_text(&d.to_session_text()).expect("session");
+    assert_eq!(restored.keyboard_layout(), 4);
+    assert!(d.undo());
+    assert_eq!(d.keyboard_layout(), 0);
+}

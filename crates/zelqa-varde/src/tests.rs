@@ -2792,7 +2792,7 @@ fn what_is_not_supported_says_so_and_offers_nothing() {
     let mut b = settings_app();
     b.app.resize(760, 640, 1);
     b.h = 660;
-    for page in ["Wi-Fi", "Bluetooth", "Lyd", "Språk og tastatur"] {
+    for page in ["Wi-Fi", "Bluetooth", "Lyd"] {
         b.click(page);
         settle(&mut b);
         b.shows("Ikke støttet ennå");
@@ -2966,4 +2966,19 @@ fn the_screen_page_shows_the_resolution_and_sets_the_size() {
     settle(&mut b);
     assert_eq!(asked(&b), [("skala".into(), "2".into())]);
     assert!(switches(&b).is_empty());
+}
+
+#[test]
+fn the_keyboard_is_chosen_from_a_list() {
+    let mut b = settings_app();
+    b.app.resize(760, 700, 1);
+    b.h = 720;
+    b.click("Språk og tastatur");
+    settle(&mut b);
+    b.click("Svensk");
+    settle(&mut b);
+    b.click("Engelsk (USA)");
+    settle(&mut b);
+    let chosen: Vec<String> = asked(&b).into_iter().map(|a| a.1).collect();
+    assert_eq!(chosen, ["1", "3"]);
 }

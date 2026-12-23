@@ -214,6 +214,7 @@ impl Desktop {
         out[usize::from(setting::ARROW)] = prefs.arrow();
         out[usize::from(setting::ARROW_SIZE)] = prefs.size();
         out[usize::from(setting::SCALE)] = prefs.scale();
+        out[usize::from(setting::LAYOUT)] = prefs.layout();
         out
     }
 
@@ -232,6 +233,7 @@ impl Desktop {
             setting::ARROW if value <= 1 => prefs.set_arrow(value),
             setting::ARROW_SIZE if value <= 2 => prefs.set_size(value),
             setting::SCALE if value <= 2 => prefs.set_scale(value),
+            setting::LAYOUT if value < crate::prefs::LAYOUTS => prefs.set_layout(value),
             _ => return false,
         }
         if prefs == self.prefs {
@@ -241,6 +243,11 @@ impl Desktop {
         self.set_prefs(prefs);
         self.record_setting(&before);
         true
+    }
+
+    /// The keyboard the user has, as `zelqa_input::Layout::from_number` takes it.
+    pub fn keyboard_layout(&self) -> u32 {
+        self.prefs.layout()
     }
 
     /// How fast the pointer is to go: 0 slow, 1 ordinary, 2 fast.
@@ -289,7 +296,8 @@ impl Desktop {
             setting::CLOCK..=setting::USER
             | setting::ARROW
             | setting::ARROW_SIZE
-            | setting::SCALE => {
+            | setting::SCALE
+            | setting::LAYOUT => {
                 return self.set_pref(key, value);
             }
             _ => return false,

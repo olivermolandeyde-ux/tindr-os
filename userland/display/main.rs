@@ -454,6 +454,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 changed |= desktop.wheel(pointer.x, pointer.y, steps.into());
             }
             Some(Input::Key { code, kind }) => {
+                keys.set_layout(Layout::from_number(desktop.keyboard_layout()));
                 let key = keys.handle(code, kind).filter(|key| kind != EventKind::Repeat || key.repeats());
                 if let Some(key) = key.and_then(desktop_key) {
                     let held = keys.modifiers();

@@ -67,7 +67,7 @@ pub struct SessionUi {
     pub wallpaper: u8,
     /// The desktop's smaller choices as bits; written last, and 0 (all as it comes)
     /// in sessions saved before them.
-    pub prefs: u16,
+    pub prefs: u32,
 }
 
 impl Default for SessionUi {
@@ -423,8 +423,7 @@ impl Session {
             None => 0,
         };
         let prefs = match ui_parts.next() {
-            Some(token) => u16::try_from(parse_u32(token).ok_or(SessionError::Format)?)
-                .map_err(|_| SessionError::Format)?,
+            Some(token) => parse_u32(token).ok_or(SessionError::Format)?,
             None => 0,
         };
         if ui_parts.next().is_some() {

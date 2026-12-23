@@ -319,3 +319,34 @@ fn a_held_key_repeats_until_it_is_released() {
     assert_eq!(held.due(9000 * MS), None);
     assert!(KeyOut::Backspace.repeats() && !KeyOut::Enter.repeats());
 }
+
+#[test]
+fn each_layout_has_its_own_letters_and_signs() {
+    use evdev::*;
+    let typed = |layout: Layout, code: u16, shift: bool| {
+        let mods = Modifiers {
+            shift,
+            ..Modifiers::default()
+        };
+        char_for(layout, code, mods).unwrap()
+    };
+    let row =
+        |layout| [KEY_SEMICOLON, KEY_APOSTROPHE, KEY_2, KEY_SLASH].map(|k| typed(layout, k, false));
+    assert_eq!(row(Layout::from_number(0)), ['ø', 'æ', '2', '-']);
+    assert_eq!(row(Layout::from_number(1)), ['ö', 'ä', '2', '-']);
+    assert_eq!(row(Layout::from_number(2)), ['æ', 'ø', '2', '-']);
+    assert_eq!(row(Layout::from_number(3)), [';', '\'', '2', '/']);
+    assert_eq!(row(Layout::from_number(4)), [';', '\'', '2', '/']);
+    assert_eq!(typed(Layout::EnglishUs, KEY_2, true), '@');
+    assert_eq!(typed(Layout::EnglishUk, KEY_2, true), '"');
+    assert_eq!(typed(Layout::EnglishUk, KEY_3, true), '£');
+    assert_eq!(Layout::from_number(99), Layout::Norwegian);
+    // Changing it keeps what is held down.
+    let mut keys = Keyboard::new(Layout::Norwegian);
+    let _ = keys.handle(KEY_LEFTSHIFT, EventKind::Press);
+    keys.set_layout(Layout::Swedish);
+    assert_eq!(
+        keys.handle(KEY_SEMICOLON, EventKind::Press),
+        Some(KeyOut::Char('Ö'))
+    );
+}

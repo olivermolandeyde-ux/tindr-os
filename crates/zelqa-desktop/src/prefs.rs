@@ -3,34 +3,38 @@
 //! them as one number. 0 is everything as it comes.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Prefs(u16);
+pub struct Prefs(u32);
 
-const NO_CLOCK: u16 = 1;
-const NO_ICONS: u16 = 2;
-const HOUR12: u16 = 4;
-const NO_DATE: u16 = 8;
-const NATURAL: u16 = 16;
+const NO_CLOCK: u32 = 1;
+const NO_ICONS: u32 = 2;
+const HOUR12: u32 = 4;
+const NO_DATE: u32 = 8;
+const NATURAL: u32 = 16;
 const SPEED_AT: u32 = 5;
 const USER_AT: u32 = 7;
-const OWN_ARROW: u16 = 1 << 10;
+const OWN_ARROW: u32 = 1 << 10;
 const SIZE_AT: u32 = 11;
 const SCALE_AT: u32 = 13;
+const LAYOUT_AT: u32 = 15;
+/// Keyboard layouts there are.
+pub const LAYOUTS: u32 = 5;
 /// Pictures a user can have.
 pub const USERS: u32 = 6;
 
 impl Prefs {
     /// Bits nobody knows, and numbers out of range, are dropped.
-    pub fn from_bits(bits: u16) -> Self {
+    pub fn from_bits(bits: u32) -> Self {
         let mut prefs = Prefs(bits & (NO_CLOCK | NO_ICONS | HOUR12 | NO_DATE | NATURAL));
-        prefs.set_speed([1, 0, 2, 1][usize::from((bits >> SPEED_AT) & 3)]);
-        prefs.set_user(u32::from(bits >> USER_AT) & 7);
+        prefs.set_speed([1, 0, 2, 1][((bits >> SPEED_AT) & 3) as usize]);
+        prefs.set_user((bits >> USER_AT) & 7);
         prefs.set_arrow(u32::from(bits & OWN_ARROW != 0));
-        prefs.set_size(u32::from(bits >> SIZE_AT) & 3);
-        prefs.set_scale(u32::from(bits >> SCALE_AT) & 3);
+        prefs.set_size((bits >> SIZE_AT) & 3);
+        prefs.set_scale((bits >> SCALE_AT) & 3);
+        prefs.set_layout((bits >> LAYOUT_AT) & 7);
         prefs
     }
 
-    pub fn bits(self) -> u16 {
+    pub fn bits(self) -> u32 {
         self.0
     }
 
@@ -52,11 +56,11 @@ impl Prefs {
 
     /// 0 slow, 1 ordinary, 2 fast. Kept so that 0 bits are ordinary.
     pub fn speed(self) -> u32 {
-        [1, 0, 2][usize::from((self.0 >> SPEED_AT) & 3).min(2)]
+        [1, 0, 2][(((self.0 >> SPEED_AT) & 3) as usize).min(2)]
     }
 
     pub fn user(self) -> u32 {
-        u32::from((self.0 >> USER_AT) & 7)
+        (self.0 >> USER_AT) & 7
     }
 
     /// 0 the ordinary arrow, 1 the ZELQA one.
@@ -66,16 +70,16 @@ impl Prefs {
 
     /// 0 ordinary, 1 large, 2 largest.
     pub fn size(self) -> u32 {
-        u32::from((self.0 >> SIZE_AT) & 3).min(2)
+        ((self.0 >> SIZE_AT) & 3).min(2)
     }
 
     /// How large everything is: 0 as the screen suggests, 1 one to one, 2 doubled.
     pub fn scale(self) -> u32 {
-        u32::from((self.0 >> SCALE_AT) & 3).min(2)
+        ((self.0 >> SCALE_AT) & 3).min(2)
     }
 
     pub fn set_scale(&mut self, scale: u32) {
-        let scale = if scale <= 2 { scale as u16 } else { 0 };
+        let scale = if scale <= 2 { scale } else { 0 };
         self.0 = self.0 & !(3 << SCALE_AT) | scale << SCALE_AT;
     }
 
@@ -83,11 +87,21 @@ impl Prefs {
         self.flag(OWN_ARROW, arrow == 1);
     }
     pub fn set_size(&mut self, size: u32) {
-        let size = if size <= 2 { size as u16 } else { 0 };
+        let size = if size <= 2 { size } else { 0 };
         self.0 = self.0 & !(3 << SIZE_AT) | size << SIZE_AT;
     }
 
-    fn flag(&mut self, bit: u16, on: bool) {
+    /// The keyboard: 0 Norwegian, then Swedish, Danish, US and UK.
+    pub fn layout(self) -> u32 {
+        (self.0 >> LAYOUT_AT) & 7
+    }
+
+    pub fn set_layout(&mut self, layout: u32) {
+        let layout = if layout < LAYOUTS { layout } else { 0 };
+        self.0 = self.0 & !(7 << LAYOUT_AT) | layout << LAYOUT_AT;
+    }
+
+    fn flag(&mut self, bit: u32, on: bool) {
         self.0 = if on { self.0 | bit } else { self.0 & !bit };
     }
     pub fn set_clock(&mut self, on: bool) {
@@ -106,7 +120,7 @@ impl Prefs {
         self.flag(NATURAL, on);
     }
     pub fn set_speed(&mut self, speed: u32) {
-        let kept: u16 = match speed {
+        let kept: u32 = match speed {
             0 => 1,
             2 => 2,
             _ => 0,
@@ -114,7 +128,7 @@ impl Prefs {
         self.0 = self.0 & !(3 << SPEED_AT) | kept << SPEED_AT;
     }
     pub fn set_user(&mut self, user: u32) {
-        let user = if user <= USERS { user as u16 } else { 0 };
+        let user = if user <= USERS { user } else { 0 };
         self.0 = self.0 & !(7 << USER_AT) | user << USER_AT;
     }
 }

@@ -215,6 +215,27 @@ pub enum Layout {
     /// Norwegian bokmål (ISO): æ on the apostrophe key, ø on semicolon, å on
     /// the left-bracket key, plus AltGr symbols such as @, £, $ and braces.
     Norwegian,
+    /// Swedish (ISO): ö and ä where Norwegian has ø and æ.
+    Swedish,
+    /// Danish (ISO): æ and ø the other way round from Norwegian.
+    Danish,
+    /// English as in the United States (ANSI).
+    EnglishUs,
+    /// English as in the United Kingdom (ISO).
+    EnglishUk,
+}
+
+impl Layout {
+    /// In the order the settings list them; a number that is none of them is Norwegian.
+    pub fn from_number(number: u32) -> Self {
+        match number {
+            1 => Layout::Swedish,
+            2 => Layout::Danish,
+            3 => Layout::EnglishUs,
+            4 => Layout::EnglishUk,
+            _ => Layout::Norwegian,
+        }
+    }
 }
 
 /// What happened to a key, as reported by virtio-input's `value` field.
@@ -415,13 +436,65 @@ fn key_chars(code: u16) -> Option<(char, char, Option<char>)> {
     })
 }
 
+/// The characters of the keys that differ from the Norwegian table.
+fn differs(layout: Layout, code: u16) -> Option<(char, char, Option<char>)> {
+    use evdev::*;
+    Some(match layout {
+        Layout::Norwegian => return None,
+        Layout::Swedish => match code {
+            KEY_GRAVE => ('§', '½', None),
+            KEY_EQUAL => ('´', '`', None),
+            KEY_SEMICOLON => ('ö', 'Ö', None),
+            KEY_APOSTROPHE => ('ä', 'Ä', None),
+            _ => return None,
+        },
+        Layout::Danish => match code {
+            KEY_GRAVE => ('½', '§', None),
+            KEY_EQUAL => ('´', '`', Some('|')),
+            KEY_SEMICOLON => ('æ', 'Æ', None),
+            KEY_APOSTROPHE => ('ø', 'Ø', None),
+            KEY_102ND => ('<', '>', Some('\\')),
+            _ => return None,
+        },
+        Layout::EnglishUs | Layout::EnglishUk => {
+            let uk = layout == Layout::EnglishUk;
+            match code {
+                KEY_GRAVE if uk => ('`', '¬', Some('¦')),
+                KEY_GRAVE => ('`', '~', None),
+                KEY_1 => ('1', '!', None),
+                KEY_2 if uk => ('2', '"', None),
+                KEY_2 => ('2', '@', None),
+                KEY_3 if uk => ('3', '£', None),
+                KEY_3 => ('3', '#', None),
+                KEY_4 => ('4', '$', uk.then_some('€')),
+                KEY_5 => ('5', '%', None),
+                KEY_6 => ('6', '^', None),
+                KEY_7 => ('7', '&', None),
+                KEY_8 => ('8', '*', None),
+                KEY_9 => ('9', '(', None),
+                KEY_0 => ('0', ')', None),
+                KEY_MINUS => ('-', '_', None),
+                KEY_EQUAL => ('=', '+', None),
+                KEY_LEFTBRACE => ('[', '{', None),
+                KEY_RIGHTBRACE => (']', '}', None),
+                KEY_SEMICOLON => (';', ':', None),
+                KEY_APOSTROPHE if uk => ('\'', '@', None),
+                KEY_APOSTROPHE => ('\'', '"', None),
+                KEY_BACKSLASH if uk => ('#', '~', None),
+                KEY_BACKSLASH | KEY_102ND => ('\\', '|', None),
+                KEY_COMMA => (',', '<', None),
+                KEY_DOT => ('.', '>', None),
+                KEY_SLASH => ('/', '?', None),
+                _ => return None,
+            }
+        }
+    })
+}
+
 /// Translates a printable key code with the given modifiers, without any
 /// keyboard state. Returns `None` for control/modifier keys.
 pub fn char_for(layout: Layout, code: u16, mods: Modifiers) -> Option<char> {
-    match layout {
-        Layout::Norwegian => {}
-    }
-    let (base, shifted, altgr) = key_chars(code)?;
+    let (base, shifted, altgr) = differs(layout, code).or_else(|| key_chars(code))?;
     if mods.alt_gr
         && let Some(c) = altgr
     {
@@ -462,6 +535,11 @@ impl Keyboard {
             alt_r: false,
             caps_lock: false,
         }
+    }
+
+    /// Types as `layout` from the next key on; what is held stays held.
+    pub fn set_layout(&mut self, layout: Layout) {
+        self.layout = layout;
     }
 
     pub fn layout(&self) -> Layout {
