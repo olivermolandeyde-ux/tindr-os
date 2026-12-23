@@ -2,6 +2,7 @@
 //! Draws a `Lerret`: a list of drawing commands, as `docs/tindr-api.md` in the Varde
 //! repository describes them. An unknown or broken command is skipped, never more.
 
+use crate::material::{self, Material};
 use crate::math::{PI, floor, turn};
 use crate::raster::{Mask, Shape, Transform};
 use alloc::rc::Rc;
@@ -170,6 +171,8 @@ struct Drawing {
     gradient: Option<Rc<Gradient>>,
     stroke: Option<Ink>,
     pen: f64,
+    /// What the shapes are made of, when the app says they are a liquid.
+    material: Option<Material>,
 }
 
 /// Draws the commands with `k` screen pixels to each of the app's units.
@@ -196,11 +199,15 @@ pub fn draw(commands: &str, k: i32) -> Picture {
         gradient: None,
         stroke: None,
         pen: 1.0,
+        material: None,
     };
     for part in parts(commands) {
         let words: Vec<&str> = part.split_whitespace().collect();
         // A command that lacks something is skipped.
         let _ = d.run(&words);
+    }
+    if let Some(material) = d.material {
+        material::liquid(&mut d.out.px, w, h, k, material);
     }
     d.out
 }
@@ -289,6 +296,21 @@ impl Drawing {
                     self.text(line, x, y + i as f64 * px * 1.3, px);
                 }
             }
+            "material" => {
+                self.material = Some(match *v.get(1)? {
+                    "honey" => Material::Honey,
+                    "metal" => Material::Metal,
+                    _ => return None,
+                });
+            }
+            // The simpler word for the same look, for hosts without materials.
+            "effect" => match *v.get(1)? {
+                "goo" => {
+                    self.material.get_or_insert(Material::Metal);
+                }
+                "none" => self.material = None,
+                _ => return None,
+            },
             // `size` is read before; the rest is not known here.
             _ => return None,
         }
@@ -715,5 +737,64 @@ mod tests {
             // No assertion: it must come back, whatever it drew.
             let _ = draw(&text.replace("size", "alpha"), 1);
         }
+    }
+
+    use alloc::format;
+
+    fn channels(p: &Picture, x: i32, y: i32) -> (u32, u32, u32, u32) {
+        let v = p.px[(y * p.w + x) as usize];
+        (v >> 24, (v >> 16) & 255, (v >> 8) & 255, v & 255)
+    }
+
+    #[test]
+    fn honey_is_gold_and_metal_is_grey() {
+        let draw_of = |what: &str| {
+            draw(
+                &format!("size 120 120; fill #3080ff; circle 60 60 40; material {what}"),
+                1,
+            )
+        };
+        let honey = draw_of("honey");
+        let (a, r, g, b) = channels(&honey, 60, 60);
+        assert!(a > 180 && r > g && g > b && r > 90, "{a} {r} {g} {b}");
+        assert_eq!(channels(&honey, 2, 2).0, 0, "the corner is bare");
+        let metal = draw_of("metal");
+        let (a, r, g, b) = channels(&metal, 60, 60);
+        assert!(a == 255 && r.abs_diff(b) < 70 && b >= r, "{a} {r} {g} {b}");
+        // The shadow falls below the drop, not above it.
+        let below = channels(&metal, 66, 106).0;
+        let above = channels(&metal, 54, 14).0;
+        assert!(below > above + 20, "{below} {above}");
+        // A surface that is lit has places of more than one colour.
+        let mut seen = std::collections::BTreeSet::new();
+        for y in 30..90 {
+            seen.insert(metal.px[(y * 120 + 60) as usize]);
+        }
+        assert!(seen.len() > 20, "{}", seen.len());
+    }
+
+    #[test]
+    fn shapes_near_each_other_run_together() {
+        let two = "size 160 80; fill #000000; circle 50 40 28; circle 111 40 28";
+        let plain = draw(two, 1);
+        assert_eq!(channels(&plain, 80, 40).0, 0, "there is a gap");
+        let liquid = draw(&format!("{two}; material honey"), 1);
+        assert!(
+            channels(&liquid, 80, 40).0 > 150,
+            "{:?}",
+            channels(&liquid, 80, 40)
+        );
+    }
+
+    #[test]
+    fn a_word_that_is_not_a_material_changes_nothing() {
+        let one = "size 60 60; fill #ff0000; rect 10 10 40 40";
+        let plain = draw(one, 1);
+        assert_eq!(draw(&format!("{one}; material jam"), 1), plain);
+        assert_eq!(draw(&format!("{one}; material"), 1), plain);
+        assert_ne!(draw(&format!("{one}; effect goo"), 1), plain);
+        assert_eq!(draw(&format!("{one}; effect goo; effect none"), 1), plain);
+        // Nothing drawn is nothing made.
+        assert_eq!(draw("size 60 60; material honey", 1), draw("size 60 60", 1));
     }
 }

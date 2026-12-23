@@ -144,3 +144,10 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 | Path | What | License | Use |
 |---|---|---|---|
 | `assets/fonts/inter/Inter-*.otf` | Inter 4.0 (https://github.com/rsms/inter), regular and semibold, the letters ZELQA uses, scaled to 1000 units, no hinting; made by `assets/fonts/inter/build.py`; `OFL.txt` sits next to them | SIL Open Font License 1.1 | text in the windows of apps (asked for by the owner, 2026-12-23) |
+
+## Honning- og kromtegningen
+
+| Path | What | License | Use |
+|---|---|---|---|
+| `crates/zelqa-varde/src/material.rs` | Written here in Rust for the processor, with the light, colours and numbers of the liquid shader in Varde's preview (`crates/varde-cli/assets/ide.html`, same owner) | Apache-2.0; the reference is VTL 1.0 | `material honey\|metal` on a canvas |
+

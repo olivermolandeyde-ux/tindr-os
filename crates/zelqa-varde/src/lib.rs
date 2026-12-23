@@ -17,6 +17,7 @@ pub mod canvas;
 mod edit;
 mod host;
 mod layout;
+mod material;
 mod math;
 pub mod package;
 mod paint;
