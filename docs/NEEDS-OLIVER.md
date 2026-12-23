@@ -38,6 +38,32 @@ Etter hver ny ISO, se gjerne på dette:
 3. **Varde.** zelqa-os avhenger ikke av Varde. `AGENTS.md` på `main` nevner det
    ikke, og det legges ikke inn før Oliver ber om det.
 
+## Prøv ZELQA på HP zBook 8 G1i (2026-12-23)
+
+Aldri prøvd på ekte maskin. Det kan hende den ikke starter eller at tastaturet ikke virker.
+
+Før du begynner:
+- [ ] **Finn BitLocker-gjenopprettingsnøkkelen** (account.microsoft.com/devices/recoverykey,
+  eller spør den som eier maskinen). Windows kan be om den når Secure Boot er slått av.
+  Uten nøkkelen kan du miste tilgangen til filene i Windows.
+- [ ] Ha et USB-tastatur og en USB-mus klare, i tilfelle de innebygde ikke virker.
+- [ ] Koble til strøm.
+
+Minnepinnen (minst 128 MB, alt på den slettes):
+- [ ] Pakk ut zip-filen. I balenaEtcher: velg `zelqa-hp-pc-x86_64.img`, velg minnepinnen,
+  trykk Flash. Sier Windows etterpå at pinnen må formateres: trykk Avbryt.
+
+På HP-en:
+- [ ] F10 ved oppstart: slå av Secure Boot. Lagre.
+- [ ] F9 ved oppstart: velg minnepinnen.
+- [ ] Skru av ved å holde av/på-knappen inne (det finnes ingen avslåingsknapp i ZELQA ennå).
+- [ ] Etterpå: slå Secure Boot på igjen.
+- [ ] Ta bilde av skjermen hvis noe stopper, og si hva som virket.
+
+Hva ZELQA gjør med maskinen: en vanlig oppstart starter ingen driver for NVMe eller SATA, så
+den interne disken blir verken lest eller skrevet. Strømstyring og batterivisning mangler, så
+maskinen kan bli varmere og bruke mer strøm enn i Windows.
+
 ## M17 – prøv ZELQA på HP-PC (x86-64 UEFI) og VMware Fusion (ARM64)
 
 Dette er prøving på ekte maskinvare. Jeg har bygget og startet begge

@@ -12,8 +12,8 @@ Ingenting er prøvd på ekte maskinvare ennå. Tabellen sier hva koden har i dag
 | Oppstart | UEFI, x86-64 og ARM64 | Lasteren er ikke signert: Secure Boot må slås av |
 | Skjerm | Fastvarens bilde, opp til 3840 × 2400 | Grafikkdriver (bytte oppløsning, fart) |
 | USB-tastatur og -mus | xHCI, prøvd i QEMU | Ikke prøvd på ekte brikke |
-| Innebygd tastatur | ingenting | PS/2-driver (i8042) |
-| Styreflate | ingenting | PS/2 eller I²C-HID |
+| Innebygd tastatur | PS/2-driver (i8042), prøvd i QEMU (`desktop-ps2`) | Ikke prøvd på ekte maskin |
+| Styreflate | PS/2-mus, prøvd i QEMU | I²C-HID, som mange nyere bærbare bruker |
 | NVMe | prøvedriver for QEMUs egen enhet | Må kjenne alle NVMe-enheter og brukes til lagring |
 | SATA (AHCI) | prøvedriver for QEMUs egen enhet | Det samme |
 | Kablet nett | e1000e (8086:10d3), virtio | Dagens Intel-brikker har andre drivere |
@@ -25,7 +25,7 @@ Macer med Apple-prosessor kan ikke starte ZELQA direkte; der må det bli en virt
 
 ## Rekkefølge
 
-1. PS/2-tastatur (og styreflate i PS/2-modus), så en bærbar kan brukes uten USB-tastatur.
+1. PS/2-tastatur og -mus er laget. Styreflate over I²C gjenstår.
 2. NVMe og AHCI for alle enheter, og ZELQAs datalager på en egen partisjon. En maskin med
    Windows på disken må aldri få noe skrevet utenfor den partisjonen.
 3. Kablet nett på dagens brikker.

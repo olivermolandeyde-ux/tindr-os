@@ -1643,7 +1643,13 @@ fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
             zelqa_rt::yield_now();
         }
     }
-    let (Some(mut keyboard), Some(mut mouse)) = (keyboard, mouse) else {
+    // A mouse with a wheel keeps its own report format, and is told by what it says.
+    let Some(mouse) = mouse.or(tablet) else {
+        loop {
+            zelqa_rt::yield_now();
+        }
+    };
+    let (Some(mut keyboard), mut mouse) = (keyboard, mouse) else {
         loop {
             zelqa_rt::yield_now();
         }
@@ -1720,8 +1726,18 @@ fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
             prev_keys = now_keys;
             keyboard.post(&ctl)?;
         } else if slot == mouse.slot {
-            let dx = dma_rd8(mouse.data.va + 1) as i8;
-            mouse_dx += i32::from(dx);
+            if let HidKind::Pointer(layout) = mouse.kind {
+                let mut report = [0u8; 64];
+                let report = &mut report[..usize::from(mouse.max_packet).min(64)];
+                for (i, byte) in report.iter_mut().enumerate() {
+                    *byte = dma_rd8(mouse.data.va + i as u64);
+                }
+                if let Some(Motion::By { dx, .. }) = layout.decode(report) {
+                    mouse_dx += i32::from(dx);
+                }
+            } else {
+                mouse_dx += i32::from(dma_rd8(mouse.data.va + 1) as i8);
+            }
             mouse.post(&ctl)?;
         } else {
             continue;

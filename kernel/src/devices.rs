@@ -18,7 +18,7 @@ use zelqa_sched::{
 };
 
 /// Most PCI functions the kernel tracks.
-pub const MAX_DEVICES: usize = 32;
+pub const MAX_DEVICES: usize = 96;
 /// Bytes in one `SYS_DEV_LIST` record.
 pub const DEV_RECORD_BYTES: usize = 64;
 /// Standard PCI BARs per function.

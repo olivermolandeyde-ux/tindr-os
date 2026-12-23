@@ -3836,9 +3836,18 @@ mod tests {
         let mut golden_tests = 0usize;
         for t in QEMU_TESTS.iter().filter(|t| t.golden) {
             golden_tests += 1;
-            assert!(t.only.is_none(), "{} is restricted to one arch", t.name);
+            // The one exception: the 8042 controller of `desktop-ps2` exists on PCs only.
+            let pc_only = t.name == "desktop-ps2" && t.only == Some(Arch::X86_64);
+            assert!(
+                t.only.is_none() || pc_only,
+                "{} is restricted to one arch",
+                t.name
+            );
             let scene = golden_scene(t);
-            for a in ALL {
+            for a in ALL
+                .into_iter()
+                .filter(|&a| t.only.is_none_or(|only| only == a))
+            {
                 let path = repo_root()
                     .join("docs/golden")
                     .join(a.name())

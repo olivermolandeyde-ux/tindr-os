@@ -2532,3 +2532,18 @@ Avtalt med Varde-økta: en tjeneste og en egen datadisk. `keeper` er en vanlig t
 driver, og skriver bare til en disk med ZELQAs merke; `boot-keeps-disks` sjekker fortsatt at en
 vanlig oppstart ikke skriver til andre disker. I selvtest-oppstartene startes den ikke, fordi
 prøvedriveren `virtio-blk` skriver til diskene der. Se `docs/storage-plan.md`.
+
+## PS/2 i brukerrom (2026-12-23)
+
+Avtalt med Varde-økta: en tjeneste i brukerrom, et kjernekall som bare gir portene 0x60 og 0x64
+til den som holder kontrolleren, og bare de kommandoene en driver trenger (0xD1 og 0xF0–0xFF,
+som kan starte maskinen på nytt, slipper ikke gjennom). Prøven `desktop-ps2` kjører bare på
+x86-64, fordi ARM-maskiner ikke har kontrolleren; `golden_tests_cover_both_arches_with_exact_policy`
+har fått det ene navngitte unntaket. QEMUs PS/2-tastatur gjentar ikke en holdt tast, så prøven
+trykker viskelæret seks ganger der USB-prøven holder det.
+
+`xhci-hid` feilet fra d2fd06f (mus med hjul beholder sitt eget rapportformat) uten at det ble
+oppdaget, fordi hele suiten ikke ble kjørt. Selvtesten leser nå en slik mus etter formatet den
+oppgir.
+
+Kjernen husker nå 96 PCI-funksjoner (før 32), så en bærbar med mange enheter ikke mister noen.
