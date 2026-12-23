@@ -37,7 +37,7 @@ shadow            = "#000000"
 [color.light]
 background        = "#F3F5F4"  # snow in daylight
 background_top    = "#FAFBFB"
-background_bottom = "#E6ECEC"
+background_bottom = "#EFEBE4"
 surface           = "#FFFFFF"
 surface_raised    = "#FFFFFF"
 line              = "#D5DEE0"
@@ -53,7 +53,7 @@ panic_background  = "#FBEFF0"
 panic_surface     = "#FFFFFF"
 panic_text        = "#2B0D11"
 panic_accent      = "#B62F38"
-glass_tint        = "#F2F4F6"  # smoked glass over the wallpaper
+glass_tint        = "#F6F2EC"  # smoked glass over the wallpaper
 glass_edge        = "#FFFFFF"  # its bright border and sheen
 chrome            = "#DFE7EE"  # the line under the top bar
 slot              = "#10141A"  # the dark well an app icon sits in

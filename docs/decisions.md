@@ -2311,3 +2311,16 @@ andre. I lyst tema er metallet snudd: det som er på, er mørkt.
 
 Åpent: klokka leses bare ved oppstart, så den kan bli feil etter at maskinen har sovet, og
 tidssoner mangler. Ingenting reagerer når pekeren går over det.
+
+## D148 — Nett i riktig størrelse, rulling, og mindre å tegne (2026-12-23)
+
+Innspill fra hovedøkta og egne funn. Tatt med: skrivebordet dempes bak søket og panelene, lyst
+tema er varmere og mer gjennomsiktig, skyggen bak navnene er sterkere, og nye vinduer legger
+seg lenger fra hverandre. Ikke tatt med: rød lukkeknapp (Olivers egne knapper) og ravgule
+brytere (fasiten er sølv).
+
+- Nett tegnet sidene uten å ta hensyn til skalaen, så de var halvparten så store på store
+  skjermer. Nå følger de skalaen. Sidene kan rulles med piltastene og ved å klikke i
+  rullefeltet, og Tab ruller fram det den går til. Feltene er alltid lyse, som sidene.
+- Skjermtjenesten tar vare på bildet bak søket mens det er åpent, og skriver bare det som er
+  endret, til skjermen. En test krever at resultatet er likt med å tegne alt.

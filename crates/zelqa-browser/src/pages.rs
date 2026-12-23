@@ -12,8 +12,8 @@ pub struct Page {
     pub css: &'static str,
 }
 
-const FJORD_PNG: &[u8] = include_bytes!("../../../assets/png/zelqa-fjord.png");
-const FJELL_PNG: &[u8] = include_bytes!("../../../assets/png/zelqa-fjell.png");
+const FJORD_PNG: &[u8] = include_bytes!("../../../assets/png/zelqa-side-fjord.png");
+const FJELL_PNG: &[u8] = include_bytes!("../../../assets/png/zelqa-side-fjell.png");
 
 /// The built-in pages in navigation order.
 pub const PAGES: [Page; 3] = [
@@ -24,7 +24,7 @@ pub const PAGES: [Page; 3] = [
 <div class="hero">
 <h1>ZELQA Nett</h1>
 <p class="lead">En rolig nettleser bygget for <strong>ZELQA</strong>.</p>
-<p><a href="artikkel.html">Les artikkelen</a> · <a href="skjema.html">Prøv skjemaet</a></p>
+<p class="links"><a href="artikkel.html">Les artikkelen</a> · <a href="skjema.html">Prøv skjemaet</a></p>
 </div>
 <h2>Utvalgte sider</h2>
 <ul>
@@ -32,18 +32,19 @@ pub const PAGES: [Page; 3] = [
 <li>Blåbærsyltetøy</li>
 <li>Æ, ø og å</li>
 </ul>
-<img src="fjord.png" width="320" height="200" alt="Fjord">
+<div class="photo"><img src="fjord.png" width="320" height="200" alt="Fjord"></div>
 <p class="note">Bygget med egen HTML-, CSS- og tegnemotor.</p>
 </body>"#,
-        css: r#"body { background: #f6f4ef; color: #1c2230 }
-.hero { background: #e6edf5; border: 1px solid #c3d0e0; padding: 16px; margin: 8px 8px 14px 8px }
-h1 { color: #173a5e; margin: 0px 0px 4px 0px }
-h2 { color: #173a5e }
-.lead { color: #2d3a4f; font-size: 18px }
-a { color: #1d5fa8 }
-.note { color: #6a7482; font-size: 12px; margin-top: 10px }
-img { border: 1px solid #c3d0e0 }
-ul { color: #2d3a4f }
+        css: r#"body { background: #f4f3f0; color: #1b2026 }
+.hero { background: #14181d; color: #e8eef1; padding: 26px 28px; margin: 0px 0px 18px 0px }
+h1 { color: #ffffff; margin: 0px 0px 6px 0px }
+h2 { color: #1b2026; margin: 6px 28px 8px 28px }
+.lead { color: #b9c4ce; font-size: 18px }
+.links { margin: 10px 0px 0px 0px }
+a { color: #dfe7ee }
+.photo { margin: 14px 28px 8px 28px }
+.note { color: #6b747d; font-size: 12px; margin: 8px 28px 24px 28px }
+ul { color: #39424b; margin: 0px 28px 0px 48px }
 "#,
     },
     Page {
@@ -65,13 +66,13 @@ ul { color: #2d3a4f }
 <p class="back"><a href="hjem.html">Tilbake til forsiden</a></p>
 </article>
 </body>"#,
-        css: r#"body { background: #f3f1ec; color: #20252e }
-.card { background: #ffffff; border: 1px solid #d4cfc4; padding: 20px; margin: 10px }
-h2 { color: #1f3d2b; margin: 0px 0px 2px 0px }
-h3 { color: #1f3d2b }
-.byline { color: #7a7468; font-size: 12px; margin-bottom: 14px }
-blockquote { background: #eef3e8; border: 1px solid #c9d8bd; padding: 8px 12px; color: #2c4a33; margin: 12px 16px }
-a { color: #2b6a46 }
+        css: r#"body { background: #ebe9e4; color: #22272d }
+.card { background: #ffffff; padding: 26px 30px; margin: 18px 22px 24px 22px }
+h2 { color: #14181d; margin: 0px 0px 2px 0px }
+h3 { color: #14181d }
+.byline { color: #6b747d; font-size: 12px; margin-bottom: 14px }
+blockquote { background: #f1f0ec; padding: 12px 16px; color: #39424b; margin: 14px 0px }
+a { color: #3a5870 }
 .back { margin-top: 14px; font-size: 12px }
 "#,
     },
@@ -106,14 +107,15 @@ function send() {
 }
 </script>
 </body>"#,
-        css: r#"body { background: #f2f4f7; color: #1d2430 }
-.panel { background: #ffffff; border: 1px solid #cdd5df; padding: 16px; margin: 10px }
-h2 { color: #1a3b63; margin: 0px 0px 6px 0px }
-h3 { color: #1a3b63 }
-.primary { background: #1a5fa8; color: #ffffff; border: 1px solid #144b85 }
-.result { color: #1a5fa8; font-size: 18px }
-.count { color: #6a7482 }
-.back { font-size: 12px }
+        css: r#"body { background: #ebe9e4; color: #22272d }
+.panel { background: #ffffff; padding: 22px 26px; margin: 18px 22px 0px 22px }
+h2 { color: #14181d; margin: 0px 0px 6px 0px }
+h3 { color: #14181d }
+.primary { background: #26343f; color: #ffffff }
+.result { color: #3a5870; font-size: 18px }
+.count { color: #6b747d }
+.back { font-size: 12px; margin: 14px 28px }
+a { color: #3a5870 }
 "#,
     },
 ];

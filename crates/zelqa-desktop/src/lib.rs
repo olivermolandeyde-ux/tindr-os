@@ -342,6 +342,8 @@ struct BrowserState {
     form: zelqa_browser::layout::FormState,
     js: Option<zelqa_browser::js::Js>,
     status: String,
+    /// How far down the page is scrolled, in CSS pixels.
+    scroll: i32,
 }
 
 impl BrowserState {
@@ -361,6 +363,7 @@ impl BrowserState {
             form: zelqa_browser::layout::FormState::new(),
             js: None,
             status: String::from("Klar"),
+            scroll: 0,
         };
         state.history.push(String::from("hjem"));
         state.hist_pos = 0;
@@ -393,6 +396,7 @@ impl BrowserState {
         self.doc = doc;
         self.page = String::from(page.id);
         self.status = String::from("Klar");
+        self.scroll = 0;
         true
     }
 }
@@ -1881,7 +1885,32 @@ impl Desktop {
     }
 
     fn browser_page_palette(&self) -> &'static Palette {
-        self.theme.appearance().palette()
+        // Pages bring their own light colours, so their fields are light in both themes.
+        Theme::Light.appearance().palette()
+    }
+
+    /// Size of the page's part of the browser window, in CSS pixels.
+    fn browser_view(&self) -> (i32, i32) {
+        let k = self.k();
+        let ws = self.workspace();
+        let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
+        let at = visible.iter().position(|w| w.app == AppId::Browser);
+        let Some((i, win)) = at.map(|i| (i, visible[i])) else {
+            return (760, 480);
+        };
+        let area = desktop_area(self.viewport_w, self.viewport_h, k);
+        let r = window_content(window_rect(win, i, visible.len(), area, k, ws.layout), k);
+        ((r.w / k).max(1), (r.h / k - BROWSER_BAR).max(1))
+    }
+
+    /// Moves the page up or down. False when it is already as far as it goes.
+    fn browser_scroll(&mut self, by: i32) -> bool {
+        let (w, h) = self.browser_view();
+        let page = self.browser_layout(w, self.browser_page_palette()).height;
+        let to = (self.browser.scroll + by).clamp(0, (page - h).max(0));
+        let moved = to != self.browser.scroll;
+        self.browser.scroll = to;
+        moved
     }
 
     fn browser_items(&self) -> Vec<zelqa_browser::layout::Interactive> {
@@ -1911,6 +1940,22 @@ impl Desktop {
             None => keys.len() - 1,
         };
         self.browser.form.focus = Some(keys[next].clone());
+        // Bring it into view, with a little of what is around it.
+        let (w, h) = self.browser_view();
+        let layout = self.browser_layout(w, self.browser_page_palette());
+        let at = layout
+            .interactive
+            .iter()
+            .find(|i| Self::browser_focus_key(&i.action) == keys[next])
+            .map(|i| (i.rect.y, i.rect.y + i.rect.h));
+        if let Some((top, bottom)) = at {
+            let scroll = self.browser.scroll;
+            if top < scroll {
+                self.browser_scroll(top - 24 - scroll);
+            } else if bottom > scroll + h {
+                self.browser_scroll(bottom + 24 - scroll - h);
+            }
+        }
         true
     }
 
@@ -2038,6 +2083,8 @@ impl Desktop {
                 }
             }
             Key::Enter => self.browser_activate_focused(),
+            Key::Down => self.browser_scroll(60),
+            Key::Up => self.browser_scroll(-60),
             Key::Space => {
                 if let Some(id) = self.browser_focused_is_text() {
                     self.browser.form.push_value(&id, ' ');
@@ -2070,9 +2117,15 @@ impl Desktop {
             return true;
         }
         let palette = self.browser_page_palette();
-        let layout = self.browser_layout(page_rect.w, palette);
-        let lx = x - page_rect.x;
-        let ly = y - page_rect.y;
+        let layout = self.browser_layout(page_rect.w / k, palette);
+        if x >= page_rect.x + page_rect.w - 14 * k && layout.height > page_rect.h / k {
+            // A click on the scroll bar goes to that place in the page.
+            let middle = (y - page_rect.y) * layout.height / page_rect.h - page_rect.h / k / 2;
+            self.browser_scroll(middle - self.browser.scroll);
+            return true;
+        }
+        let lx = (x - page_rect.x) / k;
+        let ly = (y - page_rect.y) / k + self.browser.scroll;
         if let Some(item) = zelqa_browser::layout::hit_test(&layout, lx, ly) {
             let action = item.action.clone();
             self.browser.form.focus = Some(Self::browser_focus_key(&action));
@@ -2115,25 +2168,38 @@ impl Desktop {
         if page_rect.w <= 0 || page_rect.h <= 0 {
             return;
         }
-        let layout = self.browser_layout(page_rect.w, p);
+        let page_palette = self.browser_page_palette();
+        let layout = self.browser_layout(page_rect.w / k, page_palette);
         // A page shorter than the window goes on in its own colour.
         let background = match layout.paints.first() {
             Some(zelqa_browser::layout::Paint::Panel {
                 rect,
                 color: Some(color),
                 ..
-            }) if rect.w >= page_rect.w => *color,
+            }) if rect.w >= page_rect.w / k => *color,
             _ => p.surface_raised,
         };
         zelqa_browser::render::paint_at(
             c,
             &layout,
-            p,
+            page_palette,
             background,
-            (page_rect.x, page_rect.y),
+            ((page_rect.x, page_rect.y - self.browser.scroll * k), k),
             zelqa_browser::layout::PxRect::new(page_rect.x, page_rect.y, page_rect.w, page_rect.h),
             zelqa_browser::pages::image,
         );
+        let view = page_rect.h / k;
+        if layout.height > view {
+            // Where in the page this is.
+            let track = page_rect.h - 8 * k;
+            let bar = Rect::new(
+                page_rect.x + page_rect.w - 9 * k,
+                page_rect.y + 4 * k + track * self.browser.scroll / layout.height,
+                5 * k,
+                (track * view / layout.height).max(20 * k),
+            );
+            c.fill_round_rect(bar, 2 * k, page_palette.text_muted, 150);
+        }
     }
 
     fn term_execute(&mut self) {
@@ -2829,6 +2895,19 @@ impl Desktop {
     /// Everything above the wallpaper, so a caller can keep the wallpaper and
     /// repaint only this.
     pub fn render_over(&self, c: &mut Canvas<'_>) {
+        self.render_behind_search(c);
+        self.render_search(c);
+    }
+
+    /// The search field, over what [`Self::render_behind_search`] drew.
+    pub fn render_search(&self, c: &mut Canvas<'_>) {
+        let k = scale_for(c.width() as u32, c.height() as u32) as i32;
+        self.draw_finder(c, k, self.theme.appearance().palette());
+    }
+
+    /// Everything but the search field. Nothing here changes while people type in it, so
+    /// a caller can keep the result until it closes.
+    pub fn render_behind_search(&self, c: &mut Canvas<'_>) {
         let (w, h) = (c.width(), c.height());
         let k = scale_for(w as u32, h as u32) as i32;
         let p = self.theme.appearance().palette();
@@ -2929,10 +3008,7 @@ impl Desktop {
             draw_text(c, &n.body, x, card.y + 39 * k, regular, p.text);
         }
         self.draw_control(c, k, p);
-        self.draw_finder(c, k, p);
-        // Clipboard history overlay.
         self.draw_page(c, k, p, false);
-        // Time-travel overlay for notater.txt.
     }
 
     fn draw_window(
@@ -3354,9 +3430,9 @@ fn window_rect(
             // At least what the app needs, as far as the screen allows.
             let needs = (win.app.content_height() + TITLE_H + 20) * k;
             let h = (area.h * 72 / 100).max(needs).min(area.h);
-            let step = 26 * k;
-            let x = area.x + 8 * k + idx as i32 * step;
-            let y = area.y + 8 * k + idx as i32 * step;
+            // Far enough apart to see each title and grab each window.
+            let x = area.x + 8 * k + idx as i32 * 46 * k;
+            let y = area.y + 8 * k + idx as i32 * (TITLE_H + 2) * k;
             Rect::new(x.min(area.x + area.w - w), y.min(area.y + area.h - h), w, h)
         }
     }

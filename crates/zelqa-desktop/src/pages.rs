@@ -473,6 +473,8 @@ impl Desktop {
                 page_height(shown.len(), k)
             };
             let around = Rect::new(at.x - m, at.y - m, at.w + 2 * m, h + 2 * m);
+            let under = Rect::new(0, panel_h(k), c.width(), c.height() - panel_h(k));
+            look::dim(c, p, under);
             look::overlay(c, p, around, k);
         }
         let (bold, body, small) = (

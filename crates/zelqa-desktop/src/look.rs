@@ -95,7 +95,7 @@ pub fn glass(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, k: i32) {
         }
     }
     c.soft_blur(r, 10 * k, 2 * k);
-    c.fill_round_rect(r, 0, p.glass_tint, if dark { 118 } else { 176 });
+    c.fill_round_rect(r, 0, p.glass_tint, if dark { 118 } else { 138 });
     let sheen = (r.h / 2).min(90 * k).max(1);
     for row in 0..sheen {
         let a = (40 * (sheen - row) / sheen) as u8;
@@ -552,6 +552,12 @@ pub(crate) fn well(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32) {
     }
 }
 
+/// Steps the desktop back behind a panel that has the keyboard: what is under it stays
+/// visible and clearly out of the way.
+pub(crate) fn dim(c: &mut Canvas<'_>, p: &Palette, r: Rect) {
+    c.fill_round_rect(r, 0, p.shadow, 96);
+}
+
 /// The glass a panel over the desktop is drawn on: tinted enough to read on whatever
 /// is behind it.
 pub(crate) fn overlay(c: &mut Canvas<'_>, p: &Palette, r: Rect, k: i32) {
@@ -585,7 +591,7 @@ pub(crate) fn text_on_wallpaper(
     for (row, line) in px.chunks_exact(w as usize).enumerate() {
         for (column, shade) in line.iter().enumerate() {
             // The blur spreads the letters thin; twice as dark reads as a shadow again.
-            let a = ((shade & 0xff) * 5 / 2).min(200) as u8;
+            let a = ((shade & 0xff) * 4).min(225) as u8;
             if a > 0 {
                 let at = (x - pad + column as i32, y - pad - up + row as i32 + k);
                 c.blend(at.0, at.1, p.shadow, a);

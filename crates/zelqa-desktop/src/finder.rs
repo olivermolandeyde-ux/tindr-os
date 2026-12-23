@@ -364,6 +364,8 @@ impl Desktop {
         }
         let w = c.width();
         let panel = search_panel_rect(w, k, self.finder_below(k));
+        let under = Rect::new(0, panel_h(k), w, c.height() - panel_h(k));
+        look::dim(c, p, under);
         look::overlay(c, p, panel, k);
         let field = Rect::new(panel.x, panel.y, panel.w, FIELD_H * k);
         let glass = Rect::new(field.x + 16 * k, field.y, 26 * k, field.h);

@@ -51,14 +51,14 @@ fn intersect(r: PxRect, clip: PxRect) -> Option<PxRect> {
 }
 
 /// Paints the layout onto `c` with the page palette, translated by `origin`
-/// and clipped to `clip`. `image` resolves an `<img src>` to PNG bytes.
+/// and clipped to `clip`, `scale` screen pixels to each CSS pixel. `image` resolves an `<img src>` to PNG bytes.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_at(
     c: &mut Canvas<'_>,
     layout: &Layout,
     palette: &Palette,
     page: Color,
-    origin: (i32, i32),
+    (origin, scale): ((i32, i32), i32),
     clip: PxRect,
     image: fn(&str) -> Option<&'static [u8]>,
 ) {
@@ -68,7 +68,8 @@ pub fn paint_at(
         return;
     }
     c.fill_rect(Rect::new(clip.x, clip.y, clip.w, clip.h), page);
-    let shift = |r: PxRect| PxRect::new(r.x + origin.0, r.y + origin.1, r.w, r.h);
+    let k = scale.max(1);
+    let shift = |r: PxRect| PxRect::new(r.x * k + origin.0, r.y * k + origin.1, r.w * k, r.h * k);
     for item in &layout.paints {
         match item {
             Paint::Panel {
@@ -84,7 +85,7 @@ pub fn paint_at(
                 if let Some(bg) = color {
                     c.fill_rect(r, *bg);
                 }
-                let bw = (*border).max(0);
+                let bw = (*border).max(0) * k;
                 let bc = border_color.unwrap_or(palette.line);
                 if bw > 0 {
                     let full = shift(*rect);
@@ -118,29 +119,30 @@ pub fn paint_at(
                 underline,
                 width,
             } => {
-                let sx = *x + origin.0;
-                let by = *baseline + origin.1;
+                let sx = *x * k + origin.0;
+                let by = *baseline * k + origin.1;
+                let (px, width) = (*px * k as u32, *width * k);
                 if sx < clip.x
-                    || sx + *width > clip.x + clip.w
+                    || sx + width > clip.x + clip.w
                     || by > clip.y + clip.h
-                    || by - (*px as i32) < clip.y
+                    || by - (px as i32) < clip.y
                 {
                     continue;
                 }
-                draw_str(c, text, sx, by, *px, *bold, *color);
+                draw_str(c, text, sx, by, px, *bold, *color);
                 if *underline {
-                    c.fill_rect(Rect::new(sx, by + 2, (*width).max(1), 1), *color);
+                    c.fill_rect(Rect::new(sx, by + 2 * k, width.max(1), k), *color);
                 }
             }
             Paint::Bullet { x, y, color } => {
-                let bx = *x + origin.0;
-                let by = *y + origin.1;
+                let bx = *x * k + origin.0;
+                let by = *y * k + origin.1;
                 if bx >= clip.x
-                    && bx + 6 <= clip.x + clip.w
+                    && bx + 6 * k <= clip.x + clip.w
                     && by >= clip.y
-                    && by + 3 <= clip.y + clip.h
+                    && by + 3 * k <= clip.y + clip.h
                 {
-                    c.fill_round_rect(Rect::new(bx, by - 3, 6, 6), 3, *color, 255);
+                    c.fill_round_rect(Rect::new(bx, by - 3 * k, 6 * k, 6 * k), 3 * k, *color, 255);
                 }
             }
             Paint::Image { rect, src } => {
@@ -185,7 +187,7 @@ pub fn paint_at(
                 {
                     continue;
                 }
-                paint_input(c, target, *kind, text, *checked, *focused, palette);
+                paint_input(c, (target, k), *kind, text, *checked, *focused, palette);
             }
         }
     }
@@ -200,7 +202,7 @@ pub fn paint(
     image: fn(&str) -> Option<&'static [u8]>,
 ) {
     let clip = PxRect::new(0, 0, c.width(), c.height());
-    paint_at(c, layout, palette, page, (0, 0), clip, image);
+    paint_at(c, layout, palette, page, ((0, 0), 1), clip, image);
 }
 
 fn paint_png(c: &mut Canvas<'_>, img: &zelqa_png::Image, target: PxRect, clipped: PxRect) {
@@ -208,14 +210,31 @@ fn paint_png(c: &mut Canvas<'_>, img: &zelqa_png::Image, target: PxRect, clipped
         return;
     }
     let (iw, ih) = (img.width().max(1), img.height().max(1));
+    // The mean of the picture's pixels under each pixel of the screen: skipping some
+    // would make a smaller picture grainy.
+    let span = |at: i32, side: i32, source: u32| {
+        let from = (at as u32 * source / side as u32).min(source - 1);
+        let to = ((at as u32 + 1) * source / side as u32).clamp(from + 1, source);
+        from..to
+    };
     for y in clipped.y..clipped.y + clipped.h {
-        let ty = (y - target.y) as u32;
-        let sy = (ty * ih / target.h as u32).min(ih - 1);
         for x in clipped.x..clipped.x + clipped.w {
-            let tx = (x - target.x) as u32;
-            let sx = (tx * iw / target.w as u32).min(iw - 1);
-            if let Some(px) = img.pixel(sx, sy) {
-                c.blend(x, y, Color::rgb(px.r, px.g, px.b), px.a);
+            let (mut sum, mut alpha, mut n) = ([0u32; 3], 0u32, 0u32);
+            for sy in span(y - target.y, target.h, ih) {
+                for sx in span(x - target.x, target.w, iw) {
+                    if let Some(px) = img.pixel(sx, sy) {
+                        let a = u32::from(px.a);
+                        for (s, v) in sum.iter_mut().zip([px.r, px.g, px.b]) {
+                            *s += u32::from(v) * a;
+                        }
+                        alpha += a;
+                    }
+                    n += 1;
+                }
+            }
+            if alpha > 0 {
+                let [r, g, b] = sum.map(|s| (s / alpha) as u8);
+                c.blend(x, y, Color::rgb(r, g, b), (alpha / n) as u8);
             }
         }
     }
@@ -223,7 +242,7 @@ fn paint_png(c: &mut Canvas<'_>, img: &zelqa_png::Image, target: PxRect, clipped
 
 fn paint_input(
     c: &mut Canvas<'_>,
-    rect: PxRect,
+    (rect, k): (PxRect, i32),
     kind: InputKind,
     text: &str,
     checked: bool,
@@ -231,78 +250,46 @@ fn paint_input(
     palette: &Palette,
 ) {
     let r = Rect::new(rect.x, rect.y, rect.w, rect.h);
+    let px = 15 * k as u32;
+    let edge = if focused {
+        palette.accent
+    } else {
+        palette.line
+    };
+    // A border drawn as a larger shape under a smaller one, so the corners are smooth.
+    let field = |c: &mut Canvas<'_>, radius: i32, fill: Color| {
+        c.fill_round_rect(r, radius * k, edge, 255);
+        let inner = Rect::new(r.x + k, r.y + k, r.w - 2 * k, r.h - 2 * k);
+        c.fill_round_rect(inner, (radius - 1) * k, fill, 255);
+    };
     match kind {
         InputKind::Text => {
-            c.fill_rect(r, palette.surface_raised);
-            outline(
-                c,
-                r,
-                if focused {
-                    palette.accent
-                } else {
-                    palette.line
-                },
-                1,
-            );
-            let x = r.x + 8;
-            draw_str(c, text, x, r.y + 18, 15, false, palette.text);
+            field(c, 6, palette.surface_raised);
+            let x = r.x + 8 * k;
+            draw_str(c, text, x, r.y + 18 * k, px, false, palette.text);
             if focused {
-                let cx = x + text_w(text, 15, false) + 1;
-                c.fill_rect(Rect::new(cx, r.y + 5, 1, r.h - 10), palette.accent);
+                let cx = x + text_w(text, px, false) + k;
+                c.fill_rect(Rect::new(cx, r.y + 5 * k, k, r.h - 10 * k), palette.accent);
             }
         }
         InputKind::Checkbox => {
-            c.fill_rect(r, palette.surface_raised);
-            outline(
-                c,
-                r,
-                if focused {
-                    palette.accent
-                } else {
-                    palette.line
-                },
-                1,
-            );
+            field(c, 4, palette.surface_raised);
             if checked {
-                c.fill_rect(
-                    Rect::new(r.x + 4, r.y + 4, r.w - 8, r.h - 8),
-                    palette.accent,
-                );
+                let mark = Rect::new(r.x + 4 * k, r.y + 4 * k, r.w - 8 * k, r.h - 8 * k);
+                c.fill_round_rect(mark, 2 * k, palette.accent, 255);
             }
         }
         InputKind::Button | InputKind::Submit => {
-            let bg = if kind == InputKind::Submit {
-                palette.accent
+            let (bg, fg) = if kind == InputKind::Submit {
+                (palette.accent, palette.on_accent)
             } else {
-                palette.surface
+                (palette.surface, palette.text)
             };
-            let fg = if kind == InputKind::Submit {
-                palette.on_accent
-            } else {
-                palette.text
-            };
-            c.fill_rect(r, bg);
-            outline(
-                c,
-                r,
-                if focused {
-                    palette.accent_strong
-                } else {
-                    palette.line
-                },
-                1,
-            );
-            let tw = text_w(text, 15, true);
-            draw_str(c, text, r.x + (r.w - tw) / 2, r.y + 19, 15, true, fg);
+            field(c, 7, bg);
+            let tw = text_w(text, px, true);
+            draw_str(c, text, r.x + (r.w - tw) / 2, r.y + 19 * k, px, true, fg);
         }
     }
-}
-
-fn outline(c: &mut Canvas<'_>, r: Rect, color: Color, w: i32) {
-    c.fill_rect(Rect::new(r.x, r.y, r.w, w), color);
-    c.fill_rect(Rect::new(r.x, r.y + r.h - w, r.w, w), color);
-    c.fill_rect(Rect::new(r.x, r.y, w, r.h), color);
-    c.fill_rect(Rect::new(r.x + r.w - w, r.y, w, r.h), color);
 }
 
 #[cfg(test)]
@@ -394,7 +381,7 @@ mod tests {
             &layout,
             palette,
             palette.surface_raised,
-            (20, 30),
+            ((20, 30), 1),
             clip,
             pages::image,
         );

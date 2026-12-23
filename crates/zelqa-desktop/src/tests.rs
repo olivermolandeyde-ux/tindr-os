@@ -1982,7 +1982,11 @@ fn long_words_in_the_search_field_stay_inside() {
             for _ in 0..60 {
                 let _ = d.handle(Key::Char(wide));
             }
-            let before = flat(&Desktop::new(), w, h);
+            // The same with nothing typed: the desktop behind it is dimmed in both.
+            let mut empty = Desktop::new();
+            empty.set_viewport(w, h);
+            empty.toggle_search();
+            let before = flat(&empty, w, h);
             let after = flat(&d, w, h);
             let k = scale_for(w as u32, h as u32) as i32;
             let panel = finder::search_panel_rect(w, k, 80 * k);
@@ -2119,4 +2123,77 @@ fn the_space_bar_types_a_space() {
         assert!(d.handle(key));
     }
     assert_eq!(d.term_input, "a b");
+}
+
+/// A page taller than its window scrolls to its end and no further, and what is clicked is
+/// what is seen.
+#[test]
+fn long_pages_scroll_and_links_stay_where_they_are_seen() {
+    for (w, h) in SIZES {
+        let mut d = Desktop::new();
+        d.set_viewport(w, h);
+        open_via_dock(&mut d, AppId::Browser);
+        assert!(d.browser_navigate("artikkel"));
+        let (vw, vh) = d.browser_view();
+        let layout = d.browser_layout(vw, d.browser_page_palette());
+        assert!(layout.height > vh, "{w}x{h}");
+        assert!(!d.handle(Key::Up), "already at the top");
+        for _ in 0..200 {
+            let _ = d.handle(Key::Down);
+        }
+        assert_eq!(d.browser.scroll, layout.height - vh);
+        // The link at the very end can be clicked now.
+        let k = d.k();
+        let ws = d.workspace();
+        let area = desktop_area(w, h, k);
+        let r = window_content(window_rect(&ws.windows[0], 0, 1, area, k, ws.layout), k);
+        let link = &layout.interactive.last().unwrap().rect;
+        let x = r.x + (link.x + 3) * k;
+        let y = r.y + (BROWSER_BAR + link.y + link.h / 2 - d.browser.scroll) * k;
+        assert!(inside(r, x, y), "{w}x{h}");
+        assert!(d.handle_pointer(x, y));
+        assert_eq!(d.browser_page(), "hjem");
+        assert_eq!(d.browser.scroll, 0);
+        // The keyboard brings what it reaches into view.
+        assert!(d.browser_navigate("artikkel"));
+        assert!(d.handle(Key::Tab));
+        assert!(d.browser.scroll > 0);
+    }
+}
+
+/// The display service keeps the picture behind the search field while people type: it must
+/// be the same one a full drawing would give, whatever is typed.
+#[test]
+fn typing_in_search_never_changes_what_is_behind_it() {
+    let (w, h) = (1024, 768);
+    let mut d = demo_desktop();
+    d.toggle_search();
+    let behind = |d: &Desktop| {
+        let mut px = vec![0x0060_7080u32; (w * h) as usize];
+        let mut c = Canvas::new(&mut px, w as u32, h as u32).unwrap();
+        d.render_behind_search(&mut c);
+        px
+    };
+    let kept = behind(&d);
+    for key in [
+        Key::Char('b'),
+        Key::Down,
+        Key::Space,
+        Key::Char('9'),
+        Key::Backspace,
+        Key::Backspace,
+        Key::Backspace,
+        Key::Right,
+        Key::Tab,
+        Key::Char('ø'),
+        Key::Up,
+    ] {
+        assert!(d.handle(key));
+        assert!(d.search_open);
+        assert!(behind(&d) == kept, "{key:?}");
+        let mut px = kept.clone();
+        let mut c = Canvas::new(&mut px, w as u32, h as u32).unwrap();
+        d.render_search(&mut c);
+        assert!(px == flat(&d, w, h), "{key:?}");
+    }
 }

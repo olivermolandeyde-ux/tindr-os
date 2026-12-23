@@ -24,6 +24,8 @@ use zelqa_rt::{
 const FB_VA: u64 = 0x40_0000_0000 + 0x600_0000;
 /// The largest screen the back buffer and the mapping window allow.
 const MAX_PIXELS: usize = 4096 * 2304;
+/// Largest screen for which the picture behind the search field is kept.
+const MAX_KEPT: usize = 2880 * 1864;
 
 /// Says why there will be no desktop and sleeps: exiting would only make
 /// Hearth start the same Task against the same screen again.
@@ -52,6 +54,34 @@ fn map_screen() -> DisplayInfo {
     give_up("was not given the screen")
 }
 
+/// The parts of `new` that differ from `old`, one rectangle for each band of rows: writing
+/// to the screen is slow, so what has not changed is left alone.
+fn changed_areas(old: &[u32], new: &[u32], width: u32, out: &mut Vec<Rect>) {
+    const BAND: usize = 32;
+    let w = width as usize;
+    for (band, (a, b)) in old.chunks(BAND * w).zip(new.chunks(BAND * w)).enumerate() {
+        let (mut left, mut right, mut top, mut bottom) = (w, 0, BAND, 0);
+        for (y, (a, b)) in a.chunks(w).zip(b.chunks(w)).enumerate() {
+            if a == b {
+                continue;
+            }
+            let differs = |(a, b): (&u32, &u32)| a != b;
+            left = left.min(a.iter().zip(b).position(differs).unwrap_or(w));
+            right = right.max(a.iter().zip(b).rposition(differs).map_or(0, |x| x + 1));
+            top = top.min(y);
+            bottom = y + 1;
+        }
+        if left < right {
+            out.push(Rect::new(
+                left as i32,
+                (band * BAND + top) as i32,
+                (right - left) as i32,
+                (bottom - top) as i32,
+            ));
+        }
+    }
+}
+
 /// The buffers between the desktop and the screen.
 struct Screen {
     width: u32,
@@ -66,6 +96,8 @@ struct Screen {
     scene: Vec<u32>,
     /// What is shown: the scene with the pointer on it.
     back: Vec<u32>,
+    /// The desktop as it is behind the search field, while that is open.
+    behind_search: Option<Vec<u32>>,
     /// Where the pointer was last drawn.
     pointer: Option<(i32, i32)>,
 }
@@ -78,10 +110,23 @@ impl Screen {
             self.wallpaper = Vec::new();
             self.wallpaper = wallpaper_pixels(self.wallpaper_choice, self.width, self.height);
         }
-        if let Some(mut canvas) = Canvas::new(&mut self.scene, self.width, self.height) {
-            canvas.copy_from(&self.wallpaper);
-            desktop.render_over(&mut canvas);
+        let Some(mut canvas) = Canvas::new(&mut self.scene, self.width, self.height) else {
+            return;
+        };
+        if !desktop.search_open {
+            self.behind_search = None;
         }
+        if let Some(behind) = &self.behind_search {
+            canvas.copy_from(behind);
+        } else {
+            canvas.copy_from(&self.wallpaper);
+            desktop.render_behind_search(&mut canvas);
+            // One more buffer than the heap has room for on the very largest screens.
+            if desktop.search_open && self.wallpaper.len() <= MAX_KEPT {
+                self.behind_search = Some(canvas.pixels().to_vec());
+            }
+        }
+        desktop.render_search(&mut canvas);
     }
 
     /// Copies the scene into the back buffer (all of it, or only what the old
@@ -90,8 +135,11 @@ impl Screen {
         let (w, h) = (self.width as i32, self.height as i32);
         let mut dirty = Vec::new();
         if whole {
+            changed_areas(&self.back, &self.scene, self.width, &mut dirty);
             self.back.copy_from_slice(&self.scene);
-            dirty.push(Rect::new(0, 0, w, h));
+            if let Some((x, y)) = self.pointer {
+                dirty.push(pointer_rect(w, h, x, y));
+            }
         } else if let Some((x, y)) = self.pointer {
             let old = pointer_rect(w, h, x, y);
             for row in old.y.max(0)..(old.y + old.h).min(h) {
@@ -178,6 +226,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         wallpaper_choice: 0,
         scene: vec![0u32; pixels],
         back: vec![0u32; pixels],
+        behind_search: None,
         pointer: None,
     };
 
@@ -214,6 +263,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             // A new minute: the alarm.
             if let Some(now) = clock() {
                 desktop.set_wall_seconds(now);
+                screen.behind_search = None;
                 changed = true;
             }
             set_minute_alarm(input);
