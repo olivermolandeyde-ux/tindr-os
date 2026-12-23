@@ -71,3 +71,6 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
   vurdering kjører.
 - Vurdering tjueen: utseende 5, tester 5 — godkjent.
 - Oliver: rulling med to fingre og Ctrl+Alt+piltaster for skrivebordene og oversikten.
+- Olivers egne ikoner vises i filutforskeren, og det er tolv bakgrunner å velge mellom.
+- Står igjen av bildene: musepekere, papirkurv, profilbilder og velkomstbildet.
+- Oliver ønsker lyder (oppstart, ugyldig klikk, varsel, sletting): lages i kode, ikke bygd ennå.

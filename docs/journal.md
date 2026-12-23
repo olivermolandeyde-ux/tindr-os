@@ -2300,3 +2300,14 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
 - Oliver: to fingre skal rulle, fire fingre bytte skrivebord og vise alle. Gjort som hjul og
   Ctrl+Alt+piltaster (beslutning i `decisions.md`), prøvd i QEMU gjennom USB-musa.
 - Vurdering tjueen (d328b15): utseende og bruk 5, tester 5. Godkjent.
+
+## 2026-12-23 Eierens bilder
+- Oliver har laget og levert ikoner, pekere, papirkurv, profilbilder og bakgrunner med
+  Gemini (`design/`, ført i `third-party.md`).
+- Filer viser nå hans bilder av filer og mapper. Vurdering (10bf414): utseende 5, kode 5,
+  tester 4. Rettet: prøve med en fil av hver type, vanlig mappe utenfor hjemmet og
+  «Nylige»; tre plantede feil fanges. Utseendefunn som står igjen: bildene i 28 px rader
+  nesten rører hverandre, og gult på den gule markerte raden har svak kant.
+- Sju nye bakgrunner (tolv i alt), valgt fra to rader i Innstillinger og hurtigpanelet.
+  Skrivebordet startet ikke da programmet ble 18,5 MiB; grensen er nå 24 MiB
+  (`decisions.md`). Ny vurdering kjører.
