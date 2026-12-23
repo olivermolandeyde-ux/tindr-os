@@ -13,11 +13,11 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use std::println;
 use zelqa_design::{Appearance, Palette};
 use zelqa_gfx::Canvas;
 
 const BRETT: &[u8] = include_bytes!("../testdata/brett.tindrapp");
+const KALKULATOR: &[u8] = include_bytes!("../../../apps/kalkulator.tindrapp");
 const LAGER: &[u8] = include_bytes!("../testdata/lager.tindrapp");
 
 #[derive(Default)]
@@ -468,8 +468,88 @@ fn pictures() {
         for v in px {
             out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
         }
-        let path = format!("{folder}/brett-{name}.ppm");
-        std::fs::write(&path, out).expect("written");
-        println!("{path}");
+        std::fs::write(format!("{folder}/brett-{name}.ppm"), out).expect("written");
+        let mut b = Bench::open(KALKULATOR, 440, 2);
+        for c in "1/3+2=".chars() {
+            b.key(Key::Char(c));
+        }
+        b.app.resize(600, b.app.natural_height() * 1, 2);
+        let h = b.app.natural_height();
+        let mut px = vec![0u32; (600 * h) as usize];
+        let mut c = Canvas::new(&mut px, 600, h as u32).expect("a canvas");
+        c.fill(p.surface);
+        b.app.draw(&mut c, p);
+        let mut out = format!("P6 600 {h} 255\n").into_bytes();
+        for v in px {
+            out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+        }
+        std::fs::write(format!("{folder}/kalk-{name}.ppm"), out).expect("written");
     }
+}
+
+/// What the calculator's two lines say.
+fn lines(b: &Bench) -> (String, String) {
+    let t = b.texts();
+    (t[0].clone(), t[1].clone())
+}
+
+/// Types a sum on a fresh calculator and gives the answer.
+fn sum(keys: &str) -> String {
+    let mut b = Bench::open(KALKULATOR, 440, 1);
+    for c in keys.chars() {
+        match c {
+            '\n' => b.key(Key::Enter),
+            '<' => b.key(Key::Backspace),
+            c => b.key(Key::Char(c)),
+        }
+    }
+    lines(&b).1
+}
+
+#[test]
+fn the_calculator_works_with_exact_numbers() {
+    for (keys, answer) in [
+        ("0,1+0,2=", "0,3"),
+        ("2+3*4\n", "14"),
+        ("(2+3)*4=", "20"),
+        ("1/3=", "ca. 0,333333"),
+        ("1/3=*3=", "1"),
+        ("2+2=*5=", "20"),
+        ("2+2=7=", "7"),
+        ("200*10%=", "20"),
+        ("-5+2=", "-3"),
+        ("1/0=", "Går ikke"),
+        ("2+=", "Går ikke"),
+        ("999999999999=", "Går ikke"),
+        ("3000000000*3000000000=", "Går ikke"),
+        ("12<3+1=", "14"),
+        ("1/8=", "0,125"),
+        ("c=", "0"),
+    ] {
+        assert_eq!(sum(keys), answer, "{keys}");
+    }
+}
+
+#[test]
+fn the_calculator_is_clicked_and_fits_its_window() {
+    let mut b = Bench::open(KALKULATOR, 440, 1);
+    for key in ["7", "×", "6", "="] {
+        b.click(key);
+    }
+    assert_eq!(lines(&b), ("7×6".into(), "42".into()));
+    b.click("Slett");
+    assert_eq!(lines(&b), ("7×".into(), "0".into()));
+    b.click("C");
+    assert_eq!(lines(&b), (" ".into(), "0".into()));
+    // Everything is inside the window, at the height the app asks for.
+    b.app.resize(300, b.app.natural_height(), 1);
+    let h = b.app.natural_height();
+    assert!((300..=440).contains(&h), "{h}");
+    for r in &b.app.layout.rects {
+        assert!(
+            r.x >= 0 && r.y >= 0 && r.x + r.w <= 300 && r.y + r.h <= h,
+            "{r:?}"
+        );
+    }
+    assert_eq!(b.app.whole, 0);
 }

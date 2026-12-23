@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: Apache-2.0
+// ZELQA's calculator. It works with exact fractions, so 0,1 + 0,2 is 0,3, and it says
+// "ca." when an answer has more decimals than it shows.
+
+struct Brøk {
+    var teller: Int
+    var nevner: Int
+}
+
+/// Numbers are kept below this, so that no step can run over.
+const GRENSE = 3000000000
+
+fn gcd(a: Int, b: Int) -> Int {
+    var x = a.absolutt
+    var y = b.absolutt
+    while y != 0 {
+        let rest = x % y
+        x = y
+        y = rest
+    }
+    return x
+}
+
+/// The fraction in its shortest form, or nothing when it cannot be kept.
+fn lag(teller: Int, nevner: Int) -> Brøk? {
+    if nevner == 0 { return nil }
+    var g = gcd(teller, nevner)
+    if g == 0 { g = 1 }
+    if nevner < 0 { g = -g }
+    let t = teller / g
+    let n = nevner / g
+    if t.absolutt > GRENSE || n > GRENSE { return nil }
+    return Brøk(teller: t, nevner: n)
+}
+
+fn regn(a: Brøk, op: UInt8, b: Brøk) -> Brøk? {
+    if op == 43 { return lag(a.teller * b.nevner + b.teller * a.nevner, a.nevner * b.nevner) }
+    if op == 45 { return lag(a.teller * b.nevner - b.teller * a.nevner, a.nevner * b.nevner) }
+    if op == 42 { return lag(a.teller * b.teller, a.nevner * b.nevner) }
+    return lag(a.teller * b.nevner, a.nevner * b.teller)
+}
+
+/// Reads a sum from left to right, times and divide before plus and minus.
+struct Leser {
+    var tegn: [UInt8]
+    var her: Int
+    /// An earlier answer that stands first in the sum, exactly as it was.
+    var først: Brøk?
+
+    fn se() -> UInt8 {
+        if her < tegn.antall { return tegn[her] }
+        return 0
+    }
+
+    mut fn ledd(dybde: Int) -> Brøk? {
+        guard let første = faktor(dybde) else { return nil }
+        var sum = første
+        while se() == 42 || se() == 47 {
+            let op = se()
+            her += 1
+            guard let neste = faktor(dybde) else { return nil }
+            guard let ny = regn(sum, op, neste) else { return nil }
+            sum = ny
+        }
+        return sum
+    }
+
+    mut fn rekke(dybde: Int) -> Brøk? {
+        guard let første = ledd(dybde) else { return nil }
+        var sum = første
+        while se() == 43 || se() == 45 {
+            let op = se()
+            her += 1
+            guard let neste = ledd(dybde) else { return nil }
+            guard let ny = regn(sum, op, neste) else { return nil }
+            sum = ny
+        }
+        return sum
+    }
+
+    mut fn faktor(dybde: Int) -> Brøk? {
+        if dybde > 16 { return nil }
+        if let gammel = først {
+            først = nil
+            return prosent(gammel)
+        }
+        if se() == 45 {
+            her += 1
+            guard let inni = faktor(dybde + 1) else { return nil }
+            return lag(-inni.teller, inni.nevner)
+        }
+        if se() == 40 {
+            her += 1
+            guard let inni = rekke(dybde + 1) else { return nil }
+            if se() != 41 { return nil }
+            her += 1
+            return prosent(inni)
+        }
+        return tall()
+    }
+
+    mut fn prosent(x: Brøk) -> Brøk? {
+        if se() != 37 { return x }
+        her += 1
+        return lag(x.teller, x.nevner * 100)
+    }
+
+    mut fn tall() -> Brøk? {
+        var verdi = 0
+        var nevner = 1
+        var sifre = 0
+        var komma = false
+        while true {
+            let t = se()
+            if t >= 48 && t <= 57 {
+                if verdi > GRENSE || nevner > 1000000000 { return nil }
+                verdi = verdi * 10 + Int(t) - 48
+                if komma { nevner *= 10 }
+                sifre += 1
+            } else if t == 44 && !komma {
+                komma = true
+            } else {
+                break
+            }
+            her += 1
+        }
+        if sifre == 0 { return nil }
+        guard let x = lag(verdi, nevner) else { return nil }
+        return prosent(x)
+    }
+}
+
+fn verdiAv(uttrykk: String, først: Brøk?) -> Brøk? {
+    var leser = Leser(tegn: uttrykk.bytes, her: 0, først: først)
+    guard let svar = leser.rekke(0) else { return nil }
+    if leser.her != leser.tegn.antall { return nil }
+    return svar
+}
+
+/// Up to six decimals with a Norwegian comma.
+fn skriv(x: Brøk) -> String {
+    let million = 1000000
+    let størrelse = x.teller.absolutt
+    let n = (størrelse * million + x.nevner / 2) / x.nevner
+    var ut = "\(n / million)"
+    var del = n % million
+    if del != 0 {
+        var siffer = 6
+        while del % 10 == 0 {
+            del /= 10
+            siffer -= 1
+        }
+        let tekst = "\(del)"
+        ut += "," + "0".gjentatt(siffer - tekst.antall) + tekst
+    }
+    if x.teller < 0 && n != 0 { ut = "-" + ut }
+    if størrelse * million % x.nevner != 0 { ut = "ca. " + ut }
+    return ut
+}
+
+/// All but the last letter; the letters of a sum are one byte each.
+fn utenSiste(tekst: String) -> String {
+    var biter = tekst.bytes
+    let _ = biter.fjernSiste()
+    return String.fraBytes(biter) ?? ""
+}
+
+app Kalkulator {
+    @tilstand var uttrykk = ""
+    /// The answer that shows; empty while the sum is being written.
+    @tilstand var svar = ""
+    /// What the answer is exactly, so that the next sum goes on without rounding.
+    @tilstand var forrige = Brøk(teller: 0, nevner: 1)
+    /// Whether the sum starts from that answer.
+    @tilstand var fra = false
+
+    fn vist() -> String {
+        if svar.erTom { return "0" }
+        return svar
+    }
+
+    fn linje() -> String {
+        var ut = uttrykk
+        if fra { ut = skriv(forrige) + ut }
+        if ut.erTom { return " " }
+        return ut.splitt("*").sammen("×")
+    }
+
+    fn skrivInn(tegn: String) {
+        if !svar.erTom {
+            let videre = tegn == "+" || tegn == "-" || tegn == "*" || tegn == "/" || tegn == "%"
+            fra = videre && svar != "Går ikke"
+            uttrykk = ""
+            svar = ""
+        }
+        if uttrykk.antall < 32 { uttrykk += tegn }
+    }
+
+    fn visSvar() {
+        if uttrykk.erTom && !fra { return }
+        var verdi = verdiAv(uttrykk, nil)
+        if fra { verdi = verdiAv(uttrykk, forrige) }
+        if let x = verdi {
+            forrige = x
+            svar = skriv(x)
+        } else {
+            svar = "Går ikke"
+        }
+        fra = false
+    }
+
+    fn tøm() {
+        uttrykk = ""
+        svar = ""
+        fra = false
+    }
+
+    fn slett() {
+        svar = ""
+        if uttrykk.erTom {
+            fra = false
+        } else {
+            uttrykk = utenSiste(uttrykk)
+        }
+    }
+
+    vis {
+        Kolonne(avstand: .m, justering: .strekk) {
+            Rekke(fordeling: .slutt) {
+                Tekst(linje()).stil(.dempet)
+            }
+            Rekke(fordeling: .slutt) {
+                Tekst(vist()).stil(.uthevet)
+            }
+            Rutenett(kolonner: 4, avstand: .s) {
+                Knapp("C") { tøm() }.snarvei("c")
+                Knapp("(") { skrivInn("(") }.snarvei("(")
+                Knapp(")") { skrivInn(")") }.snarvei(")")
+                Knapp("Slett") { slett() }.snarvei("\u{8}")
+                Knapp("7") { skrivInn("7") }.snarvei("7")
+                Knapp("8") { skrivInn("8") }.snarvei("8")
+                Knapp("9") { skrivInn("9") }.snarvei("9")
+                Knapp("/") { skrivInn("/") }.snarvei("/")
+                Knapp("4") { skrivInn("4") }.snarvei("4")
+                Knapp("5") { skrivInn("5") }.snarvei("5")
+                Knapp("6") { skrivInn("6") }.snarvei("6")
+                Knapp("×") { skrivInn("*") }.snarvei("*")
+                Knapp("1") { skrivInn("1") }.snarvei("1")
+                Knapp("2") { skrivInn("2") }.snarvei("2")
+                Knapp("3") { skrivInn("3") }.snarvei("3")
+                Knapp("-") { skrivInn("-") }.snarvei("-")
+                Knapp("0") { skrivInn("0") }.snarvei("0")
+                Knapp(",") { skrivInn(",") }.snarvei(",")
+                Knapp("%") { skrivInn("%") }.snarvei("%")
+                Knapp("+") { skrivInn("+") }.snarvei("+")
+            }
+            Knapp("=") { visSvar() }.snarvei("\n").stil(.uthevet)
+        }
+    }
+}

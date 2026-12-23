@@ -1019,10 +1019,12 @@ impl App {
             n == code || (n != 0 && lower(n) == lower(code))
         };
         let nodes = &self.host.tree.nodes;
-        let hit = self
-            .order
-            .iter()
-            .find(|&&i| same(nodes[i].number(prop::SHORTCUT, 0)));
+        let find = |wanted: &dyn Fn(i32) -> bool| {
+            let mut all = self.order.iter();
+            all.find(|&&i| wanted(nodes[i].number(prop::SHORTCUT, 0)))
+        };
+        // `=` does what Enter does, where nothing else wants it.
+        let hit = find(&same).or_else(|| find(&|n| code == '=' as i32 && n == 10));
         if let Some(&i) = hit {
             self.press(self.id(i));
         }
