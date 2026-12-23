@@ -19,6 +19,9 @@ const DIR_TABLE_OFF: usize = 32;
 const DATA_TABLE_OFF: usize = 32;
 const BUCKET_NEXT_OFF: usize = SLOTS_PER_BUCKET * SLOT_SIZE;
 const MAX_CHAIN_BLOCKS: usize = 256;
+/// Blocks that only removing may take: removing also writes new directory blocks before
+/// the old ones are let go, so a full device could not be emptied without them.
+const RESERVE: u64 = 16;
 /// Maximum file size supported by the direct block table.
 pub const MAX_FILE_SIZE: u64 = ((BLOCK_SIZE - DATA_TABLE_OFF) / 8 * BLOCK_DATA) as u64;
 
@@ -150,13 +153,17 @@ impl<D: BlockDevice> FileSystem<D> {
     /// Before a change that may need `need` blocks: finds those that can be used again
     /// when the end of the device is near. Only ever between changes, so that no block
     /// of a change under way is taken for free.
-    fn make_room(&mut self, need: usize) -> Result<(), Error> {
+    fn make_room(&mut self, need: usize, keep: u64) -> Result<(), Error> {
         let Some(all) = self.dev.block_count() else {
             return Ok(());
         };
-        let room = self.free.len() as u64 + all.saturating_sub(self.sb.free_hint);
-        if room < need as u64 + 64 {
+        let need = need as u64 + keep;
+        let room = |fs: &Self| fs.free.len() as u64 + all.saturating_sub(fs.sb.free_hint);
+        if room(self) < need + 64 {
             self.collect(all)?;
+            if room(self) < need {
+                return Err(Error::NoSpace);
+            }
         }
         Ok(())
     }
@@ -388,9 +395,22 @@ impl<D: BlockDevice> FileSystem<D> {
                 chain[bucket_pos][off..off + SLOT_SIZE].fill(0);
             }
         }
+        let empty = (0..SLOTS_PER_BUCKET).all(|slot| {
+            let off = slot * SLOT_SIZE;
+            chain[bucket_pos][off..off + 8] == [0; 8]
+        });
         // Rebuild the chain from the changed bucket back to the head. Each
-        // preceding bucket only needs its next pointer updated.
-        let mut child_id = self.alloc_block(&chain[bucket_pos])?;
+        // preceding bucket only needs its next pointer updated. An empty bucket is
+        // left out, so that what was removed gives its room back.
+        let mut child_id = if empty {
+            u64::from_le_bytes(
+                chain[bucket_pos][BUCKET_NEXT_OFF..BUCKET_NEXT_OFF + 8]
+                    .try_into()
+                    .unwrap(),
+            )
+        } else {
+            self.alloc_block(&chain[bucket_pos])?
+        };
         for j in (0..bucket_pos).rev() {
             let mut block = chain[j];
             block[BUCKET_NEXT_OFF..BUCKET_NEXT_OFF + 8].copy_from_slice(&child_id.to_le_bytes());
@@ -482,7 +502,7 @@ impl<D: BlockDevice> FileSystem<D> {
         if parts.is_empty() {
             return Err(Error::BadFormat);
         }
-        self.make_room(data.len().div_ceil(BLOCK_DATA) + parts.len() * 4)?;
+        self.make_room(data.len().div_ceil(BLOCK_DATA) + parts.len() * 4, RESERVE)?;
         // Only replace an existing file; replacing a directory is refused.
         if let Ok(inode_id) = self.resolve(path) {
             let old = self.read_inode(inode_id)?;
@@ -557,7 +577,7 @@ impl<D: BlockDevice> FileSystem<D> {
         if self.resolve(path).is_ok() {
             return Err(Error::BadFormat);
         }
-        self.make_room(parts.len() * 4)?;
+        self.make_room(parts.len() * 4, RESERVE)?;
         let dir_id = self.alloc_dir()?;
         let leaf = parts[parts.len() - 1];
         let parent_parts = parts[..parts.len() - 1].to_vec();
@@ -579,7 +599,7 @@ impl<D: BlockDevice> FileSystem<D> {
         if Self::inode_kind(&inode) == KIND_DIR && !self.list(path)?.is_empty() {
             return Err(Error::BadFormat);
         }
-        self.make_room(parts.len() * 4)?;
+        self.make_room(parts.len() * 4, 0)?;
         let leaf = parts[parts.len() - 1];
         let parent_parts = parts[..parts.len() - 1].to_vec();
         let new_root = self.modify_dir_chain(self.sb.root, &parent_parts, |fs, parent_id| {
@@ -671,7 +691,7 @@ impl<D: BlockDevice> FileSystem<D> {
         if self.resolve(new_path).is_ok() {
             return Err(Error::BadFormat);
         }
-        self.make_room(old_parts.len() * 8)?;
+        self.make_room(old_parts.len() * 8, RESERVE)?;
         let parent_parts = old_parts[..old_parts.len() - 1].to_vec();
         let new_root = self.modify_dir_chain(self.sb.root, &parent_parts, |fs, dir_id| {
             let interim = fs.set_in_dir(dir_id, old_name, None)?;
@@ -724,7 +744,8 @@ impl<D: BlockDevice> FileSystem<D> {
         if data.is_empty() {
             return Ok(());
         }
-        self.make_room(data.len().div_ceil(BLOCK_DATA) + 2 + Self::split_path(path)?.len() * 4)?;
+        let need = data.len().div_ceil(BLOCK_DATA) + 2 + Self::split_path(path)?.len() * 4;
+        self.make_room(need, RESERVE)?;
         let new_size = old_size.max(end);
         let new_count = new_size.div_ceil(BLOCK_DATA);
         let mut blocks = Vec::with_capacity(new_count);
