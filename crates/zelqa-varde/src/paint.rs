@@ -4,8 +4,8 @@
 use crate::canvas::Picture;
 use crate::edit::{Edit, row_of, rows};
 use crate::layout::{
-    BOX, Layout, SWITCH, WALLPAPERS, cross, fitted, label_style, lines, picked, style_of, width_of,
-    write,
+    BOX, FACES, Layout, SWITCH, WALLPAPERS, cross, face, fitted, label_style, lines, picked,
+    style_of, width_of, write,
 };
 use crate::tree::{Kind, Look, Node, Tree, prop};
 use alloc::format;
@@ -201,6 +201,17 @@ impl Scene<'_> {
                 }
             }
             Kind::Button if n.text.is_empty() => {}
+            Kind::Button if face(&n.text).is_some() => {
+                // Round, in the middle of its cell.
+                let side = r.w.min(r.h) - 8 * k;
+                let at = Rect::new(r.x + (r.w - side) / 2, r.y + (r.h - side) / 2, side, side);
+                if n.look() == Look::Strong {
+                    let around = Rect::new(at.x - 3 * k, at.y - 3 * k, side + 6 * k, side + 6 * k);
+                    c.fill_round_rect(around, around.w / 2, p.signal, 255);
+                }
+                portrait(c, face(&n.text).unwrap_or(0), at);
+                self.light(c, at, side / 2, hovered, pressed);
+            }
             Kind::Button if picked(&n.text).is_some() => {
                 let round = 8 * k;
                 if n.look() == Look::Strong {
@@ -266,6 +277,9 @@ impl Scene<'_> {
             }
             // A warning is in the signal colour, so that it is not taken for the rest.
             Kind::Icon if n.text == "varsel" => icon(c, &n.text, r, p.signal),
+            Kind::Icon if face(&n.text).is_some() => {
+                portrait(c, face(&n.text).unwrap_or(0), r);
+            }
             Kind::Icon => match picture(&n.text) {
                 // A little larger than a sign in lines: a list line has the height for it.
                 Some(at) => {
@@ -640,6 +654,50 @@ fn thumbnail(c: &mut Canvas<'_>, number: usize, r: Rect, radius: i32) {
     }
 }
 
+/// The pictures a user can have, 96x96 RGB each. Made by `assets/avatars/build.py`.
+const FACE_PICTURES: &[u8] = include_bytes!("../../../assets/avatars/zelqa-avatars-96.rgb");
+const _: () = assert!(FACE_PICTURES.len() == FACES * 96 * 96 * 3);
+
+/// Draws user picture `number` as a circle filling `r`.
+fn portrait(c: &mut Canvas<'_>, number: usize, r: Rect) {
+    for y in 0..r.h {
+        for x in 0..r.w {
+            let cover = round_cover(r.w, r.h, r.w / 2, x, y);
+            if cover == 0 {
+                continue;
+            }
+            // The mean of the source pixels under this one.
+            let span = |v: i32, side: i32| {
+                let from = v as usize * 96 / side as usize;
+                from..((v + 1) as usize * 96 / side as usize).max(from + 1)
+            };
+            let (mut sum, mut n) = ([0u32; 3], 0);
+            for sy in span(y, r.h) {
+                for sx in span(x, r.w) {
+                    let at = ((number * 96 + sy) * 96 + sx) * 3;
+                    if let Some(pixel) = FACE_PICTURES.get(at..at + 3) {
+                        for (total, &part) in sum.iter_mut().zip(pixel) {
+                            *total += u32::from(part);
+                        }
+                        n += 1;
+                    }
+                }
+            }
+            if n > 0 {
+                let [red, green, blue] = sum.map(|total| (total / n) as u8);
+                c.blend(r.x + x, r.y + y, Color::rgb(red, green, blue), cover);
+            }
+        }
+    }
+}
+
+/// The mouse, as a sign in lines.
+const MOUSE: &[&[(i32, i32)]] = &[
+    &[(5, 5), (6, 3), (10, 3), (11, 5), (11, 11), (9, 13)],
+    &[(9, 13), (7, 13), (5, 11), (5, 5)],
+    &[(8, 3), (8, 7)],
+];
+
 /// Draws the sign called `name` in `r`, in lines on a grid of sixteen. A name that is
 /// not known is a file.
 fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
@@ -687,6 +745,7 @@ fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
             &[(2, 9), (7, 9), (7, 14), (2, 14), (2, 9)],
             &[(9, 9), (14, 9), (14, 14), (9, 14), (9, 9)],
         ],
+        "mus" => MOUSE,
         "bjelle" => &[
             &[(3, 12), (13, 12)],
             &[(4, 12), (4, 7), (6, 4), (8, 3), (10, 4), (12, 7), (12, 12)],

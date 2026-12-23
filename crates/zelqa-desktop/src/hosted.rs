@@ -174,10 +174,48 @@ impl Desktop {
             Row::DarkTheme | Row::Motion | Row::Tiling => 0,
             Row::Wallpaper => 1,
             Row::Notices => 2,
-            Row::Backup | Row::Access => 4,
-            Row::Session | Row::History => 5,
+            Row::Backup | Row::Access => 7,
+            Row::Session | Row::History => 8,
         };
+        let prefs = self.prefs;
+        out[usize::from(setting::CLOCK)] = u32::from(prefs.clock());
+        out[usize::from(setting::ICONS)] = u32::from(prefs.icons());
+        out[usize::from(setting::HOUR12)] = u32::from(prefs.hour12());
+        out[usize::from(setting::DATE)] = u32::from(prefs.date());
+        out[usize::from(setting::SPEED)] = prefs.speed();
+        out[usize::from(setting::NATURAL)] = u32::from(prefs.natural());
+        out[usize::from(setting::USER)] = prefs.user();
+        out[usize::from(setting::WIDTH)] = self.viewport_w.max(0) as u32;
+        out[usize::from(setting::HEIGHT)] = self.viewport_h.max(0) as u32;
         out
+    }
+
+    /// Changes one of the smaller choices, which Undo can take back.
+    fn set_pref(&mut self, key: u8, value: u32) -> bool {
+        let mut prefs = self.prefs;
+        let on = value == 1;
+        match key {
+            setting::CLOCK if value <= 1 => prefs.set_clock(on),
+            setting::ICONS if value <= 1 => prefs.set_icons(on),
+            setting::HOUR12 if value <= 1 => prefs.set_hour12(on),
+            setting::DATE if value <= 1 => prefs.set_date(on),
+            setting::NATURAL if value <= 1 => prefs.set_natural(on),
+            setting::SPEED if value <= 2 => prefs.set_speed(value),
+            setting::USER if value <= crate::prefs::USERS => prefs.set_user(value),
+            _ => return false,
+        }
+        if prefs == self.prefs {
+            return false;
+        }
+        let before = self.undo_snapshot();
+        self.set_prefs(prefs);
+        self.record_setting(&before);
+        true
+    }
+
+    /// How fast the pointer is to go: 0 slow, 1 ordinary, 2 fast.
+    pub fn pointer_speed(&self) -> u32 {
+        self.prefs.speed()
     }
 
     /// The settings app asked for a change. What is not a setting, or not a value of
@@ -206,6 +244,7 @@ impl Desktop {
                 }
                 return true;
             }
+            setting::CLOCK..=setting::USER => return self.set_pref(key, value),
             _ => return false,
         };
         if value > 1 || self.switch_on(row) == (value == 1) {

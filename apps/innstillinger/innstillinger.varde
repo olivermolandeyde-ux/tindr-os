@@ -5,21 +5,31 @@
 import tindr.system
 
 fn sider() -> [String] {
-    return ["Utseende", "Bakgrunn", "Varsler", "Maskinen", "Sikkerhet", "Historikk"]
+    // The desktop asks for a page by its place here.
+    return ["Utseende", "Bakgrunn", "Varsler", "Skrivebord", "Klokke", "Mus", "Bruker", "Sikkerhet", "Historikk", "Om ZELQA"]
 }
 
 fn tegnFor(side: String) -> String {
     if side == "Utseende" { return "innstillinger" }
     if side == "Bakgrunn" { return "bilde" }
     if side == "Varsler" { return "bjelle" }
-    if side == "Maskinen" { return "terminal" }
+    if side == "Skrivebord" { return "mappe" }
+    if side == "Klokke" { return "klokke" }
+    if side == "Mus" { return "mus" }
+    if side == "Bruker" { return "hjem" }
     if side == "Sikkerhet" { return "apper" }
-    return "klokke"
+    if side == "Historikk" { return "tekst" }
+    return "terminal"
 }
 
 /// In the order of the desktop's own list.
 fn bakgrunner() -> [String] {
     return ["Gull", "Titan", "Honning", "Fjell", "Krom", "Natt", "Dag", "Reinsdyr", "Rorbuer", "Bjørk", "Isbre", "Midnattsol"]
+}
+
+/// The pictures a user can have, numbered from 1.
+fn dyr() -> [String] {
+    return ["Rev", "Ugle", "Isbjørn", "Lundefugl", "Elg", "Hval"]
 }
 
 /// Whether a page, or something on it, is what is searched for.
@@ -28,7 +38,11 @@ fn passer(side: String, søk: String) -> Bool {
     var ord = side
     if side == "Utseende" { ord = side + " mørkt tema animasjoner side om side vinduer" }
     if side == "Bakgrunn" { ord = side + " bilde skrivebord" }
-    if side == "Maskinen" { ord = side + " minne prosessor" }
+    if side == "Skrivebord" { ord = side + " klokke ikoner" }
+    if side == "Klokke" { ord = side + " tid dato timer" }
+    if side == "Mus" { ord = side + " peker fart rulling" }
+    if side == "Bruker" { ord = side + " bilde profil" }
+    if side == "Om ZELQA" { ord = side + " minne prosessor skjerm maskinen" }
     if side == "Sikkerhet" { ord = side + " sikkerhetskopi tilganger" }
     if side == "Historikk" { ord = side + " angre økt" }
     return ord.små().inneholder(søk.små())
@@ -67,6 +81,10 @@ app ZelqaInnstillinger {
         }
     }
 
+    fn sett(navn: String, verdi: String) {
+        let _ = innstillinger.sett(navn, til: verdi)
+    }
+
     fn velg(nummer: String) {
         let _ = innstillinger.sett("bakgrunn", til: nummer)
     }
@@ -80,6 +98,12 @@ app ZelqaInnstillinger {
         Rekke(avstand: .m, justering: .strekk) {
             Kolonne(avstand: .s, justering: .strekk) {
                 Tekstfelt(søk, hint: "Søk") { ny in søk = ny }
+                if tall("bruker") > 0 && tall("bruker") <= dyr().antall {
+                    Rekke(avstand: .s) {
+                        Ikon("bruker:\(tall("bruker") - 1)")
+                        Tekst(dyr()[tall("bruker") - 1]).stil(.uthevet)
+                    }
+                }
                 for navn in sider() {
                     if passer(navn, søk) {
                         Rekke(avstand: .s, fordeling: .mellomrom) {
@@ -130,7 +154,59 @@ app ZelqaInnstillinger {
                             Bryter(på("varsler")) { snu("varsler") }
                         }
                     }
-                    if valgt() == "Maskinen" {
+                    if valgt() == "Skrivebord" {
+                        Rekke(fordeling: .mellomrom) {
+                            Tekst("Vis den store klokka")
+                            Bryter(på("klokke")) { snu("klokke") }
+                        }
+                        Rekke(fordeling: .mellomrom) {
+                            Tekst("Vis ikonene")
+                            Bryter(på("ikoner")) { snu("ikoner") }
+                        }
+                    }
+                    if valgt() == "Klokke" {
+                        Rekke(fordeling: .mellomrom) {
+                            Tekst("12 timer (a.m. og p.m.)")
+                            Bryter(på("tid12")) { snu("tid12") }
+                        }
+                        Rekke(fordeling: .mellomrom) {
+                            Tekst("Vis dato i topplinja")
+                            Bryter(på("dato")) { snu("dato") }
+                        }
+                    }
+                    if valgt() == "Mus" {
+                        Tekst("Pekerfart")
+                        Rekke(avstand: .s) {
+                            for (nummer, navn) in [(0, "Sakte"), (1, "Vanlig"), (2, "Rask")] {
+                                if tall("fart") == nummer {
+                                    Knapp(navn) { sett("fart", "\(nummer)") }.stil(.uthevet)
+                                } else {
+                                    Knapp(navn) { sett("fart", "\(nummer)") }
+                                }
+                            }
+                        }
+                        Rekke(fordeling: .mellomrom) {
+                            Tekst("Naturlig rulling")
+                            Bryter(på("naturlig")) { snu("naturlig") }
+                        }
+                    }
+                    if valgt() == "Bruker" {
+                        Tekst("Velg et bilde av deg selv").stil(.dempet)
+                        Rutenett(kolonner: 3, avstand: .s) {
+                            for nummer in 0..<dyr().antall {
+                                if nummer + 1 == tall("bruker") {
+                                    Knapp("bruker:\(nummer)") { sett("bruker", "\(nummer + 1)") }.stil(.uthevet).etikett(dyr()[nummer])
+                                } else {
+                                    Knapp("bruker:\(nummer)") { sett("bruker", "\(nummer + 1)") }.etikett(dyr()[nummer])
+                                }
+                            }
+                        }
+                    }
+                    if valgt() == "Om ZELQA" {
+                        Rekke(fordeling: .mellomrom) {
+                            Tekst("Skjerm")
+                            Tekst("\(tall("bredde")) × \(tall("høyde"))").stil(.dempet)
+                        }
                         Rekke(fordeling: .mellomrom) {
                             Tekst("Minne i bruk")
                             Tekst("\(tall("minne")) MB av \(tall("minne-totalt")) MB").stil(.dempet)
@@ -138,6 +214,10 @@ app ZelqaInnstillinger {
                         Rekke(fordeling: .mellomrom) {
                             Tekst("Prosessorer")
                             Tekst("\(tall("prosessorer"))").stil(.dempet)
+                        }
+                        Rekke(fordeling: .mellomrom) {
+                            Tekst("Har vært på i")
+                            Tekst("\(tall("oppetid")) min").stil(.dempet)
                         }
                     }
                     if valgt() == "Sikkerhet" {

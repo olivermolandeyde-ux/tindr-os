@@ -426,7 +426,13 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
         match (n == LEN as u64).then(|| Input::decode(&event[..LEN])).flatten() {
             Some(Input::Pointer { dx, dy, buttons }) => {
-                let pressed = pointer.apply(dx, dy, buttons);
+                // Slow is half of what the mouse says, fast twice.
+                let by = |d: i16| match desktop.pointer_speed() {
+                    0 => d / 2 + d % 2,
+                    2 => d.saturating_mul(2),
+                    _ => d,
+                };
+                let pressed = pointer.apply(by(dx), by(dy), buttons);
                 changed |= point(&mut desktop, &pointer, pressed);
                 shown_pointer = Some((pointer.x, pointer.y));
             }

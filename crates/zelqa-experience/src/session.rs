@@ -63,8 +63,11 @@ pub struct SessionUi {
     pub calc_expr: String,
     /// Whether the calculator shows the answer to `calc_expr`.
     pub calc_shown: bool,
-    /// Chosen background; written last, and 0 in sessions saved before it.
+    /// Chosen background; 0 in sessions saved before it.
     pub wallpaper: u8,
+    /// The desktop's smaller choices as bits; written last, and 0 (all as it comes)
+    /// in sessions saved before them.
+    pub prefs: u16,
 }
 
 impl Default for SessionUi {
@@ -79,6 +82,7 @@ impl Default for SessionUi {
             calc_expr: String::new(),
             calc_shown: false,
             wallpaper: 0,
+            prefs: 0,
         }
     }
 }
@@ -212,7 +216,7 @@ impl Session {
             ));
         }
         body.push_str(&format!(
-            "ui {} {} {} {} {} {} {} {} {}\n",
+            "ui {} {} {} {} {} {} {} {} {} {}\n",
             u8::from(self.ui.light_theme),
             u8::from(self.ui.animations),
             u8::from(self.ui.notifications),
@@ -221,7 +225,8 @@ impl Session {
             self.ui.image_index,
             hex_encode(self.ui.calc_expr.as_bytes()),
             u8::from(self.ui.calc_shown),
-            self.ui.wallpaper
+            self.ui.wallpaper,
+            self.ui.prefs
         ));
         body.push_str(&format!(
             "editor {}\n",
@@ -417,6 +422,11 @@ impl Session {
                 .map_err(|_| SessionError::Format)?,
             None => 0,
         };
+        let prefs = match ui_parts.next() {
+            Some(token) => u16::try_from(parse_u32(token).ok_or(SessionError::Format)?)
+                .map_err(|_| SessionError::Format)?,
+            None => 0,
+        };
         if ui_parts.next().is_some() {
             return Err(SessionError::Format);
         }
@@ -430,6 +440,7 @@ impl Session {
             calc_expr,
             calc_shown,
             wallpaper,
+            prefs,
         };
 
         let editor_line = lines.next().ok_or(SessionError::Format)?;

@@ -44,6 +44,7 @@ mod line_icons;
 pub mod look;
 mod overview;
 mod pages;
+pub mod prefs;
 pub mod settings;
 #[cfg(test)]
 mod tests;
@@ -459,6 +460,9 @@ const EDITOR_MAX: usize = 16 * 1024;
 pub struct Desktop {
     /// The time, the date and the short date; `None` when the machine has no clock.
     wall_time: Option<(String, String, String)>,
+    /// What `wall_time` was made from, to be made again when the choices change.
+    wall_seconds: u64,
+    pub(crate) prefs: prefs::Prefs,
     pub theme: Theme,
     pub workspaces: Vec<Workspace>,
     pub current: usize,
@@ -552,6 +556,8 @@ impl Desktop {
     pub fn new() -> Self {
         Desktop {
             wall_time: None,
+            wall_seconds: 0,
+            prefs: prefs::Prefs::default(),
             theme: Theme::Dark,
             workspaces: vec![Workspace::new("Hoved")],
             current: 0,
@@ -1137,6 +1143,7 @@ impl Desktop {
                 calc_expr: self.calc_expr.clone(),
                 calc_shown: self.calc_shown,
                 wallpaper: self.wallpaper as u8,
+                prefs: self.prefs.bits(),
             },
             notes: self.notes.snapshot(),
         }
@@ -1205,6 +1212,7 @@ impl Desktop {
         d.notifications_enabled = session.ui.notifications;
         d.settings_index = usize::from(session.ui.settings_index) % ROWS.len();
         d.wallpaper = usize::from(session.ui.wallpaper) % look::WALLPAPERS.len();
+        d.prefs = prefs::Prefs::from_bits(session.ui.prefs);
         d.files_selected = usize::from(session.ui.files_selected) % FILES.len();
         d.image_index = usize::from(session.ui.image_index) % IMAGE_NAMES.len();
         d.calc_expr = session.ui.calc_expr.clone();
@@ -1547,7 +1555,7 @@ impl Desktop {
     /// terminal input.
     fn undo_snapshot(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.files_selected,
             self.settings_index,
             self.image_index,
@@ -1558,13 +1566,15 @@ impl Desktop {
             u8::from(self.calc_shown),
             zelqa_experience::hex_encode(self.editor_text.as_bytes()),
             zelqa_experience::hex_encode(self.term_input.as_bytes()),
-            self.wallpaper
+            self.wallpaper,
+            self.prefs.bits()
         )
     }
 
     fn apply_undo_snapshot(&mut self, snapshot: &str) -> bool {
         let parts: Vec<&str> = snapshot.split('|').collect();
-        if parts.len() != 11 {
+        // Steps saved before the smaller choices have one part less.
+        if parts.len() != 11 && parts.len() != 12 {
             return false;
         }
         let parse_index = |text: &str, max: usize| -> Option<usize> {
@@ -1621,6 +1631,9 @@ impl Desktop {
             return false;
         }
         self.wallpaper = wallpaper;
+        if let Some(bits) = parts.get(11).and_then(|p| p.parse().ok()) {
+            self.set_prefs(prefs::Prefs::from_bits(bits));
+        }
         if self.files_selected != files {
             self.files_place = 0;
         }
@@ -2116,6 +2129,12 @@ impl Desktop {
     }
 
     /// The same from a click, which Undo can take back.
+    /// Remembers `before` so that Undo can go back to it.
+    pub(crate) fn record_setting(&mut self, before: &str) {
+        self.undo_stack.record(before);
+        self.history_last_action = String::from("settings");
+    }
+
     pub(crate) fn change_setting_undoable(&mut self, row: Row) {
         let before = self.undo_snapshot();
         self.change_setting(row);
@@ -3014,7 +3033,8 @@ impl Desktop {
             }
         }
         // The icon column lies under the windows.
-        for (i, app) in COLUMN.into_iter().enumerate() {
+        let icons = self.prefs.icons().then_some(COLUMN);
+        for (i, app) in icons.into_iter().flatten().enumerate() {
             if inside(column_rect(i, k), x, y) {
                 self.open_app(app);
                 return true;
@@ -3323,7 +3343,8 @@ impl Desktop {
     fn draw_backdrop(&self, c: &mut Canvas<'_>, k: i32) {
         // The wallpaper is the same in both themes, so what is written on it is too.
         let p = Theme::Dark.appearance().palette();
-        for (i, app) in COLUMN.into_iter().enumerate() {
+        let icons = self.prefs.icons().then_some(COLUMN);
+        for (i, app) in icons.into_iter().flatten().enumerate() {
             let r = column_rect(i, k);
             look::app_icon(c, p, app, r, k);
             let st = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
@@ -3331,7 +3352,9 @@ impl Desktop {
             let x = r.x + (r.w - tw) / 2;
             look::text_on_wallpaper(c, p, app.title(), (x, r.y + r.h + 17 * k), st, k);
         }
-        self.draw_big_clock(c, k, p);
+        if self.prefs.clock() {
+            self.draw_big_clock(c, k, p);
+        }
     }
 
     fn draw_bar(&self, c: &mut Canvas<'_>, k: i32, p: &Palette) {

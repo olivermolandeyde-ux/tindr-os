@@ -61,7 +61,7 @@ pub enum ToApp {
 /// The settings the desktop and its settings app say to each other, each a number.
 pub mod setting {
     /// What the app calls them, in the order of their keys.
-    pub const NAMES: [&str; 9] = [
+    pub const NAMES: [&str; 19] = [
         "mørk",
         "animasjoner",
         "fliser",
@@ -71,6 +71,16 @@ pub mod setting {
         "minne-totalt",
         "prosessorer",
         "side",
+        "klokke",
+        "ikoner",
+        "tid12",
+        "dato",
+        "fart",
+        "naturlig",
+        "bruker",
+        "bredde",
+        "høyde",
+        "oppetid",
     ];
     pub const DARK: u8 = 0;
     pub const MOTION: u8 = 1;
@@ -81,9 +91,24 @@ pub mod setting {
     pub const MEMORY_TOTAL: u8 = 6;
     pub const PROCESSORS: u8 = 7;
     pub const PAGE: u8 = 8;
+    /// The big clock, the icons on the desktop and the date in the top bar: shown or not.
+    pub const CLOCK: u8 = 9;
+    pub const ICONS: u8 = 10;
+    pub const HOUR12: u8 = 11;
+    pub const DATE: u8 = 12;
+    /// How fast the pointer goes: 0 slow, 1 ordinary, 2 fast.
+    pub const SPEED: u8 = 13;
+    /// The wheel moves what is read, not the view over it.
+    pub const NATURAL: u8 = 14;
+    /// The user's picture: 0 none, else its number from 1.
+    pub const USER: u8 = 15;
+    pub const WIDTH: u8 = 16;
+    pub const HEIGHT: u8 = 17;
+    /// Minutes since the machine started.
+    pub const UPTIME: u8 = 18;
     /// Asked for only: one of the desktop's own panels, 1 backup, 2 access, 3 history,
     /// 4 session.
-    pub const OPEN: u8 = 9;
+    pub const OPEN: u8 = 200;
     pub const OPEN_NAME: &str = "åpne";
 
     pub fn key(name: &str) -> Option<u8> {

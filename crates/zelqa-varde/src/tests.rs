@@ -2597,6 +2597,12 @@ fn settings_app() -> Bench {
         ("minne", "77"),
         ("minne-totalt", "505"),
         ("prosessorer", "1"),
+        ("klokke", "1"),
+        ("ikoner", "1"),
+        ("dato", "1"),
+        ("fart", "1"),
+        ("bredde", "1280"),
+        ("høyde", "800"),
     ] {
         let mut disk = machine.0.borrow_mut();
         disk.settings.push((name.into(), value.into()));
@@ -2687,7 +2693,7 @@ fn a_wallpaper_is_chosen_by_its_picture_and_named() {
 #[test]
 fn settings_pages_search_and_the_panels_of_the_desktop() {
     let mut b = settings_app();
-    b.click("Maskinen");
+    b.click("Om ZELQA");
     settle(&mut b);
     b.shows("77 MB av 505 MB");
     b.click("Sikkerhet");
@@ -2710,7 +2716,7 @@ fn settings_pages_search_and_the_panels_of_the_desktop() {
     b.write("minne");
     settle(&mut b);
     let pages = buttons(&b);
-    assert!(pages.contains(&"Maskinen".into()), "{pages:?}");
+    assert!(pages.contains(&"Om ZELQA".into()), "{pages:?}");
     assert!(!pages.contains(&"Bakgrunn".into()), "{pages:?}");
 }
 
@@ -2733,7 +2739,7 @@ fn pictures_of_settings() {
         return;
     };
     for (name, look) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
-        for page in ["Utseende", "Bakgrunn", "Maskinen"] {
+        for page in ["Utseende", "Bruker", "Mus", "Om ZELQA"] {
             let mut b = settings_app();
             b.click(page);
             settle(&mut b);
@@ -2752,4 +2758,32 @@ fn pictures_of_settings() {
             std::fs::write(format!("{folder}/{page}-{name}.ppm"), out).expect("written");
         }
     }
+}
+
+#[test]
+fn the_smaller_choices_are_made_on_their_own_pages() {
+    let mut b = settings_app();
+    b.app.resize(760, 640, 1);
+    b.h = 660;
+    for (page, count) in [("Skrivebord", 2), ("Klokke", 2), ("Mus", 1)] {
+        b.click(page);
+        settle(&mut b);
+        assert_eq!(switches(&b).len(), count, "{page}");
+        for place in switches(&b) {
+            b.click_at(place);
+            settle(&mut b);
+        }
+    }
+    let names: Vec<String> = asked(&b).into_iter().map(|a| a.0).collect();
+    assert_eq!(names, ["klokke", "ikoner", "tid12", "dato", "naturlig"]);
+    b.click("Rask");
+    settle(&mut b);
+    assert_eq!(asked(&b).last().unwrap(), &("fart".into(), "2".into()));
+    b.click("Bruker");
+    settle(&mut b);
+    b.click("bruker:2");
+    settle(&mut b);
+    assert_eq!(asked(&b).last().unwrap(), &("bruker".into(), "3".into()));
+    // Who it is stands in the side bar.
+    b.shows("Isbjørn");
 }

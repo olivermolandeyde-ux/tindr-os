@@ -342,11 +342,13 @@ impl Apps {
             values[usize::from(setting::MEMORY_TOTAL)] = mb(usage.memory_total);
             values[usize::from(setting::PROCESSORS)] = usage.cpus as u32;
         }
+        values[usize::from(setting::UPTIME)] = (uptime_ns() / 60_000_000_000) as u32;
         for (key, &value) in values.iter().enumerate() {
             // Memory in use changes all the time: told only when it is looked at
             // again, else the app would be drawn for every megabyte.
             let known = client.settings[key];
-            let passing = key == usize::from(setting::MEMORY) && known.is_some();
+            let often = [setting::MEMORY, setting::UPTIME].map(usize::from);
+            let passing = often.contains(&key) && known.is_some();
             if known != Some(value) && !passing {
                 client.settings[key] = Some(value);
                 client.tell(

@@ -129,6 +129,7 @@ fn session_roundtrips_and_validates() {
         calc_expr: String::from("12+30"),
         calc_shown: true,
         wallpaper: 3,
+        prefs: 93,
     };
     session.notes = vec![
         NoteRevision {
@@ -457,6 +458,11 @@ fn a_session_saved_before_wallpapers_still_loads() {
     let lines: Vec<&str> = text.lines().collect();
     for line in &lines[..lines.len() - 1] {
         let line = match line.strip_prefix("ui ") {
+            // Without the last two: the wallpaper and what came after it.
+            Some(_) => line.rsplit_once(' ').expect("fields").0,
+            None => line,
+        };
+        let line = match line.strip_prefix("ui ") {
             Some(_) => line.rsplit_once(' ').expect("fields").0,
             None => line,
         };
@@ -465,5 +471,5 @@ fn a_session_saved_before_wallpapers_still_loads() {
     }
     body.push_str(&crate::sum_line(&body));
     let old = Session::from_text(&body).expect("eight ui fields");
-    assert_eq!(old.ui.wallpaper, 0);
+    assert_eq!((old.ui.wallpaper, old.ui.prefs), (0, 0));
 }

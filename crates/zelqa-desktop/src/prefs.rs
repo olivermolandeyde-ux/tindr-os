@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The desktop's smaller choices, kept as bits so that a session and an undo step carry
+//! them as one number. 0 is everything as it comes.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Prefs(u16);
+
+const NO_CLOCK: u16 = 1;
+const NO_ICONS: u16 = 2;
+const HOUR12: u16 = 4;
+const NO_DATE: u16 = 8;
+const NATURAL: u16 = 16;
+const SPEED_AT: u32 = 5;
+const USER_AT: u32 = 7;
+/// Pictures a user can have.
+pub const USERS: u32 = 6;
+
+impl Prefs {
+    /// Bits nobody knows, and numbers out of range, are dropped.
+    pub fn from_bits(bits: u16) -> Self {
+        let mut prefs = Prefs(bits & (NO_CLOCK | NO_ICONS | HOUR12 | NO_DATE | NATURAL));
+        prefs.set_speed([1, 0, 2, 1][usize::from((bits >> SPEED_AT) & 3)]);
+        prefs.set_user(u32::from(bits >> USER_AT) & 7);
+        prefs
+    }
+
+    pub fn bits(self) -> u16 {
+        self.0
+    }
+
+    pub fn clock(self) -> bool {
+        self.0 & NO_CLOCK == 0
+    }
+    pub fn icons(self) -> bool {
+        self.0 & NO_ICONS == 0
+    }
+    pub fn hour12(self) -> bool {
+        self.0 & HOUR12 != 0
+    }
+    pub fn date(self) -> bool {
+        self.0 & NO_DATE == 0
+    }
+    pub fn natural(self) -> bool {
+        self.0 & NATURAL != 0
+    }
+
+    /// 0 slow, 1 ordinary, 2 fast. Kept so that 0 bits are ordinary.
+    pub fn speed(self) -> u32 {
+        [1, 0, 2][usize::from((self.0 >> SPEED_AT) & 3).min(2)]
+    }
+
+    pub fn user(self) -> u32 {
+        u32::from((self.0 >> USER_AT) & 7)
+    }
+
+    fn flag(&mut self, bit: u16, on: bool) {
+        self.0 = if on { self.0 | bit } else { self.0 & !bit };
+    }
+    pub fn set_clock(&mut self, on: bool) {
+        self.flag(NO_CLOCK, !on);
+    }
+    pub fn set_icons(&mut self, on: bool) {
+        self.flag(NO_ICONS, !on);
+    }
+    pub fn set_hour12(&mut self, on: bool) {
+        self.flag(HOUR12, on);
+    }
+    pub fn set_date(&mut self, on: bool) {
+        self.flag(NO_DATE, !on);
+    }
+    pub fn set_natural(&mut self, on: bool) {
+        self.flag(NATURAL, on);
+    }
+    pub fn set_speed(&mut self, speed: u32) {
+        let kept: u16 = match speed {
+            0 => 1,
+            2 => 2,
+            _ => 0,
+        };
+        self.0 = self.0 & !(3 << SPEED_AT) | kept << SPEED_AT;
+    }
+    pub fn set_user(&mut self, user: u32) {
+        let user = if user <= USERS { user as u16 } else { 0 };
+        self.0 = self.0 & !(7 << USER_AT) | user << USER_AT;
+    }
+}

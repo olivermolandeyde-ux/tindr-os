@@ -165,7 +165,7 @@ background; the other pictures are not shown yet.
 | Path | What |
 |---|---|
 | `design/wallpaper/source/15-*.jpg` to `19-*.jpg`, `28-velkomst-hytte.jpg` | wallpapers and a picture for a welcome screen |
-| `design/avatars/source/*.jpg` | six animal profile pictures |
+| `design/avatars/source/*.jpg` | six animal profile pictures, shown small in Settings (`assets/avatars/build.py`) |
 | `design/icons/source/20-*.jpg`, `21-*.jpg` | an empty and a full wastebasket |
 
 ## Filikoner

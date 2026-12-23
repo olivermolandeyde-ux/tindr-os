@@ -1494,7 +1494,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         assert!(d.notes.timeline.len() >= NOTES_SEED.len());
         assert!(!(d.timetravel_open && (d.control_open || d.search_open)));
         assert!(d.history_focus <= 1);
-        assert_eq!(d.undo_snapshot().split('|').count(), 11);
+        assert_eq!(d.undo_snapshot().split('|').count(), 12);
         assert!(!(d.history_open && (d.control_open || d.search_open || d.timetravel_open)));
         assert!(
             !(d.clipboard_open
@@ -3985,4 +3985,65 @@ fn the_wheel_is_told_from_the_corner_of_the_window_and_stops_at_panels() {
         d.wheel(r.x + 41, r.y + 142, 1);
         assert!(d.app_events().is_empty());
     }
+}
+
+#[test]
+fn the_settings_app_changes_the_smaller_choices_and_undo_takes_them_back() {
+    use zelqa_window::setting as s;
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.set_wall_seconds(1_766_490_000);
+    let plain = d.frame_digest();
+    let usual = d.app_settings();
+    for (key, value) in [
+        (s::CLOCK, 0),
+        (s::ICONS, 0),
+        (s::HOUR12, 1),
+        (s::DATE, 0),
+        (s::SPEED, 2),
+        (s::NATURAL, 1),
+        (s::USER, 6),
+    ] {
+        let before = d.frame_digest();
+        assert!(d.set_app_setting(key, value), "{key}");
+        assert_eq!(d.app_settings()[usize::from(key)], value, "{key}");
+        // What is seen on the desktop changes at once; the rest does not show there.
+        let seen = key <= s::DATE;
+        assert_eq!(d.frame_digest() != before, seen, "{key}");
+        assert!(!d.set_app_setting(key, value), "the same again");
+    }
+    assert_eq!(d.undo_depth(), 7);
+    // Values that are none of the setting's do nothing.
+    for (key, value) in [
+        (s::CLOCK, 2),
+        (s::SPEED, 3),
+        (s::USER, 7),
+        (99, 1),
+        (s::WIDTH, 1),
+    ] {
+        assert!(!d.set_app_setting(key, value), "{key} {value}");
+    }
+    let restored = Desktop::restore_from_text(&d.to_session_text()).expect("session");
+    assert_eq!(restored.app_settings()[9..16], d.app_settings()[9..16]);
+    for _ in 0..7 {
+        assert!(d.undo());
+    }
+    assert_eq!(d.app_settings(), usual);
+    // Undo says so in a notice; the desktop under it is as it was.
+    d.notifications.clear();
+    assert_eq!(d.frame_digest(), plain);
+}
+
+#[test]
+fn hidden_icons_take_no_clicks() {
+    use zelqa_window::setting as s;
+    let (x, y) = (56, 100);
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    assert!(d.handle_pointer(x, y), "an icon is there");
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    assert!(d.set_app_setting(s::ICONS, 0));
+    assert!(!d.handle_pointer(x, y));
+    assert!(d.workspace().windows.is_empty());
 }

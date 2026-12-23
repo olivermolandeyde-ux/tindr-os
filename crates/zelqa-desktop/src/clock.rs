@@ -57,9 +57,17 @@ pub fn norwegian_time(utc: u64) -> u64 {
 
 /// The words for `seconds` since 1970 on the wall clock: the time, the date for the big
 /// clock and the short date for the top bar.
-fn words(seconds: u64) -> (String, String, String) {
+fn words(seconds: u64, hour12: bool) -> (String, String, String) {
     let (days, rest) = (seconds / 86_400, seconds % 86_400);
-    let time = format!("{:02}:{:02}", rest / 3600, rest / 60 % 60);
+    let (hour, minute) = (rest / 3600, rest / 60 % 60);
+    let time = match hour12 {
+        // Twelve at night and at noon are twelve, not nought.
+        true => {
+            let half = if hour < 12 { "a.m." } else { "p.m." };
+            format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
+        }
+        false => format!("{hour:02}:{minute:02}"),
+    };
     // 1 January 1970 was a Thursday.
     let weekday = WEEKDAYS[((days + 3) % 7) as usize];
     // Years counted from 1 March of year 0, in cycles of 400 years.
@@ -96,7 +104,16 @@ pub fn clock_areas(w: i32, h: i32) -> [Rect; 2] {
 impl Desktop {
     /// Shows this many seconds since 1970, as a clock on the wall counts them.
     pub fn set_wall_seconds(&mut self, seconds: u64) {
-        self.wall_time = Some(words(seconds));
+        self.wall_seconds = seconds;
+        self.wall_time = Some(words(seconds, self.prefs.hour12()));
+    }
+
+    /// Changes the smaller choices, and writes the time anew if that changed how.
+    pub(crate) fn set_prefs(&mut self, prefs: crate::prefs::Prefs) {
+        self.prefs = prefs;
+        if self.wall_time.is_some() {
+            self.wall_time = Some(words(self.wall_seconds, prefs.hour12()));
+        }
     }
 
     /// The time and date in the middle of the top bar.
@@ -106,7 +123,13 @@ impl Desktop {
         };
         let bold = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
         let regular = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
-        let (dw, tw, gap) = (text_w(short, regular), text_w(time, bold), 8 * k);
+        let short = if self.prefs.date() {
+            short.as_str()
+        } else {
+            ""
+        };
+        let gap = if short.is_empty() { 0 } else { 8 * k };
+        let (dw, tw) = (text_w(short, regular), text_w(time, bold));
         let x = (c.width() - dw - gap - tw) / 2;
         let y = (panel_h(k) + 10 * k) / 2;
         draw_text(c, short, x, y, regular, p.text);
@@ -136,7 +159,7 @@ mod tests {
     #[test]
     fn times_and_dates_in_norwegian() {
         let check = |seconds, time: &str, date: &str, short: &str| {
-            let (t, d, s) = words(seconds);
+            let (t, d, s) = words(seconds, false);
             assert_eq!((t.as_str(), d.as_str(), s.as_str()), (time, date, short));
         };
         check(
@@ -150,7 +173,7 @@ mod tests {
         check(946_684_800, "00:00", "Lørdag 1. januar", "lør. 1. jan.");
         check(0, "00:00", "Torsdag 1. januar", "tor. 1. jan.");
         // Neither the far future nor nonsense may break it.
-        let _ = words(u64::MAX / 2);
+        let _ = words(u64::MAX / 2, false);
     }
 
     fn drawn(d: &Desktop, w: i32, h: i32) -> Vec<u32> {
@@ -167,7 +190,7 @@ mod tests {
             let k = scale_for(w as u32, h as u32) as i32;
             let [bar, wall] = clock_areas(w, h);
             for day in 0..366 {
-                let (time, date, short) = words(day * 86_400 + 20 * 3600);
+                let (time, date, short) = words(day * 86_400 + 20 * 3600, false);
                 let caption = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
                 assert!(text_w(&short, caption) + 8 * k + text_w(&time, caption) <= bar.w);
                 assert!(text_w(&date, style(ts::BODY, ts::WEIGHT_REGULAR, k)) + 20 * k <= wall.w);

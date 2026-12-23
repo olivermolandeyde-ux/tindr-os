@@ -31,6 +31,18 @@ pub(crate) fn picked(text: &str) -> Option<usize> {
     (number < WALLPAPERS).then_some(number)
 }
 
+/// The size of a user's picture to choose.
+const FACE: (i32, i32) = (96, 96);
+
+/// The user's picture a button or a sign stands for: `bruker:` and the number.
+pub(crate) fn face(text: &str) -> Option<usize> {
+    let number = text.strip_prefix("bruker:")?.parse().ok()?;
+    (number < FACES).then_some(number)
+}
+
+/// How many such pictures there are.
+pub(crate) const FACES: usize = 6;
+
 /// How many pictures the sheet of wallpapers holds.
 pub(crate) const WALLPAPERS: usize = 12;
 
@@ -244,7 +256,10 @@ impl<'a> Arrange<'a> {
             // A button without a name is only there for its key.
             Kind::Button if n.text.is_empty() => (0, 0),
             Kind::Button if picked(&n.text).is_some() => (THUMB.0 * k, THUMB.1 * k),
+            Kind::Button if face(&n.text).is_some() => (FACE.0 * k, FACE.1 * k),
             Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),
+            // The user's picture stands larger than a sign.
+            Kind::Icon if face(&n.text).is_some() => (2 * ICON * k, 2 * ICON * k),
             Kind::Icon => (ICON * k, ICON * k),
             Kind::Field => (FIELD_W * k, CONTROL_H * k),
             Kind::TextArea => (inner, SCROLL_MIN * k),
@@ -422,6 +437,7 @@ impl<'a> Arrange<'a> {
                 let heights = row.iter().map(|&c| match self.node(c).kind {
                     // A wallpaper keeps its shape.
                     Kind::Button if picked(&self.node(c).text).is_some() => w * 5 / 8,
+                    Kind::Button if face(&self.node(c).text).is_some() => w.min(FACE.1 * self.k),
                     Kind::Button => w.min(KEY_H * self.k),
                     _ => self.measure(c, w).1,
                 });

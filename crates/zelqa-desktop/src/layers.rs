@@ -107,6 +107,7 @@ impl Desktop {
                     self.settings_index,
                     on,
                     self.wallpaper,
+                    self.prefs.bits(),
                     self.keyboard,
                     self.page(),
                 ))
@@ -139,7 +140,14 @@ impl Desktop {
             .map(|(w, r)| (w.id, w.app, *r, self.content_key(w.app)))
             .collect();
         let under = Key::of((
-            (w, h, self.theme, self.wallpaper, &self.wall_time),
+            (
+                w,
+                h,
+                self.theme,
+                self.wallpaper,
+                &self.wall_time,
+                self.prefs.bits(),
+            ),
             (self.workspaces.len(), self.current, ws.active, behind),
             (front.map(|(w, _)| (w.id, w.app)), self.search_open),
             self.control_open,
