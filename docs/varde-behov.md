@@ -112,6 +112,18 @@ vente til appene er flyttet.
 `net_get` holder til å hente sider. For Nett trengs i tillegg svarhoder (`response_header`),
 adressen etter viderekobling, og `net_send(metode, adresse, hoder, kropp)` for skjemaer.
 
+## 11. Markering i tekstfelt fra appen
+
+Kontrakt 0.8 lar verten eie markøren og markeringen i `Tekstområde`. En editor med søk
+må kunne si «marker byte 120 til 128 og rull dit», og bør kunne lese hvor markøren står
+(linje og kolonne). Forslag:
+
+```
+fn ui_select(node: i32, from: i32, to: i32)   // byte i teksten; verten ruller dit
+```
+
+Spurt Varde-økta 2026-12-23.
+
 ## Rekkefølge
 
 1 → 3 → 2 → 5 og 4 → 7 → 6 → 8 → 10 → 9.
