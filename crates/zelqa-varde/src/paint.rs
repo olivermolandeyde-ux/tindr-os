@@ -151,8 +151,33 @@ impl Scene<'_> {
                 c.fill_round_rect(self.layout.rects[row], 6 * k, p.text, 12);
             }
         }
+        // A quiet column is a group: a card with a line between what it holds.
+        if n.kind == Kind::Column && n.look() == Look::Muted {
+            c.fill_round_rect(r, 12 * k, p.text, 16);
+            let pad = crate::layout::step(n.number(prop::PADDING, 0), k);
+            let gap = crate::layout::step(n.number(prop::GAP, 0), k);
+            for &child in n.children.iter().skip(1) {
+                let top = self.layout.rects[child].y - gap / 2;
+                let hair = Rect::new(r.x + pad, top, r.w - 2 * pad, k);
+                c.fill_round_rect(hair, 0, p.text, 26);
+            }
+        }
         if n.kind != Kind::Row {
             return;
+        }
+        // A quiet row of buttons is one control with segments: a track under them all.
+        if n.look() == Look::Muted {
+            let ends = n.children.first().zip(n.children.last());
+            if let Some((&first, &last)) = ends {
+                let (a, b) = (self.layout.rects[first], self.layout.rects[last]);
+                let track = Rect::new(
+                    a.x - 3 * k,
+                    a.y - 3 * k,
+                    b.x + b.w - a.x + 6 * k,
+                    a.h + 6 * k,
+                );
+                c.fill_round_rect(track, 11 * k, p.text, 16);
+            }
         }
         for &child in &n.children {
             let button = &self.tree.nodes[child];
@@ -165,6 +190,14 @@ impl Scene<'_> {
                 c.fill_round_rect(mark, 10 * k, p.signal, 110);
             }
         }
+    }
+
+    /// Whether a button is one of the segments of a quiet row.
+    fn is_segment(&self, n: &Node) -> bool {
+        let button = self.index(n);
+        self.tree.nodes.iter().any(|row| {
+            row.kind == Kind::Row && row.look() == Look::Muted && row.children.contains(&button)
+        })
     }
 
     /// A line of a list that has cells beside its name.
@@ -241,12 +274,22 @@ impl Scene<'_> {
             Kind::Button => {
                 // A key as tall as those of a grid is round.
                 let key = r.h >= 48 * k;
-                let round = if key { r.h / 2 } else { (12 * k).min(r.h / 2) };
+                let round = match self.is_segment(n) {
+                    true => (8 * k).min(r.h / 2),
+                    false if key => r.h / 2,
+                    false => (12 * k).min(r.h / 2),
+                };
                 let line = self.layout.lines[self.index(n)].is_some();
                 // Flat keys, told apart by their colour alone: no shine and no shadow.
                 let ink = match n.look() {
                     // The chosen line of a list has its mark behind it already.
                     Look::Strong if line => p.text,
+                    // The chosen segment is raised from its track, not painted over.
+                    Look::Strong if self.is_segment(n) => {
+                        c.fill_round_rect(r, 8 * k, p.text, 56);
+                        p.text
+                    }
+                    Look::Normal if self.is_segment(n) => p.text_muted,
                     Look::Strong => {
                         c.fill_round_rect(r, round, p.signal, 255);
                         p.on_signal
@@ -767,6 +810,7 @@ fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
             &[(5, 14), (2, 11), (2, 5), (5, 2)],
             &[(8, 5), (8, 8), (11, 10)],
         ],
+        "valgt" => &[&[(3, 8), (6, 11), (13, 4)]],
         "ned" => &[
             &[(8, 2), (8, 10)],
             &[(4, 7), (8, 11), (12, 7)],

@@ -9,6 +9,16 @@ fn sider() -> [String] {
     return ["Wi-Fi", "Bluetooth", "Utseende", "Bakgrunn", "Varsler", "Skrivebord", "Klokke", "Mus", "Bruker", "Sikkerhet", "Historikk", "Om ZELQA", "Lyd", "Språk og tastatur", "Skjerm"]
 }
 
+/// How the side bar lists them: what belongs together stands together.
+fn grupper() -> [[String]] {
+    return [
+        ["Wi-Fi", "Bluetooth"],
+        ["Utseende", "Bakgrunn", "Skjerm", "Lyd", "Varsler"],
+        ["Skrivebord", "Klokke", "Mus", "Språk og tastatur"],
+        ["Bruker", "Sikkerhet", "Historikk", "Om ZELQA"]
+    ]
+}
+
 fn tegnFor(side: String) -> String {
     if side == "Utseende" { return "innstillinger" }
     if side == "Bakgrunn" { return "bilde" }
@@ -125,32 +135,38 @@ app ZelqaInnstillinger {
                         Tekst(dyr()[tall("bruker") - 1]).stil(.uthevet)
                     }
                 }
-                for navn in sider() {
-                    if passer(navn, søk) {
-                        Rekke(avstand: .s, fordeling: .mellomrom) {
-                            Ikon(tegnFor(navn))
-                            if navn == valgt() {
-                                Knapp(navn) { gå(navn) }.stil(.uthevet)
-                            } else {
-                                Knapp(navn) { gå(navn) }.stil(.dempet)
+                for gruppe in grupper() {
+                    Kolonne(justering: .strekk) {
+                        for navn in gruppe {
+                            if passer(navn, søk) {
+                                Rekke(avstand: .s, fordeling: .mellomrom) {
+                                    Ikon(tegnFor(navn))
+                                    if navn == valgt() {
+                                        Knapp(navn) { gå(navn) }.stil(.uthevet)
+                                    } else {
+                                        Knapp(navn) { gå(navn) }.stil(.dempet)
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }.utfylling(.xs)
-            }.maksBredde(178)
+            }.maksBredde(196)
             Rull {
                 Kolonne(avstand: .m, justering: .strekk) {
                     Tekst(valgt()).stil(.uthevet)
                     if valgt() == "Utseende" {
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("Mørkt tema")
-                            Bryter(på("mørk")) { snu("mørk") }
-                        }
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("Vinduer side om side")
-                            Bryter(på("fliser")) { snu("fliser") }
-                        }
+                        Kolonne(avstand: .s, justering: .strekk) {
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("Mørkt tema")
+                                Bryter(på("mørk")) { snu("mørk") }
+                            }
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("Vinduer side om side")
+                                Bryter(på("fliser")) { snu("fliser") }
+                            }
+                        }.utfylling(.m).stil(.dempet)
                     }
                     if valgt() == "Bakgrunn" {
                         if tall("bakgrunn") < bakgrunner().antall {
@@ -167,33 +183,39 @@ app ZelqaInnstillinger {
                         }
                     }
                     if valgt() == "Varsler" {
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("Vis varsler")
-                            Bryter(på("varsler")) { snu("varsler") }
-                        }
+                        Kolonne(avstand: .s, justering: .strekk) {
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("Vis varsler")
+                                Bryter(på("varsler")) { snu("varsler") }
+                            }
+                        }.utfylling(.m).stil(.dempet)
                     }
                     if valgt() == "Skrivebord" {
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("Vis den store klokka")
-                            Bryter(på("klokke")) { snu("klokke") }
-                        }
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("Vis ikonene")
-                            Bryter(på("ikoner")) { snu("ikoner") }
-                        }
+                        Kolonne(avstand: .s, justering: .strekk) {
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("Vis den store klokka")
+                                Bryter(på("klokke")) { snu("klokke") }
+                            }
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("Vis ikonene")
+                                Bryter(på("ikoner")) { snu("ikoner") }
+                            }
+                        }.utfylling(.m).stil(.dempet)
                     }
                     if valgt() == "Klokke" {
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("12 timer (a.m. og p.m.)")
-                            Bryter(på("tid12")) { snu("tid12") }
-                        }
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("Vis dato i topplinja")
-                            Bryter(på("dato")) { snu("dato") }
-                        }
+                        Kolonne(avstand: .s, justering: .strekk) {
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("12 timer (a.m. og p.m.)")
+                                Bryter(på("tid12")) { snu("tid12") }
+                            }
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("Vis dato i topplinja")
+                                Bryter(på("dato")) { snu("dato") }
+                            }
+                        }.utfylling(.m).stil(.dempet)
                     }
                     if valgt() == "Mus" {
-                        Tekst("Utseende på pekeren")
+                        Tekst("Utseende på pekeren").stil(.dempet)
                         Rekke(avstand: .s) {
                             for (nummer, navn) in [(0, "Vanlig pil"), (1, "ZELQA-pil")] {
                                 if tall("peker") == nummer {
@@ -203,20 +225,18 @@ app ZelqaInnstillinger {
                                 }
                             }
                         }
-                        Tekst("Størrelse")
-                        Rekke(avstand: .s) {
+                        Tekst("Størrelse").stil(.dempet)
+                        Rekke(avstand: .xs) {
                             for (nummer, navn) in [(0, "Normal"), (1, "Stor"), (2, "Størst")] {
-                                // The chosen arrow, as large as this choice makes it.
                                 if tall("pekerstørrelse") == nummer {
                                     Knapp("pekerstr:\(tall("peker")):\(nummer)") { sett("pekerstørrelse", "\(nummer)") }.stil(.uthevet).etikett(navn)
                                 } else {
                                     Knapp("pekerstr:\(tall("peker")):\(nummer)") { sett("pekerstørrelse", "\(nummer)") }.etikett(navn)
                                 }
                             }
-                        }
-                        Tekst("Pekerfart")
-                        Tekst("Gjelder mus. Et tegnebrett eller en virtuell maskin som peker rett på stedet, styres ikke av den.").stil(.dempet)
-                        Rekke(avstand: .s) {
+                        }.stil(.dempet)
+                        Tekst("Pekerfart").stil(.dempet)
+                        Rekke(avstand: .xs) {
                             for (nummer, navn) in [(0, "Sakte"), (1, "Vanlig"), (2, "Rask")] {
                                 if tall("fart") == nummer {
                                     Knapp(navn) { sett("fart", "\(nummer)") }.stil(.uthevet)
@@ -224,11 +244,14 @@ app ZelqaInnstillinger {
                                     Knapp(navn) { sett("fart", "\(nummer)") }
                                 }
                             }
-                        }
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("Naturlig rulling")
-                            Bryter(på("naturlig")) { snu("naturlig") }
-                        }
+                        }.stil(.dempet)
+                        Kolonne(avstand: .s, justering: .strekk) {
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("Naturlig rulling")
+                                Bryter(på("naturlig")) { snu("naturlig") }
+                            }
+                        }.utfylling(.m).stil(.dempet)
+                        Tekst("Farten gjelder mus, ikke tegnebrett eller virtuelle maskiner som peker rett på stedet.").stil(.dempet)
                     }
                     if valgt() == "Bruker" {
                         Tekst("Velg et bilde av deg selv").stil(.dempet)
@@ -243,30 +266,34 @@ app ZelqaInnstillinger {
                         }
                     }
                     if valgt() == "Om ZELQA" {
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("Skjerm")
-                            Tekst("\(tall("bredde")) × \(tall("høyde"))").stil(.dempet)
-                        }
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("Minne i bruk")
-                            Tekst("\(tall("minne")) MB av \(tall("minne-totalt")) MB").stil(.dempet)
-                        }
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("Prosessorer")
-                            Tekst("\(tall("prosessorer"))").stil(.dempet)
-                        }
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("Har vært på i")
-                            Tekst("\(tall("oppetid")) min").stil(.dempet)
-                        }
+                        Kolonne(avstand: .s, justering: .strekk) {
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("Skjerm")
+                                Tekst("\(tall("bredde")) × \(tall("høyde"))").stil(.dempet)
+                            }
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("Minne i bruk")
+                                Tekst("\(tall("minne")) MB av \(tall("minne-totalt")) MB").stil(.dempet)
+                            }
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("Prosessorer")
+                                Tekst("\(tall("prosessorer"))").stil(.dempet)
+                            }
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("Har vært på i")
+                                Tekst("\(tall("oppetid")) min").stil(.dempet)
+                            }
+                        }.utfylling(.m).stil(.dempet)
                     }
                     if valgt() == "Skjerm" {
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("Oppløsning")
-                            Tekst("\(tall("bredde")) × \(tall("høyde"))").stil(.dempet)
-                        }
-                        Tekst("Størrelse på alt")
-                        Rekke(avstand: .s) {
+                        Kolonne(avstand: .s, justering: .strekk) {
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("Oppløsning")
+                                Tekst("\(tall("bredde")) × \(tall("høyde"))").stil(.dempet)
+                            }
+                        }.utfylling(.m).stil(.dempet)
+                        Tekst("Størrelse på alt").stil(.dempet)
+                        Rekke(avstand: .xs) {
                             for (nummer, navn) in [(0, "Automatisk"), (1, "100 %"), (2, "200 %")] {
                                 if tall("skala") == nummer {
                                     Knapp(navn) { sett("skala", "\(nummer)") }.stil(.uthevet)
@@ -274,20 +301,21 @@ app ZelqaInnstillinger {
                                     Knapp(navn) { sett("skala", "\(nummer)") }
                                 }
                             }
-                        }
-                        Tekst("200 % virker fra 1600 × 1000. Oppløsningen velger maskinen når den starter; ZELQA har ingen grafikkdriver som kan bytte den eller hertzen ennå.").stil(.dempet)
+                        }.stil(.dempet)
+                        Tekst("200 % virker fra 1600 × 1000. Oppløsningen velges når maskinen starter. Å bytte den eller hertzen krever en grafikkdriver ZELQA ikke har ennå.").stil(.dempet)
                     }
                     if valgt() == "Språk og tastatur" {
-                        Tekst("Tastatur")
-                        Kolonne(avstand: .xs, justering: .strekk) {
+                        Tekst("Tastatur").stil(.dempet)
+                        Kolonne(avstand: .s, justering: .strekk) {
                             for (nummer, navn) in [(0, "Norsk"), (1, "Svensk"), (2, "Dansk"), (3, "Engelsk (USA)"), (4, "Engelsk (Storbritannia)")] {
-                                if tall("tastatur") == nummer {
-                                    Knapp(navn) { sett("tastatur", "\(nummer)") }.stil(.uthevet)
-                                } else {
-                                    Knapp(navn) { sett("tastatur", "\(nummer)") }
+                                Rekke(fordeling: .mellomrom) {
+                                    Knapp(navn) { sett("tastatur", "\(nummer)") }.stil(.dempet)
+                                    if tall("tastatur") == nummer {
+                                        Ikon("valgt")
+                                    }
                                 }
                             }
-                        }
+                        }.utfylling(.m).stil(.dempet)
                         Tekst("Språket på skjermen er norsk bokmål. Flere språk kommer.").stil(.dempet)
                     }
                     if !mangler(valgt()).erTom {
@@ -295,12 +323,28 @@ app ZelqaInnstillinger {
                         Tekst(mangler(valgt())).stil(.dempet)
                     }
                     if valgt() == "Sikkerhet" {
-                        Knapp("Sikkerhetskopi") { åpne("1") }
-                        Knapp("Tilganger") { åpne("2") }
+                        Kolonne(avstand: .s, justering: .strekk) {
+                            Rekke(fordeling: .mellomrom) {
+                                Knapp("Sikkerhetskopi") { åpne("1") }.stil(.dempet)
+                                Tekst("›").stil(.dempet)
+                            }
+                            Rekke(fordeling: .mellomrom) {
+                                Knapp("Tilganger") { åpne("2") }.stil(.dempet)
+                                Tekst("›").stil(.dempet)
+                            }
+                        }.utfylling(.m).stil(.dempet)
                     }
                     if valgt() == "Historikk" {
-                        Knapp("Angre og gjør om") { åpne("3") }
-                        Knapp("Lagre og hente økt") { åpne("4") }
+                        Kolonne(avstand: .s, justering: .strekk) {
+                            Rekke(fordeling: .mellomrom) {
+                                Knapp("Angre og gjør om") { åpne("3") }.stil(.dempet)
+                                Tekst("›").stil(.dempet)
+                            }
+                            Rekke(fordeling: .mellomrom) {
+                                Knapp("Lagre og hente økt") { åpne("4") }.stil(.dempet)
+                                Tekst("›").stil(.dempet)
+                            }
+                        }.utfylling(.m).stil(.dempet)
                     }
                 }.utfylling(.m)
             }

@@ -76,3 +76,7 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - Oliver ønsker lyder (oppstart, ugyldig klikk, varsel, sletting): lages i kode, ikke bygd ennå.
 - Språk og tastatur: fem tastaturoppsett (norsk, svensk, dansk, USA, Storbritannia) kan velges i
   Innstillinger. Valget følger økten og angre. Ikke vurdert av fersk underagent ennå.
+- Oliver ga Innstillinger 2 i design. Tegnet om: grupperte kort, hake på det valgte,
+  segmentvelgere og gruppert sidefelt. Ikke vurdert av fersk underagent ennå.
+- Vurdering av papirkurv, skjerm, tall og hover (b04ba5d): 4, 4, 4 og 6, utseende 5.
+  Funnene under 5 rettes nå.

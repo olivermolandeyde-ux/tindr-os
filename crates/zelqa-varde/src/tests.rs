@@ -2975,10 +2975,26 @@ fn the_keyboard_is_chosen_from_a_list() {
     b.h = 720;
     b.click("Språk og tastatur");
     settle(&mut b);
+    assert_eq!(ticked(&b), ["Norsk"]);
     b.click("Svensk");
     settle(&mut b);
     b.click("Engelsk (USA)");
     settle(&mut b);
     let chosen: Vec<String> = asked(&b).into_iter().map(|a| a.1).collect();
     assert_eq!(chosen, ["1", "3"]);
+    assert_eq!(ticked(&b), ["Engelsk (USA)"]);
+}
+
+/// The buttons that have the tick on their own line.
+fn ticked(b: &Bench) -> Vec<String> {
+    let nodes = b.nodes();
+    let ticks: Vec<i32> = (0..nodes.len())
+        .filter(|&i| nodes[i].kind == Kind::Icon && nodes[i].text == "valgt")
+        .map(|i| b.centre(i).1)
+        .collect();
+    (0..nodes.len())
+        .filter(|&i| nodes[i].kind == Kind::Button && b.centre(i).0 > 220)
+        .filter(|&i| ticks.iter().any(|y| (y - b.centre(i).1).abs() <= 2))
+        .map(|i| nodes[i].text.clone())
+        .collect()
 }
