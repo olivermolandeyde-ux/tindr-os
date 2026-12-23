@@ -388,6 +388,13 @@ impl Scene<'_> {
             Kind::Icon if face(&n.text).is_some() => {
                 portrait(c, face(&n.text).unwrap_or(0), r);
             }
+            // A sign of a settings page stands white on a tile of its own colour.
+            Kind::Icon if n.text.starts_with("flis:") => {
+                let name = n.text.trim_start_matches("flis:");
+                c.fill_round_rect(r, 6 * k, hex(tile(name)), 255);
+                let inside = Rect::new(r.x + 3 * k, r.y + 3 * k, r.w - 6 * k, r.h - 6 * k);
+                icon(c, name, inside, hex(0x00ff_ffff));
+            }
             Kind::Icon => match picture(&n.text) {
                 // A little larger than a sign in lines: a list line has the height for it.
                 Some(at) => {
@@ -815,6 +822,18 @@ const MOUSE: &[&[(i32, i32)]] = &[
 
 /// Draws the sign called `name` in `r`, in lines on a grid of sixteen. A name that is
 /// not known is a file.
+/// The colour of the tile behind a page's sign: muted, so that white reads on each.
+fn tile(name: &str) -> u32 {
+    match name {
+        "wifi" | "bluetooth" | "skjerm" => 0x002f_6fb0,
+        "innstillinger" | "klokke" | "info" => 0x005d_6675,
+        "bilde" | "mappe" => 0x002a_8577,
+        "lyd" | "bjelle" => 0x00b4_4a5c,
+        "lås" | "tekst" => 0x006f_5ba7,
+        _ => 0x00a8_6a1f,
+    }
+}
+
 fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
     let side = r.w.min(r.h);
     let at = |&(x, y): &(i32, i32)| (r.x * FP + x * side * FP / 16, r.y * FP + y * side * FP / 16);

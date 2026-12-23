@@ -147,7 +147,7 @@ app ZelqaInnstillinger {
                         for navn in gruppe {
                             if passer(navn, søk) {
                                 Rekke(avstand: .s, fordeling: .mellomrom) {
-                                    Ikon(tegnFor(navn))
+                                    Ikon("flis:" + tegnFor(navn))
                                     if navn == valgt() {
                                         Knapp(navn) { gå(navn) }.stil(.uthevet)
                                     } else {
@@ -342,7 +342,7 @@ app ZelqaInnstillinger {
                     if !mangler(valgt()).erTom {
                         // An empty page says why, under its own sign.
                         Kolonne(avstand: .s, justering: .midt) {
-                            Ikon(tegnFor(valgt()))
+                            Ikon("flis:" + tegnFor(valgt()))
                             Tekst("Ikke støttet ennå")
                             Tekst(mangler(valgt())).stil(.dempet)
                         }.utfylling(.xl)
