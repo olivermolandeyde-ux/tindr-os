@@ -2802,9 +2802,10 @@ fn what_is_not_supported_says_so_and_offers_nothing() {
     assert!(asked(&b).is_empty());
     b.click("Mus");
     settle(&mut b);
-    b.click("ZELQA-pil");
+    // The pointers are chosen by their pictures.
+    b.click("peker:1");
     settle(&mut b);
-    b.click("Størst");
+    b.click("pekerstr:1:2");
     settle(&mut b);
     assert_eq!(
         asked(&b),

@@ -4,7 +4,7 @@
 use crate::canvas::Picture;
 use crate::edit::{Edit, row_of, rows};
 use crate::layout::{
-    BOX, FACES, Layout, SWITCH, WALLPAPERS, cross, face, fitted, label_style, lines, picked,
+    BOX, FACES, Layout, SWITCH, WALLPAPERS, arrow, cross, face, fitted, label_style, lines, picked,
     style_of, width_of, write,
 };
 use crate::tree::{Kind, Look, Node, Tree, prop};
@@ -201,6 +201,23 @@ impl Scene<'_> {
                 }
             }
             Kind::Button if n.text.is_empty() => {}
+            Kind::Button if arrow(&n.text).is_some() => {
+                let round = 10 * k;
+                let chosen = n.look() == Look::Strong;
+                c.fill_round_rect(r, round, if chosen { p.signal } else { p.text }, 34);
+                if chosen {
+                    outline(c, p, r, round, 90, k);
+                    ring(c, p, r, round, k);
+                }
+                self.light(c, r, round, hovered, pressed);
+                let (which, high) = arrow(&n.text).unwrap_or((0, 36));
+                let side = high * k;
+                let at = (r.x + (r.w - side * 2 / 3) / 2, r.y + (r.h - side) / 2, side);
+                match which {
+                    0 => sprite(c, &ARROW_PLAIN[11 * 64 * 4..], 18 * 64 * 4, 64, at),
+                    _ => sprite(c, ARROW_OWN, 64 * 4, 64, at),
+                }
+            }
             Kind::Button if face(&n.text).is_some() => {
                 // Round, in the middle of its cell.
                 let side = r.w.min(r.h) - 8 * k;
@@ -654,6 +671,11 @@ fn thumbnail(c: &mut Canvas<'_>, number: usize, r: Rect, radius: i32) {
     }
 }
 
+/// The two pointers: the sheet the desktop takes its own from (the twelfth picture on
+/// it), and the owner's arrow.
+const ARROW_PLAIN: &[u8] = include_bytes!("../../../assets/icons/zelqa-desktop-icons.rgba");
+const ARROW_OWN: &[u8] = include_bytes!("../../../assets/pointers/zelqa-arrow-64.rgba");
+
 /// The pictures a user can have, 96x96 RGB each. Made by `assets/avatars/build.py`.
 const FACE_PICTURES: &[u8] = include_bytes!("../../../assets/avatars/zelqa-avatars-96.rgb");
 const _: () = assert!(FACE_PICTURES.len() == FACES * 96 * 96 * 3);
@@ -746,6 +768,23 @@ fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
             &[(9, 9), (14, 9), (14, 14), (9, 14), (9, 9)],
         ],
         "mus" => MOUSE,
+        "wifi" => &[
+            &[(2, 6), (5, 4), (8, 3), (11, 4), (14, 6)],
+            &[(4, 9), (6, 7), (8, 6), (10, 7), (12, 9)],
+            &[(7, 12), (8, 11), (9, 12), (8, 13), (7, 12)],
+        ],
+        "bluetooth" => &[&[(4, 5), (12, 11), (8, 14), (8, 2), (12, 5), (4, 11)]],
+        "lyd" => &[
+            &[(2, 6), (5, 6), (8, 3), (8, 13), (5, 10), (2, 10), (2, 6)],
+            &[(11, 6), (12, 8), (11, 10)],
+            &[(12, 4), (14, 8), (12, 12)],
+        ],
+        "språk" => &[
+            &[(5, 2), (11, 2), (14, 5), (14, 11), (11, 14), (5, 14)],
+            &[(5, 14), (2, 11), (2, 5), (5, 2)],
+            &[(2, 8), (14, 8)],
+            &[(8, 2), (6, 5), (6, 11), (8, 14), (10, 11), (10, 5), (8, 2)],
+        ],
         "bjelle" => &[
             &[(3, 12), (13, 12)],
             &[(4, 12), (4, 7), (6, 4), (8, 3), (10, 4), (12, 7), (12, 12)],

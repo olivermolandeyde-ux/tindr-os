@@ -20,8 +20,10 @@ fn tegnFor(side: String) -> String {
     if side == "Sikkerhet" { return "apper" }
     if side == "Historikk" { return "tekst" }
     if side == "Om ZELQA" { return "terminal" }
-    if side == "Språk og tastatur" { return "innstillinger" }
-    return "bjelle"
+    if side == "Språk og tastatur" { return "språk" }
+    if side == "Wi-Fi" { return "wifi" }
+    if side == "Bluetooth" { return "bluetooth" }
+    return "lyd"
 }
 
 /// A page for something ZELQA has no support for yet says so, and offers nothing.
@@ -192,19 +194,20 @@ app ZelqaInnstillinger {
                         Rekke(avstand: .s) {
                             for (nummer, navn) in [(0, "Vanlig pil"), (1, "ZELQA-pil")] {
                                 if tall("peker") == nummer {
-                                    Knapp(navn) { sett("peker", "\(nummer)") }.stil(.uthevet)
+                                    Knapp("peker:\(nummer)") { sett("peker", "\(nummer)") }.stil(.uthevet).etikett(navn)
                                 } else {
-                                    Knapp(navn) { sett("peker", "\(nummer)") }
+                                    Knapp("peker:\(nummer)") { sett("peker", "\(nummer)") }.etikett(navn)
                                 }
                             }
                         }
                         Tekst("Størrelse")
                         Rekke(avstand: .s) {
                             for (nummer, navn) in [(0, "Normal"), (1, "Stor"), (2, "Størst")] {
+                                // The chosen arrow, as large as this choice makes it.
                                 if tall("pekerstørrelse") == nummer {
-                                    Knapp(navn) { sett("pekerstørrelse", "\(nummer)") }.stil(.uthevet)
+                                    Knapp("pekerstr:\(tall("peker")):\(nummer)") { sett("pekerstørrelse", "\(nummer)") }.stil(.uthevet).etikett(navn)
                                 } else {
-                                    Knapp(navn) { sett("pekerstørrelse", "\(nummer)") }
+                                    Knapp("pekerstr:\(tall("peker")):\(nummer)") { sett("pekerstørrelse", "\(nummer)") }.etikett(navn)
                                 }
                             }
                         }

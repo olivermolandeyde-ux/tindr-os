@@ -43,6 +43,23 @@ pub(crate) fn face(text: &str) -> Option<usize> {
 /// How many such pictures there are.
 pub(crate) const FACES: usize = 6;
 
+/// The side of a button that shows a pointer.
+const ARROW_KEY: i32 = 72;
+
+/// The pointer a button stands for, and how high it is drawn: `peker:` and which one, or
+/// `pekerstr:`, which one and the size.
+pub(crate) fn arrow(text: &str) -> Option<(usize, i32)> {
+    let (which, size) = match text.strip_prefix("pekerstr:") {
+        Some(rest) => {
+            let (which, size) = rest.split_once(':')?;
+            (which, *[20, 30, 40].get(size.parse::<usize>().ok()?)?)
+        }
+        None => (text.strip_prefix("peker:")?, 36),
+    };
+    let which = which.parse().ok()?;
+    (which < 2).then_some((which, size))
+}
+
 /// How many pictures the sheet of wallpapers holds.
 pub(crate) const WALLPAPERS: usize = 12;
 
@@ -257,6 +274,7 @@ impl<'a> Arrange<'a> {
             Kind::Button if n.text.is_empty() => (0, 0),
             Kind::Button if picked(&n.text).is_some() => (THUMB.0 * k, THUMB.1 * k),
             Kind::Button if face(&n.text).is_some() => (FACE.0 * k, FACE.1 * k),
+            Kind::Button if arrow(&n.text).is_some() => (ARROW_KEY * k, ARROW_KEY * k),
             Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),
             // The user's picture stands larger than a sign.
             Kind::Icon if face(&n.text).is_some() => (2 * ICON * k, 2 * ICON * k),
