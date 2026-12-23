@@ -253,6 +253,7 @@ fn dispatch(bi: &BootInfo) -> ! {
 
     // M7 T3: build the PCI device table from the ACPI MCFG table and ECAM.
     let found = devices::init(acpi.as_ref(), aml.as_ref());
+    devices::add_platform();
     if acpi.is_some() {
         kprintln!("pci: {found} device functions from MCFG/ECAM");
     }

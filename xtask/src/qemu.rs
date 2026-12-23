@@ -173,7 +173,13 @@ fn key_event(key: &str, down: bool) -> String {
 /// the search field and picks another wallpaper there; the caller checks that it is on
 /// the screen.
 /// With `tablet` the pointer is placed by absolute position, as a USB tablet reports it.
-fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Result<(), String> {
+fn drive_desktop(
+    sock: &Path,
+    png: &Path,
+    golden: &Golden,
+    tablet: bool,
+    builtin: bool,
+) -> Result<(), String> {
     let empty = Golden {
         path: golden.path.with_file_name("desktop-empty.png"),
         ..golden.clone()
@@ -256,9 +262,17 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
     for key in ["x", "y", "z", "x", "y", "z"] {
         tap(&mut q, key)?;
     }
-    hold(&mut q, "backspace", true)?;
-    std::thread::sleep(Duration::from_secs(3));
-    hold(&mut q, "backspace", false)?;
+    if builtin {
+        // A real PS/2 keyboard repeats a held key itself; QEMU's does not, so here each
+        // is rubbed out by a press of its own. The repeat bytes are tried on the host.
+        for _ in 0..6 {
+            tap(&mut q, "backspace")?;
+        }
+    } else {
+        hold(&mut q, "backspace", true)?;
+        std::thread::sleep(Duration::from_secs(3));
+        hold(&mut q, "backspace", false)?;
+    }
     // Then letters on their own, with Shift, with AltGr, and twice in a row.
     for (held, key, event) in [
         ("", "a", Key::Char('a')),
@@ -600,9 +614,10 @@ pub fn run_test(
     let mut capture = |passed: bool| -> Result<(), String> {
         match (passed, screen_out, &launch.qmp) {
             (true, Some(png), Some(sock)) => {
-                if name == "desktop-input" || name == "desktop-tablet" {
+                if ["desktop-input", "desktop-tablet", "desktop-ps2"].contains(&name) {
                     let golden = golden.ok_or("desktop-input needs a golden")?;
-                    drive_desktop(sock, png, golden, name == "desktop-tablet")?;
+                    let builtin = name == "desktop-ps2";
+                    drive_desktop(sock, png, golden, name == "desktop-tablet", builtin)?;
                     // Blessing comes from the host render, never from here.
                     return wait_screen(sock, png, golden).map(|_| ());
                 }

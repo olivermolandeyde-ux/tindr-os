@@ -62,6 +62,8 @@ struct Dev {
     owner: Option<u32>,
     irq_gate: Option<u32>,
     irq_line: Option<u32>,
+    /// The second interrupt of the keyboard controller, which has one for the pointer.
+    irq_line2: Option<u32>,
     /// What the `_PRT` routes this function's interrupt pin to.
     prt_gsi: Option<u32>,
 }
@@ -86,6 +88,7 @@ const EMPTY_DEV: Dev = Dev {
     owner: None,
     irq_gate: None,
     irq_line: None,
+    irq_line2: None,
     prt_gsi: None,
 };
 
@@ -293,6 +296,7 @@ pub fn init(
                         owner: None,
                         irq_gate: None,
                         irq_line: None,
+                        irq_line2: None,
                         // Only the root bus is in the host bridge's own `_PRT`.
                         prt_gsi: match cfg_read32(cfg + 0x3c).to_le_bytes()[1] {
                             pin @ 1..=4 if bus == entry.start_bus => {
@@ -307,6 +311,38 @@ pub fn init(
         }
     }
     st.count
+}
+
+/// The ids the keyboard controller of a PC is listed by. It is not a PCI function (it has
+/// no configuration space, `cfg` 0), and is found by asking its status port.
+pub const I8042: (u16, u16) = (0x5a51, 0x8042);
+
+/// Lists the keyboard controller after the PCI functions, when the machine has one.
+pub fn add_platform() {
+    #[cfg(target_arch = "x86_64")]
+    {
+        // SAFETY: reading the status port of the 8042 has no effect; a machine without
+        // one gives all ones.
+        let status = unsafe { crate::arch::inb(0x64) };
+        let mut st = DEV.lock();
+        let at = st.count;
+        if status != 0xff && at < MAX_DEVICES {
+            st.devs[at] = Dev {
+                live: true,
+                vendor: I8042.0,
+                device: I8042.1,
+                ..EMPTY_DEV
+            };
+            st.count = at + 1;
+        }
+    }
+}
+
+/// Whether `task` holds the keyboard controller as device `index`.
+pub fn holds_i8042(task: u32, index: usize) -> bool {
+    let st = DEV.lock();
+    let dev = st.devs.get(index).filter(|d| d.live);
+    dev.is_some_and(|d| d.owner == Some(task) && d.cfg == 0 && (d.vendor, d.device) == I8042)
 }
 
 /// Number of discovered PCI functions.
@@ -362,6 +398,9 @@ pub fn open(task: u32, index: usize, vendor: u16, device: u16) -> Result<u32, u6
     d.owner = Some(task);
     let cfg = d.cfg;
     drop(st);
+    if cfg == 0 {
+        return Ok(index as u32);
+    }
     // Enable memory space and bus mastering so the driver can map BARs and do DMA.
     // Enable memory decode and bus mastering, and clear the legacy
     // interrupt-disable bit (bit 10) so INTx can reach the interrupt controller.
@@ -378,6 +417,9 @@ pub fn owner(index: usize) -> Option<u32> {
 /// Stops the device from starting memory transactions of its own. Must happen
 /// before the DMA frames its driver allocated can be reused.
 fn disable_bus_master(cfg: u64) {
+    if cfg == 0 {
+        return;
+    }
     let cmd = cfg_read32(cfg + 0x04) & 0xffff;
     cfg_write32(cfg + 0x04, cmd & !(1 << 2));
 }
@@ -424,6 +466,7 @@ pub fn release_device(index: usize) -> Option<u32> {
     }
     d.owner = None;
     d.irq_line = None;
+    d.irq_line2 = None;
     let gate = d.irq_gate.take();
     let cfg = d.cfg;
     drop(st);
@@ -563,8 +606,8 @@ pub fn read_config(index: usize, offset: u16, out: &mut [u8]) -> Result<(), u64>
     let cfg = {
         let st = DEV.lock();
         match st.devs.get(index).filter(|d| d.live) {
-            Some(d) => d.cfg,
-            None => return Err(ERR_NOT_FOUND),
+            Some(d) if d.cfg != 0 => d.cfg,
+            _ => return Err(ERR_NOT_FOUND),
         }
     };
     let (chunks, _) = out.as_chunks_mut::<4>();
@@ -615,6 +658,12 @@ pub fn bind_irq(task: u32, index: usize, gate: u32) -> Result<(), u64> {
         return Err(ERR_BUSY);
     }
     d.irq_gate = Some(gate);
+    if d.cfg == 0 {
+        // The keyboard's interrupt, and the pointer's.
+        d.irq_line = crate::arch::route_isa_irq(1);
+        d.irq_line2 = crate::arch::route_isa_irq(12);
+        return Ok(());
+    }
     if (d.class, d.subclass, d.prog_if) == (0x0c, 3, 0x30) {
         USB_BOUND.store(true, core::sync::atomic::Ordering::Release);
     }
@@ -653,7 +702,11 @@ pub fn fire_irq_line(gsi: u32) -> bool {
             let st = DEV.lock();
             st.devs
                 .get(i)
-                .filter(|d| d.live && d.irq_line == Some(gsi) && d.irq_gate.is_some())
+                .filter(|d| {
+                    d.live
+                        && (d.irq_line == Some(gsi) || d.irq_line2 == Some(gsi))
+                        && d.irq_gate.is_some()
+                })
                 .is_some()
         };
         if bound && fire_irq(i) {
@@ -732,6 +785,7 @@ pub fn cleanup_task(task: u32, space: usize) -> Cleanup {
                 disable_bus_master(d.cfg);
                 d.owner = None;
                 d.irq_line = None;
+                d.irq_line2 = None;
                 if let Some(g) = d.irq_gate.take()
                     && out.n < out.gates.len()
                 {

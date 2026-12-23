@@ -46,6 +46,10 @@ static LAPIC_BASE: AtomicU64 = AtomicU64::new(0);
 static IOAPIC_BASE: AtomicU64 = AtomicU64::new(0);
 static IOAPIC_GSI_BASE: AtomicU32 = AtomicU32::new(0);
 
+/// Where each of the sixteen old interrupts arrives, when the firmware says it is not
+/// where its number says: the input in the low half, the signal's flags in the high.
+static ISA: [AtomicU32; 16] = [const { AtomicU32::new(u32::MAX) }; 16];
+
 #[derive(Debug, Clone, Copy)]
 pub struct Clock {
     pub kind: ClockKind,
@@ -273,6 +277,13 @@ pub fn init<M: PhysMem>(acpi: &Acpi<'_, M>) -> Result<Setup, &'static str> {
             break;
         }
     }
+    for e in madt.entries() {
+        if let zelqa_acpi::MadtEntry::SourceOverride { irq, gsi, flags } = e
+            && let Some(slot) = ISA.get(usize::from(irq))
+        {
+            slot.store(gsi & 0xffff | u32::from(flags) << 16, Ordering::Release);
+        }
+    }
     let base = enable_xapic(wanted)?;
     crate::paging::map_mmio(base, 0x1000)?;
     LAPIC_BASE.store(base, Ordering::Release);
@@ -487,10 +498,26 @@ fn ioapic_write(base: u64, reg: u32, value: u32) {
     }
 }
 
+/// Routes the old interrupt `irq` and gives the input it arrives on. These are edge
+/// triggered and active high unless the firmware says otherwise.
+pub fn route_isa_irq(irq: u8) -> Option<u32> {
+    let said = ISA.get(usize::from(irq))?.load(Ordering::Acquire);
+    let (gsi, flags) = match said {
+        u32::MAX => (u32::from(irq), 0),
+        said => (said & 0xffff, said >> 16),
+    };
+    route(gsi, (flags & 3 == 3, flags >> 2 & 3 == 3)).then_some(gsi)
+}
+
 /// Routes GSI `gsi` to its PCI vector. PCI INTx is level triggered and active
 /// low, delivered to the current local APIC. Every device sharing a GSI gets
 /// the same vector, and the handler fans the interrupt out to all of them.
 pub fn route_pci_irq(gsi: u32) -> bool {
+    route(gsi, (false, false))
+}
+
+/// `signal` is (active low, level triggered).
+fn route(gsi: u32, signal: (bool, bool)) -> bool {
     let base = IOAPIC_BASE.load(Ordering::Acquire);
     if base == 0 || gsi as usize >= MAX_PCI_LINES {
         return false;
@@ -509,7 +536,7 @@ pub fn route_pci_irq(gsi: u32) -> bool {
     // Edge-triggered: QEMU raises the line again when the device reasserts
     // it after the driver acknowledges the ISR byte. This avoids a level
     // interrupt storm while the driver is not running yet.
-    let low = u32::from(vector);
+    let low = u32::from(vector) | u32::from(signal.0) << 13 | u32::from(signal.1) << 15;
     ioapic_write(base, reg + 1, dest << 24);
     ioapic_write(base, reg, low);
     true

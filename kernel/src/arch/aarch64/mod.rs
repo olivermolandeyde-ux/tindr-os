@@ -41,6 +41,11 @@ pub const HAS_IO_PORTS: bool = false;
 /// Always safe; `unsafe` only to match the x86-64 signature.
 pub unsafe fn outb(_port: u16, _value: u8) {}
 
+/// There are no old PC interrupts here.
+pub fn route_isa_irq(_irq: u8) -> Option<u32> {
+    None
+}
+
 /// See [`outb`]: reads as "transmitter empty" so a caller never spins.
 ///
 /// # Safety

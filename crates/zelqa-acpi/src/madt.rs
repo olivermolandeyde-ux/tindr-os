@@ -6,6 +6,7 @@ use crate::{Error, Sdt};
 /// MADT entry types we decode (ACPI 6.5, Table 5.19).
 pub const LOCAL_APIC: u8 = 0;
 pub const IO_APIC: u8 = 1;
+pub const SOURCE_OVERRIDE: u8 = 2;
 pub const LOCAL_APIC_OVERRIDE: u8 = 5;
 pub const GICC: u8 = 0x0B;
 pub const GICD: u8 = 0x0C;
@@ -79,6 +80,12 @@ pub enum MadtEntry {
     LocalApicOverride {
         address: u64,
     },
+    /// An old PC interrupt that arrives on another input, or with another signal.
+    SourceOverride {
+        irq: u8,
+        gsi: u32,
+        flags: u16,
+    },
     Gicc {
         cpu_interface: u32,
         uid: u32,
@@ -121,6 +128,11 @@ impl MadtEntry {
                 id: u8_at(2)?,
                 address: u32_at(4)?,
                 gsi_base: u32_at(8)?,
+            },
+            SOURCE_OVERRIDE if raw.len() >= 10 => Self::SourceOverride {
+                irq: u8_at(3)?,
+                gsi: u32_at(4)?,
+                flags: u16::from_le_bytes([u8_at(8)?, u8_at(9)?]),
             },
             LOCAL_APIC_OVERRIDE if raw.len() >= 12 => Self::LocalApicOverride {
                 address: u64_at(4)?,

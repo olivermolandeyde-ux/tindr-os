@@ -36,6 +36,17 @@ pub const SYS_DEV_MMIO: u64 = 22;
 pub const SYS_DEV_IRQ: u64 = 23;
 pub const SYS_DMA_ALLOC: u64 = 24;
 pub const SYS_DEV_CONFIG: u64 = 25;
+pub const SYS_PORT: u64 = 80;
+
+/// One byte from a port of the keyboard controller held as `device`.
+pub fn port_read(device: u64, port: u16) -> u64 {
+    syscall(SYS_PORT, device, u64::from(port), u64::MAX, 0)
+}
+
+/// One byte to such a port.
+pub fn port_write(device: u64, port: u16, value: u8) -> u64 {
+    syscall(SYS_PORT, device, u64::from(port), u64::from(value), 0)
+}
 pub const SYS_FS_OPEN: u64 = 26;
 pub const SYS_FS_READ: u64 = 27;
 pub const SYS_FS_WRITE: u64 = 28;

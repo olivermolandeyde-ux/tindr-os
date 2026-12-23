@@ -1206,6 +1206,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // The same with no USB controller: the keyboard and mouse built into a PC.
+        name: "desktop-ps2",
+        payload: Payload::SystemImage {
+            expect: "ps2: input ready",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: true,
+        only: Some(Arch::X86_64),
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // A Varde app in a process of its own, in a window on the desktop.
         name: "app-window",
         payload: Payload::SystemImage {
@@ -2451,7 +2463,9 @@ static STRICT_ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 /// must show exactly the boot screen.
 fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
-        _ if t.name == "desktop-input" || t.name == "desktop-tablet" => "desktop-settings-changed",
+        _ if ["desktop-input", "desktop-tablet", "desktop-ps2"].contains(&t.name) => {
+            "desktop-settings-changed"
+        }
         _ if t.name == "app-window" => "desktop-overview-chosen",
         _ if t.name == "app-files" || t.name == "storage" => "desktop-files",
         _ if t.name == "display-restart" => "desktop-empty",

@@ -37,12 +37,12 @@ use zelqa_sched::{
     SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_SEEK, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH,
     SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_HOST, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_INVITE,
     SYS_MEM_CREATE, SYS_MEM_MAP, SYS_MEM_UNMAP, SYS_NET_INFO, SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX,
-    SYS_PENDING, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_RANDOM,
-    SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SHARE, SYS_SOCK_BIND,
-    SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND,
-    SYS_SPAWN, SYS_SPAWN_CMD, SYS_SPAWN_CONFINED, SYS_SYSTEM_SET, SYS_TIME, SYS_TRY_SEND,
-    SYS_TTY_READ, SYS_USAGE, TASK_EVENT_BYTES, TaskEvent, USAGE_BUSY_NS, USAGE_CPUS, USAGE_MEMORY,
-    USAGE_MEMORY_TOTAL,
+    SYS_PENDING, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_PORT,
+    SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SHARE,
+    SYS_SOCK_BIND, SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV,
+    SYS_SOCK_SEND, SYS_SPAWN, SYS_SPAWN_CMD, SYS_SPAWN_CONFINED, SYS_SYSTEM_SET, SYS_TIME,
+    SYS_TRY_SEND, SYS_TTY_READ, SYS_USAGE, TASK_EVENT_BYTES, TaskEvent, USAGE_BUSY_NS, USAGE_CPUS,
+    USAGE_MEMORY, USAGE_MEMORY_TOTAL,
 };
 
 const MAX_TASKS: usize = 32;
@@ -4185,6 +4185,7 @@ fn dispatch(
         SYS_DEV_IRQ => sys_dev_irq(world, task, a0, a1),
         SYS_DMA_ALLOC => sys_dma_alloc(world, task, a0, a1),
         SYS_DEV_CONFIG => sys_dev_config(world, task, a0, a1, a2, a3),
+        SYS_PORT => sys_port(world, task, a0, a1, a2),
         SYS_TIME => crate::time::now(),
         SYS_CLOCK => crate::time::wall().unwrap_or(ERR_NOT_FOUND),
         SYS_USAGE => sys_usage(world, task, a0),
@@ -5513,6 +5514,40 @@ fn sys_dev_irq(world: &mut World, task: u32, handle: u64, gate_handle: u64) -> u
     }
     retain(world, ObjectKind::Gate, gate);
     0
+}
+
+/// `SYS_PORT`: one byte from or to the keyboard controller, for the Task that holds it.
+fn sys_port(world: &mut World, task: u32, handle: u64, port: u64, value: u64) -> u64 {
+    let (object, _) = match world.tasks[task as usize]
+        .ledger
+        .lookup(Handle::from_raw(handle), rights(MMIO))
+    {
+        Ok(v) => v,
+        Err(e) => {
+            if e == zelqa_ledger::Error::Denied {
+                note_denied(world);
+            }
+            return ledger_err(e);
+        }
+    };
+    if object.kind != ObjectKind::Device || !devices::holds_i8042(task, object.id as usize) {
+        return ERR_BAD_HANDLE;
+    }
+    let write = (value != u64::MAX).then_some(value);
+    if !zelqa_sched::i8042_allowed(port, write) {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    let port = port as u16;
+    match write {
+        // SAFETY: a port and a value `i8042_allowed` let through.
+        Some(value) => unsafe {
+            crate::arch::outb(port, value as u8);
+            0
+        },
+        // SAFETY: the same.
+        None => u64::from(unsafe { crate::arch::inb(port) }),
+    }
 }
 
 /// `SYS_DMA_ALLOC`: contiguous zeroed DMA pages mapped into the Task. Returns

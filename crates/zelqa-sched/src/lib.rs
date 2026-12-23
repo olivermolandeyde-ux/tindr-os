@@ -168,6 +168,25 @@ pub const SYS_MEM_UNMAP: u64 = 77;
 pub const SYS_SHARE: u64 = 78;
 /// Spawns a program that has no rights beyond one folder of its own.
 pub const SYS_SPAWN_CONFINED: u64 = 79;
+/// Reads or writes a port of the keyboard controller: `(device, port, value)`, where a
+/// value of `u64::MAX` reads.
+pub const SYS_PORT: u64 = 80;
+
+/// What a driver may do with the two ports of an 8042 keyboard controller. The
+/// controller can also reset the machine and change the address lines (commands `0xd1`
+/// and `0xf0` to `0xff`), so only the commands a driver needs get through.
+pub fn i8042_allowed(port: u64, write: Option<u64>) -> bool {
+    match (port, write) {
+        (0x60 | 0x64, None) => true,
+        // Data for the keyboard, the pointer or the controller's settings.
+        (0x60, Some(value)) => value <= 0xff,
+        // Read and write the settings, the two ports on and off, a byte to the pointer.
+        (0x64, Some(command)) => {
+            matches!(command, 0x20 | 0x60 | 0xa7 | 0xa8 | 0xad | 0xae | 0xd4)
+        }
+        _ => false,
+    }
+}
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -353,6 +372,7 @@ pub enum Syscall {
     MemUnmap,
     Share,
     SpawnConfined,
+    Port,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -437,6 +457,7 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_MEM_UNMAP => Some(Syscall::MemUnmap),
         SYS_SHARE => Some(Syscall::Share),
         SYS_SPAWN_CONFINED => Some(Syscall::SpawnConfined),
+        SYS_PORT => Some(Syscall::Port),
         _ => None,
     }
 }
@@ -796,6 +817,7 @@ mod tests {
         assert_eq!(classify(SYS_MEM_UNMAP), Some(Syscall::MemUnmap));
         assert_eq!(classify(SYS_SHARE), Some(Syscall::Share));
         assert_eq!(classify(SYS_SPAWN_CONFINED), Some(Syscall::SpawnConfined));
+        assert_eq!(classify(SYS_PORT), Some(Syscall::Port));
         assert_eq!(classify(SYS_NET_OPEN), Some(Syscall::NetOpen));
         assert_eq!(classify(SYS_NET_INFO), Some(Syscall::NetInfo));
         assert_eq!(classify(SYS_NET_RX), Some(Syscall::NetRx));
@@ -1103,5 +1125,25 @@ mod tests {
         ));
         assert!(!proves_preemption(&[1, 1, 2, 2], &[1, 2, 3, 4]));
         assert!(!proves_preemption(&[], &[1]));
+    }
+}
+
+#[cfg(test)]
+mod i8042_tests {
+    use super::i8042_allowed;
+
+    #[test]
+    fn nothing_that_resets_the_machine_gets_through() {
+        for command in 0..=0x1ff {
+            let allowed = i8042_allowed(0x64, Some(command));
+            let needed = [0x20, 0x60, 0xa7, 0xa8, 0xad, 0xae, 0xd4].contains(&command);
+            assert_eq!(allowed, needed, "{command:#x}");
+        }
+        assert!(i8042_allowed(0x60, None) && i8042_allowed(0x64, None));
+        assert!(i8042_allowed(0x60, Some(0xff)) && !i8042_allowed(0x60, Some(0x100)));
+        // No other port of the machine: not the reset register, not the serial one.
+        for port in [0x61, 0x70, 0x92, 0xcf9, 0x3f8] {
+            assert!(!i8042_allowed(port, None) && !i8042_allowed(port, Some(0)));
+        }
     }
 }

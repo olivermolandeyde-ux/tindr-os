@@ -11,6 +11,11 @@ pub fn route_pci_irq(gsi: u32) -> bool {
     apic::route_pci_irq(gsi)
 }
 
+/// Routes an old PC interrupt; gives the input it arrives on.
+pub fn route_isa_irq(irq: u8) -> Option<u32> {
+    apic::route_isa_irq(irq)
+}
+
 /// Stops this CPU's periodic timer (tickless idle).
 pub fn timer_stop() {
     apic::timer_stop();

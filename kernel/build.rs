@@ -645,6 +645,13 @@ fn main() {
             input_extern.clone(),
         ],
     );
+    let ps2 = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/ps2/main.rs"),
+        "ps2.elf",
+        &[rt_extern.clone(), input_extern.clone()],
+    );
     let xhci = build_bin(
         user_target,
         &out_dir,
@@ -1015,6 +1022,7 @@ fn main() {
     let virtio_gpu_bytes = read(&virtio_gpu);
     let virtio_input_bytes = read(&virtio_input);
     let xhci_bytes = read(&xhci);
+    let ps2_bytes = read(&ps2);
     let nvme_bytes = read(&nvme);
     let ahci_bytes = read(&ahci);
     let e1000e_bytes = read(&e1000e);
@@ -1164,6 +1172,11 @@ fn main() {
         .expect("virtio-input name");
     b.add("drivers/virtio-input.manifest", input_manifest_bytes)
         .expect("virtio-input manifest name");
+    // A service, not a driver: it looks for the controller itself, and writes to no disk.
+    let ps2_manifest_bytes = b"# The keyboard and pointer built into a PC\nname = ps2\nprogram = services/ps2.elf\nrestart = always\nboot = normal\n";
+    b.add("services/ps2.elf", &ps2_bytes).expect("ps2 name");
+    b.add("services/ps2.manifest", ps2_manifest_bytes)
+        .expect("ps2 manifest name");
     b.add("drivers/xhci.elf", &xhci_bytes).expect("xhci name");
     b.add("drivers/xhci.manifest", xhci_manifest_bytes)
         .expect("xhci manifest name");
