@@ -74,3 +74,5 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - Olivers egne ikoner vises i filutforskeren, og det er tolv bakgrunner å velge mellom.
 - Står igjen av bildene: musepekere, papirkurv, profilbilder og velkomstbildet.
 - Oliver ønsker lyder (oppstart, ugyldig klikk, varsel, sletting): lages i kode, ikke bygd ennå.
+- Språk og tastatur: fem tastaturoppsett (norsk, svensk, dansk, USA, Storbritannia) kan velges i
+  Innstillinger. Valget følger økten og angre. Ikke vurdert av fersk underagent ennå.
