@@ -18,6 +18,8 @@ pub(crate) const BOX: i32 = 20;
 const FIELD_W: i32 = 240;
 /// A scrolling area is never lower than this, however little room there is.
 const SCROLL_MIN: i32 = 80;
+/// The side of an icon.
+pub(crate) const ICON: i32 = 18;
 
 pub(crate) fn step(n: i32, k: i32) -> i32 {
     STEPS[n.clamp(0, STEPS.len() as i32 - 1) as usize] * k
@@ -26,13 +28,17 @@ pub(crate) fn step(n: i32, k: i32) -> i32 {
 pub(crate) fn style_of(look: Look, k: i32) -> (Style, i32) {
     let (size, weight) = match look {
         Look::Strong => (ts::TITLE, ts::WEIGHT_BOLD),
+        Look::Large => (ts::DISPLAY, ts::WEIGHT_BOLD),
         _ => (ts::BODY, ts::WEIGHT_REGULAR),
     };
     let line = (size * k as u32 * ts::LINE_HEIGHT).div_ceil(1000);
     let style = Style {
         size: size * k as u32,
         weight,
-        tracking: ts::TRACKING_BODY,
+        tracking: match look {
+            Look::Large => ts::TRACKING_DISPLAY,
+            _ => ts::TRACKING_BODY,
+        },
     };
     (style, line as i32)
 }
@@ -197,6 +203,7 @@ impl<'a> Arrange<'a> {
                 (w.unwrap_or(0), line * lines.len() as i32)
             }
             Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),
+            Kind::Icon => (ICON * k, ICON * k),
             Kind::Field => (FIELD_W * k, CONTROL_H * k),
             Kind::TextArea => (inner, SCROLL_MIN * k),
             Kind::Checkbox | Kind::Switch => {
@@ -278,10 +285,12 @@ impl<'a> Arrange<'a> {
         // and takes the room the rest leaves.
         if n.number(prop::SPREAD, 0) == 3 {
             for row in &mut rows {
-                let first = row.items[0].0;
-                if self.is_line(first) && !row.items.iter().any(|i| i.2) {
-                    let others = row.width - row.items[0].1;
-                    row.items[0].1 = room - others;
+                let Some(at) = self.line_of(row) else {
+                    continue;
+                };
+                if !row.items.iter().any(|i| i.2) {
+                    let others = row.width - row.items[at].1;
+                    row.items[at].1 = room - others;
                     row.width = room;
                 }
             }
@@ -319,7 +328,16 @@ impl<'a> Arrange<'a> {
 
     fn is_line(&self, i: usize) -> bool {
         let n = self.node(i);
-        n.kind == Kind::Button && n.look() != Look::Normal
+        n.kind == Kind::Button && matches!(n.look(), Look::Muted | Look::Strong)
+    }
+
+    /// The button that is the line of a list: the first in its row, icons aside.
+    fn line_of(&self, row: &Line) -> Option<usize> {
+        let at = row
+            .items
+            .iter()
+            .position(|i| self.node(i.0).kind != Kind::Icon)?;
+        self.is_line(row.items[at].0).then_some(at)
     }
 
     fn cell_width(&self, n: &Node, room: i32) -> i32 {
@@ -406,8 +424,8 @@ impl<'a> Arrange<'a> {
                         _ => {}
                     }
                     let spread = n.number(prop::SPREAD, 0) == 3;
-                    if spread && self.is_line(row.items[0].0) {
-                        self.out.lines[row.items[0].0] = true;
+                    if spread && let Some(at) = self.line_of(&row) {
+                        self.out.lines[row.items[at].0] = true;
                     }
                     for (child, w, _) in row.items {
                         let h = match align {

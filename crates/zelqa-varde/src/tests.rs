@@ -3,7 +3,7 @@
 //! is all in memory. What the user does goes in as input; what the app says comes back as
 //! views and as pixels.
 
-use crate::tree::{Kind, Node};
+use crate::tree::{Kind, Look, Node};
 use crate::{App, Entry, Input, Key, Mods, PointerKind, Status, System};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -1499,4 +1499,55 @@ fn text_over_the_limit_is_not_called_saved_by_the_save_before_it() {
     catch_up(&mut b);
     assert_eq!(kept(&b, "/home/aa.txt").len(), 16384);
     b.shows("Ikke lagret: fila kan ikke være over 16 kB her");
+}
+
+#[test]
+fn a_folder_and_a_file_have_their_own_signs_and_the_name_fills_the_line() {
+    let mut b = filer();
+    settle(&mut b);
+    let icons: Vec<usize> = (0..b.nodes().len())
+        .filter(|&i| b.nodes()[i].kind == Kind::Icon)
+        .collect();
+    let names: Vec<&str> = icons.iter().map(|&i| b.nodes()[i].text.as_str()).collect();
+    assert_eq!(names, ["mappe", "fil", "fil"]);
+    // Each sign stands before its name, and the name has the rest of the line.
+    let name = b.app.layout.rects[b.find(Kind::Button, "aa.txt")];
+    let sign = b.app.layout.rects[icons[1]];
+    assert!(sign.x + sign.w <= name.x, "{sign:?} {name:?}");
+    assert!(sign.y < name.y + name.h && name.y < sign.y + sign.h);
+    assert!(name.w > 300, "{name:?}");
+    // It is drawn: the two signs are not the same, and not nothing.
+    let p = Appearance::Dark.palette();
+    let mut px = vec![0u32; (W * b.h) as usize];
+    let mut c = Canvas::new(&mut px, W as u32, b.h as u32).expect("a canvas");
+    c.fill(p.surface);
+    b.app.draw(&mut c, p);
+    let cut = |r: Rect| -> Vec<bool> {
+        let ground = c.get(0, 0).unwrap();
+        let all = (r.y..r.y + r.h).flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y)));
+        all.map(|(x, y)| c.get(x, y).unwrap() != ground).collect()
+    };
+    let folder = cut(b.app.layout.rects[icons[0]]);
+    let file = cut(sign);
+    assert!(file.iter().filter(|p| **p).count() > 20);
+    assert_ne!(folder, file);
+}
+
+#[test]
+fn a_short_answer_is_large_and_the_keys_are_of_three_kinds() {
+    let mut b = Bench::open(KALKULATOR, 440, 1);
+    for c in "7*6=".chars() {
+        b.key(Key::Char(c));
+    }
+    assert_eq!(b.nodes()[b.find(Kind::Text, "42")].look(), Look::Large);
+    let look = |name: &str| b.nodes()[b.find(Kind::Button, name)].look();
+    assert_eq!(look("7"), Look::Normal);
+    for op in ["/", "×", "-", "+"] {
+        assert_eq!(look(op), Look::Tinted, "{op}");
+    }
+    assert_eq!(look("C"), Look::Muted);
+    assert_eq!(look("="), Look::Strong);
+    let large = b.app.layout.rects[b.find(Kind::Text, "42")];
+    let small = b.app.layout.rects[b.find(Kind::Text, "7×6")];
+    assert!(large.h >= small.h * 2, "{large:?} {small:?}");
 }

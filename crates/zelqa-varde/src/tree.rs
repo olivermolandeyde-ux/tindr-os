@@ -23,6 +23,8 @@ pub enum Kind {
     Picker,
     /// A field with more than one line.
     TextArea,
+    /// A small sign, told apart by its name.
+    Icon,
 }
 
 impl Kind {
@@ -43,6 +45,7 @@ impl Kind {
             13 => Kind::Layers,
             14 => Kind::Picker,
             15 => Kind::TextArea,
+            17 => Kind::Icon,
             _ => Kind::Column,
         }
     }
@@ -93,6 +96,10 @@ pub enum Look {
     Normal,
     Muted,
     Strong,
+    /// A large text, for an answer or a heading.
+    Large,
+    /// A third kind of button, beside the normal and the strong one.
+    Tinted,
 }
 
 #[derive(Debug, Clone)]
@@ -130,6 +137,8 @@ impl Node {
         match self.prop(prop::STYLE) {
             Some(1) => Look::Muted,
             Some(2) => Look::Strong,
+            Some(3) => Look::Large,
+            Some(4) => Look::Tinted,
             _ => Look::Normal,
         }
     }

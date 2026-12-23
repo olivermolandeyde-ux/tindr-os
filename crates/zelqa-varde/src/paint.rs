@@ -170,7 +170,12 @@ impl Scene<'_> {
                         }
                         p.text
                     }
-                    Look::Normal => metal(c, p, r, round, false, k),
+                    Look::Tinted => {
+                        c.fill_round_rect(r, round, p.signal, 64);
+                        outline(c, p, r, round, 46, k);
+                        p.text
+                    }
+                    Look::Normal | Look::Large => metal(c, p, r, round, false, k),
                 };
                 self.light(c, r, round, hovered, pressed);
                 // A single sign, as on a key pad, is drawn large enough to aim at.
@@ -186,6 +191,7 @@ impl Scene<'_> {
                 };
                 write(c, &text, (x, baseline(r, &style)), &style, ink);
             }
+            Kind::Icon => icon(c, &n.text, r, p.text),
             Kind::Field => self.field(c, n, r, focused),
             Kind::TextArea => self.area(c, n, r, focused),
             Kind::Checkbox | Kind::Switch => {
@@ -498,4 +504,56 @@ pub(crate) fn order(tree: &Tree) -> Vec<usize> {
         }
     }
     out
+}
+
+/// Draws the sign called `name` in `r`, in lines on a grid of sixteen. A name that is
+/// not known is a file.
+fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
+    let side = r.w.min(r.h);
+    let at = |&(x, y): &(i32, i32)| (r.x * FP + x * side * FP / 16, r.y * FP + y * side * FP / 16);
+    let strokes: &[&[(i32, i32)]] = match name {
+        "mappe" => &[&[(2, 4), (6, 4), (8, 6), (14, 6), (14, 13), (2, 13), (2, 4)]],
+        "bilde" => &[
+            &[(2, 3), (14, 3), (14, 13), (2, 13), (2, 3)],
+            &[(3, 12), (7, 8), (9, 10), (11, 7), (13, 10)],
+        ],
+        "tekst" => &[
+            &[(3, 2), (13, 2), (13, 14), (3, 14), (3, 2)],
+            &[(6, 6), (10, 6)],
+            &[(6, 9), (10, 9)],
+        ],
+        "hjem" => &[
+            &[(2, 8), (8, 2), (14, 8)],
+            &[(4, 7), (4, 14), (12, 14), (12, 7)],
+        ],
+        "terminal" => &[
+            &[(2, 3), (14, 3), (14, 13), (2, 13), (2, 3)],
+            &[(4, 6), (6, 8), (4, 10)],
+            &[(8, 11), (11, 11)],
+        ],
+        "innstillinger" => &[
+            &[(2, 5), (14, 5)],
+            &[(6, 3), (6, 7)],
+            &[(2, 11), (14, 11)],
+            &[(10, 9), (10, 13)],
+        ],
+        "søk" => &[
+            &[(4, 3), (9, 3), (11, 5), (11, 9), (9, 11), (4, 11)],
+            &[(4, 11), (2, 9), (2, 5), (4, 3)],
+            &[(10, 10), (14, 14)],
+        ],
+        _ => &[
+            &[(3, 2), (10, 2), (13, 5), (13, 14), (3, 14), (3, 2)],
+            &[(10, 2), (10, 5), (13, 5)],
+        ],
+    };
+    let wide = side * FP / 11;
+    for line in strokes {
+        let mut points = [(0, 0); 8];
+        let n = line.len().min(points.len());
+        for (to, from) in points.iter_mut().zip(*line) {
+            *to = at(from);
+        }
+        c.stroke(&points[..n], wide, ink, 230);
+    }
 }

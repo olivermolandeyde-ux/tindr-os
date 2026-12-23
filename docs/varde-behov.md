@@ -130,7 +130,8 @@ Spurt Varde-økta 2026-12-23.
 - En tredje knappevariant, så operatorer kan skilles fra C og Slett.
 - Et lite ikon i en rad (`Ikon(.mappe)`, `Ikon(.fil)`) til filbehandleren.
 
-Meldt Varde-økta 2026-12-23. Markering fra appen (punkt 11) lages nå på `v10`.
+Meldt Varde-økta 2026-12-23. Alle tre og markeringen (punkt 11) finnes nå på `v10` (6860a73).
+Verten har stil `stor`, `tonet` og `Ikon`; markeringen bygges med Editor.
 
 ## Rekkefølge
 

@@ -349,16 +349,18 @@ app Filer {
                         }
                         for post in poster {
                             Rekke(avstand: .s, fordeling: .mellomrom) {
+                                if post.erMappe {
+                                    Ikon("mappe").etikett("mappe")
+                                } else {
+                                    Ikon("fil")
+                                }
                                 if post.navn == valgt {
                                     Knapp(post.navn) { await velg(post) }.stil(.uthevet)
                                 } else {
                                     Knapp(post.navn) { await velg(post) }.stil(.dempet)
                                 }
-                                // Beside a file there is room for the names, and for
-                                // which of them are folders.
-                                if post.erMappe {
-                                    Tekst("mappe").stil(.dempet)
-                                } else if !viser {
+                                // Beside a file there is room for the names only.
+                                if !post.erMappe && !viser {
                                     Tekst(størrelseSomTekst(post.størrelse)).stil(.dempet)
                                 }
                             }

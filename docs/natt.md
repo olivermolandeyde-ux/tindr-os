@@ -58,3 +58,6 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - Vurdering fjorten: sikkerhet 5 (godkjent), tester 4. Ny prøve for at en app dør fant en
   ekte feil: lukkede apper ble liggende i minnet. Rettet. Ctrl+Shift+Escape tvinger en app
   til å avslutte.
+- Hele QEMU-suiten etter kjernerettingen: x86 117 av 117, ARM 120 av 120.
+- Varde fikk stor tekst, en tredje knappevariant og ikoner. Kalkulatoren har nå stort svar
+  og egne farger på regnetegnene, og Filer har mappe- og filikoner.

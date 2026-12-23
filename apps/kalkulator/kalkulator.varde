@@ -315,34 +315,41 @@ app Kalkulator {
                 // An answer is shown whole, smaller when it is long: its first digits
                 // matter the most. A sum being written shows its end.
                 if svar.erTom {
-                    Tekst(endenAv(vist(), 20)).stil(.uthevet)
-                } else if svar.antall > 20 {
-                    Tekst(svar)
-                } else {
+                    let skrevet = endenAv(vist(), 20)
+                    if skrevet.antall <= 10 {
+                        Tekst(skrevet).stil(.stor)
+                    } else {
+                        Tekst(skrevet).stil(.uthevet)
+                    }
+                } else if svar.antall <= 10 {
+                    Tekst(svar).stil(.stor)
+                } else if svar.antall <= 20 {
                     Tekst(svar).stil(.uthevet)
+                } else {
+                    Tekst(svar)
                 }
             }
             Rutenett(kolonner: 4, avstand: .s) {
-                Knapp("C") { tøm() }.snarvei("\u{1b}")
-                Knapp("(") { skrivInn("(") }.snarvei("(")
-                Knapp(")") { skrivInn(")") }.snarvei(")")
-                Knapp("Slett") { slett() }.snarvei("\u{8}")
+                Knapp("C") { tøm() }.stil(.dempet).snarvei("\u{1b}")
+                Knapp("(") { skrivInn("(") }.stil(.dempet).snarvei("(")
+                Knapp(")") { skrivInn(")") }.stil(.dempet).snarvei(")")
+                Knapp("Slett") { slett() }.stil(.dempet).snarvei("\u{8}")
                 Knapp("7") { skrivInn("7") }.snarvei("7")
                 Knapp("8") { skrivInn("8") }.snarvei("8")
                 Knapp("9") { skrivInn("9") }.snarvei("9")
-                Knapp("/") { skrivInn("/") }.snarvei("/")
+                Knapp("/") { skrivInn("/") }.stil(.tonet).snarvei("/")
                 Knapp("4") { skrivInn("4") }.snarvei("4")
                 Knapp("5") { skrivInn("5") }.snarvei("5")
                 Knapp("6") { skrivInn("6") }.snarvei("6")
-                Knapp("×") { skrivInn("*") }.snarvei("*")
+                Knapp("×") { skrivInn("*") }.stil(.tonet).snarvei("*")
                 Knapp("1") { skrivInn("1") }.snarvei("1")
                 Knapp("2") { skrivInn("2") }.snarvei("2")
                 Knapp("3") { skrivInn("3") }.snarvei("3")
-                Knapp("-") { skrivInn("-") }.snarvei("-")
+                Knapp("-") { skrivInn("-") }.stil(.tonet).snarvei("-")
                 Knapp("0") { skrivInn("0") }.snarvei("0")
                 Knapp(",") { skrivInn(",") }.snarvei(",")
                 Knapp("%") { skrivInn("%") }.snarvei("%")
-                Knapp("+") { skrivInn("+") }.snarvei("+")
+                Knapp("+") { skrivInn("+") }.stil(.tonet).snarvei("+")
             }
             Knapp("=") { visSvar() }.snarvei("\n").stil(.uthevet)
         }
