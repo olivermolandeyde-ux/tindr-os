@@ -209,6 +209,9 @@ fn utenSiste(tekst: String) -> String {
     return String.fraBytes(biter) ?? ""
 }
 
+/// The longest a sum can be, in signs: far more than a long receipt.
+const LENGST = 200
+
 app Kalkulator {
     @tilstand var uttrykk = ""
     /// The answer that shows; empty while the sum is being written.
@@ -218,6 +221,9 @@ app Kalkulator {
     /// Whether the sum starts from an earlier answer, and which one.
     @tilstand var fra = false
     @tilstand var start = Brøk(teller: 0, nevner: 1)
+
+    /// A key was pressed that there was no room for.
+    @tilstand var fullt = false
 
     /// The large line: the answer when there is one, else the sum being written.
     fn vist() -> String {
@@ -281,7 +287,9 @@ app Kalkulator {
             // The operator after an answer was rubbed out: a new sum, not a longer number.
             fra = false
         }
-        if uttrykk.antall < 32 { uttrykk += tegn }
+        // Nothing is dropped without saying so.
+        fullt = uttrykk.antall >= LENGST
+        if !fullt { uttrykk += tegn }
     }
 
     /// The one key for both parentheses: it closes what is open when there is a number
@@ -328,12 +336,14 @@ app Kalkulator {
     }
 
     fn tøm() {
+        fullt = false
         uttrykk = ""
         svar = ""
         fra = false
     }
 
     fn slett() {
+        fullt = false
         svar = ""
         if uttrykk.erTom {
             fra = false
@@ -346,7 +356,9 @@ app Kalkulator {
         Kolonne(avstand: .m, justering: .strekk) {
             Rekke(fordeling: .slutt) {
                 // The sum an answer came from; empty while it is being written.
-                if svar.erTom {
+                if svar.erTom && fullt {
+                    Tekst("Regnestykket er fullt").stil(.dempet)
+                } else if svar.erTom {
                     Tekst(" ")
                 } else {
                     Tekst(endenAv(linje(), 30)).stil(.dempet)

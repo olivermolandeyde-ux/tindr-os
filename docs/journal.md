@@ -2291,3 +2291,9 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
 - Rettet: søket hang igjen og virket ikke i «Nylige»; egne feiltekster for navn; hele
   raden velger; de usynlige parentestastene tar ikke tastaturet; åpne parenteser lukkes,
   og `2(3)` ganger. Prøver for de tolv plantede feilene.
+
+## 2026-12-23 Appene, vurdering tjue
+- 4265739: utseende og bruk 4, tester 4.
+- Rettet: kalkulatoren kastet tegn stille etter 32 (nå 200, og den sier fra); «‹» i
+  «Nylige» går tilbake til mappa; søket skjuler ikke det nettopp lagde. Prøver for hver
+  og for de plantede feilene som overlevde.

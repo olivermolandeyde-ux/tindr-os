@@ -379,6 +379,15 @@ app Filer {
     }
 
     async fn tilbake() {
+        // The recent files are looked at from a folder: back is to that folder.
+        if viserNylige {
+            viserNylige = false
+            glem()
+            søk = ""
+            melding = ""
+            await les()
+            return
+        }
         if bak.erTom { return }
         fram.leggTil(sti.sammen("/"))
         let til = bak[bak.antall - 1]
@@ -450,6 +459,7 @@ app Filer {
             try await mappe().nyMappe(navn)
             melding = "Lagde mappa \(navn)"
             navn = ""
+            søk = ""
             glem()
             await les()
         } catch .ikkeTillatt {
@@ -480,6 +490,7 @@ app Filer {
             let _ = try await mappe().opprett(navn)
             melding = "Lagde fila \(navn)"
             navn = ""
+            søk = ""
             glem()
             await les()
         } catch {
@@ -504,6 +515,7 @@ app Filer {
         do {
             try await mappe().endreNavn(valgt, til: navn)
             melding = "\(valgt) heter nå \(navn)"
+            søk = ""
             glem()
             await les()
         } catch .ikkeTillatt {
@@ -637,7 +649,7 @@ app Filer {
                 }.maksBredde(170)
                 Kolonne(avstand: .s, justering: .strekk) {
                     Rekke(avstand: .s) {
-                        if bak.erTom {
+                        if bak.erTom && !viserNylige {
                             Knapp("‹") {}.stil(.dempet).etikett("Tilbake, ikke tilgjengelig")
                         } else {
                             Knapp("‹") { await tilbake() }.snarvei("\u{8}")

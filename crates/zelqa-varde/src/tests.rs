@@ -2169,8 +2169,11 @@ fn the_calculator_at_its_edges() {
         // Nothing goes on from no answer.
         ("1/0=+2=", "Går ikke"),
         ("-0,0000001=", "ca. 0"),
-        // What there is no room for is not taken.
-        ("1*1*1*1*1*1*1*1*1*1*1*1*1*1*1*1*7=", "Går ikke"),
+        // Rubbing out and clearing take the earlier answer with them.
+        ("1+1=+c", "0"),
+        ("1+1=+<<", "0"),
+        // Finer than can be kept.
+        ("1/1000000/10000000=", "Går ikke"),
     ] {
         assert_eq!(sum(keys), answer, "{keys}");
     }
@@ -2179,4 +2182,158 @@ fn the_calculator_at_its_edges() {
         b.click(name);
     }
     assert_eq!(lines(&b), ("(50%)".into(), "0,5".into()));
+}
+
+#[test]
+fn a_sum_too_long_to_take_says_so() {
+    let mut b = Bench::open(KALKULATOR, 700, 1);
+    for c in "12+34+56+78+90+12+34+56+78+90+12345=".chars() {
+        b.key(Key::Char(c));
+    }
+    assert_eq!(lines(&b).1, "12885");
+    b.key(Key::Char('c'));
+    for _ in 0..100 {
+        b.key(Key::Char('1'));
+        b.key(Key::Char('+'));
+    }
+    assert!(!b.texts().iter().any(|t| t == "Regnestykket er fullt"));
+    b.key(Key::Char('1'));
+    b.shows("Regnestykket er fullt");
+    b.key(Key::Backspace);
+    assert!(!b.texts().iter().any(|t| t == "Regnestykket er fullt"));
+}
+
+fn search_for(b: &mut Bench, what: &str) {
+    let search = b.nodes().iter().position(|n| n.hint == "Søk").unwrap();
+    let at = b.centre(search);
+    b.click_at(at);
+    b.ctrl('a');
+    b.write(what);
+    settle(b);
+}
+
+fn search_text(b: &Bench) -> String {
+    let search = b.nodes().iter().find(|n| n.hint == "Søk").unwrap();
+    search.text.clone()
+}
+
+#[test]
+fn back_from_the_recent_files_is_the_folder_one_was_in() {
+    let mut b = filer();
+    settle(&mut b);
+    // Also right after the start, with nowhere else to go back to.
+    b.click("Nylige");
+    settle(&mut b);
+    b.click("‹");
+    settle(&mut b);
+    assert!(names(&b).contains(&"notat.txt".into()));
+    enter(&mut b, "bilder");
+    b.click("Nylige");
+    settle(&mut b);
+    b.click("‹");
+    settle(&mut b);
+    b.shows("Hjem › bilder");
+}
+
+#[test]
+fn what_was_just_made_or_named_is_not_hidden_by_a_search() {
+    for (press, name) in [
+        ("Ny fil", "brev"),
+        ("Ny mappe", "brev"),
+        ("Gi nytt navn", "brev"),
+    ] {
+        let mut b = filer();
+        settle(&mut b);
+        search_for(&mut b, "notat");
+        b.click("notat.txt");
+        settle(&mut b);
+        name_it(&mut b, name);
+        b.click(press);
+        settle(&mut b);
+        assert!(names(&b).contains(&name.into()), "{press}: {:?}", names(&b));
+        assert_eq!(search_text(&b), "", "{press}");
+    }
+}
+
+#[test]
+fn the_recent_files_are_searched_without_minding_capitals() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    search_for(&mut b, "aa");
+    b.click("Nylige");
+    settle(&mut b);
+    assert_eq!(search_text(&b), "");
+    search_for(&mut b, "NOTAT");
+    b.shows("1 element");
+    assert!(buttons(&b).contains(&"notat.txt".into()));
+}
+
+#[test]
+fn names_are_in_order_whatever_their_capitals() {
+    let mut b = filer();
+    b.machine.clone().write("/home/Zulu", b"x").unwrap();
+    b.machine.clone().write("/home/Bravo", b"x").unwrap();
+    enter_from_side(&mut b, "Hjem");
+    assert_eq!(
+        names(&b),
+        ["bilder", "aa.txt", "Bravo", "notat.txt", "Zulu"]
+    );
+}
+
+#[test]
+fn a_taken_name_and_a_full_folder_are_told_apart_from_a_full_disk() {
+    let mut b = filer();
+    b.machine.clone().write("/home/bilder/inni", b"x").unwrap();
+    settle(&mut b);
+    name_it(&mut b, "bilder");
+    b.click("Ny mappe");
+    settle(&mut b);
+    b.shows("Navnet er tatt");
+    b.click("bilder");
+    settle(&mut b);
+    b.click("Slett");
+    b.click("Slett for godt");
+    settle(&mut b);
+    b.shows("Mappa er ikke tom");
+    assert!(!buttons(&b).contains(&"Slett for godt".into()));
+}
+
+#[test]
+fn after_a_save_that_failed_the_next_one_is_tried_as_before() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.machine.0.borrow_mut().full = true;
+    b.write("ab");
+    catch_up(&mut b);
+    b.shows("Ikke lagret. Disken kan være full.");
+    b.machine.0.borrow_mut().full = false;
+    b.write("c");
+    catch_up(&mut b);
+    b.shows("Lagret");
+    assert_eq!(
+        kept(&b, "/home/aa.txt"),
+        b.nodes()[b.first(Kind::TextArea)].text
+    );
+}
+
+#[test]
+fn a_folder_that_took_a_recent_files_name_is_not_offered_as_a_file() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    {
+        let mut disk = b.machine.0.borrow_mut();
+        disk.files.remove("/home/aa.txt");
+        disk.folders.push("/home/aa.txt".into());
+    }
+    b.click("Nylige");
+    settle(&mut b);
+    b.shows("Ingen filer er åpnet ennå");
 }
