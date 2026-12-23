@@ -114,9 +114,7 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 
 | Component | Origin | Use |
 |---|---|---|
-| `assets/wallpaper/zelqa-gull.jpg` | Supplied by the owner (Oliver) on 2026-12-22 to be ZELQA's wallpaper; re-encoded as baseline JPEG | shipped in the desktop |
-| `assets/wallpaper/zelqa-titan.jpg`, `zelqa-honning.jpg`, `zelqa-fjell.jpg` | Supplied by the owner (Oliver) on 2026-12-22 in `ZELQA_Visual_Assets_Update.zip`; scaled to 1920x1080 and re-encoded as baseline JPEG | selectable in Settings |
-| `assets/wallpaper/zelqa-krom.jpg` | Supplied by the owner (Oliver) on 2026-12-22 as an image in chat; scaled to 1920x1080 and re-encoded as baseline JPEG | selectable in Settings |
+| `assets/wallpaper/zelqa-gull.jpg`, `zelqa-titan.jpg`, `zelqa-honning.jpg`, `zelqa-fjell.jpg`, `zelqa-krom.jpg` | Supplied by the owner (Oliver) on 2026-12-23 as images in chat, 2000x1250; put in place by `assets/wallpaper/build.py` | the desktop background; selectable in Settings |
 | `assets/wallpaper/zelqa-thumbs-112x70.rgb` | Made from the five wallpapers above: centre crop to 8:5, scaled to 112x70 (Lanczos), raw RGB, in the order of `look::WALLPAPERS` | small pictures in Settings |
 | `assets/png/zelqa-side-fjord.png`, `zelqa-side-fjell.png` | Made from the owner's wallpapers `zelqa-fjell.jpg` and `zelqa-gull.jpg`: centre crop to 8:5, 640x400, 128 colours | pictures on the built-in web pages |
 | `assets/brand/zelqa-mark-original.png`, `zelqa-mark-512.alpha` | ZELQA's logo, supplied by the owner (Oliver) on 2026-12-22; the `.alpha` file is its shape with the black background removed | boot screen, panic screen and top bar |
