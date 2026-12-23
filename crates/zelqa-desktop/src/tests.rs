@@ -1711,7 +1711,13 @@ fn clicking_the_background_row_changes_the_wallpaper_and_the_session_keeps_it() 
     let before = d.frame_digest();
 
     assert!(d.handle_pointer(x, y));
-    assert_eq!(d.wallpaper(), 1, "one click picks the next wallpaper");
+    assert_eq!(
+        d.wallpaper(),
+        0,
+        "a click beside the pictures changes nothing"
+    );
+    assert!(d.handle(Key::Enter));
+    assert_eq!(d.wallpaper(), 1, "the key picks the next wallpaper");
     assert_eq!(d.workspace().active, Some(id));
     assert_ne!(d.frame_digest(), before, "the screen shows the new one");
     let line = d.a11y().last().cloned().unwrap_or_default();
@@ -1812,6 +1818,103 @@ fn clicking_a_picture_in_settings_picks_that_wallpaper() {
     }
     assert!(d.undo());
     assert_eq!(d.wallpaper(), 0);
+}
+
+#[test]
+fn the_keys_go_through_every_wallpaper_and_each_is_kept() {
+    let count = look::WALLPAPERS.len();
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Settings);
+    while d.settings_index != Row::Wallpaper as usize {
+        assert!(d.handle(Key::Down));
+    }
+    for step in 1..=count {
+        assert!(d.handle(Key::Enter));
+        assert_eq!(d.wallpaper(), step % count);
+    }
+    assert!(d.handle(Key::Left));
+    assert_eq!(d.wallpaper(), count - 1);
+    assert!(d.handle(Key::Left));
+    assert!(d.handle(Key::Right));
+    assert_eq!(d.wallpaper(), count - 1);
+    let restored = Desktop::restore_from_text(&d.to_session_text()).expect("session");
+    assert_eq!(restored.wallpaper(), count - 1);
+    // Undo goes back through the last ones, which are beyond the first six.
+    assert!(d.undo());
+    assert_eq!(d.wallpaper(), count - 2);
+    assert!(d.undo());
+    assert_eq!(d.wallpaper(), count - 1);
+}
+
+#[test]
+fn every_picture_in_the_control_center_picks_its_own_wallpaper() {
+    let mut d = Desktop::new();
+    d.toggle_control();
+    let first = control::ITEMS - 4 - look::WALLPAPERS.len();
+    for choice in (0..look::WALLPAPERS.len()).rev() {
+        let (x, y) = d.control_item_center(first + choice).unwrap();
+        assert!(d.handle_pointer(x, y));
+        assert_eq!(d.wallpaper(), choice);
+    }
+}
+
+/// Each picture in both pickers is of the wallpaper a click on it chooses.
+#[test]
+fn both_pickers_draw_the_wallpaper_each_place_stands_for() {
+    use look::{THUMB_H, THUMB_W, thumb_pixel};
+    let count = look::WALLPAPERS.len();
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    open_via_dock(&mut d, AppId::Settings);
+    let settings: Vec<(i32, i32)> = (0..count)
+        .map(|i| d.wallpaper_thumb_center(i).unwrap())
+        .collect();
+    let mut open = Desktop::new();
+    open.set_viewport(1280, 800);
+    open.toggle_control();
+    let first = control::ITEMS - 4 - count;
+    let control: Vec<(i32, i32)> = (0..count)
+        .map(|i| open.control_item_center(first + i).unwrap())
+        .collect();
+    for (desktop, places) in [(&d, settings), (&open, control)] {
+        let mut px = vec![0u32; 1280 * 800];
+        let mut c = Canvas::new(&mut px, 1280, 800).unwrap();
+        desktop.render(&mut c);
+        // A small square at the middle of each place, against the middle of every picture.
+        for (place, &(x, y)) in places.iter().enumerate() {
+            let apart = |choice: usize| -> u32 {
+                let mut sum = 0;
+                for dy in -8..8 {
+                    for dx in -12..12 {
+                        let a = c.get(x + dx, y + dy).unwrap();
+                        let tx = (THUMB_W as i32 / 2 + dx * 2) as usize;
+                        let ty = (THUMB_H as i32 / 2 + dy * 2) as usize;
+                        let b = thumb_pixel(choice, tx, ty);
+                        sum += u32::from(b.g.abs_diff((a >> 8) as u8));
+                    }
+                }
+                sum
+            };
+            let best = (0..count).min_by_key(|&i| apart(i)).unwrap();
+            assert_eq!(best, place);
+        }
+    }
+}
+
+/// A window too narrow or too low for the pictures names the chosen one in a row like
+/// the others, and a click on it steps to the next.
+#[test]
+fn a_small_settings_window_names_the_wallpaper() {
+    let k = 1;
+    for (w, h) in [(268, 562), (354, 594), (461, 594), (700, 280)] {
+        let content = Rect::new(0, 0, w, h);
+        assert!(!settings::shows_pictures(content, k), "{w}x{h}");
+        let row = settings_row_rect(content, Row::Wallpaper as usize, k);
+        let other = settings_row_rect(content, Row::DarkTheme as usize, k);
+        assert_eq!(row.h, other.h, "{w}x{h}");
+        assert!(settings::thumb_at(content, row.x + row.w - 30, row.y + row.h / 2, k).is_none());
+    }
+    assert!(settings::shows_pictures(Rect::new(0, 0, 462, 320), k));
 }
 
 /// The small pictures show the wallpapers they stand for, in the same order.

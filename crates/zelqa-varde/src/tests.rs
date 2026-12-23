@@ -1615,6 +1615,72 @@ fn pictures_shown(b: &Bench) -> Vec<(String, Rect)> {
         .collect()
 }
 
+/// The places on the owner's sheet, in its order.
+const SLOTS: [&str; 11] = [
+    "fil-mappe",
+    "fil-tekst",
+    "fil-bilde",
+    "fil-musikk",
+    "fil-video",
+    "fil-zip",
+    "fil-app",
+    "fil-mappe-ned",
+    "fil-mappe-apper",
+    "fil-mappe-bilder",
+    "fil-mappe-foto",
+];
+
+/// Asserts that what is drawn beside each name is the picture of that name on the
+/// sheet, and no other.
+fn drawn_from_its_own_place(b: &mut Bench) {
+    const SHEET: &[u8] = include_bytes!("../../../assets/icons/zelqa-files.rgba");
+    let shown = pictures_shown(b);
+    let p = Appearance::Dark.palette();
+    let mut px = vec![0u32; (W * b.h) as usize];
+    let mut c = Canvas::new(&mut px, W as u32, b.h as u32).expect("a canvas");
+    c.fill(p.surface);
+    b.app.draw(&mut c, p);
+    for (name, r) in shown {
+        let (side, x, y) = (26, r.x - 3, r.y - 3);
+        let ground = c.get(x - 2, r.y + r.h / 2).unwrap();
+        let apart: Vec<u64> = (0..SLOTS.len())
+            .map(|slot| {
+                let mut own = vec![ground; (side * side) as usize];
+                let mut canvas = Canvas::new(&mut own, side as u32, side as u32).expect("square");
+                let data = &SHEET[slot * 64 * 4..];
+                zelqa_gfx::sprite(&mut canvas, data, 11 * 64 * 4, 64, (0, 0, side));
+                let places = (0..side).flat_map(|dy| (0..side).map(move |dx| (dx, dy)));
+                places
+                    .map(|(dx, dy)| {
+                        let a = canvas.get(dx, dy).unwrap();
+                        let b = c.get(x + dx, y + dy).unwrap();
+                        u64::from(((a >> 8) & 255).abs_diff((b >> 8) & 255))
+                    })
+                    .sum()
+            })
+            .collect();
+        let best = (0..SLOTS.len()).min_by_key(|&i| apart[i]).unwrap();
+        assert_eq!(SLOTS[best], name, "{apart:?}");
+    }
+}
+
+fn names_of_pictures(b: &Bench) -> Vec<String> {
+    pictures_shown(b).into_iter().map(|(n, _)| n).collect()
+}
+
+/// A tall window on `machine`, with room for a long list.
+fn tall_filer(machine: Machine) -> Bench {
+    let mut b = filer();
+    let mut app = App::load(FILER, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(860, 900, 1);
+    app.start();
+    b.app = app;
+    b.machine = machine;
+    b.h = 920;
+    settle(&mut b);
+    b
+}
+
 #[test]
 fn every_kind_of_file_has_a_picture_of_its_own() {
     let machine = Machine::default();
@@ -1622,24 +1688,31 @@ fn every_kind_of_file_has_a_picture_of_its_own() {
         let mut m = machine.clone();
         m.make_folder("/home").unwrap();
         m.write("/home/.oppsett", b"").unwrap();
-        // A folder that only has the name of one of the home folders.
+        // Folders that only have the names of the home folders.
         m.make_folder("/home/a").unwrap();
-        m.make_folder("/home/a/Bilder").unwrap();
-        for name in ["b.JPEG", "c.mp3", "d.mp4", "e.zip", "f.zel", "g.txt"] {
+        for name in ["Apper", "Bilder", "Foto", "Nedlastinger"] {
+            m.make_folder(&format!("/home/a/{name}")).unwrap();
+        }
+        for name in [
+            "b.JPEG",
+            "c.mp3",
+            "d.mp4",
+            "e.zip",
+            "f.zel",
+            "g.txt",
+            "h.png",
+            "i.jpg",
+            "j.wav",
+            "k.md",
+            "l",
+            "m.zel.zip",
+        ] {
             m.write(&format!("/home/{name}"), b"x").unwrap();
         }
     }
-    let mut b = filer();
-    let mut app = App::load(FILER, "/home", Box::new(machine.clone())).expect("loads");
-    app.resize(860, 560, 1);
-    app.start();
-    b.app = app;
-    b.machine = machine;
-    settle(&mut b);
-    let shown = pictures_shown(&b);
-    let names: Vec<&str> = shown.iter().map(|(n, _)| n.as_str()).collect();
+    let mut b = tall_filer(machine);
     assert_eq!(
-        names,
+        names_of_pictures(&b),
         [
             "fil-mappe",
             "fil-bilde",
@@ -1648,49 +1721,46 @@ fn every_kind_of_file_has_a_picture_of_its_own() {
             "fil-zip",
             "fil-app",
             "fil-tekst",
+            "fil-bilde",
+            "fil-bilde",
+            "fil-musikk",
+            "fil-tekst",
+            "fil-tekst",
+            "fil-zip",
         ]
     );
-    // Each is drawn, at the size a list line has room for, and no two alike.
-    let p = Appearance::Dark.palette();
-    let mut px = vec![0u32; (W * b.h) as usize];
-    let mut c = Canvas::new(&mut px, W as u32, b.h as u32).expect("a canvas");
-    c.fill(p.surface);
-    b.app.draw(&mut c, p);
-    let cuts: Vec<Vec<u32>> = shown
-        .iter()
-        .map(|(_, r)| {
-            let all = (r.y - 3..r.y + r.h + 3)
-                .flat_map(|y| (r.x - 3..r.x + r.w + 3).map(move |x| (x, y)));
-            // What is amber or dark slate, so that the ground of a line does not count.
-            all.map(|(x, y)| {
-                let v = c.get(x, y).unwrap();
-                u32::from((v >> 16) & 255 > 150 && v & 255 < 110)
-            })
-            .collect()
-        })
-        .collect();
-    for (i, one) in cuts.iter().enumerate() {
-        assert!(one.iter().sum::<u32>() > 150, "{}", names[i]);
-        for (j, other) in cuts.iter().enumerate().skip(i + 1) {
-            let apart = one.iter().zip(other).filter(|(a, b)| a != b).count();
-            assert!(apart > 20, "{} is like {}: {apart}", names[i], names[j]);
-        }
+    drawn_from_its_own_place(&mut b);
+    // The type beside each says the same.
+    let count = |text: &str| b.nodes().iter().filter(|n| n.text == text).count();
+    for (kind, times) in [
+        ("Mappe", 1),
+        ("Bilde", 3),
+        ("Lyd", 2),
+        ("Film", 1),
+        ("Arkiv", 2),
+        ("App", 1),
+        ("Tekst", 1),
+        ("Markdown", 1),
+        ("Fil", 1),
+    ] {
+        assert_eq!(count(kind), times, "{kind}");
     }
     // Away from home, a folder is a plain folder whatever it is called.
     b.click("a");
     b.click("a");
     settle(&mut b);
-    let names: Vec<String> = pictures_shown(&b).into_iter().map(|(n, _)| n).collect();
-    assert_eq!(names, ["fil-mappe"]);
-    // The recent files carry the same pictures.
+    assert_eq!(names_of_pictures(&b), ["fil-mappe"; 4]);
+    // The recent files carry the same pictures, the newest first.
     b.click("‹");
     settle(&mut b);
-    b.click("g.txt");
+    b.click("e.zip");
+    settle(&mut b);
+    b.click("c.mp3");
     settle(&mut b);
     b.click("Nylige");
     settle(&mut b);
-    let names: Vec<String> = pictures_shown(&b).into_iter().map(|(n, _)| n).collect();
-    assert_eq!(names, ["fil-tekst"]);
+    assert_eq!(names_of_pictures(&b), ["fil-musikk", "fil-zip"]);
+    drawn_from_its_own_place(&mut b);
 }
 
 #[test]
@@ -1787,6 +1857,7 @@ fn a_new_home_gets_its_folders_and_two_of_them_stay() {
             "fil-mappe-ned"
         ]
     );
+    drawn_from_its_own_place(&mut b);
     // The side bar has them in their own order, before any of the user's.
     let field = b.centre(b.last_field());
     b.click_at(field);

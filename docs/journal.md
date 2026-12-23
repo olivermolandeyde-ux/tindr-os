@@ -2311,3 +2311,9 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
 - Sju nye bakgrunner (tolv i alt), valgt fra to rader i Innstillinger og hurtigpanelet.
   Skrivebordet startet ikke da programmet ble 18,5 MiB; grensen er nå 24 MiB
   (`decisions.md`). Ny vurdering kjører.
+- Vurdering av bakgrunnene (første runde): utseende/bruk 4, kode 4, tester 3; filbildeprøvene 3.
+  Rettet: et smalt vindu får ikke en tom dobbel rad; et klikk ved siden av bildene bytter
+  ikke; venstre/høyre blar; navnet på valgt bakgrunn står under «Bakgrunn»; prøver for
+  begge velgerne og for hvert filbildes plass på arket. Ni plantede feil fanges nå.
+- Ikke målt: minne og oppstartstid med skrivebordsprogrammet på 18,5 MiB. `mem-bench`
+  måler skrivebordet tegnet i kjernen, ikke programmet; løftet om 150 MB er ikke bevist.

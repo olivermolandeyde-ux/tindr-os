@@ -84,16 +84,19 @@ impl Row {
 const ROW_H: i32 = 40;
 /// Space between the card of values and the card of panels.
 const CARD_GAP: i32 = 12;
-/// A wallpaper picture and the space after it.
-const THUMB: (i32, i32, i32) = (48, 30, 8);
+/// The height of a wallpaper picture and the space after it.
+const THUMB: (i32, i32) = (30, 8);
+/// The narrowest row with room for the name and a line of pictures: six of the widest
+/// and their spaces, the margin, and the name.
+const PICTURES_W: i32 = THUMBS_PER_LINE as i32 * (48 + 8) - 8 + 14 + 120;
 /// Pictures on each of the two lines of the background row, which is two rows high.
 pub(crate) const THUMBS_PER_LINE: usize = 6;
 const _: () = assert!(look::WALLPAPERS.len() == 2 * THUMBS_PER_LINE);
 
-/// Whether the window is high enough for two lines of pictures. If not, the background
-/// row is like the others and says the name of the picture.
+/// Whether the window is high and wide enough for two lines of pictures. If not, the
+/// background row is like the others and says the name of the picture.
 fn two_lines(content: Rect, k: i32) -> bool {
-    content.h >= ((ROWS.len() as i32 + 1) * 28 + CARD_GAP) * k
+    content.h >= ((ROWS.len() as i32 + 1) * 28 + CARD_GAP) * k && content.w >= PICTURES_W * k
 }
 
 /// Rows are a little lower when the window cannot be as tall as they would like.
@@ -122,14 +125,14 @@ pub(crate) fn settings_row_rect(content: Rect, i: usize, k: i32) -> Rect {
 /// Picture `choice` on the background row, when the window is wide enough for all.
 fn thumb_rect(content: Rect, choice: usize, k: i32) -> Option<Rect> {
     let row = settings_row_rect(content, Row::Wallpaper as usize, k);
-    let (_, high, gap) = THUMB;
+    let (high, gap) = THUMB;
     // Lower pictures when the rows are lower, keeping their shape.
     let h = high.min((row.h / k - 12) / 2);
     let (w, between) = (h * 8 / 5, 4);
     let count = THUMBS_PER_LINE as i32;
     let all = (count * (w + gap) - gap + 14) * k;
     let top = row.y + (row.h - (2 * h + between) * k) / 2;
-    (two_lines(content, k) && row.w >= all + 120 * k).then(|| {
+    two_lines(content, k).then(|| {
         let (column, line) = (choice % THUMBS_PER_LINE, choice / THUMBS_PER_LINE);
         Rect::new(
             row.x + row.w - all + column as i32 * (w + gap) * k,
@@ -142,6 +145,11 @@ fn thumb_rect(content: Rect, choice: usize, k: i32) -> Option<Rect> {
 
 /// Height the content area needs for every row.
 pub(crate) const LIST_H: i32 = (ROWS.len() as i32 + 1) * ROW_H + CARD_GAP;
+
+/// Whether the background row shows the pictures.
+pub(crate) fn shows_pictures(content: Rect, k: i32) -> bool {
+    two_lines(content, k)
+}
 
 /// The wallpaper whose picture is at (`x`, `y`).
 pub(crate) fn thumb_at(content: Rect, x: i32, y: i32, k: i32) -> Option<usize> {
@@ -216,6 +224,8 @@ impl Desktop {
             let right = row.x + row.w - 14 * k;
             match which {
                 Row::Wallpaper if thumb_rect(r, 0, k).is_some() => {
+                    let chosen = look::WALLPAPERS[self.wallpaper].0;
+                    draw_text(c, chosen, at, mid + 21 * k, caption, p.text_muted);
                     for choice in 0..look::WALLPAPERS.len() {
                         let Some(at) = thumb_rect(r, choice, k) else {
                             continue;

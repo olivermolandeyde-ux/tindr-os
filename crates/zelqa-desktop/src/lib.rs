@@ -2088,6 +2088,12 @@ impl Desktop {
                     self.change_setting(ROWS[self.settings_index]);
                     true
                 }
+                Key::Left | Key::Right if ROWS[self.settings_index] == Row::Wallpaper => {
+                    let count = look::WALLPAPERS.len();
+                    let step = if key == Key::Right { 1 } else { count - 1 };
+                    self.wallpaper = (self.wallpaper + step) % count;
+                    true
+                }
                 _ => false,
             },
             AppId::Browser => self.browser_key(key),
@@ -2964,6 +2970,10 @@ impl Desktop {
                 self.settings_index = row;
                 if let Some(choice) = settings::thumb_at(content, x, y, k) {
                     self.pick_wallpaper(choice);
+                    return true;
+                }
+                // Where the pictures are shown, a click beside them only chooses the row.
+                if ROWS[row] == Row::Wallpaper && settings::shows_pictures(content, k) {
                     return true;
                 }
                 self.change_setting_undoable(ROWS[row]);
