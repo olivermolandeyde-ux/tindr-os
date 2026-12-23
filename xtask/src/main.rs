@@ -2184,7 +2184,10 @@ fn launch_for(
         extra_args.push("-rtc".to_string());
         extra_args.push("base=2026-11-15T00:12:30".to_string());
     }
-    if t.name == "desktop-input" || t.name == "desktop-tablet" {
+    if matches!(
+        t.name,
+        "desktop-input" | "desktop-tablet" | "display-restart"
+    ) {
         // Full speed, as VirtualBox's devices are; QEMU's run at high speed.
         let [keyboard, pointer] = if t.name == "desktop-tablet" {
             [

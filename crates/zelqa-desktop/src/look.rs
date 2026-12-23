@@ -37,7 +37,11 @@ pub fn shadow(
     };
     for y in -reach..r.h + reach {
         let row = r.y + drop + y;
-        let covered = if row >= r.y && row < r.y + r.h {
+        // Nothing under the shape itself: glass there would show it as stripes.
+        let own = row - r.y;
+        let covered = if own >= radius && own < r.h - radius {
+            0..r.w
+        } else if own >= 0 && own < r.h {
             radius..r.w - radius
         } else {
             0..0
@@ -55,7 +59,10 @@ pub fn shadow(
             let t = (4 * reach - d).clamp(0, 4 * span) * 256 / (4 * span);
             // Smoothstep: no edge where it starts or ends.
             let fade = t * t * (768 - 2 * t) / (256 * 256);
-            let a = (i32::from(alpha) * fade * 3 / (256 * 4)).clamp(0, 255);
+            let mut a = (i32::from(alpha) * fade * 3 / (256 * 4)).clamp(0, 255);
+            if own >= 0 && own < r.h && x >= 0 && x < r.w {
+                a = a * i32::from(255 - round_cover(r.w, r.h, radius, x, own)) / 255;
+            }
             if a > 0 {
                 c.blend(at, row, p.shadow, a as u8);
             }
@@ -445,6 +452,10 @@ fn round_cover(w: i32, h: i32, radius: i32, x: i32, y: i32) -> u8 {
     (radius * 256 + 128 - d).clamp(0, 255) as u8
 }
 
+/// What is written on bright and on dark metal.
+const INK_DARK: Color = hex(0x000f_151b);
+const INK_LIGHT: Color = hex(0x00ee_f3f7);
+
 /// Polished chrome in stripes from top to bottom: position in thousandths and grey-blue.
 const SATIN: [(i32, u32); 5] = [
     (0, 0x00fb_fdfe),
@@ -462,10 +473,28 @@ const TITANIUM: [(i32, u32); 5] = [
     (1000, 0x0039_424b),
 ];
 
-/// A metal button face: bright chrome when `lit`, dark titanium when not.
-pub(crate) fn metal(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, lit: bool, k: i32) {
-    shadow(c, p, r, radius, (3 * k, 6 * k), 90);
-    let stops = if lit { &SATIN } else { &TITANIUM };
+/// A metal button face, and the colour to draw on it. In the dark theme a face is dark
+/// titanium and turns to bright chrome when `lit`; in the light theme it is the other way
+/// round, so that what is on always stands out.
+pub(crate) fn metal(
+    c: &mut Canvas<'_>,
+    p: &Palette,
+    r: Rect,
+    radius: i32,
+    lit: bool,
+    k: i32,
+) -> Color {
+    let light_theme = p.text.g < 128;
+    let bright = lit != light_theme;
+    shadow(
+        c,
+        p,
+        r,
+        radius,
+        (3 * k, 6 * k),
+        if light_theme { 60 } else { 90 },
+    );
+    let stops = if bright { &SATIN } else { &TITANIUM };
     for y in 0..r.h {
         let t = y * 1000 / (r.h - 1).max(1);
         let i = stops.iter().rposition(|s| s.0 <= t).unwrap_or(0);
@@ -481,22 +510,23 @@ pub(crate) fn metal(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, lit: 
             );
         }
     }
-    outline(c, p, r, radius, if lit { 200 } else { 70 }, k);
+    outline(c, p, r, radius, if bright { 200 } else { 70 }, k);
+    if bright { INK_DARK } else { INK_LIGHT }
 }
 
 /// A switch: a knob of chrome in a track that lights up when it is on.
 pub(crate) fn switch(c: &mut Canvas<'_>, p: &Palette, r: Rect, on: bool, k: i32) {
-    metal(c, p, r, r.h / 2, on, k);
+    let ink = metal(c, p, r, r.h / 2, on, k);
     let side = r.h - 6 * k;
     let x = if on {
         r.x + r.w - side - 3 * k
     } else {
         r.x + 3 * k
     };
-    // The knob stands out on the bright track, and is dimmer on the dark one.
+    // The knob is dimmer when the switch is off.
     let knob = Rect::new(x, r.y + 3 * k, side, side);
     if on {
-        c.fill_round_rect(knob, side / 2, p.slot, 235);
+        c.fill_round_rect(knob, side / 2, ink, 245);
     } else {
         c.fill_round_rect(knob, side / 2, hex(0x0084_909b), 255);
     }

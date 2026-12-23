@@ -54,6 +54,15 @@ pub enum AppId {
 }
 
 impl AppId {
+    /// Height of what the app shows, at scale 1, when it cannot do with less.
+    fn content_height(self) -> i32 {
+        match self {
+            AppId::Settings => settings::LIST_H,
+            AppId::Calculator => 240,
+            _ => 120,
+        }
+    }
+
     pub const ALL: [AppId; 8] = [
         AppId::Files,
         AppId::Terminal,
@@ -400,13 +409,14 @@ pub struct Desktop {
     pub control_open: bool,
     /// The control center item the keyboard is on.
     control_focus: Option<usize>,
-    pub palette_open: bool,
-    pub palette_query: String,
-    palette_index: usize,
     search_index: zelqa_search::Index,
     pub search_open: bool,
     pub search_query: String,
     search_selected: usize,
+    /// The app the keyboard is on under an empty search field.
+    search_app: Option<usize>,
+    /// Whether the keyboard was used last: only then is its place marked.
+    keyboard: bool,
     search_last_opened: Option<String>,
     notes: NoteHistory,
     clock: u64,
@@ -454,27 +464,6 @@ pub struct Desktop {
     viewport_h: i32,
     input_events: u32,
     browser: BrowserState,
-}
-
-fn contains_ignore_case(hay: &str, needle: &str) -> bool {
-    if needle.is_empty() {
-        return true;
-    }
-    let h = hay.as_bytes();
-    let n = needle.as_bytes();
-    if n.len() > h.len() {
-        return false;
-    }
-    for i in 0..=h.len() - n.len() {
-        if h[i..i + n.len()]
-            .iter()
-            .zip(n)
-            .all(|(a, b)| a.eq_ignore_ascii_case(b))
-        {
-            return true;
-        }
-    }
-    false
 }
 
 fn parse_i32(s: &str) -> Option<i32> {
@@ -537,9 +526,6 @@ impl Desktop {
             next_id: 1,
             control_open: false,
             control_focus: None,
-            palette_open: false,
-            palette_query: String::new(),
-            palette_index: 0,
             search_index: {
                 let mut index = zelqa_search::Index::new();
                 for path in SEARCH_PATHS {
@@ -551,6 +537,8 @@ impl Desktop {
             search_open: false,
             search_query: String::new(),
             search_selected: 0,
+            search_app: None,
+            keyboard: false,
             search_last_opened: None,
             notes: NoteHistory::new(),
             clock: NOTES_SEED[NOTES_SEED.len() - 1].0,
@@ -629,7 +617,6 @@ impl Desktop {
     }
 
     pub fn open_app(&mut self, app: AppId) {
-        self.palette_open = false;
         self.search_open = false;
         self.timetravel_open = false;
         self.history_open = false;
@@ -777,8 +764,10 @@ impl Desktop {
     }
 
     pub fn new_workspace(&mut self) {
-        // Saved sessions hold at most `MAX_WORKSPACES` workspaces.
-        if self.workspaces.len() >= zelqa_experience::session::MAX_WORKSPACES as usize {
+        // As many as the top bar has room for.
+        let k = self.k();
+        let room = clock::clock_areas(self.viewport_w, self.viewport_h)[0].x - 150 * k;
+        if self.workspaces.len() as i32 >= (room / (44 * k)).clamp(1, SHOWN_WORKSPACES) {
             return;
         }
         let n = self.workspaces.len() + 1;
@@ -1172,27 +1161,12 @@ impl Desktop {
 
     /// Centre of the visible clipboard history row at `index`.
     pub fn clipboard_entry_center(&self, index: usize) -> Option<(i32, i32)> {
-        if index >= self.clipboard.len() {
-            return None;
-        }
-        Some(center(clipboard_entry_rect(
-            self.viewport_w,
-            self.k(),
-            index,
-        )))
+        self.clipboard_open.then(|| self.page_row_center(index))?
     }
 
     /// Centre of the clipboard overlay action button (0 paste, 1 copy, 2 clear).
     pub fn clipboard_action_center(&self, slot: usize) -> Option<(i32, i32)> {
-        if slot > 2 {
-            return None;
-        }
-        Some(center(clipboard_action_rect(
-            self.viewport_w,
-            self.k(),
-            self.clipboard.len(),
-            slot,
-        )))
+        self.clipboard_open.then(|| self.page_button_center(slot))?
     }
 
     /// Number of clipboard history entries.
@@ -1332,14 +1306,7 @@ impl Desktop {
 
     /// Centre of the visible time-travel revision row at `index`.
     pub fn timetravel_item_center(&self, index: usize) -> Option<(i32, i32)> {
-        if index >= self.notes.timeline.len() {
-            return None;
-        }
-        Some(center(timetravel_item_rect(
-            self.viewport_w,
-            self.k(),
-            index,
-        )))
+        self.timetravel_open.then(|| self.page_row_center(index))?
     }
 
     /// Path of the most recent search hit that was opened, if any.
@@ -1357,20 +1324,6 @@ impl Desktop {
 
     pub fn new_workspace_button_center(&self) -> (i32, i32) {
         center(new_workspace_button_rect(self.workspaces.len(), self.k()))
-    }
-
-    /// Centre of the visible command-palette row at `index`.
-    pub fn palette_item_center(&self, index: usize) -> Option<(i32, i32)> {
-        let matches = self.palette_matches();
-        if index >= matches.len() {
-            return None;
-        }
-        let (w, k) = (self.viewport_w, self.k());
-        let pw = 420 * k;
-        let px0 = (w - pw) / 2;
-        let py0 = 90 * k;
-        let ry = py0 + (58 + index as i32 * 34) * k;
-        Some(center(Rect::new(px0 + 10 * k, ry, pw - 20 * k, 30 * k)))
     }
 
     /// Centre of a visible window's title-bar control (0 minimize,
@@ -1406,14 +1359,6 @@ impl Desktop {
 
     pub fn dismiss_notifications(&mut self) {
         self.notifications.clear();
-    }
-
-    pub fn toggle_palette(&mut self) {
-        let open = !self.palette_open;
-        self.close_overlays();
-        self.palette_open = open;
-        self.palette_query.clear();
-        self.palette_index = 0;
     }
 
     /// Opens or closes the shared undo/redo history overlay.
@@ -1642,14 +1587,7 @@ impl Desktop {
         self.search_open = open;
         self.search_query.clear();
         self.search_selected = 0;
-    }
-
-    fn search_results(&self) -> Vec<zelqa_search::Hit<'_>> {
-        let mut out = Vec::new();
-        let _ = self
-            .search_index
-            .query(&self.search_query, SEARCH_MAX, &mut out);
-        out
+        self.search_app = None;
     }
 
     /// Opens a search hit in the app that owns it: Files for folders and root
@@ -1672,24 +1610,6 @@ impl Desktop {
         self.search_query.clear();
         self.search_selected = 0;
         self.notify("Systemsøk", &format!("Åpnet {name}"));
-    }
-
-    fn palette_matches(&self) -> Vec<AppId> {
-        AppId::ALL
-            .into_iter()
-            .filter(|a| contains_ignore_case(a.title(), &self.palette_query))
-            .collect()
-    }
-
-    fn run_palette_selected(&mut self) {
-        let matches = self.palette_matches();
-        if matches.is_empty() {
-            return;
-        }
-        let idx = self.palette_index.min(matches.len() - 1);
-        let app = matches[idx];
-        self.open_app(app);
-        self.notify("Kommandopalett", &format!("Åpnet {}", app.title()));
     }
 
     fn app_key(&mut self, app: AppId, key: Key) -> bool {
@@ -2131,19 +2051,12 @@ impl Desktop {
     }
 
     fn browser_pointer(&mut self, _id: u32, r: Rect, x: i32, y: i32, k: i32) -> bool {
-        let bar_h = 30 * k;
-        let content = Rect::new(
-            r.x + 12 * k,
-            r.y + bar_h + 10 * k,
-            r.w - 24 * k,
-            r.h - bar_h - 20 * k,
-        );
+        let content = window_content(r, k);
         if !inside(content, x, y) {
             return false;
         }
-        let tb_h = 28 * k;
-        let back = Rect::new(content.x, content.y, 54 * k, tb_h - 4 * k);
-        let fwd = Rect::new(content.x + 58 * k, content.y, 48 * k, tb_h - 4 * k);
+        let tb_h = BROWSER_BAR * k;
+        let [back, fwd] = browser_arrows(content, k);
         if inside(back, x, y) {
             let _ = self.browser_back();
             return true;
@@ -2171,54 +2084,52 @@ impl Desktop {
     }
 
     fn draw_browser(&self, c: &mut Canvas<'_>, r: Rect, k: i32, p: &Palette) {
-        let tb_h = 28 * k;
-        c.fill_rect(Rect::new(r.x, r.y, r.w, tb_h), p.surface);
-        let caption = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
-        let back = Rect::new(r.x, r.y, 54 * k, tb_h - 4 * k);
-        let fwd = Rect::new(r.x + 58 * k, r.y, 48 * k, tb_h - 4 * k);
+        let tb_h = BROWSER_BAR * k;
+        let [back, fwd] = browser_arrows(r, k);
         let can_back = self.browser.hist_pos > 0;
         let can_fwd = self.browser.hist_pos + 1 < self.browser.history.len();
-        for (rect, label, enabled) in [(back, "Tilbake", can_back), (fwd, "Frem", can_fwd)] {
-            c.fill_round_rect(
-                rect,
-                radius::SMALL as i32 * k,
-                if enabled { p.accent } else { p.surface_raised },
-                255,
-            );
-            draw_text(
-                c,
-                label,
-                rect.x + 8 * k,
-                rect.y + 16 * k,
-                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
-                if enabled { p.on_accent } else { p.text_muted },
-            );
+        for (face, icon, enabled) in [
+            (back, LineIcon::Back, can_back),
+            (fwd, LineIcon::Forward, can_fwd),
+        ] {
+            let ink = if enabled {
+                look::metal(c, p, face, face.h / 2, false, k)
+            } else {
+                c.fill_round_rect(face, face.h / 2, p.slot, 60);
+                p.text_muted
+            };
+            line_icons::draw(c, icon, face, 15 * k, ink);
         }
-        let addr = Rect::new(r.x + 112 * k, r.y, (r.w - 112 * k).max(0), tb_h - 4 * k);
-        c.fill_round_rect(addr, radius::SMALL as i32 * k, p.surface_raised, 255);
-        let url = format!(
-            "zelqa://{} · {}",
-            self.browser.page,
-            self.browser.page().title
-        );
-        draw_text(
-            c,
-            &url,
-            addr.x + 8 * k,
-            addr.y + 16 * k,
-            caption,
-            p.text_muted,
-        );
+        let x = fwd.x + fwd.w + 10 * k;
+        let addr = Rect::new(x, r.y, (r.x + r.w - x).max(0), 30 * k);
+        c.fill_round_rect(addr, 10 * k, p.background_bottom, 170);
+        let caption = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
+        let regular = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
+        let title = self.browser.page().title;
+        let url = format!("zelqa://{}", self.browser.page);
+        let y = addr.y + 20 * k;
+        draw_text(c, title, addr.x + 14 * k, y, caption, p.text);
+        let after = addr.x + 26 * k + text_w(title, caption);
+        draw_text(c, &url, after, y, regular, p.text_muted);
         let page_rect = Rect::new(r.x, r.y + tb_h, r.w, r.h - tb_h);
         if page_rect.w <= 0 || page_rect.h <= 0 {
             return;
         }
         let layout = self.browser_layout(page_rect.w, p);
+        // A page shorter than the window goes on in its own colour.
+        let background = match layout.paints.first() {
+            Some(zelqa_browser::layout::Paint::Panel {
+                rect,
+                color: Some(color),
+                ..
+            }) if rect.w >= page_rect.w => *color,
+            _ => p.surface_raised,
+        };
         zelqa_browser::render::paint_at(
             c,
             &layout,
             p,
-            p.surface_raised,
+            background,
             (page_rect.x, page_rect.y),
             zelqa_browser::layout::PxRect::new(page_rect.x, page_rect.y, page_rect.w, page_rect.h),
             zelqa_browser::pages::image,
@@ -2262,6 +2173,13 @@ impl Desktop {
     /// palette or clears a calculator entry; other keys go to the active app.
     pub fn handle(&mut self, key: Key) -> bool {
         self.input_events = self.input_events.saturating_add(1);
+        self.keyboard = true;
+        // Tab moves along a page's buttons, as the arrows do.
+        let key = match key {
+            Key::Tab if self.page_open() => Key::Right,
+            Key::Backtab if self.page_open() => Key::Left,
+            key => key,
+        };
         if key == Key::Find {
             self.toggle_search();
             return true;
@@ -2382,6 +2300,9 @@ impl Desktop {
             return true;
         }
         if self.search_open {
+            if self.finder_app_key(key) {
+                return true;
+            }
             match key {
                 Key::Escape => self.search_open = false,
                 Key::Down => {
@@ -2407,34 +2328,6 @@ impl Desktop {
                 }
                 Key::Space if !self.search_query.is_empty() && self.search_query.len() < 48 => {
                     self.search_query.push(' ');
-                }
-                _ => {}
-            }
-            return true;
-        }
-        if self.palette_open {
-            match key {
-                Key::Escape => self.palette_open = false,
-                Key::Down => {
-                    let n = self.palette_matches().len();
-                    if n > 0 {
-                        self.palette_index = (self.palette_index + 1) % n;
-                    }
-                }
-                Key::Up => {
-                    let n = self.palette_matches().len();
-                    if n > 0 {
-                        self.palette_index = (self.palette_index + n - 1) % n;
-                    }
-                }
-                Key::Enter => self.run_palette_selected(),
-                Key::Backspace => {
-                    self.palette_query.pop();
-                    self.palette_index = 0;
-                }
-                Key::Char(c) if !c.is_control() && self.palette_query.len() < 32 => {
-                    self.palette_query.push(c);
-                    self.palette_index = 0;
                 }
                 _ => {}
             }
@@ -2469,6 +2362,11 @@ impl Desktop {
                 _ => {}
             }
         }
+        // Where text is typed, the space bar types a space.
+        let key = match (app, key) {
+            (AppId::Terminal | AppId::Editor, Key::Space) => Key::Char(' '),
+            (_, key) => key,
+        };
         self.app_key(app, key)
     }
 
@@ -2476,6 +2374,7 @@ impl Desktop {
     /// Hit areas match the drawn panel, dock, window title bars and palette.
     pub fn handle_pointer(&mut self, x: i32, y: i32) -> bool {
         self.input_events = self.input_events.saturating_add(1);
+        self.keyboard = false;
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
         // The top bar's icons answer whatever panel is open.
@@ -2494,78 +2393,8 @@ impl Desktop {
         if self.page_pointer(x, y) {
             return true;
         }
-        if self.clipboard_open {
-            let shown = self.clipboard.len();
-            for i in 0..shown {
-                if inside(clipboard_entry_rect(w, k, i), x, y) {
-                    self.clipboard_selected = i;
-                    let _ = self.paste_clipboard_selected();
-                    return true;
-                }
-            }
-            for slot in 0..3 {
-                if inside(clipboard_action_rect(w, k, shown, slot), x, y) {
-                    match slot {
-                        0 => {
-                            let _ = self.paste_clipboard_selected();
-                        }
-                        1 => {
-                            let _ = self.copy_active_to_clipboard();
-                        }
-                        _ => {
-                            self.clipboard.clear_unpinned();
-                            self.clipboard_selected = self
-                                .clipboard_selected
-                                .min(self.clipboard.len().saturating_sub(1));
-                        }
-                    }
-                    return true;
-                }
-            }
-            if inside(clipboard_panel_rect(w, k, shown), x, y) {
-                return true;
-            }
-            self.clipboard_open = false;
-            return true;
-        }
-        if self.timetravel_open {
-            let shown = self.notes.timeline.len();
-            for i in 0..shown {
-                if inside(timetravel_item_rect(w, k, i), x, y) {
-                    self.timetravel_selected = i;
-                    self.restore_note_revision();
-                    return true;
-                }
-            }
-            if inside(timetravel_panel_rect(w, k, shown), x, y) {
-                return true;
-            }
-            self.timetravel_open = false;
-            return true;
-        }
         if self.search_open {
             self.finder_pointer(x, y);
-            return true;
-        }
-        if self.palette_open {
-            let pw = 420 * k;
-            let px0 = (w - pw) / 2;
-            let py0 = 90 * k;
-            let matches = self.palette_matches();
-            let ph = (86 + matches.len() as i32 * 34) * k;
-            for (i, _) in matches.iter().enumerate() {
-                let ry = py0 + (58 + i as i32 * 34) * k;
-                let item = Rect::new(px0 + 10 * k, ry, pw - 20 * k, 30 * k);
-                if inside(item, x, y) {
-                    self.palette_index = i;
-                    self.run_palette_selected();
-                    return true;
-                }
-            }
-            if inside(Rect::new(px0, py0, pw, ph), x, y) {
-                return true;
-            }
-            self.palette_open = false;
             return true;
         }
         for i in 0..self.workspaces.len() {
@@ -2695,13 +2524,12 @@ impl Desktop {
             .map(|w| w.app.slug())
             .unwrap_or("-");
         out.push(format!(
-            "desktop theme={} workspace={} of={} layout={} active={} palette={} notifications={}",
+            "desktop theme={} workspace={} of={} layout={} active={} notifications={}",
             self.theme.as_str(),
             ws.name,
             self.workspaces.len(),
             ws.layout.as_str(),
             active,
-            self.palette_open,
             self.notifications.len()
         ));
         out.push(format!(
@@ -2723,22 +2551,6 @@ impl Desktop {
             ));
         }
         self.control_a11y(&mut out);
-        if self.palette_open {
-            let matches = self.palette_matches();
-            out.push(format!(
-                "palette query=\"{}\" selected={} matches={}",
-                self.palette_query,
-                self.palette_index,
-                matches.len()
-            ));
-            for (i, a) in matches.iter().enumerate() {
-                out.push(format!(
-                    "palette-item index={i} app={} title=\"{}\"",
-                    a.slug(),
-                    a.title()
-                ));
-            }
-        }
         self.finder_a11y(&mut out);
         if self.backup_open {
             let saved = self.backup_manifest_text.is_some();
@@ -3024,6 +2836,7 @@ impl Desktop {
         self.draw_backdrop(c, k);
         // Top panel: glass with the chrome line under it.
         look::glass(c, p, Rect::new(0, 0, w, panel_h), 0, k);
+        c.fill_round_rect(Rect::new(0, 0, w, panel_h), 0, p.background_bottom, 90);
         look::chrome_line(c, p, panel_h - k, k);
         zelqa_gfx::logo::draw(c, 10 * k, 9 * k, 22 * k, p.text);
         draw_text(
@@ -3068,7 +2881,10 @@ impl Desktop {
             .map_or("Skrivebord", |w| w.app.title());
         let small = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
         let at = divider.x + 14 * k;
-        draw_text(c, name, at, (panel_h + 10 * k) / 2, small, p.text);
+        // The clock keeps its place; the name gives way.
+        if at + text_w(name, small) < clock::clock_areas(w, h)[0].x {
+            draw_text(c, name, at, (panel_h + 10 * k) / 2, small, p.text);
+        }
         self.draw_bar_buttons(c, k, p);
         self.draw_bar_clock(c, k, p);
         // Desktop area and dock.
@@ -3113,192 +2929,10 @@ impl Desktop {
             draw_text(c, &n.body, x, card.y + 39 * k, regular, p.text);
         }
         self.draw_control(c, k, p);
-        // Command palette overlay.
-        if self.palette_open {
-            let pw = 420 * k;
-            let px0 = (w - pw) / 2;
-            let py0 = 90 * k;
-            let matches = self.palette_matches();
-            let ph = (86 + matches.len() as i32 * 34) * k;
-            look::overlay(c, p, Rect::new(px0, py0, pw, ph), k);
-            c.fill_round_rect(
-                Rect::new(px0 + 12 * k, py0 + 12 * k, pw - 24 * k, 34 * k),
-                radius::SMALL as i32 * k,
-                p.surface,
-                255,
-            );
-            let q = if self.palette_query.is_empty() {
-                "Skriv for å søke…"
-            } else {
-                self.palette_query.as_str()
-            };
-            draw_text(
-                c,
-                q,
-                px0 + 22 * k,
-                py0 + 35 * k,
-                style(ts::BODY, ts::WEIGHT_REGULAR, k),
-                p.text_muted,
-            );
-            for (i, a) in matches.iter().enumerate() {
-                let ry = py0 + (58 + i as i32 * 34) * k;
-                if i == self.palette_index.min(matches.len().saturating_sub(1)) {
-                    c.fill_round_rect(
-                        Rect::new(px0 + 10 * k, ry, pw - 20 * k, 30 * k),
-                        radius::SMALL as i32 * k,
-                        p.accent,
-                        64,
-                    );
-                }
-                draw_text(
-                    c,
-                    a.title(),
-                    px0 + 24 * k,
-                    ry + 21 * k,
-                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
-                    p.text,
-                );
-            }
-        }
         self.draw_finder(c, k, p);
         // Clipboard history overlay.
-        if self.clipboard_open {
-            let rows = self.clipboard.len();
-            let panel = clipboard_panel_rect(w, k, rows);
-            look::overlay(c, p, panel, k);
-            draw_text(
-                c,
-                "Utklipp",
-                panel.x + 16 * k,
-                panel.y + 28 * k,
-                style(ts::BODY, ts::WEIGHT_BOLD, k),
-                p.text,
-            );
-            draw_text(
-                c,
-                "Mellomrom: pin · Enter: lim inn",
-                panel.x + 110 * k,
-                panel.y + 28 * k,
-                style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
-                p.text_muted,
-            );
-            if rows == 0 {
-                draw_text(
-                    c,
-                    "Tom utklippshistorikk",
-                    panel.x + 24 * k,
-                    panel.y + 58 * k + 21 * k,
-                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
-                    p.text_muted,
-                );
-            }
-            for (i, entry) in self.clipboard.entries().iter().enumerate() {
-                let r = clipboard_entry_rect(w, k, i);
-                if i == self.clipboard_selected.min(rows - 1) {
-                    c.fill_round_rect(r, radius::SMALL as i32 * k, p.accent, 64);
-                }
-                let preview: String = entry.text.replace('\n', " ").chars().take(40).collect();
-                let text = if entry.pinned {
-                    format!("* {preview}")
-                } else {
-                    preview
-                };
-                draw_text(
-                    c,
-                    &text,
-                    r.x + 14 * k,
-                    r.y + 20 * k,
-                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
-                    p.text,
-                );
-            }
-            let labels = ["Lim inn", "Kopier", "Tøm"];
-            for (slot, label) in labels.iter().enumerate() {
-                let r = clipboard_action_rect(w, k, rows, slot);
-                let enabled = match slot {
-                    0 => !self.clipboard.is_empty(),
-                    1 => self.copy_source_text().is_some(),
-                    _ => self.clipboard.entries().iter().any(|entry| !entry.pinned),
-                };
-                c.fill_round_rect(
-                    r,
-                    radius::SMALL as i32 * k,
-                    if enabled { p.accent } else { p.surface },
-                    220,
-                );
-                let lw = text_w(label, style(ts::CAPTION, ts::WEIGHT_BOLD, k));
-                draw_text(
-                    c,
-                    label,
-                    r.x + (r.w - lw) / 2,
-                    r.y + (r.h + 10 * k) / 2,
-                    style(ts::CAPTION, ts::WEIGHT_BOLD, k),
-                    if enabled { p.on_accent } else { p.text_muted },
-                );
-            }
-        }
         self.draw_page(c, k, p, false);
         // Time-travel overlay for notater.txt.
-        if self.timetravel_open {
-            let revisions = self.notes.timeline.revisions();
-            let pw = 520 * k;
-            let px0 = (w - pw) / 2;
-            let py0 = 90 * k;
-            let ph = (86 + revisions.len().max(1) as i32 * 34) * k;
-            look::overlay(c, p, Rect::new(px0, py0, pw, ph), k);
-            c.fill_round_rect(
-                Rect::new(px0 + 12 * k, py0 + 12 * k, pw - 24 * k, 34 * k),
-                radius::SMALL as i32 * k,
-                p.surface,
-                255,
-            );
-            draw_text(
-                c,
-                &format!("Tidsreise · {NOTES_PATH}"),
-                px0 + 22 * k,
-                py0 + 35 * k,
-                style(ts::BODY, ts::WEIGHT_REGULAR, k),
-                p.text_muted,
-            );
-            for (i, revision) in revisions.iter().enumerate() {
-                let ry = py0 + (58 + i as i32 * 34) * k;
-                if i == self.timetravel_selected.min(revisions.len() - 1) {
-                    c.fill_round_rect(
-                        Rect::new(px0 + 10 * k, ry, pw - 20 * k, 30 * k),
-                        radius::SMALL as i32 * k,
-                        p.accent,
-                        64,
-                    );
-                }
-                let text = format!(
-                    "#{} {} · {} B · {:08x}",
-                    i + 1,
-                    revision.label,
-                    revision.size,
-                    (revision.checksum & 0xffff_ffff) as u32
-                );
-                draw_text(
-                    c,
-                    &text,
-                    px0 + 24 * k,
-                    ry + 21 * k,
-                    style(ts::BODY, ts::WEIGHT_REGULAR, k),
-                    p.text,
-                );
-                if i + 1 == revisions.len() {
-                    let tag = "nå";
-                    let tw = text_w(tag, style(ts::CAPTION, ts::WEIGHT_REGULAR, k));
-                    draw_text(
-                        c,
-                        tag,
-                        px0 + pw - 24 * k - tw,
-                        ry + 21 * k,
-                        style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
-                        p.text_muted,
-                    );
-                }
-            }
-        }
     }
 
     fn draw_window(
@@ -3542,14 +3176,12 @@ impl Desktop {
                 let big = style(ts::HEADING, ts::WEIGHT_REGULAR, k);
                 let rw = text_w(&result, big);
                 draw_text(c, &result, right - rw, r.y + 56 * k, big, p.text);
-                let dark = Theme::Dark.appearance().palette();
                 for (i, key) in CALC_KEYS.into_iter().enumerate() {
                     let face = calc_key_rect(r, i, k);
                     let equals = key == '=';
-                    look::metal(c, p, face, 9 * k, equals, k);
+                    let ink = look::metal(c, p, face, 9 * k, equals, k);
                     let label = String::from(if key == '*' { '×' } else { key });
                     let title = style(ts::BODY, ts::WEIGHT_BOLD, k);
-                    let ink = if equals { dark.on_accent } else { dark.text };
                     let x = face.x + (face.w - text_w(&label, title)) / 2;
                     draw_text(c, &label, x, face.y + (face.h + 11 * k) / 2, title, ink);
                 }
@@ -3583,6 +3215,14 @@ fn calc_key_rect(r: Rect, i: usize, k: i32) -> Rect {
     )
 }
 
+/// Height of the browser's own bar at scale 1.
+const BROWSER_BAR: i32 = 40;
+
+/// The back and forward buttons in the browser's content area.
+fn browser_arrows(r: Rect, k: i32) -> [Rect; 2] {
+    [0, 1].map(|i| Rect::new(r.x + i * 36 * k, r.y, 30 * k, 30 * k))
+}
+
 /// The area inside a window that its app draws in.
 fn window_content(r: Rect, k: i32) -> Rect {
     let bar_h = TITLE_H * k;
@@ -3602,6 +3242,8 @@ fn center(r: Rect) -> (i32, i32) {
     (r.x + r.w / 2, r.y + r.h / 2)
 }
 
+/// The most workspaces the top bar shows; narrow screens have room for fewer.
+const SHOWN_WORKSPACES: i32 = 6;
 /// Height of a window's title bar at scale 1.
 const TITLE_H: i32 = 42;
 /// Side and spacing of the chrome buttons in the dock at scale 1.
@@ -3628,46 +3270,6 @@ fn column_rect(index: usize, k: i32) -> Rect {
         46 * k,
         46 * k,
     )
-}
-
-fn clipboard_panel_rect(w: i32, k: i32, rows: usize) -> Rect {
-    let pw = 464 * k;
-    Rect::new(
-        (w - pw) / 2,
-        90 * k,
-        pw,
-        (102 + 34 * rows.max(1) as i32) * k,
-    )
-}
-
-fn clipboard_entry_rect(w: i32, k: i32, index: usize) -> Rect {
-    let panel = clipboard_panel_rect(w, k, index + 1);
-    let ry = panel.y + (58 + index as i32 * 34) * k;
-    Rect::new(panel.x + 10 * k, ry, panel.w - 20 * k, 30 * k)
-}
-
-fn clipboard_action_rect(w: i32, k: i32, rows: usize, slot: usize) -> Rect {
-    let panel = clipboard_panel_rect(w, k, rows);
-    Rect::new(
-        panel.x + (12 + slot as i32 * 150) * k,
-        panel.y + (58 + 34 * rows.max(1) as i32 + 6) * k,
-        140 * k,
-        30 * k,
-    )
-}
-
-fn timetravel_panel_rect(w: i32, k: i32, shown: usize) -> Rect {
-    let pw = 520 * k;
-    let px0 = (w - pw) / 2;
-    let py0 = 90 * k;
-    let ph = (86 + shown.max(1) as i32 * 34) * k;
-    Rect::new(px0, py0, pw, ph)
-}
-
-fn timetravel_item_rect(w: i32, k: i32, index: usize) -> Rect {
-    let panel = timetravel_panel_rect(w, k, index + 1);
-    let ry = panel.y + (58 + index as i32 * 34) * k;
-    Rect::new(panel.x + 10 * k, ry, panel.w - 20 * k, 30 * k)
 }
 
 fn rank_name(rank: u8) -> &'static str {
@@ -3749,7 +3351,9 @@ fn window_rect(
         }
         LayoutMode::Floating => {
             let w = (area.w * 68 / 100).max(220 * k);
-            let h = (area.h * 72 / 100).max(180 * k);
+            // At least what the app needs, as far as the screen allows.
+            let needs = (win.app.content_height() + TITLE_H + 20) * k;
+            let h = (area.h * 72 / 100).max(needs).min(area.h);
             let step = 26 * k;
             let x = area.x + 8 * k + idx as i32 * step;
             let y = area.y + 8 * k + idx as i32 * step;
@@ -4204,9 +3808,9 @@ pub fn script_report() -> Vec<String> {
     ));
     out.push(frame_line("wm", &d));
 
-    // Command palette: open with panel click, filter, run.
+    // The search field runs apps: open with a click, filter, run.
     let mut d = Desktop::new();
-    let _ = d.click_tool(Tool::Palette);
+    let _ = d.click_tool(Tool::Search);
     for ch in "kal".chars() {
         let _ = d.handle(Key::Char(ch));
     }

@@ -84,6 +84,16 @@ impl<T> Registry<T> {
         Ok(())
     }
 
+    /// Takes out the first entry that `mine` accepts, so its name is free again.
+    pub fn remove(&mut self, mine: impl Fn(&T) -> bool) -> Option<T> {
+        let slot = self
+            .entries
+            .iter()
+            .position(|e| e.as_ref().is_some_and(|e| mine(&e.value)))?;
+        self.len -= 1;
+        self.entries[slot].take().map(|e| e.value)
+    }
+
     /// The value registered under `name`.
     pub fn lookup(&self, name: &[u8]) -> Result<&T, Error> {
         check_name(name)?;
@@ -147,6 +157,20 @@ mod tests {
 
     /// Random names, including invalid UTF-8, never panic. A name that was registered
     /// is found, and a name that was not is [`Error::NotFound`].
+    #[test]
+    fn a_removed_name_is_free_again() {
+        let mut reg = Registry::new();
+        reg.register(b"input", 1).unwrap();
+        reg.register(b"audio", 2).unwrap();
+        assert_eq!(reg.remove(|&v| v == 7), None);
+        assert_eq!(reg.remove(|&v| v == 1), Some(1));
+        assert_eq!(reg.len(), 1);
+        assert_eq!(reg.lookup(b"input"), Err(Error::NotFound));
+        assert_eq!(reg.lookup(b"audio"), Ok(&2));
+        reg.register(b"input", 3).unwrap();
+        assert_eq!(reg.lookup(b"input"), Ok(&3));
+    }
+
     #[test]
     fn fuzz_register_and_lookup() {
         let mut rng = 0x51a7_u64;

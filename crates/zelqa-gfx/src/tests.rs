@@ -279,3 +279,27 @@ fn logo_draws_hexagon_pouring_into_a_drop() {
         crate::logo::H
     );
 }
+
+/// Shapes that lie partly or wholly outside the canvas never touch memory they should not.
+#[test]
+fn shapes_outside_the_canvas_are_ignored() {
+    let c = Color::rgb(255, 0, 0);
+    for r in [
+        Rect::new(70, 2, 4, 9),
+        Rect::new(-20, 2, 4, 9),
+        Rect::new(2, 70, 9, 4),
+        Rect::new(2, -20, 9, 4),
+        Rect::new(5, 5, -3, 4),
+        Rect::new(5, 5, 4, -3),
+        Rect::new(i32::MAX - 2, 0, 9, 9),
+    ] {
+        let mut px = vec![7u32; 40 * 30];
+        let mut canvas = Canvas::new(&mut px, 40, 30).unwrap();
+        canvas.fill_rect(r, c);
+        canvas.fill_round_rect(r, 0, c, 90);
+        canvas.fill_round_rect(r, 3, c, 90);
+        canvas.vertical_gradient(r, c, c);
+        canvas.soft_blur(r, 10, 2);
+        assert!(px.iter().all(|&p| p == 7), "{r:?}");
+    }
+}

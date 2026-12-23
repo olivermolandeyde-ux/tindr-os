@@ -338,6 +338,18 @@ pub fn reg_register(name: &str, gate: u64) -> u64 {
     )
 }
 
+/// Publishes `gate` so that others can send to it but not read from it. The name goes
+/// away when this Task ends. 0 on success.
+pub fn reg_register_inbox(name: &str, gate: u64) -> u64 {
+    syscall(
+        SYS_REG_REGISTER,
+        name.as_ptr() as u64,
+        name.len() as u64,
+        gate,
+        1,
+    )
+}
+
 /// Looks up a Registry name; returns a Gate handle or an error.
 pub fn reg_lookup(name: &str) -> u64 {
     syscall(

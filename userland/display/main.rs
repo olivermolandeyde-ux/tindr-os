@@ -18,8 +18,7 @@ use zelqa_gfx::{Canvas, Format, Rect, present_regions};
 use zelqa_input::event::{Input, LEN, Pointer};
 use zelqa_input::{EventKind, KeyOut, Keyboard, Layout};
 use zelqa_rt::{
-    DisplayInfo, ERR_BUSY, ERR_DENIED, alarm, clock, display_map, exit_now, gate_create, pending, recv, reg_lookup,
-    reg_register, say, yield_now,
+    DisplayInfo, ERR_BUSY, ERR_DENIED, alarm, clock, display_map, exit_now, gate_create, pending, recv, reg_register_inbox, say, yield_now,
 };
 
 const FB_VA: u64 = 0x40_0000_0000 + 0x600_0000;
@@ -146,7 +145,9 @@ fn desktop_key(out: KeyOut) -> Option<Key> {
 /// Wakes this Task when the minute on the wall clock changes.
 fn set_minute_alarm(gate: u64) {
     if let Some(now) = clock() {
-        let _ = alarm(gate, (60 - now % 60) * 1_000_000_000);
+        if alarm(gate, (60 - now % 60) * 1_000_000_000) != 0 {
+            say("display: the clock will not move: no alarm\n");
+        }
     }
 }
 
@@ -189,22 +190,15 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     // No pointer until a pointing device says something.
     screen.show(None, true);
 
-    let mut input = gate_create();
-    let restarted = reg_register("input", input) != 0;
-    if restarted {
-        // An earlier display Task published the name; drivers already send to
-        // that Gate, so take over receiving from it.
-        input = reg_lookup("input");
-        if input >= u64::MAX - 64 {
-            give_up("could not reach the input gate");
-        }
-        say("display: desktop ready again\n");
-    } else {
-        say("display: desktop ready\n");
-        if (a0 >> 35) & 1 != 0 {
-            // `test=display-restart`: die once, with the screen in hand.
-            exit_now(1);
-        }
+    // What people type is for this service alone: others can only send to the Gate.
+    let input = gate_create();
+    if reg_register_inbox("input", input) != 0 {
+        give_up("the name input is taken");
+    }
+    say("display: desktop ready\n");
+    if (a0 >> 35) & 1 != 0 {
+        // `test=display-restart`: die once, with the screen in hand.
+        exit_now(1);
     }
 
     let mut pointer = Pointer::new(width as i32, height as i32);
@@ -237,13 +231,9 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 }
                 shown_pointer = Some((pointer.x, pointer.y));
             }
-            Some(Input::Key { code, down }) => {
-                let kind = if down {
-                    EventKind::Press
-                } else {
-                    EventKind::Release
-                };
-                if let Some(key) = keys.handle(code, kind).and_then(desktop_key) {
+            Some(Input::Key { code, kind }) => {
+                let key = keys.handle(code, kind).filter(|key| kind != EventKind::Repeat || key.repeats());
+                if let Some(key) = key.and_then(desktop_key) {
                     changed |= desktop.handle(key);
                 }
             }

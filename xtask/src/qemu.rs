@@ -163,8 +163,13 @@ fn wait_screen(sock: &Path, png: &Path, golden: &Golden) -> Result<(i32, i32), S
     }
 }
 
+/// One key going down or up, as QMP's `input-send-event` takes it.
+fn key_event(key: &str, down: bool) -> String {
+    format!(r#"{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"{key}"}}}}}}"#)
+}
+
 /// `desktop-input`: once the empty desktop is up, moves the mouse to the
-/// editor's dock button, clicks it and types a, ø and æ. Then opens Settings from
+/// editor's dock button, clicks it and types a few words. Then opens Settings from
 /// the search field and clicks the background row; the caller checks the new wallpaper.
 /// With `tablet` the pointer is placed by absolute position, as a USB tablet reports it.
 fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Result<(), String> {
@@ -236,20 +241,39 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
     click(&mut q, (x, y))?;
     desktop.handle_pointer(x, y);
     use zelqa_desktop::Key;
-    let tap = |q: &mut crate::qmp::Qmp, key: &str| -> Result<(), String> {
-        for down in [true, false] {
-            send(
-                q,
-                format!(
-                    r#"{{"type":"key","data":{{"down":{down},"key":{{"type":"qcode","data":"{key}"}}}}}}"#
-                ),
-            )?;
-        }
-        Ok(())
+    let hold = |q: &mut crate::qmp::Qmp, key: &str, down: bool| send(q, key_event(key, down));
+    // Down and up at once: the guest must not take a slow test for a held key.
+    let tap = |q: &mut crate::qmp::Qmp, key: &str| {
+        send(
+            q,
+            format!("{},{}", key_event(key, true), key_event(key, false)),
+        )
     };
-    for (key, ch) in [("a", 'a'), ("semicolon", 'ø'), ("apostrophe", 'æ')] {
+    // Mistakes first, and a held Backspace that takes them all away.
+    for key in ["x", "y", "z", "x", "y", "z"] {
         tap(&mut q, key)?;
-        desktop.handle(Key::Char(ch));
+    }
+    hold(&mut q, "backspace", true)?;
+    std::thread::sleep(Duration::from_secs(3));
+    hold(&mut q, "backspace", false)?;
+    // Then letters on their own, with Shift, with AltGr, and twice in a row.
+    for (held, key, event) in [
+        ("", "a", Key::Char('a')),
+        ("", "semicolon", Key::Char('ø')),
+        ("", "spc", Key::Space),
+        ("shift", "apostrophe", Key::Char('Æ')),
+        ("alt_r", "2", Key::Char('@')),
+        ("", "l", Key::Char('l')),
+        ("", "l", Key::Char('l')),
+    ] {
+        if !held.is_empty() {
+            hold(&mut q, held, true)?;
+        }
+        tap(&mut q, key)?;
+        if !held.is_empty() {
+            hold(&mut q, held, false)?;
+        }
+        desktop.handle(event);
     }
     let typed = Golden {
         path: golden.path.with_file_name("desktop-typed.png"),
@@ -311,6 +335,31 @@ pub fn run_test(
                     return wait_screen(sock, png, golden)
                         .map(|_| ())
                         .map_err(|e| format!("at 00:13: {e}"));
+                }
+                if name == "display-restart" {
+                    // The keyboard must reach the display service that took over.
+                    let golden = golden.ok_or("display-restart needs a golden")?;
+                    wait_screen(sock, png, golden)?;
+                    let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+                    for key in ["meta_l", "b"] {
+                        q.execute(
+                            "input-send-event",
+                            Some(&format!(
+                                r#"{{"events":[{},{}]}}"#,
+                                key_event(key, true),
+                                key_event(key, false)
+                            )),
+                        )?;
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                    drop(q);
+                    let found = Golden {
+                        path: golden.path.with_file_name("desktop-search.png"),
+                        ..golden.clone()
+                    };
+                    return wait_screen(sock, png, &found)
+                        .map(|_| ())
+                        .map_err(|e| format!("after typing: {e}"));
                 }
                 let img = capture_screen(sock, png)?;
                 golden.map_or(Ok(()), |g| g.check(&img))

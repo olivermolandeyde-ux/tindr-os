@@ -46,6 +46,26 @@ impl Row {
         }
     }
 
+    /// Other words people look for this row with.
+    pub(crate) fn also(self) -> &'static str {
+        match self {
+            Row::DarkTheme => "lyst natt dark mode farger",
+            Row::Motion => "bevegelse effekter",
+            Row::Notices => "notifikasjoner beskjeder",
+            Row::Wallpaper => "wallpaper skrivebordsbilde",
+            Row::Tiling => "flis vinduer dele skjerm",
+            Row::Backup => "backup kopi",
+            Row::Access => "tillatelser rettigheter personvern sikkerhet",
+            Row::Session => "gjenopprett session",
+            Row::History => "angre gjør om undo",
+        }
+    }
+
+    /// Whether this row opens a page instead of changing a value.
+    pub(crate) fn opens_page(self) -> bool {
+        self as usize >= PANELS
+    }
+
     pub(crate) fn icon(self) -> LineIcon {
         match self {
             Row::DarkTheme => LineIcon::Moon,
@@ -67,14 +87,20 @@ const CARD_GAP: i32 = 12;
 /// A wallpaper picture and the space after it.
 const THUMB: (i32, i32, i32) = (48, 30, 8);
 
+/// Rows are a little lower when the window cannot be as tall as they would like.
+fn row_h(content: Rect, k: i32) -> i32 {
+    ((content.h - CARD_GAP * k) / ROWS.len() as i32).clamp(28 * k, ROW_H * k)
+}
+
 /// Row `i` inside the content area `content`.
 pub(crate) fn settings_row_rect(content: Rect, i: usize, k: i32) -> Rect {
     let gap = if i < PANELS { 0 } else { CARD_GAP };
+    let row_h = row_h(content, k);
     Rect::new(
         content.x,
-        content.y + (i as i32 * ROW_H + gap) * k,
+        content.y + i as i32 * row_h + gap * k,
         content.w,
-        ROW_H * k,
+        row_h,
     )
 }
 
@@ -93,6 +119,9 @@ fn thumb_rect(content: Rect, choice: usize, k: i32) -> Option<Rect> {
         )
     })
 }
+
+/// Height the content area needs for every row.
+pub(crate) const LIST_H: i32 = ROWS.len() as i32 * ROW_H + CARD_GAP;
 
 /// The wallpaper whose picture is at (`x`, `y`).
 pub(crate) fn thumb_at(content: Rect, x: i32, y: i32, k: i32) -> Option<usize> {
@@ -149,11 +178,12 @@ impl Desktop {
         let caption = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
         for (from, to) in [(0, PANELS), (PANELS, ROWS.len())] {
             let first = settings_row_rect(r, from, k);
-            let h = (to - from) as i32 * ROW_H * k;
+            let h = (to - from) as i32 * first.h;
             look::card(c, p, Rect::new(first.x, first.y, first.w, h), k);
         }
         for (i, which) in ROWS.into_iter().enumerate() {
             let row = settings_row_rect(r, i, k);
+            let mid = row.y + row.h / 2;
             if i != 0 && i != PANELS {
                 let inset = 48 * k;
                 let line = Rect::new(row.x + inset, row.y, row.w - inset, k);
@@ -163,12 +193,11 @@ impl Desktop {
                 let mark = Rect::new(row.x + 3 * k, row.y + 3 * k, row.w - 6 * k, row.h - 6 * k);
                 c.fill_round_rect(mark, 9 * k, p.accent, 34);
             }
-            let face = Rect::new(row.x + 10 * k, row.y + 6 * k, 28 * k, 28 * k);
-            look::metal(c, p, face, 8 * k, false, k);
-            let ink = Theme::Dark.appearance().palette().text;
+            let face = Rect::new(row.x + 10 * k, mid - 14 * k, 28 * k, 28 * k);
+            let ink = look::metal(c, p, face, 8 * k, false, k);
             line_icons::draw(c, which.icon(), face, 16 * k, ink);
             let at = row.x + 48 * k;
-            draw_text(c, which.name(), at, row.y + 25 * k, body, p.text);
+            draw_text(c, which.name(), at, mid + 5 * k, body, p.text);
             let right = row.x + row.w - 14 * k;
             match which {
                 Row::Wallpaper if thumb_rect(r, 0, k).is_some() => {
@@ -182,10 +211,10 @@ impl Desktop {
                 Row::Wallpaper => {
                     let value = look::WALLPAPERS[self.wallpaper].0;
                     let x = right - text_w(value, caption);
-                    draw_text(c, value, x, row.y + 25 * k, caption, p.text_muted);
+                    draw_text(c, value, x, mid + 5 * k, caption, p.text_muted);
                 }
                 _ if i < PANELS => {
-                    let track = Rect::new(right - 40 * k, row.y + 9 * k, 40 * k, 22 * k);
+                    let track = Rect::new(right - 40 * k, mid - 11 * k, 40 * k, 22 * k);
                     look::switch(c, p, track, self.switch_on(which), k);
                 }
                 _ => {

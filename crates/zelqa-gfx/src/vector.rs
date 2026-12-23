@@ -984,7 +984,8 @@ impl Canvas<'_> {
         if x1 <= x0 || y1 <= y0 || radius <= 0 || shrink < 1 {
             return;
         }
-        let f = shrink as usize;
+        // More would overflow the 21 bits a channel has in a sum.
+        let f = shrink.min(16) as usize;
         let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
         let (sw, sh) = (w.div_ceil(f), h.div_ceil(f));
         let start = |y: usize| (y0 as usize + y) * self.width as usize + x0 as usize;

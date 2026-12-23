@@ -74,10 +74,13 @@ enum HidKind {
 }
 
 /// Lets other work run for `ms` milliseconds.
+fn now_ns() -> u64 {
+    zelqa_rt::syscall(zelqa_rt::SYS_TIME, 0, 0, 0, 0)
+}
+
 fn pause_ms(ms: u64) {
-    let now = || zelqa_rt::syscall(zelqa_rt::SYS_TIME, 0, 0, 0, 0);
-    let end = now() + ms * 1_000_000;
-    while now() < end {
+    let end = now_ns() + ms * 1_000_000;
+    while now_ns() < end {
         zelqa_rt::yield_now();
     }
 }
@@ -1323,17 +1326,28 @@ struct Sink(u64);
 
 impl Sink {
     fn send(&mut self, event: Input) {
-        if self.0 == 0 {
-            let gate = zelqa_rt::reg_lookup("input");
-            if gate >= u64::MAX - 64 {
-                return; // no display yet: the event has nowhere to go
-            }
-            self.0 = gate;
-        }
         let bytes = event.encode();
-        // The queue is short. Wait while the display catches up.
-        while zelqa_rt::send(self.0, &bytes) == zelqa_rt::ERR_BUSY {
-            zelqa_rt::yield_now();
+        // Twice at most: when the display has ended, its replacement has a new Gate.
+        for _ in 0..2 {
+            if self.0 == 0 {
+                let gate = zelqa_rt::reg_lookup("input");
+                if gate >= u64::MAX - 64 {
+                    return; // no display yet: the event has nowhere to go
+                }
+                self.0 = gate;
+            }
+            // The queue is short. A full one makes `send` wait until some of it is read;
+            // it only refuses while another Task already waits.
+            let mut rc = zelqa_rt::send(self.0, &bytes);
+            while rc == zelqa_rt::ERR_BUSY {
+                zelqa_rt::yield_now();
+                rc = zelqa_rt::send(self.0, &bytes);
+            }
+            if rc < u64::MAX - 64 {
+                return;
+            }
+            let _ = zelqa_rt::close(self.0);
+            self.0 = 0;
         }
     }
 }
@@ -1367,6 +1381,7 @@ fn serve(
     let mut reported = false;
     let mut failures = 0u32;
     let mut sink = Sink(0);
+    let mut held = zelqa_input::Held::default();
     let mut prev_mods = 0u8;
     let mut prev_keys = [0u8; 6];
     let mut wake = [0u8; 8];
@@ -1422,9 +1437,16 @@ fn serve(
                     *usage = dma_rd8(k.data.va + 2 + i as u64);
                 }
                 k.post(ctl)?;
+                let time = now_ns();
                 let mut key = |usage: u8, down: bool| {
                     if let Some(code) = zelqa_input::hid::evdev_key(usage) {
-                        sink.send(Input::Key { code, down });
+                        held.key(code, down, time);
+                        let kind = if down {
+                            zelqa_input::EventKind::Press
+                        } else {
+                            zelqa_input::EventKind::Release
+                        };
+                        sink.send(Input::Key { code, kind });
                     }
                 };
                 for bit in 0..8u8 {
@@ -1469,6 +1491,11 @@ fn serve(
                     }
                 }
             }
+        }
+        // The timer wakes this Task every 8 ms, which is when a held key can repeat.
+        if let Some(code) = held.due(now_ns()) {
+            let kind = zelqa_input::EventKind::Repeat;
+            sink.send(Input::Key { code, kind });
         }
         let _ = zelqa_rt::recv(ctl.irq, &mut wake);
     }

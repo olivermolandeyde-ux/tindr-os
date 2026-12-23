@@ -138,7 +138,7 @@ pub const SYS_DISPLAY_GRANT: u64 = 67;
 pub const SYS_DISPLAY_MAP: u64 = 68;
 /// Seconds since 1970 on the machine's wall clock.
 pub const SYS_CLOCK: u64 = 69;
-/// Sends one empty message to a Gate this Task receives from, after a delay.
+/// Sends one message of a single zero byte to a Gate this Task receives from, after a delay.
 pub const SYS_ALARM: u64 = 70;
 /// How many messages wait in a Gate this Task receives from.
 pub const SYS_PENDING: u64 = 71;

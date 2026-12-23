@@ -57,6 +57,7 @@ pub const SCENES: &[&str] = &[
     "desktop-settings-light",
     "desktop-search",
     "desktop-page",
+    "desktop-large",
     "experience",
     "browser",
     "browser-article",
@@ -111,9 +112,25 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
     writeln!(out, "ZELQA-TEST: PASS screen-log")
 }
 
+/// What `desktop-input` types in the editor.
+fn type_words(desktop: &mut zelqa_desktop::Desktop) {
+    for ch in "aø Æ@ll".chars() {
+        desktop.handle(if ch == ' ' {
+            zelqa_desktop::Key::Space
+        } else {
+            zelqa_desktop::Key::Char(ch)
+        });
+    }
+}
+
 /// Renders scene `name` for `a` exactly as the kernel draws it.
 pub fn render(a: Arch, name: &str) -> Result<Image, String> {
-    let (w, h) = screen_size(a);
+    // One scene at twice the size: what a large screen shows.
+    let (w, h) = if name == "desktop-large" {
+        (2560, 1440)
+    } else {
+        screen_size(a)
+    };
     let mut px = vec![0u32; w as usize * h as usize];
     let mut c = Canvas::new(&mut px, w, h).ok_or("bad canvas size")?;
     let cap = caption(a);
@@ -202,9 +219,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.set_viewport(c.width(), c.height());
             let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Editor);
             desktop.handle_pointer(x, y);
-            for ch in ['a', 'ø', 'æ'] {
-                desktop.handle(zelqa_desktop::Key::Char(ch));
-            }
+            type_words(&mut desktop);
             desktop.render(&mut c);
             zelqa_desktop::draw_pointer(&mut c, x, y);
         }
@@ -215,9 +230,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.set_viewport(c.width(), c.height());
             let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Editor);
             desktop.handle_pointer(x, y);
-            for ch in ['a', 'ø', 'æ'] {
-                desktop.handle(zelqa_desktop::Key::Char(ch));
-            }
+            type_words(&mut desktop);
             let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Settings);
             desktop.handle_pointer(x, y);
             let (x, y) = desktop
@@ -256,6 +269,17 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 desktop.handle_pointer(x, y);
             }
             desktop.render(&mut c);
+        }
+        // Settings and the control center at scale 2, over a plain colour: the picture
+        // stays small, and the wallpaper is covered by the other scenes.
+        "desktop-large" => {
+            let mut desktop = zelqa_desktop::Desktop::new();
+            desktop.set_viewport(c.width(), c.height());
+            desktop.set_wall_seconds(1_794_700_800);
+            desktop.open_app(zelqa_desktop::AppId::Settings);
+            desktop.toggle_control();
+            c.fill(zelqa_design::Color::rgb(0x70, 0x68, 0x58));
+            desktop.render_over(&mut c);
         }
         // Settings in the light theme.
         "desktop-settings-light" => {
@@ -433,7 +457,7 @@ fn exception_info<'a>(
 pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
     if matches!(
         name,
-        "desktop-empty" | "desktop-typed" | "desktop-wallpaper"
+        "desktop-empty" | "desktop-typed" | "desktop-wallpaper" | "desktop-search"
     ) {
         let (w, h) = screen_size(a);
         return zelqa_desktop::clock::clock_areas(w as i32, h as i32)

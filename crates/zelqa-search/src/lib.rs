@@ -5,8 +5,7 @@
 //! search for the first name that is not smaller than the query, then a scan
 //! over the matching prefix. With 100 000 entries a query touches O(log n)
 //! keys plus the returned hits, independent of the disk or filesystem.
-//! ASCII letters are folded to lower case; other UTF-8 bytes are compared as
-//! they are, so `æ`, `ø` and `å` match exactly.
+//! Letters are folded to lower case, æ, ø and å included.
 
 #![no_std]
 
@@ -36,11 +35,9 @@ pub fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Lower-cases ASCII letters and keeps all other bytes unchanged.
+/// Lower-cases every letter, æ, ø and å too.
 pub fn fold(name: &str) -> Vec<u8> {
-    name.bytes()
-        .map(|b| if b.is_ascii_uppercase() { b + 32 } else { b })
-        .collect()
+    name.to_lowercase().into_bytes()
 }
 
 impl Index {
@@ -107,7 +104,7 @@ impl Index {
     }
 
     /// Searches for paths whose folded file name equals, starts with or
-    /// contains `query` (ASCII case-insensitive). Results are ordered by rank
+    /// contains `query` (whatever the case). Results are ordered by rank
     /// (exact, prefix, substring) and then by folded name and path, and at most
     /// `max` are written into `out`. Returns the total number of matches. An
     /// empty query or an unbuilt index matches nothing.
@@ -177,9 +174,9 @@ mod tests {
     }
 
     #[test]
-    fn folds_ascii_case_and_keeps_norwegian_letters() {
+    fn folds_case_in_norwegian_too() {
         assert_eq!(fold("Rapport.TXT"), b"rapport.txt");
-        assert_eq!(fold("Årsregnskap_ÆØÅ"), "Årsregnskap_ÆØÅ".as_bytes());
+        assert_eq!(fold("Årsregnskap_ÆØÅ"), "årsregnskap_æøå".as_bytes());
         assert_eq!(file_name("/a/b/c.txt"), "c.txt");
         assert_eq!(file_name("plain"), "plain");
     }
@@ -224,14 +221,14 @@ mod tests {
     }
 
     #[test]
-    fn norwegian_letters_match_exactly() {
+    fn norwegian_letters_match_in_either_case() {
         let mut index = Index::new();
         index.insert("/hjem/Årsplan.txt");
         index.insert("/hjem/årsplan.txt");
         index.insert("/hjem/aarsplan.txt");
         index.build();
-        assert_eq!(find(&index, "Års", 10).0, 1);
-        assert_eq!(find(&index, "års", 10).0, 1);
+        assert_eq!(find(&index, "Års", 10).0, 2);
+        assert_eq!(find(&index, "års", 10).0, 2);
         assert_eq!(find(&index, "aars", 10).0, 1);
     }
 

@@ -2284,3 +2284,30 @@ skjerm, så tastene hopet seg opp. Målt på verten i 2560×1440 med søket åpe
   hendelser, så pekeren alltid beveger seg.
 
 Neste: ta vare på det ferdige bildet av det som ligger under, og tegn bare det som er endret.
+
+## D146 — Én innboks for tastaturet, og taster som gjentar seg (2026-12-23)
+
+Gaten `input` kunne leses av hvem som helst som slo opp navnet, så et program kunne ha lest det
+brukeren skriver. Valg: (a) liste over hvem som får slå opp navnet, (b) en ny måte å publisere
+på der andre bare får sende. Valgt (b): fjerde argument til `SYS_REG_REGISTER` gjør Gaten til
+en innboks. Når eieren slutter, blir navnet ledig, og den som venter på plass i køen, får feil
+i stedet for å vente for alltid. En ny skjermtjeneste lager sin egen Gate, og USB-driveren slår
+opp navnet på nytt. Tester: `call` (kjernebevis) og `display-restart`, som nå skriver i søket
+etter omstarten. Bevist med plantet feil.
+
+USB-tastatur gjentar ikke taster selv. Driveren gjør det: etter 450 ms, deretter hvert 33. ms
+(`zelqa_input::Held`). Bare skriving, sletting og flytting gjentas, ikke Enter og snarveier.
+`desktop-input` holder Backspace nede og skriver med Shift og AltGr. Bevist med plantet feil.
+
+## D147 — Kommandopaletten går opp i søket (2026-12-23)
+
+Andre uavhengige vurdering (69de46c) ga topplinje 4, Innstillinger 3, søk 3, helhet 4, kode og
+tester 3. Den fant blant annet at lang tekst i søket krasjet skrivebordet, og at Innstillinger
+stakk utenfor vinduet på store skjermer. Rettet, med tester på sju skjermstørrelser.
+
+Paletten var et eldre søkefelt nummer to som bare fant apper. Den er fjernet, og testene for den
+prøver nå det samme i søkefeltet. Utklipp og tidsreise er tegnet på nytt med samme side som de
+andre. I lyst tema er metallet snudd: det som er på, er mørkt.
+
+Åpent: klokka leses bare ved oppstart, så den kan bli feil etter at maskinen har sovet, og
+tidssoner mangler. Ingenting reagerer når pekeren går over det.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The pages Settings opens: backup, access, session and history. In a Settings window
-//! with room for it a page takes the place of the list; otherwise it is a panel of its own.
+//! Pages and panels: a list with buttons under it. Backup, access, session and history
+//! belong to Settings and take the place of its list when the window has room; clipboard
+//! and time travel, which act on the window in front, are always panels of their own.
 
 use super::*;
 
@@ -11,15 +12,23 @@ const GAP: i32 = 12;
 /// Widest useful page.
 const WIDTH: i32 = 560;
 
-/// What a page shows. All four have the same shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Setting(Row),
+    Clipboard,
+    TimeTravel,
+}
+
+/// What a page shows. All of them have the same shape.
 struct Page {
-    row: Row,
+    kind: Kind,
     /// One line that says how things stand.
     status: String,
     rows: Vec<Line>,
     /// What is said instead when there are no rows.
     empty: &'static str,
-    /// Name, whether it can be used now, and whether the keyboard is on it.
+    /// Name, whether it can be used now, and whether the keyboard is on it. The first
+    /// is what people mostly come for.
     buttons: Vec<(&'static str, bool, bool)>,
 }
 
@@ -30,6 +39,39 @@ struct Line {
     chosen: bool,
     /// A row that is left out is drawn faintly.
     skipped: bool,
+}
+
+/// "første utkast" as the start of a line.
+fn capital(text: &str) -> String {
+    let mut rest = text.chars();
+    let first: String = rest
+        .next()
+        .into_iter()
+        .flat_map(char::to_uppercase)
+        .collect();
+    first + rest.as_str()
+}
+
+/// What an app may do, in words people use.
+fn rights_in_words(rights: &[String]) -> String {
+    let mut words: Vec<&str> = Vec::new();
+    for right in rights {
+        let word = match right.split(" = ").next().unwrap_or("") {
+            "perm.file.read" => "lese filer",
+            "perm.file.write" => "skrive filer",
+            "perm.net" => "bruke nettet",
+            "perm.device" => "styre maskinvare",
+            "perm.registry" => "snakke med tjenester",
+            other => other,
+        };
+        if !words.contains(&word) {
+            words.push(word);
+        }
+    }
+    if words.is_empty() {
+        return String::from("Ingen tillatelser");
+    }
+    words.join(", ")
 }
 
 /// A part of a page that can be clicked.
@@ -47,7 +89,7 @@ fn row_rect(page: Rect, index: usize, k: i32) -> Rect {
 
 fn button_rect(page: Rect, rows: usize, count: usize, slot: usize, k: i32) -> Rect {
     let count = count.max(1) as i32;
-    let w = (page.w - (count - 1) * GAP * k) / count;
+    let w = ((page.w - (count - 1) * GAP * k) / count).min(190 * k);
     Rect::new(
         page.x + slot as i32 * (w + GAP * k),
         page.y + (HEAD_H + rows.max(1) as i32 * ROW_H + GAP) * k,
@@ -89,7 +131,7 @@ impl Desktop {
                 let skipped = self.backup_skip.get(i).copied().unwrap_or(false);
                 let size = plural(file.size as usize, "byte", "byte");
                 Line {
-                    icon: LineIcon::Clipboard,
+                    icon: LineIcon::Document,
                     name: String::from(zelqa_search::file_name(&file.path)),
                     detail: if skipped {
                         String::from("Hoppes over")
@@ -101,7 +143,7 @@ impl Desktop {
                 }
             });
             return Some(Page {
-                row: Row::Backup,
+                kind: Kind::Setting(Row::Backup),
                 status: String::from(status),
                 rows: rows.collect(),
                 empty: "Kopien tar vare på notatene og utklippene dine",
@@ -116,27 +158,23 @@ impl Desktop {
             let apps = self.access_report.apps();
             let last = apps.len().saturating_sub(1);
             let rows = apps.iter().enumerate().map(|(i, app)| {
-                let denied = self.access_report.denied(i).len();
-                let mut detail = plural(app.granted.len(), "tillatelse", "tillatelser");
-                if denied > 0 {
-                    detail += &format!(", {denied} nektet");
+                let mut detail = rights_in_words(&app.granted);
+                let denied = self.access_report.denied(i);
+                if !denied.is_empty() {
+                    detail += &format!(" · nektet: {}", rights_in_words(&denied));
                 }
                 // "zelqa.limited" is the package; people know it as "Limited".
                 let short = app.app.rsplit('.').next().unwrap_or(&app.app);
-                let mut name = String::from(short);
-                if let Some(first) = name.get_mut(..1) {
-                    first.make_ascii_uppercase();
-                }
                 Line {
                     icon: LineIcon::Lock,
-                    name,
+                    name: capital(short),
                     detail,
                     chosen: i == self.access_selected.min(last),
                     skipped: false,
                 }
             });
             return Some(Page {
-                row: Row::Access,
+                kind: Kind::Setting(Row::Access),
                 status: String::from("Hva hver app har lov til"),
                 rows: rows.collect(),
                 empty: "Ingen apper er installert",
@@ -151,7 +189,7 @@ impl Desktop {
                 "Ingen økt er lagret"
             };
             return Some(Page {
-                row: Row::Session,
+                kind: Kind::Setting(Row::Session),
                 status: String::from(status),
                 rows: Vec::new(),
                 empty: "En økt husker vinduene, tekstene og innstillingene dine",
@@ -172,7 +210,7 @@ impl Desktop {
             let counts = [
                 (LineIcon::Undo, "Kan angres", self.undo_stack.undo_depth()),
                 (
-                    LineIcon::Clock,
+                    LineIcon::Redo,
                     "Kan gjøres om",
                     self.undo_stack.redo_depth(),
                 ),
@@ -185,7 +223,7 @@ impl Desktop {
                 skipped: false,
             });
             return Some(Page {
-                row: Row::History,
+                kind: Kind::Setting(Row::History),
                 status: last,
                 rows: rows.into(),
                 empty: "",
@@ -199,21 +237,103 @@ impl Desktop {
                 ],
             });
         }
+        if self.clipboard_open {
+            let entries = self.clipboard.entries();
+            let last = entries.len().saturating_sub(1);
+            let rows = entries.iter().enumerate().map(|(i, entry)| Line {
+                icon: if entry.pinned {
+                    LineIcon::Pin
+                } else {
+                    LineIcon::Clipboard
+                },
+                name: entry.text.replace('\n', " ").chars().take(44).collect(),
+                detail: String::from(if entry.pinned { "Festet" } else { "" }),
+                chosen: i == self.clipboard_selected.min(last),
+                skipped: false,
+            });
+            let loose = entries.iter().any(|entry| !entry.pinned);
+            return Some(Page {
+                kind: Kind::Clipboard,
+                status: String::from("Velg et utklipp for å lime det inn"),
+                rows: rows.collect(),
+                empty: "Det du kopierer, havner her",
+                buttons: vec![
+                    ("Lim inn", !entries.is_empty(), false),
+                    ("Kopier", self.copy_source_text().is_some(), false),
+                    ("Tøm", loose, false),
+                ],
+            });
+        }
+        if self.timetravel_open {
+            let revisions = self.notes.timeline.revisions();
+            let last = revisions.len().saturating_sub(1);
+            let rows = revisions.iter().enumerate().map(|(i, revision)| Line {
+                icon: LineIcon::Document,
+                name: capital(&revision.label),
+                detail: if i == last {
+                    String::from("Nå")
+                } else {
+                    format!("{} byte", revision.size)
+                },
+                chosen: i == self.timetravel_selected.min(last),
+                skipped: false,
+            });
+            return Some(Page {
+                kind: Kind::TimeTravel,
+                status: String::from("Velg en tidligere versjon av notater.txt"),
+                rows: rows.collect(),
+                empty: "Det finnes ingen tidligere versjoner",
+                buttons: Vec::new(),
+            });
+        }
         None
     }
 
-    /// Where a page with this many rows goes, and whether that is inside Settings.
-    fn page_place(&self, rows: usize) -> (Rect, bool) {
+    /// Whether any page is open.
+    pub(crate) fn page_open(&self) -> bool {
+        self.backup_open
+            || self.access_open
+            || self.session_open
+            || self.history_open
+            || self.clipboard_open
+            || self.timetravel_open
+    }
+
+    /// The rows that are on screen: all, or as many as there is room for around the
+    /// chosen one.
+    fn page_window(&self, page: &Page) -> core::ops::Range<usize> {
         let k = self.k();
+        let n = page.rows.len();
+        let (at, inside_window) = self.page_place(page);
+        let bottom = if inside_window {
+            at.y + at.h
+        } else {
+            dock_rect(self.viewport_w, self.viewport_h, k).y - 28 * k
+        };
+        let room = bottom - at.y - (HEAD_H + GAP + BUTTON_H) * k;
+        let fits = (room / (ROW_H * k)).max(1) as usize;
+        if n <= fits {
+            return 0..n;
+        }
+        let chosen = page.rows.iter().position(|r| r.chosen).unwrap_or(0);
+        let first = (chosen + 1).saturating_sub(fits).min(n - fits);
+        first..first + fits
+    }
+
+    /// Where a page with this many rows goes, and whether that is inside Settings.
+    fn page_place(&self, page: &Page) -> (Rect, bool) {
+        let k = self.k();
+        let rows = page.rows.len();
         let front = self.workspace();
         let settings_active = front
             .windows
             .iter()
             .any(|w| front.active == Some(w.id) && w.app == AppId::Settings);
         if settings_active
+            && matches!(page.kind, Kind::Setting(_))
             && let Some(r) = self.settings_content()
             && r.w >= 420 * k
-            && r.h >= page_height(rows, k)
+            && r.h >= page_height(rows.min(3), k)
         {
             return (r, true);
         }
@@ -225,22 +345,25 @@ impl Desktop {
 
     /// True when a page is open in the Settings window, in place of the list.
     pub(crate) fn page_in_settings(&self) -> bool {
-        self.page().is_some_and(|p| self.page_place(p.rows.len()).1)
+        self.page().is_some_and(|p| self.page_place(&p).1)
     }
 
     fn page_part_rect(&self, page: &Page, part: Part) -> Rect {
         let k = self.k();
-        let at = self.page_place(page.rows.len()).0;
+        let at = self.page_place(page).0;
+        let shown = self.page_window(page);
         match part {
             Part::Back => back_rect(at, k),
-            Part::Row(i) => row_rect(at, i, k),
-            Part::Button(i) => button_rect(at, page.rows.len(), page.buttons.len(), i, k),
+            Part::Row(i) => row_rect(at, i.wrapping_sub(shown.start), k),
+            Part::Button(i) => button_rect(at, shown.len(), page.buttons.len(), i, k),
         }
     }
 
     pub(crate) fn page_row_center(&self, index: usize) -> Option<(i32, i32)> {
         let page = self.page()?;
-        (index < page.rows.len()).then(|| center(self.page_part_rect(&page, Part::Row(index))))
+        self.page_window(&page)
+            .contains(&index)
+            .then(|| center(self.page_part_rect(&page, Part::Row(index))))
     }
 
     pub(crate) fn page_button_center(&self, slot: usize) -> Option<(i32, i32)> {
@@ -259,45 +382,74 @@ impl Desktop {
         let Some(page) = self.page() else {
             return false;
         };
-        let rows = (0..page.rows.len()).map(Part::Row);
+        let shown = self.page_window(&page);
+        let rows = shown.clone().map(Part::Row);
         let buttons = (0..page.buttons.len()).map(Part::Button);
         let hit = [Part::Back]
             .into_iter()
             .chain(rows)
             .chain(buttons)
             .find(|&part| inside(self.page_part_rect(&page, part), x, y));
+        let (at, inside_window) = self.page_place(&page);
         let margin = 16 * self.k();
-        let at = self.page_place(page.rows.len()).0;
         let around = Rect::new(
             at.x - margin,
             at.y - margin,
             at.w + 2 * margin,
-            at.h + 2 * margin,
+            page_height(shown.len(), self.k()) + 2 * margin,
         );
-        match (hit, page.row) {
+        if hit.is_none() {
+            if inside_window && !inside(at, x, y) {
+                // The rest of the desktop works as if the list were showing.
+                self.close_overlays();
+                return false;
+            }
+            if !inside_window && !inside(around, x, y) {
+                self.close_overlays();
+            }
+            return true;
+        }
+        match (hit, page.kind) {
             (Some(Part::Back), _) => self.close_overlays(),
-            (Some(Part::Row(i)), Row::Backup) => {
+            (Some(Part::Row(i)), Kind::Setting(Row::Backup)) => {
                 self.backup_selected = i;
                 if let Some(skip) = self.backup_skip.get_mut(i) {
                     *skip = !*skip;
                 }
             }
-            (Some(Part::Row(i)), Row::Access) => self.access_selected = i,
-            (Some(Part::Button(slot)), Row::Backup) => {
+            (Some(Part::Row(i)), Kind::Setting(Row::Access)) => self.access_selected = i,
+            (Some(Part::Row(i)), Kind::Clipboard) => {
+                self.clipboard_selected = i;
+                let _ = self.paste_clipboard_selected();
+            }
+            (Some(Part::Row(i)), Kind::TimeTravel) => {
+                self.timetravel_selected = i;
+                self.restore_note_revision();
+            }
+            (Some(Part::Button(slot)), Kind::Setting(Row::Backup)) => {
                 self.backup_focus = slot;
                 self.activate_backup_focus();
             }
-            (Some(Part::Button(slot)), Row::Session) => {
+            (Some(Part::Button(slot)), Kind::Setting(Row::Session)) => {
                 self.session_focus = slot;
                 self.activate_session_focus();
             }
-            (Some(Part::Button(slot)), Row::History) => {
+            (Some(Part::Button(slot)), Kind::Setting(Row::History)) => {
                 self.history_focus = slot;
                 self.activate_history_focus();
             }
-            (Some(_), _) => {}
-            (None, _) if inside(around, x, y) => {}
-            (None, _) => self.close_overlays(),
+            (Some(Part::Button(0)), Kind::Clipboard) => {
+                let _ = self.paste_clipboard_selected();
+            }
+            (Some(Part::Button(1)), Kind::Clipboard) => {
+                let _ = self.copy_active_to_clipboard();
+            }
+            (Some(Part::Button(_)), Kind::Clipboard) => {
+                self.clipboard.clear_unpinned();
+                let last = self.clipboard.len().saturating_sub(1);
+                self.clipboard_selected = self.clipboard_selected.min(last);
+            }
+            _ => {}
         }
         true
     }
@@ -308,32 +460,40 @@ impl Desktop {
         let Some(page) = self.page() else {
             return;
         };
-        let (at, inside_window) = self.page_place(page.rows.len());
+        let (at, inside_window) = self.page_place(&page);
+        let shown = self.page_window(&page);
         if inside_window != in_settings {
             return;
         }
         if !inside_window {
             let m = 16 * k;
-            let around = Rect::new(at.x - m, at.y - m, at.w + 2 * m, at.h + 2 * m);
+            let h = if page.buttons.is_empty() {
+                (HEAD_H + shown.len().max(1) as i32 * ROW_H) * k
+            } else {
+                page_height(shown.len(), k)
+            };
+            let around = Rect::new(at.x - m, at.y - m, at.w + 2 * m, h + 2 * m);
             look::overlay(c, p, around, k);
         }
-        let dark = Theme::Dark.appearance().palette();
         let (bold, body, small) = (
             style(ts::BODY, ts::WEIGHT_BOLD, k),
             style(ts::BODY, ts::WEIGHT_REGULAR, k),
             style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
         );
         let back = back_rect(at, k);
-        look::metal(c, p, back, back.h / 2, false, k);
-        line_icons::draw(c, LineIcon::Back, back, 16 * k, dark.text);
-        draw_text(
-            c,
-            page.row.name(),
-            at.x + 44 * k,
-            at.y + 18 * k,
-            bold,
-            p.text,
-        );
+        let ink = look::metal(c, p, back, back.h / 2, false, k);
+        let icon = if inside_window {
+            LineIcon::Back
+        } else {
+            LineIcon::Close
+        };
+        line_icons::draw(c, icon, back, 16 * k, ink);
+        let title = match page.kind {
+            Kind::Setting(row) => row.name(),
+            Kind::Clipboard => "Utklipp",
+            Kind::TimeTravel => "Tidsreise",
+        };
+        draw_text(c, title, at.x + 44 * k, at.y + 18 * k, bold, p.text);
         draw_text(
             c,
             &page.status,
@@ -343,7 +503,7 @@ impl Desktop {
             p.text_muted,
         );
 
-        let all = page.rows.len().max(1) as i32 * ROW_H * k;
+        let all = shown.len().max(1) as i32 * ROW_H * k;
         let first = row_rect(at, 0, k);
         look::card(c, p, Rect::new(first.x, first.y, first.w, all), k);
         if page.rows.is_empty() {
@@ -356,7 +516,7 @@ impl Desktop {
                 p.text_muted,
             );
         }
-        for (i, line) in page.rows.iter().enumerate() {
+        for (i, line) in page.rows[shown.clone()].iter().enumerate() {
             let r = row_rect(at, i, k);
             if i > 0 {
                 let rule = Rect::new(r.x + 50 * k, r.y, r.w - 50 * k, k);
@@ -367,29 +527,39 @@ impl Desktop {
                 c.fill_round_rect(mark, 9 * k, p.accent, 34);
             }
             let face = Rect::new(r.x + 10 * k, r.y + 7 * k, 30 * k, 30 * k);
-            look::metal(c, p, face, 8 * k, false, k);
-            line_icons::draw(c, line.icon, face, 17 * k, dark.text);
+            let ink = look::metal(c, p, face, 8 * k, false, k);
+            line_icons::draw(c, line.icon, face, 17 * k, ink);
             let ink = if line.skipped { p.text_muted } else { p.text };
             draw_text(c, &line.name, r.x + 52 * k, r.y + 27 * k, body, ink);
             let x = r.x + r.w - 14 * k - text_w(&line.detail, small);
             draw_text(c, &line.detail, x, r.y + 26 * k, small, p.text_muted);
         }
+        if shown.len() < page.rows.len() {
+            // Where in the list this is.
+            let track = all - 16 * k;
+            let n = page.rows.len() as i32;
+            let bar = Rect::new(
+                first.x + first.w - 6 * k,
+                first.y + 8 * k + track * shown.start as i32 / n,
+                3 * k,
+                (track * shown.len() as i32 / n).max(12 * k),
+            );
+            c.fill_round_rect(bar, k, p.text_muted, 180);
+        }
+        let face = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
         for (slot, &(label, enabled, focused)) in page.buttons.iter().enumerate() {
-            let r = button_rect(at, page.rows.len(), page.buttons.len(), slot, k);
-            let lit = enabled && focused;
-            if enabled {
-                look::metal(c, p, r, 10 * k, lit, k);
+            let r = button_rect(at, shown.len(), page.buttons.len(), slot, k);
+            let ink = if enabled {
+                look::metal(c, p, r, 10 * k, slot == 0, k)
             } else {
                 c.fill_round_rect(r, 10 * k, p.slot, 60);
-            }
-            let ink = match (enabled, lit) {
-                (false, _) => p.text_muted,
-                (_, true) => dark.on_accent,
-                _ => dark.text,
+                p.text_muted
             };
-            let face = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
             let x = r.x + (r.w - text_w(label, face)) / 2;
             draw_text(c, label, x, r.y + (r.h + 9 * k) / 2, face, ink);
+            if focused && self.keyboard {
+                look::ring(c, p, r, 10 * k, k);
+            }
         }
     }
 }

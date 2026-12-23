@@ -277,6 +277,66 @@ pub enum KeyOut {
     Function(u8),
 }
 
+impl KeyOut {
+    /// Whether holding the key does it again: writing and moving, not commands.
+    pub fn repeats(self) -> bool {
+        matches!(
+            self,
+            KeyOut::Char(_)
+                | KeyOut::Backspace
+                | KeyOut::Delete
+                | KeyOut::Left
+                | KeyOut::Right
+                | KeyOut::Up
+                | KeyOut::Down
+                | KeyOut::PageUp
+                | KeyOut::PageDown
+        )
+    }
+}
+
+/// Which key is held, and when it repeats next. Times are in nanoseconds from any start.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Held(Option<(u16, u64)>);
+
+impl Held {
+    /// How long a key is held before it repeats, and how often it does then.
+    pub const DELAY: u64 = 450_000_000;
+    pub const EVERY: u64 = 33_000_000;
+
+    /// A key went down or up. The last one that went down is the one that repeats.
+    pub fn key(&mut self, code: u16, down: bool, now: u64) {
+        use evdev::*;
+        let modifier = matches!(
+            code,
+            KEY_LEFTSHIFT
+                | KEY_RIGHTSHIFT
+                | KEY_LEFTCTRL
+                | KEY_RIGHTCTRL
+                | KEY_LEFTALT
+                | KEY_RIGHTALT
+                | KEY_LEFTMETA
+                | KEY_RIGHTMETA
+                | KEY_CAPSLOCK
+        );
+        if down && !modifier {
+            self.0 = Some((code, now + Self::DELAY));
+        } else if self.0.is_some_and(|(held, _)| held == code) {
+            self.0 = None;
+        }
+    }
+
+    /// The key to repeat now, if it is time. Time that was missed is not caught up.
+    pub fn due(&mut self, now: u64) -> Option<u16> {
+        let (code, at) = self.0?;
+        if now < at {
+            return None;
+        }
+        self.0 = Some((code, now + Self::EVERY));
+        Some(code)
+    }
+}
+
 /// Base/shifted characters and an optional AltGr character for a key code.
 /// The table follows the Norwegian bokmål layout used on ISO keyboards.
 fn key_chars(code: u16) -> Option<(char, char, Option<char>)> {
@@ -792,6 +852,8 @@ pub mod report {
 
 /// Events input drivers send to the display service, and the pointer they move.
 pub mod event {
+    use crate::EventKind;
+
     /// Bytes of one encoded event.
     pub const LEN: usize = 8;
     const POINTER: u8 = 1;
@@ -805,8 +867,8 @@ pub mod event {
         Pointer { dx: i16, dy: i16, buttons: u8 },
         /// A position on the whole screen, 0 to [`crate::report::FULL`], and buttons.
         Position { x: u16, y: u16, buttons: u8 },
-        /// An evdev key code going down or up.
-        Key { code: u16, down: bool },
+        /// An evdev key code going down, up, or down again because it is held.
+        Key { code: u16, kind: EventKind },
     }
 
     impl Input {
@@ -825,9 +887,9 @@ pub mod event {
                     out[2..4].copy_from_slice(&x.to_le_bytes());
                     out[4..6].copy_from_slice(&y.to_le_bytes());
                 }
-                Self::Key { code, down } => {
+                Self::Key { code, kind } => {
                     out[0] = KEY;
-                    out[1] = u8::from(down);
+                    out[1] = kind as u8;
                     out[2..4].copy_from_slice(&code.to_le_bytes());
                 }
             }
@@ -848,9 +910,9 @@ pub mod event {
                     y: u16::from_le_bytes(word(4)),
                     buttons: b[1],
                 }),
-                KEY if b[1] <= 1 => Some(Self::Key {
+                KEY => Some(Self::Key {
                     code: u16::from_le_bytes(word(2)),
-                    down: b[1] == 1,
+                    kind: EventKind::from_evdev(u32::from(b[1]))?,
                 }),
                 _ => None,
             }
@@ -921,17 +983,21 @@ pub mod event {
                 },
                 Input::Key {
                     code: 40,
-                    down: true,
+                    kind: EventKind::Press,
                 },
                 Input::Key {
                     code: 40,
-                    down: false,
+                    kind: EventKind::Release,
+                },
+                Input::Key {
+                    code: 40,
+                    kind: EventKind::Repeat,
                 },
             ] {
                 assert_eq!(Input::decode(&event.encode()), Some(event));
             }
             assert_eq!(Input::decode(&[0; LEN]), None);
-            assert_eq!(Input::decode(&[KEY, 2, 0, 0, 0, 0, 0, 0]), None);
+            assert_eq!(Input::decode(&[KEY, 3, 0, 0, 0, 0, 0, 0]), None);
             assert_eq!(Input::decode(&[POINTER; 7]), None);
         }
 

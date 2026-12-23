@@ -46,8 +46,8 @@ use zelqa_sched::{
 const MAX_TASKS: usize = 32;
 const MAX_GATES: usize = 64;
 const MAX_MEM: usize = 32;
-/// Alarms that can be set at once, one for each Gate.
-const MAX_ALARMS: usize = 8;
+/// One alarm for each Gate, so there is always room for one more Gate's.
+const MAX_ALARMS: usize = MAX_GATES;
 /// Largest shared object: 16 MiB, enough for a 1920×1080 surface twice over.
 const MAX_MEM_PAGES: usize = 4096;
 /// Live shared-memory mappings one Task may hold.
@@ -121,6 +121,10 @@ struct KGate {
     recv_waiter: Option<u32>,
     send_waiter: Option<u32>,
     caller: Option<u32>,
+    /// The Task that published this Gate as its inbox: others may send, never receive.
+    inbox_of: Option<u32>,
+    /// That Task has ended. Nobody will ever read what is sent here.
+    closed: bool,
 }
 
 struct KMem {
@@ -544,7 +548,7 @@ pub(crate) struct World {
     gates: [KGate; MAX_GATES],
     mems: [KMem; MAX_MEM],
     registry: Registry<Xfer>,
-    /// Gates that get an empty message at a time (`time::now`).
+    /// Gates that get an message at a time (`time::now`).
     alarms: [Option<(u32, u64)>; MAX_ALARMS],
     waiting: [Option<Wait>; zelqa_sched::MAX_WEAVES],
     score: Score,
@@ -603,6 +607,8 @@ impl World {
             recv_waiter: None,
             send_waiter: None,
             caller: None,
+            inbox_of: None,
+            closed: false,
         };
         const MEM: KMem = KMem {
             live: false,
@@ -974,6 +980,8 @@ fn alloc_gate(world: &mut World) -> Result<u32, &'static str> {
         recv_waiter: None,
         send_waiter: None,
         caller: None,
+        inbox_of: None,
+        closed: false,
     };
     Ok(id as u32)
 }
@@ -1873,6 +1881,7 @@ pub fn prove_failures() -> Result<(), &'static str> {
     prove_failed_reply_is_released()?;
     prove_no_stale_refund()?;
     prove_screen_cannot_be_published()?;
+    prove_inbox()?;
     prove_late_completion_keeps_waiters()?;
     let (task, mem) = {
         let mut w = IPC.lock();
@@ -1983,13 +1992,85 @@ fn prove_screen_cannot_be_published() -> Result<(), &'static str> {
     drop(w);
     let back = paging::current_space_id() as usize;
     paging::activate(space);
-    let rc = sys_reg_register(&mut IPC.lock(), task, name_va, 6, handle);
+    let rc = sys_reg_register(&mut IPC.lock(), task, name_va, 6, handle, false);
     paging::activate(back);
     on_task_end(task, EVENT_EXIT, 0, 0, 0, 0);
     if rc != ERR_DENIED {
         return Err("the display handle could be published in the Registry");
     }
     Ok(())
+}
+
+/// Whoever finds an inbox can send to it but never read it; when its owner ends, the name
+/// is free, a waiting sender is let go, and later sends fail.
+fn prove_inbox() -> Result<(), &'static str> {
+    let name_va = MEM_VA;
+    let mut w = IPC.lock();
+    let with_name = |w: &mut World| -> Result<u32, &'static str> {
+        let task = create_task(w)?;
+        let page = crate::memory::alloc_raw_frame().ok_or("no frame for the name")?;
+        paging::write_phys(page, b"secret")?;
+        paging::map_user_space(
+            w.tasks[task as usize].space,
+            name_va,
+            page,
+            PAGE_4K,
+            Flags::USER_DATA,
+        )?;
+        w.tasks[task as usize].frames.push((name_va, page));
+        Ok(task)
+    };
+    let owner = with_name(&mut w)?;
+    let other = with_name(&mut w)?;
+    let (owner_space, other_space) = (w.tasks[owner as usize].space, w.tasks[other as usize].space);
+    let inbox = sys_gate_create(&mut w, owner);
+    drop(w);
+    let back = paging::current_space_id() as usize;
+    let mut wakes = [None; zelqa_sched::MAX_WEAVES];
+    let mut nw = 0;
+
+    paging::activate(owner_space);
+    let published = sys_reg_register(&mut IPC.lock(), owner, name_va, 6, inbox, true);
+    paging::activate(other_space);
+    let result = (|| {
+        if published != 0 {
+            return Err("an inbox could not be published");
+        }
+        let mut w = IPC.lock();
+        let found = sys_reg_lookup(&mut w, other, name_va, 6);
+        if gate_index(&w, other, found, RECV) != Err(ERR_DENIED) {
+            return Err("whoever finds an inbox can read it");
+        }
+        for _ in 0..4 {
+            match sys_send(&mut w, 2, other, found, name_va, 6, 0, &mut wakes, &mut nw) {
+                Outcome::Done(6) => {}
+                _ => return Err("a send to an inbox failed"),
+            }
+        }
+        if !matches!(
+            sys_send(&mut w, 2, other, found, name_va, 6, 0, &mut wakes, &mut nw),
+            Outcome::Block
+        ) {
+            return Err("a send to a full inbox did not wait");
+        }
+        drop(w);
+        on_task_end(owner, EVENT_EXIT, 0, 0, 0, 0);
+        let mut w = IPC.lock();
+        let wait = w.waiting[2].take().ok_or("the waiting send was lost")?;
+        if finish_wait(&mut w, other, 2, wait, &mut wakes, &mut nw) != Some(ERR_NOT_FOUND) {
+            return Err("a send that waited for a dead reader did not fail");
+        }
+        if gate_index(&w, other, found, SEND) != Err(ERR_NOT_FOUND) {
+            return Err("a closed inbox can still be sent to");
+        }
+        if sys_reg_lookup(&mut w, other, name_va, 6) != ERR_NOT_FOUND {
+            return Err("the name outlived its inbox");
+        }
+        Ok(())
+    })();
+    paging::activate(back);
+    on_task_end(other, EVENT_EXIT, 0, 0, 0, 0);
+    result
 }
 
 /// A woken sender or receiver that completes late must not erase the Weave
@@ -2682,6 +2763,7 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
     let mut gate_full = None;
     let mut pipe_wakes: [Option<u32>; zelqa_sched::MAX_WEAVES] = [None; zelqa_sched::MAX_WEAVES];
     let mut npipe = 0usize;
+    let mut inbox_wakes = [None; MAX_GATES];
     let name = {
         let mut w = IPC.lock();
         let Some(t) = w.tasks.get(task as usize) else {
@@ -2725,6 +2807,19 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
         }
         for child in w.tasks.iter_mut().filter(|t| t.parent == Some(task)) {
             child.parent = None;
+        }
+        // Its inboxes close: the names are free for whoever takes over, and a sender
+        // that waits for room learns that nobody will make any.
+        for (gate, wake) in inbox_wakes.iter_mut().enumerate() {
+            if !w.gates[gate].live || w.gates[gate].inbox_of != Some(task) {
+                continue;
+            }
+            w.gates[gate].closed = true;
+            *wake = w.gates[gate].send_waiter.take();
+            let mine = |c: &Xfer| c.kind == ObjectKind::Gate && c.id == gate as u32;
+            if w.registry.remove(mine).is_some() {
+                release(&mut w, ObjectKind::Gate, gate as u32);
+            }
         }
         for object in held {
             release(&mut w, object.kind, object.id);
@@ -2889,7 +2984,7 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
     if let Some(wid) = wake_id {
         crate::weave::wake(wid);
     }
-    for id in pipe_wakes.into_iter().flatten() {
+    for id in pipe_wakes.into_iter().chain(inbox_wakes).flatten() {
         crate::weave::wake(id);
     }
 }
@@ -3036,7 +3131,7 @@ pub fn observe_write(text: &str) {
         "display-ok" => w.score.display_ok = true,
         // The screen is lent out: a kernel redraw now must not reach it.
         "display-probe" if w.score.phase == Phase::Display => crate::screen::console(),
-        "display: desktop ready again" if w.score.phase == Phase::DisplayRestart => {
+        "display: desktop ready" if w.score.phase == Phase::DisplayRestart => {
             crate::kprintln!("ZELQA-TEST: PASS display-restart");
         }
         "c-ok" => w.score.m6.c_ok = true,
@@ -3500,7 +3595,11 @@ fn finish_wait(
             msg,
             extra,
         } => {
-            let rc = if world.gates[gate as usize].inner.is_full() {
+            let rc = if world.gates[gate as usize].closed {
+                forget_waiter(&mut world.gates[gate as usize].send_waiter, weave);
+                restore_xfer(world, task, extra);
+                ERR_NOT_FOUND
+            } else if world.gates[gate as usize].inner.is_full() {
                 // Do not park the wait again. A later schedule would complete
                 // it into whatever frame this Weave happens to be in.
                 forget_waiter(&mut world.gates[gate as usize].send_waiter, weave);
@@ -3813,7 +3912,7 @@ fn dispatch(
         SYS_REPLY => return sys_reply(world, weave, task, a0, a1, a2, wakes, nw),
         SYS_MEM_CREATE => sys_mem_create(world, task, a0),
         SYS_MEM_MAP => sys_mem_map(world, task, a0, a1),
-        SYS_REG_REGISTER => sys_reg_register(world, task, a0, a1, a2),
+        SYS_REG_REGISTER => sys_reg_register(world, task, a0, a1, a2, a3 == 1),
         SYS_REG_LOOKUP => sys_reg_lookup(world, task, a0, a1),
         SYS_CLOSE => sys_close(world, task, a0),
         SYS_HEAP_GROW => sys_heap_grow(world, task, a0),
@@ -4408,7 +4507,7 @@ fn set_alarm(world: &mut World, gate: u32, at: Option<u64>) -> bool {
     ok
 }
 
-/// `SYS_ALARM`: one empty message to `handle` after `delay` nanoseconds; 0 calls it off.
+/// `SYS_ALARM`: one message of a single zero byte to `handle` after `delay` nanoseconds; 0 calls it off.
 fn sys_alarm(world: &mut World, task: u32, handle: u64, delay: u64) -> u64 {
     let gate = match gate_index(world, task, handle, RECV) {
         Ok(gate) => gate as u32,
@@ -5134,7 +5233,16 @@ fn sys_close(world: &mut World, task: u32, handle: u64) -> u64 {
     }
 }
 
-fn sys_reg_register(world: &mut World, task: u32, ptr: u64, len: u64, handle: u64) -> u64 {
+/// Publishes `handle` under a name. As an `inbox`, whoever looks it up can only send to
+/// it, and the name disappears with the Task that published it.
+fn sys_reg_register(
+    world: &mut World,
+    task: u32,
+    ptr: u64,
+    len: u64,
+    handle: u64,
+    inbox: bool,
+) -> u64 {
     let Ok(buf) = copy_from_user(ptr, len) else {
         return ERR_FAULT;
     };
@@ -5153,7 +5261,16 @@ fn sys_reg_register(world: &mut World, task: u32, ptr: u64, len: u64, handle: u6
             return ledger_err(e);
         }
     };
-    let published = have.intersection(rights(SEND | RECV | REPLY | MAP | READ | WRITE));
+    let shared = if inbox {
+        SEND
+    } else {
+        SEND | RECV | REPLY | MAP | READ | WRITE
+    };
+    let published = have.intersection(rights(shared));
+    if inbox && (object.kind != ObjectKind::Gate || !have.contains(rights(RECV))) {
+        note_denied(world);
+        return ERR_DENIED;
+    }
     if published.is_empty() || object.kind == ObjectKind::Display {
         note_denied(world);
         return ERR_DENIED;
@@ -5165,7 +5282,12 @@ fn sys_reg_register(world: &mut World, task: u32, ptr: u64, len: u64, handle: u6
     };
     retain(world, object.kind, object.id);
     match world.registry.register(name, cap) {
-        Ok(()) => 0,
+        Ok(()) => {
+            if inbox {
+                world.gates[object.id as usize].inbox_of = Some(task);
+            }
+            0
+        }
         Err(e) => {
             release(world, object.kind, object.id);
             match e {
@@ -5221,6 +5343,9 @@ fn gate_index(world: &World, task: u32, handle: u64, need: u32) -> Result<usize,
         })?;
     if object.kind != ObjectKind::Gate || !world.gates[object.id as usize].live {
         return Err(ERR_BAD_HANDLE);
+    }
+    if need == SEND && world.gates[object.id as usize].closed {
+        return Err(ERR_NOT_FOUND);
     }
     Ok(object.id as usize)
 }

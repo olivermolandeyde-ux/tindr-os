@@ -296,3 +296,26 @@ fn shortcuts_have_their_own_keys() {
     assert_eq!(kb.handle(KEY_LEFTMETA, EventKind::Repeat), None);
     assert_eq!(kb.handle(KEY_LEFTMETA, EventKind::Release), None);
 }
+
+#[test]
+fn a_held_key_repeats_until_it_is_released() {
+    const MS: u64 = 1_000_000;
+    let mut held = Held::default();
+    assert_eq!(held.due(5), None);
+    held.key(KEY_A, true, 0);
+    assert_eq!(held.due(Held::DELAY - 1), None);
+    assert_eq!(held.due(Held::DELAY), Some(KEY_A));
+    assert_eq!(held.due(Held::DELAY + MS), None);
+    // A long pause gives one repeat, not a burst.
+    assert_eq!(held.due(Held::DELAY + 900 * MS), Some(KEY_A));
+    assert_eq!(held.due(Held::DELAY + 901 * MS), None);
+    // Another key takes over; letting go of the first changes nothing.
+    held.key(KEY_B, true, 2000 * MS);
+    held.key(KEY_A, false, 2001 * MS);
+    held.key(KEY_LEFTSHIFT, true, 2002 * MS);
+    assert_eq!(held.due(2100 * MS), None);
+    assert_eq!(held.due(2000 * MS + Held::DELAY), Some(KEY_B));
+    held.key(KEY_B, false, 3000 * MS);
+    assert_eq!(held.due(9000 * MS), None);
+    assert!(KeyOut::Backspace.repeats() && !KeyOut::Enter.repeats());
+}

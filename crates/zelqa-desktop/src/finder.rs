@@ -50,17 +50,22 @@ impl Ratio {
         }
     }
 
-    /// Up to six decimals, rounded, with a Norwegian decimal comma.
+    /// Up to six decimals with a Norwegian decimal comma, and "ca." when there are more.
     fn text(self) -> String {
         const SCALE: i128 = 1_000_000;
         let n = (self.0.abs() * SCALE + self.1 / 2) / self.1;
+        let about = if self.0 * SCALE % self.1 == 0 {
+            ""
+        } else {
+            "ca. "
+        };
         let sign = if self.0 < 0 && n != 0 { "-" } else { "" };
         let (whole, part) = (n / SCALE, n % SCALE);
         if part == 0 {
-            return format!("{sign}{whole}");
+            return format!("{about}{sign}{whole}");
         }
         let part = format!("{part:06}");
-        format!("{sign}{whole},{}", part.trim_end_matches('0'))
+        format!("{about}{sign}{whole},{}", part.trim_end_matches('0'))
     }
 }
 
@@ -124,13 +129,33 @@ impl Sum<'_> {
             }
             self.at += 1;
         }
+        if self.peek() == Some(b'%') {
+            self.at += 1;
+            den *= 100;
+        }
         (digits > 0).then(|| Ratio::new(value, den))?
     }
 }
 
+/// Whether `text` was meant as a sum: it starts like one and has something to work out.
+fn looks_like_a_sum(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit() || "(-".contains(c))
+        && text.contains(['+', '*', '/', '×', '÷', '(', '%', '^'])
+}
+
 /// The answer to `text`, if it is a sum and not just a number.
 pub(crate) fn answer(text: &str) -> Option<String> {
-    let text = text.replace(['×', 'x'], "*").replace(['÷', ':'], "/");
+    let text = text
+        .replace(['×', 'x'], "*")
+        .replace('÷', "/")
+        .replace(['−', '–'], "-");
+    let text = text.trim().trim_end_matches('=');
+    // 2026-12-23 is a date, not a sum.
+    let mut parts = text.split('-').map(str::len);
+    if (parts.next(), parts.next(), parts.next(), parts.next()) == (Some(4), Some(2), Some(2), None)
+    {
+        return None;
+    }
     let mut sum = Sum {
         text: text.as_bytes(),
         at: 0,
@@ -139,7 +164,7 @@ pub(crate) fn answer(text: &str) -> Option<String> {
     let done = sum.peek().is_none();
     let has_op = text
         .trim_start_matches([' ', '-'])
-        .contains(['+', '-', '*', '/']);
+        .contains(['+', '-', '*', '/', '%']);
     (done && has_op).then(|| value.text())
 }
 
@@ -172,18 +197,16 @@ fn suggestion_rect(w: i32, k: i32, index: usize) -> Rect {
 impl Desktop {
     /// What the field offers for the words in it, best first.
     pub(crate) fn finder_results(&self) -> Vec<Found> {
-        let query = self.search_query.trim();
+        let query = self.search_query.trim().to_lowercase();
         if query.is_empty() {
             return Vec::new();
         }
-        let mut out: Vec<Found> = answer(query).map(Found::Answer).into_iter().collect();
+        let mut out: Vec<Found> = answer(&query).map(Found::Answer).into_iter().collect();
         // Names that start with the words come before names that only contain them.
         for start in [true, false] {
             let hit = |name: &str| {
-                let at_start = name
-                    .get(..query.len())
-                    .is_some_and(|head| contains_ignore_case(head, query));
-                at_start == start && contains_ignore_case(name, query)
+                let name = name.to_lowercase();
+                name.starts_with(&query) == start && name.contains(&query)
             };
             out.extend(
                 AppId::ALL
@@ -197,7 +220,14 @@ impl Desktop {
                     .map(Found::Setting),
             );
         }
-        let files = self.search_results();
+        // Other words for the same settings, from their first letters.
+        let also = ROWS.into_iter().filter(|r| {
+            !r.name().to_lowercase().contains(&query)
+                && r.also().split(' ').any(|word| word.starts_with(&query))
+        });
+        out.extend(also.map(Found::Setting));
+        let mut files = Vec::new();
+        let _ = self.search_index.query(&query, SEARCH_MAX, &mut files);
         out.extend(files.iter().map(|f| Found::File(String::from(f.path))));
         out.truncate(SEARCH_MAX);
         out
@@ -224,6 +254,29 @@ impl Desktop {
             .then(|| center(suggestion_rect(self.viewport_w, self.k(), index)))
     }
 
+    /// Moves along the row of apps under an empty field. False when it is not shown.
+    pub(crate) fn finder_app_key(&mut self, key: Key) -> bool {
+        if !self.search_query.trim().is_empty() {
+            return false;
+        }
+        let n = AppId::ALL.len();
+        self.search_app = match key {
+            Key::Right | Key::Down | Key::Tab => Some(self.search_app.map_or(0, |i| (i + 1) % n)),
+            Key::Left | Key::Up | Key::Backtab => {
+                Some(self.search_app.map_or(n - 1, |i| (i + n - 1) % n))
+            }
+            Key::Enter => {
+                if let Some(i) = self.search_app {
+                    self.close_overlays();
+                    self.open_app(AppId::ALL[i]);
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        true
+    }
+
     pub(crate) fn open_search_selected(&mut self) {
         let results = self.finder_results();
         let index = self.search_selected.min(results.len().saturating_sub(1));
@@ -238,6 +291,9 @@ impl Desktop {
                 self.close_overlays();
                 self.open_app(AppId::Settings);
                 self.settings_index = row as usize;
+                if row.opens_page() {
+                    self.change_setting(row);
+                }
             }
             Some(Found::Answer(text)) => {
                 self.close_overlays();
@@ -274,7 +330,7 @@ impl Desktop {
         let mut files = Vec::new();
         let total = self
             .search_index
-            .query(&self.search_query, SEARCH_MAX, &mut files);
+            .query(self.search_query.trim(), SEARCH_MAX, &mut files);
         let found = self.finder_results();
         let shown_files = found.iter().filter(|f| matches!(f, Found::File(_))).count();
         out.push(format!(
@@ -317,8 +373,16 @@ impl Desktop {
         if self.search_query.is_empty() {
             draw_text(c, "Søk eller regn ut", tx + 4 * k, ty, big, p.text_muted);
         }
-        draw_text(c, &self.search_query, tx, ty, big, p.text);
-        let caret = tx + text_w(&self.search_query, big) + k;
+        // The end of a long text is what matters while it is typed.
+        let room = field.x + field.w - 20 * k - tx;
+        let mut shown = self.search_query.as_str();
+        while text_w(shown, big) > room {
+            let mut rest = shown.chars();
+            rest.next();
+            shown = rest.as_str();
+        }
+        draw_text(c, shown, tx, ty, big, p.text);
+        let caret = tx + text_w(shown, big) + k;
         c.fill_rect(Rect::new(caret, field.y + 18 * k, 2 * k, 23 * k), p.accent);
         let line = Rect::new(field.x + k, field.y + field.h, field.w - 2 * k, k);
         c.fill_round_rect(line, 0, p.line, 200);
@@ -333,6 +397,10 @@ impl Desktop {
                     44 * k,
                     44 * k,
                 );
+                if self.search_app == Some(i) {
+                    let r = Rect::new(cell.x, cell.y, cell.w, cell.h);
+                    c.fill_round_rect(r, 12 * k, p.accent, 46);
+                }
                 draw_app_face(c, p, app, face, k);
                 let x = cell.x + (cell.w - text_w(app.title(), small)) / 2;
                 draw_text(c, app.title(), x, cell.y + 70 * k, small, p.text_muted);
@@ -343,7 +411,12 @@ impl Desktop {
         let found = self.finder_results();
         if found.is_empty() {
             let row = search_item_rect(w, k, 0);
-            draw_text(c, "Ingen treff", tx, row.y + 29 * k, body, p.text_muted);
+            let words = if looks_like_a_sum(self.search_query.trim()) {
+                "Dette kan ikke regnes ut"
+            } else {
+                "Ingen treff"
+            };
+            draw_text(c, words, tx, row.y + 29 * k, body, p.text_muted);
         }
         for (i, item) in found.iter().enumerate() {
             let row = search_item_rect(w, k, i);
@@ -352,8 +425,7 @@ impl Desktop {
             }
             let face = Rect::new(row.x + 6 * k, row.y + 7 * k, 32 * k, 32 * k);
             let metal = |c: &mut Canvas<'_>, glyph| {
-                look::metal(c, p, face, 9 * k, false, k);
-                let ink = Theme::Dark.appearance().palette().text;
+                let ink = look::metal(c, p, face, 9 * k, false, k);
                 line_icons::draw(c, glyph, face, 18 * k, ink);
             };
             let (name, kind) = match item {
@@ -382,7 +454,7 @@ impl Desktop {
                     (String::from(name), kind)
                 }
             };
-            draw_text(c, &name, tx - 2 * k, row.y + 29 * k, body, p.text);
+            draw_text(c, &name, tx, row.y + 29 * k, body, p.text);
             let x = row.x + row.w - 12 * k - text_w(kind, small);
             draw_text(c, kind, x, row.y + 28 * k, small, p.text_muted);
         }

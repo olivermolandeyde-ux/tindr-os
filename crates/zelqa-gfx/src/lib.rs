@@ -236,6 +236,9 @@ impl<'a> Canvas<'a> {
 
     pub fn fill_rect(&mut self, r: Rect, color: Color) {
         let (x0, y0, x1, y1) = self.clip(r);
+        if x0 >= x1 {
+            return; // Nothing of it is on the canvas.
+        }
         let c = rgb(color);
         for y in y0..y1 {
             let row = (y * self.width) as usize;
@@ -266,6 +269,9 @@ impl<'a> Canvas<'a> {
 
     /// Filled rectangle with anti-aliased round corners of radius `radius` pixels.
     pub fn fill_round_rect(&mut self, r: Rect, radius: i32, color: Color, alpha: u8) {
+        if r.w <= 0 || r.h <= 0 {
+            return;
+        }
         let radius = radius.clamp(0, r.w.min(r.h) / 2);
         let (x0, y0, x1, y1) = self.clip(r);
         let fp = i64::from(FP);

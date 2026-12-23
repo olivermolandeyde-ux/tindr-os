@@ -2170,3 +2170,12 @@ klokka 12:00 var påfunnet (fjernet senere); (8) utdaterte kommentarer.
 - Nytt søkefelt (D143).
 - Klokka viser ekte tid (D144). Test: `clock`, bevist med plantet feil.
 - Åpent: undersider inne i Innstillinger, gullbilde i dobbel skala.
+
+## 2026-12-23 — Andre vurdering og retting
+
+- Vurdering av `69de46c`: 4, 3, 3, 4, 3. Rettet: krasj i `fill_rect`, vindu som ble for lite,
+  striper i skyggene, sider som fanget alle klikk, søk med æ, ø og å, gamle paneler, mellomrom
+  som ikke virket i editoren, og klikk i nettleseren som traff feil.
+- `input` er nå en innboks, og taster gjentar seg (D146).
+- Hele QEMU-suiten på `69de46c` ble stoppet omtrent halvveis, uten feil så langt, fordi nye
+  endringer ble bygget inn i den. Den kjøres på nytt på neste commit.

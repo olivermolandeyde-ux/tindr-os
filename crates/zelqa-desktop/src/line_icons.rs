@@ -13,8 +13,12 @@ pub(crate) enum LineIcon {
     Bell,
     Motion,
     Tiles,
-    Grid,
     Clipboard,
+    Document,
+    Pin,
+    Close,
+    Redo,
+    Forward,
     Undo,
     Clock,
     Gear,
@@ -95,6 +99,46 @@ pub(crate) fn draw(
         LineIcon::Back => {
             line(&[(145, 45), (75, 120), (145, 195)]);
         }
+        LineIcon::Forward => {
+            line(&[(95, 45), (165, 120), (95, 195)]);
+        }
+        LineIcon::Close => {
+            line(&[(60, 60), (180, 180)]);
+            line(&[(180, 60), (60, 180)]);
+        }
+        LineIcon::Document => {
+            line(&[
+                (145, 30),
+                (55, 30),
+                (55, 210),
+                (185, 210),
+                (185, 70),
+                (145, 30),
+                (145, 70),
+                (185, 70),
+            ]);
+            line(&[(85, 115), (155, 115)]);
+            line(&[(85, 155), (155, 155)]);
+        }
+        LineIcon::Pin => {
+            line(&[(80, 35), (160, 35)]);
+            line(&[
+                (95, 35),
+                (90, 100),
+                (60, 135),
+                (180, 135),
+                (150, 100),
+                (145, 35),
+            ]);
+            line(&[(120, 135), (120, 210)]);
+        }
+        LineIcon::Redo => {
+            line(&[(160, 45), (200, 85), (160, 125)]);
+            let mut pts = vec![(200, 85), (100, 85)];
+            pts.extend(arc(100, 140, 55, 4, 12).into_iter().rev());
+            pts.push((150, 195));
+            line(&pts);
+        }
         LineIcon::Moon => {
             // Outer edge the long way round, inner edge back.
             let mut pts = arc(115, 125, 80, 0, 12);
@@ -118,11 +162,6 @@ pub(crate) fn draw(
         LineIcon::Tiles => {
             line(&square(35, 50, 170, 140));
             line(&[(120, 50), (120, 190)]);
-        }
-        LineIcon::Grid => {
-            for (x, y) in [(40, 40), (135, 40), (40, 135), (135, 135)] {
-                line(&square(x, y, 65, 65));
-            }
         }
         LineIcon::Clipboard => {
             line(&[

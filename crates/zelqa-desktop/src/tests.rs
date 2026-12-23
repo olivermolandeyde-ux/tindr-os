@@ -70,16 +70,16 @@ fn windows_focus_tiling_maximize_minimize_close_and_workspaces() {
 }
 
 #[test]
-fn pointer_reaches_panel_dock_window_controls_workspaces_and_palette() {
+fn pointer_reaches_panel_dock_window_controls_workspaces_and_search() {
     let mut d = Desktop::new();
-    // Layout button toggles tiling, palette button opens the palette.
+    // The switch toggles tiling, the magnifier opens the search field.
     assert!(d.click_tool(Tool::Tiling));
     assert_eq!(d.workspace().layout, LayoutMode::Tiling);
-    assert!(d.click_tool(Tool::Palette));
-    assert!(d.palette_open);
-    // Clicking an empty panel spot outside the palette overlay closes it.
+    assert!(d.click_tool(Tool::Search));
+    assert!(d.search_open);
+    // Clicking an empty spot outside it closes it.
     assert!(d.handle_pointer(6, 6));
-    assert!(!d.palette_open);
+    assert!(!d.search_open);
 
     // Dock clicks open apps as real windows.
     for app in [AppId::Files, AppId::Terminal, AppId::Editor] {
@@ -151,12 +151,12 @@ fn pointer_reaches_panel_dock_window_controls_workspaces_and_palette() {
         AppId::Images
     );
 
-    // Palette rows are clickable as well.
+    // The apps under the search field are clickable as well.
     let mut p = Desktop::new();
-    assert!(p.click_tool(Tool::Palette));
-    let (rx, ry) = p.palette_item_center(5).unwrap();
+    assert!(p.click_tool(Tool::Search));
+    let (rx, ry) = p.search_app_center(5).unwrap();
     assert!(p.handle_pointer(rx, ry));
-    assert!(!p.palette_open);
+    assert!(!p.search_open);
     assert_eq!(p.workspace().active, Some(1));
     assert_eq!(p.workspace().windows[0].app, AppId::Calculator);
 }
@@ -171,10 +171,10 @@ fn control_center_switches_opens_tools_and_closes() {
     assert!(d.handle_pointer(x, y));
     let lines = d.a11y();
     for line in [
-        "control open=true focus=- items=14",
-        "control-switch index=0 name=\"Mørkt\" on=true",
+        "control open=true focus=- items=13",
+        "control-switch index=0 name=\"Mørkt tema\" on=true",
         "control-switch index=3 name=\"Side om side\" on=false",
-        "control-button index=13 name=\"Innstillinger\"",
+        "control-button index=12 name=\"Innstillinger\"",
     ] {
         assert!(lines.iter().any(|l| l == line), "missing {line}");
     }
@@ -212,7 +212,6 @@ fn control_center_switches_opens_tools_and_closes() {
     // Every tool is still reachable by clicking.
     for (tool, open) in [
         (Tool::Search, (|d| d.search_open) as fn(&Desktop) -> bool),
-        (Tool::Palette, |d| d.palette_open),
         (Tool::Clipboard, |d| d.clipboard_open),
         (Tool::History, |d| d.history_open),
         (Tool::TimeTravel, |d| d.timetravel_open),
@@ -253,35 +252,44 @@ fn control_center_items_fit_their_panel() {
 }
 
 #[test]
-fn command_palette_filters_selects_and_runs() {
+fn search_field_filters_selects_and_runs_apps() {
     let mut d = Desktop::new();
-    assert!(d.click_tool(Tool::Palette));
-    assert!(d.palette_open);
-    assert_eq!(d.palette_matches().len(), AppId::ALL.len());
+    assert!(d.click_tool(Tool::Search));
+    assert!(d.search_open);
+    let shown = (0..).map_while(|i| d.search_app_center(i)).count();
+    assert_eq!(shown, AppId::ALL.len());
     for ch in "kal".chars() {
         assert!(d.handle(Key::Char(ch)));
     }
-    assert_eq!(d.palette_matches(), alloc::vec![AppId::Calculator]);
+    assert_eq!(d.finder_results(), [finder::Found::App(AppId::Calculator)]);
     let _ = d.handle(Key::Enter);
-    assert!(!d.palette_open);
+    assert!(!d.search_open);
     assert_eq!(d.workspace().active, Some(1));
     assert_eq!(d.workspace().windows[0].app, AppId::Calculator);
-    assert_eq!(d.notifications.len(), 1);
     // Arrow selection and Escape.
-    assert!(d.click_tool(Tool::Palette));
+    assert!(d.click_tool(Tool::Search));
     let _ = d.handle(Key::Down);
     let _ = d.handle(Key::Down);
     let _ = d.handle(Key::Up);
     let _ = d.handle(Key::Escape);
-    assert!(!d.palette_open);
+    assert!(!d.search_open);
+    // The arrows and Enter also work without typing anything.
+    assert!(d.click_tool(Tool::Search));
+    assert!(d.handle(Key::Enter));
+    assert!(d.search_open, "nothing is chosen yet");
+    assert!(d.handle(Key::Right));
+    assert!(d.handle(Key::Right));
+    assert!(d.handle(Key::Enter));
+    assert!(!d.search_open);
+    assert_eq!(d.workspace().windows.last().unwrap().app, AppId::ALL[1]);
     // A query with no matches does nothing on Enter.
-    assert!(d.click_tool(Tool::Palette));
+    assert!(d.click_tool(Tool::Search));
     for ch in "zzz".chars() {
         let _ = d.handle(Key::Char(ch));
     }
-    assert!(d.palette_matches().is_empty());
+    assert!(d.finder_results().is_empty());
     let _ = d.handle(Key::Enter);
-    assert!(d.palette_open);
+    assert!(d.search_open);
     let _ = d.handle(Key::Escape);
 }
 
@@ -469,13 +477,13 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     assert!(joined.contains("settings app app=settings index=2 row=\"Varsler\""));
     assert!(joined.contains("settings muted_notifications=0"));
     assert!(joined.contains(
-        "wm desktop theme=dark workspace=Hoved of=2 layout=tiling active=files palette=false notifications=0 windows=2"
+        "wm desktop theme=dark workspace=Hoved of=2 layout=tiling active=files notifications=0 windows=2"
     ));
     assert!(joined.contains("wm workspace2 name=Arbeid 2 current=0"));
     assert!(joined.contains(
-        "palette desktop theme=dark workspace=Hoved of=1 layout=floating active=calculator palette=false notifications=1"
+        "palette desktop theme=dark workspace=Hoved of=1 layout=floating active=calculator notifications=0"
     ));
-    assert!(joined.contains("palette notifications=1 title=Kommandopalett"));
+    assert!(joined.contains("palette notifications=0 title="));
     assert!(joined.contains("search search query=\"fj\" selected=0 matches=2 shown=2"));
     assert!(joined.contains("search search-item index=0 path=\"/Bilder/Fjell.png\" rank=prefix"));
     assert!(joined.contains("search search-item index=1 path=\"/Bilder/Fjord.png\" rank=prefix"));
@@ -515,7 +523,7 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     assert!(joined.contains("session-button action=save enabled=true"));
     assert!(joined.contains("session-button action=restore enabled=true"));
     assert!(joined.contains(
-        "session restored desktop theme=dark workspace=Hoved of=2 layout=floating active=settings palette=false notifications=0"
+        "session restored desktop theme=dark workspace=Hoved of=2 layout=floating active=settings notifications=0"
     ));
     assert!(joined.contains("session app app app=settings index=7 row=\"Økt\" theme=dark"));
     assert!(joined.contains("session clipboard entries=1 current=\"notat\" undo_depth=5"));
@@ -600,7 +608,7 @@ fn demo_desktop_a11y_and_render_are_deterministic() {
     let b = desktop_a11y();
     assert_eq!(a, b);
     assert!(a[0].starts_with(
-        "desktop theme=dark workspace=Hoved of=1 layout=tiling active=calculator palette=false notifications=1"
+        "desktop theme=dark workspace=Hoved of=1 layout=tiling active=calculator notifications=1"
     ));
     assert!(a.iter().any(|l| l.starts_with("panel brand=\"ZELQA\"")));
     assert!(
@@ -873,10 +881,10 @@ fn access_view_lists_declared_granted_and_denied_rights() {
     assert!(!d.access_open);
     // Overlays are mutually exclusive.
     d.toggle_access();
-    d.toggle_palette();
-    assert!(d.palette_open && !d.access_open);
+    d.toggle_control();
+    assert!(d.control_open && !d.access_open);
     d.toggle_access();
-    assert!(d.access_open && !d.palette_open);
+    assert!(d.access_open && !d.control_open);
     d.toggle_search();
     assert!(!d.access_open);
     d.toggle_access();
@@ -1058,12 +1066,13 @@ fn clipboard_history_copies_pastes_pins_and_clears_across_apps() {
     let _ = d.handle(Key::Escape);
     d.toggle_clipboard();
     assert!(d.clipboard_open);
-    assert!(d.click_tool(Tool::Palette));
-    assert!(!d.clipboard_open && d.palette_open);
-    d.toggle_palette();
-    d.toggle_palette();
+    let (x, y) = d.control_button_center();
+    assert!(d.handle_pointer(x, y));
+    assert!(!d.clipboard_open && d.control_open);
+    d.toggle_control();
+    d.toggle_control();
     d.toggle_clipboard();
-    assert!(d.clipboard_open && !d.palette_open);
+    assert!(d.clipboard_open && !d.control_open);
     assert!(d.click_tool(Tool::Search));
     assert!(!d.clipboard_open && d.search_open);
     assert!(d.handle_pointer(4, 4));
@@ -1148,11 +1157,12 @@ fn undo_history_covers_edits_files_calculator_and_settings() {
 
     // The history overlay and the other overlays are mutually exclusive.
     d.toggle_history();
-    assert!(d.click_tool(Tool::Palette));
+    let (x, y) = d.control_button_center();
+    assert!(d.handle_pointer(x, y));
     assert!(!d.history_open);
-    assert!(d.palette_open);
+    assert!(d.control_open);
     d.toggle_history();
-    assert!(d.history_open && !d.palette_open);
+    assert!(d.history_open && !d.control_open);
     d.toggle_search();
     assert!(!d.history_open);
     d.toggle_history();
@@ -1270,7 +1280,7 @@ fn system_search_ranks_navigates_and_opens_items() {
     let mut d = Desktop::new();
     assert!(d.click_tool(Tool::Search));
     assert!(d.search_open);
-    assert!(!d.palette_open);
+    assert!(!d.control_open);
     assert!(d.search_item_center(0).is_none());
     let summary = |d: &Desktop| {
         d.a11y()
@@ -1343,12 +1353,13 @@ fn system_search_ranks_navigates_and_opens_items() {
     // The palette and search overlay are mutually exclusive; a click outside
     // the search panel closes it.
     d.toggle_search();
-    assert!(d.click_tool(Tool::Palette));
-    assert!(d.palette_open);
+    let (x, y) = d.control_button_center();
+    assert!(d.handle_pointer(x, y));
+    assert!(d.control_open);
     assert!(!d.search_open);
     assert!(d.click_tool(Tool::Search));
     assert!(d.search_open);
-    assert!(!d.palette_open);
+    assert!(!d.control_open);
     assert!(d.handle_pointer(4, 4));
     assert!(!d.search_open);
     // An image scene opens with the matching image index.
@@ -1404,7 +1415,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
     for _ in 0..4000 {
         match rnd() % 22 {
             0 => d.open_app(AppId::ALL[(rnd() as usize) % AppId::ALL.len()]),
-            1 => d.toggle_palette(),
+            1 => d.toggle_control(),
             2 => d.toggle_tiling(),
             3 => d.toggle_maximize_active(),
             4 => d.toggle_minimize_active(),
@@ -1461,18 +1472,18 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         assert!(d.settings_index < ROWS.len());
         assert!(d.term_history_pos <= d.term_history.len());
         assert!(d.viewport_w > 0 && d.viewport_h > 0);
-        assert!(!(d.palette_open && d.search_open));
-        assert!(d.search_selected < d.search_results().len().max(1));
+        assert!(!(d.control_open && d.search_open));
+        assert!(d.search_selected < d.finder_results().len().max(1));
         assert!(d.timetravel_selected < d.notes.timeline.len().max(1));
         assert_eq!(d.notes.contents.len(), d.notes.timeline.len());
         assert!(d.notes.timeline.len() >= NOTES_SEED.len());
-        assert!(!(d.timetravel_open && (d.palette_open || d.search_open)));
+        assert!(!(d.timetravel_open && (d.control_open || d.search_open)));
         assert!(d.history_focus <= 1);
         assert_eq!(d.undo_snapshot().split('|').count(), 11);
-        assert!(!(d.history_open && (d.palette_open || d.search_open || d.timetravel_open)));
+        assert!(!(d.history_open && (d.control_open || d.search_open || d.timetravel_open)));
         assert!(
             !(d.clipboard_open
-                && (d.palette_open || d.search_open || d.timetravel_open || d.history_open))
+                && (d.control_open || d.search_open || d.timetravel_open || d.history_open))
         );
         if d.clipboard.is_empty() {
             assert_eq!(d.clipboard_selected, 0);
@@ -1484,7 +1495,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         assert!(d.access_selected < d.access_report.apps().len().max(1));
         assert!(
             !(d.access_open
-                && (d.palette_open
+                && (d.control_open
                     || d.search_open
                     || d.timetravel_open
                     || d.history_open
@@ -1494,7 +1505,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         );
         assert!(
             !(d.backup_open
-                && (d.palette_open
+                && (d.control_open
                     || d.search_open
                     || d.timetravel_open
                     || d.history_open
@@ -1503,7 +1514,7 @@ fn fuzzed_keys_and_pointers_never_panic_and_keep_invariants() {
         );
         assert!(
             !(d.session_open
-                && (d.palette_open
+                && (d.control_open
                     || d.search_open
                     || d.timetravel_open
                     || d.history_open
@@ -1596,13 +1607,9 @@ fn browser_pointer_follows_link_and_toggles_checkbox() {
     let ws = d.workspace();
     let win = ws.windows.iter().find(|w| w.id == 1).unwrap();
     let rect = window_rect(win, 0, 1, desktop_area(w, h, k), k, ws.layout);
-    let content = Rect::new(
-        rect.x + 12 * k,
-        rect.y + 40 * k,
-        rect.w - 24 * k,
-        rect.h - 50 * k,
-    );
-    let page = Rect::new(content.x, content.y + 28 * k, content.w, content.h - 28 * k);
+    let content = window_content(rect, k);
+    let bar = BROWSER_BAR * k;
+    let page = Rect::new(content.x, content.y + bar, content.w, content.h - bar);
     let layout = d.browser_layout(page.w, d.browser_page_palette());
     let link = layout
         .interactive
@@ -1868,14 +1875,26 @@ fn sums_are_exact_and_nonsense_has_no_answer() {
         ("2+3*4", "14"),
         ("(2+3)*4", "20"),
         ("10/4", "2,5"),
-        ("1/3", "0,333333"),
+        ("1/3", "ca. 0,333333"),
         ("-5+2", "-3"),
-        ("7 : 2 × 2", "7"),
+        ("7 ÷ 2 × 2", "7"),
         ("1/3*3-1", "0"),
     ] {
         assert_eq!(finder::answer(text).as_deref(), Some(want), "{text}");
     }
+    for (text, want) in [
+        ("15%*200", "30"),
+        ("3−1", "2"),
+        ("2+2=", "4"),
+        ("1/10000000", "ca. 0"),
+        ("2/3", "ca. 0,666667"),
+    ] {
+        assert_eq!(finder::answer(text).as_deref(), Some(want), "{text}");
+    }
     for text in [
+        "15:30",
+        "2026-12-23",
+        "5/0",
         "",
         "42",
         "-7",
@@ -1950,4 +1969,154 @@ fn settings_pages_open_in_the_window_and_go_back() {
         let (x, y) = d.page_back_center().unwrap();
         assert!(x > 0 && y > panel_h(1));
     }
+}
+
+/// Whatever is typed, at every screen size, nothing is drawn outside where it belongs.
+#[test]
+fn long_words_in_the_search_field_stay_inside() {
+    for (w, h) in SIZES {
+        for wide in ['W', 'm', 'Å', '1'] {
+            let mut d = Desktop::new();
+            d.set_viewport(w, h);
+            d.toggle_search();
+            for _ in 0..60 {
+                let _ = d.handle(Key::Char(wide));
+            }
+            let before = flat(&Desktop::new(), w, h);
+            let after = flat(&d, w, h);
+            let k = scale_for(w as u32, h as u32) as i32;
+            let panel = finder::search_panel_rect(w, k, 80 * k);
+            // The shadow reaches a little further than the panel.
+            let right = panel.x + panel.w + 30 * k;
+            let row = (panel.y + 30 * k) * w;
+            for x in right..w {
+                let i = (row + x) as usize;
+                assert_eq!(before[i], after[i], "{w}x{h} {wide} at {x}");
+            }
+        }
+    }
+}
+
+const SIZES: [(i32, i32); 7] = [
+    (800, 600),
+    (1024, 768),
+    (1280, 800),
+    (1440, 900),
+    (1920, 1080),
+    (2560, 1440),
+    (2880, 1864),
+];
+
+fn flat(d: &Desktop, w: i32, h: i32) -> Vec<u32> {
+    let mut px = vec![0x0060_7080u32; (w * h) as usize];
+    let mut c = Canvas::new(&mut px, w as u32, h as u32).unwrap();
+    d.render_over(&mut c);
+    px
+}
+
+/// Every row of Settings and every part of its pages lies inside the window.
+#[test]
+fn settings_fit_their_window_at_every_size() {
+    for (w, h) in SIZES {
+        let mut d = Desktop::new();
+        d.set_viewport(w, h);
+        open_via_dock(&mut d, AppId::Settings);
+        let k = d.k();
+        let r = d.settings_content().unwrap();
+        for i in 0..ROWS.len() {
+            let row = settings_row_rect(r, i, k);
+            assert!(
+                row.y >= r.y && row.y + row.h <= r.y + r.h,
+                "{w}x{h} row {i}"
+            );
+        }
+        for tool in [Tool::Backup, Tool::Access, Tool::Session, Tool::History] {
+            assert!(d.click_tool(tool), "{w}x{h} {tool:?}");
+            assert!(d.page_in_settings(), "{w}x{h} {tool:?}");
+            for at in (0..9).filter_map(|i| d.page_row_center(i)) {
+                assert!(inside(r, at.0, at.1), "{w}x{h} {tool:?}");
+            }
+            for at in (0..9).filter_map(|i| d.page_button_center(i)) {
+                assert!(inside(r, at.0, at.1), "{w}x{h} {tool:?}");
+            }
+            assert!(d.handle(Key::Escape));
+        }
+    }
+}
+
+/// A page in the Settings window leaves the rest of the desktop alone.
+#[test]
+fn an_open_page_does_not_catch_clicks_outside_the_window() {
+    let mut d = Desktop::new();
+    assert!(d.click_tool(Tool::Backup));
+    open_via_dock(&mut d, AppId::Files);
+    assert_eq!(d.workspace().windows.last().unwrap().app, AppId::Files);
+    let mut d = Desktop::new();
+    assert!(d.click_tool(Tool::Session));
+    let (x, y) = d.window_control_center(1, 2).unwrap();
+    assert!(d.handle_pointer(x, y));
+    assert!(d.workspace().windows.is_empty());
+    assert!(!d.session_open);
+}
+
+/// Words with æ, ø and å, other names for a setting, and spaces at the end all find it.
+#[test]
+fn search_understands_what_people_type() {
+    let first = |text: &str| {
+        let mut d = Desktop::new();
+        d.toggle_search();
+        d.search_query = String::from(text);
+        d.finder_results().into_iter().next()
+    };
+    assert_eq!(first("økt"), Some(finder::Found::Setting(Row::Session)));
+    assert_eq!(first("ØKT"), Some(finder::Found::Setting(Row::Session)));
+    assert_eq!(first("backup"), Some(finder::Found::Setting(Row::Backup)));
+    assert_eq!(
+        first("personvern"),
+        Some(finder::Found::Setting(Row::Access))
+    );
+    assert_eq!(
+        first("notater "),
+        Some(finder::Found::File(String::from("/notater.txt")))
+    );
+    // Choosing a setting that has a page opens the page.
+    let mut d = Desktop::new();
+    d.toggle_search();
+    for c in "sikkerhetsk".chars() {
+        let _ = d.handle(Key::Char(c));
+    }
+    assert!(d.handle(Key::Enter));
+    assert!(d.backup_open && d.page_in_settings());
+}
+
+/// The top bar has room for all the workspaces it lets people make.
+#[test]
+fn workspaces_never_reach_the_clock() {
+    for (w, h) in SIZES {
+        let mut d = Desktop::new();
+        d.set_viewport(w, h);
+        for _ in 0..20 {
+            d.new_workspace();
+        }
+        let (x, _) = d.workspace_button_center(d.workspaces.len() - 1).unwrap();
+        let (plus, _) = d.new_workspace_button_center();
+        let clock = clock::clock_areas(w, h)[0];
+        assert!(x < clock.x && plus + 12 * d.k() <= clock.x, "{w}x{h}");
+    }
+}
+
+/// The space bar arrives as its own key and must type a space where people write.
+#[test]
+fn the_space_bar_types_a_space() {
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Editor);
+    for key in [Key::Char('a'), Key::Space, Key::Char('b')] {
+        assert!(d.handle(key));
+    }
+    assert_eq!(d.editor_text, "a b");
+    open_via_dock(&mut d, AppId::Terminal);
+    for key in [Key::Char('a'), Key::Space, Key::Char('b')] {
+        assert!(d.handle(key));
+    }
+    assert_eq!(d.term_input, "a b");
 }

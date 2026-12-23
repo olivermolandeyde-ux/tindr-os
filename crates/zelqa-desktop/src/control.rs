@@ -5,17 +5,11 @@
 use super::*;
 
 /// The switches, with their names: people should not have to guess what one turns off.
-const SWITCHES: [(&str, Row); 4] = [
-    ("Mørkt", Row::DarkTheme),
-    ("Varsler", Row::Notices),
-    ("Bevegelse", Row::Motion),
-    ("Side om side", Row::Tiling),
-];
+const SWITCHES: [Row; 4] = [Row::DarkTheme, Row::Notices, Row::Motion, Row::Tiling];
 
 /// What a round button does.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Act {
-    Apps,
     Clipboard,
     Undo,
     TimeTravel,
@@ -23,8 +17,7 @@ enum Act {
 }
 
 /// The round buttons: icons alone. A screen reader gets the names.
-const BUTTONS: [(&str, LineIcon, Act); 5] = [
-    ("Apper", LineIcon::Grid, Act::Apps),
+const BUTTONS: [(&str, LineIcon, Act); 4] = [
     ("Utklipp", LineIcon::Clipboard, Act::Clipboard),
     ("Angre", LineIcon::Undo, Act::Undo),
     ("Tidsreise", LineIcon::Clock, Act::TimeTravel),
@@ -34,7 +27,7 @@ const BUTTONS: [(&str, LineIcon, Act); 5] = [
 /// The items in order: the switches, the pictures of the wallpapers, the buttons.
 #[derive(Clone, Copy)]
 enum Item {
-    Switch(&'static str, Row),
+    Switch(Row),
     Wallpaper(usize),
     Button(&'static str, LineIcon, Act),
 }
@@ -43,8 +36,8 @@ const PICTURES: usize = look::WALLPAPERS.len();
 pub(crate) const ITEMS: usize = SWITCHES.len() + PICTURES + BUTTONS.len();
 
 fn item(index: usize) -> Item {
-    if let Some(&(name, row)) = SWITCHES.get(index) {
-        return Item::Switch(name, row);
+    if let Some(&row) = SWITCHES.get(index) {
+        return Item::Switch(row);
     }
     let index = index - SWITCHES.len();
     if index < PICTURES {
@@ -58,7 +51,6 @@ fn item(index: usize) -> Item {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Search,
-    Palette,
     Clipboard,
     History,
     TimeTravel,
@@ -117,7 +109,10 @@ pub(crate) fn item_rect(index: usize, w: i32, k: i32) -> Rect {
 /// Where the name under switch `index` is.
 pub(crate) fn name_rect(index: usize, w: i32, k: i32) -> Rect {
     let r = item_rect(index, w, k);
-    let tw = text_w(SWITCHES[index].0, style(ts::CAPTION, ts::WEIGHT_REGULAR, k));
+    let tw = text_w(
+        SWITCHES[index].name(),
+        style(ts::CAPTION, ts::WEIGHT_REGULAR, k),
+    );
     Rect::new(r.x + (r.w - tw) / 2, r.y + r.h + 6 * k, tw, 14 * k)
 }
 
@@ -125,7 +120,6 @@ impl Desktop {
     /// Closes whatever panel is open over the desktop.
     pub(crate) fn close_overlays(&mut self) {
         self.control_open = false;
-        self.palette_open = false;
         self.search_open = false;
         self.timetravel_open = false;
         self.history_open = false;
@@ -171,10 +165,9 @@ impl Desktop {
     fn control_activate(&mut self, index: usize) {
         // Switches, pictures and Undo leave the panel open, to be used again.
         match item(index) {
-            Item::Switch(_, row) => self.change_setting_undoable(row),
+            Item::Switch(row) => self.change_setting_undoable(row),
             Item::Wallpaper(choice) => self.pick_wallpaper(choice),
             Item::Button(_, _, act) => match act {
-                Act::Apps => self.toggle_palette(),
                 Act::Clipboard => self.toggle_clipboard(),
                 Act::Undo => {
                     let _ = self.undo();
@@ -200,7 +193,10 @@ impl Desktop {
             }
             Key::Down | Key::Up => {
                 let (w, k) = (self.viewport_w, self.k());
-                let from = self.control_focus.unwrap_or(0);
+                let Some(from) = self.control_focus else {
+                    self.control_focus = Some(0);
+                    return;
+                };
                 let at = item_rect(from, w, k);
                 // The nearest item in the next row that way.
                 let next = (0..ITEMS)
@@ -247,8 +243,8 @@ impl Desktop {
         out.push(format!("control open=true focus={focus} items={ITEMS}"));
         for i in 0..ITEMS {
             out.push(match item(i) {
-                Item::Switch(name, row) => {
-                    let on = self.switch_on(row);
+                Item::Switch(row) => {
+                    let (name, on) = (row.name(), self.switch_on(row));
                     format!("control-switch index={i} name=\"{name}\" on={on}")
                 }
                 Item::Wallpaper(choice) => format!(
@@ -286,8 +282,6 @@ impl Desktop {
         let w = c.width();
         let panel = panel_rect(w, k);
         look::overlay(c, p, panel, k);
-        // The metal is the same in both themes, so what is on it is too.
-        let dark = Theme::Dark.appearance().palette();
         let small = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
         for top in [96, 160] {
             let line = Rect::new(panel.x + 16 * k, panel.y + top * k, panel.w - 32 * k, k);
@@ -296,13 +290,11 @@ impl Desktop {
         for i in 0..ITEMS {
             let r = item_rect(i, w, k);
             let round = match item(i) {
-                Item::Switch(name, row) => {
-                    let on = self.switch_on(row);
-                    look::metal(c, p, r, 14 * k, on, k);
-                    let ink = if on { dark.on_accent } else { dark.text };
+                Item::Switch(row) => {
+                    let ink = look::metal(c, p, r, 14 * k, self.switch_on(row), k);
                     line_icons::draw(c, row.icon(), r, 26 * k, ink);
                     let at = name_rect(i, w, k);
-                    draw_text(c, name, at.x, at.y + 11 * k, small, p.text);
+                    draw_text(c, row.name(), at.x, at.y + 11 * k, small, p.text);
                     14 * k
                 }
                 Item::Wallpaper(choice) => {
@@ -310,8 +302,8 @@ impl Desktop {
                     8 * k
                 }
                 Item::Button(_, icon, _) => {
-                    look::metal(c, p, r, r.h / 2, false, k);
-                    line_icons::draw(c, icon, r, 22 * k, dark.text);
+                    let ink = look::metal(c, p, r, r.h / 2, false, k);
+                    line_icons::draw(c, icon, r, 22 * k, ink);
                     r.h / 2
                 }
             };
@@ -324,16 +316,18 @@ impl Desktop {
     /// Opens `tool` the way a person does: with clicks, from the top bar, the
     /// control center or Settings.
     pub fn click_tool(&mut self, tool: Tool) -> bool {
-        let buttons = SWITCHES.len() + PICTURES;
+        let button = |act: Act| {
+            let i = BUTTONS.iter().position(|b| b.2 == act);
+            i.map(|i| SWITCHES.len() + PICTURES + i)
+        };
         let control = match tool {
             Tool::Search => {
                 let (x, y) = self.search_button_center();
                 return self.handle_pointer(x, y);
             }
-            Tool::Tiling => Some(3),
-            Tool::Palette => Some(buttons),
-            Tool::Clipboard => Some(buttons + 1),
-            Tool::TimeTravel => Some(buttons + 3),
+            Tool::Tiling => SWITCHES.iter().position(|&r| r == Row::Tiling),
+            Tool::Clipboard => button(Act::Clipboard),
+            Tool::TimeTravel => button(Act::TimeTravel),
             Tool::Session | Tool::Access | Tool::Backup | Tool::History => None,
         };
         if let Some(index) = control {
