@@ -21,6 +21,8 @@ pub mod vector;
 
 pub use compositor::{Compositor, DamageTracker, Layer, Vsync};
 pub use hidpi::Scale;
+mod sprite;
+pub use sprite::sprite;
 #[cfg(test)]
 mod hidpi_tests;
 pub use vector::{blur_scratch_len, shadow_scratch_len};

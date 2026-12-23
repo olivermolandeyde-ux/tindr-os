@@ -1566,7 +1566,9 @@ fn a_folder_and_a_file_have_their_own_signs_and_the_name_fills_the_line() {
         .collect();
     let names: Vec<&str> = icons.iter().map(|&i| b.nodes()[i].text.as_str()).collect();
     // The side bar has the home folder and the folders in it; then the list.
-    assert_eq!(names, ["hjem", "klokke", "mappe", "mappe", "fil", "fil"]);
+    let listed = ["fil-mappe", "fil-tekst", "fil-tekst"];
+    assert_eq!(names[..3], ["hjem", "klokke", "mappe"]);
+    assert_eq!(names[3..], listed);
     let icons = icons[3..].to_vec();
     // Each sign stands before its name, and the name has the rest of the line.
     let name = b.app.layout.rects[b.find(Kind::Button, "aa.txt")];
@@ -1590,6 +1592,18 @@ fn a_folder_and_a_file_have_their_own_signs_and_the_name_fills_the_line() {
     let file = cut(sign);
     assert!(file.iter().filter(|p| **p).count() > 20);
     assert_ne!(folder, file);
+    // They are the owner's pictures, in their own amber, not lines in the ink of the text.
+    for &i in &icons[..2] {
+        let r = b.app.layout.rects[i];
+        let amber = (r.y..r.y + r.h)
+            .flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let v = c.get(x, y).unwrap();
+                (v >> 16) & 255 > 150 && (v >> 8) & 255 > 90 && v & 255 < 110
+            })
+            .count();
+        assert!(amber > 100, "{amber}");
+    }
 }
 
 #[test]
@@ -1670,6 +1684,22 @@ fn a_new_home_gets_its_folders_and_two_of_them_stay() {
     }
     // The app's own file is not listed.
     b.shows("4 elementer");
+    // Each of them has a picture with its own sign.
+    let pictures: Vec<&str> = b
+        .nodes()
+        .iter()
+        .filter(|n| n.kind == Kind::Icon && n.text.starts_with("fil-"))
+        .map(|n| n.text.as_str())
+        .collect();
+    assert_eq!(
+        pictures,
+        [
+            "fil-mappe-apper",
+            "fil-mappe-bilder",
+            "fil-mappe-foto",
+            "fil-mappe-ned"
+        ]
+    );
     // The side bar has them in their own order, before any of the user's.
     let field = b.centre(b.last_field());
     b.click_at(field);

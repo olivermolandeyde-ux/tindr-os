@@ -11,7 +11,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use zelqa_design::{Color, Palette, type_scale as ts};
-use zelqa_gfx::{Canvas, FP, Rect, Style};
+use zelqa_gfx::{Canvas, FP, Rect, Style, sprite};
 use zelqa_look::{hex, outline, overlay, ring, round_cover, switch};
 
 /// Space between the edge of a field and its text.
@@ -256,7 +256,17 @@ impl Scene<'_> {
             }
             // A warning is in the signal colour, so that it is not taken for the rest.
             Kind::Icon if n.text == "varsel" => icon(c, &n.text, r, p.signal),
-            Kind::Icon => icon(c, &n.text, r, p.text),
+            Kind::Icon => match picture(&n.text) {
+                // A little larger than a sign in lines: a list line has the height for it.
+                Some(at) => {
+                    let side = r.w.min(r.h) + 6 * k;
+                    let (x, y) = (r.x + (r.w - side) / 2, r.y + (r.h - side) / 2);
+                    let data = &PICTURES[at * PICTURE_SIDE * 4..];
+                    let row = PICTURES_ALL * PICTURE_SIDE * 4;
+                    sprite(c, data, row, PICTURE_SIDE as u32, (x, y, side));
+                }
+                None => icon(c, &n.text, r, p.text),
+            },
             Kind::Field => self.field(c, n, r, focused),
             Kind::TextArea => self.area(c, n, r, focused),
             Kind::Checkbox | Kind::Switch => {
@@ -569,6 +579,31 @@ pub(crate) fn order(tree: &Tree) -> Vec<usize> {
         }
     }
     out
+}
+
+/// The owner's pictures of files and folders (`docs/third-party.md`), 64x64 RGBA each,
+/// side by side. Made by `assets/icons/files/build.py`.
+const PICTURES: &[u8] = include_bytes!("../../../assets/icons/zelqa-files.rgba");
+const PICTURE_SIDE: usize = 64;
+/// Their names, in sheet order.
+const PICTURE_NAMES: [&str; 11] = [
+    "fil-mappe",
+    "fil-tekst",
+    "fil-bilde",
+    "fil-musikk",
+    "fil-video",
+    "fil-zip",
+    "fil-app",
+    "fil-mappe-ned",
+    "fil-mappe-apper",
+    "fil-mappe-bilder",
+    "fil-mappe-foto",
+];
+const PICTURES_ALL: usize = PICTURE_NAMES.len();
+const _: () = assert!(PICTURES.len() == PICTURES_ALL * PICTURE_SIDE * PICTURE_SIDE * 4);
+
+fn picture(name: &str) -> Option<usize> {
+    PICTURE_NAMES.iter().position(|&n| n == name)
 }
 
 /// Draws the sign called `name` in `r`, in lines on a grid of sixteen. A name that is

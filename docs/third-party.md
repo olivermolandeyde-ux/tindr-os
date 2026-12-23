@@ -151,9 +151,14 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 |---|---|---|---|
 | `crates/zelqa-varde/src/material.rs` | Written here in Rust for the processor, with the light, colours and numbers of the liquid shader in Varde's preview (`crates/varde-cli/assets/ide.html`, same owner) | Apache-2.0; the reference is VTL 1.0 | `material honey\|metal` on a canvas |
 
+## Bakgrunn til senere
+
+`design/wallpaper/source/12-natt.jpg` (2472x1600): a night fjord, made by the owner (Oliver)
+with Google Gemini on 2026-12-23; not yet shown anywhere.
+
 ## Filikoner
 
 | Path | What | License | Use |
 |---|---|---|---|
-| `design/icons/source/*.jpg` | File icons on a green ground, made by the owner (Oliver) with Google Gemini on 2026-12-23 and supplied for ZELQA | owner-supplied, under Google's terms for Gemini output | to become the signs of files and folders in Filer; not yet shown anywhere |
+| `design/icons/source/*.jpg` | File icons on a green ground, made by the owner (Oliver) with Google Gemini on 2026-12-23 and supplied for ZELQA | owner-supplied, under Google's terms for Gemini output | the pictures of files and folders in Filer, cut out and shrunk to `assets/icons/zelqa-files.rgba` by `assets/icons/files/build.py` |
 
