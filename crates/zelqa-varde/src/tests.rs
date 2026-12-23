@@ -2621,8 +2621,10 @@ fn settings_app() -> Bench {
     b
 }
 
+/// The changes the app has asked for, but for which page it is on.
 fn asked(b: &Bench) -> Vec<(String, String)> {
-    b.machine.0.borrow().asked.clone()
+    let all = b.machine.0.borrow().asked.clone();
+    all.into_iter().filter(|a| a.0 != "side").collect()
 }
 
 fn switches(b: &Bench) -> Vec<(i32, i32)> {
@@ -2637,18 +2639,14 @@ fn the_switches_of_settings_show_and_change_the_real_values() {
     let mut b = settings_app();
     b.shows("Mørkt tema");
     let places = switches(&b);
-    assert_eq!(places.len(), 3);
+    assert_eq!(places.len(), 2);
     for place in places {
         b.click_at(place);
         settle(&mut b);
     }
     assert_eq!(
         asked(&b),
-        [
-            ("mørk".into(), "0".into()),
-            ("animasjoner".into(), "0".into()),
-            ("fliser".into(), "1".into()),
-        ]
+        [("mørk".into(), "0".into()), ("fliser".into(), "1".into()),]
     );
     // What is changed elsewhere is shown when the app is told to look again.
     let again = switches(&b)[0];
@@ -2814,4 +2812,21 @@ fn what_is_not_supported_says_so_and_offers_nothing() {
             ("pekerstørrelse".into(), "2".into())
         ]
     );
+}
+
+/// The page is the desktop's to say, so that a search can move an app that is open.
+#[test]
+fn settings_tell_their_page_and_follow_the_desktops() {
+    let mut b = settings_app();
+    b.click("Mus");
+    settle(&mut b);
+    let last = b.machine.0.borrow().asked.last().cloned();
+    assert_eq!(last, Some(("side".into(), "5".into())));
+    b.shows("Pekerfart");
+    // A search for the wallpaper asks for its page.
+    let mut disk = b.machine.0.borrow_mut();
+    disk.settings.iter_mut().find(|s| s.0 == "side").unwrap().1 = "1".into();
+    drop(disk);
+    b.app.refresh();
+    b.shows("Honning");
 }

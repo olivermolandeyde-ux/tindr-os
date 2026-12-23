@@ -42,6 +42,8 @@ struct Client {
     queue: VecDeque<(ToApp, u64)>,
     /// Since when it has not taken the next message.
     stuck: Option<u64>,
+    /// When it was last told how long the machine has run and what memory is used.
+    measured: u64,
     /// What it has been told of the settings.
     settings: [Option<u32>; setting::NAMES.len()],
 }
@@ -188,6 +190,7 @@ impl Apps {
             queue: VecDeque::new(),
             stuck: None,
             settings: [None; setting::NAMES.len()],
+            measured: 0,
         };
         match self.clients.iter_mut().find(|c| c.is_none()) {
             Some(free) => *free = Some(client),
@@ -343,12 +346,16 @@ impl Apps {
             values[usize::from(setting::PROCESSORS)] = usage.cpus as u32;
         }
         values[usize::from(setting::UPTIME)] = (uptime_ns() / 60_000_000_000) as u32;
+        // Memory in use and the time it has run change all the time: told at most every
+        // other second, else the app would be drawn for every megabyte.
+        let soon = uptime_ns().saturating_sub(client.measured) < 2_000_000_000;
         for (key, &value) in values.iter().enumerate() {
-            // Memory in use changes all the time: told only when it is looked at
-            // again, else the app would be drawn for every megabyte.
             let known = client.settings[key];
             let often = [setting::MEMORY, setting::UPTIME].map(usize::from);
-            let passing = often.contains(&key) && known.is_some();
+            let passing = often.contains(&key) && known.is_some() && soon;
+            if often.contains(&key) && known != Some(value) && !passing {
+                client.measured = uptime_ns();
+            }
             if known != Some(value) && !passing {
                 client.settings[key] = Some(value);
                 client.tell(
@@ -413,9 +420,9 @@ impl Apps {
                         }
                         client.tell(ToApp::Shown, 0);
                     }
-                    // Only the settings app has a say about settings.
-                    Some(FromApp::Set { key, value }) if app == AppId::Settings => {
-                        changed |= desktop.set_app_setting(key, value);
+                    // The desktop listens to the settings app only.
+                    Some(FromApp::Set { key, value }) => {
+                        changed |= desktop.set_app_setting_from(app, key, value);
                         // It has it as it asked; if not, it is told what is so.
                         if let Some(known) = client.settings.get_mut(usize::from(key)) {
                             *known = Some(value);

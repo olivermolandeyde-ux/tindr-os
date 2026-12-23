@@ -463,6 +463,8 @@ pub struct Desktop {
     /// What `wall_time` was made from, to be made again when the choices change.
     wall_seconds: u64,
     pub(crate) prefs: prefs::Prefs,
+    /// The page the settings app is on, or is asked to show.
+    pub(crate) app_page: u32,
     pub theme: Theme,
     pub workspaces: Vec<Workspace>,
     pub current: usize,
@@ -558,6 +560,7 @@ impl Desktop {
             wall_time: None,
             wall_seconds: 0,
             prefs: prefs::Prefs::default(),
+            app_page: 0,
             theme: Theme::Dark,
             workspaces: vec![Workspace::new("Hoved")],
             current: 0,
@@ -1211,6 +1214,7 @@ impl Desktop {
         d.animations = session.ui.animations;
         d.notifications_enabled = session.ui.notifications;
         d.settings_index = usize::from(session.ui.settings_index) % ROWS.len();
+        d.app_page = hosted::page_of(ROWS[d.settings_index]);
         d.wallpaper = usize::from(session.ui.wallpaper) % look::WALLPAPERS.len();
         d.prefs = prefs::Prefs::from_bits(session.ui.prefs);
         d.files_selected = usize::from(session.ui.files_selected) % FILES.len();

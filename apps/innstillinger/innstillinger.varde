@@ -49,7 +49,7 @@ fn dyr() -> [String] {
 fn passer(side: String, søk: String) -> Bool {
     if søk.erTom { return true }
     var ord = side
-    if side == "Utseende" { ord = side + " mørkt tema animasjoner side om side vinduer" }
+    if side == "Utseende" { ord = side + " mørkt tema side om side vinduer" }
     if side == "Bakgrunn" { ord = side + " bilde skrivebord" }
     if side == "Skrivebord" { ord = side + " klokke ikoner" }
     if side == "Klokke" { ord = side + " tid dato timer" }
@@ -64,15 +64,20 @@ fn passer(side: String, søk: String) -> Bool {
 app ZelqaInnstillinger {
     uses innstillinger: Innstillinger
 
-    /// The page the user went to here; the desktop says which to start on.
-    @tilstand var side = ""
     @tilstand var søk = ""
 
+    /// The page is the desktop's to say: the user's click here is told to it, and a
+    /// search that asks for another page is followed.
     fn valgt() -> String {
-        if !side.erTom { return side }
         let ønsket = tall("side")
         if ønsket < sider().antall { return sider()[ønsket] }
         return "Utseende"
+    }
+
+    fn gå(navn: String) {
+        for nummer in 0..<sider().antall {
+            if sider()[nummer] == navn { sett("side", "\(nummer)") }
+        }
     }
 
     fn tall(navn: String) -> Int {
@@ -123,9 +128,9 @@ app ZelqaInnstillinger {
                         Rekke(avstand: .s, fordeling: .mellomrom) {
                             Ikon(tegnFor(navn))
                             if navn == valgt() {
-                                Knapp(navn) { side = navn }.stil(.uthevet)
+                                Knapp(navn) { gå(navn) }.stil(.uthevet)
                             } else {
-                                Knapp(navn) { side = navn }.stil(.dempet)
+                                Knapp(navn) { gå(navn) }.stil(.dempet)
                             }
                         }
                     }
@@ -139,10 +144,6 @@ app ZelqaInnstillinger {
                         Rekke(fordeling: .mellomrom) {
                             Tekst("Mørkt tema")
                             Bryter(på("mørk")) { snu("mørk") }
-                        }
-                        Rekke(fordeling: .mellomrom) {
-                            Tekst("Animasjoner")
-                            Bryter(på("animasjoner")) { snu("animasjoner") }
                         }
                         Rekke(fordeling: .mellomrom) {
                             Tekst("Vinduer side om side")
@@ -212,6 +213,7 @@ app ZelqaInnstillinger {
                             }
                         }
                         Tekst("Pekerfart")
+                        Tekst("Gjelder mus. Et tegnebrett eller en virtuell maskin som peker rett på stedet, styres ikke av den.").stil(.dempet)
                         Rekke(avstand: .s) {
                             for (nummer, navn) in [(0, "Sakte"), (1, "Vanlig"), (2, "Rask")] {
                                 if tall("fart") == nummer {

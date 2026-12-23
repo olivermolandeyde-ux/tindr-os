@@ -4077,3 +4077,55 @@ fn the_pointer_takes_the_chosen_arrow_and_size() {
         assert!(low < (r.y + r.h) as usize);
     }
 }
+
+#[test]
+fn only_the_settings_app_changes_settings() {
+    use zelqa_window::setting as s;
+    let mut d = Desktop::new();
+    for app in AppId::ALL {
+        if app != AppId::Settings {
+            assert!(!d.set_app_setting_from(app, s::DARK, 0), "{app:?}");
+            assert!(!d.set_app_setting_from(app, s::OPEN, 2), "{app:?}");
+        }
+    }
+    assert_eq!(d.theme, Theme::Dark);
+    assert!(!d.access_open);
+    assert!(d.set_app_setting_from(AppId::Settings, s::DARK, 0));
+    assert_eq!(d.theme, Theme::Light);
+}
+
+#[test]
+fn a_search_for_a_setting_asks_the_app_for_its_page() {
+    use zelqa_window::setting as s;
+    let page = |d: &Desktop| d.app_settings()[usize::from(s::PAGE)];
+    let mut d = Desktop::new();
+    // The app has gone to the mouse page by itself.
+    d.set_app_setting(s::PAGE, 5);
+    assert_eq!(page(&d), 5);
+    d.set_app_setting(s::PAGE, 99);
+    assert_eq!(page(&d), 5);
+    assert!(d.click_tool(Tool::Search));
+    for c in "bak".chars() {
+        assert!(d.handle(Key::Char(c)));
+    }
+    assert!(d.handle(Key::Enter));
+    assert_eq!(page(&d), 1);
+}
+
+#[test]
+fn pointer_speed_keeps_what_a_slow_pointer_has_not_moved() {
+    use hosted::scaled_motion;
+    let gone = |speed: u32, moves: &[i16]| {
+        let mut rest = 0;
+        moves
+            .iter()
+            .map(|&d| scaled_motion(speed, d, &mut rest))
+            .sum::<i16>()
+    };
+    assert_eq!(gone(0, &[1; 10]), 5);
+    assert_eq!(gone(0, &[-1; 10]), -5);
+    assert_eq!(gone(0, &[3, -3, 8]), 4);
+    assert_eq!(gone(1, &[1, 2, -7]), -4);
+    assert_eq!(gone(2, &[1, 2, -7]), -8);
+    assert_eq!(gone(2, &[i16::MAX]), i16::MAX);
+}

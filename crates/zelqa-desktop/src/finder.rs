@@ -360,6 +360,7 @@ impl Desktop {
                 self.close_overlays();
                 self.open_app(AppId::Settings);
                 self.settings_index = row as usize;
+                self.app_page = crate::hosted::page_of(row);
                 if row.opens_page() {
                     self.change_setting(row);
                 }

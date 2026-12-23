@@ -19,7 +19,7 @@ use zelqa_desktop::caret::{BLINK_MS, Caret};
 use zelqa_desktop::clock::norwegian_time;
 use zelqa_desktop::layers::{Layers, Light};
 use zelqa_desktop::look::wallpaper_pixels;
-use zelqa_desktop::{Desktop, SystemStats, Key, draw_pointer_as, pointer_rect};
+use zelqa_desktop::{Desktop, SystemStats, Key, draw_pointer_as, pointer_rect, hosted::scaled_motion};
 use zelqa_gfx::{Canvas, Format, Rect, present_regions};
 use zelqa_input::event::{Input, LEN, Pointer};
 use zelqa_input::{EventKind, KeyOut, Keyboard, Layout};
@@ -405,6 +405,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut lit = true;
     // When the caret last changed: other alarms ring more often than it blinks.
     let mut wheeled = false;
+    // What a slow pointer has not yet moved.
+    let mut left_over = (0i16, 0i16);
     let mut blinked = uptime_ns();
     let mut rang = false;
     let mut hosted = apps::Apps::default();
@@ -430,13 +432,12 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
         match (n == LEN as u64).then(|| Input::decode(&event[..LEN])).flatten() {
             Some(Input::Pointer { dx, dy, buttons }) => {
-                // Slow is half of what the mouse says, fast twice.
-                let by = |d: i16| match desktop.pointer_speed() {
-                    0 => d / 2 + d % 2,
-                    2 => d.saturating_mul(2),
-                    _ => d,
-                };
-                let pressed = pointer.apply(by(dx), by(dy), buttons);
+                let speed = desktop.pointer_speed();
+                let (dx, dy) = (
+                    scaled_motion(speed, dx, &mut left_over.0),
+                    scaled_motion(speed, dy, &mut left_over.1),
+                );
+                let pressed = pointer.apply(dx, dy, buttons);
                 changed |= point(&mut desktop, &pointer, pressed);
                 shown_pointer = Some((pointer.x, pointer.y));
             }

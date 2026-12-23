@@ -26,3 +26,9 @@ Alt her skal virke på ordentlig. En bryter vises ikke før det den styrer finne
 - Skrivere, kamera og mikrofon.
 
 Oliver vil ha «absolutt alt»; nye ønsker føres her.
+
+## Kjente mangler (vurdering av innstillingsappen)
+- Animasjoner: systemet har ingen å slå av, så bryteren er tatt ut av appen. Den står fortsatt
+  i hurtigpanelet, uten virkning, til animasjonene finnes eller den fjernes der også.
+- Ingen valg overlever omstart: `/home` ligger i minnet, og økten lagres ikke til disk.
+- Brukerbildet vises bare i Innstillinger.

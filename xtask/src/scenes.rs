@@ -57,6 +57,7 @@ pub const SCENES: &[&str] = &[
     "desktop-settings-app",
     "desktop-settings-walls",
     "desktop-wallpaper-again",
+    "desktop-settings-changed",
     "desktop-app",
     "desktop-app-clicked",
     "desktop-app-closed",
@@ -156,7 +157,7 @@ fn pointed_at(c: &mut Canvas<'_>, desktop: &zelqa_desktop::Desktop, (x, y): (i32
     if let Some(light) = desktop.hover(x, y) {
         light.draw(c);
     }
-    zelqa_desktop::draw_pointer(c, x, y);
+    zelqa_desktop::draw_pointer_as(c, x, y, desktop.pointer_look());
 }
 
 /// What `desktop-input` types in the editor.
@@ -297,6 +298,9 @@ pub enum AppStep {
     Chosen,
 }
 
+/// How many clicks `desktop-input` makes in the settings app.
+pub(crate) const SETTINGS_STEPS: u8 = 8;
+
 /// The desktop of `desktop-input` with the Settings app in its own process: just
 /// opened (`step` 0), with its page of wallpapers (1), after one is picked (2), and
 /// after another (3).
@@ -335,10 +339,23 @@ pub fn settings_desktop(
     }
     let mut at = left;
     let picture = format!("bakgrunn:{PICKED_WALLPAPER}");
-    // A second change shows that the screen follows more than the first one.
-    let buttons = ["Bakgrunn", picture.as_str(), "bakgrunn:2"];
+    // A second wallpaper shows that the screen follows more than the first change; then
+    // another pointer, large, and the icons put away with their switch.
+    let buttons = [
+        "Bakgrunn",
+        picture.as_str(),
+        "bakgrunn:2",
+        "Mus",
+        "peker:1",
+        "pekerstr:1:2",
+        "Skrivebord",
+        "",
+    ];
     for button in buttons.iter().take(usize::from(step)) {
-        at = app.button(button)?;
+        at = match *button {
+            "" => app.switch(1)?,
+            button => app.button(button)?,
+        };
         app.desktop.move_over_apps(at.0, at.1);
         app.desktop.handle_pointer(at.0, at.1);
         app.desktop.app_release(at);
@@ -464,6 +481,23 @@ impl Calculator {
         taken
             .then_some(())
             .ok_or_else(|| "the picture was not taken".into())
+    }
+
+    /// Where on the screen switch number `n` of the app is.
+    fn switch(&self, n: usize) -> Result<(i32, i32), String> {
+        let (x, y) = self.app.switch_centre(n).ok_or("no switch")?;
+        let (left, top) = self.inside()?;
+        Ok((left + x, top + y))
+    }
+
+    /// Where on the screen the inside of the window begins.
+    fn inside(&self) -> Result<(i32, i32), String> {
+        let id = self.desktop.workspace().active.ok_or("no window")?;
+        let (x, y) = self
+            .desktop
+            .window_control_center(id, 2)
+            .ok_or("no close button")?;
+        Ok((x + 22 - self.size.0 - 1, y + 21))
     }
 
     /// Where on the screen the button with this text is.
@@ -868,12 +902,14 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
         "desktop-settings-app"
         | "desktop-settings-walls"
         | "desktop-wallpaper"
-        | "desktop-wallpaper-again" => {
+        | "desktop-wallpaper-again"
+        | "desktop-settings-changed" => {
             let step = match name {
                 "desktop-settings-app" => 0,
                 "desktop-settings-walls" => 1,
                 "desktop-wallpaper" => 2,
-                _ => 3,
+                "desktop-wallpaper-again" => 3,
+                _ => SETTINGS_STEPS,
             };
             let (desktop, (x, y)) = settings_desktop(c.width(), c.height(), step)?;
             desktop.render(&mut c);
@@ -1134,6 +1170,7 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-settings-app"
             | "desktop-settings-walls"
             | "desktop-wallpaper-again"
+            | "desktop-settings-changed"
             | "desktop-app"
             | "desktop-app-clicked"
             | "desktop-app-closed"

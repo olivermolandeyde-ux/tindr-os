@@ -7,9 +7,37 @@
 use alloc::vec::Vec;
 use zelqa_gfx::{Canvas, Rect};
 
-use crate::settings::{ROWS, Row};
+use crate::settings::Row;
 use crate::{AppId, Desktop, Key, TITLE_H, inside, look};
 use zelqa_window::setting;
+
+/// The pages of the settings app.
+const PAGES: u32 = 14;
+
+/// The page of the settings app that has what settings row `row` has.
+pub(crate) fn page_of(row: Row) -> u32 {
+    match row {
+        Row::DarkTheme | Row::Motion | Row::Tiling => 0,
+        Row::Wallpaper => 1,
+        Row::Notices => 2,
+        Row::Backup | Row::Access => 7,
+        Row::Session | Row::History => 8,
+    }
+}
+
+/// How far the pointer goes for a mouse that says `d`, at `speed` (0 slow, 1 ordinary,
+/// 2 fast). What slow leaves over is kept in `rest`, so that small moves add up.
+pub fn scaled_motion(speed: u32, d: i16, rest: &mut i16) -> i16 {
+    match speed {
+        0 => {
+            let whole = d.saturating_add(*rest);
+            *rest = whole % 2;
+            whole / 2
+        }
+        2 => d.saturating_mul(2),
+        _ => d,
+    }
+}
 
 /// What an app is to be told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,14 +197,8 @@ impl Desktop {
         out[usize::from(setting::TILING)] = u32::from(self.switch_on(Row::Tiling));
         out[usize::from(setting::NOTICES)] = u32::from(self.switch_on(Row::Notices));
         out[usize::from(setting::WALLPAPER)] = self.wallpaper() as u32;
-        // The page for the row that search or a session last chose.
-        out[usize::from(setting::PAGE)] = match ROWS[self.settings_index] {
-            Row::DarkTheme | Row::Motion | Row::Tiling => 0,
-            Row::Wallpaper => 1,
-            Row::Notices => 2,
-            Row::Backup | Row::Access => 7,
-            Row::Session | Row::History => 8,
-        };
+        // The page the app is on, or that search or a session asked for.
+        out[usize::from(setting::PAGE)] = self.app_page;
         let prefs = self.prefs;
         out[usize::from(setting::CLOCK)] = u32::from(prefs.clock());
         out[usize::from(setting::ICONS)] = u32::from(prefs.icons());
@@ -222,6 +244,11 @@ impl Desktop {
         self.prefs.speed()
     }
 
+    /// A change asked for by `app`: only the settings app has a say.
+    pub fn set_app_setting_from(&mut self, app: AppId, key: u8, value: u32) -> bool {
+        app == AppId::Settings && self.set_app_setting(key, value)
+    }
+
     /// The settings app asked for a change. What is not a setting, or not a value of
     /// one, does nothing. `true` when the picture of the desktop changed.
     pub fn set_app_setting(&mut self, key: u8, value: u32) -> bool {
@@ -237,6 +264,13 @@ impl Desktop {
                 }
                 self.pick_wallpaper(choice);
                 return true;
+            }
+            // Where the app is: kept, so that a search for another page is a change.
+            setting::PAGE => {
+                if value < PAGES {
+                    self.app_page = value;
+                }
+                return false;
             }
             setting::OPEN => {
                 match value {

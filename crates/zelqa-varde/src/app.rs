@@ -525,6 +525,14 @@ impl App {
         Some((r.x + r.w / 2, r.y + r.h / 2))
     }
 
+    /// The middle of switch number `n`, counted from the first.
+    pub fn switch_centre(&self, n: usize) -> Option<(i32, i32)> {
+        let nodes = self.host.tree.nodes.iter().enumerate();
+        let (at, _) = nodes.filter(|(_, n)| n.kind == Kind::Switch).nth(n)?;
+        let r = self.layout.rects.get(at)?;
+        Some((r.x + r.w / 2, r.y + r.h / 2))
+    }
+
     /// The middle of the first area for text of several lines.
     pub fn area_centre(&self) -> Option<(i32, i32)> {
         let nodes = &self.host.tree.nodes;
