@@ -55,3 +55,6 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
   (lage, skrive, lukke, åpne igjen, gi nytt navn, slette).
 - Vurdering tretten: sikkerhet 3, utseende 5 (godkjent), tester 4. Feilene (tekst tapt ved
   rask skriving, to regnefeil i visningen, gamle filstørrelser) er rettet. Ny vurdering kjører.
+- Vurdering fjorten: sikkerhet 5 (godkjent), tester 4. Ny prøve for at en app dør fant en
+  ekte feil: lukkede apper ble liggende i minnet. Rettet. Ctrl+Shift+Escape tvinger en app
+  til å avslutte.

@@ -333,7 +333,7 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
 /// `app-window`: opens the calculator from the dock, which starts its process, types a
 /// sum on the keyboard, clicks a key of it with the mouse, closes it with its button and
 /// opens it again. The screen is compared pixel for pixel at each step.
-fn drive_app(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
+fn drive_app(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<(), String> {
     use crate::scenes::{AppStep, calculator_desktop};
     let exact = |scene: &str| Golden {
         path: golden.path.with_file_name(format!("{scene}.png")),
@@ -394,7 +394,26 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
     click(close)?;
     see("desktop-app-closed")?;
     click(dock)?;
-    see("desktop-app-reopened")
+    see("desktop-app-reopened")?;
+    // Forced to quit: the display hears of the end as it would of a crash.
+    send(
+        [
+            key_event("ctrl", true),
+            key_event("shift", true),
+            key_event("esc", true),
+            key_event("esc", false),
+            key_event("shift", false),
+            key_event("ctrl", false),
+        ]
+        .join(","),
+    )?;
+    see("desktop-app-ended")?;
+    let log = std::fs::read(serial).map_err(|e| e.to_string())?;
+    if !String::from_utf8_lossy(&log).contains("display: an app ended") {
+        return Err("the display did not hear that the app ended".into());
+    }
+    click(dock)?;
+    see("desktop-app-revived")
 }
 
 /// `app-files`: uses the file manager on the machine's file system: makes a folder and a
@@ -502,7 +521,7 @@ pub fn run_test(
                 }
                 if name == "app-window" {
                     let golden = golden.ok_or("app-window needs a golden")?;
-                    return drive_app(sock, png, golden);
+                    return drive_app(sock, png, golden, serial_log);
                 }
                 if name == "app-files" {
                     let golden = golden.ok_or("app-files needs a golden")?;

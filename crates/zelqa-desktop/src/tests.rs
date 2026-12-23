@@ -4,6 +4,8 @@
 
 use super::*;
 
+use crate::hosted::AppEvent;
+
 #[test]
 fn windows_focus_tiling_maximize_minimize_close_and_workspaces() {
     let mut d = Desktop::new();
@@ -3483,4 +3485,31 @@ fn a_window_larger_than_its_picture_is_plain_below_it() {
     let surface = zelqa_gfx::rgb(d.theme.appearance().palette().surface);
     assert_eq!(at(r.x + w / 2, r.y + 42 + h - 20), surface);
     assert_eq!(at(r.x + w / 2, r.y + 80), 0x00ff_0000);
+}
+
+#[test]
+fn ctrl_shift_escape_asks_for_the_app_to_be_stopped() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Calculator);
+    d.open_app(AppId::Calculator);
+    d.app_events();
+    let keys = |d: &mut Desktop, shift, ctrl| {
+        d.set_held_keys(shift, ctrl);
+        d.handle(Key::Escape);
+        d.app_events()
+    };
+    for (shift, ctrl) in [(false, false), (true, false), (false, true)] {
+        let events = keys(&mut d, shift, ctrl);
+        assert!(
+            matches!(events[..], [AppEvent::Key { .. }]),
+            "{shift} {ctrl}: {events:?}"
+        );
+    }
+    assert_eq!(
+        keys(&mut d, true, true),
+        [AppEvent::ForceQuit(AppId::Calculator)]
+    );
+    // The window stays until the process is heard to have ended.
+    assert_eq!(d.window_rects((1280, 800), 1).len(), 1);
 }

@@ -16,6 +16,9 @@ pub enum AppEvent {
     Open(AppId),
     /// Its window is gone: it is to be stopped.
     Close(AppId),
+    /// The user wants out of an app that may not answer: Ctrl+Shift+Escape. Its
+    /// process is to be stopped, and the window goes when it has.
+    ForceQuit(AppId),
     /// The inside of its window in pixels, `k` of them to each of its own.
     Size {
         app: AppId,
@@ -282,6 +285,10 @@ impl Desktop {
 
     pub(crate) fn app_gets_key(&mut self, app: AppId, key: Key) {
         let (shift, ctrl) = self.hosted.held_keys;
+        if shift && ctrl && key == Key::Escape {
+            self.hosted.queue.push(AppEvent::ForceQuit(app));
+            return;
+        }
         self.hosted.queue.push(AppEvent::Key {
             app,
             key,

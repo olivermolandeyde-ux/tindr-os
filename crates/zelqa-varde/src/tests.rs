@@ -1476,3 +1476,27 @@ fn two_files_waiting_at_once_each_get_their_own_text() {
         }
     }
 }
+
+#[test]
+fn text_over_the_limit_is_not_called_saved_by_the_save_before_it() {
+    let mut b = filer();
+    let nearly = "x".repeat(16383);
+    b.machine
+        .clone()
+        .write("/home/aa.txt", nearly.as_bytes())
+        .unwrap();
+    settle(&mut b);
+    b.click("bilder");
+    b.click("bilder");
+    settle(&mut b);
+    b.click("Opp");
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("yz");
+    catch_up(&mut b);
+    assert_eq!(kept(&b, "/home/aa.txt").len(), 16384);
+    b.shows("Ikke lagret: fila kan ikke være over 16 kB her");
+}

@@ -2469,3 +2469,11 @@ med en gang. Valgt (b): det er ingenting å miste, heller ikke når vinduet lukk
 Verten skriver en tømming og det nye innholdet i én skriving, så en feil lar det gamle stå.
 `Slett` må bekreftes på en annen knapp enn den som ble trykket. ZelqaFS gjenbruker nå blokker;
 uten det ble `/home` full etter noen titalls lagringer.
+
+## D162: Ctrl+Shift+Escape tvinger en app til å avslutte
+
+Alternativer: (a) bare lukkeknappen, (b) en tastesnarvei for tvungen avslutning, (c) en egen
+oversikt over prosesser. Valgt (b) nå, (c) kommer med Systemmonitor. Skjermtjenesten stopper
+prosessen og lar vinduet stå til den har hørt at prosessen er slutt, så samme vei brukes som
+ved et krasj. Funnet underveis: `app_stop` virket først ved appens neste systemkall, så en
+app som bare ventet, levde videre. Kjernen gir den nå en tom melding, så den kommer dit.

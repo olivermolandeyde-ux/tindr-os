@@ -267,6 +267,12 @@ impl Apps {
                     }
                     self.forget(app);
                 }
+                // Not forgotten here: the end is heard of as any other end.
+                AppEvent::ForceQuit(app) => {
+                    if let Some((_, c)) = self.find(app) {
+                        let _ = app_stop(c.task);
+                    }
+                }
                 AppEvent::Size { app, w, h, k, dark } => self.resize(app, (w, h, k, dark)),
                 AppEvent::Pointer { app, what, x, y } => {
                     let kind = match what {

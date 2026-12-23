@@ -2254,3 +2254,10 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
   regnestykket startet fra, og lista leses på nytt etter lagring. En prøve per funn.
 - Kjernen holdt opptil 64 versjoner av hver av 64 filer uten en samlet grense i bytes.
   Nå er grensen 4 MiB; de eldste går først. Prøvd i `call`, og en plantet feil fanges.
+
+## 2026-12-23 Varde-appene, vurdering fjorten
+- 321fe5f: sikkerhet/datasikkerhet 5, tester 4 (ingen prøve av at en app dør).
+- Rettet: tekst over grensen kalles ikke «Lagret» av lagringen før; Ctrl+Shift+Escape
+  tvinger en app til å avslutte, og `app-window` prøver det i QEMU.
+- Prøven fant en ekte feil i kjernen: `app_stop` stoppet ikke en app som ventet, så
+  hver lukket app ble liggende som prosess. Rettet.

@@ -299,7 +299,9 @@ app Filer {
             if svar.erTom && sammeFil(v, sti, vises) { påDisk = v.tekst }
         }
         skriver = false
-        if feil.erTom {
+        if feil.erTom && innhold.bytes.antall > VIS_STØRST {
+            melding = "Ikke lagret: fila kan ikke være over 16 kB her"
+        } else if feil.erTom {
             melding = "Lagret"
         } else {
             melding = feil

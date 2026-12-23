@@ -4144,7 +4144,7 @@ fn dispatch(
         SYS_SYSTEM_SET => sys_system_set(world, task, a0, a1, a2),
         SYS_APP_LIST => sys_app_list(world, a0, a1, a2),
         SYS_APP_START => return sys_app_start(world, task, a0, a1, a2, a3),
-        SYS_APP_STOP => sys_app_stop(world, task, a0),
+        SYS_APP_STOP => sys_app_stop(world, task, a0, wakes, nw),
         SYS_APP_UNINSTALL => sys_app_uninstall(world, task, a0, a1),
         SYS_FILE_PICK => sys_file_pick(world, task, a0, a1, a2, a3),
         SYS_FILE_REVOKE => sys_file_revoke(world, task, a0, a1),
@@ -5120,8 +5120,16 @@ fn sys_app_start(
 }
 
 /// `SYS_APP_STOP`: asks a Task (normally a sandboxed app) to exit cleanly at
-/// its next syscall. Sandboxed apps may only stop themselves (M14 T3).
-fn sys_app_stop(world: &mut World, task: u32, target: u64) -> u64 {
+/// its next syscall. Sandboxed apps may only stop themselves (M14 T3). One that is
+/// waiting for a message is given an empty one, so that it gets to that next syscall:
+/// an idle app would otherwise wait, and live, for ever.
+fn sys_app_stop(
+    world: &mut World,
+    task: u32,
+    target: u64,
+    wakes: &mut [Option<u32>; zelqa_sched::MAX_WEAVES],
+    nw: &mut usize,
+) -> u64 {
     let Ok(tid) = u32::try_from(target) else {
         return ERR_NOT_FOUND;
     };
@@ -5134,6 +5142,22 @@ fn sys_app_stop(world: &mut World, task: u32, target: u64) -> u64 {
     }
     world.tasks[tid as usize].stop_requested = true;
     STOP_PENDING.store(true, Ordering::Release);
+    for gate in &mut world.gates {
+        if !gate.live || gate.owner != tid || gate.recv_waiter.is_none() {
+            continue;
+        }
+        let nothing = Message {
+            bytes: [0; MSG_BYTES],
+            len: 0,
+            extra: None,
+            call: false,
+        };
+        if gate.inner.send(nothing).is_ok()
+            && let Some(id) = gate.recv_waiter.take()
+        {
+            push_wake(wakes, nw, id);
+        }
+    }
     0
 }
 

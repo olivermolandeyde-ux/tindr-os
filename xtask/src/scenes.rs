@@ -58,6 +58,8 @@ pub const SCENES: &[&str] = &[
     "desktop-app-clicked",
     "desktop-app-closed",
     "desktop-app-reopened",
+    "desktop-app-ended",
+    "desktop-app-revived",
     "desktop-files",
     "desktop-files-reopened",
     "desktop-files-refused",
@@ -248,6 +250,10 @@ pub enum AppStep {
     Closed,
     /// Opened from the dock again.
     Reopened,
+    /// Forced to quit from the keyboard: the process is gone, and the window with it.
+    Ended,
+    /// Opened once more.
+    Revived,
 }
 
 /// A Varde app as the display service and its process have it between them.
@@ -422,7 +428,25 @@ pub fn calculator_desktop(
     }
     let mut again = Calculator::open(calc.desktop, dock)?;
     again.picture()?;
-    Ok((again.desktop, dock))
+    if step == AppStep::Reopened {
+        return Ok((again.desktop, dock));
+    }
+    again.desktop.set_held_keys(true, true);
+    again.desktop.handle(Key::Escape);
+    for event in again.desktop.app_events() {
+        let zelqa_desktop::hosted::AppEvent::ForceQuit(app) = event else {
+            return Err(format!("{event:?} instead of a forced quit"));
+        };
+        // As the display does once it hears that the process has ended.
+        again.desktop.app_ended(app);
+    }
+    again.desktop.app_events();
+    if step == AppStep::Ended {
+        return Ok((again.desktop, dock));
+    }
+    let mut revived = Calculator::open(again.desktop, dock)?;
+    revived.picture()?;
+    Ok((revived.desktop, dock))
 }
 
 /// The area for text, where a button's name is asked for.
@@ -720,11 +744,18 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
         }
         // A Varde app in its own process, after a sum has been typed in it; then the
         // desktop after its close button.
-        "desktop-app" | "desktop-app-clicked" | "desktop-app-closed" | "desktop-app-reopened" => {
+        "desktop-app"
+        | "desktop-app-clicked"
+        | "desktop-app-closed"
+        | "desktop-app-reopened"
+        | "desktop-app-ended"
+        | "desktop-app-revived" => {
             let step = match name {
                 "desktop-app" => AppStep::Typed,
                 "desktop-app-clicked" => AppStep::Clicked,
                 "desktop-app-closed" => AppStep::Closed,
+                "desktop-app-ended" => AppStep::Ended,
+                "desktop-app-revived" => AppStep::Revived,
                 _ => AppStep::Reopened,
             };
             let (desktop, at) = calculator_desktop(c.width(), c.height(), step)?;
@@ -963,6 +994,8 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-app-clicked"
             | "desktop-app-closed"
             | "desktop-app-reopened"
+            | "desktop-app-ended"
+            | "desktop-app-revived"
             | "desktop-files"
             | "desktop-files-reopened"
             | "desktop-files-refused"
