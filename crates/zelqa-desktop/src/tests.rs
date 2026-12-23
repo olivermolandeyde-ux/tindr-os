@@ -3187,12 +3187,18 @@ fn a_hosted_app_gets_its_window_and_what_is_done_in_it() {
     );
     // Keys go to it, and the desktop's own calculator hears nothing.
     d.handle(Key::Char('7'));
+    d.set_held_keys(true, true);
+    d.handle(Key::Left);
+    d.set_held_keys(false, false);
+    let key = |key, held| AppEvent::Key {
+        app: AppId::Calculator,
+        key,
+        shift: held,
+        ctrl: held,
+    };
     assert_eq!(
         d.app_events(),
-        [AppEvent::Key {
-            app: AppId::Calculator,
-            key: Key::Char('7')
-        }]
+        [key(Key::Char('7'), false), key(Key::Left, true)]
     );
     assert_eq!(d.calc_expr, "");
     // Its picture shows in the window, and only while there is one.

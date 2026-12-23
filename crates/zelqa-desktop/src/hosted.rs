@@ -34,6 +34,8 @@ pub enum AppEvent {
     Key {
         app: AppId,
         key: Key,
+        shift: bool,
+        ctrl: bool,
     },
 }
 
@@ -66,6 +68,8 @@ pub(crate) struct HostedApps {
     held: Option<AppId>,
     /// The app the pointer is over.
     over: Option<AppId>,
+    /// Shift and Ctrl, as they are held on the keyboard.
+    held_keys: (bool, bool),
 }
 
 impl HostedApps {
@@ -271,8 +275,19 @@ impl Desktop {
         }
     }
 
+    /// Says whether Shift and Ctrl are held, for the keys that follow.
+    pub fn set_held_keys(&mut self, shift: bool, ctrl: bool) {
+        self.hosted.held_keys = (shift, ctrl);
+    }
+
     pub(crate) fn app_gets_key(&mut self, app: AppId, key: Key) {
-        self.hosted.queue.push(AppEvent::Key { app, key });
+        let (shift, ctrl) = self.hosted.held_keys;
+        self.hosted.queue.push(AppEvent::Key {
+            app,
+            key,
+            shift,
+            ctrl,
+        });
     }
 
     /// Draws the inside of a hosted app's window: its picture, with the corners of the

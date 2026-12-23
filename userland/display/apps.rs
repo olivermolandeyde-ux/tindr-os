@@ -253,14 +253,19 @@ impl Apps {
                         c.tell(ToApp::Pointer { kind, x, y }, 0);
                     }
                 }
-                AppEvent::Key { app, key } => {
-                    if let Some((code, shift)) = code_of(key)
+                AppEvent::Key {
+                    app,
+                    key,
+                    shift,
+                    ctrl,
+                } => {
+                    if let Some((code, back)) = code_of(key)
                         && let Some((_, c)) = self.find(app)
                     {
                         let message = ToApp::Key {
                             code,
-                            shift,
-                            ctrl: false,
+                            shift: shift || back,
+                            ctrl,
                         };
                         c.tell(message, 0);
                     }
