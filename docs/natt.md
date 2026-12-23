@@ -85,3 +85,6 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
   bevist av en QEMU-prøve, bare blandingen og vilkårene i enhetsprøven.
 - Oliver ga Innstillinger 5 etter rettelsene.
 - Døde taster på de nordiske oppsettene: é, ü, ñ, ê og resten. Ikke vurdert av fersk underagent.
+- Filer og innstillinger overlever omstart på en datadisk merket for ZELQA (virtio, i QEMU).
+- Oliver: ZELQA skal virke på alle Intel- og ARM-maskiner; første testmaskin HP zBook 8 G1i.
+  Se `docs/target-hardware.md`.

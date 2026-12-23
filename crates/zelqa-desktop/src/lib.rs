@@ -40,6 +40,7 @@ pub mod control;
 pub mod fade;
 mod finder;
 pub mod hosted;
+mod kept;
 pub mod layers;
 mod line_icons;
 pub mod look;

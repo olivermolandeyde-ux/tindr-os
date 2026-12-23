@@ -24,7 +24,8 @@ Kjernen beholder ZelqaFS i minnet. En tjeneste i brukerrom lagrer og laster et b
 4. [x] QEMU-prøven `storage`: lager filer i Filer, leser dem fra disken på verten, starter
    maskinen igjen og sjekker at de lastes. Strømbrudd midt i lagring er prøvd på verten.
 5. [ ] Valget i Innstillinger: «Bruk denne disken til ZELQA».
-6. [ ] Valgene i Innstillinger lagres i `/home`.
+6. [x] Valgene i Innstillinger lagres i `/home/.innstillinger` av skjermtjenesten og lastes
+   ved oppstart. Prøven `storage` slår av varsler, starter på nytt og sjekker at det lastes.
 7. [ ] NVMe og AHCI, for ekte PC og VMware Fusion (bare virtio virker i trinn 2–4).
 
 `/home` er 1 MiB i dag og må bli større før den er nyttig til annet enn små tekstfiler.

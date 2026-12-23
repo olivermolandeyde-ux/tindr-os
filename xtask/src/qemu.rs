@@ -485,7 +485,13 @@ fn wait_exits(serial: &Path, n: usize) -> Result<(), String> {
 /// `app-files`: uses the file manager on the machine's file system: makes a folder and a
 /// file, writes in it, finds it again in a new process, renames and removes. The screen is
 /// compared pixel for pixel on the way.
-fn drive_files(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<(), String> {
+fn drive_files(
+    sock: &Path,
+    png: &Path,
+    golden: &Golden,
+    serial: &Path,
+    choose: bool,
+) -> Result<(), String> {
     use crate::scenes::{Act, FILES_SCENES, files_desktop};
     let exact = |scene: &str| Golden {
         path: golden.path.with_file_name(format!("{scene}.png")),
@@ -554,6 +560,26 @@ fn drive_files(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Resul
             }
         }
     }
+    if choose {
+        // A choice in the control center, to be kept: notifications off.
+        let mut desktop = zelqa_desktop::Desktop::new();
+        desktop.set_viewport(width, height);
+        desktop.toggle_control();
+        let notices = desktop.control_item_center(1).ok_or("no control center")?;
+        for to in [desktop.control_button_center(), notices] {
+            send(format!(
+                r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
+                to.0 - pointer.0,
+                to.1 - pointer.1
+            ))?;
+            pointer = to;
+            for down in [true, false] {
+                send(format!(
+                    r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#
+                ))?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -587,7 +613,7 @@ pub fn run_test(
                 if name == "app-files" || name == "storage" {
                     // The second boot of `storage` asks for no picture and gets no input.
                     let golden = golden.ok_or("app-files needs a golden")?;
-                    drive_files(sock, png, golden, serial_log)?;
+                    drive_files(sock, png, golden, serial_log, name == "storage")?;
                     if name == "storage" {
                         // Time for the last change to be saved.
                         std::thread::sleep(Duration::from_secs(8));

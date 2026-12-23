@@ -332,9 +332,39 @@ fn point(desktop: &mut Desktop, pointer: &Pointer, pressed: bool) -> bool {
     }
 }
 
+/// Where the choices are kept, hidden from the file manager, and saved with `/home`.
+const KEPT_PATH: &str = "/home/.innstillinger";
+/// How long after start the file is waited for: the data disk is read meanwhile.
+const KEPT_WAIT_NS: u64 = 30_000_000_000;
+
+/// The kept choices, when there are any.
+fn read_kept(buffer: &mut [u8]) -> Option<&str> {
+    let n = zelqa_rt::syscall(
+        zelqa_rt::SYS_FS_READPATH,
+        KEPT_PATH.as_ptr() as u64,
+        KEPT_PATH.len() as u64,
+        buffer.as_mut_ptr() as u64,
+        buffer.len() as u64,
+    );
+    core::str::from_utf8(buffer.get(..usize::try_from(n).ok()?)?).ok()
+}
+
+fn write_kept(text: &str) {
+    let n = zelqa_rt::syscall(
+        zelqa_rt::SYS_FS_WRITEPATH,
+        KEPT_PATH.as_ptr() as u64,
+        KEPT_PATH.len() as u64,
+        text.as_ptr() as u64,
+        text.len() as u64,
+    );
+    if n != text.len() as u64 {
+        say("display: the settings could not be kept\n");
+    }
+}
+
 /// Wakes this Task when the minute on the wall clock changes, or before that when the caret
 /// is to blink. Without either, the machine is left to sleep.
-fn set_alarm(gate: u64, desktop: &Desktop, apps_wait: bool, fading: bool) {
+fn set_alarm(gate: u64, desktop: &Desktop, apps_wait: bool, fading: bool, looking: bool) {
     let minute = clock().map(|now| (60 - now % 60) * 1_000_000_000);
     let blink = desktop.caret().map(|_| BLINK_MS * 1_000_000);
     // What an app has not taken yet is offered again soon.
@@ -344,7 +374,8 @@ fn set_alarm(gate: u64, desktop: &Desktop, apps_wait: bool, fading: bool) {
     let looks = !desktop.notifications.is_empty() || desktop.wants_stats();
     let notice = looks.then_some(1_000_000_000);
     let frame = fading.then_some(FRAME_NS);
-    let soon = blink.into_iter().chain(again).chain(frame);
+    let look = looking.then_some(500_000_000);
+    let soon = blink.into_iter().chain(again).chain(frame).chain(look);
     if let Some(delay) = minute.into_iter().chain(soon).chain(notice).min() {
         if alarm(gate, delay) != 0 {
             say("display: the clock will not move: no alarm\n");
@@ -439,7 +470,12 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     for (app, _, _) in apps::HOSTED {
         desktop.host_app(app);
     }
-    set_alarm(input, &desktop, false, false);
+    // The choices of last time come with `/home`, which may not be there yet.
+    let mut kept = desktop.kept_settings();
+    let mut looking = true;
+    let started = uptime_ns();
+    let mut kept_buffer = [0u8; 1024];
+    set_alarm(input, &desktop, false, false, looking);
     loop {
         let n = recv(input, &mut event);
         // One byte: an alarm (0), or the bell of an app (1).
@@ -511,6 +547,18 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         {
             changed |= desktop.submit_system_stats(stats);
         }
+        if looking {
+            if let Some(text) = read_kept(&mut kept_buffer) {
+                desktop.take_kept_settings(text);
+                kept = desktop.kept_settings();
+                looking = false;
+                changed = true;
+                say("display: settings loaded\n");
+            } else if desktop.kept_settings() != kept || uptime_ns() - started > KEPT_WAIT_NS {
+                // The user has chosen meanwhile, or there is nothing to wait for.
+                looking = false;
+            }
+        }
         hosted.pass_on(&mut desktop, input);
         changed |= hosted.listen(&mut desktop);
         hosted.pass_on(&mut desktop, input);
@@ -523,8 +571,15 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         let light = shown_pointer.and_then(|(x, y)| desktop.hover(x, y));
         screen.show(shown_pointer, light, desktop.caret().filter(|_| lit), changed);
         let fading = screen.fade.is_some();
+        if !looking {
+            let now = desktop.kept_settings();
+            if now != kept {
+                write_kept(&now);
+                kept = now;
+            }
+        }
         if changed || rang || hosted.waiting() || fading {
-            set_alarm(input, &desktop, hosted.waiting(), fading);
+            set_alarm(input, &desktop, hosted.waiting(), fading, looking);
         }
         changed = false;
         rang = false;

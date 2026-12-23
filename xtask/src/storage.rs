@@ -44,9 +44,12 @@ pub fn saved_files(path: &Path) -> Result<usize, String> {
         .map_err(|e| format!("the data disk: {e:?}"))?
         .ok_or("nothing was saved on the data disk")?;
     let entries = archive::entries(&picture).ok_or("the saved picture cannot be read")?;
-    let files = entries.iter().filter(|e| e.data.is_some()).count();
-    if files == 0 {
-        return Err(format!("no file was saved: {entries:?}"));
+    let choices = entries.iter().find(|e| e.path == ".innstillinger");
+    let text = choices
+        .and_then(|e| e.data)
+        .ok_or("the settings were not saved")?;
+    if !String::from_utf8_lossy(text).contains("varsler=0\n") {
+        return Err("the saved settings lack the choice made".into());
     }
     Ok(entries.len())
 }

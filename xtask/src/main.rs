@@ -2609,7 +2609,7 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
             let again = qemu::run_test(
                 &launch,
                 t.name,
-                Some("keeper: restored"),
+                Some("display: settings loaded"),
                 timeout,
                 &dir.join("serial-again.log"),
                 None,

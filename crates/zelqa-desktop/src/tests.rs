@@ -4135,6 +4135,47 @@ fn a_new_window_fades_in_unless_animations_are_off() {
 }
 
 #[test]
+fn the_choices_are_kept_as_text_and_taken_back() {
+    use zelqa_window::setting as s;
+    let mut d = Desktop::new();
+    d.set_viewport(1920, 1080);
+    let ordinary = d.kept_settings();
+    for (key, value) in [
+        (s::DARK, 0),
+        (s::MOTION, 0),
+        (s::TILING, 1),
+        (s::NOTICES, 0),
+        (s::WALLPAPER, 3),
+        (s::CLOCK, 0),
+        (s::ICONS, 0),
+        (s::HOUR12, 1),
+        (s::DATE, 0),
+        (s::SPEED, 2),
+        (s::NATURAL, 1),
+        (s::USER, 4),
+        (s::ARROW, 1),
+        (s::ARROW_SIZE, 2),
+        (s::SCALE, 2),
+        (s::LAYOUT, 1),
+    ] {
+        assert!(d.set_app_setting(key, value), "{key}");
+    }
+    let chosen = d.kept_settings();
+    // Every one of them is in the text, and none is as it was.
+    for (before, after) in ordinary.lines().zip(chosen.lines()) {
+        assert_ne!(before, after);
+    }
+    assert_eq!(chosen.lines().count(), 16);
+    let mut after = Desktop::new();
+    after.set_viewport(1920, 1080);
+    after.take_kept_settings(&chosen);
+    assert_eq!(after.kept_settings(), chosen);
+    // What is not a choice, or no value of one, changes nothing.
+    after.take_kept_settings("x\nside=3\nbakgrunn=999\nmørk=ja\nminne=1\n");
+    assert_eq!(after.kept_settings(), chosen);
+}
+
+#[test]
 fn only_the_settings_app_changes_settings() {
     use zelqa_window::setting as s;
     let mut d = Desktop::new();
