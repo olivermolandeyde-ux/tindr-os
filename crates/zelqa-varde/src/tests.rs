@@ -492,16 +492,17 @@ fn pictures() {
         std::fs::create_dir_all(&folder).expect("a folder");
         std::fs::write(format!("{folder}/brett-{name}.ppm"), out).expect("written");
         let mut b = Bench::open(KALKULATOR, 440, 2);
-        for c in "1/3+2=".chars() {
+        for c in "240*10=".chars() {
             b.key(Key::Char(c));
         }
-        b.app.resize(600, b.app.natural_height(), 2);
+        b.app.resize(640, 1200, 2);
+        b.app.resize(640, b.app.natural_height(), 2);
         let h = b.app.natural_height();
-        let mut px = vec![0u32; (600 * h) as usize];
-        let mut c = Canvas::new(&mut px, 600, h as u32).expect("a canvas");
+        let mut px = vec![0u32; (640 * h) as usize];
+        let mut c = Canvas::new(&mut px, 640, h as u32).expect("a canvas");
         c.fill(p.surface);
         b.app.draw(&mut c, p);
-        let mut out = format!("P6 600 {h} 255\n").into_bytes();
+        let mut out = format!("P6 640 {h} 255\n").into_bytes();
         for v in px {
             out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
         }
@@ -577,20 +578,22 @@ fn the_calculator_works_with_exact_numbers() {
 
 #[test]
 fn the_calculator_is_clicked_and_fits_its_window() {
-    let mut b = Bench::open(KALKULATOR, 440, 1);
+    let mut b = Bench::open(KALKULATOR, 700, 1);
     for key in ["7", "×", "6", "="] {
         b.click(key);
     }
     assert_eq!(lines(&b), ("7×6".into(), "42".into()));
-    b.click("Slett");
+    b.click("⌫");
     // While a sum is written it stands large, with nothing above it.
     assert_eq!(lines(&b), (" ".into(), "7×".into()));
     b.click("C");
     assert_eq!(lines(&b), (" ".into(), "0".into()));
     // Everything is inside the window, at the height the app asks for.
+    b.app.resize(300, 900, 1);
     b.app.resize(300, b.app.natural_height(), 1);
     let h = b.app.natural_height();
-    assert!((300..=440).contains(&h), "{h}");
+    // Low enough for a screen of 768 lines with the bar and the dock.
+    assert!((300..=520).contains(&h), "{h}");
     for r in &b.app.layout.rects {
         assert!(
             r.x >= 0 && r.y >= 0 && r.x + r.w <= 300 && r.y + r.h <= h,
@@ -1546,18 +1549,23 @@ fn a_folder_and_a_file_have_their_own_signs_and_the_name_fills_the_line() {
 
 #[test]
 fn a_short_answer_is_large_and_the_keys_are_of_three_kinds() {
-    let mut b = Bench::open(KALKULATOR, 440, 1);
+    let mut b = Bench::open(KALKULATOR, 700, 1);
     for c in "7*6=".chars() {
         b.key(Key::Char(c));
     }
     assert_eq!(b.nodes()[b.find(Kind::Text, "42")].look(), Look::Large);
     let look = |name: &str| b.nodes()[b.find(Kind::Button, name)].look();
     assert_eq!(look("7"), Look::Normal);
-    for op in [":", "×", "–", "+"] {
-        assert_eq!(look(op), Look::Tinted, "{op}");
+    for op in ["÷", "×", "−", "+", "="] {
+        assert_eq!(look(op), Look::Strong, "{op}");
     }
-    assert_eq!(look("C"), Look::Muted);
-    assert_eq!(look("="), Look::Strong);
+    for function in ["⌫", "C", "%"] {
+        assert_eq!(look(function), Look::Muted, "{function}");
+    }
+    // The keys are round: as high as wide, in a window of the size the app gets.
+    b.app.resize(320, b.app.natural_height(), 1);
+    let key = b.app.layout.rects[b.find(Kind::Button, "7")];
+    assert!(key.h >= 56 && (key.w - key.h).abs() <= 8, "{key:?}");
     let large = b.app.layout.rects[b.find(Kind::Text, "42")];
     let small = b.app.layout.rects[b.find(Kind::Text, "7×6")];
     assert!(large.h >= small.h * 2, "{large:?} {small:?}");
@@ -1580,4 +1588,13 @@ fn an_answer_stays_on_one_line_and_the_keys_stay_in_the_window() {
         }
         assert!(b.app.natural_height() <= high, "{keys}");
     }
+}
+
+#[test]
+fn one_key_writes_both_parentheses() {
+    let mut b = Bench::open(KALKULATOR, 700, 1);
+    for name in ["2", "×", "( )", "3", "+", "( )", "4", "( )", "( )", "="] {
+        b.click(name);
+    }
+    assert_eq!(lines(&b), ("2×(3+(4))".into(), "14".into()));
 }

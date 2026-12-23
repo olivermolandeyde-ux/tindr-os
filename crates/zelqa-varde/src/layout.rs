@@ -18,6 +18,8 @@ pub(crate) const BOX: i32 = 20;
 const FIELD_W: i32 = 240;
 /// A scrolling area is never lower than this, however little room there is.
 const SCROLL_MIN: i32 = 80;
+/// The tallest a key of a grid is.
+pub(crate) const KEY_H: i32 = 72;
 /// The side of an icon.
 pub(crate) const ICON: i32 = 20;
 
@@ -28,7 +30,7 @@ pub(crate) fn step(n: i32, k: i32) -> i32 {
 pub(crate) fn style_of(look: Look, k: i32) -> (Style, i32) {
     let (size, weight) = match look {
         Look::Strong => (ts::TITLE, ts::WEIGHT_BOLD),
-        Look::Large => (ts::DISPLAY, ts::WEIGHT_BOLD),
+        Look::Large => (ts::DISPLAY + 12, ts::WEIGHT_BOLD),
         _ => (ts::BODY, ts::WEIGHT_REGULAR),
     };
     let line = (size * k as u32 * ts::LINE_HEIGHT).div_ceil(1000);
@@ -363,7 +365,11 @@ impl<'a> Arrange<'a> {
         n.children
             .chunks(Self::columns(n))
             .map(|row| {
-                let heights = row.iter().map(|&c| self.measure(c, w).1);
+                // A key in a grid is as high as it is wide, up to a thumb's width.
+                let heights = row.iter().map(|&c| match self.node(c).kind {
+                    Kind::Button => w.min(KEY_H * self.k),
+                    _ => self.measure(c, w).1,
+                });
                 heights.max().unwrap_or(0)
             })
             .collect()

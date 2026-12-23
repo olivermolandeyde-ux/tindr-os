@@ -226,7 +226,7 @@ app Kalkulator {
         var ut = uttrykk
         if fra { ut = skriv(start) + ut }
         if ut.erTom { return " " }
-        return ut.splitt("*").sammen("×").splitt("/").sammen(":").splitt("-").sammen("–")
+        return ut.splitt("*").sammen("×").splitt("/").sammen("÷").splitt("-").sammen("−")
     }
 
     /// What there is room for on one line: the end of a long sum, which is where it is
@@ -271,6 +271,26 @@ app Kalkulator {
             fra = false
         }
         if uttrykk.antall < 32 { uttrykk += tegn }
+    }
+
+    /// The one key for both parentheses: it closes what is open when there is a number
+    /// to close it after, and opens otherwise.
+    fn parentes() {
+        var åpne = 0
+        var sist: UInt8 = 0
+        if svar.erTom {
+            for tegn in uttrykk.bytes {
+                if tegn == 40 { åpne += 1 }
+                if tegn == 41 { åpne -= 1 }
+                sist = tegn
+            }
+        }
+        let tall = (sist >= 48 && sist <= 57) || sist == 41 || sist == 37
+        if åpne > 0 && tall {
+            skrivInn(")")
+        } else {
+            skrivInn("(")
+        }
     }
 
     fn visSvar() {
@@ -322,28 +342,27 @@ app Kalkulator {
                 }
             }
             Rutenett(kolonner: 4, avstand: .s) {
+                Knapp("⌫") { slett() }.stil(.dempet).snarvei("\u{8}")
                 Knapp("C") { tøm() }.stil(.dempet).snarvei("\u{1b}")
-                Knapp("(") { skrivInn("(") }.stil(.dempet).snarvei("(")
-                Knapp(")") { skrivInn(")") }.stil(.dempet).snarvei(")")
-                Knapp("Slett") { slett() }.stil(.dempet).snarvei("\u{8}")
+                Knapp("%") { skrivInn("%") }.stil(.dempet).snarvei("%")
+                Knapp("÷") { skrivInn("/") }.stil(.uthevet).snarvei("/")
                 Knapp("7") { skrivInn("7") }.snarvei("7")
                 Knapp("8") { skrivInn("8") }.snarvei("8")
                 Knapp("9") { skrivInn("9") }.snarvei("9")
-                Knapp(":") { skrivInn("/") }.stil(.tonet).snarvei("/")
+                Knapp("×") { skrivInn("*") }.stil(.uthevet).snarvei("*")
                 Knapp("4") { skrivInn("4") }.snarvei("4")
                 Knapp("5") { skrivInn("5") }.snarvei("5")
                 Knapp("6") { skrivInn("6") }.snarvei("6")
-                Knapp("×") { skrivInn("*") }.stil(.tonet).snarvei("*")
+                Knapp("−") { skrivInn("-") }.stil(.uthevet).snarvei("-")
                 Knapp("1") { skrivInn("1") }.snarvei("1")
                 Knapp("2") { skrivInn("2") }.snarvei("2")
                 Knapp("3") { skrivInn("3") }.snarvei("3")
-                Knapp("–") { skrivInn("-") }.stil(.tonet).snarvei("-")
+                Knapp("+") { skrivInn("+") }.stil(.uthevet).snarvei("+")
+                Knapp("( )") { parentes() }.snarvei("(").snarvei(")")
                 Knapp("0") { skrivInn("0") }.snarvei("0")
                 Knapp(",") { skrivInn(",") }.snarvei(",")
-                Knapp("%") { skrivInn("%") }.snarvei("%")
-                Knapp("+") { skrivInn("+") }.stil(.tonet).snarvei("+")
+                Knapp("=") { visSvar() }.stil(.uthevet).snarvei("\n")
             }
-            Knapp("=") { visSvar() }.snarvei("\n").stil(.uthevet)
         }
     }
 }

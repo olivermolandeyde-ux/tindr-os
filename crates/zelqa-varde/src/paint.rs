@@ -12,7 +12,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use zelqa_design::{Color, Palette, type_scale as ts};
 use zelqa_gfx::{Canvas, FP, Rect, Style};
-use zelqa_look::{hex, metal, outline, overlay, ring, round_cover, switch};
+use zelqa_look::{hex, outline, overlay, ring, round_cover, switch};
 
 /// Space between the edge of a field and its text.
 pub(crate) const FIELD_PAD: i32 = 10;
@@ -183,31 +183,33 @@ impl Scene<'_> {
                 }
             }
             Kind::Button => {
-                let round = (12 * k).min(r.h / 2);
+                // A key as tall as those of a grid is round.
+                let key = r.h >= 48 * k;
+                let round = if key { r.h / 2 } else { (12 * k).min(r.h / 2) };
                 let line = self.layout.lines[self.index(n)].is_some();
+                // Flat keys, told apart by their colour alone: no shine and no shadow.
                 let ink = match n.look() {
                     // The chosen line of a list has its mark behind it already.
                     Look::Strong if line => p.text,
                     Look::Strong => {
-                        zelqa_look::shadow(c, p, r, round, (3 * k, 6 * k), 70);
                         c.fill_round_rect(r, round, p.signal, 255);
-                        outline(c, p, r, round, 90, k);
                         p.on_signal
                     }
                     Look::Muted => {
                         // The lines of a list are told apart by their places.
                         if !line {
-                            c.fill_round_rect(r, round, p.text, 26);
-                            outline(c, p, r, round, 72, k);
+                            c.fill_round_rect(r, round, p.text, if key { 84 } else { 14 });
                         }
                         p.text
                     }
                     Look::Tinted => {
                         c.fill_round_rect(r, round, p.signal, 96);
-                        outline(c, p, r, round, 46, k);
                         p.text
                     }
-                    Look::Normal | Look::Large => metal(c, p, r, round, false, k),
+                    Look::Normal | Look::Large => {
+                        c.fill_round_rect(r, round, p.text, 34);
+                        p.text
+                    }
                 };
                 // The chosen line's mark is one piece: the pointer lights none of it.
                 if !(line && n.look() == Look::Strong) {
@@ -215,12 +217,13 @@ impl Scene<'_> {
                 }
                 // A single sign, as on a key pad, is drawn large enough to aim at.
                 let mut style = label_style(k);
-                if n.text.chars().count() == 1 && !line {
-                    let large = match n.look() {
-                        Look::Strong => ts::TITLE + 10,
-                        _ => ts::TITLE,
-                    };
-                    style.size = large * k as u32;
+                if key {
+                    // The signs of the sums are drawn larger than the figures.
+                    let sign = matches!(n.text.as_str(), "÷" | "×" | "−" | "+" | "=" | "⌫");
+                    let size = if sign { ts::TITLE + 18 } else { ts::TITLE + 8 };
+                    style.size = size * k as u32;
+                } else if n.text.chars().count() == 1 && !line {
+                    style.size = ts::TITLE * k as u32;
                 }
                 // Text too wide for the button ends in dots.
                 let text = fit(&n.text, &style, r.w - if line { 24 * k } else { 16 * k });
