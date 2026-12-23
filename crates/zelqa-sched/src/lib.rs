@@ -1147,3 +1147,63 @@ mod i8042_tests {
         }
     }
 }
+
+/// The local APIC of a PC has two ways in: a window in memory (xAPIC), and, when the
+/// firmware has switched it over (x2APIC, common on new machines), model specific
+/// registers. This is the register number for an offset in the window.
+pub fn x2apic_msr(offset: u32) -> u32 {
+    0x800 + (offset >> 4)
+}
+
+/// The interrupt command of x2APIC is one 64-bit register: the whole destination id
+/// above the command.
+pub fn x2apic_command(destination: u32, low: u32) -> u64 {
+    u64::from(destination) << 32 | u64::from(low)
+}
+
+/// What `IA32_APIC_BASE` is to be: a controller in x2APIC mode is left in it (going back
+/// in one step faults, and new machines do not allow it at all), one in xAPIC mode gets
+/// its window at `window`.
+pub fn apic_base(msr: u64, window: u64) -> u64 {
+    const ENABLE: u64 = 1 << 11;
+    const X2: u64 = 1 << 10;
+    if msr & X2 != 0 {
+        msr | ENABLE
+    } else {
+        (msr & 0xfff) | (window & !0xfff) | ENABLE
+    }
+}
+
+#[cfg(test)]
+mod apic_tests {
+    use super::{apic_base, x2apic_command, x2apic_msr};
+
+    #[test]
+    fn a_controller_the_firmware_switched_over_stays_switched() {
+        // What an HP zBook 8 G1i has at start: x2APIC on, this CPU the first one. Writing
+        // 0xfee00900, the old mode, faulted there.
+        assert_eq!(apic_base(0xfee0_0d00, 0xfee0_0000), 0xfee0_0d00);
+        assert_eq!(apic_base(0xfee0_0900, 0xfee0_0000), 0xfee0_0900);
+        assert_eq!(apic_base(0x0000_0100, 0xfee0_0000), 0xfee0_0900);
+        assert_eq!(apic_base(0xfee0_0400, 0), 0xfee0_0c00);
+    }
+
+    #[test]
+    fn registers_and_commands_have_their_numbers() {
+        // Id, end of interrupt, spurious vector, command, timer and its divider.
+        for (offset, msr) in [
+            (0x020, 0x802),
+            (0x080, 0x808),
+            (0x0b0, 0x80b),
+            (0x0f0, 0x80f),
+            (0x300, 0x830),
+            (0x320, 0x832),
+            (0x380, 0x838),
+            (0x390, 0x839),
+            (0x3e0, 0x83e),
+        ] {
+            assert_eq!(x2apic_msr(offset), msr);
+        }
+        assert_eq!(x2apic_command(0x1_0004, 0x4500), 0x0001_0004_0000_4500);
+    }
+}

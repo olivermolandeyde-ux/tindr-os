@@ -2356,3 +2356,11 @@ Oliver ga Innstillinger 5 etter rettelsene over (2026-12-23). Det oppfyller krav
 
 `crates/zelqa-store`, tjenesten `keeper` og prøven `storage` (PASS på x86-64 og ARM64: 10
 oppføringer over en omstart). `cargo xtask check` OK. Ikke vurdert av fersk underagent ennå.
+
+## 2026-12-23: første oppstart på ekte maskin (HP zBook 8 G1i)
+
+Kjernen stoppet med «generell beskyttelse» (vektor 13, rcx 0x1B, rax 0xFEE00900): maskinen
+starter med avbruddskontrolleren i x2APIC-modus, og kjernen skrev den tilbake til xAPIC, som
+prosessoren nekter. Rettet ved å bruke x2APIC når fastvaren har valgt det. Kan ikke gjenskapes
+her: QEMU 8.2 med TCG har ikke x2APIC. Modusvalg og registernumre er prøvd på verten; resten
+prøves på maskinen.

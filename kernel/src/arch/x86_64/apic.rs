@@ -3,7 +3,7 @@
 
 use super::{inl, outb};
 use core::ptr;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use zelqa_acpi::{Acpi, Gas, PhysMem};
 
 pub const VEC_TIMER: u8 = 0x30;
@@ -15,7 +15,6 @@ pub const VEC_PCI_BASE: u8 = 0x50;
 pub const MAX_PCI_LINES: usize = 24;
 
 const MSR_APIC_BASE: u32 = 0x1B;
-const APIC_BASE_ENABLE: u64 = 1 << 11;
 const APIC_BASE_X2: u64 = 1 << 10;
 
 const LAPIC_ID: u32 = 0x020;
@@ -43,6 +42,8 @@ const HPET_ENABLE: u64 = 1;
 const PM_HZ: u64 = 3_579_545;
 
 static LAPIC_BASE: AtomicU64 = AtomicU64::new(0);
+/// The firmware handed the local APIC over in x2APIC mode, and it is used that way.
+static X2: AtomicBool = AtomicBool::new(false);
 static IOAPIC_BASE: AtomicU64 = AtomicU64::new(0);
 static IOAPIC_GSI_BASE: AtomicU32 = AtomicU32::new(0);
 
@@ -105,11 +106,18 @@ fn lapic_ptr(base: u64, off: u32) -> *mut u32 {
 }
 
 fn lapic_read(base: u64, off: u32) -> u32 {
+    if X2.load(Ordering::Acquire) {
+        return rdmsr(zelqa_sched::x2apic_msr(off)) as u32;
+    }
     // SAFETY: `base` is the identified local APIC, identity-mapped as device memory.
     unsafe { core::ptr::read_volatile(lapic_ptr(base, off)) }
 }
 
 fn lapic_write(base: u64, off: u32, value: u32) {
+    if X2.load(Ordering::Acquire) {
+        wrmsr(zelqa_sched::x2apic_msr(off), u64::from(value));
+        return;
+    }
     // SAFETY: same as `lapic_read`.
     unsafe { core::ptr::write_volatile(lapic_ptr(base, off), value) };
 }
@@ -123,19 +131,57 @@ pub fn mask_pics() {
     }
 }
 
-fn enable_xapic(wanted: u64) -> Result<u64, &'static str> {
+/// Turns this CPU's local APIC on, in the mode the firmware chose.
+fn enable_apic(wanted: u64) -> Result<u64, &'static str> {
     let mut msr = rdmsr(MSR_APIC_BASE);
-    // If firmware left x2APIC on, drop back to xAPIC so we can use the MMIO window.
+    // The other CPUs follow the first one into x2APIC, which is entered from the
+    // enabled xAPIC state.
+    if X2.load(Ordering::Acquire) && msr & APIC_BASE_X2 == 0 {
+        msr = zelqa_sched::apic_base(msr, msr);
+        wrmsr(MSR_APIC_BASE, msr);
+        msr |= APIC_BASE_X2;
+    }
     if msr & APIC_BASE_X2 != 0 {
-        msr &= !APIC_BASE_X2;
+        X2.store(true, Ordering::Release);
     }
     let addr = if wanted != 0 { wanted } else { msr & !0xFFF };
     if addr == 0 {
         return Err("local APIC address is zero");
     }
-    msr = (msr & 0xFFF) | (addr & !0xFFF) | APIC_BASE_ENABLE;
-    wrmsr(MSR_APIC_BASE, msr);
+    wrmsr(MSR_APIC_BASE, zelqa_sched::apic_base(msr, addr));
     Ok(addr)
+}
+
+/// Sends an interrupt command to the CPU with local APIC id `dest`, and waits until it
+/// has gone, where that can be seen.
+fn command(base: u64, dest: u32, low: u32) {
+    if X2.load(Ordering::Acquire) {
+        // SAFETY: a fence, so what the other CPU is told to look at is written first.
+        unsafe { core::arch::asm!("mfence", "lfence", options(nostack, preserves_flags)) };
+        wrmsr(
+            zelqa_sched::x2apic_msr(LAPIC_ICR_LO),
+            zelqa_sched::x2apic_command(dest, low),
+        );
+        return;
+    }
+    lapic_write(base, LAPIC_ICR_HI, (dest & 0xFF) << 24);
+    lapic_write(base, LAPIC_ICR_LO, low);
+    for _ in 0..100_000 {
+        if lapic_read(base, LAPIC_ICR_LO) & (1 << 12) == 0 {
+            break;
+        }
+        core::hint::spin_loop();
+    }
+}
+
+/// This CPU's id, which is the whole register in x2APIC mode.
+fn own_id(base: u64) -> u32 {
+    let id = lapic_read(base, LAPIC_ID);
+    if X2.load(Ordering::Acquire) {
+        id
+    } else {
+        id >> 24
+    }
 }
 
 fn hpet_read(base: u64, off: u32) -> u64 {
@@ -284,7 +330,7 @@ pub fn init<M: PhysMem>(acpi: &Acpi<'_, M>) -> Result<Setup, &'static str> {
             slot.store(gsi & 0xffff | u32::from(flags) << 16, Ordering::Release);
         }
     }
-    let base = enable_xapic(wanted)?;
+    let base = enable_apic(wanted)?;
     crate::paging::map_mmio(base, 0x1000)?;
     LAPIC_BASE.store(base, Ordering::Release);
     lapic_write(base, LAPIC_TPR, 0);
@@ -356,7 +402,7 @@ pub fn id() -> u64 {
     if base == 0 {
         return 0;
     }
-    u64::from(lapic_read(base, LAPIC_ID) >> 24)
+    u64::from(own_id(base))
 }
 
 /// Enables the local APIC and the 1 kHz one-shot timer on an application CPU.
@@ -365,7 +411,7 @@ pub fn init_ap(cpu: usize) -> Result<(), &'static str> {
     if base == 0 {
         return Err("local APIC is not initialised");
     }
-    let _ = enable_xapic(base)?;
+    let _ = enable_apic(base)?;
     lapic_write(base, LAPIC_TPR, 0);
     lapic_write(base, LAPIC_SVR, SVR_ENABLE | u32::from(VEC_SPURIOUS));
     let per_ms = PER_MS.load(Ordering::Acquire);
@@ -424,51 +470,25 @@ pub fn timer_resume_periodic() {
 /// Sends an INIT IPI to one CPU by its local APIC id.
 pub fn send_init(hw_id: u64) {
     let base = LAPIC_BASE.load(Ordering::Acquire);
-    if base == 0 {
-        return;
-    }
-    let dest = (hw_id as u32) & 0xFF;
-    lapic_write(base, LAPIC_ICR_HI, dest << 24);
-    lapic_write(base, LAPIC_ICR_LO, 0x0000_4500);
-    for _ in 0..100_000 {
-        if lapic_read(base, LAPIC_ICR_LO) & (1 << 12) == 0 {
-            break;
-        }
-        core::hint::spin_loop();
+    if base != 0 {
+        command(base, hw_id as u32, 0x0000_4500);
     }
 }
 
 /// Sends a startup IPI (SIPI) with a page vector to one CPU.
 pub fn send_startup(hw_id: u64, vector: u8) {
     let base = LAPIC_BASE.load(Ordering::Acquire);
-    if base == 0 {
-        return;
-    }
-    let dest = (hw_id as u32) & 0xFF;
-    lapic_write(base, LAPIC_ICR_HI, dest << 24);
-    lapic_write(base, LAPIC_ICR_LO, u32::from(vector) | 0x0000_4600);
-    for _ in 0..100_000 {
-        if lapic_read(base, LAPIC_ICR_LO) & (1 << 12) == 0 {
-            break;
-        }
-        core::hint::spin_loop();
+    if base != 0 {
+        command(base, hw_id as u32, u32::from(vector) | 0x0000_4600);
     }
 }
 
 /// Sends a fixed-delivery IPI to one CPU by its local APIC id.
 pub fn send_ipi(cpu: usize, vector: u8) {
     let base = LAPIC_BASE.load(Ordering::Acquire);
-    if base == 0 {
-        return;
-    }
-    let dest = (crate::smp::hw_id(cpu) as u32) & 0xFF;
-    lapic_write(base, LAPIC_ICR_HI, dest << 24);
-    lapic_write(base, LAPIC_ICR_LO, u32::from(vector) | (1 << 14));
-    for _ in 0..100_000 {
-        if lapic_read(base, LAPIC_ICR_LO) & (1 << 12) == 0 {
-            break;
-        }
-        core::hint::spin_loop();
+    if base != 0 {
+        let dest = crate::smp::hw_id(cpu) as u32;
+        command(base, dest, u32::from(vector) | (1 << 14));
     }
 }
 
@@ -480,7 +500,7 @@ pub fn send_self_nmi() {
         return;
     }
     // Bits 10:8 = 100b (NMI), bits 19:18 = 01b (self).
-    lapic_write(base, 0x300, (4 << 8) | (1 << 18));
+    command(base, 0, (4 << 8) | (1 << 18));
 }
 
 pub fn eoi() {
@@ -531,7 +551,7 @@ fn route(gsi: u32, signal: (bool, bool)) -> bool {
     if lapic == 0 {
         return false;
     }
-    let dest = lapic_read(lapic, LAPIC_ID) >> 24;
+    let dest = own_id(lapic);
     let reg = 0x10 + pin * 2;
     // Edge-triggered: QEMU raises the line again when the device reasserts
     // it after the driver acknowledges the ISR byte. This avoids a level
