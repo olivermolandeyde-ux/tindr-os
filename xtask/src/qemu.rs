@@ -170,7 +170,8 @@ fn key_event(key: &str, down: bool) -> String {
 
 /// `desktop-input`: once the empty desktop is up, moves the mouse to the
 /// editor's dock button, clicks it and types a few words. Then opens Settings from
-/// the search field and clicks the background row; the caller checks the new wallpaper.
+/// the search field and clicks the picture of another wallpaper; the caller checks that
+/// it is on the screen.
 /// With `tablet` the pointer is placed by absolute position, as a USB tablet reports it.
 fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Result<(), String> {
     let empty = Golden {
@@ -322,10 +323,10 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
         tap(&mut q, key)?;
         desktop.handle(event);
     }
-    let row = desktop
-        .settings_row_center(zelqa_desktop::settings::Row::Wallpaper)
-        .ok_or("Settings has no background row")?;
-    go(&mut q, row)?;
+    let picture = desktop
+        .wallpaper_thumb_center(crate::scenes::PICKED_WALLPAPER)
+        .ok_or("Settings shows no pictures")?;
+    go(&mut q, picture)?;
     button(&mut q, true)?;
     button(&mut q, false)
 }

@@ -1915,6 +1915,114 @@ fn a_small_settings_window_names_the_wallpaper() {
         assert!(settings::thumb_at(content, row.x + row.w - 30, row.y + row.h / 2, k).is_none());
     }
     assert!(settings::shows_pictures(Rect::new(0, 0, 462, 320), k));
+    // In a real small window, a click on the row steps to the next one.
+    let mut d = Desktop::new();
+    d.set_viewport(800, 600);
+    open_via_dock(&mut d, AppId::Settings);
+    assert!(d.wallpaper_thumb_center(0).is_none());
+    let (x, y) = d.settings_row_center(Row::Wallpaper).unwrap();
+    for step in 1..=2 {
+        assert!(d.handle_pointer(x, y));
+        assert_eq!(d.wallpaper(), step);
+    }
+}
+
+/// Settings drawn on a blank canvas of `w`x`h` with wallpaper `choice` chosen.
+fn settings_drawn(choice: usize, w: i32, h: i32) -> Vec<u32> {
+    let mut d = Desktop::new();
+    d.wallpaper = choice;
+    let mut px = vec![0u32; (w * h) as usize];
+    let mut c = Canvas::new(&mut px, w as u32, h as u32).unwrap();
+    let p = Theme::Dark.appearance().palette();
+    d.draw_settings(&mut c, Rect::new(0, 0, w, h), 1, p);
+    px
+}
+
+/// Whether anything differs between two pictures of width `w` inside `r`.
+fn differs(a: &[u32], b: &[u32], w: i32, r: Rect) -> bool {
+    (r.y..r.y + r.h).any(|y| {
+        let from = (y * w + r.x) as usize;
+        a[from..from + r.w as usize] != b[from..from + r.w as usize]
+    })
+}
+
+#[test]
+fn settings_names_and_rings_the_chosen_wallpaper() {
+    // Wide: the name under the row's name, and a ring around the chosen picture.
+    let (w, h) = (640, 460);
+    let content = Rect::new(0, 0, w, h);
+    let row = settings_row_rect(content, Row::Wallpaper as usize, 1);
+    let name = Rect::new(row.x + 48, row.y + row.h / 2 + 10, 120, 16);
+    let (first, later) = (settings_drawn(0, w, h), settings_drawn(9, w, h));
+    assert!(differs(&first, &later, w, name), "the name");
+    // Around a picture, outside its own two pixels of ring and picture.
+    let around = |choice: usize| {
+        let (x, y) = (0..w)
+            .step_by(4)
+            .flat_map(|x| (row.y..row.y + row.h).step_by(4).map(move |y| (x, y)))
+            .filter(|&(x, y)| settings::thumb_at(content, x, y, 1) == Some(choice))
+            .fold((i32::MAX, i32::MAX), |m, at| (m.0.min(at.0), m.1.min(at.1)));
+        Rect::new(x - 4, y - 4, 10, 10)
+    };
+    for choice in [0, 9] {
+        assert!(differs(&first, &later, w, around(choice)), "ring {choice}");
+    }
+    assert!(!differs(&first, &later, w, around(4)), "no ring elsewhere");
+    // Narrow: the name stands at the right end of an ordinary row.
+    let (w, h) = (300, 460);
+    let row = settings_row_rect(Rect::new(0, 0, w, h), Row::Wallpaper as usize, 1);
+    let end = Rect::new(row.x + row.w - 90, row.y + 4, 78, row.h - 8);
+    let drawn = settings_drawn(2, w, h);
+    assert!(differs(&settings_drawn(3, w, h), &drawn, w, end));
+    let blank = drawn[(row.y * w + w - 40 + 6 * w) as usize];
+    let ink = (end.y..end.y + end.h)
+        .flat_map(|y| (end.x..end.x + end.w).map(move |x| (y * w + x) as usize))
+        .filter(|&i| drawn[i] != blank)
+        .count();
+    assert!(ink > 20, "{ink}");
+}
+
+#[test]
+fn the_control_center_says_which_wallpaper_is_chosen() {
+    let mut d = Desktop::new();
+    d.wallpaper = 9;
+    d.toggle_control();
+    let chosen: Vec<String> = d
+        .a11y()
+        .into_iter()
+        .filter(|l| l.starts_with("control-wallpaper") && l.ends_with("chosen=true"))
+        .collect();
+    assert_eq!(chosen.len(), 1);
+    assert!(chosen[0].contains("name=\"Bjørk\""), "{chosen:?}");
+}
+
+#[test]
+fn the_chosen_wallpaper_is_the_one_drawn_also_after_a_change() {
+    let (w, h) = (640u32, 400u32);
+    for choice in [0, 9] {
+        let mut px = vec![0u32; (w * h) as usize];
+        let mut c = Canvas::new(&mut px, w, h).unwrap();
+        look::wallpaper(&mut c, choice);
+        assert!(px == look::wallpaper_pixels(choice, w, h), "{choice}");
+    }
+    // The kept parts of the picture are made again when the wallpaper changes.
+    let mut d = demo_desktop();
+    d.set_viewport(w as i32, h as i32);
+    let mut layers = layers::Layers::default();
+    let mut px = vec![0u32; (w * h) as usize];
+    let mut walls = Vec::new();
+    for choice in [0, 9, 0] {
+        d.wallpaper = choice;
+        let wall = look::wallpaper_pixels(choice, w, h);
+        let mut c = Canvas::new(&mut px, w, h).unwrap();
+        d.render_layers(&mut c, &wall, &mut layers, true);
+        let mut full = wall.clone();
+        let mut c = Canvas::new(&mut full, w, h).unwrap();
+        d.render_without_caret(&mut c);
+        assert!(px == full, "wallpaper {choice}");
+        walls.push(wall);
+    }
+    assert!(walls[0] != walls[1]);
 }
 
 /// The small pictures show the wallpapers they stand for, in the same order.

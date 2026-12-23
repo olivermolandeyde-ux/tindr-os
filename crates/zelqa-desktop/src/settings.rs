@@ -95,13 +95,13 @@ const _: () = assert!(look::WALLPAPERS.len() == 2 * THUMBS_PER_LINE);
 
 /// Whether the window is high and wide enough for two lines of pictures. If not, the
 /// background row is like the others and says the name of the picture.
-fn two_lines(content: Rect, k: i32) -> bool {
+pub(crate) fn shows_pictures(content: Rect, k: i32) -> bool {
     content.h >= ((ROWS.len() as i32 + 1) * 28 + CARD_GAP) * k && content.w >= PICTURES_W * k
 }
 
 /// Rows are a little lower when the window cannot be as tall as they would like.
 fn row_h(content: Rect, k: i32) -> i32 {
-    let slots = ROWS.len() as i32 + i32::from(two_lines(content, k));
+    let slots = ROWS.len() as i32 + i32::from(shows_pictures(content, k));
     ((content.h - CARD_GAP * k) / slots).clamp(28 * k, ROW_H * k)
 }
 
@@ -111,7 +111,7 @@ pub(crate) fn settings_row_rect(content: Rect, i: usize, k: i32) -> Rect {
     let row_h = row_h(content, k);
     // The background row has room for two lines of pictures.
     let wall = Row::Wallpaper as usize;
-    let two = two_lines(content, k);
+    let two = shows_pictures(content, k);
     let extra = if two && i > wall { row_h } else { 0 };
     let h = if two && i == wall { 2 * row_h } else { row_h };
     Rect::new(
@@ -132,7 +132,7 @@ fn thumb_rect(content: Rect, choice: usize, k: i32) -> Option<Rect> {
     let count = THUMBS_PER_LINE as i32;
     let all = (count * (w + gap) - gap + 14) * k;
     let top = row.y + (row.h - (2 * h + between) * k) / 2;
-    two_lines(content, k).then(|| {
+    shows_pictures(content, k).then(|| {
         let (column, line) = (choice % THUMBS_PER_LINE, choice / THUMBS_PER_LINE);
         Rect::new(
             row.x + row.w - all + column as i32 * (w + gap) * k,
@@ -145,11 +145,6 @@ fn thumb_rect(content: Rect, choice: usize, k: i32) -> Option<Rect> {
 
 /// Height the content area needs for every row.
 pub(crate) const LIST_H: i32 = (ROWS.len() as i32 + 1) * ROW_H + CARD_GAP;
-
-/// Whether the background row shows the pictures.
-pub(crate) fn shows_pictures(content: Rect, k: i32) -> bool {
-    two_lines(content, k)
-}
 
 /// The wallpaper whose picture is at (`x`, `y`).
 pub(crate) fn thumb_at(content: Rect, x: i32, y: i32, k: i32) -> Option<usize> {

@@ -135,6 +135,9 @@ pub fn window_drag(desktop: &zelqa_desktop::Desktop) -> Option<((i32, i32), (i32
     Some(((x - 200, y), (x - 330, y + 90)))
 }
 
+/// The wallpaper `desktop-input` picks: one in the second line, unlike the default.
+pub(crate) const PICKED_WALLPAPER: usize = 9;
+
 /// Moves the front window that way, and returns where it was let go.
 fn move_window(desktop: &mut zelqa_desktop::Desktop) -> Result<(i32, i32), String> {
     let (from, to) = window_drag(desktop).ok_or("the editor did not open")?;
@@ -772,8 +775,8 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             }
             pointed_at(&mut c, &desktop, (x, y));
         }
-        // Where `desktop-input` goes next: Settings opened from the dock and one
-        // click on the background row.
+        // Where `desktop-input` goes next: Settings and a click on the picture of
+        // another wallpaper.
         "desktop-wallpaper" => {
             let mut desktop = zelqa_desktop::Desktop::new();
             desktop.set_viewport(c.width(), c.height());
@@ -785,7 +788,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Settings);
             desktop.handle_pointer(x, y);
             let (x, y) = desktop
-                .settings_row_center(zelqa_desktop::settings::Row::Wallpaper)
+                .wallpaper_thumb_center(PICKED_WALLPAPER)
                 .ok_or("Settings did not open")?;
             desktop.handle_pointer(x, y);
             desktop.render(&mut c);
