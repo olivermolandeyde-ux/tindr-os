@@ -111,6 +111,11 @@ fn failed(rc: u64) -> bool {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
+    // An app runs confined. If it can start a program it is not, and it does not go on.
+    must(
+        zelqa_rt::spawn("varde.elf", 0, 0) == zelqa_rt::ERR_DENIED,
+        "not confined",
+    );
     // The parent invites this Task right after starting it.
     let mut display = host();
     for _ in 0..1_000_000u32 {

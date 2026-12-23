@@ -361,9 +361,6 @@ pub fn try_send_handle(gate: u64, data: &[u8], handle: u64) -> u64 {
     syscall(74, gate, data.as_ptr() as u64, data.len() as u64, handle)
 }
 
-/// The length of the message that tells a supervisor a Task has ended.
-pub const TASK_MESSAGE: usize = 32;
-
 /// Lets the child Task `task` send to `gate`.
 pub fn invite(task: u64, gate: u64) -> u64 {
     syscall(75, task, gate, 0, 0)
@@ -377,6 +374,13 @@ pub fn host() -> u64 {
 /// A copy of a Gate handle that can only send and be given away, for someone else.
 pub fn share(gate: u64) -> u64 {
     syscall(78, gate, 0, 0, 0)
+}
+
+/// Spawns a program confined to `folder`, or to no files at all when it is empty. It
+/// cannot start programs, look names up, reach the network or stop anyone but itself.
+/// `what` is the program's name, a NUL and the folder.
+pub fn spawn_confined(what: &str, supervisor: u64, arg0: u64) -> u64 {
+    syscall(79, what.as_ptr() as u64, what.len() as u64, supervisor, arg0)
 }
 
 /// Takes away the mapping [`mem_map`] made at `va`.

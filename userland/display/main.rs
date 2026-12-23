@@ -399,9 +399,11 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut minute = clock().map(|now| now / 60);
     // Whether the caret is in the shown half of its blinking.
     let mut lit = true;
+    // When the caret last changed: other alarms ring more often than it blinks.
+    let mut blinked = uptime_ns();
     let mut rang = false;
     let mut hosted = apps::Apps::default();
-    for (app, _) in apps::HOSTED {
+    for (app, _, _) in apps::HOSTED {
         desktop.host_app(app);
     }
     set_alarm(input, &desktop, false);
@@ -415,7 +417,10 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 desktop.set_wall_seconds(norwegian_time(now));
                 changed = true;
             }
-            lit = !lit;
+            if uptime_ns() - blinked >= BLINK_MS * 900_000 {
+                lit = !lit;
+                blinked = uptime_ns();
+            }
             rang = true;
         }
         match (n == LEN as u64).then(|| Input::decode(&event[..LEN])).flatten() {
@@ -462,6 +467,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             screen.render(&desktop);
             // Never hidden right after a key or a click.
             lit = true;
+            blinked = uptime_ns();
         }
         let light = shown_pointer.and_then(|(x, y)| desktop.hover(x, y));
         screen.show(shown_pointer, light, desktop.caret().filter(|_| lit), changed);

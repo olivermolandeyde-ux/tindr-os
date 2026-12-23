@@ -40,8 +40,9 @@ use zelqa_sched::{
     SYS_PENDING, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_RANDOM,
     SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SHARE, SYS_SOCK_BIND,
     SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND,
-    SYS_SPAWN, SYS_SPAWN_CMD, SYS_SYSTEM_SET, SYS_TIME, SYS_TRY_SEND, SYS_TTY_READ, SYS_USAGE,
-    TASK_EVENT_BYTES, TaskEvent, USAGE_BUSY_NS, USAGE_CPUS, USAGE_MEMORY, USAGE_MEMORY_TOTAL,
+    SYS_SPAWN, SYS_SPAWN_CMD, SYS_SPAWN_CONFINED, SYS_SYSTEM_SET, SYS_TIME, SYS_TRY_SEND,
+    SYS_TTY_READ, SYS_USAGE, TASK_EVENT_BYTES, TaskEvent, USAGE_BUSY_NS, USAGE_CPUS, USAGE_MEMORY,
+    USAGE_MEMORY_TOTAL,
 };
 
 const MAX_TASKS: usize = 32;
@@ -560,6 +561,8 @@ pub(crate) struct World {
     waiting: [Option<Wait>; zelqa_sched::MAX_WEAVES],
     score: Score,
     initrd: Option<zelqa_initrd::Archive<'static>>,
+    /// The folders confined Tasks have been given, each kept once.
+    folders: Vec<&'static str>,
     /// Address spaces of Tasks that ended; freed after the next Task activates.
     dead_spaces: Vec<(usize, Vec<(u64, u64)>)>,
 }
@@ -772,6 +775,7 @@ impl World {
                 },
             },
             initrd: None,
+            folders: Vec::new(),
             dead_spaces: Vec::new(),
         }
     }
@@ -3937,6 +3941,75 @@ fn sys_spawn(
     Outcome::Spawn(born(new_task, entry, sp, arg0, 0, 0, name), new_task as u64)
 }
 
+/// The most folders there can be rules for.
+const MAX_FOLDERS: usize = 64;
+
+/// The rights of a confined Task: nothing but what lies under `folder`, or nothing at all
+/// when it is empty.
+fn confinement(world: &mut World, folder: &str) -> Result<AppSandbox, u64> {
+    let mut rules = Vec::new();
+    if !folder.is_empty() {
+        // One folder straight under `/home`, and nothing that leads elsewhere.
+        let name = folder.strip_prefix("/home/").ok_or(ERR_DENIED)?;
+        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+            return Err(ERR_DENIED);
+        }
+        let kept = match world.folders.iter().find(|f| **f == folder) {
+            Some(kept) => *kept,
+            None => {
+                if world.folders.len() >= MAX_FOLDERS {
+                    return Err(ERR_NOMEM);
+                }
+                let kept: &'static str = String::from(folder).leak();
+                world.folders.push(kept);
+                kept
+            }
+        };
+        rules.push(kept);
+    }
+    Ok(AppSandbox {
+        file_read: rules.clone(),
+        file_write: rules,
+        udp: false,
+        tcp: false,
+        devices: Vec::new(),
+        registry: Vec::new(),
+        gates: Vec::new(),
+    })
+}
+
+/// [`sys_spawn`] of a Task that is confined before it has run at all. `what` names the
+/// program and the folder, with a NUL between them.
+fn sys_spawn_confined(
+    world: &mut World,
+    task: u32,
+    what_ptr: u64,
+    what_len: u64,
+    supervisor: u64,
+    arg0: u64,
+) -> Outcome {
+    let (raw, n) = match user_str(what_ptr, what_len) {
+        Ok(v) => v,
+        Err(rc) => return Outcome::Done(rc),
+    };
+    let Some(cut) = raw[..n].iter().position(|&b| b == 0) else {
+        return Outcome::Done(ERR_FAULT);
+    };
+    let Ok(folder) = core::str::from_utf8(&raw[cut + 1..n]) else {
+        return Outcome::Done(ERR_FAULT);
+    };
+    let sandbox = match confinement(world, folder) {
+        Ok(sandbox) => sandbox,
+        Err(rc) => return Outcome::Done(rc),
+    };
+    // The name is the first part of what was given.
+    let outcome = sys_spawn(world, task, what_ptr, cut as u64, supervisor, arg0);
+    if let Outcome::Spawn(_, child) = &outcome {
+        world.tasks[*child as usize].sandbox = Some(sandbox);
+    }
+    outcome
+}
+
 /// Entry from a syscall. May block the current Weave.
 #[allow(clippy::too_many_arguments)]
 pub fn syscall(weave: u32, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> Outcome {
@@ -3990,6 +4063,7 @@ fn dispatch(
             num,
             SYS_SPAWN
                 | SYS_SPAWN_CMD
+                | SYS_SPAWN_CONFINED
                 | SYS_APP_START
                 | SYS_APP_STOP
                 | SYS_APP_UNINSTALL
@@ -4011,6 +4085,7 @@ fn dispatch(
             num,
             SYS_SPAWN
                 | SYS_SPAWN_CMD
+                | SYS_SPAWN_CONFINED
                 | SYS_REG_REGISTER
                 | SYS_INITRD_LIST
                 | SYS_INITRD_READ
@@ -4067,6 +4142,7 @@ fn dispatch(
         SYS_INITRD_LIST => sys_initrd_list(world, a0, a1, a2),
         SYS_INITRD_READ => sys_initrd_read(world, a0, a1, a2, a3),
         SYS_SPAWN => return sys_spawn(world, task, a0, a1, a2, a3),
+        SYS_SPAWN_CONFINED => return sys_spawn_confined(world, task, a0, a1, a2, a3),
         SYS_DEV_LIST => sys_dev_list(world, a0, a1, a2),
         SYS_DEV_OPEN => sys_dev_open(world, task, a0, a1, a2),
         SYS_DEV_MMIO => sys_dev_mmio(world, task, a0, a1),

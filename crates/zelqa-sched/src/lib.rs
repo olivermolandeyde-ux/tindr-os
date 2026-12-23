@@ -166,6 +166,8 @@ pub const SYS_HOST: u64 = 76;
 pub const SYS_MEM_UNMAP: u64 = 77;
 /// A second handle to one of the caller's Gates that can only send, to give away.
 pub const SYS_SHARE: u64 = 78;
+/// Spawns a program that has no rights beyond one folder of its own.
+pub const SYS_SPAWN_CONFINED: u64 = 79;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -350,6 +352,7 @@ pub enum Syscall {
     Host,
     MemUnmap,
     Share,
+    SpawnConfined,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -433,6 +436,7 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_HOST => Some(Syscall::Host),
         SYS_MEM_UNMAP => Some(Syscall::MemUnmap),
         SYS_SHARE => Some(Syscall::Share),
+        SYS_SPAWN_CONFINED => Some(Syscall::SpawnConfined),
         _ => None,
     }
 }
@@ -791,6 +795,7 @@ mod tests {
         assert_eq!(classify(SYS_HOST), Some(Syscall::Host));
         assert_eq!(classify(SYS_MEM_UNMAP), Some(Syscall::MemUnmap));
         assert_eq!(classify(SYS_SHARE), Some(Syscall::Share));
+        assert_eq!(classify(SYS_SPAWN_CONFINED), Some(Syscall::SpawnConfined));
         assert_eq!(classify(SYS_NET_OPEN), Some(Syscall::NetOpen));
         assert_eq!(classify(SYS_NET_INFO), Some(Syscall::NetInfo));
         assert_eq!(classify(SYS_NET_RX), Some(Syscall::NetRx));

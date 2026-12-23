@@ -7,13 +7,14 @@ use alloc::vec::Vec;
 use zelqa_desktop::hosted::{AppEvent, AppPointer};
 use zelqa_desktop::{AppId, Desktop, Key};
 use zelqa_rt::{
-    TASK_MESSAGE, app_stop, bell, close, gate_create, invite, mem_create, mem_map, mem_unmap,
-    pending, recv_handle, say, spawn, try_send, try_send_handle,
+    app_stop, bell, close, gate_create, invite, mem_create, mem_map, mem_unmap,
+    pending, recv_handle, say, spawn_confined, try_send, try_send_handle,
 };
 use zelqa_window::{FromApp, Pointer, ToApp, key};
 
-/// The apps there are processes for, and their numbers in `varde.elf`.
-pub const HOSTED: [(AppId, u64); 1] = [(AppId::Calculator, 0)];
+/// The apps there are processes for: the number each has in `varde.elf`, and what it is
+/// started as, the program and the folder that is all it may touch (none here).
+pub const HOSTED: [(AppId, u64, &str); 1] = [(AppId::Calculator, 0, "varde.elf\0")];
 
 /// Where the pictures of the apps are mapped, one stretch for each: above the heap and
 /// below the end of what a Task can map (512 MB from the start).
@@ -27,6 +28,8 @@ struct Client {
     task: u64,
     /// What the app says comes here.
     from: u64,
+    /// Where the kernel says that the app has ended. The app cannot send here.
+    ended: u64,
     /// The app is told things here, once it has said hello.
     to: Option<u64>,
     /// Width and height of the picture that is mapped.
@@ -90,13 +93,16 @@ impl Client {
             }
             _ => self.queue.push_back((message, handle)),
         }
-        // One that never listens is not kept up with.
+        // One that never listens is not kept up with. Only what was done is forgotten:
+        // the size, with its memory, and the word that a picture was taken must arrive.
         while self.queue.len() > 64 {
-            if let Some((_, handle)) = self.queue.pop_front()
-                && handle != 0
-            {
-                let _ = close(handle);
-            }
+            let passing = |m: &(ToApp, u64)| {
+                matches!(m.0, ToApp::Pointer { .. } | ToApp::Key { .. })
+            };
+            let Some(at) = self.queue.iter().position(passing) else {
+                break;
+            };
+            self.queue.remove(at);
         }
     }
 
@@ -134,25 +140,30 @@ impl Apps {
     }
 
     fn start(&mut self, app: AppId, input: u64) -> bool {
-        let Some(&(_, number)) = HOSTED.iter().find(|h| h.0 == app) else {
+        let Some(&(_, number, what)) = HOSTED.iter().find(|h| h.0 == app) else {
             return false;
         };
         if self.clients.iter().flatten().count() >= MAX_CLIENTS {
             return false;
         }
-        let from = gate_create();
-        if failed(from) || bell(from, input) != 0 {
+        let (from, ended) = (gate_create(), gate_create());
+        if failed(from) || failed(ended) || bell(from, input) != 0 || bell(ended, input) != 0 {
+            let _ = (close(from), close(ended));
             return false;
         }
-        let task = spawn("varde.elf", from, number);
+        let task = spawn_confined(what, ended, number);
         if failed(task) || invite(task, from) != 0 {
-            let _ = close(from);
+            if !failed(task) {
+                let _ = app_stop(task);
+            }
+            let _ = (close(from), close(ended));
             return false;
         }
         let client = Client {
             app,
             task,
             from,
+            ended,
             to: None,
             picture: None,
             queue: VecDeque::new(),
@@ -180,7 +191,7 @@ impl Apps {
         if client.picture.is_some() {
             let _ = mem_unmap(stretch(slot));
         }
-        let _ = close(client.from);
+        let _ = (close(client.from), close(client.ended));
         self.clients[slot] = None;
     }
 
@@ -284,21 +295,21 @@ impl Apps {
                 let Some(client) = &mut self.clients[slot] else {
                     break;
                 };
-                if pending(client.from) == 0 {
-                    break;
-                }
                 let app = client.app;
-                let mut message = [0u8; 32];
-                let mut handle = 0;
-                let n = recv_handle(client.from, &mut message, &mut handle);
-                if failed(n) {
-                    break;
-                }
-                if n as usize == TASK_MESSAGE {
+                if pending(client.ended) > 0 {
                     say("display: an app ended\n");
                     self.forget(app);
                     desktop.app_ended(app);
                     changed = true;
+                    break;
+                }
+                if pending(client.from) == 0 {
+                    break;
+                }
+                let mut message = [0u8; 32];
+                let mut handle = 0;
+                let n = recv_handle(client.from, &mut message, &mut handle);
+                if failed(n) {
                     break;
                 }
                 match FromApp::decode(&message[..n as usize]) {
@@ -307,7 +318,10 @@ impl Apps {
                         desktop.set_app_size(app, width.into(), height.into());
                         continue;
                     }
-                    Some(FromApp::Frame) => {
+                    // Not before the last one was taken: a flood costs nothing.
+                    Some(FromApp::Frame)
+                        if !client.queue.iter().any(|q| q.0 == ToApp::Shown) =>
+                    {
                         if let Some((w, h)) = client.picture {
                             // SAFETY: this Task made the memory for `w` by `h` pixels
                             // and has it mapped here. The app has finished writing and
