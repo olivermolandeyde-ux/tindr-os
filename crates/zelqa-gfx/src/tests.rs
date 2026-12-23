@@ -300,6 +300,9 @@ fn shapes_outside_the_canvas_are_ignored() {
         canvas.fill_round_rect(r, 3, c, 90);
         canvas.vertical_gradient(r, c, c);
         canvas.soft_blur(r, 10, 2);
+        if r.w > 0 && r.h > 0 {
+            canvas.put(r, &vec![9; (r.w * r.h) as usize]);
+        }
         assert!(px.iter().all(|&p| p == 7), "{r:?}");
     }
 }

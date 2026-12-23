@@ -22,7 +22,9 @@ use zelqa_experience::permissions::AccessReport;
 use zelqa_experience::permissions::installed_packages;
 use zelqa_experience::session::{NoteRevision, Session, SessionError, SessionUi, WorkspaceState};
 use zelqa_experience::timetravel::{Revision, Timeline};
-use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, scale_for, system_fonts};
+use zelqa_gfx::{
+    Canvas, FP, Family, Rect, Style as FontStyle, TextFace, Typeface, scale_for, system_fonts,
+};
 pub use zelqa_ui::Key;
 use zelqa_ui::Theme;
 
@@ -433,6 +435,7 @@ pub struct Desktop {
     clipboard: zelqa_experience::clipboard::Clipboard,
     pub clipboard_open: bool,
     clipboard_selected: usize,
+    clipboard_focus: usize,
     saved_session: Option<String>,
     pub session_open: bool,
     session_focus: usize,
@@ -555,6 +558,7 @@ impl Desktop {
             clipboard: zelqa_experience::clipboard::Clipboard::new(),
             clipboard_open: false,
             clipboard_selected: 0,
+            clipboard_focus: 0,
             saved_session: None,
             session_open: false,
             session_focus: 0,
@@ -1023,6 +1027,7 @@ impl Desktop {
             workspaces.push(WorkspaceState {
                 open_apps,
                 active_app,
+                tiling: matches!(ws.layout, LayoutMode::Tiling),
             });
         }
         let current = &workspaces[self.current];
@@ -1079,6 +1084,9 @@ impl Desktop {
             .collect();
         for (index, ws) in session.workspaces.iter().enumerate() {
             d.current = index;
+            if ws.tiling {
+                d.workspace_mut().layout = LayoutMode::Tiling;
+            }
             for app_index in &ws.open_apps {
                 if usize::from(*app_index) >= AppId::ALL.len() {
                     return None;
@@ -1148,10 +1156,18 @@ impl Desktop {
         let Some(restored) = Desktop::from_session(&session) else {
             return false;
         };
-        let saved = self.saved_session.clone();
-        *self = restored;
-        self.saved_session = saved;
-        self.session_open = false;
+        // The screen, the clock and what is not part of a session stay as they are.
+        let before = core::mem::replace(self, restored);
+        self.viewport_w = before.viewport_w;
+        self.viewport_h = before.viewport_h;
+        self.wall_time = before.wall_time;
+        self.saved_session = before.saved_session;
+        self.backup_manifest_text = before.backup_manifest_text;
+        self.backup_contents = before.backup_contents;
+        self.backup_status = before.backup_status;
+        self.backup_skip = before.backup_skip;
+        self.system_stats = before.system_stats;
+        self.input_events = before.input_events;
         true
     }
 
@@ -1184,9 +1200,27 @@ impl Desktop {
         self.close_overlays();
         self.clipboard_open = open;
         self.clipboard_selected = 0;
+        self.clipboard_focus = 0;
     }
 
     /// Text the active app would copy into the shared clipboard.
+    /// The clipboard page's buttons: paste, copy and empty.
+    pub(crate) fn clipboard_act(&mut self, button: usize) {
+        match button {
+            0 => {
+                let _ = self.paste_clipboard_selected();
+            }
+            1 => {
+                let _ = self.copy_active_to_clipboard();
+            }
+            _ => {
+                self.clipboard.clear_unpinned();
+                let last = self.clipboard.len().saturating_sub(1);
+                self.clipboard_selected = self.clipboard_selected.min(last);
+            }
+        }
+    }
+
     fn copy_source_text(&self) -> Option<String> {
         let id = self.workspace().active?;
         let app = self.workspace().windows.iter().find(|w| w.id == id)?.app;
@@ -2328,9 +2362,9 @@ impl Desktop {
                         let _ = self.clipboard.toggle_pin(index);
                     }
                 }
-                Key::Enter => {
-                    let _ = self.paste_clipboard_selected();
-                }
+                Key::Left => self.clipboard_focus = (self.clipboard_focus + 2) % 3,
+                Key::Right => self.clipboard_focus = (self.clipboard_focus + 1) % 3,
+                Key::Enter => self.clipboard_act(self.clipboard_focus),
                 _ => {}
             }
             return true;
@@ -2388,11 +2422,13 @@ impl Desktop {
                     self.search_query.pop();
                     self.search_selected = 0;
                 }
-                Key::Char(c) if !c.is_control() && self.search_query.len() < 48 => {
+                Key::Char(c) if !c.is_control() && self.search_query.chars().count() < 48 => {
                     self.search_query.push(c);
                     self.search_selected = 0;
                 }
-                Key::Space if !self.search_query.is_empty() && self.search_query.len() < 48 => {
+                Key::Space
+                    if !self.search_query.is_empty() && self.search_query.chars().count() < 48 =>
+                {
                     self.search_query.push(' ');
                 }
                 _ => {}
@@ -2952,7 +2988,6 @@ impl Desktop {
         }
         // What has the keyboard now, after a thin divider.
         let divider = Rect::new(plus.x + plus.w + 8 * k, 12 * k, k, panel_h - 24 * k);
-        c.fill_round_rect(divider, 0, p.glass_edge, 60);
         let front = self.workspace();
         let name = front
             .active
@@ -2962,6 +2997,7 @@ impl Desktop {
         let at = divider.x + 14 * k;
         // The clock keeps its place; the name gives way.
         if at + text_w(name, small) < clock::clock_areas(w, h)[0].x {
+            c.fill_round_rect(divider, 0, p.glass_edge, 60);
             draw_text(c, name, at, (panel_h + 10 * k) / 2, small, p.text);
         }
         self.draw_bar_buttons(c, k, p);
@@ -2970,9 +3006,24 @@ impl Desktop {
         let area = desktop_area(w, h, k);
         let ws = self.workspace();
         let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
-        for (idx, win) in visible.iter().enumerate() {
-            let rect = window_rect(win, idx, visible.len(), area, k, ws.layout);
-            self.draw_window(c, win, rect, ws.active == Some(win.id), k, p);
+        // A window's glass shows the wallpaper, not the windows under it: their buttons and
+        // text would only be smudges behind its own.
+        let places: Vec<Rect> = visible
+            .iter()
+            .enumerate()
+            .map(|(idx, win)| window_rect(win, idx, visible.len(), area, k, ws.layout))
+            .collect();
+        let clear: Vec<Option<Vec<u32>>> = places
+            .iter()
+            .enumerate()
+            .map(|(i, &r)| {
+                let covers = places[..i].iter().any(|&o| overlap(o, r));
+                covers.then(|| look::pixels_in(c, r))
+            })
+            .collect();
+        for ((win, &rect), clear) in visible.iter().zip(&places).zip(&clear) {
+            let focused = ws.active == Some(win.id);
+            self.draw_window(c, win, (rect, clear.as_deref()), focused, k, p);
         }
         // Dock: a glass shelf of chrome buttons.
         let shelf = dock_rect(w, h, k);
@@ -3015,7 +3066,7 @@ impl Desktop {
         &self,
         c: &mut Canvas<'_>,
         win: &Window,
-        r: Rect,
+        (r, clear): (Rect, Option<&[u32]>),
         focused: bool,
         k: i32,
         p: &Palette,
@@ -3027,7 +3078,7 @@ impl Desktop {
             (16 * k, 24 * k, 130)
         };
         look::shadow(c, p, r, round, (drop, blur), alpha);
-        look::glass(c, p, r, round, k);
+        look::glass_over(c, p, r, round, clear, k);
         let bar_h = TITLE_H * k;
         look::well(
             c,
@@ -3056,6 +3107,36 @@ impl Desktop {
         self.draw_app(c, win.app, window_content(r, k), k, p);
     }
 
+    /// Text in letters of equal width, broken where the window ends, with the caret after
+    /// the last of it. When there is more than fits, the end is what shows. `ink` gives the
+    /// colour of the text that starts at a byte.
+    fn draw_code(
+        &self,
+        c: &mut Canvas<'_>,
+        (r, k): (Rect, i32),
+        text: &str,
+        ink: impl Fn(usize) -> Color,
+        p: &Palette,
+    ) {
+        let mut face = style(ts::BODY - 1, ts::WEIGHT_REGULAR, k);
+        face.tracking = 0;
+        let mono = TextFace::new(Family::Mono, false).stack();
+        let letter = (mono.advance('m', &face)).max(1);
+        let columns = ((r.w * FP / letter) as usize).max(1);
+        let line = 21 * k;
+        let room = ((r.h - 4 * k) / line).max(1) as usize;
+        let lines = wrapped(text, columns);
+        let first = lines.len().saturating_sub(room);
+        for (i, &(from, to)) in lines[first..].iter().enumerate() {
+            let y = r.y + 16 * k + i as i32 * line;
+            c.text_with(&mono, &text[from..to], r.x * FP, y * FP, &face, ink(from));
+        }
+        let &(from, to) = lines.last().unwrap_or(&(0, 0));
+        let y = r.y + 16 * k + (lines.len() - first - 1) as i32 * line;
+        let x = r.x + text[from..to].chars().count() as i32 * letter / FP;
+        c.fill_rect(Rect::new(x + k, y - 13 * k, 2 * k, 17 * k), p.accent);
+    }
+
     fn draw_app(&self, c: &mut Canvas<'_>, app: AppId, r: Rect, k: i32, p: &Palette) {
         if r.w <= 0 || r.h <= 0 {
             return;
@@ -3063,7 +3144,6 @@ impl Desktop {
         let body = style(ts::BODY, ts::WEIGHT_REGULAR, k);
         let caption = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
         let bold = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
-        let line = line_h(ts::BODY, k);
         match app {
             AppId::Files => {
                 let columns = files_columns(r, k);
@@ -3108,34 +3188,28 @@ impl Desktop {
                 }
             }
             AppId::Terminal => {
-                let rows = (r.h / line).max(1) as usize;
-                let start = self.term_lines.len().saturating_sub(rows.saturating_sub(1));
-                let mut y = r.y + 16 * k;
-                for line_text in &self.term_lines[start..] {
-                    draw_text(c, line_text, r.x, y, body, p.text);
-                    y += line;
+                let mut text = self.term_lines.join("\n");
+                if !text.is_empty() {
+                    text.push('\n');
                 }
-                draw_text(
+                let typed = text.len();
+                text.push_str("zelqa> ");
+                text.push_str(&self.term_input);
+                self.draw_code(
                     c,
-                    &format!("zelqa> {}", self.term_input),
-                    r.x,
-                    y,
-                    body,
-                    p.accent,
+                    (r, k),
+                    &text,
+                    |at| if at >= typed { p.accent } else { p.text },
+                    p,
                 );
             }
             AppId::Editor => {
-                let mut y = r.y + 18 * k;
-                for raw in self.editor_text.split('\n') {
-                    let shown: String = raw.chars().take(48).collect();
-                    draw_text(c, &shown, r.x, y, body, p.text);
-                    y += line;
-                    if y > r.y + r.h - 4 * k {
-                        break;
-                    }
-                }
+                self.draw_code(c, (r, k), &self.editor_text, |_| p.text, p);
                 if self.editor_text.is_empty() {
-                    draw_text(c, "Skriv noe…", r.x, r.y + 18 * k, body, p.text_muted);
+                    let face = style(ts::BODY - 1, ts::WEIGHT_REGULAR, k);
+                    let at = ((r.x + 12 * k) * FP, (r.y + 16 * k) * FP);
+                    let mono = TextFace::new(Family::Mono, false).stack();
+                    c.text_with(&mono, "Skriv noe…", at.0, at.1, &face, p.text_muted);
                 }
             }
             AppId::Images => {
@@ -3310,6 +3384,49 @@ fn window_content(r: Rect, k: i32) -> Rect {
     )
 }
 
+/// Where the lines of `text` start and end when none is longer than `columns` letters.
+/// There is always at least one, also for an empty text.
+fn wrapped(text: &str, columns: usize) -> Vec<(usize, usize)> {
+    let mut lines = Vec::new();
+    let mut from = 0;
+    let mut count = 0;
+    for (at, ch) in text.char_indices() {
+        if ch == '\n' {
+            lines.push((from, at));
+            from = at + 1;
+            count = 0;
+            continue;
+        }
+        if count == columns {
+            lines.push((from, at));
+            from = at;
+            count = 0;
+        }
+        count += 1;
+    }
+    lines.push((from, text.len()));
+    lines
+}
+
+fn overlap(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
+/// `text`, or as much of it as fits in `width` pixels with "…" after it.
+fn fit(text: &str, face: FontStyle, width: i32) -> String {
+    if text_w(text, face) <= width {
+        return String::from(text);
+    }
+    let mut kept = String::from(text);
+    while kept.pop().is_some() {
+        let short = format!("{}…", kept.trim_end());
+        if text_w(&short, face) <= width {
+            return short;
+        }
+    }
+    String::new()
+}
+
 fn inside(r: Rect, x: i32, y: i32) -> bool {
     x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
 }
@@ -3430,9 +3547,10 @@ fn window_rect(
             // At least what the app needs, as far as the screen allows.
             let needs = (win.app.content_height() + TITLE_H + 20) * k;
             let h = (area.h * 72 / 100).max(needs).min(area.h);
-            // Far enough apart to see each title and grab each window.
-            let x = area.x + 8 * k + idx as i32 * 46 * k;
-            let y = area.y + 8 * k + idx as i32 * (TITLE_H + 2) * k;
+            // From a little left of the middle, and far enough apart to see each title
+            // and grab each window.
+            let x = area.x + ((area.w - w) / 2 - 30 * k).max(8 * k) + idx as i32 * 46 * k;
+            let y = area.y + ((area.h - h) / 3).max(8 * k) + idx as i32 * (TITLE_H + 2) * k;
             Rect::new(x.min(area.x + area.w - w), y.min(area.y + area.h - h), w, h)
         }
     }
@@ -3489,11 +3607,6 @@ fn style(size: u32, weight: u32, k: i32) -> FontStyle {
 
 fn text_w(text: &str, style: FontStyle) -> i32 {
     (system_fonts().measure(text, &style) / FP).max(0)
-}
-
-fn line_h(size: u32, k: i32) -> i32 {
-    let s = (size as i32) * k;
-    ((s * ts::LINE_HEIGHT as i32) / 1000).max(k)
 }
 
 fn draw_text(

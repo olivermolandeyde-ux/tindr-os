@@ -67,10 +67,10 @@ ul { color: #39424b; margin: 0px 28px 0px 48px }
 </article>
 </body>"#,
         css: r#"body { background: #ebe9e4; color: #22272d }
-.card { background: #ffffff; padding: 26px 30px; margin: 18px 22px 24px 22px }
+.card { background: #ffffff; padding: 26px 30px; margin: 18px 22px 24px 22px; font-family: serif }
 h2 { color: #14181d; margin: 0px 0px 2px 0px }
 h3 { color: #14181d }
-.byline { color: #6b747d; font-size: 12px; margin-bottom: 14px }
+.byline { color: #6b747d; font-size: 12px; margin-bottom: 14px; font-family: sans-serif }
 blockquote { background: #f1f0ec; padding: 12px 16px; color: #39424b; margin: 14px 0px }
 a { color: #3a5870 }
 .back { margin-top: 14px; font-size: 12px }

@@ -5,18 +5,46 @@
 use super::*;
 
 const WIDTH: i32 = 600;
-const TOP: i32 = 120;
 const FIELD_H: i32 = 58;
 const ROW_H: i32 = 46;
 const PAD: i32 = 8;
 /// Height of the row of apps under an empty field.
 const APPS_H: i32 = 92;
 
+/// A panel that has no window of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Panel {
+    Clipboard,
+    TimeTravel,
+    Control,
+}
+
+const PANELS: [Panel; 3] = [Panel::Clipboard, Panel::TimeTravel, Panel::Control];
+
+impl Panel {
+    fn name(self) -> &'static str {
+        match self {
+            Panel::Clipboard => "Utklipp",
+            Panel::TimeTravel => "Tidsreise",
+            Panel::Control => "Kontrollsenter",
+        }
+    }
+
+    fn icon(self) -> LineIcon {
+        match self {
+            Panel::Clipboard => LineIcon::Clipboard,
+            Panel::TimeTravel => LineIcon::Clock,
+            Panel::Control => LineIcon::Sliders,
+        }
+    }
+}
+
 /// One thing the search field can offer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Found {
     Answer(String),
     App(AppId),
+    Panel(Panel),
     Setting(Row),
     File(String),
 }
@@ -113,6 +141,12 @@ impl Sum<'_> {
         }
     }
 
+    /// Whether exactly three digits follow the space at this place.
+    fn thousand(&self) -> bool {
+        let rest = &self.text[self.at + 1..];
+        rest.iter().take_while(|b| b.is_ascii_digit()).count() == 3
+    }
+
     fn number(&mut self) -> Option<Ratio> {
         let (mut value, mut den, mut digits, mut comma) = (0i128, 1i128, 0, false);
         while let Some(&b) = self.text.get(self.at) {
@@ -125,6 +159,8 @@ impl Sum<'_> {
                     }
                 }
                 b',' | b'.' if !comma => comma = true,
+                // 1 000 is one number.
+                b' ' if !comma && digits > 0 && self.thousand() => {}
                 _ => break,
             }
             self.at += 1;
@@ -150,9 +186,12 @@ pub(crate) fn answer(text: &str) -> Option<String> {
         .replace('÷', "/")
         .replace(['−', '–'], "-");
     let text = text.trim().trim_end_matches('=');
-    // 2026-12-23 is a date, not a sum.
-    let mut parts = text.split('-').map(str::len);
-    if (parts.next(), parts.next(), parts.next(), parts.next()) == (Some(4), Some(2), Some(2), None)
+    // 2026-12-23 is a date, not a sum; 1000-20-30 is one.
+    let parts: Vec<&str> = text.split('-').collect();
+    if let [year, month, day] = parts[..]
+        && (year.len(), month.len(), day.len()) == (4, 2, 2)
+        && month.parse().is_ok_and(|m: u8| (1..=12).contains(&m))
+        && day.parse().is_ok_and(|d: u8| (1..=31).contains(&d))
     {
         return None;
     }
@@ -168,12 +207,23 @@ pub(crate) fn answer(text: &str) -> Option<String> {
     (done && has_op).then(|| value.text())
 }
 
-pub(crate) fn search_panel_rect(w: i32, k: i32, below: i32) -> Rect {
-    let pw = (WIDTH * k).min(w - 32 * k);
-    Rect::new((w - pw) / 2, TOP * k, pw, FIELD_H * k + below)
+/// Where the field is from the top: a good fifth down, a little above the middle.
+fn top(h: i32, k: i32) -> i32 {
+    (h * 21 / 100).max(panel_h(k) + 20 * k)
 }
 
-pub(crate) fn search_item_rect(w: i32, k: i32, index: usize) -> Rect {
+/// How many rows there is room for between the field and the dock.
+fn search_room(w: i32, h: i32, k: i32) -> usize {
+    let bottom = dock_rect(w, h, k).y - 12 * k;
+    ((bottom - top(h, k) - (FIELD_H + 2 * PAD) * k) / (ROW_H * k)).max(1) as usize
+}
+
+pub(crate) fn search_panel_rect((w, h): (i32, i32), k: i32, below: i32) -> Rect {
+    let pw = (WIDTH * k).min(w - 32 * k);
+    Rect::new((w - pw) / 2, top(h, k), pw, FIELD_H * k + below)
+}
+
+pub(crate) fn search_item_rect(w: (i32, i32), k: i32, index: usize) -> Rect {
     let panel = search_panel_rect(w, k, 0);
     Rect::new(
         panel.x + PAD * k,
@@ -183,7 +233,7 @@ pub(crate) fn search_item_rect(w: i32, k: i32, index: usize) -> Rect {
     )
 }
 
-fn suggestion_rect(w: i32, k: i32, index: usize) -> Rect {
+fn suggestion_rect(w: (i32, i32), k: i32, index: usize) -> Rect {
     let panel = search_panel_rect(w, k, 0);
     let cell = (panel.w - 2 * PAD * k) / AppId::ALL.len() as i32;
     Rect::new(
@@ -215,21 +265,31 @@ impl Desktop {
                     .map(Found::App),
             );
             out.extend(
+                PANELS
+                    .into_iter()
+                    .filter(|p| hit(p.name()))
+                    .map(Found::Panel),
+            );
+            out.extend(
                 ROWS.into_iter()
                     .filter(|r| hit(r.name()))
                     .map(Found::Setting),
             );
         }
-        // Other words for the same settings, from their first letters.
-        let also = ROWS.into_iter().filter(|r| {
-            !r.name().to_lowercase().contains(&query)
-                && r.also().split(' ').any(|word| word.starts_with(&query))
-        });
-        out.extend(also.map(Found::Setting));
         let mut files = Vec::new();
         let _ = self.search_index.query(&query, SEARCH_MAX, &mut files);
         out.extend(files.iter().map(|f| Found::File(String::from(f.path))));
-        out.truncate(SEARCH_MAX);
+        // Other words for the same settings come last, and only once enough is typed to
+        // mean one of them.
+        if query.chars().count() >= 3 {
+            let also = ROWS.into_iter().filter(|r| {
+                !r.name().to_lowercase().contains(&query)
+                    && r.also().split(' ').any(|word| word.starts_with(&query))
+            });
+            out.extend(also.map(Found::Setting));
+        }
+        let room = search_room(self.viewport_w, self.viewport_h, self.k());
+        out.truncate(SEARCH_MAX.min(room));
         out
     }
 
@@ -245,13 +305,13 @@ impl Desktop {
 
     pub fn search_item_center(&self, index: usize) -> Option<(i32, i32)> {
         (index < self.finder_results().len())
-            .then(|| center(search_item_rect(self.viewport_w, self.k(), index)))
+            .then(|| center(search_item_rect(self.viewport(), self.k(), index)))
     }
 
     /// App `index` in the row under an empty field.
     pub fn search_app_center(&self, index: usize) -> Option<(i32, i32)> {
         (self.search_open && self.search_query.trim().is_empty() && index < AppId::ALL.len())
-            .then(|| center(suggestion_rect(self.viewport_w, self.k(), index)))
+            .then(|| center(suggestion_rect(self.viewport(), self.k(), index)))
     }
 
     /// Moves along the row of apps under an empty field. False when it is not shown.
@@ -287,6 +347,11 @@ impl Desktop {
                 self.close_overlays();
                 self.open_app(app);
             }
+            Some(Found::Panel(panel)) => match panel {
+                Panel::Clipboard => self.toggle_clipboard(),
+                Panel::TimeTravel => self.toggle_timetravel(),
+                Panel::Control => self.toggle_control(),
+            },
             Some(Found::Setting(row)) => {
                 self.close_overlays();
                 self.open_app(AppId::Settings);
@@ -305,7 +370,7 @@ impl Desktop {
 
     /// A click while the search field is open.
     pub(crate) fn finder_pointer(&mut self, x: i32, y: i32) {
-        let (w, k) = (self.viewport_w, self.k());
+        let (w, k) = (self.viewport(), self.k());
         if self.search_query.trim().is_empty() {
             let hit = (0..AppId::ALL.len()).find(|&i| inside(suggestion_rect(w, k, i), x, y));
             if let Some(i) = hit {
@@ -344,6 +409,9 @@ impl Desktop {
             out.push(match item {
                 Found::Answer(text) => format!("search-answer index={i} text=\"{text}\""),
                 Found::App(app) => format!("search-app index={i} name=\"{}\"", app.title()),
+                Found::Panel(panel) => {
+                    format!("search-panel index={i} name=\"{}\"", panel.name())
+                }
                 Found::Setting(row) => {
                     format!("search-setting index={i} name=\"{}\"", row.name())
                 }
@@ -362,9 +430,9 @@ impl Desktop {
         if !self.search_open {
             return;
         }
-        let w = c.width();
+        let w = (c.width(), c.height());
         let panel = search_panel_rect(w, k, self.finder_below(k));
-        let under = Rect::new(0, panel_h(k), w, c.height() - panel_h(k));
+        let under = Rect::new(0, panel_h(k), w.0, w.1 - panel_h(k));
         look::dim(c, p, under);
         look::overlay(c, p, panel, k);
         let field = Rect::new(panel.x, panel.y, panel.w, FIELD_H * k);
@@ -378,7 +446,7 @@ impl Desktop {
         // The end of a long text is what matters while it is typed.
         let room = field.x + field.w - 20 * k - tx;
         let mut shown = self.search_query.as_str();
-        while text_w(shown, big) > room {
+        while !shown.is_empty() && text_w(shown, big) > room {
             let mut rest = shown.chars();
             rest.next();
             shown = rest.as_str();
@@ -413,7 +481,10 @@ impl Desktop {
         let found = self.finder_results();
         if found.is_empty() {
             let row = search_item_rect(w, k, 0);
-            let words = if looks_like_a_sum(self.search_query.trim()) {
+            let typed = self.search_query.trim();
+            let words = if typed.ends_with(['+', '-', '*', '/', '(', '×', '÷', ',']) {
+                "Skriv resten av regnestykket"
+            } else if looks_like_a_sum(typed) {
                 "Dette kan ikke regnes ut"
             } else {
                 "Ingen treff"
@@ -437,7 +508,11 @@ impl Desktop {
                 }
                 Found::App(app) => {
                     draw_app_face(c, p, *app, face, k);
-                    (String::from(app.title()), "App")
+                    (String::from(app.title()), "")
+                }
+                Found::Panel(panel) => {
+                    metal(c, panel.icon());
+                    (String::from(panel.name()), "")
                 }
                 Found::Setting(setting) => {
                     metal(c, setting.icon());

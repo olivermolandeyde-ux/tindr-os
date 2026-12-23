@@ -246,7 +246,7 @@ impl Desktop {
                 } else {
                     LineIcon::Clipboard
                 },
-                name: entry.text.replace('\n', " ").chars().take(44).collect(),
+                name: entry.text.replace('\n', " "),
                 detail: String::from(if entry.pinned { "Festet" } else { "" }),
                 chosen: i == self.clipboard_selected.min(last),
                 skipped: false,
@@ -258,9 +258,13 @@ impl Desktop {
                 rows: rows.collect(),
                 empty: "Det du kopierer, havner her",
                 buttons: vec![
-                    ("Lim inn", !entries.is_empty(), false),
-                    ("Kopier", self.copy_source_text().is_some(), false),
-                    ("Tøm", loose, false),
+                    ("Lim inn", !entries.is_empty(), self.clipboard_focus == 0),
+                    (
+                        "Kopier",
+                        self.copy_source_text().is_some(),
+                        self.clipboard_focus == 1,
+                    ),
+                    ("Tøm", loose, self.clipboard_focus == 2),
                 ],
             });
         }
@@ -438,17 +442,7 @@ impl Desktop {
                 self.history_focus = slot;
                 self.activate_history_focus();
             }
-            (Some(Part::Button(0)), Kind::Clipboard) => {
-                let _ = self.paste_clipboard_selected();
-            }
-            (Some(Part::Button(1)), Kind::Clipboard) => {
-                let _ = self.copy_active_to_clipboard();
-            }
-            (Some(Part::Button(_)), Kind::Clipboard) => {
-                self.clipboard.clear_unpinned();
-                let last = self.clipboard.len().saturating_sub(1);
-                self.clipboard_selected = self.clipboard_selected.min(last);
-            }
+            (Some(Part::Button(slot)), Kind::Clipboard) => self.clipboard_act(slot),
             _ => {}
         }
         true
@@ -532,9 +526,21 @@ impl Desktop {
             let ink = look::metal(c, p, face, 8 * k, false, k);
             line_icons::draw(c, line.icon, face, 17 * k, ink);
             let ink = if line.skipped { p.text_muted } else { p.text };
-            draw_text(c, &line.name, r.x + 52 * k, r.y + 27 * k, body, ink);
-            let x = r.x + r.w - 14 * k - text_w(&line.detail, small);
-            draw_text(c, &line.detail, x, r.y + 26 * k, small, p.text_muted);
+            // The name has the row; what is said about it gets at most the other half.
+            let left = r.x + 52 * k;
+            let right = r.x + r.w - 14 * k;
+            let half = (right - left) / 2;
+            let name_w = text_w(&line.name, body);
+            let detail = fit(
+                &line.detail,
+                small,
+                half.max(right - left - name_w - 16 * k),
+            );
+            let x = right - text_w(&detail, small);
+            draw_text(c, &detail, x, r.y + 26 * k, small, p.text_muted);
+            let gap = if detail.is_empty() { 0 } else { 16 * k };
+            let name = fit(&line.name, body, x - gap - left);
+            draw_text(c, &name, left, r.y + 27 * k, body, ink);
         }
         if shown.len() < page.rows.len() {
             // Where in the list this is.

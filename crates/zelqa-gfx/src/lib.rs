@@ -25,7 +25,7 @@ pub use hidpi::Scale;
 mod hidpi_tests;
 pub use vector::{blur_scratch_len, shadow_scratch_len};
 pub use zelqa_design::Color;
-pub use zelqa_font::{FP, FontStack, Style, Typeface, system_fonts};
+pub use zelqa_font::{FP, Family, FontStack, Style, TextFace, Typeface, system_fonts};
 
 /// Framebuffer pixel layouts (32 bits per pixel).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,6 +225,24 @@ impl<'a> Canvas<'a> {
     pub fn copy_from(&mut self, pixels: &[u32]) {
         if pixels.len() == self.px.len() {
             self.px.copy_from_slice(pixels);
+        }
+    }
+
+    /// Replaces the pixels of `r` with `pixels`, row by row; what is outside the canvas is
+    /// left out, and nothing happens when the length is wrong.
+    pub fn put(&mut self, r: Rect, pixels: &[u32]) {
+        if r.w <= 0 || r.h <= 0 || pixels.len() != r.w as usize * r.h as usize {
+            return;
+        }
+        let (x0, y0, x1, y1) = self.clip(r);
+        if x0 >= x1 {
+            return;
+        }
+        for y in y0..y1 {
+            let from = (y - r.y) as usize * r.w as usize + (x0 - r.x) as usize;
+            let to = (y * self.width + x0) as usize;
+            let n = (x1 - x0) as usize;
+            self.px[to..to + n].copy_from_slice(&pixels[from..from + n]);
         }
     }
 

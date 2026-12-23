@@ -1308,6 +1308,10 @@ fn say_field(prefix: &str, value: u8) {
     let _ = zelqa_rt::write(&buf[..at]);
 }
 
+/// What a keyboard reports in every place when it cannot tell which keys are down (HID
+/// Usage Tables, keyboard page: ErrorRollOver).
+const ROLL_OVER: u8 = 0x01;
+
 fn key_in(list: &[u8], usage: u8) -> bool {
     list.iter().any(|&k| k == usage)
 }
@@ -1427,6 +1431,19 @@ fn serve(
                 {
                     zelqa_rt::say("xhci: lost a device\n");
                     *device = None;
+                    // Nobody will ever let go of the keys on a keyboard that is gone.
+                    if keyboard.is_none() {
+                        let mods = (0..8u8).filter(|b| prev_mods & (1 << b) != 0).map(|b| 0xe0 + b);
+                        for usage in mods.chain(prev_keys.into_iter().filter(|&u| u != 0)) {
+                            if let Some(code) = zelqa_input::hid::evdev_key(usage) {
+                                let kind = zelqa_input::EventKind::Release;
+                                sink.send(Input::Key { code, kind });
+                            }
+                        }
+                        held = zelqa_input::Held::default();
+                        prev_mods = 0;
+                        prev_keys = [0; 6];
+                    }
                 }
                 continue;
             }
@@ -1437,6 +1454,10 @@ fn serve(
                     *usage = dma_rd8(k.data.va + 2 + i as u64);
                 }
                 k.post(ctl)?;
+                // Too many keys at once: the report says nothing about which are down.
+                if now.contains(&ROLL_OVER) {
+                    continue;
+                }
                 let time = now_ns();
                 let mut key = |usage: u8, down: bool| {
                     if let Some(code) = zelqa_input::hid::evdev_key(usage) {

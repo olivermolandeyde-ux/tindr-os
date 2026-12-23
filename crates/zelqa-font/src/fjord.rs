@@ -31,6 +31,7 @@ pub struct FjordSans;
 /// The Fjord Sans typeface (all three weights; the cut is selected by [`Style::weight`]).
 pub static FJORD_SANS: FjordSans = FjordSans;
 
+#[derive(Clone, Copy)]
 struct Face {
     glyphs: &'static [FjordGlyph],
     contours: &'static [FjordContour],
@@ -38,26 +39,99 @@ struct Face {
     kerns: &'static [(u32, i16)],
 }
 
+macro_rules! face {
+    ($module:path) => {{
+        use $module as m;
+        Face {
+            glyphs: m::GLYPHS,
+            contours: m::CONTOURS,
+            xy: m::XY,
+            kerns: m::KERNS,
+        }
+    }};
+}
+
 fn face(weight: u32) -> Face {
     match typographic_weight(weight) {
-        WEIGHT_THIN => Face {
-            glyphs: thin::GLYPHS,
-            contours: thin::CONTOURS,
-            xy: thin::XY,
-            kerns: thin::KERNS,
-        },
-        WEIGHT_BOLD => Face {
-            glyphs: bold::GLYPHS,
-            contours: bold::CONTOURS,
-            xy: bold::XY,
-            kerns: bold::KERNS,
-        },
-        _ => Face {
-            glyphs: regular::GLYPHS,
-            contours: regular::CONTOURS,
-            xy: regular::XY,
-            kerns: regular::KERNS,
-        },
+        WEIGHT_THIN => face!(thin),
+        WEIGHT_BOLD => face!(bold),
+        _ => face!(regular),
+    }
+}
+
+/// Source Serif 4, for long texts.
+mod serif {
+    use super::{FjordContour, FjordGlyph};
+    include!(concat!(env!("OUT_DIR"), "/serif.rs"));
+}
+
+/// JetBrains Mono, where every letter is as wide as the next.
+mod mono {
+    use super::{FjordContour, FjordGlyph};
+    include!(concat!(env!("OUT_DIR"), "/mono.rs"));
+}
+
+// The families share one set of sums for turning font units into pixels.
+const _: () = assert!(serif::UNITS == UNITS && mono::UNITS == UNITS);
+
+/// The kinds of letters every program can ask for by name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Family {
+    /// Without serifs: Fjord Sans, the face of the system.
+    #[default]
+    Sans,
+    /// With serifs, for long texts: Source Serif 4.
+    Serif,
+    /// Every letter equally wide, for code and terminals: JetBrains Mono.
+    Mono,
+}
+
+/// A family, upright or italic, as a typeface. The weight comes from [`Style::weight`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TextFace {
+    pub family: Family,
+    pub italic: bool,
+}
+
+impl TextFace {
+    pub const fn new(family: Family, italic: bool) -> Self {
+        TextFace { family, italic }
+    }
+
+    /// The outlines for `weight`, and how far to lean them, in thousandths of the height:
+    /// italics that have not been drawn are slanted instead.
+    fn outlines(self, weight: u32) -> (Face, i32) {
+        const LEAN: i32 = 200;
+        let bold = typographic_weight(weight) == WEIGHT_BOLD;
+        let lean = if self.italic { LEAN } else { 0 };
+        match (self.family, bold, self.italic) {
+            (Family::Sans, ..) => (face(weight), lean),
+            (Family::Serif, false, true) => (face!(serif::italic), 0),
+            (Family::Serif, true, _) => (face!(serif::bold), lean),
+            (Family::Serif, false, false) => (face!(serif::regular), 0),
+            (Family::Mono, true, _) => (face!(mono::bold), lean),
+            (Family::Mono, false, _) => (face!(mono::regular), lean),
+        }
+    }
+
+    /// This face with the others behind it, for letters it does not have.
+    pub fn stack(self) -> crate::FontStack<'static> {
+        macro_rules! behind {
+            ($family:ident, $italic:literal, $other:ident) => {{
+                const FIRST: &TextFace = &TextFace::new(Family::$family, $italic);
+                const REST: &[&dyn Typeface] =
+                    &[&TextFace::new(Family::$other, $italic), &crate::ZELQA_SANS];
+                crate::FontStack::new(FIRST, REST)
+            }};
+        }
+        match (self.family, self.italic) {
+            (Family::Sans, false) => crate::system_fonts(),
+            (Family::Sans, true) => behind!(Sans, true, Serif),
+            (Family::Serif, false) => behind!(Serif, false, Sans),
+            (Family::Serif, true) => behind!(Serif, true, Sans),
+            (Family::Mono, false) => behind!(Mono, false, Sans),
+            (Family::Mono, true) => behind!(Mono, true, Sans),
+        }
     }
 }
 
@@ -149,23 +223,21 @@ fn fill_contours(contours: &[&[(i32, i32)]], plot: &mut dyn FnMut(i32, i32, u8))
     }
 }
 
-impl Typeface for FjordSans {
+impl Typeface for TextFace {
     fn has_glyph(&self, c: char) -> bool {
-        lookup(regular::GLYPHS, c).is_some()
+        lookup(self.outlines(crate::WEIGHT_REGULAR).0.glyphs, c).is_some()
     }
 
     fn advance(&self, c: char, style: &Style) -> i32 {
-        let face = face(style.weight);
-        let adv = lookup(face.glyphs, c)
-            .map(|g| i32::from(g.advance))
-            .unwrap_or(0);
+        let adv =
+            lookup(self.outlines(style.weight).0.glyphs, c).map_or(0, |g| i32::from(g.advance));
         to_fp(adv, style.size)
             + (i64::from(style.tracking) * i64::from(style.size) * i64::from(FP) / 1000) as i32
     }
 
     fn kern(&self, left: char, right: char, style: &Style) -> i32 {
-        let face = face(style.weight);
-        to_fp(i32::from(kern_units(face.kerns, left, right)), style.size)
+        let kerns = self.outlines(style.weight).0.kerns;
+        to_fp(i32::from(kern_units(kerns, left, right)), style.size)
     }
 
     fn draw_glyph(
@@ -176,43 +248,58 @@ impl Typeface for FjordSans {
         style: &Style,
         plot: &mut dyn FnMut(i32, i32, u8),
     ) {
-        let face = face(style.weight);
+        let (face, lean) = self.outlines(style.weight);
         let Some(g) = lookup(face.glyphs, c) else {
             return;
         };
-        if g.contour_count == 0 {
-            return;
-        }
-        let mut storage = [(0i32, 0i32); MAX_POINTS];
-        let mut ranges = [0usize; MAX_CONTOURS + 1];
-        let mut used = 0usize;
-        let mut ncont = 0usize;
-        ranges[0] = 0;
         let first = g.first_contour as usize;
         let last = first + g.contour_count as usize;
-        for contour in &face.contours[first..last] {
-            let n = contour.count as usize;
-            if used + n > MAX_POINTS || ncont + 1 > MAX_CONTOURS {
-                break;
-            }
-            let start = contour.first as usize;
-            for i in 0..n {
-                let fu_x = i32::from(face.xy[start + i * 2]);
-                let fu_y = i32::from(face.xy[start + i * 2 + 1]);
-                storage[used + i] = (
-                    x + to_fp(fu_x, style.size),
-                    baseline - to_fp(fu_y, style.size),
-                );
-            }
-            used += n;
-            ncont += 1;
-            ranges[ncont] = used;
-        }
-        let mut refs: [&[(i32, i32)]; MAX_CONTOURS] = [&[]; MAX_CONTOURS];
-        for i in 0..ncont {
-            refs[i] = &storage[ranges[i]..ranges[i + 1]];
-        }
-        fill_contours(&refs[..ncont], plot);
+        let shapes: Vec<Vec<(i32, i32)>> = face.contours[first..last]
+            .iter()
+            .map(|contour| {
+                let start = contour.first as usize;
+                face.xy[start..start + 2 * contour.count as usize]
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&[px, py]| {
+                        let (px, py) = (i32::from(px), i32::from(py));
+                        let px = px + py * lean / 1000;
+                        (x + to_fp(px, style.size), baseline - to_fp(py, style.size))
+                    })
+                    .collect()
+            })
+            .collect();
+        let refs: Vec<&[(i32, i32)]> = shapes.iter().map(Vec::as_slice).collect();
+        fill_contours(&refs, plot);
+    }
+}
+
+/// Fjord Sans is the upright sans face.
+const SANS: TextFace = TextFace::new(Family::Sans, false);
+
+impl Typeface for FjordSans {
+    fn has_glyph(&self, c: char) -> bool {
+        SANS.has_glyph(c)
+    }
+
+    fn advance(&self, c: char, style: &Style) -> i32 {
+        SANS.advance(c, style)
+    }
+
+    fn kern(&self, left: char, right: char, style: &Style) -> i32 {
+        SANS.kern(left, right, style)
+    }
+
+    fn draw_glyph(
+        &self,
+        c: char,
+        x: i32,
+        baseline: i32,
+        style: &Style,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    ) {
+        SANS.draw_glyph(c, x, baseline, style, plot);
     }
 }
 

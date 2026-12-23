@@ -115,6 +115,7 @@ pub fn paint_at(
                 text,
                 px,
                 bold,
+                face,
                 color,
                 underline,
                 width,
@@ -129,7 +130,8 @@ pub fn paint_at(
                 {
                     continue;
                 }
-                draw_str(c, text, sx, by, px, *bold, *color);
+                let style = font(px, *bold);
+                c.text_with(&face.stack(), text, sx * FP, by * FP, &style, *color);
                 if *underline {
                     c.fill_rect(Rect::new(sx, by + 2 * k, width.max(1), k), *color);
                 }

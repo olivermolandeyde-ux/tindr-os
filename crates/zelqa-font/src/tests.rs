@@ -413,3 +413,68 @@ fn style_scaled_multiplies_size_and_measure() {
     });
     assert!(ink1 > ink0 * 2, "ink {ink0} -> {ink1}");
 }
+
+/// Every family has the Norwegian letters, the signs code needs and real shapes for them.
+#[test]
+fn every_family_can_write_norwegian_and_code() {
+    use crate::{Family, TextFace, Typeface, WEIGHT_BOLD, WEIGHT_REGULAR};
+    for family in [Family::Sans, Family::Serif, Family::Mono] {
+        for italic in [false, true] {
+            let fonts = TextFace::new(family, italic).stack();
+            for weight in [WEIGHT_REGULAR, WEIGHT_BOLD] {
+                let style = Style {
+                    size: 20,
+                    weight,
+                    tracking: 0,
+                };
+                for c in "Blåbærsyltetøy ÆØÅ {}[]()<>#@&$%=+-*/\\|~^`\"'".chars() {
+                    let mut ink = 0u32;
+                    fonts.draw_glyph(c, 0, 0, &style, &mut |_, _, a| ink += u32::from(a));
+                    assert!(c == ' ' || ink > 0, "{family:?} {italic} {weight} {c:?}");
+                    assert!(fonts.advance(c, &style) > 0, "{family:?} {c:?}");
+                }
+            }
+        }
+    }
+    // In the mono family every letter takes the same room, bold and italic too.
+    let mono = |c, weight, italic| {
+        let style = Style {
+            size: 20,
+            weight,
+            tracking: 0,
+        };
+        TextFace::new(Family::Mono, italic)
+            .stack()
+            .advance(c, &style)
+    };
+    let one = mono('i', WEIGHT_REGULAR, false);
+    for c in "WMil.æå─".chars().filter(|&c| c != '─') {
+        for weight in [WEIGHT_REGULAR, WEIGHT_BOLD] {
+            assert_eq!(mono(c, weight, true), one, "{c}");
+        }
+    }
+    // The three do not look alike.
+    let drawn = |family, italic| {
+        let mut px = alloc::vec::Vec::new();
+        let style = Style {
+            size: 40,
+            weight: WEIGHT_REGULAR,
+            tracking: 0,
+        };
+        TextFace::new(family, italic)
+            .stack()
+            .draw_glyph('a', 0, 0, &style, &mut |x, y, a| px.push((x, y, a)));
+        px
+    };
+    let all = [
+        drawn(Family::Sans, false),
+        drawn(Family::Serif, false),
+        drawn(Family::Mono, false),
+        drawn(Family::Sans, true),
+        drawn(Family::Serif, true),
+        drawn(Family::Mono, true),
+    ];
+    for (i, a) in all.iter().enumerate() {
+        assert!(all[i + 1..].iter().all(|b| a != b), "{i}");
+    }
+}

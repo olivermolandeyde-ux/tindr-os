@@ -2030,7 +2030,9 @@ fn prove_inbox() -> Result<(), &'static str> {
     let mut nw = 0;
 
     paging::activate(owner_space);
-    let published = sys_reg_register(&mut IPC.lock(), owner, name_va, 6, inbox, true);
+    let published = sys_reg_register(&mut IPC.lock(), owner, name_va, 6, inbox, true)
+        // A second name for the same inbox: both must go when its owner does.
+        | sys_reg_register(&mut IPC.lock(), owner, name_va, 5, inbox, true);
     paging::activate(other_space);
     let result = (|| {
         if published != 0 {
@@ -2063,7 +2065,9 @@ fn prove_inbox() -> Result<(), &'static str> {
         if gate_index(&w, other, found, SEND) != Err(ERR_NOT_FOUND) {
             return Err("a closed inbox can still be sent to");
         }
-        if sys_reg_lookup(&mut w, other, name_va, 6) != ERR_NOT_FOUND {
+        if sys_reg_lookup(&mut w, other, name_va, 6) != ERR_NOT_FOUND
+            || sys_reg_lookup(&mut w, other, name_va, 5) != ERR_NOT_FOUND
+        {
             return Err("the name outlived its inbox");
         }
         Ok(())
@@ -2817,7 +2821,7 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
             w.gates[gate].closed = true;
             *wake = w.gates[gate].send_waiter.take();
             let mine = |c: &Xfer| c.kind == ObjectKind::Gate && c.id == gate as u32;
-            if w.registry.remove(mine).is_some() {
+            while w.registry.remove(mine).is_some() {
                 release(&mut w, ObjectKind::Gate, gate as u32);
             }
         }

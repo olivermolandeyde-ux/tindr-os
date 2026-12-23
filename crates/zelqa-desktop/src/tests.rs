@@ -1886,6 +1886,8 @@ fn sums_are_exact_and_nonsense_has_no_answer() {
         ("15%*200", "30"),
         ("3−1", "2"),
         ("2+2=", "4"),
+        ("1000-20-30", "950"),
+        ("1 000 + 5", "1005"),
         ("1/10000000", "ca. 0"),
         ("2/3", "ca. 0,666667"),
     ] {
@@ -1989,7 +1991,7 @@ fn long_words_in_the_search_field_stay_inside() {
             let before = flat(&empty, w, h);
             let after = flat(&d, w, h);
             let k = scale_for(w as u32, h as u32) as i32;
-            let panel = finder::search_panel_rect(w, k, 80 * k);
+            let panel = finder::search_panel_rect((w, h), k, 80 * k);
             // The shadow reaches a little further than the panel.
             let right = panel.x + panel.w + 30 * k;
             let row = (panel.y + 30 * k) * w;
@@ -2195,5 +2197,169 @@ fn typing_in_search_never_changes_what_is_behind_it() {
         let mut c = Canvas::new(&mut px, w as u32, h as u32).unwrap();
         d.render_search(&mut c);
         assert!(px == flat(&d, w, h), "{key:?}");
+    }
+}
+
+/// Restoring a session keeps the screen's size, the clock, the backup and the layout.
+#[test]
+fn restoring_a_session_fits_the_screen_it_is_restored_on() {
+    let mut d = Desktop::new();
+    d.set_viewport(2560, 1440);
+    d.set_wall_seconds(1_794_700_800);
+    open_via_dock(&mut d, AppId::Files);
+    d.toggle_tiling();
+    assert!(d.create_backup());
+    assert!(d.click_tool(Tool::Session));
+    let (x, y) = d.session_action_center(0).unwrap();
+    assert!(d.handle_pointer(x, y));
+    d.toggle_tiling();
+    open_via_dock(&mut d, AppId::Browser);
+    assert!(d.click_tool(Tool::Session));
+    let (x, y) = d.session_action_center(1).unwrap();
+    assert!(d.handle_pointer(x, y));
+    assert_eq!(d.viewport(), (2560, 1440));
+    assert!(d.wall_time.is_some());
+    assert!(d.backup_manifest_text.is_some());
+    assert_eq!(d.workspace().layout, LayoutMode::Tiling);
+    assert!(
+        !d.workspace()
+            .windows
+            .iter()
+            .any(|w| w.app == AppId::Browser)
+    );
+    // What is drawn is what can be clicked.
+    let (x, y) = d.search_button_center();
+    assert!(x > 2000);
+    assert!(d.handle_pointer(x, y));
+    assert!(d.search_open);
+}
+
+/// Long names and long details never leave their row, at any size.
+#[test]
+fn page_rows_keep_their_words_inside() {
+    for (w, h) in SIZES {
+        for (page, open) in [
+            (0, Desktop::toggle_clipboard as fn(&mut Desktop)),
+            (1, |d| {
+                assert!(d.click_tool(Tool::Access));
+            }),
+        ] {
+            let blank = {
+                let mut d = Desktop::new();
+                d.set_viewport(w, h);
+                open(&mut d);
+                d
+            };
+            let mut d = blank.clone();
+            if page == 0 {
+                d.clipboard.copy(&"W".repeat(300));
+                d.clipboard.toggle_pin(0);
+            }
+            let k = d.k();
+            let (a, b) = (flat(&blank, w, h), flat(&d, w, h));
+            let (_, y) = d.page_row_center(0).unwrap_or((0, h / 2));
+            let left = d.page_back_center().unwrap().0 - 16 * k - 24 * k;
+            for x in 0..left.max(0) {
+                let i = (y * w + x) as usize;
+                assert_eq!(a[i], b[i], "{w}x{h} page {page} at {x}");
+            }
+        }
+    }
+    let face = style(ts::BODY, ts::WEIGHT_REGULAR, 1);
+    for width in [0, 5, 40, 100, 400] {
+        let short = fit(&"WÅ m".repeat(60), face, width);
+        assert!(text_w(&short, face) <= width, "{width}: {short}");
+    }
+    assert_eq!(fit("kort", face, 400), "kort");
+}
+
+/// The clipboard's buttons answer the keyboard too.
+#[test]
+fn the_clipboard_works_without_a_mouse() {
+    let mut d = Desktop::new();
+    open_via_dock(&mut d, AppId::Editor);
+    let _ = d.handle(Key::Char('a'));
+    d.toggle_clipboard();
+    assert!(d.handle(Key::Tab));
+    assert!(d.handle(Key::Enter));
+    assert_eq!(d.clipboard.current(), Some("a"));
+    assert!(d.handle(Key::Right));
+    assert!(d.handle(Key::Enter));
+    assert_eq!(d.clipboard_len(), 0);
+}
+
+/// Panels without a window are found by name, and real names come before other words.
+#[test]
+fn search_opens_panels_and_ranks_names_first() {
+    for (text, open) in [
+        ("klipp", (|d| d.clipboard_open) as fn(&Desktop) -> bool),
+        ("tids", |d| d.timetravel_open),
+        ("kontroll", |d| d.control_open),
+    ] {
+        let mut d = Desktop::new();
+        d.toggle_search();
+        for c in text.chars() {
+            let _ = d.handle(Key::Char(c));
+        }
+        assert!(d.handle(Key::Enter));
+        assert!(open(&d), "{text}");
+        assert!(!d.search_open);
+    }
+    let mut d = Desktop::new();
+    d.toggle_search();
+    d.search_query = String::from("b");
+    assert!(
+        !d.finder_results()
+            .contains(&finder::Found::Setting(Row::Backup))
+    );
+}
+
+/// A screen too small for anything must not hang the drawing.
+#[test]
+fn tiny_screens_do_not_hang() {
+    for (w, h) in [(1, 1), (40, 30), (100, 80), (200, 150)] {
+        let mut d = demo_desktop();
+        d.set_viewport(w, h);
+        d.toggle_search();
+        for c in "Wm9".chars() {
+            let _ = d.handle(Key::Char(c));
+        }
+        let _ = flat(&d, w, h);
+        d.toggle_control();
+        let _ = flat(&d, w, h);
+    }
+}
+
+/// Long lines go on below instead of out of the window, and nothing is lost.
+#[test]
+fn text_wraps_at_the_window_and_keeps_every_letter() {
+    let cut = |text: &str, columns| -> Vec<String> {
+        let lines = wrapped(text, columns);
+        lines
+            .iter()
+            .map(|&(a, b)| String::from(&text[a..b]))
+            .collect()
+    };
+    assert_eq!(cut("", 5), [""]);
+    assert_eq!(cut("abcde", 5), ["abcde"]);
+    assert_eq!(cut("abcdef", 5), ["abcde", "f"]);
+    assert_eq!(cut("æøå\n\nx", 2), ["æø", "å", "", "x"]);
+    assert_eq!(cut("a\n", 2), ["a", ""]);
+    // On screen: a line three times as wide as the window marks nothing beside it.
+    for (w, h) in SIZES {
+        let mut d = Desktop::new();
+        d.set_viewport(w, h);
+        open_via_dock(&mut d, AppId::Editor);
+        let before = flat(&d, w, h);
+        d.editor_text = "Wå".repeat(400);
+        let after = flat(&d, w, h);
+        let k = d.k();
+        let ws = d.workspace();
+        let area = desktop_area(w, h, k);
+        let r = window_rect(&ws.windows[0], 0, 1, area, k, ws.layout);
+        for (i, (a, b)) in before.iter().zip(&after).enumerate() {
+            let (x, y) = (i as i32 % w, i as i32 / w);
+            assert!(a == b || inside(r, x, y), "{w}x{h} at {x},{y}");
+        }
     }
 }

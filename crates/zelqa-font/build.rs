@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Compiles ZELQA Sans strokes and Fjord Sans CFF outlines into integer tables.
+//! Compiles ZELQA Sans strokes and the text faces' CFF outlines into integer tables.
 
 #[path = "src/glyphs_parser.rs"]
 mod glyphs_parser;
@@ -27,6 +27,24 @@ fn main() {
         ("regular", "FjordSans-Regular.otf"),
         ("bold", "FjordSans-Bold.otf"),
     ];
+    compile(&dir, faces, &out.join("fjord.rs"));
+    let serif: &[(&str, &str)] = &[
+        ("regular", "SourceSerif4-Regular.otf"),
+        ("bold", "SourceSerif4-Bold.otf"),
+        ("italic", "SourceSerif4-Italic.otf"),
+    ];
+    let folder = manifest.join("../../assets/fonts/source-serif");
+    compile(&folder, serif, &out.join("serif.rs"));
+    let mono: &[(&str, &str)] = &[
+        ("regular", "JetBrainsMono-Regular.otf"),
+        ("bold", "JetBrainsMono-Bold.otf"),
+    ];
+    let folder = manifest.join("../../assets/fonts/jetbrains-mono");
+    compile(&folder, mono, &out.join("mono.rs"));
+}
+
+/// Turns the faces in `dir` into one file of outline tables.
+fn compile(dir: &std::path::Path, faces: &[(&str, &str)], out: &std::path::Path) {
     let mut parsed = Vec::new();
     for &(name, file) in faces {
         let path = dir.join(file);
@@ -37,5 +55,5 @@ fn main() {
         parsed.push((name, font));
     }
     let refs: Vec<(&str, &otf_parser::Font)> = parsed.iter().map(|(n, f)| (*n, f)).collect();
-    std::fs::write(out.join("fjord.rs"), otf_parser::generate(&refs)).unwrap();
+    std::fs::write(out, otf_parser::generate(&refs)).unwrap();
 }

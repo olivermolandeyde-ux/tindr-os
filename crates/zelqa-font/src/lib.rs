@@ -50,7 +50,7 @@ pub struct Seg {
 include!(concat!(env!("OUT_DIR"), "/glyphs.rs"));
 
 mod fjord;
-pub use fjord::{FJORD_SANS, FjordSans};
+pub use fjord::{FJORD_SANS, Family, FjordSans, TextFace};
 
 /// Fixed-point scale for positions: 1/256 pixel.
 pub const FP: i32 = 256;

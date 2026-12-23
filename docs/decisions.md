@@ -2324,3 +2324,20 @@ brytere (fasiten er sølv).
   rullefeltet, og Tab ruller fram det den går til. Feltene er alltid lyse, som sidene.
 - Skjermtjenesten tar vare på bildet bak søket mens det er åpent, og skriver bare det som er
   endret, til skjermen. En test krever at resultatet er likt med å tegne alt.
+
+## D149 — Tre skriftfamilier (2026-12-23)
+
+Oliver ville ha de grunnleggende skrifttypene. Programmer og nettsider kan nå be om en familie
+(`Family`): uten seriffer (Fjord Sans, som før), med seriffer (Source Serif 4) og fast bredde
+(JetBrains Mono). Alle finnes som vanlig, fet og kursiv; der skriften ikke har en tegnet kursiv,
+skråstilles den. Arial, Times og Courier kan ikke følge med på grunn av lisensen, men nettsider
+som ber om dem, får familien de tilhører. Alle tre har åpen lisens. Terminalen og editoren
+bruker fast bredde, brekker lange linjer og viser hvor man skriver.
+
+## D150 — Tredje vurdering (2026-12-23)
+
+Vurderingen av `37031d6` ga 5, 3, 4, 4 og 3. Rettet, med tester: gjenoppretting av en økt satte
+skjermen til 1024×768 så klikk traff feil; lange navn på sidene gikk utenfor raden; «Side om
+side» ble ikke lagret; utklippet kunne ikke styres helt med tastatur; et tastatur som ble
+trukket ut, kunne holde en tast nede for alltid; to navn på samme innboks. Glasset viser nå
+bakgrunnen tydeligere og aldri vinduene under, og nye vinduer åpnes nær midten.

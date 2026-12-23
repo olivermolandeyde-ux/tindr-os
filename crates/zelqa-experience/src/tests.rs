@@ -105,11 +105,13 @@ fn session_roundtrips_and_validates() {
         WorkspaceState {
             open_apps: vec![0],
             active_app: Some(0),
+            tiling: true,
         },
         WorkspaceState::default(),
         WorkspaceState {
             open_apps: vec![1, 4, 7],
             active_app: Some(4),
+            tiling: false,
         },
     ];
     session.open_apps = vec![1, 4, 7];
@@ -371,6 +373,7 @@ fn fuzz_session_and_backup_decoders() {
         WorkspaceState {
             open_apps: vec![0, 3],
             active_app: Some(3),
+            tiling: false,
         },
         WorkspaceState::default(),
     ];

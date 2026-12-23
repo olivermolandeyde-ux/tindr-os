@@ -6,6 +6,7 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use zelqa_design::Color;
+use zelqa_gfx::Family;
 
 use crate::html::Element;
 
@@ -163,6 +164,10 @@ impl Stylesheet {
         };
         style.bold = defaults.bold || parent.bold;
         style.italic = defaults.italic || parent.italic;
+        style.family = match defaults.family {
+            Family::Sans => parent.family,
+            own => own,
+        };
         style.align = parent.align;
         style.underline = parent.underline;
         style.display = defaults.display;
@@ -399,6 +404,7 @@ pub struct Style {
     pub font_px: u32,
     pub bold: bool,
     pub italic: bool,
+    pub family: Family,
     pub align: Align,
     pub underline: bool,
     pub display: Display,
@@ -423,6 +429,7 @@ impl Default for Style {
             font_px: 16,
             bold: false,
             italic: false,
+            family: Family::Sans,
             align: Align::Left,
             underline: false,
             display: Display::Inline,
@@ -495,7 +502,8 @@ impl Style {
                 s.margin_bottom = 3;
             }
             "strong" | "b" => s.bold = true,
-            "em" | "i" => s.italic = true,
+            "em" | "i" | "cite" => s.italic = true,
+            "code" | "pre" | "kbd" | "samp" | "tt" => s.family = Family::Mono,
             "small" => s.font_px = 12,
             "blockquote" => {
                 s.margin_left = 16;
@@ -636,8 +644,14 @@ fn apply_property(style: &mut Style, name: &str, value: &str, viewport_px: i32, 
                 style.bold = false;
             }
         }
+        "font-family" => {
+            // The first name in the list that says what kind of letters it wants.
+            if let Some(family) = value.split(',').find_map(family_named) {
+                style.family = family;
+            }
+        }
         "font-style" => {
-            style.italic = value == "italic";
+            style.italic = matches!(value, "italic" | "oblique");
         }
         "text-align" => {
             style.align = match value {
@@ -728,6 +742,22 @@ fn apply_property(style: &mut Style, name: &str, value: &str, viewport_px: i32, 
         }
         _ => {}
     }
+}
+
+/// The family a page means by `name`: one of the names every browser knows, or a well-known
+/// typeface of that kind.
+fn family_named(name: &str) -> Option<Family> {
+    let name = name.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
+    Some(match name.as_str() {
+        "sans-serif" | "system-ui" | "ui-sans-serif" | "ui-rounded" | "arial" | "helvetica"
+        | "helvetica neue" | "verdana" | "tahoma" | "segoe ui" | "roboto" | "inter"
+        | "open sans" | "fjord sans" => Family::Sans,
+        "serif" | "ui-serif" | "times" | "times new roman" | "georgia" | "garamond"
+        | "palatino" | "cambria" | "source serif 4" => Family::Serif,
+        "monospace" | "ui-monospace" | "courier" | "courier new" | "consolas" | "menlo"
+        | "monaco" | "jetbrains mono" => Family::Mono,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -871,5 +901,38 @@ mod tests {
         let italic = sheet.resolve(&em, &[&lead], &parent, 800);
         assert_eq!(italic.font_px, 18);
         assert!(italic.italic);
+    }
+
+    #[test]
+    fn pages_choose_the_kind_of_letters() {
+        let font = |css: &str, html: &str, tag: &str| {
+            let doc = crate::html::parse(html).unwrap();
+            let sheet = Stylesheet::parse(css).unwrap();
+            let children = &doc.body().unwrap().children;
+            let el = children
+                .iter()
+                .find_map(|n| match n {
+                    crate::html::Node::Element(e) if e.tag == tag => Some(e),
+                    _ => None,
+                })
+                .unwrap();
+            sheet.resolve(el, &[], &Style::default(), 800).family
+        };
+        let p = "<body><p>a</p><code>b</code></body>";
+        assert_eq!(font("", p, "p"), Family::Sans);
+        assert_eq!(font("", p, "code"), Family::Mono);
+        assert_eq!(
+            font("p { font-family: Georgia, serif }", p, "p"),
+            Family::Serif
+        );
+        assert_eq!(
+            font("p { font-family: 'Ukjent', monospace }", p, "p"),
+            Family::Mono
+        );
+        assert_eq!(font("p { font-family: Ukjent }", p, "p"), Family::Sans);
+        assert_eq!(
+            font("code { font-family: sans-serif }", p, "code"),
+            Family::Sans
+        );
     }
 }

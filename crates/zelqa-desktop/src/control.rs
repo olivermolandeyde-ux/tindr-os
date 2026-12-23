@@ -302,7 +302,13 @@ impl Desktop {
                     8 * k
                 }
                 Item::Button(_, icon, _) => {
-                    let ink = look::metal(c, p, r, r.h / 2, false, k);
+                    let idle = icon == LineIcon::Undo && !self.undo_stack.can_undo();
+                    let ink = if idle {
+                        c.fill_round_rect(r, r.h / 2, p.slot, 60);
+                        p.text_muted
+                    } else {
+                        look::metal(c, p, r, r.h / 2, false, k)
+                    };
                     line_icons::draw(c, icon, r, 22 * k, ink);
                     r.h / 2
                 }

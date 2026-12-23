@@ -73,6 +73,27 @@ pub fn shadow(
 /// Smoked glass: what is behind is blurred and tinted, with a light top edge
 /// and a thin bright border.
 pub fn glass(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, k: i32) {
+    glass_over(c, p, r, radius, None, k);
+}
+
+/// The pixels of `r`, row by row; what lies outside the canvas is black.
+pub(crate) fn pixels_in(c: &Canvas<'_>, r: Rect) -> Vec<u32> {
+    (r.y..r.y + r.h)
+        .flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y)))
+        .map(|(x, y)| c.get(x, y).unwrap_or(0))
+        .collect()
+}
+
+/// [`glass`] over `behind`, the pixels of `r` as they were before anything else was drawn
+/// there, instead of over what is there now.
+pub(crate) fn glass_over(
+    c: &mut Canvas<'_>,
+    p: &Palette,
+    r: Rect,
+    radius: i32,
+    behind: Option<&[u32]>,
+    k: i32,
+) {
     // Light glass needs more tint and a stronger edge to be seen.
     let Color {
         r: tr,
@@ -94,7 +115,10 @@ pub fn glass(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, k: i32) {
             }
         }
     }
-    c.soft_blur(r, 10 * k, 2 * k);
+    if let Some(behind) = behind {
+        c.put(r, behind);
+    }
+    c.soft_blur(r, 7 * k, 2 * k);
     c.fill_round_rect(r, 0, p.glass_tint, if dark { 118 } else { 138 });
     let sheen = (r.h / 2).min(90 * k).max(1);
     for row in 0..sheen {

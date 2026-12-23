@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Build-time reader for Fjord Sans: OpenType/CFF outlines and GPOS class kerning.
+//! Build-time reader for the text faces: OpenType/CFF outlines and GPOS class kerning.
 //! Flattened polygons are emitted as integer font-unit vertices for the runtime
 //! rasteriser. This module is used by `build.rs` and by host tests; it is not
 //! compiled into the kernel.
@@ -992,50 +992,37 @@ fn parse_pair_pos(r: &Reader<'_>, off: usize, out: &mut Vec<(u16, u16, i16)>) ->
 pub fn generate(weights: &[(&str, &Font)]) -> String {
     assert!(!weights.is_empty(), "at least one weight");
     let units = weights[0].1.units;
-    let mut max_points = 0usize;
-    let mut max_contours = 0usize;
     let mut s = String::from(
         "// SPDX-License-Identifier: Apache-2.0\n\
-         // Auto-generated from assets/fonts/fjord-sans/FjordSans-*.otf. Do not edit.\n\n",
+         // Auto-generated from the .otf files under assets/fonts. Do not edit.\n\n",
     );
     s.push_str(&format!("pub const UNITS: u16 = {units};\n"));
     for (name, font) in weights {
         if font.units != units {
-            panic!(
-                "Fjord Sans {name} has units {} (expected {units})",
-                font.units
-            );
+            panic!("{name} has units {} (expected {units})", font.units);
         }
         s.push_str(&format!(
             "\npub mod {name} {{\n    use super::{{FjordGlyph, FjordContour}};\n"
         ));
-        s.push_str(&generate_face(font, &mut max_points, &mut max_contours));
+        s.push_str(&generate_face(font));
         s.push_str("}\n");
     }
-    s.push_str(&format!("\npub const MAX_POINTS: usize = {max_points};\n"));
-    s.push_str(&format!(
-        "pub const MAX_CONTOURS: usize = {max_contours};\n"
-    ));
     s
 }
 
-fn generate_face(font: &Font, max_points: &mut usize, max_contours: &mut usize) -> String {
+fn generate_face(font: &Font) -> String {
     let mut s = String::from("    pub const GLYPHS: &[FjordGlyph] = &[\n");
     let mut contours = Vec::new();
     let mut xy = Vec::new();
     for (&ch, g) in &font.glyphs {
         let first = contours.len() as u16;
-        let mut pts = 0usize;
         for c in &g.contours {
             contours.push((xy.len() as u32, c.len() as u16));
-            pts += c.len();
             for &(x, y) in c {
                 xy.push(x);
                 xy.push(y);
             }
         }
-        *max_points = (*max_points).max(pts);
-        *max_contours = (*max_contours).max(g.contours.len());
         let esc = if ch == '\'' {
             "'\\''".to_string()
         } else if ch == '\\' {
@@ -1169,6 +1156,6 @@ mod tests {
         assert!(src.contains("pub mod thin"));
         assert!(src.contains("pub mod regular"));
         assert!(src.contains("pub mod bold"));
-        assert!(src.contains("pub const MAX_POINTS"));
+        assert!(src.contains("pub const UNITS: u16 = 1000;"));
     }
 }

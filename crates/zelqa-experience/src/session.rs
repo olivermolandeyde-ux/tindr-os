@@ -39,6 +39,8 @@ pub enum SessionError {
 pub struct WorkspaceState {
     pub open_apps: Vec<u8>,
     pub active_app: Option<u8>,
+    /// Windows side by side instead of floating.
+    pub tiling: bool,
 }
 
 /// One saved note revision.
@@ -189,9 +191,11 @@ impl Session {
                 body.push_str(&format!(" {app}"));
             }
             match ws.active_app {
-                Some(active) => body.push_str(&format!(" {active}\n")),
-                None => body.push_str(" none\n"),
+                Some(active) => body.push_str(&format!(" {active}")),
+                None => body.push_str(" none"),
             }
+            // Left out when it is not so: sessions saved before it existed still load.
+            body.push_str(if ws.tiling { " tiled\n" } else { "\n" });
         }
         body.push_str(&format!("undo {}\n", self.undo_entries.len()));
         for entry in &self.undo_entries {
@@ -300,6 +304,11 @@ impl Session {
                 let value = parse_u32(active_token).ok_or(SessionError::Format)?;
                 Some(u8::try_from(value).map_err(|_| SessionError::Range)?)
             };
+            let tiling = match parts.next() {
+                None => false,
+                Some("tiled") => true,
+                Some(_) => return Err(SessionError::Format),
+            };
             if parts.next().is_some() {
                 return Err(SessionError::Format);
             }
@@ -311,6 +320,7 @@ impl Session {
             workspaces.push(WorkspaceState {
                 open_apps,
                 active_app,
+                tiling,
             });
         }
 

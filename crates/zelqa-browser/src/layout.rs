@@ -7,7 +7,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use zelqa_design::{Color, Palette, type_scale as ts};
-use zelqa_gfx::{FP, Style as FontStyle, Typeface, system_fonts};
+use zelqa_gfx::{FP, Style as FontStyle, TextFace, Typeface};
 
 use crate::css::{Align, Display, Style, Stylesheet};
 use crate::html::{Document, Element, Node};
@@ -57,6 +57,7 @@ pub enum Paint {
         text: String,
         px: u32,
         bold: bool,
+        face: TextFace,
         color: Color,
         underline: bool,
         width: i32,
@@ -207,6 +208,7 @@ struct Frag {
     text: String,
     px: u32,
     bold: bool,
+    face: TextFace,
     color: Color,
     underline: bool,
     href: Option<String>,
@@ -225,8 +227,8 @@ fn font_style(px: u32, bold: bool) -> FontStyle {
     }
 }
 
-pub fn text_width(text: &str, px: u32, bold: bool) -> i32 {
-    (system_fonts().measure(text, &font_style(px, bold)) / FP).max(0)
+pub fn text_width(text: &str, px: u32, bold: bool, face: TextFace) -> i32 {
+    (face.stack().measure(text, &font_style(px, bold)) / FP).max(0)
 }
 
 /// Line height in pixels for a font size.
@@ -329,6 +331,7 @@ impl Ctx<'_> {
                 over,
                 style.font_px,
                 style.bold,
+                TextFace::new(style.family, style.italic),
                 color,
                 style.underline,
                 None,
@@ -550,6 +553,7 @@ impl Ctx<'_> {
                     text,
                     style.font_px,
                     style.bold,
+                    TextFace::new(style.family, style.italic),
                     color,
                     style.underline || href.is_some(),
                     href,
@@ -623,6 +627,7 @@ impl Ctx<'_> {
                                 override_text,
                                 child_style.font_px,
                                 child_style.bold,
+                                TextFace::new(child_style.family, child_style.italic),
                                 color,
                                 child_style.underline || next_href.is_some(),
                                 next_href,
@@ -674,7 +679,8 @@ impl Ctx<'_> {
         match el.tag.as_str() {
             "button" | "input" if kind_attr == "submit" && el.tag == "input" => {
                 let label = el.attr("value").unwrap_or("Send").to_string();
-                let bw = (text_width(&label, style.font_px, true) + 28).clamp(64, width.max(64));
+                let bw = (text_width(&label, style.font_px, true, TextFace::default()) + 28)
+                    .clamp(64, width.max(64));
                 let rect = PxRect::new(x, *cy, bw, 28);
                 self.push_paint(Paint::Input {
                     rect,
@@ -703,7 +709,8 @@ impl Ctx<'_> {
             }
             "button" => {
                 let label = el.text();
-                let bw = (text_width(&label, style.font_px, true) + 28).clamp(64, width.max(64));
+                let bw = (text_width(&label, style.font_px, true, TextFace::default()) + 28)
+                    .clamp(64, width.max(64));
                 let rect = PxRect::new(x, *cy, bw, 28);
                 self.push_paint(Paint::Input {
                     rect,
@@ -741,6 +748,7 @@ impl Ctx<'_> {
         text: &str,
         px: u32,
         bold: bool,
+        face: TextFace,
         color: Color,
         underline: bool,
         href: Option<String>,
@@ -788,7 +796,7 @@ impl Ctx<'_> {
             if space_after {
                 word.push(' ');
             }
-            let mut w = text_width(&word, px, bold);
+            let mut w = text_width(&word, px, bold, face);
             if *line_used + w > max_w && *line_used > 0 {
                 let align_style = Style {
                     align,
@@ -797,7 +805,7 @@ impl Ctx<'_> {
                 self.flush_line(line, cy, &align_style, x, max_w, line_h, line_used);
                 *line_h = lh;
                 word = word.trim_start().to_string();
-                w = text_width(&word, px, bold);
+                w = text_width(&word, px, bold, face);
             }
             if w > max_w {
                 // Break a very long word into chunks that fit.
@@ -805,8 +813,8 @@ impl Ctx<'_> {
                 for ch in word.chars() {
                     let mut next = chunk.clone();
                     next.push(ch);
-                    if text_width(&next, px, bold) > max_w && !chunk.is_empty() {
-                        let cw = text_width(&chunk, px, bold);
+                    if text_width(&next, px, bold, face) > max_w && !chunk.is_empty() {
+                        let cw = text_width(&chunk, px, bold, face);
                         if *line_used + cw > max_w && *line_used > 0 {
                             let align_style = Style {
                                 align,
@@ -818,6 +826,7 @@ impl Ctx<'_> {
                             text: core::mem::take(&mut chunk),
                             px,
                             bold,
+                            face,
                             color,
                             underline,
                             href: href.clone(),
@@ -829,7 +838,7 @@ impl Ctx<'_> {
                     chunk.push(ch);
                 }
                 if !chunk.is_empty() {
-                    let cw = text_width(&chunk, px, bold);
+                    let cw = text_width(&chunk, px, bold, face);
                     if *line_used + cw > max_w && *line_used > 0 {
                         let align_style = Style {
                             align,
@@ -846,6 +855,7 @@ impl Ctx<'_> {
                         text: chunk,
                         px,
                         bold,
+                        face,
                         color,
                         underline,
                         href: href.clone(),
@@ -861,6 +871,7 @@ impl Ctx<'_> {
                     text: word,
                     px,
                     bold,
+                    face,
                     color,
                     underline,
                     href: href.clone(),
@@ -905,6 +916,7 @@ impl Ctx<'_> {
                 text: frag.text.clone(),
                 px: frag.px,
                 bold: frag.bold,
+                face: frag.face,
                 color: frag.color,
                 underline: frag.underline,
                 width: frag.width,
