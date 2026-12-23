@@ -153,7 +153,7 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 
 ## Bakgrunn til senere
 
-`design/wallpaper/source/12-natt.jpg` (2472x1600): a night fjord, made by the owner (Oliver)
+`design/wallpaper/source/12-natt.jpg` and `13-dag.jpg` (2472x1600): one fjord by night and by day, made by the owner (Oliver)
 with Google Gemini on 2026-12-23; not yet shown anywhere.
 
 ## Filikoner
