@@ -2339,3 +2339,13 @@ lys segmentvelger, bakgrunner i fire bredder, prøver for lista over hvor ting k
 tegnene på tastaturene. Ikke vurdert på nytt ennå. Står igjen: fargede ikonfliser, lik radhøyde
 overalt, prøve for at skjermtjenesten bruker valgt tastatur, AltGr+E og døde taster (é), og at
 4K gir 300 %.
+
+## 2026-12-23: ny vurdering av Innstillinger (1dd8a0b)
+
+Fersk underagent: design 3, tastaturoppsett 3, papirkurv og skalering 4, fade 4. Rettet etterpå:
+brukeren står på sin egen rad i sidefeltet, ingen oransje strek over ikonflisene, pekerbildene
+har navn og ingen spor rundt størrelsene, tomme sider har korte linjer, € på de nordiske
+oppsettene, melding når en fil legges i Hjem fordi mappa er borte, lagret 200 % på liten skjerm
+vises som automatisk. Står igjen: døde taster (é, ü, ñ), mapper med innhold kan ikke kastes,
+ingen sletting av én ting fra papirkurven, faden har ingen prøve i skjermtjenesten og starter før
+appens første bilde, og ingen prøve bytter tastatur i QEMU. Ikke vurdert på nytt.

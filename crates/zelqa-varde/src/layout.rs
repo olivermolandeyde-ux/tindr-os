@@ -53,7 +53,7 @@ pub(crate) fn theme(text: &str) -> Option<bool> {
 }
 
 /// The side of a button that shows a pointer.
-const ARROW_KEY: i32 = 72;
+const ARROW_KEY: i32 = 60;
 
 /// The pointer a button stands for, and how high it is drawn: `peker:` and which one, or
 /// `pekerstr:`, which one and the size.

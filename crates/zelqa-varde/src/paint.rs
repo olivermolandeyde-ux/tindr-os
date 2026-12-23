@@ -188,10 +188,8 @@ impl Scene<'_> {
                 let line = self.layout.rects[child];
                 let left = left - 4 * k;
                 let mark = Rect::new(left, line.y, line.x + line.w - left, line.h);
-                // A plain fill says which line, and a stroke of the signal that it is now.
-                c.fill_round_rect(mark, 8 * k, p.text, 40);
-                let bar = Rect::new(left + 2 * k, line.y + 6 * k, 3 * k, line.h - 12 * k);
-                c.fill_round_rect(bar, k, p.signal, 255);
+                // A plain fill says which line: the signs have colours of their own.
+                c.fill_round_rect(mark, 8 * k, p.text, 46);
             }
         }
     }

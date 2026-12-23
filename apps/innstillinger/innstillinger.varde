@@ -26,6 +26,12 @@ fn størrelser(bredde: Int, høyde: Int) -> [(Int, String)] {
     return ut
 }
 
+/// What the size is in effect: a stored doubling on a small screen is automatic.
+fn vistSkala(valgt: Int, bredde: Int, høyde: Int) -> Int {
+    if valgt < størrelser(bredde, høyde).antall { return valgt }
+    return 0
+}
+
 fn tegnFor(side: String) -> String {
     if side == "Utseende" { return "innstillinger" }
     if side == "Bakgrunn" { return "bilde" }
@@ -45,11 +51,11 @@ fn tegnFor(side: String) -> String {
 }
 
 /// A page for something ZELQA has no support for yet says so, and offers nothing.
-fn mangler(side: String) -> String {
-    if side == "Wi-Fi" { return "ZELQA har ingen driver for trådløse nettverkskort. Kablet nett virker." }
-    if side == "Bluetooth" { return "ZELQA har ingen driver for Bluetooth." }
-    if side == "Lyd" { return "Lyddriveren finnes, men skrivebordet spiller ingen lyder ennå." }
-    return ""
+fn mangler(side: String) -> [String] {
+    if side == "Wi-Fi" { return ["Ingen driver for trådløse nettkort.", "Kablet nett virker."] }
+    if side == "Bluetooth" { return ["Ingen driver for Bluetooth."] }
+    if side == "Lyd" { return ["Skrivebordet spiller ingen lyder ennå."] }
+    return []
 }
 
 /// In the order of the desktop's own list.
@@ -136,12 +142,6 @@ app ZelqaInnstillinger {
             Rull {
             Kolonne(avstand: .s, justering: .strekk) {
                 Tekstfelt(søk, hint: "Søk") { ny in søk = ny }
-                if tall("bruker") > 0 && tall("bruker") <= dyr().antall {
-                    Rekke(avstand: .s) {
-                        Ikon("bruker:\(tall("bruker") - 1)")
-                        Tekst(dyr()[tall("bruker") - 1]).stil(.uthevet)
-                    }
-                }
                 for gruppe in grupper() {
                     Kolonne(justering: .strekk) {
                         for navn in gruppe {
@@ -152,6 +152,10 @@ app ZelqaInnstillinger {
                                         Knapp(navn) { gå(navn) }.stil(.uthevet)
                                     } else {
                                         Knapp(navn) { gå(navn) }.stil(.dempet)
+                                    }
+                                    // Who it is stands on their line, without a row of its own.
+                                    if navn == "Bruker" && tall("bruker") > 0 && tall("bruker") <= dyr().antall {
+                                        Tekst(dyr()[tall("bruker") - 1]).stil(.dempet)
                                     }
                                 }
                             }
@@ -237,12 +241,15 @@ app ZelqaInnstillinger {
                     }
                     if valgt() == "Mus" {
                         Tekst("Utseende på pekeren").stil(.dempet)
-                        Rekke(avstand: .s) {
-                            for (nummer, navn) in [(0, "Vanlig pil"), (1, "ZELQA-pil")] {
-                                if tall("peker") == nummer {
-                                    Knapp("peker:\(nummer)") { sett("peker", "\(nummer)") }.stil(.uthevet).etikett(navn)
-                                } else {
-                                    Knapp("peker:\(nummer)") { sett("peker", "\(nummer)") }.etikett(navn)
+                        Rekke(avstand: .m) {
+                            for (nummer, navn) in [(0, "Vanlig"), (1, "ZELQA")] {
+                                Kolonne(avstand: .xs, justering: .midt) {
+                                    if tall("peker") == nummer {
+                                        Knapp("peker:\(nummer)") { sett("peker", "\(nummer)") }.stil(.uthevet).etikett(navn + " pil")
+                                    } else {
+                                        Knapp("peker:\(nummer)") { sett("peker", "\(nummer)") }.etikett(navn + " pil")
+                                    }
+                                    Tekst(navn)
                                 }
                             }
                         }
@@ -255,7 +262,7 @@ app ZelqaInnstillinger {
                                     Knapp("pekerstr:\(tall("peker")):\(nummer)") { sett("pekerstørrelse", "\(nummer)") }.etikett(navn)
                                 }
                             }
-                        }.stil(.dempet)
+                        }
                         Tekst("Pekerfart").stil(.dempet)
                         Rekke(avstand: .xs) {
                             for (nummer, navn) in [(0, "Sakte"), (1, "Vanlig"), (2, "Rask")] {
@@ -316,7 +323,7 @@ app ZelqaInnstillinger {
                         Tekst("Størrelse på alt").stil(.dempet)
                         Rekke(avstand: .xs) {
                             for (nummer, navn) in størrelser(tall("bredde"), tall("høyde")) {
-                                if tall("skala") == nummer {
+                                if vistSkala(tall("skala"), tall("bredde"), tall("høyde")) == nummer {
                                     Knapp(navn) { sett("skala", "\(nummer)") }.stil(.uthevet)
                                 } else {
                                     Knapp(navn) { sett("skala", "\(nummer)") }
@@ -339,12 +346,14 @@ app ZelqaInnstillinger {
                         }.utfylling(.m).stil(.dempet)
                         Tekst("Språket på skjermen er norsk bokmål. Flere språk kommer.").stil(.dempet)
                     }
-                    if !mangler(valgt()).erTom {
+                    if mangler(valgt()).antall > 0 {
                         // An empty page says why, under its own sign.
                         Kolonne(avstand: .s, justering: .midt) {
                             Ikon("flis:" + tegnFor(valgt()))
                             Tekst("Ikke støttet ennå")
-                            Tekst(mangler(valgt())).stil(.dempet)
+                            for linje in mangler(valgt()) {
+                                Tekst(linje).stil(.dempet)
+                            }
                         }.utfylling(.xl)
                     }
                     if valgt() == "Sikkerhet" {

@@ -380,7 +380,7 @@ fn key_chars(code: u16) -> Option<(char, char, Option<char>)> {
         // QWERTY row with å and the diaeresis/circumflex key.
         KEY_Q => ('q', 'Q', None),
         KEY_W => ('w', 'W', None),
-        KEY_E => ('e', 'E', None),
+        KEY_E => ('e', 'E', Some('€')),
         KEY_R => ('r', 'R', None),
         KEY_T => ('t', 'T', None),
         KEY_Y => ('y', 'Y', None),
@@ -459,6 +459,7 @@ fn differs(layout: Layout, code: u16) -> Option<(char, char, Option<char>)> {
         Layout::EnglishUs | Layout::EnglishUk => {
             let uk = layout == Layout::EnglishUk;
             match code {
+                KEY_E if !uk => ('e', 'E', None),
                 KEY_GRAVE if uk => ('`', '¬', Some('¦')),
                 KEY_GRAVE => ('`', '~', None),
                 KEY_1 => ('1', '!', None),

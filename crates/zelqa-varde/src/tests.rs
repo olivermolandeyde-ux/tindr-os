@@ -3012,6 +3012,7 @@ fn a_thing_whose_folder_is_gone_is_put_back_at_home() {
     settle(&mut b);
     b.click("Legg tilbake");
     settle(&mut b);
+    b.shows("La tilbake notat.txt i Hjem, for mappa er borte");
     assert_eq!(kept(&b, "/home/notat.txt"), "blåbær\n");
 }
 

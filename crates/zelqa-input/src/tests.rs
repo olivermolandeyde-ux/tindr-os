@@ -345,6 +345,20 @@ fn each_layout_has_its_own_letters_and_signs() {
     assert_eq!(corner(0), ['|', '§']);
     assert_eq!(corner(1), ['§', '½']);
     assert_eq!(corner(2), ['½', '§']);
+    let third = |n, code| {
+        let mods = Modifiers {
+            alt_gr: true,
+            ..Modifiers::default()
+        };
+        char_for(Layout::from_number(n), code, mods)
+    };
+    for n in [0, 1, 2, 4] {
+        assert_eq!(third(n, KEY_E), Some('€'), "{n}");
+    }
+    assert_eq!(third(3, KEY_E), Some('e'));
+    assert_eq!(third(2, KEY_102ND), Some('\\'));
+    assert_eq!(third(4, KEY_4), Some('€'));
+    assert_eq!(typed(Layout::EnglishUs, KEY_EQUAL, false), '=');
     assert_eq!(Layout::from_number(99), Layout::Norwegian);
     // Changing it keeps what is held down.
     let mut keys = Keyboard::new(Layout::Norwegian);
