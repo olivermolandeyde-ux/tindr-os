@@ -78,6 +78,8 @@ pub enum Paint {
         text: String,
         checked: bool,
         focused: bool,
+        /// The byte of `text` the caret is before.
+        caret: usize,
     },
 }
 
@@ -95,6 +97,9 @@ pub struct Interactive {
     pub action: Action,
 }
 
+/// The longest text a field takes, in bytes.
+const FIELD_MAX: usize = 1024;
+
 /// Form values, checkbox states, DOM text overrides and keyboard focus that
 /// layout and paint consult.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -103,6 +108,9 @@ pub struct FormState {
     checked: Vec<(String, bool)>,
     texts: Vec<(String, String)>,
     pub focus: Option<String>,
+    /// A field, and how many bytes of its text are after the caret. Every other field has
+    /// the caret at the end.
+    caret: Option<(String, usize)>,
 }
 
 impl FormState {
@@ -127,23 +135,76 @@ impl FormState {
         }
     }
 
+    /// The byte of the field's text that the caret is before.
+    pub fn caret(&self, id: &str) -> usize {
+        let text = self.value(id);
+        let after = self.caret.iter().find(|(field, _)| field == id);
+        let mut at = text
+            .len()
+            .saturating_sub(after.map_or(0, |(_, after)| *after));
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    }
+
+    fn put_caret(&mut self, id: &str, at: usize) -> bool {
+        let moved = at != self.caret(id);
+        self.caret = Some((id.to_string(), self.value(id).len() - at));
+        moved
+    }
+
+    /// Moves the caret one letter; `false` at the end of the text.
+    pub fn step(&mut self, id: &str, right: bool) -> bool {
+        let (before, after) = self.value(id).split_at(self.caret(id));
+        let to = if right {
+            before.len() + after.chars().next().map_or(0, char::len_utf8)
+        } else {
+            before.len() - before.chars().next_back().map_or(0, char::len_utf8)
+        };
+        self.put_caret(id, to)
+    }
+
+    /// Moves the caret to the start or the end.
+    pub fn jump(&mut self, id: &str, end: bool) -> bool {
+        let to = if end { self.value(id).len() } else { 0 };
+        self.put_caret(id, to)
+    }
+
+    /// Types `ch` where the caret is.
     pub fn push_value(&mut self, id: &str, ch: char) {
         if ch.is_control() {
             return;
         }
         let mut text = self.value(id).to_string();
-        if text.len() + ch.len_utf8() > 64 {
+        if text.len() + ch.len_utf8() > FIELD_MAX {
             return;
         }
-        text.push(ch);
+        // The caret is counted from the end, so it stays after the new letter.
+        text.insert(self.caret(id), ch);
         self.set_value(id, &text);
     }
 
+    /// Takes away the letter before the caret.
     pub fn pop_value(&mut self, id: &str) {
         let mut text = self.value(id).to_string();
-        if text.pop().is_some() {
+        if let Some(last) = text[..self.caret(id)].chars().next_back() {
+            text.remove(self.caret(id) - last.len_utf8());
             self.set_value(id, &text);
         }
+    }
+
+    /// Takes away the letter after the caret; `false` when there is none.
+    pub fn remove_after(&mut self, id: &str) -> bool {
+        let at = self.caret(id);
+        let mut text = self.value(id).to_string();
+        if at == text.len() {
+            return false;
+        }
+        text.remove(at);
+        self.set_value(id, &text);
+        self.put_caret(id, at);
+        true
     }
 
     pub fn checked(&self, id: &str) -> bool {
@@ -689,6 +750,7 @@ impl Ctx<'_> {
                     text: label,
                     checked: false,
                     focused,
+                    caret: 0,
                 });
                 self.push_interactive(rect, Action::Button { id });
                 *cy += 36;
@@ -703,6 +765,7 @@ impl Ctx<'_> {
                     text: String::new(),
                     checked,
                     focused,
+                    caret: 0,
                 });
                 self.push_interactive(rect, Action::Checkbox { id });
                 *cy += 28;
@@ -719,6 +782,7 @@ impl Ctx<'_> {
                     text: label,
                     checked: false,
                     focused,
+                    caret: 0,
                 });
                 self.push_interactive(rect, Action::Button { id });
                 *cy += 36;
@@ -734,6 +798,7 @@ impl Ctx<'_> {
                     text: value,
                     checked: false,
                     focused,
+                    caret: self.form.caret(&id),
                 });
                 self.push_interactive(rect, Action::TextInput { id });
                 *cy += 34;

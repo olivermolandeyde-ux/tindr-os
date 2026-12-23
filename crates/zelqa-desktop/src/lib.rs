@@ -38,6 +38,7 @@ pub mod caret;
 pub mod clock;
 pub mod control;
 mod finder;
+pub mod layers;
 mod line_icons;
 pub mod look;
 mod pages;
@@ -152,6 +153,8 @@ pub struct Window {
     /// Its place on the desktop. The order of the windows says which is in front; the place
     /// stays, so a window does not move when it is clicked.
     place: usize,
+    /// Where it was dragged to, from the corner of the desktop area.
+    moved: Option<(i32, i32)>,
 }
 
 /// One workspace with its windows and active window.
@@ -179,6 +182,8 @@ impl Workspace {
 pub struct Notification {
     pub title: String,
     pub body: String,
+    /// When it was first shown, in seconds on the machine's clock.
+    since: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -409,6 +414,29 @@ impl BrowserState {
     }
 }
 
+/// What every app may reach: the ones that are part of the desktop, which ask for nothing
+/// but its window, and then the installed packages.
+fn all_apps() -> AccessReport {
+    let mut report = AccessReport::new();
+    for app in AppId::ALL {
+        report.add(&format!("zelqa.desktop.{}", app.slug()), &[], &[]);
+    }
+    for package in installed_packages().apps() {
+        let words = |rights: &[String]| -> Vec<String> { rights.to_vec() };
+        let (declared, granted) = (words(&package.declared), words(&package.granted));
+        let declared: Vec<&str> = declared.iter().map(String::as_str).collect();
+        let granted: Vec<&str> = granted.iter().map(String::as_str).collect();
+        report.add(&package.app, &declared, &granted);
+    }
+    report
+}
+
+/// How long a notification stays.
+const NOTICE_SECONDS: u64 = 7;
+
+/// The longest text the editor takes, in bytes. A session holds it too, in every undo step.
+const EDITOR_MAX: usize = 16 * 1024;
+
 /// Complete desktop state: workspaces, shell and per-app state.
 #[derive(Debug, Clone)]
 pub struct Desktop {
@@ -464,6 +492,12 @@ pub struct Desktop {
     editor_text: String,
     /// The byte the editor's caret is before. Beyond the end means after the last letter.
     editor_caret: usize,
+    /// The line of the editor's text that is at the top of its window.
+    editor_first: usize,
+    /// The column that Up and Down keep to, also past shorter lines.
+    editor_column: Option<usize>,
+    /// The window that follows the pointer, and where in it the pointer holds.
+    dragging: Option<(u32, i32, i32)>,
     /// Where the caret was in the picture drawn last.
     caret: Cell<Option<Caret>>,
     image_index: usize,
@@ -572,7 +606,7 @@ impl Desktop {
             saved_session: None,
             session_open: false,
             session_focus: 0,
-            access_report: installed_packages(),
+            access_report: all_apps(),
             access_open: false,
             access_selected: 0,
             backup_manifest_text: None,
@@ -590,6 +624,9 @@ impl Desktop {
             term_input: String::new(),
             editor_text: String::new(),
             editor_caret: usize::MAX,
+            editor_first: usize::MAX,
+            editor_column: None,
+            dragging: None,
             caret: Cell::new(None),
             image_index: 0,
             system_stats: None,
@@ -659,7 +696,11 @@ impl Desktop {
         let id = self.next_id;
         self.next_id += 1;
         let ws = self.workspace_mut();
-        let taken = |place: &usize| ws.windows.iter().any(|w| w.place == *place);
+        let taken = |place: &usize| {
+            ws.windows
+                .iter()
+                .any(|w| w.place == *place && w.moved.is_none())
+        };
         let place = (0..).find(|place| !taken(place)).unwrap_or(0);
         ws.windows.push(Window {
             id,
@@ -667,6 +708,7 @@ impl Desktop {
             minimized: false,
             maximized: false,
             place,
+            moved: None,
         });
         ws.active = Some(id);
         self.bring_to_front(id);
@@ -1305,7 +1347,7 @@ impl Desktop {
             AppId::Editor => {
                 let mut inserted = false;
                 for ch in text.chars() {
-                    if self.editor_text.len() + ch.len_utf8() > 512 {
+                    if self.editor_text.len() + ch.len_utf8() > EDITOR_MAX {
                         break;
                     }
                     self.editor_insert(ch);
@@ -1417,7 +1459,27 @@ impl Desktop {
         self.notifications.push(Notification {
             title: String::from(title),
             body: String::from(body),
+            since: None,
         });
+    }
+
+    /// Tells what the time is, in seconds: a notification goes away by itself after a while.
+    /// `true` when one did.
+    pub fn age_notifications(&mut self, now: u64) -> bool {
+        let before = self.notifications.len();
+        self.notifications.retain_mut(|n| {
+            let since = *n.since.get_or_insert(now);
+            // A clock that is set back does not keep it for ever.
+            (since..since + NOTICE_SECONDS).contains(&now)
+        });
+        self.notifications.len() != before
+    }
+
+    /// The card under a point; clicking it puts it away.
+    pub(crate) fn notification_at(&self, x: i32, y: i32) -> Option<usize> {
+        let (w, h, k) = (self.viewport_w, self.viewport_h, self.k());
+        let shown = self.notifications.len().min(3);
+        (0..shown).find(|&i| inside(notification_rect(i, w, h, k), x, y))
     }
 
     pub fn dismiss_notifications(&mut self) {
@@ -1541,7 +1603,7 @@ impl Desktop {
         let Some(wallpaper) = parse_index(parts[10], look::WALLPAPERS.len()) else {
             return false;
         };
-        if editor.len() > 512 || calc_expr.len() > 32 || term.len() > 64 {
+        if editor.len() > EDITOR_MAX || calc_expr.len() > 32 || term.len() > 64 {
             return false;
         }
         self.wallpaper = wallpaper;
@@ -1688,6 +1750,9 @@ impl Desktop {
     fn app_key(&mut self, app: AppId, key: Key) -> bool {
         let before = self.undo_snapshot();
         let changed = self.app_key_inner(app, key);
+        if app == AppId::Editor {
+            self.follow_caret();
+        }
         if changed && self.undo_snapshot() != before {
             self.undo_stack.record(&before);
             self.history_last_action = String::from(match app {
@@ -1722,6 +1787,7 @@ impl Desktop {
     /// The keys that move the caret or remove a letter beside it.
     fn editor_move(&mut self, key: Key) -> bool {
         let at = self.editor_at();
+        let column = self.editor_column.take();
         let text = &self.editor_text;
         let before = text[..at].chars().next_back().map(|c| at - c.len_utf8());
         let after = text[at..].chars().next().map(|c| at + c.len_utf8());
@@ -1748,12 +1814,15 @@ impl Desktop {
                 let Some(view) = self.editor_view() else {
                     return false;
                 };
-                let (from, to) = view.lines[view.row(at)];
+                let row = view.row(at);
                 match key {
-                    Key::Home => Some(from),
-                    // A long line goes on after the last letter that fits.
-                    Key::End => Some(to),
-                    key => view.beside(text, at, key == Key::Down),
+                    Key::Home => Some(view.lines[row].0),
+                    Key::End => Some(view.end_of(text, row)),
+                    key => {
+                        let column = column.unwrap_or_else(|| view.column_of(text, at));
+                        self.editor_column = Some(column);
+                        view.beside(text, at, column, key == Key::Down)
+                    }
                 }
             }
             _ => None,
@@ -1762,6 +1831,13 @@ impl Desktop {
             self.editor_caret = to;
         }
         to.is_some_and(|to| to != at)
+    }
+
+    /// Scrolls the editor no further than it takes to show the caret.
+    fn follow_caret(&mut self) {
+        if let Some(view) = self.editor_view() {
+            self.editor_first = view.first;
+        }
     }
 
     /// How the text lies in the editor's window, when that is the active one.
@@ -1775,6 +1851,7 @@ impl Desktop {
         Some(CodeView::new(
             &self.editor_text,
             self.editor_at(),
+            self.editor_first,
             window_content(r, k),
             k,
         ))
@@ -1821,15 +1898,21 @@ impl Desktop {
                 _ => false,
             },
             AppId::Editor => match key {
-                Key::Char(c) if !c.is_control() && self.editor_text.len() + c.len_utf8() <= 512 => {
+                Key::Char(c)
+                    if !c.is_control() && self.editor_text.len() + c.len_utf8() <= EDITOR_MAX =>
+                {
                     self.editor_insert(c);
                     true
                 }
-                Key::Enter if self.editor_text.len() < 512 => {
+                Key::Enter if self.editor_text.len() < EDITOR_MAX => {
                     self.editor_insert('\n');
                     true
                 }
                 Key::Escape => self.save_note_from_editor(),
+                Key::Char(_) | Key::Enter => {
+                    self.notify("Editor", "Teksten er så lang som den kan bli");
+                    true
+                }
                 key => self.editor_move(key),
             },
             AppId::Files => match key {
@@ -2197,6 +2280,19 @@ impl Desktop {
 
     fn browser_key(&mut self, key: Key) -> bool {
         match key {
+            Key::Left | Key::Right | Key::Home | Key::End | Key::Delete => {
+                let Some(id) = self.browser_focused_is_text() else {
+                    return false;
+                };
+                let form = &mut self.browser.form;
+                match key {
+                    Key::Left => form.step(&id, false),
+                    Key::Right => form.step(&id, true),
+                    Key::Home => form.jump(&id, false),
+                    Key::End => form.jump(&id, true),
+                    _ => form.remove_after(&id),
+                }
+            }
             Key::Escape => {
                 if self.browser.form.focus.is_some() {
                     self.browser.form.focus = None;
@@ -2302,9 +2398,21 @@ impl Desktop {
         let title = self.browser.page().title;
         let url = format!("zelqa://{}", self.browser.page);
         let y = addr.y + 20 * k;
-        draw_text(c, title, addr.x + 14 * k, y, caption, p.text);
-        let after = addr.x + 26 * k + text_w(title, caption);
-        draw_text(c, &url, after, y, regular, p.text_muted);
+        // The name first; the address gets what is left, if that is enough to read.
+        let title = fit(title, caption, addr.w - 28 * k);
+        draw_text(c, &title, addr.x + 14 * k, y, caption, p.text);
+        let after = addr.x + 26 * k + text_w(&title, caption);
+        let left = addr.x + addr.w - 14 * k - after;
+        if left > 60 * k {
+            draw_text(
+                c,
+                &fit(&url, regular, left),
+                after,
+                y,
+                regular,
+                p.text_muted,
+            );
+        }
         let page_rect = Rect::new(r.x, r.y + tb_h, r.w, r.h - tb_h);
         if page_rect.w <= 0 || page_rect.h <= 0 {
             return;
@@ -2585,6 +2693,7 @@ impl Desktop {
     /// Delivers one left-button pointer click at viewport coordinates.
     /// Hit areas match the drawn panel, dock, window title bars and palette.
     pub fn handle_pointer(&mut self, x: i32, y: i32) -> bool {
+        self.dragging = None;
         self.input_events = self.input_events.saturating_add(1);
         self.keyboard = false;
         let (w, h) = (self.viewport_w, self.viewport_h);
@@ -2607,6 +2716,11 @@ impl Desktop {
         }
         if self.search_open {
             self.finder_pointer(x, y);
+            return true;
+        }
+        if let Some(i) = self.notification_at(x, y) {
+            // Card 0 is the newest.
+            self.notifications.remove(self.notifications.len() - 1 - i);
             return true;
         }
         for i in 0..self.workspaces.len() {
@@ -2721,9 +2835,13 @@ impl Desktop {
                     .any(|w| w.id == id && w.app == AppId::Editor);
                 if editor && y >= r.y + TITLE_H * k {
                     let at = self.editor_at();
-                    let view = CodeView::new(&self.editor_text, at, content, k);
+                    let view = CodeView::new(&self.editor_text, at, self.editor_first, content, k);
                     self.editor_caret = view.at(&self.editor_text, x, y);
+                    self.editor_first = view.first;
+                    self.editor_column = None;
                 }
+                // A press on the title takes hold of the window.
+                self.dragging = (y < r.y + TITLE_H * k).then_some((id, x - r.x, y - r.y));
                 self.workspace_mut().active = Some(id);
                 self.bring_to_front(id);
                 return true;
@@ -3033,9 +3151,7 @@ impl Desktop {
         let p = Theme::Dark.appearance().palette();
         for (i, app) in COLUMN.into_iter().enumerate() {
             let r = column_rect(i, k);
-            look::slot(c, p, r, 11 * k, false, k);
-            let glyph = Rect::new(r.x + 6 * k, r.y + 6 * k, r.w - 12 * k, r.h - 12 * k);
-            look::icon(c, app, glyph);
+            look::app_icon(c, p, app, r, k);
             let st = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
             let tw = text_w(app.title(), st);
             let x = r.x + (r.w - tw) / 2;
@@ -3044,31 +3160,9 @@ impl Desktop {
         self.draw_big_clock(c, k, p);
     }
 
-    /// Everything above the wallpaper, so a caller can keep the wallpaper and
-    /// repaint only this.
-    pub fn render_over(&self, c: &mut Canvas<'_>) {
-        self.render_behind_search(c);
-        self.render_search(c);
-        if let Some(caret) = self.caret() {
-            caret.draw(c);
-        }
-    }
-
-    /// The search field, over what [`Self::render_behind_search`] drew. Without the caret.
-    pub fn render_search(&self, c: &mut Canvas<'_>) {
-        let k = scale_for(c.width() as u32, c.height() as u32) as i32;
-        self.draw_finder(c, k, self.theme.appearance().palette());
-    }
-
-    /// Everything but the search field. Nothing here changes while people type in it, so
-    /// a caller can keep the result until it closes.
-    pub fn render_behind_search(&self, c: &mut Canvas<'_>) {
+    fn draw_bar(&self, c: &mut Canvas<'_>, k: i32, p: &Palette) {
         let (w, h) = (c.width(), c.height());
-        let k = scale_for(w as u32, h as u32) as i32;
-        let p = self.theme.appearance().palette();
         let panel_h = panel_h(k);
-        self.caret.set(None);
-        self.draw_backdrop(c, k);
         // Top panel: glass with the chrome line under it.
         look::glass(c, p, Rect::new(0, 0, w, panel_h), 0, k);
         c.fill_round_rect(Rect::new(0, 0, w, panel_h), 0, p.background_bottom, 90);
@@ -3122,24 +3216,32 @@ impl Desktop {
         }
         self.draw_bar_buttons(c, k, p);
         self.draw_bar_clock(c, k, p);
-        // Desktop area and dock.
-        let ws = self.workspace();
-        // A window's glass shows the wallpaper, not the windows under it: their buttons and
-        // text would only be smudges behind its own.
-        let (visible, places): (Vec<&Window>, Vec<Rect>) =
-            self.window_rects((w, h), k).into_iter().unzip();
-        let clear: Vec<Option<Vec<u32>>> = places
-            .iter()
-            .enumerate()
-            .map(|(i, &r)| {
-                let covers = places[..i].iter().any(|&o| overlap(o, r));
-                covers.then(|| look::pixels_in(c, r))
-            })
-            .collect();
-        for ((win, &rect), clear) in visible.iter().zip(&places).zip(&clear) {
-            let focused = ws.active == Some(win.id);
-            self.draw_window(c, win, (rect, clear.as_deref()), focused, k, p);
+    }
+
+    /// All windows but the front one. A window's glass shows `empty`, the desktop without
+    /// windows, and not the windows under it: their buttons and text would only be smudges
+    /// behind its own.
+    fn draw_windows_behind(&self, c: &mut Canvas<'_>, empty: Option<&[u32]>, k: i32, p: &Palette) {
+        let rects = self.window_rects((c.width(), c.height()), k);
+        if let Some((_, behind)) = rects.split_last() {
+            for &(win, r) in behind {
+                self.draw_window(c, win, (r, empty), k, p);
+                self.draw_content(c, win, r, k, p);
+            }
         }
+    }
+
+    /// The front window without what is in it.
+    fn draw_front_frame(&self, c: &mut Canvas<'_>, empty: Option<&[u32]>, k: i32, p: &Palette) {
+        let rects = self.window_rects((c.width(), c.height()), k);
+        if let Some(&(win, r)) = rects.last() {
+            self.draw_window(c, win, (r, empty), k, p);
+        }
+    }
+
+    fn draw_dock(&self, c: &mut Canvas<'_>, k: i32, p: &Palette) {
+        let (w, h) = (c.width(), c.height());
+        let ws = self.workspace();
         // Dock: a glass shelf of chrome buttons.
         let shelf = dock_rect(w, h, k);
         look::shadow(c, p, shelf, 18 * k, (12 * k, 24 * k), 150);
@@ -3150,17 +3252,25 @@ impl Desktop {
             .map(|w| w.app);
         for (i, app) in AppId::ALL.into_iter().enumerate() {
             let r = dock_button_rect(i, w, h, k);
-            let focused = active_app == Some(app);
-            look::slot(c, p, r, 11 * k, focused, k);
-            let glyph = Rect::new(r.x + 6 * k, r.y + 6 * k, r.w - 12 * k, r.h - 12 * k);
-            look::icon(c, app, glyph);
+            look::app_icon(c, p, app, r, k);
+            // A dot under what is open, and a bar under what has the keyboard.
             if ws.windows.iter().any(|w| w.app == app) {
-                let lamp = Rect::new(r.x + r.w / 2 - 7 * k, r.y + r.h + 3 * k, 14 * k, 3 * k);
+                let half = if active_app == Some(app) {
+                    8 * k
+                } else {
+                    2 * k
+                };
+                let y = r.y + r.h + 3 * k;
+                let lamp = Rect::new(r.x + r.w / 2 - half, y, 2 * half, 3 * k);
                 c.fill_round_rect(lamp, 2 * k, p.accent_strong, 255);
             }
         }
-        // Notification cards, bottom right over the dock: the newest lowest, and clear of
-        // the windows' titles and buttons.
+    }
+
+    /// Notification cards, bottom right over the dock: the newest lowest, and clear of the
+    /// windows' titles and buttons.
+    fn draw_notifications(&self, c: &mut Canvas<'_>, k: i32, p: &Palette) {
+        let (w, h) = (c.width(), c.height());
         for (i, n) in self.notifications.iter().rev().take(3).enumerate() {
             let card = notification_rect(i, w, h, k);
             look::shadow(c, p, card, radius::LARGE as i32 * k, (6 * k, 14 * k), 110);
@@ -3173,20 +3283,17 @@ impl Desktop {
             let regular = style(ts::CAPTION, ts::WEIGHT_REGULAR, k);
             draw_text(c, &n.body, x, card.y + 39 * k, regular, p.text);
         }
-        self.hide_covered_caret(w, h, k);
-        self.draw_control(c, k, p);
-        self.draw_page(c, k, p, false);
     }
 
     fn draw_window(
         &self,
         c: &mut Canvas<'_>,
         win: &Window,
-        (r, clear): (Rect, Option<&[u32]>),
-        focused: bool,
+        (r, empty): (Rect, Option<&[u32]>),
         k: i32,
         p: &Palette,
     ) {
+        let focused = self.workspace().active == Some(win.id);
         let round = 14 * k;
         let (drop, blur, alpha) = if focused {
             (26 * k, 34 * k, 190)
@@ -3194,7 +3301,7 @@ impl Desktop {
             (16 * k, 24 * k, 130)
         };
         look::shadow(c, p, r, round, (drop, blur), alpha);
-        look::glass_over(c, p, r, round, clear, k);
+        look::glass_over(c, p, r, round, empty, k);
         let bar_h = TITLE_H * k;
         look::well(
             c,
@@ -3220,9 +3327,21 @@ impl Desktop {
             let face = Rect::new(b.x + 4 * k, b.y + 4 * k, b.w - 8 * k, b.h - 8 * k);
             look::window_button(c, slot, face);
         }
+    }
+
+    fn draw_content(&self, c: &mut Canvas<'_>, win: &Window, r: Rect, k: i32, p: &Palette) {
         // Panels and the search field take the keyboard from the window.
-        let typing = focused && !self.control_open && !self.search_open && !self.page_open();
-        self.draw_app(c, win.app, (window_content(r, k), k), typing, p);
+        let typing = self.workspace().active == Some(win.id) && self.typing();
+        // Whatever an app draws, it stays inside its own window.
+        let bar = TITLE_H * k;
+        let body = Rect::new(r.x + k, r.y + bar, r.w - 2 * k, r.h - bar - k);
+        c.within(body, |c| {
+            self.draw_app(c, win.app, (window_content(r, k), k), typing, p);
+        });
+        let caret = self.caret.get().filter(|_| typing).map(|caret| caret.rect);
+        if caret.is_some_and(|at| !inside(body, at.x, at.y) || !inside(body, at.x, at.y + at.h)) {
+            self.caret.set(None);
+        }
     }
 
     /// Text in letters of equal width, broken where the window ends. `at` is where the caret
@@ -3231,11 +3350,11 @@ impl Desktop {
         &self,
         c: &mut Canvas<'_>,
         (r, k): (Rect, i32),
-        (text, at): (&str, usize),
+        (text, at, first): (&str, usize, usize),
         ink: impl Fn(usize) -> Color,
         caret: Option<Color>,
     ) {
-        let view = CodeView::new(text, at, r, k);
+        let view = CodeView::new(text, at, first, r, k);
         let mono = TextFace::new(Family::Mono, false).stack();
         let shown = view.lines.iter().enumerate().skip(view.first);
         for (row, &(from, to)) in shown.take(view.room) {
@@ -3317,13 +3436,17 @@ impl Desktop {
                 self.draw_code(
                     c,
                     (r, k),
-                    (&text, text.len()),
+                    (&text, text.len(), usize::MAX),
                     |at| if at >= typed { p.accent } else { p.text },
                     caret,
                 );
             }
             AppId::Editor => {
-                let text = (self.editor_text.as_str(), self.editor_at());
+                let text = (
+                    self.editor_text.as_str(),
+                    self.editor_at(),
+                    self.editor_first,
+                );
                 self.draw_code(c, (r, k), text, |_| p.text, caret);
                 if self.editor_text.is_empty() {
                     let face = style(ts::BODY - 1, ts::WEIGHT_REGULAR, k);
@@ -3647,7 +3770,18 @@ fn window_rect(
             // and grab each window.
             let x = area.x + ((area.w - w) / 2 - 30 * k).max(8 * k) + idx as i32 * 46 * k;
             let y = area.y + ((area.h - h) / 3).max(8 * k) + idx as i32 * (TITLE_H + 2) * k;
-            Rect::new(x.min(area.x + area.w - w), y.min(area.y + area.h - h), w, h)
+            let (x, y) = match win.moved {
+                None => (x.min(area.x + area.w - w), y.min(area.y + area.h - h)),
+                // Enough of the title always stays in reach.
+                Some((x, y)) => {
+                    let part = 120 * k;
+                    (
+                        (area.x + x).clamp(part - w, area.x + area.w - part),
+                        (area.y + y).clamp(area.y - 8 * k, area.y + area.h - TITLE_H * k),
+                    )
+                }
+            };
+            Rect::new(x, y, w, h)
         }
     }
 }

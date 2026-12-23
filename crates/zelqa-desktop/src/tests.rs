@@ -440,7 +440,7 @@ fn notifications_and_settings_gate_notifications_and_theme() {
 #[test]
 fn script_report_uses_real_input_and_has_per_app_frames() {
     let report = script_report();
-    assert_eq!(report.len(), 109);
+    assert_eq!(report.len(), 117); // eight apps more under "Tilganger"
     assert_eq!(report, script_report());
     let joined = report.join("\n");
     assert!(joined.contains("browser start page=hjem url=zelqa://hjem status=\"Klar\""));
@@ -527,16 +527,16 @@ fn script_report_uses_real_input_and_has_per_app_frames() {
     ));
     assert!(joined.contains("session app app app=settings index=7 row=\"Økt\" theme=dark"));
     assert!(joined.contains("session clipboard entries=1 current=\"notat\" undo_depth=5"));
-    assert!(joined.contains("access open=true apps=3 selected=2"));
+    assert!(joined.contains("access open=true apps=11 selected=2"));
     assert!(joined.contains(
-        "access-app index=0 app zelqa.limited: declared=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt granted=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt denied=- extra=-"
+        "access-app index=8 app zelqa.limited: declared=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt granted=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt denied=- extra=-"
     ));
     assert!(joined.contains(
-        "access-app index=1 app zelqa.trusted: declared=perm.device = 1af4:1001,perm.file.write = /system/config,perm.net = tcp,perm.net = udp,perm.registry = echo granted=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo denied=perm.file.write = /system/config extra=-"
+        "access-app index=9 app zelqa.trusted: declared=perm.device = 1af4:1001,perm.file.write = /system/config,perm.net = tcp,perm.net = udp,perm.registry = echo granted=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo denied=perm.file.write = /system/config extra=-"
     ));
     assert!(
         joined.contains(
-            "access-app index=2 app zelqa.spinner: declared=- granted=- denied=- extra=-"
+            "access-app index=10 app zelqa.spinner: declared=- granted=- denied=- extra=-"
         )
     );
     assert!(joined.contains("backup open=true saved=true files=2 status=\"verifisert\""));
@@ -843,15 +843,17 @@ fn backup_manifest_detects_changes_and_restores_user_files() {
 #[test]
 fn access_view_lists_declared_granted_and_denied_rights() {
     let mut d = Desktop::new();
-    assert_eq!(d.access_len(), 3);
+    assert_eq!(d.access_len(), AppId::ALL.len() + 3);
     assert!(d.click_tool(Tool::Access));
     assert!(d.access_open);
     let lines = d.a11y();
     let expected = [
-        "access open=true apps=3 selected=0",
-        "access-app index=0 app zelqa.limited: declared=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt granted=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt denied=- extra=-",
-        "access-app index=1 app zelqa.trusted: declared=perm.device = 1af4:1001,perm.file.write = /system/config,perm.net = tcp,perm.net = udp,perm.registry = echo granted=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo denied=perm.file.write = /system/config extra=-",
-        "access-app index=2 app zelqa.spinner: declared=- granted=- denied=- extra=-",
+        "access open=true apps=11 selected=0",
+        "access-app index=0 app zelqa.desktop.files: declared=- granted=- denied=- extra=-",
+        "access-app index=7 app zelqa.desktop.browser: declared=- granted=- denied=- extra=-",
+        "access-app index=8 app zelqa.limited: declared=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt granted=perm.file.read = /notes/public.txt,perm.file.write = /notes/out.txt denied=- extra=-",
+        "access-app index=9 app zelqa.trusted: declared=perm.device = 1af4:1001,perm.file.write = /system/config,perm.net = tcp,perm.net = udp,perm.registry = echo granted=perm.device = 1af4:1001,perm.net = tcp,perm.net = udp,perm.registry = echo denied=perm.file.write = /system/config extra=-",
+        "access-app index=10 app zelqa.spinner: declared=- granted=- denied=- extra=-",
     ];
     for line in expected {
         assert!(lines.iter().any(|l| l == line), "missing {line}");
@@ -861,22 +863,22 @@ fn access_view_lists_declared_granted_and_denied_rights() {
     assert!(
         d.a11y()
             .iter()
-            .any(|l| l == "access open=true apps=3 selected=2")
+            .any(|l| l == "access open=true apps=11 selected=10")
     );
     let _ = d.handle(Key::Down);
     assert!(
         d.a11y()
             .iter()
-            .any(|l| l == "access open=true apps=3 selected=0")
+            .any(|l| l == "access open=true apps=11 selected=0")
     );
     let (rx, ry) = d.access_item_center(1).unwrap();
     assert!(d.handle_pointer(rx, ry));
     assert!(
         d.a11y()
             .iter()
-            .any(|l| l == "access open=true apps=3 selected=1")
+            .any(|l| l == "access open=true apps=11 selected=1")
     );
-    assert!(d.access_item_center(3).is_none());
+    assert!(d.access_item_center(11).is_none());
     let _ = d.handle(Key::Escape);
     assert!(!d.access_open);
     // Overlays are mutually exclusive.
@@ -2163,42 +2165,173 @@ fn long_pages_scroll_and_links_stay_where_they_are_seen() {
     }
 }
 
-/// The display service keeps the picture behind the search field while people type: it must
-/// be the same one a full drawing would give, whatever is typed.
-#[test]
-fn typing_in_search_never_changes_what_is_behind_it() {
+/// The display service draws only what has changed. Whatever happens, the picture must be
+/// the one a full drawing gives, and what is said to be untouched must be so.
+fn draw_only_what_changed(mut seed: u32) {
     let (w, h) = (1024, 768);
+    let mut walls: Vec<Option<Vec<u32>>> = vec![None; look::WALLPAPERS.len()];
     let mut d = demo_desktop();
-    d.toggle_search();
-    let behind = |d: &Desktop| {
-        let mut px = vec![0x0060_7080u32; (w * h) as usize];
-        let mut c = Canvas::new(&mut px, w as u32, h as u32).unwrap();
-        d.render_behind_search(&mut c);
-        px
+    d.set_viewport(w, h);
+    let mut layers = layers::Layers::default();
+    let mut px = vec![0u32; (w * h) as usize];
+    let mut random = |n: usize| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) as usize % n
     };
-    let kept = behind(&d);
-    for key in [
+    let keys = [
         Key::Char('b'),
-        Key::Down,
-        Key::Space,
         Key::Char('9'),
-        Key::Backspace,
-        Key::Backspace,
-        Key::Backspace,
-        Key::Right,
-        Key::Tab,
         Key::Char('ø'),
+        Key::Space,
+        Key::Backspace,
+        Key::Enter,
+        Key::Tab,
         Key::Up,
-    ] {
-        assert!(d.handle(key));
-        assert!(d.search_open);
-        assert!(behind(&d) == kept, "{key:?}");
-        let mut px = kept.clone();
+        Key::Down,
+        Key::Left,
+        Key::Right,
+        Key::Escape,
+        Key::Find,
+    ];
+    let mut parts = 0;
+    let mut at = (500, 300);
+    for step in 0..170 {
+        let what = random(20);
+        match what {
+            0 => d.set_wall_seconds(step * 60),
+            1 => d.open_app(AppId::ALL[random(AppId::ALL.len())]),
+            2..=4 => {
+                at = (random(w as usize) as i32, random(h as usize) as i32);
+                let _ = d.handle_pointer(at.0, at.1);
+            }
+            5 => {
+                // Take hold of the front window's title.
+                let rects = d.window_rects((w, h), d.k());
+                if let Some(&(_, r)) = rects.last() {
+                    at = (r.x + r.w / 2, r.y + 8);
+                    let _ = d.handle_pointer(at.0, at.1);
+                }
+            }
+            6..=8 => {
+                at = (at.0 + random(80) as i32 - 40, at.1 + random(80) as i32 - 40);
+                let _ = d.drag(at.0, at.1);
+            }
+            9 => d.drop_window(),
+            10 => d.dismiss_notifications(),
+            _ => {
+                let _ = d.handle(keys[random(keys.len())]);
+            }
+        }
+        let wall = walls[d.wallpaper()]
+            .get_or_insert_with(|| look::wallpaper_pixels(d.wallpaper(), w as u32, h as u32));
+        let before = px.clone();
         let mut c = Canvas::new(&mut px, w as u32, h as u32).unwrap();
-        d.render_search(&mut c);
-        d.caret().unwrap().draw(&mut c);
-        assert!(px == flat(&d, w, h), "{key:?}");
+        let part = d.render_layers(&mut c, wall, &mut layers, true);
+        let mut full = wall.clone();
+        let mut c = Canvas::new(&mut full, w as u32, h as u32).unwrap();
+        d.render_without_caret(&mut c);
+        assert!(px == full, "step {step}, action {what}");
+        if let Some(r) = part {
+            parts += 1;
+            for (i, (a, b)) in before.iter().zip(&px).enumerate() {
+                assert!(a == b || inside(r, i as i32 % w, i as i32 / w));
+            }
+        }
     }
+    assert!(parts > 15, "only {parts} pictures were drawn in part");
+}
+
+// Three walks, so they can run at the same time.
+#[test]
+fn drawing_only_what_changed_gives_the_same_picture() {
+    draw_only_what_changed(7);
+}
+
+#[test]
+fn drawing_only_what_changed_gives_the_same_picture_again() {
+    draw_only_what_changed(2026);
+}
+
+#[test]
+fn drawing_only_what_changed_gives_the_same_picture_still() {
+    draw_only_what_changed(1223);
+}
+
+/// Typing in a window draws the inside of that window and nothing else.
+#[test]
+fn a_letter_draws_only_its_window() {
+    let mut d = typing_desktop(AppId::Editor);
+    let wall = look::wallpaper_pixels(0, 1280, 800);
+    let mut layers = layers::Layers::default();
+    let mut px = vec![0u32; 1280 * 800];
+    let mut draw = |d: &Desktop| {
+        let mut c = Canvas::new(&mut px, 1280, 800).unwrap();
+        d.render_layers(&mut c, &wall, &mut layers, true)
+    };
+    assert_eq!(draw(&d), None);
+    for _ in 0..3 {
+        let _ = d.handle(Key::Char('a'));
+        let r = d.window_rects((1280, 800), 1)[0].1;
+        assert_eq!(draw(&d), Some(r));
+    }
+}
+
+/// A window follows the pointer that holds its title, and stays when it is let go.
+#[test]
+fn windows_are_moved_by_their_title() {
+    let mut d = typing_desktop(AppId::Files);
+    let place = |d: &Desktop| d.window_rects((1280, 800), 1).last().unwrap().1;
+    let from = place(&d);
+    let hold = (from.x + 200, from.y + 12);
+    assert!(d.handle_pointer(hold.0, hold.1));
+    assert!(!d.drag(hold.0, hold.1) || place(&d) == from);
+    assert!(d.drag(hold.0 - 70, hold.1 + 33));
+    let to = place(&d);
+    assert_eq!(
+        (to.x, to.y, to.w, to.h),
+        (from.x - 70, from.y + 33, from.w, from.h)
+    );
+    // Never out of reach, whatever the pointer does.
+    for (x, y) in [(-5000, -5000), (5000, 5000), (0, 799), (1279, 0)] {
+        let _ = d.drag(x, y);
+        let r = place(&d);
+        assert!(r.x + r.w >= 120 && r.x <= 1160, "{r:?}");
+        assert!(
+            r.y >= 40 && r.y + TITLE_H <= dock_rect(1280, 800, 1).y,
+            "{r:?}"
+        );
+    }
+    let _ = d.drag(hold.0 - 70, hold.1 + 33);
+    d.drop_window();
+    assert!(!d.drag(10, 10));
+    assert_eq!(place(&d), to);
+    // A press inside the window or on its buttons does not take hold.
+    let _ = d.handle_pointer(to.x + 200, to.y + 200);
+    assert!(!d.drag(10, 10));
+    // It keeps its place when another window comes and goes.
+    open_via_dock(&mut d, AppId::Editor);
+    d.close_active();
+    assert_eq!(place(&d), to);
+}
+
+/// What lights up under the pointer is what a click there would do something with.
+#[test]
+fn hover_marks_what_can_be_clicked() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    let (x, y) = d.dock_button_center(AppId::Files);
+    let (r, _) = d.hover(x, y).unwrap();
+    assert!(inside(r, x, y));
+    assert_eq!(d.hover(700, 400), None);
+    let _ = d.handle_pointer(x, y);
+    let (cx, cy) = d.window_control_center(1, 2).unwrap();
+    assert!(d.hover(cx, cy).is_some());
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    assert_eq!(d.hover(r.x + 200, r.y + 12), None);
+    // Under an open panel only the panel answers.
+    d.toggle_search();
+    assert_eq!(d.hover(cx, cy), None);
+    assert!(d.hover(x, y).is_none());
 }
 
 /// Restoring a session keeps the screen's size, the clock, the backup and the layout.
@@ -2346,6 +2479,11 @@ fn text_wraps_at_the_window_and_keeps_every_letter() {
     assert_eq!(cut("abcdef", 5), ["abcde", "f"]);
     assert_eq!(cut("æøå\n\nx", 2), ["æø", "å", "", "x"]);
     assert_eq!(cut("a\n", 2), ["a", ""]);
+    // After a space if there is one, which stays on the line it ends.
+    assert_eq!(cut("vi er inni nå", 8), ["vi er ", "inni nå"]);
+    assert_eq!(cut("vi er her", 5), ["vi er ", "her"]);
+    assert_eq!(cut("å blåbærsyltetøy", 6), ["å ", "blåbær", "syltet", "øy"]);
+    assert_eq!(cut("ab    c", 2), ["ab ", "   ", "c"]);
     // On screen: a line three times as wide as the window marks nothing beside it.
     for (w, h) in SIZES {
         let mut d = Desktop::new();
@@ -2368,8 +2506,7 @@ fn text_wraps_at_the_window_and_keeps_every_letter() {
 fn drawn_caret(d: &Desktop) -> Option<Rect> {
     let mut px = vec![0u32; 1280 * 800];
     let mut c = Canvas::new(&mut px, 1280, 800).unwrap();
-    d.render_behind_search(&mut c);
-    d.render_search(&mut c);
+    d.render_without_caret(&mut c);
     d.caret().map(|caret| caret.rect)
 }
 
@@ -2462,26 +2599,250 @@ fn a_click_in_the_text_moves_the_caret_there() {
     assert!(d.undo());
     let _ = d.handle(Key::Char('?'));
     assert_eq!(d.editor_text, "n to!\n-tre æøå Xfire?");
+    // Also when that is in the middle.
+    let _ = (d.handle(Key::Home), d.handle(Key::Delete), d.undo());
+    let _ = d.handle(Key::Char('*'));
+    assert_eq!(d.editor_text, "n to!\n-*tre æøå Xfire?");
 }
 
-/// The caret stays in the window however long the text is, also when it is moved up.
+/// The caret stays in the window however long the text is, also when it is moved up, and
+/// the text moves no more than it must.
 #[test]
 fn the_caret_stays_in_view() {
     let mut d = typing_desktop(AppId::Editor);
-    for _ in 0..60 {
-        let _ = d.handle(Key::Char('a'));
+    for i in 0..60 {
+        for c in format!("{i}").chars() {
+            let _ = d.handle(Key::Char(c));
+        }
         let _ = d.handle(Key::Enter);
     }
+    let window = window_content(d.window_rects((1280, 800), 1)[0].1, 1);
     let bottom = drawn_caret(&d).unwrap();
+    assert!(bottom.y + bottom.h <= window.y + window.h);
+    let first = d.editor_first;
     let mut top = bottom.y;
     for _ in 0..60 {
         assert!(d.handle(Key::Up));
         let at = drawn_caret(&d).unwrap();
-        assert!(at.y <= bottom.y);
+        assert!(at.y <= bottom.y && at.y >= window.y, "{at:?}");
         top = top.min(at.y);
     }
     assert!(!d.handle(Key::Up));
-    assert_eq!(drawn_caret(&d).unwrap().y, top);
+    assert_eq!((drawn_caret(&d).unwrap().y, d.editor_first), (top, 0));
+    // Down again: nothing scrolls before the caret is at the bottom.
+    for _ in 0..5 {
+        assert!(d.handle(Key::Down));
+    }
+    assert_eq!(d.editor_first, 0);
+    // A click in scrolled text leaves it where it is.
+    for _ in 0..30 {
+        let _ = d.handle(Key::Down);
+    }
+    let _ = d.handle(Key::Up);
+    let scrolled = d.editor_first;
+    assert!(scrolled > 0 && scrolled < first);
+    let _ = d.handle_pointer(window.x + 1, window.y + 6 * 21 + 8);
+    assert_eq!(d.editor_first, scrolled);
+    let at = drawn_caret(&d).unwrap();
+    assert!((at.y - window.y) / 21 == 6, "{at:?} in {window:?}");
+    let _ = d.handle(Key::Char('X'));
+    let line = format!("\nX{}\n", scrolled + 6);
+    assert!(d.editor_text.contains(&line), "{line}");
+}
+
+/// End and a click to the right go to the end of the line they are on, also when the line
+/// goes on below; a click goes to the nearest place between two letters.
+#[test]
+fn a_wrapped_line_has_its_own_end() {
+    let mut d = typing_desktop(AppId::Editor);
+    for _ in 0..40 {
+        for key in "blåbær".chars().map(Key::Char).chain([Key::Space]) {
+            let _ = d.handle(key);
+        }
+    }
+    for _ in 0..9 {
+        let _ = d.handle(Key::Up);
+    }
+    assert!(d.handle(Key::Home) || d.editor_at() == 0);
+    let start = drawn_caret(&d).unwrap();
+    assert!(d.handle(Key::End));
+    let end = drawn_caret(&d).unwrap();
+    assert!(end.y == start.y && end.x > start.x + 500, "{end:?}");
+    assert!(!d.handle(Key::End), "a second End stays");
+    let _ = d.handle_pointer(end.x + 30, end.y + 4);
+    assert_eq!(drawn_caret(&d), Some(end));
+    // Down keeps the column past a shorter line.
+    let mut d = typing_desktop(AppId::Editor);
+    for ch in "abcdefgh\nab\nabcdefgh".chars() {
+        let _ = d.handle(if ch == '\n' {
+            Key::Enter
+        } else {
+            Key::Char(ch)
+        });
+    }
+    let end = drawn_caret(&d).unwrap();
+    let _ = (d.handle(Key::Up), d.handle(Key::Up));
+    assert_eq!(drawn_caret(&d).unwrap().x, end.x);
+    // Letters are 8 or 9 pixels wide: a click just left of a gap goes to the gap.
+    assert!(d.handle(Key::Home));
+    let _ = (d.handle(Key::Right), d.handle(Key::Right));
+    let gap = drawn_caret(&d).unwrap();
+    for x in [gap.x - 3, gap.x + 1] {
+        let _ = d.handle_pointer(x, gap.y + 4);
+        assert_eq!(drawn_caret(&d), Some(gap), "at {x}");
+    }
+}
+
+/// The caret is on the line of its letter: the ink before it is at the same height.
+#[test]
+fn the_caret_stands_beside_its_letter() {
+    let mut d = typing_desktop(AppId::Editor);
+    let mut px = vec![0u32; 1280 * 800];
+    let mut draw = |d: &Desktop| {
+        px.fill(0);
+        let mut c = Canvas::new(&mut px, 1280, 800).unwrap();
+        d.render_without_caret(&mut c);
+        px.clone()
+    };
+    let _ = d.handle(Key::Char('x'));
+    let _ = d.handle(Key::Enter);
+    let _ = d.handle(Key::Enter);
+    let before = draw(&d);
+    let _ = d.handle(Key::Char('H'));
+    let after = draw(&d);
+    let caret = d.caret().unwrap().rect;
+    let ink: Vec<i32> = (0..before.len())
+        .filter(|&i| before[i] != after[i])
+        .map(|i| i as i32 / 1280)
+        .collect();
+    let (top, bottom) = (ink[0], ink[ink.len() - 1]);
+    assert!(caret.y <= top && top < caret.y + 8, "{caret:?} {top}");
+    assert!(
+        bottom < caret.y + caret.h && bottom > caret.y + 9,
+        "{caret:?} {bottom}"
+    );
+}
+
+/// Nothing over the caret lets it shine through.
+#[test]
+fn a_notification_over_the_caret_hides_it() {
+    let mut d = typing_desktop(AppId::Editor);
+    assert!(drawn_caret(&d).is_some());
+    let card = notification_rect(0, 1280, 800, 1);
+    // The window under the card, with the caret in the middle of it.
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    let _ = d.handle_pointer(r.x + 200, r.y + 10);
+    let caret = drawn_caret(&d).unwrap();
+    let (dx, dy) = (card.x + 40 - caret.x, card.y + 15 - caret.y);
+    assert!(d.drag(r.x + 200 + dx, r.y + 10 + dy));
+    d.drop_window();
+    assert!(drawn_caret(&d).is_some());
+    d.notify("Hei", "på deg");
+    assert_eq!(drawn_caret(&d), None);
+}
+
+/// Notifications go away by themselves, and at once when they are clicked.
+#[test]
+fn notifications_go_away() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.notify("Første", "");
+    assert!(!d.age_notifications(100));
+    d.notify("Andre", "");
+    assert!(!d.age_notifications(103));
+    assert!(d.age_notifications(107));
+    assert_eq!(d.notifications.len(), 1);
+    assert!(d.age_notifications(110));
+    d.notify("Første", "");
+    assert!(!d.age_notifications(500));
+    assert!(d.age_notifications(20), "the clock was set back");
+    for name in ["a", "b", "c"] {
+        d.notify(name, "");
+    }
+    // The newest is the lowest: the one above it is "b".
+    let card = notification_rect(1, 1280, 800, 1);
+    let at = (card.x + 5, card.y + 5);
+    assert!(d.hover(at.0, at.1).is_some());
+    assert!(d.handle_pointer(at.0, at.1));
+    let left: Vec<&str> = d.notifications.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(left, ["a", "c"]);
+}
+
+/// The editor takes a real text, and says so when it is full instead of going quiet.
+#[test]
+fn the_editor_takes_a_long_text_and_says_when_it_is_full() {
+    let mut d = typing_desktop(AppId::Editor);
+    d.editor_text = "a".repeat(EDITOR_MAX - 1);
+    let _ = d.handle(Key::Char('b'));
+    assert_eq!(d.editor_text.len(), EDITOR_MAX);
+    assert!(d.notifications.is_empty());
+    let _ = d.handle(Key::Char('c'));
+    let _ = d.handle(Key::Enter);
+    assert_eq!(d.editor_text.len(), EDITOR_MAX);
+    assert!(d.notifications.iter().any(|n| n.title == "Editor"));
+    // A session keeps all of it, with every step that can be undone.
+    let saved = d.to_session_text();
+    let back = Desktop::restore_from_text(&saved).unwrap();
+    assert_eq!(back.editor_text, d.editor_text);
+}
+
+/// Text in a web field stays in the field, the caret can be moved in it, and a click in the
+/// page takes the keyboard to that window.
+#[test]
+fn a_web_field_is_a_text_field() {
+    let mut d = typing_desktop(AppId::Browser);
+    assert!(d.browser_navigate("skjema"));
+    assert!(d.browser_focus_next(1));
+    while d.browser_focused_is_text().is_none() {
+        assert!(d.browser_focus_next(1));
+    }
+    let id = d.browser_focused_is_text().unwrap();
+    let mut px = vec![0u32; 1280 * 800];
+    let mut draw = |d: &Desktop| {
+        px.fill(0);
+        let mut c = Canvas::new(&mut px, 1280, 800).unwrap();
+        d.render_without_caret(&mut c);
+        px.clone()
+    };
+    let empty = draw(&d);
+    let first = d.caret().unwrap().rect;
+    for ch in "Blåbærsyltetøy på skiva til frokost hver dag".chars() {
+        let _ = d.handle(if ch == ' ' { Key::Space } else { Key::Char(ch) });
+    }
+    let full = draw(&d);
+    let last = d.caret().unwrap().rect;
+    assert_eq!((first.y, first.h), (last.y, last.h));
+    // Everything that changed is between the first caret's place and the last one's.
+    for i in (0..empty.len()).filter(|&i| empty[i] != full[i]) {
+        let (x, y) = (i as i32 % 1280, i as i32 / 1280);
+        assert!(x >= first.x - 4 && x <= last.x + 4, "{x},{y}");
+        assert!(y >= first.y - 5 && y <= first.y + first.h + 5, "{x},{y}");
+    }
+    let _ = (
+        d.handle(Key::Left),
+        d.handle(Key::Left),
+        d.handle(Key::Delete),
+    );
+    let _ = d.handle(Key::Char('Å'));
+    assert!(d.handle(Key::Home));
+    let _ = d.handle(Key::Char('>'));
+    assert!(d.handle(Key::Right));
+    assert!(d.handle(Key::Backspace));
+    let text = String::from(d.browser.form.value(&id));
+    assert_eq!(text, ">låbærsyltetøy på skiva til frokost hver dÅg");
+    let _ = draw(&d);
+    let field = d.caret().unwrap().rect;
+    // Behind another window, but still in reach of a click.
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    open_via_dock(&mut d, AppId::Files);
+    let over = d.window_rects((1280, 800), 1).last().unwrap().1;
+    let _ = d.handle_pointer(over.x + 100, over.y + 10);
+    assert!(d.drag(over.x + 100 + 2000, over.y + 10));
+    d.drop_window();
+    let _ = d.handle_pointer(field.x, field.y + 4);
+    assert_eq!(d.window_rects((1280, 800), 1).last().unwrap().1, r);
+    let _ = d.handle(Key::Char('!'));
+    assert_eq!(d.browser.form.value(&id).len(), text.len() + 1);
 }
 
 /// A window stays where it is when it comes to the front, floating or side by side.

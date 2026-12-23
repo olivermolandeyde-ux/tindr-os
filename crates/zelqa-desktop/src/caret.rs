@@ -39,8 +39,9 @@ pub(crate) struct CodeView {
 }
 
 impl CodeView {
-    /// The end of the text shows, unless the caret is further up.
-    pub fn new(text: &str, at: usize, r: Rect, k: i32) -> Self {
+    /// The lines from `first` on, or as near to it as the caret at `at` and the end of the
+    /// text allow.
+    pub fn new(text: &str, at: usize, first: usize, r: Rect, k: i32) -> Self {
         let mut face = style(ts::BODY - 1, ts::WEIGHT_REGULAR, k);
         face.tracking = 0;
         let mono = TextFace::new(Family::Mono, false).stack();
@@ -58,7 +59,10 @@ impl CodeView {
             r,
             k,
         };
-        view.first = view.lines.len().saturating_sub(room).min(view.row(at));
+        let row = view.row(at);
+        view.first = first
+            .min(view.lines.len().saturating_sub(room))
+            .clamp((row + 1).saturating_sub(room), row);
         view
     }
 
@@ -90,12 +94,25 @@ impl CodeView {
         self.column(text, row, across as usize)
     }
 
-    /// The same column, one line up or down.
-    pub fn beside(&self, text: &str, at: usize, down: bool) -> Option<usize> {
+    /// How many letters are before `at` on its line.
+    pub fn column_of(&self, text: &str, at: usize) -> usize {
+        text[self.lines[self.row(at)].0..at].chars().count()
+    }
+
+    /// `column` one line up or down from `at`.
+    pub fn beside(&self, text: &str, at: usize, column: usize, down: bool) -> Option<usize> {
         let row = self.row(at);
         let to = if down { row + 1 } else { row.checked_sub(1)? };
-        let column = text[self.lines[row].0..at].chars().count();
         (to < self.lines.len()).then(|| self.column(text, to, column))
+    }
+
+    /// The last place of a line. One that goes on in the next has it before its last
+    /// letter, mostly a space: the place after that one is where the next line starts.
+    pub fn end_of(&self, text: &str, row: usize) -> usize {
+        let (from, to) = self.lines[row];
+        let goes_on = self.lines.get(row + 1).is_some_and(|next| next.0 == to);
+        let last = text[from..to].chars().next_back().map_or(0, char::len_utf8);
+        if goes_on { to - last } else { to }
     }
 
     fn column(&self, text: &str, row: usize, column: usize) -> usize {
@@ -103,29 +120,33 @@ impl CodeView {
         text[from..to]
             .char_indices()
             .nth(column)
-            .map_or(to, |(at, _)| from + at)
+            .map_or(self.end_of(text, row), |(at, _)| from + at)
     }
 }
 
-/// Where the lines of `text` start and end when none is longer than `columns` letters.
-/// There is always at least one, also for an empty text.
+/// Where the lines of `text` start and end when none is longer than `columns` letters, not
+/// counting one space at the end. They break after a space if there is one. There is always
+/// at least one line, also for an empty text.
 pub(crate) fn wrapped(text: &str, columns: usize) -> Vec<(usize, usize)> {
     let mut lines = Vec::new();
-    let mut from = 0;
-    let mut count = 0;
+    let (mut from, mut count) = (0, 0);
+    // After the last space on the line, and how many letters came before it.
+    let mut space = None;
     for (at, ch) in text.char_indices() {
         if ch == '\n' {
             lines.push((from, at));
-            from = at + 1;
-            count = 0;
+            (from, count, space) = (at + 1, 0, None);
             continue;
         }
-        if count == columns {
-            lines.push((from, at));
-            from = at;
-            count = 0;
+        if count > columns || (count == columns && ch != ' ') {
+            let (cut, before) = space.unwrap_or((at, count));
+            lines.push((from, cut));
+            (from, count, space) = (cut, count - before, None);
         }
         count += 1;
+        if ch == ' ' {
+            space = Some((at + 1, count));
+        }
     }
     lines.push((from, text.len()));
     lines

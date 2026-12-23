@@ -941,6 +941,11 @@ pub mod event {
             }
         }
 
+        /// Whether the left button is down.
+        pub fn held(&self) -> bool {
+            self.left
+        }
+
         /// Puts the pointer at a tablet position; `true` when the left button has
         /// just gone down.
         pub fn place(&mut self, x: u16, y: u16, buttons: u8) -> bool {

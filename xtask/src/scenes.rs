@@ -52,6 +52,7 @@ pub const SCENES: &[&str] = &[
     "desktop-typed",
     "desktop-typed-off",
     "desktop-typed-space",
+    "desktop-moved",
     "desktop-wallpaper",
     "desktop-control",
     "desktop-clock-before",
@@ -112,6 +113,30 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
         }
     }
     writeln!(out, "ZELQA-TEST: PASS screen-log")
+}
+
+/// Where `desktop-input` takes hold of the front window, and where it lets go.
+pub fn window_drag(desktop: &zelqa_desktop::Desktop) -> Option<((i32, i32), (i32, i32))> {
+    let id = desktop.workspace().active?;
+    let (x, y) = desktop.window_control_center(id, 0)?;
+    Some(((x - 200, y), (x - 330, y + 90)))
+}
+
+/// Moves the front window that way, and returns where it was let go.
+fn move_window(desktop: &mut zelqa_desktop::Desktop) -> Result<(i32, i32), String> {
+    let (from, to) = window_drag(desktop).ok_or("the editor did not open")?;
+    desktop.handle_pointer(from.0, from.1);
+    desktop.drag(to.0, to.1);
+    desktop.drop_window();
+    Ok(to)
+}
+
+/// The pointer, and the light on what it is over.
+fn pointed_at(c: &mut Canvas<'_>, desktop: &zelqa_desktop::Desktop, (x, y): (i32, i32)) {
+    if let Some(light) = desktop.hover(x, y) {
+        zelqa_desktop::layers::draw_light(c, light);
+    }
+    zelqa_desktop::draw_pointer(c, x, y);
 }
 
 /// What `desktop-input` types in the editor.
@@ -217,22 +242,26 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
         // What `desktop-input` must end on: the editor opened from the dock by
         // a click, a few typed letters, and the pointer where it clicked. Then the same
         // while the caret is hidden, and after one more space.
-        "desktop-typed" | "desktop-typed-off" | "desktop-typed-space" => {
+        "desktop-typed" | "desktop-typed-off" | "desktop-typed-space" | "desktop-moved" => {
             let mut desktop = zelqa_desktop::Desktop::new();
             desktop.set_viewport(c.width(), c.height());
-            let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Editor);
+            let (mut x, mut y) = desktop.dock_button_center(zelqa_desktop::AppId::Editor);
             desktop.handle_pointer(x, y);
             type_words(&mut desktop);
             if name == "desktop-typed-off" {
                 zelqa_desktop::look::wallpaper(&mut c, desktop.wallpaper());
-                desktop.render_behind_search(&mut c);
+                desktop.render_without_caret(&mut c);
             } else {
-                if name == "desktop-typed-space" {
+                if name != "desktop-typed" {
                     desktop.handle(zelqa_desktop::Key::Space);
+                }
+                if name == "desktop-moved" {
+                    let to = move_window(&mut desktop)?;
+                    (x, y) = (to.0, to.1 + 7);
                 }
                 desktop.render(&mut c);
             }
-            zelqa_desktop::draw_pointer(&mut c, x, y);
+            pointed_at(&mut c, &desktop, (x, y));
         }
         // Where `desktop-input` goes next: Settings opened from the dock and one
         // click on the background row.
@@ -242,6 +271,8 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Editor);
             desktop.handle_pointer(x, y);
             type_words(&mut desktop);
+            desktop.handle(zelqa_desktop::Key::Space);
+            move_window(&mut desktop)?;
             let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Settings);
             desktop.handle_pointer(x, y);
             let (x, y) = desktop
@@ -249,7 +280,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 .ok_or("Settings did not open")?;
             desktop.handle_pointer(x, y);
             desktop.render(&mut c);
-            zelqa_desktop::draw_pointer(&mut c, x, y);
+            pointed_at(&mut c, &desktop, (x, y));
         }
         // The control center over an open window.
         "desktop-control" => {
@@ -472,6 +503,7 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-typed"
             | "desktop-typed-off"
             | "desktop-typed-space"
+            | "desktop-moved"
             | "desktop-wallpaper"
             | "desktop-search"
     ) {

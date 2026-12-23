@@ -3,6 +3,7 @@
 //! `cargo xtask check` (see `xtask/src/scenes.rs`).
 
 use super::*;
+use std::boxed::Box;
 use std::vec;
 
 fn canvas(buf: &mut [u32], w: u32, h: u32) -> Canvas<'_> {
@@ -304,5 +305,60 @@ fn shapes_outside_the_canvas_are_ignored() {
             canvas.put(r, &vec![9; (r.w * r.h) as usize]);
         }
         assert!(px.iter().all(|&p| p == 7), "{r:?}");
+    }
+}
+
+type Draw<'a> = Box<dyn FnMut(&mut Canvas<'_>) + 'a>;
+
+/// What is drawn within a rectangle never lands outside it, whichever way it is drawn.
+#[test]
+fn nothing_is_drawn_outside_the_limits() {
+    use crate::vector::Path;
+    use std::vec::Vec;
+    let (w, h) = (64i32, 48i32);
+    let r = Rect::new(20, 10, 18, 15);
+    let white = Color::rgb(255, 255, 255);
+    let all = Rect::new(-5, -5, 80, 60);
+    let circle = {
+        let mut p = Path::new();
+        p.move_to(0, 0)
+            .line_to(64 * FP, 4 * FP)
+            .line_to(30 * FP, 48 * FP)
+            .close();
+        p
+    };
+    let mut scratch = vec![0u8; crate::shadow_scratch_len(&circle, 6).unwrap()];
+    let mut draws: Vec<Draw<'_>> = vec![
+        Box::new(|c| c.fill_rect(all, white)),
+        Box::new(|c| c.fill_round_rect(all, 9, white, 200)),
+        Box::new(|c| c.fill_round_rect(all, 0, white, 200)),
+        Box::new(|c| c.vertical_gradient(all, white, white)),
+        Box::new(|c| c.fill_below(&[(0, 0), (64 * FP, 0)], white, 200)),
+        Box::new(|c| c.stroke(&[(0, 0), (64 * FP, 48 * FP)], 20 * FP, white, 255)),
+        Box::new(|c| c.fill_polygon(&[(0, 0), (64 * FP, 0), (0, 48 * FP)], white, 255)),
+        Box::new(|c| c.fill_path(&circle, white, 255)),
+        Box::new(|c| c.stroke_path(&circle, 9 * FP, white, 255)),
+        Box::new(|c| c.put(Rect::new(0, 0, 64, 48), &[0xff_ffff; 64 * 48])),
+        Box::new(|c| c.copy_part(&[0xff_ffff; 64 * 48], all)),
+        Box::new(|c| c.blend(3, 3, white, 255)),
+        Box::new(|c| {
+            c.shadow(&circle, (4, 4), 6, white, 255, &mut scratch);
+        }),
+    ];
+    for (i, draw) in draws.iter_mut().enumerate() {
+        let mut px = vec![0u32; (w * h) as usize];
+        let mut c = Canvas::new(&mut px, w as u32, h as u32).unwrap();
+        c.within(r, |c| draw(c));
+        c.blend(1, 1, white, 255);
+        assert_eq!(
+            c.get(1, 1),
+            Some(0xff_ffff),
+            "{i}: the limits are lifted again"
+        );
+        for (at, &p) in px.iter().enumerate() {
+            let (x, y) = (at as i32 % w, at as i32 / w);
+            let within = x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+            assert!(p == 0 || within || (x, y) == (1, 1), "{i} at {x},{y}");
+        }
     }
 }

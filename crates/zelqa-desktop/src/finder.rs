@@ -388,6 +388,20 @@ impl Desktop {
         }
     }
 
+    /// The app or answer in the search panel that is under the pointer.
+    pub(crate) fn finder_hover(&self, x: i32, y: i32) -> Option<Rect> {
+        let (w, k) = (self.viewport(), self.k());
+        let apps = if self.search_query.trim().is_empty() {
+            AppId::ALL.len()
+        } else {
+            0
+        };
+        (0..apps)
+            .map(|i| suggestion_rect(w, k, i))
+            .chain((0..self.finder_results().len()).map(|i| search_item_rect(w, k, i)))
+            .find(|&r| inside(r, x, y))
+    }
+
     pub(crate) fn finder_a11y(&self, out: &mut Vec<String>) {
         if !self.search_open {
             return;
@@ -471,7 +485,7 @@ impl Desktop {
                     let r = Rect::new(cell.x, cell.y, cell.w, cell.h);
                     c.fill_round_rect(r, 12 * k, p.accent, 46);
                 }
-                draw_app_face(c, p, app, face, k);
+                look::app_icon(c, p, app, face, k);
                 let x = cell.x + (cell.w - text_w(app.title(), small)) / 2;
                 draw_text(c, app.title(), x, cell.y + 70 * k, small, p.text_muted);
             }
@@ -503,11 +517,11 @@ impl Desktop {
             };
             let (name, kind) = match item {
                 Found::Answer(text) => {
-                    draw_app_face(c, p, AppId::Calculator, face, k);
+                    look::app_icon(c, p, AppId::Calculator, face, k);
                     (format!("= {text}"), "Enter kopierer")
                 }
                 Found::App(app) => {
-                    draw_app_face(c, p, *app, face, k);
+                    look::app_icon(c, p, *app, face, k);
                     (String::from(app.title()), "")
                 }
                 Found::Panel(panel) => {
@@ -536,15 +550,4 @@ impl Desktop {
             draw_text(c, kind, x, row.y + 28 * k, small, p.text_muted);
         }
     }
-}
-
-/// An app's icon in its dark well, at any size.
-pub(crate) fn draw_app_face(c: &mut Canvas<'_>, p: &Palette, app: AppId, r: Rect, k: i32) {
-    look::slot(c, p, r, r.w / 4, false, k);
-    let d = r.w / 8;
-    look::icon(
-        c,
-        app,
-        Rect::new(r.x + d, r.y + d, r.w - 2 * d, r.h - 2 * d),
-    );
 }

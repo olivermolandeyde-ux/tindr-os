@@ -2360,3 +2360,22 @@ plantet feil (streken slukker aldri).
 
 Vinduer flyttet seg da de ble klikket, fordi plassen fulgte rekkefølgen. Nå har hvert vindu sin
 egen plass. Neste: dra vinduer med pekeren.
+
+## D152 — Tegn bare det som er endret, dra vinduer, og nye ikoner (2026-12-23)
+
+- Skrivebordet tegnes i trinn bakfra og fram, og ett bilde fra underveis tas vare på
+  (`layers.rs`). På 2560×1440 tar en bokstav 0,5 ms (før 40) og et steg når et vindu dras,
+  20 ms. Tre tilfeldige turer på 170 steg krever at bildet er likt med å tegne alt på nytt.
+- Vinduer dras i tittelen. Det som kan klikkes, lyser opp under pekeren. En app kan ikke lenger
+  tegne utenfor vinduet sitt (`Canvas::within`).
+- Fjerde vurdering (629e5d0) ga 4 på alt. Rettet: tekst som rant ut av felt i Nett, varsler som
+  aldri forsvant (nå 7 sekunder, eller et klikk), editoren som hoppet ved klikk, End og klikk i
+  brutte linjer, ordbryting, grensen på 512 byte (nå 16 KiB, og den sier fra), og prøver som ikke
+  fanget plantede feil.
+- «Tilganger» viser nå appene man kjenner. De er en del av skrivebordet og har ingen egne
+  rettigheter; de tre prøvepakkene merkes som det. Prøvene for listen er endret fordi den er
+  åtte rader lengre.
+- Olivers nye appikoner (21 stykker) erstatter kromikonene i docken, på skrivebordet, i søket og
+  i Filer. De som ikke har en app ennå, ligger i `assets/icons/apps/`.
+- `call` hang på begge arkitekturer: prøven for to navn på samme innboks tok låsen to ganger i
+  én setning. Feilen var i prøven, ikke i kjernen. Funnet av hele QEMU-suiten.

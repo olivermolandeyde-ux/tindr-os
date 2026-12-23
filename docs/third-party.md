@@ -121,6 +121,7 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 | `assets/png/zelqa-side-fjord.png`, `zelqa-side-fjell.png` | Made from the owner's wallpapers `zelqa-fjell.jpg` and `zelqa-gull.jpg`: centre crop to 8:5, 640x400, 128 colours | pictures on the built-in web pages |
 | `assets/brand/zelqa-mark-original.png`, `zelqa-mark-512.alpha` | ZELQA's logo, supplied by the owner (Oliver) on 2026-12-22; the `.alpha` file is its shape with the black background removed | boot screen, panic screen and top bar |
 | `assets/icons/zelqa-window-buttons*` | Three round window buttons supplied by the owner (Oliver) on 2026-12-22 as an image in chat; cut out with a circular mask and scaled to 64×64 | minimise, maximise and close |
+| `assets/icons/apps/*.png`, `assets/icons/zelqa-apps.rgba` | 21 app icons supplied by the owner (Oliver) on 2026-12-23 in `zelqa_icons-2.zip`; cut to the tile and scaled by `assets/icons/apps/build.py` | dock, icon column, search and file lists; the ones without an app yet are kept for later |
 | `assets/icons/*` | Icon and control sheets supplied by the owner (Oliver) on 2026-12-22 | dock, icon column, window buttons, pointer |
 
 ## JetBrains Mono

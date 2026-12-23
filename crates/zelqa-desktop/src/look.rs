@@ -76,16 +76,8 @@ pub fn glass(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, k: i32) {
     glass_over(c, p, r, radius, None, k);
 }
 
-/// The pixels of `r`, row by row; what lies outside the canvas is black.
-pub(crate) fn pixels_in(c: &Canvas<'_>, r: Rect) -> Vec<u32> {
-    (r.y..r.y + r.h)
-        .flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y)))
-        .map(|(x, y)| c.get(x, y).unwrap_or(0))
-        .collect()
-}
-
-/// [`glass`] over `behind`, the pixels of `r` as they were before anything else was drawn
-/// there, instead of over what is there now.
+/// [`glass`] over that part of `behind`, a picture of the whole canvas, instead of over what
+/// is there now.
 pub(crate) fn glass_over(
     c: &mut Canvas<'_>,
     p: &Palette,
@@ -116,7 +108,7 @@ pub(crate) fn glass_over(
         }
     }
     if let Some(behind) = behind {
-        c.put(r, behind);
+        c.copy_part(behind, r);
     }
     c.soft_blur(r, 7 * k, 2 * k);
     c.fill_round_rect(r, 0, p.glass_tint, if dark { 118 } else { 138 });
@@ -213,7 +205,8 @@ pub fn chrome_line(c: &mut Canvas<'_>, p: &Palette, y: i32, k: i32) {
     }
 }
 
-/// The owner's icons (`docs/third-party.md`): a row of 64×64 RGBA sprites.
+/// The owner's older icons (`docs/third-party.md`): a row of 64×64 RGBA sprites. Those that
+/// are apps or files now come from [`TILES`].
 const ICONS: &[u8] = include_bytes!("../../../assets/icons/zelqa-desktop-icons.rgba");
 const ICON_SIDE: u32 = 64;
 const ICON_COUNT: u32 = 18;
@@ -301,10 +294,48 @@ fn sprite(
     }
 }
 
+/// The owner's app icons (`docs/third-party.md`), 128×128 RGBA each, side by side. Made by
+/// `assets/icons/apps/build.py`.
+const TILES: &[u8] = include_bytes!("../../../assets/icons/zelqa-apps.rgba");
+const TILE_SIDE: usize = 128;
+const TILE_COUNT: usize = 9;
+const _: () = assert!(TILES.len() == TILE_COUNT * TILE_SIDE * TILE_SIDE * 4);
+
+impl Glyph {
+    /// Its place among the app icons, if it is one.
+    fn tile(self) -> Option<usize> {
+        Some(match self {
+            Glyph::Folder => 0,
+            Glyph::Terminal => 1,
+            Glyph::Document => 2,
+            Glyph::Picture | Glyph::FileImage => 3,
+            Glyph::Monitor => 4,
+            Glyph::Calculator => 5,
+            Glyph::Gear => 6,
+            Glyph::Globe => 7,
+            Glyph::FileText => 8,
+            _ => return None,
+        })
+    }
+}
+
+/// An app's icon, which fills `r`, and its shadow.
+pub(crate) fn app_icon(c: &mut Canvas<'_>, p: &Palette, app: AppId, r: Rect, k: i32) {
+    shadow(c, p, r, r.w * 9 / 40, (3 * k, 7 * k), 90);
+    icon(c, app, r);
+}
+
 /// Draws an icon centred in `r`.
 pub fn icon(c: &mut Canvas<'_>, glyph: impl Into<Glyph>, r: Rect) {
     let side = r.w.min(r.h);
-    let index = glyph.into() as usize;
+    let glyph = glyph.into();
+    if let Some(tile) = glyph.tile() {
+        let at = (r.x + (r.w - side) / 2, r.y + (r.h - side) / 2, side);
+        let row = TILE_COUNT * TILE_SIDE * 4;
+        sprite(c, &TILES[tile * TILE_SIDE * 4..], row, TILE_SIDE as u32, at);
+        return;
+    }
+    let index = glyph as usize;
     let pitch = (ICON_COUNT * ICON_SIDE) as usize * 4;
     let Some(data) = ICONS.get(index * ICON_SIDE as usize * 4..) else {
         return;
@@ -325,16 +356,6 @@ pub fn window_button(c: &mut Canvas<'_>, slot: usize, r: Rect) {
     };
     let at = (r.x + (r.w - side) / 2, r.y + (r.h - side) / 2, side);
     sprite(c, data, 3 * 64 * 4, 64, at);
-}
-
-/// A dark glass slot that an app icon sits in.
-pub fn slot(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, lit: bool, k: i32) {
-    shadow(c, p, r, radius, (4 * k, 8 * k), 100);
-    c.fill_round_rect(r, radius, p.slot, if lit { 110 } else { 170 });
-    if lit {
-        c.fill_round_rect(r, radius, p.glass_edge, 90);
-    }
-    outline(c, p, r, radius, 90, k);
 }
 
 /// The owner's wallpapers (`docs/third-party.md`), as shown in Settings. The

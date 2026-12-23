@@ -157,6 +157,8 @@ pub struct Canvas<'a> {
     px: &'a mut [u32],
     width: i32,
     height: i32,
+    /// Left, top, right and bottom of what may be drawn on.
+    limits: (i32, i32, i32, i32),
 }
 
 impl core::fmt::Debug for Canvas<'_> {
@@ -176,6 +178,7 @@ impl<'a> Canvas<'a> {
             px,
             width: w,
             height: h,
+            limits: (0, 0, w, h),
         })
     }
 
@@ -192,12 +195,25 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn get(&self, x: i32, y: i32) -> Option<u32> {
-        self.index(x, y).map(|i| self.px[i])
+        let on = x >= 0 && y >= 0 && x < self.width && y < self.height;
+        on.then(|| self.px[(y * self.width + x) as usize])
     }
 
-    fn index(&self, x: i32, y: i32) -> Option<usize> {
-        (x >= 0 && y >= 0 && x < self.width && y < self.height)
-            .then(|| (y * self.width + x) as usize)
+    /// Runs `draw` so that nothing it draws lands outside `r`. Only [`Self::fill`] and
+    /// [`Self::copy_from`], which replace the whole canvas, still do.
+    pub fn within<R>(&mut self, r: Rect, draw: impl FnOnce(&mut Self) -> R) -> R {
+        let before = self.limits;
+        let (x0, y0, x1, y1) = self.clip(r);
+        self.limits = (x0, y0, x1.max(x0), y1.max(y0));
+        let out = draw(self);
+        self.limits = before;
+        out
+    }
+
+    /// Where the pixel is, if it may be drawn on.
+    pub(crate) fn index(&self, x: i32, y: i32) -> Option<usize> {
+        let (x0, y0, x1, y1) = self.limits;
+        (x >= x0 && y >= y0 && x < x1 && y < y1).then(|| (y * self.width + x) as usize)
     }
 
     /// Blends `color` into pixel (x, y) with coverage `a`; outside pixels are ignored.
@@ -213,10 +229,10 @@ impl<'a> Canvas<'a> {
 
     fn clip(&self, r: Rect) -> (i32, i32, i32, i32) {
         (
-            r.x.max(0),
-            r.y.max(0),
-            r.x.saturating_add(r.w).min(self.width),
-            r.y.saturating_add(r.h).min(self.height),
+            r.x.max(self.limits.0),
+            r.y.max(self.limits.1),
+            r.x.saturating_add(r.w).min(self.limits.2),
+            r.y.saturating_add(r.h).min(self.limits.3),
         )
     }
 
@@ -225,6 +241,20 @@ impl<'a> Canvas<'a> {
     pub fn copy_from(&mut self, pixels: &[u32]) {
         if pixels.len() == self.px.len() {
             self.px.copy_from_slice(pixels);
+        }
+    }
+
+    /// Replaces the pixels of `r` with those at the same place in `pixels`, a picture of
+    /// the canvas's size; ignored if the length differs.
+    pub fn copy_part(&mut self, pixels: &[u32], r: Rect) {
+        let (x0, y0, x1, y1) = self.clip(r);
+        if pixels.len() != self.px.len() || x0 >= x1 {
+            return;
+        }
+        for y in y0..y1 {
+            let row = (y * self.width) as usize;
+            let part = row + x0 as usize..row + x1 as usize;
+            self.px[part.clone()].copy_from_slice(&pixels[part]);
         }
     }
 
@@ -373,7 +403,9 @@ impl<'a> Canvas<'a> {
                 if cov == fp {
                     let c = rgb(color);
                     for yy in y..self.height {
-                        let i = (yy * self.width + x) as usize;
+                        let Some(i) = self.index(x, yy) else {
+                            continue;
+                        };
                         self.px[i] = if alpha == 255 {
                             c
                         } else {

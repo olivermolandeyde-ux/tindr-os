@@ -847,7 +847,9 @@ impl Canvas<'_> {
                     continue;
                 }
                 let color = paint.color_at(px, py);
-                let i = (py * self.width + px) as usize;
+                let Some(i) = self.index(px, py) else {
+                    continue;
+                };
                 self.px[i] = blend_px(self.px[i], color, a);
             }
         }
@@ -909,7 +911,9 @@ impl Canvas<'_> {
                     continue;
                 }
                 let color = paint.color_at(px, py);
-                let i = (py * self.width + px) as usize;
+                let Some(i) = self.index(px, py) else {
+                    continue;
+                };
                 self.px[i] = blend_px(self.px[i], color, a);
             }
         }
@@ -969,7 +973,9 @@ impl Canvas<'_> {
                 if a == 0 {
                     continue;
                 }
-                let i = (cy * self.width + cx) as usize;
+                let Some(i) = self.index(cx, cy) else {
+                    continue;
+                };
                 self.px[i] = blend_px(self.px[i], c, a);
             }
         }

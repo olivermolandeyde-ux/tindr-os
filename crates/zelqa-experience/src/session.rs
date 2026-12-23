@@ -19,7 +19,7 @@ pub const MAX_UNDO_DEPTH: u32 = 1000;
 /// Maximum note revisions in a session.
 pub const MAX_NOTES: usize = 64;
 /// Maximum byte length of a saved text field (editor, note, label, snapshot).
-pub const MAX_FIELD: usize = 4096;
+pub const MAX_FIELD: usize = 40 * 1024;
 
 /// Errors from decoding a saved session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

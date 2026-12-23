@@ -181,6 +181,7 @@ pub fn paint_at(
                 text,
                 checked,
                 focused,
+                caret: before,
                 ..
             } => {
                 let target = shift(*rect);
@@ -191,7 +192,15 @@ pub fn paint_at(
                 {
                     continue;
                 }
-                let at = paint_input(c, (target, k), *kind, text, *checked, *focused, palette);
+                let at = paint_input(
+                    c,
+                    (target, k),
+                    *kind,
+                    (text, *before),
+                    *checked,
+                    *focused,
+                    palette,
+                );
                 caret = caret.or(at);
             }
         }
@@ -252,7 +261,7 @@ fn paint_input(
     c: &mut Canvas<'_>,
     (rect, k): (PxRect, i32),
     kind: InputKind,
-    text: &str,
+    (text, before): (&str, usize),
     checked: bool,
     focused: bool,
     palette: &Palette,
@@ -273,11 +282,21 @@ fn paint_input(
     match kind {
         InputKind::Text => {
             field(c, 6, palette.surface_raised);
-            let x = r.x + 8 * k;
-            draw_str(c, text, x, r.y + 18 * k, px, false, palette.text);
+            // The text slides to the left as far as it takes to show the caret.
+            let room = Rect::new(r.x + 8 * k, r.y + k, r.w - 16 * k, r.h - 2 * k);
+            let to_caret = text_w(&text[..before], px, false);
+            let slide = if focused {
+                (to_caret + 3 * k - room.w).max(0)
+            } else {
+                0
+            };
+            let x = room.x - slide;
+            c.within(room, |c| {
+                draw_str(c, text, x, r.y + 18 * k, px, false, palette.text);
+            });
             if focused {
-                let cx = x + text_w(text, px, false) + k;
-                return Some(Rect::new(cx, r.y + 5 * k, 2 * k, r.h - 10 * k));
+                let at = x + to_caret + k;
+                return Some(Rect::new(at, r.y + 5 * k, 2 * k, r.h - 10 * k));
             }
         }
         InputKind::Checkbox => {

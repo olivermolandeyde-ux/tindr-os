@@ -13,6 +13,7 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_desktop::caret::{BLINK_MS, Caret};
+use zelqa_desktop::layers::{Layers, draw_light};
 use zelqa_desktop::look::wallpaper_pixels;
 use zelqa_desktop::{Desktop, Key, draw_pointer, pointer_rect};
 use zelqa_gfx::{Canvas, Format, Rect, present_regions};
@@ -25,7 +26,7 @@ use zelqa_rt::{
 const FB_VA: u64 = 0x40_0000_0000 + 0x600_0000;
 /// The largest screen the back buffer and the mapping window allow.
 const MAX_PIXELS: usize = 4096 * 2304;
-/// Largest screen for which the picture behind the search field is kept.
+/// Largest screen for which a picture from the way to the scene is kept.
 const MAX_KEPT: usize = 2880 * 1864;
 
 /// Says why there will be no desktop and sleeps: exiting would only make
@@ -97,12 +98,16 @@ struct Screen {
     scene: Vec<u32>,
     /// What is shown: the scene with the pointer on it.
     back: Vec<u32>,
-    /// The desktop as it is behind the search field, while that is open.
-    behind_search: Option<Vec<u32>>,
+    /// What was drawn on the way to the scene, for the next one to start from.
+    layers: Layers,
+    /// The part of the scene the last drawing changed; `None` when it may be all of it.
+    drawn: Option<Rect>,
     /// Where the pointer was last drawn.
     pointer: Option<(i32, i32)>,
     /// The caret that was last drawn.
     caret: Option<Caret>,
+    /// What was last lit up under the pointer.
+    lit: Option<(Rect, i32)>,
 }
 
 impl Screen {
@@ -116,24 +121,11 @@ impl Screen {
         let Some(mut canvas) = Canvas::new(&mut self.scene, self.width, self.height) else {
             return;
         };
-        if !desktop.search_open {
-            self.behind_search = None;
-        }
-        if let Some(behind) = &self.behind_search {
-            canvas.copy_from(behind);
-        } else {
-            canvas.copy_from(&self.wallpaper);
-            desktop.render_behind_search(&mut canvas);
-            // One more buffer than the heap has room for on the very largest screens.
-            if desktop.search_open && self.wallpaper.len() <= MAX_KEPT {
-                self.behind_search = Some(canvas.pixels().to_vec());
-            }
-        }
-        desktop.render_search(&mut canvas);
+        // One more buffer than the heap has room for on the very largest screens.
+        let keep = self.wallpaper.len() <= MAX_KEPT;
+        self.drawn = desktop.render_layers(&mut canvas, &self.wallpaper, &mut self.layers, keep);
     }
 
-    /// Copies the scene into the back buffer (all of it, or only what the old
-    /// pointer covered), draws the pointer and presents the changed rectangles.
     /// Puts the scene back where something was drawn on it.
     fn uncover(&mut self, r: Rect) {
         let width = self.width as usize;
@@ -145,23 +137,42 @@ impl Screen {
         }
     }
 
-    fn show(&mut self, pointer: Option<(i32, i32)>, caret: Option<Caret>, whole: bool) {
+    /// Shows the scene with what is on top of it: the light on what the pointer is over, the
+    /// caret and the pointer. `whole` when the scene has been drawn again.
+    fn show(
+        &mut self,
+        pointer: Option<(i32, i32)>,
+        light: Option<(Rect, i32)>,
+        caret: Option<Caret>,
+        whole: bool,
+    ) {
         let (w, h) = (self.width as i32, self.height as i32);
         let mut dirty = Vec::new();
         if whole {
-            changed_areas(&self.back, &self.scene, self.width, &mut dirty);
-            self.back.copy_from_slice(&self.scene);
+            match self.drawn {
+                Some(r) => {
+                    self.uncover(r);
+                    dirty.push(r);
+                }
+                None => {
+                    changed_areas(&self.back, &self.scene, self.width, &mut dirty);
+                    self.back.copy_from_slice(&self.scene);
+                }
+            }
         }
         let old = self.pointer.map(|(x, y)| pointer_rect(w, h, x, y));
-        for r in old.into_iter().chain(self.caret.map(|c| c.rect)) {
-            if !whole {
-                self.uncover(r);
-            }
+        let lit = self.lit.map(|(r, _)| r);
+        for r in old.into_iter().chain(self.caret.map(|c| c.rect)).chain(lit) {
+            self.uncover(r);
             dirty.push(r);
         }
         let Some(mut canvas) = Canvas::new(&mut self.back, self.width, self.height) else {
             return;
         };
+        if let Some(light) = light {
+            draw_light(&mut canvas, light);
+            dirty.push(light.0);
+        }
         if let Some(caret) = caret {
             caret.draw(&mut canvas);
             dirty.push(caret.rect);
@@ -171,6 +182,7 @@ impl Screen {
             dirty.push(pointer_rect(w, h, x, y));
         }
         self.caret = caret;
+        self.lit = light;
         self.pointer = pointer;
         present_regions(
             &canvas,
@@ -206,12 +218,26 @@ fn desktop_key(out: KeyOut) -> Option<Key> {
     })
 }
 
+/// Tells the desktop what the pointer did: a press, a move with the button down, or neither.
+fn point(desktop: &mut Desktop, pointer: &Pointer, pressed: bool) -> bool {
+    if pressed {
+        desktop.handle_pointer(pointer.x, pointer.y)
+    } else if pointer.held() {
+        desktop.drag(pointer.x, pointer.y)
+    } else {
+        desktop.drop_window();
+        false
+    }
+}
+
 /// Wakes this Task when the minute on the wall clock changes, or before that when the caret
 /// is to blink. Without either, the machine is left to sleep.
-fn set_alarm(gate: u64, blinks: bool) {
+fn set_alarm(gate: u64, desktop: &Desktop) {
     let minute = clock().map(|now| (60 - now % 60) * 1_000_000_000);
-    let blink = blinks.then_some(BLINK_MS * 1_000_000);
-    if let Some(delay) = minute.into_iter().chain(blink).min() {
+    let blink = desktop.caret().map(|_| BLINK_MS * 1_000_000);
+    // A notification is looked at every second, until it goes away.
+    let notice = (!desktop.notifications.is_empty()).then_some(1_000_000_000);
+    if let Some(delay) = minute.into_iter().chain(blink).chain(notice).min() {
         if alarm(gate, delay) != 0 {
             say("display: the clock will not move: no alarm\n");
         }
@@ -245,9 +271,11 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         wallpaper_choice: 0,
         scene: vec![0u32; pixels],
         back: vec![0u32; pixels],
-        behind_search: None,
+        layers: Layers::default(),
+        drawn: None,
         pointer: None,
         caret: None,
+        lit: None,
     };
 
     let mut desktop = Desktop::new();
@@ -257,7 +285,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     }
     screen.render(&desktop);
     // No pointer until a pointing device says something.
-    screen.show(None, desktop.caret(), true);
+    screen.show(None, None, desktop.caret(), true);
 
     // What people type is for this service alone: others can only send to the Gate.
     let input = gate_create();
@@ -280,7 +308,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     // Whether the caret is in the shown half of its blinking.
     let mut lit = true;
     let mut rang = false;
-    set_alarm(input, desktop.caret().is_some());
+    set_alarm(input, &desktop);
     loop {
         let n = recv(input, &mut event);
         if n == 1 {
@@ -288,23 +316,23 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             if let Some(now) = clock().filter(|now| Some(now / 60) != minute) {
                 minute = Some(now / 60);
                 desktop.set_wall_seconds(now);
-                screen.behind_search = None;
                 changed = true;
+            }
+            if let Some(now) = clock().filter(|_| !desktop.notifications.is_empty()) {
+                changed |= desktop.age_notifications(now);
             }
             lit = !lit;
             rang = true;
         }
         match (n == LEN as u64).then(|| Input::decode(&event[..LEN])).flatten() {
             Some(Input::Pointer { dx, dy, buttons }) => {
-                if pointer.apply(dx, dy, buttons) {
-                    changed |= desktop.handle_pointer(pointer.x, pointer.y);
-                }
+                let pressed = pointer.apply(dx, dy, buttons);
+                changed |= point(&mut desktop, &pointer, pressed);
                 shown_pointer = Some((pointer.x, pointer.y));
             }
             Some(Input::Position { x, y, buttons }) => {
-                if pointer.place(x, y, buttons) {
-                    changed |= desktop.handle_pointer(pointer.x, pointer.y);
-                }
+                let pressed = pointer.place(x, y, buttons);
+                changed |= point(&mut desktop, &pointer, pressed);
                 shown_pointer = Some((pointer.x, pointer.y));
             }
             Some(Input::Key { code, kind }) => {
@@ -328,9 +356,10 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             // Never hidden right after a key or a click.
             lit = true;
         }
-        screen.show(shown_pointer, desktop.caret().filter(|_| lit), changed);
+        let light = shown_pointer.and_then(|(x, y)| desktop.hover(x, y));
+        screen.show(shown_pointer, light, desktop.caret().filter(|_| lit), changed);
         if changed || rang {
-            set_alarm(input, desktop.caret().is_some());
+            set_alarm(input, &desktop);
         }
         changed = false;
         rang = false;

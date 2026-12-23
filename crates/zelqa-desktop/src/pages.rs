@@ -20,7 +20,8 @@ enum Kind {
 }
 
 /// What a page shows. All of them have the same shape.
-struct Page {
+#[derive(Debug)]
+pub(crate) struct Page {
     kind: Kind,
     /// One line that says how things stand.
     status: String,
@@ -32,6 +33,7 @@ struct Page {
     buttons: Vec<(&'static str, bool, bool)>,
 }
 
+#[derive(Debug)]
 struct Line {
     icon: LineIcon,
     name: String,
@@ -108,7 +110,7 @@ fn page_height(rows: usize, k: i32) -> i32 {
 
 impl Desktop {
     /// The page that is open.
-    fn page(&self) -> Option<Page> {
+    pub(crate) fn page(&self) -> Option<Page> {
         let plural =
             |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
         if self.backup_open {
@@ -158,16 +160,21 @@ impl Desktop {
             let apps = self.access_report.apps();
             let last = apps.len().saturating_sub(1);
             let rows = apps.iter().enumerate().map(|(i, app)| {
-                let mut detail = rights_in_words(&app.granted);
+                let built_in = AppId::ALL.get(i);
+                let mut detail = match built_in {
+                    Some(_) => String::from("Innebygd · når verken filer eller nettet"),
+                    None => format!("Prøvepakke · {}", rights_in_words(&app.granted)),
+                };
                 let denied = self.access_report.denied(i);
                 if !denied.is_empty() {
                     detail += &format!(" · nektet: {}", rights_in_words(&denied));
                 }
                 // "zelqa.limited" is the package; people know it as "Limited".
                 let short = app.app.rsplit('.').next().unwrap_or(&app.app);
+                let name = built_in.map_or_else(|| capital(short), |app| String::from(app.title()));
                 Line {
                     icon: LineIcon::Lock,
-                    name: capital(short),
+                    name,
                     detail,
                     chosen: i == self.access_selected.min(last),
                     skipped: false,
@@ -382,18 +389,34 @@ impl Desktop {
     }
 
     /// A click while a page is open. Returns false when no page is.
+    /// The part of an open page under the pointer. `None` when the page does not have the
+    /// pointer at all.
+    pub(crate) fn page_hover(&self, x: i32, y: i32) -> Option<Option<Rect>> {
+        let page = self.page()?;
+        let hit = self.page_hit(&page, x, y);
+        let (at, inside_window) = self.page_place(&page);
+        if hit.is_none() && inside_window && !inside(at, x, y) {
+            return None;
+        }
+        Some(hit.map(|part| self.page_part_rect(&page, part)))
+    }
+
+    fn page_hit(&self, page: &Page, x: i32, y: i32) -> Option<Part> {
+        let rows = self.page_window(page).map(Part::Row);
+        let buttons = (0..page.buttons.len()).map(Part::Button);
+        [Part::Back]
+            .into_iter()
+            .chain(rows)
+            .chain(buttons)
+            .find(|&part| inside(self.page_part_rect(page, part), x, y))
+    }
+
     pub(crate) fn page_pointer(&mut self, x: i32, y: i32) -> bool {
         let Some(page) = self.page() else {
             return false;
         };
         let shown = self.page_window(&page);
-        let rows = shown.clone().map(Part::Row);
-        let buttons = (0..page.buttons.len()).map(Part::Button);
-        let hit = [Part::Back]
-            .into_iter()
-            .chain(rows)
-            .chain(buttons)
-            .find(|&part| inside(self.page_part_rect(&page, part), x, y));
+        let hit = self.page_hit(&page, x, y);
         let (at, inside_window) = self.page_place(&page);
         let margin = 16 * self.k();
         let around = Rect::new(

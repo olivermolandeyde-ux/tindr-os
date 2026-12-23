@@ -194,7 +194,7 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
     };
     // The guest's pointer starts in the middle of the screen.
     let mut at = (width / 2, height / 2);
-    let mut click = |q: &mut crate::qmp::Qmp, (x, y): (i32, i32)| -> Result<(), String> {
+    let mut go = |q: &mut crate::qmp::Qmp, (x, y): (i32, i32)| -> Result<(), String> {
         let movement = if tablet {
             // Rounded up, so the guest's scaling lands on the same pixel.
             let scale = |v: i32, side: i32| (v * 0x7fff + side - 2) / (side - 1);
@@ -213,13 +213,13 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
         send(q, movement)?;
         at = (x, y);
         std::thread::sleep(Duration::from_secs(1));
-        for down in [true, false] {
-            send(
-                q,
-                format!(r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#),
-            )?;
-        }
         Ok(())
+    };
+    let button = |q: &mut crate::qmp::Qmp, down: bool| {
+        send(
+            q,
+            format!(r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#),
+        )
     };
     // Long enough to wrap the driver's transfer ring (255 reports), and back to where
     // it started: a report lost or read twice leaves the pointer off the golden.
@@ -238,7 +238,9 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
         )?;
         std::thread::sleep(Duration::from_millis(12));
     }
-    click(&mut q, (x, y))?;
+    go(&mut q, (x, y))?;
+    button(&mut q, true)?;
+    button(&mut q, false)?;
     desktop.handle_pointer(x, y);
     use zelqa_desktop::Key;
     let hold = |q: &mut crate::qmp::Qmp, key: &str, down: bool| send(q, key_event(key, down));
@@ -295,6 +297,19 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
     desktop.handle(Key::Space);
     drop(q);
     see("desktop-typed-space", "after one more space")?;
+    // The window follows the pointer that holds its title, and stays when it is let go.
+    let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+    let (from, to) = crate::scenes::window_drag(&desktop).ok_or("the editor has no title")?;
+    go(&mut q, from)?;
+    button(&mut q, true)?;
+    go(&mut q, to)?;
+    button(&mut q, false)?;
+    go(&mut q, (to.0, to.1 + 7))?;
+    desktop.handle_pointer(from.0, from.1);
+    desktop.drag(to.0, to.1);
+    desktop.drop_window();
+    drop(q);
+    see("desktop-moved", "after moving the window")?;
     let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
     // The key with the logo opens the search field; its first answer is Settings.
     for (key, event) in [
@@ -310,7 +325,9 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
     let row = desktop
         .settings_row_center(zelqa_desktop::settings::Row::Wallpaper)
         .ok_or("Settings has no background row")?;
-    click(&mut q, row)
+    go(&mut q, row)?;
+    button(&mut q, true)?;
+    button(&mut q, false)
 }
 
 /// Boots `launch`, waits for `ZELQA-TEST: PASS|FAIL <name>` within `timeout`, and returns.

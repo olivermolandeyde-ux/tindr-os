@@ -2188,3 +2188,5 @@ klokka 12:00 var påfunnet (fjernet senere); (8) utdaterte kommentarer.
 - `cargo xtask check` = `check: OK`; `desktop-input` PASS på begge arkitekturer.
 - Åpent: tegning bruker for lang tid på store skjermer, vinduer kan ikke dras, ingenting
   reagerer når pekeren går over det, og full QEMU-suite på endelig kode.
+- Fjerde vurdering, av `629e5d0`: 4, 4, 4, 4, 4. Rettet, se D152. Full suite på `629e5d0`,
+  x86-64: én feil (`call`, rettet) og ellers grønt.

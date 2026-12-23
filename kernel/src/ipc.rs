@@ -2030,9 +2030,10 @@ fn prove_inbox() -> Result<(), &'static str> {
     let mut nw = 0;
 
     paging::activate(owner_space);
-    let published = sys_reg_register(&mut IPC.lock(), owner, name_va, 6, inbox, true)
-        // A second name for the same inbox: both must go when its owner does.
-        | sys_reg_register(&mut IPC.lock(), owner, name_va, 5, inbox, true);
+    let mut published = sys_reg_register(&mut IPC.lock(), owner, name_va, 6, inbox, true);
+    // A second name for the same inbox: both must go when its owner does. A statement of
+    // its own, for the lock is held to the end of the one it is taken in.
+    published |= sys_reg_register(&mut IPC.lock(), owner, name_va, 5, inbox, true);
     paging::activate(other_space);
     let result = (|| {
         if published != 0 {
