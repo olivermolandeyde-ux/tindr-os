@@ -2169,6 +2169,7 @@ fn the_calculator_at_its_edges() {
         // Nothing goes on from no answer.
         ("1/0=+2=", "Går ikke"),
         ("-0,0000001=", "ca. 0"),
+        ("1/-3=", "ca. -0,333333"),
         // Rubbing out and clearing take the earlier answer with them.
         ("1+1=+c", "0"),
         ("1+1=+<<", "0"),
@@ -2336,4 +2337,44 @@ fn a_folder_that_took_a_recent_files_name_is_not_offered_as_a_file() {
     b.click("Nylige");
     settle(&mut b);
     b.shows("Ingen filer er åpnet ennå");
+}
+
+#[test]
+fn ae_oe_and_aa_come_after_z_in_that_order() {
+    let mut b = filer();
+    for name in ["å.txt", "ø.txt", "æ.txt", "Ås.txt", "Æsel.txt", "z.txt"] {
+        let path = format!("/home/{name}");
+        b.machine.clone().write(&path, b"x").unwrap();
+    }
+    enter_from_side(&mut b, "Hjem");
+    assert_eq!(
+        names(&b),
+        [
+            "bilder",
+            "aa.txt",
+            "notat.txt",
+            "z.txt",
+            "æ.txt",
+            "Æsel.txt",
+            "ø.txt",
+            "å.txt",
+            "Ås.txt"
+        ]
+    );
+}
+
+#[test]
+fn only_the_home_folders_apper_is_the_systems() {
+    let mut b = filer();
+    b.machine.clone().make_folder("/home/bilder/Apper").unwrap();
+    settle(&mut b);
+    enter(&mut b, "bilder");
+    b.click("Apper");
+    settle(&mut b);
+    assert!(!b.nodes()[b.find(Kind::Button, "Slett")].is_off());
+    name_it(&mut b, "mine");
+    b.click("Gi nytt navn");
+    settle(&mut b);
+    let folders = b.machine.0.borrow().folders.clone();
+    assert!(folders.contains(&"/home/bilder/mine".into()), "{folders:?}");
 }

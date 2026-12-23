@@ -7,10 +7,15 @@ import tindr.fil
 /// The largest file that is shown here.
 const VIS_STØRST = 16384
 
+/// What a name is ordered by: small letters, and æ, ø and å after z, in that order.
+fn nøkkel(navn: String) -> String {
+    return navn.små().splitt("æ").sammen("{").splitt("ø").sammen("|").splitt("å").sammen("}")
+}
+
 /// Folders before files, then by name.
 fn kommerFør(a: Oppføring, b: Oppføring) -> Bool {
     if a.erMappe != b.erMappe { return a.erMappe }
-    return a.navn.små() < b.navn.små()
+    return nøkkel(a.navn) < nøkkel(b.navn)
 }
 
 fn størrelseSomTekst(antall: Int) -> String {
