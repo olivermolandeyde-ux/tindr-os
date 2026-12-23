@@ -4047,3 +4047,33 @@ fn hidden_icons_take_no_clicks() {
     assert!(!d.handle_pointer(x, y));
     assert!(d.workspace().windows.is_empty());
 }
+
+#[test]
+fn the_pointer_takes_the_chosen_arrow_and_size() {
+    use zelqa_window::setting as s;
+    let drawn = |d: &Desktop| {
+        let mut px = vec![0u32; 64 * 64];
+        let mut c = Canvas::new(&mut px, 64, 64).unwrap();
+        draw_pointer_as(&mut c, 2, 2, d.pointer_look());
+        px
+    };
+    let reach = |px: &[u32]| (0..64 * 64).filter(|&i| px[i] != 0).map(|i| i / 64).max();
+    let mut d = Desktop::new();
+    let plain = drawn(&d);
+    let mut usual = vec![0u32; 64 * 64];
+    let mut c = Canvas::new(&mut usual, 64, 64).unwrap();
+    draw_pointer(&mut c, 2, 2);
+    assert!(plain == usual, "as it has always been");
+    assert!(d.set_app_setting(s::ARROW, 1));
+    assert!(drawn(&d) != plain);
+    let mut low = reach(&drawn(&d)).unwrap();
+    for size in [1, 2] {
+        assert!(d.set_app_setting(s::ARROW_SIZE, size));
+        let now = reach(&drawn(&d)).unwrap();
+        assert!(now > low, "{size}: {now} {low}");
+        low = now;
+        // All of it lies in what is put back when it moves.
+        let r = pointer_rect(64, 64, 2, 2);
+        assert!(low < (r.y + r.h) as usize);
+    }
+}

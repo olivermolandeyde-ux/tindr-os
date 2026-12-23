@@ -19,7 +19,7 @@ use zelqa_desktop::caret::{BLINK_MS, Caret};
 use zelqa_desktop::clock::norwegian_time;
 use zelqa_desktop::layers::{Layers, Light};
 use zelqa_desktop::look::wallpaper_pixels;
-use zelqa_desktop::{Desktop, SystemStats, Key, draw_pointer, pointer_rect};
+use zelqa_desktop::{Desktop, SystemStats, Key, draw_pointer_as, pointer_rect};
 use zelqa_gfx::{Canvas, Format, Rect, present_regions};
 use zelqa_input::event::{Input, LEN, Pointer};
 use zelqa_input::{EventKind, KeyOut, Keyboard, Layout};
@@ -112,6 +112,8 @@ struct Screen {
     caret: Option<Caret>,
     /// What was last lit up under the pointer.
     lit: Option<Light>,
+    /// How the pointer looks, as the settings say.
+    arrow: u32,
 }
 
 impl Screen {
@@ -127,6 +129,7 @@ impl Screen {
         };
         // One more buffer than the heap has room for on the very largest screens.
         let keep = self.wallpaper.len() <= MAX_KEPT;
+        self.arrow = desktop.pointer_look();
         self.drawn = desktop.render_layers(&mut canvas, &self.wallpaper, &mut self.layers, keep);
     }
 
@@ -182,7 +185,7 @@ impl Screen {
             dirty.push(caret.rect);
         }
         if let Some((x, y)) = pointer {
-            draw_pointer(&mut canvas, x, y);
+            draw_pointer_as(&mut canvas, x, y, self.arrow);
             dirty.push(pointer_rect(w, h, x, y));
         }
         self.caret = caret;
@@ -358,6 +361,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         pointer: None,
         caret: None,
         lit: None,
+        arrow: 0,
     };
 
     let mut desktop = Desktop::new();

@@ -187,6 +187,8 @@ impl Desktop {
         out[usize::from(setting::USER)] = prefs.user();
         out[usize::from(setting::WIDTH)] = self.viewport_w.max(0) as u32;
         out[usize::from(setting::HEIGHT)] = self.viewport_h.max(0) as u32;
+        out[usize::from(setting::ARROW)] = prefs.arrow();
+        out[usize::from(setting::ARROW_SIZE)] = prefs.size();
         out
     }
 
@@ -202,6 +204,8 @@ impl Desktop {
             setting::NATURAL if value <= 1 => prefs.set_natural(on),
             setting::SPEED if value <= 2 => prefs.set_speed(value),
             setting::USER if value <= crate::prefs::USERS => prefs.set_user(value),
+            setting::ARROW if value <= 1 => prefs.set_arrow(value),
+            setting::ARROW_SIZE if value <= 2 => prefs.set_size(value),
             _ => return false,
         }
         if prefs == self.prefs {
@@ -244,7 +248,9 @@ impl Desktop {
                 }
                 return true;
             }
-            setting::CLOCK..=setting::USER => return self.set_pref(key, value),
+            setting::CLOCK..=setting::USER | setting::ARROW | setting::ARROW_SIZE => {
+                return self.set_pref(key, value);
+            }
             _ => return false,
         };
         if value > 1 || self.switch_on(row) == (value == 1) {

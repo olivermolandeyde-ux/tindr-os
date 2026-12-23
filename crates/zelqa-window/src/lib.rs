@@ -61,7 +61,7 @@ pub enum ToApp {
 /// The settings the desktop and its settings app say to each other, each a number.
 pub mod setting {
     /// What the app calls them, in the order of their keys.
-    pub const NAMES: [&str; 19] = [
+    pub const NAMES: [&str; 21] = [
         "mørk",
         "animasjoner",
         "fliser",
@@ -81,6 +81,8 @@ pub mod setting {
         "bredde",
         "høyde",
         "oppetid",
+        "peker",
+        "pekerstørrelse",
     ];
     pub const DARK: u8 = 0;
     pub const MOTION: u8 = 1;
@@ -106,6 +108,10 @@ pub mod setting {
     pub const HEIGHT: u8 = 17;
     /// Minutes since the machine started.
     pub const UPTIME: u8 = 18;
+    /// Which arrow: 0 the ordinary one, 1 the ZELQA one.
+    pub const ARROW: u8 = 19;
+    /// How large the pointer is: 0 ordinary, 1 large, 2 largest.
+    pub const ARROW_SIZE: u8 = 20;
     /// Asked for only: one of the desktop's own panels, 1 backup, 2 access, 3 history,
     /// 4 session.
     pub const OPEN: u8 = 200;

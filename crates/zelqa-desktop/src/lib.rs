@@ -2144,6 +2144,11 @@ impl Desktop {
         }
     }
 
+    /// How the pointer is to look, for [`draw_pointer_as`].
+    pub fn pointer_look(&self) -> u32 {
+        self.prefs.arrow() | self.prefs.size() << 1
+    }
+
     /// Index into [`look::WALLPAPERS`] of the chosen background.
     pub fn wallpaper(&self) -> usize {
         self.wallpaper
@@ -4874,11 +4879,13 @@ pub fn script_report() -> Vec<String> {
 
 /// Side of the square that holds the pointer at scale 1.
 const POINTER_BOX: i32 = 16;
+/// The box of the largest pointer: what is put back when the pointer moves.
+const POINTER_MAX: i32 = 32;
 
 /// The rectangle [`draw_pointer`] touches for a pointer at `(x, y)`.
 pub fn pointer_rect(screen_width: i32, screen_height: i32, x: i32, y: i32) -> Rect {
     let k = scale_for(screen_width as u32, screen_height as u32) as i32;
-    Rect::new(x, y, POINTER_BOX * k, POINTER_BOX * k)
+    Rect::new(x, y, POINTER_MAX * k, POINTER_MAX * k)
 }
 
 /// Draws the arrow pointer with its tip at `(x, y)`.
@@ -4889,4 +4896,21 @@ pub fn draw_pointer(c: &mut Canvas<'_>, x: i32, y: i32) {
         look::Glyph::Pointer,
         Rect::new(x, y, POINTER_BOX * k, POINTER_BOX * k),
     );
+}
+
+/// The owner's arrow (`docs/third-party.md`), 64x64 RGBA with the tip at the top left.
+/// Made by `assets/pointers/build.py`.
+const OWN_ARROW: &[u8] = include_bytes!("../../../assets/pointers/zelqa-arrow-64.rgba");
+const _: () = assert!(OWN_ARROW.len() == 64 * 64 * 4);
+
+/// The arrow of the settings: which one in bit 0, how large in the bits above.
+pub fn draw_pointer_as(c: &mut Canvas<'_>, x: i32, y: i32, look: u32) {
+    let k = scale_for(c.width() as u32, c.height() as u32) as i32;
+    // A quarter or a half again as large.
+    let side = POINTER_BOX * k * [4, 6, 8][(look >> 1).min(2) as usize] / 4;
+    if look & 1 == 0 {
+        look::icon(c, look::Glyph::Pointer, Rect::new(x, y, side, side));
+    } else {
+        zelqa_gfx::sprite(c, OWN_ARROW, 64 * 4, 64, (x, y, side));
+    }
 }

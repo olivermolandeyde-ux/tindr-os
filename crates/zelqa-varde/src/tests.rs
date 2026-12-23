@@ -2787,3 +2787,30 @@ fn the_smaller_choices_are_made_on_their_own_pages() {
     // Who it is stands in the side bar.
     b.shows("Isbjørn");
 }
+
+#[test]
+fn what_is_not_supported_says_so_and_offers_nothing() {
+    let mut b = settings_app();
+    b.app.resize(760, 640, 1);
+    b.h = 660;
+    for page in ["Wi-Fi", "Bluetooth", "Lyd", "Språk og tastatur"] {
+        b.click(page);
+        settle(&mut b);
+        b.shows("Ikke støttet ennå");
+        assert!(switches(&b).is_empty(), "{page}");
+    }
+    assert!(asked(&b).is_empty());
+    b.click("Mus");
+    settle(&mut b);
+    b.click("ZELQA-pil");
+    settle(&mut b);
+    b.click("Størst");
+    settle(&mut b);
+    assert_eq!(
+        asked(&b),
+        [
+            ("peker".into(), "1".into()),
+            ("pekerstørrelse".into(), "2".into())
+        ]
+    );
+}

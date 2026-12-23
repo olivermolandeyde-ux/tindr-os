@@ -6,7 +6,7 @@ import tindr.system
 
 fn sider() -> [String] {
     // The desktop asks for a page by its place here.
-    return ["Utseende", "Bakgrunn", "Varsler", "Skrivebord", "Klokke", "Mus", "Bruker", "Sikkerhet", "Historikk", "Om ZELQA"]
+    return ["Utseende", "Bakgrunn", "Varsler", "Skrivebord", "Klokke", "Mus", "Bruker", "Sikkerhet", "Historikk", "Om ZELQA", "Wi-Fi", "Bluetooth", "Lyd", "Språk og tastatur"]
 }
 
 fn tegnFor(side: String) -> String {
@@ -19,7 +19,18 @@ fn tegnFor(side: String) -> String {
     if side == "Bruker" { return "hjem" }
     if side == "Sikkerhet" { return "apper" }
     if side == "Historikk" { return "tekst" }
-    return "terminal"
+    if side == "Om ZELQA" { return "terminal" }
+    if side == "Språk og tastatur" { return "innstillinger" }
+    return "bjelle"
+}
+
+/// A page for something ZELQA has no support for yet says so, and offers nothing.
+fn mangler(side: String) -> String {
+    if side == "Wi-Fi" { return "ZELQA har ingen driver for trådløse nettverkskort. Kablet nett virker." }
+    if side == "Bluetooth" { return "ZELQA har ingen driver for Bluetooth." }
+    if side == "Lyd" { return "Lyddriveren finnes, men skrivebordet spiller ingen lyder ennå." }
+    if side == "Språk og tastatur" { return "Språket er norsk bokmål og tastaturet norsk. Flere kommer." }
+    return ""
 }
 
 /// In the order of the desktop's own list.
@@ -96,6 +107,7 @@ app ZelqaInnstillinger {
 
     vis {
         Rekke(avstand: .m, justering: .strekk) {
+            Rull {
             Kolonne(avstand: .s, justering: .strekk) {
                 Tekstfelt(søk, hint: "Søk") { ny in søk = ny }
                 if tall("bruker") > 0 && tall("bruker") <= dyr().antall {
@@ -116,6 +128,7 @@ app ZelqaInnstillinger {
                         }
                     }
                 }
+            }
             }.maksBredde(170)
             Rull {
                 Kolonne(avstand: .m, justering: .strekk) {
@@ -175,6 +188,26 @@ app ZelqaInnstillinger {
                         }
                     }
                     if valgt() == "Mus" {
+                        Tekst("Utseende på pekeren")
+                        Rekke(avstand: .s) {
+                            for (nummer, navn) in [(0, "Vanlig pil"), (1, "ZELQA-pil")] {
+                                if tall("peker") == nummer {
+                                    Knapp(navn) { sett("peker", "\(nummer)") }.stil(.uthevet)
+                                } else {
+                                    Knapp(navn) { sett("peker", "\(nummer)") }
+                                }
+                            }
+                        }
+                        Tekst("Størrelse")
+                        Rekke(avstand: .s) {
+                            for (nummer, navn) in [(0, "Normal"), (1, "Stor"), (2, "Størst")] {
+                                if tall("pekerstørrelse") == nummer {
+                                    Knapp(navn) { sett("pekerstørrelse", "\(nummer)") }.stil(.uthevet)
+                                } else {
+                                    Knapp(navn) { sett("pekerstørrelse", "\(nummer)") }
+                                }
+                            }
+                        }
                         Tekst("Pekerfart")
                         Rekke(avstand: .s) {
                             for (nummer, navn) in [(0, "Sakte"), (1, "Vanlig"), (2, "Rask")] {
@@ -219,6 +252,10 @@ app ZelqaInnstillinger {
                             Tekst("Har vært på i")
                             Tekst("\(tall("oppetid")) min").stil(.dempet)
                         }
+                    }
+                    if !mangler(valgt()).erTom {
+                        Tekst("Ikke støttet ennå").stil(.uthevet)
+                        Tekst(mangler(valgt())).stil(.dempet)
                     }
                     if valgt() == "Sikkerhet" {
                         Knapp("Sikkerhetskopi") { åpne("1") }
