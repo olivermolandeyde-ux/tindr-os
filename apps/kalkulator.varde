@@ -7,8 +7,22 @@ struct Brøk {
     var nevner: Int
 }
 
-/// Numbers are kept below this, so that no step can run over.
-const GRENSE = 3000000000
+/// The largest whole number there is room for. No step goes above it: each sum and
+/// product is looked at before it is made.
+const GRENSE = 9000000000000000000
+/// The finest part that can be kept, so that the decimals can still be worked out.
+const FINEST = 1000000000000
+
+fn ganger(a: Int, b: Int) -> Int? {
+    if b != 0 && a.absolutt > GRENSE / b.absolutt { return nil }
+    return a * b
+}
+
+fn pluss(a: Int, b: Int) -> Int? {
+    if a > 0 && b > GRENSE - a { return nil }
+    if a < 0 && b < -GRENSE - a { return nil }
+    return a + b
+}
 
 fn gcd(a: Int, b: Int) -> Int {
     var x = a.absolutt
@@ -29,15 +43,34 @@ fn lag(teller: Int, nevner: Int) -> Brøk? {
     if nevner < 0 { g = -g }
     let t = teller / g
     let n = nevner / g
-    if t.absolutt > GRENSE || n > GRENSE { return nil }
+    if n > FINEST { return nil }
     return Brøk(teller: t, nevner: n)
 }
 
 fn regn(a: Brøk, op: UInt8, b: Brøk) -> Brøk? {
-    if op == 43 { return lag(a.teller * b.nevner + b.teller * a.nevner, a.nevner * b.nevner) }
-    if op == 45 { return lag(a.teller * b.nevner - b.teller * a.nevner, a.nevner * b.nevner) }
-    if op == 42 { return lag(a.teller * b.teller, a.nevner * b.nevner) }
-    return lag(a.teller * b.nevner, a.nevner * b.teller)
+    if op == 42 { return gange(a, b) }
+    if op == 47 { return gange(a, Brøk(teller: b.nevner, nevner: b.teller)) }
+    // Over the smallest number both parts go into.
+    let g = gcd(a.nevner, b.nevner)
+    guard let venstre = ganger(a.teller, b.nevner / g) else { return nil }
+    var andre = b.teller
+    if op == 45 { andre = -andre }
+    guard let høyre = ganger(andre, a.nevner / g) else { return nil }
+    guard let sum = pluss(venstre, høyre) else { return nil }
+    guard let felles = ganger(a.nevner, b.nevner / g) else { return nil }
+    return lag(sum, felles)
+}
+
+fn gange(a: Brøk, b: Brøk) -> Brøk? {
+    if b.nevner == 0 { return nil }
+    // Shortened crosswise first, so that the product is as small as it can be.
+    var g = gcd(a.teller, b.nevner)
+    if g == 0 { g = 1 }
+    var h = gcd(b.teller, a.nevner)
+    if h == 0 { h = 1 }
+    guard let teller = ganger(a.teller / g, b.teller / h) else { return nil }
+    guard let nevner = ganger(a.nevner / h, b.nevner / g) else { return nil }
+    return lag(teller, nevner)
 }
 
 /// Reads a sum from left to right, times and divide before plus and minus.
@@ -102,7 +135,7 @@ struct Leser {
     mut fn prosent(x: Brøk) -> Brøk? {
         if se() != 37 { return x }
         her += 1
-        return lag(x.teller, x.nevner * 100)
+        return gange(x, Brøk(teller: 1, nevner: 100))
     }
 
     mut fn tall() -> Brøk? {
@@ -113,11 +146,11 @@ struct Leser {
         while true {
             let t = se()
             if t >= 48 && t <= 57 {
-                if verdi > GRENSE || nevner > 1000000000 { return nil }
+                if verdi >= GRENSE / 10 || nevner >= FINEST { return nil }
                 verdi = verdi * 10 + Int(t) - 48
                 if komma { nevner *= 10 }
                 sifre += 1
-            } else if t == 44 && !komma {
+            } else if (t == 44 || t == 46) && !komma {
                 komma = true
             } else {
                 break
@@ -141,9 +174,15 @@ fn verdiAv(uttrykk: String, først: Brøk?) -> Brøk? {
 fn skriv(x: Brøk) -> String {
     let million = 1000000
     let størrelse = x.teller.absolutt
-    let n = (størrelse * million + x.nevner / 2) / x.nevner
-    var ut = "\(n / million)"
-    var del = n % million
+    var hele = størrelse / x.nevner
+    let rest = størrelse % x.nevner
+    var del = (rest * million + x.nevner / 2) / x.nevner
+    if del == million {
+        hele += 1
+        del = 0
+    }
+    var ut = "\(hele)"
+    let nullet = hele == 0 && del == 0
     if del != 0 {
         var siffer = 6
         while del % 10 == 0 {
@@ -153,8 +192,8 @@ fn skriv(x: Brøk) -> String {
         let tekst = "\(del)"
         ut += "," + "0".gjentatt(siffer - tekst.antall) + tekst
     }
-    if x.teller < 0 && n != 0 { ut = "-" + ut }
-    if størrelse * million % x.nevner != 0 { ut = "ca. " + ut }
+    if x.teller < 0 && !nullet { ut = "-" + ut }
+    if rest * million % x.nevner != 0 { ut = "ca. " + ut }
     return ut
 }
 
@@ -233,7 +272,7 @@ app Kalkulator {
                 Tekst(vist()).stil(.uthevet)
             }
             Rutenett(kolonner: 4, avstand: .s) {
-                Knapp("C") { tøm() }.snarvei("c")
+                Knapp("C") { tøm() }.snarvei("\u{1b}")
                 Knapp("(") { skrivInn("(") }.snarvei("(")
                 Knapp(")") { skrivInn(")") }.snarvei(")")
                 Knapp("Slett") { slett() }.snarvei("\u{8}")

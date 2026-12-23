@@ -407,6 +407,10 @@ impl Desktop {
                 let hit = first(&mut (0..3).map(|slot| window_control_rect(r, slot, k)), 11);
                 return bare(hit, &over);
             }
+            // What lights up inside an app of its own process is its own business.
+            if self.is_hosted(win.app) {
+                return None;
+            }
             let content = window_content(r, k);
             let hit = match win.app {
                 AppId::Calculator => first(

@@ -473,3 +473,183 @@ impl Host for HostState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! The host called as a hostile module would call it.
+    use super::*;
+    use alloc::rc::Rc;
+    use core::cell::RefCell;
+    use varde_wasm::Memory;
+
+    /// Every path that reaches the machine is written down.
+    struct Watched(Rc<RefCell<Vec<String>>>);
+
+    impl System for Watched {
+        fn wall_ms(&self) -> i64 {
+            0
+        }
+        fn monotonic_ns(&self) -> i64 {
+            0
+        }
+        fn log(&mut self, line: &str) {
+            self.0.borrow_mut().push(format!("log {line}"));
+        }
+        fn read(&mut self, path: &str) -> Result<Vec<u8>, Status> {
+            self.0.borrow_mut().push(path.into());
+            Ok(Vec::new())
+        }
+        fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Status> {
+            self.0.borrow_mut().push(format!("{path} {}", data.len()));
+            Ok(())
+        }
+        fn remove(&mut self, path: &str) -> Result<(), Status> {
+            self.0.borrow_mut().push(path.into());
+            Ok(())
+        }
+        fn list(&mut self, _: &str) -> Result<Vec<Entry>, Status> {
+            Ok(Vec::new())
+        }
+        fn make_folder(&mut self, path: &str) -> Result<(), Status> {
+            self.0.borrow_mut().push(path.into());
+            Ok(())
+        }
+        fn rename(&mut self, from: &str, to: &str) -> Result<(), Status> {
+            self.0.borrow_mut().push(format!("{from} {to}"));
+            Ok(())
+        }
+    }
+
+    struct App {
+        host: HostState,
+        memory: Memory,
+        seen: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl App {
+        fn new() -> Self {
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let system = Box::new(Watched(seen.clone()));
+            Self {
+                host: HostState::new(&[Grant::Files, Grant::Clock], "/home/App", system),
+                memory: Memory::new(1, None),
+                seen,
+            }
+        }
+
+        fn call(&mut self, name: &str, args: &[i32]) -> Answer {
+            let args: Vec<Value> = args.iter().map(|&a| Value::i32(a)).collect();
+            self.host.call("tindr", name, &args, &mut self.memory)
+        }
+
+        /// Puts `text` at `at` in the app's memory and gives (pointer, length).
+        fn text(&mut self, at: usize, text: &str) -> (i32, i32) {
+            self.memory.write(at, text.as_bytes()).expect("room");
+            (at as i32, text.len() as i32)
+        }
+
+        fn number(&mut self, name: &str, args: &[i32]) -> i32 {
+            let answer = self.call(name, args).expect("no trap");
+            answer[0].as_i32().expect("a number")
+        }
+    }
+
+    #[test]
+    fn no_name_leads_out_of_the_folder() {
+        let mut app = App::new();
+        let (at, len) = app.text(0, "data");
+        let folder = app.number("files_dir", &[3, at, len]);
+        for bad in [
+            "..",
+            "../x",
+            "a/../../x",
+            "/etc",
+            "",
+            ".",
+            "a//b",
+            "a\0b",
+            "a\nb",
+        ] {
+            let (at, len) = app.text(64, bad);
+            app.seen.borrow_mut().clear();
+            assert!(app.call("files_dir", &[3, at, len]).is_err(), "{bad:?}");
+            assert!(
+                app.call("dir_subdir", &[folder, at, len]).is_err(),
+                "{bad:?}"
+            );
+            for op in ["dir_open", "dir_create", "dir_remove", "dir_make"] {
+                app.number(op, &[folder, at, len]);
+                let [_, status, _] = app.host.take_due().expect("an answer");
+                assert_eq!(status.as_i32(), Some(3), "{op} {bad:?}");
+            }
+            assert!(
+                app.seen.borrow().is_empty(),
+                "{bad:?}: {:?}",
+                app.seen.borrow()
+            );
+        }
+    }
+
+    #[test]
+    fn a_handle_only_does_what_it_is_for() {
+        let mut app = App::new();
+        let (at, len) = app.text(0, "hei");
+        assert!(app.call("log_write", &[1, at, len]).is_ok());
+        // The window, the files and a number nobody gave out are not the log.
+        for handle in [2, 3, 4, 99, 0, -1] {
+            assert!(
+                app.call("log_write", &[handle, at, len]).is_err(),
+                "{handle}"
+            );
+        }
+        assert!(app.call("clock_now", &[3]).is_err());
+        assert!(app.call("files_dir", &[4, at, len]).is_err());
+        assert!(app.call("file_size", &[3]).is_err());
+        assert_eq!(app.seen.borrow().as_slice(), ["log hei"]);
+        // Nothing outside `tindr`, and nothing outside the memory.
+        let args = [Value::i32(1), Value::i32(65_530), Value::i32(100)];
+        assert!(
+            app.host
+                .call("env", "log_write", &args, &mut app.memory)
+                .is_err()
+        );
+        assert!(
+            app.host
+                .call("tindr", "log_write", &args, &mut app.memory)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn an_app_cannot_have_endless_handles_or_files() {
+        let mut app = App::new();
+        let (at, len) = app.text(0, "d");
+        let mut given = 0;
+        while app.number("files_dir", &[3, at, len]) != 0 {
+            given += 1;
+            assert!(given <= MAX_HANDLES, "no end of handles");
+        }
+        // Log, window, files and clock were there from the start.
+        assert_eq!(given, MAX_HANDLES - 4);
+        let mut app = App::new();
+        let (at, len) = app.text(0, "d");
+        let folder = app.number("files_dir", &[3, at, len]);
+        app.number("dir_create", &[folder, at, len]);
+        let [_, _, file] = app.host.take_due().expect("an answer");
+        let file = file.as_i64().expect("a handle") as i32;
+        // One byte at the far end of the largest file, and one past it.
+        for (from, status) in [(MAX_FILE as i64 - 1, 0), (MAX_FILE as i64, 4)] {
+            let args = [
+                Value::i32(file),
+                Value::i32(at),
+                Value::i32(1),
+                Value::i64(from),
+            ];
+            app.host
+                .call("tindr", "file_write", &args, &mut app.memory)
+                .expect("no trap");
+            let [_, got, _] = app.host.take_due().expect("an answer");
+            assert_eq!(got.as_i32(), Some(status), "at {from}");
+        }
+    }
+}

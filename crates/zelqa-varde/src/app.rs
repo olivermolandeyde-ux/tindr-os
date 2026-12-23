@@ -487,6 +487,16 @@ impl App {
         }
     }
 
+    /// The middle of the button with this text, for whoever drives the app from outside.
+    pub fn button_centre(&self, text: &str) -> Option<(i32, i32)> {
+        let nodes = &self.host.tree.nodes;
+        let at = nodes
+            .iter()
+            .position(|n| n.kind == Kind::Button && n.text == text)?;
+        let r = self.layout.rects.get(at)?;
+        Some((r.x + r.w / 2, r.y + r.h / 2))
+    }
+
     fn focused(&self) -> Option<usize> {
         self.host.tree.find(self.focus?)
     }
@@ -1021,10 +1031,17 @@ impl App {
         let nodes = &self.host.tree.nodes;
         let find = |wanted: &dyn Fn(i32) -> bool| {
             let mut all = self.order.iter();
-            all.find(|&&i| wanted(nodes[i].number(prop::SHORTCUT, 0)))
+            all.find(|&&i| nodes[i].all(prop::SHORTCUT).any(wanted))
         };
-        // `=` does what Enter does, where nothing else wants it.
-        let hit = find(&same).or_else(|| find(&|n| code == '=' as i32 && n == 10));
+        // Keys that mean the same on a keyboard, where nothing wants the key itself:
+        // `=` as Enter, the point of the number pad as a comma, `c` as Escape.
+        let like = match char::from_u32(code as u32) {
+            Some('=') => 10,
+            Some('.') => ',' as i32,
+            Some('c' | 'C') => 27,
+            _ => 0,
+        };
+        let hit = find(&same).or_else(|| find(&|n| like != 0 && n == like));
         if let Some(&i) = hit {
             self.press(self.id(i));
         }

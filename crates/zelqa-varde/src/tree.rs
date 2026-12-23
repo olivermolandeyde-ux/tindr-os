@@ -116,6 +116,12 @@ impl Node {
         self.prop(name).unwrap_or(otherwise)
     }
 
+    /// Every value given for `name`: a node can have more than one shortcut.
+    pub fn all(&self, name: i32) -> impl Iterator<Item = i32> + '_ {
+        let given = self.props.iter().filter(move |p| p.0 == name);
+        given.map(|p| p.1)
+    }
+
     pub fn has(&self, name: i32) -> bool {
         self.prop(name).is_some()
     }

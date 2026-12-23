@@ -331,8 +331,10 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
 }
 
 /// `app-window`: opens the calculator from the dock, which starts its process, types a
-/// sum on the keyboard and compares the screen; then closes it with its button.
+/// sum on the keyboard, clicks a key of it with the mouse, closes it with its button and
+/// opens it again. The screen is compared pixel for pixel at each step.
 fn drive_app(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
+    use crate::scenes::{AppStep, calculator_desktop};
     let exact = |scene: &str| Golden {
         path: golden.path.with_file_name(format!("{scene}.png")),
         max_diff_permille: 0,
@@ -341,10 +343,10 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
     };
     let (width, height) = wait_screen(sock, png, &exact("desktop-empty"))
         .map_err(|e| format!("before any input: {e}"))?;
-    let mut desktop = zelqa_desktop::Desktop::new();
-    desktop.set_viewport(width, height);
-    let dock = desktop.dock_button_center(zelqa_desktop::AppId::Calculator);
-    let close = crate::scenes::app_close_button(width, height)?;
+    let at = |step| calculator_desktop(width, height, step).map(|d| d.1);
+    let dock = at(AppStep::Typed)?;
+    let eight = at(AppStep::Clicked)?;
+    let close = at(AppStep::Closed)?;
     let send = |events: String| -> Result<(), String> {
         // Connected anew each time: a screen capture is a client too.
         let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
@@ -355,14 +357,14 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(400));
         Ok(())
     };
-    let go = |from: (i32, i32), to: (i32, i32)| {
+    let mut pointer = (width / 2, height / 2);
+    let mut click = |to: (i32, i32)| -> Result<(), String> {
         send(format!(
             r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
-            to.0 - from.0,
-            to.1 - from.1
-        ))
-    };
-    let click = || -> Result<(), String> {
+            to.0 - pointer.0,
+            to.1 - pointer.1
+        ))?;
+        pointer = to;
         for down in [true, false] {
             send(format!(
                 r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#
@@ -370,8 +372,12 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
         }
         Ok(())
     };
-    go((width / 2, height / 2), dock)?;
-    click()?;
+    let see = |scene: &str| {
+        wait_screen(sock, png, &exact(scene))
+            .map(|_| ())
+            .map_err(|e| format!("{scene}: {e}"))
+    };
+    click(dock)?;
     // The process has to be there to hear the keys.
     std::thread::sleep(Duration::from_secs(5));
     // On a Norwegian keyboard the key right of 0 writes `+`.
@@ -382,12 +388,13 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
             key_event(key, false)
         ))?;
     }
-    wait_screen(sock, png, &exact("desktop-app")).map_err(|e| format!("the sum: {e}"))?;
-    go(dock, close)?;
-    click()?;
-    wait_screen(sock, png, &exact("desktop-app-closed"))
-        .map(|_| ())
-        .map_err(|e| format!("after closing: {e}"))
+    see("desktop-app")?;
+    click(eight)?;
+    see("desktop-app-clicked")?;
+    click(close)?;
+    see("desktop-app-closed")?;
+    click(dock)?;
+    see("desktop-app-reopened")
 }
 
 /// Boots `launch`, waits for `ZELQA-TEST: PASS|FAIL <name>` within `timeout`, and returns.

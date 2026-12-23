@@ -3352,3 +3352,69 @@ fn norway_is_an_hour_ahead_and_two_in_summer() {
         assert_eq!(ahead(utc), 3600);
     }
 }
+
+#[test]
+fn a_hosted_app_cannot_be_given_impossible_sizes_or_pictures() {
+    use crate::hosted::{AppEvent, AppPointer};
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Calculator);
+    d.open_app(AppId::Calculator);
+    d.app_events();
+    d.set_app_size(AppId::Calculator, i32::MAX, -5);
+    let events = d.app_events();
+    let sized = events.iter().find_map(|e| match *e {
+        AppEvent::Size { w, h, .. } => Some((w, h)),
+        _ => None,
+    });
+    let (w, h) = sized.expect("a size");
+    assert!(w > 0 && w <= 1280 && h >= 80, "{w}x{h}");
+    // Fewer pixels than the size says are not taken.
+    assert!(!d.set_app_picture(AppId::Calculator, w, h, &[0; 10]));
+    assert!(!d.set_app_picture(AppId::Calculator, -1, h, &[0; 10]));
+    // Leaving the window is told as leaving, and nothing is heard under an open panel.
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    let inside_it = (r.x + 20, r.y + 80);
+    d.move_over_apps(inside_it.0, inside_it.1);
+    d.move_over_apps(1, 500);
+    let events = d.app_events();
+    assert!(
+        matches!(
+            events.last(),
+            Some(AppEvent::Pointer {
+                what: AppPointer::Leave,
+                ..
+            })
+        ),
+        "{events:?}"
+    );
+    d.toggle_control();
+    d.move_over_apps(inside_it.0, inside_it.1);
+    assert!(d.app_events().is_empty());
+    d.toggle_control();
+    // The app is told the appearance, and again when it changes.
+    let dark = |events: &[AppEvent]| {
+        events.iter().find_map(|e| match *e {
+            AppEvent::Size { dark, .. } => Some(dark),
+            _ => None,
+        })
+    };
+    let was = d.theme;
+    d.theme = was.toggled();
+    assert_eq!(dark(&d.app_events()), Some(was.toggled() == Theme::Dark));
+}
+
+#[test]
+fn the_desktop_lights_nothing_inside_a_hosted_app() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Calculator);
+    d.open_app(AppId::Calculator);
+    d.app_events();
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    for y in (r.y + 45..r.y + r.h - 4).step_by(7) {
+        for x in (r.x + 4..r.x + r.w - 4).step_by(7) {
+            assert!(d.hover(x, y).is_none(), "{x},{y}");
+        }
+    }
+}

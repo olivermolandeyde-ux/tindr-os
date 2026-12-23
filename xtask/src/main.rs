@@ -2409,7 +2409,7 @@ static STRICT_ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
         _ if t.name == "desktop-input" || t.name == "desktop-tablet" => "desktop-wallpaper",
-        _ if t.name == "app-window" => "desktop-app-closed",
+        _ if t.name == "app-window" => "desktop-app-reopened",
         _ if t.name == "display-restart" => "desktop-empty",
         _ if t.name == "clock" => "desktop-clock",
         // A normal boot ends on the desktop, drawn by the display service.

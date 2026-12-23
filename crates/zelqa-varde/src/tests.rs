@@ -521,8 +521,16 @@ fn the_calculator_works_with_exact_numbers() {
         ("-5+2=", "-3"),
         ("1/0=", "Går ikke"),
         ("2+=", "Går ikke"),
-        ("999999999999=", "Går ikke"),
-        ("3000000000*3000000000=", "Går ikke"),
+        ("999999999999=", "999999999999"),
+        ("100000*100000=", "10000000000"),
+        ("5000000000=", "5000000000"),
+        ("9999999999*9999999999=", "Går ikke"),
+        ("999999999999999999999=", "Går ikke"),
+        ("1.5+1=", "2,5"),
+        ("1,5+1=", "2,5"),
+        ("1/7+1/11+1/13=", "ca. 0,310689"),
+        ("9999999/10000000=", "ca. 1"),
+        ("-1/3+1/3=", "0"),
         ("12<3+1=", "14"),
         ("1/8=", "0,125"),
         ("c=", "0"),
@@ -609,4 +617,27 @@ fn a_long_text_scrolls_to_where_the_caret_is() {
     };
     b.app.input(Input::Key(Key::Home, mods));
     assert_eq!(gone(&b), 0);
+}
+
+#[test]
+fn escape_and_c_clear_the_calculator() {
+    for clear in [Key::Escape, Key::Char('c'), Key::Char('C')] {
+        let mut b = Bench::open(KALKULATOR, 440, 1);
+        b.write("12+3=");
+        b.key(clear);
+        assert_eq!(lines(&b), (" ".into(), "0".into()), "{clear:?}");
+    }
+}
+
+/// The built apps that ship are built from the sources beside them: the lock file that
+/// Varde's compiler writes holds a hash of the source it saw.
+#[test]
+fn the_shipped_app_is_built_from_its_source() {
+    let source = include_bytes!("../../../apps/kalkulator.varde");
+    let lock = include_str!("../../../apps/varde.lock");
+    let hash = source.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
+    assert!(lock.contains(&line), "build the app again: {line}");
 }
