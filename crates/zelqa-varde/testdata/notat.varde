@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+// A field of many lines, for the tests of ZELQA's Varde host.
+app Notat {
+    @tilstand var tekst = "en\nto"
+    @tilstand var endringer = 0
+
+    vis {
+        Kolonne(avstand: .s, justering: .strekk) {
+            Tekst("Endret \(endringer) ganger")
+            Tekstområde(tekst, hint: "Skriv her") { ny in
+                tekst = ny
+                endringer += 1
+            }
+            Tekst("Innhold: \(tekst)")
+        }
+    }
+}

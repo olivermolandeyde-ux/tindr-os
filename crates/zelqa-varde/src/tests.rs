@@ -18,6 +18,7 @@ use zelqa_gfx::Canvas;
 
 const BRETT: &[u8] = include_bytes!("../testdata/brett.tindrapp");
 const KALKULATOR: &[u8] = include_bytes!("../../../apps/kalkulator.tindrapp");
+const NOTAT: &[u8] = include_bytes!("../testdata/notat.tindrapp");
 const LAGER: &[u8] = include_bytes!("../testdata/lager.tindrapp");
 
 #[derive(Default)]
@@ -552,4 +553,60 @@ fn the_calculator_is_clicked_and_fits_its_window() {
         );
     }
     assert_eq!(b.app.whole, 0);
+}
+
+/// The text of the app's field of many lines, as the app last said it is.
+fn said(b: &Bench) -> String {
+    let t = b.texts();
+    t[1].strip_prefix("Innhold: ").unwrap_or("").into()
+}
+
+#[test]
+fn many_lines_are_written_marked_and_taken_back() {
+    let mut b = Bench::open(NOTAT, 500, 1);
+    let area = b.first(Kind::TextArea);
+    let r = b.app.layout.rects[area];
+    // It takes the height that is left, above the line that shows what it holds.
+    assert!(r.h > 250, "{r:?}");
+    // A click under the last line puts the caret at its end.
+    b.click_at((r.x + r.w - 20, r.y + 14 + 22 + 8));
+    assert!(b.app.is_writing());
+    b.key(Key::Enter);
+    b.write("tre");
+    assert_eq!(said(&b), "en\nto\ntre");
+    b.key(Key::Up);
+    b.key(Key::Home);
+    b.write("-");
+    assert_eq!(said(&b), "en\n-to\ntre");
+    b.ctrl('z');
+    assert_eq!(said(&b), "en\nto\ntre");
+    // Marked with the pointer from the start to the end of the first line.
+    b.pointer(PointerKind::Down, (r.x + 15, r.y + 20));
+    b.pointer(PointerKind::Move, (r.x + 300, r.y + 20));
+    b.pointer(PointerKind::Up, (r.x + 300, r.y + 20));
+    b.write("x");
+    assert_eq!(said(&b), "x\nto\ntre");
+}
+
+#[test]
+fn a_long_text_scrolls_to_where_the_caret_is() {
+    let mut b = Bench::open(NOTAT, 300, 1);
+    let area = b.first(Kind::TextArea);
+    let id = b.nodes()[area].id;
+    let at = b.centre(area);
+    b.click_at(at);
+    b.ctrl('a');
+    b.key(Key::Delete);
+    for i in 0..40 {
+        b.write(&format!("linje {i}"));
+        b.key(Key::Enter);
+    }
+    let gone = |b: &Bench| b.app.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+    assert!(gone(&b) > 500, "{}", gone(&b));
+    let mods = Mods {
+        ctrl: true,
+        ..Mods::default()
+    };
+    b.app.input(Input::Key(Key::Home, mods));
+    assert_eq!(gone(&b), 0);
 }
