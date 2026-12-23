@@ -376,7 +376,7 @@ fn key_chars(code: u16) -> Option<(char, char, Option<char>)> {
         KEY_9 => ('9', ')', Some(']')),
         KEY_0 => ('0', '=', Some('}')),
         KEY_MINUS => ('+', '?', Some('\\')),
-        KEY_EQUAL => ('\\', '`', None),
+        KEY_EQUAL => ('\\', '`', Some('´')),
         // QWERTY row with å and the diaeresis/circumflex key.
         KEY_Q => ('q', 'Q', None),
         KEY_W => ('w', 'W', None),
@@ -522,6 +522,10 @@ pub struct Keyboard {
     alt_l: bool,
     alt_r: bool,
     caps_lock: bool,
+    /// An accent that waits for its letter.
+    dead: Option<char>,
+    /// A character typed after the one `handle` gave, by the same key.
+    after: Option<char>,
 }
 
 impl Keyboard {
@@ -535,11 +539,16 @@ impl Keyboard {
             alt_l: false,
             alt_r: false,
             caps_lock: false,
+            dead: None,
+            after: None,
         }
     }
 
     /// Types as `layout` from the next key on; what is held stays held.
     pub fn set_layout(&mut self, layout: Layout) {
+        if layout != self.layout {
+            self.dead = None;
+        }
         self.layout = layout;
     }
 
@@ -592,6 +601,16 @@ impl Keyboard {
         if kind == EventKind::Release {
             return None;
         }
+        // Rubbing out takes the waiting accent back; other keys that type nothing drop it.
+        if self.dead.is_some() && code == KEY_BACKSPACE {
+            self.dead = None;
+            return None;
+        }
+        if matches!(code, KEY_ENTER | KEY_KPENTER | KEY_TAB | KEY_ESC)
+            || (KEY_HOME..=KEY_DELETE).contains(&code)
+        {
+            self.dead = None;
+        }
         match code {
             KEY_ENTER | KEY_KPENTER => return Some(KeyOut::Enter),
             KEY_BACKSPACE => return Some(KeyOut::Backspace),
@@ -614,8 +633,60 @@ impl Keyboard {
             KEY_F12 => return Some(KeyOut::Function(12)),
             _ => {}
         }
-        char_for(self.layout, code, self.modifiers()).map(KeyOut::Char)
+        let c = char_for(self.layout, code, self.modifiers())?;
+        self.accented(code, kind, c).map(KeyOut::Char)
     }
+
+    /// The character that was typed by the same key as the last one `handle` gave: an
+    /// accent no letter takes comes out before what followed it.
+    pub fn take_after(&mut self) -> Option<char> {
+        self.after.take()
+    }
+
+    /// Holds back an accent of the Nordic layouts until the key after it says what letter
+    /// it is for.
+    fn accented(&mut self, code: u16, kind: EventKind, c: char) -> Option<char> {
+        let nordic = matches!(
+            self.layout,
+            Layout::Norwegian | Layout::Swedish | Layout::Danish
+        );
+        let dead = nordic
+            && matches!(code, evdev::KEY_EQUAL | evdev::KEY_RIGHTBRACE)
+            && matches!(c, '´' | '`' | '¨' | '^' | '~');
+        if dead && kind == EventKind::Repeat {
+            return None;
+        }
+        let Some(accent) = self.dead.take() else {
+            if dead {
+                self.dead = Some(c);
+                return None;
+            }
+            return Some(c);
+        };
+        // The mark itself: asked for by the space bar, or by the same key again.
+        if c == ' ' || c == accent {
+            return Some(accent);
+        }
+        if let Some(both) = composed(accent, c) {
+            return Some(both);
+        }
+        self.after = Some(c);
+        Some(accent)
+    }
+}
+
+/// The letter `c` with `accent` over it, when there is such a letter.
+fn composed(accent: char, c: char) -> Option<char> {
+    let (from, to) = match accent {
+        '´' => ("aeiouyAEIOUY", "áéíóúýÁÉÍÓÚÝ"),
+        '`' => ("aeiouAEIOU", "àèìòùÀÈÌÒÙ"),
+        '¨' => ("aeiouyAEIOUY", "äëïöüÿÄËÏÖÜŸ"),
+        '^' => ("aeiouAEIOU", "âêîôûÂÊÎÔÛ"),
+        '~' => ("anoANO", "ãñõÃÑÕ"),
+        _ => return None,
+    };
+    let at = from.chars().position(|f| f == c)?;
+    to.chars().nth(at)
 }
 
 /// USB numbers an xHCI driver derives from a port's speed (xHCI 1.2, 4.3 and 6.2.3.6).

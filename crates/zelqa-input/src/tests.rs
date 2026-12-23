@@ -85,7 +85,7 @@ fn symbols_and_altgr_match_the_norwegian_layout() {
         (KEY_9, '9', ')', Some(']')),
         (KEY_0, '0', '=', Some('}')),
         (KEY_MINUS, '+', '?', Some('\\')),
-        (KEY_EQUAL, '\\', '`', None),
+        (KEY_EQUAL, '\\', '`', Some('´')),
         (KEY_RIGHTBRACE, '¨', '^', Some('~')),
         (KEY_BACKSLASH, '\'', '*', None),
         (KEY_102ND, '<', '>', Some('|')),
@@ -368,4 +368,38 @@ fn each_layout_has_its_own_letters_and_signs() {
         keys.handle(KEY_SEMICOLON, EventKind::Press),
         Some(KeyOut::Char('Ö'))
     );
+}
+
+/// Types keys and gives what comes of them, with what follows from the same key.
+fn words(keys: &mut Keyboard, codes: &[u16]) -> std::string::String {
+    let mut out = std::string::String::new();
+    for &code in codes {
+        if let Some(KeyOut::Char(c)) = keys.handle(code, EventKind::Press) {
+            out.push(c);
+        }
+        out.extend(keys.take_after());
+        let _ = keys.handle(code, EventKind::Release);
+    }
+    out
+}
+
+#[test]
+fn accents_wait_for_their_letter_on_the_nordic_layouts() {
+    use evdev::*;
+    let mut keys = Keyboard::new(Layout::Swedish);
+    // The acute accent stands right of the plus, the diaeresis left of Enter.
+    assert_eq!(words(&mut keys, &[KEY_EQUAL, KEY_E]), "é");
+    assert_eq!(words(&mut keys, &[KEY_RIGHTBRACE, KEY_U]), "ü");
+    assert_eq!(words(&mut keys, &[KEY_EQUAL, KEY_SPACE]), "´");
+    assert_eq!(words(&mut keys, &[KEY_EQUAL, KEY_EQUAL]), "´");
+    assert_eq!(words(&mut keys, &[KEY_EQUAL, KEY_T]), "´t");
+    assert_eq!(words(&mut keys, &[KEY_EQUAL, KEY_BACKSPACE, KEY_E]), "e");
+    assert_eq!(words(&mut keys, &[KEY_EQUAL, KEY_ENTER, KEY_E]), "e");
+    let _ = keys.handle(KEY_LEFTSHIFT, EventKind::Press);
+    // Shift does not end the waiting, and makes a capital.
+    let circumflex = words(&mut keys, &[KEY_RIGHTBRACE, KEY_E]);
+    assert_eq!(circumflex, "Ê");
+    // On the English layouts the same keys type at once.
+    let mut keys = Keyboard::new(Layout::EnglishUs);
+    assert_eq!(words(&mut keys, &[KEY_EQUAL, KEY_E]), "=e");
 }

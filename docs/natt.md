@@ -83,3 +83,5 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - Vinduer fader inn (150 ms) når de åpnes, og bryteren «Animasjoner» slår det av. Et valg
   hovedchatten og jeg tok, så Oliver kan si nei. Selve faden i skjermtjenesten er ikke
   bevist av en QEMU-prøve, bare blandingen og vilkårene i enhetsprøven.
+- Oliver ga Innstillinger 5 etter rettelsene.
+- Døde taster på de nordiske oppsettene: é, ü, ñ, ê og resten. Ikke vurdert av fersk underagent.

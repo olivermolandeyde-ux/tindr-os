@@ -488,6 +488,10 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                     desktop.set_held_alt(held.alt);
                     changed |= desktop.handle(key);
                 }
+                // What an accent no letter takes leaves behind it.
+                if let Some(c) = keys.take_after() {
+                    changed |= desktop.handle(Key::Char(c));
+                }
             }
             None => {}
         }
