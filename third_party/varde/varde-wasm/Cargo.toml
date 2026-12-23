@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: LicenseRef-VTL-1.0
+[package]
+name = "varde-wasm"
+description = "Varde's no_std WebAssembly decoder, validator and interpreter."
+version.workspace = true
+edition.workspace = true
+license = "LicenseRef-VTL-1.0"
+publish.workspace = true
+
+# Copied as it is, so our own lints do not count here.
+[lints.rust]
+missing_debug_implementations = "allow"

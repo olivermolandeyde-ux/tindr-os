@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Draws a tree that has been laid out, in ZELQA's own materials.
+
+use crate::canvas::Picture;
+use crate::edit::{Edit, row_of, rows};
+use crate::layout::{BOX, Layout, SWITCH, cross, label_style, lines, style_of, width_of, write};
+use crate::tree::{Kind, Look, Node, Tree, prop};
+use alloc::vec::Vec;
+use zelqa_design::{Color, Palette};
+use zelqa_gfx::{Canvas, FP, Rect, Style};
+use zelqa_look::{hex, metal, outline, overlay, ring, round_cover, switch};
+
+/// Space between the edge of a field and its text.
+pub(crate) const FIELD_PAD: i32 = 10;
+/// The height of a choice in an open picker.
+pub(crate) const CHOICE_H: i32 = 32;
+/// How wide the bar beside a scrolling area is, with the space around it.
+pub(crate) const BAR_W: i32 = 12;
+
+/// All that decides how the app looks right now.
+pub(crate) struct Scene<'a> {
+    pub tree: &'a Tree,
+    pub layout: &'a Layout,
+    pub p: &'a Palette,
+    pub k: i32,
+    pub hover: Option<i32>,
+    pub pressed: Option<i32>,
+    pub focus: Option<i32>,
+    /// The user got to the focus with the keyboard, so it is shown.
+    pub by_keys: bool,
+    pub caret: bool,
+    pub edits: &'a [Edit],
+    pub scrolled: &'a [(i32, i32)],
+    pub pictures: &'a [(i32, &'a Picture)],
+    /// The open picker, and the choice the keyboard is on.
+    pub open: Option<(i32, usize)>,
+    /// What is dragged, and where the pointer is.
+    pub dragged: Option<(i32, i32, i32)>,
+}
+
+/// The number of a node limited to what the app says it can be, as (value, from, to).
+pub(crate) fn range(n: &Node) -> (i32, i32, i32) {
+    let from = n.number(prop::FROM, 0);
+    let to = n.number(prop::TO, 100).max(from);
+    (n.number(prop::NUMBER, from).clamp(from, to), from, to)
+}
+
+fn baseline(r: Rect, style: &Style) -> i32 {
+    r.y + r.h / 2 + style.size as i32 * 35 / 100
+}
+
+/// Where the list of an open picker is: under it, or above when there is no room.
+pub(crate) fn list_of(r: Rect, choices: usize, h: i32, k: i32) -> Rect {
+    let high = choices as i32 * CHOICE_H * k + 8 * k;
+    let below = r.y + r.h + 4 * k;
+    let y = match below + high <= h || r.y < h - below {
+        true => below,
+        false => (r.y - 4 * k - high).max(0),
+    };
+    Rect::new(r.x, y, r.w, high)
+}
+
+/// The bar of a scrolling area that is `whole` high and has gone `gone` of `reach`.
+pub(crate) fn bar_of(r: Rect, reach: i32, gone: i32, k: i32) -> Rect {
+    let whole = r.h + reach;
+    let track = r.h - 8 * k;
+    let h = (track * r.h / whole.max(1)).clamp(24 * k, track.max(24 * k));
+    let y = r.y + 4 * k + (track - h) * gone / reach.max(1);
+    Rect::new(r.x + r.w - 9 * k, y, 5 * k, h)
+}
+
+/// How far the text of a one-line field is pushed left so that the caret is seen.
+pub(crate) fn pushed(text: &str, edit: Option<&Edit>, style: &Style, room: i32) -> i32 {
+    let at = edit.map_or(0, |e| width_of(&text[..e.caret.min(text.len())], style));
+    (at + 2 - room).max(0)
+}
+
+impl Scene<'_> {
+    fn edit(&self, id: i32) -> Option<&Edit> {
+        self.edits.iter().find(|e| e.id == id)
+    }
+
+    pub fn draw(&self, c: &mut Canvas<'_>) {
+        for &root in &self.tree.roots {
+            self.node(c, root);
+        }
+        for &(i, reach) in &self.layout.reach {
+            if reach > 0 && !self.tree.nodes.is_empty() {
+                let id = self.tree.nodes[i].id;
+                let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+                self.bar(c, self.layout.rects[i], reach, gone.clamp(0, reach));
+            }
+        }
+        if let Some((id, on)) = self.open
+            && let Some(i) = self.tree.find(id)
+        {
+            self.list(c, i, on);
+        }
+        if let Some((id, x, y)) = self.dragged
+            && let Some(i) = self.tree.find(id)
+        {
+            let r = self.layout.rects[i];
+            let ghost = Rect::new(x - r.w / 2, y - r.h / 2, r.w, r.h);
+            c.fill_round_rect(ghost, 8 * self.k, self.p.signal, 70);
+            outline(c, self.p, ghost, 8 * self.k, 120, self.k);
+        }
+    }
+
+    pub fn bar(&self, c: &mut Canvas<'_>, r: Rect, reach: i32, gone: i32) {
+        let bar = bar_of(r, reach, gone, self.k);
+        c.fill_round_rect(bar, bar.w / 2, self.p.text, 90);
+    }
+
+    fn node(&self, c: &mut Canvas<'_>, i: usize) {
+        let (n, r) = (&self.tree.nodes[i], self.layout.rects[i]);
+        let clip = self.layout.clips[i];
+        let shown = cross(r, clip);
+        let sees = |kind| matches!(kind, Kind::Column | Kind::Row | Kind::Layers | Kind::Grid);
+        if (shown.w <= 0 || shown.h <= 0) && !sees(n.kind) {
+            return;
+        }
+        // What stands out from a control, its shadow and its ring, is not cut by the clip
+        // unless something scrolls there.
+        c.within(clip, |c| self.own(c, n, r));
+        if n.kind != Kind::Picker {
+            for &child in &n.children {
+                self.node(c, child);
+            }
+        }
+    }
+
+    fn own(&self, c: &mut Canvas<'_>, n: &Node, r: Rect) {
+        let (p, k) = (self.p, self.k);
+        let hovered = self.hover == Some(n.id);
+        let pressed = self.pressed == Some(n.id) && hovered;
+        let focused = self.focus == Some(n.id);
+        match n.kind {
+            Kind::Text => {
+                let look = n.look();
+                let (style, line) = style_of(look, k);
+                let ink = match look {
+                    Look::Muted => p.text_muted,
+                    _ => p.text,
+                };
+                let pad = crate::layout::step(n.number(prop::PADDING, 0), k);
+                let mut y = r.y + pad;
+                for text in lines(&n.text, &style, r.w - 2 * pad) {
+                    let row = Rect::new(r.x, y, r.w, line);
+                    let at = (r.x + pad, baseline(row, &style));
+                    write(c, text.trim_end(), at, &style, ink);
+                    y += line;
+                }
+            }
+            Kind::Button => {
+                let round = (12 * k).min(r.h / 2);
+                let ink = match n.look() {
+                    Look::Strong => {
+                        zelqa_look::shadow(c, p, r, round, (3 * k, 6 * k), 70);
+                        c.fill_round_rect(r, round, p.signal, 255);
+                        outline(c, p, r, round, 90, k);
+                        p.on_signal
+                    }
+                    Look::Muted => {
+                        outline(c, p, r, round, 46, k);
+                        p.text
+                    }
+                    Look::Normal => metal(c, p, r, round, false, k),
+                };
+                self.light(c, r, round, hovered, pressed);
+                let style = label_style(k);
+                let x = r.x + (r.w - width_of(&n.text, &style)) / 2;
+                write(c, &n.text, (x, baseline(r, &style)), &style, ink);
+            }
+            Kind::Field => self.field(c, n, r, focused),
+            Kind::TextArea => self.area(c, n, r, focused),
+            Kind::Checkbox | Kind::Switch => {
+                let on = n.number(prop::ON, 0) != 0;
+                let (style, _) = style_of(Look::Normal, k);
+                let wide = if n.kind == Kind::Switch {
+                    let (w, h) = (SWITCH.0 * k, SWITCH.1 * k);
+                    let track = Rect::new(r.x, r.y + (r.h - h) / 2, w, h);
+                    switch(c, p, track, on, k);
+                    self.light(c, track, h / 2, hovered, pressed);
+                    w
+                } else {
+                    let side = BOX * k;
+                    let square = Rect::new(r.x, r.y + (r.h - side) / 2, side, side);
+                    self.tick(c, square, on);
+                    self.light(c, square, 6 * k, hovered, pressed);
+                    side
+                };
+                let at = (r.x + wide + 10 * k, baseline(r, &style));
+                write(c, &n.text, at, &style, p.text);
+            }
+            Kind::Progress => {
+                self.track(c, r);
+                let part = n.number(prop::PERCENT, 0).clamp(0, 100);
+                let w = r.w * part / 100;
+                if w > 0 {
+                    let done = Rect::new(r.x, r.y, w.max(r.h), r.h);
+                    c.fill_round_rect(done, r.h / 2, p.signal, 255);
+                }
+            }
+            Kind::Slider => {
+                let (value, from, to) = range(n);
+                let line = Rect::new(r.x, r.y + r.h / 2 - 3 * k, r.w, 6 * k);
+                self.track(c, line);
+                let side = 20 * k;
+                let span = i64::from(to) - i64::from(from);
+                let gone = (i64::from(value) - i64::from(from)) * i64::from(r.w - side);
+                let x = r.x + (gone / span.max(1)) as i32;
+                let done = Rect::new(line.x, line.y, x - r.x + side / 2, line.h);
+                c.fill_round_rect(done, 3 * k, p.signal, 255);
+                let knob = Rect::new(x, r.y + (r.h - side) / 2, side, side);
+                zelqa_look::shadow(c, p, knob, side / 2, (2 * k, 5 * k), 90);
+                c.fill_round_rect(knob, side / 2, hex(0x00f7_f9fb), 255);
+                self.light(c, knob, side / 2, false, self.pressed == Some(n.id));
+            }
+            Kind::Picker => {
+                self.well(c, r, 10 * k);
+                self.light(c, r, 10 * k, hovered, pressed);
+                let (style, _) = style_of(Look::Normal, k);
+                let chosen = usize::try_from(n.number(prop::NUMBER, 0)).unwrap_or(0);
+                if let Some(&child) = n.children.get(chosen) {
+                    let at = (r.x + 14 * k, baseline(r, &style));
+                    write(c, &self.tree.nodes[child].text, at, &style, p.text);
+                }
+                let (x, y) = (r.x + r.w - 18 * k, r.y + r.h / 2);
+                let at = |dx: i32, dy: i32| ((x + dx * k) * FP, (y + dy * k) * FP);
+                let sign = [at(-5, -2), at(0, 3), at(5, -2)];
+                c.stroke(&sign, 2 * k * FP, p.text_muted, 255);
+            }
+            Kind::Canvas => {
+                if let Some((_, picture)) = self.pictures.iter().find(|x| x.0 == n.id) {
+                    blit(c, picture, r.x, r.y);
+                }
+            }
+            Kind::Column | Kind::Row | Kind::Grid | Kind::Scroll | Kind::Layers => {}
+        }
+        if focused && self.by_keys && !matches!(n.kind, Kind::Field | Kind::TextArea) {
+            let round = match n.kind {
+                Kind::Switch | Kind::Checkbox => 6 * k,
+                Kind::Slider => r.h / 2,
+                _ => 12 * k,
+            };
+            ring(c, p, r, round, k);
+        }
+    }
+
+    /// Light on what the pointer is over, and shade on what it presses.
+    fn light(&self, c: &mut Canvas<'_>, r: Rect, round: i32, hovered: bool, pressed: bool) {
+        if pressed {
+            c.fill_round_rect(r, round, self.p.shadow, 60);
+        } else if hovered {
+            c.fill_round_rect(r, round, self.p.glass_edge, 28);
+        }
+    }
+
+    /// A hollow in the surface, for what the user fills.
+    fn well(&self, c: &mut Canvas<'_>, r: Rect, round: i32) {
+        c.fill_round_rect(r, round, self.p.background_bottom, 150);
+        rim(c, r, round, self.p.text, 40, self.k);
+    }
+
+    fn track(&self, c: &mut Canvas<'_>, r: Rect) {
+        c.fill_round_rect(r, r.h / 2, self.p.text, 44);
+    }
+
+    fn tick(&self, c: &mut Canvas<'_>, r: Rect, on: bool) {
+        let k = self.k;
+        if !on {
+            self.well(c, r, 6 * k);
+            return;
+        }
+        c.fill_round_rect(r, 6 * k, self.p.signal, 255);
+        let at = |x: i32, y: i32| (r.x * FP + r.w * FP * x / 20, r.y * FP + r.h * FP * y / 20);
+        let sign = [at(5, 10), at(9, 14), at(15, 6)];
+        c.stroke(&sign, 5 * k * FP / 2, self.p.on_signal, 255);
+    }
+
+    fn frame(&self, c: &mut Canvas<'_>, r: Rect, focused: bool) {
+        self.well(c, r, 10 * self.k);
+        if focused {
+            rim(c, r, 10 * self.k, self.p.signal, 255, 2 * self.k);
+        }
+    }
+
+    fn field(&self, c: &mut Canvas<'_>, n: &Node, r: Rect, focused: bool) {
+        let (p, k) = (self.p, self.k);
+        self.frame(c, r, focused);
+        let (style, line) = style_of(Look::Normal, k);
+        let room = Rect::new(r.x + FIELD_PAD * k, r.y, r.w - 2 * FIELD_PAD * k, r.h);
+        let edit = self.edit(n.id).filter(|_| focused);
+        let base = baseline(r, &style);
+        c.within(cross(room, self.layout.clips[self.index(n)]), |c| {
+            if n.text.is_empty() {
+                write(c, &n.hint, (room.x, base), &style, p.text_muted);
+            }
+            let x = room.x - pushed(&n.text, edit, &style, room.w);
+            let row = Rect::new(x, r.y + (r.h - line) / 2, room.w, line);
+            self.words(c, &n.text, (0, n.text.len()), row, edit, base);
+        });
+    }
+
+    fn index(&self, n: &Node) -> usize {
+        self.tree.find(n.id).unwrap_or(0)
+    }
+
+    /// One row of a text the user can write in, with what is marked and the caret.
+    fn words(
+        &self,
+        c: &mut Canvas<'_>,
+        text: &str,
+        (from, to): (usize, usize),
+        row: Rect,
+        edit: Option<&Edit>,
+        base: i32,
+    ) {
+        let (style, _) = style_of(Look::Normal, self.k);
+        let x_of = |at: usize| row.x + width_of(&text[from..at.clamp(from, to)], &style);
+        if let Some(edit) = edit {
+            let (a, b) = edit.marked();
+            if a < b && a <= to && b >= from {
+                // A marked line shift is seen as a little more after the line.
+                let more = if b > to { 6 * self.k } else { 0 };
+                let w = x_of(b) + more - x_of(a);
+                let mark = Rect::new(x_of(a), row.y, w, row.h);
+                c.fill_round_rect(mark, 0, self.p.signal, 90);
+            }
+        }
+        write(c, &text[from..to], (row.x, base), &style, self.p.text);
+        if let Some(edit) = edit
+            && self.caret
+            && edit.caret >= from
+            && edit.caret <= to
+        {
+            let caret = Rect::new(
+                x_of(edit.caret),
+                row.y + self.k,
+                2 * self.k,
+                row.h - 2 * self.k,
+            );
+            c.fill_round_rect(caret, 0, self.p.signal, 255);
+        }
+    }
+
+    fn area(&self, c: &mut Canvas<'_>, n: &Node, r: Rect, focused: bool) {
+        let (p, k) = (self.p, self.k);
+        self.frame(c, r, focused);
+        let (style, line) = style_of(Look::Normal, k);
+        let room = area_room(r, k);
+        let edit = self.edit(n.id).filter(|_| focused);
+        let gone = self
+            .scrolled
+            .iter()
+            .find(|s| s.0 == n.id)
+            .map_or(0, |s| s.1);
+        let inside = Rect::new(r.x + 2 * k, r.y + 2 * k, r.w - 4 * k, r.h - 4 * k);
+        c.within(cross(inside, self.layout.clips[self.index(n)]), |c| {
+            if n.text.is_empty() {
+                let top = Rect::new(room.x, room.y, room.w, line);
+                let at = (room.x, baseline(top, &style));
+                write(c, &n.hint, at, &style, p.text_muted);
+            }
+            let rows = rows(&n.text, &style, Some(room.w));
+            // The caret is at the start of a row, not also at the end of the one before.
+            let at = edit.map(|e| row_of(&rows, e.caret));
+            let first = (gone / line).max(0) as usize;
+            let seen = (r.h / line + 2) as usize;
+            for (i, &row) in rows.iter().enumerate().skip(first).take(seen) {
+                let y = room.y + i as i32 * line - gone;
+                let place = Rect::new(room.x, y, room.w, line);
+                let scene = Scene {
+                    caret: self.caret && at == Some(i),
+                    ..*self
+                };
+                scene.words(c, &n.text, row, place, edit, baseline(place, &style));
+            }
+        });
+    }
+
+    fn list(&self, c: &mut Canvas<'_>, i: usize, on: usize) {
+        let (p, k) = (self.p, self.k);
+        let n = &self.tree.nodes[i];
+        let r = list_of(self.layout.rects[i], n.children.len(), c.height(), k);
+        overlay(c, p, r, k);
+        c.fill_round_rect(r, 12 * k, p.surface_raised, 235);
+        let (style, _) = style_of(Look::Normal, k);
+        for (row, &child) in n.children.iter().enumerate() {
+            let y = r.y + 4 * k + row as i32 * CHOICE_H * k;
+            let place = Rect::new(r.x + 4 * k, y, r.w - 8 * k, CHOICE_H * k);
+            let ink = if row == on {
+                c.fill_round_rect(place, 8 * k, p.signal, 255);
+                p.on_signal
+            } else {
+                p.text
+            };
+            let at = (place.x + 10 * k, baseline(place, &style));
+            write(c, &self.tree.nodes[child].text, at, &style, ink);
+        }
+    }
+}
+
+/// Where the text of a text area is, inside its frame.
+pub(crate) fn area_room(r: Rect, k: i32) -> Rect {
+    let pad = 14 * k;
+    Rect::new(
+        r.x + pad,
+        r.y + pad - 2 * k,
+        (r.w - 2 * pad - 4 * k).max(k),
+        (r.h - 2 * pad + 4 * k).max(k),
+    )
+}
+
+/// A line just inside the edge of a rounded rectangle.
+fn rim(c: &mut Canvas<'_>, r: Rect, round: i32, ink: Color, alpha: u8, wide: i32) {
+    let round = round.min(r.w / 2).min(r.h / 2).max(wide);
+    for y in 0..r.h {
+        let corner = y < round || y >= r.h - round;
+        let edge = y < wide || y >= r.h - wide;
+        let mut dot = |x: i32| {
+            let outer = round_cover(r.w, r.h, round, x, y);
+            let (ix, iy) = (x - wide, y - wide);
+            let within = ix >= 0 && iy >= 0 && ix < r.w - 2 * wide && iy < r.h - 2 * wide;
+            let inner = match within {
+                true => round_cover(r.w - 2 * wide, r.h - 2 * wide, round - wide, ix, iy),
+                false => 0,
+            };
+            let part = u32::from(outer.saturating_sub(inner)) * u32::from(alpha) / 255;
+            c.blend(r.x + x, r.y + y, ink, part as u8);
+        };
+        if edge {
+            (0..r.w).for_each(&mut dot);
+        } else {
+            let side = if corner { round } else { wide };
+            (0..side).chain(r.w - side..r.w).for_each(&mut dot);
+        }
+    }
+}
+
+/// Puts a finished picture on the canvas with its corner at (`x`, `y`).
+fn blit(c: &mut Canvas<'_>, picture: &Picture, x: i32, y: i32) {
+    for (row, line) in picture
+        .px
+        .chunks_exact(picture.w.max(1) as usize)
+        .enumerate()
+    {
+        for (column, &px) in line.iter().enumerate() {
+            let a = px >> 24;
+            if a > 0 {
+                let straight = |shift: u32| ((px >> shift & 255) * 255 + a / 2).div_euclid(a);
+                let ink = Color::rgb(
+                    straight(16).min(255) as u8,
+                    straight(8).min(255) as u8,
+                    straight(0).min(255) as u8,
+                );
+                c.blend(x + column as i32, y + row as i32, ink, a as u8);
+            }
+        }
+    }
+}
+
+/// The nodes in the order they are drawn, without the choices of pickers.
+pub(crate) fn order(tree: &Tree) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut next: Vec<usize> = tree.roots.iter().rev().copied().collect();
+    while let Some(i) = next.pop() {
+        out.push(i);
+        if tree.nodes[i].kind != Kind::Picker {
+            next.extend(tree.nodes[i].children.iter().rev());
+        }
+    }
+    out
+}

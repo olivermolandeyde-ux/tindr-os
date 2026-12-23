@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: LicenseRef-VTL-1.0
+# Made from crates/varde-cli/tests/lerret_vectors.json in the Varde repository (7271f60):
+# name, commands, then the size and `x y r g b a tolerance` for each pixel.
+
+=== fill and rect: inside is painted, outside stays transparent
+size 100 50; fill #ff0000; rect 0 0 50 50
+---
+100 50
+25 25 255 0 0 255 0
+75 25 0 0 0 0 0
+
+=== stroke of a line: width 2 centred on y=25 covers rows 24 and 25
+size 100 50; nofill; stroke #0000ff 2; line 0 25 100 25
+---
+100 50
+50 24 0 0 255 255 0
+50 25 0 0 255 255 0
+50 10 0 0 0 0 0
+
+=== alpha applies to later drawing
+size 100 50; alpha 0.5; fill #ff0000; rect 0 0 50 50
+---
+100 50
+25 25 255 0 0 128 1
+
+=== circle
+size 100 50; fill #00ff00; circle 50 25 20
+---
+100 50
+50 25 0 255 0 255 0
+5 5 0 0 0 0 0
+
+=== ellipse
+size 100 50; fill #00ffff; ellipse 50 25 40 10
+---
+100 50
+50 25 0 255 255 255 0
+20 25 0 255 255 255 0
+50 5 0 0 0 0 0
+
+=== erase on removes what is drawn, erase off draws again
+size 100 50; fill #ff0000; rect 0 0 100 50; erase on; rect 0 0 50 50; erase off; fill #0000ff; rect 80 0 20 20
+---
+100 50
+25 25 0 0 0 0 0
+75 25 255 0 0 255 0
+90 10 0 0 255 255 0
+
+=== clear empties the whole canvas
+size 100 50; fill #ff0000; rect 0 0 100 50; clear
+---
+100 50
+25 25 0 0 0 0 0
+75 25 0 0 0 0 0
+
+=== linear gradient from black to white
+size 100 10; lingrad 0 0 100 0 0 #000000 1 #ffffff; rect 0 0 100 10
+---
+100 10
+50 5 128 128 128 255 4
+1 5 2 2 2 255 4
+98 5 250 250 250 255 4
+
+=== an unknown command is skipped, the rest is drawn
+size 100 50; bogus 1 2; fill #0000ff; rect 0 0 10 10
+---
+100 50
+5 5 0 0 255 255 0
+
+=== a command with a missing number is skipped, the next one is drawn
+size 100 50; fill #ff0000; rect 0 0 10; rect 20 20 10 10
+---
+100 50
+5 5 0 0 0 0 0
+25 25 255 0 0 255 0
+
+=== path with a closed triangle
+size 100 50; fill #ff00ff; path M 0 0 L 50 0 L 0 50 Z
+---
+100 50
+10 10 255 0 255 255 0
+40 40 0 0 0 0 0
+
+=== lines may be separated by newlines as well as semicolons
+size 100 50
+fill #ff0000
+rect 0 0 10 10
+---
+100 50
+5 5 255 0 0 255 0
+
+=== the size is limited to 2000 per side
+size 5000 10; fill #ff0000; rect 0 0 5000 10
+---
+2000 10
+1999 5 255 0 0 255 0
+
+=== default size is 300 x 150
+fill #ff0000; rect 0 0 300 150
+---
+300 150
+299 149 255 0 0 255 0
+
+=== shadow with no blur is a copy of the shape moved by dx dy; noshadow turns it off
+size 100 50; shadow #000000 0 0 20; fill #ff0000; rect 0 0 20 20; noshadow; fill #00ff00; rect 60 0 20 20
+---
+100 50
+10 10 255 0 0 255 0
+10 30 0 0 0 255 0
+70 10 0 255 0 255 0
+70 30 0 0 0 0 0
+
+=== translate moves later shapes; save/restore brings the old origin back
+size 100 50; fill #ff0000; save; translate 50 25; rect 0 0 10 10; restore; fill #00ff00; rect 0 0 10 10
+---
+100 50
+55 30 255 0 0 255 0
+5 5 0 255 0 255 0
+55 5 0 0 0 0 0
+5 30 0 0 0 0 0
+
+=== scale multiplies sizes and offsets
+size 100 50; fill #0000ff; scale 2 2; rect 10 5 10 10
+---
+100 50
+30 15 0 0 255 255 0
+39 29 0 0 255 255 0
+41 15 0 0 0 0 0
+30 31 0 0 0 0 0
+15 8 0 0 0 0 0
+
+=== rotate 90 degrees turns the x axis to the y axis
+size 100 100; fill #00ff00; translate 50 50; rotate 90; rect 0 -5 30 10
+---
+100 100
+50 70 0 255 0 255 0
+46 60 0 255 0 255 0
+70 50 0 0 0 0 0
+50 40 0 0 0 0 0
+
+=== clip limits later drawing to the rectangle
+size 100 50; clip 10 10 20 20; fill #ff00ff; rect 0 0 100 50
+---
+100 50
+15 15 255 0 255 255 0
+5 15 0 0 0 0 0
+40 15 0 0 0 0 0
+15 35 0 0 0 0 0
+
+=== radgrad is a colour at the middle and another at the edge
+size 100 100; radgrad 50 50 40 0 #ff0000 1 #0000ff; rect 0 0 100 100
+---
+100 100
+50 50 255 0 0 255 10
+90 50 0 0 255 255 10
+50 90 0 0 255 255 10
+70 50 128 0 128 255 10
+
+=== a conic gradient goes clockwise from three o'clock
+size 100 100; congrad 50 50 0 0 #ff0000 0.25 #ff0000 0.25 #00ff00 0.5 #00ff00 0.5 #0000ff 0.75 #0000ff 0.75 #ffffff 1 #ffffff; fill grad; rect 0 0 100 100
+---
+100 100
+75 75 255 0 0 255 0
+25 75 0 255 0 255 0
+25 25 0 0 255 255 0
+75 25 255 255 255 255 0
+
+=== a conic gradient turned a quarter
+size 100 100; congrad 50 50 90 0 #ff0000 0.25 #ff0000 0.25 #00ff00 0.5 #00ff00 0.5 #0000ff 0.75 #0000ff 0.75 #ffffff 1 #ffffff; rect 0 0 100 100
+---
+100 100
+25 75 255 0 0 255 0
+25 25 0 255 0 255 0
+75 25 0 0 255 255 0
+75 75 255 255 255 255 0

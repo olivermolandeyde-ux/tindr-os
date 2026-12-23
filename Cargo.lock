@@ -616,6 +616,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
+name = "varde-rt"
+version = "0.0.1"
+
+[[package]]
+name = "varde-wasm"
+version = "0.0.1"
+
+[[package]]
 name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -786,6 +794,7 @@ dependencies = [
  "zelqa-font",
  "zelqa-gfx",
  "zelqa-jpeg",
+ "zelqa-look",
  "zelqa-png",
  "zelqa-search",
  "zelqa-ui",
@@ -893,6 +902,14 @@ name = "zelqa-ledger"
 version = "0.0.1"
 
 [[package]]
+name = "zelqa-look"
+version = "0.0.1"
+dependencies = [
+ "zelqa-design",
+ "zelqa-gfx",
+]
+
+[[package]]
 name = "zelqa-manifest"
 version = "0.0.1"
 
@@ -971,6 +988,17 @@ name = "zelqa-update"
 version = "0.0.1"
 dependencies = [
  "sha2",
+]
+
+[[package]]
+name = "zelqa-varde"
+version = "0.0.1"
+dependencies = [
+ "varde-rt",
+ "varde-wasm",
+ "zelqa-design",
+ "zelqa-gfx",
+ "zelqa-look",
 ]
 
 [[package]]

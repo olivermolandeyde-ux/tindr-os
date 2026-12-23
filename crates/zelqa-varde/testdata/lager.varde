@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+// Files and time, for the tests of ZELQA's Varde host.
+import tindr.fil
+
+app Lager {
+    uses filer: Files
+    uses klokke: Clock
+
+    @tilstand var tekst = ""
+    @tilstand var status = "Klar"
+
+    vis {
+        Kolonne(avstand: .s) {
+            Tekst(status)
+            Tekstfelt(tekst) { ny in tekst = ny }
+            Rekke {
+                Knapp("Lagre") { await lagre() }
+                Knapp("Last") { await last() }
+                Knapp("Vent") { await vent() }
+                Knapp("Slett") { await slett() }
+            }
+        }
+    }
+
+    async fn lagre() {
+        do {
+            let fil = try await filer.mappe("notater").opprett("idag.txt")
+            try await fil.skriv(tekst)
+            status = "Lagret"
+            tekst = ""
+        } catch {
+            status = "Feil: \(feil)"
+        }
+    }
+
+    async fn last() {
+        do {
+            let fil = try await filer.mappe("notater").åpne("idag.txt")
+            tekst = try await fil.lesAlt()
+            status = "Lastet"
+        } catch {
+            status = "Feil: \(feil)"
+        }
+    }
+
+    async fn vent() {
+        status = "Venter"
+        await klokke.vent(millisekunder: 500)
+        status = "Ferdig"
+    }
+
+    async fn slett() {
+        do {
+            try await filer.mappe("notater").fjern("idag.txt")
+            status = "Slettet"
+        } catch {
+            status = "Feil: \(feil)"
+        }
+    }
+}

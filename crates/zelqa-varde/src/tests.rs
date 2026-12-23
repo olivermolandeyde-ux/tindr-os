@@ -1,0 +1,475 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Real apps, built with Varde's own compiler from `testdata/`, run against a machine that
+//! is all in memory. What the user does goes in as input; what the app says comes back as
+//! views and as pixels.
+
+use crate::tree::{Kind, Node};
+use crate::{App, Entry, Input, Key, Mods, PointerKind, Status, System};
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::cell::RefCell;
+use std::println;
+use zelqa_design::{Appearance, Palette};
+use zelqa_gfx::Canvas;
+
+const BRETT: &[u8] = include_bytes!("../testdata/brett.tindrapp");
+const LAGER: &[u8] = include_bytes!("../testdata/lager.tindrapp");
+
+#[derive(Default)]
+struct Disk {
+    files: BTreeMap<String, Vec<u8>>,
+    folders: Vec<String>,
+    log: Vec<String>,
+    now_ns: i64,
+}
+
+#[derive(Clone, Default)]
+struct Machine(Rc<RefCell<Disk>>);
+
+impl System for Machine {
+    fn wall_ms(&self) -> i64 {
+        1_766_450_000_000
+    }
+    fn monotonic_ns(&self) -> i64 {
+        self.0.borrow().now_ns
+    }
+    fn log(&mut self, line: &str) {
+        self.0.borrow_mut().log.push(line.into());
+    }
+    fn read(&mut self, path: &str) -> Result<Vec<u8>, Status> {
+        let disk = self.0.borrow();
+        disk.files.get(path).cloned().ok_or(Status::NotFound)
+    }
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Status> {
+        let folder = &path[..path.rfind('/').unwrap_or(0)];
+        let mut disk = self.0.borrow_mut();
+        if !disk.folders.iter().any(|f| f == folder) {
+            return Err(Status::NotFound);
+        }
+        disk.files.insert(path.into(), data.to_vec());
+        Ok(())
+    }
+    fn remove(&mut self, path: &str) -> Result<(), Status> {
+        let mut disk = self.0.borrow_mut();
+        if disk.files.remove(path).is_some() {
+            Ok(())
+        } else {
+            Err(Status::NotFound)
+        }
+    }
+    fn list(&mut self, path: &str) -> Result<Vec<Entry>, Status> {
+        let disk = self.0.borrow();
+        if !disk.folders.iter().any(|f| f == path) {
+            return Err(Status::NotFound);
+        }
+        let below = |name: &str| {
+            let rest = name.strip_prefix(path)?.strip_prefix('/')?;
+            (!rest.contains('/')).then(|| String::from(rest))
+        };
+        let files = disk.files.iter().filter_map(|(name, data)| {
+            Some(Entry {
+                name: below(name)?,
+                folder: false,
+                size: data.len() as u64,
+                changed: 5,
+            })
+        });
+        let folders = disk.folders.iter().filter_map(|name| {
+            Some(Entry {
+                name: below(name)?,
+                folder: true,
+                size: 0,
+                changed: 0,
+            })
+        });
+        Ok(folders.chain(files).collect())
+    }
+    fn make_folder(&mut self, path: &str) -> Result<(), Status> {
+        let mut disk = self.0.borrow_mut();
+        if disk.folders.iter().any(|f| f == path) {
+            return Err(Status::Denied);
+        }
+        disk.folders.push(path.into());
+        Ok(())
+    }
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), Status> {
+        let mut disk = self.0.borrow_mut();
+        let data = disk.files.remove(from).ok_or(Status::NotFound)?;
+        disk.files.insert(to.into(), data);
+        Ok(())
+    }
+}
+
+const W: i32 = 640;
+
+struct Bench {
+    app: App,
+    machine: Machine,
+    h: i32,
+    k: i32,
+}
+
+impl Bench {
+    fn open(package: &[u8], h: i32, k: i32) -> Self {
+        let machine = Machine::default();
+        let mut app = App::load(package, "/home", Box::new(machine.clone())).expect("loads");
+        app.resize(W * k, h * k, k);
+        app.start();
+        assert_eq!(app.stopped(), None);
+        Self { app, machine, h, k }
+    }
+
+    fn nodes(&self) -> &[Node] {
+        &self.app.host.tree.nodes
+    }
+
+    /// The node of `kind` with this text.
+    fn find(&self, kind: Kind, text: &str) -> usize {
+        let all = self.nodes().iter();
+        let mut hits = all
+            .enumerate()
+            .filter(|(_, n)| n.kind == kind && n.text == text);
+        let hit = hits.next();
+        hit.unwrap_or_else(|| panic!("no {kind:?} {text:?} in {:?}", self.texts()))
+            .0
+    }
+
+    fn first(&self, kind: Kind) -> usize {
+        let at = self.nodes().iter().position(|n| n.kind == kind);
+        at.unwrap_or_else(|| panic!("no {kind:?}"))
+    }
+
+    fn texts(&self) -> Vec<String> {
+        let nodes = self.nodes().iter().filter(|n| n.kind == Kind::Text);
+        nodes.map(|n| n.text.clone()).collect()
+    }
+
+    #[track_caller]
+    fn shows(&self, text: &str) {
+        assert!(
+            self.texts().iter().any(|t| t == text),
+            "{text:?} is not in {:?}",
+            self.texts()
+        );
+    }
+
+    fn centre(&self, i: usize) -> (i32, i32) {
+        let r = self.app.layout.rects[i];
+        (r.x + r.w / 2, r.y + r.h / 2)
+    }
+
+    fn pointer(&mut self, kind: PointerKind, (x, y): (i32, i32)) {
+        self.app.input(Input::Pointer { kind, x, y });
+        assert_eq!(self.app.stopped(), None);
+    }
+
+    fn click_at(&mut self, at: (i32, i32)) {
+        self.pointer(PointerKind::Down, at);
+        self.pointer(PointerKind::Up, at);
+    }
+
+    #[track_caller]
+    fn click(&mut self, text: &str) {
+        let at = self.centre(self.find(Kind::Button, text));
+        self.click_at(at);
+    }
+
+    fn key(&mut self, key: Key) {
+        self.app.input(Input::Key(key, Mods::default()));
+    }
+
+    fn ctrl(&mut self, c: char) {
+        let mods = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        self.app.input(Input::Key(Key::Char(c), mods));
+    }
+
+    fn write(&mut self, text: &str) {
+        for c in text.chars() {
+            self.key(Key::Char(c));
+        }
+    }
+
+    fn wait(&mut self, ms: i64) {
+        self.machine.0.borrow_mut().now_ns += ms * 1_000_000;
+        self.app.tick();
+    }
+
+    fn picture(&mut self, p: &Palette) -> Vec<u32> {
+        let (w, h) = ((W * self.k) as u32, (self.h * self.k) as u32);
+        let mut px = vec![0x0020_242a_u32; (w * h) as usize];
+        let mut c = Canvas::new(&mut px, w, h).expect("a canvas");
+        self.app.draw(&mut c, p);
+        px
+    }
+
+    fn field_text(&self) -> String {
+        self.nodes()[self.first(Kind::Field)].text.clone()
+    }
+}
+
+fn dark() -> &'static Palette {
+    Appearance::Dark.palette()
+}
+
+#[test]
+fn a_click_reaches_the_app_and_it_draws_again() {
+    let mut b = Bench::open(BRETT, 900, 1);
+    b.shows("Trykket 0 ganger");
+    let before = b.picture(dark());
+    b.click("Øk");
+    b.click("Øk");
+    b.shows("Trykket 2 ganger");
+    assert!(b.app.is_stale());
+    assert_ne!(b.picture(dark()), before);
+    b.click("5");
+    b.shows("Trykket 5 ganger");
+    // Pressing and letting go somewhere else is not a press.
+    let button = b.centre(b.find(Kind::Button, "Øk"));
+    b.pointer(PointerKind::Down, button);
+    b.pointer(PointerKind::Up, (button.0, button.1 + 300));
+    b.shows("Trykket 5 ganger");
+}
+
+#[test]
+fn writing_in_a_field_goes_to_the_app() {
+    let mut b = Bench::open(BRETT, 900, 1);
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    assert!(b.app.is_writing());
+    b.write("Åse Ørn");
+    b.shows("Hei Åse Ørn");
+    b.key(Key::Backspace);
+    b.shows("Hei Åse Ør");
+    b.ctrl('z');
+    b.shows("Hei Åse Ørn");
+    b.ctrl('a');
+    b.ctrl('c');
+    b.key(Key::End);
+    b.ctrl('v');
+    b.shows("Hei Åse ØrnÅse Ørn");
+    assert_eq!(b.field_text(), "Åse ØrnÅse Ørn");
+    // With the keyboard in a field, a letter is not a shortcut.
+    b.key(Key::Char('k'));
+    b.shows("Trykket 0 ganger");
+}
+
+#[test]
+fn keys_press_tab_moves_and_shortcuts_work() {
+    let mut b = Bench::open(BRETT, 900, 1);
+    b.key(Key::Char('k'));
+    b.key(Key::Enter);
+    b.shows("Trykket 11 ganger");
+    b.ctrl('K');
+    b.shows("Trykket 12 ganger");
+    b.key(Key::Tab);
+    b.key(Key::Char(' '));
+    b.shows("Trykket 13 ganger");
+    b.key(Key::Tab);
+    b.key(Key::Enter);
+    b.shows("Trykket 23 ganger");
+}
+
+#[test]
+fn switches_sliders_and_pickers_answer() {
+    let mut b = Bench::open(BRETT, 900, 1);
+    let at = b.centre(b.first(Kind::Switch));
+    b.click_at(at);
+    let at = b.centre(b.first(Kind::Checkbox));
+    b.click_at(at);
+    b.shows("Lyd true, sett true, volum 30, farge Rød");
+    // The far end of the slider, and dragged past it.
+    let r = b.app.layout.rects[b.first(Kind::Slider)];
+    b.pointer(PointerKind::Down, (r.x + r.w / 2, r.y + r.h / 2));
+    b.pointer(PointerKind::Move, (r.x + r.w + 90, r.y + 200));
+    b.pointer(PointerKind::Up, (r.x + r.w + 90, r.y + 200));
+    b.shows("Lyd true, sett true, volum 50, farge Rød");
+    b.key(Key::Left);
+    b.shows("Lyd true, sett true, volum 49, farge Rød");
+    let at = b.centre(b.first(Kind::Picker));
+    b.click_at(at);
+    let (w, h) = (b.app.layout.rects[b.first(Kind::Picker)], b.h);
+    let list = crate::paint::list_of(w, 3, h, 1);
+    b.click_at((list.x + 20, list.y + 4 + 32 * 2 + 16));
+    b.shows("Lyd true, sett true, volum 49, farge Blå");
+    b.key(Key::Enter);
+    b.key(Key::Up);
+    b.key(Key::Enter);
+    b.shows("Lyd true, sett true, volum 49, farge Grønn");
+}
+
+#[test]
+fn hover_right_click_and_drop_reach_their_node() {
+    let mut b = Bench::open(BRETT, 900, 1);
+    let basket = b.centre(b.find(Kind::Button, "Kurv 0"));
+    b.pointer(PointerKind::Move, basket);
+    b.shows("Meny 0, over true");
+    b.pointer(PointerKind::Right, basket);
+    b.shows("Meny 1, over true");
+    b.pointer(PointerKind::Leave, (0, 0));
+    b.shows("Meny 1, over false");
+    let apple = b.centre(b.find(Kind::Button, "Eple"));
+    b.pointer(PointerKind::Down, apple);
+    b.pointer(PointerKind::Move, basket);
+    b.pointer(PointerKind::Up, basket);
+    b.find(Kind::Button, "Kurv 7");
+}
+
+#[test]
+fn a_long_list_scrolls_and_the_window_too() {
+    let mut b = Bench::open(BRETT, 900, 1);
+    let scroll = b.first(Kind::Scroll);
+    let r = b.app.layout.rects[scroll];
+    assert!(r.h >= 40, "{r:?}");
+    assert!(
+        b.app
+            .layout
+            .reach
+            .iter()
+            .any(|a| a.0 == scroll && a.1 > 500)
+    );
+    let row = b.find(Kind::Button, "Rad 30");
+    let before = b.app.layout.rects[row];
+    b.app.input(Input::Scroll {
+        x: r.x + 10,
+        y: r.y + 10,
+        dy: 100,
+    });
+    assert_eq!(b.app.layout.rects[row].y, before.y - 100);
+    // What has gone out of the area cannot be clicked: the click lands on what is seen
+    // there instead.
+    let first = b.centre(b.find(Kind::Button, "Rad 1"));
+    assert!(first.1 < r.y);
+    b.click_at(first);
+    assert!(
+        !b.texts().contains(&"Trykket 101 ganger".into()),
+        "{:?}",
+        b.texts()
+    );
+    // A small window scrolls as a whole.
+    let mut b = Bench::open(BRETT, 300, 1);
+    assert!(b.app.whole > 100);
+    let button = b.find(Kind::Button, "Øk");
+    let before = b.app.layout.rects[button].y;
+    b.app.input(Input::Scroll { x: 5, y: 5, dy: 40 });
+    assert_eq!(b.app.layout.rects[button].y, before - 40);
+}
+
+#[test]
+fn the_bar_beside_a_list_can_be_dragged() {
+    let mut b = Bench::open(BRETT, 900, 1);
+    let scroll = b.first(Kind::Scroll);
+    let r = b.app.layout.rects[scroll];
+    let id = b.nodes()[scroll].id;
+    let x = r.x + r.w - 6;
+    b.pointer(PointerKind::Down, (x, r.y + 6));
+    b.pointer(PointerKind::Move, (x, r.y + r.h + 500));
+    b.pointer(PointerKind::Up, (x, r.y + r.h + 500));
+    let reach = b.app.layout.reach.iter().find(|a| a.0 == scroll);
+    let gone = b.app.scrolled.iter().find(|s| s.0 == id);
+    assert_eq!(gone.map(|s| s.1), reach.map(|a| a.1));
+}
+
+#[test]
+fn files_are_really_written_read_and_removed() {
+    let mut b = Bench::open(LAGER, 400, 1);
+    let at = b.centre(b.first(Kind::Field));
+    b.click_at(at);
+    b.write("blåbær i skogen");
+    b.click("Lagre");
+    b.wait(0);
+    b.shows("Lagret");
+    assert_eq!(b.field_text(), "");
+    let stored = b.machine.0.borrow().files.clone();
+    assert_eq!(
+        stored
+            .get("/home/Lager/notater/idag.txt")
+            .map(Vec::as_slice),
+        Some("blåbær i skogen".as_bytes()),
+        "{:?}",
+        stored.keys().collect::<Vec<_>>()
+    );
+    b.click("Last");
+    b.wait(0);
+    b.shows("Lastet");
+    assert_eq!(b.field_text(), "blåbær i skogen");
+    b.click("Slett");
+    b.wait(0);
+    b.shows("Slettet");
+    assert!(b.machine.0.borrow().files.is_empty());
+    b.click("Last");
+    b.wait(0);
+    assert!(b.texts()[0].starts_with("Feil:"), "{:?}", b.texts());
+}
+
+#[test]
+fn an_app_waits_without_stopping_anything() {
+    let mut b = Bench::open(LAGER, 400, 1);
+    b.click("Vent");
+    b.wait(0);
+    b.shows("Venter");
+    assert_eq!(b.app.next_due(), Some(500_000_000));
+    b.wait(499);
+    b.shows("Venter");
+    b.wait(1);
+    b.shows("Ferdig");
+    assert_eq!(b.app.next_due(), None);
+}
+
+#[test]
+fn a_bigger_screen_gives_the_same_views_twice_as_large() {
+    let one = Bench::open(BRETT, 900, 1);
+    let two = Bench::open(BRETT, 900, 2);
+    let (a, b) = (&one.app.layout.rects, &two.app.layout.rects);
+    assert_eq!(a.len(), b.len());
+    for (i, (a, b)) in a.iter().zip(b).enumerate() {
+        let off = |one: i32, two: i32| (two - 2 * one).abs();
+        assert!(
+            off(a.x, b.x) <= 8 && off(a.w, b.w) <= 12 && off(a.y, b.y) <= 16,
+            "node {i} {:?}: {a:?} and {b:?}",
+            one.nodes()[i].kind
+        );
+    }
+}
+
+#[test]
+fn a_module_that_is_not_one_is_turned_away() {
+    let machine = Box::new(Machine::default());
+    assert!(App::load(b"hei", "/home", machine).is_err());
+    let mut broken = BRETT.to_vec();
+    broken.truncate(broken.len() - 100);
+    assert!(App::load(&broken, "/home", Box::new(Machine::default())).is_err());
+}
+
+/// Written out as pictures to look at, when `ZELQA_SHOW` names a folder.
+#[test]
+fn pictures() {
+    let Ok(folder) = std::env::var("ZELQA_SHOW") else {
+        return;
+    };
+    for (name, look) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let mut b = Bench::open(BRETT, 900, 2);
+        let at = b.centre(b.first(Kind::Field));
+        b.click_at(at);
+        b.write("Åse");
+        let p = look.palette();
+        let mut px = vec![0u32; (W * 2 * b.h * 2) as usize];
+        let mut c = Canvas::new(&mut px, W as u32 * 2, b.h as u32 * 2).expect("a canvas");
+        c.fill(p.surface);
+        b.app.draw(&mut c, p);
+        let mut out = format!("P6 {} {} 255\n", W * 2, b.h * 2).into_bytes();
+        for v in px {
+            out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+        }
+        let path = format!("{folder}/brett-{name}.ppm");
+        std::fs::write(&path, out).expect("written");
+        println!("{}", path.to_string());
+    }
+}

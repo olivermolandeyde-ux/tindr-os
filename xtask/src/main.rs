@@ -1650,6 +1650,8 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-input",
     "zelqa-net",
     "zelqa-ui",
+    "zelqa-look",
+    "zelqa-varde",
     "zelqa-desktop",
     "zelqa-png",
     "zelqa-audio",
@@ -1674,6 +1676,8 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-experience",
     "zelqa-browser",
     "zelqa-wasm",
+    "varde-rt",
+    "varde-wasm",
     "xtask",
 ];
 /// Packages that only build for UEFI targets.
@@ -1942,11 +1946,13 @@ fn spdx_check() -> Result<(), String> {
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        if !text
-            .lines()
-            .take(3)
-            .any(|l| l.contains("SPDX-License-Identifier: Apache-2.0"))
-        {
+        // The Varde runtime is under Varde's own licence; everything else is Apache-2.0.
+        let licence = if f.starts_with("third_party/varde/") {
+            "SPDX-License-Identifier: LicenseRef-VTL-1.0"
+        } else {
+            "SPDX-License-Identifier: Apache-2.0"
+        };
+        if !text.lines().take(3).any(|l| l.contains(licence)) {
             missing.push(f.to_string());
         }
     }

@@ -31,6 +31,8 @@ panic_accent      = "#FF8A90"
 glass_tint        = "#181C22"  # smoked glass over the wallpaper
 glass_edge        = "#FFFFFF"  # its bright border and sheen
 chrome            = "#DFE7EE"  # the line under the top bar
+signal            = "#E3A13A"  # honey gold: what is on, chosen or in focus
+on_signal         = "#1B1206"  # what is written on it
 slot              = "#10141A"  # the dark well an app icon sits in
 shadow            = "#000000"
 
@@ -56,6 +58,8 @@ panic_accent      = "#B62F38"
 glass_tint        = "#F6F2EC"  # smoked glass over the wallpaper
 glass_edge        = "#FFFFFF"  # its bright border and sheen
 chrome            = "#DFE7EE"  # the line under the top bar
+signal            = "#D9922B"  # honey gold: what is on, chosen or in focus
+on_signal         = "#1B1206"  # what is written on it
 slot              = "#10141A"  # the dark well an app icon sits in
 shadow            = "#000000"
 

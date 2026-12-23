@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-varde"
+description = "Runs apps written in Varde: host contract 0.8, the view tree, layout and drawing (no_std)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+varde-rt = { path = "../../third_party/varde/varde-rt" }
+varde-wasm = { path = "../../third_party/varde/varde-wasm" }
+zelqa-design = { path = "../zelqa-design" }
+zelqa-gfx = { path = "../zelqa-gfx" }
+zelqa-look = { path = "../zelqa-look" }
+
+[lints]
+workspace = true

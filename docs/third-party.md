@@ -4,7 +4,7 @@
 AGENTS.md part 8: third-party code is only allowed as host build tools, audited cryptography,
 open-licensed fonts, official test suites and ports under `ports/`. The only third-party code
 linked into ZELQA itself is the reviewed cryptography crate set in `crates/zelqa-net` (M13 TLS
-1.3, D107); every other external crate is a host tool or host test dependency and is not
+1.3, D107) and the owner's own Varde runtime under `third_party/varde`; every other external crate is a host tool or host test dependency and is not
 shipped in the kernel or the system image.
 
 ## Host build and test tools (not shipped)
@@ -22,6 +22,15 @@ shipped in the kernel or the system image.
 | OpenSSL 3.0.13 | Apache-2.0 | generated the self-signed Ed25519 test certificate and key in `xtask/testdata/` once (not shipped) |
 | WABT 1.0.42 | Apache-2.0 | host build tool used once to convert the WebAssembly spec `.wast` tests to the JSON/WASM/WAT fixtures under `crates/zelqa-wasm/tests/spec/`; not shipped in the kernel |
 | rustls 0.23.49 + ring 0.17.14 (with their transitive crates, pinned in `Cargo.lock`) | Apache-2.0 OR ISC OR MIT; ring Apache-2.0 AND ISC | host-only TLS 1.3 test server for `net-tls` in `xtask` and the `zelqa-net` loopback interop test; not linked into ZELQA |
+
+## Shipped first-party source from Varde (same owner)
+
+| Path | Origin | License |
+|---|---|---|
+| `third_party/varde/varde-wasm` | Varde's `no_std` WebAssembly decoder, validator and interpreter, copied from https://github.com/olivermolandeyde-ux/varde commit `7271f60`. | `LicenseRef-VTL-1.0` (VTL 1.0, Oliver Moland Eyde; see `third_party/varde/LICENSE`) |
+| `third_party/varde/varde-rt` | The ABI constants of Varde's host contract 0.8, from the same commit. | `LicenseRef-VTL-1.0` |
+
+Varde's `secrets/` directory was never cloned or read.
 
 ## Reviewed cryptography linked into `crates/zelqa-net` (D107), `crates/zelqa-package` (M14) and `crates/zelqa-update` (M15)
 

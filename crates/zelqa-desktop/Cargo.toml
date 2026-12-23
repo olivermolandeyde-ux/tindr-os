@@ -14,6 +14,7 @@ zelqa-experience = { path = "../zelqa-experience" }
 zelqa-font = { path = "../zelqa-font" }
 zelqa-gfx = { path = "../zelqa-gfx" }
 zelqa-jpeg = { path = "../zelqa-jpeg" }
+zelqa-look = { path = "../zelqa-look" }
 zelqa-png = { path = "../zelqa-png" }
 zelqa-search = { path = "../zelqa-search" }
 zelqa-ui = { path = "../zelqa-ui" }

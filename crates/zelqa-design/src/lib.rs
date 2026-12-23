@@ -52,6 +52,9 @@ pub struct Palette {
     pub glass_tint: Color,
     pub glass_edge: Color,
     pub chrome: Color,
+    /// What is on, chosen or in focus, the same in both appearances.
+    pub signal: Color,
+    pub on_signal: Color,
     pub slot: Color,
     pub shadow: Color,
 }

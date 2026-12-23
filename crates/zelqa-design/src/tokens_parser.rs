@@ -49,6 +49,8 @@ pub const PALETTE_KEYS: &[&str] = &[
     "glass_tint",
     "glass_edge",
     "chrome",
+    "signal",
+    "on_signal",
     "slot",
     "shadow",
 ];
@@ -66,6 +68,7 @@ pub const CONTRAST_RULES: &[(&str, &str, f64)] = &[
     ("text_muted", "background", 4.5),
     ("text_muted", "surface", 4.5),
     ("on_accent", "accent", 4.5),
+    ("on_signal", "signal", 4.5),
     ("accent", "background", 3.0),
     ("success", "background", 3.0),
     ("warning", "background", 3.0),

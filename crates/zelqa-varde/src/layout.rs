@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Where every node goes. Sizes are in screen pixels, `k` of them to each step.
+
+use crate::canvas;
+use crate::tree::{Kind, Look, Node, Tree, event, prop};
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+use zelqa_design::{Color, type_scale as ts};
+use zelqa_gfx::{Canvas, FP, Rect, Style, Typeface, system_fonts};
+
+/// The contract's steps for gaps and padding: none, xs, s, m, l, xl.
+const STEPS: [i32; 6] = [0, 4, 8, 14, 22, 32];
+pub(crate) const CONTROL_H: i32 = 34;
+pub(crate) const SWITCH: (i32, i32) = (44, 24);
+pub(crate) const BOX: i32 = 20;
+/// The width a field has where nothing stretches it.
+const FIELD_W: i32 = 240;
+/// A scrolling area is never lower than this, however little room there is.
+const SCROLL_MIN: i32 = 80;
+
+pub(crate) fn step(n: i32, k: i32) -> i32 {
+    STEPS[n.clamp(0, STEPS.len() as i32 - 1) as usize] * k
+}
+
+pub(crate) fn style_of(look: Look, k: i32) -> (Style, i32) {
+    let (size, weight) = match look {
+        Look::Strong => (ts::TITLE, ts::WEIGHT_BOLD),
+        _ => (ts::BODY, ts::WEIGHT_REGULAR),
+    };
+    let line = (size * k as u32 * ts::LINE_HEIGHT).div_ceil(1000);
+    let style = Style {
+        size: size * k as u32,
+        weight,
+        tracking: ts::TRACKING_BODY,
+    };
+    (style, line as i32)
+}
+
+pub(crate) fn label_style(k: i32) -> Style {
+    Style {
+        size: ts::BODY * k as u32,
+        weight: ts::WEIGHT_BOLD,
+        tracking: ts::TRACKING_BODY,
+    }
+}
+
+pub(crate) fn width_of(text: &str, style: &Style) -> i32 {
+    (system_fonts().measure(text, style) / FP).max(0)
+}
+
+/// Draws one line with its left end at `x`.
+pub(crate) fn write(c: &mut Canvas<'_>, text: &str, at: (i32, i32), style: &Style, ink: Color) {
+    c.text(text, at.0 * FP, at.1 * FP, style, ink);
+}
+
+/// `text` in lines no wider than `room`, broken at spaces where there are any.
+pub(crate) fn lines(text: &str, style: &Style, room: i32) -> Vec<String> {
+    let mut out = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        for word in paragraph.split_inclusive(' ') {
+            let mut longer = line.clone();
+            longer.push_str(word);
+            if width_of(longer.trim_end(), style) <= room {
+                line = longer;
+                continue;
+            }
+            if !line.is_empty() {
+                out.push(core::mem::take(&mut line));
+            }
+            // A word that is wider than the line is broken where it must be.
+            for ch in word.chars() {
+                line.push(ch);
+                if line.chars().count() > 1 && width_of(&line, style) > room {
+                    line.pop();
+                    out.push(core::mem::take(&mut line));
+                    line.push(ch);
+                }
+            }
+        }
+        out.push(line);
+    }
+    out
+}
+
+/// The places of the nodes of one tree, by their index in it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Layout {
+    pub rects: Vec<Rect>,
+    /// What each node is cut off by: the scrolling area it is in.
+    pub clips: Vec<Rect>,
+    /// How far each scrolling area can go, by index.
+    pub reach: Vec<(usize, i32)>,
+}
+
+pub(crate) struct Arrange<'a> {
+    pub tree: &'a Tree,
+    pub k: i32,
+    /// How far each scrolling area has gone, by id.
+    pub scrolled: &'a [(i32, i32)],
+    pub out: Layout,
+}
+
+const NOWHERE: Rect = Rect {
+    x: 0,
+    y: 0,
+    w: 0,
+    h: 0,
+};
+
+impl<'a> Arrange<'a> {
+    pub fn new(tree: &'a Tree, k: i32, scrolled: &'a [(i32, i32)]) -> Self {
+        let n = tree.nodes.len();
+        Self {
+            tree,
+            k,
+            scrolled,
+            out: Layout {
+                rects: vec![NOWHERE; n],
+                clips: vec![NOWHERE; n],
+                reach: Vec::new(),
+            },
+        }
+    }
+
+    fn node(&self, i: usize) -> &'a Node {
+        &self.tree.nodes[i]
+    }
+
+    /// Whether the node takes all the width there is.
+    fn fills(&self, i: usize) -> bool {
+        let n = self.node(i);
+        match n.kind {
+            Kind::Grid | Kind::Scroll | Kind::Progress | Kind::Slider | Kind::TextArea => true,
+            // A canvas that wants to know its size gets all there is.
+            Kind::Canvas => n.callback(event::SIZE).is_some(),
+            Kind::Column | Kind::Row | Kind::Layers => {
+                n.has(prop::SPREAD)
+                    || n.number(prop::ALIGN, 0) == 3
+                    || n.children.iter().any(|&c| self.fills(c))
+            }
+            _ => false,
+        }
+    }
+
+    fn gap(&self, n: &Node) -> i32 {
+        step(n.number(prop::GAP, 0), self.k)
+    }
+
+    fn columns(n: &Node) -> usize {
+        n.number(prop::COLUMNS, 2).clamp(1, 12) as usize
+    }
+
+    /// The size the node wants when it can be `room` wide.
+    pub fn measure(&self, i: usize, room: i32) -> (i32, i32) {
+        let (n, k) = (self.node(i), self.k);
+        let room = match n.number(prop::MAX_WIDTH, 0) {
+            0 => room,
+            most => room.min(most.saturating_mul(k)),
+        }
+        .max(0);
+        let pad = step(n.number(prop::PADDING, 0), k);
+        let inner = (room - 2 * pad).max(0);
+        let (w, h) = match n.kind {
+            Kind::Column | Kind::Scroll => {
+                let sizes = n.children.iter().map(|&c| self.measure(c, inner));
+                let (w, h) = sizes.fold((0, 0), |a, b| (a.0.max(b.0), a.1 + b.1));
+                let gaps = self.gap(n) * (n.children.len() as i32 - 1).max(0);
+                match n.kind {
+                    Kind::Scroll => (inner, (h + gaps).min(SCROLL_MIN * k)),
+                    _ => (w, h + gaps),
+                }
+            }
+            Kind::Row => {
+                let rows = self.rows(n, inner);
+                let w = rows.iter().map(|r| r.width).max().unwrap_or(0);
+                let h: i32 = rows.iter().map(|r| r.height).sum();
+                (w, h + self.gap(n) * (rows.len() as i32 - 1).max(0))
+            }
+            Kind::Layers => {
+                let sizes = n.children.iter().map(|&c| self.measure(c, inner));
+                sizes.fold((0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1)))
+            }
+            Kind::Grid => {
+                let heights = self.grid_heights(n, inner);
+                let gaps = self.gap(n) * (heights.len() as i32 - 1).max(0);
+                (inner, heights.iter().sum::<i32>() + gaps)
+            }
+            Kind::Text => {
+                let (style, line) = style_of(n.look(), k);
+                let lines = lines(&n.text, &style, inner);
+                let w = lines.iter().map(|l| width_of(l.trim_end(), &style)).max();
+                (w.unwrap_or(0), line * lines.len() as i32)
+            }
+            Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),
+            Kind::Field => (FIELD_W * k, CONTROL_H * k),
+            Kind::TextArea => (inner, SCROLL_MIN * k),
+            Kind::Checkbox | Kind::Switch => {
+                let (style, line) = style_of(Look::Normal, k);
+                let (w, h) = match n.kind {
+                    Kind::Switch => SWITCH,
+                    _ => (BOX, BOX),
+                };
+                let words = match n.text.is_empty() {
+                    true => 0,
+                    false => 10 * k + width_of(&n.text, &style),
+                };
+                (w * k + words, line.max(h * k))
+            }
+            Kind::Progress => (inner, 8 * k),
+            Kind::Slider => (inner, 24 * k),
+            Kind::Picker => {
+                let (style, _) = style_of(Look::Normal, k);
+                let words = n.children.iter().map(|&c| &self.node(c).text);
+                let widest = words.map(|t| width_of(t, &style)).max().unwrap_or(0);
+                (widest + 48 * k, CONTROL_H * k)
+            }
+            Kind::Canvas if self.fills(i) => (inner, SCROLL_MIN * k),
+            Kind::Canvas => {
+                let (w, h) = canvas::size(&n.text);
+                (w * k, h * k)
+            }
+        };
+        let w = if self.fills(i) { inner } else { w.min(inner) };
+        let least = n.number(prop::MIN_HEIGHT, 0).saturating_mul(k);
+        (w + 2 * pad, (h + 2 * pad).max(least))
+    }
+
+    /// The children of a row, broken into more rows when there is no room for all.
+    fn rows(&self, n: &Node, room: i32) -> Vec<Line> {
+        let gap = self.gap(n);
+        let mut rows: Vec<Line> = Vec::new();
+        for &child in &n.children {
+            let fills = self.fills(child);
+            // What fills a row says how little it can do with.
+            let (w, h) = self.measure(child, if fills { 120 * self.k } else { room });
+            match rows.last_mut() {
+                Some(row) if row.width + gap + w <= room => {
+                    row.width += gap + w;
+                    row.height = row.height.max(h);
+                    row.items.push((child, w, fills));
+                }
+                _ => rows.push(Line {
+                    items: vec![(child, w, fills)],
+                    width: w,
+                    height: h,
+                }),
+            }
+        }
+        // With more room the ones that fill can be another height.
+        for row in &mut rows {
+            let eager = row.items.iter().filter(|i| i.2).count() as i32;
+            if eager > 0 {
+                let more = (room - row.width).max(0);
+                let mut left = eager;
+                let mut spare = more;
+                for item in row.items.iter_mut().filter(|i| i.2) {
+                    let part = spare / left;
+                    item.1 += part;
+                    spare -= part;
+                    left -= 1;
+                }
+                row.width = room.max(row.width);
+                let heights = row.items.iter().map(|i| self.measure(i.0, i.1).1);
+                row.height = heights.max().unwrap_or(0);
+            }
+        }
+        rows
+    }
+
+    fn cell_width(&self, n: &Node, room: i32) -> i32 {
+        let columns = Self::columns(n) as i32;
+        ((room - self.gap(n) * (columns - 1)) / columns).max(0)
+    }
+
+    fn grid_heights(&self, n: &Node, room: i32) -> Vec<i32> {
+        let w = self.cell_width(n, room);
+        n.children
+            .chunks(Self::columns(n))
+            .map(|row| {
+                let heights = row.iter().map(|&c| self.measure(c, w).1);
+                heights.max().unwrap_or(0)
+            })
+            .collect()
+    }
+
+    /// Whether the node takes the height that is left over.
+    fn grows(&self, i: usize) -> bool {
+        let n = self.node(i);
+        match n.kind {
+            Kind::Scroll | Kind::TextArea => true,
+            Kind::Canvas => self.fills(i),
+            Kind::Column | Kind::Layers => n.children.iter().any(|&c| self.grows(c)),
+            Kind::Row => n.children.iter().any(|&c| self.grows(c)),
+            _ => false,
+        }
+    }
+
+    /// Puts node `i` in `r`, and its children inside it.
+    pub fn place(&mut self, i: usize, r: Rect, clip: Rect) {
+        self.out.rects[i] = r;
+        self.out.clips[i] = clip;
+        let (n, k) = (self.node(i), self.k);
+        let pad = step(n.number(prop::PADDING, 0), k);
+        let inner = Rect::new(
+            r.x + pad,
+            r.y + pad,
+            (r.w - 2 * pad).max(0),
+            (r.h - 2 * pad).max(0),
+        );
+        let gap = self.gap(n);
+        let align = n.number(prop::ALIGN, if n.kind == Kind::Row { 1 } else { 0 });
+        match n.kind {
+            Kind::Column => self.place_column(n, inner, clip),
+            Kind::Scroll => {
+                let id = n.id;
+                let sizes: Vec<i32> = n
+                    .children
+                    .iter()
+                    .map(|&c| self.measure(c, inner.w).1)
+                    .collect();
+                let all = sizes.iter().sum::<i32>() + gap * (sizes.len() as i32 - 1).max(0);
+                let reach = (all - inner.h).max(0);
+                let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+                self.out.reach.push((i, reach));
+                let tall = Rect::new(inner.x, inner.y - gone.clamp(0, reach), inner.w, all);
+                self.place_column(n, tall, cross(clip, r));
+            }
+            Kind::Row => {
+                let mut y = inner.y;
+                let rows = self.rows(n, inner.w);
+                let single = rows.len() == 1;
+                for row in rows {
+                    // One row that holds something that grows is as high as there is room.
+                    let grown = single && row.items.iter().any(|i| self.grows(i.0));
+                    let height = if grown { inner.h } else { row.height };
+                    let spare = (inner.w - row.width).max(0);
+                    let between = row.items.len() as i32 - 1;
+                    let (mut x, mut extra) = (inner.x, 0);
+                    match n.number(prop::SPREAD, 0) {
+                        1 => x += spare / 2,
+                        2 => x += spare,
+                        3 if between > 0 => extra = spare / between,
+                        _ => {}
+                    }
+                    for (child, w, _) in row.items {
+                        let h = match align {
+                            3 => height,
+                            _ if grown && self.grows(child) => height,
+                            _ => self.measure(child, w).1,
+                        };
+                        let down = match align {
+                            1 => (height - h) / 2,
+                            2 => height - h,
+                            _ => 0,
+                        };
+                        self.place(child, Rect::new(x, y + down, w, h), clip);
+                        x += w + gap + extra;
+                    }
+                    y += height + gap;
+                }
+            }
+            Kind::Layers => {
+                for &child in &n.children {
+                    let (w, h) = self.measure(child, inner.w);
+                    let h = if self.grows(child) { inner.h } else { h };
+                    self.place(child, Rect::new(inner.x, inner.y, w, h), clip);
+                }
+            }
+            Kind::Grid => {
+                let w = self.cell_width(n, inner.w);
+                let mut y = inner.y;
+                let heights = self.grid_heights(n, inner.w);
+                for (row, h) in n.children.chunks(Self::columns(n)).zip(heights) {
+                    for (column, &child) in row.iter().enumerate() {
+                        let x = inner.x + column as i32 * (w + gap);
+                        self.place(child, Rect::new(x, y, w, h), clip);
+                    }
+                    y += h + gap;
+                }
+            }
+            // The choices of a picker have no place before it is open.
+            _ => {}
+        }
+    }
+
+    fn place_column(&mut self, n: &'a Node, r: Rect, clip: Rect) {
+        let gap = self.gap(n);
+        let align = n.number(prop::ALIGN, 0);
+        let mut sizes: Vec<(i32, i32)> = Vec::new();
+        for &child in &n.children {
+            let (w, h) = self.measure(child, r.w);
+            sizes.push((if align == 3 { r.w } else { w }, h));
+        }
+        let between = n.children.len() as i32 - 1;
+        let used = sizes.iter().map(|s| s.1).sum::<i32>() + gap * between.max(0);
+        let mut spare = r.h - used;
+        let mut left = n.children.iter().filter(|&&c| self.grows(c)).count() as i32;
+        if left > 0 {
+            // Also less than they asked for, when there is not enough.
+            for (size, &child) in sizes.iter_mut().zip(&n.children) {
+                if self.grows(child) {
+                    let part = spare / left;
+                    let h = (size.1 + part).max(SCROLL_MIN * self.k / 2);
+                    spare -= h - size.1;
+                    size.1 = h;
+                    left -= 1;
+                }
+            }
+        }
+        let spare = spare.max(0);
+        let (mut y, mut extra) = (r.y, 0);
+        match n.number(prop::SPREAD, 0) {
+            1 => y += spare / 2,
+            2 => y += spare,
+            3 if between > 0 => extra = spare / between,
+            _ => {}
+        }
+        for (&child, (w, h)) in n.children.iter().zip(sizes) {
+            let x = match align {
+                1 => r.x + (r.w - w) / 2,
+                2 => r.x + r.w - w,
+                _ => r.x,
+            };
+            self.place(child, Rect::new(x, y, w, h), clip);
+            y += h + gap + extra;
+        }
+    }
+}
+
+struct Line {
+    /// Child, width, and whether it takes what is left over.
+    items: Vec<(usize, i32, bool)>,
+    width: i32,
+    height: i32,
+}
+
+/// What two rectangles have in common.
+pub(crate) fn cross(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let right = (a.x + a.w).min(b.x + b.w);
+    let bottom = (a.y + a.h).min(b.y + b.h);
+    Rect::new(x, y, (right - x).max(0), (bottom - y).max(0))
+}
+
+pub(crate) fn inside(r: Rect, x: i32, y: i32) -> bool {
+    x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}

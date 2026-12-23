@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+// Every kind of view, for the tests of ZELQA's Varde host.
+app Brett {
+    @tilstand var trykk = 0
+    @tilstand var navn = ""
+    @tilstand var lyd = false
+    @tilstand var sett = false
+    @tilstand var volum = 30
+    @tilstand var farge = 0
+    @tilstand var over = false
+    @tilstand var meny = 0
+    @tilstand var kurv = 0
+    let farger = ["Rød", "Grønn", "Blå"]
+
+    vis {
+        Kolonne(avstand: .m) {
+            Tekst("Trykket \(trykk) ganger")
+            Rekke(avstand: .s) {
+                Knapp("Øk") { trykk += 1 }.snarvei("k")
+                Knapp("Ti til") { trykk += 10 }.snarvei("\n")
+                Knapp("Eple") {}.kanDras(7)
+                Knapp("Kurv \(kurv)") {}
+                    .vedSlipp { n in kurv += n }
+                    .vedHøyreklikk { meny += 1 }
+                    .vedSvev { inne in over = inne }
+            }
+            Tekst("Meny \(meny), over \(over)")
+            Tekstfelt(navn, hint: "Navnet ditt") { ny in navn = ny }
+            Tekst("Hei \(navn)")
+            Rekke(avstand: .m) {
+                Avkrysning(på: sett) { sett = !sett }.etikett("Sett")
+                Bryter(på: lyd) { lyd = !lyd }
+            }
+            Tekst("Lyd \(lyd), sett \(sett), volum \(volum), farge \(farger[farge])")
+            Glidebryter(verdi: volum, til: 50) { n in volum = n }
+            Velger(valgt: farge, vedEndring: { n in farge = n }) {
+                for f in farger { Tekst(f) }
+            }
+            Fremdriftslinje(prosent: volum * 2)
+            Rutenett(kolonner: 3, avstand: .s) {
+                for i in 1...6 {
+                    Knapp("\(i)") { trykk = i }
+                }
+            }
+            Rull {
+                for i in 1...40 {
+                    Knapp("Rad \(i)") { trykk = 100 + i }
+                }
+            }
+            Lerret("size 200 40; fill #336699; rect 0 0 200 40; fill #ffffff; text 8 26 18 Blåbær")
+        }
+    }
+}
