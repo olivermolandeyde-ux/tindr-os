@@ -123,3 +123,8 @@ On this host `source $HOME/env.sh` also sets `QEMU_MODULE_DIR` and the
 directory, because QEMU 8.2 ships TCG as modules and looks for its VGA ROMs
 outside an extracted prefix. Nested KVM opened but was slower than TCG here
 (OVMF boot 29 s against 5.7 s), so tests run with `ZELQA_ACCEL=tcg`.
+
+## Font figures (host, only when the typeface changes)
+
+`assets/fonts/fjord-sans/figures.py` needs `fontTools` and `skia-pathops` in a Python virtual
+environment (installed with `pip` there). Neither is needed to build the system.

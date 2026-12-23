@@ -109,7 +109,7 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 |---|---|---|
 | `assets/brand/zelqa-logo.png` | The ZELQA mark designed by the owner (Oliver), 2026-12-22 version, white on a transparent ground, 1024×1024 RGBA. The system draws it from `zelqa-mark-512.alpha` (D140), not from this file. | Apache-2.0 (Oliver-provided) |
 | `assets/brand/zelqa-logo-tight.png` | Tight square crop of the same mark (no new design). | Apache-2.0 (Oliver-provided) |
-| `assets/fonts/fjord-sans/FjordSans-Thin.otf` | Fjord Sans Thin (weight 100), designed by Oliver Torden in 2026. CFF outlines and GPOS kerning, 90 glyphs. On 2026-12-23 the figure one got a foot in all three weights, at his wish. He owns the typeface. Flattened to polygons at build time (D34). | Apache-2.0 (Oliver-provided) |
+| `assets/fonts/fjord-sans/FjordSans-Thin.otf` | Fjord Sans Thin (weight 100), designed by Oliver Torden in 2026. CFF outlines and GPOS kerning, 90 glyphs. On 2026-12-23 the figure one got a foot and 2, 4, 6 and 9 were redrawn (`figures.py`, run on the OTFs after `build.py`) in all three weights, at his wish. He owns the typeface. Flattened to polygons at build time (D34). | Apache-2.0 (Oliver-provided) |
 | `assets/fonts/fjord-sans/FjordSans-Regular.otf` | Fjord Sans Regular (weight 400), same family and origin. | Apache-2.0 (Oliver-provided) |
 | `assets/fonts/fjord-sans/FjordSans-Bold.otf` | Fjord Sans Bold (weight 700), same family and origin. | Apache-2.0 (Oliver-provided) |
 | `assets/fonts/fjord-sans/FjordSans.glyphs` | Glyphs source for the Regular cut (build scripts and previews sit beside it and are not shipped in the kernel). | Apache-2.0 (Oliver-provided) |
