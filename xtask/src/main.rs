@@ -12,6 +12,7 @@ mod qemu;
 mod qmp;
 mod scenes;
 mod serial;
+mod storage;
 mod util;
 
 use arch::{ALL, Arch};
@@ -1229,6 +1230,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // app-files with a data disk: what was made is on it, and is back after a restart.
+        name: "storage",
+        payload: Payload::SystemImage {
+            expect: "xhci: input ready",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // The same with the absolute pointer VirtualBox offers instead of a mouse.
         name: "desktop-tablet",
         payload: Payload::SystemImage {
@@ -2231,7 +2244,12 @@ fn launch_for(
     }
     if matches!(
         t.name,
-        "desktop-input" | "desktop-tablet" | "display-restart" | "app-window" | "app-files"
+        "desktop-input"
+            | "desktop-tablet"
+            | "display-restart"
+            | "app-window"
+            | "app-files"
+            | "storage"
     ) {
         // Full speed, as VirtualBox's devices are; QEMU's run at high speed.
         let [keyboard, pointer] = if t.name == "desktop-tablet" {
@@ -2246,6 +2264,17 @@ fn launch_for(
             extra_args.push("-device".to_string());
             extra_args.push(device.to_string());
         }
+    }
+    if t.name == "storage" {
+        let disk = dir.join("data.img");
+        storage::new_disk(&disk)?;
+        extra_args.push("-drive".to_string());
+        extra_args.push(format!(
+            "if=none,id=zelqadata,format=raw,file.locking=off,file={}",
+            disk.display()
+        ));
+        extra_args.push("-device".to_string());
+        extra_args.push("virtio-blk-pci,drive=zelqadata".to_string());
     }
     if t.name == "xhci" || t.name == "xhci-hid" || t.name == "xhci-storage" {
         extra_args.push("-device".to_string());
@@ -2424,7 +2453,7 @@ fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
         _ if t.name == "desktop-input" || t.name == "desktop-tablet" => "desktop-settings-changed",
         _ if t.name == "app-window" => "desktop-overview-chosen",
-        _ if t.name == "app-files" => "desktop-files",
+        _ if t.name == "app-files" || t.name == "storage" => "desktop-files",
         _ if t.name == "display-restart" => "desktop-empty",
         _ if t.name == "clock" => "desktop-clock",
         // A normal boot ends on the desktop, drawn by the display service.
@@ -2574,6 +2603,35 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         t.screen.then_some(screen.as_path()),
         golden.as_ref(),
     )?;
+    if t.name == "storage" && outcome.passed {
+        // The same disk, a new start of the machine: the files come back.
+        let checked = storage::saved_files(&dir.join("data.img")).and_then(|files| {
+            let again = qemu::run_test(
+                &launch,
+                t.name,
+                Some("keeper: restored"),
+                timeout,
+                &dir.join("serial-again.log"),
+                None,
+                None,
+            )?;
+            match again.passed {
+                true => Ok(files),
+                false => Err(format!("after the restart: {}", again.summary)),
+            }
+        });
+        match checked {
+            Ok(files) => outcome.summary += &format!("; {files} entries kept over a restart"),
+            Err(why) => {
+                outcome.passed = false;
+                outcome.summary = format!(
+                    "FAIL storage [{}, {}]: {why}",
+                    a.name(),
+                    launch.accel.name()
+                );
+            }
+        }
+    }
     if t.name == "boot-keeps-disks" && outcome.passed {
         let touched: Vec<&str> = ["keepvirtio", "keepnvme", "keepahci", "keepusb"]
             .into_iter()

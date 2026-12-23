@@ -29,18 +29,18 @@ impl Disk {
     }
 }
 
-impl BlockDevice for Disk {
-    fn read_block(&mut self, block: u64, out: &mut Block) -> Result<(), zelqa_fs::Error> {
+impl Blocks for Disk {
+    fn read(&mut self, block: u64, out: &mut Block) -> Result<(), Error> {
         let from = block as usize * BLOCK_SIZE;
         let held = self.pending.iter().rev().find(|p| p.0 == block);
         let bytes = self.data.get(from..from + BLOCK_SIZE);
-        let bytes = bytes.ok_or(zelqa_fs::Error::Io)?;
+        let bytes = bytes.ok_or(Error::Io)?;
         out.copy_from_slice(held.map_or(bytes, |p| &p.1[..]));
         Ok(())
     }
-    fn write_block(&mut self, block: u64, data: &Block) -> Result<(), zelqa_fs::Error> {
+    fn write(&mut self, block: u64, data: &Block) -> Result<(), Error> {
         if self.dead || block as usize >= self.data.len() / BLOCK_SIZE {
-            return Err(zelqa_fs::Error::Io);
+            return Err(Error::Io);
         }
         self.writes += 1;
         if self.writes == self.cut_at {
@@ -49,22 +49,22 @@ impl BlockDevice for Disk {
             // Less than a whole header: the sum is missing.
             self.put(block, &data[..40]);
             self.dead = true;
-            return Err(zelqa_fs::Error::Io);
+            return Err(Error::Io);
         }
         self.pending.push((block, *data));
         Ok(())
     }
-    fn flush(&mut self) -> Result<(), zelqa_fs::Error> {
+    fn flush(&mut self) -> Result<(), Error> {
         if self.dead {
-            return Err(zelqa_fs::Error::Io);
+            return Err(Error::Io);
         }
         for (at, block) in core::mem::take(&mut self.pending) {
             self.put(at, &block);
         }
         Ok(())
     }
-    fn block_count(&self) -> Option<u64> {
-        Some((self.data.len() / BLOCK_SIZE) as u64)
+    fn count(&self) -> u64 {
+        (self.data.len() / BLOCK_SIZE) as u64
     }
 }
 
@@ -146,4 +146,41 @@ fn a_damaged_slot_is_passed_over_and_saved_over_first() {
     let first = store.start(0) + 1;
     store.disk.put(first, b"rot");
     assert_eq!(store.load(), Err(Error::Damaged));
+}
+
+#[test]
+fn folders_and_files_come_back_and_nothing_leaves_the_folder() {
+    use crate::archive::{Entry, empty, entries, push};
+    let kept = [
+        Entry {
+            path: "mappe",
+            data: None,
+        },
+        Entry {
+            path: "mappe/blåbær.txt",
+            data: Some("syltetøy".as_bytes()),
+        },
+        Entry {
+            path: "tom",
+            data: Some(b""),
+        },
+    ];
+    let mut bytes = empty();
+    for entry in &kept {
+        assert!(push(&mut bytes, entry));
+    }
+    assert_eq!(entries(&bytes).unwrap(), kept);
+    for path in ["", "/etc", "a/../b", ".", "a//b"] {
+        let entry = Entry { path, data: None };
+        assert!(!push(&mut bytes, &entry), "{path:?}");
+    }
+    // A cut or foreign run of bytes is refused as a whole.
+    for len in 0..bytes.len() {
+        let whole = entries(&bytes[..len]).is_some_and(|e| e.len() == kept.len());
+        assert!(!whole, "cut to {len}");
+    }
+    let mut outside = empty();
+    outside.extend_from_slice(&[0, 2, 0, 0, 0, 0, 0]);
+    outside.extend_from_slice(b"..");
+    assert_eq!(entries(&outside), None);
 }

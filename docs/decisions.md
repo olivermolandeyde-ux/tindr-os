@@ -2525,3 +2525,10 @@ and VirtualBox are not tested by us; if one refuses the disc, (2) is the next st
 
 Temaet velges med to bilder i stedet for en bryter, bakgrunnene står fire i bredden, og bare
 sidefeltet har en ramme. Prøvene for bryterne og for bakgrunnsrutenettet er skrevet om til det.
+
+## Lagring over omstart (2026-12-23)
+
+Avtalt med Varde-økta: en tjeneste og en egen datadisk. `keeper` er en vanlig tjeneste, ikke en
+driver, og skriver bare til en disk med ZELQAs merke; `boot-keeps-disks` sjekker fortsatt at en
+vanlig oppstart ikke skriver til andre disker. I selvtest-oppstartene startes den ikke, fordi
+prøvedriveren `virtio-blk` skriver til diskene der. Se `docs/storage-plan.md`.

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Bruker og konto (Olivers ønske 2026-12-23, ikke bygd ennå)
 
 - Ny maskin: velkomstflyten lager en bruker med navn, bilde og passord.

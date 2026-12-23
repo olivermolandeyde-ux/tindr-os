@@ -13,7 +13,35 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
-use zelqa_fs::{BLOCK_SIZE, BlockDevice};
+
+pub mod archive;
+
+pub const BLOCK_SIZE: usize = 4096;
+
+/// The disk, in whole blocks.
+pub trait Blocks {
+    fn read(&mut self, at: u64, out: &mut Block) -> Result<(), Error>;
+    fn write(&mut self, at: u64, data: &Block) -> Result<(), Error>;
+    /// Makes what has been written stay written.
+    fn flush(&mut self) -> Result<(), Error>;
+    /// How many blocks there are.
+    fn count(&self) -> u64;
+}
+
+impl<D: Blocks + ?Sized> Blocks for &mut D {
+    fn read(&mut self, at: u64, out: &mut Block) -> Result<(), Error> {
+        (**self).read(at, out)
+    }
+    fn write(&mut self, at: u64, data: &Block) -> Result<(), Error> {
+        (**self).write(at, data)
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        (**self).flush()
+    }
+    fn count(&self) -> u64 {
+        (**self).count()
+    }
+}
 
 const MARK: &[u8; 8] = b"ZELQADAT";
 const SLOT: &[u8; 8] = b"ZELQASLT";
@@ -34,11 +62,11 @@ pub enum Error {
     Damaged,
 }
 
-type Block = [u8; BLOCK_SIZE];
+pub type Block = [u8; BLOCK_SIZE];
 
-fn read<D: BlockDevice>(disk: &mut D, at: u64) -> Result<Block, Error> {
+fn read<D: Blocks>(disk: &mut D, at: u64) -> Result<Block, Error> {
     let mut block = [0u8; BLOCK_SIZE];
-    disk.read_block(at, &mut block).map_err(|_| Error::Io)?;
+    disk.read(at, &mut block)?;
     Ok(block)
 }
 
@@ -77,7 +105,7 @@ pub struct Store<D> {
     slot: u64,
 }
 
-impl<D: BlockDevice> Store<D> {
+impl<D: Blocks> Store<D> {
     /// Takes a marked disk. Nothing is written.
     pub fn open(mut disk: D) -> Result<Self, Error> {
         let mark = read(&mut disk, 0)?;
@@ -85,7 +113,7 @@ impl<D: BlockDevice> Store<D> {
             return Err(Error::NotOurs);
         }
         let slot = number(&mark, 16);
-        let all = disk.block_count().ok_or(Error::Io)?;
+        let all = disk.count();
         if slot < 2 || slot > (all - 1) / 2 {
             return Err(Error::NoRoom);
         }
@@ -95,7 +123,7 @@ impl<D: BlockDevice> Store<D> {
     /// Marks a disk that holds nothing but zeros. To be called only when the user has
     /// said that this disk is to be ZELQA's.
     pub fn mark(mut disk: D) -> Result<Self, Error> {
-        let all = disk.block_count().ok_or(Error::Io)?;
+        let all = disk.count();
         if all < 5 {
             return Err(Error::NoRoom);
         }
@@ -110,8 +138,8 @@ impl<D: BlockDevice> Store<D> {
         mark[8..12].copy_from_slice(&VERSION.to_le_bytes());
         mark[16..24].copy_from_slice(&slot.to_le_bytes());
         seal(&mut mark, MARK_LEN);
-        disk.write_block(0, &mark).map_err(|_| Error::Io)?;
-        disk.flush().map_err(|_| Error::Io)?;
+        disk.write(0, &mark)?;
+        disk.flush()?;
         Ok(Self { disk, slot })
     }
 
@@ -196,19 +224,17 @@ impl<D: BlockDevice> Store<D> {
             let mut block = [0u8; BLOCK_SIZE];
             block[..part.len()].copy_from_slice(part);
             let at = start + 1 + i as u64;
-            self.disk.write_block(at, &block).map_err(|_| Error::Io)?;
+            self.disk.write(at, &block)?;
         }
-        self.disk.flush().map_err(|_| Error::Io)?;
+        self.disk.flush()?;
         let mut block = [0u8; BLOCK_SIZE];
         block[..8].copy_from_slice(SLOT);
         block[8..16].copy_from_slice(&generation.to_le_bytes());
         block[16..24].copy_from_slice(&(picture.len() as u64).to_le_bytes());
         block[24..56].copy_from_slice(&Sha256::digest(picture));
         seal(&mut block, HEAD_LEN);
-        self.disk
-            .write_block(start, &block)
-            .map_err(|_| Error::Io)?;
-        self.disk.flush().map_err(|_| Error::Io)
+        self.disk.write(start, &block)?;
+        self.disk.flush()
     }
 }
 

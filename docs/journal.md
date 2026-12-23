@@ -2351,3 +2351,8 @@ ingen sletting av én ting fra papirkurven, faden har ingen prøve i skjermtjene
 appens første bilde, og ingen prøve bytter tastatur i QEMU. Ikke vurdert på nytt.
 
 Oliver ga Innstillinger 5 etter rettelsene over (2026-12-23). Det oppfyller kravet for designet.
+
+## 2026-12-23: lagring over omstart, trinn 1 til 4
+
+`crates/zelqa-store`, tjenesten `keeper` og prøven `storage` (PASS på x86-64 og ARM64: 10
+oppføringer over en omstart). `cargo xtask check` OK. Ikke vurdert av fersk underagent ennå.

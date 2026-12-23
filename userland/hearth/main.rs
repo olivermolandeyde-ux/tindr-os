@@ -252,6 +252,9 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         // A normal boot. The demo service and the drivers are still self-tests
         // that crash on purpose and write to whatever disk they find.
         services.retain(|s| s.normal_boot);
+    } else {
+        // In the self-test boots the block driver has the disks to itself.
+        services.retain(|s| s.name != "keeper");
     }
     if !HAS_SCREEN.load(Ordering::Relaxed) {
         // Without a screen there is nothing to grant, so those services stay off.

@@ -584,9 +584,15 @@ pub fn run_test(
                     let golden = golden.ok_or("app-window needs a golden")?;
                     return drive_app(sock, png, golden, serial_log);
                 }
-                if name == "app-files" {
+                if name == "app-files" || name == "storage" {
+                    // The second boot of `storage` asks for no picture and gets no input.
                     let golden = golden.ok_or("app-files needs a golden")?;
-                    return drive_files(sock, png, golden, serial_log);
+                    drive_files(sock, png, golden, serial_log)?;
+                    if name == "storage" {
+                        // Time for the last change to be saved.
+                        std::thread::sleep(Duration::from_secs(8));
+                    }
+                    return Ok(());
                 }
                 if name == "clock" {
                     // It must first show the minute the machine was started in.

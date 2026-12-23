@@ -731,6 +731,7 @@ dependencies = [
  "zelqa-fdt",
  "zelqa-gfx",
  "zelqa-jpeg",
+ "zelqa-store",
  "zelqa-ui",
  "zelqa-update",
  "zelqa-varde",
@@ -975,7 +976,6 @@ name = "zelqa-store"
 version = "0.0.1"
 dependencies = [
  "sha2",
- "zelqa-fs",
 ]
 
 [[package]]

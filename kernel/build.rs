@@ -228,18 +228,18 @@ fn build_desktop_deps(root: &Path, target: &str) -> (PathBuf, PathBuf, Vec<PathB
     )
 }
 
-/// Builds `zelqa-update` (and its reviewed sha2 dependencies) for the user
-/// target with a nested cargo invocation (raw rustc cannot resolve the graph).
-/// Returns the rlib path and the dependency directories to search with `-L`.
-fn build_zelqa_update(root: &Path, target: &str) -> (PathBuf, Vec<PathBuf>) {
-    let target_dir = root.join("target").join("update-deps");
+/// Builds a library with its reviewed sha2 dependencies (`zelqa-update`, `zelqa-store`)
+/// for the user target with a nested cargo invocation (raw rustc cannot resolve the
+/// graph). Returns the rlib path and the dependency directories to search with `-L`.
+fn build_with_cargo(root: &Path, target: &str, package: &str) -> (PathBuf, Vec<PathBuf>) {
+    let target_dir = root.join("target").join(format!("{package}-deps"));
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string()));
     cmd.current_dir(root)
         .args([
             "build",
             "--quiet",
             "--package",
-            "zelqa-update",
+            package,
             "--lib",
             "--release",
             "--target",
@@ -249,10 +249,10 @@ fn build_zelqa_update(root: &Path, target: &str) -> (PathBuf, Vec<PathBuf>) {
         .arg(&target_dir)
         .env("CARGO_PROFILE_RELEASE_LTO", "false")
         .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16");
-    run(cmd, &format!("cargo build zelqa-update for {target}"));
+    run(cmd, &format!("cargo build {package} for {target}"));
     let release = target_dir.join(target).join("release");
     (
-        release.join("libzelqa_update.rlib"),
+        release.join(format!("lib{}.rlib", package.replace('-', "_"))),
         vec![
             release.join("deps"),
             target_dir.join("release").join("deps"),
@@ -482,7 +482,7 @@ fn main() {
         &[],
     );
     let fs_extern = ("zelqa_fs", fs_rlib.to_string_lossy().into_owned());
-    let (update_rlib, update_deps) = build_zelqa_update(&root, user_target);
+    let (update_rlib, update_deps) = build_with_cargo(&root, user_target, "zelqa-update");
     let update_extern = ("zelqa_update", update_rlib.to_string_lossy().into_owned());
     let input_rlib = build_rlib(
         &manifest,
@@ -566,6 +566,22 @@ fn main() {
             update_extern.clone(),
         ],
         &update_deps,
+    );
+    let (store_rlib, store_deps) = build_with_cargo(&root, user_target, "zelqa-store");
+    let store_extern = ("zelqa_store", store_rlib.to_string_lossy().into_owned());
+    let keeper = build_bin_with_deps(
+        user_target,
+        &out_dir,
+        &root.join("userland/keeper/main.rs"),
+        "keeper.elf",
+        &[
+            rt_extern.clone(),
+            virtio_extern.clone(),
+            virtio_pci_extern.clone(),
+            fs_extern.clone(),
+            store_extern,
+        ],
+        &store_deps,
     );
     let installer = build_bin_with_deps(
         user_target,
@@ -992,6 +1008,7 @@ fn main() {
     let rust_bytes = read(&rustprog);
     let service_bytes = read(&service);
     let virtio_blk_bytes = read(&virtio_blk);
+    let keeper_bytes = read(&keeper);
     let installer_bytes = read(&installer);
     let updater_bytes = read(&updater);
     let virtio_net_bytes = read(&virtio_net);
@@ -1125,6 +1142,12 @@ fn main() {
         .expect("service name");
     b.add("services/hello.manifest", manifest_bytes)
         .expect("manifest name");
+    // A service, not a driver: it takes only a disk that carries ZELQA's mark.
+    let keeper_manifest_bytes = b"# Keeps /home on ZELQA's data disk\nname = keeper\nprogram = services/keeper.elf\nrestart = always\nboot = normal\n";
+    b.add("services/keeper.elf", &keeper_bytes)
+        .expect("keeper name");
+    b.add("services/keeper.manifest", keeper_manifest_bytes)
+        .expect("keeper manifest name");
     b.add("drivers/virtio-blk.elf", &virtio_blk_bytes)
         .expect("virtio-blk name");
     b.add("drivers/virtio-blk.manifest", block_manifest_bytes)

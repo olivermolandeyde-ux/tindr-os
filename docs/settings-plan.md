@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Innstillinger: det Oliver har bedt om
 
 Alt her skal virke på ordentlig. En bryter vises ikke før det den styrer finnes.
