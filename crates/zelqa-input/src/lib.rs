@@ -689,6 +689,148 @@ fn composed(accent: char, c: char) -> Option<char> {
     to.chars().nth(at)
 }
 
+/// The keyboard and the pointer built into most PCs (PS/2, through an 8042 controller):
+/// what their bytes mean. Keys come as scan code set 1, which the controller translates to.
+pub mod ps2 {
+    use super::EventKind;
+    use super::evdev::*;
+
+    /// Turns the keyboard's bytes into key codes, one byte at a time.
+    #[derive(Debug, Clone)]
+    pub struct Keys {
+        /// The byte before was the prefix of the second set of keys.
+        extended: bool,
+        /// Bytes still to be passed over (the Pause key sends a long run).
+        skip: u8,
+        /// Which codes are held, to tell a repeat from a new press.
+        down: [bool; 256],
+    }
+
+    impl Default for Keys {
+        fn default() -> Self {
+            Keys {
+                extended: false,
+                skip: 0,
+                down: [false; 256],
+            }
+        }
+    }
+
+    impl Keys {
+        pub fn push(&mut self, byte: u8) -> Option<(u16, EventKind)> {
+            if self.skip > 0 {
+                self.skip -= 1;
+                return None;
+            }
+            match byte {
+                0xe0 => {
+                    self.extended = true;
+                    return None;
+                }
+                0xe1 => {
+                    self.skip = 2;
+                    return None;
+                }
+                _ => {}
+            }
+            let extended = core::mem::take(&mut self.extended);
+            let released = byte & 0x80 != 0;
+            let code = match (extended, byte & 0x7f) {
+                // The numbers of the main keys are those of set 1.
+                (false, c @ (0x01..=0x53 | 0x56..=0x58)) => u16::from(c),
+                (true, 0x1c) => KEY_KPENTER,
+                (true, 0x1d) => KEY_RIGHTCTRL,
+                (true, 0x35) => KEY_KPSLASH,
+                (true, 0x38) => KEY_RIGHTALT,
+                (true, 0x47) => KEY_HOME,
+                (true, 0x48) => KEY_UP,
+                (true, 0x49) => KEY_PAGEUP,
+                (true, 0x4b) => KEY_LEFT,
+                (true, 0x4d) => KEY_RIGHT,
+                (true, 0x4f) => KEY_END,
+                (true, 0x50) => KEY_DOWN,
+                (true, 0x51) => KEY_PAGEDOWN,
+                (true, 0x52) => KEY_INSERT,
+                (true, 0x53) => KEY_DELETE,
+                (true, 0x5b) => KEY_LEFTMETA,
+                (true, 0x5c) => KEY_RIGHTMETA,
+                // The made-up shifts around the arrows, and keys ZELQA has no use for.
+                _ => return None,
+            };
+            let held = &mut self.down[usize::from(code)];
+            let kind = match (released, *held) {
+                (true, _) => EventKind::Release,
+                (false, true) => EventKind::Repeat,
+                (false, false) => EventKind::Press,
+            };
+            *held = !released;
+            Some((code, kind))
+        }
+    }
+
+    /// A movement of the pointer, as the display service takes it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Moved {
+        pub dx: i16,
+        pub dy: i16,
+        /// Bit 0 the left button, 1 the right, 2 the middle one.
+        pub buttons: u8,
+        /// Notches of the wheel, away from the user positive.
+        pub wheel: i8,
+    }
+
+    /// Puts the pointer's packets together: three bytes, or four when it has a wheel.
+    #[derive(Debug, Clone)]
+    pub struct Pointer {
+        packet: [u8; 4],
+        have: usize,
+        len: usize,
+    }
+
+    impl Pointer {
+        pub fn new(wheel: bool) -> Self {
+            Pointer {
+                packet: [0; 4],
+                have: 0,
+                len: if wheel { 4 } else { 3 },
+            }
+        }
+
+        pub fn push(&mut self, byte: u8) -> Option<Moved> {
+            // The first byte of a packet has bit 3 set: without it a byte has been lost,
+            // and the next one that has it begins again.
+            if self.have == 0 && byte & 0x08 == 0 {
+                return None;
+            }
+            self.packet[self.have] = byte;
+            self.have += 1;
+            if self.have < self.len {
+                return None;
+            }
+            self.have = 0;
+            let [first, x, y, z] = self.packet;
+            // A movement too large to be told is not a movement.
+            let overflow = first & 0xc0 != 0;
+            let far = |low: u8, sign: u8| {
+                let value = i16::from(low) - if first & sign != 0 { 256 } else { 0 };
+                if overflow { 0 } else { value }
+            };
+            let turned = match self.len {
+                // Four bits, two's complement; the pointer counts the other way.
+                4 => -(((z << 4) as i8) >> 4),
+                _ => 0,
+            };
+            Some(Moved {
+                dx: far(x, 0x10),
+                // The pointer counts upwards, the screen downwards.
+                dy: -far(y, 0x20),
+                buttons: first & 0x07,
+                wheel: turned,
+            })
+        }
+    }
+}
+
 /// USB numbers an xHCI driver derives from a port's speed (xHCI 1.2, 4.3 and 6.2.3.6).
 /// Speeds are PORTSC's: 1 full, 2 low, 3 high, 4 and up SuperSpeed.
 pub mod usb {

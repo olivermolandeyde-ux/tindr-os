@@ -403,3 +403,72 @@ fn accents_wait_for_their_letter_on_the_nordic_layouts() {
     let mut keys = Keyboard::new(Layout::EnglishUs);
     assert_eq!(words(&mut keys, &[KEY_EQUAL, KEY_E]), "=e");
 }
+
+#[test]
+fn a_built_in_keyboard_gives_the_same_codes_as_a_usb_one() {
+    use super::ps2::Keys;
+    use evdev::*;
+    let mut keys = Keys::default();
+    let all = |keys: &mut Keys, bytes: &[u8]| -> std::vec::Vec<_> {
+        bytes.iter().filter_map(|&b| keys.push(b)).collect()
+    };
+    assert_eq!(
+        all(&mut keys, &[0x1e, 0x1e, 0x9e, 0x1e]),
+        [
+            (KEY_A, EventKind::Press),
+            (KEY_A, EventKind::Repeat),
+            (KEY_A, EventKind::Release),
+            (KEY_A, EventKind::Press),
+        ]
+    );
+    // An arrow comes with a prefix, and with a made-up shift that is passed over.
+    assert_eq!(
+        all(&mut keys, &[0xe0, 0x2a, 0xe0, 0x4b, 0xe0, 0xcb]),
+        [(KEY_LEFT, EventKind::Press), (KEY_LEFT, EventKind::Release)]
+    );
+    assert_eq!(
+        all(&mut keys, &[0xe0, 0x38, 0x56]),
+        [
+            (KEY_RIGHTALT, EventKind::Press),
+            (KEY_102ND, EventKind::Press)
+        ]
+    );
+    // Pause types nothing, and does not leave a Control key held.
+    assert_eq!(all(&mut keys, &[0xe1, 0x1d, 0x45, 0xe1, 0x9d, 0xc5]), []);
+    assert_eq!(all(&mut keys, &[0x00, 0xfa, 0xff]), []);
+}
+
+#[test]
+fn a_built_in_pointer_moves_clicks_and_turns() {
+    use super::ps2::{Moved, Pointer};
+    let moved = |dx, dy, buttons, wheel| {
+        Some(Moved {
+            dx,
+            dy,
+            buttons,
+            wheel,
+        })
+    };
+    let mut plain = Pointer::new(false);
+    // Left button held, five right and three up.
+    assert_eq!(plain.push(0x09), None);
+    assert_eq!(plain.push(5), None);
+    assert_eq!(plain.push(3), moved(5, -3, 1, 0));
+    // Left and down are negative, with their sign bits.
+    let packet = [0x38, 0xfb, 0xfe].map(|b| plain.push(b));
+    assert_eq!(packet[2], moved(-5, 2, 0, 0));
+    // A byte that cannot begin a packet is passed over, and the next one is taken.
+    assert_eq!(plain.push(0x00), None);
+    assert_eq!([0x0a, 1, 0].map(|b| plain.push(b))[2], moved(1, 0, 2, 0));
+    // Too far to tell: no movement.
+    assert_eq!([0x48, 200, 0].map(|b| plain.push(b))[2], moved(0, 0, 0, 0));
+    let mut wheeled = Pointer::new(true);
+    assert_eq!(
+        [0x08, 0, 0, 0x0f].map(|b| wheeled.push(b))[3],
+        moved(0, 0, 0, 1)
+    );
+    assert_eq!(
+        [0x08, 0, 0, 0x01].map(|b| wheeled.push(b))[3],
+        moved(0, 0, 0, -1)
+    );
+}
