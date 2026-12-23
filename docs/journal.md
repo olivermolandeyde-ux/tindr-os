@@ -2285,3 +2285,9 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
   «Nylige» ble tømt ved omstart; lange mappenavn brøt sidefeltet; `)` skrev `(`; ingen
   måte å lese mappa på nytt; avslåtte knapper så like ut; syv plantede feil overlevde.
 - Rettet, med prøver for hver. `app-files` og `app-window` grønne på begge arkitekturer.
+
+## 2026-12-23 Filbehandleren, vurdering nitten
+- c7d23d9: sikkerhet/datasikkerhet 5, utseende og bruk 4, tester 4.
+- Rettet: søket hang igjen og virket ikke i «Nylige»; egne feiltekster for navn; hele
+  raden velger; de usynlige parentestastene tar ikke tastaturet; åpne parenteser lukkes,
+  og `2(3)` ganger. Prøver for de tolv plantede feilene.

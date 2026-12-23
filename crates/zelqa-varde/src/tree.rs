@@ -162,7 +162,9 @@ impl Node {
 
     /// The keyboard can be on it.
     pub fn takes_focus(&self) -> bool {
-        self.takes_press() || self.callback(event::KEY_DOWN).is_some()
+        // A key without a face is for its letter only.
+        let faceless = self.kind == Kind::Button && self.text.is_empty();
+        !faceless && (self.takes_press() || self.callback(event::KEY_DOWN).is_some())
     }
 
     pub fn callback(&self, event: i32) -> Option<i32> {

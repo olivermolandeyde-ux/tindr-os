@@ -32,6 +32,8 @@ struct Disk {
     full: bool,
     /// Folders cannot be listed.
     unreadable: bool,
+    /// Every file written to, in order.
+    writes: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -60,6 +62,7 @@ impl System for Machine {
         if !disk.folders.iter().any(|f| f == folder) {
             return Err(Status::NotFound);
         }
+        disk.writes.push(path.into());
         disk.files.insert(path.into(), data.to_vec());
         Ok(())
     }
@@ -120,6 +123,23 @@ impl System for Machine {
     }
     fn rename(&mut self, from: &str, to: &str) -> Result<(), Status> {
         let mut disk = self.0.borrow_mut();
+        if let Some(at) = disk.folders.iter().position(|f| f == from) {
+            // A folder takes what is in it along.
+            disk.folders[at] = to.into();
+            let below = format!("{from}/");
+            let moved = |name: &str| name.strip_prefix(&below).map(|rest| format!("{to}/{rest}"));
+            for folder in &mut disk.folders {
+                if let Some(new) = moved(folder) {
+                    *folder = new;
+                }
+            }
+            let files = core::mem::take(&mut disk.files);
+            disk.files = files
+                .into_iter()
+                .map(|(name, data)| (moved(&name).unwrap_or(name), data))
+                .collect();
+            return Ok(());
+        }
         let data = disk.files.remove(from).ok_or(Status::NotFound)?;
         disk.files.insert(to.into(), data);
         Ok(())
@@ -812,7 +832,7 @@ fn folders_and_files_are_made_renamed_and_entered() {
     b.write("../x");
     b.click("Ny fil");
     settle(&mut b);
-    b.shows("Skriv et navn først");
+    b.shows("Et navn kan ikke begynne med punktum");
     assert!(!b.machine.0.borrow().files.keys().any(|k| k.contains("..")));
     b.click("‹");
     settle(&mut b);
@@ -1959,4 +1979,204 @@ fn a_parenthesis_typed_is_the_one_that_was_typed() {
         }
         assert_eq!(lines(&b).1, keys);
     }
+}
+
+/// Whether the line at the bottom has its warning sign.
+fn warns(b: &Bench) -> bool {
+    b.nodes()
+        .iter()
+        .any(|n| n.kind == Kind::Icon && n.text == "varsel")
+}
+
+fn name_it(b: &mut Bench, name: &str) {
+    let field = b.centre(b.last_field());
+    b.click_at(field);
+    b.ctrl('a');
+    b.write(name);
+}
+
+#[test]
+fn what_went_well_has_no_warning_and_what_did_not_has_one() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("bilder");
+    settle(&mut b);
+    name_it(&mut b, "album");
+    b.click("Gi nytt navn");
+    settle(&mut b);
+    b.shows("bilder heter nå album");
+    assert!(!warns(&b));
+    assert!(b.machine.0.borrow().folders.contains(&"/home/album".into()));
+    b.click("aa.txt");
+    settle(&mut b);
+    b.click("Slett");
+    b.click("Slett for godt");
+    settle(&mut b);
+    b.shows("Slettet aa.txt");
+    assert!(!warns(&b));
+    for (name, said) in [
+        ("", "Skriv et navn først"),
+        (".gjemt", "Et navn kan ikke begynne med punktum"),
+        ("a/b", "Et navn kan ikke ha «/» i seg"),
+    ] {
+        name_it(&mut b, name);
+        if name.is_empty() {
+            b.key(Key::Backspace);
+        }
+        b.click("Ny fil");
+        settle(&mut b);
+        b.shows(said);
+        assert!(warns(&b), "{name}");
+    }
+}
+
+#[test]
+fn sizes_are_told_in_thousands_of_1024() {
+    let mut b = filer();
+    b.machine.clone().write("/home/to.bin", &[0; 2047]).unwrap();
+    enter_from_side(&mut b, "Hjem");
+    b.shows("1 kB");
+}
+
+#[test]
+fn typing_faster_than_the_disk_writes_only_the_newest() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    b.machine.0.borrow_mut().writes.clear();
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("abcdefghijklmnopqrst");
+    catch_up(&mut b);
+    let writes = b.machine.0.borrow().writes.clone();
+    let of_it = writes.iter().filter(|w| *w == "/home/aa.txt").count();
+    assert!((1..=3).contains(&of_it), "{of_it}");
+}
+
+#[test]
+fn nothing_is_removed_under_a_save_or_made_among_the_recent() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    b.click("Slett");
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("tekst");
+    b.click("Slett for godt");
+    b.shows("Lagrer ennå. Prøv igjen.");
+    catch_up(&mut b);
+    assert!(kept(&b, "/home/aa.txt").contains("tekst"));
+    b.click("Nylige");
+    settle(&mut b);
+    name_it(&mut b, "ny");
+    for press in ["Ny mappe", "Ny fil"] {
+        b.click(press);
+        settle(&mut b);
+        b.shows("Gå til en mappe først");
+    }
+    let folders = b.machine.0.borrow().folders.clone();
+    assert!(!folders.contains(&"/home/ny".into()), "{folders:?}");
+}
+
+#[test]
+fn a_recent_file_tells_where_it_is_and_is_searched_among() {
+    let mut b = filer();
+    b.machine
+        .clone()
+        .write("/home/bilder/dypt.txt", b"x")
+        .unwrap();
+    settle(&mut b);
+    enter(&mut b, "bilder");
+    b.click("dypt.txt");
+    settle(&mut b);
+    b.click("Nylige");
+    settle(&mut b);
+    b.shows("Hjem › bilder");
+    let search = b.nodes().iter().position(|n| n.hint == "Søk").unwrap();
+    let at = b.centre(search);
+    b.click_at(at);
+    b.write("zzzz");
+    settle(&mut b);
+    assert!(!buttons(&b).contains(&"dypt.txt".into()));
+    b.shows("Ingen treff");
+    b.shows("0 elementer");
+    // The home folder, chosen while it is the folder shown, is shown whole.
+    enter_from_side(&mut b, "Hjem");
+    enter_from_side(&mut b, "Nylige");
+    let at = b.centre(search);
+    b.click_at(at);
+    b.write("zzzz");
+    enter_from_side(&mut b, "Hjem");
+    assert!(
+        !b.texts().iter().any(|t| t == "Ingen treff"),
+        "{:?}",
+        b.texts()
+    );
+}
+
+#[test]
+fn the_whole_line_of_a_list_chooses_it() {
+    for part in ["sign", "size", "type"] {
+        let mut b = filer();
+        settle(&mut b);
+        let line = b.app.layout.rects[b.find(Kind::Button, "aa.txt")];
+        let level = |r: Rect| r.y < line.y + line.h && line.y < r.y + r.h;
+        let at = b
+            .nodes()
+            .iter()
+            .enumerate()
+            .filter(|(i, n)| {
+                let r = b.app.layout.rects[*i];
+                level(r)
+                    && match part {
+                        "sign" => n.kind == Kind::Icon && r.x > 190,
+                        "size" => n.text == "1 byte",
+                        _ => n.text == "Tekst",
+                    }
+            })
+            .map(|(i, _)| b.centre(i))
+            .next()
+            .expect(part);
+        b.click_at(at);
+        settle(&mut b);
+        assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "x", "{part}");
+    }
+}
+
+#[test]
+fn keys_without_a_face_have_no_keyboard_stop() {
+    let mut b = Bench::open(KALKULATOR, 700, 1);
+    for _ in 0..25 {
+        b.key(Key::Tab);
+        let id = b.app.focus.expect("a key has the keyboard");
+        let i = b.app.host.tree.find(id).expect("there");
+        assert!(!b.nodes()[i].text.is_empty());
+    }
+}
+
+#[test]
+fn the_calculator_at_its_edges() {
+    for (keys, answer) in [
+        // Closed where it was left open, and a parenthesis multiplies.
+        ("(2+3=", "5"),
+        ("2(3)=", "6"),
+        ("2*(1+(2=", "6"),
+        // Too much, and not a sum.
+        ("8000000000000000000=+8000000000000000000=", "Går ikke"),
+        ("2)=", "Går ikke"),
+        // Nothing goes on from no answer.
+        ("1/0=+2=", "Går ikke"),
+        ("-0,0000001=", "ca. 0"),
+        // What there is no room for is not taken.
+        ("1*1*1*1*1*1*1*1*1*1*1*1*1*1*1*1*7=", "Går ikke"),
+    ] {
+        assert_eq!(sum(keys), answer, "{keys}");
+    }
+    let mut b = Bench::open(KALKULATOR, 700, 1);
+    for name in ["( )", "5", "0", "%", "( )", "="] {
+        b.click(name);
+    }
+    assert_eq!(lines(&b), ("(50%)".into(), "0,5".into()));
 }

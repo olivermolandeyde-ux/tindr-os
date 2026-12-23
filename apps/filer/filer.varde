@@ -106,7 +106,9 @@ const NAVN_STØRST = 47
 
 /// What is wrong with a name, or nothing.
 fn feilMedNavn(navn: String) -> String {
-    if !godtNavn(navn) { return "Skriv et navn først" }
+    if navn.erTom { return "Skriv et navn først" }
+    if navn.starterMed(".") { return "Et navn kan ikke begynne med punktum" }
+    if !godtNavn(navn) { return "Et navn kan ikke ha «/» i seg" }
     if navn.bytes.antall > NAVN_STØRST { return "Navnet er for langt" }
     return ""
 }
@@ -266,6 +268,16 @@ app Filer {
         return sti[sti.antall - 1]
     }
 
+    /// The recent files whose names match what is looked for.
+    fn nyligeTreff() -> [String] {
+        if søk.erTom { return nylige }
+        var ut: [String] = []
+        for linje in nylige {
+            if navnI(linje).små().inneholder(søk.små()) { ut.leggTil(linje) }
+        }
+        return ut
+    }
+
     fn treff() -> [Oppføring] {
         if søk.erTom { return poster }
         var ut: [Oppføring] = []
@@ -277,7 +289,7 @@ app Filer {
 
     fn antallSomTekst() -> String {
         var antall = treff().antall
-        if viserNylige { antall = nylige.antall }
+        if viserNylige { antall = nyligeTreff().antall }
         if antall == 1 { return "1 element" }
         return "\(antall) elementer"
     }
@@ -351,6 +363,7 @@ app Filer {
         if til == sti.sammen("/") {
             // There already: read again, something may have been made meanwhile.
             viserNylige = false
+            søk = ""
             await les()
             return
         }
@@ -657,7 +670,12 @@ app Filer {
                                         Tekst("Ingen filer er åpnet ennå").stil(.dempet)
                                     }
                                 }
-                                for linje in nylige {
+                                if !nylige.erTom && nyligeTreff().erTom {
+                                    Rekke(fordeling: .midt) {
+                                        Tekst("Ingen treff").stil(.dempet)
+                                    }
+                                }
+                                for linje in nyligeTreff() {
                                     Rekke(avstand: .s, fordeling: .mellomrom) {
                                         Ikon("fil")
                                         Knapp(navnI(linje)) { await åpneNylig(linje) }.stil(.dempet)

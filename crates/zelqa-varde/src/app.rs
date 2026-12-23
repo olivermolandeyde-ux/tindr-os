@@ -543,6 +543,19 @@ impl App {
         })
     }
 
+    /// The button of a list line at a point anywhere along its row: the sign before
+    /// the name and the cells after it are the same line.
+    fn line_around(&self, x: i32, y: i32) -> Option<usize> {
+        let nodes = &self.host.tree.nodes;
+        self.order.iter().rev().find_map(|&i| {
+            let here = inside(self.layout.rects[i], x, y) && inside(self.layout.clips[i], x, y);
+            let mut children = nodes[i].children.iter();
+            here.then(|| children.find(|&&c| self.layout.lines[c].is_some()))
+                .flatten()
+                .copied()
+        })
+    }
+
     fn id(&self, i: usize) -> i32 {
         self.host.tree.nodes[i].id
     }
@@ -603,7 +616,8 @@ impl App {
             let n = &self.host.tree.nodes[i];
             n.takes_press() || n.callback(event::HOVER).is_some()
         };
-        let now = self.at(x, y, interesting).map(|i| self.id(i));
+        let now = self.at(x, y, interesting);
+        let now = now.or_else(|| self.line_around(x, y)).map(|i| self.id(i));
         if now != self.hover {
             let before = core::mem::replace(&mut self.hover, now);
             self.stale = true;
@@ -661,7 +675,8 @@ impl App {
             let n = &self.host.tree.nodes[i];
             n.takes_press() || n.has(prop::DRAGS)
         };
-        let Some(i) = self.at(x, y, takes) else {
+        let found = self.at(x, y, takes);
+        let Some(i) = found.or_else(|| self.line_around(x, y)) else {
             if let Some(i) = self.canvas_at(x, y) {
                 let id = self.id(i);
                 self.focus = Some(id);
@@ -757,7 +772,9 @@ impl App {
                 },
             ) => {
                 let there = self.host.tree.find(id);
-                if there.is_some_and(|i| inside(self.layout.rects[i], x, y)) {
+                if there.is_some_and(|i| {
+                    inside(self.layout.rects[i], x, y) || self.line_around(x, y) == Some(i)
+                }) {
                     self.press(id);
                 }
             }

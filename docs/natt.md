@@ -67,3 +67,5 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - Oliver (formiddag): ny filbehandler med sidefelt, søk og kolonner, skriften Inter i
   appene, og mappene Nylige, Nedlastinger, Apper, Bilder og Foto.
 - Vurdering atten (ny filbehandler): 3, 4, 3. Alle funnene er rettet og prøvd; ny vurdering kjører.
+- Vurdering nitten: sikkerhet 5 (godkjent), utseende/bruk 4, tester 4. Funnene rettet; ny
+  vurdering kjører.

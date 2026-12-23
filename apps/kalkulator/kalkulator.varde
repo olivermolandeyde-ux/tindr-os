@@ -88,9 +88,14 @@ struct Leser {
     mut fn ledd(dybde: Int) -> Brøk? {
         guard let første = faktor(dybde) else { return nil }
         var sum = første
-        while se() == 42 || se() == 47 {
-            let op = se()
-            her += 1
+        // A parenthesis right after a number multiplies, as on paper.
+        while se() == 42 || se() == 47 || se() == 40 {
+            var op = se()
+            if op == 40 {
+                op = 42
+            } else {
+                her += 1
+            }
             guard let neste = faktor(dybde) else { return nil }
             guard let ny = regn(sum, op, neste) else { return nil }
             sum = ny
@@ -302,6 +307,16 @@ app Kalkulator {
     fn visSvar() {
         // Once is enough: the answer shows, and the sum above it is the one it came from.
         if !svar.erTom || (uttrykk.erTom && !fra) { return }
+        // What is still open is closed, and shows as it was worked out.
+        var åpne = 0
+        for tegn in uttrykk.bytes {
+            if tegn == 40 { åpne += 1 }
+            if tegn == 41 { åpne -= 1 }
+        }
+        while åpne > 0 {
+            uttrykk += ")"
+            åpne -= 1
+        }
         var verdi = verdiAv(uttrykk, nil)
         if fra { verdi = verdiAv(uttrykk, start) }
         if let x = verdi {
