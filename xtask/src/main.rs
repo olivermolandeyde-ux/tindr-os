@@ -2213,7 +2213,7 @@ fn launch_for(
     if t.name == "clock" {
         // Half a minute before the time the golden shows.
         extra_args.push("-rtc".to_string());
-        extra_args.push("base=2026-11-15T00:12:30".to_string());
+        extra_args.push("base=2026-11-14T23:12:30".to_string());
     }
     if matches!(
         t.name,

@@ -3329,3 +3329,26 @@ fn the_keyboard_shows_where_it_is_on_a_page() {
     d.handle(Key::Tab);
     assert_ne!(draw(&d), first);
 }
+
+#[test]
+fn norway_is_an_hour_ahead_and_two_in_summer() {
+    use crate::clock::norwegian_time;
+    let ahead = |utc: u64| norwegian_time(utc) - utc;
+    // 15 November 2026 00:12 UTC and 1 July 2026.
+    assert_eq!(ahead(1_794_701_520), 3600);
+    assert_eq!(ahead(1_782_864_000), 7200);
+    // The changes of 2026 (29 March, 25 October) and 2027 (28 March, 31 October).
+    for (spring, autumn) in [
+        (1_774_746_000, 1_792_890_000),
+        (1_806_195_600, 1_824_944_400),
+    ] {
+        assert_eq!(ahead(spring - 1), 3600);
+        assert_eq!(ahead(spring), 7200);
+        assert_eq!(ahead(autumn - 1), 7200);
+        assert_eq!(ahead(autumn), 3600);
+    }
+    // New Year's Eve falls in the old year and the new one in turn.
+    for utc in [1_798_761_599, 1_798_761_600, 1_709_164_800] {
+        assert_eq!(ahead(utc), 3600);
+    }
+}

@@ -2438,3 +2438,9 @@ Runde seks viste at sju vinduer side om side gikk utenfor skjermen. Valg: (a) ru
 (b) legge dem i to rader. Valgt (b): alt skal være synlig. Vinduene er minst 260 brede så lenge to
 rader holder, og siste rad deler hele bredden. Testen om smale Innstillinger bruker nå sju vinduer
 i stedet for fire, fordi fire ikke lenger gjør vinduet smalt; påstandene er de samme.
+
+## D158 — Norsk tid (2026-12-23)
+
+Klokka viste maskinens UTC. Valg: (a) en tidssoneinnstilling nå, (b) norsk tid med sommertid fast
+til det finnes en innstilling. Valgt (b): eieren er i Norge, og en innstilling uten flere valg er
+bare pynt. Appenes `Clock` gir fortsatt UTC i millisekunder, slik kontrakten sier.

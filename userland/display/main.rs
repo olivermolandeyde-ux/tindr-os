@@ -16,6 +16,7 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_desktop::caret::{BLINK_MS, Caret};
+use zelqa_desktop::clock::norwegian_time;
 use zelqa_desktop::layers::{Layers, Light};
 use zelqa_desktop::look::wallpaper_pixels;
 use zelqa_desktop::{Desktop, SystemStats, Key, draw_pointer, pointer_rect};
@@ -362,7 +363,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut desktop = Desktop::new();
     desktop.set_viewport(width as i32, height as i32);
     if let Some(now) = clock() {
-        desktop.set_wall_seconds(now);
+        desktop.set_wall_seconds(norwegian_time(now));
     }
     screen.render(&desktop);
     // No pointer until a pointing device says something.
@@ -411,7 +412,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             // The alarm: a new minute, or time for the caret to blink.
             if let Some(now) = clock().filter(|now| Some(now / 60) != minute) {
                 minute = Some(now / 60);
-                desktop.set_wall_seconds(now);
+                desktop.set_wall_seconds(norwegian_time(now));
                 changed = true;
             }
             lit = !lit;

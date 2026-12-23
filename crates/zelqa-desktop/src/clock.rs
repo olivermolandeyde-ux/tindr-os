@@ -21,6 +21,40 @@ const MONTHS: [&str; 12] = [
     "desember",
 ];
 
+/// Days from 1 January 1970 to the date, for years after it.
+fn days_to(year: u64, month: u64, day: u64) -> u64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let from_march = (month + 9) % 12;
+    let day_of_year = (153 * from_march + 2) / 5 + day - 1;
+    let of_cycle = year % 400;
+    year / 400 * 146_097 + of_cycle * 365 + of_cycle / 4 - of_cycle / 100 + day_of_year - 719_468
+}
+
+/// The year `days` after 1 January 1970 falls in.
+fn year_of(days: u64) -> u64 {
+    let z = days + 719_468;
+    let day = z % 146_097;
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day_of_year = day - (365 * year + year / 4 - year / 100);
+    // January and February belong to the year after the one that began in March.
+    z / 146_097 * 400 + year + u64::from((5 * day_of_year + 2) / 153 >= 10)
+}
+
+/// What a clock on a wall in Norway shows, as seconds since 1970, when the machine's
+/// clock says `utc`. One hour ahead, and two from the last Sunday of March to the last
+/// Sunday of October, changing at 01:00 UTC.
+pub fn norwegian_time(utc: u64) -> u64 {
+    let year = year_of(utc / 86_400);
+    let change = |month| {
+        let last = days_to(year, month, 31);
+        // 1 January 1970 was a Thursday: day 3 counted from Monday.
+        let sunday = last - (last + 4) % 7;
+        sunday * 86_400 + 3600
+    };
+    let summer = utc >= change(3) && utc < change(10);
+    utc + if summer { 7200 } else { 3600 }
+}
+
 /// The words for `seconds` since 1970 on the wall clock: the time, the date for the big
 /// clock and the short date for the top bar.
 fn words(seconds: u64) -> (String, String, String) {
