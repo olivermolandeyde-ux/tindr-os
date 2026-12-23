@@ -14,7 +14,10 @@ use zelqa_window::{FromApp, Pointer, ToApp, key};
 
 /// The apps there are processes for: the number each has in `varde.elf`, and what it is
 /// started as, the program and the folder that is all it may touch (none here).
-pub const HOSTED: [(AppId, u64, &str); 1] = [(AppId::Calculator, 0, "varde.elf\0")];
+pub const HOSTED: [(AppId, u64, &str); 2] = [
+    (AppId::Calculator, 0, "varde.elf\0"),
+    (AppId::Files, 1, "varde.elf\0/home"),
+];
 
 /// Where the pictures of the apps are mapped, one stretch for each: above the heap and
 /// below the end of what a Task can map (512 MB from the start).

@@ -53,6 +53,9 @@ pub enum Grant {
     Clock,
     /// A storage area of its own.
     Files,
+    /// The user's whole home folder, which is what `Host::new` is given as the folder
+    /// above the app's own.
+    Home,
 }
 
 impl Grant {
@@ -60,6 +63,7 @@ impl Grant {
         Some(match name {
             "Clock" => Grant::Clock,
             "Files" => Grant::Files,
+            "Home" => Grant::Home,
             _ => return None,
         })
     }
@@ -74,6 +78,7 @@ enum Handle {
     Files(String),
     Dir(String),
     File(String),
+    Home(String),
 }
 
 /// An operation that is not answered yet.
@@ -168,6 +173,10 @@ impl HostState {
             let handle = match right {
                 Grant::Clock => Handle::Clock,
                 Grant::Files => Handle::Files(home.into()),
+                Grant::Home => {
+                    let above = home.rsplit_once('/').map_or(home, |h| h.0);
+                    Handle::Home(above.into())
+                }
             };
             // Few enough to always have room.
             let _ = state.give(handle);
@@ -415,6 +424,19 @@ impl HostState {
                 });
                 self.answer(read)
             }
+            "file_truncate" => {
+                let Ok(len) = usize::try_from(long(args, 1)?) else {
+                    return self.answer(Err(Status::BadArgument));
+                };
+                if len > MAX_FILE {
+                    return self.answer(Err(Status::Io));
+                }
+                let cut = self.system.read(path).and_then(|mut data| {
+                    data.resize(len, 0);
+                    self.system.write(path, &data)
+                });
+                self.answer(cut.map(|()| 0))
+            }
             _ => {
                 let new = bytes(memory, args, 1)?;
                 let Ok(from) = usize::try_from(long(args, 3)?) else {
@@ -463,9 +485,10 @@ impl Host for HostState {
                 "dir_subdir" | "dir_open" | "dir_create" | "dir_remove" | "dir_make",
                 Handle::Dir(base),
             ) => self.folder(name, &base, args, memory),
+            ("home_dir", Handle::Home(base)) => Ok(vec![Value::i32(self.give(Handle::Dir(base)))]),
             ("dir_list", Handle::Dir(base)) => self.list(&base, args, memory),
             ("dir_rename", Handle::Dir(base)) => self.rename(&base, args, memory),
-            ("file_read" | "file_write" | "file_size", Handle::File(path)) => {
+            ("file_read" | "file_write" | "file_size" | "file_truncate", Handle::File(path)) => {
                 self.file(name, &path, args, memory)
             }
             ("dir_close", Handle::Dir(_)) | ("file_close", Handle::File(_)) => self.close(args),

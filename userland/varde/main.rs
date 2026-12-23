@@ -18,8 +18,16 @@ use zelqa_rt::{
 use zelqa_varde::{App, Entry, Input, Key, Mods, PointerKind, Status, System};
 use zelqa_window::{FromApp, Pointer, ToApp, key};
 
-/// The apps this program carries, by number.
-const APPS: [&[u8]; 1] = [include_bytes!("../../apps/kalkulator.tindrapp")];
+/// The apps this program carries, by number, and how wide and high each would like the
+/// inside of its window to be. A height of 0 means as high as its views are.
+const APPS: [(&[u8], i32, i32); 2] = [
+    (
+        include_bytes!("../../apps/kalkulator/kalkulator.tindrapp"),
+        320,
+        0,
+    ),
+    (include_bytes!("../../apps/filer/filer.tindrapp"), 540, 480),
+];
 /// Where the picture is mapped, clear of the program and its heap.
 const PICTURE_VA: u64 = 0x40_0000_0000 + 0x1800_0000;
 
@@ -127,7 +135,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     }
     must(!failed(display), "nobody invited it");
 
-    let package = APPS.get(a0 as usize).copied().unwrap_or(&[]);
+    let (package, width, wanted) = APPS.get(a0 as usize).copied().unwrap_or((&[], 320, 0));
     let mut app = match App::load(package, "/home", Box::new(Machine)) {
         Ok(app) => app,
         Err(why) => {
@@ -136,16 +144,18 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
     };
     app.start();
-    // How high the views want to be at a usual width.
-    const WIDTH: i32 = 320;
-    app.resize(WIDTH, 4000, 1);
-    let height = app.natural_height().clamp(80, 4000);
+    let height = if wanted > 0 {
+        wanted
+    } else {
+        app.resize(width, 4000, 1);
+        app.natural_height().clamp(80, 4000)
+    };
 
     let events = gate_create();
     let theirs = share(events);
     must(!failed(events) && !failed(theirs), "no gate");
     let hello = FromApp::Hello {
-        width: WIDTH as u16,
+        width: width as u16,
         height: height as u16,
     };
     must(!failed(send_handle(display, &hello.encode(), theirs)), "the display is gone");

@@ -497,6 +497,14 @@ impl App {
         Some((r.x + r.w / 2, r.y + r.h / 2))
     }
 
+    /// The middle of the first field of one line.
+    pub fn field_centre(&self) -> Option<(i32, i32)> {
+        let nodes = &self.host.tree.nodes;
+        let at = nodes.iter().position(|n| n.kind == Kind::Field)?;
+        let r = self.layout.rects.get(at)?;
+        Some((r.x + r.w / 2, r.y + r.h / 2))
+    }
+
     fn focused(&self) -> Option<usize> {
         self.host.tree.find(self.focus?)
     }

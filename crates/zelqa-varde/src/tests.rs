@@ -17,7 +17,7 @@ use zelqa_design::{Appearance, Palette};
 use zelqa_gfx::Canvas;
 
 const BRETT: &[u8] = include_bytes!("../testdata/brett.tindrapp");
-const KALKULATOR: &[u8] = include_bytes!("../../../apps/kalkulator.tindrapp");
+const KALKULATOR: &[u8] = include_bytes!("../../../apps/kalkulator/kalkulator.tindrapp");
 const NOTAT: &[u8] = include_bytes!("../testdata/notat.tindrapp");
 const LAGER: &[u8] = include_bytes!("../testdata/lager.tindrapp");
 
@@ -485,6 +485,21 @@ fn pictures() {
             out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
         }
         std::fs::write(format!("{folder}/kalk-{name}.ppm"), out).expect("written");
+        let mut b = filer();
+        settle(&mut b);
+        b.click("notat.txt");
+        settle(&mut b);
+        let (w, h) = (1080u32, 960u32);
+        b.app.resize(w as i32, h as i32, 2);
+        let mut px = vec![0u32; (w * h) as usize];
+        let mut c = Canvas::new(&mut px, w, h).expect("a canvas");
+        c.fill(p.surface);
+        b.app.draw(&mut c, p);
+        let mut out = format!("P6 {w} {h} 255\n").into_bytes();
+        for v in px {
+            out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+        }
+        std::fs::write(format!("{folder}/filer-{name}.ppm"), out).expect("written");
     }
 }
 
@@ -633,8 +648,142 @@ fn escape_and_c_clear_the_calculator() {
 /// Varde's compiler writes holds a hash of the source it saw.
 #[test]
 fn the_shipped_app_is_built_from_its_source() {
-    let source = include_bytes!("../../../apps/kalkulator.varde");
-    let lock = include_str!("../../../apps/varde.lock");
+    let source = include_bytes!("../../../apps/kalkulator/kalkulator.varde");
+    let lock = include_str!("../../../apps/kalkulator/varde.lock");
+    let hash = source.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
+    assert!(lock.contains(&line), "build the app again: {line}");
+}
+
+const FILER: &[u8] = include_bytes!("../../../apps/filer/filer.tindrapp");
+
+/// A file manager on a machine with a few files already there.
+fn filer() -> Bench {
+    let machine = Machine::default();
+    {
+        let mut m = machine.clone();
+        m.make_folder("/home").unwrap();
+        m.make_folder("/home/bilder").unwrap();
+        m.write("/home/notat.txt", "blåbær\n".as_bytes()).unwrap();
+        m.write("/home/aa.txt", b"x").unwrap();
+    }
+    let mut app = App::load(FILER, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(540, 480, 1);
+    app.start();
+    let mut b = Bench {
+        app,
+        machine,
+        h: 480,
+        k: 1,
+    };
+    b.wait(0);
+    assert_eq!(b.app.stopped(), None);
+    b
+}
+
+fn settle(b: &mut Bench) {
+    for _ in 0..8 {
+        b.wait(0);
+    }
+}
+
+fn buttons(b: &Bench) -> Vec<String> {
+    let all = b.nodes().iter().filter(|n| n.kind == Kind::Button);
+    all.map(|n| n.text.clone()).collect()
+}
+
+#[test]
+fn the_file_manager_shows_what_is_really_there() {
+    let mut b = filer();
+    settle(&mut b);
+    let names = buttons(&b);
+    let at = |n: &str| names.iter().position(|x| x == n).expect(n);
+    // Folders first, then files by name.
+    assert!(
+        at("bilder") < at("aa.txt") && at("aa.txt") < at("notat.txt"),
+        "{names:?}"
+    );
+    b.shows("9 byte");
+    b.shows("1 byte");
+    b.click("notat.txt");
+    settle(&mut b);
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær\n");
+    b.click("Slett");
+    settle(&mut b);
+    // Asked twice.
+    assert!(b.machine.0.borrow().files.contains_key("/home/notat.txt"));
+    b.click("Slett notat.txt for godt");
+    settle(&mut b);
+    assert!(!b.machine.0.borrow().files.contains_key("/home/notat.txt"));
+    assert!(!buttons(&b).contains(&"notat.txt".into()));
+}
+
+#[test]
+fn folders_and_files_are_made_renamed_and_entered() {
+    let mut b = filer();
+    settle(&mut b);
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.write("dok");
+    b.click("Ny mappe");
+    settle(&mut b);
+    assert!(
+        b.machine
+            .0
+            .borrow()
+            .folders
+            .iter()
+            .any(|f| f == "/home/dok")
+    );
+    b.click("dok");
+    settle(&mut b);
+    b.click("dok");
+    settle(&mut b);
+    b.shows("Hjem/dok");
+    b.shows("Mappen er tom");
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.ctrl('a');
+    b.write("a.txt");
+    b.click("Ny fil");
+    settle(&mut b);
+    assert!(b.machine.0.borrow().files.contains_key("/home/dok/a.txt"));
+    b.click("a.txt");
+    settle(&mut b);
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("hei");
+    b.click("Lagre");
+    settle(&mut b);
+    assert_eq!(
+        b.machine
+            .0
+            .borrow()
+            .files
+            .get("/home/dok/a.txt")
+            .map(Vec::as_slice),
+        Some(&b"hei"[..])
+    );
+    // A name with a slash in it goes nowhere.
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.ctrl('a');
+    b.write("../x");
+    b.click("Ny fil");
+    settle(&mut b);
+    b.shows("Skriv et navn først");
+    assert!(!b.machine.0.borrow().files.keys().any(|k| k.contains("..")));
+    b.click("Opp");
+    settle(&mut b);
+    b.shows("Hjem");
+}
+
+#[test]
+fn the_shipped_file_manager_is_built_from_its_source() {
+    let source = include_bytes!("../../../apps/filer/filer.varde");
+    let lock = include_str!("../../../apps/filer/varde.lock");
     let hash = source.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     });

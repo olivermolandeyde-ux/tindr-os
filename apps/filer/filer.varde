@@ -1,0 +1,247 @@
+// SPDX-License-Identifier: Apache-2.0
+// ZELQA's file manager. It works on the real files under /home: folders first, then
+// files, both by name. Nothing is shown that is not there, and nothing is removed without
+// being asked twice.
+import tindr.fil
+
+/// The largest file that is shown here.
+const VIS_STØRST = 16384
+
+/// Folders before files, then by name.
+fn kommerFør(a: Oppføring, b: Oppføring) -> Bool {
+    if a.erMappe != b.erMappe { return a.erMappe }
+    return a.navn.små() < b.navn.små()
+}
+
+fn størrelseSomTekst(antall: Int) -> String {
+    if antall < 1024 { return "\(antall) byte" }
+    if antall < 1048576 { return "\(antall / 1024) kB" }
+    return "\(antall / 1048576) MB"
+}
+
+/// A name a file or folder can have.
+fn godtNavn(navn: String) -> Bool {
+    if navn.erTom || navn == "." || navn == ".." { return false }
+    return !navn.inneholder("/")
+}
+
+app Filer {
+    uses hjem: Home
+
+    /// The folders gone into, from the home folder.
+    @tilstand var sti: [String] = []
+    @tilstand var poster: [Oppføring] = []
+    @tilstand var valgt = ""
+    @tilstand var valgtErMappe = false
+    @tilstand var innhold = ""
+    @tilstand var viser = false
+    @tilstand var navn = ""
+    @tilstand var melding = ""
+    /// The delete button has been pressed once.
+    @tilstand var sikker = false
+    @tilstand var lastet = false
+
+    fn mappe() -> Dir {
+        var her = hjem.mappe()
+        for del in sti {
+            her = her.mappe(del)
+        }
+        return her
+    }
+
+    fn hvor() -> String {
+        if sti.erTom { return "Hjem" }
+        return "Hjem/" + sti.sammen("/")
+    }
+
+    fn glem() {
+        valgt = ""
+        viser = false
+        innhold = ""
+        sikker = false
+    }
+
+    async fn les() {
+        do {
+            let alle = try await mappe().liste()
+            poster = alle.sortertMed { a, b in kommerFør(a, b) }
+        } catch {
+            poster = []
+            melding = "Kan ikke lese mappa: \(feil)"
+        }
+    }
+
+    async fn inn(mappenavn: String) {
+        sti.leggTil(mappenavn)
+        glem()
+        melding = ""
+        await les()
+    }
+
+    async fn opp() {
+        if sti.erTom { return }
+        let _ = sti.fjernSiste()
+        glem()
+        melding = ""
+        await les()
+    }
+
+    async fn velg(post: Oppføring) {
+        if post.erMappe && valgt == post.navn {
+            await inn(post.navn)
+            return
+        }
+        glem()
+        melding = ""
+        valgt = post.navn
+        valgtErMappe = post.erMappe
+        navn = post.navn
+        if post.erMappe { return }
+        if post.størrelse > VIS_STØRST {
+            melding = "For stor til å vises her"
+            return
+        }
+        do {
+            let fil = try await mappe().åpne(post.navn)
+            innhold = try await fil.lesAlt()
+            viser = true
+        } catch {
+            melding = "Ikke en tekstfil"
+        }
+    }
+
+    async fn nyMappe() {
+        if !godtNavn(navn) {
+            melding = "Skriv et navn først"
+            return
+        }
+        do {
+            try await mappe().nyMappe(navn)
+            melding = "Lagde mappa \(navn)"
+            navn = ""
+            glem()
+            await les()
+        } catch {
+            melding = "Navnet er tatt"
+        }
+    }
+
+    async fn nyFil() {
+        if !godtNavn(navn) {
+            melding = "Skriv et navn først"
+            return
+        }
+        for post in poster {
+            if post.navn == navn {
+                melding = "Navnet er tatt"
+                return
+            }
+        }
+        do {
+            let _ = try await mappe().opprett(navn)
+            melding = "Lagde fila \(navn)"
+            navn = ""
+            glem()
+            await les()
+        } catch {
+            melding = "Kunne ikke lage fila: \(feil)"
+        }
+    }
+
+    async fn giNyttNavn() {
+        if valgt.erTom || !godtNavn(navn) || navn == valgt { return }
+        do {
+            try await mappe().endreNavn(valgt, til: navn)
+            melding = "\(valgt) heter nå \(navn)"
+            glem()
+            await les()
+        } catch {
+            melding = "Navnet er tatt"
+        }
+    }
+
+    async fn slett() {
+        if valgt.erTom { return }
+        if !sikker {
+            sikker = true
+            return
+        }
+        do {
+            try await mappe().fjern(valgt)
+            melding = "Slettet \(valgt)"
+            glem()
+            await les()
+        } catch {
+            sikker = false
+            melding = "Mappa er ikke tom"
+        }
+    }
+
+    async fn lagreInnhold() {
+        do {
+            let fil = try await mappe().åpne(valgt)
+            try await fil.erstatt(innhold)
+            melding = "Lagret \(valgt)"
+            await les()
+        } catch {
+            melding = "Kunne ikke lagre: \(feil)"
+        }
+    }
+
+    vis {
+        Kolonne(avstand: .m, justering: .strekk) {
+            Rekke(avstand: .s) {
+                Knapp("Opp") { await opp() }.snarvei("\u{8}")
+                Tekst(hvor()).stil(.uthevet)
+            }
+            Rekke(avstand: .s) {
+                Tekstfelt(navn, hint: "Navn") { ny in navn = ny }
+                Knapp("Ny mappe") { await nyMappe() }
+                Knapp("Ny fil") { await nyFil() }
+            }
+            Rull {
+                Kolonne(avstand: .xs, justering: .strekk) {
+                    if lastet && poster.erTom {
+                        Tekst("Mappen er tom").stil(.dempet)
+                    }
+                    for post in poster {
+                        Rekke(avstand: .s, fordeling: .mellomrom) {
+                            if post.navn == valgt {
+                                Knapp(post.navn) { await velg(post) }.stil(.uthevet)
+                            } else {
+                                Knapp(post.navn) { await velg(post) }.stil(.dempet)
+                            }
+                            if post.erMappe {
+                                Tekst("mappe").stil(.dempet)
+                            } else {
+                                Tekst(størrelseSomTekst(post.størrelse)).stil(.dempet)
+                            }
+                        }
+                    }
+                }
+            }
+            if viser {
+                Tekstområde(innhold, hint: "Tom fil") { ny in innhold = ny }
+            }
+            if !valgt.erTom {
+                Rekke(avstand: .s) {
+                    Knapp("Gi nytt navn") { await giNyttNavn() }
+                    if sikker {
+                        Knapp("Slett \(valgt) for godt") { await slett() }.stil(.uthevet)
+                    } else {
+                        Knapp("Slett") { await slett() }
+                    }
+                    if viser {
+                        Knapp("Lagre") { await lagreInnhold() }.snarvei("s")
+                    }
+                }
+            }
+            Tekst(melding).stil(.dempet)
+        }.vedStørrelse { bredde, høyde in
+            if !lastet {
+                lastet = true
+                await les()
+            }
+        }
+    }
+}

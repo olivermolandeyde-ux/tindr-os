@@ -397,6 +397,62 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
     see("desktop-app-reopened")
 }
 
+/// `app-files`: opens the file manager from the dock, types a name and makes a folder of
+/// it on the machine's file system. The screen is compared pixel for pixel.
+fn drive_files(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
+    let exact = |scene: &str| Golden {
+        path: golden.path.with_file_name(format!("{scene}.png")),
+        max_diff_permille: 0,
+        bless: false,
+        ..golden.clone()
+    };
+    let (width, height) = wait_screen(sock, png, &exact("desktop-empty"))
+        .map_err(|e| format!("before any input: {e}"))?;
+    let [field, make] = crate::scenes::files_desktop(width, height)?.2;
+    let mut desktop = zelqa_desktop::Desktop::new();
+    desktop.set_viewport(width, height);
+    let dock = desktop.dock_button_center(zelqa_desktop::AppId::Files);
+    let mut pointer = (width / 2, height / 2);
+    let send = |events: String| -> Result<(), String> {
+        let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+        q.execute(
+            "input-send-event",
+            Some(&format!(r#"{{"events":[{events}]}}"#)),
+        )?;
+        std::thread::sleep(Duration::from_millis(400));
+        Ok(())
+    };
+    let mut click = |to: (i32, i32)| -> Result<(), String> {
+        send(format!(
+            r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
+            to.0 - pointer.0,
+            to.1 - pointer.1
+        ))?;
+        pointer = to;
+        for down in [true, false] {
+            send(format!(
+                r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#
+            ))?;
+        }
+        Ok(())
+    };
+    click(dock)?;
+    // The process has to be there to be clicked.
+    std::thread::sleep(Duration::from_secs(5));
+    click(field)?;
+    for key in ["d", "o", "k"] {
+        send(format!(
+            "{},{}",
+            key_event(key, true),
+            key_event(key, false)
+        ))?;
+    }
+    click(make)?;
+    wait_screen(sock, png, &exact("desktop-files"))
+        .map(|_| ())
+        .map_err(|e| format!("after making the folder: {e}"))
+}
+
 /// Boots `launch`, waits for `ZELQA-TEST: PASS|FAIL <name>` within `timeout`, and returns.
 ///
 /// With `screen_out` set, the screen is captured over QMP right after the guest reports PASS,
@@ -423,6 +479,10 @@ pub fn run_test(
                 if name == "app-window" {
                     let golden = golden.ok_or("app-window needs a golden")?;
                     return drive_app(sock, png, golden);
+                }
+                if name == "app-files" {
+                    let golden = golden.ok_or("app-files needs a golden")?;
+                    return drive_files(sock, png, golden);
                 }
                 if name == "clock" {
                     // It must first show the minute the machine was started in.

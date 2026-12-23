@@ -3949,10 +3949,12 @@ const MAX_FOLDERS: usize = 64;
 fn confinement(world: &mut World, folder: &str) -> Result<AppSandbox, u64> {
     let mut rules = Vec::new();
     if !folder.is_empty() {
-        // One folder straight under `/home`, and nothing that leads elsewhere.
-        let name = folder.strip_prefix("/home/").ok_or(ERR_DENIED)?;
-        if name.is_empty() || name.contains('/') || name == "." || name == ".." {
-            return Err(ERR_DENIED);
+        // The home folder, or one folder straight under it: nothing leads elsewhere.
+        if folder != "/home" {
+            let name = folder.strip_prefix("/home/").ok_or(ERR_DENIED)?;
+            if name.is_empty() || name.contains('/') || name == "." || name == ".." {
+                return Err(ERR_DENIED);
+            }
         }
         let kept = match world.folders.iter().find(|f| **f == folder) {
             Some(kept) => *kept,

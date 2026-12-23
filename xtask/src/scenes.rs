@@ -58,6 +58,7 @@ pub const SCENES: &[&str] = &[
     "desktop-app-clicked",
     "desktop-app-closed",
     "desktop-app-reopened",
+    "desktop-files",
     "desktop-control",
     "desktop-clock-before",
     "desktop-clock",
@@ -154,8 +155,11 @@ fn type_words(desktop: &mut zelqa_desktop::Desktop) {
     }
 }
 
-/// An app of a scene: no files and a clock that stands still.
-struct StillMachine;
+/// An app of a scene: folders in memory, starting empty, and a clock that stands still.
+#[derive(Default)]
+struct StillMachine {
+    folders: Vec<String>,
+}
 
 impl zelqa_varde::System for StillMachine {
     fn wall_ms(&self) -> i64 {
@@ -166,7 +170,7 @@ impl zelqa_varde::System for StillMachine {
     }
     fn log(&mut self, _: &str) {}
     fn read(&mut self, _: &str) -> Result<Vec<u8>, zelqa_varde::Status> {
-        Err(zelqa_varde::Status::Io)
+        Err(zelqa_varde::Status::NotFound)
     }
     fn write(&mut self, _: &str, _: &[u8]) -> Result<(), zelqa_varde::Status> {
         Err(zelqa_varde::Status::Io)
@@ -174,11 +178,30 @@ impl zelqa_varde::System for StillMachine {
     fn remove(&mut self, _: &str) -> Result<(), zelqa_varde::Status> {
         Err(zelqa_varde::Status::Io)
     }
-    fn list(&mut self, _: &str) -> Result<Vec<zelqa_varde::Entry>, zelqa_varde::Status> {
-        Err(zelqa_varde::Status::Io)
+    fn list(&mut self, path: &str) -> Result<Vec<zelqa_varde::Entry>, zelqa_varde::Status> {
+        if path != "/home" && !self.folders.iter().any(|f| f == path) {
+            return Err(zelqa_varde::Status::NotFound);
+        }
+        let below = |f: &String| {
+            let name = f.strip_prefix(path)?.strip_prefix('/')?;
+            (!name.contains('/')).then(|| name.to_string())
+        };
+        let entries = self.folders.iter().filter_map(below);
+        Ok(entries
+            .map(|name| zelqa_varde::Entry {
+                name,
+                folder: true,
+                size: 0,
+                changed: 0,
+            })
+            .collect())
     }
-    fn make_folder(&mut self, _: &str) -> Result<(), zelqa_varde::Status> {
-        Err(zelqa_varde::Status::Io)
+    fn make_folder(&mut self, path: &str) -> Result<(), zelqa_varde::Status> {
+        if path == "/home" || self.folders.iter().any(|f| f == path) {
+            return Err(zelqa_varde::Status::Denied);
+        }
+        self.folders.push(path.into());
+        Ok(())
     }
     fn rename(&mut self, _: &str, _: &str) -> Result<(), zelqa_varde::Status> {
         Err(zelqa_varde::Status::Io)
@@ -198,8 +221,9 @@ pub enum AppStep {
     Reopened,
 }
 
-/// The calculator as the display service and its process have it between them.
+/// A Varde app as the display service and its process have it between them.
 struct Calculator {
+    id: zelqa_desktop::AppId,
     desktop: zelqa_desktop::Desktop,
     app: zelqa_varde::App,
     /// The inside of the window.
@@ -207,21 +231,53 @@ struct Calculator {
 }
 
 impl Calculator {
-    fn open(mut desktop: zelqa_desktop::Desktop, at: (i32, i32)) -> Result<Self, String> {
+    fn open(desktop: zelqa_desktop::Desktop, at: (i32, i32)) -> Result<Self, String> {
+        let package = include_bytes!("../../apps/kalkulator/kalkulator.tindrapp");
+        Self::start(
+            desktop,
+            at,
+            zelqa_desktop::AppId::Calculator,
+            package,
+            (320, 0),
+        )
+    }
+
+    /// Opens `id` from the dock at `at`; a height of 0 is as high as its views are.
+    fn start(
+        mut desktop: zelqa_desktop::Desktop,
+        at: (i32, i32),
+        id: zelqa_desktop::AppId,
+        package: &[u8],
+        (width, high): (i32, i32),
+    ) -> Result<Self, String> {
         desktop.handle_pointer(at.0, at.1);
         desktop.app_release(at);
-        let package = include_bytes!("../../apps/kalkulator.tindrapp");
-        let mut app = zelqa_varde::App::load(package, "/home", Box::new(StillMachine))?;
+        let mut app = zelqa_varde::App::load(package, "/home", Box::new(StillMachine::default()))?;
         app.start();
-        app.resize(320, 4000, 1);
-        desktop.set_app_size(zelqa_desktop::AppId::Calculator, 320, app.natural_height());
+        let high = match high {
+            0 => {
+                app.resize(width, 4000, 1);
+                app.natural_height()
+            }
+            high => high,
+        };
+        desktop.set_app_size(id, width, high);
         let mut out = Self {
+            id,
             desktop,
             app,
             size: (0, 0),
         };
         out.hear()?;
+        out.settle();
         Ok(out)
+    }
+
+    /// Hands the app the answers it waits for.
+    fn settle(&mut self) {
+        for _ in 0..8 {
+            self.app.tick();
+        }
     }
 
     /// Gives the app what the desktop has for it.
@@ -265,9 +321,7 @@ impl Calculator {
         let palette = Appearance::Dark.palette();
         c.fill(palette.surface);
         self.app.draw(&mut c, palette);
-        let taken = self
-            .desktop
-            .set_app_picture(zelqa_desktop::AppId::Calculator, w, h, &px);
+        let taken = self.desktop.set_app_picture(self.id, w, h, &px);
         taken
             .then_some(())
             .ok_or_else(|| "the picture was not taken".into())
@@ -282,7 +336,10 @@ impl Calculator {
             .desktop
             .window_control_center(id, 2)
             .ok_or("no close button")?;
-        let (bx, by) = self.app.button_centre(text).ok_or("no such button")?;
+        let (bx, by) = match text {
+            "" => self.app.field_centre().ok_or("no field")?,
+            text => self.app.button_centre(text).ok_or("no such button")?,
+        };
         let (left, top) = (x + 22 - self.size.0 - 1, y + 21);
         Ok((left + bx, top + by))
     }
@@ -330,6 +387,39 @@ pub fn calculator_desktop(
     let mut again = Calculator::open(calc.desktop, dock)?;
     again.picture()?;
     Ok((again.desktop, dock))
+}
+
+/// A desktop, where its pointer is, and the places of a field and a button in it.
+pub type FilesScene = (zelqa_desktop::Desktop, (i32, i32), [(i32, i32); 2]);
+
+/// The file manager opened from the dock, a folder named `dok` typed and made. Returns the
+/// desktop, where the pointer is and, for the runner, where the field and the button are.
+pub fn files_desktop(w: i32, h: i32) -> Result<FilesScene, String> {
+    use zelqa_desktop::{AppId, Desktop, Key};
+    let mut desktop = Desktop::new();
+    desktop.set_viewport(w, h);
+    desktop.host_app(AppId::Files);
+    let dock = desktop.dock_button_center(AppId::Files);
+    let package = include_bytes!("../../apps/filer/filer.tindrapp");
+    let mut files = Calculator::start(desktop, dock, AppId::Files, package, (540, 480))?;
+    let click = |files: &mut Calculator, at: (i32, i32)| -> Result<(), String> {
+        files.desktop.move_over_apps(at.0, at.1);
+        files.desktop.handle_pointer(at.0, at.1);
+        files.desktop.app_release(at);
+        files.hear()?;
+        files.settle();
+        Ok(())
+    };
+    let field = files.button("")?;
+    click(&mut files, field)?;
+    for c in "dok".chars() {
+        files.desktop.handle(Key::Char(c));
+    }
+    files.hear()?;
+    let make = files.button("Ny mappe")?;
+    click(&mut files, make)?;
+    files.picture()?;
+    Ok((files.desktop, make, [field, make]))
 }
 
 /// Renders scene `name` for `a` exactly as the kernel draws it.
@@ -474,6 +564,11 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
                 _ => AppStep::Reopened,
             };
             let (desktop, at) = calculator_desktop(c.width(), c.height(), step)?;
+            desktop.render(&mut c);
+            pointed_at(&mut c, &desktop, at);
+        }
+        "desktop-files" => {
+            let (desktop, at, _) = files_desktop(c.width(), c.height())?;
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, at);
         }
@@ -704,6 +799,7 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-app-clicked"
             | "desktop-app-closed"
             | "desktop-app-reopened"
+            | "desktop-files"
             | "desktop-search"
     ) {
         let (w, h) = screen_size(a);

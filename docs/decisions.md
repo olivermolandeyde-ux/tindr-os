@@ -2451,3 +2451,12 @@ I full suite på AArch64 feilet `display-restart` én gang: kjernen ga opp etter
 testkjøreren fortsatt skrev og tok skjermbilde. Alene går den grønt. Fristen er nå 120 s, som for
 de andre testene testkjøreren jobber i etter gjestens PASS. Det som kreves av testen, er uendret
 (AGENTS.md del 2: lengre frist for emulering, aldri svakere tester).
+
+## D160 — Filer i Varde (2026-12-23)
+
+`apps/filer/filer.varde` erstatter den innebygde Filer i den kjørende systemet: mapper først, så
+filer etter navn, lag mappe og fil, gi nytt navn, slett (spør to ganger), vis og lagre små
+tekstfiler. Den har hele `/home` (parameteren til `spawn_confined`), ikke mer. Siden appene ikke
+har noen oppstartskrok, lastes mappa fra `.vedStørrelse` (ønske om `.vedStart` sendt til Varde).
+`/home` ligger fortsatt på en ramdisk, så filene overlever ikke omstart. Test:
+`zelqa-varde` (ekte `.tindrapp` mot filer i minne) og QEMU `app-files`.
