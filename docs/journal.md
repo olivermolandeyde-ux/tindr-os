@@ -2213,3 +2213,15 @@ blokker. Rettet med prøver (D161, ZelqaFS-opprydding, verten skriver atomisk, p
 verten og innesperringen fanges nå, vekking hver 20 ms stopper etter to sekunder). Står: ingen
 ikoner for filer og mapper (Varde mangler en ikonnode), og QEMU-testene fanger ikke at `app_stop`
 utelates ved lukking. Ikke vurdert på nytt ennå.
+
+## 2026-12-23 natt — Vurdering ni
+
+Sikkerhet og datasikkerhet **2**, utseende **3**, tester **2**. Funn og retting: en full `/home`
+kunne ikke tømmes (16 blokker holdes av til sletting, tomme katalogbøtter fjernes); Filer ga
+samme grunn for alle feil; dobbeltklikk kunne fortsatt slette (bekreftelsen ligger nå over
+knappene); navnefeltet fulgte med inn i mappa; rullefeltet dekket høyre kolonne (innholdet blir
+smalere); lista ble klemt under en åpen fil (nå side om side); testene fanget ikke at
+øyeblikksbildet kunne gjenbrukes, kjedede bøtter eller at gjenbruk var slått av (nå fanget,
+også i QEMU `call`). Står: ingen QEMU-test av at en for stor fil gir feil, av grensen for en
+app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hvert tastetrykk
+(Filer lagrer løpende). Ikke vurdert på nytt ennå.

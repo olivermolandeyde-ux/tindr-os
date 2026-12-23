@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 use zelqa_design::{Appearance, Palette};
 use zelqa_gfx::Canvas;
+use zelqa_gfx::Rect;
 
 const BRETT: &[u8] = include_bytes!("../testdata/brett.tindrapp");
 const KALKULATOR: &[u8] = include_bytes!("../../../apps/kalkulator/kalkulator.tindrapp");
@@ -857,4 +858,85 @@ fn the_shipped_file_manager_is_built_from_its_source() {
     });
     let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
     assert!(lock.contains(&line), "build the app again: {line}");
+}
+
+#[test]
+fn two_clicks_in_the_same_place_delete_nothing() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    let at = b.centre(b.find(Kind::Button, "Slett"));
+    for _ in 0..3 {
+        b.click_at(at);
+        settle(&mut b);
+    }
+    assert!(b.machine.0.borrow().files.contains_key("/home/notat.txt"));
+    b.shows("Slette notat.txt?");
+}
+
+#[test]
+fn the_name_field_is_empty_in_a_folder_just_entered() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("bilder");
+    settle(&mut b);
+    b.click("bilder");
+    settle(&mut b);
+    b.shows("Hjem/bilder");
+    assert_eq!(b.field_text(), "");
+    b.click("Ny mappe");
+    settle(&mut b);
+    b.shows("Skriv et navn først");
+    assert!(
+        !b.machine
+            .0
+            .borrow()
+            .folders
+            .iter()
+            .any(|f| f == "/home/bilder/bilder")
+    );
+}
+
+#[test]
+fn a_long_list_leaves_the_right_column_clear_and_a_file_keeps_room() {
+    let mut b = filer();
+    for i in 0..30 {
+        b.machine
+            .clone()
+            .write(&format!("/home/fil{i:02}.txt"), b"x")
+            .unwrap();
+    }
+    // The listing is read again when something is made.
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.write("ny");
+    b.click("Ny mappe");
+    settle(&mut b);
+    let scroll = b.first(Kind::Scroll);
+    let area = b.app.layout.rects[scroll];
+    assert!(b.app.layout.reach.iter().any(|a| a.0 == scroll && a.1 > 0));
+    let bar = area.x + area.w - crate::paint::BAR_W;
+    for (i, n) in b.nodes().iter().enumerate() {
+        let inside = b.app.layout.clips[i] != Rect::new(0, 0, 0, 0);
+        let r = b.app.layout.rects[i];
+        if inside && n.kind == Kind::Text && r.x > area.x && r.x < area.x + area.w {
+            assert!(
+                r.x + r.w <= bar || r.y < area.y || r.y > area.y + area.h,
+                "{:?} {r:?} under the bar at {bar}",
+                n.text
+            );
+        }
+    }
+    b.click("fil00.txt");
+    settle(&mut b);
+    let text = b.app.layout.rects[b.first(Kind::TextArea)];
+    let list = b.app.layout.rects[b.first(Kind::Scroll)];
+    // Side by side, both as high as there is room.
+    assert!(
+        list.w <= 240 && text.x >= list.x + list.w,
+        "{list:?} {text:?}"
+    );
+    assert!(list.h > 250 && text.h == list.h, "{list:?} {text:?}");
+    assert_eq!(b.app.whole, 0);
 }

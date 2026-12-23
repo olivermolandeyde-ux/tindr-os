@@ -1260,6 +1260,18 @@ pub fn rollback_file(path: &str, at: u64) -> Result<Revision, u64> {
 }
 
 /// Creates a directory by path (used by test setup).
+pub fn prove_reuse() -> Result<(), &'static str> {
+    // Many more saves than /home has blocks: only reuse makes room for them.
+    for i in 0..600u32 {
+        write_file_path("/home/reuse", &i.to_le_bytes()).map_err(|_| "/home filled up")?;
+    }
+    let last = read_file_path("/home/reuse").map_err(|_| "the file is gone")?;
+    remove_tree("/home/reuse").map_err(|_| "it cannot be removed")?;
+    (last == 599u32.to_le_bytes())
+        .then_some(())
+        .ok_or("the last save is not what was read")
+}
+
 pub fn mkdir_path(path: &str) -> Result<(), u64> {
     if is_system_path(path) {
         return Err(ERR_DENIED);

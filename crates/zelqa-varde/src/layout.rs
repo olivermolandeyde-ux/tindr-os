@@ -255,8 +255,18 @@ impl<'a> Arrange<'a> {
                 let more = (room - row.width).max(0);
                 let mut left = eager;
                 let mut spare = more;
-                for item in row.items.iter_mut().filter(|i| i.2) {
-                    let part = spare / left;
+                // Those with a largest width take no more than that, and the others share
+                // what they leave.
+                let most = |child: usize| match self.node(child).number(prop::MAX_WIDTH, 0) {
+                    0 => i32::MAX,
+                    n => n.saturating_mul(self.k),
+                };
+                let mut shares: Vec<usize> =
+                    (0..row.items.len()).filter(|&i| row.items[i].2).collect();
+                shares.sort_by_key(|&i| most(row.items[i].0));
+                for i in shares {
+                    let item = &mut row.items[i];
+                    let part = (spare / left).min((most(item.0) - item.1).max(0));
                     item.1 += part;
                     spare -= part;
                     left -= 1;
@@ -320,11 +330,19 @@ impl<'a> Arrange<'a> {
                     .iter()
                     .map(|&c| self.measure(c, inner.w).1)
                     .collect();
-                let all = sizes.iter().sum::<i32>() + gap * (sizes.len() as i32 - 1).max(0);
+                let mut all = sizes.iter().sum::<i32>() + gap * (sizes.len() as i32 - 1).max(0);
+                let mut wide = inner.w;
+                // With a bar beside it, what scrolls is narrower, so that the bar covers
+                // nothing.
+                if all > inner.h {
+                    wide = (inner.w - crate::paint::BAR_W * k).max(0);
+                    let heights = n.children.iter().map(|&c| self.measure(c, wide).1);
+                    all = heights.sum::<i32>() + gap * (sizes.len() as i32 - 1).max(0);
+                }
                 let reach = (all - inner.h).max(0);
                 let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
                 self.out.reach.push((i, reach));
-                let tall = Rect::new(inner.x, inner.y - gone.clamp(0, reach), inner.w, all);
+                let tall = Rect::new(inner.x, inner.y - gone.clamp(0, reach), wide, all);
                 self.place_column(n, tall, cross(clip, r));
             }
             Kind::Row => {

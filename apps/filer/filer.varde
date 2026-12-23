@@ -54,7 +54,14 @@ app Filer {
         return "Hjem/" + sti.sammen("/")
     }
 
+    /// The list keeps to the side while a file is shown.
+    fn listebredde() -> Int {
+        if viser { return 230 }
+        return 2000
+    }
+
     fn glem() {
+        navn = ""
         valgt = ""
         viser = false
         innhold = ""
@@ -121,8 +128,10 @@ app Filer {
             navn = ""
             glem()
             await les()
-        } catch {
+        } catch .ikkeTillatt {
             melding = "Navnet er tatt"
+        } catch {
+            melding = "Kunne ikke lage mappa: \(feil)"
         }
     }
 
@@ -157,25 +166,26 @@ app Filer {
             melding = "\(valgt) heter nå \(navn)"
             glem()
             await les()
-        } catch {
+        } catch .ikkeTillatt {
             melding = "Navnet er tatt"
+        } catch {
+            melding = "Kunne ikke gi nytt navn: \(feil)"
         }
     }
 
     async fn slett() {
-        if valgt.erTom { return }
-        if !sikker {
-            sikker = true
-            return
-        }
+        if valgt.erTom || !sikker { return }
         do {
             try await mappe().fjern(valgt)
             melding = "Slettet \(valgt)"
             glem()
             await les()
-        } catch {
+        } catch .ikkeTillatt {
             sikker = false
             melding = "Mappa er ikke tom"
+        } catch {
+            sikker = false
+            melding = "Kunne ikke slette: \(feil)"
         }
     }
 
@@ -195,7 +205,9 @@ app Filer {
     vis {
         Kolonne(avstand: .m, justering: .strekk) {
             Rekke(avstand: .s) {
-                Knapp("Opp") { await opp() }.snarvei("\u{8}")
+                if !sti.erTom {
+                    Knapp("Opp") { await opp() }.snarvei("\u{8}")
+                }
                 Tekst(hvor()).stil(.uthevet)
             }
             Rekke(avstand: .s) {
@@ -203,47 +215,50 @@ app Filer {
                 Knapp("Ny mappe") { await nyMappe() }
                 Knapp("Ny fil") { await nyFil() }
             }
-            Rull {
-                // With room around it, so that the bar beside the list covers nothing.
-                Kolonne(avstand: .xs, justering: .strekk) {
-                    if lastet && poster.erTom {
-                        Tekst("Mappen er tom").stil(.dempet)
-                    }
-                    for post in poster {
-                        Rekke(avstand: .s, fordeling: .mellomrom) {
-                            if post.navn == valgt {
-                                Knapp(post.navn) { await velg(post) }.stil(.uthevet)
-                            } else {
-                                Knapp(post.navn) { await velg(post) }.stil(.dempet)
-                            }
-                            if post.erMappe {
-                                Tekst("mappe").stil(.dempet)
-                            } else {
-                                Tekst(størrelseSomTekst(post.størrelse)).stil(.dempet)
+            Rekke(avstand: .s, justering: .strekk) {
+                Rull {
+                    Kolonne(avstand: .xs, justering: .strekk) {
+                        if lastet && poster.erTom {
+                            Tekst("Mappen er tom").stil(.dempet)
+                        }
+                        for post in poster {
+                            Rekke(avstand: .s, fordeling: .mellomrom) {
+                                if post.navn == valgt {
+                                    Knapp(post.navn) { await velg(post) }.stil(.uthevet)
+                                } else {
+                                    Knapp(post.navn) { await velg(post) }.stil(.dempet)
+                                }
+                                if post.erMappe {
+                                    Tekst("mappe").stil(.dempet)
+                                } else {
+                                    Tekst(størrelseSomTekst(post.størrelse)).stil(.dempet)
+                                }
                             }
                         }
                     }
-                }.utfylling(.s)
-            }
-            if viser {
-                Tekstområde(innhold, hint: "Tom fil") { ny in await lagre(ny) }
-            }
-            if !valgt.erTom {
-                if sikker {
-                    // Where `Slett` was there is now `Avbryt`: two clicks in the same place
-                    // never remove anything.
-                    Rekke(avstand: .s) {
-                        Knapp("Slett for godt") { await slett() }.stil(.uthevet)
-                        Knapp("Avbryt") { sikker = false }
-                    }
-                } else {
-                    Rekke(avstand: .s) {
-                        Knapp("Gi nytt navn") { await giNyttNavn() }
-                        Knapp("Slett") { await slett() }
-                    }
+                }.maksBredde(listebredde())
+                if viser {
+                    Tekstområde(innhold, hint: "Tom fil") { ny in await lagre(ny) }
                 }
             }
-            Tekst(melding).stil(.dempet)
+            // Above the buttons, so that the button that was pressed stays where it was
+            // and a second click there removes nothing.
+            if sikker {
+                Rekke(avstand: .s) {
+                    Tekst("Slette \(valgt)?")
+                    Knapp("Slett for godt") { await slett() }.stil(.uthevet)
+                    Knapp("Avbryt") { sikker = false }
+                }
+            }
+            if !valgt.erTom {
+                Rekke(avstand: .s) {
+                    Knapp("Gi nytt navn") { await giNyttNavn() }
+                    Knapp("Slett") { sikker = true }
+                }
+            }
+            if !melding.erTom {
+                Tekst(melding).stil(.dempet)
+            }
         }.vedStørrelse { bredde, høyde in
             if !lastet {
                 lastet = true
