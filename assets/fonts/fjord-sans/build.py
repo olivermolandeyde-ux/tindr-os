@@ -277,7 +277,8 @@ FW = 600
 g("zero", 0x30, ring(240, C/2, 240, C/2 + OC, WF, HF), 0, 0, FW)
 sxx = 260
 flag = keep(stroke(sxx - 130, C - 210, sxx + WF/2, C, HF*1.05), y1=C, x1=sxx + WF)
-g("one", 0x31, U(rect(sxx, 0, sxx + WF, C), flag), 0, 0, FW)
+# A foot, so that the one fills its width like the other figures.
+g("one", 0x31, U(rect(sxx, 0, sxx + WF, C), flag, rect(sxx + WF/2 - 170, 0, sxx + WF/2 + 170, HF)), 0, 0, FW)
 r2x, r2y = 228, 200; c2 = 240; cy2 = C + OC - r2y
 arc2 = D(keep(ring(c2, cy2, r2x, r2y, WF, HF), y0=cy2), rect(-B, -B, c2, cy2 + 0.22*r2y))
 d2 = hw(WF, c2 + r2x - 110, cy2 - HF)
