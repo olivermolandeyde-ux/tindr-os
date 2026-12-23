@@ -982,7 +982,10 @@ fn a_file_is_never_written_over_with_another_ones_text() {
 
 #[test]
 fn a_long_sum_stays_on_one_line_and_in_the_window() {
-    let mut b = Bench::open(KALKULATOR, 361, 1);
+    let mut b = Bench::open(KALKULATOR, 440, 1);
+    // As high as the window is made: what the app is with nothing typed.
+    let high = b.app.natural_height();
+    b.app.resize(W, high, 1);
     for c in "999999999999+999999999999+999999".chars() {
         b.key(Key::Char(c));
     }
@@ -1052,7 +1055,14 @@ fn choosing_something_else_or_going_up_takes_the_question_with_it() {
     settle(&mut b);
     b.click("Opp");
     settle(&mut b);
-    assert!(!buttons(&b).contains(&"Slett".into()), "{:?}", buttons(&b));
+    // Nothing is chosen there, so there is nothing to ask about.
+    b.click("Slett");
+    settle(&mut b);
+    assert!(
+        !buttons(&b).contains(&"Slett for godt".into()),
+        "{:?}",
+        buttons(&b)
+    );
 }
 
 #[test]
@@ -1543,7 +1553,7 @@ fn a_short_answer_is_large_and_the_keys_are_of_three_kinds() {
     assert_eq!(b.nodes()[b.find(Kind::Text, "42")].look(), Look::Large);
     let look = |name: &str| b.nodes()[b.find(Kind::Button, name)].look();
     assert_eq!(look("7"), Look::Normal);
-    for op in ["/", "×", "-", "+"] {
+    for op in [":", "×", "–", "+"] {
         assert_eq!(look(op), Look::Tinted, "{op}");
     }
     assert_eq!(look("C"), Look::Muted);

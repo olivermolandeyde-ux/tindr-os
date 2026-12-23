@@ -3,7 +3,9 @@
 
 use crate::canvas::Picture;
 use crate::edit::{Edit, row_of, rows};
-use crate::layout::{BOX, Layout, SWITCH, cross, label_style, lines, style_of, width_of, write};
+use crate::layout::{
+    BOX, Layout, SWITCH, cross, fitted, label_style, lines, style_of, width_of, write,
+};
 use crate::tree::{Kind, Look, Node, Tree, prop};
 use alloc::format;
 use alloc::string::String;
@@ -138,7 +140,7 @@ impl Scene<'_> {
     /// its chosen line, which takes in the sign before the name.
     fn ground(&self, c: &mut Canvas<'_>, n: &Node, r: Rect) {
         let (p, k) = (self.p, self.k);
-        if n.kind == Kind::Scroll && self.holds_lines(n) {
+        if n.kind == Kind::Scroll {
             self.well(c, r, 12 * k);
         }
         if n.kind != Kind::Row {
@@ -157,12 +159,6 @@ impl Scene<'_> {
         }
     }
 
-    fn holds_lines(&self, n: &Node) -> bool {
-        n.children
-            .iter()
-            .any(|&c| self.layout.lines[c].is_some() || self.holds_lines(&self.tree.nodes[c]))
-    }
-
     fn own(&self, c: &mut Canvas<'_>, n: &Node, r: Rect) {
         let (p, k) = (self.p, self.k);
         let hovered = self.hover == Some(n.id);
@@ -171,17 +167,14 @@ impl Scene<'_> {
         match n.kind {
             Kind::Text => {
                 let look = n.look();
-                let (style, line) = style_of(look, k);
+                let room = r.w - 2 * crate::layout::step(n.number(prop::PADDING, 0), k);
+                let (style, line) = fitted(&n.text, look, room, k);
                 let ink = match look {
                     Look::Muted => p.text_muted,
                     _ => p.text,
                 };
-                let mut pad = crate::layout::step(n.number(prop::PADDING, 0), k);
+                let pad = crate::layout::step(n.number(prop::PADDING, 0), k);
                 let mut y = r.y + pad;
-                if look == Look::Tinted {
-                    c.fill_round_rect(r, 10 * k, p.signal, 90);
-                    (pad, y) = (pad + 8 * k, y + 4 * k);
-                }
                 for text in lines(&n.text, &style, r.w - 2 * pad) {
                     let row = Rect::new(r.x, y, r.w, line);
                     let at = (r.x + pad, baseline(row, &style));
@@ -204,8 +197,8 @@ impl Scene<'_> {
                     Look::Muted => {
                         // The lines of a list are told apart by their places.
                         if !line {
-                            c.fill_round_rect(r, round, p.text, 16);
-                            outline(c, p, r, round, 46, k);
+                            c.fill_round_rect(r, round, p.text, 26);
+                            outline(c, p, r, round, 72, k);
                         }
                         p.text
                     }
@@ -232,11 +225,13 @@ impl Scene<'_> {
                 // Text too wide for the button ends in dots.
                 let text = fit(&n.text, &style, r.w - if line { 24 * k } else { 16 * k });
                 let x = match line {
-                    true => r.x + 12 * k,
+                    true => r.x + 4 * k,
                     false => r.x + (r.w - width_of(&text, &style)) / 2,
                 };
                 write(c, &text, (x, baseline(r, &style)), &style, ink);
             }
+            // A warning is in the signal colour, so that it is not taken for the rest.
+            Kind::Icon if n.text == "varsel" => icon(c, &n.text, r, p.signal),
             Kind::Icon => icon(c, &n.text, r, p.text),
             Kind::Field => self.field(c, n, r, focused),
             Kind::TextArea => self.area(c, n, r, focused),
@@ -582,6 +577,11 @@ fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
             &[(6, 3), (6, 7)],
             &[(2, 11), (14, 11)],
             &[(10, 9), (10, 13)],
+        ],
+        "varsel" => &[
+            &[(8, 2), (15, 14), (1, 14), (8, 2)],
+            &[(8, 6), (8, 9)],
+            &[(8, 11), (8, 12)],
         ],
         "søk" => &[
             &[(4, 3), (9, 3), (11, 5), (11, 9), (9, 11), (4, 11)],

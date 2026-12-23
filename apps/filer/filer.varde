@@ -340,7 +340,7 @@ app Filer {
                     Knapp("Opp") { await opp() }.snarvei("\u{8}")
                 }
                 Tekst(hvor()).stil(.uthevet)
-            }
+            }.minHøyde(36)
             Rekke(avstand: .s) {
                 Tekstfelt(navn, hint: "Navn") { ny in navn = ny }
                 Knapp("Ny mappe") { await nyMappe() }
@@ -350,7 +350,9 @@ app Filer {
                 Rull {
                     Kolonne(avstand: .xs, justering: .strekk) {
                         if lastet && !ulest && poster.erTom {
-                            Tekst("Mappa er tom").stil(.dempet)
+                            Rekke(fordeling: .midt) {
+                                Tekst("Mappa er tom").stil(.dempet)
+                            }
                         }
                         for post in poster {
                             Rekke(avstand: .s, fordeling: .mellomrom) {
@@ -385,18 +387,28 @@ app Filer {
                     Knapp("Avbryt") { sikker = false }
                 }
             }
-            if !valgt.erTom {
-                Rekke(avstand: .s) {
+            // Always there, so that nothing moves when something is chosen.
+            Rekke(avstand: .s) {
+                if valgt.erTom {
+                    Knapp("Gi nytt navn") {}.stil(.dempet)
+                    Knapp("Slett") {}.stil(.dempet)
+                } else {
                     Knapp("Gi nytt navn") { await giNyttNavn() }
                     Knapp("Slett") { sikker = true }
                 }
             }
-            // What went well is said quietly, and what did not stands out.
-            if gikkBra(melding) {
-                Tekst(melding).stil(.dempet)
-            } else if !melding.erTom {
-                Tekst(melding).stil(.tonet)
-            }
+            // What went well is said quietly, and what did not has a warning sign. The
+            // line is there also when there is nothing to say.
+            Rekke(avstand: .s) {
+                if melding.erTom {
+                    Tekst(" ")
+                } else if gikkBra(melding) {
+                    Tekst(melding).stil(.dempet)
+                } else {
+                    Ikon("varsel").etikett("feil")
+                    Tekst(melding)
+                }
+            }.minHøyde(24)
         }.vedStart {
             await les()
             lastet = true

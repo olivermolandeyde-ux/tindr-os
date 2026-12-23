@@ -19,7 +19,7 @@ const FIELD_W: i32 = 240;
 /// A scrolling area is never lower than this, however little room there is.
 const SCROLL_MIN: i32 = 80;
 /// The side of an icon.
-pub(crate) const ICON: i32 = 18;
+pub(crate) const ICON: i32 = 20;
 
 pub(crate) fn step(n: i32, k: i32) -> i32 {
     STEPS[n.clamp(0, STEPS.len() as i32 - 1) as usize] * k
@@ -41,6 +41,18 @@ pub(crate) fn style_of(look: Look, k: i32) -> (Style, i32) {
         },
     };
     (style, line as i32)
+}
+
+/// The style `text` is drawn in: a large one is made smaller when the line would
+/// otherwise break, so that an answer keeps its place. The height of the line stays.
+pub(crate) fn fitted(text: &str, look: Look, room: i32, k: i32) -> (Style, i32) {
+    let (mut style, line) = style_of(look, k);
+    if look == Look::Large {
+        while style.size > ts::BODY * k as u32 && width_of(text, &style) > room {
+            style.size -= 1;
+        }
+    }
+    (style, line)
 }
 
 pub(crate) fn label_style(k: i32) -> Style {
@@ -198,15 +210,10 @@ impl<'a> Arrange<'a> {
                 (inner, heights.iter().sum::<i32>() + gaps)
             }
             Kind::Text => {
-                let (style, line) = style_of(n.look(), k);
+                let (style, line) = fitted(&n.text, n.look(), inner, k);
                 let lines = lines(&n.text, &style, inner);
                 let w = lines.iter().map(|l| width_of(l.trim_end(), &style)).max();
-                // A tinted text stands on a patch of its own, with air around it.
-                let (air_x, air_y) = match n.look() {
-                    Look::Tinted => (16 * k, 8 * k),
-                    _ => (0, 0),
-                };
-                (w.unwrap_or(0) + air_x, line * lines.len() as i32 + air_y)
+                (w.unwrap_or(0), line * lines.len() as i32)
             }
             Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),
             Kind::Icon => (ICON * k, ICON * k),

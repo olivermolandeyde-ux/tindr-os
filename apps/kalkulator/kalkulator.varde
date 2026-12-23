@@ -226,7 +226,7 @@ app Kalkulator {
         var ut = uttrykk
         if fra { ut = skriv(start) + ut }
         if ut.erTom { return " " }
-        return ut.splitt("*").sammen("×")
+        return ut.splitt("*").sammen("×").splitt("/").sammen(":").splitt("-").sammen("–")
     }
 
     /// What there is room for on one line: the end of a long sum, which is where it is
@@ -314,19 +314,11 @@ app Kalkulator {
             Rekke(fordeling: .slutt) {
                 // An answer is shown whole, smaller when it is long: its first digits
                 // matter the most. A sum being written shows its end.
+                // The host makes a long one smaller rather than breaking it.
                 if svar.erTom {
-                    let skrevet = endenAv(vist(), 20)
-                    if skrevet.antall <= 9 {
-                        Tekst(skrevet).stil(.stor)
-                    } else {
-                        Tekst(skrevet).stil(.uthevet)
-                    }
-                } else if svar.antall <= 9 {
-                    Tekst(svar).stil(.stor)
-                } else if svar.antall <= 20 {
-                    Tekst(svar).stil(.uthevet)
+                    Tekst(endenAv(vist(), 20)).stil(.stor)
                 } else {
-                    Tekst(svar)
+                    Tekst(svar).stil(.stor)
                 }
             }
             Rutenett(kolonner: 4, avstand: .s) {
@@ -337,7 +329,7 @@ app Kalkulator {
                 Knapp("7") { skrivInn("7") }.snarvei("7")
                 Knapp("8") { skrivInn("8") }.snarvei("8")
                 Knapp("9") { skrivInn("9") }.snarvei("9")
-                Knapp("/") { skrivInn("/") }.stil(.tonet).snarvei("/")
+                Knapp(":") { skrivInn("/") }.stil(.tonet).snarvei("/")
                 Knapp("4") { skrivInn("4") }.snarvei("4")
                 Knapp("5") { skrivInn("5") }.snarvei("5")
                 Knapp("6") { skrivInn("6") }.snarvei("6")
@@ -345,7 +337,7 @@ app Kalkulator {
                 Knapp("1") { skrivInn("1") }.snarvei("1")
                 Knapp("2") { skrivInn("2") }.snarvei("2")
                 Knapp("3") { skrivInn("3") }.snarvei("3")
-                Knapp("-") { skrivInn("-") }.stil(.tonet).snarvei("-")
+                Knapp("–") { skrivInn("-") }.stil(.tonet).snarvei("-")
                 Knapp("0") { skrivInn("0") }.snarvei("0")
                 Knapp(",") { skrivInn(",") }.snarvei(",")
                 Knapp("%") { skrivInn("%") }.snarvei("%")
