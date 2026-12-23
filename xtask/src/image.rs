@@ -151,9 +151,9 @@ fn make_esp_sized(arch: Arch, efi: &Path, out: &Path, sectors: u64) -> Result<()
     Ok(())
 }
 
-/// The EFI system partition inside the ISO image: 16 MiB of FAT16. El Torito
+/// The EFI system partition inside the ISO image: 30 MiB of FAT16. El Torito
 /// counts it in 512-byte sectors in a 16-bit field, so it must stay below 32 MiB.
-const ISO_ESP_SECTORS: u64 = 32_768;
+const ISO_ESP_SECTORS: u64 = 61_440;
 const ISO_SECTOR: usize = 2048;
 /// Where the boot catalog, the root directory and the boot image start.
 const ISO_CATALOG_LBA: u32 = 19;
