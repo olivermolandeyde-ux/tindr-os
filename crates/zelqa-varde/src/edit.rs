@@ -23,6 +23,8 @@ pub(crate) struct Edit {
     goal: Option<i32>,
     /// The last thing written was a letter: it goes back together with the next.
     typing: bool,
+    /// The text as the user last left it.
+    left: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,7 +113,14 @@ impl Edit {
     }
 
     /// Keeps the places inside a text the app may have changed.
+    /// A text the app has put there is another text: there is nothing to go back to
+    /// in it, and what was gone back from belongs to the one before.
     pub fn fit(&mut self, text: &str) {
+        if (!self.undo.is_empty() || !self.redo.is_empty()) && self.left != text {
+            self.undo.clear();
+            self.redo.clear();
+            self.typing = false;
+        }
         for at in [&mut self.caret, &mut self.anchor] {
             *at = (*at).min(text.len());
             while !text.is_char_boundary(*at) {
@@ -140,6 +149,7 @@ impl Edit {
         self.put(from + new.len(), false);
         self.typing = letter;
         self.redo.clear();
+        self.left.clone_from(text);
     }
 
     fn keep(&mut self, text: &str) {
@@ -181,6 +191,7 @@ impl Edit {
         } else {
             self.redo.push(now);
         }
+        self.left.clone_from(text);
         self.put(caret, false);
         self.fit(text);
         true
@@ -271,6 +282,18 @@ mod tests {
         assert_eq!(text, "bløær");
         edit.put(0, false);
         assert!(!edit.delete(&mut text, false));
+    }
+
+    #[test]
+    fn another_text_put_there_by_the_app_has_no_history() {
+        let mut text = String::from("en");
+        let mut edit = Edit::new(1);
+        edit.put(2, false);
+        edit.write(&mut text, "!");
+        let mut other = String::from("to");
+        edit.fit(&other);
+        assert!(!edit.undo(&mut other, false));
+        assert_eq!(other, "to");
     }
 
     #[test]

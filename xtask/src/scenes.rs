@@ -487,7 +487,7 @@ impl Files {
     ) -> Result<Calculator, String> {
         let package = include_bytes!("../../apps/filer/filer.tindrapp");
         let id = zelqa_desktop::AppId::Files;
-        Calculator::start(desktop, dock, id, package, (560, 580), machine)
+        Calculator::start(desktop, dock, id, package, (860, 560), machine)
     }
 
     fn click(&mut self, at: (i32, i32)) -> Result<(), String> {
@@ -597,7 +597,7 @@ pub fn files_desktop(w: i32, h: i32, until: &str) -> Result<FilesScene, String> 
     files.press("")?;
     files.write("<b")?;
     files.press("Gi nytt navn")?;
-    files.press("Opp")?;
+    files.press("‹")?;
     files.press("dok")?;
     files.press("Slett")?;
     files.press("Slett for godt")?;

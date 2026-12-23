@@ -117,6 +117,8 @@ pub struct App {
     grab: Option<Grab>,
     pointer: (i32, i32),
     pub(crate) focus: Option<i32>,
+    /// What each control was when it was last laid out, by its number.
+    was: Vec<(i32, Kind, String)>,
     by_keys: bool,
     caret: bool,
     pub(crate) edits: Vec<Edit>,
@@ -162,6 +164,7 @@ impl App {
             grab: None,
             pointer: (-1, -1),
             focus: None,
+            was: Vec::new(),
             by_keys: false,
             caret: true,
             edits: Vec::new(),
@@ -336,6 +339,20 @@ impl App {
             }
         }
         self.edits.retain(|e| tree.find(e.id).is_some());
+        // The numbers of an app's views are not always its own for good: when a row
+        // above goes away, a button can get the number of the one that had the
+        // keyboard. It is not the same button, and does not have it.
+        if let Some(id) = self.focus
+            && let Some((_, kind, text)) = self.was.iter().find(|w| w.0 == id)
+            && tree.find(id).is_some_and(|i| {
+                let n = &tree.nodes[i];
+                n.kind != *kind || (n.kind == Kind::Button && n.text != *text)
+            })
+        {
+            self.focus = None;
+        }
+        let takes = tree.nodes.iter().filter(|n| n.takes_focus());
+        self.was = takes.map(|n| (n.id, n.kind, n.text.clone())).collect();
         self.scrolled
             .retain(|s| s.0 == 0 || tree.find(s.0).is_some());
         let screen = Rect::new(0, 0, w, h);
@@ -490,9 +507,10 @@ impl App {
     /// The middle of the button with this text, for whoever drives the app from outside.
     pub fn button_centre(&self, text: &str) -> Option<(i32, i32)> {
         let nodes = &self.host.tree.nodes;
+        // The last one: a side bar that names the same folder comes first.
         let at = nodes
             .iter()
-            .position(|n| n.kind == Kind::Button && n.text == text)?;
+            .rposition(|n| n.kind == Kind::Button && n.text == text)?;
         let r = self.layout.rects.get(at)?;
         Some((r.x + r.w / 2, r.y + r.h / 2))
     }
@@ -505,10 +523,10 @@ impl App {
         Some((r.x + r.w / 2, r.y + r.h / 2))
     }
 
-    /// The middle of the first field of one line.
+    /// The middle of the last field of one line.
     pub fn field_centre(&self) -> Option<(i32, i32)> {
         let nodes = &self.host.tree.nodes;
-        let at = nodes.iter().position(|n| n.kind == Kind::Field)?;
+        let at = nodes.iter().rposition(|n| n.kind == Kind::Field)?;
         let r = self.layout.rects.get(at)?;
         Some((r.x + r.w / 2, r.y + r.h / 2))
     }

@@ -18,6 +18,8 @@ pub(crate) const BOX: i32 = 20;
 const FIELD_W: i32 = 240;
 /// A scrolling area is never lower than this, however little room there is.
 const SCROLL_MIN: i32 = 80;
+/// The height of a line of a list.
+pub(crate) const LINE_H: i32 = 28;
 /// The tallest a key of a grid is.
 pub(crate) const KEY_H: i32 = 72;
 /// The side of an icon.
@@ -213,9 +215,14 @@ impl<'a> Arrange<'a> {
             }
             Kind::Text => {
                 let (style, line) = fitted(&n.text, n.look(), inner, k);
-                let lines = lines(&n.text, &style, inner);
-                let w = lines.iter().map(|l| width_of(l.trim_end(), &style)).max();
-                (w.unwrap_or(0), line * lines.len() as i32)
+                if self.is_column_cell(i) {
+                    let wide = n.number(prop::MAX_WIDTH, 0).saturating_mul(k);
+                    (wide.min(inner), line)
+                } else {
+                    let lines = lines(&n.text, &style, inner);
+                    let w = lines.iter().map(|l| width_of(l.trim_end(), &style)).max();
+                    (w.unwrap_or(0), line * lines.len() as i32)
+                }
             }
             Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),
             Kind::Icon => (ICON * k, ICON * k),
@@ -308,6 +315,10 @@ impl<'a> Arrange<'a> {
                     row.items[at].1 = room - others;
                     row.width = room;
                 }
+                // The lines of a list stand closer than other buttons.
+                if self.is_line(row.items[at].0) {
+                    row.height = LINE_H * self.k;
+                }
             }
         }
         // With more room the ones that fill can be another height.
@@ -346,13 +357,23 @@ impl<'a> Arrange<'a> {
         n.kind == Kind::Button && matches!(n.look(), Look::Muted | Look::Strong)
     }
 
-    /// The button that is the line of a list: the first in its row, icons aside.
+    /// A text given a width in a row is a cell of a column: it takes that width,
+    /// whatever it says, so that the columns stand under each other.
+    fn is_column_cell(&self, i: usize) -> bool {
+        let n = self.node(i);
+        n.kind == Kind::Text && n.has(prop::MAX_WIDTH)
+    }
+
+    /// The item that takes the room of a list line: the first that is no sign and no
+    /// cell, when it is the button of the line, or the heading over a column of names.
     fn line_of(&self, row: &Line) -> Option<usize> {
         let at = row
             .items
             .iter()
-            .position(|i| self.node(i.0).kind != Kind::Icon)?;
-        self.is_line(row.items[at].0).then_some(at)
+            .position(|i| self.node(i.0).kind != Kind::Icon && !self.is_column_cell(i.0))?;
+        let heading = self.node(row.items[at].0).kind == Kind::Text
+            && row.items[at + 1..].iter().any(|i| self.is_column_cell(i.0));
+        (heading || self.is_line(row.items[at].0)).then_some(at)
     }
 
     fn cell_width(&self, n: &Node, room: i32) -> i32 {
@@ -443,11 +464,15 @@ impl<'a> Arrange<'a> {
                         _ => {}
                     }
                     let spread = n.number(prop::SPREAD, 0) == 3;
-                    if spread && let Some(at) = self.line_of(&row) {
+                    if spread
+                        && let Some(at) = self.line_of(&row)
+                        && self.is_line(row.items[at].0)
+                    {
                         self.out.lines[row.items[at].0] = Some(inner.x);
                     }
                     for (child, w, _) in row.items {
                         let h = match align {
+                            _ if spread && self.is_line(child) => LINE_H * k,
                             3 => height,
                             _ if grown && self.grows(child) => height,
                             _ => self.measure(child, w).1,

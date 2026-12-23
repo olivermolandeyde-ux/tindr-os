@@ -150,12 +150,19 @@ impl Bench {
     }
 
     /// The node of `kind` with this text.
+    /// The field the user names things in: the last one.
+    fn last_field(&self) -> usize {
+        let fields = self.nodes().iter().rposition(|n| n.kind == Kind::Field);
+        fields.expect("a field")
+    }
+
     fn find(&self, kind: Kind, text: &str) -> usize {
         let all = self.nodes().iter();
         let mut hits = all
             .enumerate()
             .filter(|(_, n)| n.kind == kind && n.text == text);
-        let hit = hits.next();
+        // The last one: a side bar that names the same folder comes first.
+        let hit = hits.next_back();
         hit.unwrap_or_else(|| panic!("no {kind:?} {text:?} in {:?}", self.texts()))
             .0
     }
@@ -262,7 +269,7 @@ fn a_click_reaches_the_app_and_it_draws_again() {
 #[test]
 fn writing_in_a_field_goes_to_the_app() {
     let mut b = Bench::open(BRETT, 900, 1);
-    let field = b.centre(b.first(Kind::Field));
+    let field = b.centre(b.last_field());
     b.click_at(field);
     assert!(b.app.is_writing());
     b.write("Åse Ørn");
@@ -401,7 +408,7 @@ fn the_bar_beside_a_list_can_be_dragged() {
 #[test]
 fn files_are_really_written_read_and_removed() {
     let mut b = Bench::open(LAGER, 400, 1);
-    let at = b.centre(b.first(Kind::Field));
+    let at = b.centre(b.last_field());
     b.click_at(at);
     b.write("blåbær i skogen");
     b.click("Lagre");
@@ -477,7 +484,7 @@ fn pictures() {
     };
     for (name, look) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         let mut b = Bench::open(BRETT, 900, 2);
-        let at = b.centre(b.first(Kind::Field));
+        let at = b.centre(b.last_field());
         b.click_at(at);
         b.write("Åse");
         let p = look.palette();
@@ -511,7 +518,7 @@ fn pictures() {
         settle(&mut b);
         b.click("notat.txt");
         settle(&mut b);
-        let (w, h) = (1080u32, 960u32);
+        let (w, h) = (1720u32, 1120u32);
         b.app.resize(w as i32, h as i32, 2);
         let mut px = vec![0u32; (w * h) as usize];
         let mut c = Canvas::new(&mut px, w, h).expect("a canvas");
@@ -695,7 +702,8 @@ fn filer() -> Bench {
         m.write("/home/aa.txt", b"x").unwrap();
     }
     let mut app = App::load(FILER, "/home", Box::new(machine.clone())).expect("loads");
-    app.resize(560, 580, 1);
+    // The size its window has.
+    app.resize(860, 560, 1);
     app.start();
     let mut b = Bench {
         app,
@@ -754,7 +762,7 @@ fn the_file_manager_shows_what_is_really_there() {
 fn folders_and_files_are_made_renamed_and_entered() {
     let mut b = filer();
     settle(&mut b);
-    let field = b.centre(b.first(Kind::Field));
+    let field = b.centre(b.last_field());
     b.click_at(field);
     b.write("dok");
     b.click("Ny mappe");
@@ -771,9 +779,9 @@ fn folders_and_files_are_made_renamed_and_entered() {
     settle(&mut b);
     b.click("dok");
     settle(&mut b);
-    b.shows("Hjem/dok");
+    b.shows("Hjem › dok");
     b.shows("Mappa er tom");
-    let field = b.centre(b.first(Kind::Field));
+    let field = b.centre(b.last_field());
     b.click_at(field);
     b.ctrl('a');
     b.write("a.txt");
@@ -796,7 +804,7 @@ fn folders_and_files_are_made_renamed_and_entered() {
         Some(&b"hei"[..])
     );
     // A name with a slash in it goes nowhere.
-    let field = b.centre(b.first(Kind::Field));
+    let field = b.centre(b.last_field());
     b.click_at(field);
     b.ctrl('a');
     b.write("../x");
@@ -804,7 +812,7 @@ fn folders_and_files_are_made_renamed_and_entered() {
     settle(&mut b);
     b.shows("Skriv et navn først");
     assert!(!b.machine.0.borrow().files.keys().any(|k| k.contains("..")));
-    b.click("Opp");
+    b.click("‹");
     settle(&mut b);
     b.shows("Hjem");
 }
@@ -836,7 +844,7 @@ fn a_new_file_never_takes_the_place_of_one_that_appeared_meanwhile() {
         .clone()
         .write("/home/rapport.txt", b"viktig")
         .unwrap();
-    let field = b.centre(b.first(Kind::Field));
+    let field = b.centre(b.last_field());
     b.click_at(field);
     b.write("rapport.txt");
     b.click("Ny fil");
@@ -901,7 +909,7 @@ fn the_name_field_is_empty_in_a_folder_just_entered() {
     settle(&mut b);
     b.click("bilder");
     settle(&mut b);
-    b.shows("Hjem/bilder");
+    b.shows("Hjem › bilder");
     assert_eq!(b.field_text(), "");
     b.click("Ny mappe");
     settle(&mut b);
@@ -926,12 +934,14 @@ fn a_long_list_leaves_the_right_column_clear_and_a_file_keeps_room() {
             .unwrap();
     }
     // The listing is read again when something is made.
-    let field = b.centre(b.first(Kind::Field));
+    let field = b.centre(b.last_field());
     b.click_at(field);
     b.write("ny");
     b.click("Ny mappe");
     settle(&mut b);
-    let scroll = b.first(Kind::Scroll);
+    // The list: the side bar scrolls too, and stands before it.
+    let scroll = b.nodes().iter().rposition(|n| n.kind == Kind::Scroll);
+    let scroll = scroll.expect("a list");
     let area = b.app.layout.rects[scroll];
     assert!(b.app.layout.reach.iter().any(|a| a.0 == scroll && a.1 > 0));
     let bar = area.x + area.w - crate::paint::BAR_W;
@@ -949,7 +959,8 @@ fn a_long_list_leaves_the_right_column_clear_and_a_file_keeps_room() {
     b.click("fil00.txt");
     settle(&mut b);
     let text = b.app.layout.rects[b.first(Kind::TextArea)];
-    let list = b.app.layout.rects[b.first(Kind::Scroll)];
+    let list = b.nodes().iter().rposition(|n| n.kind == Kind::Scroll);
+    let list = b.app.layout.rects[list.expect("a list")];
     // Side by side, both as high as there is room.
     assert!(
         list.w <= 240 && text.x >= list.x + list.w,
@@ -966,7 +977,7 @@ fn a_file_is_never_written_over_with_another_ones_text() {
         .clone()
         .write("/home/stor.bin", &vec![b'a'; 20_000])
         .unwrap();
-    let field = b.centre(b.first(Kind::Field));
+    let field = b.centre(b.last_field());
     b.click_at(field);
     b.write("ny");
     b.click("Ny mappe");
@@ -1049,14 +1060,14 @@ fn choosing_something_else_or_going_up_takes_the_question_with_it() {
     settle(&mut b);
     b.click("bilder");
     settle(&mut b);
-    let field = b.centre(b.first(Kind::Field));
+    let field = b.centre(b.last_field());
     b.click_at(field);
     b.write("inni");
     b.click("Ny mappe");
     settle(&mut b);
     b.click("inni");
     settle(&mut b);
-    b.click("Opp");
+    b.click("‹");
     settle(&mut b);
     // Nothing is chosen there, so there is nothing to ask about.
     b.click("Slett");
@@ -1076,7 +1087,7 @@ fn a_long_name_ends_in_dots_and_keeps_its_line() {
         .clone()
         .write(&format!("/home/{name}"), b"x")
         .unwrap();
-    let field = b.centre(b.first(Kind::Field));
+    let field = b.centre(b.last_field());
     b.click_at(field);
     b.write("ny");
     b.click("Ny mappe");
@@ -1185,7 +1196,7 @@ fn what_cannot_be_done_is_said_in_words() {
     b.shows("Mappa er ikke tom");
     b.click("aa.txt");
     settle(&mut b);
-    let field = b.centre(b.first(Kind::Field));
+    let field = b.centre(b.last_field());
     b.click_at(field);
     b.ctrl('a');
     b.write(&"å".repeat(24));
@@ -1246,13 +1257,13 @@ fn rubbing_out_in_the_name_field_does_not_go_up() {
     b.click("bilder");
     b.click("bilder");
     settle(&mut b);
-    let field = b.centre(b.first(Kind::Field));
+    let field = b.centre(b.last_field());
     b.click_at(field);
     b.write("ab");
     b.key(Key::Backspace);
     settle(&mut b);
-    b.shows("Hjem/bilder");
-    assert_eq!(b.nodes()[b.first(Kind::Field)].text, "a");
+    b.shows("Hjem › bilder");
+    assert_eq!(b.nodes()[b.last_field()].text, "a");
 }
 
 #[test]
@@ -1265,7 +1276,7 @@ fn tab_brings_what_it_goes_to_into_view() {
     b.click("bilder");
     b.click("bilder");
     settle(&mut b);
-    b.click("Opp");
+    b.click("‹");
     settle(&mut b);
     for press in 0..25 {
         b.key(Key::Tab);
@@ -1294,21 +1305,21 @@ fn a_letter_typed_into_a_field_is_no_shortcut() {
     let mut b = Bench::open(BRETT, 900, 1);
     b.key(Key::Char('k'));
     b.shows("Trykket 1 ganger");
-    let field = b.centre(b.first(Kind::Field));
+    let field = b.centre(b.last_field());
     b.click_at(field);
     b.key(Key::Char('k'));
-    assert_eq!(b.nodes()[b.first(Kind::Field)].text, "k");
+    assert_eq!(b.nodes()[b.last_field()].text, "k");
     b.shows("Trykket 1 ganger");
 }
 
 #[test]
 fn a_key_the_field_leaves_alone_is_still_no_shortcut_while_writing() {
     let mut b = Bench::open(LAGER, 400, 1);
-    let at = b.centre(b.first(Kind::Field));
+    let at = b.centre(b.last_field());
     b.click_at(at);
     b.write("ord");
     b.key(Key::Escape);
-    assert_eq!(b.nodes()[b.first(Kind::Field)].text, "ord");
+    assert_eq!(b.nodes()[b.last_field()].text, "ord");
 }
 
 /// Answers until the app has nothing more to wait for.
@@ -1363,7 +1374,7 @@ fn a_file_is_not_renamed_under_a_save() {
     settle(&mut b);
     b.click("aa.txt");
     settle(&mut b);
-    let field = b.centre(b.first(Kind::Field));
+    let field = b.centre(b.last_field());
     b.click_at(field);
     b.write("b");
     let area = b.centre(b.first(Kind::TextArea));
@@ -1404,7 +1415,7 @@ fn a_file_is_never_saved_larger_than_it_can_be_opened() {
     b.click("bilder");
     b.click("bilder");
     settle(&mut b);
-    b.click("Opp");
+    b.click("‹");
     settle(&mut b);
     b.click("aa.txt");
     settle(&mut b);
@@ -1502,7 +1513,7 @@ fn text_over_the_limit_is_not_called_saved_by_the_save_before_it() {
     b.click("bilder");
     b.click("bilder");
     settle(&mut b);
-    b.click("Opp");
+    b.click("‹");
     settle(&mut b);
     b.click("aa.txt");
     settle(&mut b);
@@ -1522,7 +1533,9 @@ fn a_folder_and_a_file_have_their_own_signs_and_the_name_fills_the_line() {
         .filter(|&i| b.nodes()[i].kind == Kind::Icon)
         .collect();
     let names: Vec<&str> = icons.iter().map(|&i| b.nodes()[i].text.as_str()).collect();
-    assert_eq!(names, ["mappe", "fil", "fil"]);
+    // The side bar has the home folder and the folders in it; then the list.
+    assert_eq!(names, ["hjem", "mappe", "mappe", "fil", "fil"]);
+    let icons = icons[2..].to_vec();
     // Each sign stands before its name, and the name has the rest of the line.
     let name = b.app.layout.rects[b.find(Kind::Button, "aa.txt")];
     let sign = b.app.layout.rects[icons[1]];

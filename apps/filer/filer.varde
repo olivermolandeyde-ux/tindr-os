@@ -42,6 +42,25 @@ fn gikkBra(melding: String) -> Bool {
     return melding.starterMed("Slettet ") || melding.inneholder(" heter nå ")
 }
 
+fn størrelseI(post: Oppføring) -> String {
+    if post.erMappe { return "–" }
+    return størrelseSomTekst(post.størrelse)
+}
+
+/// What kind of thing it is, as far as its name says.
+fn typeAv(post: Oppføring) -> String {
+    if post.erMappe { return "Mappe" }
+    let navn = post.navn.små()
+    let deler = navn.splitt(".")
+    if deler.antall < 2 { return "Fil" }
+    let slutt = deler[deler.antall - 1]
+    if slutt == "txt" { return "Tekst" }
+    if slutt == "md" { return "Markdown" }
+    if slutt == "varde" { return "Varde-kode" }
+    if slutt == "png" || slutt == "jpg" { return "Bilde" }
+    return "Fil"
+}
+
 /// The disk keeps names of up to this many bytes.
 const NAVN_STØRST = 47
 
@@ -79,6 +98,13 @@ app Filer {
     /// What is still to be written. One at a time, in the order it was typed.
     @tilstand var kø: [Venter] = []
     @tilstand var skriver = false
+    /// The folders in the home folder, for the side bar.
+    @tilstand var steder: [String] = []
+    /// Folders left behind and gone back from, as "a/b"; the home folder is "".
+    @tilstand var bak: [String] = []
+    @tilstand var fram: [String] = []
+    /// What the names in the list have to hold to be shown.
+    @tilstand var søk = ""
 
     fn mappe() -> Dir {
         return mappeI(sti)
@@ -94,12 +120,32 @@ app Filer {
 
     fn hvor() -> String {
         if sti.erTom { return "Hjem" }
-        return "Hjem/" + sti.sammen("/")
+        return "Hjem › " + sti.sammen(" › ")
+    }
+
+    fn tittel() -> String {
+        if sti.erTom { return "Hjem" }
+        return sti[sti.antall - 1]
+    }
+
+    fn treff() -> [Oppføring] {
+        if søk.erTom { return poster }
+        var ut: [Oppføring] = []
+        for post in poster {
+            if post.navn.små().inneholder(søk.små()) { ut.leggTil(post) }
+        }
+        return ut
+    }
+
+    fn antallSomTekst() -> String {
+        let antall = treff().antall
+        if antall == 1 { return "1 element" }
+        return "\(antall) elementer"
     }
 
     /// The list keeps to the side while a file is shown.
     fn listebredde() -> Int {
-        if viser { return 230 }
+        if viser { return 220 }
         return 2000
     }
 
@@ -122,21 +168,60 @@ app Filer {
             ulest = true
             melding = "Kan ikke lese mappa"
         }
+        do {
+            let hjemme = try await hjem.mappe().liste()
+            var mapper: [String] = []
+            let sortert = hjemme.sortertMed { a, b in kommerFør(a, b) }
+            for post in sortert {
+                if post.erMappe { mapper.leggTil(post.navn) }
+            }
+            steder = mapper
+        } catch {
+            steder = []
+        }
+    }
+
+    /// Shows the folder `til`, given as "a/b".
+    async fn vis_mappe(til: String) {
+        if til.erTom {
+            sti = []
+        } else {
+            sti = til.splitt("/")
+        }
+        glem()
+        søk = ""
+        melding = ""
+        await les()
+    }
+
+    /// Goes somewhere new: what was gone back from is forgotten.
+    async fn gå(til: String) {
+        if til == sti.sammen("/") { return }
+        bak.leggTil(sti.sammen("/"))
+        fram = []
+        await vis_mappe(til)
     }
 
     async fn inn(mappenavn: String) {
-        sti.leggTil(mappenavn)
-        glem()
-        melding = ""
-        await les()
+        var til = sti
+        til.leggTil(mappenavn)
+        await gå(til.sammen("/"))
     }
 
-    async fn opp() {
-        if sti.erTom { return }
-        let _ = sti.fjernSiste()
-        glem()
-        melding = ""
-        await les()
+    async fn tilbake() {
+        if bak.erTom { return }
+        fram.leggTil(sti.sammen("/"))
+        let til = bak[bak.antall - 1]
+        let _ = bak.fjernSiste()
+        await vis_mappe(til)
+    }
+
+    async fn frem() {
+        if fram.erTom { return }
+        bak.leggTil(sti.sammen("/"))
+        let til = fram[fram.antall - 1]
+        let _ = fram.fjernSiste()
+        await vis_mappe(til)
     }
 
     async fn velg(post: Oppføring) {
@@ -334,48 +419,95 @@ app Filer {
     }
 
     vis {
-        Kolonne(avstand: .m, justering: .strekk) {
-            Rekke(avstand: .s) {
-                if !sti.erTom {
-                    Knapp("Opp") { await opp() }.snarvei("\u{8}")
-                }
-                Tekst(hvor()).stil(.uthevet)
-            }.minHøyde(36)
-            Rekke(avstand: .s) {
-                Tekstfelt(navn, hint: "Navn") { ny in navn = ny }
-                Knapp("Ny mappe") { await nyMappe() }
-                Knapp("Ny fil") { await nyFil() }
-            }
-            Rekke(avstand: .s, justering: .strekk) {
+        Kolonne(avstand: .s, justering: .strekk) {
+            Rekke(avstand: .m, justering: .strekk) {
                 Rull {
-                    Kolonne(avstand: .xs, justering: .strekk) {
-                        if lastet && !ulest && poster.erTom {
-                            Rekke(fordeling: .midt) {
-                                Tekst("Mappa er tom").stil(.dempet)
+                    Kolonne(avstand: .ingen, justering: .strekk) {
+                        Tekst("Steder").stil(.dempet)
+                        Rekke(avstand: .s, fordeling: .mellomrom) {
+                            Ikon("hjem")
+                            if sti.erTom {
+                                Knapp("Hjem") { await gå("") }.stil(.uthevet)
+                            } else {
+                                Knapp("Hjem") { await gå("") }.stil(.dempet)
                             }
                         }
-                        for post in poster {
+                        for sted in steder {
                             Rekke(avstand: .s, fordeling: .mellomrom) {
-                                if post.erMappe {
-                                    Ikon("mappe").etikett("mappe")
+                                Ikon("mappe")
+                                if !sti.erTom && sti[0] == sted {
+                                    Knapp(sted) { await gå(sted) }.stil(.uthevet)
                                 } else {
-                                    Ikon("fil")
-                                }
-                                if post.navn == valgt {
-                                    Knapp(post.navn) { await velg(post) }.stil(.uthevet)
-                                } else {
-                                    Knapp(post.navn) { await velg(post) }.stil(.dempet)
-                                }
-                                // Beside a file there is room for the names only.
-                                if !post.erMappe && !viser {
-                                    Tekst(størrelseSomTekst(post.størrelse)).stil(.dempet)
+                                    Knapp(sted) { await gå(sted) }.stil(.dempet)
                                 }
                             }
                         }
                     }.utfylling(.s)
-                }.maksBredde(listebredde())
-                if viser {
-                    Tekstområde(innhold, hint: "Tom fil") { ny in await lagre(ny) }
+                }.maksBredde(170)
+                Kolonne(avstand: .s, justering: .strekk) {
+                    Rekke(avstand: .s) {
+                        if bak.erTom {
+                            Knapp("‹") {}.stil(.dempet)
+                        } else {
+                            Knapp("‹") { await tilbake() }.snarvei("\u{8}")
+                        }
+                        if fram.erTom {
+                            Knapp("›") {}.stil(.dempet)
+                        } else {
+                            Knapp("›") { await frem() }
+                        }
+                        Tekst(tittel()).stil(.uthevet)
+                        Tekstfelt(søk, hint: "Søk") { ny in søk = ny }
+                    }.minHøyde(36)
+                    if !viser {
+                        Rekke(avstand: .s, fordeling: .mellomrom) {
+                            Tekst(" ").maksBredde(20)
+                            Tekst("Navn").stil(.dempet)
+                            Tekst("Størrelse").stil(.dempet).maksBredde(90)
+                            Tekst("Type").stil(.dempet).maksBredde(110)
+                        }.utfylling(.s)
+                    }
+                    Rekke(avstand: .s, justering: .strekk) {
+                        Rull {
+                            Kolonne(avstand: .ingen, justering: .strekk) {
+                                if lastet && !ulest && poster.erTom {
+                                    Rekke(fordeling: .midt) {
+                                        Tekst("Mappa er tom").stil(.dempet)
+                                    }
+                                } else if !poster.erTom && treff().erTom {
+                                    Rekke(fordeling: .midt) {
+                                        Tekst("Ingen treff").stil(.dempet)
+                                    }
+                                }
+                                for post in treff() {
+                                    Rekke(avstand: .s, fordeling: .mellomrom) {
+                                        if post.erMappe {
+                                            Ikon("mappe").etikett("mappe")
+                                        } else {
+                                            Ikon("fil")
+                                        }
+                                        if post.navn == valgt {
+                                            Knapp(post.navn) { await velg(post) }.stil(.uthevet)
+                                        } else {
+                                            Knapp(post.navn) { await velg(post) }.stil(.dempet)
+                                        }
+                                        // Beside a file there is room for the names only.
+                                        if !viser {
+                                            Tekst(størrelseI(post)).stil(.dempet).maksBredde(90)
+                                            Tekst(typeAv(post)).stil(.dempet).maksBredde(110)
+                                        }
+                                    }
+                                }
+                            }.utfylling(.s)
+                        }.maksBredde(listebredde())
+                        if viser {
+                            Tekstområde(innhold, hint: "Tom fil") { ny in await lagre(ny) }
+                        }
+                    }
+                    Rekke(fordeling: .mellomrom) {
+                        Tekst(hvor()).stil(.dempet)
+                        Tekst(antallSomTekst()).stil(.dempet)
+                    }
                 }
             }
             // Above the buttons, so that the button that was pressed stays where it was
@@ -389,6 +521,9 @@ app Filer {
             }
             // Always there, so that nothing moves when something is chosen.
             Rekke(avstand: .s) {
+                Tekstfelt(navn, hint: "Navn") { ny in navn = ny }
+                Knapp("Ny mappe") { await nyMappe() }
+                Knapp("Ny fil") { await nyFil() }
                 if valgt.erTom {
                     Knapp("Gi nytt navn") {}.stil(.dempet)
                     Knapp("Slett") {}.stil(.dempet)

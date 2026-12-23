@@ -26,7 +26,7 @@ const APPS: [(&[u8], i32, i32); 2] = [
         320,
         0,
     ),
-    (include_bytes!("../../apps/filer/filer.tindrapp"), 560, 580),
+    (include_bytes!("../../apps/filer/filer.tindrapp"), 860, 560),
 ];
 /// Where the picture is mapped, clear of the program and its heap.
 const PICTURE_VA: u64 = 0x40_0000_0000 + 0x1800_0000;

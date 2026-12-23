@@ -143,6 +143,13 @@ impl Scene<'_> {
         if n.kind == Kind::Scroll {
             self.well(c, r, 12 * k);
         }
+        // Every other line of a table is a shade darker, to follow it across.
+        if n.kind == Kind::Column {
+            let tables = n.children.iter().filter(|&&c| self.is_table_line(c));
+            for &row in tables.skip(1).step_by(2) {
+                c.fill_round_rect(self.layout.rects[row], 6 * k, p.text, 12);
+            }
+        }
         if n.kind != Kind::Row {
             return;
         }
@@ -157,6 +164,16 @@ impl Scene<'_> {
                 c.fill_round_rect(mark, 10 * k, p.signal, 110);
             }
         }
+    }
+
+    /// A line of a list that has cells beside its name.
+    fn is_table_line(&self, i: usize) -> bool {
+        let n = &self.tree.nodes[i];
+        let cell = |&c: &usize| {
+            let n = &self.tree.nodes[c];
+            n.kind == Kind::Text && n.has(prop::MAX_WIDTH)
+        };
+        n.children.iter().any(|&c| self.layout.lines[c].is_some()) && n.children.iter().any(cell)
     }
 
     fn own(&self, c: &mut Canvas<'_>, n: &Node, r: Rect) {
@@ -222,6 +239,8 @@ impl Scene<'_> {
                     let sign = matches!(n.text.as_str(), "÷" | "×" | "−" | "+" | "=" | "⌫");
                     let size = if sign { ts::TITLE + 18 } else { ts::TITLE + 8 };
                     style.size = size * k as u32;
+                } else if matches!(n.text.as_str(), "‹" | "›") {
+                    style.size = (ts::TITLE + 10) * k as u32;
                 } else if n.text.chars().count() == 1 && !line {
                     style.size = ts::TITLE * k as u32;
                 }
