@@ -4083,6 +4083,26 @@ fn the_pointer_takes_the_chosen_arrow_and_size() {
 }
 
 #[test]
+fn a_doubled_desktop_has_a_doubled_pointer() {
+    use zelqa_window::setting as s;
+    let drawn = |d: &Desktop| {
+        let mut px = vec![0u32; 96 * 96];
+        let mut c = Canvas::new(&mut px, 96, 96).unwrap();
+        draw_pointer_as(&mut c, 2, 2, d.pointer_look());
+        (0..96 * 96).filter(|&i| px[i] != 0).map(|i| i / 96).max()
+    };
+    let mut d = Desktop::new();
+    d.set_viewport(1920, 1080);
+    assert!(d.set_app_setting(s::SCALE, 1));
+    let plain = drawn(&d).unwrap();
+    assert!(d.set_app_setting(s::SCALE, 2));
+    let doubled = drawn(&d).unwrap();
+    assert!(doubled > plain + plain / 2, "{plain} {doubled}");
+    let r = pointer_rect(1920, 1080, 2, 2);
+    assert!(doubled < (r.y + r.h) as usize);
+}
+
+#[test]
 fn only_the_settings_app_changes_settings() {
     use zelqa_window::setting as s;
     let mut d = Desktop::new();

@@ -19,6 +19,13 @@ fn grupper() -> [[String]] {
     ]
 }
 
+/// Doubling is offered only where the desktop has room to be twice as large.
+fn størrelser(bredde: Int, høyde: Int) -> [(Int, String)] {
+    var ut: [(Int, String)] = [(0, "Automatisk"), (1, "100 %")]
+    if bredde >= 1600 && høyde >= 1000 { ut.leggTil((2, "200 %")) }
+    return ut
+}
+
 fn tegnFor(side: String) -> String {
     if side == "Utseende" { return "innstillinger" }
     if side == "Bakgrunn" { return "bilde" }
@@ -294,7 +301,7 @@ app ZelqaInnstillinger {
                         }.utfylling(.m).stil(.dempet)
                         Tekst("Størrelse på alt").stil(.dempet)
                         Rekke(avstand: .xs) {
-                            for (nummer, navn) in [(0, "Automatisk"), (1, "100 %"), (2, "200 %")] {
+                            for (nummer, navn) in størrelser(tall("bredde"), tall("høyde")) {
                                 if tall("skala") == nummer {
                                     Knapp(navn) { sett("skala", "\(nummer)") }.stil(.uthevet)
                                 } else {

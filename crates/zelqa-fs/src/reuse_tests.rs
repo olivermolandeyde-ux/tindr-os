@@ -184,3 +184,26 @@ fn folders_cannot_take_what_is_kept_for_removing() {
             .unwrap_or_else(|e| panic!("remove {i} of {made}: {e:?}"));
     }
 }
+
+#[test]
+fn a_full_device_can_still_be_cleared_into_the_bin() {
+    let mut fs = small(200);
+    fs.create_dir("/home").unwrap();
+    fs.create_dir("/home/kurv").unwrap();
+    fs.create_dir("/home/dok").unwrap();
+    fs.write_file("/home/dok/a.txt", b"innhold").unwrap();
+    // Filled to the last block an ordinary write may take.
+    let mut n = 0;
+    for chunk in [4000, 1] {
+        while fs
+            .write_file(&format!("/home/fyll{n}"), &vec![7u8; chunk])
+            .is_ok()
+        {
+            n += 1;
+        }
+    }
+    assert_eq!(fs.write_file("/home/en", b"x"), Err(Error::NoSpace));
+    fs.move_to("/home/dok/a.txt", "/home/kurv/a.txt").unwrap();
+    assert_eq!(fs.read_file("/home/kurv/a.txt").unwrap(), b"innhold");
+    fs.remove("/home/kurv/a.txt").unwrap();
+}

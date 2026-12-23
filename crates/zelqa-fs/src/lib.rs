@@ -655,6 +655,35 @@ mod tests {
         assert_eq!(fs.read_file("/home/b.txt").unwrap(), b"innhold");
     }
     #[test]
+    fn a_power_cut_in_a_move_leaves_the_file_in_one_place() {
+        use alloc::vec::Vec;
+        let mut cut = 0usize;
+        for at in 1..=20u64 {
+            let mut disk = Disk::new(2048);
+            {
+                let mut fs = FileSystem::format(&mut disk).unwrap();
+                fs.create_dir("/a").unwrap();
+                fs.create_dir("/b").unwrap();
+                fs.write_file("/a/fil", b"flytt").unwrap();
+            }
+            disk.writes = 0;
+            disk.fail_at = Some(at);
+            {
+                let mut fs = FileSystem::mount(&mut disk).unwrap();
+                cut += usize::from(fs.move_to("/a/fil", "/b/fil").is_err());
+            }
+            disk.fail_at = None;
+            let mut fs = FileSystem::mount(&mut disk).unwrap();
+            let found: Vec<_> = ["/a/fil", "/b/fil"]
+                .iter()
+                .filter_map(|p| fs.read_file(p).ok())
+                .collect();
+            assert_eq!(found, [b"flytt".to_vec()], "cut at write {at}");
+        }
+        assert!(cut > 0, "the power was never cut in the move");
+    }
+
+    #[test]
     fn quick_selftest_passes() {
         selftest_quick().unwrap();
     }

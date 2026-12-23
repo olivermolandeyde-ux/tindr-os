@@ -282,7 +282,8 @@ app Filer {
         viserKurv = true
     }
 
-    /// Moves the chosen thing into the bin, under a name nothing there has.
+    /// Moves the chosen thing into the bin, under a name nothing there has. False when it
+    /// is there but where it came from could not be noted.
     async fn kast(filnavn: String) throws -> Bool {
         let kurv = try await kurven()
         var finnes: [String] = []
@@ -295,16 +296,43 @@ app Filer {
             der = "\(nummer) \(filnavn)"
             nummer += 1
         }
-        if der.bytes.antall > NAVN_STØRST { return false }
+        // The list remembers the name it had, so the one in the bin may be another.
+        if der.bytes.antall > NAVN_STØRST {
+            nummer = 1
+            der = "kastet \(nummer)"
+            while har(finnes, der) {
+                nummer += 1
+                der = "kastet \(nummer)"
+            }
+        }
         try await mappe().flytt(filnavn, til: kurv, somNavn: der)
         var hele = sti
         hele.leggTil(filnavn)
-        var linjer: [String] = ["\(der)\t\(hele.sammen("/"))"]
-        for linje in await fraListe() {
-            if linje[0] != der { linjer.leggTil(linje.sammen("\t")) }
+        // It is in the bin now, whatever becomes of the list.
+        do {
+            var linjer: [String] = ["\(der)\t\(hele.sammen("/"))"]
+            var finnesLista = false
+            if har(finnes, KURVLISTE) {
+                finnesLista = true
+                // A list that cannot be read is not written over.
+                let gammel = try await kurv.åpne(KURVLISTE)
+                let tekst = try await gammel.lesAlt()
+                for linje in tekst.splitt("\n") {
+                    let deler = linje.splitt("\t")
+                    if deler.antall == 2 && deler[0] != der { linjer.leggTil(linje) }
+                }
+            }
+            // Making the file anew would empty it before the new list is in it.
+            if finnesLista {
+                let fil = try await kurv.åpne(KURVLISTE)
+                try await fil.erstatt(linjer.sammen("\n"))
+            } else {
+                let fil = try await kurv.opprett(KURVLISTE)
+                try await fil.erstatt(linjer.sammen("\n"))
+            }
+        } catch {
+            return false
         }
-        let fil = try await kurv.opprett(KURVLISTE)
-        try await fil.erstatt(linjer.sammen("\n"))
         return true
     }
 
@@ -734,13 +762,13 @@ app Filer {
                     return
                 }
             }
-            if !(try await kast(valgt)) {
-                sikker = false
-                melding = "Navnet er for langt for papirkurven"
-                return
-            }
+            let husket = try await kast(valgt)
             await lesKurv()
-            melding = "Slettet \(valgt)"
+            if husket {
+                melding = "Slettet \(valgt)"
+            } else {
+                melding = "Slettet \(valgt). Stedet ble ikke husket"
+            }
             glem()
             await les()
         } catch .ikkeTillatt {

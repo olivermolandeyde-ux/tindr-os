@@ -26,7 +26,11 @@ const CMDLINE_PATH: &str = "\\zelqa\\cmdline.txt";
 const MODES: &[(u32, u32)] = &[(1280, 800), (1024, 768), (800, 600)];
 /// The largest screen the desktop is run at. Arm virtual machines on a Mac have large
 /// ones, where the largest mode up to this is taken.
+#[cfg(target_arch = "aarch64")]
 const LARGEST: (u32, u32) = (2880, 1864);
+/// A PC's firmware starts in the screen's own size, which is kept up to this one, 4K.
+#[cfg(target_arch = "x86_64")]
+const NATIVE: (u32, u32) = (3840, 2400);
 const PAGE: u64 = 4096;
 
 /// Where loader messages go: the serial port (and the screen for errors).
@@ -156,7 +160,7 @@ fn load(fw: Firmware, image: Handle, out: &mut Out, start: u64) -> Result<Never,
             let chosen = gop
                 .framebuffer()
                 .map(|fb| (fb.width, fb.height))
-                .filter(|&current| zelqa_efi::keeps_current(current, MODES[0], LARGEST))
+                .filter(|&current| zelqa_efi::keeps_current(current, MODES[0], NATIVE))
                 .or_else(|| gop.set_preferred(MODES));
             match gop.framebuffer() {
                 Some(fb) if fb.format <= 2 => {

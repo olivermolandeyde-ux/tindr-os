@@ -35,6 +35,8 @@ struct Disk {
     full: bool,
     /// Folders cannot be listed.
     unreadable: bool,
+    /// Writes to this one path fail.
+    refused: String,
     /// Every file written to, in order.
     writes: Vec<String>,
 }
@@ -73,7 +75,7 @@ impl System for Machine {
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Status> {
         let folder = &path[..path.rfind('/').unwrap_or(0)];
         let mut disk = self.0.borrow_mut();
-        if disk.full {
+        if disk.full || disk.refused == path {
             return Err(Status::Io);
         }
         if !disk.folders.iter().any(|f| f == folder) {
@@ -2962,10 +2964,83 @@ fn the_screen_page_shows_the_resolution_and_sets_the_size() {
     b.click("Skjerm");
     settle(&mut b);
     b.shows("1280 × 800");
+    // Doubling a screen this small would do nothing, so it is not offered.
+    assert!(!buttons(&b).contains(&"200 %".into()));
+    for (name, value) in [("bredde", "1920"), ("høyde", "1080")] {
+        b.machine.clone().set_setting(name, value);
+    }
+    b.machine.0.borrow_mut().asked.clear();
+    b.app.refresh();
     b.click("200 %");
     settle(&mut b);
     assert_eq!(asked(&b), [("skala".into(), "2".into())]);
     assert!(switches(&b).is_empty());
+}
+
+/// Puts `name` of the home folder in the bin.
+fn throw_away(b: &mut Bench, name: &str) {
+    b.click(name);
+    settle(b);
+    b.click("Slett");
+    b.click("Til papirkurven");
+    settle(b);
+}
+
+#[test]
+fn a_thing_whose_folder_is_gone_is_put_back_at_home() {
+    let mut b = filer();
+    settle(&mut b);
+    throw_away(&mut b, "notat.txt");
+    b.machine
+        .clone()
+        .write(
+            "/home/.papirkurv/.liste",
+            b"notat.txt\tvekk/borte/notat.txt",
+        )
+        .unwrap();
+    b.click("Papirkurv");
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    b.click("Legg tilbake");
+    settle(&mut b);
+    assert_eq!(kept(&b, "/home/notat.txt"), "blåbær\n");
+}
+
+#[test]
+fn a_name_too_long_for_a_second_copy_is_still_thrown_away() {
+    let mut b = filer();
+    settle(&mut b);
+    let name = "abcdefghijklmnopqrstuvwxyz-abcdefghijklmno.txt";
+    for text in ["en", "to"] {
+        let path = format!("/home/{name}");
+        b.machine.clone().write(&path, text.as_bytes()).unwrap();
+        b.click("Hjem");
+        settle(&mut b);
+        throw_away(&mut b, name);
+    }
+    assert_eq!(kept(&b, "/home/.papirkurv/kastet 1"), "to");
+    // It goes back under the name it had.
+    b.click("Papirkurv");
+    settle(&mut b);
+    b.click("kastet 1");
+    settle(&mut b);
+    b.click("Legg tilbake");
+    settle(&mut b);
+    assert_eq!(kept(&b, &format!("/home/{name}")), "to");
+}
+
+#[test]
+fn a_thing_is_deleted_also_when_its_place_cannot_be_noted() {
+    let mut b = filer();
+    settle(&mut b);
+    throw_away(&mut b, "notat.txt");
+    let list = kept(&b, "/home/.papirkurv/.liste");
+    b.machine.0.borrow_mut().refused = "/home/.papirkurv/.liste".into();
+    throw_away(&mut b, "aa.txt");
+    b.shows("Slettet aa.txt. Stedet ble ikke husket");
+    // The list that was there is as it was.
+    assert_eq!(kept(&b, "/home/.papirkurv/.liste"), list);
 }
 
 #[test]

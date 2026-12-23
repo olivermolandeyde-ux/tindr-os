@@ -2323,3 +2323,10 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
 - Målt med `test=usage` i QEMU (TCG): 77 MB (x86-64) og 73 MB (ARM64) i bruk på hele
   maskinen med tomt skrivebord, under løftet om 150 MB. Oppstartstid er ikke målt (krever
   maskinvareakselerasjon).
+
+## 2026-12-23: vurdering av papirkurv, skjerm, tall og hover (b04ba5d)
+
+Fersk underagent: papirkurv og move_to 4, skjerm 4, tall 4, hover og vindusknapper 6, utseende 5.
+Rettet etterpå: sletting på full disk, liste som ikke tømmes før den skrives, ærlig melding når
+stedet ikke huskes, lange navn, pekerens størrelse, «200 %» på små skjermer, 4K-grensen og
+skjevt «1»-tall. Nye prøver for hver. Ikke vurdert på nytt ennå.

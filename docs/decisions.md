@@ -2511,3 +2511,12 @@ loader read the kernel from the ISO 9660 file system, a new reader in the loader
 count of 1, which the UEFI reference firmware reads as the rest of the disc, with the boot
 image placed last. We take (3) and test it with `iso-boot` under QEMU's edk2. VMware Fusion
 and VirtualBox are not tested by us; if one refuses the disc, (2) is the next step.
+
+## Retting etter vurderingen av papirkurv og skjerm (2026-12-23)
+
+- `move_to` kan bruke reserven, slik `remove` kan, så en full disk kan ryddes via papirkurven.
+- «200 %» tilbys bare fra 1600 × 1000. Prøven `the_screen_page_shows_the_resolution_and_sets_the_size`
+  klikket den før på 1280 × 800, der den ikke gjorde noe; den sjekker nå at valget mangler der,
+  og setter størrelsen på 1920 × 1080.
+- En PC beholder fastvarens oppløsning opp til 3840 × 2400 (før 2880 × 1864). Ikke bevist med 4K:
+  QEMU-fastvaren starter i 1280 × 800 selv når skjermen er satt til 3840 × 2160.

@@ -721,7 +721,9 @@ impl<D: BlockDevice> FileSystem<D> {
         if self.resolve(new_path).is_ok() {
             return Err(Error::BadFormat);
         }
-        self.make_room((old_parts.len() + new_parts.len()) * 8, RESERVE)?;
+        // A move adds nothing, and it is how things are thrown away: it may use the reserve,
+        // as `remove` does, so that a full disk can still be cleared.
+        self.make_room((old_parts.len() + new_parts.len()) * 2, 0)?;
         let old_parent = old_parent.to_vec();
         let without = self.modify_dir_chain(self.sb.root, &old_parent, |fs, dir_id| {
             fs.set_in_dir(dir_id, old_name, None)

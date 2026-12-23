@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Redraws 2, 4, 6 and 9 of Fjord Sans in its three weights: run figures.py <font folder>.
+"""Redraws 2, 4, 6 and 9 of Fjord Sans in its three weights and centres the 1: run figures.py <font folder>.
 
 Needs fontTools and skia-pathops. The strokes are centre lines with a width that is the
 upright one where they run up and down and the flat one where they run sideways.
@@ -10,6 +10,7 @@ import sys
 from pathops import Path, PathOp, op
 from fontTools.pens.boundsPen import BoundsPen
 from fontTools.pens.t2CharStringPen import T2CharStringPen
+from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
 
 CAP, OVER = 700, 12
@@ -156,3 +157,25 @@ for weight, (wf, hf) in WEIGHTS.items():
             getattr(boxed, verb)(*points)
         font["hmtx"][name] = (width, round(x0 + dx))
     font.save(file)
+
+# The one has a foot and a flag to the left of its stem: it is moved so that the whole of
+# it stands in the middle of its width, as the other figures do.
+for weight in WEIGHTS:
+    file = f"{folder}/FjordSans-{weight}.otf"
+    font = TTFont(file)
+    glyphs = font.getGlyphSet()
+    name = font.getBestCmap()[ord("1")]
+    width = glyphs[name].width
+    boxed = BoundsPen(glyphs)
+    glyphs[name].draw(boxed)
+    x0, _, x1, _ = boxed.bounds
+    dx = round((width - (x1 - x0)) / 2 - x0)
+    if dx:
+        top = font["CFF "].cff.topDictIndex[0]
+        old = top.CharStrings[name]
+        pen = T2CharStringPen(width, glyphs)
+        glyphs[name].draw(TransformPen(pen, (1, 0, 0, 1, dx, 0)))
+        top.CharStrings[name] = pen.getCharString(private=old.private,
+                                                  globalSubrs=old.globalSubrs)
+        font["hmtx"][name] = (width, round(x0 + dx))
+        font.save(file)
