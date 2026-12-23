@@ -23,4 +23,7 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
   tegneflaten (`Lerret`) og filer. 22 tester med apper bygget av Varde-kompilatoren.
 - Varde-økta har svart: de lager det vi mangler (flerlinjefelt og mapper først). Designkritikken
   deres ga 4 av 6, med ti punkter. Punkt 1–3 tas neste.
+- Designkritikken: punkt 1–3 og 6–8 er gjort (vinduene er lettere å lese, «på» er honninggull,
+  roligere skygge, større vindusknapper). Punkt 5, 9 og 10 gjenstår.
+- Ny ARM-ISO: `zelqa-arm-23des-varde.iso` (før kritikk-rettelsene 6–8).
 
