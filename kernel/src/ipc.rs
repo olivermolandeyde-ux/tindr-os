@@ -5897,6 +5897,11 @@ fn sys_recv(
         if world.gates[gate].recv_waiter.is_some() {
             return Outcome::Done(ERR_BUSY);
         }
+        // Asked to stop after this call was entered, on another CPU: waiting now would
+        // be waiting for ever. The next call ends the Task.
+        if world.tasks[task as usize].stop_requested {
+            return Outcome::Done(ERR_AGAIN);
+        }
         retain(world, ObjectKind::Gate, gate as u32);
         world.gates[gate].recv_waiter = Some(weave);
         world.waiting[weave as usize] = Some(Wait::Recv {

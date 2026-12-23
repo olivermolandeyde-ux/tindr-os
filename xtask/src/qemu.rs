@@ -393,6 +393,7 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<
     see("desktop-app-clicked")?;
     click(close)?;
     see("desktop-app-closed")?;
+    wait_exits(serial, 1)?;
     click(dock)?;
     see("desktop-app-reopened")?;
     // Forced to quit: the display hears of the end as it would of a crash.
@@ -408,12 +409,32 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<
         .join(","),
     )?;
     see("desktop-app-ended")?;
+    wait_exits(serial, 2)?;
     let log = std::fs::read(serial).map_err(|e| e.to_string())?;
     if !String::from_utf8_lossy(&log).contains("display: an app ended") {
         return Err("the display did not hear that the app ended".into());
     }
     click(dock)?;
     see("desktop-app-revived")
+}
+
+/// Waits until `n` processes of Varde apps have ended. The kernel says so when a
+/// process is gone, not when somebody has asked for it.
+fn wait_exits(serial: &Path, n: usize) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let log = std::fs::read(serial).map_err(|e| e.to_string())?;
+        let ended = String::from_utf8_lossy(&log)
+            .matches("(varde.elf) status 0")
+            .count();
+        if ended >= n {
+            return Ok(());
+        }
+        if Instant::now() > deadline {
+            return Err(format!("{ended} app processes have ended, not {n}"));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// `app-files`: uses the file manager on the machine's file system: makes a folder and a
@@ -474,18 +495,7 @@ fn drive_files(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Resul
             }
             Act::Stopped => {
                 stops += 1;
-                let deadline = Instant::now() + Duration::from_secs(10);
-                loop {
-                    let log = std::fs::read(serial).map_err(|e| e.to_string())?;
-                    let log = String::from_utf8_lossy(&log);
-                    if log.matches("display: app stopped").count() >= stops {
-                        break;
-                    }
-                    if Instant::now() > deadline {
-                        return Err("the app's process was not stopped".into());
-                    }
-                    std::thread::sleep(Duration::from_millis(200));
-                }
+                wait_exits(serial, stops)?;
                 opening = true;
             }
             Act::See(name) => {

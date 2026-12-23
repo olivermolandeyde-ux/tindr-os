@@ -261,9 +261,7 @@ impl Apps {
                 }
                 AppEvent::Close(app) => {
                     if let Some((_, c)) = self.find(app) {
-                        if app_stop(c.task) == 0 {
-                            say("display: app stopped\n");
-                        }
+                        let _ = app_stop(c.task);
                     }
                     self.forget(app);
                 }

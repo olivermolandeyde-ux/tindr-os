@@ -2261,3 +2261,10 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
   tvinger en app til å avslutte, og `app-window` prøver det i QEMU.
 - Prøven fant en ekte feil i kjernen: `app_stop` stoppet ikke en app som ventet, så
   hver lukket app ble liggende som prosess. Rettet.
+
+## 2026-12-23 Varde-appene, vurdering femten og seksten
+- baec947: sikkerhet/datasikkerhet 5, tester 5. Utseendet (med stor tekst, ikoner og tonet
+  knapp): 4. Rettet: taster uten form i lys modus, det tunge valget i fillista, lista uten
+  ramme, feilmeldinger som så ut som vanlige.
+- Fra femten: et smalt kappløp der appen kunne bli stående å vente etter at den var bedt
+  om å stoppe, og en lukketest som bare viste at det var bedt om. Begge rettet.

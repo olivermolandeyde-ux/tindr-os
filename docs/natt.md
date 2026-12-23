@@ -61,3 +61,5 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - Hele QEMU-suiten etter kjernerettingen: x86 117 av 117, ARM 120 av 120.
 - Varde fikk stor tekst, en tredje knappevariant og ikoner. Kalkulatoren har nå stort svar
   og egne farger på regnetegnene, og Filer har mappe- og filikoner.
+- Vurdering femten: sikkerhet 5, tester 5. Begge godkjent.
+- Vurdering seksten (utseende alene): 4. De tre viktigste funnene er rettet; ny vurdering kjører.
