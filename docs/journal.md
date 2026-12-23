@@ -2191,3 +2191,16 @@ klokka 12:00 var påfunnet (fjernet senere); (8) utdaterte kommentarer.
 - Fjerde vurdering, av `629e5d0`: 4, 4, 4, 4, 4. Rettet, se D152. Full suite på `629e5d0`,
   x86-64: én feil (`call`, rettet) og ellers grønt.
 - Olivers nye bakgrunner (2000×1250, 16:10) er lagt inn med `assets/wallpaper/build.py`.
+
+## 2026-12-23 natt — Vurdering fem til sju
+
+- `07cf8d0`: A 5, B 4, C 4, D 4, E 4. Funnene rettet i `122afcd`.
+- `b904a61` (runde seks): B 4, C 4, D 4, E 4. Rettet senere i natt: markøren under dokken,
+  taster til minimerte vinduer, fliser utenfor skjermen (D157), fokus i Nett, tekst i kanten.
+  Ikke rettet: «Animasjoner» gjør ingenting, hull i noen tester.
+- Runde sju (Varde-appene): vert og kalkulator **2**, utseende **4**, tester **3**.
+  Alvorligst: app-prosessen var ikke innesperret og kunne stoppe skjermtjenesten og Hearth;
+  en app kunne melde seg selv avsluttet; `1.5+1` ga 16. Alt i punkt 1–6 er rettet med prøver
+  (`spawn_confined`, egen kanal for slutt, kalkulatoren, klikk og gjenåpning i `app-window`,
+  vertens grenser). Punkt 7 (utseende: tittellinje mot innhold, små tastetegn, gammel
+  kalkulator i vertsbildene) står. Ikke vurdert på nytt ennå.
