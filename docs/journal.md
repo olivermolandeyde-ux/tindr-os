@@ -2268,3 +2268,10 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
   ramme, feilmeldinger som så ut som vanlige.
 - Fra femten: et smalt kappløp der appen kunne bli stående å vente etter at den var bedt
   om å stoppe, og en lukketest som bare viste at det var bedt om. Begge rettet.
+
+## 2026-12-23 Olivers ønsker om utseendet
+- Oliver: knappene skulle miste effektene, og kalkulatoren ligne oppsettet i et bilde han
+  sendte (runde taster, store tegn), uten å være en kopi. Gjort i 62d455c.
+- Oliver: filbehandleren skal ligge nærmere macOS sin i oppbygning, uten å kopiere den.
+  Påbegynt.
+- Vurdering sytten (utseende, før disse endringene): 4.
