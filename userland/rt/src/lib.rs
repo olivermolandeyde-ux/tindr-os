@@ -345,6 +345,32 @@ pub fn usage() -> Option<Usage> {
     })
 }
 
+/// Rings `rung` with a message of one byte when something comes to `from`, unless something
+/// waits in `rung` already.
+pub fn bell(from: u64, rung: u64) -> u64 {
+    syscall(73, from, rung, 0, 0)
+}
+
+/// [`send`], or `ERR_AGAIN` at once when the Gate is full.
+pub fn try_send(gate: u64, data: &[u8]) -> u64 {
+    syscall(74, gate, data.as_ptr() as u64, data.len() as u64, 0)
+}
+
+/// Lets the child Task `task` send to `gate`.
+pub fn invite(task: u64, gate: u64) -> u64 {
+    syscall(75, task, gate, 0, 0)
+}
+
+/// The Gate the parent invited this Task to; `ERR_NOT_FOUND` until it has.
+pub fn host() -> u64 {
+    syscall(76, 0, 0, 0, 0)
+}
+
+/// Takes away the mapping [`mem_map`] made at `va`.
+pub fn mem_unmap(va: u64) -> u64 {
+    syscall(77, va, 0, 0, 0)
+}
+
 /// How many messages wait in `gate`.
 pub fn pending(gate: u64) -> u64 {
     match syscall(71, gate, 0, 0, 0) {

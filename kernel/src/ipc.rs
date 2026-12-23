@@ -30,18 +30,18 @@ use zelqa_sched::{
     OP_COPY_B, OP_DENIED, OP_DROP_A, OP_DROP_B, OP_DROP_C, OP_ELF, OP_FP, OP_GUARD, OP_KEEP_BUSY,
     OP_KEEP_DENY, OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_MLIFE_A, OP_MLIFE_B,
     OP_PING, OP_PONG, OP_WAKE, OP_XFER_A, OP_XFER_B, SYS_ALARM, SYS_APP_LIST, SYS_APP_START,
-    SYS_APP_STOP, SYS_APP_UNINSTALL, SYS_CALL, SYS_CLOCK, SYS_CLOSE, SYS_CMDLINE, SYS_DEV_CONFIG,
-    SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN, SYS_DISPLAY_GRANT, SYS_DISPLAY_MAP,
-    SYS_DMA_ALLOC, SYS_FILE_PICK, SYS_FILE_READ, SYS_FILE_REVOKE, SYS_FILE_WRITE, SYS_FS_CLOSE,
-    SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH, SYS_FS_REMOVE,
-    SYS_FS_RENAME, SYS_FS_SEEK, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE,
-    SYS_HEAP_GROW, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_NET_INFO,
-    SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX, SYS_PENDING, SYS_PIPE_CLOSE, SYS_PIPE_CREATE,
-    SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER,
-    SYS_REPLY, SYS_SEND, SYS_SOCK_BIND, SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN,
-    SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN, SYS_SPAWN_CMD, SYS_SYSTEM_SET,
-    SYS_TIME, SYS_TTY_READ, SYS_USAGE, TASK_EVENT_BYTES, TaskEvent, USAGE_BUSY_NS, USAGE_CPUS,
-    USAGE_MEMORY, USAGE_MEMORY_TOTAL,
+    SYS_APP_STOP, SYS_APP_UNINSTALL, SYS_BELL, SYS_CALL, SYS_CLOCK, SYS_CLOSE, SYS_CMDLINE,
+    SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN, SYS_DISPLAY_GRANT,
+    SYS_DISPLAY_MAP, SYS_DMA_ALLOC, SYS_FILE_PICK, SYS_FILE_READ, SYS_FILE_REVOKE, SYS_FILE_WRITE,
+    SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH,
+    SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_SEEK, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH,
+    SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_HOST, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_INVITE,
+    SYS_MEM_CREATE, SYS_MEM_MAP, SYS_MEM_UNMAP, SYS_NET_INFO, SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX,
+    SYS_PENDING, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_RANDOM,
+    SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SOCK_BIND, SYS_SOCK_CLOSE,
+    SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN,
+    SYS_SPAWN_CMD, SYS_SYSTEM_SET, SYS_TIME, SYS_TRY_SEND, SYS_TTY_READ, SYS_USAGE,
+    TASK_EVENT_BYTES, TaskEvent, USAGE_BUSY_NS, USAGE_CPUS, USAGE_MEMORY, USAGE_MEMORY_TOTAL,
 };
 
 const MAX_TASKS: usize = 32;
@@ -126,6 +126,8 @@ struct KGate {
     inbox_of: Option<u32>,
     /// That Task has ended. Nobody will ever read what is sent here.
     closed: bool,
+    /// The Gate of the same Task that is rung when a message comes here.
+    bell: Option<u32>,
 }
 
 struct KMem {
@@ -170,6 +172,8 @@ struct Task {
     cmdline_len: u16,
     /// The Task that spawned this one, while that Task lives.
     parent: Option<u32>,
+    /// The Gate the parent invited this Task to send to, until it asks for it.
+    host: Option<u32>,
     /// Pages of the framebuffer mapped here, as (address, page count).
     display_map: Option<(u64, u64)>,
     /// Shared-memory mappings made by `SYS_MEM_MAP`.
@@ -597,6 +601,7 @@ impl World {
             cmdline: [0; CMD_MAX],
             cmdline_len: 0,
             parent: None,
+            host: None,
             display_map: None,
             shm: Vec::new(),
             frames: Vec::new(),
@@ -612,6 +617,7 @@ impl World {
             caller: None,
             inbox_of: None,
             closed: false,
+            bell: None,
         };
         const MEM: KMem = KMem {
             live: false,
@@ -851,6 +857,7 @@ fn create_task(world: &mut World) -> Result<u32, &'static str> {
         cmdline: [0; CMD_MAX],
         cmdline_len: 0,
         parent: None,
+        host: None,
         display_map: None,
         shm: Vec::new(),
         frames: Vec::new(),
@@ -986,6 +993,7 @@ fn alloc_gate(world: &mut World) -> Result<u32, &'static str> {
         caller: None,
         inbox_of: None,
         closed: false,
+        bell: None,
     };
     Ok(id as u32)
 }
@@ -1077,7 +1085,13 @@ fn release(world: &mut World, kind: ObjectKind, id: u32) {
                 g.recv_waiter = None;
                 g.send_waiter = None;
                 g.charged = false;
+                g.bell = None;
                 set_alarm(world, id, None);
+                for other in &mut world.gates {
+                    if other.bell == Some(id) {
+                        other.bell = None;
+                    }
+                }
                 if charged
                     && let Some(task) = world.tasks.get_mut(owner as usize).filter(|t| t.live)
                 {
@@ -1825,7 +1839,85 @@ fn call_msg(byte: u8) -> Message<Xfer> {
     }
 }
 
+/// One Weave waits for many Gates by the bell, and a child gets the Gate it was invited to:
+/// to send, once, and only from its parent.
+fn prove_host() -> Result<(), &'static str> {
+    let mut w = IPC.lock();
+    let parent = create_task(&mut w)?;
+    let child = create_task(&mut w)?;
+    let stranger = create_task(&mut w)?;
+    w.tasks[child as usize].parent = Some(parent);
+    let waits = sys_gate_create(&mut w, parent);
+    let hears = sys_gate_create(&mut w, parent);
+    let result = (|| {
+        if sys_host(&mut w, child) != ERR_NOT_FOUND {
+            return Err("a Task had a host before it was invited");
+        }
+        if sys_bell(&mut w, parent, hears, hears) != ERR_BUSY
+            || sys_bell(&mut w, parent, hears, waits) != 0
+        {
+            return Err("the bell is wrong");
+        }
+        if sys_invite(&mut w, parent, u64::from(stranger), hears) != ERR_DENIED
+            || sys_invite(&mut w, parent, u64::from(child), hears) != 0
+        {
+            return Err("the wrong Task was invited");
+        }
+        let given = sys_host(&mut w, child);
+        if sys_host(&mut w, child) != ERR_NOT_FOUND
+            || gate_index(&w, child, given, RECV) != Err(ERR_DENIED)
+            || sys_bell(&mut w, child, given, given) != ERR_DENIED
+        {
+            return Err("an invited Task got more than the right to send");
+        }
+        let gate = gate_index(&w, child, given, SEND).map_err(|_| "no host")?;
+        let rung = gate_index(&w, parent, waits, RECV).map_err(|_| "no gate")?;
+        w.gates[rung].recv_waiter = Some(7);
+        let hello = Message {
+            bytes: [9; MSG_BYTES],
+            len: 3,
+            extra: None,
+            call: false,
+        };
+        w.gates[gate].inner.send(hello).map_err(|_| "full")?;
+        if ring_bell(&mut w, gate) != Some(7) || w.gates[rung].inner.len() != 1 {
+            return Err("the bell did not wake who waited");
+        }
+        if ring_bell(&mut w, gate).is_some() || w.gates[rung].inner.len() != 1 {
+            return Err("the bell rang twice");
+        }
+        // The child fills the Gate and ends: its end is still told.
+        for _ in 0..3 {
+            w.gates[gate].inner.send(hello).map_err(|_| "full")?;
+        }
+        w.tasks[child as usize].supervisor = Some(gate as u32);
+        retain(&mut w, ObjectKind::Gate, gate as u32);
+        Ok(gate)
+    })();
+    drop(w);
+    on_task_end(child, EVENT_EXIT, 0, 5, 0, 0);
+    let result = result.and_then(|gate| {
+        let mut w = IPC.lock();
+        let mut last = None;
+        while let Ok(m) = w.gates[gate].inner.recv() {
+            last = Some(m.len as usize);
+        }
+        (last == Some(TASK_EVENT_BYTES))
+            .then_some(())
+            .ok_or("a full Gate hid the end of a Task")
+    });
+    on_task_end(parent, EVENT_EXIT, 0, 0, 0, 0);
+    on_task_end(stranger, EVENT_EXIT, 0, 0, 0, 0);
+    reap_ended();
+    let w = IPC.lock();
+    if w.gates.iter().any(|g| g.live) {
+        return Err("a Gate outlived the Tasks that had it");
+    }
+    result
+}
+
 pub fn prove_failures() -> Result<(), &'static str> {
+    prove_host()?;
     let gate = {
         let mut w = IPC.lock();
         let id = alloc_gate(&mut w)?;
@@ -2781,6 +2873,7 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
     let mut pipe_wakes: [Option<u32>; zelqa_sched::MAX_WEAVES] = [None; zelqa_sched::MAX_WEAVES];
     let mut npipe = 0usize;
     let mut inbox_wakes = [None; MAX_GATES];
+    let mut bell_wake = None;
     let name = {
         let mut w = IPC.lock();
         let Some(t) = w.tasks.get(task as usize) else {
@@ -2846,6 +2939,9 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
             w.score.app_files_released += files_closed;
         }
         let supervisor = w.tasks[task as usize].supervisor.take();
+        if let Some(gate) = w.tasks[task as usize].host.take() {
+            release(&mut w, ObjectKind::Gate, gate);
+        }
         let phase = w.score.phase;
         let is_hearth = name == "system/hearth.elf";
         match phase {
@@ -2963,7 +3059,7 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
                 pc,
             };
             let bytes = event.to_bytes();
-            if let Some(gate) = w.gates.get_mut(gid as usize).filter(|g| g.live) {
+            if w.gates[gid as usize].live {
                 let mut msg = Message {
                     bytes: [0u8; MSG_BYTES],
                     len: TASK_EVENT_BYTES as u8,
@@ -2971,11 +3067,20 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
                     call: false,
                 };
                 msg.bytes[..TASK_EVENT_BYTES].copy_from_slice(&bytes);
-                if gate.inner.send(msg).is_err() {
+                // A Task that filled the Gate before it ended must not hide its end: what
+                // it said last gives way.
+                if w.gates[gid as usize].inner.is_full() {
                     gate_full = Some(gid);
-                } else if let Some(wid) = gate.recv_waiter.take() {
-                    wake_id = Some(wid);
+                    if let Ok(Message {
+                        extra: Some(extra), ..
+                    }) = w.gates[gid as usize].inner.recv()
+                    {
+                        release(&mut w, extra.kind, extra.id);
+                    }
                 }
+                let _ = w.gates[gid as usize].inner.send(msg);
+                wake_id = w.gates[gid as usize].recv_waiter.take();
+                bell_wake = ring_bell(&mut w, gid as usize);
             }
             release(&mut w, ObjectKind::Gate, gid);
         }
@@ -2998,7 +3103,7 @@ pub fn on_task_end(task: u32, kind: u32, reason: u32, status: u32, addr: u64, pc
     if let Some(gid) = gate_full {
         crate::kprintln!("supervisor: gate {gid} full");
     }
-    if let Some(wid) = wake_id {
+    for wid in wake_id.into_iter().chain(bell_wake) {
         crate::weave::wake(wid);
     }
     for id in pipe_wakes.into_iter().chain(inbox_wakes).flatten() {
@@ -3927,6 +4032,19 @@ fn dispatch(
         SYS_FILE_WRITE => sys_file_write(world, task, a0, a1, a2, a3),
         SYS_GATE_CREATE => sys_gate_create(world, task),
         SYS_SEND => return sys_send(world, weave, task, a0, a1, a2, a3, wakes, nw),
+        SYS_TRY_SEND => {
+            let full = gate_index(world, task, a0, SEND)
+                .is_ok_and(|gate| world.gates[gate].inner.is_full());
+            if full {
+                ERR_AGAIN
+            } else {
+                return sys_send(world, weave, task, a0, a1, a2, a3, wakes, nw);
+            }
+        }
+        SYS_BELL => sys_bell(world, task, a0, a1),
+        SYS_INVITE => sys_invite(world, task, a0, a1),
+        SYS_HOST => sys_host(world, task),
+        SYS_MEM_UNMAP => sys_mem_unmap(world, task, a0),
         SYS_RECV => return sys_recv(world, weave, task, a0, a1, a2, a3, wakes, nw),
         SYS_CALL => return sys_call(world, weave, task, a0, a1, a2, wakes, nw),
         SYS_REPLY => return sys_reply(world, weave, task, a0, a1, a2, wakes, nw),
@@ -4363,6 +4481,19 @@ fn sys_mem_map(world: &mut World, task: u32, handle: u64, va: u64) -> u64 {
     0
 }
 
+/// Takes away the shared mapping that starts at `va`.
+fn sys_mem_unmap(world: &mut World, task: u32, va: u64) -> u64 {
+    let maps = &mut world.tasks[task as usize].shm;
+    let Some(at) = maps.iter().position(|m| m.va == va) else {
+        return ERR_NOT_FOUND;
+    };
+    let map = maps.swap_remove(at);
+    // As in `unmap_shared`: no translation may point at a page that is freed.
+    paging::unmap_user_range(world.tasks[task as usize].space, map.va, map.pages);
+    release(world, ObjectKind::Memory, map.mem);
+    0
+}
+
 /// Removes every shared mapping of an ending Task, then drops the references
 /// the mappings held. The order matters: a page may only be freed once no
 /// translation points at it.
@@ -4544,6 +4675,81 @@ fn set_alarm(world: &mut World, gate: u32, at: Option<u64>) -> bool {
 }
 
 /// `SYS_ALARM`: one message of a single zero byte to `handle` after `delay` nanoseconds; 0 calls it off.
+/// Tells the Gate that `gate`'s owner waits at that something came to `gate`. Returns the
+/// Weave to wake. Whoever has something waiting is awake, or will be, and looks for itself.
+fn ring_bell(world: &mut World, gate: usize) -> Option<u32> {
+    let rung = world.gates[gate].bell? as usize;
+    if !world.gates[rung].live || !world.gates[rung].inner.is_empty() {
+        return None;
+    }
+    let bell = Message {
+        bytes: [1; MSG_BYTES],
+        len: 1,
+        extra: None,
+        call: false,
+    };
+    world.gates[rung].inner.send(bell).ok()?;
+    world.gates[rung].recv_waiter.take()
+}
+
+/// Both Gates must be the caller's to receive from.
+fn sys_bell(world: &mut World, task: u32, from: u64, rung: u64) -> u64 {
+    let mine = |w: &World, h| gate_index(w, task, h, RECV);
+    match (mine(world, from), mine(world, rung)) {
+        (Ok(a), Ok(b)) if a != b => {
+            world.gates[a].bell = Some(b as u32);
+            0
+        }
+        (Ok(_), Ok(_)) => ERR_BUSY,
+        (Err(rc), _) | (_, Err(rc)) => {
+            if rc == ERR_DENIED {
+                note_denied(world);
+            }
+            rc
+        }
+    }
+}
+
+/// The caller must own the Gate, and the Task must be its child.
+fn sys_invite(world: &mut World, task: u32, child: u64, handle: u64) -> u64 {
+    let gate = match gate_index(world, task, handle, RECV) {
+        Ok(gate) => gate as u32,
+        Err(rc) => {
+            if rc == ERR_DENIED {
+                note_denied(world);
+            }
+            return rc;
+        }
+    };
+    let is_child = |t: &&mut Task| t.live && t.parent == Some(task);
+    let Some(guest) = world.tasks.get_mut(child as usize).filter(is_child) else {
+        note_denied(world);
+        return ERR_DENIED;
+    };
+    let before = guest.host.replace(gate);
+    retain(world, ObjectKind::Gate, gate);
+    if let Some(old) = before {
+        release(world, ObjectKind::Gate, old);
+    }
+    // When the caller ends, a send fails instead of waiting for ever.
+    world.gates[gate as usize].inbox_of = Some(task);
+    0
+}
+
+/// Once: the handle is the child's from then on.
+fn sys_host(world: &mut World, task: u32) -> u64 {
+    let Some(gate) = world.tasks[task as usize].host.take() else {
+        return ERR_NOT_FOUND;
+    };
+    let object = ObjectId {
+        kind: ObjectKind::Gate,
+        id: gate,
+    };
+    let minted = mint(world, task, object, SEND);
+    release(world, ObjectKind::Gate, gate);
+    minted.unwrap_or(ERR_NOMEM)
+}
+
 fn sys_alarm(world: &mut World, task: u32, handle: u64, delay: u64) -> u64 {
     let gate = match gate_index(world, task, handle, RECV) {
         Ok(gate) => gate as u32,
@@ -5478,6 +5684,9 @@ fn sys_send(
     match world.gates[gate].inner.send(message) {
         Ok(()) => {
             if let Some(id) = world.gates[gate].recv_waiter.take() {
+                push_wake(wakes, nw, id);
+            }
+            if let Some(id) = ring_bell(world, gate) {
                 push_wake(wakes, nw, id);
             }
             Outcome::Done(len)

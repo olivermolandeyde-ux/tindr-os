@@ -152,6 +152,18 @@ pub const USAGE_CPUS: u64 = 1;
 /// Bytes of memory in use, and all there is.
 pub const USAGE_MEMORY: u64 = 2;
 pub const USAGE_MEMORY_TOTAL: u64 = 3;
+/// Rings one Gate of this Task when a message comes to another: one Weave can then wait for
+/// many. The bell is a message of a single byte, and is left out when the Gate that is rung
+/// has something waiting already.
+pub const SYS_BELL: u64 = 73;
+/// Sends like `SYS_SEND`, but gives `ERR_AGAIN` instead of waiting when the Gate is full.
+pub const SYS_TRY_SEND: u64 = 74;
+/// Lets a child Task send to one of the caller's Gates.
+pub const SYS_INVITE: u64 = 75;
+/// The Gate the parent invited this Task to, as a handle that can only send.
+pub const SYS_HOST: u64 = 76;
+/// Takes away a mapping made by `SYS_MEM_MAP`.
+pub const SYS_MEM_UNMAP: u64 = 77;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -330,6 +342,11 @@ pub enum Syscall {
     Alarm,
     Pending,
     Usage,
+    Bell,
+    TrySend,
+    Invite,
+    Host,
+    MemUnmap,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -407,6 +424,11 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_ALARM => Some(Syscall::Alarm),
         SYS_PENDING => Some(Syscall::Pending),
         SYS_USAGE => Some(Syscall::Usage),
+        SYS_BELL => Some(Syscall::Bell),
+        SYS_TRY_SEND => Some(Syscall::TrySend),
+        SYS_INVITE => Some(Syscall::Invite),
+        SYS_HOST => Some(Syscall::Host),
+        SYS_MEM_UNMAP => Some(Syscall::MemUnmap),
         _ => None,
     }
 }
@@ -759,6 +781,11 @@ mod tests {
         assert_eq!(classify(SYS_ALARM), Some(Syscall::Alarm));
         assert_eq!(classify(SYS_PENDING), Some(Syscall::Pending));
         assert_eq!(classify(SYS_USAGE), Some(Syscall::Usage));
+        assert_eq!(classify(SYS_BELL), Some(Syscall::Bell));
+        assert_eq!(classify(SYS_TRY_SEND), Some(Syscall::TrySend));
+        assert_eq!(classify(SYS_INVITE), Some(Syscall::Invite));
+        assert_eq!(classify(SYS_HOST), Some(Syscall::Host));
+        assert_eq!(classify(SYS_MEM_UNMAP), Some(Syscall::MemUnmap));
         assert_eq!(classify(SYS_NET_OPEN), Some(Syscall::NetOpen));
         assert_eq!(classify(SYS_NET_INFO), Some(Syscall::NetInfo));
         assert_eq!(classify(SYS_NET_RX), Some(Syscall::NetRx));
