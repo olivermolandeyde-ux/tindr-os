@@ -5,7 +5,7 @@ use crate::canvas::Picture;
 use crate::edit::{Edit, row_of, rows};
 use crate::layout::{
     BOX, FACES, Layout, SWITCH, WALLPAPERS, arrow, cross, face, fitted, label_style, lines, picked,
-    style_of, width_of, write,
+    style_of, theme, width_of, write,
 };
 use crate::tree::{Kind, Look, Node, Tree, prop};
 use alloc::format;
@@ -141,7 +141,8 @@ impl Scene<'_> {
     /// its chosen line, which takes in the sign before the name.
     fn ground(&self, c: &mut Canvas<'_>, n: &Node, r: Rect) {
         let (p, k) = (self.p, self.k);
-        if n.kind == Kind::Scroll {
+        // A quiet area that scrolls has no box of its own.
+        if n.kind == Kind::Scroll && n.look() != Look::Muted {
             self.well(c, r, 12 * k);
         }
         // Every other line of a table is a shade darker, to follow it across.
@@ -187,7 +188,10 @@ impl Scene<'_> {
                 let line = self.layout.rects[child];
                 let left = left - 4 * k;
                 let mark = Rect::new(left, line.y, line.x + line.w - left, line.h);
-                c.fill_round_rect(mark, 10 * k, p.signal, 110);
+                // A plain fill says which line, and a stroke of the signal that it is now.
+                c.fill_round_rect(mark, 8 * k, p.text, 40);
+                let bar = Rect::new(left + 2 * k, line.y + 6 * k, 3 * k, line.h - 12 * k);
+                c.fill_round_rect(bar, k, p.signal, 255);
             }
         }
     }
@@ -261,6 +265,31 @@ impl Scene<'_> {
                 }
                 portrait(c, face(&n.text).unwrap_or(0), at);
                 self.light(c, at, side / 2, hovered, pressed);
+            }
+            Kind::Button if theme(&n.text).is_some() => {
+                // A small desktop in the colours of the theme: its bar, a window, a dock.
+                let dark = theme(&n.text) == Some(true);
+                let round = 8 * k;
+                if n.look() == Look::Strong {
+                    let around = Rect::new(r.x - 3 * k, r.y - 3 * k, r.w + 6 * k, r.h + 6 * k);
+                    c.fill_round_rect(around, round + 3 * k, p.signal, 255);
+                }
+                let (desk, pane, ink) = match dark {
+                    true => (0x001a_1d24, 0x002b_303a, 0x0090_98a6),
+                    false => (0x00d9_dee6, 0x00ff_ffff, 0x0078_8290),
+                };
+                c.fill_round_rect(r, round, hex(desk), 255);
+                let part = |x: i32, y: i32, w: i32, h: i32| {
+                    let (x, w) = (r.x + r.w * x / 100, r.w * w / 100);
+                    Rect::new(x, r.y + r.h * y / 100, w, r.h * h / 100)
+                };
+                c.fill_round_rect(part(0, 0, 100, 12), 0, hex(pane), 255);
+                c.fill_round_rect(part(18, 25, 64, 50), 5 * k, hex(pane), 255);
+                c.fill_round_rect(part(25, 36, 36, 6), 2 * k, hex(ink), 255);
+                c.fill_round_rect(part(25, 50, 48, 6), 2 * k, hex(ink), 140);
+                c.fill_round_rect(part(32, 83, 36, 11), 4 * k, hex(pane), 255);
+                rim(c, r, round, p.text, 40, k);
+                self.light(c, r, round, hovered, pressed);
             }
             Kind::Button if picked(&n.text).is_some() => {
                 let round = 8 * k;
@@ -811,6 +840,20 @@ fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
             &[(8, 5), (8, 8), (11, 10)],
         ],
         "valgt" => &[&[(3, 8), (6, 11), (13, 4)]],
+        "lås" => &[
+            &[(3, 7), (13, 7), (13, 14), (3, 14), (3, 7)],
+            &[(5, 7), (5, 4), (7, 2), (9, 2), (11, 4), (11, 7)],
+        ],
+        "info" => &[
+            &[(5, 2), (11, 2), (14, 5), (14, 11), (11, 14), (5, 14)],
+            &[(5, 14), (2, 11), (2, 5), (5, 2)],
+            &[(8, 7), (8, 11)],
+            &[(8, 4), (8, 5)],
+        ],
+        "person" => &[
+            &[(6, 2), (10, 2), (11, 4), (10, 7), (6, 7), (5, 4), (6, 2)],
+            &[(3, 14), (3, 11), (5, 9), (11, 9), (13, 11), (13, 14)],
+        ],
         "ned" => &[
             &[(8, 2), (8, 10)],
             &[(4, 7), (8, 11), (12, 7)],

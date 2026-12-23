@@ -33,10 +33,10 @@ fn tegnFor(side: String) -> String {
     if side == "Skrivebord" { return "mappe" }
     if side == "Klokke" { return "klokke" }
     if side == "Mus" { return "mus" }
-    if side == "Bruker" { return "hjem" }
-    if side == "Sikkerhet" { return "apper" }
+    if side == "Bruker" { return "person" }
+    if side == "Sikkerhet" { return "lås" }
     if side == "Historikk" { return "tekst" }
-    if side == "Om ZELQA" { return "terminal" }
+    if side == "Om ZELQA" { return "info" }
     if side == "Språk og tastatur" { return "språk" }
     if side == "Skjerm" { return "skjerm" }
     if side == "Wi-Fi" { return "wifi" }
@@ -66,7 +66,7 @@ fn dyr() -> [String] {
 fn passer(side: String, søk: String) -> Bool {
     if søk.erTom { return true }
     var ord = side
-    if side == "Utseende" { ord = side + " mørkt tema side om side vinduer" }
+    if side == "Utseende" { ord = side + " mørkt lyst tema side om side vinduer animasjoner" }
     if side == "Bakgrunn" { ord = side + " bilde skrivebord" }
     if side == "Skrivebord" { ord = side + " klokke ikoner" }
     if side == "Klokke" { ord = side + " tid dato timer" }
@@ -164,22 +164,36 @@ app ZelqaInnstillinger {
                 Kolonne(avstand: .m, justering: .strekk) {
                     Tekst(valgt()).stil(.uthevet)
                     if valgt() == "Utseende" {
-                        Kolonne(avstand: .s, justering: .strekk) {
-                            Rekke(fordeling: .mellomrom) {
-                                Tekst("Mørkt tema")
-                                Bryter(på("mørk")) { snu("mørk") }
+                        Tekst("Tema").stil(.dempet)
+                        Rekke(avstand: .m) {
+                            for (nummer, navn) in [(1, "Mørkt"), (0, "Lyst")] {
+                                Kolonne(avstand: .xs, justering: .midt) {
+                                    if tall("mørk") == nummer {
+                                        Knapp("tema:\(nummer)") { sett("mørk", "\(nummer)") }.stil(.uthevet).etikett(navn)
+                                    } else {
+                                        Knapp("tema:\(nummer)") { sett("mørk", "\(nummer)") }.etikett(navn)
+                                    }
+                                    Tekst(navn)
+                                }
                             }
+                        }
+                        Kolonne(avstand: .m, justering: .strekk) {
                             Rekke(fordeling: .mellomrom) {
                                 Tekst("Vinduer side om side")
                                 Bryter(på("fliser")) { snu("fliser") }
                             }
+                            Rekke(fordeling: .mellomrom) {
+                                Tekst("Animasjoner")
+                                Bryter(på("animasjoner")) { snu("animasjoner") }
+                            }
                         }.utfylling(.m).stil(.dempet)
+                        Tekst("Side om side legger vinduene ved siden av hverandre. Animasjoner lar nye vinduer tone inn.").stil(.dempet)
                     }
                     if valgt() == "Bakgrunn" {
                         if tall("bakgrunn") < bakgrunner().antall {
                             Tekst(bakgrunner()[tall("bakgrunn")]).stil(.dempet)
                         }
-                        Rutenett(kolonner: 3, avstand: .s) {
+                        Rutenett(kolonner: 4, avstand: .s) {
                             for nummer in 0..<bakgrunner().antall {
                                 if nummer == tall("bakgrunn") {
                                     Knapp("bakgrunn:\(nummer)") { velg("\(nummer)") }.stil(.uthevet).etikett(bakgrunner()[nummer])
@@ -190,7 +204,7 @@ app ZelqaInnstillinger {
                         }
                     }
                     if valgt() == "Varsler" {
-                        Kolonne(avstand: .s, justering: .strekk) {
+                        Kolonne(avstand: .m, justering: .strekk) {
                             Rekke(fordeling: .mellomrom) {
                                 Tekst("Vis varsler")
                                 Bryter(på("varsler")) { snu("varsler") }
@@ -198,7 +212,7 @@ app ZelqaInnstillinger {
                         }.utfylling(.m).stil(.dempet)
                     }
                     if valgt() == "Skrivebord" {
-                        Kolonne(avstand: .s, justering: .strekk) {
+                        Kolonne(avstand: .m, justering: .strekk) {
                             Rekke(fordeling: .mellomrom) {
                                 Tekst("Vis den store klokka")
                                 Bryter(på("klokke")) { snu("klokke") }
@@ -210,7 +224,7 @@ app ZelqaInnstillinger {
                         }.utfylling(.m).stil(.dempet)
                     }
                     if valgt() == "Klokke" {
-                        Kolonne(avstand: .s, justering: .strekk) {
+                        Kolonne(avstand: .m, justering: .strekk) {
                             Rekke(fordeling: .mellomrom) {
                                 Tekst("12 timer (a.m. og p.m.)")
                                 Bryter(på("tid12")) { snu("tid12") }
@@ -252,7 +266,7 @@ app ZelqaInnstillinger {
                                 }
                             }
                         }.stil(.dempet)
-                        Kolonne(avstand: .s, justering: .strekk) {
+                        Kolonne(avstand: .m, justering: .strekk) {
                             Rekke(fordeling: .mellomrom) {
                                 Tekst("Naturlig rulling")
                                 Bryter(på("naturlig")) { snu("naturlig") }
@@ -273,7 +287,7 @@ app ZelqaInnstillinger {
                         }
                     }
                     if valgt() == "Om ZELQA" {
-                        Kolonne(avstand: .s, justering: .strekk) {
+                        Kolonne(avstand: .m, justering: .strekk) {
                             Rekke(fordeling: .mellomrom) {
                                 Tekst("Skjerm")
                                 Tekst("\(tall("bredde")) × \(tall("høyde"))").stil(.dempet)
@@ -293,7 +307,7 @@ app ZelqaInnstillinger {
                         }.utfylling(.m).stil(.dempet)
                     }
                     if valgt() == "Skjerm" {
-                        Kolonne(avstand: .s, justering: .strekk) {
+                        Kolonne(avstand: .m, justering: .strekk) {
                             Rekke(fordeling: .mellomrom) {
                                 Tekst("Oppløsning")
                                 Tekst("\(tall("bredde")) × \(tall("høyde"))").stil(.dempet)
@@ -354,7 +368,7 @@ app ZelqaInnstillinger {
                         }.utfylling(.m).stil(.dempet)
                     }
                 }.utfylling(.m)
-            }
+            }.stil(.dempet)
         }.utfylling(.s)
     }
 }

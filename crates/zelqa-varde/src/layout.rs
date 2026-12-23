@@ -43,6 +43,15 @@ pub(crate) fn face(text: &str) -> Option<usize> {
 /// How many such pictures there are.
 pub(crate) const FACES: usize = 6;
 
+/// The theme a button stands for: `tema:` and 1 for the dark one, 0 for the light.
+pub(crate) fn theme(text: &str) -> Option<bool> {
+    match text {
+        "tema:0" => Some(false),
+        "tema:1" => Some(true),
+        _ => None,
+    }
+}
+
 /// The side of a button that shows a pointer.
 const ARROW_KEY: i32 = 72;
 
@@ -272,7 +281,9 @@ impl<'a> Arrange<'a> {
             }
             // A button without a name is only there for its key.
             Kind::Button if n.text.is_empty() => (0, 0),
-            Kind::Button if picked(&n.text).is_some() => (THUMB.0 * k, THUMB.1 * k),
+            Kind::Button if picked(&n.text).is_some() || theme(&n.text).is_some() => {
+                (THUMB.0 * k, THUMB.1 * k)
+            }
             Kind::Button if face(&n.text).is_some() => (FACE.0 * k, FACE.1 * k),
             Kind::Button if arrow(&n.text).is_some() => (ARROW_KEY * k, ARROW_KEY * k),
             Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),

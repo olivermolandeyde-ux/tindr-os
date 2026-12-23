@@ -2520,3 +2520,8 @@ and VirtualBox are not tested by us; if one refuses the disc, (2) is the next st
   og setter størrelsen på 1920 × 1080.
 - En PC beholder fastvarens oppløsning opp til 3840 × 2400 (før 2880 × 1864). Ikke bevist med 4K:
   QEMU-fastvaren starter i 1280 × 800 selv når skjermen er satt til 3840 × 2160.
+
+## Innstillinger etter kritikk (2026-12-23)
+
+Temaet velges med to bilder i stedet for en bryter, bakgrunnene står fire i bredden, og bare
+sidefeltet har en ramme. Prøvene for bryterne og for bakgrunnsrutenettet er skrevet om til det.

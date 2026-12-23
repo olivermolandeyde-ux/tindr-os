@@ -2642,7 +2642,11 @@ fn switches(b: &Bench) -> Vec<(i32, i32)> {
 #[test]
 fn the_switches_of_settings_show_and_change_the_real_values() {
     let mut b = settings_app();
-    b.shows("Mørkt tema");
+    b.shows("Mørkt");
+    b.shows("Lyst");
+    // The theme is chosen by its picture.
+    b.click("tema:0");
+    settle(&mut b);
     let places = switches(&b);
     assert_eq!(places.len(), 2);
     for place in places {
@@ -2651,19 +2655,23 @@ fn the_switches_of_settings_show_and_change_the_real_values() {
     }
     assert_eq!(
         asked(&b),
-        [("mørk".into(), "0".into()), ("fliser".into(), "1".into()),]
+        [
+            ("mørk".into(), "0".into()),
+            ("fliser".into(), "1".into()),
+            ("animasjoner".into(), "0".into()),
+        ]
     );
     // What is changed elsewhere is shown when the app is told to look again.
     let again = switches(&b)[0];
     b.click_at(again);
     settle(&mut b);
-    assert_eq!(asked(&b).last().unwrap().1, "1");
-    b.machine.0.borrow_mut().settings[0].1 = "0".into();
+    assert_eq!(asked(&b).last().unwrap().1, "0");
+    b.machine.0.borrow_mut().settings[2].1 = "1".into();
     b.app.refresh();
     let again = switches(&b)[0];
     b.click_at(again);
     settle(&mut b);
-    assert_eq!(asked(&b).last().unwrap(), &("mørk".into(), "1".into()));
+    assert_eq!(asked(&b).last().unwrap(), &("fliser".into(), "0".into()));
 }
 
 #[test]
@@ -2684,10 +2692,10 @@ fn a_wallpaper_is_chosen_by_its_picture_and_named() {
     settle(&mut b);
     assert_eq!(asked(&b), [("bakgrunn".into(), "9".into())]);
     b.shows("Bjørk");
-    // Three to a line, all of one shape, and none over another.
+    // Four to a line, all of one shape, and none over another.
     let rects: Vec<Rect> = pictures.iter().map(|&i| b.app.layout.rects[i]).collect();
-    assert_eq!(rects[0].y, rects[2].y);
-    assert!(rects[3].y >= rects[0].y + rects[0].h);
+    assert_eq!(rects[0].y, rects[3].y);
+    assert!(rects[4].y >= rects[0].y + rects[0].h);
     for r in &rects {
         assert!(r.w > 80 && (r.h - r.w * 5 / 8).abs() <= 1, "{r:?}");
     }
