@@ -38,4 +38,8 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
   frist i kjernen; rettet.
 - **Filer er nå en Varde-app** på ekte filer, innesperret til `/home`. Testet i QEMU på begge.
   Filene ligger på en ramdisk og forsvinner ved omstart.
+- Vurdering åtte (Filer) ga verten 2, utseende 3, tester 2: datatap i Filer og et filsystem
+  som aldri gjenbrukte blokker. Rettet: hver endring lagres med en gang, mislykket lagring
+  lar det gamle stå, ZelqaFS rydder opp, og plantede feil fanges. Full `check` og
+  filsystemtestene i QEMU er grønne. Vurdering ni kjører.
 
