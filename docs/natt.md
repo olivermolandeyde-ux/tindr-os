@@ -42,4 +42,8 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
   som aldri gjenbrukte blokker. Rettet: hver endring lagres med en gang, mislykket lagring
   lar det gamle stå, ZelqaFS rydder opp, og plantede feil fanges. Full `check` og
   filsystemtestene i QEMU er grønne. Vurdering ni kjører.
+- Vurdering ni: 2, 3, 2. Rettet: en full `/home` kan tømmes, Filer viser fila ved siden av
+  lista, dobbeltklikk sletter ikke, feil sier hva som er galt.
+- **Hele QEMU-suiten på siste kode er grønn: x86 117 av 117, ARM 120 av 120.**
+- Ny ARM-ISO: `zelqa-arm-23des-morgen.iso`.
 
