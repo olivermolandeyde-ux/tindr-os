@@ -770,6 +770,10 @@ fn main() {
         &desktop_deps,
     );
     println!("cargo:rerun-if-changed={}", root.join("apps").display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        root.join("userland/varde/files.rs").display()
+    );
     let display = build_bin_with_deps(
         user_target,
         &out_dir,

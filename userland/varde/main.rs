@@ -23,8 +23,9 @@ const APPS: [&[u8]; 1] = [include_bytes!("../../apps/kalkulator.tindrapp")];
 /// Where the picture is mapped, clear of the program and its heap.
 const PICTURE_VA: u64 = 0x40_0000_0000 + 0x1800_0000;
 
-/// What the machine does for the app. An app that asks for files gets an honest answer
-/// that they cannot be had here yet (`docs/STUBS.md`).
+mod files;
+
+/// What the machine does for the app.
 struct Machine;
 
 impl System for Machine {
@@ -39,23 +40,23 @@ impl System for Machine {
         say(line);
         say("\n");
     }
-    fn read(&mut self, _: &str) -> Result<Vec<u8>, Status> {
-        Err(Status::Io)
+    fn read(&mut self, path: &str) -> Result<Vec<u8>, Status> {
+        files::read(path)
     }
-    fn write(&mut self, _: &str, _: &[u8]) -> Result<(), Status> {
-        Err(Status::Io)
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Status> {
+        files::write(path, data)
     }
-    fn remove(&mut self, _: &str) -> Result<(), Status> {
-        Err(Status::Io)
+    fn remove(&mut self, path: &str) -> Result<(), Status> {
+        files::remove(path)
     }
-    fn list(&mut self, _: &str) -> Result<Vec<Entry>, Status> {
-        Err(Status::Io)
+    fn list(&mut self, path: &str) -> Result<Vec<Entry>, Status> {
+        files::list(path)
     }
-    fn make_folder(&mut self, _: &str) -> Result<(), Status> {
-        Err(Status::Io)
+    fn make_folder(&mut self, path: &str) -> Result<(), Status> {
+        files::make_folder(path)
     }
-    fn rename(&mut self, _: &str, _: &str) -> Result<(), Status> {
-        Err(Status::Io)
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), Status> {
+        files::rename(from, to)
     }
 }
 
