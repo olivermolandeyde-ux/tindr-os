@@ -2204,3 +2204,12 @@ klokka 12:00 var påfunnet (fjernet senere); (8) utdaterte kommentarer.
   (`spawn_confined`, egen kanal for slutt, kalkulatoren, klikk og gjenåpning i `app-window`,
   vertens grenser). Punkt 7 (utseende: tittellinje mot innhold, små tastetegn, gammel
   kalkulator i vertsbildene) står. Ikke vurdert på nytt ennå.
+
+## 2026-12-23 natt — Vurdering åtte (Filer og rettelsene)
+
+Sikkerhet og robusthet **2**, utseende **3**, tester **2**. Alvorligst: datatap (lagring kunne
+tømme fila, «Ny fil» kunne skrive over, ulagret tekst forsvant) og at ZelqaFS aldri gjenbrukte
+blokker. Rettet med prøver (D161, ZelqaFS-opprydding, verten skriver atomisk, plantede feil i
+verten og innesperringen fanges nå, vekking hver 20 ms stopper etter to sekunder). Står: ingen
+ikoner for filer og mapper (Varde mangler en ikonnode), og QEMU-testene fanger ikke at `app_stop`
+utelates ved lukking. Ikke vurdert på nytt ennå.

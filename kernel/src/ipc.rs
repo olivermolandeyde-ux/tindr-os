@@ -1890,6 +1890,38 @@ fn prove_host() -> Result<(), &'static str> {
         if ring_bell(&mut w, gate).is_some() || w.gates[rung].inner.len() != 1 {
             return Err("the bell rang twice");
         }
+        // What a confined Task may reach: its folder, and nothing else at all.
+        let own = confinement(&mut w, "/home/A").map_err(|_| "no confinement")?;
+        let none = confinement(&mut w, "").map_err(|_| "no confinement")?;
+        let shut =
+            |s: &AppSandbox, path: &str| !s.allows_path(path, false) && !s.allows_path(path, true);
+        if !own.allows_path("/home/A/f", true)
+            || !["/home/B", "/home", "/home/Ab", "/", "/system/x"]
+                .iter()
+                .all(|path| shut(&own, path))
+            || !["/home/A", "/", "/home"]
+                .iter()
+                .all(|path| shut(&none, path))
+            || own.allows_socket(0)
+            || own.allows_socket(1)
+            || own.allows_device(0x1af4, 0x1001)
+            || own.allows_lookup("input")
+        {
+            return Err("a confined Task could reach more than its folder");
+        }
+        if [
+            "/",
+            "/system",
+            "/home/../x",
+            "/home/a/b",
+            "/home/",
+            "/homex",
+        ]
+        .iter()
+        .any(|bad| confinement(&mut w, bad).is_ok())
+        {
+            return Err("a Task could be confined to more than a home folder");
+        }
         let copy = sys_share(&mut w, parent, waits);
         if gate_index(&w, parent, copy, RECV) != Err(ERR_DENIED)
             || gate_index(&w, parent, copy, SEND) != Ok(rung)

@@ -102,6 +102,10 @@ pub(crate) struct HostState {
     next_handle: i32,
     next_op: i32,
     pending: Vec<Pending>,
+    /// Files that have been cut to nothing but not yet written to the machine: the app
+    /// writes their new content next, and both happen in one go, so that a write that
+    /// fails leaves the old content there.
+    emptied: Vec<i32>,
     /// The picture being described.
     drawing: Option<Tree>,
     /// What the app was told is in a folder, by handle, while it reads on in it.
@@ -166,6 +170,7 @@ impl HostState {
             pending: Vec::new(),
             drawing: None,
             listings: Vec::new(),
+            emptied: Vec::new(),
             tree: Tree::default(),
             changed: false,
         };
@@ -206,6 +211,15 @@ impl HostState {
 
     fn close(&mut self, args: &[Value]) -> Answer {
         let number = int(args, 0)?;
+        // Cut to nothing and never written: it is empty.
+        if self.emptied.contains(&number) {
+            let handle = self.handles.iter().find(|h| h.0 == number);
+            if let Some((_, Handle::File(path))) = handle {
+                let path = path.clone();
+                let _ = self.system.write(&path, b"");
+            }
+        }
+        self.emptied.retain(|&e| e != number);
         self.handles.retain(|h| h.0 != number);
         self.listings.retain(|l| l.0 != number);
         Ok(Vec::new())
@@ -320,7 +334,12 @@ impl HostState {
     }
 
     fn exists(&mut self, path: &str) -> bool {
-        self.system.list(path).is_ok() || self.system.read(path).is_ok()
+        // By name in the folder above: a file too large to read is there too.
+        let Some((above, name)) = path.rsplit_once('/') else {
+            return false;
+        };
+        let listed = self.system.list(above);
+        listed.is_ok_and(|all| all.iter().any(|e| e.name == name))
     }
 
     /// Whole entries from number `from`, each ended by a NUL. The list is made when the app
@@ -402,10 +421,20 @@ impl HostState {
         self.answer(answer)
     }
 
+    /// What the file holds as far as this handle knows.
+    fn content(&mut self, handle: i32, path: &str) -> Result<Vec<u8>, Status> {
+        if self.emptied.contains(&handle) {
+            Ok(Vec::new())
+        } else {
+            self.system.read(path)
+        }
+    }
+
     fn file(&mut self, name: &str, path: &str, args: &[Value], memory: &mut Memory) -> Answer {
+        let handle = int(args, 0)?;
         match name {
             "file_size" => {
-                let size = self.system.read(path).map(|d| d.len() as i64);
+                let size = self.content(handle, path).map(|d| d.len() as i64);
                 self.answer(size)
             }
             "file_read" => {
@@ -414,7 +443,7 @@ impl HostState {
                 else {
                     return self.answer(Err(Status::BadArgument));
                 };
-                let read = self.system.read(path).and_then(|data| {
+                let read = self.content(handle, path).and_then(|data| {
                     let rest = data.get(from..).unwrap_or(&[]);
                     let part = &rest[..rest.len().min(len)];
                     memory
@@ -431,10 +460,17 @@ impl HostState {
                 if len > MAX_FILE {
                     return self.answer(Err(Status::Io));
                 }
-                let cut = self.system.read(path).and_then(|mut data| {
+                if len == 0 {
+                    if !self.emptied.contains(&handle) {
+                        self.emptied.push(handle);
+                    }
+                    return self.answer(Ok(0));
+                }
+                let cut = self.content(handle, path).and_then(|mut data| {
                     data.resize(len, 0);
                     self.system.write(path, &data)
                 });
+                self.emptied.retain(|&e| e != handle);
                 self.answer(cut.map(|()| 0))
             }
             _ => {
@@ -444,13 +480,16 @@ impl HostState {
                 };
                 let end = from.saturating_add(new.len());
                 if end > MAX_FILE {
+                    self.emptied.retain(|&e| e != handle);
                     return self.answer(Err(Status::Io));
                 }
-                let written = self.system.read(path).and_then(|mut data| {
+                let written = self.content(handle, path).and_then(|mut data| {
                     data.resize(data.len().max(end), 0);
                     data[from..end].copy_from_slice(&new);
                     self.system.write(path, &data)
                 });
+                // Written or not, what is on the machine now is what the file holds.
+                self.emptied.retain(|&e| e != handle);
                 self.answer(written.map(|()| new.len() as i64))
             }
         }
@@ -674,5 +713,255 @@ mod tests {
             let [_, got, _] = app.host.take_due().expect("an answer");
             assert_eq!(got.as_i32(), Some(status), "at {from}");
         }
+    }
+
+    /// A small machine of its own: files and folders in memory, writes that can be made to
+    /// fail, and a rename that would write over anything, so that the host must stop it.
+    #[derive(Clone, Default)]
+    struct Mem(Rc<RefCell<Disk>>);
+
+    #[derive(Default)]
+    struct Disk {
+        files: alloc::collections::BTreeMap<String, Vec<u8>>,
+        folders: Vec<String>,
+        full: bool,
+    }
+
+    impl System for Mem {
+        fn wall_ms(&self) -> i64 {
+            0
+        }
+        fn monotonic_ns(&self) -> i64 {
+            0
+        }
+        fn log(&mut self, _: &str) {}
+        fn read(&mut self, path: &str) -> Result<Vec<u8>, Status> {
+            self.0
+                .borrow()
+                .files
+                .get(path)
+                .cloned()
+                .ok_or(Status::NotFound)
+        }
+        fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Status> {
+            let mut d = self.0.borrow_mut();
+            if d.full {
+                return Err(Status::Io);
+            }
+            d.files.insert(path.into(), data.to_vec());
+            Ok(())
+        }
+        fn remove(&mut self, path: &str) -> Result<(), Status> {
+            let gone = self.0.borrow_mut().files.remove(path);
+            gone.map(|_| ()).ok_or(Status::NotFound)
+        }
+        fn list(&mut self, path: &str) -> Result<Vec<Entry>, Status> {
+            let d = self.0.borrow();
+            if !d.folders.iter().any(|f| f == path) {
+                return Err(Status::NotFound);
+            }
+            let names = d.files.keys().map(|n| (n, false));
+            let names = names.chain(d.folders.iter().map(|n| (n, true)));
+            Ok(names
+                .filter_map(|(n, folder)| {
+                    let name = n.strip_prefix(path)?.strip_prefix('/')?;
+                    (!name.contains('/')).then(|| Entry {
+                        name: name.into(),
+                        folder,
+                        size: 0,
+                        changed: 0,
+                    })
+                })
+                .collect())
+        }
+        fn make_folder(&mut self, path: &str) -> Result<(), Status> {
+            let mut d = self.0.borrow_mut();
+            if !d.folders.iter().any(|f| f == path) {
+                d.folders.push(path.into());
+            }
+            Ok(())
+        }
+        fn rename(&mut self, from: &str, to: &str) -> Result<(), Status> {
+            let mut d = self.0.borrow_mut();
+            if let Some(at) = d.folders.iter().position(|f| f == from) {
+                d.folders[at] = to.into();
+                return Ok(());
+            }
+            let data = d.files.remove(from).ok_or(Status::NotFound)?;
+            d.files.insert(to.into(), data);
+            Ok(())
+        }
+    }
+
+    struct On {
+        host: HostState,
+        memory: Memory,
+        disk: Mem,
+        folder: i32,
+    }
+
+    impl On {
+        fn new() -> Self {
+            let disk = Mem::default();
+            disk.0.borrow_mut().folders.push("/home".into());
+            disk.0.borrow_mut().folders.push("/home/A".into());
+            let host = HostState::new(&[Grant::Home], "/home/A", Box::new(disk.clone()));
+            let mut on = Self {
+                host,
+                memory: Memory::new(1, None),
+                disk,
+                folder: 0,
+            };
+            let folder = on
+                .host
+                .call("tindr", "home_dir", &[Value::i32(3)], &mut on.memory);
+            on.folder = folder.expect("a folder")[0].as_i32().expect("a handle");
+            on
+        }
+
+        fn put(&mut self, at: usize, text: &str) -> (i32, i32) {
+            self.memory.write(at, text.as_bytes()).expect("room");
+            (at as i32, text.len() as i32)
+        }
+
+        /// Calls, and gives the status and value of the answer.
+        fn run(&mut self, name: &str, args: &[Value]) -> (i32, i64) {
+            self.host
+                .call("tindr", name, args, &mut self.memory)
+                .expect("no trap");
+            let [_, status, value] = self.host.take_due().expect("an answer");
+            (status.as_i32().unwrap(), value.as_i64().unwrap())
+        }
+
+        fn open(&mut self, name: &str) -> i32 {
+            let (at, len) = self.put(0, name);
+            let args = [Value::i32(self.folder), Value::i32(at), Value::i32(len)];
+            let (status, file) = self.run("dir_open", &args);
+            assert_eq!(status, 0, "{name}");
+            file as i32
+        }
+
+        fn write(&mut self, file: i32, from: i64, text: &str) -> i32 {
+            let (at, len) = self.put(128, text);
+            let args = [
+                Value::i32(file),
+                Value::i32(at),
+                Value::i32(len),
+                Value::i64(from),
+            ];
+            self.run("file_write", &args).0
+        }
+
+        fn cut(&mut self, file: i32, len: i64) {
+            let args = [Value::i32(file), Value::i64(len)];
+            assert_eq!(self.run("file_truncate", &args).0, 0);
+        }
+
+        fn close(&mut self, file: i32) {
+            self.host
+                .call("tindr", "file_close", &[Value::i32(file)], &mut self.memory)
+                .expect("closed");
+        }
+
+        fn has(&self, name: &str) -> Option<Vec<u8>> {
+            self.disk.0.borrow().files.get(name).cloned()
+        }
+
+        fn set(&mut self, name: &str, data: &[u8]) {
+            self.disk
+                .0
+                .borrow_mut()
+                .files
+                .insert(name.into(), data.to_vec());
+        }
+    }
+
+    #[test]
+    fn writing_and_cutting_keeps_what_is_not_written_over() {
+        let mut on = On::new();
+        on.set("/home/f", b"abcdef");
+        let f = on.open("f");
+        assert_eq!(on.write(f, 1, "X"), 0);
+        assert_eq!(on.has("/home/f").unwrap(), b"aXcdef");
+        on.cut(f, 3);
+        assert_eq!(on.has("/home/f").unwrap(), b"aXc");
+        // Cut to nothing and closed is empty; cut and then written is what was written.
+        on.cut(f, 0);
+        assert_eq!(
+            on.has("/home/f").unwrap(),
+            b"aXc",
+            "not before something follows"
+        );
+        assert_eq!(on.write(f, 0, "zz"), 0);
+        assert_eq!(on.has("/home/f").unwrap(), b"zz");
+        on.cut(f, 0);
+        on.close(f);
+        assert_eq!(on.has("/home/f").unwrap(), b"");
+    }
+
+    #[test]
+    fn a_write_that_fails_is_told_and_changes_nothing() {
+        let mut on = On::new();
+        on.set("/home/f", b"precious");
+        let f = on.open("f");
+        on.disk.0.borrow_mut().full = true;
+        on.cut(f, 0);
+        assert_eq!(on.write(f, 0, "new"), Status::Io as i32);
+        on.close(f);
+        assert_eq!(on.has("/home/f").unwrap(), b"precious");
+    }
+
+    #[test]
+    fn renaming_and_making_folders_never_writes_over_anything() {
+        let mut on = On::new();
+        on.set("/home/a", b"1");
+        on.set("/home/b", b"2");
+        let folder = on.folder;
+        let rename = |on: &mut On, from: &str, to: &str| {
+            let (at, len) = on.put(0, &format!("{from}{to}"));
+            let args = [
+                Value::i32(folder),
+                Value::i32(at),
+                Value::i32(len),
+                Value::i32(from.len() as i32),
+                Value::i32(folder),
+            ];
+            on.run("dir_rename", &args).0
+        };
+        let make = |on: &mut On, name: &str| {
+            let (at, len) = on.put(0, name);
+            let args = [Value::i32(folder), Value::i32(at), Value::i32(len)];
+            on.run("dir_make", &args).0
+        };
+        assert_eq!(rename(&mut on, "a", "b"), Status::Denied as i32);
+        assert_eq!(on.has("/home/b").unwrap(), b"2");
+        assert_eq!(rename(&mut on, "none", "c"), Status::NotFound as i32);
+        assert_eq!(make(&mut on, "d"), 0);
+        assert_eq!(make(&mut on, "d"), Status::Denied as i32);
+        assert_eq!(make(&mut on, "a"), Status::Denied as i32);
+        assert_eq!(rename(&mut on, "d", "d/e"), Status::Denied as i32);
+        assert_eq!(rename(&mut on, "a", "c"), 0);
+        assert_eq!(on.has("/home/c").unwrap(), b"1");
+    }
+
+    #[test]
+    fn a_list_from_the_start_is_of_now() {
+        let mut on = On::new();
+        on.set("/home/a", b"1");
+        let list = |on: &mut On| {
+            let args = [
+                Value::i32(on.folder),
+                Value::i32(0),
+                Value::i32(1024),
+                Value::i32(1024),
+            ];
+            let (status, len) = on.run("dir_list", &args);
+            assert_eq!(status, 0);
+            let bytes = on.memory.read(1024, len as usize).unwrap().to_vec();
+            String::from_utf8(bytes).unwrap()
+        };
+        assert!(list(&mut on).contains("\ta\0"));
+        on.set("/home/z", b"1");
+        assert!(list(&mut on).contains("\tz\0"));
     }
 }

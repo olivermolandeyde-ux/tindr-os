@@ -27,6 +27,8 @@ struct Disk {
     folders: Vec<String>,
     log: Vec<String>,
     now_ns: i64,
+    /// No room: every write fails.
+    full: bool,
 }
 
 #[derive(Clone, Default)]
@@ -49,6 +51,9 @@ impl System for Machine {
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Status> {
         let folder = &path[..path.rfind('/').unwrap_or(0)];
         let mut disk = self.0.borrow_mut();
+        if disk.full {
+            return Err(Status::Io);
+        }
         if !disk.folders.iter().any(|f| f == folder) {
             return Err(Status::NotFound);
         }
@@ -562,7 +567,8 @@ fn the_calculator_is_clicked_and_fits_its_window() {
     }
     assert_eq!(lines(&b), ("7×6".into(), "42".into()));
     b.click("Slett");
-    assert_eq!(lines(&b), ("7×".into(), "0".into()));
+    // While a sum is written it stands large, with nothing above it.
+    assert_eq!(lines(&b), (" ".into(), "7×".into()));
     b.click("C");
     assert_eq!(lines(&b), (" ".into(), "0".into()));
     // Everything is inside the window, at the height the app asks for.
@@ -670,12 +676,12 @@ fn filer() -> Bench {
         m.write("/home/aa.txt", b"x").unwrap();
     }
     let mut app = App::load(FILER, "/home", Box::new(machine.clone())).expect("loads");
-    app.resize(540, 480, 1);
+    app.resize(560, 580, 1);
     app.start();
     let mut b = Bench {
         app,
         machine,
-        h: 480,
+        h: 580,
         k: 1,
     };
     b.wait(0);
@@ -714,7 +720,12 @@ fn the_file_manager_shows_what_is_really_there() {
     settle(&mut b);
     // Asked twice.
     assert!(b.machine.0.borrow().files.contains_key("/home/notat.txt"));
-    b.click("Slett notat.txt for godt");
+    // The button that was pressed is now the way out, so a double click removes nothing.
+    b.click("Avbryt");
+    settle(&mut b);
+    b.click("Slett");
+    settle(&mut b);
+    b.click("Slett for godt");
     settle(&mut b);
     assert!(!b.machine.0.borrow().files.contains_key("/home/notat.txt"));
     assert!(!buttons(&b).contains(&"notat.txt".into()));
@@ -755,7 +766,6 @@ fn folders_and_files_are_made_renamed_and_entered() {
     let area = b.centre(b.first(Kind::TextArea));
     b.click_at(area);
     b.write("hei");
-    b.click("Lagre");
     settle(&mut b);
     assert_eq!(
         b.machine
@@ -778,6 +788,64 @@ fn folders_and_files_are_made_renamed_and_entered() {
     b.click("Opp");
     settle(&mut b);
     b.shows("Hjem");
+}
+
+#[test]
+fn going_elsewhere_loses_nothing_that_was_written() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("mer ");
+    settle(&mut b);
+    let saved = b.machine.0.borrow().files["/home/notat.txt"].clone();
+    assert!(String::from_utf8_lossy(&saved).contains("mer"), "{saved:?}");
+    b.click("aa.txt");
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    assert!(b.nodes()[b.first(Kind::TextArea)].text.contains("mer"));
+}
+
+#[test]
+fn a_new_file_never_takes_the_place_of_one_that_appeared_meanwhile() {
+    let mut b = filer();
+    settle(&mut b);
+    b.machine
+        .clone()
+        .write("/home/rapport.txt", b"viktig")
+        .unwrap();
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.write("rapport.txt");
+    b.click("Ny fil");
+    settle(&mut b);
+    b.shows("Navnet er tatt");
+    assert_eq!(b.machine.0.borrow().files["/home/rapport.txt"], b"viktig");
+}
+
+#[test]
+fn a_save_that_fails_leaves_what_was_there() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    b.machine.0.borrow_mut().full = true;
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("x");
+    settle(&mut b);
+    assert!(
+        b.texts().iter().any(|t| t.starts_with("Ikke lagret")),
+        "{:?}",
+        b.texts()
+    );
+    assert_eq!(
+        b.machine.0.borrow().files["/home/notat.txt"],
+        "blåbær\n".as_bytes()
+    );
 }
 
 #[test]

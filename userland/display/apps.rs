@@ -8,7 +8,7 @@ use zelqa_desktop::hosted::{AppEvent, AppPointer};
 use zelqa_desktop::{AppId, Desktop, Key};
 use zelqa_rt::{
     app_stop, bell, close, gate_create, invite, mem_create, mem_map, mem_unmap,
-    pending, recv_handle, say, spawn_confined, try_send, try_send_handle,
+    pending, recv_handle, say, spawn_confined, try_send, try_send_handle, uptime_ns,
 };
 use zelqa_window::{FromApp, Pointer, ToApp, key};
 
@@ -39,6 +39,8 @@ struct Client {
     picture: Option<(i32, i32)>,
     /// What it has not taken yet, with the handle that goes along.
     queue: VecDeque<(ToApp, u64)>,
+    /// Since when it has not taken the next message.
+    stuck: Option<u64>,
 }
 
 #[derive(Default)]
@@ -121,8 +123,10 @@ impl Client {
                 try_send_handle(to, &bytes, handle)
             };
             if failed(sent) {
+                self.stuck.get_or_insert_with(uptime_ns);
                 return;
             }
+            self.stuck = None;
             self.queue.pop_front();
         }
     }
@@ -139,7 +143,13 @@ impl Apps {
         self.clients
             .iter()
             .flatten()
-            .any(|c| c.to.is_some() && !c.queue.is_empty())
+            // One that has not listened for two seconds is not woken for: the next thing
+            // that happens offers it again.
+            .any(|c| {
+                c.to.is_some()
+                    && !c.queue.is_empty()
+                    && c.stuck.is_none_or(|since| uptime_ns() - since < 2_000_000_000)
+            })
     }
 
     fn start(&mut self, app: AppId, input: u64) -> bool {
@@ -170,6 +180,7 @@ impl Apps {
             to: None,
             picture: None,
             queue: VecDeque::new(),
+            stuck: None,
         };
         match self.clients.iter_mut().find(|c| c.is_none()) {
             Some(free) => *free = Some(client),

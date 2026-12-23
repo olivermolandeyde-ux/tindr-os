@@ -2460,3 +2460,12 @@ tekstfiler. Den har hele `/home` (parameteren til `spawn_confined`), ikke mer. S
 har noen oppstartskrok, lastes mappa fra `.vedStørrelse` (ønske om `.vedStart` sendt til Varde).
 `/home` ligger fortsatt på en ramdisk, så filene overlever ikke omstart. Test:
 `zelqa-varde` (ekte `.tindrapp` mot filer i minne) og QEMU `app-files`.
+
+## D161 — Filer lagrer hver endring (2026-12-23)
+
+Runde åtte viste datatap: tekst forsvant når man gikk til en annen fil, og en lagring som
+mislyktes kunne tømme fila. Valg: (a) spørre før man går fra noe ulagret, (b) lagre hver endring
+med en gang. Valgt (b): det er ingenting å miste, heller ikke når vinduet lukkes, og Ctrl+Z angrer.
+Verten skriver en tømming og det nye innholdet i én skriving, så en feil lar det gamle stå.
+`Slett` må bekreftes på en annen knapp enn den som ble trykket. ZelqaFS gjenbruker nå blokker;
+uten det ble `/home` full etter noen titalls lagringer.

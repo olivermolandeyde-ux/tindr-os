@@ -213,9 +213,12 @@ app Kalkulator {
     /// Whether the sum starts from that answer.
     @tilstand var fra = false
 
+    /// The large line: the answer when there is one, else the sum being written.
     fn vist() -> String {
-        if svar.erTom { return "0" }
-        return svar
+        if !svar.erTom { return svar }
+        let sum = linje()
+        if sum == " " { return "0" }
+        return sum
     }
 
     fn linje() -> String {
@@ -266,7 +269,12 @@ app Kalkulator {
     vis {
         Kolonne(avstand: .m, justering: .strekk) {
             Rekke(fordeling: .slutt) {
-                Tekst(linje()).stil(.dempet)
+                // The sum an answer came from; empty while it is being written.
+                if svar.erTom {
+                    Tekst(" ")
+                } else {
+                    Tekst(linje()).stil(.dempet)
+                }
             }
             Rekke(fordeling: .slutt) {
                 Tekst(vist()).stil(.uthevet)

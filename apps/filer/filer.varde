@@ -131,6 +131,8 @@ app Filer {
             melding = "Skriv et navn først"
             return
         }
+        // Read again: making a file writes over one with that name.
+        await les()
         for post in poster {
             if post.navn == navn {
                 melding = "Navnet er tatt"
@@ -177,14 +179,16 @@ app Filer {
         }
     }
 
-    async fn lagreInnhold() {
+    /// Every change is saved at once: there is nothing to lose by going elsewhere or
+    /// closing the window.
+    async fn lagre(tekst: String) {
+        innhold = tekst
         do {
             let fil = try await mappe().åpne(valgt)
-            try await fil.erstatt(innhold)
-            melding = "Lagret \(valgt)"
-            await les()
+            try await fil.erstatt(tekst)
+            melding = "Lagret"
         } catch {
-            melding = "Kunne ikke lagre: \(feil)"
+            melding = "Ikke lagret: \(feil)"
         }
     }
 
@@ -200,6 +204,7 @@ app Filer {
                 Knapp("Ny fil") { await nyFil() }
             }
             Rull {
+                // With room around it, so that the bar beside the list covers nothing.
                 Kolonne(avstand: .xs, justering: .strekk) {
                     if lastet && poster.erTom {
                         Tekst("Mappen er tom").stil(.dempet)
@@ -218,21 +223,23 @@ app Filer {
                             }
                         }
                     }
-                }
+                }.utfylling(.s)
             }
             if viser {
-                Tekstområde(innhold, hint: "Tom fil") { ny in innhold = ny }
+                Tekstområde(innhold, hint: "Tom fil") { ny in await lagre(ny) }
             }
             if !valgt.erTom {
-                Rekke(avstand: .s) {
-                    Knapp("Gi nytt navn") { await giNyttNavn() }
-                    if sikker {
-                        Knapp("Slett \(valgt) for godt") { await slett() }.stil(.uthevet)
-                    } else {
-                        Knapp("Slett") { await slett() }
+                if sikker {
+                    // Where `Slett` was there is now `Avbryt`: two clicks in the same place
+                    // never remove anything.
+                    Rekke(avstand: .s) {
+                        Knapp("Slett for godt") { await slett() }.stil(.uthevet)
+                        Knapp("Avbryt") { sikker = false }
                     }
-                    if viser {
-                        Knapp("Lagre") { await lagreInnhold() }.snarvei("s")
+                } else {
+                    Rekke(avstand: .s) {
+                        Knapp("Gi nytt navn") { await giNyttNavn() }
+                        Knapp("Slett") { await slett() }
                     }
                 }
             }

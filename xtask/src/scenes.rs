@@ -401,7 +401,7 @@ pub fn files_desktop(w: i32, h: i32) -> Result<FilesScene, String> {
     desktop.host_app(AppId::Files);
     let dock = desktop.dock_button_center(AppId::Files);
     let package = include_bytes!("../../apps/filer/filer.tindrapp");
-    let mut files = Calculator::start(desktop, dock, AppId::Files, package, (540, 480))?;
+    let mut files = Calculator::start(desktop, dock, AppId::Files, package, (560, 580))?;
     let click = |files: &mut Calculator, at: (i32, i32)| -> Result<(), String> {
         files.desktop.move_over_apps(at.0, at.1);
         files.desktop.handle_pointer(at.0, at.1);

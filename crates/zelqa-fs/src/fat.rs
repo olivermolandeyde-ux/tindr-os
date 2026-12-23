@@ -709,17 +709,17 @@ mod tests {
         for i in 0..base.len() {
             let mut img = base.clone();
             img[i] ^= 0x5A;
-            if let Ok(fat) = Fat::new(&img) {
-                if let Ok(entries) = fat.root_entries() {
-                    for entry in entries {
-                        if entry.is_dir {
-                            let _ = fat.read_directory(entry.cluster);
-                        } else {
-                            let _ = fat.read_file(&entry);
-                        }
-                        let mut buf = [0u8; 8];
-                        let _ = fat.read_at(&entry, 2, &mut buf);
+            if let Ok(fat) = Fat::new(&img)
+                && let Ok(entries) = fat.root_entries()
+            {
+                for entry in entries {
+                    if entry.is_dir {
+                        let _ = fat.read_directory(entry.cluster);
+                    } else {
+                        let _ = fat.read_file(&entry);
                     }
+                    let mut buf = [0u8; 8];
+                    let _ = fat.read_at(&entry, 2, &mut buf);
                 }
             }
         }
