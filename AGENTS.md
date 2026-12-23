@@ -27,6 +27,13 @@ Lange kommandoer (bygg, QEMU-tester) kjøres i bakgrunnen. Mens du venter, gjør
 du annet nyttig arbeid: les kode, skriv dokumentasjon, forbered neste steg. Ikke
 endre filer som bygget som kjører, leser.
 
+**Oliver sover (Olivers regel, 2026-12-23):** Jobb uten stopp til han skriver «NÅ». Er noe
+ferdig, finnes det alltid noe nytt å gjøre: neste steg i planen, åpne funn, tester, fart. Når
+han skriver «NÅ», får han en full rapport over alt som er gjort. Før den fortløpende i
+`docs/natt.md`. ZELQA-økta og Varde-økta samarbeider imens med meldinger til hverandre.
+Må noe avgjøres, spør du Varde-økta (hovedchatten), og dere blir enige. Før avgjørelsen i
+`docs/decisions.md` og i rapporten.
+
 ## 2. Bevis, ikke påstander
 
 - «Ferdig» betyr at en automatisk test beviser det i QEMU på både x86-64 og ARM64. Ekte testutdata limes inn i rapporten.
@@ -157,6 +164,7 @@ Når M22 er tagget, setter du `STATUS: DONE`.
 - Varde bygges inn nå (Olivers beskjed 2026-12-23; før sto det «ikke før M22»). Skrivebordet og appene flyttes til Varde én etter én, etter `docs/ui-plan.md`.
 - Ingenting skal være kulisser (Olivers regel, 2026-12-23): en app er ikke ferdig før den gjør jobben sin på ekte data – ekte filer, ekte skall, ekte nettsider.
 - Mangler Varde noe du trenger, sier du fra med en gang til Varde-økta og fører det i `docs/varde-behov.md`.
+- Er noe i Varde ikke ferdig, venter du ikke: gjør noe annet som ikke trenger det, og ta det opp igjen når det er klart (Olivers regel, 2026-12-23).
 - Har du begynt på frontend, UI eller apper i et annet språk når du kommer til frontend, sletter du det og skriver det på nytt i Varde.
 - Varde-kontrakten er 0.8 og Varde er VTL 1.0 (`LicenseRef-VTL-1.0`). Varde-repoets `secrets/`-mappe skal aldri klones eller leses; bruk sparse checkout uten `secrets/`.
 
