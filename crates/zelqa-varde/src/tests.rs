@@ -9,7 +9,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -470,6 +470,6 @@ fn pictures() {
         }
         let path = format!("{folder}/brett-{name}.ppm");
         std::fs::write(&path, out).expect("written");
-        println!("{}", path.to_string());
+        println!("{path}");
     }
 }

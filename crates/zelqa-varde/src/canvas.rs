@@ -92,7 +92,7 @@ struct Gradient {
 impl Gradient {
     fn new(way: Way, words: &[&str]) -> Option<Rc<Self>> {
         let mut stops: Vec<(f64, Ink)> = Vec::new();
-        for pair in words.chunks_exact(2) {
+        for pair in words.as_chunks::<2>().0 {
             let at = number(pair, 0)?.clamp(0.0, 1.0);
             stops.push((at, colour(pair[1])?));
         }
