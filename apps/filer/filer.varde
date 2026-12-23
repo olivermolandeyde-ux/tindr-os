@@ -34,6 +34,8 @@ app Filer {
     @tilstand var valgt = ""
     @tilstand var valgtErMappe = false
     @tilstand var innhold = ""
+    /// The file `innhold` came from. Changes are saved there and nowhere else.
+    @tilstand var vises = ""
     @tilstand var viser = false
     @tilstand var navn = ""
     @tilstand var melding = ""
@@ -110,10 +112,14 @@ app Filer {
         }
         do {
             let fil = try await mappe().åpne(post.navn)
-            innhold = try await fil.lesAlt()
+            let tekst = try await fil.lesAlt()
+            // Something else may have been chosen while this was read.
+            if valgt != post.navn || viser { return }
+            innhold = tekst
+            vises = post.navn
             viser = true
         } catch {
-            melding = "Ikke en tekstfil"
+            if valgt == post.navn { melding = "Ikke en tekstfil" }
         }
     }
 
@@ -194,7 +200,7 @@ app Filer {
     async fn lagre(tekst: String) {
         innhold = tekst
         do {
-            let fil = try await mappe().åpne(valgt)
+            let fil = try await mappe().åpne(vises)
             try await fil.erstatt(tekst)
             melding = "Lagret"
         } catch {
@@ -228,10 +234,13 @@ app Filer {
                                 } else {
                                     Knapp(post.navn) { await velg(post) }.stil(.dempet)
                                 }
-                                if post.erMappe {
-                                    Tekst("mappe").stil(.dempet)
-                                } else {
-                                    Tekst(størrelseSomTekst(post.størrelse)).stil(.dempet)
+                                // Beside a file there is room for the names only.
+                                if !viser {
+                                    if post.erMappe {
+                                        Tekst("mappe").stil(.dempet)
+                                    } else {
+                                        Tekst(størrelseSomTekst(post.størrelse)).stil(.dempet)
+                                    }
                                 }
                             }
                         }

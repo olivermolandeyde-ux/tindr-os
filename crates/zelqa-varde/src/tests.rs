@@ -940,3 +940,46 @@ fn a_long_list_leaves_the_right_column_clear_and_a_file_keeps_room() {
     assert!(list.h > 250 && text.h == list.h, "{list:?} {text:?}");
     assert_eq!(b.app.whole, 0);
 }
+
+#[test]
+fn a_file_is_never_written_over_with_another_ones_text() {
+    let mut b = filer();
+    b.machine
+        .clone()
+        .write("/home/stor.bin", &vec![b'a'; 20_000])
+        .unwrap();
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.write("ny");
+    b.click("Ny mappe");
+    settle(&mut b);
+    // Both clicked before the app has had the first answer.
+    let note = b.centre(b.find(Kind::Button, "notat.txt"));
+    b.click_at(note);
+    let big = b.centre(b.find(Kind::Button, "stor.bin"));
+    b.click_at(big);
+    settle(&mut b);
+    // The text that was on its way is not shown for the file chosen after it.
+    b.shows("For stor til å vises her");
+    assert!(!b.nodes().iter().any(|n| n.kind == Kind::TextArea));
+    assert_eq!(b.machine.0.borrow().files["/home/stor.bin"].len(), 20_000);
+}
+
+#[test]
+fn a_long_sum_stays_on_one_line_and_in_the_window() {
+    let mut b = Bench::open(KALKULATOR, 361, 1);
+    for c in "999999999999+999999999999+999999".chars() {
+        b.key(Key::Char(c));
+    }
+    let shown = lines(&b).1;
+    assert!(
+        shown.starts_with("...") && shown.ends_with("999999"),
+        "{shown}"
+    );
+    assert_eq!(b.app.whole, 0, "the keys no longer fit");
+    b.key(Key::Escape);
+    for c in "1×2×3×4×5×6×7×8×9".chars() {
+        b.key(Key::Char(if c == '×' { '*' } else { c }));
+    }
+    assert!(lines(&b).1.contains('×'));
+}

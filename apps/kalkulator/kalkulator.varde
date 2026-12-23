@@ -228,6 +228,36 @@ app Kalkulator {
         return ut.splitt("*").sammen("×")
     }
 
+    /// What there is room for on one line: the end of a long sum, which is where it is
+    /// being written.
+    fn endenAv(tekst: String, plass: Int) -> String {
+        var biter = tekst.bytes
+        var kuttet = false
+        while biter.antall > plass {
+            var rest: [UInt8] = []
+            var i = 1
+            while i < biter.antall {
+                rest.leggTil(biter[i])
+                i += 1
+            }
+            biter = rest
+            kuttet = true
+        }
+        // A sum is one byte to a sign, but for the times sign: never start in the middle of one.
+        while biter.antall > 0 && biter[0] >= 128 && biter[0] < 192 {
+            var rest: [UInt8] = []
+            var i = 1
+            while i < biter.antall {
+                rest.leggTil(biter[i])
+                i += 1
+            }
+            biter = rest
+        }
+        let ende = String.fraBytes(biter) ?? tekst
+        if kuttet { return "..." + ende }
+        return ende
+    }
+
     fn skrivInn(tegn: String) {
         if !svar.erTom {
             let videre = tegn == "+" || tegn == "-" || tegn == "*" || tegn == "/" || tegn == "%"
@@ -273,11 +303,11 @@ app Kalkulator {
                 if svar.erTom {
                     Tekst(" ")
                 } else {
-                    Tekst(linje()).stil(.dempet)
+                    Tekst(endenAv(linje(), 30)).stil(.dempet)
                 }
             }
             Rekke(fordeling: .slutt) {
-                Tekst(vist()).stil(.uthevet)
+                Tekst(endenAv(vist(), 20)).stil(.uthevet)
             }
             Rutenett(kolonner: 4, avstand: .s) {
                 Knapp("C") { tøm() }.snarvei("\u{1b}")

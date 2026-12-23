@@ -5,6 +5,8 @@ use crate::canvas::Picture;
 use crate::edit::{Edit, row_of, rows};
 use crate::layout::{BOX, Layout, SWITCH, cross, label_style, lines, style_of, width_of, write};
 use crate::tree::{Kind, Look, Node, Tree, prop};
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use zelqa_design::{Color, Palette, type_scale as ts};
 use zelqa_gfx::{Canvas, FP, Rect, Style};
@@ -172,8 +174,17 @@ impl Scene<'_> {
                 if n.text.chars().count() == 1 {
                     style.size = ts::TITLE * k as u32;
                 }
-                let x = r.x + (r.w - width_of(&n.text, &style)) / 2;
-                write(c, &n.text, (x, baseline(r, &style)), &style, ink);
+                // Text too wide for the button ends in dots.
+                let room = r.w - 16 * k;
+                let mut text = String::from(n.text.as_str());
+                if width_of(&text, &style) > room {
+                    while !text.is_empty() && width_of(&format!("{text}..."), &style) > room {
+                        text.pop();
+                    }
+                    text.push_str("...");
+                }
+                let x = r.x + (r.w - width_of(&text, &style)) / 2;
+                write(c, &text, (x, baseline(r, &style)), &style, ink);
             }
             Kind::Field => self.field(c, n, r, focused),
             Kind::TextArea => self.area(c, n, r, focused),

@@ -907,6 +907,8 @@ mod tests {
         on.disk.0.borrow_mut().full = true;
         on.cut(f, 0);
         assert_eq!(on.write(f, 0, "new"), Status::Io as i32);
+        // There is room again when it is closed: it still does not empty the file.
+        on.disk.0.borrow_mut().full = false;
         on.close(f);
         assert_eq!(on.has("/home/f").unwrap(), b"precious");
     }

@@ -215,11 +215,11 @@ impl Apps {
             return;
         };
         let mut handle = 0;
+        // A window larger than one stretch holds gets a picture as high as fits; the
+        // rest of it stays plain.
+        let h = h.min((STRETCH / (w.max(1) as u64 * 4)) as i32);
         if client.picture != Some((w, h)) {
             let bytes = w as u64 * h as u64 * 4;
-            if bytes > STRETCH {
-                return;
-            }
             if client.picture.take().is_some() {
                 let _ = mem_unmap(stretch(slot));
             }

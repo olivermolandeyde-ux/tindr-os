@@ -3418,3 +3418,50 @@ fn the_desktop_lights_nothing_inside_a_hosted_app() {
         }
     }
 }
+
+#[test]
+fn after_the_button_is_up_the_pointer_no_longer_belongs_to_the_app() {
+    use crate::hosted::AppEvent;
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Calculator);
+    d.open_app(AppId::Calculator);
+    d.app_events();
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    d.handle_pointer(r.x + 20, r.y + 80);
+    d.app_release((r.x + 20, r.y + 80));
+    d.app_events();
+    // Far outside the window: the app hears that the pointer left, and nothing more.
+    d.move_over_apps(5, 500);
+    d.move_over_apps(8, 500);
+    let events = d.app_events();
+    assert!(events.len() <= 1, "{events:?}");
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            AppEvent::Pointer {
+                what: crate::hosted::AppPointer::Move,
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+}
+
+#[test]
+fn an_app_that_ends_leaves_no_picture_behind() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Calculator);
+    d.open_app(AppId::Calculator);
+    d.app_events();
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    let (w, h) = (r.w - 2, r.h - 43);
+    let red = vec![0x00ff_0000u32; (w * h) as usize];
+    assert!(d.set_app_picture(AppId::Calculator, w, h, &red));
+    d.app_ended(AppId::Calculator);
+    d.open_app(AppId::Calculator);
+    let mut px = vec![0u32; 1280 * 800];
+    d.render(&mut Canvas::new(&mut px, 1280, 800).unwrap());
+    assert!(!px.contains(&0x00ff_0000));
+}

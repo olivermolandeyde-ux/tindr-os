@@ -167,3 +167,20 @@ fn a_long_chain_of_one_bucket_is_marked_to_its_end() {
         );
     }
 }
+
+#[test]
+fn folders_cannot_take_what_is_kept_for_removing() {
+    let mut fs = small(96);
+    let mut made = 0;
+    loop {
+        match fs.create_dir(&format!("/d{made}")) {
+            Ok(_) => made += 1,
+            Err(Error::NoSpace) => break,
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    for i in 0..made {
+        fs.remove(&format!("/d{i}"))
+            .unwrap_or_else(|e| panic!("remove {i} of {made}: {e:?}"));
+    }
+}

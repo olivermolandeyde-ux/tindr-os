@@ -297,6 +297,16 @@ impl Desktop {
             return;
         };
         let round = 13 * k;
+        // Where the picture does not reach, the window is plain.
+        let plain = self.theme.appearance().palette().surface;
+        for y in 0..r.h {
+            for x in 0..r.w {
+                if x >= *w || y >= *h {
+                    let cover = zelqa_look::round_cover(r.w, r.h, round, x, y.max(r.h / 2));
+                    c.blend(r.x + x, r.y + y, plain, cover);
+                }
+            }
+        }
         for y in 0..r.h.min(*h) {
             for x in 0..r.w.min(*w) {
                 // Only the lower corners of the window are round.
