@@ -1700,8 +1700,14 @@ fn a_new_home_gets_its_folders_and_two_of_them_stay() {
             .folders
             .contains(&"/home/Bilder".into())
     );
-    b.app.start();
+    // Opened again, by a new process on the same disk, it is still gone.
+    let machine = b.machine.clone();
+    let mut app = App::load(FILER, "/home", Box::new(machine)).expect("loads");
+    app.resize(860, 560, 1);
+    app.start();
+    b.app = app;
     settle(&mut b);
+    assert!(buttons(&b).contains(&"Foto".into()));
     assert!(
         !b.machine
             .0
