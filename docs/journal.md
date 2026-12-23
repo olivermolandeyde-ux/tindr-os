@@ -2317,3 +2317,9 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
   begge velgerne og for hvert filbildes plass på arket. Ni plantede feil fanges nå.
 - Ikke målt: minne og oppstartstid med skrivebordsprogrammet på 18,5 MiB. `mem-bench`
   måler skrivebordet tegnet i kjernen, ikke programmet; løftet om 150 MB er ikke bevist.
+- Andre runde: utseende 5, kode 5, filbildeprøvene 5, bakgrunnsprøvene 2: ingen prøve i
+  emulatoren så lenger at bakgrunnen byttet. `desktop-input` klikker nå et bilde, og de sju
+  plantede feilene fanges.
+- Målt med `test=usage` i QEMU (TCG): 77 MB (x86-64) og 73 MB (ARM64) i bruk på hele
+  maskinen med tomt skrivebord, under løftet om 150 MB. Oppstartstid er ikke målt (krever
+  maskinvareakselerasjon).
