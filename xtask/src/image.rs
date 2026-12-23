@@ -434,12 +434,13 @@ pub fn make_zelqa_gpt(
     out: &Path,
     disk_guid: [u8; 16],
     part_guid: [u8; 16],
+    cmdline: Option<&str>,
 ) -> Result<(), String> {
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     }
     let tmp = out.with_extension("esp.tmp");
-    make_zelqa_esp(arch, None, &tmp)?;
+    make_zelqa_esp(arch, cmdline, &tmp)?;
     let esp = std::fs::read(&tmp).map_err(|e| format!("read {}: {e}", tmp.display()))?;
     let _ = std::fs::remove_file(&tmp);
     let bytes = gpt_disk_bytes(&esp, disk_guid, part_guid)?;

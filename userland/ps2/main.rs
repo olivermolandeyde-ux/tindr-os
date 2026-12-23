@@ -17,6 +17,22 @@ const BUSY: u64 = 1 << 1;
 const AUX: u64 = 1 << 5;
 /// The longest any answer is waited for.
 const WAIT_NS: u64 = 100_000_000;
+/// How often the controller is looked at though no interrupt has come: rarely, until one
+/// has been seen to be missing.
+const LOOK_NS: u64 = 1_000_000_000;
+const POLL_NS: u64 = 10_000_000;
+/// How many bytes a diagnostic start writes out.
+const SHOWN: u32 = 14;
+
+/// Says `what` and two hexadecimal digits.
+fn say_byte(what: &str, value: u8) {
+    let mut line = [0u8; 64];
+    let n = what.len().min(line.len() - 4);
+    line[..n].copy_from_slice(&what.as_bytes()[..n]);
+    let digit = |d: u8| b"0123456789abcdef"[usize::from(d & 15)];
+    line[n..n + 4].copy_from_slice(&[b' ', digit(value >> 4), digit(value), b'\n']);
+    zelqa_rt::say(core::str::from_utf8(&line[..n + 4]).unwrap_or("ps2: ?\n"));
+}
 
 struct Controller(u64);
 
@@ -68,13 +84,19 @@ impl Controller {
     }
 
     /// Readies both, and says whether the pointer is there and has a wheel.
-    fn start(&self) -> Option<bool> {
+    fn start(&self, diag: bool) -> Option<bool> {
+        if diag {
+            say_byte("ps2: status", self.status() as u8);
+        }
         // Both off while they are set up.
         self.write(COMMAND, 0xad);
         self.write(COMMAND, 0xa7);
         self.empty();
         self.write(COMMAND, 0x20);
         let settings = self.read()?;
+        if diag {
+            say_byte("ps2: settings", settings);
+        }
         // No interrupts yet, and the keyboard's codes translated to set 1.
         let quiet = settings & !0x03 | 0x40;
         self.write(COMMAND, 0x60);
@@ -88,7 +110,10 @@ impl Controller {
             self.pointer(rate);
         }
         let wheel = self.pointer(0xf2) == Some(0xfa) && self.read() == Some(3);
-        self.pointer(0xf4);
+        let pointer = self.pointer(0xf4);
+        if diag {
+            say_byte("ps2: pointer answered", pointer.unwrap_or(0));
+        }
         self.write(DATA, 0xf4);
         let _ = self.read();
         self.empty();
@@ -150,13 +175,17 @@ fn rest(gate: u64) -> ! {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
+pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
+    let diag = (a0 >> 37) & 1 != 0;
     let gate = zelqa_rt::gate_create();
     let Some(device) = find() else {
+        if diag {
+            zelqa_rt::say("ps2: this machine shows no keyboard controller\n");
+        }
         rest(gate);
     };
     let controller = Controller(device);
-    let Some(wheel) = controller.start() else {
+    let Some(wheel) = controller.start(diag) else {
         zelqa_rt::say("ps2: the controller does not answer\n");
         rest(gate);
     };
@@ -169,6 +198,10 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut pointer = Pointer::new(wheel);
     let mut sink = Sink(0);
     let mut event = [0u8; 32];
+    let mut polling = false;
+    let mut shown = 0u32;
+    // Woken by the alarm and not by the controller.
+    let mut looked = false;
     loop {
         // Everything that waits is read, also what came before the interrupt was bound:
         // an edge that has passed does not come again.
@@ -177,7 +210,19 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
             if status & FULL == 0 {
                 break;
             }
+            if looked && !polling {
+                polling = true;
+                zelqa_rt::say("ps2: bytes without an interrupt, so it is asked often\n");
+            }
             let byte = zelqa_rt::port_read(device, DATA) as u8;
+            if diag && shown < SHOWN {
+                shown += 1;
+                let from = match status & AUX != 0 {
+                    true => "ps2: from the pointer",
+                    false => "ps2: from the keyboard",
+                };
+                say_byte(from, byte);
+            }
             if status & AUX != 0 {
                 let Some(moved) = pointer.push(byte) else {
                     continue;
@@ -192,6 +237,8 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
                 sink.send(Input::Key { code, kind });
             }
         }
-        zelqa_rt::recv(gate, &mut event);
+        // With no display to take them, events are only decoded.
+        zelqa_rt::alarm(gate, if polling { POLL_NS } else { LOOK_NS });
+        looked = zelqa_rt::recv(gate, &mut event) == 1 && event[0] == 0;
     }
 }

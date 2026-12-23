@@ -80,6 +80,12 @@ pub struct BootState {
 pub static BOOT: SpinLock<Option<BootState>> = SpinLock::new(None);
 
 /// The test this boot runs (`test=<name>` on the command line), if any.
+pub fn diag_mode() -> bool {
+    let boot = BOOT.try_lock().and_then(|b| *b);
+    boot.is_some_and(|b| cmdline::value(b.cmdline, "diag").is_some())
+}
+
+/// The `test=` of the command line, when there is one.
 pub fn test_mode() -> Option<&'static str> {
     BOOT.try_lock()
         .and_then(|b| *b)

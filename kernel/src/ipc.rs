@@ -2589,6 +2589,10 @@ pub fn setup_hearth_plain() -> Result<Born, &'static str> {
     let mut born = setup_initrd_task(Phase::None, "system/hearth.elf")?;
     // Bit 3: a normal boot, not a test.
     born.arg0 = 8;
+    // Bit 6: `diag` on the command line, to try the machine with the log on the screen.
+    if crate::diag_mode() {
+        born.arg0 |= 64;
+    }
     if crate::screen::hardware().is_some() {
         give_screen(&mut IPC.lock(), born.task)?;
         // Tells Hearth to start the services that need the screen.

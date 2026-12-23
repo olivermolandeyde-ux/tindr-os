@@ -2184,12 +2184,17 @@ fn make_disk_images(a: Arch) -> Result<Vec<std::path::PathBuf>, String> {
     match a {
         Arch::X86_64 => {
             let out = repo_root().join("build/zelqa-hp-pc-x86_64.img");
-            image::make_zelqa_gpt(a, &out, HP_DISK_GUID, HP_PART_GUID)?;
+            image::make_zelqa_gpt(a, &out, HP_DISK_GUID, HP_PART_GUID, None)?;
+            // The same system, with the log left on the screen to be photographed.
+            let diag = repo_root().join("build/zelqa-hp-diag-x86_64.img");
+            image::make_zelqa_gpt(a, &diag, HP_DISK_GUID, HP_PART_GUID, Some("diag=1"))?;
+            // Not one of the system images: it is for finding faults.
+            println!("diagnostic image: {}", diag.display());
             Ok(vec![out])
         }
         Arch::Aarch64 => {
             let out = repo_root().join("build/zelqa-vmware-fusion-aarch64.img");
-            image::make_zelqa_gpt(a, &out, FUSION_DISK_GUID, FUSION_PART_GUID)?;
+            image::make_zelqa_gpt(a, &out, FUSION_DISK_GUID, FUSION_PART_GUID, None)?;
             // Platform ESPs are 64 MiB (see image::make_zelqa_gpt); use the
             // same size computation as the image builder for the extent.
             let sectors = image::gpt_image_len(64 * 1024 * 1024) / 512;

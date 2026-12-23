@@ -28,6 +28,8 @@ static AUDIO_TEST_MODE: AtomicBool = AtomicBool::new(false);
 static HAS_SCREEN: AtomicBool = AtomicBool::new(false);
 /// Set on a normal boot, so programs do not run their self-tests.
 static NORMAL_BOOT: AtomicBool = AtomicBool::new(false);
+/// `diag` on the command line: programs say more, and the screen keeps the log.
+static DIAG: AtomicBool = AtomicBool::new(false);
 /// `test=display-restart`: the first display Task must exit once.
 static DISPLAY_CRASH_TEST: AtomicBool = AtomicBool::new(false);
 /// `test=usage`: the display Task checks what it measures.
@@ -86,6 +88,9 @@ fn start_service(svc: &mut Service, gate: u64) -> bool {
     }
     if USAGE_TEST.load(Ordering::Relaxed) && svc.name == "display" {
         arg |= 1u64 << 36;
+    }
+    if DIAG.load(Ordering::Relaxed) {
+        arg |= 1u64 << 37;
     }
     let id = zelqa_rt::spawn(&svc.program, gate, arg);
     if id >= u64::MAX - 64 {
@@ -225,6 +230,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     NORMAL_BOOT.store(a0 & 8 != 0, Ordering::Relaxed);
     DISPLAY_CRASH_TEST.store(a0 & 16 != 0, Ordering::Relaxed);
     USAGE_TEST.store(a0 & 32 != 0, Ordering::Relaxed);
+    DIAG.store(a0 & 64 != 0, Ordering::Relaxed);
     let mut services: Vec<Service> = Vec::new();
     let mut name = [0u8; 128];
     let mut index = 0u64;
@@ -256,6 +262,10 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         // In the self-test boots the block driver has the disks to itself, and the input
         // tests their devices.
         services.retain(|s| s.name != "keeper" && s.name != "ps2");
+    }
+    if a0 & 64 != 0 {
+        // The log stays on the screen, to be photographed: nothing draws over it.
+        services.retain(|s| s.name != "display");
     }
     if !HAS_SCREEN.load(Ordering::Relaxed) {
         // Without a screen there is nothing to grant, so those services stay off.

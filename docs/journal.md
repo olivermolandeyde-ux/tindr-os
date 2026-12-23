@@ -2364,3 +2364,11 @@ starter med avbruddskontrolleren i x2APIC-modus, og kjernen skrev den tilbake ti
 prosessoren nekter. Rettet ved å bruke x2APIC når fastvaren har valgt det. Kan ikke gjenskapes
 her: QEMU 8.2 med TCG har ikke x2APIC. Modusvalg og registernumre er prøvd på verten; resten
 prøves på maskinen.
+
+## 2026-12-23: ZELQA startet til skrivebordet på HP zBook 8 G1i
+
+Etter x2APIC-rettelsen kom skrivebordet opp i 1920 × 1200 (video fra Oliver). Loggen viste at
+ACPI-tolken stopper etter 4946 objekter (Unsupported 95), og 18 PCI-funksjoner. Om tastatur
+og styreflate virker, var ikke mulig å se. Laget et diagnosebilde (`diag=1`): skrivebordet
+startes ikke, og PS/2-driveren skriver ut det den får. Driveren spør også kontrolleren selv hvis
+avbrudd uteblir. `cargo xtask image x86` lager `build/zelqa-hp-diag-x86_64.img`.
