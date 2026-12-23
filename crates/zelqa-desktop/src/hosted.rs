@@ -13,15 +13,17 @@ use zelqa_window::setting;
 
 /// The pages of the settings app.
 const PAGES: u32 = 14;
+/// The page it opens on: appearance, under the two for the radios.
+pub(crate) const FIRST_PAGE: u32 = 2;
 
 /// The page of the settings app that has what settings row `row` has.
 pub(crate) fn page_of(row: Row) -> u32 {
     match row {
-        Row::DarkTheme | Row::Motion | Row::Tiling => 0,
-        Row::Wallpaper => 1,
-        Row::Notices => 2,
-        Row::Backup | Row::Access => 7,
-        Row::Session | Row::History => 8,
+        Row::DarkTheme | Row::Motion | Row::Tiling => FIRST_PAGE,
+        Row::Wallpaper => 3,
+        Row::Notices => 4,
+        Row::Backup | Row::Access => 9,
+        Row::Session | Row::History => 10,
     }
 }
 

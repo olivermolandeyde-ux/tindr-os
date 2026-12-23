@@ -560,7 +560,7 @@ impl Desktop {
             wall_time: None,
             wall_seconds: 0,
             prefs: prefs::Prefs::default(),
-            app_page: 0,
+            app_page: hosted::FIRST_PAGE,
             theme: Theme::Dark,
             workspaces: vec![Workspace::new("Hoved")],
             current: 0,

@@ -4100,16 +4100,17 @@ fn a_search_for_a_setting_asks_the_app_for_its_page() {
     let page = |d: &Desktop| d.app_settings()[usize::from(s::PAGE)];
     let mut d = Desktop::new();
     // The app has gone to the mouse page by itself.
-    d.set_app_setting(s::PAGE, 5);
-    assert_eq!(page(&d), 5);
+    assert_eq!(page(&d), 2, "appearance, not one of the radios");
+    d.set_app_setting(s::PAGE, 7);
+    assert_eq!(page(&d), 7);
     d.set_app_setting(s::PAGE, 99);
-    assert_eq!(page(&d), 5);
+    assert_eq!(page(&d), 7);
     assert!(d.click_tool(Tool::Search));
     for c in "bak".chars() {
         assert!(d.handle(Key::Char(c)));
     }
     assert!(d.handle(Key::Enter));
-    assert_eq!(page(&d), 1);
+    assert_eq!(page(&d), 3);
 }
 
 #[test]

@@ -2597,6 +2597,7 @@ fn settings_app() -> Bench {
         ("minne", "77"),
         ("minne-totalt", "505"),
         ("prosessorer", "1"),
+        ("side", "2"),
         ("klokke", "1"),
         ("ikoner", "1"),
         ("dato", "1"),
@@ -2721,11 +2722,9 @@ fn settings_pages_search_and_the_panels_of_the_desktop() {
 #[test]
 fn settings_open_on_the_page_the_desktop_asks_for() {
     let mut b = settings_app();
-    b.machine
-        .0
-        .borrow_mut()
-        .settings
-        .push(("side".into(), "2".into()));
+    let mut disk = b.machine.0.borrow_mut();
+    disk.settings.iter_mut().find(|s| s.0 == "side").unwrap().1 = "4".into();
+    drop(disk);
     b.app.refresh();
     b.shows("Vis varsler");
 }
@@ -2821,11 +2820,11 @@ fn settings_tell_their_page_and_follow_the_desktops() {
     b.click("Mus");
     settle(&mut b);
     let last = b.machine.0.borrow().asked.last().cloned();
-    assert_eq!(last, Some(("side".into(), "5".into())));
+    assert_eq!(last, Some(("side".into(), "7".into())));
     b.shows("Pekerfart");
     // A search for the wallpaper asks for its page.
     let mut disk = b.machine.0.borrow_mut();
-    disk.settings.iter_mut().find(|s| s.0 == "side").unwrap().1 = "1".into();
+    disk.settings.iter_mut().find(|s| s.0 == "side").unwrap().1 = "3".into();
     drop(disk);
     b.app.refresh();
     b.shows("Honning");

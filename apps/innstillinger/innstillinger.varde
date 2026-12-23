@@ -6,7 +6,7 @@ import tindr.system
 
 fn sider() -> [String] {
     // The desktop asks for a page by its place here.
-    return ["Utseende", "Bakgrunn", "Varsler", "Skrivebord", "Klokke", "Mus", "Bruker", "Sikkerhet", "Historikk", "Om ZELQA", "Wi-Fi", "Bluetooth", "Lyd", "Språk og tastatur"]
+    return ["Wi-Fi", "Bluetooth", "Utseende", "Bakgrunn", "Varsler", "Skrivebord", "Klokke", "Mus", "Bruker", "Sikkerhet", "Historikk", "Om ZELQA", "Lyd", "Språk og tastatur"]
 }
 
 fn tegnFor(side: String) -> String {
@@ -135,8 +135,8 @@ app ZelqaInnstillinger {
                         }
                     }
                 }
-            }
-            }.maksBredde(170)
+            }.utfylling(.xs)
+            }.maksBredde(178)
             Rull {
                 Kolonne(avstand: .m, justering: .strekk) {
                     Tekst(valgt()).stil(.uthevet)
