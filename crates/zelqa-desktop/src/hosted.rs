@@ -12,7 +12,7 @@ use crate::{AppId, Desktop, Key, TITLE_H, inside, look};
 use zelqa_window::setting;
 
 /// The pages of the settings app.
-const PAGES: u32 = 14;
+const PAGES: u32 = 15;
 /// The page it opens on: appearance, under the two for the radios.
 pub(crate) const FIRST_PAGE: u32 = 2;
 
@@ -213,6 +213,7 @@ impl Desktop {
         out[usize::from(setting::HEIGHT)] = self.viewport_h.max(0) as u32;
         out[usize::from(setting::ARROW)] = prefs.arrow();
         out[usize::from(setting::ARROW_SIZE)] = prefs.size();
+        out[usize::from(setting::SCALE)] = prefs.scale();
         out
     }
 
@@ -230,6 +231,7 @@ impl Desktop {
             setting::USER if value <= crate::prefs::USERS => prefs.set_user(value),
             setting::ARROW if value <= 1 => prefs.set_arrow(value),
             setting::ARROW_SIZE if value <= 2 => prefs.set_size(value),
+            setting::SCALE if value <= 2 => prefs.set_scale(value),
             _ => return false,
         }
         if prefs == self.prefs {
@@ -284,7 +286,10 @@ impl Desktop {
                 }
                 return true;
             }
-            setting::CLOCK..=setting::USER | setting::ARROW | setting::ARROW_SIZE => {
+            setting::CLOCK..=setting::USER
+            | setting::ARROW
+            | setting::ARROW_SIZE
+            | setting::SCALE => {
                 return self.set_pref(key, value);
             }
             _ => return false,

@@ -174,6 +174,11 @@ fn present_regions_converts_only_named_rectangles() {
 #[test]
 fn scale_follows_screen_size() {
     assert_eq!(scale_for(1280, 800), 1);
+    for (w, h) in [(1680, 1050), (1920, 1080), (1920, 1200)] {
+        assert_eq!(scale_for(w, h), 1, "{w}x{h}");
+    }
+    assert_eq!(scale_for(2560, 1440), 2);
+    assert_eq!(scale_for(2880, 1864), 2);
     assert_eq!(scale_for(2560, 1600), 2);
     assert_eq!(scale_for(3840, 2160), 3);
 }

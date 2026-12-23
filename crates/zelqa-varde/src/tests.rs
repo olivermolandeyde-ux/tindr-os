@@ -2953,3 +2953,17 @@ fn a_line_is_lit_with_its_sign() {
         assert_ne!(before[i], after[i], "{x}");
     }
 }
+
+#[test]
+fn the_screen_page_shows_the_resolution_and_sets_the_size() {
+    let mut b = settings_app();
+    b.app.resize(760, 700, 1);
+    b.h = 720;
+    b.click("Skjerm");
+    settle(&mut b);
+    b.shows("1280 × 800");
+    b.click("200 %");
+    settle(&mut b);
+    assert_eq!(asked(&b), [("skala".into(), "2".into())]);
+    assert!(switches(&b).is_empty());
+}

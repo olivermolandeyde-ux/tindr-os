@@ -59,9 +59,29 @@ pub fn largest_mode(
         .max_by_key(|&(w, h)| u64::from(w) * u64::from(h))
 }
 
+/// Whether the mode the firmware came up in is to be left as it is: larger than the
+/// usual one and not larger than `limit`. A PC's firmware starts in the screen's own
+/// size, which the usual modes would shrink.
+pub fn keeps_current(current: (u32, u32), usual: (u32, u32), limit: (u32, u32)) -> bool {
+    let area = |m: (u32, u32)| u64::from(m.0) * u64::from(m.1);
+    area(current) > area(usual) && current.0 <= limit.0 && current.1 <= limit.1
+}
+
 #[cfg(test)]
 mod mode_tests {
     use super::largest_mode;
+
+    #[test]
+    fn a_large_screen_keeps_the_mode_it_started_in() {
+        let keeps = |m| super::keeps_current(m, (1280, 800), (2880, 1864));
+        for mode in [(1920, 1080), (2560, 1440), (2880, 1800), (1600, 900)] {
+            assert!(keeps(mode), "{mode:?}");
+        }
+        // The usual one or smaller is replaced by the usual, and so is one too large.
+        for mode in [(1280, 800), (1024, 768), (800, 600), (3840, 2160)] {
+            assert!(!keeps(mode), "{mode:?}");
+        }
+    }
 
     #[test]
     fn the_largest_mode_inside_the_limit_wins() {

@@ -208,7 +208,7 @@ impl Desktop {
         empty: &mut Option<Vec<u32>>,
     ) {
         let (w, h) = (c.width(), c.height());
-        let k = scale_for(w as u32, h as u32) as i32;
+        let k = self.k();
         let p = self.theme.appearance().palette();
         let apart = self.content_is_apart((w, h), k);
         if from.is_none() {
@@ -259,7 +259,7 @@ impl Desktop {
     }
 
     fn draw_search(&self, c: &mut Canvas<'_>) {
-        let k = scale_for(c.width() as u32, c.height() as u32) as i32;
+        let k = self.k();
         self.draw_finder(c, k, self.theme.appearance().palette());
     }
 
@@ -274,7 +274,7 @@ impl Desktop {
         keep: bool,
     ) -> Option<Rect> {
         let size = (c.width(), c.height());
-        let k = scale_for(size.0 as u32, size.1 as u32) as i32;
+        let k = self.k();
         let quiet = !self.control_open && !self.page_open() && !self.overview_open;
         let shell = self.stage_key(Stage::Shell, size, k);
         let apart = self.content_is_apart(size, k);

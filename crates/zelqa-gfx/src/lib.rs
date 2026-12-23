@@ -709,12 +709,13 @@ pub fn present(
     }
 }
 
-/// Integer UI scale for a screen: 1 up to 1600 px wide, 2 up to 3200, then 3.
+/// Integer UI scale for a screen: 1 up to 2000 px wide (a 1920x1080 monitor is one to
+/// one), 2 up to 3200, then 3.
 pub fn scale_for(width: u32, height: u32) -> u32 {
     let short = width.min(height * 16 / 10);
     match short {
-        0..=1600 => 1,
-        1601..=3200 => 2,
+        0..=2000 => 1,
+        2001..=3200 => 2,
         _ => 3,
     }
 }

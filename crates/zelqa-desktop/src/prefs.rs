@@ -14,6 +14,7 @@ const SPEED_AT: u32 = 5;
 const USER_AT: u32 = 7;
 const OWN_ARROW: u16 = 1 << 10;
 const SIZE_AT: u32 = 11;
+const SCALE_AT: u32 = 13;
 /// Pictures a user can have.
 pub const USERS: u32 = 6;
 
@@ -25,6 +26,7 @@ impl Prefs {
         prefs.set_user(u32::from(bits >> USER_AT) & 7);
         prefs.set_arrow(u32::from(bits & OWN_ARROW != 0));
         prefs.set_size(u32::from(bits >> SIZE_AT) & 3);
+        prefs.set_scale(u32::from(bits >> SCALE_AT) & 3);
         prefs
     }
 
@@ -65,6 +67,16 @@ impl Prefs {
     /// 0 ordinary, 1 large, 2 largest.
     pub fn size(self) -> u32 {
         u32::from((self.0 >> SIZE_AT) & 3).min(2)
+    }
+
+    /// How large everything is: 0 as the screen suggests, 1 one to one, 2 doubled.
+    pub fn scale(self) -> u32 {
+        u32::from((self.0 >> SCALE_AT) & 3).min(2)
+    }
+
+    pub fn set_scale(&mut self, scale: u32) {
+        let scale = if scale <= 2 { scale as u16 } else { 0 };
+        self.0 = self.0 & !(3 << SCALE_AT) | scale << SCALE_AT;
     }
 
     pub fn set_arrow(&mut self, arrow: u32) {

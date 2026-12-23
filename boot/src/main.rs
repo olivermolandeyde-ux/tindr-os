@@ -24,8 +24,8 @@ const KERNEL_PATH: &str = "\\zelqa\\kernel.elf";
 const CMDLINE_PATH: &str = "\\zelqa\\cmdline.txt";
 /// Screen modes in order of preference (decision D19).
 const MODES: &[(u32, u32)] = &[(1280, 800), (1024, 768), (800, 600)];
-/// Arm virtual machines on a Mac have large screens: take the largest mode up to this.
-#[cfg(target_arch = "aarch64")]
+/// The largest screen the desktop is run at. Arm virtual machines on a Mac have large
+/// ones, where the largest mode up to this is taken.
 const LARGEST: (u32, u32) = (2880, 1864);
 const PAGE: u64 = 4096;
 
@@ -153,7 +153,11 @@ fn load(fw: Firmware, image: Handle, out: &mut Out, start: u64) -> Result<Never,
                     .or_else(|| gop.set_preferred(MODES))
             };
             #[cfg(target_arch = "x86_64")]
-            let chosen = gop.set_preferred(MODES);
+            let chosen = gop
+                .framebuffer()
+                .map(|fb| (fb.width, fb.height))
+                .filter(|&current| zelqa_efi::keeps_current(current, MODES[0], LARGEST))
+                .or_else(|| gop.set_preferred(MODES));
             match gop.framebuffer() {
                 Some(fb) if fb.format <= 2 => {
                     let _ = writeln!(

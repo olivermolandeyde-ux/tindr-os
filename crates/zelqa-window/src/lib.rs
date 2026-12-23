@@ -61,7 +61,7 @@ pub enum ToApp {
 /// The settings the desktop and its settings app say to each other, each a number.
 pub mod setting {
     /// What the app calls them, in the order of their keys.
-    pub const NAMES: [&str; 21] = [
+    pub const NAMES: [&str; 22] = [
         "mørk",
         "animasjoner",
         "fliser",
@@ -83,6 +83,7 @@ pub mod setting {
         "oppetid",
         "peker",
         "pekerstørrelse",
+        "skala",
     ];
     pub const DARK: u8 = 0;
     pub const MOTION: u8 = 1;
@@ -112,6 +113,8 @@ pub mod setting {
     pub const ARROW: u8 = 19;
     /// How large the pointer is: 0 ordinary, 1 large, 2 largest.
     pub const ARROW_SIZE: u8 = 20;
+    /// How large everything is drawn: 0 as the screen suggests, 1 or 2 times.
+    pub const SCALE: u8 = 21;
     /// Asked for only: one of the desktop's own panels, 1 backup, 2 access, 3 history,
     /// 4 session.
     pub const OPEN: u8 = 200;

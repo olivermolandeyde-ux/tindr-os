@@ -656,7 +656,13 @@ impl Desktop {
     }
 
     fn k(&self) -> i32 {
-        scale_for(self.viewport_w as u32, self.viewport_h as u32) as i32
+        let suggested = scale_for(self.viewport_w as u32, self.viewport_h as u32) as i32;
+        match self.prefs.scale() {
+            1 => 1,
+            // Doubled only where there is room for the desktop twice as large.
+            2 if self.viewport_w >= 1600 && self.viewport_h >= 1000 => 2,
+            _ => suggested,
+        }
     }
 
     pub fn workspace(&self) -> &Workspace {

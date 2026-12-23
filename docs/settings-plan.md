@@ -32,3 +32,10 @@ Oliver vil ha «absolutt alt»; nye ønsker føres her.
   i hurtigpanelet, uten virkning, til animasjonene finnes eller den fjernes der også.
 - Ingen valg overlever omstart: `/home` ligger i minnet, og økten lagres ikke til disk.
 - Brukerbildet vises bare i Innstillinger.
+
+## Skjerm (bygd 2026-12-23)
+- Siden «Skjerm» viser oppløsningen og lar en velge størrelsen på alt (automatisk, 100 %, 200 %).
+- Å bytte oppløsning eller hertz mens systemet går krever en grafikkdriver som kan sette
+  skjermmodus (virtio-gpu, VMware SVGA, Intel). Det finnes ikke ennå; fastvaren velger
+  oppløsningen ved oppstart, og hertz kan vi verken lese eller sette.
+- Bare prøvd i QEMU. VMware Fusion og en ekte PC er ikke prøvd med stor skjerm.

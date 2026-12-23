@@ -4134,3 +4134,95 @@ fn pointer_speed_keeps_what_a_slow_pointer_has_not_moved() {
     assert_eq!(gone(2, &[1, 2, -7]), -8);
     assert_eq!(gone(2, &[i16::MAX]), i16::MAX);
 }
+
+/// Screens people have, from an old small one to 5K, wide ones and ones on their side.
+const SCREENS: [(i32, i32); 20] = [
+    (640, 480),
+    (800, 600),
+    (1024, 600),
+    (1024, 768),
+    (1280, 720),
+    (1280, 800),
+    (1366, 768),
+    (1440, 900),
+    (1600, 900),
+    (1680, 1050),
+    (1920, 1080),
+    (1920, 1200),
+    (2560, 1080),
+    (2560, 1440),
+    (2880, 1864),
+    (3440, 1440),
+    (3840, 2160),
+    (5120, 2880),
+    (800, 1280),
+    (1080, 1920),
+];
+
+#[test]
+fn nothing_leaves_any_screen() {
+    let mut wrong = Vec::new();
+    for (w, h) in SCREENS {
+        let screen = Rect::new(0, 0, w, h);
+        let within = |r: Rect| {
+            r.w > 0
+                && r.h > 0
+                && r.x >= screen.x
+                && r.y >= screen.y
+                && r.x + r.w <= screen.w
+                && r.y + r.h <= screen.h
+        };
+        for tiled in [false, true] {
+            let mut d = Desktop::new();
+            d.set_viewport(w, h);
+            let k = d.k();
+            for app in AppId::ALL {
+                d.open_app(app);
+            }
+            if tiled {
+                d.toggle_tiling();
+            }
+            for (win, r) in d.window_rects((w, h), k) {
+                // Eight side by side on the smallest screen are narrow, and still usable.
+                if !within(r) || r.w < 110 * k || r.h < 80 * k {
+                    wrong.push(format!("{w}x{h} tiled={tiled} {:?} {r:?}", win.app));
+                }
+            }
+        }
+        let k = scale_for(w as u32, h as u32) as i32;
+        let mut parts = vec![("dock", dock_rect(w, h, k))];
+        parts.push(("control", control::panel_rect(w, k)));
+        parts.extend((0..3).map(|i| ("icon", column_rect(i, k))));
+        parts.extend((0..3).map(|i| ("notice", notification_rect(i, w, h, k))));
+        for (name, r) in parts {
+            if !within(r) {
+                wrong.push(format!("{w}x{h} {name} {r:?}"));
+            }
+        }
+        // The icons stand clear of the dock.
+        let low = column_rect(2, k);
+        if overlap(low, dock_rect(w, h, k)) {
+            wrong.push(format!("{w}x{h} an icon under the dock"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}
+
+#[test]
+fn the_size_of_everything_can_be_chosen() {
+    use zelqa_window::setting as s;
+    let mut d = Desktop::new();
+    d.set_viewport(1920, 1080);
+    assert_eq!(d.k(), 1, "a 1080p monitor is one to one");
+    assert!(d.set_app_setting(s::SCALE, 2));
+    assert_eq!(d.k(), 2);
+    assert!(d.set_app_setting(s::SCALE, 0));
+    d.set_viewport(2880, 1864);
+    assert_eq!(d.k(), 2);
+    assert!(d.set_app_setting(s::SCALE, 1));
+    assert_eq!(d.k(), 1);
+    // Doubling is not taken where the desktop would not fit twice as large.
+    d.set_viewport(1280, 800);
+    assert!(d.set_app_setting(s::SCALE, 2));
+    assert_eq!(d.k(), 1);
+}
