@@ -3452,20 +3452,20 @@ impl Desktop {
         );
         let edge = Rect::new(r.x + k, r.y + bar_h, r.w - 2 * k, k);
         c.fill_round_rect(edge, 0, p.glass_edge, 36);
-        let title = win.app.title().to_uppercase();
+        let title = win.app.title();
         draw_text(
             c,
-            &title,
+            title,
             r.x + 16 * k,
             r.y + 26 * k,
-            style(ts::CAPTION, ts::WEIGHT_BOLD, k),
+            style(ts::CAPTION + 2, ts::WEIGHT_BOLD, k),
             if focused { p.text } else { p.text_muted },
         );
         // Window controls: minimize, maximize, close.
         for slot in 0..3 {
             let b = window_control_rect(r, slot, k);
             // The rectangle takes the click; the button itself is smaller.
-            let face = Rect::new(b.x + 4 * k, b.y + 4 * k, b.w - 8 * k, b.h - 8 * k);
+            let face = Rect::new(b.x + 5 * k, b.y + 5 * k, b.w - 10 * k, b.h - 10 * k);
             look::window_button(c, slot, face);
         }
     }
@@ -3884,10 +3884,10 @@ fn desktop_area(w: i32, h: i32, k: i32) -> Rect {
 
 fn window_control_rect(win_rect: Rect, slot: usize, k: i32) -> Rect {
     Rect::new(
-        win_rect.x + win_rect.w - (10 + (3 - slot as i32) * 22) * k,
-        win_rect.y + 10 * k,
-        22 * k,
-        22 * k,
+        win_rect.x + win_rect.w - (8 + (3 - slot as i32) * 28) * k,
+        win_rect.y + (TITLE_H - 28) * k / 2,
+        28 * k,
+        28 * k,
     )
 }
 

@@ -202,7 +202,8 @@ pub fn chrome_line(c: &mut Canvas<'_>, p: &Palette, y: i32, k: i32) {
     for x in 0..w {
         // 0 at the ends, 1000 in the middle.
         let t = 1000 - ((x * 2 - w).abs() * 1000 / w.max(1));
-        let a = (t * 255 / 720).clamp(0, 255) as u8;
+        // Never more than an eighth: it marks the edge and does not compete with it.
+        let a = (t * 32 / 720).clamp(0, 32) as u8;
         for row in 0..2 * k {
             c.blend(x, y + row, p.chrome, a);
         }
