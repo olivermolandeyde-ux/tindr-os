@@ -617,6 +617,14 @@ mod tests {
     }
 
     #[test]
+    fn a_name_is_something_and_stays_below() {
+        assert!(is_safe("a/b"));
+        for bad in ["", ".", "..", "a/..", "/a", "a/", "a\0", "a\n", "a\t"] {
+            assert!(!is_safe(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn no_name_leads_out_of_the_folder() {
         let mut app = App::new();
         let (at, len) = app.text(0, "data");

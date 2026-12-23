@@ -53,3 +53,5 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - Vurdering tolv: 4, 4, 3. Alt rettet: Filer skriver ikke over endringer gjort utenfra,
   feil sies på norsk, lista ser ut som en liste, og QEMU-testen bruker nå Filer på ordentlig
   (lage, skrive, lukke, åpne igjen, gi nytt navn, slette).
+- Vurdering tretten: sikkerhet 3, utseende 5 (godkjent), tester 4. Feilene (tekst tapt ved
+  rask skriving, to regnefeil i visningen, gamle filstørrelser) er rettet. Ny vurdering kjører.

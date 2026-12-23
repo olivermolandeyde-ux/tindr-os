@@ -210,8 +210,9 @@ app Kalkulator {
     @tilstand var svar = ""
     /// What the answer is exactly, so that the next sum goes on without rounding.
     @tilstand var forrige = Brøk(teller: 0, nevner: 1)
-    /// Whether the sum starts from that answer.
+    /// Whether the sum starts from an earlier answer, and which one.
     @tilstand var fra = false
+    @tilstand var start = Brøk(teller: 0, nevner: 1)
 
     /// The large line: the answer when there is one, else the sum being written.
     fn vist() -> String {
@@ -223,7 +224,7 @@ app Kalkulator {
 
     fn linje() -> String {
         var ut = uttrykk
-        if fra { ut = skriv(forrige) + ut }
+        if fra { ut = skriv(start) + ut }
         if ut.erTom { return " " }
         return ut.splitt("*").sammen("×")
     }
@@ -259,26 +260,30 @@ app Kalkulator {
     }
 
     fn skrivInn(tegn: String) {
+        let videre = tegn == "+" || tegn == "-" || tegn == "*" || tegn == "/" || tegn == "%"
         if !svar.erTom {
-            let videre = tegn == "+" || tegn == "-" || tegn == "*" || tegn == "/" || tegn == "%"
             fra = videre && svar != "Går ikke"
+            start = forrige
             uttrykk = ""
             svar = ""
+        } else if fra && uttrykk.erTom && !videre {
+            // The operator after an answer was rubbed out: a new sum, not a longer number.
+            fra = false
         }
         if uttrykk.antall < 32 { uttrykk += tegn }
     }
 
     fn visSvar() {
-        if uttrykk.erTom && !fra { return }
+        // Once is enough: the answer shows, and the sum above it is the one it came from.
+        if !svar.erTom || (uttrykk.erTom && !fra) { return }
         var verdi = verdiAv(uttrykk, nil)
-        if fra { verdi = verdiAv(uttrykk, forrige) }
+        if fra { verdi = verdiAv(uttrykk, start) }
         if let x = verdi {
             forrige = x
             svar = skriv(x)
         } else {
             svar = "Går ikke"
         }
-        fra = false
     }
 
     fn tøm() {

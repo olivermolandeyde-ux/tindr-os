@@ -489,6 +489,7 @@ fn pictures() {
         for v in px {
             out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
         }
+        std::fs::create_dir_all(&folder).expect("a folder");
         std::fs::write(format!("{folder}/brett-{name}.ppm"), out).expect("written");
         let mut b = Bench::open(KALKULATOR, 440, 2);
         for c in "1/3+2=".chars() {
@@ -768,7 +769,7 @@ fn folders_and_files_are_made_renamed_and_entered() {
     b.click("dok");
     settle(&mut b);
     b.shows("Hjem/dok");
-    b.shows("Mappen er tom");
+    b.shows("Mappa er tom");
     let field = b.centre(b.first(Kind::Field));
     b.click_at(field);
     b.ctrl('a');
@@ -1127,7 +1128,7 @@ fn a_file_someone_else_has_changed_is_left_alone() {
         b.machine.0.borrow().files["/home/notat.txt"],
         b"from the terminal"
     );
-    b.shows("Ikke lagret: fila er endret et annet sted. Velg den på nytt.");
+    b.shows("Ikke lagret: notat.txt er endret et annet sted. Velg den på nytt.");
     // Chosen again, it is theirs that is shown, and writing works.
     b.click("aa.txt");
     settle(&mut b);
@@ -1203,7 +1204,7 @@ fn a_folder_that_cannot_be_read_is_not_called_empty() {
     };
     settle(&mut b);
     b.shows("Kan ikke lese mappa");
-    assert!(!b.texts().iter().any(|t| t == "Mappen er tom"));
+    assert!(!b.texts().iter().any(|t| t == "Mappa er tom"));
 }
 
 #[test]
@@ -1295,4 +1296,183 @@ fn a_key_the_field_leaves_alone_is_still_no_shortcut_while_writing() {
     b.write("ord");
     b.key(Key::Escape);
     assert_eq!(b.nodes()[b.first(Kind::Field)].text, "ord");
+}
+
+/// Answers until the app has nothing more to wait for.
+fn catch_up(b: &mut Bench) {
+    for _ in 0..200 {
+        b.wait(0);
+    }
+}
+
+fn kept(b: &Bench, path: &str) -> String {
+    String::from_utf8_lossy(&b.machine.0.borrow().files[path]).into()
+}
+
+#[test]
+fn a_burst_of_keys_the_disk_has_not_answered_yet_is_all_saved() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("0123456789012345678901234567890123456789");
+    catch_up(&mut b);
+    let shown = b.nodes()[b.first(Kind::TextArea)].text.clone();
+    assert_eq!(shown.len(), 41);
+    assert_eq!(kept(&b, "/home/aa.txt"), shown);
+    b.shows("Lagret");
+}
+
+#[test]
+fn text_on_its_way_is_not_lost_by_going_to_another_file() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("first");
+    // Away and back before the disk has answered anything.
+    b.click("notat.txt");
+    b.click("aa.txt");
+    catch_up(&mut b);
+    let shown = b.nodes()[b.first(Kind::TextArea)].text.clone();
+    assert!(shown.contains("first"), "{shown}");
+    assert_eq!(kept(&b, "/home/aa.txt"), shown);
+    assert_eq!(kept(&b, "/home/notat.txt"), "blåbær\n");
+}
+
+#[test]
+fn a_file_is_not_renamed_under_a_save() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.write("b");
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("tekst");
+    b.click("Gi nytt navn");
+    b.shows("Lagrer ennå. Prøv igjen.");
+    catch_up(&mut b);
+    assert!(kept(&b, "/home/aa.txt").contains("tekst"));
+}
+
+#[test]
+fn the_list_has_the_size_the_file_now_has() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("2345678901234567890");
+    catch_up(&mut b);
+    // The sizes show when no file does.
+    b.click("bilder");
+    settle(&mut b);
+    b.shows("20 byte");
+}
+
+#[test]
+fn a_file_is_never_saved_larger_than_it_can_be_opened() {
+    let mut b = filer();
+    let full = "x".repeat(16384);
+    b.machine
+        .clone()
+        .write("/home/aa.txt", full.as_bytes())
+        .unwrap();
+    settle(&mut b);
+    // The list was read before the file grew, and is read again.
+    b.click("bilder");
+    b.click("bilder");
+    settle(&mut b);
+    b.click("Opp");
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("y");
+    catch_up(&mut b);
+    assert_eq!(kept(&b, "/home/aa.txt"), full);
+    b.shows("Ikke lagret: fila kan ikke være over 16 kB her");
+}
+
+#[test]
+fn going_on_from_an_answer() {
+    let shown = |keys: &str| {
+        let mut b = Bench::open(KALKULATOR, 440, 1);
+        for c in keys.chars() {
+            match c {
+                '\n' => b.key(Key::Enter),
+                '<' => b.key(Key::Backspace),
+                c => b.key(Key::Char(c)),
+            }
+        }
+        lines(&b)
+    };
+    let of = |a: &str, b: &str| (String::from(a), String::from(b));
+    assert_eq!(shown("1+1=+3="), of("2+3", "5"));
+    assert_eq!(shown("1+1=+3=="), of("2+3", "5"));
+    assert_eq!(shown("1+1=+<3"), of(" ", "3"));
+    assert_eq!(shown("1+1=+<3="), of("3", "3"));
+    assert_eq!(shown("1+1=*3=<"), of(" ", "2×"));
+    assert_eq!(shown("1+1=+3=+1="), of("5+1", "6"));
+    // The answer it goes on from is exact, also after rubbing out.
+    assert_eq!(shown("1/3=*3=<3="), of("ca. 0,333333×3", "1"));
+}
+
+#[test]
+fn what_had_the_keyboard_and_is_gone_has_it_no_more() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    b.click("Slett");
+    let cancel = b.find(Kind::Button, "Avbryt");
+    for _ in 0..20 {
+        if b.app.focus == Some(b.nodes()[cancel].id) {
+            break;
+        }
+        b.key(Key::Tab);
+    }
+    assert_eq!(b.app.focus, Some(b.nodes()[cancel].id));
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert!(!buttons(&b).contains(&"Avbryt".into()));
+    assert_eq!(b.app.focus, None);
+}
+
+#[test]
+fn two_files_waiting_at_once_each_get_their_own_text() {
+    for pause in 0..6 {
+        let mut b = filer();
+        settle(&mut b);
+        b.click("aa.txt");
+        settle(&mut b);
+        let area = b.centre(b.first(Kind::TextArea));
+        b.click_at(area);
+        b.write("first");
+        b.click("notat.txt");
+        for _ in 0..pause {
+            b.wait(0);
+        }
+        if let Some(at) = b.nodes().iter().position(|n| n.kind == Kind::TextArea) {
+            let at = b.centre(at);
+            b.click_at(at);
+            b.write("second");
+        }
+        catch_up(&mut b);
+        let aa = kept(&b, "/home/aa.txt");
+        assert!(aa.contains("first") && aa.len() == 6, "{pause}: {aa}");
+        let notat = kept(&b, "/home/notat.txt");
+        if let Some(at) = b.nodes().iter().position(|n| n.kind == Kind::TextArea) {
+            assert_eq!(notat, b.nodes()[at].text, "{pause}");
+        }
+    }
 }

@@ -25,21 +25,16 @@ fn godtNavn(navn: String) -> Bool {
     return !navn.inneholder("/")
 }
 
-/// The last few of `tekster`, with one more.
-fn siste(tekster: [String], ny: String) -> [String] {
-    var ut: [String] = []
-    for i in 0..<tekster.antall {
-        if i + 16 > tekster.antall { ut.leggTil(tekster[i]) }
-    }
-    ut.leggTil(ny)
-    return ut
+/// A text on its way to a file: where, what, and what the file should hold before.
+struct Venter {
+    var sti: [String]
+    var navn: String
+    var tekst: String
+    var ventet: String
 }
 
-fn har(tekster: [String], tekst: String) -> Bool {
-    for t in tekster {
-        if t == tekst { return true }
-    }
-    return false
+fn sammeFil(v: Venter, sti: [String], navn: String) -> Bool {
+    return v.navn == navn && v.sti.sammen("/") == sti.sammen("/")
 }
 
 /// The disk keeps names of up to this many bytes.
@@ -74,13 +69,19 @@ app Filer {
     @tilstand var lastet = false
     /// The folder could not be read, so nothing is known about what is in it.
     @tilstand var ulest = false
-    /// The last texts the shown file was given from here, the one it had when opened
-    /// among them. Anything else in the file was put there by someone else.
-    @tilstand var skrevet: [String] = []
+    /// What the shown file holds, as far as this app has read or written it.
+    @tilstand var påDisk = ""
+    /// What is still to be written. One at a time, in the order it was typed.
+    @tilstand var kø: [Venter] = []
+    @tilstand var skriver = false
 
     fn mappe() -> Dir {
+        return mappeI(sti)
+    }
+
+    fn mappeI(hvor: [String]) -> Dir {
         var her = hjem.mappe()
-        for del in sti {
+        for del in hvor {
             her = her.mappe(del)
         }
         return her
@@ -145,6 +146,18 @@ app Filer {
         valgtErMappe = post.erMappe
         navn = post.navn
         if post.erMappe { return }
+        // Still on its way to the disk: what is shown is what was typed.
+        var ventende: Venter? = nil
+        for v in kø {
+            if sammeFil(v, sti, post.navn) { ventende = v }
+        }
+        if let v = ventende {
+            innhold = v.tekst
+            påDisk = v.ventet
+            vises = post.navn
+            viser = true
+            return
+        }
         if post.størrelse > VIS_STØRST {
             melding = "For stor til å vises her"
             return
@@ -155,7 +168,7 @@ app Filer {
             // Something else may have been chosen while this was read.
             if valg != nummer || viser { return }
             innhold = tekst
-            skrevet = [tekst]
+            påDisk = tekst
             vises = post.navn
             viser = true
         } catch {
@@ -207,6 +220,10 @@ app Filer {
 
     async fn giNyttNavn() {
         if valgt.erTom || navn == valgt { return }
+        if skriver {
+            melding = "Lagrer ennå. Prøv igjen."
+            return
+        }
         if !feilMedNavn(navn).erTom {
             melding = feilMedNavn(navn)
             return
@@ -225,6 +242,10 @@ app Filer {
 
     async fn slett() {
         if valgt.erTom || !sikker { return }
+        if skriver {
+            melding = "Lagrer ennå. Prøv igjen."
+            return
+        }
         do {
             try await mappe().fjern(valgt)
             melding = "Slettet \(valgt)"
@@ -240,26 +261,69 @@ app Filer {
     }
 
     /// Every change is saved at once: there is nothing to lose by going elsewhere or
-    /// closing the window. A file someone else has changed is left as they made it.
+    /// closing the window. What is typed while a file is being written waits its turn.
     async fn lagre(tekst: String) {
         innhold = tekst
-        skrevet = siste(skrevet, tekst)
-        // What the file may hold when this save gets to it: a later save may already be
-        // on its way, and another file may be shown by then.
-        let kjente = skrevet
-        let navnet = vises
-        do {
-            let fil = try await mappe().åpne(navnet)
-            let nå = try await fil.lesAlt()
-            if !har(kjente, nå) {
-                melding = "Ikke lagret: fila er endret et annet sted. Velg den på nytt."
-                return
-            }
-            try await fil.erstatt(tekst)
-            melding = "Lagret"
-        } catch {
-            melding = "Ikke lagret. Disken kan være full."
+        if tekst.bytes.antall > VIS_STØRST {
+            melding = "Ikke lagret: fila kan ikke være over 16 kB her"
+            return
         }
+        // A newer text for a file that is waiting takes the older one's place. The
+        // first in the line is being written, and is left as it is.
+        var først = 0
+        if skriver { først = 1 }
+        var funnet = false
+        for i in først..<kø.antall {
+            if sammeFil(kø[i], sti, vises) {
+                kø[i].tekst = tekst
+                funnet = true
+            }
+        }
+        if !funnet {
+            kø.leggTil(Venter(sti: sti, navn: vises, tekst: tekst, ventet: påDisk))
+        }
+        if skriver { return }
+        skriver = true
+        var feil = ""
+        while !kø.erTom {
+            let v = kø[0]
+            let svar = await skrivFil(v)
+            if !svar.erTom { feil = svar }
+            var resten: [Venter] = []
+            for i in 1..<kø.antall {
+                var neste = kø[i]
+                if svar.erTom && sammeFil(neste, v.sti, v.navn) { neste.ventet = v.tekst }
+                resten.leggTil(neste)
+            }
+            kø = resten
+            if svar.erTom && sammeFil(v, sti, vises) { påDisk = v.tekst }
+        }
+        skriver = false
+        if feil.erTom {
+            melding = "Lagret"
+        } else {
+            melding = feil
+        }
+        // The sizes in the list are the new ones.
+        await les()
+    }
+
+    /// Writes one waiting text. A file someone else has changed is left as they made
+    /// it. Gives what went wrong, or nothing.
+    async fn skrivFil(v: Venter) -> String {
+        var galt = ""
+        do {
+            let fil = try await mappeI(v.sti).åpne(v.navn)
+            let nå = try await fil.lesAlt()
+            if nå != v.ventet && nå != v.tekst {
+                galt = "Ikke lagret: \(v.navn) er endret et annet sted. Velg den på nytt."
+            } else {
+                try await fil.erstatt(v.tekst)
+            }
+        } catch {
+            galt = "Ikke lagret. Disken kan være full."
+        }
+        return galt
     }
 
     vis {
@@ -279,7 +343,7 @@ app Filer {
                 Rull {
                     Kolonne(avstand: .xs, justering: .strekk) {
                         if lastet && !ulest && poster.erTom {
-                            Tekst("Mappen er tom").stil(.dempet)
+                            Tekst("Mappa er tom").stil(.dempet)
                         }
                         for post in poster {
                             Rekke(avstand: .s, fordeling: .mellomrom) {

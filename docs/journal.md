@@ -2244,3 +2244,13 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
   `app-files` skriver, lukker, åpner, leser, gir nytt navn og sletter i QEMU, og krever
   at prosessen stoppes. To feil plantet i gjesten ble fanget. Grønn på begge
   arkitekturer (`app-files`, `app-window`, `call`).
+
+## 2026-12-23 Varde-appene, vurdering tretten
+- 8d06625: sikkerhet/datasikkerhet 3, utseende 5, tester 4.
+- Funn: mange taster før disken hadde svart ga tapt tekst og «Lagret»; kalkulatoren
+  viste feil regnestykke etter at man regnet videre fra et svar, og limte et siffer
+  på svaret når operatoren ble slettet; lista viste gamle størrelser.
+- Rettet: Filer lagrer én fil om gangen i rekkefølge, kalkulatoren husker hva
+  regnestykket startet fra, og lista leses på nytt etter lagring. En prøve per funn.
+- Kjent: kjernen holder opptil 64 versjoner av hver av 64 filer uten en samlet grense
+  i bytes. Skal få en grense.
