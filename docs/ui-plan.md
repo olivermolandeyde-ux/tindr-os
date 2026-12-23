@@ -36,9 +36,9 @@ Ett steg om gangen, hvert med grønn test på x86-64 og ARM64 før neste.
 | A3 ✔ | `display`-tjeneste i egen prosess tegner skrivebordet ved vanlig oppstart. Kjernen slutter å tegne det. | Skjermbilde etter oppstart uten `test=` viser bakgrunn og panel. |
 | B1 ✔ (xhci; virtio-input gjenstår) | `xhci` blir en ekte driver: velger etter PCI-klasse, sover til avbrudd, sender hendelser til `display`. `virtio-input` det samme. | QMP flytter musa: pekeren flytter seg på skjermbildet, og ikke annet. |
 | B2 | Vinduer og fokus: klikk velger vindu, tastatur går til valgt vindu, dra flytter. | QMP klikker og skriver: teksten vises i riktig vindu og ikke i det andre. |
-| C1 | Flater: en klient får en delt flate, tegner i den og melder hva som er endret. | To klientprosesser; begge vises, det øverste dekker det nederste. |
-| V1 | Varde-vert (`userland/varde`): én prosess per app, kjører WASM, eier UI-treet, tegner det på flaten sin og sender hendelser tilbake. Alle nodetyper i kontrakt 0.8, også `Lerret`. | En Varde-app vises i et vindu; QMP klikker på en knapp og teksten på skjermbildet endres. Appen drepes; skrivebordet lever. |
-| V2 | Kalkulator i Varde. Rust-versjonen slettes. | De samme regnestykkene som i dag, tastet og klikket i QEMU. |
+| C1 ✔ | Flater: en klient får en delt flate, tegner i den og melder hva som er endret. | To klientprosesser; begge vises, det øverste dekker det nederste. |
+| V1 ✔ | Varde-vert (`userland/varde`): én prosess per app, kjører WASM, eier UI-treet, tegner det på flaten sin og sender hendelser tilbake. Alle nodetyper i kontrakt 0.8, også `Lerret`. | En Varde-app vises i et vindu; QMP klikker på en knapp og teksten på skjermbildet endres. Appen drepes; skrivebordet lever. |
+| V2 (nesten) | Kalkulator i Varde. Rust-versjonen slettes. | De samme regnestykkene som i dag, tastet og klikket i QEMU. |
 | V3 | Filer og Editor i Varde på ZelqaFS (trenger punkt 1–3 i `docs/varde-behov.md`). | En fil lages, endres og finnes etter omstart. |
 | V4 | Terminal med det ekte skallet, Bilder, System og Innstillinger i Varde. | Som tabellen under, per app. |
 | V5 | Dock, topplinje, søk og kontrollsenter i Varde. `zelqa-desktop` slettes. | De samme skjermbildene og prøvene som før. |
