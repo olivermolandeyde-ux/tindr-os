@@ -156,6 +156,16 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 `design/wallpaper/source/12-natt.jpg` and `13-dag.jpg` (2472x1600): one fjord by night and by day, made by the owner (Oliver)
 with Google Gemini on 2026-12-23; not yet shown anywhere.
 
+## Flere bilder til senere
+
+Made by the owner (Oliver) with Google Gemini on 2026-12-23; none are shown yet.
+
+| Path | What |
+|---|---|
+| `design/wallpaper/source/15-*.jpg` to `19-*.jpg`, `28-velkomst-hytte.jpg` | wallpapers and a picture for a welcome screen |
+| `design/avatars/source/*.jpg` | six animal profile pictures |
+| `design/icons/source/20-*.jpg`, `21-*.jpg` | an empty and a full wastebasket |
+
 ## Filikoner
 
 | Path | What | License | Use |
