@@ -2372,3 +2372,10 @@ ACPI-tolken stopper etter 4946 objekter (Unsupported 95), og 18 PCI-funksjoner. 
 og styreflate virker, var ikke mulig å se. Laget et diagnosebilde (`diag=1`): skrivebordet
 startes ikke, og PS/2-driveren skriver ut det den får. Driveren spør også kontrolleren selv hvis
 avbrudd uteblir. `cargo xtask image x86` lager `build/zelqa-hp-diag-x86_64.img`.
+
+## 2026-12-23: innebygd tastatur virker på HP zBook 8 G1i
+
+Diagnosestart: kontrolleren svarer, tastaturet svarer `fa`, og Enter og mellomrom kom inn med
+avbrudd (1c/9c, 39/b9). Styreflaten svarer `fa`, men ingen bytes fra den er sett; den går
+trolig over I²C. ACPI-tolken stopper med Unsupported(95), og må rettes før I²C-enheter kan
+finnes.

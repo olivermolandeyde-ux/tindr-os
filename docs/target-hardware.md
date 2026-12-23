@@ -12,8 +12,8 @@ Ingenting er prøvd på ekte maskinvare ennå. Tabellen sier hva koden har i dag
 | Oppstart | UEFI, x86-64 og ARM64 | Lasteren er ikke signert: Secure Boot må slås av |
 | Skjerm | Fastvarens bilde, opp til 3840 × 2400 | Grafikkdriver (bytte oppløsning, fart) |
 | USB-tastatur og -mus | xHCI, prøvd i QEMU | Ikke prøvd på ekte brikke |
-| Innebygd tastatur | PS/2-driver (i8042), prøvd i QEMU (`desktop-ps2`) | Ikke prøvd på ekte maskin |
-| Styreflate | PS/2-mus, prøvd i QEMU | I²C-HID, som mange nyere bærbare bruker |
+| Innebygd tastatur | PS/2-driver (i8042), virker på HP zBook 8 G1i | |
+| Styreflate | PS/2-mus, prøvd i QEMU; HP-en sender ingenting | I²C-HID (og ACPI-tolken må bli ferdig) |
 | NVMe | prøvedriver for QEMUs egen enhet | Må kjenne alle NVMe-enheter og brukes til lagring |
 | SATA (AHCI) | prøvedriver for QEMUs egen enhet | Det samme |
 | Kablet nett | e1000e (8086:10d3), virtio | Dagens Intel-brikker har andre drivere |
