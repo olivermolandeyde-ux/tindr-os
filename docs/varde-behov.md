@@ -124,6 +124,14 @@ fn ui_select(node: i32, from: i32, to: i32)   // byte i teksten; verten ruller d
 
 Spurt Varde-økta 2026-12-23.
 
+## 12. Utseende i appene (fra designkritikken 2026-12-23)
+
+- En større tekststil (`Stil.stor`) til svaret i kalkulatoren.
+- En tredje knappevariant, så operatorer kan skilles fra C og Slett.
+- Et lite ikon i en rad (`Ikon(.mappe)`, `Ikon(.fil)`) til filbehandleren.
+
+Meldt Varde-økta 2026-12-23. Markering fra appen (punkt 11) lages nå på `v10`.
+
 ## Rekkefølge
 
 1 → 3 → 2 → 5 og 4 → 7 → 6 → 8 → 10 → 9.
