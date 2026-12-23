@@ -631,12 +631,12 @@ pub(crate) fn text_on_wallpaper(
         draw_text(&mut mask, text, pad, pad + up, face, white);
         let area = Rect::new(0, 0, w, h);
         let mut scratch = vec![0u32; zelqa_gfx::vector::blur_scratch_len(area)];
-        mask.blur(area, 4 * k, &mut scratch);
+        mask.blur(area, 5 * k, &mut scratch);
     }
     for (row, line) in px.chunks_exact(w as usize).enumerate() {
         for (column, shade) in line.iter().enumerate() {
-            // The blur spreads the letters thin; twice as dark reads as a shadow again.
-            let a = ((shade & 0xff) * 4).min(225) as u8;
+            // Just enough to lift the letters off a bright sky, never a visible dark cloud.
+            let a = ((shade & 0xff) * 5 / 4).min(60) as u8;
             if a > 0 {
                 let at = (x - pad + column as i32, y - pad - up + row as i32 + k);
                 c.blend(at.0, at.1, p.shadow, a);
