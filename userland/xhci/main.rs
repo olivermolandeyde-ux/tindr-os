@@ -1491,8 +1491,15 @@ fn serve(
                 let buttons = dma_rd8(m.data.va);
                 let dx = i16::from(dma_rd8(m.data.va + 1) as i8);
                 let dy = i16::from(dma_rd8(m.data.va + 2) as i8);
+                // A mouse with a wheel says it in a fourth byte, also in boot reports. It
+                // is cleared once read: a mouse that sends three leaves it alone.
+                let steps = dma_rd8(m.data.va + 3) as i8;
+                dma_wr8(m.data.va + 3, 0);
                 m.post(ctl)?;
                 sink.send(Input::Pointer { dx, dy, buttons });
+                if steps != 0 {
+                    sink.send(Input::Wheel { steps });
+                }
             } else if let Some(t) = tablet.as_mut().filter(|t| t.slot == slot) {
                 let mut report = [0u8; 64];
                 let report = &mut report[..usize::from(t.max_packet)];
@@ -1501,6 +1508,7 @@ fn serve(
                 }
                 t.post(ctl)?;
                 if let HidKind::Pointer(layout) = t.kind {
+                    let steps = layout.wheel(report);
                     match layout.decode(report) {
                         Some(Motion::At { x, y, buttons }) => {
                             sink.send(Input::Position { x, y, buttons });
@@ -1509,6 +1517,9 @@ fn serve(
                             sink.send(Input::Pointer { dx, dy, buttons });
                         }
                         None => {}
+                    }
+                    if steps != 0 {
+                        sink.send(Input::Wheel { steps });
                     }
                 }
             }

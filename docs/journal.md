@@ -2297,3 +2297,6 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
 - Rettet: kalkulatoren kastet tegn stille etter 32 (nå 200, og den sier fra); «‹» i
   «Nylige» går tilbake til mappa; søket skjuler ikke det nettopp lagde. Prøver for hver
   og for de plantede feilene som overlevde.
+- Oliver: to fingre skal rulle, fire fingre bytte skrivebord og vise alle. Gjort som hjul og
+  Ctrl+Alt+piltaster (beslutning i `decisions.md`), prøvd i QEMU gjennom USB-musa.
+- Vurdering tjueen (d328b15): utseende og bruk 5, tester 5. Godkjent.

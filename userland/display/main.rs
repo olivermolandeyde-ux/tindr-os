@@ -400,6 +400,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     // Whether the caret is in the shown half of its blinking.
     let mut lit = true;
     // When the caret last changed: other alarms ring more often than it blinks.
+    let mut wheeled = false;
     let mut blinked = uptime_ns();
     let mut rang = false;
     let mut hosted = apps::Apps::default();
@@ -434,11 +435,19 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 changed |= point(&mut desktop, &pointer, pressed);
                 shown_pointer = Some((pointer.x, pointer.y));
             }
+            Some(Input::Wheel { steps }) => {
+                if !wheeled {
+                    wheeled = true;
+                    say("display: wheel\n");
+                }
+                changed |= desktop.wheel(pointer.x, pointer.y, steps.into());
+            }
             Some(Input::Key { code, kind }) => {
                 let key = keys.handle(code, kind).filter(|key| kind != EventKind::Repeat || key.repeats());
                 if let Some(key) = key.and_then(desktop_key) {
                     let held = keys.modifiers();
                     desktop.set_held_keys(held.shift, held.ctrl);
+                    desktop.set_held_alt(held.alt);
                     changed |= desktop.handle(key);
                 }
             }

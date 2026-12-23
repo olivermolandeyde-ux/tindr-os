@@ -121,6 +121,7 @@ impl Desktop {
     pub(crate) fn close_overlays(&mut self) {
         self.control_open = false;
         self.search_open = false;
+        self.overview_open = false;
         self.timetravel_open = false;
         self.history_open = false;
         self.clipboard_open = false;

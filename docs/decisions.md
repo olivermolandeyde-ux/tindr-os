@@ -2477,3 +2477,12 @@ oversikt over prosesser. Valgt (b) nå, (c) kommer med Systemmonitor. Skjermtjen
 prosessen og lar vinduet stå til den har hørt at prosessen er slutt, så samme vei brukes som
 ved et krasj. Funnet underveis: `app_stop` virket først ved appens neste systemkall, så en
 app som bare ventet, levde videre. Kjernen gir den nå en tom melding, så den kommer dit.
+
+## D163: Gester blir snarveier og hjul
+
+Oliver ba om to fingre for rulling og fire fingre til sidene, opp og ned for skrivebordene.
+I en virtuell maskin tar vertsmaskinen firefingerbevegelsene selv, og ZELQA har ingen driver
+for styreplaten i en ekte PC ennå. Alternativer: (a) vente på en styreplatedriver, (b) gi hver
+gest en snarvei nå og lese to-finger-rulling som hjul. Valgt (b): Ctrl+Alt+venstre/høyre
+bytter skrivebord, Ctrl+Alt+opp viser alle, Ctrl+Alt+ned eller Esc lukker. Gestene på en ekte
+styreplate kommer med driveren (I2C-HID) og kaller de samme funksjonene.

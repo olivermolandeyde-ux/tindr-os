@@ -49,6 +49,9 @@ pub enum ToApp {
     Caret { on: bool },
     /// The last picture has been taken.
     Shown,
+    /// The wheel, or two fingers, at a point of the window: how far down, in screen
+    /// pixels.
+    Wheel { x: i16, y: i16, dy: i16 },
 }
 
 /// Codes for keys that write nothing. Above the last character there is.
@@ -75,6 +78,7 @@ const TAG_POINTER: u8 = 17;
 const TAG_KEY: u8 = 18;
 const TAG_CARET: u8 = 19;
 const TAG_SHOWN: u8 = 20;
+const TAG_WHEEL: u8 = 21;
 
 /// A message ready to send.
 #[derive(Debug, Clone, Copy)]
@@ -151,6 +155,12 @@ impl ToApp {
             ]),
             Self::Caret { on } => bytes(&[&[TAG_CARET, u8::from(on)]]),
             Self::Shown => bytes(&[&[TAG_SHOWN]]),
+            Self::Wheel { x, y, dy } => bytes(&[
+                &[TAG_WHEEL],
+                &x.to_le_bytes(),
+                &y.to_le_bytes(),
+                &dy.to_le_bytes(),
+            ]),
         }
     }
 
@@ -181,6 +191,11 @@ impl ToApp {
             }),
             (TAG_CARET, 2) => Some(Self::Caret { on: m[1] != 0 }),
             (TAG_SHOWN, 1) => Some(Self::Shown),
+            (TAG_WHEEL, 7) => Some(Self::Wheel {
+                x: i16::from_le_bytes(two(m, 1)?),
+                y: i16::from_le_bytes(two(m, 3)?),
+                dy: i16::from_le_bytes(two(m, 5)?),
+            }),
             _ => None,
         }
     }
@@ -225,6 +240,11 @@ mod tests {
             },
             ToApp::Caret { on: true },
             ToApp::Shown,
+            ToApp::Wheel {
+                x: -3,
+                y: 700,
+                dy: -96,
+            },
         ] {
             assert_eq!(ToApp::decode(&m.encode()), Some(m));
         }

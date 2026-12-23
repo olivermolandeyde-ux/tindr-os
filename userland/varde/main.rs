@@ -213,6 +213,11 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 }
             }
             Some(ToApp::Caret { on }) => app.show_caret(on),
+            Some(ToApp::Wheel { x, y, dy }) => app.input(Input::Scroll {
+                x: x.into(),
+                y: y.into(),
+                dy: dy.into(),
+            }),
             Some(ToApp::Shown) => showing = false,
             // The alarm, or nothing that is known.
             None => app.tick(),

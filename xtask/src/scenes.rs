@@ -60,6 +60,8 @@ pub const SCENES: &[&str] = &[
     "desktop-app-reopened",
     "desktop-app-ended",
     "desktop-app-revived",
+    "desktop-overview",
+    "desktop-overview-chosen",
     "desktop-files",
     "desktop-files-reopened",
     "desktop-files-refused",
@@ -254,6 +256,10 @@ pub enum AppStep {
     Ended,
     /// Opened once more.
     Revived,
+    /// A second workspace made, and all of them shown.
+    Overview,
+    /// The first one chosen by clicking its card.
+    Chosen,
 }
 
 /// A Varde app as the display service and its process have it between them.
@@ -446,7 +452,26 @@ pub fn calculator_desktop(
     }
     let mut revived = Calculator::open(again.desktop, dock)?;
     revived.picture()?;
-    Ok((revived.desktop, dock))
+    if step == AppStep::Revived {
+        return Ok((revived.desktop, dock));
+    }
+    let mut desktop = revived.desktop;
+    let plus = desktop.new_workspace_button_center();
+    desktop.handle_pointer(plus.0, plus.1);
+    desktop.app_release(plus);
+    desktop.set_held_keys(false, true);
+    desktop.set_held_alt(true);
+    desktop.handle(Key::Up);
+    desktop.app_events();
+    if step == AppStep::Overview {
+        return Ok((desktop, plus));
+    }
+    let card = desktop.overview_card(0).ok_or("no card")?;
+    let at = (card.x + card.w / 2, card.y + card.h / 2);
+    desktop.handle_pointer(at.0, at.1);
+    desktop.app_release(at);
+    desktop.app_events();
+    Ok((desktop, at))
 }
 
 /// The area for text, where a button's name is asked for.
@@ -749,13 +774,17 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
         | "desktop-app-closed"
         | "desktop-app-reopened"
         | "desktop-app-ended"
-        | "desktop-app-revived" => {
+        | "desktop-app-revived"
+        | "desktop-overview"
+        | "desktop-overview-chosen" => {
             let step = match name {
                 "desktop-app" => AppStep::Typed,
                 "desktop-app-clicked" => AppStep::Clicked,
                 "desktop-app-closed" => AppStep::Closed,
                 "desktop-app-ended" => AppStep::Ended,
                 "desktop-app-revived" => AppStep::Revived,
+                "desktop-overview" => AppStep::Overview,
+                "desktop-overview-chosen" => AppStep::Chosen,
                 _ => AppStep::Reopened,
             };
             let (desktop, at) = calculator_desktop(c.width(), c.height(), step)?;
@@ -996,6 +1025,8 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-app-reopened"
             | "desktop-app-ended"
             | "desktop-app-revived"
+            | "desktop-overview"
+            | "desktop-overview-chosen"
             | "desktop-files"
             | "desktop-files-reopened"
             | "desktop-files-refused"

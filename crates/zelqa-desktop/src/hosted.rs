@@ -19,6 +19,8 @@ pub enum AppEvent {
     /// The user wants out of an app that may not answer: Ctrl+Shift+Escape. Its
     /// process is to be stopped, and the window goes when it has.
     ForceQuit(AppId),
+    /// The wheel turned over its window, at a point of the inside of it.
+    Wheel { app: AppId, x: i32, y: i32, dy: i32 },
     /// The inside of its window in pixels, `k` of them to each of its own.
     Size {
         app: AppId,
@@ -66,13 +68,13 @@ pub(crate) struct Hosted {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HostedApps {
     pub apps: Vec<Hosted>,
-    queue: Vec<AppEvent>,
+    pub queue: Vec<AppEvent>,
     /// The app whose window the button went down in, while it is held.
     held: Option<AppId>,
     /// The app the pointer is over.
     over: Option<AppId>,
     /// Shift and Ctrl, as they are held on the keyboard.
-    held_keys: (bool, bool),
+    pub held_keys: (bool, bool),
 }
 
 impl HostedApps {
@@ -256,14 +258,15 @@ impl Desktop {
         }
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
-        let over = if self.control_open || self.search_open || self.page_open() {
-            None
-        } else {
-            let rects = self.window_rects((w, h), k);
-            let top = rects.iter().rev().find(|(_, r)| inside(*r, x, y));
-            top.filter(|(win, r)| self.is_hosted(win.app) && inside(body(*r, k), x, y))
-                .map(|(win, _)| win.app)
-        };
+        let over =
+            if self.control_open || self.search_open || self.overview_open || self.page_open() {
+                None
+            } else {
+                let rects = self.window_rects((w, h), k);
+                let top = rects.iter().rev().find(|(_, r)| inside(*r, x, y));
+                top.filter(|(win, r)| self.is_hosted(win.app) && inside(body(*r, k), x, y))
+                    .map(|(win, _)| win.app)
+            };
         if let Some(before) = self.hosted.over.filter(|&b| Some(b) != over) {
             self.hosted.queue.push(AppEvent::Pointer {
                 app: before,

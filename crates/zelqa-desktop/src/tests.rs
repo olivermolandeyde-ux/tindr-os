@@ -3513,3 +3513,82 @@ fn ctrl_shift_escape_asks_for_the_app_to_be_stopped() {
     // The window stays until the process is heard to have ended.
     assert_eq!(d.window_rects((1280, 800), 1).len(), 1);
 }
+
+#[test]
+fn ctrl_alt_arrows_move_between_workspaces_and_show_them_all() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.new_workspace();
+    d.new_workspace();
+    d.switch_workspace(0);
+    let press = |d: &mut Desktop, key, ctrl, alt| {
+        d.set_held_keys(false, ctrl);
+        d.set_held_alt(alt);
+        d.handle(key);
+        (d.current, d.overview_open())
+    };
+    assert_eq!(press(&mut d, Key::Right, true, true), (1, false));
+    assert_eq!(press(&mut d, Key::Right, true, true), (2, false));
+    // There is no fourth, and none before the first.
+    assert_eq!(press(&mut d, Key::Right, true, true), (2, false));
+    assert_eq!(press(&mut d, Key::Left, true, true), (1, false));
+    assert_eq!(press(&mut d, Key::Left, true, true), (0, false));
+    assert_eq!(press(&mut d, Key::Left, true, true), (0, false));
+    // Without both keys the arrows are the app's.
+    assert_eq!(press(&mut d, Key::Right, true, false), (0, false));
+    assert_eq!(press(&mut d, Key::Right, false, true), (0, false));
+    assert_eq!(press(&mut d, Key::Up, true, true), (0, true));
+    assert_eq!(press(&mut d, Key::Down, true, true), (0, false));
+    assert_eq!(press(&mut d, Key::Up, true, true), (0, true));
+    assert_eq!(press(&mut d, Key::Escape, false, false), (0, false));
+}
+
+#[test]
+fn a_click_on_a_card_of_the_overview_goes_to_that_workspace() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.new_workspace();
+    d.new_workspace();
+    d.open_app(AppId::Settings);
+    d.switch_workspace(0);
+    let plain = {
+        let mut px = vec![0u32; 1280 * 800];
+        d.render(&mut Canvas::new(&mut px, 1280, 800).unwrap());
+        px
+    };
+    d.toggle_overview();
+    let mut px = vec![0u32; 1280 * 800];
+    d.render(&mut Canvas::new(&mut px, 1280, 800).unwrap());
+    assert_ne!(px, plain);
+    let card = d.overview_card(2).expect("a third card");
+    assert!(d.overview_card(3).is_none());
+    d.handle_pointer(card.x + card.w / 2, card.y + card.h / 2);
+    assert_eq!((d.current, d.overview_open()), (2, false));
+    // Beside the cards puts it away and stays.
+    d.toggle_overview();
+    d.handle_pointer(5, 700);
+    assert_eq!((d.current, d.overview_open()), (2, false));
+}
+
+#[test]
+fn the_wheel_goes_to_the_app_under_the_pointer() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Files);
+    d.open_app(AppId::Files);
+    d.app_events();
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    let at = (r.x + 40, r.y + 100);
+    d.wheel(at.0, at.1, -2);
+    let events = d.app_events();
+    let [AppEvent::Wheel { app, dy, .. }] = events[..] else {
+        panic!("{events:?}");
+    };
+    // Towards the user goes down.
+    assert_eq!((app, dy), (AppId::Files, 96));
+    d.wheel(5, 700, -2);
+    assert!(d.app_events().is_empty());
+    d.toggle_overview();
+    d.wheel(at.0, at.1, -2);
+    assert!(d.app_events().is_empty());
+}

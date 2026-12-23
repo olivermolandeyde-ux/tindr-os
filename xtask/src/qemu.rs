@@ -347,6 +347,8 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<
     let dock = at(AppStep::Typed)?;
     let eight = at(AppStep::Clicked)?;
     let close = at(AppStep::Closed)?;
+    let plus = at(AppStep::Overview)?;
+    let card = at(AppStep::Chosen)?;
     let send = |events: String| -> Result<(), String> {
         // Connected anew each time: a screen capture is a client too.
         let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
@@ -415,7 +417,29 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<
         return Err("the display did not hear that the app ended".into());
     }
     click(dock)?;
-    see("desktop-app-revived")
+    see("desktop-app-revived")?;
+    // Two fingers on a trackpad come in as a wheel.
+    send(r#"{"type":"btn","data":{"down":true,"button":"wheel-down"}}"#.into())?;
+    send(r#"{"type":"btn","data":{"down":false,"button":"wheel-down"}}"#.into())?;
+    let log = std::fs::read(serial).map_err(|e| e.to_string())?;
+    if !String::from_utf8_lossy(&log).contains("display: wheel") {
+        return Err("the wheel did not reach the display".into());
+    }
+    click(plus)?;
+    send(
+        [
+            key_event("ctrl", true),
+            key_event("alt", true),
+            key_event("up", true),
+            key_event("up", false),
+            key_event("alt", false),
+            key_event("ctrl", false),
+        ]
+        .join(","),
+    )?;
+    see("desktop-overview")?;
+    click(card)?;
+    see("desktop-overview-chosen")
 }
 
 /// Waits until `n` processes of Varde apps have ended. The kernel says so when a

@@ -69,3 +69,5 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - Vurdering atten (ny filbehandler): 3, 4, 3. Alle funnene er rettet og prøvd; ny vurdering kjører.
 - Vurdering nitten: sikkerhet 5 (godkjent), utseende/bruk 4, tester 4. Funnene rettet; ny
   vurdering kjører.
+- Vurdering tjueen: utseende 5, tester 5 — godkjent.
+- Oliver: rulling med to fingre og Ctrl+Alt+piltaster for skrivebordene og oversikten.

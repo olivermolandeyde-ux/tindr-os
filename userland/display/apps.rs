@@ -102,7 +102,10 @@ impl Client {
         // the size, with its memory, and the word that a picture was taken must arrive.
         while self.queue.len() > 64 {
             let passing = |m: &(ToApp, u64)| {
-                matches!(m.0, ToApp::Pointer { .. } | ToApp::Key { .. })
+                matches!(
+                    m.0,
+                    ToApp::Pointer { .. } | ToApp::Key { .. } | ToApp::Wheel { .. }
+                )
             };
             let Some(at) = self.queue.iter().position(passing) else {
                 break;
@@ -272,6 +275,19 @@ impl Apps {
                     }
                 }
                 AppEvent::Size { app, w, h, k, dark } => self.resize(app, (w, h, k, dark)),
+                AppEvent::Wheel { app, x, y, dy } => {
+                    let near = |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                    if let Some((_, c)) = self.find(app) {
+                        c.tell(
+                            ToApp::Wheel {
+                                x: near(x),
+                                y: near(y),
+                                dy: near(dy),
+                            },
+                            0,
+                        );
+                    }
+                }
                 AppEvent::Pointer { app, what, x, y } => {
                     let kind = match what {
                         AppPointer::Move => Pointer::Move,

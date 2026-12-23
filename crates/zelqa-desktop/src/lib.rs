@@ -42,6 +42,7 @@ pub mod hosted;
 pub mod layers;
 mod line_icons;
 pub mod look;
+mod overview;
 mod pages;
 pub mod settings;
 #[cfg(test)]
@@ -467,6 +468,10 @@ pub struct Desktop {
     control_focus: Option<usize>,
     search_index: zelqa_search::Index,
     pub search_open: bool,
+    /// All workspaces side by side, to choose among.
+    overview_open: bool,
+    /// Ctrl and Alt are held: the arrows are for the workspaces.
+    held_alt: bool,
     pub search_query: String,
     search_selected: usize,
     /// The app the keyboard is on under an empty search field.
@@ -562,6 +567,8 @@ impl Desktop {
                 index
             },
             search_open: false,
+            overview_open: false,
+            held_alt: false,
             search_query: String::new(),
             search_selected: 0,
             search_app: None,
@@ -693,8 +700,17 @@ impl Desktop {
     }
 
     /// The windows that show, the front one last, and where they are.
-    fn window_rects(&self, (w, h): (i32, i32), k: i32) -> Vec<(&Window, Rect)> {
-        let ws = self.workspace();
+    fn window_rects(&self, size: (i32, i32), k: i32) -> Vec<(&Window, Rect)> {
+        self.window_rects_of(self.workspace(), size, k)
+    }
+
+    /// The same for any workspace, as the overview shows them.
+    fn window_rects_of<'a>(
+        &'a self,
+        ws: &'a Workspace,
+        (w, h): (i32, i32),
+        k: i32,
+    ) -> Vec<(&'a Window, Rect)> {
         let area = desktop_area(w, h, k);
         let visible: Vec<&Window> = ws.windows.iter().filter(|w| !w.minimized).collect();
         let count = visible.len();
@@ -2605,6 +2621,9 @@ impl Desktop {
     pub fn handle(&mut self, key: Key) -> bool {
         self.input_events = self.input_events.saturating_add(1);
         self.keyboard = true;
+        if self.shortcut_of_the_desktop(key) {
+            return true;
+        }
         // Tab moves along a page's buttons, as the arrows do.
         let key = match key {
             Key::Tab if self.page_open() => Key::Right,
@@ -2816,6 +2835,10 @@ impl Desktop {
         self.keyboard = false;
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
+        if self.overview_open {
+            self.overview_pointer(x, y);
+            return true;
+        }
         // The top bar's icons answer whatever panel is open.
         if inside(control::search_button_rect(w, k), x, y) {
             self.toggle_search();

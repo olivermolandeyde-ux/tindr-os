@@ -608,6 +608,8 @@ pub mod report {
         buttons_bit: u32,
         buttons: u32,
         relative: bool,
+        /// The wheel, when the report has one.
+        wheel: Option<Axis>,
     }
 
     /// What one report says.
@@ -641,7 +643,7 @@ pub mod report {
             let mut usages = [0u32; USAGES];
             let mut listed = 0usize;
             let mut first = 0u32;
-            let (mut x, mut y, mut buttons) = (None, None, None);
+            let (mut x, mut y, mut buttons, mut wheel) = (None, None, None, None);
             while let Some((&prefix, rest)) = bytes.split_first() {
                 if prefix == 0xfe {
                     // A long item: its size byte, a tag byte and the data.
@@ -700,6 +702,7 @@ pub mod report {
                                 match usage {
                                     0x30 if x.is_none() => x = Some((g.id, axis, relative)),
                                     0x31 if y.is_none() => y = Some((g.id, axis, relative)),
+                                    0x38 if wheel.is_none() => wheel = Some((g.id, axis)),
                                     _ => {}
                                 }
                             }
@@ -730,7 +733,30 @@ pub mod report {
                 buttons_bit,
                 buttons,
                 relative,
+                wheel: wheel.filter(|w| w.0 == id).map(|w| w.1),
             })
+        }
+
+        /// How far the wheel turned in this report: 0 when it says nothing of one.
+        pub fn wheel(&self, report: &[u8]) -> i8 {
+            let Some(axis) = self.wheel else {
+                return 0;
+            };
+            if (self.id != 0 && report.first() != Some(&self.id)) || axis.size > 16 {
+                return 0;
+            }
+            let value = (0..axis.size).try_fold(0i32, |out, i| {
+                let bit = (axis.bit + i) as usize;
+                let byte = *report.get(bit / 8)?;
+                Some(out | i32::from((byte >> (bit % 8)) & 1) << i)
+            });
+            let Some(mut value) = value else {
+                return 0;
+            };
+            if axis.size > 0 && value >= 1 << (axis.size - 1) {
+                value -= 1 << axis.size;
+            }
+            value.clamp(-127, 127) as i8
         }
 
         /// What one report says; `None` when it is short or of another kind.
@@ -831,6 +857,21 @@ pub mod report {
         }
 
         #[test]
+        fn a_wheel_in_the_report_is_read_with_its_sign() {
+            // The tablet, and after it a wheel of eight bits.
+            let mut bytes = TABLET[..TABLET.len() - 1].to_vec();
+            bytes.extend_from_slice(&[
+                0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0,
+            ]);
+            let t = Layout::parse(&bytes).expect("tablet with a wheel");
+            assert_eq!(t.wheel(&[0, 0, 0, 0, 0, 1]), 1);
+            assert_eq!(t.wheel(&[0, 0, 0, 0, 0, 0xfe]), -2);
+            assert_eq!(t.wheel(&[0, 0, 0, 0, 0]), 0, "short");
+            let plain = Layout::parse(TABLET).expect("tablet");
+            assert_eq!(plain.wheel(&[0, 0, 0, 0, 0, 1]), 0);
+        }
+
+        #[test]
         fn bad_bytes_are_refused() {
             for end in 0..TABLET.len() - 1 {
                 assert_eq!(Layout::parse(&TABLET[..end]), None, "cut at {end}");
@@ -859,6 +900,7 @@ pub mod event {
     const POINTER: u8 = 1;
     const KEY: u8 = 2;
     const POSITION: u8 = 3;
+    const WHEEL: u8 = 4;
 
     /// One thing the user did.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -869,6 +911,9 @@ pub mod event {
         Position { x: u16, y: u16, buttons: u8 },
         /// An evdev key code going down, up, or down again because it is held.
         Key { code: u16, kind: EventKind },
+        /// The wheel turned, or two fingers moved: notches, away from the user is
+        /// positive, as a mouse reports it.
+        Wheel { steps: i8 },
     }
 
     impl Input {
@@ -886,6 +931,10 @@ pub mod event {
                     out[1] = buttons;
                     out[2..4].copy_from_slice(&x.to_le_bytes());
                     out[4..6].copy_from_slice(&y.to_le_bytes());
+                }
+                Self::Wheel { steps } => {
+                    out[0] = WHEEL;
+                    out[1] = steps as u8;
                 }
                 Self::Key { code, kind } => {
                     out[0] = KEY;
@@ -910,6 +959,7 @@ pub mod event {
                     y: u16::from_le_bytes(word(4)),
                     buttons: b[1],
                 }),
+                WHEEL => Some(Self::Wheel { steps: b[1] as i8 }),
                 KEY => Some(Self::Key {
                     code: u16::from_le_bytes(word(2)),
                     kind: EventKind::from_evdev(u32::from(b[1]))?,

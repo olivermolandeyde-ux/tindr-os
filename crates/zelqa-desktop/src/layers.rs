@@ -228,6 +228,7 @@ impl Desktop {
         }
         self.draw_control(c, k, p);
         self.draw_page(c, k, p, false);
+        self.draw_overview(c, k, p);
         // A notification is for now: it lies over what is dimmed.
         self.draw_notifications(c, k, p);
         self.hide_covered_caret(w, h, k);
@@ -266,7 +267,7 @@ impl Desktop {
     ) -> Option<Rect> {
         let size = (c.width(), c.height());
         let k = scale_for(size.0 as u32, size.1 as u32) as i32;
-        let quiet = !self.control_open && !self.page_open();
+        let quiet = !self.control_open && !self.page_open() && !self.overview_open;
         let shell = self.stage_key(Stage::Shell, size, k);
         let apart = self.content_is_apart(size, k);
         let plain = quiet && !self.search_open && self.notifications.is_empty() && apart;
@@ -362,6 +363,9 @@ impl Desktop {
         ];
         if let Some(hit) = first(&mut bar.into_iter(), 9) {
             return Some(hit);
+        }
+        if self.overview_open {
+            return self.overview_hover(x, y).map(|r| (r, 14 * k));
         }
         if self.control_open {
             return first(
