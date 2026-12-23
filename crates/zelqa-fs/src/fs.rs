@@ -597,7 +597,7 @@ impl<D: BlockDevice> FileSystem<D> {
         let inode_id = self.resolve(path)?;
         let inode = self.read_inode(inode_id)?;
         if Self::inode_kind(&inode) == KIND_DIR && !self.list(path)?.is_empty() {
-            return Err(Error::BadFormat);
+            return Err(Error::NotEmpty);
         }
         self.make_room(parts.len() * 4, 0)?;
         let leaf = parts[parts.len() - 1];

@@ -59,6 +59,9 @@ pub const SCENES: &[&str] = &[
     "desktop-app-closed",
     "desktop-app-reopened",
     "desktop-files",
+    "desktop-files-reopened",
+    "desktop-files-refused",
+    "desktop-files-deleted",
     "desktop-control",
     "desktop-clock-before",
     "desktop-clock",
@@ -155,10 +158,15 @@ fn type_words(desktop: &mut zelqa_desktop::Desktop) {
     }
 }
 
-/// An app of a scene: folders in memory, starting empty, and a clock that stands still.
+/// The files an app of a scene works on: in memory, `/home` empty at first, the same ones
+/// when the app is opened again. What it refuses, the machine refuses too.
+#[derive(Default, Clone)]
+struct StillMachine(std::rc::Rc<std::cell::RefCell<Disk>>);
+
 #[derive(Default)]
-struct StillMachine {
+struct Disk {
     folders: Vec<String>,
+    files: std::collections::BTreeMap<String, Vec<u8>>,
 }
 
 impl zelqa_varde::System for StillMachine {
@@ -169,42 +177,63 @@ impl zelqa_varde::System for StillMachine {
         0
     }
     fn log(&mut self, _: &str) {}
-    fn read(&mut self, _: &str) -> Result<Vec<u8>, zelqa_varde::Status> {
-        Err(zelqa_varde::Status::NotFound)
+    fn read(&mut self, path: &str) -> Result<Vec<u8>, zelqa_varde::Status> {
+        let disk = self.0.borrow();
+        let data = disk.files.get(path).cloned();
+        data.ok_or(zelqa_varde::Status::NotFound)
     }
-    fn write(&mut self, _: &str, _: &[u8]) -> Result<(), zelqa_varde::Status> {
-        Err(zelqa_varde::Status::Io)
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), zelqa_varde::Status> {
+        self.0.borrow_mut().files.insert(path.into(), data.to_vec());
+        Ok(())
     }
-    fn remove(&mut self, _: &str) -> Result<(), zelqa_varde::Status> {
-        Err(zelqa_varde::Status::Io)
+    fn remove(&mut self, path: &str) -> Result<(), zelqa_varde::Status> {
+        let mut disk = self.0.borrow_mut();
+        let below = format!("{path}/");
+        let mut names = disk.folders.iter().chain(disk.files.keys());
+        if names.any(|n| n.starts_with(&below)) {
+            return Err(zelqa_varde::Status::Denied);
+        }
+        if disk.files.remove(path).is_none() {
+            disk.folders.retain(|f| f != path);
+        }
+        Ok(())
     }
     fn list(&mut self, path: &str) -> Result<Vec<zelqa_varde::Entry>, zelqa_varde::Status> {
-        if path != "/home" && !self.folders.iter().any(|f| f == path) {
+        let disk = self.0.borrow();
+        if path != "/home" && !disk.folders.iter().any(|f| f == path) {
             return Err(zelqa_varde::Status::NotFound);
         }
-        let below = |f: &String| {
+        let below = |f: &str| {
             let name = f.strip_prefix(path)?.strip_prefix('/')?;
             (!name.contains('/')).then(|| name.to_string())
         };
-        let entries = self.folders.iter().filter_map(below);
-        Ok(entries
-            .map(|name| zelqa_varde::Entry {
-                name,
-                folder: true,
-                size: 0,
-                changed: 0,
-            })
+        let entry = |name, folder, size| zelqa_varde::Entry {
+            name,
+            folder,
+            size,
+            changed: 0,
+        };
+        let folders = disk.folders.iter().filter_map(|f| below(f));
+        let files = disk.files.iter();
+        Ok(folders
+            .map(|name| entry(name, true, 0))
+            .chain(files.filter_map(|(f, d)| Some(entry(below(f)?, false, d.len() as u64))))
             .collect())
     }
     fn make_folder(&mut self, path: &str) -> Result<(), zelqa_varde::Status> {
-        if path == "/home" || self.folders.iter().any(|f| f == path) {
+        let mut disk = self.0.borrow_mut();
+        if path == "/home" || disk.folders.iter().any(|f| f == path) {
             return Err(zelqa_varde::Status::Denied);
         }
-        self.folders.push(path.into());
+        disk.folders.push(path.into());
         Ok(())
     }
-    fn rename(&mut self, _: &str, _: &str) -> Result<(), zelqa_varde::Status> {
-        Err(zelqa_varde::Status::Io)
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), zelqa_varde::Status> {
+        let mut disk = self.0.borrow_mut();
+        let data = disk.files.remove(from);
+        let data = data.ok_or(zelqa_varde::Status::Io)?;
+        disk.files.insert(to.into(), data);
+        Ok(())
     }
 }
 
@@ -239,6 +268,7 @@ impl Calculator {
             zelqa_desktop::AppId::Calculator,
             package,
             (320, 0),
+            StillMachine::default(),
         )
     }
 
@@ -249,10 +279,11 @@ impl Calculator {
         id: zelqa_desktop::AppId,
         package: &[u8],
         (width, high): (i32, i32),
+        machine: StillMachine,
     ) -> Result<Self, String> {
         desktop.handle_pointer(at.0, at.1);
         desktop.app_release(at);
-        let mut app = zelqa_varde::App::load(package, "/home", Box::new(StillMachine::default()))?;
+        let mut app = zelqa_varde::App::load(package, "/home", Box::new(machine))?;
         app.start();
         let high = match high {
             0 => {
@@ -294,6 +325,7 @@ impl Calculator {
                     let key = match key {
                         Key::Char(c) => zelqa_varde::Key::Char(c),
                         Key::Enter => zelqa_varde::Key::Enter,
+                        Key::Backspace => zelqa_varde::Key::Backspace,
                         other => return Err(format!("the scene has no {other:?}")),
                     };
                     let mods = zelqa_varde::Mods::default();
@@ -338,7 +370,11 @@ impl Calculator {
             .ok_or("no close button")?;
         let (bx, by) = match text {
             "" => self.app.field_centre().ok_or("no field")?,
-            text => self.app.button_centre(text).ok_or("no such button")?,
+            AREA => self.app.area_centre().ok_or("no text area")?,
+            text => self
+                .app
+                .button_centre(text)
+                .ok_or_else(|| format!("no button {text}"))?,
         };
         let (left, top) = (x + 22 - self.size.0 - 1, y + 21);
         Ok((left + bx, top + by))
@@ -389,37 +425,165 @@ pub fn calculator_desktop(
     Ok((again.desktop, dock))
 }
 
-/// A desktop, where its pointer is, and the places of a field and a button in it.
-pub type FilesScene = (zelqa_desktop::Desktop, (i32, i32), [(i32, i32); 2]);
+/// The area for text, where a button's name is asked for.
+const AREA: &str = "\n";
 
-/// The file manager opened from the dock, a folder named `dok` typed and made. Returns the
-/// desktop, where the pointer is and, for the runner, where the field and the button are.
-pub fn files_desktop(w: i32, h: i32) -> Result<FilesScene, String> {
-    use zelqa_desktop::{AppId, Desktop, Key};
+/// The pictures `app-files` stops at, in the order it gets to them.
+pub const FILES_SCENES: [&str; 4] = [
+    "desktop-files",
+    "desktop-files-reopened",
+    "desktop-files-refused",
+    "desktop-files-deleted",
+];
+
+/// One thing the runner does to the machine, or looks for.
+pub enum Act {
+    Click((i32, i32)),
+    /// Keys, by the names QEMU has for them.
+    Keys(Vec<String>),
+    /// The window was closed: the app's process has to be stopped.
+    Stopped,
+    See(&'static str),
+}
+
+/// The file manager and what has been done to it.
+struct Files {
+    app: Calculator,
+    machine: StillMachine,
+    dock: (i32, i32),
+    pointer: (i32, i32),
+    acts: Vec<Act>,
+}
+
+impl Files {
+    fn start(
+        desktop: zelqa_desktop::Desktop,
+        dock: (i32, i32),
+        machine: StillMachine,
+    ) -> Result<Calculator, String> {
+        let package = include_bytes!("../../apps/filer/filer.tindrapp");
+        let id = zelqa_desktop::AppId::Files;
+        Calculator::start(desktop, dock, id, package, (560, 580), machine)
+    }
+
+    fn click(&mut self, at: (i32, i32)) -> Result<(), String> {
+        self.app.desktop.move_over_apps(at.0, at.1);
+        self.app.desktop.handle_pointer(at.0, at.1);
+        self.app.desktop.app_release(at);
+        self.app.hear()?;
+        self.app.settle();
+        // The app has its picture at all times, as it does on the machine.
+        self.app.picture()?;
+        self.pointer = at;
+        self.acts.push(Act::Click(at));
+        Ok(())
+    }
+
+    fn press(&mut self, button: &str) -> Result<(), String> {
+        let at = self.app.button(button)?;
+        self.click(at)
+    }
+
+    /// Types small letters; `<` rubs out.
+    fn write(&mut self, text: &str) -> Result<(), String> {
+        use zelqa_desktop::Key;
+        let mut keys = Vec::new();
+        for c in text.chars() {
+            let (key, name) = match c {
+                '<' => (Key::Backspace, "backspace".to_string()),
+                c => (Key::Char(c), c.to_string()),
+            };
+            self.app.desktop.handle(key);
+            self.app.hear()?;
+            self.app.settle();
+            keys.push(name);
+        }
+        self.app.picture()?;
+        self.acts.push(Act::Keys(keys));
+        Ok(())
+    }
+
+    /// Closes the window and opens the app from the dock again.
+    fn reopen(mut self) -> Result<Self, String> {
+        let id = self.app.desktop.workspace().active.ok_or("no window")?;
+        let close = self
+            .app
+            .desktop
+            .window_control_center(id, 2)
+            .ok_or("no close button")?;
+        self.app.desktop.handle_pointer(close.0, close.1);
+        self.app.hear()?;
+        self.acts.push(Act::Click(close));
+        self.acts.push(Act::Stopped);
+        self.app = Self::start(self.app.desktop, self.dock, self.machine.clone())?;
+        self.app.picture()?;
+        self.pointer = self.dock;
+        self.acts.push(Act::Click(self.dock));
+        Ok(self)
+    }
+}
+
+/// A desktop, where its pointer is, and what led there.
+pub type FilesScene = (zelqa_desktop::Desktop, (i32, i32), Vec<Act>);
+
+/// The file manager used up to the picture `until`: a folder is made, a file in it written,
+/// found again after the window has been closed, renamed and removed, and a folder with
+/// something in it is kept.
+pub fn files_desktop(w: i32, h: i32, until: &str) -> Result<FilesScene, String> {
+    use zelqa_desktop::{AppId, Desktop};
     let mut desktop = Desktop::new();
     desktop.set_viewport(w, h);
     desktop.host_app(AppId::Files);
     let dock = desktop.dock_button_center(AppId::Files);
-    let package = include_bytes!("../../apps/filer/filer.tindrapp");
-    let mut files = Calculator::start(desktop, dock, AppId::Files, package, (560, 580))?;
-    let click = |files: &mut Calculator, at: (i32, i32)| -> Result<(), String> {
-        files.desktop.move_over_apps(at.0, at.1);
-        files.desktop.handle_pointer(at.0, at.1);
-        files.desktop.app_release(at);
-        files.hear()?;
-        files.settle();
-        Ok(())
+    let machine = StillMachine::default();
+    let mut files = Files {
+        app: Files::start(desktop, dock, machine.clone())?,
+        machine,
+        dock,
+        pointer: dock,
+        acts: vec![Act::Click(dock)],
     };
-    let field = files.button("")?;
-    click(&mut files, field)?;
-    for c in "dok".chars() {
-        files.desktop.handle(Key::Char(c));
+    macro_rules! see {
+        ($name:expr) => {
+            files.acts.push(Act::See($name));
+            if until == $name {
+                return Ok((files.app.desktop, files.pointer, files.acts));
+            }
+        };
     }
-    files.hear()?;
-    let make = files.button("Ny mappe")?;
-    click(&mut files, make)?;
-    files.picture()?;
-    Ok((files.desktop, make, [field, make]))
+    files.press("")?;
+    files.write("dok")?;
+    files.press("Ny mappe")?;
+    see!("desktop-files");
+    // Into the folder; a file made there and written in.
+    files.press("dok")?;
+    files.press("dok")?;
+    files.press("")?;
+    files.write("a")?;
+    files.press("Ny fil")?;
+    files.press("a")?;
+    files.press(AREA)?;
+    files.write("hei")?;
+    // What a new process finds is what is on the disk.
+    files = files.reopen()?;
+    files.press("dok")?;
+    files.press("dok")?;
+    files.press("a")?;
+    see!("desktop-files-reopened");
+    files.press("")?;
+    files.write("<b")?;
+    files.press("Gi nytt navn")?;
+    files.press("Opp")?;
+    files.press("dok")?;
+    files.press("Slett")?;
+    files.press("Slett for godt")?;
+    see!("desktop-files-refused");
+    files.press("dok")?;
+    files.press("b")?;
+    files.press("Slett")?;
+    files.press("Slett for godt")?;
+    see!("desktop-files-deleted");
+    Err(format!("the scene never gets to {until}"))
 }
 
 /// Renders scene `name` for `a` exactly as the kernel draws it.
@@ -567,8 +731,8 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, at);
         }
-        "desktop-files" => {
-            let (desktop, at, _) = files_desktop(c.width(), c.height())?;
+        n if FILES_SCENES.contains(&n) => {
+            let (desktop, at, _) = files_desktop(c.width(), c.height(), n)?;
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, at);
         }
@@ -800,6 +964,9 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-app-closed"
             | "desktop-app-reopened"
             | "desktop-files"
+            | "desktop-files-reopened"
+            | "desktop-files-refused"
+            | "desktop-files-deleted"
             | "desktop-search"
     ) {
         let (w, h) = screen_size(a);

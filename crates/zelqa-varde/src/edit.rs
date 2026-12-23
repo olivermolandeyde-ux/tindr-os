@@ -274,6 +274,17 @@ mod tests {
     }
 
     #[test]
+    fn writing_after_going_back_leaves_nothing_to_redo() {
+        let mut text = String::new();
+        let mut edit = Edit::new(1);
+        edit.write(&mut text, "a");
+        assert!(edit.undo(&mut text, false));
+        edit.write(&mut text, "b");
+        assert!(!edit.undo(&mut text, true));
+        assert_eq!(text, "b");
+    }
+
+    #[test]
     fn long_lines_are_broken_without_losing_anything() {
         let text = "en ganske lang linje som må brytes flere steder\n\nblåbærsyltetøyglasslokk";
         let rows = rows(text, &style(), Some(90));

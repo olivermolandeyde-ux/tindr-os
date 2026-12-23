@@ -25,6 +25,33 @@ fn godtNavn(navn: String) -> Bool {
     return !navn.inneholder("/")
 }
 
+/// The last few of `tekster`, with one more.
+fn siste(tekster: [String], ny: String) -> [String] {
+    var ut: [String] = []
+    for i in 0..<tekster.antall {
+        if i + 16 > tekster.antall { ut.leggTil(tekster[i]) }
+    }
+    ut.leggTil(ny)
+    return ut
+}
+
+fn har(tekster: [String], tekst: String) -> Bool {
+    for t in tekster {
+        if t == tekst { return true }
+    }
+    return false
+}
+
+/// The disk keeps names of up to this many bytes.
+const NAVN_STØRST = 47
+
+/// What is wrong with a name, or nothing.
+fn feilMedNavn(navn: String) -> String {
+    if !godtNavn(navn) { return "Skriv et navn først" }
+    if navn.bytes.antall > NAVN_STØRST { return "Navnet er for langt" }
+    return ""
+}
+
 app Filer {
     uses hjem: Home
 
@@ -45,6 +72,11 @@ app Filer {
     /// The delete button has been pressed once.
     @tilstand var sikker = false
     @tilstand var lastet = false
+    /// The folder could not be read, so nothing is known about what is in it.
+    @tilstand var ulest = false
+    /// The last texts the shown file was given from here, the one it had when opened
+    /// among them. Anything else in the file was put there by someone else.
+    @tilstand var skrevet: [String] = []
 
     fn mappe() -> Dir {
         var her = hjem.mappe()
@@ -78,9 +110,11 @@ app Filer {
         do {
             let alle = try await mappe().liste()
             poster = alle.sortertMed { a, b in kommerFør(a, b) }
+            ulest = false
         } catch {
             poster = []
-            melding = "Kan ikke lese mappa: \(feil)"
+            ulest = true
+            melding = "Kan ikke lese mappa"
         }
     }
 
@@ -121,6 +155,7 @@ app Filer {
             // Something else may have been chosen while this was read.
             if valg != nummer || viser { return }
             innhold = tekst
+            skrevet = [tekst]
             vises = post.navn
             viser = true
         } catch {
@@ -129,8 +164,8 @@ app Filer {
     }
 
     async fn nyMappe() {
-        if !godtNavn(navn) {
-            melding = "Skriv et navn først"
+        if !feilMedNavn(navn).erTom {
+            melding = feilMedNavn(navn)
             return
         }
         do {
@@ -142,13 +177,13 @@ app Filer {
         } catch .ikkeTillatt {
             melding = "Navnet er tatt"
         } catch {
-            melding = "Kunne ikke lage mappa: \(feil)"
+            melding = "Kunne ikke lage mappa. Disken kan være full."
         }
     }
 
     async fn nyFil() {
-        if !godtNavn(navn) {
-            melding = "Skriv et navn først"
+        if !feilMedNavn(navn).erTom {
+            melding = feilMedNavn(navn)
             return
         }
         // Read again: making a file writes over one with that name.
@@ -166,12 +201,16 @@ app Filer {
             glem()
             await les()
         } catch {
-            melding = "Kunne ikke lage fila: \(feil)"
+            melding = "Kunne ikke lage fila. Disken kan være full."
         }
     }
 
     async fn giNyttNavn() {
-        if valgt.erTom || !godtNavn(navn) || navn == valgt { return }
+        if valgt.erTom || navn == valgt { return }
+        if !feilMedNavn(navn).erTom {
+            melding = feilMedNavn(navn)
+            return
+        }
         do {
             try await mappe().endreNavn(valgt, til: navn)
             melding = "\(valgt) heter nå \(navn)"
@@ -180,7 +219,7 @@ app Filer {
         } catch .ikkeTillatt {
             melding = "Navnet er tatt"
         } catch {
-            melding = "Kunne ikke gi nytt navn: \(feil)"
+            melding = "Kunne ikke gi nytt navn"
         }
     }
 
@@ -196,20 +235,30 @@ app Filer {
             melding = "Mappa er ikke tom"
         } catch {
             sikker = false
-            melding = "Kunne ikke slette: \(feil)"
+            melding = "Kunne ikke slette"
         }
     }
 
     /// Every change is saved at once: there is nothing to lose by going elsewhere or
-    /// closing the window.
+    /// closing the window. A file someone else has changed is left as they made it.
     async fn lagre(tekst: String) {
         innhold = tekst
+        skrevet = siste(skrevet, tekst)
+        // What the file may hold when this save gets to it: a later save may already be
+        // on its way, and another file may be shown by then.
+        let kjente = skrevet
+        let navnet = vises
         do {
-            let fil = try await mappe().åpne(vises)
+            let fil = try await mappe().åpne(navnet)
+            let nå = try await fil.lesAlt()
+            if !har(kjente, nå) {
+                melding = "Ikke lagret: fila er endret et annet sted. Velg den på nytt."
+                return
+            }
             try await fil.erstatt(tekst)
             melding = "Lagret"
         } catch {
-            melding = "Ikke lagret: \(feil)"
+            melding = "Ikke lagret. Disken kan være full."
         }
     }
 
@@ -229,7 +278,7 @@ app Filer {
             Rekke(avstand: .s, justering: .strekk) {
                 Rull {
                     Kolonne(avstand: .xs, justering: .strekk) {
-                        if lastet && poster.erTom {
+                        if lastet && !ulest && poster.erTom {
                             Tekst("Mappen er tom").stil(.dempet)
                         }
                         for post in poster {
@@ -239,17 +288,16 @@ app Filer {
                                 } else {
                                     Knapp(post.navn) { await velg(post) }.stil(.dempet)
                                 }
-                                // Beside a file there is room for the names only.
-                                if !viser {
-                                    if post.erMappe {
-                                        Tekst("mappe").stil(.dempet)
-                                    } else {
-                                        Tekst(størrelseSomTekst(post.størrelse)).stil(.dempet)
-                                    }
+                                // Beside a file there is room for the names, and for
+                                // which of them are folders.
+                                if post.erMappe {
+                                    Tekst("mappe").stil(.dempet)
+                                } else if !viser {
+                                    Tekst(størrelseSomTekst(post.størrelse)).stil(.dempet)
                                 }
                             }
                         }
-                    }
+                    }.utfylling(.xs)
                 }.maksBredde(listebredde())
                 if viser {
                     Tekstområde(innhold, hint: "Tom fil") { ny in await lagre(ny) }

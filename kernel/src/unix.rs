@@ -387,6 +387,8 @@ fn map_err(e: FsError) -> u64 {
         FsError::BadFormat => ERR_NOT_FOUND,
         FsError::CacheFull => ERR_BUSY,
         FsError::NoSpace => ERR_NOMEM,
+        // It is there, and may not go: apps are told it is refused.
+        FsError::NotEmpty => ERR_DENIED,
     }
 }
 

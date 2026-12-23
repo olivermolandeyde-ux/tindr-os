@@ -38,6 +38,8 @@ pub enum Error {
     CacheFull,
     /// The filesystem or a directory bucket is full.
     NoSpace,
+    /// A directory that still has something in it cannot be removed.
+    NotEmpty,
 }
 
 /// A device that reads and writes whole ZelqaFS blocks.
@@ -481,7 +483,7 @@ mod tests {
             payload
         );
         // Non-empty directory removal is refused.
-        assert!(fs.remove("/docs").is_err());
+        assert_eq!(fs.remove("/docs"), Err(Error::NotEmpty));
         fs.remove("/docs/norsk/blåbærsyltetøy.txt").unwrap();
         assert!(fs.list("/docs/norsk").unwrap().is_empty());
         fs.remove("/docs/norsk").unwrap();

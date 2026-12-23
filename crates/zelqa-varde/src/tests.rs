@@ -30,6 +30,8 @@ struct Disk {
     now_ns: i64,
     /// No room: every write fails.
     full: bool,
+    /// Folders cannot be listed.
+    unreadable: bool,
 }
 
 #[derive(Clone, Default)]
@@ -63,7 +65,16 @@ impl System for Machine {
     }
     fn remove(&mut self, path: &str) -> Result<(), Status> {
         let mut disk = self.0.borrow_mut();
-        if disk.files.remove(path).is_some() {
+        let below = format!("{path}/");
+        if disk.folders.iter().any(|f| f == path) {
+            // As the machine does it: only an empty folder may go.
+            let files = disk.files.keys().chain(disk.folders.iter());
+            if files.into_iter().any(|n| n.starts_with(&below)) {
+                return Err(Status::Denied);
+            }
+            disk.folders.retain(|f| f != path);
+            Ok(())
+        } else if disk.files.remove(path).is_some() {
             Ok(())
         } else {
             Err(Status::NotFound)
@@ -71,6 +82,9 @@ impl System for Machine {
     }
     fn list(&mut self, path: &str) -> Result<Vec<Entry>, Status> {
         let disk = self.0.borrow();
+        if disk.unreadable {
+            return Err(Status::Io);
+        }
         if !disk.folders.iter().any(|f| f == path) {
             return Err(Status::NotFound);
         }
@@ -1091,4 +1105,194 @@ fn a_cut_sum_never_starts_in_the_middle_of_a_times_sign() {
             assert!(shown.chars().count() <= 23, "{n} {lead}: {shown}");
         }
     }
+}
+
+#[test]
+fn a_file_someone_else_has_changed_is_left_alone() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    b.machine
+        .clone()
+        .write("/home/notat.txt", b"from the terminal")
+        .unwrap();
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    for c in ["z", "y"] {
+        b.write(c);
+        settle(&mut b);
+    }
+    assert_eq!(
+        b.machine.0.borrow().files["/home/notat.txt"],
+        b"from the terminal"
+    );
+    b.shows("Ikke lagret: fila er endret et annet sted. Velg den på nytt.");
+    // Chosen again, it is theirs that is shown, and writing works.
+    b.click("aa.txt");
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "from the terminal");
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("!");
+    settle(&mut b);
+    b.shows("Lagret");
+}
+
+#[test]
+fn typing_on_before_the_disk_has_answered_is_no_change_from_outside() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("abcdefghij");
+    settle(&mut b);
+    b.shows("Lagret");
+    let kept = b.machine.0.borrow().files["/home/notat.txt"].clone();
+    assert_eq!(kept, b.nodes()[b.first(Kind::TextArea)].text.as_bytes());
+}
+
+#[test]
+fn what_cannot_be_done_is_said_in_words() {
+    let mut b = filer();
+    settle(&mut b);
+    b.machine
+        .clone()
+        .write("/home/bilder/inni.txt", b"x")
+        .unwrap();
+    b.click("bilder");
+    b.click("Slett");
+    b.click("Slett for godt");
+    settle(&mut b);
+    b.shows("Mappa er ikke tom");
+    b.click("aa.txt");
+    settle(&mut b);
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.ctrl('a');
+    b.write(&"å".repeat(24));
+    b.click("Ny fil");
+    settle(&mut b);
+    b.shows("Navnet er for langt");
+    assert_eq!(b.machine.0.borrow().files.len(), 3);
+    b.machine.0.borrow_mut().full = true;
+    b.click_at(field);
+    b.ctrl('a');
+    b.write("ny");
+    b.click("Ny fil");
+    settle(&mut b);
+    b.shows("Kunne ikke lage fila. Disken kan være full.");
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_is_not_called_empty() {
+    let machine = Machine::default();
+    machine.0.borrow_mut().unreadable = true;
+    let mut app = App::load(FILER, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(560, 580, 1);
+    app.start();
+    let mut b = Bench {
+        app,
+        machine,
+        h: 580,
+        k: 1,
+    };
+    settle(&mut b);
+    b.shows("Kan ikke lese mappa");
+    assert!(!b.texts().iter().any(|t| t == "Mappen er tom"));
+}
+
+#[test]
+fn undo_never_brings_one_files_text_into_another() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.write("z");
+    settle(&mut b);
+    b.click("aa.txt");
+    settle(&mut b);
+    let area = b.centre(b.first(Kind::TextArea));
+    b.click_at(area);
+    b.ctrl('z');
+    settle(&mut b);
+    assert_eq!(b.machine.0.borrow().files["/home/aa.txt"], b"x");
+}
+
+#[test]
+fn rubbing_out_in_the_name_field_does_not_go_up() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("bilder");
+    b.click("bilder");
+    settle(&mut b);
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.write("ab");
+    b.key(Key::Backspace);
+    settle(&mut b);
+    b.shows("Hjem/bilder");
+    assert_eq!(b.nodes()[b.first(Kind::Field)].text, "a");
+}
+
+#[test]
+fn tab_brings_what_it_goes_to_into_view() {
+    let mut b = filer();
+    for n in 0..30 {
+        let name = format!("/home/fil-{n:02}");
+        b.machine.clone().write(&name, b"x").unwrap();
+    }
+    b.click("bilder");
+    b.click("bilder");
+    settle(&mut b);
+    b.click("Opp");
+    settle(&mut b);
+    for press in 0..25 {
+        b.key(Key::Tab);
+        let id = b.app.focus.expect("something has the keyboard");
+        let i = b.app.host.tree.find(id).expect("there");
+        let (r, clip) = (b.app.layout.rects[i], b.app.layout.clips[i]);
+        assert!(
+            r.y >= clip.y && r.y + r.h <= clip.y + clip.h,
+            "{press}: {r:?} is outside {clip:?}"
+        );
+    }
+}
+
+#[test]
+fn each_thing_an_app_does_gets_its_own_time() {
+    let mut b = Bench::open(KALKULATOR, 440, 1);
+    // What one thing left unused, or used up, says nothing about the next.
+    b.app.module.set_fuel(1);
+    b.key(Key::Char('7'));
+    assert_eq!(b.app.stopped(), None);
+    assert_eq!(lines(&b).1, "7");
+}
+
+#[test]
+fn a_letter_typed_into_a_field_is_no_shortcut() {
+    let mut b = Bench::open(BRETT, 900, 1);
+    b.key(Key::Char('k'));
+    b.shows("Trykket 1 ganger");
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.key(Key::Char('k'));
+    assert_eq!(b.nodes()[b.first(Kind::Field)].text, "k");
+    b.shows("Trykket 1 ganger");
+}
+
+#[test]
+fn a_key_the_field_leaves_alone_is_still_no_shortcut_while_writing() {
+    let mut b = Bench::open(LAGER, 400, 1);
+    let at = b.centre(b.first(Kind::Field));
+    b.click_at(at);
+    b.write("ord");
+    b.key(Key::Escape);
+    assert_eq!(b.nodes()[b.first(Kind::Field)].text, "ord");
 }

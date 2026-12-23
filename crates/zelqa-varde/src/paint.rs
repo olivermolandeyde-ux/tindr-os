@@ -155,6 +155,7 @@ impl Scene<'_> {
             }
             Kind::Button => {
                 let round = (12 * k).min(r.h / 2);
+                let line = self.layout.lines[self.index(n)];
                 let ink = match n.look() {
                     Look::Strong => {
                         zelqa_look::shadow(c, p, r, round, (3 * k, 6 * k), 70);
@@ -163,7 +164,10 @@ impl Scene<'_> {
                         p.on_signal
                     }
                     Look::Muted => {
-                        outline(c, p, r, round, 46, k);
+                        // The lines of a list are told apart by their places.
+                        if !line {
+                            outline(c, p, r, round, 46, k);
+                        }
                         p.text
                     }
                     Look::Normal => metal(c, p, r, round, false, k),
@@ -175,8 +179,11 @@ impl Scene<'_> {
                     style.size = ts::TITLE * k as u32;
                 }
                 // Text too wide for the button ends in dots.
-                let text = fit(&n.text, &style, r.w - 16 * k);
-                let x = r.x + (r.w - width_of(&text, &style)) / 2;
+                let text = fit(&n.text, &style, r.w - if line { 24 * k } else { 16 * k });
+                let x = match line {
+                    true => r.x + 12 * k,
+                    false => r.x + (r.w - width_of(&text, &style)) / 2,
+                };
                 write(c, &text, (x, baseline(r, &style)), &style, ink);
             }
             Kind::Field => self.field(c, n, r, focused),

@@ -92,6 +92,8 @@ pub(crate) struct Layout {
     pub clips: Vec<Rect>,
     /// How far each scrolling area can go, by index.
     pub reach: Vec<(usize, i32)>,
+    /// Which nodes are the line of a list: drawn across it, from the left.
+    pub lines: Vec<bool>,
 }
 
 pub(crate) struct Arrange<'a> {
@@ -119,6 +121,7 @@ impl<'a> Arrange<'a> {
             out: Layout {
                 rects: vec![NOWHERE; n],
                 clips: vec![NOWHERE; n],
+                lines: vec![false; n],
                 reach: Vec::new(),
             },
         }
@@ -271,6 +274,18 @@ impl<'a> Arrange<'a> {
                 }),
             }
         }
+        // In a spread row, a quiet or chosen button that comes first is the line of a list,
+        // and takes the room the rest leaves.
+        if n.number(prop::SPREAD, 0) == 3 {
+            for row in &mut rows {
+                let first = row.items[0].0;
+                if self.is_line(first) && !row.items.iter().any(|i| i.2) {
+                    let others = row.width - row.items[0].1;
+                    row.items[0].1 = room - others;
+                    row.width = room;
+                }
+            }
+        }
         // With more room the ones that fill can be another height.
         for row in &mut rows {
             let eager = row.items.iter().filter(|i| i.2).count() as i32;
@@ -300,6 +315,11 @@ impl<'a> Arrange<'a> {
             }
         }
         rows
+    }
+
+    fn is_line(&self, i: usize) -> bool {
+        let n = self.node(i);
+        n.kind == Kind::Button && n.look() != Look::Normal
     }
 
     fn cell_width(&self, n: &Node, room: i32) -> i32 {
@@ -384,6 +404,10 @@ impl<'a> Arrange<'a> {
                         2 => x += spare,
                         3 if between > 0 => extra = spare / between,
                         _ => {}
+                    }
+                    let spread = n.number(prop::SPREAD, 0) == 3;
+                    if spread && self.is_line(row.items[0].0) {
+                        self.out.lines[row.items[0].0] = true;
                     }
                     for (child, w, _) in row.items {
                         let h = match align {

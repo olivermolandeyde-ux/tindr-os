@@ -18,6 +18,7 @@ app Lager {
                 Knapp("Last") { await last() }
                 Knapp("Vent") { await vent() }
                 Knapp("Slett") { await slett() }
+                Knapp("Tøm") { tekst = "" }.snarvei("\u{1b}")
             }
         }
     }

@@ -397,9 +397,11 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
     see("desktop-app-reopened")
 }
 
-/// `app-files`: opens the file manager from the dock, types a name and makes a folder of
-/// it on the machine's file system. The screen is compared pixel for pixel.
-fn drive_files(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
+/// `app-files`: uses the file manager on the machine's file system: makes a folder and a
+/// file, writes in it, finds it again in a new process, renames and removes. The screen is
+/// compared pixel for pixel on the way.
+fn drive_files(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<(), String> {
+    use crate::scenes::{Act, FILES_SCENES, files_desktop};
     let exact = |scene: &str| Golden {
         path: golden.path.with_file_name(format!("{scene}.png")),
         max_diff_permille: 0,
@@ -408,11 +410,8 @@ fn drive_files(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
     };
     let (width, height) = wait_screen(sock, png, &exact("desktop-empty"))
         .map_err(|e| format!("before any input: {e}"))?;
-    let [field, make] = crate::scenes::files_desktop(width, height)?.2;
-    let mut desktop = zelqa_desktop::Desktop::new();
-    desktop.set_viewport(width, height);
-    let dock = desktop.dock_button_center(zelqa_desktop::AppId::Files);
-    let mut pointer = (width / 2, height / 2);
+    let last = FILES_SCENES[FILES_SCENES.len() - 1];
+    let acts = files_desktop(width, height, last)?.2;
     let send = |events: String| -> Result<(), String> {
         let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
         q.execute(
@@ -422,35 +421,60 @@ fn drive_files(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(400));
         Ok(())
     };
-    let mut click = |to: (i32, i32)| -> Result<(), String> {
-        send(format!(
-            r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
-            to.0 - pointer.0,
-            to.1 - pointer.1
-        ))?;
-        pointer = to;
-        for down in [true, false] {
-            send(format!(
-                r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#
-            ))?;
+    let mut pointer = (width / 2, height / 2);
+    let mut stops = 0;
+    // The first click opens the app; its process has to be there to be clicked.
+    let mut opening = true;
+    for act in acts {
+        match act {
+            Act::Click(to) => {
+                send(format!(
+                    r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
+                    to.0 - pointer.0,
+                    to.1 - pointer.1
+                ))?;
+                pointer = to;
+                for down in [true, false] {
+                    send(format!(
+                        r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#
+                    ))?;
+                }
+                if opening {
+                    std::thread::sleep(Duration::from_secs(5));
+                    opening = false;
+                }
+            }
+            Act::Keys(keys) => {
+                for key in keys {
+                    send(format!(
+                        "{},{}",
+                        key_event(&key, true),
+                        key_event(&key, false)
+                    ))?;
+                }
+            }
+            Act::Stopped => {
+                stops += 1;
+                let deadline = Instant::now() + Duration::from_secs(10);
+                loop {
+                    let log = std::fs::read(serial).map_err(|e| e.to_string())?;
+                    let log = String::from_utf8_lossy(&log);
+                    if log.matches("display: app stopped").count() >= stops {
+                        break;
+                    }
+                    if Instant::now() > deadline {
+                        return Err("the app's process was not stopped".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                opening = true;
+            }
+            Act::See(name) => {
+                wait_screen(sock, png, &exact(name)).map_err(|e| format!("{name}: {e}"))?;
+            }
         }
-        Ok(())
-    };
-    click(dock)?;
-    // The process has to be there to be clicked.
-    std::thread::sleep(Duration::from_secs(5));
-    click(field)?;
-    for key in ["d", "o", "k"] {
-        send(format!(
-            "{},{}",
-            key_event(key, true),
-            key_event(key, false)
-        ))?;
     }
-    click(make)?;
-    wait_screen(sock, png, &exact("desktop-files"))
-        .map(|_| ())
-        .map_err(|e| format!("after making the folder: {e}"))
+    Ok(())
 }
 
 /// Boots `launch`, waits for `ZELQA-TEST: PASS|FAIL <name>` within `timeout`, and returns.
@@ -482,7 +506,7 @@ pub fn run_test(
                 }
                 if name == "app-files" {
                     let golden = golden.ok_or("app-files needs a golden")?;
-                    return drive_files(sock, png, golden);
+                    return drive_files(sock, png, golden, serial_log);
                 }
                 if name == "clock" {
                     // It must first show the minute the machine was started in.

@@ -2233,3 +2233,14 @@ app som ikke leser, eller av `app_stop` ved lukking; historikken registrerer hve
   raden, og et vindu på en 4K-skjerm fikk ikke hele bildet.
 - Rettet i a73385e, med en prøve per funn. Plantede feil fanges. `app-window`,
   `app-files` og `call` grønne på x86-64 og ARM64. Vurdering tolv kjører.
+
+## 2026-12-23 Varde-appene, vurdering tolv
+- a73385e: sikkerhet/datasikkerhet 4, utseende 4, tester 3.
+- Funn: «mappa er ikke tom» kom aldri fram fra kjernen; en endring gjort utenfor Filer
+  ble skrevet over; feilnavn fra språket i vinduet; lista så ikke ut som en liste;
+  flere plantede feil overlevde, også en som kunne legge én fils tekst i en annen.
+- Rettet: egen feil `NotEmpty` i ZelqaFS; Filer lagrer ikke over en fremmed endring;
+  norske meldinger; linjene i lista fyller bredden; prøver for hver overlevende feil.
+  `app-files` skriver, lukker, åpner, leser, gir nytt navn og sletter i QEMU, og krever
+  at prosessen stoppes. To feil plantet i gjesten ble fanget. Grønn på begge
+  arkitekturer (`app-files`, `app-window`, `call`).
