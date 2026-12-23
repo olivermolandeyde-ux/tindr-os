@@ -138,3 +138,9 @@ so the origin of every shipped asset is in one place (AGENTS.md part 8).
 | `assets/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf` | JetBrains Mono, unmodified, supplied by the owner (Oliver) on 2026-12-22; `OFL.txt` and `AUTHORS.txt` sit next to it | SIL Open Font License 1.1 | the original, kept for reference |
 | `assets/fonts/jetbrains-mono/JetBrainsMono-*.otf` | JetBrains Mono from Google Fonts (`ofl/jetbrainsmono`), regular and bold cut from the variable font, letters ZELQA uses, no hinting; made by `assets/fonts/source-serif/build.py` | SIL Open Font License 1.1 | terminal, editor and `monospace` on web pages |
 | `assets/fonts/source-serif/SourceSerif4-*.otf` | Source Serif 4 from Google Fonts (`ofl/sourceserif4`), regular, bold and italic, cut the same way; `OFL.txt` sits next to them | SIL Open Font License 1.1 | `serif` on web pages and for programs that ask for it |
+
+## Inter
+
+| Path | What | License | Use |
+|---|---|---|---|
+| `assets/fonts/inter/Inter-*.otf` | Inter 4.0 (https://github.com/rsms/inter), regular and semibold, the letters ZELQA uses, scaled to 1000 units, no hinting; made by `assets/fonts/inter/build.py`; `OFL.txt` sits next to them | SIL Open Font License 1.1 | text in the windows of apps (asked for by the owner, 2026-12-23) |

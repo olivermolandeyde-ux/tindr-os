@@ -41,6 +41,9 @@ fn main() {
     ];
     let folder = manifest.join("../../assets/fonts/jetbrains-mono");
     compile(&folder, mono, &out.join("mono.rs"));
+    let inter: &[(&str, &str)] = &[("regular", "Inter-Regular.otf"), ("bold", "Inter-Bold.otf")];
+    let folder = manifest.join("../../assets/fonts/inter");
+    compile(&folder, inter, &out.join("inter.rs"));
 }
 
 /// Turns the faces in `dir` into one file of outline tables.

@@ -71,8 +71,14 @@ mod mono {
     include!(concat!(env!("OUT_DIR"), "/mono.rs"));
 }
 
+/// Inter, for the text of the apps' windows.
+mod inter {
+    use super::{FjordContour, FjordGlyph};
+    include!(concat!(env!("OUT_DIR"), "/inter.rs"));
+}
+
 // The families share one set of sums for turning font units into pixels.
-const _: () = assert!(serif::UNITS == UNITS && mono::UNITS == UNITS);
+const _: () = assert!(serif::UNITS == UNITS && mono::UNITS == UNITS && inter::UNITS == UNITS);
 
 /// The kinds of letters every program can ask for by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -84,6 +90,8 @@ pub enum Family {
     Serif,
     /// Every letter equally wide, for code and terminals: JetBrains Mono.
     Mono,
+    /// The text in the windows of apps: Inter.
+    Ui,
 }
 
 /// A family, upright or italic, as a typeface. The weight comes from [`Style::weight`].
@@ -111,6 +119,8 @@ impl TextFace {
             (Family::Serif, false, false) => (face!(serif::regular), 0),
             (Family::Mono, true, _) => (face!(mono::bold), lean),
             (Family::Mono, false, _) => (face!(mono::regular), lean),
+            (Family::Ui, true, _) => (face!(inter::bold), lean),
+            (Family::Ui, false, _) => (face!(inter::regular), lean),
         }
     }
 
@@ -131,6 +141,8 @@ impl TextFace {
             (Family::Serif, true) => behind!(Serif, true, Sans),
             (Family::Mono, false) => behind!(Mono, false, Sans),
             (Family::Mono, true) => behind!(Mono, true, Sans),
+            (Family::Ui, false) => behind!(Ui, false, Sans),
+            (Family::Ui, true) => behind!(Ui, true, Sans),
         }
     }
 }

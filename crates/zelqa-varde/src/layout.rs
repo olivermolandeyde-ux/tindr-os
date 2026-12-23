@@ -7,7 +7,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_design::{Color, type_scale as ts};
-use zelqa_gfx::{Canvas, FP, Rect, Style, Typeface, system_fonts};
+use zelqa_gfx::{Canvas, FP, Family, FontStack, Rect, Style, TextFace, Typeface};
 
 /// The contract's steps for gaps and padding: none, xs, s, m, l, xl.
 const STEPS: [i32; 6] = [0, 4, 8, 14, 22, 32];
@@ -67,13 +67,18 @@ pub(crate) fn label_style(k: i32) -> Style {
     }
 }
 
+/// The letters of an app's window.
+pub(crate) fn fonts() -> FontStack<'static> {
+    TextFace::new(Family::Ui, false).stack()
+}
+
 pub(crate) fn width_of(text: &str, style: &Style) -> i32 {
-    (system_fonts().measure(text, style) / FP).max(0)
+    (fonts().measure(text, style) / FP).max(0)
 }
 
 /// Draws one line with its left end at `x`.
 pub(crate) fn write(c: &mut Canvas<'_>, text: &str, at: (i32, i32), style: &Style, ink: Color) {
-    c.text(text, at.0 * FP, at.1 * FP, style, ink);
+    c.text_with(&fonts(), text, at.0 * FP, at.1 * FP, style, ink);
 }
 
 /// `text` in lines no wider than `room`, broken at spaces where there are any.
