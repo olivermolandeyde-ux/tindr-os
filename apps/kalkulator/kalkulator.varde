@@ -316,12 +316,12 @@ app Kalkulator {
                 // matter the most. A sum being written shows its end.
                 if svar.erTom {
                     let skrevet = endenAv(vist(), 20)
-                    if skrevet.antall <= 10 {
+                    if skrevet.antall <= 9 {
                         Tekst(skrevet).stil(.stor)
                     } else {
                         Tekst(skrevet).stil(.uthevet)
                     }
-                } else if svar.antall <= 10 {
+                } else if svar.antall <= 9 {
                     Tekst(svar).stil(.stor)
                 } else if svar.antall <= 20 {
                     Tekst(svar).stil(.uthevet)

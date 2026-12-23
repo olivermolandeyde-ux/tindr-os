@@ -37,6 +37,11 @@ fn sammeFil(v: Venter, sti: [String], navn: String) -> Bool {
     return v.navn == navn && v.sti.sammen("/") == sti.sammen("/")
 }
 
+fn gikkBra(melding: String) -> Bool {
+    if melding.starterMed("Lagret") || melding.starterMed("Lagde ") { return true }
+    return melding.starterMed("Slettet ") || melding.inneholder(" heter nå ")
+}
+
 /// The disk keeps names of up to this many bytes.
 const NAVN_STØRST = 47
 
@@ -365,7 +370,7 @@ app Filer {
                                 }
                             }
                         }
-                    }.utfylling(.xs)
+                    }.utfylling(.s)
                 }.maksBredde(listebredde())
                 if viser {
                     Tekstområde(innhold, hint: "Tom fil") { ny in await lagre(ny) }
@@ -386,8 +391,11 @@ app Filer {
                     Knapp("Slett") { sikker = true }
                 }
             }
-            if !melding.erTom {
+            // What went well is said quietly, and what did not stands out.
+            if gikkBra(melding) {
                 Tekst(melding).stil(.dempet)
+            } else if !melding.erTom {
+                Tekst(melding).stil(.tonet)
             }
         }.vedStart {
             await les()

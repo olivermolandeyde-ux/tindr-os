@@ -1523,7 +1523,8 @@ fn a_folder_and_a_file_have_their_own_signs_and_the_name_fills_the_line() {
     c.fill(p.surface);
     b.app.draw(&mut c, p);
     let cut = |r: Rect| -> Vec<bool> {
-        let ground = c.get(0, 0).unwrap();
+        // The corner of a sign's square is bare.
+        let ground = c.get(r.x, r.y).unwrap();
         let all = (r.y..r.y + r.h).flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y)));
         all.map(|(x, y)| c.get(x, y).unwrap() != ground).collect()
     };
@@ -1550,4 +1551,23 @@ fn a_short_answer_is_large_and_the_keys_are_of_three_kinds() {
     let large = b.app.layout.rects[b.find(Kind::Text, "42")];
     let small = b.app.layout.rects[b.find(Kind::Text, "7×6")];
     assert!(large.h >= small.h * 2, "{large:?} {small:?}");
+}
+
+#[test]
+fn an_answer_stays_on_one_line_and_the_keys_stay_in_the_window() {
+    for keys in [
+        "7*6=",
+        "1/3+2=",
+        "123456789*9=",
+        "1/7=",
+        "999999999999999*9=",
+    ] {
+        let mut b = Bench::open(KALKULATOR, 400, 1);
+        let high = b.app.natural_height();
+        b.app.resize(320, high, 1);
+        for c in keys.chars() {
+            b.key(Key::Char(c));
+        }
+        assert!(b.app.natural_height() <= high, "{keys}");
+    }
 }

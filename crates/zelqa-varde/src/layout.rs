@@ -98,8 +98,9 @@ pub(crate) struct Layout {
     pub clips: Vec<Rect>,
     /// How far each scrolling area can go, by index.
     pub reach: Vec<(usize, i32)>,
-    /// Which nodes are the line of a list: drawn across it, from the left.
-    pub lines: Vec<bool>,
+    /// Which nodes are the line of a list, drawn across it from the left, and where
+    /// their rows begin.
+    pub lines: Vec<Option<i32>>,
 }
 
 pub(crate) struct Arrange<'a> {
@@ -127,7 +128,7 @@ impl<'a> Arrange<'a> {
             out: Layout {
                 rects: vec![NOWHERE; n],
                 clips: vec![NOWHERE; n],
-                lines: vec![false; n],
+                lines: vec![None; n],
                 reach: Vec::new(),
             },
         }
@@ -200,7 +201,12 @@ impl<'a> Arrange<'a> {
                 let (style, line) = style_of(n.look(), k);
                 let lines = lines(&n.text, &style, inner);
                 let w = lines.iter().map(|l| width_of(l.trim_end(), &style)).max();
-                (w.unwrap_or(0), line * lines.len() as i32)
+                // A tinted text stands on a patch of its own, with air around it.
+                let (air_x, air_y) = match n.look() {
+                    Look::Tinted => (16 * k, 8 * k),
+                    _ => (0, 0),
+                };
+                (w.unwrap_or(0) + air_x, line * lines.len() as i32 + air_y)
             }
             Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),
             Kind::Icon => (ICON * k, ICON * k),
@@ -425,7 +431,7 @@ impl<'a> Arrange<'a> {
                     }
                     let spread = n.number(prop::SPREAD, 0) == 3;
                     if spread && let Some(at) = self.line_of(&row) {
-                        self.out.lines[row.items[at].0] = true;
+                        self.out.lines[row.items[at].0] = Some(inner.x);
                     }
                     for (child, w, _) in row.items {
                         let h = match align {

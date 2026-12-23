@@ -123,12 +123,44 @@ impl Scene<'_> {
         }
         // What stands out from a control, its shadow and its ring, is not cut by the clip
         // unless something scrolls there.
-        c.within(clip, |c| self.own(c, n, r));
+        c.within(clip, |c| {
+            self.ground(c, n, r);
+            self.own(c, n, r)
+        });
         if n.kind != Kind::Picker {
             for &child in &n.children {
                 self.node(c, child);
             }
         }
+    }
+
+    /// What lies behind a node and its children: the panel of a list, and the mark on
+    /// its chosen line, which takes in the sign before the name.
+    fn ground(&self, c: &mut Canvas<'_>, n: &Node, r: Rect) {
+        let (p, k) = (self.p, self.k);
+        if n.kind == Kind::Scroll && self.holds_lines(n) {
+            self.well(c, r, 12 * k);
+        }
+        if n.kind != Kind::Row {
+            return;
+        }
+        for &child in &n.children {
+            let button = &self.tree.nodes[child];
+            if let Some(left) = self.layout.lines[child]
+                && button.look() == Look::Strong
+            {
+                let line = self.layout.rects[child];
+                let left = left - 4 * k;
+                let mark = Rect::new(left, line.y, line.x + line.w - left, line.h);
+                c.fill_round_rect(mark, 10 * k, p.signal, 110);
+            }
+        }
+    }
+
+    fn holds_lines(&self, n: &Node) -> bool {
+        n.children
+            .iter()
+            .any(|&c| self.layout.lines[c].is_some() || self.holds_lines(&self.tree.nodes[c]))
     }
 
     fn own(&self, c: &mut Canvas<'_>, n: &Node, r: Rect) {
@@ -144,8 +176,12 @@ impl Scene<'_> {
                     Look::Muted => p.text_muted,
                     _ => p.text,
                 };
-                let pad = crate::layout::step(n.number(prop::PADDING, 0), k);
+                let mut pad = crate::layout::step(n.number(prop::PADDING, 0), k);
                 let mut y = r.y + pad;
+                if look == Look::Tinted {
+                    c.fill_round_rect(r, 10 * k, p.signal, 90);
+                    (pad, y) = (pad + 8 * k, y + 4 * k);
+                }
                 for text in lines(&n.text, &style, r.w - 2 * pad) {
                     let row = Rect::new(r.x, y, r.w, line);
                     let at = (r.x + pad, baseline(row, &style));
@@ -155,8 +191,10 @@ impl Scene<'_> {
             }
             Kind::Button => {
                 let round = (12 * k).min(r.h / 2);
-                let line = self.layout.lines[self.index(n)];
+                let line = self.layout.lines[self.index(n)].is_some();
                 let ink = match n.look() {
+                    // The chosen line of a list has its mark behind it already.
+                    Look::Strong if line => p.text,
                     Look::Strong => {
                         zelqa_look::shadow(c, p, r, round, (3 * k, 6 * k), 70);
                         c.fill_round_rect(r, round, p.signal, 255);
@@ -166,22 +204,30 @@ impl Scene<'_> {
                     Look::Muted => {
                         // The lines of a list are told apart by their places.
                         if !line {
+                            c.fill_round_rect(r, round, p.text, 16);
                             outline(c, p, r, round, 46, k);
                         }
                         p.text
                     }
                     Look::Tinted => {
-                        c.fill_round_rect(r, round, p.signal, 64);
+                        c.fill_round_rect(r, round, p.signal, 96);
                         outline(c, p, r, round, 46, k);
                         p.text
                     }
                     Look::Normal | Look::Large => metal(c, p, r, round, false, k),
                 };
-                self.light(c, r, round, hovered, pressed);
+                // The chosen line's mark is one piece: the pointer lights none of it.
+                if !(line && n.look() == Look::Strong) {
+                    self.light(c, r, round, hovered, pressed);
+                }
                 // A single sign, as on a key pad, is drawn large enough to aim at.
                 let mut style = label_style(k);
-                if n.text.chars().count() == 1 {
-                    style.size = ts::TITLE * k as u32;
+                if n.text.chars().count() == 1 && !line {
+                    let large = match n.look() {
+                        Look::Strong => ts::TITLE + 10,
+                        _ => ts::TITLE,
+                    };
+                    style.size = large * k as u32;
                 }
                 // Text too wide for the button ends in dots.
                 let text = fit(&n.text, &style, r.w - if line { 24 * k } else { 16 * k });
