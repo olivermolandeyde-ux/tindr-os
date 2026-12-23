@@ -154,7 +154,9 @@ Når M22 er tagget, setter du `STATUS: DONE`.
 ## 10. Varde og frontend (Olivers regel, 2026-12-17)
 
 - Varde er programmeringsspråket for frontenden i ZELQA, slik Swift er for Apple: UI-verktøyet, skrivebordet og alle applikasjoner (UI og apper) skrives i Varde.
-- Varde skal ikke implementeres eller bygges inn før alle milepælene M0–M22 er ferdige og OS-en er klar (M22 er tagget). Fram til da jobber du bare med milepælene i rekkefølge.
+- Varde bygges inn nå (Olivers beskjed 2026-12-23; før sto det «ikke før M22»). Skrivebordet og appene flyttes til Varde én etter én, etter `docs/ui-plan.md`.
+- Ingenting skal være kulisser (Olivers regel, 2026-12-23): en app er ikke ferdig før den gjør jobben sin på ekte data – ekte filer, ekte skall, ekte nettsider.
+- Mangler Varde noe du trenger, sier du fra med en gang til Varde-økta og fører det i `docs/varde-behov.md`.
 - Har du begynt på frontend, UI eller apper i et annet språk når du kommer til frontend, sletter du det og skriver det på nytt i Varde.
 - Varde-kontrakten er 0.8 og Varde er VTL 1.0 (`LicenseRef-VTL-1.0`). Varde-repoets `secrets/`-mappe skal aldri klones eller leses; bruk sparse checkout uten `secrets/`.
 

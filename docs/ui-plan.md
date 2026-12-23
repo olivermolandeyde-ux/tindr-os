@@ -37,8 +37,11 @@ Ett steg om gangen, hvert med grønn test på x86-64 og ARM64 før neste.
 | B1 ✔ (xhci; virtio-input gjenstår) | `xhci` blir en ekte driver: velger etter PCI-klasse, sover til avbrudd, sender hendelser til `display`. `virtio-input` det samme. | QMP flytter musa: pekeren flytter seg på skjermbildet, og ikke annet. |
 | B2 | Vinduer og fokus: klikk velger vindu, tastatur går til valgt vindu, dra flytter. | QMP klikker og skriver: teksten vises i riktig vindu og ikke i det andre. |
 | C1 | Flater: en klient får en delt flate, tegner i den og melder hva som er endret. | To klientprosesser; begge vises, det øverste dekker det nederste. |
-| D1 | Vindusprotokoll som tre av noder med egenskaper og hendelser. UI-biblioteket skrives på nytt over `zelqa-gfx`. | Vertstester av oppsett og treffpunkt; klikk på en knapp endrer teksten på skjermbildet. |
-| D2 | Første ekte apper (terminal med skallet, teksteditor) i egne prosesser. | QMP skriver en kommando; utdata vises. Appen drepes; skrivebordet lever. |
+| V1 | Varde-vert (`userland/varde`): én prosess per app, kjører WASM, eier UI-treet, tegner det på flaten sin og sender hendelser tilbake. Alle nodetyper i kontrakt 0.8, også `Lerret`. | En Varde-app vises i et vindu; QMP klikker på en knapp og teksten på skjermbildet endres. Appen drepes; skrivebordet lever. |
+| V2 | Kalkulator i Varde. Rust-versjonen slettes. | De samme regnestykkene som i dag, tastet og klikket i QEMU. |
+| V3 | Filer og Editor i Varde på ZelqaFS (trenger punkt 1–3 i `docs/varde-behov.md`). | En fil lages, endres og finnes etter omstart. |
+| V4 | Terminal med det ekte skallet, Bilder, System og Innstillinger i Varde. | Som tabellen under, per app. |
+| V5 | Dock, topplinje, søk og kontrollsenter i Varde. `zelqa-desktop` slettes. | De samme skjermbildene og prøvene som før. |
 | E1 ✔ | ISO-bilde (ARM64 og x86-64) med UEFI-oppstart, for VMware Fusion og VirtualBox. | QEMU starter fra ISO-fila og skjermbildet viser skrivebordet. Selve prøven i VMware og VirtualBox gjør Oliver. |
 
 E1 kan gjøres rett etter A3, så Oliver får se noe tidlig. Mus og tastatur i
@@ -59,12 +62,12 @@ jobben sin på ekte data, testet i QEMU:
 | 5 | Bildeviser, systemmonitor, kalkulator | Ekte bilder, ekte tall fra kjernen. |
 | 6 | Nettleser | Henter sider over nettverket. |
 
-## Valg som holder døra åpen for Varde
+## Varde (Olivers beskjed, 2026-12-23)
 
-Protokollen i D1 er et tre av noder med egenskaper og hendelser, slik
-Varde-verten trenger (se grenen `varde-integration`). Rust-appene bruker den
-samme protokollen, så en WebAssembly-vert kan kobles på uten å endre
-`display`-tjenesten. Varde-verten bygges ikke før hovedøkta sier fra.
+Varde-delen starter nå, og går foran nye ting i Rust-skrivebordet. Protokollen mellom en app og
+skjermtjenesten er en flate med piksler og hendelser; UI-treet lever i verten i appens egen
+prosess. Da kan en app som henger eller krasjer, aldri stoppe skrivebordet. Verten bygger på
+arbeidet på grenen `varde-integration`. Det Varde mangler, står i `docs/varde-behov.md`.
 
 ## Beholdes og skrives om
 

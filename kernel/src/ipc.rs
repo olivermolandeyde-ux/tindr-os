@@ -40,7 +40,8 @@ use zelqa_sched::{
     SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER,
     SYS_REPLY, SYS_SEND, SYS_SOCK_BIND, SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN,
     SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN, SYS_SPAWN_CMD, SYS_SYSTEM_SET,
-    SYS_TIME, SYS_TTY_READ, TASK_EVENT_BYTES, TaskEvent,
+    SYS_TIME, SYS_TTY_READ, SYS_USAGE, TASK_EVENT_BYTES, TaskEvent, USAGE_BUSY_NS, USAGE_CPUS,
+    USAGE_MEMORY, USAGE_MEMORY_TOTAL,
 };
 
 const MAX_TASKS: usize = 32;
@@ -250,6 +251,7 @@ struct Score {
     mlife_a: bool,
     room_ok: bool,
     display_ok: bool,
+    usage_ok: bool,
     mlife_b: bool,
     mlife_frames: u64,
     map_denied_ok: bool,
@@ -374,6 +376,7 @@ enum Phase {
     Room,
     Display,
     DisplayRestart,
+    Usage,
     Xfer,
     Fp,
     Guard,
@@ -655,6 +658,7 @@ impl World {
                 mlife_a: false,
                 room_ok: false,
                 display_ok: false,
+                usage_ok: false,
                 mlife_b: false,
                 mlife_frames: 0,
                 map_denied_ok: false,
@@ -2368,6 +2372,14 @@ pub fn setup_display_restart() -> Result<Born, &'static str> {
     Ok(born)
 }
 
+/// A normal boot whose display service measures the machine (`test=usage`).
+pub fn setup_usage() -> Result<Born, &'static str> {
+    let mut born = setup_hearth_plain()?;
+    IPC.lock().score.phase = Phase::Usage;
+    born.arg0 |= 32;
+    Ok(born)
+}
+
 /// The boot-time display handle, with the right to grant copies.
 fn give_screen(world: &mut World, task: u32) -> Result<(), &'static str> {
     let object = ObjectId {
@@ -3139,6 +3151,8 @@ pub fn observe_write(text: &str) {
         "display: desktop ready" if w.score.phase == Phase::DisplayRestart => {
             crate::kprintln!("ZELQA-TEST: PASS display-restart");
         }
+        "display: usage ok" => w.score.usage_ok = true,
+        "display: usage bad" => w.score.bad = true,
         "c-ok" => w.score.m6.c_ok = true,
         "rust-ok" => w.score.m6.rust_ok = true,
         "svc-start" => w.score.m6.svc_start = true,
@@ -3316,6 +3330,7 @@ pub fn poll() -> Option<bool> {
         Phase::Display => w.score.display_ok && w.tasks.iter().all(|t| !t.live),
         // Runs until the runner has photographed the screen.
         Phase::DisplayRestart => false,
+        Phase::Usage => w.score.usage_ok,
         // As `MemLife`: nothing may be left once the thirteen Tasks are gone.
         Phase::Room => {
             w.score.room_ok
@@ -3932,6 +3947,7 @@ fn dispatch(
         SYS_DEV_CONFIG => sys_dev_config(world, task, a0, a1, a2, a3),
         SYS_TIME => crate::time::now(),
         SYS_CLOCK => crate::time::wall().unwrap_or(ERR_NOT_FOUND),
+        SYS_USAGE => sys_usage(world, task, a0),
         SYS_ALARM => sys_alarm(world, task, a0, a1),
         SYS_PENDING => match gate_index(world, task, a0, RECV) {
             Ok(gate) => {
@@ -4396,6 +4412,21 @@ fn sys_display_grant(world: &mut World, task: u32, child: u64) -> u64 {
 
 /// Maps the framebuffer into the calling Task, if it holds the display handle
 /// and no other Task has the screen.
+/// Only for the Task that has the screen: what others do on the machine is not for all.
+fn sys_usage(world: &mut World, task: u32, what: u64) -> u64 {
+    if world.tasks[task as usize].display_map.is_none() {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    match what {
+        USAGE_BUSY_NS => crate::weave::busy().0,
+        USAGE_CPUS => crate::weave::busy().1,
+        USAGE_MEMORY => crate::memory::footprint_bytes(),
+        USAGE_MEMORY_TOTAL => crate::memory::total_bytes(),
+        _ => ERR_NOT_FOUND,
+    }
+}
+
 fn sys_display_map(world: &mut World, task: u32, va: u64, info_ptr: u64) -> u64 {
     let allowed = world.tasks[task as usize]
         .ledger

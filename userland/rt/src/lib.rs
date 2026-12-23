@@ -319,6 +319,32 @@ pub fn alarm(gate: u64, ns: u64) -> u64 {
     syscall(70, gate, ns, 0, 0)
 }
 
+/// Nanoseconds since the machine started.
+pub fn uptime_ns() -> u64 {
+    syscall(SYS_TIME, 0, 0, 0, 0)
+}
+
+/// How busy the machine is, for the Task that has the screen.
+#[derive(Debug, Clone, Copy)]
+pub struct Usage {
+    /// Nanoseconds of work on all CPUs since the start.
+    pub busy_ns: u64,
+    pub cpus: u64,
+    pub memory: u64,
+    pub memory_total: u64,
+}
+
+/// `None` when this Task may not know.
+pub fn usage() -> Option<Usage> {
+    let ask = |what| Some(syscall(72, what, 0, 0, 0)).filter(|&v| v < u64::MAX - 64);
+    Some(Usage {
+        busy_ns: ask(0)?,
+        cpus: ask(1)?.max(1),
+        memory: ask(2)?,
+        memory_total: ask(3)?,
+    })
+}
+
 /// How many messages wait in `gate`.
 pub fn pending(gate: u64) -> u64 {
     match syscall(71, gate, 0, 0, 0) {

@@ -102,6 +102,12 @@ pub fn footprint_bytes() -> u64 {
     BASE_BYTES.load(core::sync::atomic::Ordering::Acquire) + frames * FRAME_SIZE
 }
 
+/// All the memory [`footprint_bytes`] is a part of.
+pub fn total_bytes() -> u64 {
+    let frames = with_heap(|h| h.frames().total_frames()).unwrap_or(0);
+    BASE_BYTES.load(core::sync::atomic::Ordering::Acquire) + frames * FRAME_SIZE
+}
+
 /// Test hook: the next frame search starts at `pa`.
 pub fn seek_frames(pa: u64) -> bool {
     with_heap(|h| h.frames_mut().seek(pa)).unwrap_or(false)

@@ -10,17 +10,18 @@
 
 extern crate alloc;
 
+use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_desktop::caret::{BLINK_MS, Caret};
 use zelqa_desktop::layers::{Layers, Light};
 use zelqa_desktop::look::wallpaper_pixels;
-use zelqa_desktop::{Desktop, Key, draw_pointer, pointer_rect};
+use zelqa_desktop::{Desktop, SystemStats, Key, draw_pointer, pointer_rect};
 use zelqa_gfx::{Canvas, Format, Rect, present_regions};
 use zelqa_input::event::{Input, LEN, Pointer};
 use zelqa_input::{EventKind, KeyOut, Keyboard, Layout};
 use zelqa_rt::{
-    DisplayInfo, ERR_BUSY, ERR_DENIED, alarm, clock, display_map, exit_now, gate_create, pending, recv, reg_register_inbox, say, yield_now,
+    DisplayInfo, ERR_BUSY, ERR_DENIED, alarm, clock, display_map, exit_now, gate_create, pending, recv, reg_register_inbox, say, uptime_ns, usage, yield_now,
 };
 
 const FB_VA: u64 = 0x40_0000_0000 + 0x600_0000;
@@ -218,6 +219,75 @@ fn desktop_key(out: KeyOut) -> Option<Key> {
     })
 }
 
+/// Measures how busy the machine is between one look and the next.
+#[derive(Default)]
+struct Meter {
+    /// When it last looked, and how much had been done by then.
+    last: Option<(u64, u64)>,
+}
+
+impl Meter {
+    /// A new measure, at most once a second.
+    fn measure(&mut self) -> Option<SystemStats> {
+        let now = uptime_ns();
+        if self.last.is_some_and(|(at, _)| now - at < 950_000_000) {
+            return None;
+        }
+        let usage = usage()?;
+        let before = self.last.replace((now, usage.busy_ns));
+        // The first look has nothing to compare with: since the start, then.
+        let (at, busy) = before.unwrap_or((0, 0));
+        let room = (now - at).max(1) * usage.cpus;
+        let percent = (usage.busy_ns.saturating_sub(busy)) * 100 / room;
+        Some(SystemStats::new(
+            percent.min(100) as u32,
+            (usage.memory >> 20) as u32,
+            (usage.memory_total >> 20) as u32,
+        ))
+    }
+}
+
+/// `test=usage`: hardly any work while this Task waits, a lot while it does not, and more
+/// memory in use after it has taken some.
+fn measures_right(gate: u64) -> bool {
+    let second = 1_000_000_000;
+    let mut meter = Meter::default();
+    let Some(first) = meter.measure() else {
+        return false;
+    };
+    let mut buf = [0u8; 32];
+    // Nothing else runs now but the drivers, which wait.
+    let _ = alarm(gate, second);
+    let _ = recv(gate, &mut buf);
+    let rest = meter.measure();
+    let until = uptime_ns() + second;
+    while uptime_ns() < until {
+        core::hint::spin_loop();
+    }
+    let work = meter.measure();
+    let block = vec![1u8; 24 << 20];
+    let until = uptime_ns() + second;
+    while uptime_ns() < until {
+        core::hint::spin_loop();
+    }
+    let full = meter.measure();
+    let taken = core::hint::black_box(&block).len() as u32 >> 20;
+    let (Some(rest), Some(work), Some(full)) = (rest, work, full) else {
+        return false;
+    };
+    for (name, stats) in [("start", first), ("rest", rest), ("work", work), ("full", full)] {
+        let line = format!(
+            "display: {name} {} % {} of {} MB\n",
+            stats.cpu_pct, stats.ram_mb, stats.ram_total_mb
+        );
+        say(&line);
+    }
+    rest.cpu_pct < 40
+        && work.cpu_pct > 80
+        && full.ram_mb + 1 >= work.ram_mb + taken
+        && full.ram_mb < full.ram_total_mb
+}
+
 /// Tells the desktop what the pointer did: a press, a move with the button down, or neither.
 fn point(desktop: &mut Desktop, pointer: &Pointer, pressed: bool) -> bool {
     if pressed {
@@ -235,8 +305,10 @@ fn point(desktop: &mut Desktop, pointer: &Pointer, pressed: bool) -> bool {
 fn set_alarm(gate: u64, desktop: &Desktop) {
     let minute = clock().map(|now| (60 - now % 60) * 1_000_000_000);
     let blink = desktop.caret().map(|_| BLINK_MS * 1_000_000);
-    // A notification is looked at every second, until it goes away.
-    let notice = (!desktop.notifications.is_empty()).then_some(1_000_000_000);
+    // A notification is looked at every second until it goes away, and so is the machine
+    // while System shows how busy it is.
+    let looks = !desktop.notifications.is_empty() || desktop.wants_stats();
+    let notice = looks.then_some(1_000_000_000);
     if let Some(delay) = minute.into_iter().chain(blink).chain(notice).min() {
         if alarm(gate, delay) != 0 {
             say("display: the clock will not move: no alarm\n");
@@ -298,6 +370,16 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         exit_now(1);
     }
 
+    if (a0 >> 36) & 1 != 0 {
+        // `test=usage`
+        say(if measures_right(input) {
+            "display: usage ok\n"
+        } else {
+            "display: usage bad\n"
+        });
+    }
+
+    let mut meter = Meter::default();
     let mut pointer = Pointer::new(width as i32, height as i32);
     let mut keys = Keyboard::new(Layout::Norwegian);
     let mut shown_pointer = None;
@@ -350,6 +432,11 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         taken = 0;
         if let Some(now) = clock().filter(|_| !desktop.notifications.is_empty()) {
             changed |= desktop.age_notifications(now);
+        }
+        if desktop.wants_stats()
+            && let Some(stats) = meter.measure()
+        {
+            changed |= desktop.submit_system_stats(stats);
         }
         if changed {
             screen.render(&desktop);

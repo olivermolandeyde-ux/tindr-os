@@ -1241,6 +1241,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // The display service measures the machine at rest and at work.
+        name: "usage",
+        payload: Payload::Zelqa {
+            cmdline: "test=usage",
+        },
+        base_timeout_secs: 60,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // The display service exits once and must draw the desktop again.
         name: "display-restart",
         payload: Payload::Zelqa {

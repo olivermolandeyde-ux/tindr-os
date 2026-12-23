@@ -133,6 +133,8 @@ fn painter(blue: u64) {
 }
 
 fn intruder() {
+    // Nor may it know what others do on the machine.
+    must(zelqa_rt::usage().is_none());
     let mut info = DisplayInfo::default();
     must(display_map(FB_VA, &mut info) == ERR_DENIED);
     must(display_grant(0) == ERR_DENIED);

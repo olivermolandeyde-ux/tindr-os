@@ -142,6 +142,16 @@ pub const SYS_CLOCK: u64 = 69;
 pub const SYS_ALARM: u64 = 70;
 /// How many messages wait in a Gate this Task receives from.
 pub const SYS_PENDING: u64 = 71;
+/// How busy the machine is, for the Task that shows the screen. The argument picks one of
+/// `USAGE_*`.
+pub const SYS_USAGE: u64 = 72;
+/// Nanoseconds the CPUs have run Weaves since the start, added up.
+pub const USAGE_BUSY_NS: u64 = 0;
+/// How many CPUs run Weaves.
+pub const USAGE_CPUS: u64 = 1;
+/// Bytes of memory in use, and all there is.
+pub const USAGE_MEMORY: u64 = 2;
+pub const USAGE_MEMORY_TOTAL: u64 = 3;
 
 /// 10 ms at the 1 kHz tick (D35).
 pub const QUANTUM_TICKS: u32 = 10;
@@ -319,6 +329,7 @@ pub enum Syscall {
     Clock,
     Alarm,
     Pending,
+    Usage,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -395,6 +406,7 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_CLOCK => Some(Syscall::Clock),
         SYS_ALARM => Some(Syscall::Alarm),
         SYS_PENDING => Some(Syscall::Pending),
+        SYS_USAGE => Some(Syscall::Usage),
         _ => None,
     }
 }
@@ -746,6 +758,7 @@ mod tests {
         assert_eq!(classify(SYS_CLOCK), Some(Syscall::Clock));
         assert_eq!(classify(SYS_ALARM), Some(Syscall::Alarm));
         assert_eq!(classify(SYS_PENDING), Some(Syscall::Pending));
+        assert_eq!(classify(SYS_USAGE), Some(Syscall::Usage));
         assert_eq!(classify(SYS_NET_OPEN), Some(Syscall::NetOpen));
         assert_eq!(classify(SYS_NET_INFO), Some(Syscall::NetInfo));
         assert_eq!(classify(SYS_NET_RX), Some(Syscall::NetRx));

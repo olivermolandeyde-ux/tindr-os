@@ -674,6 +674,7 @@ fn reset_shared() {
 }
 
 fn set_smp_mode(on: bool) {
+    ALL_CPUS.store(on, Ordering::Relaxed);
     SCHED.lock().smp_mode = on;
     if on {
         crate::smp::enable_ap_timers();
@@ -1333,6 +1334,7 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
             }
             if let Some((next, pass)) = picked {
                 g.cpus[cpu].current = Some(next);
+                count_busy(cpu, true);
                 g.weaves[next as usize].state = State::Running;
                 g.weaves[next as usize].vpass = pass;
                 g.weaves[next as usize].cpu = cpu;
@@ -1354,6 +1356,7 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
                 let any_ready = g.any_ready();
                 let any_running = g.weaves.iter().any(|w| w.state == State::Running);
                 g.cpus[cpu].current = None;
+                count_busy(cpu, false);
                 Picked::Idle {
                     blocked,
                     any_ready,
@@ -2026,6 +2029,45 @@ pub fn ap_idle_loop() -> ! {
     }
 }
 
+/// Since when a Weave has had each CPU, 0 when none has, and how long Weaves had it before
+/// that. Only the CPU itself writes. No lock, for the scheduler's may not be taken by who
+/// holds the one of `ipc`.
+static BUSY_FROM: [AtomicU64; crate::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+static BUSY_NS: [AtomicU64; crate::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+/// Whether Weaves run on every CPU, as `Sched::smp_mode` says.
+static ALL_CPUS: AtomicBool = AtomicBool::new(false);
+
+/// Another Weave gets `cpu`, or none.
+fn count_busy(cpu: usize, runs: bool) {
+    let now = crate::time::now();
+    let from = BUSY_FROM[cpu].swap(if runs { now.max(1) } else { 0 }, Ordering::Relaxed);
+    if from != 0 {
+        BUSY_NS[cpu].fetch_add(now.saturating_sub(from), Ordering::Relaxed);
+    }
+}
+
+/// How long Weaves have run, in nanoseconds over all CPUs, and how many CPUs run them.
+pub fn busy() -> (u64, u64) {
+    let now = crate::time::now();
+    let ran = |cpu: usize| {
+        let from = BUSY_FROM[cpu].load(Ordering::Relaxed);
+        let since = if from == 0 {
+            0
+        } else {
+            now.saturating_sub(from)
+        };
+        BUSY_NS[cpu].load(Ordering::Relaxed) + since
+    };
+    let cpus = if ALL_CPUS.load(Ordering::Relaxed) {
+        u64::from(crate::smp::online_mask().count_ones())
+    } else {
+        1
+    };
+    ((0..crate::smp::MAX_CPUS).map(ran).sum(), cpus)
+}
+
 /// The Task a Weave belongs to, if that slot was ever started.
 pub fn task_of(id: u32) -> Option<u32> {
     let g = SCHED.lock();
@@ -2678,6 +2720,14 @@ pub fn test_mem() -> Result<(), &'static str> {
 pub fn test_display_restart() -> Result<(), &'static str> {
     init()?;
     let born = crate::ipc::setup_display_restart()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+/// The display service measures how busy the machine is, at rest and at work.
+pub fn test_usage() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_usage()?;
     spawn_born(&born)?;
     run_test(TestKind::M6)
 }

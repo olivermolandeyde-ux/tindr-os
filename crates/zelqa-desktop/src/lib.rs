@@ -795,6 +795,13 @@ impl Desktop {
         }
     }
 
+    /// Whether a window shows how busy the machine is, so that somebody should measure it.
+    pub fn wants_stats(&self) -> bool {
+        let ws = self.workspace();
+        let shown = |w: &Window| w.app == AppId::Monitor && !w.minimized;
+        !self.monitor_paused && ws.windows.iter().any(shown)
+    }
+
     /// Accepts a real system monitor sample. Returns false while paused.
     pub fn submit_system_stats(&mut self, stats: SystemStats) -> bool {
         if self.monitor_paused {

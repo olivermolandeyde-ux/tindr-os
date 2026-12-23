@@ -2394,3 +2394,18 @@ Vurderingen av `07cf8d0` ga 5 på skriving og 4 på resten. Rettet, med prøver:
   flytter streken.
 - Prøvene stopper nå om vår egen tekst har tegn skriften mangler, og fanger ni plantede feil,
   sju av dem fra vurderingen.
+
+## D154 — System viser ekte tall (2026-12-23)
+
+Kjernen teller hvor lenge hver CPU har kjørt programmer, og hvor mye minne som er i bruk.
+Valg: (a) la alle lese tallene, (b) bare den som har skjermen. Valgt (b): hva andre gjør på
+maskinen, er ikke for alle. `SYS_USAGE` (72) nekter resten, og `display` prøver det.
+Skjermtjenesten måler hvert sekund, men bare mens System er åpent, så en maskin i ro får hvile.
+Test: `usage` måler i hvile, under arbeid og etter å ha tatt 24 MB. Bevist med plantet feil.
+
+## D155 — Varde nå, ikke etter M22 (2026-12-23)
+
+Erstatter D94 og D103. Oliver ga beskjed om at skrivebordet og appene skal skrives i Varde, og at
+det var oppgaven hele tiden. Kjerne, drivere, tegnemotor og skjermtjeneste blir i Rust.
+Valg for hvor UI-treet tegnes: (a) i skjermtjenesten, (b) i verten i appens prosess. Valgt (b):
+en feil i en app rammer bare appen, og skjermtjenesten trenger bare å sette sammen flater.
