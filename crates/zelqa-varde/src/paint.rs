@@ -6,7 +6,7 @@ use crate::edit::{Edit, row_of, rows};
 use crate::layout::{BOX, Layout, SWITCH, cross, label_style, lines, style_of, width_of, write};
 use crate::tree::{Kind, Look, Node, Tree, prop};
 use alloc::vec::Vec;
-use zelqa_design::{Color, Palette};
+use zelqa_design::{Color, Palette, type_scale as ts};
 use zelqa_gfx::{Canvas, FP, Rect, Style};
 use zelqa_look::{hex, metal, outline, overlay, ring, round_cover, switch};
 
@@ -167,7 +167,11 @@ impl Scene<'_> {
                     Look::Normal => metal(c, p, r, round, false, k),
                 };
                 self.light(c, r, round, hovered, pressed);
-                let style = label_style(k);
+                // A single sign, as on a key pad, is drawn large enough to aim at.
+                let mut style = label_style(k);
+                if n.text.chars().count() == 1 {
+                    style.size = ts::TITLE * k as u32;
+                }
                 let x = r.x + (r.w - width_of(&n.text, &style)) / 2;
                 write(c, &n.text, (x, baseline(r, &style)), &style, ink);
             }

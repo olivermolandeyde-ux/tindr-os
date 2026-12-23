@@ -3461,10 +3461,10 @@ impl Desktop {
         look::shadow(c, p, r, round, (2 * k, 6 * k), 100);
         look::glass_over(c, p, r, round, empty, k);
         let bar_h = TITLE_H * k;
-        // The title bar lets more of the wallpaper through than the content under it,
-        // and still enough less than plain glass to read on.
+        // The title bar lets a little of the wallpaper through, and is near enough the
+        // content under it that the window is one thing.
         c.within(Rect::new(r.x, r.y, r.w, bar_h), |c| {
-            c.fill_round_rect(r, round, p.glass_tint, 80);
+            c.fill_round_rect(r, round, p.surface, 190);
         });
         look::well(
             c,
