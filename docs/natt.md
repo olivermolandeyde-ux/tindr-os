@@ -31,4 +31,11 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
   synlig tastaturfokus i Nett, og tekst i kanten av en side som ble utelatt.
 - Appene får nå Shift og Ctrl, og filene deres ligger på det ekte filsystemet (ikke prøvd i
   gjesten ennå; ingen app spør etter filer før Filer og Editor).
+- Runde sju (Varde-appene) ga verten 2, utseende 4, tester 3. Alle alvorlige funn er rettet:
+  appene er innesperret, kan ikke forfalske at de er slutt, kalkulatoren regner riktig, og
+  QEMU-testen klikker inne i appen og åpner den på nytt. Ikke vurdert på nytt ennå.
+- Hele QEMU-suiten: x86 116 av 116, ARM 118 av 119. Den ene (`display-restart`) var en for kort
+  frist i kjernen; rettet.
+- **Filer er nå en Varde-app** på ekte filer, innesperret til `/home`. Testet i QEMU på begge.
+  Filene ligger på en ramdisk og forsvinner ved omstart.
 
