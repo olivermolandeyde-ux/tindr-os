@@ -7,6 +7,18 @@ import tindr.fil
 /// The largest file that is shown here.
 const VIS_STØRST = 16384
 
+/// Where what is deleted lies until the bin is emptied, and the list of where each came
+/// from. Both names begin with a dot, so no list shows them.
+const KURV = ".papirkurv"
+const KURVLISTE = ".liste"
+
+/// What lies in the bin: the name it has there and the path it had.
+struct Kastet {
+    var navn: String
+    var fra: String
+    var erMappe: Bool
+}
+
 /// What a name is ordered by: small letters, and æ, ø and å after z, in that order.
 fn nøkkel(navn: String) -> String {
     return navn.små().splitt("æ").sammen("{").splitt("ø").sammen("|").splitt("å").sammen("}")
@@ -45,6 +57,7 @@ fn sammeFil(v: Venter, sti: [String], navn: String) -> Bool {
 
 fn gikkBra(melding: String) -> Bool {
     if melding.starterMed("Lagret") || melding.starterMed("Lagde ") { return true }
+    if melding.starterMed("La tilbake ") || melding == "Papirkurven er tømt" { return true }
     return melding.starterMed("Slettet ") || melding.inneholder(" heter nå ")
 }
 
@@ -186,6 +199,10 @@ app Filer {
     /// The files opened here lately, as "folder/name", the newest first.
     @tilstand var nylige: [String] = []
     @tilstand var viserNylige = false
+    @tilstand var kastet: [Kastet] = []
+    @tilstand var viserKurv = false
+    /// The button that empties the bin has been pressed once.
+    @tilstand var tømmer = false
 
     /// Whether what is chosen is a folder of the system's own.
     fn låst() -> Bool {
@@ -209,6 +226,130 @@ app Filer {
         } catch {
             melding = "Kunne ikke lage standardmappene"
         }
+    }
+
+    /// The bin's folder, made when it is first needed.
+    async fn kurven() throws -> Dir {
+        let rot = hjem.mappe()
+        var finnes = false
+        for post in try await rot.liste() {
+            if post.navn == KURV { finnes = true }
+        }
+        if !finnes { try await rot.nyMappe(KURV) }
+        return rot.mappe(KURV)
+    }
+
+    /// Where each thing in the bin came from, by the name it has there.
+    async fn fraListe() -> [[String]] {
+        var ut: [[String]] = []
+        do {
+            let fil = try await hjem.mappe().mappe(KURV).åpne(KURVLISTE)
+            let tekst = try await fil.lesAlt()
+            for linje in tekst.splitt("\n") {
+                let deler = linje.splitt("\t")
+                if deler.antall == 2 { ut.leggTil(deler) }
+            }
+        } catch {
+            // Nothing has been deleted yet.
+        }
+        return ut
+    }
+
+    async fn lesKurv() {
+        var ut: [Kastet] = []
+        let liste = await fraListe()
+        do {
+            for post in try await hjem.mappe().mappe(KURV).liste() {
+                if post.navn == KURVLISTE { continue }
+                var fra = post.navn
+                for linje in liste {
+                    if linje[0] == post.navn { fra = linje[1] }
+                }
+                ut.leggTil(Kastet(navn: post.navn, fra: fra, erMappe: post.erMappe))
+            }
+        } catch {
+            // There is no bin, so it is empty.
+        }
+        kastet = ut.sortertMed { a, b in nøkkel(a.navn) < nøkkel(b.navn) }
+    }
+
+    async fn visKurv() {
+        glem()
+        melding = ""
+        søk = ""
+        viserNylige = false
+        await lesKurv()
+        viserKurv = true
+    }
+
+    /// Moves the chosen thing into the bin, under a name nothing there has.
+    async fn kast(filnavn: String) throws -> Bool {
+        let kurv = try await kurven()
+        var finnes: [String] = []
+        for post in try await kurv.liste() {
+            finnes.leggTil(post.navn)
+        }
+        var der = filnavn
+        var nummer = 2
+        while har(finnes, der) || der == KURVLISTE {
+            der = "\(nummer) \(filnavn)"
+            nummer += 1
+        }
+        if der.bytes.antall > NAVN_STØRST { return false }
+        try await mappe().flytt(filnavn, til: kurv, somNavn: der)
+        var hele = sti
+        hele.leggTil(filnavn)
+        var linjer: [String] = ["\(der)\t\(hele.sammen("/"))"]
+        for linje in await fraListe() {
+            if linje[0] != der { linjer.leggTil(linje.sammen("\t")) }
+        }
+        let fil = try await kurv.opprett(KURVLISTE)
+        try await fil.erstatt(linjer.sammen("\n"))
+        return true
+    }
+
+    /// Puts the chosen thing back where it was, or in the home folder when that folder
+    /// is gone.
+    async fn leggTilbake() {
+        for ting in kastet {
+            if ting.navn != valgt { continue }
+            var deler = ting.fra.splitt("/")
+            let filnavn = deler[deler.antall - 1]
+            let _ = deler.fjernSiste()
+            do {
+                let _ = try await mappeI(deler).liste()
+            } catch {
+                deler = []
+            }
+            do {
+                try await hjem.mappe().mappe(KURV).flytt(ting.navn, til: mappeI(deler), somNavn: filnavn)
+                melding = "La tilbake \(filnavn)"
+                glem()
+            } catch .ikkeTillatt {
+                melding = "Det ligger noe med navnet \(filnavn) der fra før"
+            } catch {
+                melding = "Kunne ikke legge tilbake"
+            }
+            await lesKurv()
+            await les()
+            return
+        }
+    }
+
+    async fn tøm() {
+        if !tømmer { return }
+        tømmer = false
+        do {
+            let kurv = hjem.mappe().mappe(KURV)
+            for post in try await kurv.liste() {
+                try await kurv.fjern(post.navn)
+            }
+            melding = "Papirkurven er tømt"
+        } catch {
+            melding = "Kunne ikke tømme papirkurven"
+        }
+        glem()
+        await lesKurv()
     }
 
     async fn lesNylige() {
@@ -248,6 +389,7 @@ app Filer {
         glem()
         melding = ""
         søk = ""
+        viserKurv = false
         await lesNylige()
         var finnes: [String] = []
         for linje in nylige {
@@ -293,12 +435,23 @@ app Filer {
     }
 
     fn hvor() -> String {
+        if viserKurv { return "Papirkurv" }
         if viserNylige { return "Nylige" }
         if sti.erTom { return "Hjem" }
         return "Hjem › " + sti.sammen(" › ")
     }
 
+    fn kastetTreff() -> [Kastet] {
+        if søk.erTom { return kastet }
+        var ut: [Kastet] = []
+        for ting in kastet {
+            if ting.navn.små().inneholder(søk.små()) { ut.leggTil(ting) }
+        }
+        return ut
+    }
+
     fn tittel() -> String {
+        if viserKurv { return "Papirkurv" }
         if viserNylige { return "Nylige" }
         if sti.erTom { return "Hjem" }
         return sti[sti.antall - 1]
@@ -326,6 +479,7 @@ app Filer {
     fn antallSomTekst() -> String {
         var antall = treff().antall
         if viserNylige { antall = nyligeTreff().antall }
+        if viserKurv { antall = kastetTreff().antall }
         if antall == 1 { return "1 element" }
         return "\(antall) elementer"
     }
@@ -343,6 +497,7 @@ app Filer {
         viser = false
         innhold = ""
         sikker = false
+        tømmer = false
     }
 
     async fn les() {
@@ -389,6 +544,7 @@ app Filer {
         }
         glem()
         viserNylige = false
+        viserKurv = false
         søk = ""
         melding = ""
         await les()
@@ -399,6 +555,7 @@ app Filer {
         if til == sti.sammen("/") {
             // There already: read again, something may have been made meanwhile.
             viserNylige = false
+            viserKurv = false
             søk = ""
             await les()
             return
@@ -416,8 +573,9 @@ app Filer {
 
     async fn tilbake() {
         // The recent files are looked at from a folder: back is to that folder.
-        if viserNylige {
+        if viserNylige || viserKurv {
             viserNylige = false
+            viserKurv = false
             glem()
             søk = ""
             melding = ""
@@ -483,7 +641,7 @@ app Filer {
     }
 
     async fn nyMappe() {
-        if viserNylige {
+        if viserNylige || viserKurv {
             melding = "Gå til en mappe først"
             return
         }
@@ -506,7 +664,7 @@ app Filer {
     }
 
     async fn nyFil() {
-        if viserNylige {
+        if viserNylige || viserKurv {
             melding = "Gå til en mappe først"
             return
         }
@@ -568,7 +726,20 @@ app Filer {
             return
         }
         do {
-            try await mappe().fjern(valgt)
+            // A folder with something in it stays where it is.
+            if valgtErMappe {
+                for _ in try await mappe().mappe(valgt).liste() {
+                    sikker = false
+                    melding = "Mappa er ikke tom"
+                    return
+                }
+            }
+            if !(try await kast(valgt)) {
+                sikker = false
+                melding = "Navnet er for langt for papirkurven"
+                return
+            }
+            await lesKurv()
             melding = "Slettet \(valgt)"
             glem()
             await les()
@@ -657,7 +828,7 @@ app Filer {
                         Tekst("Steder").stil(.dempet)
                         Rekke(avstand: .s, fordeling: .mellomrom) {
                             Ikon("hjem")
-                            if sti.erTom && !viserNylige {
+                            if sti.erTom && !viserNylige && !viserKurv {
                                 Knapp("Hjem") { await gå("") }.stil(.uthevet)
                             } else {
                                 Knapp("Hjem") { await gå("") }.stil(.dempet)
@@ -674,18 +845,26 @@ app Filer {
                         for sted in steder {
                             Rekke(avstand: .s, fordeling: .mellomrom) {
                                 Ikon(tegnFor(sted))
-                                if !viserNylige && !sti.erTom && sti[0] == sted {
+                                if !viserNylige && !viserKurv && !sti.erTom && sti[0] == sted {
                                     Knapp(sted) { await gå(sted) }.stil(.uthevet)
                                 } else {
                                     Knapp(sted) { await gå(sted) }.stil(.dempet)
                                 }
                             }
                         }
+                        Rekke(avstand: .s, fordeling: .mellomrom) {
+                            Ikon("kurv")
+                            if viserKurv {
+                                Knapp("Papirkurv") { await visKurv() }.stil(.uthevet)
+                            } else {
+                                Knapp("Papirkurv") { await visKurv() }.stil(.dempet)
+                            }
+                        }
                     }.utfylling(.s)
                 }.maksBredde(170)
                 Kolonne(avstand: .s, justering: .strekk) {
                     Rekke(avstand: .s) {
-                        if bak.erTom && !viserNylige {
+                        if bak.erTom && !viserNylige && !viserKurv {
                             Knapp("‹") {}.stil(.dempet).etikett("Tilbake, ikke tilgjengelig")
                         } else {
                             Knapp("‹") { await tilbake() }.snarvei("\u{8}")
@@ -702,7 +881,7 @@ app Filer {
                             if !valgt.erTom && !valgt.små().inneholder(ny.små()) { glem() }
                         }
                     }.minHøyde(36)
-                    if !viser && !viserNylige {
+                    if !viser && !viserNylige && !viserKurv {
                         Rekke(avstand: .s, fordeling: .mellomrom) {
                             Tekst(" ").maksBredde(20)
                             Tekst("Navn").stil(.dempet)
@@ -710,7 +889,35 @@ app Filer {
                             Tekst("Type").stil(.dempet).maksBredde(110)
                         }.utfylling(.s)
                     }
-                    if viserNylige {
+                    if viserKurv {
+                        Rull {
+                            Kolonne(avstand: .ingen, justering: .strekk) {
+                                if kastet.erTom {
+                                    Rekke(fordeling: .midt) {
+                                        Ikon("fil-kurv")
+                                    }
+                                    Rekke(fordeling: .midt) {
+                                        Tekst("Papirkurven er tom").stil(.dempet)
+                                    }
+                                }
+                                for ting in kastetTreff() {
+                                    Rekke(avstand: .s, fordeling: .mellomrom) {
+                                        if ting.erMappe {
+                                            Ikon("fil-mappe").etikett("mappe")
+                                        } else {
+                                            Ikon(bildeAvFil(ting.navn))
+                                        }
+                                        if ting.navn == valgt {
+                                            Knapp(ting.navn) { valgt = ting.navn }.stil(.uthevet)
+                                        } else {
+                                            Knapp(ting.navn) { valgt = ting.navn }.stil(.dempet)
+                                        }
+                                        Tekst(mappenI(ting.fra)).stil(.dempet).maksBredde(220)
+                                    }
+                                }
+                            }.utfylling(.s)
+                        }
+                    } else if viserNylige {
                         Rull {
                             Kolonne(avstand: .ingen, justering: .strekk) {
                                 if nylige.erTom {
@@ -781,11 +988,33 @@ app Filer {
             // and a second click there removes nothing.
             if sikker {
                 Rekke(avstand: .s) {
-                    Tekst("Slette \(valgt)?")
-                    Knapp("Slett for godt") { await slett() }.stil(.uthevet)
+                    Tekst("Legge \(valgt) i papirkurven?")
+                    Knapp("Til papirkurven") { await slett() }.stil(.uthevet)
                     Knapp("Avbryt") { sikker = false }
                 }
             }
+            if tømmer {
+                Rekke(avstand: .s) {
+                    Tekst("Slette alt i papirkurven for godt?")
+                    Knapp("Tøm for godt") { await tøm() }.stil(.uthevet)
+                    Knapp("Avbryt") { tømmer = false }
+                }
+            }
+            if viserKurv {
+                Rekke(avstand: .s) {
+                    if !kastet.erTom { Ikon("fil-kurv-full") }
+                    if valgt.erTom {
+                        Knapp("Legg tilbake") {}.stil(.dempet).etikett("Legg tilbake, ikke tilgjengelig")
+                    } else {
+                        Knapp("Legg tilbake") { await leggTilbake() }
+                    }
+                    if kastet.erTom {
+                        Knapp("Tøm papirkurven") {}.stil(.dempet).etikett("Tøm papirkurven, ikke tilgjengelig")
+                    } else {
+                        Knapp("Tøm papirkurven") { tømmer = true }
+                    }
+                }
+            } else {
             // Always there, so that nothing moves when something is chosen.
             Rekke(avstand: .s) {
                 Tekstfelt(navn, hint: "Navn") { ny in navn = ny }
@@ -798,6 +1027,7 @@ app Filer {
                     Knapp("Gi nytt navn") { await giNyttNavn() }
                     Knapp("Slett") { sikker = true }
                 }
+            }
             }
             // What went well is said quietly, and what did not has a warning sign. The
             // line is there also when there is nothing to say.
@@ -815,6 +1045,7 @@ app Filer {
             await settOpp()
             await lesNylige()
             await les()
+            await lesKurv()
             lastet = true
         }
     }

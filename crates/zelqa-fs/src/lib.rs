@@ -630,6 +630,31 @@ mod tests {
         assert_eq!(vfs.read_file("/dir/c.txt").unwrap(), b"innhold");
     }
     #[test]
+    fn a_move_to_another_folder_is_whole_or_not_at_all() {
+        let mut fs = FileSystem::format(Disk::new(2048)).unwrap();
+        fs.create_dir("/home").unwrap();
+        fs.create_dir("/home/kurv").unwrap();
+        fs.create_dir("/home/dok").unwrap();
+        fs.write_file("/home/dok/a.txt", b"innhold").unwrap();
+        fs.move_to("/home/dok/a.txt", "/home/kurv/a.txt").unwrap();
+        assert!(fs.read_file("/home/dok/a.txt").is_err());
+        assert_eq!(fs.read_file("/home/kurv/a.txt").unwrap(), b"innhold");
+        // Back again under another name, and a folder with what is in it.
+        fs.move_to("/home/kurv/a.txt", "/home/b.txt").unwrap();
+        fs.write_file("/home/dok/c.txt", b"c").unwrap();
+        fs.move_to("/home/dok", "/home/kurv/dok").unwrap();
+        assert_eq!(fs.read_file("/home/kurv/dok/c.txt").unwrap(), b"c");
+        // Nothing is written over, lost, or put inside itself.
+        fs.write_file("/home/kurv/b.txt", b"annen").unwrap();
+        assert!(fs.move_to("/home/b.txt", "/home/kurv/b.txt").is_err());
+        assert_eq!(fs.read_file("/home/b.txt").unwrap(), b"innhold");
+        assert_eq!(fs.read_file("/home/kurv/b.txt").unwrap(), b"annen");
+        assert!(fs.move_to("/home/kurv", "/home/kurv/dok/kurv").is_err());
+        assert!(fs.move_to("/home/ingen", "/home/kurv/ingen").is_err());
+        assert!(fs.move_to("/home/b.txt", "/home/ingen/b.txt").is_err());
+        assert_eq!(fs.read_file("/home/b.txt").unwrap(), b"innhold");
+    }
+    #[test]
     fn quick_selftest_passes() {
         selftest_quick().unwrap();
     }

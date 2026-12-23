@@ -700,6 +700,39 @@ impl<D: BlockDevice> FileSystem<D> {
         self.commit_new_root(new_root)
     }
 
+    /// Moves a file or folder to another folder, or renames it. Nothing is written over,
+    /// and a folder cannot be put inside itself. Both folders change in one commit: after
+    /// a power cut it is in the one or in the other, never in both and never in neither.
+    pub fn move_to(&mut self, old_path: &str, new_path: &str) -> Result<(), Error> {
+        let old_parts = Self::split_path(old_path)?;
+        let new_parts = Self::split_path(new_path)?;
+        let (Some((&old_name, old_parent)), Some((&new_name, new_parent))) =
+            (old_parts.split_last(), new_parts.split_last())
+        else {
+            return Err(Error::BadFormat);
+        };
+        if old_parent == new_parent {
+            return self.rename(old_path, new_path);
+        }
+        if new_parts.starts_with(&old_parts) {
+            return Err(Error::BadFormat);
+        }
+        let inode_id = self.resolve(old_path)?;
+        if self.resolve(new_path).is_ok() {
+            return Err(Error::BadFormat);
+        }
+        self.make_room((old_parts.len() + new_parts.len()) * 8, RESERVE)?;
+        let old_parent = old_parent.to_vec();
+        let without = self.modify_dir_chain(self.sb.root, &old_parent, |fs, dir_id| {
+            fs.set_in_dir(dir_id, old_name, None)
+        })?;
+        let new_parent = new_parent.to_vec();
+        let new_root = self.modify_dir_chain(without, &new_parent, |fs, dir_id| {
+            fs.set_in_dir(dir_id, new_name, Some(inode_id))
+        })?;
+        self.commit_new_root(new_root)
+    }
+
     /// Read up to `out.len()` bytes starting at `offset` (partial I/O).
     pub fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
         let inode_id = self.resolve(path)?;
@@ -816,6 +849,10 @@ pub trait Volume {
     fn remove(&mut self, path: &str) -> Result<(), Error>;
     /// Rename within one directory.
     fn rename(&mut self, old_path: &str, new_path: &str) -> Result<(), Error>;
+    /// Like `rename`, but also from one folder to another. A volume that cannot says no.
+    fn move_to(&mut self, old_path: &str, new_path: &str) -> Result<(), Error> {
+        self.rename(old_path, new_path)
+    }
     /// Partial read at byte offset.
     fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, Error>;
     /// Partial write at byte offset.
@@ -845,6 +882,9 @@ impl<D: BlockDevice> Volume for FileSystem<D> {
     }
     fn rename(&mut self, old_path: &str, new_path: &str) -> Result<(), Error> {
         FileSystem::rename(self, old_path, new_path)
+    }
+    fn move_to(&mut self, old_path: &str, new_path: &str) -> Result<(), Error> {
+        FileSystem::move_to(self, old_path, new_path)
     }
     fn read_at(&mut self, path: &str, offset: u64, out: &mut [u8]) -> Result<usize, Error> {
         FileSystem::read_at(self, path, offset, out)
@@ -960,6 +1000,22 @@ impl<'a> Vfs<'a> {
     }
     /// Rename within one directory through the mount table.
     pub fn rename(&mut self, old_path: &str, new_path: &str) -> Result<(), Error> {
+        let (index, old, new) = self.on_one_volume(old_path, new_path)?;
+        self.mounts[index].volume.rename(&old, &new)
+    }
+
+    /// As `rename`, and also between folders of one volume.
+    pub fn move_to(&mut self, old_path: &str, new_path: &str) -> Result<(), Error> {
+        let (index, old, new) = self.on_one_volume(old_path, new_path)?;
+        self.mounts[index].volume.move_to(&old, &new)
+    }
+
+    /// The volume `old_path` is on, and both paths as it knows them.
+    fn on_one_volume(
+        &self,
+        old_path: &str,
+        new_path: &str,
+    ) -> Result<(usize, String, String), Error> {
         let mut best: Option<(usize, usize)> = None;
         for (i, m) in self.mounts.iter().enumerate() {
             let matches = if m.prefix == "/" {
@@ -997,7 +1053,7 @@ impl<'a> Vfs<'a> {
         };
         let old_rel = rel(old_path)?;
         let new_rel = rel(new_path)?;
-        self.mounts[index].volume.rename(&old_rel, &new_rel)
+        Ok((index, old_rel, new_rel))
     }
     /// Remove an entry through the mount table.
     pub fn remove(&mut self, path: &str) -> Result<(), Error> {

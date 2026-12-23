@@ -12,7 +12,8 @@ from PIL import Image
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE.parents[2] / "design" / "icons" / "source"
 SHEET = ["01-mappe", "02-tekst", "03-bilde", "04-musikk", "05-video", "06-zip", "07-app",
-         "08-mappe-nedlastinger", "09-mappe-apper", "10-mappe-bilder", "11-mappe-foto"]
+         "08-mappe-nedlastinger", "09-mappe-apper", "10-mappe-bilder", "11-mappe-foto",
+         "20-papirkurv-tom", "21-papirkurv-full"]
 SIDE = 64
 
 

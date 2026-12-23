@@ -841,7 +841,7 @@ pub fn syscall(world: &World, task: u32, num: u64, a0: u64, a1: u64, a2: u64, a3
                 Ok(fs) => fs,
                 Err(rc) => return rc,
             };
-            match fs.rename(&old_path, &new_path) {
+            match fs.move_to(&old_path, &new_path) {
                 Ok(()) => 0,
                 Err(e) => map_err(e),
             }

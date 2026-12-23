@@ -627,7 +627,7 @@ pub(crate) fn order(tree: &Tree) -> Vec<usize> {
 const PICTURES: &[u8] = include_bytes!("../../../assets/icons/zelqa-files.rgba");
 const PICTURE_SIDE: usize = 64;
 /// Their names, in sheet order.
-const PICTURE_NAMES: [&str; 11] = [
+const PICTURE_NAMES: [&str; 13] = [
     "fil-mappe",
     "fil-tekst",
     "fil-bilde",
@@ -639,6 +639,8 @@ const PICTURE_NAMES: [&str; 11] = [
     "fil-mappe-apper",
     "fil-mappe-bilder",
     "fil-mappe-foto",
+    "fil-kurv",
+    "fil-kurv-full",
 ];
 const PICTURES_ALL: usize = PICTURE_NAMES.len();
 const _: () = assert!(PICTURES.len() == PICTURES_ALL * PICTURE_SIDE * PICTURE_SIDE * 4);
@@ -766,6 +768,13 @@ fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
             &[(9, 2), (14, 2), (14, 7), (9, 7), (9, 2)],
             &[(2, 9), (7, 9), (7, 14), (2, 14), (2, 9)],
             &[(9, 9), (14, 9), (14, 14), (9, 14), (9, 9)],
+        ],
+        "kurv" => &[
+            &[(3, 4), (13, 4)],
+            &[(6, 4), (6, 2), (10, 2), (10, 4)],
+            &[(4, 4), (5, 14), (11, 14), (12, 4)],
+            &[(7, 7), (7, 11)],
+            &[(9, 7), (9, 11)],
         ],
         "mus" => MOUSE,
         "wifi" => &[

@@ -791,7 +791,7 @@ fn the_file_manager_shows_what_is_really_there() {
     settle(&mut b);
     b.click("Slett");
     settle(&mut b);
-    b.click("Slett for godt");
+    b.click("Til papirkurven");
     settle(&mut b);
     assert!(!b.machine.0.borrow().files.contains_key("/home/notat.txt"));
     assert!(!buttons(&b).contains(&"notat.txt".into()));
@@ -937,7 +937,7 @@ fn two_clicks_in_the_same_place_delete_nothing() {
         settle(&mut b);
     }
     assert!(b.machine.0.borrow().files.contains_key("/home/notat.txt"));
-    b.shows("Slette notat.txt?");
+    b.shows("Legge notat.txt i papirkurven?");
 }
 
 #[test]
@@ -1091,10 +1091,10 @@ fn choosing_something_else_or_going_up_takes_the_question_with_it() {
     b.click("notat.txt");
     settle(&mut b);
     b.click("Slett");
-    b.shows("Slette notat.txt?");
+    b.shows("Legge notat.txt i papirkurven?");
     b.click("aa.txt");
     settle(&mut b);
-    assert!(!buttons(&b).contains(&"Slett for godt".into()));
+    assert!(!buttons(&b).contains(&"Til papirkurven".into()));
     b.click("bilder");
     settle(&mut b);
     b.click("bilder");
@@ -1112,7 +1112,7 @@ fn choosing_something_else_or_going_up_takes_the_question_with_it() {
     b.click("Slett");
     settle(&mut b);
     assert!(
-        !buttons(&b).contains(&"Slett for godt".into()),
+        !buttons(&b).contains(&"Til papirkurven".into()),
         "{:?}",
         buttons(&b)
     );
@@ -1230,7 +1230,7 @@ fn what_cannot_be_done_is_said_in_words() {
         .unwrap();
     b.click("bilder");
     b.click("Slett");
-    b.click("Slett for godt");
+    b.click("Til papirkurven");
     settle(&mut b);
     b.shows("Mappa er ikke tom");
     b.click("aa.txt");
@@ -1584,9 +1584,9 @@ fn a_folder_and_a_file_have_their_own_signs_and_the_name_fills_the_line() {
     let names: Vec<&str> = icons.iter().map(|&i| b.nodes()[i].text.as_str()).collect();
     // The side bar has the home folder and the folders in it; then the list.
     let listed = ["fil-mappe", "fil-tekst", "fil-tekst"];
-    assert_eq!(names[..3], ["hjem", "klokke", "mappe"]);
-    assert_eq!(names[3..], listed);
-    let icons = icons[3..].to_vec();
+    assert_eq!(names[..4], ["hjem", "klokke", "mappe", "kurv"]);
+    assert_eq!(names[4..], listed);
+    let icons = icons[4..].to_vec();
     // Each sign stands before its name, and the name has the rest of the line.
     let name = b.app.layout.rects[b.find(Kind::Button, "aa.txt")];
     let sign = b.app.layout.rects[icons[1]];
@@ -1633,7 +1633,7 @@ fn pictures_shown(b: &Bench) -> Vec<(String, Rect)> {
 }
 
 /// The places on the owner's sheet, in its order.
-const SLOTS: [&str; 11] = [
+const SLOTS: [&str; 13] = [
     "fil-mappe",
     "fil-tekst",
     "fil-bilde",
@@ -1645,6 +1645,8 @@ const SLOTS: [&str; 11] = [
     "fil-mappe-apper",
     "fil-mappe-bilder",
     "fil-mappe-foto",
+    "fil-kurv",
+    "fil-kurv-full",
 ];
 
 /// Asserts that what is drawn beside each name is the picture of that name on the
@@ -1665,7 +1667,7 @@ fn drawn_from_its_own_place(b: &mut Bench) {
                 let mut own = vec![ground; (side * side) as usize];
                 let mut canvas = Canvas::new(&mut own, side as u32, side as u32).expect("square");
                 let data = &SHEET[slot * 64 * 4..];
-                zelqa_gfx::sprite(&mut canvas, data, 11 * 64 * 4, 64, (0, 0, side));
+                zelqa_gfx::sprite(&mut canvas, data, 13 * 64 * 4, 64, (0, 0, side));
                 let places = (0..side).flat_map(|dy| (0..side).map(move |dx| (dx, dy)));
                 places
                     .map(|(dx, dy)| {
@@ -1900,7 +1902,7 @@ fn a_new_home_gets_its_folders_and_two_of_them_stay() {
         settle(&mut b);
         b.click("Slett");
         settle(&mut b);
-        assert!(!buttons(&b).contains(&"Slett for godt".into()), "{fixed}");
+        assert!(!buttons(&b).contains(&"Til papirkurven".into()), "{fixed}");
         assert!(
             b.machine
                 .0
@@ -1916,7 +1918,7 @@ fn a_new_home_gets_its_folders_and_two_of_them_stay() {
     // Chosen a second time it would be entered, so the question is asked once.
     b.click("Slett");
     settle(&mut b);
-    b.click("Slett for godt");
+    b.click("Til papirkurven");
     settle(&mut b);
     assert!(
         !b.machine
@@ -2072,7 +2074,7 @@ fn searching_shows_what_matches_and_only_that_is_chosen() {
     // The file that was chosen is not shown, and not chosen.
     b.click("Slett");
     settle(&mut b);
-    assert!(!buttons(&b).contains(&"Slett for godt".into()));
+    assert!(!buttons(&b).contains(&"Til papirkurven".into()));
     let at = b.centre(search);
     b.click_at(at);
     b.ctrl('a');
@@ -2215,7 +2217,7 @@ fn what_went_well_has_no_warning_and_what_did_not_has_one() {
     b.click("aa.txt");
     settle(&mut b);
     b.click("Slett");
-    b.click("Slett for godt");
+    b.click("Til papirkurven");
     settle(&mut b);
     b.shows("Slettet aa.txt");
     assert!(!warns(&b));
@@ -2269,7 +2271,7 @@ fn nothing_is_removed_under_a_save_or_made_among_the_recent() {
     let area = b.centre(b.first(Kind::TextArea));
     b.click_at(area);
     b.write("tekst");
-    b.click("Slett for godt");
+    b.click("Til papirkurven");
     b.shows("Lagrer ennå. Prøv igjen.");
     catch_up(&mut b);
     assert!(kept(&b, "/home/aa.txt").contains("tekst"));
@@ -2500,10 +2502,10 @@ fn a_taken_name_and_a_full_folder_are_told_apart_from_a_full_disk() {
     b.click("bilder");
     settle(&mut b);
     b.click("Slett");
-    b.click("Slett for godt");
+    b.click("Til papirkurven");
     settle(&mut b);
     b.shows("Mappa er ikke tom");
-    assert!(!buttons(&b).contains(&"Slett for godt".into()));
+    assert!(!buttons(&b).contains(&"Til papirkurven".into()));
 }
 
 #[test]
@@ -2828,4 +2830,86 @@ fn settings_tell_their_page_and_follow_the_desktops() {
     drop(disk);
     b.app.refresh();
     b.shows("Honning");
+}
+
+#[test]
+fn what_is_deleted_lies_in_the_bin_until_it_is_emptied_or_put_back() {
+    let mut b = filer();
+    settle(&mut b);
+    for name in ["notat.txt", "aa.txt"] {
+        b.click(name);
+        settle(&mut b);
+        b.click("Slett");
+        b.click("Til papirkurven");
+        settle(&mut b);
+    }
+    // Gone from the folder, but not from the disk.
+    let has = |b: &Bench, path: &str| b.machine.0.borrow().files.contains_key(path);
+    assert!(!has(&b, "/home/notat.txt"));
+    assert_eq!(kept(&b, "/home/.papirkurv/notat.txt"), "blåbær\n");
+    b.click("Papirkurv");
+    settle(&mut b);
+    b.shows("2 elementer");
+    // One goes back to where it was, with what it held.
+    b.click("notat.txt");
+    settle(&mut b);
+    b.click("Legg tilbake");
+    settle(&mut b);
+    b.shows("La tilbake notat.txt");
+    assert_eq!(kept(&b, "/home/notat.txt"), "blåbær\n");
+    b.shows("1 element");
+    // Emptying is asked about twice, and then it is gone.
+    b.click("Tøm papirkurven");
+    settle(&mut b);
+    assert!(has(&b, "/home/.papirkurv/aa.txt"));
+    b.click("Tøm for godt");
+    settle(&mut b);
+    b.shows("Papirkurven er tom");
+    let signs = b.nodes().iter().filter(|n| n.kind == Kind::Icon);
+    let bins: Vec<&str> = signs
+        .map(|n| n.text.as_str())
+        .filter(|t| t.ends_with("kurv") || t.ends_with("kurv-full"))
+        .collect();
+    assert_eq!(bins, ["kurv", "fil-kurv"]);
+    drawn_from_its_own_place(&mut b);
+
+    assert!(!has(&b, "/home/.papirkurv/aa.txt"));
+    assert!(has(&b, "/home/notat.txt"));
+}
+
+#[test]
+fn two_of_one_name_live_beside_each_other_in_the_bin() {
+    let mut b = filer();
+    settle(&mut b);
+    for text in ["en", "to"] {
+        b.machine
+            .clone()
+            .write("/home/x.txt", text.as_bytes())
+            .unwrap();
+        b.click("Hjem");
+        settle(&mut b);
+        b.click("x.txt");
+        settle(&mut b);
+        b.click("Slett");
+        b.click("Til papirkurven");
+        settle(&mut b);
+    }
+    assert_eq!(kept(&b, "/home/.papirkurv/x.txt"), "en");
+    assert_eq!(kept(&b, "/home/.papirkurv/2 x.txt"), "to");
+    // The second goes back under its own name, not the one it had in the bin.
+    b.click("Papirkurv");
+    settle(&mut b);
+    b.click("2 x.txt");
+    settle(&mut b);
+    b.click("Legg tilbake");
+    settle(&mut b);
+    assert_eq!(kept(&b, "/home/x.txt"), "to");
+    // The first cannot take its place while that one lies there.
+    b.click("x.txt");
+    settle(&mut b);
+    b.click("Legg tilbake");
+    settle(&mut b);
+    b.shows("Det ligger noe med navnet x.txt der fra før");
+    assert_eq!(kept(&b, "/home/x.txt"), "to");
+    assert_eq!(kept(&b, "/home/.papirkurv/x.txt"), "en");
 }

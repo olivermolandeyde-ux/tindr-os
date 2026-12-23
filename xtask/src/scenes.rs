@@ -774,12 +774,12 @@ pub fn files_desktop(w: i32, h: i32, until: &str) -> Result<FilesScene, String> 
     files.press("‹")?;
     files.press("dok")?;
     files.press("Slett")?;
-    files.press("Slett for godt")?;
+    files.press("Til papirkurven")?;
     see!("desktop-files-refused");
     files.press("dok")?;
     files.press("b")?;
     files.press("Slett")?;
-    files.press("Slett for godt")?;
+    files.press("Til papirkurven")?;
     see!("desktop-files-deleted");
     Err(format!("the scene never gets to {until}"))
 }
