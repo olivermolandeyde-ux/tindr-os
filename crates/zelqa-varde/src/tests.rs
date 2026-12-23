@@ -2913,3 +2913,43 @@ fn two_of_one_name_live_beside_each_other_in_the_bin() {
     assert_eq!(kept(&b, "/home/x.txt"), "to");
     assert_eq!(kept(&b, "/home/.papirkurv/x.txt"), "en");
 }
+
+/// The light under the pointer on a line of the side bar covers the sign before the
+/// name, as the mark of the chosen line does.
+#[test]
+fn a_line_is_lit_with_its_sign() {
+    let mut b = settings_app();
+    b.click("Mus");
+    settle(&mut b);
+    let row = b.find(Kind::Button, "Klokke");
+    let name = b.app.layout.rects[row];
+    let sign = b
+        .nodes()
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.kind == Kind::Icon)
+        .map(|(i, _)| b.app.layout.rects[i])
+        .find(|r| r.y < name.y + name.h && name.y < r.y + r.h)
+        .expect("its sign");
+    let p = Appearance::Dark.palette();
+    let drawn = |b: &mut Bench| {
+        let mut px = vec![0u32; (W * b.h) as usize];
+        let mut c = Canvas::new(&mut px, W as u32, b.h as u32).expect("a canvas");
+        c.fill(p.surface);
+        b.app.draw(&mut c, p);
+        px
+    };
+    let before = drawn(&mut b);
+    let at = b.centre(row);
+    b.app.input(Input::Pointer {
+        kind: PointerKind::Move,
+        x: at.0,
+        y: at.1,
+    });
+    let after = drawn(&mut b);
+    // Beside the sign, and in the middle of the name.
+    for x in [sign.x - 2, sign.x + sign.w + 2, name.x + name.w / 2] {
+        let i = (at.1 * W + x) as usize;
+        assert_ne!(before[i], after[i], "{x}");
+    }
+}

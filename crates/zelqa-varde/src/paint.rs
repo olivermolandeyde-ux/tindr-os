@@ -270,7 +270,16 @@ impl Scene<'_> {
                 };
                 // The chosen line's mark is one piece: the pointer lights none of it.
                 if !(line && n.look() == Look::Strong) {
-                    self.light(c, r, round, hovered, pressed);
+                    // A line of a list is lit as it is marked: with the sign before it.
+                    let lit = match self.layout.lines[self.index(n)] {
+                        Some(left) => {
+                            let left = left - 4 * k;
+                            Rect::new(left, r.y, r.x + r.w - left, r.h)
+                        }
+                        None => r,
+                    };
+                    let round = if line { (10 * k).min(lit.h / 2) } else { round };
+                    self.light(c, lit, round, hovered, pressed);
                 }
                 // A single sign, as on a key pad, is drawn large enough to aim at.
                 let mut style = label_style(k);

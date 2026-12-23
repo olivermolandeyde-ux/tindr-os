@@ -2619,8 +2619,12 @@ fn hover_marks_what_can_be_clicked() {
     assert!(inside(light.rect, x, y));
     assert_eq!(d.hover(700, 400), None);
     let _ = d.handle_pointer(x, y);
+    // Nothing is laid over the three round buttons of a window.
+    for slot in 0..3 {
+        let (cx, cy) = d.window_control_center(1, slot).unwrap();
+        assert_eq!(d.hover(cx, cy), None, "{slot}");
+    }
     let (cx, cy) = d.window_control_center(1, 2).unwrap();
-    assert!(d.hover(cx, cy).is_some());
     let r = d.window_rects((1280, 800), 1)[0].1;
     assert_eq!(d.hover(r.x + 200, r.y + 12), None);
     // Under an open panel only the panel answers.

@@ -415,9 +415,10 @@ impl Desktop {
                 over.push(r);
                 continue;
             }
+            // The three round buttons of a window are pictures of their own: no light is
+            // laid over them (the owner's wish).
             if y < r.y + TITLE_H * k {
-                let hit = first(&mut (0..3).map(|slot| window_control_rect(r, slot, k)), 11);
-                return bare(hit, &over);
+                return None;
             }
             // What lights up inside an app of its own process is its own business.
             if self.is_hosted(win.app) {
