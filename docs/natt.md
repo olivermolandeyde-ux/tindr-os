@@ -26,4 +26,9 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - Designkritikken: punkt 1–3 og 6–8 er gjort (vinduene er lettere å lese, «på» er honninggull,
   roligere skygge, større vindusknapper). Punkt 5, 9 og 10 gjenstår.
 - Ny ARM-ISO: `zelqa-arm-23des-varde.iso` (før kritikk-rettelsene 6–8).
+- Fra forrige vurdering (runde seks) er dette rettet, med prøver: markøren som forsvant når
+  vinduet lå over dokken, taster til minimerte vinduer, fliser utenfor skjermen (nå to rader),
+  synlig tastaturfokus i Nett, og tekst i kanten av en side som ble utelatt.
+- Appene får nå Shift og Ctrl, og filene deres ligger på det ekte filsystemet (ikke prøvd i
+  gjesten ennå; ingen app spør etter filer før Filer og Editor).
 
