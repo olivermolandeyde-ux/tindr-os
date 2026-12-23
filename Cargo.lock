@@ -734,6 +734,7 @@ dependencies = [
  "zelqa-ui",
  "zelqa-update",
  "zelqa-varde",
+ "zelqa-window",
 ]
 
 [[package]]
@@ -799,6 +800,7 @@ dependencies = [
  "zelqa-png",
  "zelqa-search",
  "zelqa-ui",
+ "zelqa-window",
 ]
 
 [[package]]

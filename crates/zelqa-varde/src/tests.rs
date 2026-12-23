@@ -24,6 +24,9 @@ const LAGER: &[u8] = include_bytes!("../testdata/lager.zel");
 
 #[derive(Default)]
 struct Disk {
+    settings: Vec<(String, String)>,
+    /// Every change the app asked for, in order.
+    asked: Vec<(String, String)>,
     files: BTreeMap<String, Vec<u8>>,
     folders: Vec<String>,
     log: Vec<String>,
@@ -40,6 +43,20 @@ struct Disk {
 struct Machine(Rc<RefCell<Disk>>);
 
 impl System for Machine {
+    fn setting(&mut self, name: &str) -> String {
+        let disk = self.0.borrow();
+        let found = disk.settings.iter().find(|s| s.0 == name);
+        found.map(|s| s.1.clone()).unwrap_or_default()
+    }
+    fn set_setting(&mut self, name: &str, value: &str) -> bool {
+        let mut disk = self.0.borrow_mut();
+        disk.asked.push((name.into(), value.into()));
+        match disk.settings.iter_mut().find(|s| s.0 == name) {
+            Some(setting) => setting.1 = value.into(),
+            None => disk.settings.push((name.into(), value.into())),
+        }
+        true
+    }
     fn wall_ms(&self) -> i64 {
         1_766_450_000_000
     }
@@ -2565,4 +2582,174 @@ fn only_the_home_folders_apper_is_the_systems() {
     settle(&mut b);
     let folders = b.machine.0.borrow().folders.clone();
     assert!(folders.contains(&"/home/bilder/mine".into()), "{folders:?}");
+}
+
+const INNSTILLINGER: &[u8] = include_bytes!("../../../apps/innstillinger/innstillinger.zel");
+
+fn settings_app() -> Bench {
+    let machine = Machine::default();
+    for (name, value) in [
+        ("mørk", "1"),
+        ("animasjoner", "1"),
+        ("fliser", "0"),
+        ("varsler", "1"),
+        ("bakgrunn", "2"),
+        ("minne", "77"),
+        ("minne-totalt", "505"),
+        ("prosessorer", "1"),
+    ] {
+        let mut disk = machine.0.borrow_mut();
+        disk.settings.push((name.into(), value.into()));
+    }
+    let mut app = App::load(INNSTILLINGER, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(760, 520, 1);
+    app.start();
+    let mut b = Bench {
+        app,
+        machine,
+        h: 540,
+        k: 1,
+    };
+    b.wait(0);
+    assert_eq!(b.app.stopped(), None);
+    b
+}
+
+fn asked(b: &Bench) -> Vec<(String, String)> {
+    b.machine.0.borrow().asked.clone()
+}
+
+fn switches(b: &Bench) -> Vec<(i32, i32)> {
+    let all = b.nodes().iter().enumerate();
+    all.filter(|(_, n)| n.kind == Kind::Switch)
+        .map(|(i, _)| b.centre(i))
+        .collect()
+}
+
+#[test]
+fn the_switches_of_settings_show_and_change_the_real_values() {
+    let mut b = settings_app();
+    b.shows("Mørkt tema");
+    let places = switches(&b);
+    assert_eq!(places.len(), 3);
+    for place in places {
+        b.click_at(place);
+        settle(&mut b);
+    }
+    assert_eq!(
+        asked(&b),
+        [
+            ("mørk".into(), "0".into()),
+            ("animasjoner".into(), "0".into()),
+            ("fliser".into(), "1".into()),
+        ]
+    );
+    // What is changed elsewhere is shown when the app is told to look again.
+    let again = switches(&b)[0];
+    b.click_at(again);
+    settle(&mut b);
+    assert_eq!(asked(&b).last().unwrap().1, "1");
+    b.machine.0.borrow_mut().settings[0].1 = "0".into();
+    b.app.refresh();
+    let again = switches(&b)[0];
+    b.click_at(again);
+    settle(&mut b);
+    assert_eq!(asked(&b).last().unwrap(), &("mørk".into(), "1".into()));
+}
+
+#[test]
+fn a_wallpaper_is_chosen_by_its_picture_and_named() {
+    let mut b = settings_app();
+    // Tall enough for all four lines of pictures.
+    b.app.resize(760, 760, 1);
+    b.h = 780;
+    b.click("Bakgrunn");
+    settle(&mut b);
+    b.shows("Honning");
+    let pictures: Vec<usize> = (0..b.nodes().len())
+        .filter(|&i| b.nodes()[i].text.starts_with("bakgrunn:"))
+        .collect();
+    assert_eq!(pictures.len(), 12);
+    let nine = b.centre(pictures[9]);
+    b.click_at(nine);
+    settle(&mut b);
+    assert_eq!(asked(&b), [("bakgrunn".into(), "9".into())]);
+    b.shows("Bjørk");
+    // Three to a line, all of one shape, and none over another.
+    let rects: Vec<Rect> = pictures.iter().map(|&i| b.app.layout.rects[i]).collect();
+    assert_eq!(rects[0].y, rects[2].y);
+    assert!(rects[3].y >= rects[0].y + rects[0].h);
+    for r in &rects {
+        assert!(r.w > 80 && (r.h - r.w * 5 / 8).abs() <= 1, "{r:?}");
+    }
+}
+
+#[test]
+fn settings_pages_search_and_the_panels_of_the_desktop() {
+    let mut b = settings_app();
+    b.click("Maskinen");
+    settle(&mut b);
+    b.shows("77 MB av 505 MB");
+    b.click("Sikkerhet");
+    settle(&mut b);
+    b.click("Tilganger");
+    settle(&mut b);
+    b.click("Sikkerhetskopi");
+    settle(&mut b);
+    b.click("Historikk");
+    settle(&mut b);
+    b.click("Angre og gjør om");
+    settle(&mut b);
+    b.click("Lagre og hente økt");
+    settle(&mut b);
+    let values: Vec<String> = asked(&b).into_iter().map(|a| a.1).collect();
+    assert_eq!(values, ["2", "1", "3", "4"]);
+    // The search leaves only the pages that hold what is written.
+    let field = b.centre(b.last_field());
+    b.click_at(field);
+    b.write("minne");
+    settle(&mut b);
+    let pages = buttons(&b);
+    assert!(pages.contains(&"Maskinen".into()), "{pages:?}");
+    assert!(!pages.contains(&"Bakgrunn".into()), "{pages:?}");
+}
+
+#[test]
+fn settings_open_on_the_page_the_desktop_asks_for() {
+    let mut b = settings_app();
+    b.machine
+        .0
+        .borrow_mut()
+        .settings
+        .push(("side".into(), "2".into()));
+    b.app.refresh();
+    b.shows("Vis varsler");
+}
+
+/// Writes pictures of the settings pages when `ZELQA_SHOW` names a folder.
+#[test]
+fn pictures_of_settings() {
+    let Ok(folder) = std::env::var("ZELQA_SHOW") else {
+        return;
+    };
+    for (name, look) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        for page in ["Utseende", "Bakgrunn", "Maskinen"] {
+            let mut b = settings_app();
+            b.click(page);
+            settle(&mut b);
+            let (w, h) = (1520u32, 1040u32);
+            b.app.resize(w as i32, h as i32, 2);
+            let p = look.palette();
+            let mut px = vec![0u32; (w * h) as usize];
+            let mut c = Canvas::new(&mut px, w, h).expect("a canvas");
+            c.fill(p.surface);
+            b.app.draw(&mut c, p);
+            let mut out = format!("P6 {w} {h} 255\n").into_bytes();
+            for v in px {
+                out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+            }
+            std::fs::create_dir_all(&folder).expect("a folder");
+            std::fs::write(format!("{folder}/{page}-{name}.ppm"), out).expect("written");
+        }
+    }
 }

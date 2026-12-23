@@ -7,7 +7,9 @@
 use alloc::vec::Vec;
 use zelqa_gfx::{Canvas, Rect};
 
-use crate::{AppId, Desktop, Key, TITLE_H, inside};
+use crate::settings::{ROWS, Row};
+use crate::{AppId, Desktop, Key, TITLE_H, inside, look};
+use zelqa_window::setting;
 
 /// What an app is to be told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,6 +158,61 @@ impl Desktop {
             a.told = None;
             a.picture = None;
         }
+    }
+
+    /// The settings as the settings app knows them, by the keys of
+    /// [`zelqa_window::setting`]. What only the machine knows is 0 here.
+    pub fn app_settings(&self) -> [u32; setting::NAMES.len()] {
+        let mut out = [0; setting::NAMES.len()];
+        out[usize::from(setting::DARK)] = u32::from(self.switch_on(Row::DarkTheme));
+        out[usize::from(setting::MOTION)] = u32::from(self.switch_on(Row::Motion));
+        out[usize::from(setting::TILING)] = u32::from(self.switch_on(Row::Tiling));
+        out[usize::from(setting::NOTICES)] = u32::from(self.switch_on(Row::Notices));
+        out[usize::from(setting::WALLPAPER)] = self.wallpaper() as u32;
+        // The page for the row that search or a session last chose.
+        out[usize::from(setting::PAGE)] = match ROWS[self.settings_index] {
+            Row::DarkTheme | Row::Motion | Row::Tiling => 0,
+            Row::Wallpaper => 1,
+            Row::Notices => 2,
+            Row::Backup | Row::Access => 4,
+            Row::Session | Row::History => 5,
+        };
+        out
+    }
+
+    /// The settings app asked for a change. What is not a setting, or not a value of
+    /// one, does nothing. `true` when the picture of the desktop changed.
+    pub fn set_app_setting(&mut self, key: u8, value: u32) -> bool {
+        let row = match key {
+            setting::DARK => Row::DarkTheme,
+            setting::MOTION => Row::Motion,
+            setting::TILING => Row::Tiling,
+            setting::NOTICES => Row::Notices,
+            setting::WALLPAPER => {
+                let choice = value as usize;
+                if choice >= look::WALLPAPERS.len() {
+                    return false;
+                }
+                self.pick_wallpaper(choice);
+                return true;
+            }
+            setting::OPEN => {
+                match value {
+                    1 => self.toggle_backup(),
+                    2 => self.toggle_access(),
+                    3 => self.toggle_history(),
+                    4 => self.toggle_session(),
+                    _ => return false,
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        if value > 1 || self.switch_on(row) == (value == 1) {
+            return false;
+        }
+        self.change_setting_undoable(row);
+        true
     }
 
     /// What the apps are to be told since the last time.

@@ -54,6 +54,8 @@ pub const SCENES: &[&str] = &[
     "desktop-typed-space",
     "desktop-moved",
     "desktop-wallpaper",
+    "desktop-settings-app",
+    "desktop-settings-walls",
     "desktop-app",
     "desktop-app-clicked",
     "desktop-app-closed",
@@ -135,8 +137,9 @@ pub fn window_drag(desktop: &zelqa_desktop::Desktop) -> Option<((i32, i32), (i32
     Some(((x - 200, y), (x - 330, y + 90)))
 }
 
-/// The wallpaper `desktop-input` picks: one in the second line, unlike the default.
-pub(crate) const PICKED_WALLPAPER: usize = 9;
+/// The wallpaper `desktop-input` picks: one in the third line of the app, unlike the
+/// default.
+pub(crate) const PICKED_WALLPAPER: usize = 7;
 
 /// Moves the front window that way, and returns where it was let go.
 fn move_window(desktop: &mut zelqa_desktop::Desktop) -> Result<(i32, i32), String> {
@@ -173,11 +176,38 @@ struct StillMachine(std::rc::Rc<std::cell::RefCell<Disk>>);
 
 #[derive(Default)]
 struct Disk {
+    settings: [u32; zelqa_window::setting::NAMES.len()],
+    /// The changes the app has asked for and that are not done yet.
+    asked: Vec<(u8, u32)>,
     folders: Vec<String>,
     files: std::collections::BTreeMap<String, Vec<u8>>,
 }
 
+impl StillMachine {
+    /// Hears the desktop's settings, as the app would from the display.
+    fn tell(&self, desktop: &zelqa_desktop::Desktop) {
+        self.0.borrow_mut().settings = desktop.app_settings();
+    }
+
+    fn asked(&self) -> Vec<(u8, u32)> {
+        std::mem::take(&mut self.0.borrow_mut().asked)
+    }
+}
+
 impl zelqa_varde::System for StillMachine {
+    fn setting(&mut self, name: &str) -> String {
+        let disk = self.0.borrow();
+        let found =
+            zelqa_window::setting::key(name).and_then(|key| disk.settings.get(usize::from(key)));
+        found.map(|v| v.to_string()).unwrap_or_default()
+    }
+    fn set_setting(&mut self, name: &str, value: &str) -> bool {
+        let (Some(key), Ok(value)) = (zelqa_window::setting::key(name), value.parse()) else {
+            return false;
+        };
+        self.0.borrow_mut().asked.push((key, value));
+        true
+    }
     fn wall_ms(&self) -> i64 {
         0
     }
@@ -264,6 +294,63 @@ pub enum AppStep {
     Overview,
     /// The first one chosen by clicking its card.
     Chosen,
+}
+
+/// The desktop of `desktop-input` with the Settings app in its own process: just
+/// opened (`step` 0), with its page of wallpapers (1), and after one is picked (2).
+/// With it, where the pointer is then.
+pub fn settings_desktop(
+    w: i32,
+    h: i32,
+    step: u8,
+) -> Result<(zelqa_desktop::Desktop, (i32, i32)), String> {
+    use zelqa_desktop::{AppId, Desktop, Key};
+    let mut desktop = Desktop::new();
+    desktop.set_viewport(w, h);
+    desktop.host_app(AppId::Settings);
+    let (x, y) = desktop.dock_button_center(AppId::Editor);
+    desktop.handle_pointer(x, y);
+    type_words(&mut desktop);
+    desktop.handle(Key::Space);
+    let to = move_window(&mut desktop)?;
+    let left = (to.0, to.1 + 7);
+    let dock = desktop.dock_button_center(AppId::Settings);
+    let machine = StillMachine::default();
+    machine.tell(&desktop);
+    let package = include_bytes!("../../apps/innstillinger/innstillinger.zel");
+    let mut app = Calculator::start(
+        desktop,
+        dock,
+        AppId::Settings,
+        package,
+        (760, 520),
+        machine.clone(),
+    )?;
+    app.app.refresh();
+    app.picture()?;
+    if step == 0 {
+        return Ok((app.desktop, left));
+    }
+    let mut at = left;
+    let picture = format!("bakgrunn:{PICKED_WALLPAPER}");
+    for button in ["Bakgrunn", picture.as_str()]
+        .iter()
+        .take(usize::from(step))
+    {
+        at = app.button(button)?;
+        app.desktop.move_over_apps(at.0, at.1);
+        app.desktop.handle_pointer(at.0, at.1);
+        app.desktop.app_release(at);
+        app.hear()?;
+        // What the app asked for is done, and it is told what is so now.
+        for (key, value) in machine.asked() {
+            app.desktop.set_app_setting(key, value);
+        }
+        machine.tell(&app.desktop);
+        app.app.refresh();
+        app.picture()?;
+    }
+    Ok((app.desktop, at))
 }
 
 /// A Varde app as the display service and its process have it between them.
@@ -775,22 +862,15 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             }
             pointed_at(&mut c, &desktop, (x, y));
         }
-        // Where `desktop-input` goes next: Settings and a click on the picture of
-        // another wallpaper.
-        "desktop-wallpaper" => {
-            let mut desktop = zelqa_desktop::Desktop::new();
-            desktop.set_viewport(c.width(), c.height());
-            let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Editor);
-            desktop.handle_pointer(x, y);
-            type_words(&mut desktop);
-            desktop.handle(zelqa_desktop::Key::Space);
-            move_window(&mut desktop)?;
-            let (x, y) = desktop.dock_button_center(zelqa_desktop::AppId::Settings);
-            desktop.handle_pointer(x, y);
-            let (x, y) = desktop
-                .wallpaper_thumb_center(PICKED_WALLPAPER)
-                .ok_or("Settings did not open")?;
-            desktop.handle_pointer(x, y);
+        // Where `desktop-input` goes next: the Settings app, its page of wallpapers and
+        // a click on one of them.
+        "desktop-settings-app" | "desktop-settings-walls" | "desktop-wallpaper" => {
+            let step = match name {
+                "desktop-settings-app" => 0,
+                "desktop-settings-walls" => 1,
+                _ => 2,
+            };
+            let (desktop, (x, y)) = settings_desktop(c.width(), c.height(), step)?;
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, (x, y));
         }
@@ -1046,6 +1126,8 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-typed-space"
             | "desktop-moved"
             | "desktop-wallpaper"
+            | "desktop-settings-app"
+            | "desktop-settings-walls"
             | "desktop-app"
             | "desktop-app-clicked"
             | "desktop-app-closed"

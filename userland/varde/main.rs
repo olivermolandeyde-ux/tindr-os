@@ -8,6 +8,10 @@
 extern crate alloc;
 
 use alloc::boxed::Box;
+use alloc::format;
+use alloc::rc::Rc;
+use alloc::string::String;
+use core::cell::RefCell;
 use alloc::vec::Vec;
 use zelqa_design::Appearance;
 use zelqa_gfx::Canvas;
@@ -16,27 +20,61 @@ use zelqa_rt::{
     say, send, send_handle, share, uptime_ns, yield_now,
 };
 use zelqa_varde::{App, Entry, Input, Key, Mods, PointerKind, Status, System};
-use zelqa_window::{FromApp, Pointer, ToApp, key};
+use zelqa_window::{FromApp, Pointer, ToApp, key, setting};
 
 /// The apps this program carries, by number, and how wide and high each would like the
 /// inside of its window to be. A height of 0 means as high as its views are.
-const APPS: [(&[u8], i32, i32); 2] = [
+const APPS: [(&[u8], i32, i32); 3] = [
     (
         include_bytes!("../../apps/kalkulator/kalkulator.zel"),
         320,
         0,
     ),
     (include_bytes!("../../apps/filer/filer.zel"), 860, 560),
+    (
+        include_bytes!("../../apps/innstillinger/innstillinger.zel"),
+        760,
+        520,
+    ),
 ];
 /// Where the picture is mapped, clear of the program and its heap.
 const PICTURE_VA: u64 = 0x40_0000_0000 + 0x1800_0000;
 
 mod files;
 
+/// The desktop's settings as last heard, by their keys.
+type Settings = Rc<RefCell<[u32; setting::NAMES.len()]>>;
+
 /// What the machine does for the app.
-struct Machine;
+struct Machine {
+    display: u64,
+    settings: Settings,
+}
 
 impl System for Machine {
+    fn setting(&mut self, name: &str) -> String {
+        match setting::key(name) {
+            Some(key) => self
+                .settings
+                .borrow()
+                .get(usize::from(key))
+                .map(|v| format!("{v}"))
+                .unwrap_or_default(),
+            None => String::new(),
+        }
+    }
+    fn set_setting(&mut self, name: &str, value: &str) -> bool {
+        let (Some(key), Ok(value)) = (setting::key(name), value.parse()) else {
+            return false;
+        };
+        if failed(send(self.display, &FromApp::Set { key, value }.encode())) {
+            return false;
+        }
+        if let Some(known) = self.settings.borrow_mut().get_mut(usize::from(key)) {
+            *known = value;
+        }
+        true
+    }
     fn wall_ms(&self) -> i64 {
         clock().map_or(0, |s| (s * 1000) as i64)
     }
@@ -135,8 +173,16 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     }
     must(!failed(display), "nobody invited it");
 
+    let settings = Settings::default();
     let (package, width, wanted) = APPS.get(a0 as usize).copied().unwrap_or((&[], 320, 0));
-    let mut app = match App::load(package, "/home", Box::new(Machine)) {
+    let mut app = match App::load(
+        package,
+        "/home",
+        Box::new(Machine {
+            display,
+            settings: settings.clone(),
+        }),
+    ) {
         Ok(app) => app,
         Err(why) => {
             say(&why);
@@ -219,6 +265,12 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 dy: dy.into(),
             }),
             Some(ToApp::Shown) => showing = false,
+            Some(ToApp::Setting { key, value }) => {
+                if let Some(known) = settings.borrow_mut().get_mut(usize::from(key)) {
+                    *known = value;
+                }
+                app.refresh();
+            }
             // The alarm, or nothing that is known.
             None => app.tick(),
         }

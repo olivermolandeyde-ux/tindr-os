@@ -340,7 +340,9 @@ impl Desktop {
             .windows
             .iter()
             .any(|w| front.active == Some(w.id) && w.app == AppId::Settings);
+        // A Settings app in a process of its own fills its window itself.
         if settings_active
+            && !self.is_hosted(AppId::Settings)
             && matches!(page.kind, Kind::Setting(_))
             && let Some(r) = self.settings_content()
             && r.w >= 420 * k

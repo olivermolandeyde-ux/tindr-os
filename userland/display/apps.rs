@@ -8,14 +8,15 @@ use zelqa_desktop::hosted::{AppEvent, AppPointer};
 use zelqa_desktop::{AppId, Desktop, Key};
 use zelqa_rt::{
     app_stop, bell, close, gate_create, invite, mem_create, mem_map, mem_unmap,
-    pending, recv_handle, say, spawn_confined, try_send, try_send_handle, uptime_ns,
+    pending, recv_handle, say, spawn_confined, try_send, try_send_handle, uptime_ns, usage,
 };
-use zelqa_window::{FromApp, Pointer, ToApp, key};
+use zelqa_window::{FromApp, Pointer, ToApp, key, setting};
 
 /// The apps there are processes for: the number each has in `varde.elf`, and what it is
 /// started as, the program and the folder that is all it may touch (none here).
-pub const HOSTED: [(AppId, u64, &str); 2] = [
+pub const HOSTED: [(AppId, u64, &str); 3] = [
     (AppId::Calculator, 0, "varde.elf\0"),
+    (AppId::Settings, 2, "varde.elf\0"),
     (AppId::Files, 1, "varde.elf\0/home"),
 ];
 
@@ -41,6 +42,8 @@ struct Client {
     queue: VecDeque<(ToApp, u64)>,
     /// Since when it has not taken the next message.
     stuck: Option<u64>,
+    /// What it has been told of the settings.
+    settings: [Option<u32>; setting::NAMES.len()],
 }
 
 #[derive(Default)]
@@ -184,6 +187,7 @@ impl Apps {
             picture: None,
             queue: VecDeque::new(),
             stuck: None,
+            settings: [None; setting::NAMES.len()],
         };
         match self.clients.iter_mut().find(|c| c.is_none()) {
             Some(free) => *free = Some(client),
@@ -319,7 +323,41 @@ impl Apps {
                 }
             }
         }
+        self.tell_settings(desktop);
         self.clients.iter_mut().flatten().for_each(Client::flush);
+    }
+
+    /// Tells the settings app what has changed since it was last told.
+    fn tell_settings(&mut self, desktop: &Desktop) {
+        let Some((_, client)) = self.find(AppId::Settings) else {
+            return;
+        };
+        if client.to.is_none() {
+            return;
+        }
+        let mut values = desktop.app_settings();
+        if let Some(usage) = usage() {
+            let mb = |bytes: u64| (bytes >> 20) as u32;
+            values[usize::from(setting::MEMORY)] = mb(usage.memory);
+            values[usize::from(setting::MEMORY_TOTAL)] = mb(usage.memory_total);
+            values[usize::from(setting::PROCESSORS)] = usage.cpus as u32;
+        }
+        for (key, &value) in values.iter().enumerate() {
+            // Memory in use changes all the time: told only when it is looked at
+            // again, else the app would be drawn for every megabyte.
+            let known = client.settings[key];
+            let passing = key == usize::from(setting::MEMORY) && known.is_some();
+            if known != Some(value) && !passing {
+                client.settings[key] = Some(value);
+                client.tell(
+                    ToApp::Setting {
+                        key: key as u8,
+                        value,
+                    },
+                    0,
+                );
+            }
+        }
     }
 
     /// Hears what the apps have said. `true` when the picture of the desktop changed.
@@ -372,6 +410,14 @@ impl Apps {
                             changed |= desktop.set_app_picture(app, w, h, px);
                         }
                         client.tell(ToApp::Shown, 0);
+                    }
+                    // Only the settings app has a say about settings.
+                    Some(FromApp::Set { key, value }) if app == AppId::Settings => {
+                        changed |= desktop.set_app_setting(key, value);
+                        // It has it as it asked; if not, it is told what is so.
+                        if let Some(known) = client.settings.get_mut(usize::from(key)) {
+                            *known = Some(value);
+                        }
                     }
                     _ => {}
                 }

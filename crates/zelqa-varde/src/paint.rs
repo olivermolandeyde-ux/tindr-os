@@ -4,7 +4,8 @@
 use crate::canvas::Picture;
 use crate::edit::{Edit, row_of, rows};
 use crate::layout::{
-    BOX, Layout, SWITCH, cross, fitted, label_style, lines, style_of, width_of, write,
+    BOX, Layout, SWITCH, WALLPAPERS, cross, fitted, label_style, lines, picked, style_of, width_of,
+    write,
 };
 use crate::tree::{Kind, Look, Node, Tree, prop};
 use alloc::format;
@@ -200,6 +201,15 @@ impl Scene<'_> {
                 }
             }
             Kind::Button if n.text.is_empty() => {}
+            Kind::Button if picked(&n.text).is_some() => {
+                let round = 8 * k;
+                if n.look() == Look::Strong {
+                    let around = Rect::new(r.x - 3 * k, r.y - 3 * k, r.w + 6 * k, r.h + 6 * k);
+                    c.fill_round_rect(around, round + 3 * k, p.signal, 255);
+                }
+                thumbnail(c, picked(&n.text).unwrap_or(0), r, round);
+                self.light(c, r, round, hovered, pressed);
+            }
             Kind::Button => {
                 // A key as tall as those of a grid is round.
                 let key = r.h >= 48 * k;
@@ -606,6 +616,30 @@ fn picture(name: &str) -> Option<usize> {
     PICTURE_NAMES.iter().position(|&n| n == name)
 }
 
+/// Small pictures of the wallpapers, 112x70 RGB each, in the order of the desktop's list.
+const THUMBS: &[u8] = include_bytes!("../../../assets/wallpaper/zelqa-thumbs-112x70.rgb");
+const _: () = assert!(THUMBS.len() == WALLPAPERS * 112 * 70 * 3);
+
+/// Draws wallpaper `number` small, with round corners.
+fn thumbnail(c: &mut Canvas<'_>, number: usize, r: Rect, radius: i32) {
+    for y in 0..r.h {
+        for x in 0..r.w {
+            let cover = round_cover(r.w, r.h, radius, x, y);
+            if cover == 0 {
+                continue;
+            }
+            let (sx, sy) = (
+                x as usize * 112 / r.w as usize,
+                y as usize * 70 / r.h as usize,
+            );
+            let at = ((number * 70 + sy) * 112 + sx) * 3;
+            if let Some(&[red, green, blue]) = THUMBS.get(at..at + 3) {
+                c.blend(r.x + x, r.y + y, Color::rgb(red, green, blue), cover);
+            }
+        }
+    }
+}
+
 /// Draws the sign called `name` in `r`, in lines on a grid of sixteen. A name that is
 /// not known is a file.
 fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
@@ -652,6 +686,11 @@ fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
             &[(9, 2), (14, 2), (14, 7), (9, 7), (9, 2)],
             &[(2, 9), (7, 9), (7, 14), (2, 14), (2, 9)],
             &[(9, 9), (14, 9), (14, 14), (9, 14), (9, 9)],
+        ],
+        "bjelle" => &[
+            &[(3, 12), (13, 12)],
+            &[(4, 12), (4, 7), (6, 4), (8, 3), (10, 4), (12, 7), (12, 12)],
+            &[(7, 14), (9, 14)],
         ],
         "varsel" => &[
             &[(8, 2), (15, 14), (1, 14), (8, 2)],

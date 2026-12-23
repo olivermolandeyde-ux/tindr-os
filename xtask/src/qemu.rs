@@ -170,8 +170,8 @@ fn key_event(key: &str, down: bool) -> String {
 
 /// `desktop-input`: once the empty desktop is up, moves the mouse to the
 /// editor's dock button, clicks it and types a few words. Then opens Settings from
-/// the search field and clicks the picture of another wallpaper; the caller checks that
-/// it is on the screen.
+/// the search field and picks another wallpaper there; the caller checks that it is on
+/// the screen.
 /// With `tablet` the pointer is placed by absolute position, as a USB tablet reports it.
 fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Result<(), String> {
     let empty = Golden {
@@ -323,12 +323,22 @@ fn drive_desktop(sock: &Path, png: &Path, golden: &Golden, tablet: bool) -> Resu
         tap(&mut q, key)?;
         desktop.handle(event);
     }
-    let picture = desktop
-        .wallpaper_thumb_center(crate::scenes::PICKED_WALLPAPER)
-        .ok_or("Settings shows no pictures")?;
-    go(&mut q, picture)?;
-    button(&mut q, true)?;
-    button(&mut q, false)
+    drop(q);
+    // The Settings app starts in a process of its own; then its page of wallpapers,
+    // and one of them.
+    see("desktop-settings-app", "after the settings app was opened")?;
+    for (step, name) in [(1, Some("desktop-settings-walls")), (2, None)] {
+        let (_, at) = crate::scenes::settings_desktop(width, height, step)?;
+        let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+        go(&mut q, at)?;
+        button(&mut q, true)?;
+        button(&mut q, false)?;
+        drop(q);
+        if let Some(name) = name {
+            see(name, "after the page of wallpapers was chosen")?;
+        }
+    }
+    Ok(())
 }
 
 /// `app-window`: opens the calculator from the dock, which starts its process, types a

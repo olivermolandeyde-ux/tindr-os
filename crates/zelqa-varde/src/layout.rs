@@ -22,6 +22,18 @@ const SCROLL_MIN: i32 = 80;
 pub(crate) const LINE_H: i32 = 28;
 /// The tallest a key of a grid is.
 pub(crate) const KEY_H: i32 = 72;
+/// The size of a wallpaper to choose, when nothing else says.
+const THUMB: (i32, i32) = (112, 70);
+
+/// The wallpaper a button stands for: its text is `bakgrunn:` and the number.
+pub(crate) fn picked(text: &str) -> Option<usize> {
+    let number = text.strip_prefix("bakgrunn:")?.parse().ok()?;
+    (number < WALLPAPERS).then_some(number)
+}
+
+/// How many pictures the sheet of wallpapers holds.
+pub(crate) const WALLPAPERS: usize = 12;
+
 /// The side of an icon.
 pub(crate) const ICON: i32 = 20;
 
@@ -231,6 +243,7 @@ impl<'a> Arrange<'a> {
             }
             // A button without a name is only there for its key.
             Kind::Button if n.text.is_empty() => (0, 0),
+            Kind::Button if picked(&n.text).is_some() => (THUMB.0 * k, THUMB.1 * k),
             Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),
             Kind::Icon => (ICON * k, ICON * k),
             Kind::Field => (FIELD_W * k, CONTROL_H * k),
@@ -407,6 +420,8 @@ impl<'a> Arrange<'a> {
             .map(|row| {
                 // A key in a grid is as high as it is wide, up to a thumb's width.
                 let heights = row.iter().map(|&c| match self.node(c).kind {
+                    // A wallpaper keeps its shape.
+                    Kind::Button if picked(&self.node(c).text).is_some() => w * 5 / 8,
                     Kind::Button => w.min(KEY_H * self.k),
                     _ => self.measure(c, w).1,
                 });

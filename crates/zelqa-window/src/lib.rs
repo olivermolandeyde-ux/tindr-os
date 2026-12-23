@@ -20,6 +20,8 @@ pub enum FromApp {
     Hello { width: u16, height: u16 },
     /// A picture is finished.
     Frame,
+    /// The settings app asks for a setting to be changed. Only it is listened to.
+    Set { key: u8, value: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,44 @@ pub enum ToApp {
     /// The wheel, or two fingers, at a point of the window: how far down, in screen
     /// pixels.
     Wheel { x: i16, y: i16, dy: i16 },
+    /// What one of the desktop's settings is now, told to the settings app.
+    Setting { key: u8, value: u32 },
+}
+
+/// The settings the desktop and its settings app say to each other, each a number.
+pub mod setting {
+    /// What the app calls them, in the order of their keys.
+    pub const NAMES: [&str; 9] = [
+        "mørk",
+        "animasjoner",
+        "fliser",
+        "varsler",
+        "bakgrunn",
+        "minne",
+        "minne-totalt",
+        "prosessorer",
+        "side",
+    ];
+    pub const DARK: u8 = 0;
+    pub const MOTION: u8 = 1;
+    pub const TILING: u8 = 2;
+    pub const NOTICES: u8 = 3;
+    pub const WALLPAPER: u8 = 4;
+    pub const MEMORY: u8 = 5;
+    pub const MEMORY_TOTAL: u8 = 6;
+    pub const PROCESSORS: u8 = 7;
+    pub const PAGE: u8 = 8;
+    /// Asked for only: one of the desktop's own panels, 1 backup, 2 access, 3 history,
+    /// 4 session.
+    pub const OPEN: u8 = 9;
+    pub const OPEN_NAME: &str = "åpne";
+
+    pub fn key(name: &str) -> Option<u8> {
+        if name == OPEN_NAME {
+            return Some(OPEN);
+        }
+        NAMES.iter().position(|&n| n == name).map(|i| i as u8)
+    }
 }
 
 /// Codes for keys that write nothing. Above the last character there is.
@@ -73,6 +113,8 @@ pub mod key {
 
 const TAG_HELLO: u8 = 1;
 const TAG_FRAME: u8 = 3;
+const TAG_SET: u8 = 4;
+const TAG_SETTING: u8 = 22;
 const TAG_SIZE: u8 = 16;
 const TAG_POINTER: u8 = 17;
 const TAG_KEY: u8 = 18;
@@ -115,6 +157,7 @@ impl FromApp {
                 bytes(&[&[TAG_HELLO], &width.to_le_bytes(), &height.to_le_bytes()])
             }
             Self::Frame => bytes(&[&[TAG_FRAME]]),
+            Self::Set { key, value } => bytes(&[&[TAG_SET, key], &value.to_le_bytes()]),
         }
     }
 
@@ -129,6 +172,10 @@ impl FromApp {
         match (*m.first()?, m.len()) {
             (TAG_HELLO, 5) => pair().map(|(width, height)| Self::Hello { width, height }),
             (TAG_FRAME, 1) => Some(Self::Frame),
+            (TAG_SET, 6) => Some(Self::Set {
+                key: m[1],
+                value: u32::from_le_bytes(m.get(2..6)?.try_into().ok()?),
+            }),
             _ => None,
         }
     }
@@ -155,6 +202,7 @@ impl ToApp {
             ]),
             Self::Caret { on } => bytes(&[&[TAG_CARET, u8::from(on)]]),
             Self::Shown => bytes(&[&[TAG_SHOWN]]),
+            Self::Setting { key, value } => bytes(&[&[TAG_SETTING, key], &value.to_le_bytes()]),
             Self::Wheel { x, y, dy } => bytes(&[
                 &[TAG_WHEEL],
                 &x.to_le_bytes(),
@@ -191,6 +239,10 @@ impl ToApp {
             }),
             (TAG_CARET, 2) => Some(Self::Caret { on: m[1] != 0 }),
             (TAG_SHOWN, 1) => Some(Self::Shown),
+            (TAG_SETTING, 6) => Some(Self::Setting {
+                key: m[1],
+                value: u32::from_le_bytes(m.get(2..6)?.try_into().ok()?),
+            }),
             (TAG_WHEEL, 7) => Some(Self::Wheel {
                 x: i16::from_le_bytes(two(m, 1)?),
                 y: i16::from_le_bytes(two(m, 3)?),
@@ -213,10 +265,21 @@ mod tests {
                 height: 411,
             },
             FromApp::Frame,
+            FromApp::Set {
+                key: setting::OPEN,
+                value: 4,
+            },
         ] {
             assert_eq!(FromApp::decode(&m.encode()), Some(m));
         }
+        assert_eq!(setting::key("åpne"), Some(setting::OPEN));
+        assert_eq!(setting::key("bakgrunn"), Some(setting::WALLPAPER));
+        assert_eq!(setting::key("ukjent"), None);
         for m in [
+            ToApp::Setting {
+                key: setting::MEMORY,
+                value: 70_000,
+            },
             ToApp::Size {
                 w: 600,
                 h: 880,

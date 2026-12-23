@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: Apache-2.0
+// ZELQA's settings. The values are the desktop's own: this app asks for them and asks
+// for them to be changed, and draws again when the host says they have been.
+
+import tindr.system
+
+fn sider() -> [String] {
+    return ["Utseende", "Bakgrunn", "Varsler", "Maskinen", "Sikkerhet", "Historikk"]
+}
+
+fn tegnFor(side: String) -> String {
+    if side == "Utseende" { return "innstillinger" }
+    if side == "Bakgrunn" { return "bilde" }
+    if side == "Varsler" { return "bjelle" }
+    if side == "Maskinen" { return "terminal" }
+    if side == "Sikkerhet" { return "apper" }
+    return "klokke"
+}
+
+/// In the order of the desktop's own list.
+fn bakgrunner() -> [String] {
+    return ["Gull", "Titan", "Honning", "Fjell", "Krom", "Natt", "Dag", "Reinsdyr", "Rorbuer", "Bjørk", "Isbre", "Midnattsol"]
+}
+
+/// Whether a page, or something on it, is what is searched for.
+fn passer(side: String, søk: String) -> Bool {
+    if søk.erTom { return true }
+    var ord = side
+    if side == "Utseende" { ord = side + " mørkt tema animasjoner side om side vinduer" }
+    if side == "Bakgrunn" { ord = side + " bilde skrivebord" }
+    if side == "Maskinen" { ord = side + " minne prosessor" }
+    if side == "Sikkerhet" { ord = side + " sikkerhetskopi tilganger" }
+    if side == "Historikk" { ord = side + " angre økt" }
+    return ord.små().inneholder(søk.små())
+}
+
+app ZelqaInnstillinger {
+    uses innstillinger: Innstillinger
+
+    /// The page the user went to here; the desktop says which to start on.
+    @tilstand var side = ""
+    @tilstand var søk = ""
+
+    fn valgt() -> String {
+        if !side.erTom { return side }
+        let ønsket = tall("side")
+        if ønsket < sider().antall { return sider()[ønsket] }
+        return "Utseende"
+    }
+
+    fn tall(navn: String) -> Int {
+        if let verdi = Int.fra(innstillinger.hent(navn)) {
+            if verdi >= 0 { return verdi }
+        }
+        return 0
+    }
+
+    fn på(navn: String) -> Bool {
+        return innstillinger.hent(navn) == "1"
+    }
+
+    fn snu(navn: String) {
+        if på(navn) {
+            let _ = innstillinger.sett(navn, til: "0")
+        } else {
+            let _ = innstillinger.sett(navn, til: "1")
+        }
+    }
+
+    fn velg(nummer: String) {
+        let _ = innstillinger.sett("bakgrunn", til: nummer)
+    }
+
+    /// Asks the desktop for one of its own panels, by number.
+    fn åpne(hva: String) {
+        let _ = innstillinger.sett("åpne", til: hva)
+    }
+
+    vis {
+        Rekke(avstand: .m, justering: .strekk) {
+            Kolonne(avstand: .s, justering: .strekk) {
+                Tekstfelt(søk, hint: "Søk") { ny in søk = ny }
+                for navn in sider() {
+                    if passer(navn, søk) {
+                        Rekke(avstand: .s, fordeling: .mellomrom) {
+                            Ikon(tegnFor(navn))
+                            if navn == valgt() {
+                                Knapp(navn) { side = navn }.stil(.uthevet)
+                            } else {
+                                Knapp(navn) { side = navn }.stil(.dempet)
+                            }
+                        }
+                    }
+                }
+            }.maksBredde(170)
+            Rull {
+                Kolonne(avstand: .m, justering: .strekk) {
+                    Tekst(valgt()).stil(.uthevet)
+                    if valgt() == "Utseende" {
+                        Rekke(fordeling: .mellomrom) {
+                            Tekst("Mørkt tema")
+                            Bryter(på("mørk")) { snu("mørk") }
+                        }
+                        Rekke(fordeling: .mellomrom) {
+                            Tekst("Animasjoner")
+                            Bryter(på("animasjoner")) { snu("animasjoner") }
+                        }
+                        Rekke(fordeling: .mellomrom) {
+                            Tekst("Vinduer side om side")
+                            Bryter(på("fliser")) { snu("fliser") }
+                        }
+                    }
+                    if valgt() == "Bakgrunn" {
+                        if tall("bakgrunn") < bakgrunner().antall {
+                            Tekst(bakgrunner()[tall("bakgrunn")]).stil(.dempet)
+                        }
+                        Rutenett(kolonner: 3, avstand: .s) {
+                            for nummer in 0..<bakgrunner().antall {
+                                if nummer == tall("bakgrunn") {
+                                    Knapp("bakgrunn:\(nummer)") { velg("\(nummer)") }.stil(.uthevet).etikett(bakgrunner()[nummer])
+                                } else {
+                                    Knapp("bakgrunn:\(nummer)") { velg("\(nummer)") }.etikett(bakgrunner()[nummer])
+                                }
+                            }
+                        }
+                    }
+                    if valgt() == "Varsler" {
+                        Rekke(fordeling: .mellomrom) {
+                            Tekst("Vis varsler")
+                            Bryter(på("varsler")) { snu("varsler") }
+                        }
+                    }
+                    if valgt() == "Maskinen" {
+                        Rekke(fordeling: .mellomrom) {
+                            Tekst("Minne i bruk")
+                            Tekst("\(tall("minne")) MB av \(tall("minne-totalt")) MB").stil(.dempet)
+                        }
+                        Rekke(fordeling: .mellomrom) {
+                            Tekst("Prosessorer")
+                            Tekst("\(tall("prosessorer"))").stil(.dempet)
+                        }
+                    }
+                    if valgt() == "Sikkerhet" {
+                        Knapp("Sikkerhetskopi") { åpne("1") }
+                        Knapp("Tilganger") { åpne("2") }
+                    }
+                    if valgt() == "Historikk" {
+                        Knapp("Angre og gjør om") { åpne("3") }
+                        Knapp("Lagre og hente økt") { åpne("4") }
+                    }
+                }.utfylling(.m)
+            }
+        }.utfylling(.s)
+    }
+}

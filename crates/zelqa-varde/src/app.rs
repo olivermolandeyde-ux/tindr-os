@@ -233,6 +233,12 @@ impl App {
         }
     }
 
+    /// Something the app shows was changed by others: it describes its picture again.
+    pub fn refresh(&mut self) {
+        self.call("render", &[]);
+        self.settle();
+    }
+
     /// Hands the app the answers that are due.
     pub fn tick(&mut self) {
         for _ in 0..MAX_ANSWERS {
@@ -311,6 +317,10 @@ impl App {
     fn settle(&mut self) {
         // A canvas that is told its size draws again; one that never settles is let be.
         for _ in 0..4 {
+            // The values are the system's, so the app is asked to look at them again.
+            if core::mem::take(&mut self.host.resettled) {
+                self.call("render", &[]);
+            }
             if !self.host.changed {
                 return;
             }

@@ -45,6 +45,14 @@ pub trait System {
     fn list(&mut self, path: &str) -> Result<Vec<Entry>, Status>;
     fn make_folder(&mut self, path: &str) -> Result<(), Status>;
     fn rename(&mut self, from: &str, to: &str) -> Result<(), Status>;
+    /// The text of a setting of the system; empty when there is none by that name.
+    fn setting(&mut self, _name: &str) -> String {
+        String::new()
+    }
+    /// Asks for a setting to be changed. False when it may not be.
+    fn set_setting(&mut self, _name: &str, _value: &str) -> bool {
+        false
+    }
 }
 
 /// A right an app can ask for with `uses`.
@@ -56,6 +64,8 @@ pub enum Grant {
     /// The user's whole home folder, which is what `Host::new` is given as the folder
     /// above the app's own.
     Home,
+    /// Reading the system's settings and asking for them to be changed.
+    Settings,
 }
 
 impl Grant {
@@ -64,6 +74,7 @@ impl Grant {
             "Clock" => Grant::Clock,
             "Files" => Grant::Files,
             "Home" => Grant::Home,
+            "Settings" | "Innstillinger" => Grant::Settings,
             _ => return None,
         })
     }
@@ -74,6 +85,7 @@ enum Handle {
     Log,
     Ui,
     Clock,
+    Settings,
     /// The app's own storage area, below this path.
     Files(String),
     Dir(String),
@@ -113,6 +125,8 @@ pub(crate) struct HostState {
     pub tree: Tree,
     /// A new picture has come since somebody last looked.
     pub changed: bool,
+    /// The app changed a setting, so what it shows of them may no longer be true.
+    pub resettled: bool,
 }
 
 impl core::fmt::Debug for HostState {
@@ -173,10 +187,12 @@ impl HostState {
             emptied: Vec::new(),
             tree: Tree::default(),
             changed: false,
+            resettled: false,
         };
         for right in uses {
             let handle = match right {
                 Grant::Clock => Handle::Clock,
+                Grant::Settings => Handle::Settings,
                 Grant::Files => Handle::Files(home.into()),
                 Grant::Home => {
                     let above = home.rsplit_once('/').map_or(home, |h| h.0);
@@ -547,6 +563,29 @@ impl Host for HostState {
                 "dir_subdir" | "dir_open" | "dir_create" | "dir_remove" | "dir_make",
                 Handle::Dir(base),
             ) => self.folder(name, &base, args, memory),
+            ("setting_get", Handle::Settings) => {
+                let value = self.system.setting(&text(memory, args, 1)?);
+                let (at, room) = (int(args, 3)? as u32 as usize, int(args, 4)?);
+                // Written only when there is room for all of it.
+                if usize::try_from(room).is_ok_and(|room| room >= value.len()) {
+                    memory
+                        .write(at, value.as_bytes())
+                        .map_err(|_| wrong("setting_get: the buffer is not in memory"))?;
+                }
+                Ok(vec![Value::i32(value.len() as i32)])
+            }
+            ("setting_set", Handle::Settings) => {
+                let (name, value) = (text(memory, args, 1)?, text(memory, args, 3)?);
+                let status = if name.is_empty() || value.len() > 4096 {
+                    Status::BadArgument as i32
+                } else if self.system.set_setting(&name, &value) {
+                    self.resettled = true;
+                    0
+                } else {
+                    Status::Denied as i32
+                };
+                Ok(vec![Value::i32(status)])
+            }
             ("home_dir", Handle::Home(base)) => Ok(vec![Value::i32(self.give(Handle::Dir(base)))]),
             ("dir_list", Handle::Dir(base)) => self.list(&base, args, memory),
             ("dir_rename", Handle::Dir(base)) => self.rename(&base, args, memory),

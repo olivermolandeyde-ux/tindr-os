@@ -2116,7 +2116,7 @@ impl Desktop {
     }
 
     /// The same from a click, which Undo can take back.
-    fn change_setting_undoable(&mut self, row: Row) {
+    pub(crate) fn change_setting_undoable(&mut self, row: Row) {
         let before = self.undo_snapshot();
         self.change_setting(row);
         if self.undo_snapshot() != before {
