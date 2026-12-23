@@ -80,3 +80,6 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
   segmentvelgere og gruppert sidefelt. Ikke vurdert av fersk underagent ennå.
 - Vurdering av papirkurv, skjerm, tall og hover (b04ba5d): 4, 4, 4 og 6, utseende 5.
   Funnene under 5 rettes nå.
+- Vinduer fader inn (150 ms) når de åpnes, og bryteren «Animasjoner» slår det av. Et valg
+  hovedchatten og jeg tok, så Oliver kan si nei. Selve faden i skjermtjenesten er ikke
+  bevist av en QEMU-prøve, bare blandingen og vilkårene i enhetsprøven.

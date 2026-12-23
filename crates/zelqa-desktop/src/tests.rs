@@ -4103,6 +4103,38 @@ fn a_doubled_desktop_has_a_doubled_pointer() {
 }
 
 #[test]
+fn a_new_window_fades_in_unless_animations_are_off() {
+    use crate::fade::{FADE_NS, Fade};
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    let seen = d.newest_window();
+    assert_eq!(d.window_to_fade(seen), None, "nothing has been opened");
+    d.open_app(AppId::Editor);
+    let r = d.window_to_fade(seen).expect("the new window");
+    assert!(r.w > 300 && r.h > 200);
+    // Once seen it is not faded again.
+    assert_eq!(d.window_to_fade(d.newest_window()), None);
+    assert!(d.set_app_setting(zelqa_window::setting::MOTION, 0));
+    assert_eq!(d.window_to_fade(seen), None);
+
+    let area = zelqa_gfx::Rect::new(1, 1, 2, 2);
+    let scene = vec![0x0000_0000u32; 16];
+    let fade = Fade::new(&scene, 4, area, 1000);
+    let scene = vec![0x00ff_ffffu32; 16];
+    let at = |t: u64| {
+        let mut back = vec![0x0012_3456u32; 16];
+        let done = fade.draw(&mut back, &scene, 4, 1000 + t);
+        assert_eq!(back[0], 0x0012_3456, "nothing outside it is touched");
+        (back[5], done)
+    };
+    assert_eq!(at(0), (0x0000_0000, false));
+    let (half, done) = at(FADE_NS / 2);
+    assert!((half & 0xff) > 100 && (half & 0xff) < 155 && !done);
+    assert_eq!(at(FADE_NS), (0x00ff_ffff, true));
+    assert_eq!(at(10 * FADE_NS), (0x00ff_ffff, true));
+}
+
+#[test]
 fn only_the_settings_app_changes_settings() {
     use zelqa_window::setting as s;
     let mut d = Desktop::new();

@@ -37,6 +37,7 @@ use settings::{ROWS, Row, settings_row_rect};
 pub mod caret;
 pub mod clock;
 pub mod control;
+pub mod fade;
 mod finder;
 pub mod hosted;
 pub mod layers;

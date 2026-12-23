@@ -16,6 +16,7 @@ use alloc::format;
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_desktop::caret::{BLINK_MS, Caret};
+use zelqa_desktop::fade::{FRAME_NS, Fade};
 use zelqa_desktop::clock::norwegian_time;
 use zelqa_desktop::layers::{Layers, Light};
 use zelqa_desktop::look::wallpaper_pixels;
@@ -30,6 +31,8 @@ use zelqa_rt::{
 const FB_VA: u64 = 0x40_0000_0000 + 0x600_0000;
 /// The largest screen the back buffer and the mapping window allow.
 const MAX_PIXELS: usize = 4096 * 2304;
+/// The largest window that is faded in.
+const MAX_FADED: usize = 2048 * 1280;
 /// Largest screen for which a picture from the way to the scene is kept.
 const MAX_KEPT: usize = 2880 * 1864;
 
@@ -114,6 +117,10 @@ struct Screen {
     lit: Option<Light>,
     /// How the pointer looks, as the settings say.
     arrow: u32,
+    /// The window that is coming in.
+    fade: Option<Fade>,
+    /// The newest window that has been drawn.
+    seen: u32,
 }
 
 impl Screen {
@@ -124,6 +131,14 @@ impl Screen {
             self.wallpaper = Vec::new();
             self.wallpaper = wallpaper_pixels(self.wallpaper_choice, self.width, self.height);
         }
+        // Kept from the scene before the new window is drawn into it.
+        // A very large window is shown at once: the heap has no room for a copy of it.
+        let fits = |r: &Rect| r.w as usize * r.h as usize <= MAX_FADED;
+        if let Some(rect) = desktop.window_to_fade(self.seen).filter(fits) {
+            let now = uptime_ns();
+            self.fade = Some(Fade::new(&self.scene, self.width as usize, rect, now));
+        }
+        self.seen = desktop.newest_window();
         let Some(mut canvas) = Canvas::new(&mut self.scene, self.width, self.height) else {
             return;
         };
@@ -172,6 +187,13 @@ impl Screen {
         for r in old.into_iter().chain(self.caret.map(|c| c.rect)).chain(lit) {
             self.uncover(r);
             dirty.push(r);
+        }
+        if let Some(fade) = &self.fade {
+            let done = fade.draw(&mut self.back, &self.scene, self.width as usize, uptime_ns());
+            dirty.push(fade.rect);
+            if done {
+                self.fade = None;
+            }
         }
         let Some(mut canvas) = Canvas::new(&mut self.back, self.width, self.height) else {
             return;
@@ -312,7 +334,7 @@ fn point(desktop: &mut Desktop, pointer: &Pointer, pressed: bool) -> bool {
 
 /// Wakes this Task when the minute on the wall clock changes, or before that when the caret
 /// is to blink. Without either, the machine is left to sleep.
-fn set_alarm(gate: u64, desktop: &Desktop, apps_wait: bool) {
+fn set_alarm(gate: u64, desktop: &Desktop, apps_wait: bool, fading: bool) {
     let minute = clock().map(|now| (60 - now % 60) * 1_000_000_000);
     let blink = desktop.caret().map(|_| BLINK_MS * 1_000_000);
     // What an app has not taken yet is offered again soon.
@@ -321,7 +343,8 @@ fn set_alarm(gate: u64, desktop: &Desktop, apps_wait: bool) {
     // while System shows how busy it is.
     let looks = !desktop.notifications.is_empty() || desktop.wants_stats();
     let notice = looks.then_some(1_000_000_000);
-    let soon = blink.into_iter().chain(again);
+    let frame = fading.then_some(FRAME_NS);
+    let soon = blink.into_iter().chain(again).chain(frame);
     if let Some(delay) = minute.into_iter().chain(soon).chain(notice).min() {
         if alarm(gate, delay) != 0 {
             say("display: the clock will not move: no alarm\n");
@@ -362,6 +385,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         caret: None,
         lit: None,
         arrow: 0,
+        fade: None,
+        seen: 0,
     };
 
     let mut desktop = Desktop::new();
@@ -369,6 +394,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     if let Some(now) = clock() {
         desktop.set_wall_seconds(norwegian_time(now));
     }
+    screen.seen = desktop.newest_window();
     screen.render(&desktop);
     // No pointer until a pointing device says something.
     screen.show(None, None, desktop.caret(), true);
@@ -413,7 +439,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     for (app, _, _) in apps::HOSTED {
         desktop.host_app(app);
     }
-    set_alarm(input, &desktop, false);
+    set_alarm(input, &desktop, false, false);
     loop {
         let n = recv(input, &mut event);
         // One byte: an alarm (0), or the bell of an app (1).
@@ -492,8 +518,9 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
         let light = shown_pointer.and_then(|(x, y)| desktop.hover(x, y));
         screen.show(shown_pointer, light, desktop.caret().filter(|_| lit), changed);
-        if changed || rang || hosted.waiting() {
-            set_alarm(input, &desktop, hosted.waiting());
+        let fading = screen.fade.is_some();
+        if changed || rang || hosted.waiting() || fading {
+            set_alarm(input, &desktop, hosted.waiting(), fading);
         }
         changed = false;
         rang = false;
