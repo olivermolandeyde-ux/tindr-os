@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-store"
+description = "Keeps one picture of the user's files on a data disk of ZELQA's own, never losing both copies (no_std)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zelqa-fs = { path = "../zelqa-fs" }
+# Reviewed cryptography crate, recorded in docs/third-party.md.
+sha2 = { version = "0.10", default-features = false, features = ["force-soft"] }
+
+[lints]
+workspace = true

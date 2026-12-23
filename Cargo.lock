@@ -971,6 +971,14 @@ name = "zelqa-search"
 version = "0.0.1"
 
 [[package]]
+name = "zelqa-store"
+version = "0.0.1"
+dependencies = [
+ "sha2",
+ "zelqa-fs",
+]
+
+[[package]]
 name = "zelqa-uefi-app"
 version = "0.0.1"
 dependencies = [
