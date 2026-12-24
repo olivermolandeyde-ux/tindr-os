@@ -159,8 +159,11 @@ app Bilder {
                 melding = ""
             }
         } catch {
-            fil = nil
-            melding = "Kan ikke åpne \(funn.navn)"
+            // Only of the picture that is still the chosen one.
+            if nå == valgt {
+                fil = nil
+                melding = "Kan ikke åpne \(funn.navn)"
+            }
         }
     }
 

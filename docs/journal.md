@@ -2453,3 +2453,8 @@ bilde ikke kan vises, ett bilde utpakket om gangen og lavere pikselgrense (minne
 små bilder blåses ikke opp, lista følger valget, fullt navn og «3 av 200», ruter bak
 gjennomsiktighet, de innebygde eksempelbildene er ute av søket. Gjenstår: progressiv JPEG, åpne
 et bilde fra Filer, og en QEMU-prøve som viser et bilde i ZELQA (trenger en prøvedisk med filer).
+
+Bilder etter fem ferske vurderinger (8b09e46): utseende 5, oppførsel 5, tester 5 – kravet nådd.
+Gjenstår (ikke feil som stopper): smalt vindu gjør navnene like, «Tidligere»/«Flere» viser ikke
+hvilken side man er på, et stort bilde tegnes på nytt hver gang (14,7 ms for 2560x1440 på
+verten, nær grensen i løfte 4), og det finnes ingen QEMU-prøve med et bilde på skjermen.
