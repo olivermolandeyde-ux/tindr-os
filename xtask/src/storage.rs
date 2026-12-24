@@ -35,6 +35,55 @@ pub fn new_disk(path: &Path) -> Result<(), String> {
     std::fs::write(path, image.0).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
+/// The pictures the picture viewer's test has in `/home/Bilder`.
+pub const PICTURES: [(&str, &[u8]); 5] = [
+    (
+        "fjell-1.png",
+        include_bytes!("../testdata/bilder/fjell-1.png"),
+    ),
+    (
+        "fjell-2.png",
+        include_bytes!("../testdata/bilder/fjell-2.png"),
+    ),
+    (
+        "fjell-3.png",
+        include_bytes!("../testdata/bilder/fjell-3.png"),
+    ),
+    (
+        "fjell-4.png",
+        include_bytes!("../testdata/bilder/fjell-4.png"),
+    ),
+    (
+        "fjell-5.png",
+        include_bytes!("../testdata/bilder/fjell-5.png"),
+    ),
+];
+
+/// A disk that has [`PICTURES`] saved on it, as if the user had put them there.
+pub fn disk_with_pictures(path: &Path) -> Result<(), String> {
+    let mut picture = archive::empty();
+    let folder = archive::Entry {
+        path: "Bilder",
+        data: None,
+    };
+    let mut kept = archive::push(&mut picture, &folder);
+    for (name, data) in PICTURES {
+        let path = format!("Bilder/{name}");
+        let entry = archive::Entry {
+            path: &path,
+            data: Some(data),
+        };
+        kept &= archive::push(&mut picture, &entry);
+    }
+    let mut image = Image(vec![0; DISK_BYTES]);
+    let saved = Store::mark(&mut image).and_then(|mut store| store.save(&picture));
+    saved.map_err(|e| format!("fill the data disk: {e:?}"))?;
+    if !kept {
+        return Err("a picture could not be put on the data disk".into());
+    }
+    std::fs::write(path, image.0).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
 /// How many files and folders the newest picture on the disk holds; an error when it
 /// holds none of what the file manager makes.
 pub fn saved_files(path: &Path) -> Result<usize, String> {

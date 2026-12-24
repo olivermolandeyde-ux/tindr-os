@@ -3851,13 +3851,15 @@ fn many_pictures_are_in_pages_and_back_leads_to_the_one_looked_at() {
     let mut b = viewer(&files);
     let page =
         |from: u32, to: u32| -> Vec<String> { (from..to).map(|n| format!("{n}.png")).collect() };
-    assert_eq!(thumbs(&b), page(10, 25));
-    assert!(said_so(&b, "1 av 3"), "{:?}", b.texts());
+    assert_eq!(thumbs(&b), page(10, 20));
+    assert!(said_so(&b, "1 av 4"), "{:?}", b.texts());
     b.key(Key::Right);
     settle(&mut b);
-    assert_eq!(thumbs(&b), page(25, 40));
-    b.key(Key::Left);
+    assert_eq!(thumbs(&b), page(20, 30));
+    // Another album begins at its first page.
+    b.click("Hjem");
     settle(&mut b);
+    assert_eq!(thumbs(&b), page(10, 20));
     b.key(Key::Left);
     settle(&mut b);
     assert_eq!(thumbs(&b), page(40, 50));
@@ -3867,7 +3869,26 @@ fn many_pictures_are_in_pages_and_back_leads_to_the_one_looked_at() {
     assert!(said_so(&b, "30 av 40"), "{:?}", b.texts());
     b.click("‹ Alle bilder");
     settle(&mut b);
-    assert_eq!(thumbs(&b), page(25, 40));
+    assert_eq!(thumbs(&b), page(30, 40));
+}
+
+#[test]
+fn a_picture_is_opened_with_the_keyboard() {
+    let mut b = viewer(&[("/home/a.png", RED_BLUE), ("/home/b.jpg", GREEN)]);
+    // Tab goes on until the large view is open with Enter.
+    for tabs in 1..8 {
+        for _ in 0..tabs {
+            b.key(Key::Tab);
+        }
+        b.key(Key::Enter);
+        settle(&mut b);
+        if said_so(&b, "2 av 2") {
+            return;
+        }
+        b.key(Key::Escape);
+        settle(&mut b);
+    }
+    panic!("never opened: {:?}", b.texts());
 }
 
 #[test]

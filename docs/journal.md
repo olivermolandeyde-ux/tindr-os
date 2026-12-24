@@ -2479,3 +2479,16 @@ linjen kan redigeres (venstre, høyre, Home, End, Delete, Ctrl+A/E/W), `;`, `&&`
 virker, `$(` og `&` avvises tydelig, `printf`/`rev`/`tr`/`cut` regner i tegn, bedre
 feilmeldinger, lange svar beholder slutten, grense på variabler. Gjenstår: Tab-fullføring,
 markering og kopiering. Ny karakter gjenstår.
+
+## 2026-12-24 – Karakter: terminalen 4, galleriet 3; galleriet rettet
+
+Fersk underagent: terminalen 5/4/5 (samlet 4), Bilder 4/3/4 (samlet 3). Ikke godkjent.
+
+Rettet i Bilder: åpnes med tastaturet (Tab, Enter), lys når pekeren er over, album begynner
+på side 1, 10 per side så ingen rad kuttes, ruter forblir kvadratiske i brede vinduer,
+skarpere småbilder (280), Esc-knappen har navn, filen leses ikke på nytt for hver
+opptegning, og QEMU-prøven viser ekte bilder fra datadisken.
+
+Ikke løst: store kamerabilder. Ingen fil på ZELQA kan i dag skrives større enn 256 kB
+(systemkallene og datadisklageret), så det må løses i filsystemlaget først.
+

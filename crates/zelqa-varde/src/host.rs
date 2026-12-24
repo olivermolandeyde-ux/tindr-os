@@ -114,7 +114,9 @@ struct Pending {
 
 /// The largest file an app can read or write here.
 /// The small pictures kept: more than a page of a grid.
-const MAX_THUMBS: usize = 48;
+const MAX_THUMBS: usize = 32;
+/// The most files whose content is remembered by their handle.
+const MAX_PRINTS: usize = 64;
 const MAX_FILE: usize = 16 << 20;
 /// Handles one app can have at a time.
 const MAX_HANDLES: usize = 1024;
@@ -134,8 +136,10 @@ pub(crate) struct HostState {
     emptied: Vec<i32>,
     /// The picture being described.
     drawing: Option<Tree>,
-    /// The pictures of the screen being drawn: node, what is in the file, its bytes.
-    pictures: Vec<(i32, u64, Vec<u8>)>,
+    /// The pictures of the screen being drawn: node, the number of the file, its path.
+    pictures: Vec<(i32, i32, String)>,
+    /// What was in the file of a handle when its picture was last read.
+    prints: Vec<(i32, u64)>,
     /// Pictures unpacked lately, by what was in the file, the oldest first.
     unpacked: Vec<(u64, Option<Rc<Picture>>)>,
     /// The small pictures, likewise.
@@ -206,6 +210,7 @@ impl HostState {
             reading: None,
             drawing: None,
             pictures: Vec::new(),
+            prints: Vec::new(),
             unpacked: Vec::new(),
             thumbs: Vec::new(),
             listings: Vec::new(),
@@ -355,31 +360,50 @@ impl HostState {
             return Err(wrong("ui_image needs a file"));
         };
         let path = path.clone();
-        // A file that cannot be read shows nothing, as one that is no picture does.
-        let data = self.system.read(&path).unwrap_or_default();
-        let print = data.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        });
         // How wide the node may be is said after its picture, so what is unpacked is
         // chosen when the whole screen has been drawn.
         let tree = self.drawing.as_ref();
         if tree.and_then(|t| t.find(id)).is_none() {
             return Err(wrong("ui_image for a node that is not there"));
         }
-        self.pictures.push((id, print, data));
+        self.pictures.push((id, number, path));
         Ok(Vec::new())
     }
 
     /// Unpacks the pictures of the screen that has been drawn: a node with a width of
-    /// its own is a small picture in a row or a grid.
+    /// its own is a small picture in a row or a grid. A file is read once for each time
+    /// the app opens it, not every time the screen is drawn.
     fn unpack(&mut self) {
-        for (id, print, data) in core::mem::take(&mut self.pictures) {
-            let found = self.tree.find(id);
-            let Some(at) = found else { continue };
-            let picture = if self.tree.nodes[at].number(prop::MAX_WIDTH, 0) > 0 {
-                self.thumbnail(print, &data)
-            } else {
-                self.whole(print, &data)
+        for (id, number, path) in core::mem::take(&mut self.pictures) {
+            let Some(at) = self.tree.find(id) else {
+                continue;
+            };
+            let small = self.tree.nodes[at].number(prop::MAX_WIDTH, 0) > 0;
+            let known = self.prints.iter().find(|p| p.0 == number).map(|p| p.1);
+            let kept = known.and_then(|print| {
+                let from = if small { &self.thumbs } else { &self.unpacked };
+                from.iter().find(|u| u.0 == print).map(|u| u.1.clone())
+            });
+            let picture = match kept {
+                Some(picture) => picture,
+                None => {
+                    // A file that cannot be read shows nothing, as one that is no
+                    // picture does.
+                    let data = self.system.read(&path).unwrap_or_default();
+                    let print = data.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+                        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+                    });
+                    self.prints.retain(|p| p.0 != number);
+                    if self.prints.len() >= MAX_PRINTS {
+                        self.prints.remove(0);
+                    }
+                    self.prints.push((number, print));
+                    if small {
+                        self.thumbnail(print, &data)
+                    } else {
+                        self.whole(print, &data)
+                    }
+                }
             };
             self.tree.nodes[at].image = picture;
         }

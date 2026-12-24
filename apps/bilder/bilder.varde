@@ -3,10 +3,10 @@
 // folders for pictures there.
 import tindr.fil
 
-/// The largest file the system reads in one go.
+/// The largest file the system reads and writes in one go.
 const STØRST = 262144
 /// How many small pictures a page has, and in how many columns.
-const SIDE = 15
+const SIDE = 10
 const KOLONNER = 5
 /// The most pictures listed.
 const FLEST = 500
@@ -178,6 +178,12 @@ app Bilder {
         await bla(side)
     }
 
+    /// Another album begins at its first page.
+    async fn byttTil(navn: String) {
+        side = 0
+        await velg(navn)
+    }
+
     async fn åpne(funn: Funn) -> File? {
         if funn.byte > STØRST { return nil }
         var svar: File? = nil
@@ -270,7 +276,7 @@ app Bilder {
                     Knapp("Neste") { await pil(1) }.snarvei("\u{2192}")
                 }
                 Rekke(avstand: .ingen) {
-                    Knapp("") { await tilbake() }.snarvei("\u{1b}")
+                    Knapp("") { await tilbake() }.snarvei("\u{1b}").etikett("Tilbake")
                 }
             } else {
                 Rekke(avstand: .s, fordeling: .mellomrom) {
@@ -283,15 +289,15 @@ app Bilder {
                 } else {
                     Rekke(avstand: .s) {
                         if valgt == "*" {
-                            Knapp("Alle") { await velg("*") }.stil(.uthevet)
+                            Knapp("Alle") { await byttTil("*") }.stil(.uthevet)
                         } else {
-                            Knapp("Alle") { await velg("*") }
+                            Knapp("Alle") { await byttTil("*") }
                         }
                         for a in album {
                             if a == valgt {
-                                Knapp(albumnavn(a)) { await velg(a) }.stil(.uthevet)
+                                Knapp(albumnavn(a)) { await byttTil(a) }.stil(.uthevet)
                             } else {
-                                Knapp(albumnavn(a)) { await velg(a) }
+                                Knapp(albumnavn(a)) { await byttTil(a) }
                             }
                         }
                     }

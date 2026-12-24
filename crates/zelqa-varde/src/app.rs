@@ -632,7 +632,7 @@ impl App {
         }
         let interesting = |i: usize| {
             let n = &self.host.tree.nodes[i];
-            n.takes_press() || n.callback(event::HOVER).is_some()
+            n.takes_press() || n.is_choosable() || n.callback(event::HOVER).is_some()
         };
         let now = self.at(x, y, interesting);
         let now = now.or_else(|| self.line_around(x, y)).map(|i| self.id(i));
@@ -1044,6 +1044,11 @@ impl App {
                     };
                     self.set_number(id, value, new.clamp(from, to));
                     return;
+                }
+                Kind::Image if pressing && self.host.tree.nodes[i].is_choosable() => {
+                    let r = self.layout.rects[i];
+                    let (x, y) = (r.x + r.w / 2, r.y + r.h / 2);
+                    return self.canvas_event(id, event::POINTER_DOWN, x, y, 1);
                 }
                 _ if pressing => return self.press(id),
                 _ => {}

@@ -594,8 +594,17 @@ impl<'a> Arrange<'a> {
                 let heights = self.grid_heights(n, inner.w);
                 for (row, h) in n.children.chunks(Self::columns(n)).zip(heights) {
                     for (column, &child) in row.iter().enumerate() {
-                        let x = inner.x + column as i32 * (w + gap);
-                        self.place(child, Rect::new(x, y, w, h), clip);
+                        let mut x = inner.x + column as i32 * (w + gap);
+                        let mut wide = w;
+                        // A small picture keeps its own width in a wide column, so
+                        // that a square one stays square.
+                        let n = self.node(child);
+                        let most = n.number(prop::MAX_WIDTH, 0).saturating_mul(k);
+                        if n.kind == Kind::Image && most > 0 && most < w {
+                            x += (w - most) / 2;
+                            wide = most;
+                        }
+                        self.place(child, Rect::new(x, y, wide, h), clip);
                     }
                     y += h + gap;
                 }

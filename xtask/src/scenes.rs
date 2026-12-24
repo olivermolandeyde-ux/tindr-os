@@ -198,14 +198,16 @@ fn images_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
     desktop.host_app(AppId::Images);
     let dock = desktop.dock_button_center(AppId::Images);
     let package = include_bytes!("../../apps/bilder/bilder.zel");
-    let mut app = Calculator::start(
-        desktop,
-        dock,
-        AppId::Images,
-        package,
-        (720, 480),
-        StillMachine::default(),
-    )?;
+    let mut app = Calculator::start(desktop, dock, AppId::Images, package, (720, 480), {
+        let mut machine = StillMachine::default();
+        machine.0.borrow_mut().folders.push("/home/Bilder".into());
+        for (name, data) in crate::storage::PICTURES {
+            use zelqa_varde::System as _;
+            let path = format!("/home/Bilder/{name}");
+            machine.write(&path, data).map_err(|e| format!("{e:?}"))?;
+        }
+        machine
+    })?;
     app.picture()?;
     Ok((app, dock))
 }

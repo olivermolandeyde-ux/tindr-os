@@ -2309,9 +2309,13 @@ fn launch_for(
             extra_args.push(device.to_string());
         }
     }
-    if t.name == "storage" {
+    if t.name == "storage" || t.name == "app-images" {
         let disk = dir.join("data.img");
-        storage::new_disk(&disk)?;
+        if t.name == "storage" {
+            storage::new_disk(&disk)?;
+        } else {
+            storage::disk_with_pictures(&disk)?;
+        }
         extra_args.push("-drive".to_string());
         extra_args.push(format!(
             "if=none,id=zelqadata,format=raw,file.locking=off,file={}",

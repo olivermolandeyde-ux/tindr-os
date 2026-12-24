@@ -482,6 +482,9 @@ impl Scene<'_> {
                         }
                         pixel(c, r.x + x, r.y + y, px);
                     });
+                    if n.is_choosable() {
+                        self.light(c, r, 0, hovered, pressed);
+                    }
                 } else {
                     let (style, line) = style_of(Look::Muted, k);
                     let words = "Kan ikke vise: for stort eller ukjent format";
