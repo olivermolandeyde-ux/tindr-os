@@ -35,14 +35,14 @@ use zelqa_sched::{
     SYS_DISPLAY_MAP, SYS_DMA_ALLOC, SYS_FILE_PICK, SYS_FILE_READ, SYS_FILE_REVOKE, SYS_FILE_WRITE,
     SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH,
     SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_SEEK, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH,
-    SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_HOST, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_INVITE,
-    SYS_MEM_CREATE, SYS_MEM_MAP, SYS_MEM_UNMAP, SYS_NET_INFO, SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX,
-    SYS_PENDING, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_PORT,
-    SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SHARE,
-    SYS_SOCK_BIND, SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV,
-    SYS_SOCK_SEND, SYS_SPAWN, SYS_SPAWN_CMD, SYS_SPAWN_CONFINED, SYS_SYSTEM_SET, SYS_TIME,
-    SYS_TRY_SEND, SYS_TTY_READ, SYS_USAGE, TASK_EVENT_BYTES, TaskEvent, USAGE_BUSY_NS, USAGE_CPUS,
-    USAGE_MEMORY, USAGE_MEMORY_TOTAL,
+    SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_HOST, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_INSPECT_GRANT,
+    SYS_INVITE, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_MEM_UNMAP, SYS_NET_INFO, SYS_NET_OPEN, SYS_NET_RX,
+    SYS_NET_TX, SYS_PENDING, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE,
+    SYS_PORT, SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND,
+    SYS_SHARE, SYS_SOCK_BIND, SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL,
+    SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN, SYS_SPAWN_CMD, SYS_SPAWN_CONFINED, SYS_SYSTEM_SET,
+    SYS_TASK_LIST, SYS_TIME, SYS_TRY_SEND, SYS_TTY_READ, SYS_USAGE, TASK_EVENT_BYTES, TASK_RECORD,
+    TaskEvent, USAGE_BUSY_NS, USAGE_CPUS, USAGE_MEMORY, USAGE_MEMORY_TOTAL,
 };
 
 const MAX_TASKS: usize = 32;
@@ -175,6 +175,10 @@ struct Task {
     parent: Option<u32>,
     /// The Gate the parent invited this Task to send to, until it asks for it.
     host: Option<u32>,
+    /// Whether this Task may list what runs on the machine.
+    may_inspect: bool,
+    /// What the Task was started with, which tells hosted apps apart.
+    arg: u64,
     /// Pages of the framebuffer mapped here, as (address, page count).
     display_map: Option<(u64, u64)>,
     /// Shared-memory mappings made by `SYS_MEM_MAP`.
@@ -605,6 +609,8 @@ impl World {
             cmdline_len: 0,
             parent: None,
             host: None,
+            may_inspect: false,
+            arg: 0,
             display_map: None,
             shm: Vec::new(),
             frames: Vec::new(),
@@ -863,9 +869,12 @@ fn create_task(world: &mut World) -> Result<u32, &'static str> {
         parent: None,
         host: None,
         display_map: None,
+        may_inspect: false,
+        arg: 0,
         shm: Vec::new(),
         frames: Vec::new(),
     };
+    crate::weave::forget_task_time(id);
     Ok(id as u32)
 }
 
@@ -3960,6 +3969,7 @@ fn sys_spawn(
         return Outcome::Done(ERR_NOMEM);
     };
     world.tasks[new_task as usize].name = name;
+    world.tasks[new_task as usize].arg = arg0;
     world.tasks[new_task as usize].parent = Some(task);
     let (entry, sp) = match prepare_bytes(world, new_task, data) {
         Ok(v) => v,
@@ -4193,6 +4203,8 @@ fn dispatch(
         SYS_TIME => crate::time::now(),
         SYS_CLOCK => crate::time::wall().unwrap_or(ERR_NOT_FOUND),
         SYS_USAGE => sys_usage(world, task, a0),
+        SYS_INSPECT_GRANT => sys_inspect_grant(world, task, a0),
+        SYS_TASK_LIST => sys_task_list(world, task, a0, a1),
         SYS_ALARM => sys_alarm(world, task, a0, a1),
         SYS_PENDING => match gate_index(world, task, a0, RECV) {
             Ok(gate) => {
@@ -4670,9 +4682,11 @@ fn sys_display_grant(world: &mut World, task: u32, child: u64) -> u64 {
 
 /// Maps the framebuffer into the calling Task, if it holds the display handle
 /// and no other Task has the screen.
-/// Only for the Task that has the screen: what others do on the machine is not for all.
+/// Only for the Task that has the screen and the one it lets look: what others do on the
+/// machine is not for all.
 fn sys_usage(world: &mut World, task: u32, what: u64) -> u64 {
-    if world.tasks[task as usize].display_map.is_none() {
+    let asks = &world.tasks[task as usize];
+    if asks.display_map.is_none() && !asks.may_inspect {
         note_denied(world);
         return ERR_DENIED;
     }
@@ -4682,6 +4696,51 @@ fn sys_usage(world: &mut World, task: u32, what: u64) -> u64 {
         USAGE_MEMORY => crate::memory::footprint_bytes(),
         USAGE_MEMORY_TOTAL => crate::memory::total_bytes(),
         _ => ERR_NOT_FOUND,
+    }
+}
+
+fn sys_inspect_grant(world: &mut World, task: u32, child: u64) -> u64 {
+    let allowed = world.tasks[task as usize].display_map.is_some();
+    let is_child = world
+        .tasks
+        .get(child as usize)
+        .is_some_and(|t| t.live && t.parent == Some(task));
+    if !allowed || !is_child {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    world.tasks[child as usize].may_inspect = true;
+    0
+}
+
+/// The records of all live Tasks, as many as fit; the number written.
+fn sys_task_list(world: &mut World, task: u32, ptr: u64, cap: u64) -> u64 {
+    if !world.tasks[task as usize].may_inspect {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    let mut out = Vec::new();
+    let mut count = 0;
+    for (id, t) in world.tasks.iter().enumerate().filter(|t| t.1.live) {
+        if out.len() + TASK_RECORD > cap as usize {
+            break;
+        }
+        let owned = t.frames.iter().filter(|f| f.1 != 0).count() as u64 * PAGE_4K;
+        let mut record = [0u8; TASK_RECORD];
+        record[0..4].copy_from_slice(&(id as u32).to_le_bytes());
+        record[4..8].copy_from_slice(&t.parent.unwrap_or(u32::MAX).to_le_bytes());
+        record[8..12].copy_from_slice(&(t.arg as u32).to_le_bytes());
+        record[16..24].copy_from_slice(&owned.to_le_bytes());
+        record[24..32].copy_from_slice(&crate::weave::task_time(id).to_le_bytes());
+        let name = t.name.as_bytes();
+        let n = name.len().min(32);
+        record[32..32 + n].copy_from_slice(&name[..n]);
+        out.extend_from_slice(&record);
+        count += 1;
+    }
+    match copy_to_user(ptr, &out) {
+        Ok(()) => count,
+        Err(rc) => rc,
     }
 }
 

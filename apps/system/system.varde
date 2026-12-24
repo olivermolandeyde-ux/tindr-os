@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: Apache-2.0
+// ZELQA's system app: how busy the machine is, how much memory is in use and everything
+// that runs, with what each uses. An app can be ended from here; the rest belongs to the
+// system.
+import tindr.fil
+
+/// The number this app has among the hosted ones.
+const EGEN = 6
+/// How many seconds of the processor the graph holds.
+const HUSKET = 64
+const HONNING = "#e3a13a"
+const FLATE = "#10141a"
+
+struct Prosess {
+    var id: Int
+    var navn: String
+    /// The number of a hosted app, -1 for what is the system's own.
+    var app: Int
+    var minne: Int
+    var tid: Int
+    var prosent: Int
+}
+
+/// What the hosted apps are called, by their numbers.
+fn appnavn(nummer: Int) -> String {
+    let navn = ["Kalkulator", "Filer", "Innstillinger", "Editor", "Bilder", "Terminal", "System"]
+    if nummer >= 0 && nummer < navn.antall { return navn[nummer] }
+    return "App \(nummer)"
+}
+
+/// What a program of the system is called. It comes as `services/display`.
+fn tjenestenavn(sti: String) -> String {
+    let deler = sti.splitt("/")
+    let fil = deler[deler.antall - 1].splitt(".")[0]
+    if fil == "hearth" { return "Tjenestebehandler" }
+    if fil == "display" { return "Skjerm og vinduer" }
+    if fil == "keeper" { return "Lagring" }
+    if fil == "ps2" { return "Innebygd tastatur og mus" }
+    if fil == "xhci" { return "USB" }
+    if fil == "touchpad" { return "Styreflate" }
+    return fil
+}
+
+/// Bytes as megabytes with one decimal.
+fn megabyte(byte: Int) -> String {
+    let tideler = (byte * 10 + 524288) / 1048576
+    return "\(tideler / 10),\(tideler % 10) MB"
+}
+
+fn tid(sekunder: Int) -> String {
+    let timer = sekunder / 3600
+    let minutter = sekunder / 60 % 60
+    if timer > 0 { return "\(timer) t \(minutter) min" }
+    if minutter > 0 { return "\(minutter) min \(sekunder % 60) s" }
+    return "\(sekunder) s"
+}
+
+fn kjernetall(antall: Int) -> String {
+    if antall == 1 { return "1 kjerne" }
+    return "\(antall) kjerner"
+}
+
+app Oppgaver {
+    uses maskin: System
+    uses innstillinger: Innstillinger
+    uses klokke: Clock
+
+    @tilstand var prosesser: [Prosess] = []
+    /// "minne", "cpu" or "navn".
+    @tilstand var orden = "minne"
+    @tilstand var cpu = 0
+    @tilstand var historie: [Int] = []
+    @tilstand var brukt = 0
+    @tilstand var iAlt = 0
+    @tilstand var kjerner = 1
+    @tilstand var oppe = 0
+    /// Work and time at the last look, in nanoseconds.
+    @tilstand var forrigeArbeid = 0
+    @tilstand var forrigeTid = 0
+
+    fn sorter(alle: [Prosess]) -> [Prosess] {
+        if orden == "navn" { return alle.sortertMed { a, b in a.navn < b.navn } }
+        if orden == "cpu" {
+            return alle.sortertMed { a, b in
+                a.prosent > b.prosent || (a.prosent == b.prosent && a.id < b.id)
+            }
+        }
+        return alle.sortertMed { a, b in a.minne > b.minne || (a.minne == b.minne && a.id < b.id) }
+    }
+
+    fn les() {
+        // Nanoseconds since the machine started.
+        let nå = Int(innstillinger.hent("maskin.tid")) ?? 0
+        oppe = nå / 1000000000
+        let gått = nå - forrigeTid
+        kjerner = maskin.prosessorer()
+        if kjerner < 1 { kjerner = 1 }
+        brukt = maskin.minneBrukt()
+        iAlt = maskin.minneTotalt()
+        let arbeid = maskin.arbeid()
+        if forrigeTid > 0 && gått > 0 {
+            var del = (arbeid - forrigeArbeid) * 100 / (gått * kjerner)
+            if del > 100 { del = 100 }
+            if del < 0 { del = 0 }
+            cpu = del
+            var ny: [Int] = []
+            var fra = 0
+            if historie.antall >= HUSKET { fra = 1 }
+            for i in fra..<historie.antall { ny.leggTil(historie[i]) }
+            ny.leggTil(del)
+            historie = ny
+        }
+        var ut: [Prosess] = []
+        for linje in innstillinger.hent("maskin.prosesser").splitt("\n") {
+            let felt = linje.splitt(";")
+            if felt.antall < 5 { continue }
+            let id = Int(felt[0]) ?? 0
+            let kjørt = Int(felt[4]) ?? 0
+            var navn = tjenestenavn(felt[1])
+            var app = 0 - 1
+            if felt[1] == "varde.elf" || felt[1] == "varde" {
+                app = Int(felt[2]) ?? 0
+                navn = appnavn(app)
+            }
+            var prosent = 0
+            for før in prosesser {
+                if før.id == id && før.navn == navn && gått > 0 {
+                    prosent = (kjørt - før.tid) * 100 / (gått * kjerner)
+                }
+            }
+            if prosent < 0 { prosent = 0 }
+            if prosent > 100 { prosent = 100 }
+            ut.leggTil(Prosess(id: id, navn: navn, app: app, minne: Int(felt[3]) ?? 0, tid: kjørt, prosent: prosent))
+        }
+        prosesser = sorter(ut)
+        forrigeArbeid = arbeid
+        forrigeTid = nå
+    }
+
+    fn velg(ny: String) {
+        orden = ny
+        prosesser = sorter(prosesser)
+    }
+
+    fn avslutt(app: Int) {
+        let _ = innstillinger.sett("avslutt", til: "\(app)")
+    }
+
+    fn minnedel() -> Int {
+        if iAlt <= 0 { return 0 }
+        return brukt * 100 / iAlt
+    }
+
+    /// The processor over the last minute, one bar a second, the newest at the right.
+    fn graf() -> String {
+        var ut = "size 704 48; fill \(FLATE); rect 0 0 704 48; fill \(HONNING);"
+        var x = 704 - historie.antall * 11
+        for del in historie {
+            let h = 1 + del * 46 / 100
+            ut = "\(ut)rect \(x) \(48 - h) 9 \(h);"
+            x += 11
+        }
+        return ut
+    }
+
+    vis {
+        Kolonne(avstand: .s, justering: .strekk) {
+            Rekke(avstand: .s, fordeling: .mellomrom) {
+                Tekst("Prosessor \(cpu) %").stil(.uthevet)
+                Tekst("\(kjernetall(kjerner)) · på i \(tid(oppe))").stil(.dempet)
+            }
+            Lerret(graf()).etikett("Prosessorbruk siste minutt")
+            Rekke(avstand: .s, fordeling: .mellomrom) {
+                Tekst("Minne \(megabyte(brukt)) av \(megabyte(iAlt))").stil(.uthevet)
+                Tekst("\(minnedel()) %").stil(.dempet)
+            }
+            Fremdriftslinje(prosent: minnedel())
+            Rekke(avstand: .s) {
+                if orden == "navn" {
+                    Knapp("Navn") { velg("navn") }.stil(.uthevet)
+                } else {
+                    Knapp("Navn") { velg("navn") }
+                }
+                if orden == "minne" {
+                    Knapp("Minne") { velg("minne") }.stil(.uthevet)
+                } else {
+                    Knapp("Minne") { velg("minne") }
+                }
+                if orden == "cpu" {
+                    Knapp("Prosessorbruk") { velg("cpu") }.stil(.uthevet)
+                } else {
+                    Knapp("Prosessorbruk") { velg("cpu") }
+                }
+                Tekst("\(prosesser.antall) prosesser").stil(.dempet)
+            }
+            Rull {
+                Kolonne(avstand: .xs, justering: .strekk) {
+                    for p in prosesser {
+                        Rekke(avstand: .s) {
+                            Tekst(p.navn).maksBredde(230)
+                            Tekst(megabyte(p.minne)).maksBredde(100)
+                            Tekst("\(p.prosent) %").maksBredde(60)
+                            if p.app >= 0 && p.app != EGEN {
+                                Knapp("Avslutt") { avslutt(p.app) }.etikett("Avslutt \(p.navn)")
+                            }
+                        }
+                    }
+                }
+                .utfylling(.s)
+            }
+        }
+        .utfylling(.s)
+        .vedStart {
+            while true {
+                les()
+                await klokke.vent(1000)
+            }
+        }
+    }
+}

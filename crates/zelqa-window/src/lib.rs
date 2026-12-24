@@ -129,10 +129,16 @@ pub mod setting {
     /// 4 session.
     pub const OPEN: u8 = 200;
     pub const OPEN_NAME: &str = "åpne";
+    /// Asked for only, by the system app: end the hosted app with this number.
+    pub const END: u8 = 201;
+    pub const END_NAME: &str = "avslutt";
 
     pub fn key(name: &str) -> Option<u8> {
         if name == OPEN_NAME {
             return Some(OPEN);
+        }
+        if name == END_NAME {
+            return Some(END);
         }
         NAMES.iter().position(|&n| n == name).map(|i| i as u8)
     }

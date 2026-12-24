@@ -598,14 +598,12 @@ fn drive_files(
     Ok(())
 }
 
-/// Opens `app` from the dock, which starts its process, types `keys` in it, and compares
-/// the screen pixel for pixel.
-fn drive_dock_app(
+/// Waits for the empty desktop and clicks `app` in the dock.
+fn open_from_dock(
     sock: &Path,
     png: &Path,
     golden: &Golden,
     app: zelqa_desktop::AppId,
-    keys: &str,
 ) -> Result<(), String> {
     let empty = Golden {
         path: golden.path.with_file_name("desktop-empty.png"),
@@ -636,6 +634,31 @@ fn drive_dock_app(
                 r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#
             ))?;
         }
+    }
+    Ok(())
+}
+
+/// Opens `app` from the dock, which starts its process, types `keys` in it, and compares
+/// the screen pixel for pixel.
+fn drive_dock_app(
+    sock: &Path,
+    png: &Path,
+    golden: &Golden,
+    app: zelqa_desktop::AppId,
+    keys: &str,
+) -> Result<(), String> {
+    open_from_dock(sock, png, golden, app)?;
+    {
+        // Dropped before the capture: QMP serves one client at a time.
+        let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+        let mut send = |events: String| -> Result<(), String> {
+            q.execute(
+                "input-send-event",
+                Some(&format!(r#"{{"events":[{events}]}}"#)),
+            )?;
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(())
+        };
         if !keys.is_empty() {
             // The process has to be there to hear them.
             std::thread::sleep(Duration::from_secs(5));
@@ -660,6 +683,32 @@ fn drive_dock_app(
         ..golden.clone()
     };
     wait_screen(sock, png, &exact).map(|_| ())
+}
+
+/// Opens the system app from the dock and waits until it has been given what runs: at
+/// least the display, the device services and itself.
+fn watch_system_app(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<(), String> {
+    open_from_dock(sock, png, golden, zelqa_desktop::AppId::Monitor)?;
+    let start = Instant::now();
+    loop {
+        let said = std::fs::read(serial).map_err(|e| format!("read the serial log: {e}"))?;
+        let said = String::from_utf8_lossy(&said);
+        let tasks = said
+            .split_once("app: the system app sees ")
+            .and_then(|(_, rest)| rest.split_whitespace().next())
+            .and_then(|n| n.parse::<u32>().ok());
+        match tasks {
+            Some(n) if n >= 3 => break,
+            Some(n) => return Err(format!("the system app sees only {n} tasks")),
+            None if start.elapsed() > Duration::from_secs(40) => {
+                return Err("the system app was given no list of what runs".into());
+            }
+            None => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+    // Time for the first picture with the list in it.
+    std::thread::sleep(Duration::from_secs(3));
+    capture_screen(sock, png).map(|_| ())
 }
 
 /// Boots `launch`, waits for `ZELQA-TEST: PASS|FAIL <name>` within `timeout`, and returns.
@@ -699,6 +748,12 @@ pub fn run_test(
                     let line = crate::scenes::TERMINAL_LINE;
                     let app = zelqa_desktop::AppId::Terminal;
                     return drive_dock_app(sock, png, golden, app, line);
+                }
+                if name == "app-system" {
+                    // What it shows changes all the time, so the guest says what it
+                    // was given instead of the picture being compared.
+                    let golden = golden.ok_or("app-system needs a golden")?;
+                    return watch_system_app(sock, png, golden, serial_log);
                 }
                 if name == "app-files" || name == "storage" {
                     // The second boot of `storage` asks for no picture and gets no input.

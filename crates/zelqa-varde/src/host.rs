@@ -43,6 +43,10 @@ pub trait System {
     /// Nanoseconds from a clock that never goes backwards.
     fn monotonic_ns(&self) -> i64;
     fn log(&mut self, line: &str);
+    /// One of the contract's numbers about the machine, for an app that was given them.
+    fn usage(&mut self, _what: i32) -> i64 {
+        0
+    }
     fn read(&mut self, path: &str) -> Result<Vec<u8>, Status>;
     /// Replaces the file, or makes it.
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Status>;
@@ -73,6 +77,8 @@ pub enum Grant {
     Settings,
     /// Running the shell's commands on the home folder.
     Shell,
+    /// How much of the machine is in use.
+    System,
 }
 
 impl Grant {
@@ -83,6 +89,7 @@ impl Grant {
             "Home" => Grant::Home,
             "Settings" | "Innstillinger" => Grant::Settings,
             "Shell" | "Skall" => Grant::Shell,
+            "System" => Grant::System,
             _ => return None,
         })
     }
@@ -90,6 +97,7 @@ impl Grant {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Handle {
+    System,
     Shell,
     Log,
     Ui,
@@ -223,6 +231,7 @@ impl HostState {
             let handle = match right {
                 Grant::Clock => Handle::Clock,
                 Grant::Settings => Handle::Settings,
+                Grant::System => Handle::System,
                 Grant::Shell => {
                     let above = home.rsplit_once('/').map_or(home, |h| h.0);
                     state.shell = Some(Shell::new(above, state.system.as_mut()));
@@ -747,6 +756,9 @@ impl Host for HostState {
                 Ok(vec![Value::i32(op)])
             }
             ("shell_size", Handle::Shell) => Ok(Vec::new()),
+            ("system_usage", Handle::System) => {
+                Ok(vec![Value::i64(self.system.usage(int(args, 1)?))])
+            }
             ("clock_now", Handle::Clock) => Ok(vec![Value::i64(self.system.wall_ms())]),
             ("clock_monotonic", Handle::Clock) => Ok(vec![Value::i64(self.system.monotonic_ns())]),
             ("clock_sleep", Handle::Clock) => {

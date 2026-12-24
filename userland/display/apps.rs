@@ -7,20 +7,21 @@ use alloc::vec::Vec;
 use zelqa_desktop::hosted::{AppEvent, AppPointer};
 use zelqa_desktop::{AppId, Desktop, Key};
 use zelqa_rt::{
-    app_stop, bell, close, gate_create, invite, mem_create, mem_map, mem_unmap,
+    app_stop, bell, close, gate_create, inspect_grant, invite, mem_create, mem_map, mem_unmap,
     pending, recv_handle, say, spawn_confined, try_send, try_send_handle, uptime_ns, usage,
 };
 use zelqa_window::{FromApp, Pointer, ToApp, key, place, setting};
 
 /// The apps there are processes for: the number each has in `varde.elf`, and what it is
 /// started as, the program and the folder that is all it may touch (none here).
-pub const HOSTED: [(AppId, u64, &str); 6] = [
+pub const HOSTED: [(AppId, u64, &str); 7] = [
     (AppId::Calculator, 0, "varde.elf\0"),
     (AppId::Settings, 2, "varde.elf\0"),
     (AppId::Files, 1, "varde.elf\0/home"),
     (AppId::Editor, 3, "varde.elf\0/home"),
     (AppId::Images, 4, "varde.elf\0/home"),
     (AppId::Terminal, 5, "varde.elf\0/home"),
+    (AppId::Monitor, 6, "varde.elf\0"),
 ];
 
 /// Where the pictures of the apps are mapped: above the largest the heap can grow to
@@ -193,6 +194,10 @@ impl Apps {
             }
             let _ = (close(from), close(ended));
             return false;
+        }
+        // The system app is the one that shows what runs.
+        if app == AppId::Monitor && inspect_grant(task) != 0 {
+            say("display: the system app may not look\n");
         }
         let client = Client {
             app,
@@ -450,6 +455,17 @@ impl Apps {
                     Some(FromApp::Writing { on }) => {
                         client.writing = on;
                         changed = true;
+                    }
+                    // The system app may end another app, and is heard in nothing else.
+                    Some(FromApp::Set {
+                        key: setting::END,
+                        value,
+                    }) if app == AppId::Monitor => {
+                        let number = u64::from(value);
+                        let gone = HOSTED.iter().find(|h| h.1 == number).map(|h| h.0);
+                        if let Some((_, other)) = gone.and_then(|g| self.find(g)) {
+                            let _ = app_stop(other.task);
+                        }
                     }
                     // The desktop listens to the settings app only.
                     Some(FromApp::Set { key, value }) => {

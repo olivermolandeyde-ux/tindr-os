@@ -1266,6 +1266,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // The system app, a Varde app, listing what runs.
+        name: "app-system",
+        payload: Payload::SystemImage {
+            expect: "xhci: input ready",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // app-files with a data disk: what was made is on it, and is back after a restart.
         name: "storage",
         payload: Payload::SystemImage {
@@ -2293,6 +2305,7 @@ fn launch_for(
             | "app-files"
             | "app-images"
             | "app-terminal"
+            | "app-system"
             | "storage"
     ) {
         // Full speed, as VirtualBox's devices are; QEMU's run at high speed.

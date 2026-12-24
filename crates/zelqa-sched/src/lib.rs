@@ -171,6 +171,13 @@ pub const SYS_SPAWN_CONFINED: u64 = 79;
 /// Reads or writes a port of the keyboard controller: `(device, port, value)`, where a
 /// value of `u64::MAX` reads.
 pub const SYS_PORT: u64 = 80;
+/// Lets a child Task list what runs; only for who has the screen.
+pub const SYS_INSPECT_GRANT: u64 = 81;
+/// Writes a record for every live Task.
+pub const SYS_TASK_LIST: u64 = 82;
+/// The size of one record of [`SYS_TASK_LIST`]: id, parent and argument (4 bytes each), 4
+/// unused, memory in bytes and processor time in nanoseconds (8 each), and the name (32).
+pub const TASK_RECORD: usize = 64;
 
 /// What a driver may do with the two ports of an 8042 keyboard controller. The
 /// controller can also reset the machine and change the address lines (commands `0xd1`
@@ -373,6 +380,8 @@ pub enum Syscall {
     Share,
     SpawnConfined,
     Port,
+    InspectGrant,
+    TaskList,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -458,6 +467,8 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_SHARE => Some(Syscall::Share),
         SYS_SPAWN_CONFINED => Some(Syscall::SpawnConfined),
         SYS_PORT => Some(Syscall::Port),
+        SYS_INSPECT_GRANT => Some(Syscall::InspectGrant),
+        SYS_TASK_LIST => Some(Syscall::TaskList),
         _ => None,
     }
 }
@@ -805,6 +816,8 @@ mod tests {
         assert_eq!(classify(SYS_CMDLINE), Some(Syscall::Cmdline));
         assert_eq!(classify(SYS_TTY_READ), Some(Syscall::TtyRead));
         assert_eq!(classify(SYS_DISPLAY_GRANT), Some(Syscall::DisplayGrant));
+        assert_eq!(classify(SYS_INSPECT_GRANT), Some(Syscall::InspectGrant));
+        assert_eq!(classify(SYS_TASK_LIST), Some(Syscall::TaskList));
         assert_eq!(classify(SYS_DISPLAY_MAP), Some(Syscall::DisplayMap));
         assert_eq!(classify(SYS_CLOCK), Some(Syscall::Clock));
         assert_eq!(classify(SYS_ALARM), Some(Syscall::Alarm));

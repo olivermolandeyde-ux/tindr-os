@@ -39,6 +39,7 @@ struct Disk {
     refused: String,
     /// Every file written to, in order.
     writes: Vec<String>,
+    usage: [i64; 4],
 }
 
 #[derive(Clone, Default)]
@@ -67,6 +68,10 @@ impl System for Machine {
     }
     fn log(&mut self, line: &str) {
         self.0.borrow_mut().log.push(line.into());
+    }
+    fn usage(&mut self, what: i32) -> i64 {
+        let disk = self.0.borrow();
+        usize::try_from(what).map_or(0, |i| *disk.usage.get(i).unwrap_or(&0))
     }
     fn read(&mut self, path: &str) -> Result<Vec<u8>, Status> {
         let disk = self.0.borrow();
@@ -4227,6 +4232,102 @@ fn tab_completes_and_clear_is_a_command_like_another() {
 fn the_shipped_terminal_is_built_from_its_source() {
     let source = include_bytes!("../../../apps/terminal/terminal.varde");
     let lock = include_str!("../../../apps/terminal/varde.lock");
+    let hash = source.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
+    assert!(lock.contains(&line), "build the app again: {line}");
+}
+
+const SYSTEM: &[u8] = include_bytes!("../../../apps/system/system.zel");
+
+fn told(machine: &Machine, name: &str, value: &str) {
+    let mut disk = machine.0.borrow_mut();
+    match disk.settings.iter_mut().find(|s| s.0 == name) {
+        Some(setting) => setting.1 = value.into(),
+        None => disk.settings.push((name.into(), value.into())),
+    }
+}
+
+/// The machine a second after its start, with two apps and the display running.
+fn oppgaver() -> Bench {
+    let machine = Machine::default();
+    machine.0.borrow_mut().usage = [0, 2, 64 << 20, 512 << 20];
+    told(&machine, "maskin.tid", "1000000000");
+    told(
+        &machine,
+        "maskin.prosesser",
+        "1;services/display;0;31457280;0\n2;varde.elf;6;4194304;0\n3;varde.elf;3;8388608;0\n",
+    );
+    let mut app = App::load(SYSTEM, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(720, 520, 1);
+    app.start();
+    let mut b = Bench {
+        app,
+        machine,
+        h: 520,
+        k: 1,
+    };
+    settle(&mut b);
+    b
+}
+
+/// The names in the list, in the order they stand.
+fn listed(b: &Bench) -> Vec<String> {
+    let names = ["Skjerm og vinduer", "System", "Editor", "Terminal"];
+    let texts = b.texts();
+    texts
+        .into_iter()
+        .filter(|t| names.contains(&t.as_str()))
+        .collect()
+}
+
+#[test]
+fn what_runs_is_listed_with_what_it_uses() {
+    let mut b = oppgaver();
+    assert!(said_so(&b, "Minne 64,0 MB av 512,0 MB"), "{:?}", b.texts());
+    assert!(said_so(&b, "12 %"));
+    assert!(said_so(&b, "3 prosesser"));
+    // The largest first.
+    assert_eq!(listed(&b), ["Skjerm og vinduer", "Editor", "System"]);
+    assert!(said_so(&b, "30,0 MB"), "{:?}", b.texts());
+    // Only another app can be ended.
+    assert_eq!(
+        buttons(&b)
+            .iter()
+            .filter(|n| n.as_str() == "Avslutt")
+            .count(),
+        1
+    );
+    // A second later the editor has had half of one of the two processors.
+    b.machine.0.borrow_mut().usage[0] = 500_000_000;
+    told(&b.machine, "maskin.tid", "2000000000");
+    told(
+        &b.machine,
+        "maskin.prosesser",
+        "1;services/display;0;31457280;0\n2;varde.elf;6;4194304;0\n3;varde.elf;3;8388608;500000000\n",
+    );
+    b.wait(1_000);
+    settle(&mut b);
+    assert!(said_so(&b, "Prosessor 25 %"), "{:?}", b.texts());
+    assert!(said_so(&b, "25 %"));
+    b.click("Prosessorbruk");
+    settle(&mut b);
+    assert_eq!(listed(&b), ["Editor", "Skjerm og vinduer", "System"]);
+    b.click("Navn");
+    settle(&mut b);
+    assert_eq!(listed(&b), ["Editor", "Skjerm og vinduer", "System"]);
+    b.click("Avslutt");
+    settle(&mut b);
+    let asked = b.machine.0.borrow().asked.clone();
+    assert!(asked.contains(&("avslutt".into(), "3".into())), "{asked:?}");
+    assert_eq!(b.app.stopped(), None);
+}
+
+#[test]
+fn the_shipped_system_app_is_built_from_its_source() {
+    let source = include_bytes!("../../../apps/system/system.varde");
+    let lock = include_str!("../../../apps/system/varde.lock");
     let hash = source.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
     });

@@ -2498,3 +2498,12 @@ Ikke løst: store kamerabilder. Ingen fil på ZELQA kan i dag skrives større en
 fjernes), `ls -a`/`-l` og `grep -i`/`-v`, `clear; echo x`, Tab-fullføring, og skjermen går nå
 helt ut til vinduskanten (ingen lys ramme). Ikke gjort: `*`-mønstre, Ctrl+V og markering.
 
+## 2026-12-24 – System-appen (oppgavebehandler) i Varde
+
+Olivers ønske: se alt som kjører, med minnebruk og så videre. `apps/system` viser
+prosessor med graf, minne, oppetid og alle prosesser med minne og prosessorandel, sorterbart,
+med «Avslutt» for apper. Kjernen teller prosessortid per Task og har to nye systemkall:
+`SYS_INSPECT_GRANT` (bare skjermholderen) og `SYS_TASK_LIST` (bare den som har fått lov).
+QEMU-prøven `app-system` er grønn på x86-64 og ARM64. Mangler: disk, nett, temperatur og
+antall tråder; ingen egen prøve på at andre apper nektes listen. Karakter gjenstår.
+

@@ -24,7 +24,7 @@ use zelqa_window::{FromApp, Pointer, ToApp, key, setting};
 
 /// The apps this program carries, by number, and how wide and high each would like the
 /// inside of its window to be. A height of 0 means as high as its views are.
-const APPS: [(&[u8], i32, i32); 6] = [
+const APPS: [(&[u8], i32, i32); 7] = [
     (
         include_bytes!("../../apps/kalkulator/kalkulator.zel"),
         320,
@@ -39,11 +39,13 @@ const APPS: [(&[u8], i32, i32); 6] = [
     (include_bytes!("../../apps/editor/editor.zel"), 640, 420),
     (include_bytes!("../../apps/bilder/bilder.zel"), 720, 480),
     (include_bytes!("../../apps/terminal/terminal.zel"), 640, 460),
+    (include_bytes!("../../apps/system/system.zel"), 720, 520),
 ];
 /// Where the picture is mapped, clear of the program and its heap.
 const PICTURE_VA: u64 = 0x40_0000_0000 + 0x1800_0000;
 
 mod files;
+mod machine;
 
 /// The desktop's settings as last heard, by their keys.
 type Settings = Rc<RefCell<[u32; setting::NAMES.len()]>>;
@@ -56,6 +58,12 @@ struct Machine {
 
 impl System for Machine {
     fn setting(&mut self, name: &str) -> String {
+        // What runs is asked for by name; only the system app is answered.
+        match name {
+            "maskin.tid" => return format!("{}", uptime_ns()),
+            "maskin.prosesser" => return machine::processes(),
+            _ => {}
+        }
         match setting::key(name) {
             Some(key) => self
                 .settings
@@ -91,6 +99,9 @@ impl System for Machine {
     }
     fn read(&mut self, path: &str) -> Result<Vec<u8>, Status> {
         files::read(path)
+    }
+    fn usage(&mut self, what: i32) -> i64 {
+        machine::usage(what)
     }
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Status> {
         files::write(path, data)

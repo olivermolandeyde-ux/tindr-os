@@ -37,6 +37,8 @@ pub const SYS_DEV_IRQ: u64 = 23;
 pub const SYS_DMA_ALLOC: u64 = 24;
 pub const SYS_DEV_CONFIG: u64 = 25;
 pub const SYS_PORT: u64 = 80;
+pub const SYS_INSPECT_GRANT: u64 = 81;
+pub const SYS_TASK_LIST: u64 = 82;
 
 /// One byte from a port of the keyboard controller held as `device`.
 pub fn port_read(device: u64, port: u16) -> u64 {
@@ -343,6 +345,21 @@ pub struct Usage {
     pub cpus: u64,
     pub memory: u64,
     pub memory_total: u64,
+}
+
+/// Lets the child Task `task` list what runs; only for who has the screen.
+pub fn inspect_grant(task: u64) -> u64 {
+    syscall(SYS_INSPECT_GRANT, task, 0, 0, 0)
+}
+
+/// The size of one record of [`task_list`].
+pub const TASK_RECORD: usize = 64;
+
+/// Writes a record for every live Task into `out` and gives how many: id, parent and
+/// argument (4 bytes each), 4 unused, memory and processor time (8 each), name (32).
+pub fn task_list(out: &mut [u8]) -> u64 {
+    let (at, room) = (out.as_mut_ptr() as u64, out.len() as u64);
+    syscall(SYS_TASK_LIST, at, room, 0, 0)
 }
 
 /// `None` when this Task may not know.

@@ -1334,7 +1334,7 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
             }
             if let Some((next, pass)) = picked {
                 g.cpus[cpu].current = Some(next);
-                count_busy(cpu, true);
+                count_busy(cpu, Some(g.weaves[next as usize].task));
                 g.weaves[next as usize].state = State::Running;
                 g.weaves[next as usize].vpass = pass;
                 g.weaves[next as usize].cpu = cpu;
@@ -1356,7 +1356,7 @@ fn next_frame(cur_frame: *mut u8, reason: Switch) -> *mut u8 {
                 let any_ready = g.any_ready();
                 let any_running = g.weaves.iter().any(|w| w.state == State::Running);
                 g.cpus[cpu].current = None;
-                count_busy(cpu, false);
+                count_busy(cpu, None);
                 Picked::Idle {
                     blocked,
                     any_ready,
@@ -2041,12 +2041,39 @@ static BUSY_NS: [AtomicU64; crate::smp::MAX_CPUS] =
 /// Whether Weaves run on every CPU, as `Sched::smp_mode` says.
 static ALL_CPUS: AtomicBool = AtomicBool::new(false);
 
-/// Another Weave gets `cpu`, or none.
-fn count_busy(cpu: usize, runs: bool) {
+/// The most Tasks whose processor time is counted.
+const TIMED_TASKS: usize = 64;
+/// How long each Task has run, and whose Weave each CPU runs.
+static TASK_NS: [AtomicU64; TIMED_TASKS] = [const { AtomicU64::new(0) }; TIMED_TASKS];
+static BUSY_TASK: [AtomicU64; crate::smp::MAX_CPUS] =
+    [const { AtomicU64::new(0) }; crate::smp::MAX_CPUS];
+
+/// A Weave of `task` gets `cpu`, or none does.
+fn count_busy(cpu: usize, runs: Option<u32>) {
     let now = crate::time::now();
-    let from = BUSY_FROM[cpu].swap(if runs { now.max(1) } else { 0 }, Ordering::Relaxed);
+    let from = BUSY_FROM[cpu].swap(
+        if runs.is_some() { now.max(1) } else { 0 },
+        Ordering::Relaxed,
+    );
+    let before = BUSY_TASK[cpu].swap(u64::from(runs.unwrap_or(0)), Ordering::Relaxed);
     if from != 0 {
-        BUSY_NS[cpu].fetch_add(now.saturating_sub(from), Ordering::Relaxed);
+        let ran = now.saturating_sub(from);
+        BUSY_NS[cpu].fetch_add(ran, Ordering::Relaxed);
+        if let Some(of) = TASK_NS.get(before as usize) {
+            of.fetch_add(ran, Ordering::Relaxed);
+        }
+    }
+}
+
+/// How long `task` has run, in nanoseconds, the turns that are over.
+pub fn task_time(task: usize) -> u64 {
+    TASK_NS.get(task).map_or(0, |t| t.load(Ordering::Relaxed))
+}
+
+/// A new Task takes the number: it has not run.
+pub fn forget_task_time(task: usize) {
+    if let Some(of) = TASK_NS.get(task) {
+        of.store(0, Ordering::Relaxed);
     }
 }
 

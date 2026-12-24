@@ -373,6 +373,7 @@ fn main() {
         "editor",
         "bilder",
         "terminal",
+        "system",
     ] {
         println!("cargo:rerun-if-changed=../apps/{app}/{app}.zel");
     }
