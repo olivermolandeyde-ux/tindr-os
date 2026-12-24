@@ -457,10 +457,14 @@ impl Desktop {
     /// Gives `app` a text as if it were typed, with nothing held down: what is pasted
     /// from the clipboard history comes while Ctrl is still under the finger.
     pub(crate) fn type_into(&mut self, app: AppId, text: &str) {
+        if text.chars().count() > MAX_PASTE {
+            self.notify("Utklipp", "Bare de første 512 tegnene ble limt inn");
+        }
         for c in text.chars().take(MAX_PASTE) {
             let key = match c {
                 '\n' => Key::Enter,
-                ' ' => Key::Space,
+                // Tab moves between the fields of an app: a space keeps the words apart.
+                ' ' | '\t' => Key::Space,
                 c if c.is_control() => continue,
                 c => Key::Char(c),
             };

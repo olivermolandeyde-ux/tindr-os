@@ -960,6 +960,9 @@ impl Desktop {
         self.backup_selected = 0;
         self.backup_contents = files;
         self.backup_status = String::from("lagret");
+        if self.is_hosted(AppId::Editor) {
+            self.notify("Sikkerhetskopi", "Tekstfilene i Editor er ikke med");
+        }
         true
     }
 
@@ -1352,6 +1355,15 @@ impl Desktop {
 
     /// Copies the active app's text to the front of the clipboard history.
     pub fn copy_active_to_clipboard(&mut self) -> bool {
+        let front = self.workspace().active;
+        let hosted = self
+            .workspace()
+            .windows
+            .iter()
+            .any(|w| Some(w.id) == front && self.is_hosted(w.app));
+        if hosted {
+            self.notify("Utklipp", "Bruk Ctrl+C og Ctrl+V inne i appen");
+        }
         let Some(text) = self.copy_source_text() else {
             return false;
         };
@@ -1717,6 +1729,14 @@ impl Desktop {
 
     /// Opens or closes the time-travel view for notater.txt.
     pub fn toggle_timetravel(&mut self) {
+        // An editor in a process of its own keeps the versions of its files itself; the
+        // desktop has none to show.
+        if self.is_hosted(AppId::Editor) {
+            self.close_overlays();
+            self.open_app(AppId::Editor);
+            self.notify("Tidsreise", "Tidligere versjoner ligger under «Versjoner»");
+            return;
+        }
         let open = !self.timetravel_open;
         self.close_overlays();
         self.timetravel_open = open;

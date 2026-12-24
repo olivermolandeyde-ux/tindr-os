@@ -16,6 +16,10 @@ const MAKS_BYTE = 131072
 /// The longest name versions can be kept for: the file system takes 47 bytes, and the
 /// number and the mark before the name need room.
 const MAKS_NAVN = 38
+/// Where text that could not be written waits, under the name of its file.
+const UTKAST = ".utkast"
+/// After so many writes, what is there is put away again.
+const MELLOM_VERSJONER = 300
 
 /// An earlier version: the name it is kept under, its number, the file it is of, its
 /// size and how it begins.
@@ -112,6 +116,8 @@ app Editor {
     /// The earlier versions of the shown file, the newest first, when they are asked for.
     @tilstand var versjoner: [Versjon] = []
     @tilstand var viserVersjoner = false
+    /// Writes since what was there was last put away.
+    @tilstand var skrevet = 0
 
     async fn lesListe() {
         do {
@@ -128,6 +134,57 @@ app Editor {
             filer = ut.sortertMed { a, b in nøkkel(a) < nøkkel(b) }
         } catch {
             melding = "Kan ikke lese mappa"
+        }
+    }
+
+    /// Whether there is a file of this name now, whoever made it.
+    async fn finnes(navn: String) -> Bool {
+        var ja = true
+        do {
+            let _ = try await hjem.mappe().åpne(navn)
+        } catch .finnesIkke {
+            ja = false
+        } catch {
+            ja = true
+        }
+        return ja
+    }
+
+    /// Text that cannot be written to its file is put here, so that closing the window
+    /// does not lose it. False when it could not.
+    async fn leggUtkast(navn: String, innhold: String) -> Bool {
+        if navn.bytes.antall > MAKS_NAVN { return false }
+        var lagt = true
+        do {
+            let rot = hjem.mappe()
+            var harMappe = false
+            for post in try await rot.liste() {
+                if post.navn == UTKAST { harMappe = true }
+            }
+            if !harMappe { try await rot.nyMappe(UTKAST) }
+            let mappe = rot.mappe(UTKAST)
+            var fantes = true
+            do {
+                let fil = try await mappe.åpne(navn)
+                try await fil.erstatt(innhold)
+            } catch .finnesIkke {
+                fantes = false
+            }
+            if !fantes {
+                let fil = try await mappe.opprett(navn)
+                try await fil.erstatt(innhold)
+            }
+        } catch {
+            lagt = false
+        }
+        return lagt
+    }
+
+    async fn fjernUtkast(navn: String) {
+        do {
+            try await hjem.mappe().mappe(UTKAST).fjern(navn)
+        } catch {
+            // There was none.
         }
     }
 
@@ -251,6 +308,7 @@ app Editor {
             return
         }
         viserVersjoner = false
+        await lesListe()
         // Text that is only here is not thrown away by looking at another file.
         if !ulest && tekst != påDisk {
             if navn != vises { melding = "Ikke lagret: lagre eller forkast teksten først" }
@@ -262,6 +320,7 @@ app Editor {
         påDisk = ""
         melding = ""
         urørt = false
+        skrevet = 0
         do {
             let fil = try await hjem.mappe().åpne(navn)
             let innhold = try await fil.lesAlt()
@@ -279,10 +338,23 @@ app Editor {
         } catch {
             melding = "Kan ikke lese \(navn)"
         }
+        if ulest { return }
+        // Text from before that never reached the file.
+        do {
+            let fil = try await hjem.mappe().mappe(UTKAST).åpne(navn)
+            let utkast = try await fil.lesAlt()
+            if utkast != påDisk {
+                tekst = utkast
+                melding = "Ulagret utkast. «Prøv igjen» legger det i fila, «Forkast» fjerner det."
+            }
+        } catch {
+            // There is none.
+        }
     }
 
     /// The text is given up, and the file is read again.
     async fn forkast() {
+        await fjernUtkast(vises)
         påDisk = tekst
         await åpne(vises)
     }
@@ -298,22 +370,23 @@ app Editor {
         var nummer = 2
         while navn.erTom && nummer < 100 {
             let forslag = "kopi \(nummer).txt"
-            var opptatt = false
-            for finnes in filer {
-                if finnes == forslag { opptatt = true }
-            }
-            if !opptatt { navn = forslag }
+            if !await finnes(forslag) { navn = forslag }
             nummer += 1
         }
-        var skrevet = false
+        if navn.erTom {
+            melding = "Ikke lagret: det er for mange kopier fra før"
+            return
+        }
+        var lagret = false
         do {
             let fil = try await hjem.mappe().opprett(navn)
             try await fil.erstatt(tekst)
-            skrevet = true
+            lagret = true
         } catch {
             melding = "Ikke lagret. Disken kan være full."
         }
-        if skrevet {
+        if lagret {
+            await fjernUtkast(vises)
             påDisk = tekst
             await lesListe()
             await åpne(navn)
@@ -332,11 +405,17 @@ app Editor {
         }
         skriver = false
         if !feil.erTom {
-            melding = feil
-        } else if vises.bytes.antall > MAKS_NAVN {
-            melding = "Lagret. Ingen versjoner: navnet er for langt."
+            if await leggUtkast(vises, tekst) {
+                melding = feil
+            } else {
+                melding = "\(feil). Lukker du vinduet, går teksten tapt."
+            }
         } else {
+            await fjernUtkast(vises)
             melding = "Lagret"
+        }
+        if feil.erTom && vises.bytes.antall > MAKS_NAVN {
+            melding = "Lagret. Ingen versjoner: navnet er for langt."
         }
     }
 
@@ -355,16 +434,24 @@ app Editor {
             }
             if fantes && nå != påDisk {
                 galt = "Ikke lagret: \(vises) er endret et annet sted"
+            } else if !fantes && !påDisk.erTom {
+                galt = "Ikke lagret: \(vises) er slettet eller flyttet"
             } else {
                 // What was there before the first change is put away, or nothing is
-                // written.
+                // written. So is what a large deletion takes, and now and then what
+                // has been there for many writes.
+                if ny.bytes.antall < påDisk.bytes.antall / 2 || skrevet >= MELLOM_VERSJONER {
+                    urørt = true
+                }
                 if urørt && vises.bytes.antall <= MAKS_NAVN {
                     if !await taVare(vises, påDisk) {
                         galt = "Ikke lagret: forrige versjon kunne ikke tas vare på"
                     }
                 }
                 if galt.erTom {
+                    if urørt { skrevet = 0 }
                     urørt = false
+                    skrevet += 1
                     if fantes {
                         let fil = try await hjem.mappe().åpne(vises)
                         try await fil.erstatt(ny)
@@ -390,11 +477,10 @@ app Editor {
             melding = feil
             return
         }
-        for finnes in filer {
-            if finnes == navn {
-                melding = "Navnet er tatt"
-                return
-            }
+        if await finnes(navn) {
+            await lesListe()
+            melding = "Navnet er tatt"
+            return
         }
         if skriver || (!ulest && tekst != påDisk) {
             melding = "Ikke lagret: lagre eller forkast teksten først"
@@ -468,7 +554,11 @@ app Editor {
                     Tekst(melding).stil(.dempet)
                     if !skriver && tekst != påDisk {
                         Rekke(avstand: .s) {
-                            Knapp("Prøv igjen") { await lagre() }
+                            Knapp("Prøv igjen") {
+                                // A file that was taken away is made anew by this.
+                                if !await finnes(vises) { påDisk = "" }
+                                await lagre()
+                            }
                             Knapp("Lagre som ny fil") { await lagreSomNy() }
                             Knapp("Forkast") { await forkast() }.stil(.dempet)
                         }

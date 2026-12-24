@@ -2417,3 +2417,9 @@ karakter fra fersk underagent.
 Fersk underagent: utseende 4, oppførsel 2, tester 3 (krav 5). Alvorligst: ulagret tekst kunne
 forsvinne ved full disk og konflikt, og skrivebordets tidsreise, utklipp og sikkerhetskopi virket
 på en tekst ingen ser. Rettet i 813f057 med prøver per funn; ny fersk vurdering pågår.
+
+Ny fersk vurdering av 813f057: utseende 5, oppførsel 3, tester 4. «Ny fil» og «Lagre som ny
+fil» kunne tømme en fil laget et annet sted, og tidsreise viste frødata. Rettet: disken spørres
+før noe lages, ulagret tekst legges i `/home/.utkast`, tidsreise viser til «Versjoner», versjon
+tas også før store slettinger og hver 300. lagring. Kjent: ved full disk går teksten tapt om
+vinduet lukkes (appen sier det), og versjonene har ikke tidspunkt.

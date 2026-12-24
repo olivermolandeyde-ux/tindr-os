@@ -4373,7 +4373,24 @@ fn what_the_desktop_cannot_see_in_a_hosted_editor_it_does_not_claim_to_have() {
     // A backup does not say it has notes it cannot read.
     assert!(d.create_backup());
     assert!(!d.backup_user_files().iter().any(|f| f.0 == "/notater.txt"));
-    // Time travel points to where the versions are, and claims no rollback.
+    // Time travel shows no versions of its own: it sends the user to the app.
+    d.toggle_timetravel();
+    assert!(!d.timetravel_open);
+    assert!(d.notifications.iter().any(|n| n.body.contains("Versjoner")));
     d.restore_note_revision();
     assert!(d.editor_text.is_empty());
+    // A paste that is cut short is said to be, and a tab keeps the words apart.
+    let _ = d.app_events();
+    d.clipboard.copy(&"a\t".repeat(300));
+    assert!(d.paste_clipboard_selected());
+    let typed = d.app_events();
+    assert_eq!(typed.len(), 512);
+    assert!(matches!(
+        typed[1],
+        AppEvent::Key {
+            key: Key::Space,
+            ..
+        }
+    ));
+    assert!(d.notifications.iter().any(|n| n.body.contains("512")));
 }

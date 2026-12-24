@@ -3477,3 +3477,109 @@ fn the_shipped_editor_is_built_from_its_source() {
     let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
     assert!(lock.contains(&line), "build the app again: {line}");
 }
+
+fn new_file(b: &mut Bench, name: &str) {
+    let field = b.centre(b.last_field());
+    b.click_at(field);
+    b.write(name);
+    b.click("Ny fil");
+    settle(b);
+}
+
+/// Closes the editor's window and opens it again, on the same machine.
+fn reopened(b: Bench) -> Bench {
+    let machine = b.machine;
+    let mut app = App::load(EDITOR, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(640, 420, 1);
+    app.start();
+    let mut b = Bench {
+        app,
+        machine,
+        h: 440,
+        k: 1,
+    };
+    settle(&mut b);
+    b
+}
+
+#[test]
+fn a_file_made_elsewhere_is_never_emptied_or_written_over() {
+    let mut b = editor();
+    let mut m = b.machine.clone();
+    // Made after the editor read what is there.
+    m.write("/home/viktig.txt", b"ANDRES").unwrap();
+    new_file(&mut b, "viktig");
+    assert_eq!(held(&b, "/home/viktig.txt"), "ANDRES");
+    assert!(said_so(&b, "Navnet er tatt"), "{:?}", b.texts());
+    m.write("/home/kopi 2.txt", b"ANDRES KOPI").unwrap();
+    m.write("/home/notater.txt", b"av en annen").unwrap();
+    add(&mut b, "!");
+    b.click("Lagre som ny fil");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/kopi 2.txt"), "ANDRES KOPI");
+    assert_eq!(held(&b, "/home/kopi 3.txt"), "blåbær!");
+}
+
+#[test]
+fn text_that_did_not_reach_its_file_is_there_when_the_window_is_opened_again() {
+    let mut b = editor();
+    b.machine
+        .clone()
+        .write("/home/notater.txt", b"av en annen")
+        .unwrap();
+    add(&mut b, "!");
+    let mut b = reopened(b);
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær!");
+    assert!(said_so(&b, "Ulagret utkast"), "{:?}", b.texts());
+    assert_eq!(held(&b, "/home/notater.txt"), "av en annen");
+    // Chosen, it goes into the file, and what was there is kept.
+    b.click("Prøv igjen");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær!");
+    let kept = kept_versions(&b);
+    assert!(
+        kept.iter()
+            .any(|n| held(&b, &format!("/home/.versjoner/{n}")) == "av en annen"),
+        "{kept:?}"
+    );
+    let b = reopened(b);
+    assert!(!said_so(&b, "Ulagret utkast"), "{:?}", b.texts());
+}
+
+#[test]
+fn a_full_disk_says_that_closing_would_lose_the_text() {
+    let mut b = editor();
+    b.machine.0.borrow_mut().full = true;
+    add(&mut b, "!");
+    assert!(said_so(&b, "går teksten tapt"), "{:?}", b.texts());
+}
+
+#[test]
+fn a_file_taken_away_is_not_made_again_unasked() {
+    let mut b = editor();
+    b.machine.0.borrow_mut().files.remove("/home/notater.txt");
+    add(&mut b, "!");
+    assert!(!b.machine.0.borrow().files.contains_key("/home/notater.txt"));
+    assert!(said_so(&b, "slettet eller flyttet"), "{:?}", b.texts());
+    b.click("Prøv igjen");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær!");
+}
+
+#[test]
+fn what_a_large_deletion_takes_is_kept_as_a_version() {
+    let mut b = editor();
+    add(&mut b, " og mer tekst");
+    let at = b.centre(b.first(Kind::TextArea));
+    b.click_at(at);
+    b.ctrl('a');
+    b.key(Key::Delete);
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "");
+    let kept = kept_versions(&b);
+    assert!(
+        kept.iter()
+            .any(|n| held(&b, &format!("/home/.versjoner/{n}")) == "blåbær og mer tekst"),
+        "{kept:?}"
+    );
+}
