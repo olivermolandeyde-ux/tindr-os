@@ -2379,3 +2379,9 @@ Diagnosestart: kontrolleren svarer, tastaturet svarer `fa`, og Enter og mellomro
 avbrudd (1c/9c, 39/b9). Styreflaten svarer `fa`, men ingen bytes fra den er sett; den går
 trolig over I²C. ACPI-tolken stopper med Unsupported(95), og må rettes før I²C-enheter kan
 finnes.
+
+## 2026-12-24: skrivebordet styres med tastaturet på HP-en
+
+Oliver åpnet søket og Editor med tastaturet og skrev tekst. Ingen peker: styreflaten trenger en
+I²C-HID-driver. Bedt om ACPI-tabellene (DSDT og SSDT), `lspci -nn` og listen over
+inndataenheter fra Linux på maskinen.
