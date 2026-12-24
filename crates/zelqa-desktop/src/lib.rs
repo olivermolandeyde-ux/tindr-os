@@ -925,10 +925,14 @@ impl Desktop {
     /// text.
     fn backup_user_files(&self) -> Vec<(String, Vec<u8>)> {
         let mut files = Vec::new();
-        files.push((
-            String::from("/notater.txt"),
-            self.notes.current().as_bytes().to_vec(),
-        ));
+        // An editor in a process of its own writes its files itself: the desktop does
+        // not have their text, and does not claim to keep it.
+        if !self.is_hosted(AppId::Editor) {
+            files.push((
+                String::from("/notater.txt"),
+                self.notes.current().as_bytes().to_vec(),
+            ));
+        }
         let mut clips = String::new();
         for entry in self.clipboard.entries() {
             clips.push_str(&format!(
@@ -1329,6 +1333,10 @@ impl Desktop {
     fn copy_source_text(&self) -> Option<String> {
         let id = self.workspace().active?;
         let app = self.workspace().windows.iter().find(|w| w.id == id)?.app;
+        // What an app in a process of its own has on its screen is not known here.
+        if self.is_hosted(app) {
+            return None;
+        }
         let text = match app {
             AppId::Editor => self.editor_text.clone(),
             AppId::Terminal => self.term_input.clone(),
@@ -1375,6 +1383,10 @@ impl Desktop {
         else {
             return false;
         };
+        if self.is_hosted(app) {
+            self.type_into(app, &text);
+            return true;
+        }
         let before = self.undo_snapshot();
         let pasted = match app {
             AppId::Editor => {
@@ -1728,6 +1740,12 @@ impl Desktop {
     /// Rolls notater.txt back to the selected revision: the editor buffer gets
     /// the old content and the rollback is recorded as a new revision.
     fn restore_note_revision(&mut self) {
+        if self.is_hosted(AppId::Editor) {
+            self.timetravel_open = false;
+            self.open_app(AppId::Editor);
+            self.notify("Tidsreise", "Se «Versjoner» i Editor");
+            return;
+        }
         let Some((_index, content, label, was_newest)) = self.timetravel_target() else {
             return;
         };

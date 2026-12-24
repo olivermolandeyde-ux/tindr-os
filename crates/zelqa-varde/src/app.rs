@@ -1065,11 +1065,25 @@ impl App {
         self.shortcut(key, mods);
     }
 
-    /// The field of many lines a letter is meant for when none has been chosen: the only
+    /// The field of many lines a key of writing is meant for when none has been chosen: the only
     /// one there is, in an app that has no keys of its own. So a user can write as soon
     /// as the window is there, and after a button has been clicked.
     fn page_for(&self, key: Key, mods: Mods) -> Option<usize> {
-        if !matches!(key, Key::Char(_)) || mods.ctrl || mods.alt || self.by_keys {
+        let for_text = match key {
+            // Select all and paste are about the text; other Ctrl keys are not.
+            Key::Char(c) => !mods.ctrl || matches!(c, 'a' | 'v'),
+            Key::Enter
+            | Key::Backspace
+            | Key::Delete
+            | Key::Left
+            | Key::Right
+            | Key::Up
+            | Key::Down
+            | Key::Home
+            | Key::End => true,
+            _ => false,
+        };
+        if !for_text || mods.alt || self.by_keys {
             return None;
         }
         let nodes = &self.host.tree.nodes;

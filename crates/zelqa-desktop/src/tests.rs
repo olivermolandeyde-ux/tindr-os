@@ -4333,3 +4333,47 @@ fn the_keyboard_layout_is_kept_with_the_session_and_undone() {
     assert!(d.undo());
     assert_eq!(d.keyboard_layout(), 0);
 }
+
+#[test]
+fn what_the_desktop_cannot_see_in_a_hosted_editor_it_does_not_claim_to_have() {
+    use crate::hosted::AppEvent;
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    // Something on the clipboard, copied from the terminal before the editor is opened.
+    d.open_app(AppId::Terminal);
+    for c in "ls æ".chars() {
+        d.handle(if c == ' ' { Key::Space } else { Key::Char(c) });
+    }
+    assert!(d.copy_active_to_clipboard());
+    d.host_app(AppId::Editor);
+    d.open_app(AppId::Editor);
+    let _ = d.app_events();
+    // Nothing of it can be copied from here.
+    assert!(!d.copy_active_to_clipboard());
+    // A paste is typed into the app, with nothing held down.
+    d.set_held_keys(false, true);
+    assert!(d.paste_clipboard_selected());
+    let typed: alloc::vec::Vec<Key> = d
+        .app_events()
+        .into_iter()
+        .map(|e| match e {
+            AppEvent::Key {
+                app: AppId::Editor,
+                key,
+                shift: false,
+                ctrl: false,
+            } => key,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        typed,
+        [Key::Char('l'), Key::Char('s'), Key::Space, Key::Char('æ')]
+    );
+    // A backup does not say it has notes it cannot read.
+    assert!(d.create_backup());
+    assert!(!d.backup_user_files().iter().any(|f| f.0 == "/notater.txt"));
+    // Time travel points to where the versions are, and claims no rollback.
+    d.restore_note_revision();
+    assert!(d.editor_text.is_empty());
+}

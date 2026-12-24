@@ -3195,8 +3195,8 @@ fn a_file_changed_elsewhere_is_left_alone_and_a_full_disk_is_said() {
     assert_eq!(held(&b, "/home/notater.txt"), "av en annen");
     let said = b.texts().join(" | ");
     assert!(said.contains("endret et annet sted"), "{said}");
-    // Chosen again, it is read anew and can be written.
-    b.click("notater.txt");
+    // Given up by the user's choice, it is read anew and can be written.
+    b.click("Forkast");
     settle(&mut b);
     add(&mut b, "?");
     assert_eq!(held(&b, "/home/notater.txt"), "av en annen?");
@@ -3225,7 +3225,7 @@ fn what_was_there_before_a_change_is_kept_and_can_be_brought_back() {
     assert_eq!(held(&b, "/home/.versjoner/1~notater.txt"), "blåbær");
     b.click("Versjoner");
     settle(&mut b);
-    b.click("Versjon 1, 8 byte");
+    b.click("1: blåbær (8 byte)");
     settle(&mut b);
     assert_eq!(held(&b, "/home/notater.txt"), "blåbær");
     assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær");
@@ -3309,4 +3309,171 @@ fn the_notes_are_offered_before_the_file_exists() {
     b.write("hei");
     settle(&mut b);
     assert_eq!(held(&b, "/home/notater.txt"), "hei");
+}
+
+fn said_so(b: &Bench, what: &str) -> bool {
+    b.texts().iter().any(|t| t.contains(what))
+}
+
+#[test]
+fn text_that_could_not_be_saved_is_not_dropped_by_looking_elsewhere() {
+    let mut b = editor();
+    b.machine.0.borrow_mut().full = true;
+    add(&mut b, " viktig");
+    b.click("aa.txt");
+    settle(&mut b);
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær viktig");
+    assert!(said_so(&b, "lagre eller forkast"), "{:?}", b.texts());
+    // With room again it is saved as it stands.
+    b.machine.0.borrow_mut().full = false;
+    b.click("Prøv igjen");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær viktig");
+    b.click("aa.txt");
+    settle(&mut b);
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "x");
+}
+
+#[test]
+fn after_a_change_elsewhere_the_text_can_become_a_new_file_or_be_given_up() {
+    let mut b = editor();
+    b.machine
+        .clone()
+        .write("/home/notater.txt", b"av en annen")
+        .unwrap();
+    add(&mut b, "!");
+    b.click("Lagre som ny fil");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/kopi 2.txt"), "blåbær!");
+    assert_eq!(held(&b, "/home/notater.txt"), "av en annen");
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær!");
+    b.click("notater.txt");
+    settle(&mut b);
+    b.machine
+        .clone()
+        .write("/home/notater.txt", b"igjen")
+        .unwrap();
+    add(&mut b, "?");
+    b.click("Forkast");
+    settle(&mut b);
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "igjen");
+    assert_eq!(held(&b, "/home/notater.txt"), "igjen");
+}
+
+#[test]
+fn nothing_is_written_over_before_what_was_there_is_put_away() {
+    let mut b = editor();
+    b.machine.0.borrow_mut().refused = "/home/.versjoner/1~notater.txt".into();
+    add(&mut b, "!");
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær");
+    assert!(said_so(&b, "forrige versjon"), "{:?}", b.texts());
+    // No empty version is left to be brought back by mistake.
+    assert!(kept_versions(&b).is_empty(), "{:?}", kept_versions(&b));
+    b.machine.0.borrow_mut().refused = String::new();
+    b.click("Prøv igjen");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær!");
+    assert_eq!(held(&b, "/home/.versjoner/1~notater.txt"), "blåbær");
+}
+
+#[test]
+fn too_much_text_and_too_long_a_name_are_said_and_nothing_is_lost() {
+    let mut b = editor();
+    b.machine
+        .clone()
+        .write("/home/aa.txt", &[b'a'; 16384])
+        .unwrap();
+    b.click("aa.txt");
+    settle(&mut b);
+    add(&mut b, "b");
+    assert!(said_so(&b, "16 kB"), "{:?}", b.texts());
+    assert_eq!(held(&b, "/home/aa.txt").len(), 16384);
+    b.click("notater.txt");
+    settle(&mut b);
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text.len(), 16385);
+    b.click("Forkast");
+    settle(&mut b);
+    let field = b.centre(b.last_field());
+    b.click_at(field);
+    b.write(&"n".repeat(35));
+    b.click("Ny fil");
+    settle(&mut b);
+    assert!(said_so(&b, "for langt"), "{:?}", b.texts());
+}
+
+#[test]
+fn one_files_many_versions_go_before_another_files_only_one() {
+    let mut b = editor();
+    {
+        let mut m = b.machine.clone();
+        m.make_folder("/home/.versjoner").unwrap();
+        m.write("/home/.versjoner/1~aa.txt", b"den eneste").unwrap();
+        for n in 2..=20 {
+            m.write(&format!("/home/.versjoner/{n}~bb.txt"), b"en av mange")
+                .unwrap();
+        }
+    }
+    add(&mut b, "!");
+    let kept = kept_versions(&b);
+    assert_eq!(kept.len(), 20, "{kept:?}");
+    assert!(kept.iter().any(|n| n == "1~aa.txt"), "{kept:?}");
+    assert!(!kept.iter().any(|n| n == "2~bb.txt"), "{kept:?}");
+}
+
+#[test]
+fn files_are_in_norwegian_order() {
+    let mut b = editor();
+    for name in ["Ål.txt", "Ørret.txt", "Ære.txt", "zebra.txt"] {
+        b.machine
+            .clone()
+            .write(&format!("/home/{name}"), b"")
+            .unwrap();
+    }
+    b.click("Ny fil");
+    let field = b.centre(b.last_field());
+    b.click_at(field);
+    b.write("mm");
+    b.click("Ny fil");
+    settle(&mut b);
+    let names: Vec<String> = buttons(&b)
+        .into_iter()
+        .filter(|n| n.ends_with(".txt"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "aa.txt",
+            "mm.txt",
+            "notater.txt",
+            "zebra.txt",
+            "Ære.txt",
+            "Ørret.txt",
+            "Ål.txt"
+        ]
+    );
+}
+
+#[test]
+fn enter_and_the_arrows_work_before_anything_is_chosen() {
+    let mut b = editor();
+    b.key(Key::Enter);
+    b.write("to");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær\nto");
+    let mut b = editor();
+    b.key(Key::Left);
+    b.key(Key::Backspace);
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbr");
+}
+
+#[test]
+fn the_shipped_editor_is_built_from_its_source() {
+    let source = include_bytes!("../../../apps/editor/editor.varde");
+    let lock = include_str!("../../../apps/editor/varde.lock");
+    let hash = source.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
+    assert!(lock.contains(&line), "build the app again: {line}");
 }

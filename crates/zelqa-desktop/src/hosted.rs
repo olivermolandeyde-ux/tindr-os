@@ -119,6 +119,9 @@ impl HostedApps {
     }
 }
 
+/// The most letters one paste gives an app.
+const MAX_PASTE: usize = 512;
+
 /// The inside of the window at `r`: all of it under the title bar.
 pub(crate) fn body(r: Rect, k: i32) -> Rect {
     let bar = TITLE_H * k;
@@ -449,6 +452,25 @@ impl Desktop {
             shift,
             ctrl,
         });
+    }
+
+    /// Gives `app` a text as if it were typed, with nothing held down: what is pasted
+    /// from the clipboard history comes while Ctrl is still under the finger.
+    pub(crate) fn type_into(&mut self, app: AppId, text: &str) {
+        for c in text.chars().take(MAX_PASTE) {
+            let key = match c {
+                '\n' => Key::Enter,
+                ' ' => Key::Space,
+                c if c.is_control() => continue,
+                c => Key::Char(c),
+            };
+            self.hosted.queue.push(AppEvent::Key {
+                app,
+                key,
+                shift: false,
+                ctrl: false,
+            });
+        }
     }
 
     /// Draws the inside of a hosted app's window: its picture, with the corners of the
