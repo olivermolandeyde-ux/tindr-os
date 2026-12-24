@@ -130,4 +130,7 @@ Uløst: markøren i Editor kom én gang ikke tilbake etter at vinduet var flytte
 - Kjent svakhet: ingen fil kan være større enn 256 kB ennå.
 - Vurderinger: Bilder og terminalen er godkjent med 5 av fersk underagent, og System-designet
   har din 5.
+- System-appen er nå også godkjent med 5 av fersk underagent. Alle de tre nye appene (Bilder,
+  Terminal, System) har bestått.
+- Rettet underveis: Tab nådde aldri appene i selve systemet. Ctrl+Tab bytter nå vindu.
 

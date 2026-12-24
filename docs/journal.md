@@ -2571,3 +2571,9 @@ helt ned til 420 punkter, og lista har en rad for kjernen og vinduene. 184 verts
 `app-system` på begge arkitekturer er grønne. Ikke gjort: Ctrl+Tab er ikke forklart noe sted
 i grensesnittet. Ny karakter gjenstår.
 
+## 2026-12-24 – System godkjent: 5/5/5
+
+Vurdert på dc47946. Tre ting står igjen som bør rettes senere: Nett har ingen egen rad (det
+kjører inne i skjermtjenesten til det er skrevet om i Varde), standardvinduet viser bare fem
+prosesser uten å rulle, og restposten heter «Annet» i kortet og «Kjernen og vinduer» i lista.
+
