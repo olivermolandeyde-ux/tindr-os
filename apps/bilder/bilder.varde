@@ -5,14 +5,18 @@ import tindr.fil
 
 /// The largest file the system reads in one go.
 const STØRST = 262144
-/// How many names the list has room for.
-const SYNLIGE = 7
+/// How many names the list holds at a time; the wheel reaches those below the chosen one.
+const SYNLIGE = 40
+/// The most pictures listed.
+const FLEST = 500
 
 /// A picture there is: the folder it is in ("" is home), its name and its size.
 struct Funn {
     var mappe: String
     var navn: String
     var byte: Int
+    /// What it is ordered by, worked out once.
+    var orden: String
 }
 
 /// The folders looked in, besides home itself.
@@ -37,7 +41,6 @@ fn erBilde(navn: String) -> Bool {
 /// in sight.
 fn først(nå: Int, antall: Int) -> Int {
     var fra = nå - 3
-    if fra > antall - SYNLIGE { fra = antall - SYNLIGE }
     if fra < 0 { fra = 0 }
     return fra
 }
@@ -68,6 +71,8 @@ app Bilder {
     @tilstand var fil: File? = nil
     @tilstand var melding = ""
     @tilstand var lest = false
+    /// What the reading of the folders had to leave out, if anything.
+    @tilstand var mangler = ""
 
     async fn iMappe(mappe: String) -> [Funn] {
         var ut: [Funn] = []
@@ -76,23 +81,43 @@ app Bilder {
             if !mappe.erTom { dir = dir.mappe(mappe) }
             for post in try await dir.liste() {
                 if !post.erMappe && erBilde(post.navn) {
-                    ut.leggTil(Funn(mappe: mappe, navn: post.navn, byte: post.størrelse))
+                    let orden = "\(nøkkel(post.navn))/\(mappe)"
+                    ut.leggTil(Funn(mappe: mappe, navn: post.navn, byte: post.størrelse, orden: orden))
                 }
             }
-        } catch {
+        } catch .finnesIkke {
             // A folder that is not there holds no pictures.
+        } catch {
+            var hvor = mappe
+            if hvor.erTom { hvor = "hjemmemappa" }
+            mangler = "Kan ikke lese \(hvor). Den har kanskje for mange filer."
         }
         return ut
     }
 
     async fn les() {
+        // The same picture is shown again, wherever it now stands in the row.
+        var vist = ""
+        if nå < alle.antall { vist = merke(alle[nå]) }
+        mangler = ""
         var ut: [Funn] = await iMappe("")
         for mappe in mapper() {
             for funn in await iMappe(mappe) { ut.leggTil(funn) }
         }
-        alle = ut.sortertMed { a, b in nøkkel(merke(a)) < nøkkel(merke(b)) }
+        var sortert = ut.sortertMed { a, b in a.orden < b.orden }
+        if sortert.antall > FLEST {
+            var første: [Funn] = []
+            for i in 0..<FLEST { første.leggTil(sortert[i]) }
+            sortert = første
+            mangler = "Viser de første \(FLEST) bildene"
+        }
+        alle = sortert
+        var valgt = nå
+        for i in 0..<alle.antall {
+            if merke(alle[i]) == vist { valgt = i }
+        }
         lest = true
-        await vis(nå)
+        await vis(valgt)
     }
 
     /// Shows picture number `n`, counting round from either end.
@@ -126,6 +151,7 @@ app Bilder {
                 Kolonne(avstand: .s, justering: .strekk) {
                     Tekst("Ingen bilder ennå").stil(.uthevet)
                     Tekst("Legg PNG- eller JPEG-filer i mappa Bilder.").stil(.dempet)
+                    if !mangler.erTom { Tekst(mangler) }
                     Rekke(avstand: .s) {
                         Knapp("Les på nytt") { await les() }.stil(.dempet)
                     }
@@ -147,6 +173,7 @@ app Bilder {
                         .utfylling(.s)
                     }
                     Knapp("Les på nytt") { await les() }.stil(.dempet)
+                    if !mangler.erTom { Tekst(mangler).stil(.dempet) }
                 }
                 .utfylling(.s)
                 .maksBredde(200)
@@ -157,12 +184,15 @@ app Bilder {
                     }
                     if let f = fil {
                         Bilde(f)
+                    }
+                    if !melding.erTom { Tekst(melding).stil(.dempet) }
+                    // Also under a picture that cannot be shown: one goes on from it.
+                    if !alle.erTom {
                         Rekke(avstand: .s, fordeling: .midt) {
                             Knapp("Forrige") { await vis(nå - 1) }.snarvei("\u{2190}")
                             Knapp("Neste") { await vis(nå + 1) }.snarvei("\u{2192}")
                         }
                     }
-                    if !melding.erTom { Tekst(melding).stil(.dempet) }
                 }
                 .utfylling(.s)
             }

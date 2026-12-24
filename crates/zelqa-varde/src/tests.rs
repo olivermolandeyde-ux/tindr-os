@@ -3870,5 +3870,51 @@ fn the_list_follows_the_chosen_picture_among_many() {
     assert!(said_so(&b, "21 av 30"), "{:?}", b.texts());
     let shown = buttons(&b);
     assert!(shown.iter().any(|n| n == "30.png"), "{shown:?}");
-    assert!(shown.len() <= 10, "{shown:?}");
+    assert!(shown.len() <= 43, "{shown:?}");
+}
+
+#[test]
+fn one_goes_on_from_a_picture_that_is_too_large() {
+    let big = vec![0u8; 300_000];
+    let mut b = viewer(&[
+        ("/home/a.png", RED_BLUE),
+        ("/home/b.png", &big),
+        ("/home/c.jpg", GREEN),
+    ]);
+    b.key(Key::Right);
+    settle(&mut b);
+    assert!(said_so(&b, "for stor"), "{:?}", b.texts());
+    b.key(Key::Right);
+    settle(&mut b);
+    assert!(coloured(&mut b, 0, 200, 0) > 200);
+    b.click("a.png");
+    settle(&mut b);
+    assert!(coloured(&mut b, 255, 0, 0) > 300);
+}
+
+#[test]
+fn a_thousand_pictures_are_listed_up_to_the_limit_and_nothing_stops() {
+    let names: Vec<String> = (1000..2000)
+        .map(|n| format!("/home/bilde-{n}.png"))
+        .collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), RED_BLUE)).collect();
+    let b = viewer(&files);
+    assert!(said_so(&b, "1 av 500"), "{:?}", b.texts());
+    assert!(said_so(&b, "de første 500"), "{:?}", b.texts());
+}
+
+#[test]
+fn reading_again_keeps_the_same_picture_and_the_names_are_in_order() {
+    let mut b = viewer(&[("/home/c.png", RED_BLUE), ("/home/Bilder/z.jpg", GREEN)]);
+    let names = |b: &Bench| -> Vec<String> {
+        let all = buttons(b).into_iter();
+        all.filter(|n| n.ends_with(".png") || n.ends_with(".jpg"))
+            .collect()
+    };
+    assert_eq!(names(&b), ["c.png", "z.jpg"]);
+    b.machine.clone().write("/home/a.png", RED_BLUE).unwrap();
+    b.click("Les på nytt");
+    settle(&mut b);
+    assert_eq!(names(&b), ["a.png", "c.png", "z.jpg"]);
+    assert!(said_so(&b, "2 av 3"), "{:?}", b.texts());
 }
