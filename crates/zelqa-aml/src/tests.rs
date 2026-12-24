@@ -1566,3 +1566,26 @@ fn a_named_piece_of_a_buffer_is_written_by_one_method_and_seen_by_the_next() {
         Ok(Value::Buffer(vec![0, 0, 0, 0]))
     );
 }
+
+/// The way a table builds a package of timing numbers before it hands it back.
+#[test]
+fn an_element_stored_by_index_stays_in_the_package() {
+    let mut b = Builder::new();
+    b.method("PAIR", 2, |b| {
+        b.op(0x08)
+            .name("PKG_")
+            .package(2, &[int_bytes(0), int_bytes(0)]);
+        b.op(0x70).op(0x68).op(0x88).name("PKG_").int(0).op(0);
+        b.op(0x70).op(0x69).op(0x88).name("PKG_").int(1).op(0);
+        b.op(0xA4).name("PKG_");
+    });
+    let ns = load_one(&b.0);
+    let calls = [(
+        Path::parse("\\PAIR").unwrap(),
+        vec![Value::Integer(7), Value::Integer(9)],
+    )];
+    assert_eq!(
+        ns.evaluate_in_turn(&[], &calls, &NoIo)[0],
+        Ok(Value::Package(vec![Value::Integer(7), Value::Integer(9)]))
+    );
+}

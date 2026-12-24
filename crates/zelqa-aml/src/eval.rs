@@ -102,6 +102,12 @@ const MAX_ALIAS_CHAIN: u8 = 16;
 /// it writes goes nowhere.
 pub struct Reading<'a>(pub &'a dyn RegionIo);
 
+impl core::fmt::Debug for Reading<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Reading")
+    }
+}
+
 impl RegionIo for Reading<'_> {
     fn read(&self, space: u8, offset: u64) -> Option<u8> {
         self.0.read(space, offset)
@@ -1541,6 +1547,27 @@ impl<'a> Machine<'a> {
     ) -> Result<Value, Error> {
         let op = cur.peek().ok_or(Error::Truncated)?;
         match op {
+            // `Store (x, Index (PKG, n))`: the element is put into the container itself.
+            0x88 => {
+                cur.next_u8()?;
+                let container = self.parse_target_supername(frame, cur)?;
+                let index = self.int_arg(frame, cur)?;
+                let index = usize::try_from(index).map_err(|_| Error::OutOfRange)?;
+                self.consume_target(frame, cur)?;
+                let mut held = self.read_target(frame, &container)?;
+                match &mut held {
+                    Value::Package(elements) => {
+                        *elements.get_mut(index).ok_or(Error::OutOfRange)? = value.clone();
+                    }
+                    Value::Buffer(bytes) => {
+                        let byte = value.as_integer().ok_or(Error::Type)?;
+                        *bytes.get_mut(index).ok_or(Error::OutOfRange)? = byte as u8;
+                    }
+                    _ => return Err(Error::Type),
+                }
+                self.write_target(frame, &container, held)?;
+                Ok(value)
+            }
             0x00 => {
                 cur.next_u8()?;
                 Ok(value)

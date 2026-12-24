@@ -14,6 +14,7 @@ extern crate alloc;
 
 pub mod aml;
 pub mod aml_scan;
+pub mod i2c_hid;
 pub mod madt;
 pub mod timers;
 

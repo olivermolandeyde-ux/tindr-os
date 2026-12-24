@@ -27,7 +27,7 @@ mod value;
 mod tests;
 
 pub use codec::Cursor;
-pub use eval::{Limits, NoIo, RegionIo};
+pub use eval::{Limits, NoIo, Reading, RegionIo};
 pub use namespace::{
     FieldLocation, Method, NameSeg, Namespace, Node, Object, OperationRegion, ParsedName, Path,
 };
