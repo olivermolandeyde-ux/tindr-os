@@ -20,6 +20,24 @@ pub struct Session {
     root: String,
     /// Where one stands: the root or below it.
     at: String,
+    /// Who the prompt says is typing.
+    name: String,
+}
+
+/// The name before one is chosen, the machine's name, and the file the chosen name is
+/// kept in, in the root.
+const NAME: &str = "bruker";
+const HOST: &str = "zelqa";
+const NAME_FILE: &str = ".navn";
+const LONGEST_NAME: usize = 24;
+
+/// Whether `name` can stand in a prompt.
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= LONGEST_NAME
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
 }
 
 /// `path` as seen from `at`, with `.` and `..` worked out, and never above `root`.
@@ -101,7 +119,7 @@ impl Files for Rooted<'_> {
 }
 
 /// The commands there are, for `help`.
-const HELP: &str = "cd pwd ls cat echo printf cp mv rm mkdir touch head tail wc grep \
+const HELP: &str = "navn whoami cd pwd ls cat echo printf cp mv rm mkdir touch head tail wc grep \
 sort uniq rev tr cut seq tee ed true false\n";
 
 /// One command of a line, with where it reads from and writes to.
@@ -145,12 +163,26 @@ impl Session {
             last: 0,
             root: root.to_string(),
             at: root.to_string(),
+            name: NAME.to_string(),
         }
     }
 
-    /// What stands before what is typed: where one is, seen from the root.
+    /// Takes the name that was chosen before, if one was.
+    pub fn load(&mut self, files: &mut dyn Files) {
+        let path = format!("{}/{NAME_FILE}", self.root);
+        if let Ok(data) = files.read(&path)
+            && let Ok(text) = core::str::from_utf8(&data)
+            && is_name(text.trim())
+        {
+            self.name = text.trim().to_string();
+        }
+    }
+
+    /// What stands before what is typed: who, on which machine, and where, seen from
+    /// the root.
     pub fn prompt(&self) -> String {
-        format!("~{}> ", self.at.strip_prefix(&self.root).unwrap_or(""))
+        let at = self.at.strip_prefix(&self.root).unwrap_or("");
+        format!("{}@{HOST}:~{at}$ ", self.name)
     }
 
     /// Runs one line and gives what it has to say.
@@ -212,6 +244,22 @@ impl Session {
                 return Ok((0, Vec::new()));
             }
             "pwd" => return Ok((0, format!("{}\n", self.at).into_bytes())),
+            "whoami" => return Ok((0, format!("{}\n", self.name).into_bytes())),
+            // `navn Ola` chooses what the prompt says, and it is remembered.
+            "navn" => {
+                let Some(name) = arg.filter(|_| stage.args.len() == 2) else {
+                    return Ok((0, format!("{}\n", self.name).into_bytes()));
+                };
+                if !is_name(name) {
+                    return Err("navn: bare bokstaver, tall, - og _, høyst 24\n".to_string());
+                }
+                let path = format!("{}/{NAME_FILE}", self.root);
+                files
+                    .write(&path, name.as_bytes())
+                    .map_err(|()| "navn: kunne ikke lagres\n".to_string())?;
+                self.name = name.to_string();
+                return Ok((0, Vec::new()));
+            }
             "help" | "hjelp" => return Ok((0, HELP.as_bytes().to_vec())),
             _ => {}
         }

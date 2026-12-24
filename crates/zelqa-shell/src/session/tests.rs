@@ -92,12 +92,12 @@ fn files_folders_pipes_and_redirections() {
         assert_eq!(run(&mut s, &mut disk, line), "", "{line}");
     }
     assert_eq!(disk.files["/home/notater/b.txt"], b"alfa\nbeta\n");
-    assert_eq!(s.prompt(), "~/notater> ");
+    assert_eq!(s.prompt(), "bruker@zelqa:~/notater$ ");
     assert_eq!(run(&mut s, &mut disk, "ls"), "a.txt\nb.txt\n");
     assert_eq!(run(&mut s, &mut disk, "grep al b.txt | wc -l"), "1\n");
     assert_eq!(run(&mut s, &mut disk, "pwd"), "/home/notater\n");
     assert_eq!(run(&mut s, &mut disk, "cd"), "");
-    assert_eq!(s.prompt(), "~> ");
+    assert_eq!(s.prompt(), "bruker@zelqa:~$ ");
     assert_eq!(run(&mut s, &mut disk, "ls"), "notater/\n");
 }
 
@@ -114,7 +114,7 @@ fn nothing_above_the_root_is_reached() {
         assert!(!said.contains("nei"), "{path}: {said}");
     }
     let _ = run(&mut s, &mut disk, "cd ..");
-    assert_eq!(s.prompt(), "~> ");
+    assert_eq!(s.prompt(), "bruker@zelqa:~$ ");
     assert!(run(&mut s, &mut disk, "rm /").contains("kunne ikke"));
     assert!(run(&mut s, &mut disk, "rm ~").contains("kunne ikke"));
     assert!(disk.folders.contains("/home"));
@@ -143,4 +143,21 @@ fn variables_are_kept_between_lines() {
     assert_eq!(run(&mut s, &mut disk, "navn=verden"), "");
     assert_eq!(run(&mut s, &mut disk, "echo hei $navn"), "hei verden\n");
     assert_eq!(run(&mut s, &mut disk, "echo $HOME"), "/home\n");
+}
+
+#[test]
+fn a_chosen_name_stands_in_the_prompt_and_is_remembered() {
+    let (mut disk, mut s) = home();
+    assert_eq!(run(&mut s, &mut disk, "whoami"), "bruker\n");
+    assert_eq!(run(&mut s, &mut disk, "navn Åse"), "");
+    assert_eq!(s.prompt(), "Åse@zelqa:~$ ");
+    let mut again = Session::new("/home");
+    again.load(&mut disk);
+    assert_eq!(again.prompt(), "Åse@zelqa:~$ ");
+    // What would break the prompt is refused, also when it lies in the file.
+    assert!(run(&mut s, &mut disk, "navn 'to ord'").contains("bare bokstaver"));
+    disk.files.insert("/home/.navn".into(), b"a b\n".to_vec());
+    let mut third = Session::new("/home");
+    third.load(&mut disk);
+    assert_eq!(third.prompt(), "bruker@zelqa:~$ ");
 }

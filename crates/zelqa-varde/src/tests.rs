@@ -4062,19 +4062,22 @@ fn on_screen(b: &Bench, what: &str) -> bool {
 fn one_writes_after_the_prompt_at_the_block() {
     let mut b = terminal();
     let (rows, block) = screen(&b);
-    assert_eq!(rows, ["~>"]);
-    assert_eq!(block, (3, 0));
+    assert_eq!(rows, ["bruker@zelqa:~$"]);
+    assert_eq!(block, (16, 0));
     // Nothing has been clicked, and there is no field to click.
     assert!(!b.nodes().iter().any(|n| n.kind == Kind::Field));
     b.write("echo a  b");
     let (rows, block) = screen(&b);
-    assert_eq!(rows, ["~> echo a  b"]);
-    assert_eq!(block, (12, 0));
+    assert_eq!(rows, ["bruker@zelqa:~$ echo a  b"]);
+    assert_eq!(block, (25, 0));
     b.key(Key::Backspace);
-    assert_eq!(screen(&b).0, ["~> echo a"]);
+    assert_eq!(screen(&b).0, ["bruker@zelqa:~$ echo a"]);
     b.key(Key::Enter);
     settle(&mut b);
-    assert_eq!(screen(&b).0, ["~> echo a", "a", "~>"]);
+    assert_eq!(
+        screen(&b).0,
+        ["bruker@zelqa:~$ echo a", "a", "bruker@zelqa:~$"]
+    );
 }
 
 #[test]
@@ -4091,13 +4094,13 @@ fn the_terminal_runs_commands_on_the_real_files_and_shows_what_they_say() {
     command(&mut b, "cd bilder");
     command(&mut b, "echo 'hei; du' > en.txt");
     assert_eq!(held(&b, "/home/bilder/en.txt"), "hei; du\n");
-    assert!(on_screen(&b, "~/bilder> "), "{:?}", screen(&b));
+    assert!(on_screen(&b, "bruker@zelqa:~/bilder$ "), "{:?}", screen(&b));
     // A semicolon separates the commands of a canvas and is drawn all the same.
     assert!(on_screen(&b, "'hei; du'"), "{:?}", screen(&b));
     command(&mut b, "tull");
     assert!(on_screen(&b, "ukjent kommando: tull"), "{:?}", screen(&b));
     b.ctrl('l');
-    assert_eq!(screen(&b).0, ["~/bilder>"]);
+    assert_eq!(screen(&b).0, ["bruker@zelqa:~/bilder$"]);
     assert_eq!(b.app.stopped(), None);
 }
 
@@ -4109,11 +4112,11 @@ fn the_arrows_bring_back_commands_and_old_rows_can_be_looked_at() {
     let last = |b: &Bench| screen(b).0.last().cloned().unwrap_or_default();
     b.key(Key::Up);
     b.key(Key::Up);
-    assert_eq!(last(&b), "~> echo en");
+    assert_eq!(last(&b), "bruker@zelqa:~$ echo en");
     b.key(Key::Down);
-    assert_eq!(last(&b), "~> echo to");
+    assert_eq!(last(&b), "bruker@zelqa:~$ echo to");
     b.ctrl('u');
-    assert_eq!(last(&b), "~>");
+    assert_eq!(last(&b), "bruker@zelqa:~$");
     command(&mut b, "seq 1 60");
     let shown = |b: &Bench, what: &str| screen(b).0.iter().any(|r| r == what);
     // A window of 420 points holds 18 rows within its margin.
@@ -4125,7 +4128,7 @@ fn the_arrows_bring_back_commands_and_old_rows_can_be_looked_at() {
     assert!(shown(&b, "30") && !shown(&b, "60"), "{:?}", screen(&b));
     // What is typed goes to the end again.
     b.write("x");
-    assert_eq!(last(&b), "~> x");
+    assert_eq!(last(&b), "bruker@zelqa:~$ x");
 }
 
 #[test]
@@ -4136,7 +4139,7 @@ fn a_line_longer_than_the_window_goes_on_in_the_next_row() {
     // 70 letters fit in a window of 640 points within its margin.
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].len(), 70);
-    assert_eq!(block, (103 - 70, 1));
+    assert_eq!(block, (116 - 70, 1));
 }
 
 #[test]

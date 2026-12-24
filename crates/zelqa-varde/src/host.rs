@@ -211,7 +211,7 @@ impl HostState {
                 Grant::Settings => Handle::Settings,
                 Grant::Shell => {
                     let above = home.rsplit_once('/').map_or(home, |h| h.0);
-                    state.shell = Some(Shell::new(above));
+                    state.shell = Some(Shell::new(above, state.system.as_mut()));
                     Handle::Shell
                 }
                 Grant::Files => Handle::Files(home.into()),

@@ -64,8 +64,9 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(root: &str) -> Self {
-        let session = Session::new(root);
+    pub fn new(root: &str, system: &mut dyn System) -> Self {
+        let mut session = Session::new(root);
+        session.load(&mut Machine(system));
         let output = session.prompt();
         Shell {
             session,
