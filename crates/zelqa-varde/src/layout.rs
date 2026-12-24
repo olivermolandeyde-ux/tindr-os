@@ -214,6 +214,7 @@ impl<'a> Arrange<'a> {
         let n = self.node(i);
         match n.kind {
             Kind::Grid | Kind::Scroll | Kind::Progress | Kind::Slider | Kind::TextArea => true,
+            Kind::Web => true,
             // A canvas that wants to know its size gets all there is.
             Kind::Canvas => n.callback(event::SIZE).is_some(),
             // A picture gets all there is, unless the app has said how wide it may be.
@@ -324,6 +325,7 @@ impl<'a> Arrange<'a> {
                 };
                 (w * k + words, line.max(h * k))
             }
+            Kind::Web => (inner, SCROLL_MIN * k),
             Kind::Progress => (inner, 8 * k),
             Kind::Slider => (inner, 24 * k),
             Kind::Picker => {
@@ -516,7 +518,7 @@ impl<'a> Arrange<'a> {
     fn grows(&self, i: usize) -> bool {
         let n = self.node(i);
         match n.kind {
-            Kind::Scroll | Kind::TextArea => true,
+            Kind::Scroll | Kind::TextArea | Kind::Web => true,
             Kind::Canvas => self.fills(i) && !n.has(prop::MIN_HEIGHT),
             Kind::Image => self.fills(i),
             Kind::Column | Kind::Layers => n.children.iter().any(|&c| self.grows(c)),
@@ -541,6 +543,12 @@ impl<'a> Arrange<'a> {
         let align = n.number(prop::ALIGN, if n.kind == Kind::Row { 1 } else { 0 });
         match n.kind {
             Kind::Column => self.place_column(n, inner, clip),
+            Kind::Web => {
+                if let Some(page) = &n.page {
+                    let high = page.laid(crate::paint::page_width(r, k)).height * k;
+                    self.out.reach.push((i, (high - r.h).max(0)));
+                }
+            }
             Kind::Scroll => {
                 let id = n.id;
                 let sizes: Vec<i32> = n

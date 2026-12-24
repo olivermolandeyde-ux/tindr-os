@@ -20,6 +20,8 @@ pub const MAX_ATTRS: usize = 32;
 pub const MAX_NAME: usize = 32;
 /// Maximum length of an attribute value or text chunk.
 pub const MAX_TEXT: usize = 16_384;
+/// The most nodes [`parse_page`] keeps of a page.
+pub const MAX_PAGE_NODES: usize = 20_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HtmlError {
@@ -177,6 +179,38 @@ fn is_space(b: u8) -> bool {
 /// Parses an HTML document. Unknown tags are kept as elements; malformed
 /// nesting is closed at the end of its parent.
 pub fn parse(input: &str) -> Result<Document, HtmlError> {
+    build(input, false)
+}
+
+/// Parses a page as it is found out in the world. It never gives up: what is too big is
+/// cut or left out, scripts are dropped, and what is broken is read as well as it can be.
+pub fn parse_page(input: &str) -> Document {
+    build(input, true).unwrap_or_else(|_| Document {
+        root: Element {
+            tag: String::from("#document"),
+            attrs: Vec::new(),
+            children: Vec::new(),
+        },
+    })
+}
+
+/// The longest beginning of `text` that is at most `max` bytes of whole letters.
+fn cut(text: &str, max: usize) -> &str {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Where `close` begins in `rest`, however its letters are written.
+fn find_close(rest: &str, close: &str) -> Option<usize> {
+    let (r, c) = (rest.as_bytes(), close.as_bytes());
+    r.windows(c.len()).position(|w| w.eq_ignore_ascii_case(c))
+}
+
+fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
+    let most_nodes = if lenient { MAX_PAGE_NODES } else { MAX_NODES };
     let bytes = input.as_bytes();
     let mut i = 0usize;
     let mut root = Element {
@@ -194,7 +228,7 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
                       nodes: &mut usize|
      -> Result<(), HtmlError> {
         *nodes += 1;
-        if *nodes > MAX_NODES {
+        if *nodes > most_nodes {
             return Err(HtmlError::TooManyNodes);
         }
         if let Some(top) = stack.last_mut() {
@@ -209,6 +243,9 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
         if bytes[i] == b'<' {
             if input[i..].starts_with("<!--") {
                 let Some(end) = input[i + 4..].find("-->") else {
+                    if lenient {
+                        break;
+                    }
                     return Err(HtmlError::Truncated);
                 };
                 i += 4 + end + 3;
@@ -217,6 +254,9 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
             let next = bytes.get(i + 1).copied();
             if next == Some(b'!') || next == Some(b'?') {
                 let Some(end) = input[i..].find('>') else {
+                    if lenient {
+                        break;
+                    }
                     return Err(HtmlError::Truncated);
                 };
                 i += end + 1;
@@ -224,10 +264,13 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
             }
             if next == Some(b'/') {
                 let Some(end) = input[i..].find('>') else {
+                    if lenient {
+                        break;
+                    }
                     return Err(HtmlError::Truncated);
                 };
                 let name = input[i + 2..i + end].trim().to_ascii_lowercase();
-                if name.is_empty() || name.len() > MAX_NAME {
+                if (name.is_empty() || name.len() > MAX_NAME) && !lenient {
                     return Err(HtmlError::BadName);
                 }
                 i += end + 1;
@@ -251,7 +294,19 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
                 j += 1;
             }
             if j == name_start || j - name_start > MAX_NAME {
-                return Err(HtmlError::BadName);
+                if !lenient {
+                    return Err(HtmlError::BadName);
+                }
+                // A `<` that begins nothing is a letter like any other.
+                push_child(
+                    &mut stack,
+                    &mut root,
+                    Node::Text(String::from("<")),
+                    &mut nodes,
+                )
+                .ok();
+                i += 1;
+                continue;
             }
             let tag = input[name_start..j].to_ascii_lowercase();
             i = j;
@@ -262,6 +317,9 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
                     i += 1;
                 }
                 if i >= bytes.len() {
+                    if lenient {
+                        break;
+                    }
                     return Err(HtmlError::Truncated);
                 }
                 if bytes[i] == b'>' {
@@ -282,7 +340,15 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
                     i += 1;
                 }
                 if i == start || i - start > MAX_NAME {
-                    return Err(HtmlError::BadName);
+                    if !lenient {
+                        return Err(HtmlError::BadName);
+                    }
+                    // Past what is no name: at least one byte, so that it ends.
+                    i = i.max(start + 1);
+                    while i < bytes.len() && !is_space(bytes[i]) && bytes[i] != b'>' {
+                        i += 1;
+                    }
+                    continue;
                 }
                 let key = input[start..i].to_ascii_lowercase();
                 while i < bytes.len() && is_space(bytes[i]) {
@@ -295,6 +361,9 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
                         i += 1;
                     }
                     if i >= bytes.len() {
+                        if lenient {
+                            break;
+                        }
                         return Err(HtmlError::Truncated);
                     }
                     if bytes[i] == b'"' || bytes[i] == b'\'' {
@@ -305,12 +374,16 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
                             i += 1;
                         }
                         if i >= bytes.len() {
+                            if lenient {
+                                break;
+                            }
                             return Err(HtmlError::UnterminatedQuote);
                         }
-                        if i - vstart > MAX_TEXT {
+                        if i - vstart <= MAX_TEXT {
+                            value = decode_entities(&input[vstart..i])?;
+                        } else if !lenient {
                             return Err(HtmlError::TooLong);
                         }
-                        value = decode_entities(&input[vstart..i])?;
                         i += 1;
                     } else {
                         let vstart = i;
@@ -321,13 +394,17 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
                         {
                             i += 1;
                         }
-                        if i - vstart > MAX_TEXT {
+                        if i - vstart <= MAX_TEXT {
+                            value = decode_entities(&input[vstart..i])?;
+                        } else if !lenient {
                             return Err(HtmlError::TooLong);
                         }
-                        value = decode_entities(&input[vstart..i])?;
                     }
                 }
                 if attrs.len() >= MAX_ATTRS {
+                    if lenient {
+                        continue;
+                    }
                     return Err(HtmlError::TooLong);
                 }
                 if !attrs.iter().any(|(k, _)| *k == key) {
@@ -351,7 +428,10 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
                 children: Vec::new(),
             };
             if void || self_close {
-                push_child(&mut stack, &mut root, Node::Element(element), &mut nodes)?;
+                match push_child(&mut stack, &mut root, Node::Element(element), &mut nodes) {
+                    Err(_) if lenient => break,
+                    done => done?,
+                }
                 continue;
             }
             if raw {
@@ -361,27 +441,45 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
                     pat.push_str(&tag);
                     pat
                 };
-                let lower_rest = input[i..].to_ascii_lowercase();
-                let Some(end) = lower_rest.find(&close) else {
-                    return Err(HtmlError::Truncated);
+                let end = match find_close(&input[i..], &close) {
+                    Some(end) => end,
+                    None if lenient => input.len() - i,
+                    None => return Err(HtmlError::Truncated),
                 };
-                let text = &input[i..i + end];
-                if text.len() > MAX_TEXT {
+                let mut text = &input[i..i + end];
+                if lenient {
+                    // Scripts are never run here, so there is no reason to keep them.
+                    text = if tag == "script" {
+                        ""
+                    } else {
+                        cut(text, MAX_TEXT)
+                    };
+                } else if text.len() > MAX_TEXT {
                     return Err(HtmlError::TooLong);
                 }
                 let mut element = element;
                 if !text.is_empty() {
                     element.children.push(Node::Text(String::from(text)));
                 }
-                i += end + close.len();
+                i = (i + end + close.len()).min(input.len());
                 if bytes.get(i) == Some(&b'>') {
                     i += 1;
                 }
-                push_child(&mut stack, &mut root, Node::Element(element), &mut nodes)?;
+                match push_child(&mut stack, &mut root, Node::Element(element), &mut nodes) {
+                    Err(_) if lenient => break,
+                    done => done?,
+                }
                 continue;
             }
             if stack.len() + 1 > MAX_DEPTH {
-                return Err(HtmlError::TooDeep);
+                if !lenient {
+                    return Err(HtmlError::TooDeep);
+                }
+                // Deeper than we follow: what is inside stands beside it instead.
+                match push_child(&mut stack, &mut root, Node::Element(element), &mut nodes) {
+                    Err(_) => break,
+                    Ok(()) => continue,
+                }
             }
             stack.push(element);
         } else {
@@ -391,13 +489,19 @@ pub fn parse(input: &str) -> Result<Document, HtmlError> {
             while i < bytes.len() && bytes[i] != b'<' {
                 i += 1;
             }
-            let raw = &input[start..i];
+            let mut raw = &input[start..i];
             if raw.len() > MAX_TEXT {
-                return Err(HtmlError::TooLong);
+                if !lenient {
+                    return Err(HtmlError::TooLong);
+                }
+                raw = cut(raw, MAX_TEXT);
             }
             let text = decode_entities(raw)?;
             if !text.is_empty() {
-                push_child(&mut stack, &mut root, Node::Text(text), &mut nodes)?;
+                match push_child(&mut stack, &mut root, Node::Text(text), &mut nodes) {
+                    Err(_) if lenient => break,
+                    done => done?,
+                }
             }
         }
     }
@@ -444,6 +548,19 @@ pub fn decode_entities(text: &str) -> Result<String, HtmlError> {
             "Oslash" => Some("Ø"),
             "aelig" => Some("æ"),
             "AElig" => Some("Æ"),
+            "mdash" => Some("—"),
+            "ndash" => Some("–"),
+            "hellip" => Some("…"),
+            "copy" => Some("©"),
+            "laquo" => Some("«"),
+            "raquo" => Some("»"),
+            "ldquo" => Some("“"),
+            "rdquo" => Some("”"),
+            "lsquo" => Some("‘"),
+            "rsquo" => Some("’"),
+            "middot" => Some("·"),
+            "bull" => Some("•"),
+            "eacute" => Some("é"),
             _ => None,
         };
         if let Some(ch) = replacement {
@@ -612,6 +729,43 @@ mod tests {
                 s.push(char::from(b));
             }
             let _ = parse(&s);
+        }
+    }
+
+    #[test]
+    fn a_page_from_the_world_is_read_however_big_or_broken_it_is() {
+        let big = [
+            "<html><head><SCRIPT>",
+            &"x".repeat(MAX_TEXT * 3),
+            "</Script></head><body>",
+            &"<div>".repeat(MAX_DEPTH + 5),
+            "<p>dypt inne</p><p>",
+            &"å".repeat(MAX_TEXT),
+            "</p>1 < 2 <a href=x ~bad>lenke</a><p>siste<a href=\"uten slutt",
+        ]
+        .concat();
+        assert!(parse(&big).is_err());
+        let doc = parse_page(&big);
+        let all = doc.root.text();
+        assert!(all.contains("dypt inne") && all.contains("lenke") && all.contains("siste"));
+        assert!(all.contains("1 < 2"), "a lone < is a letter");
+        assert!(!all.contains("xxxx"), "scripts are dropped");
+        let many = "<p>a</p>".repeat(MAX_PAGE_NODES);
+        assert!(parse_page(&many).root.text().len() > MAX_NODES / 2);
+    }
+
+    #[test]
+    fn no_bytes_stop_the_reading_of_a_page() {
+        let alphabet: Vec<char> = "<>/=\"'&;#! -~abdivpscriptstyleåø".chars().collect();
+        let mut state = 0x9e37_79b9u32;
+        for _ in 0..3000 {
+            let mut s = String::new();
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            for _ in 0..(state >> 16) % 120 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                s.push(alphabet[(state >> 16) as usize % alphabet.len()]);
+            }
+            let _ = parse_page(&s);
         }
     }
 }

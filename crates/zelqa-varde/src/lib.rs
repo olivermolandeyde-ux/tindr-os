@@ -27,6 +27,7 @@ mod shell;
 #[cfg(test)]
 mod tests;
 pub mod tree;
+mod web;
 
 pub use app::{App, Input, Key, Mods, PointerKind};
 pub use host::{Entry, Grant, Status, System, WebAnswer, WebRequest};

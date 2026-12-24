@@ -1242,7 +1242,9 @@ version = "0.0.1"
 dependencies = [
  "varde-rt",
  "varde-wasm",
+ "zelqa-browser",
  "zelqa-design",
+ "zelqa-fetch",
  "zelqa-gfx",
  "zelqa-jpeg",
  "zelqa-look",

@@ -10,7 +10,9 @@ publish.workspace = true
 [dependencies]
 varde-rt = { path = "../../third_party/varde/varde-rt" }
 varde-wasm = { path = "../../third_party/varde/varde-wasm" }
+zelqa-browser = { path = "../zelqa-browser" }
 zelqa-design = { path = "../zelqa-design" }
+zelqa-fetch = { path = "../zelqa-fetch" }
 zelqa-gfx = { path = "../zelqa-gfx" }
 zelqa-jpeg = { path = "../zelqa-jpeg" }
 zelqa-look = { path = "../zelqa-look" }

@@ -12,6 +12,8 @@ use crate::tree::{Kind, Look, Node, Tree, prop};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use zelqa_browser::layout::PxRect;
+use zelqa_browser::render::paint_at;
 use zelqa_design::{Color, Palette, type_scale as ts};
 use zelqa_gfx::{Canvas, FP, Rect, Style, sprite};
 use zelqa_look::{hex, outline, overlay, ring, round_cover, switch};
@@ -22,6 +24,12 @@ pub(crate) const FIELD_PAD: i32 = 10;
 pub(crate) const CHOICE_H: i32 = 32;
 /// How wide the bar beside a scrolling area is, with the space around it.
 pub(crate) const BAR_W: i32 = 12;
+
+/// How wide a web page in `r` is laid out, in CSS pixels: beside it there is room for
+/// its scroll bar.
+pub(crate) fn page_width(r: Rect, k: i32) -> i32 {
+    (r.w / k - BAR_W).max(1)
+}
 
 /// All that decides how the app looks right now.
 pub(crate) struct Scene<'a> {
@@ -40,6 +48,8 @@ pub(crate) struct Scene<'a> {
     pub pictures: &'a [(i32, &'a Picture)],
     /// The open picker, and the choice the keyboard is on.
     pub open: Option<(i32, usize)>,
+    /// The link of a web page the keyboard is on.
+    pub link: Option<(i32, usize)>,
     /// What is dragged, and where the pointer is.
     pub dragged: Option<(i32, i32, i32)>,
 }
@@ -109,6 +119,44 @@ impl Scene<'_> {
             let ghost = Rect::new(x - r.w / 2, y - r.h / 2, r.w, r.h);
             c.fill_round_rect(ghost, 8 * self.k, self.p.signal, 70);
             outline(c, self.p, ghost, 8 * self.k, 120, self.k);
+        }
+    }
+
+    /// A web page on its white paper, moved as far as it has been scrolled.
+    fn page(&self, c: &mut Canvas<'_>, n: &Node, r: Rect) {
+        let Some(page) = &n.page else {
+            return;
+        };
+        let k = self.k;
+        let light = crate::web::paper();
+        let width = page_width(r, k);
+        let laid = page.laid(width);
+        let gone = self
+            .scrolled
+            .iter()
+            .find(|s| s.0 == n.id)
+            .map_or(0, |s| s.1);
+        let gone = gone.clamp(0, (laid.height * k - r.h).max(0));
+        let clip = self
+            .tree
+            .find(n.id)
+            .map_or(r, |i| cross(r, self.layout.clips[i]));
+        let shown = PxRect::new(clip.x, clip.y, clip.w, clip.h);
+        let at = ((r.x, r.y - gone), k);
+        paint_at(c, &laid, light, light.surface, at, shown, |_| None);
+        if self.focus == Some(n.id)
+            && self.by_keys
+            && let Some((id, on)) = self.link
+            && id == n.id
+            && let Some((link, _)) = page.links(width).get(on)
+        {
+            let around = Rect::new(
+                r.x + link.x * k - 2 * k,
+                r.y - gone + link.y * k - 2 * k,
+                link.w * k + 4 * k,
+                link.h * k + 4 * k,
+            );
+            c.within(clip, |c| outline(c, self.p, around, 4 * k, 255, 2 * k));
         }
     }
 
@@ -524,6 +572,7 @@ impl Scene<'_> {
                     write(c, words, at, &style, p.text_muted);
                 }
             }
+            Kind::Web => self.page(c, n, r),
             Kind::Column | Kind::Row | Kind::Grid | Kind::Scroll | Kind::Layers => {}
         }
         if focused && self.by_keys && !matches!(n.kind, Kind::Field | Kind::TextArea) {

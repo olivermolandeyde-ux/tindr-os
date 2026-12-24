@@ -13,6 +13,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
+use zelqa_browser::layout::Paint;
 use zelqa_design::{Appearance, Palette};
 use zelqa_gfx::Canvas;
 use zelqa_gfx::Rect;
@@ -4597,34 +4598,75 @@ fn press(b: &mut Bench, text: &str) {
     assert_eq!(b.app.stopped(), None);
 }
 
+/// The words painted on the web page, or nothing when there is no page.
+fn page_text(b: &Bench) -> String {
+    let Some(i) = b.nodes().iter().position(|n| n.kind == Kind::Web) else {
+        return String::new();
+    };
+    let width = crate::paint::page_width(b.app.layout.rects[i], 1);
+    let laid = b.nodes()[i].page.as_ref().expect("a page").laid(width);
+    let words = laid.paints.iter().filter_map(|p| match p {
+        Paint::Text { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    let all = words.collect::<Vec<_>>().join(" ");
+    all.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The web page's place, and where in the window its link to `href` is.
+fn link_at(b: &Bench, href: &str) -> (i32, i32) {
+    let i = b.first(Kind::Web);
+    let r = b.app.layout.rects[i];
+    let page = b.nodes()[i].page.as_ref().expect("a page");
+    let links = page.links(crate::paint::page_width(r, 1));
+    let link = links.iter().find(|l| l.1 == href);
+    let at = link.unwrap_or_else(|| panic!("no {href} in {links:?}")).0;
+    (r.x + at.x + at.w / 2, r.y + at.y + at.h / 2)
+}
+
+fn follow(b: &mut Bench, href: &str) {
+    let at = link_at(b, href);
+    b.click_at(at);
+    settle(b);
+    assert_eq!(b.app.stopped(), None);
+}
+
 #[test]
-fn the_browser_shows_the_words_of_a_page_and_none_of_its_code() {
+fn the_browser_shows_a_page_with_its_title_and_none_of_its_code() {
     let mut b = nett();
     visit(&mut b, FORSIDE);
     b.shows("Turer");
-    b.shows("Blåbærturen");
-    b.shows("Opp & ned.");
-    let all = b.texts().join("\n");
+    let all = page_text(&b);
+    assert!(all.contains("Blåbærturen Opp & ned."), "{all}");
     assert!(
         !all.contains("skjult") && !all.contains("color") && !all.contains('<'),
         "{all}"
     );
+    // The page is drawn: white paper with ink on it, also when the system is dark.
+    let r = b.app.layout.rects[b.first(Kind::Web)];
+    let px = b.picture(dark());
+    let at = |x: i32, y: i32| px[(y * W + x) as usize] & 0x00ff_ffff;
+    let across = || (r.y..r.y + 120).flat_map(|y| (r.x..r.x + 300).map(move |x| (x, y)));
+    let light = across().filter(|&(x, y)| at(x, y) & 0xf0f0f0 == 0xf0f0f0);
+    let ink = across().filter(|&(x, y)| (at(x, y) & 0xff) < 0x60);
+    assert!(light.count() > 20_000 && ink.count() > 100);
 }
 
 #[test]
 fn links_lead_where_they_say_and_back_and_forth_again() {
     let mut b = nett();
     visit(&mut b, FORSIDE);
-    press(&mut b, "Kartet");
-    b.shows("Toppen");
+    follow(&mut b, "../kart/./topp.html?lag=1");
+    assert!(page_text(&b).contains("Toppen"));
+    b.shows("Kart");
     assert_eq!(b.field_text(), "http://fjell.no/kart/topp.html?lag=1");
     press(&mut b, "‹");
-    b.shows("Blåbærturen");
+    assert!(page_text(&b).contains("Blåbærturen"));
     press(&mut b, "›");
-    b.shows("Toppen");
+    assert!(page_text(&b).contains("Toppen"));
     press(&mut b, "‹");
-    press(&mut b, "Uke 2");
-    b.shows("Ingen uke to.");
+    follow(&mut b, "?uke=2");
+    assert!(page_text(&b).contains("Ingen uke to."));
     b.shows("Tjeneren svarte 404.");
 }
 
@@ -4632,21 +4674,57 @@ fn links_lead_where_they_say_and_back_and_forth_again() {
 fn a_page_that_does_not_come_is_said_and_takes_nothing_from_the_history() {
     let mut b = nett();
     visit(&mut b, FORSIDE);
-    press(&mut b, "Borte");
+    follow(&mut b, "/borte");
     b.shows("Fikk ikke hentet http://fjell.no/borte. Sjekk adressen og nettet.");
-    b.shows("Blåbærturen");
-    press(&mut b, "Kartet");
+    assert!(page_text(&b).contains("Blåbærturen"));
+    follow(&mut b, "../kart/./topp.html?lag=1");
     // The page gone from can no longer be fetched.
     b.machine.0.borrow_mut().pages.remove(FORSIDE);
     press(&mut b, "‹");
-    b.shows("Toppen");
+    assert!(page_text(&b).contains("Toppen"));
+    let again = (200, "<p>Tilbake igjen</p>".into());
+    b.machine.0.borrow_mut().pages.insert(FORSIDE.into(), again);
+    press(&mut b, "‹");
+    assert!(page_text(&b).contains("Tilbake igjen"));
+}
+
+#[test]
+fn a_long_page_scrolls_and_the_keyboard_goes_through_its_links() {
+    let mut b = nett();
+    let filler = "<p>rad</p>".repeat(80);
+    let body = format!(
+        "<p><a href='/a'>A</a></p>{filler}<p><a href='/b'>B</a></p><img alt='Et fjell' src=x.png>"
+    );
     b.machine
         .0
         .borrow_mut()
         .pages
-        .insert(FORSIDE.into(), (200, "<p>Tilbake igjen</p>".into()));
-    press(&mut b, "‹");
-    b.shows("Tilbake igjen");
+        .insert("http://fjell.no/lang".into(), (200, body));
+    visit(&mut b, "http://fjell.no/lang");
+    assert!(page_text(&b).contains("[Et fjell]"));
+    let r = b.app.layout.rects[b.first(Kind::Web)];
+    // Only the page: the rest of the window shows where the keyboard is.
+    let paper = |b: &mut Bench| {
+        let px = b.picture(dark());
+        px[(r.y * W) as usize..((r.y + r.h) * W) as usize].to_vec()
+    };
+    let top = paper(&mut b);
+    b.app.input(Input::Scroll {
+        x: r.x + 40,
+        y: r.y + 40,
+        dy: 400,
+    });
+    assert!(paper(&mut b) != top, "the wheel moves the page");
+    // A click on the page gives it the keyboard.
+    b.click_at((r.x + r.w - 40, r.y + 40));
+    b.key(Key::Home);
+    assert!(paper(&mut b) == top, "Home goes to the top");
+    b.key(Key::Tab);
+    b.key(Key::Tab);
+    b.key(Key::Enter);
+    settle(&mut b);
+    let asked = b.machine.0.borrow().fetches.last().cloned();
+    assert_eq!(asked.as_deref(), Some("http://fjell.no/b"));
 }
 
 #[test]

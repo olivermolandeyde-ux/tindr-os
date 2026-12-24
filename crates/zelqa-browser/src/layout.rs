@@ -13,7 +13,9 @@ use crate::css::{Align, Display, Style, Stylesheet};
 use crate::html::{Document, Element, Node};
 
 /// Maximum number of paint items in one page.
-pub const MAX_ITEMS: usize = 2048;
+pub const MAX_ITEMS: usize = 8192;
+/// Maximum number of links and controls in one page.
+pub const MAX_INTERACTIVE: usize = 1024;
 /// Maximum nesting depth of the layout walk.
 pub const MAX_LAYOUT_DEPTH: usize = 48;
 
@@ -367,7 +369,7 @@ impl Ctx<'_> {
     }
 
     fn push_interactive(&mut self, rect: PxRect, action: Action) {
-        if self.interactive.len() < 128 {
+        if self.interactive.len() < MAX_INTERACTIVE {
             self.interactive.push(Interactive { rect, action });
         }
     }
@@ -475,7 +477,7 @@ impl Ctx<'_> {
         let child_interactive = core::mem::replace(&mut self.interactive, saved_interactive);
         let child_overflow = self.overflow;
         self.overflow = saved_overflow;
-        if child_paints.len() > MAX_ITEMS || child_interactive.len() > 128 {
+        if child_paints.len() > MAX_ITEMS || child_interactive.len() > MAX_INTERACTIVE {
             self.overflow = true;
         }
         if self.overflow && depth > 0 {

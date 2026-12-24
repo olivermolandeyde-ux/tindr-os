@@ -2596,3 +2596,11 @@ To feil funnet underveis: en ny TCP-forbindelse ser skrivbar ut før den er oppk
 husker nå at den har bedt om den), og byggeskriptet så ikke endringer i `userland/varde/web.rs`.
 To feil i appen rettet før vurdering: «Tilbake» mistet historikk når siden ikke kom, og
 lenker med `?` eller `../` ble løst feil. Fire vertsprøver; to plantede feil ble fanget.
+
+## 2026-12-24 – Nettleser, del 5: sidene tegnes
+
+`Nettside` fra Varde (v10, 10e2d1b) er koblet til `zelqa-browser`. Appen har ikke lenger sin
+egen tekstutplukking. Parseren har fått en tolerant modus, `parse_page`, så store og ødelagte
+sider ikke gir blank skjerm; grensene for elementer og lenker i utlegget er hevet. 189
+vertsprøver; app-nett, app-files, app-terminal og app-system består på begge arkitekturer.
+Bare testsiden på verten er prøvd, ingen ekte nettside.

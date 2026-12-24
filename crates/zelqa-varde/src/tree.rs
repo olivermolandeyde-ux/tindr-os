@@ -30,6 +30,8 @@ pub enum Kind {
     Icon,
     /// A picture from a file.
     Image,
+    /// A web page.
+    Web,
 }
 
 impl Kind {
@@ -52,6 +54,7 @@ impl Kind {
             15 => Kind::TextArea,
             16 => Kind::Image,
             17 => Kind::Icon,
+            18 => Kind::Web,
             _ => Kind::Column,
         }
     }
@@ -95,6 +98,9 @@ pub mod event {
     pub const KEY_UP: i32 = 11;
     pub const SCROLL: i32 = 12;
     pub const SIZE: i32 = 13;
+    /// A web page tells its title, and that a link of it was followed.
+    pub const TITLE: i32 = 0;
+    pub const LINK: i32 = 15;
 }
 
 /// How text looks: `prop` [`prop::STYLE`].
@@ -118,6 +124,10 @@ pub struct Node {
     pub hint: String,
     /// What a `Bilde` node shows; `None` when its file was no picture.
     pub image: Option<Rc<Picture>>,
+    /// Where the content of a web page came from.
+    pub address: String,
+    /// The web page a `Nettside` node shows.
+    pub(crate) page: Option<Rc<crate::web::Page>>,
     props: Vec<(i32, i32)>,
     on: Vec<(i32, i32)>,
     pub children: Vec<usize>,
@@ -165,7 +175,7 @@ impl Node {
     /// Something happens when the pointer presses it.
     pub fn takes_press(&self) -> bool {
         self.is_text()
-            || matches!(self.kind, Kind::Slider | Kind::Picker)
+            || matches!(self.kind, Kind::Slider | Kind::Picker | Kind::Web)
             || self.callback(event::PRESS).is_some()
     }
 
@@ -236,11 +246,21 @@ impl Tree {
             text: String::new(),
             hint: String::new(),
             image: None,
+            address: String::new(),
+            page: None,
             props: Vec::new(),
             on: Vec::new(),
             children: Vec::new(),
         });
         Ok(())
+    }
+
+    pub fn set_address(&mut self, id: i32, address: String) -> bool {
+        let Some(at) = self.find(id) else {
+            return false;
+        };
+        self.nodes[at].address = address;
+        true
     }
 
     pub fn set_prop(&mut self, id: i32, name: i32, value: i32) -> bool {

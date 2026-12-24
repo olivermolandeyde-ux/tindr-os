@@ -98,6 +98,8 @@ enum Grab {
         away: bool,
     },
     Canvas(i32),
+    /// A link of a web page, by its number.
+    Link(i32, usize),
 }
 
 pub struct App {
@@ -111,6 +113,8 @@ pub struct App {
     /// How far the window itself can scroll, when the views are higher than it.
     pub(crate) whole: i32,
     order: Vec<usize>,
+    /// The link of a web page the keyboard is on: the node and the link's number.
+    link: Option<(i32, usize)>,
     /// Something has changed since it was last drawn.
     stale: bool,
     hover: Option<i32>,
@@ -159,6 +163,7 @@ impl App {
             layout: Layout::default(),
             whole: 0,
             order: Vec::new(),
+            link: None,
             stale: true,
             hover: None,
             grab: None,
@@ -338,7 +343,18 @@ impl App {
                 return;
             }
             self.host.changed = false;
+            let new = core::mem::take(&mut self.host.new_pages);
+            // A new page is read from its top.
+            for (id, _) in &new {
+                self.scrolled.retain(|s| s.0 != *id);
+                self.link = self.link.filter(|l| l.0 != *id);
+            }
             self.arrange();
+            for (id, title) in new {
+                if !title.is_empty() {
+                    self.tell_text(id, event::TITLE, &title);
+                }
+            }
         }
     }
 
@@ -504,6 +520,7 @@ impl App {
             edits: &self.edits,
             scrolled: &self.scrolled,
             pictures,
+            link: self.link,
             open: self.open,
             dragged,
         }
@@ -735,6 +752,15 @@ impl App {
             return;
         };
         let n = &self.host.tree.nodes[i];
+        if n.kind == Kind::Web {
+            let id = n.id;
+            self.focus = Some(id);
+            if let Some(on) = self.link_at(i, x, y) {
+                self.link = Some((id, on));
+                self.grab = Some(Grab::Link(id, on));
+            }
+            return;
+        }
         let id = n.id;
         let lifts = n.has(prop::DRAGS);
         let kind = n.kind;
@@ -800,7 +826,7 @@ impl App {
                 }
             }
             Some(Grab::Canvas(id)) => self.canvas_event(id, event::POINTER_MOVE, x, y, 1),
-            Some(Grab::Press(_)) => {}
+            Some(Grab::Press(_) | Grab::Link(..)) => {}
             None => {
                 if let Some(i) = self.canvas_at(x, y) {
                     self.canvas_event(self.id(i), event::POINTER_MOVE, x, y, 0);
@@ -823,6 +849,12 @@ impl App {
                     inside(self.layout.rects[i], x, y) || self.line_around(x, y) == Some(i)
                 }) {
                     self.press(id);
+                }
+            }
+            Some(Grab::Link(id, on)) => {
+                let there = self.host.tree.find(id);
+                if there.and_then(|i| self.link_at(i, x, y)) == Some(on) {
+                    self.follow(id, on);
                 }
             }
             Some(Grab::Lift { id, .. }) => {
@@ -1040,6 +1072,12 @@ impl App {
         }
         let focused = self.focused();
         let kind = focused.map(|i| self.host.tree.nodes[i].kind);
+        if let Some(i) = focused.filter(|_| kind == Some(Kind::Web))
+            && !mods.ctrl
+            && self.page_key(i, key, mods)
+        {
+            return;
+        }
         // A terminal keeps Tab: it writes out a name there.
         if key == Key::Tab && self.terminal_canvas().is_none() {
             self.next_focus(mods.shift);
@@ -1247,6 +1285,87 @@ impl App {
             }
             self.press(self.id(i));
         }
+    }
+
+    /// The width, links and height of the web page at node `i`.
+    fn page_at(&self, i: usize) -> Option<(alloc::rc::Rc<crate::web::Page>, i32)> {
+        let page = self.host.tree.nodes[i].page.clone()?;
+        let width = paint::page_width(self.layout.rects[i], self.size.2);
+        Some((page, width))
+    }
+
+    /// The link of a web page under a point of the window.
+    fn link_at(&self, i: usize, x: i32, y: i32) -> Option<usize> {
+        let (page, width) = self.page_at(i)?;
+        let (r, k, id) = (self.layout.rects[i], self.size.2, self.id(i));
+        let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+        let (x, y) = ((x - r.x).div_euclid(k), (y - r.y + gone).div_euclid(k));
+        let links = page.links(width);
+        links.iter().position(|l| l.0.contains(x, y))
+    }
+
+    /// Tells the app that link `on` of the page in node `id` was followed.
+    fn follow(&mut self, id: i32, on: usize) {
+        let Some((page, width)) = self.host.tree.find(id).and_then(|i| self.page_at(i)) else {
+            return;
+        };
+        let links = page.links(width);
+        if let Some(url) = links.get(on).and_then(|l| page.lead(&l.1)) {
+            self.tell_text(id, event::LINK, &url);
+        }
+    }
+
+    /// The keys of a web page that has the keyboard: scrolling, its links and Enter.
+    fn page_key(&mut self, i: usize, key: Key, mods: Mods) -> bool {
+        let Some((page, width)) = self.page_at(i) else {
+            return false;
+        };
+        let (id, r, k) = (self.id(i), self.layout.rects[i], self.size.2);
+        let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+        let on = self.link.filter(|l| l.0 == id).map(|l| l.1);
+        let to = match key {
+            Key::Up => gone - 40 * k,
+            Key::Down => gone + 40 * k,
+            Key::PageUp => gone - (r.h - 40 * k),
+            Key::PageDown | Key::Char(' ') => gone + (r.h - 40 * k),
+            Key::Home => 0,
+            Key::End => i32::MAX,
+            Key::Enter => {
+                let Some(on) = on else {
+                    return false;
+                };
+                self.follow(id, on);
+                return true;
+            }
+            Key::Tab => {
+                // Through the links, and past the last one on to what comes after.
+                let links = page.links(width);
+                let next = match (on, mods.shift) {
+                    (None, false) => Some(0),
+                    (None, true) => links.len().checked_sub(1),
+                    (Some(on), false) => Some(on + 1),
+                    (Some(on), true) => on.checked_sub(1),
+                };
+                let Some((next, link)) = next.and_then(|n| Some((n, links.get(n)?))) else {
+                    self.link = None;
+                    return false;
+                };
+                self.link = Some((id, next));
+                self.by_keys = true;
+                self.stale = true;
+                let (top, foot) = (link.0.y * k, (link.0.y + link.0.h) * k);
+                if top < gone {
+                    self.scroll_to(id, top - 8 * k);
+                } else if foot > gone + r.h {
+                    self.scroll_to(id, foot - r.h + 8 * k);
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        self.scroll_to(id, to);
+        self.stale = true;
+        true
     }
 
     fn next_focus(&mut self, back: bool) {

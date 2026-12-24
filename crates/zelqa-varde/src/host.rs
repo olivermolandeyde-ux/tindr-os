@@ -5,8 +5,8 @@
 use crate::canvas::Picture;
 use crate::image;
 use crate::shell::Shell;
-use crate::tree::Tree;
 use crate::tree::prop;
+use crate::tree::{Kind, Tree};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
@@ -223,6 +223,8 @@ pub(crate) struct HostState {
     pub changed: bool,
     /// The app changed a setting, so what it shows of them may no longer be true.
     pub resettled: bool,
+    /// Web pages that are new in the last picture, with their titles.
+    pub new_pages: Vec<(i32, String)>,
 }
 
 impl core::fmt::Debug for HostState {
@@ -314,6 +316,7 @@ impl HostState {
             tree: Tree::default(),
             changed: false,
             resettled: false,
+            new_pages: Vec::new(),
         };
         for right in uses {
             let handle = match right {
@@ -529,7 +532,8 @@ impl HostState {
             return Err(wrong(format!("{name} outside a picture")));
         };
         if name == "ui_commit" {
-            self.tree = self.drawing.take().unwrap_or_default();
+            let old = core::mem::replace(&mut self.tree, self.drawing.take().unwrap_or_default());
+            self.open_pages(&old);
             self.unpack();
             self.changed = true;
             return Ok(Vec::new());
@@ -542,6 +546,7 @@ impl HostState {
             }
             "ui_prop" => tree.set_prop(id, int(args, 2)?, int(args, 3)?),
             "ui_on" => tree.set_callback(id, int(args, 2)?, int(args, 3)?),
+            "ui_address" => tree.set_address(id, text(memory, args, 2)?),
             _ => tree.set_text(id, text(memory, args, 2)?, name == "ui_hint"),
         };
         if known {
@@ -574,6 +579,25 @@ impl HostState {
     /// Unpacks the pictures of the screen that has been drawn: a node with a width of
     /// its own is a small picture in a row or a grid. A file is read once for each time
     /// the app opens it, not every time the screen is drawn.
+    /// Reads the web pages of the new picture, keeping those that are still the same.
+    fn open_pages(&mut self, old: &Tree) {
+        for node in &mut self.tree.nodes {
+            if node.kind != Kind::Web {
+                continue;
+            }
+            let before = old.find(node.id).and_then(|i| old.nodes[i].page.clone());
+            let page = match before.filter(|p| p.is(&node.text, &node.address)) {
+                Some(page) => page,
+                None => {
+                    let page = Rc::new(crate::web::Page::new(&node.text, &node.address));
+                    self.new_pages.push((node.id, page.title.clone()));
+                    page
+                }
+            };
+            node.page = Some(page);
+        }
+    }
+
     fn unpack(&mut self) {
         for (id, number, path) in core::mem::take(&mut self.pictures) {
             let Some(at) = self.tree.find(id) else {
@@ -924,7 +948,7 @@ impl Host for HostState {
             }
             (
                 "ui_begin" | "ui_node" | "ui_text" | "ui_hint" | "ui_prop" | "ui_on" | "ui_commit"
-                | "ui_image",
+                | "ui_image" | "ui_address",
                 Handle::Ui,
             ) => self.ui(name, args, memory),
             ("shell_write", Handle::Shell) => {
