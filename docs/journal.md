@@ -2649,3 +2649,8 @@ Nettsidene tegnes med Inter. Oliver ga 3 for utseendet; det bygges om.
 Ikonknapper (tilbake, frem, oppdater, hjem, stjerne), bredt adressefelt, startside med
 merke, høyt søkefelt, fliser med bokstavmerke og liste over nylig besøkte. Ny karakter fra
 Oliver gjenstår.
+
+## 2026-12-24 – Nettleser, utseende (Oliver: 4)
+
+Adressefeltet fyller linja og har lås eller «Ikke sikker» inne i seg, siden går ut til
+kantene, søkefeltet har søkeikon og flisene en svak bakgrunn. Ny karakter gjenstår.

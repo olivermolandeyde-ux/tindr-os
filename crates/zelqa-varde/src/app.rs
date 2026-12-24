@@ -1029,10 +1029,11 @@ impl App {
         let (style, line) = style_of(Look::Normal, k);
         let n = &self.host.tree.nodes[i];
         if n.kind == Kind::Field {
-            let room = r.w - 2 * FIELD_PAD * k;
+            let lead = paint::field_lead(&n.hint).0;
+            let room = r.w - (2 * FIELD_PAD + lead) * k;
             let edit = self.edits.iter().find(|e| e.id == id);
             let edit = edit.filter(|_| self.focus == Some(id));
-            let from = r.x + FIELD_PAD * k - paint::pushed(&n.text, edit, &style, room);
+            let from = r.x + (FIELD_PAD + lead) * k - paint::pushed(&n.text, edit, &style, room);
             return closest(&n.text, (0, n.text.len()), &style, x - from);
         }
         let room = paint::area_room(r, k);

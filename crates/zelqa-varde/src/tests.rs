@@ -4650,7 +4650,7 @@ fn the_browser_shows_a_page_with_its_title_and_none_of_its_code() {
         remembered(&b, "sist").ends_with("\tTurer\n"),
         "its title is taken"
     );
-    b.shows("Ikke sikker");
+    assert!(b.nodes()[b.first(Kind::Field)].hint.starts_with("usikker:"));
     let all = page_text(&b);
     assert!(all.contains("Blåbærturen Opp & ned."), "{all}");
     assert!(
@@ -4837,12 +4837,7 @@ fn links_that_lead_nowhere_here_say_so_and_names_on_the_page_are_found() {
 fn a_page_that_is_only_script_says_why_it_is_empty() {
     let b = shown("<body><div id=app></div><script src=a.js></script></body>");
     assert!(page_text(&b).contains("ZELQA kjører ikke skript"));
-    assert!(
-        b.nodes()
-            .iter()
-            .any(|n| n.kind == Kind::Icon && n.text == "lås")
-    );
-    assert!(!b.texts().iter().any(|t| t == "Ikke sikker"));
+    assert!(b.nodes()[b.first(Kind::Field)].hint.starts_with("lås:"));
 }
 
 /// The addresses the links of the shown page lead to.

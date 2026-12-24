@@ -20,6 +20,18 @@ use zelqa_look::{hex, outline, overlay, ring, round_cover, switch};
 
 /// Space between the edge of a field and its text.
 pub(crate) const FIELD_PAD: i32 = 10;
+
+/// What a field's placeholder may begin with to have a sign inside the field, before
+/// what is written: how wide it is, which sign, and the placeholder itself.
+pub(crate) fn field_lead(hint: &str) -> (i32, &str, &str) {
+    let signs = [("søk:", 26), ("lås:", 26), ("usikker:", 118)];
+    for (sign, wide) in signs {
+        if let Some(rest) = hint.strip_prefix(sign) {
+            return (wide, sign.trim_end_matches(':'), rest);
+        }
+    }
+    (0, "", hint)
+}
 /// The height of a choice in an open picker.
 pub(crate) const CHOICE_H: i32 = 32;
 /// How wide the bar beside a scrolling area is, with the space around it.
@@ -363,6 +375,7 @@ impl Scene<'_> {
             }
             Kind::Button if n.text.starts_with("side:") => {
                 let name = n.text.trim_start_matches("side:");
+                c.fill_round_rect(r, 16 * k, p.text, 12);
                 self.light(c, r, 16 * k, hovered, pressed);
                 let side = 58 * k;
                 let at = Rect::new(r.x + (r.w - side) / 2, r.y + 8 * k, side, side);
@@ -684,12 +697,37 @@ impl Scene<'_> {
         let (p, k) = (self.p, self.k);
         self.frame(c, r, focused);
         let (style, line) = style_of(Look::Normal, k);
-        let room = Rect::new(r.x + FIELD_PAD * k, r.y, r.w - 2 * FIELD_PAD * k, r.h);
+        let (lead, sign, hint) = field_lead(&n.hint);
+        if lead > 0 {
+            let side = 16 * k;
+            let at = Rect::new(
+                r.x + (FIELD_PAD + 2) * k,
+                r.y + (r.h - side) / 2,
+                side,
+                side,
+            );
+            match sign {
+                "usikker" => {
+                    icon(c, "varsel", at, p.signal);
+                    let x = at.x + side + 6 * k;
+                    write(
+                        c,
+                        "Ikke sikker",
+                        (x, baseline(r, &style)),
+                        &style,
+                        p.text_muted,
+                    );
+                }
+                sign => icon(c, sign, at, p.text_muted),
+            }
+        }
+        let left = r.x + (FIELD_PAD + lead) * k;
+        let room = Rect::new(left, r.y, r.w - (2 * FIELD_PAD + lead) * k, r.h);
         let edit = self.edit(n.id).filter(|_| focused);
         let base = baseline(r, &style);
         c.within(cross(room, self.layout.clips[self.index(n)]), |c| {
             if n.text.is_empty() {
-                write(c, &n.hint, (room.x, base), &style, p.text_muted);
+                write(c, hint, (room.x, base), &style, p.text_muted);
             }
             let x = room.x - pushed(&n.text, edit, &style, room.w);
             let row = Rect::new(x, r.y + (r.h - line) / 2, room.w, line);

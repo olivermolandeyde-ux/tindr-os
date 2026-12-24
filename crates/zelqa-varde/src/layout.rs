@@ -79,7 +79,7 @@ pub(crate) const ICON: i32 = 20;
 /// sign (`tegn:`), a shortcut with its letter over its name (`side:`), a line of a list
 /// of pages, title and place with a tab between (`rad:`), and the mark of the browser.
 pub(crate) const SIGN_KEY: i32 = 36;
-pub(crate) const SHORTCUT: (i32, i32) = (104, 100);
+pub(crate) const SHORTCUT: (i32, i32) = (116, 100);
 pub(crate) const PAGE_ROW: i32 = 46;
 pub(crate) const MARK: i32 = 60;
 
@@ -224,6 +224,8 @@ impl<'a> Arrange<'a> {
             Kind::Grid | Kind::Scroll | Kind::Progress | Kind::Slider | Kind::TextArea => true,
             Kind::Web => true,
             Kind::Button => n.text.starts_with("rad:"),
+            // A field with a largest width of its own takes what a row has left.
+            Kind::Field => n.has(prop::MAX_WIDTH),
             // A canvas that wants to know its size gets all there is.
             Kind::Canvas => n.callback(event::SIZE).is_some(),
             // A picture gets all there is, unless the app has said how wide it may be.

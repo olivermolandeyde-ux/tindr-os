@@ -56,6 +56,12 @@ fn somSide(tekst: String) -> String {
     return "<plaintext>\(tekst)"
 }
 
+/// The address field's placeholder, with the sign of how the page came.
+fn felthint(adresse: String) -> String {
+    if adresse.starterMed("https://") { return "lås:Søk eller skriv en adresse" }
+    return "usikker:Søk eller skriv en adresse"
+}
+
 /// The site an address is at: what stands between the scheme and the path.
 fn vert(adresse: String) -> String {
     let ledd = adresse.splitt("/")
@@ -266,12 +272,7 @@ app Nettleser {
                 if !her.erTom {
                     Knapp("tegn:oppdater") { let _ = await hent(her) }.etikett("Oppdater")
                     Knapp("tegn:hjem") { await hjem() }.etikett("Startsiden")
-                    if her.starterMed("https://") {
-                        Ikon("lås").etikett("Kryptert forbindelse")
-                    } else {
-                        Tekst("Ikke sikker").stil(.dempet)
-                    }
-                    Tekstfelt(adresse, hint: "Søk eller skriv en adresse") { ny in adresse = ny }.maksBredde(560)
+                    Tekstfelt(adresse, hint: felthint(her)) { ny in adresse = ny }.maksBredde(2000)
                     Knapp("") { await gåTil(tolket(adresse)) }.snarvei("\n")
                     if erLagret() {
                         Knapp("tegn:stjerne-full") { await merk() }.etikett("Fjern snarveien")
@@ -280,7 +281,8 @@ app Nettleser {
                     }
                 }
             }
-            if !melding.erTom { Tekst(melding).stil(.dempet) }
+            .utfylling(.s)
+            if !melding.erTom { Rekke { Tekst(melding).stil(.dempet) }.utfylling(.s) }
             if !her.erTom {
                 Nettside(innhold: innhold, adresse: her)
                     .vedLenke { til in await gåTil(til) }
@@ -294,7 +296,7 @@ app Nettleser {
                     Kolonne(avstand: .m, justering: .midt) {
                         Ikon("merke:nett").etikett("Nett")
                         Tekst("Hva vil du finne?").stil(.stor)
-                        Tekstfelt(adresse, hint: "Søk eller skriv en adresse") { ny in adresse = ny }
+                        Tekstfelt(adresse, hint: "søk:Søk eller skriv en adresse") { ny in adresse = ny }
                             .maksBredde(520)
                             .minHøyde(48)
                         Knapp("") { await gåTil(tolket(adresse)) }.snarvei("\n")
@@ -326,7 +328,7 @@ app Nettleser {
                 .stil(.dempet)
             }
         }
-        .utfylling(.s)
+        .utfylling(.ingen)
         .vedStart {
             await husket()
         }
