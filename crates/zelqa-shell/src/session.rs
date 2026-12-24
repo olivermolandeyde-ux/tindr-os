@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A shell session in one process: pipes are buffers, and there is a folder one stands
+//! in. Nothing above the root given at the start can be reached.
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use crate::{Files, assignment_line, run_command, set_var, tokenize};
+
+/// The most a command may write before the rest is left out.
+const MOST: usize = 64 * 1024;
+
+/// What a terminal keeps between its lines.
+#[derive(Debug)]
+pub struct Session {
+    vars: Vec<(String, String)>,
+    last: i32,
+    /// The folder that is all there is, such as `/home`.
+    root: String,
+    /// Where one stands: the root or below it.
+    at: String,
+}
+
+/// `path` as seen from `at`, with `.` and `..` worked out, and never above `root`.
+fn resolve(root: &str, at: &str, path: &str) -> String {
+    let inner = at.strip_prefix(root).unwrap_or("");
+    // `~` and a leading slash both mean the root: it is all the user has.
+    let (start, rest) = match path.strip_prefix('~').or_else(|| path.strip_prefix(root)) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => ("", rest),
+        _ if path.starts_with('/') => ("", path),
+        _ => (inner, path),
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in start.split('/').chain(rest.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    let mut out = String::from(root);
+    for part in parts {
+        out.push('/');
+        out.push_str(part);
+    }
+    out
+}
+
+/// The machine's files with the paths of a session.
+struct Rooted<'a> {
+    files: &'a mut dyn Files,
+    root: &'a str,
+    at: &'a str,
+}
+
+impl Rooted<'_> {
+    fn path(&self, path: &str) -> String {
+        resolve(self.root, self.at, path)
+    }
+}
+
+impl Files for Rooted<'_> {
+    fn read(&mut self, path: &str) -> Result<Vec<u8>, ()> {
+        let path = self.path(path);
+        self.files.read(&path)
+    }
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), ()> {
+        let path = self.path(path);
+        self.files.write(&path, data)
+    }
+    fn touch(&mut self, path: &str) -> Result<(), ()> {
+        let path = self.path(path);
+        self.files.touch(&path)
+    }
+    fn list(&mut self, path: &str) -> Result<Vec<u8>, ()> {
+        let path = self.path(path);
+        self.files.list(&path)
+    }
+    fn make_folder(&mut self, path: &str) -> Result<(), ()> {
+        let path = self.path(path);
+        self.files.make_folder(&path)
+    }
+    fn remove(&mut self, path: &str) -> Result<(), ()> {
+        let path = self.path(path);
+        // The root itself is not the user's to take away.
+        if path == self.root {
+            return Err(());
+        }
+        self.files.remove(&path)
+    }
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), ()> {
+        let (from, to) = (self.path(from), self.path(to));
+        if from == self.root {
+            return Err(());
+        }
+        self.files.rename(&from, &to)
+    }
+}
+
+/// The commands there are, for `help`.
+const HELP: &str = "cd pwd ls cat echo printf cp mv rm mkdir touch head tail wc grep \
+sort uniq rev tr cut seq tee ed true false\n";
+
+/// One command of a line, with where it reads from and writes to.
+#[derive(Default)]
+struct Stage {
+    args: Vec<String>,
+    from: Option<String>,
+    to: Option<(String, bool)>,
+}
+
+fn stages(words: Vec<String>) -> Option<Vec<Stage>> {
+    let mut out = Vec::new();
+    let mut stage = Stage::default();
+    let mut words = words.into_iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "|" => {
+                if stage.args.is_empty() {
+                    return None;
+                }
+                out.push(core::mem::take(&mut stage));
+            }
+            "<" => stage.from = Some(words.next()?),
+            ">" => stage.to = Some((words.next()?, false)),
+            ">>" => stage.to = Some((words.next()?, true)),
+            _ => stage.args.push(word),
+        }
+    }
+    if stage.args.is_empty() {
+        return None;
+    }
+    out.push(stage);
+    Some(out)
+}
+
+impl Session {
+    pub fn new(root: &str) -> Self {
+        let root = root.trim_end_matches('/');
+        Session {
+            vars: alloc::vec![("HOME".to_string(), root.to_string())],
+            last: 0,
+            root: root.to_string(),
+            at: root.to_string(),
+        }
+    }
+
+    /// What stands before what is typed: where one is, seen from the root.
+    pub fn prompt(&self) -> String {
+        format!("~{}> ", self.at.strip_prefix(&self.root).unwrap_or(""))
+    }
+
+    /// Runs one line and gives what it has to say.
+    pub fn line(&mut self, files: &mut dyn Files, line: &str) -> Vec<u8> {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return Vec::new();
+        }
+        if let Some((name, raw)) = assignment_line(line) {
+            let value = tokenize(raw, &self.vars, self.last).join(" ");
+            set_var(&mut self.vars, name, value);
+            self.last = 0;
+            return Vec::new();
+        }
+        let words = tokenize(line, &self.vars, self.last);
+        let Some(stages) = stages(words) else {
+            self.last = 2;
+            return b"syntaksfeil\n".to_vec();
+        };
+        let mut piped = Vec::new();
+        let count = stages.len();
+        for (i, stage) in stages.into_iter().enumerate() {
+            match self.run(files, &stage, &piped) {
+                Ok((status, out)) => {
+                    self.last = status;
+                    piped = out;
+                }
+                Err(why) => {
+                    self.last = 1;
+                    return why.into_bytes();
+                }
+            }
+            if i + 1 == count && stage.to.is_some() {
+                piped.clear();
+            }
+        }
+        if piped.len() > MOST {
+            piped.truncate(MOST);
+            piped.extend_from_slice("\n… resten er utelatt\n".as_bytes());
+        }
+        piped
+    }
+
+    fn run(
+        &mut self,
+        files: &mut dyn Files,
+        stage: &Stage,
+        piped: &[u8],
+    ) -> Result<(i32, Vec<u8>), String> {
+        let name = stage.args.first().map_or("", String::as_str);
+        let arg = stage.args.get(1).map(String::as_str);
+        match name {
+            "cd" => {
+                let to = resolve(&self.root, &self.at, arg.unwrap_or("~"));
+                if files.list(&to).is_err() {
+                    return Err(format!("cd: ingen mappe som heter {}\n", arg.unwrap_or("")));
+                }
+                self.at = to;
+                return Ok((0, Vec::new()));
+            }
+            "pwd" => return Ok((0, format!("{}\n", self.at).into_bytes())),
+            "help" | "hjelp" => return Ok((0, HELP.as_bytes().to_vec())),
+            _ => {}
+        }
+        let mut files = Rooted {
+            files,
+            root: &self.root,
+            at: &self.at,
+        };
+        let input = match &stage.from {
+            Some(path) => files
+                .read(path)
+                .map_err(|()| format!("kan ikke lese {path}\n"))?,
+            None => piped.to_vec(),
+        };
+        // `ls` on its own lists where one stands.
+        let mut args = stage.args.clone();
+        if name == "ls" && args.len() == 1 {
+            args.push(".".to_string());
+        }
+        let (status, mut out) = run_command(&mut files, &args, &input).map_err(|()| {
+            if HELP.split_whitespace().any(|known| known == name) {
+                format!("{name}: kunne ikke gjøres\n")
+            } else {
+                format!("ukjent kommando: {name} (skriv hjelp)\n")
+            }
+        })?;
+        // A command that only says so in its status is silent; a person has to be told.
+        // `false` and `grep` answer a question that way.
+        if status != 0 && out.is_empty() && !["false", "grep"].contains(&name) {
+            return Err(format!("{name}: kunne ikke gjøres\n"));
+        }
+        if let Some((path, append)) = &stage.to {
+            if *append && let Ok(mut before) = files.read(path) {
+                before.append(&mut out);
+                out = before;
+            }
+            files
+                .write(path, &out)
+                .map_err(|()| format!("kan ikke skrive {path}\n"))?;
+        }
+        Ok((status, out))
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -506,6 +506,16 @@ fn main() {
         &[],
     );
     let i2c_extern = ("zelqa_i2c", i2c_rlib.to_string_lossy().into_owned());
+    let shell_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "zelqa_shell",
+        &root.join("crates/zelqa-shell/src/lib.rs"),
+        &[],
+    );
+    let shell_extern = ("zelqa_shell", shell_rlib.to_string_lossy().into_owned());
+    println!("cargo:rerun-if-changed=../crates/zelqa-shell/src");
     let audio_rlib = build_rlib(
         &manifest,
         user_target,
@@ -726,7 +736,7 @@ fn main() {
         &out_dir,
         &root.join("userland/shell/main.rs"),
         "shell.elf",
-        std::slice::from_ref(&rt_extern),
+        &[rt_extern.clone(), shell_extern.clone()],
     );
     let apptest = build_bin(
         user_target,

@@ -1,0 +1,568 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What ZELQA's shell knows how to do, apart from how the machine runs it: splitting a
+//! line into words and the built-in commands, with the files behind [`Files`]. The
+//! system's shell runs each command as a Task of its own; a terminal that may not start
+//! anything runs them in its own process, with its own rights ([`session`]).
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+pub mod session;
+
+/// The files the commands work on. Paths are as the user wrote them.
+#[allow(clippy::result_unit_err)]
+pub trait Files {
+    fn read(&mut self, path: &str) -> Result<Vec<u8>, ()>;
+    /// Makes or replaces a file.
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), ()>;
+    /// Makes the file if it is not there.
+    fn touch(&mut self, path: &str) -> Result<(), ()>;
+    /// The names in a folder, a line each; a folder's name ends with a slash.
+    fn list(&mut self, path: &str) -> Result<Vec<u8>, ()>;
+    fn make_folder(&mut self, path: &str) -> Result<(), ()>;
+    fn remove(&mut self, path: &str) -> Result<(), ()>;
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), ()>;
+}
+
+fn lookup_var(vars: &[(String, String)], name: &str) -> String {
+    vars.iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.clone())
+        .unwrap_or_default()
+}
+
+pub fn set_var(vars: &mut Vec<(String, String)>, name: &str, value: String) {
+    if let Some(pair) = vars.iter_mut().find(|(k, _)| k == name) {
+        pair.1 = value;
+    } else {
+        vars.push((name.to_string(), value));
+    }
+}
+
+/// Expands a `$NAME`, `${NAME}` or `$?` starting at `chars[i] == '$'`.
+fn expand_at(chars: &[char], i: usize, vars: &[(String, String)], last: i32) -> (String, usize) {
+    if i + 1 >= chars.len() {
+        return ("$".to_string(), i + 1);
+    }
+    let c = chars[i + 1];
+    if c == '?' {
+        return (last.to_string(), i + 2);
+    }
+    if c == '$' {
+        return ("$".to_string(), i + 2);
+    }
+    if c == '{' {
+        let mut j = i + 2;
+        let mut name = String::new();
+        while j < chars.len() && chars[j] != '}' {
+            name.push(chars[j]);
+            j += 1;
+        }
+        if j < chars.len() {
+            return (lookup_var(vars, &name), j + 1);
+        }
+        return ("$".to_string(), i + 1);
+    }
+    if c.is_ascii_alphabetic() || c == '_' {
+        let mut j = i + 1;
+        let mut name = String::new();
+        while j < chars.len() && (chars[j].is_ascii_alphanumeric() || chars[j] == '_') {
+            name.push(chars[j]);
+            j += 1;
+        }
+        return (lookup_var(vars, &name), j);
+    }
+    ("$".to_string(), i + 1)
+}
+
+/// Splits a command line into words, honoring quotes, `$` expansion and the
+/// operators `|`, `>`, `>>` and `<`.
+pub fn tokenize(line: &str, vars: &[(String, String)], last: i32) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut has = false;
+    let mut quote: Option<char> = None;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+                i += 1;
+                continue;
+            }
+            if q == '"' && c == '$' {
+                let (val, next) = expand_at(&chars, i, vars, last);
+                cur.push_str(&val);
+                has = true;
+                i = next;
+                continue;
+            }
+            cur.push(c);
+            has = true;
+            i += 1;
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                has = true;
+                i += 1;
+            }
+            '$' => {
+                let (val, next) = expand_at(&chars, i, vars, last);
+                cur.push_str(&val);
+                has = true;
+                i = next;
+            }
+            ' ' | '\t' | '\r' => {
+                if has {
+                    out.push(core::mem::take(&mut cur));
+                    has = false;
+                }
+                i += 1;
+            }
+            '|' => {
+                if has {
+                    out.push(core::mem::take(&mut cur));
+                    has = false;
+                }
+                out.push("|".to_string());
+                i += 1;
+            }
+            '>' => {
+                if has {
+                    out.push(core::mem::take(&mut cur));
+                    has = false;
+                }
+                if i + 1 < chars.len() && chars[i + 1] == '>' {
+                    out.push(">>".to_string());
+                    i += 2;
+                } else {
+                    out.push(">".to_string());
+                    i += 1;
+                }
+            }
+            '<' => {
+                if has {
+                    out.push(core::mem::take(&mut cur));
+                    has = false;
+                }
+                out.push("<".to_string());
+                i += 1;
+            }
+            _ => {
+                cur.push(c);
+                has = true;
+                i += 1;
+            }
+        }
+    }
+    if has {
+        out.push(cur);
+    }
+    out
+}
+
+pub fn valid_var_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Recognises `NAME=value` assignments before the command is tokenized.
+pub fn assignment_line(line: &str) -> Option<(&str, &str)> {
+    let eq = line.find('=')?;
+    let name = &line[..eq];
+    if !valid_var_name(name) {
+        return None;
+    }
+    Some((name, &line[eq + 1..]))
+}
+
+pub fn lines(data: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, &b) in data.iter().enumerate() {
+        if b == b'\n' {
+            out.push(&data[start..i]);
+            start = i + 1;
+        }
+    }
+    if start < data.len() {
+        out.push(&data[start..]);
+    }
+    out
+}
+
+pub fn to_string(data: &[u8]) -> String {
+    String::from_utf8_lossy(data).into_owned()
+}
+
+fn input_or_file(files: &mut dyn Files, args: &[String], input: &[u8]) -> Result<Vec<u8>, ()> {
+    if args.len() > 1 {
+        files.read(&args[1])
+    } else {
+        Ok(input.to_vec())
+    }
+}
+
+/// Runs one built-in command with `input` on its standard input. Gives its status and
+/// what it wrote; `Err` for a command there is none of, or one that could not be done.
+#[allow(clippy::result_unit_err)]
+pub fn run_command(
+    files: &mut dyn Files,
+    args: &[String],
+    input: &[u8],
+) -> Result<(i32, Vec<u8>), ()> {
+    if args.is_empty() {
+        return Ok((0, Vec::new()));
+    }
+    let cmd = args[0].as_str();
+    match cmd {
+        "echo" => {
+            let mut out = Vec::new();
+            let mut start = 1;
+            let mut newline = true;
+            if args.get(1).map(String::as_str) == Some("-n") {
+                newline = false;
+                start = 2;
+            }
+            for (i, arg) in args[start..].iter().enumerate() {
+                if i > 0 {
+                    out.push(b' ');
+                }
+                out.extend_from_slice(arg.as_bytes());
+            }
+            if newline {
+                out.push(b'\n');
+            }
+            Ok((0, out))
+        }
+        "printf" => {
+            let text = args.get(1).map(String::as_str).unwrap_or("");
+            let mut out = Vec::new();
+            let mut chars = text.chars();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    match chars.next() {
+                        Some('n') => out.push(b'\n'),
+                        Some('t') => out.push(b'\t'),
+                        Some('\\') => out.push(b'\\'),
+                        Some(other) => out.push(other as u8),
+                        None => out.push(b'\\'),
+                    }
+                } else {
+                    out.push(c as u8);
+                }
+            }
+            Ok((0, out))
+        }
+        "mkdir" => {
+            if args.len() < 2 {
+                return Err(());
+            }
+            Ok((i32::from(files.make_folder(&args[1]).is_err()), Vec::new()))
+        }
+        "rm" => {
+            if args.len() < 2 {
+                return Err(());
+            }
+            let mut status = 0;
+            for p in &args[1..] {
+                if files.remove(p).is_err() {
+                    status = 1;
+                }
+            }
+            Ok((status, Vec::new()))
+        }
+        "touch" => {
+            if args.len() < 2 {
+                return Err(());
+            }
+            for p in &args[1..] {
+                files.touch(p)?;
+            }
+            Ok((0, Vec::new()))
+        }
+        "cp" => {
+            if args.len() != 3 {
+                return Err(());
+            }
+            let data = files.read(&args[1])?;
+            files.write(&args[2], &data)?;
+            Ok((0, Vec::new()))
+        }
+        "mv" => {
+            if args.len() != 3 {
+                return Err(());
+            }
+            if files.rename(&args[1], &args[2]).is_ok() {
+                return Ok((0, Vec::new()));
+            }
+            let data = files.read(&args[1])?;
+            files.write(&args[2], &data)?;
+            files.remove(&args[1])?;
+            Ok((0, Vec::new()))
+        }
+        "ls" => {
+            let path = args.get(1).cloned().unwrap_or_else(|| "/".to_string());
+            let out = files.list(&path)?;
+            Ok((0, out))
+        }
+        "cat" => {
+            let mut out = Vec::new();
+            if args.len() == 1 {
+                out.extend_from_slice(input);
+            } else {
+                for p in &args[1..] {
+                    out.extend_from_slice(&files.read(p)?);
+                }
+            }
+            Ok((0, out))
+        }
+        "wc" => {
+            let mut mode = 'l';
+            let mut file_index = 1;
+            if let Some(flag) = args.get(1)
+                && flag.starts_with('-')
+            {
+                mode = flag.chars().nth(1).unwrap_or('l');
+                file_index = 2;
+            }
+            let data = if args.len() > file_index {
+                files.read(&args[file_index])?
+            } else {
+                input.to_vec()
+            };
+            let count = match mode {
+                'c' => data.len() as u64,
+                'w' => String::from_utf8_lossy(&data).split_whitespace().count() as u64,
+                _ => lines(&data).len() as u64,
+            };
+            Ok((0, format!("{count}\n").into_bytes()))
+        }
+        "head" | "tail" => {
+            let mut n = 10usize;
+            let mut file_index = 1;
+            if args.get(1).map(String::as_str) == Some("-n") {
+                n = args
+                    .get(2)
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .ok_or(())?;
+                file_index = 3;
+            }
+            let data = if args.len() > file_index {
+                files.read(&args[file_index])?
+            } else {
+                input.to_vec()
+            };
+            let all = lines(&data);
+            let take = n.min(all.len());
+            let chosen: Vec<&[u8]> = if cmd == "head" {
+                all[..take].to_vec()
+            } else {
+                all[all.len() - take..].to_vec()
+            };
+            let mut out = Vec::new();
+            for line in chosen {
+                out.extend_from_slice(line);
+                out.push(b'\n');
+            }
+            Ok((0, out))
+        }
+        "grep" => {
+            let mut quiet = false;
+            let mut index = 1;
+            if args.get(1).map(String::as_str) == Some("-q") {
+                quiet = true;
+                index = 2;
+            }
+            let pattern = args.get(index).ok_or(())?;
+            let file_index = index + 1;
+            let data = if args.len() > file_index {
+                files.read(&args[file_index])?
+            } else {
+                input.to_vec()
+            };
+            let mut out = Vec::new();
+            let mut found = false;
+            for line in lines(&data) {
+                if String::from_utf8_lossy(line).contains(pattern.as_str()) {
+                    found = true;
+                    if !quiet {
+                        out.extend_from_slice(line);
+                        out.push(b'\n');
+                    }
+                }
+            }
+            if quiet {
+                return Ok((if found { 0 } else { 1 }, Vec::new()));
+            }
+            Ok((if found { 0 } else { 1 }, out))
+        }
+        "sort" => {
+            let data = input_or_file(files, args, input)?;
+            let mut all: Vec<Vec<u8>> = lines(&data).into_iter().map(|l| l.to_vec()).collect();
+            all.sort();
+            let mut out = Vec::new();
+            for line in all {
+                out.extend_from_slice(&line);
+                out.push(b'\n');
+            }
+            Ok((0, out))
+        }
+        "uniq" => {
+            let data = input_or_file(files, args, input)?;
+            let mut out = Vec::new();
+            let mut prev: Option<&[u8]> = None;
+            for line in lines(&data) {
+                if prev != Some(line) {
+                    out.extend_from_slice(line);
+                    out.push(b'\n');
+                }
+                prev = Some(line);
+            }
+            Ok((0, out))
+        }
+        "rev" => {
+            let data = input_or_file(files, args, input)?;
+            let mut out = Vec::new();
+            for line in lines(&data) {
+                let mut r = line.to_vec();
+                r.reverse();
+                out.extend_from_slice(&r);
+                out.push(b'\n');
+            }
+            Ok((0, out))
+        }
+        "tr" => {
+            let from = args.get(1).ok_or(())?;
+            let to = args.get(2).ok_or(())?;
+            let fb = from.as_bytes();
+            let tb = to.as_bytes();
+            if fb.is_empty() || tb.is_empty() {
+                return Err(());
+            }
+            let file_index = 3;
+            let data = if args.len() > file_index {
+                files.read(&args[file_index])?
+            } else {
+                input.to_vec()
+            };
+            let mut out = Vec::with_capacity(data.len());
+            for &b in &data {
+                if let Some(pos) = fb.iter().position(|&f| f == b) {
+                    out.push(tb[pos.min(tb.len() - 1)]);
+                } else {
+                    out.push(b);
+                }
+            }
+            Ok((0, out))
+        }
+        "cut" => {
+            let mut index = 1;
+            let mut count = 1usize;
+            if args.get(1).map(String::as_str) == Some("-c") {
+                count = args
+                    .get(2)
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .ok_or(())?;
+                index = 3;
+            }
+            let data = if args.len() > index {
+                files.read(&args[index])?
+            } else {
+                input.to_vec()
+            };
+            let mut out = Vec::new();
+            for line in lines(&data) {
+                let take = count.min(line.len());
+                out.extend_from_slice(&line[..take]);
+                out.push(b'\n');
+            }
+            Ok((0, out))
+        }
+        "seq" => {
+            let a: i64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1);
+            let b: i64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(a);
+            let step: i64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
+            if step == 0 {
+                return Err(());
+            }
+            let mut out = Vec::new();
+            let mut n = a;
+            let mut guard = 0;
+            while (step > 0 && n <= b) || (step < 0 && n >= b) {
+                out.extend_from_slice(format!("{n}\n").as_bytes());
+                n += step;
+                guard += 1;
+                if guard > 100_000 {
+                    break;
+                }
+            }
+            Ok((0, out))
+        }
+        "tee" => {
+            let path = args.get(1).ok_or(())?;
+            let data = input.to_vec();
+            files.write(path, &data)?;
+            Ok((0, data))
+        }
+        "ed" => {
+            let path = args.get(1).ok_or(())?;
+            let mut doc: Vec<String> = match files.read(path) {
+                Ok(data) => lines(&data).into_iter().map(to_string).collect(),
+                Err(_) => Vec::new(),
+            };
+            let text = to_string(input);
+            for line in text.lines() {
+                let mut parts = line.splitn(2, ' ');
+                let op = parts.next().unwrap_or("");
+                let rest = parts.next().unwrap_or("");
+                match op {
+                    "a" => doc.push(rest.to_string()),
+                    "i" => doc.insert(0, rest.to_string()),
+                    "d" => {
+                        let n: usize = rest.parse().unwrap_or(0);
+                        if n >= 1 && n <= doc.len() {
+                            doc.remove(n - 1);
+                        } else {
+                            return Err(());
+                        }
+                    }
+                    "w" => {
+                        let mut out = String::new();
+                        for l in &doc {
+                            out.push_str(l);
+                            out.push('\n');
+                        }
+                        files.write(path, out.as_bytes())?;
+                    }
+                    "p" => {
+                        let mut out = String::new();
+                        for l in &doc {
+                            out.push_str(l);
+                            out.push('\n');
+                        }
+                        return Ok((0, out.into_bytes()));
+                    }
+                    "q" | "" => {}
+                    _ => return Err(()),
+                }
+            }
+            Ok((0, Vec::new()))
+        }
+        "true" => Ok((0, Vec::new())),
+        "false" => Ok((1, Vec::new())),
+        _ => Err(()),
+    }
+}

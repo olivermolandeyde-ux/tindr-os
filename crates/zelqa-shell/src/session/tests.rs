@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::*;
+
+#[derive(Default)]
+struct Disk {
+    files: BTreeMap<String, Vec<u8>>,
+    folders: BTreeSet<String>,
+}
+
+impl Disk {
+    fn parent(&self, path: &str) -> bool {
+        let at = path.rfind('/').unwrap_or(0);
+        self.folders.contains(&path[..at])
+    }
+}
+
+impl Files for Disk {
+    fn read(&mut self, path: &str) -> Result<Vec<u8>, ()> {
+        self.files.get(path).cloned().ok_or(())
+    }
+    fn write(&mut self, path: &str, data: &[u8]) -> Result<(), ()> {
+        if !self.parent(path) || self.folders.contains(path) {
+            return Err(());
+        }
+        self.files.insert(path.into(), data.into());
+        Ok(())
+    }
+    fn touch(&mut self, path: &str) -> Result<(), ()> {
+        if self.files.contains_key(path) {
+            return Ok(());
+        }
+        self.write(path, b"")
+    }
+    fn list(&mut self, path: &str) -> Result<Vec<u8>, ()> {
+        if !self.folders.contains(path) {
+            return Err(());
+        }
+        let under = format!("{path}/");
+        let mut out = Vec::new();
+        let folders = self.folders.iter().map(|f| (f, "/"));
+        for (name, end) in folders.chain(self.files.keys().map(|f| (f, ""))) {
+            if let Some(rest) = name.strip_prefix(&under)
+                && !rest.contains('/')
+            {
+                out.extend_from_slice(format!("{rest}{end}\n").as_bytes());
+            }
+        }
+        Ok(out)
+    }
+    fn make_folder(&mut self, path: &str) -> Result<(), ()> {
+        if !self.parent(path) || self.folders.contains(path) {
+            return Err(());
+        }
+        self.folders.insert(path.into());
+        Ok(())
+    }
+    fn remove(&mut self, path: &str) -> Result<(), ()> {
+        let gone = self.files.remove(path).is_some() || self.folders.remove(path);
+        gone.then_some(()).ok_or(())
+    }
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), ()> {
+        let data = self.files.remove(from).ok_or(())?;
+        self.write(to, &data)
+    }
+}
+
+fn home() -> (Disk, Session) {
+    let mut disk = Disk::default();
+    disk.folders.insert("/home".into());
+    // Outside what the session may see.
+    disk.files.insert("/hemmelig".into(), b"nei".to_vec());
+    (disk, Session::new("/home"))
+}
+
+fn run(session: &mut Session, disk: &mut Disk, line: &str) -> String {
+    String::from_utf8(session.line(disk, line)).expect("text")
+}
+
+#[test]
+fn files_folders_pipes_and_redirections() {
+    let (mut disk, mut s) = home();
+    for line in [
+        "mkdir notater",
+        "cd notater",
+        "echo beta > a.txt",
+        "echo alfa >> a.txt",
+        "cat a.txt | sort > b.txt",
+    ] {
+        assert_eq!(run(&mut s, &mut disk, line), "", "{line}");
+    }
+    assert_eq!(disk.files["/home/notater/b.txt"], b"alfa\nbeta\n");
+    assert_eq!(s.prompt(), "~/notater> ");
+    assert_eq!(run(&mut s, &mut disk, "ls"), "a.txt\nb.txt\n");
+    assert_eq!(run(&mut s, &mut disk, "grep al b.txt | wc -l"), "1\n");
+    assert_eq!(run(&mut s, &mut disk, "pwd"), "/home/notater\n");
+    assert_eq!(run(&mut s, &mut disk, "cd"), "");
+    assert_eq!(s.prompt(), "~> ");
+    assert_eq!(run(&mut s, &mut disk, "ls"), "notater/\n");
+}
+
+#[test]
+fn nothing_above_the_root_is_reached() {
+    let (mut disk, mut s) = home();
+    for path in [
+        "/hemmelig",
+        "../hemmelig",
+        "~/../../hemmelig",
+        "a/../../hemmelig",
+    ] {
+        let said = run(&mut s, &mut disk, &format!("cat {path}"));
+        assert!(!said.contains("nei"), "{path}: {said}");
+    }
+    let _ = run(&mut s, &mut disk, "cd ..");
+    assert_eq!(s.prompt(), "~> ");
+    assert!(run(&mut s, &mut disk, "rm /").contains("kunne ikke"));
+    assert!(run(&mut s, &mut disk, "rm ~").contains("kunne ikke"));
+    assert!(disk.folders.contains("/home"));
+    let _ = run(&mut s, &mut disk, "echo x > ../../ut");
+    assert!(disk.files.contains_key("/home/ut"));
+    assert!(!disk.files.contains_key("/ut"));
+}
+
+#[test]
+fn what_cannot_be_done_is_said() {
+    let (mut disk, mut s) = home();
+    assert!(run(&mut s, &mut disk, "finnesikke").starts_with("ukjent kommando"));
+    assert!(run(&mut s, &mut disk, "cat borte").contains("kunne ikke"));
+    assert!(run(&mut s, &mut disk, "cd borte").contains("ingen mappe"));
+    assert_eq!(run(&mut s, &mut disk, "| cat"), "syntaksfeil\n");
+    assert_eq!(run(&mut s, &mut disk, "echo $?"), "2\n");
+    assert_eq!(run(&mut s, &mut disk, "  # bare en merknad"), "");
+    assert!(run(&mut s, &mut disk, "hjelp").contains("grep"));
+    let long = run(&mut s, &mut disk, "seq 1 100000");
+    assert!(long.len() < 70_000 && long.ends_with("utelatt\n"));
+}
+
+#[test]
+fn variables_are_kept_between_lines() {
+    let (mut disk, mut s) = home();
+    assert_eq!(run(&mut s, &mut disk, "navn=verden"), "");
+    assert_eq!(run(&mut s, &mut disk, "echo hei $navn"), "hei verden\n");
+    assert_eq!(run(&mut s, &mut disk, "echo $HOME"), "/home\n");
+}
