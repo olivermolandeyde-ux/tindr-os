@@ -44,6 +44,8 @@ const APPS: [(&[u8], i32, i32); 8] = [
     (include_bytes!("../../apps/system/system.zel"), 720, 520),
     (include_bytes!("../../apps/nett/nett.zel"), 880, 620),
 ];
+/// The browser's number among the apps.
+const BROWSER: u64 = 7;
 /// Where the picture is mapped, clear of the program and its heap.
 const PICTURE_VA: u64 = 0x40_0000_0000 + 0x1800_0000;
 
@@ -201,9 +203,19 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
 
     let settings = Settings::default();
     let (package, width, wanted) = APPS.get(a0 as usize).copied().unwrap_or((&[], 320, 0));
+    // The browser is confined to a folder of its own, made the first time.
+    let home = if a0 == BROWSER {
+        // Varde puts the app's name in the path to its own files.
+        for folder in ["", "/Nettleser", "/Nettleser/data"] {
+            let _ = files::make_folder(&alloc::format!("/home/.nett{folder}"));
+        }
+        "/home/.nett"
+    } else {
+        "/home"
+    };
     let mut app = match App::load(
         package,
-        "/home",
+        home,
         Box::new(Machine {
             web: web::Web::default(),
             display,

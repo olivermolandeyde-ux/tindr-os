@@ -48,6 +48,8 @@ pub struct Rule {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Stylesheet {
+    /// The face used where a page asks for letters without serifs, or says nothing.
+    pub plain: Family,
     pub rules: Vec<Rule>,
 }
 
@@ -123,7 +125,10 @@ impl Stylesheet {
                 });
             }
         }
-        Ok(Stylesheet { rules })
+        Ok(Stylesheet {
+            plain: Family::Sans,
+            rules,
+        })
     }
 
     /// Computes the style of `element` given its ancestor chain (outermost
@@ -150,6 +155,7 @@ impl Stylesheet {
         style.bold = defaults.bold || parent.bold;
         style.italic = defaults.italic || parent.italic;
         style.family = match defaults.family {
+            Family::Sans if parent.family == self.plain => Family::Sans,
             Family::Sans => parent.family,
             own => own,
         };
@@ -204,6 +210,9 @@ impl Stylesheet {
                     apply_property(&mut style, &name, &value, viewport_px, parent);
                 }
             }
+        }
+        if style.family == Family::Sans {
+            style.family = self.plain;
         }
         style
     }

@@ -66,8 +66,13 @@ impl WebAnswer {
         let kind = self.header("content-type").to_ascii_lowercase();
         let start = &self.body[..self.body.len().min(2048)];
         let start = String::from_utf8_lossy(start).to_ascii_lowercase();
-        let says =
-            |name: &str| kind.contains(name) || (!kind.contains("charset") && start.contains(name));
+        // In the page it counts only where it names its letters, not in a form's list.
+        let says = |name: &str| {
+            let meta = [format!("charset={name}"), format!("charset=\"{name}")];
+            let in_page = !start.contains("accept-charset")
+                && meta.iter().any(|said| start.contains(said.as_str()));
+            kind.contains(name) || (!kind.contains("charset") && in_page)
+        };
         let old = says("iso-8859-1") || says("windows-1252");
         match core::str::from_utf8(&self.body) {
             Ok(text) if !old => String::from(text),

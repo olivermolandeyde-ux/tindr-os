@@ -14,7 +14,7 @@ use zelqa_browser::layout::{
     text_width,
 };
 use zelqa_design::{Appearance, Color, Palette};
-use zelqa_gfx::TextFace;
+use zelqa_gfx::{Family, TextFace};
 
 /// The most style text of a page that is read.
 const MAX_STYLE: usize = 64 * 1024;
@@ -89,6 +89,9 @@ impl Page {
         let sheet = Stylesheet::parse(&style)
             .or_else(|_| Stylesheet::parse(OWN_STYLE))
             .unwrap_or_default();
+        let mut sheet = sheet;
+        // The letters of the apps: easier to read in running text than the system's.
+        sheet.plain = Family::Ui;
         let mut root = Style::defaults_for("html", &Style::default());
         if let Some(html) = doc.root.find_tag("html") {
             root = sheet.resolve(html, &[], &root, 800);
@@ -172,15 +175,19 @@ impl Page {
         }
         // An address with a name of its own before the path is no page.
         let head = href.split(['/', '?', '#']).next().unwrap_or("");
+        // One that cannot be made out is given as it is, for the app to say so.
+        let joined = |to: &str| {
+            let url = zelqa_fetch::Url::parse(&self.base).and_then(|base| base.join(to));
+            Some(url.map_or_else(|| to.to_string(), |url| url.text()))
+        };
         let Some((scheme, rest)) = href.split_once(':').filter(|_| head.contains(':')) else {
-            return Some(zelqa_fetch::Url::parse(&self.base)?.join(href)?.text());
+            return joined(href);
         };
         let scheme = scheme.to_ascii_lowercase();
         if scheme != "http" && scheme != "https" {
             return Some(format!("{scheme}:{rest}"));
         }
-        let whole = format!("{scheme}:{rest}");
-        Some(zelqa_fetch::Url::parse(&self.base)?.join(&whole)?.text())
+        joined(&format!("{scheme}:{rest}"))
     }
 
     /// How far down the place a `#` link names is, laid out `width` wide.

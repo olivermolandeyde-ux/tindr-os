@@ -37,6 +37,8 @@ impl Url {
             Some((host, port)) => (host, port.parse::<u16>().ok().filter(|&p| p != 0)?),
             None => (authority, if secure { 443 } else { 80 }),
         };
+        // `example.com.` is the same name with its end said.
+        let host = host.strip_suffix('.').unwrap_or(host);
         let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_';
         if host.is_empty() || host.len() > 253 || !host.bytes().all(plain) || host.ends_with('.') {
             return None;
@@ -52,7 +54,9 @@ impl Url {
     /// Where `link`, found on the page at this address, leads.
     pub fn join(&self, link: &str) -> Option<Url> {
         let link = link.trim();
-        if link.contains("://") {
+        // Whole only when the scheme comes first: `?next=https://…` is part of a path.
+        let head = link.split(['/', '?', '#']).next().unwrap_or("");
+        if head.ends_with(':') && link[head.len()..].starts_with("//") {
             return Url::parse(link);
         }
         if let Some(rest) = link.strip_prefix("//") {

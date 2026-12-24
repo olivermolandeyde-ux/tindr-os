@@ -648,6 +648,17 @@ fn drive_dock_app(
     keys: &str,
 ) -> Result<(), String> {
     open_from_dock(sock, png, golden, app)?;
+    type_keys(sock, keys)?;
+    let exact = Golden {
+        max_diff_permille: 0,
+        bless: false,
+        ..golden.clone()
+    };
+    wait_screen(sock, png, &exact).map(|_| ())
+}
+
+/// Types `keys` into the app that has been opened, one at a time.
+fn type_keys(sock: &Path, keys: &str) -> Result<(), String> {
     {
         // Dropped before the capture: QMP serves one client at a time.
         let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
@@ -687,12 +698,46 @@ fn drive_dock_app(
             send(events.join(","))?;
         }
     }
-    let exact = Golden {
+    Ok(())
+}
+
+/// `app-nett`: the start page, then a page fetched with the keyboard, then the start
+/// page again, where what was visited has been read back from the guest's files.
+fn drive_nett(
+    sock: &Path,
+    png: &Path,
+    golden: &Golden,
+    app: zelqa_desktop::AppId,
+    keys: &str,
+) -> Result<(), String> {
+    let exact = |name: &str| Golden {
+        path: golden.path.with_file_name(name),
         max_diff_permille: 0,
         bless: false,
         ..golden.clone()
     };
-    wait_screen(sock, png, &exact).map(|_| ())
+    open_from_dock(sock, png, golden, app)?;
+    let (width, height) = wait_screen(sock, png, &exact("desktop-nett-start.png"))
+        .map_err(|e| format!("on the start page: {e}"))?;
+    type_keys(sock, keys)?;
+    wait_screen(sock, png, &exact("desktop-nett.png")).map_err(|e| format!("the page: {e}"))?;
+    let (x, y) = crate::scenes::dock_button(app, width, height);
+    let (to_x, to_y) = crate::scenes::nett_home_button(width, height)?;
+    send_events(
+        sock,
+        &[
+            format!(
+                r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
+                to_x - x,
+                to_y - y
+            ),
+            r#"{"type":"btn","data":{"down":true,"button":"left"}}"#.to_string(),
+            r#"{"type":"btn","data":{"down":false,"button":"left"}}"#.to_string(),
+        ],
+    )?;
+    wait_screen(sock, png, &exact("desktop-nett-home.png"))
+        .map(|_| ())
+        .map_err(|e| format!("back on the start page: {e}"))
 }
 
 /// Opens the calculator and then the system app from the dock, ends the calculator from
@@ -820,7 +865,7 @@ pub fn run_test(
                     let golden = golden.ok_or("app-nett needs a golden")?;
                     let line = crate::scenes::NETT_LINE;
                     let app = zelqa_desktop::AppId::Browser;
-                    return drive_dock_app(sock, png, golden, app, line);
+                    return drive_nett(sock, png, golden, app, line);
                 }
                 if name == "app-files" || name == "storage" {
                     // The second boot of `storage` asks for no picture and gets no input.

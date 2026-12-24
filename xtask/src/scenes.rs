@@ -69,6 +69,8 @@ pub const SCENES: &[&str] = &[
     "desktop-images",
     "desktop-terminal",
     "desktop-nett",
+    "desktop-nett-start",
+    "desktop-nett-home",
     "desktop-files",
     "desktop-files-scrolled",
     "desktop-files-reopened",
@@ -216,8 +218,14 @@ fn images_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
 /// What `app-nett` types: Tab to the address field, the address, and Enter.
 pub const NETT_LINE: &str = "\t\t\t\thttp://10.0.2.2:8080/side\n";
 
-/// The desktop with the browser opened from the dock and a page fetched.
-fn nett_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
+/// Where `app-nett` clicks to go to the start page again, from the fetched page.
+pub(crate) fn nett_home_button(w: i32, h: i32) -> Result<(i32, i32), String> {
+    nett_desktop(w, h, "desktop-nett")?.0.button("Hjem")
+}
+
+/// The desktop with the browser opened from the dock: on its start page, with a page
+/// fetched, or back on the start page after that. Also where the pointer is.
+fn nett_desktop(w: i32, h: i32, name: &str) -> Result<(Calculator, (i32, i32)), String> {
     use zelqa_desktop::{AppId, Desktop, Key};
     let mut desktop = Desktop::new();
     desktop.set_viewport(w, h);
@@ -232,15 +240,26 @@ fn nett_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
         (880, 620),
         StillMachine::default(),
     )?;
-    for c in NETT_LINE.chars() {
-        app.key(match c {
-            '\n' => Key::Enter,
-            '\t' => Key::Tab,
-            c => Key::Char(c),
-        })?;
+    let mut pointer = dock;
+    if name != "desktop-nett-start" {
+        for c in NETT_LINE.chars() {
+            app.key(match c {
+                '\n' => Key::Enter,
+                '\t' => Key::Tab,
+                c => Key::Char(c),
+            })?;
+        }
+    }
+    if name == "desktop-nett-home" {
+        pointer = app.button("Hjem")?;
+        app.desktop.move_over_apps(pointer.0, pointer.1);
+        app.desktop.handle_pointer(pointer.0, pointer.1);
+        app.desktop.app_release(pointer);
+        app.hear()?;
+        app.settle();
     }
     app.picture()?;
-    Ok((app, dock))
+    Ok((app, pointer))
 }
 
 /// What `app-terminal` types: Tab writes out `seq`, and `^` is Page Up, which must reach the app from the
@@ -1092,8 +1111,8 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             });
             drawn.unwrap_or_else(|why| panic!("{name}: {why}"));
         }
-        "desktop-nett" => {
-            let drawn = nett_desktop(c.width(), c.height()).map(|(app, at)| {
+        "desktop-nett" | "desktop-nett-start" | "desktop-nett-home" => {
+            let drawn = nett_desktop(c.width(), c.height(), name).map(|(app, at)| {
                 app.desktop.render(&mut c);
                 pointed_at(&mut c, &app.desktop, at);
             });
@@ -1342,6 +1361,8 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-images"
             | "desktop-terminal"
             | "desktop-nett"
+            | "desktop-nett-start"
+            | "desktop-nett-home"
             | "desktop-files"
             | "desktop-files-scrolled"
             | "desktop-files-reopened"

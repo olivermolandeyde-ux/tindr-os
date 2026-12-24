@@ -2636,3 +2636,10 @@ Blokkerende: en norsk bokstav i en sides stilregler krasjet appen. Rettet og fuz
 Rettet også: norske klassenavn virker, kommentarer hvor som helst, lange tekstlinjer brytes
 mellom ord, bilder og PDF sies fra om, og en side som bare sender videre gir en lenke.
 203 vertsprøver. Ny karakter for funksjon og kode gjenstår.
+
+## 2026-12-24 – Nettleser: startside (Oliver: design 3, to ganger)
+
+Startside med søk, snarveier som kan lagres og fjernes, og nylig besøkte sider, lagret i
+`/home/.nett`, som er alt nettleseren får se. Rettet fra femte vurdering (5, 4, 4): store
+tekstfiler drepte appen, lenker med `://` i spørringen var døde, falsk «siden er lengre».
+Nettsidene tegnes med Inter. Oliver ga 3 for utseendet; det bygges om.

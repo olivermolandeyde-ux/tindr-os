@@ -532,6 +532,26 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                 }
             }
             close_implied(&mut stack, &mut root, &tag);
+            // All that follows is text, as it stands: there is no end tag.
+            if tag == "plaintext" {
+                let mut pre = Element {
+                    tag: String::from("pre"),
+                    attrs: Vec::new(),
+                    children: Vec::new(),
+                };
+                let mut rest = &input[i..];
+                while !rest.is_empty() && nodes < most_nodes {
+                    let piece = cut(rest, MAX_TEXT);
+                    rest = &rest[piece.len()..];
+                    pre.children.push(Node::Text(String::from(piece)));
+                    nodes += 1;
+                }
+                match push_child(&mut stack, &mut root, Node::Element(pre), &mut nodes) {
+                    Err(_) if lenient => break,
+                    done => done?,
+                }
+                break;
+            }
             let raw = is_raw(&tag);
             let void = is_void(&tag);
             let element = Element {
@@ -592,6 +612,13 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                 match push_child(&mut stack, &mut root, Node::Element(element), &mut nodes) {
                     Err(_) => break,
                     Ok(()) => continue,
+                }
+            }
+            // A page's elements count towards its limit too, not only its words.
+            if lenient {
+                nodes += 1;
+                if nodes > most_nodes {
+                    break;
                 }
             }
             stack.push(element);

@@ -4573,6 +4573,12 @@ fn nett() -> Bench {
             "<p>Ingen uke to.</p>",
         );
     }
+    {
+        let mut m = machine.clone();
+        for folder in ["/home", "/home/Nettleser", "/home/Nettleser/data"] {
+            m.make_folder(folder).unwrap();
+        }
+    }
     let mut app = App::load(NETT, "/home", Box::new(machine.clone())).expect("loads");
     app.resize(880, 620, 1);
     app.start();
@@ -5030,6 +5036,93 @@ fn a_page_that_only_sends_on_gives_a_link_and_a_picture_file_is_refused() {
         page_text(&b).contains("Blåbærturen"),
         "the page before stays"
     );
+}
+
+/// What the browser has written of `name`, or nothing.
+fn remembered(b: &Bench, name: &str) -> String {
+    let disk = b.machine.0.borrow();
+    let data = disk.files.get(&format!("/home/Nettleser/data/{name}"));
+    data.map_or_else(String::new, |d| String::from_utf8_lossy(d).into_owned())
+}
+
+#[test]
+fn the_start_page_has_shortcuts_and_remembers_what_was_visited() {
+    let mut b = nett();
+    b.shows("Snarveier");
+    assert!(page_text(&b).is_empty(), "no page is shown at the start");
+    for name in ["Konfidensiell", "NRK", "VG", "Wikipedia"] {
+        b.find(Kind::Button, name);
+    }
+    visit(&mut b, FORSIDE);
+    assert_eq!(remembered(&b, "sist"), format!("{FORSIDE}\tTurer\n"));
+    press(&mut b, "Lagre");
+    assert!(remembered(&b, "merker").ends_with(&format!("{FORSIDE}\tTurer\n")));
+    press(&mut b, "Hjem");
+    b.shows("Nylig besøkt");
+    assert!(buttons(&b).iter().filter(|n| *n == "Turer").count() == 2);
+    // Back from the start page is the page left.
+    press(&mut b, "‹");
+    b.shows("Turer");
+    press(&mut b, "Fjern");
+    assert!(!remembered(&b, "merker").contains(FORSIDE));
+    press(&mut b, "Hjem");
+    press(&mut b, "Tøm listen");
+    assert_eq!(remembered(&b, "sist"), "");
+    // A browser started again reads what was kept.
+    b.machine.0.borrow_mut().files.insert(
+        "/home/Nettleser/data/merker".into(),
+        b"https://eget.no\tMitt eget\n".to_vec(),
+    );
+    let mut app = App::load(NETT, "/home", Box::new(b.machine.clone())).expect("loads");
+    app.resize(880, 620, 1);
+    app.start();
+    let mut again = Bench {
+        app,
+        machine: b.machine.clone(),
+        h: 620,
+        k: 1,
+    };
+    settle(&mut again);
+    again.find(Kind::Button, "Mitt eget");
+    assert!(!buttons(&again).iter().any(|n| n == "VG"));
+}
+
+#[test]
+fn what_is_no_address_is_searched_for_and_a_name_becomes_one() {
+    let mut b = nett();
+    let asked = |b: &Bench| b.machine.0.borrow().fetches.last().cloned();
+    visit(&mut b, "fjell.no");
+    assert_eq!(asked(&b).as_deref(), Some("https://fjell.no"));
+    visit(&mut b, "blåbær & fløte");
+    assert_eq!(
+        asked(&b).as_deref(),
+        Some("https://html.duckduckgo.com/html/?q=blåbær+%26+fløte")
+    );
+}
+
+#[test]
+fn a_large_text_file_and_an_address_inside_an_address_are_no_trouble() {
+    let mut b = nett();
+    let text = "<a>1</a> & <b>\n".repeat(60_000);
+    let address = "http://fjell.no/stor.xml".to_string();
+    b.machine
+        .0
+        .borrow_mut()
+        .pages
+        .insert(address.clone(), (200, text));
+    b.machine.0.borrow_mut().kind = "application/xml".into();
+    visit(&mut b, &address);
+    assert!(
+        page_text(&b).starts_with("<a>1</a> & <b>"),
+        "as it is written"
+    );
+    let mut b = shown("<a href='/inn?next=https://annet.no/x'>inn</a>");
+    follow(&mut b, "/inn?next=https://annet.no/x");
+    let asked = b.machine.0.borrow().fetches.last().cloned();
+    let expected = "https://fjell.no/inn?next=https://annet.no/x";
+    assert_eq!(asked.as_deref(), Some(expected));
+    let b = shown(&"<p>a</p>".repeat(5000));
+    assert!(!page_text(&b).contains("lengre enn"), "nothing was cut");
 }
 
 #[test]

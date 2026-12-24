@@ -4,9 +4,56 @@
 // sheets of their own files are not fetched yet.
 import tindr.fil
 
-/// What is not a web page is shown as it is written.
+struct Merke {
+    var adresse: String
+    var navn: String
+}
+
+/// The shortcuts of a browser that has not been told any.
+fn faste() -> [Merke] {
+    return [
+        Merke(adresse: "https://konfidensiell.no", navn: "Konfidensiell"),
+        Merke(adresse: "https://www.nrk.no", navn: "NRK"),
+        Merke(adresse: "https://www.vg.no", navn: "VG"),
+        Merke(adresse: "https://no.wikipedia.org", navn: "Wikipedia"),
+    ]
+}
+
+fn lest(tekst: String) -> [Merke] {
+    var ut: [Merke] = []
+    for linje in tekst.splitt("\n") {
+        let ledd = linje.splitt("\t")
+        if ledd.antall > 1 { ut.leggTil(Merke(adresse: ledd[0], navn: ledd[1])) }
+    }
+    return ut
+}
+
+fn skrevet(merker: [Merke]) -> String {
+    var ut = ""
+    for m in merker { ut = "\(ut)\(m.adresse)\t\(m.navn)\n" }
+    return ut
+}
+
+/// What was written in the address field, as an address: a search when it is none.
+fn tolket(tekst: String) -> String {
+    var ord: [String] = []
+    for del in tekst.splitt(" ") {
+        if !del.erTom { ord.leggTil(del) }
+    }
+    if ord.erTom { return "" }
+    let hel = ord.sammen(" ")
+    if hel.inneholder("://") { return hel }
+    if ord.antall == 1 && (hel.inneholder(".") || hel.starterMed("localhost")) {
+        return "https://\(hel)"
+    }
+    var spurt = hel.splitt("%").sammen("%25").splitt("&").sammen("%26").splitt("#").sammen("%23")
+    spurt = spurt.splitt("+").sammen("%2B").splitt(" ").sammen("+")
+    return "https://html.duckduckgo.com/html/?q=\(spurt)"
+}
+
+/// What is not a web page is shown as it is written: all of it is text.
 fn somSide(tekst: String) -> String {
-    return "<pre>\(tekst.splitt("&").sammen("&amp;").splitt("<").sammen("&lt;"))</pre>"
+    return "<plaintext>\(tekst)"
 }
 
 /// A button that leads nowhere says so, and is drawn that way.
@@ -15,22 +62,115 @@ fn knappenavn(navn: String, tom: Bool) -> String {
     return navn
 }
 
+/// How many pages visited are remembered.
+const HUSKET = 8
+
 app Nettleser {
     uses nett: Net
+    uses filer: Files
 
     @tilstand var adresse = ""
-    /// The address of the page shown, and those gone from.
+    /// The address of the page shown, and those gone from. Empty on the start page.
     @tilstand var her = ""
     @tilstand var bak: [String] = []
     @tilstand var frem: [String] = []
     @tilstand var tittel = ""
     @tilstand var innhold = ""
-    @tilstand var melding = "Skriv en adresse og trykk Enter."
+    @tilstand var melding = ""
     @tilstand var henter = false
+    @tilstand var merker: [Merke] = []
+    @tilstand var sist: [Merke] = []
+
+    async fn les(navn: String) -> String? {
+        do {
+            let fil = try await filer.mappe("data").åpne(navn)
+            return try await fil.lesAlt()
+        } catch {
+            return nil
+        }
+    }
+
+    async fn lagre(navn: String, tekst: String) {
+        do {
+            let mappe = filer.mappe("data")
+            var fil: File? = nil
+            do { fil = try await mappe.åpne(navn) } catch { fil = try await mappe.opprett(navn) }
+            if let f = fil { try await f.erstatt(tekst) }
+        } catch {
+            melding = "Fikk ikke lagret. Er disken full?"
+        }
+    }
+
+    async fn husket() {
+        if let t = await les("merker") { merker = lest(t) } else { merker = faste() }
+        sist = lest(await les("sist") ?? "")
+    }
+
+    /// Puts the page shown first among those visited.
+    async fn besøkt() {
+        if her.erTom { return }
+        var navn = tittel
+        if navn.erTom { navn = her }
+        var ny = [Merke(adresse: her, navn: navn.splitt("\t").sammen(" "))]
+        for m in sist {
+            if m.adresse != her && ny.antall < HUSKET { ny.leggTil(m) }
+        }
+        sist = ny
+        await lagre("sist", skrevet(sist))
+    }
+
+    fn erLagret() -> Bool {
+        for m in merker {
+            if m.adresse == her { return true }
+        }
+        return false
+    }
+
+    /// Keeps the page shown as a shortcut, or lets it go again.
+    async fn merk() {
+        if her.erTom { return }
+        var ny: [Merke] = []
+        for m in merker {
+            if m.adresse != her { ny.leggTil(m) }
+        }
+        if ny.antall == merker.antall {
+            var navn = tittel
+            if navn.erTom { navn = her }
+            ny.leggTil(Merke(adresse: her, navn: navn.splitt("\t").sammen(" ")))
+        }
+        merker = ny
+        await lagre("merker", skrevet(merker))
+    }
+
+    async fn tøm() {
+        sist = []
+        await lagre("sist", "")
+    }
+
+    async fn start() {
+        her = ""
+        adresse = ""
+        tittel = ""
+        innhold = ""
+        melding = ""
+        await husket()
+    }
+
+    async fn hjem() {
+        if henter || her.erTom { return }
+        bak.leggTil(her)
+        frem = []
+        await start()
+    }
 
     /// True when a page came, whatever the server said about it.
     async fn hent(hvor: String) -> Bool {
-        if hvor.erTom || henter { return false }
+        if henter { return false }
+        // The start page is the one with no address.
+        if hvor.erTom {
+            await start()
+            return true
+        }
         var kom = false
         let skrevet = adresse
         henter = true
@@ -68,6 +208,7 @@ app Nettleser {
                 melding = ""
             }
             kom = true
+            await besøkt()
         } catch {
             melding = "Fikk ikke hentet \(hvor). Adressen kan være feil, nettet borte, sertifikatet ugyldig eller siden større enn 1 MB."
         }
@@ -88,7 +229,8 @@ app Nettleser {
         }
         let før = her
         let kom = await hent(hvor)
-        if kom && her != før && !før.erTom {
+        // The start page is a place to go back to too.
+        if kom && her != før {
             bak.leggTil(før)
             frem = []
         }
@@ -112,26 +254,69 @@ app Nettleser {
     vis {
         Kolonne(avstand: .s, justering: .strekk) {
             Rekke(avstand: .s) {
+                Knapp("Hjem") { await hjem() }.stil(.dempet)
                 Knapp("‹") { await tilbake() }.stil(.dempet).etikett(knappenavn(navn: "Tilbake", tom: bak.erTom))
                 Knapp("›") { await videre() }.stil(.dempet).etikett(knappenavn(navn: "Frem", tom: frem.erTom))
-                Knapp("Oppdater") { let _ = await hent(her) }.stil(.dempet)
-                Tekstfelt(adresse, hint: "Adresse") { ny in adresse = ny }
-                Knapp("Gå") { await gåTil(adresse) }.snarvei("\n")
+                if !her.erTom {
+                    Knapp("Oppdater") { let _ = await hent(her) }.stil(.dempet)
+                    Tekstfelt(adresse, hint: "Søk eller skriv en adresse") { ny in adresse = ny }.maksBredde(340)
+                    Knapp("Gå") { await gåTil(tolket(adresse)) }.snarvei("\n")
+                    if erLagret() {
+                        Knapp("Fjern") { await merk() }.stil(.dempet).etikett("Fjern snarveien")
+                    } else {
+                        Knapp("Lagre") { await merk() }.stil(.dempet).etikett("Lagre som snarvei")
+                    }
+                }
             }
             if !tittel.erTom { Tekst(tittel).stil(.uthevet) }
+            if !melding.erTom { Tekst(melding).stil(.dempet) }
             if her.starterMed("https://") {
                 Tekst("Kryptert forbindelse med kontrollert sertifikat").stil(.dempet)
             } else if !her.erTom {
                 Tekst("Ikke kryptert: andre på nettet kan lese og endre siden").stil(.dempet)
             }
-            if !melding.erTom { Tekst(melding).stil(.dempet) }
-            if !innhold.erTom {
+            if !her.erTom {
                 Nettside(innhold: innhold, adresse: her)
                     .vedLenke { til in await gåTil(til) }
-                    .vedTittel { ny in tittel = ny }
+                    .vedTittel { ny in
+                        tittel = ny
+                        await besøkt()
+                    }
                     .etikett("Nettsiden")
+            } else {
+                Rull {
+                    Kolonne(avstand: .l, justering: .midt) {
+                        Tekst("Nett").stil(.stor).utfylling(.l)
+                        Rekke(avstand: .s) {
+                            Tekstfelt(adresse, hint: "Søk eller skriv en adresse") { ny in adresse = ny }.maksBredde(440)
+                            Knapp("Gå") { await gåTil(tolket(adresse)) }.snarvei("\n")
+                        }
+                        if !merker.erTom {
+                            Tekst("Snarveier").stil(.dempet)
+                            Rekke(avstand: .s) {
+                                for m in merker {
+                                    Knapp(m.navn) { await gåTil(m.adresse) }
+                                }
+                            }
+                        }
+                        if !sist.erTom {
+                            Tekst("Nylig besøkt").stil(.dempet)
+                            Kolonne(avstand: .xs, justering: .midt) {
+                                for s in sist {
+                                    Knapp(s.navn) { await gåTil(s.adresse) }.stil(.dempet)
+                                }
+                            }
+                            Knapp("Tøm listen") { await tøm() }.stil(.dempet)
+                        }
+                    }
+                    .utfylling(.m)
+                }
+                .stil(.dempet)
             }
         }
         .utfylling(.s)
+        .vedStart {
+            await husket()
+        }
     }
 }

@@ -22,7 +22,8 @@ pub const HOSTED: [(AppId, u64, &str); 8] = [
     (AppId::Images, 4, "varde.elf\0/home"),
     (AppId::Terminal, 5, "varde.elf\0/home"),
     (AppId::Monitor, 6, "varde.elf\0"),
-    (AppId::Browser, 7, "varde.elf\0"),
+    // A folder of its own for what it remembers; it sees nothing else of the user's.
+    (AppId::Browser, 7, "varde.elf\0/home/.nett"),
 ];
 
 /// Where the pictures of the apps are mapped: above the largest the heap can grow to

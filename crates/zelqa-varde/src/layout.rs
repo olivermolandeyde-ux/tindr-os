@@ -311,6 +311,8 @@ impl<'a> Arrange<'a> {
             // The user's picture stands larger than a sign.
             Kind::Icon if face(&n.text).is_some() => (2 * ICON * k, 2 * ICON * k),
             Kind::Icon => (ICON * k, ICON * k),
+            // One whose width the app has said takes that, as far as there is room.
+            Kind::Field if n.has(prop::MAX_WIDTH) => (inner, CONTROL_H * k),
             Kind::Field => (FIELD_W * k, CONTROL_H * k),
             Kind::TextArea => (inner, SCROLL_MIN * k),
             Kind::Checkbox | Kind::Switch => {
@@ -654,7 +656,12 @@ impl<'a> Arrange<'a> {
         let mut sizes: Vec<(i32, i32)> = Vec::new();
         for &child in &n.children {
             let (w, h) = self.measure(child, r.w);
-            sizes.push((if align == 3 { r.w } else { w }, h));
+            // A column that centres what it holds, straight in an area that scrolls,
+            // centres it in the whole area.
+            let c = self.node(child);
+            let centred =
+                n.kind == Kind::Scroll && c.kind == Kind::Column && c.number(prop::ALIGN, 0) == 1;
+            sizes.push((if align == 3 || centred { r.w } else { w }, h));
         }
         let between = n.children.len() as i32 - 1;
         let used = sizes.iter().map(|s| s.1).sum::<i32>() + gap * between.max(0);
