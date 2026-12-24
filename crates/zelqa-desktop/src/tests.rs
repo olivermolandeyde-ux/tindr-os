@@ -3479,6 +3479,14 @@ fn a_hosted_app_gets_its_window_and_what_is_done_in_it() {
     d.set_held_keys(true, true);
     d.handle(Key::Left);
     d.set_held_keys(false, false);
+    // Tab is the app's too: a name is completed with it, and buttons are gone between.
+    d.handle(Key::Tab);
+    let tab = AppEvent::Key {
+        app: AppId::Calculator,
+        key: Key::Tab,
+        shift: false,
+        ctrl: false,
+    };
     let key = |key, held| AppEvent::Key {
         app: AppId::Calculator,
         key,
@@ -3487,7 +3495,7 @@ fn a_hosted_app_gets_its_window_and_what_is_done_in_it() {
     };
     assert_eq!(
         d.app_events(),
-        [key(Key::Char('7'), false), key(Key::Left, true)]
+        [key(Key::Char('7'), false), key(Key::Left, true), tab]
     );
     assert_eq!(d.calc_expr, "");
     // Its picture shows in the window, and only while there is one.

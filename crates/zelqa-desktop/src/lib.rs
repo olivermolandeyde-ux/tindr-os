@@ -2898,6 +2898,12 @@ impl Desktop {
         else {
             return false;
         };
+        // An app with a process of its own has keys of its own: Tab completes a name in
+        // the terminal and goes from button to button. With Ctrl it changes window.
+        let kept = self.is_hosted(app) && !self.hosted.held_keys.1;
+        if kept && matches!(key, Key::Tab | Key::Backtab) {
+            return self.app_key(app, key);
+        }
         if app == AppId::Browser {
             match key {
                 Key::Tab => return self.browser_focus_next(1),

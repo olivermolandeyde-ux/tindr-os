@@ -238,6 +238,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         must(!failed(n), "the gate is gone");
         match ToApp::decode(&message[..n as usize]) {
             Some(ToApp::Size { w, h, scale, dark }) => {
+                app.set_appearance(dark);
                 if handle != 0 {
                     if picture.is_some() {
                         let _ = mem_unmap(PICTURE_VA);

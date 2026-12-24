@@ -212,9 +212,9 @@ fn images_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
     Ok((app, dock))
 }
 
-/// What `app-terminal` types: `^` is Page Up, which must reach the app from the
+/// What `app-terminal` types: Tab writes out `seq`, and `^` is Page Up, which must reach the app from the
 /// keyboard and show the rows that have gone past.
-pub const TERMINAL_LINE: &str = "seq 1 30\n^";
+pub const TERMINAL_LINE: &str = "se\t1 30\n^";
 
 /// The desktop with the terminal opened from the dock and one line run in it.
 fn terminal_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
@@ -237,6 +237,7 @@ fn terminal_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> 
             '\n' => Key::Enter,
             ' ' => Key::Space,
             '^' => Key::PageUp,
+            '\t' => Key::Tab,
             c => Key::Char(c),
         })?;
     }
@@ -541,6 +542,7 @@ impl Calculator {
                         Key::Enter => zelqa_varde::Key::Enter,
                         Key::Backspace => zelqa_varde::Key::Backspace,
                         Key::PageUp => zelqa_varde::Key::PageUp,
+                        Key::Tab => zelqa_varde::Key::Tab,
                         other => return Err(format!("the scene has no {other:?}")),
                     };
                     let mods = zelqa_varde::Mods::default();

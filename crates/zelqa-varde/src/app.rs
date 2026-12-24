@@ -209,8 +209,21 @@ impl App {
     pub fn resize(&mut self, w: i32, h: i32, k: i32) {
         let size = (w.max(1), h.max(1), k.max(1));
         if self.size != size {
+            // Canvases drawn for another scale are drawn anew.
+            if self.size.2 != size.2 {
+                self.pictures.clear();
+            }
             self.size = size;
             self.arrange();
+            self.settle();
+        }
+    }
+
+    /// Says which appearance the system has, so that what the app draws can follow it.
+    pub fn set_appearance(&mut self, dark: bool) {
+        if self.host.light == dark {
+            self.host.light = !dark;
+            self.host.resettled = true;
             self.settle();
         }
     }

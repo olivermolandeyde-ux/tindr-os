@@ -8,17 +8,14 @@ import tindr.fil
 const EGEN = 6
 /// How many looks at the processor the graph holds, one every other second.
 const HUSKET = 64
-/// The colours of the cards, and of the four things memory goes to.
-const KORT = "#1b2027"
-const KANT = "#2c333b"
-const HVIT = "#e8eef1"
-const DEMPET = "#9ba6b1"
+/// The colours of the four things memory goes to; the cards follow the appearance.
 const HONNING = "#e3a13a"
 const BLÅ = "#6cb6ff"
 const GRØNN = "#7fc79e"
 const GRÅ = "#66727e"
-/// How high the two cards are.
+/// How high the two cards are, and when the legend needs a line for each.
 const KORTHØYDE = 168
+const HØYE_KORT = 208
 
 struct Prosess {
     var id: Int
@@ -90,10 +87,10 @@ fn prikk(farge: String) -> String {
 }
 
 /// A thin bar showing `del` of 100.
-fn stolpe(del: Int, farge: String) -> String {
+fn stolpe(del: Int, farge: String, spor: String) -> String {
     var b = del * 60 / 100
     if b < 3 { b = 3 }
-    return "size 60 8; fill \(KANT); \(rundet(0, 1, 60, 6, 3))fill \(farge); \(rundet(0, 1, b, 6, 3))"
+    return "size 60 8; fill \(spor); \(rundet(0, 1, 60, 6, 3))fill \(farge); \(rundet(0, 1, b, 6, 3))"
 }
 
 fn kjernetall(antall: Int) -> String {
@@ -102,6 +99,7 @@ fn kjernetall(antall: Int) -> String {
 }
 
 app Oppgaver {
+    uses vindu: Ui
     uses maskin: System
     uses innstillinger: Innstillinger
     uses klokke: Clock
@@ -124,8 +122,10 @@ app Oppgaver {
     @tilstand var bredde = 704
     /// The app that is about to be ended, asked about first; -1 for none.
     @tilstand var spør = 0 - 1
-    /// How many looks the question has stood; it is taken back after two.
+    /// How many looks the question has stood; it is taken back after five, ten seconds.
     @tilstand var spurt = 0
+    /// When the question was asked, in nanoseconds since the machine started.
+    @tilstand var spurtNår = 0
 
     fn sorter(alle: [Prosess]) -> [Prosess] {
         if orden == "navn" { return alle.sortertMed { a, b in a.navn < b.navn } }
@@ -137,6 +137,30 @@ app Oppgaver {
         return alle.sortertMed { a, b in a.minne > b.minne || (a.minne == b.minne && a.id < b.id) }
     }
 
+    fn kortfarge() -> String {
+        if vindu.mørk() { return "#1b2027" }
+        return "#eef2f4"
+    }
+
+    fn kant() -> String {
+        if vindu.mørk() { return "#2c333b" }
+        return "#d5dee0"
+    }
+
+    fn skriftfarge() -> String {
+        if vindu.mørk() { return "#e8eef1" }
+        return "#0f181c"
+    }
+
+    fn dempet() -> String {
+        if vindu.mørk() { return "#9ba6b1" }
+        return "#4e5f66"
+    }
+
+    fn nåtid() -> Int {
+        return Int(innstillinger.hent("maskin.tid")) ?? 0
+    }
+
     fn les() {
         // Nanoseconds since the machine started.
         let nå = Int(innstillinger.hent("maskin.tid")) ?? 0
@@ -144,7 +168,7 @@ app Oppgaver {
         finnes = Int(innstillinger.hent("maskin.kjerner")) ?? 1
         if spør >= 0 {
             spurt += 1
-            if spurt >= 2 { spør = 0 - 1 }
+            if spurt >= 5 { spør = 0 - 1 }
         }
         let gått = nå - forrigeTid
         kjerner = maskin.prosessorer()
@@ -186,7 +210,17 @@ app Oppgaver {
             if prosent > 100 { prosent = 100 }
             ut.leggTil(Prosess(id: id, navn: navn, app: app, minne: Int(felt[3]) ?? 0, tid: kjørt, prosent: prosent))
         }
-        prosesser = sorter(ut)
+        if spør < 0 {
+            prosesser = sorter(ut)
+        } else {
+            var samme: [Prosess] = []
+            for før in prosesser {
+                for p in ut {
+                    if p.id == før.id && p.navn == før.navn { samme.leggTil(p) }
+                }
+            }
+            prosesser = samme
+        }
         forrigeArbeid = arbeid
         forrigeTid = nå
     }
@@ -201,8 +235,11 @@ app Oppgaver {
         if spør != app {
             spør = app
             spurt = 0
+            spurtNår = nåtid()
             return
         }
+        // A second click that comes at once is the same hand still clicking.
+        if nåtid() - spurtNår < 700000000 { return }
         spør = 0 - 1
         let _ = innstillinger.sett("avslutt", til: "\(app)")
     }
@@ -218,6 +255,16 @@ app Oppgaver {
 
     fn smal() -> Bool {
         return bredde < 660
+    }
+
+    fn korthøyde() -> Int {
+        if (bredde - 12) / 2 < 320 { return HØYE_KORT }
+        return KORTHØYDE
+    }
+
+    fn knappeord(app: Int) -> String {
+        if spør == app { return "Sikker?" }
+        return "Avslutt"
     }
 
     fn kjerneord() -> String {
@@ -254,28 +301,28 @@ app Oppgaver {
 
     /// The processor over the last two minutes as a filled line, the newest at the right.
     fn prosessorkort(b: Int) -> String {
-        var ut = "fill \(KORT); \(rundet(0, 0, b, KORTHØYDE, 12))"
-        ut = "\(ut)\(ord(16, 26, 13, DEMPET, false, "Prosessor"))"
-        ut = "\(ut)\(ord(16, 62, 32, HVIT, true, "\(cpu) %"))"
-        ut = "\(ut)\(ord(16, 82, 12, DEMPET, false, kjerneord()))"
-        ut = "\(ut)\(ord(b - 92, 26, 11, DEMPET, false, "siste 2 min"))"
-        let bunn = KORTHØYDE - 14
-        ut = "\(ut)fill \(KANT); rect 16 \(bunn) \(b - 32) 1; rect 16 \(bunn - 28) \(b - 32) 1;"
+        var ut = "fill \(kortfarge()); \(rundet(0, 0, b, korthøyde(), 12))"
+        ut = "\(ut)\(ord(16, 26, 13, dempet(), false, "Prosessor"))"
+        ut = "\(ut)\(ord(16, 62, 32, skriftfarge(), true, "\(cpu) %"))"
+        ut = "\(ut)\(ord(16, 82, 12, dempet(), false, kjerneord()))"
+        ut = "\(ut)\(ord(b - 92, 26, 11, dempet(), false, "siste 2 min"))"
+        let bunn = korthøyde() - 14
+        ut = "\(ut)fill \(kant()); rect 16 \(bunn) \(b - 32) 1; rect 16 \(bunn - 28) \(b - 32) 1;"
         if historie.antall < 2 { return ut }
-        let steg = (b - 32) / (HUSKET - 1)
-        let start = b - 16 - (historie.antall - 1) * steg
+        // Each point has its own place, so that two minutes fill the card exactly.
         var linje = ""
-        var x = start
-        var først = true
+        var start = 0
+        var nr = 0
         for del in historie {
+            let x = b - 16 - (historie.antall - 1 - nr) * (b - 32) / (HUSKET - 1)
             let y = bunn - del * 56 / 100
-            if først {
+            if nr == 0 {
                 linje = "M \(x) \(y)"
-                først = false
+                start = x
             } else {
                 linje = "\(linje) L \(x) \(y)"
             }
-            x += steg
+            nr += 1
         }
         ut = "\(ut)lingrad 0 \(bunn - 56) 0 \(bunn) 0 #e3a13a77 1 #e3a13a00; fill grad;"
         ut = "\(ut)path \(linje) L \(b - 16) \(bunn) L \(start) \(bunn) Z;"
@@ -284,12 +331,12 @@ app Oppgaver {
 
     /// How the memory in use is shared, as one bar and what its parts are.
     fn minnekort(v: Int, b: Int) -> String {
-        var ut = "fill \(KORT); \(rundet(v, 0, b, KORTHØYDE, 12))"
-        ut = "\(ut)\(ord(v + 16, 26, 13, DEMPET, false, "Minne"))"
-        ut = "\(ut)\(ord(v + 16, 62, 32, HVIT, true, megabyte(brukt)))"
-        ut = "\(ut)\(ord(v + 16, 82, 12, DEMPET, false, "i bruk av \(megabyte(iAlt)) · \(minnedel()) %"))"
+        var ut = "fill \(kortfarge()); \(rundet(v, 0, b, korthøyde(), 12))"
+        ut = "\(ut)\(ord(v + 16, 26, 13, dempet(), false, "Minne"))"
+        ut = "\(ut)\(ord(v + 16, 62, 32, skriftfarge(), true, megabyte(brukt)))"
+        ut = "\(ut)\(ord(v + 16, 82, 12, dempet(), false, "i bruk av \(megabyte(iAlt)) · \(minnedel()) %"))"
         let bredt = b - 32
-        ut = "\(ut)fill \(KANT); \(rundet(v + 16, 94, bredt, 10, 5))"
+        ut = "\(ut)fill \(kant()); \(rundet(v + 16, 94, bredt, 10, 5))"
         let farger = [HONNING, BLÅ, GRØNN, GRÅ]
         let navn = ["Skjerm", "Apper", "Tjenester", "Annet"]
         let mengder = [andel(HONNING), andel(BLÅ), andel(GRØNN), felles()]
@@ -302,26 +349,30 @@ app Oppgaver {
             ut = "\(ut)fill \(farger[i]); rect \(x) 94 \(del) 10;"
             x += del
         }
+        // Two to a line where there is room for that, else one.
+        var i_bredden = 2
+        if b < 320 { i_bredden = 1 }
         for i in 0..<4 {
-            let kx = v + 16 + i % 2 * (bredt / 2)
-            let ky = 128 + i / 2 * 22
+            let felt = bredt / i_bredden
+            let kx = v + 16 + i % i_bredden * felt
+            let ky = 128 + i / i_bredden * 22
             ut = "\(ut)fill \(farger[i]); circle \(kx + 4) \(ky - 4) 4;"
-            ut = "\(ut)\(ord(kx + 14, ky, 12, DEMPET, false, navn[i]))"
-            ut = "\(ut)\(ord(kx + bredt / 2 - 68, ky, 12, HVIT, false, megabyte(mengder[i])))"
+            ut = "\(ut)\(ord(kx + 14, ky, 12, dempet(), false, navn[i]))"
+            ut = "\(ut)\(ord(kx + felt - 68, ky, 12, skriftfarge(), false, megabyte(mengder[i])))"
         }
         return ut
     }
 
     fn kortene() -> String {
         let b = (bredde - 12) / 2
-        return "size \(bredde) \(KORTHØYDE); \(prosessorkort(b))\(minnekort(b + 12, b))"
+        return "size \(bredde) \(korthøyde()); \(prosessorkort(b))\(minnekort(b + 12, b))"
     }
 
     vis {
         Kolonne(avstand: .s, justering: .strekk) {
             Lerret(kortene())
                 .vedStørrelse { b, h in bredde = b }
-                .minHøyde(KORTHØYDE)
+                .minHøyde(korthøyde())
                 .etikett(oppsummering())
             Rekke(avstand: .s, fordeling: .mellomrom) {
                 Rekke(avstand: .xs) {
@@ -363,19 +414,17 @@ app Oppgaver {
                             Tekst(p.navn).maksBredde(170)
                             if !smal() {
                                 Tekst("\(p.id)").stil(.dempet).maksBredde(28)
-                                Lerret(stolpe(p.minne * 100 / størst(), farge(p)))
+                                Lerret(stolpe(p.minne * 100 / størst(), farge(p), kant()))
                             }
                             Tekst(megabyte(p.minne)).maksBredde(68)
                             Tekst("\(p.prosent) %").maksBredde(78)
                             if !smal() { Tekst(tid(p.tid / 1000000000)).stil(.dempet).maksBredde(72) }
                             if p.app >= 0 && p.app != EGEN {
-                                if spør == p.app {
-                                    Knapp("Sikker?") { avslutt(p.app) }.stil(.uthevet).etikett("Avslutt \(p.navn) nå")
-                                } else {
-                                    Knapp("Avslutt") { avslutt(p.app) }.stil(.dempet).etikett("Avslutt \(p.navn)")
-                                }
+                                // One button, so that the keyboard stays on it.
+                                Knapp(knappeord(p.app)) { avslutt(p.app) }.stil(.dempet).etikett("Avslutt \(p.navn)")
                             }
                         }
+                        .minHøyde(40)
                     }
                 }
                 .utfylling(.s)

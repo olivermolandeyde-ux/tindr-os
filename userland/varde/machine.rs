@@ -5,7 +5,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicU64, Ordering};
 use zelqa_rt::{TASK_RECORD, say, task_list};
 
 /// The most Tasks listed.
@@ -35,9 +35,9 @@ pub fn processes() -> String {
     if count > MOST as u64 {
         return out;
     }
-    // Once, for the test that cannot compare a picture of live numbers.
-    static SAID: AtomicBool = AtomicBool::new(false);
-    if !SAID.swap(true, Ordering::Relaxed) {
+    // Said when the number changes, for the test that cannot compare live numbers.
+    static SAID: AtomicU64 = AtomicU64::new(0);
+    if SAID.swap(count, Ordering::Relaxed) != count {
         say(&format!("app: the system app sees {count} tasks\n"));
     }
     for record in records.chunks(TASK_RECORD).take(count as usize) {

@@ -668,6 +668,7 @@ fn drive_dock_app(
                 '\n' => "ret".to_string(),
                 ' ' => "spc".to_string(),
                 '^' => "pgup".to_string(),
+                '\t' => "tab".to_string(),
                 c => c.to_string(),
             };
             send(format!(
@@ -685,30 +686,81 @@ fn drive_dock_app(
     wait_screen(sock, png, &exact).map(|_| ())
 }
 
-/// Opens the system app from the dock and waits until it has been given what runs: at
-/// least the display, the device services and itself.
+/// Opens the calculator and then the system app from the dock, ends the calculator from
+/// the system app with the keyboard, and checks each time what the guest says it sees.
 fn watch_system_app(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<(), String> {
-    open_from_dock(sock, png, golden, zelqa_desktop::AppId::Monitor)?;
+    open_from_dock(sock, png, golden, zelqa_desktop::AppId::Calculator)?;
+    std::thread::sleep(Duration::from_secs(5));
+    let (x, y) = crate::scenes::dock_button(zelqa_desktop::AppId::Calculator, 1280, 800);
+    let (to_x, to_y) = crate::scenes::dock_button(zelqa_desktop::AppId::Monitor, 1280, 800);
+    send_events(
+        sock,
+        &[
+            format!(
+                r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
+                to_x - x,
+                to_y - y
+            ),
+            r#"{"type":"btn","data":{"down":true,"button":"left"}}"#.to_string(),
+            r#"{"type":"btn","data":{"down":false,"button":"left"}}"#.to_string(),
+        ],
+    )?;
+    let with = wait_tasks(serial, 0, |n| n >= 3)?;
+    // Time for the list, and for the graph to have something to show.
+    std::thread::sleep(Duration::from_secs(10));
+    capture_screen(sock, png)?;
+    // Past the three ways of sorting to the one button there is: once to ask, and once
+    // more to mean it. A button that changes its words lets go of the keyboard.
+    let key = |code: &str| format!("{},{}", key_event(code, true), key_event(code, false));
+    let press = [key("tab"), key("tab"), key("tab"), key("tab"), key("ret")];
+    send_events(sock, &press)?;
+    std::thread::sleep(Duration::from_secs(1));
+    send_events(sock, &press)?;
+    wait_tasks(serial, with.1, |n| n == with.0 - 1)
+        .map(|_| ())
+        .map_err(|e| format!("after ending the calculator: {e}"))
+}
+
+/// Sends each group of input events, with time for the guest to take them in.
+fn send_events(sock: &Path, events: &[String]) -> Result<(), String> {
+    let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+    for group in events {
+        q.execute(
+            "input-send-event",
+            Some(&format!(r#"{{"events":[{group}]}}"#)),
+        )?;
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Ok(())
+}
+
+/// Waits until the system app says, after byte `from` of the serial log, a number of
+/// tasks that is `wanted`; gives the number and where it was said.
+fn wait_tasks(
+    serial: &Path,
+    from: usize,
+    wanted: impl Fn(u32) -> bool,
+) -> Result<(u32, usize), String> {
+    const SAYS: &str = "app: the system app sees ";
     let start = Instant::now();
     loop {
         let said = std::fs::read(serial).map_err(|e| format!("read the serial log: {e}"))?;
         let said = String::from_utf8_lossy(&said);
-        let tasks = said
-            .split_once("app: the system app sees ")
-            .and_then(|(_, rest)| rest.split_whitespace().next())
-            .and_then(|n| n.parse::<u32>().ok());
-        match tasks {
-            Some(n) if n >= 3 => break,
-            Some(n) => return Err(format!("the system app sees only {n} tasks")),
-            None if start.elapsed() > Duration::from_secs(40) => {
-                return Err("the system app was given no list of what runs".into());
+        let mut at = from.min(said.len());
+        while let Some(found) = said.get(at..).and_then(|rest| rest.find(SAYS)) {
+            at += found + SAYS.len();
+            let number = said[at..].split_whitespace().next();
+            if let Some(n) = number.and_then(|n| n.parse().ok())
+                && wanted(n)
+            {
+                return Ok((n, at));
             }
-            None => std::thread::sleep(Duration::from_millis(500)),
         }
+        if start.elapsed() > Duration::from_secs(40) {
+            return Err("the system app never saw what was waited for".into());
+        }
+        std::thread::sleep(Duration::from_millis(500));
     }
-    // Time for the list, and for the graph to have something to show.
-    std::thread::sleep(Duration::from_secs(14));
-    capture_screen(sock, png).map(|_| ())
 }
 
 /// Boots `launch`, waits for `ZELQA-TEST: PASS|FAIL <name>` within `timeout`, and returns.

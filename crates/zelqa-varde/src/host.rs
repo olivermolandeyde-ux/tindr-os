@@ -79,6 +79,8 @@ pub enum Grant {
     Shell,
     /// How much of the machine is in use.
     System,
+    /// Asking about the window, which every app has anyway.
+    Window,
 }
 
 impl Grant {
@@ -90,6 +92,7 @@ impl Grant {
             "Settings" | "Innstillinger" => Grant::Settings,
             "Shell" | "Skall" => Grant::Shell,
             "System" => Grant::System,
+            "Ui" => Grant::Window,
             _ => return None,
         })
     }
@@ -144,6 +147,8 @@ pub(crate) struct HostState {
     emptied: Vec<i32>,
     /// The picture being described.
     drawing: Option<Tree>,
+    /// Whether the system has its light appearance.
+    pub(crate) light: bool,
     /// The pictures of the screen being drawn: node, the number of the file, its path.
     pictures: Vec<(i32, i32, String)>,
     /// What was in the file of a handle when its picture was last read.
@@ -217,6 +222,7 @@ impl HostState {
             shell: None,
             reading: None,
             drawing: None,
+            light: false,
             pictures: Vec::new(),
             prints: Vec::new(),
             unpacked: Vec::new(),
@@ -232,6 +238,7 @@ impl HostState {
                 Grant::Clock => Handle::Clock,
                 Grant::Settings => Handle::Settings,
                 Grant::System => Handle::System,
+                Grant::Window => Handle::Ui,
                 Grant::Shell => {
                     let above = home.rsplit_once('/').map_or(home, |h| h.0);
                     state.shell = Some(Shell::new(above, state.system.as_mut()));
@@ -724,6 +731,7 @@ impl Host for HostState {
         }
         let handle = self.handle(args)?;
         match (name, handle) {
+            ("ui_dark", Handle::Ui) => Ok(vec![Value::i32(i32::from(!self.light))]),
             ("log_write", Handle::Log) => {
                 let line = text(memory, args, 1)?;
                 self.system.log(&line);

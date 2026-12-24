@@ -570,7 +570,9 @@ impl<'a> Arrange<'a> {
                 for row in rows {
                     // One row that holds something that grows is as high as there is room.
                     let grown = single && row.items.iter().any(|i| self.grows(i.0));
-                    let height = if grown { inner.h } else { row.height };
+                    // A row with a least height has its content in the middle of it.
+                    let tall = grown || (single && n.has(prop::MIN_HEIGHT));
+                    let height = if tall { inner.h } else { row.height };
                     let spare = (inner.w - row.width).max(0);
                     let between = row.items.len() as i32 - 1;
                     let (mut x, mut extra) = (inner.x, 0);

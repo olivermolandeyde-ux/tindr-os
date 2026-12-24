@@ -4336,6 +4336,7 @@ fn what_runs_is_listed_with_what_it_uses() {
     b.click("Avslutt");
     settle(&mut b);
     assert!(b.machine.0.borrow().asked.is_empty());
+    told(&b.machine, "maskin.tid", "3000000000");
     b.click("Sikker?");
     settle(&mut b);
     let asked = b.machine.0.borrow().asked.clone();
@@ -4393,10 +4394,54 @@ fn the_button_to_end_an_app_stands_on_the_line_of_its_name() {
 fn a_question_left_unanswered_is_taken_back() {
     let mut b = oppgaver();
     b.click("Avslutt");
-    for _ in 0..3 {
+    b.wait(2_000);
+    settle(&mut b);
+    assert!(
+        buttons(&b).iter().any(|n| n == "Sikker?"),
+        "it stays a while"
+    );
+    for _ in 0..5 {
         b.wait(2_000);
         settle(&mut b);
     }
     assert!(!buttons(&b).iter().any(|n| n == "Sikker?"));
     assert!(b.machine.0.borrow().asked.is_empty());
+}
+
+#[test]
+fn a_double_click_ends_nothing() {
+    let mut b = oppgaver();
+    b.click("Avslutt");
+    settle(&mut b);
+    b.click("Sikker?");
+    settle(&mut b);
+    assert!(b.machine.0.borrow().asked.is_empty());
+}
+
+#[test]
+fn the_cards_follow_the_appearance_and_a_narrow_window_has_room_for_the_legend() {
+    let mut b = oppgaver();
+    let drawn = |b: &Bench| b.nodes()[b.first(Kind::Canvas)].text.clone();
+    assert!(drawn(&b).contains("#1b2027"));
+    b.app.set_appearance(false);
+    settle(&mut b);
+    assert!(drawn(&b).contains("#eef2f4") && !drawn(&b).contains("#1b2027"));
+    b.app.resize(420, 520, 1);
+    settle(&mut b);
+    // Each of the four has a line of its own.
+    let text = drawn(&b);
+    let line = |word: &str| {
+        let before = text.split(&format!(" 12 {word};")).next().unwrap();
+        String::from(before.rsplit(' ').next().unwrap())
+    };
+    let lines = ["Skjerm", "Apper", "Tjenester", "Annet"].map(line);
+    assert!(lines.windows(2).all(|w| w[0] != w[1]), "{lines:?}");
+}
+
+#[test]
+fn the_rows_of_the_process_list_are_evenly_spaced() {
+    let b = oppgaver();
+    let at = |name: &str| b.centre(b.find(Kind::Text, name)).1;
+    let (a, c, d) = (at("Skjerm og vinduer"), at("Editor"), at("System"));
+    assert_eq!(c - a, d - c, "{a} {c} {d}");
 }
