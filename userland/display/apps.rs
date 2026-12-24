@@ -30,7 +30,8 @@ pub const HOSTED: [(AppId, u64, &str); 7] = [
 const PICTURES: (u64, u64) = (0x40_0000_0000 + 0x1480_0000, 0x40_0000_0000 + 0x2000_0000);
 /// The largest picture, a window of 3840 by 2400.
 const LARGEST: u64 = 36 << 20;
-const MAX_CLIENTS: usize = 6;
+/// Every hosted app at once, and one to spare.
+const MAX_CLIENTS: usize = 8;
 
 struct Client {
     app: AppId,

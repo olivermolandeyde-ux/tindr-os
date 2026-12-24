@@ -2556,3 +2556,10 @@ Kjente småting som står igjen: vage meldinger («kunne ikke gjøres») for `ls
 er bokstavelig, pil ned glemmer den halvskrevne linjen, hjelpen nevner ikke `rmdir`,
 `export` og `unset`.
 
+## 2026-12-24 – System fikk 4 etter omtegningen; rettet
+
+«Avslutt» brakk til egen linje i vanlig vindusbredde (ny prøve ved 600–900 punkter fanger
+det), spørsmålet «Sikker?» trekkes tilbake etter to oppdateringer, grafen sier «siste 2 min»,
+«Annet» i stedet for «Kjernen», og skjermtjenesten tåler nå alle sju apper samtidig (før
+ble den sjuende nektet uten beskjed). Ny karakter gjenstår.
+

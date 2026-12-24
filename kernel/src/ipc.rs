@@ -4680,8 +4680,6 @@ fn sys_display_grant(world: &mut World, task: u32, child: u64) -> u64 {
     }
 }
 
-/// Maps the framebuffer into the calling Task, if it holds the display handle
-/// and no other Task has the screen.
 /// Only for the Task that has the screen and the one it lets look: what others do on the
 /// machine is not for all.
 fn sys_usage(world: &mut World, task: u32, what: u64) -> u64 {
@@ -4747,6 +4745,8 @@ fn sys_task_list(world: &mut World, task: u32, ptr: u64, cap: u64) -> u64 {
     }
 }
 
+/// Maps the framebuffer into the calling Task, if it holds the display handle
+/// and no other Task has the screen.
 fn sys_display_map(world: &mut World, task: u32, va: u64, info_ptr: u64) -> u64 {
     let allowed = world.tasks[task as usize]
         .ledger

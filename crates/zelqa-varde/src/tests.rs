@@ -4301,7 +4301,7 @@ fn what_runs_is_listed_with_what_it_uses() {
     assert!(said_so(&b, "3 prosesser"));
     // What no process has is shown too: 64 MB less the 42 the three have.
     let drawn = &b.nodes()[b.first(Kind::Canvas)].text;
-    assert!(drawn.contains("Kjernen"), "{drawn}");
+    assert!(drawn.contains("Annet"), "{drawn}");
     assert!(drawn.contains(" 22,0 MB;"), "{drawn}");
     // The largest first.
     assert_eq!(listed(&b), ["Skjerm og vinduer", "Editor", "System"]);
@@ -4375,4 +4375,28 @@ fn a_folder_in_bilder_is_an_album_and_a_wide_window_has_more_columns() {
     b.app.resize(1200, 700, 1);
     settle(&mut b);
     assert!(narrow >= 3 && columns(&mut b) > narrow, "{narrow}");
+}
+
+#[test]
+fn the_button_to_end_an_app_stands_on_the_line_of_its_name() {
+    for width in [600, 660, 704, 720, 900] {
+        let mut b = oppgaver();
+        b.app.resize(width, 520, 1);
+        settle(&mut b);
+        let name = b.centre(b.find(Kind::Text, "Editor")).1;
+        let button = b.centre(b.find(Kind::Button, "Avslutt")).1;
+        assert!(name.abs_diff(button) <= 6, "{width}: {name} {button}");
+    }
+}
+
+#[test]
+fn a_question_left_unanswered_is_taken_back() {
+    let mut b = oppgaver();
+    b.click("Avslutt");
+    for _ in 0..3 {
+        b.wait(2_000);
+        settle(&mut b);
+    }
+    assert!(!buttons(&b).iter().any(|n| n == "Sikker?"));
+    assert!(b.machine.0.borrow().asked.is_empty());
 }

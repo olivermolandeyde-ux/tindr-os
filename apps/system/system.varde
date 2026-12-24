@@ -44,7 +44,7 @@ fn tjenestenavn(sti: String) -> String {
     if fil == "hearth" { return "Tjenestebehandler" }
     if fil == "display" { return "Skjerm og vinduer" }
     if fil == "keeper" { return "Lagring" }
-    if fil == "ps2" { return "Innebygd tastatur og mus" }
+    if fil == "ps2" { return "Tastatur og mus" }
     if fil == "xhci" { return "USB" }
     if fil == "touchpad" { return "Styreflate" }
     return fil
@@ -91,9 +91,9 @@ fn prikk(farge: String) -> String {
 
 /// A thin bar showing `del` of 100.
 fn stolpe(del: Int, farge: String) -> String {
-    var b = del * 90 / 100
+    var b = del * 60 / 100
     if b < 3 { b = 3 }
-    return "size 90 8; fill \(KANT); \(rundet(0, 1, 90, 6, 3))fill \(farge); \(rundet(0, 1, b, 6, 3))"
+    return "size 60 8; fill \(KANT); \(rundet(0, 1, 60, 6, 3))fill \(farge); \(rundet(0, 1, b, 6, 3))"
 }
 
 fn kjernetall(antall: Int) -> String {
@@ -124,6 +124,8 @@ app Oppgaver {
     @tilstand var bredde = 704
     /// The app that is about to be ended, asked about first; -1 for none.
     @tilstand var spør = 0 - 1
+    /// How many looks the question has stood; it is taken back after two.
+    @tilstand var spurt = 0
 
     fn sorter(alle: [Prosess]) -> [Prosess] {
         if orden == "navn" { return alle.sortertMed { a, b in a.navn < b.navn } }
@@ -140,6 +142,10 @@ app Oppgaver {
         let nå = Int(innstillinger.hent("maskin.tid")) ?? 0
         oppe = nå / 1000000000
         finnes = Int(innstillinger.hent("maskin.kjerner")) ?? 1
+        if spør >= 0 {
+            spurt += 1
+            if spurt >= 2 { spør = 0 - 1 }
+        }
         let gått = nå - forrigeTid
         kjerner = maskin.prosessorer()
         if kjerner < 1 { kjerner = 1 }
@@ -194,6 +200,7 @@ app Oppgaver {
     fn avslutt(app: Int) {
         if spør != app {
             spør = app
+            spurt = 0
             return
         }
         spør = 0 - 1
@@ -210,7 +217,7 @@ app Oppgaver {
     }
 
     fn smal() -> Bool {
-        return bredde < 600
+        return bredde < 660
     }
 
     fn kjerneord() -> String {
@@ -251,6 +258,7 @@ app Oppgaver {
         ut = "\(ut)\(ord(16, 26, 13, DEMPET, false, "Prosessor"))"
         ut = "\(ut)\(ord(16, 62, 32, HVIT, true, "\(cpu) %"))"
         ut = "\(ut)\(ord(16, 82, 12, DEMPET, false, kjerneord()))"
+        ut = "\(ut)\(ord(b - 92, 26, 11, DEMPET, false, "siste 2 min"))"
         let bunn = KORTHØYDE - 14
         ut = "\(ut)fill \(KANT); rect 16 \(bunn) \(b - 32) 1; rect 16 \(bunn - 28) \(b - 32) 1;"
         if historie.antall < 2 { return ut }
@@ -283,7 +291,7 @@ app Oppgaver {
         let bredt = b - 32
         ut = "\(ut)fill \(KANT); \(rundet(v + 16, 94, bredt, 10, 5))"
         let farger = [HONNING, BLÅ, GRØNN, GRÅ]
-        let navn = ["Skjerm", "Apper", "Tjenester", "Kjernen"]
+        let navn = ["Skjerm", "Apper", "Tjenester", "Annet"]
         let mengder = [andel(HONNING), andel(BLÅ), andel(GRØNN), felles()]
         var x = v + 16
         var total = iAlt
@@ -337,14 +345,14 @@ app Oppgaver {
             }
             Rekke(avstand: .s) {
                 Lerret("size 10 10;")
-                Tekst("Prosess").stil(.dempet).maksBredde(190)
+                Tekst("Prosess").stil(.dempet).maksBredde(170)
                 if !smal() {
-                    Tekst("Nr.").stil(.dempet).maksBredde(30)
-                    Lerret("size 90 8;")
+                    Tekst("Nr.").stil(.dempet).maksBredde(28)
+                    Lerret("size 60 8;")
                 }
-                Tekst("Minne").stil(.dempet).maksBredde(78)
+                Tekst("Minne").stil(.dempet).maksBredde(68)
                 Tekst("Prosessor").stil(.dempet).maksBredde(78)
-                if !smal() { Tekst("Brukt tid").stil(.dempet).maksBredde(78) }
+                if !smal() { Tekst("Brukt tid").stil(.dempet).maksBredde(72) }
             }
             .utfylling(.s)
             Rull {
@@ -352,14 +360,14 @@ app Oppgaver {
                     for p in prosesser {
                         Rekke(avstand: .s) {
                             Lerret(prikk(farge(p)))
-                            Tekst(p.navn).maksBredde(190)
+                            Tekst(p.navn).maksBredde(170)
                             if !smal() {
-                                Tekst("\(p.id)").stil(.dempet).maksBredde(30)
+                                Tekst("\(p.id)").stil(.dempet).maksBredde(28)
                                 Lerret(stolpe(p.minne * 100 / størst(), farge(p)))
                             }
-                            Tekst(megabyte(p.minne)).maksBredde(78)
+                            Tekst(megabyte(p.minne)).maksBredde(68)
                             Tekst("\(p.prosent) %").maksBredde(78)
-                            if !smal() { Tekst(tid(p.tid / 1000000000)).stil(.dempet).maksBredde(78) }
+                            if !smal() { Tekst(tid(p.tid / 1000000000)).stil(.dempet).maksBredde(72) }
                             if p.app >= 0 && p.app != EGEN {
                                 if spør == p.app {
                                     Knapp("Sikker?") { avslutt(p.app) }.stil(.uthevet).etikett("Avslutt \(p.navn) nå")
