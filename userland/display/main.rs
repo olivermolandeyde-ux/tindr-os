@@ -20,7 +20,7 @@ use zelqa_desktop::fade::{FRAME_NS, Fade};
 use zelqa_desktop::clock::norwegian_time;
 use zelqa_desktop::layers::{Layers, Light};
 use zelqa_desktop::look::wallpaper_pixels;
-use zelqa_desktop::{Desktop, SystemStats, Key, draw_pointer_as, pointer_rect, hosted::scaled_motion};
+use zelqa_desktop::{AppId, Desktop, SystemStats, Key, draw_pointer_as, pointer_rect, hosted::scaled_motion};
 use zelqa_gfx::{Canvas, Format, Rect, present_regions};
 use zelqa_input::event::{Input, LEN, Pointer};
 use zelqa_input::{EventKind, KeyOut, Keyboard, Layout};
@@ -364,9 +364,17 @@ fn write_kept(text: &str) {
 
 /// Wakes this Task when the minute on the wall clock changes, or before that when the caret
 /// is to blink. Without either, the machine is left to sleep.
-fn set_alarm(gate: u64, desktop: &Desktop, apps_wait: bool, fading: bool, looking: bool) {
+fn set_alarm(
+    gate: u64,
+    desktop: &Desktop,
+    apps_write: bool,
+    apps_wait: bool,
+    fading: bool,
+    looking: bool,
+) {
     let minute = clock().map(|now| (60 - now % 60) * 1_000_000_000);
-    let blink = desktop.caret().map(|_| BLINK_MS * 1_000_000);
+    let writes = apps_write || desktop.caret().is_some();
+    let blink = writes.then_some(BLINK_MS * 1_000_000);
     // What an app has not taken yet is offered again soon.
     let again = apps_wait.then_some(20_000_000);
     // A notification is looked at every second until it goes away, and so is the machine
@@ -465,6 +473,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     // What a slow pointer has not yet moved.
     let mut left_over = (0i16, 0i16);
     let mut blinked = uptime_ns();
+    // The app that has been told to hide its caret and not yet to show it.
+    let mut hidden: Option<AppId> = None;
     let mut rang = false;
     let mut hosted = apps::Apps::default();
     for (app, _, _) in apps::HOSTED {
@@ -475,7 +485,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut looking = true;
     let started = uptime_ns();
     let mut kept_buffer = [0u8; 1024];
-    set_alarm(input, &desktop, false, false, looking);
+    set_alarm(input, &desktop, false, false, false, looking);
     loop {
         let n = recv(input, &mut event);
         // One byte: an alarm (0), or the bell of an app (1).
@@ -560,16 +570,32 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             }
         }
         hosted.pass_on(&mut desktop, input);
-        changed |= hosted.listen(&mut desktop);
+        // A new picture from an app does not start the blinking anew: hiding its caret
+        // makes one.
+        let drawn = hosted.listen(&mut desktop);
         hosted.pass_on(&mut desktop, input);
         if changed {
-            screen.render(&desktop);
             // Never hidden right after a key or a click.
             lit = true;
             blinked = uptime_ns();
         }
+        let writer = hosted.writer(&desktop);
+        let hide = writer.filter(|_| !lit);
+        if hide != hidden {
+            if let Some(app) = hidden {
+                hosted.caret(app, true);
+            }
+            if let Some(app) = hide {
+                hosted.caret(app, false);
+            }
+            hidden = hide;
+        }
+        let changed_screen = changed || drawn;
+        if changed_screen {
+            screen.render(&desktop);
+        }
         let light = shown_pointer.and_then(|(x, y)| desktop.hover(x, y));
-        screen.show(shown_pointer, light, desktop.caret().filter(|_| lit), changed);
+        screen.show(shown_pointer, light, desktop.caret().filter(|_| lit), changed_screen);
         let fading = screen.fade.is_some();
         if !looking {
             let now = desktop.kept_settings();
@@ -578,8 +604,9 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 kept = now;
             }
         }
-        if changed || rang || hosted.waiting() || fading {
-            set_alarm(input, &desktop, hosted.waiting(), fading, looking);
+        if changed_screen || rang || hosted.waiting() || fading {
+            let waiting = hosted.waiting();
+            set_alarm(input, &desktop, writer.is_some(), waiting, fading, looking);
         }
         changed = false;
         rang = false;

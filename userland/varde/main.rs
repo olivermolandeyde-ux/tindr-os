@@ -24,7 +24,7 @@ use zelqa_window::{FromApp, Pointer, ToApp, key, setting};
 
 /// The apps this program carries, by number, and how wide and high each would like the
 /// inside of its window to be. A height of 0 means as high as its views are.
-const APPS: [(&[u8], i32, i32); 3] = [
+const APPS: [(&[u8], i32, i32); 4] = [
     (
         include_bytes!("../../apps/kalkulator/kalkulator.zel"),
         320,
@@ -36,6 +36,7 @@ const APPS: [(&[u8], i32, i32); 3] = [
         760,
         520,
     ),
+    (include_bytes!("../../apps/editor/editor.zel"), 640, 420),
 ];
 /// Where the picture is mapped, clear of the program and its heap.
 const PICTURE_VA: u64 = 0x40_0000_0000 + 0x1800_0000;
@@ -209,6 +210,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut picture: Option<Picture> = None;
     // The display has the last picture and has not said it is done with it.
     let mut showing = false;
+    // What the display was last told about a field being written in.
+    let mut writing = false;
     let mut message = [0u8; 32];
     loop {
         if let Some(ns) = app.next_due()
@@ -273,6 +276,13 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             }
             // The alarm, or nothing that is known.
             None => app.tick(),
+        }
+        if app.is_writing() != writing {
+            writing = app.is_writing();
+            must(
+                !failed(send(display, &FromApp::Writing { on: writing }.encode())),
+                "the display is gone",
+            );
         }
         // All that has happened is taken in before it is drawn.
         if pending(events) > 0 {

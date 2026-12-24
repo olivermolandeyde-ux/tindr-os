@@ -3145,7 +3145,10 @@ fn the_editor_opens_the_notes_and_writes_what_is_typed_to_the_file() {
     let mut b = editor();
     assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær");
     // Only the text files are offered.
-    assert_eq!(buttons(&b), ["aa.txt", "notater.txt", "Ny fil", "Versjoner"]);
+    assert_eq!(
+        buttons(&b),
+        ["aa.txt", "notater.txt", "Ny fil", "Versjoner"]
+    );
     add(&mut b, " og æøå");
     assert_eq!(held(&b, "/home/notater.txt"), "blåbær og æøå");
     assert!(b.texts().iter().any(|t| t == "Lagret"), "{:?}", b.texts());
@@ -3173,7 +3176,11 @@ fn a_new_file_is_made_with_the_ending_and_never_over_another() {
     b.write("aa");
     b.click("Ny fil");
     settle(&mut b);
-    assert!(b.texts().iter().any(|t| t == "Navnet er tatt"), "{:?}", b.texts());
+    assert!(
+        b.texts().iter().any(|t| t == "Navnet er tatt"),
+        "{:?}",
+        b.texts()
+    );
     assert_eq!(held(&b, "/home/aa.txt"), "x");
 }
 
@@ -3262,4 +3269,44 @@ fn old_versions_go_when_there_are_too_many_or_they_take_too_much() {
         .sum();
     assert!(taken <= 131072, "{taken}");
     assert!(disk.files.contains_key("/home/.versjoner/10~aa.txt"));
+}
+
+#[test]
+fn one_can_write_as_soon_as_the_editor_is_there_and_after_choosing_a_file() {
+    let mut b = editor();
+    // Nothing has been clicked.
+    b.write("!");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær!");
+    b.click("aa.txt");
+    settle(&mut b);
+    b.write("yz");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/aa.txt"), "xyz");
+    // The field for a new name is chosen by clicking it, and keeps what is typed there.
+    let field = b.centre(b.last_field());
+    b.click_at(field);
+    b.write("ny");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/aa.txt"), "xyz");
+}
+
+#[test]
+fn the_notes_are_offered_before_the_file_exists() {
+    let machine = Machine::default();
+    machine.clone().make_folder("/home").unwrap();
+    let mut app = App::load(EDITOR, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(640, 420, 1);
+    app.start();
+    let mut b = Bench {
+        app,
+        machine,
+        h: 440,
+        k: 1,
+    };
+    settle(&mut b);
+    assert_eq!(buttons(&b), ["notater.txt", "Ny fil", "Versjoner"]);
+    b.write("hei");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "hei");
 }

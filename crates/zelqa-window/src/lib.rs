@@ -22,6 +22,9 @@ pub enum FromApp {
     Frame,
     /// The settings app asks for a setting to be changed. Only it is listened to.
     Set { key: u8, value: u32 },
+    /// The app has a field that is being written in, or no longer: while it has and its
+    /// window is in front, it is told when the caret shows.
+    Writing { on: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +154,7 @@ pub mod key {
 const TAG_HELLO: u8 = 1;
 const TAG_FRAME: u8 = 3;
 const TAG_SET: u8 = 4;
+const TAG_WRITING: u8 = 5;
 const TAG_SETTING: u8 = 22;
 const TAG_SIZE: u8 = 16;
 const TAG_POINTER: u8 = 17;
@@ -195,6 +199,7 @@ impl FromApp {
             }
             Self::Frame => bytes(&[&[TAG_FRAME]]),
             Self::Set { key, value } => bytes(&[&[TAG_SET, key], &value.to_le_bytes()]),
+            Self::Writing { on } => bytes(&[&[TAG_WRITING, u8::from(on)]]),
         }
     }
 
@@ -209,6 +214,7 @@ impl FromApp {
         match (*m.first()?, m.len()) {
             (TAG_HELLO, 5) => pair().map(|(width, height)| Self::Hello { width, height }),
             (TAG_FRAME, 1) => Some(Self::Frame),
+            (TAG_WRITING, 2) if m[1] <= 1 => Some(Self::Writing { on: m[1] == 1 }),
             (TAG_SET, 6) => Some(Self::Set {
                 key: m[1],
                 value: u32::from_le_bytes(m.get(2..6)?.try_into().ok()?),
@@ -302,6 +308,8 @@ mod tests {
                 height: 411,
             },
             FromApp::Frame,
+            FromApp::Writing { on: true },
+            FromApp::Writing { on: false },
             FromApp::Set {
                 key: setting::OPEN,
                 value: 4,

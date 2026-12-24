@@ -78,7 +78,13 @@ app Editor {
             for post in try await hjem.mappe().liste() {
                 if !post.erMappe && erTekst(post.navn) { ut.leggTil(post.navn) }
             }
-            filer = ut
+            // The notes are offered before anything has been written in them.
+            var harNotater = false
+            for navn in ut {
+                if navn == NOTATER { harNotater = true }
+            }
+            if !harNotater { ut.leggTil(NOTATER) }
+            filer = ut.sortertMed { a, b in a < b }
         } catch {
             melding = "Kan ikke lese mappa"
         }
@@ -286,7 +292,7 @@ app Editor {
     vis {
         Rekke(avstand: .m, justering: .strekk) {
             Rull {
-                Kolonne(avstand: .ingen, justering: .strekk) {
+                Kolonne(avstand: .s, justering: .strekk) {
                     Tekst("Tekstfiler").stil(.dempet)
                     for navn in filer {
                         if navn == vises {

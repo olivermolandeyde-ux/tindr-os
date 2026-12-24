@@ -314,6 +314,7 @@ fn drive_desktop(
     see("desktop-typed-space", "after one more space")?;
     // The window follows the pointer that holds its title, and stays when it is let go.
     let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+    let mut desktop = crate::scenes::editor_window(width, height)?;
     let (from, to) = crate::scenes::window_drag(&desktop).ok_or("the editor has no title")?;
     go(&mut q, from)?;
     button(&mut q, true)?;

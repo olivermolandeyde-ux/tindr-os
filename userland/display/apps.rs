@@ -14,10 +14,11 @@ use zelqa_window::{FromApp, Pointer, ToApp, key, setting};
 
 /// The apps there are processes for: the number each has in `varde.elf`, and what it is
 /// started as, the program and the folder that is all it may touch (none here).
-pub const HOSTED: [(AppId, u64, &str); 3] = [
+pub const HOSTED: [(AppId, u64, &str); 4] = [
     (AppId::Calculator, 0, "varde.elf\0"),
     (AppId::Settings, 2, "varde.elf\0"),
     (AppId::Files, 1, "varde.elf\0/home"),
+    (AppId::Editor, 3, "varde.elf\0/home"),
 ];
 
 /// Where the pictures of the apps are mapped, one stretch for each: above the heap and
@@ -38,6 +39,8 @@ struct Client {
     to: Option<u64>,
     /// Width and height of the picture that is mapped.
     picture: Option<(i32, i32)>,
+    /// It has a field that is being written in.
+    writing: bool,
     /// What it has not taken yet, with the handle that goes along.
     queue: VecDeque<(ToApp, u64)>,
     /// Since when it has not taken the next message.
@@ -146,6 +149,23 @@ impl Apps {
         all.find_map(|(i, c)| c.as_mut().filter(|c| c.app == app).map(|c| (i, c)))
     }
 
+    /// The app in front, when it has a field that is being written in.
+    pub fn writer(&self, desktop: &Desktop) -> Option<AppId> {
+        let workspace = desktop.workspace();
+        let front = workspace.active?;
+        let window = workspace.windows.iter().find(|w| w.id == front && !w.minimized)?;
+        let mut all = self.clients.iter().flatten();
+        all.find(|c| c.app == window.app && c.writing).map(|c| c.app)
+    }
+
+    /// Tells `app` to show or hide its caret.
+    pub fn caret(&mut self, app: AppId, on: bool) {
+        if let Some((_, client)) = self.find(app) {
+            client.tell(ToApp::Caret { on }, 0);
+            client.flush();
+        }
+    }
+
     /// Whether something is waiting to be taken, so that somebody should try again soon.
     pub fn waiting(&self) -> bool {
         self.clients
@@ -187,6 +207,7 @@ impl Apps {
             ended,
             to: None,
             picture: None,
+            writing: false,
             queue: VecDeque::new(),
             stuck: None,
             settings: [None; setting::NAMES.len()],
@@ -419,6 +440,10 @@ impl Apps {
                             changed |= desktop.set_app_picture(app, w, h, px);
                         }
                         client.tell(ToApp::Shown, 0);
+                    }
+                    Some(FromApp::Writing { on }) => {
+                        client.writing = on;
+                        changed = true;
                     }
                     // The desktop listens to the settings app only.
                     Some(FromApp::Set { key, value }) => {

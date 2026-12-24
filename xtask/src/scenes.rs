@@ -160,15 +160,37 @@ fn pointed_at(c: &mut Canvas<'_>, desktop: &zelqa_desktop::Desktop, (x, y): (i32
     zelqa_desktop::draw_pointer_as(c, x, y, desktop.pointer_look());
 }
 
-/// What `desktop-input` types in the editor.
-fn type_words(desktop: &mut zelqa_desktop::Desktop) {
+/// What `desktop-input` has when it has typed: the editor, in its own process, opened
+/// from the dock, with a few letters in the notes. Returns where the dock button is too.
+fn editor_typed(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
+    use zelqa_desktop::{AppId, Desktop, Key};
+    let mut desktop = Desktop::new();
+    desktop.set_viewport(w, h);
+    desktop.host_app(AppId::Editor);
+    let dock = desktop.dock_button_center(AppId::Editor);
+    let package = include_bytes!("../../apps/editor/editor.zel");
+    let mut editor = Calculator::start(
+        desktop,
+        dock,
+        AppId::Editor,
+        package,
+        (640, 420),
+        StillMachine::default(),
+    )?;
     for ch in "aø Æ@ll".chars() {
-        desktop.handle(if ch == ' ' {
-            zelqa_desktop::Key::Space
-        } else {
-            zelqa_desktop::Key::Char(ch)
-        });
+        let key = match ch {
+            ' ' => Key::Space,
+            ch => Key::Char(ch),
+        };
+        editor.key(key)?;
     }
+    editor.picture()?;
+    Ok((editor, dock))
+}
+
+/// The desktop with the editor's window on it, for what must know where it is.
+pub(crate) fn editor_window(w: i32, h: i32) -> Result<zelqa_desktop::Desktop, String> {
+    Ok(editor_typed(w, h)?.0.desktop)
 }
 
 /// The files an app of a scene works on: in memory, `/home` empty at first, the same ones
@@ -310,16 +332,15 @@ pub fn settings_desktop(
     h: i32,
     step: u8,
 ) -> Result<(zelqa_desktop::Desktop, (i32, i32)), String> {
-    use zelqa_desktop::{AppId, Desktop, Key};
-    let mut desktop = Desktop::new();
-    desktop.set_viewport(w, h);
-    desktop.host_app(AppId::Settings);
-    let (x, y) = desktop.dock_button_center(AppId::Editor);
-    desktop.handle_pointer(x, y);
-    type_words(&mut desktop);
-    desktop.handle(Key::Space);
-    let to = move_window(&mut desktop)?;
+    use zelqa_desktop::{AppId, Key};
+    let (mut editor, _) = editor_typed(w, h)?;
+    editor.key(Key::Space)?;
+    let to = move_window(&mut editor.desktop)?;
+    editor.hear()?;
+    editor.picture()?;
     let left = (to.0, to.1 + 7);
+    let mut desktop = editor.desktop;
+    desktop.host_app(AppId::Settings);
     let dock = desktop.dock_button_center(AppId::Settings);
     let machine = StillMachine::default();
     machine.tell(&desktop);
@@ -425,6 +446,14 @@ impl Calculator {
         Ok(out)
     }
 
+    /// A key on the keyboard, to the window in front.
+    fn key(&mut self, key: zelqa_desktop::Key) -> Result<(), String> {
+        self.desktop.handle(key);
+        self.hear()?;
+        self.settle();
+        Ok(())
+    }
+
     /// Hands the app the answers it waits for.
     fn settle(&mut self) {
         for _ in 0..8 {
@@ -445,6 +474,7 @@ impl Calculator {
                 AppEvent::Key { key, .. } => {
                     let key = match key {
                         Key::Char(c) => zelqa_varde::Key::Char(c),
+                        Key::Space => zelqa_varde::Key::Char(' '),
                         Key::Enter => zelqa_varde::Key::Enter,
                         Key::Backspace => zelqa_varde::Key::Backspace,
                         other => return Err(format!("the scene has no {other:?}")),
@@ -877,25 +907,23 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
         // a click, a few typed letters, and the pointer where it clicked. Then the same
         // while the caret is hidden, and after one more space.
         "desktop-typed" | "desktop-typed-off" | "desktop-typed-space" | "desktop-moved" => {
-            let mut desktop = zelqa_desktop::Desktop::new();
-            desktop.set_viewport(c.width(), c.height());
-            let (mut x, mut y) = desktop.dock_button_center(zelqa_desktop::AppId::Editor);
-            desktop.handle_pointer(x, y);
-            type_words(&mut desktop);
-            if name == "desktop-typed-off" {
-                zelqa_desktop::look::wallpaper(&mut c, desktop.wallpaper());
-                desktop.render_without_caret(&mut c);
-            } else {
-                if name != "desktop-typed" {
-                    desktop.handle(zelqa_desktop::Key::Space);
+            let drawn = editor_typed(c.width(), c.height()).and_then(|(mut editor, mut at)| {
+                if name == "desktop-typed-off" {
+                    editor.app.show_caret(false);
+                } else if name != "desktop-typed" {
+                    editor.key(zelqa_desktop::Key::Space)?;
                 }
                 if name == "desktop-moved" {
-                    let to = move_window(&mut desktop)?;
-                    (x, y) = (to.0, to.1 + 7);
+                    let to = move_window(&mut editor.desktop)?;
+                    editor.hear()?;
+                    at = (to.0, to.1 + 7);
                 }
-                desktop.render(&mut c);
-            }
-            pointed_at(&mut c, &desktop, (x, y));
+                editor.picture()?;
+                editor.desktop.render(&mut c);
+                pointed_at(&mut c, &editor.desktop, at);
+                Ok(())
+            });
+            drawn.unwrap_or_else(|why| panic!("{name}: {why}"));
         }
         // Where `desktop-input` goes next: the Settings app, its page of wallpapers and
         // a click on one of them.

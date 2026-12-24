@@ -1047,7 +1047,41 @@ impl App {
                 _ => {}
             }
         }
+        if let Some(i) = self.page_for(key, mods) {
+            // At the end of what is there, as after a click below the last line.
+            self.focus = Some(self.id(i));
+            self.by_keys = false;
+            self.stale = true;
+            let end = Mods {
+                shift: false,
+                ctrl: true,
+                alt: false,
+            };
+            self.key_in_text(i, Key::End, end);
+            self.key_in_text(i, key, mods);
+            self.reveal(i);
+            return;
+        }
         self.shortcut(key, mods);
+    }
+
+    /// The field of many lines a letter is meant for when none has been chosen: the only
+    /// one there is, in an app that has no keys of its own. So a user can write as soon
+    /// as the window is there, and after a button has been clicked.
+    fn page_for(&self, key: Key, mods: Mods) -> Option<usize> {
+        if !matches!(key, Key::Char(_)) || mods.ctrl || mods.alt || self.by_keys {
+            return None;
+        }
+        let nodes = &self.host.tree.nodes;
+        if nodes.iter().any(|n| n.all(prop::SHORTCUT).next().is_some()) {
+            return None;
+        }
+        let mut areas = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&i| nodes[i].kind == Kind::TextArea);
+        areas.next().filter(|_| areas.next().is_none())
     }
 
     fn key_in_picker(&mut self, id: i32, on: usize, key: Key) {
