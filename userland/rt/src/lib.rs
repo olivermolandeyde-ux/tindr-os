@@ -39,6 +39,7 @@ pub const SYS_DEV_CONFIG: u64 = 25;
 pub const SYS_PORT: u64 = 80;
 pub const SYS_INSPECT_GRANT: u64 = 81;
 pub const SYS_TASK_LIST: u64 = 82;
+pub const SYS_NET_GRANT: u64 = 83;
 
 /// One byte from a port of the keyboard controller held as `device`.
 pub fn port_read(device: u64, port: u16) -> u64 {
@@ -350,6 +351,11 @@ pub struct Usage {
 /// Lets the child Task `task` list what runs; only for who has the screen.
 pub fn inspect_grant(task: u64) -> u64 {
     syscall(SYS_INSPECT_GRANT, task, 0, 0, 0)
+}
+
+/// Lets the child Task `task` open sockets; only for who has the screen.
+pub fn net_grant(task: u64) -> u64 {
+    syscall(SYS_NET_GRANT, task, 0, 0, 0)
 }
 
 /// The size of one record of [`task_list`].

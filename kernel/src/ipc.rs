@@ -36,13 +36,14 @@ use zelqa_sched::{
     SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH,
     SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_SEEK, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH,
     SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_HOST, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_INSPECT_GRANT,
-    SYS_INVITE, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_MEM_UNMAP, SYS_NET_INFO, SYS_NET_OPEN, SYS_NET_RX,
-    SYS_NET_TX, SYS_PENDING, SYS_PIPE_CLOSE, SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE,
-    SYS_PORT, SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND,
-    SYS_SHARE, SYS_SOCK_BIND, SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL,
-    SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN, SYS_SPAWN_CMD, SYS_SPAWN_CONFINED, SYS_SYSTEM_SET,
-    SYS_TASK_LIST, SYS_TIME, SYS_TRY_SEND, SYS_TTY_READ, SYS_USAGE, TASK_EVENT_BYTES, TASK_RECORD,
-    TaskEvent, USAGE_BUSY_NS, USAGE_CPUS, USAGE_MEMORY, USAGE_MEMORY_TOTAL, USAGE_ONLINE,
+    SYS_INVITE, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_MEM_UNMAP, SYS_NET_GRANT, SYS_NET_INFO,
+    SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX, SYS_PENDING, SYS_PIPE_CLOSE, SYS_PIPE_CREATE,
+    SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_PORT, SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP,
+    SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SHARE, SYS_SOCK_BIND, SYS_SOCK_CLOSE,
+    SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN,
+    SYS_SPAWN_CMD, SYS_SPAWN_CONFINED, SYS_SYSTEM_SET, SYS_TASK_LIST, SYS_TIME, SYS_TRY_SEND,
+    SYS_TTY_READ, SYS_USAGE, TASK_EVENT_BYTES, TASK_RECORD, TaskEvent, USAGE_BUSY_NS, USAGE_CPUS,
+    USAGE_MEMORY, USAGE_MEMORY_TOTAL, USAGE_ONLINE,
 };
 
 const MAX_TASKS: usize = 32;
@@ -177,6 +178,8 @@ struct Task {
     host: Option<u32>,
     /// Whether this Task may list what runs on the machine.
     may_inspect: bool,
+    /// Whether this Task may open sockets although it is confined.
+    may_net: bool,
     /// What the Task was started with, which tells hosted apps apart.
     arg: u64,
     /// Pages of the framebuffer mapped here, as (address, page count).
@@ -610,6 +613,7 @@ impl World {
             parent: None,
             host: None,
             may_inspect: false,
+            may_net: false,
             arg: 0,
             display_map: None,
             shm: Vec::new(),
@@ -870,6 +874,7 @@ fn create_task(world: &mut World) -> Result<u32, &'static str> {
         host: None,
         display_map: None,
         may_inspect: false,
+        may_net: false,
         arg: 0,
         shm: Vec::new(),
         frames: Vec::new(),
@@ -4204,6 +4209,7 @@ fn dispatch(
         SYS_CLOCK => crate::time::wall().unwrap_or(ERR_NOT_FOUND),
         SYS_USAGE => sys_usage(world, task, a0),
         SYS_INSPECT_GRANT => sys_inspect_grant(world, task, a0),
+        SYS_NET_GRANT => sys_net_grant(world, task, a0),
         SYS_TASK_LIST => sys_task_list(world, task, a0, a1),
         SYS_ALARM => sys_alarm(world, task, a0, a1),
         SYS_PENDING => match gate_index(world, task, a0, RECV) {
@@ -4700,6 +4706,21 @@ fn sys_usage(world: &mut World, task: u32, what: u64) -> u64 {
     }
 }
 
+/// The display lets one app it has started reach the network.
+fn sys_net_grant(world: &mut World, task: u32, child: u64) -> u64 {
+    let allowed = world.tasks[task as usize].display_map.is_some();
+    let is_child = world
+        .tasks
+        .get(child as usize)
+        .is_some_and(|t| t.live && t.parent == Some(task));
+    if !allowed || !is_child {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    world.tasks[child as usize].may_net = true;
+    0
+}
+
 fn sys_inspect_grant(world: &mut World, task: u32, child: u64) -> u64 {
     let allowed = world.tasks[task as usize].display_map.is_some();
     let is_child = world
@@ -5041,6 +5062,9 @@ pub(crate) fn sandbox_path_allowed(world: &World, task: u32, path: &str, write: 
 
 /// Socket permission check for `SYS_SOCK_OPEN` (M14 T3).
 pub(crate) fn sandbox_net_allowed(world: &World, task: u32, kind: u64) -> bool {
+    if world.tasks.get(task as usize).is_some_and(|t| t.may_net) {
+        return true;
+    }
     match sandbox_of(world, task) {
         None => true,
         Some(sb) => sb.allows_socket(kind),

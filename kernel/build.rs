@@ -186,6 +186,8 @@ fn build_desktop_deps(root: &Path, target: &str) -> (PathBuf, PathBuf, Vec<PathB
             "zelqa-varde",
             "--package",
             "zelqa-design",
+            "--package",
+            "zelqa-fetch",
             "--lib",
             "--release",
             "--target",
@@ -202,6 +204,8 @@ fn build_desktop_deps(root: &Path, target: &str) -> (PathBuf, PathBuf, Vec<PathB
         "crates/zelqa-design",
         "crates/zelqa-desktop",
         "crates/zelqa-experience",
+        "crates/zelqa-fetch",
+        "crates/zelqa-net",
         "crates/zelqa-font",
         "crates/zelqa-gfx",
         "crates/zelqa-jpeg",
@@ -374,6 +378,7 @@ fn main() {
         "bilder",
         "terminal",
         "system",
+        "nett",
     ] {
         println!("cargo:rerun-if-changed=../apps/{app}/{app}.zel");
     }
@@ -825,6 +830,7 @@ fn main() {
         &[
             rt_extern.clone(),
             ("zelqa_varde", library("zelqa_varde")),
+            ("zelqa_fetch", library("zelqa_fetch")),
             ("zelqa_design", library("zelqa_design")),
             ("zelqa_gfx", gfx_rlib.to_string_lossy().into_owned()),
             window_extern.clone(),
@@ -832,9 +838,10 @@ fn main() {
         &desktop_deps,
     );
     println!("cargo:rerun-if-changed={}", root.join("apps").display());
+    // The whole folder: `main.rs` has modules beside it.
     println!(
         "cargo:rerun-if-changed={}",
-        root.join("userland/varde/files.rs").display()
+        root.join("userland/varde").display()
     );
     let display = build_bin_with_deps(
         user_target,

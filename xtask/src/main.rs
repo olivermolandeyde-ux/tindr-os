@@ -1266,6 +1266,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // The browser, a Varde app, fetching a page from the host.
+        name: "app-nett",
+        payload: Payload::SystemImage {
+            expect: "xhci: input ready",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // The system app, a Varde app, listing what runs.
         name: "app-system",
         payload: Payload::SystemImage {
@@ -2318,6 +2330,7 @@ fn launch_for(
             | "app-files"
             | "app-images"
             | "app-terminal"
+            | "app-nett"
             | "app-system"
             | "storage"
     ) {
@@ -2493,7 +2506,7 @@ fn launch_for(
         extra_args.push("-device".to_string());
         extra_args.push("virtio-blk-pci,drive=fusiondisk".to_string());
     }
-    if t.name == "driver-net" || t.name.starts_with("net-") {
+    if t.name == "driver-net" || t.name.starts_with("net-") || t.name == "app-nett" {
         // QEMU user-mode network with a fixed MAC: slirp answers our ARP request
         // and DHCPv4, and test servers on the host are reachable via 10.0.2.2.
         extra_args.push("-netdev".to_string());
@@ -2532,6 +2545,7 @@ fn golden_scene(t: &QemuTest) -> &'static str {
         _ if t.name == "app-files" || t.name == "storage" => "desktop-files",
         _ if t.name == "app-images" => "desktop-images",
         _ if t.name == "app-terminal" => "desktop-terminal",
+        _ if t.name == "app-nett" => "desktop-nett",
         _ if t.name == "display-restart" => "desktop-empty",
         _ if t.name == "clock" => "desktop-clock",
         // A normal boot ends on the desktop, drawn by the display service.

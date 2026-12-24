@@ -311,6 +311,24 @@ fn a_server_that_says_nothing_is_not_waited_for_for_ever() {
 }
 
 #[test]
+fn the_roots_browsers_believe_are_there_and_readable() {
+    let roots = crate::roots();
+    assert!(roots.len() > 90, "{}", roots.len());
+    // An answer signed by none of them is not believed.
+    let (_, secure) = servers();
+    let mut host = Host::new(&[(443, secure)]);
+    let mut fetch = Fetch::new("kjede.test", "GET", Vec::new(), Vec::new(), roots).unwrap();
+    let begun = Instant::now();
+    let why = loop {
+        if let Some(done) = fetch.step(&mut host) {
+            break done.unwrap_err();
+        }
+        assert!(begun.elapsed() < Duration::from_secs(10));
+    };
+    assert_eq!(why, Error::Tls(TlsError::UnknownIssuer));
+}
+
+#[test]
 fn addresses_are_read_and_followed_as_browsers_do() {
     let base = Url::parse("HTTPS://Example.NO/a/b/c?d=1#e").unwrap();
     assert_eq!(base.text(), "https://example.no/a/b/c?d=1");

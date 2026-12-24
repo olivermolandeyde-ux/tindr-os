@@ -29,4 +29,4 @@ mod tests;
 pub mod tree;
 
 pub use app::{App, Input, Key, Mods, PointerKind};
-pub use host::{Entry, Grant, Status, System};
+pub use host::{Entry, Grant, Status, System, WebAnswer, WebRequest};

@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 zelqa-net = { path = "../zelqa-net" }
+# Mozilla's list of the authorities browsers believe (data, CDLA-Permissive-2.0).
+webpki-roots = "1.0"
 
 [dev-dependencies]
 # Host-only servers for the tests.

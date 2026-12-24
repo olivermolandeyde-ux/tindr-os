@@ -669,13 +669,22 @@ fn drive_dock_app(
                 ' ' => "spc".to_string(),
                 '^' => "pgup".to_string(),
                 '\t' => "tab".to_string(),
+                '.' => "dot".to_string(),
+                // As on the Norwegian keyboard.
+                ':' => "shift+dot".to_string(),
+                '/' => "shift+7".to_string(),
                 c => c.to_string(),
             };
-            send(format!(
-                "{},{}",
-                key_event(&code, true),
-                key_event(&code, false)
-            ))?;
+            let (held, code) = match code.split_once('+') {
+                Some((held, code)) => (Some(held), code),
+                None => (None, code.as_str()),
+            };
+            let mut events = vec![key_event(code, true), key_event(code, false)];
+            if let Some(held) = held {
+                events.insert(0, key_event(held, true));
+                events.push(key_event(held, false));
+            }
+            send(events.join(","))?;
         }
     }
     let exact = Golden {
@@ -806,6 +815,12 @@ pub fn run_test(
                     // was given instead of the picture being compared.
                     let golden = golden.ok_or("app-system needs a golden")?;
                     return watch_system_app(sock, png, golden, serial_log);
+                }
+                if name == "app-nett" {
+                    let golden = golden.ok_or("app-nett needs a golden")?;
+                    let line = crate::scenes::NETT_LINE;
+                    let app = zelqa_desktop::AppId::Browser;
+                    return drive_dock_app(sock, png, golden, app, line);
                 }
                 if name == "app-files" || name == "storage" {
                     // The second boot of `storage` asks for no picture and gets no input.

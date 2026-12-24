@@ -19,12 +19,14 @@ use zelqa_rt::{
     alarm, clock, exit_now, gate_create, host, mem_map, mem_unmap, pending, recv_handle,
     say, send, send_handle, share, uptime_ns, yield_now,
 };
-use zelqa_varde::{App, Entry, Input, Key, Mods, PointerKind, Status, System};
+use zelqa_varde::{
+    App, Entry, Input, Key, Mods, PointerKind, Status, System, WebAnswer, WebRequest,
+};
 use zelqa_window::{FromApp, Pointer, ToApp, key, setting};
 
 /// The apps this program carries, by number, and how wide and high each would like the
 /// inside of its window to be. A height of 0 means as high as its views are.
-const APPS: [(&[u8], i32, i32); 7] = [
+const APPS: [(&[u8], i32, i32); 8] = [
     (
         include_bytes!("../../apps/kalkulator/kalkulator.zel"),
         320,
@@ -40,18 +42,21 @@ const APPS: [(&[u8], i32, i32); 7] = [
     (include_bytes!("../../apps/bilder/bilder.zel"), 720, 480),
     (include_bytes!("../../apps/terminal/terminal.zel"), 640, 460),
     (include_bytes!("../../apps/system/system.zel"), 720, 520),
+    (include_bytes!("../../apps/nett/nett.zel"), 880, 620),
 ];
 /// Where the picture is mapped, clear of the program and its heap.
 const PICTURE_VA: u64 = 0x40_0000_0000 + 0x1800_0000;
 
 mod files;
 mod machine;
+mod web;
 
 /// The desktop's settings as last heard, by their keys.
 type Settings = Rc<RefCell<[u32; setting::NAMES.len()]>>;
 
 /// What the machine does for the app.
 struct Machine {
+    web: web::Web,
     display: u64,
     settings: Settings,
 }
@@ -100,6 +105,12 @@ impl System for Machine {
     }
     fn read(&mut self, path: &str) -> Result<Vec<u8>, Status> {
         files::read(path)
+    }
+    fn fetch(&mut self, request: WebRequest) -> Option<u32> {
+        self.web.fetch(request)
+    }
+    fn fetched(&mut self, number: u32) -> Option<Result<WebAnswer, ()>> {
+        self.web.fetched(number)
     }
     fn usage(&mut self, what: i32) -> i64 {
         machine::usage(what)
@@ -194,6 +205,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         package,
         "/home",
         Box::new(Machine {
+            web: web::Web::default(),
             display,
             settings: settings.clone(),
         }),

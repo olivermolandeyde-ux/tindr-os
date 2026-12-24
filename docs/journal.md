@@ -2584,3 +2584,15 @@ TLS-klienten kontrollerer en hel sertifikatkjede (RSA, P-256, P-384, AES-128-GCM
 ChaCha20). Prøvd mot en ekte TLS-server med egne kjeder; fem slags feil avvises, og prøven
 fanger en plantet feil. Gjenstår: henting i nettleserens prosess, appen og visningen.
 
+
+## 2026-12-24 – Nettleser, del 3 og 4: henting og Varde-appen
+
+Nett er nå en egen Varde-app i egen prosess. Den er den eneste appen som får nettet, og den
+får det bare av skjermtjenesten. Henting (`zelqa-fetch`) gjør DNS, TCP, TLS og HTTP med
+omdirigeringer, mot rotlisten fra `webpki-roots`. Appen viser overskrifter, tekst og lenker,
+ikke bilder eller sidens eget utseende.
+
+To feil funnet underveis: en ny TCP-forbindelse ser skrivbar ut før den er oppkoblet (hentingen
+husker nå at den har bedt om den), og byggeskriptet så ikke endringer i `userland/varde/web.rs`.
+To feil i appen rettet før vurdering: «Tilbake» mistet historikk når siden ikke kom, og
+lenker med `?` eller `../` ble løst feil. Fire vertsprøver; to plantede feil ble fanget.

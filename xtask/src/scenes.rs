@@ -68,6 +68,7 @@ pub const SCENES: &[&str] = &[
     "desktop-overview-chosen",
     "desktop-images",
     "desktop-terminal",
+    "desktop-nett",
     "desktop-files",
     "desktop-files-scrolled",
     "desktop-files-reopened",
@@ -212,6 +213,36 @@ fn images_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
     Ok((app, dock))
 }
 
+/// What `app-nett` types: Tab to the address field, the address, and Enter.
+pub const NETT_LINE: &str = "\t\t\t\thttp://10.0.2.2:8080/side\n";
+
+/// The desktop with the browser opened from the dock and a page fetched.
+fn nett_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
+    use zelqa_desktop::{AppId, Desktop, Key};
+    let mut desktop = Desktop::new();
+    desktop.set_viewport(w, h);
+    desktop.host_app(AppId::Browser);
+    let dock = desktop.dock_button_center(AppId::Browser);
+    let package = include_bytes!("../../apps/nett/nett.zel");
+    let mut app = Calculator::start(
+        desktop,
+        dock,
+        AppId::Browser,
+        package,
+        (880, 620),
+        StillMachine::default(),
+    )?;
+    for c in NETT_LINE.chars() {
+        app.key(match c {
+            '\n' => Key::Enter,
+            '\t' => Key::Tab,
+            c => Key::Char(c),
+        })?;
+    }
+    app.picture()?;
+    Ok((app, dock))
+}
+
 /// What `app-terminal` types: Tab writes out `seq`, and `^` is Page Up, which must reach the app from the
 /// keyboard and show the rows that have gone past.
 pub const TERMINAL_LINE: &str = "se\t1 30\n^";
@@ -283,6 +314,18 @@ impl StillMachine {
 }
 
 impl zelqa_varde::System for StillMachine {
+    // The one page there is on this web, as the test server gives it.
+    fn fetch(&mut self, request: zelqa_varde::WebRequest) -> Option<u32> {
+        (request.url == "http://10.0.2.2:8080/side").then_some(1)
+    }
+    fn fetched(&mut self, _: u32) -> Option<Result<zelqa_varde::WebAnswer, ()>> {
+        Some(Ok(zelqa_varde::WebAnswer {
+            status: 200,
+            url: "http://10.0.2.2:8080/side".into(),
+            headers: Vec::new(),
+            body: include_bytes!("../testdata/side.html").to_vec(),
+        }))
+    }
     fn setting(&mut self, name: &str) -> String {
         let disk = self.0.borrow();
         let found =
@@ -1049,6 +1092,13 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             });
             drawn.unwrap_or_else(|why| panic!("{name}: {why}"));
         }
+        "desktop-nett" => {
+            let drawn = nett_desktop(c.width(), c.height()).map(|(app, at)| {
+                app.desktop.render(&mut c);
+                pointed_at(&mut c, &app.desktop, at);
+            });
+            drawn.unwrap_or_else(|why| panic!("{name}: {why}"));
+        }
         n if FILES_SCENES.contains(&n) => {
             let (desktop, at, _) = files_desktop(c.width(), c.height(), n)?;
             desktop.render(&mut c);
@@ -1291,6 +1341,7 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-overview-chosen"
             | "desktop-images"
             | "desktop-terminal"
+            | "desktop-nett"
             | "desktop-files"
             | "desktop-files-scrolled"
             | "desktop-files-reopened"

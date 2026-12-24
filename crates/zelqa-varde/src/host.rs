@@ -35,6 +35,44 @@ pub struct Entry {
     pub changed: i64,
 }
 
+/// What an app asks of the web.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// What came back, after any redirects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebAnswer {
+    pub status: u16,
+    /// The address it came from.
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl WebAnswer {
+    fn header(&self, name: &str) -> &str {
+        let found = self.headers.iter().find(|h| h.0.eq_ignore_ascii_case(name));
+        found.map_or("", |h| h.1.as_str())
+    }
+
+    /// The body as text: UTF-8, or the older Western letters when the answer says so.
+    fn text(&self) -> String {
+        let kind = self.header("content-type").to_ascii_lowercase();
+        if kind.contains("iso-8859-1") || kind.contains("windows-1252") {
+            return self.body.iter().map(|&b| char::from(b)).collect();
+        }
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+}
+
+/// The most answers from the web an app can be waiting for.
+const MAX_FETCHES: usize = 8;
+
 /// What the machine does for an app. Paths are absolute and come from here, never from the
 /// app: it only names things below a folder it was given.
 pub trait System {
@@ -46,6 +84,15 @@ pub trait System {
     /// One of the contract's numbers about the machine, for an app that was given them.
     fn usage(&mut self, _what: i32) -> i64 {
         0
+    }
+    /// Begins to fetch from the web, for an app that may; a number to ask after it.
+    fn fetch(&mut self, _request: WebRequest) -> Option<u32> {
+        None
+    }
+    /// The answer to a fetch, once it has come; `Err` when there will be none.
+    #[allow(clippy::result_unit_err)]
+    fn fetched(&mut self, _number: u32) -> Option<Result<WebAnswer, ()>> {
+        None
     }
     fn read(&mut self, path: &str) -> Result<Vec<u8>, Status>;
     /// Replaces the file, or makes it.
@@ -81,6 +128,8 @@ pub enum Grant {
     System,
     /// Asking about the window, which every app has anyway.
     Window,
+    /// Fetching from the web.
+    Net,
 }
 
 impl Grant {
@@ -93,6 +142,7 @@ impl Grant {
             "Shell" | "Skall" => Grant::Shell,
             "System" => Grant::System,
             "Ui" => Grant::Window,
+            "Net" | "Nett" => Grant::Net,
             _ => return None,
         })
     }
@@ -111,6 +161,9 @@ enum Handle {
     Dir(String),
     File(String),
     Home(String),
+    Net,
+    /// An answer from the web: what came, as text.
+    Response(Rc<(WebAnswer, String)>),
 }
 
 /// An operation that is not answered yet.
@@ -131,12 +184,18 @@ const MAX_PRINTS: usize = 64;
 const MAX_FILE: usize = 16 << 20;
 /// Handles one app can have at a time.
 const MAX_HANDLES: usize = 1024;
+/// How often a fetch is moved along.
+const FETCH_EVERY_NS: i64 = 4_000_000;
 
 pub(crate) struct HostState {
     pub system: Box<dyn System>,
     handles: Vec<(i32, Handle)>,
     next_handle: i32,
     next_op: i32,
+    /// Operations waiting for the web: the operation and the number of the fetch.
+    fetching: Vec<(i32, u32)>,
+    /// How far each answer has been read: its handle and the byte.
+    read_to: Vec<(i32, usize)>,
     pending: Vec<Pending>,
     /// The terminal's shell, and the read that waits for it to say something.
     shell: Option<Shell>,
@@ -203,6 +262,27 @@ fn text(memory: &Memory, args: &[Value], i: usize) -> Result<String, Trap> {
     String::from_utf8(bytes(memory, args, i)?).map_err(|_| wrong("text is not UTF-8"))
 }
 
+/// The request `net_send` is given: the method and address on the first line, a header on
+/// each line after it, an empty line and the body.
+fn web_request(text: &str) -> Option<WebRequest> {
+    let (head, body) = text.split_once("\n\n")?;
+    let mut lines = head.lines();
+    let (method, url) = lines.next()?.split_once(' ')?;
+    if method.is_empty() || url.is_empty() {
+        return None;
+    }
+    let headers = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(n, v)| (n.trim().into(), v.trim().into()))
+        .collect();
+    Some(WebRequest {
+        method: method.into(),
+        url: url.into(),
+        headers,
+        body: body.as_bytes().to_vec(),
+    })
+}
+
 /// A name below a folder, never above or beside it.
 fn is_safe(name: &str) -> bool {
     !name.is_empty()
@@ -219,6 +299,8 @@ impl HostState {
             next_handle: 3,
             next_op: 0,
             pending: Vec::new(),
+            fetching: Vec::new(),
+            read_to: Vec::new(),
             shell: None,
             reading: None,
             drawing: None,
@@ -239,6 +321,7 @@ impl HostState {
                 Grant::Settings => Handle::Settings,
                 Grant::System => Handle::System,
                 Grant::Window => Handle::Ui,
+                Grant::Net => Handle::Net,
                 Grant::Shell => {
                     let above = home.rsplit_once('/').map_or(home, |h| h.0);
                     state.shell = Some(Shell::new(above, state.system.as_mut()));
@@ -314,6 +397,7 @@ impl HostState {
 
     /// The next operation that is due, as the arguments of `resume`.
     pub fn take_due(&mut self) -> Option<[Value; 3]> {
+        self.hear_from_the_web();
         let now = self.system.monotonic_ns();
         let due = self.pending.iter().enumerate().filter(|p| p.1.due <= now);
         // The one that has waited longest first.
@@ -329,7 +413,108 @@ impl HostState {
     /// How long until something is due, in nanoseconds.
     pub fn next_due(&self) -> Option<i64> {
         let now = self.system.monotonic_ns();
-        self.pending.iter().map(|p| (p.due - now).max(0)).min()
+        let next = self.pending.iter().map(|p| (p.due - now).max(0)).min();
+        // What is being fetched is moved along by asking after it, so ask often.
+        match self.fetching.is_empty() {
+            true => next,
+            false => Some(next.map_or(FETCH_EVERY_NS, |n| n.min(FETCH_EVERY_NS))),
+        }
+    }
+
+    /// Answers the operations whose fetches have ended.
+    fn hear_from_the_web(&mut self) {
+        let mut at = 0;
+        while at < self.fetching.len() {
+            let (op, number) = self.fetching[at];
+            let Some(came) = self.system.fetched(number) else {
+                at += 1;
+                continue;
+            };
+            self.fetching.remove(at);
+            let (status, value) = match came {
+                Ok(answer) => {
+                    let text = answer.text();
+                    let handle = self.give(Handle::Response(Rc::new((answer, text))));
+                    match handle {
+                        0 => (Status::Io as i32, 0),
+                        handle => (0, i64::from(handle)),
+                    }
+                }
+                Err(()) => (Status::Io as i32, 0),
+            };
+            self.pending.push(Pending {
+                op,
+                due: 0,
+                status,
+                value,
+            });
+        }
+    }
+
+    /// `net_get` and `net_send`: the operation is answered when the web has answered.
+    fn net(&mut self, request: Option<WebRequest>) -> Answer {
+        let Some(request) = request else {
+            return self.answer(Err(Status::BadArgument));
+        };
+        let number = match self.fetching.len() < MAX_FETCHES {
+            true => self.system.fetch(request),
+            false => None,
+        };
+        let Some(number) = number else {
+            return self.answer(Err(Status::Io));
+        };
+        self.next_op += 1;
+        self.fetching.push((self.next_op, number));
+        Ok(vec![Value::i32(self.next_op)])
+    }
+
+    /// What an answer is asked for.
+    fn response(
+        &mut self,
+        name: &str,
+        came: &(WebAnswer, String),
+        args: &[Value],
+        memory: &mut Memory,
+    ) -> Answer {
+        let (answer, text) = came;
+        match name {
+            "response_status" => Ok(vec![Value::i32(i32::from(answer.status))]),
+            "response_header" => {
+                let wanted = self::text(memory, args, 1)?;
+                let value = match wanted.as_str() {
+                    ":url" => answer.url.as_str(),
+                    wanted => answer.header(wanted),
+                };
+                let (at, room) = (int(args, 3)? as u32 as usize, int(args, 4)?);
+                if usize::try_from(room).is_ok_and(|room| room >= value.len()) {
+                    memory
+                        .write(at, value.as_bytes())
+                        .map_err(|_| wrong("response_header: the buffer is not in memory"))?;
+                }
+                Ok(vec![Value::i32(value.len() as i32)])
+            }
+            _ => {
+                let number = int(args, 0)?;
+                let (at, room) = (int(args, 1)? as u32 as usize, int(args, 2)?.max(0) as usize);
+                let from = self
+                    .read_to
+                    .iter()
+                    .find(|r| r.0 == number)
+                    .map_or(0, |r| r.1);
+                // Whole letters only: what is read is made into text piece by piece.
+                let mut to = text.len().min(from.saturating_add(room));
+                while !text.is_char_boundary(to) {
+                    to -= 1;
+                }
+                let part = &text.as_bytes()[from..to.max(from)];
+                if memory.write(at, part).is_err() {
+                    return self.answer(Err(Status::BadArgument));
+                }
+                self.read_to.retain(|r| r.0 != number);
+                self.read_to.push((number, to.max(from)));
+                self.answer(Ok(part.len() as i64))
+            }
+        }
     }
 
     fn ui(&mut self, name: &str, args: &[Value], memory: &Memory) -> Answer {
@@ -764,6 +949,27 @@ impl Host for HostState {
                 Ok(vec![Value::i32(op)])
             }
             ("shell_size", Handle::Shell) => Ok(Vec::new()),
+            ("net_get", Handle::Net) => {
+                let url = self::text(memory, args, 1)?;
+                self.net((!url.is_empty()).then(|| WebRequest {
+                    method: "GET".into(),
+                    url,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                }))
+            }
+            ("net_send", Handle::Net) => {
+                let request = self::text(memory, args, 1)?;
+                self.net(web_request(&request))
+            }
+            ("response_status" | "response_header" | "response_read", Handle::Response(came)) => {
+                self.response(name, &came, args, memory)
+            }
+            ("response_close", Handle::Response(_)) => {
+                let number = int(args, 0)?;
+                self.read_to.retain(|r| r.0 != number);
+                self.close(args)
+            }
             ("system_usage", Handle::System) => {
                 Ok(vec![Value::i64(self.system.usage(int(args, 1)?))])
             }

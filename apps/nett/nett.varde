@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: Apache-2.0
+// ZELQA's browser. It fetches real pages, secure ones with the certificate checked, and
+// shows their headings, text and links. Pictures and the page's own looks come with the
+// web view the language does not have yet.
+import tindr.fil
+
+/// The most lines of a page that are shown.
+const FLEST = 400
+
+struct Linje {
+    var nr: Int
+    var tekst: String
+    var stor: Bool
+    /// Where it leads, empty for what is only text.
+    var lenke: String
+}
+
+/// The signs a page writes with names, as themselves.
+fn tegn(tekst: String) -> String {
+    var ut = tekst.splitt("&nbsp;").sammen(" ").splitt("&lt;").sammen("<").splitt("&gt;").sammen(">")
+    ut = ut.splitt("&quot;").sammen("\"").splitt("&#39;").sammen("'").splitt("&apos;").sammen("'")
+    ut = ut.splitt("&aring;").sammen("å").splitt("&oslash;").sammen("ø").splitt("&aelig;").sammen("æ")
+    ut = ut.splitt("&#229;").sammen("å").splitt("&#248;").sammen("ø").splitt("&#230;").sammen("æ")
+    ut = ut.splitt("&mdash;").sammen("—").splitt("&ndash;").sammen("–").splitt("&copy;").sammen("©")
+    return ut.splitt("&amp;").sammen("&")
+}
+
+/// The text with runs of space, tabs and line breaks made one space.
+fn samlet(tekst: String) -> String {
+    let flat = tekst.splitt("\n").sammen(" ").splitt("\r").sammen(" ").splitt("\t").sammen(" ")
+    var ut: [String] = []
+    for ord in flat.splitt(" ") {
+        if !ord.erTom { ut.leggTil(ord) }
+    }
+    return ut.sammen(" ")
+}
+
+/// The value of `navn="…"` in what stands inside a tag.
+fn verdi(merke: String, navn: String) -> String {
+    let deler = merke.splitt("\(navn)=\"")
+    if deler.antall < 2 { return "" }
+    return tegn(deler[1].splitt("\"")[0])
+}
+
+/// Where `lenke`, found on the page at `side`, leads.
+fn mot(side: String, lenke: String) -> String {
+    if lenke.erTom || lenke.starterMed("#") { return "" }
+    if lenke.inneholder("://") {
+        if lenke.starterMed("http") { return lenke }
+        return ""
+    }
+    if lenke.starterMed("mailto:") || lenke.starterMed("tel:") || lenke.starterMed("javascript:") {
+        return ""
+    }
+    let deler = side.splitt("/")
+    if deler.antall < 3 { return "" }
+    let rot = "\(deler[0])//\(deler[2])"
+    if lenke.starterMed("//") { return "\(deler[0])\(lenke)" }
+    let uten = side.splitt("#")[0].splitt("?")[0]
+    // Only a new question to the same page.
+    if lenke.starterMed("?") { return "\(uten)\(lenke)" }
+    let spurt = lenke.splitt("?")
+    var sti = spurt[0]
+    if !sti.starterMed("/") {
+        // Beside the page: in the same folder.
+        var mappe: [String] = []
+        let ledd = uten.splitt("/")
+        var i = 0
+        for del in ledd {
+            if i >= 3 && i < ledd.antall - 1 { mappe.leggTil(del) }
+            i += 1
+        }
+        mappe.leggTil(sti)
+        sti = "/\(mappe.sammen("/"))"
+    }
+    var ut = "\(rot)\(ryddet(sti))"
+    var i = 0
+    for del in spurt {
+        if i > 0 { ut = "\(ut)?\(del)" }
+        i += 1
+    }
+    return ut
+}
+
+/// The path with `.` and `..` followed, never above the top.
+fn ryddet(sti: String) -> String {
+    var ut: [String] = []
+    var sist = ""
+    for del in sti.splitt("/") {
+        sist = del
+        if del == ".." {
+            let _ = ut.fjernSiste()
+        } else if del != "." && !del.erTom {
+            ut.leggTil(del)
+        }
+    }
+    let hale = if (sist.erTom || sist == "." || sist == "..") && !ut.erTom { "/" } else { "" }
+    return "/\(ut.sammen("/"))\(hale)"
+}
+
+/// Whether a tag of this name ends the line it stands in.
+fn bryter(navn: String) -> Bool {
+    let blokker = " p div br li ul ol h1 h2 h3 h4 h5 h6 tr table section article header footer nav main form hr blockquote pre figure "
+    return blokker.inneholder(" \(navn) ")
+}
+
+/// The first word of a tag, in small letters, with `/` kept.
+fn merkenavn(merke: String) -> String {
+    return merke.splitt(" ")[0].splitt("\n")[0].splitt("\t")[0].små()
+}
+
+struct Side {
+    var tittel: String
+    var linjer: [Linje]
+}
+
+/// The headings, text and links of a page.
+fn les(innhold: String, adresse: String) -> Side {
+    var linjer: [Linje] = []
+    var tittel = ""
+    var samling = ""
+    var stor = false
+    var lenke = ""
+    /// Inside what is not text to be read.
+    var skjult = ""
+    var første = true
+    for bit in innhold.splitt("<") {
+        if linjer.antall >= FLEST { break }
+        let deler = bit.splitt(">")
+        var merke = ""
+        var tekst = bit
+        if !første && deler.antall > 1 {
+            merke = deler[0]
+            var rest: [String] = []
+            var i = 0
+            for del in deler {
+                if i > 0 { rest.leggTil(del) }
+                i += 1
+            }
+            tekst = rest.sammen(">")
+        }
+        første = false
+        let navn = merkenavn(merke)
+        if !skjult.erTom {
+            if navn != "/\(skjult)" { continue }
+            skjult = ""
+        }
+        if navn == "script" || navn == "style" || navn == "svg" || navn == "noscript" {
+            skjult = navn
+            continue
+        }
+        if navn == "title" {
+            tittel = samlet(tegn(tekst))
+            continue
+        }
+        let lukker = navn.starterMed("/")
+        var bart = navn
+        if lukker { bart = navn.splitt("/")[1] }
+        if bryter(bart) || navn == "a" || navn == "/a" {
+            let ferdig = samlet(tegn(samling))
+            // A list's dot with nothing after it yet waits for what comes.
+            if !ferdig.erTom && ferdig != "•" {
+                linjer.leggTil(Linje(nr: linjer.antall, tekst: ferdig, stor: stor, lenke: lenke))
+            }
+            if ferdig != "•" { samling = "" }
+            if navn == "li" { samling = "• " }
+            if navn == "/a" { lenke = "" }
+        }
+        if bart == "h1" || bart == "h2" || bart == "h3" { stor = !lukker }
+        if navn == "a" { lenke = mot(side: adresse, lenke: verdi(merke: merke, navn: "href")) }
+        if navn == "img" {
+            let hva = verdi(merke: merke, navn: "alt")
+            if !hva.erTom { samling = "\(samling) [\(hva)] " }
+        }
+        samling = "\(samling)\(tekst)"
+    }
+    let ferdig = samlet(tegn(samling))
+    if !ferdig.erTom {
+        linjer.leggTil(Linje(nr: linjer.antall, tekst: ferdig, stor: stor, lenke: lenke))
+    }
+    return Side(tittel: tittel, linjer: linjer)
+}
+
+app Nettleser {
+    uses nett: Net
+
+    @tilstand var adresse = ""
+    /// The address of the page shown, and those gone from.
+    @tilstand var her = ""
+    @tilstand var bak: [String] = []
+    @tilstand var frem: [String] = []
+    @tilstand var tittel = ""
+    @tilstand var linjer: [Linje] = []
+    @tilstand var melding = "Skriv en adresse og trykk Enter."
+    @tilstand var henter = false
+
+    /// True when a page came, whatever the server said about it.
+    async fn hent(hvor: String) -> Bool {
+        if hvor.erTom || henter { return false }
+        var kom = false
+        henter = true
+        melding = "Henter \(hvor) …"
+        do {
+            let svar = try await nett.hent(hvor)
+            let innhold = try await svar.tekst()
+            let fra = svar.adresse()
+            her = fra
+            adresse = fra
+            let side = les(innhold: innhold, adresse: fra)
+            tittel = side.tittel
+            linjer = side.linjer
+            if svar.status >= 400 {
+                melding = "Tjeneren svarte \(svar.status)."
+            } else if linjer.erTom {
+                melding = "Siden har ingen tekst å vise."
+            } else {
+                melding = ""
+            }
+            kom = true
+        } catch {
+            melding = "Fikk ikke hentet \(hvor). Sjekk adressen og nettet."
+        }
+        henter = false
+        return kom
+    }
+
+    async fn gåTil(hvor: String) {
+        if henter { return }
+        let før = her
+        let kom = await hent(hvor)
+        if kom && her != før && !før.erTom {
+            bak.leggTil(før)
+            frem = []
+        }
+    }
+
+    async fn tilbake() {
+        if henter || bak.erTom { return }
+        let før = her
+        let til = bak.fjernSiste() ?? ""
+        // A page that did not come leaves the history as it was.
+        if await hent(til) { frem.leggTil(før) } else { bak.leggTil(til) }
+    }
+
+    async fn videre() {
+        if henter || frem.erTom { return }
+        let før = her
+        let til = frem.fjernSiste() ?? ""
+        if await hent(til) { bak.leggTil(før) } else { frem.leggTil(til) }
+    }
+
+    vis {
+        Kolonne(avstand: .s, justering: .strekk) {
+            Rekke(avstand: .s) {
+                Knapp("‹") { await tilbake() }.stil(.dempet).etikett("Tilbake")
+                Knapp("›") { await videre() }.stil(.dempet).etikett("Frem")
+                Knapp("Oppdater") { let _ = await hent(her) }.stil(.dempet)
+                Tekstfelt(adresse, hint: "Adresse") { ny in adresse = ny }
+                Knapp("Gå") { await gåTil(adresse) }.snarvei("\n")
+            }
+            if !tittel.erTom { Tekst(tittel).stil(.uthevet) }
+            if !melding.erTom { Tekst(melding).stil(.dempet) }
+            Rull {
+                Kolonne(avstand: .s, justering: .strekk) {
+                    for l in linjer {
+                        if !l.lenke.erTom {
+                            Rekke {
+                                Knapp(l.tekst) { await gåTil(l.lenke) }.stil(.dempet)
+                            }
+                        } else if l.stor {
+                            Tekst(l.tekst).stil(.stor)
+                        } else {
+                            Tekst(l.tekst)
+                        }
+                    }
+                }
+                .utfylling(.s)
+            }
+        }
+        .utfylling(.s)
+    }
+}

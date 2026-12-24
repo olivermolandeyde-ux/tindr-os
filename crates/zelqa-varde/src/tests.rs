@@ -4,7 +4,7 @@
 //! views and as pixels.
 
 use crate::tree::{Kind, Look, Node};
-use crate::{App, Entry, Input, Key, Mods, PointerKind, Status, System};
+use crate::{App, Entry, Input, Key, Mods, PointerKind, Status, System, WebAnswer, WebRequest};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -40,12 +40,34 @@ struct Disk {
     /// Every file written to, in order.
     writes: Vec<String>,
     usage: [i64; 4],
+    /// What the net holds: an address, and what its server says.
+    pages: BTreeMap<String, (u16, String)>,
+    /// Every address asked for, in order.
+    fetches: Vec<String>,
 }
 
 #[derive(Clone, Default)]
 struct Machine(Rc<RefCell<Disk>>);
 
 impl System for Machine {
+    fn fetch(&mut self, request: WebRequest) -> Option<u32> {
+        let mut disk = self.0.borrow_mut();
+        disk.fetches.push(request.url);
+        u32::try_from(disk.fetches.len() - 1).ok()
+    }
+    fn fetched(&mut self, number: u32) -> Option<Result<WebAnswer, ()>> {
+        let disk = self.0.borrow();
+        let url = disk.fetches.get(number as usize)?.clone();
+        Some(match disk.pages.get(&url) {
+            Some((status, body)) => Ok(WebAnswer {
+                status: *status,
+                url,
+                headers: Vec::new(),
+                body: body.clone().into_bytes(),
+            }),
+            None => Err(()),
+        })
+    }
     fn setting(&mut self, name: &str) -> String {
         let disk = self.0.borrow();
         let found = disk.settings.iter().find(|s| s.0 == name);
@@ -4513,4 +4535,127 @@ fn large_numbers_and_narrow_windows_keep_each_row_on_one_line() {
         "{:?}",
         b.texts()
     );
+}
+
+const NETT: &[u8] = include_bytes!("../../../apps/nett/nett.zel");
+const FORSIDE: &str = "http://fjell.no/turer/index.html";
+
+/// The browser with a small net of two pages and one that is not there.
+fn nett() -> Bench {
+    let machine = Machine::default();
+    {
+        let mut disk = machine.0.borrow_mut();
+        let mut page = |url: &str, status, body: &str| {
+            disk.pages.insert(url.into(), (status, body.into()));
+        };
+        page(
+            FORSIDE,
+            200,
+            "<html><head><title>Turer</title><style>p { color: red }</style></head><body>\
+             <h1>Bl&aring;b&aelig;rturen</h1><p>Opp &amp;\n  ned.</p><script>skjult()</script>\
+             <a href=\"../kart/./topp.html?lag=1\">Kartet</a> <a href=\"?uke=2\">Uke 2</a> \
+             <a href=\"/borte\">Borte</a></body></html>",
+        );
+        page(
+            "http://fjell.no/kart/topp.html?lag=1",
+            200,
+            "<title>Kart</title><p>Toppen</p>",
+        );
+        page(
+            "http://fjell.no/turer/index.html?uke=2",
+            404,
+            "<p>Ingen uke to.</p>",
+        );
+    }
+    let mut app = App::load(NETT, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(880, 620, 1);
+    app.start();
+    let mut b = Bench {
+        app,
+        machine,
+        h: 620,
+        k: 1,
+    };
+    settle(&mut b);
+    assert_eq!(b.app.stopped(), None);
+    b
+}
+
+fn visit(b: &mut Bench, address: &str) {
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.ctrl('a');
+    b.write(address);
+    b.key(Key::Enter);
+    settle(b);
+    assert_eq!(b.app.stopped(), None);
+}
+
+fn press(b: &mut Bench, text: &str) {
+    b.click(text);
+    settle(b);
+    assert_eq!(b.app.stopped(), None);
+}
+
+#[test]
+fn the_browser_shows_the_words_of_a_page_and_none_of_its_code() {
+    let mut b = nett();
+    visit(&mut b, FORSIDE);
+    b.shows("Turer");
+    b.shows("Blåbærturen");
+    b.shows("Opp & ned.");
+    let all = b.texts().join("\n");
+    assert!(
+        !all.contains("skjult") && !all.contains("color") && !all.contains('<'),
+        "{all}"
+    );
+}
+
+#[test]
+fn links_lead_where_they_say_and_back_and_forth_again() {
+    let mut b = nett();
+    visit(&mut b, FORSIDE);
+    press(&mut b, "Kartet");
+    b.shows("Toppen");
+    assert_eq!(b.field_text(), "http://fjell.no/kart/topp.html?lag=1");
+    press(&mut b, "‹");
+    b.shows("Blåbærturen");
+    press(&mut b, "›");
+    b.shows("Toppen");
+    press(&mut b, "‹");
+    press(&mut b, "Uke 2");
+    b.shows("Ingen uke to.");
+    b.shows("Tjeneren svarte 404.");
+}
+
+#[test]
+fn a_page_that_does_not_come_is_said_and_takes_nothing_from_the_history() {
+    let mut b = nett();
+    visit(&mut b, FORSIDE);
+    press(&mut b, "Borte");
+    b.shows("Fikk ikke hentet http://fjell.no/borte. Sjekk adressen og nettet.");
+    b.shows("Blåbærturen");
+    press(&mut b, "Kartet");
+    // The page gone from can no longer be fetched.
+    b.machine.0.borrow_mut().pages.remove(FORSIDE);
+    press(&mut b, "‹");
+    b.shows("Toppen");
+    b.machine
+        .0
+        .borrow_mut()
+        .pages
+        .insert(FORSIDE.into(), (200, "<p>Tilbake igjen</p>".into()));
+    press(&mut b, "‹");
+    b.shows("Tilbake igjen");
+}
+
+#[test]
+fn the_shipped_browser_is_built_from_its_source() {
+    let source = include_bytes!("../../../apps/nett/nett.varde");
+    let lock = include_str!("../../../apps/nett/varde.lock");
+    let hash = source.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
+    assert!(lock.contains(&line), "build the app again: {line}");
 }

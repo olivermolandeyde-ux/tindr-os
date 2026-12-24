@@ -175,6 +175,8 @@ pub const SYS_PORT: u64 = 80;
 pub const SYS_INSPECT_GRANT: u64 = 81;
 /// Writes a record for every live Task.
 pub const SYS_TASK_LIST: u64 = 82;
+/// Lets a child Task open sockets; only for who has the screen.
+pub const SYS_NET_GRANT: u64 = 83;
 /// What [`SYS_USAGE`] answers besides the contract's numbers: the CPUs there are online.
 pub const USAGE_ONLINE: u64 = 4;
 /// The size of one record of [`SYS_TASK_LIST`]: id, parent and argument (4 bytes each), 4
@@ -384,6 +386,7 @@ pub enum Syscall {
     Port,
     InspectGrant,
     TaskList,
+    NetGrant,
 }
 
 /// Classifies a syscall number. `None` means the kernel should return [`ERR_UNKNOWN`].
@@ -471,6 +474,7 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_PORT => Some(Syscall::Port),
         SYS_INSPECT_GRANT => Some(Syscall::InspectGrant),
         SYS_TASK_LIST => Some(Syscall::TaskList),
+        SYS_NET_GRANT => Some(Syscall::NetGrant),
         _ => None,
     }
 }
@@ -820,6 +824,7 @@ mod tests {
         assert_eq!(classify(SYS_DISPLAY_GRANT), Some(Syscall::DisplayGrant));
         assert_eq!(classify(SYS_INSPECT_GRANT), Some(Syscall::InspectGrant));
         assert_eq!(classify(SYS_TASK_LIST), Some(Syscall::TaskList));
+        assert_eq!(classify(SYS_NET_GRANT), Some(Syscall::NetGrant));
         assert_eq!(classify(SYS_DISPLAY_MAP), Some(Syscall::DisplayMap));
         assert_eq!(classify(SYS_CLOCK), Some(Syscall::Clock));
         assert_eq!(classify(SYS_ALARM), Some(Syscall::Alarm));

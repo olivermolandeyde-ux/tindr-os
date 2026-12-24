@@ -85,6 +85,7 @@ pinned in `Cargo.lock`.
 | `quote` | 1.0.47 | MIT OR Apache-2.0 |
 | `syn` | 2.0.119 | MIT OR Apache-2.0 |
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
+| `webpki-roots` | 1.0.12 | CDLA-Permissive-2.0 (data: the root certificates of Mozilla's program, used by `zelqa-fetch` and shipped in the browser's process) |
 
 ## Test fixtures
 | File | Origin | License |

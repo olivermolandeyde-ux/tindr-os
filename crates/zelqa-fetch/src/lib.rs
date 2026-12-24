@@ -16,9 +16,23 @@ use alloc::vec::Vec;
 
 use zelqa_net::dns;
 use zelqa_net::http::{Request, Response, ResponseParser, build_request};
-use zelqa_net::tls::{Anchor, Client as Tls, TlsError};
+use zelqa_net::tls::{Client as Tls, TlsError};
 
 pub use url::Url;
+pub use zelqa_net::tls::Anchor;
+
+/// The roots a browser believes: Mozilla's list. Made anew at each call, so call once.
+pub fn roots() -> &'static [Anchor<'static>] {
+    let list = webpki_roots::TLS_SERVER_ROOTS
+        .iter()
+        // A root with limits on the names under it is left out: the limits are not read.
+        .filter(|root| root.name_constraints.is_none())
+        .map(|root| Anchor {
+            subject: root.subject.as_ref(),
+            spki: root.subject_public_key_info.as_ref(),
+        });
+    Vec::leak(list.collect())
+}
 
 /// The most redirects followed.
 const MOST_HOPS: u32 = 8;

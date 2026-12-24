@@ -29,7 +29,7 @@ struct Prosess {
 
 /// What the hosted apps are called, by their numbers.
 fn appnavn(nummer: Int) -> String {
-    let navn = ["Kalkulator", "Filer", "Innstillinger", "Editor", "Bilder", "Terminal", "System"]
+    let navn = ["Kalkulator", "Filer", "Innstillinger", "Editor", "Bilder", "Terminal", "System", "Nett"]
     if nummer >= 0 && nummer < navn.antall { return navn[nummer] }
     return "App \(nummer)"
 }
