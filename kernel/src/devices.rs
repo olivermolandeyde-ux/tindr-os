@@ -64,6 +64,8 @@ struct Dev {
     irq_line: Option<u32>,
     /// The second interrupt of the keyboard controller, which has one for the pointer.
     irq_line2: Option<u32>,
+    /// Its own interrupt has come at least once, so its routing is known to work.
+    heard: bool,
     /// What the `_PRT` routes this function's interrupt pin to.
     prt_gsi: Option<u32>,
     /// What the kernel has to tell the driver of a device that has no BARs, in their place.
@@ -91,6 +93,7 @@ const EMPTY_DEV: Dev = Dev {
     irq_gate: None,
     irq_line: None,
     irq_line2: None,
+    heard: false,
     prt_gsi: None,
     note: [0; 3],
 };
@@ -300,6 +303,7 @@ pub fn init(
                         irq_gate: None,
                         irq_line: None,
                         irq_line2: None,
+                        heard: false,
                         // Only the root bus is in the host bridge's own `_PRT`.
                         prt_gsi: match cfg_read32(cfg + 0x3c).to_le_bytes()[1] {
                             pin @ 1..=4 if bus == entry.start_bus => {
@@ -560,6 +564,7 @@ pub fn release_device(index: usize) -> Option<u32> {
     d.owner = None;
     d.irq_line = None;
     d.irq_line2 = None;
+    d.heard = false;
     let gate = d.irq_gate.take();
     let cfg = d.cfg;
     drop(st);
@@ -792,15 +797,13 @@ pub fn fire_irq_line(gsi: u32) -> bool {
     let n = count();
     for i in 0..n {
         let bound = {
-            let st = DEV.lock();
-            st.devs
-                .get(i)
-                .filter(|d| {
-                    d.live
-                        && (d.irq_line == Some(gsi) || d.irq_line2 == Some(gsi))
-                        && d.irq_gate.is_some()
-                })
-                .is_some()
+            let mut st = DEV.lock();
+            let found = st.devs.get_mut(i).filter(|d| {
+                d.live
+                    && (d.irq_line == Some(gsi) || d.irq_line2 == Some(gsi))
+                    && d.irq_gate.is_some()
+            });
+            found.map(|d| d.heard = true).is_some()
         };
         if bound && fire_irq(i) {
             hit = true;
@@ -816,6 +819,37 @@ pub fn usb_bound() -> bool {
 }
 
 static USB_BOUND: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// How often the USB controllers are asked while the machine is otherwise asleep: as
+/// often as a mouse reports while an interrupt is still to be seen from one of them, and
+/// seldom, in case one is lost, when each has shown that its own arrives.
+pub fn usb_poll_ns() -> u64 {
+    let st = DEV.lock();
+    let mut bound = st.devs.iter().filter(|d| {
+        d.live && d.irq_gate.is_some() && (d.class, d.subclass, d.prog_if) == (0x0c, 3, 0x30)
+    });
+    if bound.all(|d| d.heard) {
+        100_000_000
+    } else {
+        8_000_000
+    }
+}
+
+/// Asks the USB controllers if `usb_poll_ns` has passed since the last time, and gives
+/// the time left until it has again.
+pub fn poll_usb_when_due() -> u64 {
+    use core::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    let every = usb_poll_ns();
+    let now = crate::time::now();
+    let since = now.saturating_sub(LAST.load(Ordering::Relaxed));
+    if since < every {
+        return every - since;
+    }
+    LAST.store(now, Ordering::Relaxed);
+    poll_usb();
+    every
+}
 
 /// Wakes every bound USB controller, as its interrupt would. Machines route PCI
 /// interrupts in more ways than we know of (VirtualBox on Arm is one), and a

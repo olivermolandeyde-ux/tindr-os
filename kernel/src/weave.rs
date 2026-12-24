@@ -2096,18 +2096,17 @@ extern "C" fn idle_entry() -> ! {
             // then DAIFClr), so a pending IPI/device IRQ is never lost.
             let _was = crate::arch::irq_save();
             let mut work = idle_has_local_work(cpu);
-            if !work && crate::devices::usb_bound() {
-                // USB input is polled from this CPU's tick (`devices::poll_usb`).
-                crate::time::ensure_tick_running();
-            } else if !work {
-                match crate::ipc::next_alarm() {
+            if !work {
+                // USB input is also asked for, in case its interrupt does not come.
+                let poll = crate::devices::usb_bound().then(crate::devices::poll_usb_when_due);
+                let alarm =
+                    crate::ipc::next_alarm().map(|at| at.saturating_sub(crate::time::now()));
+                match poll.into_iter().chain(alarm).min() {
                     // Sleep until then: one interrupt, no ticks on the way.
-                    Some(at) => {
-                        let left = at.saturating_sub(crate::time::now());
-                        crate::time::arm_one_shot(left.max(1));
-                    }
+                    Some(left) => crate::time::arm_one_shot(left.max(1)),
                     None => crate::time::idle_stop_tick(),
                 }
+                // Asking the controllers may have woken a driver.
                 work = idle_has_local_work(cpu);
             }
             if work {
