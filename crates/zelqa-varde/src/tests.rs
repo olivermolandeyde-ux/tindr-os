@@ -3145,7 +3145,7 @@ fn the_editor_opens_the_notes_and_writes_what_is_typed_to_the_file() {
     let mut b = editor();
     assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær");
     // Only the text files are offered.
-    assert_eq!(buttons(&b), ["aa.txt", "notater.txt", "Ny fil"]);
+    assert_eq!(buttons(&b), ["aa.txt", "notater.txt", "Ny fil", "Versjoner"]);
     add(&mut b, " og æøå");
     assert_eq!(held(&b, "/home/notater.txt"), "blåbær og æøå");
     assert!(b.texts().iter().any(|t| t == "Lagret"), "{:?}", b.texts());
@@ -3198,4 +3198,68 @@ fn a_file_changed_elsewhere_is_left_alone_and_a_full_disk_is_said() {
     let said = b.texts().join(" | ");
     assert!(said.contains("Disken kan være full"), "{said}");
     assert_eq!(held(&b, "/home/notater.txt"), "av en annen?");
+}
+
+/// The names of the kept versions, as they lie on the disk.
+fn kept_versions(b: &Bench) -> Vec<String> {
+    let disk = b.machine.0.borrow();
+    let names = disk.files.keys();
+    let under = names.filter_map(|n| n.strip_prefix("/home/.versjoner/"));
+    under.map(String::from).collect()
+}
+
+#[test]
+fn what_was_there_before_a_change_is_kept_and_can_be_brought_back() {
+    let mut b = editor();
+    assert!(kept_versions(&b).is_empty());
+    add(&mut b, " og mer");
+    // Once for this reading of the file, not once for each letter.
+    assert_eq!(kept_versions(&b), ["1~notater.txt"]);
+    assert_eq!(held(&b, "/home/.versjoner/1~notater.txt"), "blåbær");
+    b.click("Versjoner");
+    settle(&mut b);
+    b.click("Versjon 1, 8 byte");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær");
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær");
+    // What it replaced is a version too.
+    assert_eq!(held(&b, "/home/.versjoner/2~notater.txt"), "blåbær og mer");
+}
+
+#[test]
+fn old_versions_go_when_there_are_too_many_or_they_take_too_much() {
+    let mut b = editor();
+    {
+        let mut m = b.machine.clone();
+        m.make_folder("/home/.versjoner").unwrap();
+        for n in 1..=20 {
+            m.write(&format!("/home/.versjoner/{n}~aa.txt"), b"gammel")
+                .unwrap();
+        }
+    }
+    add(&mut b, "!");
+    let kept = kept_versions(&b);
+    assert_eq!(kept.len(), 20, "{kept:?}");
+    assert!(!kept.iter().any(|n| n == "1~aa.txt"), "{kept:?}");
+    assert!(kept.iter().any(|n| n == "21~notater.txt"), "{kept:?}");
+    // Ten large ones fill the room long before there are twenty.
+    let mut b = editor();
+    {
+        let mut m = b.machine.clone();
+        m.make_folder("/home/.versjoner").unwrap();
+        for n in 1..=10 {
+            m.write(&format!("/home/.versjoner/{n}~aa.txt"), &[b'a'; 16000])
+                .unwrap();
+        }
+    }
+    add(&mut b, "!");
+    let disk = b.machine.0.borrow();
+    let taken: usize = disk
+        .files
+        .iter()
+        .filter(|(n, _)| n.starts_with("/home/.versjoner/"))
+        .map(|(_, data)| data.len())
+        .sum();
+    assert!(taken <= 131072, "{taken}");
+    assert!(disk.files.contains_key("/home/.versjoner/10~aa.txt"));
 }

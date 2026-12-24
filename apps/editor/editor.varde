@@ -8,6 +8,29 @@ const STØRST = 16384
 /// The file that is there when nothing else is chosen.
 const NOTATER = "notater.txt"
 
+/// Where earlier versions are kept, and how much of the disk they may take.
+const VERSJONER = ".versjoner"
+const MAKS_ANTALL = 20
+const MAKS_BYTE = 131072
+
+/// An earlier version: the name it is kept under, its number and its size.
+struct Versjon {
+    var navn: String
+    var nummer: Int
+    var fil: String
+    var byte: Int
+}
+
+/// A kept version is named "number~file".
+fn versjonAv(navn: String, byte: Int) -> Versjon? {
+    let deler = navn.splitt("~")
+    if deler.antall < 2 { return nil }
+    guard let nummer = Int(deler[0]) else { return nil }
+    var resten: [String] = []
+    for i in 1..<deler.antall { resten.leggTil(deler[i]) }
+    return Versjon(navn: navn, nummer: nummer, fil: resten.sammen("~"), byte: byte)
+}
+
 fn erTekst(navn: String) -> Bool {
     let deler = navn.små().splitt(".")
     return deler.antall > 1 && deler[deler.antall - 1] == "txt" && !navn.hasPrefix(".")
@@ -43,6 +66,11 @@ app Editor {
     /// The file could not be read, so it must not be written over.
     @tilstand var ulest = true
     @tilstand var skriver = false
+    /// The text as it was when the file was read has not been put away yet.
+    @tilstand var urørt = false
+    /// The earlier versions of the shown file, the newest first, when they are asked for.
+    @tilstand var versjoner: [Versjon] = []
+    @tilstand var viserVersjoner = false
 
     async fn lesListe() {
         do {
@@ -56,6 +84,94 @@ app Editor {
         }
     }
 
+    async fn alleVersjoner() -> [Versjon] {
+        var ut: [Versjon] = []
+        do {
+            for post in try await hjem.mappe().mappe(VERSJONER).liste() {
+                if let v = versjonAv(post.navn, post.størrelse) { ut.leggTil(v) }
+            }
+        } catch {
+            // Nothing has been kept yet.
+        }
+        return ut.sortertMed { a, b in a.nummer > b.nummer }
+    }
+
+    /// Puts `innhold` away as a version of `fil`, and lets the oldest go when there is
+    /// more than there is room for. False when it could not be kept.
+    async fn taVare(fil: String, innhold: String) -> Bool {
+        if innhold.erTom { return true }
+        var tatt = true
+        do {
+            let rot = hjem.mappe()
+            var finnes = false
+            for post in try await rot.liste() {
+                if post.navn == VERSJONER { finnes = true }
+            }
+            if !finnes { try await rot.nyMappe(VERSJONER) }
+            let mappe = rot.mappe(VERSJONER)
+            let før = await alleVersjoner()
+            // The newest of this file may hold the same already.
+            var lik = false
+            for v in før {
+                if v.fil == fil {
+                    let gammel = try await mappe.åpne(v.navn)
+                    lik = try await gammel.lesAlt() == innhold
+                    break
+                }
+            }
+            if !lik {
+                var nummer = 1
+                if !før.erTom { nummer = før[0].nummer + 1 }
+                var antall = 1
+                var byte = innhold.bytes.antall
+                for v in før {
+                    antall += 1
+                    byte += v.byte
+                    if antall > MAKS_ANTALL || byte > MAKS_BYTE {
+                        try await mappe.fjern(v.navn)
+                    }
+                }
+                let ny = try await mappe.opprett("\(nummer)~\(fil)")
+                try await ny.erstatt(innhold)
+            }
+        } catch {
+            tatt = false
+        }
+        return tatt
+    }
+
+    async fn visVersjoner() {
+        if viserVersjoner {
+            viserVersjoner = false
+            return
+        }
+        var ut: [Versjon] = []
+        for v in await alleVersjoner() {
+            if v.fil == vises { ut.leggTil(v) }
+        }
+        versjoner = ut
+        viserVersjoner = true
+    }
+
+    /// The version's text becomes the file's; what was there is put away first.
+    async fn hentTilbake(versjon: Versjon) {
+        if skriver || ulest { return }
+        do {
+            let fil = try await hjem.mappe().mappe(VERSJONER).åpne(versjon.navn)
+            let gammel = try await fil.lesAlt()
+            if !await taVare(vises, tekst) {
+                melding = "Kunne ikke ta vare på det som sto. Ingenting er endret."
+                return
+            }
+            tekst = gammel
+            urørt = false
+            viserVersjoner = false
+            await lagre()
+        } catch {
+            melding = "Kan ikke lese versjonen"
+        }
+    }
+
     async fn åpne(navn: String) {
         if skriver {
             melding = "Lagrer ennå. Prøv igjen."
@@ -66,6 +182,8 @@ app Editor {
         tekst = ""
         påDisk = ""
         melding = ""
+        urørt = false
+        viserVersjoner = false
         do {
             let fil = try await hjem.mappe().åpne(navn)
             let innhold = try await fil.lesAlt()
@@ -76,6 +194,7 @@ app Editor {
             tekst = innhold
             påDisk = innhold
             ulest = false
+            urørt = true
         } catch .finnesIkke {
             // Made when the first letter is written.
             ulest = false
@@ -110,6 +229,13 @@ app Editor {
                     skriver = false
                     return
                 }
+                // What was there before the first change is kept.
+                if urørt {
+                    if !await taVare(vises, påDisk) {
+                        melding = "Kunne ikke ta vare på forrige versjon"
+                    }
+                    urørt = false
+                }
                 if fantes {
                     let fil = try await hjem.mappe().åpne(vises)
                     try await fil.erstatt(ny)
@@ -119,7 +245,7 @@ app Editor {
                     await lesListe()
                 }
                 påDisk = ny
-                melding = "Lagret"
+                if melding != "Kunne ikke ta vare på forrige versjon" { melding = "Lagret" }
             } catch {
                 melding = "Ikke lagret. Disken kan være full."
                 skriver = false
@@ -175,9 +301,25 @@ app Editor {
             }
             .maksBredde(180)
             Kolonne(avstand: .s, justering: .strekk) {
-                Tekst(vises).stil(.uthevet)
+                Rekke(avstand: .s, fordeling: .mellomrom) {
+                    Tekst(vises).stil(.uthevet)
+                    Knapp("Versjoner") { await visVersjoner() }.stil(.dempet)
+                }
                 if ulest {
                     Tekst(melding)
+                } else if viserVersjoner {
+                    if versjoner.erTom {
+                        Tekst("Ingen tidligere versjoner ennå").stil(.dempet)
+                    }
+                    Rull {
+                        Kolonne(avstand: .ingen, justering: .strekk) {
+                            for v in versjoner {
+                                Knapp("Versjon \(v.nummer), \(v.byte) byte") {
+                                    await hentTilbake(v)
+                                }
+                            }
+                        }
+                    }
                 } else {
                     Tekstområde(tekst, hint: "Skriv her") { ny in
                         tekst = ny

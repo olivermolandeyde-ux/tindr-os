@@ -2565,3 +2565,15 @@ sluttet å svare.
 - QEMU har ingen slik kontroller. Logikken (`zelqa-i2c`) prøves derfor på verten mot en
   etterlignet kontroller og flate. Det beviser ikke at den ekte virker.
 - Initrd-en rommer nå 96 filer (før 64). Prøven for grensen bruker konstanten.
+
+## Editor i Varde: tidsreise og lagring (2026-12-24)
+
+Alternativer: (1) Varde-appen eier teksten og holder egne versjoner i `/home/.versjoner`;
+(2) meldinger mellom skrivebordet og appen, så skrivebordets tidsreise beholdes. Valgt 1, avtalt
+med Varde-økta: mindre kobling og mer i Varde. Vilkår: skrivebordets tidsreise for editoren
+fjernes ikke før Varde-utgaven har like strenge prøver.
+
+- Lagring er ett `erstatt`, som blir ett skrivekall til ZelqaFS. ZelqaFS er copy-on-write, så
+  fila har enten gammelt eller nytt innhold. Ingen midlertidig fil.
+- Før første endring etter at en fil er lest, legges det som sto til side. Tak: 20 versjoner og
+  131 072 byte til sammen, eldste går først.

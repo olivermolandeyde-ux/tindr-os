@@ -145,3 +145,8 @@ Verten har stil `stor`, `tonet` og `Ikon`; markeringen bygges med Editor.
 ## Rekkefølge
 
 1 → 3 → 2 → 5 og 4 → 7 → 6 → 8 → 10 → 9.
+
+## 14. `return` med verdi inne i `do` (2026-12-24)
+
+En funksjon som gir en verdi kan ikke `return`-e den fra innsiden av en `do`-blokk: E0294
+(«cannot generate code for it yet»). Editor bruker en variabel i stedet.
