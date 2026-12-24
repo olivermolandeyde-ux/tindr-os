@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: Apache-2.0
+// ZELQA's text editor. It writes real files under /home as the user types, and never over
+// a file that someone else has changed since it was read.
+import tindr.fil
+
+/// The largest file that is opened here.
+const STØRST = 16384
+/// The file that is there when nothing else is chosen.
+const NOTATER = "notater.txt"
+
+fn erTekst(navn: String) -> Bool {
+    let deler = navn.små().splitt(".")
+    return deler.antall > 1 && deler[deler.antall - 1] == "txt" && !navn.hasPrefix(".")
+}
+
+/// `navn` without spaces before and after, and with one between the words.
+fn ryddet(navn: String) -> String {
+    var ord: [String] = []
+    for del in navn.splitt(" ") {
+        if !del.erTom { ord.leggTil(del) }
+    }
+    return ord.sammen(" ")
+}
+
+/// Why `navn` cannot be the name of a new file, or nothing.
+fn feilMedNavn(navn: String) -> String {
+    if navn.erTom { return "Skriv et navn" }
+    if navn.hasPrefix(".") { return "Navnet kan ikke begynne med punktum" }
+    if navn.splitt("/").antall > 1 { return "Navnet kan ikke ha skråstrek" }
+    return ""
+}
+
+app Editor {
+    uses hjem: Home
+
+    @tilstand var filer: [String] = []
+    @tilstand var vises = NOTATER
+    @tilstand var tekst = ""
+    /// What the file holds, as far as this app has read or written it.
+    @tilstand var påDisk = ""
+    @tilstand var nytt = ""
+    @tilstand var melding = ""
+    /// The file could not be read, so it must not be written over.
+    @tilstand var ulest = true
+    @tilstand var skriver = false
+
+    async fn lesListe() {
+        do {
+            var ut: [String] = []
+            for post in try await hjem.mappe().liste() {
+                if !post.erMappe && erTekst(post.navn) { ut.leggTil(post.navn) }
+            }
+            filer = ut
+        } catch {
+            melding = "Kan ikke lese mappa"
+        }
+    }
+
+    async fn åpne(navn: String) {
+        if skriver {
+            melding = "Lagrer ennå. Prøv igjen."
+            return
+        }
+        vises = navn
+        ulest = true
+        tekst = ""
+        påDisk = ""
+        melding = ""
+        do {
+            let fil = try await hjem.mappe().åpne(navn)
+            let innhold = try await fil.lesAlt()
+            if innhold.bytes.antall > STØRST {
+                melding = "\(navn) er for stor: den kan ikke være over 16 kB her"
+                return
+            }
+            tekst = innhold
+            påDisk = innhold
+            ulest = false
+        } catch .finnesIkke {
+            // Made when the first letter is written.
+            ulest = false
+        } catch {
+            melding = "Kan ikke lese \(navn)"
+        }
+    }
+
+    /// Writes what has not been written yet. Letters typed meanwhile are taken in the
+    /// next round.
+    async fn lagre() {
+        if skriver || ulest { return }
+        skriver = true
+        while tekst != påDisk {
+            let ny = tekst
+            if ny.bytes.antall > STØRST {
+                melding = "Ikke lagret: fila kan ikke være over 16 kB her"
+                skriver = false
+                return
+            }
+            do {
+                var fantes = true
+                var nå = ""
+                do {
+                    let fil = try await hjem.mappe().åpne(vises)
+                    nå = try await fil.lesAlt()
+                } catch .finnesIkke {
+                    fantes = false
+                }
+                if fantes && nå != påDisk {
+                    melding = "Ikke lagret: \(vises) er endret et annet sted. Velg den på nytt."
+                    skriver = false
+                    return
+                }
+                if fantes {
+                    let fil = try await hjem.mappe().åpne(vises)
+                    try await fil.erstatt(ny)
+                } else {
+                    let fil = try await hjem.mappe().opprett(vises)
+                    try await fil.erstatt(ny)
+                    await lesListe()
+                }
+                påDisk = ny
+                melding = "Lagret"
+            } catch {
+                melding = "Ikke lagret. Disken kan være full."
+                skriver = false
+                return
+            }
+        }
+        skriver = false
+    }
+
+    async fn nyFil() {
+        var navn = ryddet(nytt)
+        if !navn.erTom && !erTekst(navn) { navn = "\(navn).txt" }
+        let feil = feilMedNavn(navn)
+        if !feil.erTom {
+            melding = feil
+            return
+        }
+        for finnes in filer {
+            if finnes == navn {
+                melding = "Navnet er tatt"
+                return
+            }
+        }
+        if skriver {
+            melding = "Lagrer ennå. Prøv igjen."
+            return
+        }
+        do {
+            let _ = try await hjem.mappe().opprett(navn)
+            nytt = ""
+            await lesListe()
+            await åpne(navn)
+        } catch {
+            melding = "Kunne ikke lage fila"
+        }
+    }
+
+    vis {
+        Rekke(avstand: .m, justering: .strekk) {
+            Rull {
+                Kolonne(avstand: .ingen, justering: .strekk) {
+                    Tekst("Tekstfiler").stil(.dempet)
+                    for navn in filer {
+                        if navn == vises {
+                            Knapp(navn) { await åpne(navn) }.stil(.uthevet)
+                        } else {
+                            Knapp(navn) { await åpne(navn) }.stil(.dempet)
+                        }
+                    }
+                    Tekstfelt(nytt, hint: "Nytt navn") { ny in nytt = ny }
+                    Knapp("Ny fil") { await nyFil() }
+                }
+            }
+            .maksBredde(180)
+            Kolonne(avstand: .s, justering: .strekk) {
+                Tekst(vises).stil(.uthevet)
+                if ulest {
+                    Tekst(melding)
+                } else {
+                    Tekstområde(tekst, hint: "Skriv her") { ny in
+                        tekst = ny
+                        await lagre()
+                    }
+                    Tekst(melding).stil(.dempet)
+                }
+            }
+        }
+        .vedStart {
+            await lesListe()
+            await åpne(vises)
+        }
+    }
+}

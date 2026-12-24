@@ -3095,3 +3095,107 @@ fn the_list_of_origins_keeps_what_it_had() {
         assert!(list.contains(name), "{list:?}");
     }
 }
+
+const EDITOR: &[u8] = include_bytes!("../../../apps/editor/editor.zel");
+
+/// The editor on a machine with notes and one other text file.
+fn editor() -> Bench {
+    let machine = Machine::default();
+    {
+        let mut m = machine.clone();
+        m.make_folder("/home").unwrap();
+        m.write("/home/notater.txt", "blåbær".as_bytes()).unwrap();
+        m.write("/home/aa.txt", b"x").unwrap();
+        m.write("/home/bilde.png", b"x").unwrap();
+    }
+    let mut app = App::load(EDITOR, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(640, 420, 1);
+    app.start();
+    let mut b = Bench {
+        app,
+        machine,
+        h: 440,
+        k: 1,
+    };
+    settle(&mut b);
+    assert_eq!(b.app.stopped(), None);
+    b
+}
+
+fn held(b: &Bench, path: &str) -> String {
+    let disk = b.machine.0.borrow();
+    let bytes = disk.files.get(path).cloned().unwrap_or_default();
+    String::from_utf8(bytes).expect("text")
+}
+
+/// Types at the end of the text.
+fn add(b: &mut Bench, text: &str) {
+    let at = b.centre(b.first(Kind::TextArea));
+    b.click_at(at);
+    b.ctrl('a');
+    b.key(Key::Right);
+    for c in text.chars() {
+        b.key(Key::Char(c));
+        settle(b);
+    }
+}
+
+#[test]
+fn the_editor_opens_the_notes_and_writes_what_is_typed_to_the_file() {
+    let mut b = editor();
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær");
+    // Only the text files are offered.
+    assert_eq!(buttons(&b), ["aa.txt", "notater.txt", "Ny fil"]);
+    add(&mut b, " og æøå");
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær og æøå");
+    assert!(b.texts().iter().any(|t| t == "Lagret"), "{:?}", b.texts());
+    b.click("aa.txt");
+    settle(&mut b);
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "x");
+    add(&mut b, "y");
+    assert_eq!(held(&b, "/home/aa.txt"), "xy");
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær og æøå");
+}
+
+#[test]
+fn a_new_file_is_made_with_the_ending_and_never_over_another() {
+    let mut b = editor();
+    let field = b.centre(b.last_field());
+    b.click_at(field);
+    b.write("  liste ");
+    b.click("Ny fil");
+    settle(&mut b);
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "");
+    add(&mut b, "melk");
+    assert_eq!(held(&b, "/home/liste.txt"), "melk");
+    let field = b.centre(b.last_field());
+    b.click_at(field);
+    b.write("aa");
+    b.click("Ny fil");
+    settle(&mut b);
+    assert!(b.texts().iter().any(|t| t == "Navnet er tatt"), "{:?}", b.texts());
+    assert_eq!(held(&b, "/home/aa.txt"), "x");
+}
+
+#[test]
+fn a_file_changed_elsewhere_is_left_alone_and_a_full_disk_is_said() {
+    let mut b = editor();
+    b.machine
+        .clone()
+        .write("/home/notater.txt", b"av en annen")
+        .unwrap();
+    add(&mut b, "!");
+    assert_eq!(held(&b, "/home/notater.txt"), "av en annen");
+    let said = b.texts().join(" | ");
+    assert!(said.contains("endret et annet sted"), "{said}");
+    // Chosen again, it is read anew and can be written.
+    b.click("notater.txt");
+    settle(&mut b);
+    add(&mut b, "?");
+    assert_eq!(held(&b, "/home/notater.txt"), "av en annen?");
+    b.machine.0.borrow_mut().full = true;
+    add(&mut b, "#");
+    let said = b.texts().join(" | ");
+    assert!(said.contains("Disken kan være full"), "{said}");
+    assert_eq!(held(&b, "/home/notater.txt"), "av en annen?");
+}
