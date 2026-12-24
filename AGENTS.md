@@ -34,6 +34,11 @@ han skriver «NÅ», får han en full rapport over alt som er gjort. Før den fo
 Må noe avgjøres, spør du Varde-økta (hovedchatten), og dere blir enige. Før avgjørelsen i
 `docs/decisions.md` og i rapporten.
 
+**Gjentatt natt til 24. desember (Olivers ord):** «da legger jeg meg men ikke stopp og jobb».
+Regelen over gjelder: ingen runde avsluttes så lenge det finnes arbeid som kan gjøres uten
+Oliver. Prøver som trenger maskinen hans, føres i `docs/NEEDS-OLIVER.md`, og arbeidet går
+videre med noe annet. Varde-økta har fått samme beskjed.
+
 ## 2. Bevis, ikke påstander
 
 - «Ferdig» betyr at en automatisk test beviser det i QEMU på både x86-64 og ARM64. Ekte testutdata limes inn i rapporten.
