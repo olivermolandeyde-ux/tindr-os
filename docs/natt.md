@@ -124,3 +124,7 @@ Uløst: markøren i Editor kom én gang ikke tilbake etter at vinduet var flytte
 - Bilder er et galleri: mørkt rutenett med småbilder, album øverst og stort bilde når du klikker.
 - Seks av åtte apper er nå Varde. System og Nett gjenstår, og skrivebordet selv.
 - Ny streng karakter for terminalen og galleriet er bestilt, men ikke kommet ennå.
+- System-appen (oppgavebehandleren) er nå i Varde: prosessor, minne, oppetid og alle prosesser.
+  Sju av åtte apper er Varde; bare Nett gjenstår, og skrivebordet selv.
+- Hele QEMU-settet etter kjerneendringen: 246 av 246 grønne.
+- Kjent svakhet: ingen fil kan være større enn 256 kB ennå.
