@@ -182,6 +182,11 @@ impl Stylesheet {
         style.width = None;
         style.height = None;
         style.list_bullet = defaults.list_bullet;
+        style.pre = parent.pre || element.tag == "pre";
+        // A link is underlined, also one that is a box around other things.
+        if element.tag == "a" && element.attr("href").is_some() {
+            style.underline = true;
+        }
         // Matching rules sorted by specificity, then source order.
         type MatchedDecls<'a> = Vec<(u32, usize, &'a Vec<(String, String)>)>;
         let mut matched: MatchedDecls<'_> = Vec::new();
@@ -419,6 +424,8 @@ pub struct Style {
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub list_bullet: bool,
+    /// Inside `<pre>`: spaces and line breaks stand as they are written.
+    pub pre: bool,
 }
 
 impl Default for Style {
@@ -443,6 +450,7 @@ impl Default for Style {
             width: None,
             height: None,
             list_bullet: false,
+            pre: false,
         }
     }
 }

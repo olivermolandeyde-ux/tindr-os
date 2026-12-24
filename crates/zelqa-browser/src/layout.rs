@@ -15,9 +15,9 @@ use crate::html::{Document, Element, Node};
 /// Maximum number of paint items in one page.
 pub const MAX_ITEMS: usize = 40_000;
 /// Maximum number of links and controls in one page.
-pub const MAX_INTERACTIVE: usize = 1024;
+pub const MAX_INTERACTIVE: usize = 8192;
 /// Maximum nesting depth of the layout walk.
-pub const MAX_LAYOUT_DEPTH: usize = 64;
+pub const MAX_LAYOUT_DEPTH: usize = 208;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PxRect {
@@ -349,9 +349,7 @@ pub fn layout_document(
     let root_style = Style::defaults_for("html", &Style::default());
     let body = doc.body().unwrap_or(&doc.root);
     let style = sheet.resolve(body, &[], &root_style, width);
-    let height = ctx
-        .layout_block(body, body, &[], &style, 0, 0, width, 0)
-        .max(1);
+    let height = ctx.layout_block(body, &[], &style, 0, 0, width, 0).max(1);
     if ctx.paints.len() > MAX_ITEMS {
         ctx.paints.truncate(MAX_ITEMS);
     }
@@ -389,13 +387,55 @@ impl Ctx<'_> {
         }
     }
 
-    /// Lays out a block element and appends its paints. `ancestors` includes
-    /// the element itself as the last entry for its children's selectors.
+    /// Lays out a block element. One that is a link, or stands directly inside one, can
+    /// be followed wherever it is clicked.
     #[allow(clippy::too_many_arguments)]
     fn layout_block(
         &mut self,
         el: &Element,
-        _ancestors_top: &Element,
+        ancestors: &[&Element],
+        style: &Style,
+        x: i32,
+        y: i32,
+        max_w: i32,
+        depth: usize,
+    ) -> i32 {
+        let before = self.interactive.len();
+        let used = self.layout_box(el, ancestors, style, x, y, max_w, depth);
+        let link = if el.tag == "a" {
+            Some(el)
+        } else {
+            ancestors.last().copied().filter(|a| a.tag == "a")
+        };
+        if let Some(href) = link.and_then(|a| a.attr("href"))
+            && used > 0
+        {
+            // One link for the whole box, not one more for every run of words in it.
+            let mut at = before;
+            while at < self.interactive.len() {
+                if matches!(&self.interactive[at].action, Action::Link { href: h } if h == href) {
+                    self.interactive.remove(at);
+                } else {
+                    at += 1;
+                }
+            }
+            let wide = (max_w - style.margin_left - style.margin_right).max(20);
+            let rect = PxRect::new(
+                x + style.margin_left,
+                y + style.margin_top,
+                style.width.map_or(wide, |w| w.clamp(20, wide)),
+                (used - style.margin_top - style.margin_bottom).max(1),
+            );
+            let href = href.to_string();
+            self.push_interactive(rect, Action::Link { href });
+        }
+        used
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn layout_box(
+        &mut self,
+        el: &Element,
         ancestors: &[&Element],
         style: &Style,
         x: i32,
@@ -564,16 +604,7 @@ impl Ctx<'_> {
                     if style.display == Display::None {
                         continue;
                     }
-                    cy += self.layout_block(
-                        child_el,
-                        child_el,
-                        chain,
-                        &style,
-                        x,
-                        cy,
-                        width,
-                        depth + 1,
-                    );
+                    cy += self.layout_block(child_el, chain, &style, x, cy, width, depth + 1);
                 }
             } else if let Node::Element(child_el) = child {
                 let style = self.sheet.resolve(child_el, chain, parent_style, width);
@@ -654,22 +685,41 @@ impl Ctx<'_> {
                 } else {
                     style.color.unwrap_or(self.palette.text)
                 };
-                self.add_words(
-                    text,
-                    style.font_px,
-                    style.bold,
-                    TextFace::new(style.family, style.italic),
-                    color,
-                    style.underline || href.is_some(),
-                    href,
-                    x,
-                    width,
-                    cy,
-                    line,
-                    line_used,
-                    line_h,
-                    style.align,
-                );
+                // Preformatted: each line is one unbreakable word, its spaces kept.
+                let lines: Vec<String> = if style.pre {
+                    let held = |l: &str| {
+                        let l = l.trim_end_matches('\r').replace('\t', "    ");
+                        l.replace(' ', "\u{a0}")
+                    };
+                    text.split('\n').map(held).collect()
+                } else {
+                    Vec::from([text.clone()])
+                };
+                for (n, words) in lines.iter().enumerate() {
+                    if n > 0 {
+                        if line.is_empty() {
+                            *cy += line_height(style.font_px);
+                        } else {
+                            self.flush_line(line, cy, style, x, width, line_h, line_used);
+                        }
+                    }
+                    self.add_words(
+                        words,
+                        style.font_px,
+                        style.bold,
+                        TextFace::new(style.family, style.italic),
+                        color,
+                        style.underline || href.is_some(),
+                        href.clone(),
+                        x,
+                        width,
+                        cy,
+                        line,
+                        line_used,
+                        line_h,
+                        style.align,
+                    );
+                }
             }
             Node::Element(el) => {
                 let child_style = self.sheet.resolve(el, chain, style, width);
@@ -681,8 +731,7 @@ impl Ctx<'_> {
                 }
                 if child_style.display == Display::Block {
                     self.flush_line(line, cy, style, x, width, line_h, line_used);
-                    let used =
-                        self.layout_block(el, el, chain, &child_style, x, *cy, width, depth + 1);
+                    let used = self.layout_block(el, chain, &child_style, x, *cy, width, depth + 1);
                     *cy += used;
                     return;
                 }
@@ -939,10 +988,13 @@ impl Ctx<'_> {
             if w > max_w {
                 // Break a very long word into chunks that fit.
                 let mut chunk = String::new();
+                // Each letter's width is added up: measuring the growing piece again
+                // for every letter would take forever for a very long word.
+                let mut filled = 0;
+                let mut one = [0u8; 4];
                 for ch in word.chars() {
-                    let mut next = chunk.clone();
-                    next.push(ch);
-                    if text_width(&next, px, bold, face) > max_w && !chunk.is_empty() {
+                    let wide = text_width(ch.encode_utf8(&mut one), px, bold, face);
+                    if filled + wide > max_w && !chunk.is_empty() {
                         let cw = text_width(&chunk, px, bold, face);
                         if *line_used + cw > max_w && *line_used > 0 {
                             let align_style = Style {
@@ -964,8 +1016,10 @@ impl Ctx<'_> {
                         });
                         *line_used += cw;
                         *line_h = (*line_h).max(lh);
+                        filled = 0;
                     }
                     chunk.push(ch);
+                    filled += wide;
                 }
                 if !chunk.is_empty() {
                     let cw = text_width(&chunk, px, bold, face);
@@ -976,11 +1030,6 @@ impl Ctx<'_> {
                         };
                         self.flush_line(line, cy, &align_style, x, max_w, line_h, line_used);
                     }
-                    let align_style = Style {
-                        align,
-                        ..Style::default()
-                    };
-                    let _ = align_style;
                     line.push(Frag {
                         text: chunk,
                         px,

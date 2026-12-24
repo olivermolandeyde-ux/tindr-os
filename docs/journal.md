@@ -2613,3 +2613,11 @@ tabeller, forhåndsformatert tekst, flere tegnkoder, skjult innhold, bildelenker
 `#`-lenker, beskjed om lenker som ikke kan åpnes, kryptert eller ikke, og beskjed når en side
 er kuttet eller bare er skript. Ikke gjort: hurtigtaster (Ctrl+L, Alt+venstre), stoppknapp,
 rullestilling ved «Tilbake», skille mellom slags hentefeil. Ny karakter gjenstår.
+
+## 2026-12-24 – Nettleser vurdert igjen: design 4, funksjon 3, kode 4 (ikke godkjent)
+
+Rettet: lenker rundt bokser og i `<pre>` (nå en del av motoren), nøsting opp til 100 nivåer
+(prøvd med 110 i QEMU), tittel ved «Oppdater», skjemafelter tegnes ikke og det sies fra,
+`#`-navn etter henting, flere tegnkoder, mørke sider, svært lange ord, og beskjed når en side
+har flere lenker enn 8192. Kjent: bildetegning av svært store sider kan ta over 16,6 ms.
+Ny karakter gjenstår.

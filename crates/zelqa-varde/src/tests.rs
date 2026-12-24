@@ -4825,6 +4825,84 @@ fn a_page_that_is_only_script_says_why_it_is_empty() {
     b.shows("Kryptert forbindelse med kontrollert sertifikat");
 }
 
+/// The addresses the links of the shown page lead to.
+fn hrefs(b: &Bench) -> Vec<String> {
+    let i = b.first(Kind::Web);
+    let page = b.nodes()[i].page.as_ref().expect("a page");
+    let width = crate::paint::page_width(b.app.layout.rects[i], 1);
+    page.links(width).into_iter().map(|l| l.1).collect()
+}
+
+#[test]
+fn links_around_boxes_in_preformatted_text_and_deep_down_are_links() {
+    let deep = format!(
+        "{}<a href=/dyp>dyp</a><span hidden>H1</span><p style=display:none>H2</p>",
+        "<div>".repeat(60)
+    );
+    let mut b = shown(&format!(
+        "<style>nav a {{ display: block }}</style><nav><a href=/meny>Meny</a></nav>\
+         <a href=/kort><div><div>Kort</div></div></a><a href=/sak><h3>Sak</h3></a>\
+         <pre>\n<a href=a.txt>a.txt</a>  5  kB\nneste</pre>{deep}"
+    ));
+    assert_eq!(hrefs(&b), ["/meny", "/kort", "/sak", "a.txt", "/dyp"]);
+    let all = page_text(&b);
+    assert!(
+        all.contains("dyp") && !all.contains("H1") && !all.contains("H2"),
+        "{all}"
+    );
+    follow(&mut b, "/kort");
+    assert_eq!(
+        b.machine.0.borrow().fetches.last().map(String::as_str),
+        Some("https://fjell.no/kort")
+    );
+}
+
+#[test]
+fn fields_that_cannot_be_used_are_not_drawn_and_that_is_said() {
+    let b = shown(
+        "<input type=hidden name=a value=b><input type=password><select><option>Valg</select>\
+         <button>Trykk</button><p>5 &hearts; &szlig;</p>",
+    );
+    let all = page_text(&b);
+    assert!(
+        all.contains("Skjemaene på siden kan ikke brukes ennå."),
+        "{all}"
+    );
+    assert!(all.contains("Trykk") && all.contains("5 ♥ ß") && !all.contains("Valg"));
+    let only_hidden = shown("<input type=hidden><p>tekst</p>");
+    assert_eq!(page_text(&only_hidden), "tekst");
+}
+
+#[test]
+fn loading_the_same_page_again_keeps_its_title_and_a_name_is_gone_to() {
+    let mut b = shown("<title>Tittelen</title><p>tekst</p>");
+    b.shows("Tittelen");
+    press(&mut b, "Oppdater");
+    b.shows("Tittelen");
+    let filler = "<p>rad</p>".repeat(80);
+    let long = format!("{filler}<h2 id=ned>Her nede</h2>{filler}");
+    let address = "https://fjell.no/lang".to_string();
+    b.machine.0.borrow_mut().pages.insert(address, (200, long));
+    visit(&mut b, "https://fjell.no/lang");
+    let top = b.picture(dark());
+    let address = "https://fjell.no/lang#ned".to_string();
+    let page = b.machine.0.borrow().pages["https://fjell.no/lang"].clone();
+    b.machine.0.borrow_mut().pages.insert(address, page);
+    visit(&mut b, "https://fjell.no/lang#ned");
+    assert!(b.picture(dark()) != top, "the page opened at the name");
+}
+
+#[test]
+fn a_dark_page_is_dark_to_its_edges_and_a_very_long_word_is_quick() {
+    let mut b = shown("<style>body { background: #111111; color: #eeeeee }</style><p>mørk</p>");
+    let r = b.app.layout.rects[b.first(Kind::Web)];
+    let px = b.picture(dark());
+    let corner = px[((r.y + 2) * W + r.x + 2) as usize] & 0x00ff_ffff;
+    assert_eq!(corner, 0x0011_1111);
+    let b = shown(&format!("<p>{}SLUTT</p>", "x".repeat(200_000)));
+    assert!(page_text(&b).contains('x'));
+}
+
 #[test]
 fn the_shipped_browser_is_built_from_its_source() {
     let source = include_bytes!("../../../apps/nett/nett.varde");

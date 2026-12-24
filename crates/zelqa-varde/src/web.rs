@@ -7,12 +7,13 @@ use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
-use zelqa_browser::css::Stylesheet;
+use zelqa_browser::css::{Style, Stylesheet};
 use zelqa_browser::html::{Document, Element, MAX_PAGE_NODES, Node, parse_page};
 use zelqa_browser::layout::{
-    Action, FormState, Layout, MAX_ITEMS, Paint, PxRect, layout_document, text_width,
+    Action, FormState, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, layout_document,
+    text_width,
 };
-use zelqa_design::{Appearance, Palette};
+use zelqa_design::{Appearance, Color, Palette};
 use zelqa_gfx::TextFace;
 
 /// The most style text of a page that is read.
@@ -33,6 +34,8 @@ pub struct Page {
     doc: Document,
     sheet: Stylesheet,
     laid: RefCell<Option<(i32, Rc<Layout>)>>,
+    /// What the page wants behind its words, if it says.
+    pub(crate) behind: Option<Color>,
 }
 
 /// Pages are white paper, also when the system is dark: that is what they are made for.
@@ -51,27 +54,37 @@ impl Page {
         let title = doc.root.find_tag("title").map(|t| words(&t.text()));
         let mut style = String::from(OWN_STYLE);
         take_styles(&doc.root, &mut style);
-        let mut count = 0;
-        arrange(&mut doc.root, false, &mut count);
+        let mut forms = false;
+        arrange(&mut doc.root, false, &mut forms);
+        let count = nodes_of(&doc.root);
         give_a_body(&mut doc.root);
         if let Some(body) = doc.root.find_tag_mut("body") {
             if count >= MAX_PAGE_NODES - 1 {
                 body.children.push(paragraph(CUT));
+            } else if forms {
+                body.children
+                    .push(paragraph("Skjemaene på siden kan ikke brukes ennå."));
             } else if scripted && words(&body.text_shown()).is_empty() {
                 body.children.push(paragraph(
                     "Denne siden viser ingenting uten skript, og ZELQA kjører ikke skript.",
                 ));
             }
         }
+        // A sheet too big to be read leaves the page plain, but still with a margin.
+        let sheet = Stylesheet::parse(&style)
+            .or_else(|_| Stylesheet::parse(OWN_STYLE))
+            .unwrap_or_default();
+        let behind = doc.body().and_then(|body| {
+            let root = Style::defaults_for("html", &Style::default());
+            sheet.resolve(body, &[], &root, 800).background
+        });
         Self {
+            behind,
             content: content.to_string(),
             address: address.to_string(),
             base,
             title: title.unwrap_or_default(),
-            // A sheet too big to be read leaves the page plain, but still with a margin.
-            sheet: Stylesheet::parse(&style)
-                .or_else(|_| Stylesheet::parse(OWN_STYLE))
-                .unwrap_or_default(),
+            sheet,
             doc,
             laid: RefCell::new(None),
         }
@@ -79,6 +92,11 @@ impl Page {
 
     pub(crate) fn is(&self, content: &str, address: &str) -> bool {
         self.content == content && self.address == address
+    }
+
+    /// The `#name` the page's address ends in.
+    pub(crate) fn name(&self) -> Option<&str> {
+        self.address.find('#').map(|at| &self.address[at..])
     }
 
     /// The page laid out `width` CSS pixels wide.
@@ -90,20 +108,26 @@ impl Page {
         }
         let form = FormState::new();
         let mut layout = layout_document(&self.doc, &self.sheet, paper(), width, &form);
-        if layout.paints.len() >= MAX_ITEMS {
+        let cut = if layout.paints.len() >= MAX_ITEMS {
             // Said at the end of what is there, in the place of the last words.
             layout.paints.pop();
+            Some(CUT)
+        } else {
+            let full = layout.interactive.len() >= MAX_INTERACTIVE;
+            full.then_some("Siden har flere lenker enn ZELQA kan følge.")
+        };
+        if let Some(said) = cut {
             let px = 14;
             layout.paints.push(Paint::Text {
                 x: 12,
                 baseline: layout.height + 20,
-                text: CUT.to_string(),
+                text: said.to_string(),
                 px,
                 bold: true,
                 face: TextFace::default(),
                 color: paper().text,
                 underline: false,
-                width: text_width(CUT, px, true, TextFace::default()),
+                width: text_width(said, px, true, TextFace::default()),
             });
             layout.height += 32;
         }
@@ -200,28 +224,22 @@ fn paragraph(text: &str) -> Node {
     element("p", alloc::vec![Node::Text(text.to_string())])
 }
 
-/// Makes the page readable by an engine that knows no tables and no pictures from the
-/// net: cells are divided, lines of preformatted text are kept, and a picture stands as
-/// what its page calls it. `linked` is whether this is inside a link.
-fn arrange(el: &mut Element, linked: bool, count: &mut usize) {
-    if el.tag == "pre" {
-        let text = el.text().replace('\t', "    ").replace(' ', "\u{a0}");
-        let text = text.strip_prefix('\n').unwrap_or(&text);
-        let line = |l: &str| {
-            let l = l.trim_end_matches('\r');
-            let l = if l.is_empty() { "\u{a0}" } else { l };
-            element("div", alloc::vec![Node::Text(l.to_string())])
-        };
-        el.children = text.trim_end_matches('\n').split('\n').map(line).collect();
-        *count += el.children.len();
-        return;
+/// Makes the page readable by an engine that knows no tables, no forms and no pictures
+/// from the net: cells are divided, a picture stands as what its page calls it, and
+/// fields that could not be used are left out. `linked` is whether this is inside a link.
+fn arrange(el: &mut Element, linked: bool, forms: &mut bool) {
+    // The line break right after `<pre>` is not part of the text.
+    if el.tag == "pre"
+        && let Some(Node::Text(first)) = el.children.first_mut()
+        && let Some(rest) = first.strip_prefix('\n').map(str::to_string)
+    {
+        *first = rest;
     }
     let linked = linked || el.tag == "a";
     let row = el.tag == "tr";
     let mut cells = 0;
     let mut children = Vec::with_capacity(el.children.len());
     for mut child in core::mem::take(&mut el.children) {
-        *count += 1;
         if let Node::Element(inner) = &mut child {
             if row && matches!(inner.tag.as_str(), "td" | "th") {
                 if cells > 0 {
@@ -229,22 +247,40 @@ fn arrange(el: &mut Element, linked: bool, count: &mut usize) {
                 }
                 cells += 1;
             }
-            if inner.tag == "img" {
-                let mut name = words(inner.attr("alt").unwrap_or(""));
-                // A picture that is a link must leave something to click.
-                if name.is_empty() && linked {
-                    name = words(inner.attr("title").unwrap_or("bilde"));
+            match inner.tag.as_str() {
+                "input" | "select" | "textarea" => {
+                    let kind = inner.attr("type").unwrap_or("");
+                    *forms |= !kind.eq_ignore_ascii_case("hidden");
+                    continue;
                 }
-                if !name.is_empty() {
-                    children.push(Node::Text(format!(" [{name}] ")));
+                // What a button does takes a script or a form: only its words are left.
+                "button" => inner.tag = "span".to_string(),
+                "img" => {
+                    let mut name = words(inner.attr("alt").unwrap_or(""));
+                    // A picture that is a link must leave something to click.
+                    if name.is_empty() && linked {
+                        name = words(inner.attr("title").unwrap_or("bilde"));
+                    }
+                    if !name.is_empty() {
+                        children.push(Node::Text(format!(" [{name}] ")));
+                    }
+                    continue;
                 }
-                continue;
+                _ => {}
             }
-            arrange(inner, linked, count);
+            arrange(inner, linked, forms);
         }
         children.push(child);
     }
     el.children = children;
+}
+
+fn nodes_of(el: &Element) -> usize {
+    let below = el.children.iter().map(|child| match child {
+        Node::Element(inner) => nodes_of(inner),
+        Node::Text(_) => 1,
+    });
+    1 + below.sum::<usize>()
 }
 
 /// A fragment without a `<body>` gets one, so that it has a margin like every page.

@@ -38,14 +38,18 @@ app Nettleser {
         do {
             let svar = try await nett.hent(hvor)
             var tekst = try await svar.tekst()
-            let fra = svar.adresse()
+            var fra = svar.adresse()
+            // The place in the page that was asked for goes with the address.
+            let ledd = hvor.splitt("#")
+            if ledd.antall > 1 && !fra.inneholder("#") { fra = "\(fra)#\(ledd[1])" }
             let slag = svar.hode("content-type").små()
             if !slag.erTom && !slag.inneholder("html") { tekst = somSide(tekst) }
+            let forrige = her
             her = fra
             // What has been typed while the page was on its way stays.
             if adresse == skrevet { adresse = fra }
-            // The new page tells its own title.
-            tittel = ""
+            // A new page tells its own title; the same page again keeps it.
+            if tekst != innhold || fra != forrige { tittel = "" }
             innhold = tekst
             if svar.status >= 400 {
                 melding = "Tjeneren svarte \(svar.status)."

@@ -351,6 +351,7 @@ impl App {
             }
             self.arrange();
             for (id, title) in new {
+                self.go_to_named_place(id);
                 if !title.is_empty() {
                     self.tell_text(id, event::TITLE, &title);
                 }
@@ -1292,6 +1293,16 @@ impl App {
         let page = self.host.tree.nodes[i].page.clone()?;
         let width = paint::page_width(self.layout.rects[i], self.size.2);
         Some((page, width))
+    }
+
+    /// A new page whose address ends in `#name` is read from that place.
+    fn go_to_named_place(&mut self, id: i32) {
+        let Some((page, width)) = self.host.tree.find(id).and_then(|i| self.page_at(i)) else {
+            return;
+        };
+        if let Some(y) = page.name().and_then(|name| page.place(name, width)) {
+            self.scroll_to(id, y * self.size.2);
+        }
     }
 
     /// The link of a web page under a point of the window.

@@ -143,7 +143,8 @@ impl Scene<'_> {
             .map_or(r, |i| cross(r, self.layout.clips[i]));
         let shown = PxRect::new(clip.x, clip.y, clip.w, clip.h);
         let at = ((r.x, r.y - gone), k);
-        paint_at(c, &laid, light, light.surface, at, shown, |_| None);
+        let behind = page.behind.unwrap_or(light.surface);
+        paint_at(c, &laid, light, behind, at, shown, |_| None);
         if self.focus == Some(n.id)
             && self.by_keys
             && let Some((id, on)) = self.link

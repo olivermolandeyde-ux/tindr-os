@@ -22,7 +22,7 @@ pub const MAX_NAME: usize = 32;
 pub const MAX_TEXT: usize = 16_384;
 /// How deep [`parse_page`] nests. The layout takes two steps for each level, so this is
 /// less than half of what it follows, and nothing is lost.
-const MAX_PAGE_DEPTH: usize = 30;
+const MAX_PAGE_DEPTH: usize = 100;
 /// The most nodes [`parse_page`] keeps of a page.
 pub const MAX_PAGE_NODES: usize = 20_000;
 
@@ -682,6 +682,36 @@ pub fn decode_entities(text: &str) -> Result<String, HtmlError> {
             "egrave" => Some("è"),
             "agrave" => Some("à"),
             "ccedil" => Some("ç"),
+            "aacute" => Some("á"),
+            "iacute" => Some("í"),
+            "oacute" => Some("ó"),
+            "uacute" => Some("ú"),
+            "Eacute" => Some("É"),
+            "acirc" => Some("â"),
+            "ecirc" => Some("ê"),
+            "icirc" => Some("î"),
+            "ocirc" => Some("ô"),
+            "ucirc" => Some("û"),
+            "ntilde" => Some("ñ"),
+            "szlig" => Some("ß"),
+            "thinsp" | "ensp" | "emsp" => Some(" "),
+            "hearts" => Some("♥"),
+            "lsaquo" => Some("‹"),
+            "rsaquo" => Some("›"),
+            "uarr" => Some("↑"),
+            "darr" => Some("↓"),
+            "sbquo" => Some("‚"),
+            "bdquo" => Some("„"),
+            "prime" => Some("′"),
+            "cent" => Some("¢"),
+            "yen" => Some("¥"),
+            "frac14" => Some("¼"),
+            "frac34" => Some("¾"),
+            "sup2" => Some("²"),
+            "sup3" => Some("³"),
+            "micro" => Some("µ"),
+            "iquest" => Some("¿"),
+            "ordm" => Some("º"),
             "aring" => Some("å"),
             "Aring" => Some("Å"),
             "oslash" => Some("ø"),
