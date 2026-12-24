@@ -60,13 +60,28 @@ impl WebAnswer {
         found.map_or("", |h| h.1.as_str())
     }
 
-    /// The body as text: UTF-8, or the older Western letters when the answer says so.
-    fn text(&self) -> String {
+    /// The body as text: UTF-8, or the older Western letters when the answer or the page
+    /// says so, or when it is no UTF-8 and nobody said it was.
+    pub(crate) fn text(&self) -> String {
         let kind = self.header("content-type").to_ascii_lowercase();
-        if kind.contains("iso-8859-1") || kind.contains("windows-1252") {
-            return self.body.iter().map(|&b| char::from(b)).collect();
+        let start = &self.body[..self.body.len().min(2048)];
+        let start = String::from_utf8_lossy(start).to_ascii_lowercase();
+        let says =
+            |name: &str| kind.contains(name) || (!kind.contains("charset") && start.contains(name));
+        let old = says("iso-8859-1") || says("windows-1252");
+        match core::str::from_utf8(&self.body) {
+            Ok(text) if !old => String::from(text),
+            Err(_) if old || !says("utf-8") => self
+                .body
+                .iter()
+                .map(|&b| {
+                    let letter = zelqa_browser::html::windows_1252(u32::from(b));
+                    letter.unwrap_or_else(|| char::from(b))
+                })
+                .collect(),
+            Ok(_) => self.body.iter().map(|&b| char::from(b)).collect(),
+            Err(_) => String::from_utf8_lossy(&self.body).into_owned(),
         }
-        String::from_utf8_lossy(&self.body).into_owned()
     }
 }
 

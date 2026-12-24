@@ -348,6 +348,10 @@ pub fn layout_document(
     };
     let root_style = Style::defaults_for("html", &Style::default());
     let body = doc.body().unwrap_or(&doc.root);
+    let root_style = match doc.root.find_tag("html") {
+        Some(html) => sheet.resolve(html, &[], &root_style, width),
+        None => root_style,
+    };
     let style = sheet.resolve(body, &[], &root_style, width);
     let height = ctx.layout_block(body, &[], &style, 0, 0, width, 0).max(1);
     if ctx.paints.len() > MAX_ITEMS {
@@ -371,6 +375,32 @@ impl Ctx<'_> {
         {
             self.anchors.push((name.to_string(), y));
         }
+    }
+
+    /// The dot or number before an item of a list.
+    fn push_marker(&mut self, style: &Style, x: i32, y: i32, color: Color) {
+        if style.number == 0 {
+            self.push_paint(Paint::Bullet {
+                x: x - 10,
+                y: y + line_height(style.font_px) / 2,
+                color,
+            });
+            return;
+        }
+        let text = format!("{}.", style.number);
+        let face = TextFace::new(style.family, style.italic);
+        let width = text_width(&text, style.font_px, style.bold, face);
+        self.push_paint(Paint::Text {
+            x: x - width - 6,
+            baseline: y + line_height(style.font_px) - 4,
+            text,
+            px: style.font_px,
+            bold: style.bold,
+            face,
+            color,
+            underline: false,
+            width,
+        });
     }
 
     fn push_paint(&mut self, paint: Paint) {
@@ -508,11 +538,7 @@ impl Ctx<'_> {
                 });
             }
             if style.list_bullet {
-                self.push_paint(Paint::Bullet {
-                    x: content_x - 10,
-                    y: children_y + line_height(style.font_px) / 2,
-                    color,
-                });
+                self.push_marker(style, content_x, children_y, color);
             }
             return style.margin_top + total_h + style.margin_bottom;
         }
@@ -553,11 +579,8 @@ impl Ctx<'_> {
             });
         }
         if style.list_bullet {
-            self.push_paint(Paint::Bullet {
-                x: content_x - 10,
-                y: children_y + line_height(style.font_px) / 2,
-                color: style.color.unwrap_or(self.palette.text),
-            });
+            let color = style.color.unwrap_or(self.palette.text);
+            self.push_marker(style, content_x, children_y, color);
         }
         for paint in child_paints {
             self.push_paint(paint);
@@ -586,6 +609,7 @@ impl Ctx<'_> {
     ) -> i32 {
         let mut cy = y;
         let mut inline: Vec<&Node> = Vec::new();
+        let mut items = 0u32;
         for child in &el.children {
             let is_block = match child {
                 Node::Text(_) => false,
@@ -600,7 +624,11 @@ impl Ctx<'_> {
                     inline.clear();
                 }
                 if let Node::Element(child_el) = child {
-                    let style = self.sheet.resolve(child_el, chain, parent_style, width);
+                    let mut style = self.sheet.resolve(child_el, chain, parent_style, width);
+                    if el.tag == "ol" && child_el.tag == "li" {
+                        items += 1;
+                        style.number = items;
+                    }
                     if style.display == Display::None {
                         continue;
                     }
@@ -737,8 +765,11 @@ impl Ctx<'_> {
                 }
                 match el.tag.as_str() {
                     "br" => {
-                        self.flush_line(line, cy, style, x, width, line_h, line_used);
-                        *cy += line_height(child_style.font_px) / 2;
+                        if line.is_empty() {
+                            *cy += line_height(child_style.font_px);
+                        } else {
+                            self.flush_line(line, cy, style, x, width, line_h, line_used);
+                        }
                     }
                     "img" => {
                         self.flush_line(line, cy, style, x, width, line_h, line_used);

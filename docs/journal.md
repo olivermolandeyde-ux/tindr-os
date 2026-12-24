@@ -2621,3 +2621,11 @@ Rettet: lenker rundt bokser og i `<pre>` (nå en del av motoren), nøsting opp t
 `#`-navn etter henting, flere tegnkoder, mørke sider, svært lange ord, og beskjed når en side
 har flere lenker enn 8192. Kjent: bildetegning av svært store sider kan ta over 16,6 ms.
 Ny karakter gjenstår.
+
+## 2026-12-24 – Nettleser vurdert tredje gang: design 4, funksjon 3, kode 4 (ikke godkjent)
+
+Rettet: flere elementer på egne linjer og `<hr>`, nummererte lister, `list-style: none` arves,
+tabellceller med avsnitt, `html`-regler (ikke lenger hvit tekst på hvitt), sider uten
+`</head>`, gamle tegnsett, flere tegnkoder, heltallsoverløp ved ekstreme størrelser, `<br>`
+og lange titler. Gyllent bilde `browser-article` endret: den nummererte lista har nå tall.
+Ny karakter gjenstår.

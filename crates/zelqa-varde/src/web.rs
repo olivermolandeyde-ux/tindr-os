@@ -18,6 +18,7 @@ use zelqa_gfx::TextFace;
 
 /// The most style text of a page that is read.
 const MAX_STYLE: usize = 64 * 1024;
+const MAX_TITLE: usize = 70;
 const CUT: &str = "Siden er lengre enn det ZELQA viser.";
 /// What every page starts from, as browsers do it: its words keep off the edges. The
 /// page's own rules come after and win.
@@ -51,7 +52,14 @@ impl Page {
         let base = doc.root.find_tag("base").and_then(|b| b.attr("href"));
         let base = base.and_then(|href| zelqa_fetch::Url::parse(address)?.join(href));
         let base = base.map_or_else(|| address.to_string(), |url| url.text());
-        let title = doc.root.find_tag("title").map(|t| words(&t.text()));
+        let title = doc.root.find_tag("title").map(|t| {
+            let all = words(&t.text());
+            // It has one line or two above the page, not the whole window.
+            match all.char_indices().nth(MAX_TITLE) {
+                Some((end, _)) => format!("{}…", &all[..end]),
+                None => all,
+            }
+        });
         let mut style = String::from(OWN_STYLE);
         take_styles(&doc.root, &mut style);
         let mut forms = false;
@@ -74,10 +82,12 @@ impl Page {
         let sheet = Stylesheet::parse(&style)
             .or_else(|_| Stylesheet::parse(OWN_STYLE))
             .unwrap_or_default();
-        let behind = doc.body().and_then(|body| {
-            let root = Style::defaults_for("html", &Style::default());
-            sheet.resolve(body, &[], &root, 800).background
-        });
+        let mut root = Style::defaults_for("html", &Style::default());
+        if let Some(html) = doc.root.find_tag("html") {
+            root = sheet.resolve(html, &[], &root, 800);
+        }
+        let body = doc.body().map(|body| sheet.resolve(body, &[], &root, 800));
+        let behind = body.and_then(|b| b.background).or(root.background);
         Self {
             behind,
             content: content.to_string(),
@@ -247,6 +257,9 @@ fn arrange(el: &mut Element, linked: bool, forms: &mut bool) {
                 }
                 cells += 1;
             }
+            if matches!(inner.tag.as_str(), "td" | "th") {
+                in_one_line(inner);
+            }
             match inner.tag.as_str() {
                 "input" | "select" | "textarea" => {
                     let kind = inner.attr("type").unwrap_or("");
@@ -275,6 +288,27 @@ fn arrange(el: &mut Element, linked: bool, forms: &mut bool) {
     el.children = children;
 }
 
+/// A table's row is one line here: what stands as boxes in a cell stands in it.
+fn in_one_line(el: &mut Element) {
+    let mut children = Vec::with_capacity(el.children.len());
+    for mut child in core::mem::take(&mut el.children) {
+        if let Node::Element(inner) = &mut child {
+            in_one_line(inner);
+            if matches!(
+                inner.tag.as_str(),
+                "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+            ) {
+                inner.tag = "span".to_string();
+                children.push(child);
+                children.push(Node::Text(" ".to_string()));
+                continue;
+            }
+        }
+        children.push(child);
+    }
+    el.children = children;
+}
+
 fn nodes_of(el: &Element) -> usize {
     let below = el.children.iter().map(|child| match child {
         Node::Element(inner) => nodes_of(inner),
@@ -283,8 +317,13 @@ fn nodes_of(el: &Element) -> usize {
     1 + below.sum::<usize>()
 }
 
-/// A fragment without a `<body>` gets one, so that it has a margin like every page.
+/// Every page has an `<html>` and a `<body>`, said or not, so that rules for them reach
+/// it and it has a margin like every other.
 fn give_a_body(root: &mut Element) {
+    if root.find_tag("html").is_none() {
+        let all = core::mem::take(&mut root.children);
+        root.children.push(element("html", all));
+    }
     if root.find_tag("body").is_some() {
         return;
     }

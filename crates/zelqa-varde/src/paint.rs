@@ -81,7 +81,8 @@ pub(crate) fn bar_of(r: Rect, reach: i32, gone: i32, k: i32) -> Rect {
     let whole = r.h + reach;
     let track = r.h - 8 * k;
     let h = (track * r.h / whole.max(1)).clamp(24 * k, track.max(24 * k));
-    let y = r.y + 4 * k + (track - h) * gone / reach.max(1);
+    let along = i64::from(track - h) * i64::from(gone) / i64::from(reach.max(1));
+    let y = r.y + 4 * k + along as i32;
     Rect::new(r.x + r.w - 9 * k, y, 5 * k, h)
 }
 

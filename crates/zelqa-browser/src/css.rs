@@ -180,8 +180,11 @@ impl Stylesheet {
         style.border_color = None;
         style.background = None;
         style.width = None;
-        style.height = None;
-        style.list_bullet = defaults.list_bullet;
+        style.height = defaults.height;
+        style.background = defaults.background;
+        // Said by a list for all its items.
+        style.list_bullet = defaults.list_bullet && !parent.no_bullets;
+        style.number = 0;
         style.pre = parent.pre || element.tag == "pre";
         // A link is underlined, also one that is a box around other things.
         if element.tag == "a" && element.attr("href").is_some() {
@@ -424,6 +427,10 @@ pub struct Style {
     pub width: Option<i32>,
     pub height: Option<i32>,
     pub list_bullet: bool,
+    /// The page wants no signs before the items of its lists here.
+    pub no_bullets: bool,
+    /// The number of an item of an ordered list; 0 for any other element.
+    pub number: u32,
     /// Inside `<pre>`: spaces and line breaks stand as they are written.
     pub pre: bool,
 }
@@ -450,6 +457,8 @@ impl Default for Style {
             width: None,
             height: None,
             list_bullet: false,
+            no_bullets: false,
+            number: 0,
             pre: false,
         }
     }
@@ -468,6 +477,9 @@ impl Style {
             | "pre" => s.display = Display::Block,
             "script" | "style" | "head" | "meta" | "link" | "title" => s.display = Display::None,
             "table" | "tr" => s.display = Display::Block,
+            "h5" | "h6" | "aside" | "dl" | "dt" | "dd" | "figure" | "figcaption" | "hr"
+            | "details" | "summary" | "address" | "caption" | "center" | "fieldset" | "legend"
+            | "menu" | "thead" | "tbody" | "tfoot" => s.display = Display::Block,
             _ => {}
         }
         match tag {
@@ -488,6 +500,18 @@ impl Style {
                 s.bold = true;
                 s.margin_top = 8;
                 s.margin_bottom = 4;
+            }
+            "h5" | "h6" => s.bold = true,
+            "dd" => {
+                s.margin_left = 22;
+                s.margin_bottom = 4;
+            }
+            // A line across the page.
+            "hr" => {
+                s.margin_top = 8;
+                s.margin_bottom = 8;
+                s.height = Some(1);
+                s.background = Some(Color::rgb(190, 190, 190));
             }
             "h4" => {
                 s.font_px = 17;
@@ -642,7 +666,7 @@ fn apply_property(style: &mut Style, name: &str, value: &str, viewport_px: i32, 
             } else if let Some(em) = value.strip_suffix("em")
                 && let Ok(v) = em.trim().parse::<i32>()
             {
-                style.font_px = ((parent.font_px as i32) * v).clamp(10, 96) as u32;
+                style.font_px = (parent.font_px as i32).saturating_mul(v).clamp(10, 96) as u32;
             }
         }
         "font-weight" => {
@@ -745,8 +769,9 @@ fn apply_property(style: &mut Style, name: &str, value: &str, viewport_px: i32, 
         "height" => {
             style.height = parse_length(value, viewport_px);
         }
-        "list-style" if value == "none" => {
+        "list-style" | "list-style-type" if value.starts_with("none") => {
             style.list_bullet = false;
+            style.no_bullets = true;
         }
         _ => {}
     }

@@ -4904,6 +4904,94 @@ fn a_dark_page_is_dark_to_its_edges_and_a_very_long_word_is_quick() {
 }
 
 #[test]
+fn every_kind_of_box_has_a_line_of_its_own_and_lists_have_numbers() {
+    let b = shown(
+        "<head><title>T</title><h5>fem</h5><dl><dt>HTML<dd>språk</dl><hr><aside>Les</aside>\
+         <ol><li>en<li>to</ol><ul style=list-style:none><li>meny</ul>\
+         <table><caption>Priser</caption><tr><td><p>x</p></td><td><div>y</div></td></tr></table>\
+         <p>a &frasl; b &#150; c</p>",
+    );
+    let i = b.first(Kind::Web);
+    let width = crate::paint::page_width(b.app.layout.rects[i], 1);
+    let laid = b.nodes()[i].page.as_ref().expect("a page").laid(width);
+    let mut lines: Vec<(i32, String)> = Vec::new();
+    for paint in &laid.paints {
+        if let Paint::Text { text, baseline, .. } = paint {
+            match lines.iter_mut().find(|l| l.0.abs_diff(*baseline) < 6) {
+                Some(line) => line.1 = format!("{} {}", line.1, text.trim()),
+                None => lines.push((*baseline, text.trim().to_string())),
+            }
+        }
+    }
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|l| l.1.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "fem",
+            "HTML",
+            "språk",
+            "Les",
+            "1. en",
+            "2. to",
+            "meny",
+            "Priser",
+            "x | y",
+            "a ⁄ b – c"
+        ]
+    );
+    let dots = laid
+        .paints
+        .iter()
+        .filter(|p| matches!(p, Paint::Bullet { .. }));
+    assert_eq!(dots.count(), 0);
+}
+
+#[test]
+fn text_is_never_the_colour_of_its_paper_and_old_letters_are_read() {
+    let mut b = shown("<style>html{background:#000000} body{color:#eeeeee}</style><p>les</p>");
+    let r = b.app.layout.rects[b.first(Kind::Web)];
+    let px = b.picture(dark());
+    assert_eq!(px[((r.y + 2) * W + r.x + 2) as usize] & 0x00ff_ffff, 0);
+    let answer = |kind: &str, body: &[u8]| {
+        let answer = WebAnswer {
+            status: 200,
+            url: String::new(),
+            headers: Vec::from([("content-type".to_string(), kind.to_string())]),
+            body: body.to_vec(),
+        };
+        answer.text()
+    };
+    assert_eq!(answer("text/html", b"bl\xe5 \x96"), "blå –");
+    assert_eq!(answer("text/html", "blå".as_bytes()), "blå");
+    let meta = b"<meta charset=iso-8859-1>\xc3\xa5";
+    assert!(answer("text/html", meta).ends_with("Ã¥"));
+}
+
+#[test]
+fn hostile_sizes_neither_stop_the_app_nor_fill_the_window_with_a_title() {
+    let boxes = "<div>".to_string() + &"x</div><div>".repeat(4000);
+    let title = "lang tittel ".repeat(50);
+    let mut b = shown(&format!(
+        "<title>{title}</title><style>div{{margin:4096px 0}} p{{font-size:999999999em}}</style>\
+         <p>stor</p>{boxes}"
+    ));
+    let r = b.app.layout.rects[b.first(Kind::Web)];
+    b.click_at((r.x + 40, r.y + 40));
+    b.key(Key::End);
+    b.picture(dark());
+    let bar = (r.x + r.w - 6, r.y + r.h / 2);
+    b.pointer(PointerKind::Down, bar);
+    b.pointer(PointerKind::Move, (bar.0, r.y + 4));
+    b.pointer(PointerKind::Up, (bar.0, r.y + 4));
+    b.picture(dark());
+    assert_eq!(b.app.stopped(), None);
+    assert!(b.texts().iter().all(|t| t.chars().count() <= 80));
+}
+
+#[test]
 fn the_shipped_browser_is_built_from_its_source() {
     let source = include_bytes!("../../../apps/nett/nett.varde");
     let lock = include_str!("../../../apps/nett/varde.lock");

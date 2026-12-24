@@ -730,7 +730,8 @@ impl App {
             if y < bar.y || y >= bar.y + bar.h {
                 // Beside it: the bar comes to the pointer.
                 let track = (r.h - bar.h).max(1);
-                start = ((y - r.y - bar.h / 2) * reach / track).clamp(0, reach);
+                let to = i64::from(y - r.y - bar.h / 2) * i64::from(reach) / i64::from(track);
+                start = to.clamp(0, i64::from(reach)) as i32;
                 self.scroll_to(id, start);
             }
             self.grab = Some(Grab::Bar { id, y, gone: start });
@@ -805,7 +806,9 @@ impl App {
                 if let Some((reach, r)) = self.reach(id) {
                     let bar = bar_of(r, reach, gone, self.size.2);
                     let track = (r.h - 8 * self.size.2 - bar.h).max(1);
-                    self.scroll_to(id, gone + (y - from) * reach / track);
+                    let by = i64::from(y - from) * i64::from(reach) / i64::from(track);
+                    let to = (i64::from(gone) + by).clamp(0, i64::from(reach));
+                    self.scroll_to(id, to as i32);
                 }
             }
             Some(Grab::Lift {

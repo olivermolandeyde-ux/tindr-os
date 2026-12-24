@@ -256,6 +256,18 @@ const ENDS_P: &[&str] = &[
     "dd",
 ];
 
+/// What may stand in `<head>`; anything else ends it, whether it was said or not.
+const HEAD: &[&str] = &[
+    "base", "link", "meta", "noscript", "script", "style", "template", "title",
+];
+
+/// The letter a number from 128 to 159 stands for in the old Western set, which is what
+/// pages mean by it.
+pub fn windows_1252(code: u32) -> Option<char> {
+    const HIGH: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
+    HIGH.chars().nth(code.checked_sub(128)? as usize)
+}
+
 /// Ends what a new `tag` ends without saying so: a paragraph before a block, a list item,
 /// row or cell before the next one.
 fn close_implied(stack: &mut Vec<Element>, root: &mut Element, tag: &str) {
@@ -286,6 +298,12 @@ fn close_implied(stack: &mut Vec<Element>, root: &mut Element, tag: &str) {
         {
             from = from.min(at);
         }
+    }
+    if !HEAD.contains(&tag)
+        && tag != "head"
+        && let Some(at) = stack.iter().position(|el| el.tag == "head")
+    {
+        from = from.min(at);
     }
     while stack.len() > from {
         let Some(el) = stack.pop() else {
@@ -588,6 +606,10 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
             if rest.len() > MAX_TEXT && !lenient {
                 return Err(HtmlError::TooLong);
             }
+            // Words straight in an unclosed `<head>` end it too.
+            if stack.last().is_some_and(|el| el.tag == "head") && !rest.trim().is_empty() {
+                close_implied(&mut stack, &mut root, "p");
+            }
             // A very long text is kept as several pieces, divided between words.
             while !rest.is_empty() {
                 let mut piece = cut(rest, MAX_TEXT);
@@ -712,6 +734,15 @@ pub fn decode_entities(text: &str) -> Result<String, HtmlError> {
             "micro" => Some("µ"),
             "iquest" => Some("¿"),
             "ordm" => Some("º"),
+            "frasl" => Some("⁄"),
+            "sup1" => Some("¹"),
+            "igrave" => Some("ì"),
+            "ograve" => Some("ò"),
+            "ugrave" => Some("ù"),
+            "atilde" => Some("ã"),
+            "otilde" => Some("õ"),
+            "iuml" => Some("ï"),
+            "euml" => Some("ë"),
             "aring" => Some("å"),
             "Aring" => Some("Å"),
             "oslash" => Some("ø"),
@@ -738,7 +769,7 @@ pub fn decode_entities(text: &str) -> Result<String, HtmlError> {
             rest = &after[semi + 1..];
         } else if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
             if let Ok(code) = u32::from_str_radix(hex, 16)
-                && let Some(ch) = char::from_u32(code)
+                && let Some(ch) = windows_1252(code).or_else(|| char::from_u32(code))
             {
                 out.push(ch);
                 rest = &after[semi + 1..];
@@ -748,7 +779,7 @@ pub fn decode_entities(text: &str) -> Result<String, HtmlError> {
             }
         } else if let Some(dec) = name.strip_prefix('#') {
             if let Ok(code) = dec.parse::<u32>()
-                && let Some(ch) = char::from_u32(code)
+                && let Some(ch) = windows_1252(code).or_else(|| char::from_u32(code))
             {
                 out.push(ch);
                 rest = &after[semi + 1..];
