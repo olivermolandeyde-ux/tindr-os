@@ -235,6 +235,8 @@ fn desktop_key(out: KeyOut) -> Option<Key> {
         KeyOut::Delete => Key::Delete,
         KeyOut::Home => Key::Home,
         KeyOut::End => Key::End,
+        KeyOut::PageUp => Key::PageUp,
+        KeyOut::PageDown => Key::PageDown,
         KeyOut::Tab => Key::Tab,
         KeyOut::Backtab => Key::Backtab,
         KeyOut::Find => Key::Find,

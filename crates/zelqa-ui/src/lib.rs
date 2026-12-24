@@ -216,6 +216,8 @@ pub enum Key {
     Delete,
     Home,
     End,
+    PageUp,
+    PageDown,
     /// Opens the search field (Ctrl+Space, or the key with the logo).
     Find,
 }

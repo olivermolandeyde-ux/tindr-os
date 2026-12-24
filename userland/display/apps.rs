@@ -78,6 +78,8 @@ fn code_of(k: Key) -> Option<(u32, bool)> {
         Key::Down => key::DOWN,
         Key::Home => key::HOME,
         Key::End => key::END,
+        Key::PageUp => key::PAGE_UP,
+        Key::PageDown => key::PAGE_DOWN,
         _ => return None,
     };
     Some((code, k == Key::Backtab))

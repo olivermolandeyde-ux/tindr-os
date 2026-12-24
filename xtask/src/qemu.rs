@@ -644,6 +644,7 @@ fn drive_dock_app(
             let code = match c {
                 '\n' => "ret".to_string(),
                 ' ' => "spc".to_string(),
+                '^' => "pgup".to_string(),
                 c => c.to_string(),
             };
             send(format!(

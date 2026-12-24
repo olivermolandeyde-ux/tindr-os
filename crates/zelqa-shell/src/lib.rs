@@ -249,22 +249,21 @@ pub fn run_command(
         }
         "printf" => {
             let text = args.get(1).map(String::as_str).unwrap_or("");
-            let mut out = Vec::new();
+            let mut out = String::new();
             let mut chars = text.chars();
             while let Some(c) = chars.next() {
                 if c == '\\' {
                     match chars.next() {
-                        Some('n') => out.push(b'\n'),
-                        Some('t') => out.push(b'\t'),
-                        Some('\\') => out.push(b'\\'),
-                        Some(other) => out.push(other as u8),
-                        None => out.push(b'\\'),
+                        Some('n') => out.push('\n'),
+                        Some('t') => out.push('\t'),
+                        Some(other) => out.push(other),
+                        None => out.push('\\'),
                     }
                 } else {
-                    out.push(c as u8);
+                    out.push(c);
                 }
             }
-            Ok((0, out))
+            Ok((0, out.into_bytes()))
         }
         "mkdir" => {
             if args.len() < 2 {
@@ -359,6 +358,13 @@ pub fn run_command(
                     .and_then(|s| s.parse::<usize>().ok())
                     .ok_or(())?;
                 file_index = 3;
+            } else if let Some(flag) = args.get(1).and_then(|a| a.strip_prefix('-')) {
+                n = flag
+                    .strip_prefix('n')
+                    .unwrap_or(flag)
+                    .parse()
+                    .map_err(|_| ())?;
+                file_index = 2;
             }
             let data = if args.len() > file_index {
                 files.read(&args[file_index])?
@@ -410,9 +416,17 @@ pub fn run_command(
             Ok((if found { 0 } else { 1 }, out))
         }
         "sort" => {
-            let data = input_or_file(files, args, input)?;
+            let backwards = args.get(1).map(String::as_str) == Some("-r");
+            let mut args = args.to_vec();
+            if backwards {
+                args.remove(1);
+            }
+            let data = input_or_file(files, &args, input)?;
             let mut all: Vec<Vec<u8>> = lines(&data).into_iter().map(|l| l.to_vec()).collect();
             all.sort();
+            if backwards {
+                all.reverse();
+            }
             let mut out = Vec::new();
             for line in all {
                 out.extend_from_slice(&line);
@@ -437,9 +451,8 @@ pub fn run_command(
             let data = input_or_file(files, args, input)?;
             let mut out = Vec::new();
             for line in lines(&data) {
-                let mut r = line.to_vec();
-                r.reverse();
-                out.extend_from_slice(&r);
+                let turned: String = to_string(line).chars().rev().collect();
+                out.extend_from_slice(turned.as_bytes());
                 out.push(b'\n');
             }
             Ok((0, out))
@@ -447,26 +460,25 @@ pub fn run_command(
         "tr" => {
             let from = args.get(1).ok_or(())?;
             let to = args.get(2).ok_or(())?;
-            let fb = from.as_bytes();
-            let tb = to.as_bytes();
-            if fb.is_empty() || tb.is_empty() {
+            let from: Vec<char> = from.chars().collect();
+            let to: Vec<char> = to.chars().collect();
+            let (false, Some(&last)) = (from.is_empty(), to.last()) else {
                 return Err(());
-            }
+            };
             let file_index = 3;
             let data = if args.len() > file_index {
                 files.read(&args[file_index])?
             } else {
                 input.to_vec()
             };
-            let mut out = Vec::with_capacity(data.len());
-            for &b in &data {
-                if let Some(pos) = fb.iter().position(|&f| f == b) {
-                    out.push(tb[pos.min(tb.len() - 1)]);
-                } else {
-                    out.push(b);
-                }
-            }
-            Ok((0, out))
+            let out: String = to_string(&data)
+                .chars()
+                .map(|c| match from.iter().position(|&f| f == c) {
+                    Some(at) => to.get(at).copied().unwrap_or(last),
+                    None => c,
+                })
+                .collect();
+            Ok((0, out.into_bytes()))
         }
         "cut" => {
             let mut index = 1;
@@ -485,8 +497,8 @@ pub fn run_command(
             };
             let mut out = Vec::new();
             for line in lines(&data) {
-                let take = count.min(line.len());
-                out.extend_from_slice(&line[..take]);
+                let taken: String = to_string(line).chars().take(count).collect();
+                out.extend_from_slice(taken.as_bytes());
                 out.push(b'\n');
             }
             Ok((0, out))
@@ -503,7 +515,10 @@ pub fn run_command(
             let mut guard = 0;
             while (step > 0 && n <= b) || (step < 0 && n >= b) {
                 out.extend_from_slice(format!("{n}\n").as_bytes());
-                n += step;
+                let Some(next) = n.checked_add(step) else {
+                    break;
+                };
+                n = next;
                 guard += 1;
                 if guard > 100_000 {
                     break;

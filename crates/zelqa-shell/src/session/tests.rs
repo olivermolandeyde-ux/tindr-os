@@ -127,14 +127,40 @@ fn nothing_above_the_root_is_reached() {
 fn what_cannot_be_done_is_said() {
     let (mut disk, mut s) = home();
     assert!(run(&mut s, &mut disk, "finnesikke").starts_with("ukjent kommando"));
-    assert!(run(&mut s, &mut disk, "cat borte").contains("kunne ikke"));
+    assert_eq!(
+        run(&mut s, &mut disk, "cat borte"),
+        "cat: kan ikke lese borte\n"
+    );
+    assert_eq!(
+        run(&mut s, &mut disk, "echo $(pwd)"),
+        "$( støttes ikke ennå\n"
+    );
+    assert_eq!(run(&mut s, &mut disk, "ls 2>&1"), "& støttes ikke ennå\n");
+    assert_eq!(
+        run(&mut s, &mut disk, "ls -l"),
+        "ls: valget -l støttes ikke\n"
+    );
     assert!(run(&mut s, &mut disk, "cd borte").contains("ingen mappe"));
     assert_eq!(run(&mut s, &mut disk, "| cat"), "syntaksfeil\n");
     assert_eq!(run(&mut s, &mut disk, "echo $?"), "2\n");
     assert_eq!(run(&mut s, &mut disk, "  # bare en merknad"), "");
     assert!(run(&mut s, &mut disk, "hjelp").contains("grep"));
     let long = run(&mut s, &mut disk, "seq 1 100000");
-    assert!(long.len() < 70_000 && long.ends_with("utelatt\n"));
+    assert!(long.len() < 70_000 && long.starts_with("… begynnelsen"));
+    assert!(long.ends_with("\n100000\n"));
+    assert_eq!(
+        run(
+            &mut s,
+            &mut disk,
+            "seq 9223372036854775806 9223372036854775807"
+        ),
+        "9223372036854775806\n9223372036854775807\n"
+    );
+    let _ = run(&mut s, &mut disk, "a=xxxxxxxx");
+    for _ in 0..30 {
+        let _ = run(&mut s, &mut disk, "a=\"$a$a\"");
+    }
+    assert!(run(&mut s, &mut disk, "echo $a").len() <= 4097);
 }
 
 #[test]
@@ -160,4 +186,33 @@ fn a_chosen_name_stands_in_the_prompt_and_is_remembered() {
     let mut third = Session::new("/home");
     third.load(&mut disk);
     assert_eq!(third.prompt(), "bruker@zelqa:~$ ");
+}
+
+#[test]
+fn several_commands_stand_on_one_line() {
+    let (mut disk, mut s) = home();
+    assert_eq!(
+        run(&mut s, &mut disk, "echo a; echo 'b; && c'"),
+        "a\nb; && c\n"
+    );
+    assert_eq!(run(&mut s, &mut disk, "mkdir x && cd x"), "");
+    assert_eq!(s.prompt(), "bruker@zelqa:~/x$ ");
+    assert_eq!(run(&mut s, &mut disk, "false && echo nei"), "");
+    assert_eq!(run(&mut s, &mut disk, "false || echo ja"), "ja\n");
+    assert_eq!(run(&mut s, &mut disk, "true || echo nei; echo så"), "så\n");
+}
+
+#[test]
+fn norwegian_letters_are_letters() {
+    let (mut disk, mut s) = home();
+    for (line, said) in [
+        ("printf 'blåbær\\n'", "blåbær\n"),
+        ("echo blåbær | rev", "ræbålb\n"),
+        ("echo blåbær | tr åæ ae", "blaber\n"),
+        ("echo blåbær | cut -c 3", "blå\n"),
+        ("echo b > f; echo a >> f; sort -r f", "b\na\n"),
+        ("head -n1 f; tail -1 f", "b\na\n"),
+    ] {
+        assert_eq!(run(&mut s, &mut disk, line), said, "{line}");
+    }
 }

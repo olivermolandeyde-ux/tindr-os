@@ -2,13 +2,15 @@
 // ZELQA's terminal. The whole window is the screen: one writes after the prompt, at the
 // block, as on any terminal. Lines go to the shell and what it says comes back.
 
-/// The lines kept, and the commands the arrows remember.
-const MINNE = 500
+/// The rows kept, and the commands the arrows remember.
+const MINNE = 1000
 const HUSKET = 50
 /// A letter is 8,4 points wide at this size, in the font where all are as wide.
 const SKRIFT = 14
 const LINJE = 20
 const KANT = 8
+/// A terminal is a dark screen in either appearance: blue letters are not read on white.
+const BUNN = "#14181D"
 const BLÅ = "#6cb6ff"
 
 /// Where column `n` begins.
@@ -60,12 +62,51 @@ fn brekk(tekst: String, bredde: Int) -> [String] {
     return ut
 }
 
+/// `tekst` without its letter number `bort`, counting from 0.
+fn uten(tekst: String, bort: Int) -> String {
+    var ut = ""
+    var i = 0
+    for tegnet in tekst {
+        if i != bort { ut = "\(ut)\(tegnet)" }
+        i += 1
+    }
+    return ut
+}
+
+/// `tekst` with `nytt` put in before its letter number `ved`.
+fn satt(tekst: String, nytt: String, ved: Int) -> String {
+    var ut = ""
+    var i = 0
+    for tegnet in tekst {
+        if i == ved { ut = "\(ut)\(nytt)" }
+        ut = "\(ut)\(tegnet)"
+        i += 1
+    }
+    if ved >= i { ut = "\(ut)\(nytt)" }
+    return ut
+}
+
+/// Letter number `nr` of `tekst`, or nothing past its end.
+fn bokstavNr(tekst: String, nr: Int) -> String {
+    var i = 0
+    for tegnet in tekst {
+        if i == nr { return "\(tegnet)" }
+        i += 1
+    }
+    return ""
+}
+
 app Terminal {
     uses skall: Shell
 
-    /// What has been written, a line each. The last is the one the shell waits after.
-    @tilstand var linjer: [String] = [""]
+    /// What has been written, as rows of the screen: a line too long for the window goes
+    /// on in the next. The last is the one the shell waits after.
+    @tilstand var rader: [String] = [""]
+    /// Whether each row goes on from the one above it.
+    @tilstand var fortsetter: [Bool] = [false]
     @tilstand var skrevet = ""
+    /// The letter of `skrevet` the block stands on; `skrevet.antall` after the last.
+    @tilstand var peker = 0
     @tilstand var før: [String] = []
     /// The command of `før` the arrows stand at; `før.antall` when at none.
     @tilstand var nå = 0
@@ -73,12 +114,8 @@ app Terminal {
     @tilstand var opp = 0
     @tilstand var bredde = 640
     @tilstand var høyde = 400
-
-    fn kolonner() -> Int {
-        var n = (bredde - 2 * KANT) * 5 / 42
-        if n < 8 { n = 8 }
-        return n
-    }
+    /// The letters there is room for across, which the rows are broken at.
+    @tilstand var kolonner = 74
 
     fn radene() -> Int {
         var n = (høyde - 2 * KANT) / LINJE
@@ -86,60 +123,125 @@ app Terminal {
         return n
     }
 
-    /// The rows of the screen: the lines, broken where they are too long, the last one
-    /// with what is being typed and a place for the block after it.
-    fn rader() -> [String] {
-        var ut: [String] = []
-        let siste = linjer.antall - 1
-        // Only as far back as can be seen.
-        var fra = linjer.antall - radene() - opp
-        if fra < 0 { fra = 0 }
-        for i in fra..<linjer.antall {
-            var linje = linjer[i]
-            if i == siste { linje = "\(linje)\(skrevet)" }
-            for rad in brekk(linje, kolonner()) { ut.leggTil(rad) }
-        }
+    /// The last row with what is being typed, broken, and with a row for the block when
+    /// it stands after a full one.
+    fn halen() -> [String] {
+        let siste = rader.siste ?? ""
+        var ut = brekk("\(siste)\(skrevet)", kolonner)
+        if (siste.antall + peker) / kolonner == ut.antall { ut.leggTil("") }
         return ut
     }
 
+    fn lengstOpp(antall: Int) -> Int {
+        var mest = antall - radene()
+        if mest < 0 { mest = 0 }
+        return mest
+    }
+
     fn bilde() -> String {
-        let alle = rader()
-        var til = alle.antall - opp
-        if til < 1 { til = 1 }
+        let hale = halen()
+        let faste = rader.antall - 1
+        let antall = faste + hale.antall
+        var bak = opp
+        if bak > lengstOpp(antall) { bak = lengstOpp(antall) }
+        let til = antall - bak
         var fra = til - radene()
         if fra < 0 { fra = 0 }
-        var ut = "size \(bredde) \(høyde); font mono; fill \(BLÅ);"
+        let sted = (rader.siste ?? "").antall + peker
+        let merket = faste + sted / kolonner
+        var ut = "size \(bredde) \(høyde); font mono; fill \(BUNN); rect 0 0 \(bredde) \(høyde); fill \(BLÅ);"
         var y = KANT + SKRIFT
         for i in fra..<til {
-            ut = "\(ut)\(tegn(alle[i], 0, y))"
-            // The block stands after the last letter.
-            if i == alle.antall - 1 {
-                var x = alle[i].antall
-                if x >= kolonner() { x = kolonner() - 1 }
-                ut = "\(ut)rect \(venstre(x)) \(y - SKRIFT + 1) 8 17;"
+            var rad = ""
+            if i < faste {
+                rad = rader[i]
+            } else {
+                rad = hale[i - faste]
+            }
+            ut = "\(ut)\(tegn(rad, 0, y))"
+            // The block, with the letter under it in the colour of the screen.
+            if i == merket {
+                let x = sted % kolonner
+                ut = "\(ut)rect \(venstre(x)) \(y - SKRIFT + 1) 8 17; fill \(BUNN);"
+                ut = "\(ut)\(tegn(bokstavNr(rad, x), x, y))fill \(BLÅ);"
             }
             y += LINJE
+        }
+        if bak > 0 {
+            let merke = "↑ \(bak)"
+            let x = kolonner - merke.antall
+            ut = "\(ut)fill \(BLÅ); rect \(venstre(x) - 4) \(KANT - 2) \(bredde) 20; fill \(BUNN);"
+            ut = "\(ut)\(tegn(merke, x, KANT + SKRIFT))"
         }
         return ut
     }
 
     fn legg(tekst: String) {
-        let deler = tekst.splitt("\n")
-        var ut = linjer
-        for i in 0..<deler.antall {
-            if i == 0 {
-                let siste = ut.fjernSiste() ?? ""
-                ut.leggTil("\(siste)\(deler[0])")
-            } else {
-                ut.leggTil(deler[i])
+        var ut = rader
+        var videre = fortsetter
+        var første = true
+        for del in tekst.splitt("\n") {
+            var hel = del
+            if første {
+                hel = "\(ut.fjernSiste() ?? "")\(del)"
+            }
+            var ny = !første
+            første = false
+            for rad in brekk(hel, kolonner) {
+                ut.leggTil(rad)
+                if ny {
+                    videre.leggTil(false)
+                } else if videre.antall < ut.antall {
+                    videre.leggTil(true)
+                }
+                ny = false
             }
         }
         if ut.antall > MINNE {
-            var sisteDel: [String] = []
-            for i in ut.antall - MINNE..<ut.antall { sisteDel.leggTil(ut[i]) }
-            ut = sisteDel
+            var sisteRader: [String] = []
+            var sisteMerker: [Bool] = []
+            for i in ut.antall - MINNE..<ut.antall {
+                sisteRader.leggTil(ut[i])
+                sisteMerker.leggTil(videre[i])
+            }
+            ut = sisteRader
+            videre = sisteMerker
         }
-        linjer = ut
+        rader = ut
+        fortsetter = videre
+    }
+
+    /// Breaks everything anew for a window that holds `n` letters across.
+    fn brekkOm(n: Int) {
+        var hele: [String] = []
+        for i in 0..<rader.antall {
+            if fortsetter[i] && !hele.erTom {
+                hele.leggTil("\(hele.fjernSiste() ?? "")\(rader[i])")
+            } else {
+                hele.leggTil(rader[i])
+            }
+        }
+        kolonner = n
+        var ut: [String] = []
+        var videre: [Bool] = []
+        for linje in hele {
+            var går = false
+            for rad in brekk(linje, n) {
+                ut.leggTil(rad)
+                videre.leggTil(går)
+                går = true
+            }
+        }
+        rader = ut
+        fortsetter = videre
+    }
+
+    fn størrelse(b: Int, h: Int) {
+        bredde = b
+        høyde = h
+        var n = (b - 2 * KANT) * 5 / 42
+        if n < 8 { n = 8 }
+        if n != kolonner { brekkOm(n) }
     }
 
     async fn les() {
@@ -154,15 +256,28 @@ app Terminal {
         }
     }
 
+    /// Leaves only the line one writes on.
     fn tøm() {
-        let venter = linjer.siste ?? ""
-        linjer = [venter]
+        var venter = rader.siste ?? ""
+        var i = rader.antall - 1
+        while i > 0 && fortsetter[i] {
+            i -= 1
+            venter = "\(rader[i])\(venter)"
+        }
+        rader = [""]
+        fortsetter = [false]
         opp = 0
+        legg(venter)
+    }
+
+    fn settLinje(tekst: String) {
+        skrevet = tekst
+        peker = tekst.antall
     }
 
     fn kjør() {
         let kommando = skrevet
-        skrevet = ""
+        settLinje("")
         opp = 0
         if kommando == "klar" || kommando == "clear" {
             tøm()
@@ -187,29 +302,60 @@ app Terminal {
         if til > før.antall { til = før.antall }
         nå = til
         if til == før.antall {
-            skrevet = ""
+            settLinje("")
         } else {
-            skrevet = før[til]
+            settLinje(før[til])
         }
         opp = 0
     }
 
     fn bla(steg: Int) {
         var til = opp + steg
-        let mest = linjer.antall - 1
+        let mest = lengstOpp(rader.antall - 1 + halen().antall)
         if til > mest { til = mest }
         if til < 0 { til = 0 }
         opp = til
     }
 
+    fn gåTil(sted: Int) {
+        var til = sted
+        if til > skrevet.antall { til = skrevet.antall }
+        if til < 0 { til = 0 }
+        peker = til
+        opp = 0
+    }
+
+    fn skrivInn(nytt: String) {
+        if skrevet.antall >= 500 { return }
+        skrevet = satt(skrevet, nytt, peker)
+        peker += 1
+        opp = 0
+    }
+
+    /// Takes away the letters before the block, back to the start of the word.
+    fn slettOrd() {
+        while peker > 0 && bokstavNr(skrevet, peker - 1) == " " { slettBak() }
+        while peker > 0 && bokstavNr(skrevet, peker - 1) != " " { slettBak() }
+    }
+
+    fn slettBak() {
+        if peker == 0 { return }
+        skrevet = uten(skrevet, peker - 1)
+        peker -= 1
+        opp = 0
+    }
+
     fn tast(kode: String, bokstav: String, holdt: Int) {
-        // Ctrl is 2: Ctrl+L clears, Ctrl+C gives up the line, Ctrl+U empties it.
+        // Ctrl is 2, with the keys a shell has: clear, give up, empty, start, end, word.
         if holdt / 2 % 2 == 1 {
             if bokstav == "l" { tøm() }
-            if bokstav == "u" { skrevet = "" }
+            if bokstav == "u" { settLinje("") }
+            if bokstav == "a" { gåTil(0) }
+            if bokstav == "e" { gåTil(skrevet.antall) }
+            if bokstav == "w" { slettOrd() }
             if bokstav == "c" {
                 legg("\(skrevet)^C\n")
-                skrevet = ""
+                settLinje("")
                 skall.skriv("\n")
             }
             return
@@ -217,15 +363,18 @@ app Terminal {
         if kode == "10" {
             kjør()
         } else if kode == "8" {
-            var ut = ""
-            var i = 0
-            let antall = skrevet.antall
-            for tegnet in skrevet {
-                if i < antall - 1 { ut = "\(ut)\(tegnet)" }
-                i += 1
-            }
-            skrevet = ut
+            slettBak()
+        } else if kode == "127" {
+            skrevet = uten(skrevet, peker)
             opp = 0
+        } else if kode == "8592" {
+            gåTil(peker - 1)
+        } else if kode == "8594" {
+            gåTil(peker + 1)
+        } else if kode == "8598" {
+            gåTil(0)
+        } else if kode == "8600" {
+            gåTil(skrevet.antall)
         } else if kode == "8593" {
             hent(0 - 1)
         } else if kode == "8595" {
@@ -236,11 +385,9 @@ app Terminal {
             bla(0 - radene() / 2)
         } else if kode == "32" {
             // A space comes without a letter of its own.
-            skrevet = "\(skrevet) "
-            opp = 0
-        } else if !bokstav.erTom && skrevet.antall < 500 {
-            skrevet = "\(skrevet)\(bokstav)"
-            opp = 0
+            skrivInn(" ")
+        } else if !bokstav.erTom {
+            skrivInn(bokstav)
         }
     }
 
@@ -248,10 +395,7 @@ app Terminal {
         Kolonne(avstand: .ingen, justering: .strekk) {
             Lerret(bilde())
                 .vedTastNed { kode, bokstav, holdt in tast(kode, bokstav, holdt) }
-                .vedStørrelse { b, h in
-                    bredde = b
-                    høyde = h
-                }
+                .vedStørrelse { b, h in størrelse(b, h) }
                 .vedRulling { dx, dy in
                     if dy < 0 { bla(3) }
                     if dy > 0 { bla(0 - 3) }

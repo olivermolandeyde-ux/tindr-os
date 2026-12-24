@@ -4024,7 +4024,8 @@ fn screen(b: &Bench) -> (Vec<String>, (usize, usize)) {
                     rows[row][at] = if dot { ';' } else { c };
                 }
             }
-            Some(&"rect") => {
+            // The block is the small one; the screen itself is a rectangle too.
+            Some(&"rect") if words[3] == "8" => {
                 let y: i32 = words[2].parse().unwrap();
                 block = (column(words[1]), ((y - 9) / 20) as usize);
             }
@@ -4127,6 +4128,57 @@ fn a_line_longer_than_the_window_goes_on_in_the_next_row() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].len(), 70);
     assert_eq!(block, (116 - 70, 1));
+}
+
+#[test]
+fn the_line_can_be_changed_where_the_block_stands() {
+    let mut b = terminal();
+    let last = |b: &Bench| screen(b).0.last().cloned().unwrap_or_default();
+    b.write("cho abc");
+    b.key(Key::Home);
+    b.write("e");
+    b.key(Key::Right);
+    b.key(Key::End);
+    b.key(Key::Left);
+    b.key(Key::Left);
+    b.key(Key::Delete);
+    b.write("X");
+    assert_eq!(last(&b), "bruker@zelqa:~$ echo aXc");
+    // The block stands on the letter after what was written.
+    assert_eq!(screen(&b).1, (23, 0));
+    b.ctrl('a');
+    assert_eq!(screen(&b).1, (16, 0));
+    b.ctrl('e');
+    b.write(" to");
+    b.ctrl('w');
+    assert_eq!(last(&b), "bruker@zelqa:~$ echo aXc");
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert!(on_screen(&b, "aXc"), "{:?}", screen(&b));
+}
+
+#[test]
+fn a_long_answer_can_be_read_from_its_start() {
+    let mut b = terminal();
+    let text = format!("start{}slutt\n", "x".repeat(3000));
+    b.machine
+        .clone()
+        .write("/home/lang.txt", text.as_bytes())
+        .unwrap();
+    command(&mut b, "cat lang.txt");
+    let shows = |b: &Bench, what: &str| screen(b).0.iter().any(|r| r.contains(what));
+    assert!(
+        shows(&b, "slutt") && !shows(&b, "start"),
+        "{:?}",
+        screen(&b)
+    );
+    for _ in 0..20 {
+        b.key(Key::PageUp);
+    }
+    // All the way up is a full screen from the first row, and it says how far it is.
+    assert!(shows(&b, "start") && shows(&b, "↑"), "{:?}", screen(&b));
+    assert!(screen(&b).0.len() >= 17, "{:?}", screen(&b));
+    assert_eq!(b.app.stopped(), None);
 }
 
 #[test]

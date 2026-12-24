@@ -10,6 +10,8 @@ use crate::{Files, assignment_line, run_command, set_var, tokenize};
 
 /// The most a command may write before the rest is left out.
 const MOST: usize = 64 * 1024;
+/// The most a variable may hold.
+const LONGEST_VALUE: usize = 4096;
 
 /// What a terminal keeps between its lines.
 #[derive(Debug)]
@@ -120,7 +122,56 @@ impl Files for Rooted<'_> {
 
 /// The commands there are, for `help`.
 const HELP: &str = "navn whoami cd pwd ls cat echo printf cp mv rm mkdir touch head tail wc grep \
-sort uniq rev tr cut seq tee ed true false\n";
+sort uniq rev tr cut seq tee ed true false klar clear\n";
+
+/// What must have happened for the next command of a line to be run.
+#[derive(Clone, Copy)]
+enum After {
+    Anything,
+    Success,
+    Failure,
+}
+
+/// The commands of a line, parted by `;`, `&&` and `||` outside quotes. `Err` says
+/// what stands in the line that this shell does not know.
+fn commands(line: &str) -> Result<Vec<(After, &str)>, &'static str> {
+    let mut out = Vec::new();
+    let mut quote = None;
+    let mut start = 0;
+    let mut after = After::Anything;
+    let mut chars = line.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let next = chars.peek().map(|n| n.1);
+        if quote != Some('\'') && c == '$' && next == Some('(') {
+            return Err("$(");
+        }
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            }
+            continue;
+        }
+        let (then, long) = match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                continue;
+            }
+            ';' => (After::Anything, 1),
+            '&' if next == Some('&') => (After::Success, 2),
+            '|' if next == Some('|') => (After::Failure, 2),
+            '&' => return Err("&"),
+            _ => continue,
+        };
+        out.push((after, &line[start..at]));
+        after = then;
+        start = at + long;
+        if long == 2 {
+            chars.next();
+        }
+    }
+    out.push((after, &line[start..]));
+    Ok(out)
+}
 
 /// One command of a line, with where it reads from and writes to.
 #[derive(Default)]
@@ -185,14 +236,54 @@ impl Session {
         format!("{}@{HOST}:~{at}$ ", self.name)
     }
 
-    /// Runs one line and gives what it has to say.
+    /// Runs one line, which may hold several commands, and gives what they have to say.
     pub fn line(&mut self, files: &mut dyn Files, line: &str) -> Vec<u8> {
+        let line = line.trim();
+        if line.starts_with('#') {
+            return Vec::new();
+        }
+        let parts = match commands(line) {
+            Ok(parts) => parts,
+            Err(what) => {
+                self.last = 2;
+                return format!("{what} støttes ikke ennå\n").into_bytes();
+            }
+        };
+        let mut out = Vec::new();
+        for (after, command) in parts {
+            let wanted = match after {
+                After::Anything => true,
+                After::Success => self.last == 0,
+                After::Failure => self.last != 0,
+            };
+            if wanted {
+                out.append(&mut self.command(files, command));
+            }
+        }
+        // As on a terminal, it is the end of a long answer that stays.
+        if out.len() > MOST {
+            let mut cut = out.len() - MOST;
+            while cut < out.len() && out[cut] & 0xc0 == 0x80 {
+                cut += 1;
+            }
+            let mut kept = "… begynnelsen er utelatt\n".as_bytes().to_vec();
+            kept.extend_from_slice(&out[cut..]);
+            out = kept;
+        }
+        out
+    }
+
+    fn command(&mut self, files: &mut dyn Files, line: &str) -> Vec<u8> {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             return Vec::new();
         }
         if let Some((name, raw)) = assignment_line(line) {
             let value = tokenize(raw, &self.vars, self.last).join(" ");
+            if value.len() > LONGEST_VALUE {
+                self.last = 1;
+                return format!("{name}: verdien er for lang\n").into_bytes();
+            }
             set_var(&mut self.vars, name, value);
             self.last = 0;
             return Vec::new();
@@ -218,10 +309,6 @@ impl Session {
             if i + 1 == count && stage.to.is_some() {
                 piped.clear();
             }
-        }
-        if piped.len() > MOST {
-            piped.truncate(MOST);
-            piped.extend_from_slice("\n… resten er utelatt\n".as_bytes());
         }
         piped
     }
@@ -261,6 +348,7 @@ impl Session {
                 return Ok((0, Vec::new()));
             }
             "help" | "hjelp" => return Ok((0, HELP.as_bytes().to_vec())),
+            "exit" => return Err("lukk vinduet for å avslutte\n".to_string()),
             _ => {}
         }
         let mut files = Rooted {
@@ -281,7 +369,19 @@ impl Session {
         }
         let (status, mut out) = run_command(&mut files, &args, &input).map_err(|()| {
             if HELP.split_whitespace().any(|known| known == name) {
-                format!("{name}: kunne ikke gjøres\n")
+                // Say which file is not there, or which choice is not known.
+                let asked = args.iter().skip(1);
+                if ["cat", "head", "tail", "sort", "uniq", "rev"].contains(&name)
+                    && let Some(missing) = asked
+                        .filter(|a| !a.starts_with('-') && a.parse::<usize>().is_err())
+                        .find(|a| files.read(a).is_err())
+                {
+                    format!("{name}: kan ikke lese {missing}\n")
+                } else if let Some(flag) = args.get(1).filter(|a| a.starts_with('-')) {
+                    format!("{name}: valget {flag} støttes ikke\n")
+                } else {
+                    format!("{name}: kunne ikke gjøres\n")
+                }
             } else {
                 format!("ukjent kommando: {name} (skriv hjelp)\n")
             }

@@ -2591,3 +2591,11 @@ Task for hver kommando.
 3. Kjernen lar en innesperret Task starte barn med samme innesperring. Rører sikkerhetsmodellen.
 
 Forslag: 1.
+
+## 2026-12-24 – Terminalen er mørk også i lys modus
+
+Alternativer: (a) egen farge per modus, (b) alltid mørk skjerm. Valgt (b): Oliver ba om en
+terminal som på Linux med blå skrift, og den er lesbar på mørk flate. Fargene står øverst i
+`apps/terminal/terminal.varde`; de kan flyttes til `design/tokens.toml` når Varde-appene kan
+lese dem derfra.
+

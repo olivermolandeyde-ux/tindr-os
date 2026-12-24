@@ -2470,3 +2470,12 @@ Terminalen (f354d28) fikk utseende 3, oppførsel 3, tester 4 – ikke godkjent. 
 i lys modus, Page Up/Down når ikke appen i systemet, rulling regnes i linjer i stedet for
 skjermrader, treg etter svært lange linjer, linjen kan ikke redigeres, `;` og `&&` gjør feil
 ting, `printf`/`rev`/`tr`/`cut` ødelegger æøå. Rettes nå.
+
+## 2026-12-24 – Terminalen rettet etter karakteren 3/3/4
+
+Rettet: alltid mørk skjerm (blå skrift var uleselig i lys modus), Page Up/Down går nå hele
+veien fra tastaturet (prøvd i QEMU), rulling regnes i skjermrader og bare ny tekst brekkes,
+linjen kan redigeres (venstre, høyre, Home, End, Delete, Ctrl+A/E/W), `;`, `&&` og `||`
+virker, `$(` og `&` avvises tydelig, `printf`/`rev`/`tr`/`cut` regner i tegn, bedre
+feilmeldinger, lange svar beholder slutten, grense på variabler. Gjenstår: Tab-fullføring,
+markering og kopiering. Ny karakter gjenstår.
