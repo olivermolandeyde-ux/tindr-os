@@ -2447,3 +2447,9 @@ på 40 s etter at vinduet var flyttet. Ikke gjenskapt i 11 nye kjøringer, også
 målene i filhodet sjekkes før noe pakkes ut. `apps/bilder` erstatter den gamle Rust-visningen
 på skrivebordet, som viste tre innebygde eksempelbilder. Skjermtjenesten har nå fem appplasser.
 Grense: filer over 256 kB kan ikke leses (kjernens grense). Ny QEMU-prøve `app-images`.
+
+Fersk vurdering av Bilder (675947e): utseende 4, oppførsel 3, tester 3. Rettet: melding når et
+bilde ikke kan vises, ett bilde utpakket om gangen og lavere pikselgrense (minnetopp over 128 MiB),
+små bilder blåses ikke opp, lista følger valget, fullt navn og «3 av 200», ruter bak
+gjennomsiktighet, de innebygde eksempelbildene er ute av søket. Gjenstår: progressiv JPEG, åpne
+et bilde fra Filer, og en QEMU-prøve som viser et bilde i ZELQA (trenger en prøvedisk med filer).

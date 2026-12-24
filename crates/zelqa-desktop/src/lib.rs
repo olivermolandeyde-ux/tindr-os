@@ -1306,6 +1306,18 @@ impl Desktop {
         self.clipboard.len()
     }
 
+    /// Takes the built-in sample pictures out of what the search knows of.
+    pub(crate) fn forget_sample_pictures(&mut self) {
+        let mut index = zelqa_search::Index::new();
+        for path in SEARCH_PATHS {
+            if !path.starts_with("/Bilder/") {
+                index.insert(path);
+            }
+        }
+        index.build();
+        self.search_index = index;
+    }
+
     /// Opens or closes the clipboard history overlay.
     pub fn toggle_clipboard(&mut self) {
         let open = !self.clipboard_open;

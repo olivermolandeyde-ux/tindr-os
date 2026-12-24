@@ -472,9 +472,24 @@ impl Scene<'_> {
             Kind::Image => {
                 if let Some(picture) = &n.image {
                     let fill = n.number(prop::FILL, 0) != 0;
-                    image::scaled(picture, r.w, r.h, fill, |x, y, px| {
+                    image::scaled(picture, (r.w, r.h), fill, k, |x, y, px| {
+                        // Squares of two greys show through what is not opaque, so
+                        // that dark and light drawings are both seen.
+                        if px >> 24 < 255 {
+                            let odd = (x / (8 * k) + y / (8 * k)) % 2 != 0;
+                            let grey = if odd { 150 } else { 190 };
+                            c.blend(r.x + x, r.y + y, Color::rgb(grey, grey, grey), 255);
+                        }
                         pixel(c, r.x + x, r.y + y, px);
                     });
+                } else {
+                    let (style, line) = style_of(Look::Muted, k);
+                    let words = "Kan ikke vise dette bildet";
+                    let at = (
+                        r.x + (r.w - width_of(words, &style)) / 2,
+                        r.y + (r.h + line / 2) / 2,
+                    );
+                    write(c, words, at, &style, p.text_muted);
                 }
             }
             Kind::Column | Kind::Row | Kind::Grid | Kind::Scroll | Kind::Layers => {}

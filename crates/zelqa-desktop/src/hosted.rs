@@ -131,6 +131,11 @@ pub(crate) fn body(r: Rect, k: i32) -> Rect {
 impl Desktop {
     /// From now on `app` is a process of its own.
     pub fn host_app(&mut self, app: AppId) {
+        // The viewer in a process of its own shows the files there are: the built-in
+        // sample pictures are not offered beside them.
+        if app == AppId::Images {
+            self.forget_sample_pictures();
+        }
         if self.hosted.get(app).is_none() {
             self.hosted.apps.push(Hosted {
                 app,

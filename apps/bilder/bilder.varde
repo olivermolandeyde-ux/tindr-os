@@ -5,6 +5,8 @@ import tindr.fil
 
 /// The largest file the system reads in one go.
 const STØRST = 262144
+/// How many names the list has room for.
+const SYNLIGE = 7
 
 /// A picture there is: the folder it is in ("" is home), its name and its size.
 struct Funn {
@@ -31,7 +33,27 @@ fn erBilde(navn: String) -> Bool {
     return slutt == "png" || slutt == "jpg" || slutt == "jpeg"
 }
 
-/// What a picture is called in the list.
+/// Which pictures the list shows: those around the chosen one, so that it is always
+/// in sight.
+fn først(nå: Int, antall: Int) -> Int {
+    var fra = nå - 3
+    if fra > antall - SYNLIGE { fra = antall - SYNLIGE }
+    if fra < 0 { fra = 0 }
+    return fra
+}
+
+fn sist(nå: Int, antall: Int) -> Int {
+    var til = først(nå, antall) + SYNLIGE
+    if til > antall { til = antall }
+    return til
+}
+
+fn hvorMange(antall: Int) -> String {
+    if antall == 1 { return "1 bilde" }
+    return "\(antall) bilder"
+}
+
+/// What a picture is called where there is room for all of it.
 fn merke(funn: Funn) -> String {
     if funn.mappe.erTom { return funn.navn }
     return "\(funn.mappe)/\(funn.navn)"
@@ -111,14 +133,14 @@ app Bilder {
                 .utfylling(.l)
             } else {
                 Kolonne(avstand: .s, justering: .strekk) {
-                    Tekst("\(alle.antall) bilder").stil(.dempet)
+                    Tekst(hvorMange(alle.antall)).stil(.dempet)
                     Rull {
                         Kolonne(avstand: .s, justering: .strekk) {
-                            for i in 0..<alle.antall {
+                            for i in først(nå, alle.antall)..<sist(nå, alle.antall) {
                                 if i == nå {
-                                    Knapp(merke(alle[i])) { await vis(i) }.stil(.uthevet)
+                                    Knapp(alle[i].navn) { await vis(i) }.stil(.uthevet)
                                 } else {
-                                    Knapp(merke(alle[i])) { await vis(i) }.stil(.dempet)
+                                    Knapp(alle[i].navn) { await vis(i) }.stil(.dempet)
                                 }
                             }
                         }
@@ -129,6 +151,10 @@ app Bilder {
                 .utfylling(.s)
                 .maksBredde(200)
                 Kolonne(avstand: .s, justering: .strekk) {
+                    if nå < alle.antall {
+                        Tekst(merke(alle[nå]))
+                        Tekst("\(nå + 1) av \(alle.antall)").stil(.dempet)
+                    }
                     if let f = fil {
                         Bilde(f)
                         Rekke(avstand: .s, fordeling: .midt) {

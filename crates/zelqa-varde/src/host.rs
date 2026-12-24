@@ -107,8 +107,6 @@ struct Pending {
 }
 
 /// The largest file an app can read or write here.
-/// How many unpacked pictures are kept.
-const MAX_UNPACKED: usize = 4;
 const MAX_FILE: usize = 16 << 20;
 /// Handles one app can have at a time.
 const MAX_HANDLES: usize = 1024;
@@ -341,10 +339,13 @@ impl HostState {
         let picture = match known {
             Some((_, picture)) => picture.clone(),
             None => {
-                let picture = image::decode(&data).map(Rc::new);
-                if self.unpacked.len() >= MAX_UNPACKED {
-                    self.unpacked.remove(0);
+                // The pictures on the screen are let go before the next is unpacked:
+                // there is not room for both.
+                self.unpacked.clear();
+                for node in &mut self.tree.nodes {
+                    node.image = None;
                 }
+                let picture = image::decode(&data).map(Rc::new);
                 self.unpacked.push((print, picture.clone()));
                 picture
             }

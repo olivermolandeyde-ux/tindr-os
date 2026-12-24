@@ -7,8 +7,9 @@ use alloc::vec::Vec;
 
 use crate::canvas::Picture;
 
-/// The most pixels of one picture: 16 MiB once unpacked.
-pub const MAX_PIXELS: u64 = 4 << 20;
+/// The most pixels of one picture. Unpacking takes many times the four bytes each ends
+/// up as, and an app's memory is 128 MiB. A PNG of 16 bits a colour may have half.
+pub const MAX_PIXELS: u64 = 2560 * 1440;
 /// The longest side taken.
 const MAX_SIDE: u32 = 8192;
 
@@ -45,11 +46,11 @@ pub fn size(data: &[u8]) -> Option<(u32, u32)> {
 /// [`Picture`] keeps them. `None` for what is not a picture or is too large.
 pub fn decode(data: &[u8]) -> Option<Picture> {
     let (w, h) = size(data)?;
-    let fits = w > 0
-        && h > 0
-        && w <= MAX_SIDE
-        && h <= MAX_SIDE
-        && u64::from(w) * u64::from(h) <= MAX_PIXELS;
+    // The depth stands after the sizes in a PNG's head.
+    let deep = data.starts_with(&[0x89, b'P']) && data.get(24) == Some(&16);
+    let most = if deep { MAX_PIXELS / 2 } else { MAX_PIXELS };
+    let fits =
+        w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && u64::from(w) * u64::from(h) <= most;
     if !fits {
         return None;
     }
@@ -74,9 +75,16 @@ pub fn decode(data: &[u8]) -> Option<Picture> {
 }
 
 /// Draws `picture` in `w` by `h` pixels, calling `put` with each of them. Whole and at
-/// its own shape in the middle, or, with `fill`, filling the place and cut where it
-/// sticks out. A pixel that stands for several of the file's takes their mean.
-pub fn scaled(picture: &Picture, w: i32, h: i32, fill: bool, mut put: impl FnMut(i32, i32, u32)) {
+/// its own shape in the middle, never larger than `most` times its own size, or, with
+/// `fill`, filling the place and cut where it sticks out. A pixel that stands for several
+/// of the file's takes their mean.
+pub fn scaled(
+    picture: &Picture,
+    (w, h): (i32, i32),
+    fill: bool,
+    most: i32,
+    mut put: impl FnMut(i32, i32, u32),
+) {
     let (pw, ph) = (i64::from(picture.w), i64::from(picture.h));
     let (w, h) = (i64::from(w), i64::from(h));
     if pw <= 0 || ph <= 0 || w <= 0 || h <= 0 {
@@ -88,11 +96,16 @@ pub fn scaled(picture: &Picture, w: i32, h: i32, fill: bool, mut put: impl FnMut
     } else {
         w * ph < h * pw
     };
-    let (dw, dh) = if wide {
+    let (mut dw, mut dh) = if wide {
         (w, (ph * w / pw).max(1))
     } else {
         ((pw * h / ph).max(1), h)
     };
+    // A small picture is not blown up into squares.
+    let most = i64::from(most.max(1));
+    if !fill && (dw > pw * most || dh > ph * most) {
+        (dw, dh) = (pw * most, ph * most);
+    }
     let (left, top) = ((w - dw) / 2, (h - dh) / 2);
     for y in top.max(0)..(top + dh).min(h) {
         let from_y = (y - top) * ph / dh;

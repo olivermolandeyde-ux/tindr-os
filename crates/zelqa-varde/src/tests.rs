@@ -3781,25 +3781,27 @@ fn pictures_are_listed_shown_in_their_colours_and_leafed_through() {
     ]);
     assert_eq!(
         buttons(&b),
-        ["a.png", "Bilder/b.jpg", "Les på nytt", "Forrige", "Neste"]
+        ["a.png", "b.jpg", "Les på nytt", "Forrige", "Neste"]
     );
-    // Both halves, at the same size: the whole picture at its own shape.
+    // The folder and the place in the row stand by the picture.
+    assert!(said_so(&b, "1 av 2"), "{:?}", b.texts());
+    // Both halves, at the same size: the whole picture at its own size, 40 by 20.
     let red = coloured(&mut b, 255, 0, 0);
     let blue = coloured(&mut b, 0, 0, 255);
-    assert!(red > 20_000, "{red}");
+    assert!((380..=420).contains(&red), "{red}");
     assert!(red.abs_diff(blue) < red / 20, "{red} {blue}");
     assert_eq!(coloured(&mut b, 0, 200, 0), 0);
     b.key(Key::Right);
     settle(&mut b);
-    assert!(coloured(&mut b, 0, 200, 0) > 20_000);
+    assert!(coloured(&mut b, 0, 200, 0) > 200);
     assert_eq!(coloured(&mut b, 255, 0, 0), 0);
     // Round from the last to the first, and back.
     b.key(Key::Right);
     settle(&mut b);
-    assert!(coloured(&mut b, 255, 0, 0) > 20_000);
+    assert!(coloured(&mut b, 255, 0, 0) > 300);
     b.key(Key::Left);
     settle(&mut b);
-    assert!(coloured(&mut b, 0, 200, 0) > 20_000);
+    assert!(coloured(&mut b, 0, 200, 0) > 200);
 }
 
 #[test]
@@ -3839,4 +3841,34 @@ fn the_shipped_viewer_is_built_from_its_source() {
     });
     let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
     assert!(lock.contains(&line), "build the app again: {line}");
+}
+
+#[test]
+fn a_small_picture_stays_small_and_shows_what_is_behind_it_in_squares() {
+    // 40 by 20 in a window of 640 by 420.
+    let mut b = viewer(&[("/home/a.png", RED_BLUE)]);
+    let red = coloured(&mut b, 255, 0, 0);
+    assert!((380..=420).contains(&red), "{red}");
+    assert!(said_so(&b, "1 bilde"), "{:?}", b.texts());
+    assert!(!said_so(&b, "1 bilder"), "{:?}", b.texts());
+    // Nothing is opaque in this one.
+    let clear = include_bytes!("../testdata/gjennomsiktig.png");
+    let mut b = viewer(&[("/home/a.png", clear)]);
+    assert!(coloured(&mut b, 150, 150, 150) > 500);
+    assert!(coloured(&mut b, 190, 190, 190) > 500);
+}
+
+#[test]
+fn the_list_follows_the_chosen_picture_among_many() {
+    let names: Vec<String> = (10..40).map(|n| format!("/home/{n}.png")).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), RED_BLUE)).collect();
+    let mut b = viewer(&files);
+    for _ in 0..20 {
+        b.key(Key::Right);
+        settle(&mut b);
+    }
+    assert!(said_so(&b, "21 av 30"), "{:?}", b.texts());
+    let shown = buttons(&b);
+    assert!(shown.iter().any(|n| n == "30.png"), "{shown:?}");
+    assert!(shown.len() <= 10, "{shown:?}");
 }

@@ -217,7 +217,9 @@ impl<'a> Arrange<'a> {
             // A canvas that wants to know its size gets all there is.
             Kind::Canvas => n.callback(event::SIZE).is_some(),
             // A picture gets all there is, unless the app has said how wide it may be.
-            Kind::Image => n.number(prop::MAX_WIDTH, 0) == 0 && n.image.is_some(),
+            // One that cannot be shown keeps the same place, so that what is under it
+            // does not jump.
+            Kind::Image => n.number(prop::MAX_WIDTH, 0) == 0,
             Kind::Column | Kind::Row | Kind::Layers => {
                 n.has(prop::SPREAD)
                     || n.number(prop::ALIGN, 0) == 3
