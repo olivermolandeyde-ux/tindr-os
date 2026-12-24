@@ -1472,3 +1472,58 @@ fn fuzz_load_and_eval_never_panic() {
         fuzz_namespace(&ns, &io, &limits);
     }
 }
+
+/// What the tables of an HP zBook do while they load: a test of a setting the firmware
+/// keeps in memory decides what there is, and one block stores into a name that does not
+/// exist.
+#[test]
+fn tables_that_read_the_machine_load_and_a_bad_block_does_not_stop_the_rest() {
+    let mut list = seg_bytes("FLD0").to_vec();
+    list.extend(encode_pkg_value(8));
+    let mut field = name_bytes("REG0");
+    field.push(0x01);
+    field.extend(list);
+
+    let mut b = Builder::new();
+    b.raw(&[0x5B, 0x80]);
+    b.name("REG0").op(0x00).int(0x10).int(0x4);
+    b.package_op(&[0x5B, 0x81], &field);
+    // If (FLD0) { Name (SEEN, One) }, and a write that must not reach the machine.
+    b.op(0x70).int(0x77).name("FLD0");
+    let mut body = name_bytes("FLD0");
+    let mut inner = Builder::new();
+    inner.name_op("SEEN", &one());
+    body.extend_from_slice(&inner.0);
+    b.package_op(&[0xA0], &body);
+    // A device whose own code stores into nothing, and one declared after it.
+    b.device("BAD_", |d| {
+        d.op(0x70).name("NONE").name("GONE");
+    });
+    b.device("GOOD", |_| {});
+
+    let io = MemIo {
+        space: 0,
+        bytes: RefCell::new(vec![1; 0x20]),
+    };
+    let mut ns = Namespace::new();
+    ns.load_with(&b.0, &io).unwrap();
+    let has = |name: &str| {
+        ns.iter()
+            .any(|(path, _)| format!("{path:?}").ends_with(&format!("{name}\"")))
+    };
+    assert!(has("SEEN"), "the branch the memory chose");
+    assert!(has("BAD") && has("GOOD"), "what comes after the bad block");
+    assert_eq!(
+        io.bytes.borrow()[0x10],
+        1,
+        "nothing is written while loading"
+    );
+    // Without the machine to ask, the branch is not taken.
+    let mut blind = Namespace::new();
+    blind.load(&b.0).unwrap();
+    assert!(
+        !blind
+            .iter()
+            .any(|(p, _)| format!("{p:?}").ends_with("SEEN\""))
+    );
+}

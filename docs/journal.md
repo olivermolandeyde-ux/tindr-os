@@ -2385,3 +2385,11 @@ finnes.
 Oliver åpnet søket og Editor med tastaturet og skrev tekst. Ingen peker: styreflaten trenger en
 I²C-HID-driver. Bedt om ACPI-tabellene (DSDT og SSDT), `lspci -nn` og listen over
 inndataenheter fra Linux på maskinen.
+
+## 2026-12-24: ACPI-tolken leser HP-ens tabeller
+
+Med DSDT og SSDT fra maskinen (ikke lagt i repoet) ble feilen gjenskapt på verten: lasting
+stoppet etter 4946 objekter, fordi kode utenfor metoder leser maskinens minne og tolken ikke
+hadde lesetilgang. Nå leser den (skriving kastes), en feil hopper bare over sin egen blokk, og
+en tabell som stopper hindrer ikke de neste. 9376 objekter; styreflaten finnes som
+`\_SB.PC00.I2C0.TPD0`. To SSDT-er stopper fortsatt på `OperationRegion` (Unsupported 0x5B80).

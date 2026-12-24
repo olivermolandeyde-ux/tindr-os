@@ -98,15 +98,37 @@ fn load_limits() -> Limits {
 const MAX_ALIAS_CHAIN: u8 = 16;
 
 /// Evaluates a constant term at load time (no I/O, no locals or arguments).
+/// The machine as code that runs while the tables load may see it: it reads, and what
+/// it writes goes nowhere.
+pub struct Reading<'a>(pub &'a dyn RegionIo);
+
+impl RegionIo for Reading<'_> {
+    fn read(&self, space: u8, offset: u64) -> Option<u8> {
+        self.0.read(space, offset)
+    }
+
+    fn write(&self, _space: u8, _offset: u64, _value: u8) -> bool {
+        true
+    }
+
+    fn read_pci(&self, bus: u8, device: u8, function: u8, register: u16) -> Option<u8> {
+        self.0.read_pci(bus, device, function, register)
+    }
+
+    fn write_pci(&self, _bus: u8, _device: u8, _function: u8, _register: u16, _value: u8) -> bool {
+        true
+    }
+}
+
 pub(crate) fn eval_constant(
     ns: &Namespace,
     cur: &mut Cursor<'_>,
     scope: &Path,
+    io: &Reading<'_>,
 ) -> Result<Value, Error> {
-    let io = NoIo;
     let mut machine = Machine {
         ns,
-        io: &io,
+        io,
         limits: load_limits(),
         steps: 0,
         call_depth: 0,

@@ -322,8 +322,15 @@ impl Namespace {
     /// Objects declared before a malformed term stay in the namespace; the error says what
     /// stopped the scan.
     pub fn load(&mut self, aml: &[u8]) -> Result<(), Error> {
+        self.load_with(aml, &eval::NoIo)
+    }
+
+    /// The same for a real machine, whose tables read its memory and ports while they
+    /// load (code outside any method). What that code writes is not written.
+    pub fn load_with(&mut self, aml: &[u8], io: &dyn eval::RegionIo) -> Result<(), Error> {
         let root = Path::root();
-        self.load_termlist(aml, &root, 0)
+        let io = eval::Reading(io);
+        self.load_termlist(aml, &root, 0, &io)
     }
 
     /// The object at `path`, if present.
@@ -436,14 +443,20 @@ impl Namespace {
         }
     }
 
-    fn load_termlist(&mut self, code: &[u8], scope: &Path, depth: u8) -> Result<(), Error> {
+    fn load_termlist(
+        &mut self,
+        code: &[u8],
+        scope: &Path,
+        depth: u8,
+        io: &eval::Reading<'_>,
+    ) -> Result<(), Error> {
         if depth > MAX_LOAD_DEPTH {
             return Err(Error::TooDeep);
         }
         let mut cur = Cursor::new(code);
         while !cur.is_empty() {
             let before = cur.pos();
-            self.load_term(&mut cur, scope, depth)?;
+            self.load_term(&mut cur, scope, depth, io)?;
             if cur.pos() <= before {
                 return Err(Error::BadOpcode(cur.peek().unwrap_or(0)));
             }
@@ -451,7 +464,13 @@ impl Namespace {
         Ok(())
     }
 
-    fn load_term(&mut self, cur: &mut Cursor<'_>, scope: &Path, depth: u8) -> Result<(), Error> {
+    fn load_term(
+        &mut self,
+        cur: &mut Cursor<'_>,
+        scope: &Path,
+        depth: u8,
+        io: &eval::Reading<'_>,
+    ) -> Result<(), Error> {
         let op = cur.peek().ok_or(Error::Truncated)?;
         match op {
             0x06 => {
@@ -469,7 +488,7 @@ impl Namespace {
                 // Name (NameString, DataRefObject)
                 cur.next_u8()?;
                 let name = cur.name_string()?;
-                let value = eval::eval_constant(self, cur, scope)?;
+                let value = eval::eval_constant(self, cur, scope, io)?;
                 let path = name.resolve_decl(scope)?;
                 self.insert(&path, Object::Name(value))?;
             }
@@ -480,10 +499,10 @@ impl Namespace {
                 let name = pkg.name_string()?;
                 let path = name.resolve_decl(scope)?;
                 if path.is_root() {
-                    self.load_termlist(pkg.rest(), &path, depth + 1)?;
+                    self.load_termlist(pkg.rest(), &path, depth + 1, io)?;
                 } else {
                     self.declare_container(&path, Object::Scope);
-                    self.load_termlist(pkg.rest(), &path, depth + 1)?;
+                    self.load_termlist(pkg.rest(), &path, depth + 1, io)?;
                 }
             }
             0x14 => {
@@ -510,13 +529,13 @@ impl Namespace {
             }
             0x5B => {
                 cur.next_u8()?;
-                self.load_ext_term(cur, scope, depth)?;
+                self.load_ext_term(cur, scope, depth, io)?;
             }
             0xA0 => {
                 // Module-level If (Predicate) { TermList } [Else { TermList }]
                 cur.next_u8()?;
                 let mut pkg = cur.package()?;
-                let taken = eval::eval_constant(self, &mut pkg, scope)
+                let taken = eval::eval_constant(self, &mut pkg, scope, io)
                     .ok()
                     .and_then(|v| v.as_integer())
                     .is_some_and(|v| v != 0);
@@ -530,7 +549,7 @@ impl Namespace {
                 };
                 let chosen = if taken { Some(body) } else { else_body };
                 if let Some(code) = chosen {
-                    self.load_termlist(code, scope, depth + 1)?;
+                    self.load_termlist(code, scope, depth + 1, io)?;
                 }
             }
             0xA1 => {
@@ -543,7 +562,13 @@ impl Namespace {
             }
             _ => {
                 // Module-level expression or named Create*Field: evaluate and discard.
-                let _ = eval::eval_constant(self, cur, scope)?;
+                // A term that fails names something that is not there (yet): how long it
+                // is cannot be told, so the rest of this list is passed over, and what
+                // encloses it goes on.
+                if eval::eval_constant(self, cur, scope, io).is_err() {
+                    let left = cur.rest().len();
+                    cur.bytes(left)?;
+                }
             }
         }
         Ok(())
@@ -554,6 +579,7 @@ impl Namespace {
         cur: &mut Cursor<'_>,
         scope: &Path,
         depth: u8,
+        io: &eval::Reading<'_>,
     ) -> Result<(), Error> {
         let ext = cur.next_u8()?;
         match ext {
@@ -574,10 +600,10 @@ impl Namespace {
                 // OperationRegion (NameString, RegionSpace, RegionOffset, RegionLen)
                 let name = cur.name_string()?;
                 let space = cur.next_u8()?;
-                let offset = eval::eval_constant(self, cur, scope)?
+                let offset = eval::eval_constant(self, cur, scope, io)?
                     .as_integer()
                     .unwrap_or(0);
-                let length = eval::eval_constant(self, cur, scope)?
+                let length = eval::eval_constant(self, cur, scope, io)?
                     .as_integer()
                     .unwrap_or(0);
                 let path = name.resolve_decl(scope)?;
@@ -606,7 +632,7 @@ impl Namespace {
                 let name = pkg.name_string()?;
                 let path = name.resolve_decl(scope)?;
                 self.declare_container(&path, Object::Device);
-                self.load_termlist(pkg.rest(), &path, depth + 1)?;
+                self.load_termlist(pkg.rest(), &path, depth + 1, io)?;
             }
             0x83 => {
                 // Processor (NameString, ProcID, PblkAddr, PblkLen) { TermList }
@@ -617,7 +643,7 @@ impl Namespace {
                 let _pblk_len = pkg.next_u8()?;
                 let path = name.resolve_decl(scope)?;
                 self.declare_container(&path, Object::Processor { id });
-                self.load_termlist(pkg.rest(), &path, depth + 1)?;
+                self.load_termlist(pkg.rest(), &path, depth + 1, io)?;
             }
             0x84 => {
                 // PowerResource (NameString, SystemLevel, ResourceOrder) { TermList }
@@ -627,7 +653,7 @@ impl Namespace {
                 let order = pkg.u16()?;
                 let path = name.resolve_decl(scope)?;
                 self.declare_container(&path, Object::PowerResource { level, order });
-                self.load_termlist(pkg.rest(), &path, depth + 1)?;
+                self.load_termlist(pkg.rest(), &path, depth + 1, io)?;
             }
             0x85 => {
                 // ThermalZone (NameString) { TermList }
@@ -635,7 +661,7 @@ impl Namespace {
                 let name = pkg.name_string()?;
                 let path = name.resolve_decl(scope)?;
                 self.declare_container(&path, Object::ThermalZone);
-                self.load_termlist(pkg.rest(), &path, depth + 1)?;
+                self.load_termlist(pkg.rest(), &path, depth + 1, io)?;
             }
             0x86 => {
                 // IndexField (IndexName, DataName, FieldFlags, FieldList)
@@ -656,7 +682,7 @@ impl Namespace {
                 let mut pkg = cur.package()?;
                 let region_name = pkg.name_string()?;
                 let bank_name = pkg.name_string()?;
-                let _bank_value = eval::eval_constant(self, &mut pkg, scope)?
+                let _bank_value = eval::eval_constant(self, &mut pkg, scope, io)?
                     .as_integer()
                     .unwrap_or(0);
                 let _flags = pkg.next_u8()?;
@@ -672,7 +698,7 @@ impl Namespace {
                 // DataRegion (NameString, TermArg, TermArg, TermArg)
                 let name = cur.name_string()?;
                 for _ in 0..3 {
-                    let _ = eval::eval_constant(self, cur, scope)?;
+                    let _ = eval::eval_constant(self, cur, scope, io)?;
                 }
                 let path = name.resolve_decl(scope)?;
                 self.insert(&path, Object::Name(Value::Uninitialized))?;

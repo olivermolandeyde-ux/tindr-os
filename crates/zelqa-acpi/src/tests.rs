@@ -757,7 +757,10 @@ fn namespace_loads_devices_and_resources() {
     );
     let acpi = Acpi::new(&mem, BASE).unwrap();
     let mut ns = Namespace::new();
-    assert_eq!(aml::load_namespace(&acpi, &mut ns).unwrap(), 2);
+    assert_eq!(
+        aml::load_namespace(&acpi, &mut ns, &zelqa_aml::NoIo).unwrap(),
+        2
+    );
 
     let pci0 = Path::parse("\\_SB.PCI0").unwrap();
     let gsi0 = Path::parse("\\_SB.GSI0").unwrap();

@@ -167,7 +167,19 @@ impl<'a> Aml<'a> {
 pub fn load<'a>(acpi: Option<&Acpi<'_, Identity<'a>>>, mem: Identity<'a>) -> Option<Aml<'a>> {
     let acpi = acpi?;
     let mut ns = Namespace::new();
-    let load_error = match zelqa_acpi::aml::load_namespace(acpi, &mut ns) {
+    let ecam = acpi
+        .mcfg()
+        .and_then(|m| m.entries().next())
+        .map(|entry| Ecam {
+            mapped_buses: (u64::from(entry.end_bus) - u64::from(entry.start_bus) + 1).min(16) as u8,
+            entry,
+        });
+    let hpet = acpi
+        .hpet()
+        .filter(|h| h.address.space == 0 && h.address.address != 0)
+        .map(|h| h.address.address);
+    let io = KernelIo { mem, ecam, hpet };
+    let load_error = match zelqa_acpi::aml::load_namespace(acpi, &mut ns, &io) {
         Ok(blocks) => {
             crate::kprintln!(
                 "acpi-aml: {blocks} definition blocks, {} objects",
@@ -183,22 +195,7 @@ pub fn load<'a>(acpi: Option<&Acpi<'_, Identity<'a>>>, mem: Identity<'a>) -> Opt
             Some(e)
         }
     };
-    let ecam = acpi
-        .mcfg()
-        .and_then(|m| m.entries().next())
-        .map(|entry| Ecam {
-            mapped_buses: (u64::from(entry.end_bus) - u64::from(entry.start_bus) + 1).min(16) as u8,
-            entry,
-        });
-    let hpet = acpi
-        .hpet()
-        .filter(|h| h.address.space == 0 && h.address.address != 0)
-        .map(|h| h.address.address);
-    (ns.object_count() > 1).then_some(Aml {
-        ns,
-        io: KernelIo { mem, ecam, hpet },
-        load_error,
-    })
+    (ns.object_count() > 1).then_some(Aml { ns, io, load_error })
 }
 
 /// `test=acpi`: proves the kernel loaded the machine's AML, reads device status, hardware

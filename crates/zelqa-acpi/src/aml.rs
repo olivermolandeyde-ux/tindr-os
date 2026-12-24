@@ -14,24 +14,29 @@ const HID: NameSeg = NameSeg::new(*b"_HID");
 const CRS: NameSeg = NameSeg::new(*b"_CRS");
 const PRT: NameSeg = NameSeg::new(*b"_PRT");
 
-/// Loads the DSDT (through the FADT) and every SSDT into `ns`. Returns how many
-/// Definition Blocks loaded. On error, the objects parsed before the error stay in `ns`.
+/// Loads the DSDT (through the FADT) and every SSDT into `ns`, reading the machine
+/// through `io` where a table's own code asks. Returns how many Definition Blocks loaded
+/// whole. One that stops part way does not stop the ones after it: the first error is
+/// returned, and what was parsed stays in `ns`.
 pub fn load_namespace<M: PhysMem + ?Sized>(
     acpi: &Acpi<'_, M>,
     ns: &mut Namespace,
+    io: &dyn RegionIo,
 ) -> Result<usize, Error> {
     let mut blocks = 0usize;
-    if let Some(dsdt) = acpi.dsdt() {
-        ns.load(dsdt.body())?;
-        blocks += 1;
-    }
-    for t in acpi.tables() {
-        if &t.signature() == b"SSDT" {
-            ns.load(t.body())?;
-            blocks += 1;
+    let mut first = None;
+    let dsdt = acpi.dsdt();
+    let ssdts = acpi.tables().filter(|t| &t.signature() == b"SSDT");
+    for table in dsdt.into_iter().chain(ssdts) {
+        match ns.load_with(table.body(), io) {
+            Ok(()) => blocks += 1,
+            Err(e) => first = first.or(Some(e)),
         }
     }
-    Ok(blocks)
+    match first {
+        None => Ok(blocks),
+        Some(e) => Err(e),
+    }
 }
 
 /// The hardware id of an evaluated `_HID` value: an EISA id integer decoded to its seven
