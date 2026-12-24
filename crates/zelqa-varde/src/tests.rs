@@ -3948,5 +3948,42 @@ fn the_buttons_stay_put_under_a_picture_that_cannot_be_shown() {
 fn a_long_name_keeps_its_end() {
     let b = viewer(&[("/home/feriebilde-fra-nordnorge-0042.png", RED_BLUE)]);
     let shown = buttons(&b);
-    assert!(shown.iter().any(|n| n == "feriebil…-0042.png"), "{shown:?}");
+    assert!(shown.iter().any(|n| n == "ferieb…0042.png"), "{shown:?}");
+}
+
+#[test]
+fn a_file_that_changes_under_its_name_is_shown_anew() {
+    let mut b = viewer(&[("/home/a.png", RED_BLUE)]);
+    assert!(coloured(&mut b, 255, 0, 0) > 300);
+    b.machine.clone().write("/home/a.png", GREEN).unwrap();
+    b.click("Les på nytt");
+    settle(&mut b);
+    assert!(coloured(&mut b, 0, 200, 0) > 200);
+    assert_eq!(coloured(&mut b, 255, 0, 0), 0);
+}
+
+#[test]
+fn what_is_half_transparent_is_mixed_with_what_is_behind() {
+    // Pure red, half opaque, over squares of grey 150 and 190.
+    let half = include_bytes!("../testdata/halvgjennomsiktig.png");
+    let mut b = viewer(&[("/home/a.png", half)]);
+    assert_eq!(coloured(&mut b, 255, 0, 0), 0);
+    let dark = coloured(&mut b, 203, 75, 75);
+    let light = coloured(&mut b, 223, 95, 95);
+    assert!(dark > 200 && light > 200, "{dark} {light}");
+}
+
+#[test]
+fn pictures_are_in_norwegian_order() {
+    let b = viewer(&[
+        ("/home/Ål.png", RED_BLUE),
+        ("/home/Ørn.png", RED_BLUE),
+        ("/home/zebra.png", RED_BLUE),
+        ("/home/Ære.png", RED_BLUE),
+    ]);
+    let listed: Vec<String> = buttons(&b)
+        .into_iter()
+        .filter(|n| n.ends_with(".png"))
+        .collect();
+    assert_eq!(listed, ["zebra.png", "Ære.png", "Ørn.png", "Ål.png"]);
 }

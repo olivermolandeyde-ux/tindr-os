@@ -51,12 +51,12 @@ fn sist(nå: Int, antall: Int) -> Int {
 /// A long name with its middle left out: cameras tell their pictures apart at the end.
 fn kort(navn: String) -> String {
     let antall = navn.antall
-    if antall <= 20 { return navn }
+    if antall <= 16 { return navn }
     var ut = ""
     var i = 0
     for tegn in navn {
-        if i < 8 || i >= antall - 9 { ut = "\(ut)\(tegn)" }
-        if i == 8 { ut = "\(ut)…" }
+        if i < 6 || i >= antall - 8 { ut = "\(ut)\(tegn)" }
+        if i == 6 { ut = "\(ut)…" }
         i += 1
     }
     return ut
@@ -192,7 +192,9 @@ app Bilder {
                         .utfylling(.s)
                     }
                     if alle.antall > SIDE {
-                        Rekke(avstand: .s, fordeling: .mellomrom) {
+                        // Spread apart, the first of the two would be drawn as a
+                        // line of a list and not as a button.
+                        Rekke(avstand: .s, fordeling: .midt) {
                             Knapp("Tidligere") { await vis(først(nå) - SIDE) }.stil(.dempet)
                             Knapp("Flere") { await vis(først(nå) + SIDE) }.stil(.dempet)
                         }
