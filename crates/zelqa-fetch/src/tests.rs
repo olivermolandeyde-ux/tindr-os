@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Against real servers on this machine: TCP through the host's sockets, TLS with a
+//! rustls server, and names answered by a pretend name server.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use zelqa_net::tls::{Anchor, TlsError, anchor_of};
+
+use super::*;
+
+const ROOT: &[u8] = include_bytes!("../../zelqa-net/tests/data/rsa-root.der");
+const OTHER_ROOT: &[u8] = include_bytes!("../../zelqa-net/tests/data/ec-root.der");
+const INT: &[u8] = include_bytes!("../../zelqa-net/tests/data/rsa-int.der");
+const LEAF: &[u8] = include_bytes!("../../zelqa-net/tests/data/rsa-leaf.der");
+const KEY: &[u8] = include_bytes!("../../zelqa-net/tests/data/rsa-leaf.key.der");
+
+fn anchors(root: &'static [u8]) -> &'static [Anchor<'static>] {
+    Box::leak(Box::new([anchor_of(root).expect("a root")]))
+}
+
+enum Socket {
+    New,
+    Datagrams(Vec<Vec<u8>>),
+    Stream(TcpStream),
+}
+
+/// The host as a machine. Every name that ends in `.test` is this computer, and the
+/// ports of web addresses are turned into those the test servers listen on.
+struct Host {
+    sockets: Vec<Socket>,
+    ports: Vec<(u16, u16)>,
+    begun: Instant,
+}
+
+impl Host {
+    fn new(ports: &[(u16, u16)]) -> Self {
+        Host {
+            sockets: Vec::new(),
+            ports: ports.to_vec(),
+            begun: Instant::now(),
+        }
+    }
+}
+
+/// The answer of a name server to `query`: 127.0.0.1 for names in `.test`.
+fn named(query: &[u8]) -> Vec<u8> {
+    let known = query.windows(6).any(|w| w == b"\x04test\x00");
+    let mut answer = query.to_vec();
+    answer[2] = 0x81;
+    answer[3] = if known { 0x80 } else { 0x83 };
+    if known {
+        answer[7] = 1;
+        answer.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 127, 0, 0, 1]);
+    }
+    answer
+}
+
+impl Machine for Host {
+    fn open(&mut self, datagrams: bool) -> Option<u64> {
+        self.sockets.push(match datagrams {
+            true => Socket::Datagrams(Vec::new()),
+            false => Socket::New,
+        });
+        Some(self.sockets.len() as u64 - 1)
+    }
+    fn connect(&mut self, fd: u64, ip: [u8; 4], port: u16) -> Io<()> {
+        let socket = &mut self.sockets[fd as usize];
+        if let Socket::Datagrams(_) = socket {
+            return Io::Done(());
+        }
+        let port = self
+            .ports
+            .iter()
+            .find(|p| p.0 == port)
+            .map_or(port, |p| p.1);
+        match TcpStream::connect((std::net::Ipv4Addr::from(ip), port)) {
+            Ok(stream) => {
+                stream.set_nonblocking(true).unwrap();
+                *socket = Socket::Stream(stream);
+                Io::Done(())
+            }
+            Err(_) => Io::Failed,
+        }
+    }
+    fn send(&mut self, fd: u64, data: &[u8]) -> Io<usize> {
+        match &mut self.sockets[fd as usize] {
+            Socket::Datagrams(answers) => {
+                answers.push(named(data));
+                Io::Done(data.len())
+            }
+            Socket::Stream(s) => match s.write(data) {
+                Ok(n) => Io::Done(n),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Io::Wait,
+                Err(_) => Io::Failed,
+            },
+            Socket::New => Io::Failed,
+        }
+    }
+    fn receive(&mut self, fd: u64, into: &mut [u8]) -> Io<usize> {
+        match &mut self.sockets[fd as usize] {
+            Socket::Datagrams(answers) => match answers.pop() {
+                Some(a) => {
+                    into[..a.len()].copy_from_slice(&a);
+                    Io::Done(a.len())
+                }
+                None => Io::Wait,
+            },
+            Socket::Stream(s) => match s.read(into) {
+                Ok(0) => Io::Closed,
+                Ok(n) => Io::Done(n),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Io::Wait,
+                Err(_) => Io::Failed,
+            },
+            Socket::New => Io::Failed,
+        }
+    }
+    fn close(&mut self, fd: u64) {
+        self.sockets[fd as usize] = Socket::New;
+    }
+    fn name_server(&mut self) -> Option<[u8; 4]> {
+        Some([10, 0, 2, 3])
+    }
+    fn ticks(&mut self) -> u64 {
+        self.begun.elapsed().as_millis() as u64 + 1
+    }
+    fn time(&mut self) -> u64 {
+        1_900_000_000
+    }
+    fn entropy(&mut self, into: &mut [u8]) {
+        for (i, byte) in into.iter_mut().enumerate() {
+            *byte = i as u8 ^ 0x5a;
+        }
+    }
+}
+
+fn answer_for(request: &str) -> Vec<u8> {
+    let path = request.split_whitespace().nth(1).unwrap_or("");
+    let body = |status: &str, head: &str, body: &str| {
+        format!(
+            "HTTP/1.1 {status}\r\n{head}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    };
+    match path {
+        "/" => body(
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            "<h1>Hei på deg</h1>",
+        ),
+        "/gammel" => body("301 Moved", "Location: /ny/side\r\n", ""),
+        "/ny/side" => body("200 OK", "", "flyttet hit"),
+        "/sikker" => body("302 Found", "Location: https://kjede.test/\r\n", ""),
+        "/rundt" => body("302 Found", "Location: /rundt\r\n", ""),
+        "/uten" => b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nslutt ved lukking".to_vec(),
+        "/vert" => body("200 OK", "", request),
+        "/taus" => Vec::new(),
+        _ => body("404 Not Found", "", "finnes ikke"),
+    }
+}
+
+fn serve<S: Read + Write>(stream: &mut S) -> bool {
+    let mut request = Vec::new();
+    let mut buf = [0u8; 1024];
+    while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+        match stream.read(&mut buf) {
+            Ok(n) if n > 0 => request.extend_from_slice(&buf[..n]),
+            _ => return false,
+        }
+    }
+    let answer = answer_for(&String::from_utf8_lossy(&request));
+    let silent = answer.is_empty();
+    let _ = stream.write_all(&answer);
+    let _ = stream.flush();
+    silent
+}
+
+/// A plain server and a secure one; gives their ports.
+#[allow(deprecated)]
+fn servers() -> (u16, u16) {
+    let plain = TcpListener::bind("127.0.0.1:0").unwrap();
+    let secure = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ports = (
+        plain.local_addr().unwrap().port(),
+        secure.local_addr().unwrap().port(),
+    );
+    std::thread::spawn(move || {
+        for mut stream in plain.incoming().flatten() {
+            std::thread::spawn(move || {
+                if serve(&mut stream) {
+                    std::thread::sleep(Duration::from_secs(60));
+                }
+            });
+        }
+    });
+    let chain = [LEAF, INT].map(|c| CertificateDer::from(c.to_vec()));
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(KEY.to_vec()));
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(chain.to_vec(), key)
+        .unwrap();
+    let config = Arc::new(config);
+    std::thread::spawn(move || {
+        for mut stream in secure.incoming().flatten() {
+            let config = config.clone();
+            std::thread::spawn(move || {
+                let mut conn = rustls::ServerConnection::new(config).unwrap();
+                let mut tls = rustls::Stream::new(&mut conn, &mut stream);
+                serve(&mut tls);
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+            });
+        }
+    });
+    ports
+}
+
+fn run(address: &str, root: &'static [u8]) -> Result<Page, Error> {
+    let (plain, secure) = servers();
+    let mut host = Host::new(&[(80, plain), (443, secure)]);
+    let mut fetch = Fetch::new(address, "GET", Vec::new(), Vec::new(), anchors(root))?;
+    let begun = Instant::now();
+    loop {
+        if let Some(done) = fetch.step(&mut host) {
+            return done;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(10), "no end");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn text(page: &Page) -> String {
+    String::from_utf8_lossy(&page.response.body).into_owned()
+}
+
+#[test]
+fn a_page_is_fetched_plain_and_secure() {
+    let page = run("http://kjede.test/", ROOT).unwrap();
+    assert_eq!(text(&page), "<h1>Hei på deg</h1>");
+    // An address without a scheme is a secure one.
+    let page = run("kjede.test", ROOT).unwrap();
+    assert_eq!(page.address.text(), "https://kjede.test/");
+    assert_eq!(text(&page), "<h1>Hei på deg</h1>");
+    let page = run("https://kjede.test/borte", ROOT).unwrap();
+    assert_eq!(page.response.status, 404);
+}
+
+#[test]
+fn redirects_are_followed_and_not_for_ever() {
+    let page = run("http://kjede.test/gammel", ROOT).unwrap();
+    assert_eq!(page.address.text(), "http://kjede.test/ny/side");
+    assert_eq!(text(&page), "flyttet hit");
+    let page = run("http://kjede.test/sikker", ROOT).unwrap();
+    assert_eq!(page.address.text(), "https://kjede.test/");
+    assert_eq!(
+        run("http://kjede.test/rundt", ROOT).unwrap_err(),
+        Error::TooManyRedirects
+    );
+}
+
+#[test]
+fn what_is_asked_of_the_server_is_as_a_server_expects() {
+    let page = run("https://kjede.test/vert", ROOT).unwrap();
+    let asked = text(&page);
+    assert!(asked.contains("\r\nHost: kjede.test\r\n"), "{asked}");
+    assert!(asked.contains("Accept-Encoding: identity"), "{asked}");
+    let page = run("http://kjede.test/uten", ROOT).unwrap();
+    assert_eq!(text(&page), "slutt ved lukking");
+}
+
+#[test]
+fn what_cannot_be_trusted_or_found_says_why() {
+    assert_eq!(
+        run("https://kjede.test/", OTHER_ROOT).unwrap_err(),
+        Error::Tls(TlsError::UnknownIssuer)
+    );
+    assert_eq!(
+        run("https://annet.test/", ROOT).unwrap_err(),
+        Error::Tls(TlsError::HostnameMismatch)
+    );
+    assert_eq!(
+        run("https://finnes.ikke/", ROOT).unwrap_err(),
+        Error::UnknownName
+    );
+    assert_eq!(
+        run("ftp://kjede.test/", ROOT).unwrap_err(),
+        Error::BadAddress
+    );
+    assert_eq!(run("to ord", ROOT).unwrap_err(), Error::BadAddress);
+}
+
+#[test]
+fn a_server_that_says_nothing_is_not_waited_for_for_ever() {
+    let (plain, _) = servers();
+    let mut host = Host::new(&[(80, plain)]);
+    let address = "http://kjede.test/taus";
+    let mut fetch = Fetch::new(address, "GET", Vec::new(), Vec::new(), anchors(ROOT)).unwrap();
+    for _ in 0..20 {
+        assert!(fetch.step(&mut host).is_none());
+    }
+    // Time passes.
+    host.begun -= Duration::from_secs(31);
+    assert_eq!(fetch.step(&mut host).unwrap().unwrap_err(), Error::TimedOut);
+}
+
+#[test]
+fn addresses_are_read_and_followed_as_browsers_do() {
+    let base = Url::parse("HTTPS://Example.NO/a/b/c?d=1#e").unwrap();
+    assert_eq!(base.text(), "https://example.no/a/b/c?d=1");
+    for (link, to) in [
+        ("x", "https://example.no/a/b/x"),
+        ("../x/./y", "https://example.no/a/x/y"),
+        ("../../../..", "https://example.no/"),
+        ("/rot", "https://example.no/rot"),
+        ("?q=2", "https://example.no/a/b/c?q=2"),
+        ("#ned", "https://example.no/a/b/c?d=1"),
+        ("//annet.no/x", "https://annet.no/x"),
+        ("http://annet.no:8080/", "http://annet.no:8080/"),
+        (
+            "blåbær på brød/",
+            "https://example.no/a/b/bl%C3%A5b%C3%A6r%20p%C3%A5%20br%C3%B8d/",
+        ),
+    ] {
+        assert_eq!(base.join(link).unwrap().text(), to, "{link}");
+    }
+    assert_eq!(base.join("mailto:hei@example.no"), None);
+    assert_eq!(base.join("javascript:alert(1)"), None);
+    for bad in [
+        "",
+        "https://",
+        "https://a@b.no/",
+        "http://x:0/",
+        "https://a b/",
+    ] {
+        assert_eq!(Url::parse(bad), None, "{bad}");
+    }
+}

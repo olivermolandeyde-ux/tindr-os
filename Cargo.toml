@@ -11,6 +11,7 @@ members = [
     "crates/zelqa-font",
     "crates/zelqa-gfx",
     "crates/zelqa-i2c",
+    "crates/zelqa-fetch",
     "crates/zelqa-shell",
     "crates/zelqa-input",
     "crates/zelqa-net",
@@ -54,7 +55,7 @@ members = [
     "xtask",
 ]
 # Host-buildable members. UEFI-only crates are built by `cargo xtask` with an explicit --target.
-default-members = ["crates/zelqa-efi", "crates/zelqa-elf", "crates/zelqa-bootinfo", "crates/zelqa-acpi", "crates/zelqa-aml", "crates/zelqa-design", "crates/zelqa-font", "crates/zelqa-gfx", "crates/zelqa-i2c", "crates/zelqa-shell", "crates/zelqa-input", "crates/zelqa-ui", "crates/zelqa-look", "crates/zelqa-varde", "crates/zelqa-window", "crates/zelqa-desktop", "crates/zelqa-png", "crates/zelqa-audio", "crates/zelqa-jpeg", "crates/zelqa-fdt", "crates/zelqa-frames", "crates/zelqa-heap", "crates/zelqa-paging", "crates/zelqa-sched", "crates/zelqa-ledger", "crates/zelqa-gate", "crates/zelqa-registry", "crates/zelqa-initrd", "crates/zelqa-manifest", "crates/zelqa-package", "crates/zelqa-rng", "crates/zelqa-update", "crates/zelqa-alloc", "crates/zelqa-pci", "crates/zelqa-virtio", "crates/zelqa-fs", "crates/zelqa-store",     "crates/zelqa-search", "crates/zelqa-experience", "crates/zelqa-browser", "crates/zelqa-wasm", "third_party/varde/varde-rt", "third_party/varde/varde-wasm", "xtask"]
+default-members = ["crates/zelqa-efi", "crates/zelqa-elf", "crates/zelqa-bootinfo", "crates/zelqa-acpi", "crates/zelqa-aml", "crates/zelqa-design", "crates/zelqa-font", "crates/zelqa-gfx", "crates/zelqa-i2c", "crates/zelqa-shell", "crates/zelqa-fetch", "crates/zelqa-input", "crates/zelqa-ui", "crates/zelqa-look", "crates/zelqa-varde", "crates/zelqa-window", "crates/zelqa-desktop", "crates/zelqa-png", "crates/zelqa-audio", "crates/zelqa-jpeg", "crates/zelqa-fdt", "crates/zelqa-frames", "crates/zelqa-heap", "crates/zelqa-paging", "crates/zelqa-sched", "crates/zelqa-ledger", "crates/zelqa-gate", "crates/zelqa-registry", "crates/zelqa-initrd", "crates/zelqa-manifest", "crates/zelqa-package", "crates/zelqa-rng", "crates/zelqa-update", "crates/zelqa-alloc", "crates/zelqa-pci", "crates/zelqa-virtio", "crates/zelqa-fs", "crates/zelqa-store",     "crates/zelqa-search", "crates/zelqa-experience", "crates/zelqa-browser", "crates/zelqa-wasm", "third_party/varde/varde-rt", "third_party/varde/varde-wasm", "xtask"]
 
 [workspace.package]
 version = "0.0.1"

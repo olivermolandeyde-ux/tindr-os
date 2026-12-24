@@ -1027,6 +1027,14 @@ name = "zelqa-fdt"
 version = "0.0.1"
 
 [[package]]
+name = "zelqa-fetch"
+version = "0.0.1"
+dependencies = [
+ "rustls",
+ "zelqa-net",
+]
+
+[[package]]
 name = "zelqa-font"
 version = "0.0.1"
 

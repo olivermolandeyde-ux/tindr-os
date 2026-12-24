@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Web addresses: taking one apart, and following one from another (RFC 3986, the parts
+//! a browser meets).
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Url {
+    pub secure: bool,
+    /// The host in small letters.
+    pub host: String,
+    pub port: u16,
+    /// The path and query, beginning with `/`, safe to send as it is.
+    pub path: String,
+}
+
+impl Url {
+    /// What was typed or linked. An address without `http://` or `https://` is taken to
+    /// be a secure one.
+    pub fn parse(text: &str) -> Option<Url> {
+        let text = text.trim();
+        let (secure, rest) = match text.split_once("://") {
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => (true, rest),
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") => (false, rest),
+            Some(_) => return None,
+            None => (true, text),
+        };
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, path) = rest.split_at(end);
+        // A name with a password before it is a way to mislead; none is taken.
+        if authority.contains('@') {
+            return None;
+        }
+        let (host, port) = match authority.split_once(':') {
+            Some((host, port)) => (host, port.parse::<u16>().ok().filter(|&p| p != 0)?),
+            None => (authority, if secure { 443 } else { 80 }),
+        };
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_';
+        if host.is_empty() || host.len() > 253 || !host.bytes().all(plain) || host.ends_with('.') {
+            return None;
+        }
+        Some(Url {
+            secure,
+            host: host.to_ascii_lowercase(),
+            port,
+            path: clean(path),
+        })
+    }
+
+    /// Where `link`, found on the page at this address, leads.
+    pub fn join(&self, link: &str) -> Option<Url> {
+        let link = link.trim();
+        if link.contains("://") {
+            return Url::parse(link);
+        }
+        if let Some(rest) = link.strip_prefix("//") {
+            let scheme = if self.secure { "https" } else { "http" };
+            return Url::parse(&format!("{scheme}://{rest}"));
+        }
+        // Another kind of address, such as `mailto:`, leads nowhere here.
+        if link
+            .split(['/', '?', '#'])
+            .next()
+            .is_some_and(|first| first.contains(':'))
+        {
+            return None;
+        }
+        let mut to = self.clone();
+        let (at, query) = match self.path.split_once('?') {
+            Some((at, query)) => (at, Some(query)),
+            None => (self.path.as_str(), None),
+        };
+        to.path = if link.is_empty() || link.starts_with('#') {
+            match query {
+                Some(query) => format!("{at}?{query}"),
+                None => at.to_string(),
+            }
+        } else if link.starts_with('/') {
+            clean(link)
+        } else if link.starts_with('?') {
+            clean(&format!("{at}{link}"))
+        } else {
+            let folder = &at[..at.rfind('/').map_or(0, |i| i + 1)];
+            clean(&format!("{folder}{link}"))
+        };
+        Some(to)
+    }
+
+    /// The whole address, as it stands in the address bar.
+    pub fn text(&self) -> String {
+        let scheme = if self.secure { "https" } else { "http" };
+        let usual = if self.secure { 443 } else { 80 };
+        match self.port == usual {
+            true => format!("{scheme}://{}{}", self.host, self.path),
+            false => format!("{scheme}://{}:{}{}", self.host, self.port, self.path),
+        }
+    }
+}
+
+/// A path without its fragment, with `.` and `..` worked out, and with what may not be
+/// sent written as `%XX`.
+fn clean(path: &str) -> String {
+    let path = path.split('#').next().unwrap_or("");
+    let (path, query) = match path.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (path, None),
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    let mut folder = path.ends_with('/');
+    for part in path.split('/') {
+        match part {
+            "" => {}
+            "." => folder = path.ends_with("/."),
+            ".." => {
+                parts.pop();
+                folder |= path.ends_with("/..");
+            }
+            part => parts.push(part),
+        }
+    }
+    let mut out = String::from("/");
+    out.push_str(&parts.join("/"));
+    if folder && !parts.is_empty() {
+        out.push('/');
+    }
+    if let Some(query) = query {
+        out.push('?');
+        out.push_str(query);
+    }
+    let mut safe = String::new();
+    for byte in out.bytes() {
+        if byte > b' ' && byte < 0x7f && !matches!(byte, b'"' | b'<' | b'>' | b'\\') {
+            safe.push(char::from(byte));
+        } else {
+            safe.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    safe
+}

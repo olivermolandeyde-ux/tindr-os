@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-fetch"
+description = "Fetching a web address a step at a time: DNS, TCP, TLS and HTTP (no_std)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+zelqa-net = { path = "../zelqa-net" }
+
+[dev-dependencies]
+# Host-only servers for the tests.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+[lints]
+workspace = true

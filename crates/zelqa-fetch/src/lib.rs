@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Fetching a web address, a step at a time: the name is looked up, a connection made,
+//! TLS set up when the address is secure, the request sent and the answer read, and a
+//! redirect followed. Nothing waits: [`Fetch::step`] does what can be done now and
+//! returns, so that a window stays alive while a page is on its way.
+
+#![cfg_attr(not(test), no_std)]
+
+extern crate alloc;
+
+mod url;
+
+use alloc::boxed::Box;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use zelqa_net::dns;
+use zelqa_net::http::{Request, Response, ResponseParser, build_request};
+use zelqa_net::tls::{Anchor, Client as Tls, TlsError};
+
+pub use url::Url;
+
+/// The most redirects followed.
+const MOST_HOPS: u32 = 8;
+/// How long one answer may take, redirects each having their own time.
+const PATIENCE_MS: u64 = 30_000;
+/// How often an unanswered question for a name is asked again.
+const ASK_AGAIN_MS: u64 = 2_000;
+
+/// What a call on the network gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Io<T> {
+    Done(T),
+    /// Not now: ask again.
+    Wait,
+    /// The other end has closed.
+    Closed,
+    Failed,
+}
+
+/// What the machine does for a fetch. No call here blocks.
+pub trait Machine {
+    fn open(&mut self, datagrams: bool) -> Option<u64>;
+    /// Connects `fd`; asked again while it gives [`Io::Wait`].
+    fn connect(&mut self, fd: u64, ip: [u8; 4], port: u16) -> Io<()>;
+    fn send(&mut self, fd: u64, data: &[u8]) -> Io<usize>;
+    fn receive(&mut self, fd: u64, into: &mut [u8]) -> Io<usize>;
+    fn close(&mut self, fd: u64);
+    /// The server that knows the addresses of names, when there is a network.
+    fn name_server(&mut self) -> Option<[u8; 4]>;
+    /// Milliseconds since some fixed time, only ever more.
+    fn ticks(&mut self) -> u64;
+    /// Seconds since 1970, for the validity of certificates.
+    fn time(&mut self) -> u64;
+    fn entropy(&mut self, into: &mut [u8]);
+}
+
+/// Why nothing came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    BadAddress,
+    NoNetwork,
+    UnknownName,
+    Unreachable,
+    /// The secure connection could not be trusted or made.
+    Tls(TlsError),
+    BadAnswer,
+    TooManyRedirects,
+    TimedOut,
+}
+
+/// The answer, and the address it came from after any redirects.
+#[derive(Debug, Clone)]
+pub struct Page {
+    pub address: Url,
+    pub response: Response,
+}
+
+enum Stage {
+    Start,
+    Resolving { fd: u64, id: u16, asked: u64 },
+    Connecting { fd: u64, ip: [u8; 4] },
+    Talking(Box<Talk>),
+    Over,
+}
+
+struct Talk {
+    fd: u64,
+    tls: Option<Tls>,
+    /// Bytes waiting to be sent, and the request until TLS is ready for it.
+    out: Vec<u8>,
+    request: Vec<u8>,
+    parser: ResponseParser,
+}
+
+impl core::fmt::Debug for Fetch {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Fetch({})", self.url.text())
+    }
+}
+
+pub struct Fetch {
+    url: Url,
+    method: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+    anchors: &'static [Anchor<'static>],
+    stage: Stage,
+    hops: u32,
+    deadline: u64,
+}
+
+fn address_of(host: &str) -> Option<[u8; 4]> {
+    let mut parts = host.split('.');
+    let mut ip = [0u8; 4];
+    for byte in &mut ip {
+        *byte = parts.next()?.parse().ok()?;
+    }
+    parts.next().is_none().then_some(ip)
+}
+
+impl Fetch {
+    /// A fetch of `address` with `method`, trusting the roots of `anchors`.
+    pub fn new(
+        address: &str,
+        method: &str,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+        anchors: &'static [Anchor<'static>],
+    ) -> Result<Self, Error> {
+        Ok(Fetch {
+            url: Url::parse(address).ok_or(Error::BadAddress)?,
+            method: method.to_string(),
+            headers,
+            body,
+            anchors,
+            stage: Stage::Start,
+            hops: 0,
+            deadline: 0,
+        })
+    }
+
+    /// Does what can be done now. `None` while the answer is still on its way.
+    pub fn step(&mut self, machine: &mut dyn Machine) -> Option<Result<Page, Error>> {
+        // Bounded, so that a fast server cannot keep the caller here.
+        for _ in 0..32 {
+            match self.advance(machine) {
+                Ok(Some(Progress::Page(page))) => {
+                    self.drop_connection(machine);
+                    return Some(Ok(page));
+                }
+                Ok(Some(Progress::Moved)) => {}
+                Ok(None) => {
+                    if !matches!(self.stage, Stage::Start) && machine.ticks() > self.deadline {
+                        self.drop_connection(machine);
+                        return Some(Err(Error::TimedOut));
+                    }
+                    return None;
+                }
+                Err(why) => {
+                    self.drop_connection(machine);
+                    return Some(Err(why));
+                }
+            }
+        }
+        None
+    }
+
+    /// Closes what is open; after this the fetch is over.
+    pub fn drop_connection(&mut self, machine: &mut dyn Machine) {
+        match core::mem::replace(&mut self.stage, Stage::Over) {
+            Stage::Resolving { fd, .. } | Stage::Connecting { fd, .. } => machine.close(fd),
+            Stage::Talking(talk) => machine.close(talk.fd),
+            Stage::Start | Stage::Over => {}
+        }
+    }
+
+    fn advance(&mut self, machine: &mut dyn Machine) -> Result<Option<Progress>, Error> {
+        match &mut self.stage {
+            Stage::Over => Ok(None),
+            Stage::Start => {
+                self.deadline = machine.ticks() + PATIENCE_MS;
+                if let Some(ip) = address_of(&self.url.host) {
+                    let fd = machine.open(false).ok_or(Error::NoNetwork)?;
+                    self.stage = Stage::Connecting { fd, ip };
+                } else {
+                    let server = machine.name_server().ok_or(Error::NoNetwork)?;
+                    let fd = machine.open(true).ok_or(Error::NoNetwork)?;
+                    let mut id = [0u8; 2];
+                    machine.entropy(&mut id);
+                    let id = u16::from_be_bytes(id);
+                    if machine.connect(fd, server, 53) != Io::Done(()) {
+                        machine.close(fd);
+                        return Err(Error::NoNetwork);
+                    }
+                    self.stage = Stage::Resolving { fd, id, asked: 0 };
+                }
+                Ok(Some(Progress::Moved))
+            }
+            Stage::Resolving { fd, id, asked } => {
+                let (fd, id) = (*fd, *id);
+                let now = machine.ticks();
+                if *asked == 0 || now >= *asked + ASK_AGAIN_MS {
+                    let query = dns::build_query(id, &self.url.host, dns::TYPE_A)
+                        .map_err(|_| Error::BadAddress)?;
+                    if let Io::Done(_) = machine.send(fd, &query) {
+                        *asked = now.max(1);
+                    }
+                }
+                let mut buf = [0u8; 1500];
+                let n = match machine.receive(fd, &mut buf) {
+                    Io::Done(n) => n,
+                    Io::Wait => return Ok(None),
+                    Io::Closed | Io::Failed => return Err(Error::NoNetwork),
+                };
+                let answer = match dns::parse_response(&buf[..n], id) {
+                    Ok(answer) => answer,
+                    Err(dns::DnsError::Rcode(_)) => return Err(Error::UnknownName),
+                    // What is not the answer to this question is passed over.
+                    Err(_) => return Ok(None),
+                };
+                let ip = dns::first_a(&answer).ok_or(Error::UnknownName)?;
+                machine.close(fd);
+                self.stage = Stage::Over;
+                let fd = machine.open(false).ok_or(Error::NoNetwork)?;
+                self.stage = Stage::Connecting {
+                    fd,
+                    ip: ip.octets(),
+                };
+                Ok(Some(Progress::Moved))
+            }
+            Stage::Connecting { fd, ip } => {
+                let (fd, ip) = (*fd, *ip);
+                match machine.connect(fd, ip, self.url.port) {
+                    Io::Done(()) => {}
+                    Io::Wait => return Ok(None),
+                    Io::Closed | Io::Failed => return Err(Error::Unreachable),
+                }
+                let talk = self.talk(machine, fd)?;
+                self.stage = Stage::Talking(Box::new(talk));
+                Ok(Some(Progress::Moved))
+            }
+            Stage::Talking(talk) => {
+                let Some(response) = pump(talk, machine)? else {
+                    return Ok(None);
+                };
+                self.answered(machine, response).map(Some)
+            }
+        }
+    }
+
+    fn talk(&mut self, machine: &mut dyn Machine, fd: u64) -> Result<Talk, Error> {
+        let mut headers: Vec<(&str, &str)> = self
+            .headers
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let has = |name: &str| self.headers.iter().any(|h| h.0.eq_ignore_ascii_case(name));
+        // Pages are asked for as they are: there is nothing here to unpack them with.
+        if !has("accept-encoding") {
+            headers.push(("Accept-Encoding", "identity"));
+        }
+        if !has("user-agent") {
+            headers.push(("User-Agent", "ZELQA/1.0"));
+        }
+        if !has("accept") {
+            headers.push(("Accept", "text/html,text/plain,*/*"));
+        }
+        // The builder leaves the port out for 80 only; 443 is as usual for HTTPS.
+        let port = if self.url.secure && self.url.port == 443 {
+            80
+        } else {
+            self.url.port
+        };
+        let request = build_request(&Request {
+            method: &self.method,
+            host: &self.url.host,
+            port,
+            path: &self.url.path,
+            headers: &headers,
+            body: &self.body,
+        })
+        .map_err(|_| Error::BadAddress)?;
+        let mut talk = Talk {
+            fd,
+            tls: None,
+            out: Vec::new(),
+            request,
+            parser: ResponseParser::new(),
+        };
+        if self.url.secure {
+            let mut entropy = [0u8; 32];
+            machine.entropy(&mut entropy);
+            let mut tls = Tls::with_anchors(&self.url.host, self.anchors, machine.time(), &entropy)
+                .map_err(Error::Tls)?;
+            talk.out = tls.take_out();
+            talk.tls = Some(tls);
+        } else {
+            talk.out = core::mem::take(&mut talk.request);
+        }
+        Ok(talk)
+    }
+
+    /// Takes a whole answer: a redirect is followed, anything else is the page.
+    fn answered(
+        &mut self,
+        machine: &mut dyn Machine,
+        response: Response,
+    ) -> Result<Progress, Error> {
+        let to = response
+            .headers
+            .iter()
+            .find(|h| h.0.eq_ignore_ascii_case("location"))
+            .map(|h| h.1.clone());
+        if let (301 | 302 | 303 | 307 | 308, Some(to)) = (response.status, to) {
+            self.hops += 1;
+            if self.hops > MOST_HOPS {
+                return Err(Error::TooManyRedirects);
+            }
+            let next = self.url.join(&to).ok_or(Error::BadAnswer)?;
+            // What was sent is not sent along to where the old answer points, unless the
+            // server says the request is to be made again as it was.
+            if !matches!(response.status, 307 | 308) {
+                self.method = "GET".to_string();
+                self.body.clear();
+            }
+            // Secrets meant for one host stay with it.
+            if next.host != self.url.host || (self.url.secure && !next.secure) {
+                self.headers.retain(|h| {
+                    !h.0.eq_ignore_ascii_case("authorization")
+                        && !h.0.eq_ignore_ascii_case("cookie")
+                });
+                if !self.body.is_empty() {
+                    return Err(Error::BadAnswer);
+                }
+            }
+            self.url = next;
+            self.drop_connection(machine);
+            self.stage = Stage::Start;
+            return Ok(Progress::Moved);
+        }
+        Ok(Progress::Page(Page {
+            address: self.url.clone(),
+            response,
+        }))
+    }
+}
+
+enum Progress {
+    Moved,
+    Page(Page),
+}
+
+/// Sends what waits and takes in what has come.
+fn pump(talk: &mut Talk, machine: &mut dyn Machine) -> Result<Option<Response>, Error> {
+    loop {
+        while !talk.out.is_empty() {
+            match machine.send(talk.fd, &talk.out) {
+                Io::Done(n) if n > 0 => {
+                    talk.out.drain(..n.min(talk.out.len()));
+                }
+                Io::Done(_) | Io::Wait => break,
+                Io::Closed | Io::Failed => return Err(Error::Unreachable),
+            }
+        }
+        let mut buf = [0u8; 4096];
+        let n = match machine.receive(talk.fd, &mut buf) {
+            Io::Done(n) if n > 0 => n,
+            Io::Wait => return Ok(None),
+            Io::Failed => return Err(Error::Unreachable),
+            // The end of the connection ends a body that names no length. Over TLS it
+            // is only believed after the server has said it is done: anyone can cut.
+            Io::Done(_) | Io::Closed => {
+                if talk.tls.as_ref().is_some_and(|t| !t.is_closed()) {
+                    return Err(Error::BadAnswer);
+                }
+                return talk.parser.finish().map(Some).map_err(|_| Error::BadAnswer);
+            }
+        };
+        let plain = match &mut talk.tls {
+            Some(tls) => {
+                let ready = tls.is_handshake_done();
+                tls.feed(&buf[..n]).map_err(Error::Tls)?;
+                talk.out.append(&mut tls.take_out());
+                if !ready && tls.is_handshake_done() {
+                    let request = core::mem::take(&mut talk.request);
+                    talk.out
+                        .append(&mut tls.write_app(&request).map_err(Error::Tls)?);
+                }
+                tls.take_app()
+            }
+            None => buf[..n].to_vec(),
+        };
+        if !plain.is_empty()
+            && let Some(response) = talk.parser.feed(&plain).map_err(|_| Error::BadAnswer)?
+        {
+            return Ok(Some(response));
+        }
+        if talk.tls.as_ref().is_some_and(Tls::is_closed) {
+            return talk.parser.finish().map(Some).map_err(|_| Error::BadAnswer);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
