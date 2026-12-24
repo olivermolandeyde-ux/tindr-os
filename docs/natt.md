@@ -101,3 +101,18 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - Uløst, flyktig: markøren i Editor blinket én gang ikke tilbake etter at vinduet var flyttet
   (1 av 240 prøvekjøringer). Ikke gjenskapt etterpå.
 - Bilder er skrevet om i Varde og viser ekte PNG- og JPEG-filer (den gamle viste innebygde eksempler). Uten filer sier den fra. Grense: 256 kB per bilde.
+
+## Stå opp-oversikt (24. desember, om morgenen)
+
+Gjort i natt, alt på grenen `claude/ui-grunnmur`:
+
+- Styreflaten på HP-en: ny driver (I²C-HID). **Ikke prøvd på maskinen din** – det må du gjøre.
+- Editor og Bilder er skrevet om i Varde og er dem skrivebordet bruker. Fem av åtte apper er nå
+  Varde (Kalkulator, Filer, Innstillinger, Editor, Bilder).
+- Ferske underagenter har gitt begge nye appene minst 5.
+- En ledig maskin bruker mye mindre strøm (prøvd i QEMU).
+
+Ikke gjort: Terminal, System og Nett er fortsatt Rust, og skrivebordet selv likeså. Språk, lyder,
+Wi-Fi, Bluetooth, innlogging og av-knapp er ikke begynt på.
+
+Uløst: markøren i Editor kom én gang ikke tilbake etter at vinduet var flyttet (1 av 240).
