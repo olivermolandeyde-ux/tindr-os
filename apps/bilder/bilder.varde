@@ -5,8 +5,8 @@ import tindr.fil
 
 /// The largest file the system reads in one go.
 const STØRST = 262144
-/// How many names the list holds at a time; the wheel reaches those below the chosen one.
-const SYNLIGE = 40
+/// How many names a page of the list has: all of them are in sight.
+const SIDE = 7
 /// The most pictures listed.
 const FLEST = 500
 
@@ -37,18 +37,29 @@ fn erBilde(navn: String) -> Bool {
     return slutt == "png" || slutt == "jpg" || slutt == "jpeg"
 }
 
-/// Which pictures the list shows: those around the chosen one, so that it is always
-/// in sight.
-fn først(nå: Int, antall: Int) -> Int {
-    var fra = nå - 3
-    if fra < 0 { fra = 0 }
-    return fra
+/// The first and the one after the last on the page that has number `nå`.
+fn først(nå: Int) -> Int {
+    return nå / SIDE * SIDE
 }
 
 fn sist(nå: Int, antall: Int) -> Int {
-    var til = først(nå, antall) + SYNLIGE
+    var til = først(nå) + SIDE
     if til > antall { til = antall }
     return til
+}
+
+/// A long name with its middle left out: cameras tell their pictures apart at the end.
+fn kort(navn: String) -> String {
+    let antall = navn.antall
+    if antall <= 20 { return navn }
+    var ut = ""
+    var i = 0
+    for tegn in navn {
+        if i < 8 || i >= antall - 9 { ut = "\(ut)\(tegn)" }
+        if i == 8 { ut = "\(ut)…" }
+        i += 1
+    }
+    return ut
 }
 
 fn hvorMange(antall: Int) -> String {
@@ -122,15 +133,19 @@ app Bilder {
 
     /// Shows picture number `n`, counting round from either end.
     async fn vis(n: Int) {
-        fil = nil
-        melding = ""
-        if alle.erTom { return }
+        // The picture that is there stays until the next is open, so that nothing jumps.
+        if alle.erTom {
+            fil = nil
+            melding = ""
+            return
+        }
         var valgt = n
         if valgt < 0 { valgt = alle.antall - 1 }
         if valgt >= alle.antall { valgt = 0 }
         nå = valgt
         let funn = alle[valgt]
         if funn.byte > STØRST {
+            fil = nil
             melding = "\(funn.navn) er for stor til å vises: høyst 256 kB"
             return
         }
@@ -139,8 +154,12 @@ app Bilder {
             if !funn.mappe.erTom { dir = dir.mappe(funn.mappe) }
             let åpnet = try await dir.åpne(funn.navn)
             // Another may have been chosen while this one was opened.
-            if nå == valgt { fil = åpnet }
+            if nå == valgt {
+                fil = åpnet
+                melding = ""
+            }
         } catch {
+            fil = nil
             melding = "Kan ikke åpne \(funn.navn)"
         }
     }
@@ -162,21 +181,27 @@ app Bilder {
                     Tekst(hvorMange(alle.antall)).stil(.dempet)
                     Rull {
                         Kolonne(avstand: .s, justering: .strekk) {
-                            for i in først(nå, alle.antall)..<sist(nå, alle.antall) {
+                            for i in først(nå)..<sist(nå, alle.antall) {
                                 if i == nå {
-                                    Knapp(alle[i].navn) { await vis(i) }.stil(.uthevet)
+                                    Knapp(kort(alle[i].navn)) { await vis(i) }.stil(.uthevet)
                                 } else {
-                                    Knapp(alle[i].navn) { await vis(i) }.stil(.dempet)
+                                    Knapp(kort(alle[i].navn)) { await vis(i) }.stil(.dempet)
                                 }
                             }
                         }
                         .utfylling(.s)
                     }
+                    if alle.antall > SIDE {
+                        Rekke(avstand: .s, fordeling: .mellomrom) {
+                            Knapp("Tidligere") { await vis(først(nå) - SIDE) }.stil(.dempet)
+                            Knapp("Flere") { await vis(først(nå) + SIDE) }.stil(.dempet)
+                        }
+                    }
                     Knapp("Les på nytt") { await les() }.stil(.dempet)
                     if !mangler.erTom { Tekst(mangler).stil(.dempet) }
                 }
                 .utfylling(.s)
-                .maksBredde(200)
+                .maksBredde(220)
                 Kolonne(avstand: .s, justering: .strekk) {
                     if nå < alle.antall {
                         Tekst(merke(alle[nå]))
@@ -184,8 +209,16 @@ app Bilder {
                     }
                     if let f = fil {
                         Bilde(f)
+                    } else {
+                        // The same place as a picture, so that the buttons under it
+                        // stay where they are.
+                        Rull {
+                            Kolonne(avstand: .s, justering: .strekk) {
+                                Tekst(melding).stil(.dempet)
+                            }
+                            .utfylling(.m)
+                        }
                     }
-                    if !melding.erTom { Tekst(melding).stil(.dempet) }
                     // Also under a picture that cannot be shown: one goes on from it.
                     if !alle.erTom {
                         Rekke(avstand: .s, fordeling: .midt) {

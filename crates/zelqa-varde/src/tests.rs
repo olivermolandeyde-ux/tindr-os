@@ -3868,9 +3868,23 @@ fn the_list_follows_the_chosen_picture_among_many() {
         settle(&mut b);
     }
     assert!(said_so(&b, "21 av 30"), "{:?}", b.texts());
-    let shown = buttons(&b);
-    assert!(shown.iter().any(|n| n == "30.png"), "{shown:?}");
-    assert!(shown.len() <= 43, "{shown:?}");
+    // The page with the chosen one, whole.
+    let listed = |b: &Bench| -> Vec<String> {
+        let all = buttons(b).into_iter();
+        all.filter(|n| n.ends_with(".png")).collect()
+    };
+    let page: Vec<String> = (24..31).map(|n| format!("{n}.png")).collect();
+    assert_eq!(listed(&b), page);
+    // Choosing another on the page leaves the page as it is.
+    b.click("24.png");
+    settle(&mut b);
+    assert_eq!(listed(&b), page);
+    b.click("Flere");
+    settle(&mut b);
+    assert_eq!(listed(&b)[0], "31.png");
+    b.click("Tidligere");
+    settle(&mut b);
+    assert_eq!(listed(&b), page);
 }
 
 #[test]
@@ -3917,4 +3931,22 @@ fn reading_again_keeps_the_same_picture_and_the_names_are_in_order() {
     settle(&mut b);
     assert_eq!(names(&b), ["a.png", "c.png", "z.jpg"]);
     assert!(said_so(&b, "2 av 3"), "{:?}", b.texts());
+}
+
+#[test]
+fn the_buttons_stay_put_under_a_picture_that_cannot_be_shown() {
+    let big = vec![0u8; 300_000];
+    let mut b = viewer(&[("/home/a.png", RED_BLUE), ("/home/b.png", &big)]);
+    let next = b.centre(b.find(Kind::Button, "Neste"));
+    b.key(Key::Right);
+    settle(&mut b);
+    assert!(said_so(&b, "for stor"), "{:?}", b.texts());
+    assert_eq!(b.centre(b.find(Kind::Button, "Neste")), next);
+}
+
+#[test]
+fn a_long_name_keeps_its_end() {
+    let b = viewer(&[("/home/feriebilde-fra-nordnorge-0042.png", RED_BLUE)]);
+    let shown = buttons(&b);
+    assert!(shown.iter().any(|n| n == "feriebil…-0042.png"), "{shown:?}");
 }

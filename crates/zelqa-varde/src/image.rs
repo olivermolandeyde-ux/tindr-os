@@ -42,18 +42,21 @@ pub fn size(data: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// The picture in a file, its colours multiplied by how opaque they are, as
-/// [`Picture`] keeps them. `None` for what is not a picture or is too large.
-pub fn decode(data: &[u8]) -> Option<Picture> {
+/// The size of the picture in a file, when there is room to unpack it.
+fn fits(data: &[u8]) -> Option<(u32, u32)> {
     let (w, h) = size(data)?;
     // The depth stands after the sizes in a PNG's head.
     let deep = data.starts_with(&[0x89, b'P']) && data.get(24) == Some(&16);
     let most = if deep { MAX_PIXELS / 2 } else { MAX_PIXELS };
     let fits =
         w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && u64::from(w) * u64::from(h) <= most;
-    if !fits {
-        return None;
-    }
+    fits.then_some((w, h))
+}
+
+/// The picture in a file, its colours multiplied by how opaque they are, as
+/// [`Picture`] keeps them. `None` for what is not a picture or is too large.
+pub fn decode(data: &[u8]) -> Option<Picture> {
+    fits(data)?;
     let argb = |r: u8, g: u8, b: u8, a: u8| {
         let part = |v: u8| (u32::from(v) * u32::from(a) + 127) / 255;
         u32::from(a) << 24 | part(r) << 16 | part(g) << 8 | part(b)
@@ -128,5 +131,74 @@ pub fn scaled(
             });
             put(x as i32, y as i32, px);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    /// Where `scaled` draws, and with what.
+    fn drawn(picture: &Picture, room: (i32, i32), fill: bool) -> Vec<(i32, i32, u32)> {
+        let mut out = Vec::new();
+        scaled(picture, room, fill, 1, |x, y, px| out.push((x, y, px)));
+        out
+    }
+
+    fn corners(out: &[(i32, i32, u32)]) -> (i32, i32, i32, i32) {
+        let xs = || out.iter().map(|p| p.0);
+        let ys = || out.iter().map(|p| p.1);
+        (
+            xs().min().unwrap(),
+            ys().min().unwrap(),
+            xs().max().unwrap(),
+            ys().max().unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_large_picture_keeps_its_shape_and_mixes_what_it_leaves_out() {
+        // Black and white, one pixel each: half of each in every pixel drawn.
+        let wide = Picture {
+            w: 8,
+            h: 4,
+            px: (0..32)
+                .map(|i| if i % 2 == 0 { 0xff00_0000 } else { 0xffff_ffff })
+                .collect(),
+        };
+        let out = drawn(&wide, (4, 4), false);
+        assert_eq!(corners(&out), (0, 1, 3, 2));
+        assert!(out.iter().all(|p| p.2 == 0xff80_8080), "{out:x?}");
+        // A tall one stands in the middle; filled, it covers the whole place.
+        let tall = Picture {
+            w: 4,
+            h: 8,
+            px: vec![0xffff_0000; 32],
+        };
+        assert_eq!(corners(&drawn(&tall, (4, 4), false)), (1, 0, 2, 3));
+        assert_eq!(corners(&drawn(&tall, (4, 4), true)), (0, 0, 3, 3));
+    }
+
+    #[test]
+    fn only_what_there_is_room_to_unpack_is_taken() {
+        let head = |w: u32, h: u32, depth: u8| {
+            let mut png = vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10, 0, 0, 0, 13];
+            png.extend_from_slice(b"IHDR");
+            png.extend_from_slice(&w.to_be_bytes());
+            png.extend_from_slice(&h.to_be_bytes());
+            png.extend_from_slice(&[depth, 6, 0, 0, 0]);
+            png
+        };
+        assert_eq!(size(&head(640, 480, 8)), Some((640, 480)));
+        // Only the head is here, so nothing decodes; what is told apart is whether the
+        // size is let through to the decoder at all.
+        let let_through = |w, h, depth| fits(&head(w, h, depth)).is_some();
+        assert!(let_through(2560, 1440, 8));
+        assert!(!let_through(2561, 1440, 8));
+        assert!(!let_through(8193, 1, 8));
+        assert!(!let_through(0, 1, 8));
+        assert!(let_through(1920, 960, 16));
+        assert!(!let_through(2560, 1440, 16));
     }
 }

@@ -484,7 +484,7 @@ impl Scene<'_> {
                     });
                 } else {
                     let (style, line) = style_of(Look::Muted, k);
-                    let words = "Kan ikke vise dette bildet";
+                    let words = "Kan ikke vise: for stort eller ukjent format";
                     let at = (
                         r.x + (r.w - width_of(words, &style)) / 2,
                         r.y + (r.h + line / 2) / 2,
