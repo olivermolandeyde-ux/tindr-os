@@ -39,10 +39,19 @@ app Nettleser {
             let svar = try await nett.hent(hvor)
             var tekst = try await svar.tekst()
             var fra = svar.adresse()
+            let slag = svar.hode("content-type").små()
+            var skrift = slag.erTom || slag.starterMed("text/")
+            for navn in ["html", "json", "xml", "javascript"] {
+                if slag.inneholder(navn) { skrift = true }
+            }
+            if !skrift {
+                melding = "ZELQA kan ikke vise denne filtypen ennå: \(slag)"
+                henter = false
+                return false
+            }
             // The place in the page that was asked for goes with the address.
             let ledd = hvor.splitt("#")
             if ledd.antall > 1 && !fra.inneholder("#") { fra = "\(fra)#\(ledd[1])" }
-            let slag = svar.hode("content-type").små()
             if !slag.erTom && !slag.inneholder("html") { tekst = somSide(tekst) }
             let forrige = her
             her = fra

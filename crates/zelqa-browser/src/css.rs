@@ -55,6 +55,8 @@ impl Stylesheet {
     /// Parses a CSS stylesheet. Unknown at-rules and invalid declarations are
     /// skipped; an unterminated comment or block is an error.
     pub fn parse(input: &str) -> Result<Stylesheet, CssError> {
+        // Comments may stand anywhere, also inside a selector: they go first.
+        let input = &without_comments(input)?;
         let bytes = input.as_bytes();
         let mut i = 0usize;
         let mut rules = Vec::new();
@@ -65,13 +67,6 @@ impl Stylesheet {
             }
             if i >= bytes.len() {
                 break;
-            }
-            if input[i..].starts_with("/*") {
-                let Some(end) = input[i + 2..].find("*/") else {
-                    return Err(CssError::Truncated);
-                };
-                i += 2 + end + 2;
-                continue;
             }
             if bytes[i] == b'@' {
                 // Skip an at-rule up to ';' or the end of its block.
@@ -87,20 +82,10 @@ impl Stylesheet {
             }
             let sel_start = i;
             while i < bytes.len() && bytes[i] != b'{' {
-                if input[i..].starts_with("/*") {
-                    break;
-                }
                 i += 1;
             }
             if i >= bytes.len() {
                 return Err(CssError::Truncated);
-            }
-            if input[i..].starts_with("/*") {
-                let Some(end) = input[i + 2..].find("*/") else {
-                    return Err(CssError::Truncated);
-                };
-                i += 2 + end + 2;
-                continue;
             }
             let sel_text = input[sel_start..i].trim();
             if sel_text.len() > MAX_SELECTOR {
@@ -229,13 +214,6 @@ fn skip_block(input: &str, open: usize) -> Result<usize, CssError> {
     let mut depth = 0i32;
     let mut i = open;
     while i < bytes.len() {
-        if input[i..].starts_with("/*") {
-            let Some(end) = input[i + 2..].find("*/") else {
-                return Err(CssError::Truncated);
-            };
-            i += 2 + end + 2;
-            continue;
-        }
         match bytes[i] {
             b'{' => depth += 1,
             b'}' => {
@@ -304,8 +282,8 @@ pub fn parse_selector(text: &str) -> Option<Selector> {
             }
             let name = &tail[..end];
             if !name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
             {
                 return None;
             }
@@ -550,6 +528,35 @@ impl Style {
         }
         s
     }
+}
+
+/// The sheet with each comment made a space. What looks like one inside quotes stays.
+fn without_comments(input: &str) -> Result<String, CssError> {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    // Where the part not yet copied begins; always at an ASCII byte or the very start.
+    let (mut from, mut i, mut quote) = (0, 0, None);
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if matches!(b, b'"' | b'\'') => quote = Some(b),
+            None if bytes[i..].starts_with(b"/*") => {
+                let end = bytes[i + 2..].windows(2).position(|w| w == b"*/");
+                let end = end.ok_or(CssError::Truncated)?;
+                out.push_str(&input[from..i]);
+                out.push(' ');
+                i += 2 + end + 2;
+                from = i;
+                continue;
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    out.push_str(&input[from..]);
+    Ok(out)
 }
 
 fn parse_length(text: &str, viewport_px: i32) -> Option<i32> {
@@ -967,5 +974,23 @@ mod tests {
             font("code { font-family: sans-serif }", p, "code"),
             Family::Sans
         );
+    }
+
+    #[test]
+    fn letters_of_any_kind_never_stop_the_reading_of_a_sheet() {
+        let sheet =
+            ".rød { color: red } p { font-family: Blåbær, serif } a /* å */ { color: blue }";
+        assert_eq!(Stylesheet::parse(sheet).map(|s| s.rules.len()), Ok(3));
+        let alphabet: Vec<char> = "{}();:,.#@/*\"' \nabpcoløræå€-0123!>[]=".chars().collect();
+        let mut state = 0x51f1_5eedu32;
+        for _ in 0..20_000 {
+            let mut text = alloc::string::String::new();
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            for _ in 0..(state >> 16) % 60 {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                text.push(alphabet[(state >> 16) as usize % alphabet.len()]);
+            }
+            let _ = Stylesheet::parse(&text);
+        }
     }
 }

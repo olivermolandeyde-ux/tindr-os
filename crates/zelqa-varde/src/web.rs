@@ -65,6 +65,7 @@ impl Page {
         let mut forms = false;
         arrange(&mut doc.root, false, &mut forms);
         let count = nodes_of(&doc.root);
+        let onward = sent_on(&doc.root);
         give_a_body(&mut doc.root);
         if let Some(body) = doc.root.find_tag_mut("body") {
             if count >= MAX_PAGE_NODES - 1 {
@@ -72,6 +73,12 @@ impl Page {
             } else if forms {
                 body.children
                     .push(paragraph("Skjemaene på siden kan ikke brukes ennå."));
+            } else if let Some(to) = onward.filter(|_| words(&body.text_shown()).is_empty()) {
+                body.children.push(Node::Element(Element {
+                    tag: "a".to_string(),
+                    attrs: alloc::vec![("href".to_string(), to)],
+                    children: alloc::vec![Node::Text("Siden sender deg videre hit".to_string())],
+                }));
             } else if scripted && words(&body.text_shown()).is_empty() {
                 body.children.push(paragraph(
                     "Denne siden viser ingenting uten skript, og ZELQA kjører ikke skript.",
@@ -185,6 +192,21 @@ impl Page {
         let laid = self.laid(width);
         laid.anchors.iter().find(|a| a.0 == name).map(|a| a.1)
     }
+}
+
+/// Where a page that only sends its reader on wants them.
+fn sent_on(root: &Element) -> Option<String> {
+    let mut all = Vec::new();
+    root.walk(&mut all);
+    let refresh = all.into_iter().find(|e| {
+        let kind = e.attr("http-equiv").unwrap_or("");
+        e.tag == "meta" && kind.eq_ignore_ascii_case("refresh")
+    })?;
+    let said = refresh.attr("content")?;
+    // As in `5; url='/new'`.
+    let at = said.to_ascii_lowercase().find("url=")?;
+    let to = said[at + 4..].trim().trim_matches(['\'', '"']);
+    (!to.is_empty()).then(|| to.to_string())
 }
 
 /// The text with runs of white space made one space.

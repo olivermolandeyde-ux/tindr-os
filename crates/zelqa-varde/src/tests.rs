@@ -45,6 +45,8 @@ struct Disk {
     pages: BTreeMap<String, (u16, String)>,
     /// Every address asked for, in order.
     fetches: Vec<String>,
+    /// What the servers say the kind of their answers is; nothing when empty.
+    kind: String,
 }
 
 #[derive(Clone, Default)]
@@ -63,7 +65,10 @@ impl System for Machine {
             Some((status, body)) => Ok(WebAnswer {
                 status: *status,
                 url,
-                headers: Vec::new(),
+                headers: match disk.kind.as_str() {
+                    "" => Vec::new(),
+                    kind => Vec::from([("content-type".to_string(), kind.to_string())]),
+                },
                 body: body.clone().into_bytes(),
             }),
             None => Err(()),
@@ -4989,6 +4994,42 @@ fn hostile_sizes_neither_stop_the_app_nor_fill_the_window_with_a_title() {
     b.picture(dark());
     assert_eq!(b.app.stopped(), None);
     assert!(b.texts().iter().all(|t| t.chars().count() <= 80));
+}
+
+#[test]
+fn norwegian_letters_in_a_style_do_no_harm() {
+    let b = shown(
+        "<style>.rød{color:red} p{font-family: Blåbær, serif} a /* hør */ {color:green}</style>\
+         <p class=rød>hei på deg</p>",
+    );
+    assert_eq!(page_text(&b), "hei på deg");
+}
+
+#[test]
+fn a_long_line_of_plain_text_is_broken_between_words() {
+    let line = "lesestoff utenfor ".repeat(20);
+    let b = shown(&format!("<pre>    {line}\nkort  linje</pre>"));
+    let all = page_text(&b);
+    assert_eq!(all.matches("lesestoff").count(), 20, "{all}");
+    assert_eq!(all.matches("utenfor").count(), 20, "{all}");
+}
+
+#[test]
+fn a_page_that_only_sends_on_gives_a_link_and_a_picture_file_is_refused() {
+    let mut b = shown("<meta http-equiv=Refresh content=\"0; URL='/nytt'\">");
+    assert!(page_text(&b).contains("sender deg videre"));
+    follow(&mut b, "/nytt");
+    let asked = b.machine.0.borrow().fetches.last().cloned();
+    assert_eq!(asked.as_deref(), Some("https://fjell.no/nytt"));
+    let mut b = nett();
+    visit(&mut b, FORSIDE);
+    b.machine.0.borrow_mut().kind = "image/png".into();
+    visit(&mut b, "http://fjell.no/kart/topp.html?lag=1");
+    b.shows("ZELQA kan ikke vise denne filtypen ennå: image/png");
+    assert!(
+        page_text(&b).contains("Blåbærturen"),
+        "the page before stays"
+    );
 }
 
 #[test]

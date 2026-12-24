@@ -2629,3 +2629,10 @@ tabellceller med avsnitt, `html`-regler (ikke lenger hvit tekst på hvitt), side
 `</head>`, gamle tegnsett, flere tegnkoder, heltallsoverløp ved ekstreme størrelser, `<br>`
 og lange titler. Gyllent bilde `browser-article` endret: den nummererte lista har nå tall.
 Ny karakter gjenstår.
+
+## 2026-12-24 – Nettleser vurdert fjerde gang: design 5, funksjon 3, kode 4
+
+Blokkerende: en norsk bokstav i en sides stilregler krasjet appen. Rettet og fuzzet.
+Rettet også: norske klassenavn virker, kommentarer hvor som helst, lange tekstlinjer brytes
+mellom ord, bilder og PDF sies fra om, og en side som bare sender videre gir en lenke.
+203 vertsprøver. Ny karakter for funksjon og kode gjenstår.

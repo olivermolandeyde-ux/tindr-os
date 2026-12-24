@@ -562,9 +562,6 @@ impl Ctx<'_> {
         if child_paints.len() > MAX_ITEMS || child_interactive.len() > MAX_INTERACTIVE {
             self.overflow = true;
         }
-        if self.overflow && depth > 0 {
-            // Keep whatever fit.
-        }
         let mut height = border * 2 + pad[0] + pad[2] + children_h;
         if let Some(h) = style.height {
             height = height.max(h.min(4000));
@@ -715,8 +712,16 @@ impl Ctx<'_> {
                 };
                 // Preformatted: each line is one unbreakable word, its spaces kept.
                 let lines: Vec<String> = if style.pre {
+                    let face = TextFace::new(style.family, style.italic);
                     let held = |l: &str| {
                         let l = l.trim_end_matches('\r').replace('\t', "    ");
+                        // A line too wide for the page is broken between its words, not
+                        // in the middle of one; only its indent is held then.
+                        if text_width(&l, style.font_px, style.bold, face) > width {
+                            let words = l.trim_start_matches(' ');
+                            let indent = "\u{a0}".repeat(l.len() - words.len());
+                            return indent + words;
+                        }
                         l.replace(' ', "\u{a0}")
                     };
                     text.split('\n').map(held).collect()
