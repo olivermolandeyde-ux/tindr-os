@@ -116,3 +116,11 @@ Ikke gjort: Terminal, System og Nett er fortsatt Rust, og skrivebordet selv like
 Wi-Fi, Bluetooth, innlogging og av-knapp er ikke begynt på.
 
 Uløst: markøren i Editor kom én gang ikke tilbake etter at vinduet var flyttet (1 av 240).
+
+## 24. desember, formiddag (du er våken)
+
+- Terminalen er nå i Varde og ser ut som en Linux-terminal: blå skrift, navn og sti i ledeteksten.
+  Du kan flytte markøren i linjen, skrive flere kommandoer med `;` og `&&`, og bla med Page Up.
+- Bilder er et galleri: mørkt rutenett med småbilder, album øverst og stort bilde når du klikker.
+- Seks av åtte apper er nå Varde. System og Nett gjenstår, og skrivebordet selv.
+- Ny streng karakter for terminalen og galleriet er bestilt, men ikke kommet ennå.
