@@ -2563,3 +2563,11 @@ det), spørsmålet «Sikker?» trekkes tilbake etter to oppdateringer, grafen si
 «Annet» i stedet for «Kjernen», og skjermtjenesten tåler nå alle sju apper samtidig (før
 ble den sjuende nektet uten beskjed). Ny karakter gjenstår.
 
+## 2026-12-24 – System fikk 4 igjen; rettet
+
+Store tall og lange tider brytes ikke lenger (korte formater, GB over 1000 MB), tastaturet
+følger appen når radene bytter plass og blir stående når knappen spør, knappen holder linja
+helt ned til 420 punkter, og lista har en rad for kjernen og vinduene. 184 vertsprøver og
+`app-system` på begge arkitekturer er grønne. Ikke gjort: Ctrl+Tab er ikke forklart noe sted
+i grensesnittet. Ny karakter gjenstår.
+

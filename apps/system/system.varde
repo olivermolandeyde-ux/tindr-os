@@ -47,10 +47,27 @@ fn tjenestenavn(sti: String) -> String {
     return fil
 }
 
-/// Bytes as megabytes with one decimal.
+/// Bytes as megabytes, with one decimal while there is room for it in a column.
 fn megabyte(byte: Int) -> String {
     let tideler = (byte * 10 + 524288) / 1048576
+    if tideler >= 10000 {
+        let gb = (byte * 10 + 536870912) / 1073741824
+        return "\(gb / 10),\(gb % 10) GB"
+    }
+    if tideler >= 1000 { return "\((byte + 524288) / 1048576) MB" }
     return "\(tideler / 10),\(tideler % 10) MB"
+}
+
+fn to(tall: Int) -> String {
+    if tall < 10 { return "0\(tall)" }
+    return "\(tall)"
+}
+
+/// A time as short as a column wants it.
+fn kortTid(sekunder: Int) -> String {
+    if sekunder < 60 { return "\(sekunder) s" }
+    if sekunder < 3600 { return "\(sekunder / 60):\(to(sekunder % 60))" }
+    return "\(sekunder / 3600):\(to(sekunder / 60 % 60)):\(to(sekunder % 60))"
 }
 
 fn tid(sekunder: Int) -> String {
@@ -267,6 +284,22 @@ app Oppgaver {
         return "Avslutt"
     }
 
+    /// The button's name for a screen reader, and whether it is waiting for an answer.
+    fn knappenavn(p: Prosess) -> String {
+        if spør == p.app { return "Avslutt \(p.navn) – sikker?" }
+        return "Avslutt \(p.navn)"
+    }
+
+    fn prosentbredde() -> Int {
+        if smal() { return 44 }
+        return 78
+    }
+
+    fn navnebredde() -> Int {
+        if smal() { return 120 }
+        return 170
+    }
+
     fn kjerneord() -> String {
         if finnes > kjerner { return "\(kjerner) av \(finnes) kjerner i bruk" }
         return kjernetall(kjerner)
@@ -396,13 +429,17 @@ app Oppgaver {
             }
             Rekke(avstand: .s) {
                 Lerret("size 10 10;")
-                Tekst("Prosess").stil(.dempet).maksBredde(170)
+                Tekst("Prosess").stil(.dempet).maksBredde(navnebredde())
                 if !smal() {
                     Tekst("Nr.").stil(.dempet).maksBredde(28)
                     Lerret("size 60 8;")
                 }
                 Tekst("Minne").stil(.dempet).maksBredde(68)
-                Tekst("Prosessor").stil(.dempet).maksBredde(78)
+                if smal() {
+                    Tekst("CPU").stil(.dempet).maksBredde(44)
+                } else {
+                    Tekst("Prosessor").stil(.dempet).maksBredde(78)
+                }
                 if !smal() { Tekst("Brukt tid").stil(.dempet).maksBredde(72) }
             }
             .utfylling(.s)
@@ -411,21 +448,32 @@ app Oppgaver {
                     for p in prosesser {
                         Rekke(avstand: .s) {
                             Lerret(prikk(farge(p)))
-                            Tekst(p.navn).maksBredde(170)
+                            Tekst(p.navn).maksBredde(navnebredde())
                             if !smal() {
                                 Tekst("\(p.id)").stil(.dempet).maksBredde(28)
                                 Lerret(stolpe(p.minne * 100 / størst(), farge(p), kant()))
                             }
                             Tekst(megabyte(p.minne)).maksBredde(68)
-                            Tekst("\(p.prosent) %").maksBredde(78)
-                            if !smal() { Tekst(tid(p.tid / 1000000000)).stil(.dempet).maksBredde(72) }
+                            Tekst("\(p.prosent) %").maksBredde(prosentbredde())
+                            if !smal() { Tekst(kortTid(p.tid / 1000000000)).stil(.dempet).maksBredde(72) }
                             if p.app >= 0 && p.app != EGEN {
                                 // One button, so that the keyboard stays on it.
-                                Knapp(knappeord(p.app)) { avslutt(p.app) }.stil(.dempet).etikett("Avslutt \(p.navn)")
+                                Knapp(knappeord(p.app)) { avslutt(p.app) }.stil(.dempet).etikett(knappenavn(p))
                             }
                         }
                         .minHøyde(40)
                     }
+                    // What no process has as its own, so that the list adds up.
+                    Rekke(avstand: .s) {
+                        Lerret(prikk(GRÅ))
+                        Tekst("Kjernen og vinduer").stil(.dempet).maksBredde(navnebredde())
+                        if !smal() {
+                            Tekst("").maksBredde(28)
+                            Lerret("size 60 8;")
+                        }
+                        Tekst(megabyte(felles())).stil(.dempet).maksBredde(68)
+                    }
+                    .minHøyde(40)
                 }
                 .utfylling(.s)
             }

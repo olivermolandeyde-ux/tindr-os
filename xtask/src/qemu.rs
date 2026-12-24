@@ -709,13 +709,13 @@ fn watch_system_app(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> 
     // Time for the list, and for the graph to have something to show.
     std::thread::sleep(Duration::from_secs(10));
     capture_screen(sock, png)?;
-    // Past the three ways of sorting to the one button there is: once to ask, and once
-    // more to mean it. A button that changes its words lets go of the keyboard.
+    // Past the three ways of sorting to the one button there is: Enter asks, and Enter
+    // once more means it.
     let key = |code: &str| format!("{},{}", key_event(code, true), key_event(code, false));
     let press = [key("tab"), key("tab"), key("tab"), key("tab"), key("ret")];
     send_events(sock, &press)?;
     std::thread::sleep(Duration::from_secs(1));
-    send_events(sock, &press)?;
+    send_events(sock, &[key("ret")])?;
     wait_tasks(serial, with.1, |n| n == with.0 - 1)
         .map(|_| ())
         .map_err(|e| format!("after ending the calculator: {e}"))

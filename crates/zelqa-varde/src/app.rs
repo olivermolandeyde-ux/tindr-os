@@ -118,7 +118,7 @@ pub struct App {
     pointer: (i32, i32),
     pub(crate) focus: Option<i32>,
     /// What each control was when it was last laid out, by its number.
-    was: Vec<(i32, Kind, String)>,
+    was: Vec<(i32, Kind, String, String)>,
     by_keys: bool,
     caret: bool,
     pub(crate) edits: Vec<Edit>,
@@ -363,19 +363,33 @@ impl App {
         }
         self.edits.retain(|e| tree.find(e.id).is_some());
         // The numbers of an app's views are not always its own for good: when a row
-        // above goes away, a button can get the number of the one that had the
-        // keyboard. It is not the same button, and does not have it.
+        // above goes away, or rows change places, a button can get the number of the
+        // one that had the keyboard. It is not the same button. A button that says what
+        // it is about (`.etikett`) is found again wherever it has gone; what stands
+        // after a dash in that says how it is, not which it is.
+        fn name(hint: &str) -> &str {
+            hint.split(" – ").next().unwrap_or(hint)
+        }
         if let Some(id) = self.focus
-            && let Some((_, kind, text)) = self.was.iter().find(|w| w.0 == id)
-            && tree.find(id).is_some_and(|i| {
-                let n = &tree.nodes[i];
-                n.kind != *kind || (n.kind == Kind::Button && n.text != *text)
-            })
+            && let Some((_, kind, text, hint)) = self.was.iter().find(|w| w.0 == id)
         {
-            self.focus = None;
+            let same = |n: &crate::tree::Node| {
+                n.kind == *kind
+                    && match n.kind {
+                        Kind::Button if !hint.is_empty() => name(&n.hint) == name(hint),
+                        Kind::Button => n.text == *text && n.hint.is_empty(),
+                        _ => true,
+                    }
+            };
+            if tree.find(id).is_some_and(|i| !same(&tree.nodes[i])) {
+                let moved = tree.nodes.iter().find(|n| !hint.is_empty() && same(n));
+                self.focus = moved.map(|n| n.id);
+            }
         }
         let takes = tree.nodes.iter().filter(|n| n.takes_focus());
-        self.was = takes.map(|n| (n.id, n.kind, n.text.clone())).collect();
+        self.was = takes
+            .map(|n| (n.id, n.kind, n.text.clone(), n.hint.clone()))
+            .collect();
         self.scrolled
             .retain(|s| s.0 == 0 || tree.find(s.0).is_some());
         let screen = Rect::new(0, 0, w, h);

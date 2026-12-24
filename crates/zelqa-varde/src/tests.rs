@@ -4294,7 +4294,7 @@ fn listed(b: &Bench) -> Vec<String> {
 fn what_runs_is_listed_with_what_it_uses() {
     let mut b = oppgaver();
     assert!(
-        cards(&b).contains("Minne 64,0 MB av 512,0 MB"),
+        cards(&b).contains("Minne 64,0 MB av 512 MB"),
         "{}",
         cards(&b)
     );
@@ -4444,4 +4444,73 @@ fn the_rows_of_the_process_list_are_evenly_spaced() {
     let at = |name: &str| b.centre(b.find(Kind::Text, name)).1;
     let (a, c, d) = (at("Skjerm og vinduer"), at("Editor"), at("System"));
     assert_eq!(c - a, d - c, "{a} {c} {d}");
+}
+
+#[test]
+fn the_keyboard_stays_with_the_app_it_stood_on() {
+    let mut b = oppgaver();
+    for _ in 0..4 {
+        b.key(Key::Tab);
+    }
+    b.key(Key::Enter);
+    settle(&mut b);
+    // The button now asks, and Enter once more, a moment later, means it.
+    told(&b.machine, "maskin.tid", "3000000000");
+    b.key(Key::Enter);
+    settle(&mut b);
+    let asked = b.machine.0.borrow().asked.clone();
+    assert!(asked.contains(&("avslutt".into(), "3".into())), "{asked:?}");
+}
+
+#[test]
+fn a_button_that_moves_takes_the_keyboard_with_it_and_no_other() {
+    let mut b = oppgaver();
+    let rows = |second: &str, third: &str| {
+        format!("2;varde.elf;6;4194304;0\n3;varde.elf;3;{second};0\n4;varde.elf;5;{third};0\n")
+    };
+    told(&b.machine, "maskin.prosesser", &rows("9000000", "8000000"));
+    b.wait(2_000);
+    settle(&mut b);
+    // The first button is the editor's, the larger of the two.
+    for _ in 0..4 {
+        b.key(Key::Tab);
+    }
+    // They change places.
+    told(&b.machine, "maskin.prosesser", &rows("8000000", "9000000"));
+    b.wait(2_000);
+    settle(&mut b);
+    b.key(Key::Enter);
+    settle(&mut b);
+    told(&b.machine, "maskin.tid", "9000000000");
+    b.key(Key::Enter);
+    settle(&mut b);
+    let asked = b.machine.0.borrow().asked.clone();
+    assert!(asked.contains(&("avslutt".into(), "3".into())), "{asked:?}");
+}
+
+#[test]
+fn large_numbers_and_narrow_windows_keep_each_row_on_one_line() {
+    let mut b = oppgaver();
+    told(
+        &b.machine,
+        "maskin.prosesser",
+        "1;services/display;0;268435456;754000000000\n3;varde.elf;3;2147483648;3723000000000\n",
+    );
+    b.wait(2_000);
+    settle(&mut b);
+    for width in [420, 660, 720] {
+        b.app.resize(width, 520, 1);
+        settle(&mut b);
+        let name = b.centre(b.find(Kind::Text, "Editor")).1;
+        let button = b.centre(b.find(Kind::Button, "Avslutt")).1;
+        assert!(name.abs_diff(button) <= 6, "{width}: {name} {button}");
+        for text in ["2,0 GB", "256 MB"] {
+            assert!(said_so(&b, text), "{width}: {:?}", b.texts());
+        }
+    }
+    assert!(
+        said_so(&b, "1:02:03") && said_so(&b, "12:34"),
+        "{:?}",
+        b.texts()
+    );
 }
