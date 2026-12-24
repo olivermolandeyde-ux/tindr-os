@@ -3225,7 +3225,7 @@ fn what_was_there_before_a_change_is_kept_and_can_be_brought_back() {
     assert_eq!(held(&b, "/home/.versjoner/1~notater.txt"), "blåbær");
     b.click("Versjoner");
     settle(&mut b);
-    b.click("1: blåbær (8 byte)");
+    b.click("1 (8 byte): blåbær");
     settle(&mut b);
     assert_eq!(held(&b, "/home/notater.txt"), "blåbær");
     assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær");
@@ -3533,7 +3533,7 @@ fn text_that_did_not_reach_its_file_is_there_when_the_window_is_opened_again() {
     assert!(said_so(&b, "Ulagret utkast"), "{:?}", b.texts());
     assert_eq!(held(&b, "/home/notater.txt"), "av en annen");
     // Chosen, it goes into the file, and what was there is kept.
-    b.click("Prøv igjen");
+    b.click("Legg i fila");
     settle(&mut b);
     assert_eq!(held(&b, "/home/notater.txt"), "blåbær!");
     let kept = kept_versions(&b);
@@ -3641,7 +3641,7 @@ fn a_draft_is_not_written_into_the_file_until_that_is_chosen() {
     b.click("notater.txt");
     settle(&mut b);
     assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær!?");
-    b.click("Prøv igjen");
+    b.click("Legg i fila");
     settle(&mut b);
     assert_eq!(held(&b, "/home/notater.txt"), "blåbær!?");
 }
@@ -3669,4 +3669,63 @@ fn undo_works_right_after_a_button() {
     b.ctrl('z');
     settle(&mut b);
     assert_eq!(held(&b, "/home/notater.txt"), "blåbær");
+}
+
+#[test]
+fn a_draft_that_cannot_be_written_keeps_the_user_on_it() {
+    let mut b = editor();
+    b.machine
+        .clone()
+        .write("/home/notater.txt", b"av en annen")
+        .unwrap();
+    add(&mut b, "!");
+    let mut b = reopened(b);
+    b.machine.0.borrow_mut().full = true;
+    add(&mut b, "?");
+    b.click("aa.txt");
+    settle(&mut b);
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær!?");
+    assert!(said_so(&b, "lagre eller forkast"), "{:?}", b.texts());
+}
+
+#[test]
+fn saved_is_not_said_of_a_file_that_holds_something_else() {
+    let mut b = editor();
+    b.machine
+        .clone()
+        .write("/home/notater.txt", b"av en annen")
+        .unwrap();
+    add(&mut b, "!");
+    b.key(Key::Backspace);
+    settle(&mut b);
+    assert!(said_so(&b, "endret et annet sted"), "{:?}", b.texts());
+    assert!(!b.texts().iter().any(|t| t == "Lagret"), "{:?}", b.texts());
+    // Written over by choice, and what was there is kept.
+    b.click("Skriv over");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær");
+    let kept = kept_versions(&b);
+    assert!(
+        kept.iter()
+            .any(|n| held(&b, &format!("/home/.versjoner/{n}")) == "av en annen"),
+        "{kept:?}"
+    );
+}
+
+#[test]
+fn what_is_given_up_can_be_found_among_the_versions() {
+    let mut b = editor();
+    b.machine
+        .clone()
+        .write("/home/notater.txt", b"av en annen")
+        .unwrap();
+    add(&mut b, "!");
+    b.click("Forkast");
+    settle(&mut b);
+    let kept = kept_versions(&b);
+    assert!(
+        kept.iter()
+            .any(|n| held(&b, &format!("/home/.versjoner/{n}")) == "blåbær!"),
+        "{kept:?}"
+    );
 }

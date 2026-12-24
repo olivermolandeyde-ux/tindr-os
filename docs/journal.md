@@ -2423,3 +2423,9 @@ fil» kunne tømme en fil laget et annet sted, og tidsreise viste frødata. Rett
 før noe lages, ulagret tekst legges i `/home/.utkast`, tidsreise viser til «Versjoner», versjon
 tas også før store slettinger og hver 300. lagring. Kjent: ved full disk går teksten tapt om
 vinduet lukkes (appen sier det), og versjonene har ikke tidspunkt.
+
+Fjerde ferske vurdering (089bed2): utseende 5, oppførsel 5, tester 5 – kravet nådd. De småfeilene
+den fant (tekst i utkast ved full disk, «Lagret» ved ulik fil, «Prøv igjen» ved konflikt, kuttet
+knapp, «Forkast» uten versjon, raske filklikk) er rettet etterpå, med prøver; ikke vurdert på
+nytt. Igjen: innliming med linjeskift når navnefeltet har fokus kan lage en fil, og Editor viser
+bare `.txt` rett i `/home` (ingen «åpne i Editor» fra Filer ennå).

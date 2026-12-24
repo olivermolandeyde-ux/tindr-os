@@ -120,6 +120,12 @@ app Editor {
     @tilstand var skrevet = 0
     /// A draft has been brought back, and the user has not said what is to become of it.
     @tilstand var avvent = false
+    /// The file holds something else than what this app last knew it to.
+    @tilstand var konflikt = false
+    /// The text is nowhere but here: its draft could not be written either.
+    @tilstand var bareHer = false
+    /// "Forkast" could not put the text away, and has said so once.
+    @tilstand var advart = false
 
     async fn lesListe() {
         do {
@@ -333,7 +339,7 @@ app Editor {
         viserVersjoner = false
         await lesListe()
         // Text that is only here is not thrown away by looking at another file.
-        if !ulest && !avvent && tekst != påDisk {
+        if !ulest && (bareHer || (!avvent && tekst != påDisk)) {
             if navn != vises { melding = "Ikke lagret: lagre eller forkast teksten først" }
             return
         }
@@ -345,9 +351,13 @@ app Editor {
         urørt = false
         skrevet = 0
         avvent = false
+        konflikt = false
+        advart = false
         do {
             let fil = try await hjem.mappe().åpne(navn)
             let innhold = try await fil.lesAlt()
+            // Another file may have been chosen while this one was read.
+            if vises != navn { return }
             if innhold.bytes.antall > STØRST {
                 melding = "\(navn) er for stor: den kan ikke være over 16 kB her"
                 return
@@ -367,22 +377,54 @@ app Editor {
         do {
             let fil = try await hjem.mappe().mappe(UTKAST).åpne(navn)
             let utkast = try await fil.lesAlt()
+            if vises != navn { return }
             if utkast != påDisk {
                 tekst = utkast
                 avvent = true
-                melding = "Ulagret utkast. «Prøv igjen» legger det i fila, «Forkast» fjerner det."
+                melding = "Ulagret utkast. «Legg i fila» eller «Forkast»."
             }
         } catch {
             // There is none.
         }
     }
 
-    /// The text is given up, and the file is read again.
+    /// The text is given up, and the file is read again. It is kept among the versions,
+    /// so that a wrong click can be taken back.
     async fn forkast() {
+        if !advart && vises.bytes.antall <= MAKS_NAVN {
+            if !await taVare(vises, tekst) {
+                advart = true
+                melding = "Teksten kan ikke tas vare på. «Forkast» en gang til sletter den."
+                return
+            }
+        }
         await fjernUtkast(vises)
         avvent = false
+        bareHer = false
         påDisk = tekst
         await åpne(vises)
+    }
+
+    /// The text takes the place of what someone else wrote, which is put away first.
+    async fn skrivOver() {
+        if skriver || ulest { return }
+        var lest = true
+        do {
+            let fil = try await hjem.mappe().åpne(vises)
+            påDisk = try await fil.lesAlt()
+        } catch .finnesIkke {
+            påDisk = ""
+        } catch {
+            lest = false
+        }
+        if !lest {
+            melding = "Ikke lagret: fila kan ikke leses"
+            return
+        }
+        urørt = true
+        avvent = false
+        konflikt = false
+        await lagre()
     }
 
     /// The text is put in a new file of its own, and the old one is left as it is.
@@ -416,6 +458,8 @@ app Editor {
         if lagret {
             await fjernUtkast(vises)
             avvent = false
+            bareHer = false
+            konflikt = false
             påDisk = innhold
             tekst = innhold
             await lesListe()
@@ -430,19 +474,30 @@ app Editor {
         if skriver || ulest { return }
         if avvent {
             // Typed into a draft: it stays a draft until the user has chosen.
-            let _ = await leggUtkast(vises, tekst)
+            bareHer = !await leggUtkast(vises, tekst)
+            if bareHer {
+                melding = "Utkastet kan ikke lagres. Lukker du vinduet, går teksten tapt."
+            }
             return
         }
         skriver = true
         var feil = ""
+        // Typed back to what the file held, it must still hold that.
+        if tekst == påDisk && !påDisk.erTom {
+            let uendret = await holder(påDisk)
+            if !uendret { feil = "Ikke lagret: \(vises) er endret et annet sted" }
+        }
         while feil.erTom && tekst != påDisk {
             feil = await skriv(tekst)
         }
         skriver = false
+        konflikt = feil == "Ikke lagret: \(vises) er endret et annet sted"
+        bareHer = false
         if !feil.erTom {
             if await leggUtkast(vises, tekst) {
                 melding = feil
             } else {
+                bareHer = true
                 melding = "\(feil). Lukker du vinduet, går teksten tapt."
             }
         } else {
@@ -452,6 +507,18 @@ app Editor {
         if feil.erTom && vises.bytes.antall > MAKS_NAVN {
             melding = "Lagret. Ingen versjoner: navnet er for langt."
         }
+    }
+
+    /// Whether the file holds `innhold` now.
+    async fn holder(innhold: String) -> Bool {
+        var det = false
+        do {
+            let fil = try await hjem.mappe().åpne(vises)
+            det = try await fil.lesAlt() == innhold
+        } catch {
+            det = false
+        }
+        return det
     }
 
     /// Writes `ny` to the file. Gives what went wrong, or nothing.
@@ -560,7 +627,7 @@ app Editor {
                 Rekke(avstand: .s, fordeling: .mellomrom) {
                     Tekst(vises).stil(.uthevet)
                     if viserVersjoner {
-                        Knapp("Tilbake til teksten") { await visVersjoner() }.stil(.dempet)
+                        Knapp("Tilbake") { await visVersjoner() }.stil(.dempet)
                     } else {
                         Knapp("Versjoner") { await visVersjoner() }.stil(.dempet)
                     }
@@ -576,7 +643,7 @@ app Editor {
                     Rull {
                         Kolonne(avstand: .s, justering: .strekk) {
                             for v in versjoner {
-                                Knapp("\(v.nummer): \(v.start) (\(v.byte) byte)") {
+                                Knapp("\(v.nummer) (\(v.byte) byte): \(v.start)") {
                                     await hentTilbake(v)
                                 }
                             }
@@ -588,13 +655,18 @@ app Editor {
                         await lagre()
                     }
                     Tekst(melding).stil(.dempet)
-                    if !skriver && (avvent || tekst != påDisk) {
+                    if !skriver && (avvent || konflikt || tekst != påDisk) {
                         Rekke(avstand: .s) {
-                            Knapp("Prøv igjen") {
-                                // A file that was taken away is made anew by this.
-                                if !await finnes(vises) { påDisk = "" }
-                                avvent = false
-                                await lagre()
+                            if avvent {
+                                Knapp("Legg i fila") { await skrivOver() }
+                            } else if konflikt {
+                                Knapp("Skriv over") { await skrivOver() }
+                            } else {
+                                Knapp("Prøv igjen") {
+                                    // A file that was taken away is made anew by this.
+                                    if !await finnes(vises) { påDisk = "" }
+                                    await lagre()
+                                }
                             }
                             Knapp("Lagre som ny fil") { await lagreSomNy() }
                             Knapp("Forkast") { await forkast() }.stil(.dempet)
