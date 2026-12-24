@@ -2402,3 +2402,12 @@ lagring i pakkeelementer og flere metoder etter hverandre. På HP-ens tabeller: 
 I²C) med seks prøver mot en etterlignet kontroller og flate, og tjenesten `touchpad`. Ikke prøvd på ekte
 maskin, og ikke vurdert av fersk underagent (ingen synlig UI-endring).
 
+
+## 2026-12-24: Editor i Varde på skrivebordet
+
+240/240 QEMU-kjøringer grønne etter styreflatedriveren. Editoren kjører nå som egen Varde-app.
+Nytt i verten: en bokstav går til tekstfeltet når intet felt er valgt, og appen sier fra til
+skrivebordet når det skrives, så markøren blinker (ny melding `Writing`; den manglet for alle
+apper). `kernel/build.rs` følger nå med på `.zel`-filene. Gylne bilder med editoren tegnes fra
+den ekte appen. Rust-editoren og dens tidsreise ligger fortsatt i `zelqa-desktop`. Venter på
+karakter fra fersk underagent.

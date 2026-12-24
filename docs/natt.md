@@ -92,7 +92,8 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
   er prøvd på verten mot en etterlignet kontroller. Om den virker på HP-en vet vi først når du
   har prøvd (`docs/NEEDS-OLIVER.md`).
 - Ryddet 40 GB gamle prøvedisker og byggfiler, disken var nesten full.
-- Editor er begynt i Varde (`apps/editor`): den lagrer mens du skriver og tar vare på forrige
-  versjon før den endrer en fil (høyst 20 versjoner og 128 kB). Skrivebordet bruker den ikke
-  ennå. **Se på dette før byttet:** tidsreise i Editor blir til «Versjoner» inne i appen. Det
+- Editor er skrevet om i Varde (`apps/editor`) og er nå den skrivebordet bruker. Den lagrer
+  ekte filer mens du skriver og tar vare på forrige versjon før den endrer en fil (høyst 20
+  versjoner og 128 kB). Markøren blinker også i Filer nå, det gjorde den ikke før. **Se på dette før byttet:** tidsreise i Editor blir til «Versjoner» inne i appen. Det
   er avtalt med hovedchatten, men endrer noe du kjenner.
+- Hele QEMU-serien: 240 av 240 grønne på begge arkitekturer (før Editor ble koblet inn).
