@@ -2524,3 +2524,5 @@ kolonner på linje. Grønn på x86-64 og ARM64. Ny karakter fra Oliver og undera
 Merk: appen selv bruker mye prosessor i QEMU uten akselerasjon (rundt 40 %) fordi den tegner
 alt på nytt hvert sekund; det bør måles og kuttes.
 
+Olivers karakter på det nye System-designet: **5** (kravet er 5). Beholdes.
+

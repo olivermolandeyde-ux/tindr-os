@@ -6,7 +6,7 @@ import tindr.fil
 
 /// The number this app has among the hosted ones.
 const EGEN = 6
-/// How many seconds of the processor the graph holds.
+/// How many looks at the processor the graph holds, one every other second.
 const HUSKET = 64
 /// The colours of the cards, and of the four things memory goes to.
 const KORT = "#1b2027"
@@ -245,7 +245,7 @@ app Oppgaver {
         return "Prosessor \(cpu) %, \(kjerneord()). Minne \(megabyte(brukt)) av \(megabyte(iAlt))."
     }
 
-    /// The processor over the last minute as a filled line, the newest at the right.
+    /// The processor over the last two minutes as a filled line, the newest at the right.
     fn prosessorkort(b: Int) -> String {
         var ut = "fill \(KORT); \(rundet(0, 0, b, KORTHØYDE, 12))"
         ut = "\(ut)\(ord(16, 26, 13, DEMPET, false, "Prosessor"))"
@@ -377,7 +377,8 @@ app Oppgaver {
         .vedStart {
             while true {
                 les()
-                await klokke.vent(1000)
+                // Looking costs something too: every other second is often enough.
+                await klokke.vent(2000)
             }
         }
     }

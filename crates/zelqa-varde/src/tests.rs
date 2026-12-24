@@ -4314,7 +4314,7 @@ fn what_runs_is_listed_with_what_it_uses() {
             .count(),
         1
     );
-    // A second later the editor has had half of one of the two processors.
+    // A look later the editor has had half of one of the two processors.
     b.machine.0.borrow_mut().usage[0] = 500_000_000;
     told(&b.machine, "maskin.tid", "2000000000");
     told(
@@ -4322,7 +4322,7 @@ fn what_runs_is_listed_with_what_it_uses() {
         "maskin.prosesser",
         "1;services/display;0;31457280;0\n2;varde.elf;6;4194304;0\n3;varde.elf;3;8388608;500000000\n",
     );
-    b.wait(1_000);
+    b.wait(2_000);
     settle(&mut b);
     assert!(cards(&b).contains("Prosessor 25 %"), "{}", cards(&b));
     assert!(said_so(&b, "25 %"));
