@@ -211,6 +211,7 @@ fn build_desktop_deps(root: &Path, target: &str) -> (PathBuf, PathBuf, Vec<PathB
         "assets/wallpaper",
         "crates/zelqa-png",
         "crates/zelqa-search",
+        "crates/zelqa-shell",
         "crates/zelqa-ui",
         "crates/zelqa-varde",
         "third_party/varde",
@@ -365,7 +366,14 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../assets/apps/permissions.txt");
     // The Varde apps are built into `varde.elf`.
-    for app in ["kalkulator", "filer", "innstillinger", "editor", "bilder"] {
+    for app in [
+        "kalkulator",
+        "filer",
+        "innstillinger",
+        "editor",
+        "bilder",
+        "terminal",
+    ] {
         println!("cargo:rerun-if-changed=../apps/{app}/{app}.zel");
     }
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));

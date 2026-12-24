@@ -10,7 +10,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use zelqa_design::type_scale as ts;
-use zelqa_gfx::{Canvas, FP, Rect, Style, Typeface, system_fonts};
+use zelqa_gfx::{Canvas, FP, Family, Rect, Style, TextFace, Typeface, system_fonts};
 
 const DEFAULT: (i32, i32) = (300, 150);
 const MAX_SIDE: f64 = 2000.0;
@@ -160,6 +160,8 @@ struct State {
     alpha: f64,
     erase: bool,
     bold: bool,
+    /// `font mono`: every letter as wide as the next.
+    mono: bool,
 }
 
 struct Drawing {
@@ -193,6 +195,7 @@ pub fn draw(commands: &str, k: i32) -> Picture {
             alpha: 1.0,
             erase: false,
             bold: false,
+            mono: false,
         },
         saved: Vec::new(),
         fill: Fill::Plain([0, 0, 0, 255]),
@@ -285,6 +288,7 @@ impl Drawing {
                     return None;
                 }
                 self.now.bold = v.get(2) == Some(&"bold");
+                self.now.mono = v.get(1) == Some(&"mono");
             }
             "text" => self.text(&v[4.min(v.len())..].join(" "), n(1)?, n(2)?, n(3)?),
             "textbox" => {
@@ -438,7 +442,8 @@ impl Drawing {
     fn lines(&self, words: &[&str], width: f64, px: f64) -> Vec<String> {
         // Measured large, so that rounding does not count.
         let style = self.style(px * 8.0);
-        let fits = |t: &str| f64::from(system_fonts().measure(t, &style)) <= width * 8.0 * 256.0;
+        let mono = self.now.mono;
+        let fits = |t: &str| f64::from(measure(t, &style, mono)) <= width * 8.0 * 256.0;
         let mut lines = Vec::new();
         let mut line = String::new();
         for word in words {
@@ -473,7 +478,8 @@ impl Drawing {
         }
         let style = self.style(px * size);
         let at = t.apply((x, y));
-        let long = system_fonts().measure(text, &style) / FP + 1;
+        let mono = self.now.mono;
+        let long = measure(text, &style, mono) / FP + 1;
         let (up, down) = (style.size as i32 * 5 / 4, style.size as i32 / 2);
         let edge = self.edge() + 2;
         // Not turned or stretched: right on the screen's pixels, as sharp as it gets.
@@ -486,10 +492,11 @@ impl Drawing {
             let y1 = (top + up + down).min(self.out.h + edge);
             let x = ((at.0 - f64::from(x0)) * f64::from(FP)) as i32;
             let y = ((at.1 - f64::from(y0)) * f64::from(FP)) as i32;
-            written(text, &style, (x, y), Rect::new(x0, y0, x1 - x0, y1 - y0))
+            let room = Rect::new(x0, y0, x1 - x0, y1 - y0);
+            written(text, &style, (x, y), room, mono)
         } else {
             let flat = Rect::new(0, 0, long + 6, up + down);
-            let flat = written(text, &style, (2 * FP, up * FP), flat);
+            let flat = written(text, &style, (2 * FP, up * FP), flat, mono);
             // Where each pixel comes from in the flat text.
             let place = t
                 .after(&Transform::shift(x, y))
@@ -515,17 +522,33 @@ impl Drawing {
 }
 
 /// `text` as cover, with the pen starting at `pen` (1/256 px) inside `r`.
-fn written(text: &str, style: &Style, pen: (i32, i32), r: Rect) -> Mask {
+fn written(text: &str, style: &Style, pen: (i32, i32), r: Rect, mono: bool) -> Mask {
     let mut mask = Mask::empty(r.x, r.y, r.w, r.h);
     let mut px = vec![0u32; mask.cover.len()];
     if let Some(mut c) = Canvas::new(&mut px, mask.w as u32, mask.h as u32) {
         let white = zelqa_design::Color::rgb(255, 255, 255);
-        c.text(text, pen.0, pen.1, style, white);
+        if mono {
+            let face = TextFace::new(Family::Mono, false).stack();
+            c.text_with(&face, text, pen.0, pen.1, style, white);
+        } else {
+            c.text(text, pen.0, pen.1, style, white);
+        }
     }
     for (out, px) in mask.cover.iter_mut().zip(px) {
         *out = px as u8;
     }
     mask
+}
+
+/// How long `text` is, in 1/256 pixels.
+fn measure(text: &str, style: &Style, mono: bool) -> i32 {
+    if mono {
+        TextFace::new(Family::Mono, false)
+            .stack()
+            .measure(text, style)
+    } else {
+        system_fonts().measure(text, style)
+    }
 }
 
 /// The cover at a point between pixels.

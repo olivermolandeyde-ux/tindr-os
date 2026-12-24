@@ -10,25 +10,26 @@ use zelqa_rt::{
     app_stop, bell, close, gate_create, invite, mem_create, mem_map, mem_unmap,
     pending, recv_handle, say, spawn_confined, try_send, try_send_handle, uptime_ns, usage,
 };
-use zelqa_window::{FromApp, Pointer, ToApp, key, setting};
+use zelqa_window::{FromApp, Pointer, ToApp, key, place, setting};
 
 /// The apps there are processes for: the number each has in `varde.elf`, and what it is
 /// started as, the program and the folder that is all it may touch (none here).
-pub const HOSTED: [(AppId, u64, &str); 5] = [
+pub const HOSTED: [(AppId, u64, &str); 6] = [
     (AppId::Calculator, 0, "varde.elf\0"),
     (AppId::Settings, 2, "varde.elf\0"),
     (AppId::Files, 1, "varde.elf\0/home"),
     (AppId::Editor, 3, "varde.elf\0/home"),
     (AppId::Images, 4, "varde.elf\0/home"),
+    (AppId::Terminal, 5, "varde.elf\0/home"),
 ];
 
-/// Where the pictures of the apps are mapped, one stretch for each: above the largest
-/// the heap can grow to (324 MB from the start) and below the end of what a Task can map
-/// (512 MB). A stretch holds a window of 3840 by 2400.
-const PICTURES_VA: u64 = 0x40_0000_0000 + 0x1480_0000;
-const STRETCH: u64 = 36 << 20;
-/// As many apps as have room there.
-const MAX_CLIENTS: usize = 5;
+/// Where the pictures of the apps are mapped: above the largest the heap can grow to
+/// (324 MB from the start) and below the end of what a Task can map (512 MB). Each takes
+/// what its window needs.
+const PICTURES: (u64, u64) = (0x40_0000_0000 + 0x1480_0000, 0x40_0000_0000 + 0x2000_0000);
+/// The largest picture, a window of 3840 by 2400.
+const LARGEST: u64 = 36 << 20;
+const MAX_CLIENTS: usize = 6;
 
 struct Client {
     app: AppId,
@@ -39,8 +40,8 @@ struct Client {
     ended: u64,
     /// The app is told things here, once it has said hello.
     to: Option<u64>,
-    /// Width and height of the picture that is mapped.
-    picture: Option<(i32, i32)>,
+    /// Width, height and place of the picture that is mapped.
+    picture: Option<(i32, i32, u64)>,
     /// It has a field that is being written in.
     writing: bool,
     /// What it has not taken yet, with the handle that goes along.
@@ -62,10 +63,6 @@ fn failed(rc: u64) -> bool {
     rc >= u64::MAX - 64
 }
 
-fn stretch(slot: usize) -> u64 {
-    PICTURES_VA + slot as u64 * STRETCH
-}
-
 fn code_of(k: Key) -> Option<(u32, bool)> {
     let code = match k {
         Key::Char(c) => c as u32,
@@ -84,6 +81,11 @@ fn code_of(k: Key) -> Option<(u32, bool)> {
         _ => return None,
     };
     Some((code, k == Key::Backtab))
+}
+
+/// The pages a picture of `w` by `h` pixels takes.
+fn pages(w: i32, h: i32) -> u64 {
+    (w.max(0) as u64 * h.max(0) as u64 * 4).div_ceil(4096)
 }
 
 impl Client {
@@ -223,8 +225,8 @@ impl Apps {
         if let Some(to) = client.to {
             let _ = close(to);
         }
-        if client.picture.is_some() {
-            let _ = mem_unmap(stretch(slot));
+        if let Some((_, _, at)) = client.picture {
+            let _ = mem_unmap(at);
         }
         let _ = (close(client.from), close(client.ended));
         self.clients[slot] = None;
@@ -232,24 +234,36 @@ impl Apps {
 
     /// A picture of a new size: the memory is made here, so that its size is known.
     fn resize(&mut self, app: AppId, (w, h, k, dark): (i32, i32, i32, bool)) {
-        let Some((slot, client)) = self.find(app) else {
+        let others: Vec<(u64, u64)> = self
+            .clients
+            .iter()
+            .flatten()
+            .filter(|c| c.app != app)
+            .filter_map(|c| c.picture)
+            .map(|(w, h, at)| (at, pages(w, h) * 4096))
+            .collect();
+        let Some((_, client)) = self.find(app) else {
             return;
         };
         let mut handle = 0;
-        // A window larger than one stretch holds gets a picture as high as fits; the
-        // rest of it stays plain.
-        let h = h.min((STRETCH / (w.max(1) as u64 * 4)) as i32);
-        if client.picture != Some((w, h)) {
-            let bytes = w as u64 * h as u64 * 4;
-            if client.picture.take().is_some() {
-                let _ = mem_unmap(stretch(slot));
+        // A window larger than the largest picture gets one as high as fits; the rest of
+        // it stays plain.
+        let h = h.min((LARGEST / (w.max(1) as u64 * 4)) as i32);
+        if client.picture.map(|p| (p.0, p.1)) != Some((w, h)) {
+            if let Some((_, _, at)) = client.picture.take() {
+                let _ = mem_unmap(at);
             }
-            handle = mem_create(bytes.div_ceil(4096));
-            if failed(handle) || mem_map(handle, stretch(slot)) != 0 {
+            let size = pages(w, h);
+            let Some(at) = place(&others, size * 4096, PICTURES) else {
+                say("display: no room for a window\n");
+                return;
+            };
+            handle = mem_create(size);
+            if failed(handle) || mem_map(handle, at) != 0 {
                 say("display: no memory for a window\n");
                 return;
             }
-            client.picture = Some((w, h));
+            client.picture = Some((w, h, at));
         }
         // An older size that has not left yet is of no use any more.
         client.queue.retain(|(m, old)| {
@@ -416,14 +430,14 @@ impl Apps {
                     Some(FromApp::Frame)
                         if !client.queue.iter().any(|q| q.0 == ToApp::Shown) =>
                     {
-                        if let Some((w, h)) = client.picture {
+                        if let Some((w, h, at)) = client.picture {
                             // SAFETY: this Task made the memory for `w` by `h` pixels
                             // and has it mapped here. The app has finished writing and
                             // waits for `Shown`; if it writes all the same, only its
                             // own window looks wrong.
                             let px = unsafe {
                                 core::slice::from_raw_parts(
-                                    stretch(slot) as *const u32,
+                                    at as *const u32,
                                     w as usize * h as usize,
                                 )
                             };

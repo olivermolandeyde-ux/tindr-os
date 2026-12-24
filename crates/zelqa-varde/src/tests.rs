@@ -3987,3 +3987,165 @@ fn pictures_are_in_norwegian_order() {
         .collect();
     assert_eq!(listed, ["zebra.png", "Ære.png", "Ørn.png", "Ål.png"]);
 }
+
+const TERMINAL: &[u8] = include_bytes!("../../../apps/terminal/terminal.zel");
+
+fn terminal() -> Bench {
+    let machine = Machine::default();
+    {
+        let mut m = machine.clone();
+        m.make_folder("/home").unwrap();
+        m.make_folder("/home/bilder").unwrap();
+        m.write("/home/notat.txt", "blåbær\n".as_bytes()).unwrap();
+    }
+    let mut app = App::load(TERMINAL, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(640, 420, 1);
+    app.start();
+    let mut b = Bench {
+        app,
+        machine,
+        h: 440,
+        k: 1,
+    };
+    settle(&mut b);
+    assert_eq!(b.app.stopped(), None);
+    b
+}
+
+/// The rows on the terminal's screen, read back from its drawing commands, and where
+/// the block is as (column, row).
+fn screen(b: &Bench) -> (Vec<String>, (usize, usize)) {
+    let commands = &b.nodes()[b.first(Kind::Canvas)].text;
+    let mut rows: Vec<Vec<char>> = Vec::new();
+    let mut block = (0, 0);
+    let column = |x: &str| ((x.parse::<i32>().unwrap() - 8) * 5 + 21) as usize / 42;
+    for command in commands.split(';') {
+        let words: Vec<&str> = command.split_whitespace().collect();
+        match words.first() {
+            Some(&"text") => {
+                let y: i32 = words[2].parse().unwrap();
+                // The dot of a semicolon stands a little above its row.
+                let (row, dot) = (((y - 22 + 7) / 20) as usize, (y - 22).rem_euclid(20) != 0);
+                if rows.len() <= row {
+                    rows.resize(row + 1, Vec::new());
+                }
+                for (i, c) in words[4].chars().enumerate() {
+                    let at = column(words[1]) + i;
+                    if rows[row].len() <= at {
+                        rows[row].resize(at + 1, ' ');
+                    }
+                    rows[row][at] = if dot { ';' } else { c };
+                }
+            }
+            Some(&"rect") => {
+                let y: i32 = words[2].parse().unwrap();
+                block = (column(words[1]), ((y - 9) / 20) as usize);
+            }
+            _ => {}
+        }
+    }
+    let rows = rows.into_iter().map(|r| r.into_iter().collect()).collect();
+    (rows, block)
+}
+
+fn command(b: &mut Bench, line: &str) {
+    b.write(line);
+    b.key(Key::Enter);
+    settle(b);
+}
+
+fn on_screen(b: &Bench, what: &str) -> bool {
+    screen(b).0.iter().any(|row| row.contains(what))
+}
+
+#[test]
+fn one_writes_after_the_prompt_at_the_block() {
+    let mut b = terminal();
+    let (rows, block) = screen(&b);
+    assert_eq!(rows, ["~>"]);
+    assert_eq!(block, (3, 0));
+    // Nothing has been clicked, and there is no field to click.
+    assert!(!b.nodes().iter().any(|n| n.kind == Kind::Field));
+    b.write("echo a  b");
+    let (rows, block) = screen(&b);
+    assert_eq!(rows, ["~> echo a  b"]);
+    assert_eq!(block, (12, 0));
+    b.key(Key::Backspace);
+    assert_eq!(screen(&b).0, ["~> echo a"]);
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(screen(&b).0, ["~> echo a", "a", "~>"]);
+}
+
+#[test]
+fn the_terminal_runs_commands_on_the_real_files_and_shows_what_they_say() {
+    let mut b = terminal();
+    command(&mut b, "ls");
+    assert!(
+        on_screen(&b, "notat.txt") && on_screen(&b, "bilder/"),
+        "{:?}",
+        screen(&b)
+    );
+    command(&mut b, "cat notat.txt");
+    assert!(on_screen(&b, "blåbær"), "{:?}", screen(&b));
+    command(&mut b, "cd bilder");
+    command(&mut b, "echo 'hei; du' > en.txt");
+    assert_eq!(held(&b, "/home/bilder/en.txt"), "hei; du\n");
+    assert!(on_screen(&b, "~/bilder> "), "{:?}", screen(&b));
+    // A semicolon separates the commands of a canvas and is drawn all the same.
+    assert!(on_screen(&b, "'hei; du'"), "{:?}", screen(&b));
+    command(&mut b, "tull");
+    assert!(on_screen(&b, "ukjent kommando: tull"), "{:?}", screen(&b));
+    b.ctrl('l');
+    assert_eq!(screen(&b).0, ["~/bilder>"]);
+    assert_eq!(b.app.stopped(), None);
+}
+
+#[test]
+fn the_arrows_bring_back_commands_and_old_rows_can_be_looked_at() {
+    let mut b = terminal();
+    command(&mut b, "echo en");
+    command(&mut b, "echo to");
+    let last = |b: &Bench| screen(b).0.last().cloned().unwrap_or_default();
+    b.key(Key::Up);
+    b.key(Key::Up);
+    assert_eq!(last(&b), "~> echo en");
+    b.key(Key::Down);
+    assert_eq!(last(&b), "~> echo to");
+    b.ctrl('u');
+    assert_eq!(last(&b), "~>");
+    command(&mut b, "seq 1 60");
+    let shown = |b: &Bench, what: &str| screen(b).0.iter().any(|r| r == what);
+    // A window of 420 points holds 18 rows within its margin.
+    assert_eq!(screen(&b).0.len(), 18);
+    assert!(shown(&b, "60") && !shown(&b, "30"));
+    b.key(Key::PageUp);
+    b.key(Key::PageUp);
+    b.key(Key::PageUp);
+    assert!(shown(&b, "30") && !shown(&b, "60"), "{:?}", screen(&b));
+    // What is typed goes to the end again.
+    b.write("x");
+    assert_eq!(last(&b), "~> x");
+}
+
+#[test]
+fn a_line_longer_than_the_window_goes_on_in_the_next_row() {
+    let mut b = terminal();
+    b.write(&"a".repeat(100));
+    let (rows, block) = screen(&b);
+    // 70 letters fit in a window of 640 points within its margin.
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].len(), 70);
+    assert_eq!(block, (103 - 70, 1));
+}
+
+#[test]
+fn the_shipped_terminal_is_built_from_its_source() {
+    let source = include_bytes!("../../../apps/terminal/terminal.varde");
+    let lock = include_str!("../../../apps/terminal/varde.lock");
+    let hash = source.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
+    assert!(lock.contains(&line), "build the app again: {line}");
+}

@@ -598,16 +598,22 @@ fn drive_files(
     Ok(())
 }
 
-/// `app-images`: opens the picture viewer from the dock, which starts its process, and
-/// compares the screen pixel for pixel.
-fn drive_images(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
+/// Opens `app` from the dock, which starts its process, types `keys` in it, and compares
+/// the screen pixel for pixel.
+fn drive_dock_app(
+    sock: &Path,
+    png: &Path,
+    golden: &Golden,
+    app: zelqa_desktop::AppId,
+    keys: &str,
+) -> Result<(), String> {
     let empty = Golden {
         path: golden.path.with_file_name("desktop-empty.png"),
         ..golden.clone()
     };
     let (width, height) =
         wait_screen(sock, png, &empty).map_err(|e| format!("before any input: {e}"))?;
-    let (x, y) = crate::scenes::images_button(width, height);
+    let (x, y) = crate::scenes::dock_button(app, width, height);
     {
         // Dropped before the capture: QMP serves one client at a time.
         let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
@@ -628,6 +634,22 @@ fn drive_images(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> 
         for down in [true, false] {
             send(format!(
                 r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#
+            ))?;
+        }
+        if !keys.is_empty() {
+            // The process has to be there to hear them.
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        for c in keys.chars() {
+            let code = match c {
+                '\n' => "ret".to_string(),
+                ' ' => "spc".to_string(),
+                c => c.to_string(),
+            };
+            send(format!(
+                "{},{}",
+                key_event(&code, true),
+                key_event(&code, false)
             ))?;
         }
     }
@@ -669,7 +691,13 @@ pub fn run_test(
                 }
                 if name == "app-images" {
                     let golden = golden.ok_or("app-images needs a golden")?;
-                    return drive_images(sock, png, golden);
+                    return drive_dock_app(sock, png, golden, zelqa_desktop::AppId::Images, "");
+                }
+                if name == "app-terminal" {
+                    let golden = golden.ok_or("app-terminal needs a golden")?;
+                    let line = crate::scenes::TERMINAL_LINE;
+                    let app = zelqa_desktop::AppId::Terminal;
+                    return drive_dock_app(sock, png, golden, app, line);
                 }
                 if name == "app-files" || name == "storage" {
                     // The second boot of `storage` asks for no picture and gets no input.

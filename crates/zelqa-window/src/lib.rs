@@ -326,9 +326,51 @@ pub fn trim<T>(queue: &mut VecDeque<(ToApp, T)>) {
     }
 }
 
+/// Where `len` bytes can lie from `from` up to `end` without touching any of `used`
+/// (start and length of each): the lowest place there is.
+pub fn place(used: &[(u64, u64)], len: u64, (from, end): (u64, u64)) -> Option<u64> {
+    let mut at = from;
+    loop {
+        let stop = at.checked_add(len)?;
+        if stop > end {
+            return None;
+        }
+        // Past the first range in the way, and look again.
+        let in_the_way = used
+            .iter()
+            .filter(|(start, len)| *start < stop && start + len > at)
+            .map(|(start, len)| start + len)
+            .max();
+        match in_the_way {
+            Some(after) => at = after,
+            None => return Some(at),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_are_placed_in_the_first_gap_that_holds_them() {
+        let room = (100, 200);
+        assert_eq!(place(&[], 100, room), Some(100));
+        assert_eq!(place(&[], 101, room), None);
+        let used = [(150, 10), (100, 20)];
+        assert_eq!(place(&used, 30, room), Some(120));
+        assert_eq!(place(&used, 31, room), Some(160));
+        assert_eq!(place(&used, 41, room), None);
+        // Never over another, whatever the order they stand in.
+        for len in 1..=40 {
+            if let Some(at) = place(&used, len, room) {
+                assert!(
+                    used.iter().all(|u| at + len <= u.0 || at >= u.0 + u.1),
+                    "{len}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_long_paste_keeps_its_start() {

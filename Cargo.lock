@@ -1020,6 +1020,7 @@ dependencies = [
  "zelqa-jpeg",
  "zelqa-look",
  "zelqa-png",
+ "zelqa-shell",
 ]
 
 [[package]]

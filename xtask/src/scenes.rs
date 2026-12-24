@@ -67,6 +67,7 @@ pub const SCENES: &[&str] = &[
     "desktop-overview",
     "desktop-overview-chosen",
     "desktop-images",
+    "desktop-terminal",
     "desktop-files",
     "desktop-files-scrolled",
     "desktop-files-reopened",
@@ -209,11 +210,41 @@ fn images_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
     Ok((app, dock))
 }
 
-/// Where the dock button of the picture viewer is.
-pub(crate) fn images_button(w: i32, h: i32) -> (i32, i32) {
+/// What `app-terminal` types.
+pub const TERMINAL_LINE: &str = "echo hei\n";
+
+/// The desktop with the terminal opened from the dock and one line run in it.
+fn terminal_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
+    use zelqa_desktop::{AppId, Desktop, Key};
+    let mut desktop = Desktop::new();
+    desktop.set_viewport(w, h);
+    desktop.host_app(AppId::Terminal);
+    let dock = desktop.dock_button_center(AppId::Terminal);
+    let package = include_bytes!("../../apps/terminal/terminal.zel");
+    let mut app = Calculator::start(
+        desktop,
+        dock,
+        AppId::Terminal,
+        package,
+        (640, 460),
+        StillMachine::default(),
+    )?;
+    for c in TERMINAL_LINE.chars() {
+        app.key(match c {
+            '\n' => Key::Enter,
+            ' ' => Key::Space,
+            c => Key::Char(c),
+        })?;
+    }
+    app.picture()?;
+    Ok((app, dock))
+}
+
+/// Where the dock button of `app` is.
+pub(crate) fn dock_button(app: zelqa_desktop::AppId, w: i32, h: i32) -> (i32, i32) {
     let mut desktop = zelqa_desktop::Desktop::new();
     desktop.set_viewport(w, h);
-    desktop.dock_button_center(zelqa_desktop::AppId::Images)
+    desktop.dock_button_center(app)
 }
 
 /// The desktop with the editor's window on it, for what must know where it is.
@@ -1003,6 +1034,14 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             });
             drawn.unwrap_or_else(|why| panic!("{name}: {why}"));
         }
+        // What `app-terminal` ends on: the terminal after a line has been run.
+        "desktop-terminal" => {
+            let drawn = terminal_desktop(c.width(), c.height()).map(|(app, at)| {
+                app.desktop.render(&mut c);
+                pointed_at(&mut c, &app.desktop, at);
+            });
+            drawn.unwrap_or_else(|why| panic!("{name}: {why}"));
+        }
         n if FILES_SCENES.contains(&n) => {
             let (desktop, at, _) = files_desktop(c.width(), c.height(), n)?;
             desktop.render(&mut c);
@@ -1244,6 +1283,7 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-overview"
             | "desktop-overview-chosen"
             | "desktop-images"
+            | "desktop-terminal"
             | "desktop-files"
             | "desktop-files-scrolled"
             | "desktop-files-reopened"

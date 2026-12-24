@@ -4,6 +4,7 @@
 
 use crate::canvas::Picture;
 use crate::image;
+use crate::shell::Shell;
 use crate::tree::Tree;
 use alloc::boxed::Box;
 use alloc::format;
@@ -69,6 +70,8 @@ pub enum Grant {
     Home,
     /// Reading the system's settings and asking for them to be changed.
     Settings,
+    /// Running the shell's commands on the home folder.
+    Shell,
 }
 
 impl Grant {
@@ -78,6 +81,7 @@ impl Grant {
             "Files" => Grant::Files,
             "Home" => Grant::Home,
             "Settings" | "Innstillinger" => Grant::Settings,
+            "Shell" | "Skall" => Grant::Shell,
             _ => return None,
         })
     }
@@ -85,6 +89,7 @@ impl Grant {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Handle {
+    Shell,
     Log,
     Ui,
     Clock,
@@ -117,6 +122,9 @@ pub(crate) struct HostState {
     next_handle: i32,
     next_op: i32,
     pending: Vec<Pending>,
+    /// The terminal's shell, and the read that waits for it to say something.
+    shell: Option<Shell>,
+    reading: Option<(i32, usize, usize)>,
     /// Files that have been cut to nothing but not yet written to the machine: the app
     /// writes their new content next, and both happen in one go, so that a write that
     /// fails leaves the old content there.
@@ -187,6 +195,8 @@ impl HostState {
             next_handle: 3,
             next_op: 0,
             pending: Vec::new(),
+            shell: None,
+            reading: None,
             drawing: None,
             unpacked: Vec::new(),
             listings: Vec::new(),
@@ -199,6 +209,11 @@ impl HostState {
             let handle = match right {
                 Grant::Clock => Handle::Clock,
                 Grant::Settings => Handle::Settings,
+                Grant::Shell => {
+                    let above = home.rsplit_once('/').map_or(home, |h| h.0);
+                    state.shell = Some(Shell::new(above));
+                    Handle::Shell
+                }
                 Grant::Files => Handle::Files(home.into()),
                 Grant::Home => {
                     let above = home.rsplit_once('/').map_or(home, |h| h.0);
@@ -355,6 +370,33 @@ impl HostState {
         let node = node.ok_or_else(|| wrong("ui_image for a node that is not there"))?;
         node.image = picture;
         Ok(Vec::new())
+    }
+
+    pub(crate) fn has_shell(&self) -> bool {
+        self.shell.is_some()
+    }
+
+    /// Gives the waiting read what the shell has written, if it has written anything.
+    fn answer_read(&mut self, memory: &mut Memory) -> Result<(), Trap> {
+        let (Some(shell), Some((op, at, room))) = (&mut self.shell, self.reading) else {
+            return Ok(());
+        };
+        if !shell.has_output() {
+            return Ok(());
+        }
+        let part = shell.take(room);
+        let status = match memory.write(at, part.as_bytes()) {
+            Ok(()) => 0,
+            Err(_) => Status::BadArgument as i32,
+        };
+        self.reading = None;
+        self.pending.push(Pending {
+            op,
+            due: 0,
+            status,
+            value: part.len() as i64,
+        });
+        Ok(())
     }
 
     fn folder(&mut self, name: &str, base: &str, args: &[Value], memory: &Memory) -> Answer {
@@ -603,6 +645,28 @@ impl Host for HostState {
                 | "ui_image",
                 Handle::Ui,
             ) => self.ui(name, args, memory),
+            ("shell_write", Handle::Shell) => {
+                let typed = text(memory, args, 1)?;
+                if let Some(shell) = &mut self.shell {
+                    shell.write(self.system.as_mut(), &typed);
+                }
+                self.answer_read(memory)?;
+                Ok(Vec::new())
+            }
+            ("shell_read", Handle::Shell) => {
+                let at = int(args, 1)? as u32 as usize;
+                let room = int(args, 2)?;
+                // One read waits at a time, and it must have room for a character.
+                if room < 4 || self.reading.is_some() {
+                    return self.answer(Err(Status::BadArgument));
+                }
+                self.next_op += 1;
+                let op = self.next_op;
+                self.reading = Some((op, at, room as usize));
+                self.answer_read(memory)?;
+                Ok(vec![Value::i32(op)])
+            }
+            ("shell_size", Handle::Shell) => Ok(Vec::new()),
             ("clock_now", Handle::Clock) => Ok(vec![Value::i64(self.system.wall_ms())]),
             ("clock_monotonic", Handle::Clock) => Ok(vec![Value::i64(self.system.monotonic_ns())]),
             ("clock_sleep", Handle::Clock) => {

@@ -1047,6 +1047,12 @@ impl App {
                 _ => {}
             }
         }
+        // A terminal drawn on a canvas has the keyboard from the start.
+        if let Some(id) = self.terminal_canvas()
+            && self.canvas_key(id, key, mods)
+        {
+            return;
+        }
         if let Some(i) = self.page_for(key, mods) {
             // At the end of what is there, as after a click below the last line.
             self.focus = Some(self.id(i));
@@ -1063,6 +1069,18 @@ impl App {
             return;
         }
         self.shortcut(key, mods);
+    }
+
+    /// The one canvas of an app with a shell, which takes the keys when nothing else
+    /// has been chosen.
+    fn terminal_canvas(&self) -> Option<i32> {
+        if !self.host.has_shell() || self.focus.is_some() {
+            return None;
+        }
+        let nodes = &self.host.tree.nodes;
+        let mut all = nodes.iter().filter(|n| n.kind == Kind::Canvas);
+        let one = all.next().filter(|n| n.callback(event::KEY_DOWN).is_some());
+        one.filter(|_| all.next().is_none()).map(|n| n.id)
     }
 
     /// The field of many lines a key of writing is meant for when none has been chosen: the only
@@ -1091,9 +1109,10 @@ impl App {
         let in_field = self.focused().is_some_and(|i| nodes[i].kind == Kind::Field);
         // An app with letters of its own gets them. A button that Enter presses does
         // not count: in the text, Enter is a new line.
-        let letters = nodes
-            .iter()
-            .any(|n| n.all(prop::SHORTCUT).any(|code| code != 10));
+        let letters = nodes.iter().any(|n| {
+            n.all(prop::SHORTCUT)
+                .any(|code| code != 10 && !(8592..=8595).contains(&code))
+        });
         if in_field || letters {
             return None;
         }
@@ -1102,7 +1121,20 @@ impl App {
             .iter()
             .copied()
             .filter(|&i| nodes[i].kind == Kind::TextArea);
-        areas.next().filter(|_| areas.next().is_none())
+        if let Some(area) = areas.next() {
+            return areas.next().is_none().then_some(area);
+        }
+        // A terminal: what is written goes to its line, also after a button. Only
+        // letters; Enter is for the button that runs the line.
+        if !self.host.has_shell() || !matches!(key, Key::Char(_)) {
+            return None;
+        }
+        let mut fields = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&i| nodes[i].kind == Kind::Field);
+        fields.next().filter(|_| fields.next().is_none())
     }
 
     fn key_in_picker(&mut self, id: i32, on: usize, key: Key) {
@@ -1170,7 +1202,10 @@ impl App {
             // Enter in a field has done what the field was for: what is written next is
             // not meant for it.
             let field = self.focused().is_some_and(|f| nodes[f].kind == Kind::Field);
-            if field && code == 10 {
+            // Where there is a text to go on in. A field that is all there is to
+            // write in keeps what is typed next, as a terminal's line does.
+            let page = nodes.iter().any(|n| n.kind == Kind::TextArea);
+            if field && page && code == 10 {
                 self.focus = None;
                 self.by_keys = false;
                 self.stale = true;

@@ -23,6 +23,7 @@ mod math;
 pub mod package;
 mod paint;
 mod raster;
+mod shell;
 #[cfg(test)]
 mod tests;
 pub mod tree;
