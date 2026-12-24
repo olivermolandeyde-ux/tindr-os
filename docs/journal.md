@@ -2429,3 +2429,14 @@ den fant (tekst i utkast ved full disk, «Lagret» ved ulik fil, «Prøv igjen»
 knapp, «Forkast» uten versjon, raske filklikk) er rettet etterpå, med prøver; ikke vurdert på
 nytt. Igjen: innliming med linjeskift når navnefeltet har fokus kan lage en fil, og Editor viser
 bare `.txt` rett i `/home` (ingen «åpne i Editor» fra Filer ennå).
+
+## 2026-12-24: ledig maskin sover
+
+Med en USB-kontroller beholdt første kjerne 1000 Hz-tikket. Nå sover den og spør kontrolleren
+hvert 8. ms, eller hvert 100. ms når avbruddet har vist seg å komme (bare på en udelt linje).
+QEMU i ro, én kjerne: 7 % → under 1 % av en vertskjerne. Å la de andre kjernene sove ga ingen
+målbar forskjell og er tatt ut.
+
+Hele serien: 239/240. `desktop-input` x86 feilet én gang: markøren i editoren kom ikke tilbake
+på 40 s etter at vinduet var flyttet. Ikke gjenskapt i 11 nye kjøringer, også under full last.
+**Uløst.** Søvnen kan ikke forklare den (kjernen våkner senest etter 100 ms).

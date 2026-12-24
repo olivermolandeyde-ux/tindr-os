@@ -795,6 +795,16 @@ pub fn bind_irq(task: u32, index: usize, gate: u32) -> Result<(), u64> {
 pub fn fire_irq_line(gsi: u32) -> bool {
     let mut hit = false;
     let n = count();
+    // On a line two bound devices share, an interrupt does not say whose it was, and so
+    // is proof of neither's routing.
+    let alone = DEV
+        .lock()
+        .devs
+        .iter()
+        .filter(|d| d.live && d.irq_gate.is_some())
+        .filter(|d| d.irq_line == Some(gsi) || d.irq_line2 == Some(gsi))
+        .count()
+        == 1;
     for i in 0..n {
         let bound = {
             let mut st = DEV.lock();
@@ -803,7 +813,7 @@ pub fn fire_irq_line(gsi: u32) -> bool {
                     && (d.irq_line == Some(gsi) || d.irq_line2 == Some(gsi))
                     && d.irq_gate.is_some()
             });
-            found.map(|d| d.heard = true).is_some()
+            found.map(|d| d.heard |= alone).is_some()
         };
         if bound && fire_irq(i) {
             hit = true;

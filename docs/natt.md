@@ -97,3 +97,6 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
   versjoner og 128 kB). Markøren blinker også i Filer nå, det gjorde den ikke før. **Se på dette før byttet:** tidsreise i Editor blir til «Versjoner» inne i appen. Det
   er avtalt med hovedchatten, men endrer noe du kjenner.
 - Hele QEMU-serien: 240 av 240 grønne på begge arkitekturer (før Editor ble koblet inn).
+- Mindre strømbruk i ro: en ledig maskin sover nå mellom gangene den spør USB.
+- Uløst, flyktig: markøren i Editor blinket én gang ikke tilbake etter at vinduet var flyttet
+  (1 av 240 prøvekjøringer). Ikke gjenskapt etterpå.
