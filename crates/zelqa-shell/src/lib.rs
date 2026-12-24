@@ -215,6 +215,50 @@ fn input_or_file(files: &mut dyn Files, args: &[String], input: &[u8]) -> Result
     }
 }
 
+/// The choices written first, `-rf` as `r` and `f`, and what stands after them. `Err` for
+/// a choice the command does not know.
+fn choices<'a>(args: &'a [String], known: &str) -> Result<(Vec<char>, &'a [String]), ()> {
+    let mut chosen = Vec::new();
+    let mut rest = &args[1..];
+    while let Some(letters) = rest.first().and_then(|a| a.strip_prefix('-'))
+        && !letters.is_empty()
+    {
+        if !letters.chars().all(|c| known.contains(c)) {
+            return Err(());
+        }
+        chosen.extend(letters.chars());
+        rest = &rest[1..];
+    }
+    Ok((chosen, rest))
+}
+
+/// Takes away a file, or a folder and all in it.
+fn remove_all(files: &mut dyn Files, path: &str, deep: u32) -> Result<(), ()> {
+    if deep < 32
+        && let Ok(listed) = files.list(path)
+    {
+        for name in to_string(&listed).lines() {
+            let below = format!("{path}/{}", name.trim_end_matches('/'));
+            remove_all(files, &below, deep + 1)?;
+        }
+    }
+    files.remove(path)
+}
+
+/// Where a file called `from` lands when it is copied or moved to `to`: in `to` when
+/// that is a folder.
+fn landing(files: &mut dyn Files, from: &str, to: &str) -> String {
+    if files.list(to).is_err() {
+        return to.to_string();
+    }
+    let name = from
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(from);
+    format!("{}/{name}", to.trim_end_matches('/'))
+}
+
 /// Runs one built-in command with `input` on its standard input. Gives its status and
 /// what it wrote; `Err` for a command there is none of, or one that could not be done.
 #[allow(clippy::result_unit_err)]
@@ -266,18 +310,41 @@ pub fn run_command(
             Ok((0, out.into_bytes()))
         }
         "mkdir" => {
-            if args.len() < 2 {
+            let (chosen, paths) = choices(args, "p")?;
+            if paths.is_empty() {
                 return Err(());
             }
-            Ok((i32::from(files.make_folder(&args[1]).is_err()), Vec::new()))
+            let parents = chosen.contains(&'p');
+            let mut status = 0;
+            for path in paths {
+                if parents {
+                    // Each folder on the way, those that are there already left be.
+                    let ends = path.match_indices('/').map(|m| m.0).chain([path.len()]);
+                    for end in ends.filter(|&end| end > 0) {
+                        let part = &path[..end];
+                        if files.list(part).is_err() && files.make_folder(part).is_err() {
+                            status = 1;
+                        }
+                    }
+                } else if files.make_folder(path).is_err() {
+                    status = 1;
+                }
+            }
+            Ok((status, Vec::new()))
         }
         "rm" => {
-            if args.len() < 2 {
+            let (chosen, paths) = choices(args, "rf")?;
+            if paths.is_empty() {
                 return Err(());
             }
             let mut status = 0;
-            for p in &args[1..] {
-                if files.remove(p).is_err() {
+            for path in paths {
+                let gone = if chosen.contains(&'r') {
+                    remove_all(files, path, 0)
+                } else {
+                    files.remove(path)
+                };
+                if gone.is_err() && !chosen.contains(&'f') {
                     status = 1;
                 }
             }
@@ -297,25 +364,45 @@ pub fn run_command(
                 return Err(());
             }
             let data = files.read(&args[1])?;
-            files.write(&args[2], &data)?;
+            let to = landing(files, &args[1], &args[2]);
+            files.write(&to, &data)?;
             Ok((0, Vec::new()))
         }
         "mv" => {
             if args.len() != 3 {
                 return Err(());
             }
-            if files.rename(&args[1], &args[2]).is_ok() {
+            let to = landing(files, &args[1], &args[2]);
+            if files.rename(&args[1], &to).is_ok() {
                 return Ok((0, Vec::new()));
             }
             let data = files.read(&args[1])?;
-            files.write(&args[2], &data)?;
+            files.write(&to, &data)?;
             files.remove(&args[1])?;
             Ok((0, Vec::new()))
         }
         "ls" => {
-            let path = args.get(1).cloned().unwrap_or_else(|| "/".to_string());
-            let out = files.list(&path)?;
-            Ok((0, out))
+            let (chosen, paths) = choices(args, "al1")?;
+            let path = paths.first().cloned().unwrap_or_else(|| "/".to_string());
+            let mut out = String::new();
+            for name in to_string(&files.list(&path)?).lines() {
+                // As on any such system, names that begin with a dot are not shown.
+                if name.starts_with('.') && !chosen.contains(&'a') {
+                    continue;
+                }
+                if chosen.contains(&'l') {
+                    let size = match name.ends_with('/') {
+                        true => "-".to_string(),
+                        false => files
+                            .read(&format!("{}/{name}", path.trim_end_matches('/')))
+                            .map_or("?".to_string(), |data| data.len().to_string()),
+                    };
+                    out.push_str(&format!("{size:>8}  "));
+                }
+                out.push_str(name);
+                out.push('\n');
+            }
+            Ok((0, out.into_bytes()))
         }
         "cat" => {
             let mut out = Vec::new();
@@ -386,14 +473,14 @@ pub fn run_command(
             Ok((0, out))
         }
         "grep" => {
-            let mut quiet = false;
-            let mut index = 1;
-            if args.get(1).map(String::as_str) == Some("-q") {
-                quiet = true;
-                index = 2;
-            }
-            let pattern = args.get(index).ok_or(())?;
-            let file_index = index + 1;
+            let (chosen, rest) = choices(args, "qiv")?;
+            let (quiet, any_case) = (chosen.contains(&'q'), chosen.contains(&'i'));
+            let pattern = rest.first().ok_or(())?;
+            let pattern = match any_case {
+                true => pattern.to_lowercase(),
+                false => pattern.clone(),
+            };
+            let file_index = args.len() - rest.len() + 1;
             let data = if args.len() > file_index {
                 files.read(&args[file_index])?
             } else {
@@ -402,7 +489,11 @@ pub fn run_command(
             let mut out = Vec::new();
             let mut found = false;
             for line in lines(&data) {
-                if String::from_utf8_lossy(line).contains(pattern.as_str()) {
+                let mut text = to_string(line);
+                if any_case {
+                    text = text.to_lowercase();
+                }
+                if text.contains(&pattern) != chosen.contains(&'v') {
                     found = true;
                     if !quiet {
                         out.extend_from_slice(line);

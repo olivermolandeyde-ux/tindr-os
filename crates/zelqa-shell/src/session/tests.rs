@@ -115,8 +115,8 @@ fn nothing_above_the_root_is_reached() {
     }
     let _ = run(&mut s, &mut disk, "cd ..");
     assert_eq!(s.prompt(), "bruker@zelqa:~$ ");
-    assert!(run(&mut s, &mut disk, "rm /").contains("kunne ikke"));
-    assert!(run(&mut s, &mut disk, "rm ~").contains("kunne ikke"));
+    assert!(run(&mut s, &mut disk, "rm /").contains("hjemmemappa"));
+    assert!(run(&mut s, &mut disk, "rm ~").contains("hjemmemappa"));
     assert!(disk.folders.contains("/home"));
     let _ = run(&mut s, &mut disk, "echo x > ../../ut");
     assert!(disk.files.contains_key("/home/ut"));
@@ -137,8 +137,8 @@ fn what_cannot_be_done_is_said() {
     );
     assert_eq!(run(&mut s, &mut disk, "ls 2>&1"), "& støttes ikke ennå\n");
     assert_eq!(
-        run(&mut s, &mut disk, "ls -l"),
-        "ls: valget -l støttes ikke\n"
+        run(&mut s, &mut disk, "ls -x"),
+        "ls: valget -x støttes ikke\n"
     );
     assert!(run(&mut s, &mut disk, "cd borte").contains("ingen mappe"));
     assert_eq!(run(&mut s, &mut disk, "| cat"), "syntaksfeil\n");
@@ -215,4 +215,54 @@ fn norwegian_letters_are_letters() {
     ] {
         assert_eq!(run(&mut s, &mut disk, line), said, "{line}");
     }
+}
+
+#[test]
+fn the_usual_forms_of_the_file_commands_work() {
+    let (mut disk, mut s) = home();
+    for line in [
+        "mkdir -p a/b/c d",
+        "echo Hei > f.txt",
+        "cp f.txt a/b",
+        "mv f.txt d",
+    ] {
+        assert_eq!(run(&mut s, &mut disk, line), "", "{line}");
+    }
+    assert!(disk.folders.contains("/home/a/b/c"));
+    assert!(!disk.folders.iter().any(|f| f.contains("-p")));
+    assert_eq!(disk.files["/home/a/b/f.txt"], b"Hei\n");
+    assert_eq!(disk.files["/home/d/f.txt"], b"Hei\n");
+    assert_eq!(run(&mut s, &mut disk, "grep -i hei a/b/f.txt"), "Hei\n");
+    disk.files.insert("/home/.skjult".into(), b"x".to_vec());
+    assert_eq!(run(&mut s, &mut disk, "ls"), "a/\nd/\n");
+    assert!(run(&mut s, &mut disk, "ls -a").contains(".skjult"));
+    assert_eq!(run(&mut s, &mut disk, "ls -l d"), "       4  f.txt\n");
+    assert_eq!(run(&mut s, &mut disk, "rm -rf a finnesikke"), "");
+    assert!(!disk.folders.iter().any(|f| f.starts_with("/home/a")));
+    for line in ["rm -r .", "rm -rf ~", "rm -r /", "cd d; rm -r .."] {
+        assert!(
+            run(&mut s, &mut disk, line).contains("hjemmemappa"),
+            "{line}"
+        );
+    }
+    assert!(disk.files.contains_key("/home/d/f.txt"));
+    assert_eq!(run(&mut s, &mut disk, "clear; echo x"), "\x0cx\n");
+}
+
+#[test]
+fn tab_writes_out_what_is_certain_and_names_the_rest() {
+    let (mut disk, mut s) = home();
+    let _ = run(
+        &mut s,
+        &mut disk,
+        "mkdir notater; touch notat.txt blåbær blåveis",
+    );
+    let mut tab = |line: &str| s.complete(&mut disk, line);
+    assert_eq!(tab("ec"), ("echo ".into(), vec![]));
+    assert_eq!(tab("cat notat."), ("cat notat.txt ".into(), vec![]));
+    assert_eq!(tab("cd notate"), ("cd notater/".into(), vec![]));
+    assert_eq!(tab("cat bl"), ("cat blå".into(), vec![]));
+    let both = vec!["blåbær".to_string(), "blåveis".to_string()];
+    assert_eq!(tab("cat blå"), ("cat blå".into(), both));
+    assert_eq!(tab("cat finnesikke"), ("cat finnesikke".into(), vec![]));
 }

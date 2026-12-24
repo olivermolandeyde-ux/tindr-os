@@ -2492,3 +2492,9 @@ opptegning, og QEMU-prøven viser ekte bilder fra datadisken.
 Ikke løst: store kamerabilder. Ingen fil på ZELQA kan i dag skrives større enn 256 kB
 (systemkallene og datadisklageret), så det må løses i filsystemlaget først.
 
+## 2026-12-24 – Terminalen rettet etter karakteren 4
+
+`cp`/`mv` til mappe, `mkdir -p` og flere mapper, `rm -r`/`-f` (hjemmemappa kan ikke
+fjernes), `ls -a`/`-l` og `grep -i`/`-v`, `clear; echo x`, Tab-fullføring, og skjermen går nå
+helt ut til vinduskanten (ingen lys ramme). Ikke gjort: `*`-mønstre, Ctrl+V og markering.
+

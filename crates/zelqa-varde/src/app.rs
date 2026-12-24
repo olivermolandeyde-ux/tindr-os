@@ -1013,7 +1013,8 @@ impl App {
         }
         let focused = self.focused();
         let kind = focused.map(|i| self.host.tree.nodes[i].kind);
-        if key == Key::Tab {
+        // A terminal keeps Tab: it writes out a name there.
+        if key == Key::Tab && self.terminal_canvas().is_none() {
             self.next_focus(mods.shift);
             return;
         }

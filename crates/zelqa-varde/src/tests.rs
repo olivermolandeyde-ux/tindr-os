@@ -4128,8 +4128,8 @@ fn the_arrows_bring_back_commands_and_old_rows_can_be_looked_at() {
     assert_eq!(last(&b), "bruker@zelqa:~$");
     command(&mut b, "seq 1 60");
     let shown = |b: &Bench, what: &str| screen(b).0.iter().any(|r| r == what);
-    // A window of 420 points holds 18 rows within its margin.
-    assert_eq!(screen(&b).0.len(), 18);
+    // A window of 420 points holds 20 rows.
+    assert_eq!(screen(&b).0.len(), 20);
     assert!(shown(&b, "60") && !shown(&b, "30"));
     b.key(Key::PageUp);
     b.key(Key::PageUp);
@@ -4145,10 +4145,10 @@ fn a_line_longer_than_the_window_goes_on_in_the_next_row() {
     let mut b = terminal();
     b.write(&"a".repeat(100));
     let (rows, block) = screen(&b);
-    // 70 letters fit in a window of 640 points within its margin.
+    // 74 letters fit in a window of 640 points.
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].len(), 70);
-    assert_eq!(block, (116 - 70, 1));
+    assert_eq!(rows[0].len(), 74);
+    assert_eq!(block, (116 - 74, 1));
 }
 
 #[test]
@@ -4200,6 +4200,27 @@ fn a_long_answer_can_be_read_from_its_start() {
     assert!(shows(&b, "start") && shows(&b, "↑"), "{:?}", screen(&b));
     assert!(screen(&b).0.len() >= 17, "{:?}", screen(&b));
     assert_eq!(b.app.stopped(), None);
+}
+
+#[test]
+fn tab_completes_and_clear_is_a_command_like_another() {
+    let mut b = terminal();
+    let last = |b: &Bench| screen(b).0.last().cloned().unwrap_or_default();
+    b.write("cat not");
+    b.key(Key::Tab);
+    settle(&mut b);
+    assert_eq!(last(&b), "bruker@zelqa:~$ cat notat.txt");
+    b.key(Key::Enter);
+    settle(&mut b);
+    command(&mut b, "touch nummer");
+    b.write("cat n");
+    b.key(Key::Tab);
+    settle(&mut b);
+    assert!(on_screen(&b, "notat.txt  nummer"), "{:?}", screen(&b));
+    assert_eq!(last(&b), "bruker@zelqa:~$ cat n");
+    b.ctrl('u');
+    command(&mut b, "clear; echo x");
+    assert_eq!(screen(&b).0, ["x", "bruker@zelqa:~$"]);
 }
 
 #[test]

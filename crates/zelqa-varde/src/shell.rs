@@ -78,6 +78,17 @@ impl Shell {
     /// Takes what was typed; every finished line is run.
     pub fn write(&mut self, system: &mut dyn System, text: &str) {
         for c in text.chars() {
+            // Tab asks for the line to be written out; the answer stands between
+            // marks that no command writes: the line, then the names to choose from.
+            if c == '\t' {
+                let line = core::mem::take(&mut self.typed);
+                let (written, names) = self.session.complete(&mut Machine(system), &line);
+                self.output.push('\u{1}');
+                self.output.push_str(&written);
+                self.output.push('\u{1}');
+                self.output.push_str(&names.join("  "));
+                continue;
+            }
             if c != '\n' {
                 if self.typed.len() < LINE {
                     self.typed.push(c);

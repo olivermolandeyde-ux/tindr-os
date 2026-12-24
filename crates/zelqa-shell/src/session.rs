@@ -236,6 +236,57 @@ impl Session {
         format!("{}@{HOST}:~{at}$ ", self.name)
     }
 
+    /// What Tab makes of `line`: the word at its end written out as far as it is
+    /// certain, and the names to choose between when it is not.
+    pub fn complete(&mut self, files: &mut dyn Files, line: &str) -> (String, Vec<String>) {
+        let start = line
+            .rfind([' ', '|', ';', '&', '<', '>'])
+            .map_or(0, |at| at + 1);
+        let (before, word) = line.split_at(start);
+        let command = before.trim_end().is_empty() || before.trim_end().ends_with(['|', ';', '&']);
+        let cut = word.rfind('/').map_or(0, |at| at + 1);
+        let (folder, begun) = word.split_at(cut);
+        let mut found: Vec<String> = if command && folder.is_empty() {
+            let known = HELP.split_whitespace().chain(["cd", "help", "hjelp"]);
+            let mut all: Vec<String> = known.map(|n| format!("{n} ")).collect();
+            all.sort();
+            all.dedup();
+            all
+        } else {
+            let at = if folder.is_empty() { "." } else { folder };
+            let listed = files
+                .list(&resolve(&self.root, &self.at, at))
+                .unwrap_or_default();
+            crate::to_string(&listed)
+                .lines()
+                .map(|n| match n.ends_with('/') {
+                    true => n.to_string(),
+                    false => format!("{n} "),
+                })
+                .collect()
+        };
+        found.retain(|n| n.starts_with(begun) && (!n.starts_with('.') || begun.starts_with('.')));
+        let Some(first) = found.first() else {
+            return (line.to_string(), Vec::new());
+        };
+        // As far as all of them agree.
+        let mut same = first.len();
+        for name in &found[1..] {
+            let agree = first.char_indices().zip(name.chars());
+            let end = agree
+                .take_while(|((_, a), b)| a == b)
+                .last()
+                .map_or(0, |((at, a), _)| at + a.len_utf8());
+            same = same.min(end);
+        }
+        let written = format!("{before}{folder}{}", &first[..same]);
+        let choice = match found.len() > 1 && same <= begun.len() {
+            true => found.iter().map(|n| n.trim_end().to_string()).collect(),
+            false => Vec::new(),
+        };
+        (written, choice)
+    }
+
     /// Runs one line, which may hold several commands, and gives what they have to say.
     pub fn line(&mut self, files: &mut dyn Files, line: &str) -> Vec<u8> {
         let line = line.trim();
@@ -348,6 +399,15 @@ impl Session {
                 return Ok((0, Vec::new()));
             }
             "help" | "hjelp" => return Ok((0, HELP.as_bytes().to_vec())),
+            // The terminal clears its screen when it meets a form feed.
+            "clear" | "klar" => return Ok((0, b"\x0c".to_vec())),
+            "rm" => {
+                let root = stage.args.iter().skip(1).filter(|a| !a.starts_with('-'));
+                let mut root = root.filter(|a| resolve(&self.root, &self.at, a) == self.root);
+                if root.next().is_some() {
+                    return Err("rm: hjemmemappa kan ikke fjernes\n".to_string());
+                }
+            }
             "exit" => return Err("lukk vinduet for å avslutte\n".to_string()),
             _ => {}
         }
@@ -364,7 +424,7 @@ impl Session {
         };
         // `ls` on its own lists where one stands.
         let mut args = stage.args.clone();
-        if name == "ls" && args.len() == 1 {
+        if name == "ls" && args.iter().skip(1).all(|a| a.starts_with('-')) {
             args.push(".".to_string());
         }
         let (status, mut out) = run_command(&mut files, &args, &input).map_err(|()| {

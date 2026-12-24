@@ -244,12 +244,72 @@ app Terminal {
         if n != kolonner { brekkOm(n) }
     }
 
+    /// What the shell says, where a form feed clears the screen before it goes on.
+    fn skriv(tekst: String) {
+        let deler = tekst.splitt("\u{c}")
+        var i = 0
+        for del in deler {
+            if i > 0 {
+                rader = [""]
+                fortsetter = [false]
+                opp = 0
+            }
+            legg(del)
+            i += 1
+        }
+    }
+
+    /// The answer to Tab: what stood before the block, written out, and the names there
+    /// are to choose between, which are shown above a new line.
+    fn fullført(svar: String) {
+        let deler = svar.splitt("\u{1}")
+        if deler.antall < 3 { return }
+        var rest = ""
+        var i = 0
+        for tegnet in skrevet {
+            if i >= peker { rest = "\(rest)\(tegnet)" }
+            i += 1
+        }
+        skrevet = "\(deler[1])\(rest)"
+        peker = deler[1].antall
+        opp = 0
+        if !deler[2].erTom {
+            let venter = hele()
+            legg("\(skrevet)\n\(deler[2])\n\(venter)")
+        }
+    }
+
+    /// The last line, all its rows.
+    fn hele() -> String {
+        var venter = rader.siste ?? ""
+        var i = rader.antall - 1
+        while i > 0 && fortsetter[i] {
+            i -= 1
+            venter = "\(rader[i])\(venter)"
+        }
+        return venter
+    }
+
+    fn før_blokken() -> String {
+        var ut = ""
+        var i = 0
+        for tegnet in skrevet {
+            if i < peker { ut = "\(ut)\(tegnet)" }
+            i += 1
+        }
+        return ut
+    }
+
     async fn les() {
         do {
             while true {
                 let tekst = try await skall.les()
                 if tekst.erTom { break }
-                legg(tekst)
+                if tekst.hasPrefix("\u{1}") {
+                    fullført(tekst)
+                } else {
+                    skriv(tekst)
+                }
             }
         } catch {
             legg("\nskallet er borte")
@@ -258,12 +318,7 @@ app Terminal {
 
     /// Leaves only the line one writes on.
     fn tøm() {
-        var venter = rader.siste ?? ""
-        var i = rader.antall - 1
-        while i > 0 && fortsetter[i] {
-            i -= 1
-            venter = "\(rader[i])\(venter)"
-        }
+        let venter = hele()
         rader = [""]
         fortsetter = [false]
         opp = 0
@@ -279,10 +334,6 @@ app Terminal {
         let kommando = skrevet
         settLinje("")
         opp = 0
-        if kommando == "klar" || kommando == "clear" {
-            tøm()
-            return
-        }
         if !kommando.erTom {
             var ut: [String] = []
             var fra = 0
@@ -362,6 +413,8 @@ app Terminal {
         }
         if kode == "10" {
             kjør()
+        } else if kode == "9" {
+            skall.skriv("\(før_blokken())\t")
         } else if kode == "8" {
             slettBak()
         } else if kode == "127" {
@@ -392,18 +445,17 @@ app Terminal {
     }
 
     vis {
-        Kolonne(avstand: .ingen, justering: .strekk) {
-            Lerret(bilde())
-                .vedTastNed { kode, bokstav, holdt in tast(kode, bokstav, holdt) }
-                .vedStørrelse { b, h in størrelse(b, h) }
-                .vedRulling { dx, dy in
-                    if dy < 0 { bla(3) }
-                    if dy > 0 { bla(0 - 3) }
-                }
-                .etikett("Terminal")
-        }
-        .vedStart {
-            await les()
-        }
+        // The screen is all there is, to the edges of the window.
+        Lerret(bilde())
+            .vedTastNed { kode, bokstav, holdt in tast(kode, bokstav, holdt) }
+            .vedStørrelse { b, h in størrelse(b, h) }
+            .vedRulling { dx, dy in
+                if dy < 0 { bla(3) }
+                if dy > 0 { bla(0 - 3) }
+            }
+            .etikett("Terminal")
+            .vedStart {
+                await les()
+            }
     }
 }
