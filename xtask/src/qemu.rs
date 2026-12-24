@@ -706,8 +706,8 @@ fn watch_system_app(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> 
             None => std::thread::sleep(Duration::from_millis(500)),
         }
     }
-    // Time for the first picture with the list in it.
-    std::thread::sleep(Duration::from_secs(3));
+    // Time for the list, and for the graph to have something to show.
+    std::thread::sleep(Duration::from_secs(14));
     capture_screen(sock, png).map(|_| ())
 }
 

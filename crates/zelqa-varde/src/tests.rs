@@ -4275,6 +4275,11 @@ fn oppgaver() -> Bench {
     b
 }
 
+/// What a screen reader says for the two cards.
+fn cards(b: &Bench) -> String {
+    b.nodes()[b.first(Kind::Canvas)].hint.clone()
+}
+
 /// The names in the list, in the order they stand.
 fn listed(b: &Bench) -> Vec<String> {
     let names = ["Skjerm og vinduer", "System", "Editor", "Terminal"];
@@ -4288,12 +4293,16 @@ fn listed(b: &Bench) -> Vec<String> {
 #[test]
 fn what_runs_is_listed_with_what_it_uses() {
     let mut b = oppgaver();
-    assert!(said_so(&b, "Minne 64,0 MB av 512,0 MB"), "{:?}", b.texts());
-    assert!(said_so(&b, "12 %"));
+    assert!(
+        cards(&b).contains("Minne 64,0 MB av 512,0 MB"),
+        "{}",
+        cards(&b)
+    );
     assert!(said_so(&b, "3 prosesser"));
     // What no process has is shown too: 64 MB less the 42 the three have.
-    assert!(said_so(&b, "Kjerne og delt minne"));
-    assert!(said_so(&b, "22,0 MB"), "{:?}", b.texts());
+    let drawn = &b.nodes()[b.first(Kind::Canvas)].text;
+    assert!(drawn.contains("Kjernen"), "{drawn}");
+    assert!(drawn.contains(" 22,0 MB;"), "{drawn}");
     // The largest first.
     assert_eq!(listed(&b), ["Skjerm og vinduer", "Editor", "System"]);
     assert!(said_so(&b, "30,0 MB"), "{:?}", b.texts());
@@ -4315,7 +4324,7 @@ fn what_runs_is_listed_with_what_it_uses() {
     );
     b.wait(1_000);
     settle(&mut b);
-    assert!(said_so(&b, "Prosessor 25 %"), "{:?}", b.texts());
+    assert!(cards(&b).contains("Prosessor 25 %"), "{}", cards(&b));
     assert!(said_so(&b, "25 %"));
     b.click("Prosessorbruk");
     settle(&mut b);

@@ -8,8 +8,17 @@ import tindr.fil
 const EGEN = 6
 /// How many seconds of the processor the graph holds.
 const HUSKET = 64
+/// The colours of the cards, and of the four things memory goes to.
+const KORT = "#1b2027"
+const KANT = "#2c333b"
+const HVIT = "#e8eef1"
+const DEMPET = "#9ba6b1"
 const HONNING = "#e3a13a"
-const FLATE = "#10141a"
+const BLÅ = "#6cb6ff"
+const GRØNN = "#7fc79e"
+const GRÅ = "#66727e"
+/// How high the two cards are.
+const KORTHØYDE = 168
 
 struct Prosess {
     var id: Int
@@ -53,6 +62,38 @@ fn tid(sekunder: Int) -> String {
     if timer > 0 { return "\(timer) t \(minutter) min" }
     if minutter > 0 { return "\(minutter) min \(sekunder % 60) s" }
     return "\(sekunder) s"
+}
+
+/// A rectangle with rounded corners, as a path.
+fn rundet(x: Int, y: Int, b: Int, h: Int, r: Int) -> String {
+    let høyre = x + b
+    let bunn = y + h
+    return "path M \(x + r) \(y) L \(høyre - r) \(y) Q \(høyre) \(y) \(høyre) \(y + r) L \(høyre) \(bunn - r) Q \(høyre) \(bunn) \(høyre - r) \(bunn) L \(x + r) \(bunn) Q \(x) \(bunn) \(x) \(bunn - r) L \(x) \(y + r) Q \(x) \(y) \(x + r) \(y) Z;"
+}
+
+/// Words at `x`, the line they stand on at `y`.
+fn ord(x: Int, y: Int, størrelse: Int, farge: String, fet: Bool, tekst: String) -> String {
+    var skrift = "font sans"
+    if fet { skrift = "font sans bold" }
+    return "fill \(farge); \(skrift); text \(x) \(y) \(størrelse) \(tekst);"
+}
+
+/// The colour of what a process belongs to: the screen, an app or a service.
+fn farge(p: Prosess) -> String {
+    if p.app >= 0 { return BLÅ }
+    if p.navn == "Skjerm og vinduer" { return HONNING }
+    return GRØNN
+}
+
+fn prikk(farge: String) -> String {
+    return "size 10 10; fill \(farge); circle 5 5 4;"
+}
+
+/// A thin bar showing `del` of 100.
+fn stolpe(del: Int, farge: String) -> String {
+    var b = del * 90 / 100
+    if b < 3 { b = 3 }
+    return "size 90 8; fill \(KANT); \(rundet(0, 1, 90, 6, 3))fill \(farge); \(rundet(0, 1, b, 6, 3))"
 }
 
 fn kjernetall(antall: Int) -> String {
@@ -182,81 +223,151 @@ app Oppgaver {
         return brukt * 100 / iAlt
     }
 
-    /// The processor over the last minute, one bar a second, the newest at the right,
-    /// with a line at half and the scale written at the left.
-    fn graf() -> String {
-        var ut = "size \(bredde) 56; fill \(FLATE); rect 0 0 \(bredde) 56; fill #2c333b; rect 0 28 \(bredde) 1; fill \(HONNING);"
-        var x = bredde - historie.antall * 8
-        for del in historie {
-            let h = 1 + del * 54 / 100
-            if x >= 40 { ut = "\(ut)rect \(x) \(56 - h) 6 \(h);" }
-            x += 8
+    /// The memory of the processes that are of one colour.
+    fn andel(av: String) -> Int {
+        var sum = 0
+        for p in prosesser {
+            if farge(p) == av { sum += p.minne }
         }
-        return "\(ut)fill #9ba6b1; text 4 13 11 100 %;text 4 52 11 0 %;"
+        return sum
+    }
+
+    fn størst() -> Int {
+        var mest = 1
+        for p in prosesser {
+            if p.minne > mest { mest = p.minne }
+        }
+        return mest
+    }
+
+    /// What a screen reader says for the two cards.
+    fn oppsummering() -> String {
+        return "Prosessor \(cpu) %, \(kjerneord()). Minne \(megabyte(brukt)) av \(megabyte(iAlt))."
+    }
+
+    /// The processor over the last minute as a filled line, the newest at the right.
+    fn prosessorkort(b: Int) -> String {
+        var ut = "fill \(KORT); \(rundet(0, 0, b, KORTHØYDE, 12))"
+        ut = "\(ut)\(ord(16, 26, 13, DEMPET, false, "Prosessor"))"
+        ut = "\(ut)\(ord(16, 62, 32, HVIT, true, "\(cpu) %"))"
+        ut = "\(ut)\(ord(16, 82, 12, DEMPET, false, kjerneord()))"
+        let bunn = KORTHØYDE - 14
+        ut = "\(ut)fill \(KANT); rect 16 \(bunn) \(b - 32) 1; rect 16 \(bunn - 28) \(b - 32) 1;"
+        if historie.antall < 2 { return ut }
+        let steg = (b - 32) / (HUSKET - 1)
+        let start = b - 16 - (historie.antall - 1) * steg
+        var linje = ""
+        var x = start
+        var først = true
+        for del in historie {
+            let y = bunn - del * 56 / 100
+            if først {
+                linje = "M \(x) \(y)"
+                først = false
+            } else {
+                linje = "\(linje) L \(x) \(y)"
+            }
+            x += steg
+        }
+        ut = "\(ut)lingrad 0 \(bunn - 56) 0 \(bunn) 0 #e3a13a77 1 #e3a13a00; fill grad;"
+        ut = "\(ut)path \(linje) L \(b - 16) \(bunn) L \(start) \(bunn) Z;"
+        return "\(ut)nofill; stroke \(HONNING) 2; path \(linje); nostroke;"
+    }
+
+    /// How the memory in use is shared, as one bar and what its parts are.
+    fn minnekort(v: Int, b: Int) -> String {
+        var ut = "fill \(KORT); \(rundet(v, 0, b, KORTHØYDE, 12))"
+        ut = "\(ut)\(ord(v + 16, 26, 13, DEMPET, false, "Minne"))"
+        ut = "\(ut)\(ord(v + 16, 62, 32, HVIT, true, megabyte(brukt)))"
+        ut = "\(ut)\(ord(v + 16, 82, 12, DEMPET, false, "i bruk av \(megabyte(iAlt)) · \(minnedel()) %"))"
+        let bredt = b - 32
+        ut = "\(ut)fill \(KANT); \(rundet(v + 16, 94, bredt, 10, 5))"
+        let farger = [HONNING, BLÅ, GRØNN, GRÅ]
+        let navn = ["Skjerm", "Apper", "Tjenester", "Kjernen"]
+        let mengder = [andel(HONNING), andel(BLÅ), andel(GRØNN), felles()]
+        var x = v + 16
+        var total = iAlt
+        if total < 1 { total = 1 }
+        for i in 0..<4 {
+            var del = mengder[i] * bredt / total
+            if del < 2 { del = 2 }
+            ut = "\(ut)fill \(farger[i]); rect \(x) 94 \(del) 10;"
+            x += del
+        }
+        for i in 0..<4 {
+            let kx = v + 16 + i % 2 * (bredt / 2)
+            let ky = 128 + i / 2 * 22
+            ut = "\(ut)fill \(farger[i]); circle \(kx + 4) \(ky - 4) 4;"
+            ut = "\(ut)\(ord(kx + 14, ky, 12, DEMPET, false, navn[i]))"
+            ut = "\(ut)\(ord(kx + bredt / 2 - 68, ky, 12, HVIT, false, megabyte(mengder[i])))"
+        }
+        return ut
+    }
+
+    fn kortene() -> String {
+        let b = (bredde - 12) / 2
+        return "size \(bredde) \(KORTHØYDE); \(prosessorkort(b))\(minnekort(b + 12, b))"
     }
 
     vis {
         Kolonne(avstand: .s, justering: .strekk) {
-            Rekke(avstand: .s, fordeling: .mellomrom) {
-                Tekst("Prosessor \(cpu) %").stil(.uthevet)
-                Tekst("\(kjerneord()) · på i \(tid(oppe))").stil(.dempet)
-            }
-            Lerret(graf())
+            Lerret(kortene())
                 .vedStørrelse { b, h in bredde = b }
-                .minHøyde(56)
-                .etikett("Prosessorbruk siste minutt")
+                .minHøyde(KORTHØYDE)
+                .etikett(oppsummering())
             Rekke(avstand: .s, fordeling: .mellomrom) {
-                Tekst("Minne \(megabyte(brukt)) av \(megabyte(iAlt))").stil(.uthevet)
-                Tekst("\(minnedel()) %").stil(.dempet)
-            }
-            Fremdriftslinje(prosent: minnedel())
-            Rekke(avstand: .s) {
-                if orden == "navn" {
-                    Knapp("Navn") { velg("navn") }.stil(.uthevet)
-                } else {
-                    Knapp("Navn") { velg("navn") }
+                Rekke(avstand: .xs) {
+                    if orden == "minne" {
+                        Knapp("Minne") { velg("minne") }.stil(.uthevet)
+                    } else {
+                        Knapp("Minne") { velg("minne") }.stil(.dempet)
+                    }
+                    if orden == "cpu" {
+                        Knapp("Prosessorbruk") { velg("cpu") }.stil(.uthevet)
+                    } else {
+                        Knapp("Prosessorbruk") { velg("cpu") }.stil(.dempet)
+                    }
+                    if orden == "navn" {
+                        Knapp("Navn") { velg("navn") }.stil(.uthevet)
+                    } else {
+                        Knapp("Navn") { velg("navn") }.stil(.dempet)
+                    }
                 }
-                if orden == "minne" {
-                    Knapp("Minne") { velg("minne") }.stil(.uthevet)
-                } else {
-                    Knapp("Minne") { velg("minne") }
-                }
-                if orden == "cpu" {
-                    Knapp("Prosessorbruk") { velg("cpu") }.stil(.uthevet)
-                } else {
-                    Knapp("Prosessorbruk") { velg("cpu") }
-                }
-                Tekst("\(prosesser.antall) prosesser").stil(.dempet)
+                Tekst("\(prosesser.antall) prosesser · på i \(tid(oppe))").stil(.dempet)
             }
             Rekke(avstand: .s) {
-                Tekst("Prosess").stil(.dempet).maksBredde(200)
-                if !smal() { Tekst("Nr.").stil(.dempet).maksBredde(36) }
-                Tekst("Minne").stil(.dempet).maksBredde(80)
-                Tekst("Prosessor").stil(.dempet).maksBredde(80)
-                if !smal() { Tekst("Brukt tid").stil(.dempet).maksBredde(90) }
+                Lerret("size 10 10;")
+                Tekst("Prosess").stil(.dempet).maksBredde(190)
+                if !smal() {
+                    Tekst("Nr.").stil(.dempet).maksBredde(30)
+                    Lerret("size 90 8;")
+                }
+                Tekst("Minne").stil(.dempet).maksBredde(78)
+                Tekst("Prosessor").stil(.dempet).maksBredde(78)
+                if !smal() { Tekst("Brukt tid").stil(.dempet).maksBredde(78) }
             }
+            .utfylling(.s)
             Rull {
                 Kolonne(avstand: .xs, justering: .strekk) {
                     for p in prosesser {
                         Rekke(avstand: .s) {
-                            Tekst(p.navn).maksBredde(200)
-                            if !smal() { Tekst("\(p.id)").stil(.dempet).maksBredde(36) }
-                            Tekst(megabyte(p.minne)).maksBredde(80)
-                            Tekst("\(p.prosent) %").maksBredde(80)
-                            if !smal() { Tekst(tid(p.tid / 1000000000)).stil(.dempet).maksBredde(90) }
+                            Lerret(prikk(farge(p)))
+                            Tekst(p.navn).maksBredde(190)
+                            if !smal() {
+                                Tekst("\(p.id)").stil(.dempet).maksBredde(30)
+                                Lerret(stolpe(p.minne * 100 / størst(), farge(p)))
+                            }
+                            Tekst(megabyte(p.minne)).maksBredde(78)
+                            Tekst("\(p.prosent) %").maksBredde(78)
+                            if !smal() { Tekst(tid(p.tid / 1000000000)).stil(.dempet).maksBredde(78) }
                             if p.app >= 0 && p.app != EGEN {
                                 if spør == p.app {
                                     Knapp("Sikker?") { avslutt(p.app) }.stil(.uthevet).etikett("Avslutt \(p.navn) nå")
                                 } else {
-                                    Knapp("Avslutt") { avslutt(p.app) }.etikett("Avslutt \(p.navn)")
+                                    Knapp("Avslutt") { avslutt(p.app) }.stil(.dempet).etikett("Avslutt \(p.navn)")
                                 }
                             }
                         }
-                    }
-                    Rekke(avstand: .s) {
-                        Tekst("Kjerne og delt minne").stil(.dempet).maksBredde(200)
-                        if !smal() { Tekst("").maksBredde(36) }
-                        Tekst(megabyte(felles())).stil(.dempet).maksBredde(80)
                     }
                 }
                 .utfylling(.s)

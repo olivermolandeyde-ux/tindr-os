@@ -2516,3 +2516,11 @@ nektes prosesslisten. Bilder: rolige ruter for bilder som ikke kan vises, kolonn
 bredden, 40 per side, mapper i Bilder er album. Ikke gjort: felles utklippstavle, alle
 prosessorkjerner. System tegnes om nå.
 
+## 2026-12-24 – System tegnet om
+
+Etter Olivers karakter 3 i design: to kort øverst (prosessor med fylt graf, minne med delt
+søyle og forklaring), fargeprikk og minnesøyle per prosess, rolige sorteringsknapper,
+kolonner på linje. Grønn på x86-64 og ARM64. Ny karakter fra Oliver og underagent gjenstår.
+Merk: appen selv bruker mye prosessor i QEMU uten akselerasjon (rundt 40 %) fordi den tegner
+alt på nytt hvert sekund; det bør måles og kuttes.
+
