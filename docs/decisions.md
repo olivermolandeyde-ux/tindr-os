@@ -2577,3 +2577,17 @@ fjernes ikke før Varde-utgaven har like strenge prøver.
   fila har enten gammelt eller nytt innhold. Ingen midlertidig fil.
 - Før første endring etter at en fil er lest, legges det som sto til side. Tak: 20 versjoner og
   131 072 byte til sammen, eldste går først.
+
+## Terminal i Varde: hvor skallet kjører (2026-12-24, forslag)
+
+En app er innesperret: den kan ikke starte programmer. Skallet i `userland/shell` starter en ny
+Task for hver kommando.
+
+1. Kommandoene flyttes til et bibliotek (`zelqa-shell`, filsystemet bak et trait) som både
+   `userland/shell` og Varde-verten bruker. Terminalens `Shell`-evne kjører dem i appens egen
+   prosess, med appens rettigheter (`/home`). Ingen ny rettighet, ingen kjerneendring.
+2. Skjermtjenesten starter et ekte skall og sender linjer og utdata videre. Skallet får da mer
+   enn appen, og skjermtjenesten blir megler for det.
+3. Kjernen lar en innesperret Task starte barn med samme innesperring. Rører sikkerhetsmodellen.
+
+Forslag: 1.
