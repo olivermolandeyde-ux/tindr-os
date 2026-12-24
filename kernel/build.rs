@@ -493,6 +493,15 @@ fn main() {
         &[],
     );
     let input_extern = ("zelqa_input", input_rlib.to_string_lossy().into_owned());
+    let i2c_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "zelqa_i2c",
+        &root.join("crates/zelqa-i2c/src/lib.rs"),
+        &[],
+    );
+    let i2c_extern = ("zelqa_i2c", i2c_rlib.to_string_lossy().into_owned());
     let audio_rlib = build_rlib(
         &manifest,
         user_target,
@@ -651,6 +660,13 @@ fn main() {
         &root.join("userland/ps2/main.rs"),
         "ps2.elf",
         &[rt_extern.clone(), input_extern.clone()],
+    );
+    let touchpad = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/touchpad/main.rs"),
+        "touchpad.elf",
+        &[rt_extern.clone(), input_extern.clone(), i2c_extern.clone()],
     );
     let xhci = build_bin(
         user_target,
@@ -1023,6 +1039,7 @@ fn main() {
     let virtio_input_bytes = read(&virtio_input);
     let xhci_bytes = read(&xhci);
     let ps2_bytes = read(&ps2);
+    let touchpad_bytes = read(&touchpad);
     let nvme_bytes = read(&nvme);
     let ahci_bytes = read(&ahci);
     let e1000e_bytes = read(&e1000e);
@@ -1177,6 +1194,11 @@ fn main() {
     b.add("services/ps2.elf", &ps2_bytes).expect("ps2 name");
     b.add("services/ps2.manifest", ps2_manifest_bytes)
         .expect("ps2 manifest name");
+    let touchpad_manifest_bytes = b"# The touchpad of a laptop, on an I2C bus\nname = touchpad\nprogram = services/touchpad.elf\nrestart = always\nboot = normal\n";
+    b.add("services/touchpad.elf", &touchpad_bytes)
+        .expect("touchpad name");
+    b.add("services/touchpad.manifest", touchpad_manifest_bytes)
+        .expect("touchpad manifest name");
     b.add("drivers/xhci.elf", &xhci_bytes).expect("xhci name");
     b.add("drivers/xhci.manifest", xhci_manifest_bytes)
         .expect("xhci manifest name");

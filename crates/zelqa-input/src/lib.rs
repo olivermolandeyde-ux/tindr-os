@@ -925,6 +925,48 @@ pub mod report {
 
     const USAGES: usize = 16;
 
+    /// The part of a report descriptor that describes a mouse: its top-level collection of
+    /// that use (Generic Desktop, Mouse). A touchpad describes fingers and settings beside
+    /// it, which are not for a mouse's reader.
+    pub fn mouse_collection(descriptor: &[u8]) -> Option<&[u8]> {
+        let (mut page, mut usage, mut depth) = (0u32, 0u32, 0u32);
+        let mut start = None;
+        let mut at = 0;
+        while let Some(&prefix) = descriptor.get(at) {
+            if prefix == 0xfe {
+                at += 3 + usize::from(*descriptor.get(at + 1)?);
+                continue;
+            }
+            let len = [0usize, 1, 2, 4][usize::from(prefix & 3)];
+            let data = descriptor.get(at + 1..at + 1 + len)?;
+            let mut raw = [0u8; 4];
+            raw[..len].copy_from_slice(data);
+            let value = u32::from_le_bytes(raw);
+            let next = at + 1 + len;
+            match prefix & 0xfc {
+                0x04 => page = value,
+                0x08 => usage = value,
+                0xa0 => {
+                    if depth == 0 && page == 1 && usage == 2 {
+                        start = Some(at);
+                    }
+                    depth += 1;
+                }
+                0xc0 => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0
+                        && let Some(start) = start
+                    {
+                        return descriptor.get(start..next);
+                    }
+                }
+                _ => {}
+            }
+            at = next;
+        }
+        None
+    }
+
     impl Layout {
         /// The X/Y pointer a report descriptor describes, if it has one.
         /// Malformed input gives `None`.
@@ -1100,6 +1142,40 @@ pub mod report {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_touchpads_mouse_is_picked_out_from_its_fingers() {
+            // A digitizer collection with absolute X and Y first, then a mouse with report
+            // id 2: two buttons, six bits of padding, X and Y as signed bytes.
+            let fingers: &[u8] = &[
+                0x05, 0x0d, 0x09, 0x05, 0xa1, 0x01, 0x85, 0x04, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31,
+                0x15, 0x00, 0x26, 0xff, 0x0f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x02, 0xc0,
+            ];
+            let mouse: &[u8] = &[
+                0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x02, 0x09, 0x01, 0xa1, 0x00, 0x05, 0x09,
+                0x19, 0x01, 0x29, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0x81, 0x02,
+                0x95, 0x06, 0x81, 0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x15, 0x81, 0x25, 0x7f,
+                0x75, 0x08, 0x95, 0x02, 0x81, 0x06, 0xc0, 0xc0,
+            ];
+            let whole = [fingers, mouse].concat();
+            let part = mouse_collection(&whole).expect("a mouse");
+            assert_eq!(part, &mouse[4..]);
+            let layout = Layout::parse(part).expect("a pointer");
+            assert_eq!(
+                layout.decode(&[2, 1, 5, 0xfb]),
+                Some(Motion::By {
+                    dx: 5,
+                    dy: -5,
+                    buttons: 1
+                })
+            );
+            assert_eq!(layout.decode(&[4, 1, 5, 0xfb]), None);
+            assert_eq!(mouse_collection(fingers), None);
+            // Cut anywhere, it is refused and never a panic.
+            for end in 0..mouse.len() - 1 {
+                assert_eq!(mouse_collection(&mouse[..end]), None);
+            }
+        }
 
         /// A tablet written out from the HID item format: three buttons, five
         /// bits of padding, then X and Y in 16 bits from 0 to 32767.

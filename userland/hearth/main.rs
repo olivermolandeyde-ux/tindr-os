@@ -261,7 +261,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     } else {
         // In the self-test boots the block driver has the disks to itself, and the input
         // tests their devices.
-        services.retain(|s| s.name != "keeper" && s.name != "ps2");
+        services.retain(|s| !["keeper", "ps2", "touchpad"].contains(&s.name.as_str()));
     }
     if a0 & 64 != 0 {
         // The log stays on the screen, to be photographed: nothing draws over it.
