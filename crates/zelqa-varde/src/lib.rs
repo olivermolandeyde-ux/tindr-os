@@ -16,6 +16,7 @@ mod app;
 pub mod canvas;
 mod edit;
 mod host;
+mod image;
 mod layout;
 mod material;
 mod math;

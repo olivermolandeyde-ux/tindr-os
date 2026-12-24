@@ -66,6 +66,7 @@ pub const SCENES: &[&str] = &[
     "desktop-app-revived",
     "desktop-overview",
     "desktop-overview-chosen",
+    "desktop-images",
     "desktop-files",
     "desktop-files-scrolled",
     "desktop-files-reopened",
@@ -186,6 +187,33 @@ fn editor_typed(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
     }
     editor.picture()?;
     Ok((editor, dock))
+}
+
+/// The desktop with the picture viewer opened from the dock, and where the button is.
+fn images_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
+    use zelqa_desktop::{AppId, Desktop};
+    let mut desktop = Desktop::new();
+    desktop.set_viewport(w, h);
+    desktop.host_app(AppId::Images);
+    let dock = desktop.dock_button_center(AppId::Images);
+    let package = include_bytes!("../../apps/bilder/bilder.zel");
+    let mut app = Calculator::start(
+        desktop,
+        dock,
+        AppId::Images,
+        package,
+        (720, 480),
+        StillMachine::default(),
+    )?;
+    app.picture()?;
+    Ok((app, dock))
+}
+
+/// Where the dock button of the picture viewer is.
+pub(crate) fn images_button(w: i32, h: i32) -> (i32, i32) {
+    let mut desktop = zelqa_desktop::Desktop::new();
+    desktop.set_viewport(w, h);
+    desktop.dock_button_center(zelqa_desktop::AppId::Images)
 }
 
 /// The desktop with the editor's window on it, for what must know where it is.
@@ -967,6 +995,14 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, at);
         }
+        // What `app-images` ends on: the picture viewer of a machine with no pictures.
+        "desktop-images" => {
+            let drawn = images_desktop(c.width(), c.height()).map(|(app, at)| {
+                app.desktop.render(&mut c);
+                pointed_at(&mut c, &app.desktop, at);
+            });
+            drawn.unwrap_or_else(|why| panic!("{name}: {why}"));
+        }
         n if FILES_SCENES.contains(&n) => {
             let (desktop, at, _) = files_desktop(c.width(), c.height(), n)?;
             desktop.render(&mut c);
@@ -1207,6 +1243,7 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-app-revived"
             | "desktop-overview"
             | "desktop-overview-chosen"
+            | "desktop-images"
             | "desktop-files"
             | "desktop-files-scrolled"
             | "desktop-files-reopened"

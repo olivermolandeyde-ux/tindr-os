@@ -2,9 +2,12 @@
 //! The functions a module can call. Every one takes a handle, and a handle the module was
 //! not given stops it: a module cannot be trusted to ask only for what is its own.
 
+use crate::canvas::Picture;
+use crate::image;
 use crate::tree::Tree;
 use alloc::boxed::Box;
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -104,6 +107,8 @@ struct Pending {
 }
 
 /// The largest file an app can read or write here.
+/// How many unpacked pictures are kept.
+const MAX_UNPACKED: usize = 4;
 const MAX_FILE: usize = 16 << 20;
 /// Handles one app can have at a time.
 const MAX_HANDLES: usize = 1024;
@@ -120,6 +125,8 @@ pub(crate) struct HostState {
     emptied: Vec<i32>,
     /// The picture being described.
     drawing: Option<Tree>,
+    /// Pictures unpacked lately, by what was in the file, the oldest first.
+    unpacked: Vec<(u64, Option<Rc<Picture>>)>,
     /// What the app was told is in a folder, by handle, while it reads on in it.
     listings: Vec<(i32, Vec<Entry>)>,
     pub tree: Tree,
@@ -183,6 +190,7 @@ impl HostState {
             next_op: 0,
             pending: Vec::new(),
             drawing: None,
+            unpacked: Vec::new(),
             listings: Vec::new(),
             emptied: Vec::new(),
             tree: Tree::default(),
@@ -286,6 +294,9 @@ impl HostState {
             self.drawing = Some(Tree::new(int(args, 1)?));
             return Ok(Vec::new());
         }
+        if name == "ui_image" && self.drawing.is_some() {
+            return self.ui_image(args);
+        }
         let Some(tree) = &mut self.drawing else {
             return Err(wrong(format!("{name} outside a picture")));
         };
@@ -309,6 +320,40 @@ impl HostState {
         } else {
             Err(wrong(format!("{name} for a node that is not there")))
         }
+    }
+
+    /// `ui_image(ui, node, file)`: the node shows the picture in the file. The same file
+    /// is not unpacked again while what is in it is the same.
+    fn ui_image(&mut self, args: &[Value]) -> Answer {
+        let id = int(args, 1)?;
+        let number = int(args, 2)?;
+        let file = self.handles.iter().find(|h| h.0 == number);
+        let Some((_, Handle::File(path))) = file else {
+            return Err(wrong("ui_image needs a file"));
+        };
+        let path = path.clone();
+        // A file that cannot be read shows nothing, as one that is no picture does.
+        let data = self.system.read(&path).unwrap_or_default();
+        let print = data.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        let known = self.unpacked.iter().find(|u| u.0 == print);
+        let picture = match known {
+            Some((_, picture)) => picture.clone(),
+            None => {
+                let picture = image::decode(&data).map(Rc::new);
+                if self.unpacked.len() >= MAX_UNPACKED {
+                    self.unpacked.remove(0);
+                }
+                self.unpacked.push((print, picture.clone()));
+                picture
+            }
+        };
+        let tree = self.drawing.as_mut();
+        let node = tree.and_then(|t| t.find(id).map(|at| &mut t.nodes[at]));
+        let node = node.ok_or_else(|| wrong("ui_image for a node that is not there"))?;
+        node.image = picture;
+        Ok(Vec::new())
     }
 
     fn folder(&mut self, name: &str, base: &str, args: &[Value], memory: &Memory) -> Answer {
@@ -553,7 +598,8 @@ impl Host for HostState {
                 Ok(Vec::new())
             }
             (
-                "ui_begin" | "ui_node" | "ui_text" | "ui_hint" | "ui_prop" | "ui_on" | "ui_commit",
+                "ui_begin" | "ui_node" | "ui_text" | "ui_hint" | "ui_prop" | "ui_on" | "ui_commit"
+                | "ui_image",
                 Handle::Ui,
             ) => self.ui(name, args, memory),
             ("clock_now", Handle::Clock) => Ok(vec![Value::i64(self.system.wall_ms())]),

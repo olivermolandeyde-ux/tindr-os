@@ -3729,3 +3729,114 @@ fn what_is_given_up_can_be_found_among_the_versions() {
         "{kept:?}"
     );
 }
+
+const BILDER: &[u8] = include_bytes!("../../../apps/bilder/bilder.zel");
+/// 40 by 20: the left half red, the right half blue.
+const RED_BLUE: &[u8] = include_bytes!("../testdata/rodblaa.png");
+const GREEN: &[u8] = include_bytes!("../testdata/gronn.jpg");
+
+fn viewer(files: &[(&str, &[u8])]) -> Bench {
+    let machine = Machine::default();
+    {
+        let mut m = machine.clone();
+        m.make_folder("/home").unwrap();
+        m.make_folder("/home/Bilder").unwrap();
+        for (path, data) in files {
+            m.write(path, data).unwrap();
+        }
+    }
+    let mut app = App::load(BILDER, "/home", Box::new(machine.clone())).expect("loads");
+    app.resize(640, 420, 1);
+    app.start();
+    let mut b = Bench {
+        app,
+        machine,
+        h: 440,
+        k: 1,
+    };
+    settle(&mut b);
+    assert_eq!(b.app.stopped(), None);
+    b
+}
+
+/// How many pixels of the window are close to this colour.
+fn coloured(b: &mut Bench, r: u8, g: u8, bl: u8) -> usize {
+    let mut px = vec![0u32; 640 * 420];
+    let mut c = Canvas::new(&mut px, 640, 420).expect("a canvas");
+    let palette = Appearance::Dark.palette();
+    c.fill(palette.surface);
+    b.app.draw(&mut c, palette);
+    let near = |v: u32, want: u8| v.abs_diff(u32::from(want)) < 24;
+    px.iter()
+        .filter(|&&p| near(p >> 16 & 255, r) && near(p >> 8 & 255, g) && near(p & 255, bl))
+        .count()
+}
+
+#[test]
+fn pictures_are_listed_shown_in_their_colours_and_leafed_through() {
+    let mut b = viewer(&[
+        ("/home/Bilder/b.jpg", GREEN),
+        ("/home/a.png", RED_BLUE),
+        ("/home/notat.txt", b"ikke et bilde"),
+    ]);
+    assert_eq!(
+        buttons(&b),
+        ["a.png", "Bilder/b.jpg", "Les på nytt", "Forrige", "Neste"]
+    );
+    // Both halves, at the same size: the whole picture at its own shape.
+    let red = coloured(&mut b, 255, 0, 0);
+    let blue = coloured(&mut b, 0, 0, 255);
+    assert!(red > 20_000, "{red}");
+    assert!(red.abs_diff(blue) < red / 20, "{red} {blue}");
+    assert_eq!(coloured(&mut b, 0, 200, 0), 0);
+    b.key(Key::Right);
+    settle(&mut b);
+    assert!(coloured(&mut b, 0, 200, 0) > 20_000);
+    assert_eq!(coloured(&mut b, 255, 0, 0), 0);
+    // Round from the last to the first, and back.
+    b.key(Key::Right);
+    settle(&mut b);
+    assert!(coloured(&mut b, 255, 0, 0) > 20_000);
+    b.key(Key::Left);
+    settle(&mut b);
+    assert!(coloured(&mut b, 0, 200, 0) > 20_000);
+}
+
+#[test]
+fn what_is_no_picture_or_too_large_shows_nothing_and_stops_nothing() {
+    // A PNG whose head says it is far larger than memory.
+    let mut huge = RED_BLUE.to_vec();
+    huge[16..24].copy_from_slice(&[0, 0, 0x75, 0x30, 0, 0, 0x75, 0x30]);
+    let big = vec![0u8; 300_000];
+    let mut b = viewer(&[
+        ("/home/a.png", &huge),
+        ("/home/b.png", b"bare tekst"),
+        ("/home/c.jpg", &GREEN[..40]),
+        ("/home/d.jpg", &big),
+    ]);
+    for _ in 0..3 {
+        assert_eq!(b.app.stopped(), None);
+        assert_eq!(coloured(&mut b, 255, 0, 0), 0);
+        b.key(Key::Right);
+        settle(&mut b);
+    }
+    assert!(said_so(&b, "for stor"), "{:?}", b.texts());
+}
+
+#[test]
+fn with_no_pictures_the_viewer_says_where_to_put_them() {
+    let b = viewer(&[]);
+    assert!(said_so(&b, "Ingen bilder ennå"), "{:?}", b.texts());
+    assert_eq!(buttons(&b), ["Les på nytt"]);
+}
+
+#[test]
+fn the_shipped_viewer_is_built_from_its_source() {
+    let source = include_bytes!("../../../apps/bilder/bilder.varde");
+    let lock = include_str!("../../../apps/bilder/varde.lock");
+    let hash = source.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
+    assert!(lock.contains(&line), "build the app again: {line}");
+}

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The tree of views an app describes, as the contract numbers it.
 
+use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
 /// `kind` in `ui_node`.
+use crate::canvas::Picture;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Column,
@@ -25,6 +28,8 @@ pub enum Kind {
     TextArea,
     /// A small sign, told apart by its name.
     Icon,
+    /// A picture from a file.
+    Image,
 }
 
 impl Kind {
@@ -45,6 +50,7 @@ impl Kind {
             13 => Kind::Layers,
             14 => Kind::Picker,
             15 => Kind::TextArea,
+            16 => Kind::Image,
             17 => Kind::Icon,
             _ => Kind::Column,
         }
@@ -53,6 +59,7 @@ impl Kind {
 
 /// `prop` in `ui_prop`.
 pub mod prop {
+    pub const FILL: i32 = 17;
     pub const GAP: i32 = 1;
     pub const STYLE: i32 = 2;
     pub const PADDING: i32 = 3;
@@ -109,6 +116,8 @@ pub struct Node {
     pub text: String,
     /// The placeholder of a field; for the others the name a screen reader says.
     pub hint: String,
+    /// What a `Bilde` node shows; `None` when its file was no picture.
+    pub image: Option<Rc<Picture>>,
     props: Vec<(i32, i32)>,
     on: Vec<(i32, i32)>,
     pub children: Vec<usize>,
@@ -218,6 +227,7 @@ impl Tree {
             kind: Kind::from_number(kind),
             text: String::new(),
             hint: String::new(),
+            image: None,
             props: Vec::new(),
             on: Vec::new(),
             children: Vec::new(),

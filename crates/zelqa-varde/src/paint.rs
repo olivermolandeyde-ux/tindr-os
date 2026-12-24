@@ -3,6 +3,7 @@
 
 use crate::canvas::Picture;
 use crate::edit::{Edit, row_of, rows};
+use crate::image;
 use crate::layout::{
     BOX, FACES, Layout, SWITCH, WALLPAPERS, arrow, cross, face, fitted, label_style, lines, picked,
     style_of, theme, width_of, write,
@@ -468,6 +469,14 @@ impl Scene<'_> {
                     blit(c, picture, r.x, r.y);
                 }
             }
+            Kind::Image => {
+                if let Some(picture) = &n.image {
+                    let fill = n.number(prop::FILL, 0) != 0;
+                    image::scaled(picture, r.w, r.h, fill, |x, y, px| {
+                        pixel(c, r.x + x, r.y + y, px);
+                    });
+                }
+            }
             Kind::Column | Kind::Row | Kind::Grid | Kind::Scroll | Kind::Layers => {}
         }
         if focused && self.by_keys && !matches!(n.kind, Kind::Field | Kind::TextArea) {
@@ -691,17 +700,22 @@ fn blit(c: &mut Canvas<'_>, picture: &Picture, x: i32, y: i32) {
         .enumerate()
     {
         for (column, &px) in line.iter().enumerate() {
-            let a = px >> 24;
-            if a > 0 {
-                let straight = |shift: u32| ((px >> shift & 255) * 255 + a / 2).div_euclid(a);
-                let ink = Color::rgb(
-                    straight(16).min(255) as u8,
-                    straight(8).min(255) as u8,
-                    straight(0).min(255) as u8,
-                );
-                c.blend(x + column as i32, y + row as i32, ink, a as u8);
-            }
+            pixel(c, x + column as i32, y + row as i32, px);
         }
+    }
+}
+
+/// One pixel of a [`Picture`], whose colours are multiplied by how opaque it is.
+fn pixel(c: &mut Canvas<'_>, x: i32, y: i32, px: u32) {
+    let a = px >> 24;
+    if a > 0 {
+        let straight = |shift: u32| ((px >> shift & 255) * 255 + a / 2).div_euclid(a);
+        let ink = Color::rgb(
+            straight(16).min(255) as u8,
+            straight(8).min(255) as u8,
+            straight(0).min(255) as u8,
+        );
+        c.blend(x, y, ink, a as u8);
     }
 }
 

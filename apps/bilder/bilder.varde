@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: Apache-2.0
+// ZELQA's picture viewer. It shows the PNG and JPEG files in the home folder and in the
+// folders for pictures there.
+import tindr.fil
+
+/// The largest file the system reads in one go.
+const STØRST = 262144
+
+/// A picture there is: the folder it is in ("" is home), its name and its size.
+struct Funn {
+    var mappe: String
+    var navn: String
+    var byte: Int
+}
+
+/// The folders looked in, besides home itself.
+fn mapper() -> [String] {
+    return ["Bilder", "Foto", "Nedlastinger"]
+}
+
+/// What a name is ordered by: small letters, and æ, ø and å after z, in that order.
+fn nøkkel(navn: String) -> String {
+    return navn.små().splitt("æ").sammen("{").splitt("ø").sammen("|").splitt("å").sammen("}")
+}
+
+fn erBilde(navn: String) -> Bool {
+    if navn.hasPrefix(".") { return false }
+    let deler = navn.små().splitt(".")
+    if deler.antall < 2 { return false }
+    let slutt = deler[deler.antall - 1]
+    return slutt == "png" || slutt == "jpg" || slutt == "jpeg"
+}
+
+/// What a picture is called in the list.
+fn merke(funn: Funn) -> String {
+    if funn.mappe.erTom { return funn.navn }
+    return "\(funn.mappe)/\(funn.navn)"
+}
+
+app Bilder {
+    uses hjem: Home
+
+    @tilstand var alle: [Funn] = []
+    /// The number of the shown picture in `alle`.
+    @tilstand var nå = 0
+    @tilstand var fil: File? = nil
+    @tilstand var melding = ""
+    @tilstand var lest = false
+
+    async fn iMappe(mappe: String) -> [Funn] {
+        var ut: [Funn] = []
+        do {
+            var dir = hjem.mappe()
+            if !mappe.erTom { dir = dir.mappe(mappe) }
+            for post in try await dir.liste() {
+                if !post.erMappe && erBilde(post.navn) {
+                    ut.leggTil(Funn(mappe: mappe, navn: post.navn, byte: post.størrelse))
+                }
+            }
+        } catch {
+            // A folder that is not there holds no pictures.
+        }
+        return ut
+    }
+
+    async fn les() {
+        var ut: [Funn] = await iMappe("")
+        for mappe in mapper() {
+            for funn in await iMappe(mappe) { ut.leggTil(funn) }
+        }
+        alle = ut.sortertMed { a, b in nøkkel(merke(a)) < nøkkel(merke(b)) }
+        lest = true
+        await vis(nå)
+    }
+
+    /// Shows picture number `n`, counting round from either end.
+    async fn vis(n: Int) {
+        fil = nil
+        melding = ""
+        if alle.erTom { return }
+        var valgt = n
+        if valgt < 0 { valgt = alle.antall - 1 }
+        if valgt >= alle.antall { valgt = 0 }
+        nå = valgt
+        let funn = alle[valgt]
+        if funn.byte > STØRST {
+            melding = "\(funn.navn) er for stor til å vises: høyst 256 kB"
+            return
+        }
+        do {
+            var dir = hjem.mappe()
+            if !funn.mappe.erTom { dir = dir.mappe(funn.mappe) }
+            let åpnet = try await dir.åpne(funn.navn)
+            // Another may have been chosen while this one was opened.
+            if nå == valgt { fil = åpnet }
+        } catch {
+            melding = "Kan ikke åpne \(funn.navn)"
+        }
+    }
+
+    vis {
+        Rekke(avstand: .m, justering: .strekk) {
+            if lest && alle.erTom {
+                Kolonne(avstand: .s, justering: .strekk) {
+                    Tekst("Ingen bilder ennå").stil(.uthevet)
+                    Tekst("Legg PNG- eller JPEG-filer i mappa Bilder.").stil(.dempet)
+                    Rekke(avstand: .s) {
+                        Knapp("Les på nytt") { await les() }.stil(.dempet)
+                    }
+                }
+                .utfylling(.l)
+            } else {
+                Kolonne(avstand: .s, justering: .strekk) {
+                    Tekst("\(alle.antall) bilder").stil(.dempet)
+                    Rull {
+                        Kolonne(avstand: .s, justering: .strekk) {
+                            for i in 0..<alle.antall {
+                                if i == nå {
+                                    Knapp(merke(alle[i])) { await vis(i) }.stil(.uthevet)
+                                } else {
+                                    Knapp(merke(alle[i])) { await vis(i) }.stil(.dempet)
+                                }
+                            }
+                        }
+                        .utfylling(.s)
+                    }
+                    Knapp("Les på nytt") { await les() }.stil(.dempet)
+                }
+                .utfylling(.s)
+                .maksBredde(200)
+                Kolonne(avstand: .s, justering: .strekk) {
+                    if let f = fil {
+                        Bilde(f)
+                        Rekke(avstand: .s, fordeling: .midt) {
+                            Knapp("Forrige") { await vis(nå - 1) }.snarvei("\u{2190}")
+                            Knapp("Neste") { await vis(nå + 1) }.snarvei("\u{2192}")
+                        }
+                    }
+                    if !melding.erTom { Tekst(melding).stil(.dempet) }
+                }
+                .utfylling(.s)
+            }
+        }
+        .vedStart {
+            await les()
+        }
+    }
+}

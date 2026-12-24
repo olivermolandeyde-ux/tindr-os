@@ -1242,6 +1242,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // The picture viewer, a Varde app, opened from the dock.
+        name: "app-images",
+        payload: Payload::SystemImage {
+            expect: "xhci: input ready",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // app-files with a data disk: what was made is on it, and is back after a restart.
         name: "storage",
         payload: Payload::SystemImage {
@@ -2266,6 +2278,7 @@ fn launch_for(
             | "display-restart"
             | "app-window"
             | "app-files"
+            | "app-images"
             | "storage"
     ) {
         // Full speed, as VirtualBox's devices are; QEMU's run at high speed.
@@ -2473,6 +2486,7 @@ fn golden_scene(t: &QemuTest) -> &'static str {
         }
         _ if t.name == "app-window" => "desktop-overview-chosen",
         _ if t.name == "app-files" || t.name == "storage" => "desktop-files",
+        _ if t.name == "app-images" => "desktop-images",
         _ if t.name == "display-restart" => "desktop-empty",
         _ if t.name == "clock" => "desktop-clock",
         // A normal boot ends on the desktop, drawn by the display service.

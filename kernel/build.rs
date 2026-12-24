@@ -365,7 +365,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../assets/apps/permissions.txt");
     // The Varde apps are built into `varde.elf`.
-    for app in ["kalkulator", "filer", "innstillinger", "editor"] {
+    for app in ["kalkulator", "filer", "innstillinger", "editor", "bilder"] {
         println!("cargo:rerun-if-changed=../apps/{app}/{app}.zel");
     }
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));

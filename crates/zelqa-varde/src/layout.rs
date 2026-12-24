@@ -216,6 +216,8 @@ impl<'a> Arrange<'a> {
             Kind::Grid | Kind::Scroll | Kind::Progress | Kind::Slider | Kind::TextArea => true,
             // A canvas that wants to know its size gets all there is.
             Kind::Canvas => n.callback(event::SIZE).is_some(),
+            // A picture gets all there is, unless the app has said how wide it may be.
+            Kind::Image => n.number(prop::MAX_WIDTH, 0) == 0 && n.image.is_some(),
             Kind::Column | Kind::Row | Kind::Layers => {
                 n.has(prop::SPREAD)
                     || n.number(prop::ALIGN, 0) == 3
@@ -313,6 +315,16 @@ impl<'a> Arrange<'a> {
                 (widest + 48 * k, CONTROL_H * k)
             }
             Kind::Canvas if self.fills(i) => (inner, SCROLL_MIN * k),
+            Kind::Image if self.fills(i) => (inner, SCROLL_MIN * k),
+            // At its own size, and smaller when it does not fit across.
+            Kind::Image => match n.image.as_deref() {
+                Some(picture) => {
+                    let w = (picture.w * k).min(inner);
+                    let h = i64::from(picture.h) * i64::from(w) / i64::from(picture.w.max(1));
+                    (w, h.min(i64::from(i32::MAX / 2)) as i32)
+                }
+                None => (0, 0),
+            },
             Kind::Canvas => {
                 let (w, h) = canvas::size(&n.text);
                 (w * k, h * k)
@@ -480,7 +492,7 @@ impl<'a> Arrange<'a> {
         let n = self.node(i);
         match n.kind {
             Kind::Scroll | Kind::TextArea => true,
-            Kind::Canvas => self.fills(i),
+            Kind::Canvas | Kind::Image => self.fills(i),
             Kind::Column | Kind::Layers => n.children.iter().any(|&c| self.grows(c)),
             Kind::Row => n.children.iter().any(|&c| self.grows(c)),
             _ => false,

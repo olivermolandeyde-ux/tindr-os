@@ -1013,7 +1013,9 @@ dependencies = [
  "varde-wasm",
  "zelqa-design",
  "zelqa-gfx",
+ "zelqa-jpeg",
  "zelqa-look",
+ "zelqa-png",
 ]
 
 [[package]]

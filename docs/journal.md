@@ -2440,3 +2440,10 @@ målbar forskjell og er tatt ut.
 Hele serien: 239/240. `desktop-input` x86 feilet én gang: markøren i editoren kom ikke tilbake
 på 40 s etter at vinduet var flyttet. Ikke gjenskapt i 11 nye kjøringer, også under full last.
 **Uløst.** Søvnen kan ikke forklare den (kjernen våkner senest etter 100 ms).
+
+## 2026-12-24: Bilder i Varde
+
+`Bilde(fil)` (kontrakt V41.7) er støttet i `zelqa-varde` med ZELQAs egne PNG- og JPEG-dekodere;
+målene i filhodet sjekkes før noe pakkes ut. `apps/bilder` erstatter den gamle Rust-visningen
+på skrivebordet, som viste tre innebygde eksempelbilder. Skjermtjenesten har nå fem appplasser.
+Grense: filer over 256 kB kan ikke leses (kjernens grense). Ny QEMU-prøve `app-images`.

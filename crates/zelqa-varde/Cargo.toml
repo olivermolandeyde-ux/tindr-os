@@ -12,7 +12,9 @@ varde-rt = { path = "../../third_party/varde/varde-rt" }
 varde-wasm = { path = "../../third_party/varde/varde-wasm" }
 zelqa-design = { path = "../zelqa-design" }
 zelqa-gfx = { path = "../zelqa-gfx" }
+zelqa-jpeg = { path = "../zelqa-jpeg" }
 zelqa-look = { path = "../zelqa-look" }
+zelqa-png = { path = "../zelqa-png" }
 
 [lints]
 workspace = true

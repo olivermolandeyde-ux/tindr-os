@@ -100,3 +100,4 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - Mindre strømbruk i ro: en ledig maskin sover nå mellom gangene den spør USB.
 - Uløst, flyktig: markøren i Editor blinket én gang ikke tilbake etter at vinduet var flyttet
   (1 av 240 prøvekjøringer). Ikke gjenskapt etterpå.
+- Bilder er skrevet om i Varde og viser ekte PNG- og JPEG-filer (den gamle viste innebygde eksempler). Uten filer sier den fra. Grense: 256 kB per bilde.

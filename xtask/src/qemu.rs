@@ -598,6 +598,47 @@ fn drive_files(
     Ok(())
 }
 
+/// `app-images`: opens the picture viewer from the dock, which starts its process, and
+/// compares the screen pixel for pixel.
+fn drive_images(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
+    let empty = Golden {
+        path: golden.path.with_file_name("desktop-empty.png"),
+        ..golden.clone()
+    };
+    let (width, height) =
+        wait_screen(sock, png, &empty).map_err(|e| format!("before any input: {e}"))?;
+    let (x, y) = crate::scenes::images_button(width, height);
+    {
+        // Dropped before the capture: QMP serves one client at a time.
+        let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+        let mut send = |events: String| -> Result<(), String> {
+            q.execute(
+                "input-send-event",
+                Some(&format!(r#"{{"events":[{events}]}}"#)),
+            )?;
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(())
+        };
+        // The guest's pointer starts in the middle of the screen.
+        send(format!(
+            r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
+            x - width / 2,
+            y - height / 2
+        ))?;
+        for down in [true, false] {
+            send(format!(
+                r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#
+            ))?;
+        }
+    }
+    let exact = Golden {
+        max_diff_permille: 0,
+        bless: false,
+        ..golden.clone()
+    };
+    wait_screen(sock, png, &exact).map(|_| ())
+}
+
 /// Boots `launch`, waits for `ZELQA-TEST: PASS|FAIL <name>` within `timeout`, and returns.
 ///
 /// With `screen_out` set, the screen is captured over QMP right after the guest reports PASS,
@@ -625,6 +666,10 @@ pub fn run_test(
                 if name == "app-window" {
                     let golden = golden.ok_or("app-window needs a golden")?;
                     return drive_app(sock, png, golden, serial_log);
+                }
+                if name == "app-images" {
+                    let golden = golden.ok_or("app-images needs a golden")?;
+                    return drive_images(sock, png, golden);
                 }
                 if name == "app-files" || name == "storage" {
                     // The second boot of `storage` asks for no picture and gets no input.

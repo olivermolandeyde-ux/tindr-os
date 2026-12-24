@@ -14,19 +14,21 @@ use zelqa_window::{FromApp, Pointer, ToApp, key, setting};
 
 /// The apps there are processes for: the number each has in `varde.elf`, and what it is
 /// started as, the program and the folder that is all it may touch (none here).
-pub const HOSTED: [(AppId, u64, &str); 4] = [
+pub const HOSTED: [(AppId, u64, &str); 5] = [
     (AppId::Calculator, 0, "varde.elf\0"),
     (AppId::Settings, 2, "varde.elf\0"),
     (AppId::Files, 1, "varde.elf\0/home"),
     (AppId::Editor, 3, "varde.elf\0/home"),
+    (AppId::Images, 4, "varde.elf\0/home"),
 ];
 
-/// Where the pictures of the apps are mapped, one stretch for each: above the heap and
-/// below the end of what a Task can map (512 MB from the start).
-const PICTURES_VA: u64 = 0x40_0000_0000 + 0x1600_0000;
-const STRETCH: u64 = 40 << 20;
+/// Where the pictures of the apps are mapped, one stretch for each: above the largest
+/// the heap can grow to (324 MB from the start) and below the end of what a Task can map
+/// (512 MB). A stretch holds a window of 3840 by 2400.
+const PICTURES_VA: u64 = 0x40_0000_0000 + 0x1480_0000;
+const STRETCH: u64 = 36 << 20;
 /// As many apps as have room there.
-const MAX_CLIENTS: usize = 4;
+const MAX_CLIENTS: usize = 5;
 
 struct Client {
     app: AppId,
