@@ -551,6 +551,12 @@ pub fn run_command(
             }
             let mut out = String::new();
             for (path, name) in &names {
+                // The line that names a folder has no size of its own.
+                if path.is_empty() {
+                    out.push_str(name);
+                    out.push('\n');
+                    continue;
+                }
                 // As on any such system, names that begin with a dot are not shown.
                 let inside = !path.is_empty() && path.ends_with(&format!("/{name}"));
                 if inside && name.starts_with('.') && !chosen.contains(&'a') {

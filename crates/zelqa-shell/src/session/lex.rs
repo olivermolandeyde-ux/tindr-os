@@ -13,6 +13,8 @@ pub(super) struct Word {
     pub letters: Vec<(char, bool)>,
     /// Some of it stood between quotes, so it is a word also when it is empty.
     quoted: bool,
+    /// A variable that was not set stands in it.
+    pub missing: bool,
 }
 
 impl Word {
@@ -66,7 +68,8 @@ impl Lexer<'_> {
 
     fn end(&mut self) {
         let word = core::mem::take(&mut self.word);
-        if !word.letters.is_empty() || word.quoted {
+        // A word that is all unset variable is gone, but is remembered as having been.
+        if !word.letters.is_empty() || word.quoted || word.missing {
             self.out.push(Token::Word(word));
         }
     }
@@ -117,7 +120,22 @@ pub(super) fn lex(line: &str, vars: &[(String, String)], last: i32) -> Result<Ve
             if next == Some('(') {
                 return Err(not_yet("$("));
             }
+            // `${NAME}` and nothing more: the forms with `:-`, `%` and `#` would be
+            // taken for a name, and leave nothing.
+            if next == Some('{') {
+                let name: String = chars[i + 2..].iter().take_while(|&&c| c != '}').collect();
+                if !chars[i + 2..].contains(&'}') || !crate::valid_var_name(&name) {
+                    return Err(not_yet("${…} med annet enn et navn"));
+                }
+            }
             let (value, end) = crate::expand_at(&chars, i, lexer.vars, lexer.last);
+            let name: String = chars[i + 1..end]
+                .iter()
+                .filter(|&&c| c != '{' && c != '}')
+                .collect();
+            if crate::valid_var_name(&name) && !lexer.vars.iter().any(|v| v.0 == name) {
+                lexer.word.missing = true;
+            }
             // Bare, a value is split into words; it is never a pattern or an operator.
             let split = quote.is_none() && !lexer.assigning();
             for letter in value.chars() {
@@ -184,7 +202,8 @@ pub(super) fn lex(line: &str, vars: &[(String, String)], last: i32) -> Result<Ve
             '(' | ')' => return Err(not_yet(&c.to_string())),
             '{' => {
                 let inside = chars[i + 1..].iter().take_while(|&&c| c != '}' && c != ' ');
-                if inside.clone().any(|&c| c == ',') && chars[i..].contains(&'}') {
+                let inside: String = inside.collect();
+                if (inside.contains(',') || inside.contains("..")) && chars[i..].contains(&'}') {
                     return Err(not_yet("{a,b}"));
                 }
                 lexer.push(c, true);

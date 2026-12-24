@@ -95,19 +95,28 @@ impl Rooted<'_> {
             false => Ok(resolve(self.root, self.at, path)),
         }
     }
+
+    /// The full path of a file. `name/` says a folder is meant, and is never a file.
+    fn file(&mut self, path: &str) -> Result<String, ()> {
+        let full = self.path(path)?;
+        match path.ends_with('/') && self.files.list(&full).is_err() {
+            true => Err(()),
+            false => Ok(full),
+        }
+    }
 }
 
 impl Files for Rooted<'_> {
     fn read(&mut self, path: &str) -> Result<Vec<u8>, ()> {
-        let path = self.path(path)?;
+        let path = self.file(path)?;
         self.files.read(&path)
     }
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), ()> {
-        let path = self.path(path)?;
+        let path = self.file(path)?;
         self.files.write(&path, data)
     }
     fn touch(&mut self, path: &str) -> Result<(), ()> {
-        let path = self.path(path)?;
+        let path = self.file(path)?;
         self.files.touch(&path)
     }
     fn list(&mut self, path: &str) -> Result<Vec<u8>, ()> {
@@ -119,7 +128,7 @@ impl Files for Rooted<'_> {
         self.files.make_folder(&path)
     }
     fn remove(&mut self, path: &str) -> Result<(), ()> {
-        let path = self.path(path)?;
+        let path = self.file(path)?;
         // The root itself is not the user's to take away.
         if path == self.root {
             return Err(());
@@ -232,6 +241,57 @@ struct Stage {
 
 const SYNTAX: &str = "syntaksfeil";
 
+/// The commands of the shell itself; the others are listed in [`HELP`].
+const OWN: [&str; 6] = ["help", "hjelp", "exit", "rmdir", "export", "unset"];
+
+/// Refuses a line that names a command there is none of.
+fn known(parts: Vec<(After, Vec<Token>)>) -> Result<Vec<(After, Vec<Token>)>, String> {
+    for (_, tokens) in &parts {
+        let mut first = true;
+        for token in tokens {
+            match token {
+                Token::Op(Op::Pipe) => first = true,
+                Token::Word(word) if first && word.assigns().is_none() => {
+                    first = false;
+                    let name = word.text();
+                    let there = OWN.contains(&name.as_str())
+                        || HELP.split_whitespace().any(|known| known == name);
+                    if !there && !word.missing {
+                        return Err(format!("ukjent kommando: {name} (skriv hjelp)"));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(parts)
+}
+
+/// Whether every choice written for `name` is one it has.
+fn choices_known<'a>(name: &str, args: &'a [String]) -> Option<&'a String> {
+    let letters = match name {
+        "cp" | "rm" => "rf",
+        "mv" => "f",
+        "mkdir" => "p",
+        "ls" => "al1htr",
+        "grep" => "qivnr",
+        "wc" => "lwc",
+        "sort" => "rn",
+        "tee" => "a",
+        "tr" => "d",
+        "cut" => "c",
+        "head" | "tail" => "n0123456789",
+        "echo" | "printf" | "seq" => return None,
+        _ => "",
+    };
+    args.iter().skip(1).find(|a| {
+        a.strip_prefix('-').is_some_and(|flags| {
+            let numbered = name == "cut" && flags.starts_with('c');
+            !flags.is_empty() && !numbered && !flags.chars().all(|c| letters.contains(c))
+        })
+    })
+}
+
 /// The commands of a line, parted by `;`, `&&` and `||`.
 fn parts(tokens: Vec<Token>) -> Result<Vec<(After, Vec<Token>)>, String> {
     let mut out = Vec::new();
@@ -266,7 +326,11 @@ impl Session {
     pub fn new(root: &str) -> Self {
         let root = root.trim_end_matches('/');
         Session {
-            vars: alloc::vec![("HOME".to_string(), root.to_string())],
+            vars: alloc::vec![
+                ("HOME".to_string(), root.to_string()),
+                ("PWD".to_string(), root.to_string()),
+                ("OLDPWD".to_string(), root.to_string()),
+            ],
             last: 0,
             root: root.to_string(),
             at: root.to_string(),
@@ -372,9 +436,12 @@ impl Session {
             }
             self.typed.push(line.to_string());
         }
-        // Read through once before anything is run, so that a line with a mistake in it
-        // does nothing at all.
-        let parts = match lex(line, &self.vars, self.last).and_then(parts) {
+        // Read through once before anything is run, so that a line with a mistake or a
+        // command there is none of does nothing at all: what follows may count on it.
+        let parts = match lex(line, &self.vars, self.last)
+            .and_then(parts)
+            .and_then(known)
+        {
             Ok(parts) => parts.len(),
             Err(why) => {
                 self.last = 2;
@@ -452,6 +519,8 @@ impl Session {
             return plain();
         }
         let pattern = format!("{root}{pattern}");
+        let folders = pattern.ends_with('/');
+        let pattern = pattern.trim_end_matches('/');
         let cut = pattern.rfind('/').map_or(0, |at| at + 1);
         let (folder, name) = pattern.split_at(cut);
         let at = if folder.is_empty() { "." } else { folder };
@@ -462,10 +531,11 @@ impl Session {
         let hidden = name.first() == Some(&'.');
         let mut found: Vec<String> = crate::to_string(&listed)
             .lines()
+            .filter(|n| !folders || n.ends_with('/'))
             .map(|n| n.trim_end_matches('/'))
             .filter(|n| hidden || !n.starts_with('.'))
             .filter(|n| fits(&name, &n.chars().collect::<Vec<_>>()))
-            .map(|n| format!("{folder}{n}"))
+            .map(|n| format!("{folder}{n}{}", if folders { "/" } else { "" }))
             .collect();
         found.sort();
         match found.is_empty() {
@@ -479,9 +549,21 @@ impl Session {
         let mut out = Vec::new();
         let mut stage = Stage::default();
         let mut tokens = tokens.into_iter();
+        // A name with a hole in it may be far more than was meant: `$X/*` with no X is
+        // everything there is.
+        let hole =
+            || "en variabel som ikke er satt står i et filnavn; ingenting er gjort".to_string();
         while let Some(token) = tokens.next() {
             match token {
-                Token::Word(word) => stage.args.append(&mut self.expand(files, &word)),
+                Token::Word(word) => {
+                    let takes = stage.args.first().map_or("", String::as_str);
+                    if word.missing && ["rm", "rmdir", "mv", "cp", "tee"].contains(&takes) {
+                        return Err(hole());
+                    }
+                    if !word.letters.is_empty() || !word.missing {
+                        stage.args.append(&mut self.expand(files, &word));
+                    }
+                }
                 Token::Op(Op::Pipe) if !stage.args.is_empty() => {
                     out.push(core::mem::take(&mut stage));
                 }
@@ -489,6 +571,9 @@ impl Session {
                     let Some(Token::Word(word)) = tokens.next() else {
                         return Err(SYNTAX.to_string());
                     };
+                    if word.missing {
+                        return Err(hole());
+                    }
                     let mut named = self.expand(files, &word);
                     let (1, Some(path)) = (named.len(), named.pop()) else {
                         return Err(format!("{}: passer på flere filer", word.text()));
@@ -536,6 +621,9 @@ impl Session {
         };
         let mut piped = Vec::new();
         let count = stages.len();
+        // Each part of a pipe stands for itself: where it goes and what it sets is gone
+        // when it ends.
+        let kept = (count > 1).then(|| (self.at.clone(), self.vars.clone(), self.before.clone()));
         for (i, stage) in stages.into_iter().enumerate() {
             match self.run(files, &stage, &piped) {
                 Ok((status, out)) => {
@@ -550,6 +638,9 @@ impl Session {
             if i + 1 == count && stage.to.is_some() {
                 piped.clear();
             }
+        }
+        if let Some((at, vars, before)) = kept {
+            (self.at, self.vars, self.before) = (at, vars, before);
         }
         piped
     }
@@ -572,6 +663,8 @@ impl Session {
                     return Err(format!("cd: ingen mappe som heter {}\n", arg.unwrap_or("")));
                 }
                 self.before = core::mem::replace(&mut self.at, to);
+                set_var(&mut self.vars, "PWD", self.at.clone());
+                set_var(&mut self.vars, "OLDPWD", self.before.clone());
                 return Ok((0, Vec::new()));
             }
             "pwd" => return Ok((0, format!("{}\n", self.at).into_bytes())),
@@ -611,6 +704,14 @@ impl Session {
                     if matches!(last, Some("." | "..")) {
                         return Err(format!("rm: {path}: . og .. kan ikke fjernes\n"));
                     }
+                    let deep = stage
+                        .args
+                        .iter()
+                        .any(|a| a.starts_with('-') && a.contains('r'));
+                    let full = resolve(&self.root, &self.at, path);
+                    if !deep && !path.is_empty() && files.list(&full).is_ok() {
+                        return Err(format!("rm: {path} er en mappe (bruk -r eller rmdir)\n"));
+                    }
                 }
             }
             "cp" => {
@@ -629,6 +730,36 @@ impl Session {
                 return Err(
                     "ed tar kommandoene gjennom et rør; bruk Editor for å skrive\n".to_string(),
                 );
+            }
+            "export" => {
+                for word in &stage.args[1..] {
+                    let Some((name, value)) = word.split_once('=') else {
+                        continue;
+                    };
+                    if !crate::valid_var_name(name) || value.len() > LONGEST_VALUE {
+                        return Err(format!("export: {name} kan ikke settes\n"));
+                    }
+                    set_var(&mut self.vars, name, value.to_string());
+                }
+                return Ok((0, Vec::new()));
+            }
+            "unset" => {
+                self.vars.retain(|v| !stage.args[1..].contains(&v.0));
+                return Ok((0, Vec::new()));
+            }
+            "rmdir" => {
+                for path in &stage.args[1..] {
+                    let full = resolve(&self.root, &self.at, path);
+                    let empty = files.list(&full).is_ok_and(|l| l.is_empty());
+                    if path.is_empty()
+                        || full == self.root
+                        || !empty
+                        || files.remove(&full).is_err()
+                    {
+                        return Err(format!("rmdir: {path} er ikke en tom mappe\n"));
+                    }
+                }
+                return Ok((0, Vec::new()));
             }
             "exit" => return Err("lukk vinduet for å avslutte\n".to_string()),
             _ => {}
@@ -653,13 +784,22 @@ impl Session {
             if HELP.split_whitespace().any(|known| known == name) {
                 // Say which file is not there, or which choice is not known.
                 let asked = args.iter().skip(1);
-                if ["cat", "head", "tail", "sort", "uniq", "rev"].contains(&name)
+                if ["cat", "head", "tail", "sort", "uniq", "rev", "wc", "grep"].contains(&name)
+                    && let Some(folder) = args
+                        .iter()
+                        .skip(1)
+                        .find(|a| !a.starts_with('-') && files.list(a).is_ok())
+                    && !(name == "grep"
+                        && args.iter().any(|a| a.starts_with('-') && a.contains('r')))
+                {
+                    format!("{name}: {folder} er en mappe\n")
+                } else if ["cat", "head", "tail", "sort", "uniq", "rev", "wc"].contains(&name)
                     && let Some(missing) = asked
                         .filter(|a| !a.starts_with('-') && a.parse::<usize>().is_err())
                         .find(|a| files.read(a).is_err())
                 {
                     format!("{name}: kan ikke lese {missing}\n")
-                } else if let Some(flag) = args.get(1).filter(|a| a.starts_with('-')) {
+                } else if let Some(flag) = choices_known(name, &args) {
                     format!("{name}: valget {flag} støttes ikke\n")
                 } else {
                     format!("{name}: kunne ikke gjøres\n")

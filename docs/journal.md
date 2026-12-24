@@ -2542,3 +2542,10 @@ avvises, og `tr`, `cut`, `printf`, `seq`, `grep` gjør det navnene sier eller si
 prøve kjører over tjue farlige linjer og krever at ingen fil endres; den feiler når vakten
 mot tomme navn fjernes. Ny karakter gjenstår.
 
+## 2026-12-24 – Terminalen fikk 4 etter filvaktene; resten tettet
+
+`$PWD`/`$OLDPWD` settes, `${…}` med annet enn et navn avvises, en ukjent kommando stopper
+hele linjen, `export`, `unset` og `rmdir` finnes, `navn/` skrives aldri til som fil, en
+variabel som ikke er satt stopper `rm`/`mv`/`cp`/`tee`/omdirigering, og `rm` uten `-r` tar
+ikke mapper. Ny karakter gjenstår.
+

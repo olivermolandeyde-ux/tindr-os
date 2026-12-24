@@ -387,6 +387,20 @@ fn nothing_is_lost_that_was_not_asked_to_go() {
         "cp -r ../m ../m/inn",
         "echo x > r && echo 'uferdig",
         "echo x > r; &",
+        "rm -rf $PWD/nei",
+        "echo ny > $PWD/a/b",
+        "rm -rf ${B:-proj}/*",
+        "rm -rf ${B%.x}",
+        "export B=proj; readit; rm -rf $B/*",
+        "rm -rf $B/*",
+        "mv $B/r x",
+        "echo y > $B/r",
+        "echo x > r/",
+        "echo x | tee r/",
+        "rm -f ../m",
+        "[ -d x ] || rm r",
+        "cp -r ../m ./../m/dit",
+        "touch f{1..3}",
     ] {
         let _ = run(&mut s, &mut disk, line);
         assert_eq!(all(&disk), before, "{line}");
@@ -438,4 +452,39 @@ fn the_text_commands_do_what_their_names_say() {
         let got = run(&mut s, &mut disk, line);
         assert!(got.contains(said), "{line}: {got}");
     }
+}
+
+#[test]
+fn the_folder_one_is_in_and_what_is_set_follow_along() {
+    let (mut disk, mut s) = home();
+    let _ = run(
+        &mut s,
+        &mut disk,
+        "mkdir p; echo ute > ute; cd p; touch a b",
+    );
+    assert_eq!(
+        run(&mut s, &mut disk, "echo $PWD ${OLDPWD}"),
+        "/home/p /home\n"
+    );
+    assert_eq!(
+        run(&mut s, &mut disk, "rm -rf $PWD/*; ls -a; cat ../ute"),
+        "ute\n"
+    );
+    assert_eq!(
+        run(
+            &mut s,
+            &mut disk,
+            "export B=hei; echo $B; unset B; echo $B."
+        ),
+        "hei\n.\n"
+    );
+    let _ = run(&mut s, &mut disk, "cd .. | cat");
+    assert_eq!(s.prompt(), "bruker@zelqa:~/p$ ");
+    let _ = run(&mut s, &mut disk, "cd ~; mkdir t; touch fil");
+    assert_eq!(run(&mut s, &mut disk, "echo */"), "p/ t/\n");
+    assert!(run(&mut s, &mut disk, "wc p").contains("er en mappe"));
+    assert!(run(&mut s, &mut disk, "cp -r p p/inn").contains("inn i seg selv"));
+    assert!(!run(&mut s, &mut disk, "cp -r borte x").contains("valget"));
+    assert!(!run(&mut s, &mut disk, "ls -l t fil").contains('?'));
+    assert_eq!(run(&mut s, &mut disk, "rmdir t; ls"), "p/\nfil\nute\n");
 }
