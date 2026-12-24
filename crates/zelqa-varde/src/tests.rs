@@ -9,7 +9,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -4675,7 +4675,7 @@ fn a_page_that_does_not_come_is_said_and_takes_nothing_from_the_history() {
     let mut b = nett();
     visit(&mut b, FORSIDE);
     follow(&mut b, "/borte");
-    b.shows("Fikk ikke hentet http://fjell.no/borte. Sjekk adressen og nettet.");
+    b.shows("Fikk ikke hentet http://fjell.no/borte. Adressen kan være feil, nettet borte, sertifikatet ugyldig eller siden større enn 1 MB.");
     assert!(page_text(&b).contains("Blåbærturen"));
     follow(&mut b, "../kart/./topp.html?lag=1");
     // The page gone from can no longer be fetched.
@@ -4725,6 +4725,104 @@ fn a_long_page_scrolls_and_the_keyboard_goes_through_its_links() {
     settle(&mut b);
     let asked = b.machine.0.borrow().fetches.last().cloned();
     assert_eq!(asked.as_deref(), Some("http://fjell.no/b"));
+}
+
+/// The browser showing `body` from an address of its own.
+fn shown(body: &str) -> Bench {
+    let mut b = nett();
+    let page = (200, body.to_string());
+    let address = "https://fjell.no/rot/side".to_string();
+    b.machine.0.borrow_mut().pages.insert(address.clone(), page);
+    visit(&mut b, &address);
+    b
+}
+
+#[test]
+fn untidy_pages_lose_no_words_and_no_links() {
+    let many = |one: &str| (0..100).map(|n| format!("{one}{n}")).collect::<String>();
+    for body in [
+        format!("{}<p>SLUTT", many("<p>avsnitt ")),
+        format!("<table>{}<tr><td>SLUTT", many("<tr><td>rad ")),
+        format!("{}<p>SLUTT</p>", "<div>".repeat(70)),
+        format!("{}<p>SLUTT", "<p>ord ord ord ord ord</p>".repeat(3000)),
+        format!("<p>{}SLUTT</p>", "lang ".repeat(8000)),
+        "<!--><p>SLUTT</p><!-- x -->".to_string(),
+    ] {
+        let b = shown(&body);
+        let all = page_text(&b);
+        assert!(all.contains("SLUTT"), "{}: …", &body[..60.min(body.len())]);
+    }
+    let mut b = shown("<a href=/b>en</a> <a href=HTTP://annet.no/x>to</a>");
+    follow(&mut b, "/b");
+    assert_eq!(
+        b.machine.0.borrow().fetches.last().map(String::as_str),
+        Some("https://fjell.no/b")
+    );
+}
+
+#[test]
+fn tables_preformatted_text_and_signs_are_readable() {
+    let b = shown(
+        "<table><tr><th>Navn<th>Pris</tr><tr><td>Kaffe<td>30</table>\
+         <pre>a  b\n  c</pre><p>5 &times; 5 &rarr; &euro; &copy 2026</p>\
+         <template>skjult1</template><div hidden>skjult2</div>\
+         <svg><title>feil tittel</title></svg>",
+    );
+    let i = b.first(Kind::Web);
+    let width = crate::paint::page_width(b.app.layout.rects[i], 1);
+    let laid = b.nodes()[i].page.as_ref().expect("a page").laid(width);
+    let lines: Vec<(&str, i32)> = laid
+        .paints
+        .iter()
+        .filter_map(|p| match p {
+            Paint::Text { text, baseline, .. } => Some((text.as_str(), *baseline)),
+            _ => None,
+        })
+        .collect();
+    let all = page_text(&b);
+    assert!(all.contains("Navn | Pris Kaffe | 30"), "{all}");
+    assert!(all.contains("5 × 5 → € © 2026"), "{all}");
+    assert!(!all.contains("skjult") && !all.contains("feil"), "{all}");
+    let line_of = |t: &str| lines.iter().find(|l| l.0.trim() == t).map(|l| l.1);
+    let two = lines.iter().find(|l| l.0.contains("a  b")).map(|l| l.1);
+    assert!(two.is_some() && line_of("c") > two, "{lines:?}");
+    assert!(!b.texts().iter().any(|t| t == "feil tittel"));
+}
+
+#[test]
+fn links_that_lead_nowhere_here_say_so_and_names_on_the_page_are_found() {
+    let filler = "<p>rad</p>".repeat(80);
+    let mut b = shown(&format!(
+        "<base href='/annen/'><a href='#ned'>ned</a> <a href='mailto:a@b.no'>post</a> \
+         <a href='javascript:x()'>skript</a> <a href='neste'><img src=l.png></a>{filler}\
+         <h2 id=ned>Her nede</h2>{filler}"
+    ));
+    assert!(
+        page_text(&b).contains("[bilde]"),
+        "a picture link can be clicked"
+    );
+    follow(&mut b, "mailto:a@b.no");
+    b.shows("ZELQA kan ikke åpne denne slags lenke ennå: mailto:a@b.no");
+    follow(&mut b, "javascript:x()");
+    b.shows("Lenken trenger skript, og ZELQA kjører ikke skript.");
+    let before = b.picture(dark());
+    let asked = b.machine.0.borrow().fetches.len();
+    follow(&mut b, "#ned");
+    assert!(b.picture(dark()) != before, "the page moved to the name");
+    assert_eq!(b.machine.0.borrow().fetches.len(), asked);
+    let b2 = &mut shown("<base href='/annen/'><a href='neste'>n</a>");
+    follow(b2, "neste");
+    assert_eq!(
+        b2.machine.0.borrow().fetches.last().map(String::as_str),
+        Some("https://fjell.no/annen/neste")
+    );
+}
+
+#[test]
+fn a_page_that_is_only_script_says_why_it_is_empty() {
+    let b = shown("<body><div id=app></div><script src=a.js></script></body>");
+    assert!(page_text(&b).contains("ZELQA kjører ikke skript"));
+    b.shows("Kryptert forbindelse med kontrollert sertifikat");
 }
 
 #[test]

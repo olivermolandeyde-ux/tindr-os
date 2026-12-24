@@ -576,9 +576,6 @@ impl HostState {
         Ok(Vec::new())
     }
 
-    /// Unpacks the pictures of the screen that has been drawn: a node with a width of
-    /// its own is a small picture in a row or a grid. A file is read once for each time
-    /// the app opens it, not every time the screen is drawn.
     /// Reads the web pages of the new picture, keeping those that are still the same.
     fn open_pages(&mut self, old: &Tree) {
         for node in &mut self.tree.nodes {
@@ -598,6 +595,9 @@ impl HostState {
         }
     }
 
+    /// Unpacks the pictures of the screen that has been drawn: a node with a width of
+    /// its own is a small picture in a row or a grid. A file is read once for each time
+    /// the app opens it, not every time the screen is drawn.
     fn unpack(&mut self) {
         for (id, number, path) in core::mem::take(&mut self.pictures) {
             let Some(at) = self.tree.find(id) else {

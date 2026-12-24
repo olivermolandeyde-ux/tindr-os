@@ -1310,7 +1310,13 @@ impl App {
             return;
         };
         let links = page.links(width);
-        if let Some(url) = links.get(on).and_then(|l| page.lead(&l.1)) {
+        let Some((_, href)) = links.get(on) else {
+            return;
+        };
+        if let Some(y) = page.place(href, width) {
+            self.scroll_to(id, y * self.size.2);
+            self.stale = true;
+        } else if let Some(url) = page.lead(href) {
             self.tell_text(id, event::LINK, &url);
         }
     }

@@ -6,8 +6,13 @@ import tindr.fil
 
 /// What is not a web page is shown as it is written.
 fn somSide(tekst: String) -> String {
-    let flat = tekst.splitt("&").sammen("&amp;").splitt("<").sammen("&lt;")
-    return "<pre>\(flat.splitt("\n").sammen("<br>"))</pre>"
+    return "<pre>\(tekst.splitt("&").sammen("&amp;").splitt("<").sammen("&lt;"))</pre>"
+}
+
+/// A button that leads nowhere says so, and is drawn that way.
+fn knappenavn(navn: String, tom: Bool) -> String {
+    if tom { return "\(navn) – ikke tilgjengelig" }
+    return navn
 }
 
 app Nettleser {
@@ -27,6 +32,7 @@ app Nettleser {
     async fn hent(hvor: String) -> Bool {
         if hvor.erTom || henter { return false }
         var kom = false
+        let skrevet = adresse
         henter = true
         melding = "Henter \(hvor) …"
         do {
@@ -36,7 +42,8 @@ app Nettleser {
             let slag = svar.hode("content-type").små()
             if !slag.erTom && !slag.inneholder("html") { tekst = somSide(tekst) }
             her = fra
-            adresse = fra
+            // What has been typed while the page was on its way stays.
+            if adresse == skrevet { adresse = fra }
             // The new page tells its own title.
             tittel = ""
             innhold = tekst
@@ -49,7 +56,7 @@ app Nettleser {
             }
             kom = true
         } catch {
-            melding = "Fikk ikke hentet \(hvor). Sjekk adressen og nettet."
+            melding = "Fikk ikke hentet \(hvor). Adressen kan være feil, nettet borte, sertifikatet ugyldig eller siden større enn 1 MB."
         }
         henter = false
         return kom
@@ -57,6 +64,15 @@ app Nettleser {
 
     async fn gåTil(hvor: String) {
         if henter { return }
+        let liten = hvor.små()
+        if liten.starterMed("javascript:") {
+            melding = "Lenken trenger skript, og ZELQA kjører ikke skript."
+            return
+        }
+        if liten.starterMed("mailto:") || liten.starterMed("tel:") || liten.starterMed("data:") {
+            melding = "ZELQA kan ikke åpne denne slags lenke ennå: \(hvor)"
+            return
+        }
         let før = her
         let kom = await hent(hvor)
         if kom && her != før && !før.erTom {
@@ -83,13 +99,18 @@ app Nettleser {
     vis {
         Kolonne(avstand: .s, justering: .strekk) {
             Rekke(avstand: .s) {
-                Knapp("‹") { await tilbake() }.stil(.dempet).etikett("Tilbake")
-                Knapp("›") { await videre() }.stil(.dempet).etikett("Frem")
+                Knapp("‹") { await tilbake() }.stil(.dempet).etikett(knappenavn(navn: "Tilbake", tom: bak.erTom))
+                Knapp("›") { await videre() }.stil(.dempet).etikett(knappenavn(navn: "Frem", tom: frem.erTom))
                 Knapp("Oppdater") { let _ = await hent(her) }.stil(.dempet)
                 Tekstfelt(adresse, hint: "Adresse") { ny in adresse = ny }
                 Knapp("Gå") { await gåTil(adresse) }.snarvei("\n")
             }
             if !tittel.erTom { Tekst(tittel).stil(.uthevet) }
+            if her.starterMed("https://") {
+                Tekst("Kryptert forbindelse med kontrollert sertifikat").stil(.dempet)
+            } else if !her.erTom {
+                Tekst("Ikke kryptert: andre på nettet kan lese og endre siden").stil(.dempet)
+            }
             if !melding.erTom { Tekst(melding).stil(.dempet) }
             if !innhold.erTom {
                 Nettside(innhold: innhold, adresse: her)

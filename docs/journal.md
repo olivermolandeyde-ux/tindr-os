@@ -2604,3 +2604,12 @@ egen tekstutplukking. Parseren har fått en tolerant modus, `parse_page`, så st
 sider ikke gir blank skjerm; grensene for elementer og lenker i utlegget er hevet. 189
 vertsprøver; app-nett, app-files, app-terminal og app-system består på begge arkitekturer.
 Bare testsiden på verten er prøvd, ingen ekte nettside.
+
+## 2026-12-24 – Nettleser vurdert: design 3, funksjon 2, kode 3 (ikke godkjent)
+
+Fersk underagent. Verst: lenker uten anførselstegn var døde, og tekst forsvant på sider med
+uavsluttede elementer, dyp nøsting eller stor lengde. Rettet, med prøver på det som vises:
+tabeller, forhåndsformatert tekst, flere tegnkoder, skjult innhold, bildelenker, `<base>`,
+`#`-lenker, beskjed om lenker som ikke kan åpnes, kryptert eller ikke, og beskjed når en side
+er kuttet eller bare er skript. Ikke gjort: hurtigtaster (Ctrl+L, Alt+venstre), stoppknapp,
+rullestilling ved «Tilbake», skille mellom slags hentefeil. Ny karakter gjenstår.

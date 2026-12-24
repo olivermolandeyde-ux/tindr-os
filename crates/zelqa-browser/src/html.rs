@@ -20,6 +20,9 @@ pub const MAX_ATTRS: usize = 32;
 pub const MAX_NAME: usize = 32;
 /// Maximum length of an attribute value or text chunk.
 pub const MAX_TEXT: usize = 16_384;
+/// How deep [`parse_page`] nests. The layout takes two steps for each level, so this is
+/// less than half of what it follows, and nothing is lost.
+const MAX_PAGE_DEPTH: usize = 30;
 /// The most nodes [`parse_page`] keeps of a page.
 pub const MAX_PAGE_NODES: usize = 20_000;
 
@@ -81,6 +84,32 @@ impl Element {
                 Node::Element(el) => el.collect_text(out),
             }
         }
+    }
+
+    /// The text a reader sees: not that of scripts and styles.
+    pub fn text_shown(&self) -> String {
+        if matches!(self.tag.as_str(), "script" | "style") {
+            return String::new();
+        }
+        let mut out = String::new();
+        for child in &self.children {
+            match child {
+                Node::Text(text) => out.push_str(text),
+                Node::Element(el) => out.push_str(&el.text_shown()),
+            }
+        }
+        out
+    }
+
+    /// The first element with this tag, to be changed.
+    pub fn find_tag_mut(&mut self, tag: &str) -> Option<&mut Element> {
+        if self.tag == tag {
+            return Some(self);
+        }
+        self.children.iter_mut().find_map(|child| match child {
+            Node::Element(el) => el.find_tag_mut(tag),
+            Node::Text(_) => None,
+        })
     }
 
     /// First descendant element with this id, depth first.
@@ -194,6 +223,81 @@ pub fn parse_page(input: &str) -> Document {
     })
 }
 
+/// Elements that cannot stand inside a paragraph, and so end one.
+const ENDS_P: &[&str] = &[
+    "address",
+    "article",
+    "aside",
+    "blockquote",
+    "div",
+    "dl",
+    "fieldset",
+    "figure",
+    "footer",
+    "form",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "header",
+    "hr",
+    "main",
+    "nav",
+    "ol",
+    "p",
+    "pre",
+    "section",
+    "table",
+    "ul",
+    "li",
+    "dt",
+    "dd",
+];
+
+/// Ends what a new `tag` ends without saying so: a paragraph before a block, a list item,
+/// row or cell before the next one.
+fn close_implied(stack: &mut Vec<Element>, root: &mut Element, tag: &str) {
+    let (ends, within): (&[&str], &[&str]) = match tag {
+        "li" => (&["li"], &["ul", "ol"]),
+        "dt" | "dd" => (&["dt", "dd"], &["dl"]),
+        "tr" => (&["tr"], &["table", "thead", "tbody", "tfoot"]),
+        "td" | "th" => (&["td", "th"], &["tr", "table"]),
+        "thead" | "tbody" | "tfoot" => (&["thead", "tbody", "tfoot"], &["table"]),
+        "option" => (&["option"], &["select"]),
+        _ => (&[], &[]),
+    };
+    let mut from = stack.len();
+    for (at, el) in stack.iter().enumerate().rev() {
+        if within.contains(&el.tag.as_str()) {
+            break;
+        }
+        if ends.contains(&el.tag.as_str()) {
+            from = at;
+            break;
+        }
+    }
+    // An open paragraph above that, with only words and inline elements in between.
+    if ENDS_P.contains(&tag) {
+        let block = |el: &Element| ENDS_P.contains(&el.tag.as_str()) || el.tag == "td";
+        if let Some(at) = stack.iter().rposition(block)
+            && stack[at].tag == "p"
+        {
+            from = from.min(at);
+        }
+    }
+    while stack.len() > from {
+        let Some(el) = stack.pop() else {
+            break;
+        };
+        match stack.last_mut() {
+            Some(parent) => parent.children.push(Node::Element(el)),
+            None => root.children.push(Node::Element(el)),
+        }
+    }
+}
+
 /// The longest beginning of `text` that is at most `max` bytes of whole letters.
 fn cut(text: &str, max: usize) -> &str {
     let mut end = text.len().min(max);
@@ -242,13 +346,14 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
     while i < bytes.len() {
         if bytes[i] == b'<' {
             if input[i..].starts_with("<!--") {
-                let Some(end) = input[i + 4..].find("-->") else {
+                // From the second letter on: `<!-->` is a whole comment.
+                let Some(end) = input[i + 2..].find("-->") else {
                     if lenient {
                         break;
                     }
                     return Err(HtmlError::Truncated);
                 };
-                i += 4 + end + 3;
+                i += 2 + end + 3;
                 continue;
             }
             let next = bytes.get(i + 1).copied();
@@ -387,11 +492,8 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                         i += 1;
                     } else {
                         let vstart = i;
-                        while i < bytes.len()
-                            && !is_space(bytes[i])
-                            && bytes[i] != b'>'
-                            && bytes[i] != b'/'
-                        {
+                        // A `/` belongs to the value: `href=/a` and `http://`.
+                        while i < bytes.len() && !is_space(bytes[i]) && bytes[i] != b'>' {
                             i += 1;
                         }
                         if i - vstart <= MAX_TEXT {
@@ -411,15 +513,7 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                     attrs.push((key, value));
                 }
             }
-            // Auto-close list items and paragraphs before a sibling starts.
-            if tag == "li" && stack.last().is_some_and(|el| el.tag == "li") {
-                let el = stack.pop().unwrap();
-                if let Some(parent) = stack.last_mut() {
-                    parent.children.push(Node::Element(el));
-                } else {
-                    root.children.push(Node::Element(el));
-                }
-            }
+            close_implied(&mut stack, &mut root, &tag);
             let raw = is_raw(&tag);
             let void = is_void(&tag);
             let element = Element {
@@ -471,7 +565,8 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                 }
                 continue;
             }
-            if stack.len() + 1 > MAX_DEPTH {
+            let deepest = if lenient { MAX_PAGE_DEPTH } else { MAX_DEPTH };
+            if stack.len() + 1 > deepest {
                 if !lenient {
                     return Err(HtmlError::TooDeep);
                 }
@@ -489,18 +584,26 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
             while i < bytes.len() && bytes[i] != b'<' {
                 i += 1;
             }
-            let mut raw = &input[start..i];
-            if raw.len() > MAX_TEXT {
-                if !lenient {
-                    return Err(HtmlError::TooLong);
-                }
-                raw = cut(raw, MAX_TEXT);
+            let mut rest = &input[start..i];
+            if rest.len() > MAX_TEXT && !lenient {
+                return Err(HtmlError::TooLong);
             }
-            let text = decode_entities(raw)?;
-            if !text.is_empty() {
-                match push_child(&mut stack, &mut root, Node::Text(text), &mut nodes) {
-                    Err(_) if lenient => break,
-                    done => done?,
+            // A very long text is kept as several pieces, divided between words.
+            while !rest.is_empty() {
+                let mut piece = cut(rest, MAX_TEXT);
+                if piece.len() < rest.len()
+                    && let Some(space) = piece.rfind(char::is_whitespace)
+                    && space > 0
+                {
+                    piece = &piece[..space];
+                }
+                rest = &rest[piece.len()..];
+                let text = decode_entities(piece)?;
+                if !text.is_empty() {
+                    match push_child(&mut stack, &mut root, Node::Text(text), &mut nodes) {
+                        Err(_) if lenient => break,
+                        done => done?,
+                    }
                 }
             }
         }
@@ -524,16 +627,30 @@ pub fn decode_entities(text: &str) -> Result<String, HtmlError> {
     while let Some(pos) = rest.find('&') {
         out.push_str(&rest[..pos]);
         let after = &rest[pos + 1..];
-        let Some(semi) = after.find(';') else {
-            out.push('&');
-            out.push_str(after);
-            return finish(out);
-        };
-        if semi > 12 {
+        let semi = after.find(';').filter(|&semi| semi <= 12);
+        // The oldest names are read without their `;` too, when no letter follows.
+        let bare = [
+            ("nbsp", "\u{a0}"),
+            ("amp", "&"),
+            ("copy", "©"),
+            ("quot", "\""),
+        ]
+        .into_iter()
+        .find(|(name, _)| {
+            after.strip_prefix(name).is_some_and(|next| {
+                !next.starts_with(|c: char| c.is_ascii_alphanumeric() || c == ';' || c == '=')
+            })
+        });
+        if let Some((name, ch)) = bare {
+            out.push_str(ch);
+            rest = &after[name.len()..];
+            continue;
+        }
+        let Some(semi) = semi else {
             out.push('&');
             rest = after;
             continue;
-        }
+        };
         let name = &after[..semi];
         let replacement = match name {
             "amp" => Some("&"),
@@ -541,7 +658,30 @@ pub fn decode_entities(text: &str) -> Result<String, HtmlError> {
             "gt" => Some(">"),
             "quot" => Some("\""),
             "apos" => Some("'"),
-            "nbsp" => Some(" "),
+            // Stays a space that neither breaks nor runs together with others.
+            "nbsp" => Some("\u{a0}"),
+            "shy" => Some(""),
+            "times" => Some("×"),
+            "divide" => Some("÷"),
+            "rarr" => Some("→"),
+            "larr" => Some("←"),
+            "euro" => Some("€"),
+            "pound" => Some("£"),
+            "trade" => Some("™"),
+            "reg" => Some("®"),
+            "deg" => Some("°"),
+            "plusmn" => Some("±"),
+            "sect" => Some("§"),
+            "frac12" => Some("½"),
+            "ouml" => Some("ö"),
+            "Ouml" => Some("Ö"),
+            "auml" => Some("ä"),
+            "Auml" => Some("Ä"),
+            "uuml" => Some("ü"),
+            "Uuml" => Some("Ü"),
+            "egrave" => Some("è"),
+            "agrave" => Some("à"),
+            "ccedil" => Some("ç"),
             "aring" => Some("å"),
             "Aring" => Some("Å"),
             "oslash" => Some("ø"),

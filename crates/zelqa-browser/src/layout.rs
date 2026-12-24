@@ -13,11 +13,11 @@ use crate::css::{Align, Display, Style, Stylesheet};
 use crate::html::{Document, Element, Node};
 
 /// Maximum number of paint items in one page.
-pub const MAX_ITEMS: usize = 8192;
+pub const MAX_ITEMS: usize = 40_000;
 /// Maximum number of links and controls in one page.
 pub const MAX_INTERACTIVE: usize = 1024;
 /// Maximum nesting depth of the layout walk.
-pub const MAX_LAYOUT_DEPTH: usize = 48;
+pub const MAX_LAYOUT_DEPTH: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PxRect {
@@ -276,6 +276,8 @@ pub struct Layout {
     pub height: i32,
     pub paints: Vec<Paint>,
     pub interactive: Vec<Interactive>,
+    /// Where each element a `#` link can lead to begins: its name and height.
+    pub anchors: Vec<(String, i32)>,
 }
 
 struct Ctx<'a> {
@@ -285,6 +287,7 @@ struct Ctx<'a> {
     paints: Vec<Paint>,
     interactive: Vec<Interactive>,
     overflow: bool,
+    anchors: Vec<(String, i32)>,
 }
 
 #[derive(Debug, Clone)]
@@ -338,6 +341,7 @@ pub fn layout_document(
         sheet,
         palette,
         form,
+        anchors: Vec::new(),
         paints: Vec::new(),
         interactive: Vec::new(),
         overflow: false,
@@ -356,10 +360,21 @@ pub fn layout_document(
         height,
         paints: ctx.paints,
         interactive: ctx.interactive,
+        anchors: ctx.anchors,
     }
 }
 
 impl Ctx<'_> {
+    fn note_anchor(&mut self, el: &Element, y: i32) {
+        let name = el.attr("id");
+        let name = name.or_else(|| el.attr("name").filter(|_| el.tag == "a"));
+        if let Some(name) = name
+            && self.anchors.len() < MAX_INTERACTIVE
+        {
+            self.anchors.push((name.to_string(), y));
+        }
+    }
+
     fn push_paint(&mut self, paint: Paint) {
         if self.paints.len() < MAX_ITEMS {
             self.paints.push(paint);
@@ -391,6 +406,7 @@ impl Ctx<'_> {
         if depth > MAX_LAYOUT_DEPTH || self.overflow {
             return 0;
         }
+        self.note_anchor(el, y);
         let outer_w = style
             .width
             .map(|w| {
@@ -660,6 +676,9 @@ impl Ctx<'_> {
                 if child_style.display == Display::None {
                     return;
                 }
+                if child_style.display != Display::Block {
+                    self.note_anchor(el, *cy);
+                }
                 if child_style.display == Display::Block {
                     self.flush_line(line, cy, style, x, width, line_h, line_used);
                     let used =
@@ -867,14 +886,15 @@ impl Ctx<'_> {
         align: Align,
     ) {
         let lh = line_height(px);
-        let leading = text.chars().next().is_some_and(char::is_whitespace);
+        let leading = text.starts_with(|c: char| c.is_ascii_whitespace());
         // Split into words that keep a trailing space when whitespace follows,
         // so spaces between inline elements are preserved.
         let mut tokens: Vec<(String, bool)> = Vec::new();
         let mut cur = String::new();
         let mut pending_space = false;
         for ch in text.chars() {
-            if ch.is_whitespace() {
+            // Only these divide words; a no-break space is part of one.
+            if ch.is_ascii_whitespace() {
                 if !cur.is_empty() {
                     pending_space = true;
                 }
@@ -898,7 +918,7 @@ impl Ctx<'_> {
                 }
                 first = false;
             }
-            word.push_str(&token);
+            word.push_str(&token.replace('\u{a0}', " "));
             if space_after {
                 word.push(' ');
             }
@@ -910,7 +930,10 @@ impl Ctx<'_> {
                 };
                 self.flush_line(line, cy, &align_style, x, max_w, line_h, line_used);
                 *line_h = lh;
-                word = word.trim_start().to_string();
+                // Only the space put in front here; spaces that hold are the word's own.
+                if word.len() > token.len() + usize::from(space_after) {
+                    word.remove(0);
+                }
                 w = text_width(&word, px, bold, face);
             }
             if w > max_w {
