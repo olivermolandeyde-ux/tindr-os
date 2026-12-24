@@ -66,6 +66,8 @@ struct Dev {
     irq_line2: Option<u32>,
     /// What the `_PRT` routes this function's interrupt pin to.
     prt_gsi: Option<u32>,
+    /// What the kernel has to tell the driver of a device that has no BARs, in their place.
+    note: [u64; 3],
 }
 
 const EMPTY_DEV: Dev = Dev {
@@ -90,6 +92,7 @@ const EMPTY_DEV: Dev = Dev {
     irq_line: None,
     irq_line2: None,
     prt_gsi: None,
+    note: [0; 3],
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -304,6 +307,7 @@ pub fn init(
                             }
                             _ => None,
                         },
+                        note: [0; 3],
                     };
                     st.count = at + 1;
                 }
@@ -316,6 +320,48 @@ pub fn init(
 /// The ids the keyboard controller of a PC is listed by. It is not a PCI function (it has
 /// no configuration space, `cfg` 0), and is found by asking its status port.
 pub const I8042: (u16, u16) = (0x5a51, 0x8042);
+
+/// The ids a HID part on an I2C bus is listed by. It is not a PCI function either: bus,
+/// device and function are those of the controller it hangs on, and in the place of the
+/// BAR sizes stand its address on the bus with the register of its HID descriptor, the
+/// bus speed, and the clock counts (0 when the firmware gives none).
+pub const I2C_HID: (u16, u16) = (0x5a51, 0x0c50);
+
+/// Lists the HID-over-I2C parts the ACPI namespace describes, after the PCI functions.
+pub fn add_i2c_hid(aml: Option<&crate::acpi_aml::Aml<'_>>) {
+    let Some(aml) = aml else {
+        return;
+    };
+    let parts = zelqa_acpi::i2c_hid::i2c_hid_devices(aml.namespace(), aml.io());
+    let mut st = DEV.lock();
+    for part in parts {
+        let at = st.count;
+        if at >= MAX_DEVICES {
+            return;
+        }
+        let (hcnt, lcnt, hold) = part.timing.unwrap_or_default();
+        crate::kprintln!(
+            "i2c-hid: a part at {:#04x} on controller 00:{:02x}.{}",
+            part.address,
+            part.controller.0,
+            part.controller.1
+        );
+        st.devs[at] = Dev {
+            live: true,
+            vendor: I2C_HID.0,
+            device: I2C_HID.1,
+            dev: part.controller.0,
+            func: part.controller.1,
+            note: [
+                u64::from(part.address) | u64::from(part.hid_register) << 16,
+                u64::from(part.speed),
+                u64::from(hcnt) | u64::from(lcnt) << 16 | u64::from(hold) << 32,
+            ],
+            ..EMPTY_DEV
+        };
+        st.count = at + 1;
+    }
+}
 
 /// Lists the keyboard controller after the PCI functions, when the machine has one.
 pub fn add_platform() {
@@ -379,6 +425,12 @@ pub fn describe(index: usize, out: &mut [u8; DEV_RECORD_BYTES]) -> bool {
         let at = 16 + i * 8;
         out[at..at + 8].copy_from_slice(&b.size.to_le_bytes());
     }
+    if d.cfg == 0 {
+        for (i, word) in d.note.iter().enumerate() {
+            let at = 16 + i * 8;
+            out[at..at + 8].copy_from_slice(&word.to_le_bytes());
+        }
+    }
     true
 }
 
@@ -397,8 +449,17 @@ pub fn open(task: u32, index: usize, vendor: u16, device: u16) -> Result<u32, u6
     }
     d.owner = Some(task);
     let cfg = d.cfg;
+    // "Serial bus controller, other": the I2C controllers of PCs. They have no business
+    // in memory, and firmware may have left them asleep.
+    let serial = (d.class, d.subclass) == (0x0c, 0x80);
     drop(st);
     if cfg == 0 {
+        return Ok(index as u32);
+    }
+    if serial {
+        wake(cfg);
+        let cmd = cfg_read32(cfg + 0x04) & 0xffff;
+        cfg_write32(cfg + 0x04, (cmd | (1 << 1) | (1 << 10)) & !(1 << 2));
         return Ok(index as u32);
     }
     // Enable memory space and bus mastering so the driver can map BARs and do DMA.
@@ -407,6 +468,38 @@ pub fn open(task: u32, index: usize, vendor: u16, device: u16) -> Result<u32, u6
     let cmd = cfg_read32(cfg + 0x04) & 0xffff;
     cfg_write32(cfg + 0x04, (cmd & !(1 << 10)) | (1 << 1) | (1 << 2));
     Ok(index as u32)
+}
+
+/// Puts a PCI function into its working power state, D0, if it can be anywhere else
+/// (PCI Power Management, capability 1: the state is in the low bits of PMCSR).
+fn wake(cfg: u64) {
+    // The capability list is there only when the status register says so.
+    if cfg_read32(cfg + 0x04) & (1 << 20) == 0 {
+        return;
+    }
+    let mut at = u64::from(cfg_read32(cfg + 0x34) & 0xfc);
+    // A list in 192 bytes of four-byte entries is never longer than this.
+    for _ in 0..48 {
+        if at < 0x40 {
+            return;
+        }
+        let header = cfg_read32(cfg + at);
+        if header & 0xff == 0x01 {
+            let state = cfg_read32(cfg + at + 4);
+            if state & 3 != 0 {
+                // The status bit (15) clears when a one is written to it.
+                cfg_write32(cfg + at + 4, state & !(3 | 1 << 15));
+                // The time the specification gives a function to wake is 10 ms.
+                // Spun and not slept: this runs inside a system call.
+                let start = crate::time::now();
+                while crate::time::now().saturating_sub(start) < 10_000_000 {
+                    core::hint::spin_loop();
+                }
+            }
+            return;
+        }
+        at = u64::from((header >> 8) & 0xfc);
+    }
 }
 
 /// The Task that owns device `index`, if any.
