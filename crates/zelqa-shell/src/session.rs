@@ -148,8 +148,16 @@ fn commands(line: &str) -> Result<Vec<(After, &str)>, &'static str> {
     let mut start = 0;
     let mut after = After::Anything;
     let mut chars = line.char_indices().peekable();
+    let mut before = ' ';
+    let mut end = line.len();
     while let Some((at, c)) = chars.next() {
         let next = chars.peek().map(|n| n.1);
+        let previous = core::mem::replace(&mut before, c);
+        if quote != Some('\'') && c == '\\' {
+            chars.next();
+            before = 'a';
+            continue;
+        }
         if quote != Some('\'') && c == '$' && next == Some('(') {
             return Err("$(");
         }
@@ -158,6 +166,10 @@ fn commands(line: &str) -> Result<Vec<(After, &str)>, &'static str> {
                 quote = None;
             }
             continue;
+        }
+        if c == '#' && (previous == ' ' || previous == '\t' || previous == ';') {
+            end = at;
+            break;
         }
         let (then, long) = match c {
             '\'' | '"' => {
@@ -177,8 +189,38 @@ fn commands(line: &str) -> Result<Vec<(After, &str)>, &'static str> {
             chars.next();
         }
     }
-    out.push((after, &line[start..]));
+    if quote.is_some() {
+        return Err("linjer med et anførselstegn som ikke lukkes");
+    }
+    out.push((after, &line[start..end]));
     Ok(out)
+}
+
+/// A word with its backslashes taken out.
+fn bare(word: &str) -> String {
+    let mut out = String::new();
+    let mut hidden = false;
+    for c in word.chars() {
+        if c == '\\' && !hidden {
+            hidden = true;
+            continue;
+        }
+        hidden = false;
+        out.push(c);
+    }
+    out
+}
+
+/// A name with a backslash before each letter the shell would take as something else.
+fn quoted(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if " '\"\\$|;&<>*?#()".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Adds what a command said to what the terminal is given. A file may hold anything, and
@@ -199,44 +241,53 @@ fn shown(said: &[u8], out: &mut Vec<u8>) {
 /// been split into words.
 const ANY: char = '\u{2}';
 const ONE: char = '\u{3}';
+/// `~` outside quotes at the start of a word: the home folder.
+const HOME_MARK: char = '\u{4}';
 
 fn mark_patterns(line: &str) -> String {
+    let mut out = String::new();
     let mut quote = None;
     let mut last = ' ';
-    line.chars()
-        .filter(|&c| c != ANY && c != ONE)
-        .map(|c| match (quote, c) {
-            // `$?` is the last status, not a pattern.
-            (None, '?') if last == '$' => {
-                last = c;
-                c
-            }
-            (Some(q), _) if c == q => {
-                quote = None;
-                c
-            }
-            (None, '\'' | '"') => {
-                quote = Some(c);
-                c
+    let mut chars = line
+        .chars()
+        .filter(|&c| !matches!(c, ANY | ONE | HOME_MARK));
+    while let Some(c) = chars.next() {
+        let previous = core::mem::replace(&mut last, c);
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            // What a backslash hides is passed on for the splitting to take as it is.
+            (None, '\\') => {
+                out.push(c);
+                out.extend(chars.next());
+                last = 'a';
+                continue;
             }
             (None, '*') => {
-                last = c;
-                ANY
+                out.push(ANY);
+                continue;
             }
-            (None, '?') => {
-                last = c;
-                ONE
+            // `$?` is the last status, not a pattern.
+            (None, '?') if previous != '$' => {
+                out.push(ONE);
+                continue;
             }
-            _ => {
-                last = c;
-                c
+            (None, '~') if previous == ' ' => {
+                out.push(HOME_MARK);
+                continue;
             }
-        })
-        .collect()
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn unmarked(word: &str) -> String {
-    word.replace(ANY, "*").replace(ONE, "?")
+    word.replace(ANY, "*")
+        .replace(ONE, "?")
+        .replace(HOME_MARK, "~")
 }
 
 /// Whether `name` fits `pattern`, where [`ANY`] stands for any run and [`ONE`] for one.
@@ -336,10 +387,17 @@ impl Session {
     /// What Tab makes of `line`: the word at its end written out as far as it is
     /// certain, and the names to choose between when it is not.
     pub fn complete(&mut self, files: &mut dyn Files, line: &str) -> (String, Vec<String>) {
-        let start = line
-            .rfind([' ', '|', ';', '&', '<', '>'])
-            .map_or(0, |at| at + 1);
-        let (before, word) = line.split_at(start);
+        let mut start = 0;
+        let mut hidden = false;
+        for (at, c) in line.char_indices() {
+            if !hidden && matches!(c, ' ' | '|' | ';' | '&' | '<' | '>') {
+                start = at + 1;
+            }
+            hidden = !hidden && c == '\\';
+        }
+        let (before, written_word) = line.split_at(start);
+        let word = bare(written_word);
+        let word = word.as_str();
         let command = before.trim_end().is_empty() || before.trim_end().ends_with(['|', ';', '&']);
         let cut = word.rfind('/').map_or(0, |at| at + 1);
         let (folder, begun) = word.split_at(cut);
@@ -379,7 +437,12 @@ impl Session {
                 .map_or(0, |((at, a), _)| at + a.len_utf8());
             same = same.min(end);
         }
-        let written = format!("{before}{folder}{}", &first[..same]);
+        // A space that ends a whole name is not part of it.
+        let (name, space) = match first[..same].strip_suffix(' ') {
+            Some(name) if found.len() == 1 => (name, " "),
+            _ => (&first[..same], ""),
+        };
+        let written = format!("{before}{}{}{space}", quoted(folder), quoted(name));
         let choice = match found.len() > 1 && same <= begun.len() {
             true => found.iter().map(|n| n.trim_end().to_string()).collect(),
             false => Vec::new(),
@@ -417,6 +480,9 @@ impl Session {
                 continue;
             }
             let said = self.command(files, command);
+            while self.at != self.root && files.list(&self.at).is_err() {
+                self.at = resolve(&self.root, &self.at, "..");
+            }
             if core::mem::take(&mut self.clearing) {
                 out.push(0x0c);
             }
@@ -440,6 +506,13 @@ impl Session {
     fn expand(&self, files: &mut dyn Files, words: Vec<String>) -> Vec<String> {
         let mut out = Vec::new();
         for word in words {
+            let word = match word.strip_prefix(HOME_MARK) {
+                Some(rest) if rest.is_empty() || rest.starts_with('/') => {
+                    format!("{}{rest}", self.root)
+                }
+                Some(rest) => format!("~{rest}"),
+                None => word,
+            };
             if !word.contains([ANY, ONE]) {
                 out.push(word);
                 continue;

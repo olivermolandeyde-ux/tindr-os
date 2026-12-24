@@ -301,3 +301,47 @@ fn patterns_stand_for_the_names_that_fit() {
     assert!(run(&mut s, &mut disk, "history").contains("cd m; cd -"));
     assert!(run(&mut s, &mut disk, "A=1 echo").contains("bare én verdi"));
 }
+
+#[test]
+fn names_with_spaces_are_completed_and_read() {
+    let (mut disk, mut s) = home();
+    disk.files
+        .insert("/home/min fil.txt".into(), b"hei\n".to_vec());
+    let (line, _) = s.complete(&mut disk, "cat min");
+    assert_eq!(line, "cat min\\ fil.txt ");
+    assert_eq!(run(&mut s, &mut disk, &line), "hei\n");
+    assert_eq!(s.complete(&mut disk, "cat min\\ f").0, line);
+    assert_eq!(run(&mut s, &mut disk, "cat 'min fil.txt'"), "hei\n");
+}
+
+#[test]
+fn every_file_named_is_used() {
+    let (mut disk, mut s) = home();
+    let _ = run(
+        &mut s,
+        &mut disk,
+        "echo alfa > f; echo beta > g; mkdir m; echo alfa > m/h",
+    );
+    for (line, said) in [
+        ("grep a f g", "f:alfa\ng:beta\n"),
+        ("grep -n alfa f", "1:alfa\n"),
+        ("grep -r alfa m", "m/h:alfa\n"),
+        ("head -n 1 f g", "==> f <==\nalfa\n\n==> g <==\nbeta\n"),
+        ("wc -l f g", "1 f\n1 g\n"),
+        ("wc f", "1 1 5 f\n"),
+        ("seq 3", "1\n2\n3\n"),
+        ("echo ~ '~' a~", "/home ~ a~\n"),
+        ("echo -e 'a\\tb'", "a    b\n"),
+        ("echo hei # og ikke mer", "hei\n"),
+        ("echo '# her' a#b", "# her a#b\n"),
+        ("echo 10 > n; echo 9 >> n; sort -n n", "9\n10\n"),
+        ("ls -ltr m", "       5  h\n"),
+        ("ls -lh m", "       5  h\n"),
+        ("cp -r m k; cat k/h", "alfa\n"),
+    ] {
+        assert_eq!(run(&mut s, &mut disk, line), said, "{line}");
+    }
+    assert!(run(&mut s, &mut disk, "echo 'uferdig").contains("lukkes"));
+    let _ = run(&mut s, &mut disk, "cd k; rm -r ../k");
+    assert_eq!(s.prompt(), "bruker@zelqa:~$ ");
+}

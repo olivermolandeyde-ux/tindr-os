@@ -1031,7 +1031,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, at);
         }
-        // What `app-images` ends on: the picture viewer of a machine with no pictures.
+        // What `app-images` ends on: the picture viewer with the pictures of its data disk.
         "desktop-images" => {
             let drawn = images_desktop(c.width(), c.height()).map(|(app, at)| {
                 app.desktop.render(&mut c);

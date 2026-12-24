@@ -2526,3 +2526,10 @@ alt på nytt hvert sekund; det bør måles og kuttes.
 
 Olivers karakter på det nye System-designet: **5** (kravet er 5). Beholdes.
 
+## 2026-12-24 – Karakter: Bilder 5 (bestått), terminalen 4; terminalen rettet
+
+Bilder er godkjent. Terminalen rettet: Tab setter `\` foran mellomrom og spesialtegn,
+`grep`/`head`/`tail`/`wc`/`sort` bruker alle filene, `seq 5` teller fra 1, `~`, `#`,
+`echo -e`, `ls -lh`/`-ltr`, `grep -n`/`-r`, `sort -n`, `cp -r`, uavsluttet anførselstegn
+meldes, og man flyttes ut av en mappe som fjernes. Ny karakter gjenstår.
+

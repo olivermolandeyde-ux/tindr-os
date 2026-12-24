@@ -108,6 +108,12 @@ pub fn tokenize(line: &str, vars: &[(String, String)], last: i32) -> Vec<String>
             i += 1;
             continue;
         }
+        if c == '\\' && i + 1 < chars.len() {
+            cur.push(chars[i + 1]);
+            has = true;
+            i += 2;
+            continue;
+        }
         match c {
             '\'' | '"' => {
                 quote = Some(c);
@@ -259,6 +265,80 @@ fn landing(files: &mut dyn Files, from: &str, to: &str) -> String {
     format!("{}/{name}", to.trim_end_matches('/'))
 }
 
+/// `\n`, `\t` and `\\` written out as what they stand for.
+fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// What each of the files holds, with its name; what came in, unnamed, when none is named.
+#[allow(clippy::type_complexity)]
+fn each(
+    files: &mut dyn Files,
+    paths: &[String],
+    input: &[u8],
+) -> Result<Vec<(String, Vec<u8>)>, ()> {
+    if paths.is_empty() {
+        return Ok(alloc::vec![(String::new(), input.to_vec())]);
+    }
+    let read = paths.iter().map(|p| Ok((p.clone(), files.read(p)?)));
+    read.collect()
+}
+
+/// Every file at or below `path`.
+fn below(files: &mut dyn Files, path: &str, out: &mut Vec<String>, deep: u32) {
+    match files.list(path) {
+        Ok(listed) if deep < 32 => {
+            for name in to_string(&listed).lines() {
+                let inside = format!(
+                    "{}/{}",
+                    path.trim_end_matches('/'),
+                    name.trim_end_matches('/')
+                );
+                below(files, &inside, out, deep + 1);
+            }
+        }
+        _ => out.push(path.to_string()),
+    }
+}
+
+/// Copies a folder and all in it.
+fn copy_all(files: &mut dyn Files, from: &str, to: &str, deep: u32) -> Result<(), ()> {
+    // A folder copied into itself would never end.
+    let inside = format!("{}/", from.trim_end_matches('/'));
+    if deep >= 32 || (deep == 0 && (to == from || to.starts_with(&inside))) {
+        return Err(());
+    }
+    let listed = files.list(from)?;
+    if files.list(to).is_err() {
+        files.make_folder(to)?;
+    }
+    for name in to_string(&listed).lines() {
+        let (name, folder) = (name.trim_end_matches('/'), name.ends_with('/'));
+        let (from, to) = (format!("{from}/{name}"), format!("{to}/{name}"));
+        if folder {
+            copy_all(files, &from, &to, deep + 1)?;
+        } else {
+            let data = files.read(&from)?;
+            files.write(&to, &data)?;
+        }
+    }
+    Ok(())
+}
+
 /// Runs one built-in command with `input` on its standard input. Gives its status and
 /// what it wrote; `Err` for a command there is none of, or one that could not be done.
 #[allow(clippy::result_unit_err)]
@@ -273,41 +353,29 @@ pub fn run_command(
     let cmd = args[0].as_str();
     match cmd {
         "echo" => {
-            let mut out = Vec::new();
-            let mut start = 1;
             let mut newline = true;
-            if args.get(1).map(String::as_str) == Some("-n") {
-                newline = false;
-                start = 2;
-            }
-            for (i, arg) in args[start..].iter().enumerate() {
-                if i > 0 {
-                    out.push(b' ');
+            let mut escapes = false;
+            let mut rest = &args[1..];
+            while let Some(flag) = rest.first().map(String::as_str) {
+                match flag {
+                    "-n" => newline = false,
+                    "-e" => escapes = true,
+                    _ => break,
                 }
-                out.extend_from_slice(arg.as_bytes());
+                rest = &rest[1..];
+            }
+            let mut out = rest.join(" ");
+            if escapes {
+                out = escaped(&out);
             }
             if newline {
-                out.push(b'\n');
+                out.push('\n');
             }
-            Ok((0, out))
+            Ok((0, out.into_bytes()))
         }
         "printf" => {
             let text = args.get(1).map(String::as_str).unwrap_or("");
-            let mut out = String::new();
-            let mut chars = text.chars();
-            while let Some(c) = chars.next() {
-                if c == '\\' {
-                    match chars.next() {
-                        Some('n') => out.push('\n'),
-                        Some('t') => out.push('\t'),
-                        Some(other) => out.push(other),
-                        None => out.push('\\'),
-                    }
-                } else {
-                    out.push(c);
-                }
-            }
-            Ok((0, out.into_bytes()))
+            Ok((0, escaped(text).into_bytes()))
         }
         "mkdir" => {
             let (chosen, paths) = choices(args, "p")?;
@@ -360,12 +428,20 @@ pub fn run_command(
             Ok((0, Vec::new()))
         }
         "cp" => {
-            if args.len() != 3 {
+            let (chosen, paths) = choices(args, "rf")?;
+            let [from, to] = paths else {
                 return Err(());
+            };
+            let to = landing(files, from, to);
+            if files.list(from).is_ok() {
+                if !chosen.contains(&'r') {
+                    return Err(());
+                }
+                copy_all(files, from, &to, 0)?;
+            } else {
+                let data = files.read(from)?;
+                files.write(&to, &data)?;
             }
-            let data = files.read(&args[1])?;
-            let to = landing(files, &args[1], &args[2]);
-            files.write(&to, &data)?;
             Ok((0, Vec::new()))
         }
         "mv" => {
@@ -382,7 +458,7 @@ pub fn run_command(
             Ok((0, Vec::new()))
         }
         "ls" => {
-            let (chosen, paths) = choices(args, "al1")?;
+            let (chosen, paths) = choices(args, "al1htr")?;
             let mut paths = paths.to_vec();
             if paths.is_empty() {
                 paths.push("/".to_string());
@@ -407,6 +483,10 @@ pub fn run_command(
                     }
                 }
             }
+            // The file system keeps no times, so `-t` has nothing to order by.
+            if chosen.contains(&'r') {
+                names.reverse();
+            }
             let mut out = String::new();
             for (path, name) in &names {
                 // As on any such system, names that begin with a dot are not shown.
@@ -417,9 +497,14 @@ pub fn run_command(
                 if chosen.contains(&'l') {
                     let size = match name.ends_with('/') {
                         true => "-".to_string(),
-                        false => files
-                            .read(path)
-                            .map_or("?".to_string(), |data| data.len().to_string()),
+                        false => files.read(path).map_or("?".to_string(), |data| {
+                            match chosen.contains(&'h') {
+                                true if data.len() >= 1024 => {
+                                    format!("{}K", data.len().div_ceil(1024))
+                                }
+                                _ => data.len().to_string(),
+                            }
+                        }),
                     };
                     out.push_str(&format!("{size:>8}  "));
                 }
@@ -440,106 +525,132 @@ pub fn run_command(
             Ok((0, out))
         }
         "wc" => {
-            let mut mode = 'l';
-            let mut file_index = 1;
-            if let Some(flag) = args.get(1)
-                && flag.starts_with('-')
-            {
-                mode = flag.chars().nth(1).unwrap_or('l');
-                file_index = 2;
+            let (chosen, paths) = choices(args, "lwc")?;
+            let mut out = String::new();
+            for (name, data) in each(files, paths, input)? {
+                let counts = [
+                    ('l', lines(&data).len()),
+                    (
+                        'w',
+                        String::from_utf8_lossy(&data).split_whitespace().count(),
+                    ),
+                    ('c', data.len()),
+                ];
+                let wanted: Vec<String> = counts
+                    .iter()
+                    .filter(|c| chosen.is_empty() || chosen.contains(&c.0))
+                    .map(|c| c.1.to_string())
+                    .collect();
+                out.push_str(&wanted.join(" "));
+                // A name is said when it is not plain which file is meant.
+                if !name.is_empty() && (paths.len() > 1 || chosen.is_empty()) {
+                    out.push(' ');
+                    out.push_str(&name);
+                }
+                out.push('\n');
             }
-            let data = if args.len() > file_index {
-                files.read(&args[file_index])?
-            } else {
-                input.to_vec()
-            };
-            let count = match mode {
-                'c' => data.len() as u64,
-                'w' => String::from_utf8_lossy(&data).split_whitespace().count() as u64,
-                _ => lines(&data).len() as u64,
-            };
-            Ok((0, format!("{count}\n").into_bytes()))
+            Ok((0, out.into_bytes()))
         }
         "head" | "tail" => {
             let mut n = 10usize;
-            let mut file_index = 1;
-            if args.get(1).map(String::as_str) == Some("-n") {
-                n = args
-                    .get(2)
-                    .and_then(|s| s.parse::<usize>().ok())
-                    .ok_or(())?;
-                file_index = 3;
-            } else if let Some(flag) = args.get(1).and_then(|a| a.strip_prefix('-')) {
+            let mut rest = &args[1..];
+            if rest.first().map(String::as_str) == Some("-n") {
+                n = rest.get(1).and_then(|s| s.parse().ok()).ok_or(())?;
+                rest = &rest[2..];
+            } else if let Some(flag) = rest.first().and_then(|a| a.strip_prefix('-')) {
                 n = flag
                     .strip_prefix('n')
                     .unwrap_or(flag)
                     .parse()
                     .map_err(|_| ())?;
-                file_index = 2;
+                rest = &rest[1..];
             }
-            let data = if args.len() > file_index {
-                files.read(&args[file_index])?
-            } else {
-                input.to_vec()
-            };
-            let all = lines(&data);
-            let take = n.min(all.len());
-            let chosen: Vec<&[u8]> = if cmd == "head" {
-                all[..take].to_vec()
-            } else {
-                all[all.len() - take..].to_vec()
-            };
             let mut out = Vec::new();
-            for line in chosen {
-                out.extend_from_slice(line);
-                out.push(b'\n');
+            for (i, (name, data)) in each(files, rest, input)?.iter().enumerate() {
+                if rest.len() > 1 {
+                    let gap = if i > 0 { "\n" } else { "" };
+                    out.extend_from_slice(format!("{gap}==> {name} <==\n").as_bytes());
+                }
+                let all = lines(data);
+                let take = n.min(all.len());
+                let chosen = if cmd == "head" {
+                    &all[..take]
+                } else {
+                    &all[all.len() - take..]
+                };
+                for line in chosen {
+                    out.extend_from_slice(line);
+                    out.push(b'\n');
+                }
             }
             Ok((0, out))
         }
         "grep" => {
-            let (chosen, rest) = choices(args, "qiv")?;
-            let (quiet, any_case) = (chosen.contains(&'q'), chosen.contains(&'i'));
+            let (chosen, rest) = choices(args, "qivnr")?;
+            let any_case = chosen.contains(&'i');
             let pattern = rest.first().ok_or(())?;
             let pattern = match any_case {
                 true => pattern.to_lowercase(),
                 false => pattern.clone(),
             };
-            let file_index = args.len() - rest.len() + 1;
-            let data = if args.len() > file_index {
-                files.read(&args[file_index])?
-            } else {
-                input.to_vec()
-            };
+            let mut paths = rest[1..].to_vec();
+            if chosen.contains(&'r') {
+                if paths.is_empty() {
+                    paths.push(".".to_string());
+                }
+                let mut all = Vec::new();
+                for path in &paths {
+                    below(files, path, &mut all, 0);
+                }
+                paths = all;
+            }
+            let named = paths.len() > 1 || chosen.contains(&'r');
             let mut out = Vec::new();
             let mut found = false;
-            for line in lines(&data) {
-                let mut text = to_string(line);
-                if any_case {
-                    text = text.to_lowercase();
-                }
-                if text.contains(&pattern) != chosen.contains(&'v') {
-                    found = true;
-                    if !quiet {
+            for (name, data) in each(files, &paths, input)? {
+                for (number, line) in lines(&data).into_iter().enumerate() {
+                    let mut text = to_string(line);
+                    if any_case {
+                        text = text.to_lowercase();
+                    }
+                    if text.contains(&pattern) != chosen.contains(&'v') {
+                        found = true;
+                        if chosen.contains(&'q') {
+                            continue;
+                        }
+                        if named {
+                            out.extend_from_slice(format!("{name}:").as_bytes());
+                        }
+                        if chosen.contains(&'n') {
+                            out.extend_from_slice(format!("{}:", number + 1).as_bytes());
+                        }
                         out.extend_from_slice(line);
                         out.push(b'\n');
                     }
                 }
             }
-            if quiet {
-                return Ok((if found { 0 } else { 1 }, Vec::new()));
-            }
-            Ok((if found { 0 } else { 1 }, out))
+            Ok((i32::from(!found), out))
         }
         "sort" => {
-            let backwards = args.get(1).map(String::as_str) == Some("-r");
-            let mut args = args.to_vec();
-            if backwards {
-                args.remove(1);
+            let (chosen, paths) = choices(args, "rn")?;
+            let mut all: Vec<Vec<u8>> = Vec::new();
+            for (_, data) in each(files, paths, input)? {
+                all.extend(lines(&data).into_iter().map(|l| l.to_vec()));
             }
-            let data = input_or_file(files, &args, input)?;
-            let mut all: Vec<Vec<u8>> = lines(&data).into_iter().map(|l| l.to_vec()).collect();
             all.sort();
-            if backwards {
+            if chosen.contains(&'n') {
+                // A line that begins with no number counts as 0.
+                all.sort_by_key(|line| {
+                    let text = to_string(line);
+                    let text = text.trim_start();
+                    let end = text
+                        .char_indices()
+                        .find(|&(i, c)| !(c.is_ascii_digit() || (i == 0 && c == '-')))
+                        .map_or(text.len(), |c| c.0);
+                    text[..end].parse::<i64>().unwrap_or(0)
+                });
+            }
+            if chosen.contains(&'r') {
                 all.reverse();
             }
             let mut out = Vec::new();
@@ -619,8 +730,12 @@ pub fn run_command(
             Ok((0, out))
         }
         "seq" => {
-            let a: i64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1);
-            let b: i64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(a);
+            // One number is where to end, counting from 1.
+            let first: i64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(1);
+            let (a, b) = match args.get(2).and_then(|s| s.parse().ok()) {
+                Some(b) => (first, b),
+                None => (1, first),
+            };
             let step: i64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1);
             if step == 0 {
                 return Err(());
