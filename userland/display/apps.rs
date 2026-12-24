@@ -106,20 +106,8 @@ impl Client {
             }
             _ => self.queue.push_back((message, handle)),
         }
-        // One that never listens is not kept up with. Only what was done is forgotten:
-        // the size, with its memory, and the word that a picture was taken must arrive.
-        while self.queue.len() > 64 {
-            let passing = |m: &(ToApp, u64)| {
-                matches!(
-                    m.0,
-                    ToApp::Pointer { .. } | ToApp::Key { .. } | ToApp::Wheel { .. }
-                )
-            };
-            let Some(at) = self.queue.iter().position(passing) else {
-                break;
-            };
-            self.queue.remove(at);
-        }
+        // One that never listens is not kept up with.
+        zelqa_window::trim(&mut self.queue);
     }
 
     fn flush(&mut self) {

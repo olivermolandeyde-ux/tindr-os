@@ -3583,3 +3583,90 @@ fn what_a_large_deletion_takes_is_kept_as_a_version() {
         "{kept:?}"
     );
 }
+
+#[test]
+fn a_file_that_is_not_text_is_refused_and_left_alone() {
+    let mut b = editor();
+    b.machine
+        .clone()
+        .write("/home/latin.txt", &[b'b', 0xe5, b't'])
+        .unwrap();
+    b.click("notater.txt");
+    settle(&mut b);
+    b.click("latin.txt");
+    settle(&mut b);
+    assert_eq!(b.app.stopped(), None);
+    assert!(said_so(&b, "Kan ikke lese"), "{:?}", b.texts());
+    b.write("x");
+    b.key(Key::Enter);
+    settle(&mut b);
+    let disk = b.machine.0.borrow();
+    assert_eq!(disk.files["/home/latin.txt"], [b'b', 0xe5, b't']);
+}
+
+#[test]
+fn keys_in_the_name_field_stay_there_and_enter_makes_the_file() {
+    let mut b = editor();
+    let field = b.centre(b.last_field());
+    b.click_at(field);
+    b.write("liste");
+    b.key(Key::Down);
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær");
+    assert!(b.machine.0.borrow().files.contains_key("/home/liste.txt"));
+    b.write("melk");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/liste.txt"), "melk");
+    // In the text, Enter is a new line.
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/liste.txt"), "melk\n");
+}
+
+#[test]
+fn a_draft_is_not_written_into_the_file_until_that_is_chosen() {
+    let mut b = editor();
+    b.machine
+        .clone()
+        .write("/home/notater.txt", b"av en annen")
+        .unwrap();
+    add(&mut b, "!");
+    let mut b = reopened(b);
+    add(&mut b, "?");
+    assert_eq!(held(&b, "/home/notater.txt"), "av en annen");
+    // Another file can be looked at; the draft stays where it is.
+    b.click("aa.txt");
+    settle(&mut b);
+    b.click("notater.txt");
+    settle(&mut b);
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "blåbær!?");
+    b.click("Prøv igjen");
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær!?");
+}
+
+#[test]
+fn a_draft_of_a_file_that_is_gone_is_still_offered() {
+    let mut b = editor();
+    b.click("aa.txt");
+    settle(&mut b);
+    b.machine.0.borrow_mut().files.remove("/home/aa.txt");
+    add(&mut b, "y");
+    let mut b = reopened(b);
+    b.click("aa.txt");
+    settle(&mut b);
+    assert_eq!(b.nodes()[b.first(Kind::TextArea)].text, "xy");
+}
+
+#[test]
+fn undo_works_right_after_a_button() {
+    let mut b = editor();
+    add(&mut b, "!");
+    // A button that leaves the text on the screen: with no name it only says so.
+    b.click("Ny fil");
+    settle(&mut b);
+    b.ctrl('z');
+    settle(&mut b);
+    assert_eq!(held(&b, "/home/notater.txt"), "blåbær");
+}

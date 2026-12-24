@@ -9,6 +9,10 @@
 //! [`ToApp::Shown`]. The display never waits for an app.
 #![no_std]
 
+extern crate alloc;
+
+use alloc::collections::VecDeque;
+
 /// The most one message takes. A message of 32 bytes is the kernel's word that a Task
 /// has ended, so none of these is that long.
 pub const MAX: usize = 16;
@@ -296,9 +300,72 @@ impl ToApp {
     }
 }
 
+/// The most messages kept for an app before pointer movements and turns of the wheel
+/// are let go, and the most keys kept at all.
+const MAX_WAITING: usize = 64;
+const MAX_KEYS_WAITING: usize = 1024;
+
+/// Keeps the queue of what an app has not taken yet from growing without end. Where the
+/// pointer was is let go first. A key is what somebody wrote, or pasted: it goes only
+/// when the app has clearly stopped listening. The size, with its memory, and the word
+/// that a picture was taken always arrive.
+pub fn trim<T>(queue: &mut VecDeque<(ToApp, T)>) {
+    while queue.len() > MAX_WAITING {
+        let at = queue
+            .iter()
+            .position(|m| matches!(m.0, ToApp::Pointer { .. } | ToApp::Wheel { .. }));
+        let at = at.or_else(|| {
+            let keys = queue.len() > MAX_KEYS_WAITING;
+            let at = queue.iter().position(|m| matches!(m.0, ToApp::Key { .. }));
+            at.filter(|_| keys)
+        });
+        let Some(at) = at else {
+            break;
+        };
+        queue.remove(at);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_paste_keeps_its_start() {
+        let mut queue: VecDeque<(ToApp, ())> = VecDeque::new();
+        queue.push_back((
+            ToApp::Pointer {
+                kind: Pointer::Move,
+                x: 1,
+                y: 1,
+            },
+            (),
+        ));
+        for code in 0..512 {
+            let key = ToApp::Key {
+                code,
+                shift: false,
+                ctrl: false,
+            };
+            queue.push_back((key, ()));
+            trim(&mut queue);
+        }
+        assert_eq!(queue.len(), 512);
+        assert!(matches!(queue[0].0, ToApp::Key { code: 0, .. }));
+        for code in 512..2000 {
+            let key = ToApp::Key {
+                code,
+                shift: false,
+                ctrl: false,
+            };
+            queue.push_back((key, ()));
+            trim(&mut queue);
+        }
+        queue.push_back((ToApp::Shown, ()));
+        trim(&mut queue);
+        assert_eq!(queue.len(), 1024);
+        assert_eq!(queue.back().map(|m| m.0), Some(ToApp::Shown));
+    }
 
     #[test]
     fn everything_comes_back_as_it_was_sent() {

@@ -483,6 +483,11 @@ impl HostState {
                     return self.answer(Err(Status::BadArgument));
                 };
                 let read = self.content(handle, path).and_then(|data| {
+                    // Apps read files as text. One that is not fails here, where the
+                    // app can catch it, and not when its bytes come back to be shown.
+                    if from == 0 && core::str::from_utf8(&data).is_err() {
+                        return Err(Status::BadArgument);
+                    }
                     let rest = data.get(from..).unwrap_or(&[]);
                     let part = &rest[..rest.len().min(len)];
                     memory

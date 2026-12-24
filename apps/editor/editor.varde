@@ -118,6 +118,8 @@ app Editor {
     @tilstand var viserVersjoner = false
     /// Writes since what was there was last put away.
     @tilstand var skrevet = 0
+    /// A draft has been brought back, and the user has not said what is to become of it.
+    @tilstand var avvent = false
 
     async fn lesListe() {
         do {
@@ -126,6 +128,14 @@ app Editor {
                 if !post.erMappe && erTekst(post.navn) { ut.leggTil(post.navn) }
             }
             // The notes are offered before anything has been written in them.
+            // So is a file there is only a draft of, which would else never be seen.
+            for navn in await utkastene() {
+                var harAlt = false
+                for annen in ut {
+                    if annen == navn { harAlt = true }
+                }
+                if !harAlt { ut.leggTil(navn) }
+            }
             var harNotater = false
             for navn in ut {
                 if navn == NOTATER { harNotater = true }
@@ -135,6 +145,19 @@ app Editor {
         } catch {
             melding = "Kan ikke lese mappa"
         }
+    }
+
+    /// The names of the files there are drafts of.
+    async fn utkastene() -> [String] {
+        var ut: [String] = []
+        do {
+            for post in try await hjem.mappe().mappe(UTKAST).liste() {
+                if erTekst(post.navn) { ut.leggTil(post.navn) }
+            }
+        } catch {
+            // There are none.
+        }
+        return ut
     }
 
     /// Whether there is a file of this name now, whoever made it.
@@ -310,7 +333,7 @@ app Editor {
         viserVersjoner = false
         await lesListe()
         // Text that is only here is not thrown away by looking at another file.
-        if !ulest && tekst != påDisk {
+        if !ulest && !avvent && tekst != påDisk {
             if navn != vises { melding = "Ikke lagret: lagre eller forkast teksten først" }
             return
         }
@@ -321,6 +344,7 @@ app Editor {
         melding = ""
         urørt = false
         skrevet = 0
+        avvent = false
         do {
             let fil = try await hjem.mappe().åpne(navn)
             let innhold = try await fil.lesAlt()
@@ -345,6 +369,7 @@ app Editor {
             let utkast = try await fil.lesAlt()
             if utkast != påDisk {
                 tekst = utkast
+                avvent = true
                 melding = "Ulagret utkast. «Prøv igjen» legger det i fila, «Forkast» fjerner det."
             }
         } catch {
@@ -355,6 +380,7 @@ app Editor {
     /// The text is given up, and the file is read again.
     async fn forkast() {
         await fjernUtkast(vises)
+        avvent = false
         påDisk = tekst
         await åpne(vises)
     }
@@ -378,16 +404,20 @@ app Editor {
             return
         }
         var lagret = false
+        // Letters typed while this is written are not in it.
+        let innhold = tekst
         do {
             let fil = try await hjem.mappe().opprett(navn)
-            try await fil.erstatt(tekst)
+            try await fil.erstatt(innhold)
             lagret = true
         } catch {
             melding = "Ikke lagret. Disken kan være full."
         }
         if lagret {
             await fjernUtkast(vises)
-            påDisk = tekst
+            avvent = false
+            påDisk = innhold
+            tekst = innhold
             await lesListe()
             await åpne(navn)
             melding = "Lagret som \(navn)"
@@ -398,6 +428,11 @@ app Editor {
     /// next round.
     async fn lagre() {
         if skriver || ulest { return }
+        if avvent {
+            // Typed into a draft: it stays a draft until the user has chosen.
+            let _ = await leggUtkast(vises, tekst)
+            return
+        }
         skriver = true
         var feil = ""
         while feil.erTom && tekst != påDisk {
@@ -514,9 +549,10 @@ app Editor {
                             }
                         }
                     }
+                    .utfylling(.s)
                 }
                 Tekstfelt(nytt, hint: "Nytt navn") { ny in nytt = ny }
-                Knapp("Ny fil") { await nyFil() }
+                Knapp("Ny fil") { await nyFil() }.snarvei("\n")
             }
             .utfylling(.s)
             .maksBredde(190)
@@ -552,11 +588,12 @@ app Editor {
                         await lagre()
                     }
                     Tekst(melding).stil(.dempet)
-                    if !skriver && tekst != påDisk {
+                    if !skriver && (avvent || tekst != påDisk) {
                         Rekke(avstand: .s) {
                             Knapp("Prøv igjen") {
                                 // A file that was taken away is made anew by this.
                                 if !await finnes(vises) { påDisk = "" }
+                                avvent = false
                                 await lagre()
                             }
                             Knapp("Lagre som ny fil") { await lagreSomNy() }

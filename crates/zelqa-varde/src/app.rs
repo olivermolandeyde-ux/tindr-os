@@ -1071,7 +1071,7 @@ impl App {
     fn page_for(&self, key: Key, mods: Mods) -> Option<usize> {
         let for_text = match key {
             // Select all and paste are about the text; other Ctrl keys are not.
-            Key::Char(c) => !mods.ctrl || matches!(c, 'a' | 'v'),
+            Key::Char(c) => !mods.ctrl || matches!(c, 'a' | 'v' | 'y' | 'z'),
             Key::Enter
             | Key::Backspace
             | Key::Delete
@@ -1087,7 +1087,14 @@ impl App {
             return None;
         }
         let nodes = &self.host.tree.nodes;
-        if nodes.iter().any(|n| n.all(prop::SHORTCUT).next().is_some()) {
+        // What a field of one line does not use is not meant for the text beside it.
+        let in_field = self.focused().is_some_and(|i| nodes[i].kind == Kind::Field);
+        // An app with letters of its own gets them. A button that Enter presses does
+        // not count: in the text, Enter is a new line.
+        let letters = nodes
+            .iter()
+            .any(|n| n.all(prop::SHORTCUT).any(|code| code != 10));
+        if in_field || letters {
             return None;
         }
         let mut areas = self
@@ -1160,6 +1167,14 @@ impl App {
         };
         let hit = find(&same).or_else(|| find(&|n| like != 0 && n == like));
         if let Some(&i) = hit {
+            // Enter in a field has done what the field was for: what is written next is
+            // not meant for it.
+            let field = self.focused().is_some_and(|f| nodes[f].kind == Kind::Field);
+            if field && code == 10 {
+                self.focus = None;
+                self.by_keys = false;
+                self.stale = true;
+            }
             self.press(self.id(i));
         }
     }
