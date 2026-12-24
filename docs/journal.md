@@ -2411,3 +2411,9 @@ skrivebordet når det skrives, så markøren blinker (ny melding `Writing`; den 
 apper). `kernel/build.rs` følger nå med på `.zel`-filene. Gylne bilder med editoren tegnes fra
 den ekte appen. Rust-editoren og dens tidsreise ligger fortsatt i `zelqa-desktop`. Venter på
 karakter fra fersk underagent.
+
+## 2026-12-24: vurdering av Varde-editoren
+
+Fersk underagent: utseende 4, oppførsel 2, tester 3 (krav 5). Alvorligst: ulagret tekst kunne
+forsvinne ved full disk og konflikt, og skrivebordets tidsreise, utklipp og sikkerhetskopi virket
+på en tekst ingen ser. Rettet i 813f057 med prøver per funn; ny fersk vurdering pågår.
