@@ -2606,3 +2606,10 @@ kryptobibliotek. Valgt (b): regelen er egen kode med tredjeparts kryptografi. Ro
 fra `webpki-roots` (Mozillas liste, datalisens CDLA-Permissive-2.0). Ikke kjente kritiske
 utvidelser og navnebegrensninger avvises. Tilbakekalling (OCSP/CRL) sjekkes ikke ennå.
 
+
+## Nettleseren uten tittellinje og sikkerhetstekst (24. desember 2026)
+
+Oliver ga utseendet 3. Valget sto mellom (a) å beholde tittellinja og setningen om
+kryptering, og (b) en lås eller «Ikke sikker» ved adressefeltet og ingen egen tittel.
+(b) valgt: siden får plassen. Vertsprøvene som så etter tittelen og setningen på skjermen,
+sjekker nå tittelen i den lagrede historikken, og låsen eller «Ikke sikker».

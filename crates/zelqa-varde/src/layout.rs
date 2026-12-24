@@ -75,6 +75,14 @@ pub(crate) const WALLPAPERS: usize = 12;
 /// The side of an icon.
 pub(crate) const ICON: i32 = 20;
 
+/// The browser's own shapes, told by how a label or a sign begins: a round key with a
+/// sign (`tegn:`), a shortcut with its letter over its name (`side:`), a line of a list
+/// of pages, title and place with a tab between (`rad:`), and the mark of the browser.
+pub(crate) const SIGN_KEY: i32 = 36;
+pub(crate) const SHORTCUT: (i32, i32) = (104, 100);
+pub(crate) const PAGE_ROW: i32 = 46;
+pub(crate) const MARK: i32 = 60;
+
 pub(crate) fn step(n: i32, k: i32) -> i32 {
     STEPS[n.clamp(0, STEPS.len() as i32 - 1) as usize] * k
 }
@@ -215,6 +223,7 @@ impl<'a> Arrange<'a> {
         match n.kind {
             Kind::Grid | Kind::Scroll | Kind::Progress | Kind::Slider | Kind::TextArea => true,
             Kind::Web => true,
+            Kind::Button => n.text.starts_with("rad:"),
             // A canvas that wants to know its size gets all there is.
             Kind::Canvas => n.callback(event::SIZE).is_some(),
             // A picture gets all there is, unless the app has said how wide it may be.
@@ -302,6 +311,9 @@ impl<'a> Arrange<'a> {
             }
             // A button without a name is only there for its key.
             Kind::Button if n.text.is_empty() => (0, 0),
+            Kind::Button if n.text.starts_with("tegn:") => (SIGN_KEY * k, SIGN_KEY * k),
+            Kind::Button if n.text.starts_with("side:") => (SHORTCUT.0 * k, SHORTCUT.1 * k),
+            Kind::Button if n.text.starts_with("rad:") => (inner, PAGE_ROW * k),
             Kind::Button if picked(&n.text).is_some() || theme(&n.text).is_some() => {
                 (THUMB.0 * k, THUMB.1 * k)
             }
@@ -310,6 +322,7 @@ impl<'a> Arrange<'a> {
             Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),
             // The user's picture stands larger than a sign.
             Kind::Icon if face(&n.text).is_some() => (2 * ICON * k, 2 * ICON * k),
+            Kind::Icon if n.text == "merke:nett" => (MARK * k, MARK * k),
             Kind::Icon => (ICON * k, ICON * k),
             // One whose width the app has said takes that, as far as there is room.
             Kind::Field if n.has(prop::MAX_WIDTH) => (inner, CONTROL_H * k),

@@ -4646,7 +4646,11 @@ fn follow(b: &mut Bench, href: &str) {
 fn the_browser_shows_a_page_with_its_title_and_none_of_its_code() {
     let mut b = nett();
     visit(&mut b, FORSIDE);
-    b.shows("Turer");
+    assert!(
+        remembered(&b, "sist").ends_with("\tTurer\n"),
+        "its title is taken"
+    );
+    b.shows("Ikke sikker");
     let all = page_text(&b);
     assert!(all.contains("Blåbærturen Opp & ned."), "{all}");
     assert!(
@@ -4669,13 +4673,13 @@ fn links_lead_where_they_say_and_back_and_forth_again() {
     visit(&mut b, FORSIDE);
     follow(&mut b, "../kart/./topp.html?lag=1");
     assert!(page_text(&b).contains("Toppen"));
-    b.shows("Kart");
+    assert!(remembered(&b, "sist").contains("\tKart\n"));
     assert_eq!(b.field_text(), "http://fjell.no/kart/topp.html?lag=1");
-    press(&mut b, "‹");
+    press(&mut b, "tegn:tilbake");
     assert!(page_text(&b).contains("Blåbærturen"));
-    press(&mut b, "›");
+    press(&mut b, "tegn:frem");
     assert!(page_text(&b).contains("Toppen"));
-    press(&mut b, "‹");
+    press(&mut b, "tegn:tilbake");
     follow(&mut b, "?uke=2");
     assert!(page_text(&b).contains("Ingen uke to."));
     b.shows("Tjeneren svarte 404.");
@@ -4691,11 +4695,11 @@ fn a_page_that_does_not_come_is_said_and_takes_nothing_from_the_history() {
     follow(&mut b, "../kart/./topp.html?lag=1");
     // The page gone from can no longer be fetched.
     b.machine.0.borrow_mut().pages.remove(FORSIDE);
-    press(&mut b, "‹");
+    press(&mut b, "tegn:tilbake");
     assert!(page_text(&b).contains("Toppen"));
     let again = (200, "<p>Tilbake igjen</p>".into());
     b.machine.0.borrow_mut().pages.insert(FORSIDE.into(), again);
-    press(&mut b, "‹");
+    press(&mut b, "tegn:tilbake");
     assert!(page_text(&b).contains("Tilbake igjen"));
 }
 
@@ -4833,7 +4837,12 @@ fn links_that_lead_nowhere_here_say_so_and_names_on_the_page_are_found() {
 fn a_page_that_is_only_script_says_why_it_is_empty() {
     let b = shown("<body><div id=app></div><script src=a.js></script></body>");
     assert!(page_text(&b).contains("ZELQA kjører ikke skript"));
-    b.shows("Kryptert forbindelse med kontrollert sertifikat");
+    assert!(
+        b.nodes()
+            .iter()
+            .any(|n| n.kind == Kind::Icon && n.text == "lås")
+    );
+    assert!(!b.texts().iter().any(|t| t == "Ikke sikker"));
 }
 
 /// The addresses the links of the shown page lead to.
@@ -4887,9 +4896,8 @@ fn fields_that_cannot_be_used_are_not_drawn_and_that_is_said() {
 #[test]
 fn loading_the_same_page_again_keeps_its_title_and_a_name_is_gone_to() {
     let mut b = shown("<title>Tittelen</title><p>tekst</p>");
-    b.shows("Tittelen");
-    press(&mut b, "Oppdater");
-    b.shows("Tittelen");
+    press(&mut b, "tegn:oppdater");
+    assert!(remembered(&b, "sist").contains("\tTittelen\n"));
     let filler = "<p>rad</p>".repeat(80);
     let long = format!("{filler}<h2 id=ned>Her nede</h2>{filler}");
     let address = "https://fjell.no/lang".to_string();
@@ -4999,7 +5007,8 @@ fn hostile_sizes_neither_stop_the_app_nor_fill_the_window_with_a_title() {
     b.pointer(PointerKind::Up, (bar.0, r.y + 4));
     b.picture(dark());
     assert_eq!(b.app.stopped(), None);
-    assert!(b.texts().iter().all(|t| t.chars().count() <= 80));
+    let title = remembered(&b, "sist");
+    assert!(title.lines().all(|l| l.chars().count() <= 110), "{title}");
 }
 
 #[test]
@@ -5048,25 +5057,26 @@ fn remembered(b: &Bench, name: &str) -> String {
 #[test]
 fn the_start_page_has_shortcuts_and_remembers_what_was_visited() {
     let mut b = nett();
-    b.shows("Snarveier");
+    b.shows("Hva vil du finne?");
     assert!(page_text(&b).is_empty(), "no page is shown at the start");
     for name in ["Konfidensiell", "NRK", "VG", "Wikipedia"] {
-        b.find(Kind::Button, name);
+        b.find(Kind::Button, &format!("side:{name}"));
     }
     visit(&mut b, FORSIDE);
     assert_eq!(remembered(&b, "sist"), format!("{FORSIDE}\tTurer\n"));
-    press(&mut b, "Lagre");
+    press(&mut b, "tegn:stjerne");
     assert!(remembered(&b, "merker").ends_with(&format!("{FORSIDE}\tTurer\n")));
-    press(&mut b, "Hjem");
+    press(&mut b, "tegn:hjem");
     b.shows("Nylig besøkt");
-    assert!(buttons(&b).iter().filter(|n| *n == "Turer").count() == 2);
+    b.find(Kind::Button, "rad:Turer\tfjell.no");
+    b.find(Kind::Button, "side:Turer");
     // Back from the start page is the page left.
-    press(&mut b, "‹");
-    b.shows("Turer");
-    press(&mut b, "Fjern");
+    press(&mut b, "tegn:tilbake");
+    assert!(page_text(&b).contains("Blåbærturen"));
+    press(&mut b, "tegn:stjerne-full");
     assert!(!remembered(&b, "merker").contains(FORSIDE));
-    press(&mut b, "Hjem");
-    press(&mut b, "Tøm listen");
+    press(&mut b, "tegn:hjem");
+    press(&mut b, "Tøm");
     assert_eq!(remembered(&b, "sist"), "");
     // A browser started again reads what was kept.
     b.machine.0.borrow_mut().files.insert(
@@ -5083,8 +5093,8 @@ fn the_start_page_has_shortcuts_and_remembers_what_was_visited() {
         k: 1,
     };
     settle(&mut again);
-    again.find(Kind::Button, "Mitt eget");
-    assert!(!buttons(&again).iter().any(|n| n == "VG"));
+    again.find(Kind::Button, "side:Mitt eget");
+    assert!(!buttons(&again).iter().any(|n| n == "side:VG"));
 }
 
 #[test]

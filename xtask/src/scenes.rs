@@ -216,11 +216,11 @@ fn images_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
 }
 
 /// What `app-nett` types: Tab to the address field, the address, and Enter.
-pub const NETT_LINE: &str = "\t\t\t\thttp://10.0.2.2:8080/side\n";
+pub const NETT_LINE: &str = "\t\t\thttp://10.0.2.2:8080/side\n";
 
 /// Where `app-nett` clicks to go to the start page again, from the fetched page.
 pub(crate) fn nett_home_button(w: i32, h: i32) -> Result<(i32, i32), String> {
-    nett_desktop(w, h, "desktop-nett")?.0.button("Hjem")
+    nett_desktop(w, h, "desktop-nett")?.0.button("tegn:hjem")
 }
 
 /// The desktop with the browser opened from the dock: on its start page, with a page
@@ -251,7 +251,7 @@ fn nett_desktop(w: i32, h: i32, name: &str) -> Result<(Calculator, (i32, i32)), 
         }
     }
     if name == "desktop-nett-home" {
-        pointer = app.button("Hjem")?;
+        pointer = app.button("tegn:hjem")?;
         app.desktop.move_over_apps(pointer.0, pointer.1);
         app.desktop.handle_pointer(pointer.0, pointer.1);
         app.desktop.app_release(pointer);

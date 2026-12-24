@@ -56,6 +56,13 @@ fn somSide(tekst: String) -> String {
     return "<plaintext>\(tekst)"
 }
 
+/// The site an address is at: what stands between the scheme and the path.
+fn vert(adresse: String) -> String {
+    let ledd = adresse.splitt("/")
+    if ledd.antall > 2 { return ledd[2] }
+    return adresse
+}
+
 /// A button that leads nowhere says so, and is drawn that way.
 fn knappenavn(navn: String, tom: Bool) -> String {
     if tom { return "\(navn) – ikke tilgjengelig" }
@@ -253,28 +260,27 @@ app Nettleser {
 
     vis {
         Kolonne(avstand: .s, justering: .strekk) {
-            Rekke(avstand: .s) {
-                Knapp("Hjem") { await hjem() }.stil(.dempet)
-                Knapp("‹") { await tilbake() }.stil(.dempet).etikett(knappenavn(navn: "Tilbake", tom: bak.erTom))
-                Knapp("›") { await videre() }.stil(.dempet).etikett(knappenavn(navn: "Frem", tom: frem.erTom))
+            Rekke(avstand: .xs) {
+                Knapp("tegn:tilbake") { await tilbake() }.etikett(knappenavn(navn: "Tilbake", tom: bak.erTom))
+                Knapp("tegn:frem") { await videre() }.etikett(knappenavn(navn: "Frem", tom: frem.erTom))
                 if !her.erTom {
-                    Knapp("Oppdater") { let _ = await hent(her) }.stil(.dempet)
-                    Tekstfelt(adresse, hint: "Søk eller skriv en adresse") { ny in adresse = ny }.maksBredde(340)
-                    Knapp("Gå") { await gåTil(tolket(adresse)) }.snarvei("\n")
-                    if erLagret() {
-                        Knapp("Fjern") { await merk() }.stil(.dempet).etikett("Fjern snarveien")
+                    Knapp("tegn:oppdater") { let _ = await hent(her) }.etikett("Oppdater")
+                    Knapp("tegn:hjem") { await hjem() }.etikett("Startsiden")
+                    if her.starterMed("https://") {
+                        Ikon("lås").etikett("Kryptert forbindelse")
                     } else {
-                        Knapp("Lagre") { await merk() }.stil(.dempet).etikett("Lagre som snarvei")
+                        Tekst("Ikke sikker").stil(.dempet)
+                    }
+                    Tekstfelt(adresse, hint: "Søk eller skriv en adresse") { ny in adresse = ny }.maksBredde(560)
+                    Knapp("") { await gåTil(tolket(adresse)) }.snarvei("\n")
+                    if erLagret() {
+                        Knapp("tegn:stjerne-full") { await merk() }.etikett("Fjern snarveien")
+                    } else {
+                        Knapp("tegn:stjerne") { await merk() }.etikett("Lagre som snarvei")
                     }
                 }
             }
-            if !tittel.erTom { Tekst(tittel).stil(.uthevet) }
             if !melding.erTom { Tekst(melding).stil(.dempet) }
-            if her.starterMed("https://") {
-                Tekst("Kryptert forbindelse med kontrollert sertifikat").stil(.dempet)
-            } else if !her.erTom {
-                Tekst("Ikke kryptert: andre på nettet kan lese og endre siden").stil(.dempet)
-            }
             if !her.erTom {
                 Nettside(innhold: innhold, adresse: her)
                     .vedLenke { til in await gåTil(til) }
@@ -285,28 +291,34 @@ app Nettleser {
                     .etikett("Nettsiden")
             } else {
                 Rull {
-                    Kolonne(avstand: .l, justering: .midt) {
-                        Tekst("Nett").stil(.stor).utfylling(.l)
-                        Rekke(avstand: .s) {
-                            Tekstfelt(adresse, hint: "Søk eller skriv en adresse") { ny in adresse = ny }.maksBredde(440)
-                            Knapp("Gå") { await gåTil(tolket(adresse)) }.snarvei("\n")
-                        }
+                    Kolonne(avstand: .m, justering: .midt) {
+                        Ikon("merke:nett").etikett("Nett")
+                        Tekst("Hva vil du finne?").stil(.stor)
+                        Tekstfelt(adresse, hint: "Søk eller skriv en adresse") { ny in adresse = ny }
+                            .maksBredde(520)
+                            .minHøyde(48)
+                        Knapp("") { await gåTil(tolket(adresse)) }.snarvei("\n")
                         if !merker.erTom {
-                            Tekst("Snarveier").stil(.dempet)
                             Rekke(avstand: .s) {
                                 for m in merker {
-                                    Knapp(m.navn) { await gåTil(m.adresse) }
+                                    Knapp("side:\(m.navn)") { await gåTil(m.adresse) }.etikett(m.navn)
                                 }
                             }
                         }
                         if !sist.erTom {
-                            Tekst("Nylig besøkt").stil(.dempet)
-                            Kolonne(avstand: .xs, justering: .midt) {
+                            Kolonne(avstand: .xs, justering: .strekk) {
+                                Rekke(fordeling: .mellomrom) {
+                                    Tekst("Nylig besøkt").stil(.dempet)
+                                    Knapp("Tøm") { await tøm() }.stil(.dempet)
+                                }
                                 for s in sist {
-                                    Knapp(s.navn) { await gåTil(s.adresse) }.stil(.dempet)
+                                    Knapp("rad:\(s.navn)\t\(vert(s.adresse))") { await gåTil(s.adresse) }
+                                        .etikett(s.navn)
                                 }
                             }
-                            Knapp("Tøm listen") { await tøm() }.stil(.dempet)
+                            .stil(.dempet)
+                            .utfylling(.m)
+                            .maksBredde(560)
                         }
                     }
                     .utfylling(.m)

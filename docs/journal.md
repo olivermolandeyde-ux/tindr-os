@@ -2643,3 +2643,9 @@ Startside med søk, snarveier som kan lagres og fjernes, og nylig besøkte sider
 `/home/.nett`, som er alt nettleseren får se. Rettet fra femte vurdering (5, 4, 4): store
 tekstfiler drepte appen, lenker med `://` i spørringen var døde, falsk «siden er lengre».
 Nettsidene tegnes med Inter. Oliver ga 3 for utseendet; det bygges om.
+
+## 2026-12-24 – Nettleser bygget om visuelt (Oliver: 3)
+
+Ikonknapper (tilbake, frem, oppdater, hjem, stjerne), bredt adressefelt, startside med
+merke, høyt søkefelt, fliser med bokstavmerke og liste over nylig besøkte. Ny karakter fra
+Oliver gjenstår.

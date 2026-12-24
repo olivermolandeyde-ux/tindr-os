@@ -349,6 +349,51 @@ impl Scene<'_> {
                 thumbnail(c, picked(&n.text).unwrap_or(0), r, round);
                 self.light(c, r, round, hovered, pressed);
             }
+            Kind::Button if n.text.starts_with("tegn:") => {
+                let name = n.text.trim_start_matches("tegn:");
+                self.light(c, r, r.h / 2, hovered, pressed);
+                let side = 18 * k;
+                let at = Rect::new(r.x + (r.w - side) / 2, r.y + (r.h - side) / 2, side, side);
+                let ink = match name {
+                    _ if n.is_off() => p.text_muted,
+                    "stjerne-full" => p.signal,
+                    _ => p.text,
+                };
+                icon(c, name, at, ink);
+            }
+            Kind::Button if n.text.starts_with("side:") => {
+                let name = n.text.trim_start_matches("side:");
+                self.light(c, r, 16 * k, hovered, pressed);
+                let side = 58 * k;
+                let at = Rect::new(r.x + (r.w - side) / 2, r.y + 8 * k, side, side);
+                badge(c, name, at, 18 * k, (ts::TITLE + 10) * k as u32);
+                let style = label_style(k);
+                let text = fit(name, &style, r.w - 8 * k);
+                let x = r.x + (r.w - width_of(&text, &style)) / 2;
+                write(c, &text, (x, r.y + r.h - 12 * k), &style, p.text);
+            }
+            Kind::Button if n.text.starts_with("rad:") => {
+                let line = n.text.trim_start_matches("rad:");
+                let (title, place) = line.split_once('\t').unwrap_or((line, ""));
+                self.light(c, r, 10 * k, hovered, pressed);
+                let side = 28 * k;
+                let at = Rect::new(r.x + 10 * k, r.y + (r.h - side) / 2, side, side);
+                badge(c, title, at, side / 2, ts::BODY * k as u32);
+                let mut style = label_style(k);
+                let quiet = fit(place, &style, r.w / 3);
+                let right = r.x + r.w - 14 * k - width_of(&quiet, &style);
+                write(
+                    c,
+                    &quiet,
+                    (right, baseline(r, &style)),
+                    &style,
+                    p.text_muted,
+                );
+                style.weight = ts::WEIGHT_REGULAR;
+                let x = at.x + at.w + 12 * k;
+                let text = fit(title, &style, right - x - 16 * k);
+                write(c, &text, (x, baseline(r, &style)), &style, p.text);
+            }
             Kind::Button => {
                 // A key as tall as those of a grid is round.
                 let key = r.h >= 48 * k;
@@ -431,6 +476,12 @@ impl Scene<'_> {
                     false => r.x + (r.w - width_of(&text, &style)) / 2,
                 };
                 write(c, &text, (x, baseline(r, &style)), &style, ink);
+            }
+            Kind::Icon if n.text == "merke:nett" => {
+                c.fill_round_rect(r, r.w / 2, hex(COLOURS[0]), 255);
+                let in_by = r.w / 6;
+                let inside = Rect::new(r.x + in_by, r.y + in_by, r.w - 2 * in_by, r.h - 2 * in_by);
+                icon(c, "globus", inside, hex(0x00ff_ffff));
             }
             // A warning is in the signal colour, so that it is not taken for the rest.
             Kind::Icon if n.text == "varsel" => icon(c, &n.text, r, p.signal),
@@ -619,9 +670,13 @@ impl Scene<'_> {
     }
 
     fn frame(&self, c: &mut Canvas<'_>, r: Rect, focused: bool) {
-        self.well(c, r, 10 * self.k);
+        // A tall field of one line, as the one a start page searches with, is rounder; an
+        // area of many lines is much higher and keeps its corners.
+        let tall = (44 * self.k..=64 * self.k).contains(&r.h);
+        let round = if tall { r.h / 2 } else { 10 * self.k };
+        self.well(c, r, round);
         if focused {
-            rim(c, r, 10 * self.k, self.p.signal, 255, 2 * self.k);
+            rim(c, r, round, self.p.signal, 255, 2 * self.k);
         }
     }
 
@@ -944,6 +999,39 @@ fn tile(name: &str) -> u32 {
     }
 }
 
+/// The colours a page's letter stands on.
+const COLOURS: [u32; 6] = [
+    0x002f_6fde,
+    0x00d6_4545,
+    0x001f_9d73,
+    0x008a_55d7,
+    0x00c9_771b,
+    0x0017_90a8,
+];
+
+/// A coloured square with the first letter of a name: the same name, the same colour.
+fn badge(c: &mut Canvas<'_>, name: &str, r: Rect, round: i32, size: u32) {
+    let hash = name
+        .bytes()
+        .fold(1u32, |h, b| h.wrapping_mul(37).wrapping_add(u32::from(b)));
+    let colour = COLOURS[(hash >> 3) as usize % COLOURS.len()];
+    c.fill_round_rect(r, round, hex(colour), 255);
+    let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+    let style = Style {
+        size,
+        weight: ts::WEIGHT_BOLD,
+        tracking: ts::TRACKING_BODY,
+    };
+    let x = r.x + (r.w - width_of(&letter, &style)) / 2;
+    write(
+        c,
+        &letter,
+        (x, baseline(r, &style)),
+        &style,
+        hex(0x00ff_ffff),
+    );
+}
+
 fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
     let side = r.w.min(r.h);
     let at = |&(x, y): &(i32, i32)| (r.x * FP + x * side * FP / 16, r.y * FP + y * side * FP / 16);
@@ -957,6 +1045,60 @@ fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
             &[(3, 2), (13, 2), (13, 14), (3, 14), (3, 2)],
             &[(6, 6), (10, 6)],
             &[(6, 9), (10, 9)],
+        ],
+        "tilbake" => &[&[(10, 3), (5, 8), (10, 13)]],
+        "frem" => &[&[(6, 3), (11, 8), (6, 13)]],
+        "oppdater" => &[
+            &[
+                (13, 5),
+                (11, 3),
+                (8, 2),
+                (5, 3),
+                (3, 5),
+                (2, 8),
+                (3, 11),
+                (5, 13),
+                (8, 14),
+            ],
+            &[(8, 14), (11, 13), (13, 11)],
+            &[(13, 2), (13, 5), (10, 5)],
+        ],
+        "stjerne" | "stjerne-full" => &[&[
+            (8, 1),
+            (10, 6),
+            (15, 6),
+            (11, 9),
+            (13, 14),
+            (8, 11),
+            (3, 14),
+            (5, 9),
+            (1, 6),
+            (6, 6),
+            (8, 1),
+        ]],
+        "globus" => &[
+            &[
+                (6, 2),
+                (10, 2),
+                (13, 4),
+                (14, 8),
+                (13, 12),
+                (10, 14),
+                (6, 14),
+            ],
+            &[(6, 14), (3, 12), (2, 8), (3, 4), (6, 2)],
+            &[(2, 8), (14, 8)],
+            &[
+                (8, 2),
+                (6, 4),
+                (5, 8),
+                (6, 12),
+                (8, 14),
+                (10, 12),
+                (11, 8),
+                (10, 4),
+                (8, 2),
+            ],
         ],
         "hjem" => &[
             &[(2, 8), (8, 2), (14, 8)],
