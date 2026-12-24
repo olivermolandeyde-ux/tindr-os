@@ -2507,3 +2507,12 @@ med «Avslutt» for apper. Kjernen teller prosessortid per Task og har to nye sy
 QEMU-prøven `app-system` er grønn på x86-64 og ARM64. Mangler: disk, nett, temperatur og
 antall tråder; ingen egen prøve på at andre apper nektes listen. Karakter gjenstår.
 
+## 2026-12-24 – Karakter: System 4, terminalen 4, galleriet 4; Olivers karakter: System 3 i design
+
+Rettet etter vurderingen: filinnhold kan ikke lenger bli en kommando i terminalen; `*`, `?`,
+`ls fil`, `cd -`, `history`; System forklarer resten av minnet, sier hvor mange kjerner som
+brukes, har kolonneoverskrifter, spør før «Avslutt», og `display`-prøven beviser at andre
+nektes prosesslisten. Bilder: rolige ruter for bilder som ikke kan vises, kolonner etter
+bredden, 40 per side, mapper i Bilder er album. Ikke gjort: felles utklippstavle, alle
+prosessorkjerner. System tegnes om nå.
+

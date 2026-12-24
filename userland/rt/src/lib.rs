@@ -362,6 +362,13 @@ pub fn task_list(out: &mut [u8]) -> u64 {
     syscall(SYS_TASK_LIST, at, room, 0, 0)
 }
 
+/// The CPUs that are online, whether or not Weaves run on them; 0 for who may not know.
+pub fn online_cpus() -> u64 {
+    Some(syscall(72, 4, 0, 0, 0))
+        .filter(|&v| v < u64::MAX - 64)
+        .unwrap_or(0)
+}
+
 /// `None` when this Task may not know.
 pub fn usage() -> Option<Usage> {
     let ask = |what| Some(syscall(72, what, 0, 0, 0)).filter(|&v| v < u64::MAX - 64);

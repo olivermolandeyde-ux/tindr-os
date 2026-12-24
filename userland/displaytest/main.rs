@@ -121,6 +121,10 @@ fn painter(blue: u64) {
     paint(&info, blue as u32);
     // A painter cannot pass the screen on: it was granted without that right.
     must(display_grant(0) == ERR_DENIED);
+    // Having the screen is not leave to list what runs, nor to let a stranger look.
+    let mut records = [0u8; zelqa_rt::TASK_RECORD];
+    must(zelqa_rt::task_list(&mut records) == ERR_DENIED);
+    must(zelqa_rt::inspect_grant(0) == ERR_DENIED);
     let name = if blue == FIRST {
         "display-release"
     } else {
@@ -135,11 +139,15 @@ fn painter(blue: u64) {
 fn intruder() {
     // Nor may it know what others do on the machine.
     must(zelqa_rt::usage().is_none());
+    let mut records = [0u8; zelqa_rt::TASK_RECORD];
+    must(zelqa_rt::task_list(&mut records) == ERR_DENIED);
     let mut info = DisplayInfo::default();
     must(display_map(FB_VA, &mut info) == ERR_DENIED);
     must(display_grant(0) == ERR_DENIED);
     let kid = spawn("system/displaytest.elf", 0, GRANDCHILD);
     must(!failed(kid) && kid < 256);
+    // Without the screen it cannot let even its own child look.
+    must(zelqa_rt::inspect_grant(kid) == ERR_DENIED);
     let report = lookup("display-report");
     tell(report, &[b'k', b'i', b'd', kid as u8]);
     // Stay until the holder has tried to grant the grandchild.

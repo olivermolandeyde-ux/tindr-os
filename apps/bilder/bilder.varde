@@ -6,7 +6,7 @@ import tindr.fil
 /// The largest file the system reads and writes in one go.
 const STØRST = 262144
 /// How many small pictures a page has, and in how many columns.
-const SIDE = 10
+const SIDE = 40
 const KOLONNER = 5
 /// The most pictures listed.
 const FLEST = 500
@@ -66,7 +66,8 @@ fn merke(funn: Funn) -> String {
 /// What an album is called: the folders are albums, and so is home itself.
 fn albumnavn(mappe: String) -> String {
     if mappe.erTom { return "Hjem" }
-    return mappe
+    let deler = mappe.splitt("/")
+    return deler[deler.antall - 1]
 }
 
 /// A small picture of the page: its number in the album and its open file, or what
@@ -99,11 +100,32 @@ app Bilder {
     /// What the reading of the folders had to leave out, if anything.
     @tilstand var mangler = ""
 
+    /// The folder `mappe` in home, which may be one inside another.
+    fn finn(mappe: String) -> Dir {
+        var dir = hjem.mappe()
+        for del in mappe.splitt("/") {
+            if !del.erTom { dir = dir.mappe(del) }
+        }
+        return dir
+    }
+
+    /// The folders in Bilder, each an album too.
+    async fn undermapper() -> [String] {
+        var ut: [String] = []
+        do {
+            for post in try await finn("Bilder").liste() {
+                if post.erMappe && !post.navn.hasPrefix(".") { ut.leggTil("Bilder/\(post.navn)") }
+            }
+        } catch {
+            // Without it there is nothing inside it either.
+        }
+        return ut.sortertMed { a, b in nøkkel(a) < nøkkel(b) }
+    }
+
     async fn iMappe(mappe: String) -> [Funn] {
         var ut: [Funn] = []
         do {
-            var dir = hjem.mappe()
-            if !mappe.erTom { dir = dir.mappe(mappe) }
+            let dir = finn(mappe)
             for post in try await dir.liste() {
                 if !post.erMappe && erBilde(post.navn) {
                     let orden = "\(nøkkel(post.navn))/\(mappe)"
@@ -131,7 +153,8 @@ app Bilder {
         if stort && nå < alle.antall { vist = merke(alle[nå]) }
         mangler = ""
         var ut: [Funn] = await iMappe("")
-        for mappe in mapper() {
+        let steder = mapper() + await undermapper()
+        for mappe in steder {
             for funn in await iMappe(mappe) { ut.leggTil(funn) }
         }
         var sortert = ut.sortertMed { a, b in a.orden < b.orden }
@@ -143,7 +166,7 @@ app Bilder {
         }
         funnet = sortert
         var navn: [String] = []
-        for mappe in [""] + mapper() {
+        for mappe in [""] + steder {
             var har = false
             for funn in funnet {
                 if funn.mappe == mappe { har = true }
@@ -185,12 +208,9 @@ app Bilder {
     }
 
     async fn åpne(funn: Funn) -> File? {
-        if funn.byte > STØRST { return nil }
         var svar: File? = nil
         do {
-            var dir = hjem.mappe()
-            if !funn.mappe.erTom { dir = dir.mappe(funn.mappe) }
-            let åpnet = try await dir.åpne(funn.navn)
+            let åpnet = try await finn(funn.mappe).åpne(funn.navn)
             svar = åpnet
         } catch {
             // Shown as a picture that cannot be.
@@ -229,6 +249,7 @@ app Bilder {
         fil = åpnet
         melding = ""
         if funn.byte > STØRST {
+            fil = nil
             melding = "\(funn.navn) er for stor til å vises: høyst 256 kB"
         } else if åpnet == nil {
             melding = "Kan ikke åpne \(funn.navn)"

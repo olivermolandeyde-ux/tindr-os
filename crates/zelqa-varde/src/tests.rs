@@ -3747,6 +3747,13 @@ fn viewer(files: &[(&str, &[u8])]) -> Bench {
         m.make_folder("/home").unwrap();
         m.make_folder("/home/Bilder").unwrap();
         for (path, data) in files {
+            // The folders on the way, as far down as the file lies.
+            for (end, _) in path.match_indices('/').skip(2) {
+                let folder = &path[..end];
+                if m.list(folder).is_err() {
+                    m.make_folder(folder).unwrap();
+                }
+            }
             m.write(path, data).unwrap();
         }
     }
@@ -3851,30 +3858,30 @@ fn each_folder_is_an_album() {
 
 #[test]
 fn many_pictures_are_in_pages_and_back_leads_to_the_one_looked_at() {
-    let names: Vec<String> = (10..50).map(|n| format!("/home/{n}.png")).collect();
+    let names: Vec<String> = (100..220).map(|n| format!("/home/{n}.png")).collect();
     let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), RED_BLUE)).collect();
     let mut b = viewer(&files);
     let page =
         |from: u32, to: u32| -> Vec<String> { (from..to).map(|n| format!("{n}.png")).collect() };
-    assert_eq!(thumbs(&b), page(10, 20));
-    assert!(said_so(&b, "1 av 4"), "{:?}", b.texts());
+    assert_eq!(thumbs(&b), page(100, 140));
+    assert!(said_so(&b, "1 av 3"), "{:?}", b.texts());
     b.key(Key::Right);
     settle(&mut b);
-    assert_eq!(thumbs(&b), page(20, 30));
+    assert_eq!(thumbs(&b), page(140, 180));
     // Another album begins at its first page.
     b.click("Hjem");
     settle(&mut b);
-    assert_eq!(thumbs(&b), page(10, 20));
+    assert_eq!(thumbs(&b), page(100, 140));
     b.key(Key::Left);
     settle(&mut b);
-    assert_eq!(thumbs(&b), page(40, 50));
-    open(&mut b, "40.png");
+    assert_eq!(thumbs(&b), page(180, 220));
+    open(&mut b, "180.png");
     b.key(Key::Left);
     settle(&mut b);
-    assert!(said_so(&b, "30 av 40"), "{:?}", b.texts());
+    assert!(said_so(&b, "80 av 120"), "{:?}", b.texts());
     b.click("‹ Alle bilder");
     settle(&mut b);
-    assert_eq!(thumbs(&b), page(30, 40));
+    assert_eq!(thumbs(&b), page(140, 180));
 }
 
 #[test]
@@ -3909,12 +3916,8 @@ fn what_is_no_picture_or_too_large_stops_nothing() {
         ("/home/d.jpg", &big),
         ("/home/e.png", RED_BLUE),
     ]);
-    // Too large a file is named where its small picture would be.
-    assert!(
-        buttons(&b).iter().any(|n| n == "d.jpg"),
-        "{:?}",
-        buttons(&b)
-    );
+    // What cannot be shown has its place in the grid all the same.
+    assert_eq!(thumbs(&b), ["a.png", "b.png", "c.jpg", "d.jpg", "e.png"]);
     open(&mut b, "a.png");
     for _ in 0..3 {
         assert_eq!(b.app.stopped(), None);
@@ -4288,6 +4291,9 @@ fn what_runs_is_listed_with_what_it_uses() {
     assert!(said_so(&b, "Minne 64,0 MB av 512,0 MB"), "{:?}", b.texts());
     assert!(said_so(&b, "12 %"));
     assert!(said_so(&b, "3 prosesser"));
+    // What no process has is shown too: 64 MB less the 42 the three have.
+    assert!(said_so(&b, "Kjerne og delt minne"));
+    assert!(said_so(&b, "22,0 MB"), "{:?}", b.texts());
     // The largest first.
     assert_eq!(listed(&b), ["Skjerm og vinduer", "Editor", "System"]);
     assert!(said_so(&b, "30,0 MB"), "{:?}", b.texts());
@@ -4317,7 +4323,11 @@ fn what_runs_is_listed_with_what_it_uses() {
     b.click("Navn");
     settle(&mut b);
     assert_eq!(listed(&b), ["Editor", "Skjerm og vinduer", "System"]);
+    // The first press asks, and only the second ends.
     b.click("Avslutt");
+    settle(&mut b);
+    assert!(b.machine.0.borrow().asked.is_empty());
+    b.click("Sikker?");
     settle(&mut b);
     let asked = b.machine.0.borrow().asked.clone();
     assert!(asked.contains(&("avslutt".into(), "3".into())), "{asked:?}");
@@ -4333,4 +4343,27 @@ fn the_shipped_system_app_is_built_from_its_source() {
     });
     let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
     assert!(lock.contains(&line), "build the app again: {line}");
+}
+
+#[test]
+fn a_folder_in_bilder_is_an_album_and_a_wide_window_has_more_columns() {
+    let names: Vec<String> = (10..30)
+        .map(|n| format!("/home/Bilder/Ferie/{n}.png"))
+        .collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), RED_BLUE)).collect();
+    let mut b = viewer(&files);
+    b.click("Ferie");
+    settle(&mut b);
+    assert!(said_so(&b, "20 bilder"), "{:?}", b.texts());
+    let columns = |b: &mut Bench| {
+        let first = b.centre(b.first(Kind::Image)).1;
+        let images = 0..b.nodes().len();
+        images
+            .filter(|&i| b.nodes()[i].kind == Kind::Image && b.centre(i).1 == first)
+            .count()
+    };
+    let narrow = columns(&mut b);
+    b.app.resize(1200, 700, 1);
+    settle(&mut b);
+    assert!(narrow >= 3 && columns(&mut b) > narrow, "{narrow}");
 }

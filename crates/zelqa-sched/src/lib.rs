@@ -175,6 +175,8 @@ pub const SYS_PORT: u64 = 80;
 pub const SYS_INSPECT_GRANT: u64 = 81;
 /// Writes a record for every live Task.
 pub const SYS_TASK_LIST: u64 = 82;
+/// What [`SYS_USAGE`] answers besides the contract's numbers: the CPUs there are online.
+pub const USAGE_ONLINE: u64 = 4;
 /// The size of one record of [`SYS_TASK_LIST`]: id, parent and argument (4 bytes each), 4
 /// unused, memory in bytes and processor time in nanoseconds (8 each), and the name (32).
 pub const TASK_RECORD: usize = 64;

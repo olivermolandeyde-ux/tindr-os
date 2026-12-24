@@ -122,7 +122,7 @@ struct Pending {
 
 /// The largest file an app can read or write here.
 /// The small pictures kept: more than a page of a grid.
-const MAX_THUMBS: usize = 32;
+const MAX_THUMBS: usize = 48;
 /// The most files whose content is remembered by their handle.
 const MAX_PRINTS: usize = 64;
 const MAX_FILE: usize = 16 << 20;

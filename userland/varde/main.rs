@@ -61,6 +61,7 @@ impl System for Machine {
         // What runs is asked for by name; only the system app is answered.
         match name {
             "maskin.tid" => return format!("{}", uptime_ns()),
+            "maskin.kjerner" => return format!("{}", zelqa_rt::online_cpus()),
             "maskin.prosesser" => return machine::processes(),
             _ => {}
         }

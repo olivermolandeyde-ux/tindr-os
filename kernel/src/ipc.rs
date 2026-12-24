@@ -42,7 +42,7 @@ use zelqa_sched::{
     SYS_SHARE, SYS_SOCK_BIND, SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL,
     SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN, SYS_SPAWN_CMD, SYS_SPAWN_CONFINED, SYS_SYSTEM_SET,
     SYS_TASK_LIST, SYS_TIME, SYS_TRY_SEND, SYS_TTY_READ, SYS_USAGE, TASK_EVENT_BYTES, TASK_RECORD,
-    TaskEvent, USAGE_BUSY_NS, USAGE_CPUS, USAGE_MEMORY, USAGE_MEMORY_TOTAL,
+    TaskEvent, USAGE_BUSY_NS, USAGE_CPUS, USAGE_MEMORY, USAGE_MEMORY_TOTAL, USAGE_ONLINE,
 };
 
 const MAX_TASKS: usize = 32;
@@ -4695,6 +4695,9 @@ fn sys_usage(world: &mut World, task: u32, what: u64) -> u64 {
         USAGE_CPUS => crate::weave::busy().1,
         USAGE_MEMORY => crate::memory::footprint_bytes(),
         USAGE_MEMORY_TOTAL => crate::memory::total_bytes(),
+        USAGE_ONLINE => (0..crate::smp::MAX_CPUS)
+            .filter(|&cpu| crate::smp::is_online(cpu))
+            .count() as u64,
         _ => ERR_NOT_FOUND,
     }
 }

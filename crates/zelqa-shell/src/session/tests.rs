@@ -266,3 +266,38 @@ fn tab_writes_out_what_is_certain_and_names_the_rest() {
     assert_eq!(tab("cat blå"), ("cat blå".into(), both));
     assert_eq!(tab("cat finnesikke"), ("cat finnesikke".into(), vec![]));
 }
+
+#[test]
+fn what_a_file_holds_is_never_a_signal_to_the_terminal() {
+    let (mut disk, mut s) = home();
+    disk.files
+        .insert("/home/x".into(), b"\x01rm x\x01\x0c\x1b[2J\ta\n".to_vec());
+    assert_eq!(run(&mut s, &mut disk, "cat x"), "rm x[2J    a\n");
+    // The file itself is copied as it is.
+    let _ = run(&mut s, &mut disk, "cat x > y");
+    assert_eq!(disk.files["/home/y"], disk.files["/home/x"]);
+}
+
+#[test]
+fn patterns_stand_for_the_names_that_fit() {
+    let (mut disk, mut s) = home();
+    let _ = run(
+        &mut s,
+        &mut disk,
+        "mkdir m; touch b.txt a.txt c.md m/d.txt .skjult",
+    );
+    assert_eq!(run(&mut s, &mut disk, "echo *.txt"), "a.txt b.txt\n");
+    assert_eq!(run(&mut s, &mut disk, "echo '*.txt' \"?\""), "*.txt ?\n");
+    assert_eq!(
+        run(&mut s, &mut disk, "echo m/?.txt ingen*"),
+        "m/d.txt ingen*\n"
+    );
+    assert_eq!(run(&mut s, &mut disk, "echo *"), "a.txt b.txt c.md m\n");
+    assert_eq!(run(&mut s, &mut disk, "ls c.md"), "c.md\n");
+    assert_eq!(run(&mut s, &mut disk, "ls *.txt"), "a.txt\nb.txt\n");
+    assert_eq!(run(&mut s, &mut disk, "rm *.txt; ls"), "m/\nc.md\n");
+    let _ = run(&mut s, &mut disk, "cd m; cd -");
+    assert_eq!(s.prompt(), "bruker@zelqa:~$ ");
+    assert!(run(&mut s, &mut disk, "history").contains("cd m; cd -"));
+    assert!(run(&mut s, &mut disk, "A=1 echo").contains("bare én verdi"));
+}

@@ -233,8 +233,24 @@ impl<'a> Arrange<'a> {
         step(n.number(prop::GAP, 0), self.k)
     }
 
-    fn columns(n: &Node) -> usize {
-        n.number(prop::COLUMNS, 2).clamp(1, 12) as usize
+    /// A grid of small pictures has as many columns as there is room for across; every
+    /// other grid has the number the app asked for.
+    fn columns(&self, n: &Node, room: i32) -> usize {
+        let asked = n.number(prop::COLUMNS, 2).clamp(1, 12);
+        let small = |&c: &usize| {
+            let child = self.node(c);
+            child.kind == Kind::Image && child.has(prop::MAX_WIDTH)
+        };
+        let Some(&first) = n.children.first().filter(|_| n.children.iter().all(small)) else {
+            return asked as usize;
+        };
+        let wide = self
+            .node(first)
+            .number(prop::MAX_WIDTH, 0)
+            .saturating_mul(self.k);
+        let gap = self.gap(n);
+        let fit = (room + gap) / (wide.max(1) + gap).max(1);
+        fit.clamp(1, 24) as usize
     }
 
     /// The size the node wants when it can be `room` wide.
@@ -316,6 +332,8 @@ impl<'a> Arrange<'a> {
                 let widest = words.map(|t| width_of(t, &style)).max().unwrap_or(0);
                 (widest + 48 * k, CONTROL_H * k)
             }
+            // With a height of its own it takes all the width, and only that height.
+            Kind::Canvas if self.fills(i) && n.has(prop::MIN_HEIGHT) => (inner, 0),
             Kind::Canvas if self.fills(i) => (inner, SCROLL_MIN * k),
             Kind::Image if self.fills(i) => (inner, SCROLL_MIN * k),
             // At its own size, and smaller when it does not fit across.
@@ -324,6 +342,11 @@ impl<'a> Arrange<'a> {
                     let w = (picture.w * k).min(inner);
                     let h = i64::from(picture.h) * i64::from(w) / i64::from(picture.w.max(1));
                     (w, h.min(i64::from(i32::MAX / 2)) as i32)
+                }
+                // A small picture that cannot be keeps its square.
+                None if n.has(prop::MAX_WIDTH) => {
+                    let side = n.number(prop::MAX_WIDTH, 0).saturating_mul(k).min(inner);
+                    (side, side)
                 }
                 None => (0, 0),
             },
@@ -467,14 +490,14 @@ impl<'a> Arrange<'a> {
     }
 
     fn cell_width(&self, n: &Node, room: i32) -> i32 {
-        let columns = Self::columns(n) as i32;
+        let columns = self.columns(n, room) as i32;
         ((room - self.gap(n) * (columns - 1)) / columns).max(0)
     }
 
     fn grid_heights(&self, n: &Node, room: i32) -> Vec<i32> {
         let w = self.cell_width(n, room);
         n.children
-            .chunks(Self::columns(n))
+            .chunks(self.columns(n, room))
             .map(|row| {
                 // A key in a grid is as high as it is wide, up to a thumb's width.
                 let heights = row.iter().map(|&c| match self.node(c).kind {
@@ -494,7 +517,8 @@ impl<'a> Arrange<'a> {
         let n = self.node(i);
         match n.kind {
             Kind::Scroll | Kind::TextArea => true,
-            Kind::Canvas | Kind::Image => self.fills(i),
+            Kind::Canvas => self.fills(i) && !n.has(prop::MIN_HEIGHT),
+            Kind::Image => self.fills(i),
             Kind::Column | Kind::Layers => n.children.iter().any(|&c| self.grows(c)),
             Kind::Row => n.children.iter().any(|&c| self.grows(c)),
             _ => false,
@@ -592,16 +616,16 @@ impl<'a> Arrange<'a> {
                 let w = self.cell_width(n, inner.w);
                 let mut y = inner.y;
                 let heights = self.grid_heights(n, inner.w);
-                for (row, h) in n.children.chunks(Self::columns(n)).zip(heights) {
+                for (row, h) in n.children.chunks(self.columns(n, inner.w)).zip(heights) {
                     for (column, &child) in row.iter().enumerate() {
                         let mut x = inner.x + column as i32 * (w + gap);
                         let mut wide = w;
-                        // A small picture keeps its own width in a wide column, so
-                        // that a square one stays square.
+                        // Small pictures keep their own width, so that a square one stays
+                        // square, and stand close together.
                         let n = self.node(child);
                         let most = n.number(prop::MAX_WIDTH, 0).saturating_mul(k);
                         if n.kind == Kind::Image && most > 0 && most < w {
-                            x += (w - most) / 2;
+                            x = inner.x + column as i32 * (most + gap);
                             wide = most;
                         }
                         self.place(child, Rect::new(x, y, wide, h), clip);

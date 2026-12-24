@@ -383,18 +383,42 @@ pub fn run_command(
         }
         "ls" => {
             let (chosen, paths) = choices(args, "al1")?;
-            let path = paths.first().cloned().unwrap_or_else(|| "/".to_string());
+            let mut paths = paths.to_vec();
+            if paths.is_empty() {
+                paths.push("/".to_string());
+            }
+            // A file is listed as itself, under the folder it is in.
+            let mut names = Vec::new();
+            let folders = paths.iter().filter(|p| files.list(p).is_ok()).count();
+            for path in &paths {
+                match files.list(path) {
+                    Ok(listed) => {
+                        if paths.len() > 1 && folders > 0 {
+                            names.push((String::new(), format!("{path}:")));
+                        }
+                        let under = path.trim_end_matches('/');
+                        for name in to_string(&listed).lines() {
+                            names.push((format!("{under}/{name}"), name.to_string()));
+                        }
+                    }
+                    Err(()) => {
+                        files.read(path)?;
+                        names.push((path.clone(), path.clone()));
+                    }
+                }
+            }
             let mut out = String::new();
-            for name in to_string(&files.list(&path)?).lines() {
+            for (path, name) in &names {
                 // As on any such system, names that begin with a dot are not shown.
-                if name.starts_with('.') && !chosen.contains(&'a') {
+                let inside = !path.is_empty() && path.ends_with(&format!("/{name}"));
+                if inside && name.starts_with('.') && !chosen.contains(&'a') {
                     continue;
                 }
                 if chosen.contains(&'l') {
                     let size = match name.ends_with('/') {
                         true => "-".to_string(),
                         false => files
-                            .read(&format!("{}/{name}", path.trim_end_matches('/')))
+                            .read(path)
                             .map_or("?".to_string(), |data| data.len().to_string()),
                     };
                     out.push_str(&format!("{size:>8}  "));

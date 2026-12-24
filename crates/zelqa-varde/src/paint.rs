@@ -485,6 +485,35 @@ impl Scene<'_> {
                     if n.is_choosable() {
                         self.light(c, r, 0, hovered, pressed);
                     }
+                } else if n.has(prop::MAX_WIDTH) {
+                    // A small picture that cannot be: a quiet square with as much of
+                    // the end of its name as there is room for.
+                    let (style, line) = style_of(Look::Muted, k);
+                    self.well(c, r, 8 * k);
+                    let mut name: String = n.hint.clone();
+                    let room = r.w - 12 * k;
+                    if width_of(&name, &style) > room {
+                        let mut tail: Vec<char> = name.chars().collect();
+                        while !tail.is_empty() {
+                            name = core::iter::once('…').chain(tail.iter().copied()).collect();
+                            if width_of(&name, &style) <= room {
+                                break;
+                            }
+                            tail.remove(0);
+                        }
+                    }
+                    let x = r.x + (r.w - width_of(&name, &style)) / 2;
+                    write(
+                        c,
+                        "?",
+                        (r.x + (r.w - width_of("?", &style)) / 2, r.y + r.h / 2),
+                        &style,
+                        p.text_muted,
+                    );
+                    write(c, &name, (x, r.y + r.h / 2 + line), &style, p.text_muted);
+                    if n.is_choosable() {
+                        self.light(c, r, 8 * k, hovered, pressed);
+                    }
                 } else {
                     let (style, line) = style_of(Look::Muted, k);
                     let words = "Kan ikke vise: for stort eller ukjent format";

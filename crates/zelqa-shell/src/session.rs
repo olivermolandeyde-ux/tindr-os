@@ -12,6 +12,8 @@ use crate::{Files, assignment_line, run_command, set_var, tokenize};
 const MOST: usize = 64 * 1024;
 /// The most a variable may hold.
 const LONGEST_VALUE: usize = 4096;
+/// How many lines `history` holds.
+const REMEMBERED: usize = 100;
 
 /// What a terminal keeps between its lines.
 #[derive(Debug)]
@@ -24,6 +26,12 @@ pub struct Session {
     at: String,
     /// Who the prompt says is typing.
     name: String,
+    /// Where one stood before the last `cd`.
+    before: String,
+    /// The lines typed, the oldest first.
+    typed: Vec<String>,
+    /// The screen is to be cleared before the next that is said.
+    clearing: bool,
 }
 
 /// The name before one is chosen, the machine's name, and the file the chosen name is
@@ -121,7 +129,7 @@ impl Files for Rooted<'_> {
 }
 
 /// The commands there are, for `help`.
-const HELP: &str = "navn whoami cd pwd ls cat echo printf cp mv rm mkdir touch head tail wc grep \
+const HELP: &str = "navn whoami history cd pwd ls cat echo printf cp mv rm mkdir touch head tail wc grep \
 sort uniq rev tr cut seq tee ed true false klar clear\n";
 
 /// What must have happened for the next command of a line to be run.
@@ -173,6 +181,90 @@ fn commands(line: &str) -> Result<Vec<(After, &str)>, &'static str> {
     Ok(out)
 }
 
+/// Adds what a command said to what the terminal is given. A file may hold anything, and
+/// the terminal takes control characters as signals: only line breaks get through, and a
+/// tab as spaces.
+fn shown(said: &[u8], out: &mut Vec<u8>) {
+    for &byte in said {
+        match byte {
+            b'\n' => out.push(byte),
+            b'\t' => out.extend_from_slice(b"    "),
+            0..0x20 | 0x7f => {}
+            _ => out.push(byte),
+        }
+    }
+}
+
+/// `*` and `?` outside quotes, marked so that they are still known after the line has
+/// been split into words.
+const ANY: char = '\u{2}';
+const ONE: char = '\u{3}';
+
+fn mark_patterns(line: &str) -> String {
+    let mut quote = None;
+    let mut last = ' ';
+    line.chars()
+        .filter(|&c| c != ANY && c != ONE)
+        .map(|c| match (quote, c) {
+            // `$?` is the last status, not a pattern.
+            (None, '?') if last == '$' => {
+                last = c;
+                c
+            }
+            (Some(q), _) if c == q => {
+                quote = None;
+                c
+            }
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                c
+            }
+            (None, '*') => {
+                last = c;
+                ANY
+            }
+            (None, '?') => {
+                last = c;
+                ONE
+            }
+            _ => {
+                last = c;
+                c
+            }
+        })
+        .collect()
+}
+
+fn unmarked(word: &str) -> String {
+    word.replace(ANY, "*").replace(ONE, "?")
+}
+
+/// Whether `name` fits `pattern`, where [`ANY`] stands for any run and [`ONE`] for one.
+fn fits(pattern: &[char], name: &[char]) -> bool {
+    let (mut p, mut n, mut back) = (0, 0, None);
+    while n < name.len() {
+        match pattern.get(p) {
+            Some(&ANY) => {
+                back = Some((p, n));
+                p += 1;
+            }
+            Some(&c) if c == ONE || c == name[n] => {
+                p += 1;
+                n += 1;
+            }
+            _ => {
+                let Some((star, from)) = back else {
+                    return false;
+                };
+                p = star + 1;
+                n = from + 1;
+                back = Some((star, from + 1));
+            }
+        }
+    }
+    pattern[p..].iter().all(|&c| c == ANY)
+}
+
 /// One command of a line, with where it reads from and writes to.
 #[derive(Default)]
 struct Stage {
@@ -214,6 +306,9 @@ impl Session {
             last: 0,
             root: root.to_string(),
             at: root.to_string(),
+            before: root.to_string(),
+            typed: Vec::new(),
+            clearing: false,
             name: NAME.to_string(),
         }
     }
@@ -233,6 +328,8 @@ impl Session {
     /// the root.
     pub fn prompt(&self) -> String {
         let at = self.at.strip_prefix(&self.root).unwrap_or("");
+        // A folder may have been given any name by another app.
+        let at: String = at.chars().filter(|c| !c.is_control()).collect();
         format!("{}@{HOST}:~{at}$ ", self.name)
     }
 
@@ -265,7 +362,10 @@ impl Session {
                 })
                 .collect()
         };
-        found.retain(|n| n.starts_with(begun) && (!n.starts_with('.') || begun.starts_with('.')));
+        found.retain(|n| {
+            let hidden = n.starts_with('.') && !begun.starts_with('.');
+            n.starts_with(begun) && !hidden && !n.chars().any(char::is_control)
+        });
         let Some(first) = found.first() else {
             return (line.to_string(), Vec::new());
         };
@@ -300,6 +400,12 @@ impl Session {
                 return format!("{what} støttes ikke ennå\n").into_bytes();
             }
         };
+        if !line.is_empty() {
+            if self.typed.len() >= REMEMBERED {
+                self.typed.remove(0);
+            }
+            self.typed.push(line.to_string());
+        }
         let mut out = Vec::new();
         for (after, command) in parts {
             let wanted = match after {
@@ -307,9 +413,14 @@ impl Session {
                 After::Success => self.last == 0,
                 After::Failure => self.last != 0,
             };
-            if wanted {
-                out.append(&mut self.command(files, command));
+            if !wanted {
+                continue;
             }
+            let said = self.command(files, command);
+            if core::mem::take(&mut self.clearing) {
+                out.push(0x0c);
+            }
+            shown(&said, &mut out);
         }
         // As on a terminal, it is the end of a long answer that stays.
         if out.len() > MOST {
@@ -324,13 +435,53 @@ impl Session {
         out
     }
 
+    /// Puts the names that fit in place of each word with a pattern. A pattern that
+    /// nothing fits stays as it was written.
+    fn expand(&self, files: &mut dyn Files, words: Vec<String>) -> Vec<String> {
+        let mut out = Vec::new();
+        for word in words {
+            if !word.contains([ANY, ONE]) {
+                out.push(word);
+                continue;
+            }
+            let cut = word.rfind('/').map_or(0, |at| at + 1);
+            let (folder, pattern) = word.split_at(cut);
+            let at = if folder.is_empty() { "." } else { folder };
+            let listed = files
+                .list(&resolve(&self.root, &self.at, at))
+                .unwrap_or_default();
+            let pattern: Vec<char> = pattern.chars().collect();
+            let hidden = pattern.first() == Some(&'.');
+            let mut found: Vec<String> = crate::to_string(&listed)
+                .lines()
+                .map(|name| name.trim_end_matches('/'))
+                .filter(|name| hidden || !name.starts_with('.'))
+                .filter(|name| fits(&pattern, &name.chars().collect::<Vec<_>>()))
+                .map(|name| format!("{folder}{name}"))
+                .collect();
+            found.sort();
+            match found.is_empty() {
+                true => out.push(unmarked(&word)),
+                false => out.append(&mut found),
+            }
+        }
+        out
+    }
+
     fn command(&mut self, files: &mut dyn Files, line: &str) -> Vec<u8> {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             return Vec::new();
         }
         if let Some((name, raw)) = assignment_line(line) {
-            let value = tokenize(raw, &self.vars, self.last).join(" ");
+            let words = tokenize(raw, &self.vars, self.last);
+            if words.len() > 1 {
+                self.last = 2;
+                return "bare én verdi: skriv NAVN=verdi alene, eller sett verdien i anførselstegn\n"
+                    .as_bytes()
+                    .to_vec();
+            }
+            let value = words.join(" ");
             if value.len() > LONGEST_VALUE {
                 self.last = 1;
                 return format!("{name}: verdien er for lang\n").into_bytes();
@@ -339,7 +490,9 @@ impl Session {
             self.last = 0;
             return Vec::new();
         }
-        let words = tokenize(line, &self.vars, self.last);
+        let marked = mark_patterns(line);
+        let words = tokenize(&marked, &self.vars, self.last);
+        let words = self.expand(files, words);
         let Some(stages) = stages(words) else {
             self.last = 2;
             return b"syntaksfeil\n".to_vec();
@@ -374,11 +527,14 @@ impl Session {
         let arg = stage.args.get(1).map(String::as_str);
         match name {
             "cd" => {
-                let to = resolve(&self.root, &self.at, arg.unwrap_or("~"));
+                let to = match arg {
+                    Some("-") => self.before.clone(),
+                    _ => resolve(&self.root, &self.at, arg.unwrap_or("~")),
+                };
                 if files.list(&to).is_err() {
                     return Err(format!("cd: ingen mappe som heter {}\n", arg.unwrap_or("")));
                 }
-                self.at = to;
+                self.before = core::mem::replace(&mut self.at, to);
                 return Ok((0, Vec::new()));
             }
             "pwd" => return Ok((0, format!("{}\n", self.at).into_bytes())),
@@ -400,7 +556,15 @@ impl Session {
             }
             "help" | "hjelp" => return Ok((0, HELP.as_bytes().to_vec())),
             // The terminal clears its screen when it meets a form feed.
-            "clear" | "klar" => return Ok((0, b"\x0c".to_vec())),
+            "clear" | "klar" => {
+                self.clearing = true;
+                return Ok((0, Vec::new()));
+            }
+            "history" => {
+                let lines = self.typed.iter().enumerate();
+                let said: String = lines.map(|(i, l)| format!("{:>4}  {l}\n", i + 1)).collect();
+                return Ok((0, said.into_bytes()));
+            }
             "rm" => {
                 let root = stage.args.iter().skip(1).filter(|a| !a.starts_with('-'));
                 let mut root = root.filter(|a| resolve(&self.root, &self.at, a) == self.root);
