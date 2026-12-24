@@ -64,6 +64,17 @@ Hva ZELQA gjør med maskinen: en vanlig oppstart starter ingen driver for NVMe e
 den interne disken blir verken lest eller skrevet. Strømstyring og batterivisning mangler, så
 maskinen kan bli varmere og bruke mer strøm enn i Windows.
 
+## Styreflaten på HP-en (2026-12-24)
+
+Driveren er ny og aldri kjørt mot ekte maskinvare. Bruk den vanlige filen først.
+
+1. Skriv `zelqa-hp-pc-x86_64.img` til pinnen som før, og start HP-en fra den.
+2. Vent til skrivebordet er oppe, og dra fingeren over styreflaten.
+3. Flytter pekeren seg: prøv å klikke, og noter om farten kjennes riktig.
+4. Flytter den seg ikke: skriv `zelqa-hp-diag-x86_64.img` til pinnen, start fra den, vent
+   20 sekunder og dra på flaten imens. Ta bilde av skjermen. Linjene som begynner med
+   `touchpad:` og `i2c-hid:` sier hvor det stopper.
+
 ## M17 – prøv ZELQA på HP-PC (x86-64 UEFI) og VMware Fusion (ARM64)
 
 Dette er prøving på ekte maskinvare. Jeg har bygget og startet begge

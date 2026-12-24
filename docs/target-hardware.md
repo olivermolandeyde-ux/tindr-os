@@ -13,7 +13,7 @@ Ingenting er prøvd på ekte maskinvare ennå. Tabellen sier hva koden har i dag
 | Skjerm | Fastvarens bilde, opp til 3840 × 2400 | Grafikkdriver (bytte oppløsning, fart) |
 | USB-tastatur og -mus | xHCI, prøvd i QEMU | Ikke prøvd på ekte brikke |
 | Innebygd tastatur | PS/2-driver (i8042), virker på HP zBook 8 G1i | |
-| Styreflate | PS/2-mus, prøvd i QEMU; HP-en sender ingenting | I²C-HID (og ACPI-tolken må bli ferdig) |
+| Styreflate | PS/2-mus prøvd i QEMU (HP-en sender ingenting der). I²C-HID-driver laget, prøvd bare mot en etterlignet kontroller | Prøve på HP-en; to fingre og bevegelser |
 | NVMe | prøvedriver for QEMUs egen enhet | Må kjenne alle NVMe-enheter og brukes til lagring |
 | SATA (AHCI) | prøvedriver for QEMUs egen enhet | Det samme |
 | Kablet nett | e1000e (8086:10d3), virtio | Dagens Intel-brikker har andre drivere |
@@ -25,7 +25,7 @@ Macer med Apple-prosessor kan ikke starte ZELQA direkte; der må det bli en virt
 
 ## Rekkefølge
 
-1. PS/2-tastatur og -mus er laget. Styreflate over I²C gjenstår.
+1. PS/2-tastatur og -mus er laget. Styreflate over I²C er laget, men ikke prøvd på ekte maskin.
 2. NVMe og AHCI for alle enheter, og ZELQAs datalager på en egen partisjon. En maskin med
    Windows på disken må aldri få noe skrevet utenfor den partisjonen.
 3. Kablet nett på dagens brikker.

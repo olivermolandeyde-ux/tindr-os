@@ -2393,3 +2393,12 @@ stoppet etter 4946 objekter, fordi kode utenfor metoder leser maskinens minne og
 hadde lesetilgang. Nå leser den (skriving kastes), en feil hopper bare over sin egen blokk, og
 en tabell som stopper hindrer ikke de neste. 9376 objekter; styreflaten finnes som
 `\_SB.PC00.I2C0.TPD0`. To SSDT-er stopper fortsatt på `OperationRegion` (Unsupported 0x5B80).
+
+## 2026-12-24: styreflatedriveren
+
+ACPI-tolken kjører nå `_INI`, `_CRS`, `_DSM` og `FMCN` for styreflaten: navngitte bufferbiter,
+lagring i pakkeelementer og flere metoder etter hverandre. På HP-ens tabeller: kontroller
+00:15.0, adresse 0x2C, register 0x20, 400 kHz. Ny crate `zelqa-i2c` (DesignWare og HID over
+I²C) med seks prøver mot en etterlignet kontroller og flate, og tjenesten `touchpad`. Ikke prøvd på ekte
+maskin, og ikke vurdert av fersk underagent (ingen synlig UI-endring).
+

@@ -88,3 +88,7 @@ Til Oliver, når du skriver «NÅ». Nyeste nederst. Bare det som er testet, st�
 - Filer og innstillinger overlever omstart på en datadisk merket for ZELQA (virtio, i QEMU).
 - Oliver: ZELQA skal virke på alle Intel- og ARM-maskiner; første testmaskin HP zBook 8 G1i.
   Se `docs/target-hardware.md`.
+- Styreflaten: driveren for I²C-HID er skrevet. ACPI-tabellene dine gir adressen (0x2C), og alt
+  er prøvd på verten mot en etterlignet kontroller. Om den virker på HP-en vet vi først når du
+  har prøvd (`docs/NEEDS-OLIVER.md`).
+- Ryddet 40 GB gamle prøvedisker og byggfiler, disken var nesten full.

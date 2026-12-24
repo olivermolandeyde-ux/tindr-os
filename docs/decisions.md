@@ -2547,3 +2547,21 @@ oppdaget, fordi hele suiten ikke ble kjørt. Selvtesten leser nå en slik mus et
 oppgir.
 
 Kjernen husker nå 96 PCI-funksjoner (før 32), så en bærbar med mange enheter ikke mister noen.
+
+## Styreflate over I²C (2026-12-24)
+
+Avtalt med Varde-økta: en tjeneste i brukerrom, oppslag i ACPI som bare leser, og spørring på
+fast intervall framfor avbrudd (avbruddet går gjennom GPIO-kontrolleren, som vi ikke har driver
+for). Spørringen går hvert 8. ms i bruk, hvert 30. ms i ro og hvert sekund når flaten har
+sluttet å svare.
+
+- Kjernen lister hver I²C-HID-enhet som en egen oppføring i enhetslista, med adresse, register,
+  fart og tidstall der BAR-størrelsene ellers står. Da trengs ikke noe nytt systemkall.
+- I²C-kontrolleren settes i D0 og åpnes uten bussmestring.
+- `\OSYS` settes til 2015 mens metodene kjøres. PC-tabeller beskriver ellers enheten på gammel
+  måte, uten bussadresse. Skriving fra metodene kastes.
+- Bare musesamlingen i rapportbeskrivelsen brukes. Flere fingre og bevegelser kommer etter at
+  flaten er bevist på maskinen.
+- QEMU har ingen slik kontroller. Logikken (`zelqa-i2c`) prøves derfor på verten mot en
+  etterlignet kontroller og flate. Det beviser ikke at den ekte virker.
+- Initrd-en rommer nå 96 filer (før 64). Prøven for grensen bruker konstanten.
