@@ -416,6 +416,41 @@ impl Namespace {
         }
     }
 
+    /// Calls methods one after another, so that what one writes into a named buffer the
+    /// next one sees: a device's `_INI` fills in what its `_CRS` then says. `known` are
+    /// values that stand for what the machine holds, such as the year of the operating
+    /// system the tables ask about. Each call gives its own result, and one that fails
+    /// does not stop the rest.
+    pub fn evaluate_in_turn(
+        &self,
+        known: &[(Path, Value)],
+        calls: &[(Path, Vec<Value>)],
+        io: &dyn RegionIo,
+    ) -> Vec<Result<Value, Error>> {
+        let limits = Limits::default();
+        let mut machine = Machine {
+            ns: self,
+            io,
+            limits,
+            steps: 0,
+            call_depth: 0,
+            globals: known.iter().cloned().collect(),
+        };
+        let call = |machine: &mut Machine<'_>, path: &Path, args: &[Value]| {
+            machine.steps = 0;
+            machine.call_depth = 0;
+            match self.lookup(path).cloned().ok_or(Error::NotFound)? {
+                Object::Method(method) => machine.invoke(path, &method, args),
+                Object::Name(v) => Ok(machine.globals.get(path).cloned().unwrap_or(v)),
+                _ => Err(Error::Type),
+            }
+        };
+        let results = calls.iter();
+        results
+            .map(|(path, args)| call(&mut machine, path, args))
+            .collect()
+    }
+
     /// Parses an absolute path string such as `\_SB.PCI0._STA` and evaluates it.
     pub fn evaluate_path(&self, path: &str, io: &dyn RegionIo) -> Result<Value, Error> {
         let p = Path::parse(path).ok_or(Error::BadName)?;
@@ -497,6 +532,11 @@ impl<'a> Machine<'a> {
             Object::Name(v) => Ok(v),
             Object::Alias(target) => self.read_path(frame, &target, depth + 1),
             Object::Field(field) => self.read_field(&field),
+            Object::BufferField {
+                buffer,
+                bit_offset,
+                bits,
+            } => self.read_buffer_field(frame, &Base::Path(buffer), bit_offset, bits),
             _ => Err(Error::Type),
         }
     }
@@ -526,6 +566,11 @@ impl<'a> Machine<'a> {
             }
             Object::Field(field) => self.write_field(&field, &value),
             Object::Alias(target) => self.write_path(frame, &target, value),
+            Object::BufferField {
+                buffer,
+                bit_offset,
+                bits,
+            } => self.write_buffer_field(frame, &Base::Path(buffer), bit_offset, bits, &value),
             _ => Err(Error::Type),
         }
     }
@@ -1050,9 +1095,12 @@ impl<'a> Machine<'a> {
                         }
                         self.invoke(&path, &method, &args)
                     }
-                    Object::Name(v) => Ok(v),
-                    Object::Alias(target) => self.read_path(frame, &target, 0),
-                    Object::Field(field) => self.read_field(&field),
+                    // Through `read_path`, which also sees what an earlier
+                    // method stored and reads pieces of named buffers.
+                    Object::Name(_)
+                    | Object::Alias(_)
+                    | Object::Field(_)
+                    | Object::BufferField { .. } => self.read_path(frame, &path, 0),
                     _ => Err(Error::Type),
                 }
             }

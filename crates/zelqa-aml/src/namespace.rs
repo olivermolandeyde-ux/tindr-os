@@ -228,16 +228,29 @@ impl Method {
 pub enum Object {
     Scope,
     Device,
-    Processor { id: u8 },
-    PowerResource { level: u8, order: u16 },
+    Processor {
+        id: u8,
+    },
+    PowerResource {
+        level: u8,
+        order: u16,
+    },
     ThermalZone,
     Method(Method),
     Name(Value),
     Alias(Path),
     OperationRegion(OperationRegion),
     Field(FieldLocation),
-    Mutex { sync_level: u8 },
+    Mutex {
+        sync_level: u8,
+    },
     Event,
+    /// A name for some bits of a named buffer, declared outside any method.
+    BufferField {
+        buffer: Path,
+        bit_offset: usize,
+        bits: usize,
+    },
 }
 
 impl Object {
@@ -256,6 +269,7 @@ impl Object {
             Object::Field(_) => 5,
             Object::Mutex { .. } => 9,
             Object::Event => 7,
+            Object::BufferField { .. } => 14,
         }
     }
 
@@ -483,6 +497,52 @@ impl Namespace {
                     .unwrap_or(source.resolve_decl(scope)?);
                 let alias_path = alias.resolve_decl(scope)?;
                 self.insert(&alias_path, Object::Alias(source_path))?;
+            }
+            0x8A..=0x8D | 0x8F => {
+                // CreateXField (SourceBuffer, Index, Name): kept, so that methods find
+                // the name later. Only a buffer that has a name can be kept.
+                cur.next_u8()?;
+                let bits = match op {
+                    0x8A => 32,
+                    0x8B => 16,
+                    0x8C => 8,
+                    0x8D => 1,
+                    _ => 64,
+                };
+                let named = cur.peek().is_some_and(crate::codec::starts_name);
+                if !named {
+                    let left = cur.rest().len();
+                    cur.bytes(left)?;
+                    return Ok(());
+                }
+                let source = cur.name_string()?;
+                let index = eval::eval_constant(self, cur, scope, io)
+                    .ok()
+                    .and_then(|v| v.as_integer())
+                    .and_then(|v| usize::try_from(v).ok());
+                let Some(index) = index else {
+                    let left = cur.rest().len();
+                    cur.bytes(left)?;
+                    return Ok(());
+                };
+                let name = cur.name_string()?;
+                let path = name.resolve_decl(scope)?;
+                let bit_offset = if op == 0x8D {
+                    Some(index)
+                } else {
+                    index.checked_mul(8)
+                };
+                if let (Some(buffer), Some(bit_offset)) =
+                    (self.find_path(scope, &source), bit_offset)
+                {
+                    let field = Object::BufferField {
+                        buffer,
+                        bit_offset,
+                        bits,
+                    };
+                    // A name declared twice keeps its first meaning.
+                    let _ = self.insert(&path, field);
+                }
             }
             0x08 => {
                 // Name (NameString, DataRefObject)

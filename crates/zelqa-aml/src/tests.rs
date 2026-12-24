@@ -1527,3 +1527,42 @@ fn tables_that_read_the_machine_load_and_a_bad_block_does_not_stop_the_rest() {
             .any(|(p, _)| format!("{p:?}").ends_with("SEEN\""))
     );
 }
+
+/// What a touchpad's tables do: a name for two bytes of a resource buffer is declared
+/// beside the methods, one of which writes the address there and another reads the buffer.
+#[test]
+fn a_named_piece_of_a_buffer_is_written_by_one_method_and_seen_by_the_next() {
+    let mut b = Builder::new();
+    let mut buffer = Builder::new();
+    buffer.buffer(4, &[0, 0, 0, 0]);
+    b.name_op("BUF0", &buffer.0);
+    b.op(0x8B).name("BUF0").int(1).name("ADDR");
+    b.method("SETA", 0, |b| {
+        b.op(0x70).int(0x2C).name("ADDR");
+    });
+    b.method("GETB", 0, |b| {
+        b.op(0xA4).name("BUF0");
+    });
+    // The name handed on to another method.
+    b.method("ECHO", 1, |b| {
+        b.op(0xA4).op(0x68);
+    });
+    b.method("GETA", 0, |b| {
+        b.op(0xA4).name("ECHO").name("ADDR");
+    });
+    let ns = load_one(&b.0);
+    let path = |p: &str| Path::parse(p).unwrap();
+    let calls = [(path("\\SETA"), vec![]), (path("\\GETB"), vec![])];
+    let results = ns.evaluate_in_turn(&[], &calls, &NoIo);
+    assert_eq!(results[1], Ok(Value::Buffer(vec![0, 0x2C, 0, 0])));
+    let calls = [(path("\\SETA"), vec![]), (path("\\GETA"), vec![])];
+    assert_eq!(
+        ns.evaluate_in_turn(&[], &calls, &NoIo)[1],
+        Ok(Value::Integer(0x2C))
+    );
+    // Alone, the second sees the buffer as the tables declared it.
+    assert_eq!(
+        ns.evaluate(&path("\\GETB"), &NoIo),
+        Ok(Value::Buffer(vec![0, 0, 0, 0]))
+    );
+}
