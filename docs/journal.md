@@ -2549,3 +2549,10 @@ hele linjen, `export`, `unset` og `rmdir` finnes, `navn/` skrives aldri til som 
 variabel som ikke er satt stopper `rm`/`mv`/`cp`/`tee`/omdirigering, og `rm` uten `-r` tar
 ikke mapper. Ny karakter gjenstår.
 
+## 2026-12-24 – Terminalen godkjent: 5/5/5
+
+Kjente småting som står igjen: vage meldinger («kunne ikke gjøres») for `ls`, `mv`, `rm` og
+`mkdir`, `exit` stopper ikke resten av linjen, `rm -rf nei/../m` fjerner `m`, `.` i `grep`
+er bokstavelig, pil ned glemmer den halvskrevne linjen, hjelpen nevner ikke `rmdir`,
+`export` og `unset`.
+

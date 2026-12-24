@@ -128,3 +128,6 @@ Uløst: markøren i Editor kom én gang ikke tilbake etter at vinduet var flytte
   Sju av åtte apper er Varde; bare Nett gjenstår, og skrivebordet selv.
 - Hele QEMU-settet etter kjerneendringen: 246 av 246 grønne.
 - Kjent svakhet: ingen fil kan være større enn 256 kB ennå.
+- Vurderinger: Bilder og terminalen er godkjent med 5 av fersk underagent, og System-designet
+  har din 5.
+
