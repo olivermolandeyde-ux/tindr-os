@@ -1278,6 +1278,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // A normal boot with a network card gets an address.
+        name: "net-normal",
+        payload: Payload::SystemImage {
+            expect: "net: this machine is 10.0.2.15",
+        },
+        base_timeout_secs: 60,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // app-files with a data disk: what was made is on it, and is back after a restart.
         name: "storage",
         payload: Payload::SystemImage {

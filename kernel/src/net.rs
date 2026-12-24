@@ -261,6 +261,9 @@ impl NetState {
             material[18..22].copy_from_slice(&lease.dns.map(|a| a.octets()).unwrap_or([0; 4]));
             material[22..30].copy_from_slice(&now.to_le_bytes());
             crate::rng::reseed(&material);
+            // Said once, so that a user can see whether there is a network.
+            let [a, b, c, d] = lease.ip.octets();
+            crate::kprintln!("net: this machine is {a}.{b}.{c}.{d}");
             self.config = Some(Config {
                 ip: lease.ip,
                 mask: lease.subnet_mask,

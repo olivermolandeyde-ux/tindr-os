@@ -1155,7 +1155,7 @@ fn main() {
     let manifest_bytes =
         b"# Hello demo service\nname = hello\nprogram = services/hello.elf\nrestart = always\n";
     let block_manifest_bytes = b"# Virtio block driver\nname = virtio-blk\nprogram = drivers/virtio-blk.elf\nkind = driver\nmatch = 1af4:1001\nrestart = always\n";
-    let net_manifest_bytes = b"# Virtio net driver\nname = virtio-net\nprogram = drivers/virtio-net.elf\nkind = driver\nmatch = 1af4:1000\nrestart = always\n";
+    let net_manifest_bytes = b"# Virtio net driver\nname = virtio-net\nprogram = drivers/virtio-net.elf\nkind = driver\nmatch = 1af4:1000\nrestart = always\nboot = normal\n";
     let gpu_manifest_bytes = b"# Virtio gpu driver\nname = virtio-gpu\nprogram = drivers/virtio-gpu.elf\nkind = driver\nmatch = 1af4:1050\nrestart = always\n";
     let input_manifest_bytes = b"# Virtio input driver\nname = virtio-input\nprogram = drivers/virtio-input.elf\nkind = driver\nmatch = 1af4:1052\nrestart = always\n";
     let xhci_manifest_bytes = b"# xHCI USB controller driver\nname = xhci\nprogram = drivers/xhci.elf\nkind = driver\nmatch = class:0c0330\nrestart = always\nboot = normal\n";
