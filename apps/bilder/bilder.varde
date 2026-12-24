@@ -5,8 +5,9 @@ import tindr.fil
 
 /// The largest file the system reads in one go.
 const STØRST = 262144
-/// How many names a page of the list has: all of them are in sight.
-const SIDE = 7
+/// How many small pictures a page has, and in how many columns.
+const SIDE = 15
+const KOLONNER = 5
 /// The most pictures listed.
 const FLEST = 500
 
@@ -37,17 +38,6 @@ fn erBilde(navn: String) -> Bool {
     return slutt == "png" || slutt == "jpg" || slutt == "jpeg"
 }
 
-/// The first and the one after the last on the page that has number `nå`.
-fn først(nå: Int) -> Int {
-    return nå / SIDE * SIDE
-}
-
-fn sist(nå: Int, antall: Int) -> Int {
-    var til = først(nå) + SIDE
-    if til > antall { til = antall }
-    return til
-}
-
 /// A long name with its middle left out: cameras tell their pictures apart at the end.
 fn kort(navn: String) -> String {
     let antall = navn.antall
@@ -73,12 +63,36 @@ fn merke(funn: Funn) -> String {
     return "\(funn.mappe)/\(funn.navn)"
 }
 
+/// What an album is called: the folders are albums, and so is home itself.
+fn albumnavn(mappe: String) -> String {
+    if mappe.erTom { return "Hjem" }
+    return mappe
+}
+
+/// A small picture of the page: its number in the album and its open file, or what
+/// stands there in its place.
+struct Rute {
+    var nr: Int
+    var navn: String
+    var fil: File?
+}
+
 app Bilder {
     uses hjem: Home
 
+    /// Every picture there is.
+    @tilstand var funnet: [Funn] = []
+    /// The folders that have some, "" being home; and the chosen one, "*" being all.
+    @tilstand var album: [String] = []
+    @tilstand var valgt = "*"
+    /// The pictures of the chosen album.
     @tilstand var alle: [Funn] = []
-    /// The number of the shown picture in `alle`.
+    /// The page of the grid, and the small pictures on it.
+    @tilstand var side = 0
+    @tilstand var ruter: [Rute] = []
+    /// The number of the picture shown large, and whether one is.
     @tilstand var nå = 0
+    @tilstand var stort = false
     @tilstand var fil: File? = nil
     @tilstand var melding = ""
     @tilstand var lest = false
@@ -106,10 +120,15 @@ app Bilder {
         return ut
     }
 
+    fn sider() -> Int {
+        if alle.erTom { return 1 }
+        return (alle.antall + SIDE - 1) / SIDE
+    }
+
     async fn les() {
-        // The same picture is shown again, wherever it now stands in the row.
+        // The same picture stays open, wherever it now stands.
         var vist = ""
-        if nå < alle.antall { vist = merke(alle[nå]) }
+        if stort && nå < alle.antall { vist = merke(alle[nå]) }
         mangler = ""
         var ut: [Funn] = await iMappe("")
         for mappe in mapper() {
@@ -122,119 +141,188 @@ app Bilder {
             sortert = første
             mangler = "Viser de første \(FLEST) bildene"
         }
-        alle = sortert
-        var valgt = nå
-        for i in 0..<alle.antall {
-            if merke(alle[i]) == vist { valgt = i }
+        funnet = sortert
+        var navn: [String] = []
+        for mappe in [""] + mapper() {
+            var har = false
+            for funn in funnet {
+                if funn.mappe == mappe { har = true }
+            }
+            if har { navn.leggTil(mappe) }
         }
+        album = navn
         lest = true
-        await vis(valgt)
+        await velg(valgt)
+        if !vist.erTom {
+            for i in 0..<alle.antall {
+                if merke(alle[i]) == vist { await vis(i) }
+            }
+        }
     }
 
-    /// Shows picture number `n`, counting round from either end.
-    async fn vis(n: Int) {
-        // The picture that is there stays until the next is open, so that nothing jumps.
-        if alle.erTom {
-            fil = nil
-            melding = ""
-            return
+    /// Shows the pictures of one album, or all of them.
+    async fn velg(navn: String) {
+        var fins = navn == "*"
+        for a in album {
+            if a == navn { fins = true }
         }
-        var valgt = n
-        if valgt < 0 { valgt = alle.antall - 1 }
-        if valgt >= alle.antall { valgt = 0 }
-        nå = valgt
-        let funn = alle[valgt]
-        if funn.byte > STØRST {
-            fil = nil
-            melding = "\(funn.navn) er for stor til å vises: høyst 256 kB"
-            return
+        valgt = "*"
+        if fins { valgt = navn }
+        var ut: [Funn] = []
+        for funn in funnet {
+            if valgt == "*" || funn.mappe == valgt { ut.leggTil(funn) }
         }
+        alle = ut
+        stort = false
+        fil = nil
+        await bla(side)
+    }
+
+    async fn åpne(funn: Funn) -> File? {
+        if funn.byte > STØRST { return nil }
+        var svar: File? = nil
         do {
             var dir = hjem.mappe()
             if !funn.mappe.erTom { dir = dir.mappe(funn.mappe) }
             let åpnet = try await dir.åpne(funn.navn)
-            // Another may have been chosen while this one was opened.
-            if nå == valgt {
-                fil = åpnet
-                melding = ""
-            }
+            svar = åpnet
         } catch {
-            // Only of the picture that is still the chosen one.
-            if nå == valgt {
-                fil = nil
-                melding = "Kan ikke åpne \(funn.navn)"
-            }
+            // Shown as a picture that cannot be.
+        }
+        return svar
+    }
+
+    /// Turns to page `n` of the grid, counting round from either end.
+    async fn bla(n: Int) {
+        var til = n
+        if til < 0 { til = sider() - 1 }
+        if til >= sider() { til = 0 }
+        side = til
+        var ut: [Rute] = []
+        var slutt = til * SIDE + SIDE
+        if slutt > alle.antall { slutt = alle.antall }
+        for i in til * SIDE..<slutt {
+            let åpnet = await åpne(alle[i])
+            ut.leggTil(Rute(nr: i, navn: alle[i].navn, fil: åpnet))
+        }
+        ruter = ut
+    }
+
+    /// Shows picture number `n` large, counting round from either end.
+    async fn vis(n: Int) {
+        if alle.erTom { return }
+        var valgtNr = n
+        if valgtNr < 0 { valgtNr = alle.antall - 1 }
+        if valgtNr >= alle.antall { valgtNr = 0 }
+        nå = valgtNr
+        stort = true
+        let funn = alle[valgtNr]
+        // The picture that is there stays until the next is open, so nothing jumps.
+        let åpnet = await åpne(funn)
+        if nå != valgtNr { return }
+        fil = åpnet
+        melding = ""
+        if funn.byte > STØRST {
+            melding = "\(funn.navn) er for stor til å vises: høyst 256 kB"
+        } else if åpnet == nil {
+            melding = "Kan ikke åpne \(funn.navn)"
+        }
+    }
+
+    /// Back to the grid, at the page that has the picture that was looked at.
+    async fn tilbake() {
+        stort = false
+        fil = nil
+        await bla(nå / SIDE)
+    }
+
+    /// Left and right: the next picture when one is shown, else the next page.
+    async fn pil(steg: Int) {
+        if stort {
+            await vis(nå + steg)
+        } else {
+            await bla(side + steg)
         }
     }
 
     vis {
-        Rekke(avstand: .m, justering: .strekk) {
-            if lest && alle.erTom {
-                Kolonne(avstand: .s, justering: .strekk) {
-                    Tekst("Ingen bilder ennå").stil(.uthevet)
-                    Tekst("Legg PNG- eller JPEG-filer i mappa Bilder.").stil(.dempet)
-                    if !mangler.erTom { Tekst(mangler) }
-                    Rekke(avstand: .s) {
-                        Knapp("Les på nytt") { await les() }.stil(.dempet)
-                    }
+        Kolonne(avstand: .s, justering: .strekk) {
+            if stort {
+                Rekke(avstand: .s, fordeling: .mellomrom) {
+                    Knapp("‹ Alle bilder") { await tilbake() }.stil(.dempet)
+                    Tekst("\(nå + 1) av \(alle.antall)").stil(.dempet)
                 }
-                .utfylling(.l)
-            } else {
-                Kolonne(avstand: .s, justering: .strekk) {
-                    Tekst(hvorMange(alle.antall)).stil(.dempet)
+                if nå < alle.antall { Tekst(merke(alle[nå])) }
+                if let f = fil {
+                    Bilde(f)
+                } else {
+                    // The same place as a picture, so that the buttons under it
+                    // stay where they are.
                     Rull {
                         Kolonne(avstand: .s, justering: .strekk) {
-                            for i in først(nå)..<sist(nå, alle.antall) {
-                                if i == nå {
-                                    Knapp(kort(alle[i].navn)) { await vis(i) }.stil(.uthevet)
+                            Tekst(melding).stil(.dempet)
+                        }
+                        .utfylling(.m)
+                    }
+                }
+                Rekke(avstand: .s, fordeling: .midt) {
+                    Knapp("Forrige") { await pil(0 - 1) }.snarvei("\u{2190}")
+                    Knapp("Neste") { await pil(1) }.snarvei("\u{2192}")
+                }
+                Rekke(avstand: .ingen) {
+                    Knapp("") { await tilbake() }.snarvei("\u{1b}")
+                }
+            } else {
+                Rekke(avstand: .s, fordeling: .mellomrom) {
+                    Tekst("Bilder").stil(.uthevet)
+                    Tekst(hvorMange(alle.antall)).stil(.dempet)
+                }
+                if lest && funnet.erTom {
+                    Tekst("Ingen bilder ennå").stil(.uthevet)
+                    Tekst("Legg PNG- eller JPEG-filer i mappa Bilder.").stil(.dempet)
+                } else {
+                    Rekke(avstand: .s) {
+                        if valgt == "*" {
+                            Knapp("Alle") { await velg("*") }.stil(.uthevet)
+                        } else {
+                            Knapp("Alle") { await velg("*") }
+                        }
+                        for a in album {
+                            if a == valgt {
+                                Knapp(albumnavn(a)) { await velg(a) }.stil(.uthevet)
+                            } else {
+                                Knapp(albumnavn(a)) { await velg(a) }
+                            }
+                        }
+                    }
+                    Rull {
+                        Rutenett(kolonner: KOLONNER, avstand: .s) {
+                            for r in ruter {
+                                if let f = r.fil {
+                                    Bilde(f, fyll: true)
+                                        .maksBredde(140)
+                                        .vedPekerNed { _, _, _ in await vis(r.nr) }
+                                        .etikett(r.navn)
                                 } else {
-                                    Knapp(kort(alle[i].navn)) { await vis(i) }.stil(.dempet)
+                                    Knapp(kort(r.navn)) { await vis(r.nr) }.stil(.dempet)
                                 }
                             }
                         }
                         .utfylling(.s)
                     }
-                    if alle.antall > SIDE {
-                        // Spread apart, the first of the two would be drawn as a
-                        // line of a list and not as a button.
-                        Rekke(avstand: .s, fordeling: .midt) {
-                            Knapp("Tidligere") { await vis(først(nå) - SIDE) }.stil(.dempet)
-                            Knapp("Flere") { await vis(først(nå) + SIDE) }.stil(.dempet)
-                        }
+                }
+                if !mangler.erTom { Tekst(mangler).stil(.dempet) }
+                Rekke(avstand: .s, fordeling: .midt) {
+                    if sider() > 1 {
+                        Knapp("Forrige side") { await pil(0 - 1) }.snarvei("\u{2190}")
+                        Tekst("\(side + 1) av \(sider())").stil(.dempet)
+                        Knapp("Neste side") { await pil(1) }.snarvei("\u{2192}")
                     }
                     Knapp("Les på nytt") { await les() }.stil(.dempet)
-                    if !mangler.erTom { Tekst(mangler).stil(.dempet) }
                 }
-                .utfylling(.s)
-                .maksBredde(220)
-                Kolonne(avstand: .s, justering: .strekk) {
-                    if nå < alle.antall {
-                        Tekst(merke(alle[nå]))
-                        Tekst("\(nå + 1) av \(alle.antall)").stil(.dempet)
-                    }
-                    if let f = fil {
-                        Bilde(f)
-                    } else {
-                        // The same place as a picture, so that the buttons under it
-                        // stay where they are.
-                        Rull {
-                            Kolonne(avstand: .s, justering: .strekk) {
-                                Tekst(melding).stil(.dempet)
-                            }
-                            .utfylling(.m)
-                        }
-                    }
-                    // Also under a picture that cannot be shown: one goes on from it.
-                    if !alle.erTom {
-                        Rekke(avstand: .s, fordeling: .midt) {
-                            Knapp("Forrige") { await vis(nå - 1) }.snarvei("\u{2190}")
-                            Knapp("Neste") { await vis(nå + 1) }.snarvei("\u{2192}")
-                        }
-                    }
-                }
-                .utfylling(.s)
             }
         }
+        .utfylling(.s)
         .vedStart {
             await les()
         }

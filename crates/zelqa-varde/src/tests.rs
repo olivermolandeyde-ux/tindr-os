@@ -3772,40 +3772,106 @@ fn coloured(b: &mut Bench, r: u8, g: u8, bl: u8) -> usize {
         .count()
 }
 
+/// The names of the small pictures on the page, as a screen reader hears them.
+fn thumbs(b: &Bench) -> Vec<String> {
+    let all = b.nodes().iter().filter(|n| n.kind == Kind::Image);
+    all.map(|n| n.hint.clone())
+        .filter(|h| !h.is_empty())
+        .collect()
+}
+
+/// Clicks the small picture of `name`.
+fn open(b: &mut Bench, name: &str) {
+    let at = b
+        .nodes()
+        .iter()
+        .position(|n| n.kind == Kind::Image && n.hint == name)
+        .unwrap_or_else(|| panic!("no {name:?} among {:?}", thumbs(b)));
+    let at = b.centre(at);
+    b.click_at(at);
+    settle(b);
+}
+
 #[test]
-fn pictures_are_listed_shown_in_their_colours_and_leafed_through() {
+fn pictures_are_a_grid_and_one_opens_large_and_is_leafed_from() {
     let mut b = viewer(&[
         ("/home/Bilder/b.jpg", GREEN),
         ("/home/a.png", RED_BLUE),
         ("/home/notat.txt", b"ikke et bilde"),
     ]);
-    assert_eq!(
-        buttons(&b),
-        ["a.png", "b.jpg", "Les på nytt", "Forrige", "Neste"]
-    );
-    // The folder and the place in the row stand by the picture.
+    assert_eq!(thumbs(&b), ["a.png", "b.jpg"]);
+    assert!(said_so(&b, "2 bilder"), "{:?}", b.texts());
+    // Both in their colours, at once.
+    assert!(coloured(&mut b, 255, 0, 0) > 2000);
+    assert!(coloured(&mut b, 0, 0, 255) > 2000);
+    assert!(coloured(&mut b, 0, 200, 0) > 4000);
+    open(&mut b, "a.png");
+    // Large: at its own size, 40 by 20, and nothing of the other.
     assert!(said_so(&b, "1 av 2"), "{:?}", b.texts());
-    // Both halves, at the same size: the whole picture at its own size, 40 by 20.
     let red = coloured(&mut b, 255, 0, 0);
-    let blue = coloured(&mut b, 0, 0, 255);
     assert!((380..=420).contains(&red), "{red}");
-    assert!(red.abs_diff(blue) < red / 20, "{red} {blue}");
     assert_eq!(coloured(&mut b, 0, 200, 0), 0);
     b.key(Key::Right);
     settle(&mut b);
+    assert!(said_so(&b, "Bilder/b.jpg"), "{:?}", b.texts());
     assert!(coloured(&mut b, 0, 200, 0) > 200);
-    assert_eq!(coloured(&mut b, 255, 0, 0), 0);
-    // Round from the last to the first, and back.
     b.key(Key::Right);
     settle(&mut b);
-    assert!(coloured(&mut b, 255, 0, 0) > 300);
-    b.key(Key::Left);
+    assert!(said_so(&b, "1 av 2"), "round to the first: {:?}", b.texts());
+    b.key(Key::Escape);
     settle(&mut b);
-    assert!(coloured(&mut b, 0, 200, 0) > 200);
+    assert_eq!(thumbs(&b), ["a.png", "b.jpg"]);
 }
 
 #[test]
-fn what_is_no_picture_or_too_large_shows_nothing_and_stops_nothing() {
+fn each_folder_is_an_album() {
+    let mut b = viewer(&[("/home/a.png", RED_BLUE), ("/home/Bilder/b.jpg", GREEN)]);
+    b.click("Bilder");
+    settle(&mut b);
+    assert_eq!(thumbs(&b), ["b.jpg"]);
+    assert!(said_so(&b, "1 bilde"), "{:?}", b.texts());
+    b.click("Hjem");
+    settle(&mut b);
+    assert_eq!(thumbs(&b), ["a.png"]);
+    b.click("Alle");
+    settle(&mut b);
+    assert_eq!(thumbs(&b), ["a.png", "b.jpg"]);
+    // A folder without pictures has no button.
+    assert!(
+        !buttons(&b).iter().any(|n| n == "Foto"),
+        "{:?}",
+        buttons(&b)
+    );
+}
+
+#[test]
+fn many_pictures_are_in_pages_and_back_leads_to_the_one_looked_at() {
+    let names: Vec<String> = (10..50).map(|n| format!("/home/{n}.png")).collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), RED_BLUE)).collect();
+    let mut b = viewer(&files);
+    let page =
+        |from: u32, to: u32| -> Vec<String> { (from..to).map(|n| format!("{n}.png")).collect() };
+    assert_eq!(thumbs(&b), page(10, 25));
+    assert!(said_so(&b, "1 av 3"), "{:?}", b.texts());
+    b.key(Key::Right);
+    settle(&mut b);
+    assert_eq!(thumbs(&b), page(25, 40));
+    b.key(Key::Left);
+    settle(&mut b);
+    b.key(Key::Left);
+    settle(&mut b);
+    assert_eq!(thumbs(&b), page(40, 50));
+    open(&mut b, "40.png");
+    b.key(Key::Left);
+    settle(&mut b);
+    assert!(said_so(&b, "30 av 40"), "{:?}", b.texts());
+    b.click("‹ Alle bilder");
+    settle(&mut b);
+    assert_eq!(thumbs(&b), page(25, 40));
+}
+
+#[test]
+fn what_is_no_picture_or_too_large_stops_nothing() {
     // A PNG whose head says it is far larger than memory.
     let mut huge = RED_BLUE.to_vec();
     huge[16..24].copy_from_slice(&[0, 0, 0x75, 0x30, 0, 0, 0x75, 0x30]);
@@ -3815,7 +3881,15 @@ fn what_is_no_picture_or_too_large_shows_nothing_and_stops_nothing() {
         ("/home/b.png", b"bare tekst"),
         ("/home/c.jpg", &GREEN[..40]),
         ("/home/d.jpg", &big),
+        ("/home/e.png", RED_BLUE),
     ]);
+    // Too large a file is named where its small picture would be.
+    assert!(
+        buttons(&b).iter().any(|n| n == "d.jpg"),
+        "{:?}",
+        buttons(&b)
+    );
+    open(&mut b, "a.png");
     for _ in 0..3 {
         assert_eq!(b.app.stopped(), None);
         assert_eq!(coloured(&mut b, 255, 0, 0), 0);
@@ -3823,6 +3897,12 @@ fn what_is_no_picture_or_too_large_shows_nothing_and_stops_nothing() {
         settle(&mut b);
     }
     assert!(said_so(&b, "for stor"), "{:?}", b.texts());
+    let next = b.centre(b.find(Kind::Button, "Neste"));
+    b.key(Key::Right);
+    settle(&mut b);
+    assert!(coloured(&mut b, 255, 0, 0) > 300);
+    // The buttons stand where they stood.
+    assert_eq!(b.centre(b.find(Kind::Button, "Neste")), next);
 }
 
 #[test]
@@ -3830,6 +3910,58 @@ fn with_no_pictures_the_viewer_says_where_to_put_them() {
     let b = viewer(&[]);
     assert!(said_so(&b, "Ingen bilder ennå"), "{:?}", b.texts());
     assert_eq!(buttons(&b), ["Les på nytt"]);
+}
+
+#[test]
+fn what_is_transparent_shows_what_is_behind_it_in_squares() {
+    let clear = include_bytes!("../testdata/gjennomsiktig.png");
+    let mut b = viewer(&[("/home/a.png", clear)]);
+    open(&mut b, "a.png");
+    assert!(coloured(&mut b, 150, 150, 150) > 500);
+    assert!(coloured(&mut b, 190, 190, 190) > 500);
+    // Pure red, half opaque, over the squares.
+    let half = include_bytes!("../testdata/halvgjennomsiktig.png");
+    let mut b = viewer(&[("/home/a.png", half)]);
+    open(&mut b, "a.png");
+    assert_eq!(coloured(&mut b, 255, 0, 0), 0);
+    let dark = coloured(&mut b, 203, 75, 75);
+    let light = coloured(&mut b, 223, 95, 95);
+    assert!(dark > 200 && light > 200, "{dark} {light}");
+}
+
+#[test]
+fn a_thousand_pictures_are_listed_up_to_the_limit_and_nothing_stops() {
+    let names: Vec<String> = (1000..2000)
+        .map(|n| format!("/home/bilde-{n}.png"))
+        .collect();
+    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), RED_BLUE)).collect();
+    let b = viewer(&files);
+    assert!(said_so(&b, "500 bilder"), "{:?}", b.texts());
+    assert!(said_so(&b, "de første 500"), "{:?}", b.texts());
+}
+
+#[test]
+fn reading_again_keeps_the_open_picture_and_sees_what_has_changed() {
+    let mut b = viewer(&[("/home/c.png", RED_BLUE)]);
+    assert_eq!(thumbs(&b), ["c.png"]);
+    b.machine.clone().write("/home/a.png", RED_BLUE).unwrap();
+    b.machine.clone().write("/home/c.png", GREEN).unwrap();
+    b.click("Les på nytt");
+    settle(&mut b);
+    assert_eq!(thumbs(&b), ["a.png", "c.png"]);
+    // The file that changed under its name is shown anew.
+    assert!(coloured(&mut b, 0, 200, 0) > 4000);
+}
+
+#[test]
+fn pictures_are_in_norwegian_order() {
+    let b = viewer(&[
+        ("/home/Ål.png", RED_BLUE),
+        ("/home/Ørn.png", RED_BLUE),
+        ("/home/zebra.png", RED_BLUE),
+        ("/home/Ære.png", RED_BLUE),
+    ]);
+    assert_eq!(thumbs(&b), ["zebra.png", "Ære.png", "Ørn.png", "Ål.png"]);
 }
 
 #[test]
@@ -3841,151 +3973,6 @@ fn the_shipped_viewer_is_built_from_its_source() {
     });
     let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
     assert!(lock.contains(&line), "build the app again: {line}");
-}
-
-#[test]
-fn a_small_picture_stays_small_and_shows_what_is_behind_it_in_squares() {
-    // 40 by 20 in a window of 640 by 420.
-    let mut b = viewer(&[("/home/a.png", RED_BLUE)]);
-    let red = coloured(&mut b, 255, 0, 0);
-    assert!((380..=420).contains(&red), "{red}");
-    assert!(said_so(&b, "1 bilde"), "{:?}", b.texts());
-    assert!(!said_so(&b, "1 bilder"), "{:?}", b.texts());
-    // Nothing is opaque in this one.
-    let clear = include_bytes!("../testdata/gjennomsiktig.png");
-    let mut b = viewer(&[("/home/a.png", clear)]);
-    assert!(coloured(&mut b, 150, 150, 150) > 500);
-    assert!(coloured(&mut b, 190, 190, 190) > 500);
-}
-
-#[test]
-fn the_list_follows_the_chosen_picture_among_many() {
-    let names: Vec<String> = (10..40).map(|n| format!("/home/{n}.png")).collect();
-    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), RED_BLUE)).collect();
-    let mut b = viewer(&files);
-    for _ in 0..20 {
-        b.key(Key::Right);
-        settle(&mut b);
-    }
-    assert!(said_so(&b, "21 av 30"), "{:?}", b.texts());
-    // The page with the chosen one, whole.
-    let listed = |b: &Bench| -> Vec<String> {
-        let all = buttons(b).into_iter();
-        all.filter(|n| n.ends_with(".png")).collect()
-    };
-    let page: Vec<String> = (24..31).map(|n| format!("{n}.png")).collect();
-    assert_eq!(listed(&b), page);
-    // Choosing another on the page leaves the page as it is.
-    b.click("24.png");
-    settle(&mut b);
-    assert_eq!(listed(&b), page);
-    b.click("Flere");
-    settle(&mut b);
-    assert_eq!(listed(&b)[0], "31.png");
-    b.click("Tidligere");
-    settle(&mut b);
-    assert_eq!(listed(&b), page);
-}
-
-#[test]
-fn one_goes_on_from_a_picture_that_is_too_large() {
-    let big = vec![0u8; 300_000];
-    let mut b = viewer(&[
-        ("/home/a.png", RED_BLUE),
-        ("/home/b.png", &big),
-        ("/home/c.jpg", GREEN),
-    ]);
-    b.key(Key::Right);
-    settle(&mut b);
-    assert!(said_so(&b, "for stor"), "{:?}", b.texts());
-    b.key(Key::Right);
-    settle(&mut b);
-    assert!(coloured(&mut b, 0, 200, 0) > 200);
-    b.click("a.png");
-    settle(&mut b);
-    assert!(coloured(&mut b, 255, 0, 0) > 300);
-}
-
-#[test]
-fn a_thousand_pictures_are_listed_up_to_the_limit_and_nothing_stops() {
-    let names: Vec<String> = (1000..2000)
-        .map(|n| format!("/home/bilde-{n}.png"))
-        .collect();
-    let files: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), RED_BLUE)).collect();
-    let b = viewer(&files);
-    assert!(said_so(&b, "1 av 500"), "{:?}", b.texts());
-    assert!(said_so(&b, "de første 500"), "{:?}", b.texts());
-}
-
-#[test]
-fn reading_again_keeps_the_same_picture_and_the_names_are_in_order() {
-    let mut b = viewer(&[("/home/c.png", RED_BLUE), ("/home/Bilder/z.jpg", GREEN)]);
-    let names = |b: &Bench| -> Vec<String> {
-        let all = buttons(b).into_iter();
-        all.filter(|n| n.ends_with(".png") || n.ends_with(".jpg"))
-            .collect()
-    };
-    assert_eq!(names(&b), ["c.png", "z.jpg"]);
-    b.machine.clone().write("/home/a.png", RED_BLUE).unwrap();
-    b.click("Les på nytt");
-    settle(&mut b);
-    assert_eq!(names(&b), ["a.png", "c.png", "z.jpg"]);
-    assert!(said_so(&b, "2 av 3"), "{:?}", b.texts());
-}
-
-#[test]
-fn the_buttons_stay_put_under_a_picture_that_cannot_be_shown() {
-    let big = vec![0u8; 300_000];
-    let mut b = viewer(&[("/home/a.png", RED_BLUE), ("/home/b.png", &big)]);
-    let next = b.centre(b.find(Kind::Button, "Neste"));
-    b.key(Key::Right);
-    settle(&mut b);
-    assert!(said_so(&b, "for stor"), "{:?}", b.texts());
-    assert_eq!(b.centre(b.find(Kind::Button, "Neste")), next);
-}
-
-#[test]
-fn a_long_name_keeps_its_end() {
-    let b = viewer(&[("/home/feriebilde-fra-nordnorge-0042.png", RED_BLUE)]);
-    let shown = buttons(&b);
-    assert!(shown.iter().any(|n| n == "ferieb…0042.png"), "{shown:?}");
-}
-
-#[test]
-fn a_file_that_changes_under_its_name_is_shown_anew() {
-    let mut b = viewer(&[("/home/a.png", RED_BLUE)]);
-    assert!(coloured(&mut b, 255, 0, 0) > 300);
-    b.machine.clone().write("/home/a.png", GREEN).unwrap();
-    b.click("Les på nytt");
-    settle(&mut b);
-    assert!(coloured(&mut b, 0, 200, 0) > 200);
-    assert_eq!(coloured(&mut b, 255, 0, 0), 0);
-}
-
-#[test]
-fn what_is_half_transparent_is_mixed_with_what_is_behind() {
-    // Pure red, half opaque, over squares of grey 150 and 190.
-    let half = include_bytes!("../testdata/halvgjennomsiktig.png");
-    let mut b = viewer(&[("/home/a.png", half)]);
-    assert_eq!(coloured(&mut b, 255, 0, 0), 0);
-    let dark = coloured(&mut b, 203, 75, 75);
-    let light = coloured(&mut b, 223, 95, 95);
-    assert!(dark > 200 && light > 200, "{dark} {light}");
-}
-
-#[test]
-fn pictures_are_in_norwegian_order() {
-    let b = viewer(&[
-        ("/home/Ål.png", RED_BLUE),
-        ("/home/Ørn.png", RED_BLUE),
-        ("/home/zebra.png", RED_BLUE),
-        ("/home/Ære.png", RED_BLUE),
-    ]);
-    let listed: Vec<String> = buttons(&b)
-        .into_iter()
-        .filter(|n| n.ends_with(".png"))
-        .collect();
-    assert_eq!(listed, ["zebra.png", "Ære.png", "Ørn.png", "Ål.png"]);
 }
 
 const TERMINAL: &[u8] = include_bytes!("../../../apps/terminal/terminal.zel");

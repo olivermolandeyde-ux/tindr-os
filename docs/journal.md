@@ -2458,3 +2458,15 @@ Bilder etter fem ferske vurderinger (8b09e46): utseende 5, oppførsel 5, tester 
 Gjenstår (ikke feil som stopper): smalt vindu gjør navnene like, «Tidligere»/«Flere» viser ikke
 hvilken side man er på, et stort bilde tegnes på nytt hver gang (14,7 ms for 2560x1440 på
 verten, nær grensen i løfte 4), og det finnes ingen QEMU-prøve med et bilde på skjermen.
+
+## 2026-12-24 – Bilder som galleri, og karakter for terminalen
+
+Olivers ønske: «litt Android-look bare for PC, ikke kopier». Bilder viser nå et mørkt
+rutenett med småbilder, album (Alle, Hjem, Bilder, Foto, Nedlastinger), sider på 15 og
+stort bilde med Forrige/Neste og Esc tilbake. Vertsprøver: 169 grønne. QEMU app-images
+grønn på x86-64 og ARM64. Karakter fra fersk underagent gjenstår.
+
+Terminalen (f354d28) fikk utseende 3, oppførsel 3, tester 4 – ikke godkjent. Funn: uleselig
+i lys modus, Page Up/Down når ikke appen i systemet, rulling regnes i linjer i stedet for
+skjermrader, treg etter svært lange linjer, linjen kan ikke redigeres, `;` og `&&` gjør feil
+ting, `printf`/`rev`/`tr`/`cut` ødelegger æøå. Rettes nå.

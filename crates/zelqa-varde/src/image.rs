@@ -10,6 +10,8 @@ use crate::canvas::Picture;
 /// The most pixels of one picture. Unpacking takes many times the four bytes each ends
 /// up as, and an app's memory is 128 MiB. A PNG of 16 bits a colour may have half.
 pub const MAX_PIXELS: u64 = 2560 * 1440;
+/// The side of a small picture.
+pub const THUMB: i32 = 180;
 /// The longest side taken.
 const MAX_SIDE: u32 = 8192;
 

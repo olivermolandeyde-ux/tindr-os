@@ -6,6 +6,7 @@ use crate::canvas::Picture;
 use crate::image;
 use crate::shell::Shell;
 use crate::tree::Tree;
+use crate::tree::prop;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::rc::Rc;
@@ -112,6 +113,8 @@ struct Pending {
 }
 
 /// The largest file an app can read or write here.
+/// The small pictures kept: more than a page of a grid.
+const MAX_THUMBS: usize = 48;
 const MAX_FILE: usize = 16 << 20;
 /// Handles one app can have at a time.
 const MAX_HANDLES: usize = 1024;
@@ -131,8 +134,12 @@ pub(crate) struct HostState {
     emptied: Vec<i32>,
     /// The picture being described.
     drawing: Option<Tree>,
+    /// The pictures of the screen being drawn: node, what is in the file, its bytes.
+    pictures: Vec<(i32, u64, Vec<u8>)>,
     /// Pictures unpacked lately, by what was in the file, the oldest first.
     unpacked: Vec<(u64, Option<Rc<Picture>>)>,
+    /// The small pictures, likewise.
+    thumbs: Vec<(u64, Option<Rc<Picture>>)>,
     /// What the app was told is in a folder, by handle, while it reads on in it.
     listings: Vec<(i32, Vec<Entry>)>,
     pub tree: Tree,
@@ -198,7 +205,9 @@ impl HostState {
             shell: None,
             reading: None,
             drawing: None,
+            pictures: Vec::new(),
             unpacked: Vec::new(),
+            thumbs: Vec::new(),
             listings: Vec::new(),
             emptied: Vec::new(),
             tree: Tree::default(),
@@ -315,6 +324,7 @@ impl HostState {
         };
         if name == "ui_commit" {
             self.tree = self.drawing.take().unwrap_or_default();
+            self.unpack();
             self.changed = true;
             return Ok(Vec::new());
         }
@@ -350,26 +360,72 @@ impl HostState {
         let print = data.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
             (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
         });
-        let known = self.unpacked.iter().find(|u| u.0 == print);
-        let picture = match known {
-            Some((_, picture)) => picture.clone(),
-            None => {
-                // The pictures on the screen are let go before the next is unpacked:
-                // there is not room for both.
-                self.unpacked.clear();
-                for node in &mut self.tree.nodes {
-                    node.image = None;
-                }
-                let picture = image::decode(&data).map(Rc::new);
-                self.unpacked.push((print, picture.clone()));
-                picture
-            }
-        };
-        let tree = self.drawing.as_mut();
-        let node = tree.and_then(|t| t.find(id).map(|at| &mut t.nodes[at]));
-        let node = node.ok_or_else(|| wrong("ui_image for a node that is not there"))?;
-        node.image = picture;
+        // How wide the node may be is said after its picture, so what is unpacked is
+        // chosen when the whole screen has been drawn.
+        let tree = self.drawing.as_ref();
+        if tree.and_then(|t| t.find(id)).is_none() {
+            return Err(wrong("ui_image for a node that is not there"));
+        }
+        self.pictures.push((id, print, data));
         Ok(Vec::new())
+    }
+
+    /// Unpacks the pictures of the screen that has been drawn: a node with a width of
+    /// its own is a small picture in a row or a grid.
+    fn unpack(&mut self) {
+        for (id, print, data) in core::mem::take(&mut self.pictures) {
+            let found = self.tree.find(id);
+            let Some(at) = found else { continue };
+            let picture = if self.tree.nodes[at].number(prop::MAX_WIDTH, 0) > 0 {
+                self.thumbnail(print, &data)
+            } else {
+                self.whole(print, &data)
+            };
+            self.tree.nodes[at].image = picture;
+        }
+    }
+
+    /// The whole picture of a file, one at a time.
+    fn whole(&mut self, print: u64, data: &[u8]) -> Option<Rc<Picture>> {
+        if let Some((_, picture)) = self.unpacked.iter().find(|u| u.0 == print) {
+            return picture.clone();
+        }
+        // The large pictures on the screen are let go before the next is unpacked:
+        // there is not room for both.
+        self.unpacked.clear();
+        for node in &mut self.tree.nodes {
+            if node.number(prop::MAX_WIDTH, 0) == 0 {
+                node.image = None;
+            }
+        }
+        let picture = image::decode(data).map(Rc::new);
+        self.unpacked.push((print, picture.clone()));
+        picture
+    }
+
+    /// The middle of the picture of a file as a small square, kept for the next time.
+    fn thumbnail(&mut self, print: u64, data: &[u8]) -> Option<Rc<Picture>> {
+        if let Some((_, picture)) = self.thumbs.iter().find(|u| u.0 == print) {
+            return picture.clone();
+        }
+        let picture = image::decode(data).map(|whole| {
+            let side = image::THUMB;
+            let mut px = alloc::vec![0u32; (side * side) as usize];
+            // A small file is made larger too, so that every place is filled.
+            image::scaled(&whole, (side, side), true, side, |x, y, p| {
+                px[(y * side + x) as usize] = p;
+            });
+            Rc::new(Picture {
+                w: side,
+                h: side,
+                px,
+            })
+        });
+        if self.thumbs.len() >= MAX_THUMBS {
+            self.thumbs.remove(0);
+        }
+        self.thumbs.push((print, picture.clone()));
+        picture
     }
 
     pub(crate) fn has_shell(&self) -> bool {

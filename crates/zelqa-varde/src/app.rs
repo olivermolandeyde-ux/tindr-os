@@ -653,7 +653,9 @@ impl App {
         self.at(x, y, |i| {
             let n = &self.host.tree.nodes[i];
             let events = event::POINTER_DOWN..=event::SCROLL;
-            n.kind == Kind::Canvas && events.into_iter().any(|e| n.callback(e).is_some())
+            // A picture hears the pointer as a canvas does: it is how one is chosen.
+            matches!(n.kind, Kind::Canvas | Kind::Image)
+                && events.into_iter().any(|e| n.callback(e).is_some())
         })
     }
 
