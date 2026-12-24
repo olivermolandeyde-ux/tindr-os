@@ -135,7 +135,7 @@ fn what_cannot_be_done_is_said() {
         run(&mut s, &mut disk, "echo $(pwd)"),
         "$( støttes ikke ennå\n"
     );
-    assert_eq!(run(&mut s, &mut disk, "ls 2>&1"), "& støttes ikke ennå\n");
+    assert_eq!(run(&mut s, &mut disk, "ls 2>&1"), "2> støttes ikke ennå\n");
     assert_eq!(
         run(&mut s, &mut disk, "ls -x"),
         "ls: valget -x støttes ikke\n"
@@ -209,7 +209,7 @@ fn norwegian_letters_are_letters() {
         ("printf 'blåbær\\n'", "blåbær\n"),
         ("echo blåbær | rev", "ræbålb\n"),
         ("echo blåbær | tr åæ ae", "blaber\n"),
-        ("echo blåbær | cut -c 3", "blå\n"),
+        ("echo blåbær | cut -c 3", "å\n"),
         ("echo b > f; echo a >> f; sort -r f", "b\na\n"),
         ("head -n1 f; tail -1 f", "b\na\n"),
     ] {
@@ -344,4 +344,98 @@ fn every_file_named_is_used() {
     assert!(run(&mut s, &mut disk, "echo 'uferdig").contains("lukkes"));
     let _ = run(&mut s, &mut disk, "cd k; rm -r ../k");
     assert_eq!(s.prompt(), "bruker@zelqa:~$ ");
+}
+
+/// Every file on the disk, to see that nothing has changed.
+fn all(disk: &Disk) -> Vec<(String, Vec<u8>)> {
+    disk.files
+        .iter()
+        .map(|(a, b)| (a.clone(), b.clone()))
+        .collect()
+}
+
+#[test]
+fn nothing_is_lost_that_was_not_asked_to_go() {
+    let (mut disk, mut s) = home();
+    let _ = run(
+        &mut s,
+        &mut disk,
+        "mkdir m; echo a > a; echo v > v; echo r > m/r; cd m; echo b > a",
+    );
+    let before = all(&disk);
+    for line in [
+        "rm -r $TOMT",
+        "rm -r \"$TOMT\"",
+        "rm \"\"",
+        "cp -r \"\" x",
+        "echo '>' v",
+        "cat '>' ../v",
+        "sort \">\" ../v",
+        "tail \\> ../v",
+        "rm -rf .",
+        "rm -r ..",
+        "rm -r ../m/.",
+        "mv a a",
+        "mv a ./a",
+        "cp a a",
+        "mv a nymappe/",
+        "mv ../v/ r",
+        "echo ny > ?",
+        "echo hei 2> r",
+        "tee -x r",
+        "mv a r x",
+        "cp -r ../m ../m/inn",
+        "echo x > r && echo 'uferdig",
+        "echo x > r; &",
+    ] {
+        let _ = run(&mut s, &mut disk, line);
+        assert_eq!(all(&disk), before, "{line}");
+    }
+    assert!(disk.folders.contains("/home/m"));
+}
+
+#[test]
+fn what_is_quoted_is_only_letters() {
+    let (mut disk, mut s) = home();
+    for (line, said) in [
+        ("echo '>' f", "> f\n"),
+        ("echo \"a;b\" '|' \\&\\& '*'", "a;b | && *\n"),
+        ("x='* >'; echo $x \"$x\"", "* > * >\n"),
+        ("echo $TOMT slutt", "slutt\n"),
+        ("echo a'b c'd", "ab cd\n"),
+        ("y=$x; echo \"$y\"", "* >\n"),
+        ("false; echo $?", "1\n"),
+    ] {
+        assert_eq!(run(&mut s, &mut disk, line), said, "{line}");
+    }
+    assert!(!disk.files.contains_key("/home/f"));
+}
+
+#[test]
+fn the_text_commands_do_what_their_names_say() {
+    let (mut disk, mut s) = home();
+    let _ = run(&mut s, &mut disk, "printf 'abc\\nbab\\n' > f");
+    for (line, said) in [
+        ("tr a-z A-Z < f", "ABC\nBAB\n"),
+        ("tr -d b < f", "ac\na\n"),
+        ("cut -c 3 f", "c\nb\n"),
+        ("cut -c 2- f", "bc\nab\n"),
+        ("printf '%s=%d\\n' a 1 b 2", "a=1\nb=2\n"),
+        ("seq 1 2 7", "1\n3\n5\n7\n"),
+        ("grep '^a' f", "abc\n"),
+        ("grep 'b$' f", "bab\n"),
+        ("echo x | tee -a f > /dev; cat f", "abc\nbab\nx\n"),
+        ("touch p q; mkdir d; cp p q d; ls d", "p\nq\n"),
+    ] {
+        assert_eq!(run(&mut s, &mut disk, line), said, "{line}");
+    }
+    for (line, said) in [
+        ("grep 'a*' f", "kunne ikke"),
+        ("mkdir {a,b}", "støttes ikke"),
+        ("ed f", "Editor"),
+        ("cat -n f", "valget -n støttes ikke"),
+    ] {
+        let got = run(&mut s, &mut disk, line);
+        assert!(got.contains(said), "{line}: {got}");
+    }
 }

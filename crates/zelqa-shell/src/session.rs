@@ -6,7 +6,10 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use crate::{Files, assignment_line, run_command, set_var, tokenize};
+use crate::{Files, run_command, set_var};
+
+mod lex;
+use lex::{Op, Token, Word, lex};
 
 /// The most a command may write before the rest is left out.
 const MOST: usize = 64 * 1024;
@@ -85,34 +88,38 @@ struct Rooted<'a> {
 }
 
 impl Rooted<'_> {
-    fn path(&self, path: &str) -> String {
-        resolve(self.root, self.at, path)
+    /// The full path; no name at all is never the folder one stands in.
+    fn path(&self, path: &str) -> Result<String, ()> {
+        match path.is_empty() {
+            true => Err(()),
+            false => Ok(resolve(self.root, self.at, path)),
+        }
     }
 }
 
 impl Files for Rooted<'_> {
     fn read(&mut self, path: &str) -> Result<Vec<u8>, ()> {
-        let path = self.path(path);
+        let path = self.path(path)?;
         self.files.read(&path)
     }
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), ()> {
-        let path = self.path(path);
+        let path = self.path(path)?;
         self.files.write(&path, data)
     }
     fn touch(&mut self, path: &str) -> Result<(), ()> {
-        let path = self.path(path);
+        let path = self.path(path)?;
         self.files.touch(&path)
     }
     fn list(&mut self, path: &str) -> Result<Vec<u8>, ()> {
-        let path = self.path(path);
+        let path = self.path(path)?;
         self.files.list(&path)
     }
     fn make_folder(&mut self, path: &str) -> Result<(), ()> {
-        let path = self.path(path);
+        let path = self.path(path)?;
         self.files.make_folder(&path)
     }
     fn remove(&mut self, path: &str) -> Result<(), ()> {
-        let path = self.path(path);
+        let path = self.path(path)?;
         // The root itself is not the user's to take away.
         if path == self.root {
             return Err(());
@@ -120,9 +127,13 @@ impl Files for Rooted<'_> {
         self.files.remove(&path)
     }
     fn rename(&mut self, from: &str, to: &str) -> Result<(), ()> {
-        let (from, to) = (self.path(from), self.path(to));
+        let (from, to) = (self.path(from)?, self.path(to)?);
         if from == self.root {
             return Err(());
+        }
+        // A file moved onto itself stays; moved as a copy it would be lost.
+        if from == to {
+            return self.files.read(&from).map(drop);
         }
         self.files.rename(&from, &to)
     }
@@ -131,70 +142,6 @@ impl Files for Rooted<'_> {
 /// The commands there are, for `help`.
 const HELP: &str = "navn whoami history cd pwd ls cat echo printf cp mv rm mkdir touch head tail wc grep \
 sort uniq rev tr cut seq tee ed true false klar clear\n";
-
-/// What must have happened for the next command of a line to be run.
-#[derive(Clone, Copy)]
-enum After {
-    Anything,
-    Success,
-    Failure,
-}
-
-/// The commands of a line, parted by `;`, `&&` and `||` outside quotes. `Err` says
-/// what stands in the line that this shell does not know.
-fn commands(line: &str) -> Result<Vec<(After, &str)>, &'static str> {
-    let mut out = Vec::new();
-    let mut quote = None;
-    let mut start = 0;
-    let mut after = After::Anything;
-    let mut chars = line.char_indices().peekable();
-    let mut before = ' ';
-    let mut end = line.len();
-    while let Some((at, c)) = chars.next() {
-        let next = chars.peek().map(|n| n.1);
-        let previous = core::mem::replace(&mut before, c);
-        if quote != Some('\'') && c == '\\' {
-            chars.next();
-            before = 'a';
-            continue;
-        }
-        if quote != Some('\'') && c == '$' && next == Some('(') {
-            return Err("$(");
-        }
-        if let Some(q) = quote {
-            if c == q {
-                quote = None;
-            }
-            continue;
-        }
-        if c == '#' && (previous == ' ' || previous == '\t' || previous == ';') {
-            end = at;
-            break;
-        }
-        let (then, long) = match c {
-            '\'' | '"' => {
-                quote = Some(c);
-                continue;
-            }
-            ';' => (After::Anything, 1),
-            '&' if next == Some('&') => (After::Success, 2),
-            '|' if next == Some('|') => (After::Failure, 2),
-            '&' => return Err("&"),
-            _ => continue,
-        };
-        out.push((after, &line[start..at]));
-        after = then;
-        start = at + long;
-        if long == 2 {
-            chars.next();
-        }
-    }
-    if quote.is_some() {
-        return Err("linjer med et anførselstegn som ikke lukkes");
-    }
-    out.push((after, &line[start..end]));
-    Ok(out)
-}
 
 /// A word with its backslashes taken out.
 fn bare(word: &str) -> String {
@@ -237,58 +184,9 @@ fn shown(said: &[u8], out: &mut Vec<u8>) {
     }
 }
 
-/// `*` and `?` outside quotes, marked so that they are still known after the line has
-/// been split into words.
+/// The two signs of a pattern: any run of letters, and one letter.
 const ANY: char = '\u{2}';
 const ONE: char = '\u{3}';
-/// `~` outside quotes at the start of a word: the home folder.
-const HOME_MARK: char = '\u{4}';
-
-fn mark_patterns(line: &str) -> String {
-    let mut out = String::new();
-    let mut quote = None;
-    let mut last = ' ';
-    let mut chars = line
-        .chars()
-        .filter(|&c| !matches!(c, ANY | ONE | HOME_MARK));
-    while let Some(c) = chars.next() {
-        let previous = core::mem::replace(&mut last, c);
-        match (quote, c) {
-            (Some(q), _) if c == q => quote = None,
-            (Some(_), _) => {}
-            (None, '\'' | '"') => quote = Some(c),
-            // What a backslash hides is passed on for the splitting to take as it is.
-            (None, '\\') => {
-                out.push(c);
-                out.extend(chars.next());
-                last = 'a';
-                continue;
-            }
-            (None, '*') => {
-                out.push(ANY);
-                continue;
-            }
-            // `$?` is the last status, not a pattern.
-            (None, '?') if previous != '$' => {
-                out.push(ONE);
-                continue;
-            }
-            (None, '~') if previous == ' ' => {
-                out.push(HOME_MARK);
-                continue;
-            }
-            _ => {}
-        }
-        out.push(c);
-    }
-    out
-}
-
-fn unmarked(word: &str) -> String {
-    word.replace(ANY, "*")
-        .replace(ONE, "?")
-        .replace(HOME_MARK, "~")
-}
 
 /// Whether `name` fits `pattern`, where [`ANY`] stands for any run and [`ONE`] for one.
 fn fits(pattern: &[char], name: &[char]) -> bool {
@@ -316,6 +214,14 @@ fn fits(pattern: &[char], name: &[char]) -> bool {
     pattern[p..].iter().all(|&c| c == ANY)
 }
 
+/// What must have happened for the next command of a line to be run.
+#[derive(Clone, Copy)]
+enum After {
+    Anything,
+    Success,
+    Failure,
+}
+
 /// One command of a line, with where it reads from and writes to.
 #[derive(Default)]
 struct Stage {
@@ -324,29 +230,36 @@ struct Stage {
     to: Option<(String, bool)>,
 }
 
-fn stages(words: Vec<String>) -> Option<Vec<Stage>> {
+const SYNTAX: &str = "syntaksfeil";
+
+/// The commands of a line, parted by `;`, `&&` and `||`.
+fn parts(tokens: Vec<Token>) -> Result<Vec<(After, Vec<Token>)>, String> {
     let mut out = Vec::new();
-    let mut stage = Stage::default();
-    let mut words = words.into_iter();
-    while let Some(word) = words.next() {
-        match word.as_str() {
-            "|" => {
-                if stage.args.is_empty() {
-                    return None;
-                }
-                out.push(core::mem::take(&mut stage));
+    let mut part = Vec::new();
+    let mut after = After::Anything;
+    for token in tokens {
+        let then = match token {
+            Token::Op(Op::Then) => After::Anything,
+            Token::Op(Op::And) => After::Success,
+            Token::Op(Op::Or) => After::Failure,
+            other => {
+                part.push(other);
+                continue;
             }
-            "<" => stage.from = Some(words.next()?),
-            ">" => stage.to = Some((words.next()?, false)),
-            ">>" => stage.to = Some((words.next()?, true)),
-            _ => stage.args.push(word),
+        };
+        if part.is_empty() {
+            return Err(SYNTAX.to_string());
         }
+        out.push((after, core::mem::take(&mut part)));
+        after = then;
     }
-    if stage.args.is_empty() {
-        return None;
+    // A line may end with `;`, but not with what waits for a command.
+    if !part.is_empty() {
+        out.push((after, part));
+    } else if !matches!(after, After::Anything) {
+        return Err(SYNTAX.to_string());
     }
-    out.push(stage);
-    Some(out)
+    Ok(out)
 }
 
 impl Session {
@@ -453,24 +366,32 @@ impl Session {
     /// Runs one line, which may hold several commands, and gives what they have to say.
     pub fn line(&mut self, files: &mut dyn Files, line: &str) -> Vec<u8> {
         let line = line.trim();
-        if line.starts_with('#') {
-            return Vec::new();
-        }
-        let parts = match commands(line) {
-            Ok(parts) => parts,
-            Err(what) => {
-                self.last = 2;
-                return format!("{what} støttes ikke ennå\n").into_bytes();
-            }
-        };
         if !line.is_empty() {
             if self.typed.len() >= REMEMBERED {
                 self.typed.remove(0);
             }
             self.typed.push(line.to_string());
         }
+        // Read through once before anything is run, so that a line with a mistake in it
+        // does nothing at all.
+        let parts = match lex(line, &self.vars, self.last).and_then(parts) {
+            Ok(parts) => parts.len(),
+            Err(why) => {
+                self.last = 2;
+                return format!("{why}\n").into_bytes();
+            }
+        };
         let mut out = Vec::new();
-        for (after, command) in parts {
+        for nr in 0..parts {
+            // Each command is read when its turn comes, with the variables and the `$?`
+            // there are then.
+            let Ok(mut parts) = lex(line, &self.vars, self.last).and_then(self::parts) else {
+                break;
+            };
+            if nr >= parts.len() {
+                break;
+            }
+            let (after, command) = parts.swap_remove(nr);
             let wanted = match after {
                 After::Anything => true,
                 After::Success => self.last == 0,
@@ -501,74 +422,117 @@ impl Session {
         out
     }
 
-    /// Puts the names that fit in place of each word with a pattern. A pattern that
-    /// nothing fits stays as it was written.
-    fn expand(&self, files: &mut dyn Files, words: Vec<String>) -> Vec<String> {
-        let mut out = Vec::new();
-        for word in words {
-            let word = match word.strip_prefix(HOME_MARK) {
-                Some(rest) if rest.is_empty() || rest.starts_with('/') => {
-                    format!("{}{rest}", self.root)
-                }
-                Some(rest) => format!("~{rest}"),
-                None => word,
-            };
-            if !word.contains([ANY, ONE]) {
-                out.push(word);
-                continue;
-            }
-            let cut = word.rfind('/').map_or(0, |at| at + 1);
-            let (folder, pattern) = word.split_at(cut);
-            let at = if folder.is_empty() { "." } else { folder };
-            let listed = files
-                .list(&resolve(&self.root, &self.at, at))
-                .unwrap_or_default();
-            let pattern: Vec<char> = pattern.chars().collect();
-            let hidden = pattern.first() == Some(&'.');
-            let mut found: Vec<String> = crate::to_string(&listed)
-                .lines()
-                .map(|name| name.trim_end_matches('/'))
-                .filter(|name| hidden || !name.starts_with('.'))
-                .filter(|name| fits(&pattern, &name.chars().collect::<Vec<_>>()))
-                .map(|name| format!("{folder}{name}"))
+    /// The names a word stands for: itself, or those that fit its pattern. A pattern
+    /// that nothing fits stays as it was written.
+    fn expand(&self, files: &mut dyn Files, word: &Word) -> Vec<String> {
+        let letters = &word.letters;
+        // `~` written bare at the start, alone or before a slash, is the home folder.
+        let home = letters.first() == Some(&('~', true))
+            && matches!(letters.get(1), None | Some(('/', _)));
+        let pattern: String = letters
+            .iter()
+            .skip(usize::from(home))
+            .map(|&(c, bare)| match c {
+                '*' if bare => ANY,
+                '?' if bare => ONE,
+                ANY | ONE => ' ',
+                c => c,
+            })
+            .collect();
+        let root = if home { self.root.as_str() } else { "" };
+        let plain = || {
+            let text: String = letters
+                .iter()
+                .skip(usize::from(home))
+                .map(|l| l.0)
                 .collect();
-            found.sort();
-            match found.is_empty() {
-                true => out.push(unmarked(&word)),
-                false => out.append(&mut found),
-            }
+            alloc::vec![format!("{root}{text}")]
+        };
+        if !pattern.contains([ANY, ONE]) {
+            return plain();
         }
-        out
+        let pattern = format!("{root}{pattern}");
+        let cut = pattern.rfind('/').map_or(0, |at| at + 1);
+        let (folder, name) = pattern.split_at(cut);
+        let at = if folder.is_empty() { "." } else { folder };
+        let listed = files
+            .list(&resolve(&self.root, &self.at, at))
+            .unwrap_or_default();
+        let name: Vec<char> = name.chars().collect();
+        let hidden = name.first() == Some(&'.');
+        let mut found: Vec<String> = crate::to_string(&listed)
+            .lines()
+            .map(|n| n.trim_end_matches('/'))
+            .filter(|n| hidden || !n.starts_with('.'))
+            .filter(|n| fits(&name, &n.chars().collect::<Vec<_>>()))
+            .map(|n| format!("{folder}{n}"))
+            .collect();
+        found.sort();
+        match found.is_empty() {
+            true => plain(),
+            false => found,
+        }
     }
 
-    fn command(&mut self, files: &mut dyn Files, line: &str) -> Vec<u8> {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            return Vec::new();
+    /// The commands a pipe joins, with their words written out.
+    fn stages(&self, files: &mut dyn Files, tokens: Vec<Token>) -> Result<Vec<Stage>, String> {
+        let mut out = Vec::new();
+        let mut stage = Stage::default();
+        let mut tokens = tokens.into_iter();
+        while let Some(token) = tokens.next() {
+            match token {
+                Token::Word(word) => stage.args.append(&mut self.expand(files, &word)),
+                Token::Op(Op::Pipe) if !stage.args.is_empty() => {
+                    out.push(core::mem::take(&mut stage));
+                }
+                Token::Op(op @ (Op::From | Op::To | Op::Append)) => {
+                    let Some(Token::Word(word)) = tokens.next() else {
+                        return Err(SYNTAX.to_string());
+                    };
+                    let mut named = self.expand(files, &word);
+                    let (1, Some(path)) = (named.len(), named.pop()) else {
+                        return Err(format!("{}: passer på flere filer", word.text()));
+                    };
+                    match op {
+                        Op::From => stage.from = Some(path),
+                        _ => stage.to = Some((path, op == Op::Append)),
+                    }
+                }
+                _ => return Err(SYNTAX.to_string()),
+            }
         }
-        if let Some((name, raw)) = assignment_line(line) {
-            let words = tokenize(raw, &self.vars, self.last);
-            if words.len() > 1 {
+        if stage.args.is_empty() {
+            return Err(SYNTAX.to_string());
+        }
+        out.push(stage);
+        Ok(out)
+    }
+
+    fn command(&mut self, files: &mut dyn Files, tokens: Vec<Token>) -> Vec<u8> {
+        if let Some(Token::Word(first)) = tokens.first()
+            && let Some((name, from)) = first.assigns()
+        {
+            if tokens.len() > 1 {
                 self.last = 2;
                 return "bare én verdi: skriv NAVN=verdi alene, eller sett verdien i anførselstegn\n"
                     .as_bytes()
                     .to_vec();
             }
-            let value = words.join(" ");
+            let value: String = first.letters[from..].iter().map(|l| l.0).collect();
             if value.len() > LONGEST_VALUE {
                 self.last = 1;
                 return format!("{name}: verdien er for lang\n").into_bytes();
             }
-            set_var(&mut self.vars, name, value);
+            set_var(&mut self.vars, &name, value);
             self.last = 0;
             return Vec::new();
         }
-        let marked = mark_patterns(line);
-        let words = tokenize(&marked, &self.vars, self.last);
-        let words = self.expand(files, words);
-        let Some(stages) = stages(words) else {
-            self.last = 2;
-            return b"syntaksfeil\n".to_vec();
+        let stages = match self.stages(files, tokens) {
+            Ok(stages) => stages,
+            Err(why) => {
+                self.last = 2;
+                return format!("{why}\n").into_bytes();
+            }
         };
         let mut piped = Vec::new();
         let count = stages.len();
@@ -639,11 +603,32 @@ impl Session {
                 return Ok((0, said.into_bytes()));
             }
             "rm" => {
-                let root = stage.args.iter().skip(1).filter(|a| !a.starts_with('-'));
-                let mut root = root.filter(|a| resolve(&self.root, &self.at, a) == self.root);
-                if root.next().is_some() {
-                    return Err("rm: hjemmemappa kan ikke fjernes\n".to_string());
+                for path in stage.args.iter().skip(1).filter(|a| !a.starts_with('-')) {
+                    if !path.is_empty() && resolve(&self.root, &self.at, path) == self.root {
+                        return Err("rm: hjemmemappa kan ikke fjernes\n".to_string());
+                    }
+                    let last = path.trim_end_matches('/').rsplit('/').next();
+                    if matches!(last, Some("." | "..")) {
+                        return Err(format!("rm: {path}: . og .. kan ikke fjernes\n"));
+                    }
                 }
+            }
+            "cp" => {
+                let mut paths = stage.args.iter().skip(1).filter(|a| !a.starts_with('-'));
+                if let (Some(from), Some(to)) = (paths.next(), paths.next()) {
+                    let from = resolve(&self.root, &self.at, from);
+                    let to = resolve(&self.root, &self.at, to);
+                    if files.list(&from).is_ok()
+                        && format!("{to}/").starts_with(&format!("{from}/"))
+                    {
+                        return Err("cp: en mappe kan ikke kopieres inn i seg selv\n".to_string());
+                    }
+                }
+            }
+            "ed" if stage.from.is_none() && piped.is_empty() => {
+                return Err(
+                    "ed tar kommandoene gjennom et rør; bruk Editor for å skrive\n".to_string(),
+                );
             }
             "exit" => return Err("lukk vinduet for å avslutte\n".to_string()),
             _ => {}

@@ -2533,3 +2533,12 @@ Bilder er godkjent. Terminalen rettet: Tab setter `\` foran mellomrom og spesial
 `echo -e`, `ls -lh`/`-ltr`, `grep -n`/`-r`, `sort -n`, `cp -r`, uavsluttet anførselstegn
 meldes, og man flyttes ut av en mappe som fjernes. Ny karakter gjenstår.
 
+## 2026-12-24 – Terminalen fikk 2: filer kunne gå tapt
+
+Streng vurdering fant at tomme variabler, `>` i anførselstegn, `rm .`, `mv a a` og flertydig
+omdirigering kunne slette eller overskrive filer. Linjen tolkes nå av en egen leser
+(`session/lex.rs`) som husker hva som sto bart, hele linjen leses før noe kjøres, tomme navn
+avvises, og `tr`, `cut`, `printf`, `seq`, `grep` gjør det navnene sier eller sier fra. En ny
+prøve kjører over tjue farlige linjer og krever at ingen fil endres; den feiler når vakten
+mot tomme navn fjernes. Ny karakter gjenstår.
+
