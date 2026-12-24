@@ -1,9 +1,11 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Nettleseren: plan (24. desember 2026)
 
 Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
 
 1. [x] Nettverk i vanlig oppstart (virtio-net; QEMU-prøven `net-normal`).
-2. [ ] HTTPS mot ekte sider: sertifikatkjede, RSA og P-384, et lager av rotsertifikater.
+2. [x] HTTPS mot ekte sider: sertifikatkjede, RSA og P-384, AES-128-GCM. Rotlisten tas
+   i bruk i punkt 3.
 3. [ ] Henting i nettleserens egen prosess: DNS, TCP, TLS, HTTP (`uses nett: Net`).
 4. [ ] Nett-appen i Varde: adresselinje, tilbake, frem, last på nytt.
 5. [ ] Visning av siden. Venter på `Nettside` fra Varde-økta.

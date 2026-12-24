@@ -176,3 +176,31 @@ The other pictures are not shown yet.
 |---|---|---|---|
 | `design/icons/source/*.jpg` | File icons on a green ground, made by the owner (Oliver) with Google Gemini on 2026-12-23 and supplied for ZELQA | owner-supplied, under Google's terms for Gemini output | the pictures of files and folders in Filer, cut out and shrunk to `assets/icons/zelqa-files.rgba` by `assets/icons/files/build.py` |
 
+## HTTPS to real sites (24 December 2026)
+
+For certificate chains and the ciphers servers use: RSA and P-384 signatures and AES-128-GCM,
+in `crates/zelqa-net`. ZELQA only verifies with `rsa`, and never holds an RSA private key, so
+the timing advisory against that crate's private-key operations does not apply.
+
+| Crate | Version | License |
+| --- | --- | --- |
+| `rsa` | 0.9.10 | MIT OR Apache-2.0 |
+| `p384` | 0.13.1 | Apache-2.0 OR MIT |
+| `aes-gcm` | 0.10.3 | Apache-2.0 OR MIT |
+| `aes` | 0.8.4 | MIT OR Apache-2.0 |
+| `ghash` | 0.5.1 | Apache-2.0 OR MIT |
+| `polyval` | 0.6.2 | Apache-2.0 OR MIT |
+| `ctr` | 0.9.2 | MIT OR Apache-2.0 |
+| `pkcs1` | 0.7.5 | Apache-2.0 OR MIT |
+| `num-bigint-dig` | 0.8.6 | MIT OR Apache-2.0 |
+| `num-integer` | 0.1.47 | MIT OR Apache-2.0 |
+| `num-iter` | 0.1.46 | MIT OR Apache-2.0 |
+| `num-traits` | 0.2.19 | MIT OR Apache-2.0 |
+| `libm` | 0.2.16 | MIT |
+| `spin` | 0.9.9 | MIT |
+| `lazy_static` | 1.5.1 | MIT OR Apache-2.0 |
+| `smallvec` | 1.16.7 | MIT OR Apache-2.0 |
+| `rand` | 0.8.8 | MIT OR Apache-2.0 |
+| `rand_chacha` | 0.3.1 | MIT OR Apache-2.0 |
+| `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 |
+| `zerocopy` | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |

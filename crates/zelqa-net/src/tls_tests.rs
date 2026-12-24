@@ -53,10 +53,14 @@ fn tls_client_hello_layout() {
     let mut pos = 35 + sid_len;
     let suites_len = u16::from_be_bytes([body[pos], body[pos + 1]]) as usize;
     pos += 2;
-    assert_eq!(suites_len, 2);
+    assert_eq!(suites_len, 4);
     assert_eq!(
         u16::from_be_bytes([body[pos], body[pos + 1]]),
         tls::CIPHER_CHACHA20_POLY1305_SHA256
+    );
+    assert_eq!(
+        u16::from_be_bytes([body[pos + 2], body[pos + 3]]),
+        tls::CIPHER_AES_128_GCM_SHA256
     );
     pos += suites_len;
     assert_eq!(body[pos], 1);
@@ -79,9 +83,18 @@ fn tls_client_hello_layout() {
     let pubkey = &share[6..];
     assert_eq!(pubkey.len(), 32);
     assert_ne!(pubkey, &[0u8; 32]);
-    // signature_algorithms offers Ed25519 and ECDSA P-256 SHA-256.
+    // signature_algorithms offers Ed25519, ECDSA and RSA.
     let sigs = ext(exts, 0x000d).unwrap();
-    assert_eq!(sigs, &[0x00, 0x04, 0x08, 0x07, 0x04, 0x03]);
+    assert_eq!(usize::from(sigs[1]), sigs.len() - 2);
+    for scheme in [
+        [0x08, 0x07],
+        [0x04, 0x03],
+        [0x05, 0x03],
+        [0x08, 0x04],
+        [0x04, 0x01],
+    ] {
+        assert!(sigs[2..].chunks(2).any(|s| s == scheme), "{scheme:?}");
+    }
     // The trailing record is a dummy ChangeCipherSpec.
     assert_eq!(&out[5 + rec_len..], &[0x14, 0x03, 0x03, 0x00, 0x01, 0x01]);
 
@@ -100,7 +113,7 @@ fn tls_client_hello_layout() {
 
 #[test]
 fn tls_certificate_parsing_and_hostname() {
-    let parsed = tls::parse_certificate(CERT).unwrap();
+    let parsed = tls::parsed(CERT).unwrap();
     assert!(parsed.dns_names.iter().any(|n| n == "zelqa.test"));
     assert!(parsed.dns_names.iter().any(|n| n == "localhost"));
     assert!(tls::verify_certificate(CERT, CERT, "zelqa.test").is_ok());
@@ -121,7 +134,7 @@ fn tls_certificate_parsing_and_hostname() {
     assert!(tls::verify_certificate(&bad_sig, CERT, "zelqa.test").is_err());
     // Truncated DER never panics.
     for n in 0..CERT.len() {
-        assert!(tls::parse_certificate(&CERT[..n]).is_err());
+        assert!(tls::parsed(&CERT[..n]).is_err());
     }
 
     // Hostname rules, including the single-label wildcard.

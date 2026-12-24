@@ -15,25 +15,47 @@
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+use aes_gcm::Aes128Gcm;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-use ed25519_dalek::{Signature as EdSignature, VerifyingKey as EdVerifyingKey};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
-use p256::ecdsa::Signature as P256Signature;
-use p256::ecdsa::VerifyingKey as P256VerifyingKey;
-use p256::ecdsa::signature::DigestVerifier;
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 
+pub use crate::x509::{Anchor, anchor_of};
+use crate::x509::{PublicKey, SigAlg, parse_certificate, verify_chain, verify_signature};
+#[cfg(test)]
+pub(crate) use crate::x509::{hostname_matches, parse_certificate as parsed};
+
+/// Checks one certificate against the one that signed it, for the tests.
+#[cfg(test)]
+pub(crate) fn verify_certificate(cert: &[u8], root: &[u8], host: &str) -> Result<(), TlsError> {
+    let root = parse_certificate(root)?;
+    let anchor = Anchor {
+        subject: root.subject,
+        spki: root.spki_raw,
+    };
+    verify_chain(&[cert], core::iter::once(anchor), host, None).map(drop)
+}
+
 /// TLS 1.3 cipher suite `TLS_CHACHA20_POLY1305_SHA256`.
 pub const CIPHER_CHACHA20_POLY1305_SHA256: u16 = 0x1303;
+/// TLS 1.3 cipher suite `TLS_AES_128_GCM_SHA256`, which every server has.
+pub const CIPHER_AES_128_GCM_SHA256: u16 = 0x1301;
 /// Supported group `x25519`.
 pub const GROUP_X25519: u16 = 0x001d;
 /// Signature scheme `ed25519`.
 pub const SIG_ED25519: u16 = 0x0807;
 /// Signature scheme `ecdsa_secp256r1_sha256`.
 pub const SIG_ECDSA_SECP256R1_SHA256: u16 = 0x0403;
+/// The other signature schemes understood: in the handshake and, with PKCS #1, in
+/// certificates only.
+pub const SIG_ECDSA_SECP384R1_SHA384: u16 = 0x0503;
+pub const SIG_RSA_PSS_SHA256: u16 = 0x0804;
+pub const SIG_RSA_PSS_SHA384: u16 = 0x0805;
+pub const SIG_RSA_PSS_SHA512: u16 = 0x0806;
+const SIG_RSA_PKCS1: [u16; 3] = [0x0401, 0x0501, 0x0601];
 
 /// Largest handshake record payload we send (RFC 8446 allows 2^14).
 pub const MAX_RECORD_PLAINTEXT: usize = 16_384;
@@ -47,6 +69,8 @@ pub const MAX_INPUT_BYTES: usize = 64 * 1024;
 pub const MAX_HANDSHAKE_BYTES: usize = 32 * 1024;
 /// Largest certificate list accepted in a Certificate message.
 pub const MAX_CERT_LIST_BYTES: usize = 32 * 1024;
+/// The most certificates a server may send.
+const MAX_CHAIN: usize = 10;
 
 /// Errors from the TLS client.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +83,10 @@ pub enum TlsError {
     Unsupported,
     /// The X.509 certificate or its chain is invalid.
     BadCertificate,
+    /// The certificate is not valid yet, or no longer.
+    Expired,
+    /// No chain leads from the certificate to a root that is trusted.
+    UnknownIssuer,
     /// The certificate does not cover the requested server name.
     HostnameMismatch,
     /// A CertificateVerify or Finished signature did not verify.
@@ -87,6 +115,8 @@ impl TlsError {
             TlsError::BadHandshake => "invalid TLS handshake message",
             TlsError::Unsupported => "unsupported TLS cipher, group or version",
             TlsError::BadCertificate => "invalid TLS certificate",
+            TlsError::Expired => "certificate is outside its time of validity",
+            TlsError::UnknownIssuer => "certificate is not signed by a trusted authority",
             TlsError::HostnameMismatch => "certificate does not match the server name",
             TlsError::BadSignature => "TLS signature did not verify",
             TlsError::BadKeyExchange => "invalid key exchange shared secret",
@@ -177,385 +207,6 @@ fn transcript_hash(h: &Sha256) -> [u8; 32] {
 }
 
 // ---------------------------------------------------------------------------
-// DER and X.509 (only the parts a TLS server certificate needs)
-
-type DerTlv<'a> = (u8, &'a [u8], &'a [u8]);
-
-struct DerReader<'a> {
-    data: &'a [u8],
-}
-
-impl<'a> DerReader<'a> {
-    fn new(data: &'a [u8]) -> Self {
-        DerReader { data }
-    }
-
-    /// Reads one DER TLV: `(tag, raw bytes including header, value bytes)`.
-    fn next(&mut self) -> Result<Option<DerTlv<'a>>, TlsError> {
-        if self.data.is_empty() {
-            return Ok(None);
-        }
-        let tag = self.data[0];
-        if tag & 0x1f == 0x1f {
-            return Err(TlsError::BadCertificate);
-        }
-        if self.data.len() < 2 {
-            return Err(TlsError::BadCertificate);
-        }
-        let first = self.data[1];
-        let (len, header) = if first < 0x80 {
-            (first as usize, 2usize)
-        } else {
-            let n = (first & 0x7f) as usize;
-            if n == 0 || n > 4 || self.data.len() < 2 + n {
-                return Err(TlsError::BadCertificate);
-            }
-            if self.data[2] == 0 {
-                return Err(TlsError::BadCertificate);
-            }
-            let mut v = 0usize;
-            for &b in &self.data[2..2 + n] {
-                v = v
-                    .checked_mul(256)
-                    .and_then(|x| x.checked_add(b as usize))
-                    .ok_or(TlsError::BadCertificate)?;
-            }
-            if v < 0x80 {
-                return Err(TlsError::BadCertificate);
-            }
-            (v, 2 + n)
-        };
-        let end = header.checked_add(len).ok_or(TlsError::BadCertificate)?;
-        if end > self.data.len() {
-            return Err(TlsError::BadCertificate);
-        }
-        let raw = &self.data[..end];
-        let value = &self.data[header..end];
-        self.data = &self.data[end..];
-        Ok(Some((tag, raw, value)))
-    }
-
-    fn expect(&mut self, tag: u8) -> Result<&'a [u8], TlsError> {
-        match self.next()? {
-            Some((t, _, v)) if t == tag => Ok(v),
-            _ => Err(TlsError::BadCertificate),
-        }
-    }
-}
-
-const OID_ED25519: &[u8] = &[0x2b, 0x65, 0x70];
-const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
-const OID_PRIME256V1: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
-const OID_ECDSA_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
-const OID_SUBJECT_ALT_NAME: &[u8] = &[0x55, 0x1d, 0x11];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SigAlg {
-    Ed25519,
-    EcdsaP256Sha256,
-}
-
-/// A public key extracted from a SubjectPublicKeyInfo.
-#[derive(Clone)]
-pub(crate) enum PublicKey {
-    Ed25519([u8; 32]),
-    P256([u8; 65]),
-}
-
-impl core::fmt::Debug for PublicKey {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            PublicKey::Ed25519(_) => f.write_str("PublicKey::Ed25519"),
-            PublicKey::P256(_) => f.write_str("PublicKey::P256"),
-        }
-    }
-}
-
-impl PublicKey {
-    fn alg(&self) -> SigAlg {
-        match self {
-            PublicKey::Ed25519(_) => SigAlg::Ed25519,
-            PublicKey::P256(_) => SigAlg::EcdsaP256Sha256,
-        }
-    }
-}
-
-fn parse_signature_algorithm(value: &[u8]) -> Result<SigAlg, TlsError> {
-    let mut r = DerReader::new(value);
-    let oid = r.expect(0x06)?;
-    let alg = if oid == OID_ED25519 {
-        SigAlg::Ed25519
-    } else if oid == OID_ECDSA_SHA256 {
-        SigAlg::EcdsaP256Sha256
-    } else {
-        return Err(TlsError::BadCertificate);
-    };
-    // Parameters are optional for Ed25519 and absent/NULL for ECDSA.
-    if let Some((tag, _, _)) = r.next()?
-        && tag != 0x05
-    {
-        return Err(TlsError::BadCertificate);
-    }
-    if r.next()?.is_some() {
-        return Err(TlsError::BadCertificate);
-    }
-    Ok(alg)
-}
-
-fn parse_spki(value: &[u8]) -> Result<PublicKey, TlsError> {
-    let mut outer = DerReader::new(value);
-    let alg_id = outer.expect(0x30)?;
-    let bit_string = outer.expect(0x03)?;
-    if outer.next()?.is_some() {
-        return Err(TlsError::BadCertificate);
-    }
-    if bit_string.is_empty() || bit_string[0] != 0 {
-        return Err(TlsError::BadCertificate);
-    }
-    let key_bits = &bit_string[1..];
-    let mut alg = DerReader::new(alg_id);
-    let oid = alg.expect(0x06)?;
-    if oid == OID_ED25519 {
-        if key_bits.len() != 32 {
-            return Err(TlsError::BadCertificate);
-        }
-        let mut key = [0u8; 32];
-        key.copy_from_slice(key_bits);
-        Ok(PublicKey::Ed25519(key))
-    } else if oid == OID_EC_PUBLIC_KEY {
-        let curve = alg.expect(0x06)?;
-        if curve != OID_PRIME256V1 {
-            return Err(TlsError::BadCertificate);
-        }
-        if key_bits.len() != 65 || key_bits[0] != 0x04 {
-            return Err(TlsError::BadCertificate);
-        }
-        // Validate the point now so a malformed key can never reach verification.
-        P256VerifyingKey::from_sec1_bytes(key_bits).map_err(|_| TlsError::BadCertificate)?;
-        let mut key = [0u8; 65];
-        key.copy_from_slice(key_bits);
-        Ok(PublicKey::P256(key))
-    } else {
-        Err(TlsError::BadCertificate)
-    }
-}
-
-/// The parts of a certificate that the client checks.
-#[derive(Debug)]
-pub(crate) struct ParsedCertificate<'a> {
-    pub(crate) tbs_raw: &'a [u8],
-    pub(crate) sig_alg: SigAlg,
-    pub(crate) signature: &'a [u8],
-    pub(crate) spki: PublicKey,
-    pub(crate) dns_names: Vec<String>,
-}
-
-/// Parses a DER certificate and extracts its TBS bytes, signature, public key
-/// and DNS subject alternative names.
-pub(crate) fn parse_certificate(der: &[u8]) -> Result<ParsedCertificate<'_>, TlsError> {
-    let mut top = DerReader::new(der);
-    let cert = top.expect(0x30)?;
-    if top.next()?.is_some() {
-        return Err(TlsError::BadCertificate);
-    }
-    let mut c = DerReader::new(cert);
-    let tbs_raw = match c.next()? {
-        Some((0x30, raw, _)) => raw,
-        _ => return Err(TlsError::BadCertificate),
-    };
-    let tbs_value = {
-        // Re-read the TBS value slice from the raw bytes.
-        let mut r = DerReader::new(tbs_raw);
-        r.expect(0x30)?
-    };
-    let sig_alg_value = c.expect(0x30)?;
-    let sig_alg = parse_signature_algorithm(sig_alg_value)?;
-    let sig_bits = c.expect(0x03)?;
-    if c.next()?.is_some() {
-        return Err(TlsError::BadCertificate);
-    }
-    if sig_bits.is_empty() || sig_bits[0] != 0 {
-        return Err(TlsError::BadCertificate);
-    }
-    let signature = &sig_bits[1..];
-
-    let mut t = DerReader::new(tbs_value);
-    // Optional explicit version [0].
-    if let Some((0xa0, _, _)) = t.next()? {
-    } else {
-        return parse_tbs_after_version(tbs_value, tbs_raw, sig_alg, signature, 0);
-    }
-    parse_tbs_after_version(tbs_value, tbs_raw, sig_alg, signature, 1)
-}
-
-fn parse_tbs_after_version<'a>(
-    tbs_value: &'a [u8],
-    tbs_raw: &'a [u8],
-    sig_alg: SigAlg,
-    signature: &'a [u8],
-    skip: usize,
-) -> Result<ParsedCertificate<'a>, TlsError> {
-    let mut t = DerReader::new(tbs_value);
-    if skip > 0 {
-        t.expect(0xa0)?;
-    }
-    // serialNumber, signature algorithm, issuer, validity, subject.
-    t.expect(0x02)?;
-    t.expect(0x30)?;
-    t.expect(0x30)?;
-    t.expect(0x30)?;
-    t.expect(0x30)?;
-    let spki_value = t.expect(0x30)?;
-    let spki = parse_spki(spki_value)?;
-    let mut dns_names = Vec::new();
-    while let Some((tag, _, value)) = t.next()? {
-        if tag == 0xa3 {
-            let mut exts = DerReader::new(value);
-            let seq = exts.expect(0x30)?;
-            if exts.next()?.is_some() {
-                return Err(TlsError::BadCertificate);
-            }
-            let mut list = DerReader::new(seq);
-            while let Some((tag, _, ext)) = list.next()? {
-                if tag != 0x30 {
-                    return Err(TlsError::BadCertificate);
-                }
-                let mut er = DerReader::new(ext);
-                let oid = er.expect(0x06)?;
-                let mut next = er.next()?.ok_or(TlsError::BadCertificate)?;
-                if next.0 == 0x01 {
-                    next = er.next()?.ok_or(TlsError::BadCertificate)?;
-                }
-                if next.0 != 0x04 {
-                    return Err(TlsError::BadCertificate);
-                }
-                if oid == OID_SUBJECT_ALT_NAME {
-                    parse_san(next.2, &mut dns_names)?;
-                }
-                if er.next()?.is_some() {
-                    return Err(TlsError::BadCertificate);
-                }
-            }
-        }
-    }
-    Ok(ParsedCertificate {
-        tbs_raw,
-        sig_alg,
-        signature,
-        spki,
-        dns_names,
-    })
-}
-
-fn parse_san(value: &[u8], out: &mut Vec<String>) -> Result<(), TlsError> {
-    let mut outer = DerReader::new(value);
-    let seq = outer.expect(0x30)?;
-    if outer.next()?.is_some() {
-        return Err(TlsError::BadCertificate);
-    }
-    let mut names = DerReader::new(seq);
-    while let Some((tag, _, name)) = names.next()? {
-        // dNSName is context-specific primitive tag 2.
-        if tag == 0x82 {
-            let text = core::str::from_utf8(name).map_err(|_| TlsError::BadCertificate)?;
-            if text.is_empty() || text.len() > 253 {
-                return Err(TlsError::BadCertificate);
-            }
-            out.push(text.to_string());
-        }
-    }
-    Ok(())
-}
-
-/// Verifies a signature with a public key over `msg`.
-pub(crate) fn verify_signature(
-    alg: SigAlg,
-    key: &PublicKey,
-    msg: &[u8],
-    sig: &[u8],
-) -> Result<(), TlsError> {
-    match (alg, key) {
-        (SigAlg::Ed25519, PublicKey::Ed25519(bytes)) => {
-            if sig.len() != 64 {
-                return Err(TlsError::BadSignature);
-            }
-            let key = EdVerifyingKey::from_bytes(bytes).map_err(|_| TlsError::BadCertificate)?;
-            let mut sig_bytes = [0u8; 64];
-            sig_bytes.copy_from_slice(sig);
-            let sig = EdSignature::from_bytes(&sig_bytes);
-            key.verify_strict(msg, &sig)
-                .map_err(|_| TlsError::BadSignature)
-        }
-        (SigAlg::EcdsaP256Sha256, PublicKey::P256(point)) => {
-            let key =
-                P256VerifyingKey::from_sec1_bytes(point).map_err(|_| TlsError::BadCertificate)?;
-            let sig = P256Signature::from_der(sig).map_err(|_| TlsError::BadSignature)?;
-            let digest = Sha256::new_with_prefix(msg);
-            key.verify_digest(digest, &sig)
-                .map_err(|_| TlsError::BadSignature)
-        }
-        _ => Err(TlsError::BadSignature),
-    }
-}
-
-/// Matches a host name against a certificate DNS name. A wildcard is only
-/// allowed as the whole left-most label (`*.example.test`), matching exactly
-/// one label.
-pub(crate) fn hostname_matches(pattern: &str, host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 || host.ends_with('.') {
-        return false;
-    }
-    let p = pattern.as_bytes();
-    let h = host.as_bytes();
-    if p == h || p.eq_ignore_ascii_case(h) {
-        return true;
-    }
-    if let Some(rest) = p.strip_prefix(b"*.")
-        && !rest.is_empty()
-        && rest.contains(&b'.')
-        && !rest.contains(&b'*')
-    {
-        // A wildcard covers exactly one label to the left of the suffix.
-        if let Some(dot) = h.iter().position(|b| *b == b'.')
-            && dot > 0
-        {
-            let suffix = &h[dot + 1..];
-            return suffix.eq_ignore_ascii_case(rest);
-        }
-    }
-    false
-}
-
-/// A certificate that passed chain and host name checks.
-#[derive(Debug, Clone)]
-pub(crate) struct VerifiedCert {
-    pub(crate) key: PublicKey,
-}
-
-/// Verifies `cert_der` as issued by the trusted root `root_der` (which must be
-/// self-signed) and checks that it names `hostname`.
-pub(crate) fn verify_certificate(
-    cert_der: &[u8],
-    root_der: &[u8],
-    hostname: &str,
-) -> Result<VerifiedCert, TlsError> {
-    let root = parse_certificate(root_der)?;
-    verify_signature(root.sig_alg, &root.spki, root.tbs_raw, root.signature)
-        .map_err(|_| TlsError::BadCertificate)?;
-    let leaf = parse_certificate(cert_der)?;
-    verify_signature(leaf.sig_alg, &root.spki, leaf.tbs_raw, leaf.signature)
-        .map_err(|_| TlsError::BadCertificate)?;
-    if !leaf
-        .dns_names
-        .iter()
-        .any(|name| hostname_matches(name, hostname))
-    {
-        return Err(TlsError::HostnameMismatch);
-    }
-    Ok(VerifiedCert { key: leaf.spki })
-}
-
-// ---------------------------------------------------------------------------
 // Key schedule (RFC 8446 section 7.1)
 
 fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
@@ -626,8 +277,15 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 // ---------------------------------------------------------------------------
 // Record protection
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Suite {
+    ChaCha20,
+    Aes128,
+}
+
 #[derive(Clone)]
 struct KeySet {
+    suite: Suite,
     key: [u8; 32],
     iv: [u8; 12],
     seq: u64,
@@ -640,12 +298,19 @@ impl core::fmt::Debug for KeySet {
 }
 
 impl KeySet {
-    fn from_secret(secret: &[u8; 32]) -> Result<Self, TlsError> {
+    fn from_secret(suite: Suite, secret: &[u8; 32]) -> Result<Self, TlsError> {
+        // AES-128 takes the first half; the length is part of what is derived.
         let mut key = [0u8; 32];
-        expand_label(secret, b"key", b"", &mut key)?;
+        let wide = if suite == Suite::Aes128 { 16 } else { 32 };
+        expand_label(secret, b"key", b"", &mut key[..wide])?;
         let mut iv = [0u8; 12];
         expand_label(secret, b"iv", b"", &mut iv)?;
-        Ok(KeySet { key, iv, seq: 0 })
+        Ok(KeySet {
+            suite,
+            key,
+            iv,
+            seq: 0,
+        })
     }
 
     fn nonce(&self) -> Result<[u8; 12], TlsError> {
@@ -660,8 +325,30 @@ impl KeySet {
         Ok(nonce)
     }
 
-    fn cipher(&self) -> ChaCha20Poly1305 {
-        ChaCha20Poly1305::new(Key::from_slice(&self.key))
+    fn seal(&self, nonce: &[u8; 12], payload: Payload<'_, '_>) -> Result<Vec<u8>, TlsError> {
+        let nonce = Nonce::from_slice(nonce);
+        match self.suite {
+            Suite::ChaCha20 => {
+                ChaCha20Poly1305::new(Key::from_slice(&self.key)).encrypt(nonce, payload)
+            }
+            Suite::Aes128 => Aes128Gcm::new_from_slice(&self.key[..16])
+                .map_err(|_| TlsError::Crypto)?
+                .encrypt(nonce, payload),
+        }
+        .map_err(|_| TlsError::Crypto)
+    }
+
+    fn open(&self, nonce: &[u8; 12], payload: Payload<'_, '_>) -> Result<Vec<u8>, TlsError> {
+        let nonce = Nonce::from_slice(nonce);
+        match self.suite {
+            Suite::ChaCha20 => {
+                ChaCha20Poly1305::new(Key::from_slice(&self.key)).decrypt(nonce, payload)
+            }
+            Suite::Aes128 => Aes128Gcm::new_from_slice(&self.key[..16])
+                .map_err(|_| TlsError::Crypto)?
+                .decrypt(nonce, payload),
+        }
+        .map_err(|_| TlsError::Decrypt)
     }
 }
 
@@ -682,16 +369,13 @@ fn encrypt_record(ks: &mut KeySet, inner_type: u8, content: &[u8]) -> Result<Vec
     header[1] = 0x03;
     header[2] = 0x03;
     header[3..5].copy_from_slice(&(ciphertext_len as u16).to_be_bytes());
-    let ct = ks
-        .cipher()
-        .encrypt(
-            Nonce::from_slice(&nonce),
-            Payload {
-                msg: &inner,
-                aad: &header,
-            },
-        )
-        .map_err(|_| TlsError::Crypto)?;
+    let ct = ks.seal(
+        &nonce,
+        Payload {
+            msg: &inner,
+            aad: &header,
+        },
+    )?;
     ks.seq += 1;
     let mut out = Vec::with_capacity(5 + ct.len());
     out.extend_from_slice(&header);
@@ -709,16 +393,13 @@ fn decrypt_record(ks: &mut KeySet, payload: &[u8]) -> Result<(u8, Vec<u8>), TlsE
     header[1] = 0x03;
     header[2] = 0x03;
     header[3..5].copy_from_slice(&(payload.len() as u16).to_be_bytes());
-    let plain = ks
-        .cipher()
-        .decrypt(
-            Nonce::from_slice(&nonce),
-            Payload {
-                msg: payload,
-                aad: &header,
-            },
-        )
-        .map_err(|_| TlsError::Decrypt)?;
+    let plain = ks.open(
+        &nonce,
+        Payload {
+            msg: payload,
+            aad: &header,
+        },
+    )?;
     ks.seq += 1;
     let mut end = plain.len();
     while end > 0 && plain[end - 1] == 0 {
@@ -764,6 +445,14 @@ fn valid_hostname(host: &str) -> bool {
 // ---------------------------------------------------------------------------
 // Client
 
+/// Whom the client believes about who a server is.
+enum Trust {
+    /// One root, given as a certificate; times are not looked at.
+    Root { subject: Vec<u8>, spki: Vec<u8> },
+    /// A store of roots, and the time now in seconds since 1970.
+    Anchors(&'static [Anchor<'static>], u64),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HsExpect {
     EncryptedExtensions,
@@ -784,7 +473,8 @@ enum Stage {
 /// repeat until [`Client::is_handshake_done`] is true.
 pub struct Client {
     server_name: String,
-    root_cert: Vec<u8>,
+    trust: Trust,
+    suite: Suite,
     transcript: Sha256,
     ephemeral: StaticSecret,
     client_random: [u8; 32],
@@ -824,16 +514,35 @@ impl Client {
     /// ephemeral X25519 key from it with HKDF-SHA256. The ClientHello is queued
     /// immediately; send it with [`Client::take_out`].
     pub fn new(server_name: &str, root_cert_der: &[u8], entropy: &[u8]) -> Result<Self, TlsError> {
+        // Parse the root now so a bad trust anchor fails before any network I/O.
+        let root = parse_certificate(root_cert_der)?;
+        verify_signature(root.sig_alg, &root.spki, root.tbs_raw, root.signature)
+            .map_err(|_| TlsError::BadCertificate)?;
+        let trust = Trust::Root {
+            subject: root.subject.to_vec(),
+            spki: root.spki_raw.to_vec(),
+        };
+        Self::trusting(server_name, trust, entropy)
+    }
+
+    /// Creates a client that believes the roots of `anchors`, at `now` seconds since
+    /// 1970: how a server on the web is checked.
+    pub fn with_anchors(
+        server_name: &str,
+        anchors: &'static [Anchor<'static>],
+        now: u64,
+        entropy: &[u8],
+    ) -> Result<Self, TlsError> {
+        Self::trusting(server_name, Trust::Anchors(anchors, now), entropy)
+    }
+
+    fn trusting(server_name: &str, trust: Trust, entropy: &[u8]) -> Result<Self, TlsError> {
         if !valid_hostname(server_name) {
             return Err(TlsError::BadCertificate);
         }
         if entropy.is_empty() {
             return Err(TlsError::Crypto);
         }
-        // Parse the root now so a bad trust anchor fails before any network I/O.
-        let root = parse_certificate(root_cert_der)?;
-        verify_signature(root.sig_alg, &root.spki, root.tbs_raw, root.signature)
-            .map_err(|_| TlsError::BadCertificate)?;
 
         let hkdf = Hkdf::<Sha256>::new(None, entropy);
         let mut seed = [0u8; 96];
@@ -849,7 +558,8 @@ impl Client {
 
         let mut client = Client {
             server_name: server_name.to_string(),
-            root_cert: root_cert_der.to_vec(),
+            trust,
+            suite: Suite::ChaCha20,
             transcript: Sha256::new(),
             ephemeral,
             client_random,
@@ -948,8 +658,9 @@ impl Client {
         body.extend_from_slice(&self.client_random);
         body.push(self.session_id.len() as u8);
         body.extend_from_slice(&self.session_id);
-        push_u16(&mut body, 2); // cipher suites length (one 2-byte suite)
+        push_u16(&mut body, 4); // cipher suites length (two 2-byte suites)
         push_u16(&mut body, CIPHER_CHACHA20_POLY1305_SHA256);
+        push_u16(&mut body, CIPHER_AES_128_GCM_SHA256);
         body.push(1); // compression methods length
         body.push(0);
 
@@ -966,8 +677,21 @@ impl Client {
         push_extension(&mut ext, 0x002b, &[0x02, 0x03, 0x04]);
         // supported_groups: x25519
         push_extension(&mut ext, 0x000a, &[0x00, 0x02, 0x00, 0x1d]);
-        // signature_algorithms: ed25519, ecdsa_secp256r1_sha256
-        push_extension(&mut ext, 0x000d, &[0x00, 0x04, 0x08, 0x07, 0x04, 0x03]);
+        // signature_algorithms
+        let schemes = [
+            SIG_ED25519,
+            SIG_ECDSA_SECP256R1_SHA256,
+            SIG_ECDSA_SECP384R1_SHA384,
+            SIG_RSA_PSS_SHA256,
+            SIG_RSA_PSS_SHA384,
+            SIG_RSA_PSS_SHA512,
+        ];
+        let mut list = Vec::new();
+        push_u16(&mut list, 2 * (schemes.len() + SIG_RSA_PKCS1.len()) as u16);
+        for scheme in schemes.iter().chain(&SIG_RSA_PKCS1) {
+            push_u16(&mut list, *scheme);
+        }
+        push_extension(&mut ext, 0x000d, &list);
         // key_share: x25519 public key
         let mut share = Vec::with_capacity(40);
         push_u16(&mut share, 36);
@@ -1173,9 +897,11 @@ impl Client {
         if sid != self.session_id {
             return Err(TlsError::BadHandshake);
         }
-        if r.u16()? != CIPHER_CHACHA20_POLY1305_SHA256 {
-            return Err(TlsError::Unsupported);
-        }
+        let suite = match r.u16()? {
+            CIPHER_CHACHA20_POLY1305_SHA256 => Suite::ChaCha20,
+            CIPHER_AES_128_GCM_SHA256 => Suite::Aes128,
+            _ => return Err(TlsError::Unsupported),
+        };
         if r.u8()? != 0 {
             return Err(TlsError::BadHandshake);
         }
@@ -1234,8 +960,9 @@ impl Client {
         let server_hs_secret = derive_secret(&handshake_secret, b"s hs traffic", &hash)?;
         self.handshake_secret = handshake_secret;
         self.client_hs_secret = client_hs_secret;
-        self.server_hs = Some(KeySet::from_secret(&server_hs_secret)?);
-        self.client_hs = Some(KeySet::from_secret(&client_hs_secret)?);
+        self.suite = suite;
+        self.server_hs = Some(KeySet::from_secret(suite, &server_hs_secret)?);
+        self.client_hs = Some(KeySet::from_secret(suite, &client_hs_secret)?);
         let mut server_finished_key = [0u8; 32];
         expand_label(
             &server_hs_secret,
@@ -1286,18 +1013,28 @@ impl Client {
             return Err(TlsError::TooLarge);
         }
         let mut lr = Reader::new(list);
-        let cert = lr.vec24()?;
-        let _ext = lr.vec16()?;
-        if cert.is_empty() {
-            return Err(TlsError::BadCertificate);
-        }
-        // Validate the remaining entries' framing too.
+        let mut chain = Vec::new();
         while lr.remaining() > 0 {
-            let _next = lr.vec24()?;
+            let cert = lr.vec24()?;
             let _ext = lr.vec16()?;
+            if cert.is_empty() || chain.len() >= MAX_CHAIN {
+                return Err(TlsError::BadCertificate);
+            }
+            chain.push(cert);
         }
-        let verified = verify_certificate(cert, &self.root_cert, &self.server_name)?;
-        self.leaf_key = Some(verified.key);
+        let key = match &self.trust {
+            Trust::Root { subject, spki } => {
+                let anchor = Anchor { subject, spki };
+                verify_chain(&chain, core::iter::once(anchor), &self.server_name, None)?
+            }
+            Trust::Anchors(anchors, now) => verify_chain(
+                &chain,
+                anchors.iter().copied(),
+                &self.server_name,
+                Some(*now),
+            )?,
+        };
+        self.leaf_key = Some(key);
         self.transcript.update(raw);
         Ok(())
     }
@@ -1310,14 +1047,16 @@ impl Client {
             return Err(TlsError::BadHandshake);
         }
         let key = self.leaf_key.as_ref().ok_or(TlsError::BadHandshake)?;
-        let alg = match scheme {
-            SIG_ED25519 => SigAlg::Ed25519,
-            SIG_ECDSA_SECP256R1_SHA256 => SigAlg::EcdsaP256Sha256,
+        // Each scheme goes with one kind of key.
+        let alg = match (scheme, key) {
+            (SIG_ED25519, PublicKey::Ed25519(_)) => SigAlg::Ed25519,
+            (SIG_ECDSA_SECP256R1_SHA256, PublicKey::P256(_)) => SigAlg::EcdsaSha256,
+            (SIG_ECDSA_SECP384R1_SHA384, PublicKey::P384(_)) => SigAlg::EcdsaSha384,
+            (SIG_RSA_PSS_SHA256, PublicKey::Rsa(_)) => SigAlg::PssSha256,
+            (SIG_RSA_PSS_SHA384, PublicKey::Rsa(_)) => SigAlg::PssSha384,
+            (SIG_RSA_PSS_SHA512, PublicKey::Rsa(_)) => SigAlg::PssSha512,
             _ => return Err(TlsError::Unsupported),
         };
-        if key.alg() != alg {
-            return Err(TlsError::BadSignature);
-        }
         let hash = transcript_hash(&self.transcript);
         let mut content = Vec::with_capacity(64 + 33 + 1 + 32);
         content.extend_from_slice(&[0x20; 64]);
@@ -1357,8 +1096,8 @@ impl Client {
         // Application traffic secrets cover ClientHello..server Finished.
         let client_secret = derive_secret(&master, b"c ap traffic", &hash_after_server)?;
         let server_secret = derive_secret(&master, b"s ap traffic", &hash_after_server)?;
-        self.client_app = Some(KeySet::from_secret(&client_secret)?);
-        self.server_app = Some(KeySet::from_secret(&server_secret)?);
+        self.client_app = Some(KeySet::from_secret(self.suite, &client_secret)?);
+        self.server_app = Some(KeySet::from_secret(self.suite, &server_secret)?);
         self.handshake_done = true;
         Ok(())
     }

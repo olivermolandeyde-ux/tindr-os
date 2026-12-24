@@ -2577,3 +2577,10 @@ Vurdert på dc47946. Tre ting står igjen som bør rettes senere: Nett har ingen
 kjører inne i skjermtjenesten til det er skrevet om i Varde), standardvinduet viser bare fem
 prosesser uten å rulle, og restposten heter «Annet» i kortet og «Kjernen og vinduer» i lista.
 
+## 2026-12-24 – Nettleser, del 1 og 2: nettverk og HTTPS
+
+Oliver: målet er å åpne konfidensiell.no. Nettverket starter nå i vanlig oppstart, og
+TLS-klienten kontrollerer en hel sertifikatkjede (RSA, P-256, P-384, AES-128-GCM eller
+ChaCha20). Prøvd mot en ekte TLS-server med egne kjeder; fem slags feil avvises, og prøven
+fanger en plantet feil. Gjenstår: henting i nettleserens prosess, appen og visningen.
+

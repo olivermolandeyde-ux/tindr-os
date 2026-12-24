@@ -27,6 +27,7 @@ pub mod socket;
 pub mod tcp;
 pub mod tls;
 pub mod udp;
+mod x509;
 
 #[cfg(test)]
 mod http_tests;

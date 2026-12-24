@@ -2599,3 +2599,10 @@ terminal som på Linux med blå skrift, og den er lesbar på mørk flate. Fargen
 `apps/terminal/terminal.varde`; de kan flyttes til `design/tokens.toml` når Varde-appene kan
 lese dem derfra.
 
+## 2026-12-24 – HTTPS: egen kjedekontroll, rotsertifikater fra Mozilla
+
+Alternativer: (a) porte et ferdig TLS-bibliotek, (b) utvide vår egen klient med reviderte
+kryptobibliotek. Valgt (b): regelen er egen kode med tredjeparts kryptografi. Rotlisten tas
+fra `webpki-roots` (Mozillas liste, datalisens CDLA-Permissive-2.0). Ikke kjente kritiske
+utvidelser og navnebegrensninger avvises. Tilbakekalling (OCSP/CRL) sjekkes ikke ennå.
+
