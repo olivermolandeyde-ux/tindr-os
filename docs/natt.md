@@ -200,3 +200,6 @@ eller engelsk språk? Jeg og Varde-økta mener det valget er ditt.
 - **Styreplaten på HP-en virker** (Olivers video, 25. desember 15:57): pekeren flytter seg,
   og han åpnet og lukket et program med den. Tre feil lå i veien: kontrolleren hadde ingen
   adresse, PCI-funksjoner over 0 ble ikke lest, og driveren ga opp for tidlig.
+
+**Wi-Fi: Intels fastvare starter på HP-en** (25. desember, ettermiddag). Det gir ikke nett
+ennå. Neste: ta imot meldingene fra fastvaren.

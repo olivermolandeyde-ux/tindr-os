@@ -27,3 +27,17 @@ reviderte bibliotek, aldri egen).
 - Kortet trenger Intels fastvare (`iwlwifi-bz-b0-fm-c0-*.ucode` eller en nær utgave, hvilken
   viser trinn 1). Den er Intels egen fil og skal føres i `docs/third-party.md`.
 - Det er mange runder med prøving. Ikke regn med nett i løpet av én natt.
+
+## Hvor langt (25. desember)
+
+- Trinn 1 og 2 virker på Olivers HP: `rev 461 radio 20112200`, deretter
+  `alive 1 causes 00000003 loader 00000001`. Fastvaren kjører.
+- `received 00000000`: fastvarens første melding ble ikke talt opp ennå. Det er det
+  første å få til i trinn 3.
+
+Trinn 3 i mindre biter:
+
+1. Ta imot meldingene fra fastvaren (køen for mottak).
+2. Sende kommandoer til den (kommandokøen).
+3. Laste `pnvm`-filen og kjøre oppstartskommandoene.
+4. Søke etter nettverk og vise navnene.
