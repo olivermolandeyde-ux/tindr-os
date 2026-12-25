@@ -393,6 +393,10 @@ impl Apps {
             values[usize::from(setting::PROCESSORS)] = usage.cpus as u32;
         }
         values[usize::from(setting::UPTIME)] = (uptime_ns() / 60_000_000_000) as u32;
+        let (wifi, revision, radio) = zelqa_rt::radio();
+        values[usize::from(setting::WIFI)] = wifi;
+        values[usize::from(setting::WIFI_REVISION)] = revision;
+        values[usize::from(setting::WIFI_RADIO)] = radio;
         // Memory in use and the time it has run change all the time: told at most every
         // other second, else the app would be drawn for every megabyte.
         let soon = uptime_ns().saturating_sub(client.measured) < 2_000_000_000;

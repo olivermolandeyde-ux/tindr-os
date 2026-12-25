@@ -50,6 +50,27 @@ fn tegnFor(side: String) -> String {
     return "lyd"
 }
 
+/// A 32-bit number as the eight signs a register is written with.
+fn heks(tall: Int) -> String {
+    var rest = tall
+    if rest < 0 { rest += 4294967296 }
+    let tegnene = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    var ut = ""
+    for _ in 0..<8 {
+        ut = "\(tegnene[rest % 16])\(ut)"
+        rest /= 16
+    }
+    return ut
+}
+
+/// How far the Wi-Fi driver came with the card, in words.
+fn kortet(steg: Int) -> String {
+    if steg == 1 { return "Kortet er funnet og vekket (Intel 8086:7740)." }
+    if steg == 2 { return "Kortet er funnet, men blir ikke gitt fra seg." }
+    if steg == 3 { return "Kortet er funnet, men våkner ikke." }
+    return "Kortet er funnet, men svarer ikke."
+}
+
 /// A page for something ZELQA has no support for yet says so, and offers nothing.
 fn mangler(side: String) -> [String] {
     if side == "Wi-Fi" { return ["Ingen driver for trådløse nettkort.", "Kablet nett virker."] }
@@ -350,7 +371,15 @@ app ZelqaInnstillinger {
                         }.utfylling(.m).stil(.dempet)
                         Tekst("Språket på skjermen er norsk bokmål. Flere språk kommer.").stil(.dempet)
                     }
-                    if mangler(valgt()).antall > 0 {
+                    if valgt() == "Wi-Fi" && tall("wifi") > 0 {
+                        // What the driver has read, for the one who is making it work.
+                        Kolonne(avstand: .s, justering: .strekk) {
+                            Tekst(kortet(steg: tall("wifi")))
+                            Tekst("Utgave \(heks(tall: tall("wifi-utgave")))  ·  radio \(heks(tall: tall("wifi-radio")))")
+                            Tekst("Nett over Wi-Fi virker ikke ennå.").stil(.dempet)
+                        }.utfylling(.m).stil(.dempet)
+                    }
+                    if mangler(valgt()).antall > 0 && !(valgt() == "Wi-Fi" && tall("wifi") > 0) {
                         // An empty page says why, under its own sign.
                         Kolonne(avstand: .s, justering: .midt) {
                             Ikon("flis:" + tegnFor(valgt()))

@@ -1269,6 +1269,10 @@ name = "zelqa-wasm"
 version = "0.0.1"
 
 [[package]]
+name = "zelqa-wifi"
+version = "0.0.1"
+
+[[package]]
 name = "zelqa-window"
 version = "0.0.1"
 

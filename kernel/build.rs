@@ -220,6 +220,8 @@ fn build_desktop_deps(root: &Path, target: &str) -> (PathBuf, PathBuf, Vec<PathB
         "crates/zelqa-varde",
         // Programs of more files than their main one.
         "userland/xhci",
+        "userland/iwlwifi",
+        "crates/zelqa-wifi",
         "third_party/varde",
         "design",
     ] {
@@ -513,6 +515,15 @@ fn main() {
         &[],
     );
     let input_extern = ("zelqa_input", input_rlib.to_string_lossy().into_owned());
+    let wifi_rlib = build_rlib(
+        &manifest,
+        user_target,
+        &out_dir,
+        "zelqa_wifi",
+        &root.join("crates/zelqa-wifi/src/lib.rs"),
+        &[],
+    );
+    let wifi_extern = ("zelqa_wifi", wifi_rlib.to_string_lossy().into_owned());
     let i2c_rlib = build_rlib(
         &manifest,
         user_target,
@@ -725,6 +736,13 @@ fn main() {
         &root.join("userland/e1000e/main.rs"),
         "e1000e.elf",
         std::slice::from_ref(&rt_extern),
+    );
+    let iwlwifi = build_bin(
+        user_target,
+        &out_dir,
+        &root.join("userland/iwlwifi/main.rs"),
+        "iwlwifi.elf",
+        &[rt_extern.clone(), wifi_extern.clone()],
     );
     let hda = build_bin(
         user_target,
@@ -1074,6 +1092,7 @@ fn main() {
     let touchpad_bytes = read(&touchpad);
     let nvme_bytes = read(&nvme);
     let ahci_bytes = read(&ahci);
+    let iwlwifi_bytes = read(&iwlwifi);
     let e1000e_bytes = read(&e1000e);
     let hda_bytes = read(&hda);
     let audio_bytes = read(&audio_service);
@@ -1171,6 +1190,7 @@ fn main() {
     let nvme_manifest_bytes = b"# NVMe controller driver\nname = nvme\nprogram = drivers/nvme.elf\nkind = driver\nmatch = 1b36:0010\nrestart = always\n";
     let ahci_manifest_bytes = b"# AHCI controller driver\nname = ahci\nprogram = drivers/ahci.elf\nkind = driver\nmatch = 8086:2922\nrestart = always\n";
     let e1000e_manifest_bytes = b"# e1000e network driver\nname = e1000e\nprogram = drivers/e1000e.elf\nkind = driver\nmatch = 8086:10d3\nrestart = always\nboot = normal\n";
+    let iwlwifi_manifest_bytes = b"# Intel Wi-Fi driver\nname = iwlwifi\nprogram = drivers/iwlwifi.elf\nkind = driver\nmatch = 8086:7740\nrestart = always\nboot = normal\n";
     let hda_manifest_bytes = b"# HD Audio controller driver\nname = hda\nprogram = drivers/hda.elf\nkind = driver\nmatch = 8086:2668\nrestart = always\n";
     let audio_manifest_bytes = b"# Audio service\nname = audio\nprogram = services/audio.elf\nkind = service\nrestart = always\n";
     let mut b = zelqa_initrd::Builder::new();
@@ -1240,6 +1260,10 @@ fn main() {
     b.add("drivers/ahci.elf", &ahci_bytes).expect("ahci name");
     b.add("drivers/ahci.manifest", ahci_manifest_bytes)
         .expect("ahci manifest name");
+    b.add("drivers/iwlwifi.elf", &iwlwifi_bytes)
+        .expect("iwlwifi name");
+    b.add("drivers/iwlwifi.manifest", iwlwifi_manifest_bytes)
+        .expect("iwlwifi manifest name");
     b.add("drivers/e1000e.elf", &e1000e_bytes)
         .expect("e1000e name");
     b.add("drivers/e1000e.manifest", e1000e_manifest_bytes)

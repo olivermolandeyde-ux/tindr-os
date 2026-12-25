@@ -92,6 +92,7 @@ pub const SYS_SYSTEM_SET: u64 = 63;
 pub const SYS_APP_UNINSTALL: u64 = 64;
 pub const SYS_FS_SEEK: u64 = 65;
 pub const SYS_TIME: u64 = 66;
+pub const SYS_RADIO: u64 = 84;
 pub const ERR_BAD_HANDLE: u64 = u64::MAX - 3;
 pub const ERR_NOMEM: u64 = u64::MAX - 4;
 pub const ERR_BUSY: u64 = u64::MAX - 5;
@@ -681,6 +682,19 @@ pub fn close(handle: u64) -> u64 {
 /// Registers this Task's NIC MAC with the kernel stack and starts DHCPv4.
 pub fn net_open(mac: &[u8; 6]) -> u64 {
     syscall(SYS_NET_OPEN, mac.as_ptr() as u64, mac.len() as u64, 0, 0)
+}
+
+/// The Wi-Fi driver's word on the card it holds `handle` to.
+pub fn radio_tell(handle: u64, state: u32, hw_rev: u32, rf_id: u32) -> u64 {
+    let numbers = u64::from(hw_rev) | u64::from(rf_id) << 32;
+    syscall(SYS_RADIO, handle, u64::from(state), numbers, 0)
+}
+
+/// What the Wi-Fi driver has said: its state (0 when there is no card), the card's
+/// revision and the radio's.
+pub fn radio() -> (u32, u32, u32) {
+    let part = |which: u64| syscall(SYS_RADIO, 0, which, 0, 0) as u32;
+    (part(0), part(1), part(2))
 }
 
 /// Reads the kernel network configuration: IPv4, mask, router and DNS.

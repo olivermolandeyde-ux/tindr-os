@@ -5440,3 +5440,24 @@ fn in_high_contrast_icon_buttons_and_slider_tracks_have_edges() {
     let top = r.y + r.h / 2 - 3;
     assert!(bright(&px, r.x + r.w - 20, top), "{r:?}");
 }
+
+#[test]
+fn settings_shows_what_the_wifi_driver_has_read() {
+    let mut b = settings_app();
+    b.click("Wi-Fi");
+    settle(&mut b);
+    b.shows("Ikke støttet ennå");
+    for (name, value) in [
+        ("wifi", "1"),
+        ("wifi-utgave", "4588608"),
+        ("wifi-radio", "2882343476"),
+    ] {
+        let mut disk = b.machine.0.borrow_mut();
+        disk.settings.push((name.into(), value.into()));
+    }
+    b.app.refresh();
+    settle(&mut b);
+    b.shows("Kortet er funnet og vekket (Intel 8086:7740).");
+    b.shows("Utgave 00460440  ·  radio abcd1234");
+    assert!(!b.texts().iter().any(|t| t == "Ikke støttet ennå"));
+}

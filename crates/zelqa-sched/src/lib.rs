@@ -177,6 +177,8 @@ pub const SYS_INSPECT_GRANT: u64 = 81;
 pub const SYS_TASK_LIST: u64 = 82;
 /// Lets a child Task open sockets; only for who has the screen.
 pub const SYS_NET_GRANT: u64 = 83;
+/// The Wi-Fi driver says what card it found, and others ask.
+pub const SYS_RADIO: u64 = 84;
 /// What [`SYS_USAGE`] answers besides the contract's numbers: the CPUs there are online.
 pub const USAGE_ONLINE: u64 = 4;
 /// The size of one record of [`SYS_TASK_LIST`]: id, parent and argument (4 bytes each), 4
@@ -370,6 +372,7 @@ pub enum Syscall {
     AppUninstall,
     FsSeek,
     Time,
+    Radio,
     DisplayGrant,
     DisplayMap,
     Clock,
@@ -458,6 +461,7 @@ pub fn classify(number: u64) -> Option<Syscall> {
         SYS_APP_UNINSTALL => Some(Syscall::AppUninstall),
         SYS_FS_SEEK => Some(Syscall::FsSeek),
         SYS_TIME => Some(Syscall::Time),
+        SYS_RADIO => Some(Syscall::Radio),
         SYS_DISPLAY_GRANT => Some(Syscall::DisplayGrant),
         SYS_DISPLAY_MAP => Some(Syscall::DisplayMap),
         SYS_CLOCK => Some(Syscall::Clock),
@@ -827,6 +831,7 @@ mod tests {
         assert_eq!(classify(SYS_NET_GRANT), Some(Syscall::NetGrant));
         assert_eq!(classify(SYS_DISPLAY_MAP), Some(Syscall::DisplayMap));
         assert_eq!(classify(SYS_CLOCK), Some(Syscall::Clock));
+        assert_eq!(classify(SYS_RADIO), Some(Syscall::Radio));
         assert_eq!(classify(SYS_ALARM), Some(Syscall::Alarm));
         assert_eq!(classify(SYS_PENDING), Some(Syscall::Pending));
         assert_eq!(classify(SYS_USAGE), Some(Syscall::Usage));

@@ -38,7 +38,7 @@ use zelqa_sched::{
     SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_HOST, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_INSPECT_GRANT,
     SYS_INVITE, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_MEM_UNMAP, SYS_NET_GRANT, SYS_NET_INFO,
     SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX, SYS_PENDING, SYS_PIPE_CLOSE, SYS_PIPE_CREATE,
-    SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_PORT, SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP,
+    SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_PORT, SYS_RADIO, SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP,
     SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SHARE, SYS_SOCK_BIND, SYS_SOCK_CLOSE,
     SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN,
     SYS_SPAWN_CMD, SYS_SPAWN_CONFINED, SYS_SYSTEM_SET, SYS_TASK_LIST, SYS_TIME, SYS_TRY_SEND,
@@ -4206,6 +4206,7 @@ fn dispatch(
         SYS_DEV_CONFIG => sys_dev_config(world, task, a0, a1, a2, a3),
         SYS_PORT => sys_port(world, task, a0, a1, a2),
         SYS_TIME => crate::time::now(),
+        SYS_RADIO => sys_radio(world, task, a0, a1, a2),
         SYS_CLOCK => crate::time::wall().unwrap_or(ERR_NOT_FOUND),
         SYS_USAGE => sys_usage(world, task, a0),
         SYS_INSPECT_GRANT => sys_inspect_grant(world, task, a0),
@@ -5504,6 +5505,35 @@ fn sys_dev_list(world: &mut World, index: u64, ptr: u64, cap: u64) -> u64 {
         Ok(()) => rec.len() as u64,
         Err(rc) => rc,
     }
+}
+
+/// What the Wi-Fi driver has said of its card: state, revision and radio.
+static RADIO: [core::sync::atomic::AtomicU32; 3] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 3];
+
+/// `SYS_RADIO`: with no handle, part `a1` of what is known. With the handle of an open
+/// Intel device, the driver's word: state `a1` and the two numbers in `a2`.
+fn sys_radio(world: &mut World, task: u32, handle: u64, a1: u64, a2: u64) -> u64 {
+    use core::sync::atomic::Ordering::SeqCst;
+    if handle == 0 {
+        return RADIO
+            .get(a1 as usize)
+            .map_or(ERR_NOT_FOUND, |part| u64::from(part.load(SeqCst)));
+    }
+    let object = match world.tasks[task as usize]
+        .ledger
+        .lookup(Handle::from_raw(handle), rights(MMIO))
+    {
+        Ok((object, _)) => object,
+        Err(e) => return ledger_err(e),
+    };
+    if object.kind != ObjectKind::Device {
+        return ERR_BAD_HANDLE;
+    }
+    for (part, value) in RADIO.iter().zip([a1, a2 & 0xffff_ffff, a2 >> 32]) {
+        part.store(value as u32, SeqCst);
+    }
+    0
 }
 
 /// `SYS_DEV_OPEN`: claims PCI function `index` after checking vendor and device.

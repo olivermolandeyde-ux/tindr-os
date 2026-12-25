@@ -69,7 +69,7 @@ pub enum ToApp {
 /// The settings the desktop and its settings app say to each other, each a number.
 pub mod setting {
     /// What the app calls them, in the order of their keys.
-    pub const NAMES: [&str; 24] = [
+    pub const NAMES: [&str; 27] = [
         "mørk",
         "animasjoner",
         "fliser",
@@ -94,6 +94,9 @@ pub mod setting {
         "skala",
         "tastatur",
         "kontrast",
+        "wifi",
+        "wifi-utgave",
+        "wifi-radio",
     ];
     pub const DARK: u8 = 0;
     pub const MOTION: u8 = 1;
@@ -129,6 +132,10 @@ pub mod setting {
     pub const LAYOUT: u8 = 22;
     /// High contrast, on or off.
     pub const CONTRAST: u8 = 23;
+    /// The Wi-Fi card: how far it came (0 none), its revision and its radio.
+    pub const WIFI: u8 = 24;
+    pub const WIFI_REVISION: u8 = 25;
+    pub const WIFI_RADIO: u8 = 26;
     /// Asked for only: one of the desktop's own panels, 1 backup, 2 access, 3 history,
     /// 4 session.
     pub const OPEN: u8 = 200;
