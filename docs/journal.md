@@ -2677,3 +2677,10 @@ Blokkerende: adressefeltet beholdt markøren etter Enter, så mellomrom kunne ø
 adressen, og tastaturet rullet ikke siden. Nå går tastaturet til siden når den kommer.
 Sider uten tittel heter det nettstedet heter. 211 vertsprøver. Ny vurdering av funksjon
 gjenstår.
+
+## 2026-12-25 – Nettleser, funksjon vurdert: 4
+
+Blokkerende: et klikk i adressefeltet markerte ikke adressen, så ny tekst havnet etter den
+gamle. Rettet. Rettet også: navn med æ, ø og å slås opp (Punycode). Ikke rettet: `#`-lenker
+gir ingen ny plass i historikken, og tastetrykk under en treg henting overses. 212
+vertsprøver. Ny vurdering gjenstår.

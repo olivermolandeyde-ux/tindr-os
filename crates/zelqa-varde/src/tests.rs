@@ -5226,6 +5226,18 @@ fn after_going_to_a_page_the_keyboard_is_the_pages() {
 }
 
 #[test]
+fn a_click_in_the_address_marks_it_so_that_writing_replaces_it() {
+    let mut b = shown("<p>x</p>");
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.write("vg.no");
+    b.key(Key::Enter);
+    settle(&mut b);
+    let asked = b.machine.0.borrow().fetches.last().cloned();
+    assert_eq!(asked.as_deref(), Some("https://vg.no"));
+}
+
+#[test]
 fn the_shipped_browser_is_built_from_its_source() {
     let source = include_bytes!("../../../apps/nett/nett.varde");
     let lock = include_str!("../../../apps/nett/varde.lock");

@@ -360,3 +360,15 @@ fn addresses_are_read_and_followed_as_browsers_do() {
         assert_eq!(Url::parse(bad), None, "{bad}");
     }
 }
+
+#[test]
+fn a_name_with_norwegian_letters_is_looked_up_in_its_ascii_form() {
+    let host = |text: &str| Url::parse(text).map(|u| u.host);
+    assert_eq!(
+        host("https://Blåbærsyltetøy.no/x").as_deref(),
+        Some("xn--blbrsyltety-y8ao3x.no")
+    );
+    assert_eq!(host("bücher.de").as_deref(), Some("xn--bcher-kva.de"));
+    assert_eq!(host("www.øl.no").as_deref(), Some("www.xn--l-4ga.no"));
+    assert_eq!(host("a∕b.no"), None);
+}

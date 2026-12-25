@@ -39,6 +39,7 @@ impl Url {
         };
         // `example.com.` is the same name with its end said.
         let host = host.strip_suffix('.').unwrap_or(host);
+        let host = &ascii_name(host)?;
         let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_';
         if host.is_empty() || host.len() > 253 || !host.bytes().all(plain) || host.ends_with('.') {
             return None;
@@ -142,4 +143,89 @@ fn clean(path: &str) -> String {
         }
     }
     safe
+}
+/// A name with letters outside ASCII, as `blåbær.no`, in the form it is looked up by:
+/// each such part as `xn--` and its Punycode (RFC 3492).
+fn ascii_name(host: &str) -> Option<String> {
+    if host.is_ascii() {
+        return Some(host.to_string());
+    }
+    let mut parts = Vec::new();
+    for part in host.split('.') {
+        if part.is_ascii() {
+            parts.push(part.to_string());
+            continue;
+        }
+        // Only letters and figures of some alphabet and `-`; signs would mislead.
+        let plain = part.chars().all(|c| c.is_alphanumeric() || c == '-');
+        let small: Vec<char> = part.chars().flat_map(char::to_lowercase).collect();
+        if !plain || small.len() > 63 {
+            return None;
+        }
+        parts.push(format!("xn--{}", punycode(&small)?));
+    }
+    Some(parts.join("."))
+}
+
+fn punycode(input: &[char]) -> Option<String> {
+    let digit = |d: u32| {
+        char::from(if d < 26 {
+            b'a' + d as u8
+        } else {
+            b'0' + d as u8 - 26
+        })
+    };
+    let mut out: String = input.iter().filter(|c| c.is_ascii()).collect();
+    let basic = out.len() as u32;
+    let (mut done, mut next, mut delta, mut bias) = (basic, 128u32, 0u32, 72u32);
+    if basic > 0 {
+        out.push('-');
+    }
+    while (done as usize) < input.len() {
+        let least = input
+            .iter()
+            .map(|&c| c as u32)
+            .filter(|&c| c >= next)
+            .min()?;
+        delta = delta.checked_add((least - next).checked_mul(done + 1)?)?;
+        next = least;
+        for &c in input {
+            if (c as u32) < next {
+                delta = delta.checked_add(1)?;
+            }
+            if c as u32 != next {
+                continue;
+            }
+            let mut q = delta;
+            let mut k = 36u32;
+            loop {
+                let t = k.saturating_sub(bias).clamp(1, 26);
+                if q < t {
+                    break;
+                }
+                out.push(digit(t + (q - t) % (36 - t)));
+                q = (q - t) / (36 - t);
+                k += 36;
+            }
+            out.push(digit(q));
+            // How the next number is written is fitted to this one.
+            let mut d = if done == basic {
+                delta / 700
+            } else {
+                delta / 2
+            };
+            d += d / (done + 1);
+            let mut k = 0;
+            while d > (35 * 26) / 2 {
+                d /= 35;
+                k += 36;
+            }
+            bias = k + (36 * d) / (d + 38);
+            delta = 0;
+            done += 1;
+        }
+        delta += 1;
+        next += 1;
+    }
+    Some(out)
 }

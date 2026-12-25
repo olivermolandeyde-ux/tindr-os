@@ -767,6 +767,19 @@ impl App {
         let id = n.id;
         let lifts = n.has(prop::DRAGS);
         let kind = n.kind;
+        // The first press in an address or search field marks all of it, so that what is
+        // then written takes its place.
+        if kind == Kind::Field && self.focus != Some(id) && paint::field_lead(&n.hint).0 > 0 {
+            let end = n.text.len();
+            self.focus = Some(id);
+            self.caret = true;
+            let edit = self.edit(id);
+            edit.put(0, false);
+            edit.put(end, true);
+            self.grab = None;
+            self.show_edit(id);
+            return;
+        }
         self.focus = n.takes_focus().then_some(id);
         self.grab = Some(match kind {
             _ if lifts => Grab::Lift {
