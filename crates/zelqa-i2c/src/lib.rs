@@ -38,6 +38,8 @@ const ENABLE: usize = 0x6c;
 const STATUS: usize = 0x70;
 const SDA_HOLD: usize = 0x7c;
 const ABORT_SOURCE: usize = 0x80;
+const SEND_HELD: usize = 0x74;
+const RECEIVE_HELD: usize = 0x78;
 const ENABLE_STATUS: usize = 0x9c;
 const TYPE: usize = 0xfc;
 /// What [`TYPE`] reads as on this controller.
@@ -85,6 +87,9 @@ const CAUTIOUS: Timing = (900, 1100, 0);
 #[derive(Debug)]
 pub struct Controller<R: Regs> {
     regs: R,
+    /// What the controller showed when a transaction last ran out of time, before it
+    /// was switched off: status, raw interrupts, send and receive levels, and the lines.
+    pub stuck: [u32; 5],
 }
 
 impl<R: Regs> Controller<R> {
@@ -109,7 +114,10 @@ impl<R: Regs> Controller<R> {
         if kind != DESIGNWARE {
             return Err(Fault::Unknown(kind));
         }
-        let mut controller = Self { regs };
+        let mut controller = Self {
+            regs,
+            stuck: [0; 5],
+        };
         controller.disable()?;
         let (high, low, hold) = timing.or(left).unwrap_or(CAUTIOUS);
         // Master, repeated start allowed, not a slave; speed 1 is standard, 2 fast.
@@ -150,6 +158,8 @@ impl<R: Regs> Controller<R> {
             return Err(Fault::Aborted(why));
         }
         if self.regs.now_ns().saturating_sub(start) > limit {
+            self.stuck = [STATUS, RAW_INTR, SEND_HELD, RECEIVE_HELD, ENABLE_STATUS]
+                .map(|at| self.regs.read(at));
             self.disable()?;
             return Err(Fault::TimedOut);
         }

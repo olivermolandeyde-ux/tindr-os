@@ -17,8 +17,6 @@
 
 const E1000E_VENDOR: u16 = 0x8086;
 const E1000E_DEVICE: u16 = 0x10d3;
-/// The wired card of an Arrow Lake laptop (I219): the same registers and rings.
-const I219_DEVICE: u16 = 0x57a1;
 
 const REG_CTRL: u64 = 0x0000;
 const REG_STATUS: u64 = 0x0008;
@@ -571,7 +569,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
         let this = index;
         index += 1;
-        if info.vendor != E1000E_VENDOR || (info.device != E1000E_DEVICE && info.device != I219_DEVICE) {
+        if info.vendor != E1000E_VENDOR || info.device != E1000E_DEVICE {
             continue;
         }
         let handle = zelqa_rt::dev_open(this, info.vendor, info.device);

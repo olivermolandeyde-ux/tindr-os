@@ -319,13 +319,15 @@ pub fn init(
             }
         }
     }
-    // Every function is named, so that a photograph of the screen says what a machine
-    // has, also what no driver is for. Bus, device and function; ids; class.
-    for four in st.devs[..st.count].chunks(4) {
+    // In a diagnostic start every function is named, so that a photograph of the screen
+    // says what a machine has, also what no driver is for. Bus, device and function;
+    // ids; class.
+    let listed = if crate::diag_mode() { st.count } else { 0 };
+    for four in st.devs[..listed].chunks(4) {
         crate::kprintln!("pci: {}", Named(four));
     }
     // Where the functions of the first bus were put, for the same photograph.
-    for d in st.devs[..st.count].iter().filter(|d| d.bus == 0) {
+    for d in st.devs[..listed].iter().filter(|d| d.bus == 0) {
         if let Some(bar) = d.bars.iter().find(|b| b.size != 0 && !b.io) {
             crate::kprintln!(
                 "pci: 00:{:02x}.{} at {:#x} size {:#x}",

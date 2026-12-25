@@ -2786,7 +2786,10 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
     // Functions above 0 of a device are found: this machine has some at 00:1f.
     if t.name == "hp-pc-boot"
         && outcome.passed
-        && !outcome.log.iter().any(|l| l.contains("00:1f.2 "))
+        && !outcome
+            .log
+            .iter()
+            .any(|l| l.contains("pci: 6 device functions"))
     {
         outcome.passed = false;
         outcome.summary = format!(

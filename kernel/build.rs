@@ -1189,7 +1189,6 @@ fn main() {
     let xhci_manifest_bytes = b"# xHCI USB controller driver\nname = xhci\nprogram = drivers/xhci.elf\nkind = driver\nmatch = class:0c0330\nrestart = always\nboot = normal\n";
     let nvme_manifest_bytes = b"# NVMe controller driver\nname = nvme\nprogram = drivers/nvme.elf\nkind = driver\nmatch = 1b36:0010\nrestart = always\n";
     let ahci_manifest_bytes = b"# AHCI controller driver\nname = ahci\nprogram = drivers/ahci.elf\nkind = driver\nmatch = 8086:2922\nrestart = always\n";
-    let i219_manifest_bytes = b"# Intel I219, driven by the e1000e driver\nname = i219\nprogram = drivers/e1000e.elf\nkind = driver\nmatch = 8086:57a1\nrestart = always\nboot = normal\n";
     let e1000e_manifest_bytes = b"# e1000e network driver\nname = e1000e\nprogram = drivers/e1000e.elf\nkind = driver\nmatch = 8086:10d3\nrestart = always\nboot = normal\n";
     let iwlwifi_manifest_bytes = b"# Intel Wi-Fi driver\nname = iwlwifi\nprogram = drivers/iwlwifi.elf\nkind = driver\nmatch = 8086:7740\nrestart = always\nboot = normal\n";
     let hda_manifest_bytes = b"# HD Audio controller driver\nname = hda\nprogram = drivers/hda.elf\nkind = driver\nmatch = 8086:2668\nrestart = always\n";
@@ -1267,8 +1266,6 @@ fn main() {
         .expect("iwlwifi manifest name");
     b.add("drivers/e1000e.elf", &e1000e_bytes)
         .expect("e1000e name");
-    b.add("drivers/i219.manifest", i219_manifest_bytes)
-        .expect("i219 manifest name");
     b.add("drivers/e1000e.manifest", e1000e_manifest_bytes)
         .expect("e1000e manifest name");
     b.add("drivers/hda.elf", &hda_bytes).expect("hda name");
