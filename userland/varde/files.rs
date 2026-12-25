@@ -15,7 +15,7 @@ use zelqa_varde::{Entry, Status};
 /// The kernel's answer when a name is taken.
 const EXISTS: u64 = u64::MAX - 7;
 /// The most one call can carry.
-const MAX_IO: usize = 256 * 1024;
+const MAX_IO: usize = 2 * 1024 * 1024;
 
 fn answer(rc: u64) -> Result<u64, Status> {
     match rc {

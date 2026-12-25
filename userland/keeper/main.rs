@@ -25,7 +25,7 @@ const HOME: &str = "/home";
 /// How often `/home` is looked at.
 const EVERY_NS: u64 = 2_000_000_000;
 /// The most one read of a file or a folder can give (the kernel's own limit).
-const MOST: usize = 256 * 1024;
+const MOST: usize = 2 * 1024 * 1024;
 
 struct Disk {
     ready: Ready,

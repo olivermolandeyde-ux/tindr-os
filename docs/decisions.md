@@ -2621,3 +2621,10 @@ Oliver ba om en egen søkemotor og har en server i Azure. Surfy er et vanlig ser
 HTML-leser, så ingen ny tredjepartskode. Skymiljøet kan ikke logge inn med SSH; derfor
 installerer en GitHub-jobb det, med hemmeligheter Oliver legger inn selv. Nettleseren bruker
 DuckDuckGo til serveren er oppe og adressen er kjent.
+
+## Større filer: 2 MiB per fil og 4 MiB i `/home` (25. desember 2026)
+
+Ingen fil kunne være større enn 256 kB, og `/home` var 1 MiB. Valg: (a) heve bare
+lesegrensen, (b) heve til det filsystemet tåler (2 MiB) og gjøre `/home` 4 MiB, så en
+datadisk på 8 MiB rommer begge kopiene, (c) bygge om filsystemet for større filer. Valgt (b).
+Bilder rett fra en telefon er ofte større enn 2 MiB; det krever (c) senere.

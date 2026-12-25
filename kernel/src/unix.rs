@@ -17,9 +17,11 @@ use zelqa_update::{SystemImage, Version};
 
 const ERR_IO: u64 = u64::MAX - 9;
 const RAM_BLOCKS: usize = 512;
-/// Separate userdata volume mounted at `/home` (1 MiB).
-const HOME_BLOCKS: usize = 256;
-const MAX_IO: u64 = 256 * 1024;
+/// Separate userdata volume mounted at `/home` (4 MiB). The data disk keeps two copies
+/// of all of it, so a disk of 8 MiB holds it.
+const HOME_BLOCKS: usize = 1024;
+/// The most one read or write can move: more than the largest file of the file system.
+const MAX_IO: u64 = 2 * 1024 * 1024;
 /// Bytes one pipe can hold before a writer gets `ERR_AGAIN`.
 const PIPE_CAP: usize = 256 * 1024;
 

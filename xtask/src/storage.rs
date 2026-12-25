@@ -31,7 +31,20 @@ impl Blocks for Image {
 /// A new, marked disk with nothing saved on it.
 pub fn new_disk(path: &Path) -> Result<(), String> {
     let mut image = Image(vec![0; DISK_BYTES]);
-    Store::mark(&mut image).map_err(|e| format!("mark the data disk: {e:?}"))?;
+    // It holds one large file from the start, which the machine must read in and write
+    // out again unharmed. Its name is hidden, so that no window shows it.
+    let large = large_file();
+    let mut picture = archive::empty();
+    let entry = archive::Entry {
+        path: LARGE,
+        data: Some(&large),
+    };
+    if !archive::push(&mut picture, &entry) {
+        return Err("the large file could not be put on the data disk".into());
+    }
+    Store::mark(&mut image)
+        .and_then(|mut store| store.save(&picture))
+        .map_err(|e| format!("mark the data disk: {e:?}"))?;
     std::fs::write(path, image.0).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
@@ -84,6 +97,13 @@ pub fn disk_with_pictures(path: &Path) -> Result<(), String> {
     std::fs::write(path, image.0).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
+const LARGE: &str = ".stor";
+
+/// A file much larger than one read used to take, with bytes that tell their place.
+fn large_file() -> Vec<u8> {
+    (0..1_500_000u32).map(|i| (i ^ (i >> 11)) as u8).collect()
+}
+
 /// How many files and folders the newest picture on the disk holds; an error when it
 /// holds none of what the file manager makes.
 pub fn saved_files(path: &Path) -> Result<usize, String> {
@@ -93,6 +113,10 @@ pub fn saved_files(path: &Path) -> Result<usize, String> {
         .map_err(|e| format!("the data disk: {e:?}"))?
         .ok_or("nothing was saved on the data disk")?;
     let entries = archive::entries(&picture).ok_or("the saved picture cannot be read")?;
+    let large = entries.iter().find(|e| e.path == LARGE);
+    if large.and_then(|e| e.data) != Some(large_file().as_slice()) {
+        return Err("the large file did not come through the machine unharmed".into());
+    }
     let choices = entries.iter().find(|e| e.path == ".innstillinger");
     let text = choices
         .and_then(|e| e.data)

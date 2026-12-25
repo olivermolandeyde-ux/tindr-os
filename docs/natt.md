@@ -149,3 +149,5 @@ Uløst: markøren i Editor kom én gang ikke tilbake etter at vinduet var flytte
 - Nettleseren har bestått fersk vurdering: design 5, funksjon 5, kode 5. Rettet underveis
   blant annet: mellomrom mellom lenker forsvant, klikk i adressefeltet markerte ikke adressen,
   adresser med æøå virket ikke, store forsider ble avvist.
+- Filer kan nå være 2 MiB (før 256 kB), og `/home` er 4 MiB (før 1 MiB). En fil på 1,5 MB
+  kommer uskadd gjennom en omstart. Større bilder krever at filsystemet bygges om.
