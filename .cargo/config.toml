@@ -17,3 +17,11 @@ rustflags = ["-C", "relocation-model=pie", "-C", "link-arg=-pie", "-C", "link-ar
 # crates/zelqa-rng.
 [target.x86_64-unknown-none]
 rustflags = ["-C", "link-arg=-z", "-C", "link-arg=separate-loadable-segments", "-C", "force-frame-pointers=yes", "--cfg", "poly1305_force_soft", "--cfg", "curve25519_dalek_backend=\"serial\"", "--cfg", "chacha20_force_soft", "--cfg", "aes_force_soft", "--cfg", "polyval_force_soft"]
+
+# No debug database for the loader: its number and time are made from paths on the
+# building machine, and the same source must give the same bytes.
+[target.x86_64-unknown-uefi]
+rustflags = ["-C", "link-arg=/DEBUG:NONE"]
+
+[target.aarch64-unknown-uefi]
+rustflags = ["-C", "link-arg=/DEBUG:NONE"]

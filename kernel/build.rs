@@ -27,6 +27,19 @@ fn rustc_common(cmd: &mut Command, target: &str) {
         .arg("panic=abort")
         .arg("-C")
         .arg("debuginfo=0");
+    // The programs carry the paths of their sources (panic messages). Written from the
+    // repository and from Cargo's folder, the same source gives the same programs
+    // wherever it lies.
+    let kernel = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if let Some(root) = kernel.parent() {
+        cmd.arg(format!("--remap-path-prefix={}=zelqa", root.display()));
+    }
+    if let Some(home) = std::env::var_os("CARGO_HOME") {
+        cmd.arg(format!(
+            "--remap-path-prefix={}=cargo",
+            Path::new(&home).display()
+        ));
+    }
 }
 
 fn build_rlib(

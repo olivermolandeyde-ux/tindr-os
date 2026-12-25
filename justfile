@@ -37,6 +37,10 @@ bench:
 image arch="all":
     cargo xtask image {{arch}}
 
+# Build the images here and from a copy of the source elsewhere, and compare.
+repro arch="all":
+    cargo xtask repro {{arch}}
+
 # 30-minute syscall fuzz soak in QEMU on both architectures (parallel, logs in build/fuzz-soak/).
 fuzz-30m:
     cargo xtask fuzz-soak 30

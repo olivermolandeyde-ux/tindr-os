@@ -10,6 +10,7 @@ mod png;
 mod ppm;
 mod qemu;
 mod qmp;
+mod repro;
 mod scenes;
 mod serial;
 mod storage;
@@ -1833,6 +1834,7 @@ fn main() -> ExitCode {
         Some("scenes") => scenes::check(&ALL, bless_requested()),
         Some("build") => arch_arg(&args, 1).and_then(|a| build(&a)),
         Some("image") => arch_arg(&args, 1).and_then(|a| make_images(&a)),
+        Some("repro") => arch_arg(&args, 1).and_then(|a| repro::repro(&a)),
         Some("test") => arch_arg(&args, 1).and_then(|a| test(&a, args.get(2).map(String::as_str))),
         Some("run") => {
             arch_arg(&args, 1).and_then(|a| run_qemu(&a, args.get(2).map(String::as_str)))
@@ -1912,7 +1914,7 @@ fn bless_refusal(command: &str, value: Option<&std::ffi::OsStr>) -> Result<(), S
 }
 
 fn usage() -> String {
-    "usage: cargo xtask <check | build [arch] | image [arch] | test [arch] [name] | run <arch> [name] | stress <arch> [name] [runs] | fuzz-soak [minutes] | bench | ci>\n       arch = x86 | arm | all".into()
+    "usage: cargo xtask <check | build [arch] | image [arch] | repro [arch] | test [arch] [name] | run <arch> [name] | stress <arch> [name] [runs] | fuzz-soak [minutes] | bench | ci>\n       arch = x86 | arm | all".into()
 }
 
 fn arch_arg(args: &[String], i: usize) -> Result<Vec<Arch>, String> {
@@ -3394,8 +3396,11 @@ fn ab_disk_bytes() -> Result<Vec<u8>, String> {
 }
 
 fn make_system_image() -> Result<std::path::PathBuf, String> {
-    let out = repo_root().join("build/zelqa-system.zelsys");
+    let dir = repo_root().join("build");
+    let out = dir.join("zelqa-system.zelsys");
     let bytes = system_image_bytes()?;
+    // Nothing else may have made the folder yet, as in a fresh checkout.
+    std::fs::create_dir_all(&dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     std::fs::write(&out, bytes).map_err(|e| format!("write {}: {e}", out.display()))?;
     Ok(out)
 }

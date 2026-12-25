@@ -128,3 +128,11 @@ outside an extracted prefix. Nested KVM opened but was slower than TCG here
 
 `assets/fonts/fjord-sans/figures.py` needs `fontTools` and `skia-pathops` in a Python virtual
 environment (installed with `pip` there). Neither is needed to build the system.
+
+## Reproduserbare bygg
+
+`cargo xtask repro [x86|arm|all]` bygger bildene her og fra en kopi av kildekoden i en tom
+mappe, og sammenligner dem byte for byte. Det trenger rundt 2 GB ledig plass per
+arkitektur. Likheten gjelder med samme verktøykjede (`rust-toolchain.toml`) og samme
+versjon av mtools. Filtidene i bildene er satt til 1. januar 2026; `SOURCE_DATE_EPOCH`
+overstyrer.
