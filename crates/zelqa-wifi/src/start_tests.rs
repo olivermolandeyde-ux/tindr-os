@@ -85,9 +85,24 @@ fn the_card_is_told_where_each_section_is() {
         commands: 0x5000,
     };
     context(&mut told, at);
-    let word = |at: usize| u64::from_le_bytes(told[at..at + 8].try_into().unwrap());
-    assert_eq!((word(8), word(96), word(60)), (0x2000, 0x1000, 0x3000));
-    assert_eq!(told[104..108], SCRATCH_USED.to_le_bytes());
+    // The whole context, written out field by field from the card's layout.
+    let mut wanted = Vec::new();
+    wanted.extend_from_slice(&[0; 8]); // version, size, config
+    for address in [0x2000_u64, 0x4000, 0x2800, 0x2c00, 0] {
+        // notes, receive status, two tail positions, no head positions
+        wanted.extend_from_slice(&address.to_le_bytes());
+    }
+    wanted.extend_from_slice(&[0; 4]); // sizes of the index arrays
+    for address in [0x5000_u64, 0x3000] {
+        wanted.extend_from_slice(&address.to_le_bytes());
+    }
+    wanted.extend_from_slice(&[4, 0, 9, 0]); // queue sizes
+    wanted.extend_from_slice(&[0; 16]); // vectors, header sizes, flags
+    wanted.extend_from_slice(&0x1000_u64.to_le_bytes());
+    wanted.extend_from_slice(&SCRATCH_USED.to_le_bytes());
+    wanted.extend_from_slice(&[0; 4]);
+    assert_eq!(wanted.len(), CONTEXT);
+    assert_eq!(told[..], wanted[..]);
 }
 
 #[derive(Default)]
@@ -146,6 +161,11 @@ fn the_card_runs_when_it_is_told_everything_and_silence_is_said() {
         ..Card_::default()
     };
     assert!(start(&mut card, launch).alive);
+    // The card was told that this system has it, and to leave L0s alone.
+    assert_ne!(card.read(0x088) & 1 << 5, 0);
+    assert_ne!(card.read(0x03c) & 2, 0);
+    assert_eq!(card.read(0x444), 0x03d0_5c00);
+    assert_eq!(card.read(0x44c), 1 << 24);
     assert_eq!(card.read(0x460), 64 | 512 << 16);
     let mut quiet = Card_::default();
     assert!(!start(&mut quiet, launch).alive);

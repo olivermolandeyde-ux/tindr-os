@@ -10,9 +10,9 @@ const DEVICE: u16 = 0x7740;
 /// Intel's own file for this card and radio, unchanged; see `docs/third-party.md`.
 static FIRMWARE: &[u8] =
     include_bytes!("../../third_party/firmware/iwlwifi/iwlwifi-bz-b0-fm-c0-c107.ucode");
-/// The card and radio that file is for.
-const FOR_REVISION: u32 = 0x460;
-const FOR_RADIO: u32 = 0x0011_2000;
+/// The card and radio that file is for: chip step B and radio step C.
+const FOR_REVISION: u32 = 0x461;
+const FOR_RADIO: u32 = 0x0011_2200;
 /// What Settings is told once the firmware has been tried.
 const RUNS: u32 = 6;
 const DOES_NOT_RUN: u32 = 7;
@@ -69,8 +69,9 @@ fn store(va: u64, bytes: &[u8]) {
     }
 }
 
-/// Lays out in memory all the card reads when it starts.
-fn lay_out(hw_rev: u32) -> Option<zelqa_wifi::Launch> {
+/// Lays out in memory all the card reads when it starts. Also gives where the card says
+/// how many receive buffers it has filled.
+fn lay_out(hw_rev: u32) -> Option<(zelqa_wifi::Launch, u64)> {
     use zelqa_wifi::{boot, fw};
     let firmware = fw::parse(FIRMWARE).ok()?;
     let mut pool = Pool {
@@ -96,11 +97,14 @@ fn lay_out(hw_rev: u32) -> Option<zelqa_wifi::Launch> {
     let mut area = [0u8; boot::SCRATCH];
     boot::scratch(&mut area, hw_rev, free, &firmware, &placed).ok()?;
     store(scratch_va, &area);
+    let info = pool.take(PAGE)?.1;
+    let used_buffers = pool.take(512 * 4)?.1;
+    let (status_va, receive_status) = pool.take(PAGE)?;
     let places = boot::Places {
         scratch,
-        info: pool.take(PAGE)?.1,
-        used_buffers: pool.take(512 * 4)?.1,
-        receive_status: pool.take(PAGE)?.1,
+        info,
+        used_buffers,
+        receive_status,
         commands: pool.take(256 << boot::COMMANDS_LOG2)?.1,
     };
     let (context_va, context) = pool.take(boot::CONTEXT)?;
@@ -108,12 +112,13 @@ fn lay_out(hw_rev: u32) -> Option<zelqa_wifi::Launch> {
     boot::context(&mut told, places);
     store(context_va, &told);
     core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
-    Some(zelqa_wifi::Launch {
+    let launch = zelqa_wifi::Launch {
         context,
         loader,
         loader_length: firmware.loader.len() as u32,
         buffers: BUFFERS as u32,
-    })
+    };
+    Some((launch, status_va))
 }
 
 struct Mapped {
@@ -200,11 +205,11 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         // The firmware is only given to the card it was made for.
         if got.state != zelqa_wifi::State::Awake
             || got.hw_rev & 0xffff != FOR_REVISION
-            || got.rf_id & 0x00ff_f000 != FOR_RADIO
+            || got.rf_id & 0x00ff_ff00 != FOR_RADIO
         {
             done();
         }
-        let Some(launch) = lay_out(got.hw_rev) else {
+        let Some((launch, status)) = lay_out(got.hw_rev) else {
             zelqa_rt::say("iwlwifi: no memory for the firmware\n");
             done();
         };
@@ -216,6 +221,12 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         line[15] = b'0' + u8::from(started.alive);
         hex(&mut line[24..32], started.causes);
         hex(&mut line[40..48], started.loader);
+        let _ = zelqa_rt::write(&line);
+        // The card may have answered without saying so in its causes.
+        // SAFETY: `status` is a page of the pool, mapped for this Task.
+        let received = unsafe { core::ptr::read_volatile(status as *const u16) };
+        let mut line = *b"iwlwifi: received 00000000\n";
+        hex(&mut line[18..26], u32::from(received));
         let _ = zelqa_rt::write(&line);
         done();
     }

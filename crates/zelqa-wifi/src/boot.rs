@@ -7,7 +7,7 @@ use crate::fw::{Firmware, Part};
 
 /// Bytes of the "peripheral scratch" area, and of the context that points at it.
 pub const SCRATCH: usize = 1724;
-pub const CONTEXT: usize = 112;
+pub const CONTEXT: usize = 104;
 /// Sections one processor can be given.
 const MOST_PER_PART: usize = 64;
 
@@ -95,6 +95,7 @@ pub fn context(to: &mut [u8; CONTEXT], at: Places) {
     put64(to, 60, at.used_buffers);
     put16(to, 68, COMMANDS_LOG2 - 3);
     put16(to, 70, BUFFERS_LOG2);
-    put64(to, 96, at.scratch);
-    put32(to, 104, SCRATCH_USED);
+    // After the sizes come four vectors, four header sizes and two words of flags.
+    put64(to, 88, at.scratch);
+    put32(to, 96, SCRATCH_USED);
 }

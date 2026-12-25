@@ -5461,8 +5461,14 @@ fn settings_shows_what_the_wifi_driver_has_read() {
     b.shows("Utgave 00460440  ·  radio abcd1234");
     assert!(!b.texts().iter().any(|t| t == "Ikke støttet ennå"));
     for (state, words) in [
-        ("6", "Kortet kjører fastvaren sin (Intel 8086:7740)."),
-        ("7", "Kortet er vekket, men fastvaren startet ikke."),
+        (
+            "6",
+            "Wi-Fi-kortet har startet. Det kan ikke koble til nett ennå.",
+        ),
+        (
+            "7",
+            "Wi-Fi-kortet startet ikke. Nett over Wi-Fi virker ikke ennå.",
+        ),
     ] {
         for setting in &mut b.machine.0.borrow_mut().settings {
             if setting.0 == "wifi" {

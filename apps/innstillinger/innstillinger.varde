@@ -65,8 +65,8 @@ fn heks(tall: Int) -> String {
 
 /// How far the Wi-Fi driver came with the card, in words.
 fn kortet(steg: Int) -> String {
-    if steg == 6 { return "Kortet kjører fastvaren sin (Intel 8086:7740)." }
-    if steg == 7 { return "Kortet er vekket, men fastvaren startet ikke." }
+    if steg == 6 { return "Wi-Fi-kortet har startet. Det kan ikke koble til nett ennå." }
+    if steg == 7 { return "Wi-Fi-kortet startet ikke. Nett over Wi-Fi virker ikke ennå." }
     if steg == 1 { return "Kortet er funnet og vekket (Intel 8086:7740)." }
     if steg == 2 { return "Kortet er funnet, men blir ikke gitt fra seg." }
     if steg == 3 { return "Kortet er funnet, men våkner ikke." }

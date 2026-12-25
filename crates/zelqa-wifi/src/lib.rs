@@ -20,6 +20,20 @@ const HW_REV: u32 = 0x028;
 const MBOX_SET: u32 = 0x088;
 const HW_RF_ID: u32 = 0x09c;
 const LINK_PWR_MGMT: u32 = 0x250;
+const GIO: u32 = 0x03c;
+/// The window to the card's inner registers.
+const INNER_WRITE_AT: u32 = 0x444;
+const INNER_READ_AT: u32 = 0x448;
+const INNER_WRITE: u32 = 0x44c;
+const INNER_READ: u32 = 0x450;
+/// An inner register that says which step of the chip this is, and one that says that
+/// interrupts are not sent as messages of their own.
+const CHIP_STEP: u32 = 0x00a2_00b0;
+const INTERRUPTS: u32 = 0x00d0_5c00;
+const ONE_INTERRUPT: u32 = 1 << 24;
+/// The chip family whose step is read from [`CHIP_STEP`].
+const BZ: u32 = 0x46;
+const BZ_U: u32 = 0x930;
 
 /// "This system has the card", in [`HW_IF_CONFIG`].
 const OWN: u32 = 1 << 22;
@@ -105,6 +119,16 @@ fn came(card: &mut impl Card, at: u32, bits: u32, us: u64) -> bool {
     }
 }
 
+fn read_inner(card: &mut impl Card, at: u32) -> u32 {
+    card.write(INNER_READ_AT, at & 0x00ff_ffff | 3 << 24);
+    card.read(INNER_READ)
+}
+
+fn write_inner(card: &mut impl Card, at: u32, value: u32) {
+    card.write(INNER_WRITE_AT, at & 0x00ff_ffff | 3 << 24);
+    card.write(INNER_WRITE, value);
+}
+
 fn take(card: &mut impl Card) -> bool {
     set(card, HW_IF_CONFIG, OWN);
     came(card, HW_IF_CONFIG, OWN, 50)
@@ -157,7 +181,21 @@ pub fn probe(card: &mut impl Card) -> Report {
     if rf_id == u32::MAX {
         return report(State::Silent, 0);
     }
-    report(State::Awake, rf_id)
+    // This family's revision does not carry its step: it is added from inside.
+    let mut full = hw_rev;
+    if (hw_rev >> 4) & 0xfff == BZ {
+        let chip = read_inner(card, CHIP_STEP);
+        let mut step = (chip >> 24) & 0xf;
+        if chip & 0xfff == BZ_U && step == 0 {
+            step = 1;
+        }
+        full |= step;
+    }
+    Report {
+        state: State::Awake,
+        hw_rev: full,
+        rf_id,
+    }
 }
 
 /// What the card is pointed to when it starts: all in memory it may reach.
@@ -197,6 +235,8 @@ pub fn start(card: &mut impl Card, launch: Launch) -> Started {
     if !hand_over(card) {
         return failed(&mut |at| card.read(at));
     }
+    set(card, MBOX_SET, OS_ALIVE);
+    set(card, GIO, 0x2);
     set(card, GIO_CHICKEN, 0x0080_0000);
     set(card, HPET_MEMORY, 0xffff_0000);
     set(card, HW_IF_CONFIG, HAP_WAKE);
@@ -204,6 +244,7 @@ pub fn start(card: &mut impl Card, launch: Launch) -> Started {
     if !came(card, GP_CNTRL, MAC_STATUS, 25_000) {
         return failed(&mut |at| card.read(at));
     }
+    write_inner(card, INTERRUPTS, ONE_INTERRUPT);
     // No interrupts: the causes are read.
     card.write(INT_MASK, 0);
     card.write(GP1_CLEAR, 0x2);
@@ -241,6 +282,8 @@ mod tests {
         config: u32,
         control: u32,
         rev: u32,
+        /// What the inner step register says.
+        chip: u32,
         refusals: u32,
         wakes: bool,
         /// Everything but the revision reads as all ones.
@@ -253,7 +296,8 @@ mod tests {
             Fake {
                 config: 0,
                 control: 0,
-                rev: 0x0046_0440,
+                rev: 0x0000_0460,
+                chip: 1 << 24,
                 refusals,
                 wakes,
                 ones_from_now: false,
@@ -271,6 +315,7 @@ mod tests {
                 GP_CNTRL => self.control,
                 // The radio can only be read from an awake card.
                 HW_RF_ID if self.control & MAC_STATUS != 0 => 0x0011_2200,
+                INNER_READ => self.chip,
                 _ => 0,
             }
         }
@@ -310,11 +355,20 @@ mod tests {
                 got,
                 Report {
                     state: State::Awake,
-                    hw_rev: 0x0046_0440,
+                    hw_rev: 0x0000_0461,
                     rf_id: 0x0011_2200
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_u_chip_that_says_step_a_is_taken_as_step_b() {
+        let mut card = Fake::new(0, true);
+        card.chip = BZ_U;
+        assert_eq!(probe(&mut card).hw_rev, 0x461);
+        card.chip = 0x123;
+        assert_eq!(probe(&mut card).hw_rev, 0x460);
     }
 
     #[test]
