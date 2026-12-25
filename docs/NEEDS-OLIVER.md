@@ -75,6 +75,16 @@ Driveren er ny og aldri kjørt mot ekte maskinvare. Bruk den vanlige filen førs
    20 sekunder og dra på flaten imens. Ta bilde av skjermen. Linjene som begynner med
    `touchpad:` og `i2c-hid:` sier hvor det stopper.
 
+## Nett på HP-en over USB (25. desember)
+
+Wi-Fi virker ikke. Nett kan komme over en USB-nettverksadapter som følger standarden
+CDC-ECM (mange gjør, for eksempel adaptere med Realtek RTL8153).
+
+- [ ] Skriv det nyeste HP-bildet til minnepinnen.
+- [ ] Sett adapteren med nettverkskabel i HP-en **før** du slår den på.
+- [ ] Start ZELQA, åpne Nett og skriv `nrk.no`.
+- [ ] Ta bilde av skjermen hvis det ikke virker.
+
 ## M17 – prøv ZELQA på HP-PC (x86-64 UEFI) og VMware Fusion (ARM64)
 
 Dette er prøving på ekte maskinvare. Jeg har bygget og startet begge

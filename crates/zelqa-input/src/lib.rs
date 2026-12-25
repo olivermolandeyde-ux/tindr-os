@@ -847,6 +847,112 @@ pub mod usb {
         }
     }
 
+    /// A network card that follows the Communications Device Class, Ethernet model
+    /// (CDC ECM 1.2), as found in one configuration of a device.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Ethernet {
+        /// The value `SET_CONFIGURATION` takes for it.
+        pub config: u8,
+        pub control_interface: u8,
+        /// The interface frames go through, and its setting that has the endpoints.
+        pub data_interface: u8,
+        pub data_setting: u8,
+        /// The number of the string that writes out the card's address.
+        pub address_string: u8,
+        /// Bulk endpoint numbers (1 to 15) and their largest packets.
+        pub in_endpoint: (u8, u16),
+        pub out_endpoint: (u8, u16),
+    }
+
+    /// Looks for an Ethernet card in the bytes of a configuration descriptor, which
+    /// come from the device and may be anything at all.
+    pub fn ethernet(bytes: &[u8]) -> Option<Ethernet> {
+        let mut config = 0;
+        let mut control = None;
+        let mut address_string = 0;
+        let mut data_named = None;
+        // The interface being read: number, setting, class, subclass.
+        let mut at = (0u8, 0u8, 0u8, 0u8);
+        // The endpoints of one setting of a data interface.
+        let mut found: Option<(u8, u8)> = None;
+        let (mut bulk_in, mut bulk_out) = (None, None);
+        let mut data = None;
+        let mut off = 0;
+        while off + 2 <= bytes.len() {
+            let len = usize::from(bytes[off]);
+            if len < 2 || off + len > bytes.len() {
+                return None;
+            }
+            let d = &bytes[off..off + len];
+            off += len;
+            match d[1] {
+                2 if len >= 9 => config = d[5],
+                4 if len >= 9 => {
+                    at = (d[2], d[3], d[5], d[6]);
+                    if at.2 == 2 && at.3 == 6 && control.is_none() {
+                        control = Some(at.0);
+                    }
+                    (bulk_in, bulk_out) = (None, None);
+                }
+                // Functional descriptors of the control interface.
+                0x24 if len >= 4 && at.2 == 2 && at.3 == 6 => match d[2] {
+                    0x0f => address_string = d[3],
+                    0x06 if len >= 5 => data_named = Some(d[4]),
+                    _ => {}
+                },
+                5 if len >= 7 && at.2 == 0x0a && d[3] & 3 == 2 => {
+                    let number = d[2] & 0x0f;
+                    let packet = u16::from_le_bytes([d[4], d[5]]) & 0x07ff;
+                    if number != 0 && packet != 0 && packet <= 1024 {
+                        if d[2] & 0x80 != 0 {
+                            bulk_in.get_or_insert((number, packet));
+                        } else {
+                            bulk_out.get_or_insert((number, packet));
+                        }
+                    }
+                    if let (Some(i), Some(o)) = (bulk_in, bulk_out)
+                        && found.is_none()
+                    {
+                        found = Some((at.0, at.1));
+                        data = Some((i, o));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (data_interface, data_setting) = found?;
+        let (in_endpoint, out_endpoint) = data?;
+        if data_named.is_some_and(|named| named != data_interface) || config == 0 {
+            return None;
+        }
+        Some(Ethernet {
+            config,
+            control_interface: control?,
+            data_interface,
+            data_setting,
+            address_string,
+            in_endpoint,
+            out_endpoint,
+        })
+    }
+
+    /// The card's address from its string descriptor: twelve hexadecimal digits in
+    /// UTF-16 (CDC ECM 1.2, section 5.4).
+    pub fn ethernet_address(string: &[u8]) -> Option<[u8; 6]> {
+        if string.len() < 26 || string[0] < 26 || string[1] != 3 {
+            return None;
+        }
+        let mut address = [0u8; 6];
+        for (i, pair) in string[2..26].as_chunks::<2>().0.iter().enumerate() {
+            if pair[1] != 0 {
+                return None;
+            }
+            let digit = char::from(pair[0]).to_digit(16)? as u8;
+            address[i / 2] = address[i / 2] << 4 | digit;
+        }
+        Some(address)
+    }
+
     /// Max packet size of the control endpoint before the device has told its own.
     pub fn first_ep0_packet(speed: u8) -> u16 {
         match speed {
@@ -859,6 +965,66 @@ pub mod usb {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        /// Configuration, control interface with its Ethernet descriptors, a data
+        /// interface without endpoints and its setting with two.
+        const CARD: &[u8] = &[
+            9, 2, 0, 0, 2, 2, 0, 0x80, 50, //
+            9, 4, 0, 0, 1, 2, 6, 0, 0, //
+            5, 0x24, 6, 0, 1, //
+            13, 0x24, 0x0f, 3, 0, 0, 0, 0, 0xea, 5, 0, 0, 0, //
+            7, 5, 0x81, 3, 16, 0, 9, //
+            9, 4, 1, 0, 0, 0x0a, 0, 0, 0, //
+            9, 4, 1, 1, 2, 0x0a, 0, 0, 0, //
+            7, 5, 0x82, 2, 0, 2, 0, //
+            7, 5, 0x02, 2, 0, 2, 0,
+        ];
+
+        #[test]
+        fn an_ethernet_card_is_found_and_its_address_read() {
+            assert_eq!(
+                ethernet(CARD),
+                Some(Ethernet {
+                    config: 2,
+                    control_interface: 0,
+                    data_interface: 1,
+                    data_setting: 1,
+                    address_string: 3,
+                    in_endpoint: (2, 512),
+                    out_endpoint: (2, 512),
+                })
+            );
+            // A vendor's own kind of control interface is not this one.
+            let mut other = CARD.to_vec();
+            other[15] = 2;
+            assert_eq!(ethernet(&other), None);
+            let mut string = std::vec![26, 3];
+            string.extend("52540012ABcd".bytes().flat_map(|b| [b, 0]));
+            assert_eq!(
+                ethernet_address(&string),
+                Some([0x52, 0x54, 0, 0x12, 0xab, 0xcd])
+            );
+            assert_eq!(ethernet_address(&string[..20]), None);
+        }
+
+        #[test]
+        fn no_bytes_from_a_device_stop_the_search_for_a_card() {
+            let mut state = 0x2545_f491u32;
+            for round in 0..40_000usize {
+                let mut bytes = CARD.to_vec();
+                for _ in 0..1 + round % 5 {
+                    state ^= state << 13;
+                    state ^= state >> 17;
+                    state ^= state << 5;
+                    let at = state as usize % bytes.len();
+                    bytes[at] = (state >> 8) as u8;
+                }
+                let cut = state as usize % (bytes.len() + 1);
+                let _ = ethernet(&bytes[..cut]);
+                let _ = ethernet(&bytes);
+                let _ = ethernet_address(&bytes[..cut]);
+            }
+        }
 
         #[test]
         fn intervals_follow_the_speed() {

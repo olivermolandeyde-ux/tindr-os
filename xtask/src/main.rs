@@ -1302,6 +1302,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // A normal boot with only a USB network card gets an address over it.
+        name: "usb-net",
+        payload: Payload::SystemImage {
+            expect: "net: this machine is 10.0.2.15",
+        },
+        base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // app-files with a data disk: what was made is on it, and is back after a restart.
         name: "storage",
         payload: Payload::SystemImage {
@@ -2334,6 +2346,7 @@ fn launch_for(
             | "app-nett"
             | "app-system"
             | "storage"
+            | "usb-net"
     ) {
         // Full speed, as VirtualBox's devices are; QEMU's run at high speed.
         let [keyboard, pointer] = if t.name == "desktop-tablet" {
@@ -2515,6 +2528,13 @@ fn launch_for(
         extra_args.push("-device".to_string());
         extra_args
             .push("virtio-net-pci,netdev=zelqanet,mac=52:54:00:12:34:56,romfile=".to_string());
+    }
+    if t.name == "usb-net" {
+        // The only network card is one on USB.
+        extra_args.push("-netdev".to_string());
+        extra_args.push("user,id=zelqausb".to_string());
+        extra_args.push("-device".to_string());
+        extra_args.push("usb-net,netdev=zelqausb,bus=xhci.0,mac=52:54:00:12:34:57".to_string());
     }
     let launch = qemu::Launch {
         arch: a,

@@ -218,6 +218,8 @@ fn build_desktop_deps(root: &Path, target: &str) -> (PathBuf, PathBuf, Vec<PathB
         "crates/zelqa-shell",
         "crates/zelqa-ui",
         "crates/zelqa-varde",
+        // Programs of more files than their main one.
+        "userland/xhci",
         "third_party/varde",
         "design",
     ] {

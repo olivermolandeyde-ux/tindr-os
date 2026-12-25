@@ -134,3 +134,13 @@ Uløst: markøren i Editor kom én gang ikke tilbake etter at vinduet var flytte
   Terminal, System) har bestått.
 - Rettet underveis: Tab nådde aldri appene i selve systemet. Ctrl+Tab bytter nå vindu.
 
+
+## 25. desember, natt (du sover)
+
+- Nettleseren: startside «Surfy» med logo, snarveier og nylig besøkte, bygget om etter dine
+  karakterer. Ikke prøvd mot ekte nettsider.
+- Surfy: egen søkemotor skrevet (henter, register, søkeside) og GitHub-jobb som installerer
+  den. Den venter på at du legger inn hemmelighetene, se `deploy/surfy/LES-MEG.md`. Jeg har
+  ikke logget inn på serveren og ikke åpnet `secrets/`.
+- Nytt: nett over USB (CDC-ECM). QEMU får IP-adresse over USB-nettverkskort, med tastatur og
+  mus samtidig, på begge prosessorer. Ikke prøvd på ekte adapter.

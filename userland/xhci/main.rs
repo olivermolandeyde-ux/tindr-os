@@ -17,6 +17,8 @@ use zelqa_input::event::Input;
 use zelqa_input::report::{Layout, Motion};
 
 /// Serial bus controller, USB, xHCI: any vendor's.
+mod ethernet;
+
 const XHCI_CLASS: (u8, u8, u8) = (0x0c, 0x03, 0x30);
 
 const TRB_BYTES: u64 = 16;
@@ -451,7 +453,7 @@ impl Controller {
             }
             let typ = (event[3] >> 10) & 0x3f;
             if typ != EVT_CMD_COMPLETION {
-                if typ == EVT_TRANSFER && (event[3] >> 16) & 0x1f == DCI_EP1_IN {
+                if typ == EVT_TRANSFER {
                     self.early.push(event);
                 }
                 continue;
@@ -930,6 +932,7 @@ struct Storage {
 enum DeviceKind {
     Hid(Hid),
     Storage(Storage),
+    Network(ethernet::Card),
 }
 
 fn pattern(i: u32) -> u8 {
@@ -1110,6 +1113,24 @@ fn setup_device(ctl: &mut Controller, dev: &mut Device) -> Result<Option<DeviceK
     let num_configs = dma_rd8(dev.data.va + 17);
     if num_configs == 0 {
         return Err("USB device has no configuration");
+    }
+
+    // A network card often has a maker's own configuration first and the standard one
+    // after it, so every configuration is looked at for one.
+    for index in 0..num_configs.min(4) {
+        ctl.get_descriptor(dev, 2, index, 9)?;
+        let total = u16::from_le_bytes([dma_rd8(dev.data.va + 2), dma_rd8(dev.data.va + 3)]);
+        if !(9..=1024).contains(&total) {
+            continue;
+        }
+        ctl.get_descriptor(dev, 2, index, total)?;
+        let mut bytes = [0u8; 1024];
+        for (i, byte) in bytes[..usize::from(total)].iter_mut().enumerate() {
+            *byte = dma_rd8(dev.data.va + i as u64);
+        }
+        if let Some(card) = zelqa_input::usb::ethernet(&bytes[..usize::from(total)]) {
+            return ethernet::set_up(ctl, dev, card).map(|c| Some(DeviceKind::Network(c)));
+        }
     }
 
     ctl.get_descriptor(dev, 2, 0, 9)?;
@@ -1377,7 +1398,15 @@ fn serve(
     mut keyboard: Option<Hid>,
     mut mouse: Option<Hid>,
     mut tablet: Option<Hid>,
+    mut network: Option<ethernet::Card>,
 ) -> Result<(), &'static str> {
+    if let Some(card) = network.as_mut() {
+        if card.open(ctl)? {
+            zelqa_rt::say("xhci: network card\n");
+        } else {
+            zelqa_rt::say("xhci: there is a network card already\n");
+        }
+    }
     if let Some(k) = keyboard.as_mut() {
         k.post(ctl)?;
     }
@@ -1417,7 +1446,22 @@ fn serve(
                     None => break,
                 },
             };
-            if (event[3] >> 10) & 0x3f != EVT_TRANSFER || (event[3] >> 16) & 0x1f != DCI_EP1_IN {
+            if (event[3] >> 10) & 0x3f != EVT_TRANSFER {
+                continue;
+            }
+            if let Some(card) = network.as_mut() {
+                match card.take(ctl, &event) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(why) => {
+                        // Unplugged, most likely: the keyboard goes on without it.
+                        zelqa_rt::say(&alloc::format!("xhci: {why}\n"));
+                        network = None;
+                        continue;
+                    }
+                }
+            }
+            if (event[3] >> 16) & 0x1f != DCI_EP1_IN {
                 continue;
             }
             let code = (event[2] >> 24) & 0xff;
@@ -1532,6 +1576,12 @@ fn serve(
                 }
             }
         }
+        if let Some(card) = network.as_mut()
+            && let Err(why) = card.pump(ctl)
+        {
+            zelqa_rt::say(&alloc::format!("xhci: {why}\n"));
+            network = None;
+        }
         // The timer wakes this Task every 8 ms, which is when a held key can repeat.
         if let Some(code) = held.due(now_ns()) {
             let kind = zelqa_input::EventKind::Repeat;
@@ -1574,6 +1624,7 @@ fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
     let mut mouse: Option<Hid> = None;
     let mut storage: Option<Storage> = None;
     let mut tablet: Option<Hid> = None;
+    let mut network: Option<ethernet::Card> = None;
     for (i, &port) in ports[..count].iter().enumerate() {
         // A device answers address 0 from its reset until it is addressed, so the next
         // one is reset only after that. A failed device is tried again from its reset.
@@ -1625,16 +1676,17 @@ fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
                 _ => {}
             },
             Some(DeviceKind::Storage(store)) if storage.is_none() => storage = Some(store),
+            Some(DeviceKind::Network(card)) if network.is_none() => network = Some(card),
             _ => {}
         }
     }
     if normal {
         // Never the storage check here: it writes to the stick.
-        if keyboard.is_none() && mouse.is_none() && tablet.is_none() {
-            zelqa_rt::say("xhci: no keyboard or mouse\n");
+        if keyboard.is_none() && mouse.is_none() && tablet.is_none() && network.is_none() {
+            zelqa_rt::say("xhci: no keyboard, mouse or network card\n");
             sleep_forever();
         }
-        return serve(&mut ctl, keyboard, mouse, tablet);
+        return serve(&mut ctl, keyboard, mouse, tablet, network);
     }
     if let Some(mut store) = storage {
         store.validate(&mut ctl)?;

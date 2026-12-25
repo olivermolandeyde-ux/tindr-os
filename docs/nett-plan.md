@@ -14,5 +14,8 @@ Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
    hentes ikke ennå, og ingen skript kjøres. Ikke prøvd mot ekte nettsider ennå.
 6. [ ] e1000e i vanlig oppstart, for VMware.
 
-Ikke mulig nå: HP-en din har bare Wi-Fi (Intel BE201), og det finnes ingen Wi-Fi-driver.
-Nettleseren kan derfor bare prøves i QEMU og i virtuelle maskiner foreløpig.
+7. [x] Nett over USB (CDC-ECM) i xHCI-driveren; QEMU-prøven `usb-net`. Ikke prøvd på ekte
+   maskinvare.
+
+Wi-Fi: HP-en har Intel BE201, som ikke har offentlig dokumentasjon, og reglene forbyr å
+lese andres drivere. På HP-en må nettet derfor komme over USB.
