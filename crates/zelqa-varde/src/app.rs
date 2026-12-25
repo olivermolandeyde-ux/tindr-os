@@ -127,6 +127,12 @@ pub struct App {
     caret: bool,
     pub(crate) edits: Vec<Edit>,
     pub(crate) scrolled: Vec<(i32, i32)>,
+    /// The address each web page node shows.
+    shown: Vec<(i32, String)>,
+    /// How far down the pages that have been left were.
+    left: Vec<(String, i32)>,
+    /// The browser was asked to go back or forward, so the next page is one seen before.
+    returning: bool,
     pictures: Vec<(i32, String, Picture)>,
     open: Option<(i32, usize)>,
     /// What was last cut or copied here.
@@ -174,6 +180,9 @@ impl App {
             caret: true,
             edits: Vec::new(),
             scrolled: Vec::new(),
+            shown: Vec::new(),
+            left: Vec::new(),
+            returning: false,
             pictures: Vec::new(),
             open: None,
             clipboard: String::new(),
@@ -346,6 +355,7 @@ impl App {
             let new = core::mem::take(&mut self.host.new_pages);
             // A new page is read from its top.
             for (id, _) in &new {
+                self.leave_page(*id);
                 self.scrolled.retain(|s| s.0 != *id);
                 self.link = self.link.filter(|l| l.0 != *id);
             }
@@ -353,6 +363,7 @@ impl App {
             for (id, title) in new {
                 self.hand_to_page(id);
                 self.go_to_named_place(id);
+                self.go_to_where_one_was(id);
                 if !title.is_empty() {
                     self.tell_text(id, event::TITLE, &title);
                 }
@@ -900,6 +911,7 @@ impl App {
             self.open = Some((id, chosen));
             self.stale = true;
         } else {
+            self.returning = matches!(n.text.as_str(), "tegn:tilbake" | "tegn:frem");
             self.tell(id, event::PRESS, 0);
         }
     }
@@ -1430,6 +1442,35 @@ impl App {
         }
     }
 
+    /// Remembers how far down the page in node `id` was before a new one takes its place.
+    fn leave_page(&mut self, id: i32) {
+        let Some(at) = self.shown.iter().position(|s| s.0 == id) else {
+            return;
+        };
+        let address = self.shown.swap_remove(at).1;
+        let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+        self.left.retain(|l| l.0 != address);
+        self.left.push((address, gone));
+        if self.left.len() > PAGES_LEFT {
+            self.left.remove(0);
+        }
+    }
+
+    /// A page come back to with back or forward is read from where one was.
+    fn go_to_where_one_was(&mut self, id: i32) {
+        let Some(i) = self.host.tree.find(id) else {
+            return;
+        };
+        let address = self.host.tree.nodes[i].address.clone();
+        if core::mem::take(&mut self.returning) {
+            let gone = self.left.iter().find(|l| l.0 == address).map(|l| l.1);
+            if let Some(gone) = gone {
+                self.scroll_to(id, gone);
+            }
+        }
+        self.shown.push((id, address));
+    }
+
     /// A new page whose address ends in `#name` is read from that place.
     fn go_to_named_place(&mut self, id: i32) {
         let Some((page, width)) = self.host.tree.find(id).and_then(|i| self.page_at(i)) else {
@@ -1463,6 +1504,7 @@ impl App {
             self.scroll_to(id, y * self.size.2);
             self.stale = true;
         } else if let Some(url) = page.lead(href) {
+            self.returning = false;
             self.tell_text(id, event::LINK, &url);
         }
     }
@@ -1654,6 +1696,9 @@ impl App {
         used
     }
 }
+
+/// How many pages that have been left have their place remembered.
+const PAGES_LEFT: usize = 32;
 
 /// How far the scrolling area `i` can go.
 fn reach_of(layout: &Layout, i: Option<usize>) -> i32 {

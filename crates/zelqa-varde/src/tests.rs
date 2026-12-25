@@ -5288,3 +5288,47 @@ fn the_shipped_browser_is_built_from_its_source() {
     let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
     assert!(lock.contains(&line), "build the app again: {line}");
 }
+
+#[test]
+fn back_and_forward_return_to_the_place_one_had_read_to() {
+    let mut b = nett();
+    let filler = "<p>rad</p>".repeat(80);
+    let long = format!("{filler}<p><a href='/annen'>Videre</a></p>");
+    let other = format!("<p><a href='/lang'>Igjen</a></p>{filler}");
+    for (url, body) in [
+        ("http://fjell.no/lang", long),
+        ("http://fjell.no/annen", other),
+    ] {
+        b.machine
+            .0
+            .borrow_mut()
+            .pages
+            .insert(url.into(), (200, body));
+    }
+    visit(&mut b, "http://fjell.no/lang");
+    let gone = |b: &Bench| {
+        let id = b.nodes()[b.first(Kind::Web)].id;
+        b.app.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1)
+    };
+    b.key(Key::End);
+    let foot = gone(&b);
+    assert!(foot > 500, "{foot}");
+    let (x, y) = link_at(&b, "/annen");
+    b.click_at((x, y - foot));
+    settle(&mut b);
+    assert_eq!(gone(&b), 0, "a new page is read from its top");
+    press(&mut b, "tegn:tilbake");
+    assert_eq!(gone(&b), foot);
+    press(&mut b, "tegn:frem");
+    assert_eq!(gone(&b), 0);
+    b.key(Key::PageDown);
+    let down = gone(&b);
+    assert!(down > 0);
+    press(&mut b, "tegn:tilbake");
+    press(&mut b, "tegn:frem");
+    assert_eq!(gone(&b), down);
+    // Followed by a link, the same page starts at the top again.
+    b.key(Key::Home);
+    follow(&mut b, "/lang");
+    assert_eq!(gone(&b), 0);
+}
