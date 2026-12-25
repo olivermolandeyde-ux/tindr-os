@@ -87,6 +87,14 @@ fn bakgrunner() -> [String] {
     return ["Gull", "Titan", "Honning", "Fjell", "Krom", "Natt", "Dag", "Reinsdyr", "Rorbuer", "Bjørk", "Isbre", "Midnattsol"]
 }
 
+/// The four steps of the volume, by name.
+fn nivå(volum: Int) -> String {
+    if volum == 0 { return "Av" }
+    if volum == 1 { return "Lav" }
+    if volum == 2 { return "Middels" }
+    return "Høy"
+}
+
 /// The pictures a user can have, numbered from 1.
 fn dyr() -> [String] {
     return ["Rev", "Ugle", "Isbjørn", "Lundefugl", "Elg", "Hval"]
@@ -384,17 +392,48 @@ app ZelqaInnstillinger {
                         }.utfylling(.m).stil(.dempet)
                     }
                     if valgt() == "Lyd" && på("lydkort") {
-                        Tekst("Volum").stil(.dempet)
-                        Rekke(avstand: .xs) {
-                            for (nummer, navn) in [(0, "Av"), (1, "Lav"), (2, "Middels"), (3, "Høy")] {
-                                if tall("volum") == nummer {
-                                    Knapp(navn) { sett("volum", "\(nummer)") }.stil(.uthevet)
-                                } else {
-                                    Knapp(navn) { sett("volum", "\(nummer)") }
+                        Kolonne(avstand: .m, justering: .strekk) {
+                            Rekke(fordeling: .mellomrom) {
+                                Rekke(avstand: .s) {
+                                    Ikon("flis:lyd")
+                                    Tekst("Volum")
+                                }
+                                Tekst(nivå(tall("volum"))).stil(.dempet)
+                            }
+                            Glidebryter(verdi: tall("volum"), til: 3) { ny in sett("volum", "\(ny)") }
+                            if tall("volum") == 0 {
+                                Tekst("Alt er stille. Dra til høyre for å høre noe.").stil(.dempet)
+                            }
+                        }.utfylling(.m).stil(.dempet)
+                        Tekst("Lyder").stil(.dempet)
+                        Kolonne(avstand: .m, justering: .strekk) {
+                            Rekke(fordeling: .mellomrom) {
+                                Rekke(avstand: .s) {
+                                    Ikon("flis:skjerm")
+                                    Kolonne(avstand: .xs) {
+                                        Tekst("Oppstart")
+                                        Tekst("Når skrivebordet er klart").stil(.dempet)
+                                    }
+                                }
+                                Rekke(avstand: .m) {
+                                    Knapp("Hør") { sett("spill", "0") }.etikett("Hør oppstartslyden")
+                                    Bryter(på("lyd-oppstart")) { snu("lyd-oppstart") }
                                 }
                             }
-                        }.stil(.dempet)
-                        Tekst("ZELQA spiller en lyd når skrivebordet er klart og når det kommer et varsel.").stil(.dempet)
+                            Rekke(fordeling: .mellomrom) {
+                                Rekke(avstand: .s) {
+                                    Ikon("flis:bjelle")
+                                    Kolonne(avstand: .xs) {
+                                        Tekst("Varsel")
+                                        Tekst("Når det kommer en beskjed").stil(.dempet)
+                                    }
+                                }
+                                Rekke(avstand: .m) {
+                                    Knapp("Hør") { sett("spill", "1") }.etikett("Hør varsellyden")
+                                    Bryter(på("lyd-varsel")) { snu("lyd-varsel") }
+                                }
+                            }
+                        }.utfylling(.m).stil(.dempet)
                     }
                     if mangler(valgt()).antall > 0 && !(valgt() == "Wi-Fi" && tall("wifi") > 0) && !(valgt() == "Lyd" && på("lydkort")) {
                         // An empty page says why, under its own sign.

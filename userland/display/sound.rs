@@ -41,7 +41,7 @@ impl Sound {
             desktop.found_sound_card();
             // The start is heard instead of whatever was said while starting.
             let _ = desktop.take_chime();
-            let volume = desktop.chosen_volume();
+            let volume = desktop.start_volume();
             if volume > 0 {
                 self.send(START, volume);
             }

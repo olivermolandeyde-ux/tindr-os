@@ -18,6 +18,8 @@ const SCALE_AT: u32 = 13;
 const LAYOUT_AT: u32 = 15;
 const HIGH_CONTRAST: u32 = 1 << 18;
 const VOLUME_AT: u32 = 19;
+const NO_START_SOUND: u32 = 1 << 21;
+const NO_NOTICE_SOUND: u32 = 1 << 22;
 /// Keyboard layouts there are.
 pub const LAYOUTS: u32 = 5;
 /// Pictures a user can have.
@@ -26,8 +28,16 @@ pub const USERS: u32 = 6;
 impl Prefs {
     /// Bits nobody knows, and numbers out of range, are dropped.
     pub fn from_bits(bits: u32) -> Self {
-        let mut prefs =
-            Prefs(bits & (NO_CLOCK | NO_ICONS | HOUR12 | NO_DATE | NATURAL | HIGH_CONTRAST));
+        let mut prefs = Prefs(
+            bits & (NO_CLOCK
+                | NO_ICONS
+                | HOUR12
+                | NO_DATE
+                | NATURAL
+                | HIGH_CONTRAST
+                | NO_START_SOUND
+                | NO_NOTICE_SOUND),
+        );
         prefs.set_speed([1, 0, 2, 1][((bits >> SPEED_AT) & 3) as usize]);
         prefs.set_user((bits >> USER_AT) & 7);
         prefs.set_arrow(u32::from(bits & OWN_ARROW != 0));
@@ -122,6 +132,19 @@ impl Prefs {
             _ => 0,
         };
         self.0 = self.0 & !(3 << VOLUME_AT) | kept << VOLUME_AT;
+    }
+
+    pub fn start_sound(self) -> bool {
+        self.0 & NO_START_SOUND == 0
+    }
+    pub fn notice_sound(self) -> bool {
+        self.0 & NO_NOTICE_SOUND == 0
+    }
+    pub fn set_start_sound(&mut self, on: bool) {
+        self.flag(NO_START_SOUND, !on);
+    }
+    pub fn set_notice_sound(&mut self, on: bool) {
+        self.flag(NO_NOTICE_SOUND, !on);
     }
 
     fn flag(&mut self, bit: u32, on: bool) {

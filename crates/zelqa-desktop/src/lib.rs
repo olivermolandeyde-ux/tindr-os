@@ -1529,8 +1529,13 @@ impl Desktop {
         self.sound_card = true;
     }
 
-    pub fn chosen_volume(&self) -> u8 {
-        self.prefs.volume() as u8
+    /// How loud the start of the desktop is to be heard; 0 for not at all.
+    pub fn start_volume(&self) -> u8 {
+        if self.prefs.start_sound() {
+            self.prefs.volume() as u8
+        } else {
+            0
+        }
     }
 
     /// The sound that is due, as its number and how loud; asked for once.
@@ -1544,7 +1549,9 @@ impl Desktop {
         if !self.notifications_enabled {
             return;
         }
-        self.chime = Some(NOTICE_CHIME);
+        if self.prefs.notice_sound() {
+            self.chime = Some(NOTICE_CHIME);
+        }
         if self.notifications.len() >= 4 {
             self.notifications.remove(0);
         }

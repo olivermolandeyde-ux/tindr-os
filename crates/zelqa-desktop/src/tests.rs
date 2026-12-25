@@ -4167,6 +4167,8 @@ fn the_choices_are_kept_as_text_and_taken_back() {
         (s::LAYOUT, 1),
         (s::CONTRAST, 1),
         (s::VOLUME, 3),
+        (s::START_SOUND, 0),
+        (s::NOTICE_SOUND, 0),
     ] {
         assert!(d.set_app_setting(key, value), "{key}");
     }
@@ -4175,7 +4177,7 @@ fn the_choices_are_kept_as_text_and_taken_back() {
     for (before, after) in ordinary.lines().zip(chosen.lines()) {
         assert_ne!(before, after);
     }
-    assert_eq!(chosen.lines().count(), 18);
+    assert_eq!(chosen.lines().count(), 20);
     let mut after = Desktop::new();
     after.set_viewport(1920, 1080);
     after.take_kept_settings(&chosen);
@@ -4481,4 +4483,26 @@ fn a_notice_is_heard_as_loud_as_chosen_and_kept_choices_are_not() {
     assert_eq!(loud.app_settings()[usize::from(setting::SOUND_CARD)], 0);
     loud.found_sound_card();
     assert_eq!(loud.app_settings()[usize::from(setting::SOUND_CARD)], 1);
+}
+
+#[test]
+fn each_sound_can_be_turned_off_and_still_be_listened_to() {
+    use zelqa_window::setting;
+    let mut d = Desktop::new();
+    assert_eq!(d.start_volume(), 2);
+    assert!(d.set_app_setting(setting::START_SOUND, 0));
+    assert_eq!(d.start_volume(), 0);
+    assert!(d.set_app_setting(setting::NOTICE_SOUND, 0));
+    d.notify("Hei", "på deg");
+    assert_eq!(d.take_chime(), None);
+    d.set_app_setting(setting::PLAY, 0);
+    assert_eq!(d.take_chime(), Some((0, 2)));
+    d.set_app_setting(setting::PLAY, 1);
+    assert_eq!(d.take_chime(), Some((1, 2)));
+    d.set_app_setting(setting::PLAY, 2);
+    assert_eq!(d.take_chime(), None);
+    // Silent is silent, also when asked for.
+    d.set_app_setting(setting::VOLUME, 0);
+    d.set_app_setting(setting::PLAY, 0);
+    assert_eq!(d.take_chime(), None);
 }

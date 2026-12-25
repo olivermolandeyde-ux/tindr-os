@@ -573,11 +573,12 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 looking = false;
             }
         }
-        changed |= sound.go(&mut desktop, started);
         hosted.pass_on(&mut desktop, input);
         // A new picture from an app does not start the blinking anew: hiding its caret
         // makes one.
         let drawn = hosted.listen(&mut desktop);
+        // After the apps have been heard: what one of them asks for is sent at once.
+        changed |= sound.go(&mut desktop, started);
         hosted.pass_on(&mut desktop, input);
         if changed {
             // Never hidden right after a key or a click.

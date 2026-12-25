@@ -69,7 +69,7 @@ pub enum ToApp {
 /// The settings the desktop and its settings app say to each other, each a number.
 pub mod setting {
     /// What the app calls them, in the order of their keys.
-    pub const NAMES: [&str; 29] = [
+    pub const NAMES: [&str; 31] = [
         "mørk",
         "animasjoner",
         "fliser",
@@ -99,6 +99,8 @@ pub mod setting {
         "wifi-radio",
         "volum",
         "lydkort",
+        "lyd-oppstart",
+        "lyd-varsel",
     ];
     pub const DARK: u8 = 0;
     pub const MOTION: u8 = 1;
@@ -142,6 +144,12 @@ pub mod setting {
     pub const VOLUME: u8 = 27;
     /// Whether the machine has a sound card ZELQA can use. Only the machine says so.
     pub const SOUND_CARD: u8 = 28;
+    /// Whether the desktop is heard when it starts, and when it says something.
+    pub const START_SOUND: u8 = 29;
+    pub const NOTICE_SOUND: u8 = 30;
+    /// Asks for one of the sounds to be heard, by its number.
+    pub const PLAY: u8 = 202;
+    pub const PLAY_NAME: &str = "spill";
     /// Asked for only: one of the desktop's own panels, 1 backup, 2 access, 3 history,
     /// 4 session.
     pub const OPEN: u8 = 200;
@@ -156,6 +164,9 @@ pub mod setting {
         }
         if name == END_NAME {
             return Some(END);
+        }
+        if name == PLAY_NAME {
+            return Some(PLAY);
         }
         NAMES.iter().position(|&n| n == name).map(|i| i as u8)
     }

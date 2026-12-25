@@ -227,6 +227,8 @@ impl Desktop {
         out[usize::from(setting::CONTRAST)] = u32::from(prefs.contrast());
         out[usize::from(setting::VOLUME)] = prefs.volume();
         out[usize::from(setting::SOUND_CARD)] = u32::from(self.sound_card);
+        out[usize::from(setting::START_SOUND)] = u32::from(prefs.start_sound());
+        out[usize::from(setting::NOTICE_SOUND)] = u32::from(prefs.notice_sound());
         out
     }
 
@@ -248,6 +250,8 @@ impl Desktop {
             setting::SCALE if value <= 2 => prefs.set_scale(value),
             setting::LAYOUT if value < crate::prefs::LAYOUTS => prefs.set_layout(value),
             setting::VOLUME if value <= 3 => prefs.set_volume(value),
+            setting::START_SOUND if value <= 1 => prefs.set_start_sound(on),
+            setting::NOTICE_SOUND if value <= 1 => prefs.set_notice_sound(on),
             _ => return false,
         }
         if prefs == self.prefs {
@@ -301,6 +305,13 @@ impl Desktop {
                 }
                 return false;
             }
+            // Heard when asked for, also a sound that is otherwise off.
+            setting::PLAY => {
+                if value <= u32::from(crate::NOTICE_CHIME) {
+                    self.chime = Some(value as u8);
+                }
+                return false;
+            }
             setting::OPEN => {
                 match value {
                     1 => self.toggle_backup(),
@@ -317,7 +328,9 @@ impl Desktop {
             | setting::SCALE
             | setting::LAYOUT
             | setting::CONTRAST
-            | setting::VOLUME => {
+            | setting::VOLUME
+            | setting::START_SOUND
+            | setting::NOTICE_SOUND => {
                 return self.set_pref(key, value);
             }
             _ => return false,
