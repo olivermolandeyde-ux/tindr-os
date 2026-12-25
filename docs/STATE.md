@@ -1,6 +1,10 @@
 STATUS: CONTINUE
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
+- **Side-spor (natt til 2026-12-25):** nettleseren Nett er en Varde-app (godkjent 5/5/5), med
+  egen søkemotor i `crates/surfy` (venter på Olivers hemmeligheter i GitHub), nett over USB
+  (CDC-ECM) og e1000e i vanlig oppstart, filer opp til 2 MiB. Hele QEMU-settet: 254 av 254.
+  Neste: det Oliver melder, ellers M22-punkter (brukerdokumentasjon, høy kontrast, engelsk).
 - **Side-spor (gren `claude/ui-grunnmur`, natt til 2026-12-23):** skrivebordet og appene flyttes til Varde nå (D155). `zelqa-varde` er verten (kontrakt 0.8, alle noder, `Lerret`, filer), `userland/varde` kjører én app i egen innesperret prosess (`spawn_confined`), og Kalkulator i docken er `apps/kalkulator.varde` (D156). QEMU `app-window` klikker, lukker og åpner på nytt, grønn på begge. Neste: Filer og Editor i Varde når `dir_list` er på Varde `v10` (hent `refs/heads/v10`, det finnes også en tag `v10`); slette den gamle Rust-kalkulatoren når vertsbildene bruker Varde-appen; ny vurdering (runde sju ga vert 2, utseende 4, tester 3 – funnene 1–7 er i hovedsak rettet). Full logg for natta: `docs/natt.md`.
 - **Milepæl:** M0–M21 er lukket og tagget lokalt (`m10`–`m21`); M21 Nettleser er lukket på gren `milestone-11` (fersk vurdering runde 2 ga T1–T7 = 5, rapportens faktafeil rettet før lukking). Full suite på endelig kode (`fb5880e`): 104/104 QEMU-tester x86-64 og 106/106 AArch64, exit 0; `cargo xtask check` = `check: OK`.
 - **Oppgave:** M21 Nettleser er lukket. Neste: M22 ZELQA 1.0 (skjermleser-API, høy kontrast, norsk og engelsk, velkomstflyt, brukerdokumentasjon, reproduserbare bygg, oppstartsbilder for begge arkitekturer; akseptanse: hele `just ci` pluss 8 timers stresstest uten panikk eller minnelekkasje).

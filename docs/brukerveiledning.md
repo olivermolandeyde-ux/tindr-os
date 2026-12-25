@@ -1,0 +1,46 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# ZELQA – slik bruker du det
+
+## Skrivebordet
+
+- Programmene ligger nederst. Klikk for å åpne.
+- **Logotasten** eller **Ctrl+mellomrom** åpner søket.
+- **Ctrl+Tab** bytter vindu.
+- **Ctrl+Alt+piltastene** går mellom arbeidsflatene.
+- Knappene øverst til høyre i et vindu minimerer, forstørrer og lukker det.
+
+## Programmene
+
+| Program | Hva det gjør |
+|---|---|
+| Filer | Mapper og filer: åpne, lage, flytte, gi nytt navn og slette. |
+| Terminal | Kommandoer, for eksempel `ls`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `grep`, `sort` og `wc`. |
+| Editor | Skriv og lagre tekst. |
+| Bilder | Se PNG- og JPEG-bildene dine. |
+| System | Prosessor, minne og programmene som kjører. |
+| Kalkulator | Regning. |
+| Innstillinger | Bakgrunn, utseende og andre valg. |
+| Nett | Nettleseren. |
+
+## Nett
+
+- Skriv en adresse, eller noe du vil søke etter, og trykk Enter. Søketreffene kommer fra
+  DuckDuckGo, eller fra din egen Surfy hvis du har lagret den som snarvei.
+- **Stjerna** lagrer siden som snarvei på startsiden, og tar den bort igjen.
+  **Rediger snarveier** fjerner uten å besøke siden.
+- **Ctrl+L** går til adressefeltet. **Ctrl+R** henter siden på nytt. **Alt+venstre** og
+  **Alt+høyre** går tilbake og frem. Piltastene, Page Up, Page Down og mellomrom ruller.
+- Ved adressen står en **lås** når forbindelsen er kryptert, ellers **Ikke sikker**.
+- Nettleseren viser tekst, overskrifter, lister og lenker. Den viser ikke bilder, kjører ikke
+  skript og har ikke faner.
+
+## Filer og lagring
+
+- Filene dine ligger i `/home`, i alt 4 MiB, og hver fil kan være opptil 2 MiB.
+- De overlever omstart bare når maskinen har en egen ZELQA-datadisk. Uten den er de borte
+  når du slår av.
+
+## Nett på maskinen
+
+Virker med Intel-nettverkskortet en virtuell maskin gir (virtio eller e1000e), og med en
+USB-nettverksadapter som følger standarden CDC-ECM. Wi-Fi virker ikke.
