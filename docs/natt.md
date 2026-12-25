@@ -170,3 +170,9 @@ Uløst: markøren i Editor kom én gang ikke tilbake etter at vinduet var flytte
   overføring; ett tregt nettsted forsinker hele Surfy-runden; søkesiden er vanlig HTTP.
 - Høy kontrast: Innstillinger → Utseende → «Høy kontrast». Fikk 5 av 6 etter fire
   vurderinger. Terminalen og nettsider beholder egne farger.
+
+Etter høy kontrast ble hele testsettet kjørt (254 av 254 besto) og et nytt HP-bilde bygget
+og sendt: `zelqa-hp-25des-kontrast.zip`, fra 5fcef51. Ikke prøvd på ekte maskin.
+
+Neste punkter i planen, engelsk språk og velkomstflyt, er ikke begynt. Engelsk berører
+tekstene i alle apper og skrivebordet og er et stort arbeid.
