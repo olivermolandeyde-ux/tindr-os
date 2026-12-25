@@ -144,3 +144,5 @@ Uløst: markøren i Editor kom én gang ikke tilbake etter at vinduet var flytte
   ikke logget inn på serveren og ikke åpnet `secrets/`.
 - Nytt: nett over USB (CDC-ECM). QEMU får IP-adresse over USB-nettverkskort, med tastatur og
   mus samtidig, på begge prosessorer. Ikke prøvd på ekte adapter.
+- Intel-nettverkskortet e1000e (det VMware gir) virker nå i vanlig oppstart. Nettleseren har
+  hentet en side over både det og USB-kortet i QEMU. Ikke prøvd i VMware.

@@ -12,7 +12,8 @@ Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
 5. [x] Visning av siden med `Nettside` (Varde v10) og vår egen motor: sidens egne
    `<style>`-regler, rulling, lenker med mus og tastatur. Bilder og stilark i egne filer
    hentes ikke ennå, og ingen skript kjøres. Ikke prøvd mot ekte nettsider ennå.
-6. [ ] e1000e i vanlig oppstart, for VMware.
+6. [x] e1000e i vanlig oppstart, for VMware (QEMU-prøven `e1000e-normal`). Ikke prøvd i
+   VMware.
 
 7. [x] Nett over USB (CDC-ECM) i xHCI-driveren; QEMU-prøven `usb-net`. Ikke prøvd på ekte
    maskinvare.

@@ -9,6 +9,9 @@
 //! `SYS_DMA_ALLOC` for the rings and buffers, and binds the device interrupt
 //! to a Gate with `SYS_DEV_IRQ`. Interrupts stay masked and completions are
 //! polled so the test is deterministic.
+//!
+//! On a normal boot there is no self-test: the card is given to the kernel's network
+//! stack, and frames are carried both ways for as long as the machine runs.
 #![no_std]
 #![no_main]
 
@@ -50,7 +53,12 @@ const DESC_DD: u8 = 0x01;
 const RING_DESC: usize = 8;
 const RING_BYTES: usize = RING_DESC * 16;
 const RX_BUF: usize = 2048;
-const TX_BUF: usize = 256;
+/// A whole frame: 14 bytes of header and 1500 of content fit with room to spare.
+const TX_BUF: usize = 2048;
+/// How long the pump sleeps when there was nothing to do, and after much of nothing.
+const SOON_NS: u64 = 5_000_000;
+const LATER_NS: u64 = 50_000_000;
+const CALM: u32 = 200;
 
 const OUR_IP: [u8; 4] = [10, 0, 2, 15];
 const GW_IP: [u8; 4] = [10, 0, 2, 2];
@@ -149,6 +157,8 @@ struct Controller {
     tx_bufs: Dma,
     rx_next: usize,
     tx_next: usize,
+    /// Rings when the card interrupts, and when an alarm set on it goes off.
+    gate: u64,
 }
 
 impl Controller {
@@ -161,7 +171,7 @@ impl Controller {
         Ok(((rd32(self.mmio + REG_EERD) >> 16) & 0xffff) as u16)
     }
 
-    fn new(mmio: u64, handle: u64) -> Result<Self, &'static str> {
+    fn new(mmio: u64, handle: u64, normal: bool) -> Result<Self, &'static str> {
         if mmio == 0 || mmio >= u64::MAX - 64 || mmio & 0xfff != 0 {
             return Err("e1000e BAR 0 is not mapped");
         }
@@ -186,6 +196,7 @@ impl Controller {
             tx_bufs: alloc_dma((RING_DESC * TX_BUF).div_ceil(4096) as u64)?,
             rx_next: 0,
             tx_next: 0,
+            gate,
         };
 
         // Device reset, then bring the link up.
@@ -222,7 +233,11 @@ impl Controller {
                 (w2 >> 8) as u8,
             ];
         }
-        if c.mac != EXPECTED_MAC {
+        // The test knows which card it asked QEMU for; a real card has its own address.
+        if normal && c.mac == [0; 6] {
+            return Err("e1000e has no MAC address");
+        }
+        if !normal && c.mac != EXPECTED_MAC {
             return Err("e1000e MAC does not match the device configuration");
         }
         if rd32(mmio + REG_STATUS) & 0xffff_ffff == 0xffff_ffff {
@@ -302,13 +317,15 @@ impl Controller {
         )
     }
 
+    /// Whether a received frame is waiting to be taken.
+    fn has_frame(&self) -> bool {
+        dma_rd8(self.rx_ring.va + (self.rx_next * 16) as u64 + 12) & DESC_DD != 0
+    }
+
     fn recv(&mut self, out: &mut [u8]) -> Result<usize, &'static str> {
         let slot = self.rx_next;
         let desc = self.rx_ring.va + (slot * 16) as u64;
-        wait_true(
-            || dma_rd8(desc + 12) & DESC_DD != 0,
-            "e1000e receive timed out",
-        )?;
+        wait_true(|| self.has_frame(), "e1000e receive timed out")?;
         let len = dma_rd16(desc + 8) as usize;
         let errors = dma_rd8(desc + 13);
         let buf_va = self.rx_bufs.va + (slot * RX_BUF) as u64;
@@ -441,12 +458,64 @@ fn wait_icmp_reply(ctl: &mut Controller, buf: &mut [u8]) -> Result<(), &'static 
     Err("no ICMP echo reply from the QEMU gateway")
 }
 
-fn run(handle: u64) -> Result<(), &'static str> {
+/// Carries frames between the card and the kernel's stack, and sleeps when there are none.
+fn pump(ctl: &mut Controller) -> Result<(), &'static str> {
+    if zelqa_rt::net_open(&ctl.mac) != 0 {
+        zelqa_rt::say("e1000e: there is a network card already\n");
+        loop {
+            let mut message = [0u8; 16];
+            let _ = zelqa_rt::recv(ctl.gate, &mut message);
+        }
+    }
+    let mut frame = [0u8; RX_BUF];
+    let mut quiet = 0u32;
+    loop {
+        let mut progress = false;
+        // At most one ring of frames before the kernel's own are sent.
+        for _ in 0..RING_DESC {
+            if !ctl.has_frame() {
+                break;
+            }
+            progress = true;
+            // A damaged or oversized frame is dropped, as the network drops others.
+            if let Ok(n) = ctl.recv(&mut frame)
+                && n >= 14
+            {
+                let _ = zelqa_rt::net_rx(&frame[..n]);
+            }
+        }
+        for _ in 0..RING_DESC {
+            let n = zelqa_rt::net_tx(&mut frame);
+            if n == 0 || n > TX_BUF as u64 {
+                break;
+            }
+            progress = true;
+            ctl.send(&frame[..n as usize])?;
+        }
+        // Lets the kernel's timers (DHCP, ARP, TCP) run when the card is quiet.
+        let _ = zelqa_rt::net_rx(&[]);
+        quiet = if progress { 0 } else { quiet.saturating_add(1) };
+        if !progress {
+            let wait = if quiet < CALM { SOON_NS } else { LATER_NS };
+            if zelqa_rt::alarm(ctl.gate, wait) == 0 {
+                let mut message = [0u8; 16];
+                let _ = zelqa_rt::recv(ctl.gate, &mut message);
+            } else {
+                zelqa_rt::yield_now();
+            }
+        }
+    }
+}
+
+fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
     let mmio = zelqa_rt::dev_mmio(handle, 0);
     if mmio >= u64::MAX - 64 {
         return Err("could not map the e1000e BAR 0");
     }
-    let mut ctl = Controller::new(mmio, handle)?;
+    let mut ctl = Controller::new(mmio, handle, normal)?;
+    if normal {
+        return pump(&mut ctl);
+    }
 
     let mut frame = [0u8; RX_BUF];
     let request = arp_request(&ctl.mac);
@@ -477,7 +546,8 @@ fn report_bad(why: &str) -> ! {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
+pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
+    let normal = (a0 >> 34) & 1 != 0;
     let mut index = 0u64;
     loop {
         let mut info = zelqa_rt::DevInfo::default();
@@ -497,7 +567,7 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         if handle >= u64::MAX - 64 {
             report_bad("could not open the e1000e device");
         }
-        match run(handle) {
+        match run(handle, normal) {
             Ok(()) => loop {
                 zelqa_rt::yield_now();
             },

@@ -1302,6 +1302,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // A normal boot with only an Intel card, as VMware gives, gets an address.
+        name: "e1000e-normal",
+        payload: Payload::SystemImage {
+            expect: "net: this machine is 10.0.2.15",
+        },
+        base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // A normal boot with only a USB network card gets an address over it.
         name: "usb-net",
         payload: Payload::SystemImage {
@@ -2454,7 +2466,7 @@ fn launch_for(
         extra_args.push("-device".to_string());
         extra_args.push("ide-hd,drive=ahcidisk,bus=ahci.0,serial=ZELQAHD".to_string());
     }
-    if t.name == "e1000e" {
+    if t.name == "e1000e" || t.name == "e1000e-normal" {
         extra_args.push("-netdev".to_string());
         extra_args.push("user,id=zelqanet".to_string());
         extra_args.push("-device".to_string());
