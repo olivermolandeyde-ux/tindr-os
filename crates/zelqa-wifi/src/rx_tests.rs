@@ -36,14 +36,15 @@ struct Fake {
     done: u16,
     used: Vec<u16>,
     given: Vec<(usize, u16)>,
+    parts: Vec<usize>,
 }
 
 impl Shared for Fake {
     fn done(&mut self) -> u16 {
         self.done
     }
-    fn used(&mut self, at: usize) -> u16 {
-        self.used[at]
+    fn used(&mut self, at: usize) -> (u16, bool) {
+        (self.used[at], self.parts.contains(&at))
     }
     fn take(&mut self, number: u16, into: &mut [u8; BUFFER]) {
         into.fill(0);
@@ -74,4 +75,29 @@ fn used_buffers_are_heard_and_listed_again_and_strange_names_passed_over() {
     assert!(receive.poll(&mut card, &mut |m| heard.push(m.command)));
     assert_eq!(heard, [3, 1, 2, 4, 5, 6, 7, 8]);
     assert_eq!(receive.listed(), 16);
+}
+
+#[test]
+fn the_lists_go_round_and_a_part_of_a_message_is_not_heard() {
+    let mut card = Fake {
+        used: (0..RING).map(|i| (i % 8) as u16 + 1).collect(),
+        parts: vec![1],
+        ..Fake::default()
+    };
+    let mut receive = Receive::new(8);
+    let mut heard = 0;
+    // Three times round and a bit, a few at a time.
+    for done in (7..).step_by(7).map(|d| d % RING).take(230) {
+        card.done = done as u16;
+        receive.poll(&mut card, &mut |_| heard += 1);
+    }
+    let taken = 230 * 7;
+    assert_eq!(card.given.len(), taken);
+    assert_eq!(heard, taken - taken.div_ceil(RING));
+    assert!(
+        card.given
+            .iter()
+            .all(|&(at, n)| at < RING && (1..=8).contains(&n))
+    );
+    assert_eq!(receive.listed() as usize, (8 + taken) / 8 * 8 % RING);
 }

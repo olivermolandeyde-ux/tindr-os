@@ -41,3 +41,13 @@ Trinn 3 i mindre biter:
 2. Sende kommandoer til den (kommandokøen).
 3. Laste `pnvm`-filen og kjøre oppstartskommandoene.
 4. Søke etter nettverk og vise navnene.
+
+### Det Intels driver gjør etter «i live» (lest i `mld/fw.c`)
+
+1. Leser meldingen «i live» (status `0xCAFE`, og kortets «SKU»).
+2. Laster `pnvm`-filen som passer SKU-en.
+3. Sender `INIT_EXTENDED_CFG` og `PHY_CONFIG` og venter på «ferdig satt opp».
+4. Sender en rekke oppsettskommandoer (antenner, strøm, mottakskøer, søk).
+5. Først da kan det søkes etter nettverk.
+
+Punkt 3 krever kommandokøen, som ikke er skrevet ennå.

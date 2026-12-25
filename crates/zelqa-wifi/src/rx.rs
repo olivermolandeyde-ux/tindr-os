@@ -20,8 +20,9 @@ const NOTHING: u32 = 0x5555_0000;
 pub trait Shared {
     /// How far the card says it has come in the used list.
     fn done(&mut self) -> u16;
-    /// The buffer named by entry `at` of the used list.
-    fn used(&mut self, at: usize) -> u16;
+    /// The buffer named by entry `at` of the used list, and whether it holds only a
+    /// part of a message.
+    fn used(&mut self, at: usize) -> (u16, bool);
     /// Copies buffer `number` (from 1) out.
     fn take(&mut self, number: u16, into: &mut [u8; BUFFER]);
     /// Lists buffer `number` as free in entry `at` of the free list.
@@ -87,15 +88,18 @@ impl Receive {
         let mut any = false;
         let mut buffer = [0u8; BUFFER];
         while self.read != done {
-            let number = shared.used(self.read);
+            let (number, part) = shared.used(self.read);
             self.read = (self.read + 1) % RING;
             // A name the card was never given is passed over.
             if number == 0 || number > self.buffers {
                 continue;
             }
-            shared.take(number, &mut buffer);
-            for message in messages(&buffer) {
-                hear(message);
+            // Messages in parts are not put together: none we ask for is that long.
+            if !part {
+                shared.take(number, &mut buffer);
+                for message in messages(&buffer) {
+                    hear(message);
+                }
             }
             shared.give(self.write % RING, number);
             self.write += 1;

@@ -91,9 +91,14 @@ impl zelqa_wifi::rx::Shared for Ring {
         // SAFETY: the status page of the pool, mapped for this Task.
         unsafe { core::ptr::read_volatile(self.status as *const u16) & 0x0fff }
     }
-    fn used(&mut self, at: usize) -> u16 {
+    fn used(&mut self, at: usize) -> (u16, bool) {
+        let entry = self.used + 4 * (at % 512) as u64;
         // SAFETY: the used list has 512 entries of four bytes, and `at` is below that.
-        unsafe { core::ptr::read_volatile((self.used + 4 * (at % 512) as u64) as *const u16) }
+        unsafe {
+            let number = core::ptr::read_volatile(entry as *const u16);
+            let flags = core::ptr::read_volatile((entry + 2) as *const u8);
+            (number, flags & 1 != 0)
+        }
     }
     fn take(&mut self, number: u16, into: &mut [u8; zelqa_wifi::rx::BUFFER]) {
         let from = self.buffers[usize::from(number - 1) % BUFFERS].0;
@@ -104,7 +109,9 @@ impl zelqa_wifi::rx::Shared for Ring {
         }
     }
     fn give(&mut self, at: usize, number: u16) {
-        let buffer = self.buffers[usize::from(number - 1) % BUFFERS].1;
+        let (mine, buffer) = self.buffers[usize::from(number - 1) % BUFFERS];
+        // Emptied, so that what was in it is not heard again.
+        store(mine, &[0; zelqa_wifi::rx::BUFFER]);
         list_free(self.free, at, number, buffer);
         core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
     }
@@ -215,15 +222,11 @@ fn done() -> ! {
 /// The messages written to the log: enough to see what came first.
 const SHOWN: u32 = 8;
 
-fn report(message: zelqa_wifi::rx::Message<'_>) {
+fn report((group, command, length, first): (u8, u8, u32, [u8; 4])) {
     let mut line = *b"iwlwifi: message group 00000000 command 00000000 length 00000000 first 00000000\n";
-    hex(&mut line[23..31], u32::from(message.group));
-    hex(&mut line[40..48], u32::from(message.command));
-    hex(&mut line[56..64], message.data.len() as u32);
-    let mut first = [0u8; 4];
-    for (to, from) in first.iter_mut().zip(message.data) {
-        *to = *from;
-    }
+    hex(&mut line[23..31], u32::from(group));
+    hex(&mut line[40..48], u32::from(command));
+    hex(&mut line[56..64], length);
     hex(&mut line[71..79], u32::from_le_bytes(first));
     let _ = zelqa_rt::write(&line);
 }
@@ -234,11 +237,17 @@ fn listen(card: &mut Mapped, ring: &mut Ring) {
     let mut receive = zelqa_wifi::rx::Receive::new(BUFFERS as u16);
     zelqa_wifi::listed(card, receive.listed());
     let mut heard = 0u32;
+    let mut first = [(0u8, 0u8, 0u32, [0u8; 4]); SHOWN as usize];
     let until = card.now_us() + 2_000_000;
     while card.now_us() < until {
         let new = receive.poll(ring, &mut |message| {
-            if heard < SHOWN {
-                report(message);
+            if let Some(kept) = first.get_mut(heard as usize) {
+                let mut start = [0u8; 4];
+                for (to, from) in start.iter_mut().zip(message.data) {
+                    *to = *from;
+                }
+                *kept = (message.group, message.command, message.data.len() as u32, start);
+                report(*kept);
             }
             heard = heard.saturating_add(1);
         });
@@ -249,6 +258,14 @@ fn listen(card: &mut Mapped, ring: &mut Ring) {
     }
     let mut line = *b"iwlwifi: heard 00000000 messages\n";
     hex(&mut line[15..23], heard);
+    let _ = zelqa_rt::write(&line);
+    // Said once more when the starting is over, so that one photograph holds it all
+    // though other lines have passed since.
+    card.wait_us(12_000_000);
+    zelqa_rt::say("iwlwifi: ---- once more for the photograph ----\n");
+    for &kept in first.iter().take(heard as usize) {
+        report(kept);
+    }
     let _ = zelqa_rt::write(&line);
 }
 
