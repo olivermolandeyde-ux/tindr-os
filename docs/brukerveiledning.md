@@ -19,8 +19,12 @@
 | Bilder | Se PNG- og JPEG-bildene dine. |
 | System | Prosessor, minne og programmene som kjører. |
 | Kalkulator | Regning. |
-| Innstillinger | Bakgrunn, utseende og andre valg. Under Utseende finnes «Høy kontrast». |
+| Innstillinger | Bakgrunn, utseende, lyd og andre valg. Under Utseende finnes «Høy kontrast», under Lyd volumet. |
 | Nett | Nettleseren. |
+
+ZELQA spiller en kort lyd når skrivebordet er klart og når det kommer et varsel. Det virker
+foreløpig bare med lydkortet i virtuelle maskiner (HD Audio). Finner ZELQA ikke et lydkort
+det kan bruke, sier siden Lyd ifra og viser ikke noe volum.
 
 ## Nett
 
