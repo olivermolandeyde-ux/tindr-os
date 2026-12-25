@@ -4166,6 +4166,7 @@ fn the_choices_are_kept_as_text_and_taken_back() {
         (s::SCALE, 2),
         (s::LAYOUT, 1),
         (s::CONTRAST, 1),
+        (s::VOLUME, 3),
     ] {
         assert!(d.set_app_setting(key, value), "{key}");
     }
@@ -4174,7 +4175,7 @@ fn the_choices_are_kept_as_text_and_taken_back() {
     for (before, after) in ordinary.lines().zip(chosen.lines()) {
         assert_ne!(before, after);
     }
-    assert_eq!(chosen.lines().count(), 17);
+    assert_eq!(chosen.lines().count(), 18);
     let mut after = Desktop::new();
     after.set_viewport(1920, 1080);
     after.take_kept_settings(&chosen);
@@ -4450,4 +4451,34 @@ fn in_high_contrast_the_window_typed_in_has_a_signal_edge() {
         let at = (front.y + front.h / 2) * 1280 + front.x - 1;
         assert_eq!(px[at as usize] & 0x00ff_ffff == signal, on == 1, "{on}");
     }
+}
+
+#[test]
+fn a_notice_is_heard_as_loud_as_chosen_and_kept_choices_are_not() {
+    use zelqa_window::setting;
+    let mut d = Desktop::new();
+    d.notify("Hei", "på deg");
+    assert_eq!(d.take_chime(), Some((1, 2)));
+    assert_eq!(d.take_chime(), None);
+    // Choosing how loud is heard at once, at that loudness.
+    assert!(d.set_app_setting(setting::VOLUME, 3));
+    assert_eq!(d.take_chime(), Some((1, 3)));
+    // Off is off.
+    assert!(d.set_app_setting(setting::VOLUME, 0));
+    d.notify("Hei", "igjen");
+    assert_eq!(d.take_chime(), None);
+    assert!(!d.set_app_setting(setting::VOLUME, 4));
+    let kept = d.kept_settings();
+    let mut next = Desktop::new();
+    next.take_kept_settings(&kept);
+    assert_eq!(next.app_settings()[usize::from(setting::VOLUME)], 0);
+    let mut loud = Desktop::new();
+    loud.take_kept_settings("volum=3\n");
+    assert_eq!(loud.take_chime(), None);
+    assert_eq!(loud.app_settings()[usize::from(setting::VOLUME)], 3);
+    // Whether there is a sound card is the machine's to say, not a choice.
+    assert!(!loud.set_app_setting(setting::SOUND_CARD, 1));
+    assert_eq!(loud.app_settings()[usize::from(setting::SOUND_CARD)], 0);
+    loud.found_sound_card();
+    assert_eq!(loud.app_settings()[usize::from(setting::SOUND_CARD)], 1);
 }

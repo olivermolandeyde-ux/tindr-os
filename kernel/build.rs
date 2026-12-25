@@ -385,6 +385,10 @@ fn main() {
         return;
     }
     println!("cargo:rerun-if-changed=build.rs");
+    // Every file of every program and library built here, also those beside the main
+    // one: a change that is not noticed leaves the old program in the image.
+    println!("cargo:rerun-if-changed=../userland");
+    println!("cargo:rerun-if-changed=../crates");
     println!("cargo:rerun-if-changed=../assets/apps/permissions.txt");
     // The Varde apps are built into `varde.elf`.
     for app in [
@@ -1204,8 +1208,8 @@ fn main() {
     let ahci_manifest_bytes = b"# AHCI controller driver\nname = ahci\nprogram = drivers/ahci.elf\nkind = driver\nmatch = 8086:2922\nrestart = always\n";
     let e1000e_manifest_bytes = b"# e1000e network driver\nname = e1000e\nprogram = drivers/e1000e.elf\nkind = driver\nmatch = 8086:10d3\nrestart = always\nboot = normal\n";
     let iwlwifi_manifest_bytes = b"# Intel Wi-Fi driver\nname = iwlwifi\nprogram = drivers/iwlwifi.elf\nkind = driver\nmatch = 8086:7740\nrestart = always\nboot = normal\n";
-    let hda_manifest_bytes = b"# HD Audio controller driver\nname = hda\nprogram = drivers/hda.elf\nkind = driver\nmatch = 8086:2668\nrestart = always\n";
-    let audio_manifest_bytes = b"# Audio service\nname = audio\nprogram = services/audio.elf\nkind = service\nrestart = always\n";
+    let hda_manifest_bytes = b"# HD Audio controller driver\nname = hda\nprogram = drivers/hda.elf\nkind = driver\nmatch = 8086:2668\nrestart = always\nboot = normal\n";
+    let audio_manifest_bytes = b"# Audio service\nname = audio\nprogram = services/audio.elf\nkind = service\nrestart = always\nboot = normal\n";
     let mut b = zelqa_initrd::Builder::new();
     b.add("system/hearth.elf", &hearth_bytes)
         .expect("hearth name");

@@ -225,6 +225,8 @@ impl Desktop {
         out[usize::from(setting::SCALE)] = prefs.scale();
         out[usize::from(setting::LAYOUT)] = prefs.layout();
         out[usize::from(setting::CONTRAST)] = u32::from(prefs.contrast());
+        out[usize::from(setting::VOLUME)] = prefs.volume();
+        out[usize::from(setting::SOUND_CARD)] = u32::from(self.sound_card);
         out
     }
 
@@ -245,6 +247,7 @@ impl Desktop {
             setting::ARROW_SIZE if value <= 2 => prefs.set_size(value),
             setting::SCALE if value <= 2 => prefs.set_scale(value),
             setting::LAYOUT if value < crate::prefs::LAYOUTS => prefs.set_layout(value),
+            setting::VOLUME if value <= 3 => prefs.set_volume(value),
             _ => return false,
         }
         if prefs == self.prefs {
@@ -253,6 +256,10 @@ impl Desktop {
         let before = self.undo_snapshot();
         self.set_prefs(prefs);
         self.record_setting(&before);
+        // The new loudness is heard at once.
+        if key == setting::VOLUME {
+            self.chime = Some(crate::NOTICE_CHIME);
+        }
         true
     }
 
@@ -309,7 +316,8 @@ impl Desktop {
             | setting::ARROW_SIZE
             | setting::SCALE
             | setting::LAYOUT
-            | setting::CONTRAST => {
+            | setting::CONTRAST
+            | setting::VOLUME => {
                 return self.set_pref(key, value);
             }
             _ => return false,

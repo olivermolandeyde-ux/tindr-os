@@ -78,7 +78,7 @@ fn kortet(steg: Int) -> String {
 fn mangler(side: String) -> [String] {
     if side == "Wi-Fi" { return ["Ingen driver for trådløse nettkort.", "Kablet nett virker."] }
     if side == "Bluetooth" { return ["Ingen driver for Bluetooth."] }
-    if side == "Lyd" { return ["Skrivebordet spiller ingen lyder ennå."] }
+    if side == "Lyd" { return ["Ingen lydkort som ZELQA kan bruke.", "Lyd virker foreløpig bare i virtuelle maskiner med HD Audio."] }
     return []
 }
 
@@ -102,6 +102,7 @@ fn passer(side: String, søk: String) -> Bool {
     if side == "Klokke" { ord = side + " tid dato timer" }
     if side == "Mus" { ord = side + " peker fart rulling" }
     if side == "Bruker" { ord = side + " bilde profil" }
+    if side == "Lyd" { ord = side + " volum varsel oppstartslyd" }
     if side == "Om ZELQA" { ord = side + " minne prosessor maskinen" }
     if side == "Språk og tastatur" { ord = side + " norsk svensk dansk engelsk oppsett" }
     if side == "Skjerm" { ord = side + " oppløsning størrelse skalering hertz" }
@@ -382,7 +383,20 @@ app ZelqaInnstillinger {
                             Tekst("Nett over Wi-Fi virker ikke ennå.").stil(.dempet)
                         }.utfylling(.m).stil(.dempet)
                     }
-                    if mangler(valgt()).antall > 0 && !(valgt() == "Wi-Fi" && tall("wifi") > 0) {
+                    if valgt() == "Lyd" && på("lydkort") {
+                        Tekst("Volum").stil(.dempet)
+                        Rekke(avstand: .xs) {
+                            for (nummer, navn) in [(0, "Av"), (1, "Lav"), (2, "Middels"), (3, "Høy")] {
+                                if tall("volum") == nummer {
+                                    Knapp(navn) { sett("volum", "\(nummer)") }.stil(.uthevet)
+                                } else {
+                                    Knapp(navn) { sett("volum", "\(nummer)") }
+                                }
+                            }
+                        }.stil(.dempet)
+                        Tekst("ZELQA spiller en lyd når skrivebordet er klart og når det kommer et varsel.").stil(.dempet)
+                    }
+                    if mangler(valgt()).antall > 0 && !(valgt() == "Wi-Fi" && tall("wifi") > 0) && !(valgt() == "Lyd" && på("lydkort")) {
                         // An empty page says why, under its own sign.
                         Kolonne(avstand: .s, justering: .midt) {
                             Ikon("flis:" + tegnFor(valgt()))

@@ -206,3 +206,14 @@ ennå. Neste: ta imot meldingene fra fastvaren.
 
 **Wi-Fi: vi hører kortet.** Fastvaren melder «alt i orden» (`0xCAFE`) på HP-en. Neste:
 kommandokøen, så vi kan snakke tilbake.
+
+## Mens Oliver var borte (25. desember, kveld)
+
+- **Reproduserbare bygg:** samme kildekode gir nå byte for byte samme bilder, også fra en
+  annen mappe, på begge arkitekturer. `cargo xtask repro` viser det. Underveis funnet og
+  rettet: `cargo xtask image` virket ikke i et ferskt klonet repo.
+- **Lyd:** oppstartslyd og varsellyd, volum i Innstillinger → Lyd. Testen
+  `desktop-sound` tar opp lyden og sammenligner prøve for prøve. Virker bare med lydkort
+  ZELQA kjenner (virtuelle maskiner), ikke HP-en ennå; siden sier det selv.
+- **Funnet og rettet:** lyddriveren ga opp etter første lyd, og byggeskriptet fulgte ikke
+  med på alle filer (en endring kunne bli stående ubygd).

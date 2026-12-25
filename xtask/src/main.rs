@@ -1207,6 +1207,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // A normal boot with a sound card: the desktop is heard when it is ready.
+        name: "desktop-sound",
+        payload: Payload::SystemImage {
+            expect: "audio: chime played",
+        },
+        base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // The same with no USB controller: the keyboard and mouse built into a PC.
         name: "desktop-ps2",
         payload: Payload::SystemImage {
@@ -2475,8 +2487,9 @@ fn launch_for(
         extra_args.push("-device".to_string());
         extra_args.push("e1000e,netdev=zelqanet,mac=52:54:00:12:34:57,romfile=".to_string());
     }
-    if t.name == "hda" || t.name == "audio" {
-        let audiodev = if t.name == "audio" {
+    let recorded = t.name == "audio" || t.name == "desktop-sound";
+    if t.name == "hda" || recorded {
+        let audiodev = if recorded {
             let capture = dir.join("capture.wav");
             let _ = std::fs::remove_file(&capture);
             format!(
@@ -2491,7 +2504,7 @@ fn launch_for(
         extra_args.push("-device".to_string());
         extra_args.push("intel-hda".to_string());
         extra_args.push("-device".to_string());
-        if t.name == "audio" {
+        if recorded {
             // Output-only codec: the WAV backend records the DAC stream.
             extra_args.push("hda-output,audiodev=zelqasnd".to_string());
         } else {
@@ -2888,9 +2901,18 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
             launch.accel.name()
         );
     }
-    if t.name == "audio" && outcome.passed {
+    if (t.name == "audio" || t.name == "desktop-sound") && outcome.passed {
         let capture = dir.join("capture.wav");
-        if let Err(first) = verify_audio_capture(&capture) {
+        let heard = |path: &std::path::Path| {
+            let expected = if t.name == "audio" {
+                expected_mix()?
+            } else {
+                // The start of the desktop, as loud as it comes.
+                zelqa_audio::chime::Chime::Start.samples(2)
+            };
+            verify_capture(path, &expected)
+        };
+        if let Err(first) = heard(&capture) {
             // QEMU's WAV backend runs on real time while TCG guest time jitters
             // on a loaded host, so one recording can have stalled slots. Retry
             // the same strict check once on a fresh recording.
@@ -2907,7 +2929,7 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
                 None,
             )?;
             if outcome.passed
-                && let Err(why) = verify_audio_capture(&capture)
+                && let Err(why) = heard(&capture)
             {
                 outcome.passed = false;
                 outcome.summary = format!(
@@ -3121,19 +3143,8 @@ fn verify_media_log(log: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// M18 T6: checks the QEMU WAV capture of the `audio` test against the
-/// expected mix of the WAV fixture and the two sine tones. The driver's
-/// 500 Hz self-test tone can precede the mix, so the check searches for the
-/// aligned start of the mixed signal.
-fn verify_audio_capture(path: &std::path::Path) -> Result<(), String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let wav = zelqa_audio::wav::decode(&bytes).map_err(|e| format!("decode capture: {e}"))?;
-    if wav.sample_rate != 48_000 || wav.channels != 2 {
-        return Err(format!(
-            "capture is {} Hz with {} channels, expected 48000 Hz stereo",
-            wav.sample_rate, wav.channels
-        ));
-    }
+/// The mix the `audio` test plays: the WAV fixture and two sine tones.
+fn expected_mix() -> Result<Vec<i16>, String> {
     let fixture = zelqa_audio::wav::decode(include_bytes!("../../assets/wav/zelqa-demo.wav"))
         .map_err(|e| format!("decode fixture: {e}"))?;
     if fixture.samples.len() != 48_000 {
@@ -3142,7 +3153,6 @@ fn verify_audio_capture(path: &std::path::Path) -> Result<(), String> {
             fixture.samples.len()
         ));
     }
-    let expected_frames = fixture.frames();
     let mut expected = fixture.samples;
     for hz in [440u32, 660u32] {
         let mut tone = zelqa_audio::signal::Tone::new(hz, 48_000, 4_000);
@@ -3152,6 +3162,24 @@ fn verify_audio_capture(path: &std::path::Path) -> Result<(), String> {
             *slot = zelqa_audio::saturate_i16(i32::from(*slot) + i32::from(*sample));
         }
     }
+    Ok(expected)
+}
+
+/// M18 T6: checks a QEMU WAV capture for the `expected` stereo samples. What the
+/// driver plays in its own self-test can precede them, so the check searches for
+/// their aligned start.
+fn verify_capture(path: &std::path::Path, expected: &[i16]) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let wav = zelqa_audio::wav::decode(&bytes).map_err(|e| format!("decode capture: {e}"))?;
+    if wav.sample_rate != 48_000 || wav.channels != 2 {
+        return Err(format!(
+            "capture is {} Hz with {} channels, expected 48000 Hz stereo",
+            wav.sample_rate, wav.channels
+        ));
+    }
+    // Whole blocks of 64 frames are compared; the few frames past them are the
+    // very end, as it dies away.
+    let expected_frames = expected.len() / 2 / 64 * 64;
     let capture = &wav.samples;
     let capture_frames = capture.len() / 2;
     if capture_frames < expected_frames {

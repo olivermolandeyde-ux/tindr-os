@@ -12,6 +12,7 @@
 //! - `[1, len, path...]`            queue a 48 kHz stereo PCM16 WAV from the initrd
 //! - `[2, hz:u16, amp:u16, frames:u32]` queue a sine tone
 //! - `[3, len, reply-name...]`      play all queued sources, reply when played
+//! - `[4, which, volume]`           play one of the desktop's sounds now, no reply
 //!
 //! Reply (21 bytes): `[status, frames:u32, underruns:u32, errors:u32,
 //! played_periods:u32, mixer_underruns:u32]`; status 0 is success.
@@ -24,6 +25,7 @@ extern crate alloc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{Ordering, fence};
+use zelqa_audio::chime::Chime;
 use zelqa_audio::mixer::{Gain, Mixer, StreamId};
 use zelqa_audio::shm;
 use zelqa_audio::signal::Tone;
@@ -40,6 +42,8 @@ const REPLY_BYTES: usize = 21;
 const CMD_PLAY_WAV: u8 = 1;
 const CMD_PLAY_TONE: u8 = 2;
 const CMD_START: u8 = 3;
+/// `[4, which, volume]`: one of the desktop's own sounds, played at once, with no reply.
+const CMD_CHIME: u8 = 4;
 const STATUS_OK: u8 = 0;
 const STATUS_ERROR: u8 = 1;
 
@@ -472,6 +476,34 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 let amp = u16::from_le_bytes([buf[3], buf[4]]) as i16;
                 let frames = u32::from_le_bytes([buf[5], buf[6], buf[7], buf[8]]);
                 service.queue_tone(hz, amp, frames);
+            }
+            CMD_CHIME => {
+                if n < 3 {
+                    continue;
+                }
+                let Some(chime) = Chime::from_number(buf[1]) else {
+                    continue;
+                };
+                let samples = chime.samples(buf[2]);
+                if samples.is_empty() {
+                    continue;
+                }
+                service.begin_batch_after_error();
+                let frames = (samples.len() / 2) as u32;
+                service.pending.push(Kind::Wav { samples, frames });
+                match service.play() {
+                    Ok(_) => say("audio: chime played\n"),
+                    Err(why) => {
+                        say("audio: chime not played: ");
+                        say(why);
+                        say("\n");
+                        // A driver that was started again knows nothing of the memory
+                        // it was handed: a fresh service hands it over anew.
+                        if service.opened {
+                            zelqa_rt::exit_now(1);
+                        }
+                    }
+                }
             }
             CMD_START => {
                 let len = usize::from(buf[1]);

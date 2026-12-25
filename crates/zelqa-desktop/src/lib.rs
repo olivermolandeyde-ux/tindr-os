@@ -453,6 +453,8 @@ fn all_apps() -> AccessReport {
 
 /// How long a notification stays.
 const NOTICE_SECONDS: u64 = 7;
+/// The number of the notice sound, as `zelqa_audio::chime` counts them.
+pub(crate) const NOTICE_CHIME: u8 = 1;
 
 /// The longest text the editor takes, in bytes. A session holds it too, in every undo step.
 const EDITOR_MAX: usize = 16 * 1024;
@@ -465,6 +467,9 @@ pub struct Desktop {
     /// What `wall_time` was made from, to be made again when the choices change.
     wall_seconds: u64,
     pub(crate) prefs: prefs::Prefs,
+    /// A sound waiting to be played, and whether there is anything to play it on.
+    pub(crate) chime: Option<u8>,
+    pub(crate) sound_card: bool,
     /// The page the settings app is on, or is asked to show.
     pub(crate) app_page: u32,
     pub theme: Theme,
@@ -562,6 +567,8 @@ impl Desktop {
             wall_time: None,
             wall_seconds: 0,
             prefs: prefs::Prefs::default(),
+            chime: None,
+            sound_card: false,
             app_page: hosted::FIRST_PAGE,
             theme: Theme::Dark,
             workspaces: vec![Workspace::new("Hoved")],
@@ -1517,10 +1524,27 @@ impl Desktop {
         Some(center(window_control_rect(rect, slot, k)))
     }
 
+    /// The machine has a sound card that can be used.
+    pub fn found_sound_card(&mut self) {
+        self.sound_card = true;
+    }
+
+    pub fn chosen_volume(&self) -> u8 {
+        self.prefs.volume() as u8
+    }
+
+    /// The sound that is due, as its number and how loud; asked for once.
+    pub fn take_chime(&mut self) -> Option<(u8, u8)> {
+        let chime = self.chime.take()?;
+        let volume = self.prefs.volume() as u8;
+        (volume > 0).then_some((chime, volume))
+    }
+
     pub fn notify(&mut self, title: &str, body: &str) {
         if !self.notifications_enabled {
             return;
         }
+        self.chime = Some(NOTICE_CHIME);
         if self.notifications.len() >= 4 {
             self.notifications.remove(0);
         }

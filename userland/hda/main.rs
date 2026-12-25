@@ -3,7 +3,7 @@
 //! codec and widget enumeration, an output converter plus pin complex path,
 //! and a four-period cyclic DMA stream.
 //!
-//! At startup the driver runs the M17 self-test: it programs a 500 Hz tone,
+//! In a test boot the driver first runs the M17 self-test: it programs a 500 Hz tone,
 //! waits for two period completions and logs `hda-ok`. It then publishes a
 //! Gate in the Registry as `hda`. The audio service opens a stream by sending
 //! an `OPEN` message that carries a 16 KiB shared-memory handle; the driver
@@ -579,11 +579,23 @@ fn self_test(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
 
 /// Runs one streaming session: waits for `RUN` in the shared header, pumps
 /// DMA periods until the service sets `STOP`, then acks with `STOPPED`.
+/// How often a driver with nothing to play looks for something.
+const IDLE_NS: u64 = 10_000_000;
+
+/// Sleeps until the next stream is asked for, however long that is. `gate` rings
+/// the alarm; without it the processor is given away between looks.
+fn wait_for_stream(gate: u64) {
+    while shm_rd(shm::OFF_STATE) != shm::STATE_RUN {
+        if zelqa_rt::alarm(gate, IDLE_NS) == 0 {
+            let mut message = [0u8; 32];
+            let _ = zelqa_rt::recv(gate, &mut message);
+        } else {
+            yield_now();
+        }
+    }
+}
+
 fn pump_session(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
-    wait_true(
-        || shm_rd(shm::OFF_STATE) == shm::STATE_RUN,
-        "audio stream was not started",
-    )?;
     zero_periods(periods.va);
     stream_start(sd, bdl, periods)?;
 
@@ -661,7 +673,7 @@ fn pump_session(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn run(handle: u64) -> Result<(), &'static str> {
+fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
     let mmio = dev_mmio(handle, 0);
     if mmio >= u64::MAX - 64 {
         return Err("could not map the HDA BAR 0");
@@ -685,8 +697,11 @@ fn run(handle: u64) -> Result<(), &'static str> {
     // First output stream descriptor follows the input descriptors.
     let sd = mmio + SD_BASE + u64::from(inputs) * SD_STRIDE;
 
-    self_test(sd, &bdl, &periods)?;
-    say("hda-ok\n");
+    // The self-test is heard, so a normal boot goes without it.
+    if !normal {
+        self_test(sd, &bdl, &periods)?;
+        say("hda-ok\n");
+    }
 
     let gate = gate_create();
     if gate >= u64::MAX - 64 {
@@ -718,6 +733,7 @@ fn run(handle: u64) -> Result<(), &'static str> {
     let _ = close(mem);
     say("hda-stream-ready\n");
     loop {
+        wait_for_stream(gate);
         pump_session(sd, &bdl, &periods)?;
         say("hda-stream-stopped\n");
     }
@@ -736,7 +752,8 @@ fn report_bad(why: &str) -> ! {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
+pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
+    let normal = (a0 >> 34) & 1 != 0;
     let mut index = 0u64;
     loop {
         let mut info = zelqa_rt::DevInfo::default();
@@ -756,7 +773,7 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         if handle >= u64::MAX - 64 {
             report_bad("could not open the HD Audio device");
         }
-        match run(handle) {
+        match run(handle, normal) {
             Ok(()) => loop {
                 yield_now();
             },

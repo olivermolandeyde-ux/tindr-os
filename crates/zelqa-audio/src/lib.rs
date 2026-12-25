@@ -19,6 +19,7 @@ extern crate std;
 #[cfg(test)]
 mod tests;
 
+pub mod chime;
 pub mod mixer;
 pub mod shm;
 pub mod signal;

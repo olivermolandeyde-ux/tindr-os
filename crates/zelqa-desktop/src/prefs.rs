@@ -17,6 +17,7 @@ const SIZE_AT: u32 = 11;
 const SCALE_AT: u32 = 13;
 const LAYOUT_AT: u32 = 15;
 const HIGH_CONTRAST: u32 = 1 << 18;
+const VOLUME_AT: u32 = 19;
 /// Keyboard layouts there are.
 pub const LAYOUTS: u32 = 5;
 /// Pictures a user can have.
@@ -33,6 +34,7 @@ impl Prefs {
         prefs.set_size((bits >> SIZE_AT) & 3);
         prefs.set_scale((bits >> SCALE_AT) & 3);
         prefs.set_layout((bits >> LAYOUT_AT) & 7);
+        prefs.set_volume([2, 0, 1, 3][((bits >> VOLUME_AT) & 3) as usize]);
         prefs
     }
 
@@ -105,6 +107,21 @@ impl Prefs {
     pub fn set_layout(&mut self, layout: u32) {
         let layout = if layout < LAYOUTS { layout } else { 0 };
         self.0 = self.0 & !(7 << LAYOUT_AT) | layout << LAYOUT_AT;
+    }
+
+    /// How loud the sounds are: 0 off, 3 loudest. Kept so that 0 bits are 2.
+    pub fn volume(self) -> u32 {
+        [2, 0, 1, 3][((self.0 >> VOLUME_AT) & 3) as usize]
+    }
+
+    pub fn set_volume(&mut self, volume: u32) {
+        let kept: u32 = match volume {
+            0 => 1,
+            1 => 2,
+            3 => 3,
+            _ => 0,
+        };
+        self.0 = self.0 & !(3 << VOLUME_AT) | kept << VOLUME_AT;
     }
 
     fn flag(&mut self, bit: u32, on: bool) {

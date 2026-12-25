@@ -833,6 +833,14 @@ pub fn run_test(
 ) -> Result<Outcome, String> {
     let tag = format!("{} [{}, {}]", name, launch.arch.name(), launch.accel.name());
     let mut capture = |passed: bool| -> Result<(), String> {
+        // A recording of the sound gets its lengths only when QEMU ends by itself.
+        if let (true, "desktop-sound", Some(sock)) = (passed, name, &launch.qmp) {
+            let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+            q.execute("quit", None)?;
+            drop(q);
+            std::thread::sleep(Duration::from_secs(1));
+            return Ok(());
+        }
         match (passed, screen_out, &launch.qmp) {
             (true, Some(png), Some(sock)) => {
                 if ["desktop-input", "desktop-tablet", "desktop-ps2"].contains(&name) {

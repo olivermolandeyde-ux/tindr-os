@@ -11,6 +11,7 @@
 extern crate alloc;
 
 mod apps;
+mod sound;
 
 use alloc::format;
 use alloc::vec;
@@ -487,7 +488,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut looking = true;
     let started = uptime_ns();
     let mut kept_buffer = [0u8; 1024];
-    set_alarm(input, &desktop, false, false, false, looking);
+    let mut sound = sound::Sound::default();
+    set_alarm(input, &desktop, false, false, false, true);
     loop {
         let n = recv(input, &mut event);
         // One byte: an alarm (0), or the bell of an app (1).
@@ -571,6 +573,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 looking = false;
             }
         }
+        changed |= sound.go(&mut desktop, started);
         hosted.pass_on(&mut desktop, input);
         // A new picture from an app does not start the blinking anew: hiding its caret
         // makes one.
@@ -608,7 +611,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
         if changed_screen || rang || hosted.waiting() || fading {
             let waiting = hosted.waiting();
-            set_alarm(input, &desktop, writer.is_some(), waiting, fading, looking);
+            let seeking = looking || sound.seeking(started);
+            set_alarm(input, &desktop, writer.is_some(), waiting, fading, seeking);
         }
         changed = false;
         rang = false;
