@@ -123,7 +123,8 @@ pub fn screen_log_lines(a: Arch, out: &mut impl core::fmt::Write) -> core::fmt::
         writeln!(out, "pci: INTx GSI base 10 from ACPI _PRT")?;
         writeln!(out, "pci: MCFG has 1 entries")?;
         writeln!(out, "pci: ECAM base 0xe0000000 segment 0 buses 0..=255")?;
-        writeln!(out, "pci: 4 device functions from MCFG/ECAM")?;
+        // Six, the SATA and SMBus functions of device 1f among them.
+        writeln!(out, "pci: 6 device functions from MCFG/ECAM")?;
     }
     match a {
         Arch::X86_64 => {
