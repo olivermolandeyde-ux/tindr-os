@@ -9,6 +9,10 @@
 
 pub mod boot;
 pub mod fw;
+pub mod rx;
+
+#[cfg(test)]
+mod rx_tests;
 
 #[cfg(test)]
 extern crate std;
@@ -217,6 +221,12 @@ pub struct Started {
     pub loader: u32,
 }
 
+/// Tells the card how far the list of free buffers goes. Once it runs it is told again:
+/// what was said before its firmware had set up the queue does not count.
+pub fn listed(card: &mut impl Card, index: u32) {
+    card.write(WRITE_POINTER, (index & !7) | RECEIVE_QUEUE);
+}
+
 fn write_wide(card: &mut impl Card, at: u32, value: u64) {
     card.write(at, value as u32);
     card.write(at + 4, (value >> 32) as u32);
@@ -251,7 +261,7 @@ pub fn start(card: &mut impl Card, launch: Launch) -> Started {
     card.write(GP1_CLEAR, 0x4);
     card.write(INT, u32::MAX);
     set(card, SHADOW_CONTROL, 0x800f_ffff);
-    card.write(WRITE_POINTER, (launch.buffers & !7) | RECEIVE_QUEUE);
+    listed(card, launch.buffers);
     write_wide(card, CONTEXT_ADDRESS, launch.context);
     write_wide(card, LOADER_ADDRESS, launch.loader);
     card.write(LOADER_SIZE, launch.loader_length);

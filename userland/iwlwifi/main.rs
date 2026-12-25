@@ -69,9 +69,49 @@ fn store(va: u64, bytes: &[u8]) {
     }
 }
 
-/// Lays out in memory all the card reads when it starts. Also gives where the card says
-/// how many receive buffers it has filled.
-fn lay_out(hw_rev: u32) -> Option<(zelqa_wifi::Launch, u64)> {
+/// Where the receive side of the shared memory is mapped.
+struct Ring {
+    status: u64,
+    used: u64,
+    free: u64,
+    /// Each buffer, as this Task sees it and as the card does.
+    buffers: [(u64, u64); BUFFERS],
+}
+
+/// A line of the free list: the buffer's name and where the card finds it.
+fn list_free(free: u64, at: usize, number: u16, buffer: u64) {
+    let mut entry = [0u8; 16];
+    entry[..2].copy_from_slice(&number.to_le_bytes());
+    entry[8..].copy_from_slice(&buffer.to_le_bytes());
+    store(free + 16 * at as u64, &entry);
+}
+
+impl zelqa_wifi::rx::Shared for Ring {
+    fn done(&mut self) -> u16 {
+        // SAFETY: the status page of the pool, mapped for this Task.
+        unsafe { core::ptr::read_volatile(self.status as *const u16) & 0x0fff }
+    }
+    fn used(&mut self, at: usize) -> u16 {
+        // SAFETY: the used list has 512 entries of four bytes, and `at` is below that.
+        unsafe { core::ptr::read_volatile((self.used + 4 * (at % 512) as u64) as *const u16) }
+    }
+    fn take(&mut self, number: u16, into: &mut [u8; zelqa_wifi::rx::BUFFER]) {
+        let from = self.buffers[usize::from(number - 1) % BUFFERS].0;
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+        for (i, byte) in into.iter_mut().enumerate() {
+            // SAFETY: the buffer is a page of the pool, mapped for this Task.
+            *byte = unsafe { core::ptr::read_volatile((from + i as u64) as *const u8) };
+        }
+    }
+    fn give(&mut self, at: usize, number: u16) {
+        let buffer = self.buffers[usize::from(number - 1) % BUFFERS].1;
+        list_free(self.free, at, number, buffer);
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Lays out in memory all the card reads when it starts, and gives where it answers.
+fn lay_out(hw_rev: u32) -> Option<(zelqa_wifi::Launch, Ring)> {
     use zelqa_wifi::{boot, fw};
     let firmware = fw::parse(FIRMWARE).ok()?;
     let mut pool = Pool {
@@ -86,19 +126,17 @@ fn lay_out(hw_rev: u32) -> Option<(zelqa_wifi::Launch, u64)> {
     let loader = pool.holding(firmware.loader)?;
     // The list of free buffers (512 of 16 bytes) and the buffers themselves.
     let (free_va, free) = pool.take(512 * 16)?;
-    for i in 0..BUFFERS {
-        let (_, buffer) = pool.take(PAGE)?;
-        let mut entry = [0u8; 16];
-        entry[..2].copy_from_slice(&(i as u16 + 1).to_le_bytes());
-        entry[8..].copy_from_slice(&buffer.to_le_bytes());
-        store(free_va + 16 * i as u64, &entry);
+    let mut buffers = [(0u64, 0u64); BUFFERS];
+    for (i, buffer) in buffers.iter_mut().enumerate() {
+        *buffer = pool.take(PAGE)?;
+        list_free(free_va, i, i as u16 + 1, buffer.1);
     }
     let (scratch_va, scratch) = pool.take(boot::SCRATCH)?;
     let mut area = [0u8; boot::SCRATCH];
     boot::scratch(&mut area, hw_rev, free, &firmware, &placed).ok()?;
     store(scratch_va, &area);
     let info = pool.take(PAGE)?.1;
-    let used_buffers = pool.take(512 * 4)?.1;
+    let (used_va, used_buffers) = pool.take(512 * 4)?;
     let (status_va, receive_status) = pool.take(PAGE)?;
     let places = boot::Places {
         scratch,
@@ -118,7 +156,13 @@ fn lay_out(hw_rev: u32) -> Option<(zelqa_wifi::Launch, u64)> {
         loader_length: firmware.loader.len() as u32,
         buffers: BUFFERS as u32,
     };
-    Some((launch, status_va))
+    let ring = Ring {
+        status: status_va,
+        used: used_va,
+        free: free_va,
+        buffers,
+    };
+    Some((launch, ring))
 }
 
 struct Mapped {
@@ -168,6 +212,46 @@ fn done() -> ! {
     }
 }
 
+/// The messages written to the log: enough to see what came first.
+const SHOWN: u32 = 8;
+
+fn report(message: zelqa_wifi::rx::Message<'_>) {
+    let mut line = *b"iwlwifi: message group 00000000 command 00000000 length 00000000 first 00000000\n";
+    hex(&mut line[23..31], u32::from(message.group));
+    hex(&mut line[40..48], u32::from(message.command));
+    hex(&mut line[56..64], message.data.len() as u32);
+    let mut first = [0u8; 4];
+    for (to, from) in first.iter_mut().zip(message.data) {
+        *to = *from;
+    }
+    hex(&mut line[71..79], u32::from_le_bytes(first));
+    let _ = zelqa_rt::write(&line);
+}
+
+/// Hears the firmware for a while after it has started.
+fn listen(card: &mut Mapped, ring: &mut Ring) {
+    use zelqa_wifi::Card as _;
+    let mut receive = zelqa_wifi::rx::Receive::new(BUFFERS as u16);
+    zelqa_wifi::listed(card, receive.listed());
+    let mut heard = 0u32;
+    let until = card.now_us() + 2_000_000;
+    while card.now_us() < until {
+        let new = receive.poll(ring, &mut |message| {
+            if heard < SHOWN {
+                report(message);
+            }
+            heard = heard.saturating_add(1);
+        });
+        if new {
+            zelqa_wifi::listed(card, receive.listed());
+        }
+        card.wait_us(10_000);
+    }
+    let mut line = *b"iwlwifi: heard 00000000 messages\n";
+    hex(&mut line[15..23], heard);
+    let _ = zelqa_rt::write(&line);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut index = 0u64;
@@ -209,7 +293,7 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         {
             done();
         }
-        let Some((launch, status)) = lay_out(got.hw_rev) else {
+        let Some((launch, mut ring)) = lay_out(got.hw_rev) else {
             zelqa_rt::say("iwlwifi: no memory for the firmware\n");
             done();
         };
@@ -222,12 +306,9 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         hex(&mut line[24..32], started.causes);
         hex(&mut line[40..48], started.loader);
         let _ = zelqa_rt::write(&line);
-        // The card may have answered without saying so in its causes.
-        // SAFETY: `status` is a page of the pool, mapped for this Task.
-        let received = unsafe { core::ptr::read_volatile(status as *const u16) };
-        let mut line = *b"iwlwifi: received 00000000\n";
-        hex(&mut line[18..26], u32::from(received));
-        let _ = zelqa_rt::write(&line);
+        if started.alive {
+            listen(&mut card, &mut ring);
+        }
         done();
     }
 }
