@@ -4460,15 +4460,15 @@ fn a_notice_is_heard_as_loud_as_chosen_and_kept_choices_are_not() {
     use zelqa_window::setting;
     let mut d = Desktop::new();
     d.notify("Hei", "på deg");
-    assert_eq!(d.take_chime(), Some((1, 64)));
-    assert_eq!(d.take_chime(), None);
+    assert_eq!(d.take_chime(false), Some((1, 64)));
+    assert_eq!(d.take_chime(false), None);
     // Choosing how loud is heard at once, at that loudness.
     assert!(d.set_app_setting(setting::VOLUME, 90));
-    assert_eq!(d.take_chime(), Some((1, 90)));
+    assert_eq!(d.take_chime(false), Some((1, 90)));
     // Off is off.
     assert!(d.set_app_setting(setting::VOLUME, 0));
     d.notify("Hei", "igjen");
-    assert_eq!(d.take_chime(), None);
+    assert_eq!(d.take_chime(false), None);
     assert!(!d.set_app_setting(setting::VOLUME, 101));
     for volume in [0, 1, 63, 64, 65, 100] {
         d.set_app_setting(setting::VOLUME, volume);
@@ -4479,7 +4479,7 @@ fn a_notice_is_heard_as_loud_as_chosen_and_kept_choices_are_not() {
     }
     let mut loud = Desktop::new();
     loud.take_kept_settings("volum=100\n");
-    assert_eq!(loud.take_chime(), None);
+    assert_eq!(loud.take_chime(false), None);
     assert_eq!(loud.app_settings()[usize::from(setting::VOLUME)], 100);
     // Whether there is a sound card is the machine's to say, not a choice.
     assert!(!loud.set_app_setting(setting::SOUND_CARD, 1));
@@ -4497,15 +4497,39 @@ fn each_sound_can_be_turned_off_and_still_be_listened_to() {
     assert_eq!(d.start_volume(), 0);
     assert!(d.set_app_setting(setting::NOTICE_SOUND, 0));
     d.notify("Hei", "på deg");
-    assert_eq!(d.take_chime(), None);
+    assert_eq!(d.take_chime(false), None);
     d.set_app_setting(setting::PLAY, 0);
-    assert_eq!(d.take_chime(), Some((0, 64)));
+    assert_eq!(d.take_chime(false), Some((0, 64)));
     d.set_app_setting(setting::PLAY, 1);
-    assert_eq!(d.take_chime(), Some((1, 64)));
+    assert_eq!(d.take_chime(false), Some((1, 64)));
     d.set_app_setting(setting::PLAY, 2);
-    assert_eq!(d.take_chime(), None);
+    assert_eq!(d.take_chime(false), None);
     // Silent is silent, also when asked for.
     d.set_app_setting(setting::VOLUME, 0);
     d.set_app_setting(setting::PLAY, 0);
-    assert_eq!(d.take_chime(), None);
+    assert_eq!(d.take_chime(false), None);
+}
+
+#[test]
+fn dragging_the_volume_is_heard_once_and_undo_leaves_it() {
+    use zelqa_window::setting;
+    let mut d = Desktop::new();
+    // Dragged through many values with the button down: nothing until it is let go.
+    for volume in [60, 50, 40, 30] {
+        d.set_app_setting(setting::VOLUME, volume);
+        assert_eq!(d.take_chime(true), None);
+    }
+    assert_eq!(d.take_chime(false), Some((1, 30)));
+    assert_eq!(d.take_chime(false), None);
+    // Undo takes back the switch that was turned, not the loudness chosen after it.
+    assert!(d.set_app_setting(setting::START_SOUND, 0));
+    assert!(d.set_app_setting(setting::VOLUME, 80));
+    d.undo();
+    let now = d.app_settings();
+    assert_eq!(now[usize::from(setting::START_SOUND)], 1);
+    assert_eq!(now[usize::from(setting::VOLUME)], 80);
+    d.redo();
+    let now = d.app_settings();
+    assert_eq!(now[usize::from(setting::START_SOUND)], 0);
+    assert_eq!(now[usize::from(setting::VOLUME)], 80);
 }

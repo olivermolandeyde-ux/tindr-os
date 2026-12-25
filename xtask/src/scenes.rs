@@ -1432,6 +1432,64 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
 mod tests {
     use super::*;
 
+    /// The sound page of the Settings app as it is drawn, without the desktop around it.
+    fn sound_page(light: bool, volume: u32) -> Result<crate::ppm::Image, String> {
+        use zelqa_window::setting;
+        let mut desktop = zelqa_desktop::Desktop::new();
+        desktop.set_viewport(1280, 800);
+        desktop.host_app(zelqa_desktop::AppId::Settings);
+        desktop.found_sound_card();
+        desktop.set_app_setting(setting::VOLUME, volume);
+        // "Lyd" in the app's list of pages.
+        desktop.set_app_setting(setting::PAGE, 12);
+        let machine = StillMachine::default();
+        machine.tell(&desktop);
+        let package = include_bytes!("../../apps/innstillinger/innstillinger.zel");
+        let mut app = zelqa_varde::App::load(package, "/home", Box::new(machine))
+            .map_err(|_| "the app does not load".to_string())?;
+        let (w, h) = (760u32, 520u32);
+        app.resize(w as i32, h as i32, 1);
+        app.start();
+        let mut px = vec![0u32; (w * h) as usize];
+        let mut c = Canvas::new(&mut px, w, h).ok_or("bad size")?;
+        let look = if light {
+            Appearance::Light
+        } else {
+            Appearance::Dark
+        };
+        let palette = look.palette();
+        c.fill(palette.surface);
+        app.draw(&mut c, palette);
+        let rgb = px
+            .iter()
+            .flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8])
+            .collect();
+        Ok(crate::ppm::Image {
+            width: w as usize,
+            height: h as usize,
+            rgb,
+        })
+    }
+
+    #[test]
+    fn the_sound_page_matches_its_golden_pictures() {
+        let folder = crate::util::repo_root().join("docs/golden/host");
+        for (name, light, volume) in [
+            ("sound-page-dark", false, 64),
+            ("sound-page-light", true, 64),
+            ("sound-page-silent", false, 0),
+        ] {
+            let drawn = crate::png::encode(&sound_page(light, volume).unwrap());
+            let path = folder.join(format!("{name}.png"));
+            if std::env::var_os("ZELQA_BLESS").is_some() {
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(&path, &drawn).unwrap();
+            }
+            let golden = std::fs::read(&path).unwrap_or_default();
+            assert!(golden == drawn, "{name} is not as its golden picture");
+        }
+    }
+
     #[test]
     fn scenes_render_and_are_not_blank() {
         for a in crate::arch::ALL {

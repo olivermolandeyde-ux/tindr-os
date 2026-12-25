@@ -1538,8 +1538,12 @@ impl Desktop {
         }
     }
 
-    /// The sound that is due, as its number and how loud; asked for once.
-    pub fn take_chime(&mut self) -> Option<(u8, u8)> {
+    /// The sound that is due, as its number and how loud; asked for once. Nothing is
+    /// due while a pointer button is `held`: what is dragged is heard when let go.
+    pub fn take_chime(&mut self, held: bool) -> Option<(u8, u8)> {
+        if held {
+            return None;
+        }
         let chime = self.chime.take()?;
         let volume = self.prefs.volume() as u8;
         (volume > 0).then_some((chime, volume))
@@ -1711,7 +1715,10 @@ impl Desktop {
         }
         self.wallpaper = wallpaper;
         if let Some(bits) = parts.get(11).and_then(|p| p.parse().ok()) {
-            self.set_prefs(prefs::Prefs::from_bits(bits));
+            let mut prefs = prefs::Prefs::from_bits(bits);
+            // How loud it is now stays: Undo never holds it, so it takes nothing back.
+            prefs.set_volume(self.prefs.volume());
+            self.set_prefs(prefs);
         }
         if self.files_selected != files {
             self.files_place = 0;

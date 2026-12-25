@@ -42,12 +42,12 @@ impl Sound {
         if found {
             desktop.found_sound_card();
             // The start is heard instead of whatever was said while starting.
-            let _ = desktop.take_chime();
+            let _ = desktop.take_chime(false);
             let volume = desktop.start_volume();
             if volume > 0 {
                 self.send(START, volume);
             }
-        } else if !held && let Some((chime, volume)) = desktop.take_chime() {
+        } else if let Some((chime, volume)) = desktop.take_chime(held) {
             self.send(chime, volume);
         }
         found
