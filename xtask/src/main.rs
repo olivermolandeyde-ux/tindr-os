@@ -2364,6 +2364,7 @@ fn launch_for(
     if matches!(
         t.name,
         "desktop-input"
+            | "desktop-sound"
             | "desktop-tablet"
             | "display-restart"
             | "app-window"
@@ -2904,13 +2905,17 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
     if (t.name == "audio" || t.name == "desktop-sound") && outcome.passed {
         let capture = dir.join("capture.wav");
         let heard = |path: &std::path::Path| {
-            let expected = if t.name == "audio" {
-                expected_mix()?
-            } else {
-                // The start of the desktop, as loud as it comes.
-                zelqa_audio::chime::Chime::Start.samples(2)
-            };
-            verify_capture(path, &expected)
+            if t.name == "audio" {
+                return verify_capture(path, &expected_mix()?);
+            }
+            use zelqa_audio::chime::{Chime, ORDINARY};
+            // The start of the desktop, and on x86 the notice asked for in Settings,
+            // both as loud as they come.
+            verify_capture(path, &Chime::Start.samples(ORDINARY))?;
+            if a == Arch::X86_64 {
+                verify_capture(path, &Chime::Notice.samples(ORDINARY))?;
+            }
+            Ok(())
         };
         if let Err(first) = heard(&capture) {
             // QEMU's WAV backend runs on real time while TCG guest time jitters

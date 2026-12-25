@@ -578,7 +578,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         // makes one.
         let drawn = hosted.listen(&mut desktop);
         // After the apps have been heard: what one of them asks for is sent at once.
-        changed |= sound.go(&mut desktop, started);
+        changed |= sound.go(&mut desktop, started, pointer.held());
         hosted.pass_on(&mut desktop, input);
         if changed {
             // Never hidden right after a key or a click.

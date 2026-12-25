@@ -19,9 +19,11 @@ const START: &[(u32, u32)] = &[(523, 90), (659, 90), (784, 240)];
 const NOTICE: &[(u32, u32)] = &[(880, 70), (1175, 180)];
 /// How long a note takes to reach full strength, so that it does not click.
 const ATTACK: u32 = SAMPLE_RATE / 200;
-/// The loudest volume there is; 0 is silent.
-pub const LOUDEST: u8 = 3;
-const PEAK: [i32; LOUDEST as usize + 1] = [0, 1_500, 4_500, 11_000];
+/// The loudest volume there is, in percent; 0 is silent.
+pub const LOUDEST: u8 = 100;
+/// The volume there is until one is chosen.
+pub const ORDINARY: u8 = 64;
+const LOUDEST_PEAK: i32 = 11_000;
 
 impl Chime {
     pub fn from_number(number: u8) -> Option<Self> {
@@ -45,7 +47,9 @@ impl Chime {
             Chime::Start => START,
             Chime::Notice => NOTICE,
         };
-        let peak = PEAK[usize::from(volume.min(LOUDEST))];
+        // The ear hears strength unevenly: squared, the middle of the way sounds it.
+        let part = i32::from(volume.min(LOUDEST));
+        let peak = LOUDEST_PEAK * part * part / (i32::from(LOUDEST) * i32::from(LOUDEST));
         let mut out = Vec::new();
         if peak == 0 {
             return out;

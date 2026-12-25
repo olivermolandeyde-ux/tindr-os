@@ -658,6 +658,59 @@ fn drive_dock_app(
     wait_screen(sock, png, &exact).map(|_| ())
 }
 
+/// Opens the sound page of Settings from the dock and presses the key that plays the
+/// notice, on a screen of 1280 by 800, and waits until it has been played.
+fn hear_from_settings(sock: &Path, serial: &Path) -> Result<(), String> {
+    const SIZE: (i32, i32) = (1280, 800);
+    // The sound page in the side bar, and the key beside "Varsel".
+    const PAGE: (i32, i32) = (370, 347);
+    const KEY: (i32, i32) = (957, 424);
+    let dock = crate::scenes::dock_button(zelqa_desktop::AppId::Settings, SIZE.0, SIZE.1);
+    {
+        let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+        let mut send = |events: String| -> Result<(), String> {
+            q.execute(
+                "input-send-event",
+                Some(&format!(r#"{{"events":[{events}]}}"#)),
+            )?;
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(())
+        };
+        // The pointer starts in the middle and is moved from place to place.
+        let mut at = (SIZE.0 / 2, SIZE.1 / 2);
+        for (to, wait) in [(dock, 6), (PAGE, 3), (KEY, 0)] {
+            send(format!(
+                r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
+                to.0 - at.0,
+                to.1 - at.1
+            ))?;
+            at = to;
+            for down in [true, false] {
+                send(format!(
+                    r#"{{"type":"btn","data":{{"down":{down},"button":"left"}}}}"#
+                ))?;
+            }
+            // The app has to start, and then to draw its page.
+            std::thread::sleep(Duration::from_secs(wait));
+        }
+    }
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let log = std::fs::read(serial).map_err(|e| e.to_string())?;
+        if String::from_utf8_lossy(&log)
+            .matches("audio: chime played")
+            .count()
+            >= 2
+        {
+            return Ok(());
+        }
+        if Instant::now() > until {
+            return Err("the key on the sound page played nothing".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// Types `keys` into the app that has been opened, one at a time.
 fn type_keys(sock: &Path, keys: &str) -> Result<(), String> {
     {
@@ -835,6 +888,10 @@ pub fn run_test(
     let mut capture = |passed: bool| -> Result<(), String> {
         // A recording of the sound gets its lengths only when QEMU ends by itself.
         if let (true, "desktop-sound", Some(sock)) = (passed, name, &launch.qmp) {
+            // The places are those of the x86 machine's screen.
+            if launch.arch == Arch::X86_64 {
+                hear_from_settings(sock, serial_log)?;
+            }
             let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
             q.execute("quit", None)?;
             drop(q);

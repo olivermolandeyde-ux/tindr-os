@@ -5480,3 +5480,71 @@ fn settings_shows_what_the_wifi_driver_has_read() {
         b.shows(words);
     }
 }
+
+#[test]
+fn the_sound_page_has_a_slider_and_each_sound_to_hear_and_turn_off() {
+    let mut b = settings_app();
+    {
+        let mut disk = b.machine.0.borrow_mut();
+        for (name, value) in [
+            ("lydkort", "1"),
+            ("volum", "64"),
+            ("lyd-oppstart", "1"),
+            ("lyd-varsel", "1"),
+        ] {
+            disk.settings.push((name.into(), value.into()));
+        }
+    }
+    b.app.refresh();
+    b.click("Lyd");
+    settle(&mut b);
+    b.shows("64 %");
+    // Each sound is heard from its own key and turned off with its own switch.
+    b.click("spill:0");
+    settle(&mut b);
+    b.click("spill:1");
+    settle(&mut b);
+    for place in switches(&b) {
+        b.click_at(place);
+        settle(&mut b);
+    }
+    let expected: Vec<(String, String)> = [
+        ("spill", "0"),
+        ("spill", "1"),
+        ("lyd-oppstart", "0"),
+        ("lyd-varsel", "0"),
+    ]
+    .iter()
+    .map(|&(name, value)| (name.into(), value.into()))
+    .collect();
+    assert_eq!(asked(&b), expected);
+    // Dragged to the middle of the way the slider asks for about half.
+    let slider = b.first(Kind::Slider);
+    let at = b.centre(slider);
+    b.click_at(at);
+    settle(&mut b);
+    let (name, value) = asked(&b).last().unwrap().clone();
+    assert_eq!(name, "volum");
+    let value: u32 = value.parse().unwrap();
+    assert!((45..=55).contains(&value), "{value}");
+    // Nothing moves when the sound is turned right down, and the keys are dead.
+    let keys = |b: &Bench| {
+        ["spill:0", "spill:1"].map(|text| {
+            let key = b.find(Kind::Button, text);
+            (b.centre(key), b.nodes()[key].is_off())
+        })
+    };
+    let loud = keys(&b);
+    assert!(loud.iter().all(|key| !key.1), "{loud:?}");
+    for entry in &mut b.machine.0.borrow_mut().settings {
+        if entry.0 == "volum" {
+            entry.1 = "0".into();
+        }
+    }
+    b.app.refresh();
+    settle(&mut b);
+    b.shows("Av");
+    let silent = keys(&b);
+    assert!(silent.iter().all(|key| key.1), "{silent:?}");
+    assert_eq!(silent.map(|key| key.0), loud.map(|key| key.0));
+}

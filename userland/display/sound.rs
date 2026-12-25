@@ -23,7 +23,9 @@ impl Sound {
 
     /// Looks for the sound card while it may come, and sends the sound that is due.
     /// `true` when what is known about the machine changed.
-    pub fn go(&mut self, desktop: &mut Desktop, started: u64) -> bool {
+    /// While a pointer button is held nothing new is sent: what is dragged is heard
+    /// when it is let go.
+    pub fn go(&mut self, desktop: &mut Desktop, started: u64, held: bool) -> bool {
         let mut found = false;
         if self.seeking(started) {
             // The driver gives its name only when the card has answered it.
@@ -45,7 +47,7 @@ impl Sound {
             if volume > 0 {
                 self.send(START, volume);
             }
-        } else if let Some((chime, volume)) = desktop.take_chime() {
+        } else if !held && let Some((chime, volume)) = desktop.take_chime() {
             self.send(chime, volume);
         }
         found

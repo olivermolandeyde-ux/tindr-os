@@ -6,7 +6,7 @@ use crate::edit::{Edit, row_of, rows};
 use crate::image;
 use crate::layout::{
     BOX, FACES, Layout, SWITCH, WALLPAPERS, arrow, cross, face, fitted, label_style, lines, picked,
-    style_of, theme, width_of, write,
+    plays, style_of, theme, width_of, write,
 };
 use crate::tree::{Kind, Look, Node, Tree, prop};
 use alloc::borrow::Cow;
@@ -341,6 +341,23 @@ impl Scene<'_> {
                 }
                 portrait(c, face(&n.text).unwrap_or(0), at);
                 self.light(c, at, side / 2, hovered, pressed);
+            }
+            Kind::Button if plays(&n.text) => {
+                // A round key with the sign for playing; faint when nothing can sound.
+                let round = r.h / 2;
+                let off = n.is_off();
+                c.fill_round_rect(r, round, p.text, if off { 14 } else { 34 });
+                self.high_edge(c, r, round);
+                let ink = if off { p.text_muted } else { p.text };
+                let (mid_x, mid_y, half) = (r.x + r.w / 2, r.y + r.h / 2, 6 * k);
+                for row in -half..half {
+                    let long = (half - row.abs()) * 3 / 2;
+                    let line = Rect::new(mid_x - 3 * k, mid_y + row, long, 1);
+                    c.fill_round_rect(line, 0, ink, if off { 120 } else { 255 });
+                }
+                if !off {
+                    self.light(c, r, round, hovered, pressed);
+                }
             }
             Kind::Button if theme(&n.text).is_some() => {
                 // A small desktop in the colours of the theme: its bar, a window, a dock.

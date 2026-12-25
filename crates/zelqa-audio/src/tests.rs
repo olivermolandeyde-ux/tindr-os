@@ -331,13 +331,13 @@ fn shared_memory_layout_and_counters() {
 
 #[test]
 fn the_desktops_sounds_start_and_end_quietly_and_follow_the_volume() {
-    use crate::chime::{Chime, LOUDEST};
+    use crate::chime::{Chime, LOUDEST, ORDINARY};
     for number in 0..2 {
         let chime = Chime::from_number(number).unwrap();
         assert_eq!(chime.number(), number);
         assert!(chime.samples(0).is_empty());
         let mut loudest_before = 0;
-        for volume in 1..=LOUDEST {
+        for volume in [10, 25, 40, ORDINARY, LOUDEST] {
             let samples = chime.samples(volume);
             // Short enough never to be in the way, and no click at either end.
             assert!(samples.len() / 2 <= 48_000 / 2, "{}", samples.len() / 2);
@@ -348,10 +348,11 @@ fn the_desktops_sounds_start_and_end_quietly_and_follow_the_volume() {
                     .all(|s| s.unsigned_abs() < 100)
             );
             let loudest = samples.iter().map(|s| s.unsigned_abs()).max().unwrap();
-            assert!(loudest > loudest_before * 2, "{volume}: {loudest}");
+            assert!(loudest > loudest_before, "{volume}: {loudest}");
             assert!(loudest <= 11_000);
             loudest_before = loudest;
         }
+        assert_eq!(chime.samples(200), chime.samples(LOUDEST));
     }
     assert!(Chime::from_number(2).is_none());
 }

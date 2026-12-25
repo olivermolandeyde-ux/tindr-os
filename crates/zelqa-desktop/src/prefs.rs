@@ -17,7 +17,9 @@ const SIZE_AT: u32 = 11;
 const SCALE_AT: u32 = 13;
 const LAYOUT_AT: u32 = 15;
 const HIGH_CONTRAST: u32 = 1 << 18;
-const VOLUME_AT: u32 = 19;
+const VOLUME_AT: u32 = 23;
+/// The volume there is until one is chosen, in percent.
+pub const ORDINARY_VOLUME: u32 = 64;
 const NO_START_SOUND: u32 = 1 << 21;
 const NO_NOTICE_SOUND: u32 = 1 << 22;
 /// Keyboard layouts there are.
@@ -44,7 +46,9 @@ impl Prefs {
         prefs.set_size((bits >> SIZE_AT) & 3);
         prefs.set_scale((bits >> SCALE_AT) & 3);
         prefs.set_layout((bits >> LAYOUT_AT) & 7);
-        prefs.set_volume([2, 0, 1, 3][((bits >> VOLUME_AT) & 3) as usize]);
+        if let Some(volume) = ((bits >> VOLUME_AT) & 127).checked_sub(1) {
+            prefs.set_volume(volume);
+        }
         prefs
     }
 
@@ -119,19 +123,21 @@ impl Prefs {
         self.0 = self.0 & !(7 << LAYOUT_AT) | layout << LAYOUT_AT;
     }
 
-    /// How loud the sounds are: 0 off, 3 loudest. Kept so that 0 bits are 2.
+    /// How loud the sounds are, in percent; 0 is off. Kept one higher, so that 0 bits
+    /// are the ordinary volume.
     pub fn volume(self) -> u32 {
-        [2, 0, 1, 3][((self.0 >> VOLUME_AT) & 3) as usize]
+        ((self.0 >> VOLUME_AT) & 127)
+            .checked_sub(1)
+            .unwrap_or(ORDINARY_VOLUME)
     }
 
     pub fn set_volume(&mut self, volume: u32) {
-        let kept: u32 = match volume {
-            0 => 1,
-            1 => 2,
-            3 => 3,
+        let kept = match volume {
+            ORDINARY_VOLUME => 0,
+            0..=100 => volume + 1,
             _ => 0,
         };
-        self.0 = self.0 & !(3 << VOLUME_AT) | kept << VOLUME_AT;
+        self.0 = self.0 & !(127 << VOLUME_AT) | kept << VOLUME_AT;
     }
 
     pub fn start_sound(self) -> bool {

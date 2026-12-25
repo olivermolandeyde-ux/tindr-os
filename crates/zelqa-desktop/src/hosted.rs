@@ -249,7 +249,6 @@ impl Desktop {
             setting::ARROW_SIZE if value <= 2 => prefs.set_size(value),
             setting::SCALE if value <= 2 => prefs.set_scale(value),
             setting::LAYOUT if value < crate::prefs::LAYOUTS => prefs.set_layout(value),
-            setting::VOLUME if value <= 3 => prefs.set_volume(value),
             setting::START_SOUND if value <= 1 => prefs.set_start_sound(on),
             setting::NOTICE_SOUND if value <= 1 => prefs.set_notice_sound(on),
             _ => return false,
@@ -260,10 +259,6 @@ impl Desktop {
         let before = self.undo_snapshot();
         self.set_prefs(prefs);
         self.record_setting(&before);
-        // The new loudness is heard at once.
-        if key == setting::VOLUME {
-            self.chime = Some(crate::NOTICE_CHIME);
-        }
         true
     }
 
@@ -312,6 +307,18 @@ impl Desktop {
                 }
                 return false;
             }
+            // Not something for Undo: it is dragged through many values on the way.
+            setting::VOLUME => {
+                if value > 100 || value == self.prefs.volume() {
+                    return false;
+                }
+                let mut prefs = self.prefs;
+                prefs.set_volume(value);
+                self.set_prefs(prefs);
+                // The new loudness is heard.
+                self.chime = Some(crate::NOTICE_CHIME);
+                return true;
+            }
             setting::OPEN => {
                 match value {
                     1 => self.toggle_backup(),
@@ -328,7 +335,6 @@ impl Desktop {
             | setting::SCALE
             | setting::LAYOUT
             | setting::CONTRAST
-            | setting::VOLUME
             | setting::START_SOUND
             | setting::NOTICE_SOUND => {
                 return self.set_pref(key, value);
