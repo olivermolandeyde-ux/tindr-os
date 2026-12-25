@@ -33,6 +33,8 @@ pub trait Shared {
 pub struct Message<'a> {
     pub group: u8,
     pub command: u8,
+    /// What a command's answer is told apart by; bit 15 marks what nobody asked for.
+    pub sequence: u16,
     pub data: &'a [u8],
 }
 
@@ -51,6 +53,7 @@ pub fn messages(buffer: &[u8]) -> impl Iterator<Item = Message<'_>> {
         let message = Message {
             command: head[4],
             group: head[5],
+            sequence: u16::from_le_bytes([head[6], head[7]]),
             data,
         };
         at = (at + 4 + length).next_multiple_of(ALIGN);

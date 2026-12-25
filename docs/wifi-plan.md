@@ -57,3 +57,12 @@ Punkt 3 krever kommandokøen, som ikke er skrevet ennå.
 Meldinger fra kortet på HP-en: `00/01` «i live» med status `0xCAFE` (152 byte), `00/b1`
 (20 byte) og `09/ff` (12 byte). Den ekstra nullstillingen i `probe` (wifi7) stoppet
 fastvaren og er tatt bort.
+
+### Kommandokøen (25. desember, kveld, wifi9 – ikke prøvd på HP-en ennå)
+
+Driveren sender én ufarlig kommando (`ECHO`) etter «i live» og skriver
+`iwlwifi: echo answered 1` hvis svaret kommer. En vurderer har sammenlignet ringen med
+Linux og fant ingen feil. Fastvaren kan overse kommandoer før resten av oppsettet er
+gjort, så `0` betyr ikke sikkert at ringen er feil; `causes`-tallet på samme linje viser
+om fastvaren meldte en feil. Kommandosiden gjenbrukes: før to kommandoer kan være ute
+samtidig, må hver plass få sin egen buffer.

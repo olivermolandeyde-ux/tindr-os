@@ -10,6 +10,10 @@
 pub mod boot;
 pub mod fw;
 pub mod rx;
+pub mod tx;
+
+#[cfg(test)]
+mod tx_tests;
 
 #[cfg(test)]
 mod rx_tests;
@@ -225,6 +229,12 @@ pub struct Started {
 /// what was said before its firmware had set up the queue does not count.
 pub fn listed(card: &mut impl Card, index: u32) {
     card.write(WRITE_POINTER, (index & !7) | RECEIVE_QUEUE);
+}
+
+/// Tells the card that the command ring is filled up to `index`.
+pub fn ring_commands(card: &mut impl Card, index: u16) {
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    card.write(WRITE_POINTER, u32::from(index));
 }
 
 fn write_wide(card: &mut impl Card, at: u32, value: u64) {

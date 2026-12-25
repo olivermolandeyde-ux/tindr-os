@@ -117,8 +117,34 @@ impl zelqa_wifi::rx::Shared for Ring {
     }
 }
 
-/// Lays out in memory all the card reads when it starts, and gives where it answers.
-fn lay_out(hw_rev: u32) -> Option<(zelqa_wifi::Launch, Ring)> {
+/// The command ring and the one page its commands are written in.
+struct Orders {
+    ring: u64,
+    page: (u64, u64),
+    index: u16,
+}
+
+impl Orders {
+    /// Puts one command in the ring and tells the card.
+    fn send(&mut self, card: &mut Mapped, command: zelqa_wifi::tx::Command<'_>) -> bool {
+        use zelqa_wifi::tx;
+        let mut bytes = [0u8; tx::COMMAND];
+        let mut descriptor = [0u8; tx::DESCRIPTOR];
+        if tx::build(&mut bytes, &mut descriptor, self.page.1, self.index, command).is_none() {
+            return false;
+        }
+        store(self.page.0, &bytes);
+        let slot = u64::from(self.index) % (1 << zelqa_wifi::boot::COMMANDS_LOG2);
+        store(self.ring + slot * tx::DESCRIPTOR as u64, &descriptor);
+        self.index = self.index.wrapping_add(1);
+        zelqa_wifi::ring_commands(card, self.index);
+        true
+    }
+}
+
+/// Lays out in memory all the card reads when it starts, and gives where it answers
+/// and where it is told things.
+fn lay_out(hw_rev: u32) -> Option<(zelqa_wifi::Launch, Ring, Orders)> {
     use zelqa_wifi::{boot, fw};
     let firmware = fw::parse(FIRMWARE).ok()?;
     let mut pool = Pool {
@@ -145,12 +171,18 @@ fn lay_out(hw_rev: u32) -> Option<(zelqa_wifi::Launch, Ring)> {
     let info = pool.take(PAGE)?.1;
     let (used_va, used_buffers) = pool.take(512 * 4)?;
     let (status_va, receive_status) = pool.take(PAGE)?;
+    let (ring_va, commands) = pool.take(256 << boot::COMMANDS_LOG2)?;
+    let orders = Orders {
+        ring: ring_va,
+        page: pool.take(PAGE)?,
+        index: 0,
+    };
     let places = boot::Places {
         scratch,
         info,
         used_buffers,
         receive_status,
-        commands: pool.take(256 << boot::COMMANDS_LOG2)?.1,
+        commands,
     };
     let (context_va, context) = pool.take(boot::CONTEXT)?;
     let mut told = [0u8; boot::CONTEXT];
@@ -169,7 +201,7 @@ fn lay_out(hw_rev: u32) -> Option<(zelqa_wifi::Launch, Ring)> {
         free: free_va,
         buffers,
     };
-    Some((launch, ring))
+    Some((launch, ring, orders))
 }
 
 struct Mapped {
@@ -231,17 +263,34 @@ fn report((group, command, length, first): (u8, u8, u32, [u8; 4])) {
     let _ = zelqa_rt::write(&line);
 }
 
-/// Hears the firmware for a while after it has started.
-fn listen(card: &mut Mapped, ring: &mut Ring) {
+/// A command that changes nothing: the card sends back what it was given.
+const ECHO: zelqa_wifi::tx::Command<'static> = zelqa_wifi::tx::Command {
+    group: 1,
+    command: 3,
+    data: b"ZELQ",
+};
+
+/// The first messages heard, to be said once more.
+type Kept = [(u8, u8, u32, [u8; 4]); SHOWN as usize];
+
+/// Hears the firmware for `time_us`, listing the buffers again as they are used. Sets
+/// `answered` when the echo's answer is among what came.
+fn hear(
+    card: &mut Mapped,
+    ring: &mut Ring,
+    receive: &mut zelqa_wifi::rx::Receive,
+    (heard, first, answered): (&mut u32, &mut Kept, &mut bool),
+    time_us: u64,
+) {
     use zelqa_wifi::Card as _;
-    let mut receive = zelqa_wifi::rx::Receive::new(BUFFERS as u16);
-    zelqa_wifi::listed(card, receive.listed());
-    let mut heard = 0u32;
-    let mut first = [(0u8, 0u8, 0u32, [0u8; 4]); SHOWN as usize];
-    let until = card.now_us() + 2_000_000;
+    let until = card.now_us() + time_us;
     while card.now_us() < until {
         let new = receive.poll(ring, &mut |message| {
-            if let Some(kept) = first.get_mut(heard as usize) {
+            let echo = (message.group, message.command) == (ECHO.group, ECHO.command);
+            if echo && message.sequence == zelqa_wifi::tx::sequence(0) {
+                *answered = true;
+            }
+            if let Some(kept) = first.get_mut(*heard as usize) {
                 let mut start = [0u8; 4];
                 for (to, from) in start.iter_mut().zip(message.data) {
                     *to = *from;
@@ -249,16 +298,36 @@ fn listen(card: &mut Mapped, ring: &mut Ring) {
                 *kept = (message.group, message.command, message.data.len() as u32, start);
                 report(*kept);
             }
-            heard = heard.saturating_add(1);
+            *heard = heard.saturating_add(1);
         });
         if new {
             zelqa_wifi::listed(card, receive.listed());
         }
         card.wait_us(10_000);
     }
-    let mut line = *b"iwlwifi: heard 00000000 messages\n";
-    hex(&mut line[15..23], heard);
-    let _ = zelqa_rt::write(&line);
+}
+
+/// Hears the firmware after it has started, and says one harmless thing to it.
+fn listen(card: &mut Mapped, ring: &mut Ring, orders: &mut Orders) {
+    use zelqa_wifi::Card as _;
+    let mut receive = zelqa_wifi::rx::Receive::new(BUFFERS as u16);
+    zelqa_wifi::listed(card, receive.listed());
+    let mut heard = 0u32;
+    let mut first: Kept = [(0, 0, 0, [0; 4]); SHOWN as usize];
+    let mut answered = false;
+    let what = (&mut heard, &mut first, &mut answered);
+    hear(card, ring, &mut receive, what, 1_000_000);
+    zelqa_rt::say("iwlwifi: asking for an echo\n");
+    let sent = orders.send(card, ECHO);
+    let what = (&mut heard, &mut first, &mut answered);
+    hear(card, ring, &mut receive, what, 1_000_000);
+    let mut count = *b"iwlwifi: heard 00000000 messages\n";
+    hex(&mut count[15..23], heard);
+    let mut echo = *b"iwlwifi: echo answered 0 causes 00000000\n";
+    echo[23] = b'0' + u8::from(sent && answered);
+    hex(&mut echo[32..40], card.read(0x008));
+    let _ = zelqa_rt::write(&count);
+    let _ = zelqa_rt::write(&echo);
     // Said once more when the starting is over, so that one photograph holds it all
     // though other lines have passed since.
     card.wait_us(12_000_000);
@@ -266,7 +335,8 @@ fn listen(card: &mut Mapped, ring: &mut Ring) {
     for &kept in first.iter().take(heard as usize) {
         report(kept);
     }
-    let _ = zelqa_rt::write(&line);
+    let _ = zelqa_rt::write(&count);
+    let _ = zelqa_rt::write(&echo);
 }
 
 #[unsafe(no_mangle)]
@@ -310,7 +380,7 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         {
             done();
         }
-        let Some((launch, mut ring)) = lay_out(got.hw_rev) else {
+        let Some((launch, mut ring, mut orders)) = lay_out(got.hw_rev) else {
             zelqa_rt::say("iwlwifi: no memory for the firmware\n");
             done();
         };
@@ -324,7 +394,7 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         hex(&mut line[40..48], started.loader);
         let _ = zelqa_rt::write(&line);
         if started.alive {
-            listen(&mut card, &mut ring);
+            listen(&mut card, &mut ring, &mut orders);
         }
         done();
     }
