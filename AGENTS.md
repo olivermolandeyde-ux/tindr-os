@@ -45,6 +45,12 @@ Jobb gjennom natten uten å stoppe. Tar oppgavene slutt, finner du nye: neste pu
 planen (del 9 og `docs/ui-plan.md`, `docs/nett-plan.md`), åpne funn fra vurderinger,
 tester og fart.
 
+**Kvelden 25. desember (Olivers ord):** «Jeg kan ikke teste nå skal kan du jobbe med noe
+annet imens i sånn 5 timer, sier ifra når jeg er tilbake, bare jobb masse og ikke stopp …
+og hvis du trenger noe så spør du hovedkvarteret». Jobb uten stopp med annet enn det som
+venter på prøve hos Oliver (Wi-Fi), til han sier han er tilbake. «Hovedkvarteret» er
+hovedchatten (Varde-økta): spør den ved valg og behov. Tar en oppgave slutt, ta neste.
+
 **Olivers server i Azure (Surfy):** bare legg til Surfy sine egne ting. Aldri fjern,
 omstart eller endre noe annet som ligger der. Innlogging skjer i GitHub-jobben
 `.github/workflows/surfy.yml` med hemmeligheter Oliver selv legger inn; skymiljøet kan ikke
