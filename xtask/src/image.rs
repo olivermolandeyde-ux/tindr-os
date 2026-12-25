@@ -139,7 +139,8 @@ fn make_esp_sized(arch: Arch, efi: &Path, out: &Path, sectors: u64) -> Result<()
     drop(f);
     let img = out.to_string_lossy().to_string();
     let count = sectors.to_string();
-    let mut format = vec!["-i", &img, "-T", &count, "-v", "ZELQA"];
+    // A volume number of our own: mformat would draw one at random.
+    let mut format = vec!["-i", &img, "-T", &count, "-v", "ZELQA", "-N", VOLUME];
     if sectors == ESP_SECTORS {
         format.push("-F");
     }
@@ -150,6 +151,8 @@ fn make_esp_sized(arch: Arch, efi: &Path, out: &Path, sectors: u64) -> Result<()
     run(cmd("mcopy").args(["-i", &img, &efi.to_string_lossy(), &dest]))?;
     Ok(())
 }
+
+const VOLUME: &str = "5a454c51";
 
 /// The EFI system partition inside the ISO image: 56 MiB. El Torito counts it in
 /// 512-byte sectors in a 16-bit field, which holds less than 32 MiB; a larger one is
@@ -567,6 +570,31 @@ mod tests {
         assert!(gpt_disk_bytes(&[], disk_guid, part_guid).is_err());
         assert!(gpt_disk_bytes(&[0u8; 513], disk_guid, part_guid).is_err());
         assert!(gpt_disk_bytes(&[0u8; 512], disk_guid, part_guid).is_err());
+    }
+
+    #[test]
+    fn a_boot_partition_is_the_same_bytes_every_time() {
+        let dir = std::env::temp_dir().join(format!("zelqa-repro-{}", std::process::id()));
+        let efi = dir.join("boot.efi");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&efi, b"not really a program").unwrap();
+        let build = |name: &str| {
+            let out = dir.join(name);
+            make_esp(Arch::X86_64, &efi, &out).unwrap();
+            std::fs::read(out).unwrap()
+        };
+        let first = build("first.img");
+        // FAT counts time in steps of two seconds, and the file is touched meanwhile.
+        std::thread::sleep(std::time::Duration::from_millis(2100));
+        std::fs::write(&efi, b"not really a program").unwrap();
+        let second = build("second.img");
+        std::fs::remove_file(&efi).unwrap();
+        std::fs::remove_file(dir.join("first.img")).unwrap();
+        std::fs::remove_file(dir.join("second.img")).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        assert_eq!(first.len(), second.len());
+        let differs = first.iter().zip(&second).position(|(a, b)| a != b);
+        assert_eq!(differs, None, "the images differ at this byte");
     }
 
     #[test]
