@@ -172,12 +172,6 @@ pub fn probe(card: &mut impl Card) -> Report {
     if !hand_over(card) {
         return report(State::NotGiven, 0);
     }
-    // Firmware left from before a restart still knows the old memory: it is stopped.
-    set(card, GP_CNTRL, SOFTWARE_RESET);
-    card.wait_us(15_000);
-    if !hand_over(card) {
-        return report(State::NotGiven, 0);
-    }
     // All ones has every bit set, also those waited for: that is no answer.
     if card.read(HW_IF_CONFIG) == u32::MAX {
         return report(State::Silent, 0);
@@ -300,7 +294,6 @@ mod tests {
         rev: u32,
         /// What the inner step register says.
         chip: u32,
-        resets: u32,
         refusals: u32,
         wakes: bool,
         /// Everything but the revision reads as all ones.
@@ -315,7 +308,6 @@ mod tests {
                 control: 0,
                 rev: 0x0000_0460,
                 chip: 1 << 24,
-                resets: 0,
                 refusals,
                 wakes,
                 ones_from_now: false,
@@ -348,10 +340,6 @@ mod tests {
                             self.refusals -= 1;
                         }
                     }
-                }
-                GP_CNTRL if value & SOFTWARE_RESET != 0 => {
-                    self.resets += 1;
-                    self.control = 0;
                 }
                 GP_CNTRL => {
                     let ready = self.wakes && value & MAC_INIT != 0 && self.config & OWN != 0;
@@ -391,14 +379,6 @@ mod tests {
         assert_eq!(probe(&mut card).hw_rev, 0x461);
         card.chip = 0x123;
         assert_eq!(probe(&mut card).hw_rev, 0x460);
-    }
-
-    #[test]
-    fn a_card_left_running_is_reset_before_it_is_read() {
-        let mut card = Fake::new(0, true);
-        card.control = MAC_STATUS;
-        assert_eq!(probe(&mut card).state, State::Awake);
-        assert!(card.resets == 1, "{}", card.resets);
     }
 
     #[test]
