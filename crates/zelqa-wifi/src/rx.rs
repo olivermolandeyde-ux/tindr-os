@@ -64,6 +64,8 @@ pub struct Receive {
     read: usize,
     write: usize,
     buffers: u16,
+    /// The buffers being passed over hold one long message.
+    in_parts: bool,
 }
 
 impl Receive {
@@ -73,6 +75,7 @@ impl Receive {
             read: 0,
             write: usize::from(buffers),
             buffers,
+            in_parts: false,
         }
     }
 
@@ -94,8 +97,11 @@ impl Receive {
             if number == 0 || number > self.buffers {
                 continue;
             }
-            // Messages in parts are not put together: none we ask for is that long.
-            if !part {
+            // Messages in parts are not put together: none we ask for is that long. All
+            // but the last part are marked, and the last is passed over with them.
+            let passed = part || self.in_parts;
+            self.in_parts = part;
+            if !passed {
                 shared.take(number, &mut buffer);
                 for message in messages(&buffer) {
                     hear(message);

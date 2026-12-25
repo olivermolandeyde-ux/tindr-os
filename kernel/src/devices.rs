@@ -567,6 +567,9 @@ fn give_address(index: usize) {
         crate::kprintln!("pci: no place for a BAR without an address");
         return;
     };
+    // The function does not answer while it is moved; the caller turns that on again.
+    let command = cfg_read32(cfg + 0x04) & 0xffff;
+    cfg_write32(cfg + 0x04, command & !0x3);
     cfg_write32(cfg + 0x10, at as u32 | low);
     cfg_write32(cfg + 0x14, (at >> 32) as u32);
     st.devs[index].bars[0].base = at;

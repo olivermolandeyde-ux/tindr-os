@@ -93,7 +93,8 @@ fn the_lists_go_round_and_a_part_of_a_message_is_not_heard() {
     }
     let taken = 230 * 7;
     assert_eq!(card.given.len(), taken);
-    assert_eq!(heard, taken - taken.div_ceil(RING));
+    // Each time round, the part and the piece after it.
+    assert_eq!(heard, taken - 2 * taken.div_ceil(RING));
     assert!(
         card.given
             .iter()
