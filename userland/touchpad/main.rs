@@ -252,8 +252,7 @@ fn ready(listed: Listed, held: &mut Option<((u8, u8), u64)>, diag: bool) -> Opti
     })
 }
 
-fn find(diag: bool) -> Option<Pad> {
-    let mut held = None;
+fn find(held: &mut Option<((u8, u8), u64)>, diag: bool) -> Option<Pad> {
     let mut index = 0u64;
     loop {
         let mut info = zelqa_rt::DevInfo::default();
@@ -261,7 +260,7 @@ fn find(diag: bool) -> Option<Pad> {
             return None;
         }
         if (info.vendor, info.device) == PART
-            && let Some(pad) = ready(Listed::from(&info), &mut held, diag)
+            && let Some(pad) = ready(Listed::from(&info), held, diag)
         {
             return Some(pad);
         }
@@ -281,7 +280,20 @@ fn rest(gate: u64) -> ! {
 pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let diag = (a0 >> 37) & 1 != 0;
     let gate = zelqa_rt::gate_create();
-    let Some(mut pad) = find(diag) else {
+    // The machine is busiest just as it starts: a pad that did not answer is asked again.
+    // The controller stays opened between the tries: it cannot be opened twice.
+    let mut held = None;
+    let mut found = find(&mut held, diag);
+    for _ in 0..3 {
+        if found.is_some() {
+            break;
+        }
+        if zelqa_rt::alarm(gate, 1_000_000_000) == 0 {
+            zelqa_rt::recv(gate, &mut [0u8; 32]);
+        }
+        found = find(&mut held, diag);
+    }
+    let Some(mut pad) = found else {
         if diag {
             say(format_args!("no touchpad to drive"));
         }

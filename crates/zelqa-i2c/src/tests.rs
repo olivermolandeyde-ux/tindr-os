@@ -20,6 +20,10 @@ struct Fake {
     /// that waits does not get the processor back at once.
     late: bool,
     held_up: bool,
+    /// The program is taken off the processor while it asks, and the first answer is
+    /// still on the bus when it has asked for all.
+    preempted: bool,
+    to_hide: u32,
     sent: Vec<u8>,
     answer: Option<VecDeque<u8>>,
     received: VecDeque<u8>,
@@ -107,6 +111,10 @@ impl Regs for Fake {
             ENABLE_STATUS => u32::from(self.enabled),
             STATUS if self.stuck => 0,
             STATUS => {
+                if self.to_hide > 0 && !self.received.is_empty() && self.stopped {
+                    self.to_hide -= 1;
+                    return SEND_ROOM;
+                }
                 let hidden = self.late && !self.received.is_empty();
                 if hidden {
                     self.late = false;
@@ -151,6 +159,9 @@ impl Regs for Fake {
             TARGET => self.target = value,
             DATA => {
                 assert!(self.enabled);
+                if self.preempted {
+                    self.time += 30_000_000;
+                }
                 self.command(value);
             }
             _ => {}
@@ -269,6 +280,18 @@ fn an_answer_that_has_come_is_taken_however_late_the_look_is() {
     let mut c = started();
     // Everything is asked for, then there is one long wait before the bytes are seen.
     c.regs().late = true;
+    let mut answer = [0u8; 30];
+    c.transfer(ADDRESS, &HID.to_le_bytes(), &mut answer)
+        .expect("the answer");
+    assert_eq!(&answer[..2], &30u16.to_le_bytes());
+}
+
+#[test]
+fn a_program_kept_waiting_while_it_asks_does_not_give_up_a_working_bus() {
+    let mut c = started();
+    c.regs().preempted = true;
+    // The bytes show a few looks after the last has been asked for.
+    c.regs().to_hide = 3;
     let mut answer = [0u8; 30];
     c.transfer(ADDRESS, &HID.to_le_bytes(), &mut answer)
         .expect("the answer");

@@ -184,7 +184,9 @@ impl<R: Regs> Controller<R> {
         self.regs.write(TARGET, u32::from(address & 0x7f));
         self.regs.read(CLR_INTR);
         self.regs.write(ENABLE, 1);
-        let start = self.regs.now_ns();
+        // The time allowed is for standing still: each byte that moves starts it anew,
+        // so that a program kept from the processor does not give up a working bus.
+        let mut since = self.regs.now_ns();
         let limit = TRANSFER_NS + total as u64 * BYTE_NS;
         let (mut put, mut got) = (0usize, 0usize);
         while put < total || got < receive.len() {
@@ -211,13 +213,15 @@ impl<R: Regs> Controller<R> {
                 got += 1;
                 moved = true;
             }
-            if !moved {
-                self.check(start, limit)?;
+            if moved {
+                since = self.regs.now_ns();
+            } else {
+                self.check(since, limit)?;
                 self.regs.pause();
             }
         }
         while self.regs.read(RAW_INTR) & STOPPED == 0 {
-            self.check(start, limit)?;
+            self.check(since, limit)?;
             self.regs.pause();
         }
         self.aborted()?;
