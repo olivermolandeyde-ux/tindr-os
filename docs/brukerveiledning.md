@@ -19,7 +19,7 @@
 | Bilder | Se PNG- og JPEG-bildene dine. |
 | System | Prosessor, minne og programmene som kjører. |
 | Kalkulator | Regning. |
-| Innstillinger | Bakgrunn, utseende og andre valg. |
+| Innstillinger | Bakgrunn, utseende og andre valg. Under Utseende finnes «Høy kontrast». |
 | Nett | Nettleseren. |
 
 ## Nett
