@@ -17,6 +17,8 @@
 
 const E1000E_VENDOR: u16 = 0x8086;
 const E1000E_DEVICE: u16 = 0x10d3;
+/// The wired card of an Arrow Lake laptop (I219): the same registers and rings.
+const I219_DEVICE: u16 = 0x57a1;
 
 const REG_CTRL: u64 = 0x0000;
 const REG_STATUS: u64 = 0x0008;
@@ -469,6 +471,11 @@ fn pump(ctl: &mut Controller) -> Result<(), &'static str> {
             let _ = zelqa_rt::recv(ctl.gate, &mut message);
         }
     }
+    // Said once, for a photograph of the log: whether a cable is in.
+    zelqa_rt::say(match rd32(ctl.mmio + REG_STATUS) & 2 != 0 {
+        true => "e1000e: card ready, link up\n",
+        false => "e1000e: card ready, no link yet\n",
+    });
     let mut frame = [0u8; RX_BUF];
     let mut quiet = 0u32;
     loop {
@@ -564,7 +571,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
         let this = index;
         index += 1;
-        if info.vendor != E1000E_VENDOR || info.device != E1000E_DEVICE {
+        if info.vendor != E1000E_VENDOR || (info.device != E1000E_DEVICE && info.device != I219_DEVICE) {
             continue;
         }
         let handle = zelqa_rt::dev_open(this, info.vendor, info.device);

@@ -221,6 +221,27 @@ fn ready(listed: Listed, held: &mut Option<((u8, u8), u64)>, diag: bool) -> Opti
             say(format_args!(
                 "the part at {address:#x} does not answer: {error:x?}"
             ));
+            if diag {
+                let regs = controller.regs();
+                say(format_args!(
+                    "con {:#x} enable {:#x}/{:#x} status {:#x} raw {:#x} abort {:#x}",
+                    regs.read(0x00),
+                    regs.read(0x6c),
+                    regs.read(0x9c),
+                    regs.read(0x70),
+                    regs.read(0x34),
+                    regs.read(0x80),
+                ));
+                say(format_args!(
+                    "tx {} rx {} clock {:#x} counts {} {} lines {:#x}",
+                    regs.read(0x74),
+                    regs.read(0x78),
+                    regs.read(0x200),
+                    regs.read(0x1c),
+                    regs.read(0x20),
+                    regs.read(0x98),
+                ));
+            }
             return None;
         }
     };

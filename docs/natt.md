@@ -186,3 +186,13 @@ plantede feil på begge arkitekturer, ikke på en ekte adapter.
 
 **Til deg, Oliver:** hva skal tas av de to store UI-arbeidene som gjenstår, velkomstflyten
 eller engelsk språk? Jeg og Varde-økta mener det valget er ditt.
+
+## På HP-en (25. desember, ettermiddag)
+
+- **Wi-Fi trinn 1 virker på ekte maskin:** `state 1 rev 00000460 radio 20112200` (radio av
+  typen FM). Det gir ikke nett ennå.
+- To feil funnet fra Olivers videoer og rettet: PCI-funksjoner over 0 ble aldri lest, og
+  styreplatens kontroller hadde ingen adresse.
+- Styreplaten: kontrolleren starter nå, men platen svarer ikke (`Bus(TimedOut)`). Mer
+  logging lagt inn.
+- HP-en har et kablet nettkort (`8086:57a1`). e1000e-driveren tar det nå; ikke prøvd.
