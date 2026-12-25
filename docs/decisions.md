@@ -2638,3 +2638,12 @@ Bilder rett fra en telefon er ofte større enn 2 MiB; det krever (c) senere.
 - Terminalen er mørk i begge utseender fra før (blått på mørkt, omtrent 8:1) og endres
   ikke. Å gi appene egne farger for høy kontrast i lerretet krever et nytt ord i Varde.
 - Nettsider har sine egne farger og tegnes i lys palett også i høy kontrast.
+
+## Lese Linux-kode for Wi-Fi (2026-12-25, Olivers avgjørelse)
+
+Oliver har gitt lov til å lese Linux-kode for å få til Wi-Fi. Det er et unntak fra regelen
+om originalitet i `AGENTS.md` del 8, og gjelder Wi-Fi-driveren.
+
+- Koden skrives selv, for å forstå maskinvaren. Ingen kopiering.
+- Bare filer merket `GPL-2.0 OR BSD-3-Clause` brukes som forbilde, slik at BSD-3-valget
+  gjelder. Filer som bare er GPL, leses ikke inn i vår kode.

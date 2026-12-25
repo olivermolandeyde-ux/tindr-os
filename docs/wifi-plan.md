@@ -1,0 +1,29 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# Wi-Fi på HP-en (Intel BE201, PCI 8086:7740)
+
+Kortet styres etter det Intels driver i Linux viser (`drivers/net/wireless/intel/iwlwifi`,
+lest ved a79543c). Se `docs/decisions.md` for reglene.
+
+## Størrelse
+
+Hele driveren er omtrent 188 000 linjer. Det vi trenger er en liten del av den: PCIe-delen
+(omtrent 16 000 linjer), fastvaregrensesnittet (omtrent 9 000) og kommandoene for dagens
+kort (`mld`, omtrent 29 000). I tillegg kommer tilkobling og WPA2/WPA3 (krypto fra
+reviderte bibliotek, aldri egen).
+
+## Trinn
+
+1. Finne kortet og lese hvilken utgave det er (`CSR_HW_REV`, `CSR_HW_RF_ID`), vist på
+   skjermen.
+2. Lese fastvarefilen og laste den inn i kortet, til kortet svarer «i live».
+3. Søke etter nettverk og vise navnene under Innstillinger → Wi-Fi.
+4. Koble til et nettverk med passord.
+5. Sende og motta rammer gjennom ZELQAs nettstakk.
+
+## Det som er annerledes med dette arbeidet
+
+- QEMU har ikke noe slikt kort. Hvert trinn må prøves på HP-en din: du skriver bildet til
+  pinnen, starter, og sender bilde av det skjermen sier.
+- Kortet trenger Intels fastvare (`iwlwifi-bz-b0-fm-c0-*.ucode` eller en nær utgave, hvilken
+  viser trinn 1). Den er Intels egen fil og skal føres i `docs/third-party.md`.
+- Det er mange runder med prøving. Ikke regn med nett i løpet av én natt.

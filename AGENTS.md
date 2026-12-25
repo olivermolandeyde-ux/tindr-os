@@ -134,6 +134,9 @@ Hvert løfte har en automatisk test eller benchmark. Tidene måles i QEMU med ma
 ## 8. Regler
 
 Originalitet:
+- **Unntak for Wi-Fi (Olivers ord, 2026-12-25):** «Du kan jo få lov til og lese Linux kode
+  for og se åssen du har gjort det». Gjelder Wi-Fi-driveren; vilkårene står i
+  `docs/decisions.md`.
 - All kode er din egen. Ikke kopier fra Linux, XNU, BSD, Windows, ReactOS, Redox, SerenityOS eller andre. Les spesifikasjoner (UEFI, ACPI, virtio, USB, POSIX), ikke andres kildekode.
 - Ingen navn, ikoner, fonter, lyder, bakgrunner eller UI-kopier fra Apple, Microsoft eller andre.
 - Tredjeparts kode er bare lov som byggeverktøy på verten, kryptografi (reviderte crates, aldri egen krypto), fonter med åpen lisens, offisielle testsuiter og porterte programmer under `ports/`. Alt føres i `docs/third-party.md` med lisens.
