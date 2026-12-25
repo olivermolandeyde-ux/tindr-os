@@ -5460,4 +5460,17 @@ fn settings_shows_what_the_wifi_driver_has_read() {
     b.shows("Kortet er funnet og vekket (Intel 8086:7740).");
     b.shows("Utgave 00460440  ·  radio abcd1234");
     assert!(!b.texts().iter().any(|t| t == "Ikke støttet ennå"));
+    for (state, words) in [
+        ("6", "Kortet kjører fastvaren sin (Intel 8086:7740)."),
+        ("7", "Kortet er vekket, men fastvaren startet ikke."),
+    ] {
+        for setting in &mut b.machine.0.borrow_mut().settings {
+            if setting.0 == "wifi" {
+                setting.1 = state.into();
+            }
+        }
+        b.app.refresh();
+        settle(&mut b);
+        b.shows(words);
+    }
 }

@@ -5531,7 +5531,7 @@ fn sys_radio(world: &mut World, task: u32, handle: u64, a1: u64, a2: u64) -> u64
         return ERR_BAD_HANDLE;
     }
     // Only the card's own driver has a word on it, and only a state there is.
-    if !devices::is(object.id as usize, 0x8086, 0x7740) || !(1..=5).contains(&a1) {
+    if !devices::is(object.id as usize, 0x8086, 0x7740) || !(1..=7).contains(&a1) {
         note_denied(world);
         return ERR_DENIED;
     }

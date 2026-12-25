@@ -35,8 +35,8 @@ pub const MAX_SLOTS: usize = 32;
 pub const MAX_GATES: u32 = 32;
 /// Shared-memory bytes one Task may create.
 pub const MAX_MEMORY: u64 = 64 * 1024 * 1024;
-/// DMA bytes one Task may have allocated at once.
-pub const MAX_DMA: u64 = 2 * 1024 * 1024;
+/// DMA bytes one Task may have allocated at once: room for a network card's firmware.
+pub const MAX_DMA: u64 = 8 * 1024 * 1024;
 
 /// What a handle refers to. The kernel owns the object; the ledger only names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

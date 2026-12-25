@@ -7,6 +7,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod boot;
+pub mod fw;
+
+#[cfg(test)]
+extern crate std;
+
 /// Offsets into the card's first region.
 const HW_IF_CONFIG: u32 = 0x000;
 const GP_CNTRL: u32 = 0x024;
@@ -24,6 +30,32 @@ const LINK_PWR_MGMT_DISABLED: u32 = 1 << 31;
 const MAC_INIT: u32 = 1 << 6;
 const MAC_STATUS: u32 = 1 << 20;
 const MAC_ACCESS_REQ: u32 = 1 << 21;
+
+const INT: u32 = 0x008;
+const INT_MASK: u32 = 0x00c;
+const FUNC_SCRATCH: u32 = 0x02c;
+const GP1_CLEAR: u32 = 0x05c;
+const SHADOW_CONTROL: u32 = 0x0a8;
+const GIO_CHICKEN: u32 = 0x100;
+const CONTEXT_ADDRESS: u32 = 0x118;
+const LOADER_ADDRESS: u32 = 0x120;
+const LOADER_SIZE: u32 = 0x128;
+const LOADER_ANSWER: u32 = 0x12c;
+const HPET_MEMORY: u32 = 0x240;
+const WRITE_POINTER: u32 = 0x460;
+
+/// In [`HW_IF_CONFIG`]: the card may wake its link, and is to start by itself.
+const HAP_WAKE: u32 = 1 << 19;
+const SELF_START: u32 = 1 << 1;
+/// In [`GP_CNTRL`].
+const ROM_START: u32 = 1 << 7;
+const SOFTWARE_RESET: u32 = 1 << 31;
+/// In [`INT`]: the firmware runs, or something went wrong.
+pub const INT_ALIVE: u32 = 1;
+const INT_SOFTWARE_ERROR: u32 = 1 << 25;
+const INT_HARDWARE_ERROR: u32 = 1 << 29;
+/// The receive queue's number in [`WRITE_POINTER`].
+const RECEIVE_QUEUE: u32 = 512 << 16;
 
 /// The card's registers and a clock.
 pub trait Card {
@@ -128,6 +160,78 @@ pub fn probe(card: &mut impl Card) -> Report {
     report(State::Awake, rf_id)
 }
 
+/// What the card is pointed to when it starts: all in memory it may reach.
+#[derive(Debug, Clone, Copy)]
+pub struct Launch {
+    pub context: u64,
+    pub loader: u64,
+    pub loader_length: u32,
+    /// Receive buffers already listed for it; a multiple of eight.
+    pub buffers: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Started {
+    /// The firmware said it runs.
+    pub alive: bool,
+    /// The card's interrupt causes, and the image loader's answer, for the log.
+    pub causes: u32,
+    pub loader: u32,
+}
+
+fn write_wide(card: &mut impl Card, at: u32, value: u64) {
+    card.write(at, value as u32);
+    card.write(at + 4, (value >> 32) as u32);
+}
+
+/// Resets the card that [`probe`] has woken, points it to its firmware and waits for it
+/// to say that it runs.
+pub fn start(card: &mut impl Card, launch: Launch) -> Started {
+    let failed = |card: &mut dyn FnMut(u32) -> u32| Started {
+        alive: false,
+        causes: card(INT),
+        loader: card(LOADER_ANSWER),
+    };
+    set(card, GP_CNTRL, SOFTWARE_RESET);
+    card.wait_us(15_000);
+    if !hand_over(card) {
+        return failed(&mut |at| card.read(at));
+    }
+    set(card, GIO_CHICKEN, 0x0080_0000);
+    set(card, HPET_MEMORY, 0xffff_0000);
+    set(card, HW_IF_CONFIG, HAP_WAKE);
+    set(card, GP_CNTRL, MAC_ACCESS_REQ | MAC_INIT);
+    if !came(card, GP_CNTRL, MAC_STATUS, 25_000) {
+        return failed(&mut |at| card.read(at));
+    }
+    // No interrupts: the causes are read.
+    card.write(INT_MASK, 0);
+    card.write(GP1_CLEAR, 0x2);
+    card.write(GP1_CLEAR, 0x4);
+    card.write(INT, u32::MAX);
+    set(card, SHADOW_CONTROL, 0x800f_ffff);
+    card.write(WRITE_POINTER, (launch.buffers & !7) | RECEIVE_QUEUE);
+    write_wide(card, CONTEXT_ADDRESS, launch.context);
+    write_wide(card, LOADER_ADDRESS, launch.loader);
+    card.write(LOADER_SIZE, launch.loader_length);
+    set(card, HW_IF_CONFIG, SELF_START);
+    card.write(FUNC_SCRATCH, 0x0101_0101);
+    set(card, GP_CNTRL, ROM_START);
+    let until = card.now_us() + 3_000_000;
+    loop {
+        let causes = card.read(INT);
+        let wrong = causes & (INT_SOFTWARE_ERROR | INT_HARDWARE_ERROR) != 0;
+        if causes & INT_ALIVE != 0 || wrong || card.now_us() >= until {
+            return Started {
+                alive: causes & INT_ALIVE != 0 && !wrong,
+                causes,
+                loader: card.read(LOADER_ANSWER),
+            };
+        }
+        card.wait_us(1_000);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,3 +331,6 @@ mod tests {
         assert_eq!(probe(&mut gone).state, State::Silent);
     }
 }
+
+#[cfg(test)]
+mod start_tests;

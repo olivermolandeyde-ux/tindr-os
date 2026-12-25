@@ -209,3 +209,12 @@ the timing advisory against that crate's private-key operations does not apply.
 Surfy-jobben (`.github/workflows/surfy.yml`) bruker `actions/checkout` (MIT) og, ved
 passordinnlogging, `sshpass` (GPL-2.0) på GitHubs maskin. Ingen av delene følger med i ZELQA
 eller installeres på serveren.
+
+## Intels Wi-Fi-fastvare
+
+`third_party/firmware/iwlwifi/iwlwifi-bz-b0-fm-c0-c107.ucode` er Intels egen fil for Wi-Fi-
+kortet BE201, hentet uendret fra `linux-firmware` (gitlab.com/kernel-firmware/linux-firmware,
+6569e83). SHA-256 `75117e1bc7139e1aae3aff8af24a1118ad3f286e9473b547bedfde29868044d1`.
+Lisensen ligger ved siden av (`LICENCE.iwlwifi-firmware`): den kan sendes videre i binær form,
+uendret, med opphavsrettsteksten, og skal ikke analyseres bakover. Den kjører på
+nettkortet, ikke på prosessoren.

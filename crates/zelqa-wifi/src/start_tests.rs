@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The start of the card: its real firmware file, and a pretend card that runs when it
+//! has been told everything.
+
+use std::collections::BTreeMap;
+use std::vec::Vec;
+
+use super::boot::*;
+use super::fw::{self, Part};
+use super::*;
+
+const FILE: &[u8] =
+    include_bytes!("../../../third_party/firmware/iwlwifi/iwlwifi-bz-b0-fm-c0-c107.ucode");
+
+#[test]
+fn the_cards_own_firmware_is_read() {
+    let firmware = fw::parse(FILE).expect("the file");
+    assert_eq!(firmware.loader.len(), 13944);
+    assert_eq!(firmware.paging, 630_784);
+    assert_eq!(firmware.sections().len(), 70);
+    let count = |part| {
+        firmware
+            .sections()
+            .iter()
+            .filter(|s| s.part == part)
+            .count()
+    };
+    assert_eq!(
+        (count(Part::Lower), count(Part::Upper), count(Part::Paged)),
+        (29, 20, 21)
+    );
+    assert!(firmware.sections().iter().all(|s| s.data.len() <= 32768));
+}
+
+#[test]
+fn a_broken_file_is_refused_and_never_read_past_its_end() {
+    assert!(matches!(fw::parse(&[]), Err(fw::Error::NotFirmware)));
+    for cut in [88, 89, 95, 1000, 4096, FILE.len() - 1] {
+        assert!(fw::parse(&FILE[..cut]).is_err(), "{cut}");
+    }
+    let mut state = 0x1234_5678_u32;
+    let mut copy: Vec<u8> = FILE[..4096].to_vec();
+    for _ in 0..4000 {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let at = state as usize % copy.len();
+        let old = copy[at];
+        copy[at] = (state >> 24) as u8;
+        let _ = fw::parse(&copy);
+        copy[at] = old;
+    }
+}
+
+#[test]
+fn the_card_is_told_where_each_section_is() {
+    let firmware = fw::parse(FILE).unwrap();
+    let placed: Vec<u64> = (0..firmware.sections().len() as u64)
+        .map(|i| 0x10_0000 + i * 0x8000)
+        .collect();
+    let mut area = [0u8; SCRATCH];
+    scratch(&mut area, 0x460, 0xabc000, &firmware, &placed).unwrap();
+    let word = |at: usize| u64::from_le_bytes(area[at..at + 8].try_into().unwrap());
+    assert_eq!(area[0..2], [0x60, 0x04]);
+    assert_eq!(word(48), 0xabc000);
+    // The first section of the file is the lower processor's first.
+    assert_eq!(word(124 + 512), placed[0]);
+    let upper = firmware
+        .sections()
+        .iter()
+        .position(|s| s.part == Part::Upper);
+    assert_eq!(word(124), placed[upper.unwrap()]);
+    let paged = firmware
+        .sections()
+        .iter()
+        .position(|s| s.part == Part::Paged);
+    assert_eq!(word(124 + 1024), placed[paged.unwrap()]);
+    assert_eq!(SCRATCH_USED, 1660);
+    let mut told = [0u8; CONTEXT];
+    let at = Places {
+        scratch: 0x1000,
+        info: 0x2000,
+        used_buffers: 0x3000,
+        receive_status: 0x4000,
+        commands: 0x5000,
+    };
+    context(&mut told, at);
+    let word = |at: usize| u64::from_le_bytes(told[at..at + 8].try_into().unwrap());
+    assert_eq!((word(8), word(96), word(60)), (0x2000, 0x1000, 0x3000));
+    assert_eq!(told[104..108], SCRATCH_USED.to_le_bytes());
+}
+
+#[derive(Default)]
+struct Card_ {
+    registers: BTreeMap<u32, u32>,
+    now: u64,
+    answers: bool,
+}
+
+impl Card for Card_ {
+    fn read(&mut self, at: u32) -> u32 {
+        *self.registers.get(&at).unwrap_or(&0)
+    }
+    fn write(&mut self, at: u32, value: u32) {
+        let mut value = value;
+        if at == 0x008 {
+            // Causes are cleared by writing them.
+            value = self.read(at) & !value;
+        }
+        if at == 0x024 {
+            if value & (1 << 6) != 0 {
+                value |= 1 << 20;
+            }
+            if value & (1 << 7) != 0 {
+                let told = self.read(0x118) == 0x5000_0000
+                    && self.read(0x11c) == 1
+                    && self.read(0x120) == 0x6000_0000
+                    && self.read(0x128) == 13944
+                    && self.read(0x000) & 2 != 0;
+                if told && self.answers {
+                    self.registers.insert(0x008, 1);
+                }
+            }
+        }
+        self.registers.insert(at, value);
+    }
+    fn now_us(&mut self) -> u64 {
+        self.now += 1;
+        self.now
+    }
+    fn wait_us(&mut self, us: u64) {
+        self.now += us;
+    }
+}
+
+#[test]
+fn the_card_runs_when_it_is_told_everything_and_silence_is_said() {
+    let launch = Launch {
+        context: 0x1_5000_0000,
+        loader: 0x6000_0000,
+        loader_length: 13944,
+        buffers: 70,
+    };
+    let mut card = Card_ {
+        answers: true,
+        ..Card_::default()
+    };
+    assert!(start(&mut card, launch).alive);
+    assert_eq!(card.read(0x460), 64 | 512 << 16);
+    let mut quiet = Card_::default();
+    assert!(!start(&mut quiet, launch).alive);
+    assert!(quiet.now < 4_000_000, "{}", quiet.now);
+}
