@@ -24,6 +24,22 @@ fi
 if [ -e "$dir" ] && [ ! -e "$dir/.surfy" ]; then
     stop "$dir exists and is not Surfy's"
 fi
+# A unit of the name may also lie where packages put theirs.
+if there=$(systemctl cat surfy.service 2>/dev/null) &&
+    ! printf '%s\n' "$there" | grep -qF "$mark"; then
+    stop "there is already another surfy.service"
+fi
+# The first time, the service's user and its folder for data must not be someone's.
+if [ ! -e "$dir/.surfy" ]; then
+    if getent passwd surfy >/dev/null || getent group surfy >/dev/null; then
+        stop "there is already a user or group called surfy"
+    fi
+    for data in /var/lib/surfy /var/lib/private/surfy; do
+        if [ -e "$data" ] || [ -L "$data" ]; then
+            stop "$data exists and is not Surfy's"
+        fi
+    done
+fi
 if ! systemctl is-active --quiet surfy && command -v ss >/dev/null &&
     ss -ltnH "sport = :$port" | grep -q .; then
     stop "port $port is in use"
@@ -33,6 +49,8 @@ mkdir -p "$dir"
 touch "$dir/.surfy"
 # Beside and then renamed, so that a running program is never half written.
 install -m 755 "$here/surfy" "$dir/surfy.new"
+# The program that ran until now is kept, and put back if the new one does not start.
+[ ! -e "$dir/surfy" ] || cp -p "$dir/surfy" "$dir/surfy.old"
 mv "$dir/surfy.new" "$dir/surfy"
 # The list of sites is the owner's once it is there.
 [ -e "$dir/sites.txt" ] || install -m 644 "$here/sites.txt" "$dir/sites.txt"
@@ -52,6 +70,7 @@ Restart=on-failure
 RestartSec=10
 # The server has other work: Surfy gets no more than this.
 MemoryMax=1G
+MemorySwapMax=0
 CPUQuota=50%
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -68,5 +87,13 @@ systemctl daemon-reload
 systemctl enable --quiet surfy
 systemctl restart surfy
 sleep 2
-systemctl is-active --quiet surfy || { journalctl -u surfy -n 20 --no-pager; exit 1; }
+if ! systemctl is-active --quiet surfy; then
+    journalctl -u surfy -n 20 --no-pager
+    if [ -e "$dir/surfy.old" ]; then
+        mv "$dir/surfy.old" "$dir/surfy"
+        systemctl restart surfy
+        echo "surfy install: the new program did not start; the one before it is back." >&2
+    fi
+    exit 1
+fi
 echo "Surfy runs on port $port."

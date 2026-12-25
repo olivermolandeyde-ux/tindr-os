@@ -36,6 +36,8 @@ pub fn roots() -> &'static [Anchor<'static>] {
 
 /// The most redirects followed.
 const MOST_HOPS: u32 = 8;
+/// The most pieces of an answer taken in before the caller is heard again.
+const MOST_READS: usize = 32;
 /// How long one answer may take, redirects each having their own time.
 const PATIENCE_MS: u64 = 30_000;
 /// How often an unanswered question for a name is asked again.
@@ -367,7 +369,8 @@ enum Progress {
 
 /// Sends what waits and takes in what has come.
 fn pump(talk: &mut Talk, machine: &mut dyn Machine) -> Result<Option<Response>, Error> {
-    loop {
+    // Bounded: a server that never stops sending must not keep the clock from being read.
+    for _ in 0..MOST_READS {
         while !talk.out.is_empty() {
             match machine.send(talk.fd, &talk.out) {
                 Io::Done(n) if n > 0 => {
@@ -414,6 +417,7 @@ fn pump(talk: &mut Talk, machine: &mut dyn Machine) -> Result<Option<Response>, 
             return talk.parser.finish().map(Some).map_err(|_| Error::BadAnswer);
         }
     }
+    Ok(None)
 }
 
 #[cfg(test)]

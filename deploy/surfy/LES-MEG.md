@@ -1,7 +1,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Surfy på serveren din
 
-GitHub-jobben `surfy` bygger søkemotoren og installerer den. Du gjør dette én gang:
+GitHub-jobben `surfy` bygger søkemotoren og installerer den. **Ikke** trykk «Re-run» på
+den gamle, røde kjøringen: den bruker en eldre og mindre sikker oppskrift.
+
+Du gjør dette én gang:
 
 1. Åpne <https://github.com/olivermolandeyde-ux/tindr-os/settings/secrets/actions>.
 2. Trykk **New repository secret** og lag disse. Skriv verdiene der, aldri i chatten.
@@ -9,7 +12,14 @@ GitHub-jobben `surfy` bygger søkemotoren og installerer den. Du gjør dette én
    - `SURFY_USER`: brukernavnet du logger inn med.
    - `SURFY_KEY`: den private SSH-nøkkelen (hele filen). Bruker du passord i stedet, lager
      du `SURFY_PASSWORD`.
-3. Gå til **Actions**, velg den røde kjøringen `surfy`, og trykk **Re-run all jobs**.
+   - `SURFY_KNOWN_HOSTS`: serverens fingeravtrykk, så jobben aldri gir passordet til en
+     fremmed maskin. På PC-en din, etter at du har logget inn på serveren minst én gang:
+     `ssh-keygen -F SERVERENS-ADRESSE` – lim inn linjene den skriver ut (uten de som
+     begynner med `#`). Adressen må være skrevet likt som i `SURFY_HOST`.
+3. Installer: åpne <https://github.com/olivermolandeyde-ux/tindr-os/branches>, trykk
+   **New branch**, kall den `surfy-deploy` og velg kilden `claude/ui-grunnmur`. Da starter
+   jobben. Ingenting installeres før du gjør dette. Skal du installere på nytt senere,
+   sletter du grenen `surfy-deploy` og lager den igjen.
 4. Vil du nå søket utenfra, må port 8088 åpnes i Azure: velg maskinen, **Networking**,
    **Add inbound port rule**, port 8088, TCP.
 

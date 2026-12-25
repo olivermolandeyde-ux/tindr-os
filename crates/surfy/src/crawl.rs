@@ -16,6 +16,8 @@ pub const NAME: &str = "surfy";
 const MOST_DELAY: u64 = 30;
 /// The most addresses waiting for one site.
 const MOST_WAITING: usize = 20_000;
+/// The longest address that is kept: they are held in memory by the thousand.
+const MOST_ADDRESS: usize = 2048;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -47,7 +49,8 @@ impl Site {
             return;
         };
         let address = url.text();
-        if host_of(&url) == self.host
+        if address.len() <= MOST_ADDRESS
+            && host_of(&url) == self.host
             && self.rules.allows(&url.path)
             && self.waiting.len() < MOST_WAITING
             && self.seen.insert(address.clone())

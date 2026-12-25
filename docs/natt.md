@@ -151,3 +151,20 @@ Uløst: markøren i Editor kom én gang ikke tilbake etter at vinduet var flytte
   adresser med æøå virket ikke, store forsider ble avvist.
 - Filer kan nå være 2 MiB (før 256 kB), og `/home` er 4 MiB (før 1 MiB). En fil på 1,5 MB
   kommer uskadd gjennom en omstart. Større bilder krever at filsystemet bygges om.
+
+## Etter brukerveiledningen (25. desember)
+
+- Nett: «tilbake» og «frem» husker nå hvor langt ned på siden du var. Lenker begynner
+  fortsatt øverst. Ny test, og en plantet feil fanges.
+- En fersk underagent sikkerhetsgjennomgikk Surfy og nattens drivere. Rettet:
+  - Surfy-jobben kjørte mot serveren din ved hver endring, og stolte blindt på den som
+    svarte. Nå installerer den bare når du lager grenen `surfy-deploy`, og krever
+    serverens fingeravtrykk (`SURFY_KNOWN_HOSTS`). Ikke trykk «Re-run» på den gamle
+    kjøringen. Se `deploy/surfy/LES-MEG.md`.
+  - Installasjonen stopper nå også hvis det finnes en bruker, gruppe, datamappe eller
+    tjeneste ved navn `surfy` fra før. Den beholder forrige program hvis det nye ikke starter.
+  - En server som aldri sluttet å sende, kunne henge nettinnhentingen. Adresser og
+    `robots.txt`-regler har fått tak, så minnet ikke kan fylles.
+  - e1000e: en ramme som ikke blir sendt, tar ikke lenger ned nettkortet.
+- Ikke rettet ennå: USB-nettkortet slutter å virke til omstart etter én mislykket
+  overføring; ett tregt nettsted forsinker hele Surfy-runden; søkesiden er vanlig HTTP.

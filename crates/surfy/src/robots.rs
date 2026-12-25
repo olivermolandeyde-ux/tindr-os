@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `robots.txt` (RFC 9309): which paths of a site may be fetched.
 
+/// The most rules one site may give, and the longest of them.
+const MOST_RULES: usize = 1000;
+const MOST_PATTERN: usize = 2048;
+
 /// The rules that hold for Surfy on one site.
 #[derive(Debug, Clone, Default)]
 pub struct Rules {
@@ -47,7 +51,7 @@ impl Rules {
             }
             in_names = false;
             for (rules, wanted) in [(&mut mine, to_mine), (&mut all, to_all)] {
-                if !wanted {
+                if !wanted || rules.rules.len() >= MOST_RULES || value.len() > MOST_PATTERN {
                     continue;
                 }
                 match key.as_str() {

@@ -1,87 +1,96 @@
 # SPDX-License-Identifier: Apache-2.0
 # Builds Surfy and installs it on the owner's server over SSH. The address and the login
 # are repository secrets that only the owner sets; see deploy/surfy/LES-MEG.md.
+#
+# Nothing is installed by work on the code. Only a push to the branch `surfy-deploy`,
+# which the owner makes when he wants the server changed, reaches the secrets.
 name: surfy
 
 on:
-  workflow_dispatch:
   push:
-    branches: [claude/ui-grunnmur]
-    paths:
-      - crates/surfy/**
-      - deploy/surfy/**
-      - .github/workflows/surfy.yml
+    branches: [surfy-deploy]
 
 permissions:
   contents: read
 
-concurrency: surfy
-
 jobs:
-  deploy:
+  test:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      HOST: ${{ secrets.SURFY_HOST }}
-      LOGIN: ${{ secrets.SURFY_USER }}
-      KEY: ${{ secrets.SURFY_KEY }}
-      SSHPASS: ${{ secrets.SURFY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo test --release -p surfy
 
-      - name: Test
-        run: cargo test --release -p surfy
+  deploy:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency: surfy
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Check that the login has been given
+      # Built before the login is near anything. Both processors a server may have.
+      - name: Build
         run: |
-          if [ -z "$HOST" ] || [ -z "$LOGIN" ] || { [ -z "$KEY" ] && [ -z "$SSHPASS" ]; }; then
-            echo "::error::Secrets are missing. See deploy/surfy/LES-MEG.md, then re-run."
+          mkdir -p out
+          for arch in x86_64 aarch64; do
+            target=$arch-unknown-linux-musl
+            rustup target add "$target"
+            upper=$(echo "$target" | tr 'a-z-' 'A-Z_')
+            env "CARGO_TARGET_${upper}_LINKER=rust-lld" \
+              cargo build --release -p surfy --target "$target"
+            cp "target/$target/release/surfy" "out/surfy-$arch"
+          done
+
+      - name: Install
+        env:
+          HOST: ${{ secrets.SURFY_HOST }}
+          LOGIN: ${{ secrets.SURFY_USER }}
+          KNOWN: ${{ secrets.SURFY_KNOWN_HOSTS }}
+          KEY: ${{ secrets.SURFY_KEY }}
+          SSHPASS: ${{ secrets.SURFY_PASSWORD }}
+        run: |
+          if [ -z "$HOST" ] || [ -z "$LOGIN" ] || [ -z "$KNOWN" ] ||
+            { [ -z "$KEY" ] && [ -z "$SSHPASS" ]; }; then
+            echo "::error::Secrets are missing. See deploy/surfy/LES-MEG.md."
             exit 1
           fi
-
-      - name: Prepare the login
-        run: |
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
-          ssh-keyscan -H "$HOST" >> ~/.ssh/known_hosts
+          # The server must be the one whose key the owner gave; no key is taken on trust.
+          printf '%s\n' "$KNOWN" | tr -d '\r' > ~/.ssh/surfy_hosts
+          opts="-o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/surfy_hosts"
           if [ -n "$KEY" ]; then
             printf '%s\n' "$KEY" | tr -d '\r' > ~/.ssh/surfy
             chmod 600 ~/.ssh/surfy
-            echo "RSH=ssh -i $HOME/.ssh/surfy -o BatchMode=yes" >> "$GITHUB_ENV"
-            echo "COPY=scp -i $HOME/.ssh/surfy -o BatchMode=yes" >> "$GITHUB_ENV"
+            rsh="ssh $opts -i $HOME/.ssh/surfy -o BatchMode=yes"
+            copy="scp $opts -i $HOME/.ssh/surfy -o BatchMode=yes"
           else
             sudo apt-get update -q && sudo apt-get install -yq sshpass
-            echo "RSH=sshpass -e ssh" >> "$GITHUB_ENV"
-            echo "COPY=sshpass -e scp" >> "$GITHUB_ENV"
+            rsh="sshpass -e ssh $opts"
+            copy="sshpass -e scp $opts"
           fi
-
-      - name: Build for the server's processor
-        run: |
-          arch=$($RSH "$LOGIN@$HOST" uname -m)
+          arch=$($rsh "$LOGIN@$HOST" uname -m)
           case "$arch" in
-            x86_64 | aarch64) target=$arch-unknown-linux-musl ;;
+            x86_64 | aarch64) cp "out/surfy-$arch" out/surfy ;;
             *) echo "::error::Unknown processor: $arch"; exit 1 ;;
           esac
-          rustup target add "$target"
-          upper=$(echo "$target" | tr 'a-z-' 'A-Z_')
-          env "CARGO_TARGET_${upper}_LINKER=rust-lld" \
-            cargo build --release -p surfy --target "$target"
-          mkdir out
-          cp "target/$target/release/surfy" deploy/surfy/install.sh deploy/surfy/sites.txt out/
-
-      - name: Install
-        run: |
-          there=$($RSH "$LOGIN@$HOST" mktemp -d /tmp/surfy.XXXXXX)
+          cp deploy/surfy/install.sh deploy/surfy/sites.txt out/
+          there=$($rsh "$LOGIN@$HOST" mktemp -d /tmp/surfy.XXXXXX)
           case "$there" in /tmp/surfy.*) ;; *) echo "::error::No folder to copy to"; exit 1 ;; esac
-          $COPY out/surfy out/install.sh out/sites.txt "$LOGIN@$HOST:$there/"
-          if $RSH "$LOGIN@$HOST" sudo -n true; then
-            $RSH "$LOGIN@$HOST" sudo -n sh "$there/install.sh"
+          $copy out/surfy out/install.sh out/sites.txt "$LOGIN@$HOST:$there/"
+          if $rsh "$LOGIN@$HOST" sudo -n true; then
+            $rsh "$LOGIN@$HOST" sudo -n sh "$there/install.sh"
           elif [ -n "$SSHPASS" ]; then
-            printf '%s\n' "$SSHPASS" | $RSH "$LOGIN@$HOST" sudo -S -p "''" sh "$there/install.sh"
+            printf '%s\n' "$SSHPASS" | $rsh "$LOGIN@$HOST" sudo -S -p "''" sh "$there/install.sh"
           else
             echo "::error::The user may not use sudo without a password."
             exit 1
           fi
           # Only the three files just copied, and the folder made for them.
-          $RSH "$LOGIN@$HOST" "rm -f $there/surfy $there/install.sh $there/sites.txt && rmdir $there"
-          $RSH "$LOGIN@$HOST" curl -sS -m 10 -o /dev/null -w "%{http_code}" http://127.0.0.1:8088/ || true
+          $rsh "$LOGIN@$HOST" "rm -f $there/surfy $there/install.sh $there/sites.txt && rmdir $there"
+          $rsh "$LOGIN@$HOST" curl -sS -m 10 -o /dev/null -w "%{http_code}" http://127.0.0.1:8088/ || true

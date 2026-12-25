@@ -326,6 +326,8 @@ impl Controller {
         let slot = self.rx_next;
         let desc = self.rx_ring.va + (slot * 16) as u64;
         wait_true(|| self.has_frame(), "e1000e receive timed out")?;
+        // The length and the data are read only after the card's word that they are there.
+        core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
         let len = dma_rd16(desc + 8) as usize;
         let errors = dma_rd8(desc + 13);
         let buf_va = self.rx_bufs.va + (slot * RX_BUF) as u64;
@@ -490,7 +492,9 @@ fn pump(ctl: &mut Controller) -> Result<(), &'static str> {
                 break;
             }
             progress = true;
-            ctl.send(&frame[..n as usize])?;
+            // A frame the card does not send is lost, as the network loses others; the
+            // card stays in service.
+            let _ = ctl.send(&frame[..n as usize]);
         }
         // Lets the kernel's timers (DHCP, ARP, TCP) run when the card is quiet.
         let _ = zelqa_rt::net_rx(&[]);

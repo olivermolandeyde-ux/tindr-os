@@ -172,6 +172,12 @@ fn serve<S: Read + Write>(stream: &mut S) -> bool {
             _ => return false,
         }
     }
+    // A server that goes on saying it will answer, and never does.
+    if request.starts_with(b"GET /evig ") {
+        let again = b"HTTP/1.1 100 Continue\r\n\r\n".repeat(1024);
+        while stream.write_all(&again).is_ok() {}
+        return false;
+    }
     let answer = answer_for(&String::from_utf8_lossy(&request));
     let silent = answer.is_empty();
     let _ = stream.write_all(&answer);
@@ -371,4 +377,34 @@ fn a_name_with_norwegian_letters_is_looked_up_in_its_ascii_form() {
     assert_eq!(host("bücher.de").as_deref(), Some("xn--bcher-kva.de"));
     assert_eq!(host("www.øl.no").as_deref(), Some("www.xn--l-4ga.no"));
     assert_eq!(host("a∕b.no"), None);
+}
+
+#[test]
+fn a_server_that_never_stops_talking_does_not_keep_the_caller() {
+    let (said, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (plain, secure) = servers();
+        let mut host = Host::new(&[(80, plain), (443, secure)]);
+        let anchors = anchors(ROOT);
+        let mut fetch = Fetch::new(
+            "http://kjede.test/evig",
+            "GET",
+            Vec::new(),
+            Vec::new(),
+            anchors,
+        )
+        .unwrap();
+        // Each step gives the caller its turn back, so that the clock is read.
+        let begun = Instant::now();
+        while begun.elapsed() < Duration::from_secs(2) {
+            if let Some(done) = fetch.step(&mut host) {
+                panic!("an end: {:?}", done.map(|page| page.response.status));
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        said.send(()).unwrap();
+    });
+    heard
+        .recv_timeout(Duration::from_secs(60))
+        .expect("step returns");
 }

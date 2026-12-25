@@ -172,3 +172,11 @@ fn the_search_page_answers_and_lets_no_markup_through() {
     assert!(ask("/annet").starts_with("HTTP/1.1 404"));
     assert_eq!(unescaped("a+b%2Bc%zz%"), "a b+c%zz%");
 }
+
+#[test]
+fn a_site_cannot_fill_the_memory_with_rules() {
+    let many = "Disallow: /x\n".repeat(5000);
+    let rules = Rules::parse(&format!("User-agent: *\n{many}Disallow: /sist\n"), "surfy");
+    assert!(!rules.allows("/x"));
+    assert!(rules.allows("/sist"), "rules past the most are not kept");
+}
