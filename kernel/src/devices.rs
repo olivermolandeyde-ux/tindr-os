@@ -314,6 +314,17 @@ pub fn init(
                         note: [0; 3],
                     };
                     st.count = at + 1;
+                    // The network cards are named, so that a photograph of the screen
+                    // says which a machine has, also one no driver is for.
+                    if class >> 24 == 0x02 {
+                        let d = &st.devs[at];
+                        crate::kprintln!(
+                            "pci: network card {:04x}:{:04x} kind {:02x}",
+                            d.vendor,
+                            d.device,
+                            d.subclass
+                        );
+                    }
                 }
             }
         }
