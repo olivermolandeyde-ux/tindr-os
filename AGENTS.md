@@ -39,6 +39,17 @@ Regelen over gjelder: ingen runde avsluttes så lenge det finnes arbeid som kan 
 Oliver. Prøver som trenger maskinen hans, føres i `docs/NEEDS-OLIVER.md`, og arbeidet går
 videre med noe annet. Varde-økta har fått samme beskjed.
 
+**Natt til 25. desember (Olivers ord):** «bare jobb som igår … så du ikke glemmer og
+stopper … hvis du går tom for oppgaver så finner du mere arbeid og følger planen våres».
+Jobb gjennom natten uten å stoppe. Tar oppgavene slutt, finner du nye: neste punkt i
+planen (del 9 og `docs/ui-plan.md`, `docs/nett-plan.md`), åpne funn fra vurderinger,
+tester og fart.
+
+**Olivers server i Azure (Surfy):** bare legg til Surfy sine egne ting. Aldri fjern,
+omstart eller endre noe annet som ligger der. Innlogging skjer i GitHub-jobben
+`.github/workflows/surfy.yml` med hemmeligheter Oliver selv legger inn; skymiljøet kan ikke
+logge inn med SSH.
+
 ## 2. Bevis, ikke påstander
 
 - «Ferdig» betyr at en automatisk test beviser det i QEMU på både x86-64 og ARM64. Ekte testutdata limes inn i rapporten.

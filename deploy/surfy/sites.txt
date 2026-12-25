@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# The sites Surfy reads, one address a line. Lines beginning with # are left out.
+https://konfidensiell.no/
+https://snl.no/
+https://no.wikipedia.org/wiki/Forside
+https://www.regjeringen.no/

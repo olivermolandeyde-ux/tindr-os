@@ -2613,3 +2613,11 @@ Oliver ga utseendet 3. Valget sto mellom (a) å beholde tittellinja og setningen
 kryptering, og (b) en lås eller «Ikke sikker» ved adressefeltet og ingen egen tittel.
 (b) valgt: siden får plassen. Vertsprøvene som så etter tittelen og setningen på skjermen,
 sjekker nå tittelen i den lagrede historikken, og låsen eller «Ikke sikker».
+
+## Surfy: egen søkemotor på Olivers server (25. desember 2026)
+
+Oliver ba om en egen søkemotor og har en server i Azure. Surfy er et vanlig serverprogram i
+`crates/surfy`, ikke en del av ZELQA-bildet. Det bruker ZELQAs egen nettinnhenting og
+HTML-leser, så ingen ny tredjepartskode. Skymiljøet kan ikke logge inn med SSH; derfor
+installerer en GitHub-jobb det, med hemmeligheter Oliver legger inn selv. Nettleseren bruker
+DuckDuckGo til serveren er oppe og adressen er kjent.

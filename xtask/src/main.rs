@@ -1759,6 +1759,7 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-input",
     "zelqa-shell",
     "zelqa-fetch",
+    "surfy",
     "zelqa-net",
     "zelqa-ui",
     "zelqa-look",

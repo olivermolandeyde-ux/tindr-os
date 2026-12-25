@@ -205,3 +205,7 @@ the timing advisory against that crate's private-key operations does not apply.
 | `rand_chacha` | 0.3.1 | MIT OR Apache-2.0 |
 | `ppv-lite86` | 0.2.21 | MIT OR Apache-2.0 |
 | `zerocopy` | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
+
+Surfy-jobben (`.github/workflows/surfy.yml`) bruker `actions/checkout` (MIT) og, ved
+passordinnlogging, `sshpass` (GPL-2.0) på GitHubs maskin. Ingen av delene følger med i ZELQA
+eller installeres på serveren.

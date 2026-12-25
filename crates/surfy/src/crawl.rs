@@ -1,0 +1,167 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Reading the chosen sites, politely: only pages of those sites, only what their
+//! `robots.txt` allows, one request at a time and with a pause between two to a site.
+
+use crate::index::{Document, Index};
+use crate::net::Web;
+use crate::robots::Rules;
+use crate::text;
+use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
+use zelqa_fetch::Url;
+
+/// The name `robots.txt` may address Surfy by.
+pub const NAME: &str = "surfy";
+/// The longest pause a site is given, whatever it asks for.
+const MOST_DELAY: u64 = 30;
+/// The most addresses waiting for one site.
+const MOST_WAITING: usize = 20_000;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub pages_per_site: usize,
+    pub delay: Duration,
+    /// Only for tests: sites on this machine.
+    pub local: bool,
+}
+
+struct Site {
+    host: String,
+    rules: Rules,
+    waiting: VecDeque<String>,
+    seen: HashSet<String>,
+    kept: usize,
+    asked: usize,
+    next: Instant,
+    delay: Duration,
+}
+
+fn host_of(url: &Url) -> String {
+    format!("{}:{}", url.host, url.port)
+}
+
+impl Site {
+    /// Takes in an address if it is of this site, allowed and new.
+    fn offer(&mut self, address: &str) {
+        let Some(url) = Url::parse(address) else {
+            return;
+        };
+        let address = url.text();
+        if host_of(&url) == self.host
+            && self.rules.allows(&url.path)
+            && self.waiting.len() < MOST_WAITING
+            && self.seen.insert(address.clone())
+        {
+            self.waiting.push_back(address);
+        }
+    }
+}
+
+/// The rules of the site at `start`: none when it has no `robots.txt`, and nothing at all
+/// allowed when it could not be asked.
+fn rules_of(web: &mut Web, start: &Url) -> Rules {
+    let Some(address) = start.join("/robots.txt") else {
+        return Rules::nothing();
+    };
+    match web.get(&address.text()) {
+        Ok(page) if page.response.status == 200 => {
+            Rules::parse(&text::decode(&page.response.body), NAME)
+        }
+        Ok(page) if (400..500).contains(&page.response.status) => Rules::default(),
+        _ => Rules::nothing(),
+    }
+}
+
+/// Reads the sites beginning at `starts` and gives what was found. `said` hears what
+/// happens, a line at a time.
+pub fn crawl(starts: &[String], limits: Limits, said: &mut dyn FnMut(&str)) -> Index {
+    let mut web = Web::new(limits.local);
+    let mut sites = Vec::new();
+    for start in starts {
+        let Some(url) = Url::parse(start) else {
+            said(&format!("not an address: {start}"));
+            continue;
+        };
+        let rules = rules_of(&mut web, &url);
+        let delay = rules.delay.map_or(limits.delay, |s| {
+            Duration::from_secs(s.min(MOST_DELAY)).max(limits.delay)
+        });
+        let mut site = Site {
+            host: host_of(&url),
+            rules,
+            waiting: VecDeque::new(),
+            seen: HashSet::new(),
+            kept: 0,
+            asked: 0,
+            next: Instant::now() + delay,
+            delay,
+        };
+        site.offer(&url.text());
+        if site.waiting.is_empty() {
+            said(&format!("{start}: may not be read"));
+        }
+        sites.push(site);
+    }
+    let mut index = Index::default();
+    let mut kept = HashSet::new();
+    loop {
+        // A site that answers badly is not asked for ever.
+        sites.retain(|s| {
+            !s.waiting.is_empty()
+                && s.kept < limits.pages_per_site
+                && s.asked < limits.pages_per_site * 2
+        });
+        // The site that has waited longest goes first.
+        let Some(site) = sites.iter_mut().min_by_key(|s| s.next) else {
+            return index;
+        };
+        std::thread::sleep(site.next.saturating_duration_since(Instant::now()));
+        let Some(address) = site.waiting.pop_front() else {
+            continue;
+        };
+        site.asked += 1;
+        let answer = web.get(&address);
+        site.next = Instant::now() + site.delay;
+        let page = match answer {
+            Ok(page) if page.response.status == 200 => page,
+            Ok(page) => {
+                said(&format!("{address}: {}", page.response.status));
+                continue;
+            }
+            Err(why) => {
+                said(&format!("{address}: {why:?}"));
+                continue;
+            }
+        };
+        // Sent elsewhere: kept only if the place it came from is of this site and allowed.
+        let from = page.address;
+        if host_of(&from) != site.host || !site.rules.allows(&from.path) {
+            continue;
+        }
+        let kind = page
+            .response
+            .headers
+            .iter()
+            .find(|h| h.0.eq_ignore_ascii_case("content-type"))
+            .map_or(String::new(), |h| h.1.to_ascii_lowercase());
+        if !kind.is_empty() && !kind.contains("html") {
+            continue;
+        }
+        let read = text::read(&text::decode(&page.response.body), &from);
+        for link in &read.links {
+            site.offer(link);
+        }
+        site.seen.insert(from.text());
+        if !read.hidden && !read.text.is_empty() && kept.insert(from.text()) {
+            site.kept += 1;
+            index.add(Document {
+                url: from.text(),
+                title: read.title,
+                text: read.text,
+            });
+            if index.len() % 50 == 0 {
+                said(&format!("{} pages kept", index.len()));
+            }
+        }
+    }
+}
