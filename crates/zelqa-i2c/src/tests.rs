@@ -16,6 +16,10 @@ struct Fake {
     kind: u32,
     /// The controller neither takes nor gives.
     stuck: bool,
+    /// The first look for bytes finds none, and the wait after it is long: the program
+    /// that waits does not get the processor back at once.
+    late: bool,
+    held_up: bool,
     sent: Vec<u8>,
     answer: Option<VecDeque<u8>>,
     received: VecDeque<u8>,
@@ -103,8 +107,13 @@ impl Regs for Fake {
             ENABLE_STATUS => u32::from(self.enabled),
             STATUS if self.stuck => 0,
             STATUS => {
-                SEND_ROOM
-                    | if self.received.is_empty() {
+                let hidden = self.late && !self.received.is_empty();
+                if hidden {
+                    self.late = false;
+                    self.held_up = true;
+                }
+                (if hidden { 0 } else { SEND_ROOM })
+                    | if self.received.is_empty() || hidden {
                         0
                     } else {
                         RECEIVED
@@ -154,7 +163,11 @@ impl Regs for Fake {
     }
 
     fn pause(&mut self) {
-        self.time += 100_000;
+        self.time += if core::mem::take(&mut self.held_up) {
+            500_000_000
+        } else {
+            100_000
+        };
     }
 }
 
@@ -249,4 +262,15 @@ fn what_is_not_a_hid_descriptor_is_refused() {
         hid::open(&mut c, 0x10, HID, &mut report),
         Err(hid::Error::Bus(Fault::Aborted(1)))
     );
+}
+
+#[test]
+fn an_answer_that_has_come_is_taken_however_late_the_look_is() {
+    let mut c = started();
+    // Everything is asked for, then there is one long wait before the bytes are seen.
+    c.regs().late = true;
+    let mut answer = [0u8; 30];
+    c.transfer(ADDRESS, &HID.to_le_bytes(), &mut answer)
+        .expect("the answer");
+    assert_eq!(&answer[..2], &30u16.to_le_bytes());
 }

@@ -150,13 +150,20 @@ impl<R: Regs> Controller<R> {
         Ok(())
     }
 
-    fn check(&mut self, start: u64, limit: u64) -> Result<(), Fault> {
+    fn aborted(&mut self) -> Result<(), Fault> {
         if self.regs.read(RAW_INTR) & ABORTED != 0 {
             let why = self.regs.read(ABORT_SOURCE);
             self.regs.read(CLR_ABORT);
             self.disable()?;
             return Err(Fault::Aborted(why));
         }
+        Ok(())
+    }
+
+    /// Asked when there is nothing to do but wait, so that a transaction which is over
+    /// is taken in however long this program was kept from the processor.
+    fn check(&mut self, start: u64, limit: u64) -> Result<(), Fault> {
+        self.aborted()?;
         if self.regs.now_ns().saturating_sub(start) > limit {
             self.stuck = [STATUS, RAW_INTR, SEND_HELD, RECEIVE_HELD, ENABLE_STATUS]
                 .map(|at| self.regs.read(at));
@@ -181,7 +188,6 @@ impl<R: Regs> Controller<R> {
         let limit = TRANSFER_NS + total as u64 * BYTE_NS;
         let (mut put, mut got) = (0usize, 0usize);
         while put < total || got < receive.len() {
-            self.check(start, limit)?;
             let status = self.regs.read(STATUS);
             let mut moved = false;
             let room = put < send.len() || put - send.len() - got < ASKED;
@@ -206,6 +212,7 @@ impl<R: Regs> Controller<R> {
                 moved = true;
             }
             if !moved {
+                self.check(start, limit)?;
                 self.regs.pause();
             }
         }
@@ -213,7 +220,7 @@ impl<R: Regs> Controller<R> {
             self.check(start, limit)?;
             self.regs.pause();
         }
-        self.check(start, limit)?;
+        self.aborted()?;
         self.regs.read(CLR_STOP);
         Ok(())
     }
