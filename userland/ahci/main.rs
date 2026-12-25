@@ -353,7 +353,7 @@ fn try_device(handle: u64) -> Result<(), &'static str> {
     // QEMU leaves PxSIG at 0xffffffff after an HBA reset, so select the port
     // by link state and let IDENTIFY DEVICE confirm the disk identity.
     let Some((abar, port_index)) = controller_has_disk(abar)? else {
-        return Err("AHCI controller has no SATA disk on any port");
+        return Err(NO_DISK);
     };
 
     let gate = zelqa_rt::gate_create();
@@ -380,6 +380,18 @@ fn try_device(handle: u64) -> Result<(), &'static str> {
     run(&mut hba)
 }
 
+const NO_DISK: &str = "AHCI controller has no SATA disk on any port";
+
+/// A controller with nothing on it is no fault: many machines have one.
+fn rest() -> ! {
+    zelqa_rt::say("ahci: no disk\n");
+    let gate = zelqa_rt::gate_create();
+    loop {
+        let mut message = [0u8; 16];
+        let _ = zelqa_rt::recv(gate, &mut message);
+    }
+}
+
 fn report_bad(why: &str) -> ! {
     let mut buf = [0u8; 160];
     let prefix = b"ahci-bad: ";
@@ -400,6 +412,9 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         let mut info = zelqa_rt::DevInfo::default();
         let rc = zelqa_rt::dev_list(index, &mut info);
         if rc == zelqa_rt::ERR_NOT_FOUND {
+            if last == NO_DISK {
+                rest();
+            }
             report_bad(last);
         }
         if rc != 0 {
