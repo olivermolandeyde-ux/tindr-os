@@ -277,7 +277,8 @@ pub fn init(
                     if vd == 0xffff_ffff || vd & 0xffff == 0xffff {
                         continue;
                     }
-                    let header = cfg_read32(cfg + 0x0c).to_le_bytes()[3];
+                    // The header type is the third byte: the fourth is the self test.
+                    let header = cfg_read32(cfg + 0x0c).to_le_bytes()[2];
                     if func == 0 {
                         multifunction = header & 0x80 != 0;
                     }
@@ -322,6 +323,18 @@ pub fn init(
     // has, also what no driver is for. Bus, device and function; ids; class.
     for four in st.devs[..st.count].chunks(4) {
         crate::kprintln!("pci: {}", Named(four));
+    }
+    // Where the functions of the first bus were put, for the same photograph.
+    for d in st.devs[..st.count].iter().filter(|d| d.bus == 0) {
+        if let Some(bar) = d.bars.iter().find(|b| b.size != 0 && !b.io) {
+            crate::kprintln!(
+                "pci: 00:{:02x}.{} at {:#x} size {:#x}",
+                d.dev,
+                d.func,
+                bar.base,
+                bar.size
+            );
+        }
     }
     st.count
 }
@@ -492,6 +505,7 @@ pub fn open(task: u32, index: usize, vendor: u16, device: u16) -> Result<u32, u6
     }
     if serial {
         wake(cfg);
+        give_address(index);
         let cmd = cfg_read32(cfg + 0x04) & 0xffff;
         cfg_write32(cfg + 0x04, (cmd | (1 << 1) | (1 << 10)) & !(1 << 2));
         return Ok(index as u32);
@@ -505,6 +519,56 @@ pub fn open(task: u32, index: usize, vendor: u16, device: u16) -> Result<u32, u6
     let cmd = cfg_read32(cfg + 0x04) & 0xffff;
     cfg_write32(cfg + 0x04, (cmd & !(1 << 10)) | (1 << 1) | (1 << 2));
     Ok(index as u32)
+}
+
+/// The ranges above 4 GiB that functions and the windows of bridges already answer in.
+fn used(devs: &[Dev]) -> impl Iterator<Item = (u64, u64)> + '_ {
+    let bars = devs
+        .iter()
+        .flat_map(|d| d.bars.iter())
+        .filter(|b| b.size != 0 && !b.io)
+        .map(|b| (b.base, b.base.saturating_add(b.size)));
+    let windows = devs.iter().filter(|d| d.cfg != 0).filter_map(|d| {
+        // A bridge (header type 1) with a 64-bit prefetchable window.
+        if (cfg_read32(d.cfg + 0x0c).to_le_bytes()[2] & 0x7f) != 1 {
+            return None;
+        }
+        let window = cfg_read32(d.cfg + 0x24);
+        if window & 0xf != 1 {
+            return None;
+        }
+        let start = u64::from(cfg_read32(d.cfg + 0x28)) << 32 | u64::from(window & 0xfff0) << 16;
+        let last =
+            u64::from(cfg_read32(d.cfg + 0x2c)) << 32 | u64::from(window & 0xfff0_0000) | 0xf_ffff;
+        (last >= start).then(|| (start, last.saturating_add(1)))
+    });
+    bars.chain(windows)
+}
+
+/// Gives the first memory BAR of an I2C controller a place when the firmware gave it
+/// none: at address 0 it would be ordinary memory that its driver read and wrote.
+fn give_address(index: usize) {
+    let mut st = DEV.lock();
+    let Some(d) = st.devs.get(index) else {
+        return;
+    };
+    let (cfg, bar) = (d.cfg, d.bars[0]);
+    if cfg == 0 || bar.size == 0 || bar.io || bar.base != 0 {
+        return;
+    }
+    // Only a 64-bit BAR can be put above 4 GiB.
+    let low = cfg_read32(cfg + 0x10);
+    if low & 0x7 != 0x4 {
+        return;
+    }
+    let Some(at) = zelqa_pci::place(used(&st.devs[..st.count]), bar.size) else {
+        crate::kprintln!("pci: no place for a BAR without an address");
+        return;
+    };
+    cfg_write32(cfg + 0x10, at as u32 | low);
+    cfg_write32(cfg + 0x14, (at >> 32) as u32);
+    st.devs[index].bars[0].base = at;
+    crate::kprintln!("pci: put the BAR without an address at {at:#x}");
 }
 
 /// Puts a PCI function into its working power state, D0, if it can be anywhere else
@@ -634,7 +698,8 @@ pub fn map_bar(task: u32, space: usize, index: usize, bar: usize) -> Result<u64,
         return Err(ERR_DENIED);
     }
     let b = d.bars[bar];
-    if b.size == 0 {
+    // No device is at address 0: that is memory.
+    if b.size == 0 || (b.base == 0 && !b.io) {
         return Err(ERR_FAULT);
     }
     if b.io {

@@ -486,9 +486,38 @@ pub fn ecam_address(
     Ok(addr)
 }
 
+/// Where a memory BAR of `size` bytes that the firmware left without an address may be
+/// put: above the highest range `used` above 4 GiB, both ends given as start and first
+/// byte after. `None` when nothing is up there to go by.
+pub fn place(used: impl Iterator<Item = (u64, u64)>, size: u64) -> Option<u64> {
+    let top = used
+        .filter(|&(start, end)| start >= 1 << 32 && end > start)
+        .map(|(_, end)| end)
+        .max()?;
+    let align = size.max(2 << 20).checked_next_power_of_two()?;
+    top.checked_next_multiple_of(align)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bar_without_an_address_goes_above_what_is_used() {
+        let used = [
+            (0xc000_0000, 0xd000_0000),
+            (0x40_1000_0000, 0x40_1001_0000),
+            (0x40_0000_0000, 0x40_0200_0000),
+        ];
+        let at = place(used.into_iter(), 0x1000).unwrap();
+        assert_eq!(at, 0x40_1020_0000);
+        assert!(used.iter().all(|u| at >= u.1 || at + 0x1000 <= u.0));
+        // Nothing above 4 GiB: there is nothing to go by.
+        assert_eq!(
+            place([(0xc000_0000, 0xd000_0000)].into_iter(), 0x1000),
+            None
+        );
+    }
 
     #[test]
     fn mcfg_parses_and_addresses_devices() {

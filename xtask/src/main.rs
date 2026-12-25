@@ -2783,6 +2783,18 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
             );
         }
     }
+    // Functions above 0 of a device are found: this machine has some at 00:1f.
+    if t.name == "hp-pc-boot"
+        && outcome.passed
+        && !outcome.log.iter().any(|l| l.contains("00:1f.2 "))
+    {
+        outcome.passed = false;
+        outcome.summary = format!(
+            "FAIL [{}, {}]: PCI functions above 0 were not listed",
+            a.name(),
+            launch.accel.name()
+        );
+    }
     // The guest only says it painted; the captured pixels are the proof.
     if t.name == "display"
         && outcome.passed
