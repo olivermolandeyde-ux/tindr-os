@@ -5511,8 +5511,8 @@ fn sys_dev_list(world: &mut World, index: u64, ptr: u64, cap: u64) -> u64 {
 static RADIO: [core::sync::atomic::AtomicU32; 3] =
     [const { core::sync::atomic::AtomicU32::new(0) }; 3];
 
-/// `SYS_RADIO`: with no handle, part `a1` of what is known. With the handle of an open
-/// Intel device, the driver's word: state `a1` and the two numbers in `a2`.
+/// `SYS_RADIO`: with no handle, part `a1` of what is known. With the handle of the open
+/// card (8086:7740), the driver's word: state `a1` and the two numbers in `a2`.
 fn sys_radio(world: &mut World, task: u32, handle: u64, a1: u64, a2: u64) -> u64 {
     use core::sync::atomic::Ordering::SeqCst;
     if handle == 0 {
@@ -5529,6 +5529,11 @@ fn sys_radio(world: &mut World, task: u32, handle: u64, a1: u64, a2: u64) -> u64
     };
     if object.kind != ObjectKind::Device {
         return ERR_BAD_HANDLE;
+    }
+    // Only the card's own driver has a word on it, and only a state there is.
+    if !devices::is(object.id as usize, 0x8086, 0x7740) || !(1..=5).contains(&a1) {
+        note_denied(world);
+        return ERR_DENIED;
     }
     for (part, value) in RADIO.iter().zip([a1, a2 & 0xffff_ffff, a2 >> 32]) {
         part.store(value as u32, SeqCst);

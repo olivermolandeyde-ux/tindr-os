@@ -8,21 +8,31 @@
 const VENDOR: u16 = 0x8086;
 const DEVICE: u16 = 0x7740;
 
-struct Mapped(u64);
+struct Mapped {
+    base: u64,
+    /// Rung by the alarm that ends a wait.
+    gate: u64,
+}
 
 impl zelqa_wifi::Card for Mapped {
     fn read(&mut self, at: u32) -> u32 {
         // SAFETY: the offsets used are aligned registers inside the mapped BAR 0.
-        unsafe { core::ptr::read_volatile((self.0 + u64::from(at)) as *const u32) }
+        unsafe { core::ptr::read_volatile((self.base + u64::from(at)) as *const u32) }
     }
     fn write(&mut self, at: u32, value: u32) {
         // SAFETY: as for `read`.
-        unsafe { core::ptr::write_volatile((self.0 + u64::from(at)) as *mut u32, value) }
+        unsafe { core::ptr::write_volatile((self.base + u64::from(at)) as *mut u32, value) }
     }
     fn now_us(&mut self) -> u64 {
         zelqa_rt::uptime_ns() / 1000
     }
     fn wait_us(&mut self, us: u64) {
+        // The long waits are slept, so that the machine starts meanwhile.
+        if us >= 1_000 && zelqa_rt::alarm(self.gate, us * 1_000) == 0 {
+            let mut message = [0u8; 16];
+            let _ = zelqa_rt::recv(self.gate, &mut message);
+            return;
+        }
         let until = self.now_us() + us;
         while self.now_us() < until {
             zelqa_rt::yield_now();
@@ -67,9 +77,11 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         let base = zelqa_rt::dev_mmio(handle, 0);
         if base >= u64::MAX - 64 {
             zelqa_rt::say("iwlwifi: the card could not be mapped\n");
+            let _ = zelqa_rt::radio_tell(handle, 5, 0, 0);
             done();
         }
-        let got = zelqa_wifi::probe(&mut Mapped(base));
+        let gate = zelqa_rt::gate_create();
+        let got = zelqa_wifi::probe(&mut Mapped { base, gate });
         let _ = zelqa_rt::radio_tell(handle, got.state as u32, got.hw_rev, got.rf_id);
         let mut line = *b"iwlwifi: state 0 rev 00000000 radio 00000000\n";
         line[15] = b'0' + got.state as u8;

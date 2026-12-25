@@ -41,7 +41,7 @@ use zelqa_sched::{
     EVENT_EXIT, EVENT_KILL, KILL_PAGE_FAULT, KILL_UNDEFINED, TaskEvent, TASK_EVENT_BYTES,
 };
 
-const MAX_SERVICES: usize = 16;
+const MAX_SERVICES: usize = 32;
 
 struct Service {
     name: String,

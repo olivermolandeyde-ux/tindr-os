@@ -68,7 +68,8 @@ fn kortet(steg: Int) -> String {
     if steg == 1 { return "Kortet er funnet og vekket (Intel 8086:7740)." }
     if steg == 2 { return "Kortet er funnet, men blir ikke gitt fra seg." }
     if steg == 3 { return "Kortet er funnet, men våkner ikke." }
-    return "Kortet er funnet, men svarer ikke."
+    if steg == 4 { return "Kortet er funnet, men svarer ikke." }
+    return "Kortet er funnet, men driveren når ikke registrene."
 }
 
 /// A page for something ZELQA has no support for yet says so, and offers nothing.

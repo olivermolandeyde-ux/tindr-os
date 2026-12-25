@@ -438,6 +438,14 @@ pub fn describe(index: usize, out: &mut [u8; DEV_RECORD_BYTES]) -> bool {
     true
 }
 
+/// Whether open device `index` is PCI function `vendor:device`.
+pub fn is(index: usize, vendor: u16, device: u16) -> bool {
+    let st = DEV.lock();
+    st.devs
+        .get(index)
+        .is_some_and(|d| d.live && d.vendor == vendor && d.device == device)
+}
+
 /// Opens device `index` for `task` if the vendor/device ids match and nobody
 /// else owns it. Enables memory decode and bus mastering.
 pub fn open(task: u32, index: usize, vendor: u16, device: u16) -> Result<u32, u64> {
@@ -456,6 +464,8 @@ pub fn open(task: u32, index: usize, vendor: u16, device: u16) -> Result<u32, u6
     // "Serial bus controller, other": the I2C controllers of PCs. They have no business
     // in memory, and firmware may have left them asleep.
     let serial = (d.class, d.subclass) == (0x0c, 0x80);
+    // Intel's Wi-Fi may also have been left asleep, and then reads as all ones.
+    let asleep = (d.vendor, d.device) == (0x8086, 0x7740);
     drop(st);
     if cfg == 0 {
         return Ok(index as u32);
@@ -465,6 +475,9 @@ pub fn open(task: u32, index: usize, vendor: u16, device: u16) -> Result<u32, u6
         let cmd = cfg_read32(cfg + 0x04) & 0xffff;
         cfg_write32(cfg + 0x04, (cmd | (1 << 1) | (1 << 10)) & !(1 << 2));
         return Ok(index as u32);
+    }
+    if asleep {
+        wake(cfg);
     }
     // Enable memory space and bus mastering so the driver can map BARs and do DMA.
     // Enable memory decode and bus mastering, and clear the legacy

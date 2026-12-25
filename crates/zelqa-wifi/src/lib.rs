@@ -112,12 +112,19 @@ pub fn probe(card: &mut impl Card) -> Report {
     if !hand_over(card) {
         return report(State::NotGiven, 0);
     }
+    // All ones has every bit set, also those waited for: that is no answer.
+    if card.read(HW_IF_CONFIG) == u32::MAX {
+        return report(State::Silent, 0);
+    }
     set(card, MBOX_SET, OS_ALIVE);
     set(card, GP_CNTRL, MAC_ACCESS_REQ | MAC_INIT);
     if !came(card, GP_CNTRL, MAC_STATUS, 25_000) {
         return report(State::Asleep, 0);
     }
     let rf_id = card.read(HW_RF_ID);
+    if rf_id == u32::MAX {
+        return report(State::Silent, 0);
+    }
     report(State::Awake, rf_id)
 }
 
@@ -132,6 +139,8 @@ mod tests {
         rev: u32,
         refusals: u32,
         wakes: bool,
+        /// Everything but the revision reads as all ones.
+        ones_from_now: bool,
         now: u64,
     }
 
@@ -143,6 +152,7 @@ mod tests {
                 rev: 0x0046_0440,
                 refusals,
                 wakes,
+                ones_from_now: false,
                 now: 0,
             }
         }
@@ -151,9 +161,10 @@ mod tests {
     impl Card for Fake {
         fn read(&mut self, at: u32) -> u32 {
             match at {
+                HW_REV => self.rev,
+                _ if self.ones_from_now => u32::MAX,
                 HW_IF_CONFIG => self.config,
                 GP_CNTRL => self.control,
-                HW_REV => self.rev,
                 // The radio can only be read from an awake card.
                 HW_RF_ID if self.control & MAC_STATUS != 0 => 0x0011_2200,
                 _ => 0,
@@ -208,6 +219,9 @@ mod tests {
         assert_eq!(probe(&mut held).state, State::NotGiven);
         assert!(held.now < 3_000_000, "{}", held.now);
         assert_eq!(probe(&mut Fake::new(0, false)).state, State::Asleep);
+        let mut fallen = Fake::new(0, true);
+        fallen.ones_from_now = true;
+        assert_eq!(probe(&mut fallen).state, State::Silent);
         let mut gone = Fake::new(0, true);
         gone.rev = u32::MAX;
         assert_eq!(probe(&mut gone).state, State::Silent);

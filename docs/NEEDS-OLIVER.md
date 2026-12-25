@@ -177,3 +177,9 @@ og skal noteres, ikke skjules.
   i `docs/journal.md`, eller si ifra til meg, så oppdaterer jeg det.
 - [ ] Ikke slå på Secure Boot for testen, og ikke skriv til andre disker enn
   den valgte minnepinnen.
+
+## Wi-Fi trinn 1 på HP-en
+
+1. Skriv det nyeste bildet (`zelqa-hp-wifi…`) til pinnen og start HP-en fra den.
+2. Åpne **Innstillinger → Wi-Fi**.
+3. Ta bilde av hele skjermen og send det. Også hvis det bare står «Ikke støttet ennå».
