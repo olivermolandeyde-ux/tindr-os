@@ -201,6 +201,16 @@ fn ready(listed: Listed, held: &mut Option<((u8, u8), u64)>, diag: bool) -> Opti
         Ok(controller) => controller,
         Err(fault) => {
             say(format_args!("the controller does not start: {fault:x?}"));
+            if diag {
+                let mut regs = Mmio(base);
+                say(format_args!(
+                    "registers: clock {:#x} reset {:#x} status {:#x} type {:#x}",
+                    regs.read(0x200),
+                    regs.read(0x204),
+                    regs.read(0x70),
+                    regs.read(0xfc),
+                ));
+            }
             return None;
         }
     };

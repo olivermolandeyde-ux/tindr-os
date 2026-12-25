@@ -99,7 +99,13 @@ impl<R: Regs> Controller<R> {
             .filter(|t| t.0 != 0 && t.1 != 0 && t.0 != u32::MAX);
         regs.write(LPSS_RESETS, 0);
         regs.write(LPSS_RESETS, 3);
-        let kind = regs.read(TYPE);
+        // Out of reset is not at once ready: it is given a moment to say what it is.
+        let start = regs.now_ns();
+        let mut kind = regs.read(TYPE);
+        while kind != DESIGNWARE && regs.now_ns().saturating_sub(start) < SWITCH_NS {
+            regs.pause();
+            kind = regs.read(TYPE);
+        }
         if kind != DESIGNWARE {
             return Err(Fault::Unknown(kind));
         }

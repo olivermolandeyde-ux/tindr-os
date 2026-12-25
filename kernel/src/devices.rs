@@ -314,22 +314,31 @@ pub fn init(
                         note: [0; 3],
                     };
                     st.count = at + 1;
-                    // The network cards are named, so that a photograph of the screen
-                    // says which a machine has, also one no driver is for.
-                    if class >> 24 == 0x02 {
-                        let d = &st.devs[at];
-                        crate::kprintln!(
-                            "pci: network card {:04x}:{:04x} kind {:02x}",
-                            d.vendor,
-                            d.device,
-                            d.subclass
-                        );
-                    }
                 }
             }
         }
     }
+    // Every function is named, so that a photograph of the screen says what a machine
+    // has, also what no driver is for. Bus, device and function; ids; class.
+    for four in st.devs[..st.count].chunks(4) {
+        crate::kprintln!("pci: {}", Named(four));
+    }
     st.count
+}
+
+struct Named<'a>(&'a [Dev]);
+
+impl core::fmt::Display for Named<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for d in self.0 {
+            write!(
+                f,
+                "{:02x}:{:02x}.{} {:04x}:{:04x} {:02x}{:02x}  ",
+                d.bus, d.dev, d.func, d.vendor, d.device, d.class, d.subclass
+            )?;
+        }
+        Ok(())
+    }
 }
 
 /// The ids the keyboard controller of a PC is listed by. It is not a PCI function (it has
@@ -514,7 +523,19 @@ fn wake(cfg: u64) {
         let header = cfg_read32(cfg + at);
         if header & 0xff == 0x01 {
             let state = cfg_read32(cfg + at + 4);
+            crate::kprintln!(
+                "pci: waking {:04x}:{:04x} from D{}, bar0 {:#x}",
+                cfg_read32(cfg) & 0xffff,
+                cfg_read32(cfg) >> 16,
+                state & 3,
+                cfg_read32(cfg + 0x10)
+            );
             if state & 3 != 0 {
+                // A function may forget where it was put on the way up.
+                let mut bars = [0u32; 6];
+                for (i, bar) in bars.iter_mut().enumerate() {
+                    *bar = cfg_read32(cfg + 0x10 + 4 * i as u64);
+                }
                 // The status bit (15) clears when a one is written to it.
                 cfg_write32(cfg + at + 4, state & !(3 | 1 << 15));
                 // The time the specification gives a function to wake is 10 ms.
@@ -522,6 +543,9 @@ fn wake(cfg: u64) {
                 let start = crate::time::now();
                 while crate::time::now().saturating_sub(start) < 10_000_000 {
                     core::hint::spin_loop();
+                }
+                for (i, bar) in bars.iter().enumerate() {
+                    cfg_write32(cfg + 0x10 + 4 * i as u64, *bar);
                 }
             }
             return;
