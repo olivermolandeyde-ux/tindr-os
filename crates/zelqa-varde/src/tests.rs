@@ -5131,6 +5131,73 @@ fn a_large_text_file_and_an_address_inside_an_address_are_no_trouble() {
     assert!(!page_text(&b).contains("lengre enn"), "nothing was cut");
 }
 
+/// The words of the page as they stand, with no space but what is drawn.
+fn drawn_text(b: &Bench) -> String {
+    let i = b.first(Kind::Web);
+    let width = crate::paint::page_width(b.app.layout.rects[i], 1);
+    let laid = b.nodes()[i].page.as_ref().expect("a page").laid(width);
+    let words = laid.paints.iter().filter_map(|p| match p {
+        Paint::Text { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    words.collect()
+}
+
+#[test]
+fn spaces_between_links_and_words_of_different_kinds_stay() {
+    let b = shown("<p><a href=/a>lenke 0</a> <a href=/b>lenke 1</a>\n<b>Ett</b> <i>to</i></p>");
+    assert_eq!(drawn_text(&b), "lenke 0 lenke 1 Ett to");
+}
+
+#[test]
+fn the_sign_in_the_field_is_only_for_the_page_it_is_about() {
+    let mut b = shown("<p>x</p>");
+    let hint = |b: &Bench| b.nodes()[b.first(Kind::Field)].hint.clone();
+    assert!(hint(&b).starts_with("lås:"));
+    visit(&mut b, "http://fjell.no/finnes-ikke");
+    assert!(!hint(&b).starts_with("lås:"), "{}", hint(&b));
+}
+
+#[test]
+fn writing_on_the_start_page_goes_to_the_search_field_and_the_keys_of_a_browser_work() {
+    let mut b = nett();
+    b.write("fjell.no");
+    b.key(Key::Enter);
+    settle(&mut b);
+    let asked = |b: &Bench| b.machine.0.borrow().fetches.last().cloned();
+    assert_eq!(asked(&b).as_deref(), Some("https://fjell.no"));
+    visit(&mut b, FORSIDE);
+    visit(&mut b, "http://fjell.no/kart/topp.html?lag=1");
+    let alt = Mods {
+        alt: true,
+        ..Mods::default()
+    };
+    b.app.input(Input::Key(Key::Left, alt));
+    settle(&mut b);
+    assert_eq!(b.field_text(), FORSIDE);
+    let before = b.machine.0.borrow().fetches.len();
+    b.ctrl('r');
+    settle(&mut b);
+    assert_eq!(b.machine.0.borrow().fetches.len(), before + 1);
+    b.ctrl('l');
+    b.write("fjell.no/ny");
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(asked(&b).as_deref(), Some("https://fjell.no/ny"));
+}
+
+#[test]
+fn a_shortcut_can_be_taken_away_without_going_there() {
+    let mut b = nett();
+    press(&mut b, "Rediger snarveier");
+    press(&mut b, "side:×VG");
+    assert!(!remembered(&b, "merker").contains("vg.no"));
+    assert!(remembered(&b, "merker").contains("nrk.no"));
+    assert!(b.machine.0.borrow().fetches.is_empty());
+    press(&mut b, "Ferdig");
+    b.find(Kind::Button, "side:NRK");
+}
+
 #[test]
 fn the_shipped_browser_is_built_from_its_source() {
     let source = include_bytes!("../../../apps/nett/nett.varde");

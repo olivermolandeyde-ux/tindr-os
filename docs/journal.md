@@ -2661,3 +2661,12 @@ Oliver: ordentlig logo uten bakgrunn, søkemotoren heter Surfy. Startsiden har p
 ikonet (uten flisa bak, i tekstfargen) og navnet Surfy; treffene kommer fra DuckDuckGo, og det
 står på siden. Oliver har en server i Azure og vil ha en egen søkemotor der: ikke fjern,
 omstart eller endre noe annet på den. Venter på type og størrelse.
+
+## 2026-12-25 – Nettleser vurdert: design 3, funksjon 3, kode 3 (ikke godkjent)
+
+Rettet: mellomrom mellom lenker og ord med ulik stil forsvant; stjerna var halv; hengelåsen
+kunne stå ved en annen adresse enn siden den gjaldt; skriving på startsiden går til
+søkefeltet; Ctrl+L, Ctrl+R og Alt+venstre/høyre; mørkt rullefelt på hvite sider; snarveier
+kan fjernes uten å besøke dem; lange navn kortes; snarveiene brytes og midtstilles; lang
+adresse ender i prikker; feil vises med varselmerke. Ikke gjort: rullestilling ved
+«Tilbake». Ny karakter gjenstår.

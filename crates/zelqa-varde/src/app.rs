@@ -535,7 +535,7 @@ impl App {
         let (w, h, k) = self.size;
         if self.whole > 0 {
             let gone = self.scrolled.iter().find(|s| s.0 == 0).map_or(0, |s| s.1);
-            scene.bar(c, Rect::new(0, 0, w, h), self.whole, gone);
+            scene.bar(c, Rect::new(0, 0, w, h), self.whole, gone, p.text);
         }
         if let Some(why) = &self.stopped {
             self.draw_stopped(c, p, why, k);
@@ -1075,6 +1075,20 @@ impl App {
             self.key_in_picker(id, on, key);
             return;
         }
+        if self.browser_key(key, mods) {
+            return;
+        }
+        // Writing with nothing chosen goes to the search field, where there is one.
+        if self.focus.is_none()
+            && matches!(key, Key::Char(_))
+            && !mods.ctrl
+            && !mods.alt
+            && let Some(i) = self.signed_field()
+            && self.host.tree.nodes[i].hint.starts_with("søk:")
+        {
+            self.focus = Some(self.id(i));
+            self.stale = true;
+        }
         let focused = self.focused();
         let kind = focused.map(|i| self.host.tree.nodes[i].kind);
         if let Some(i) = focused.filter(|_| kind == Some(Kind::Web))
@@ -1164,6 +1178,49 @@ impl App {
     /// The field of many lines a key of writing is meant for when none has been chosen: the only
     /// one there is, in an app that has no keys of its own. So a user can write as soon
     /// as the window is there, and after a button has been clicked.
+    /// The keys a browser has: Ctrl+L to the address, Ctrl+R to load again, Alt and an
+    /// arrow back and forth. An app has them when it has what they press.
+    fn browser_key(&mut self, key: Key, mods: Mods) -> bool {
+        let label = match key {
+            Key::Left if mods.alt => "tegn:tilbake",
+            Key::Right if mods.alt => "tegn:frem",
+            Key::Char('r') if mods.ctrl => "tegn:oppdater",
+            Key::Char('l') if mods.ctrl => {
+                let Some(i) = self.signed_field() else {
+                    return false;
+                };
+                let (id, end) = (self.id(i), self.host.tree.nodes[i].text.len());
+                self.focus = Some(id);
+                self.by_keys = false;
+                self.stale = true;
+                let edit = self.edit(id);
+                edit.put(0, false);
+                edit.put(end, true);
+                return true;
+            }
+            _ => return false,
+        };
+        let button = self
+            .host
+            .tree
+            .nodes
+            .iter()
+            .find(|n| n.kind == Kind::Button && n.text == label && !n.is_off());
+        let Some(id) = button.map(|n| n.id) else {
+            return false;
+        };
+        self.press(id);
+        true
+    }
+
+    /// The field that has a sign in it: an address or a search.
+    fn signed_field(&self) -> Option<usize> {
+        let nodes = &self.host.tree.nodes;
+        let signed =
+            |i: &usize| nodes[*i].kind == Kind::Field && paint::field_lead(&nodes[*i].hint).0 > 0;
+        self.order.iter().copied().find(signed)
+    }
+
     fn page_for(&self, key: Key, mods: Mods) -> Option<usize> {
         let for_text = match key {
             // Select all and paste are about the text; other Ctrl keys are not.

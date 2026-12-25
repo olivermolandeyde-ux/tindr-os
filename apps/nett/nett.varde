@@ -56,10 +56,27 @@ fn somSide(tekst: String) -> String {
     return "<plaintext>\(tekst)"
 }
 
-/// The address field's placeholder, with the sign of how the page came.
-fn felthint(adresse: String) -> String {
-    if adresse.starterMed("https://") { return "lås:Søk eller skriv en adresse" }
+/// The address field's placeholder, with the sign of how the page shown came. The sign
+/// is only for that page's own address: not for what has been written over it.
+fn felthint(her: String, skrevet: String) -> String {
+    if skrevet != her { return "søk:Søk eller skriv en adresse" }
+    if her.starterMed("https://") { return "lås:Søk eller skriv en adresse" }
     return "usikker:Søk eller skriv en adresse"
+}
+
+/// The first part of a page's title, which is most often the page's own name.
+fn kortnavn(tittel: String) -> String {
+    var navn = tittel.splitt("\t").sammen(" ")
+    for skille in [" – ", " | ", " - ", " — "] {
+        let deler = navn.splitt(skille)
+        if deler.antall > 1 && !deler[0].erTom { navn = deler[0] }
+    }
+    return navn
+}
+
+fn ryddeknapp(rydder: Bool) -> String {
+    if rydder { return "Ferdig" }
+    return "Rediger snarveier"
 }
 
 /// The site an address is at: what stands between the scheme and the path.
@@ -91,6 +108,8 @@ app Nettleser {
     @tilstand var innhold = ""
     @tilstand var melding = ""
     @tilstand var henter = false
+    /// Shortcuts are being taken away: pressing one removes it.
+    @tilstand var rydder = false
     @tilstand var merker: [Merke] = []
     @tilstand var sist: [Merke] = []
 
@@ -149,9 +168,19 @@ app Nettleser {
         if ny.antall == merker.antall {
             var navn = tittel
             if navn.erTom { navn = her }
-            ny.leggTil(Merke(adresse: her, navn: navn.splitt("\t").sammen(" ")))
+            ny.leggTil(Merke(adresse: her, navn: kortnavn(navn)))
         }
         merker = ny
+        await lagre("merker", skrevet(merker))
+    }
+
+    async fn fjern(hvor: String) {
+        var ny: [Merke] = []
+        for m in merker {
+            if m.adresse != hvor { ny.leggTil(m) }
+        }
+        merker = ny
+        if merker.erTom { rydder = false }
         await lagre("merker", skrevet(merker))
     }
 
@@ -161,6 +190,7 @@ app Nettleser {
     }
 
     async fn start() {
+        rydder = false
         her = ""
         adresse = ""
         tittel = ""
@@ -272,7 +302,7 @@ app Nettleser {
                 if !her.erTom {
                     Knapp("tegn:oppdater") { let _ = await hent(her) }.etikett("Oppdater")
                     Knapp("tegn:hjem") { await hjem() }.etikett("Startsiden")
-                    Tekstfelt(adresse, hint: felthint(her)) { ny in adresse = ny }.maksBredde(2000)
+                    Tekstfelt(adresse, hint: felthint(her: her, skrevet: adresse)) { ny in adresse = ny }.maksBredde(2000)
                     Knapp("") { await gåTil(tolket(adresse)) }.snarvei("\n")
                     if erLagret() {
                         Knapp("tegn:stjerne-full") { await merk() }.etikett("Fjern snarveien")
@@ -282,7 +312,13 @@ app Nettleser {
                 }
             }
             .utfylling(.s)
-            if !melding.erTom { Rekke { Tekst(melding).stil(.dempet) }.utfylling(.s) }
+            if !melding.erTom {
+                Rekke(avstand: .s) {
+                    Ikon("varsel")
+                    Tekst(melding)
+                }
+                .utfylling(.s)
+            }
             if !her.erTom {
                 Nettside(innhold: innhold, adresse: her)
                     .vedLenke { til in await gåTil(til) }
@@ -300,13 +336,18 @@ app Nettleser {
                             .maksBredde(520)
                             .minHøyde(48)
                         Knapp("") { await gåTil(tolket(adresse)) }.snarvei("\n")
-                        Tekst("Søketreffene kommer fra DuckDuckGo").stil(.dempet)
                         if !merker.erTom {
-                            Rekke(avstand: .s) {
+                            Rekke(avstand: .s, fordeling: .midt) {
                                 for m in merker {
-                                    Knapp("side:\(m.navn)") { await gåTil(m.adresse) }.etikett(m.navn)
+                                    if rydder {
+                                        Knapp("side:×\(m.navn)") { await fjern(m.adresse) }
+                                            .etikett("Fjern \(m.navn)")
+                                    } else {
+                                        Knapp("side:\(m.navn)") { await gåTil(m.adresse) }.etikett(m.navn)
+                                    }
                                 }
                             }
+                            .maksBredde(520)
                         }
                         if !sist.erTom {
                             Kolonne(avstand: .xs, justering: .strekk) {
@@ -322,6 +363,12 @@ app Nettleser {
                             .stil(.dempet)
                             .utfylling(.m)
                             .maksBredde(560)
+                        }
+                        Rekke(avstand: .m, fordeling: .midt) {
+                            if !merker.erTom {
+                                Knapp(ryddeknapp(rydder)) { rydder = !rydder }.stil(.dempet)
+                            }
+                            Tekst("Søketreffene kommer fra DuckDuckGo").stil(.dempet)
                         }
                     }
                     .utfylling(.m)

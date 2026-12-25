@@ -994,6 +994,22 @@ impl Ctx<'_> {
         if !cur.is_empty() {
             tokens.push((cur, pending_space));
         }
+        // Nothing but space, as between two links: it parts them. It is of neither.
+        if tokens.is_empty() && leading && line.last().is_some_and(|f| !f.text.ends_with(' ')) {
+            let w = text_width(" ", px, bold, face);
+            line.push(Frag {
+                text: String::from(" "),
+                px,
+                bold,
+                face,
+                color,
+                underline: false,
+                href: None,
+                width: w,
+                checkbox: None,
+            });
+            *line_used += w;
+        }
         let mut first = true;
         for (token, space_after) in tokens {
             let mut word = String::new();

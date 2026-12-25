@@ -117,7 +117,11 @@ impl Scene<'_> {
             if reach > 0 && !self.tree.nodes.is_empty() {
                 let id = self.tree.nodes[i].id;
                 let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
-                self.bar(c, self.layout.rects[i], reach, gone.clamp(0, reach));
+                let ink = match self.tree.nodes[i].kind {
+                    Kind::Web => crate::web::paper().text,
+                    _ => self.p.text,
+                };
+                self.bar(c, self.layout.rects[i], reach, gone.clamp(0, reach), ink);
             }
         }
         if let Some((id, on)) = self.open
@@ -174,9 +178,9 @@ impl Scene<'_> {
         }
     }
 
-    pub fn bar(&self, c: &mut Canvas<'_>, r: Rect, reach: i32, gone: i32) {
+    pub fn bar(&self, c: &mut Canvas<'_>, r: Rect, reach: i32, gone: i32, ink: Color) {
         let bar = bar_of(r, reach, gone, self.k);
-        c.fill_round_rect(bar, bar.w / 2, self.p.text, 90);
+        c.fill_round_rect(bar, bar.w / 2, ink, 90);
     }
 
     fn node(&self, c: &mut Canvas<'_>, i: usize) {
@@ -377,9 +381,22 @@ impl Scene<'_> {
                 let name = n.text.trim_start_matches("side:");
                 c.fill_round_rect(r, 16 * k, p.text, 12);
                 self.light(c, r, 16 * k, hovered, pressed);
+                // One being taken away has a cross on its corner.
+                let (leaving, name) = match name.strip_prefix('×') {
+                    Some(name) => (true, name),
+                    None => (false, name),
+                };
                 let side = 58 * k;
                 let at = Rect::new(r.x + (r.w - side) / 2, r.y + 8 * k, side, side);
                 badge(c, name, at, 18 * k, (ts::TITLE + 10) * k as u32);
+                if leaving {
+                    let dot = 22 * k;
+                    let on = Rect::new(at.x + at.w - dot / 2, at.y - dot / 3, dot, dot);
+                    c.fill_round_rect(on, dot / 2, hex(0x00d6_4545), 255);
+                    let style = label_style(k);
+                    let x = on.x + (on.w - width_of("×", &style)) / 2;
+                    write(c, "×", (x, baseline(on, &style)), &style, hex(0x00ff_ffff));
+                }
                 let style = label_style(k);
                 let text = fit(name, &style, r.w - 8 * k);
                 let x = r.x + (r.w - width_of(&text, &style)) / 2;
@@ -393,7 +410,8 @@ impl Scene<'_> {
                 let at = Rect::new(r.x + 10 * k, r.y + (r.h - side) / 2, side, side);
                 badge(c, title, at, side / 2, ts::BODY * k as u32);
                 let mut style = label_style(k);
-                let quiet = fit(place, &style, r.w / 3);
+                style.weight = ts::WEIGHT_REGULAR;
+                let quiet = fit(place, &style, r.w * 2 / 5);
                 let right = r.x + r.w - 14 * k - width_of(&quiet, &style);
                 write(
                     c,
@@ -402,7 +420,6 @@ impl Scene<'_> {
                     &style,
                     p.text_muted,
                 );
-                style.weight = ts::WEIGHT_REGULAR;
                 let x = at.x + at.w + 12 * k;
                 let text = fit(title, &style, right - x - 16 * k);
                 write(c, &text, (x, baseline(r, &style)), &style, p.text);
@@ -724,6 +741,16 @@ impl Scene<'_> {
         c.within(cross(room, self.layout.clips[self.index(n)]), |c| {
             if n.text.is_empty() {
                 write(c, hint, (room.x, base), &style, p.text_muted);
+            }
+            if edit.is_none() && width_of(&n.text, &style) > room.w {
+                write(
+                    c,
+                    &fit(&n.text, &style, room.w),
+                    (room.x, base),
+                    &style,
+                    p.text,
+                );
+                return;
             }
             let x = room.x - pushed(&n.text, edit, &style, room.w);
             let row = Rect::new(x, r.y + (r.h - line) / 2, room.w, line);
@@ -1237,10 +1264,13 @@ fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
     };
     let wide = side * FP / 11;
     for line in strokes {
-        let mut points = [(0, 0); 8];
+        let mut points = [(0, 0); 16];
         let n = line.len().min(points.len());
         for (to, from) in points.iter_mut().zip(*line) {
             *to = at(from);
+        }
+        if name == "stjerne-full" {
+            c.fill_polygon(&points[..n], ink, 255);
         }
         c.stroke(&points[..n], wide, ink, 230);
     }
