@@ -218,8 +218,3 @@ kortet BE201, hentet uendret fra `linux-firmware` (gitlab.com/kernel-firmware/li
 Lisensen ligger ved siden av (`LICENCE.iwlwifi-firmware`): den kan sendes videre i binær form,
 uendret, med opphavsrettsteksten, og skal ikke analyseres bakover. Den kjører på
 nettkortet, ikke på prosessoren.
-
-`third_party/firmware/iwlwifi/iwlwifi-bz-b0-fm-c0.pnvm` er en tilleggsfil til samme fastvare,
-fra samme kilde og commit, uendret og under samme lisens. SHA-256
-`2da92f02418fbde8d8210eb582d9697faa222f8ee2da229e29b8a108ea5c4c5c`. Den er ikke i bruk i
-bygget ennå.

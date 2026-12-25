@@ -11,6 +11,9 @@ const MAGIC: u32 = 0x0a4c_5749;
 const SECTION: u32 = 19;
 const PAGING: u32 = 32;
 const IMAGE_LOADER: u32 = 52;
+const CALIBRATION: u32 = 22;
+const RADIO: u32 = 23;
+const EXTRA_DATA: u32 = 74;
 /// Section "addresses" that only say where one processor's sections end.
 const PROCESSOR_END: u32 = 0xffff_cccc;
 const PAGING_END: u32 = 0xaaaa_bbbb;
@@ -45,6 +48,12 @@ pub struct Firmware<'a> {
     pub loader: &'a [u8],
     /// Memory the card is to have for itself, in bytes.
     pub paging: u32,
+    /// How the radio is built, and the calibrations it is to run.
+    pub radio: u32,
+    pub calibration: (u32, u32),
+    /// The data the firmware asks for once it runs. Cards of this family take the copy
+    /// inside the firmware file, not the loose `.pnvm` file beside it.
+    pub extra: &'a [u8],
     sections: [Section<'a>; MOST_SECTIONS],
     count: usize,
 }
@@ -71,6 +80,9 @@ pub fn parse(file: &[u8]) -> Result<Firmware<'_>, Error> {
     let mut found = Firmware {
         loader: &[],
         paging: 0,
+        radio: 0,
+        calibration: (0, 0),
+        extra: &[],
         sections: [empty; MOST_SECTIONS],
         count: 0,
     };
@@ -101,6 +113,13 @@ pub fn parse(file: &[u8]) -> Result<Firmware<'_>, Error> {
             }
             PAGING => found.paging = word(data, 0).ok_or(Error::CutOff)?,
             IMAGE_LOADER => found.loader = data,
+            EXTRA_DATA if found.extra.is_empty() => found.extra = data,
+            RADIO => found.radio = word(data, 0).ok_or(Error::CutOff)?,
+            // One for each kind of firmware; the first kind is the one that runs.
+            CALIBRATION if word(data, 0) == Some(0) => {
+                let flow = word(data, 4).ok_or(Error::CutOff)?;
+                found.calibration = (flow, word(data, 8).ok_or(Error::CutOff)?);
+            }
             _ => {}
         }
         // Pieces are padded to a multiple of four.

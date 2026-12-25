@@ -66,3 +66,13 @@ Linux og fant ingen feil. Fastvaren kan overse kommandoer før resten av oppsett
 gjort, så `0` betyr ikke sikkert at ringen er feil; `causes`-tallet på samme linje viser
 om fastvaren meldte en feil. Kommandosiden gjenbrukes: før to kommandoer kan være ute
 samtidig, må hver plass få sin egen buffer.
+
+### Oppsettet etter «i live» (25. desember, kveld, wifi10 – ikke prøvd på HP-en ennå)
+
+Ekkoet er tatt bort: Intels driver sender det ikke. Driveren gjør nå det Intels driver
+gjør: legger inn PNVM-dataene som ligger **inni** `.ucode`-fila (brikker nyere enn AX210
+bruker ikke den løse `.pnvm`-fila), ringer på, venter på kvittering, sender
+`INIT_EXTENDED_CFG` og `PHY_CONFIGURATION` og venter på «ferdig satt opp». Feiltallet
+skrives etter hvert steg, og stopper fastvaren, leses feiltabellene dens. For en PC-
+produsent med eget «SKU» henter Intels driver dataene fra UEFI først; det gjør vi ikke
+ennå.

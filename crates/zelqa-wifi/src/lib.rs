@@ -9,8 +9,13 @@
 
 pub mod boot;
 pub mod fw;
+pub mod init;
+pub mod pnvm;
 pub mod rx;
 pub mod tx;
+
+#[cfg(test)]
+mod init_tests;
 
 #[cfg(test)]
 mod tx_tests;
@@ -76,6 +81,7 @@ const SOFTWARE_RESET: u32 = 1 << 31;
 pub const INT_ALIVE: u32 = 1;
 const INT_SOFTWARE_ERROR: u32 = 1 << 25;
 const INT_HARDWARE_ERROR: u32 = 1 << 29;
+pub const INT_ERRORS: u32 = INT_SOFTWARE_ERROR | INT_HARDWARE_ERROR;
 /// The receive queue's number in [`WRITE_POINTER`].
 const RECEIVE_QUEUE: u32 = 512 << 16;
 
