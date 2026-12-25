@@ -340,7 +340,7 @@ fn the_desktops_sounds_start_and_end_quietly_and_follow_the_volume() {
         for volume in [10, 25, 40, ORDINARY, LOUDEST] {
             let samples = chime.samples(volume);
             // Short enough never to be in the way, and no click at either end.
-            assert!(samples.len() / 2 <= 48_000 / 2, "{}", samples.len() / 2);
+            assert!(samples.len() / 2 <= 48_000 * 2, "{}", samples.len() / 2);
             assert!(samples[..16].iter().all(|s| s.unsigned_abs() < 800));
             assert!(
                 samples[samples.len() - 16..]
@@ -349,10 +349,25 @@ fn the_desktops_sounds_start_and_end_quietly_and_follow_the_volume() {
             );
             let loudest = samples.iter().map(|s| s.unsigned_abs()).max().unwrap();
             assert!(loudest > loudest_before, "{volume}: {loudest}");
-            assert!(loudest <= 11_000);
+            // At most as recorded: a peak of -6 dB.
+            assert!(loudest <= 16_500);
             loudest_before = loudest;
         }
         assert_eq!(chime.samples(200), chime.samples(LOUDEST));
     }
     assert!(Chime::from_number(2).is_none());
+}
+
+#[test]
+fn the_recordings_are_48_khz_16_bit_stereo() {
+    for file in [
+        &include_bytes!("../../../assets/sounds/start.wav")[..],
+        &include_bytes!("../../../assets/sounds/notice.wav")[..],
+    ] {
+        let wav = crate::wav::decode(file).unwrap();
+        assert_eq!(
+            (wav.sample_rate, wav.channels, wav.bits_per_sample),
+            (48_000, 2, 16)
+        );
+    }
 }

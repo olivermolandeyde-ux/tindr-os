@@ -389,6 +389,8 @@ fn main() {
     // one: a change that is not noticed leaves the old program in the image.
     println!("cargo:rerun-if-changed=../userland");
     println!("cargo:rerun-if-changed=../crates");
+    // The sounds are built into the audio service.
+    println!("cargo:rerun-if-changed=../assets/sounds");
     println!("cargo:rerun-if-changed=../assets/apps/permissions.txt");
     // The Varde apps are built into `varde.elf`.
     for app in [

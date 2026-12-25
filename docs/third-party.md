@@ -218,3 +218,10 @@ kortet BE201, hentet uendret fra `linux-firmware` (gitlab.com/kernel-firmware/li
 Lisensen ligger ved siden av (`LICENCE.iwlwifi-firmware`): den kan sendes videre i binær form,
 uendret, med opphavsrettsteksten, og skal ikke analyseres bakover. Den kjører på
 nettkortet, ikke på prosessoren.
+
+## Lydene
+
+`assets/sounds/start.wav` (oppstart) og `assets/sounds/notice.wav` (varsel) er levert av
+Oliver 25. desember 2026 («ZELQA_Startup_01_Horizon» og
+«ZELQA_Notification_02_Double_v2»), for bruk i ZELQA. De er her gjort om fra 24 til 16 bit
+uten annen endring.
