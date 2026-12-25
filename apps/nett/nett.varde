@@ -34,8 +34,21 @@ fn skrevet(merker: [Merke]) -> String {
     return ut
 }
 
+/// Your own search engine: the address of the shortcut called «Surfy», if there is one.
+fn egenSøk(merker: [Merke]) -> String {
+    for m in merker {
+        if m.navn == "Surfy" { return m.adresse.splitt("?")[0].splitt("#")[0] }
+    }
+    return ""
+}
+
+fn søkemerknad(merker: [Merke]) -> String {
+    if egenSøk(merker).erTom { return "Søketreffene kommer fra DuckDuckGo" }
+    return "Søketreffene kommer fra din egen Surfy"
+}
+
 /// What was written in the address field, as an address: a search when it is none.
-fn tolket(tekst: String) -> String {
+fn tolket(tekst: String, søk: String) -> String {
     var ord: [String] = []
     for del in tekst.splitt(" ") {
         if !del.erTom { ord.leggTil(del) }
@@ -48,6 +61,7 @@ fn tolket(tekst: String) -> String {
     }
     var spurt = hel.splitt("%").sammen("%25").splitt("&").sammen("%26").splitt("#").sammen("%23")
     spurt = spurt.splitt("+").sammen("%2B").splitt(" ").sammen("+")
+    if !søk.erTom { return "\(søk)?q=\(spurt)" }
     return "https://html.duckduckgo.com/html/?q=\(spurt)"
 }
 
@@ -304,7 +318,7 @@ app Nettleser {
                     Knapp("tegn:oppdater") { let _ = await hent(her) }.etikett("Oppdater")
                     Knapp("tegn:hjem") { await hjem() }.etikett("Startsiden")
                     Tekstfelt(adresse, hint: felthint(her: her, skrevet: adresse)) { ny in adresse = ny }.maksBredde(2000)
-                    Knapp("") { await gåTil(tolket(adresse)) }.snarvei("\n")
+                    Knapp("") { await gåTil(tolket(tekst: adresse, søk: egenSøk(merker))) }.snarvei("\n")
                     if erLagret() {
                         Knapp("tegn:stjerne-full") { await merk() }.etikett("Fjern snarveien")
                     } else {
@@ -334,7 +348,7 @@ app Nettleser {
                         Tekstfelt(adresse, hint: "søk:Søk med Surfy eller skriv en adresse") { ny in adresse = ny }
                             .maksBredde(520)
                             .minHøyde(48)
-                        Knapp("") { await gåTil(tolket(adresse)) }.snarvei("\n")
+                        Knapp("") { await gåTil(tolket(tekst: adresse, søk: egenSøk(merker))) }.snarvei("\n")
                         if !merker.erTom {
                             Rekke(avstand: .s, fordeling: .midt) {
                                 for m in merker {
@@ -367,7 +381,7 @@ app Nettleser {
                             if !merker.erTom {
                                 Knapp(ryddeknapp(rydder)) { rydder = !rydder }.stil(.dempet)
                             }
-                            Tekst("Søketreffene kommer fra DuckDuckGo").stil(.dempet)
+                            Tekst(søkemerknad(merker)).stil(.dempet)
                         }
                     }
                     .utfylling(.m)

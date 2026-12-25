@@ -13,6 +13,9 @@ GitHub-jobben `surfy` bygger søkemotoren og installerer den. Du gjør dette én
 4. Vil du nå søket utenfra, må port 8088 åpnes i Azure: velg maskinen, **Networking**,
    **Add inbound port rule**, port 8088, TCP.
 
+5. I ZELQA: åpne Nett, skriv `http://SERVERENS-ADRESSE:8088`, og trykk på stjerna. Siden
+   lagres som snarveien «Surfy», og søk går til din egen server i stedet for DuckDuckGo.
+
 Jobben lager bare `/opt/surfy`, `/var/lib/surfy` og tjenesten `surfy`. Den stopper uten å
 endre noe hvis et av navnene eller porten er i bruk. Ingenting annet fjernes, omstartes
 eller endres. Surfy får høyst halve én prosessor og 1 GB minne.

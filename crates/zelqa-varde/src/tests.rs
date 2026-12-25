@@ -5262,6 +5262,23 @@ fn keys_scroll_after_a_button_and_a_very_large_page_is_shown() {
 }
 
 #[test]
+fn a_shortcut_called_surfy_is_where_searches_go() {
+    let mut b = nett();
+    let address = "http://min.server:8088/".to_string();
+    let page = (200, "<title>Surfy</title><h1>Surfy</h1>".to_string());
+    b.machine.0.borrow_mut().pages.insert(address.clone(), page);
+    visit(&mut b, &address);
+    press(&mut b, "tegn:stjerne");
+    press(&mut b, "tegn:hjem");
+    b.shows("Søketreffene kommer fra din egen Surfy");
+    b.write("to ord");
+    b.key(Key::Enter);
+    settle(&mut b);
+    let asked = b.machine.0.borrow().fetches.last().cloned();
+    assert_eq!(asked.as_deref(), Some("http://min.server:8088/?q=to+ord"));
+}
+
+#[test]
 fn the_shipped_browser_is_built_from_its_source() {
     let source = include_bytes!("../../../apps/nett/nett.varde");
     let lock = include_str!("../../../apps/nett/varde.lock");
