@@ -66,7 +66,7 @@ maskinen kan bli varmere og bruke mer strøm enn i Windows.
 
 ## Styreflaten på HP-en (2026-12-24)
 
-Driveren er ny og aldri kjørt mot ekte maskinvare. Bruk den vanlige filen først.
+Virker på HP-en (prøvd av Oliver 25. desember). Stegene under trengs bare om den slutter å virke.
 
 1. Skriv `zelqa-hp-pc-x86_64.img` til pinnen som før, og start HP-en fra den.
 2. Vent til skrivebordet er oppe, og dra fingeren over styreflaten.

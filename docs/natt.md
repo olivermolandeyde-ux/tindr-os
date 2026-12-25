@@ -196,3 +196,7 @@ eller engelsk språk? Jeg og Varde-økta mener det valget er ditt.
 - Styreplaten: kontrolleren starter nå, men platen svarer ikke (`Bus(TimedOut)`). Mer
   logging lagt inn.
 - HP-en har et kablet nettkort (`8086:57a1`). e1000e-driveren tar det nå; ikke prøvd.
+
+- **Styreplaten på HP-en virker** (Olivers video, 25. desember 15:57): pekeren flytter seg,
+  og han åpnet og lukket et program med den. Tre feil lå i veien: kontrolleren hadde ingen
+  adresse, PCI-funksjoner over 0 ble ikke lest, og driveren ga opp for tidlig.
