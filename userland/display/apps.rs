@@ -431,7 +431,9 @@ impl Apps {
                 };
                 let app = client.app;
                 if pending(client.ended) > 0 {
-                    say("display: an app ended\n");
+                    // With what is in use, for the long run that looks for leaks.
+                    let used = usage().map_or(0, |u| u.memory >> 20);
+                    say(&alloc::format!("display: an app ended, {used} MB in use\n"));
                     self.forget(app);
                     desktop.app_ended(app);
                     changed = true;

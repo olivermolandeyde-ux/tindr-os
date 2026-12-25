@@ -4,6 +4,7 @@
 //! Commands: check, build, image, test, run, bench, ci. See `justfile` and docs/toolchain.md.
 
 mod arch;
+mod endurance;
 mod image;
 mod netserver;
 mod png;
@@ -1219,6 +1220,19 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // Every app of the dock opened and ended, round after round: no panic, nothing
+        // that falls, and no growth of the memory in use.
+        name: "endurance",
+        payload: Payload::SystemImage {
+            expect: "xhci: input ready",
+        },
+        base_timeout_secs: 90,
+        screen: false,
+        golden: false,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // The same with no USB controller: the keyboard and mouse built into a PC.
         name: "desktop-ps2",
         payload: Payload::SystemImage {
@@ -1860,6 +1874,13 @@ fn main() -> ExitCode {
             let minutes = args.get(1).and_then(|n| n.parse().ok()).unwrap_or(30);
             fuzz_soak(minutes)
         }
+        Some("endurance") => match args.get(1).and_then(|n| n.parse::<u64>().ok()) {
+            Some(hours) if hours > 0 => {
+                endurance::LIMIT_S.store(hours * 3600, std::sync::atomic::Ordering::Relaxed);
+                arch_arg(&args, 2).and_then(|a| test(&a, Some("endurance")))
+            }
+            _ => Err("usage: cargo xtask endurance <hours> [x86|arm|all]".into()),
+        },
         Some("bench") => {
             let update = match args.get(1).map(String::as_str) {
                 None => Ok(false),
@@ -1926,7 +1947,7 @@ fn bless_refusal(command: &str, value: Option<&std::ffi::OsStr>) -> Result<(), S
 }
 
 fn usage() -> String {
-    "usage: cargo xtask <check | build [arch] | image [arch] | repro [arch] | test [arch] [name] | run <arch> [name] | stress <arch> [name] [runs] | fuzz-soak [minutes] | bench | ci>\n       arch = x86 | arm | all".into()
+    "usage: cargo xtask <check | build [arch] | image [arch] | repro [arch] | test [arch] [name] | run <arch> [name] | stress <arch> [name] [runs] | fuzz-soak [minutes] | bench | endurance <hours> [arch] | ci>\n       arch = x86 | arm | all".into()
 }
 
 fn arch_arg(args: &[String], i: usize) -> Result<Vec<Arch>, String> {
@@ -2365,6 +2386,7 @@ fn launch_for(
         t.name,
         "desktop-input"
             | "desktop-sound"
+            | "endurance"
             | "desktop-tablet"
             | "display-restart"
             | "app-window"

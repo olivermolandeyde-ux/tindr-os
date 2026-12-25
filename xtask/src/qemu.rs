@@ -886,6 +886,9 @@ pub fn run_test(
 ) -> Result<Outcome, String> {
     let tag = format!("{} [{}, {}]", name, launch.arch.name(), launch.accel.name());
     let mut capture = |passed: bool| -> Result<(), String> {
+        if let (true, "endurance", Some(sock)) = (passed, name, &launch.qmp) {
+            return crate::endurance::run(sock, serial_log);
+        }
         // A recording of the sound gets its lengths only when QEMU ends by itself.
         if let (true, "desktop-sound", Some(sock)) = (passed, name, &launch.qmp) {
             // The places are those of the x86 machine's screen.
