@@ -2641,6 +2641,7 @@ fn settings_app() -> Bench {
         ("fart", "1"),
         ("bredde", "1280"),
         ("høyde", "800"),
+        ("kontrast", "0"),
     ] {
         let mut disk = machine.0.borrow_mut();
         disk.settings.push((name.into(), value.into()));
@@ -2681,7 +2682,7 @@ fn the_switches_of_settings_show_and_change_the_real_values() {
     b.click("tema:0");
     settle(&mut b);
     let places = switches(&b);
-    assert_eq!(places.len(), 2);
+    assert_eq!(places.len(), 3);
     for place in places {
         b.click_at(place);
         settle(&mut b);
@@ -2691,6 +2692,7 @@ fn the_switches_of_settings_show_and_change_the_real_values() {
         [
             ("mørk".into(), "0".into()),
             ("fliser".into(), "1".into()),
+            ("kontrast".into(), "1".into()),
             ("animasjoner".into(), "0".into()),
         ]
     );
@@ -5331,4 +5333,110 @@ fn back_and_forward_return_to_the_place_one_had_read_to() {
     b.key(Key::Home);
     follow(&mut b, "/lang");
     assert_eq!(gone(&b), 0);
+}
+
+#[test]
+fn high_contrast_draws_an_edge_around_buttons_and_the_chosen_line() {
+    let mut b = filer();
+    settle(&mut b);
+    b.click("notat.txt");
+    settle(&mut b);
+    for (look, on) in [
+        (Appearance::Dark, Appearance::DarkContrast),
+        (Appearance::Light, Appearance::LightContrast),
+    ] {
+        for name in ["Ny mappe", "Slett"] {
+            let r = b.app.layout.rects[b.find(Kind::Button, name)];
+            // How far the strongest dot along the top edge stands out from the middle
+            // of the space just above it.
+            let mut stands = |p: Appearance| {
+                // Drawn on the window's own colour, as the app's process does it.
+                let p = p.palette();
+                let mut px = vec![0u32; (W * b.h) as usize];
+                let mut c = Canvas::new(&mut px, W as u32, b.h as u32).expect("a canvas");
+                c.fill(p.surface);
+                b.app.draw(&mut c, p);
+                let at = |x: i32, y: i32| luminance(px[(y * W + x) as usize]);
+                let above = at(r.x + r.w / 2, r.y - 2);
+                let ratio = |a: f64| (a.max(above) + 0.05) / (a.min(above) + 0.05);
+                ratio(at(r.x + r.w / 2, r.y))
+            };
+            assert!(stands(on) >= 3.0, "{name} {on:?}: {}", stands(on));
+            assert!(stands(look) < 3.0, "{name} {look:?}: {}", stands(look));
+        }
+        // The chosen line has an edge in the signal colour.
+        let line = b.app.layout.rects[b.find(Kind::Button, "notat.txt")];
+        let p = on.palette();
+        let px = high_picture(&mut b, p);
+        let signal =
+            u32::from(p.signal.r) << 16 | u32::from(p.signal.g) << 8 | u32::from(p.signal.b);
+        let top = |y: i32| px[(y * W + line.x + line.w / 2) as usize] & 0x00ff_ffff;
+        assert!((line.y..line.y + 3).any(|y| top(y) == signal), "{on:?}");
+    }
+}
+
+/// WCAG relative luminance of a pixel.
+fn luminance(pixel: u32) -> f64 {
+    let part = |shift: u32| {
+        let s = f64::from((pixel >> shift) & 0xff) / 255.0;
+        if s <= 0.040_45 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+}
+
+/// The window's picture in the colours of `p`, on its own surface.
+fn high_picture(b: &mut Bench, p: &Palette) -> Vec<u32> {
+    let mut px = vec![0u32; (W * b.h) as usize];
+    let mut c = Canvas::new(&mut px, W as u32, b.h as u32).expect("a canvas");
+    c.fill(p.surface);
+    b.app.draw(&mut c, p);
+    px
+}
+
+#[test]
+fn in_high_contrast_a_button_that_cannot_be_used_has_a_broken_edge() {
+    let mut b = filer();
+    settle(&mut b);
+    let px = high_picture(&mut b, Appearance::DarkContrast.palette());
+    // How many dots of its top edge are drawn, of those away from the corners.
+    let drawn = |name: &str| {
+        let r = b.app.layout.rects[b.find(Kind::Button, name)];
+        let lit = |x: &i32| luminance(px[(r.y * W + x) as usize]) > 0.2;
+        (
+            (r.x + 12..r.x + r.w - 12).filter(lit).count(),
+            (r.w - 24) as usize,
+        )
+    };
+    assert!(b.nodes()[b.find(Kind::Button, "Slett")].is_off());
+    let (off, all) = drawn("Slett");
+    assert!(off * 4 > all && off * 4 < all * 3, "{off} of {all}");
+    let (on, all) = drawn("Ny mappe");
+    assert_eq!(on, all);
+}
+
+#[test]
+fn in_high_contrast_icon_buttons_and_slider_tracks_have_edges() {
+    let p = Appearance::DarkContrast.palette();
+    let bright = |px: &[u32], x: i32, y: i32| luminance(px[(y * W + x) as usize]) > 0.2;
+    // The working button has a whole edge, the dead one a broken edge.
+    let mut b = nett();
+    visit(&mut b, FORSIDE);
+    let px = high_picture(&mut b, p);
+    for (name, whole) in [("tegn:oppdater", true), ("tegn:frem", false)] {
+        let r = b.app.layout.rects[b.find(Kind::Button, name)];
+        assert_eq!(!b.nodes()[b.find(Kind::Button, name)].is_off(), whole);
+        let middle = r.x + r.w / 2;
+        let lit = (middle - 4..middle + 4).filter(|&x| bright(&px, x, r.y));
+        assert_eq!(lit.count() == 8, whole, "{name}");
+    }
+    // The part of a slider not yet reached can be seen.
+    let mut b = Bench::open(BRETT, 900, 1);
+    let px = high_picture(&mut b, p);
+    let r = b.app.layout.rects[b.first(Kind::Slider)];
+    let top = r.y + r.h / 2 - 3;
+    assert!(bright(&px, r.x + r.w - 20, top), "{r:?}");
 }

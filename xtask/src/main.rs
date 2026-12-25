@@ -2572,7 +2572,7 @@ static STRICT_ACCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 fn golden_scene(t: &QemuTest) -> &'static str {
     match t.payload {
         _ if ["desktop-input", "desktop-tablet", "desktop-ps2"].contains(&t.name) => {
-            "desktop-settings-changed"
+            "desktop-contrast"
         }
         _ if t.name == "app-window" => "desktop-overview-chosen",
         _ if t.name == "app-files" || t.name == "storage" => "desktop-files",

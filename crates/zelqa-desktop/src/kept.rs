@@ -8,7 +8,7 @@ use alloc::string::String;
 use zelqa_window::setting::{self, NAMES};
 
 /// Not what the machine says about itself, and not which page Settings is on.
-const KEPT: [u8; 16] = [
+const KEPT: [u8; 17] = [
     setting::DARK,
     setting::MOTION,
     setting::TILING,
@@ -25,6 +25,7 @@ const KEPT: [u8; 16] = [
     setting::ARROW_SIZE,
     setting::SCALE,
     setting::LAYOUT,
+    setting::CONTRAST,
 ];
 
 impl Desktop {

@@ -347,6 +347,7 @@ fn drive_desktop(
             1 => Some("desktop-settings-walls"),
             2 => Some("desktop-wallpaper"),
             3 => Some("desktop-wallpaper-again"),
+            crate::scenes::SETTINGS_CHANGED => Some("desktop-settings-changed"),
             // The last is compared by the caller.
             _ => None,
         };

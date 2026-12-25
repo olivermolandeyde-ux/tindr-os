@@ -72,7 +72,7 @@ fn dyr() -> [String] {
 fn passer(side: String, søk: String) -> Bool {
     if søk.erTom { return true }
     var ord = side
-    if side == "Utseende" { ord = side + " mørkt lyst tema side om side vinduer animasjoner" }
+    if side == "Utseende" { ord = side + " mørkt lyst tema høy kontrast side om side vinduer animasjoner" }
     if side == "Bakgrunn" { ord = side + " bilde skrivebord" }
     if side == "Skrivebord" { ord = side + " klokke ikoner" }
     if side == "Klokke" { ord = side + " tid dato timer" }
@@ -187,11 +187,15 @@ app ZelqaInnstillinger {
                                 Bryter(på("fliser")) { snu("fliser") }
                             }
                             Rekke(fordeling: .mellomrom) {
+                                Tekst("Høy kontrast")
+                                Bryter(på("kontrast")) { snu("kontrast") }
+                            }
+                            Rekke(fordeling: .mellomrom) {
                                 Tekst("Animasjoner")
                                 Bryter(på("animasjoner")) { snu("animasjoner") }
                             }
                         }.utfylling(.m).stil(.dempet)
-                        Tekst("Side om side legger vinduene ved siden av hverandre. Animasjoner lar nye vinduer tone inn.").stil(.dempet)
+                        Tekst("Side om side legger vinduene ved siden av hverandre. Animasjoner lar nye vinduer tone inn. Høy kontrast gjør tekst og streker tydeligere.").stil(.dempet)
                     }
                     if valgt() == "Bakgrunn" {
                         if tall("bakgrunn") < bakgrunner().antall {

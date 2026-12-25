@@ -210,6 +210,7 @@ impl Desktop {
             if i == self.settings_index {
                 let mark = Rect::new(row.x + 3 * k, row.y + 3 * k, row.w - 6 * k, row.h - 6 * k);
                 c.fill_round_rect(mark, 9 * k, p.accent, 34);
+                zelqa_look::chosen(c, p, mark, 9 * k, k);
             }
             let face = Rect::new(row.x + 10 * k, mid - 14 * k, 28 * k, 28 * k);
             let ink = look::metal(c, p, face, 8 * k, false, k);

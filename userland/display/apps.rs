@@ -247,7 +247,7 @@ impl Apps {
     }
 
     /// A picture of a new size: the memory is made here, so that its size is known.
-    fn resize(&mut self, app: AppId, (w, h, k, dark): (i32, i32, i32, bool)) {
+    fn resize(&mut self, app: AppId, (w, h, k, dark, contrast): (i32, i32, i32, bool, bool)) {
         let others: Vec<(u64, u64)> = self
             .clients
             .iter()
@@ -293,6 +293,7 @@ impl Apps {
                 h: h as u16,
                 scale: k as u8,
                 dark,
+                contrast,
             },
             handle,
         );
@@ -320,7 +321,14 @@ impl Apps {
                         let _ = app_stop(c.task);
                     }
                 }
-                AppEvent::Size { app, w, h, k, dark } => self.resize(app, (w, h, k, dark)),
+                AppEvent::Size {
+                    app,
+                    w,
+                    h,
+                    k,
+                    dark,
+                    contrast,
+                } => self.resize(app, (w, h, k, dark, contrast)),
                 AppEvent::Wheel { app, x, y, dy } => {
                     let near = |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
                     if let Some((_, c)) = self.find(app) {

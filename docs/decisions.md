@@ -2628,3 +2628,13 @@ Ingen fil kunne være større enn 256 kB, og `/home` var 1 MiB. Valg: (a) heve b
 lesegrensen, (b) heve til det filsystemet tåler (2 MiB) og gjøre `/home` 4 MiB, så en
 datadisk på 8 MiB rommer begge kopiene, (c) bygge om filsystemet for større filer. Valgt (b).
 Bilder rett fra en telefon er ofte større enn 2 MiB; det krever (c) senere.
+
+## Høy kontrast (2026-12-25)
+
+- Egne paletter `dark_contrast` og `light_contrast` i `design/tokens.toml`, med strengere
+  krav ved bygging. Standardutseendet er uendret.
+- I høy kontrast er glasset nesten tett, knapper og felt har hel kant, det valgte har en
+  kant i signalfargen, og ord på bakgrunnsbildet står på en tett plate.
+- Terminalen er mørk i begge utseender fra før (blått på mørkt, omtrent 8:1) og endres
+  ikke. Å gi appene egne farger for høy kontrast i lerretet krever et nytt ord i Varde.
+- Nettsider har sine egne farger og tegnes i lys palett også i høy kontrast.

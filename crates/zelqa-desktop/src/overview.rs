@@ -134,6 +134,9 @@ impl Desktop {
                 c.fill_round_rect(rim, 16 * k, p.signal, 255);
             }
             c.fill_round_rect(card, 14 * k, p.surface, 255);
+            if p.is_high() && !here {
+                look::outline(c, p, card, 14 * k, 255, k);
+            }
             if ws.windows.iter().all(|win| win.minimized) {
                 let at = card.x + (card.w - text_w("Tomt", small)) / 2;
                 draw_text(
@@ -158,6 +161,9 @@ impl Desktop {
                 );
                 // A window with its title bar, and its app's sign in the middle.
                 c.fill_round_rect(small_window, 6 * k, p.text, 46);
+                if p.is_high() {
+                    look::outline(c, p, small_window, 6 * k, 255, k);
+                }
                 let bar = (small_window.h / 10).max(4 * k);
                 let top = Rect::new(small_window.x, small_window.y, small_window.w, bar);
                 c.fill_round_rect(top, 4 * k, p.text, 50);

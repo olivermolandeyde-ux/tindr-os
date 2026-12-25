@@ -242,6 +242,11 @@ impl App {
         }
     }
 
+    /// Has the picture drawn again, as when the colours it is drawn in have changed.
+    pub fn redraw(&mut self) {
+        self.stale = true;
+    }
+
     /// How high the views want to be at this width.
     pub fn natural_height(&self) -> i32 {
         let (w, _, k) = self.size;

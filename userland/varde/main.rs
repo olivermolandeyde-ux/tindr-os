@@ -140,6 +140,7 @@ struct Picture {
     h: u32,
     scale: i32,
     dark: bool,
+    contrast: bool,
 }
 
 impl Picture {
@@ -261,8 +262,19 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         let n = recv_handle(events, &mut message, &mut handle);
         must(!failed(n), "the gate is gone");
         match ToApp::decode(&message[..n as usize]) {
-            Some(ToApp::Size { w, h, scale, dark }) => {
+            Some(ToApp::Size {
+                w,
+                h,
+                scale,
+                dark,
+                contrast,
+            }) => {
                 app.set_appearance(dark);
+                // Other colours for the same views: they are only drawn again.
+                if picture.as_ref().is_some_and(|p| p.contrast != contrast) {
+                    app.redraw();
+                    showing = false;
+                }
                 if handle != 0 {
                     if picture.is_some() {
                         let _ = mem_unmap(PICTURE_VA);
@@ -273,7 +285,13 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 }
                 let (w, h) = (u32::from(w), u32::from(h));
                 let scale = i32::from(scale.clamp(1, 8));
-                picture = Some(Picture { w, h, scale, dark });
+                picture = Some(Picture {
+                    w,
+                    h,
+                    scale,
+                    dark,
+                    contrast,
+                });
                 app.resize(w as i32, h as i32, scale);
             }
             Some(ToApp::Pointer { kind, x, y }) => {
@@ -333,11 +351,12 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         if showing || !app.is_stale() {
             continue;
         }
-        let palette = if p.dark {
-            Appearance::Dark.palette()
+        let base = if p.dark {
+            Appearance::Dark
         } else {
-            Appearance::Light.palette()
+            Appearance::Light
         };
+        let palette = base.with_contrast(p.contrast).palette();
         if let Some(mut canvas) = Canvas::new(p.pixels(), p.w, p.h) {
             canvas.fill(palette.surface);
             app.draw(&mut canvas, palette);

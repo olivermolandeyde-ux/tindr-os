@@ -295,6 +295,14 @@ pub(crate) fn text_on_wallpaper(
     face: zelqa_gfx::Style,
     k: i32,
 ) {
+    // High contrast: the words stand on a solid plate, whatever the wallpaper is.
+    if p.is_high() {
+        let up = face.size as i32 * k;
+        let plate = Rect::new(x - 8 * k, y - up, text_w(text, face) + 16 * k, up * 4 / 3);
+        c.fill_round_rect(plate, 6 * k, p.background, 255);
+        draw_text(c, text, x, y, face, p.text);
+        return;
+    }
     let (pad, up) = (12 * k, face.size as i32);
     let (w, h) = (text_w(text, face) + 2 * pad, up * 3 / 2 + 2 * pad);
     let mut px = vec![0u32; w as usize * h as usize];

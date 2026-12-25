@@ -168,3 +168,5 @@ Uløst: markøren i Editor kom én gang ikke tilbake etter at vinduet var flytte
   - e1000e: en ramme som ikke blir sendt, tar ikke lenger ned nettkortet.
 - Ikke rettet ennå: USB-nettkortet slutter å virke til omstart etter én mislykket
   overføring; ett tregt nettsted forsinker hele Surfy-runden; søkesiden er vanlig HTTP.
+- Høy kontrast: Innstillinger → Utseende → «Høy kontrast». Fikk 5 av 6 etter fire
+  vurderinger. Terminalen og nettsider beholder egne farger.

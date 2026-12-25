@@ -49,6 +49,7 @@ pub enum ToApp {
         h: u16,
         scale: u8,
         dark: bool,
+        contrast: bool,
     },
     /// Where the pointer is, from the corner of the inside of the window.
     Pointer { kind: Pointer, x: i16, y: i16 },
@@ -68,7 +69,7 @@ pub enum ToApp {
 /// The settings the desktop and its settings app say to each other, each a number.
 pub mod setting {
     /// What the app calls them, in the order of their keys.
-    pub const NAMES: [&str; 23] = [
+    pub const NAMES: [&str; 24] = [
         "mørk",
         "animasjoner",
         "fliser",
@@ -92,6 +93,7 @@ pub mod setting {
         "pekerstørrelse",
         "skala",
         "tastatur",
+        "kontrast",
     ];
     pub const DARK: u8 = 0;
     pub const MOTION: u8 = 1;
@@ -125,6 +127,8 @@ pub mod setting {
     pub const SCALE: u8 = 21;
     /// The keyboard: 0 Norwegian, 1 Swedish, 2 Danish, 3 US, 4 UK.
     pub const LAYOUT: u8 = 22;
+    /// High contrast, on or off.
+    pub const CONTRAST: u8 = 23;
     /// Asked for only: one of the desktop's own panels, 1 backup, 2 access, 3 history,
     /// 4 session.
     pub const OPEN: u8 = 200;
@@ -237,11 +241,17 @@ impl FromApp {
 impl ToApp {
     pub fn encode(self) -> Bytes {
         match self {
-            Self::Size { w, h, scale, dark } => bytes(&[
+            Self::Size {
+                w,
+                h,
+                scale,
+                dark,
+                contrast,
+            } => bytes(&[
                 &[TAG_SIZE],
                 &w.to_le_bytes(),
                 &h.to_le_bytes(),
-                &[scale, u8::from(dark)],
+                &[scale, u8::from(dark) | u8::from(contrast) << 1],
             ]),
             Self::Pointer { kind, x, y } => bytes(&[
                 &[TAG_POINTER, kind as u8],
@@ -271,7 +281,8 @@ impl ToApp {
                 w: u16::from_le_bytes(two(m, 1)?),
                 h: u16::from_le_bytes(two(m, 3)?),
                 scale: m[5],
-                dark: m[6] != 0,
+                dark: m[6] & 1 != 0,
+                contrast: m[6] & 2 != 0,
             }),
             (TAG_POINTER, 6) => Some(Self::Pointer {
                 kind: match m[1] {
@@ -445,6 +456,14 @@ mod tests {
                 h: 880,
                 scale: 2,
                 dark: true,
+                contrast: false,
+            },
+            ToApp::Size {
+                w: 600,
+                h: 880,
+                scale: 1,
+                dark: false,
+                contrast: true,
             },
             ToApp::Pointer {
                 kind: Pointer::Right,

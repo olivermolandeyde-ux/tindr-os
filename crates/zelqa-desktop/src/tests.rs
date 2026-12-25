@@ -4165,6 +4165,7 @@ fn the_choices_are_kept_as_text_and_taken_back() {
         (s::ARROW_SIZE, 2),
         (s::SCALE, 2),
         (s::LAYOUT, 1),
+        (s::CONTRAST, 1),
     ] {
         assert!(d.set_app_setting(key, value), "{key}");
     }
@@ -4173,7 +4174,7 @@ fn the_choices_are_kept_as_text_and_taken_back() {
     for (before, after) in ordinary.lines().zip(chosen.lines()) {
         assert_ne!(before, after);
     }
-    assert_eq!(chosen.lines().count(), 16);
+    assert_eq!(chosen.lines().count(), 17);
     let mut after = Desktop::new();
     after.set_viewport(1920, 1080);
     after.take_kept_settings(&chosen);
@@ -4401,4 +4402,52 @@ fn what_the_desktop_cannot_see_in_a_hosted_editor_it_does_not_claim_to_have() {
         }
     ));
     assert!(d.notifications.iter().any(|n| n.body.contains("512")));
+}
+
+#[test]
+fn high_contrast_is_chosen_kept_and_told_to_the_apps() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Calculator);
+    d.open_app(AppId::Calculator);
+    d.app_events();
+    let key = zelqa_window::setting::CONTRAST;
+    let plain = d.appearance();
+    assert!(d.set_app_setting(key, 1));
+    assert_ne!(d.appearance().palette(), plain.palette());
+    assert!(!d.set_app_setting(key, 1), "no change the second time");
+    assert!(!d.set_app_setting(key, 7), "not a value of it");
+    let told = d.app_events();
+    assert!(
+        told.iter()
+            .any(|e| matches!(e, AppEvent::Size { contrast: true, .. })),
+        "{told:?}"
+    );
+    let kept = d.kept_settings();
+    assert!(kept.contains("kontrast=1\n"), "{kept}");
+    let mut next = Desktop::new();
+    next.take_kept_settings(&kept);
+    assert_eq!(next.appearance(), d.appearance());
+    assert!(d.set_app_setting(key, 0));
+    assert_eq!(d.appearance(), plain);
+}
+
+#[test]
+fn in_high_contrast_the_window_typed_in_has_a_signal_edge() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.open_app(AppId::Files);
+    d.open_app(AppId::Editor);
+    let rects = d.window_rects((1280, 800), 1);
+    let (_, front) = rects[rects.len() - 1];
+    for on in [1, 0] {
+        d.set_app_setting(zelqa_window::setting::CONTRAST, on);
+        let mut px = vec![0u32; 1280 * 800];
+        d.render(&mut Canvas::new(&mut px, 1280, 800).unwrap());
+        let signal = d.appearance().palette().signal;
+        let signal = u32::from(signal.r) << 16 | u32::from(signal.g) << 8 | u32::from(signal.b);
+        // Just left of the window, half way down.
+        let at = (front.y + front.h / 2) * 1280 + front.x - 1;
+        assert_eq!(px[at as usize] & 0x00ff_ffff == signal, on == 1, "{on}");
+    }
 }

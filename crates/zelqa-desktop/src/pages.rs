@@ -547,6 +547,7 @@ impl Desktop {
             if line.chosen {
                 let mark = Rect::new(r.x + 3 * k, r.y + 3 * k, r.w - 6 * k, r.h - 6 * k);
                 c.fill_round_rect(mark, 9 * k, p.accent, 34);
+                zelqa_look::chosen(c, p, mark, 9 * k, k);
             }
             let face = Rect::new(r.x + 10 * k, r.y + 7 * k, 30 * k, 30 * k);
             let ink = look::metal(c, p, face, 8 * k, false, k);

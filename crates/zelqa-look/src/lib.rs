@@ -127,10 +127,16 @@ pub fn glass_over(
         c.copy_part(behind, r);
     }
     c.soft_blur(r, 7 * k, 2 * k);
-    c.fill_round_rect(r, 0, p.glass_tint, if dark { 118 } else { 138 });
+    // High contrast: nearly solid, and no light across it.
+    let (tint, shine) = match (p.is_high(), dark) {
+        (true, _) => (240, 0),
+        (false, true) => (118, 40),
+        (false, false) => (138, 40),
+    };
+    c.fill_round_rect(r, 0, p.glass_tint, tint);
     let sheen = (r.h / 2).min(90 * k).max(1);
     for row in 0..sheen {
-        let a = (40 * (sheen - row) / sheen) as u8;
+        let a = (shine * (sheen - row) / sheen) as u8;
         c.fill_round_rect(Rect::new(r.x, r.y + row, r.w, 1), 0, p.glass_edge, a);
     }
     for (x, y, px, part) in kept {
@@ -144,6 +150,11 @@ pub fn glass_over(
 /// A thin bright border along the inside of a rounded rectangle, brighter at the top.
 pub fn outline(c: &mut Canvas<'_>, p: &Palette, r: Rect, rad: i32, alpha: u8, k: i32) {
     let rad = rad.min(r.w / 2).min(r.h / 2).max(k);
+    // High contrast: the edge is a plain line all the way round.
+    let (edge, alpha) = match p.is_high() {
+        true => (p.line, 255),
+        false => (p.glass_edge, alpha),
+    };
     // Light falls from above: the top gets half as much again and it fades down the corner.
     let light = |y: i32| {
         let extra = i32::from(alpha) * (rad - y).max(0) / (2 * rad);
@@ -153,7 +164,7 @@ pub fn outline(c: &mut Canvas<'_>, p: &Palette, r: Rect, rad: i32, alpha: u8, k:
         let a = light(y);
         if y < k || y >= r.h - k {
             let line = Rect::new(r.x + rad, r.y + y, r.w - 2 * rad, 1);
-            c.fill_round_rect(line, 0, p.glass_edge, a);
+            c.fill_round_rect(line, 0, edge, a);
         }
         let corner = y < rad || y >= r.h - rad;
         for x in 0..if corner { rad } else { k } {
@@ -167,11 +178,30 @@ pub fn outline(c: &mut Canvas<'_>, p: &Palette, r: Rect, rad: i32, alpha: u8, k:
             };
             let part = u32::from(outer.saturating_sub(inner)) * u32::from(a) / 255;
             if part > 0 {
-                c.blend(r.x + x, r.y + y, p.glass_edge, part as u8);
-                c.blend(r.x + r.w - 1 - x, r.y + y, p.glass_edge, part as u8);
+                c.blend(r.x + x, r.y + y, edge, part as u8);
+                c.blend(r.x + r.w - 1 - x, r.y + y, edge, part as u8);
             }
         }
     }
+}
+
+/// In high contrast a fill alone does not say what is chosen: an edge in the signal
+/// colour is drawn just inside `r`. Nothing in the ordinary appearances.
+pub fn chosen(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32, k: i32) {
+    if p.is_high() {
+        let d = 4 * k;
+        let inside = Rect::new(r.x + d, r.y + d, r.w - 2 * d, r.h - 2 * d);
+        ring(c, p, inside, (radius - d).max(0), k);
+    }
+}
+
+/// A thin dividing line: faint glass, or the full line colour in high contrast.
+pub fn hair(c: &mut Canvas<'_>, p: &Palette, r: Rect, alpha: u8) {
+    let (ink, alpha) = match p.is_high() {
+        true => (p.line, 255),
+        false => (p.glass_edge, alpha),
+    };
+    c.fill_round_rect(r, 0, ink, alpha);
 }
 
 /// A ring around what the keyboard is on.
@@ -275,7 +305,12 @@ pub fn switch(c: &mut Canvas<'_>, p: &Palette, r: Rect, on: bool, k: i32) {
         r.x + 3 * k
     };
     let knob = Rect::new(x, r.y + 3 * k, side, side);
-    c.fill_round_rect(knob, side / 2, hex(0x00f7_f9fb), 255);
+    // High contrast: the knob stands clear of the colour it lies on.
+    let fill = match p.is_high() && on {
+        true => p.on_signal,
+        false => hex(0x00f7_f9fb),
+    };
+    c.fill_round_rect(knob, side / 2, fill, 255);
 }
 
 /// A panel inside a window that groups what belongs together.
@@ -294,7 +329,7 @@ pub fn well(c: &mut Canvas<'_>, p: &Palette, r: Rect, radius: i32) {
             .take_while(|&x| round_cover(r.w, r.h, radius, x, row) < 128)
             .count() as i32;
         let line = Rect::new(r.x + cut, r.y + y, r.w - 2 * cut, 1);
-        c.fill_round_rect(line, 0, p.surface, 215);
+        c.fill_round_rect(line, 0, p.surface, if p.is_high() { 255 } else { 215 });
     }
 }
 

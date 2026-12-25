@@ -16,6 +16,7 @@ const OWN_ARROW: u32 = 1 << 10;
 const SIZE_AT: u32 = 11;
 const SCALE_AT: u32 = 13;
 const LAYOUT_AT: u32 = 15;
+const HIGH_CONTRAST: u32 = 1 << 18;
 /// Keyboard layouts there are.
 pub const LAYOUTS: u32 = 5;
 /// Pictures a user can have.
@@ -24,7 +25,8 @@ pub const USERS: u32 = 6;
 impl Prefs {
     /// Bits nobody knows, and numbers out of range, are dropped.
     pub fn from_bits(bits: u32) -> Self {
-        let mut prefs = Prefs(bits & (NO_CLOCK | NO_ICONS | HOUR12 | NO_DATE | NATURAL));
+        let mut prefs =
+            Prefs(bits & (NO_CLOCK | NO_ICONS | HOUR12 | NO_DATE | NATURAL | HIGH_CONTRAST));
         prefs.set_speed([1, 0, 2, 1][((bits >> SPEED_AT) & 3) as usize]);
         prefs.set_user((bits >> USER_AT) & 7);
         prefs.set_arrow(u32::from(bits & OWN_ARROW != 0));
@@ -52,6 +54,10 @@ impl Prefs {
     }
     pub fn natural(self) -> bool {
         self.0 & NATURAL != 0
+    }
+
+    pub fn contrast(self) -> bool {
+        self.0 & HIGH_CONTRAST != 0
     }
 
     /// 0 slow, 1 ordinary, 2 fast. Kept so that 0 bits are ordinary.
@@ -118,6 +124,9 @@ impl Prefs {
     }
     pub fn set_natural(&mut self, on: bool) {
         self.flag(NATURAL, on);
+    }
+    pub fn set_contrast(&mut self, on: bool) {
+        self.flag(HIGH_CONTRAST, on);
     }
     pub fn set_speed(&mut self, speed: u32) {
         let kept: u32 = match speed {

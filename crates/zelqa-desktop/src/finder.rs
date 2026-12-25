@@ -491,6 +491,7 @@ impl Desktop {
                 if self.search_app == Some(i) {
                     let r = Rect::new(cell.x, cell.y, cell.w, cell.h);
                     c.fill_round_rect(r, 12 * k, p.accent, 46);
+                    zelqa_look::chosen(c, p, r, 12 * k, k);
                 }
                 look::app_icon(c, p, app, face, k);
                 let x = cell.x + (cell.w - text_w(app.title(), small)) / 2;
@@ -516,6 +517,7 @@ impl Desktop {
             let row = search_item_rect(w, k, i);
             if i == self.search_selected.min(found.len() - 1) {
                 c.fill_round_rect(row, 12 * k, p.accent, 46);
+                zelqa_look::chosen(c, p, row, 12 * k, k);
             }
             let face = Rect::new(row.x + 6 * k, row.y + 7 * k, 32 * k, 32 * k);
             let metal = |c: &mut Canvas<'_>, glyph| {

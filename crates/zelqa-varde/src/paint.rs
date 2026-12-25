@@ -9,6 +9,7 @@ use crate::layout::{
     style_of, theme, width_of, write,
 };
 use crate::tree::{Kind, Look, Node, Tree, prop};
+use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -222,12 +223,20 @@ impl Scene<'_> {
         // A quiet column is a group: a card with a line between what it holds.
         if n.kind == Kind::Column && n.look() == Look::Muted {
             c.fill_round_rect(r, 12 * k, p.text, 16);
+            if p.is_high() {
+                rim(c, r, 12 * k, p.line, 255, k);
+            }
+            let line = if p.is_high() {
+                (p.line, 255)
+            } else {
+                (p.text, 26)
+            };
             let pad = crate::layout::step(n.number(prop::PADDING, 0), k);
             let gap = crate::layout::step(n.number(prop::GAP, 0), k);
             for &child in n.children.iter().skip(1) {
                 let top = self.layout.rects[child].y - gap / 2;
                 let hair = Rect::new(r.x + pad, top, r.w - 2 * pad, k);
-                c.fill_round_rect(hair, 0, p.text, 26);
+                c.fill_round_rect(hair, 0, line.0, line.1);
             }
         }
         if n.kind != Kind::Row {
@@ -245,6 +254,7 @@ impl Scene<'_> {
                     a.h + 6 * k,
                 );
                 c.fill_round_rect(track, 11 * k, p.text, 16);
+                self.high_edge(c, track, 11 * k);
             }
         }
         for &child in &n.children {
@@ -257,6 +267,7 @@ impl Scene<'_> {
                 let mark = Rect::new(left, line.y, line.x + line.w - left, line.h);
                 // A plain fill says which line: the signs have colours of their own.
                 c.fill_round_rect(mark, 8 * k, p.text, 46);
+                zelqa_look::chosen(c, p, mark, 8 * k, k);
             }
         }
     }
@@ -353,7 +364,7 @@ impl Scene<'_> {
                 c.fill_round_rect(part(25, 36, 36, 6), 2 * k, hex(ink), 255);
                 c.fill_round_rect(part(25, 50, 48, 6), 2 * k, hex(ink), 140);
                 c.fill_round_rect(part(32, 83, 36, 11), 4 * k, hex(pane), 255);
-                rim(c, r, round, p.text, 40, k);
+                self.edge(c, r, round, p.text, 40);
                 self.light(c, r, round, hovered, pressed);
             }
             Kind::Button if picked(&n.text).is_some() => {
@@ -370,6 +381,11 @@ impl Scene<'_> {
                 self.light(c, r, r.h / 2, hovered, pressed);
                 let side = 18 * k;
                 let at = Rect::new(r.x + (r.w - side) / 2, r.y + (r.h - side) / 2, side, side);
+                if p.is_high() && n.is_off() {
+                    self.dashed_edge(c, r);
+                } else {
+                    self.high_edge(c, r, 10 * k);
+                }
                 let ink = match name {
                     _ if n.is_off() => p.text_muted,
                     "stjerne-full" => p.signal,
@@ -380,6 +396,7 @@ impl Scene<'_> {
             Kind::Button if n.text.starts_with("side:") => {
                 let name = n.text.trim_start_matches("side:");
                 c.fill_round_rect(r, 16 * k, p.text, 12);
+                self.high_edge(c, r, 16 * k);
                 self.light(c, r, 16 * k, hovered, pressed);
                 // One being taken away has a cross on its corner.
                 let (leaving, name) = match name.strip_prefix('×') {
@@ -435,6 +452,11 @@ impl Scene<'_> {
                 let line = self.layout.lines[self.index(n)].is_some();
                 // Flat keys, told apart by their colour alone: no shine and no shadow.
                 let ink = match n.look() {
+                    // High contrast: what cannot be used has no fill and a broken edge.
+                    _ if p.is_high() && n.is_off() && !line => {
+                        self.dashed_edge(c, r);
+                        p.text_muted
+                    }
                     // The chosen line of a list has its mark behind it already.
                     Look::Strong if line => p.text,
                     // The chosen segment is raised from its track, not painted over.
@@ -442,10 +464,11 @@ impl Scene<'_> {
                         // Lighter than its track: white in the light theme.
                         if p.text.r < 128 {
                             c.fill_round_rect(r, 8 * k, p.surface_raised, 255);
-                            rim(c, r, 8 * k, p.text, 40, k);
+                            self.edge(c, r, 8 * k, p.text, 40);
                         } else {
                             c.fill_round_rect(r, 8 * k, p.text, 56);
                         }
+                        zelqa_look::chosen(c, p, r, 8 * k, k);
                         p.text
                     }
                     Look::Normal if self.is_segment(n) => p.text_muted,
@@ -457,16 +480,19 @@ impl Scene<'_> {
                         // The lines of a list are told apart by their places.
                         if !line {
                             c.fill_round_rect(r, round, p.text, if key { 84 } else { 14 });
+                            self.high_edge(c, r, round);
                         }
                         // One that cannot be used now is written faintly.
                         if n.is_off() { p.text_muted } else { p.text }
                     }
                     Look::Tinted => {
                         c.fill_round_rect(r, round, p.signal, 96);
+                        self.high_edge(c, r, round);
                         p.text
                     }
                     Look::Normal | Look::Large => {
                         c.fill_round_rect(r, round, p.text, 34);
+                        self.high_edge(c, r, round);
                         p.text
                     }
                 };
@@ -664,6 +690,50 @@ impl Scene<'_> {
         }
     }
 
+    /// The edge of something that can be pressed or filled in: faint, or in high
+    /// contrast a full line.
+    fn edge(&self, c: &mut Canvas<'_>, r: Rect, round: i32, ink: Color, alpha: u8) {
+        match self.p.is_high() {
+            true => rim(c, r, round, self.p.line, 255, self.k),
+            false => rim(c, r, round, ink, alpha, self.k),
+        }
+    }
+
+    /// Where high contrast needs an edge that the ordinary appearances do without.
+    fn high_edge(&self, c: &mut Canvas<'_>, r: Rect, round: i32) {
+        if self.p.is_high() {
+            rim(c, r, round, self.p.line, 255, self.k);
+        }
+    }
+
+    /// The edge of a button that cannot be used, in high contrast: broken, so that it
+    /// is told from one that can by more than the colour of its words.
+    fn dashed_edge(&self, c: &mut Canvas<'_>, r: Rect) {
+        let (k, ink, t) = (self.k, self.p.line, 2 * self.k);
+        for x in (r.x..r.x + r.w).step_by(8 * k as usize) {
+            let w = (4 * k).min(r.x + r.w - x);
+            c.fill_round_rect(Rect::new(x, r.y, w, t), 0, ink, 255);
+            c.fill_round_rect(Rect::new(x, r.y + r.h - t, w, t), 0, ink, 255);
+        }
+        for y in (r.y..r.y + r.h).step_by(8 * k as usize) {
+            let h = (4 * k).min(r.y + r.h - y);
+            c.fill_round_rect(Rect::new(r.x, y, t, h), 0, ink, 255);
+            c.fill_round_rect(Rect::new(r.x + r.w - t, y, t, h), 0, ink, 255);
+        }
+    }
+
+    /// What stands in an empty field, and its colour. In high contrast it ends in dots
+    /// and is dimmer than what is typed, so that it is not read as a value.
+    fn hint<'h>(&self, hint: &'h str) -> (Cow<'h, str>, Color) {
+        match self.p.is_high() {
+            true if !hint.is_empty() && !hint.ends_with('…') => {
+                (Cow::Owned(format!("{hint}…")), self.p.line)
+            }
+            true => (Cow::Borrowed(hint), self.p.line),
+            false => (Cow::Borrowed(hint), self.p.text_muted),
+        }
+    }
+
     /// Light on what the pointer is over, and shade on what it presses.
     fn light(&self, c: &mut Canvas<'_>, r: Rect, round: i32, hovered: bool, pressed: bool) {
         if pressed {
@@ -676,11 +746,12 @@ impl Scene<'_> {
     /// A hollow in the surface, for what the user fills.
     fn well(&self, c: &mut Canvas<'_>, r: Rect, round: i32) {
         c.fill_round_rect(r, round, self.p.background_bottom, 150);
-        rim(c, r, round, self.p.text, 40, self.k);
+        self.edge(c, r, round, self.p.text, 40);
     }
 
     fn track(&self, c: &mut Canvas<'_>, r: Rect) {
         c.fill_round_rect(r, r.h / 2, self.p.text, 44);
+        self.high_edge(c, r, r.h / 2);
     }
 
     fn tick(&self, c: &mut Canvas<'_>, r: Rect, on: bool) {
@@ -740,7 +811,8 @@ impl Scene<'_> {
         let base = baseline(r, &style);
         c.within(cross(room, self.layout.clips[self.index(n)]), |c| {
             if n.text.is_empty() {
-                write(c, hint, (room.x, base), &style, p.text_muted);
+                let (words, ink) = self.hint(hint);
+                write(c, &words, (room.x, base), &style, ink);
             }
             if edit.is_none() && width_of(&n.text, &style) > room.w {
                 write(
@@ -801,7 +873,7 @@ impl Scene<'_> {
     }
 
     fn area(&self, c: &mut Canvas<'_>, n: &Node, r: Rect, focused: bool) {
-        let (p, k) = (self.p, self.k);
+        let k = self.k;
         self.frame(c, r, focused);
         let (style, line) = style_of(Look::Normal, k);
         let room = area_room(r, k);
@@ -816,7 +888,8 @@ impl Scene<'_> {
             if n.text.is_empty() {
                 let top = Rect::new(room.x, room.y, room.w, line);
                 let at = (room.x, baseline(top, &style));
-                write(c, &n.hint, at, &style, p.text_muted);
+                let (words, ink) = self.hint(&n.hint);
+                write(c, &words, at, &style, ink);
             }
             let rows = rows(&n.text, &style, Some(room.w));
             // The caret is at the start of a row, not also at the end of the one before.

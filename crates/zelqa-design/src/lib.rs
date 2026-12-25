@@ -59,11 +59,21 @@ pub struct Palette {
     pub shadow: Color,
 }
 
+impl Palette {
+    /// Whether these are the colours of high contrast, where surfaces are solid and
+    /// edges are drawn in full.
+    pub fn is_high(&self) -> bool {
+        *self == DARK_CONTRAST || *self == LIGHT_CONTRAST
+    }
+}
+
 /// Light or dark appearance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Appearance {
     Light,
     Dark,
+    LightContrast,
+    DarkContrast,
 }
 
 impl Appearance {
@@ -71,6 +81,18 @@ impl Appearance {
         match self {
             Appearance::Light => &LIGHT,
             Appearance::Dark => &DARK,
+            Appearance::LightContrast => &LIGHT_CONTRAST,
+            Appearance::DarkContrast => &DARK_CONTRAST,
+        }
+    }
+
+    /// The same appearance, with high contrast when `high`.
+    pub const fn with_contrast(self, high: bool) -> Self {
+        match (self, high) {
+            (Appearance::Light | Appearance::LightContrast, false) => Appearance::Light,
+            (Appearance::Dark | Appearance::DarkContrast, false) => Appearance::Dark,
+            (Appearance::Light | Appearance::LightContrast, true) => Appearance::LightContrast,
+            (Appearance::Dark | Appearance::DarkContrast, true) => Appearance::DarkContrast,
         }
     }
 }

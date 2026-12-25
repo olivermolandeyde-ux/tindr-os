@@ -2689,3 +2689,12 @@ vertsprøver. Ny vurdering gjenstår.
 
 Rettet etterpå, fra samme vurdering: sider opp til 4 MB (før 1 MB), 32 kB hoder og 128
 hodelinjer, og tastaturet ruller også etter et trykk på en knapp og på startsiden.
+
+## 2026-12-25 – Høy kontrast (M22)
+
+- Bryter under Utseende, egne paletter med strengere byggekrav, huskes og gjelder også
+  Varde-appene. Standardutseendet er uendret.
+- Fersk underagent: 3/3/4 (knapper og valg usynlige), så 4/4/4 (avslåtte knapper, aktivt
+  vindu, hint, oversikt), så design 4 (ikonknapper, glidebrytere), og til slutt 5/5/5.
+- `cargo xtask check` og `desktop-input` på x86-64 og ARM64 består. Lys høy kontrast har
+  ikke eget gyllent bilde; det er sett i en kladdekopi og dekket av enhetstest.

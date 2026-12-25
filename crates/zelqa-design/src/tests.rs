@@ -159,3 +159,19 @@ fn fuzz_parse_and_generate_never_panic() {
     // Both outcomes must actually occur, or the mutations are not exercising the parser.
     assert!(ok > 0 && err > 0, "ok {ok}, err {err}");
 }
+
+#[test]
+fn high_contrast_asks_more_than_the_ordinary_palettes() {
+    // A grey that would do in the ordinary dark palette.
+    let src = real().replacen(
+        "text_muted        = \"#E2E8EE\"",
+        "text_muted        = \"#9BA6B1\"",
+        1,
+    );
+    assert_ne!(src, real(), "test edit did not apply");
+    let e = generate(&parse(&src).unwrap()).unwrap_err();
+    assert!(
+        e.contains("dark_contrast: text_muted on") && e.contains("at least 10"),
+        "{e}"
+    );
+}

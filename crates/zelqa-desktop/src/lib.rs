@@ -2299,6 +2299,11 @@ impl Desktop {
         }
     }
 
+    /// How things look now: the theme, with high contrast when that is chosen.
+    pub(crate) fn appearance(&self) -> zelqa_design::Appearance {
+        self.theme.appearance().with_contrast(self.prefs.contrast())
+    }
+
     fn browser_page_palette(&self) -> &'static Palette {
         // Pages bring their own light colours, so their fields are light in both themes.
         Theme::Light.appearance().palette()
@@ -3345,7 +3350,7 @@ impl Desktop {
                 look::WALLPAPERS[self.wallpaper].0
             )),
             "browser" => {
-                let palette = self.theme.appearance().palette();
+                let palette = self.appearance().palette();
                 let layout = self.browser_layout(760, palette);
                 let interactive = &layout.interactive;
                 let links = interactive
@@ -3415,7 +3420,10 @@ impl Desktop {
     /// The icon column and the big clock, under the windows.
     fn draw_backdrop(&self, c: &mut Canvas<'_>, k: i32) {
         // The wallpaper is the same in both themes, so what is written on it is too.
-        let p = Theme::Dark.appearance().palette();
+        let p = Theme::Dark
+            .appearance()
+            .with_contrast(self.prefs.contrast())
+            .palette();
         let icons = self.prefs.icons().then_some(COLUMN);
         for (i, app) in icons.into_iter().flatten().enumerate() {
             let r = column_rect(i, k);
@@ -3455,6 +3463,7 @@ impl Desktop {
             if active {
                 let pill = Rect::new(x, 8 * k, bw, panel_h - 16 * k);
                 c.fill_round_rect(pill, 8 * k, p.accent, 60);
+                zelqa_look::chosen(c, p, pill, 8 * k, k);
             }
             let ink = if active { p.text } else { p.text_muted };
             let at = x + (bw - text_w(&label, small)) / 2;
@@ -3481,7 +3490,7 @@ impl Desktop {
         let at = divider.x + 14 * k;
         // The clock keeps its place; the name gives way.
         if at + text_w(name, small) < clock::clock_areas(w, h)[0].x {
-            c.fill_round_rect(divider, 0, p.glass_edge, 60);
+            zelqa_look::hair(c, p, divider, 60);
             draw_text(c, name, at, (panel_h + 10 * k) / 2, small, p.text);
         }
         self.draw_bar_buttons(c, k, p);
@@ -3602,7 +3611,7 @@ impl Desktop {
             round - k,
         );
         let edge = Rect::new(r.x + k, r.y + bar_h, r.w - 2 * k, k);
-        c.fill_round_rect(edge, 0, p.glass_edge, 36);
+        zelqa_look::hair(c, p, edge, 36);
         let title = win.app.title();
         draw_text(
             c,
@@ -3618,6 +3627,11 @@ impl Desktop {
             // The rectangle takes the click; the button itself is smaller.
             let face = Rect::new(b.x + 5 * k, b.y + 5 * k, b.w - 10 * k, b.h - 10 * k);
             look::window_button(c, slot, face);
+        }
+        // High contrast: a signal edge just outside says which window is typed in.
+        if focused {
+            let around = Rect::new(r.x - 2 * k, r.y - 2 * k, r.w + 4 * k, r.h + 4 * k);
+            zelqa_look::chosen(c, p, around, round + 2 * k, k);
         }
     }
 
@@ -3688,6 +3702,7 @@ impl Desktop {
                         if i == self.files_place {
                             let chip = files_place_rect(r, i, side, k);
                             c.fill_round_rect(chip, 8 * k, p.text, 28);
+                            zelqa_look::chosen(c, p, chip, 8 * k, k);
                         }
                         let glyph = Rect::new(r.x + 4 * k, y + 2 * k, 16 * k, 16 * k);
                         look::icon(c, look::Glyph::Folder, glyph);
@@ -3710,6 +3725,7 @@ impl Desktop {
                     }
                     if i == self.files_selected {
                         c.fill_round_rect(row, radius::SMALL as i32 * k, p.accent, 70);
+                        zelqa_look::chosen(c, p, row, radius::SMALL as i32 * k, k);
                     }
                     let glyph = Rect::new(x, ry + 4 * k, 18 * k, 18 * k);
                     let symbol = match f.kind {

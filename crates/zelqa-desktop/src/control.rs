@@ -282,6 +282,7 @@ impl Desktop {
         ] {
             if open {
                 c.fill_round_rect(r, 8 * k, p.accent, 60);
+                zelqa_look::chosen(c, p, r, 8 * k, k);
             }
             line_icons::draw(c, glyph, r, 18 * k, p.text);
         }

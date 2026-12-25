@@ -58,6 +58,7 @@ pub const SCENES: &[&str] = &[
     "desktop-settings-walls",
     "desktop-wallpaper-again",
     "desktop-settings-changed",
+    "desktop-contrast",
     "desktop-app",
     "desktop-app-clicked",
     "desktop-app-closed",
@@ -447,7 +448,10 @@ pub enum AppStep {
 }
 
 /// How many clicks `desktop-input` makes in the settings app.
-pub(crate) const SETTINGS_STEPS: u8 = 8;
+pub(crate) const SETTINGS_STEPS: u8 = 10;
+/// The step after which the icons have been put away; the two after it turn high
+/// contrast on.
+pub(crate) const SETTINGS_CHANGED: u8 = 8;
 
 /// The desktop of `desktop-input` with the Settings app in its own process: just
 /// opened (`step` 0), with its page of wallpapers (1), after one is picked (2), and
@@ -465,7 +469,7 @@ pub fn settings_desktop(
     editor.hear()?;
     editor.picture()?;
     let left = (to.0, to.1 + 7);
-    let mut desktop = editor.desktop;
+    let mut desktop = std::mem::take(&mut editor.desktop);
     desktop.host_app(AppId::Settings);
     let dock = desktop.dock_button_center(AppId::Settings);
     let machine = StillMachine::default();
@@ -497,6 +501,8 @@ pub fn settings_desktop(
         "pekerstr:1:2",
         "Skrivebord",
         "",
+        "Utseende",
+        "",
     ];
     for button in buttons.iter().take(usize::from(step)) {
         at = match *button {
@@ -515,7 +521,14 @@ pub fn settings_desktop(
         app.app.refresh();
         app.picture()?;
     }
-    Ok((app.desktop, at))
+    let mut desktop = app.desktop;
+    // With other colours every app draws again, also the editor behind.
+    if step >= SETTINGS_STEPS {
+        editor.desktop = desktop;
+        editor.picture()?;
+        desktop = editor.desktop;
+    }
+    Ok((desktop, at))
 }
 
 /// A Varde app as the display service and its process have it between them.
@@ -632,7 +645,8 @@ impl Calculator {
         let (w, h) = self.size;
         let mut px = vec![0u32; (w * h) as usize];
         let mut c = Canvas::new(&mut px, w as u32, h as u32).ok_or("bad app size")?;
-        let palette = Appearance::Dark.palette();
+        let high = self.desktop.app_settings()[usize::from(zelqa_window::setting::CONTRAST)];
+        let palette = Appearance::Dark.with_contrast(high == 1).palette();
         c.fill(palette.surface);
         self.app.draw(&mut c, palette);
         let taken = self.desktop.set_app_picture(self.id, w, h, &px);
@@ -1059,12 +1073,14 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
         | "desktop-settings-walls"
         | "desktop-wallpaper"
         | "desktop-wallpaper-again"
-        | "desktop-settings-changed" => {
+        | "desktop-settings-changed"
+        | "desktop-contrast" => {
             let step = match name {
                 "desktop-settings-app" => 0,
                 "desktop-settings-walls" => 1,
                 "desktop-wallpaper" => 2,
                 "desktop-wallpaper-again" => 3,
+                "desktop-settings-changed" => SETTINGS_CHANGED,
                 _ => SETTINGS_STEPS,
             };
             let (desktop, (x, y)) = settings_desktop(c.width(), c.height(), step)?;
@@ -1350,6 +1366,7 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-settings-walls"
             | "desktop-wallpaper-again"
             | "desktop-settings-changed"
+            | "desktop-contrast"
             | "desktop-app"
             | "desktop-app-clicked"
             | "desktop-app-closed"

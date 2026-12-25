@@ -55,7 +55,24 @@ pub const PALETTE_KEYS: &[&str] = &[
     "shadow",
 ];
 
-pub const PALETTES: &[&str] = &["dark", "light"];
+pub const PALETTES: &[&str] = &["dark", "light", "dark_contrast", "light_contrast"];
+
+/// What the high contrast palettes must reach besides [`CONTRAST_RULES`].
+pub const HIGH_RULES: &[(&str, &str, f64)] = &[
+    ("text", "background", 15.0),
+    ("text", "surface", 15.0),
+    ("text", "surface_raised", 15.0),
+    ("text_muted", "background", 10.0),
+    ("text_muted", "surface", 10.0),
+    ("text_muted", "surface_raised", 10.0),
+    ("line", "background", 4.5),
+    ("line", "surface", 4.5),
+    ("on_accent", "accent", 7.0),
+    ("on_signal", "signal", 7.0),
+    ("success", "background", 7.0),
+    ("warning", "background", 7.0),
+    ("danger", "background", 7.0),
+];
 
 /// (foreground, background, minimum WCAG 2.2 contrast ratio). 7.0 = AAA body text,
 /// 4.5 = AA body text, 3.0 = large text and UI components.
@@ -239,7 +256,9 @@ pub fn generate(doc: &Doc) -> Result<String, String> {
     for key in doc.keys() {
         let (sec, k) = key.rsplit_once('.').unwrap_or(("", key));
         let known = match sec {
-            "color.dark" | "color.light" => PALETTE_KEYS.contains(&k),
+            "color.dark" | "color.light" | "color.dark_contrast" | "color.light_contrast" => {
+                PALETTE_KEYS.contains(&k)
+            }
             "type" => TYPE_KEYS.contains(&k),
             "space" => k == "scale",
             "radius" => RADIUS_KEYS.contains(&k),
@@ -262,7 +281,11 @@ pub fn generate(doc: &Doc) -> Result<String, String> {
             };
             colors.insert(*k, v);
         }
-        for (fg, bg, min) in CONTRAST_RULES {
+        let high: &[(&str, &str, f64)] = match p.ends_with("_contrast") {
+            true => HIGH_RULES,
+            false => &[],
+        };
+        for (fg, bg, min) in CONTRAST_RULES.iter().chain(high) {
             let r = contrast(colors[fg], colors[bg]);
             if r < *min {
                 return Err(format!(

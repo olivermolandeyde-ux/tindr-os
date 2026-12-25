@@ -60,6 +60,7 @@ pub enum AppEvent {
         h: i32,
         k: i32,
         dark: bool,
+        contrast: bool,
     },
     /// Where the pointer is, from the corner of the inside of the window.
     Pointer {
@@ -88,7 +89,7 @@ pub enum AppPointer {
 pub(crate) struct Hosted {
     pub app: AppId,
     open: bool,
-    told: Option<(i32, i32, i32, bool)>,
+    told: Option<(i32, i32, i32, bool, bool)>,
     /// The size the app would like the inside of its window to be, at scale 1.
     pub wanted: Option<(i32, i32)>,
     /// Width, height and pixels of the last picture.
@@ -223,6 +224,7 @@ impl Desktop {
         out[usize::from(setting::ARROW_SIZE)] = prefs.size();
         out[usize::from(setting::SCALE)] = prefs.scale();
         out[usize::from(setting::LAYOUT)] = prefs.layout();
+        out[usize::from(setting::CONTRAST)] = u32::from(prefs.contrast());
         out
     }
 
@@ -236,6 +238,7 @@ impl Desktop {
             setting::HOUR12 if value <= 1 => prefs.set_hour12(on),
             setting::DATE if value <= 1 => prefs.set_date(on),
             setting::NATURAL if value <= 1 => prefs.set_natural(on),
+            setting::CONTRAST if value <= 1 => prefs.set_contrast(on),
             setting::SPEED if value <= 2 => prefs.set_speed(value),
             setting::USER if value <= crate::prefs::USERS => prefs.set_user(value),
             setting::ARROW if value <= 1 => prefs.set_arrow(value),
@@ -305,7 +308,8 @@ impl Desktop {
             | setting::ARROW
             | setting::ARROW_SIZE
             | setting::SCALE
-            | setting::LAYOUT => {
+            | setting::LAYOUT
+            | setting::CONTRAST => {
                 return self.set_pref(key, value);
             }
             _ => return false,
@@ -321,7 +325,8 @@ impl Desktop {
     pub fn app_events(&mut self) -> Vec<AppEvent> {
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
-        let dark = self.theme.appearance() == zelqa_design::Appearance::Dark;
+        let dark = self.theme == zelqa_ui::Theme::Dark;
+        let contrast = self.prefs.contrast();
         let mut out = Vec::new();
         for i in 0..self.hosted.apps.len() {
             let app = self.hosted.apps[i].app;
@@ -349,7 +354,7 @@ impl Desktop {
                 });
             }
             if let Some(r) = size.filter(|_| a.open) {
-                let now = (r.w, r.h, k, dark);
+                let now = (r.w, r.h, k, dark, contrast);
                 if a.told != Some(now) && r.w > 0 && r.h > 0 {
                     a.told = Some(now);
                     out.push(AppEvent::Size {
@@ -358,6 +363,7 @@ impl Desktop {
                         h: r.h,
                         k,
                         dark,
+                        contrast,
                     });
                 }
             }
@@ -490,7 +496,7 @@ impl Desktop {
         };
         let round = 13 * k;
         // Where the picture does not reach, the window is plain.
-        let plain = self.theme.appearance().palette().surface;
+        let plain = self.appearance().palette().surface;
         for y in 0..r.h {
             for x in 0..r.w {
                 if x >= *w || y >= *h {

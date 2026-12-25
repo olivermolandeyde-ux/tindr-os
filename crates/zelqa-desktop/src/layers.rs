@@ -209,7 +209,7 @@ impl Desktop {
     ) {
         let (w, h) = (c.width(), c.height());
         let k = self.k();
-        let p = self.theme.appearance().palette();
+        let p = self.appearance().palette();
         let apart = self.content_is_apart((w, h), k);
         if from.is_none() {
             self.draw_backdrop(c, k);
@@ -260,7 +260,7 @@ impl Desktop {
 
     fn draw_search(&self, c: &mut Canvas<'_>) {
         let k = self.k();
-        self.draw_finder(c, k, self.theme.appearance().palette());
+        self.draw_finder(c, k, self.appearance().palette());
     }
 
     /// The same picture as [`Self::render_without_caret`] gives over `wallpaper`, on a
@@ -305,7 +305,7 @@ impl Desktop {
                 .map_or(Rect::new(0, 0, 0, 0), |&(_, r)| r);
             c.copy_part(&layers.pixels, r);
             self.caret.set(None);
-            self.draw_front(c, k, self.theme.appearance().palette());
+            self.draw_front(c, k, self.appearance().palette());
             return Some(r);
         }
         // Kept pixels of a window under the dock hold its text already, so the caret in
@@ -344,10 +344,13 @@ impl Desktop {
     pub fn hover(&self, x: i32, y: i32) -> Option<Light> {
         let (rect, radius) = self.hover_place(x, y)?;
         // White cannot be seen on what is nearly white already.
-        let (color, alpha) = match self.theme {
+        let (color, mut alpha) = match self.theme {
             Theme::Dark => (Color::rgb(255, 255, 255), 34),
             Theme::Light => (Color::rgb(16, 24, 32), 30),
         };
+        if self.prefs.contrast() {
+            alpha *= 2;
+        }
         Some(Light {
             rect,
             radius,
