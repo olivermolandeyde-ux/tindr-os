@@ -41,9 +41,26 @@ fn main() {
             let limits = Limits {
                 pages_per_site: 400,
                 delay: Duration::from_secs(2),
+                publish_every: 50,
                 local: false,
             };
-            let found = crawl(&starts, limits, &mut |line| println!("{line}"));
+            // A long round is searchable as it goes, once it has more than what is
+            // served: a first round need not be waited out.
+            let found = crawl(
+                &starts,
+                limits,
+                &mut |line| println!("{line}"),
+                &mut |index| {
+                    let served = shared.read().unwrap_or_else(|e| e.into_inner()).len();
+                    if index.len() <= served {
+                        return;
+                    }
+                    match index.save(&data).and_then(|()| Index::load(&data)) {
+                        Ok(copy) => *shared.write().unwrap_or_else(|e| e.into_inner()) = copy,
+                        Err(why) => eprintln!("surfy: cannot save: {why}"),
+                    }
+                },
+            );
             println!("surfy: read {} pages", found.len());
             // A round that found nothing keeps what was there.
             if !found.is_empty() {

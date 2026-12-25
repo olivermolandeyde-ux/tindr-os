@@ -127,9 +127,19 @@ fn a_site_is_read_as_it_allows() {
     let limits = Limits {
         pages_per_site: 20,
         delay: Duration::from_millis(1),
+        publish_every: 1,
         local: true,
     };
-    let index = crawl(&[format!("{address}/")], limits, &mut |_| {});
+    let mut seen = Vec::new();
+    let index = crawl(
+        &[format!("{address}/")],
+        limits,
+        &mut |_| {},
+        &mut |so_far| {
+            seen.push(so_far.len());
+        },
+    );
+    assert_eq!(seen, [1, 2], "handed over while the reading goes on");
     let asked = asked.lock().unwrap().clone();
     assert_eq!(asked[0], "/robots.txt");
     assert!(!asked.iter().any(|p| p.starts_with("/nei")), "{asked:?}");

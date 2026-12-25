@@ -23,6 +23,8 @@ const MOST_ADDRESS: usize = 2048;
 pub struct Limits {
     pub pages_per_site: usize,
     pub delay: Duration,
+    /// What has been kept is handed over each time this many more pages are.
+    pub publish_every: usize,
     /// Only for tests: sites on this machine.
     pub local: bool,
 }
@@ -76,8 +78,13 @@ fn rules_of(web: &mut Web, start: &Url) -> Rules {
 }
 
 /// Reads the sites beginning at `starts` and gives what was found. `said` hears what
-/// happens, a line at a time.
-pub fn crawl(starts: &[String], limits: Limits, said: &mut dyn FnMut(&str)) -> Index {
+/// happens, a line at a time, and `so_far` gets what is kept while the reading goes on.
+pub fn crawl(
+    starts: &[String],
+    limits: Limits,
+    said: &mut dyn FnMut(&str),
+    so_far: &mut dyn FnMut(&Index),
+) -> Index {
     let mut web = Web::new(limits.local);
     let mut sites = Vec::new();
     for start in starts {
@@ -162,8 +169,9 @@ pub fn crawl(starts: &[String], limits: Limits, said: &mut dyn FnMut(&str)) -> I
                 title: read.title,
                 text: read.text,
             });
-            if index.len() % 50 == 0 {
+            if index.len() % limits.publish_every.max(1) == 0 {
                 said(&format!("{} pages kept", index.len()));
+                so_far(&index);
             }
         }
     }

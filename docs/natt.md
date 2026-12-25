@@ -176,3 +176,6 @@ og sendt: `zelqa-hp-25des-kontrast.zip`, fra 5fcef51. Ikke prøvd på ekte maski
 
 Neste punkter i planen, engelsk språk og velkomstflyt, er ikke begynt. Engelsk berører
 tekstene i alle apper og skrivebordet og er et stort arbeid.
+
+Surfy: søket får nå sidene mens den første runden pågår (hver 50. side), så du slipper å
+vente til alle nettstedene er lest.
