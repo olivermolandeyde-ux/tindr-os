@@ -2654,3 +2654,10 @@ Oliver gjenstår.
 
 Adressefeltet fyller linja og har lås eller «Ikke sikker» inne i seg, siden går ut til
 kantene, søkefeltet har søkeikon og flisene en svak bakgrunn. Ny karakter gjenstår.
+
+## 2026-12-25 – Surfy og nytt merke
+
+Oliver: ordentlig logo uten bakgrunn, søkemotoren heter Surfy. Startsiden har planeten fra
+ikonet (uten flisa bak, i tekstfargen) og navnet Surfy; treffene kommer fra DuckDuckGo, og det
+står på siden. Oliver har en server i Azure og vil ha en egen søkemotor der: ikke fjern,
+omstart eller endre noe annet på den. Venter på type og størrelse.

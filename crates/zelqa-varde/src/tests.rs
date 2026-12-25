@@ -5052,7 +5052,8 @@ fn remembered(b: &Bench, name: &str) -> String {
 #[test]
 fn the_start_page_has_shortcuts_and_remembers_what_was_visited() {
     let mut b = nett();
-    b.shows("Hva vil du finne?");
+    b.shows("Surfy");
+    b.shows("Søketreffene kommer fra DuckDuckGo");
     assert!(page_text(&b).is_empty(), "no page is shown at the start");
     for name in ["Konfidensiell", "NRK", "VG", "Wikipedia"] {
         b.find(Kind::Button, &format!("side:{name}"));

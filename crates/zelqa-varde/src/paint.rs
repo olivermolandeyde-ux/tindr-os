@@ -490,12 +490,8 @@ impl Scene<'_> {
                 };
                 write(c, &text, (x, baseline(r, &style)), &style, ink);
             }
-            Kind::Icon if n.text == "merke:nett" => {
-                c.fill_round_rect(r, r.w / 2, hex(COLOURS[0]), 255);
-                let in_by = r.w / 6;
-                let inside = Rect::new(r.x + in_by, r.y + in_by, r.w - 2 * in_by, r.h - 2 * in_by);
-                icon(c, "globus", inside, hex(0x00ff_ffff));
-            }
+            // The drawing of the browser's icon on its own, in the colour of the text.
+            Kind::Icon if n.text == "merke:nett" => mark(c, r, p.text),
             // A warning is in the signal colour, so that it is not taken for the rest.
             Kind::Icon if n.text == "varsel" => icon(c, &n.text, r, p.signal),
             Kind::Icon if face(&n.text).is_some() => {
@@ -946,6 +942,35 @@ const PICTURE_NAMES: [&str; 13] = [
 const PICTURES_ALL: usize = PICTURE_NAMES.len();
 const _: () = assert!(PICTURES.len() == PICTURES_ALL * PICTURE_SIDE * PICTURE_SIDE * 4);
 
+/// The browser's mark, one byte of cover a pixel. Made by `assets/icons/apps/build.py`.
+const MARK_COVER: &[u8] = include_bytes!("../../../assets/icons/zelqa-browser-mark.a8");
+const MARK_SIDE: usize = 192;
+const _: () = assert!(MARK_COVER.len() == MARK_SIDE * MARK_SIDE);
+
+/// Draws the browser's mark in `ink`, filling `r`.
+fn mark(c: &mut Canvas<'_>, r: Rect, ink: Color) {
+    let side = r.w.min(r.h).max(1) as usize;
+    let (left, top) = (r.x + (r.w - side as i32) / 2, r.y + (r.h - side as i32) / 2);
+    for y in 0..side {
+        let rows = y * MARK_SIDE / side..((y + 1) * MARK_SIDE / side).max(y * MARK_SIDE / side + 1);
+        for x in 0..side {
+            // The mean of the pixels of the drawing under this one.
+            let from = x * MARK_SIDE / side;
+            let columns = from..((x + 1) * MARK_SIDE / side).max(from + 1);
+            let (mut sum, mut n) = (0usize, 0usize);
+            for sy in rows.clone() {
+                for sx in columns.clone() {
+                    sum += usize::from(MARK_COVER.get(sy * MARK_SIDE + sx).copied().unwrap_or(0));
+                    n += 1;
+                }
+            }
+            if sum > 0 {
+                c.blend(left + x as i32, top + y as i32, ink, (sum / n) as u8);
+            }
+        }
+    }
+}
+
 fn picture(name: &str) -> Option<usize> {
     PICTURE_NAMES.iter().position(|&n| n == name)
 }
@@ -1114,30 +1139,6 @@ fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {
             (6, 6),
             (8, 1),
         ]],
-        "globus" => &[
-            &[
-                (6, 2),
-                (10, 2),
-                (13, 4),
-                (14, 8),
-                (13, 12),
-                (10, 14),
-                (6, 14),
-            ],
-            &[(6, 14), (3, 12), (2, 8), (3, 4), (6, 2)],
-            &[(2, 8), (14, 8)],
-            &[
-                (8, 2),
-                (6, 4),
-                (5, 8),
-                (6, 12),
-                (8, 14),
-                (10, 12),
-                (11, 8),
-                (10, 4),
-                (8, 2),
-            ],
-        ],
         "hjem" => &[
             &[(2, 8), (8, 2), (14, 8)],
             &[(4, 7), (4, 14), (12, 14), (12, 7)],

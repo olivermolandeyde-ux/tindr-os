@@ -81,7 +81,7 @@ pub(crate) const ICON: i32 = 20;
 pub(crate) const SIGN_KEY: i32 = 36;
 pub(crate) const SHORTCUT: (i32, i32) = (116, 100);
 pub(crate) const PAGE_ROW: i32 = 46;
-pub(crate) const MARK: i32 = 60;
+pub(crate) const MARK: i32 = 72;
 
 pub(crate) fn step(n: i32, k: i32) -> i32 {
     STEPS[n.clamp(0, STEPS.len() as i32 - 1) as usize] * k

@@ -34,3 +34,15 @@ sheet = Image.new("RGBA", (SIDE * len(SHEET), SIDE))
 for i, name in enumerate(SHEET):
     sheet.paste(Image.open(HERE / f"{name}.png").resize((SIDE, SIDE), Image.LANCZOS), (i * SIDE, 0))
 (HERE.parent / "zelqa-apps.rgba").write_bytes(sheet.tobytes())
+# The browser's mark on its start page: the white drawing of its icon without the tile
+# behind it, as one byte of cover per pixel, so that it takes the colour of the text.
+tile = Image.open(HERE / "browser.png").convert("RGBA")
+# The tile is blue, with next to no red; the drawing is white. Its bright rim is left out.
+red = tile.getchannel("R").crop((16, 16, 240, 240))
+cover = red.point(lambda v: max(0, min(255, (v - 70) * 255 // 170)))
+left, top, right, bottom = cover.point(lambda v: 255 if v > 40 else 0).getbbox()
+side = max(right - left, bottom - top) + 4
+square = Image.new("L", (side, side), 0)
+square.paste(cover.crop((left, top, right, bottom)),
+             ((side - (right - left)) // 2, (side - (bottom - top)) // 2))
+(HERE.parent / "zelqa-browser-mark.a8").write_bytes(square.resize((192, 192), Image.LANCZOS).tobytes())

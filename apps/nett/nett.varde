@@ -293,13 +293,14 @@ app Nettleser {
                     .etikett("Nettsiden")
             } else {
                 Rull {
-                    Kolonne(avstand: .m, justering: .midt) {
+                    Kolonne(avstand: .s, justering: .midt) {
                         Ikon("merke:nett").etikett("Nett")
-                        Tekst("Hva vil du finne?").stil(.stor)
-                        Tekstfelt(adresse, hint: "søk:Søk eller skriv en adresse") { ny in adresse = ny }
+                        Tekst("Surfy").stil(.stor)
+                        Tekstfelt(adresse, hint: "søk:Søk med Surfy eller skriv en adresse") { ny in adresse = ny }
                             .maksBredde(520)
                             .minHøyde(48)
                         Knapp("") { await gåTil(tolket(adresse)) }.snarvei("\n")
+                        Tekst("Søketreffene kommer fra DuckDuckGo").stil(.dempet)
                         if !merker.erTom {
                             Rekke(avstand: .s) {
                                 for m in merker {
