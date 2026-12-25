@@ -2698,3 +2698,12 @@ hodelinjer, og tastaturet ruller også etter et trykk på en knapp og på starts
   vindu, hint, oversikt), så design 4 (ikonknapper, glidebrytere), og til slutt 5/5/5.
 - `cargo xtask check` og `desktop-input` på x86-64 og ARM64 består. Lys høy kontrast har
   ikke eget gyllent bilde; det er sett i en kladdekopi og dekket av enhetstest.
+
+## 2026-12-25 — Innstillinger → Lyd, fersk vurdering
+
+Oliver ga den første utgaven 2 i design. Fersk underagent: først 3 (design 3, funksjon 4,
+tester 3), etter omarbeiding design 5, funksjon 4, tester 4, og til slutt **design 5,
+funksjon 5, tester 5** (9ccc49f). Funn rettet underveis: siden hoppet ved «Av», «Hør»
+gjorde ingenting ved «Av», lyden fra et trykk kom først ved neste hendelse, og «Angre»
+tok volumet med seg. Igjen til 6: avspillingsknappen og selve draget prøvd i QEMU på ARM,
+dempede brytere og stille-/høy-tegn.
