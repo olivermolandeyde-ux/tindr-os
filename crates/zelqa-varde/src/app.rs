@@ -577,6 +577,11 @@ impl App {
     }
 
     /// The middle of the button with this text, for whoever drives the app from outside.
+    /// What the app shows, in words.
+    pub fn describe(&self) -> Vec<crate::a11y::Element> {
+        crate::a11y::describe(&self.host.tree)
+    }
+
     pub fn button_centre(&self, text: &str) -> Option<(i32, i32)> {
         let nodes = &self.host.tree.nodes;
         // The last one: a side bar that names the same folder comes first.

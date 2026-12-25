@@ -12,6 +12,7 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod a11y;
 mod app;
 pub mod canvas;
 mod edit;

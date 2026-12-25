@@ -5548,3 +5548,56 @@ fn the_sound_page_has_a_slider_and_each_sound_to_hear_and_turn_off() {
     assert!(silent.iter().all(|key| key.1), "{silent:?}");
     assert_eq!(silent.map(|key| key.0), loud.map(|key| key.0));
 }
+
+#[test]
+fn a_screen_reader_is_told_every_control_of_a_page_with_a_name() {
+    use crate::a11y::Role;
+    let mut b = settings_app();
+    let named = |b: &Bench, role: Role| -> Vec<(String, String)> {
+        let all = b.app.describe().into_iter();
+        all.filter(|e| e.role == role)
+            .map(|e| (e.name, e.state))
+            .collect()
+    };
+    let pair = |name: &str, state: &str| (String::from(name), String::from(state));
+    // The switches have no words of their own: theirs are those on their line.
+    assert_eq!(
+        named(&b, Role::Switch),
+        [
+            pair("Vinduer side om side", "av"),
+            pair("Høy kontrast", "av"),
+            pair("Animasjoner", "på"),
+        ]
+    );
+    let buttons = named(&b, Role::Button);
+    assert!(buttons.contains(&pair("Mørkt", "")), "{buttons:?}");
+    assert!(
+        buttons
+            .iter()
+            .all(|b| !b.0.is_empty() && !b.0.contains(':'))
+    );
+    assert_eq!(named(&b, Role::Field), [pair("Søk", "")]);
+    // The sound page, silent: the slider says where it is, the dead keys that they are.
+    for (name, value) in [("lydkort", "1"), ("volum", "0")] {
+        b.machine
+            .0
+            .borrow_mut()
+            .settings
+            .push((name.into(), value.into()));
+    }
+    b.app.refresh();
+    b.click("Lyd");
+    settle(&mut b);
+    assert_eq!(named(&b, Role::Slider), [pair("Volum", "0 av 100")]);
+    let buttons = named(&b, Role::Button);
+    assert!(
+        buttons.contains(&pair("Hør oppstartslyden", "avslått")),
+        "{buttons:?}"
+    );
+    let switches = named(&b, Role::Switch);
+    assert_eq!(switches.len(), 2);
+    assert!(
+        switches[0].0 == "Oppstart" && switches[1].0 == "Varsel",
+        "{switches:?}"
+    );
+}
