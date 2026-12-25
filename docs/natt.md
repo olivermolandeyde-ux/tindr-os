@@ -203,3 +203,6 @@ eller engelsk språk? Jeg og Varde-økta mener det valget er ditt.
 
 **Wi-Fi: Intels fastvare starter på HP-en** (25. desember, ettermiddag). Det gir ikke nett
 ennå. Neste: ta imot meldingene fra fastvaren.
+
+**Wi-Fi: vi hører kortet.** Fastvaren melder «alt i orden» (`0xCAFE`) på HP-en. Neste:
+kommandokøen, så vi kan snakke tilbake.

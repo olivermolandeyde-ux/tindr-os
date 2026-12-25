@@ -51,3 +51,9 @@ Trinn 3 i mindre biter:
 5. Først da kan det søkes etter nettverk.
 
 Punkt 3 krever kommandokøen, som ikke er skrevet ennå.
+
+### Trinn 3, bit 1 virker (25. desember, kveld, wifi8)
+
+Meldinger fra kortet på HP-en: `00/01` «i live» med status `0xCAFE` (152 byte), `00/b1`
+(20 byte) og `09/ff` (12 byte). Den ekstra nullstillingen i `probe` (wifi7) stoppet
+fastvaren og er tatt bort.
