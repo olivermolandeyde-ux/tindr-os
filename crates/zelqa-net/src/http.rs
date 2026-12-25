@@ -13,11 +13,11 @@ use alloc::vec::Vec;
 use crate::NetError;
 
 /// Largest response header block (status line and headers) in bytes.
-pub const MAX_HEADER_BYTES: usize = 8192;
+pub const MAX_HEADER_BYTES: usize = 32 * 1024;
 /// Largest number of response header fields.
-pub const MAX_HEADERS: usize = 64;
-/// Largest response body kept in memory.
-pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+pub const MAX_HEADERS: usize = 128;
+/// Largest response body kept in memory: the front pages of large sites are a few MB.
+pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
 /// Errors from building a request or parsing a response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

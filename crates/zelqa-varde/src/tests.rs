@@ -5238,6 +5238,30 @@ fn a_click_in_the_address_marks_it_so_that_writing_replaces_it() {
 }
 
 #[test]
+fn keys_scroll_after_a_button_and_a_very_large_page_is_shown() {
+    let filler = "<div><a href=/x>lenke</a> <b>ord</b> og mer tekst her</div>\n".repeat(60_000);
+    assert!(filler.len() > 3_000_000);
+    let mut b = shown(&format!("<p>TOPP</p>{filler}"));
+    let mut ticks = 0;
+    while b.texts().iter().any(|t| t.starts_with("Henter")) && ticks < 20_000 {
+        b.wait(5);
+        ticks += 1;
+    }
+    assert!(page_text(&b).starts_with("TOPP"));
+    let paper = |b: &mut Bench| {
+        let r = b.app.layout.rects[b.first(Kind::Web)];
+        let px = b.picture(dark());
+        px[(r.y * W) as usize..((r.y + r.h) * W) as usize].to_vec()
+    };
+    press(&mut b, "tegn:oppdater");
+    let top = paper(&mut b);
+    b.key(Key::PageDown);
+    assert!(paper(&mut b) != top, "after a button the keys still scroll");
+    b.key(Key::Home);
+    assert!(paper(&mut b) == top);
+}
+
+#[test]
 fn the_shipped_browser_is_built_from_its_source() {
     let source = include_bytes!("../../../apps/nett/nett.varde");
     let lock = include_str!("../../../apps/nett/varde.lock");

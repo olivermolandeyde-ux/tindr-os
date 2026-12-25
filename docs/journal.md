@@ -2684,3 +2684,8 @@ Blokkerende: et klikk i adressefeltet markerte ikke adressen, så ny tekst havne
 gamle. Rettet. Rettet også: navn med æ, ø og å slås opp (Punycode). Ikke rettet: `#`-lenker
 gir ingen ny plass i historikken, og tastetrykk under en treg henting overses. 212
 vertsprøver. Ny vurdering gjenstår.
+
+## 2026-12-25 – Nettleser vurdert: funksjon 5 (design 5, kode 5) – godkjent
+
+Rettet etterpå, fra samme vurdering: sider opp til 4 MB (før 1 MB), 32 kB hoder og 128
+hodelinjer, og tastaturet ruller også etter et trykk på en knapp og på startsiden.

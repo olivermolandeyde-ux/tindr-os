@@ -146,3 +146,6 @@ Uløst: markøren i Editor kom én gang ikke tilbake etter at vinduet var flytte
   mus samtidig, på begge prosessorer. Ikke prøvd på ekte adapter.
 - Intel-nettverkskortet e1000e (det VMware gir) virker nå i vanlig oppstart. Nettleseren har
   hentet en side over både det og USB-kortet i QEMU. Ikke prøvd i VMware.
+- Nettleseren har bestått fersk vurdering: design 5, funksjon 5, kode 5. Rettet underveis
+  blant annet: mellomrom mellom lenker forsvant, klikk i adressefeltet markerte ikke adressen,
+  adresser med æøå virket ikke, store forsider ble avvist.

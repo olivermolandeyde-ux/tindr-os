@@ -1089,7 +1089,7 @@ impl App {
             self.key_in_picker(id, on, key);
             return;
         }
-        if self.browser_key(key, mods) {
+        if self.browser_key(key, mods) || self.scroll_page(key, mods) {
             return;
         }
         // Writing with nothing chosen goes to the search field, where there is one.
@@ -1224,6 +1224,47 @@ impl App {
             return false;
         };
         self.press(id);
+        true
+    }
+
+    /// In a browser the keys that scroll do so also after a button has been pressed
+    /// with the pointer, and on the start page.
+    fn scroll_page(&mut self, key: Key, mods: Mods) -> bool {
+        let scrolls = matches!(
+            key,
+            Key::Up | Key::Down | Key::PageUp | Key::PageDown | Key::Home | Key::End
+        ) || key == Key::Char(' ');
+        let nodes = &self.host.tree.nodes;
+        let at_a_button = self
+            .focused()
+            .is_none_or(|i| nodes[i].kind == Kind::Button && !self.by_keys);
+        if !scrolls || mods.ctrl || mods.alt || !at_a_button || self.signed_field().is_none() {
+            return false;
+        }
+        if let Some(i) = nodes.iter().position(|n| n.kind == Kind::Web) {
+            self.focus = Some(self.id(i));
+            self.by_keys = false;
+            return self.page_key(i, key, mods);
+        }
+        let area = nodes.iter().position(|n| n.kind == Kind::Scroll);
+        let Some(id) = area.map(|i| self.id(i)) else {
+            return false;
+        };
+        let Some((_, frame)) = self.reach(id) else {
+            return false;
+        };
+        let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+        let (step, page) = (40 * self.size.2, frame.h - 40 * self.size.2);
+        let to = match key {
+            Key::Up => gone - step,
+            Key::Down => gone + step,
+            Key::PageUp => gone - page,
+            Key::Home => 0,
+            Key::End => i32::MAX,
+            _ => gone + page,
+        };
+        self.scroll_to(id, to);
+        self.stale = true;
         true
     }
 
