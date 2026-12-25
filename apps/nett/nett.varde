@@ -142,7 +142,8 @@ app Nettleser {
     async fn besøkt() {
         if her.erTom { return }
         var navn = tittel
-        if navn.erTom { navn = her }
+        // A page without a title is called by its site.
+        if navn.erTom { navn = vert(her) }
         var ny = [Merke(adresse: her, navn: navn.splitt("\t").sammen(" "))]
         for m in sist {
             if m.adresse != her && ny.antall < HUSKET { ny.leggTil(m) }
@@ -313,10 +314,8 @@ app Nettleser {
             }
             .utfylling(.s)
             if !melding.erTom {
-                Rekke(avstand: .s) {
-                    Ikon("varsel")
-                    Tekst(melding)
-                }
+                // Without a sign beside it, a long message is wrapped where it stands.
+                Kolonne { Tekst(melding) }
                 .utfylling(.s)
             }
             if !her.erTom {

@@ -5199,6 +5199,33 @@ fn a_shortcut_can_be_taken_away_without_going_there() {
 }
 
 #[test]
+fn after_going_to_a_page_the_keyboard_is_the_pages() {
+    let mut b = nett();
+    let long = format!("<p>topp</p>{}", "<p>rad</p>".repeat(100));
+    let address = "https://fjell.no/lang".to_string();
+    b.machine.0.borrow_mut().pages.insert(address, (200, long));
+    // From the start page, written and sent with the keyboard alone.
+    b.write("fjell.no/lang");
+    b.key(Key::Enter);
+    settle(&mut b);
+    let asked = b.machine.0.borrow().fetches.len();
+    let paper = |b: &mut Bench| {
+        let r = b.app.layout.rects[b.first(Kind::Web)];
+        let px = b.picture(dark());
+        px[(r.y * W) as usize..((r.y + r.h) * W) as usize].to_vec()
+    };
+    let top = paper(&mut b);
+    b.key(Key::PageDown);
+    assert!(paper(&mut b) != top, "the page is scrolled at once");
+    // A space scrolls too, and changes no address.
+    b.key(Key::Char(' '));
+    assert_eq!(b.field_text(), "https://fjell.no/lang");
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(b.machine.0.borrow().fetches.len(), asked);
+}
+
+#[test]
 fn the_shipped_browser_is_built_from_its_source() {
     let source = include_bytes!("../../../apps/nett/nett.varde");
     let lock = include_str!("../../../apps/nett/varde.lock");

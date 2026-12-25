@@ -351,6 +351,7 @@ impl App {
             }
             self.arrange();
             for (id, title) in new {
+                self.hand_to_page(id);
                 self.go_to_named_place(id);
                 if !title.is_empty() {
                     self.tell_text(id, event::TITLE, &title);
@@ -1356,6 +1357,25 @@ impl App {
         Some((page, width))
     }
 
+    /// When a new page has come the keyboard is its own, so that it can be scrolled at
+    /// once and the address is not typed into by mistake. Not while something else than
+    /// that page's address is being written.
+    fn hand_to_page(&mut self, id: i32) {
+        let Some(i) = self.host.tree.find(id) else {
+            return;
+        };
+        let address = &self.host.tree.nodes[i].address;
+        let writing = self.focused().is_some_and(|f| {
+            let n = &self.host.tree.nodes[f];
+            n.kind == Kind::Field && !n.text.is_empty() && n.text != *address
+        });
+        if !writing {
+            self.focus = Some(id);
+            self.by_keys = false;
+            self.stale = true;
+        }
+    }
+
     /// A new page whose address ends in `#name` is read from that place.
     fn go_to_named_place(&mut self, id: i32) {
         let Some((page, width)) = self.host.tree.find(id).and_then(|i| self.page_at(i)) else {
@@ -1408,11 +1428,11 @@ impl App {
             Key::PageDown | Key::Char(' ') => gone + (r.h - 40 * k),
             Key::Home => 0,
             Key::End => i32::MAX,
+            // Also with no link chosen: it is not for the address field then.
             Key::Enter => {
-                let Some(on) = on else {
-                    return false;
-                };
-                self.follow(id, on);
+                if let Some(on) = on {
+                    self.follow(id, on);
+                }
                 return true;
             }
             Key::Tab => {

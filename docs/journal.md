@@ -2670,3 +2670,10 @@ søkefeltet; Ctrl+L, Ctrl+R og Alt+venstre/høyre; mørkt rullefelt på hvite si
 kan fjernes uten å besøke dem; lange navn kortes; snarveiene brytes og midtstilles; lang
 adresse ender i prikker; feil vises med varselmerke. Ikke gjort: rullestilling ved
 «Tilbake». Ny karakter gjenstår.
+
+## 2026-12-25 – Nettleser vurdert: design 5, funksjon 4, kode 5
+
+Blokkerende: adressefeltet beholdt markøren etter Enter, så mellomrom kunne ødelegge
+adressen, og tastaturet rullet ikke siden. Nå går tastaturet til siden når den kommer.
+Sider uten tittel heter det nettstedet heter. 211 vertsprøver. Ny vurdering av funksjon
+gjenstår.
