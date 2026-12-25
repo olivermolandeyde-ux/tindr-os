@@ -4,7 +4,8 @@
 //! keyboard and mouse are served all the while.
 
 use super::{
-    Controller, Device, Dma, Ring, TRB_IOC, TRB_NORMAL, alloc_page, dma_rd8, dma_wr8, wr32,
+    CMD_RESET_ENDPOINT, CMD_SET_TR_DEQUEUE, CMD_STOP_ENDPOINT, Controller, Device, Dma, Ring,
+    TRB_IOC, TRB_NORMAL, alloc_page, dma_rd8, dma_wr8, wr32,
 };
 use zelqa_input::usb::Ethernet;
 
@@ -12,6 +13,8 @@ use zelqa_input::usb::Ethernet;
 const BUFFER: u32 = 2048;
 /// Buffers the card may fill before the driver has looked.
 const WAITING: usize = 4;
+/// Transfers in a row that may fail before the card is given up.
+const MOST_FAILURES: u32 = 20;
 
 pub struct Card {
     slot: u8,
@@ -27,6 +30,8 @@ pub struct Card {
     next: usize,
     sending: bool,
     registered: bool,
+    /// Transfers that have failed since one last went well.
+    failures: u32,
 }
 
 /// Chooses the card's configuration, reads its address and opens its endpoints.
@@ -78,6 +83,7 @@ pub fn set_up(ctl: &mut Controller, dev: &mut Device, card: Ethernet) -> Result<
         next: 0,
         sending: false,
         registered: false,
+        failures: 0,
     })
 }
 
@@ -104,18 +110,59 @@ impl Card {
         Ok(())
     }
 
+    /// Starts an endpoint over after a failed transfer: what waited on it is dropped,
+    /// and it is asked anew. One lost packet must not end the card.
+    fn restart(&mut self, ctl: &mut Controller, dci: u32) -> Result<(), &'static str> {
+        let endpoint = dci << 6;
+        // A halted endpoint is reset and a running one stopped; whichever does not fit
+        // is refused, and either way it is then stopped and may be given a new place.
+        let _ = ctl.command(CMD_RESET_ENDPOINT | endpoint, 0, self.slot, "");
+        let _ = ctl.command(CMD_STOP_ENDPOINT | endpoint, 0, self.slot, "");
+        let ring = match dci == self.in_dci {
+            true => &self.in_ring,
+            false => &self.out_ring,
+        };
+        let from = ring.dequeue_ptr();
+        ctl.command(
+            CMD_SET_TR_DEQUEUE | endpoint,
+            from,
+            self.slot,
+            "the USB network card stopped",
+        )?;
+        if dci == self.in_dci {
+            self.next = 0;
+            for i in 0..WAITING {
+                self.post(ctl, i)?;
+            }
+        } else {
+            // The frame is lost, as the network loses others.
+            self.sending = false;
+        }
+        Ok(())
+    }
+
     /// Takes a finished transfer if it is the card's.
-    pub fn take(&mut self, ctl: &Controller, event: &[u32; 4]) -> Result<bool, &'static str> {
+    pub fn take(&mut self, ctl: &mut Controller, event: &[u32; 4]) -> Result<bool, &'static str> {
         let slot = (event[3] >> 24) as u8;
         let dci = (event[3] >> 16) & 0x1f;
         if slot != self.slot || (dci != self.in_dci && dci != self.out_dci) {
             return Ok(false);
         }
         let code = event[2] >> 24;
+        // 26 to 28 tell of what was dropped when the endpoint was stopped.
+        if (26..=28).contains(&code) {
+            return Ok(true);
+        }
         // 13 is a short packet: a whole frame smaller than the buffer.
         if code != 1 && code != 13 {
-            return Err("the USB network card stopped");
+            self.failures += 1;
+            if self.failures > MOST_FAILURES {
+                return Err("the USB network card stopped");
+            }
+            self.restart(ctl, dci)?;
+            return Ok(true);
         }
+        self.failures = 0;
         if dci == self.out_dci {
             self.sending = false;
             return Ok(true);

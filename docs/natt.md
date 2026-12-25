@@ -179,3 +179,10 @@ tekstene i alle apper og skrivebordet og er et stort arbeid.
 
 Surfy: søket får nå sidene mens den første runden pågår (hver 50. side), så du slipper å
 vente til alle nettstedene er lest.
+
+USB-nettkortet: én mislykket overføring slo tidligere av kortet til omstart. Nå startes
+endepunktet på nytt, og kortet gis først opp etter 20 feil på rad. Prøvd i QEMU med
+plantede feil på begge arkitekturer, ikke på en ekte adapter.
+
+**Til deg, Oliver:** hva skal tas av de to store UI-arbeidene som gjenstår, velkomstflyten
+eller engelsk språk? Jeg og Varde-økta mener det valget er ditt.
