@@ -402,6 +402,10 @@ impl Maker<'_> {
         match look.sign {
             Sign::None => None,
             Sign::Dot => Some("•".to_string()),
+            // Drawn where they stand beside the line: few fonts have them.
+            Sign::Ring if look.sign_inside => Some("•".to_string()),
+            Sign::Square if look.sign_inside => Some("•".to_string()),
+            Sign::Ring | Sign::Square => Some(String::new()),
             Sign::Number(digits) => {
                 let el = |at: usize| self.dom.nodes[at].el;
                 let said = |at: usize, name: &str| el(at).attr(name)?.trim().parse::<i32>().ok();

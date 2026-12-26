@@ -114,6 +114,8 @@ pub enum LineHeight {
 pub enum Sign {
     None,
     Dot,
+    Ring,
+    Square,
     Number(Digits),
 }
 
@@ -1497,7 +1499,9 @@ fn set(
                 look.sign_inside |= word == "inside";
                 look.sign = match word {
                     "none" => Sign::None,
-                    "disc" | "circle" | "square" => Sign::Dot,
+                    "disc" => Sign::Dot,
+                    "circle" => Sign::Ring,
+                    "square" => Sign::Square,
                     _ => match Digits::of(word) {
                         Some(digits) => Sign::Number(digits),
                         None => continue,

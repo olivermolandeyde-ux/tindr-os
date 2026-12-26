@@ -495,13 +495,33 @@ impl Flow {
             let wide = super::boxes::whole(super::boxes::wide(sign, look));
             let first = look.line_height() * 3 / 4 + corner.1;
             let base = frag.first_line().unwrap_or(first);
-            let sign = Mark::Words {
-                x: corner.0 - wide - 8,
-                base,
-                text: sign.clone(),
-                wide,
-                look: b.look.clone(),
-                link: None,
+            let sign = if sign.is_empty() {
+                let size = (look.size() as i32 * 3 / 8).max(3);
+                let mut own = look.child();
+                let ring = look.sign == super::look::Sign::Ring;
+                if ring {
+                    own.border = [1; 4];
+                    own.border_ink = [look.ink; 4];
+                    own.radius = own.radius.map(|_| Len::Sum(0.0, 50.0));
+                } else {
+                    own.paper = look.ink;
+                }
+                Mark::Back {
+                    x: corner.0 - size - 9,
+                    y: base - look.size() as i32 * 3 / 8 - size / 2,
+                    w: size,
+                    h: size,
+                    look: Rc::new(own),
+                }
+            } else {
+                Mark::Words {
+                    x: corner.0 - wide - 8,
+                    base,
+                    text: sign.clone(),
+                    wide,
+                    look: b.look.clone(),
+                    link: None,
+                }
             };
             // Read before what it stands in front of.
             frag.marks.insert(0, sign);
@@ -976,6 +996,7 @@ impl Flow {
             room,
             margin,
             auto,
+            row: false,
             frag: Box::new(frag),
         }
     }
@@ -994,13 +1015,14 @@ impl Flow {
             room,
             margin,
             auto,
+            row,
             frag,
         } = cell;
         let mut frag = *frag;
         let high = h - margin[0] - margin[2];
         let fills = matches!(down, Align::Stretch | Align::Auto)
             && b.look.height.is_auto()
-            && b.look.ratio.is_none()
+            && (row || b.look.ratio.is_none())
             && !auto[0]
             && !auto[2];
         if fills && high > 0 {
@@ -1185,6 +1207,7 @@ impl Flow {
                 }
                 high = high.max(whole);
                 let cell = Cell {
+                    row: true,
                     b: m.b,
                     room,
                     margin,
@@ -1317,12 +1340,14 @@ impl Flow {
                 margin,
                 auto,
                 frag,
+                ..
             } = cell;
             y += if auto[0] { each } else { 0 };
             let frag = self.once_more(kid, room, *frag, size);
             let high = frag.h + margin[0] + margin[2];
             let across = own_align(kid, look.align);
             let cell = Cell {
+                row: false,
                 b: kid,
                 room,
                 margin,
@@ -1381,6 +1406,8 @@ pub struct Cell<'b> {
     room: Room,
     pub margin: [i32; 4],
     auto: [bool; 4],
+    /// In a row even one with a shape of its own is stretched.
+    row: bool,
     pub frag: Box<Frag<'b>>,
 }
 

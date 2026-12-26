@@ -2857,3 +2857,8 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   også for de tre feilene vurdereren la inn uten at testene så dem.
 - **Skrifter** (`crates/zelqa-woff`): Brotli stemmer på 404 av 404 prøver, og breddene stemmer med en vanlig
   nettleser på en halv piksel nær for Tindr-sidens skrifter i fem tykkelser.
+- **Tredje vurdering av nettleseren** (85f9502, nå med skrifter): 4 og 4, «nær 5» for koden. Rettet: bokser med
+  `aspect-ratio` som forsvant, innrykk i kode, for brede tabeller, tekst rett i en tabell, ord som ble delt uten
+  lov, striper mellom celler, skygger inne i bokser, merket i `summary`, `<col>` og fast tabelloppsett, grunnlinje
+  for bokser i en linje og merker i lister i lister. Tretten nye tester, også for feilene vurdereren la inn.
+- `app-nett`, `net-http` og `browser` er grønne i QEMU på begge arkitekturer med skriftene, og `check` er OK.

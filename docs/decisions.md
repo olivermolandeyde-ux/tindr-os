@@ -2740,3 +2740,9 @@ Alternativer: (a) bare våre egne fire skrifter, (b) nettskriftene med et ferdig
 Teksten vises med en gang i våre egne skrifter og byttes når sidens skrifter har kommet, alle
 på én gang. Bare filer med bokstaver som faktisk står på siden, hentes; høyst 32 per side.
 Er en skrift ødelagt, blir teksten stående i våre egne.
+
+## 26. desember: lange ord på nettsider
+
+Alternativer: (a) dele alle ord som er bredere enn boksen, (b) gjøre som siden sier. (a) delte
+vanlige norske ord midt i («Sentral/bordet»). Valgt: **(b)**, med ett unntak: et ord som er
+bredere enn hele vinduet deles, for vi kan ikke rulle sidelengs.

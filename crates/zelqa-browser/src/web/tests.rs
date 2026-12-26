@@ -1522,3 +1522,30 @@ fn a_cell_over_two_columns_gives_both_more_room() {
     assert_eq!(shown.layout.height, 40);
     assert!(at(&shown, "b").0 > 60);
 }
+
+#[test]
+fn a_shape_is_stretched_in_a_row() {
+    let css = "main { display: flex } div { width: 100px; aspect-ratio: 1; background: #fe0000 } p { margin: 0; height: 150px }";
+    assert_eq!(
+        one(&page(css, "<main><div></div><p></p></main>"), RED),
+        (0, 0, 100, 150)
+    );
+}
+
+#[test]
+fn lists_in_lists_have_other_marks() {
+    let marks = |body: &str| {
+        let shown = page("", body);
+        let each = shown.layout.paints.iter().filter_map(|p| match p {
+            Paint::Box {
+                rect, fill, border, ..
+            } => Some((rect.w, border[0], fill.1)),
+            _ => None,
+        });
+        (words(&shown.layout), each.collect::<Vec<_>>())
+    };
+    let (said, drawn) = marks("<ul><li>a<ul><li>b<ul><li>c</ul></ul></ul>");
+    assert_eq!(said, "•abc");
+    // A ring, and then a square.
+    assert_eq!(drawn, [(6, 1, 0), (6, 0, 255)]);
+}
