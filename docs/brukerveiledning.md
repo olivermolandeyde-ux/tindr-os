@@ -26,6 +26,10 @@ ZELQA spiller en kort lyd når skrivebordet er klart og når det kommer et varse
 foreløpig bare med lydkortet i virtuelle maskiner (HD Audio). Finner ZELQA ikke et lydkort
 det kan bruke, sier siden Lyd ifra og viser ikke noe volum.
 
+Innstillinger → Om ZELQA → «Vis velkomsten» tar deg gjennom de viktigste valgene: tastatur,
+lyst eller mørkt, bakgrunn, klokke, pekerfart, volum og brukerbilde. Språk utover bokmål,
+egen bruker med passord, ZELQA-konto og bilde fra kamera vises, men virker ikke ennå.
+
 ## Nett
 
 - Skriv en adresse, eller noe du vil søke etter, og trykk Enter. Søketreffene kommer fra

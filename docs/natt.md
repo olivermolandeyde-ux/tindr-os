@@ -222,3 +222,19 @@ kommandokøen, så vi kan snakke tilbake.
   timer er ikke kjørt ennå.
 - **Skjermleser:** appene kan beskrive det de viser. Meldingene til skrivebordet og selve
   API-et gjenstår.
+
+## 25.–26. desember: det som er gjort
+
+- **Lyd:** dine to lyder spilles ved oppstart og varsel; volum og av/på i Innstillinger → Lyd.
+  Godkjent 5/5/5. Virker i virtuell maskin, ikke på HP-en.
+- **Velkomsten:** tastatur, utseende, klokke, mus, volum og brukerbilde virker. Skjermene for
+  språk, bruker, ZELQA-konto, innlogging og kamera er laget, men avslått (docs/STUBS.md).
+- **Surfy:** nettsteder leses samtidig. Ikke installert på serveren.
+- **Stresstest:** én time uten funn (544 apper). Åtte timer gjenstår.
+- **Skjermleser:** appene kan beskrive det de viser. Selve API-et gjenstår.
+- **Passord:** `crates/zelqa-user` (Argon2id) og passordfelt i verten er klare, ikke koblet inn.
+- **Reproduserbare bygg:** samme kildekode gir samme bilder.
+- **Funnet og rettet:** lydfilene dine lå ikke i git; byggeskriptet bygde ikke alle endringer;
+  lyddriveren ga opp etter første lyd; «Angre» tok volumet.
+- **Til deg:** bytt SSH-nøkkelen til Azure-serveren (den ligger ifølge hovedkvarteret i det
+  offentlige Varde-repoet). Prøv gjerne wifi10 på HP-en.
