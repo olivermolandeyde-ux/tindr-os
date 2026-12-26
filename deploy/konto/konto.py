@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""ZELQA account service: one-time codes by e-mail and signed logins.
+"""ZELQA account service: accounts, one-time codes by e-mail and signed logins.
 
 Listens on loopback only; a reverse proxy terminates HTTPS in front of it.
-Stored on disk: e-mail address, machine id and time. Codes (as keyed hashes)
-and rate counters live in memory only.
+Stored in PostgreSQL: e-mail address, Argon2id password hash, hashed session
+tokens, machine id and times. Codes (as keyed hashes), accounts waiting for
+confirmation and rate counters live in memory only.
 """
 
 import hashlib
@@ -20,10 +21,14 @@ import ssl
 import sys
 import threading
 import time
+import unicodedata
 from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import psycopg2
+from argon2 import PasswordHasher, Type
+from argon2.exceptions import VerificationError
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -35,9 +40,17 @@ MAILS_PER_IP = 10       # requests that may send mail, per IP, per hour
 CHECKS_PER_IP = 60      # code checks, per IP, per hour
 MAILS_TOTAL = 100       # all outgoing mail per hour, protects the mail server
 MAX_TRACKED = 20000     # upper bound on in-memory entries
-MAX_BODY = 2048
+MAX_BODY = 4096
+LOGINS_PER_IP = 30      # password checks, per IP, per hour
+FREE_FAILURES = 2       # wrong passwords before the first wait
+FIRST_WAIT = 30         # seconds, doubled for each further wrong password
+MAX_WAIT = 900
+PASSWORD_MIN = 10
+PASSWORD_MAX = 128
+TOKEN_TTL = 30 * 24 * HOUR
 
 HEX32 = re.compile(r"[0-9a-fA-F]{32}")
+HEX64 = re.compile(r"[0-9a-fA-F]{64}")
 CODE = re.compile(r"[0-9]{8}")
 EMAIL = re.compile(r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@"
                    r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
@@ -52,40 +65,169 @@ def normalize_email(value):
     return value
 
 
+def normalize_password(value):
+    if not isinstance(value, str):
+        return None
+    value = unicodedata.normalize("NFC", value)
+    if not PASSWORD_MIN <= len(value) <= PASSWORD_MAX:
+        return None
+    try:
+        value.encode()
+    except UnicodeEncodeError:  # lone surrogates from JSON escapes
+        return None
+    return value
+
+
+def token_hash(token):
+    return hashlib.sha256(token.lower().encode()).digest()
+
+
+def is_hex64(value):
+    return isinstance(value, str) and HEX64.fullmatch(value) is not None
+
+
 def is_hex32(value):
     return isinstance(value, str) and HEX32.fullmatch(value) is not None
 
 
-class Store:
-    """The only persistent data: machine id, e-mail address, time."""
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS maskin (
+    maskin text PRIMARY KEY, epost text NOT NULL, tid bigint NOT NULL);
+CREATE TABLE IF NOT EXISTS konto (
+    epost text PRIMARY KEY, passordhash text NOT NULL, laget bigint NOT NULL, endret bigint NOT NULL);
+CREATE TABLE IF NOT EXISTS token (
+    hash bytea PRIMARY KEY, epost text NOT NULL REFERENCES konto ON DELETE CASCADE,
+    laget bigint NOT NULL, utloper bigint NOT NULL);
+"""
 
-    def __init__(self, path):
+
+class Store:
+    """The only persistent data. Every method is one transaction."""
+
+    def __init__(self, dsn):
+        self._dsn = dsn
         self._lock = threading.Lock()
-        self._db = sqlite3.connect(path, check_same_thread=False)
-        self._db.execute("PRAGMA secure_delete = ON")
-        self._db.execute("CREATE TABLE IF NOT EXISTS bruker ("
-                         "maskin TEXT PRIMARY KEY, epost TEXT NOT NULL, tid INTEGER NOT NULL)")
-        self._db.commit()
+        self._db = None
+        self._run(lambda cur: cur.execute(SCHEMA))
+
+    def _run(self, work):
+        with self._lock:
+            for attempt in (1, 2):
+                try:
+                    if self._db is None or self._db.closed:
+                        self._db = psycopg2.connect(self._dsn)
+                    with self._db, self._db.cursor() as cur:
+                        return work(cur)
+                except (psycopg2.OperationalError, psycopg2.InterfaceError):
+                    self.close()  # the database was restarted; reconnect once
+                    if attempt == 2:
+                        raise
+
+    def close(self):
+        if self._db is not None:
+            self._db.close()
+            self._db = None
+
+    def _one(self, sql, args):
+        def work(cur):
+            cur.execute(sql, args)
+            row = cur.fetchone()
+            return row[0] if row else None
+        return self._run(work)
 
     def email_for(self, machine):
-        with self._lock:
-            row = self._db.execute("SELECT epost FROM bruker WHERE maskin = ?", (machine,)).fetchone()
-        return row[0] if row else None
+        return self._one("SELECT epost FROM maskin WHERE maskin = %s", (machine,))
 
     def bind(self, machine, email, now):
         """Binds a machine once. An existing binding to another address is never replaced."""
-        with self._lock:
-            self._db.execute("INSERT OR IGNORE INTO bruker VALUES (?, ?, ?)", (machine, email, int(now)))
-            self._db.commit()
-            row = self._db.execute("SELECT epost FROM bruker WHERE maskin = ?", (machine,)).fetchone()
-        return row[0] == email
+        def work(cur):
+            cur.execute("INSERT INTO maskin VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+                        (machine, email, int(now)))
+            cur.execute("SELECT epost FROM maskin WHERE maskin = %s", (machine,))
+            return cur.fetchone()[0] == email
+        return self._run(work)
+
+    def password_hash(self, email):
+        return self._one("SELECT passordhash FROM konto WHERE epost = %s", (email,))
+
+    def create_account(self, email, digest, now):
+        def work(cur):
+            cur.execute("INSERT INTO konto VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING",
+                        (email, digest, int(now), int(now)))
+            return cur.rowcount == 1
+        return self._run(work)
+
+    def set_password(self, email, digest, now):
+        """Changes the password and ends every session in the same transaction."""
+        def work(cur):
+            cur.execute("UPDATE konto SET passordhash = %s, endret = %s WHERE epost = %s",
+                        (digest, int(now), email))
+            changed = cur.rowcount == 1
+            cur.execute("DELETE FROM token WHERE epost = %s", (email,))
+            return changed
+        return self._run(work)
+
+    def add_token(self, digest, email, now):
+        def work(cur):
+            cur.execute("DELETE FROM token WHERE utloper <= %s", (int(now),))
+            cur.execute("INSERT INTO token VALUES (%s, %s, %s, %s)",
+                        (digest, email, int(now), int(now) + TOKEN_TTL))
+        self._run(work)
+
+    def token_owner(self, digest, now):
+        return self._one("SELECT epost FROM token WHERE hash = %s AND utloper > %s", (digest, int(now)))
+
+    def drop_token(self, digest):
+        self._run(lambda cur: cur.execute("DELETE FROM token WHERE hash = %s", (digest,)))
 
     def delete(self, email_or_machine):
+        """Removes an address with everything that belongs to it, or one machine binding."""
         value = email_or_machine.strip().lower()
-        with self._lock:
-            cur = self._db.execute("DELETE FROM bruker WHERE epost = ? OR maskin = ?", (value, value))
-            self._db.commit()
-        return cur.rowcount
+
+        def work(cur):
+            cur.execute("DELETE FROM maskin WHERE epost = %s OR maskin = %s", (value, value))
+            rows = cur.rowcount
+            cur.execute("DELETE FROM konto WHERE epost = %s", (value,))  # tokens cascade
+            return rows + cur.rowcount
+        return self._run(work)
+
+
+def import_sqlite(path, store):
+    """Copies the old database. Returns (rows in the old one, rows found intact afterwards)."""
+    old = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    rows = old.execute("SELECT maskin, epost, tid FROM bruker").fetchall()
+    old.close()
+
+    def work(cur):
+        for row in rows:
+            cur.execute("INSERT INTO maskin VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", row)
+        cur.execute("SELECT maskin, epost, tid FROM maskin")
+        return len(set(rows) & set(cur.fetchall()))
+    return len(rows), store._run(work)
+
+
+class Backoff:
+    """Growing wait per address after wrong passwords. Unknown addresses count the same way."""
+
+    def __init__(self, clock):
+        self._clock = clock
+        self._state = {}
+
+    def blocked(self, key):
+        return self._clock() < self._state.get(key, (0, 0))[1]
+
+    def fail(self, key):
+        now = self._clock()
+        if len(self._state) >= MAX_TRACKED:
+            self._state = {k: v for k, v in self._state.items() if v[1] > now - 24 * HOUR}
+        failures = self._state.get(key, (0, 0))[0] + 1
+        wait = 0
+        if failures > FREE_FAILURES:
+            wait = min(MAX_WAIT, FIRST_WAIT * 2 ** min(failures - FREE_FAILURES - 1, 10))
+        self._state[key] = (failures, now + wait)
+
+    def clear(self, key):
+        self._state.pop(key, None)
 
 
 class Limiter:
@@ -120,29 +262,37 @@ class Codes:
     def _hash(self, code):
         return hmac.new(self._key, code.encode(), hashlib.sha256).digest()
 
-    def issue(self, key):
+    def issue(self, key, data=None):
+        """data travels with the code and is returned only to whoever presents it."""
         now = self._clock()
         if len(self._codes) >= MAX_TRACKED:
             self._codes = {k: v for k, v in self._codes.items() if v[1] > now}
         code = f"{secrets.randbelow(10 ** 8):08d}"
-        self._codes[key] = [self._hash(code), now + CODE_TTL, 0]
+        self._codes[key] = [self._hash(code), now + CODE_TTL, 0, data]
         return code
 
-    def check(self, key, code):
+    def take(self, key, code):
+        """Returns (accepted, data). An accepted code is gone."""
         entry = self._codes.get(key)
         if entry is None:
-            return False
-        digest, expires, attempts = entry
+            return False, None
+        digest, expires, attempts, data = entry
         if self._clock() >= expires or attempts >= MAX_ATTEMPTS:
             del self._codes[key]
-            return False
+            return False, None
         if hmac.compare_digest(digest, self._hash(code)):
             del self._codes[key]
-            return True
+            return True, data
         entry[2] += 1
         if entry[2] >= MAX_ATTEMPTS:
             del self._codes[key]
-        return False
+        return False, None
+
+    def check(self, key, code):
+        return self.take(key, code)[0]
+
+    def forget(self, key):
+        self._codes.pop(key, None)
 
 
 class Service:
@@ -154,6 +304,10 @@ class Service:
         self._lock = threading.Lock()
         self._codes = Codes(clock)
         self._limits = Limiter(clock)
+        self._backoff = Backoff(clock)
+        # OWASP's Argon2id minimum. The service lock allows one hash at a time, which bounds memory.
+        self._hasher = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1, type=Type.ID)
+        self._dummy = self._hasher.hash(secrets.token_hex(32))  # verified for unknown addresses
 
     def handle(self, path, body, ip):
         """Returns (HTTP status, JSON object)."""
@@ -162,6 +316,13 @@ class Service:
             "/v1/glemt": (self._forgot, "mail", MAILS_PER_IP),
             "/v1/bekreft": (self._confirm, "check", CHECKS_PER_IP),
             "/v1/logginn": (self._login, "check", CHECKS_PER_IP),
+            "/v1/konto/ny": (self._new, "mail", MAILS_PER_IP),
+            "/v1/konto/glemt": (self._account_forgot, "mail", MAILS_PER_IP),
+            "/v1/konto/bekreft": (self._activate, "check", CHECKS_PER_IP),
+            "/v1/konto/nytt-passord": (self._new_password, "check", CHECKS_PER_IP),
+            "/v1/konto/ut": (self._logout, "check", CHECKS_PER_IP),
+            "/v1/konto/logginn": (self._account_login, "password", LOGINS_PER_IP),
+            "/v1/konto/slett": (self._delete_account, "password", LOGINS_PER_IP),
         }
         if path not in routes:
             return 404, {"ok": False}
@@ -173,13 +334,13 @@ class Service:
                 return 400, {"ok": False}
             return func(body)
 
-    def _mail(self, email, purpose, key):
+    def _mail(self, email, purpose, key, data=None):
         """Silently drops mail over the limit, so the answer never depends on it."""
         if not self._limits.allow(("to", email), MAILS_PER_KEY):
             return
         if not self._limits.allow(("total",), MAILS_TOTAL):
             return
-        self._send(email, purpose, self._codes.issue(key))
+        self._send(email, purpose, self._codes.issue(key, data) if key else None)
 
     def _register(self, body):
         email = normalize_email(body.get("epost"))
@@ -223,7 +384,99 @@ class Service:
         return 200, {"ok": True, "signatur": self._signing_key.sign(message).hex()}
 
 
+    def _new(self, body):
+        email, password = normalize_email(body.get("epost")), normalize_password(body.get("passord"))
+        if email is None or password is None:
+            return 400, {"ok": False}
+        digest = self._hasher.hash(password)  # always, so that timing tells nothing
+        if self.store.password_hash(email) is None:
+            self._mail(email, "ny", ("ny", email), digest)
+        else:
+            self._mail(email, "finnes", None)
+        return 200, {"ok": True}
+
+    def _activate(self, body):
+        email, code = normalize_email(body.get("epost")), body.get("kode")
+        if email is None or not isinstance(code, str) or not CODE.fullmatch(code):
+            return 400, {"ok": False}
+        accepted, digest = self._codes.take(("ny", email), code)
+        if not accepted or not self.store.create_account(email, digest, self._clock()):
+            return 403, {"ok": False}
+        self._backoff.clear(email)
+        return 200, {"ok": True}
+
+    def _password_matches(self, digest, password):
+        try:
+            self._hasher.verify(digest or self._dummy, password)
+        except VerificationError:
+            return False
+        return digest is not None
+
+    def _account_login(self, body):
+        email, password = normalize_email(body.get("epost")), normalize_password(body.get("passord"))
+        if email is None or password is None:
+            return 400, {"ok": False}
+        if self._backoff.blocked(email):
+            return 429, {"ok": False}
+        if not self._password_matches(self.store.password_hash(email), password):
+            self._backoff.fail(email)
+            return 403, {"ok": False}
+        self._backoff.clear(email)
+        token = secrets.token_hex(32)
+        self.store.add_token(token_hash(token), email, self._clock())
+        return 200, {"ok": True, "token": token}
+
+    def _logout(self, body):
+        token = body.get("token")
+        if not is_hex64(token):
+            return 400, {"ok": False}
+        self.store.drop_token(token_hash(token))
+        return 200, {"ok": True}
+
+    def _account_forgot(self, body):
+        email = normalize_email(body.get("epost"))
+        if email is None:
+            return 400, {"ok": False}
+        if self.store.password_hash(email) is not None:
+            self._mail(email, "nytt", ("nytt", email))
+        return 200, {"ok": True}
+
+    def _new_password(self, body):
+        email, password = normalize_email(body.get("epost")), normalize_password(body.get("passord"))
+        code = body.get("kode")
+        if email is None or password is None or not isinstance(code, str) or not CODE.fullmatch(code):
+            return 400, {"ok": False}
+        if not self._codes.check(("nytt", email), code):
+            return 403, {"ok": False}
+        if not self.store.set_password(email, self._hasher.hash(password), self._clock()):
+            return 403, {"ok": False}
+        self._backoff.clear(email)
+        return 200, {"ok": True}
+
+    def _delete_account(self, body):
+        token, password = body.get("token"), normalize_password(body.get("passord"))
+        if not is_hex64(token) or password is None:
+            return 400, {"ok": False}
+        email = self.store.token_owner(token_hash(token), self._clock())
+        if email is None:
+            return 403, {"ok": False}
+        if self._backoff.blocked(email):
+            return 429, {"ok": False}
+        if not self._password_matches(self.store.password_hash(email), password):
+            self._backoff.fail(email)
+            return 403, {"ok": False}
+        self.store.delete(email)
+        for purpose in ("bekreft", "ny", "nytt"):
+            self._codes.forget((purpose, email))
+        self._backoff.clear(email)
+        return 200, {"ok": True}
+
+
 TEXTS = {
+    "finnes": ("Du har allerede en ZELQA-konto",
+               "Noen prøvde å opprette en konto med denne adressen, men den finnes allerede."),
+    "ny": ("Bekreft ZELQA-kontoen din", "Koden for å opprette kontoen er"),
+    "nytt": ("Nytt passord til ZELQA-kontoen", "Koden for å velge nytt passord er"),
     "bekreft": ("Bekreft e-postadressen din for ZELQA", "Koden for å bekrefte adressen din er"),
     "logginn": ("Innloggingskode for ZELQA", "Koden for å logge inn er"),
 }
@@ -270,8 +523,12 @@ class Mailer:
         msg["Date"] = formatdate(localtime=False)
         msg["Message-ID"] = make_msgid(domain="konfidensiell.no")
         msg["Auto-Submitted"] = "auto-generated"
-        msg.set_content(f"{lead}:\n\n    {code}\n\nKoden virker i 10 minutter og kan bare brukes én gang.\n"
-                        "Har du ikke bedt om den, kan du se bort fra denne e-posten.\n")
+        if code is None:
+            msg.set_content(f"{lead}\n\nHar du glemt passordet, velger du «glemt passord» i ZELQA.\n"
+                            "Har du ikke bedt om dette, kan du se bort fra denne e-posten.\n")
+        else:
+            msg.set_content(f"{lead}:\n\n    {code}\n\nKoden virker i 10 minutter og kan bare brukes én gang.\n"
+                            "Har du ikke bedt om den, kan du se bort fra denne e-posten.\n")
         return msg
 
     def run(self):
@@ -313,7 +570,12 @@ def make_server(service, port):
                 body = None
             # Set by the proxy; the service is only reachable over loopback.
             ip = self.headers.get("X-Real-IP") or self.client_address[0]
-            self._reply(*service.handle(self.path, body, ip))
+            try:
+                result = service.handle(self.path, body, ip)
+            except Exception as error:  # never log request data
+                print(f"forespørsel feilet ({type(error).__name__})", file=sys.stderr, flush=True)
+                result = 503, {"ok": False}
+            self._reply(*result)
 
         def _reply(self, status, obj):
             data = json.dumps(obj).encode()
@@ -351,7 +613,7 @@ def create_key(path):
 
 def main(argv):
     env = os.environ
-    db_path = env.get("DATABASE", "/var/lib/zelqa-konto/konto.db")
+    dsn = env.get("DATABASE", "dbname=zelqakonto")  # local socket, peer authentication
     key_path = env.get("NOEKKELFIL", "/etc/zelqa-konto/noekkel.pem")
     command = argv[1] if len(argv) > 1 else "tjen"
     if command == "lag-noekkel":
@@ -359,15 +621,19 @@ def main(argv):
     elif command == "offentlig-noekkel":
         print(public_hex(load_key(key_path)))
     elif command == "slett" and len(argv) == 3:
-        print(f"slettet rader: {Store(db_path).delete(argv[2])}")
+        print(f"slettet rader: {Store(dsn).delete(argv[2])}")
+    elif command == "flytt" and len(argv) == 3:
+        total, intact = import_sqlite(argv[2], Store(dsn))
+        print(f"rader i SQLite: {total}, funnet uendret i PostgreSQL: {intact}")
+        return 0 if total == intact else 1
     elif command == "tjen":
         os.umask(0o077)
         mailer = Mailer(env)
-        service = Service(Store(db_path), load_key(key_path), mailer.send)
+        service = Service(Store(dsn), load_key(key_path), mailer.send)
         threading.Thread(target=mailer.run, daemon=True).start()
         make_server(service, int(env.get("PORT", "8790"))).serve_forever()
     else:
-        print("bruk: konto.py [tjen | lag-noekkel | offentlig-noekkel | slett <epost|maskin>]", file=sys.stderr)
+        print("bruk: konto.py [tjen | lag-noekkel | offentlig-noekkel | slett <epost|maskin> | flytt <sqlite>]", file=sys.stderr)
         return 2
     return 0
 

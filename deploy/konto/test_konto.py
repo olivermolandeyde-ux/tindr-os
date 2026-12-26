@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Tests for konto.py. Run from this directory: python3 -m unittest -v test_konto"""
+"""Tests for konto.py against a throwaway PostgreSQL. Run with: sh test.sh"""
 
 import json
+import os
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
 
+import psycopg2
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import konto
@@ -18,6 +21,19 @@ MACHINE = "0123456789abcdef0123456789abcdef"
 OTHER = "f" * 32
 CHALLENGE = "00112233445566778899aabbccddeeff"
 EMAIL = "kari@example.com"
+PASSWORD = "riktig hest batteri"
+NEW_PASSWORD = "et helt annet passord"
+DSN = os.environ["TEST_DATABASE"]   # must be a disposable database: its tables are dropped
+assert "zelqa_test" in DSN, DSN
+
+
+def query(sql):
+    db = psycopg2.connect(DSN)
+    with db, db.cursor() as cur:
+        cur.execute(sql)
+        rows = cur.fetchall() if cur.description else []
+    db.close()
+    return rows
 
 
 class Clock:
@@ -30,16 +46,15 @@ class Clock:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.dir = tempfile.TemporaryDirectory()
-        self.db = str(Path(self.dir.name) / "konto.db")
+        query("DROP TABLE IF EXISTS token, konto, maskin")
         self.clock = Clock()
         self.sent = []
         self.key = Ed25519PrivateKey.generate()
-        self.service = konto.Service(konto.Store(self.db), self.key,
+        self.service = konto.Service(konto.Store(DSN), self.key,
                                      lambda *mail: self.sent.append(mail), self.clock)
 
     def tearDown(self):
-        self.dir.cleanup()
+        self.service.store.close()
 
     def post(self, path, ip="192.0.2.1", **body):
         return self.service.handle("/v1/" + path, body, ip)
@@ -131,13 +146,13 @@ class PrivacyTest(Base):
         self.post("glemt", maskin=OTHER)
         self.assertEqual(self.sent, [])
 
-    def test_only_machine_email_and_time_are_stored(self):
-        self.bind()
-        db = sqlite3.connect(self.db)
-        self.assertEqual([r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")],
-                         ["bruker"])
-        self.assertEqual([r[1] for r in db.execute("PRAGMA table_info(bruker)")], ["maskin", "epost", "tid"])
-        db.close()
+    def test_only_the_listed_data_is_stored(self):
+        columns = query("SELECT table_name, column_name FROM information_schema.columns "
+                        "WHERE table_schema = 'public' ORDER BY 1, ordinal_position")
+        self.assertEqual(columns, [
+            ("konto", "epost"), ("konto", "passordhash"), ("konto", "laget"), ("konto", "endret"),
+            ("maskin", "maskin"), ("maskin", "epost"), ("maskin", "tid"),
+            ("token", "hash"), ("token", "epost"), ("token", "laget"), ("token", "utloper")])
 
     def test_plain_code_is_not_kept_in_memory(self):
         self.post("registrer", epost=EMAIL)
@@ -148,7 +163,7 @@ class PrivacyTest(Base):
         code = self.login_code()
         self.assertEqual(self.service.store.delete(EMAIL), 1)
         self.assertEqual(self.login(code)[0], 403)
-        self.assertNotIn(EMAIL.encode(), Path(self.db).read_bytes())
+        self.assertEqual(query("SELECT * FROM maskin"), [])
 
 
 class LimitTest(Base):
@@ -224,6 +239,198 @@ class MailTest(unittest.TestCase):
         self.assertEqual(msg["From"], "ZELQA <support@konfidensiell.no>")
         self.assertEqual(msg["To"], EMAIL)
         self.assertIn("01234567", msg.get_content())
+
+
+class AccountBase(Base):
+    def create(self, email=EMAIL, password=PASSWORD):
+        self.post("konto/ny", epost=email, passord=password)
+        return self.post("konto/bekreft", epost=email, kode=self.code())
+
+    def sign_in(self, password=PASSWORD, email=EMAIL, ip="192.0.2.1"):
+        return self.post("konto/logginn", ip=ip, epost=email, passord=password)
+
+    def token(self):
+        return self.sign_in()[1]["token"]
+
+    def reset_code(self):
+        self.post("konto/glemt", epost=EMAIL)
+        return self.code()
+
+    def reset(self, code, password=NEW_PASSWORD):
+        return self.post("konto/nytt-passord", epost=EMAIL, kode=code, passord=password)
+
+    def delete(self, token, password=PASSWORD):
+        return self.post("konto/slett", token=token, passord=password)
+
+
+class AccountTest(AccountBase):
+    def test_create_confirm_and_sign_in(self):
+        self.assertEqual(self.post("konto/ny", epost=EMAIL, passord=PASSWORD), (200, {"ok": True}))
+        self.assertEqual(self.sign_in()[0], 403)  # not active before confirmation
+        self.assertEqual(query("SELECT * FROM konto"), [])
+        self.assertEqual(self.post("konto/bekreft", epost=EMAIL, kode=self.code()), (200, {"ok": True}))
+        self.clock.now += konto.HOUR
+        status, reply = self.sign_in()
+        self.assertEqual(status, 200)
+        self.assertRegex(reply["token"], r"^[0-9a-f]{64}$")
+
+    def test_password_is_argon2id_and_token_is_hashed(self):
+        self.create()
+        token = self.token()
+        stored = query("SELECT passordhash FROM konto")[0][0]
+        self.assertTrue(stored.startswith("$argon2id$"), stored[:12])
+        self.assertNotIn(PASSWORD, stored)
+        self.assertEqual(bytes(query("SELECT hash FROM token")[0][0]), konto.token_hash(token))
+
+    def test_password_length(self):
+        for password in ("x" * 9, "x" * 129, 12345678901, None, "\ud800" * 12):
+            self.assertEqual(self.post("konto/ny", epost=EMAIL, passord=password)[0], 400, repr(password))
+        for i, password in enumerate(("x" * 10, "æ" * 128)):
+            self.assertEqual(self.create(f"a{i}@example.com", password)[0], 200)
+
+    def test_new_does_not_change_an_existing_account(self):
+        self.create()
+        self.assertEqual(self.post("konto/ny", epost=EMAIL, passord=NEW_PASSWORD), (200, {"ok": True}))
+        self.assertEqual(self.sent[-1][1:], ("finnes", None))
+        self.assertEqual(self.sign_in(NEW_PASSWORD)[0], 403)
+        self.assertEqual(self.sign_in()[0], 200)
+
+    def test_confirmation_code_rules(self):
+        self.post("konto/ny", epost=EMAIL, passord=PASSWORD)
+        code = self.code()
+        self.clock.now += konto.CODE_TTL
+        self.assertEqual(self.post("konto/bekreft", epost=EMAIL, kode=code)[0], 403)
+        self.post("konto/ny", epost=EMAIL, passord=PASSWORD)
+        code = self.code()
+        for _ in range(5):
+            self.assertEqual(self.post("konto/bekreft", epost=EMAIL, kode=self.wrong())[0], 403)
+        self.assertEqual(self.post("konto/bekreft", epost=EMAIL, kode=code)[0], 403)
+        self.clock.now += konto.HOUR + 1
+        self.assertEqual(self.create()[0], 200)
+        self.assertEqual(self.post("konto/bekreft", epost=EMAIL, kode=self.code())[0], 403)
+
+    def test_sign_out(self):
+        self.create()
+        first, second = self.token(), self.token()
+        self.assertEqual(self.post("konto/ut", token=first), (200, {"ok": True}))
+        self.assertEqual(self.post("konto/ut", token=first), (200, {"ok": True}))
+        self.assertEqual(self.delete(first)[0], 403)
+        self.assertEqual(self.delete(second)[0], 200)
+
+    def test_token_expires_after_thirty_days(self):
+        self.create()
+        token = self.token()
+        self.clock.now += konto.TOKEN_TTL
+        self.assertEqual(self.delete(token)[0], 403)
+
+    def test_token_works_just_before_expiry(self):
+        self.create()
+        token = self.token()
+        self.clock.now += konto.TOKEN_TTL - 1
+        self.assertEqual(self.delete(token)[0], 200)
+
+    def test_new_password_ends_all_sessions(self):
+        self.create()
+        tokens = [self.token(), self.token()]
+        code = self.reset_code()
+        self.assertEqual(self.reset(code), (200, {"ok": True}))
+        self.assertEqual(query("SELECT count(*) FROM token"), [(0,)])
+        for token in tokens:
+            self.assertEqual(self.delete(token, NEW_PASSWORD)[0], 403)
+        self.assertEqual(self.sign_in()[0], 403)
+        self.assertEqual(self.sign_in(NEW_PASSWORD)[0], 200)
+        self.assertEqual(self.reset(code)[0], 403)
+
+    def test_delete_removes_everything(self):
+        self.bind()
+        self.create()
+        token = self.token()
+        self.assertEqual(self.delete(token, NEW_PASSWORD)[0], 403)
+        self.assertEqual(self.delete(token), (200, {"ok": True}))
+        for table in ("konto", "token", "maskin"):
+            self.assertEqual(query(f"SELECT * FROM {table}"), [], table)
+        self.assertEqual(self.sign_in()[0], 403)
+
+    def test_operator_delete_removes_account_too(self):
+        self.create()
+        self.token()
+        self.assertEqual(self.service.store.delete(EMAIL), 1)
+        self.assertEqual(query("SELECT * FROM token"), [])
+
+
+class AccountPrivacyTest(AccountBase):
+    def test_same_answers_for_known_and_unknown(self):
+        self.create()
+        other = "ny@example.com"
+        for path, extra in (("konto/ny", {"passord": NEW_PASSWORD}), ("konto/glemt", {}),
+                            ("konto/logginn", {"passord": NEW_PASSWORD}),
+                            ("konto/bekreft", {"kode": "00000000"}),
+                            ("konto/nytt-passord", {"kode": "00000000", "passord": NEW_PASSWORD})):
+            self.assertEqual(self.post(path, epost=EMAIL, **extra), self.post(path, epost=other, **extra), path)
+
+    def test_similar_time_for_known_and_unknown(self):
+        self.create()
+
+        def median(path, email):
+            times = []
+            for i in range(9):
+                self.clock.now += konto.HOUR + 1
+                start = time.perf_counter()
+                self.post(path, ip=f"ip{i}", epost=email, passord=NEW_PASSWORD)
+                times.append(time.perf_counter() - start)
+            return sorted(times)[4]
+
+        for path in ("konto/logginn", "konto/ny"):
+            known, unknown = median(path, EMAIL), median(path, "ukjent@example.com")
+            print(f"\n  {path}: finnes {known * 1000:.0f} ms, finnes ikke {unknown * 1000:.0f} ms", end=" ")
+            self.assertLess(abs(known - unknown), 0.5 * max(known, unknown), path)
+
+
+class AccountLimitTest(AccountBase):
+    def test_wait_grows_after_wrong_passwords(self):
+        self.create()
+        for _ in range(3):
+            self.assertEqual(self.sign_in(NEW_PASSWORD)[0], 403)
+        for wait in (30, 60, 120):
+            self.assertEqual(self.sign_in()[0], 429)
+            self.clock.now += wait - 1
+            self.assertEqual(self.sign_in()[0], 429)
+            self.clock.now += 1
+            if wait < 120:
+                self.assertEqual(self.sign_in(NEW_PASSWORD)[0], 403)
+        self.assertEqual(self.sign_in()[0], 200)
+        self.assertEqual(self.sign_in(NEW_PASSWORD)[0], 403)  # success reset the count
+        self.assertEqual(self.sign_in()[0], 200)
+
+    def test_wait_is_capped_and_applies_to_unknown_addresses(self):
+        for _ in range(20):
+            self.clock.now += konto.MAX_WAIT
+            self.assertEqual(self.sign_in(email="ukjent@example.com")[0], 403)
+        self.assertEqual(self.sign_in(email="ukjent@example.com")[0], 429)
+
+    def test_password_checks_per_ip(self):
+        statuses = [self.sign_in(email=f"a{i}@example.com")[0] for i in range(konto.LOGINS_PER_IP + 1)]
+        self.assertEqual(statuses, [403] * konto.LOGINS_PER_IP + [429])
+        self.assertEqual(self.sign_in(ip="192.0.2.9")[0], 403)
+
+    def test_mail_limit_per_address(self):
+        for i in range(5):
+            self.post("konto/ny", ip=f"ip{i}", epost=EMAIL, passord=PASSWORD)
+        self.assertEqual(len(self.sent), konto.MAILS_PER_KEY)
+
+
+class MigrationTest(Base):
+    def test_old_rows_are_moved_and_old_login_still_works(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = str(Path(d) / "gammel.db")
+            old = sqlite3.connect(path)
+            old.execute("CREATE TABLE bruker (maskin TEXT PRIMARY KEY, epost TEXT NOT NULL, tid INTEGER NOT NULL)")
+            old.executemany("INSERT INTO bruker VALUES (?, ?, ?)", [(MACHINE, EMAIL, 1), (OTHER, "a@b.no", 2)])
+            old.commit()
+            old.close()
+            self.assertEqual(konto.import_sqlite(path, self.service.store), (2, 2))
+            self.assertEqual(konto.import_sqlite(path, self.service.store), (2, 2))
+        self.assertEqual(self.login(self.login_code())[0], 200)
 
 
 if __name__ == "__main__":

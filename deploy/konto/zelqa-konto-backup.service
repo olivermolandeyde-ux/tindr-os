@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=Backup of the ZELQA account database
+Requires=postgresql@16-main.service
+After=postgresql@16-main.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/zelqa-konto/zelqa-konto-backup.sh
+Nice=10
+MemoryMax=128M

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 [Unit]
 Description=ZELQA account service (one-time codes)
-After=network.target
+After=network.target postgresql@16-main.service
+Wants=postgresql@16-main.service
 
 [Service]
 User=zelqakonto
@@ -13,7 +14,7 @@ StateDirectory=zelqa-konto
 StateDirectoryMode=0700
 UMask=0077
 # Bounded so it can never starve the mail server.
-MemoryMax=128M
+MemoryMax=192M
 TasksMax=64
 CPUQuota=25%
 NoNewPrivileges=yes
