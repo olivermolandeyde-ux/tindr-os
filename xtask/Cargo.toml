@@ -21,6 +21,7 @@ zelqa-window = { path = "../crates/zelqa-window" }
 zelqa-fdt = { path = "../crates/zelqa-fdt" }
 zelqa-update = { path = "../crates/zelqa-update" }
 zelqa-store = { path = "../crates/zelqa-store" }
+zelqa-user = { path = "../crates/zelqa-user" }
 zelqa-audio = { path = "../crates/zelqa-audio" }
 zelqa-jpeg = { path = "../crates/zelqa-jpeg" }
 # Host-only TLS test server for `net-tls` (D107).

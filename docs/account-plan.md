@@ -28,6 +28,9 @@ innloggingsskjerm; (c) som b, og i tillegg kryptert `/home`. Valgt: **b** nå, c
 - Nettkontoen (senere) krever en server Oliver selv velger. Ingenting settes opp på
   Azure-maskinen eller andre tjenester uten at han har bedt om det.
 
+Innloggingen tegnes av skrivebordet (`crates/zelqa-desktop/src/lock.rs`), ikke av en app:
+se `docs/decisions.md`.
+
 ## Bygging i steg (26. desember)
 
 Varde `v10` (`4e8abfe`) har `.hemmelig()`, og `zelqa-varde` kjenner feltet (`ui_prop` 23).

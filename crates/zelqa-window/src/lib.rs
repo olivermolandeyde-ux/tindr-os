@@ -331,12 +331,10 @@ pub mod setting {
     /// the machine says so.
     pub const ACCOUNT: u8 = 32;
     pub const ACCOUNT_ANSWER: u8 = 33;
-    /// Asked for only: make the user from the name and password handed over, or try the
-    /// password. See [`crate::field`].
+    /// Asked for only: make the user from the name and password handed over. See
+    /// [`crate::field`].
     pub const MAKE_USER: u8 = 203;
     pub const MAKE_USER_NAME: &str = "lag konto";
-    pub const LOG_IN: u8 = 204;
-    pub const LOG_IN_NAME: &str = "logg inn";
     /// Asks for one of the sounds to be heard, by its number.
     pub const PLAY: u8 = 202;
     pub const PLAY_NAME: &str = "spill";
@@ -360,9 +358,6 @@ pub mod setting {
         }
         if name == MAKE_USER_NAME {
             return Some(MAKE_USER);
-        }
-        if name == LOG_IN_NAME {
-            return Some(LOG_IN);
         }
         NAMES.iter().position(|&n| n == name).map(|i| i as u8)
     }

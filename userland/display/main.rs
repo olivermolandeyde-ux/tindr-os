@@ -546,6 +546,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     set_alarm(input, &desktop, false, false, false, true);
     loop {
         let n = recv(input, &mut event);
+        // The wait after wrong passwords is counted from here.
+        desktop.set_uptime_seconds(uptime_ns() / 1_000_000_000);
         // One byte: an alarm (0), or the bell of an app (1).
         if n == 1 && event[0] == 0 {
             // The alarm: a new minute, or time for the caret to blink.
@@ -628,6 +630,11 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             let restored = restored();
             let text = read_kept(&mut kept_buffer);
             if text.is_some() || restored {
+                // The lock first, so that nothing opens in front of it.
+                if let Some(record) = read_user(&mut [0; 512]) {
+                    desktop.load_user(record);
+                    user = desktop.user_record();
+                }
                 // Until now `kept` is what the desktop started with.
                 let welcomed = desktop.start_with(text, &kept);
                 // What is so now is written where it differs from what is kept.
@@ -641,16 +648,11 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 if text.is_some() {
                     say("display: settings loaded\n");
                 }
-                if let Some(record) = read_user(&mut kept_buffer) {
-                    desktop.load_user(record);
-                    user = desktop.user_record();
-                }
             } else if uptime_ns() - started > KEPT_WAIT_NS {
                 // There is nothing to wait for.
                 looking = false;
             }
         }
-        desktop.set_uptime_seconds(uptime_ns() / 1_000_000_000);
         hosted.pass_on(&mut desktop, input);
         // A new picture from an app does not start the blinking anew: hiding its caret
         // makes one.

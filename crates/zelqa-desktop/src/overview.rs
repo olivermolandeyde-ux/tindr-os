@@ -56,6 +56,9 @@ impl Desktop {
     /// The wheel turned by `steps` notches with the pointer at (`x`, `y`): the app whose
     /// window is there hears of it. `true` when something is to be drawn again.
     pub fn wheel(&mut self, x: i32, y: i32, steps: i32) -> bool {
+        if self.sign_in_shows() {
+            return false;
+        }
         let steps = if self.prefs.natural() { -steps } else { steps };
         if self.overview_open || self.control_open || self.search_open || self.page_open() {
             return false;

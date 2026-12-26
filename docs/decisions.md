@@ -2696,3 +2696,17 @@ side. Forhåndsvisningen av innloggingen (steg 11) teller ikke. Har brukeren all
 noe eller endret et valg før disken er lest, forstyrres de ikke: valget de gjorde gjelder,
 og velkomsten kommer neste gang. Lukkes et Innstillinger-vindu mens velkomsten vises, på
 hvilken arbeidsflate som helst, regnes den som ferdig. En datadisk fra før der ingen valg noen gang er endret, får den én gang.
+
+## 26. desember: hvem tegner innloggingen (lokal bruker)
+
+Alternativer: (a) Innstillinger-appen (Varde) i et kort over bakgrunnen, (b) samme app med
+gjennomsiktig bakgrunn, (c) skrivebordet tegner den selv. Først valgt (a); Oliver ga den
+karakter 2 («det står navnet ditt og profilbildet over, ikke i noen boks, og pilen inni
+feltet»). Valgt nå: **(c)**. Passordet går da aldri gjennom en annen prosess, en app som
+krasjer kan ikke låse noen ute eller slippe noen inn, og skjermen kan ligge rett på
+bakgrunnen. Den er en del av skrivebordets skall (som topplinja og søket) og flyttes til
+Varde sammen med det. Oliver ga den nye karakter **6**.
+
+Vinduer som var åpne, blir liggende bak låsen. Uten kryptert disk beskytter passordet
+skjermen, ikke filene. I det korte øyeblikket før datadisken er lest, finnes det ingen
+bruker å låse for; det står også i `docs/account-plan.md`.

@@ -233,6 +233,56 @@ impl<G: Grow> Heap<G> {
         None
     }
 
+    /// [`Self::alloc`] for alignments above [`ALIGN`], as some libraries ask for. What
+    /// it gives is freed with [`Self::dealloc_wide`] and nothing else.
+    ///
+    /// # Safety
+    /// As for [`Self::alloc`].
+    pub unsafe fn alloc_wide(&mut self, size: usize, align: usize) -> *mut u8 {
+        if align <= ALIGN || !align.is_power_of_two() {
+            return core::ptr::null_mut();
+        }
+        let Some(room) = size.checked_add(align) else {
+            return core::ptr::null_mut();
+        };
+        // SAFETY: the same request, only larger and ordinarily aligned.
+        let raw = unsafe { self.alloc(room, ALIGN) };
+        if raw.is_null() {
+            return raw;
+        }
+        // The next boundary above the start: at least `ALIGN` above it, both being
+        // multiples of it, so that where the block starts can be kept just below.
+        let step = align - (raw as usize & (align - 1));
+        // SAFETY: `step` is at most `align`, so `size` bytes from there are inside the
+        // block, and the pointer kept below lies between the start and there.
+        unsafe {
+            let wide = raw.add(step);
+            wide.sub(core::mem::size_of::<*mut u8>())
+                .cast::<*mut u8>()
+                .write(raw);
+            wide
+        }
+    }
+
+    /// Frees a pointer returned by [`Self::alloc_wide`].
+    ///
+    /// # Safety
+    /// `ptr` must be null or have been returned by this heap's [`Self::alloc_wide`] and
+    /// not freed yet.
+    pub unsafe fn dealloc_wide(&mut self, ptr: *mut u8) {
+        if ptr.is_null() {
+            return;
+        }
+        // SAFETY: `alloc_wide` wrote the block's start just below what it gave.
+        unsafe {
+            let raw = ptr
+                .sub(core::mem::size_of::<*mut u8>())
+                .cast::<*mut u8>()
+                .read();
+            self.dealloc(raw);
+        }
+    }
+
     /// Frees a pointer returned by [`Self::alloc`].
     ///
     /// # Safety
@@ -420,6 +470,41 @@ mod tests {
             let h = f.heap.header(f.heap.base()).unwrap();
             assert_eq!(h.free, 1);
             assert_eq!(h.size as usize, f.heap.total_bytes());
+        }
+    }
+
+    #[test]
+    fn wide_alignments_are_kept_and_given_back_whole() {
+        let mut f = Fixture::new();
+        // SAFETY: pointers come from the heap and are freed once, each as it was got.
+        unsafe {
+            let small = f.heap.alloc(24, 16);
+            let mut wide = Vec::new();
+            for align in [32usize, 64, 256, 4096] {
+                for size in [0usize, 1, 100, 5000] {
+                    let p = f.heap.alloc_wide(size, align);
+                    assert!(!p.is_null(), "{size} at {align}");
+                    assert_eq!(p as usize % align, 0, "{size} at {align}");
+                    core::ptr::write_bytes(p, 0xa5, size);
+                    wide.push((p, size));
+                }
+            }
+            // None lies over another: each still holds what was written to it.
+            for &(p, size) in &wide {
+                for i in 0..size {
+                    assert_eq!(*p.add(i), 0xa5);
+                }
+                core::ptr::write_bytes(p, 0, size);
+            }
+            // What argon2 asks for on a machine with little room: refused, not a crash.
+            assert!(f.heap.alloc_wide(CAP * 2, 64).is_null());
+            assert!(f.heap.alloc_wide(usize::MAX, 64).is_null());
+            assert!(f.heap.alloc_wide(8, 48).is_null());
+            for (p, _) in wide {
+                f.heap.dealloc_wide(p);
+            }
+            f.heap.dealloc(small);
+            assert_eq!(f.heap.used_bytes(), 0);
         }
     }
 

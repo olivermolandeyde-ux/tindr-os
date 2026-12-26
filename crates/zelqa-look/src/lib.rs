@@ -348,3 +348,46 @@ pub fn overlay(c: &mut Canvas<'_>, p: &Palette, r: Rect, k: i32) {
     c.fill_round_rect(r, round, p.surface_raised, 150);
     outline(c, p, r, round, 60, k);
 }
+
+/// The pictures a user can have, 96x96 RGB each. Made by `assets/avatars/build.py`.
+const FACE_PICTURES: &[u8] = include_bytes!("../../../assets/avatars/zelqa-avatars-96.rgb");
+const _: () = assert!(FACE_PICTURES.len() == FACES * 96 * 96 * 3);
+
+/// How many such pictures there are.
+pub const FACES: usize = 6;
+
+/// Draws user picture `number`, from 0, as a circle filling `r`.
+pub fn portrait(c: &mut Canvas<'_>, number: usize, r: Rect) {
+    for y in 0..r.h {
+        for x in 0..r.w {
+            let cover = round_cover(r.w, r.h, r.w / 2, x, y);
+            if cover == 0 {
+                continue;
+            }
+            // The mean of the source pixels under this one. The pictures have a light
+            // rim of their own outside the circle, which is left out.
+            const RIM: usize = 3;
+            let span = |v: i32, side: i32| {
+                let across = 96 - 2 * RIM;
+                let from = v as usize * across / side as usize;
+                RIM + from..RIM + ((v + 1) as usize * across / side as usize).max(from + 1)
+            };
+            let (mut sum, mut n) = ([0u32; 3], 0);
+            for sy in span(y, r.h) {
+                for sx in span(x, r.w) {
+                    let at = ((number * 96 + sy) * 96 + sx) * 3;
+                    if let Some(pixel) = FACE_PICTURES.get(at..at + 3) {
+                        for (total, &part) in sum.iter_mut().zip(pixel) {
+                            *total += u32::from(part);
+                        }
+                        n += 1;
+                    }
+                }
+            }
+            if n > 0 {
+                let [red, green, blue] = sum.map(|total| (total / n) as u8);
+                c.blend(r.x + x, r.y + y, Color::rgb(red, green, blue), cover);
+            }
+        }
+    }
+}

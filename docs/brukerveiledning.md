@@ -29,7 +29,16 @@ det kan bruke, sier siden Lyd ifra og viser ikke noe volum.
 Første gang maskinen starter med en ny ZELQA-datadisk, kommer velkomsten av seg selv. Ellers:
 Innstillinger → Om ZELQA → «Vis velkomsten» tar deg gjennom de viktigste valgene: tastatur,
 lyst eller mørkt, bakgrunn, klokke, pekerfart, volum og brukerbilde. Språk utover bokmål,
-egen bruker med passord, ZELQA-konto og bilde fra kamera vises, men virker ikke ennå.
+ZELQA-konto og bilde fra kamera vises, men virker ikke ennå.
+
+## Bruker og passord
+
+Du kan lage en bruker med navn og passord i velkomsten eller under Innstillinger → Bruker.
+Neste gang maskinen starter, vises bildet ditt og navnet ditt med et passordfelt: skriv
+passordet og trykk Enter, eller trykk pilen. Etter flere feil må du vente litt. Passordet
+lagres aldri, bare et salt og en hash (Argon2id). Det beskytter skjermen; filene på disken
+er ikke kryptert. Uten ZELQA-datadisk blir brukeren borte når maskinen slås av. Du kan ikke
+endre eller fjerne brukeren ennå.
 
 ## Nett
 

@@ -5851,12 +5851,8 @@ fn what_does_not_work_yet_is_shown_off_and_asks_for_nothing() {
             assert_eq!(asked(b), before, "{text}");
         }
     };
-    let steps: [(usize, &[&str]); 4] = [
+    let steps: [(usize, &[&str]); 3] = [
         (2, &["Norsk nynorsk", "English"]),
-        (
-            8,
-            &["felt:Navn", "felt:Passord", "felt:Passord en gang til"],
-        ),
         (9, &["Ta bilde", "Hent fra Bilder"]),
         (
             10,
@@ -5878,13 +5874,16 @@ fn what_does_not_work_yet_is_shown_off_and_asks_for_nothing() {
     b.click("Bruker");
     settle(&mut b);
     dead(&mut b, &["Ta bilde", "Hent fra Bilder"]);
+    // Further down the page than the window is high.
+    b.h = 900;
+    b.app.resize(760, 900, 1);
     b.click("Se innloggingsskjermen");
     settle(&mut b);
-    b.shows("Slik blir innloggingen. Den virker ikke ennå.");
-    dead(&mut b, &["felt:Passord", "Logg inn"]);
-    b.click("Lukk");
-    settle(&mut b);
-    assert_eq!(asked(&b).last().unwrap(), &("velkommen".into(), "0".into()));
+    // The desktop draws that screen itself: the app only asks for it.
+    assert_eq!(
+        asked(&b).last().unwrap(),
+        &("velkommen".into(), "11".into())
+    );
 }
 
 #[test]
@@ -5947,23 +5946,26 @@ fn the_edge_of_what_is_not_built_yet_can_be_seen() {
         Appearance::LightContrast,
         Appearance::DarkContrast,
     ];
-    // Keys of the Bruker page and of the sign-in picture, among them empty fields.
-    for (look, sign_in) in looks.into_iter().flat_map(|l| [(l, false), (l, true)]) {
+    // Keys of the Bruker page and of the step about an account, among them empty fields.
+    for (look, account) in looks.into_iter().flat_map(|l| [(l, false), (l, true)]) {
         let p = look.palette();
-        let mut b = settings_app();
-        b.click("Bruker");
-        settle(&mut b);
-        if sign_in {
-            b.click("Se innloggingsskjermen");
+        let mut b = if account {
+            let mut b = welcomed();
+            step_to(&mut b, 10);
+            b
+        } else {
+            let mut b = settings_app();
+            b.click("Bruker");
             settle(&mut b);
-        }
+            b
+        };
         let (w, h) = ((W * b.k) as u32, (b.h * b.k) as u32);
         let mut px = vec![0u32; (w * h) as usize];
         let mut c = Canvas::new(&mut px, w, h).expect("a canvas");
         c.fill(p.surface);
         b.app.draw(&mut c, p);
-        let texts: &[&str] = if sign_in {
-            &["felt:Passord", "Logg inn"]
+        let texts: &[&str] = if account {
+            &["felt:E-post", "Logg inn"]
         } else {
             &["Ta bilde", "Hent fra Bilder"]
         };
@@ -5988,4 +5990,50 @@ fn the_edge_of_what_is_not_built_yet_can_be_seen() {
             assert!(ratio >= 3.0, "{look:?} {text}: {ratio:.2}");
         }
     }
+}
+
+fn field_at(b: &Bench, nth: usize) -> (i32, i32) {
+    let fields = b.nodes().iter().enumerate();
+    let mut fields = fields.filter(|(_, n)| n.kind == Kind::Field);
+    b.centre(fields.nth(nth).expect("a field").0)
+}
+
+#[test]
+fn the_welcome_hands_over_the_name_and_password_of_the_new_user() {
+    let mut b = welcomed();
+    step_to(&mut b, 8);
+    b.shows("Lag din bruker");
+    assert!(b.nodes().iter().filter(|n| n.is_secret()).count() == 2);
+    let before = asked(&b).len();
+    let write = |b: &mut Bench, nth: usize, text: &str| {
+        let at = field_at(b, nth);
+        b.click_at(at);
+        for c in text.chars() {
+            b.key(Key::Char(c));
+        }
+        settle(b);
+    };
+    write(&mut b, 0, "Åse");
+    write(&mut b, 1, "blåbær");
+    write(&mut b, 2, "blåbæ");
+    b.click("Lag bruker");
+    settle(&mut b);
+    b.shows("De to passordene er ikke like.");
+    assert_eq!(asked(&b).len(), before, "something was asked for");
+    write(&mut b, 2, "r");
+    b.click("Lag bruker");
+    settle(&mut b);
+    let sent = asked(&b)[before..].to_vec();
+    let pair = |a: &str, b: &str| (String::from(a), String::from(b));
+    assert_eq!(
+        sent,
+        [
+            pair("konto.navn", "Åse"),
+            pair("konto.passord", "blåbær"),
+            pair("lag konto", "1"),
+        ]
+    );
+    // The passwords are not kept in the app.
+    let kept = b.nodes().iter().filter(|n| n.is_secret());
+    assert!(kept.into_iter().all(|n| n.text.is_empty()));
 }

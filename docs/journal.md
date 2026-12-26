@@ -2783,3 +2783,10 @@ fra appene i egne prosesser), rettet med test. Åpent: Escape avslutter velkomst
 steg; ingen QEMU-prøve av «Neste» til «Ferdig» på den selvåpnede velkomsten.
 
 **26. desember, M22 T9:** hele QEMU-settet på `ae5cfc2`: `all 262 QEMU test runs passed` (exit 0).
+
+## 26. desember: lokal bruker og innlogging
+
+Oliver om den første innloggingen (kort med knapp): **2**. Ny, rett på bakgrunnen med bilde,
+navn og pil i feltet: **6** («Innlogging 6 wow»). Underveis funnet: minnetildeleren i
+brukerrom ga nei til alt som ville ligge på 64-byte-grenser, så Argon2id krasjet
+skjermtjenesten i QEMU; rettet i `zelqa-alloc` med test.

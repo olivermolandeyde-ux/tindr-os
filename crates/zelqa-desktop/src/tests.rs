@@ -4868,38 +4868,40 @@ fn the_settings_app_makes_the_user_and_hears_how_it_went() {
     assert_eq!(told(&other), (0, answer::NONE));
 }
 
-#[test]
-fn behind_the_sign_in_screen_nothing_is_reached() {
-    use crate::account_answer as answer;
-    use crate::hosted::AppEvent;
-    use zelqa_window::{field, setting};
+/// A record of a user with the password "hemmelig".
+fn user_record(name: &str) -> String {
+    use zelqa_window::field;
     let mut made = Desktop::new();
     made.offer_salt([3; 16]);
-    made.said(field::NAME, "Ola");
+    made.said(field::NAME, name);
     made.said(field::PASSWORD, "hemmelig");
-    assert_eq!(made.make_user(), answer::DONE);
-    let record = made.user_record().unwrap();
+    assert_eq!(made.make_user(), crate::account_answer::DONE);
+    made.user_record().unwrap()
+}
 
+fn type_and_enter(d: &mut Desktop, text: &str) {
+    for c in text.chars() {
+        d.handle(Key::Char(c));
+    }
+    d.handle(Key::Enter);
+}
+
+#[test]
+fn behind_the_sign_in_screen_nothing_is_reached() {
+    use zelqa_window::setting;
     let mut d = Desktop::new();
     d.set_viewport(1280, 800);
-    d.host_app(AppId::Settings);
-    d.host_app(AppId::Terminal);
-    d.load_user(&record);
-    let only_sign_in = |d: &Desktop| {
-        d.workspaces.len() == 1
-            && d.workspace().windows.len() == 1
-            && d.workspace().windows[0].app == AppId::Settings
-    };
-    assert!(d.locked() && only_sign_in(&d));
-    let account = usize::from(setting::ACCOUNT);
-    assert_eq!(d.app_settings()[account], 2);
+    d.host_app(AppId::Editor);
+    d.open_app(AppId::Editor);
+    d.load_user(&user_record("Ola"));
+    assert!(d.locked());
     d.app_events();
+    let windows = d.workspace().windows.len();
 
-    // No shortcut, click, choice or restore gets past it.
-    for key in [Key::Find, Key::Escape, Key::Tab, Key::Char('q'), Key::Enter] {
+    // No shortcut, click or choice gets past it, and nothing open is told or heard.
+    for key in [Key::Find, Key::Escape, Key::Tab, Key::Char('q')] {
         d.handle(key);
     }
-    let size = (1280, 800);
     for at in [
         d.dock_button_center(AppId::Terminal),
         d.control_button_center(),
@@ -4907,52 +4909,96 @@ fn behind_the_sign_in_screen_nothing_is_reached() {
     ] {
         d.handle_pointer(at.0, at.1);
         d.app_release(at);
+        d.move_over_apps(at.0, at.1);
+        assert!(d.hover(at.0, at.1).is_none());
+        assert!(!d.wheel(at.0, at.1, 1));
     }
-    let r = d.window_rects(size, 1)[0].1;
-    // Where the close button of a window would be.
-    d.handle_pointer(r.x + r.w - 14, r.y + 14);
-    assert!(d.hover(r.x + r.w - 14, r.y + 14).is_none());
     assert!(!d.set_app_setting(setting::DARK, 0));
     assert!(!d.set_app_setting(setting::WELCOME, 0));
     assert_eq!(d.app_settings()[usize::from(setting::DARK)], 1);
-    assert!(d.locked() && only_sign_in(&d));
-    assert!(!d.search_open && !d.control_open);
-    // Its app stopping does not open the desktop.
-    d.app_ended(AppId::Settings);
-    assert!(d.locked() && only_sign_in(&d));
-    d.app_events();
-    d.handle(Key::Char('a'));
-    let events = d.app_events();
+    assert!(d.locked() && !d.search_open && !d.control_open);
+    assert_eq!(d.workspace().windows.len(), windows);
+    assert_eq!(d.workspaces.len(), 1);
+    assert!(d.app_events().is_empty(), "something reached an app");
+    let told = d.a11y();
+    assert_eq!(told.len(), 1);
     assert!(
-        events
-            .iter()
-            .all(|e| !matches!(e, AppEvent::Open(a) if a != &AppId::Settings))
+        told[0].starts_with("sign-in name=\"Ola\" letters=1"),
+        "{told:?}"
     );
 
-    d.said(field::PASSWORD, "feil");
-    d.set_app_setting(setting::LOG_IN, 1);
-    assert!(d.locked());
-    d.said(field::PASSWORD, "hemmelig");
-    assert!(d.set_app_setting(setting::LOG_IN, 1));
-    assert!(!d.locked() && d.workspace().windows.is_empty());
-    assert_eq!(d.app_settings()[account], 1);
+    // Escape empties the field; a wrong password is said, and the next key unsays it.
+    d.handle(Key::Escape);
+    type_and_enter(&mut d, "feil");
+    assert!(d.locked() && d.password_forgotten());
+    assert!(d.a11y()[0].contains("word=\"Feil passord\""));
+    d.handle(Key::Char('h'));
+    assert!(d.a11y()[0].ends_with("letters=1 word=\"\""));
+    d.handle(Key::Backspace);
+    assert!(d.password_forgotten());
+    // Enter on an empty field is no try.
+    d.handle(Key::Enter);
+    assert_eq!(d.account_answer(), crate::account_answer::NONE);
+
+    // The arrow tries the password as Enter does; then everything is as it was.
+    for c in "hemmelig".chars() {
+        d.handle(Key::Char(c));
+    }
+    let arrow = d.sign_in_arrow_center();
+    d.handle_pointer(arrow.0, arrow.1);
+    assert!(!d.locked() && d.password_forgotten());
+    assert_eq!(d.workspace().windows.len(), windows);
+    assert_eq!(d.workspace().windows[0].app, AppId::Editor);
 }
 
 #[test]
-fn what_was_open_is_back_after_signing_in() {
-    use zelqa_window::field;
+fn the_sign_in_screen_can_be_looked_at_and_left() {
+    use zelqa_window::setting;
     let mut d = Desktop::new();
-    d.offer_salt([4; 16]);
-    d.said(field::NAME, "Kari");
-    d.said(field::PASSWORD, "hemmelig");
-    d.make_user();
-    let record = d.user_record().unwrap();
+    d.set_viewport(1280, 800);
+    d.open_app(AppId::Settings);
+    for leave in [Key::Enter, Key::Escape] {
+        assert!(d.set_app_setting(setting::WELCOME, 11));
+        assert!(d.a11y()[0].contains("Slik ser innloggingen ut"));
+        // Nothing is written in it, and it is not the welcome.
+        d.handle(Key::Char('a'));
+        assert_eq!(d.app_settings()[usize::from(setting::WELCOME)], 0);
+        d.handle(leave);
+        assert!(d.a11y().len() > 1);
+    }
+    d.set_app_setting(setting::WELCOME, 11);
+    d.handle_pointer(5, 5);
+    assert!(d.a11y().len() > 1);
+}
+
+#[test]
+fn help_for_a_forgotten_password_comes_after_three_wrong_ones_and_unlocks_nothing() {
     let mut d = Desktop::new();
-    d.open_app(AppId::Editor);
-    d.load_user(&record);
-    assert!(!d.workspace().windows.iter().any(|w| w.app == AppId::Editor));
-    d.said(field::PASSWORD, "hemmelig");
-    d.log_in();
-    let open: alloc::vec::Vec<AppId> = d.workspace().windows.iter().map(|w| w.app).collect();
-    assert_eq!(open, [AppId::Editor]);
+    d.set_viewport(1280, 800);
+    d.load_user(&user_record("Ola"));
+    let link = d.sign_in_forgot_center();
+    let forgot = |d: &Desktop| d.a11y()[0].starts_with("sign-in forgot:");
+    for _ in 0..2 {
+        type_and_enter(&mut d, "feil");
+    }
+    d.handle_pointer(link.0, link.1);
+    assert!(!forgot(&d), "offered before the third wrong one");
+    type_and_enter(&mut d, "feil");
+    d.handle_pointer(link.0, link.1);
+    assert!(forgot(&d));
+    // The page writes and sends nothing, and leaves the screen locked.
+    for c in "hemmelig".chars() {
+        d.handle(Key::Char(c));
+    }
+    assert!(d.password_forgotten() && d.locked());
+    d.handle(Key::Escape);
+    assert!(!forgot(&d) && d.locked());
+    d.handle_pointer(link.0, link.1);
+    let back = d.sign_in_back_center();
+    d.handle_pointer(back.0, back.1);
+    assert!(!forgot(&d) && d.locked());
+    // The right one still lets in, when the wait is over.
+    d.set_uptime_seconds(60);
+    type_and_enter(&mut d, "hemmelig");
+    assert!(!d.locked());
 }

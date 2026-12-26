@@ -41,7 +41,7 @@ pub(crate) fn face(text: &str) -> Option<usize> {
 }
 
 /// How many such pictures there are.
-pub(crate) const FACES: usize = 6;
+const FACES: usize = zelqa_look::FACES;
 
 /// The theme a button stands for: `tema:` and 1 for the dark one, 0 for the light.
 pub(crate) fn theme(text: &str) -> Option<bool> {

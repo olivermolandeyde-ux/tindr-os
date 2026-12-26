@@ -804,35 +804,51 @@ impl LockedAlloc {
 // only hands out non-overlapping live blocks inside pages the kernel mapped.
 unsafe impl GlobalAlloc for LockedAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if layout.align() > zelqa_alloc::ALIGN {
-            return core::ptr::null_mut();
-        }
         self.lock();
         // SAFETY: the lock is held, so this is the only access to the heap, and
         // the layout is valid for GlobalAlloc.
-        let p = unsafe { (&mut *self.heap.get()).alloc(layout.size(), layout.align()) };
+        let p = unsafe {
+            let heap = &mut *self.heap.get();
+            match layout.align() > zelqa_alloc::ALIGN {
+                true => heap.alloc_wide(layout.size(), layout.align()),
+                false => heap.alloc(layout.size(), layout.align()),
+            }
+        };
         self.unlock();
         p
     }
 
-    unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
         self.lock();
         // SAFETY: the lock is held, and the caller passes a pointer from this
-        // allocator, per GlobalAlloc.
-        unsafe { (&mut *self.heap.get()).dealloc(ptr) };
+        // allocator with the layout it was got with, per GlobalAlloc.
+        unsafe {
+            let heap = &mut *self.heap.get();
+            match layout.align() > zelqa_alloc::ALIGN {
+                true => heap.dealloc_wide(ptr),
+                false => heap.dealloc(ptr),
+            }
+        };
         self.unlock();
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         if layout.align() > zelqa_alloc::ALIGN {
-            return core::ptr::null_mut();
+            // SAFETY: the new layout has the old alignment and a size the caller
+            // vouches for; the old block is freed only when the new one is there.
+            unsafe {
+                let new = self.alloc(Layout::from_size_align_unchecked(new_size, layout.align()));
+                if !new.is_null() {
+                    core::ptr::copy_nonoverlapping(ptr, new, layout.size().min(new_size));
+                    self.dealloc(ptr, layout);
+                }
+                return new;
+            }
         }
         self.lock();
         // SAFETY: the lock is held, and the caller passes a live pointer from
         // this allocator.
-        let p = unsafe {
-            (&mut *self.heap.get()).realloc(ptr, new_size, layout.align())
-        };
+        let p = unsafe { (&mut *self.heap.get()).realloc(ptr, new_size, layout.align()) };
         self.unlock();
         p
     }

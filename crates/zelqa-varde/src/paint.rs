@@ -5,8 +5,8 @@ use crate::canvas::Picture;
 use crate::edit::{Edit, row_of, rows, veil};
 use crate::image;
 use crate::layout::{
-    BOX, FACES, Layout, SWITCH, WALLPAPERS, arrow, cross, face, fitted, label_style, lines, picked,
-    plays, style_of, theme, width_of, write,
+    BOX, Layout, SWITCH, WALLPAPERS, arrow, cross, face, fitted, label_style, lines, picked, plays,
+    style_of, theme, width_of, write,
 };
 use crate::tree::{Kind, Look, Node, Tree, prop};
 use alloc::borrow::Cow;
@@ -339,7 +339,7 @@ impl Scene<'_> {
                     let around = Rect::new(at.x - 3 * k, at.y - 3 * k, side + 6 * k, side + 6 * k);
                     c.fill_round_rect(around, around.w / 2, p.signal, 255);
                 }
-                portrait(c, face(&n.text).unwrap_or(0), at);
+                zelqa_look::portrait(c, face(&n.text).unwrap_or(0), at);
                 self.light(c, at, side / 2, hovered, pressed);
             }
             Kind::Button if n.text.starts_with("felt:") => {
@@ -579,7 +579,7 @@ impl Scene<'_> {
             // A warning is in the signal colour, so that it is not taken for the rest.
             Kind::Icon if n.text == "varsel" => icon(c, &n.text, r, p.signal),
             Kind::Icon if face(&n.text).is_some() => {
-                portrait(c, face(&n.text).unwrap_or(0), r);
+                zelqa_look::portrait(c, face(&n.text).unwrap_or(0), r);
             }
             // A sign of a settings page stands white on a tile of its own colour.
             Kind::Icon if n.text.starts_with("flis:") => {
@@ -1167,46 +1167,6 @@ fn thumbnail(c: &mut Canvas<'_>, number: usize, r: Rect, radius: i32) {
 /// it), and the owner's arrow.
 const ARROW_PLAIN: &[u8] = include_bytes!("../../../assets/icons/zelqa-desktop-icons.rgba");
 const ARROW_OWN: &[u8] = include_bytes!("../../../assets/pointers/zelqa-arrow-64.rgba");
-
-/// The pictures a user can have, 96x96 RGB each. Made by `assets/avatars/build.py`.
-const FACE_PICTURES: &[u8] = include_bytes!("../../../assets/avatars/zelqa-avatars-96.rgb");
-const _: () = assert!(FACE_PICTURES.len() == FACES * 96 * 96 * 3);
-
-/// Draws user picture `number` as a circle filling `r`.
-fn portrait(c: &mut Canvas<'_>, number: usize, r: Rect) {
-    for y in 0..r.h {
-        for x in 0..r.w {
-            let cover = round_cover(r.w, r.h, r.w / 2, x, y);
-            if cover == 0 {
-                continue;
-            }
-            // The mean of the source pixels under this one. The pictures have a light
-            // rim of their own outside the circle, which is left out.
-            const RIM: usize = 3;
-            let span = |v: i32, side: i32| {
-                let across = 96 - 2 * RIM;
-                let from = v as usize * across / side as usize;
-                RIM + from..RIM + ((v + 1) as usize * across / side as usize).max(from + 1)
-            };
-            let (mut sum, mut n) = ([0u32; 3], 0);
-            for sy in span(y, r.h) {
-                for sx in span(x, r.w) {
-                    let at = ((number * 96 + sy) * 96 + sx) * 3;
-                    if let Some(pixel) = FACE_PICTURES.get(at..at + 3) {
-                        for (total, &part) in sum.iter_mut().zip(pixel) {
-                            *total += u32::from(part);
-                        }
-                        n += 1;
-                    }
-                }
-            }
-            if n > 0 {
-                let [red, green, blue] = sum.map(|total| (total / n) as u8);
-                c.blend(r.x + x, r.y + y, Color::rgb(red, green, blue), cover);
-            }
-        }
-    }
-}
 
 /// The mouse, as a sign in lines.
 const MOUSE: &[&[(i32, i32)]] = &[

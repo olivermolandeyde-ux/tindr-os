@@ -481,6 +481,36 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<
 
 /// `reader`: opens the calculator, starts the screen reader with its test key and waits
 /// for it to have said what is on the screen: the window and every key in it.
+/// `login`: the machine starts locked. A wrong password keeps it so and says why; the
+/// right one gives the desktop.
+fn drive_login(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
+    let scene = |name: &str| Golden {
+        path: golden.path.with_file_name(format!("{name}.png")),
+        ..golden.clone()
+    };
+    wait_screen(sock, png, golden).map_err(|e| format!("at the lock: {e}"))?;
+    let write = |text: &str| -> Result<(), String> {
+        let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+        let keys = text.chars().map(String::from).chain([String::from("ret")]);
+        for key in keys {
+            let (down, up) = (key_event(&key, true), key_event(&key, false));
+            q.execute(
+                "input-send-event",
+                Some(&format!(r#"{{"events":[{down},{up}]}}"#)),
+            )?;
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        Ok(())
+    };
+    write("feil")?;
+    wait_screen(sock, png, &scene("desktop-sign-in-wrong"))
+        .map_err(|e| format!("after the wrong password: {e}"))?;
+    write(crate::storage::PASSWORD)?;
+    wait_screen(sock, png, &scene("desktop-empty"))
+        .map(|_| ())
+        .map_err(|e| format!("after the right password: {e}"))
+}
+
 fn drive_reader(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<(), String> {
     open_from_dock(sock, png, golden, zelqa_desktop::AppId::Calculator)?;
     // The app has to be there to answer.
@@ -1080,6 +1110,10 @@ pub fn run_test(
                     return wait_screen(sock, png, golden)
                         .map(|_| ())
                         .map_err(|e| format!("at 00:13: {e}"));
+                }
+                if name == "login" {
+                    let golden = golden.ok_or("login needs a golden")?;
+                    return drive_login(sock, png, golden);
                 }
                 if name == "reader" {
                     let golden = golden.ok_or("reader needs a golden")?;

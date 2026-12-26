@@ -134,6 +134,12 @@ app ZelqaInnstillinger {
     @tilstand var søk = ""
     /// What is written to try the keyboard out; kept nowhere.
     @tilstand var prøve = ""
+    /// What is written to make the user. A password is emptied as soon as
+    /// it has been handed to the desktop.
+    @tilstand var kontonavn = ""
+    @tilstand var passord = ""
+    @tilstand var igjen = ""
+    @tilstand var ulike = false
 
     /// The page is the desktop's to say: the user's click here is told to it, and a
     /// search that asks for another page is followed.
@@ -174,6 +180,31 @@ app ZelqaInnstillinger {
 
     fn velg(nummer: String) {
         let _ = innstillinger.sett("bakgrunn", til: nummer)
+    }
+
+    /// Hands the name and the password to the desktop, which makes the user. The
+    /// passwords are not kept here.
+    fn lagBruker() {
+        if passord != igjen {
+            ulike = true
+            return
+        }
+        ulike = false
+        sett("konto.navn", kontonavn)
+        sett("konto.passord", passord)
+        sett("lag konto", "1")
+        passord = ""
+        igjen = ""
+    }
+
+    fn kontobeskjed() -> String {
+        if ulike { return "De to passordene er ikke like." }
+        let svar = tall("kontosvar")
+        if svar == 2 { return "Skriv et navn." }
+        if svar == 3 { return "Passordet må ha minst fire tegn." }
+        if svar == 4 { return "Passordet er for langt." }
+        if svar == 7 { return "Det gikk ikke å lage brukeren." }
+        return ""
     }
 
     /// Asks the desktop for one of its own panels, by number.
@@ -367,10 +398,20 @@ app ZelqaInnstillinger {
                         }
                         if tall("velkommen") == 8 {
                             Tekst("Lag din bruker").stil(.uthevet)
-                            Knapp("felt:Navn") {}.etikett("Navn, kommer, ikke tilgjengelig")
-                            Knapp("felt:Passord") {}.etikett("Passord, kommer, ikke tilgjengelig")
-                            Knapp("felt:Passord en gang til") {}.etikett("Passord en gang til, kommer, ikke tilgjengelig")
-                            Tekst("Brukere med passord virker ikke ennå.").stil(.dempet)
+                            if tall("konto") == 0 {
+                                Kolonne(avstand: .s, justering: .strekk) {
+                                    Tekstfelt(kontonavn, hint: "Navn") { ny in kontonavn = ny }
+                                    Tekstfelt(passord, hint: "Passord, minst fire tegn") { ny in passord = ny }.hemmelig()
+                                    Tekstfelt(igjen, hint: "Passord en gang til") { ny in igjen = ny }.hemmelig()
+                                }.maksBredde(340)
+                                Knapp("Lag bruker") { lagBruker() }.stil(.uthevet)
+                                if kontobeskjed() != "" {
+                                    Tekst(kontobeskjed()).stil(.dempet)
+                                }
+                                Tekst("Uten ZELQA-datadisk blir brukeren borte ved omstart.").stil(.dempet)
+                            } else {
+                                Tekst("Brukeren er laget. Passordet spørres om neste gang maskinen starter.").stil(.dempet)
+                            }
                         }
                         if tall("velkommen") == 9 {
                             Tekst("Velg et bilde av deg selv").stil(.uthevet)
@@ -401,17 +442,6 @@ app ZelqaInnstillinger {
                             }
                             Tekst("Kontoer på nett finnes ikke ennå.").stil(.dempet)
                         }
-                        if tall("velkommen") == 11 {
-                            if tall("bruker") > 0 && tall("bruker") <= dyr().antall {
-                                Ikon("bruker:\(tall("bruker") - 1)")
-                            } else {
-                                Ikon("merke:zelqa")
-                            }
-                            Tekst("Logg inn").stil(.uthevet)
-                            Knapp("felt:Passord") {}.etikett("Passord, kommer, ikke tilgjengelig")
-                            Knapp("Logg inn") {}.stil(.dempet).etikett("Logg inn, kommer, ikke tilgjengelig")
-                            Tekst("Slik blir innloggingen. Den virker ikke ennå.").stil(.dempet)
-                        }
                     }.utfylling(.m)
                 }.stil(.dempet)
                 Rekke(fordeling: .mellomrom) {
@@ -429,9 +459,6 @@ app ZelqaInnstillinger {
                         }
                         if tall("velkommen") == 10 {
                             Knapp("Ferdig") { sett("velkommen", "0") }.stil(.uthevet).snarvei("\n").snarvei("\u{1b}")
-                        }
-                        if tall("velkommen") == 11 {
-                            Knapp("Lukk") { sett("velkommen", "0") }.stil(.uthevet).snarvei("\n").snarvei("\u{1b}")
                         }
                     }
                 }.utfylling(.s)
@@ -603,6 +630,20 @@ app ZelqaInnstillinger {
                                     Knapp("Hent fra Bilder") {}.stil(.dempet).etikett("Hent fra Bilder, kommer, ikke tilgjengelig")
                                 }
                                 Tekst("Eget bilde virker ikke ennå.").stil(.dempet)
+                            }
+                            Tekst("Innlogging med passord").stil(.uthevet)
+                            if tall("konto") == 0 {
+                                Kolonne(avstand: .s, justering: .strekk) {
+                                    Tekstfelt(kontonavn, hint: "Navn") { ny in kontonavn = ny }
+                                    Tekstfelt(passord, hint: "Passord, minst fire tegn") { ny in passord = ny }.hemmelig()
+                                    Tekstfelt(igjen, hint: "Passord en gang til") { ny in igjen = ny }.hemmelig()
+                                }
+                                Knapp("Lag bruker") { lagBruker() }.stil(.dempet)
+                                if kontobeskjed() != "" {
+                                    Tekst(kontobeskjed()).stil(.dempet)
+                                }
+                            } else {
+                                Tekst("Maskinen har en bruker med passord.").stil(.dempet)
                             }
                             Knapp("Se innloggingsskjermen") { sett("velkommen", "11") }.stil(.dempet)
                         }

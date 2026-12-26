@@ -58,6 +58,9 @@ pub const SCENES: &[&str] = &[
     "desktop-welcome",
     "desktop-welcome-done",
     "desktop-first-start",
+    "desktop-sign-in",
+    "desktop-sign-in-wrong",
+    "desktop-sign-in-forgot",
     "desktop-settings-walls",
     "desktop-wallpaper-again",
     "desktop-settings-changed",
@@ -620,6 +623,32 @@ fn first_start_desktop(w: i32, h: i32) -> Result<zelqa_desktop::Desktop, String>
     app.app.refresh();
     app.picture()?;
     Ok(app.desktop)
+}
+
+/// A machine with a user, locked; after `wrong` was typed and entered, when there is one.
+fn sign_in_desktop(w: i32, h: i32, wrong: &str) -> Result<zelqa_desktop::Desktop, String> {
+    use zelqa_desktop::Key;
+    let user = zelqa_user::User::new("Oliver", crate::storage::PASSWORD, *b"ZELQA test salt!")
+        .map_err(|e| format!("make the user: {e:?}"))?;
+    let mut desktop = zelqa_desktop::Desktop::new();
+    desktop.set_viewport(w, h);
+    // The picture the disk of the `login` test has chosen.
+    desktop.set_app_setting(zelqa_window::setting::USER, 1);
+    desktop.load_user(&user.record());
+    if !wrong.is_empty() {
+        // "glemt": three wrong ones, and then the link that comes after them.
+        let tries = if wrong == "glemt" { 3 } else { 1 };
+        for _ in 0..tries {
+            for key in wrong.chars().map(Key::Char).chain([Key::Enter]) {
+                desktop.handle(key);
+            }
+        }
+        if wrong == "glemt" {
+            let at = desktop.sign_in_forgot_center();
+            desktop.handle_pointer(at.0, at.1);
+        }
+    }
+    Ok(desktop)
 }
 
 /// A Varde app as the display service and its process have it between them.
@@ -1200,6 +1229,15 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, clicks[clicks.len() - 1]);
         }
+        "desktop-sign-in" | "desktop-sign-in-wrong" | "desktop-sign-in-forgot" => {
+            let wrong = match name {
+                "desktop-sign-in" => "",
+                "desktop-sign-in-wrong" => "feil",
+                _ => "glemt",
+            };
+            let desktop = sign_in_desktop(c.width(), c.height(), wrong)?;
+            desktop.render(&mut c);
+        }
         "desktop-first-start" => {
             let desktop = first_start_desktop(c.width(), c.height())?;
             desktop.render(&mut c);
@@ -1483,6 +1521,9 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-welcome"
             | "desktop-welcome-done"
             | "desktop-first-start"
+            | "desktop-sign-in"
+            | "desktop-sign-in-wrong"
+            | "desktop-sign-in-forgot"
             | "desktop-settings-walls"
             | "desktop-wallpaper-again"
             | "desktop-settings-changed"
@@ -1616,7 +1657,6 @@ mod tests {
             ("welcome-2-light", true, &[(WELCOME, 2)][..]),
             ("welcome-4-light", true, &[(WELCOME, 4)][..]),
             ("welcome-8-light", true, &[(WELCOME, 8)][..]),
-            ("sign-in", false, &[(WELCOME, 11)][..]),
         ] {
             let drawn = crate::png::encode(&settings_picture(light, chosen).unwrap());
             let path = folder.join(format!("{name}.png"));

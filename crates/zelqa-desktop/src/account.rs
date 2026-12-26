@@ -3,10 +3,8 @@
 //! over, the record that is kept, and whether the screen is locked. The password is held
 //! only from when it comes until it is used, and is written over with zeros then.
 
-use crate::{AppId, Desktop, SIGN_IN_PREVIEW, Workspace};
+use crate::{Desktop, Key};
 use alloc::string::String;
-use alloc::vec;
-use alloc::vec::Vec;
 use zelqa_user::{Refused, User, wait_after};
 use zelqa_window::{MOST_SAID, field};
 
@@ -29,6 +27,25 @@ struct Secret {
 }
 
 impl Secret {
+    fn push(&mut self, c: char) {
+        let letters = core::str::from_utf8(&self.bytes[..self.len]);
+        if letters.map_or(0, |p| p.chars().count()) >= zelqa_user::MOST_PASSWORD {
+            return;
+        }
+        if let Some(room) = self.bytes.get_mut(self.len..self.len + c.len_utf8()) {
+            c.encode_utf8(room);
+            self.len += c.len_utf8();
+        }
+    }
+
+    fn pop(&mut self) {
+        let written = core::str::from_utf8(&self.bytes[..self.len]);
+        let last = written.ok().and_then(|p| p.chars().next_back());
+        let shorter = self.len - last.map_or(0, char::len_utf8);
+        self.bytes[shorter..self.len].fill(0);
+        self.len = shorter;
+    }
+
     fn wipe(&mut self) {
         self.bytes = [0; MOST_SAID];
         // Black box, so that the writing is not left out as being for nothing.
@@ -53,8 +70,10 @@ pub(crate) struct Account {
     /// Seconds since start before which no password is tried.
     wait_until: u64,
     locked: bool,
-    /// The windows there were when the screen was locked, and which workspace.
-    behind: Option<(Vec<Workspace>, usize)>,
+    /// The sign-in screen is shown to be looked at; any key or click ends it.
+    preview: bool,
+    /// The page about a forgotten password is shown instead of the field.
+    forgot: bool,
     answer: u32,
     /// Seconds since start, as last told.
     now: u64,
@@ -80,7 +99,8 @@ impl Default for Account {
             failures: 0,
             wait_until: 0,
             locked: false,
-            behind: None,
+            preview: false,
+            forgot: false,
             answer: answer::NONE,
             now: 0,
         }
@@ -97,34 +117,77 @@ impl Desktop {
         }
     }
 
-    /// Puts everything away behind the sign-in screen, which the settings app draws.
+    /// Puts the sign-in screen over everything. What is open stays open behind it,
+    /// and nothing of it is shown or reached.
     fn lock(&mut self) {
-        if self.account.locked {
-            return;
-        }
-        self.account.behind = Some((self.workspaces.clone(), self.current));
-        self.workspaces = vec![Workspace::new("Hoved")];
-        self.current = 0;
         self.close_overlays();
         self.dragging = None;
+        self.account.secret.wipe();
+        self.account.answer = answer::NONE;
         self.account.locked = true;
-        self.show_sign_in();
     }
 
-    /// Opens the sign-in screen, also again when its app has stopped.
-    pub(crate) fn show_sign_in(&mut self) {
-        self.open_app(AppId::Settings);
-        self.welcome = SIGN_IN_PREVIEW;
+    /// True while the sign-in screen is what the screen shows.
+    pub(crate) fn sign_in_shows(&self) -> bool {
+        self.account.locked || self.account.preview
     }
 
-    fn unlock(&mut self) {
-        self.close_active();
-        self.welcome = 0;
-        self.account.locked = false;
-        if let Some((workspaces, current)) = self.account.behind.take() {
-            self.workspaces = workspaces;
-            self.current = current;
+    /// Shows the sign-in screen to somebody who is signed in, or takes it away again.
+    pub(crate) fn preview_sign_in(&mut self, on: bool) {
+        self.account.preview = on && !self.account.locked;
+    }
+
+    /// A key while the sign-in screen is up.
+    pub(crate) fn sign_in_key(&mut self, key: Key) {
+        if !self.account.locked {
+            if matches!(key, Key::Enter | Key::Escape) {
+                self.account.preview = false;
+            }
+            return;
         }
+        if self.account.forgot {
+            if matches!(key, Key::Enter | Key::Escape) {
+                self.account.forgot = false;
+            }
+            return;
+        }
+        let secret = &mut self.account.secret;
+        match key {
+            Key::Char(c) => secret.push(c),
+            Key::Space => secret.push(' '),
+            Key::Backspace => secret.pop(),
+            Key::Escape => secret.wipe(),
+            Key::Enter => {
+                if secret.len > 0 {
+                    self.log_in();
+                }
+                return;
+            }
+            _ => return,
+        }
+        // What was said about the last try is not said about the next.
+        self.account.answer = answer::NONE;
+    }
+
+    /// After this many wrong passwords in a row, help for a forgotten one is offered.
+    pub(crate) fn may_have_forgotten(&self) -> bool {
+        self.account.locked && self.account.failures >= 3
+    }
+
+    pub(crate) fn forgot_shows(&self) -> bool {
+        self.account.forgot
+    }
+
+    pub(crate) fn show_forgot(&mut self, on: bool) {
+        self.account.forgot = on && self.may_have_forgotten();
+        self.account.secret.wipe();
+        self.account.answer = answer::NONE;
+    }
+
+    /// Letters of the password written so far.
+    pub(crate) fn password_letters(&self) -> usize {
+        let written = &self.account.secret.bytes[..self.account.secret.len];
+        core::str::from_utf8(written).map_or(0, |p| p.chars().count())
     }
 
     /// The record to keep, when there is a user.
@@ -215,11 +278,10 @@ impl Desktop {
             }
         };
         account.secret.wipe();
-        let answer = account.answer;
-        if answer == answer::DONE && self.account.locked {
-            self.unlock();
+        if account.answer == answer::DONE {
+            account.locked = false;
         }
-        answer
+        account.answer
     }
 
     /// True when no password is held.

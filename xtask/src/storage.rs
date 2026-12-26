@@ -103,6 +103,35 @@ pub fn disk_with_pictures(path: &Path) -> Result<(), String> {
     std::fs::write(path, image.0).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
+/// The password of the user on [`disk_with_user`].
+pub const PASSWORD: &str = "tindved";
+
+/// A disk that has a user with [`PASSWORD`], made as the machine would have made them.
+pub fn disk_with_user(path: &Path) -> Result<(), String> {
+    let user = zelqa_user::User::new("Oliver", PASSWORD, *b"ZELQA test salt!")
+        .map_err(|e| format!("make the user: {e:?}"))?;
+    let record = user.record();
+    let mut picture = archive::empty();
+    let mut kept = true;
+    for (path, data) in [
+        (".innstillinger", "bruker=1\n"),
+        (".bruker", record.as_str()),
+    ] {
+        let entry = archive::Entry {
+            path,
+            data: Some(data.as_bytes()),
+        };
+        kept &= archive::push(&mut picture, &entry);
+    }
+    let mut image = Image(vec![0; DISK_BYTES]);
+    let saved = Store::mark(&mut image).and_then(|mut store| store.save(&picture));
+    saved.map_err(|e| format!("fill the data disk: {e:?}"))?;
+    if !kept {
+        return Err("the user could not be put on the data disk".into());
+    }
+    std::fs::write(path, image.0).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
 const LARGE: &str = ".stor";
 
 /// A file much larger than one read used to take, with bytes that tell their place.

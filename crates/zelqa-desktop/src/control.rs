@@ -343,7 +343,7 @@ impl Desktop {
     /// Opens `tool` the way a person does: with clicks, from the top bar, the
     /// control center or Settings.
     pub fn click_tool(&mut self, tool: Tool) -> bool {
-        if self.locked() {
+        if self.sign_in_shows() {
             return false;
         }
         let button = |act: Act| {

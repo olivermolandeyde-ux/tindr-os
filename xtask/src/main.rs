@@ -1293,6 +1293,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // A disk with a user: the machine is locked until the right password is typed.
+        name: "login",
+        payload: Payload::SystemImage {
+            expect: "xhci: input ready",
+        },
+        base_timeout_secs: 60,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // The terminal, a Varde app, running a command.
         name: "app-terminal",
         payload: Payload::SystemImage {
@@ -2419,6 +2431,7 @@ fn launch_for(
             | "app-window"
             | "app-files"
             | "app-images"
+            | "login"
             | "app-terminal"
             | "app-nett"
             | "app-system"
@@ -2439,10 +2452,12 @@ fn launch_for(
             extra_args.push(device.to_string());
         }
     }
-    if t.name == "storage" || t.name == "app-images" {
+    if t.name == "storage" || t.name == "app-images" || t.name == "login" {
         let disk = dir.join("data.img");
         if t.name == "storage" {
             storage::new_disk(&disk)?;
+        } else if t.name == "login" {
+            storage::disk_with_user(&disk)?;
         } else {
             storage::disk_with_pictures(&disk)?;
         }
@@ -2643,6 +2658,7 @@ fn golden_scene(t: &QemuTest) -> &'static str {
         _ if t.name == "app-window" => "desktop-overview-chosen",
         _ if t.name == "app-files" || t.name == "storage" => "desktop-files",
         _ if t.name == "app-images" => "desktop-images",
+        _ if t.name == "login" => "desktop-sign-in",
         _ if t.name == "app-welcome" => "desktop-welcome",
         _ if t.name == "app-terminal" => "desktop-terminal",
         _ if t.name == "app-nett" => "desktop-nett",

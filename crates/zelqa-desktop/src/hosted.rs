@@ -7,6 +7,7 @@
 use alloc::vec::Vec;
 use zelqa_gfx::{Canvas, Rect};
 
+use crate::SIGN_IN_PREVIEW;
 use crate::settings::Row;
 use crate::{AppId, Desktop, Key, TITLE_H, inside, look};
 use zelqa_window::setting;
@@ -235,10 +236,6 @@ impl Desktop {
             // at the next start.
             self.welcome = 0;
             self.welcome_opened = false;
-            // Locked is locked, whether or not its screen is there to be seen.
-            if self.locked() {
-                self.show_sign_in();
-            }
         }
     }
 
@@ -254,9 +251,7 @@ impl Desktop {
         // The page the app is on, or that search or a session asked for.
         out[usize::from(setting::PAGE)] = self.app_page;
         out[usize::from(setting::WELCOME)] = self.welcome;
-        // 0 no user, 1 there is one, 2 the screen is locked until they sign in.
-        out[usize::from(setting::ACCOUNT)] =
-            u32::from(self.user_name().is_some()) + u32::from(self.locked());
+        out[usize::from(setting::ACCOUNT)] = u32::from(self.user_name().is_some());
         out[usize::from(setting::ACCOUNT_ANSWER)] = self.account_answer();
         let prefs = self.prefs;
         out[usize::from(setting::CLOCK)] = u32::from(prefs.clock());
@@ -342,7 +337,7 @@ impl Desktop {
     /// one, does nothing. `true` when the picture of the desktop changed.
     pub fn set_app_setting(&mut self, key: u8, value: u32) -> bool {
         // Behind the sign-in screen nothing is chosen.
-        if self.locked() && key != setting::LOG_IN {
+        if self.locked() {
             return false;
         }
         let row = match key {
@@ -361,10 +356,16 @@ impl Desktop {
             // Where the app is: kept, so that a search for another page is a change.
             // Where the welcome is: not a choice, and nothing Undo goes back to.
             setting::WELCOME => {
-                if value <= 11 {
+                // Step 11 is no step: it shows what signing in looks like.
+                if value == SIGN_IN_PREVIEW {
+                    self.preview_sign_in(true);
+                    return true;
+                }
+                if value < SIGN_IN_PREVIEW {
+                    self.preview_sign_in(false);
                     let was = self.welcome;
                     self.welcome = value;
-                    if value == 0 && was != 0 && was != crate::SIGN_IN_PREVIEW && self.welcome_due {
+                    if value == 0 && was != 0 && self.welcome_due {
                         self.welcome_due = false;
                         if self.welcome_opened {
                             self.close_all_of(AppId::Settings);
@@ -386,9 +387,6 @@ impl Desktop {
             setting::MAKE_USER => {
                 self.make_user();
                 return false;
-            }
-            setting::LOG_IN => {
-                return self.log_in() == crate::account_answer::DONE;
             }
             setting::PLAY => {
                 if value <= u32::from(crate::NOTICE_CHIME) {
@@ -533,6 +531,9 @@ impl Desktop {
     /// The pointer moved. While the button is held the app it went down in hears of it;
     /// else the app under it does.
     pub fn move_over_apps(&mut self, x: i32, y: i32) {
+        if self.sign_in_shows() {
+            return;
+        }
         if let Some(app) = self.hosted.held {
             self.app_pointer(app, AppPointer::Move, (x, y));
             return;

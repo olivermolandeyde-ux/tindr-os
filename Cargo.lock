@@ -990,6 +990,7 @@ dependencies = [
  "zelqa-store",
  "zelqa-ui",
  "zelqa-update",
+ "zelqa-user",
  "zelqa-varde",
  "zelqa-window",
 ]
