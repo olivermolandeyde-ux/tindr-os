@@ -49,6 +49,8 @@ pub struct Link {
     /// not arrive.
     last: Option<(bool, u16)>,
     failed: u32,
+    /// When the air stops being kept on the network's channel.
+    kept_until: u64,
     /// Data frames taken in and sent, for the log.
     taken: u32,
     given: u32,
@@ -69,6 +71,7 @@ impl Link {
             waiting: 0,
             last: None,
             failed: 0,
+            kept_until: 0,
             taken: 0,
             given: 0,
         }
@@ -173,7 +176,8 @@ impl Link {
         store(queue.ring + (slot * tx::DESCRIPTOR) as u64, &descriptor);
         let length = (frame.len() as u16).to_le_bytes();
         store(queue.lengths + 2 * slot as u64, &length);
-        queue.next = ((slot + 1) % join::ROOM) as u16;
+        // Counted on past the ring's end: the card goes by the count, not the place.
+        queue.next = queue.next.wrapping_add(1);
         queue.out += 1;
         zelqa_wifi::ring_queue(card, queue.number, queue.next);
         true
@@ -212,7 +216,7 @@ fn queue(card: &mut Mapped, ear: &mut Ear, later: &mut Later, kind: u8) -> Optio
         lengths: lengths.0,
         bytes,
         slot,
-        next: next % join::ROOM as u16,
+        next,
         out: 0,
     })
 }
@@ -255,9 +259,14 @@ fn question(
     };
     for _ in 0..3 {
         // The air is kept on this channel, or the answer would not be heard.
-        ear.stays = false;
-        if !orders(card, ear, later, story, &[(join::STAY, &join::stay_data())]) {
-            return None;
+        // Not asked for again while enough of the last time is left.
+        let enough = ear.link.as_ref()?.kept_until > card.now_us() + 400_000;
+        if !(ear.stays && enough) {
+            ear.stays = false;
+            if !orders(card, ear, later, story, &[(join::STAY, &join::stay_data())]) {
+                return None;
+            }
+            ear.link.as_mut()?.kept_until = card.now_us() + 900_000;
         }
         let until = card.now_us() + 1_000_000;
         while !ear.stays && card.now_us() < until {

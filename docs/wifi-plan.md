@@ -125,3 +125,21 @@ nøkler (`zelqa-wpa`), nøklene gis til kortet (`05/18`), og kjernen får nettet
 antallet byte som `send` gir tilbake, for en feil, og stoppet etter første bit av lista.
 Rettet i wifi14. Ny QEMU-test `wifi-page`: driveren later som den har et kort, og hele veien
 driver → skrivebord → side → passord tilbake prøves. Med feilen lagt inn igjen feiler testen.
+
+**wifi14 på HP-en:** nettene kommer opp på siden. Etter et forsøk på å koble til kom kortet
+ikke i gang igjen («Wi-Fi-kortet startet ikke»), og hvorfor forsøket feilet, vet vi ikke:
+forklaringen ble borte med det. I wifi15:
+
+- Kortet stoppes som i Intels driver før det startes igjen: fastvaren spørres først, så forlater
+  kortet bussen, nullstilles og tas tilbake (`stop`). Det prøves tre ganger.
+- Køene telles videre forbi enden av ringen, som kortet venter. Før gikk telleren til null
+  etter 128 rammer.
+- «Bli på kanalen» bes det ikke om på nytt mens det er nok igjen av forrige.
+- Landet fastvaren hører av nettene rundt (`00/c9`), gis tilbake, så reglene for landet gjelder.
+- Siden sier tydelig fra når det ikke gikk, og forklaringen overlever omstarten av kortet.
+
+### Kort nummer to: Intel 9560 (`8086:31dc`, Gemini Lake)
+
+I en Linux-PC Oliver har tilgang til (26. desember). 9000-familien: eldre måte å starte på (ikke
+«context info»), fastvare `iwlwifi-9000-pu-b0-jf-b0-46.ucode`, eldre utgaver av ordrene (`mvm/`).
+`air.rs`, `zelqa-wpa`, `talk.rs` og siden kan brukes som de er. Tas når BE201 kobler til.

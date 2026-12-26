@@ -128,7 +128,8 @@ impl Card for Card_ {
             if value & (1 << 6) != 0 {
                 value |= 1 << 20;
             }
-            if value & (1 << 7) != 0 {
+            // It starts when the bit is set, not because it stands there.
+            if value & !self.read(at) & (1 << 7) != 0 {
                 let told = self.read(0x118) == 0x5000_0000
                     && self.read(0x11c) == 1
                     && self.read(0x120) == 0x6000_0000
@@ -142,6 +143,13 @@ impl Card for Card_ {
                         .insert(if own { 0x2808 } else { 0x008 }, causes);
                 }
             }
+        }
+        if at == 0x024 && value & (1 << 29) != 0 {
+            value |= 1 << 28;
+        }
+        if at == 0x130 && value == 3 && self.answers {
+            let own = self.read(0x2808);
+            self.registers.insert(0x2808, own | 1 << 2);
         }
         self.registers.insert(at, value);
     }
@@ -210,4 +218,39 @@ fn each_way_of_signalling_has_its_own_bits() {
             assert_eq!((card.read(0x2804), card.read(0x280c)), (u32::MAX, u32::MAX));
         }
     }
+}
+
+#[test]
+fn a_card_that_ran_is_stopped_and_starts_anew() {
+    let launch = Launch {
+        context: 0x1_5000_0000,
+        loader: 0x6000_0000,
+        loader_length: 13944,
+        buffers: 64,
+    };
+    let mut card = Card_ {
+        answers: true,
+        ..Card_::default()
+    };
+    assert!(start(&mut card, launch, Signals::Own).alive);
+    let stopped = stop(&mut card, Signals::Own);
+    assert_eq!(
+        stopped,
+        Stopped {
+            firmware: true,
+            bus: true,
+            ours: true
+        }
+    );
+    // Nothing of what starts it stands there any more.
+    assert_eq!(
+        card.read(0x024) & (1 << 6 | 1 << 7 | 1 << 21 | 1 << 29 | 1 << 31),
+        0
+    );
+    assert!(start(&mut card, launch, Signals::Own).alive);
+    // Without being stopped it does not start a second time.
+    assert!(!start(&mut card, launch, Signals::Own).alive);
+    // One whose firmware is dead is stopped all the same.
+    card.answers = false;
+    assert!(!stop(&mut card, Signals::Own).firmware);
 }

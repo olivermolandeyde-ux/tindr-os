@@ -970,7 +970,11 @@ app ZelqaInnstillinger {
                                             Kolonne(avstand: .xs) {
                                                 Tekst("Trådløst nett").stil(.uthevet)
                                                 if på("wifi-på") {
-                                                    Tekst(nettbeskjed()).stil(.dempet)
+                                                    if stilling() >= 3 && stilling() <= 6 {
+                                                        Tekst(funnet(nettene(innstillinger.hent("nettverk")).antall)).stil(.dempet)
+                                                    } else {
+                                                        Tekst(nettbeskjed()).stil(.dempet)
+                                                    }
                                                 } else {
                                                     Tekst("Av").stil(.dempet)
                                                 }
@@ -979,6 +983,17 @@ app ZelqaInnstillinger {
                                         Bryter(på("wifi-på")) { snu("wifi-på") }
                                     }
                                 }.utfylling(.m).stil(.dempet)
+                                if stilling() >= 3 && stilling() <= 6 {
+                                    Kolonne(justering: .strekk) {
+                                        Rekke(avstand: .m) {
+                                            Ikon("varsel")
+                                            Kolonne(avstand: .xs) {
+                                                Tekst("Ble ikke koblet til")
+                                                Tekst(nettbeskjed()).stil(.dempet)
+                                            }
+                                        }
+                                    }.utfylling(.m).stil(.dempet)
+                                }
                                 if på("wifi-på") && nettene(innstillinger.hent("nettverk")).antall > 0 {
                                     Tekst("Nettverk i nærheten").stil(.dempet)
                                     Kolonne(avstand: .m, justering: .strekk) {
@@ -1024,18 +1039,6 @@ app ZelqaInnstillinger {
                                         }
                                     }
                                 }
-                                if innstillinger.hent("nettlogg") != "" {
-                                    if nettdetaljer {
-                                        Knapp("Skjul detaljer") { nettdetaljer = false }.stil(.dempet)
-                                        Kolonne(avstand: .xs) {
-                                            for linje in innstillinger.hent("nettlogg").splitt("\n") {
-                                                Tekst(linje).stil(.dempet)
-                                            }
-                                        }
-                                    } else {
-                                        Knapp("Vis detaljer") { nettdetaljer = true }.stil(.dempet)
-                                    }
-                                }
                                 Tekst("Foreløpig virker nett med WPA2-passord. Passordet blir på denne maskinen, og må skrives på nytt etter omstart.").stil(.dempet)
                             } else {
                                 // What the driver has read, for the one who is making it work.
@@ -1043,6 +1046,18 @@ app ZelqaInnstillinger {
                                     Tekst(kortet(steg: tall("wifi")))
                                     Tekst("Utgave \(heks(tall: tall("wifi-utgave")))  ·  radio \(heks(tall: tall("wifi-radio")))")
                                 }.utfylling(.m).stil(.dempet)
+                            }
+                            if innstillinger.hent("nettlogg") != "" {
+                                if nettdetaljer {
+                                    Knapp("Skjul detaljer") { nettdetaljer = false }.stil(.dempet)
+                                    Kolonne(avstand: .xs) {
+                                        for linje in innstillinger.hent("nettlogg").splitt("\n") {
+                                            Tekst(linje).stil(.dempet)
+                                        }
+                                    }
+                                } else {
+                                    Knapp("Vis detaljer") { nettdetaljer = true }.stil(.dempet)
+                                }
                             }
                         }
                         if valgt() == "Lyd" && på("lydkort") {

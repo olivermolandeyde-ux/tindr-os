@@ -90,6 +90,7 @@ pub const SCENES: &[&str] = &[
     "desktop-settings-light",
     "desktop-wifi-list",
     "desktop-wifi-joined",
+    "desktop-wifi-refused",
     "desktop-settings-wifi",
     "desktop-settings-wifi-light",
     "desktop-settings-user",
@@ -639,6 +640,7 @@ fn settings_page_desktop(
     h: i32,
     page: &str,
     dark: bool,
+    refused: bool,
 ) -> Result<zelqa_desktop::Desktop, String> {
     use zelqa_desktop::AppId;
     use zelqa_window::{field, setting};
@@ -662,6 +664,14 @@ fn settings_page_desktop(
             (setting::STORAGE, 1),
         ] {
             disk.settings[usize::from(key)] = value;
+        }
+        if refused {
+            disk.texts = vec![
+                ("nettverk", "46\t3\t100\tBlåbærstua\n61\t4\t6\tHytta 2G\n"),
+                ("nettstatus", "5\nBlåbærstua"),
+                ("nettlogg", "stands 5"),
+            ];
+            return;
         }
         disk.texts = vec![
             ("epostadresse", "ola@x.no"),
@@ -1515,14 +1525,18 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, clicks[clicks.len() - 1]);
         }
-        "desktop-settings-wifi" | "desktop-settings-wifi-light" | "desktop-settings-user" => {
+        "desktop-settings-wifi"
+        | "desktop-wifi-refused"
+        | "desktop-settings-wifi-light"
+        | "desktop-settings-user" => {
             let page = if name == "desktop-settings-user" {
                 "Bruker"
             } else {
                 "Wi-Fi"
             };
             let dark = !name.ends_with("light");
-            settings_page_desktop(c.width(), c.height(), page, dark)?.render(&mut c);
+            let refused = name == "desktop-wifi-refused";
+            settings_page_desktop(c.width(), c.height(), page, dark, refused)?.render(&mut c);
         }
         // Settings in the light theme.
         "desktop-settings-light" => {

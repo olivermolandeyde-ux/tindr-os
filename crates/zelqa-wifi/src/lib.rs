@@ -88,6 +88,7 @@ const CONTEXT_ADDRESS: u32 = 0x118;
 const LOADER_ADDRESS: u32 = 0x120;
 const LOADER_SIZE: u32 = 0x128;
 const LOADER_ANSWER: u32 = 0x12c;
+const DOORBELL: u32 = 0x130;
 const HPET_MEMORY: u32 = 0x240;
 const WRITE_POINTER: u32 = 0x460;
 
@@ -97,6 +98,13 @@ const SELF_START: u32 = 1 << 1;
 /// In [`GP_CNTRL`].
 const ROM_START: u32 = 1 << 7;
 const SOFTWARE_RESET: u32 = 1 << 31;
+const BUS_LEFT: u32 = 1 << 28;
+const LEAVE_BUS: u32 = 1 << 29;
+/// At [`DOORBELL`]: the firmware is to stop, and among the causes that it has.
+const STOP: u32 = 3;
+const STOPPED: u32 = 1 << 2;
+/// In [`INTERRUPTS`]: the upper processor stays stopped.
+const HALT_UPPER: u32 = 1 << 31;
 /// In [`INT`]: the firmware runs, or something went wrong.
 pub const INT_ALIVE: u32 = 1;
 /// The older cards' bit for a software error. This family has been seen to set it while
@@ -331,6 +339,50 @@ pub fn ring_commands(card: &mut impl Card, index: u16) {
 fn write_wide(card: &mut impl Card, at: u32, value: u64) {
     card.write(at, value as u32);
     card.write(at + 4, (value >> 32) as u32);
+}
+
+/// How the stopping of the card went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stopped {
+    /// The firmware said that it has stopped, and the card that it has left the bus.
+    pub firmware: bool,
+    pub bus: bool,
+    /// It was given back to this system after the reset.
+    pub ours: bool,
+}
+
+/// Stops a card that runs, the way Intel's driver does, so that it can be started anew:
+/// the firmware is asked first, then the card leaves the bus, is reset and is put back
+/// to where it was before it was woken. From then on it touches no memory.
+pub fn stop(card: &mut impl Card, signals: Signals) -> Stopped {
+    let causes = match signals {
+        Signals::One => INT,
+        Signals::Own => OTHER_CAUSES,
+    };
+    card.write(causes, STOPPED);
+    card.write(DOORBELL, STOP);
+    let firmware = came(card, causes, STOPPED, 200_000);
+    let how = read_inner(card, INTERRUPTS);
+    write_inner(card, INTERRUPTS, how | HALT_UPPER);
+    card.write(INT_MASK, 0);
+    for mask in [DATA_MASK, OTHER_MASK] {
+        card.write(mask, u32::MAX);
+    }
+    set(card, GP_CNTRL, LEAVE_BUS);
+    let bus = came(card, GP_CNTRL, BUS_LEFT, 1_000);
+    card.wait_us(15_000);
+    set(card, GP_CNTRL, SOFTWARE_RESET);
+    card.wait_us(15_000);
+    // Set again by the next start: the card acts on their being set, not on their
+    // standing there.
+    let left = card.read(GP_CNTRL) & !(MAC_INIT | ROM_START | MAC_ACCESS_REQ | LEAVE_BUS);
+    card.write(GP_CNTRL, left & !SOFTWARE_RESET);
+    card.wait_us(1_000);
+    Stopped {
+        firmware,
+        bus,
+        ours: hand_over(card),
+    }
 }
 
 /// Resets the card that [`probe`] has woken, points it to its firmware and waits for it

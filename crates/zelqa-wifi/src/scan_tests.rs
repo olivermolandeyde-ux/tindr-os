@@ -67,6 +67,11 @@ fn only_the_channels_the_country_allows_are_listened_to() {
     let mut lies = answer(&[]);
     lies[20..24].fill(0xff);
     assert_eq!(Country::read(&lies), None);
+    // The country the firmware has heard is given back to it as it said it.
+    let told = country_data(&[b'O', b'N', 5, 0]).unwrap();
+    assert_eq!(told[..4], [b'O', b'N', 5, 0]);
+    assert!(told[4..].iter().all(|&b| b == 0));
+    assert_eq!(country_data(&[1, 2]), None);
 }
 
 #[test]

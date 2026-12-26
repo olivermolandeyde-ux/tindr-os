@@ -17,6 +17,20 @@ pub const SCAN: (u8, u8) = (0x01, 0x0d);
 /// The firmware is through all the channels.
 pub const SCANNED: (u8, u8) = (0x00, 0x0f);
 
+/// The firmware has heard from the networks around which country this is. It goes by the
+/// rules there only when it is told to.
+pub const COUNTRY_HEARD: (u8, u8) = (0x00, 0xc9);
+
+/// Tells the firmware to go by the country in its message of kind [`COUNTRY_HEARD`].
+pub fn country_data(heard: &[u8]) -> Option<[u8; 28]> {
+    let &[second, first, source, _] = heard else {
+        return None;
+    };
+    let mut data = [0u8; 28];
+    data[..3].copy_from_slice(&[second, first, source]);
+    Some(data)
+}
+
 /// Asks which country's rules hold now ("ZZ": whichever they are).
 pub const COUNTRY_DATA: [u8; 28] = {
     let mut data = [0u8; 28];

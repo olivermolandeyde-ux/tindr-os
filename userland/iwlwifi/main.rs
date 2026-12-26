@@ -439,6 +439,8 @@ struct Ear {
     answer: ([u8; 16], usize),
     /// Whether the air is kept on the network's channel.
     stays: bool,
+    /// The order to go by the country the firmware has heard this is.
+    here: Option<[u8; 28]>,
     /// The connection there is, or is being made.
     link: Option<Link>,
 }
@@ -490,6 +492,7 @@ impl Ear {
             scanned,
             answer,
             stays,
+            here,
             link,
             ..
         } = self;
@@ -521,6 +524,7 @@ impl Ear {
                         came |= link.hear(message.data) && matches!(wanted, Wanted::Link);
                     }
                 }
+                scan::COUNTRY_HEARD => *here = scan::country_data(message.data),
                 join::STAYS => *stays = join::stays(message.data),
                 join::SENT => {
                     if let Some(link) = link {
@@ -725,6 +729,29 @@ fn listen_around(
     through && ear.scanned
 }
 
+/// Goes by the rules of the country the firmware has heard this is, if it has: until
+/// then it goes by those that hold everywhere, and sends on few channels.
+fn go_by_country(card: &mut Mapped, ear: &mut Ear, later: &mut Later, story: &mut Story) {
+    let Some(data) = ear.here.take() else {
+        return;
+    };
+    let before = ear.country;
+    let taken = order(card, ear, later, scan::COUNTRY, &data);
+    let known = ear.country.filter(|c| !c.channels().is_empty());
+    ear.country = known.or(before);
+    let letters = known.map_or(0, |c| u16::from_be_bytes(c.letters));
+    let channels = known.map_or(0, |c| c.channels().len());
+    story.tell(
+        "country heard, taken, now, channels",
+        &[
+            u32::from(data[1]) << 8 | u32::from(data[0]),
+            u32::from(taken),
+            u32::from(letters),
+            channels as u32,
+        ],
+    );
+}
+
 /// Networks written to the log, the strongest first.
 const NAMED: usize = 20;
 
@@ -782,6 +809,7 @@ fn listen(
         scanned: false,
         answer: ([0; 16], 0),
         stays: false,
+        here: None,
         link: None,
     };
     zelqa_wifi::listed(card, ear.receive.listed());
@@ -953,33 +981,39 @@ impl Desk {
     }
 }
 
-/// The memory the card works in, and that which it worked in before it was last reset.
-#[derive(Default)]
-struct Pools {
-    used: Option<Pool>,
-    free: Option<Pool>,
-}
-
 /// Loads the firmware anew and takes the card to where it has listened once for the
 /// networks around: with one way of signalling and then the other, until one works.
+/// `running` is how a card that runs already signals: it is stopped first.
 fn bring_up(
     card: &mut Mapped,
-    pools: &mut Pools,
+    pool: &mut Option<Pool>,
+    running: &mut Option<Signals>,
     revs: (u32, u32),
     story: &mut Story,
 ) -> (bool, Option<(Ear, Later, (scan::Country, [u8; 6]))>) {
     let mut runs = false;
     for signals in [Signals::Own, Signals::One] {
-        // The memory the card is using now is left alone until it has been reset.
-        let mut memory = pools.free.take().unwrap_or(Pool::new());
+        if let Some(before) = running.take() {
+            let stopped = zelqa_wifi::stop(card, before);
+            story.tell(
+                "stopped: firmware, bus, ours",
+                &[
+                    u32::from(stopped.firmware),
+                    u32::from(stopped.bus),
+                    u32::from(stopped.ours),
+                ],
+            );
+        }
+        // The card is stopped, or has not run yet: all of the memory is free.
+        let mut memory = pool.take().unwrap_or(Pool::new());
         memory.anew();
         let Some((launch, ring, mut later)) = lay_out(revs.0, memory) else {
-            zelqa_rt::say("iwlwifi: no memory for the firmware\n");
+            story.tell("no memory for the firmware", &[]);
             break;
         };
         zelqa_rt::say("iwlwifi: starting the firmware\n");
         let started = zelqa_wifi::start(card, launch, signals);
-        pools.free = pools.used.take();
+        *running = Some(signals);
         runs |= started.alive;
         let own = u32::from(signals == Signals::Own);
         story.tell(
@@ -993,9 +1027,13 @@ fn bring_up(
         );
         // Also when it did not say so by its causes: its first message says it too.
         if let Some((ear, ready)) = listen(card, ring, &mut later, revs, signals, story) {
-            return (true, ready.map(|ready| (ear, later, ready)));
+            let Some(ready) = ready else {
+                *pool = Some(later.pool);
+                return (true, None);
+            };
+            return (true, Some((ear, later, ready)));
         }
-        pools.used = Some(later.pool);
+        *pool = Some(later.pool);
     }
     (runs, None)
 }
@@ -1029,6 +1067,8 @@ fn serve(
         }
         if core::mem::take(&mut desk.again) {
             ear.around.next_scan();
+            go_by_country(card, &mut ear, &mut later, story);
+            let ready = (ear.country.unwrap_or(ready.0), ready.1);
             if !listen_around(card, &mut ear, &mut later, story, ready) {
                 zelqa_rt::say("iwlwifi: the scan did not go through\n");
             }
@@ -1057,6 +1097,7 @@ fn join_wish(
     let Some((name, password)) = desk.wish.as_ref().and_then(Wish::parts) else {
         return;
     };
+    go_by_country(card, ear, later, story);
     let network = ear.around.best(name);
     story.tell(
         "---- joining: heard, joinable",
@@ -1191,32 +1232,54 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     }
 }
 
+/// Times a card that has worked is started over again when it does not come back.
+const STARTS: u32 = 3;
+
 /// Starts the card and serves the desktop, over again for as long as it starts.
 fn run(card: &mut Mapped, handle: u64, revs: (u32, u32)) {
     let mut story = Story::new();
-    let mut pools = Pools::default();
+    let mut pool = None;
+    let mut running = None;
     let mut said = false;
     let mut desk = Desk::new();
     let mut named = false;
+    let mut failed = 0;
     loop {
-        let (runs, up) = bring_up(card, &mut pools, revs, &mut story);
-        let state = if runs { RUNS } else { DOES_NOT_RUN };
-        let _ = zelqa_rt::radio_tell(handle, state, revs.0, revs.1);
+        let (runs, up) = bring_up(card, &mut pool, &mut running, revs, &mut story);
         let Some(up) = up else {
+            failed += 1;
+            desk.send_log(&story);
+            // One that has worked is given another chance before it is given up.
+            if named && failed < STARTS {
+                card.wait_us(2_000_000);
+                continue;
+            }
+            let state = if runs { RUNS } else { DOES_NOT_RUN };
+            let _ = zelqa_rt::radio_tell(handle, state, revs.0, revs.1);
             // Said once more when the starting is over, so that one photograph holds it
             // all though other lines have passed since.
             card.wait_us(AGAIN_US);
             zelqa_rt::say("iwlwifi: ---- once more for the photograph ----\n");
             story.again();
-            return;
+            // The desktop is still heard, and told why nothing happens.
+            loop {
+                desk.take();
+                if core::mem::take(&mut desk.again) {
+                    desk.send_log(&story);
+                }
+            }
         };
+        failed = 0;
+        let _ = zelqa_rt::radio_tell(handle, RUNS, revs.0, revs.1);
         if !named && zelqa_rt::reg_register_inbox(talk::SERVICE, desk.gate) != 0 {
             zelqa_rt::say("iwlwifi: no name to be found by\n");
             return;
         }
+        if named {
+            // How the last joining went, and the start after it.
+            desk.send_log(&story);
+        }
         named = true;
-        // The story of the next start is told from its beginning.
-        pools.used = Some(serve(card, &mut desk, up, &mut story, &mut said));
-        story = Story::new();
+        pool = Some(serve(card, &mut desk, up, &mut story, &mut said));
     }
 }
