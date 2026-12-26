@@ -197,6 +197,11 @@ app ZelqaInnstillinger {
         igjen = ""
     }
 
+    /// Nothing is written for a user yet.
+    fn tomt() -> Bool {
+        return kontonavn == "" && passord == "" && igjen == ""
+    }
+
     fn kontobeskjed() -> String {
         if ulike { return "De to passordene er ikke like." }
         let svar = tall("kontosvar")
@@ -406,7 +411,11 @@ app ZelqaInnstillinger {
                                     Tekstfelt(passord, hint: "Passord, minst fire tegn") { ny in passord = ny }.hemmelig()
                                     Tekstfelt(igjen, hint: "Passord en gang til") { ny in igjen = ny }.hemmelig()
                                 }.maksBredde(340)
-                                Knapp("Lag bruker") { lagBruker() }.stil(.uthevet).snarvei("\n")
+                                if tomt() {
+                                    Knapp("Lag bruker") { lagBruker() }.stil(.uthevet)
+                                } else {
+                                    Knapp("Lag bruker") { lagBruker() }.stil(.uthevet).snarvei("\n")
+                                }
                                 if kontobeskjed() != "" {
                                     Tekst(kontobeskjed()).stil(.dempet)
                                 }
@@ -457,11 +466,12 @@ app ZelqaInnstillinger {
                         if tall("velkommen") > 1 && tall("velkommen") < 11 {
                             Knapp("‹") { sett("velkommen", "\(tall("velkommen") - 1)") }.stil(.dempet).etikett("Tilbake")
                         }
-                        // Where a user is being made, Enter is for that and not for going on.
-                        if tall("velkommen") < 10 && !(tall("velkommen") == 8 && tall("konto") == 0) {
+                        // Once something is written for a user, Enter makes them; with nothing
+                        // written it goes on, as on every other step.
+                        if tall("velkommen") < 10 && !(tall("velkommen") == 8 && tall("konto") == 0 && !tomt()) {
                             Knapp("Neste") { sett("velkommen", "\(tall("velkommen") + 1)") }.stil(.uthevet).snarvei("\n")
                         }
-                        if tall("velkommen") == 8 && tall("konto") == 0 {
+                        if tall("velkommen") == 8 && tall("konto") == 0 && !tomt() {
                             Knapp("Neste") { sett("velkommen", "9") }.stil(.dempet)
                         }
                         if tall("velkommen") == 10 {

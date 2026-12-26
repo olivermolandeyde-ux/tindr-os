@@ -6058,3 +6058,13 @@ fn enter_where_the_user_is_made_makes_the_user_and_does_not_go_on() {
     b.shows("Lag din bruker");
     b.shows("Husk passordet: du kan ikke få et nytt ennå.");
 }
+
+#[test]
+fn enter_goes_past_the_user_step_when_nothing_is_written_there() {
+    let mut b = welcomed();
+    step_to(&mut b, 8);
+    b.key(Key::Enter);
+    settle(&mut b);
+    b.shows("Velg et bilde av deg selv");
+    assert!(asked(&b).iter().all(|a| a.0 != "lag konto"));
+}
