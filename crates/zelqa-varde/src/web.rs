@@ -12,8 +12,9 @@ use zelqa_browser::html::{Document, Element, MAX_PAGE_NODES, Node, parse_page};
 use zelqa_browser::layout::{
     Action, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, text_width,
 };
-use zelqa_browser::web::letters::{Fonts, Name};
-use zelqa_browser::web::out::{Shown, show_in};
+use zelqa_browser::web::letters::{Fonts, Name, inside};
+use zelqa_browser::web::out::{Shown, show_with};
+use zelqa_browser::web::pictures::{Pictures, Pix};
 use zelqa_browser::web::sheet::Sheets;
 use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
 use zelqa_gfx::TextFace;
@@ -52,6 +53,8 @@ pub struct Page {
     sheets: RefCell<Option<Rc<Sheets>>>,
     /// The letters it brings along, as far as they have come.
     fonts: Rc<Fonts>,
+    /// Its pictures, likewise.
+    pictures: Pictures,
     /// The page waits for its style before it is shown, so that it does not jump.
     waits: Cell<bool>,
     /// How high the part of it that is seen is, in CSS pixels.
@@ -118,6 +121,7 @@ impl Page {
             said: RefCell::new(said),
             sheets: RefCell::new(None),
             fonts: Rc::default(),
+            pictures: Pictures::default(),
             waits: Cell::new(waits),
             view: Cell::new(700),
             laid: RefCell::new(None),
@@ -192,6 +196,36 @@ impl Page {
     /// otherwise.
     pub(crate) fn take_font(&self, name: &Name, file: Option<&[u8]>) -> bool {
         self.fonts.take(name, file)
+    }
+
+    /// The next picture its boxes need: as the page writes it, and its address. Those
+    /// written out in the page itself are unpacked at once.
+    pub(crate) fn wants_picture(&self) -> Option<(String, String)> {
+        loop {
+            let source = self.pictures.wants()?;
+            if source.starts_with("data:") {
+                let pix = inside(&source).and_then(|file| unpacked(&file));
+                if self.pictures.take(&source, pix) {
+                    self.laid.borrow_mut().take();
+                }
+                continue;
+            }
+            let address = zelqa_fetch::Url::parse(&self.base).and_then(|u| u.join(&source));
+            match address {
+                Some(address) => return Some((source, address.text())),
+                None => self.pictures.take(&source, None),
+            };
+        }
+    }
+
+    pub(crate) fn is_wanting_pictures(&self) -> bool {
+        self.pictures.is_wanting()
+    }
+
+    /// Takes in a picture file that has come; `None` when it did not. Whether the page
+    /// now looks otherwise.
+    pub(crate) fn take_picture(&self, source: &str, file: Option<&[u8]>) -> bool {
+        self.pictures.take(source, file.and_then(unpacked))
     }
 
     /// Whether it still waits for its style.
@@ -272,7 +306,13 @@ impl Page {
         if self.waits.get() {
             return (Rc::new(Layout::default()), None);
         }
-        let shown = show_in(&self.doc.root, &self.sheets(), &self.fonts, width, size.1);
+        let shown = show_with(
+            &self.doc.root,
+            &self.sheets(),
+            (&self.fonts, &self.pictures),
+            width,
+            size.1,
+        );
         let Shown { mut layout, behind } = shown;
         // The engine stops one short of the most.
         let cut = if layout.paints.len() >= MAX_ITEMS - 1 {
@@ -349,6 +389,16 @@ impl Page {
         let laid = self.laid(width);
         laid.anchors.iter().find(|a| a.0 == name).map(|a| a.1)
     }
+}
+
+/// The pixels of a picture file.
+fn unpacked(file: &[u8]) -> Option<Pix> {
+    let picture = crate::image::decode(file)?;
+    Some(Pix {
+        w: picture.w,
+        h: picture.h,
+        px: picture.px,
+    })
 }
 
 /// Where a page that only sends its reader on wants them.
@@ -466,17 +516,6 @@ fn arrange(el: &mut Element, linked: bool, forms: &mut bool) {
                 "input" | "select" | "textarea" => {
                     let kind = inner.attr("type").unwrap_or("");
                     *forms |= !kind.eq_ignore_ascii_case("hidden");
-                    continue;
-                }
-                "img" => {
-                    let mut name = words(inner.attr("alt").unwrap_or(""));
-                    // A picture that is a link must leave something to click.
-                    if name.is_empty() && linked {
-                        name = words(inner.attr("title").unwrap_or("bilde"));
-                    }
-                    if !name.is_empty() {
-                        children.push(Node::Text(format!(" [{name}] ")));
-                    }
                     continue;
                 }
                 _ => {}

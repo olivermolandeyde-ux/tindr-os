@@ -214,6 +214,11 @@ pub enum Paint {
     },
     /// From here on nothing is painted outside this, or anywhere again.
     Cut(Option<Cut>),
+    /// One of the layout's `pictures`, stretched to this.
+    Picture {
+        rect: PxRect,
+        which: usize,
+    },
     Image {
         rect: PxRect,
         src: String,
@@ -423,6 +428,7 @@ pub struct Layout {
     pub interactive: Vec<Interactive>,
     /// Where each element a `#` link can lead to begins: its name and height.
     pub anchors: Vec<(String, i32)>,
+    pub pictures: Vec<alloc::rc::Rc<crate::web::pictures::Pix>>,
 }
 
 struct Ctx<'a> {
@@ -558,6 +564,7 @@ pub fn layout_document(
         paints: ctx.paints,
         interactive: ctx.interactive,
         anchors: ctx.anchors,
+        pictures: Vec::new(),
     }
 }
 

@@ -218,6 +218,7 @@ fn serve_http(mut stream: TcpStream) -> std::io::Result<()> {
         ),
         ("GET", "/side.css") => file("text/css", include_bytes!("../testdata/side.css")),
         ("GET", "/side.woff2") => file("font/woff2", include_bytes!("../testdata/side.woff2")),
+        ("GET", "/side.png") => file("image/png", include_bytes!("../testdata/side.png")),
         ("GET", "/chunked") => {
             b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nA\r\nchunk-one-\r\nA\r\nchunk-two\n\r\n0\r\n\r\n"
                 .to_vec()

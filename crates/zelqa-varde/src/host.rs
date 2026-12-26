@@ -94,6 +94,8 @@ impl WebAnswer {
 enum Brought {
     Sheet(usize),
     Font(zelqa_browser::web::letters::Name),
+    /// As the page writes it.
+    Picture(String),
 }
 
 /// The most style sheets fetched at once, and how long a page waits to be shown for
@@ -461,11 +463,36 @@ impl HostState {
         let next = self.pending.iter().map(|p| (p.due - now).max(0)).min();
         // What is being fetched is moved along by asking after it, so ask often.
         let mut pages = self.tree.nodes.iter().filter_map(|n| n.page.as_ref());
-        let quiet = !pages.any(|p| p.is_wanting_fonts());
+        let quiet = !pages.any(|p| p.is_wanting_fonts() || p.is_wanting_pictures());
         let quiet = quiet && self.fetching.is_empty() && self.sheets.is_empty();
         match quiet && self.styling.is_empty() {
             true => next,
             false => Some(next.map_or(FETCH_EVERY_NS, |n| n.min(FETCH_EVERY_NS))),
+        }
+    }
+
+    /// Notes that letters or a picture have come for `page`; those that come together
+    /// are put on together, when no more of them are under way.
+    fn put_on(
+        &mut self,
+        page: Rc<crate::web::Page>,
+        came: bool,
+        shown: &dyn Fn(&Rc<crate::web::Page>, &Tree) -> bool,
+    ) {
+        if came {
+            self.lettered.push(page.clone());
+        }
+        let more = |s: &(Rc<crate::web::Page>, Brought, u32)| {
+            Rc::ptr_eq(&s.0, &page) && !matches!(s.1, Brought::Sheet(_))
+        };
+        if !self.sheets.iter().any(more) && !page.is_wanting_fonts() && !page.is_wanting_pictures()
+        {
+            let before = self.lettered.len();
+            self.lettered.retain(|p| !Rc::ptr_eq(p, &page));
+            if self.lettered.len() < before && !page.is_waiting() {
+                page.show_now();
+                self.restyled |= shown(&page, &self.tree);
+            }
         }
     }
 
@@ -503,7 +530,7 @@ impl HostState {
             .iter()
             .filter_map(|n| n.page.clone())
             .collect();
-        for page in pages {
+        for page in &pages {
             while self.sheets.len() < MAX_SHEETS
                 && let Some((name, url)) = page.wants_font()
             {
@@ -524,6 +551,27 @@ impl HostState {
                 }
             }
         }
+        for page in &pages {
+            while self.sheets.len() < MAX_SHEETS
+                && let Some((source, url)) = page.wants_picture()
+            {
+                let request = WebRequest {
+                    method: "GET".into(),
+                    url,
+                    headers: vec![("Accept".into(), "image/png,image/jpeg,*/*;q=0.1".into())],
+                    body: Vec::new(),
+                };
+                match self.system.fetch(request) {
+                    Some(number) => {
+                        self.sheets
+                            .push((page.clone(), Brought::Picture(source), number));
+                    }
+                    None => {
+                        page.take_picture(&source, None);
+                    }
+                }
+            }
+        }
         let mut at = 0;
         while at < self.sheets.len() {
             let Some(came) = self.system.fetched(self.sheets[at].2) else {
@@ -535,21 +583,14 @@ impl HostState {
                 Brought::Sheet(which) => which,
                 Brought::Font(name) => {
                     let file = came.ok().filter(|a| a.status == 200).map(|a| a.body);
-                    if page.take_font(&name, file.as_deref()) {
-                        self.lettered.push(page.clone());
-                    }
-                    // Those that come together are put on together.
-                    let more = |s: &(Rc<crate::web::Page>, Brought, u32)| {
-                        Rc::ptr_eq(&s.0, &page) && matches!(s.1, Brought::Font(_))
-                    };
-                    if !self.sheets.iter().any(more) && !page.is_wanting_fonts() {
-                        let before = self.lettered.len();
-                        self.lettered.retain(|p| !Rc::ptr_eq(p, &page));
-                        if self.lettered.len() < before && !page.is_waiting() {
-                            page.show_now();
-                            self.restyled |= shown(&page, &self.tree);
-                        }
-                    }
+                    let came = page.take_font(&name, file.as_deref());
+                    self.put_on(page, came, &shown);
+                    continue;
+                }
+                Brought::Picture(source) => {
+                    let file = came.ok().filter(|a| a.status == 200).map(|a| a.body);
+                    let came = page.take_picture(&source, file.as_deref());
+                    self.put_on(page, came, &shown);
                     continue;
                 }
             };

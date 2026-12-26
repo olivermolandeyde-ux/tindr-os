@@ -11,6 +11,7 @@ pub mod letters;
 mod lines;
 pub mod look;
 pub mod out;
+pub mod pictures;
 pub mod sheet;
 mod table;
 pub mod value;

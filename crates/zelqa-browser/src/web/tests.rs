@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
+use alloc::vec;
 use alloc::vec::Vec;
 use std::time::Instant;
 
 use super::boxes::PLAIN;
-use super::out::{Shown, show, words};
+use super::out::{Shown, show, show_with, words};
+use super::pictures::{Pictures, Pix};
 use super::sheet::{Sheets, split_top};
 use super::value::{Ink, Len, Names, Units, filled, ink, length};
 use crate::html::parse_page;
@@ -2436,4 +2439,147 @@ fn long_tables_are_shown_to_their_end() {
         .collect();
     let shown = page("", &format!("<table>{rows}</table>"));
     assert!(words(&shown.layout).contains("rad 9999"));
+}
+
+fn pictured(css: &str, body: &str, pictures: &Pictures) -> Shown {
+    let mut sheets = Sheets::default();
+    sheets.add("body { margin: 0 }");
+    sheets.add(css);
+    let html = format!("<html><body>{body}</body></html>");
+    let fonts = Rc::default();
+    show_with(
+        &parse_page(&html).root,
+        &sheets,
+        (&fonts, pictures),
+        800,
+        600,
+    )
+}
+
+fn picture_of(w: i32, h: i32) -> Pix {
+    Pix {
+        w,
+        h,
+        px: vec![0xff00_ff00; (w * h) as usize],
+    }
+}
+
+/// Where the pictures of the page are painted.
+fn places(shown: &Shown) -> Vec<(i32, i32, i32, i32)> {
+    let each = shown.layout.paints.iter().filter_map(|p| match p {
+        Paint::Picture { rect, .. } => Some((rect.x, rect.y, rect.w, rect.h)),
+        _ => None,
+    });
+    each.collect()
+}
+
+#[test]
+fn pictures_are_as_large_as_they_are_unless_the_page_says_otherwise() {
+    let pictures = Pictures::default();
+    pictures.take("a.png", Some(picture_of(40, 20)));
+    let of = |css: &str, body: &str| places(&pictured(css, body, &pictures));
+    assert_eq!(of("", "<img src=a.png>"), [(0, 0, 40, 20)]);
+    assert_eq!(of("", "<img src=a.png width=80>"), [(0, 0, 80, 40)]);
+    assert_eq!(
+        of("img { height: 10px }", "<img src=a.png>"),
+        [(0, 5, 20, 10)]
+    );
+    assert_eq!(
+        of("", "<img src=a.png width=10 height=30>"),
+        [(0, 0, 10, 30)]
+    );
+    let css = "div { width: 20px } img { max-width: 100%; height: auto }";
+    assert_eq!(of(css, "<div><img src=a.png></div>"), [(0, 5, 20, 10)]);
+    let css = "img { border: 2px solid; padding: 3px }";
+    assert_eq!(of(css, "<img src=a.png>"), [(5, 5, 40, 20)]);
+    // Side by side in a line, and a block of its own when the page says.
+    assert_eq!(of("", "<img src=a.png><img src=a.png>").len(), 2);
+    let css = "img { display: block; margin: 0 auto }";
+    assert_eq!(of(css, "<img src=a.png>"), [(380, 0, 40, 20)]);
+    assert!(of("img { display: none }", "<img src=a.png>").is_empty());
+    // Where the address is kept for a script to put in.
+    assert_eq!(of("", "<img data-src=a.png src='data:x'>").len(), 1);
+    assert_eq!(of("", "<img srcset='a.png 1x, b.png 2x'>").len(), 1);
+}
+
+#[test]
+fn a_picture_is_asked_for_once_and_its_name_stands_until_it_comes() {
+    let pictures = Pictures::default();
+    let body = "<img src=a.png alt=Fjell><img src=a.png><img src=b.png alt=Tre>";
+    let shown = pictured("", body, &pictures);
+    let said = words(&shown.layout);
+    assert!(said.contains("[Fjell]") && said.contains("[Tre]") && places(&shown).is_empty());
+    let mut wanted = [pictures.wants(), pictures.wants(), pictures.wants()];
+    wanted.sort();
+    assert_eq!(wanted, [None, Some("a.png".into()), Some("b.png".into())]);
+    assert!(pictures.take("a.png", Some(picture_of(4, 4))));
+    assert!(!pictures.take("b.png", None));
+    let shown = pictured("", body, &pictures);
+    let said = words(&shown.layout);
+    assert!(!said.contains("Fjell") && said.contains("[Tre]"));
+    assert_eq!(places(&shown).len(), 2);
+    assert!(pictures.wants().is_none());
+    // No more than there is room for.
+    let pictures = Pictures::default();
+    assert!(!pictures.take("a.png", Some(picture_of(3000, 3000))));
+    assert!(pictures.take("b.png", Some(picture_of(2000, 2000))));
+    assert!(!pictures.take("c.png", Some(picture_of(2000, 2000))));
+    let many: String = (0..100).map(|n| format!("<img src={n}.png>")).collect();
+    let pictures = Pictures::default();
+    pictured("", &many, &pictures);
+    assert_eq!(core::iter::from_fn(|| pictures.wants()).count(), 64);
+}
+
+#[test]
+fn pictures_are_stretched_and_seen_through_on_the_paper() {
+    let pictures = Pictures::default();
+    let mut two = picture_of(2, 1);
+    two.px = vec![0xffff_0000, 0x8000_0080];
+    pictures.take("a.png", Some(two));
+    let shown = pictured("", "<img src=a.png width=40 height=10>", &pictures);
+    let (w, h) = (60u32, 20u32);
+    let mut px = vec![0u32; (w * h) as usize];
+    let mut canvas = zelqa_gfx::Canvas::new(&mut px, w, h).expect("a canvas");
+    let palette = zelqa_design::Appearance::Light.palette();
+    let whole = PxRect::new(0, 0, w as i32, h as i32);
+    let white = Color::rgb(255, 255, 255);
+    crate::render::paint_at(
+        &mut canvas,
+        &shown.layout,
+        palette,
+        white,
+        ((0, 0), 1),
+        whole,
+        |_| None,
+    );
+    let at = |x: u32, y: u32| px[(y * w + x) as usize] & 0x00ff_ffff;
+    assert_eq!(at(5, 5), 0xff0000);
+    let through = at(35, 5);
+    let (r, b) = (through >> 16 & 255, through & 255);
+    assert!((125..=129).contains(&r) && b > 250, "{through:06x}");
+    assert_eq!((at(45, 5), at(5, 15)), (0xffffff, 0xffffff));
+}
+
+#[test]
+fn pictures_keep_to_the_round_corners_of_their_box() {
+    let pictures = Pictures::default();
+    pictures.take("a.png", Some(picture_of(40, 40)));
+    let css = "img { display: block; border-radius: 20px }";
+    let shown = pictured(css, "<img src=a.png>", &pictures);
+    let paint = |p: &Paint| matches!(p, Paint::Picture { .. });
+    let at = shown
+        .layout
+        .paints
+        .iter()
+        .position(paint)
+        .expect("a picture");
+    let cut = shown.layout.paints[..at]
+        .iter()
+        .rev()
+        .find_map(|p| match p {
+            Paint::Cut(cut) => *cut,
+            _ => None,
+        });
+    let round = cut.and_then(|c| c.round).expect("cut round");
+    assert_eq!(round.1.most(), 20);
 }

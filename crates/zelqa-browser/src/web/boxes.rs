@@ -12,6 +12,7 @@ use zelqa_gfx::{FP, TextFace, Typeface};
 use super::dom::{Child, Dom};
 use super::letters::{Fonts, Lettering};
 use super::look::{Counts, Display, Letters, Look, Piece, Sign, Spaces, Window, family, looked};
+use super::pictures::{Pictures, source};
 use super::sheet::{Beside, Holding, Sheets, declarations};
 use super::value::Len;
 use crate::layout::{Fine, font_style};
@@ -171,6 +172,7 @@ pub struct Maker<'a> {
     pub sheets: &'a Sheets,
     pub holding: &'a Holding,
     pub fonts: &'a Rc<Fonts>,
+    pub pictures: &'a Pictures,
     /// The parts of elements that the page speaks of, of those that are seldom spoken of.
     pub parts: Vec<Beside>,
     /// The looks made last.
@@ -269,6 +271,10 @@ impl Maker<'_> {
             ));
             return;
         }
+        if el.tag == "img" {
+            self.picture(at, look, link, out);
+            return;
+        }
         if el.tag == "br" {
             let mut br = Bx::new(look, Kind::Break, Vec::new(), None);
             br.at = Some(at);
@@ -365,6 +371,47 @@ impl Maker<'_> {
         if el.tag == "table" {
             made.columns = self.columns(at, &made.look);
         }
+        out.push(made);
+    }
+
+    /// An `<img>`: a box as large as its picture unless the page says otherwise. Until
+    /// the picture is here, or when it never comes, it holds what the page calls it.
+    #[inline(never)]
+    fn picture(&self, at: usize, mut look: Rc<Look>, link: Option<usize>, out: &mut Vec<Bx>) {
+        let el = self.dom.nodes[at].el;
+        let here = source(el).and_then(|s| self.pictures.get(s));
+        let own = Rc::make_mut(&mut look);
+        if own.display == Display::Inline {
+            own.display = Display::InlineBlock;
+        }
+        let mut kids = Vec::new();
+        match here {
+            Some(pix) => {
+                let shape = pix.w as f32 / pix.h as f32;
+                if own.width.is_auto() && own.height.is_auto() {
+                    own.width = Len::px(pix.w as f32);
+                }
+                if own.width.is_auto() || own.height.is_auto() {
+                    own.ratio = own.ratio.or(Some(shape));
+                }
+            }
+            None => {
+                let mut name = el.attr("alt").unwrap_or("").replace('\u{ad}', "");
+                // A picture that is a link must leave something to click.
+                if name.trim().is_empty() && link.is_some() {
+                    name = el.attr("title").unwrap_or("bilde").to_string();
+                }
+                if name.trim().is_empty() && own.width.is_auto() && own.height.is_auto() {
+                    return;
+                }
+                if !name.trim().is_empty() {
+                    let said = format!("[{}]", name.trim());
+                    kids.push(words(&said, &child_of(own), link));
+                }
+            }
+        }
+        let mut made = finished(look, kids, link);
+        made.at = Some(at);
         out.push(made);
     }
 

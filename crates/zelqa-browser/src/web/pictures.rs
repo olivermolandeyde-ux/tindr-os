@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The pictures a page shows: which of them its boxes wait for, and those that have come.
+//! Unpacking them is the host's business.
+
+use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
+
+use crate::html::Element;
+
+/// The most pictures of one page, and the most pixels of them all together: 24 MiB.
+pub const MOST: usize = 64;
+pub const MOST_PIXELS: usize = 6 * 1024 * 1024;
+
+/// A picture that has been unpacked: its pixels from the top left, `0xAARRGGBB`, the
+/// colours multiplied by how opaque they are.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Pix {
+    pub w: i32,
+    pub h: i32,
+    pub px: Vec<u32>,
+}
+
+#[derive(Debug)]
+enum State {
+    Asked,
+    Here(Rc<Pix>),
+    /// It did not come, is no picture that can be shown, or there was no room for it.
+    Not,
+}
+
+#[derive(Debug, Default)]
+pub struct Pictures {
+    held: RefCell<BTreeMap<String, State>>,
+    wanted: RefCell<Vec<String>>,
+    pixels: Cell<usize>,
+}
+
+impl Pictures {
+    /// The next picture that a box waits for, as the page writes its address.
+    pub fn wants(&self) -> Option<String> {
+        self.wanted.borrow_mut().pop()
+    }
+
+    pub fn is_wanting(&self) -> bool {
+        !self.wanted.borrow().is_empty()
+    }
+
+    /// Takes in a picture that has come; `None` when it did not. Whether it may now be
+    /// shown.
+    pub fn take(&self, source: &str, pix: Option<Pix>) -> bool {
+        let pix = pix.filter(|p| {
+            let size = p.px.len();
+            p.w > 0
+                && p.h > 0
+                && size == p.w as usize * p.h as usize
+                && self.pixels.get() + size <= MOST_PIXELS
+        });
+        let came = pix.is_some();
+        let state = pix.map_or(State::Not, |p| {
+            self.pixels.set(self.pixels.get() + p.px.len());
+            State::Here(Rc::new(p))
+        });
+        self.held.borrow_mut().insert(source.to_string(), state);
+        came
+    }
+
+    /// The picture at `source`, which is asked for the first time it is wanted.
+    pub fn get(&self, source: &str) -> Option<Rc<Pix>> {
+        let mut held = self.held.borrow_mut();
+        if let Some(state) = held.get(source) {
+            return match state {
+                State::Here(pix) => Some(pix.clone()),
+                State::Asked | State::Not => None,
+            };
+        }
+        if held.len() < MOST {
+            held.insert(source.to_string(), State::Asked);
+            self.wanted.borrow_mut().push(source.to_string());
+        }
+        None
+    }
+}
+
+/// Where the picture of `<img>` is. Pages that put it in later by script keep it in
+/// `data-src`, and some name only a set to choose from.
+pub fn source(el: &Element) -> Option<&str> {
+    let said = |name: &str| {
+        let value = el.attr(name)?.trim();
+        (!value.is_empty()).then_some(value)
+    };
+    let own = said("src");
+    let later = said("data-src").filter(|_| own.is_none_or(|s| s.starts_with("data:")));
+    later.or(own).or_else(|| {
+        let first = said("srcset")?.split(',').next()?;
+        first.split_ascii_whitespace().next()
+    })
+}

@@ -270,6 +270,12 @@ pub struct Flow {
     depth: usize,
 }
 
+/// The outside of a side that was found from the other by the box's shape: it is the
+/// shape of its inside, unless the page says boxes are measured by their edges.
+fn shaped_by(look: &Look, size: i32, edges: i32) -> i32 {
+    if look.border_box { size } else { size + edges }
+}
+
 /// `size` for the outside of a box, when it is said for its inside.
 fn outer(look: &Look, size: i32, edges: i32) -> i32 {
     if look.border_box {
@@ -359,7 +365,7 @@ impl Flow {
         if let (Len::Auto, Some(ratio), Some(high)) =
             (&look.width, look.ratio, look.height.size(None))
         {
-            let wide = round(high as f32 * ratio);
+            let wide = shaped_by(look, round(high as f32 * ratio), edges);
             (least, most) = (wide, wide);
         }
         if let Some(limit) = own(&look.most[0]) {
@@ -513,7 +519,7 @@ impl Flow {
             }
             _ if look.width == Len::MinContent => self.wants(b).0,
             _ => match (look.ratio, look.height.size(room.high)) {
-                (Some(ratio), Some(h)) => round(h as f32 * ratio),
+                (Some(ratio), Some(h)) => shaped_by(look, round(h as f32 * ratio), edges.across()),
                 _ => avail,
             },
         };
@@ -542,7 +548,18 @@ impl Flow {
         let said_h = room.h.or_else(|| own_h(&look.height).map(within));
         // By its width, but never lower than what is in it.
         let shaped = look.ratio.filter(|_| said_h.is_none());
-        let said_h = said_h.or_else(|| Some(within(round(w as f32 / shaped?))));
+        let said_h = said_h.or_else(|| {
+            let inner = if look.border_box {
+                w
+            } else {
+                (w - edges.across()).max(0)
+            };
+            Some(within(shaped_by(
+                look,
+                round(inner as f32 / shaped?),
+                edges.down(),
+            )))
+        });
         let inner_h = said_h.map(|h| (h - edges.down()).max(0));
         let least_inner = least_h.map(|h| (h - edges.down()).max(0));
         let corner = (edges.all[3], edges.all[0]);

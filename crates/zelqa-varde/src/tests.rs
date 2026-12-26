@@ -55,6 +55,9 @@ struct Disk {
 struct Machine(Rc<RefCell<Disk>>);
 
 /// A font with an `A` as wide as 0.5 of its size, in weights from 100 to 900.
+/// Forty pixels of red and blue, side by side, twenty high.
+const BILDE: &[u8] = include_bytes!("../testdata/bilde.png");
+
 const SKRIFT: &[u8] = include_bytes!("../../zelqa-woff/testdata/glider.woff2");
 
 impl System for Machine {
@@ -80,6 +83,7 @@ impl System for Machine {
                 // A file of another kind than words is named here.
                 body: match body.as_str() {
                     "skrift" => SKRIFT.to_vec(),
+                    "bilde" => BILDE.to_vec(),
                     body => body.as_bytes().to_vec(),
                 },
             }),
@@ -6431,4 +6435,58 @@ fn a_page_that_is_cut_says_so() {
         &"<p>a</p>".repeat(zelqa_browser::html::MAX_PAGE_NODES)
     ));
     assert!(!said(&"<p>a</p>".repeat(100)));
+}
+
+#[test]
+fn a_page_fetches_its_pictures_and_shows_them() {
+    let mut b = nett();
+    let put = |b: &Bench, url: &str, body: &str| {
+        let answer = (200, body.to_string());
+        b.machine
+            .0
+            .borrow_mut()
+            .pages
+            .insert(url.to_string(), answer);
+    };
+    let page = "<p><img src=r.png alt='rodt'><img src='../borte.png' alt='borte'>\
+                <img src='data:image/png;base64,ikkenoe' alt=skrot></p>";
+    put(&b, "https://fjell.no/rot/side", page);
+    put(&b, "https://fjell.no/rot/r.png", "bilde");
+    let shown = |b: &Bench| {
+        let i = b.first(Kind::Web);
+        let page = b.nodes()[i].page.as_ref().expect("a page");
+        let laid = page.laid(page_wide(b, i));
+        let sizes = laid.paints.iter().filter_map(|p| match p {
+            Paint::Picture { rect, which } => {
+                let pix = &laid.pictures[*which];
+                Some((rect.w, rect.h, pix.w, pix.h, pix.px[0]))
+            }
+            _ => None,
+        });
+        sizes.collect::<Vec<_>>()
+    };
+    b.machine.0.borrow_mut().slow = "https://fjell.no/rot/r.png".into();
+    visit(&mut b, "https://fjell.no/rot/side");
+    // Until it comes, what the page calls it.
+    assert!(page_text(&b).contains("[rodt]"));
+    assert!(shown(&b).is_empty());
+    b.machine.0.borrow_mut().slow.clear();
+    settle(&mut b);
+    assert_eq!(shown(&b), [(40, 20, 40, 20, 0xffff_0000)]);
+    let text = page_text(&b);
+    assert!(
+        !text.contains("rodt") && text.contains("[borte]") && text.contains("[skrot]"),
+        "{text}"
+    );
+    let asked = b.machine.0.borrow().fetches.clone();
+    assert_eq!(
+        asked.iter().filter(|u| u.ends_with("r.png")).count(),
+        1,
+        "{asked:?}"
+    );
+    assert!(
+        asked.iter().any(|u| u == "https://fjell.no/borte.png"),
+        "{asked:?}"
+    );
+    assert!(!asked.iter().any(|u| u.starts_with("data:")), "{asked:?}");
 }

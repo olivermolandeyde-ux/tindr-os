@@ -2895,3 +2895,6 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   er grønne på x86-64 og ARM64. Små funn rettet etterpå: knapper med bredde 100 % stakk ut av boksen, tabeller ble
   kuttet ved 8000 rader, og beskjeden om kuttet side kom aldri når det var for mye å tegne. Gjenstår til neste steg:
   skjemafelt (`input`, `textarea`, `select`) tegnes feil.
+- **Bilder i nettleseren:** `<img>` hentes og vises (PNG og JPEG, også skrevet rett i siden), med CSS-størrelse,
+  `max-width`, runde hjørner og klippekanter. Til bildet kommer, og når det ikke kommer, står den alternative teksten.
+  `aspect-ratio` regnes nå på innholdet, ikke med kant og luft. Testsiden har et bilde, og skjermbildet viser det.

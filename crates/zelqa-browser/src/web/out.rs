@@ -14,6 +14,7 @@ use super::dom::Dom;
 use super::flow::{Flow, Frag, Mark};
 use super::letters::Fonts;
 use super::look::{Look, Position, Window};
+use super::pictures::{Pictures, source};
 use super::sheet::{Beside, Boxes, Holding, Sheets};
 use super::value::{Ink, Len};
 use crate::html::Element;
@@ -84,6 +85,7 @@ struct Inside {
 }
 
 struct Painter<'a> {
+    pictures: &'a Pictures,
     dom: &'a Dom<'a>,
     layout: Layout,
     cut: Cut,
@@ -119,6 +121,48 @@ impl<'a> Painter<'a> {
     fn say_cut(&mut self, cut: Cut) {
         let none = cut.rect == self.whole && cut.round.is_none();
         self.layout.paints.push(Paint::Cut((!none).then_some(cut)));
+    }
+
+    /// The picture of an `<img>`, inside its edges.
+    fn picture(&mut self, frag: &Frag<'_>, rect: PxRect, inside: &Inside) {
+        let (Some(at), Some(look)) = (frag.at, &frag.look) else {
+            return;
+        };
+        let el = self.dom.nodes[at].el;
+        if el.tag != "img" || inside.fade <= 0.0 {
+            return;
+        }
+        let Some(pix) = source(el).and_then(|s| self.pictures.get(s)) else {
+            return;
+        };
+        let edge = |n: usize| look.border[n] + look.padding[n].of(rect.w).clamp(0, rect.w);
+        let shown = PxRect::new(
+            rect.x + edge(3),
+            rect.y + edge(0),
+            rect.w - edge(1) - edge(3),
+            rect.h - edge(0) - edge(2),
+        );
+        if shown.w <= 0 || shown.h <= 0 {
+            return;
+        }
+        let known = self
+            .layout
+            .pictures
+            .iter()
+            .position(|p| Rc::ptr_eq(p, &pix));
+        let which = known.unwrap_or_else(|| {
+            self.layout.pictures.push(pix);
+            self.layout.pictures.len() - 1
+        });
+        // Cut to the round corners of the box, as its ground is.
+        let mut cut = *inside;
+        let round = rounded(look, rect);
+        if round.most() > 0 {
+            let (inner, round) = within(rect, round, look);
+            cut.round = Some((inner, round));
+            cut.cut = cross(cut.cut, inner);
+        }
+        self.push(Paint::Picture { rect: shown, which }, &cut);
     }
 
     fn panel(&mut self, look: &Look, rect: PxRect, inside: &Inside) {
@@ -491,6 +535,7 @@ impl<'a> Painter<'a> {
                 self.panel(look, ground, &inside);
                 self.hollow(look, ground, &inside);
                 self.outline(look, ground, &inside);
+                self.picture(frag, rect, &inside);
             }
             if self.ground.is_none() {
                 self.ground = Some((self.layout.paints.len(), self.cut));
@@ -721,6 +766,18 @@ pub fn show(root: &Element, sheets: &Sheets, wide: i32, high: i32) -> Shown {
 /// As [`show`], with the fonts the page brings along as far as they have come. Those its
 /// words still need are asked for in `fonts`.
 pub fn show_in(root: &Element, sheets: &Sheets, fonts: &Rc<Fonts>, wide: i32, high: i32) -> Shown {
+    let pictures = Pictures::default();
+    show_with(root, sheets, (fonts, &pictures), wide, high)
+}
+
+/// As [`show_in`], also with the pictures of the page as far as they have come.
+pub fn show_with(
+    root: &Element,
+    sheets: &Sheets,
+    (fonts, pictures): (&Rc<Fonts>, &Pictures),
+    wide: i32,
+    high: i32,
+) -> Shown {
     let dom = Dom::new(root);
     let wide = wide.clamp(120, 4000);
     let mut holding = sheets.holding(wide as f32, high.max(200) as f32);
@@ -732,7 +789,7 @@ pub fn show_in(root: &Element, sheets: &Sheets, fonts: &Rc<Fonts>, wide: i32, hi
             pass(
                 &dom,
                 sheets,
-                fonts,
+                (fonts, pictures),
                 (wide, high),
                 &holding,
                 Some(&mut boxes),
@@ -742,7 +799,14 @@ pub fn show_in(root: &Element, sheets: &Sheets, fonts: &Rc<Fonts>, wide: i32, hi
             }
         }
     }
-    pass(&dom, sheets, fonts, (wide, high), &holding, None)
+    pass(
+        &dom,
+        sheets,
+        (fonts, pictures),
+        (wide, high),
+        &holding,
+        None,
+    )
 }
 
 /// How wide the insides of the boxes are that go by names for rules to ask of.
@@ -763,7 +827,7 @@ fn measured(frag: &Frag<'_>, boxes: &mut Boxes) {
 fn pass(
     dom: &Dom<'_>,
     sheets: &Sheets,
-    fonts: &Rc<Fonts>,
+    (fonts, pictures): (&Rc<Fonts>, &Pictures),
     (wide, high): (i32, i32),
     holding: &Holding,
     boxes: Option<&mut Boxes>,
@@ -785,6 +849,7 @@ fn pass(
         plain: &plain,
         sheets,
         fonts,
+        pictures,
         holding,
         window,
         counted: RefCell::default(),
@@ -870,6 +935,7 @@ fn pass(
     }
     let whole = PxRect::new(0, -LOWEST, wide, 2 * LOWEST);
     let mut painter = Painter {
+        pictures,
         dom,
         layout: Layout::default(),
         cut: Cut {
@@ -896,6 +962,7 @@ fn pass(
     layout.paints = painter.layout.paints;
     layout.interactive = painter.layout.interactive;
     layout.anchors = painter.layout.anchors;
+    layout.pictures = painter.layout.pictures;
     layout.height = low.clamp(1, LOWEST);
     Shown {
         layout,

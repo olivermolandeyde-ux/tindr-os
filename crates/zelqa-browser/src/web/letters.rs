@@ -264,7 +264,7 @@ fn chosen<'r>(
 }
 
 /// The bytes in an address that is itself the file.
-fn inside(address: &str) -> Option<Vec<u8>> {
+pub fn inside(address: &str) -> Option<Vec<u8>> {
     let (head, data) = address.split_once(',')?;
     if !head.contains("base64") || data.len() > MOST_INSIDE {
         return None;

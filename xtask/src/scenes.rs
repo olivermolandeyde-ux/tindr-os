@@ -234,7 +234,7 @@ fn images_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
 pub const NETT_LINE: &str = "\t\t\thttp://10.0.2.2:8080/side\n";
 
 /// What the test server gives the browser.
-const NETT_FILES: [(&str, &[u8]); 3] = [
+const NETT_FILES: [(&str, &[u8]); 4] = [
     (
         "http://10.0.2.2:8080/side",
         include_bytes!("../testdata/side.html"),
@@ -246,6 +246,10 @@ const NETT_FILES: [(&str, &[u8]); 3] = [
     (
         "http://10.0.2.2:8080/side.woff2",
         include_bytes!("../testdata/side.woff2"),
+    ),
+    (
+        "http://10.0.2.2:8080/side.png",
+        include_bytes!("../testdata/side.png"),
     ),
 ];
 

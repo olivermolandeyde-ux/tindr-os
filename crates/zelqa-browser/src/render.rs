@@ -9,6 +9,7 @@ use zelqa_design::{Color, Palette, type_scale as ts};
 use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, system_fonts};
 
 use crate::layout::{Fine, FormState, InputKind, Layout, Paint, PxRect, Round, Run, Stop, Stroke};
+use crate::web::pictures::Pix;
 
 fn font(px: u32, bold: bool) -> FontStyle {
     FontStyle {
@@ -297,6 +298,15 @@ pub fn paint_at(
                 c.within(Rect::new(clip.x, clip.y, clip.w, clip.h), |c| {
                     c.fill_round_rect(Rect::new(bx, by - 3 * k, 6 * k, 6 * k), 3 * k, *color, 255);
                 });
+            }
+            Paint::Picture { rect, which } => {
+                let target = shift(*rect);
+                let Some(seen) = intersect(target, clip) else {
+                    continue;
+                };
+                if let Some(pix) = layout.pictures.get(*which) {
+                    paint_picture(c, pix, target, seen);
+                }
             }
             Paint::Image { rect, src } => {
                 let target = shift(*rect);
@@ -889,6 +899,47 @@ pub fn paint(
     let clip = PxRect::new(0, 0, c.width(), c.height());
     if let Some(caret) = paint_at(c, layout, palette, page, ((0, 0), 1), clip, image) {
         c.fill_rect(caret, palette.accent);
+    }
+}
+
+/// Stretches a picture over `target`, each pixel the mean of those it stands for, as
+/// far as four by four of them, and paints what is in `seen`.
+fn paint_picture(c: &mut Canvas<'_>, pix: &Pix, target: PxRect, seen: PxRect) {
+    let (w, h) = (i64::from(target.w.max(1)), i64::from(target.h.max(1)));
+    let (from_w, from_h) = (i64::from(pix.w), i64::from(pix.h));
+    let span = |at: i32, from: i32, size: i64, of: i64| {
+        let at = i64::from(at - from);
+        let low = (at * of / size).clamp(0, of - 1);
+        let high = ((at + 1) * of / size).clamp(low + 1, of);
+        (low, high)
+    };
+    for y in seen.y..seen.y + seen.h {
+        let (top, low) = span(y, target.y, h, from_h);
+        let down = (low - top).clamp(1, 4);
+        for x in seen.x..seen.x + seen.w {
+            let (left, right) = span(x, target.x, w, from_w);
+            let across = (right - left).clamp(1, 4);
+            let mut sum = [0u32; 4];
+            for j in 0..down {
+                let row = top + j * (low - top) / down;
+                for i in 0..across {
+                    let column = left + i * (right - left) / across;
+                    let px = pix.px[(row * from_w + column) as usize];
+                    for (n, part) in sum.iter_mut().enumerate() {
+                        *part += px >> (8 * n) & 255;
+                    }
+                }
+            }
+            let count = (down * across) as u32;
+            let [b, g, r, a] = sum.map(|v| (v + count / 2) / count);
+            if a == 0 {
+                continue;
+            }
+            // The colours come multiplied by how opaque they are.
+            let part = |v: u32| (v * 255 / a).min(255) as u8;
+            let color = Color::rgb(part(r), part(g), part(b));
+            c.blend(x, y, color, a as u8);
+        }
     }
 }
 
