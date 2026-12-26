@@ -16,6 +16,8 @@
 *.opus
 # Synthetic test tone built by assets/wav/build.py, needed to compile xtask.
 !assets/wav/zelqa-demo.wav
+# The desktop's sounds, built into the audio service.
+!assets/sounds/*.wav
 voice/
 
 # ZELQA TTS Mac build artifacts
