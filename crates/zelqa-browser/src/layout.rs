@@ -71,6 +71,16 @@ pub enum Paint {
         y: i32,
         color: Color,
     },
+    /// The shadow of a box, drawn only outside it.
+    Shade {
+        /// The shadow where it is, before its edge is made soft.
+        rect: PxRect,
+        round: i32,
+        blur: i32,
+        ink: (Color, u8),
+        /// The box it is of, and how round that is.
+        of: (PxRect, i32),
+    },
     /// A box of a page from the web: round corners, colours that may be seen through and
     /// go over into each other, and a line of its own on each side.
     Box {

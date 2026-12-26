@@ -11,6 +11,7 @@ use super::sheet::{Sheets, split_top};
 use super::value::{Ink, Len, Names, Units, filled, ink, length};
 use crate::html::parse_page;
 use crate::layout::{Action, Paint, PxRect};
+use zelqa_design::Color;
 
 /// The page of `body` with `css`, for a window of 800 by 600.
 fn page(css: &str, body: &str) -> Shown {
@@ -334,6 +335,10 @@ fn rows_share_out_the_room() {
     // Too wide: each gives way by its size, but not one that will not.
     let shown = with("main > * { width: 300px } .a { flex-shrink: 0 }");
     assert_eq!((one(&shown, RED).2, one(&shown, BLUE).2), (300, 140));
+    // Never narrower than its longest word.
+    let body = "<main><div class=a><i>Sammenhengende</i></div><div class=b></div></main>";
+    let shown = page(&format!("{row} .b {{ width: 5000px }}"), body);
+    assert!(one(&shown, RED).2 > 90, "{:?}", one(&shown, RED));
     let shown = with("main { justify-content: space-between } main > * { width: 100px }");
     assert_eq!((one(&shown, BLUE).0, one(&shown, GREEN).0), (250, 500));
     let shown = with("main > * { width: 100px } .b { margin-left: auto }");
@@ -549,6 +554,8 @@ fn things_are_drawn_before_and_after_as_the_page_says() {
                p:empty::before { content: none } .t::before { content: ''; display: block; height: 8px; background: #fe0000 }";
     let shown = page(css, "<p>ord</p><div class=t></div>");
     assert_eq!(words(&shown.layout), "→ ord ✓");
+    // A star that no font has is a dot.
+    assert_eq!(words(&page("", "<p>en ✦ to ♥</p>").layout), "en • to ♥");
     assert_eq!(one(&shown, RED).3, 8);
 }
 
@@ -768,4 +775,71 @@ fn what_every_page_starts_from_can_be_read() {
     assert!(at(&shown, "Stor").1 < at(&shown, "liten").1);
     let imports = sheets.add("@import url('a.css') screen; @import \"b.css\"; p { color: red }");
     assert_eq!(imports, ["a.css", "b.css"]);
+}
+
+#[test]
+fn what_floats_is_over_the_grounds_beside_it_and_under_no_words() {
+    let css = "p { margin: 0 } .a { float: right; width: 100px; height: 50px; background: #fe0000 }\
+               .b { background: #0000fe; height: 30px } .c { display: flow-root; background: #00fe00; height: 9px }";
+    let shown = page(
+        css,
+        "<div class=a>i</div><div class=b>ved siden</div><div class=c></div>",
+    );
+    let at = |hex| {
+        let want = ink(hex, Ink::BLACK).expect("a colour");
+        let want = Color::rgb(want.r, want.g, want.b);
+        let is = |p: &Paint| matches!(p, Paint::Box { fill, .. } if fill[0].0 == want);
+        shown.layout.paints.iter().position(is).expect("a box")
+    };
+    let words = |said: &str| {
+        let is = |p: &Paint| matches!(p, Paint::Text { text, .. } if text == said);
+        shown.layout.paints.iter().position(is).expect("words")
+    };
+    assert!(at(BLUE) < at(RED) && at(RED) < words("i") && at(RED) < words("ved siden"));
+    // A box that keeps its floats to itself stands beside the others.
+    assert_eq!((one(&shown, BLUE).2, one(&shown, GREEN).2), (800, 700));
+}
+
+#[test]
+fn shadows_are_round_their_box_and_pictures_cut_out_of_a_colour_are_left_out() {
+    let css = "div { width: 100px; height: 40px; background: #fe0000; border-radius: 8px;\
+               box-shadow: 4px 6px #0000fe, 0 0 10px 2px rgba(0, 0, 0, .5), inset 0 0 3px red }\
+               i { display: block; height: 9px; background: #00fe00; mask-image: url(ikon.svg) }";
+    let shown = page(css, "<div></div><i></i>");
+    let shades: Vec<_> = shown
+        .layout
+        .paints
+        .iter()
+        .filter_map(|p| match p {
+            Paint::Shade {
+                rect,
+                round,
+                blur,
+                ink,
+                ..
+            } => Some((*rect, *round, *blur, *ink)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shades.len(), 2);
+    assert_eq!(
+        (shades[0].0, shades[0].1, shades[0].2),
+        (PxRect::new(-2, -2, 104, 44), 10, 10)
+    );
+    assert_eq!((shades[1].0, shades[1].2), (PxRect::new(4, 6, 100, 40), 0));
+    assert!(boxes(&shown, GREEN).is_empty());
+}
+
+#[test]
+fn what_could_be_scrolled_to_in_a_box_is_shown() {
+    let css = ".s { max-height: 50px; overflow: auto } .c { max-height: 50px; overflow: hidden }\
+               p { height: 90px; margin: 0; background: #fe0000 }";
+    assert_eq!(
+        page(css, "<div class=s><p></p><p></p></div>").layout.height,
+        180
+    );
+    assert_eq!(
+        page(css, "<div class=c><p></p><p></p></div>").layout.height,
+        50
+    );
 }

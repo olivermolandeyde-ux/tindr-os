@@ -97,6 +97,21 @@ pub fn paint_at(
                     paint_box(c, r, round * k, (fill, *down), lines);
                 });
             }
+            Paint::Shade {
+                rect,
+                round,
+                blur,
+                ink,
+                of,
+            } => {
+                let (r, soft) = (shift(*rect), blur * k);
+                let wide = PxRect::new(r.x - soft, r.y - soft, r.w + 2 * soft, r.h + 2 * soft);
+                let Some(seen) = intersect(wide, clip) else {
+                    continue;
+                };
+                let of = (shift(of.0), of.1 * k);
+                shade_box(c, seen, (r, round * k, soft), *ink, of);
+            }
             Paint::Panel {
                 rect,
                 color,
@@ -279,6 +294,69 @@ fn paint_box(
             c.fill_round_rect(side, 0, *ink, *covers);
         }
     }
+}
+
+/// The shadow `r` with an edge `soft` pixels to each side, where `seen` is, outside `of`.
+fn shade_box(
+    c: &mut Canvas<'_>,
+    seen: PxRect,
+    (r, round, soft): (PxRect, i32, i32),
+    (ink, covers): (Color, u8),
+    (of, of_round): (PxRect, i32),
+) {
+    if r.w <= 0 || r.h <= 0 {
+        return;
+    }
+    // The corners of what is soft are rounder than those of the box.
+    let round = round.max(soft / 2).clamp(0, r.w.min(r.h) / 2);
+    let (x1, y1) = (seen.x + seen.w, seen.y + seen.h);
+    for y in seen.y..y1 {
+        let past = |x: i32| (of.x + of_round..of.x + of.w - of_round).contains(&x);
+        let inside = y >= of.y && y < of.y + of.h;
+        let mut x = seen.x;
+        while x < x1 {
+            // Straight past what the box itself covers.
+            if inside && past(x) {
+                x = (of.x + of.w - of_round).max(x + 1);
+                continue;
+            }
+            let hole = 255 - covered(of, of_round, x, y);
+            let there = if soft == 0 {
+                covered(r, round, x, y)
+            } else {
+                softly(outside(r, round, x, y), soft)
+            };
+            let a = i32::from(covers) * there * hole / (255 * 255);
+            if a > 0 {
+                c.fill_round_rect(Rect::new(x, y, 1, 1), 0, ink, a as u8);
+            }
+            x += 1;
+        }
+    }
+}
+
+/// How far the middle of a pixel is outside a box with round corners, in 1/256 pixels.
+fn outside(r: PxRect, round: i32, x: i32, y: i32) -> i32 {
+    let off = |v: i32, from: i32, size: i32| {
+        let v = 2 * v + 1;
+        (2 * (from + round) - v).max(v - 2 * (from + size - round)) * 128
+    };
+    let (dx, dy) = (off(x, r.x, r.w), off(y, r.y, r.h));
+    let far = if dx > 0 && dy > 0 {
+        let (dx, dy) = (i64::from(dx), i64::from(dy));
+        zelqa_gfx::isqrt(dx * dx + dy * dy) as i32
+    } else {
+        dx.max(dy)
+    };
+    far - round * 256
+}
+
+/// How dark a shadow is `far` outside its edge, of 255: from all to nothing, `soft`
+/// pixels to each side, slowly at both ends.
+fn softly(far: i32, soft: i32) -> i32 {
+    let whole = i64::from(soft) * 512;
+    let t = (i64::from(soft) * 256 - i64::from(far)).clamp(0, whole) * 1024 / whole;
+    (((t * t * (3 * 1024 - 2 * t)) >> 20) * 255 / 1024) as i32
 }
 
 /// How much of the pixel at (`x`, `y`) of a box with round corners is in it, of 255.

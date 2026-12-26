@@ -419,6 +419,16 @@ fn words(text: &str, look: &Rc<Look>, link: Option<usize>) -> Bx {
     Bx::new(Rc::new(plain), Kind::Box, kids, link)
 }
 
+/// `c`, or what stands for it where no font has it: a dot for a star or a flower. A tick
+/// or a heart says something, and stays.
+fn drawable(c: char, look: &Look) -> Option<char> {
+    match c {
+        '\u{200d}' | '\u{fe00}'..='\u{fe0f}' => None,
+        '\u{2720}'..='\u{274b}' if !face_of(look).stack().has_glyph(c) => Some('•'),
+        _ => Some(c),
+    }
+}
+
 fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
     let holds = look.spaces == Spaces::NoWrap;
     let mut out = Vec::new();
@@ -463,6 +473,9 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
         if c == '\u{200b}' || c == '\u{ad}' {
             continue;
         }
+        let Some(c) = drawable(c, look) else {
+            continue;
+        };
         word.push(if c == '\u{a0}' { ' ' } else { c });
         letters += 1;
         before = c;

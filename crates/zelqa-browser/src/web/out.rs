@@ -65,6 +65,9 @@ impl<'a> Painter<'a> {
     }
 
     fn panel(&mut self, look: &Look, rect: PxRect, inside: &Inside) {
+        if look.masked {
+            return;
+        }
         let fill = look
             .blend
             .map_or((look.paper, look.paper, true), |b| (b.from, b.to, b.down));
@@ -88,13 +91,41 @@ impl<'a> Painter<'a> {
         };
         let lines = look.border != [0; 4] && look.border_ink.iter().any(|i| i.a > 0);
         let filled = fill.0.a > 0 || fill.1.a > 0 || under.a > 0;
-        if (!filled && !lines) || cross(rect, inside.cut).w == 0 || cross(rect, inside.cut).h == 0 {
-            return;
-        }
         let round = look
             .radius
             .of(rect.w.min(rect.h))
-            .clamp(0, rect.w.min(rect.h) / 2);
+            .clamp(0, rect.w.min(rect.h).max(0) / 2);
+        // The first is on top of the others.
+        for shade in look.shades.iter().rev() {
+            let (more, by) = (shade.more, shade.by);
+            let moved = PxRect::new(
+                rect.x + by.0 - more,
+                rect.y + by.1 - more,
+                rect.w + 2 * more,
+                rect.h + 2 * more,
+            );
+            let soft = shade.blur;
+            let wide = PxRect::new(
+                moved.x - soft,
+                moved.y - soft,
+                moved.w + 2 * soft,
+                moved.h + 2 * soft,
+            );
+            let seen = cross(wide, inside.cut);
+            if rect.w > 0 && rect.h > 0 && seen.w > 0 && seen.h > 0 {
+                let paint = Paint::Shade {
+                    rect: moved,
+                    round: if round > 0 { (round + more).max(0) } else { 0 },
+                    blur: soft,
+                    ink: ink(shade.ink),
+                    of: (rect, round),
+                };
+                self.push(paint, inside.cut);
+            }
+        }
+        if (!filled && !lines) || cross(rect, inside.cut).w == 0 || cross(rect, inside.cut).h == 0 {
+            return;
+        }
         let paint = Paint::Box {
             rect,
             round,
@@ -152,7 +183,7 @@ impl<'a> Painter<'a> {
             return;
         }
         let mut late: Late<'f, 'b> = Vec::new();
-        self.own(frag, inside, linked, &mut late);
+        self.own(frag, inside, linked, &mut late, Part::All);
         late.sort_by_key(|l| l.0);
         for (_, frag, inside) in late {
             self.stack(frag, inside, linked);
@@ -166,12 +197,15 @@ impl<'a> Painter<'a> {
         around: Inside,
         linked: bool,
         late: &mut Late<'f, 'b>,
+        part: Part,
     ) {
         let mut inside = around;
         inside.x += frag.x + frag.moved.0;
         inside.y += frag.y + frag.moved.1;
         let rect = PxRect::new(inside.x, inside.y, frag.w, frag.h);
-        if let Some(at) = frag.at {
+        if let Some(at) = frag.at
+            && part != Part::Grounds
+        {
             self.name(at, rect.y);
         }
         let hidden = frag.look.as_ref().is_some_and(|l| l.hidden);
@@ -180,7 +214,7 @@ impl<'a> Painter<'a> {
                 return;
             }
             inside.fade *= look.opacity;
-            if !hidden {
+            if !hidden && part != Part::Rest {
                 self.panel(look, rect, &inside);
             }
             let blend = look.blend.map(|b| b.from.toward(b.to, 0.5));
@@ -207,28 +241,51 @@ impl<'a> Painter<'a> {
             self.low = self.low.max(seen.y + seen.h);
         }
         let mut linked = linked;
-        if let Some(link) = frag.link.filter(|_| !linked && !hidden && frag.h > 0) {
+        let clicked = !linked && !hidden && frag.h > 0 && part != Part::Grounds;
+        if let Some(link) = frag.link.filter(|_| clicked) {
             self.link(link, rect, around.cut);
             linked = true;
         }
-        for mark in &frag.marks {
-            self.mark(mark, &inside, linked);
+        if part != Part::Grounds {
+            for mark in &frag.marks {
+                self.mark(mark, &inside, linked);
+            }
         }
-        for kid in &frag.kids {
-            let layer = kid.look.as_ref().and_then(|l| {
-                let placed = l.position != Position::Normal || l.layer.is_some();
-                placed.then(|| l.layer.unwrap_or(0))
-            });
-            match layer {
-                // What is to be behind is painted before the rest, right on the ground.
-                Some(layer) if layer < 0 => {}
-                Some(layer) => late.push((layer, kid, inside)),
-                None => {
-                    self.depth += 1;
-                    if self.depth <= super::flow::DEEPEST {
-                        self.own(kid, inside, linked, late);
+        let floats = |kid: &Frag<'_>| kid.look.as_ref().is_some_and(|l| l.float.is_some());
+        // What floats is over the grounds of the boxes beside it, and under their words.
+        let parts: &[(bool, Part)] = match part {
+            Part::Grounds => &[(false, Part::Grounds)],
+            _ if frag.kids.iter().any(floats) => {
+                let first = if part == Part::All {
+                    Part::Grounds
+                } else {
+                    Part::None
+                };
+                &[(false, first), (true, Part::All), (false, Part::Rest)]
+            }
+            _ => &[(false, part)],
+        };
+        for (which, part) in parts {
+            for kid in &frag.kids {
+                if floats(kid) != *which || *part == Part::None {
+                    continue;
+                }
+                let layer = kid.look.as_ref().and_then(|l| {
+                    let placed = l.position != Position::Normal || l.layer.is_some();
+                    placed.then(|| l.layer.unwrap_or(0))
+                });
+                match layer {
+                    // What is to be behind is painted before the rest, right on the ground.
+                    Some(layer) if layer < 0 => {}
+                    Some(_) if *part == Part::Grounds => {}
+                    Some(layer) => late.push((layer, kid, inside)),
+                    None => {
+                        self.depth += 1;
+                        if self.depth <= super::flow::DEEPEST {
+                            self.own(kid, inside, linked, late, *part);
+                        }
+                        self.depth -= 1;
                     }
-                    self.depth -= 1;
                 }
             }
         }
@@ -296,6 +353,16 @@ impl<'a> Painter<'a> {
             }
         }
     }
+}
+
+/// What of a box and all in it is painted: where something floats, first the grounds, then
+/// what floats, and then the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    None,
+    Grounds,
+    Rest,
+    All,
 }
 
 trait Underlined {

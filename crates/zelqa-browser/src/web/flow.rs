@@ -147,6 +147,13 @@ impl Edges {
     }
 }
 
+/// Whether nothing is between the inside of a box and its edge at side `n`, so that
+/// margins meet through it. The least part of a pixel is enough to keep them apart.
+fn opens(look: &Look, n: usize, wide: i32) -> bool {
+    let some = matches!(look.padding[n], Len::Sum(px, share) if px > 0.0 || share > 0.0);
+    look.border[n] == 0 && !some && look.padding[n].of(wide) <= 0
+}
+
 /// What the inside of a box came to.
 #[derive(Debug, Default)]
 struct Inside<'b> {
@@ -351,6 +358,7 @@ impl Flow {
     /// Whether what floats inside stays inside, and what floats outside stays out.
     fn is_closed(look: &Look) -> bool {
         look.cut
+            || look.closed
             || look.float.is_some()
             || look.is_free()
             || !matches!(look.display, Display::Block | Display::Inline)
@@ -360,8 +368,7 @@ impl Flow {
     /// nothing is between them.
     fn over(&self, b: &Bx, wide: i32, depth: usize) -> i32 {
         let own = side(&b.look.margin, 0, wide);
-        let edges = Edges::of(&b.look, wide);
-        if edges.all[0] > 0 || Self::is_closed(&b.look) || depth > 40 || b.in_lines() {
+        if !opens(&b.look, 0, wide) || Self::is_closed(&b.look) || depth > 40 || b.in_lines() {
             return own;
         }
         match b.kids.iter().find(|k| !k.is_aside()) {
@@ -429,7 +436,8 @@ impl Flow {
             Some(outer(look, size, edges.down()))
         };
         let least_h = own_h(&look.least[1]);
-        let most_h = own_h(&look.most[1]);
+        // What could be scrolled to in it would never be seen: it is as high as it needs.
+        let most_h = own_h(&look.most[1]).filter(|_| !look.scrolls);
         let within = |h: i32| {
             let h = most_h.map_or(h, |most| h.min(most));
             least_h.map_or(h, |least| h.max(least))
@@ -450,7 +458,7 @@ impl Flow {
         );
         let mut h = said_h.unwrap_or_else(|| within(inside.h + edges.down()));
         // A cell or a table is never lower than what is in it.
-        if matches!(look.display, Display::Table | Display::Cell) {
+        if look.scrolls || matches!(look.display, Display::Table | Display::Cell) {
             h = h.max(inside.h + edges.down());
         }
         frag.w = w;
@@ -460,7 +468,7 @@ impl Flow {
         frag.free = inside.free;
         frag.base = inside.base;
         frag.inwards(corner.0, corner.1);
-        let open_below = edges.all[2] == 0 && said_h.is_none() && least_h.unwrap_or(0) == 0;
+        let open_below = opens(look, 2, room.wide) && said_h.is_none() && least_h.unwrap_or(0) == 0;
         let under = side(&look.margin, 2, room.wide);
         frag.margin = (
             self.over(b, room.wide, 0),
@@ -557,7 +565,7 @@ impl Flow {
         let mut out = Inside::default();
         // Down to here is taken, and the last box wants this much room under it.
         let (mut y, mut under) = (0, 0);
-        let mut first = !closed && Edges::of(&b.look, w).all[0] == 0;
+        let mut first = !closed && opens(&b.look, 0, w);
         for kid in &b.kids {
             if kid.look.is_free() {
                 out.free.push(Free {
@@ -639,7 +647,7 @@ impl Flow {
         out.h = y;
         out.under = under;
         // A closed bottom keeps the room inside.
-        let open = !closed && Edges::of(&b.look, w).all[2] == 0 && h.is_none();
+        let open = !closed && opens(&b.look, 2, w) && h.is_none();
         if !open {
             out.h += under.max(0);
             out.under = 0;

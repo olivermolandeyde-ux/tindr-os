@@ -30,6 +30,16 @@ pub enum Display {
     Cell,
 }
 
+/// A shadow of a box: how far it is moved, how soft its edge is, and how much larger than
+/// the box it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shade {
+    pub by: (i32, i32),
+    pub blur: i32,
+    pub more: i32,
+    pub ink: Ink,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Position {
     Normal,
@@ -170,6 +180,13 @@ pub struct Look {
     pub opacity: f32,
     pub hidden: bool,
     pub cut: bool,
+    /// Cut, but what is outside can be scrolled to.
+    pub scrolls: bool,
+    /// Keeps to itself what floats in it, and stands beside what floats next to it.
+    pub closed: bool,
+    /// Painted through a picture, which would give it its form.
+    pub masked: bool,
+    pub shades: Vec<Shade>,
     pub layer: Option<i32>,
     pub sign: Sign,
     pub item: bool,
@@ -241,6 +258,10 @@ impl Look {
             opacity: 1.0,
             hidden: false,
             cut: false,
+            scrolls: false,
+            closed: false,
+            masked: false,
+            shades: Vec::new(),
             layer: None,
             sign: Sign::Dot,
             item: false,
@@ -307,7 +328,7 @@ impl Look {
     /// How high a line of its letters is.
     pub fn line_height(&self) -> i32 {
         let high = match self.line {
-            LineHeight::Normal => self.px * 1.35,
+            LineHeight::Normal => self.px * 1.21,
             LineHeight::Times(n) => self.px * n,
             LineHeight::Px(px) => px,
         };
@@ -528,7 +549,8 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         "box-sizing" => look.border_box = from.border_box,
         "gap" => look.gap = from.gap.clone(),
         "transform" | "translate" => look.shift = from.shift.clone(),
-        "overflow" => look.cut = from.cut,
+        "overflow" => (look.cut, look.scrolls) = (from.cut, from.scrolls),
+        "box-shadow" => look.shades = from.shades.clone(),
         _ => {}
     }
 }
@@ -689,6 +711,34 @@ fn grid_lines(value: &str) -> [Line; 2] {
         (to, _) => grid_line(to),
     };
     [from, to]
+}
+
+/// The shadows round a box, the one on top first. Those inside it are not drawn.
+fn shades(value: &str, units: &Units, current: Ink) -> Vec<Shade> {
+    let mut out = Vec::new();
+    for one in split_top(value, ',').into_iter().take(6) {
+        let (mut sizes, mut said) = (Vec::new(), None);
+        let mut inside = false;
+        for word in split_top(one, ' ') {
+            match length(word, units) {
+                Some(Len::Sum(px, _)) => sizes.push(round(px).clamp(-400, 400)),
+                _ if word == "inset" => inside = true,
+                _ => said = ink(word, current).or(said),
+            }
+        }
+        let ink = said.unwrap_or(current);
+        if let ([x, y, ..], false) = (&sizes[..], inside)
+            && ink.a > 0
+        {
+            out.push(Shade {
+                by: (*x, *y),
+                blur: sizes.get(2).copied().unwrap_or(0).max(0),
+                more: sizes.get(3).copied().unwrap_or(0),
+                ink,
+            });
+        }
+    }
+    out
 }
 
 /// The first and last colour of a gradient, and whether it runs up and down.
@@ -894,6 +944,7 @@ fn set(
         "color" => look.ink = ink(value, parent.ink).unwrap_or(look.ink),
         "display" => {
             look.item = value.contains("list-item");
+            look.closed = value == "flow-root";
             look.display = match value {
                 "none" => Display::None,
                 "contents" => Display::Contents,
@@ -1038,6 +1089,10 @@ fn set(
             // What could be scrolled is shown as far as its box goes.
             let cut = split_top(value, ' ').iter().any(|v| *v != "visible");
             look.cut = cut || (look.cut && name != "overflow");
+            if name != "overflow-x" {
+                let last = split_top(value, ' ').pop();
+                look.scrolls = matches!(last, Some("auto" | "scroll" | "overlay"));
+            }
         }
         "clip" => look.cut = look.cut || value.starts_with("rect"),
         "clip-path" => {
@@ -1047,6 +1102,10 @@ fn set(
                 look.height = Len::px(1.0);
                 look.cut = true;
             }
+        }
+        "box-shadow" => look.shades = shades(value, units, current),
+        "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" => {
+            look.masked = value.contains('(');
         }
         "z-index" => look.layer = value.parse().ok(),
         "transform" | "translate" => look.shift = shifted(name, value, units),
@@ -1220,7 +1279,11 @@ fn width_of_line(word: &str, units: &Units) -> Option<i32> {
                 return None;
             };
             // The thinnest line that is there at all can be seen.
-            Some(if px > 0.0 { round(px).clamp(1, 200) } else { 0 })
+            Some(if px > 0.0 {
+                (px as i32).clamp(1, 200)
+            } else {
+                0
+            })
         }
     }
 }
