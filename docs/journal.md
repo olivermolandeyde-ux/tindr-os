@@ -2884,3 +2884,7 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   innlagte feilene som slapp gjennom; seks prøvefeil på de nye rettelsene fanges alle. Alle sidene anmelderne har
   laget, er sammenlignet med Chrome ord for ord: resten er linjebryting som skyldes ulike reserveskrifter, og kjente
   mangler.
+- **Åttende vurdering av nettleseren** (978bb10): 4 (nær 5) for utseende, 5 for kode og tester. Rettet: tabeller som
+  sto smalere enn innholdet (bildeteksten la seg over bildet), tekst i tabeller som ble midtstilt av `<center>`, og
+  lange ord som ble kuttet midt på linja. Tre sider fra vurderingen er nå piksellike med Chrome. Fire nye tester;
+  prøvefeil i hver rettelse fanges.

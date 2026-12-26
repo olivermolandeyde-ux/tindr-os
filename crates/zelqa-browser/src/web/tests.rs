@@ -2324,3 +2324,74 @@ fn a_mark_on_a_link_stands_by_that_link() {
         "{mark:?} {next}"
     );
 }
+
+#[test]
+fn a_table_is_as_wide_as_what_is_in_it_whatever_it_says() {
+    let css = ".t { float: left; display: table; width: 1px; background: #0000fe } .i { width: 180px; height: 100px }\
+               .c { display: table-caption; caption-side: bottom } p { margin: 0 }";
+    let body = "<div class=t><div class=i></div><div class=c>Utsikt mot toppen en sommerdag</div></div><p>Fjellet</p>";
+    let shown = page(css, body);
+    assert_eq!(one(&shown, BLUE).2, 180);
+    assert_eq!(at(&shown, "Fjellet").0, 180);
+    // Without a caption too.
+    let shown = page(css, "<div class=t><div class=i></div></div>");
+    assert_eq!(one(&shown, BLUE).2, 180);
+}
+
+#[test]
+fn a_table_in_a_centre_has_its_words_from_the_left() {
+    let css = "table { border-spacing: 0 } td { padding: 0 }";
+    for (from, to) in [("<center>", "</center>"), ("<div align=center>", "</div>")] {
+        let body = format!("{from}<table width=500><tr><td>v</td></tr></table>{to}");
+        assert_eq!(at(&page(css, &body), "v").0, 150, "{from}");
+    }
+    // A heading of a column is still in the middle of it.
+    let body = "<center><table width=500><tr><th>h</th></tr></table></center>";
+    assert!(at(&page(css, body), "h").0 > 380);
+}
+
+#[test]
+fn a_very_long_word_is_cut_only_where_it_must_be() {
+    let word = "abcdefghij".repeat(20);
+    let body = format!("<p>{word}</p>");
+    let css = "p { margin: 0; font: 4px monospace; width: 2000px }";
+    assert_eq!(
+        words(&sized(css, &body, 2000).layout)
+            .split_whitespace()
+            .count(),
+        1
+    );
+    // Cut anywhere, its lines are as full as they can be.
+    let css = "p { margin: 0; font: 16px monospace; width: 400px; overflow-wrap: anywhere }";
+    let shown = page(css, &body);
+    let lines: Vec<usize> = shown
+        .layout
+        .paints
+        .iter()
+        .filter_map(|p| match p {
+            Paint::Text { text, .. } => Some(text.len()),
+            _ => None,
+        })
+        .collect();
+    let most = *lines.iter().max().expect("lines");
+    let short = lines
+        .iter()
+        .take(lines.len() - 1)
+        .filter(|&&l| l + 2 < most)
+        .count();
+    assert!(lines.len() > 3 && short == 0, "{lines:?}");
+    // What must not be cut and is wider than the window is still not out of sight.
+    let css = "p { margin: 0; font: 16px monospace }";
+    let shown = sized(css, &body, 800);
+    for p in &shown.layout.paints {
+        if let Paint::Text { x, width, .. } = p {
+            assert!(x + width <= 800, "{x} {width}");
+        }
+    }
+}
+
+#[test]
+fn a_name_that_counts_more_wins() {
+    let css = "html { --a: #fe0000 !important } :root { --a: #0000fe } p { height: 5px; background: var(--a) }";
+    assert_eq!(boxes(&page(css, "<p></p>"), RED).len(), 1);
+}

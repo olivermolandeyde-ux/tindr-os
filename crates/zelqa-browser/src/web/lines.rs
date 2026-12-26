@@ -286,6 +286,15 @@ impl<'b> Lines<'b> {
             self.in_pieces(b, word, next);
             return;
         }
+        if word.glued && self.is_begun() && !holds && self.used + word.wide > self.room() {
+            if b.look.breaks {
+                self.in_pieces(b, word, next);
+                return;
+            }
+            if whole(self.used + word.wide) + 24 > b.look.window {
+                self.turn(None, next);
+            }
+        }
         let mut text = String::with_capacity(word.text.len() + usize::from(spaces));
         for _ in 0..spaces {
             text.push(' ');
@@ -718,7 +727,8 @@ impl Wants {
                         let gap = own.max(pending.map_or(0, |p| p.max(space)));
                         let gap = if self.line > 0 { gap } else { 0 };
                         let holds = kid.look.spaces == Spaces::NoWrap;
-                        if word.may || (pending.is_some() && !holds) {
+                        let cut = word.glued && kid.look.breaks;
+                        if word.may || cut || (pending.is_some() && !holds) {
                             self.part();
                             self.piece = word.wide;
                         } else {

@@ -29,6 +29,9 @@ pub struct Word {
     pub may: bool,
     /// Where a line may end with a stroke after it.
     pub soft: bool,
+    /// It goes on from the one before in a word too long to be measured as one: a line
+    /// ends between them only where the word would else be out of sight.
+    pub glued: bool,
 }
 
 #[derive(Debug)]
@@ -148,7 +151,8 @@ code, kbd, samp, tt, pre { font-family: monospace }
 pre { white-space: pre }
 small { font-size: .83em } big { font-size: 1.2em }
 sub { vertical-align: sub; font-size: .75em } sup { vertical-align: super; font-size: .75em }
-center { text-align: center } center > table, center > div, div[align=center] > table, div[align=center] > div,
+center { text-align: center } center table, div[align=center] table, td[align=center] table { text-align: start }
+center > table, center > div, div[align=center] > table, div[align=center] > div,
 td[align=center] > table { margin-left: auto; margin-right: auto } mark { background: #ffef7a; color: #000 }
 fieldset { border: 1px solid #bbb; padding: 8px 12px; margin: 0 }
 button { display: inline-block; padding: 4px 12px; border: 1px solid #aaa; border-radius: 6px;
@@ -255,6 +259,7 @@ impl Maker<'_> {
                 spaces: 0,
                 may: look.spaces != Spaces::NoWrap,
                 soft: false,
+                glued: false,
             };
             out.push(Bx::new(
                 look,
@@ -725,7 +730,8 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
     let mut out = Vec::new();
     let mut word = String::new();
     let (mut spaces, mut may, mut letters) = (0u16, false, 0);
-    let mut push = |word: &mut String, spaces: &mut u16, may: &mut bool, soft: bool| {
+    let mut glued = false;
+    let mut push = |word: &mut String, spaces: &mut u16, may: &mut bool, soft: bool, next: bool| {
         if !word.is_empty() {
             let text = core::mem::take(word);
             out.push(Word {
@@ -734,7 +740,9 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
                 spaces: *spaces,
                 may: (*may || *spaces > 0) && !holds,
                 soft,
+                glued,
             });
+            glued = next;
             (*spaces, *may) = (0, false);
         }
     };
@@ -743,7 +751,7 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
         // Only these divide words; a no-break space is part of one.
         if c.is_ascii_whitespace() {
             if !word.is_empty() {
-                push(&mut word, &mut spaces, &mut may, false);
+                push(&mut word, &mut spaces, &mut may, false, false);
             }
             letters = 0;
             let more = if c == '\t' && kept { 8 } else { 1 };
@@ -757,15 +765,24 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
         }
         // After a stroke between letters a new line may begin.
         let stroke = matches!(before, '-' | '–' | '—') && c.is_alphanumeric() && letters > 1;
-        if stroke || letters >= LONG {
-            push(&mut word, &mut spaces, &mut may, false);
+        if stroke {
+            push(&mut word, &mut spaces, &mut may, false, false);
             may = true;
+            letters = 0;
+        } else if letters >= LONG {
+            push(&mut word, &mut spaces, &mut may, false, true);
             letters = 0;
         }
         if c == '\u{200b}' || c == '\u{ad}' {
             // A line may end here, the second with a stroke.
             if !word.is_empty() {
-                push(&mut word, &mut spaces, &mut may, c == '\u{ad}' && !holds);
+                push(
+                    &mut word,
+                    &mut spaces,
+                    &mut may,
+                    c == '\u{ad}' && !holds,
+                    false,
+                );
                 (may, letters) = (true, 0);
             }
             continue;
@@ -777,7 +794,7 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
         letters += 1;
         before = c;
     }
-    push(&mut word, &mut spaces, &mut may, false);
+    push(&mut word, &mut spaces, &mut may, false, false);
     // Where every space counts, those at the end are words of their own: what follows
     // stands so far in.
     if kept && spaces > 0 {
@@ -788,6 +805,7 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
             spaces: 0,
             may: false,
             soft: false,
+            glued: false,
         });
         return (out, false);
     }

@@ -339,8 +339,8 @@ impl Flow {
         let edges = Edges::of(look, 0).across();
         let own = |len: &Len| len.size(None).map(|w| outer(look, w, edges));
         let (mut least, mut most) = match own(&look.width) {
-            // A cell is never narrower than its longest word.
-            Some(w) if look.display == Display::Cell => {
+            // A cell or a table is never narrower than its longest word.
+            Some(w) if matches!(look.display, Display::Cell | Display::Table) && !look.fixed => {
                 let w = w.max(self.wanted_inside(b).0 + edges);
                 (w, w)
             }
@@ -504,6 +504,8 @@ impl Flow {
         let table = matches!(look.display, Display::Table | Display::Group);
         let mut w = match (room.w, own_w(&look.width)) {
             (Some(w), _) => w,
+            // A table is never narrower than what is in it, whatever it says.
+            (None, Some(w)) if table && !look.fixed => w.max(self.wants(b).0) + room.nudge,
             (None, Some(w)) => w + room.nudge,
             _ if room.fits || table || look.width == Len::MaxContent => {
                 let (least, most) = self.wants(b);
