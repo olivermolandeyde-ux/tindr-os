@@ -459,10 +459,10 @@ pub(crate) const NOTICE_CHIME: u8 = 1;
 /// The longest text the editor takes, in bytes. A session holds it too, in every undo step.
 const EDITOR_MAX: usize = 16 * 1024;
 
-/// Complete desktop state: workspaces, shell and per-app state.
 /// The step of the welcome that is only a look at the sign-in screen to come.
 const SIGN_IN_PREVIEW: u32 = 11;
 
+/// Complete desktop state: workspaces, shell and per-app state.
 #[derive(Debug, Clone)]
 pub struct Desktop {
     /// The time, the date and the short date; `None` when the machine has no clock.
@@ -479,6 +479,8 @@ pub struct Desktop {
     pub(crate) welcome: u32,
     /// The welcome of a first start is not over: it came by itself, or is to.
     pub(crate) welcome_due: bool,
+    /// Its window was opened by the desktop, not by the user, and goes when it is over.
+    pub(crate) welcome_opened: bool,
     pub theme: Theme,
     pub workspaces: Vec<Workspace>,
     pub current: usize,
@@ -579,6 +581,7 @@ impl Desktop {
             app_page: hosted::FIRST_PAGE,
             welcome: 0,
             welcome_due: false,
+            welcome_opened: false,
             theme: Theme::Dark,
             workspaces: vec![Workspace::new("Hoved")],
             current: 0,
@@ -763,7 +766,7 @@ impl Desktop {
         };
         // The first welcome stands in the middle until it is moved.
         let middle = |win: &Window, r: Rect| {
-            let first = self.welcome_due && self.welcoming() && win.app == AppId::Settings;
+            let first = self.welcome_opened && self.welcoming() && win.app == AppId::Settings;
             let floating = ws.layout == LayoutMode::Floating;
             if !first || !floating || win.moved.is_some() || win.maximized {
                 return r;
@@ -794,24 +797,24 @@ impl Desktop {
 
     /// What is on the screen for a window of `app`.
     pub(crate) fn window_title(&self, app: AppId) -> &'static str {
-        match app == AppId::Settings && self.welcome_due && self.welcoming() {
+        match app == AppId::Settings && self.welcome_opened && self.welcoming() {
             true => "Velkommen",
             false => app.title(),
         }
     }
 
     /// What is done once, when what was kept from before is known: the choices, or
-    /// `None` on a disk that has none. A new disk, or one where the first welcome was
-    /// never finished, is welcomed. Somebody who has begun to use the desktop meanwhile
-    /// is left alone, and welcomed at the next start; `chosen` is true when they have
-    /// changed a choice, which then stands before what was kept. `true` when the welcome
-    /// was opened.
-    pub fn start_with(&mut self, kept: Option<&str>, chosen: bool) -> bool {
+    /// `None` on a disk that has none. `at_start` is what [`Desktop::kept_settings`] gave
+    /// when the desktop started: what has been changed since stands, the rest is taken
+    /// from what was kept. A new disk, or one where the first welcome was never
+    /// finished, is welcomed. Somebody who has begun to use the desktop meanwhile is
+    /// left alone, and welcomed at the next start. `true` when the welcome was opened.
+    pub fn start_with(&mut self, kept: Option<&str>, at_start: &str) -> bool {
+        let now = self.kept_settings();
+        let chosen = now != at_start;
         let due = match kept {
             Some(text) => {
-                if !chosen {
-                    self.take_kept_settings(text);
-                }
+                self.take_kept_settings(&kept::not_changed(text, at_start, &now));
                 text.lines().any(|line| line == kept::WELCOME_DUE)
             }
             None => true,
@@ -835,6 +838,7 @@ impl Desktop {
         if untouched {
             self.open_app(AppId::Settings);
             self.welcome = 1;
+            self.welcome_opened = true;
         }
         untouched
     }
@@ -851,6 +855,7 @@ impl Desktop {
         if self.workspace_mut().windows.iter().any(settings) {
             // Closed with the welcome on screen, the first one is over.
             self.welcome_due &= !self.welcoming();
+            self.welcome_opened = false;
             self.welcome = 0;
         }
         let ws = self.workspace_mut();
@@ -1373,6 +1378,7 @@ impl Desktop {
         // The welcome is no part of a session: where it is, and that it waits.
         self.welcome = before.welcome;
         self.welcome_due = before.welcome_due;
+        self.welcome_opened = before.welcome_opened;
         true
     }
 
@@ -3739,12 +3745,7 @@ impl Desktop {
         );
         let edge = Rect::new(r.x + k, r.y + bar_h, r.w - 2 * k, k);
         zelqa_look::hair(c, p, edge, 36);
-        let welcome = self.welcome_due && self.welcome != 0 && win.app == AppId::Settings;
-        let title = if welcome {
-            "Velkommen"
-        } else {
-            win.app.title()
-        };
+        let title = self.window_title(win.app);
         draw_text(
             c,
             title,

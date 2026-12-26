@@ -110,6 +110,19 @@ fn large_file() -> Vec<u8> {
     (0..1_500_000u32).map(|i| (i ^ (i >> 11)) as u8).collect()
 }
 
+/// Whether the choices on the disk say that the first welcome is not over.
+pub fn welcome_waits(path: &Path) -> Result<bool, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let picture = Store::open(Image(bytes))
+        .and_then(|mut s| s.load())
+        .map_err(|e| format!("the data disk: {e:?}"))?
+        .ok_or("nothing was saved on the data disk")?;
+    let entries = archive::entries(&picture).ok_or("the saved picture cannot be read")?;
+    let choices = entries.iter().find(|e| e.path == ".innstillinger");
+    let text = choices.and_then(|e| e.data).unwrap_or_default();
+    Ok(String::from_utf8_lossy(text).contains("velkomst=venter\n"))
+}
+
 /// How many files and folders the newest picture on the disk holds; an error when it
 /// holds none of what the file manager makes.
 pub fn saved_files(path: &Path) -> Result<usize, String> {

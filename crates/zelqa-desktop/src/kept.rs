@@ -34,6 +34,21 @@ const KEPT: [u8; 20] = [
 /// Kept while the first welcome is not over, so that it comes again.
 pub(crate) const WELCOME_DUE: &str = "velkomst=venter";
 
+/// The lines of `text` whose choice is as it was: what is one line in `at_start` and
+/// another in `now` has been chosen meanwhile.
+pub(crate) fn not_changed(text: &str, at_start: &str, now: &str) -> String {
+    fn name(line: &str) -> &str {
+        line.split_once('=').map_or(line, |l| l.0)
+    }
+    fn line_of<'a>(all: &'a str, wanted: &str) -> Option<&'a str> {
+        all.lines().find(|l| name(l) == wanted)
+    }
+    text.lines()
+        .filter(|l| line_of(at_start, name(l)) == line_of(now, name(l)))
+        .flat_map(|l| [l, "\n"])
+        .collect()
+}
+
 impl Desktop {
     /// The choices as they are now.
     pub fn kept_settings(&self) -> String {

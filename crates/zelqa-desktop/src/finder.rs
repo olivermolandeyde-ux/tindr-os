@@ -363,6 +363,7 @@ impl Desktop {
                 self.app_page = crate::hosted::page_of(row);
                 // What was searched for is shown, not the welcome, which is over.
                 self.welcome_due &= !self.welcoming();
+                self.welcome_opened = false;
                 self.welcome = 0;
                 if row.opens_page() {
                     self.change_setting(row);

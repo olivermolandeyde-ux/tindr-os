@@ -2785,6 +2785,27 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
     };
     // Host test servers for the network tests stay up for the whole QEMU run.
     let _servers = netserver::start_for(t.name)?;
+    if t.name == "storage" {
+        // A first start that is turned off with the welcome on the screen: the start
+        // that the test drives must be welcomed again.
+        let log = dir.join("serial-first.log");
+        let first = qemu::run_test(
+            &launch,
+            t.name,
+            Some("keeper: saved"),
+            timeout,
+            &log,
+            None,
+            None,
+        )?;
+        let log = std::fs::read_to_string(log).unwrap_or_default();
+        if !first.passed || !log.contains("display: welcome") {
+            return Err(format!("storage, the first start: {}", first.summary));
+        }
+        if !storage::welcome_waits(&dir.join("data.img"))? {
+            return Err("storage: the welcome is not marked as waiting on the disk".into());
+        }
+    }
     let mut outcome = qemu::run_test(
         &launch,
         // `smp-gic3` is the guest's `smp` test on a different machine.

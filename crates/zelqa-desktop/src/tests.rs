@@ -4597,13 +4597,19 @@ fn what_an_app_says_it_shows_stands_in_the_report_while_it_is_open() {
     assert!(d.a11y().iter().all(|l| !l.starts_with("element ")));
 }
 
+/// As the display service does it when nothing has been chosen yet.
+fn start(d: &mut Desktop, kept: Option<&str>) -> bool {
+    let at_start = d.kept_settings();
+    d.start_with(kept, &at_start)
+}
+
 #[test]
 fn the_welcome_that_comes_by_itself_takes_its_window_with_it_when_it_is_over() {
     use zelqa_window::setting;
     let new = || {
         let mut d = Desktop::new();
         d.set_viewport(1280, 800);
-        assert!(d.start_with(None, false));
+        assert!(start(&mut d, None));
         d
     };
     let open = |d: &Desktop| {
@@ -4631,7 +4637,7 @@ fn the_welcome_that_comes_by_itself_takes_its_window_with_it_when_it_is_over() {
     assert!(waits(&d) && d.kept_settings().contains("mørk=0\n"));
     // A machine turned off now is welcomed again, with what was chosen.
     let mut again = Desktop::new();
-    assert!(again.start_with(Some(&d.kept_settings()), false));
+    assert!(start(&mut again, Some(&d.kept_settings())));
     assert!(open(&again));
     assert_eq!(again.app_settings()[usize::from(setting::DARK)], 0);
 
@@ -4639,7 +4645,7 @@ fn the_welcome_that_comes_by_itself_takes_its_window_with_it_when_it_is_over() {
     assert!(d.set_app_setting(setting::WELCOME, 0));
     assert!(!open(&d) && !waits(&d));
     let mut after = Desktop::new();
-    assert!(!after.start_with(Some(&d.kept_settings()), false));
+    assert!(!start(&mut after, Some(&d.kept_settings())));
     assert!(!open(&after));
 
     // Closed by its window, it is over too.
@@ -4662,7 +4668,7 @@ fn the_welcome_that_comes_by_itself_takes_its_window_with_it_when_it_is_over() {
     // Somebody who is already at work is left alone, and welcomed the next time.
     let mut d = Desktop::new();
     d.open_app(AppId::Terminal);
-    assert!(!d.start_with(None, false));
+    assert!(!start(&mut d, None));
     assert!(!open(&d) && waits(&d));
 
     // A welcome that was asked for from Settings leaves the window where it is.
@@ -4680,7 +4686,7 @@ fn the_welcome_that_waits_is_not_lost_on_other_ways() {
     let new = || {
         let mut d = Desktop::new();
         d.set_viewport(1280, 800);
-        assert!(d.start_with(None, false));
+        assert!(start(&mut d, None));
         d
     };
     // A saved session brought back.
@@ -4695,7 +4701,7 @@ fn the_welcome_that_waits_is_not_lost_on_other_ways() {
     for by_window in [false, true] {
         let mut d = Desktop::new();
         d.open_app(AppId::Terminal);
-        assert!(!d.start_with(None, false));
+        assert!(!start(&mut d, None));
         d.open_app(AppId::Settings);
         d.set_app_setting(setting::WELCOME, 11);
         assert_eq!(d.window_title(AppId::Settings), AppId::Settings.title());
@@ -4716,13 +4722,36 @@ fn the_welcome_that_waits_is_not_lost_on_other_ways() {
     // With something of the desktop's own open, it waits.
     let mut d = Desktop::new();
     d.toggle_history();
-    assert!(!d.start_with(None, false));
+    assert!(!start(&mut d, None));
     assert!(d.history_open && waits(&d));
-    // A choice made before the disk was read stands, and the welcome waits.
+    // A choice made before the disk was read stands, the other kept ones are taken,
+    // and the welcome waits.
     let mut d = Desktop::new();
-    d.set_app_setting(setting::DARK, 0);
-    assert!(!d.start_with(Some("mørk=1\nvelkomst=venter\n"), true));
-    assert!(waits(&d) && d.kept_settings().contains("mørk=0\n"));
+    let at_start = d.kept_settings();
+    d.set_app_setting(setting::VOLUME, 33);
+    let kept = "mørk=0\nbakgrunn=2\nvolum=80\ntastatur=1\nvelkomst=venter\n";
+    assert!(!d.start_with(Some(kept), &at_start));
+    let now = d.kept_settings();
+    for line in ["mørk=0\n", "bakgrunn=2\n", "volum=33\n", "tastatur=1\n"] {
+        assert!(now.contains(line), "{line:?} is not in {now:?}");
+    }
+    assert!(waits(&d));
+
+    // A welcome that is asked for leaves the window, also while the first one waits.
+    let mut d = Desktop::new();
+    d.open_app(AppId::Terminal);
+    assert!(!start(&mut d, None));
+    d.open_app(AppId::Settings);
+    d.set_app_setting(setting::WELCOME, 1);
+    assert_eq!(d.window_title(AppId::Settings), AppId::Settings.title());
+    d.set_app_setting(setting::WELCOME, 0);
+    assert!(
+        d.workspace()
+            .windows
+            .iter()
+            .any(|w| w.app == AppId::Settings)
+    );
+    assert!(!waits(&d));
 
     // Side by side it takes its place among the others.
     let mut d = new();

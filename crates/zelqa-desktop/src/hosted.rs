@@ -234,6 +234,7 @@ impl Desktop {
             // The app stopped by itself: the welcome was not finished, and comes again
             // at the next start.
             self.welcome = 0;
+            self.welcome_opened = false;
         }
     }
 
@@ -353,9 +354,11 @@ impl Desktop {
                     self.welcome = value;
                     if value == 0 && was != 0 && was != crate::SIGN_IN_PREVIEW && self.welcome_due {
                         self.welcome_due = false;
-                        self.close_all_of(AppId::Settings);
-                        // The window goes: the screen has to be drawn again.
-                        return true;
+                        if self.welcome_opened {
+                            self.close_all_of(AppId::Settings);
+                            // The window goes: the screen has to be drawn again.
+                            return true;
+                        }
                     }
                 }
                 return false;
