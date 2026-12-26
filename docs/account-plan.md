@@ -9,3 +9,21 @@
   serveren aldri kan lese dem. Server: PostgreSQL. Passnøkler (WebAuthn) på sikt.
 - Krever først: lagring på disk, innloggingsskjerm, TLS (finnes i planen for nett) og en
   server med personvern etter GDPR.
+
+## Lokal bruker (besluttet 26. desember, bygges nå)
+
+Valg som ble vurdert: (a) bare navn og bilde, uten passord; (b) navn og passord med
+innloggingsskjerm; (c) som b, og i tillegg kryptert `/home`. Valgt: **b** nå, c senere.
+(a) er ikke «en ekte bruker», og c krever nøkkelhåndtering i filsystemet.
+
+- Passordet lagres aldri. Det lagres et tilfeldig salt og en Argon2id-hash (revidert crate,
+  føres i `docs/third-party.md`), med kostnad som tar merkbar tid. Passordet skrives aldri i
+  logg, og bufferen nulles etter bruk.
+- Lagres i `/home/.bruker`. Uten ZELQAs datadisk ligger `/home` i minnet: da sier
+  velkomsten fra at brukeren blir borte ved omstart.
+- Innloggingsskjermen vises før skrivebordet når det finnes en bruker med passord. Feil
+  passord gir en økende ventetid.
+- Uten kryptert disk beskytter passordet skjermen, ikke filene. Det skal stå i
+  brukerveiledningen.
+- Nettkontoen (senere) krever en server Oliver selv velger. Ingenting settes opp på
+  Azure-maskinen eller andre tjenester uten at han har bedt om det.
