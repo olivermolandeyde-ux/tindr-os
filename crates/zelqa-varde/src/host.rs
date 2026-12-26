@@ -90,6 +90,12 @@ impl WebAnswer {
     }
 }
 
+/// What a page names that is fetched beside it.
+enum Brought {
+    Sheet(usize),
+    Font(zelqa_browser::web::letters::Name),
+}
+
 /// The most style sheets fetched at once, and how long a page waits to be shown for
 /// want of them.
 const MAX_SHEETS: usize = 6;
@@ -252,7 +258,9 @@ pub(crate) struct HostState {
     /// Web pages that wait for style sheets, until when at the most.
     styling: Vec<(Rc<crate::web::Page>, i64)>,
     /// The sheets under way: whose, which of them, and the number of the fetch.
-    sheets: Vec<(Rc<crate::web::Page>, usize, u32)>,
+    sheets: Vec<(Rc<crate::web::Page>, Brought, u32)>,
+    /// Pages that have got letters and are put on again when no more are under way.
+    lettered: Vec<Rc<crate::web::Page>>,
     /// A page has got its style and is to be laid out again.
     pub restyled: bool,
 }
@@ -349,6 +357,7 @@ impl HostState {
             new_pages: Vec::new(),
             styling: Vec::new(),
             sheets: Vec::new(),
+            lettered: Vec::new(),
             restyled: false,
         };
         for right in uses {
@@ -451,7 +460,10 @@ impl HostState {
         let now = self.system.monotonic_ns();
         let next = self.pending.iter().map(|p| (p.due - now).max(0)).min();
         // What is being fetched is moved along by asking after it, so ask often.
-        match self.fetching.is_empty() && self.sheets.is_empty() && self.styling.is_empty() {
+        let mut pages = self.tree.nodes.iter().filter_map(|n| n.page.as_ref());
+        let quiet = !pages.any(|p| p.is_wanting_fonts());
+        let quiet = quiet && self.fetching.is_empty() && self.sheets.is_empty();
+        match quiet && self.styling.is_empty() {
             true => next,
             false => Some(next.map_or(FETCH_EVERY_NS, |n| n.min(FETCH_EVERY_NS))),
         }
@@ -476,8 +488,39 @@ impl HostState {
                     body: Vec::new(),
                 };
                 match self.system.fetch(request) {
-                    Some(number) => self.sheets.push((page.clone(), which, number)),
+                    Some(number) => {
+                        self.sheets
+                            .push((page.clone(), Brought::Sheet(which), number));
+                    }
                     None => page.take_style(which, None),
+                }
+            }
+        }
+        // Letters are asked for by the pages that are shown, once their words are laid out.
+        let pages: Vec<_> = self
+            .tree
+            .nodes
+            .iter()
+            .filter_map(|n| n.page.clone())
+            .collect();
+        for page in pages {
+            while self.sheets.len() < MAX_SHEETS
+                && let Some((name, url)) = page.wants_font()
+            {
+                let request = WebRequest {
+                    method: "GET".into(),
+                    url,
+                    headers: vec![("Accept".into(), "font/woff2,font/*;q=0.9,*/*;q=0.1".into())],
+                    body: Vec::new(),
+                };
+                match self.system.fetch(request) {
+                    Some(number) => {
+                        self.sheets
+                            .push((page.clone(), Brought::Font(name), number));
+                    }
+                    None => {
+                        page.take_font(&name, None);
+                    }
                 }
             }
         }
@@ -488,6 +531,28 @@ impl HostState {
                 continue;
             };
             let (page, which, _) = self.sheets.remove(at);
+            let which = match which {
+                Brought::Sheet(which) => which,
+                Brought::Font(name) => {
+                    let file = came.ok().filter(|a| a.status == 200).map(|a| a.body);
+                    if page.take_font(&name, file.as_deref()) {
+                        self.lettered.push(page.clone());
+                    }
+                    // Those that come together are put on together.
+                    let more = |s: &(Rc<crate::web::Page>, Brought, u32)| {
+                        Rc::ptr_eq(&s.0, &page) && matches!(s.1, Brought::Font(_))
+                    };
+                    if !self.sheets.iter().any(more) && !page.is_wanting_fonts() {
+                        let before = self.lettered.len();
+                        self.lettered.retain(|p| !Rc::ptr_eq(p, &page));
+                        if self.lettered.len() < before && !page.is_waiting() {
+                            page.show_now();
+                            self.restyled |= shown(&page, &self.tree);
+                        }
+                    }
+                    continue;
+                }
+            };
             // A page that says there is no such thing is no style sheet.
             let style = came.ok().filter(|a| {
                 let kind = a.header("content-type").to_ascii_lowercase();

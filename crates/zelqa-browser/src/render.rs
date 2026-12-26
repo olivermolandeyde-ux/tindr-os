@@ -186,6 +186,7 @@ pub fn paint_at(
                 px,
                 bold,
                 face,
+                own,
                 color,
                 underline,
                 width,
@@ -207,7 +208,11 @@ pub fn paint_at(
                     ..font(px, *bold)
                 };
                 c.within(Rect::new(clip.x, clip.y, clip.w, clip.h), |c| {
-                    c.text_with(&face.stack(), text, sx * FP, by * FP, &style, *color);
+                    let at = (sx * FP, by * FP);
+                    match own {
+                        Some(own) => c.text_with(own, text, at.0, at.1, &style, *color),
+                        None => c.text_with(&face.stack(), text, at.0, at.1, &style, *color),
+                    };
                     if *underline {
                         c.fill_rect(Rect::new(sx, by + 2 * k, width.max(1), k), *color);
                     }

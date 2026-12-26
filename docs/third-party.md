@@ -30,6 +30,9 @@ shipped in the kernel or the system image.
 | `crates/zelqa-woff/src/dictionary.bin` | The word list of RFC 7932 (Brotli), appendix A: 122,784 bytes, CRC-32 `5136cb04`. Every Brotli file may point into it, so no reader can do without it. | IETF Trust; the same list is MIT-licensed in Google's Brotli |
 | The list of 121 changes in `crates/zelqa-woff/src/brotli.rs` | RFC 7932, appendix B, CRC-32 `3d965f81` as the RFC gives it. | IETF Trust |
 
+`xtask/testdata/side.woff2` (not shipped) is a part of Source Serif 4 Bold (OFL 1.1, see
+`assets/fonts/source-serif/OFL.txt`), packed for the browser's test page.
+
 The readers themselves (Brotli, WOFF2, WOFF, TrueType, CFF, variations) are ZELQA's own, written from
 the specifications. `fonttools` (MIT) and `brotli` (MIT) made the small test fonts once on the host.
 

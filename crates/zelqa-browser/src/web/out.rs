@@ -11,6 +11,7 @@ use zelqa_design::Color;
 use super::boxes::{Bx, Maker, PLAIN, face_of};
 use super::dom::Dom;
 use super::flow::{Flow, Frag, Mark};
+use super::letters::Fonts;
 use super::look::{Look, Position, Window};
 use super::sheet::Sheets;
 use super::value::{Ink, Len};
@@ -488,6 +489,7 @@ impl<'a> Painter<'a> {
                             px: look.size(),
                             bold: look.bold,
                             face: face_of(look),
+                            own: look.own.clone(),
                             color: color(own.faded(inside.fade).over(inside.through)),
                             underline: false,
                             width: *wide,
@@ -504,6 +506,7 @@ impl<'a> Painter<'a> {
                         px: look.size(),
                         bold: look.bold,
                         face: face_of(look),
+                        own: look.own.clone(),
                         color: color(ink),
                         underline: look.underline && link.is_some_or_text(text),
                         width: *wide,
@@ -565,6 +568,12 @@ pub struct Shown {
 
 /// Lays out the page of `root` for a window of `wide` by `high` CSS pixels.
 pub fn show(root: &Element, sheets: &Sheets, wide: i32, high: i32) -> Shown {
+    show_in(root, sheets, &Rc::default(), wide, high)
+}
+
+/// As [`show`], with the fonts the page brings along as far as they have come. Those its
+/// words still need are asked for in `fonts`.
+pub fn show_in(root: &Element, sheets: &Sheets, fonts: &Rc<Fonts>, wide: i32, high: i32) -> Shown {
     let mut plain = Sheets::default();
     plain.add(PLAIN);
     let dom = Dom::new(root);
@@ -583,6 +592,7 @@ pub fn show(root: &Element, sheets: &Sheets, wide: i32, high: i32) -> Shown {
         dom: &dom,
         plain: &plain,
         sheets,
+        fonts,
         holding: sheets.holding(window.wide, window.high),
         window,
         counted: RefCell::default(),

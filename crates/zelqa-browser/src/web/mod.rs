@@ -7,6 +7,7 @@ pub mod boxes;
 pub mod dom;
 pub mod flow;
 mod grid;
+pub mod letters;
 mod lines;
 pub mod look;
 pub mod out;

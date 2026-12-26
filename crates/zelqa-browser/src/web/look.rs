@@ -10,6 +10,7 @@ use alloc::vec::Vec;
 use zelqa_gfx::Family;
 
 use super::blend::{Blend, blends};
+use super::letters::{Lettering, weight};
 use super::sheet::{Decl, split_top};
 use super::value::{Ink, Len, Names, Units, filled, ink, length, number, round};
 use crate::html::Element;
@@ -170,8 +171,13 @@ pub struct Look {
     pub ratio: Option<f32>,
     pub px: f32,
     pub bold: bool,
+    /// How heavy, from 1 to 1000: `bold` is this for the letters of the system.
+    pub weight: u16,
     pub italic: bool,
     pub family: Family,
+    /// All the names the page gave, and the letters of its own they came to.
+    pub families: Rc<str>,
+    pub own: Option<Lettering>,
     pub line: LineHeight,
     pub ink: Ink,
     pub underline: bool,
@@ -277,8 +283,11 @@ impl Look {
             ratio: None,
             px: 16.0,
             bold: false,
+            weight: 400,
             italic: false,
             family: Family::Ui,
+            families: Rc::from(""),
+            own: None,
             line: LineHeight::Normal,
             ink: Ink::BLACK,
             underline: false,
@@ -344,8 +353,11 @@ impl Look {
         Look {
             px: self.px,
             bold: self.bold,
+            weight: self.weight,
             italic: self.italic,
             family: self.family,
+            families: self.families.clone(),
+            own: self.own.clone(),
             line: self.line,
             ink: self.ink,
             // Drawn under all that is inside, though strictly not handed down.
@@ -627,15 +639,19 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         "display" => look.display = from.display,
         "font" => {
             look.px = from.px;
-            look.bold = from.bold;
+            (look.bold, look.weight) = (from.bold, from.weight);
+            look.families = from.families.clone();
             look.italic = from.italic;
             look.family = from.family;
             look.line = from.line;
         }
         "font-size" => look.px = from.px,
-        "font-weight" => look.bold = from.bold,
+        "font-weight" => (look.bold, look.weight) = (from.bold, from.weight),
         "font-style" => look.italic = from.italic,
-        "font-family" => look.family = from.family,
+        "font-family" => {
+            look.family = from.family;
+            look.families = from.families.clone();
+        }
         "line-height" => look.line = from.line,
         "text-align" => look.across = from.across,
         "text-decoration" | "text-decoration-line" => {
@@ -1096,7 +1112,7 @@ fn counts(value: &str, how: Counts, other: i32, out: &mut Vec<(Counts, String, i
 }
 
 /// The kind of letters a page means by a list of names.
-fn family(value: &str) -> Option<Family> {
+pub fn family(value: &str) -> Option<Family> {
     value.split(',').find_map(|name| {
         let name = name.trim().trim_matches(['"', '\'']).trim();
         Some(match name {
@@ -1154,12 +1170,25 @@ fn line_height(value: &str, units: &Units, px: f32) -> Option<LineHeight> {
     }
 }
 
-fn is_bold(value: &str) -> Option<bool> {
-    match value {
-        "bold" | "bolder" => Some(true),
-        "normal" | "lighter" => Some(false),
-        _ => value.parse::<f32>().ok().map(|w| w >= 600.0),
+fn heavy(look: &mut Look, value: &str, parent: &Look) -> bool {
+    let from = parent.weight;
+    let own = match value {
+        "bolder" => Some(match from {
+            0..350 => 400,
+            350..550 => 700,
+            _ => from.max(900),
+        }),
+        "lighter" => Some(match from {
+            0..550 => from.min(100),
+            550..750 => 400,
+            _ => 700,
+        }),
+        _ => weight(value),
+    };
+    if let Some(own) = own {
+        (look.weight, look.bold) = (own, own >= 600);
     }
+    own.is_some()
 }
 
 /// `font: italic bold 14px/1.4 Georgia, serif`. In the first turn only the size.
@@ -1178,15 +1207,18 @@ fn font(look: &mut Look, value: &str, units: &Units, parent: &Look, turn: usize)
         return;
     }
     let before = &words[..at];
-    look.bold = before.iter().find_map(|w| is_bold(w)).unwrap_or(false);
+    (look.bold, look.weight) = (false, 400);
+    for word in before {
+        heavy(look, word, parent);
+    }
     look.italic = before.iter().any(|w| matches!(*w, "italic" | "oblique"));
     let high = words[at].split_once('/').map(|w| w.1);
     look.line = high
         .and_then(|h| line_height(h, units, look.px))
         .unwrap_or(LineHeight::Normal);
-    if let Some(found) = family(&words[at + 1..].join(" ")) {
-        look.family = found;
-    }
+    let names = words[at + 1..].join(" ");
+    look.family = family(&names).unwrap_or(look.family);
+    look.families = Rc::from(names);
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1326,9 +1358,14 @@ fn set(
                 }
             }
         }
-        "font-weight" => look.bold = is_bold(value).unwrap_or(look.bold),
+        "font-weight" => {
+            heavy(look, value, parent);
+        }
         "font-style" => look.italic = value.starts_with("italic") || value.starts_with("oblique"),
-        "font-family" => look.family = family(value).unwrap_or(look.family),
+        "font-family" => {
+            look.family = family(value).unwrap_or(look.family);
+            look.families = Rc::from(value);
+        }
         "line-height" => {
             look.line = line_height(value, units, look.px).unwrap_or(look.line);
         }

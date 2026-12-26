@@ -1,7 +1,7 @@
 STATUS: CONTINUE
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-- **Nå (26. desember, natt, gren `claude/ui-grunnmur`):** CSS i nettleseren er på plass (`docs/nett-plan.md` punkt 8). **Neste:** bilder og skjemaer, så Surfy på serveren, så skript, så én prøve på HP-en.
+- **Nå (26. desember, natt, gren `claude/ui-grunnmur`):** CSS og sidenes egne skrifter er på plass i nettleseren (`docs/nett-plan.md` punkt 8 og 9). **Neste:** bilder og skjemaer, så Surfy på serveren, så skript, så én prøve på HP-en.
 - **Nå (26. desember, kveld, gren `claude/ui-grunnmur`):** Wi-Fi på HP-en (Intel BE201) er på nett, og nettleseren åpner ekte sider (wifi23, se `docs/wifi-plan.md`). **Neste:** CSS i nettleseren (Olivers funn); huske passordet over omstart; høyere fart, WPA3 og åpne nett; Intel 9560 (`8086:31dc`). Fersk vurdering av Bruker-siden og av Wi-Fi-siden med tilkobling gjenstår.
 - **Nå (26. desember, morgen, gren `claude/ui-grunnmur`):** M22. Hele QEMU-settet 262 av 262 på ae5cfc2 (med velkomsten av seg selv). Gjort: høy kontrast, brukerveiledning, reproduserbare bygg, lyd, velkomst i ni steg (5/5/5), stresstest, start på skjermleser. Skjermleser-API (T5, T6) er ferdig og prøvd i QEMU. Velkomsten kommer av seg selv på en ny datadisk. **Neste:** e-postkode (tjenesten ligger på grenen `claude/konto`, se `deploy/konto/README.md`; venter på installasjon og offentlig nøkkel); endre passord i Innstillinger; eget brukerbilde. **Hos Oliver:** minnereferansen i `bench` (`docs/decisions.md`), SSH-nøkkelen til Azure, wifi10 på HP-en, engelsk. **Blokkert:** ingenting.
 - **Side-spor (natt til 2026-12-25):** nettleseren Nett er en Varde-app (godkjent 5/5/5), med

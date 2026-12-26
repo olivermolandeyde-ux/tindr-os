@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use core::cell::Cell;
 
 use super::dom::Dom;
+use super::letters;
 
 /// The most rules kept of all of a page's sheets.
 const MOST_RULES: usize = 30_000;
@@ -108,6 +109,9 @@ struct Rule {
 
 #[derive(Debug, Clone, Default)]
 pub struct Sheets {
+    /// The fonts the sheets bring along.
+    pub faces: Vec<letters::Rule>,
+    from: String,
     rules: Vec<Rule>,
     queries: Vec<Query>,
     layers: Vec<String>,
@@ -141,6 +145,12 @@ impl Sheets {
 
     /// Takes in one more sheet, after those before it. Gives the addresses it `@import`s.
     pub fn add(&mut self, text: &str) -> Vec<String> {
+        self.add_from(text, "")
+    }
+
+    /// As [`Self::add`], for a sheet at the address `from`, which its fonts are named by.
+    pub fn add_from(&mut self, text: &str, from: &str) -> Vec<String> {
+        self.from = from.to_string();
         let mut imports = Vec::new();
         let place = Place {
             layer: NO_LAYER,
@@ -167,6 +177,13 @@ impl Sheets {
                 }
                 continue;
             };
+            if head.eq_ignore_ascii_case("@font-face") {
+                if self.faces.len() < 400 {
+                    self.faces
+                        .extend(letters::Rule::read(&declarations(body), &self.from));
+                }
+                continue;
+            }
             if let Some(at) = head.strip_prefix('@') {
                 self.at_block(at, body, place, depth, imports);
                 continue;

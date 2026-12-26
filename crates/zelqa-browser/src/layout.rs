@@ -3,6 +3,7 @@
 //! items and the interactive regions (links and form controls) from an HTML
 //! document and a stylesheet. All arithmetic is integer and deterministic.
 
+use crate::web::letters::Lettering;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -113,6 +114,8 @@ pub enum Paint {
         px: u32,
         bold: bool,
         face: TextFace,
+        /// Letters the page brought along, before those of `face`.
+        own: Option<Lettering>,
         color: Color,
         underline: bool,
         width: i32,
@@ -490,6 +493,7 @@ impl Ctx<'_> {
             px: style.font_px,
             bold: style.bold,
             face,
+            own: None,
             color,
             underline: false,
             width,
@@ -1262,6 +1266,7 @@ impl Ctx<'_> {
                 px: frag.px,
                 bold: frag.bold,
                 face: frag.face,
+                own: None,
                 color: frag.color,
                 underline: frag.underline,
                 width: frag.width,

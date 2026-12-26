@@ -10,7 +10,8 @@ use core::cell::{Cell, RefCell};
 use zelqa_gfx::{FP, TextFace, Typeface};
 
 use super::dom::{Child, Dom};
-use super::look::{Counts, Display, Letters, Look, Piece, Sign, Spaces, Window, looked};
+use super::letters::{Fonts, Lettering};
+use super::look::{Counts, Display, Letters, Look, Piece, Sign, Spaces, Window, family, looked};
 use super::sheet::{Beside, Holding, Sheets, declarations};
 use crate::layout::font_style;
 
@@ -144,6 +145,7 @@ pub struct Maker<'a> {
     pub plain: &'a Sheets,
     pub sheets: &'a Sheets,
     pub holding: Holding,
+    pub fonts: &'a Rc<Fonts>,
     /// What the page counts, the innermost last.
     pub counted: RefCell<Vec<(String, i32)>>,
     /// Where those of the elements now being gone through begin.
@@ -170,7 +172,25 @@ impl Maker<'_> {
         if beside.is_some() && said.is_empty() {
             return Rc::new(Look::first());
         }
-        Rc::new(looked(el, parent, &said, &own, &self.window))
+        let mut look = looked(el, parent, &said, &own, &self.window);
+        if !self.sheets.faces.is_empty() {
+            look.own = self.lettering(&look);
+        }
+        Rc::new(look)
+    }
+
+    /// The page's own letters, when they come before any that the system has.
+    fn lettering(&self, look: &Look) -> Option<Lettering> {
+        for name in look.families.split(',') {
+            let name = name.trim().trim_matches(['"', '\'']).trim();
+            let own = self
+                .fonts
+                .lettering(&self.sheets.faces, name, look.weight, face_of(look));
+            if own.is_some() || family(name).is_some() {
+                return own;
+            }
+        }
+        None
     }
 
     /// The boxes of element `at`: most often one.
@@ -432,7 +452,11 @@ pub fn wide(text: &str, look: &Look) -> i32 {
     let style = font_style(look.size(), look.bold, look.tracking());
     // The room after the last letter counts too: another word follows it.
     let after = i64::from(style.tracking) * i64::from(style.size) * i64::from(FP) / 1000;
-    (face_of(look).stack().measure(text, &style) + after as i32).max(0)
+    let wide = match &look.own {
+        Some(own) => own.measure(text, &style),
+        None => face_of(look).stack().measure(text, &style),
+    };
+    (wide + after as i32).max(0)
 }
 
 /// Whole pixels that hold this many parts.
@@ -495,7 +519,11 @@ fn words(text: &str, look: &Rc<Look>, link: Option<usize>) -> Bx {
 fn drawable(c: char, look: &Look) -> Option<char> {
     match c {
         '\u{200d}' | '\u{fe00}'..='\u{fe0f}' => None,
-        '\u{2720}'..='\u{274b}' if !face_of(look).stack().has_glyph(c) => Some('•'),
+        '\u{2720}'..='\u{274b}' => {
+            let own = look.own.as_ref().is_some_and(|own| own.has_glyph(c));
+            let has = own || face_of(look).stack().has_glyph(c);
+            Some(if has { c } else { '•' })
+        }
         _ => Some(c),
     }
 }

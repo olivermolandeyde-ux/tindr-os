@@ -1,4 +1,5 @@
 /* The style of the page that `app-nett` opens: a file of its own, as on the web. */
+@font-face { font-family: Fjellskrift; src: url(side.woff2) format("woff2"); font-weight: 700 }
 :root { --skog: #14532d; --lys: #f3f7f4; --kant: #d5e0d8 }
 * { box-sizing: border-box }
 body { margin: 0; color: #1c2620; background: var(--lys); line-height: 1.5 }
@@ -25,3 +26,4 @@ table { flex: 1; border-collapse: collapse }
 th, td { padding: 4px 12px; border-bottom: 1px solid var(--kant); text-align: left }
 th { color: var(--skog) }
 @media (max-width: 500px) { .to { display: block } }
+h1, h2 { font-family: Fjellskrift, sans-serif }

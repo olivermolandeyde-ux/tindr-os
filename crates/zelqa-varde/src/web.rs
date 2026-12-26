@@ -12,7 +12,8 @@ use zelqa_browser::html::{Document, Element, MAX_PAGE_NODES, Node, parse_page};
 use zelqa_browser::layout::{
     Action, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, text_width,
 };
-use zelqa_browser::web::out::{Shown, show};
+use zelqa_browser::web::letters::{Fonts, Name};
+use zelqa_browser::web::out::{Shown, show_in};
 use zelqa_browser::web::sheet::Sheets;
 use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
 use zelqa_gfx::TextFace;
@@ -49,6 +50,8 @@ pub struct Page {
     /// How many of those the page itself named.
     named: usize,
     sheets: RefCell<Option<Rc<Sheets>>>,
+    /// The letters it brings along, as far as they have come.
+    fonts: Rc<Fonts>,
     /// The page waits for its style before it is shown, so that it does not jump.
     waits: Cell<bool>,
     /// How high the part of it that is seen is, in CSS pixels.
@@ -114,6 +117,7 @@ impl Page {
             named: said.len(),
             said: RefCell::new(said),
             sheets: RefCell::new(None),
+            fonts: Rc::default(),
             waits: Cell::new(waits),
             view: Cell::new(700),
             laid: RefCell::new(None),
@@ -167,6 +171,29 @@ impl Page {
         }
     }
 
+    /// The next font its words need: its name and address.
+    pub(crate) fn wants_font(&self) -> Option<(Name, String)> {
+        loop {
+            let name = self.fonts.wants()?;
+            let address = zelqa_fetch::Url::parse(&name.from).and_then(|u| u.join(&name.source));
+            match address {
+                Some(address) => return Some((name, address.text())),
+                None => self.fonts.take(&name, None),
+            };
+        }
+    }
+
+    /// Whether there is one to be asked for.
+    pub(crate) fn is_wanting_fonts(&self) -> bool {
+        self.fonts.is_wanting()
+    }
+
+    /// Takes in a font that has come; `None` when it did not. Whether the page may now look
+    /// otherwise.
+    pub(crate) fn take_font(&self, name: &Name, file: Option<&[u8]>) -> bool {
+        self.fonts.take(name, file)
+    }
+
     /// Whether it still waits for its style.
     pub(crate) fn is_waiting(&self) -> bool {
         self.waits.get()
@@ -189,7 +216,7 @@ impl Page {
             // Those that other sheets named come before all that names them.
             for one in said[named..].iter().chain(&said[..named]) {
                 if let Some(text) = &one.text {
-                    sheets.add(text);
+                    sheets.add_from(text, one.address.as_deref().unwrap_or(""));
                 }
             }
             Rc::new(sheets)
@@ -245,7 +272,7 @@ impl Page {
         if self.waits.get() {
             return (Rc::new(Layout::default()), None);
         }
-        let shown = show(&self.doc.root, &self.sheets(), width, size.1);
+        let shown = show_in(&self.doc.root, &self.sheets(), &self.fonts, width, size.1);
         let Shown { mut layout, behind } = shown;
         let cut = if layout.paints.len() >= MAX_ITEMS {
             // Said at the end of what is there, in the place of the last words.
@@ -264,6 +291,7 @@ impl Page {
                 px,
                 bold: true,
                 face: TextFace::default(),
+                own: None,
                 color: paper().text,
                 underline: false,
                 width: text_width(said, px, true, TextFace::default()),

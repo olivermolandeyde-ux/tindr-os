@@ -21,12 +21,16 @@ Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
 8. [x] Sidenes egen stil (CSS): egen motor med bokser, rader, ruter, tabeller, flyt, farger,
    skygger og stilark i egne filer. Sammenlignet med en vanlig nettleser på Tindr-siden og
    Wikipedia (en lagret kopi), side om side.
-9. [ ] Bilder (PNG, JPEG, SVG) og skjemaer.
-10. [ ] Surfy på Olivers server.
-11. [ ] Skript (JavaScript).
-12. [ ] Én samlet prøve på HP-en, med Wi-Fi-passordet husket over omstart.
+9. [x] Sidenes egne skrifter (WOFF2, WOFF, TrueType, OpenType), med glidende tykkelse:
+   `crates/zelqa-woff`. Bare de skriftene ordene på siden trenger, blir hentet.
+10. [ ] Bilder (PNG, JPEG, SVG) og skjemaer.
+11. [ ] Surfy på Olivers server.
+12. [ ] Skript (JavaScript).
+13. [ ] Én samlet prøve på HP-en, med Wi-Fi-passordet husket over omstart.
 
-Kjente mangler i stilen: skriftene er våre egne (nettskrifter hentes ikke), vridde bokser
-tegnes rette, overganger har bare to farger, og ingenting beveger seg.
+Kjente mangler i stilen: vridde og skalerte bokser tegnes rette, tekst i flere spalter
+(`columns`) står i én, `conic-gradient` blir én farge, og ingenting beveger seg. Bokstaver
+som slås sammen (`fi`) tegnes hver for seg. Våre egne skrifter mangler ✓, ♥, ★ og
+bildetegn (emoji).
 
 Wi-Fi: se `docs/wifi-plan.md`.

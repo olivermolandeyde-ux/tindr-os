@@ -54,6 +54,9 @@ struct Disk {
 #[derive(Clone, Default)]
 struct Machine(Rc<RefCell<Disk>>);
 
+/// A font with an `A` as wide as 0.5 of its size, in weights from 100 to 900.
+const SKRIFT: &[u8] = include_bytes!("../../zelqa-woff/testdata/glider.woff2");
+
 impl System for Machine {
     fn fetch(&mut self, request: WebRequest) -> Option<u32> {
         let mut disk = self.0.borrow_mut();
@@ -74,7 +77,11 @@ impl System for Machine {
                     "" => Vec::new(),
                     kind => Vec::from([("content-type".to_string(), kind.to_string())]),
                 },
-                body: body.clone().into_bytes(),
+                // A file of another kind than words is named here.
+                body: match body.as_str() {
+                    "skrift" => SKRIFT.to_vec(),
+                    body => body.as_bytes().to_vec(),
+                },
             }),
             None => Err(()),
         })
@@ -4998,6 +5005,49 @@ fn a_page_does_not_wait_for_its_style_for_ever() {
         place_of(&b, "innhold").map(|p| p.2),
         Some(Color::rgb(0xfe, 0, 0))
     );
+}
+
+#[test]
+fn the_letters_a_page_brings_along_are_fetched_when_its_words_need_them() {
+    let mut b = nett();
+    let put = |b: &Bench, url: &str, text: &str| {
+        let page = (200, text.to_string());
+        b.machine.0.borrow_mut().pages.insert(url.into(), page);
+    };
+    let page = "<link rel=stylesheet href='/css/stil.css'><p>AAAAAAAAAA</p>";
+    put(&b, "https://fjell.no/rot/side", page);
+    let css = "@font-face { font-family: Min; src: url(../f/min.woff2) format('woff2'); font-weight: 100 900 }\
+               @font-face { font-family: Min; src: url(../f/annen.woff2); unicode-range: U+4?? }\
+               p { font: 900 100px Min, sans-serif; margin: 0 }";
+    put(&b, "https://fjell.no/css/stil.css", css);
+    put(&b, "https://fjell.no/f/min.woff2", "skrift");
+    let wide = |b: &Bench| {
+        let i = b.first(Kind::Web);
+        let laid = b.nodes()[i]
+            .page
+            .as_ref()
+            .expect("a page")
+            .laid(page_wide(b, i));
+        let each = laid.paints.iter().filter_map(|p| match p {
+            Paint::Text { width, text, .. } if text.contains('A') => Some(*width),
+            _ => None,
+        });
+        each.sum::<i32>()
+    };
+    b.machine.0.borrow_mut().slow = "https://fjell.no/f/min.woff2".into();
+    visit(&mut b, "https://fjell.no/rot/side");
+    // Until they come the words are seen in the system's letters.
+    assert!(
+        page_text(&b).contains("AAAA") && wide(&b) < 850,
+        "{}",
+        wide(&b)
+    );
+    b.machine.0.borrow_mut().slow.clear();
+    settle(&mut b);
+    // At its heaviest an `A` is 0.9 of its size wide.
+    assert_eq!(wide(&b), 900);
+    let asked = b.machine.0.borrow().fetches.clone();
+    assert!(!asked.iter().any(|u| u.contains("annen")), "{asked:?}");
 }
 
 #[test]

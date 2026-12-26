@@ -2851,3 +2851,9 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   tekst, «…» på lange linjer, gjennomstreking, fargeoverganger i alle retninger med alle farger, runde hjørner
   som klipper innholdet, tynne tabellstreker, trekanter og navngitte rutelinjer. Tretten nye tester. Ny vurdering kjøres.
 - **Oliver:** «Vi må ha alle fontsa». Sidenes egne skrifter (WOFF2) blir neste steg etter vurderingen.
+- **Andre vurdering av CSS-en** (6280132): 4 og 4. Rettet: tabeller som brøt ord unødig, marger som forsvant
+  ut av kort og rader, `tbody` uten lukket celle, radhøyder ved siden av `areas`, ulike hjørner, mellomrom i
+  uthevet tekst, stiplede og doble kanter, `outline`, jevne marger, innrykk og skygge på tekst. Ti nye tester,
+  også for de tre feilene vurdereren la inn uten at testene så dem.
+- **Skrifter** (`crates/zelqa-woff`): Brotli stemmer på 404 av 404 prøver, og breddene stemmer med en vanlig
+  nettleser på en halv piksel nær for Tindr-sidens skrifter i fem tykkelser.

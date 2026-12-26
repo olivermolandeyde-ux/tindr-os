@@ -1068,6 +1068,7 @@ dependencies = [
  "zelqa-design",
  "zelqa-gfx",
  "zelqa-png",
+ "zelqa-woff",
 ]
 
 [[package]]

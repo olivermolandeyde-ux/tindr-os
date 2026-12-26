@@ -2732,3 +2732,11 @@ Den gamle motoren tegner fortsatt testsidene fra M21; Nett bruker bare den nye.
   ingen egen rulling i dem, og ellers ville noe aldri blitt sett.
 - **Ikoner klippet ut av en farge** (`mask`) tegnes ikke før bilder kan hentes; uten bildet
   ble de svarte ruter.
+
+## 26. desember: sidenes egne skrifter
+
+Alternativer: (a) bare våre egne fire skrifter, (b) nettskriftene med et ferdig bibliotek,
+(c) egen leser. Oliver: «Vi må ha alle fontsa». (b) er mot regelen om egen kode. Valgt: **(c)**.
+Teksten vises med en gang i våre egne skrifter og byttes når sidens skrifter har kommet, alle
+på én gang. Bare filer med bokstaver som faktisk står på siden, hentes; høyst 32 per side.
+Er en skrift ødelagt, blir teksten stående i våre egne.
