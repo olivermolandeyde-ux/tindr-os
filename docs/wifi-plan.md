@@ -143,3 +143,10 @@ forklaringen ble borte med det. I wifi15:
 I en Linux-PC Oliver har tilgang til (26. desember). 9000-familien: eldre måte å starte på (ikke
 «context info»), fastvare `iwlwifi-9000-pu-b0-jf-b0-46.ucode`, eldre utgaver av ordrene (`mvm/`).
 `air.rs`, `zelqa-wpa`, `talk.rs` og siden kan brukes som de er. Tas når BE201 kobler til.
+
+**wifi16 på HP-en:** kortet startet ikke i det hele tatt etter omstart. Trolig hang det fra
+forsøket med wifi14: en omstart tar ikke strømmen fra et kort som er bygd inn. I wifi17 kan
+kjernen nullstille en PCI-enhet for driveren som har den (`SYS_DEV_RESET`: FLR, ellers via D3), og
+driveren gjør det når kortet ikke starter: først som før, så to ganger etter full nullstilling,
+så med den andre måten å signalisere på. Prøvd i QEMU på NVMe-disken. «Vis detaljer» finnes nå også
+når kortet ikke starter.

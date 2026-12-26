@@ -623,6 +623,116 @@ fn wake(cfg: u64) {
     }
 }
 
+/// Where capability `id` of a function is in its configuration space.
+fn capability(cfg: u64, id: u32) -> Option<u64> {
+    if cfg == 0 || cfg_read32(cfg + 0x04) & (1 << 20) == 0 {
+        return None;
+    }
+    let mut at = u64::from(cfg_read32(cfg + 0x34) & 0xfc);
+    for _ in 0..48 {
+        if at < 0x40 {
+            return None;
+        }
+        let header = cfg_read32(cfg + at);
+        if header & 0xff == id {
+            return Some(at);
+        }
+        at = u64::from((header >> 8) & 0xfc);
+    }
+    None
+}
+
+/// What a function forgets when it is reset: its command, its places and its interrupt
+/// line, and how it is set up on the bus (two words of the PCI Express capability).
+#[derive(Clone, Copy)]
+struct Kept {
+    index: usize,
+    header: [u32; 16],
+    express: [u32; 2],
+}
+
+static KEPT: IrqSpinLock<Option<Kept>> = IrqSpinLock::new(None);
+
+/// Offsets of the two words in the PCI Express capability: device and link control.
+const EXPRESS: [u64; 2] = [0x08, 0x28];
+
+/// Begins a reset of function `index`: the one made for it (function-level reset) when
+/// it has that, else by putting it to sleep, from which it wakes as after a reset.
+/// `false` when it has neither, or when another is being reset.
+pub fn reset_begin(index: usize) -> bool {
+    let Some(cfg) = DEV.lock().devs.get(index).filter(|d| d.live).map(|d| d.cfg) else {
+        return false;
+    };
+    let express = capability(cfg, 0x10);
+    let power = capability(cfg, 0x01);
+    let own = express.filter(|at| cfg_read32(cfg + at + 0x04) & (1 << 28) != 0);
+    // Bit 3 says that it does not forget anything when it wakes: then it is no reset.
+    let sleeps = power.filter(|at| cfg_read32(cfg + at + 0x04) & (1 << 3) == 0);
+    if own.is_none() && sleeps.is_none() {
+        return false;
+    }
+    let mut kept = Kept {
+        index,
+        header: [0; 16],
+        express: [0; 2],
+    };
+    for (word, at) in kept.header.iter_mut().zip((0u64..).step_by(4)) {
+        *word = cfg_read32(cfg + at);
+    }
+    if let Some(at) = express {
+        for (word, offset) in kept.express.iter_mut().zip(EXPRESS) {
+            *word = cfg_read32(cfg + at + offset);
+        }
+    }
+    {
+        let mut slot = KEPT.lock();
+        if slot.as_ref().is_some_and(|other| other.index != index) {
+            return false;
+        }
+        *slot = Some(kept);
+    }
+    // It starts nothing on the bus any more, and what it has started may end.
+    disable_bus_master(cfg);
+    if let Some(at) = own {
+        // The status half of the word is left as it is: it clears by being written.
+        let control = cfg_read32(cfg + at + 0x08) & 0xffff;
+        cfg_write32(cfg + at + 0x08, control | 1 << 15);
+    } else if let Some(at) = sleeps {
+        let state = cfg_read32(cfg + at + 0x04) & !(1 << 15);
+        cfg_write32(cfg + at + 0x04, state | 3);
+    }
+    true
+}
+
+/// Ends it, 100 ms later: wakes the function and puts back what it has forgotten.
+pub fn reset_end(index: usize) -> bool {
+    let Some(kept) = KEPT.lock().take_if(|kept| kept.index == index) else {
+        return false;
+    };
+    let Some(cfg) = DEV.lock().devs.get(index).filter(|d| d.live).map(|d| d.cfg) else {
+        return false;
+    };
+    wake(cfg);
+    // One that does not answer reads as all ones.
+    if cfg_read32(cfg) != kept.header[0] {
+        crate::kprintln!("pci: a function did not come back from its reset");
+        return false;
+    }
+    if let Some(at) = capability(cfg, 0x10) {
+        for (word, offset) in kept.express.iter().zip(EXPRESS) {
+            cfg_write32(cfg + at + offset, word & 0xffff);
+        }
+    }
+    // The places first and the command last, which lets it answer in them.
+    for (word, at) in kept.header.iter().zip((0u64..).step_by(4)) {
+        if (0x10..0x28).contains(&at) || at == 0x30 || at == 0x3c || at == 0x0c {
+            cfg_write32(cfg + at, *word);
+        }
+    }
+    cfg_write32(cfg + 0x04, kept.header[1] & 0xffff);
+    true
+}
+
 /// The Task that owns device `index`, if any.
 pub fn owner(index: usize) -> Option<u32> {
     DEV.lock().devs.get(index).filter(|d| d.live)?.owner

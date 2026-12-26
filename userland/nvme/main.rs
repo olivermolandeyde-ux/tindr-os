@@ -498,6 +498,10 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         if handle >= u64::MAX - 64 {
             report_bad("could not open the NVMe device");
         }
+        // Reset first, as a driver does with a card that is stuck: it must work after.
+        if !zelqa_rt::dev_reset(handle, zelqa_rt::gate_create()) {
+            report_bad("could not reset the NVMe device");
+        }
         match run(handle) {
             Ok(()) => loop {
                 zelqa_rt::yield_now();

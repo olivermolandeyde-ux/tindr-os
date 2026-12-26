@@ -93,6 +93,7 @@ pub const SYS_APP_UNINSTALL: u64 = 64;
 pub const SYS_FS_SEEK: u64 = 65;
 pub const SYS_TIME: u64 = 66;
 pub const SYS_RADIO: u64 = 84;
+pub const SYS_DEV_RESET: u64 = 85;
 pub const ERR_BAD_HANDLE: u64 = u64::MAX - 3;
 pub const ERR_NOMEM: u64 = u64::MAX - 4;
 pub const ERR_BUSY: u64 = u64::MAX - 5;
@@ -682,6 +683,25 @@ pub fn close(handle: u64) -> u64 {
 /// Registers this Task's NIC MAC with the kernel stack and starts DHCPv4.
 pub fn net_open(mac: &[u8; 6]) -> u64 {
     syscall(SYS_NET_OPEN, mac.as_ptr() as u64, mac.len() as u64, 0, 0)
+}
+
+/// Resets an opened PCI function as if the power had been taken from it, and puts back
+/// where it answers. `gate` is one the caller alone reads: the wait is slept on it.
+/// `false` when the function cannot be reset.
+pub fn dev_reset(handle: u64, gate: u64) -> bool {
+    if syscall(SYS_DEV_RESET, handle, 0, 0, 0) != 0 {
+        return false;
+    }
+    let until = uptime_ns() + 110_000_000;
+    while uptime_ns() < until {
+        if alarm(gate, until.saturating_sub(uptime_ns()).max(1)) == 0 {
+            let mut message = [0u8; 16];
+            let _ = recv(gate, &mut message);
+        } else {
+            yield_now();
+        }
+    }
+    syscall(SYS_DEV_RESET, handle, 1, 0, 0) == 0
 }
 
 /// The Wi-Fi driver's word on the card it holds `handle` to.

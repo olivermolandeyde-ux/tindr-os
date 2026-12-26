@@ -267,6 +267,7 @@ struct Mapped {
     base: u64,
     /// Rung by the alarm that ends a wait.
     gate: u64,
+    handle: u64,
 }
 
 impl zelqa_wifi::Card for Mapped {
@@ -991,8 +992,16 @@ fn bring_up(
     revs: (u32, u32),
     story: &mut Story,
 ) -> (bool, Option<(Ear, Later, (scan::Country, [u8; 6]))>) {
+    // As it is first, and then after a reset of the whole card: one that was left stuck,
+    // also by the system that ran before this, does not come loose with less.
+    const WAYS: [(Signals, bool); 4] = [
+        (Signals::Own, false),
+        (Signals::Own, true),
+        (Signals::Own, true),
+        (Signals::One, true),
+    ];
     let mut runs = false;
-    for signals in [Signals::Own, Signals::One] {
+    for (signals, whole) in WAYS {
         if let Some(before) = running.take() {
             let stopped = zelqa_wifi::stop(card, before);
             story.tell(
@@ -1003,6 +1012,11 @@ fn bring_up(
                     u32::from(stopped.ours),
                 ],
             );
+        }
+        if whole {
+            let reset = zelqa_rt::dev_reset(card.handle, card.gate);
+            let state = zelqa_wifi::probe(card).state;
+            story.tell("whole card reset, state", &[u32::from(reset), state as u32]);
         }
         // The card is stopped, or has not run yet: all of the memory is free.
         let mut memory = pool.take().unwrap_or(Pool::new());
@@ -1212,7 +1226,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             done();
         }
         let gate = zelqa_rt::gate_create();
-        let mut card = Mapped { base, gate };
+        let mut card = Mapped { base, gate, handle };
         let got = zelqa_wifi::probe(&mut card);
         let _ = zelqa_rt::radio_tell(handle, got.state as u32, got.hw_rev, got.rf_id);
         let mut line = *b"iwlwifi: state 0 rev 00000000 radio 00000000\n";
@@ -1242,15 +1256,20 @@ fn run(card: &mut Mapped, handle: u64, revs: (u32, u32)) {
     let mut running = None;
     let mut said = false;
     let mut desk = Desk::new();
-    let mut named = false;
+    let mut worked = false;
     let mut failed = 0;
+    // From the start, so that the desktop can be told also of a card that does not run.
+    if zelqa_rt::reg_register_inbox(talk::SERVICE, desk.gate) != 0 {
+        zelqa_rt::say("iwlwifi: no name to be found by\n");
+        return;
+    }
     loop {
         let (runs, up) = bring_up(card, &mut pool, &mut running, revs, &mut story);
         let Some(up) = up else {
             failed += 1;
             desk.send_log(&story);
             // One that has worked is given another chance before it is given up.
-            if named && failed < STARTS {
+            if worked && failed < STARTS {
                 card.wait_us(2_000_000);
                 continue;
             }
@@ -1263,23 +1282,20 @@ fn run(card: &mut Mapped, handle: u64, revs: (u32, u32)) {
             story.again();
             // The desktop is still heard, and told why nothing happens.
             loop {
-                desk.take();
-                if core::mem::take(&mut desk.again) {
-                    desk.send_log(&story);
+                desk.send_log(&story);
+                desk.again = false;
+                while !desk.again {
+                    desk.take();
                 }
             }
         };
         failed = 0;
         let _ = zelqa_rt::radio_tell(handle, RUNS, revs.0, revs.1);
-        if !named && zelqa_rt::reg_register_inbox(talk::SERVICE, desk.gate) != 0 {
-            zelqa_rt::say("iwlwifi: no name to be found by\n");
-            return;
-        }
-        if named {
+        if worked {
             // How the last joining went, and the start after it.
             desk.send_log(&story);
         }
-        named = true;
+        worked = true;
         pool = Some(serve(card, &mut desk, up, &mut story, &mut said));
     }
 }

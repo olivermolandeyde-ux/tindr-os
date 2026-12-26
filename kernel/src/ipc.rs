@@ -31,19 +31,19 @@ use zelqa_sched::{
     OP_KEEP_DENY, OP_KEEP_RECV, OP_LIFE, OP_MAPDENY, OP_MEMR, OP_MEMW, OP_MLIFE_A, OP_MLIFE_B,
     OP_PING, OP_PONG, OP_WAKE, OP_XFER_A, OP_XFER_B, SYS_ALARM, SYS_APP_LIST, SYS_APP_START,
     SYS_APP_STOP, SYS_APP_UNINSTALL, SYS_BELL, SYS_CALL, SYS_CLOCK, SYS_CLOSE, SYS_CMDLINE,
-    SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN, SYS_DISPLAY_GRANT,
-    SYS_DISPLAY_MAP, SYS_DMA_ALLOC, SYS_FILE_PICK, SYS_FILE_READ, SYS_FILE_REVOKE, SYS_FILE_WRITE,
-    SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN, SYS_FS_READ, SYS_FS_READPATH,
-    SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_SEEK, SYS_FS_STAT, SYS_FS_WRITE, SYS_FS_WRITEPATH,
-    SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_HOST, SYS_INITRD_LIST, SYS_INITRD_READ, SYS_INSPECT_GRANT,
-    SYS_INVITE, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_MEM_UNMAP, SYS_NET_GRANT, SYS_NET_INFO,
-    SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX, SYS_PENDING, SYS_PIPE_CLOSE, SYS_PIPE_CREATE,
-    SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_PORT, SYS_RADIO, SYS_RANDOM, SYS_RECV, SYS_REG_LOOKUP,
-    SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SHARE, SYS_SOCK_BIND, SYS_SOCK_CLOSE,
-    SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND, SYS_SPAWN,
-    SYS_SPAWN_CMD, SYS_SPAWN_CONFINED, SYS_SYSTEM_SET, SYS_TASK_LIST, SYS_TIME, SYS_TRY_SEND,
-    SYS_TTY_READ, SYS_USAGE, TASK_EVENT_BYTES, TASK_RECORD, TaskEvent, USAGE_BUSY_NS, USAGE_CPUS,
-    USAGE_MEMORY, USAGE_MEMORY_TOTAL, USAGE_ONLINE,
+    SYS_DEV_CONFIG, SYS_DEV_IRQ, SYS_DEV_LIST, SYS_DEV_MMIO, SYS_DEV_OPEN, SYS_DEV_RESET,
+    SYS_DISPLAY_GRANT, SYS_DISPLAY_MAP, SYS_DMA_ALLOC, SYS_FILE_PICK, SYS_FILE_READ,
+    SYS_FILE_REVOKE, SYS_FILE_WRITE, SYS_FS_CLOSE, SYS_FS_LIST, SYS_FS_MKDIR, SYS_FS_OPEN,
+    SYS_FS_READ, SYS_FS_READPATH, SYS_FS_REMOVE, SYS_FS_RENAME, SYS_FS_SEEK, SYS_FS_STAT,
+    SYS_FS_WRITE, SYS_FS_WRITEPATH, SYS_GATE_CREATE, SYS_HEAP_GROW, SYS_HOST, SYS_INITRD_LIST,
+    SYS_INITRD_READ, SYS_INSPECT_GRANT, SYS_INVITE, SYS_MEM_CREATE, SYS_MEM_MAP, SYS_MEM_UNMAP,
+    SYS_NET_GRANT, SYS_NET_INFO, SYS_NET_OPEN, SYS_NET_RX, SYS_NET_TX, SYS_PENDING, SYS_PIPE_CLOSE,
+    SYS_PIPE_CREATE, SYS_PIPE_READ, SYS_PIPE_WRITE, SYS_PORT, SYS_RADIO, SYS_RANDOM, SYS_RECV,
+    SYS_REG_LOOKUP, SYS_REG_REGISTER, SYS_REPLY, SYS_SEND, SYS_SHARE, SYS_SOCK_BIND,
+    SYS_SOCK_CLOSE, SYS_SOCK_CONNECT, SYS_SOCK_OPEN, SYS_SOCK_POLL, SYS_SOCK_RECV, SYS_SOCK_SEND,
+    SYS_SPAWN, SYS_SPAWN_CMD, SYS_SPAWN_CONFINED, SYS_SYSTEM_SET, SYS_TASK_LIST, SYS_TIME,
+    SYS_TRY_SEND, SYS_TTY_READ, SYS_USAGE, TASK_EVENT_BYTES, TASK_RECORD, TaskEvent, USAGE_BUSY_NS,
+    USAGE_CPUS, USAGE_MEMORY, USAGE_MEMORY_TOTAL, USAGE_ONLINE,
 };
 
 const MAX_TASKS: usize = 32;
@@ -4240,6 +4240,7 @@ fn dispatch(
         SYS_PORT => sys_port(world, task, a0, a1, a2),
         SYS_TIME => crate::time::now(),
         SYS_RADIO => sys_radio(world, task, a0, a1, a2),
+        SYS_DEV_RESET => sys_dev_reset(world, task, a0, a1),
         SYS_CLOCK => crate::time::wall().unwrap_or(ERR_NOT_FOUND),
         SYS_USAGE => sys_usage(world, task, a0),
         SYS_INSPECT_GRANT => sys_inspect_grant(world, task, a0),
@@ -5579,6 +5580,36 @@ fn sys_radio(world: &mut World, task: u32, handle: u64, a1: u64, a2: u64) -> u64
         return ERR_DENIED;
     }
     tell()
+}
+
+/// `SYS_DEV_RESET`: only for who has the function open.
+fn sys_dev_reset(world: &mut World, task: u32, handle: u64, step: u64) -> u64 {
+    let object = match world.tasks[task as usize]
+        .ledger
+        .lookup(Handle::from_raw(handle), rights(MMIO))
+    {
+        Ok((object, _)) => object,
+        Err(e) => {
+            if e == zelqa_ledger::Error::Denied {
+                note_denied(world);
+            }
+            return ledger_err(e);
+        }
+    };
+    if object.kind != ObjectKind::Device {
+        return ERR_BAD_HANDLE;
+    }
+    let index = object.id as usize;
+    if devices::owner(index) != Some(task) {
+        note_denied(world);
+        return ERR_DENIED;
+    }
+    let done = match step {
+        0 => devices::reset_begin(index),
+        1 => devices::reset_end(index),
+        _ => false,
+    };
+    if done { 0 } else { ERR_NOT_FOUND }
 }
 
 /// `SYS_DEV_OPEN`: claims PCI function `index` after checking vendor and device.
