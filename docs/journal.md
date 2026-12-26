@@ -2732,3 +2732,13 @@ vinduet er åpent og ikke minimert. Prøvd: vertstester i `zelqa-window` og `zel
 en prøve med kalkulatoren i `xtask` (den feilet før rapporten tok med linjene),
 `cargo xtask check`, og QEMU `app-welcome`, `app-test`, `app-window` på begge
 arkitekturer. Ingenting på maskinen ber om svaret ennå; det gjør testleseren i T6.
+
+## 26. desember – «Hent fra Bilder» (bare brukerflaten)
+
+Knappen står ved siden av «Ta bilde» i velkomsten og på Bruker-siden, av og merket som
+kommende. Første vurdering: design 5, funksjon 5, tester 4 (knappen var ikke i prøven for
+det som er av, Bruker-siden hadde ikke gyllent bilde, bare kalkulatoren ble sjekket mot
+kilden). Rettet, plantede feil fanget. Ny vurderer: 5, 5, 5. Åpne småfunn: QEMU-prøven
+viser ikke bildesteget eller Bruker-siden; den stiplede kanten er svak i lys modus; ulik
+avstand til forklaringen i velkomsten og på Bruker-siden; kildesjekken har en fast liste
+over apper og sjekker ikke selve `.zel`-fila.
