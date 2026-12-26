@@ -2728,3 +2728,7 @@ Den gamle motoren tegner fortsatt testsidene fra M21; Nett bruker bare den nye.
 - **Stakken:** en app har 512 KiB. En side med 98 nivåer brukte opptil 694 KiB. Det store er
   flyttet ut av det som kaller seg selv, og det verste er nå 287 KiB. Testen
   `deep_wide_and_hostile_pages_come_to_an_end` kjører med 400 KiB i optimert bygg.
+- **Bokser som kan rulles hver for seg** (`overflow: auto`) er så høye som innholdet: vi har
+  ingen egen rulling i dem, og ellers ville noe aldri blitt sett.
+- **Ikoner klippet ut av en farge** (`mask`) tegnes ikke før bilder kan hentes; uten bildet
+  ble de svarte ruter.

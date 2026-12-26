@@ -56,8 +56,8 @@ sifre på e-post, logger inn med den og velger et nytt passord. Kommer ikke kode
 - **Ctrl+L** går til adressefeltet. **Ctrl+R** henter siden på nytt. **Alt+venstre** og
   **Alt+høyre** går tilbake og frem. Piltastene, Page Up, Page Down og mellomrom ruller.
 - Ved adressen står en **lås** når forbindelsen er kryptert, ellers **Ikke sikker**.
-- Nettleseren viser tekst, overskrifter, lister og lenker. Den viser ikke bilder, kjører ikke
-  skript og har ikke faner.
+- Nettleseren viser sidene med sine egne farger, spalter, kort og tabeller. Den viser ikke
+  bilder, kan ikke fylle ut skjemaer, kjører ikke skript og har ikke faner.
 
 ## Filer og lagring
 
@@ -68,4 +68,6 @@ sifre på e-post, logger inn med den og velger et nytt passord. Kommer ikke kode
 ## Nett på maskinen
 
 Virker med Intel-nettverkskortet en virtuell maskin gir (virtio eller e1000e), og med en
-USB-nettverksadapter som følger standarden CDC-ECM. Wi-Fi virker ikke.
+USB-nettverksadapter som følger standarden CDC-ECM. Wi-Fi virker med Intel BE201 og nett
+med WPA2-passord; andre Wi-Fi-kort virker ikke ennå. Passordet må skrives på nytt etter
+omstart.

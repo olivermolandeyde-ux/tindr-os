@@ -2836,3 +2836,13 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   Funnet på HP-en, rettet, og prøvd i `net-http` på en adresse bak ruteren.
 - **HP-en er på nett over Wi-Fi (wifi23).** Oliver åpnet fire nettsider. Hans dom over utseendet på
   sidene: «Holy css». Nettleseren viser innholdet, men nesten ikke sidenes egen stil.
+
+## 2026-12-26 (natt) – nettsidenes egen stil
+
+- **CSS-motoren** (`crates/zelqa-browser/src/web`) er på plass i Nett. Oliver åpnet for fire
+  nettsteder, så den er sammenlignet med en vanlig nettleser på Tindr-siden og en lagret kopi av
+  Wikipedia. Funnet og rettet der: svarte ruter for ikoner, strek gjennom faktaboksen, manglende
+  skygger, for tykke kanter og for høye linjer.
+- Åtte innlagte feil: seks ble fanget med en gang. Den sjuende (minste bredde i en rad) fikk en ny
+  test. Den åttende endret bare et merke uten virkning, og ble byttet med en ekte feil, som ble fanget.
+- **Stakken:** dype sider brukte mer enn appen har. Rettet, og testes i optimert bygg.
