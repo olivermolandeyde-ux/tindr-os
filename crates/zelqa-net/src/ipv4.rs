@@ -109,3 +109,22 @@ pub fn is_broadcast_for(self_ip: Ipv4Addr, mask: Ipv4Addr, dst: Ipv4Addr) -> boo
     let d = dst.to_u32();
     d & m == self_ip.to_u32() & m && d & !m == !m
 }
+
+/// Whether `dst` is on the same net as `self_ip`, so that it is reached without a router.
+pub fn is_near(self_ip: Ipv4Addr, mask: Ipv4Addr, dst: Ipv4Addr) -> bool {
+    (self_ip.to_u32() ^ dst.to_u32()) & mask.to_u32() == 0
+}
+
+/// Who a packet to `dst` is handed to: `dst` itself when it is near, else the router,
+/// which passes it on. Without a router `dst` is tried all the same.
+pub fn next_hop(
+    self_ip: Ipv4Addr,
+    mask: Ipv4Addr,
+    router: Option<Ipv4Addr>,
+    dst: Ipv4Addr,
+) -> Ipv4Addr {
+    match router {
+        Some(router) if !is_near(self_ip, mask, dst) => router,
+        _ => dst,
+    }
+}

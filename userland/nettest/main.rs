@@ -19,6 +19,9 @@ use zelqa_net::tls::{Client as TlsClient, TlsError};
 use zelqa_rt::{ERR_AGAIN, SYS_RANDOM, syscall};
 
 const HOST_IP: u32 = 0x0a00_0202; // 10.0.2.2, the host behind QEMU user networking.
+/// The same host by an address that is not on this net: only the router can pass it on,
+/// and QEMU's hands it to the host as it is.
+const FAR_IP: u32 = 0x7f00_0001;
 const DNS_PORT: u16 = 5353;
 const HTTP_PORT: u16 = 8080;
 const STRESS_PORT: u16 = 8081;
@@ -185,11 +188,15 @@ fn test_dns() -> ! {
 }
 
 fn connect_tcp(port: u16) -> Result<u64, ()> {
+    connect_to(HOST_IP, port)
+}
+
+fn connect_to(ip: u32, port: u16) -> Result<u64, ()> {
     let fd = zelqa_rt::sock_open(1);
     if is_error(fd) {
         return Err(());
     }
-    if zelqa_rt::sock_connect(fd, HOST_IP, port) != 0 {
+    if zelqa_rt::sock_connect(fd, ip, port) != 0 {
         let _ = zelqa_rt::sock_close(fd);
         return Err(());
     }
@@ -251,7 +258,11 @@ impl Transport for SysTransport {
 }
 
 fn http_request(method: &str, path: &str, body: &[u8]) -> Result<Response, ()> {
-    let fd = connect_tcp(HTTP_PORT)?;
+    http_request_to(HOST_IP, method, path, body)
+}
+
+fn http_request_to(ip: u32, method: &str, path: &str, body: &[u8]) -> Result<Response, ()> {
+    let fd = connect_to(ip, HTTP_PORT)?;
     let req = Request {
         method,
         host: "zelqa.test",
@@ -279,6 +290,13 @@ fn test_http() -> ! {
     };
     if hello.status != 200 || hello.body != b"hello from zelqa\n" {
         report_bad("http");
+    }
+    match http_request_to(FAR_IP, "GET", "/hello", &[]) {
+        Ok(far) if far.status == 200 && far.body == b"hello from zelqa\n" => {}
+        _ => {
+            zelqa_rt::say("nettest: nothing came from behind the router\n");
+            report_bad("http");
+        }
     }
     let chunked = match http_request("GET", "/chunked", &[]) {
         Ok(r) => r,

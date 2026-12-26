@@ -1335,3 +1335,23 @@ fn dns_fuzz_names_and_responses_never_panic() {
     }
     assert!(accepted > 0, "no mutated DNS response parsed");
 }
+
+#[test]
+fn what_is_far_goes_to_the_router_and_what_is_near_does_not() {
+    let own = Ipv4Addr::new(10, 0, 0, 10);
+    let mask = Ipv4Addr::new(255, 255, 255, 0);
+    let router = Ipv4Addr::new(10, 0, 0, 1);
+    let near = Ipv4Addr::new(10, 0, 0, 138);
+    let far = Ipv4Addr::new(93, 184, 215, 14);
+    let hop = |router, dst| ipv4::next_hop(own, mask, router, dst);
+    assert_eq!(hop(Some(router), far), router);
+    assert_eq!(hop(Some(router), Ipv4Addr::new(10, 0, 1, 10)), router);
+    assert_eq!(hop(Some(router), near), near);
+    assert_eq!(hop(Some(router), router), router);
+    assert_eq!(hop(None, far), far);
+    // A net that everything is in, and one with nothing else in it.
+    let all = Ipv4Addr::UNSPECIFIED;
+    assert_eq!(ipv4::next_hop(own, all, Some(router), far), far);
+    let none = Ipv4Addr::new(255, 255, 255, 255);
+    assert_eq!(ipv4::next_hop(own, none, Some(router), near), router);
+}

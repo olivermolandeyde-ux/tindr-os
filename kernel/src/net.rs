@@ -217,10 +217,19 @@ impl NetState {
         let Ok(ip) = ipv4::parse(&packet) else {
             return;
         };
-        let dst = ip.dst;
+        let mut dst = ip.dst;
         if dst.is_broadcast() || dst.is_multicast() {
             self.send_eth_ip(MacAddr::BROADCAST, &packet);
             return;
+        }
+        if let Some(cfg) = self.config {
+            if ipv4::is_broadcast_for(cfg.ip, cfg.mask, dst) {
+                self.send_eth_ip(MacAddr::BROADCAST, &packet);
+                return;
+            }
+            // From here on it is about who takes it next, which is the router for all
+            // that is not on this net.
+            dst = ipv4::next_hop(cfg.ip, cfg.mask, cfg.router, dst);
         }
         if let Some(mac) = self.arp.lookup(dst, now) {
             self.send_eth_ip(mac, &packet);
@@ -351,7 +360,11 @@ impl NetState {
                     return;
                 };
                 if ip.protocol == ipv4::PROTO_UDP {
-                    if !ip.src.is_unspecified() && ethf.src != MacAddr::ZERO {
+                    // What comes from afar has the router's address on this net.
+                    let near = self
+                        .config
+                        .is_some_and(|c| ipv4::is_near(c.ip, c.mask, ip.src));
+                    if near && ethf.src != MacAddr::ZERO {
                         self.arp.insert(ip.src, ethf.src, now);
                         self.flush_arp(ip.src, ethf.src, now);
                     }

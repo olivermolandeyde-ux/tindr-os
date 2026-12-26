@@ -187,3 +187,10 @@ lyktes til slutt og ingen av dem etter full nullstilling. Årsaken er **ikke fun
 - Feiltabellen leses også når kortet aldri sa at det kjører: plassen står i fastvarefila.
 - To vanlige forsøk, ett etter full nullstilling, og ett etter to sekunders hvile. Deretter prøves
   det på nytt hvert tolvte sekund, i stedet for å gi opp for godt.
+
+**HP-en, 26. desember kl. 18.50:** kortet startet, koblet til og fikk adressen `10.0.0.10` av ruteren
+(`sent 2, taken 2, failed 0`). Biten for kryptering (wifi20) var altså riktig. Nettsider kom likevel
+ikke: kjernen husket ruteren, men brukte den aldri, og spurte etter maskiner på internett på det
+lokale nettet. Testene i QEMU hadde alt på samme nett. Rettet i wifi22 (`ipv4::next_hop`), og
+`net-http` henter nå også en side gjennom ruteren; med feilen lagt inn igjen feiler den. Noen få rammer
+(`42080a47`, riktig dekryptert) leses ikke; trolig er de ikke IP, men det er ikke undersøkt.

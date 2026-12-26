@@ -2832,3 +2832,5 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   feilmeldingen, og den skylder ikke lenger på ruteren når det er driveren som stopper.
 - **wifi19 på HP-en: koblet til med WPA2.** wifi18 stoppet på fartene (60 byte, skal være 44). Neste er
   å se at nettleseren kommer på nett over Wi-Fi.
+- **Kjernens nettverk brukte aldri ruteren:** alt utenfor det lokale nettet ble spurt etter direkte.
+  Funnet på HP-en, rettet, og prøvd i `net-http` på en adresse bak ruteren.
