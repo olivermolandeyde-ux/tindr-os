@@ -250,6 +250,8 @@ impl Desktop {
         // The page the app is on, or that search or a session asked for.
         out[usize::from(setting::PAGE)] = self.app_page;
         out[usize::from(setting::WELCOME)] = self.welcome;
+        out[usize::from(setting::ACCOUNT)] = u32::from(self.user_name().is_some());
+        out[usize::from(setting::ACCOUNT_ANSWER)] = self.account_answer();
         let prefs = self.prefs;
         out[usize::from(setting::CLOCK)] = u32::from(prefs.clock());
         out[usize::from(setting::ICONS)] = u32::from(prefs.icons());
@@ -370,6 +372,14 @@ impl Desktop {
                 return false;
             }
             // Heard when asked for, also a sound that is otherwise off.
+            // The answer is told the app with the other settings.
+            setting::MAKE_USER => {
+                self.make_user();
+                return false;
+            }
+            setting::LOG_IN => {
+                return self.log_in() == crate::account_answer::DONE;
+            }
             setting::PLAY => {
                 if value <= u32::from(crate::NOTICE_CHIME) {
                     self.chime = Some(value as u8);

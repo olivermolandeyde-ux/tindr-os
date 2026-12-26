@@ -52,6 +52,8 @@ pub(crate) struct Account {
     wait_until: u64,
     locked: bool,
     answer: u32,
+    /// Seconds since start, as last told.
+    now: u64,
 }
 
 /// What it holds is never printed.
@@ -75,6 +77,7 @@ impl Default for Account {
             wait_until: 0,
             locked: false,
             answer: answer::NONE,
+            now: 0,
         }
     }
 }
@@ -103,6 +106,11 @@ impl Desktop {
     /// What came of the last [`Desktop::make_user`] or [`Desktop::log_in`].
     pub fn account_answer(&self) -> u32 {
         self.account.answer
+    }
+
+    /// Seconds since start, which the wait after wrong passwords is counted in.
+    pub fn set_uptime_seconds(&mut self, seconds: u64) {
+        self.account.now = seconds;
     }
 
     /// Salt drawn at random, for the next user that is made. It is used once.
@@ -150,10 +158,11 @@ impl Desktop {
         account.answer
     }
 
-    /// Tries the password handed over, `now` seconds after start. After wrong ones in a
-    /// row there is a wait in which none is looked at.
-    pub fn log_in(&mut self, now: u64) -> u32 {
+    /// Tries the password handed over. After wrong ones in a row there is a wait in
+    /// which none is looked at.
+    pub fn log_in(&mut self) -> u32 {
         let account = &mut self.account;
+        let now = account.now;
         let password = core::str::from_utf8(&account.secret.bytes[..account.secret.len]);
         account.answer = match &account.user {
             None => answer::NONE,

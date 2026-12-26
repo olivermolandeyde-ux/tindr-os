@@ -22,7 +22,7 @@ use zelqa_rt::{
 use zelqa_varde::{
     App, Entry, Input, Key, Mods, PointerKind, Status, System, WebAnswer, WebRequest,
 };
-use zelqa_window::{FromApp, Pointer, ToApp, key, setting};
+use zelqa_window::{FromApp, MOST_SAID, Pointer, ToApp, field, key, said, setting};
 
 /// The apps this program carries, by number, and how wide and high each would like the
 /// inside of its window to be. A height of 0 means as high as its views are.
@@ -83,6 +83,17 @@ impl System for Machine {
         }
     }
     fn set_setting(&mut self, name: &str, value: &str) -> bool {
+        // A name or a password goes over as it is, in pieces.
+        let text = match name {
+            "konto.navn" => Some(field::NAME),
+            "konto.passord" => Some(field::PASSWORD),
+            _ => None,
+        };
+        if let Some(field) = text {
+            return value.len() <= MOST_SAID
+                && said(field, value.as_bytes())
+                    .all(|m| !failed(send(self.display, &m.encode())));
+        }
         let (Some(key), Ok(value)) = (setting::key(name), value.parse()) else {
             return false;
         };
@@ -245,7 +256,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         read_the_screen(display);
     }
 
-    let settings = Settings::default();
+    let settings = Settings::new(RefCell::new([0; setting::NAMES.len()]));
     let (package, width, wanted) = APPS.get(a0 as usize).copied().unwrap_or((&[], 320, 0));
     // The browser is confined to a folder of its own, made the first time.
     let home = if a0 == BROWSER {

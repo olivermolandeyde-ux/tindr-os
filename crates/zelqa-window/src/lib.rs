@@ -244,7 +244,7 @@ pub enum ToApp {
 /// The settings the desktop and its settings app say to each other, each a number.
 pub mod setting {
     /// What the app calls them, in the order of their keys.
-    pub const NAMES: [&str; 32] = [
+    pub const NAMES: [&str; 34] = [
         "mørk",
         "animasjoner",
         "fliser",
@@ -277,6 +277,8 @@ pub mod setting {
         "lyd-oppstart",
         "lyd-varsel",
         "velkommen",
+        "konto",
+        "kontosvar",
     ];
     pub const DARK: u8 = 0;
     pub const MOTION: u8 = 1;
@@ -325,6 +327,16 @@ pub mod setting {
     pub const NOTICE_SOUND: u8 = 30;
     /// Which step of the welcome is shown, 1 to 10, or 11 for the sign-in screen; 0 when there is none.
     pub const WELCOME: u8 = 31;
+    /// Whether there is a user, and what came of the last thing asked about one. Only
+    /// the machine says so.
+    pub const ACCOUNT: u8 = 32;
+    pub const ACCOUNT_ANSWER: u8 = 33;
+    /// Asked for only: make the user from the name and password handed over, or try the
+    /// password. See [`crate::field`].
+    pub const MAKE_USER: u8 = 203;
+    pub const MAKE_USER_NAME: &str = "lag konto";
+    pub const LOG_IN: u8 = 204;
+    pub const LOG_IN_NAME: &str = "logg inn";
     /// Asks for one of the sounds to be heard, by its number.
     pub const PLAY: u8 = 202;
     pub const PLAY_NAME: &str = "spill";
@@ -345,6 +357,12 @@ pub mod setting {
         }
         if name == PLAY_NAME {
             return Some(PLAY);
+        }
+        if name == MAKE_USER_NAME {
+            return Some(MAKE_USER);
+        }
+        if name == LOG_IN_NAME {
+            return Some(LOG_IN);
         }
         NAMES.iter().position(|&n| n == name).map(|i| i as u8)
     }

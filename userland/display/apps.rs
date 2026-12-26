@@ -50,6 +50,8 @@ struct Client {
     writing: bool,
     /// What it shows, in words, on its way in.
     told: zelqa_window::Told,
+    /// A name or a password on its way in, from the settings app.
+    typed: zelqa_window::Typed,
     /// What it has not taken yet, with the handle that goes along.
     queue: VecDeque<(ToApp, u64)>,
     /// Since when it has not taken the next message.
@@ -241,6 +243,7 @@ impl Apps {
             picture: None,
             writing: false,
             told: Default::default(),
+            typed: Default::default(),
             queue: VecDeque::new(),
             stuck: None,
             settings: [None; setting::NAMES.len()],
@@ -632,6 +635,18 @@ impl Apps {
                         if let Some((_, other)) = gone.and_then(|g| self.find(g)) {
                             let _ = app_stop(other.task);
                         }
+                    }
+                    // A name or a password, from the settings app only.
+                    Some(FromApp::Said {
+                        field,
+                        last,
+                        len,
+                        data,
+                    }) if app == AppId::Settings => {
+                        let piece = &data[..usize::from(len)];
+                        client.typed.take(last, piece, |whole| {
+                            desktop.said(field, whole.unwrap_or_default());
+                        });
                     }
                     // The desktop listens to the settings app only.
                     Some(FromApp::Set { key, value }) => {

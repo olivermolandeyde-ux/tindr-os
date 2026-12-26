@@ -354,6 +354,43 @@ fn restored() -> bool {
     ) == 0
 }
 
+/// Where the user is kept: a name, a salt and the hash of the password.
+const USER_PATH: &str = "/home/.bruker";
+
+fn read_user(buffer: &mut [u8]) -> Option<&str> {
+    let n = zelqa_rt::syscall(
+        zelqa_rt::SYS_FS_READPATH,
+        USER_PATH.as_ptr() as u64,
+        USER_PATH.len() as u64,
+        buffer.as_mut_ptr() as u64,
+        buffer.len() as u64,
+    );
+    core::str::from_utf8(buffer.get(..usize::try_from(n).ok()?)?).ok()
+}
+
+fn write_user(record: &str) {
+    let n = zelqa_rt::syscall(
+        zelqa_rt::SYS_FS_WRITEPATH,
+        USER_PATH.as_ptr() as u64,
+        USER_PATH.len() as u64,
+        record.as_ptr() as u64,
+        record.len() as u64,
+    );
+    if n != record.len() as u64 {
+        say("display: the user could not be kept\n");
+    }
+}
+
+/// Fresh salt for the next user that is made.
+fn offer_salt(desktop: &mut Desktop) {
+    let mut salt = [0u8; 16];
+    let at = salt.as_mut_ptr() as u64;
+    let got = zelqa_rt::syscall(zelqa_rt::SYS_RANDOM, at, salt.len() as u64, 0, 0);
+    if got == salt.len() as u64 {
+        desktop.offer_salt(salt);
+    }
+}
+
 /// The kept choices, when there are any.
 fn read_kept(buffer: &mut [u8]) -> Option<&str> {
     let n = zelqa_rt::syscall(
@@ -502,6 +539,9 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut looking = true;
     let started = uptime_ns();
     let mut kept_buffer = [0u8; 1024];
+    offer_salt(&mut desktop);
+    // The record of the user, as it is on the disk.
+    let mut user = None;
     let mut sound = sound::Sound::default();
     set_alarm(input, &desktop, false, false, false, true);
     loop {
@@ -601,11 +641,16 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 if text.is_some() {
                     say("display: settings loaded\n");
                 }
+                if let Some(record) = read_user(&mut kept_buffer) {
+                    desktop.load_user(record);
+                    user = desktop.user_record();
+                }
             } else if uptime_ns() - started > KEPT_WAIT_NS {
                 // There is nothing to wait for.
                 looking = false;
             }
         }
+        desktop.set_uptime_seconds(uptime_ns() / 1_000_000_000);
         hosted.pass_on(&mut desktop, input);
         // A new picture from an app does not start the blinking anew: hiding its caret
         // makes one.
@@ -643,6 +688,14 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             if now != kept {
                 write_kept(&now);
                 kept = now;
+            }
+            let now = desktop.user_record();
+            if now != user {
+                if let Some(record) = &now {
+                    write_user(record);
+                }
+                user = now;
+                offer_salt(&mut desktop);
             }
         }
         if changed_screen || rang || hosted.waiting() || fading {

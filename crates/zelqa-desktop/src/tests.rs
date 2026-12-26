@@ -4821,19 +4821,49 @@ fn a_user_is_made_from_what_is_said_and_only_the_password_unlocks() {
     assert!(again.locked());
     for (at, wrong) in ["blåbæ", "Blåbær", ""].into_iter().enumerate() {
         again.said(field::PASSWORD, wrong);
-        assert_eq!(again.log_in(at as u64), answer::WRONG);
+        again.set_uptime_seconds(at as u64);
+        assert_eq!(again.log_in(), answer::WRONG);
         assert!(again.locked() && again.password_forgotten());
     }
     // Three wrong: a wait, in which even the right one is not looked at.
     again.said(field::PASSWORD, "blåbær");
-    assert_eq!(again.log_in(3), answer::WAIT);
+    again.set_uptime_seconds(3);
+    assert_eq!(again.log_in(), answer::WAIT);
     assert!(again.locked() && again.password_forgotten());
     again.said(field::PASSWORD, "blåbær");
-    assert_eq!(again.log_in(60), answer::DONE);
+    again.set_uptime_seconds(60);
+    assert_eq!(again.log_in(), answer::DONE);
     assert!(!again.locked());
 
     // What is no record is no user, and locks nothing.
     let mut none = Desktop::new();
     none.load_user("tull");
     assert!(!none.locked() && none.user_record().is_none());
+}
+
+#[test]
+fn the_settings_app_makes_the_user_and_hears_how_it_went() {
+    use crate::account_answer as answer;
+    use zelqa_window::{field, setting};
+    let mut d = Desktop::new();
+    let told = |d: &Desktop| {
+        let now = d.app_settings();
+        (
+            now[usize::from(setting::ACCOUNT)],
+            now[usize::from(setting::ACCOUNT_ANSWER)],
+        )
+    };
+    assert_eq!(told(&d), (0, answer::NONE));
+    d.offer_salt([1; 16]);
+    d.said(field::NAME, "Ola");
+    d.said(field::PASSWORD, "kort passord");
+    d.set_app_setting(setting::key("lag konto").unwrap(), 1);
+    assert_eq!(told(&d), (1, answer::DONE));
+    // Only the settings app is heard.
+    let mut other = Desktop::new();
+    other.offer_salt([1; 16]);
+    other.said(field::NAME, "Ola");
+    other.said(field::PASSWORD, "kort passord");
+    other.set_app_setting_from(AppId::Terminal, setting::MAKE_USER, 1);
+    assert_eq!(told(&other), (0, answer::NONE));
 }

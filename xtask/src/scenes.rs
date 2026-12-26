@@ -317,13 +317,23 @@ pub(crate) fn editor_window(w: i32, h: i32) -> Result<zelqa_desktop::Desktop, St
 #[derive(Default, Clone)]
 struct StillMachine(std::rc::Rc<std::cell::RefCell<Disk>>);
 
-#[derive(Default)]
 struct Disk {
     settings: [u32; zelqa_window::setting::NAMES.len()],
     /// The changes the app has asked for and that are not done yet.
     asked: Vec<(u8, u32)>,
     folders: Vec<String>,
     files: std::collections::BTreeMap<String, Vec<u8>>,
+}
+
+impl Default for Disk {
+    fn default() -> Self {
+        Disk {
+            settings: [0; zelqa_window::setting::NAMES.len()],
+            asked: Default::default(),
+            folders: Default::default(),
+            files: Default::default(),
+        }
+    }
 }
 
 impl StillMachine {
