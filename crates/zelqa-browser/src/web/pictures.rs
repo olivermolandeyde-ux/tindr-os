@@ -101,7 +101,9 @@ pub fn source(el: &Element) -> Option<&str> {
     let own = said("src");
     let later = said("data-src").filter(|_| own.is_none_or(|s| s.starts_with("data:")));
     later.or(own).or_else(|| {
-        let first = said("srcset")?.split(',').next()?;
-        first.split_ascii_whitespace().next()
+        // An address may hold commas; a candidate ends where a space or the comma after
+        // it is.
+        let first = said("srcset")?.split_ascii_whitespace().next()?;
+        Some(first.trim_end_matches(','))
     })
 }

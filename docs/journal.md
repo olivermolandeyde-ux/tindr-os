@@ -2907,3 +2907,5 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   skrevet rett i siden pakkes nå ut noen få om gangen. Nye tester; prøvefeil i hver rettelse fanges.
 - **Tredje vurdering av bildene** (6e0f9ec): 4 (utseende) og 5 (kode og tester). Rettet: bilder med høyde i prosent
   forsvant, den alternative teksten rant utenfor bildets boks, og et bilde som ikke kom, holdt ikke på plassen sin.
+- **Fjerde vurdering av bildene** (cec9efa): **5 og 5 – godkjent.** Småfunn rettet etterpå: lat-lastede bilder med
+  `noscript` ble vist dobbelt, og adresser med komma i `srcset` ble kuttet. Kjent: EXIF-rotasjon virker ikke.

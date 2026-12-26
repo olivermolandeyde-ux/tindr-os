@@ -2775,3 +2775,67 @@ fn a_picture_that_does_not_come_keeps_the_room_the_page_gave_it() {
     let cut = cut.expect("cut");
     assert_eq!((cut.w, cut.h), (40, 40));
 }
+
+#[test]
+fn a_picture_put_in_later_is_shown_once_and_addresses_may_hold_commas() {
+    let pictures = Pictures::default();
+    pictures.take("a.png", Some(picture_of(4, 4)));
+    let lazy = "<div><img data-src=a.png><noscript><img src=a.png></noscript></div>";
+    assert_eq!(places(&pictured("", lazy, &pictures)).len(), 1);
+    assert_eq!(
+        places(&pictured("", "<img data-src=a.png>", &pictures)).len(),
+        1
+    );
+    let fresh = Pictures::default();
+    pictured(
+        "",
+        "<img srcset='http://c/w_300,h_200/a.png 1x, b.png 2x'>",
+        &fresh,
+    );
+    assert_eq!(fresh.wants().as_deref(), Some("http://c/w_300,h_200/a.png"));
+}
+
+#[test]
+fn a_shrunk_picture_is_the_mean_of_what_it_stands_for() {
+    // Stripes across and stripes down: each way the mean is taken.
+    for across in [false, true] {
+        half_grey(across);
+    }
+}
+
+fn half_grey(across: bool) {
+    let pictures = Pictures::default();
+    let mut checks = picture_of(40, 4);
+    for (n, px) in checks.px.iter_mut().enumerate() {
+        let (x, y) = (n % 40, n / 40);
+        *px = if (if across { x } else { y }) % 2 == 0 {
+            0xff00_0000
+        } else {
+            0xffff_ffff
+        };
+    }
+    pictures.take("a.png", Some(checks));
+    let shown = pictured(
+        "img { display: block }",
+        "<img src=a.png width=10 height=1>",
+        &pictures,
+    );
+    let mut px = vec![0u32; 100];
+    let mut canvas = zelqa_gfx::Canvas::new(&mut px, 10, 10).expect("a canvas");
+    let palette = zelqa_design::Appearance::Light.palette();
+    let white = Color::rgb(255, 255, 255);
+    let whole = PxRect::new(0, 0, 10, 10);
+    crate::render::paint_at(
+        &mut canvas,
+        &shown.layout,
+        palette,
+        white,
+        ((0, 0), 1),
+        whole,
+        |_| None,
+    );
+    for x in 0..10 {
+        let grey = px[x] & 255;
+        assert!((100..=156).contains(&grey), "{across} {x}: {grey}");
+    }
+}

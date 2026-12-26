@@ -388,6 +388,12 @@ impl Maker<'_> {
     #[inline(never)]
     fn picture(&self, at: usize, mut look: Rc<Look>, link: Option<usize>, out: &mut Vec<Bx>) {
         let el = self.dom.nodes[at].el;
+        // One that a script would put in, with the same picture for those without it
+        // right after, is that one.
+        let later = el.attr("data-src").is_some() && source(el) == el.attr("data-src");
+        if later && self.followed_by_noscript(at) {
+            return;
+        }
         let here = source(el).and_then(|s| self.pictures.get(s));
         let own = Rc::make_mut(&mut look);
         if own.display == Display::Inline {
@@ -444,6 +450,23 @@ impl Maker<'_> {
         made.natural_wide = natural_wide;
         made.replaced |= !shown && shape.is_some();
         out.push(made);
+    }
+
+    fn followed_by_noscript(&self, at: usize) -> bool {
+        let Some(parent) = self.dom.nodes[at].parent else {
+            return false;
+        };
+        let mut after = self.dom.nodes[parent]
+            .children
+            .iter()
+            .filter_map(|c| match c {
+                Child::Element(k) => Some(*k),
+                Child::Text(_) => None,
+            });
+        after.find(|&k| k == at);
+        after
+            .next()
+            .is_some_and(|k| self.dom.nodes[k].el.tag == "noscript")
     }
 
     /// How a part of element `at` looks, when the page says anything of it.
