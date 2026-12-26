@@ -668,7 +668,7 @@ fn hints(el: &Element, look: &mut Look) {
     };
     if matches!(
         el.tag.as_str(),
-        "img" | "table" | "td" | "th" | "canvas" | "video" | "iframe" | "col" | "hr"
+        "img" | "svg" | "table" | "td" | "th" | "canvas" | "video" | "iframe" | "col" | "hr"
     ) {
         if let Some(w) = pixels("width") {
             look.width = w;

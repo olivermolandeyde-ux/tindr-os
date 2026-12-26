@@ -1,0 +1,615 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The drawings that stand in pages (`<svg>`): what they hold is read into shapes, with
+//! the colours the page's style gives them, and the shapes are drawn at the size the box
+//! turns out to be. Words in drawings are not drawn.
+
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use zelqa_draw::{Cap, Fill, Ink as Paint, Join, Matrix, Outline, Pen, Sheet, Stop};
+
+use super::boxes::Maker;
+use super::dom::{Child, Dom};
+use super::look::{Display, Look};
+use super::pictures::Pix;
+use super::sheet::{Decl, declarations};
+use super::value::{Ink, filled, ink};
+
+/// The most shapes of one drawing, the most elements followed into each other, and the
+/// largest a drawing is drawn, each way.
+const MOST_SHAPES: usize = 2000;
+const DEEPEST: usize = 24;
+const LARGEST: i32 = 1600;
+
+#[derive(Debug, Clone)]
+enum Color {
+    None,
+    Flat(Ink),
+    /// A gradient of the page, by its `id`.
+    Named(String, Ink),
+}
+
+/// How what is drawn looks; each is handed down to what is inside.
+#[derive(Debug, Clone)]
+struct Style {
+    fill: Color,
+    stroke: Color,
+    fill_part: f32,
+    stroke_part: f32,
+    /// How much of all of it is seen: of the elements around it and its own.
+    seen: f32,
+    odd: bool,
+    pen: Pen,
+    /// Whether the stroke keeps its width however the drawing is stretched.
+    keeps: bool,
+    hidden: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Style {
+            fill: Color::Flat(Ink::BLACK),
+            stroke: Color::None,
+            fill_part: 1.0,
+            stroke_part: 1.0,
+            seen: 1.0,
+            odd: false,
+            pen: Pen::default(),
+            keeps: false,
+            hidden: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Gradient {
+    radial: bool,
+    /// `x1 y1 x2 y2`, or `cx cy r`.
+    at: [f32; 4],
+    /// Counted in the drawing's own measure, and not from the box of what it fills.
+    own_measure: bool,
+    by: Matrix,
+    stops: Vec<Stop>,
+}
+
+#[derive(Debug)]
+struct Shape {
+    outline: Outline,
+    by: Matrix,
+    style: Style,
+    fill: Option<Gradient>,
+    stroke: Option<Gradient>,
+}
+
+#[derive(Debug)]
+pub struct Drawing {
+    /// What of the drawing's own measure is seen: left, top, width and height.
+    seen: Option<[f32; 4]>,
+    /// Where it stands in a box of another shape, and whether it covers it.
+    align: (f32, f32),
+    cover: bool,
+    stretch: bool,
+    shapes: Vec<Shape>,
+}
+
+/// The numbers of a list such as `viewBox`.
+fn numbers(text: &str) -> Vec<f32> {
+    let each = text.split([' ', ',', '\n', '\t', '\r']);
+    each.filter_map(|w| w.trim_end_matches("px").parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .take(32)
+        .collect()
+}
+
+/// A length, where a share is of `whole`.
+fn length(text: Option<&str>, whole: f32) -> f32 {
+    let Some(text) = text else { return 0.0 };
+    let text = text.trim();
+    let value = match text.strip_suffix('%') {
+        Some(share) => share.parse::<f32>().map(|v| v * whole / 100.0),
+        None => text.trim_end_matches("px").parse::<f32>(),
+    };
+    value.ok().filter(|v| v.is_finite()).unwrap_or(0.0)
+}
+
+/// What `<svg>` says of the part that is seen, and how large it is by itself.
+pub fn view_box(el: &crate::html::Element) -> Option<[f32; 4]> {
+    let n = numbers(el.attr("viewbox")?);
+    let all = <[f32; 4]>::try_from(n.get(..4)?).ok()?;
+    (all[2] > 0.0 && all[3] > 0.0).then_some(all)
+}
+
+struct Reader<'m, 'a> {
+    maker: &'m Maker<'a>,
+    shapes: Vec<Shape>,
+    steps: usize,
+}
+
+impl Reader<'_, '_> {
+    fn dom(&self) -> &Dom<'_> {
+        self.maker.dom
+    }
+
+    /// The element with this `id`.
+    fn named(&self, id: &str) -> Option<usize> {
+        let all = self.dom().nodes.iter();
+        all.enumerate()
+            .find(|(_, n)| n.el.attr("id") == Some(id))
+            .map(|(at, _)| at)
+    }
+
+    /// How element `at` looks, and what its style says of drawing.
+    fn style(&self, at: usize, parent: &Look, from: &Style) -> (Rc<Look>, Style) {
+        let look = self.maker.look(at, parent, None);
+        let said = self.maker.said(at);
+        let el = self.dom().nodes[at].el;
+        let own = el.attr("style").map(declarations).unwrap_or_default();
+        let value = |name: &str| -> Option<String> {
+            let all = said.iter().copied().flatten().chain(&own);
+            let mut found: Option<&Decl> = None;
+            for d in all.filter(|d| d.name == name) {
+                if found.is_none_or(|f| d.important || !f.important) {
+                    found = Some(d);
+                }
+            }
+            let text = match found {
+                Some(d) => d.value.as_str(),
+                None => el.attr(name)?,
+            };
+            let text = match text.contains("var(") {
+                true => filled(text, &look.names)?,
+                false => String::from(text),
+            };
+            let text = text.trim();
+            (text != "inherit").then(|| String::from(text))
+        };
+        let mut style = from.clone();
+        let color = |text: &str, was: &Color| {
+            let lower = text.to_ascii_lowercase();
+            if lower == "none" {
+                return Color::None;
+            }
+            if lower == "currentcolor" {
+                return Color::Flat(look.ink);
+            }
+            if let Some(rest) = text.strip_prefix("url(")
+                && let Some((inner, after)) = rest.split_once(')')
+            {
+                let id = inner.trim_matches(['"', '\'', ' ']).trim_start_matches('#');
+                let other = ink(after.trim(), look.ink).unwrap_or(Ink::NONE);
+                return Color::Named(String::from(id), other);
+            }
+            ink(&lower, look.ink).map_or_else(|| was.clone(), Color::Flat)
+        };
+        if let Some(v) = value("fill") {
+            style.fill = color(&v, &style.fill);
+        }
+        if let Some(v) = value("stroke") {
+            style.stroke = color(&v, &style.stroke);
+        }
+        let part = |v: String| {
+            let v = v.trim();
+            let v = match v.strip_suffix('%') {
+                Some(p) => p.parse::<f32>().map(|p| p / 100.0),
+                None => v.parse::<f32>(),
+            };
+            v.ok().filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0))
+        };
+        if let Some(v) = value("fill-opacity").and_then(part) {
+            style.fill_part = v;
+        }
+        if let Some(v) = value("stroke-opacity").and_then(part) {
+            style.stroke_part = v;
+        }
+        // Of the element itself, not handed down but what it is part of.
+        style.seen *= value("opacity").and_then(part).unwrap_or(1.0);
+        if let Some(v) = value("fill-rule") {
+            style.odd = v == "evenodd";
+        }
+        if let Some(v) = value("stroke-width") {
+            style.pen.wide = length(Some(&v), 100.0).max(0.0);
+        }
+        if let Some(v) = value("stroke-linecap") {
+            style.pen.cap = match v.as_str() {
+                "round" => Cap::Round,
+                "square" => Cap::Square,
+                _ => Cap::Flat,
+            };
+        }
+        if let Some(v) = value("stroke-linejoin") {
+            style.pen.join = match v.as_str() {
+                "round" => Join::Round,
+                "bevel" => Join::Cut,
+                _ => Join::Sharp,
+            };
+        }
+        if let Some(v) = value("stroke-miterlimit") {
+            style.pen.sharpest = length(Some(&v), 1.0).max(1.0);
+        }
+        if let Some(v) = value("stroke-dasharray") {
+            style.pen.dashes = numbers(&v);
+        }
+        if let Some(v) = value("stroke-dashoffset") {
+            style.pen.from = length(Some(&v), 100.0);
+        }
+        if let Some(v) = value("vector-effect") {
+            style.keeps = v == "non-scaling-stroke";
+        }
+        style.hidden = look.hidden;
+        (look, style)
+    }
+
+    fn gradient(&self, id: &str, look: &Look, depth: usize) -> Option<Gradient> {
+        let at = self.named(id)?;
+        let el = self.dom().nodes[at].el;
+        let radial = match el.tag.as_str() {
+            "lineargradient" => false,
+            "radialgradient" => true,
+            _ => return None,
+        };
+        // Its stops may be those of another.
+        let link = el
+            .attr("href")
+            .or_else(|| el.attr("xlink:href"))
+            .and_then(|h| h.strip_prefix('#'));
+        let other = (depth < 4)
+            .then(|| link.and_then(|id| self.gradient(id, look, depth + 1)))
+            .flatten();
+        let own_measure = match el.attr("gradientunits") {
+            Some(v) => v == "userSpaceOnUse",
+            None => other.as_ref().is_some_and(|o| o.own_measure),
+        };
+        let coord = |name: &str, whole: f32| {
+            el.attr(name).map(|v| {
+                let v = v.trim();
+                match v.strip_suffix('%') {
+                    Some(p) => p.parse::<f32>().unwrap_or(0.0) / 100.0,
+                    None => v.parse::<f32>().unwrap_or(whole),
+                }
+            })
+        };
+        let at_values = match radial {
+            false => [
+                coord("x1", 0.0).unwrap_or(0.0),
+                coord("y1", 0.0).unwrap_or(0.0),
+                coord("x2", 1.0).unwrap_or(1.0),
+                coord("y2", 0.0).unwrap_or(0.0),
+            ],
+            true => [
+                coord("cx", 0.5).unwrap_or(0.5),
+                coord("cy", 0.5).unwrap_or(0.5),
+                coord("r", 0.5).unwrap_or(0.5),
+                0.0,
+            ],
+        };
+        let mut stops = Vec::new();
+        for child in &self.dom().nodes[at].children {
+            let Child::Element(inner) = child else {
+                continue;
+            };
+            let el = self.dom().nodes[*inner].el;
+            if el.tag != "stop" || stops.len() >= 64 {
+                continue;
+            }
+            let own = self.maker.look(*inner, look, None);
+            let said = self.maker.said(*inner);
+            let style = el.attr("style").map(declarations).unwrap_or_default();
+            let value = |name: &str| {
+                let mut all = said.iter().copied().flatten().chain(&style);
+                let found = all.rfind(|d| d.name == name);
+                let text = found.map(|d| d.value.as_str()).or_else(|| el.attr(name))?;
+                match text.contains("var(") {
+                    true => filled(text, &own.names),
+                    false => Some(String::from(text)),
+                }
+            };
+            let color = value("stop-color")
+                .and_then(|v| {
+                    let v = v.trim().to_ascii_lowercase();
+                    match v.as_str() {
+                        "currentcolor" => Some(own.ink),
+                        v => ink(v, own.ink),
+                    }
+                })
+                .unwrap_or(Ink::BLACK);
+            let part = value("stop-opacity").map_or(1.0, |v| length(Some(&v), 1.0).clamp(0.0, 1.0));
+            let offset = el.attr("offset").map_or(0.0, |v| {
+                let v = v.trim();
+                match v.strip_suffix('%') {
+                    Some(p) => p.parse::<f32>().unwrap_or(0.0) / 100.0,
+                    None => v.parse::<f32>().unwrap_or(0.0),
+                }
+            });
+            let last = stops.last().map_or(0.0, |s: &Stop| s.at);
+            stops.push(Stop {
+                at: offset.clamp(0.0, 1.0).max(last),
+                ink: [color.r, color.g, color.b, (f32::from(color.a) * part) as u8],
+            });
+        }
+        if stops.is_empty() {
+            stops = other.as_ref().map(|o| o.stops.clone()).unwrap_or_default();
+        }
+        let by = el
+            .attr("gradienttransform")
+            .and_then(Matrix::read)
+            .unwrap_or_default();
+        Some(Gradient {
+            radial,
+            at: at_values,
+            own_measure,
+            by,
+            stops,
+        })
+    }
+
+    fn add(&mut self, outline: Outline, by: Matrix, style: &Style, look: &Look) {
+        if style.hidden || outline.0.is_empty() || self.shapes.len() >= MOST_SHAPES {
+            return;
+        }
+        let named = |color: &Color| match color {
+            Color::Named(id, _) => self.gradient(id, look, 0),
+            _ => None,
+        };
+        let (fill, stroke) = (named(&style.fill), named(&style.stroke));
+        self.shapes.push(Shape {
+            outline,
+            by,
+            style: style.clone(),
+            fill,
+            stroke,
+        });
+    }
+
+    /// Takes in element `at`, and what is inside it.
+    fn walk(&mut self, at: usize, parent: &Look, from: &Style, by: Matrix, depth: usize) {
+        self.steps += 1;
+        if depth > DEEPEST || self.steps > 10_000 {
+            return;
+        }
+        let el = self.dom().nodes[at].el;
+        match el.tag.as_str() {
+            "defs" | "title" | "desc" | "metadata" | "style" | "script" | "lineargradient"
+            | "radialgradient" | "clippath" | "mask" | "pattern" | "marker" | "filter"
+            | "symbol" | "text" => return,
+            _ => {}
+        }
+        let (look, style) = self.style(at, parent, from);
+        if look.display == Display::None {
+            return;
+        }
+        let by = match el.attr("transform").and_then(Matrix::read) {
+            Some(own) => by.of(own),
+            None => by,
+        };
+        let value = |name: &str| length(el.attr(name), 100.0);
+        match el.tag.as_str() {
+            "path" => {
+                let outline = Outline::read(el.attr("d").unwrap_or(""));
+                self.add(outline, by, &style, &look);
+            }
+            "rect" => {
+                let (rx, ry) = (el.attr("rx"), el.attr("ry"));
+                let round = (length(rx.or(ry), 100.0), length(ry.or(rx), 100.0));
+                let outline = Outline::rect(
+                    value("x"),
+                    value("y"),
+                    value("width"),
+                    value("height"),
+                    round,
+                );
+                self.add(outline, by, &style, &look);
+            }
+            "circle" => {
+                let r = value("r");
+                let outline = Outline::ellipse((value("cx"), value("cy")), r, r);
+                self.add(outline, by, &style, &look);
+            }
+            "ellipse" => {
+                let outline =
+                    Outline::ellipse((value("cx"), value("cy")), value("rx"), value("ry"));
+                self.add(outline, by, &style, &look);
+            }
+            "line" => {
+                let mut outline = Outline::default();
+                outline
+                    .0
+                    .push(zelqa_draw::Step::Move((value("x1"), value("y1"))));
+                outline
+                    .0
+                    .push(zelqa_draw::Step::Line((value("x2"), value("y2"))));
+                // A line has nothing to fill.
+                let mut style = style.clone();
+                style.fill = Color::None;
+                self.add(outline, by, &style, &look);
+            }
+            "polyline" | "polygon" => {
+                let text = el.attr("points").unwrap_or("");
+                let outline = Outline::points(text, el.tag == "polygon");
+                self.add(outline, by, &style, &look);
+            }
+            "use" => {
+                let link = el.attr("href").or_else(|| el.attr("xlink:href"));
+                let Some(of) = link
+                    .and_then(|h| h.strip_prefix('#'))
+                    .and_then(|id| self.named(id))
+                else {
+                    return;
+                };
+                let by = by.of(Matrix::moved(value("x"), value("y")));
+                let other = self.dom().nodes[of].el;
+                if other.tag == "symbol" || other.tag == "svg" {
+                    // Its own measure, stretched to what `use` says.
+                    let inner = match view_box(other) {
+                        Some([x, y, w, h]) => {
+                            let wide = length(el.attr("width"), w);
+                            let high = length(el.attr("height"), h);
+                            let wide = if wide > 0.0 { wide } else { w };
+                            let high = if high > 0.0 { high } else { h };
+                            let k = (wide / w).min(high / h);
+                            by.of(Matrix::moved((wide - w * k) / 2.0, (high - h * k) / 2.0))
+                                .of(Matrix::scaled(k, k))
+                                .of(Matrix::moved(-x, -y))
+                        }
+                        None => by,
+                    };
+                    let (look, style) = self.style(of, &look, &style);
+                    self.children(of, &look, &style, inner, depth + 1);
+                } else {
+                    self.walk(of, &look, &style, by, depth + 1);
+                }
+            }
+            "svg" | "g" | "a" | "switch" => {
+                let by = match el.tag == "svg" {
+                    true => by.of(Matrix::moved(value("x"), value("y"))),
+                    false => by,
+                };
+                self.children(at, &look, &style, by, depth + 1);
+            }
+            _ => {}
+        }
+    }
+
+    fn children(&mut self, at: usize, look: &Look, style: &Style, by: Matrix, depth: usize) {
+        let inner: Vec<usize> = self.dom().nodes[at]
+            .children
+            .iter()
+            .filter_map(|c| match c {
+                Child::Element(k) => Some(*k),
+                Child::Text(_) => None,
+            })
+            .collect();
+        for k in inner {
+            self.walk(k, look, style, by, depth);
+        }
+    }
+}
+
+/// Reads the drawing of `<svg>` element `at`, which looks like `look`.
+pub fn read(maker: &Maker<'_>, at: usize, look: &Look) -> Drawing {
+    let el = maker.dom.nodes[at].el;
+    let ratio = el.attr("preserveaspectratio").unwrap_or("").trim();
+    let part = |name: &str| {
+        if ratio.contains(&alloc::format!("{name}Min")) {
+            0.0
+        } else if ratio.contains(&alloc::format!("{name}Max")) {
+            1.0
+        } else {
+            0.5
+        }
+    };
+    let mut reader = Reader {
+        maker,
+        shapes: Vec::new(),
+        steps: 0,
+    };
+    let (_, style) = reader.style(at, look, &Style::default());
+    reader.children(at, look, &style, Matrix::default(), 0);
+    Drawing {
+        seen: view_box(el),
+        align: (part("x"), part("Y")),
+        cover: ratio.ends_with("slice"),
+        stretch: ratio.starts_with("none"),
+        shapes: reader.shapes,
+    }
+}
+
+fn inked(
+    color: &Color,
+    gradient: Option<&Gradient>,
+    bounds: Option<[f32; 4]>,
+    by: Matrix,
+) -> Option<Paint> {
+    match (color, gradient) {
+        (Color::None, _) => None,
+        (Color::Flat(c), _) => Some(Paint::Flat([c.r, c.g, c.b, c.a])),
+        (Color::Named(_, other), None) => {
+            (other.a > 0).then_some(Paint::Flat([other.r, other.g, other.b, other.a]))
+        }
+        (Color::Named(..), Some(g)) => {
+            let around = match g.own_measure {
+                true => by,
+                false => {
+                    let [x0, y0, x1, y1] = bounds?;
+                    by.of(Matrix::moved(x0, y0))
+                        .of(Matrix::scaled(x1 - x0, y1 - y0))
+                }
+            };
+            let to = around.of(g.by).undone()?;
+            let stops = g.stops.clone();
+            Some(match g.radial {
+                false => Paint::Along {
+                    from: (g.at[0], g.at[1]),
+                    till: (g.at[2], g.at[3]),
+                    stops,
+                    to,
+                },
+                true => Paint::Out {
+                    middle: (g.at[0], g.at[1]),
+                    far: g.at[2],
+                    stops,
+                    to,
+                },
+            })
+        }
+    }
+}
+
+impl Drawing {
+    /// The drawing at `w` by `h` pixels, as far as it is not too large to be drawn.
+    pub fn draw(&self, w: i32, h: i32) -> Option<Pix> {
+        if w <= 0 || h <= 0 || self.shapes.is_empty() {
+            return None;
+        }
+        let shrink = (LARGEST as f32 / w.max(h) as f32).min(1.0);
+        let (w, h) = (
+            ((w as f32 * shrink) as i32).max(1),
+            ((h as f32 * shrink) as i32).max(1),
+        );
+        let base = match self.seen {
+            Some([x, y, vw, vh]) => {
+                let (mut kx, mut ky) = (w as f32 / vw, h as f32 / vh);
+                if !self.stretch {
+                    let k = if self.cover { kx.max(ky) } else { kx.min(ky) };
+                    (kx, ky) = (k, k);
+                }
+                let (left, top) = (
+                    (w as f32 - vw * kx) * self.align.0,
+                    (h as f32 - vh * ky) * self.align.1,
+                );
+                Matrix::moved(left, top)
+                    .of(Matrix::scaled(kx, ky))
+                    .of(Matrix::moved(-x, -y))
+            }
+            None => Matrix::scaled(shrink, shrink),
+        };
+        let mut sheet = Sheet::new(w, h);
+        for shape in &self.shapes {
+            let by = base.of(shape.by);
+            let lines = shape.outline.straight(by, 1.0);
+            let s = &shape.style;
+            let bounds = shape.outline.bounds();
+            if let Some(paint) = inked(&s.fill, shape.fill.as_ref(), bounds, by) {
+                let all: Vec<_> = lines.iter().map(|c| c.0.clone()).collect();
+                let how = if s.odd { Fill::Odd } else { Fill::Round };
+                sheet.fill(&all, how, &paint, s.fill_part * s.seen, None);
+            }
+            if let Some(paint) = inked(&s.stroke, shape.stroke.as_ref(), bounds, by) {
+                let size = if s.keeps { 1.0 } else { by.size() };
+                let mut pen = s.pen.clone();
+                pen.wide *= size;
+                pen.from *= size;
+                for d in &mut pen.dashes {
+                    *d *= size;
+                }
+                let all = pen.along(&lines, 1.0);
+                sheet.fill(&all, Fill::Round, &paint, s.stroke_part * s.seen, None);
+            }
+        }
+        Some(Pix {
+            w: sheet.w,
+            h: sheet.h,
+            px: sheet.px,
+        })
+    }
+}

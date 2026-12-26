@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 zelqa-woff = { path = "../zelqa-woff" }
+zelqa-draw = { path = "../zelqa-draw" }
 zelqa-design = { path = "../zelqa-design" }
 zelqa-gfx = { path = "../zelqa-gfx" }
 zelqa-png = { path = "../zelqa-png" }

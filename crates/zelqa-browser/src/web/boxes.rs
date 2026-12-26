@@ -2,6 +2,7 @@
 //! From elements to boxes: what each looks like, its words, and which of them stand in
 //! lines and which are blocks.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
@@ -10,6 +11,7 @@ use core::cell::{Cell, RefCell};
 use zelqa_gfx::{FP, TextFace, Typeface};
 
 use super::dom::{Child, Dom};
+use super::drawing::{self, Drawing};
 use super::letters::{Fonts, Lettering};
 use super::look::{Counts, Display, Letters, Look, Piece, Sign, Spaces, Window, family, looked};
 use super::pictures::{Pictures, source};
@@ -66,6 +68,8 @@ pub struct Bx {
     pub natural: bool,
     /// How wide the picture is by itself, in CSS pixels; 0 when it is not shown.
     pub natural_wide: i32,
+    /// A drawing with a shape and no size: it fills a block, and takes nothing in a row.
+    pub sizeless: bool,
     /// The least and the most width it could want, once found out.
     pub wants: Cell<Option<(i32, i32)>>,
 }
@@ -85,6 +89,7 @@ impl Bx {
             replaced: false,
             natural: false,
             natural_wide: 0,
+            sizeless: false,
             wants: Cell::new(None),
         }
     }
@@ -182,6 +187,8 @@ pub struct Maker<'a> {
     pub holding: &'a Holding,
     pub fonts: &'a Rc<Fonts>,
     pub pictures: &'a Pictures,
+    /// The drawings of the page, by the place of their `<svg>`.
+    pub drawings: &'a RefCell<BTreeMap<usize, Rc<Drawing>>>,
     /// The parts of elements that the page speaks of, of those that are seldom spoken of.
     pub parts: Vec<Beside>,
     /// The looks made last.
@@ -282,6 +289,10 @@ impl Maker<'_> {
         }
         if el.tag == "img" {
             self.picture(at, look, link, out);
+            return;
+        }
+        if el.tag == "svg" {
+            self.drawn_picture(at, look, link, out);
             return;
         }
         if el.tag == "br" {
@@ -449,6 +460,47 @@ impl Maker<'_> {
         made.natural = natural;
         made.natural_wide = natural_wide;
         made.replaced |= !shown && shape.is_some();
+        out.push(made);
+    }
+
+    /// What the rules say of element `at`, for what its look does not hold.
+    pub fn said(&self, at: usize) -> Vec<&[super::sheet::Decl]> {
+        let mut said = self.plain.matching(self.dom, at, &Holding::default(), None);
+        said.extend(self.sheets.matching(self.dom, at, self.holding, None));
+        said
+    }
+
+    /// An `<svg>`: a box of the size it says, or of its shape as wide as there is room.
+    #[inline(never)]
+    fn drawn_picture(&self, at: usize, mut look: Rc<Look>, link: Option<usize>, out: &mut Vec<Bx>) {
+        let el = self.dom.nodes[at].el;
+        let drawing = drawing::read(self, at, &look);
+        self.drawings.borrow_mut().insert(at, Rc::new(drawing));
+        let own = Rc::make_mut(&mut look);
+        if own.display == Display::Inline {
+            own.display = Display::InlineBlock;
+        }
+        let shape = drawing::view_box(el).map(|[_, _, w, h]| w / h);
+        let mut natural_wide = 0;
+        let mut sizeless = false;
+        if own.width.is_auto() && own.height.is_auto() {
+            match shape {
+                Some(_) => {
+                    own.width = Len::Sum(0.0, 100.0);
+                    sizeless = true;
+                }
+                None => {
+                    (own.width, own.height) = (Len::px(300.0), Len::px(150.0));
+                    natural_wide = 300;
+                }
+            }
+        }
+        own.ratio = own.ratio.or(shape);
+        let mut made = finished(look, Vec::new(), link);
+        made.at = Some(at);
+        made.replaced = true;
+        made.natural_wide = natural_wide;
+        made.sizeless = sizeless;
         out.push(made);
     }
 

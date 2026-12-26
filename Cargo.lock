@@ -1066,6 +1066,7 @@ name = "zelqa-browser"
 version = "0.0.1"
 dependencies = [
  "zelqa-design",
+ "zelqa-draw",
  "zelqa-gfx",
  "zelqa-png",
  "zelqa-woff",

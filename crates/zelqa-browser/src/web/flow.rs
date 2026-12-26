@@ -1227,12 +1227,15 @@ impl Flow {
             {
                 basis = Some(round(high as f32 * shape) + edges);
             }
+            if kid.sizeless && k.basis.is_auto() {
+                basis = Some(edges);
+            }
             let wants = self.wants(kid);
             let base = basis.unwrap_or(wants.1);
             let high = said(&k.most[0]).unwrap_or(FAR);
             let low = said(&k.least[0]).unwrap_or_else(|| {
                 // A picture keeps its width, as far as it may be that wide.
-                if kid.replaced {
+                if kid.replaced && !kid.sizeless {
                     let own = said(&k.width).unwrap_or(wants.0).min(base);
                     return own.min(high);
                 }

@@ -11,6 +11,7 @@ use zelqa_design::Color;
 
 use super::boxes::{Bx, Maker, PLAIN, face_of};
 use super::dom::Dom;
+use super::drawing::Drawing;
 use super::flow::{Flow, Frag, Mark};
 use super::letters::Fonts;
 use super::look::{Fit, Look, Position, Window};
@@ -21,6 +22,9 @@ use crate::html::Element;
 use crate::layout::{
     Action, Cut, Interactive, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, Round, Stroke,
 };
+
+/// The most pixels of all drawings of a page: 16 MiB.
+const MOST_DRAWN: usize = 4 * 1024 * 1024;
 
 /// The furthest down anything is shown.
 const LOWEST: i32 = 2_000_000;
@@ -86,6 +90,9 @@ struct Inside {
 
 struct Painter<'a> {
     pictures: &'a Pictures,
+    drawings: BTreeMap<usize, Rc<Drawing>>,
+    /// The pixels of the drawings so far.
+    drawn: usize,
     dom: &'a Dom<'a>,
     layout: Layout,
     cut: Cut,
@@ -129,12 +136,10 @@ impl<'a> Painter<'a> {
             return;
         };
         let el = self.dom.nodes[at].el;
-        if el.tag != "img" || inside.fade <= 0.0 {
+        let drawing = self.drawings.get(&at).cloned();
+        if (el.tag != "img" && drawing.is_none()) || inside.fade <= 0.0 {
             return;
         }
-        let Some(pix) = source(el).and_then(|s| self.pictures.get(s)) else {
-            return;
-        };
         let edge = |n: usize| look.border[n] + look.padding[n].of(rect.w).clamp(0, rect.w);
         let shown = PxRect::new(
             rect.x + edge(3),
@@ -144,6 +149,18 @@ impl<'a> Painter<'a> {
         );
         if shown.w <= 0 || shown.h <= 0 {
             return;
+        }
+        let pix = match &drawing {
+            // Drawn at the size it is seen, while there is room for more.
+            Some(drawing) if self.drawn < MOST_DRAWN => drawing.draw(shown.w, shown.h).map(Rc::new),
+            Some(_) => None,
+            None => source(el).and_then(|s| self.pictures.get(s)),
+        };
+        let Some(pix) = pix else {
+            return;
+        };
+        if drawing.is_some() {
+            self.drawn += pix.px.len();
         }
         let known = self
             .layout
@@ -868,7 +885,9 @@ fn pass(
         high: high.max(200) as f32,
         rem: 16.0,
     };
+    let drawings = RefCell::default();
     let mut maker = Maker {
+        drawings: &drawings,
         dom,
         plain: &plain,
         sheets,
@@ -959,6 +978,8 @@ fn pass(
     }
     let whole = PxRect::new(0, -LOWEST, wide, 2 * LOWEST);
     let mut painter = Painter {
+        drawings: drawings.into_inner(),
+        drawn: 0,
         pictures,
         dom,
         layout: Layout::default(),

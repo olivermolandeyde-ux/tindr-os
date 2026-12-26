@@ -483,7 +483,7 @@ fn drop_what_is_not_shown(el: &mut Element) {
         let Node::Element(inner) = child else {
             return true;
         };
-        let hidden = matches!(inner.tag.as_str(), "template" | "svg" | "iframe" | "object")
+        let hidden = matches!(inner.tag.as_str(), "template" | "iframe" | "object")
             || inner.attr("hidden").is_some();
         if !hidden {
             drop_what_is_not_shown(inner);

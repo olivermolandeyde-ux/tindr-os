@@ -2839,3 +2839,80 @@ fn half_grey(across: bool) {
         assert!((100..=156).contains(&grey), "{across} {x}: {grey}");
     }
 }
+
+/// How much of the picture of a page `w` by `h` is of each colour.
+fn drawn(css: &str, body: &str, (w, h): (u32, u32)) -> Vec<u32> {
+    let shown = sized(css, body, w as i32);
+    let mut px = vec![0x00ff_ffffu32; (w * h) as usize];
+    let mut canvas = zelqa_gfx::Canvas::new(&mut px, w, h).expect("a canvas");
+    let palette = zelqa_design::Appearance::Light.palette();
+    let white = Color::rgb(255, 255, 255);
+    let whole = PxRect::new(0, 0, w as i32, h as i32);
+    crate::render::paint_at(
+        &mut canvas,
+        &shown.layout,
+        palette,
+        white,
+        ((0, 0), 1),
+        whole,
+        |_| None,
+    );
+    px.iter().map(|p| p & 0x00ff_ffff).collect()
+}
+
+fn count(px: &[u32], colour: u32) -> usize {
+    px.iter().filter(|&&p| p == colour).count()
+}
+
+#[test]
+fn drawings_are_drawn_with_the_colours_of_the_page() {
+    let css =
+        "svg { display: block } .a { fill: #00f } :root { --b: #0f0 } g .c { fill: var(--b) }";
+    let body = "<svg width=40 height=40 viewBox='0 0 40 40'><rect x=0 y=0 width=10 height=10 class=a />\
+        <g><rect x=10 width=10 height=10 class=c></rect></g>\
+        <rect x=20 width=10 height=10 fill=currentColor></rect>\
+        <rect x=31 width=8 height=10 fill=none stroke='#f00' stroke-width=2 /></svg>";
+    let px = drawn(
+        &(css.to_string() + " body { color: #123456 }"),
+        body,
+        (40, 40),
+    );
+    assert_eq!(count(&px, 0x0000ff), 100);
+    assert_eq!(count(&px, 0x00ff00), 100);
+    assert_eq!(count(&px, 0x123456), 100);
+    assert!(count(&px, 0xff0000) >= 60, "{}", count(&px, 0xff0000));
+}
+
+#[test]
+fn a_drawing_is_stretched_by_its_box_and_a_shape_is_used_by_name() {
+    let sprite = "<svg style='display:none'><defs><symbol id=s viewBox='0 0 2 2'><rect width=2 height=2 /></symbol></defs></svg>";
+    let body = format!(
+        "{sprite}<svg viewBox='0 0 10 10' style='display:block;width:20px;fill:#00f'><use href=#s width=5 height=5 /></svg>"
+    );
+    let px = drawn("", &body, (20, 20));
+    assert_eq!(count(&px, 0x0000ff), 100);
+    let body = "<svg viewBox='0 0 10 20' width=40 height=40 style='display:block'><rect width=10 height=20 fill='#00f'/></svg>";
+    let px = drawn("", body, (40, 40));
+    // Kept in its shape and in the middle.
+    assert_eq!(count(&px, 0x0000ff), 20 * 40);
+    assert_eq!(px[0], 0xffffff);
+    let gradient = "<svg width=40 height=10 style='display:block'><defs><linearGradient id=g>\
+        <stop offset=0 stop-color='#000'/><stop offset=1 stop-color='#fff'/></linearGradient></defs>\
+        <rect width=40 height=10 fill='url(#g)'/></svg>";
+    let px = drawn("", gradient, (40, 10));
+    let row: Vec<u32> = (0..40).map(|x| px[200 + x] & 255).collect();
+    assert!(
+        row.windows(2).all(|p| p[0] <= p[1]) && row[0] < 10 && row[39] > 245,
+        "{row:?}"
+    );
+}
+
+#[test]
+fn a_drawing_of_no_size_fills_a_block_and_takes_nothing_in_a_row() {
+    let body = "<div style='width:200px'><svg viewBox='0 0 10 5'><rect width=10 height=5 fill='#00f'/></svg></div>";
+    assert_eq!(count(&drawn("", body, (200, 120)), 0x0000ff), 200 * 100);
+    let body = "<a style='display:inline-flex' href=/><svg viewBox='0 0 10 5'><rect width=10 height=5 fill='#00f'/></svg><span>Tindr</span></a>";
+    assert_eq!(count(&drawn("", body, (200, 60)), 0x0000ff), 0);
+    let body = "<p><svg width=20 height=20><circle cx=10 cy=10 r=10 /></svg> ord</p>";
+    assert!(count(&drawn("p { margin: 0 }", body, (100, 40)), 0x000000) > 200);
+}

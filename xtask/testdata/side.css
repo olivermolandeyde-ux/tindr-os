@@ -9,6 +9,7 @@ header { display: flex; justify-content: space-between; align-items: center;
 .merke { font-weight: 700; text-decoration: none }
 nav { display: flex; gap: 20px; align-items: center }
 nav a { text-decoration: none }
+.fjell { width: 30px; height: 20px; margin-right: 8px; vertical-align: middle }
 .knapp { background: var(--skog); color: #fff; padding: 6px 16px; border-radius: 999px }
 main { max-width: 820px; margin: 0 auto; padding: 20px }
 .topp { padding: 24px; border-radius: 16px; color: #fff;

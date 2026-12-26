@@ -2909,3 +2909,6 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   forsvant, den alternative teksten rant utenfor bildets boks, og et bilde som ikke kom, holdt ikke på plassen sin.
 - **Fjerde vurdering av bildene** (cec9efa): **5 og 5 – godkjent.** Småfunn rettet etterpå: lat-lastede bilder med
   `noscript` ble vist dobbelt, og adresser med komma i `srcset` ble kuttet. Kjent: EXIF-rotasjon virker ikke.
+- **SVG-tegninger i siden** vises nå: baner, rektangler, sirkler, linjer, mangekanter, `use` og `symbol`,
+  fargeoverganger, strek med stiplinger, og farger fra CSS (også `currentColor` og variabler). Tindr-siden er nå nesten
+  lik Chrome: kartet, steinvarden og fjellene står der. Tekst i tegninger mangler.
