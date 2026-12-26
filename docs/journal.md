@@ -2715,3 +2715,11 @@ funksjon 5, tester 5** (a536b1e). Rettet: knappene flyttet seg, ingen vei ut ved
 lukking, skarpe hjørner på temakortene, lys kant på dyrebildene, innholdet klistret øverst.
 Igjen til 6: Esc fra prøvefeltet, fremdriftsprikker og «Alt klart», visning ved første
 oppstart, og at QEMU-testen trykker Ferdig og ser at valget er lagret.
+
+## 2026-12-26 — Velkomsten med ni steg, fersk vurdering
+
+Design 4, funksjon 5, tester 4 (711feff); etter retting design 5, funksjon 5, tester 4 —
+vurdereren fant at tre sjekker var blitt borte da testene ble skrevet om (verdiene,
+tilbakeknappen, midtstillingen). Lagt tilbake: **design 5, funksjon 5, tester 5** (9b0265b).
+Til 6: overskrift fast øverst, avrundet stiplet ramme som synes i lyst tema, brukernavn på
+innloggingen, oppsummering før «Ferdig», visning ved første oppstart, flere gylne bilder.
