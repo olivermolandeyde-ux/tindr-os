@@ -5925,3 +5925,39 @@ fn a_secret_field_shows_dots_and_gives_nothing_away() {
     assert_eq!(field.state, "skjult");
     assert!(said.iter().all(|e| !e.name.contains("wxyz")));
 }
+
+/// The broken edge is what says that a key is there at all: it must be seen against the
+/// surface, at the 3 to 1 asked of what is not text, and no corner darker than the rest.
+#[test]
+fn the_edge_of_what_is_not_built_yet_can_be_seen() {
+    let light = |v: u32| -> f64 {
+        let part = |shift: u32| {
+            let c = f64::from((v >> shift) as u8) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+    };
+    for look in [Appearance::Light, Appearance::Dark] {
+        let p = look.palette();
+        let mut b = settings_app();
+        b.click("Bruker");
+        settle(&mut b);
+        let (w, h) = ((W * b.k) as u32, (b.h * b.k) as u32);
+        let mut px = vec![0u32; (w * h) as usize];
+        let mut c = Canvas::new(&mut px, w, h).expect("a canvas");
+        c.fill(p.surface);
+        b.app.draw(&mut c, p);
+        let r = b.app.layout.rects[b.find(Kind::Button, "Hent fra Bilder")];
+        let at = |x: i32, y: i32| px[(y * w as i32 + x) as usize];
+        let (edge, corner) = (at(r.x + 2 * b.k, r.y), at(r.x, r.y));
+        let ground = at(r.x + 6 * b.k, r.y);
+        let (a, z) = (light(edge), light(ground));
+        let ratio = (a.max(z) + 0.05) / (a.min(z) + 0.05);
+        assert!(ratio >= 3.0, "{look:?}: {ratio:.2}");
+        assert_eq!(corner, edge, "{look:?}");
+    }
+}
