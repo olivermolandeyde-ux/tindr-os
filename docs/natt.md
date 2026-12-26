@@ -217,3 +217,8 @@ kommandokøen, så vi kan snakke tilbake.
   ZELQA kjenner (virtuelle maskiner), ikke HP-en ennå; siden sier det selv.
 - **Funnet og rettet:** lyddriveren ga opp etter første lyd, og byggeskriptet fulgte ikke
   med på alle filer (en endring kunne bli stående ubygd).
+- **Stresstest:** `cargo xtask endurance <timer>`. Én time på x86-64: 68 runder, 544 apper
+  åpnet og avsluttet, ingen panikk, ingen tjeneste falt, minnet 95 MB hele veien. Åtte
+  timer er ikke kjørt ennå.
+- **Skjermleser:** appene kan beskrive det de viser. Meldingene til skrivebordet og selve
+  API-et gjenstår.
