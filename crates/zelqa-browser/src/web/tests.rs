@@ -2395,3 +2395,30 @@ fn a_name_that_counts_more_wins() {
     let css = "html { --a: #fe0000 !important } :root { --a: #0000fe } p { height: 5px; background: var(--a) }";
     assert_eq!(boxes(&page(css, "<p></p>"), RED).len(), 1);
 }
+
+#[test]
+fn styles_reach_to_the_end_of_a_long_page() {
+    let mut css: String = (0..500)
+        .map(|n| format!(".nope{n} a {{ color: #333 }} "))
+        .collect();
+    css += "footer a { display: block; width: 100px; height: 100px; background: #fe0000 }";
+    let mut body =
+        "<div>".repeat(12) + &"<p><a href=#>x</a></p>".repeat(800) + &"</div>".repeat(12);
+    body += "<footer><a href=#>SIST</a></footer>";
+    assert_eq!(boxes(&page(&css, &body), RED).len(), 1);
+}
+
+#[test]
+fn rules_that_ask_of_what_is_around_still_fit() {
+    let css = "#a .b p, section > .c ~ .d em, .e + .f b { color: #fe0000 }";
+    let body = "<div id=a><div class=b><div><p>en</p></div></div></div>\
+                <section><i class=c></i><span class=d><em>to</em></span></section>\
+                <i class=e></i><i class=f><b>tre</b></i>";
+    let shown = page(css, body);
+    let red = shown
+        .layout
+        .paints
+        .iter()
+        .filter(|p| matches!(p, Paint::Text { color, .. } if color.r == 0xfe));
+    assert_eq!(red.count(), 3);
+}

@@ -2888,3 +2888,6 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   sto smalere enn innholdet (bildeteksten la seg over bildet), tekst i tabeller som ble midtstilt av `<center>`, og
   lange ord som ble kuttet midt på linja. Tre sider fra vurderingen er nå piksellike med Chrome. Fire nye tester;
   prøvefeil i hver rettelse fanges.
+- **Niende vurdering av nettleseren** (5c7c91e): 4 for utseende, 5 for kode og tester. Alvorlig funn: på store sider
+  ble budsjettet for å prøve stilregler brukt opp, og stilene forsvant lenger ned. Regler forkastes nå tidlig når
+  navnene de krever rundt elementet ikke finnes der. Ny test med 500 regler og 800 lenker; prøvefeil fanges.

@@ -9,7 +9,7 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::Cell;
 
-use super::dom::Dom;
+use super::dom::{Dom, Marks, mark};
 use super::letters;
 
 /// The most rules kept of all of a page's sheets.
@@ -107,6 +107,8 @@ type Query = Vec<(bool, Vec<Asked>)>;
 #[derive(Debug, Clone)]
 struct Rule {
     selectors: Vec<(Selector, Weight)>,
+    /// For each selector, the names that must be found around the element.
+    needs: Vec<Marks>,
     decls: Vec<Decl>,
     media: Vec<u16>,
     layer: u16,
@@ -352,7 +354,9 @@ impl Sheets {
                 _ => self.other.push(entry),
             }
         }
+        let needs = selectors.iter().map(|s| needed(&s.0)).collect();
         self.rules.push(Rule {
+            needs,
             selectors,
             decls,
             media: place.media.clone(),
@@ -418,6 +422,7 @@ impl Sheets {
                     && r.media
                         .iter()
                         .all(|&m| self.holds(m, dom, at, beside.is_some(), holding))
+                    && among(&r.needs[usize::from(which)], &dom.nodes[at].above)
                     && fits_yet(selector, dom, at, &holding.1)
                 {
                     found.push((r.layer, *weight, rule));
@@ -1024,6 +1029,32 @@ fn weight(selector: &Selector) -> Weight {
 }
 
 /// As [`fits`], while there are steps left for the page.
+/// The names that are asked of the elements around the one a selector fits.
+fn needed(selector: &Selector) -> Marks {
+    let mut marks = [0; 4];
+    for pair in selector.parts.windows(2) {
+        // Sisters have the same around them, so only steps outwards count.
+        if matches!(pair[0].0, Join::Child | Join::Inside) {
+            for simple in &pair[1].1 {
+                match simple {
+                    Simple::Tag(tag) => mark(&mut marks, 0, tag),
+                    Simple::Id(id) => mark(&mut marks, 1, id),
+                    Simple::Class(class) => mark(&mut marks, 2, class),
+                    _ => {}
+                }
+            }
+        }
+    }
+    marks
+}
+
+fn among(needs: &Marks, have: &Marks) -> bool {
+    needs
+        .iter()
+        .zip(have)
+        .all(|(need, has)| need & has == *need)
+}
+
 fn fits_yet(selector: &Selector, dom: &Dom<'_>, at: usize, taken: &Cell<u32>) -> bool {
     let alone = |simple: &Simple| {
         !matches!(

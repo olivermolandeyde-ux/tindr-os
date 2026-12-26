@@ -6,6 +6,21 @@ use alloc::vec::Vec;
 
 use crate::html::{Element, Node};
 
+/// Which names elements go by, roughly: a few bits for each tag, `id` and class. What
+/// lacks a bit of a name does not go by it.
+pub type Marks = [u64; 4];
+
+/// Adds the name of one `kind` (tag, `id` or class) to `marks`.
+pub fn mark(marks: &mut Marks, kind: u8, name: &str) {
+    let each = core::iter::once(kind).chain(name.bytes());
+    let hash = each.fold(0x811c_9dc5u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    for bit in [hash & 255, hash >> 8 & 255] {
+        marks[bit as usize / 64] |= 1 << (bit % 64);
+    }
+}
+
 #[derive(Debug)]
 pub enum Child<'a> {
     Element(usize),
@@ -16,6 +31,8 @@ pub enum Child<'a> {
 pub struct Place<'a> {
     pub el: &'a Element,
     pub parent: Option<usize>,
+    /// The names of all the elements around it.
+    pub above: Marks,
     /// The element right before it under the same parent.
     pub before: Option<usize>,
     pub children: Vec<Child<'a>>,
@@ -42,9 +59,27 @@ impl<'a> Dom<'a> {
 
     fn take(&mut self, el: &'a Element, parent: Option<usize>, before: Option<usize>) -> usize {
         let at = self.nodes.len();
+        let above = parent.map_or([0; 4], |p| {
+            let around: &Place<'_> = &self.nodes[p];
+            let mut marks = around.above;
+            mark(&mut marks, 0, &around.el.tag);
+            if let Some(id) = around.el.attr("id") {
+                mark(&mut marks, 1, id);
+            }
+            for class in around
+                .el
+                .attr("class")
+                .unwrap_or("")
+                .split_ascii_whitespace()
+            {
+                mark(&mut marks, 2, class);
+            }
+            marks
+        });
         self.nodes.push(Place {
             el,
             parent,
+            above,
             before,
             children: Vec::with_capacity(el.children.len()),
             end: at + 1,
