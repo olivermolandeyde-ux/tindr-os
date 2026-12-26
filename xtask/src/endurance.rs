@@ -14,6 +14,8 @@ use crate::qmp::Qmp;
 /// Seconds to go on for; at 0, [`ROUNDS`] rounds as in the test set.
 pub static LIMIT_S: AtomicU64 = AtomicU64::new(0);
 const ROUNDS: usize = 3;
+/// The most the running desktop may use, in MB (the second promise of part 7).
+const MOST_MB: u64 = 150;
 /// How much more may be in use at the end than after the first round, in MB.
 const MAY_GROW: u64 = 8;
 const APPS: [AppId; 8] = [
@@ -54,6 +56,16 @@ fn screen(log: &str) -> Option<(i32, i32)> {
     let line = log.lines().find_map(|l| l.strip_prefix("screen: "))?;
     let (w, h) = line.split([' ', ',']).next()?.split_once('x')?;
     Some((w.parse().ok()?, h.parse().ok()?))
+}
+
+/// Whether the running system has used more than the promise allows.
+fn too_much(samples: &[u64]) -> Result<(), String> {
+    match samples.iter().max() {
+        Some(&most) if most >= MOST_MB => {
+            Err(format!("{most} MB in use, which is not under {MOST_MB} MB"))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Whether the last round uses much more than the second: the first fills what is kept.
@@ -150,6 +162,7 @@ pub fn run(sock: &Path, serial: &Path) -> Result<(), String> {
             started.elapsed().as_secs()
         );
         grew(&samples)?;
+        too_much(&samples)?;
         let done = match limit {
             Some(limit) => started.elapsed() >= limit,
             None => rounds >= ROUNDS,
@@ -180,6 +193,8 @@ mod tests {
         assert!(grew(&samples).is_ok());
         samples[16..].fill(99);
         assert!(grew(&samples).is_err());
+        assert!(too_much(&samples).is_ok());
+        assert!(too_much(&[90, 150, 90]).is_err());
         // Too little to tell by.
         assert!(grew(&samples[..20]).is_ok());
     }

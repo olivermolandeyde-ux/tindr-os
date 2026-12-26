@@ -2655,6 +2655,10 @@ referansen fra 20. desember (30 844 og 6 904). Kravet (under 150 MB) er godt inn
 andre målingene består. Målt på x86-64: 42 544 KiB før lyd og velkomst (f6fb2c3), 43 224
 etter, så økningen kom i hovedsak med skrivebordsarbeidet mellom 20. og 25. desember.
 
+**Funnet etterpå:** `mem-bench` måler en oppstart der bare kjernen tegner et skrivebord,
+ikke det kjørende systemet. Det kjørende systemet brukte 93–95 MB i stresstesten, og
+`endurance` feiler nå hvis det når 150 MB (løfte 2).
+
 Valg: (a) ny referanse (`cargo xtask bench --update-baseline`), (b) finne og fjerne de 12 MB
 først. Ikke gjort: referansen er en vakt, og den heves ikke uten Olivers ja. Anbefaling: a,
 etter en titt på om bakgrunnsbildet holdes i minnet mer enn én gang.
