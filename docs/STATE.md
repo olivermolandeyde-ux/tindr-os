@@ -1,6 +1,7 @@
 STATUS: CONTINUE
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
+- **Nå (26. desember, kveld, gren `claude/ui-grunnmur`):** Wi-Fi på HP-en (Intel BE201) kobler til med WPA2 (wifi19, se `docs/wifi-plan.md`). **Neste:** nettleseren over Wi-Fi på HP-en; huske passordet over omstart; høyere fart, WPA3 og åpne nett; Intel 9560 (`8086:31dc`). Fersk vurdering av Bruker-siden og av Wi-Fi-siden med tilkobling gjenstår.
 - **Nå (26. desember, morgen, gren `claude/ui-grunnmur`):** M22. Hele QEMU-settet 262 av 262 på ae5cfc2 (med velkomsten av seg selv). Gjort: høy kontrast, brukerveiledning, reproduserbare bygg, lyd, velkomst i ni steg (5/5/5), stresstest, start på skjermleser. Skjermleser-API (T5, T6) er ferdig og prøvd i QEMU. Velkomsten kommer av seg selv på en ny datadisk. **Neste:** e-postkode (tjenesten ligger på grenen `claude/konto`, se `deploy/konto/README.md`; venter på installasjon og offentlig nøkkel); endre passord i Innstillinger; eget brukerbilde. **Hos Oliver:** minnereferansen i `bench` (`docs/decisions.md`), SSH-nøkkelen til Azure, wifi10 på HP-en, engelsk. **Blokkert:** ingenting.
 - **Side-spor (natt til 2026-12-25):** nettleseren Nett er en Varde-app (godkjent 5/5/5), med
   egen søkemotor i `crates/surfy` (venter på Olivers hemmeligheter i GitHub), nett over USB

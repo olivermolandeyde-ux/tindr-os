@@ -163,3 +163,9 @@ igjen etter feilen; hvorfor er ikke funnet.
 etter feilen. Så stoppet det på fartene (`5 f`) med feil `201002fd`: fastvaren venter 44 byte, og fikk
 60. Måleprogrammet vårt regnet med fem bredder der Intel har tre. Rettet i wifi19. De andre ordrene
 og sendeveien (kø, lengdeliste, ramme) er lest mot kilden på nytt, og stemmer.
+
+**wifi19 på HP-en: koblet til `Telenor1434fly` med WPA2** (26. desember, kl. 18.30). Hele veien gikk på
+første forsøk: kanal, lenke, begge spørsmålene, nøklene. Siden viser «Koblet til», og tegnet øverst
+er blått. **Ikke prøvd ennå:** om nettsider kommer gjennom (adresse fra ruteren, navneoppslag,
+nettleseren). Lagt merke til: åpnes Wi-Fi-siden rett etter oppstart, sier den en kort stund at
+kortet ikke har driver, før driveren har meldt seg.
