@@ -31,7 +31,9 @@ Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
 Kjente mangler i stilen: vridde og skalerte bokser tegnes rette, tekst i flere spalter
 (`columns`) står i én, `conic-gradient` blir én farge, og ingenting beveger seg. Bokstaver
 som slås sammen (`fi`) tegnes hver for seg, og `::first-line`, små versaler, `word-spacing`,
-`hwb()` og bølgete streker gjør ingenting. Våre egne skrifter mangler ✓, ♥, ★ og
+`hwb()` og bølgete streker gjør ingenting. Det samme gjelder `clip-path` med mange kanter,
+`border-image`, `light-dark()` og `filter`. Lange linjer i `<pre>` brytes, og overskriften
+i en `fieldset` står under rammen, ikke på den. Våre egne skrifter mangler ✓, ♥, ★ og
 bildetegn (emoji).
 
 Wi-Fi: se `docs/wifi-plan.md`.

@@ -2866,3 +2866,8 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   på rutenett i en linje, myk bindestrek og `<wbr>`, loddrett plassering i tabeller, form med bare høyde, stor
   forbokstav, egne merker i lister, bokser øverst og nederst i linja, og små bokser med blandet skrift som brøt
   linja. Tolv nye tester. Stakktesten fanget at dype sider igjen brukte for mye (3472 byte per nivå, nå 672).
+- **Femte vurdering av nettleseren** (ecd5b46): 4 («nær 5») og 4. Rettet: lange sider som ble kuttet (grensen er nå
+  50 000 noder), `clear` per side, mellomrom først på linja, hjørner med ulik kantbredde, ovale hjørner, fargeovergang
+  i enkeltord, uklar tekstskygge, rammer og radhøyder i tabeller, faner med negativ marg, `center` over tabeller og
+  høyden på grunnlinja. Nye tester, også for de fem feilene vurdereren la inn uten at testene så dem. To gylne
+  skjermbilder er tatt på nytt: teksten står én piksel lavere. Sjette vurdering kjøres.
