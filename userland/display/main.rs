@@ -395,6 +395,46 @@ fn offer_salt(desktop: &mut Desktop) {
     }
 }
 
+/// The address the machine is bound to at the account service.
+const MAIL_PATH: &str = "/home/.konto";
+
+fn read_at<'a>(path: &str, buffer: &'a mut [u8]) -> Option<&'a str> {
+    let n = zelqa_rt::syscall(
+        zelqa_rt::SYS_FS_READPATH,
+        path.as_ptr() as u64,
+        path.len() as u64,
+        buffer.as_mut_ptr() as u64,
+        buffer.len() as u64,
+    );
+    core::str::from_utf8(buffer.get(..usize::try_from(n).ok()?)?).ok()
+}
+
+fn write_mail(record: &str) {
+    let n = zelqa_rt::syscall(
+        zelqa_rt::SYS_FS_WRITEPATH,
+        MAIL_PATH.as_ptr() as u64,
+        MAIL_PATH.len() as u64,
+        record.as_ptr() as u64,
+        record.len() as u64,
+    );
+    if n != record.len() as u64 {
+        say("display: the address could not be kept\n");
+    }
+}
+
+/// Fresh random bytes for the machine's name or the next challenge, when wanted.
+fn offer_random(desktop: &mut Desktop) {
+    if !desktop.wants_random() {
+        return;
+    }
+    let mut random = [0u8; 16];
+    let at = random.as_mut_ptr() as u64;
+    let got = zelqa_rt::syscall(zelqa_rt::SYS_RANDOM, at, random.len() as u64, 0, 0);
+    if got == random.len() as u64 {
+        desktop.offer_random(random);
+    }
+}
+
 /// The kept choices, when there are any.
 fn read_kept(buffer: &mut [u8]) -> Option<&str> {
     let n = zelqa_rt::syscall(
@@ -546,6 +586,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     offer_salt(&mut desktop);
     // The record of the user, as it is on the disk.
     let mut user = None;
+    let mut mail = None;
+    offer_random(&mut desktop);
     let mut sound = sound::Sound::default();
     set_alarm(input, &desktop, false, false, false, true);
     loop {
@@ -635,6 +677,11 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             let text = read_kept(&mut kept_buffer);
             if text.is_some() || restored {
                 // The lock first, so that nothing opens in front of it.
+                // The address before the lock, which offers a code to it.
+                if let Some(record) = read_at(MAIL_PATH, &mut [0; 512]) {
+                    desktop.load_mail(record);
+                    mail = desktop.mail_record();
+                }
                 if let Some(record) = read_user(&mut [0; 512]) {
                     desktop.load_user(record);
                     user = desktop.user_record();
@@ -657,6 +704,10 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 }
             } else if let Some(record) = read_user(&mut [0; 512]).filter(|_| !desktop.locked()) {
                 // The user is back before the rest is: locked at once.
+                if let Some(record) = read_at(MAIL_PATH, &mut [0; 512]) {
+                    desktop.load_mail(record);
+                    mail = desktop.mail_record();
+                }
                 desktop.load_user(record);
                 user = desktop.user_record();
                 changed = true;
@@ -672,6 +723,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         let drawn = hosted.listen(&mut desktop);
         // What the reader waits for is in; what it asked for goes on just below.
         hosted.serve_reader(&mut desktop);
+        offer_random(&mut desktop);
+        changed |= hosted.serve_account(&mut desktop, input);
         // After the apps have been heard: what one of them asks for is sent at once.
         changed |= sound.go(&mut desktop, started, pointer.held());
         hosted.pass_on(&mut desktop, input);
@@ -713,6 +766,13 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                     changed = true;
                 }
                 offer_salt(&mut desktop);
+            }
+            let now = desktop.mail_record();
+            if now != mail {
+                if let Some(record) = &now {
+                    write_mail(record);
+                }
+                mail = now;
             }
         }
         if changed_screen || rang || hosted.waiting() || fading {

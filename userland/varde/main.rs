@@ -87,6 +87,9 @@ impl System for Machine {
         let text = match name {
             "konto.navn" => Some(field::NAME),
             "konto.passord" => Some(field::PASSWORD),
+            "konto.epost" => Some(field::EMAIL),
+            "konto.kode" => Some(field::CODE),
+            "konto.gammelt" => Some(field::OLD),
             _ => None,
         };
         if let Some(field) = text {
@@ -197,6 +200,72 @@ fn failed(rc: u64) -> bool {
 
 /// The number the display gives the program that is to be the screen reader.
 const READER: u64 = 100;
+/// The number this program takes to carry one question to the account service and its
+/// answer back. What it is asked and what it is told are the desktop's to judge.
+const ACCOUNT: u64 = 101;
+/// The longest answer that is handed back.
+const MOST_ANSWERED: usize = 4096;
+
+fn ask_the_service(display: u64) -> ! {
+    let events = gate_create();
+    let theirs = share(events);
+    must(!failed(events) && !failed(theirs), "no gate");
+    let hello = FromApp::Hello {
+        width: 0,
+        height: 0,
+    };
+    let sent = send_handle(display, &hello.encode(), theirs);
+    must(!failed(sent), "the display is gone");
+    // The question: the address on the first line, then the body.
+    let mut told = zelqa_window::Told::default();
+    let mut message = [0u8; 32];
+    let question = loop {
+        let mut handle = 0;
+        let n = recv_handle(events, &mut message, &mut handle);
+        must(!failed(n), "the gate is gone");
+        let Some(ToApp::Report { last, len, data }) = ToApp::decode(&message[..n as usize]) else {
+            continue;
+        };
+        if let Some(text) = told.take(last, &data[..usize::from(len)]) {
+            break text;
+        }
+    };
+    let (url, body) = question.split_once('\n').unwrap_or((&question, ""));
+    let mut web = web::Web::default();
+    let number = web.fetch(zelqa_varde::WebRequest {
+        method: "POST".into(),
+        url: url.into(),
+        headers: alloc::vec![("Content-Type".into(), "application/json".into())],
+        body: body.as_bytes().to_vec(),
+    });
+    let answer = number.and_then(|number| {
+        loop {
+            // The fetch gives up by itself after a while.
+            if let Some(done) = web.fetched(number) {
+                break done.ok();
+            }
+            must(alarm(events, 20_000_000) == 0, "no alarm");
+            recv_handle(events, &mut message, &mut 0);
+        }
+    });
+    // "0" when nothing came; else the status, and what was said.
+    let mut reply = alloc::vec::Vec::new();
+    match answer {
+        Some(answer) => {
+            reply.extend_from_slice(alloc::format!("{}\n", answer.status).as_bytes());
+            let said = &answer.body[..answer.body.len().min(MOST_ANSWERED)];
+            reply.extend_from_slice(said);
+        }
+        None => reply.extend_from_slice(b"0\n"),
+    }
+    for piece in zelqa_window::described(&reply) {
+        must(
+            !failed(send(display, &piece.encode())),
+            "the display is gone",
+        );
+    }
+    exit_now(0)
+}
 
 /// Asks the display for what is on the screen and says it, line by line. There is no
 /// voice yet: the lines go to the log, where the test of the reader finds them. Only the
@@ -254,6 +323,9 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
 
     if a0 == READER {
         read_the_screen(display);
+    }
+    if a0 == ACCOUNT {
+        ask_the_service(display);
     }
 
     let settings = Settings::new(RefCell::new([0; setting::NAMES.len()]));

@@ -218,6 +218,7 @@ fn build_desktop_deps(root: &Path, target: &str) -> (PathBuf, PathBuf, Vec<PathB
         "crates/zelqa-desktop",
         "crates/zelqa-experience",
         "crates/zelqa-fetch",
+        "crates/zelqa-konto",
         "crates/zelqa-net",
         "crates/zelqa-font",
         "crates/zelqa-gfx",

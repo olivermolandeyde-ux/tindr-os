@@ -5101,16 +5101,14 @@ fn a_code_from_the_users_address_lets_in_and_only_a_signed_one() {
     assert_eq!(d.mail_word(), word::BAD_ADDRESS);
     d.said(field::EMAIL, " Ola@X.no ");
     let (path, body) = ask(&mut d, setting::SEND_CODE).unwrap();
-    assert_eq!(
-        (path, body.as_str()),
-        ("/v1/registrer", "{\"epost\":\"ola@x.no\"}")
-    );
+    assert_eq!(path, "https://konto.konfidensiell.no/v1/registrer");
+    assert_eq!(body, "{\"epost\":\"ola@x.no\"}");
     d.account_reply(200, b"{\"ok\": true}");
     assert_eq!(d.mail_word(), word::SENT);
     d.offer_random([0x2a; 16]);
     d.said(field::CODE, "12345678");
     let (path, body) = ask(&mut d, setting::CONFIRM_MAIL).unwrap();
-    assert_eq!(path, "/v1/bekreft");
+    assert!(path.ends_with("/v1/bekreft"), "{path}");
     assert!(body.contains(&"2a".repeat(16)), "{body}");
     assert!(!d.mail_confirmed());
     d.account_reply(403, b"{\"ok\": false}");
@@ -5138,7 +5136,7 @@ fn a_code_from_the_users_address_lets_in_and_only_a_signed_one() {
     assert!(d.a11y()[0].starts_with("sign-in forgot: email=true code-field=false"));
     d.handle(Key::Enter);
     let (path, _) = d.account_request().unwrap();
-    assert_eq!(path, "/v1/glemt");
+    assert!(path.ends_with("/v1/glemt"), "{path}");
     d.account_reply(200, b"{\"ok\": true}");
     assert!(d.a11y()[0].contains("code-field=true"));
     let try_code = |d: &mut Desktop| {
@@ -5148,7 +5146,7 @@ fn a_code_from_the_users_address_lets_in_and_only_a_signed_one() {
     };
     // Saying yes, a signature of another key, and no answer at all: still locked.
     let (path, question) = try_code(&mut d);
-    assert_eq!(path, "/v1/logginn");
+    assert!(path.ends_with("/v1/logginn"), "{path}");
     d.account_reply(200, b"{\"ok\": true}");
     assert!(d.locked());
     let other = ed25519_dalek::SigningKey::from_bytes(&[12; 32]);

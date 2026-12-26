@@ -61,6 +61,7 @@ pub const SCENES: &[&str] = &[
     "desktop-sign-in",
     "desktop-sign-in-wrong",
     "desktop-sign-in-forgot",
+    "desktop-sign-in-code",
     "desktop-settings-walls",
     "desktop-wallpaper-again",
     "desktop-settings-changed",
@@ -634,18 +635,32 @@ fn sign_in_desktop(w: i32, h: i32, wrong: &str) -> Result<zelqa_desktop::Desktop
     desktop.set_viewport(w, h);
     // The picture the disk of the `login` test has chosen.
     desktop.set_app_setting(zelqa_window::setting::USER, 1);
+    if wrong == "glemt" || wrong == "kode" {
+        // An address confirmed before, so that a code can be sent to it.
+        desktop.load_mail(&format!("maskin={}\nepost=ola@x.no\n", "a1".repeat(16)));
+    }
     desktop.load_user(&user.record());
     if !wrong.is_empty() {
         // "glemt": three wrong ones, and then the link that comes after them.
-        let tries = if wrong == "glemt" { 3 } else { 1 };
+        let asks = wrong == "glemt" || wrong == "kode";
+        let tries = if asks { 3 } else { 1 };
         for _ in 0..tries {
             for key in wrong.chars().map(Key::Char).chain([Key::Enter]) {
                 desktop.handle(key);
             }
         }
-        if wrong == "glemt" {
+        if asks {
             let at = desktop.sign_in_forgot_center();
             desktop.handle_pointer(at.0, at.1);
+        }
+        if wrong == "kode" {
+            // Sent for, answered, and half the code written.
+            desktop.handle(Key::Enter);
+            desktop.account_request();
+            desktop.account_reply(200, b"{\"ok\": true}");
+            for c in "4821".chars() {
+                desktop.handle(Key::Char(c));
+            }
         }
     }
     Ok(desktop)
@@ -1229,11 +1244,15 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, clicks[clicks.len() - 1]);
         }
-        "desktop-sign-in" | "desktop-sign-in-wrong" | "desktop-sign-in-forgot" => {
+        "desktop-sign-in"
+        | "desktop-sign-in-wrong"
+        | "desktop-sign-in-forgot"
+        | "desktop-sign-in-code" => {
             let wrong = match name {
                 "desktop-sign-in" => "",
                 "desktop-sign-in-wrong" => "feil",
-                _ => "glemt",
+                "desktop-sign-in-forgot" => "glemt",
+                _ => "kode",
             };
             let desktop = sign_in_desktop(c.width(), c.height(), wrong)?;
             desktop.render(&mut c);
@@ -1524,6 +1543,7 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-sign-in"
             | "desktop-sign-in-wrong"
             | "desktop-sign-in-forgot"
+            | "desktop-sign-in-code"
             | "desktop-settings-walls"
             | "desktop-wallpaper-again"
             | "desktop-settings-changed"

@@ -67,6 +67,8 @@ pub struct Apps {
     clients: Vec<Option<Client>>,
     /// The screen reader, while it runs.
     reader: Option<Reader>,
+    /// The one carrying a question to the account service, while it does.
+    carrier: Option<Carrier>,
 }
 
 /// The one program that is told what is on the screen. That it may is that this service
@@ -81,8 +83,22 @@ struct Reader {
     queue: VecDeque<ToApp>,
 }
 
+struct Carrier {
+    task: u64,
+    from: u64,
+    ended: u64,
+    to: Option<u64>,
+    queue: VecDeque<ToApp>,
+    told: zelqa_window::Told,
+    since: u64,
+}
+
 /// The number `varde.elf` takes to be the screen reader.
 const READER: u64 = 100;
+/// The number it takes to carry a question to the account service.
+const ACCOUNT: u64 = 101;
+/// How long that may take in all; the fetch itself gives up before this.
+const ACCOUNT_WAIT_NS: u64 = 45_000_000_000;
 /// An app that has not said what it shows within this is left out of the report.
 const DESCRIBE_WAIT_NS: u64 = 2_000_000_000;
 
@@ -194,7 +210,11 @@ impl Apps {
             .reader
             .as_ref()
             .is_some_and(|r| r.waiting.is_some() || (r.to.is_some() && !r.queue.is_empty()));
-        reader || self.clients
+        let carried = self
+            .carrier
+            .as_ref()
+            .is_some_and(|c| c.to.is_some() && !c.queue.is_empty());
+        reader || carried || self.clients
             .iter()
             .flatten()
             // One that has not listened for two seconds is not woken for: the next thing
@@ -430,6 +450,89 @@ impl Apps {
                 reader.queue.pop_front();
             }
         }
+    }
+
+    /// Sends the desktop's next question to the account service by a confined process
+    /// of its own, and hands the answer back. `true` when the desktop heard something.
+    pub fn serve_account(&mut self, desktop: &mut Desktop, input: u64) -> bool {
+        if self.carrier.is_none() {
+            let Some((url, body)) = desktop.account_request() else {
+                return false;
+            };
+            let (from, ended) = (gate_create(), gate_create());
+            let belled = !failed(from) && !failed(ended) && bell(from, input) == 0;
+            let task = match belled && bell(ended, input) == 0 {
+                true => spawn_confined("varde.elf\0", ended, ACCOUNT),
+                false => u64::MAX,
+            };
+            if failed(task) || invite(task, from) != 0 || net_grant(task) != 0 {
+                if !failed(task) {
+                    let _ = app_stop(task);
+                }
+                let _ = (close(from), close(ended));
+                desktop.account_reply(0, b"");
+                return true;
+            }
+            let question = alloc::format!("{url}\n{body}");
+            self.carrier = Some(Carrier {
+                task,
+                from,
+                ended,
+                to: None,
+                queue: zelqa_window::report(question.as_bytes()).collect(),
+                told: Default::default(),
+                since: uptime_ns(),
+            });
+            return false;
+        }
+        let Some(carrier) = &mut self.carrier else {
+            return false;
+        };
+        let mut answer = None;
+        for _ in 0..256 {
+            if answer.is_some() || pending(carrier.from) == 0 {
+                break;
+            }
+            let mut message = [0u8; 32];
+            let mut handle = 0;
+            let n = recv_handle(carrier.from, &mut message, &mut handle);
+            if failed(n) {
+                break;
+            }
+            match FromApp::decode(&message[..n as usize]) {
+                Some(FromApp::Hello { .. }) if carrier.to.is_none() => {
+                    carrier.to = (handle != 0).then_some(handle);
+                }
+                Some(FromApp::Described { last, len, data }) => {
+                    answer = carrier.told.take(last, &data[..usize::from(len)]);
+                }
+                _ => {}
+            }
+        }
+        if let Some(to) = carrier.to {
+            while let Some(message) = carrier.queue.front() {
+                if failed(try_send(to, &message.encode())) {
+                    break;
+                }
+                carrier.queue.pop_front();
+            }
+        }
+        // Over: with an answer, or with none that can come any more.
+        let gone = pending(carrier.ended) > 0 && pending(carrier.from) == 0;
+        let late = uptime_ns().saturating_sub(carrier.since) > ACCOUNT_WAIT_NS;
+        if answer.is_none() && !gone && !late {
+            return false;
+        }
+        let answer = answer.unwrap_or_default();
+        let (status, body) = answer.split_once('\n').unwrap_or(("0", ""));
+        desktop.account_reply(status.parse().unwrap_or(0), body.as_bytes());
+        let _ = app_stop(carrier.task);
+        let _ = (close(carrier.from), close(carrier.ended));
+        if let Some(to) = carrier.to {
+            let _ = close(to);
+        }
+        self.carrier = None;
+        true
     }
 
     /// Takes what the desktop has for the apps.

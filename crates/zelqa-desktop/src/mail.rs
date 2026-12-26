@@ -7,7 +7,7 @@
 use crate::Desktop;
 use alloc::format;
 use alloc::string::{String, ToString};
-use zelqa_konto::{Ask, SERVICE_KEY, email, hex32, is_code, is_hex32, signed_in};
+use zelqa_konto::{ADDRESS, Ask, SERVICE_KEY, email, hex32, is_code, is_hex32, signed_in};
 
 /// What the settings app is told about the address, and the lock screen says.
 pub mod word {
@@ -110,12 +110,12 @@ impl Desktop {
         self.mail.word
     }
 
-    /// The next question for the service, path and body. Its answer is owed with
-    /// [`Desktop::account_reply`].
-    pub fn account_request(&mut self) -> Option<(&'static str, String)> {
+    /// The next question for the service: the address to post to, and what. Its answer
+    /// is owed with [`Desktop::account_reply`].
+    pub fn account_request(&mut self) -> Option<(String, String)> {
         let (step, path, body) = self.mail.outbox.take()?;
         self.mail.waiting = Some(step);
-        Some((path, body))
+        Some((format!("{ADDRESS}{path}"), body))
     }
 
     fn put(&mut self, step: Step, ask: Ask<'_>) -> bool {
