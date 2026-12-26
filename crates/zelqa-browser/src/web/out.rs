@@ -126,7 +126,7 @@ impl<'a> Painter<'a> {
         let filled = look.paper.a > 0;
         let round = rounded(look, rect);
         // The first is on top of the others.
-        for shade in look.shades.iter().rev() {
+        for shade in look.shades.iter().rev().filter(|s| !s.inside) {
             let (more, by) = (shade.more, shade.by);
             let moved = PxRect::new(
                 rect.x + by.0 - more,
@@ -149,6 +149,7 @@ impl<'a> Painter<'a> {
                     blur: soft,
                     ink: ink(shade.ink),
                     of: (rect, round),
+                    inside: false,
                 };
                 self.push(paint, inside);
             }
@@ -211,6 +212,32 @@ impl<'a> Painter<'a> {
             if let Paint::Box { fill, .. } = &mut paint {
                 fill.1 = 0;
             }
+            self.push(paint, inside);
+        }
+    }
+
+    /// The shadows along the inside of a box, over its ground.
+    fn hollow(&mut self, look: &Look, rect: PxRect, inside: &Inside) {
+        let (rect, round) = within(rect, rounded(look, rect), look);
+        if rect.w <= 0 || rect.h <= 0 || look.masked {
+            return;
+        }
+        for shade in look.shades.iter().rev().filter(|s| s.inside) {
+            let (more, by) = (shade.more, shade.by);
+            let ink = shade.ink.faded(inside.fade);
+            let paint = Paint::Shade {
+                rect: PxRect::new(
+                    rect.x + by.0 + more,
+                    rect.y + by.1 + more,
+                    (rect.w - 2 * more).max(0),
+                    (rect.h - 2 * more).max(0),
+                ),
+                round: round.each(|r| r - more),
+                blur: shade.blur,
+                ink: (color(ink), ink.a),
+                of: (rect, round),
+                inside: true,
+            };
             self.push(paint, inside);
         }
     }
@@ -373,6 +400,7 @@ impl<'a> Painter<'a> {
                 // What stands over a table is not on its ground.
                 let ground = PxRect::new(rect.x, rect.y + frag.above, rect.w, rect.h - frag.above);
                 self.panel(look, ground, &inside);
+                self.hollow(look, ground, &inside);
                 self.outline(look, ground, &inside);
             }
             if self.ground.is_none() {

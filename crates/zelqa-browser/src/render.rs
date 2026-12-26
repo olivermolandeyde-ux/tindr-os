@@ -133,13 +133,20 @@ pub fn paint_at(
                 blur,
                 ink,
                 of,
+                inside,
             } => {
                 let (r, soft) = (shift(*rect), blur * k);
+                let of = (shift(of.0), of.1.each(|r| r * k));
+                if *inside {
+                    if let Some(seen) = intersect(of.0, clip) {
+                        hollow_box(c, seen, (r, round.each(|r| r * k), soft), *ink, of);
+                    }
+                    continue;
+                }
                 let wide = PxRect::new(r.x - soft, r.y - soft, r.w + 2 * soft, r.h + 2 * soft);
                 let Some(seen) = intersect(wide, clip) else {
                     continue;
                 };
-                let of = (shift(of.0), of.1.each(|r| r * k));
                 shade_box(c, seen, (r, round.each(|r| r * k), soft), *ink, of);
             }
             Paint::Panel {
@@ -437,6 +444,36 @@ fn shade_box(
             if a > 0 {
                 c.fill_round_rect(Rect::new(x, y, 1, 1), 0, ink, a as u8);
             }
+            x += 1;
+        }
+    }
+}
+
+/// The shadow along the inside of `of`: all of it that is not in `r`, whose edge is soft.
+fn hollow_box(
+    c: &mut Canvas<'_>,
+    seen: PxRect,
+    (r, round, soft): (PxRect, Round, i32),
+    (ink, covers): (Color, u8),
+    (of, of_round): (PxRect, Round),
+) {
+    let deep = soft + round.most();
+    for y in seen.y..seen.y + seen.h {
+        let far = y >= r.y + deep && y < r.y + r.h - deep;
+        let mut x = seen.x;
+        while x < seen.x + seen.w {
+            // Straight past the middle, where there is none of it.
+            if far && x >= r.x + deep && x < r.x + r.w - deep {
+                x = r.x + r.w - deep;
+                continue;
+            }
+            let there = match soft {
+                0 => covered(r, round, x, y),
+                _ if r.w <= 0 || r.h <= 0 => 0,
+                _ => softly(outside(r, round, x, y), soft),
+            };
+            let a = i32::from(covers) * (255 - there) * covered(of, of_round, x, y) / (255 * 255);
+            c.blend(x, y, ink, a as u8);
             x += 1;
         }
     }

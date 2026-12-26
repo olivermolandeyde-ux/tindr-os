@@ -136,6 +136,8 @@ pub enum Paint {
         ink: (Color, u8),
         /// The box it is of, and how round that is.
         of: (PxRect, Round),
+        /// Drawn in the box, where the shadow is not.
+        inside: bool,
     },
     /// A box of a page from the web: round corners, colours that may be seen through and
     /// go over into each other, and a line of its own on each side.

@@ -59,6 +59,8 @@ pub struct Frag<'b> {
     pub above: i32,
     /// The line its first words stand on.
     pub base: Option<i32>,
+    /// The line its last words stand on, which others in a line stand on too.
+    pub last: Option<i32>,
     /// The empty room it wants over and under it, with that of what is at its edges.
     pub(super) margin: (i32, i32),
     /// What is to be placed by the first box around that others are placed by.
@@ -156,6 +158,11 @@ fn opens(look: &Look, n: usize, wide: i32) -> bool {
     look.border[n] == 0 && !some && look.padding[n].of(wide) <= 0
 }
 
+/// The padding and the lines at the left and the right together.
+pub fn across(look: &Look) -> i32 {
+    Edges::of(look, 0).across()
+}
+
 /// What the inside of a box came to.
 #[derive(Debug, Default)]
 struct Inside<'b> {
@@ -164,6 +171,7 @@ struct Inside<'b> {
     pub(super) free: Vec<Free<'b>>,
     h: i32,
     base: Option<i32>,
+    last: Option<i32>,
     /// Room under the last block that goes out through an open bottom.
     under: i32,
     above: i32,
@@ -312,7 +320,7 @@ impl Flow {
             }
             Display::Table | Display::Group => {
                 let rows = super::table::rows_of(b);
-                let columns = super::table::columns_of(self, &rows);
+                let columns = super::table::columns_of(self, &rows, &b.columns);
                 let between = look.gap[1].of(0);
                 let between = 2 * between.max(0) + between * (columns.len() as i32 - 1).max(0);
                 sum = columns
@@ -446,10 +454,9 @@ impl Flow {
             least_h.map_or(h, |least| h.max(least))
         };
         let said_h = room.h.or_else(|| own_h(&look.height).map(within));
-        let said_h = said_h.or_else(|| {
-            let ratio = look.ratio.filter(|_| b.kids.is_empty())?;
-            Some(within(round(w as f32 / ratio)))
-        });
+        // By its width, but never lower than what is in it.
+        let shaped = look.ratio.filter(|_| said_h.is_none());
+        let said_h = said_h.or_else(|| Some(within(round(w as f32 / shaped?))));
         let inner_h = said_h.map(|h| (h - edges.down()).max(0));
         let least_inner = least_h.map(|h| (h - edges.down()).max(0));
         let corner = (edges.all[3], edges.all[0]);
@@ -461,7 +468,8 @@ impl Flow {
         );
         let mut h = said_h.unwrap_or_else(|| within(inside.h + edges.down()));
         // A cell or a table is never lower than what is in it.
-        if look.scrolls || matches!(look.display, Display::Table | Display::Cell) {
+        let grows = look.scrolls || (shaped.is_some() && !look.cut);
+        if grows || matches!(look.display, Display::Table | Display::Cell) {
             h = h.max(inside.h + edges.down());
         }
         frag.w = w;
@@ -470,6 +478,7 @@ impl Flow {
         frag.marks = inside.marks;
         frag.free = inside.free;
         frag.base = inside.base;
+        frag.last = inside.last;
         frag.above = inside.above;
         frag.inwards(corner.0, corner.1);
         let open_below = opens(look, 2, room.wide) && said_h.is_none() && least_h.unwrap_or(0) == 0;
@@ -646,6 +655,7 @@ impl Flow {
             if out.base.is_none() {
                 out.base = frag.base.map(|b| b + top);
             }
+            out.last = frag.last.map(|b| b + top).or(out.last);
             out.take(frag);
         }
         out.h = y;
@@ -833,6 +843,7 @@ impl Flow {
         let mut out = Inside {
             h: lines.y,
             base: lines.base,
+            last: lines.last,
             marks: core::mem::take(&mut lines.marks),
             ..Inside::default()
         };
@@ -937,7 +948,9 @@ impl Flow {
         let look = &b.look;
         let margin = [0, 1, 2, 3].map(|n| side(&look.margin, n, w));
         let auto = [0, 1, 2, 3].map(|n| look.margin[n].is_auto());
-        let own = !look.width.is_auto() || look.ratio.is_some();
+        // One that is shaped by its height is as wide as that makes it.
+        let shaped = look.ratio.is_some() && !look.height.is_auto();
+        let own = !look.width.is_auto() || shaped;
         let fills = matches!(across, Align::Stretch | Align::Auto) && !own && !auto[1] && !auto[3];
         let mut inner = (w - margin[1] - margin[3]).max(0);
         for (limit, most) in [(&look.most[0], true), (&look.least[0], false)] {
@@ -1409,6 +1422,7 @@ impl<'b> Frag<'b> {
             }
         }
         self.base = self.base.map(|b| b + y);
+        self.last = self.last.map(|b| b + y);
     }
 
     /// The first line there are words on, here or further in.

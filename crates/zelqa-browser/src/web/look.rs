@@ -42,6 +42,8 @@ pub struct Shade {
     pub blur: i32,
     pub more: i32,
     pub ink: Ink,
+    /// Along the inside of the box and not round it.
+    pub inside: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +192,10 @@ pub struct Look {
     pub across: Across,
     pub letters: Letters,
     pub spaces: Spaces,
+    /// Words that are too long are divided anywhere.
+    pub breaks: bool,
+    /// How wide the window is.
+    pub window: i32,
     /// Above or below the line, for the small letters of notes and powers.
     pub raised: i32,
     /// More room between the letters, in pixels.
@@ -210,6 +216,10 @@ pub struct Look {
     pub scrolls: bool,
     /// Keeps to itself what floats in it, and stands beside what floats next to it.
     pub closed: bool,
+    /// Stands over a table.
+    pub caption: bool,
+    /// A table whose first row says how wide its columns are.
+    pub fixed: bool,
     /// Painted through a picture, which would give it its form.
     pub masked: bool,
     pub shades: Vec<Shade>,
@@ -297,6 +307,8 @@ impl Look {
             across: Across::Start,
             letters: Letters::AsWritten,
             spaces: Spaces::Normal,
+            breaks: false,
+            window: 0,
             raised: 0,
             spacing: 0.0,
             middle: false,
@@ -310,6 +322,8 @@ impl Look {
             cut: false,
             scrolls: false,
             closed: false,
+            caption: false,
+            fixed: false,
             masked: false,
             shades: Vec::new(),
             layer: None,
@@ -366,6 +380,8 @@ impl Look {
             across: self.across,
             letters: self.letters,
             spaces: self.spaces,
+            breaks: self.breaks,
+            window: self.window,
             raised: self.raised,
             spacing: self.spacing,
             hidden: self.hidden,
@@ -437,6 +453,7 @@ pub fn looked(
     let mut look = parent.child();
     // A line that is asked for and not measured is this wide.
     look.border = [3; 4];
+    look.window = round(window.wide);
     hints(el, &mut look);
     let all = || said.iter().copied().flatten().chain(own);
     // Names first: whatever uses them may stand before them.
@@ -895,7 +912,7 @@ fn grid_lines(value: &str) -> [Line; 2] {
     [from, to]
 }
 
-/// The shadows round a box, the one on top first. Those inside it are not drawn.
+/// The shadows round and in a box, the one on top first.
 fn shades(value: &str, units: &Units, current: Ink) -> Vec<Shade> {
     let mut out = Vec::new();
     for one in split_top(value, ',').into_iter().take(6) {
@@ -909,7 +926,7 @@ fn shades(value: &str, units: &Units, current: Ink) -> Vec<Shade> {
             }
         }
         let ink = said.unwrap_or(current);
-        if let ([x, y, ..], false) = (&sizes[..], inside)
+        if let [x, y, ..] = &sizes[..]
             && ink.a > 0
         {
             out.push(Shade {
@@ -917,6 +934,7 @@ fn shades(value: &str, units: &Units, current: Ink) -> Vec<Shade> {
                 blur: sizes.get(2).copied().unwrap_or(0).max(0),
                 more: sizes.get(3).copied().unwrap_or(0),
                 ink,
+                inside,
             });
         }
     }
@@ -1241,6 +1259,7 @@ fn set(
         "display" => {
             look.item = value.contains("list-item");
             look.closed = value == "flow-root";
+            look.caption = value == "table-caption";
             look.display = match value {
                 "none" => Display::None,
                 "contents" => Display::Contents,
@@ -1387,6 +1406,11 @@ fn set(
             look.underline = value.contains("underline");
             look.struck = value.contains("line-through");
         }
+        "overflow-wrap" | "word-wrap" | "word-break" => {
+            let anywhere = matches!(value, "anywhere" | "break-word" | "break-all");
+            look.breaks = anywhere || (look.breaks && value == "normal" && name == "word-break");
+        }
+        "table-layout" => look.fixed = value == "fixed",
         "text-overflow" => look.dots = value.contains("ellipsis"),
         "-webkit-line-clamp" | "line-clamp" => look.clamp = value.parse().ok().filter(|n| *n > 0),
         "counter-reset" => counts(raw, Counts::Begins, 0, &mut look.counts),

@@ -258,6 +258,11 @@ const ENDS_P: &[&str] = &[
     "dd",
 ];
 
+/// Elements that only mark words, which pages often end in another order than they began.
+const MARKS: &[&str] = &[
+    "a", "b", "big", "code", "em", "font", "i", "s", "small", "strike", "strong", "tt", "u",
+];
+
 /// What may stand in `<head>`; anything else ends it, whether it was said or not.
 const HEAD: &[&str] = &[
     "base", "link", "meta", "noscript", "script", "style", "template", "title",
@@ -404,6 +409,16 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                 i += end + 1;
                 // Close the nearest matching open element, if any.
                 if let Some(pos) = stack.iter().rposition(|el| el.tag == name) {
+                    // What marks words goes on after the end of another it was begun in.
+                    let marks = |el: &Element| MARKS.contains(&el.tag.as_str());
+                    let mut again = Vec::new();
+                    if lenient && stack[pos..].iter().all(marks) {
+                        again.extend(stack[pos + 1..].iter().map(|el| Element {
+                            tag: el.tag.clone(),
+                            attrs: el.attrs.clone(),
+                            children: Vec::new(),
+                        }));
+                    }
                     while stack.len() > pos {
                         let el = stack.pop().unwrap();
                         if let Some(parent) = stack.last_mut() {
@@ -411,6 +426,19 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                         } else {
                             root.children.push(Node::Element(el));
                         }
+                    }
+                    nodes += again.len();
+                    stack.append(&mut again);
+                } else if name == "p" && lenient {
+                    // The end of one that is not open is an empty one.
+                    let empty = Element {
+                        tag: name,
+                        attrs: Vec::new(),
+                        children: Vec::new(),
+                    };
+                    let done = push_child(&mut stack, &mut root, Node::Element(empty), &mut nodes);
+                    if done.is_err() {
+                        break;
                     }
                 }
                 continue;

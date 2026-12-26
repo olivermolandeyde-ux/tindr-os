@@ -13,6 +13,7 @@ use super::dom::{Child, Dom};
 use super::letters::{Fonts, Lettering};
 use super::look::{Counts, Display, Letters, Look, Piece, Sign, Spaces, Window, family, looked};
 use super::sheet::{Beside, Holding, Sheets, declarations};
+use super::value::Len;
 use crate::layout::font_style;
 
 /// The longest word, in letters, that is measured as one.
@@ -49,6 +50,8 @@ pub struct Bx {
     pub sign: Option<String>,
     /// How many columns and rows a cell covers.
     pub span: (u16, u16),
+    /// How wide the columns of a table are said to be, apart from its cells.
+    pub columns: Vec<Len>,
     /// The least and the most width it could want, once found out.
     pub wants: Cell<Option<(i32, i32)>>,
 }
@@ -63,6 +66,7 @@ impl Bx {
             link,
             sign: None,
             span: (1, 1),
+            columns: Vec::new(),
             wants: Cell::new(None),
         }
     }
@@ -79,7 +83,7 @@ impl Bx {
 
     fn is_blank(&self) -> bool {
         match &self.kind {
-            Kind::Words(words, _) => words.is_empty(),
+            Kind::Words(words, _) => words.iter().all(|w| w.text.trim().is_empty()),
             Kind::Break => false,
             Kind::Box => {
                 self.look.display == Display::Inline
@@ -104,7 +108,7 @@ head, script, style, meta, link, title, template, noembed, noframes, param, sour
 datalist, area, base, dialog:not([open]) { display: none }
 body { margin: 12px }
 li { display: list-item }
-table { display: table; border-spacing: 2px } thead, tbody, tfoot { display: table-row-group }
+table { display: table; border-spacing: 2px; box-sizing: border-box } thead, tbody, tfoot { display: table-row-group }
 caption { display: table-caption; text-align: center }
 tr { display: table-row } td, th { display: table-cell; padding: 1px 6px 1px 1px; vertical-align: middle }
 th { font-weight: bold; text-align: center }
@@ -269,7 +273,43 @@ impl Maker<'_> {
         made.at = Some(at);
         made.sign = sign;
         made.span = span;
+        if el.tag == "table" {
+            made.columns = self.columns(at, &made.look);
+        }
         out.push(made);
+    }
+
+    /// How wide the `<col>`s of a table say its columns are.
+    #[inline(never)]
+    fn columns(&self, at: usize, table: &Look) -> Vec<Len> {
+        let mut out = Vec::new();
+        let inner = |at: usize| {
+            self.dom.nodes[at].children.iter().filter_map(|c| match c {
+                Child::Element(inner) => Some(*inner),
+                Child::Text(_) => None,
+            })
+        };
+        let mut add = |at: usize| {
+            let count = self.dom.nodes[at].el.attr("span");
+            let count = count
+                .and_then(|n| n.trim().parse::<usize>().ok())
+                .unwrap_or(1);
+            let wide = self.look(at, table, None).width.clone();
+            for _ in 0..count.clamp(1, 100) {
+                if out.len() < 400 {
+                    out.push(wide.clone());
+                }
+            }
+        };
+        for kid in inner(at) {
+            match self.dom.nodes[kid].el.tag.as_str() {
+                "col" => add(kid),
+                "colgroup" if inner(kid).next().is_none() => add(kid),
+                "colgroup" => inner(kid).for_each(&mut add),
+                _ => {}
+            }
+        }
+        out
     }
 
     /// What the page draws before or after the element.
@@ -286,6 +326,16 @@ impl Maker<'_> {
         let Some(content) = &look.content else {
             return;
         };
+        // The arrow of what can be opened is its mark, as the dot of an item is.
+        let marked = parent.sign != Sign::None && parent.display == Display::Block;
+        let el = self.dom.nodes[at].el;
+        if el.tag == "summary"
+            && beside == Beside::Before
+            && self.written(at, content).is_empty()
+            && !marked
+        {
+            return;
+        }
         if look.display == Display::None {
             return;
         }
@@ -396,20 +446,30 @@ fn finished(look: Rc<Look>, kids: Vec<Bx>, link: Option<usize>) -> Bx {
     if look.display != Display::Inline && (outer || blocks || row) {
         let plain = {
             let mut plain = look.child();
-            plain.display = Display::Block;
+            plain.display = if row { Display::Cell } else { Display::Block };
             plain.closed = outer;
             Rc::new(plain)
         };
         let mut line: Vec<Bx> = Vec::new();
         let close = |line: &mut Vec<Bx>, out: &mut Vec<Bx>| {
             let line = core::mem::take(line);
-            if !line.iter().all(Bx::is_blank) {
-                out.push(Bx::new(plain.clone(), Kind::Box, line, None));
+            if line.iter().all(Bx::is_blank) {
+                return;
             }
+            // What is no part of a table is in a cell of its own there.
+            out.push(match row {
+                true => finished(plain.clone(), line, None),
+                false => Bx::new(plain.clone(), Kind::Box, line, None),
+            });
         };
         for mut kid in kids {
             // In a row or a grid each element is one of the things placed there.
-            let own = kid.is_block()
+            let part = matches!(
+                kid.look.display,
+                Display::Group | Display::Row | Display::Cell
+            );
+            let odd = row && !part && !kid.look.caption && !kid.is_aside();
+            let own = (kid.is_block() && !odd)
                 || kid.is_aside()
                 || (outer && matches!(kid.kind, Kind::Box) && kid.at.is_some())
                 || (outer && kid.look.content.is_some());
@@ -580,5 +640,17 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
         before = c;
     }
     push(&mut word, &mut spaces, &mut may);
+    // Where every space counts, those at the end are words of their own: what follows
+    // stands so far in.
+    if kept && spaces > 0 {
+        let text = " ".repeat(usize::from(spaces));
+        out.push(Word {
+            wide: wide(&text, look),
+            text,
+            spaces: 0,
+            may: false,
+        });
+        return (out, false);
+    }
     (out, spaces > 0)
 }

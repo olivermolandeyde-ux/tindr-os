@@ -816,6 +816,7 @@ fn shadows_are_round_their_box_and_pictures_cut_out_of_a_colour_are_left_out() {
                 round,
                 blur,
                 ink,
+                inside: false,
                 ..
             } => Some((*rect, *round, *blur, *ink)),
             _ => None,
@@ -1316,4 +1317,208 @@ fn words_have_shadows() {
         (all[0].0 - all[1].0, all[0].1 - all[1].1, all[0].2),
         (1, 2, 0xfe)
     );
+}
+
+#[test]
+fn a_box_has_the_shape_it_says() {
+    let css = "main { display: grid; width: 640px; grid-template-columns: 1fr 1fr } main > div { aspect-ratio: 16 / 9; background: #fe0000 }\
+               b { position: absolute }";
+    let shown = page(css, "<main><div></div></main>");
+    assert_eq!(one(&shown, RED), (0, 0, 320, 180));
+    // Also with something in it, and higher when that is.
+    let shown = page(css, "<main><div><b>Ny</b></div></main>");
+    assert_eq!(one(&shown, RED).3, 180);
+    let css = "div { width: 160px; aspect-ratio: 16 / 9; background: #fe0000 } i { display: block; height: 150px }";
+    assert_eq!(one(&page(css, "<div>ord</div>"), RED).3, 90);
+    assert_eq!(one(&page(css, "<div><i></i></div>"), RED).3, 150);
+}
+
+#[test]
+fn what_stands_in_is_kept_before_marked_words() {
+    for (how, body) in [
+        ("pre { margin: 0 }", "<pre>a\n    <b>for</b> x</pre>"),
+        (
+            "pre { margin: 0 }",
+            "<pre>a\n<span>    <b>for</b></span></pre>",
+        ),
+        (
+            "p { margin: 0; white-space: pre-wrap; font-family: monospace }",
+            "<p>a\n    <b>for</b></p>",
+        ),
+    ] {
+        let shown = page(how, body);
+        let one = page(how, &body.replace("    ", " "));
+        assert!(at(&shown, "for").0 > at(&one, "for").0 * 3, "{body}");
+        assert!(at(&one, "for").0 > 4);
+    }
+    // Between blocks the same spaces are nothing.
+    let css = "div { white-space: pre-wrap; background: #fe0000 } p { margin: 0; height: 20px }";
+    assert_eq!(one(&page(css, "<div><p></p>   <p></p></div>"), RED).3, 40);
+}
+
+#[test]
+fn a_table_is_as_wide_as_it_says_with_its_edges() {
+    let css = "table { width: 100%; border: 5px solid; padding: 20px; background: #fe0000 }";
+    assert_eq!(one(&page(css, "<table><tr><td>x</table>"), RED).2, 800);
+}
+
+#[test]
+fn words_straight_in_a_table_are_in_a_cell() {
+    let css = "div { display: table; margin: auto; padding: 10px; background: #fe0000; line-height: 20px }\
+               p { margin: 0; background: #0000fe }";
+    let shown = page(css, "<div>Noen ord her</div>");
+    let ground = one(&shown, RED);
+    let words = at(&shown, "Noen ord her");
+    assert!(
+        ground.0 > 300 && ground.0 < words.0 && ground.3 == 40,
+        "{ground:?} {words:?}"
+    );
+    let shown = page(css, "<div><p>en</p><p>to</p></div>");
+    let all = boxes(&shown, BLUE);
+    assert!(all[0].0 == all[1].0 && all[0].1 + 20 == all[1].1, "{all:?}");
+}
+
+#[test]
+fn long_words_are_whole_unless_they_may_be_divided() {
+    let count = |css: &str, wide: i32| {
+        let shown = sized(css, "<p>Sentralbordet</p>", wide);
+        shown
+            .layout
+            .paints
+            .iter()
+            .filter(|p| matches!(p, Paint::Text { .. }))
+            .count()
+    };
+    assert_eq!(count("p { width: 60px }", 800), 1);
+    assert_eq!(count("p { width: 60px; overflow-wrap: anywhere }", 800), 2);
+    assert_eq!(count("p { width: 60px; word-break: break-word }", 800), 2);
+    // One that would go out of the window is divided all the same.
+    assert!(count("p { font-size: 60px }", 200) > 1);
+}
+
+#[test]
+fn cells_that_share_lines_are_not_painted_over_each_other() {
+    let css = "table { border-collapse: collapse } td { height: 20px; width: 50px; padding: 0; background: rgba(0, 0, 0, .5) }";
+    let shown = page(css, "<table><tr><td><td><tr><td><td></table>");
+    let at = painted(&shown);
+    let first = at(5, 5);
+    for n in 0..95 {
+        assert_eq!(at(n, 5), first, "{n}");
+    }
+    for n in 0..38 {
+        assert_eq!(at(5, n), first, "down {n}");
+    }
+}
+
+#[test]
+fn a_shadow_may_be_inside() {
+    let css = "div { width: 60px; height: 40px; border-radius: 10px; background: #00f; box-shadow: inset 0 0 0 2px #f00, inset 0 -5px #0f0 }";
+    let at = painted(&page(css, "<div></div>"));
+    let (red, green, blue, white) = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255));
+    assert_eq!(
+        (at(30, 1), at(1, 20), at(30, 20), at(0, 0)),
+        (red, red, blue, white)
+    );
+    assert_eq!((at(30, 36), at(30, 39)), (green, red));
+    let css =
+        "div { width: 60px; height: 60px; background: #fff; box-shadow: inset 0 0 10px #000 }";
+    let at = painted(&page(css, "<div></div>"));
+    assert!(at(30, 0).0 < at(30, 5).0 && at(30, 5).0 < at(30, 30).0 && at(30, 30) == white);
+}
+
+#[test]
+fn what_can_be_opened_has_a_mark_unless_the_page_takes_it_away() {
+    let marks = |css: &str| {
+        let shown = page(css, "<details><summary>Spørsmål</summary>svar</details>");
+        assert!(!words(&shown.layout).contains("svar"));
+        shown
+            .layout
+            .paints
+            .iter()
+            .filter(|p| matches!(p, Paint::Box { .. }))
+            .count()
+    };
+    assert_eq!(marks(""), 1);
+    assert_eq!(marks("summary { list-style: none }"), 0);
+    assert_eq!(marks("summary { display: flex }"), 0);
+}
+
+#[test]
+fn columns_are_as_wide_as_the_page_says_of_them() {
+    let css = "table { border-spacing: 0; width: 700px } td { padding: 0; height: 9px } .a { background: #fe0000 } .b { background: #0000fe }";
+    let body = "<table><colgroup><col style='width:200px'><col></colgroup><tr><td class=a>x<td class=b>y</table>";
+    let shown = page(css, body);
+    assert_eq!((one(&shown, RED).2, one(&shown, BLUE).2), (200, 500));
+    // Fixed: what is in them does not count.
+    let css = format!("{css} table {{ table-layout: fixed }}");
+    let body =
+        "<table><tr><td class=a>x<td class=b>mange lange ord her<td style='width:100px'></table>";
+    let shown = page(&css, body);
+    assert_eq!((one(&shown, RED).2, one(&shown, BLUE).2), (300, 300));
+}
+
+#[test]
+fn a_box_in_a_line_stands_on_its_last_line() {
+    let css = "span { display: inline-block; line-height: 20px }";
+    let shown = page(css, "<span>en<br>to</span><span>ved</span>");
+    assert_eq!(at(&shown, "to").1, at(&shown, "ved").1);
+    assert_eq!(at(&shown, "en").1 + 20, at(&shown, "to").1);
+}
+
+#[test]
+fn marks_that_end_in_another_order_go_on() {
+    let shown = page("", "<p><i>a <b>b</i> c</b> d</p>");
+    let bold = |said: &str| {
+        let found = shown.layout.paints.iter().find_map(|p| match p {
+            Paint::Text {
+                text, bold, face, ..
+            } if text.trim() == said => Some((*bold, face.italic)),
+            _ => None,
+        });
+        found.expect("words")
+    };
+    assert_eq!(
+        (bold("b"), bold("c"), bold("d")),
+        ((true, true), (true, false), (false, false))
+    );
+    let shown = page("", "<p>nytt<div>inni</p>etter</div>");
+    assert!(at(&shown, "etter").1 > at(&shown, "inni").1);
+}
+
+#[test]
+fn a_word_goes_below_what_floats_when_there_is_no_room_beside_it() {
+    let css = "main { width: 200px } i { float: left; width: 150px; height: 60px } p { margin: 0; line-height: 20px }";
+    let shown = page(css, "<main><i></i><p>Sentralbordet svarer</p></main>");
+    assert!(at(&shown, "Sentralbordet svarer").1 > 60);
+    assert_eq!(at(&shown, "Sentralbordet svarer").0, 0);
+}
+
+#[test]
+fn margins_that_share_the_room_keep_a_box_from_being_stretched() {
+    let css = "main { display: flex; height: 100px } p { width: 50px; margin: auto 0; background: #fe0000; line-height: 20px }";
+    assert_eq!(
+        one(&page(css, "<main><p>x</p></main>"), RED),
+        (0, 40, 50, 20)
+    );
+}
+
+#[test]
+fn what_has_something_in_it_weighs_as_that() {
+    let css = "div:has(.x) { color: #fe0000 } div { color: #0000fe } div:has(i) { color: #00fe00 }";
+    let shown = page(css, "<div><b class=x>ord</b><i>i</i></div>");
+    let ink = shown.layout.paints.iter().find_map(|p| match p {
+        Paint::Text { text, color, .. } if text == "ord" => Some(*color),
+        _ => None,
+    });
+    assert_eq!(ink, Some(Color::rgb(0xfe, 0, 0)));
+}
+
+#[test]
+fn a_cell_over_two_columns_gives_both_more_room() {
+    // The words across need more than those in the columns below.
+    let css = "table { border-spacing: 0 } td { padding: 0; line-height: 20px }";
+    let body = "<table><tr><td colspan=2>Overskrift over begge spaltene<tr><td>a<td>b</table>";
+    let shown = page(css, body);
+    assert_eq!(shown.layout.height, 40);
+    assert!(at(&shown, "b").0 > 60);
 }

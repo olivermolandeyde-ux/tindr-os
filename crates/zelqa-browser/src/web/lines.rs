@@ -82,6 +82,7 @@ pub struct Lines<'b> {
     pub frags: Vec<Frag<'b>>,
     pub free: Vec<(&'b Bx, i32, i32)>,
     pub base: Option<i32>,
+    pub last: Option<i32>,
     /// How many lines there are, and whether there were more than may be shown.
     lines: u16,
     pub over: bool,
@@ -104,6 +105,7 @@ impl<'b> Lines<'b> {
             frags: Vec::new(),
             free: Vec::new(),
             base: None,
+            last: None,
             lines: 0,
             over: false,
         };
@@ -246,7 +248,9 @@ impl<'b> Lines<'b> {
         if may && self.is_begun() && !matches!(self.row.last(), Some(Put::Space(_))) {
             self.may = Some(self.row.len());
         }
-        if word.wide > self.room() && !self.is_begun() && !holds && self.room() > 0 {
+        // Else it goes past the edge, as the page wants it, unless that is out of sight.
+        let cuts = b.look.breaks || whole(word.wide) + 24 > b.look.window;
+        if cuts && word.wide > self.room() && !self.is_begun() && !holds && self.room() > 0 {
             self.in_pieces(b, word, next);
             return;
         }
@@ -392,8 +396,9 @@ impl<'b> Lines<'b> {
             down = down.max(under);
         }
         let base = self.y + up;
-        if seen && self.base.is_none() {
-            self.base = Some(base);
+        if seen {
+            self.base = self.base.or(Some(base));
+            self.last = Some(base);
         }
         let left = (self.room() - used).max(0);
         let mut x = parts(self.edges.0)
@@ -549,7 +554,7 @@ fn whole_over(frag: &Frag<'_>, margin: &[i32; 4], middle: i32) -> i32 {
     if look.is_some_and(|l| l.middle) {
         return whole / 2 + middle;
     }
-    match (frag.base, look.is_some_and(|l| l.cut)) {
+    match (frag.last.or(frag.base), look.is_some_and(|l| l.cut)) {
         (Some(base), false) => margin[0] + base,
         _ => whole,
     }
