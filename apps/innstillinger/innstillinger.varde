@@ -65,13 +65,79 @@ fn heks(tall: Int) -> String {
 
 /// How far the Wi-Fi driver came with the card, in words.
 fn kortet(steg: Int) -> String {
-    if steg == 6 { return "Wi-Fi-kortet har startet. Det kan ikke koble til nett ennå." }
     if steg == 7 { return "Wi-Fi-kortet startet ikke. Nett over Wi-Fi virker ikke ennå." }
     if steg == 1 { return "Kortet er funnet og vekket (Intel 8086:7740)." }
     if steg == 2 { return "Kortet er funnet, men blir ikke gitt fra seg." }
     if steg == 3 { return "Kortet er funnet, men våkner ikke." }
     if steg == 4 { return "Kortet er funnet, men svarer ikke." }
     return "Kortet er funnet, men driveren når ikke registrene."
+}
+
+/// A network as the driver lists it: strength below zero, lock, channel and name.
+struct Nett {
+    let styrke: Int
+    let lås: Int
+    let kanal: Int
+    let navn: String
+}
+
+fn nettene(liste: String) -> [Nett] {
+    var ut: [Nett] = []
+    for linje in liste.splitt("\n") {
+        let deler = linje.splitt("\t")
+        if deler.antall == 4 {
+            if let styrke = Int.fra(deler[0]), let lås = Int.fra(deler[1]), let kanal = Int.fra(deler[2]) {
+                ut.leggTil(Nett(styrke: styrke, lås: lås, kanal: kanal, navn: deler[3]))
+            }
+        }
+    }
+    return ut
+}
+
+fn signal(styrke: Int) -> String {
+    if styrke <= 55 { return "Sterkt signal" }
+    if styrke <= 70 { return "Godt signal" }
+    if styrke <= 80 { return "Svakt signal" }
+    return "Veldig svakt signal"
+}
+
+/// How many of the sign's four parts are lit.
+fn streker(styrke: Int) -> Int {
+    if styrke <= 55 { return 4 }
+    if styrke <= 70 { return 3 }
+    if styrke <= 80 { return 2 }
+    return 1
+}
+
+fn funnet(antall: Int) -> String {
+    if antall == 0 { return "Leter etter nettverk …" }
+    if antall == 1 { return "Fant ett nettverk" }
+    return "Fant \(antall) nettverk"
+}
+
+/// The five strongest, or all of them.
+fn viste(nett: [Nett], alle: Bool) -> [Nett] {
+    if alle || nett.antall <= 5 { return nett }
+    var ut: [Nett] = []
+    for nummer in 0..<5 {
+        ut.leggTil(nett[nummer])
+    }
+    return ut
+}
+
+fn sikring(lås: Int) -> String {
+    if lås == 0 { return "Åpent" }
+    if lås == 1 { return "WEP, usikkert" }
+    if lås == 2 { return "WPA, gammelt" }
+    if lås == 3 { return "WPA2" }
+    if lås == 4 { return "WPA2 og WPA3" }
+    if lås == 5 { return "WPA3" }
+    return "Bedrift"
+}
+
+fn bånd(kanal: Int) -> String {
+    if kanal <= 14 { return "2,4 GHz" }
+    return "5 GHz"
 }
 
 /// A page for something ZELQA has no support for yet says so, and offers nothing.
@@ -144,6 +210,12 @@ app ZelqaInnstillinger {
     @tilstand var epost = ""
     @tilstand var kode = ""
     @tilstand var gammelt = ""
+    @tilstand var epostpassord = ""
+    @tilstand var alleNett = false
+    @tilstand var nettdetaljer = false
+    /// The network whose password is asked for, and the password.
+    @tilstand var valgtNett = ""
+    @tilstand var nettpassord = ""
     @tilstand var nytt = ""
     @tilstand var nyttIgjen = ""
     @tilstand var nyttUlike = false
@@ -160,8 +232,11 @@ app ZelqaInnstillinger {
         passord = ""
         igjen = ""
         gammelt = ""
+        epostpassord = ""
         nytt = ""
         nyttIgjen = ""
+        valgtNett = ""
+        nettpassord = ""
         for nummer in 0..<sider().antall {
             if sider()[nummer] == navn { sett("side", "\(nummer)") }
         }
@@ -209,7 +284,49 @@ app ZelqaInnstillinger {
         igjen = ""
     }
 
+    fn velgNett(navn: String) {
+        valgtNett = navn
+        nettpassord = ""
+    }
+
+    /// Hands the network and its password over. The password is not kept here.
+    fn kobleTil(navn: String) {
+        sett("nett.navn", navn)
+        sett("nett.passord", nettpassord)
+        sett("koble til nett", "1")
+        nettpassord = ""
+        valgtNett = ""
+    }
+
+    /// How it stands: 0 alone, 1 joining, 2 joined, and the rest what went wrong.
+    fn stilling() -> Int {
+        let deler = innstillinger.hent("nettstatus").splitt("\n")
+        if deler.antall == 2 {
+            if let tall = Int.fra(deler[0]) { return tall }
+        }
+        return 0
+    }
+
+    fn nettnavn() -> String {
+        let deler = innstillinger.hent("nettstatus").splitt("\n")
+        if deler.antall == 2 { return deler[1] }
+        return ""
+    }
+
+    fn nettbeskjed() -> String {
+        if stilling() == 1 { return "Kobler til \(nettnavn()) …" }
+        if stilling() == 2 { return "Koblet til \(nettnavn())" }
+        if stilling() == 3 { return "Feil passord til \(nettnavn())." }
+        if stilling() == 4 { return "\(nettnavn()) sa nei." }
+        if stilling() == 5 { return "\(nettnavn()) svarte ikke. Prøv igjen nærmere ruteren." }
+        if stilling() == 6 { return "\(nettnavn()) har en sikring ZELQA ikke kan ennå." }
+        if stilling() == 7 { return "Mistet \(nettnavn()). Prøver igjen …" }
+        return funnet(nettene(innstillinger.hent("nettverk")).antall)
+    }
+
     fn sendKode() {
+        sett("konto.gammelt", epostpassord)
+        epostpassord = ""
         sett("konto.epost", epost)
         sett("send epostkode", "1")
     }
@@ -244,6 +361,8 @@ app ZelqaInnstillinger {
         if svar == 5 { return "Feil eller utløpt kode." }
         if svar == 6 { return "Fikk ikke svar. Har maskinen nett?" }
         if svar == 7 { return "For mange forsøk. Prøv igjen senere." }
+        if svar == 9 { return "Passordet stemmer ikke." }
+        if svar == 10 { return "For mange feil passord. Vent et minutt og prøv igjen." }
         return ""
     }
 
@@ -254,6 +373,9 @@ app ZelqaInnstillinger {
         if svar == 3 { return "Passordet må ha minst fire tegn." }
         if svar == 4 { return "Passordet er for langt." }
         if svar == 5 { return "Passordet du har nå, stemmer ikke." }
+        if svar == 6 { return "For mange feil passord. Vent et minutt og prøv igjen." }
+        if svar == 7 { return "Det gikk ikke å bytte passordet." }
+        if svar == 8 { return "Det nye passordet kunne ikke lagres. Det gamle gjelder fortsatt." }
         return ""
     }
 
@@ -737,17 +859,29 @@ app ZelqaInnstillinger {
                                 }
                                 Tekst("E-post ved glemt passord").stil(.uthevet)
                                 if tall("epost") % 2 == 1 {
-                                    Tekst("E-posten er registrert. Glemmer du passordet, får du en kode dit.").stil(.dempet)
+                                    Tekst("Registrert: \(innstillinger.hent("epostadresse")). Glemmer du passordet, får du en kode dit.").stil(.dempet)
                                 }
                                 Kolonne(avstand: .s, justering: .strekk) {
                                     Tekstfelt(epost, hint: "E-postadresse") { ny in epost = ny }
+                                    if tall("epost") < 2 {
+                                        Tekstfelt(epostpassord, hint: "Passordet ditt") { ny in epostpassord = ny }.hemmelig()
+                                    }
                                 }
-                                Knapp("Send kode") { sendKode() }.stil(.dempet)
+                                Tekst("Adressen sendes til ZELQAs kontotjeneste, konto.konfidensiell.no, når du trykker Send kode. Ikke før.").stil(.dempet)
+                                if nytt == "" && kode == "" && epost != "" {
+                                    Knapp("Send kode") { sendKode() }.stil(.dempet).snarvei("\n")
+                                } else {
+                                    Knapp("Send kode") { sendKode() }.stil(.dempet)
+                                }
                                 if tall("epostsvar") == 2 || tall("epostsvar") == 5 {
                                     Kolonne(avstand: .s, justering: .strekk) {
                                         Tekstfelt(kode, hint: "Koden du fikk, åtte sifre") { ny in kode = ny }
                                     }
-                                    Knapp("Bekreft koden") { bekreftKode() }.stil(.dempet)
+                                    if nytt == "" && kode != "" {
+                                        Knapp("Bekreft koden") { bekreftKode() }.stil(.dempet).snarvei("\n")
+                                    } else {
+                                        Knapp("Bekreft koden") { bekreftKode() }.stil(.dempet)
+                                    }
                                 }
                                 if epostbeskjed() != "" {
                                     Tekst(epostbeskjed()).stil(.dempet)
@@ -760,7 +894,11 @@ app ZelqaInnstillinger {
                                     Tekstfelt(nytt, hint: "Nytt passord, minst fire tegn") { ny in nytt = ny }.hemmelig()
                                     Tekstfelt(nyttIgjen, hint: "Nytt passord en gang til") { ny in nyttIgjen = ny }.hemmelig()
                                 }
-                                Knapp("Bytt passord") { byttPassord() }.stil(.dempet)
+                                if nytt != "" {
+                                    Knapp("Bytt passord") { byttPassord() }.stil(.dempet).snarvei("\n")
+                                } else {
+                                    Knapp("Bytt passord") { byttPassord() }.stil(.dempet)
+                                }
                                 if passordbeskjed() != "" {
                                     Tekst(passordbeskjed()).stil(.dempet)
                                 }
@@ -824,12 +962,88 @@ app ZelqaInnstillinger {
                             Tekst("Språket på skjermen er norsk bokmål. Flere språk kommer.").stil(.dempet)
                         }
                         if valgt() == "Wi-Fi" && tall("wifi") > 0 {
-                            // What the driver has read, for the one who is making it work.
-                            Kolonne(avstand: .s, justering: .strekk) {
-                                Tekst(kortet(steg: tall("wifi")))
-                                Tekst("Utgave \(heks(tall: tall("wifi-utgave")))  ·  radio \(heks(tall: tall("wifi-radio")))")
-                                Tekst("Nett over Wi-Fi virker ikke ennå.").stil(.dempet)
-                            }.utfylling(.m).stil(.dempet)
+                            if tall("wifi") == 6 {
+                                Kolonne(justering: .strekk) {
+                                    Rekke(fordeling: .mellomrom) {
+                                        Rekke(avstand: .m) {
+                                            Ikon("stor:wifi")
+                                            Kolonne(avstand: .xs) {
+                                                Tekst("Trådløst nett").stil(.uthevet)
+                                                if på("wifi-på") {
+                                                    Tekst(nettbeskjed()).stil(.dempet)
+                                                } else {
+                                                    Tekst("Av").stil(.dempet)
+                                                }
+                                            }
+                                        }
+                                        Bryter(på("wifi-på")) { snu("wifi-på") }
+                                    }
+                                }.utfylling(.m).stil(.dempet)
+                                if på("wifi-på") && nettene(innstillinger.hent("nettverk")).antall > 0 {
+                                    Tekst("Nettverk i nærheten").stil(.dempet)
+                                    Kolonne(avstand: .m, justering: .strekk) {
+                                        for nett in viste(nettene(innstillinger.hent("nettverk")), alleNett) {
+                                            Rekke(fordeling: .mellomrom) {
+                                                Rekke(avstand: .m) {
+                                                    Ikon("signal:\(streker(nett.styrke))").etikett(signal(nett.styrke))
+                                                    Kolonne(avstand: .xs) {
+                                                        Tekst(nett.navn)
+                                                        Tekst("\(sikring(nett.lås))  ·  \(bånd(nett.kanal))").stil(.dempet)
+                                                    }
+                                                }
+                                                Rekke(avstand: .m) {
+                                                    if stilling() == 2 && nett.navn == nettnavn() {
+                                                        Knapp("Koble fra") { sett("koble fra nett", "1") }.stil(.dempet)
+                                                        Ikon("valgt").etikett("Tilkoblet")
+                                                    } else {
+                                                        if (nett.lås == 3 || nett.lås == 4) && nett.navn != valgtNett && stilling() != 1 {
+                                                            Knapp("Koble til") { velgNett(nett.navn) }.stil(.dempet).etikett("Koble til \(nett.navn)")
+                                                        }
+                                                        if nett.lås > 0 {
+                                                            Ikon("svak:lås").etikett("Låst")
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if nett.navn == valgtNett {
+                                                Kolonne(avstand: .s, justering: .strekk) {
+                                                    Tekstfelt(nettpassord, hint: "Passord til \(nett.navn)") { ny in nettpassord = ny }.hemmelig()
+                                                    Rekke(avstand: .s) {
+                                                        Knapp("Koble til") { kobleTil(nett.navn) }.stil(.uthevet).snarvei("\n")
+                                                        Knapp("Avbryt") { velgNett("") }.stil(.dempet)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }.utfylling(.m).stil(.dempet)
+                                    if nettene(innstillinger.hent("nettverk")).antall > 5 {
+                                        if alleNett {
+                                            Knapp("Vis færre") { alleNett = false }.stil(.dempet)
+                                        } else {
+                                            Knapp("Vis alle") { alleNett = true }.stil(.dempet)
+                                        }
+                                    }
+                                }
+                                if innstillinger.hent("nettlogg") != "" {
+                                    if nettdetaljer {
+                                        Knapp("Skjul detaljer") { nettdetaljer = false }.stil(.dempet)
+                                        Kolonne(avstand: .xs) {
+                                            for linje in innstillinger.hent("nettlogg").splitt("\n") {
+                                                Tekst(linje).stil(.dempet)
+                                            }
+                                        }
+                                    } else {
+                                        Knapp("Vis detaljer") { nettdetaljer = true }.stil(.dempet)
+                                    }
+                                }
+                                Tekst("Foreløpig virker nett med WPA2-passord. Passordet blir på denne maskinen, og må skrives på nytt etter omstart.").stil(.dempet)
+                            } else {
+                                // What the driver has read, for the one who is making it work.
+                                Kolonne(avstand: .s, justering: .strekk) {
+                                    Tekst(kortet(steg: tall("wifi")))
+                                    Tekst("Utgave \(heks(tall: tall("wifi-utgave")))  ·  radio \(heks(tall: tall("wifi-radio")))")
+                                }.utfylling(.m).stil(.dempet)
+                            }
                         }
                         if valgt() == "Lyd" && på("lydkort") {
                             Kolonne(justering: .strekk) {

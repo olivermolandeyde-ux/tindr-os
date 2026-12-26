@@ -2,6 +2,8 @@
 //! The networks around, from the frames in which they say their names. All of it was
 //! sent by strangers: nothing is taken for granted about lengths or contents.
 
+use core::fmt::Write;
+
 /// A frame from the air, as the firmware hands it on.
 pub const FRAME: (u8, u8) = (0x00, 0xc1);
 /// What the firmware says of a frame, before the frame itself.
@@ -13,7 +15,12 @@ const HEADER: usize = 24;
 const FIXED: usize = 12;
 const NAME: u8 = 0;
 const CHANNEL: u8 = 3;
+const SPEEDS: u8 = 1;
+const MORE_SPEEDS: u8 = 50;
+const MAIL: u8 = 5;
 const RSN: u8 = 48;
+const MOST_RATES: usize = 16;
+const MOST_RSN: usize = 66;
 const OF_MAKERS: u8 = 221;
 
 /// What it takes to get in.
@@ -38,8 +45,19 @@ pub struct Network {
     /// How strong it is, in dBm: nearer 0 is stronger.
     pub strength: i8,
     pub lock: Lock,
+    /// Time units between its beacons, and beacons between those that say who has mail.
+    pub interval: u16,
+    pub dtim: u8,
+    /// Speeds it knows, in halves of Mbit/s; the top bit marks those all must know.
+    pub(crate) rates: [u8; MOST_RATES],
+    pub(crate) rate_count: usize,
+    /// Its own words on how to get in, as an element.
+    rsn: [u8; MOST_RSN],
+    rsn_length: usize,
     name: [u8; 32],
     length: u8,
+    /// Scans since it was last heard.
+    missed: u8,
 }
 
 impl Network {
@@ -47,17 +65,45 @@ impl Network {
     pub fn name(&self) -> &[u8] {
         &self.name[..usize::from(self.length)]
     }
+
+    /// What it offers, as the element that says so; empty when it offers nothing.
+    pub fn offered(&self) -> &[u8] {
+        &self.rsn[..self.rsn_length]
+    }
+
+    /// Whether it can be joined as far as is written: with a shared password, and AES
+    /// for all.
+    pub fn joinable(&self) -> bool {
+        let aes = self.rsn.get(4..8) == Some(&[0x00, 0x0f, 0xac, 4]);
+        matches!(self.lock, Lock::Wpa2 | Lock::Wpa2And3) && self.rsn_length > 0 && aes
+    }
+
+    /// Its speeds as the card numbers them, a bit each.
+    pub(crate) fn speeds(&self) -> u16 {
+        const NUMBERED: [u8; 12] = [2, 4, 11, 22, 12, 18, 24, 36, 48, 72, 96, 108];
+        let known = |speed: &u8| {
+            self.rates[..self.rate_count]
+                .iter()
+                .any(|r| r & 0x7f == *speed)
+        };
+        let bits = NUMBERED.iter().zip(0u16..);
+        bits.filter(|(speed, _)| known(speed))
+            .fold(0, |all, (_, bit)| all | 1 << bit)
+    }
+}
+
+/// What the firmware says of a whole frame, and the frame.
+pub(crate) fn frame(message: &[u8]) -> Option<(&[u8], &[u8])> {
+    let about = message.get(..ABOUT)?;
+    let length = usize::from(u16::from_le_bytes([about[0], about[1]]));
+    let frame = message.get(ABOUT..ABOUT.checked_add(length)?)?;
+    (about[12] & WHOLE == WHOLE && frame.len() >= HEADER).then_some((about, frame))
 }
 
 /// The network that a message of kind [`FRAME`] tells of. `None` for other frames and
 /// for damaged ones.
 pub fn network(message: &[u8]) -> Option<Network> {
-    let about = message.get(..ABOUT)?;
-    let length = usize::from(u16::from_le_bytes([about[0], about[1]]));
-    let frame = message.get(ABOUT..ABOUT.checked_add(length)?)?;
-    if about[12] & WHOLE != WHOLE {
-        return None;
-    }
+    let (about, frame) = frame(message)?;
     // A network that says it is there, or answers one that asked.
     if !matches!(frame.first()?, 0x80 | 0x50) {
         return None;
@@ -69,8 +115,15 @@ pub fn network(message: &[u8]) -> Option<Network> {
         channel: about[42],
         strength: strength(about[40], about[41]),
         lock: if locked { Lock::Wep } else { Lock::Open },
+        interval: u16::from_le_bytes([fixed[8], fixed[9]]),
+        dtim: 1,
+        rates: [0; MOST_RATES],
+        rate_count: 0,
+        rsn: [0; MOST_RSN],
+        rsn_length: 0,
         name: [0; 32],
         length: 0,
+        missed: 0,
     };
     let (mut named, mut rsn) = (false, false);
     for (kind, data) in elements(&frame[HEADER + FIXED..]) {
@@ -88,7 +141,21 @@ pub fn network(message: &[u8]) -> Option<Network> {
             RSN if !rsn => {
                 rsn = true;
                 found.lock = rsn_lock(data);
+                if let Some(room) = found.rsn.get_mut(..2 + data.len()) {
+                    room[..2].copy_from_slice(&[RSN, data.len() as u8]);
+                    room[2..].copy_from_slice(data);
+                    found.rsn_length = room.len();
+                }
             }
+            SPEEDS | MORE_SPEEDS => {
+                for &rate in data {
+                    if let Some(room) = found.rates.get_mut(found.rate_count) {
+                        *room = rate;
+                        found.rate_count += 1;
+                    }
+                }
+            }
+            MAIL if data.len() >= 2 => found.dtim = data[1],
             OF_MAKERS if !rsn && data.starts_with(&[0x00, 0x50, 0xf2, 0x01]) => {
                 found.lock = Lock::Wpa;
             }
@@ -143,6 +210,23 @@ fn rsn_lock(data: &[u8]) -> Lock {
     }
 }
 
+struct Line<'a> {
+    out: &'a mut [u8],
+    at: usize,
+}
+
+impl Write for Line<'_> {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        let end = self.at + text.len();
+        let room = self.out.get_mut(self.at..end).ok_or(core::fmt::Error)?;
+        room.copy_from_slice(text.as_bytes());
+        self.at = end;
+        Ok(())
+    }
+}
+
+/// Scans in a row a network may be missing from.
+const MISSED: u8 = 3;
 /// Networks kept: enough for a block of flats, and the strongest when there are more.
 pub const MOST: usize = 48;
 
@@ -180,6 +264,57 @@ impl Around {
                 *weakest = new;
             }
         }
+    }
+
+    /// Before a new scan: those not heard in the last few are gone. A weak one is often
+    /// missed once.
+    pub fn next_scan(&mut self) {
+        for place in &mut self.list {
+            if let Some(network) = place {
+                network.missed += 1;
+                if network.missed > MISSED {
+                    *place = None;
+                }
+            }
+        }
+    }
+
+    /// Writes the named ones for the desktop, a line each: strength without its minus,
+    /// lock, channel and name with tabs between. Gives how much was written.
+    pub fn write(&self, out: &mut [u8]) -> usize {
+        let mut length = 0;
+        for network in self.named() {
+            let Ok(name) = core::str::from_utf8(network.name()) else {
+                continue;
+            };
+            let mut line = Line {
+                out: &mut *out,
+                at: length,
+            };
+            let (below, lock) = (network.strength.unsigned_abs(), network.lock as u8);
+            let channel = network.channel;
+            // A whole line or none.
+            let whole = write!(line, "{below}\t{lock}\t{channel}\t").is_ok()
+                && name.chars().all(|c| {
+                    line.write_char(if c.is_control() { '?' } else { c })
+                        .is_ok()
+                })
+                && line.write_char('\n').is_ok();
+            if !whole {
+                break;
+            }
+            length = line.at;
+        }
+        length
+    }
+
+    /// The strongest of this name that can be joined, or else the strongest of the name.
+    pub fn best(&self, name: &[u8]) -> Option<Network> {
+        let named = || self.list.iter().flatten().filter(|n| n.name() == name);
+        let joinable = named().filter(|n| n.joinable()).max_by_key(|n| n.strength);
+        joinable
+            .or_else(|| named().max_by_key(|n| n.strength))
+            .copied()
     }
 
     /// How many were heard, with the hidden ones and each sender of the same name.

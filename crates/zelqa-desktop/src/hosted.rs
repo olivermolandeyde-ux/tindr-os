@@ -284,6 +284,7 @@ impl Desktop {
         out[usize::from(setting::SOUND_CARD)] = u32::from(self.sound_card);
         out[usize::from(setting::START_SOUND)] = u32::from(prefs.start_sound());
         out[usize::from(setting::NOTICE_SOUND)] = u32::from(prefs.notice_sound());
+        out[usize::from(setting::WIFI_ON)] = u32::from(prefs.wifi());
         out
     }
 
@@ -306,6 +307,7 @@ impl Desktop {
             setting::LAYOUT if value < crate::prefs::LAYOUTS => prefs.set_layout(value),
             setting::START_SOUND if value <= 1 => prefs.set_start_sound(on),
             setting::NOTICE_SOUND if value <= 1 => prefs.set_notice_sound(on),
+            setting::WIFI_ON if value <= 1 => prefs.set_wifi(on),
             _ => return false,
         }
         if prefs == self.prefs {
@@ -414,6 +416,14 @@ impl Desktop {
                 self.mail_confirm();
                 return false;
             }
+            setting::JOIN => {
+                self.join_wifi();
+                return false;
+            }
+            setting::LEAVE => {
+                self.leave_wifi();
+                return false;
+            }
             setting::NEW_PASSWORD => {
                 self.new_password();
                 return false;
@@ -453,7 +463,8 @@ impl Desktop {
             | setting::LAYOUT
             | setting::CONTRAST
             | setting::START_SOUND
-            | setting::NOTICE_SOUND => {
+            | setting::NOTICE_SOUND
+            | setting::WIFI_ON => {
                 return self.set_pref(key, value);
             }
             _ => return false,

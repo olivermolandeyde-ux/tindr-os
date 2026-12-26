@@ -201,6 +201,8 @@ fn build_desktop_deps(root: &Path, target: &str) -> (PathBuf, PathBuf, Vec<PathB
             "zelqa-design",
             "--package",
             "zelqa-fetch",
+            "--package",
+            "zelqa-wpa",
             "--lib",
             "--release",
             "--target",
@@ -236,6 +238,7 @@ fn build_desktop_deps(root: &Path, target: &str) -> (PathBuf, PathBuf, Vec<PathB
         "userland/xhci",
         "userland/iwlwifi",
         "crates/zelqa-wifi",
+        "crates/zelqa-wpa",
         "third_party/varde",
         "design",
     ] {
@@ -757,13 +760,6 @@ fn main() {
         "e1000e.elf",
         std::slice::from_ref(&rt_extern),
     );
-    let iwlwifi = build_bin(
-        user_target,
-        &out_dir,
-        &root.join("userland/iwlwifi/main.rs"),
-        "iwlwifi.elf",
-        &[rt_extern.clone(), wifi_extern.clone()],
-    );
     let hda = build_bin(
         user_target,
         &out_dir,
@@ -862,6 +858,18 @@ fn main() {
         let path = desktop_rlib.with_file_name(format!("lib{name}.rlib"));
         path.to_string_lossy().into_owned()
     };
+    let iwlwifi = build_bin_with_deps(
+        user_target,
+        &out_dir,
+        &root.join("userland/iwlwifi/main.rs"),
+        "iwlwifi.elf",
+        &[
+            rt_extern.clone(),
+            wifi_extern.clone(),
+            ("zelqa_wpa", library("zelqa_wpa")),
+        ],
+        &desktop_deps,
+    );
     let varde_app = build_bin_with_deps(
         user_target,
         &out_dir,
@@ -894,13 +902,14 @@ fn main() {
             ("zelqa_gfx", gfx_rlib.to_string_lossy().into_owned()),
             input_extern.clone(),
             window_extern.clone(),
+            wifi_extern.clone(),
         ],
         &desktop_deps,
     );
-    println!(
-        "cargo:rerun-if-changed={}",
-        root.join("userland/display/apps.rs").display()
-    );
+    for file in ["apps.rs", "sound.rs", "wifi.rs"] {
+        let path = root.join("userland/display").join(file);
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
     let roomtest = build_bin(
         user_target,
         &out_dir,

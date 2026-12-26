@@ -37,6 +37,7 @@ use settings::{ROWS, Row, settings_row_rect};
 mod account;
 mod lock;
 mod mail;
+pub use account::WifiAsk;
 pub use account::answer as account_answer;
 pub use mail::word as mail_word;
 pub mod caret;
@@ -488,6 +489,7 @@ pub struct Desktop {
     pub(crate) welcome_opened: bool,
     pub(crate) account: account::Account,
     pub(crate) mail: mail::Mail,
+    pub(crate) wifi: account::WifiWish,
     /// There is a data disk, so what is made is kept.
     pub(crate) storage: bool,
     pub theme: Theme,
@@ -593,6 +595,7 @@ impl Desktop {
             welcome_opened: false,
             account: Default::default(),
             mail: Default::default(),
+            wifi: Default::default(),
             storage: false,
             theme: Theme::Dark,
             workspaces: vec![Workspace::new("Hoved")],

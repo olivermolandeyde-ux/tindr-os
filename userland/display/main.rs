@@ -12,6 +12,7 @@ extern crate alloc;
 
 mod apps;
 mod sound;
+mod wifi;
 
 use alloc::format;
 use alloc::vec;
@@ -591,6 +592,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let mut mail = None;
     offer_random(&mut desktop);
     let mut sound = sound::Sound::default();
+    let mut wifi = wifi::Wifi::default();
     set_alarm(input, &desktop, false, false, false, true);
     loop {
         let n = recv(input, &mut event);
@@ -730,6 +732,16 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         hosted.serve_reader(&mut desktop);
         offer_random(&mut desktop);
         changed |= hosted.serve_account(&mut desktop, input);
+        // Told the settings app with its other settings, just below.
+        let networks_shown = hosted.shows_wifi(&desktop);
+        if let Some(ask) = desktop.take_wifi_ask() {
+            wifi.ask(&ask);
+        }
+        if wifi.go(networks_shown, input) {
+            hosted.networks.clone_from(&wifi.list);
+            hosted.standing.clone_from(&wifi.standing);
+            hosted.wifi_log.clone_from(&wifi.log);
+        }
         // After the apps have been heard: what one of them asks for is sent at once.
         changed |= sound.go(&mut desktop, started, pointer.held());
         hosted.pass_on(&mut desktop, input);
@@ -782,7 +794,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
         if changed_screen || rang || hosted.waiting() || fading {
             let waiting = hosted.waiting();
-            let seeking = looking || sound.seeking(started);
+            let seeking = looking || sound.seeking(started) || networks_shown || wifi.waiting();
             set_alarm(input, &desktop, writer.is_some(), waiting, fading, seeking);
         }
         changed = false;

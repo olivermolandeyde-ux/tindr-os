@@ -11,9 +11,11 @@ pub mod air;
 pub mod boot;
 pub mod fw;
 pub mod init;
+pub mod join;
 pub mod pnvm;
 pub mod rx;
 pub mod scan;
+pub mod talk;
 pub mod tx;
 
 #[cfg(test)]
@@ -24,6 +26,9 @@ mod tx_tests;
 
 #[cfg(test)]
 mod rx_tests;
+
+#[cfg(test)]
+mod join_tests;
 
 #[cfg(test)]
 mod scan_tests;
@@ -144,6 +149,12 @@ impl Causes {
             Signals::Own => self.other & (INT_HARDWARE_ERROR | OWN_SOFTWARE_ERROR | OWN_FATAL) != 0,
         }
     }
+}
+
+/// Tells the card how far queue `number` of frames is filled.
+pub fn ring_queue(card: &mut impl Card, number: u16, index: u16) {
+    core::sync::atomic::fence(core::sync::atomic::Ordering::SeqCst);
+    card.write(WRITE_POINTER, u32::from(index) | u32::from(number) << 16);
 }
 
 /// Whether the machine lets the radio be on: a key or a switch may hold it off.

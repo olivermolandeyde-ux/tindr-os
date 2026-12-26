@@ -2810,3 +2810,18 @@ sier fra når ingen datadisk tar vare på brukeren; ødelagt disk holder ikke sk
 ingen taster tas imot før låsen kan være på plass; ingen velkomst bak låsen; markør i feltet;
 tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn etter omstarten.
 `new-user`, `login`, `storage`, `app-welcome` grønne på begge. Ny vurdering gjenstår.
+
+## 2026-12-26 (kveld) – nettene høres, og innloggingen rettes
+
+- **wifi12 på Olivers HP:** hele rekka med ordrer og søket gikk gjennom på første forsøk. Seks
+  nett med navn, det sterkeste på -48 dBm.
+- **Tredje vurdering av innloggingen** (fersk underagent, 7451bec): låseskjerm 5, lage bruker 5,
+  Bruker-siden **3**. Funnene er rettet: ny kode kan sendes fra låseskjermen (Tab), feil bytte
+  sier ikke lenger «byttet», e-posten kan bare byttes med passordet og bare til adressen koden
+  ble bedt om for, adressen vises, et passord som ikke ble lagret tar ikke med seg brukeren,
+  ventetiden gjelder også i Innstillinger, og siden sier hvor adressen sendes. Trenger ny vurdering.
+- **Wi-Fi-siden:** Oliver ga 2, så 3, så **5**: ekte av/på, bølger i gull, rolige låser. Siden har
+  fått «Koble til» med passordfelt etterpå, og er ikke vurdert med det.
+- **Tilkobling (wifi13, ikke prøvd på HP-en ennå):** `zelqa-wpa` (WPA2, prøvd mot tallene i
+  standarden og mot et etterlignet nett), `join.rs` (ordrer og rammer, plassene målt mot Intels
+  strukturer) og `link.rs` i driveren.

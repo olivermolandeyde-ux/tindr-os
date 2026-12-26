@@ -5478,10 +5478,7 @@ fn settings_shows_what_the_wifi_driver_has_read() {
     b.shows("Utgave 00460440  ·  radio abcd1234");
     assert!(!b.texts().iter().any(|t| t == "Ikke støttet ennå"));
     for (state, words) in [
-        (
-            "6",
-            "Wi-Fi-kortet har startet. Det kan ikke koble til nett ennå.",
-        ),
+        ("6", "Trådløst nett"),
         (
             "7",
             "Wi-Fi-kortet startet ikke. Nett over Wi-Fi virker ikke ennå.",
@@ -5495,6 +5492,105 @@ fn settings_shows_what_the_wifi_driver_has_read() {
         b.app.refresh();
         settle(&mut b);
         b.shows(words);
+        if state == "6" {
+            b.shows("Av");
+            // Turned on with its switch: it is asked for, and it looks.
+            let at = switches(&b)[0];
+            b.click_at(at);
+            settle(&mut b);
+            let last = asked(&b).pop().unwrap();
+            assert_eq!(last, ("wifi-på".into(), "1".into()));
+            b.shows("Leter etter nettverk …");
+            let list = "48\t3\t100\tBlåbær 5G\n83\t0\t6\tGjest\ntull\nx\t1\t2\t3\n";
+            let mut disk = b.machine.0.borrow_mut();
+            disk.settings.push(("nettverk".into(), list.into()));
+            drop(disk);
+            b.app.refresh();
+            settle(&mut b);
+            for words in [
+                "Blåbær 5G",
+                "WPA2  ·  5 GHz",
+                "Fant 2 nettverk",
+                "Gjest",
+                "Åpent  ·  2,4 GHz",
+            ] {
+                b.shows(words);
+            }
+            // The locked one alone has a lock, and what is no network is not shown.
+            let nodes = b.nodes();
+            let locks = nodes
+                .iter()
+                .filter(|n| n.kind == Kind::Icon && n.text == "svak:lås");
+            assert_eq!(locks.count(), 1);
+            let signals = nodes.iter().filter(|n| n.text.starts_with("signal:"));
+            let signals: Vec<&str> = signals.map(|n| n.text.as_str()).collect();
+            assert_eq!(signals, ["signal:4", "signal:1"]);
+            assert!(!b.texts().iter().any(|t| t == "tull" || t == "3"));
+            // The locked one asks for its password, hands both over and keeps neither.
+            let before = asked(&b).len();
+            b.click("Koble til");
+            settle(&mut b);
+            let at = b.nodes().iter().position(|n| n.is_secret()).unwrap();
+            let at = b.centre(at);
+            b.click_at(at);
+            for c in "hemmelig1".chars() {
+                b.key(Key::Char(c));
+            }
+            b.key(Key::Enter);
+            settle(&mut b);
+            let pair = |a: &str, b: &str| (String::from(a), String::from(b));
+            assert_eq!(
+                asked(&b)[before..],
+                [
+                    pair("nett.navn", "Blåbær 5G"),
+                    pair("nett.passord", "hemmelig1"),
+                    pair("koble til nett", "1")
+                ]
+            );
+            assert!(!b.nodes().iter().any(|n| n.is_secret()));
+            for (standing, words) in [
+                ("1\nBlåbær 5G", "Kobler til Blåbær 5G …"),
+                ("3\nBlåbær 5G", "Feil passord til Blåbær 5G."),
+                ("2\nBlåbær 5G", "Koblet til Blåbær 5G"),
+            ] {
+                let mut disk = b.machine.0.borrow_mut();
+                disk.settings.retain(|s| s.0 != "nettstatus");
+                disk.settings.push(("nettstatus".into(), standing.into()));
+                drop(disk);
+                b.app.refresh();
+                settle(&mut b);
+                b.shows(words);
+            }
+            // What the driver did is there to be read when it is asked for.
+            let log = ("nettlogg".into(), "joined 1\nstands 2".into());
+            b.machine.0.borrow_mut().settings.push(log);
+            b.app.refresh();
+            settle(&mut b);
+            assert!(!b.texts().iter().any(|t| t == "stands 2"));
+            b.click("Vis detaljer");
+            settle(&mut b);
+            b.shows("stands 2");
+            b.click("Koble fra");
+            settle(&mut b);
+            assert_eq!(asked(&b).pop(), Some(pair("koble fra nett", "1")));
+            // Of many the strongest five are shown until all are asked for.
+            let many: String = (0..9).map(|n| format!("5{n}\t3\t6\tNett {n}\n")).collect();
+            for setting in &mut b.machine.0.borrow_mut().settings {
+                if setting.0 == "nettverk" {
+                    setting.1.clone_from(&many);
+                }
+            }
+            b.app.refresh();
+            settle(&mut b);
+            b.shows("Nett 4");
+            assert!(!b.texts().iter().any(|t| t == "Nett 5"));
+            // The key is below what the window shows.
+            b.h = 900;
+            b.app.resize(760, 900, 1);
+            b.click("Vis alle");
+            settle(&mut b);
+            b.shows("Nett 8");
+        }
     }
 }
 
@@ -6094,11 +6190,16 @@ fn the_user_page_hands_over_the_address_the_code_and_a_new_password() {
     let before = asked(&b).len();
     let pair = |a: &str, b: &str| (String::from(a), String::from(b));
     write(&mut b, "E-postadresse", "ola@x.no");
+    write(&mut b, "Passordet ditt", "hemmelig");
     b.click("Send kode");
     settle(&mut b);
     assert_eq!(
         asked(&b)[before..],
-        [pair("konto.epost", "ola@x.no"), pair("send epostkode", "1")]
+        [
+            pair("konto.gammelt", "hemmelig"),
+            pair("konto.epost", "ola@x.no"),
+            pair("send epostkode", "1")
+        ]
     );
     // The field for the code comes when one has been sent for.
     b.machine

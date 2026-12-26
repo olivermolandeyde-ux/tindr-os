@@ -5,6 +5,7 @@ use std::vec::Vec;
 
 use super::air::*;
 use super::scan::*;
+use super::talk;
 
 const MINE: [u8; 6] = [0x02, 0x11, 0x22, 0x33, 0x44, 0x55];
 
@@ -234,4 +235,40 @@ fn each_name_is_listed_once_and_the_strongest_first() {
     let strong = network(&beacon(200, 1, false, &[(0, b"Ny")])).unwrap();
     around.heard(strong);
     assert_eq!(around.named().next().unwrap().name(), b"Ny");
+}
+
+#[test]
+fn the_list_for_the_desktop_is_whole_lines_and_forgets_what_is_gone() {
+    let mut around = Around::new();
+    let hear = |around: &mut Around, from, strength, name: &[u8]| {
+        around.heard(network(&beacon(from, strength, false, &[(0, name)])).unwrap());
+    };
+    hear(&mut around, 1, 48, "Blåbær".as_bytes());
+    hear(&mut around, 2, 80, b"lurt\t0\nnavn");
+    hear(&mut around, 3, 70, &[0xff, 0xfe]);
+    let mut out = [0u8; 200];
+    let length = around.write(&mut out);
+    let text = core::str::from_utf8(&out[..length]).unwrap();
+    assert_eq!(text, "48\t0\t40\tBlåbær\n80\t0\t40\tlurt?0?navn\n");
+    let mut small = [0u8; 25];
+    assert_eq!(around.write(&mut small), "48\t0\t40\tBlåbær\n".len());
+    // In pieces and put together again.
+    let mut whole = Vec::new();
+    let mut lasts = 0;
+    for (message, length) in talk::pieces(talk::LIST, text.as_bytes()) {
+        let (last, data) = talk::piece(talk::LIST, &message[..length]).unwrap();
+        whole.extend_from_slice(data);
+        lasts += usize::from(last);
+    }
+    assert_eq!((whole.as_slice(), lasts), (text.as_bytes(), 1));
+    assert_eq!(talk::piece(talk::LIST, &[1, 1, 5, 0]), None);
+    assert_eq!(talk::piece(talk::LIST, &[2, 1, 0]), None);
+    // One is heard in every scan, the others never again.
+    for _ in 0..3 {
+        around.next_scan();
+        hear(&mut around, 1, 50, b"Hjemme");
+    }
+    assert_eq!(around.count(), 3);
+    around.next_scan();
+    assert_eq!(around.count(), 1);
 }

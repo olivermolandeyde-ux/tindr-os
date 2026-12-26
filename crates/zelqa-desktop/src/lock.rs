@@ -100,6 +100,8 @@ impl Desktop {
             } else if self.mail.sent_to_lock {
                 if inside(arrow(w, h, k), x, y) {
                     self.mail_sign_in();
+                } else if inside(link(w, h, k), x, y) {
+                    self.mail_forgot();
                 }
             } else if inside(field(w, h, k), x, y) {
                 self.mail_forgot();
@@ -117,6 +119,8 @@ impl Desktop {
             Key::Escape => self.show_forgot(false),
             Key::Enter if !self.mail_confirmed() => self.show_forgot(false),
             Key::Enter if self.mail.sent_to_lock => self.mail_sign_in(),
+            // The keyboard's way to a new code, when the first did not come or is too old.
+            Key::Tab if self.mail.sent_to_lock => self.mail_forgot(),
             Key::Enter => self.mail_forgot(),
             Key::Char(c) if self.mail.sent_to_lock && c.is_ascii_digit() => {
                 if self.mail.code.len() < 8 {
@@ -143,14 +147,18 @@ impl Desktop {
     }
 
     /// What is said about the last try.
-    fn sign_in_word(&self) -> &'static str {
+    fn sign_in_word(&self) -> String {
         if !self.locked() {
-            return "Slik ser innloggingen ut. Trykk Enter for å gå tilbake.";
+            return "Slik ser innloggingen ut. Trykk Enter for å gå tilbake.".into();
         }
         match self.account_answer() {
-            account_answer::WRONG => "Feil passord",
-            account_answer::WAIT => "Vent litt før du prøver igjen",
-            _ => "",
+            account_answer::WRONG => "Feil passord".into(),
+            account_answer::WAIT => match self.seconds_to_wait() {
+                0 => "Nå kan du prøve igjen".into(),
+                1 => "Vent 1 sekund før du prøver igjen".into(),
+                n => format!("Vent {n} sekunder før du prøver igjen"),
+            },
+            _ => String::new(),
         }
     }
 
@@ -265,14 +273,14 @@ impl Desktop {
 
         let word = self.sign_in_word();
         if !word.is_empty() {
-            let width = text_w(word, body) + 28 * k;
+            let width = text_w(&word, body) + 28 * k;
             let ground = Rect::new((w - width) / 2, f.y + f.h + 14 * k, width, 28 * k);
             c.fill_round_rect(ground, ground.h / 2, black, 170);
-            centred(c, word, f.y + f.h + 32 * k, body, WHITE, k);
+            centred(c, &word, f.y + f.h + 32 * k, body, WHITE, k);
         }
         if self.may_have_forgotten() {
             let r = link(w, h, k);
-            centred(c, "Glemt passordet?", r.y + 20 * k, body, p.accent, k);
+            centred(c, "Glemt passordet? (Tab)", r.y + 20 * k, body, p.accent, k);
         }
     }
 
@@ -306,6 +314,14 @@ impl Desktop {
                 false => (code, WHITE),
             };
             draw_text(c, text, f.x + 18 * k, f.y + f.h / 2 + 5 * k, body, color);
+            let after = match code.is_empty() {
+                true => f.x + 13 * k,
+                false => f.x + 20 * k + text_w(code, body),
+            };
+            let caret = Rect::new(after, f.y + 10 * k, 2 * k, f.h - 20 * k);
+            c.fill_round_rect(caret, 0, p.accent, 255);
+            let new = link(w, h, k);
+            centred(c, "Send ny kode (Tab)", new.y + 20 * k, body, p.accent, k);
             let a = arrow(w, h, k);
             let ready = code.len() == 8;
             let ground = if ready { p.accent } else { WHITE };

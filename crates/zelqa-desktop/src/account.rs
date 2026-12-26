@@ -22,10 +22,42 @@ pub mod answer {
     pub const NAME_LONG: u32 = 9;
 }
 
+/// What is asked of the Wi-Fi driver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WifiAsk {
+    /// The network's name and its password, a line end between.
+    Join(String),
+    Leave,
+}
+
+/// The network the settings app has handed over, and what is to be done.
+#[derive(Clone, Default)]
+pub(crate) struct WifiWish {
+    name: String,
+    password: Secret,
+    ask: Option<WifiAsk>,
+}
+
+/// The password is never printed.
+impl core::fmt::Debug for WifiWish {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "WifiWish({})", self.name)
+    }
+}
+
 #[derive(Clone)]
 struct Secret {
     bytes: [u8; MOST_SAID],
     len: usize,
+}
+
+impl Default for Secret {
+    fn default() -> Self {
+        Secret {
+            bytes: [0; MOST_SAID],
+            len: 0,
+        }
+    }
 }
 
 impl Secret {
@@ -73,6 +105,9 @@ impl Drop for Secret {
 #[derive(Clone)]
 pub(crate) struct Account {
     user: Option<User>,
+    /// The user before a new password, and whether it could be set without the old one,
+    /// until the new record is known to be kept.
+    before: Option<(User, bool)>,
     name: String,
     secret: Secret,
     /// The password there is, handed over with a new one.
@@ -91,6 +126,27 @@ pub(crate) struct Account {
     now: u64,
 }
 
+impl Account {
+    /// Tries a password against the user's. After wrong ones in a row there is a wait
+    /// in which none is looked at, wherever it was written.
+    fn verify(&mut self, tried: &Secret) -> u32 {
+        let password = core::str::from_utf8(&tried.bytes[..tried.len]);
+        match &self.user {
+            None => answer::NONE,
+            Some(_) if self.now < self.wait_until => answer::WAIT,
+            Some(user) if password.is_ok_and(|p| user.verify(p)) => {
+                self.failures = 0;
+                answer::DONE
+            }
+            Some(_) => {
+                self.failures = self.failures.saturating_add(1);
+                self.wait_until = self.now.saturating_add(wait_after(self.failures));
+                answer::WRONG
+            }
+        }
+    }
+}
+
 /// What it holds is never printed.
 impl core::fmt::Debug for Account {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -102,6 +158,7 @@ impl Default for Account {
     fn default() -> Self {
         Account {
             user: None,
+            before: None,
             name: String::new(),
             secret: Secret {
                 bytes: [0; MOST_SAID],
@@ -231,9 +288,13 @@ impl Desktop {
         self.account.answer
     }
 
-    /// The record could not be written: there is no user after all, and it is said.
+    /// The record could not be written, and it is said: a user just made is none after
+    /// all, and one with a new password has the old one still.
     pub fn user_not_kept(&mut self) {
-        self.account.user = None;
+        let before = self.account.before.take();
+        self.mail.may_reset |= before.as_ref().is_some_and(|b| b.1);
+        self.account.user = before.map(|b| b.0);
+        self.mail.word = crate::mail_word::NONE;
         self.account.locked = false;
         self.account.answer = answer::NOT_KEPT;
     }
@@ -254,6 +315,8 @@ impl Desktop {
             field::NAME => self.account.name = text.into(),
             field::PASSWORD => self.account.secret.set(text),
             field::OLD => self.account.old.set(text),
+            field::NETWORK => self.wifi.name = text.into(),
+            field::NETWORK_PASSWORD => self.wifi.password.set(text),
             field::EMAIL => self.mail.pending = text.chars().take(254).collect(),
             field::CODE => self.mail.code = text.chars().take(8).collect(),
             _ => {}
@@ -277,6 +340,7 @@ impl Desktop {
         account.answer = match made {
             Ok(user) => {
                 account.user = Some(user);
+                account.before = None;
                 account.salt = None;
                 answer::DONE
             }
@@ -293,21 +357,8 @@ impl Desktop {
     /// which none is looked at.
     pub fn log_in(&mut self) -> u32 {
         let account = &mut self.account;
-        let now = account.now;
-        let password = core::str::from_utf8(&account.secret.bytes[..account.secret.len]);
-        account.answer = match &account.user {
-            None => answer::NONE,
-            Some(_) if now < account.wait_until => answer::WAIT,
-            Some(user) if password.is_ok_and(|p| user.verify(p)) => {
-                account.failures = 0;
-                answer::DONE
-            }
-            Some(_) => {
-                account.failures = account.failures.saturating_add(1);
-                account.wait_until = now.saturating_add(wait_after(account.failures));
-                answer::WRONG
-            }
-        };
+        let tried = account.secret.clone();
+        account.answer = account.verify(&tried);
         account.secret.wipe();
         if account.answer == answer::DONE {
             account.locked = false;
@@ -315,10 +366,31 @@ impl Desktop {
         account.answer
     }
 
+    /// Whole seconds left before a password is looked at again.
+    pub(crate) fn seconds_to_wait(&self) -> u64 {
+        self.account.wait_until.saturating_sub(self.account.now)
+    }
+
+    /// Tries the password handed over beside something that needs it, and forgets it.
+    /// `None` when it is right, or when a code has just let the user in; else why not.
+    pub(crate) fn old_password_refused(&mut self) -> Option<u32> {
+        let account = &mut self.account;
+        let result = match (self.mail.may_reset, &account.user) {
+            (true, Some(_)) => answer::DONE,
+            _ => {
+                let tried = account.old.clone();
+                account.verify(&tried)
+            }
+        };
+        account.old.wipe();
+        (result != answer::DONE).then_some(result)
+    }
+
     /// A code from the user's own address has been believed.
     pub(crate) fn let_in_by_code(&mut self) {
         self.account.secret.wipe();
         self.account.failures = 0;
+        self.account.wait_until = 0;
         self.account.forgot = false;
         self.account.locked = false;
         self.mail.may_reset = true;
@@ -332,24 +404,25 @@ impl Desktop {
     /// Puts the password handed over in place of the old one. The old one is asked for,
     /// except right after signing in with a code.
     pub(crate) fn new_password(&mut self) {
+        // What was said of the last change is not said of this one.
+        if self.mail.word == crate::mail_word::PASSWORD_SET {
+            self.mail.word = crate::mail_word::NONE;
+        }
+        if let Some(why) = self.old_password_refused() {
+            self.account.answer = why;
+            self.account.secret.wipe();
+            return;
+        }
         let account = &mut self.account;
-        let old = core::str::from_utf8(&account.old.bytes[..account.old.len]);
-        let allowed = self.mail.may_reset
-            || account
-                .user
-                .as_ref()
-                .is_some_and(|u| old.is_ok_and(|p| u.verify(p)));
-        account.old.wipe();
         let password = core::str::from_utf8(&account.secret.bytes[..account.secret.len]);
         let made = match (&account.user, account.salt) {
-            (Some(user), Some(salt)) if allowed => {
-                User::new(user.name(), password.unwrap_or(""), salt)
-            }
+            (Some(user), Some(salt)) => User::new(user.name(), password.unwrap_or(""), salt),
             _ => Err(Refused::NoRoom),
         };
         account.answer = match made {
             Ok(user) => {
-                account.user = Some(user);
+                let old = account.user.replace(user);
+                account.before = old.map(|old| (old, self.mail.may_reset));
                 account.salt = None;
                 self.mail.may_reset = false;
                 self.mail.word = crate::mail_word::PASSWORD_SET;
@@ -357,10 +430,31 @@ impl Desktop {
             }
             Err(Refused::TooShort) => answer::TOO_SHORT,
             Err(Refused::TooLong) => answer::TOO_LONG,
-            Err(_) if !allowed => answer::WRONG,
             Err(_) => answer::NO_ROOM,
         };
         account.secret.wipe();
+    }
+
+    /// Hands the network and the password on to the Wi-Fi driver, once.
+    pub(crate) fn join_wifi(&mut self) {
+        let password = &self.wifi.password;
+        let text = core::str::from_utf8(&password.bytes[..password.len]).unwrap_or("");
+        // A line end in either would make another network and password of them.
+        let good = |text: &str| !text.contains('\n');
+        if !self.wifi.name.is_empty() && good(&self.wifi.name) && good(text) {
+            let both = alloc::format!("{}\n{text}", self.wifi.name);
+            self.wifi.ask = Some(WifiAsk::Join(both));
+        }
+        self.wifi.password.wipe();
+    }
+
+    pub(crate) fn leave_wifi(&mut self) {
+        self.wifi.ask = Some(WifiAsk::Leave);
+    }
+
+    /// What the Wi-Fi driver is to do, once each time it is asked for.
+    pub fn take_wifi_ask(&mut self) -> Option<WifiAsk> {
+        self.wifi.ask.take()
     }
 
     /// True when no password is held.

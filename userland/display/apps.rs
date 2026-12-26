@@ -2,6 +2,7 @@
 //! The apps that run in processes of their own: started when their window opens, told what
 //! happens in it, and asked for nothing. This Task never waits for one of them.
 
+use alloc::string::String;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use zelqa_desktop::hosted::{AppEvent, AppPointer};
@@ -60,6 +61,8 @@ struct Client {
     measured: u64,
     /// What it has been told of the settings.
     settings: [Option<u32>; setting::NAMES.len()],
+    /// And of the texts, by [`TEXTS`].
+    texts: [String; TEXTS.len()],
 }
 
 #[derive(Default)]
@@ -69,7 +72,15 @@ pub struct Apps {
     reader: Option<Reader>,
     /// The one carrying a question to the account service, while it does.
     carrier: Option<Carrier>,
+    /// The networks around, as the Wi-Fi driver listed them.
+    pub networks: String,
+    /// How it stands with the one joined.
+    pub standing: String,
+    pub wifi_log: String,
 }
+
+/// The texts the settings app is told: the e-mail address registered and the networks.
+const TEXTS: [&str; 4] = ["epostadresse", "nettverk", "nettstatus", "nettlogg"];
 
 /// The one program that is told what is on the screen. That it may is that this service
 /// started it: the report goes to its Gate alone, and no other program can ask.
@@ -267,6 +278,7 @@ impl Apps {
             queue: VecDeque::new(),
             stuck: None,
             settings: [None; setting::NAMES.len()],
+            texts: Default::default(),
             measured: 0,
         };
         match self.clients.iter_mut().find(|c| c.is_none()) {
@@ -618,8 +630,19 @@ impl Apps {
         self.clients.iter_mut().flatten().for_each(Client::flush);
     }
 
+    /// Whether the page about Wi-Fi is looked at, and Wi-Fi is on.
+    pub fn shows_wifi(&mut self, desktop: &Desktop) -> bool {
+        const PAGE: u32 = 0;
+        let settings = desktop.app_settings();
+        settings[usize::from(setting::PAGE)] == PAGE
+            && settings[usize::from(setting::WIFI_ON)] == 1
+            && self.find(AppId::Settings).is_some()
+    }
+
     /// Tells the settings app what has changed since it was last told.
     fn tell_settings(&mut self, desktop: &Desktop) {
+        let (networks, standing) = (self.networks.clone(), self.standing.clone());
+        let wifi_log = self.wifi_log.clone();
         let Some((_, client)) = self.find(AppId::Settings) else {
             return;
         };
@@ -638,6 +661,15 @@ impl Apps {
         values[usize::from(setting::WIFI)] = wifi;
         values[usize::from(setting::WIFI_REVISION)] = revision;
         values[usize::from(setting::WIFI_RADIO)] = radio;
+        let texts = [desktop.mail_address().unwrap_or_default(), &networks, &standing, &wifi_log];
+        for ((name, now), known) in TEXTS.into_iter().zip(texts).zip(0..) {
+            if client.texts[known] != now {
+                client.texts[known] = now.into();
+                for piece in zelqa_window::text(name, now) {
+                    client.tell(piece, 0);
+                }
+            }
+        }
         // Memory in use and the time it has run change all the time: told at most every
         // other second, else the app would be drawn for every megabyte.
         let soon = uptime_ns().saturating_sub(client.measured) < 2_000_000_000;

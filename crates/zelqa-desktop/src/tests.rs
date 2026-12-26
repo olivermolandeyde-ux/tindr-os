@@ -4169,6 +4169,7 @@ fn the_choices_are_kept_as_text_and_taken_back() {
         (s::VOLUME, 30),
         (s::START_SOUND, 0),
         (s::NOTICE_SOUND, 0),
+        (s::WIFI_ON, 0),
     ] {
         assert!(d.set_app_setting(key, value), "{key}");
     }
@@ -4177,7 +4178,7 @@ fn the_choices_are_kept_as_text_and_taken_back() {
     for (before, after) in ordinary.lines().zip(chosen.lines()) {
         assert_ne!(before, after);
     }
-    assert_eq!(chosen.lines().count(), 20);
+    assert_eq!(chosen.lines().count(), 21);
     let mut after = Desktop::new();
     after.set_viewport(1920, 1080);
     after.take_kept_settings(&chosen);
@@ -5099,6 +5100,14 @@ fn a_code_from_the_users_address_lets_in_and_only_a_signed_one() {
     d.said(field::EMAIL, "tull");
     assert_eq!(ask(&mut d, setting::SEND_CODE), None);
     assert_eq!(d.mail_word(), word::BAD_ADDRESS);
+    // Not without the password, and nothing is sent.
+    d.said(field::EMAIL, "tyv@x.no");
+    for wrong in ["", "feil"] {
+        d.said(field::OLD, wrong);
+        assert_eq!(ask(&mut d, setting::SEND_CODE), None);
+        assert_eq!(d.mail_word(), word::WRONG_PASSWORD);
+    }
+    d.said(field::OLD, "hemmelig");
     d.said(field::EMAIL, " Ola@X.no ");
     let (path, body) = ask(&mut d, setting::SEND_CODE).unwrap();
     assert_eq!(path, "https://konto.konfidensiell.no/v1/registrer");
@@ -5107,7 +5116,10 @@ fn a_code_from_the_users_address_lets_in_and_only_a_signed_one() {
     assert_eq!(d.mail_word(), word::SENT);
     d.offer_random([0x2a; 16]);
     d.said(field::CODE, "12345678");
+    // Another address written since is not the one that is confirmed.
+    d.said(field::EMAIL, "tyv@x.no");
     let (path, body) = ask(&mut d, setting::CONFIRM_MAIL).unwrap();
+    assert!(body.contains("ola@x.no"), "{body}");
     assert!(path.ends_with("/v1/bekreft"), "{path}");
     assert!(body.contains(&"2a".repeat(16)), "{body}");
     assert!(!d.mail_confirmed());
@@ -5139,11 +5151,28 @@ fn a_code_from_the_users_address_lets_in_and_only_a_signed_one() {
     assert!(path.ends_with("/v1/glemt"), "{path}");
     d.account_reply(200, b"{\"ok\": true}");
     assert!(d.a11y()[0].contains("code-field=true"));
+    // Too old, and the page left and come back to: a new one can be sent for.
+    d.handle(Key::Escape);
+    d.handle(Key::Tab);
+    assert!(d.a11y()[0].contains("code-field=true"));
+    d.handle(Key::Tab);
+    assert!(d.account_request().unwrap().0.ends_with("/v1/glemt"));
+    d.account_reply(200, b"{\"ok\": true}");
+    let new = d.sign_in_forgot_center();
+    d.handle_pointer(new.0, new.1);
+    assert!(d.account_request().unwrap().0.ends_with("/v1/glemt"));
+    d.account_reply(200, b"{\"ok\": true}");
     let try_code = |d: &mut Desktop| {
         d.offer_random([7; 16]);
         type_and_enter(d, "11112222");
         d.account_request().unwrap()
     };
+    // Enter once more while the answer is on its way says nothing of a wrong code.
+    let (path, _) = try_code(&mut d);
+    assert!(path.ends_with("/v1/logginn"), "{path}");
+    d.handle(Key::Enter);
+    assert_eq!(d.mail_word(), word::SENDING);
+    d.account_reply(403, b"{\"ok\": false}");
     // Saying yes, a signature of another key, and no answer at all: still locked.
     let (path, question) = try_code(&mut d);
     assert!(path.ends_with("/v1/logginn"), "{path}");
@@ -5177,12 +5206,28 @@ fn a_code_from_the_users_address_lets_in_and_only_a_signed_one() {
     d.said(field::PASSWORD, "enda et");
     d.set_app_setting(setting::NEW_PASSWORD, 1);
     assert_eq!(d.account_answer(), answer::WRONG);
+    assert_eq!(d.mail_word(), word::NONE, "still says it was changed");
     assert_eq!(d.user_record().unwrap(), changed);
     d.said(field::OLD, "nytt passord");
     d.said(field::PASSWORD, "enda et");
     d.set_app_setting(setting::NEW_PASSWORD, 1);
     assert_eq!(d.account_answer(), answer::DONE);
     assert!(d.password_forgotten());
+    // It could not be kept: the user is there still, with the password from before.
+    d.user_not_kept();
+    assert_eq!(d.account_answer(), answer::NOT_KEPT);
+    assert_eq!(d.user_record().unwrap(), changed);
+    assert_eq!(d.mail_word(), word::NONE);
+    // Guessing the old one here is held back as on the lock screen.
+    for _ in 0..3 {
+        d.said(field::OLD, "gjett");
+        d.set_app_setting(setting::NEW_PASSWORD, 1);
+    }
+    d.said(field::OLD, "nytt passord");
+    d.said(field::PASSWORD, "enda et");
+    d.set_app_setting(setting::NEW_PASSWORD, 1);
+    assert_eq!(d.account_answer(), answer::WAIT);
+    assert_eq!(d.user_record().unwrap(), changed);
 }
 
 #[test]
@@ -5236,4 +5281,29 @@ fn a_restored_session_keeps_the_user_and_the_address_and_no_welcome_opens_behind
     type_and_enter(&mut d, "hemmelig");
     assert!(d.workspace().windows.is_empty());
     assert!(!d.kept_settings().contains("velkomst="));
+}
+
+#[test]
+fn a_network_and_its_password_are_handed_on_once_and_not_kept() {
+    use zelqa_window::{field, setting};
+    let mut d = Desktop::new();
+    d.said(field::NETWORK, "Blåbærstua");
+    d.said(field::NETWORK_PASSWORD, "hemmelig1");
+    // Only the settings app may ask.
+    d.set_app_setting_from(AppId::Terminal, setting::JOIN, 1);
+    assert_eq!(d.take_wifi_ask(), None);
+    d.set_app_setting(setting::JOIN, 1);
+    let both = crate::WifiAsk::Join("Blåbærstua\nhemmelig1".into());
+    assert_eq!(d.take_wifi_ask(), Some(both));
+    assert_eq!(d.take_wifi_ask(), None);
+    // The password is gone once it is handed on.
+    d.set_app_setting(setting::JOIN, 1);
+    let empty = crate::WifiAsk::Join("Blåbærstua\n".into());
+    assert_eq!(d.take_wifi_ask(), Some(empty));
+    assert!(!format!("{:?}", d.wifi).contains("hemmelig"));
+    d.said(field::NETWORK, "to\nlinjer");
+    d.set_app_setting(setting::JOIN, 1);
+    assert_eq!(d.take_wifi_ask(), None);
+    d.set_app_setting(setting::LEAVE, 1);
+    assert_eq!(d.take_wifi_ask(), Some(crate::WifiAsk::Leave));
 }

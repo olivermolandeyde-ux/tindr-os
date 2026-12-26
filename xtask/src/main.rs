@@ -1857,6 +1857,7 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-gfx",
     "zelqa-input",
     "zelqa-wifi",
+    "zelqa-wpa",
     "zelqa-shell",
     "zelqa-fetch",
     "surfy",

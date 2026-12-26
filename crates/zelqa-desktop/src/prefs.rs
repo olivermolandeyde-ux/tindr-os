@@ -22,6 +22,7 @@ const VOLUME_AT: u32 = 23;
 pub const ORDINARY_VOLUME: u32 = 64;
 const NO_START_SOUND: u32 = 1 << 21;
 const NO_NOTICE_SOUND: u32 = 1 << 22;
+const NO_WIFI: u32 = 1 << 30;
 /// Keyboard layouts there are.
 pub const LAYOUTS: u32 = 5;
 /// Pictures a user can have.
@@ -38,7 +39,8 @@ impl Prefs {
                 | NATURAL
                 | HIGH_CONTRAST
                 | NO_START_SOUND
-                | NO_NOTICE_SOUND),
+                | NO_NOTICE_SOUND
+                | NO_WIFI),
         );
         prefs.set_speed([1, 0, 2, 1][((bits >> SPEED_AT) & 3) as usize]);
         prefs.set_user((bits >> USER_AT) & 7);
@@ -151,6 +153,13 @@ impl Prefs {
     }
     pub fn set_notice_sound(&mut self, on: bool) {
         self.flag(NO_NOTICE_SOUND, !on);
+    }
+
+    pub fn wifi(self) -> bool {
+        self.0 & NO_WIFI == 0
+    }
+    pub fn set_wifi(&mut self, on: bool) {
+        self.flag(NO_WIFI, !on);
     }
 
     fn flag(&mut self, bit: u32, on: bool) {

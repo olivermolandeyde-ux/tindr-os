@@ -88,6 +88,9 @@ pub const SCENES: &[&str] = &[
     "desktop-clock-before",
     "desktop-clock",
     "desktop-settings-light",
+    "desktop-settings-wifi",
+    "desktop-settings-wifi-light",
+    "desktop-settings-user",
     "desktop-search",
     "desktop-page",
     "desktop-large",
@@ -325,6 +328,8 @@ struct Disk {
     settings: [u32; zelqa_window::setting::NAMES.len()],
     /// The changes the app has asked for and that are not done yet.
     asked: Vec<(u8, u32)>,
+    /// The texts the app has been told.
+    texts: Vec<(&'static str, &'static str)>,
     folders: Vec<String>,
     files: std::collections::BTreeMap<String, Vec<u8>>,
 }
@@ -334,6 +339,7 @@ impl Default for Disk {
         Disk {
             settings: [0; zelqa_window::setting::NAMES.len()],
             asked: Default::default(),
+            texts: Default::default(),
             folders: Default::default(),
             files: Default::default(),
         }
@@ -368,7 +374,11 @@ impl zelqa_varde::System for StillMachine {
         let disk = self.0.borrow();
         let found =
             zelqa_window::setting::key(name).and_then(|key| disk.settings.get(usize::from(key)));
-        found.map(|v| v.to_string()).unwrap_or_default()
+        let text = disk.texts.iter().find(|(known, _)| *known == name);
+        let number = found.map(|v| v.to_string());
+        number
+            .or(text.map(|(_, text)| text.to_string()))
+            .unwrap_or_default()
     }
     fn set_setting(&mut self, name: &str, value: &str) -> bool {
         let (Some(key), Ok(value)) = (zelqa_window::setting::key(name), value.parse()) else {
@@ -547,6 +557,72 @@ pub fn settings_desktop(
         desktop = editor.desktop;
     }
     Ok((desktop, at))
+}
+
+/// One page of the Settings app on a machine with a Wi-Fi card and a signed-in user.
+fn settings_page_desktop(
+    w: i32,
+    h: i32,
+    page: &str,
+    dark: bool,
+) -> Result<zelqa_desktop::Desktop, String> {
+    use zelqa_desktop::AppId;
+    use zelqa_window::{field, setting};
+    let mut desktop = zelqa_desktop::Desktop::new();
+    desktop.set_viewport(w, h);
+    desktop.set_app_setting(setting::DARK, u32::from(dark));
+    desktop.offer_salt(*b"ZELQA test salt!");
+    desktop.said(field::NAME, "Oliver");
+    desktop.said(field::PASSWORD, crate::storage::PASSWORD);
+    desktop.make_user();
+    desktop.load_mail(&format!("maskin={}\nepost=ola@x.no\n", "a1".repeat(16)));
+    desktop.host_app(AppId::Settings);
+    let machine = StillMachine::default();
+    let tell = |desktop: &zelqa_desktop::Desktop| {
+        machine.tell(desktop);
+        let mut disk = machine.0.borrow_mut();
+        for (key, value) in [
+            (setting::WIFI, 6),
+            (setting::WIFI_REVISION, 0x461),
+            (setting::WIFI_RADIO, 0x2011_2200),
+            (setting::STORAGE, 1),
+        ] {
+            disk.settings[usize::from(key)] = value;
+        }
+        disk.texts = vec![
+            ("epostadresse", "ola@x.no"),
+            (
+                "nettverk",
+                "46\t3\t100\tBlåbærstua\n61\t4\t6\tHytta 2G\n72\t0\t11\tKafé gjest\n78\t3\t36\tNabonett\n88\t3\t1\tTelefon\n90\t3\t1\tLangt borte\n",
+            ),
+        ];
+    };
+    tell(&desktop);
+    let dock = desktop.dock_button_center(AppId::Settings);
+    let package = include_bytes!("../../apps/innstillinger/innstillinger.zel");
+    let mut app = Calculator::start(
+        desktop,
+        dock,
+        AppId::Settings,
+        package,
+        (760, 520),
+        machine.clone(),
+    )?;
+    app.app.set_appearance(dark);
+    app.app.refresh();
+    app.picture()?;
+    let at = app.button(page)?;
+    app.desktop.move_over_apps(at.0, at.1);
+    app.desktop.handle_pointer(at.0, at.1);
+    app.desktop.app_release(at);
+    app.hear()?;
+    for (key, value) in machine.asked() {
+        app.desktop.set_app_setting(key, value);
+    }
+    tell(&app.desktop);
+    app.app.refresh();
+    app.picture()?;
+    Ok(app.desktop)
 }
 
 /// The welcome of the Settings app, reached from a bare desktop: the dock, the page
@@ -795,8 +871,13 @@ impl Calculator {
         let (w, h) = self.size;
         let mut px = vec![0u32; (w * h) as usize];
         let mut c = Canvas::new(&mut px, w as u32, h as u32).ok_or("bad app size")?;
-        let high = self.desktop.app_settings()[usize::from(zelqa_window::setting::CONTRAST)];
-        let palette = Appearance::Dark.with_contrast(high == 1).palette();
+        let settings = self.desktop.app_settings();
+        let high = settings[usize::from(zelqa_window::setting::CONTRAST)];
+        let appearance = match settings[usize::from(zelqa_window::setting::DARK)] {
+            0 => Appearance::Light,
+            _ => Appearance::Dark,
+        };
+        let palette = appearance.with_contrast(high == 1).palette();
         c.fill(palette.surface);
         self.app.draw(&mut c, palette);
         let taken = self.desktop.set_app_picture(self.id, w, h, &px);
@@ -1353,6 +1434,15 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.toggle_control();
             c.fill(zelqa_design::Color::rgb(0x70, 0x68, 0x58));
             desktop.render_over(&mut c);
+        }
+        "desktop-settings-wifi" | "desktop-settings-wifi-light" | "desktop-settings-user" => {
+            let page = if name == "desktop-settings-user" {
+                "Bruker"
+            } else {
+                "Wi-Fi"
+            };
+            let dark = !name.ends_with("light");
+            settings_page_desktop(c.width(), c.height(), page, dark)?.render(&mut c);
         }
         // Settings in the light theme.
         "desktop-settings-light" => {

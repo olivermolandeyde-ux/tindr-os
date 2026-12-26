@@ -56,11 +56,15 @@ mod web;
 /// The desktop's settings as last heard, by their keys.
 type Settings = Rc<RefCell<[u32; setting::NAMES.len()]>>;
 
+/// The texts the settings app has been told, by their names.
+type Texts = Rc<RefCell<Vec<(String, String)>>>;
+
 /// What the machine does for the app.
 struct Machine {
     web: web::Web,
     display: u64,
     settings: Settings,
+    texts: Texts,
 }
 
 impl System for Machine {
@@ -79,7 +83,11 @@ impl System for Machine {
                 .get(usize::from(key))
                 .map(|v| format!("{v}"))
                 .unwrap_or_default(),
-            None => String::new(),
+            None => {
+                let texts = self.texts.borrow();
+                let known = texts.iter().find(|(known, _)| known == name);
+                known.map(|(_, text)| text.clone()).unwrap_or_default()
+            }
         }
     }
     fn set_setting(&mut self, name: &str, value: &str) -> bool {
@@ -90,6 +98,8 @@ impl System for Machine {
             "konto.epost" => Some(field::EMAIL),
             "konto.kode" => Some(field::CODE),
             "konto.gammelt" => Some(field::OLD),
+            "nett.navn" => Some(field::NETWORK),
+            "nett.passord" => Some(field::NETWORK_PASSWORD),
             _ => None,
         };
         if let Some(field) = text {
@@ -329,6 +339,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     }
 
     let settings = Settings::new(RefCell::new([0; setting::NAMES.len()]));
+    let texts = Texts::default();
+    let mut told = zelqa_window::Told::default();
     let (package, width, wanted) = APPS.get(a0 as usize).copied().unwrap_or((&[], 320, 0));
     // The browser is confined to a folder of its own, made the first time.
     let home = if a0 == BROWSER {
@@ -347,6 +359,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             web: web::Web::default(),
             display,
             settings: settings.clone(),
+            texts: texts.clone(),
         }),
     ) {
         Ok(app) => app,
@@ -451,8 +464,17 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 dy: dy.into(),
             }),
             Some(ToApp::Shown) => showing = false,
-            // Only the screen reader is sent the desktop's report.
-            Some(ToApp::Report { .. }) => {}
+            // A text for the settings app. Only the screen reader is sent the report itself.
+            Some(ToApp::Report { last, len, data }) => {
+                let whole = told.take(last, &data[..usize::from(len).min(data.len())]);
+                if let Some((name, text)) = whole.as_deref().and_then(|w| w.split_once('\n')) {
+                    let mut texts = texts.borrow_mut();
+                    texts.retain(|(known, _)| known != name);
+                    texts.push((name.into(), text.into()));
+                    drop(texts);
+                    app.refresh();
+                }
+            }
             Some(ToApp::Describe) => {
                 let text = zelqa_varde::a11y::lines(&app.describe());
                 for piece in zelqa_window::described(text.as_bytes()) {

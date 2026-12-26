@@ -8,7 +8,7 @@ use alloc::string::String;
 use zelqa_window::setting::{self, NAMES};
 
 /// Not what the machine says about itself, and not which page Settings is on.
-const KEPT: [u8; 20] = [
+const KEPT: [u8; 21] = [
     setting::DARK,
     setting::MOTION,
     setting::TILING,
@@ -29,6 +29,7 @@ const KEPT: [u8; 20] = [
     setting::VOLUME,
     setting::START_SOUND,
     setting::NOTICE_SOUND,
+    setting::WIFI_ON,
 ];
 
 /// Kept while the first welcome is not over, so that it comes again.

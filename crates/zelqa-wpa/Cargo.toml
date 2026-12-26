@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-wpa"
+description = "The password side of Wi-Fi: WPA2 with a shared password, from the password to the keys (no_std)."
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Reviewed cryptography crates, recorded in docs/third-party.md.
+aes = { version = "0.8", default-features = false }
+aes-kw = { version = "0.2", default-features = false }
+hmac = { version = "0.12", default-features = false }
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+sha1 = { version = "0.10", default-features = false }
+
+[lints]
+workspace = true

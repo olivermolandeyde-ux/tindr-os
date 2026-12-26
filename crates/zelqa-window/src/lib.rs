@@ -58,6 +58,10 @@ pub mod field {
     pub const CODE: u8 = 3;
     /// The password there is, when a new one is to take its place.
     pub const OLD: u8 = 4;
+    /// A Wi-Fi network to join, and its password.
+    pub const NETWORK: u8 = 5;
+    pub const NETWORK_PASSWORD: u8 = 6;
+    pub(crate) const LAST: u8 = NETWORK_PASSWORD;
 }
 /// The longest name or password that is taken, in bytes.
 pub const MOST_SAID: usize = 512;
@@ -165,6 +169,12 @@ pub fn described(text: &[u8]) -> impl Iterator<Item = FromApp> {
     })
 }
 
+/// The messages that tell the settings app that the text `name` is `value` now. They are
+/// laid out as a report, which that app is never sent.
+pub fn text(name: &str, value: &str) -> alloc::vec::Vec<ToApp> {
+    report(alloc::format!("{name}\n{value}").as_bytes()).collect()
+}
+
 /// The messages that carry the desktop's report to the screen reader.
 pub fn report(text: &[u8]) -> impl Iterator<Item = ToApp> {
     described(text).filter_map(|piece| match piece {
@@ -249,7 +259,7 @@ pub enum ToApp {
 /// The settings the desktop and its settings app say to each other, each a number.
 pub mod setting {
     /// What the app calls them, in the order of their keys.
-    pub const NAMES: [&str; 37] = [
+    pub const NAMES: [&str; 38] = [
         "mørk",
         "animasjoner",
         "fliser",
@@ -287,6 +297,7 @@ pub mod setting {
         "epost",
         "epostsvar",
         "lagring",
+        "wifi-på",
     ];
     pub const DARK: u8 = 0;
     pub const MOTION: u8 = 1;
@@ -347,6 +358,8 @@ pub mod setting {
     /// Whether what is made is kept when the machine is turned off: there is a data
     /// disk. Only the machine says so.
     pub const STORAGE: u8 = 36;
+    /// Whether ZELQA listens for Wi-Fi networks.
+    pub const WIFI_ON: u8 = 37;
     /// Asked for only: a code to the address handed over, the code of that mail handed
     /// back, and a new password in place of the old.
     pub const SEND_CODE: u8 = 205;
@@ -355,6 +368,11 @@ pub mod setting {
     pub const CONFIRM_MAIL_NAME: &str = "bekreft epost";
     pub const NEW_PASSWORD: u8 = 207;
     pub const NEW_PASSWORD_NAME: &str = "nytt passord";
+    /// Asked for only: join the network handed over, or leave the one joined.
+    pub const JOIN: u8 = 208;
+    pub const JOIN_NAME: &str = "koble til nett";
+    pub const LEAVE: u8 = 209;
+    pub const LEAVE_NAME: &str = "koble fra nett";
     /// Asked for only: make the user from the name and password handed over. See
     /// [`crate::field`].
     pub const MAKE_USER: u8 = 203;
@@ -388,6 +406,12 @@ pub mod setting {
         }
         if name == CONFIRM_MAIL_NAME {
             return Some(CONFIRM_MAIL);
+        }
+        if name == JOIN_NAME {
+            return Some(JOIN);
+        }
+        if name == LEAVE_NAME {
+            return Some(LEAVE);
         }
         if name == NEW_PASSWORD_NAME {
             return Some(NEW_PASSWORD);
@@ -500,7 +524,7 @@ impl FromApp {
                     data: m[3..].try_into().ok()?,
                 })
             }
-            (TAG_SAID, MAX) if m[1] >> 1 <= field::OLD && usize::from(m[2]) <= PIECE => {
+            (TAG_SAID, MAX) if m[1] >> 1 <= field::LAST && usize::from(m[2]) <= PIECE => {
                 Some(Self::Said {
                     field: m[1] >> 1,
                     last: m[1] & 1 == 1,
@@ -715,6 +739,13 @@ mod tests {
             whole = told.take(last, &data[..usize::from(len)]);
         }
         assert_eq!(whole, Some(text));
+        for message in super::text("epostadresse", "ola@x.no") {
+            let ToApp::Report { last, len, data } = message else {
+                panic!("not a piece of a text");
+            };
+            whole = told.take(last, &data[..usize::from(len)]);
+        }
+        assert_eq!(whole.as_deref(), Some("epostadresse\nola@x.no"));
         assert_eq!(
             FromApp::decode(&FromApp::Read.encode()),
             Some(FromApp::Read)
@@ -901,7 +932,7 @@ mod tests {
         // A field there is none of, or more bytes than a piece has, is no message.
         let mut m = [0u8; 16];
         m[0] = TAG_SAID;
-        m[1] = (field::OLD + 1) << 1;
+        m[1] = (field::LAST + 1) << 1;
         assert_eq!(FromApp::decode(&m), None);
         m[1] = 1;
         m[2] = PIECE as u8 + 1;

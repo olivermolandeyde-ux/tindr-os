@@ -94,6 +94,8 @@ pub(crate) const SIGN_KEY: i32 = 36;
 pub(crate) const SHORTCUT: (i32, i32) = (116, 100);
 pub(crate) const PAGE_ROW: i32 = 46;
 pub(crate) const MARK: i32 = 72;
+/// A page's sign on a large tile, at the top of the page (`stor:`).
+pub(crate) const BIG_TILE: i32 = 56;
 
 pub(crate) fn step(n: i32, k: i32) -> i32 {
     STEPS[n.clamp(0, STEPS.len() as i32 - 1) as usize] * k
@@ -340,6 +342,7 @@ impl<'a> Arrange<'a> {
             Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),
             // The user's picture stands larger than a sign.
             Kind::Icon if face(&n.text).is_some() => (2 * ICON * k, 2 * ICON * k),
+            Kind::Icon if n.text.starts_with("stor:") => (BIG_TILE * k, BIG_TILE * k),
             Kind::Icon if n.text == "merke:nett" || n.text == "merke:zelqa" => (MARK * k, MARK * k),
             Kind::Icon => (ICON * k, ICON * k),
             // One whose width the app has said takes that, as far as there is room.

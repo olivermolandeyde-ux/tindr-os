@@ -35,10 +35,17 @@ ZELQA-konto og bilde fra kamera vises, men virker ikke ennå.
 
 Du kan lage en bruker med navn og passord i velkomsten eller under Innstillinger → Bruker.
 Neste gang maskinen starter, vises bildet ditt og navnet ditt med et passordfelt: skriv
-passordet og trykk Enter, eller trykk pilen. Etter flere feil må du vente litt. Passordet
+passordet og trykk Enter, eller trykk pilen. Etter flere feil må du vente, og skjermen sier
+hvor lenge. Passordet
 lagres aldri, bare et salt og en hash (Argon2id). Det beskytter skjermen; filene på disken
-er ikke kryptert. Uten ZELQA-datadisk blir brukeren borte når maskinen slås av. Du kan ikke
-endre eller fjerne brukeren ennå.
+er ikke kryptert. Uten ZELQA-datadisk blir brukeren borte når maskinen slås av.
+
+Under Innstillinger → Bruker kan du bytte passord og registrere en e-postadresse; begge
+deler krever passordet du har. Adressen sendes til ZELQAs kontotjeneste
+(konto.konfidensiell.no) først når du trykker «Send kode». Har du registrert en adresse og
+skriver feil passord tre ganger, kommer «Glemt passordet?» (Tab): du får en kode på åtte
+sifre på e-post, logger inn med den og velger et nytt passord. Kommer ikke koden, trykker du
+«Send ny kode». Du kan ikke endre navnet eller fjerne brukeren ennå.
 
 ## Nett
 

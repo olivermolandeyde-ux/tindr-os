@@ -86,7 +86,7 @@ kommandoene) og `00/04` (ferdig satt opp). Bit 25 i årsakene står på hele vei
 en feil på denne familien; det var den wifi10 ga opp på. Kommandokøen virker altså også.
 **Neste:** kommandoene før søk, selve søket, og navnene på nettverkene.
 
-### Søket (26. desember, wifi12 – ikke prøvd på HP-en ennå)
+### Søket virker (26. desember, wifi12, på Olivers HP)
 
 Etter «ferdig satt opp» sender driveren åtte kommandoer, én om gangen, og venter på svar på
 hver: land (`01/c8`, svaret sier hvilke kanaler som er lov), antenner (`01/98`), Bluetooth
@@ -100,3 +100,23 @@ Loggen: `ready: country, channels`, `scan taken, through, whole, frames, senders
 linje per nettverk: `net -045 dBm channel 006 lock 3 Navn` (lås: 0 åpen, 1 WEP, 2 WPA,
 3 WPA2, 4 WPA2/3, 5 WPA3, 6 bedrift). Svarer ikke kortet på en ordre, står det `no answer
 to` med gruppe og nummer.
+
+**Resultat på HP-en:** alle åtte ordrene fikk svar, landet er `00` (verden) med 41 kanaler,
+og søket gikk helt gjennom: 10 rammer fra 8 sendere, seks nett med navn på 2,4 og 5 GHz,
+det sterkeste på -48 dBm. **Neste:** lista på Wi-Fi-siden, så tilkobling med passord.
+
+### Tilkobling (26. desember, wifi13 – ikke prøvd på HP-en ennå)
+
+Rekkefølgen, som i Intels driver: kanal (`01/08`), lenken på (`03/09`), nettet som motpart
+(`03/0a`), farter (`05/0f`), to køer (`05/17`), «bli på kanalen» (`03/05`), «det er meg», «slipp
+meg inn», så nummeret vårt til motpart, farter, stasjon (`03/08`) og lenke. Deretter blir de enige om
+nøkler (`zelqa-wpa`), nøklene gis til kortet (`05/18`), og kjernen får nettet (`net_open`).
+
+- Bare WPA2 med passord og AES, 20 MHz og de gamle fartene (opptil 54 Mbit/s). Åpne nett,
+  WPA3, bredere kanaler og høyere fart er ikke skrevet.
+- Mens den er koblet til, søkes det ikke etter andre nett.
+- Etter hvert forsøk startes kortet på nytt. Minnet det bruker, røres ikke før det er nullstilt:
+  det legges ut i en annen del. Kortet nullstilles bare én gang per start (wifi7).
+- En gammel kryptert ramme som sendes på nytt, tas ikke imot: tellerne må stige.
+- Passordet lagres ikke: det må skrives på nytt etter omstart.
+- Forklaringen står på Wi-Fi-siden under «Vis detaljer».
