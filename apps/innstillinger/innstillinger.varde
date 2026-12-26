@@ -261,7 +261,7 @@ app ZelqaInnstillinger {
                             Tekst("Skrivebordet").stil(.uthevet)
                             Kolonne(avstand: .m, justering: .strekk) {
                                 Rekke(fordeling: .mellomrom) {
-                                    Tekst("Stor klokke på skrivebordet")
+                                    Tekst("Stor klokke")
                                     Bryter(på("klokke")) { snu("klokke") }
                                 }
                                 Rekke(fordeling: .mellomrom) {

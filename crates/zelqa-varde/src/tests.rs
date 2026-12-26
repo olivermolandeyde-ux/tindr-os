@@ -5607,7 +5607,12 @@ fn welcomed() -> Bench {
     let mut b = settings_app();
     {
         let mut disk = b.machine.0.borrow_mut();
-        for (name, value) in [("lydkort", "1"), ("volum", "64")] {
+        for (name, value) in [
+            ("lydkort", "1"),
+            ("volum", "64"),
+            ("lyd-oppstart", "1"),
+            ("lyd-varsel", "1"),
+        ] {
             disk.settings.push((name.into(), value.into()));
         }
     }
@@ -5682,31 +5687,42 @@ fn the_welcome_leads_through_every_step_and_each_choice_is_asked_for() {
     b.click("Ferdig");
     settle(&mut b);
     b.shows("Om ZELQA");
+    // Each choice with the value it was given: a switch asks for the other of what
+    // it shows.
     let asked = asked(&b);
-    for name in [
-        "tastatur",
-        "mørk",
-        "bakgrunn",
-        "kontrast",
-        "klokke",
-        "ikoner",
-        "fliser",
-        "animasjoner",
-        "varsler",
-        "dato",
-        "tid12",
-        "peker",
-        "pekerstørrelse",
-        "fart",
-        "naturlig",
-        "skala",
-        "volum",
-        "lyd-oppstart",
-        "lyd-varsel",
-        "bruker",
-    ] {
-        assert!(asked.iter().any(|a| a.0 == name), "{name} in {asked:?}");
-    }
+    let chosen: Vec<(&str, &str)> = asked
+        .iter()
+        .filter(|a| a.0 != "velkommen")
+        .map(|a| (a.0.as_str(), a.1.as_str()))
+        .collect();
+    let (volume, rest): (Vec<_>, Vec<_>) = chosen.into_iter().partition(|a| a.0 == "volum");
+    assert_eq!(
+        rest,
+        [
+            ("tastatur", "1"),
+            ("mørk", "0"),
+            ("bakgrunn", "3"),
+            ("kontrast", "1"),
+            ("klokke", "0"),
+            ("ikoner", "0"),
+            ("fliser", "1"),
+            ("animasjoner", "0"),
+            ("varsler", "0"),
+            ("dato", "0"),
+            ("tid12", "1"),
+            ("peker", "1"),
+            ("pekerstørrelse", "2"),
+            ("fart", "2"),
+            ("naturlig", "1"),
+            ("skala", "1"),
+            ("lyd-oppstart", "0"),
+            ("lyd-varsel", "0"),
+            ("bruker", "3"),
+        ]
+    );
+    // The slider was pressed to the right of its middle.
+    let volume: u32 = volume.last().expect("a volume").1.parse().unwrap();
+    assert!((51..=75).contains(&volume), "{volume}");
     assert_eq!(asked.last().unwrap(), &("velkommen".into(), "0".into()));
 }
 
@@ -5746,6 +5762,27 @@ fn the_welcome_can_be_left_from_the_keyboard_and_its_buttons_stay_put() {
     b.key(Key::Enter);
     settle(&mut b);
     b.shows("Hvilket språk vil du bruke?");
+    // Back goes one step back, from every step that has it.
+    let mut b = welcomed();
+    step_to(&mut b, 10);
+    for step in (1..10).rev() {
+        b.click("‹");
+        settle(&mut b);
+        b.shows(HEADINGS[step - 1]);
+    }
+}
+
+#[test]
+fn the_greeting_stands_in_the_middle_of_the_window() {
+    let b = welcomed();
+    let mut found = b
+        .nodes()
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.text == "Velkommen til ZELQA");
+    // The window is 520 high: not at its top, as it once was.
+    let middle = b.centre(found.next().expect("the greeting").0).1;
+    assert!((180..=320).contains(&middle), "{middle}");
 }
 
 #[test]
