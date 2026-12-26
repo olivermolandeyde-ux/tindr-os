@@ -5740,3 +5740,42 @@ fn what_does_not_work_yet_is_shown_off_and_asks_for_nothing() {
     settle(&mut b);
     assert_eq!(asked(&b).last().unwrap(), &("velkommen".into(), "0".into()));
 }
+
+#[test]
+fn a_secret_field_shows_dots_and_gives_nothing_away() {
+    use crate::a11y::Role;
+    let mut b = Bench::open(BRETT, 900, 1);
+    let draw = |b: &mut Bench| {
+        let p = Appearance::Dark.palette();
+        let mut px = vec![0u32; (W * b.h) as usize];
+        let mut c = Canvas::new(&mut px, W as u32, b.h as u32).expect("a canvas");
+        c.fill(p.surface);
+        b.app.draw(&mut c, p);
+        px
+    };
+    let at = b.centre(b.first(Kind::Field));
+    b.click_at(at);
+    for c in "blå9".chars() {
+        b.key(Key::Char(c));
+    }
+    let id = b.nodes()[b.first(Kind::Field)].id;
+    // As the app would have said it: the property stays until the tree is made anew.
+    let secret = |b: &mut Bench, text: &str| {
+        b.app.host.tree.set_prop(id, crate::tree::prop::SECRET, 1);
+        b.app.host.tree.set_text(id, text.into(), false);
+        draw(b)
+    };
+    let one = secret(&mut b, "blå9");
+    let other = secret(&mut b, "wxyz");
+    let clear = {
+        b.app.host.tree.set_prop(id, crate::tree::prop::SECRET, 0);
+        draw(&mut b)
+    };
+    assert!(one == other, "what is written can be told from the picture");
+    assert!(one != clear);
+    b.app.host.tree.set_prop(id, crate::tree::prop::SECRET, 1);
+    let said = b.app.describe();
+    let field = said.iter().find(|e| e.role == Role::Field).expect("field");
+    assert_eq!(field.state, "skjult");
+    assert!(said.iter().all(|e| !e.name.contains("wxyz")));
+}

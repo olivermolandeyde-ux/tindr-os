@@ -41,6 +41,41 @@ pub(crate) enum Move {
     Bottom,
 }
 
+/// What stands for each letter of a secret.
+const DOT: char = '•';
+
+/// A secret as it is shown: a dot for each letter.
+pub(crate) fn veil(text: &str) -> String {
+    text.chars().map(|_| DOT).collect()
+}
+
+/// Where in the dots the place `at` of the secret `text` is.
+fn veiled_at(text: &str, at: usize) -> usize {
+    let letters = text.char_indices().take_while(|&(i, _)| i < at).count();
+    letters * DOT.len_utf8()
+}
+
+/// Where in the secret `text` the place `at` of its dots is.
+pub(crate) fn unveiled_at(text: &str, at: usize) -> usize {
+    let letters = text.char_indices().map(|(i, _)| i);
+    letters
+        .chain([text.len()])
+        .nth(at / DOT.len_utf8())
+        .unwrap_or(text.len())
+}
+
+impl Edit {
+    /// The caret and the mark as they stand among the dots of `text`.
+    pub(crate) fn veiled(&self, text: &str) -> Edit {
+        Edit {
+            id: self.id,
+            caret: veiled_at(text, self.caret),
+            anchor: veiled_at(text, self.anchor),
+            ..Edit::default()
+        }
+    }
+}
+
 /// The lines a text is shown in, as byte ranges.
 pub(crate) type Rows = Vec<(usize, usize)>;
 

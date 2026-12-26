@@ -2,7 +2,7 @@
 //! Draws a tree that has been laid out, in ZELQA's own materials.
 
 use crate::canvas::Picture;
-use crate::edit::{Edit, row_of, rows};
+use crate::edit::{Edit, row_of, rows, veil};
 use crate::image;
 use crate::layout::{
     BOX, FACES, Layout, SWITCH, WALLPAPERS, arrow, cross, face, fitted, label_style, lines, picked,
@@ -847,25 +847,30 @@ impl Scene<'_> {
         let left = r.x + (FIELD_PAD + lead) * k;
         let room = Rect::new(left, r.y, r.w - (2 * FIELD_PAD + lead) * k, r.h);
         let edit = self.edit(n.id).filter(|_| focused);
+        // A secret is drawn as its dots, with the caret among them.
+        let dots = n.is_secret().then(|| veil(&n.text));
+        let veiled = edit.filter(|_| n.is_secret()).map(|e| e.veiled(&n.text));
+        let edit = veiled.as_ref().or(edit);
+        let text = dots.as_deref().unwrap_or(&n.text);
         let base = baseline(r, &style);
         c.within(cross(room, self.layout.clips[self.index(n)]), |c| {
-            if n.text.is_empty() {
+            if text.is_empty() {
                 let (words, ink) = self.hint(hint);
                 write(c, &words, (room.x, base), &style, ink);
             }
-            if edit.is_none() && width_of(&n.text, &style) > room.w {
+            if edit.is_none() && width_of(text, &style) > room.w {
                 write(
                     c,
-                    &fit(&n.text, &style, room.w),
+                    &fit(text, &style, room.w),
                     (room.x, base),
                     &style,
                     p.text,
                 );
                 return;
             }
-            let x = room.x - pushed(&n.text, edit, &style, room.w);
+            let x = room.x - pushed(text, edit, &style, room.w);
             let row = Rect::new(x, r.y + (r.h - line) / 2, room.w, line);
-            self.words(c, &n.text, (0, n.text.len()), row, edit, base);
+            self.words(c, text, (0, text.len()), row, edit, base);
         });
     }
 

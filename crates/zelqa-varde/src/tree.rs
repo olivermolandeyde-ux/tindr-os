@@ -80,6 +80,9 @@ pub mod prop {
     pub const SHORTCUT: i32 = 15;
     /// Where the node comes when the user goes on with Tab; lower first.
     pub const TAB_ORDER: i32 = 16;
+    /// A field whose text is not to be seen (`.hemmelig()`), 1 when so. Varde's
+    /// contract numbers it 23.
+    pub const SECRET: i32 = 23;
 }
 
 /// `event` in `ui_on`.
@@ -165,6 +168,12 @@ impl Node {
     /// A button that says it cannot be used now.
     pub fn is_off(&self) -> bool {
         self.kind == Kind::Button && self.hint.ends_with("ikke tilgjengelig")
+    }
+
+    /// A field that shows dots for what is written: it is not drawn, read aloud or
+    /// copied.
+    pub fn is_secret(&self) -> bool {
+        self.kind == Kind::Field && self.number(prop::SECRET, 0) == 1
     }
 
     /// A field the user writes in.

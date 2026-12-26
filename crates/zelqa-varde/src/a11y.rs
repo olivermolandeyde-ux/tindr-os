@@ -89,7 +89,14 @@ fn element(tree: &Tree, at: usize) -> Option<Element> {
             };
             (role, name, on(node.number(prop::ON, 0) != 0))
         }
-        Kind::Field | Kind::TextArea => (Role::Field, node.hint.clone(), node.text.clone()),
+        // What a secret holds is never said.
+        Kind::Field | Kind::TextArea => {
+            let held = match node.is_secret() && !node.text.is_empty() {
+                true => "skjult".into(),
+                false => node.text.clone(),
+            };
+            (Role::Field, node.hint.clone(), held)
+        }
         Kind::Slider => {
             let value = node.number(prop::NUMBER, 0);
             let to = node.number(prop::TO, 100);

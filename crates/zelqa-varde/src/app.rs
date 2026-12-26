@@ -1069,6 +1069,15 @@ impl App {
             let room = r.w - (2 * FIELD_PAD + lead) * k;
             let edit = self.edits.iter().find(|e| e.id == id);
             let edit = edit.filter(|_| self.focus == Some(id));
+            if n.is_secret() {
+                // Where it was pressed is found among the dots that are seen.
+                let dots = crate::edit::veil(&n.text);
+                let edit = edit.map(|e| e.veiled(&n.text));
+                let pushed = paint::pushed(&dots, edit.as_ref(), &style, room);
+                let from = r.x + (FIELD_PAD + lead) * k - pushed;
+                let at = closest(&dots, (0, dots.len()), &style, x - from);
+                return crate::edit::unveiled_at(&n.text, at);
+            }
             let from = r.x + (FIELD_PAD + lead) * k - paint::pushed(&n.text, edit, &style, room);
             return closest(&n.text, (0, n.text.len()), &style, x - from);
         }
@@ -1610,7 +1619,7 @@ impl App {
     /// Whether the key was for the text.
     fn key_in_text(&mut self, i: usize, key: Key, mods: Mods) -> bool {
         let n = &self.host.tree.nodes[i];
-        let (id, many) = (n.id, n.kind == Kind::TextArea);
+        let (id, many, secret) = (n.id, n.kind == Kind::TextArea, n.is_secret());
         let mut text = n.text.clone();
         let k = self.size.2;
         let (style, line) = style_of(Look::Normal, k);
@@ -1655,6 +1664,8 @@ impl App {
                     edit.put(text.len(), true);
                     true
                 }
+                // A secret does not leave its field.
+                'c' | 'x' if secret => true,
                 'c' | 'x' => {
                     if from < to {
                         clipboard = text[from..to].into();
