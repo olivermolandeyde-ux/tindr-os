@@ -51,6 +51,12 @@ og hvis du trenger noe så spør du hovedkvarteret». Jobb uten stopp med annet 
 venter på prøve hos Oliver (Wi-Fi), til han sier han er tilbake. «Hovedkvarteret» er
 hovedchatten (Varde-økta): spør den ved valg og behov. Tar en oppgave slutt, ta neste.
 
+**Natt til 26. desember (Olivers ord):** «skal sove nå så bare jobb i hele natt og jobb mens
+den dere tingi kjører i bakgrunnen sånn vi er effektive og ikke stopp». Jobb hele natten.
+Mens lange tester kjører, gjør annet arbeid i en egen kopi (`git worktree`), så testene
+ikke forstyrres. Tar en oppgave slutt, ta neste fra planen. Regelen over om hovedkvarteret
+gjelder fortsatt.
+
 **Olivers server i Azure (Surfy):** bare legg til Surfy sine egne ting. Aldri fjern,
 omstart eller endre noe annet som ligger der. Innlogging skjer i GitHub-jobben
 `.github/workflows/surfy.yml` med hemmeligheter Oliver selv legger inn; skymiljøet kan ikke
