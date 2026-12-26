@@ -4766,3 +4766,21 @@ fn the_welcome_that_waits_is_not_lost_on_other_ways() {
         "the welcome lies on the other window: {rects:?}"
     );
 }
+
+#[test]
+fn a_restored_session_keeps_the_apps_in_their_own_processes() {
+    let mut d = Desktop::new();
+    for app in [AppId::Settings, AppId::Files, AppId::Images] {
+        d.host_app(app);
+    }
+    d.found_sound_card();
+    d.open_app(AppId::Files);
+    d.save_session();
+    d.close_active();
+    assert!(d.restore_saved_session());
+    for app in [AppId::Settings, AppId::Files, AppId::Images] {
+        assert!(d.is_hosted(app), "{app:?} is no longer in its own process");
+    }
+    assert!(d.sound_card);
+    assert!(d.workspace().windows.iter().any(|w| w.app == AppId::Files));
+}

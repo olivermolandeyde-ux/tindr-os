@@ -594,11 +594,12 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 kept = text.unwrap_or_default().into();
                 looking = false;
                 changed = true;
-                if text.is_some() {
-                    say("display: settings loaded\n");
-                }
+                // In this order: a test that sees the second line has seen the first.
                 if welcomed {
                     say("display: welcome\n");
+                }
+                if text.is_some() {
+                    say("display: settings loaded\n");
                 }
             } else if uptime_ns() - started > KEPT_WAIT_NS {
                 // There is nothing to wait for.

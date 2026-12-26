@@ -2773,3 +2773,11 @@ Rettet: merket `velkomst=venter` i `.innstillinger` i stedet for å holde lagrin
 midtstilt med tittelen «Velkommen», alle vinduer lukkes når den er ferdig, urørt
 skrivebord kreves, testene dekker hvert funn. `storage`, `app-images` og `app-welcome`
 grønne på begge arkitekturer.
+
+Runde 2 (`d82c8d2`): **4 / 5 / 4** – gjenoppretting av økt slettet merket; forhåndsvisningen
+av innloggingen regnet som ferdig; fliser og åpne paneler ble ikke respektert. Rettet.
+Runde 3 (`5518e7d`): **4 / 5 / 4** – ett tidlig valg slettet alle lagrede valg; «Vis
+velkomsten» kunne lukke brukerens eget vindu. Rettet, med omstart midt i velkomsten i QEMU.
+Runde 4 (`2feda1a`): **5 / 5 / 5**. Godkjent. Funnet en eldre feil (gjenopprettet økt koblet
+fra appene i egne prosesser), rettet med test. Åpent: Escape avslutter velkomsten fra alle
+steg; ingen QEMU-prøve av «Neste» til «Ferdig» på den selvåpnede velkomsten.

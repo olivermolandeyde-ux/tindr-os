@@ -1379,6 +1379,12 @@ impl Desktop {
         self.welcome = before.welcome;
         self.welcome_due = before.welcome_due;
         self.welcome_opened = before.welcome_opened;
+        // Nor are the apps in processes of their own, or what the machine can do.
+        self.hosted = before.hosted;
+        self.sound_card = before.sound_card;
+        if self.hosted.get(AppId::Images).is_some() {
+            self.forget_sample_pictures();
+        }
         true
     }
 
