@@ -516,6 +516,26 @@ fn drive_new_user(sock: &Path, png: &Path, golden: &Golden, disk: &Path) -> Resu
     }
 }
 
+/// The start after `new-user`: locked, and the password typed there lets in.
+fn sign_in_again(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
+    // The record is read and the screen locked before keys are taken.
+    std::thread::sleep(Duration::from_secs(6));
+    let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+    let keys = crate::storage::PASSWORD.chars().map(String::from);
+    for key in keys.chain([String::from("ret")]) {
+        let (down, up) = (key_event(&key, true), key_event(&key, false));
+        q.execute(
+            "input-send-event",
+            Some(&format!(r#"{{"events":[{down},{up}]}}"#)),
+        )?;
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    drop(q);
+    wait_screen(sock, png, golden)
+        .map(|_| ())
+        .map_err(|e| format!("after the password: {e}"))
+}
+
 /// `login`: the machine starts locked. A wrong password keeps it so and says why; the
 /// right one gives the desktop.
 fn drive_login(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
@@ -1150,6 +1170,10 @@ pub fn run_test(
                     let golden = golden.ok_or("new-user needs a golden")?;
                     let disk = serial_log.with_file_name("data.img");
                     return drive_new_user(sock, png, golden, &disk);
+                }
+                if name == "new-user-again" {
+                    let golden = golden.ok_or("new-user needs a golden")?;
+                    return sign_in_again(sock, png, golden);
                 }
                 if name == "login" {
                     let golden = golden.ok_or("login needs a golden")?;

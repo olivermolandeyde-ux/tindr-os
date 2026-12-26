@@ -157,6 +157,11 @@ app ZelqaInnstillinger {
     }
 
     fn gå(navn: String) {
+        passord = ""
+        igjen = ""
+        gammelt = ""
+        nytt = ""
+        nyttIgjen = ""
         for nummer in 0..<sider().antall {
             if sider()[nummer] == navn { sett("side", "\(nummer)") }
         }
@@ -475,9 +480,15 @@ app ZelqaInnstillinger {
                                     Tekst(kontobeskjed()).stil(.dempet)
                                 }
                                 Tekst("Husk passordet. Registrer en e-post etterpå, så kan du få en kode om du glemmer det.").stil(.dempet)
-                                Tekst("Uten ZELQA-datadisk blir brukeren borte ved omstart.").stil(.dempet)
+                                if tall("lagring") == 0 {
+                                    Tekst("Maskinen har ingen ZELQA-datadisk: brukeren blir borte ved omstart.").stil(.dempet)
+                                }
                             } else {
-                                Tekst("Brukeren er laget. Passordet spørres om neste gang maskinen starter.").stil(.dempet)
+                                if tall("lagring") == 1 {
+                                    Tekst("Brukeren er laget. Passordet spørres om neste gang maskinen starter.").stil(.dempet)
+                                } else {
+                                    Tekst("Maskinen har ingen ZELQA-datadisk: brukeren blir borte ved omstart.").stil(.dempet)
+                                }
                                 Tekst("Registrer en e-post under Innstillinger → Bruker, i tilfelle du glemmer det.").stil(.dempet)
                             }
                         }
@@ -705,6 +716,9 @@ app ZelqaInnstillinger {
                                 Tekst("Eget bilde virker ikke ennå.").stil(.dempet)
                             }
                             Tekst("Innlogging med passord").stil(.uthevet)
+                            if tall("konto") == 0 && tall("lagring") == 0 {
+                                Tekst("Maskinen har ingen ZELQA-datadisk: en bruker blir borte ved omstart.").stil(.dempet)
+                            }
                             if tall("konto") == 0 {
                                 Kolonne(avstand: .s, justering: .strekk) {
                                     Tekstfelt(kontonavn, hint: "Navn") { ny in kontonavn = ny }
@@ -718,6 +732,9 @@ app ZelqaInnstillinger {
                                 }
                             } else {
                                 Tekst("Maskinen har en bruker med passord.").stil(.dempet)
+                                if tall("lagring") == 0 {
+                                    Tekst("Maskinen har ingen ZELQA-datadisk: brukeren blir borte ved omstart.").stil(.dempet)
+                                }
                                 Tekst("E-post ved glemt passord").stil(.uthevet)
                                 if tall("epost") % 2 == 1 {
                                     Tekst("E-posten er registrert. Glemmer du passordet, får du en kode dit.").stil(.dempet)

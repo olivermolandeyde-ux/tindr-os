@@ -102,6 +102,14 @@ fn mark(name: &str) {
     }
 }
 
+fn unmark(name: &str) {
+    let path = format!("{HOME}/{name}");
+    let (at, len) = (path.as_ptr() as u64, path.len() as u64);
+    if zelqa_rt::syscall(zelqa_rt::SYS_FS_REMOVE, at, len, 0, 0) != 0 {
+        zelqa_rt::say("keeper: a mark in /home could not be taken away\n");
+    }
+}
+
 /// Adds what is below `folder` (a path below `/home`, empty for all of it). `None` when
 /// something could not be read: half a picture is not saved.
 fn pack(folder: &str, into: &mut Vec<u8>, buffer: &mut [u8]) -> Option<()> {
@@ -200,11 +208,16 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     mark(FOUND);
     let picture = match store.load() {
         Ok(picture) => picture,
-        Err(_) => rest("keeper: the data disk cannot be trusted and is left as it is\n"),
+        Err(_) => {
+            // Nothing is kept on it, and nothing waits for it.
+            unmark(FOUND);
+            rest("keeper: the data disk cannot be trusted and is left as it is\n")
+        }
     };
     // Started again after a failure, `/home` is newer than the disk and stays.
     if let Some(picture) = picture.as_ref().filter(|_| !restarted) {
         if !restore(picture) {
+            unmark(FOUND);
             rest("keeper: not all files fitted, so nothing is saved over them\n");
         }
         zelqa_rt::say("keeper: restored\n");

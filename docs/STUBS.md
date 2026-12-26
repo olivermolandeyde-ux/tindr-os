@@ -11,7 +11,4 @@ stubs listed here.
 
 Notes (not stubs): `just image` packages `zelqa-boot` and the kernel (D23).
 | `apps/innstillinger` språk: nynorsk og engelsk (velkomsten) | Translated texts everywhere. Shown off. | M22 | M22 closed |
-| `apps/innstillinger` «Lag din bruker» og innloggingsskjermen | Wire in `crates/zelqa-user`: a way for the app to hand over name and password, storing, the lock. Shown off. | M22 | M22 closed |
 | `apps/innstillinger` «ZELQA-konto» | A server Oliver chooses, and the account itself. Shown off. | after M22 | — |
-
-| «Glemt passordet?» på innloggingen (nytt passord på e-post) | `crates/zelqa-desktop/src/lock.rs` | Siden vises etter tre feil, felt og knapp er merket «virker ikke ennå». Trenger en kontoserver som kan sende e-post og bekrefte adressen. |

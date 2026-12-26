@@ -488,6 +488,8 @@ pub struct Desktop {
     pub(crate) welcome_opened: bool,
     pub(crate) account: account::Account,
     pub(crate) mail: mail::Mail,
+    /// There is a data disk, so what is made is kept.
+    pub(crate) storage: bool,
     pub theme: Theme,
     pub workspaces: Vec<Workspace>,
     pub current: usize,
@@ -591,6 +593,7 @@ impl Desktop {
             welcome_opened: false,
             account: Default::default(),
             mail: Default::default(),
+            storage: false,
             theme: Theme::Dark,
             workspaces: vec![Workspace::new("Hoved")],
             current: 0,
@@ -827,7 +830,7 @@ impl Desktop {
             }
             None => true,
         };
-        if !due {
+        if !due || self.locked() {
             return false;
         }
         self.welcome_due = true;
@@ -849,6 +852,11 @@ impl Desktop {
             self.welcome_opened = true;
         }
         untouched
+    }
+
+    /// Says whether a data disk keeps what is made.
+    pub fn set_storage(&mut self, kept: bool) {
+        self.storage = kept;
     }
 
     pub fn close_active(&mut self) {
@@ -1393,6 +1401,7 @@ impl Desktop {
         // A session holds no user: a restore neither unlocks nor forgets.
         self.account = before.account;
         self.mail = before.mail;
+        self.storage = before.storage;
         if self.hosted.get(AppId::Images).is_some() {
             self.forget_sample_pictures();
         }

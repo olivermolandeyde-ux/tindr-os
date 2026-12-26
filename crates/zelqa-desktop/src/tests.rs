@@ -5184,3 +5184,56 @@ fn a_code_from_the_users_address_lets_in_and_only_a_signed_one() {
     assert_eq!(d.account_answer(), answer::DONE);
     assert!(d.password_forgotten());
 }
+
+#[test]
+fn nothing_of_the_pointer_reaches_an_open_app_behind_the_lock() {
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Editor);
+    d.open_app(AppId::Editor);
+    d.set_app_size(AppId::Editor, 600, 400);
+    let r = d.window_rects((1280, 800), 1)[0].1;
+    let middle = (r.x + r.w / 2, r.y + r.h / 2);
+    d.app_events();
+    // Unlocked, both reach it.
+    d.move_over_apps(middle.0, middle.1);
+    d.wheel(middle.0, middle.1, 1);
+    let events = d.app_events();
+    for wanted in ["Pointer", "Wheel"] {
+        assert!(
+            events.iter().any(|e| format!("{e:?}").starts_with(wanted)),
+            "no {wanted} in {events:?}"
+        );
+    }
+    d.load_user(&user_record("Ola"));
+    d.app_events();
+    d.move_over_apps(middle.0, middle.1);
+    d.wheel(middle.0, middle.1, 1);
+    let events = d.app_events();
+    assert!(events.is_empty(), "{events:?}");
+}
+
+#[test]
+fn a_restored_session_keeps_the_user_and_the_address_and_no_welcome_opens_behind_the_lock() {
+    let mail = format!("maskin={}\nepost=ola@x.no\n", "ab".repeat(16));
+    let mut d = Desktop::new();
+    d.save_session();
+    d.offer_salt([2; 16]);
+    d.said(zelqa_window::field::NAME, "Ola");
+    d.said(zelqa_window::field::PASSWORD, "hemmelig");
+    d.make_user();
+    d.load_mail(&mail);
+    d.set_storage(true);
+    assert!(d.restore_saved_session());
+    assert_eq!(d.user_name(), Some("Ola"));
+    assert_eq!(d.mail_record().as_deref(), Some(mail.as_str()));
+    assert!(d.storage);
+
+    let mut d = Desktop::new();
+    d.load_user(&user_record("Ola"));
+    let at_start = d.kept_settings();
+    assert!(!d.start_with(Some("velkomst=venter\n"), &at_start));
+    type_and_enter(&mut d, "hemmelig");
+    assert!(d.workspace().windows.is_empty());
+    assert!(!d.kept_settings().contains("velkomst="));
+}

@@ -264,6 +264,7 @@ impl Desktop {
         out[usize::from(setting::MAIL)] =
             u32::from(self.mail_confirmed()) + 2 * u32::from(self.mail.may_reset);
         out[usize::from(setting::MAIL_ANSWER)] = self.mail_word();
+        out[usize::from(setting::STORAGE)] = u32::from(self.storage);
         let prefs = self.prefs;
         out[usize::from(setting::CLOCK)] = u32::from(prefs.clock());
         out[usize::from(setting::ICONS)] = u32::from(prefs.icons());

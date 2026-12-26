@@ -249,7 +249,7 @@ pub enum ToApp {
 /// The settings the desktop and its settings app say to each other, each a number.
 pub mod setting {
     /// What the app calls them, in the order of their keys.
-    pub const NAMES: [&str; 36] = [
+    pub const NAMES: [&str; 37] = [
         "mørk",
         "animasjoner",
         "fliser",
@@ -286,6 +286,7 @@ pub mod setting {
         "kontosvar",
         "epost",
         "epostsvar",
+        "lagring",
     ];
     pub const DARK: u8 = 0;
     pub const MOTION: u8 = 1;
@@ -343,6 +344,9 @@ pub mod setting {
     /// about the address. Only the machine says so.
     pub const MAIL: u8 = 34;
     pub const MAIL_ANSWER: u8 = 35;
+    /// Whether what is made is kept when the machine is turned off: there is a data
+    /// disk. Only the machine says so.
+    pub const STORAGE: u8 = 36;
     /// Asked for only: a code to the address handed over, the code of that mail handed
     /// back, and a new password in place of the old.
     pub const SEND_CODE: u8 = 205;

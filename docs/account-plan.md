@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-# Bruker og konto (Olivers ønske 2026-12-23, ikke bygd ennå)
+# Bruker og konto (Olivers ønske 2026-12-23; lokal bruker og e-postkode er bygd 26. desember)
 
 - Ny maskin: velkomstflyten lager en bruker med navn, bilde og passord.
 - Seinere: en konto på nett, brukt til nettsider og flere maskiner.

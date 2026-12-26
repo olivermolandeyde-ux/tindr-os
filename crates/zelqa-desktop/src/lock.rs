@@ -245,6 +245,15 @@ impl Desktop {
             );
             c.fill_round_rect(dot, 3 * k, WHITE, 255);
         }
+        // A caret after what is written, so that the field is seen to take the keys.
+        let after = f.x + 18 * k + letters.min(DOTS) as i32 * 10 * k;
+        let caret = if letters == 0 { f.x + 13 * k } else { after };
+        c.fill_round_rect(
+            Rect::new(caret, f.y + 10 * k, 2 * k, f.h - 20 * k),
+            0,
+            p.accent,
+            255,
+        );
         // The arrow, lit when there is something to try.
         let a = arrow(w, h, k);
         let (ground, ink) = match letters {
@@ -256,6 +265,9 @@ impl Desktop {
 
         let word = self.sign_in_word();
         if !word.is_empty() {
+            let width = text_w(word, body) + 28 * k;
+            let ground = Rect::new((w - width) / 2, f.y + f.h + 14 * k, width, 28 * k);
+            c.fill_round_rect(ground, ground.h / 2, black, 170);
             centred(c, word, f.y + f.h + 32 * k, body, WHITE, k);
         }
         if self.may_have_forgotten() {
@@ -305,6 +317,6 @@ impl Desktop {
             centred(c, word, f.y + f.h + 30 * k, body, WHITE, k);
         }
         let back = back_link(w, h, k);
-        centred(c, "Tilbake", back.y + 20 * k, body, p.accent, k);
+        centred(c, "Tilbake", back.y + 20 * k, bold, WHITE, k);
     }
 }

@@ -2881,14 +2881,19 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
         }
     }
     if t.name == "new-user" && outcome.passed {
+        let empty = golden.as_ref().map(|g| qemu::Golden {
+            path: g.path.with_file_name("desktop-empty.png"),
+            masks: scenes::golden_masks(a, "desktop-empty"),
+            ..g.clone()
+        });
         let again = qemu::run_test(
             &launch,
-            t.name,
+            "new-user-again",
             Some("display: locked"),
             timeout,
             &dir.join("serial-again.log"),
-            None,
-            None,
+            Some(screen.as_path()),
+            empty.as_ref(),
         )?;
         if !again.passed {
             outcome.passed = false;

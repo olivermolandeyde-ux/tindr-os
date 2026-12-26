@@ -581,6 +581,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     // The choices of last time come with `/home`, which may not be there yet.
     let mut kept = desktop.kept_settings();
     let mut looking = true;
+    // True while there is a data disk whose files, and maybe a user, are not read yet.
+    let mut unread = false;
     let started = uptime_ns();
     let mut kept_buffer = [0u8; 1024];
     offer_salt(&mut desktop);
@@ -608,7 +610,9 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             }
             rang = true;
         }
-        match (n == LEN as u64).then(|| Input::decode(&event[..LEN])).flatten() {
+        unread = looking && (unread || there(DISK_PATH)) && !there(RESTORED_PATH);
+        // Nothing is typed or clicked into a desktop whose lock may still be coming.
+        match (n == LEN as u64 && !unread).then(|| Input::decode(&event[..LEN])).flatten() {
             Some(Input::Pointer { dx, dy, buttons }) => {
                 let speed = desktop.pointer_speed();
                 let (dx, dy) = (
@@ -671,6 +675,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         {
             changed |= desktop.submit_system_stats(stats);
         }
+        desktop.set_storage(there(DISK_PATH));
         if looking {
             // Asked first: once the mark is there, the choices are there if they ever are.
             let restored = there(RESTORED_PATH);
