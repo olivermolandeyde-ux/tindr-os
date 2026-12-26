@@ -2790,3 +2790,14 @@ Oliver om den første innloggingen (kort med knapp): **2**. Ny, rett på bakgrun
 navn og pil i feltet: **6** («Innlogging 6 wow»). Underveis funnet: minnetildeleren i
 brukerrom ga nei til alt som ville ligge på 64-byte-grenser, så Argon2id krasjet
 skjermtjenesten i QEMU; rettet i `zelqa-alloc` med test.
+
+## 26. desember: lokal bruker og innlogging, fersk vurdering
+
+Runde 1 på `13379f0`: helheten med sikkerhet **4**, utseendet **5**, testene **4**. Rettet:
+Enter i velkomsten lager brukeren; programmer i sandkasse når ikke `/home/.bruker`;
+skjermen venter på datadisken og låses så snart brukeren er tilbake; taster før låsen
+forkastes; en bruker som ikke kan lagres, meldes; advarsel om glemt passord; Tab til siden
+om det; langt navn får riktig beskjed; QEMU-prøven `new-user` lager en bruker og starter på
+nytt. `new-user`, `login` og `app-welcome` grønne på begge. Åpent: ingen måte å låse
+skjermen mens maskinen går; ventetiden nullstilles ved omstart; Argon2 ved lite minne
+krasjer skjermtjenesten i stedet for å si fra.
