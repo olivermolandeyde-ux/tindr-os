@@ -2742,3 +2742,12 @@ kilden). Rettet, plantede feil fanget. Ny vurderer: 5, 5, 5. Åpne småfunn: QEM
 viser ikke bildesteget eller Bruker-siden; den stiplede kanten er svak i lys modus; ulik
 avstand til forklaringen i velkomsten og på Bruker-siden; kildesjekken har en fast liste
 over apper og sjekker ikke selve `.zel`-fila.
+
+## 26. desember – den stiplede kanten
+
+Første vurdering av endringen: 5, 5, 4 (kontrasten var 2,64:1 og uprøvd). Andre: 4, 4, 4
+(rettelsen ga brutte hjørner til høyre). Strekene settes nå jevnt ut så hver side begynner
+og slutter med en strek; testen sjekker alle fire hjørner og kontrast på minst 3:1 i lys,
+mørk og høy kontrast. Tredje, fersk vurderer: 5, 5, 5. Åpne småfunn: større mellomrom på
+korte sider, testen dekker bare Bruker og innloggingsbildet, og stiplede hjørner er
+firkantede mens andre knapper er runde.
