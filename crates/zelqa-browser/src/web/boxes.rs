@@ -60,6 +60,8 @@ pub struct Bx {
     pub columns: Vec<Len>,
     /// How its mark looks, when the page says that by itself.
     pub marker: Option<Rc<Look>>,
+    /// A picture: its shape is that of what it holds, whatever its edges.
+    pub replaced: bool,
     /// The least and the most width it could want, once found out.
     pub wants: Cell<Option<(i32, i32)>>,
 }
@@ -76,6 +78,7 @@ impl Bx {
             span: (1, 1),
             columns: Vec::new(),
             marker: None,
+            replaced: false,
             wants: Cell::new(None),
         }
     }
@@ -385,11 +388,16 @@ impl Maker<'_> {
             own.display = Display::InlineBlock;
         }
         let mut kids = Vec::new();
+        let shown = here.is_some();
         match here {
             Some(pix) => {
                 let shape = pix.w as f32 / pix.h as f32;
                 if own.width.is_auto() && own.height.is_auto() {
                     own.width = Len::px(pix.w as f32);
+                    // One that may not be so high is narrower, to keep its shape.
+                    if let Some(high) = own.most[1].size(None) {
+                        own.width = Len::px((pix.w as f32).min(high as f32 * shape));
+                    }
                 }
                 if own.width.is_auto() || own.height.is_auto() {
                     own.ratio = own.ratio.or(Some(shape));
@@ -412,6 +420,7 @@ impl Maker<'_> {
         }
         let mut made = finished(look, kids, link);
         made.at = Some(at);
+        made.replaced = shown;
         out.push(made);
     }
 

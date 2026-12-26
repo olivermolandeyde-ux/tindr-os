@@ -2583,3 +2583,60 @@ fn pictures_keep_to_the_round_corners_of_their_box() {
     let round = cut.and_then(|c| c.round).expect("cut round");
     assert_eq!(round.1.most(), 20);
 }
+
+#[test]
+fn pictures_held_to_their_room_do_not_widen_it() {
+    let pictures = Pictures::default();
+    pictures.take("l.png", Some(picture_of(1600, 800)));
+    let held = "img { max-width: 100%; height: auto; display: block } ";
+    let widths = |css: &str, body: &str| {
+        let shown = pictured(&(held.to_string() + css), body, &pictures);
+        places(&shown).iter().map(|p| p.2).collect::<Vec<_>>()
+    };
+    let three = "<div class=g><img src=l.png><img src=l.png><img src=l.png></div>";
+    let css = ".g { display: grid; grid-template-columns: 1fr 1fr 1fr }";
+    assert_eq!(widths(css, three), [267, 266, 267]);
+    let css = ".g { display: flex } .g div { flex: 1 }";
+    let two = "<div class=g><div><img src=l.png></div><div><img src=l.png></div></div>";
+    assert_eq!(widths(css, two), [400, 400]);
+    let css = "table { border-spacing: 0 } td { padding: 0 }";
+    let table = "<table><tr><td><img src=l.png></td><td>kort tekst</td></tr></table>";
+    let got = widths(css, table);
+    assert!(got[0] > 600 && got[0] < 780, "{got:?}");
+}
+
+#[test]
+fn pictures_keep_their_shape_when_held_in() {
+    let pictures = Pictures::default();
+    pictures.take("a.png", Some(picture_of(400, 200)));
+    let of = |css: &str| places(&pictured(css, "<img src=a.png>", &pictures))[0];
+    let got = of("img { max-height: 100px; display: block }");
+    assert_eq!((got.2, got.3), (200, 100));
+    let css = "* { box-sizing: border-box } img { display: block; width: 430px; height: auto; padding: 10px; border: 5px solid }";
+    let got = of(css);
+    assert_eq!((got.2, got.3), (400, 200));
+    // Filling a box of another shape, or whole inside it.
+    let css = "img { display: block; width: 100px; height: 100px; object-fit: cover }";
+    assert_eq!(of(css), (-50, 0, 200, 100));
+    let css = "img { display: block; width: 100px; height: 100px; object-fit: contain }";
+    assert_eq!(of(css), (0, 25, 100, 50));
+    // What is larger than the box is not seen outside it.
+    let css = "img { display: block; width: 100px; height: 100px; object-fit: cover }";
+    let shown = pictured(css, "<img src=a.png>", &pictures);
+    let paint = |p: &Paint| matches!(p, Paint::Picture { .. });
+    let at = shown
+        .layout
+        .paints
+        .iter()
+        .position(paint)
+        .expect("a picture");
+    let cut = shown.layout.paints[..at]
+        .iter()
+        .rev()
+        .find_map(|p| match p {
+            Paint::Cut(cut) => *cut,
+            _ => None,
+        });
+    let cut = cut.expect("cut").rect;
+    assert_eq!((cut.x, cut.w), (0, 100));
+}

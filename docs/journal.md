@@ -2898,3 +2898,7 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
 - **Bilder i nettleseren:** `<img>` hentes og vises (PNG og JPEG, også skrevet rett i siden), med CSS-størrelse,
   `max-width`, runde hjørner og klippekanter. Til bildet kommer, og når det ikke kommer, står den alternative teksten.
   `aspect-ratio` regnes nå på innholdet, ikke med kant og luft. Testsiden har et bilde, og skjermbildet viser det.
+- **Vurdering av bildene** (a5e31ad): 3 og 3. Rettet: bilder med `max-width: 100%` sprengte rutenett, flex og tabeller;
+  en side man gikk fra, holdt på nedlastingsplassene; ett tregt bilde skjulte alle de andre; bilder skrevet rett i
+  siden ble ikke tegnet; `max-height` og ramme rundt bildet ga feil form; `object-fit` virket ikke. Nye tester
+  også for at skjermen faktisk tegnes på nytt, og prøvefeil i hver rettelse fanges.

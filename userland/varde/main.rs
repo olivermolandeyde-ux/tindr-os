@@ -138,6 +138,9 @@ impl System for Machine {
     fn fetched(&mut self, number: u32) -> Option<Result<WebAnswer, ()>> {
         self.web.fetched(number)
     }
+    fn cancel(&mut self, number: u32) {
+        self.web.cancel(number);
+    }
     fn usage(&mut self, what: i32) -> i64 {
         machine::usage(what)
     }

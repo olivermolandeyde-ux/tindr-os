@@ -13,7 +13,7 @@ use super::boxes::{Bx, Maker, PLAIN, face_of};
 use super::dom::Dom;
 use super::flow::{Flow, Frag, Mark};
 use super::letters::Fonts;
-use super::look::{Look, Position, Window};
+use super::look::{Fit, Look, Position, Window};
 use super::pictures::{Pictures, source};
 use super::sheet::{Beside, Boxes, Holding, Sheets};
 use super::value::{Ink, Len};
@@ -162,7 +162,31 @@ impl<'a> Painter<'a> {
             cut.round = Some((inner, round));
             cut.cut = cross(cut.cut, inner);
         }
-        self.push(Paint::Picture { rect: shown, which }, &cut);
+        // Kept in its shape, it is larger than the box and cut, or smaller and in the middle.
+        let mut drawn = shown;
+        if look.fit != Fit::Stretch {
+            let (pw, ph) = {
+                let pix = &self.layout.pictures[which];
+                (i64::from(pix.w.max(1)), i64::from(pix.h.max(1)))
+            };
+            let (w, h) = (i64::from(shown.w), i64::from(shown.h));
+            let wider = w * ph > h * pw;
+            let by_width = wider == (look.fit == Fit::Cover);
+            let (dw, dh) = if by_width {
+                (w, w * ph / pw)
+            } else {
+                (h * pw / ph, h)
+            };
+            let fit = |v: i64| v.clamp(1, 100_000) as i32;
+            drawn = PxRect::new(
+                shown.x + (shown.w - fit(dw)) / 2,
+                shown.y + (shown.h - fit(dh)) / 2,
+                fit(dw),
+                fit(dh),
+            );
+            cut.cut = cross(cut.cut, shown);
+        }
+        self.push(Paint::Picture { rect: drawn, which }, &cut);
     }
 
     fn panel(&mut self, look: &Look, rect: PxRect, inside: &Inside) {

@@ -102,6 +102,8 @@ enum Brought {
 /// want of them.
 const MAX_SHEETS: usize = 6;
 const STYLE_NS: i64 = 4_000_000_000;
+/// How long what has come waits for the rest, so that a page does not jump too often.
+const PUT_ON_NS: i64 = 700_000_000;
 /// The most answers from the web an app can be waiting for.
 const MAX_FETCHES: usize = 8;
 
@@ -126,6 +128,8 @@ pub trait System {
     fn fetched(&mut self, _number: u32) -> Option<Result<WebAnswer, ()>> {
         None
     }
+    /// Gives up a fetch nobody waits for any more.
+    fn cancel(&mut self, _number: u32) {}
     fn read(&mut self, path: &str) -> Result<Vec<u8>, Status>;
     /// Replaces the file, or makes it.
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), Status>;
@@ -262,7 +266,7 @@ pub(crate) struct HostState {
     /// The sheets under way: whose, which of them, and the number of the fetch.
     sheets: Vec<(Rc<crate::web::Page>, Brought, u32)>,
     /// Pages that have got letters and are put on again when no more are under way.
-    lettered: Vec<Rc<crate::web::Page>>,
+    lettered: Vec<(Rc<crate::web::Page>, i64)>,
     /// A page has got its style and is to be laid out again.
     pub restyled: bool,
 }
@@ -479,8 +483,9 @@ impl HostState {
         came: bool,
         shown: &dyn Fn(&Rc<crate::web::Page>, &Tree) -> bool,
     ) {
-        if came {
-            self.lettered.push(page.clone());
+        if came && !self.lettered.iter().any(|l| Rc::ptr_eq(&l.0, &page)) {
+            self.lettered
+                .push((page.clone(), self.system.monotonic_ns()));
         }
         let more = |s: &(Rc<crate::web::Page>, Brought, u32)| {
             Rc::ptr_eq(&s.0, &page) && !matches!(s.1, Brought::Sheet(_))
@@ -488,7 +493,7 @@ impl HostState {
         if !self.sheets.iter().any(more) && !page.is_wanting_fonts() && !page.is_wanting_pictures()
         {
             let before = self.lettered.len();
-            self.lettered.retain(|p| !Rc::ptr_eq(p, &page));
+            self.lettered.retain(|p| !Rc::ptr_eq(&p.0, &page));
             if self.lettered.len() < before && !page.is_waiting() {
                 page.show_now();
                 self.restyled |= shown(&page, &self.tree);
@@ -504,6 +509,31 @@ impl HostState {
             own.into_iter().any(|p| Rc::ptr_eq(p, page))
         };
         self.styling.retain(|(page, _)| shown(page, &self.tree));
+        // What was being fetched for pages that are gone is given up, so that others get
+        // their turn.
+        let mut at = 0;
+        while at < self.sheets.len() {
+            if shown(&self.sheets[at].0, &self.tree) {
+                at += 1;
+            } else {
+                let (_, _, number) = self.sheets.remove(at);
+                self.system.cancel(number);
+            }
+        }
+        self.lettered.retain(|(page, _)| shown(page, &self.tree));
+        // Letters and pictures that have waited long enough for the rest are put on.
+        let now = self.system.monotonic_ns();
+        let mut at = 0;
+        while at < self.lettered.len() {
+            let (page, since) = &self.lettered[at];
+            if now - since >= PUT_ON_NS && !page.is_waiting() {
+                page.show_now();
+                self.lettered.remove(at);
+                self.restyled = true;
+            } else {
+                at += 1;
+            }
+        }
         for (page, _) in &self.styling {
             while self.sheets.len() < MAX_SHEETS
                 && let Some((which, url)) = page.wants()
@@ -555,6 +585,12 @@ impl HostState {
             while self.sheets.len() < MAX_SHEETS
                 && let Some((source, url)) = page.wants_picture()
             {
+                let Some(url) = url else {
+                    let file = zelqa_browser::web::letters::inside(&source);
+                    let came = page.take_picture(&source, file.as_deref());
+                    self.put_on(page.clone(), came, &shown);
+                    continue;
+                };
                 let request = WebRequest {
                     method: "GET".into(),
                     url,

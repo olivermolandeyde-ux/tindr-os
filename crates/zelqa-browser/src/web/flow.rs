@@ -272,8 +272,8 @@ pub struct Flow {
 
 /// The outside of a side that was found from the other by the box's shape: it is the
 /// shape of its inside, unless the page says boxes are measured by their edges.
-fn shaped_by(look: &Look, size: i32, edges: i32) -> i32 {
-    if look.border_box { size } else { size + edges }
+fn shaped_by(by_edges: bool, size: i32, edges: i32) -> i32 {
+    if by_edges { size } else { size + edges }
 }
 
 /// `size` for the outside of a box, when it is said for its inside.
@@ -361,11 +361,19 @@ impl Flow {
                 (least + edges, most + edges)
             }
         };
+        // A picture that is held to a share of what is around it asks for no room of its own.
+        if b.replaced && (look.width.is_share() || look.most[0].is_share()) {
+            least = edges;
+        }
         // Shaped by its height.
         if let (Len::Auto, Some(ratio), Some(high)) =
             (&look.width, look.ratio, look.height.size(None))
         {
-            let wide = shaped_by(look, round(high as f32 * ratio), edges);
+            let wide = shaped_by(
+                look.border_box && !b.replaced,
+                round(high as f32 * ratio),
+                edges,
+            );
             (least, most) = (wide, wide);
         }
         if let Some(limit) = own(&look.most[0]) {
@@ -519,7 +527,11 @@ impl Flow {
             }
             _ if look.width == Len::MinContent => self.wants(b).0,
             _ => match (look.ratio, look.height.size(room.high)) {
-                (Some(ratio), Some(h)) => shaped_by(look, round(h as f32 * ratio), edges.across()),
+                (Some(ratio), Some(h)) => shaped_by(
+                    look.border_box && !b.replaced,
+                    round(h as f32 * ratio),
+                    edges.across(),
+                ),
                 _ => avail,
             },
         };
@@ -549,16 +561,14 @@ impl Flow {
         // By its width, but never lower than what is in it.
         let shaped = look.ratio.filter(|_| said_h.is_none());
         let said_h = said_h.or_else(|| {
-            let inner = if look.border_box {
+            let by_edges = look.border_box && !b.replaced;
+            let inner = if by_edges {
                 w
             } else {
                 (w - edges.across()).max(0)
             };
-            Some(within(shaped_by(
-                look,
-                round(inner as f32 / shaped?),
-                edges.down(),
-            )))
+            let high = round(inner as f32 / shaped?);
+            Some(within(shaped_by(by_edges, high, edges.down())))
         });
         let inner_h = said_h.map(|h| (h - edges.down()).max(0));
         let least_inner = least_h.map(|h| (h - edges.down()).max(0));

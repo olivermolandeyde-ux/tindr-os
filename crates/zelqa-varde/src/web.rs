@@ -12,7 +12,7 @@ use zelqa_browser::html::{Document, Element, MAX_PAGE_NODES, Node, parse_page};
 use zelqa_browser::layout::{
     Action, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, text_width,
 };
-use zelqa_browser::web::letters::{Fonts, Name, inside};
+use zelqa_browser::web::letters::{Fonts, Name};
 use zelqa_browser::web::out::{Shown, show_with};
 use zelqa_browser::web::pictures::{Pictures, Pix};
 use zelqa_browser::web::sheet::Sheets;
@@ -198,21 +198,17 @@ impl Page {
         self.fonts.take(name, file)
     }
 
-    /// The next picture its boxes need: as the page writes it, and its address. Those
-    /// written out in the page itself are unpacked at once.
-    pub(crate) fn wants_picture(&self) -> Option<(String, String)> {
+    /// The next picture its boxes need: as the page writes it, and its address. One
+    /// that is written out in the page itself has none.
+    pub(crate) fn wants_picture(&self) -> Option<(String, Option<String>)> {
         loop {
             let source = self.pictures.wants()?;
             if source.starts_with("data:") {
-                let pix = inside(&source).and_then(|file| unpacked(&file));
-                if self.pictures.take(&source, pix) {
-                    self.laid.borrow_mut().take();
-                }
-                continue;
+                return Some((source, None));
             }
             let address = zelqa_fetch::Url::parse(&self.base).and_then(|u| u.join(&source));
             match address {
-                Some(address) => return Some((source, address.text())),
+                Some(address) => return Some((source, Some(address.text()))),
                 None => self.pictures.take(&source, None),
             };
         }

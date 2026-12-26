@@ -124,6 +124,13 @@ pub enum Sign {
 
 /// Where something stands in the height of its line or its cell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    Stretch,
+    Cover,
+    Contain,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hang {
     Line,
     Top,
@@ -188,6 +195,8 @@ pub struct Look {
     pub border_box: bool,
     /// The width for a height of 1.
     pub ratio: Option<f32>,
+    /// How a picture fills a box of another shape: stretched, covering it, or whole in it.
+    pub fit: Fit,
     pub px: f32,
     pub bold: bool,
     /// How heavy, from 1 to 1000: `bold` is this for the letters of the system.
@@ -324,6 +333,7 @@ impl Look {
             most: [const { Len::Auto }; 2],
             border_box: false,
             ratio: None,
+            fit: Fit::Stretch,
             px: 16.0,
             bold: false,
             weight: 400,
@@ -1541,6 +1551,13 @@ fn set(
         "max-width" | "max-inline-size" => look.most[0] = sized(value, units).unwrap_or(Len::Auto),
         "max-height" | "max-block-size" => look.most[1] = sized(value, units).unwrap_or(Len::Auto),
         "box-sizing" => look.border_box = value == "border-box",
+        "object-fit" => {
+            look.fit = match value {
+                "cover" => Fit::Cover,
+                "contain" | "scale-down" => Fit::Contain,
+                _ => Fit::Stretch,
+            };
+        }
         "aspect-ratio" => {
             let (w, h) = value.split_once('/').unwrap_or((value, "1"));
             let last = w.split_whitespace().last().unwrap_or("");

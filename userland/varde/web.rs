@@ -107,6 +107,16 @@ impl Web {
         Some(self.last)
     }
 
+    /// Gives up a fetch and closes what it holds open.
+    pub fn cancel(&mut self, number: u32) {
+        if let Some(at) = self.under_way.iter().position(|f| f.0 == number) {
+            let mut sockets = Sockets {
+                connecting: &mut self.connecting,
+            };
+            self.under_way.remove(at).1.drop_connection(&mut sockets);
+        }
+    }
+
     pub fn fetched(&mut self, number: u32) -> Option<Result<WebAnswer, ()>> {
         let at = self.under_way.iter().position(|f| f.0 == number)?;
         let mut sockets = Sockets {

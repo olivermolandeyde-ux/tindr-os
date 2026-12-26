@@ -41,7 +41,9 @@ pub struct Pictures {
 impl Pictures {
     /// The next picture that a box waits for, as the page writes its address.
     pub fn wants(&self) -> Option<String> {
-        self.wanted.borrow_mut().pop()
+        let mut wanted = self.wanted.borrow_mut();
+        // In the order they stand on the page.
+        (!wanted.is_empty()).then(|| wanted.remove(0))
     }
 
     pub fn is_wanting(&self) -> bool {

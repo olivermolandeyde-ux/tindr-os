@@ -49,6 +49,8 @@ struct Disk {
     kind: String,
     /// The one address that never answers.
     slow: String,
+    /// The fetches that have been given up.
+    cancelled: Vec<u32>,
 }
 
 #[derive(Clone, Default)]
@@ -65,6 +67,9 @@ impl System for Machine {
         let mut disk = self.0.borrow_mut();
         disk.fetches.push(request.url);
         u32::try_from(disk.fetches.len() - 1).ok()
+    }
+    fn cancel(&mut self, number: u32) {
+        self.0.borrow_mut().cancelled.push(number);
     }
     fn fetched(&mut self, number: u32) -> Option<Result<WebAnswer, ()>> {
         let disk = self.0.borrow();
@@ -6489,4 +6494,77 @@ fn a_page_fetches_its_pictures_and_shows_them() {
         "{asked:?}"
     );
     assert!(!asked.iter().any(|u| u.starts_with("data:")), "{asked:?}");
+}
+
+/// Lets time pass as the machine does: a new picture of the screen only when the app
+/// says the old one no longer is true. Whether the last of them has the red of `BILDE`.
+fn run_and_look_for_red(b: &mut Bench) -> bool {
+    let mut seen = b.picture(dark());
+    for _ in 0..30 {
+        b.wait(100);
+        if b.app.is_stale() {
+            seen = b.picture(dark());
+        }
+    }
+    seen.iter().any(|p| p & 0x00ff_ffff == 0x00ff_0000)
+}
+
+fn page_of_pictures(body: &str) -> Bench {
+    let b = nett();
+    let put = |url: &str, body: &str| {
+        let answer = (200, body.to_string());
+        b.machine
+            .0
+            .borrow_mut()
+            .pages
+            .insert(url.to_string(), answer);
+    };
+    put("https://fjell.no/s", body);
+    put("https://fjell.no/r.png", "bilde");
+    put("https://fjell.no/annen", "<p>Borte vekk</p><img src=r.png>");
+    b
+}
+
+#[test]
+fn a_picture_that_comes_late_is_drawn_also_beside_one_that_never_does() {
+    let mut b = page_of_pictures("<img src=r.png><img src=treg.png>");
+    b.machine.0.borrow_mut().slow = "https://fjell.no/treg.png".into();
+    visit(&mut b, "https://fjell.no/s");
+    assert!(run_and_look_for_red(&mut b));
+}
+
+#[test]
+fn pictures_written_in_the_page_are_drawn_by_themselves() {
+    let png = BILDE;
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut packed = String::new();
+    for three in png.chunks(3) {
+        let v = three.iter().fold(0u32, |v, b| v << 8 | u32::from(*b)) << (8 * (3 - three.len()));
+        for n in 0..=three.len() {
+            packed.push(char::from(SET[(v >> (18 - 6 * n) & 63) as usize]));
+        }
+    }
+    let mut b = page_of_pictures(&format!("<img src='data:image/png;base64,{packed}'>"));
+    b.machine.0.borrow_mut().slow = "https://fjell.no/s".into();
+    visit(&mut b, "https://fjell.no/s");
+    b.picture(dark());
+    b.machine.0.borrow_mut().slow.clear();
+    assert!(run_and_look_for_red(&mut b));
+}
+
+#[test]
+fn what_a_left_page_waited_for_is_given_up() {
+    let mut b = page_of_pictures("<img src=treg.png>");
+    b.machine.0.borrow_mut().slow = "https://fjell.no/treg.png".into();
+    visit(&mut b, "https://fjell.no/s");
+    run_and_look_for_red(&mut b);
+    assert!(b.machine.0.borrow().cancelled.is_empty());
+    visit(&mut b, "https://fjell.no/annen");
+    assert!(run_and_look_for_red(&mut b));
+    let disk = b.machine.0.borrow();
+    let given = disk
+        .cancelled
+        .iter()
+        .map(|&n| disk.fetches[n as usize].as_str());
+    assert_eq!(given.collect::<Vec<_>>(), ["https://fjell.no/treg.png"]);
 }
