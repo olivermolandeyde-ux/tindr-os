@@ -224,7 +224,7 @@ fn mark_item<'b>(b: &'b Bx, sign: &str, corner: (i32, i32), frag: &mut Frag<'b>)
         }
     } else {
         Mark::Words {
-            x: corner.0 - wide - 8,
+            x: corner.0 - wide - if sign == "•" { 8 } else { 5 },
             base,
             text: sign.to_string(),
             wide,
@@ -307,10 +307,13 @@ impl Flow {
         let mut floats = Floats::default();
         let mut page = self.block(root, room, &mut floats, (0, 0));
         page.y = page.margin.0.max(0);
-        let free = core::mem::take(&mut page.free);
+        let mut free = core::mem::take(&mut page.free);
         let window = self.window;
-        for one in free {
-            let placed = self.placed(&one, window, (0, 0));
+        // The window begins above the margin at the top of the page. What is fixed in
+        // something that stands free is found on the way.
+        while let Some(one) = (!free.is_empty()).then(|| free.remove(0)) {
+            let mut placed = self.placed(&one, window, (0, -page.y));
+            free.append(&mut placed.free);
             page.kids.push(placed);
         }
         page
@@ -585,7 +588,8 @@ impl Flow {
                 if one.b.look.position == Position::Fixed {
                     frag.free.push(one);
                 } else {
-                    let placed = self.placed(&one, size, (line[3], line[0]));
+                    let mut placed = self.placed(&one, size, (line[3], line[0]));
+                    frag.free.append(&mut placed.free);
                     frag.kids.push(placed);
                 }
             }
@@ -993,13 +997,9 @@ impl Flow {
         } else {
             from.1 + y
         };
-        let free = core::mem::take(&mut frag.free);
-        for inner in free {
-            let window = self.window;
-            let mut placed = self.placed(&inner, window, (0, 0));
-            placed.x -= frag.x;
-            placed.y -= frag.y;
-            frag.kids.push(placed);
+        for inner in &mut frag.free {
+            inner.x += frag.x;
+            inner.y += frag.y;
         }
         frag
     }

@@ -492,11 +492,11 @@ impl<'b> Lines<'b> {
                     ) = (words.last_mut(), run.is_some_and(|r| core::ptr::eq(r, b)))
                     {
                         held.push_str(&text);
-                        *w = to - *start;
+                        *w = to + b.look.drift.0 - *start;
                     } else {
                         words.push(Mark::Words {
-                            x: from,
-                            base: base - b.look.raised,
+                            x: from + b.look.drift.0,
+                            base: base - b.look.raised + b.look.drift.1,
                             text,
                             wide,
                             look: b.look.clone(),
@@ -527,6 +527,10 @@ impl<'b> Lines<'b> {
                             Hang::Bottom => self.y + up + down - whole,
                             _ => base - over,
                         };
+                    if let Some(look) = &frag.look {
+                        frag.x += look.drift.0;
+                        frag.y += look.drift.1;
+                    }
                     self.frags.push(frag);
                 }
                 Put::Open(b, _) => {
@@ -659,8 +663,8 @@ fn back(
         own.border[1] *= i32::from(ends);
     }
     out.push(Mark::Back {
-        x: from,
-        y,
+        x: from + look.drift.0,
+        y: y + look.drift.1,
         w: to - from,
         h: over + under + edges[0] + edges[2],
         look,

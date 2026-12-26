@@ -2,7 +2,6 @@
 //! The page's elements in one list, each knowing its neighbours, so that selectors can
 //! look up and sideways.
 
-use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::html::{Element, Node};
@@ -10,7 +9,7 @@ use crate::html::{Element, Node};
 #[derive(Debug)]
 pub enum Child<'a> {
     Element(usize),
-    Text(&'a String),
+    Text(&'a str),
 }
 
 #[derive(Debug)]
@@ -54,8 +53,12 @@ impl<'a> Dom<'a> {
         });
         let mut last = None;
         let mut inside: Vec<usize> = Vec::new();
-        for child in &el.children {
+        for (n, child) in el.children.iter().enumerate() {
             let child = match child {
+                // The line break right after `<pre>` is not part of the text.
+                Node::Text(text) if n == 0 && el.tag == "pre" => {
+                    Child::Text(text.strip_prefix('\n').unwrap_or(text))
+                }
                 Node::Text(text) => Child::Text(text),
                 Node::Element(inner) => {
                     let inner = self.take(inner, Some(at), last);

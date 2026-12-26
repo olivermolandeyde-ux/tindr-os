@@ -2155,3 +2155,172 @@ fn older_pages_have_their_boxes_in_the_middle_and_lists_that_count_down() {
         .collect();
     assert_eq!(signs, ["3.", "2.", "1."]);
 }
+
+#[test]
+fn what_is_fixed_stands_by_the_window_and_not_by_the_page_in_it() {
+    let css = "main { margin-top: 60px } .h { top: 0; left: 0; right: 0; height: 50px; background: #0000fe }\
+               .f { position: fixed } .a { position: absolute }";
+    for how in ["f", "a"] {
+        let body = format!("<div class='h {how}'></div><main><h1>O</h1></main>");
+        assert_eq!(one(&page(css, &body), BLUE), (0, 0, 800, 50), "{how}");
+    }
+    // Also from inside something that stands somewhere by itself.
+    let body = "<main><div class=a style='top:100px;left:30px'><div style='position:relative;left:7px'>\
+                <div class='h f'></div></div></div></main>";
+    assert_eq!(one(&page(css, body), BLUE), (0, 0, 800, 50));
+    // Without a place of its own it stays where it is written.
+    let css = ".s { position: fixed; width: 9px; height: 9px; background: #0000fe } main { margin-top: 60px }";
+    let body =
+        "<main><div style='position:absolute;top:100px;left:30px'><div class=s></div></div></main>";
+    assert_eq!(one(&page(css, body), BLUE), (30, 100, 9, 9));
+}
+
+#[test]
+fn parts_of_a_line_are_moved_with_all_that_is_in_them() {
+    let plain = page("", "<p>mc<sup>2</sup> x</p>");
+    assert!(at(&plain, "2").1 < at(&plain, "mc").1);
+    let css = "sup, sub { position: relative; font-size: 75%; line-height: 0; vertical-align: baseline }\
+               sup { top: -.5em } sub { bottom: -.25em } p { margin: 0 }";
+    let shown = page(css, "<p>mc<sup>2</sup> x<sub>3</sub></p>");
+    let line = at(&shown, "mc").1;
+    assert_eq!((at(&shown, "2").1, at(&shown, "3").1), (line - 6, line + 3));
+    // Nothing else moves, and what is in it goes along.
+    let css =
+        "p { margin: 0 } i { background: #0000fe; display: inline-block; width: 5px; height: 5px }";
+    let of = |more: &str| {
+        let body = format!("<p>a <span style='{more}'>b <b>c</b><i></i></span> d</p>");
+        let shown = page(css, &body);
+        let each = ["a", "b", "c", "d"].map(|w| at(&shown, w));
+        (each, one(&shown, BLUE))
+    };
+    let (still, moved) = (of(""), of("position:relative;right:-20px;bottom:4px"));
+    let by = |a: (i32, i32), b: (i32, i32)| (b.0 - a.0, b.1 - a.1);
+    let each = [0, 1, 2, 3].map(|n| by(still.0[n], moved.0[n]));
+    assert_eq!(each, [(0, 0), (20, -4), (20, -4), (0, 0)]);
+    assert_eq!((moved.1.0 - still.1.0, moved.1.1 - still.1.1), (20, -4));
+}
+
+#[test]
+fn boxes_are_moved_from_every_side() {
+    let of = |how: &str| {
+        let css = format!(
+            "div {{ position: relative; width: 50px; height: 50px; background: #0000fe; {how} }}"
+        );
+        let found = one(
+            &page(&css, "<p style='margin:0;height:100px'></p><div></div>"),
+            BLUE,
+        );
+        (found.0, found.1)
+    };
+    assert_eq!(of("left: 10px; top: 5px"), (10, 105));
+    assert_eq!(of("right: 10px; bottom: 5px"), (-10, 95));
+    // The near side counts when both are said.
+    assert_eq!(
+        of("left: 1px; right: 10px; top: 2px; bottom: 5px"),
+        (1, 102)
+    );
+}
+
+#[test]
+fn what_is_half_seen_is_so_only_once_and_through_all_it_stands_in() {
+    let red = |css: &str, body: &str| {
+        let shown = page(&(css.to_string() + "p { margin: 0; color: #fff }"), body);
+        shown.layout.paints.iter().find_map(|p| match p {
+            Paint::Text { color, text, .. } if text.trim() == "x" => Some(color.r),
+            _ => None,
+        })
+    };
+    let about = |red: Option<u8>, want: u8| {
+        let red = red.expect("the word");
+        assert!(red.abs_diff(want) <= 1, "{red} is not {want}");
+    };
+    // Black on white, half of it.
+    for how in [
+        "float: right",
+        "position: absolute",
+        "display: inline-block",
+        "display: inline",
+        "display: block",
+    ] {
+        let css = format!("span {{ color: #000; opacity: .5; {how} }}");
+        about(red(&css, "<p><span>x</span></p>"), 128);
+    }
+    let css = "div { display: flex } span { color: #000; opacity: .5 }";
+    about(red(css, "<div><span>x</span></div>"), 128);
+    // Half of a half.
+    let css = "div, b { opacity: .5; color: #000 }";
+    about(red(css, "<div><div>x</div></div>"), 191);
+    about(red(css, "<div><b><b>x</b></b></div>"), 223);
+}
+
+#[test]
+fn the_ground_of_a_row_goes_with_its_cells() {
+    let css = "table { border-spacing: 0 } td { width: 50px; height: 20px; padding: 0 }";
+    let body = "<table><tr style='background:#0000fe'><td rowspan=2></td><td></td></tr>\
+                <tr style='background:#fe0000'><td></td></tr></table>";
+    let shown = page(css, body);
+    assert_eq!(boxes(&shown, BLUE), [(0, 0, 50, 40), (50, 0, 50, 20)]);
+    assert_eq!(boxes(&shown, RED), [(50, 20, 50, 20)]);
+}
+
+#[test]
+fn rules_may_ask_how_wide_the_box_around_is() {
+    let css = ".n { width: 200px } .n, .w { container-type: inline-size } p { height: 5px; margin: 0; background: #0000fe }\
+               @container (min-width: 500px) { p { background: #fe0000 } }";
+    let shown = page(
+        css,
+        "<div class=n><p></p></div><div class=w><p></p></div><p></p>",
+    );
+    let narrow = boxes(&shown, BLUE);
+    assert_eq!(
+        (narrow.len(), narrow[0].1, narrow[1].1),
+        (2, 0, 10),
+        "{narrow:?}"
+    );
+    assert_eq!(boxes(&shown, RED), [(0, 5, 800, 5)]);
+    // By name, past the nearest; and one that is made wide by a rule of its own kind.
+    let css = "main { container: side / inline-size } div { container-type: inline-size; width: 100px }\
+               p { height: 5px; margin: 0 } @container side (width >= 500px) { p { background: #fe0000 } div { width: 700px } }\
+               @container (min-width: 600px) { i { display: block; height: 3px; background: #0000fe } }";
+    let shown = page(css, "<main><div><p></p><i></i></div></main>");
+    assert_eq!(one(&shown, RED).2, 700);
+    assert_eq!(one(&shown, BLUE).2, 700);
+}
+
+#[test]
+fn small_things_are_as_other_browsers_have_them() {
+    assert!(at(&page("pre { margin: 0 }", "<pre>\na</pre>"), "a").1 < 20);
+    let said = |body: &str| words(&page("", body).layout);
+    assert!(said("<p lang=nb-NO><q>a</q></p>").contains('«'));
+    assert!(said("<p><q>a</q></p>").contains('“'));
+    // Room under a box that only clears is kept.
+    let css = ".l { float: left; width: 5px; height: 40px } .c { clear: both; margin-bottom: 25px }\
+               .n { height: 10px; background: #0000fe }";
+    let body = "<div class=l></div><div class=c></div><div class=n></div>";
+    assert_eq!(one(&page(css, body), BLUE).1, 65);
+    // Less than one whole share takes only so much of the room.
+    let css = "div { display: grid; grid-template-columns: .25fr .25fr } p { margin: 0; height: 5px; background: #0000fe }";
+    let all = boxes(&page(css, "<div><p></p><p></p></div>"), BLUE);
+    assert_eq!(all, [(0, 0, 200, 5), (200, 0, 200, 5)]);
+    // Cells with no row around them make one, and what comes between ends it.
+    let css = "main { display: table; border-spacing: 0 } i { display: table-cell; width: 30px; height: 10px; background: #0000fe }\
+               b { display: table-row } b i { background: #fe0000 }";
+    let shown = page(css, "<main><i></i><i></i><b><i></i></b><i></i></main>");
+    assert_eq!(
+        boxes(&shown, BLUE),
+        [(0, 0, 30, 10), (30, 0, 30, 10), (0, 20, 30, 10)]
+    );
+    assert_eq!(boxes(&shown, RED), [(0, 10, 30, 10)]);
+}
+
+#[test]
+fn a_mark_on_a_link_stands_by_that_link() {
+    let css = "p { margin: 0; padding: 30px } a { position: relative } \
+               i { position: absolute; top: 0; right: 0; width: 6px; height: 6px; background: #0000fe }";
+    let shown = page(css, "<p>Se <a href=x>Varsler<i></i></a> her</p>");
+    let (mark, next) = (one(&shown, BLUE), at(&shown, "her").0);
+    assert!(
+        mark.1 >= 28 && mark.1 <= 36 && mark.0 > 60 && mark.0 < next,
+        "{mark:?} {next}"
+    );
+}

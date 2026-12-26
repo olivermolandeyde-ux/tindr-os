@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use super::boxes::Bx;
 use super::flow::{Flow, Frag, InsideOf, Room};
 use super::look::{Display, Hang};
-use super::value::Len;
+use super::value::{Ink, Len};
 
 /// The most columns and rows followed.
 const MOST: usize = 400;
@@ -369,10 +369,49 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
         y += high + apart;
     }
     tops.push(y);
+    let reaches = laid.iter().flatten().any(|c| c.2 > c.1);
     // The rows themselves are only drawn: they lie behind all the cells.
     for (n, row) in rows.iter().enumerate() {
         for b in [row.group, row.row].into_iter().flatten() {
             let mut look = b.look.clone();
+            // The ground of a row goes on under its cells that reach further down, and
+            // stops where cells from above do.
+            let coloured = look.paper.a > 0 || !look.blends.is_empty();
+            if coloured && reaches {
+                let mut plain = (*look).clone();
+                plain.border = [0; 4];
+                let plain = Rc::new(plain);
+                let mut ground = |x: i32, w: i32, h: i32| {
+                    if w > 0 {
+                        kids.push(Frag {
+                            x,
+                            y: tops[n],
+                            w,
+                            h,
+                            look: Some(plain.clone()),
+                            ..Frag::default()
+                        });
+                    }
+                };
+                let mut from = edge;
+                let end = x - between;
+                let above = laid[..n].iter().flatten().filter(|c| c.2 >= n);
+                let mut taken: Vec<(i32, i32, i32)> = above.map(|c| (c.0.x, c.0.w, 0)).collect();
+                let own = laid[n].iter().filter(|c| c.2 > n);
+                taken.extend(own.map(|c| (c.0.x, c.0.w, tops[c.2] + highs[c.2] - tops[n])));
+                taken.sort_unstable();
+                for (at, w, h) in taken {
+                    ground(from, at - from, highs[n]);
+                    if h > 0 {
+                        ground(at, w, h);
+                    }
+                    from = at + w;
+                }
+                ground(from, end - from, highs[n]);
+                let own = Rc::make_mut(&mut look);
+                own.paper = Ink::NONE;
+                own.blends.clear();
+            }
             // Lines of a part or a row are drawn where its cells have none.
             if b.look.border != [0; 4] && between < 0 {
                 let own = Rc::make_mut(&mut look);

@@ -86,6 +86,16 @@ impl Bx {
         self.look.float.is_some() || self.look.is_free()
     }
 
+    /// About how many letters there are in it.
+    fn letters(&self, depth: usize) -> usize {
+        let own = match &self.kind {
+            Kind::Words(words, _) => words.iter().map(|w| w.text.len() + 1).sum(),
+            _ => 0,
+        };
+        let inner = self.kids.iter().filter(|k| !k.look.is_free() && depth < 20);
+        own + inner.map(|k| k.letters(depth + 1)).sum::<usize>()
+    }
+
     fn is_blank(&self) -> bool {
         match &self.kind {
             Kind::Words(words, _) => words.iter().all(|w| w.text.trim().is_empty()),
@@ -124,7 +134,7 @@ blockquote, figure { margin-left: 40px; margin-right: 40px }
 ul, ol, menu { padding-left: 40px } ul { list-style: disc } ol { list-style: decimal }
 ol[type=a] { list-style: lower-alpha } ol[type=A] { list-style: upper-alpha }
 ol[type=i] { list-style: lower-roman } ol[type=I] { list-style: upper-roman }
-ul ul, ul ol, ol ul, ol ol { margin: 0 } ul ul { list-style: circle } ul ul ul { list-style: square }
+ul ul, ul ol, ol ul, ol ol { margin: 0 } ul ul, ol ul { list-style: circle } ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style: square }
 q::before { content: open-quote } q::after { content: close-quote }
 dd { margin-left: 40px }
 h1 { font-size: 2em; margin: .67em 0; font-weight: bold } h2 { font-size: 1.5em; margin: .83em 0; font-weight: bold }
@@ -155,7 +165,7 @@ pub struct Maker<'a> {
     pub dom: &'a Dom<'a>,
     pub plain: &'a Sheets,
     pub sheets: &'a Sheets,
-    pub holding: Holding,
+    pub holding: &'a Holding,
     pub fonts: &'a Rc<Fonts>,
     /// The parts of elements that the page speaks of, of those that are seldom spoken of.
     pub parts: Vec<Beside>,
@@ -178,7 +188,7 @@ impl Maker<'_> {
         let mut said = self
             .plain
             .matching(self.dom, at, &Holding::default(), beside);
-        said.extend(self.sheets.matching(self.dom, at, &self.holding, beside));
+        said.extend(self.sheets.matching(self.dom, at, self.holding, beside));
         let el = self.dom.nodes[at].el;
         let own = match (beside, el.attr("style")) {
             (None, Some(style)) => declarations(style),
@@ -309,7 +319,24 @@ impl Maker<'_> {
             // Blocks inside part of a line make a block of it.
             let holds = kids.iter().any(|k| k.is_block() && !k.is_aside());
             if holds {
-                Rc::make_mut(&mut look).display = Display::Block;
+                // Its words have moved and faded by themselves.
+                let own = Rc::make_mut(&mut look);
+                own.display = Display::Block;
+                own.faint = 1.0;
+                own.inset = [const { Len::Auto }; 4];
+            }
+            // What stands free in a few words is placed by those, as by a box.
+            let free = kids.iter().any(|k| k.look.is_free());
+            let short = || kids.iter().map(|k| k.letters(0)).sum::<usize>() < 40;
+            if !holds
+                && free
+                && look.position == super::look::Position::Moved
+                && look.drift == (0, 0)
+                && short()
+            {
+                let own = Rc::make_mut(&mut look);
+                own.display = Display::InlineBlock;
+                own.faint = 1.0;
             }
         }
         let spans = |name: &str| -> u16 {
@@ -342,9 +369,7 @@ impl Maker<'_> {
         if !self.parts.contains(&part) {
             return None;
         }
-        let said = self
-            .sheets
-            .matching(self.dom, at, &self.holding, Some(part));
+        let said = self.sheets.matching(self.dom, at, self.holding, Some(part));
         (!said.is_empty()).then(|| self.look(at, parent, Some(part)))
     }
 
@@ -444,6 +469,24 @@ impl Maker<'_> {
         for piece in content {
             match piece {
                 Piece::Text(text) => out.push_str(text),
+                Piece::Quote(side) => {
+                    let mut around = Some(at);
+                    let said = loop {
+                        let Some(here) = around else { break "" };
+                        let el = self.dom.nodes[here].el;
+                        if let Some(lang) = el.attr("lang").or_else(|| el.attr("xml:lang")) {
+                            break lang.get(..2).unwrap_or("");
+                        }
+                        around = self.dom.nodes[here].parent;
+                    };
+                    let signs = match said.to_ascii_lowercase().as_str() {
+                        "no" | "nb" | "nn" | "fr" | "it" | "es" | "ru" => ["«", "»"],
+                        "sv" | "fi" => ["”", "”"],
+                        "de" | "da" | "is" | "cs" => ["„", "“"],
+                        _ => ["“", "”"],
+                    };
+                    out.push_str(signs[*side]);
+                }
                 Piece::Attr(name) => {
                     out.push_str(self.dom.nodes[at].el.attr(name).unwrap_or(""));
                 }

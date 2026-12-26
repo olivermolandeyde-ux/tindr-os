@@ -2877,3 +2877,10 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   bredden på tekst i størrelser som ikke er hele piksler (Tindr-siden brytes nå på de samme ordene som i Chrome),
   `font-size: 0`, halve piksler i linjehøyden, størrelsen på kode, `<hr>` i midten og lister som teller ned. Ti nye
   tester; de åtte for vurderingens funn feiler alle med den gamle koden. Syvende vurdering kjøres.
+- **Sjuende vurdering av nettleseren** (6704a53): 4 og 4. Rettet: faste og frittstående bokser som gled ned og dekket
+  overskriften, flytting av deler av en linje (`sup`/`sub` med `position: relative`), gjennomsiktighet som telte to
+  ganger, fargen på en rad som la seg over celler fra raden over, linjeskiftet rett etter `<pre>`, `@container` som
+  spurte om vinduet i stedet for boksen, merker i lister og sitattegn etter språk. Åtte nye tester, også for de fem
+  innlagte feilene som slapp gjennom; seks prøvefeil på de nye rettelsene fanges alle. Alle sidene anmelderne har
+  laget, er sammenlignet med Chrome ord for ord: resten er linjebryting som skyldes ulike reserveskrifter, og kjente
+  mangler.

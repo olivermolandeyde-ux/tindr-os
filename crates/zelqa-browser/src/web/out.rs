@@ -2,6 +2,7 @@
 //! From boxes with a place to what is painted, in the order it is painted, and where the
 //! links are.
 
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -13,7 +14,7 @@ use super::dom::Dom;
 use super::flow::{Flow, Frag, Mark};
 use super::letters::Fonts;
 use super::look::{Look, Position, Window};
-use super::sheet::{Beside, Sheets};
+use super::sheet::{Beside, Boxes, Holding, Sheets};
 use super::value::{Ink, Len};
 use crate::html::Element;
 use crate::layout::{
@@ -305,7 +306,7 @@ impl<'a> Painter<'a> {
                     ink.over(under)
                 });
                 let ink = ink.over(inside.behind);
-                let ink = ink.faded(inside.fade).over(inside.through);
+                let ink = ink.faded(inside.fade * look.faint).over(inside.through);
                 self.push(
                     Paint::Text {
                         x: x + left,
@@ -476,11 +477,12 @@ impl<'a> Painter<'a> {
             if look.opacity <= 0.0 {
                 return;
             }
-            if look.opacity < 1.0 {
+            let seen = look.opacity * look.faint;
+            if seen < 1.0 {
                 if inside.fade >= 1.0 {
                     inside.through = inside.behind;
                 }
-                inside.fade *= look.opacity;
+                inside.fade *= seen;
             }
             if !hidden && part != Part::Rest {
                 // What stands over a table is not on its ground.
@@ -583,7 +585,11 @@ impl<'a> Painter<'a> {
             Mark::Back { x, y, w, h, look } => {
                 if !look.hidden {
                     let rect = PxRect::new(inside.x + x, inside.y + y, *w, *h);
-                    self.panel(look, rect, inside);
+                    let inside = Inside {
+                        fade: inside.fade * look.faint,
+                        ..*inside
+                    };
+                    self.panel(look, rect, &inside);
                     if look.in_words && self.seen_in.len() < 1000 {
                         self.seen_in.push((rect, look.clone()));
                     }
@@ -612,10 +618,10 @@ impl<'a> Painter<'a> {
                     return;
                 }
                 let ink = look.ink.over(inside.behind);
-                let ink = ink.faded(inside.fade).over(inside.through);
+                let ink = ink.faded(inside.fade * look.faint).over(inside.through);
                 self.low = self.low.max(seen.y + seen.h);
                 for shade in look.word_shades.iter().rev() {
-                    let own = shade.ink.faded(inside.fade);
+                    let own = shade.ink.faded(inside.fade * look.faint);
                     self.push(
                         Paint::Haze {
                             x: x + shade.by.0,
@@ -715,10 +721,55 @@ pub fn show(root: &Element, sheets: &Sheets, wide: i32, high: i32) -> Shown {
 /// As [`show`], with the fonts the page brings along as far as they have come. Those its
 /// words still need are asked for in `fonts`.
 pub fn show_in(root: &Element, sheets: &Sheets, fonts: &Rc<Fonts>, wide: i32, high: i32) -> Shown {
-    let mut plain = Sheets::default();
-    plain.add(PLAIN);
     let dom = Dom::new(root);
     let wide = wide.clamp(120, 4000);
+    let mut holding = sheets.holding(wide as f32, high.max(200) as f32);
+    if sheets.asks_of_boxes() {
+        // How wide the boxes that rules ask about are is only known when the page has been
+        // laid out. What they say may change that in turn, for those further in.
+        for _ in 0..2 {
+            let mut boxes = BTreeMap::new();
+            pass(
+                &dom,
+                sheets,
+                fonts,
+                (wide, high),
+                &holding,
+                Some(&mut boxes),
+            );
+            if !holding.ask(boxes) {
+                break;
+            }
+        }
+    }
+    pass(&dom, sheets, fonts, (wide, high), &holding, None)
+}
+
+/// How wide the insides of the boxes are that go by names for rules to ask of.
+fn measured(frag: &Frag<'_>, boxes: &mut Boxes) {
+    if let (Some(look), Some(at)) = (&frag.look, frag.at)
+        && let Some(names) = &look.holds
+    {
+        let inner = frag.w - super::flow::across(look);
+        boxes.insert(at, (inner as f32, names.clone()));
+    }
+    for kid in &frag.kids {
+        measured(kid, boxes);
+    }
+}
+
+/// Lays the page out once. With `boxes` it is not painted, only measured.
+#[inline(never)]
+fn pass(
+    dom: &Dom<'_>,
+    sheets: &Sheets,
+    fonts: &Rc<Fonts>,
+    (wide, high): (i32, i32),
+    holding: &Holding,
+    boxes: Option<&mut Boxes>,
+) -> Shown {
+    let mut plain = Sheets::default();
+    plain.add(PLAIN);
     let top = dom
         .nodes
         .iter()
@@ -730,11 +781,11 @@ pub fn show_in(root: &Element, sheets: &Sheets, fonts: &Rc<Fonts>, wide: i32, hi
         rem: 16.0,
     };
     let mut maker = Maker {
-        dom: &dom,
+        dom,
         plain: &plain,
         sheets,
         fonts,
-        holding: sheets.holding(window.wide, window.high),
+        holding,
         window,
         counted: RefCell::default(),
         last: RefCell::default(),
@@ -810,9 +861,16 @@ pub fn show_in(root: &Element, sheets: &Sheets, fonts: &Rc<Fonts>, wide: i32, hi
     }
     let mut flow = Flow::new((wide, high.max(200)));
     let page = flow.page(&body);
+    if let Some(boxes) = boxes {
+        measured(&page, boxes);
+        return Shown {
+            layout,
+            behind: None,
+        };
+    }
     let whole = PxRect::new(0, -LOWEST, wide, 2 * LOWEST);
     let mut painter = Painter {
-        dom: &dom,
+        dom,
         layout: Layout::default(),
         cut: Cut {
             rect: whole,

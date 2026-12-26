@@ -215,6 +215,12 @@ pub struct Look {
     pub breaks: bool,
     /// How wide the window is.
     pub window: i32,
+    /// Moved from where it stands, with the part of a line it is in, and how much of the
+    /// ink that lets be seen.
+    pub drift: (i32, i32),
+    pub faint: f32,
+    /// The names it goes by for rules that ask how wide what they stand in is.
+    pub holds: Option<Rc<str>>,
     /// Above or below the line, for the small letters of notes and powers.
     pub raised: i32,
     /// More room between the letters, in pixels.
@@ -348,6 +354,9 @@ impl Look {
             in_words: false,
             opacity: 1.0,
             hidden: false,
+            drift: (0, 0),
+            faint: 1.0,
+            holds: None,
             cut: false,
             scrolls: false,
             closed: false,
@@ -417,6 +426,16 @@ impl Look {
             raised: self.raised,
             spacing: self.spacing,
             hidden: self.hidden,
+            drift: if self.display == Display::Inline {
+                self.drift
+            } else {
+                (0, 0)
+            },
+            faint: if self.display == Display::Inline {
+                self.faint
+            } else {
+                1.0
+            },
             sign: self.sign,
             sign_said: self.sign_said.clone(),
             below: self.below,
@@ -579,9 +598,27 @@ pub fn looked(
     {
         look.gap = [Len::px(apart), Len::px(apart)];
     }
-    // Part of a line has no ground of its own that shows through: only its words do.
-    if look.display == Display::Inline && (0.05..1.0).contains(&look.opacity) {
-        look.ink = look.ink.faded(look.opacity);
+    // What floats, stands free or is laid out by its parent is a box, whatever it was.
+    let laid = matches!(
+        parent.display,
+        Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+    );
+    if look.is_free() || look.float.is_some() || laid {
+        look.display = as_block(look.display);
+    }
+    // Part of a line is no box that is moved or faded: its words are.
+    if look.display == Display::Inline {
+        if (0.05..1.0).contains(&look.opacity) {
+            look.faint *= core::mem::replace(&mut look.opacity, 1.0);
+        }
+        if look.position == Position::Moved {
+            let by = |near: usize, far: usize| {
+                let near = look.inset[near].size(None);
+                near.or_else(|| look.inset[far].size(None).map(|v| -v))
+            };
+            look.drift.0 += by(3, 1).unwrap_or(0);
+            look.drift.1 += by(0, 2).unwrap_or(0);
+        }
     }
     // So many lines and no more: the older way needs a box that has no other use.
     if look.clamp.is_some() && look.display == Display::Flex {
@@ -595,10 +632,6 @@ pub fn looked(
         || look.float.is_some();
     if alone && !all().any(|d| d.name.starts_with("text-decoration")) {
         (look.underline, look.struck) = (false, false);
-    }
-    // What floats or stands free is a box, whatever it was.
-    if look.is_free() || look.float.is_some() {
-        look.display = as_block(look.display);
     }
     look
 }
@@ -1104,6 +1137,8 @@ fn shades(value: &str, units: &Units, current: Ink) -> Vec<Shade> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Piece {
     Text(String),
+    /// The sign before (0) or after (1) what is quoted, as its language has it.
+    Quote(usize),
     /// What the element says of itself by this name.
     Attr(String),
     /// The number counted by this name, or all of them with this between.
@@ -1229,8 +1264,8 @@ fn content(value: &str) -> Option<Vec<Piece>> {
                 let between = unquoted(at(1).trim_matches(['"', '\'']));
                 out.push(Piece::Count(at(0).to_string(), Some(between), digits(2)));
             }
-            "open-quote" => out.push(Piece::Text("“".to_string())),
-            "close-quote" => out.push(Piece::Text("”".to_string())),
+            "open-quote" => out.push(Piece::Quote(0)),
+            "close-quote" => out.push(Piece::Quote(1)),
             _ => {}
         }
     }
@@ -1451,6 +1486,16 @@ fn set(
                 "table-column" | "table-column-group" => Display::None,
                 _ => return,
             };
+        }
+        "container-type" => {
+            look.holds = value
+                .contains("size")
+                .then(|| Rc::from(look.holds.as_deref().unwrap_or("")));
+        }
+        "container-name" if value != "none" => look.holds = Some(Rc::from(value)),
+        "container" => {
+            let (named, kind) = value.split_once('/').unwrap_or((value, ""));
+            look.holds = kind.contains("size").then(|| Rc::from(named.trim()));
         }
         "position" => {
             look.position = match value {

@@ -4,6 +4,7 @@
 //! of the sheet counts. Values are kept as text; [`super::look`] reads them.
 
 use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::Cell;
@@ -118,6 +119,8 @@ pub struct Sheets {
     from: String,
     rules: Vec<Rule>,
     queries: Vec<Query>,
+    /// Those that ask how wide a box is and not the window, and what its name is.
+    boxed: BTreeMap<u16, String>,
     layers: Vec<String>,
     /// Rules by what their last part must have, so that few are tried for each element.
     by_id: BTreeMap<String, Vec<(u32, u16)>>,
@@ -140,7 +143,33 @@ const NO_LAYER: u16 = u16::MAX;
 
 /// Which queries hold for a window of this size.
 #[derive(Debug, Clone, Default)]
-pub struct Holding(Vec<bool>, Cell<u32>);
+pub struct Holding(Vec<bool>, Cell<u32>, Option<Boxes>);
+
+/// How wide the boxes that may be asked of are, and their names, by their place.
+pub type Boxes = BTreeMap<usize, (f32, Rc<str>)>;
+
+impl Holding {
+    /// From now on boxes are asked of by themselves. Whether that is new.
+    pub fn ask(&mut self, boxes: Boxes) -> bool {
+        let boxes = Some(boxes);
+        let new = self.2 != boxes;
+        self.2 = boxes;
+        self.1.set(0);
+        new
+    }
+}
+
+fn holds(q: &Query, width: f32, height: f32) -> bool {
+    let holds = |asked: &Asked| match *asked {
+        Asked::WidthFrom(from) => width >= from,
+        Asked::WidthTo(to) => width <= to,
+        Asked::HeightFrom(from) => height >= from,
+        Asked::HeightTo(to) => height <= to,
+        Asked::Known(known) => known,
+    };
+    q.iter()
+        .any(|(turned, all)| all.iter().all(holds) != *turned)
+}
 
 impl Sheets {
     pub fn is_empty(&self) -> bool {
@@ -261,10 +290,14 @@ impl Sheets {
         let mut inner = place.clone();
         match kind.as_str() {
             "media" | "container" => {
-                // A container is most often about as wide as the window it stands in.
                 let from = rest.find('(').filter(|_| kind == "container").unwrap_or(0);
                 if self.queries.len() >= usize::from(u16::MAX) {
                     return;
+                }
+                if kind == "container" {
+                    let name = rest[..from].trim().trim_end_matches("not").trim();
+                    self.boxed
+                        .insert(self.queries.len() as u16, name.to_string());
                 }
                 inner.media.push(self.queries.len() as u16);
                 self.queries.push(query(&rest[from..]));
@@ -329,18 +362,34 @@ impl Sheets {
 
     /// Which queries hold in a window this wide and high.
     pub fn holding(&self, width: f32, height: f32) -> Holding {
-        let holds = |asked: &Asked| match *asked {
-            Asked::WidthFrom(from) => width >= from,
-            Asked::WidthTo(to) => width <= to,
-            Asked::HeightFrom(from) => height >= from,
-            Asked::HeightTo(to) => height <= to,
-            Asked::Known(known) => known,
+        let all = self.queries.iter().map(|q| holds(q, width, height));
+        Holding(all.collect(), Cell::new(0), None)
+    }
+
+    /// Whether any rule asks how wide a box is.
+    pub fn asks_of_boxes(&self) -> bool {
+        !self.boxed.is_empty()
+    }
+
+    /// Whether query `m` holds for element `at`, or a part beside it.
+    fn holds(&self, m: u16, dom: &Dom<'_>, at: usize, inside: bool, holding: &Holding) -> bool {
+        let (Some(boxes), Some(name)) = (&holding.2, self.boxed.get(&m)) else {
+            return holding.0[usize::from(m)];
         };
-        let any = |q: &Query| {
-            q.iter()
-                .any(|(turned, all)| all.iter().all(holds) != *turned)
+        let mut around = if inside {
+            Some(at)
+        } else {
+            dom.nodes[at].parent
         };
-        Holding(self.queries.iter().map(any).collect(), Cell::new(0))
+        while let Some(here) = around {
+            if let Some((width, names)) = boxes.get(&here)
+                && (name.is_empty() || names.split_ascii_whitespace().any(|n| n == name))
+            {
+                return holds(&self.queries[usize::from(m)], *width, 0.0);
+            }
+            around = dom.nodes[here].parent;
+        }
+        false
     }
 
     /// Whether any rule speaks of this part of elements.
@@ -366,7 +415,9 @@ impl Sheets {
                 let r = &self.rules[rule as usize];
                 let (selector, weight) = &r.selectors[usize::from(which)];
                 if selector.beside == beside
-                    && r.media.iter().all(|&m| holding.0[usize::from(m)])
+                    && r.media
+                        .iter()
+                        .all(|&m| self.holds(m, dom, at, beside.is_some(), holding))
                     && fits_yet(selector, dom, at, &holding.1)
                 {
                     found.push((r.layer, *weight, rule));
