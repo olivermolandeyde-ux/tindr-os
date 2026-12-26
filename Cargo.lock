@@ -1096,6 +1096,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "zelqa-draw"
+version = "0.0.1"
+
+[[package]]
 name = "zelqa-efi"
 version = "0.0.1"
 
