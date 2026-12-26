@@ -1486,6 +1486,8 @@ mod tests {
             ("welcome-2", false, &[(WELCOME, 2)][..]),
             ("welcome-3", false, &[(WELCOME, 3)][..]),
             ("welcome-4", false, &[(WELCOME, 4)][..]),
+            ("welcome-2-light", true, &[(WELCOME, 2)][..]),
+            ("welcome-3-light", true, &[(WELCOME, 3)][..]),
         ] {
             let drawn = crate::png::encode(&settings_picture(light, chosen).unwrap());
             let path = folder.join(format!("{name}.png"));

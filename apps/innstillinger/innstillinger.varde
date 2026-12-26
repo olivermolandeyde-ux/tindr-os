@@ -132,6 +132,8 @@ app ZelqaInnstillinger {
     uses innstillinger: Innstillinger
 
     @tilstand var søk = ""
+    /// What is written to try the keyboard out; kept nowhere.
+    @tilstand var prøve = ""
 
     /// The page is the desktop's to say: the user's click here is told to it, and a
     /// search that asks for another page is followed.
@@ -181,66 +183,78 @@ app ZelqaInnstillinger {
 
     vis {
         if tall("velkommen") > 0 {
-            Kolonne(avstand: .m, justering: .midt, fordeling: .midt) {
-                Tekst("Steg \(tall("velkommen")) av 4").stil(.dempet)
-                if tall("velkommen") == 1 {
-                    Ikon("merke:zelqa")
-                    Tekst("Velkommen til ZELQA").stil(.uthevet)
-                    Tekst("Tre korte valg, så er maskinen din. Alt kan endres senere i Innstillinger.").stil(.dempet)
-                }
-                if tall("velkommen") == 2 {
-                    Tekst("Hvilket tastatur har du?").stil(.uthevet)
-                    Kolonne(avstand: .s, justering: .strekk) {
-                        for (nummer, navn) in tastaturer() {
-                            Rekke(fordeling: .mellomrom) {
-                                Knapp(navn) { sett("tastatur", "\(nummer)") }.stil(.dempet)
-                                if tall("tastatur") == nummer {
-                                    Ikon("valgt")
+            // The content scrolls; the buttons stay where they are, step after step.
+            Kolonne(avstand: .m, justering: .strekk) {
+                Rull {
+                    Kolonne(avstand: .m, justering: .midt) {
+                        if tall("velkommen") == 1 {
+                            Ikon("merke:zelqa")
+                            Tekst("Velkommen til ZELQA").stil(.uthevet)
+                            Tekst("Tre korte valg, så er maskinen din. Alt kan endres senere i Innstillinger.").stil(.dempet)
+                        } else {
+                            Tekst("Steg \(tall("velkommen") - 1) av 3").stil(.dempet)
+                        }
+                        if tall("velkommen") == 2 {
+                            Tekst("Hvilket tastatur har du?").stil(.uthevet)
+                            Kolonne(avstand: .s, justering: .strekk) {
+                                for (nummer, navn) in tastaturer() {
+                                    Rekke(fordeling: .mellomrom) {
+                                        Knapp(navn) { sett("tastatur", "\(nummer)") }.stil(.dempet)
+                                        if tall("tastatur") == nummer {
+                                            Ikon("valgt")
+                                        }
+                                    }
+                                }
+                            }.utfylling(.m).stil(.dempet).maksBredde(420)
+                            Tekstfelt(prøve, hint: "Prøv æ, ø og å her") { ny in prøve = ny }.maksBredde(420)
+                        }
+                        if tall("velkommen") == 3 {
+                            Tekst("Lyst eller mørkt?").stil(.uthevet)
+                            Rekke(avstand: .m) {
+                                for (nummer, navn) in [(1, "Mørkt"), (0, "Lyst")] {
+                                    Kolonne(avstand: .xs, justering: .midt) {
+                                        if tall("mørk") == nummer {
+                                            Knapp("tema:\(nummer)") { sett("mørk", "\(nummer)") }.stil(.uthevet).etikett(navn)
+                                        } else {
+                                            Knapp("tema:\(nummer)") { sett("mørk", "\(nummer)") }.etikett(navn)
+                                        }
+                                        Tekst(navn)
+                                    }
                                 }
                             }
                         }
-                    }.utfylling(.m).stil(.dempet).maksBredde(420)
-                }
-                if tall("velkommen") == 3 {
-                    Tekst("Lyst eller mørkt?").stil(.uthevet)
-                    Rekke(avstand: .m) {
-                        for (nummer, navn) in [(1, "Mørkt"), (0, "Lyst")] {
-                            Kolonne(avstand: .xs, justering: .midt) {
-                                if tall("mørk") == nummer {
-                                    Knapp("tema:\(nummer)") { sett("mørk", "\(nummer)") }.stil(.uthevet).etikett(navn)
-                                } else {
-                                    Knapp("tema:\(nummer)") { sett("mørk", "\(nummer)") }.etikett(navn)
+                        if tall("velkommen") == 4 {
+                            Tekst("Velg et bilde av deg selv").stil(.uthevet)
+                            Rutenett(kolonner: 3, avstand: .s) {
+                                for nummer in 0..<dyr().antall {
+                                    if nummer + 1 == tall("bruker") {
+                                        Knapp("bruker:\(nummer)") { sett("bruker", "\(nummer + 1)") }.stil(.uthevet).etikett(dyr()[nummer])
+                                    } else {
+                                        Knapp("bruker:\(nummer)") { sett("bruker", "\(nummer + 1)") }.etikett(dyr()[nummer])
+                                    }
                                 }
-                                Tekst(navn)
-                            }
+                            }.maksBredde(340)
+                        }
+                    }.utfylling(.xl)
+                }.stil(.dempet)
+                Rekke(fordeling: .mellomrom) {
+                    Rekke {
+                        if tall("velkommen") < 4 {
+                            Knapp("Hopp over") { sett("velkommen", "0") }.stil(.dempet).snarvei("\u{1b}")
                         }
                     }
-                }
-                if tall("velkommen") == 4 {
-                    Tekst("Velg et bilde av deg selv").stil(.uthevet)
-                    Rutenett(kolonner: 3, avstand: .s) {
-                        for nummer in 0..<dyr().antall {
-                            if nummer + 1 == tall("bruker") {
-                                Knapp("bruker:\(nummer)") { sett("bruker", "\(nummer + 1)") }.stil(.uthevet).etikett(dyr()[nummer])
-                            } else {
-                                Knapp("bruker:\(nummer)") { sett("bruker", "\(nummer + 1)") }.etikett(dyr()[nummer])
-                            }
+                    Rekke(avstand: .s) {
+                        if tall("velkommen") > 1 {
+                            Knapp("Tilbake") { sett("velkommen", "\(tall("velkommen") - 1)") }.stil(.dempet)
                         }
-                    }.maksBredde(340)
-                }
-                Rekke(avstand: .s) {
-                    if tall("velkommen") == 1 {
-                        Knapp("Hopp over") { sett("velkommen", "0") }.stil(.dempet)
-                    } else {
-                        Knapp("Tilbake") { sett("velkommen", "\(tall("velkommen") - 1)") }.stil(.dempet)
+                        if tall("velkommen") < 4 {
+                            Knapp("Neste") { sett("velkommen", "\(tall("velkommen") + 1)") }.stil(.uthevet).snarvei("\n")
+                        } else {
+                            Knapp("Ferdig") { sett("velkommen", "0") }.stil(.uthevet).snarvei("\n").snarvei("\u{1b}")
+                        }
                     }
-                    if tall("velkommen") < 4 {
-                        Knapp("Neste") { sett("velkommen", "\(tall("velkommen") + 1)") }.stil(.uthevet)
-                    } else {
-                        Knapp("Ferdig") { sett("velkommen", "0") }.stil(.uthevet)
-                    }
-                }
-            }.utfylling(.xl)
+                }.utfylling(.m)
+            }.utfylling(.s)
         } else {
             Rekke(avstand: .m, justering: .strekk) {
                 Rull {

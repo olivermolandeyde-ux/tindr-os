@@ -773,6 +773,11 @@ impl Desktop {
     }
 
     pub fn close_window(&mut self, id: u32) {
+        // A welcome that is closed is over: Settings opens on its pages again.
+        let settings = |w: &Window| w.id == id && w.app == AppId::Settings;
+        if self.workspace_mut().windows.iter().any(settings) {
+            self.welcome = 0;
+        }
         let ws = self.workspace_mut();
         ws.windows.retain(|w| w.id != id);
         if ws.active == Some(id) {

@@ -197,6 +197,9 @@ impl Desktop {
             a.told = None;
             a.picture = None;
         }
+        if app == AppId::Settings {
+            self.welcome = 0;
+        }
     }
 
     /// The settings as the settings app knows them, by the keys of

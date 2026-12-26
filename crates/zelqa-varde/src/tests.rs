@@ -5609,8 +5609,8 @@ fn the_welcome_leads_through_the_choices_and_ends_in_the_settings() {
     settle(&mut b);
     b.click("Vis velkomsten");
     settle(&mut b);
+    // The greeting is not one of the steps that are counted.
     b.shows("Velkommen til ZELQA");
-    b.shows("Steg 1 av 4");
     for (press, then) in [
         ("Neste", "Hvilket tastatur har du?"),
         ("Svensk", "Hvilket tastatur har du?"),
@@ -5625,6 +5625,7 @@ fn the_welcome_leads_through_the_choices_and_ends_in_the_settings() {
         settle(&mut b);
         b.shows(then);
     }
+    b.shows("Steg 3 av 3");
     b.click("Ferdig");
     settle(&mut b);
     // Back among the pages, with what was chosen on the way.
@@ -5634,4 +5635,50 @@ fn the_welcome_leads_through_the_choices_and_ends_in_the_settings() {
         assert!(asked.contains(&(name.into(), value.into())), "{asked:?}");
     }
     assert_eq!(asked.last().unwrap(), &("velkommen".into(), "0".into()));
+}
+
+#[test]
+fn the_welcome_can_be_left_from_the_keyboard_and_its_buttons_stay_put() {
+    let start = || {
+        let mut b = settings_app();
+        b.click("Om ZELQA");
+        settle(&mut b);
+        b.click("Vis velkomsten");
+        settle(&mut b);
+        b
+    };
+    let at = |b: &Bench, text: &str| b.centre(b.find(Kind::Button, text));
+    let mut b = start();
+    let next = at(&b, "Neste");
+    for _ in 0..2 {
+        b.click("Neste");
+        settle(&mut b);
+        assert_eq!(at(&b, "Neste"), next);
+    }
+    b.click("Neste");
+    settle(&mut b);
+    // A wider word, against the same right edge.
+    let done = at(&b, "Ferdig");
+    assert!(
+        done.1 == next.1 && (done.0 - next.0).abs() <= 3,
+        "{done:?} {next:?}"
+    );
+    for press in ["Hopp over", ""] {
+        let mut b = start();
+        match press {
+            "" => b.key(Key::Escape),
+            press => b.click(press),
+        }
+        settle(&mut b);
+        assert_eq!(
+            asked(&b).last().unwrap(),
+            &("velkommen".into(), "0".into()),
+            "{press}"
+        );
+        b.shows("Om ZELQA");
+    }
+    let mut b = start();
+    b.key(Key::Enter);
+    settle(&mut b);
+    b.shows("Hvilket tastatur har du?");
 }

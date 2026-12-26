@@ -4533,3 +4533,36 @@ fn dragging_the_volume_is_heard_once_and_undo_leaves_it() {
     assert_eq!(now[usize::from(setting::START_SOUND)], 0);
     assert_eq!(now[usize::from(setting::VOLUME)], 80);
 }
+
+#[test]
+fn the_welcome_ends_when_its_window_goes_or_a_setting_is_searched_for() {
+    use zelqa_window::setting;
+    let now = |d: &Desktop| d.app_settings()[usize::from(setting::WELCOME)];
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Settings);
+    let (x, y) = d.dock_button_center(AppId::Settings);
+    let start = |d: &mut Desktop| {
+        d.handle_pointer(x, y);
+        d.set_app_setting(setting::WELCOME, 3);
+        assert_eq!(now(d), 3);
+    };
+    start(&mut d);
+    assert!(!d.set_app_setting(setting::WELCOME, 5));
+    assert_eq!(now(&d), 3);
+    // Not something for Undo.
+    d.undo();
+    assert_eq!(now(&d), 3);
+    d.close_active();
+    assert_eq!(now(&d), 0);
+    start(&mut d);
+    d.app_ended(AppId::Settings);
+    assert_eq!(now(&d), 0);
+    start(&mut d);
+    d.toggle_search();
+    for c in "bakgr".chars() {
+        d.handle(Key::Char(c));
+    }
+    d.handle(Key::Enter);
+    assert_eq!(now(&d), 0);
+}

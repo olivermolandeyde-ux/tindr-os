@@ -376,7 +376,15 @@ impl Scene<'_> {
                     let (x, w) = (r.x + r.w * x / 100, r.w * w / 100);
                     Rect::new(x, r.y + r.h * y / 100, w, r.h * h / 100)
                 };
-                c.fill_round_rect(part(0, 0, 100, 12), 0, hex(pane), 255);
+                // The bar follows the round corners above and is straight below.
+                let bar = part(0, 0, 100, 12);
+                c.fill_round_rect(
+                    Rect::new(r.x, r.y, r.w, bar.h + round),
+                    round,
+                    hex(pane),
+                    255,
+                );
+                c.fill_round_rect(Rect::new(r.x, r.y + bar.h, r.w, round), 0, hex(desk), 255);
                 c.fill_round_rect(part(18, 25, 64, 50), 5 * k, hex(pane), 255);
                 c.fill_round_rect(part(25, 36, 36, 6), 2 * k, hex(ink), 255);
                 c.fill_round_rect(part(25, 50, 48, 6), 2 * k, hex(ink), 140);
@@ -1137,10 +1145,13 @@ fn portrait(c: &mut Canvas<'_>, number: usize, r: Rect) {
             if cover == 0 {
                 continue;
             }
-            // The mean of the source pixels under this one.
+            // The mean of the source pixels under this one. The pictures have a light
+            // rim of their own outside the circle, which is left out.
+            const RIM: usize = 3;
             let span = |v: i32, side: i32| {
-                let from = v as usize * 96 / side as usize;
-                from..((v + 1) as usize * 96 / side as usize).max(from + 1)
+                let across = 96 - 2 * RIM;
+                let from = v as usize * across / side as usize;
+                RIM + from..RIM + ((v + 1) as usize * across / side as usize).max(from + 1)
             };
             let (mut sum, mut n) = ([0u32; 3], 0);
             for sy in span(y, r.h) {
