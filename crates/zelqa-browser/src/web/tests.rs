@@ -2834,8 +2834,8 @@ fn half_grey(across: bool) {
         whole,
         |_| None,
     );
-    for x in 0..10 {
-        let grey = px[x] & 255;
+    for (x, px) in px.iter().take(10).enumerate() {
+        let grey = px & 255;
         assert!((100..=156).contains(&grey), "{across} {x}: {grey}");
     }
 }
