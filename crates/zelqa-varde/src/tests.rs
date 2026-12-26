@@ -752,13 +752,30 @@ fn escape_and_c_clear_the_calculator() {
 /// Varde's compiler writes holds a hash of the source it saw.
 #[test]
 fn the_shipped_app_is_built_from_its_source() {
-    let source = include_bytes!("../../../apps/kalkulator/kalkulator.varde");
-    let lock = include_str!("../../../apps/kalkulator/varde.lock");
-    let hash = source.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-    });
-    let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
-    assert!(lock.contains(&line), "build the app again: {line}");
+    macro_rules! app {
+        ($name:literal) => {
+            (
+                include_bytes!(concat!("../../../apps/", $name, "/", $name, ".varde")).as_slice(),
+                include_str!(concat!("../../../apps/", $name, "/varde.lock")),
+            )
+        };
+    }
+    for (source, lock) in [
+        app!("bilder"),
+        app!("editor"),
+        app!("filer"),
+        app!("innstillinger"),
+        app!("kalkulator"),
+        app!("nett"),
+        app!("system"),
+        app!("terminal"),
+    ] {
+        let hash = source.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+        let line = format!("source_fingerprint = \"fnv1a64:{hash:016x}\"");
+        assert!(lock.contains(&line), "build the app again: {line}");
+    }
 }
 
 const FILER: &[u8] = include_bytes!("../../../apps/filer/filer.zel");
@@ -5840,7 +5857,7 @@ fn what_does_not_work_yet_is_shown_off_and_asks_for_nothing() {
             8,
             &["felt:Navn", "felt:Passord", "felt:Passord en gang til"],
         ),
-        (9, &["Ta bilde"]),
+        (9, &["Ta bilde", "Hent fra Bilder"]),
         (
             10,
             &[
@@ -5860,7 +5877,7 @@ fn what_does_not_work_yet_is_shown_off_and_asks_for_nothing() {
     let mut b = settings_app();
     b.click("Bruker");
     settle(&mut b);
-    dead(&mut b, &["Ta bilde"]);
+    dead(&mut b, &["Ta bilde", "Hent fra Bilder"]);
     b.click("Se innloggingsskjermen");
     settle(&mut b);
     b.shows("Slik blir innloggingen. Den virker ikke ennå.");

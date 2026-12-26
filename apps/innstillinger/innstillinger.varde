@@ -383,8 +383,11 @@ app ZelqaInnstillinger {
                                     }
                                 }
                             }.maksBredde(340)
-                            Knapp("Ta bilde") {}.stil(.dempet).etikett("Ta bilde, kommer, ikke tilgjengelig")
-                            Tekst("Kameraet virker ikke ennå.").stil(.dempet)
+                            Rekke(avstand: .s) {
+                                Knapp("Ta bilde") {}.stil(.dempet).etikett("Ta bilde, kommer, ikke tilgjengelig")
+                                Knapp("Hent fra Bilder") {}.stil(.dempet).etikett("Hent fra Bilder, kommer, ikke tilgjengelig")
+                            }
+                            Tekst("Eget bilde virker ikke ennå.").stil(.dempet)
                         }
                         if tall("velkommen") == 10 {
                             Tekst("ZELQA-konto").stil(.uthevet)
@@ -592,11 +595,14 @@ app ZelqaInnstillinger {
                                     }
                                 }
                             }
-                            // A photograph of the user. ZELQA has no driver for a camera yet, so the key is
-                            // there, off, and says why (docs/STUBS.md).
+                            // The user's own picture, taken now or fetched from Bilder. Neither is built
+                            // yet, so the keys are there, off, and say so (docs/STUBS.md).
                             Kolonne(avstand: .xs, justering: .midt) {
-                                Knapp("Ta bilde") {}.stil(.dempet).etikett("Ta bilde, kommer, ikke tilgjengelig")
-                                Tekst("Kameraet virker ikke ennå.").stil(.dempet)
+                                Rekke(avstand: .s) {
+                                    Knapp("Ta bilde") {}.stil(.dempet).etikett("Ta bilde, kommer, ikke tilgjengelig")
+                                    Knapp("Hent fra Bilder") {}.stil(.dempet).etikett("Hent fra Bilder, kommer, ikke tilgjengelig")
+                                }
+                                Tekst("Eget bilde virker ikke ennå.").stil(.dempet)
                             }
                             Knapp("Se innloggingsskjermen") { sett("velkommen", "11") }.stil(.dempet)
                         }

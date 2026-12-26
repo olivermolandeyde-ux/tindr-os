@@ -1554,12 +1554,14 @@ mod tests {
 
     #[test]
     fn pages_of_settings_match_their_golden_pictures() {
-        use zelqa_window::setting::{VOLUME, WELCOME};
+        use zelqa_window::setting::{PAGE, VOLUME, WELCOME};
         let folder = crate::util::repo_root().join("docs/golden/host");
         for (name, light, chosen) in [
             ("sound-page-dark", false, &[(VOLUME, 64)][..]),
             ("sound-page-light", true, &[(VOLUME, 64)][..]),
             ("sound-page-silent", false, &[(VOLUME, 0)][..]),
+            ("user-page-dark", false, &[(PAGE, 8)][..]),
+            ("user-page-light", true, &[(PAGE, 8)][..]),
             ("welcome-1", false, &[(WELCOME, 1)][..]),
             ("welcome-2", false, &[(WELCOME, 2)][..]),
             ("welcome-3", false, &[(WELCOME, 3)][..]),
