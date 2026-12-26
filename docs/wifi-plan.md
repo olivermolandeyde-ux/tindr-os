@@ -158,3 +158,8 @@ hadde da en lenke uten kanal. Intels driver sender to ordrer: kanal og farter me
 så på. Det gjør wifi18 også (`join::Step`). Siden skiller nå mellom at nettet ikke svarte, og at
 driveren vår stoppet, og detaljene står rett under feilen. Kortet trengte sju forsøk på å starte
 igjen etter feilen; hvorfor er ikke funnet.
+
+**wifi18 på HP-en:** kanal, lenke og motpart går gjennom, og kortet starter igjen på første forsøk
+etter feilen. Så stoppet det på fartene (`5 f`) med feil `201002fd`: fastvaren venter 44 byte, og fikk
+60. Måleprogrammet vårt regnet med fem bredder der Intel har tre. Rettet i wifi19. De andre ordrene
+og sendeveien (kø, lengdeliste, ramme) er lest mot kilden på nytt, og stemmer.

@@ -106,8 +106,8 @@ pub fn peer_data(network: &Network, number: u16, open: bool) -> [u8; 112] {
 }
 
 /// The speeds the card may choose among: the old ones, up to 54 Mbit/s.
-pub fn rates_data(network: &Network, antennas: u8) -> [u8; 60] {
-    let mut data = [0u8; 60];
+pub fn rates_data(network: &Network, antennas: u8) -> [u8; 44] {
+    let mut data = [0u8; 44];
     data[0] = 1;
     data[10] = antennas & 3;
     data[14..16].copy_from_slice(&network.speeds().to_le_bytes());

@@ -43,6 +43,9 @@ fn what_is_needed_to_join_is_read_from_the_beacon() {
     // The old cipher for all is not one to join with.
     assert!(!home(2).joinable());
     let rates = rates_data(&home_net, 3);
+    // Who, where, four bytes on the way, two on what, the old speeds, two streams at
+    // three widths, and two limits. The firmware stops at any other length.
+    assert_eq!(rates.len(), 4 + 4 + 4 + 2 + 2 + 2 * 3 * 4 + 2 + 2);
     assert_eq!(rates[..12], [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0]);
     assert_eq!(rates[14..16], 0x0ff0_u16.to_le_bytes());
 }
