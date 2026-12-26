@@ -232,6 +232,7 @@ impl Desktop {
         }
         if app == AppId::Settings {
             self.welcome = 0;
+            self.first_welcome = false;
         }
     }
 
@@ -335,6 +336,15 @@ impl Desktop {
             setting::WELCOME => {
                 if value <= 11 {
                     self.welcome = value;
+                    if value == 0 && self.first_welcome {
+                        let settings = self.workspace().windows.iter();
+                        let settings = settings.filter(|w| w.app == AppId::Settings);
+                        if let Some(id) = settings.map(|w| w.id).next() {
+                            self.close_window(id);
+                            // The window goes: the screen has to be drawn again.
+                            return true;
+                        }
+                    }
                 }
                 return false;
             }

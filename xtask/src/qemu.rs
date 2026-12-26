@@ -577,6 +577,20 @@ fn drive_files(
         bless: false,
         ..golden.clone()
     };
+    if choose {
+        // A new disk: the welcome comes by itself, and Escape is "Hopp over".
+        let welcome = Golden {
+            path: golden.path.with_file_name("desktop-first-start.png"),
+            ..golden.clone()
+        };
+        wait_screen(sock, png, &welcome).map_err(|e| format!("at the first start: {e}"))?;
+        let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+        let (down, up) = (key_event("esc", true), key_event("esc", false));
+        q.execute(
+            "input-send-event",
+            Some(&format!(r#"{{"events":[{down},{up}]}}"#)),
+        )?;
+    }
     let (width, height) = wait_screen(sock, png, &exact("desktop-empty"))
         .map_err(|e| format!("before any input: {e}"))?;
     let last = FILES_SCENES[FILES_SCENES.len() - 1];

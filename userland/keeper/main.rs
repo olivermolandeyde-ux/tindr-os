@@ -22,6 +22,9 @@ use zelqa_store::archive::{self, Entry};
 use zelqa_store::{Block, Blocks, Error, Store};
 
 const HOME: &str = "/home";
+/// Made when what was on the disk is in `/home`; the display service waits for it. It is
+/// not saved.
+const RESTORED: &str = ".klar";
 /// How often `/home` is looked at.
 const EVERY_NS: u64 = 2_000_000_000;
 /// The most one read of a file or a folder can give (the kernel's own limit).
@@ -104,6 +107,9 @@ fn pack(folder: &str, into: &mut Vec<u8>, buffer: &mut [u8]) -> Option<()> {
     // The same files give the same bytes, whatever order the folder is listed in.
     names.sort();
     for name in names {
+        if folder.is_empty() && name == RESTORED {
+            continue;
+        }
         let is_folder = name.ends_with('/');
         let name = name.trim_end_matches('/');
         let path = match folder.is_empty() {
@@ -192,6 +198,11 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         zelqa_rt::say("keeper: restored\n");
     }
     let mut saved = picture.unwrap_or_else(archive::empty);
+    let mark = format!("{HOME}/{RESTORED}");
+    let (at, len) = (mark.as_ptr() as u64, mark.len() as u64);
+    if zelqa_rt::syscall(zelqa_rt::SYS_FS_WRITEPATH, at, len, at, 0) != 0 {
+        zelqa_rt::say("keeper: could not mark the files as restored\n");
+    }
     zelqa_rt::say("keeper: ready\n");
     let gate = zelqa_rt::gate_create();
     let mut event = [0u8; 32];

@@ -80,6 +80,12 @@ pub fn disk_with_pictures(path: &Path) -> Result<(), String> {
         data: None,
     };
     let mut kept = archive::push(&mut picture, &folder);
+    // Somebody has used this disk before: no welcome comes by itself.
+    let chosen = archive::Entry {
+        path: ".innstillinger",
+        data: Some(b""),
+    };
+    kept &= archive::push(&mut picture, &chosen);
     for (name, data) in PICTURES {
         let path = format!("Bilder/{name}");
         let entry = archive::Entry {

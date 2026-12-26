@@ -4596,3 +4596,35 @@ fn what_an_app_says_it_shows_stands_in_the_report_while_it_is_open() {
     d.app_ended(AppId::Settings);
     assert!(d.a11y().iter().all(|l| !l.starts_with("element ")));
 }
+
+#[test]
+fn the_welcome_that_comes_by_itself_takes_its_window_with_it_when_it_is_over() {
+    use zelqa_window::setting;
+    let mut d = Desktop::new();
+    let open = |d: &Desktop| {
+        d.workspace()
+            .windows
+            .iter()
+            .any(|w| w.app == AppId::Settings)
+    };
+    d.show_first_welcome();
+    assert!(open(&d) && d.first_welcome());
+    assert_eq!(d.app_settings()[usize::from(setting::WELCOME)], 1);
+    // A step further on it is still the first welcome.
+    d.set_app_setting(setting::WELCOME, 2);
+    assert!(open(&d) && d.first_welcome());
+    // The screen has to be drawn again when the window goes.
+    assert!(d.set_app_setting(setting::WELCOME, 0));
+    assert!(!open(&d) && !d.first_welcome());
+
+    // Closed by its window, it is over too.
+    d.show_first_welcome();
+    d.close_active();
+    assert!(!d.first_welcome());
+
+    // A welcome that was asked for from Settings leaves the window where it is.
+    d.open_app(AppId::Settings);
+    d.set_app_setting(setting::WELCOME, 1);
+    d.set_app_setting(setting::WELCOME, 0);
+    assert!(open(&d));
+}

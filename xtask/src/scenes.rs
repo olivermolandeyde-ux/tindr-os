@@ -57,6 +57,7 @@ pub const SCENES: &[&str] = &[
     "desktop-settings-app",
     "desktop-welcome",
     "desktop-welcome-done",
+    "desktop-first-start",
     "desktop-settings-walls",
     "desktop-wallpaper-again",
     "desktop-settings-changed",
@@ -584,6 +585,30 @@ pub(crate) fn welcome_desktop(
         done(&mut app)?;
     }
     Ok((app.desktop, clicks))
+}
+
+/// What a new data disk shows: the welcome that came by itself, the pointer not yet moved.
+fn first_start_desktop(w: i32, h: i32) -> Result<zelqa_desktop::Desktop, String> {
+    use zelqa_desktop::AppId;
+    let mut desktop = zelqa_desktop::Desktop::new();
+    desktop.set_viewport(w, h);
+    desktop.host_app(AppId::Settings);
+    desktop.show_first_welcome();
+    let machine = StillMachine::default();
+    machine.tell(&desktop);
+    let package = include_bytes!("../../apps/innstillinger/innstillinger.zel");
+    let middle = (w / 2, h / 2);
+    let mut app = Calculator::start(
+        desktop,
+        middle,
+        AppId::Settings,
+        package,
+        (760, 520),
+        machine,
+    )?;
+    app.app.refresh();
+    app.picture()?;
+    Ok(app.desktop)
 }
 
 /// A Varde app as the display service and its process have it between them.
@@ -1164,6 +1189,10 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, clicks[clicks.len() - 1]);
         }
+        "desktop-first-start" => {
+            let desktop = first_start_desktop(c.width(), c.height())?;
+            desktop.render(&mut c);
+        }
         // A Varde app in its own process, after a sum has been typed in it; then the
         // desktop after its close button.
         "desktop-app"
@@ -1442,6 +1471,7 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-settings-app"
             | "desktop-welcome"
             | "desktop-welcome-done"
+            | "desktop-first-start"
             | "desktop-settings-walls"
             | "desktop-wallpaper-again"
             | "desktop-settings-changed"

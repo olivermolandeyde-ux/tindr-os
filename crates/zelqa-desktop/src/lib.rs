@@ -474,6 +474,8 @@ pub struct Desktop {
     pub(crate) app_page: u32,
     /// The step of the welcome the settings app is on; 0 when it shows its pages.
     pub(crate) welcome: u32,
+    /// The welcome on screen is the one that came by itself, at the first start.
+    pub(crate) first_welcome: bool,
     pub theme: Theme,
     pub workspaces: Vec<Workspace>,
     pub current: usize,
@@ -573,6 +575,7 @@ impl Desktop {
             sound_card: false,
             app_page: hosted::FIRST_PAGE,
             welcome: 0,
+            first_welcome: false,
             theme: Theme::Dark,
             workspaces: vec![Workspace::new("Hoved")],
             current: 0,
@@ -766,6 +769,19 @@ impl Desktop {
         }
     }
 
+    /// Opens the welcome by itself, at the first start of a machine that keeps what is
+    /// chosen. When it is over, its window goes away with it.
+    pub fn show_first_welcome(&mut self) {
+        self.open_app(AppId::Settings);
+        self.welcome = 1;
+        self.first_welcome = true;
+    }
+
+    /// True while the welcome that came by itself is not over.
+    pub fn first_welcome(&self) -> bool {
+        self.first_welcome
+    }
+
     pub fn close_active(&mut self) {
         if let Some(id) = self.workspace().active {
             self.close_window(id);
@@ -777,6 +793,7 @@ impl Desktop {
         let settings = |w: &Window| w.id == id && w.app == AppId::Settings;
         if self.workspace_mut().windows.iter().any(settings) {
             self.welcome = 0;
+            self.first_welcome = false;
         }
         let ws = self.workspace_mut();
         ws.windows.retain(|w| w.id != id);

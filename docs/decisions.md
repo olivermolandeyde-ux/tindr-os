@@ -2681,3 +2681,14 @@ Valgt: 3. Ingen bryter i Innstillinger ennå, siden det ikke finnes noen stemme 
 bare med Ctrl+Alt+R når maskinen er startet med `test=reader`, og skriver linjene til
 loggen. Uten det valget finnes det ingen måte å starte den på, så innholdet på skjermen
 havner ikke i loggen på en vanlig maskin.
+
+## 26. desember: når velkomsten kommer av seg selv (M22 T9)
+
+Alternativer: (a) ved hver oppstart uten lagrede valg, (b) bare når det finnes en datadisk
+og ingen valg er lagret på den, (c) et eget merke om at velkomsten er vist, (d) aldri av
+seg selv. Valgt: **(b)**. Uten datadisk (minnepinne uten lagring) ville (a) vist den hver
+eneste gang. Tjenesten `keeper` lager `/home/.klar` når filene på disken er lagt i
+`/home`; finnes det da ingen `.innstillinger`, åpner skjermtjenesten velkomsten. Ingenting
+lagres mens den står der, så slås maskinen av midt i, kommer den igjen. Når den er ferdig
+(«Ferdig», «Hopp over» eller lukket vindu) lagres valgene. En datadisk fra før der ingen
+valg noen gang er endret, får velkomsten én gang.
