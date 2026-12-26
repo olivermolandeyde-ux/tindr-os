@@ -2781,3 +2781,5 @@ velkomsten» kunne lukke brukerens eget vindu. Rettet, med omstart midt i velkom
 Runde 4 (`2feda1a`): **5 / 5 / 5**. Godkjent. Funnet en eldre feil (gjenopprettet økt koblet
 fra appene i egne prosesser), rettet med test. Åpent: Escape avslutter velkomsten fra alle
 steg; ingen QEMU-prøve av «Neste» til «Ferdig» på den selvåpnede velkomsten.
+
+**26. desember, M22 T9:** hele QEMU-settet på `ae5cfc2`: `all 262 QEMU test runs passed` (exit 0).
