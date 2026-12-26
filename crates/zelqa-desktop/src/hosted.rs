@@ -340,6 +340,12 @@ impl Desktop {
         if self.locked() {
             return false;
         }
+        self.apply_setting(key, value)
+    }
+
+    /// [`Self::set_app_setting`] for the desktop itself: what was kept from before is
+    /// taken also while the screen is locked.
+    pub(crate) fn apply_setting(&mut self, key: u8, value: u32) -> bool {
         let row = match key {
             setting::DARK => Row::DarkTheme,
             setting::MOTION => Row::Motion,

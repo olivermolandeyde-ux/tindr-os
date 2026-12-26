@@ -76,7 +76,7 @@ impl Desktop {
                 let now = self.app_settings()[usize::from(key)];
                 // A choice that is as it was is not made again: that would be undoable.
                 if now != value {
-                    self.set_app_setting(key, value);
+                    self.apply_setting(key, value);
                 }
             }
         }

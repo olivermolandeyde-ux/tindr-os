@@ -5002,3 +5002,17 @@ fn help_for_a_forgotten_password_comes_after_three_wrong_ones_and_unlocks_nothin
     type_and_enter(&mut d, "hemmelig");
     assert!(!d.locked());
 }
+
+#[test]
+fn what_was_kept_is_taken_behind_the_lock_too() {
+    use zelqa_window::setting;
+    let mut d = Desktop::new();
+    d.load_user(&user_record("Ola"));
+    let at_start = d.kept_settings();
+    d.start_with(Some("bruker=1\nmørk=0\nvolum=80\n"), &at_start);
+    let now = d.app_settings();
+    assert_eq!(now[usize::from(setting::USER)], 1);
+    assert_eq!(now[usize::from(setting::DARK)], 0);
+    assert_eq!(now[usize::from(setting::VOLUME)], 80);
+    assert!(d.locked());
+}

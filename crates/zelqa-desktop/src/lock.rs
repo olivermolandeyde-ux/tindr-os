@@ -49,21 +49,23 @@ fn back_link(w: i32, h: i32, k: i32) -> Rect {
     Rect::new(r.x, r.y + 56 * k, r.w, r.h)
 }
 
-/// The edge of what is not built yet: broken, as the settings app draws it.
+/// The edge of what is not built yet: broken, as the settings app draws it. The dashes
+/// are set out so that each side begins and ends with one.
 fn coming(c: &mut Canvas<'_>, r: Rect, k: i32) {
-    let dash = 5 * k;
-    for x in (r.x + r.h / 2..r.x + r.w - r.h / 2 - dash).step_by(2 * dash as usize) {
+    let dash = 6 * k;
+    let places = |length: i32| {
+        let n = ((length + dash) / (2 * dash)).max(2);
+        (0..n).map(move |i| i * (length - dash).max(0) / (n - 1))
+    };
+    for x in places(r.w) {
         for y in [r.y, r.y + r.h - k] {
-            c.fill_round_rect(Rect::new(x, y, dash, k), 0, WHITE, 180);
+            c.fill_round_rect(Rect::new(r.x + x, y, dash, k), 0, WHITE, 200);
         }
     }
-    for x in [r.x, r.x + r.w - k] {
-        c.fill_round_rect(
-            Rect::new(x, r.y + r.h / 2 - dash, k, 2 * dash),
-            0,
-            WHITE,
-            180,
-        );
+    for y in places(r.h) {
+        for x in [r.x, r.x + r.w - k] {
+            c.fill_round_rect(Rect::new(x, r.y + y, k, dash), 0, WHITE, 200);
+        }
     }
 }
 
@@ -144,12 +146,13 @@ impl Desktop {
             .palette();
         let contrast = self.prefs.contrast();
         let black = Color::rgb(0, 0, 0);
-        c.fill_round_rect(
-            Rect::new(0, 0, w, h),
-            0,
-            black,
-            if contrast { 190 } else { 80 },
-        );
+        // The page with more to read on it is darker behind.
+        let dim = match (contrast, self.forgot_shows()) {
+            (true, _) => 190,
+            (false, true) => 160,
+            (false, false) => 80,
+        };
+        c.fill_round_rect(Rect::new(0, 0, w, h), 0, black, dim);
 
         let name = self.user_name().unwrap_or("Bruker");
         let face = Rect::new(
@@ -237,7 +240,7 @@ impl Desktop {
         let bold = style(ts::BODY, ts::WEIGHT_BOLD, k);
         let f = field(w, h, k);
         centred(c, "Nytt passord på e-post", below + 30 * k, bold, WHITE, k);
-        c.fill_round_rect(f, f.h / 2, black, 130);
+        c.fill_round_rect(f, 6 * k, black, 150);
         coming(c, f, k);
         draw_text(
             c,
@@ -248,7 +251,7 @@ impl Desktop {
             faint,
         );
         let send = Rect::new((w - 130 * k) / 2, f.y + f.h + 12 * k, 130 * k, 34 * k);
-        c.fill_round_rect(send, send.h / 2, black, 130);
+        c.fill_round_rect(send, 6 * k, black, 150);
         coming(c, send, k);
         centred(c, "Send e-post", send.y + 22 * k, body, faint, k);
         centred(
