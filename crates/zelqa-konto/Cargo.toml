@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "zelqa-konto"
+description = "What ZELQA says to its account service, and whether the answer is really from it (no_std)."
+version = "0.0.1"
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Reviewed cryptography crate, recorded in docs/third-party.md.
+ed25519-dalek = { version = "2.1", default-features = false, features = ["fast", "zeroize", "alloc"] }
+
+[lints]
+workspace = true

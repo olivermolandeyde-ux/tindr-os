@@ -228,3 +228,6 @@ nettkortet, ikke på prosessoren.
 Oliver 25. desember 2026 («ZELQA_Startup_01_Horizon» og
 «ZELQA_Notification_02_Double_v2»), for bruk i ZELQA. De er her gjort om fra 24 til 16 bit
 uten annen endring.
+
+`crates/zelqa-konto` bruker `ed25519-dalek` 2 (BSD-3-Clause, alt i bruk i `zelqa-package`) til å sjekke
+signaturen fra kontotjenesten.

@@ -1173,6 +1173,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "zelqa-konto"
+version = "0.0.1"
+dependencies = [
+ "ed25519-dalek",
+]
+
+[[package]]
 name = "zelqa-ledger"
 version = "0.0.1"
 
