@@ -193,6 +193,8 @@ struct Later {
     radio: u32,
     /// The data the firmware asks for, from inside its own file.
     extra: &'static [u8],
+    /// Where each processor writes what went wrong.
+    errors: (u32, u32),
     /// The keys of the connection there is.
     handshake: Option<zelqa_wpa::Handshake>,
 }
@@ -258,6 +260,7 @@ fn lay_out(hw_rev: u32, mut pool: Pool) -> Option<(zelqa_wifi::Launch, Ring, Lat
         radio_set_up: zelqa_wifi::init::radio_data(&firmware),
         radio: firmware.radio,
         extra: firmware.extra,
+        errors: firmware.errors,
         handshake: None,
     };
     Some((launch, ring, later))
@@ -777,14 +780,12 @@ fn decimal(out: &mut [u8], mut value: u8) {
 }
 
 /// The first words of the two tables where the firmware writes what went wrong.
-fn tell_errors(card: &mut Mapped, alive: zelqa_wifi::init::Alive, story: &mut Story) {
-    for (text, at) in [
-        ("lower errors", alive.lower_errors),
-        ("upper errors", alive.upper_errors),
-    ] {
-        let mut words = [0u32; 9];
+fn tell_errors(card: &mut Mapped, (lower, upper): (u32, u32), story: &mut Story) {
+    for (text, at) in [("lower errors", lower), ("upper errors", upper)] {
+        let mut words = [0u32; 14];
         zelqa_wifi::init::read_memory(card, at, &mut words);
-        story.tell(text, &words);
+        story.tell(text, &words[..9]);
+        story.tell("and", &words[9..]);
     }
 }
 
@@ -823,7 +824,7 @@ fn listen(
     let scanned = ready.is_some_and(|ready| listen_around(card, &mut ear, later, story, ready));
     tell_networks(&ear.around, story);
     if let Some(alive) = ear.alive.filter(|_| !scanned) {
-        tell_errors(card, alive, story);
+        tell_errors(card, (alive.lower_errors, alive.upper_errors), story);
     }
     // Each message as its group, its number and its length.
     let mut kinds = [0u32; SHOWN as usize];
@@ -992,16 +993,18 @@ fn bring_up(
     revs: (u32, u32),
     story: &mut Story,
 ) -> (bool, Option<(Ear, Later, (scan::Country, [u8; 6]))>) {
-    // As it is first, and then after a reset of the whole card: one that was left stuck,
-    // also by the system that ran before this, does not come loose with less.
-    const WAYS: [(Signals, bool); 4] = [
-        (Signals::Own, false),
-        (Signals::Own, true),
-        (Signals::Own, true),
-        (Signals::One, true),
+    // How long to let it rest first, and whether to reset all of it. As it is, twice;
+    // then one that was left stuck by the system before this may need more. On the HP a
+    // plain start has worked where those after a whole reset did not.
+    const WAYS: [(u64, bool); 4] = [
+        (0, false),
+        (500_000, false),
+        (100_000, true),
+        (2_000_000, false),
     ];
+    let signals = Signals::Own;
     let mut runs = false;
-    for (signals, whole) in WAYS {
+    for (rest, whole) in WAYS {
         if let Some(before) = running.take() {
             let stopped = zelqa_wifi::stop(card, before);
             story.tell(
@@ -1012,6 +1015,9 @@ fn bring_up(
                     u32::from(stopped.ours),
                 ],
             );
+        }
+        if rest > 0 {
+            card.wait_us(rest);
         }
         if whole {
             let reset = zelqa_rt::dev_reset(card.handle, card.gate);
@@ -1039,6 +1045,10 @@ fn bring_up(
                 started.loader,
             ],
         );
+        if !started.alive {
+            story.tell("start words", &zelqa_wifi::start_words(card));
+            tell_errors(card, later.errors, story);
+        }
         // Also when it did not say so by its causes: its first message says it too.
         if let Some((ear, ready)) = listen(card, ring, &mut later, revs, signals, story) {
             let Some(ready) = ready else {
@@ -1257,7 +1267,7 @@ fn run(card: &mut Mapped, handle: u64, revs: (u32, u32)) {
     let mut said = false;
     let mut desk = Desk::new();
     let mut worked = false;
-    let mut failed = 0;
+    let mut failed = 0u32;
     // From the start, so that the desktop can be told also of a card that does not run.
     if zelqa_rt::reg_register_inbox(talk::SERVICE, desk.gate) != 0 {
         zelqa_rt::say("iwlwifi: no name to be found by\n");
@@ -1266,7 +1276,7 @@ fn run(card: &mut Mapped, handle: u64, revs: (u32, u32)) {
     loop {
         let (runs, up) = bring_up(card, &mut pool, &mut running, revs, &mut story);
         let Some(up) = up else {
-            failed += 1;
+            failed = failed.saturating_add(1);
             desk.send_log(&story);
             // One that has worked is given another chance before it is given up.
             if worked && failed < STARTS {
@@ -1275,19 +1285,25 @@ fn run(card: &mut Mapped, handle: u64, revs: (u32, u32)) {
             }
             let state = if runs { RUNS } else { DOES_NOT_RUN };
             let _ = zelqa_rt::radio_tell(handle, state, revs.0, revs.1);
-            // Said once more when the starting is over, so that one photograph holds it
-            // all though other lines have passed since.
-            card.wait_us(AGAIN_US);
-            zelqa_rt::say("iwlwifi: ---- once more for the photograph ----\n");
-            story.again();
-            // The desktop is still heard, and told why nothing happens.
-            loop {
-                desk.send_log(&story);
-                desk.again = false;
-                while !desk.again {
-                    desk.take();
+            if failed == 1 {
+                // Said once more when the starting is over, so that one photograph holds
+                // it all though other lines have passed since.
+                card.wait_us(AGAIN_US);
+                zelqa_rt::say("iwlwifi: ---- once more for the photograph ----\n");
+                story.again();
+            }
+            // Never given up for good: tried again now and then. The desktop is still
+            // heard, and told why nothing happens.
+            let next = card.now_us() + AGAIN_US;
+            while card.now_us() < next {
+                let _ = zelqa_rt::alarm(desk.gate, 1_000_000_000);
+                desk.take();
+                if core::mem::take(&mut desk.again) {
+                    desk.send_log(&story);
                 }
             }
+            story = Story::new();
+            continue;
         };
         failed = 0;
         let _ = zelqa_rt::radio_tell(handle, RUNS, revs.0, revs.1);

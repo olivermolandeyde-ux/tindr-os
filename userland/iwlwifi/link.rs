@@ -242,7 +242,7 @@ fn orders(
             story.tell("no answer to", &[u32::from(kind.0), u32::from(kind.1)]);
             tell_state(card, story, "state");
             if let Some(alive) = ear.alive {
-                crate::tell_errors(card, alive, story);
+                crate::tell_errors(card, (alive.lower_errors, alive.upper_errors), story);
             }
             return false;
         }

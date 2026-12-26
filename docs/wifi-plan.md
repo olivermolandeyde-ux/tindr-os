@@ -176,3 +176,14 @@ dem. Kortet krypterer, men setter ikke biten. Rettet i wifi20, sammen med to tin
 i rammer med hasteord ligger etter tellerne, ikke før; og kjernen ber om ny adresse når en driver
 åpner nettet på nytt (egen test mangler). Loggen sier etter 10, 30 og 60 sekunder `sent, taken, failed,
 address`, og hvor mange datarammer som ikke kunne leses.
+
+**wifi20 på HP-en:** kortet startet ikke, så rettingen for nettsider ble ikke prøvd. Alle fire forsøk gikk
+likt (`causes 22`, `loader 1`, øvre prosessor på `c0086554`, nedre på 0): fastvaren lastes, og den øvre
+delen feiler før den sier at den kjører. Det samme sto i loggen etter wifi17, der et *vanlig* forsøk
+lyktes til slutt og ingen av dem etter full nullstilling. Årsaken er **ikke funnet**. I wifi21:
+
+- Maskinen holdes våken de første 300 ms mens kortet henter fastvaren. Intels driver gjør det for
+  nære kort, fordi en maskin som sover er sen til å svare. At det er dette her, er en antakelse.
+- Feiltabellen leses også når kortet aldri sa at det kjører: plassen står i fastvarefila.
+- To vanlige forsøk, ett etter full nullstilling, og ett etter to sekunders hvile. Deretter prøves
+  det på nytt hvert tolvte sekund, i stedet for å gi opp for godt.

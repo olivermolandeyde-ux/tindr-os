@@ -13,6 +13,8 @@ const PAGING: u32 = 32;
 const IMAGE_LOADER: u32 = 52;
 const CALIBRATION: u32 = 22;
 const RADIO: u32 = 23;
+const UPPER_ERRORS: u32 = 54;
+const LOWER_ERRORS: u32 = 55;
 const EXTRA_DATA: u32 = 74;
 /// Section "addresses" that only say where one processor's sections end.
 const PROCESSOR_END: u32 = 0xffff_cccc;
@@ -51,6 +53,9 @@ pub struct Firmware<'a> {
     /// How the radio is built, and the calibrations it is to run.
     pub radio: u32,
     pub calibration: (u32, u32),
+    /// Where in the card each processor writes what went wrong, the lower one first:
+    /// known before the firmware has said that it runs. 0 when the file does not say.
+    pub errors: (u32, u32),
     /// The data the firmware asks for once it runs. Cards of this family take the copy
     /// inside the firmware file, not the loose `.pnvm` file beside it.
     pub extra: &'a [u8],
@@ -82,6 +87,7 @@ pub fn parse(file: &[u8]) -> Result<Firmware<'_>, Error> {
         paging: 0,
         radio: 0,
         calibration: (0, 0),
+        errors: (0, 0),
         extra: &[],
         sections: [empty; MOST_SECTIONS],
         count: 0,
@@ -111,6 +117,9 @@ pub fn parse(file: &[u8]) -> Result<Firmware<'_>, Error> {
                     }
                 }
             }
+            // The two highest bits are about the processor's cache.
+            LOWER_ERRORS => found.errors.0 = word(data, 0).ok_or(Error::CutOff)? & 0x3fff_ffff,
+            UPPER_ERRORS => found.errors.1 = word(data, 0).ok_or(Error::CutOff)? & 0x3fff_ffff,
             PAGING => found.paging = word(data, 0).ok_or(Error::CutOff)?,
             IMAGE_LOADER => found.loader = data,
             EXTRA_DATA if found.extra.is_empty() => found.extra = data,

@@ -83,6 +83,7 @@ const INT_MASK: u32 = 0x00c;
 const FUNC_SCRATCH: u32 = 0x02c;
 const GP1_CLEAR: u32 = 0x05c;
 const SHADOW_CONTROL: u32 = 0x0a8;
+const LAST_LATENCY: u32 = 0x0dc;
 const GIO_CHICKEN: u32 = 0x100;
 const CONTEXT_ADDRESS: u32 = 0x118;
 const LOADER_ADDRESS: u32 = 0x120;
@@ -157,6 +158,15 @@ impl Causes {
             Signals::Own => self.other & (INT_HARDWARE_ERROR | OWN_SOFTWARE_ERROR | OWN_FATAL) != 0,
         }
     }
+}
+
+/// How long the machine is kept busy while the card fetches its firmware.
+const BUSY_US: u64 = 300_000;
+
+/// What the card and its loading program say of a start, for the log: control, the
+/// loader's scratch word, and the latency it last asked the machine for.
+pub fn start_words(card: &mut impl Card) -> [u32; 3] {
+    [GP_CNTRL, FUNC_SCRATCH, LAST_LATENCY].map(|at| card.read(at))
 }
 
 /// Tells the card how far queue `number` of frames is filled.
@@ -430,11 +440,12 @@ pub fn start(card: &mut impl Card, launch: Launch, signals: Signals) -> Started 
     set(card, HW_IF_CONFIG, SELF_START);
     card.write(FUNC_SCRATCH, 0x0101_0101);
     set(card, GP_CNTRL, ROM_START);
-    let until = card.now_us() + 3_000_000;
+    let begun = card.now_us();
     loop {
         let causes = Causes::read(card);
         let (alive, wrong) = (causes.alive(signals), causes.over(signals));
-        if alive || wrong || card.now_us() >= until {
+        let past = card.now_us() - begun;
+        if alive || wrong || past >= 3_000_000 {
             return Started {
                 alive: alive && !wrong,
                 causes: match signals {
@@ -444,7 +455,14 @@ pub fn start(card: &mut impl Card, launch: Launch, signals: Signals) -> Started 
                 loader: card.read(LOADER_ANSWER),
             };
         }
-        card.wait_us(1_000);
+        // The firmware is fetched from memory now. A machine with nothing to do goes to
+        // sleep between two waits, and is then slow to answer the card: it is kept busy
+        // for as long as the fetching takes at the most.
+        if past < BUSY_US {
+            let _ = card.read(LAST_LATENCY);
+        } else {
+            card.wait_us(1_000);
+        }
     }
 }
 

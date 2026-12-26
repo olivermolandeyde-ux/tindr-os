@@ -17,6 +17,7 @@ fn the_cards_own_firmware_is_read() {
     let firmware = fw::parse(FILE).expect("the file");
     assert_eq!(firmware.loader.len(), 13944);
     assert_eq!(firmware.paging, 630_784);
+    assert_eq!(firmware.errors, (0x2f_74a0, 0x25_5190));
     assert_eq!(firmware.sections().len(), 70);
     let count = |part| {
         firmware
@@ -112,10 +113,24 @@ struct Card_ {
     answers: bool,
     /// Set among the causes together with "it runs".
     also: u32,
+    /// Runs only after this many reads with no wait between them.
+    fetching: Option<u32>,
 }
 
 impl Card for Card_ {
     fn read(&mut self, at: u32) -> u32 {
+        if let Some(left) = &mut self.fetching
+            && self
+                .registers
+                .get(&0x024)
+                .is_some_and(|c| c & (1 << 7) != 0)
+        {
+            *left -= 1;
+            if *left == 0 {
+                self.fetching = None;
+                self.registers.insert(0x2808, 1);
+            }
+        }
         *self.registers.get(&at).unwrap_or(&0)
     }
     fn write(&mut self, at: u32, value: u32) {
@@ -159,6 +174,14 @@ impl Card for Card_ {
     }
     fn wait_us(&mut self, us: u64) {
         self.now += us;
+        if self
+            .registers
+            .get(&0x024)
+            .is_some_and(|c| c & (1 << 7) != 0)
+        {
+            // The machine slept: what was being fetched came too late.
+            self.fetching = None;
+        }
     }
 }
 
@@ -184,6 +207,21 @@ fn the_card_runs_when_it_is_told_everything_and_silence_is_said() {
     let mut quiet = Card_::default();
     assert!(!start(&mut quiet, launch, Signals::One).alive);
     assert!(quiet.now < 4_000_000, "{}", quiet.now);
+}
+
+#[test]
+fn the_machine_is_kept_awake_while_the_firmware_is_fetched() {
+    let launch = Launch {
+        context: 0x1_5000_0000,
+        loader: 0x6000_0000,
+        loader_length: 13944,
+        buffers: 70,
+    };
+    let mut card = Card_ {
+        fetching: Some(5_000),
+        ..Card_::default()
+    };
+    assert!(start(&mut card, launch, Signals::Own).alive);
 }
 
 #[test]
