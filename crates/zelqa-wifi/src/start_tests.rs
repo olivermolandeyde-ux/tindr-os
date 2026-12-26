@@ -110,6 +110,8 @@ struct Card_ {
     registers: BTreeMap<u32, u32>,
     now: u64,
     answers: bool,
+    /// Set among the causes together with "it runs".
+    also: u32,
 }
 
 impl Card for Card_ {
@@ -118,7 +120,7 @@ impl Card for Card_ {
     }
     fn write(&mut self, at: u32, value: u32) {
         let mut value = value;
-        if at == 0x008 {
+        if [0x008, 0x2800, 0x2808].contains(&at) {
             // Causes are cleared by writing them.
             value = self.read(at) & !value;
         }
@@ -133,7 +135,11 @@ impl Card for Card_ {
                     && self.read(0x128) == 13944
                     && self.read(0x000) & 2 != 0;
                 if told && self.answers {
-                    self.registers.insert(0x008, 1);
+                    // Where it says so follows from what it was told of its signals.
+                    let own = self.read(0x44c) == 1 << 25;
+                    let causes = 1 | self.also;
+                    self.registers
+                        .insert(if own { 0x2808 } else { 0x008 }, causes);
                 }
             }
         }
@@ -160,7 +166,7 @@ fn the_card_runs_when_it_is_told_everything_and_silence_is_said() {
         answers: true,
         ..Card_::default()
     };
-    assert!(start(&mut card, launch).alive);
+    assert!(start(&mut card, launch, Signals::One).alive);
     // The card was told that this system has it, and to leave L0s alone.
     assert_ne!(card.read(0x088) & 1 << 5, 0);
     assert_ne!(card.read(0x03c) & 2, 0);
@@ -168,6 +174,40 @@ fn the_card_runs_when_it_is_told_everything_and_silence_is_said() {
     assert_eq!(card.read(0x44c), 1 << 24);
     assert_eq!(card.read(0x460), 64 | 512 << 16);
     let mut quiet = Card_::default();
-    assert!(!start(&mut quiet, launch).alive);
+    assert!(!start(&mut quiet, launch, Signals::One).alive);
     assert!(quiet.now < 4_000_000, "{}", quiet.now);
+}
+
+#[test]
+fn each_way_of_signalling_has_its_own_bits() {
+    let launch = Launch {
+        context: 0x1_5000_0000,
+        loader: 0x6000_0000,
+        loader_length: 13944,
+        buffers: 64,
+    };
+    // Bit 25 is noted with one interrupt and does not stop the start; bit 29 does. With
+    // messages of its own the software error is bit 5.
+    for (signals, also, runs) in [
+        (Signals::One, 1 << 25, true),
+        (Signals::One, 1 << 29, false),
+        (Signals::Own, 0, true),
+        (Signals::Own, 1 << 25, true),
+        (Signals::Own, 1 << 5, false),
+        (Signals::Own, 1 << 3, false),
+    ] {
+        let mut card = Card_ {
+            answers: true,
+            also,
+            ..Card_::default()
+        };
+        let started = start(&mut card, launch, signals);
+        assert_eq!(started.alive, runs, "{signals:?} {also:x}");
+        assert_eq!(started.causes, 1 | also);
+        if signals == Signals::Own {
+            assert_eq!(card.read(0x44c), 1 << 25);
+            // Nothing is let out as an interrupt.
+            assert_eq!((card.read(0x2804), card.read(0x280c)), (u32::MAX, u32::MAX));
+        }
+    }
 }

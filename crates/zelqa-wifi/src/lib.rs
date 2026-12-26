@@ -44,6 +44,16 @@ const INNER_READ: u32 = 0x450;
 const CHIP_STEP: u32 = 0x00a2_00b0;
 const INTERRUPTS: u32 = 0x00d0_5c00;
 const ONE_INTERRUPT: u32 = 1 << 24;
+const OWN_MESSAGES: u32 = 1 << 25;
+/// Where each processor of the card is in its program, two registers for the upper one.
+const UPPER_IS_AT: u32 = 0x00d0_5c18;
+const LOWER_IS_AT: u32 = 0x00d0_5c20;
+/// The causes when interrupts are messages of their own: of moved data, and of the rest;
+/// and what is kept from being sent.
+const DATA_CAUSES: u32 = 0x2800;
+const DATA_MASK: u32 = 0x2804;
+const OTHER_CAUSES: u32 = 0x2808;
+const OTHER_MASK: u32 = 0x280c;
 /// The chip family whose step is read from [`CHIP_STEP`].
 const BZ: u32 = 0x46;
 const BZ_U: u32 = 0x930;
@@ -79,9 +89,63 @@ const ROM_START: u32 = 1 << 7;
 const SOFTWARE_RESET: u32 = 1 << 31;
 /// In [`INT`]: the firmware runs, or something went wrong.
 pub const INT_ALIVE: u32 = 1;
-const INT_SOFTWARE_ERROR: u32 = 1 << 25;
+/// The older cards' bit for a software error. This family has been seen to set it while
+/// its error tables were empty and its messages well, so it is noted and nothing more.
+pub const INT_SOFTWARE_ERROR: u32 = 1 << 25;
 const INT_HARDWARE_ERROR: u32 = 1 << 29;
-pub const INT_ERRORS: u32 = INT_SOFTWARE_ERROR | INT_HARDWARE_ERROR;
+/// The same among [`OTHER_CAUSES`], where this family has its software error elsewhere.
+const OWN_SOFTWARE_ERROR: u32 = 1 << 5;
+const OWN_FATAL: u32 = 1 << 3;
+
+/// How the card is told to say that something happened. No interrupt is taken either
+/// way: the causes are read. Which registers hold them follows from this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signals {
+    /// All causes in one register, as the older cards have it.
+    One,
+    /// Messages of their own (MSI-X), the way Intel's driver runs this family.
+    Own,
+}
+
+/// What the card says has happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Causes {
+    pub one: u32,
+    pub data: u32,
+    pub other: u32,
+}
+
+impl Causes {
+    pub fn read(card: &mut impl Card) -> Self {
+        Causes {
+            one: card.read(INT),
+            data: card.read(DATA_CAUSES),
+            other: card.read(OTHER_CAUSES),
+        }
+    }
+
+    fn alive(self, signals: Signals) -> bool {
+        match signals {
+            Signals::One => self.one & INT_ALIVE != 0,
+            // Either register: which one is filled is what is being found out.
+            Signals::Own => (self.other | self.one) & INT_ALIVE != 0,
+        }
+    }
+
+    /// Something that nothing more is to be waited for after.
+    pub fn over(self, signals: Signals) -> bool {
+        match signals {
+            Signals::One => self.one & INT_HARDWARE_ERROR != 0,
+            Signals::Own => self.other & (INT_HARDWARE_ERROR | OWN_SOFTWARE_ERROR | OWN_FATAL) != 0,
+        }
+    }
+}
+
+/// Where the card's processors are in their programs: the upper one and the lower one.
+/// Read twice, it shows whether they still run.
+pub fn processors(card: &mut impl Card) -> [u32; 2] {
+    [read_inner(card, UPPER_IS_AT), read_inner(card, LOWER_IS_AT)]
+}
 /// The receive queue's number in [`WRITE_POINTER`].
 const RECEIVE_QUEUE: u32 = 512 << 16;
 
@@ -250,7 +314,7 @@ fn write_wide(card: &mut impl Card, at: u32, value: u64) {
 
 /// Resets the card that [`probe`] has woken, points it to its firmware and waits for it
 /// to say that it runs.
-pub fn start(card: &mut impl Card, launch: Launch) -> Started {
+pub fn start(card: &mut impl Card, launch: Launch, signals: Signals) -> Started {
     let failed = |card: &mut dyn FnMut(u32) -> u32| Started {
         alive: false,
         causes: card(INT),
@@ -270,12 +334,21 @@ pub fn start(card: &mut impl Card, launch: Launch) -> Started {
     if !came(card, GP_CNTRL, MAC_STATUS, 25_000) {
         return failed(&mut |at| card.read(at));
     }
-    write_inner(card, INTERRUPTS, ONE_INTERRUPT);
+    let how = match signals {
+        Signals::One => ONE_INTERRUPT,
+        Signals::Own => OWN_MESSAGES,
+    };
+    write_inner(card, INTERRUPTS, how);
     // No interrupts: the causes are read.
     card.write(INT_MASK, 0);
     card.write(GP1_CLEAR, 0x2);
     card.write(GP1_CLEAR, 0x4);
     card.write(INT, u32::MAX);
+    if signals == Signals::Own {
+        for mask in [DATA_MASK, OTHER_MASK, DATA_CAUSES, OTHER_CAUSES] {
+            card.write(mask, u32::MAX);
+        }
+    }
     set(card, SHADOW_CONTROL, 0x800f_ffff);
     listed(card, launch.buffers);
     write_wide(card, CONTEXT_ADDRESS, launch.context);
@@ -286,12 +359,15 @@ pub fn start(card: &mut impl Card, launch: Launch) -> Started {
     set(card, GP_CNTRL, ROM_START);
     let until = card.now_us() + 3_000_000;
     loop {
-        let causes = card.read(INT);
-        let wrong = causes & (INT_SOFTWARE_ERROR | INT_HARDWARE_ERROR) != 0;
-        if causes & INT_ALIVE != 0 || wrong || card.now_us() >= until {
+        let causes = Causes::read(card);
+        let (alive, wrong) = (causes.alive(signals), causes.over(signals));
+        if alive || wrong || card.now_us() >= until {
             return Started {
-                alive: causes & INT_ALIVE != 0 && !wrong,
-                causes,
+                alive: alive && !wrong,
+                causes: match signals {
+                    Signals::One => causes.one,
+                    Signals::Own => causes.other,
+                },
                 loader: card.read(LOADER_ANSWER),
             };
         }

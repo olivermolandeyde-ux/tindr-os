@@ -5,6 +5,8 @@
 #![no_std]
 #![no_main]
 
+use zelqa_wifi::{Card as _, Causes, Signals};
+
 const VENDOR: u16 = 0x8086;
 const DEVICE: u16 = 0x7740;
 /// Intel's own file for this card and radio, unchanged; see `docs/third-party.md`.
@@ -283,7 +285,8 @@ fn done() -> ! {
 const SHOWN: u32 = 8;
 
 fn report((group, command, length, first): (u8, u8, u32, [u8; 4])) {
-    let mut line = *b"iwlwifi: message group 00000000 command 00000000 length 00000000 first 00000000\n";
+    let mut line =
+        *b"iwlwifi: message group 00000000 command 00000000 length 00000000 first 00000000\n";
     hex(&mut line[23..31], u32::from(group));
     hex(&mut line[40..48], u32::from(command));
     hex(&mut line[56..64], length);
@@ -293,11 +296,12 @@ fn report((group, command, length, first): (u8, u8, u32, [u8; 4])) {
 
 /// The lines that say how far it came, kept to be said once more.
 struct Story {
-    lines: [([u8; LINE], usize); 8],
+    lines: [([u8; LINE], usize); LINES],
     count: usize,
 }
 
-const LINE: usize = 96;
+const LINE: usize = 120;
+const LINES: usize = 32;
 
 impl Story {
     /// Says `text` and then each number in hexadecimal.
@@ -326,8 +330,15 @@ impl Story {
     }
 
     fn again(&self) {
-        for (line, length) in &self.lines[..self.count] {
-            let _ = zelqa_rt::write(&line[..*length]);
+        // Two lines at a time, so that a photograph of the screen holds them all.
+        for pair in self.lines[..self.count].chunks(2) {
+            let mut both = [0u8; 2 * LINE];
+            let mut at = 0;
+            for (line, length) in pair {
+                both[at..at + length].copy_from_slice(&line[..*length]);
+                at += length;
+            }
+            let _ = zelqa_rt::write(&both[..at.saturating_sub(1)]);
         }
     }
 }
@@ -339,19 +350,16 @@ struct Ear {
     heard: u32,
     first: [(u8, u8, u32, [u8; 4]); SHOWN as usize],
     alive: Option<zelqa_wifi::init::Alive>,
+    signals: Signals,
 }
-
-/// The card's interrupt causes.
-const INT: u32 = 0x008;
 
 impl Ear {
     /// Hears the firmware until `wanted` comes, it reports an error or `time_us` has
     /// passed, listing the buffers again as they are used. `true` when it came.
     fn hear(&mut self, card: &mut Mapped, wanted: (u8, u8), time_us: u64) -> bool {
-        use zelqa_wifi::{Card as _, INT_ERRORS};
         let until = card.now_us() + time_us;
         loop {
-            let over = card.now_us() >= until || card.read(INT) & INT_ERRORS != 0;
+            let over = card.now_us() >= until || Causes::read(card).over(self.signals);
             // Also once after the time or an error: what came before it counts.
             if self.take(card, wanted) {
                 return true;
@@ -394,22 +402,13 @@ impl Ear {
 /// Puts the extra data where the card can take it, and says it is there. `false` when
 /// none of it is for this card or there is no room; the card is told even so, as it
 /// waits to be.
-fn give_extra_file(
-    card: &mut Mapped,
-    later: &mut Later,
-    name: [u32; 3],
-    revs: (u32, u32),
-) -> bool {
+fn give_extra_file(card: &mut Mapped, later: &mut Later, name: [u32; 3], revs: (u32, u32)) -> bool {
     let placed = place_extra(later, name, revs).is_some();
     zelqa_wifi::init::kick_pnvm(card);
     placed
 }
 
-fn place_extra(
-    later: &mut Later,
-    name: [u32; 3],
-    (hw_rev, rf_id): (u32, u32),
-) -> Option<()> {
+fn place_extra(later: &mut Later, name: [u32; 3], (hw_rev, rf_id): (u32, u32)) -> Option<()> {
     use zelqa_wifi::{init, pnvm};
     let chip = (hw_rev >> 4) as u16 & 0x0fff;
     let radio = (rf_id >> 12) as u16 & 0x0fff;
@@ -429,85 +428,115 @@ fn place_extra(
     Some(())
 }
 
-/// Sets the card up as far as is written, and says after each step how it went.
+/// Says what the card says of itself just now: its causes, and where its processors are.
+fn tell_state(card: &mut Mapped, story: &mut Story, after: &str) {
+    let causes = Causes::read(card);
+    let first = zelqa_wifi::processors(card);
+    let then = zelqa_wifi::processors(card);
+    story.tell(
+        after,
+        &[
+            causes.one,
+            causes.data,
+            causes.other,
+            first[0],
+            then[0],
+            first[1],
+            then[1],
+        ],
+    );
+}
+
+/// Sets the card up as far as is written, and says after each step how it went. `true`
+/// when the firmware said that all of it is done.
 fn set_up(
     card: &mut Mapped,
     ear: &mut Ear,
     later: &mut Later,
     story: &mut Story,
     revs: (u32, u32),
-) {
-    use zelqa_wifi::{Card as _, init};
+) -> bool {
+    use zelqa_wifi::init;
     let came = ear.hear(card, init::ALIVE, 1_000_000);
-    let causes = card.read(INT);
-    story.tell("first message, causes", &[u32::from(came), causes]);
+    story.tell("first message", &[u32::from(came)]);
+    tell_state(card, story, "state");
     let Some(alive) = ear.alive.filter(|a| a.status == init::ALIVE_OK) else {
-        return;
+        return false;
     };
-    story.tell("name", &alive.name);
+    story.tell(
+        "tables at, name",
+        &[
+            alive.lower_errors,
+            alive.upper_errors,
+            alive.name[0],
+            alive.name[1],
+            alive.name[2],
+        ],
+    );
     // A card that gives no name asks for no data.
     if alive.name != [0; 3] {
         let given = give_extra_file(card, later, alive.name, revs);
         let taken = ear.hear(card, init::PNVM_TAKEN, 2_000_000);
-        let causes = card.read(INT);
         story.tell(
-            "extra data given, taken, causes",
-            &[u32::from(given), u32::from(taken), causes],
+            "extra data given, taken",
+            &[u32::from(given), u32::from(taken)],
         );
+        tell_state(card, story, "state");
         if !taken {
-            return;
+            return false;
         }
     }
     let (extended, radio) = (init::EXTENDED_SETUP, init::RADIO_SETUP);
     let sent = later.orders.send(card, extended, &init::EXTENDED_DATA)
         && later.orders.send(card, radio, &later.radio_set_up);
     let done = sent && ear.hear(card, init::SET_UP, 3_000_000);
-    let causes = card.read(INT);
-    story.tell("set up, causes", &[u32::from(done), causes]);
+    story.tell("set up", &[u32::from(done)]);
+    tell_state(card, story, "state");
+    done
 }
 
 /// The first words of the two tables where the firmware writes what went wrong.
 fn tell_errors(card: &mut Mapped, alive: zelqa_wifi::init::Alive, story: &mut Story) {
     for (text, at) in [
-        ("lower error table", alive.lower_errors),
-        ("upper error table", alive.upper_errors),
+        ("lower errors", alive.lower_errors),
+        ("upper errors", alive.upper_errors),
     ] {
-        let mut words = [0u32; 4];
+        let mut words = [0u32; 9];
         zelqa_wifi::init::read_memory(card, at, &mut words);
         story.tell(text, &words);
     }
 }
 
 /// Hears the firmware after it has started and takes it as far as is written.
-fn listen(card: &mut Mapped, ring: Ring, later: &mut Later, revs: (u32, u32)) {
-    use zelqa_wifi::{Card as _, INT_ERRORS};
+fn listen(
+    card: &mut Mapped,
+    ring: Ring,
+    later: &mut Later,
+    revs: (u32, u32),
+    signals: Signals,
+    story: &mut Story,
+) -> bool {
     let mut ear = Ear {
         ring,
         receive: zelqa_wifi::rx::Receive::new(BUFFERS as u16),
         heard: 0,
         first: [(0, 0, 0, [0; 4]); SHOWN as usize],
         alive: None,
+        signals,
     };
     zelqa_wifi::listed(card, ear.receive.listed());
-    let mut story = Story {
-        lines: [([0; LINE], 0); 8],
-        count: 0,
-    };
-    set_up(card, &mut ear, later, &mut story, revs);
-    if card.read(INT) & INT_ERRORS != 0
-        && let Some(alive) = ear.alive
-    {
-        tell_errors(card, alive, &mut story);
+    let done = set_up(card, &mut ear, later, story, revs);
+    if let Some(alive) = ear.alive.filter(|_| !done) {
+        tell_errors(card, alive, story);
     }
-    story.tell("messages heard", &[ear.heard]);
-    // Said once more when the starting is over, so that one photograph holds it all
-    // though other lines have passed since.
-    card.wait_us(12_000_000);
-    zelqa_rt::say("iwlwifi: ---- once more for the photograph ----\n");
-    for &kept in ear.first.iter().take(ear.heard as usize) {
-        report(kept);
+    // Each message as its group, its number and its length.
+    let mut kinds = [0u32; SHOWN as usize];
+    let shown = ear.heard.min(SHOWN) as usize;
+    for (kind, (group, command, length, _)) in kinds.iter_mut().zip(ear.first) {
+        *kind = u32::from(group) << 24 | u32::from(command) << 16 | length & 0xffff;
     }
-    story.again();
+    story.tell("messages", &kinds[..shown]);
+    done
 }
 
 #[unsafe(no_mangle)]
@@ -551,22 +580,45 @@ pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
         {
             done();
         }
-        let Some((launch, ring, mut later)) = lay_out(got.hw_rev) else {
-            zelqa_rt::say("iwlwifi: no memory for the firmware\n");
-            done();
+        let mut story = Story {
+            lines: [([0; LINE], 0); LINES],
+            count: 0,
         };
-        zelqa_rt::say("iwlwifi: starting the firmware\n");
-        let started = zelqa_wifi::start(&mut card, launch);
-        let state = if started.alive { RUNS } else { DOES_NOT_RUN };
-        let _ = zelqa_rt::radio_tell(handle, state, got.hw_rev, got.rf_id);
-        let mut line = *b"iwlwifi: alive 0 causes 00000000 loader 00000000\n";
-        line[15] = b'0' + u8::from(started.alive);
-        hex(&mut line[24..32], started.causes);
-        hex(&mut line[40..48], started.loader);
-        let _ = zelqa_rt::write(&line);
-        if started.alive {
-            listen(&mut card, ring, &mut later, (got.hw_rev, got.rf_id));
+        let mut runs = false;
+        // One way of signalling and then the other, each from a new start, until one
+        // takes the firmware all the way.
+        for signals in [Signals::Own, Signals::One] {
+            let Some((launch, ring, mut later)) = lay_out(got.hw_rev) else {
+                zelqa_rt::say("iwlwifi: no memory for the firmware\n");
+                break;
+            };
+            zelqa_rt::say("iwlwifi: starting the firmware\n");
+            let started = zelqa_wifi::start(&mut card, launch, signals);
+            runs |= started.alive;
+            let own = u32::from(signals == Signals::Own);
+            story.tell(
+                "---- own messages, alive, causes, loader",
+                &[
+                    own,
+                    u32::from(started.alive),
+                    started.causes,
+                    started.loader,
+                ],
+            );
+            // Also when it did not say so by its causes: its first message says it too.
+            let revs = (got.hw_rev, got.rf_id);
+            if listen(&mut card, ring, &mut later, revs, signals, &mut story) {
+                runs = true;
+                break;
+            }
         }
+        let state = if runs { RUNS } else { DOES_NOT_RUN };
+        let _ = zelqa_rt::radio_tell(handle, state, got.hw_rev, got.rf_id);
+        // Said once more when the starting is over, so that one photograph holds it all
+        // though other lines have passed since.
+        card.wait_us(12_000_000);
+        zelqa_rt::say("iwlwifi: ---- once more for the photograph ----\n");
+        story.again();
         done();
     }
 }
