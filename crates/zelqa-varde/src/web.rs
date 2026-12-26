@@ -296,6 +296,7 @@ impl Page {
                 underline: false,
                 width: text_width(said, px, true, TextFace::default()),
                 tracking: TRACKING_BODY,
+                fine: 0,
             });
             layout.height += 32;
         }

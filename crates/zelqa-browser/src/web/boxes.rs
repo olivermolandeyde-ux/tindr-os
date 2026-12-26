@@ -14,7 +14,7 @@ use super::letters::{Fonts, Lettering};
 use super::look::{Counts, Display, Letters, Look, Piece, Sign, Spaces, Window, family, looked};
 use super::sheet::{Beside, Holding, Sheets, declarations};
 use super::value::Len;
-use crate::layout::font_style;
+use crate::layout::{Fine, font_style};
 
 /// The longest word, in letters, that is measured as one.
 const LONG: usize = 60;
@@ -581,15 +581,19 @@ pub fn face_of(look: &Look) -> TextFace {
 
 /// The width of `text` in parts of a pixel, [`FP`] to each.
 pub fn wide(text: &str, look: &Look) -> i32 {
-    if text.is_empty() {
+    if text.is_empty() || look.vanishes() {
         return 0;
     }
     let style = font_style(look.size(), look.bold, look.tracking());
     // The room after the last letter counts too: another word follows it.
     let after = i64::from(style.tracking) * i64::from(style.size) * i64::from(FP) / 1000;
+    let size = look.fine();
     let wide = match &look.own {
-        Some(own) => own.measure(text, &style),
-        None => face_of(look).stack().measure(text, &style),
+        Some(own) => Fine { face: own, size }.measure(text, &style),
+        None => {
+            let face = &face_of(look).stack();
+            Fine { face, size }.measure(text, &style)
+        }
     };
     (wide + after as i32).max(0)
 }

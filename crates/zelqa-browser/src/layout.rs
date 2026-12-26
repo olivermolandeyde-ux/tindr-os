@@ -153,6 +153,8 @@ pub enum Paint {
         width: i32,
         /// More room between the letters, in thousandths of their size.
         tracking: i32,
+        /// The size to the 256th of a pixel, where it is not a whole one, or 0.
+        fine: u32,
     },
     Bullet {
         x: i32,
@@ -183,6 +185,7 @@ pub enum Paint {
         ink: (Color, u8),
         width: i32,
         tracking: i32,
+        fine: u32,
         blur: i32,
     },
     /// A box of a page from the web: round corners, colours that may be seen through and
@@ -449,6 +452,52 @@ struct Frag {
 /// The side of a checkbox.
 const CHECKBOX: i32 = 18;
 
+/// Letters in a size that is not a whole number of pixels. Their shapes are those of the
+/// nearest whole one, and the room they take is that of the size asked for: over a line
+/// the difference is several pixels.
+pub(crate) struct Fine<'a, T: Typeface + ?Sized> {
+    pub face: &'a T,
+    /// The size asked for, in 256ths of a pixel, or 0 where it is the whole one.
+    pub size: u32,
+}
+
+impl<T: Typeface + ?Sized> Fine<'_, T> {
+    fn part(&self, room: i32, style: &FontStyle) -> i32 {
+        if self.size == 0 || style.size == 0 {
+            return room;
+        }
+        let whole = i64::from(style.size) * 256;
+        let room = i64::from(room) * i64::from(self.size);
+        // To the nearest, so that many small roundings do not lean one way.
+        (room + whole / 2).div_euclid(whole) as i32
+    }
+}
+
+impl<T: Typeface + ?Sized> Typeface for Fine<'_, T> {
+    fn has_glyph(&self, c: char) -> bool {
+        self.face.has_glyph(c)
+    }
+
+    fn advance(&self, c: char, style: &FontStyle) -> i32 {
+        self.part(self.face.advance(c, style), style)
+    }
+
+    fn kern(&self, left: char, right: char, style: &FontStyle) -> i32 {
+        self.part(self.face.kern(left, right, style), style)
+    }
+
+    fn draw_glyph(
+        &self,
+        c: char,
+        x: i32,
+        baseline: i32,
+        style: &FontStyle,
+        plot: &mut dyn FnMut(i32, i32, u8),
+    ) {
+        self.face.draw_glyph(c, x, baseline, style, plot);
+    }
+}
+
 pub(crate) fn font_style(px: u32, bold: bool, tracking: i32) -> FontStyle {
     FontStyle {
         size: px,
@@ -548,6 +597,7 @@ impl Ctx<'_> {
             underline: false,
             width,
             tracking: ts::TRACKING_BODY,
+            fine: 0,
         });
     }
 
@@ -1321,6 +1371,7 @@ impl Ctx<'_> {
                 underline: frag.underline,
                 width: frag.width,
                 tracking: ts::TRACKING_BODY,
+                fine: 0,
             });
             match (&frag.href, &mut link_run) {
                 (Some(href), Some((run_href, run_rect))) if run_href == href => {

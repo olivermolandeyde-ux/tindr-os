@@ -491,6 +491,26 @@ mod tests {
     }
 
     #[test]
+    fn letters_take_the_room_of_the_size_that_is_asked_for() {
+        let fonts = Rc::new(Fonts::default());
+        let words = "<p>".to_string() + &"n".repeat(60) + "</p>";
+        for family in ["sans-serif", "serif", "monospace"] {
+            let of = |px: &str| {
+                let css = format!("p {{ font: {px} {family} }}");
+                let shown = page(&css, &words, &fonts);
+                let said = shown.layout.paints.iter().find_map(|p| match p {
+                    Paint::Text { fine, px, .. } => Some((*fine, *px)),
+                    _ => None,
+                });
+                (wide(&shown), said.expect("words"))
+            };
+            let ((low, one), (mid, half), (high, _)) = (of("16px"), of("16.5px"), of("17px"));
+            assert_eq!((one, half), ((0, 16), (4224, 17)), "{family}");
+            assert!((low + high - 2 * mid).abs() <= 2, "{low} {mid} {high}");
+        }
+    }
+
+    #[test]
     fn a_font_may_stand_in_the_sheet_and_letters_come_from_several() {
         const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut packed = String::new();

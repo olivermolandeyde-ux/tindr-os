@@ -424,12 +424,24 @@ impl Look {
     }
 
     pub fn size(&self) -> u32 {
-        round(self.px).clamp(6, 200) as u32
+        round(self.px).clamp(1, 400) as u32
+    }
+
+    /// Whether its letters are too small to be there. Pages set 0 where the space between
+    /// boxes on a line should be gone.
+    pub fn vanishes(&self) -> bool {
+        self.px < 0.5
+    }
+
+    /// The size to the 256th of a pixel, or 0 where it is a whole number of them.
+    pub fn fine(&self) -> u32 {
+        let fine = round(self.px.clamp(1.0, 400.0) * 256.0) as u32;
+        if fine == self.size() * 256 { 0 } else { fine }
     }
 
     /// The room between the letters, in thousandths of their size.
     pub fn tracking(&self) -> i32 {
-        round(self.spacing * 1000.0 / self.size() as f32).clamp(-500, 5000)
+        round(self.spacing * 1000.0 / self.px.clamp(1.0, 400.0)).clamp(-500, 5000)
     }
 
     /// How high a line of its letters is.

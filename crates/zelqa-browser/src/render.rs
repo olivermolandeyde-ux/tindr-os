@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use zelqa_design::{Color, Palette, type_scale as ts};
 use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, system_fonts};
 
-use crate::layout::{FormState, InputKind, Layout, Paint, PxRect, Round, Run, Stop, Stroke};
+use crate::layout::{Fine, FormState, InputKind, Layout, Paint, PxRect, Round, Run, Stop, Stroke};
 
 fn font(px: u32, bold: bool) -> FontStyle {
     FontStyle {
@@ -19,6 +19,14 @@ fn font(px: u32, bold: bool) -> FontStyle {
             ts::WEIGHT_REGULAR
         },
         tracking: ts::TRACKING_BODY,
+    }
+}
+
+/// The whole pixels letters are drawn in, `k` screen pixels to each of the page's.
+fn large(px: u32, fine: u32, k: i32) -> u32 {
+    match fine {
+        0 => px * k as u32,
+        fine => (fine * k as u32 + 128) / 256,
     }
 }
 
@@ -200,10 +208,12 @@ pub fn paint_at(
                 underline,
                 width,
                 tracking,
+                fine,
             } => {
                 let sx = *x * k + origin.0;
                 let by = *baseline * k + origin.1;
-                let (px, width) = (*px * k as u32, *width * k);
+                let (px, width) = (large(*px, *fine, k), *width * k);
+                let size = fine * k as u32;
                 // What is partly inside is drawn and cut by the edge.
                 if sx + width <= clip.x
                     || sx >= clip.x + clip.w
@@ -219,8 +229,20 @@ pub fn paint_at(
                 c.within(Rect::new(clip.x, clip.y, clip.w, clip.h), |c| {
                     let at = (sx * FP, by * FP);
                     match own {
-                        Some(own) => c.text_with(own, text, at.0, at.1, &style, *color),
-                        None => c.text_with(&face.stack(), text, at.0, at.1, &style, *color),
+                        Some(face) => {
+                            c.text_with(&Fine { face, size }, text, at.0, at.1, &style, *color)
+                        }
+                        None => c.text_with(
+                            &Fine {
+                                face: &face.stack(),
+                                size,
+                            },
+                            text,
+                            at.0,
+                            at.1,
+                            &style,
+                            *color,
+                        ),
                     };
                     if *underline {
                         c.fill_rect(Rect::new(sx, by + 2 * k, width.max(1), k), *color);
@@ -238,9 +260,11 @@ pub fn paint_at(
                 ink,
                 width,
                 tracking,
+                fine,
                 blur,
             } => {
-                let (soft, px) = (blur * k, *px * k as u32);
+                let (soft, px) = (blur * k, large(*px, *fine, k));
+                let asked = fine * k as u32;
                 let size = px as i32;
                 let whole = PxRect::new(
                     *x * k + origin.0 - soft - size / 4,
@@ -257,8 +281,14 @@ pub fn paint_at(
                 };
                 let at = ((*x * k + origin.0) * FP, (*baseline * k + origin.1) * FP);
                 haze(c, (whole, seen, soft), *ink, |plot| match own {
-                    Some(own) => own.draw_text(text, at.0, at.1, &style, plot),
-                    None => face.stack().draw_text(text, at.0, at.1, &style, plot),
+                    Some(face) => {
+                        Fine { face, size: asked }.draw_text(text, at.0, at.1, &style, plot)
+                    }
+                    None => Fine {
+                        face: &face.stack(),
+                        size: asked,
+                    }
+                    .draw_text(text, at.0, at.1, &style, plot),
                 });
             }
             Paint::Bullet { x, y, color } => {

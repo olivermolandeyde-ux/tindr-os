@@ -319,6 +319,7 @@ impl<'a> Painter<'a> {
                         underline: look.underline,
                         width: wide,
                         tracking: look.tracking(),
+                        fine: look.fine(),
                     },
                     inside,
                 );
@@ -627,6 +628,7 @@ impl<'a> Painter<'a> {
                             ink: (color(own), own.a),
                             width: *wide,
                             tracking: look.tracking(),
+                            fine: look.fine(),
                             blur: shade.blur,
                         },
                         inside,
@@ -649,6 +651,7 @@ impl<'a> Painter<'a> {
                         underline: look.underline && link.is_some_or_text(text),
                         width: *wide,
                         tracking: look.tracking(),
+                        fine: look.fine(),
                     },
                     inside,
                 );

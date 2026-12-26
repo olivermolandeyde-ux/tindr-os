@@ -1993,3 +1993,20 @@ fn a_long_page_is_shown_to_its_end() {
     let shown = page("", &body);
     assert!(words(&shown.layout).ends_with("SLUTT"));
 }
+
+#[test]
+fn letters_of_no_size_take_no_room_and_are_not_seen() {
+    let css = "ul { font-size: 0; margin: 0; padding: 0 } li { display: inline-block; font-size: 16px; width: 50% }\
+               .a { background: #0000fe; height: 10px } i { font-size: 0 }";
+    let body = "<ul><li class=a></li> <li class=a></li></ul><p><i>borte</i>her</p>";
+    let shown = page(css, body);
+    let both = boxes(&shown, BLUE);
+    assert_eq!(both.len(), 2);
+    assert_eq!((both[0].0, both[1].0), (0, 400), "side by side: {both:?}");
+    assert_eq!(both[0].1, both[1].1);
+    let said = |word: &str| {
+        let mut all = shown.layout.paints.iter();
+        all.any(|p| matches!(p, Paint::Text { text, .. } if text.contains(word)))
+    };
+    assert!(said("her") && !said("borte"));
+}
