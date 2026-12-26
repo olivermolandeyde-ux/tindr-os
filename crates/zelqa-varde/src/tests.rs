@@ -5941,23 +5941,51 @@ fn the_edge_of_what_is_not_built_yet_can_be_seen() {
         };
         0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
     };
-    for look in [Appearance::Light, Appearance::Dark] {
+    let looks = [
+        Appearance::Light,
+        Appearance::Dark,
+        Appearance::LightContrast,
+        Appearance::DarkContrast,
+    ];
+    // Keys of the Bruker page and of the sign-in picture, among them empty fields.
+    for (look, sign_in) in looks.into_iter().flat_map(|l| [(l, false), (l, true)]) {
         let p = look.palette();
         let mut b = settings_app();
         b.click("Bruker");
         settle(&mut b);
+        if sign_in {
+            b.click("Se innloggingsskjermen");
+            settle(&mut b);
+        }
         let (w, h) = ((W * b.k) as u32, (b.h * b.k) as u32);
         let mut px = vec![0u32; (w * h) as usize];
         let mut c = Canvas::new(&mut px, w, h).expect("a canvas");
         c.fill(p.surface);
         b.app.draw(&mut c, p);
-        let r = b.app.layout.rects[b.find(Kind::Button, "Hent fra Bilder")];
-        let at = |x: i32, y: i32| px[(y * w as i32 + x) as usize];
-        let (edge, corner) = (at(r.x + 2 * b.k, r.y), at(r.x, r.y));
-        let ground = at(r.x + 6 * b.k, r.y);
-        let (a, z) = (light(edge), light(ground));
-        let ratio = (a.max(z) + 0.05) / (a.min(z) + 0.05);
-        assert!(ratio >= 3.0, "{look:?}: {ratio:.2}");
-        assert_eq!(corner, edge, "{look:?}");
+        let texts: &[&str] = if sign_in {
+            &["felt:Passord", "Logg inn"]
+        } else {
+            &["Ta bilde", "Hent fra Bilder"]
+        };
+        for text in texts {
+            let r = b.app.layout.rects[b.find(Kind::Button, text)];
+            let at = |x: i32, y: i32| px[(y * w as i32 + x) as usize];
+            let k = b.k;
+            let edge = at(r.x, r.y);
+            // Every corner: the point itself, and an arm of it each way.
+            for (x, dx) in [(r.x, 1), (r.x + r.w - 1, -1)] {
+                for (y, dy) in [(r.y, 1), (r.y + r.h - 1, -1)] {
+                    for (i, j) in [(0, 0), (3 * k, 0), (0, 3 * k)] {
+                        let here = at(x + dx * i, y + dy * j);
+                        assert_eq!(here, edge, "{look:?} {text} {x},{y} +{i},{j}");
+                    }
+                }
+            }
+            // The gap after the first dash shows what is under the edge.
+            let ground = at(r.x + 5 * k, r.y);
+            let (a, z) = (light(edge), light(ground));
+            let ratio = (a.max(z) + 0.05) / (a.min(z) + 0.05);
+            assert!(ratio >= 3.0, "{look:?} {text}: {ratio:.2}");
+        }
     }
 }

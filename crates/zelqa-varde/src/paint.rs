@@ -757,16 +757,23 @@ impl Scene<'_> {
             true => (self.p.line, 255),
             false => (self.p.text_muted, 180),
         };
-        for x in (r.x..r.x + r.w).step_by(8 * k as usize) {
-            let w = (4 * k).min(r.x + r.w - x);
-            c.fill_round_rect(Rect::new(x, r.y, w, t), 0, ink, alpha);
-            c.fill_round_rect(Rect::new(x, r.y + r.h - t, w, t), 0, ink, alpha);
+        let dash = 4 * k;
+        // Evenly set out so that a side begins and ends with a dash: the four corners are
+        // then whole and alike, whatever the size.
+        let places = |length: i32| {
+            let n = ((length + dash) / (2 * dash)).max(2);
+            (0..n).map(move |i| i * (length - dash).max(0) / (n - 1))
+        };
+        for x in places(r.w) {
+            let w = dash.min(r.w);
+            c.fill_round_rect(Rect::new(r.x + x, r.y, w, t), 0, ink, alpha);
+            c.fill_round_rect(Rect::new(r.x + x, r.y + r.h - t, w, t), 0, ink, alpha);
         }
         // The sides stop short of the top and the bottom: a corner drawn twice is darker.
         let (top, bottom) = (r.y + t, r.y + r.h - t);
-        for y in (r.y..bottom).step_by(8 * k as usize) {
-            let y0 = y.max(top);
-            let h = (y + 4 * k).min(bottom) - y0;
+        for y in places(r.h) {
+            let y0 = (r.y + y).max(top);
+            let h = (r.y + y + dash).min(bottom) - y0;
             if h > 0 {
                 c.fill_round_rect(Rect::new(r.x, y0, t, h), 0, ink, alpha);
                 c.fill_round_rect(Rect::new(r.x + r.w - t, y0, t, h), 0, ink, alpha);
