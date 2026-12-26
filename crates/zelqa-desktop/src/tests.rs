@@ -4548,7 +4548,7 @@ fn the_welcome_ends_when_its_window_goes_or_a_setting_is_searched_for() {
         assert_eq!(now(d), 3);
     };
     start(&mut d);
-    assert!(!d.set_app_setting(setting::WELCOME, 6));
+    assert!(!d.set_app_setting(setting::WELCOME, 10));
     assert_eq!(now(&d), 3);
     // Not something for Undo.
     d.undo();

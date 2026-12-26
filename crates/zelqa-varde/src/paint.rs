@@ -342,6 +342,16 @@ impl Scene<'_> {
                 portrait(c, face(&n.text).unwrap_or(0), at);
                 self.light(c, at, side / 2, hovered, pressed);
             }
+            Kind::Button if n.text.starts_with("felt:") => {
+                // An empty field, faint: what it would hold is named in it.
+                let round = 8 * k;
+                c.fill_round_rect(r, round, p.text, 10);
+                self.edge(c, r, round, p.text, 36);
+                let (style, _) = style_of(Look::Normal, k);
+                let name = n.text.trim_start_matches("felt:");
+                let at = (r.x + 12 * k, baseline(r, &style));
+                write(c, name, at, &style, p.text_muted);
+            }
             Kind::Button if plays(&n.text) => {
                 // A round key with the sign for playing; faint when nothing can sound.
                 let round = r.h / 2;

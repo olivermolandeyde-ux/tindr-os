@@ -5612,6 +5612,7 @@ fn the_welcome_leads_through_the_choices_and_ends_in_the_settings() {
     // The greeting is not one of the steps that are counted.
     b.shows("Velkommen til ZELQA");
     for (press, then) in [
+        ("Neste", "Hvilket språk vil du bruke?"),
         ("Neste", "Hvilket tastatur har du?"),
         ("Svensk", "Hvilket tastatur har du?"),
         ("Neste", "Lyst eller mørkt?"),
@@ -5619,16 +5620,18 @@ fn the_welcome_leads_through_the_choices_and_ends_in_the_settings() {
         ("bakgrunn:3", "Lyst eller mørkt?"),
         ("Neste", "Slik vil du ha det"),
         ("Rask", "Slik vil du ha det"),
+        ("Neste", "Lag din bruker"),
         ("Neste", "Velg et bilde av deg selv"),
         ("bruker:2", "Velg et bilde av deg selv"),
-        ("‹", "Slik vil du ha det"),
+        ("‹", "Lag din bruker"),
         ("Neste", "Velg et bilde av deg selv"),
+        ("Neste", "ZELQA-konto"),
     ] {
         b.click(press);
         settle(&mut b);
         b.shows(then);
     }
-    b.shows("Steg 4 av 4");
+    b.shows("Steg 7 av 7");
     b.click("Ferdig");
     settle(&mut b);
     // Back among the pages, with what was chosen on the way.
@@ -5659,7 +5662,7 @@ fn the_welcome_can_be_left_from_the_keyboard_and_its_buttons_stay_put() {
     let at = |b: &Bench, text: &str| b.centre(b.find(Kind::Button, text));
     let mut b = start();
     let next = at(&b, "Neste");
-    for _ in 0..3 {
+    for _ in 0..6 {
         b.click("Neste");
         settle(&mut b);
         assert_eq!(at(&b, "Neste"), next);
@@ -5689,7 +5692,7 @@ fn the_welcome_can_be_left_from_the_keyboard_and_its_buttons_stay_put() {
     let mut b = start();
     b.key(Key::Enter);
     settle(&mut b);
-    b.shows("Hvilket tastatur har du?");
+    b.shows("Hvilket språk vil du bruke?");
 }
 
 #[test]
@@ -5715,4 +5718,25 @@ fn the_welcome_stands_in_the_middle_and_keeps_one_row_of_buttons_when_narrow() {
     settle(&mut b);
     let rows = ["Hopp over", "‹", "Neste"].map(|t| b.centre(b.find(Kind::Button, t)).1);
     assert!(rows.iter().all(|&y| y == rows[0]), "{rows:?}");
+}
+
+#[test]
+fn what_does_not_work_yet_is_shown_off_and_asks_for_nothing() {
+    let mut b = settings_app();
+    b.click("Bruker");
+    settle(&mut b);
+    b.click("Se innloggingsskjermen");
+    settle(&mut b);
+    b.shows("Slik blir innloggingen. Den virker ikke ennå.");
+    for text in ["felt:Passord", "Logg inn"] {
+        assert!(b.nodes()[b.find(Kind::Button, text)].is_off(), "{text}");
+    }
+    let before = asked(&b);
+    b.click("felt:Passord");
+    b.click("Logg inn");
+    settle(&mut b);
+    assert_eq!(asked(&b), before);
+    b.click("Lukk");
+    settle(&mut b);
+    assert_eq!(asked(&b).last().unwrap(), &("velkommen".into(), "0".into()));
 }

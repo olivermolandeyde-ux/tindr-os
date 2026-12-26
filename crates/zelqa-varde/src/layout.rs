@@ -52,6 +52,10 @@ pub(crate) fn theme(text: &str) -> Option<bool> {
     }
 }
 
+/// The size of a field that cannot be written in yet: its text is `felt:` and what it
+/// would hold.
+const BOX_FIELD: (i32, i32) = (360, 36);
+
 /// The side of a round key that plays a sound.
 const PLAY_KEY: i32 = 34;
 
@@ -330,6 +334,9 @@ impl<'a> Arrange<'a> {
             Kind::Button if face(&n.text).is_some() => (FACE.0 * k, FACE.1 * k),
             Kind::Button if arrow(&n.text).is_some() => (ARROW_KEY * k, ARROW_KEY * k),
             Kind::Button if plays(&n.text) => (PLAY_KEY * k, PLAY_KEY * k),
+            Kind::Button if n.text.starts_with("felt:") => {
+                ((BOX_FIELD.0 * k).min(inner), BOX_FIELD.1 * k)
+            }
             Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),
             // The user's picture stands larger than a sign.
             Kind::Icon if face(&n.text).is_some() => (2 * ICON * k, 2 * ICON * k),

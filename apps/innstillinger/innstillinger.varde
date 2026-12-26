@@ -190,11 +190,60 @@ app ZelqaInnstillinger {
                         if tall("velkommen") == 1 {
                             Ikon("merke:zelqa")
                             Tekst("Velkommen til ZELQA").stil(.uthevet)
-                            Tekst("Fire korte steg, så er maskinen din. Alt kan endres senere i Innstillinger.").stil(.dempet)
-                        } else {
-                            Tekst("Steg \(tall("velkommen") - 1) av 4").stil(.dempet)
+                            Tekst("Noen korte steg, så er maskinen din. Alt kan endres senere i Innstillinger.").stil(.dempet)
+                        }
+                        if tall("velkommen") > 1 && tall("velkommen") < 9 {
+                            Tekst("Steg \(tall("velkommen") - 1) av 7").stil(.dempet)
                         }
                         if tall("velkommen") == 2 {
+                            Tekst("Hvilket språk vil du bruke?").stil(.uthevet)
+                            Kolonne(avstand: .s, justering: .strekk) {
+                                Rekke(fordeling: .mellomrom) {
+                                    Knapp("Norsk bokmål") {}.stil(.dempet)
+                                    Ikon("valgt")
+                                }
+                                Rekke(fordeling: .mellomrom) {
+                                    Knapp("Norsk nynorsk") {}.stil(.dempet).etikett("Norsk nynorsk, ikke tilgjengelig")
+                                    Tekst("Kommer").stil(.dempet)
+                                }
+                                Rekke(fordeling: .mellomrom) {
+                                    Knapp("English") {}.stil(.dempet).etikett("English, ikke tilgjengelig")
+                                    Tekst("Kommer").stil(.dempet)
+                                }
+                            }.utfylling(.m).stil(.dempet).maksBredde(420)
+                            Tekst("Nynorsk og engelsk kommer.").stil(.dempet)
+                        }
+                        if tall("velkommen") == 6 {
+                            Tekst("Lag din bruker").stil(.uthevet)
+                            Knapp("felt:Navn") {}.etikett("Navn, ikke tilgjengelig")
+                            Knapp("felt:Passord") {}.etikett("Passord, ikke tilgjengelig")
+                            Knapp("felt:Passord en gang til") {}.etikett("Passord en gang til, ikke tilgjengelig")
+                            Tekst("Brukere med passord virker ikke ennå.").stil(.dempet)
+                        }
+                        if tall("velkommen") == 8 {
+                            Tekst("ZELQA-konto").stil(.uthevet)
+                            Tekst("Frivillig. Har du en konto, kan du hente tilbake sikkerhetskopien din.").stil(.dempet)
+                            Knapp("felt:E-post") {}.etikett("E-post, ikke tilgjengelig")
+                            Knapp("felt:Passord til kontoen") {}.etikett("Passord til kontoen, ikke tilgjengelig")
+                            Rekke(avstand: .s) {
+                                Knapp("Logg inn") {}.stil(.dempet).etikett("Logg inn, ikke tilgjengelig")
+                                Knapp("Lag konto") {}.stil(.dempet).etikett("Lag konto, ikke tilgjengelig")
+                                Knapp("Hent sikkerhetskopi") {}.stil(.dempet).etikett("Hent sikkerhetskopi, ikke tilgjengelig")
+                            }
+                            Tekst("Kontoer på nett finnes ikke ennå.").stil(.dempet)
+                        }
+                        if tall("velkommen") == 9 {
+                            if tall("bruker") > 0 && tall("bruker") <= dyr().antall {
+                                Ikon("bruker:\(tall("bruker") - 1)")
+                            } else {
+                                Ikon("merke:zelqa")
+                            }
+                            Tekst("Logg inn").stil(.uthevet)
+                            Knapp("felt:Passord") {}.etikett("Passord, ikke tilgjengelig")
+                            Knapp("Logg inn") {}.stil(.dempet).etikett("Logg inn, ikke tilgjengelig")
+                            Tekst("Slik blir innloggingen. Den virker ikke ennå.").stil(.dempet)
+                        }
+                        if tall("velkommen") == 3 {
                             Tekst("Hvilket tastatur har du?").stil(.uthevet)
                             Kolonne(avstand: .s, justering: .strekk) {
                                 for (nummer, navn) in tastaturer() {
@@ -208,7 +257,7 @@ app ZelqaInnstillinger {
                             }.utfylling(.m).stil(.dempet).maksBredde(420)
                             Tekstfelt(prøve, hint: "Prøv æ, ø og å her") { ny in prøve = ny }.maksBredde(420)
                         }
-                        if tall("velkommen") == 3 {
+                        if tall("velkommen") == 4 {
                             Tekst("Lyst eller mørkt?").stil(.uthevet)
                             Rekke(avstand: .m) {
                                 for (nummer, navn) in [(1, "Mørkt"), (0, "Lyst")] {
@@ -239,7 +288,7 @@ app ZelqaInnstillinger {
                                 }
                             }.maksBredde(560)
                         }
-                        if tall("velkommen") == 4 {
+                        if tall("velkommen") == 5 {
                             Tekst("Slik vil du ha det").stil(.uthevet)
                             Kolonne(avstand: .m, justering: .strekk) {
                                 Rekke(fordeling: .mellomrom) {
@@ -277,7 +326,7 @@ app ZelqaInnstillinger {
                                 }.utfylling(.m).stil(.dempet).maksBredde(420)
                             }
                         }
-                        if tall("velkommen") == 5 {
+                        if tall("velkommen") == 7 {
                             Tekst("Velg et bilde av deg selv").stil(.uthevet)
                             Rutenett(kolonner: 3, avstand: .s) {
                                 for nummer in 0..<dyr().antall {
@@ -299,18 +348,22 @@ app ZelqaInnstillinger {
                 }.stil(.dempet)
                 Rekke(fordeling: .mellomrom) {
                     Rekke {
-                        if tall("velkommen") < 5 {
+                        if tall("velkommen") < 8 {
                             Knapp("Hopp over") { sett("velkommen", "0") }.stil(.dempet).snarvei("\u{1b}")
                         }
                     }
                     Rekke(avstand: .s) {
-                        if tall("velkommen") > 1 {
+                        if tall("velkommen") > 1 && tall("velkommen") < 9 {
                             Knapp("‹") { sett("velkommen", "\(tall("velkommen") - 1)") }.stil(.dempet).etikett("Tilbake")
                         }
-                        if tall("velkommen") < 5 {
+                        if tall("velkommen") < 8 {
                             Knapp("Neste") { sett("velkommen", "\(tall("velkommen") + 1)") }.stil(.uthevet).snarvei("\n")
-                        } else {
+                        }
+                        if tall("velkommen") == 8 {
                             Knapp("Ferdig") { sett("velkommen", "0") }.stil(.uthevet).snarvei("\n").snarvei("\u{1b}")
+                        }
+                        if tall("velkommen") == 9 {
+                            Knapp("Lukk") { sett("velkommen", "0") }.stil(.uthevet).snarvei("\n").snarvei("\u{1b}")
                         }
                     }
                 }.utfylling(.s)
@@ -464,7 +517,8 @@ app ZelqaInnstillinger {
                             Tekst("Farten gjelder mus, ikke tegnebrett.").stil(.dempet)
                         }
                         if valgt() == "Bruker" {
-                            Tekst("Velg et bilde av deg selv").stil(.dempet)
+                            Knapp("Se innloggingsskjermen") { sett("velkommen", "9") }.stil(.dempet)
+                        Tekst("Velg et bilde av deg selv").stil(.dempet)
                             // A photograph of the user. ZELQA has no driver for a camera yet, so the key is
                             // there, off, and says why (docs/STUBS.md).
                             Kolonne(avstand: .xs, justering: .midt) {
