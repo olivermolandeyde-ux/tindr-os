@@ -481,6 +481,41 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<
 
 /// `reader`: opens the calculator, starts the screen reader with its test key and waits
 /// for it to have said what is on the screen: the window and every key in it.
+/// `new-user`: the welcome is taken to its step for the user by Enter alone, the three
+/// fields are filled in with the keyboard, and Enter there makes the user.
+fn drive_new_user(sock: &Path, png: &Path, golden: &Golden, disk: &Path) -> Result<(), String> {
+    wait_screen(sock, png, golden).map_err(|e| format!("at the first start: {e}"))?;
+    let press = |key: &str| -> Result<(), String> {
+        let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+        let (down, up) = (key_event(key, true), key_event(key, false));
+        q.execute(
+            "input-send-event",
+            Some(&format!(r#"{{"events":[{down},{up}]}}"#)),
+        )?;
+        std::thread::sleep(Duration::from_millis(900));
+        Ok(())
+    };
+    // From the first step to the eighth.
+    for _ in 1..8 {
+        press("ret")?;
+    }
+    for text in ["ola", crate::storage::PASSWORD, crate::storage::PASSWORD] {
+        press("tab")?;
+        for key in text.chars().map(String::from) {
+            press(&key)?;
+        }
+    }
+    press("ret")?;
+    let deadline = Instant::now() + Duration::from_secs(40);
+    loop {
+        match crate::storage::kept_user(disk, crate::storage::PASSWORD) {
+            Ok(()) => return Ok(()),
+            Err(why) if Instant::now() >= deadline => return Err(why),
+            Err(_) => std::thread::sleep(Duration::from_secs(1)),
+        }
+    }
+}
+
 /// `login`: the machine starts locked. A wrong password keeps it so and says why; the
 /// right one gives the desktop.
 fn drive_login(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
@@ -1110,6 +1145,11 @@ pub fn run_test(
                     return wait_screen(sock, png, golden)
                         .map(|_| ())
                         .map_err(|e| format!("at 00:13: {e}"));
+                }
+                if name == "new-user" {
+                    let golden = golden.ok_or("new-user needs a golden")?;
+                    let disk = serial_log.with_file_name("data.img");
+                    return drive_new_user(sock, png, golden, &disk);
                 }
                 if name == "login" {
                     let golden = golden.ok_or("login needs a golden")?;

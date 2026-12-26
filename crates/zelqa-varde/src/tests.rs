@@ -6037,3 +6037,24 @@ fn the_welcome_hands_over_the_name_and_password_of_the_new_user() {
     let kept = b.nodes().iter().filter(|n| n.is_secret());
     assert!(kept.into_iter().all(|n| n.text.is_empty()));
 }
+
+#[test]
+fn enter_where_the_user_is_made_makes_the_user_and_does_not_go_on() {
+    let mut b = welcomed();
+    step_to(&mut b, 8);
+    let before = asked(&b).len();
+    for (nth, text) in [(0, "Ola"), (1, "hemmelig"), (2, "hemmelig")] {
+        let at = field_at(&b, nth);
+        b.click_at(at);
+        for c in text.chars() {
+            b.key(Key::Char(c));
+        }
+        settle(&mut b);
+    }
+    b.key(Key::Enter);
+    settle(&mut b);
+    let sent: Vec<String> = asked(&b)[before..].iter().map(|a| a.0.clone()).collect();
+    assert_eq!(sent, ["konto.navn", "konto.passord", "lag konto"]);
+    b.shows("Lag din bruker");
+    b.shows("Husk passordet: du kan ikke få et nytt ennå.");
+}

@@ -1924,6 +1924,14 @@ fn prove_host() -> Result<(), &'static str> {
         {
             return Err("a confined Task could reach more than its folder");
         }
+        let home = confinement(&mut w, "/home").map_err(|_| "no confinement")?;
+        if !home.allows_path("/home/.innstillinger", true)
+            || !["/home/.bruker", "/home/.konto"]
+                .iter()
+                .all(|path| shut(&home, path))
+        {
+            return Err("a program with the home folder reaches the user's record");
+        }
         if [
             "/",
             "/system",

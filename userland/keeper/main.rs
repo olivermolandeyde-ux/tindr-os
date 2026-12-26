@@ -25,6 +25,8 @@ const HOME: &str = "/home";
 /// Made when what was on the disk is in `/home`; the display service waits for it. It is
 /// not saved.
 const RESTORED: &str = ".klar";
+/// Made as soon as there is a data disk, before what is on it is read. Not saved.
+const FOUND: &str = ".disk";
 /// How often `/home` is looked at.
 const EVERY_NS: u64 = 2_000_000_000;
 /// The most one read of a file or a folder can give (the kernel's own limit).
@@ -91,6 +93,15 @@ fn read(call: u64, path: &str, out: &mut [u8]) -> Option<usize> {
     (n < u64::MAX - 64).then_some(n as usize)
 }
 
+/// Makes an empty file in `/home` that says how far things have come.
+fn mark(name: &str) {
+    let path = format!("{HOME}/{name}");
+    let (at, len) = (path.as_ptr() as u64, path.len() as u64);
+    if zelqa_rt::syscall(zelqa_rt::SYS_FS_WRITEPATH, at, len, at, 0) != 0 {
+        zelqa_rt::say("keeper: could not leave a mark in /home\n");
+    }
+}
+
 /// Adds what is below `folder` (a path below `/home`, empty for all of it). `None` when
 /// something could not be read: half a picture is not saved.
 fn pack(folder: &str, into: &mut Vec<u8>, buffer: &mut [u8]) -> Option<()> {
@@ -107,7 +118,7 @@ fn pack(folder: &str, into: &mut Vec<u8>, buffer: &mut [u8]) -> Option<()> {
     // The same files give the same bytes, whatever order the folder is listed in.
     names.sort();
     for name in names {
-        if folder.is_empty() && name == RESTORED {
+        if folder.is_empty() && (name == RESTORED || name == FOUND) {
             continue;
         }
         let is_folder = name.ends_with('/');
@@ -186,6 +197,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     let Some(mut store) = find() else {
         rest("keeper: no data disk\n");
     };
+    mark(FOUND);
     let picture = match store.load() {
         Ok(picture) => picture,
         Err(_) => rest("keeper: the data disk cannot be trusted and is left as it is\n"),
@@ -198,11 +210,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         zelqa_rt::say("keeper: restored\n");
     }
     let mut saved = picture.unwrap_or_else(archive::empty);
-    let mark = format!("{HOME}/{RESTORED}");
-    let (at, len) = (mark.as_ptr() as u64, mark.len() as u64);
-    if zelqa_rt::syscall(zelqa_rt::SYS_FS_WRITEPATH, at, len, at, 0) != 0 {
-        zelqa_rt::say("keeper: could not mark the files as restored\n");
-    }
+    mark(RESTORED);
     zelqa_rt::say("keeper: ready\n");
     let gate = zelqa_rt::gate_create();
     let mut event = [0u8; 32];

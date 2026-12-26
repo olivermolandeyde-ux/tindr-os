@@ -5016,3 +5016,48 @@ fn what_was_kept_is_taken_behind_the_lock_too() {
     assert_eq!(now[usize::from(setting::VOLUME)], 80);
     assert!(d.locked());
 }
+
+#[test]
+fn the_lock_drops_what_was_typed_before_it_and_says_what_went_wrong() {
+    use crate::account_answer as answer;
+    use zelqa_window::field;
+    let mut d = Desktop::new();
+    d.host_app(AppId::Editor);
+    d.open_app(AppId::Editor);
+    d.app_events();
+    d.handle(Key::Char('x'));
+    d.load_user(&user_record("Ola"));
+    let events = d.app_events();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, crate::hosted::AppEvent::Key { .. })),
+        "{events:?}"
+    );
+    // Tab is the keyboard's way to the page about a forgotten password, when offered.
+    d.handle(Key::Tab);
+    assert!(d.a11y()[0].starts_with("sign-in name="));
+    for _ in 0..3 {
+        type_and_enter(&mut d, "feil");
+    }
+    assert!(
+        d.a11y()[0].ends_with("forgot=offered (Tab)"),
+        "{:?}",
+        d.a11y()
+    );
+    d.handle(Key::Tab);
+    assert!(d.a11y()[0].starts_with("sign-in forgot:"));
+
+    let mut d = Desktop::new();
+    d.offer_salt([5; 16]);
+    d.said(field::NAME, &"æ".repeat(25));
+    d.said(field::PASSWORD, "hemmelig");
+    assert_eq!(d.make_user(), answer::NAME_LONG);
+    assert!(d.password_forgotten() && d.user_record().is_none());
+    d.said(field::NAME, "Ola");
+    d.said(field::PASSWORD, "hemmelig");
+    assert_eq!(d.make_user(), answer::DONE);
+    d.user_not_kept();
+    assert_eq!(d.account_answer(), answer::NOT_KEPT);
+    assert!(d.user_record().is_none() && !d.locked());
+}

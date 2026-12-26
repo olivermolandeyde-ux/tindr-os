@@ -204,6 +204,8 @@ app ZelqaInnstillinger {
         if svar == 3 { return "Passordet må ha minst fire tegn." }
         if svar == 4 { return "Passordet er for langt." }
         if svar == 7 { return "Det gikk ikke å lage brukeren." }
+        if svar == 8 { return "Brukeren kunne ikke lagres. Prøv igjen." }
+        if svar == 9 { return "Navnet er for langt." }
         return ""
     }
 
@@ -404,10 +406,11 @@ app ZelqaInnstillinger {
                                     Tekstfelt(passord, hint: "Passord, minst fire tegn") { ny in passord = ny }.hemmelig()
                                     Tekstfelt(igjen, hint: "Passord en gang til") { ny in igjen = ny }.hemmelig()
                                 }.maksBredde(340)
-                                Knapp("Lag bruker") { lagBruker() }.stil(.uthevet)
+                                Knapp("Lag bruker") { lagBruker() }.stil(.uthevet).snarvei("\n")
                                 if kontobeskjed() != "" {
                                     Tekst(kontobeskjed()).stil(.dempet)
                                 }
+                                Tekst("Husk passordet: du kan ikke få et nytt ennå.").stil(.dempet)
                                 Tekst("Uten ZELQA-datadisk blir brukeren borte ved omstart.").stil(.dempet)
                             } else {
                                 Tekst("Brukeren er laget. Passordet spørres om neste gang maskinen starter.").stil(.dempet)
@@ -454,8 +457,12 @@ app ZelqaInnstillinger {
                         if tall("velkommen") > 1 && tall("velkommen") < 11 {
                             Knapp("‹") { sett("velkommen", "\(tall("velkommen") - 1)") }.stil(.dempet).etikett("Tilbake")
                         }
-                        if tall("velkommen") < 10 {
+                        // Where a user is being made, Enter is for that and not for going on.
+                        if tall("velkommen") < 10 && !(tall("velkommen") == 8 && tall("konto") == 0) {
                             Knapp("Neste") { sett("velkommen", "\(tall("velkommen") + 1)") }.stil(.uthevet).snarvei("\n")
+                        }
+                        if tall("velkommen") == 8 && tall("konto") == 0 {
+                            Knapp("Neste") { sett("velkommen", "9") }.stil(.dempet)
                         }
                         if tall("velkommen") == 10 {
                             Knapp("Ferdig") { sett("velkommen", "0") }.stil(.uthevet).snarvei("\n").snarvei("\u{1b}")
@@ -638,7 +645,8 @@ app ZelqaInnstillinger {
                                     Tekstfelt(passord, hint: "Passord, minst fire tegn") { ny in passord = ny }.hemmelig()
                                     Tekstfelt(igjen, hint: "Passord en gang til") { ny in igjen = ny }.hemmelig()
                                 }
-                                Knapp("Lag bruker") { lagBruker() }.stil(.dempet)
+                                Knapp("Lag bruker") { lagBruker() }.stil(.dempet).snarvei("\n")
+                                Tekst("Husk passordet: du kan ikke få et nytt ennå.").stil(.dempet)
                                 if kontobeskjed() != "" {
                                     Tekst(kontobeskjed()).stil(.dempet)
                                 }

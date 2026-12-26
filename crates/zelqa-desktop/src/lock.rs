@@ -129,8 +129,13 @@ impl Desktop {
                 "sign-in forgot: new password by e-mail, coming, not available",
             )];
         }
+        let offered = if self.may_have_forgotten() {
+            " forgot=offered (Tab)"
+        } else {
+            ""
+        };
         vec![format!(
-            "sign-in name=\"{}\" letters={} word=\"{}\"",
+            "sign-in name=\"{}\" letters={} word=\"{}\"{offered}",
             self.user_name().unwrap_or(""),
             self.password_letters(),
             self.sign_in_word()

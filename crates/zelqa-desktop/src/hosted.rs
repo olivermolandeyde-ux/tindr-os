@@ -116,6 +116,14 @@ pub(crate) struct HostedApps {
 }
 
 impl HostedApps {
+    /// Drops the keys and the pointer's doings that no app has been given yet.
+    pub(crate) fn forget_input(&mut self) {
+        self.queue
+            .retain(|e| !matches!(e, AppEvent::Key { .. } | AppEvent::Pointer { .. }));
+        self.held = None;
+        self.over = None;
+    }
+
     pub fn get(&self, app: AppId) -> Option<&Hosted> {
         self.apps.iter().find(|a| a.app == app)
     }

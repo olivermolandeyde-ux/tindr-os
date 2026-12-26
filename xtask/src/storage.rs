@@ -139,6 +139,30 @@ fn large_file() -> Vec<u8> {
     (0..1_500_000u32).map(|i| (i ^ (i >> 11)) as u8).collect()
 }
 
+/// The disk holds a user, and the password is nowhere in what is on it.
+pub fn kept_user(path: &Path, password: &str) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let picture = Store::open(Image(bytes))
+        .and_then(|mut s| s.load())
+        .map_err(|e| format!("the data disk: {e:?}"))?
+        .ok_or("nothing was saved on the data disk")?;
+    let entries = archive::entries(&picture).ok_or("the saved picture cannot be read")?;
+    let user = entries.iter().find(|e| e.path == ".bruker");
+    let record = user.and_then(|e| e.data).ok_or("no user was saved")?;
+    let record = std::str::from_utf8(record).map_err(|_| "the record is no text")?;
+    if !zelqa_user::User::read(record).is_some_and(|u| u.verify(password)) {
+        return Err("the saved user does not have the password typed".into());
+    }
+    let holds = |data: &[u8]| {
+        data.windows(password.len())
+            .any(|w| w == password.as_bytes())
+    };
+    if entries.iter().filter_map(|e| e.data).any(holds) {
+        return Err("the password itself is on the disk".into());
+    }
+    Ok(())
+}
+
 /// Whether the choices on the disk say that the first welcome is not over.
 pub fn welcome_waits(path: &Path) -> Result<bool, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
@@ -175,7 +199,10 @@ pub fn saved_files(path: &Path) -> Result<usize, String> {
     if String::from_utf8_lossy(text).contains("velkomst=") {
         return Err("the welcome was skipped, and is still marked as waiting".into());
     }
-    if entries.iter().any(|e| e.path == ".klar") {
+    if entries
+        .iter()
+        .any(|e| e.path == ".klar" || e.path == ".disk")
+    {
         return Err("the mark of the restored files was saved".into());
     }
     Ok(entries.len())

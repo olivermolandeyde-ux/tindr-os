@@ -18,6 +18,8 @@ pub mod answer {
     pub const WRONG: u32 = 5;
     pub const WAIT: u32 = 6;
     pub const NO_ROOM: u32 = 7;
+    pub const NOT_KEPT: u32 = 8;
+    pub const NAME_LONG: u32 = 9;
 }
 
 #[derive(Clone)]
@@ -122,6 +124,8 @@ impl Desktop {
     fn lock(&mut self) {
         self.close_overlays();
         self.dragging = None;
+        // What was typed or pressed before, and not yet passed on, goes no further.
+        self.hosted.forget_input();
         self.account.secret.wipe();
         self.account.answer = answer::NONE;
         self.account.locked = true;
@@ -149,6 +153,11 @@ impl Desktop {
             if matches!(key, Key::Enter | Key::Escape) {
                 self.account.forgot = false;
             }
+            return;
+        }
+        // The keyboard's way to the link about a forgotten password.
+        if key == Key::Tab && self.may_have_forgotten() {
+            self.show_forgot(true);
             return;
         }
         let secret = &mut self.account.secret;
@@ -208,6 +217,13 @@ impl Desktop {
         self.account.answer
     }
 
+    /// The record could not be written: there is no user after all, and it is said.
+    pub fn user_not_kept(&mut self) {
+        self.account.user = None;
+        self.account.locked = false;
+        self.account.answer = answer::NOT_KEPT;
+    }
+
     /// Seconds since start, which the wait after wrong passwords is counted in.
     pub fn set_uptime_seconds(&mut self, seconds: u64) {
         self.account.now = seconds;
@@ -239,6 +255,11 @@ impl Desktop {
     pub fn make_user(&mut self) -> u32 {
         let account = &mut self.account;
         let password = core::str::from_utf8(&account.secret.bytes[..account.secret.len]);
+        if account.user.is_none() && account.name.trim().len() > zelqa_user::MOST_NAME {
+            account.secret.wipe();
+            account.answer = answer::NAME_LONG;
+            return account.answer;
+        }
         let made = match (&account.user, account.salt) {
             (None, Some(salt)) => User::new(&account.name, password.unwrap_or(""), salt),
             _ => Err(Refused::NoRoom),

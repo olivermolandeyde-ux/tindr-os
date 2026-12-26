@@ -29,6 +29,11 @@ pub(crate) struct AppSandbox {
     pub gates: Vec<&'static str>,
 }
 
+/// Files under `/home` that no sandboxed program reads, writes, renames or removes: the
+/// user's record, with the hash of the password, and what binds the machine to an
+/// account. A path under `/home` has one spelling only, so these are compared as they are.
+const PRIVATE: [&str; 2] = ["/home/.bruker", "/home/.konto"];
+
 impl AppSandbox {
     /// Copies the manifest permission lists into an owned sandbox.
     pub(crate) fn from_package(pkg: &Package<'static>) -> Self {
@@ -48,6 +53,10 @@ impl AppSandbox {
     /// `/notes` covers `/notes/a` but not `/notes-other`; a file rule matches
     /// only that exact path.
     pub(crate) fn allows_path(&self, path: &str, write: bool) -> bool {
+        // Who may sign in is the desktop's alone, whatever folder a program has.
+        if PRIVATE.contains(&path) {
+            return false;
+        }
         let rules = if write {
             &self.file_write
         } else {

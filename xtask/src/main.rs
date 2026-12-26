@@ -1293,6 +1293,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // A user made in the welcome of a new disk; the next start is locked.
+        name: "new-user",
+        payload: Payload::SystemImage {
+            expect: "xhci: input ready",
+        },
+        base_timeout_secs: 90,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // A disk with a user: the machine is locked until the right password is typed.
         name: "login",
         payload: Payload::SystemImage {
@@ -2433,6 +2445,7 @@ fn launch_for(
             | "app-files"
             | "app-images"
             | "login"
+            | "new-user"
             | "app-terminal"
             | "app-nett"
             | "app-system"
@@ -2453,9 +2466,9 @@ fn launch_for(
             extra_args.push(device.to_string());
         }
     }
-    if t.name == "storage" || t.name == "app-images" || t.name == "login" {
+    if ["storage", "app-images", "login", "new-user"].contains(&t.name) {
         let disk = dir.join("data.img");
-        if t.name == "storage" {
+        if t.name == "storage" || t.name == "new-user" {
             storage::new_disk(&disk)?;
         } else if t.name == "login" {
             storage::disk_with_user(&disk)?;
@@ -2660,6 +2673,7 @@ fn golden_scene(t: &QemuTest) -> &'static str {
         _ if t.name == "app-files" || t.name == "storage" => "desktop-files",
         _ if t.name == "app-images" => "desktop-images",
         _ if t.name == "login" => "desktop-sign-in",
+        _ if t.name == "new-user" => "desktop-first-start",
         _ if t.name == "app-welcome" => "desktop-welcome",
         _ if t.name == "app-terminal" => "desktop-terminal",
         _ if t.name == "app-nett" => "desktop-nett",
@@ -2864,6 +2878,26 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
                     launch.accel.name()
                 );
             }
+        }
+    }
+    if t.name == "new-user" && outcome.passed {
+        let again = qemu::run_test(
+            &launch,
+            t.name,
+            Some("display: locked"),
+            timeout,
+            &dir.join("serial-again.log"),
+            None,
+            None,
+        )?;
+        if !again.passed {
+            outcome.passed = false;
+            outcome.summary = format!(
+                "FAIL new-user [{}, {}]: after the restart: {}",
+                a.name(),
+                launch.accel.name(),
+                again.summary
+            );
         }
     }
     if t.name == "boot-keeps-disks" && outcome.passed {

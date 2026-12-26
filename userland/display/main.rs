@@ -343,12 +343,15 @@ const KEPT_WAIT_NS: u64 = 30_000_000_000;
 /// and if no choices are there, nobody has been welcomed on it.
 const RESTORED_PATH: &str = "/home/.klar";
 
-fn restored() -> bool {
+/// The keeper makes this as soon as it has found a data disk, before it reads it.
+const DISK_PATH: &str = "/home/.disk";
+
+fn there(path: &str) -> bool {
     let mut stat = [0u8; 16];
     zelqa_rt::syscall(
         zelqa_rt::SYS_FS_STAT,
-        RESTORED_PATH.as_ptr() as u64,
-        RESTORED_PATH.len() as u64,
+        path.as_ptr() as u64,
+        path.len() as u64,
         stat.as_mut_ptr() as u64,
         0,
     ) == 0
@@ -368,7 +371,7 @@ fn read_user(buffer: &mut [u8]) -> Option<&str> {
     core::str::from_utf8(buffer.get(..usize::try_from(n).ok()?)?).ok()
 }
 
-fn write_user(record: &str) {
+fn write_user(record: &str) -> bool {
     let n = zelqa_rt::syscall(
         zelqa_rt::SYS_FS_WRITEPATH,
         USER_PATH.as_ptr() as u64,
@@ -379,6 +382,7 @@ fn write_user(record: &str) {
     if n != record.len() as u64 {
         say("display: the user could not be kept\n");
     }
+    n == record.len() as u64
 }
 
 /// Fresh salt for the next user that is made.
@@ -627,13 +631,16 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
         if looking {
             // Asked first: once the mark is there, the choices are there if they ever are.
-            let restored = restored();
+            let restored = there(RESTORED_PATH);
             let text = read_kept(&mut kept_buffer);
             if text.is_some() || restored {
                 // The lock first, so that nothing opens in front of it.
                 if let Some(record) = read_user(&mut [0; 512]) {
                     desktop.load_user(record);
                     user = desktop.user_record();
+                    if desktop.locked() {
+                        say("display: locked\n");
+                    }
                 }
                 // Until now `kept` is what the desktop started with.
                 let welcomed = desktop.start_with(text, &kept);
@@ -648,8 +655,14 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 if text.is_some() {
                     say("display: settings loaded\n");
                 }
-            } else if uptime_ns() - started > KEPT_WAIT_NS {
-                // There is nothing to wait for.
+            } else if let Some(record) = read_user(&mut [0; 512]).filter(|_| !desktop.locked()) {
+                // The user is back before the rest is: locked at once.
+                desktop.load_user(record);
+                user = desktop.user_record();
+                changed = true;
+            } else if uptime_ns() - started > KEPT_WAIT_NS && !there(DISK_PATH) {
+                // There is no data disk, so nothing to wait for. With one, the wait is
+                // for as long as it takes: a user may be on it.
                 looking = false;
             }
         }
@@ -693,10 +706,12 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             }
             let now = desktop.user_record();
             if now != user {
-                if let Some(record) = &now {
-                    write_user(record);
+                if now.as_deref().is_none_or(write_user) {
+                    user = now;
+                } else {
+                    desktop.user_not_kept();
+                    changed = true;
                 }
-                user = now;
                 offer_salt(&mut desktop);
             }
         }
