@@ -2707,3 +2707,11 @@ funksjon 5, tester 5** (9ccc49f). Funn rettet underveis: siden hoppet ved «Av»
 gjorde ingenting ved «Av», lyden fra et trykk kom først ved neste hendelse, og «Angre»
 tok volumet med seg. Igjen til 6: avspillingsknappen og selve draget prøvd i QEMU på ARM,
 dempede brytere og stille-/høy-tegn.
+
+## 2026-12-26 — Velkomstflyten, fersk vurdering
+
+Fersk underagent: først design 3, funksjon 3, tester 4; så 4/5/4; til slutt **design 5,
+funksjon 5, tester 5** (a536b1e). Rettet: knappene flyttet seg, ingen vei ut ved søk eller
+lukking, skarpe hjørner på temakortene, lys kant på dyrebildene, innholdet klistret øverst.
+Igjen til 6: Esc fra prøvefeltet, fremdriftsprikker og «Alt klart», visning ved første
+oppstart, og at QEMU-testen trykker Ferdig og ser at valget er lagret.
