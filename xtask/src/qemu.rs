@@ -748,7 +748,7 @@ fn drive_welcome(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String>
     };
     wait_screen(sock, png, &exact("desktop-welcome.png")).map_err(|e| format!("greeting: {e}"))?;
     let enter = format!("{},{}", key_event("ret", true), key_event("ret", false));
-    send_events(sock, &vec![enter; 7])?;
+    send_events(sock, &vec![enter; 9])?;
     wait_screen(sock, png, &exact("desktop-welcome-done.png"))
         .map(|_| ())
         .map_err(|e| format!("last step: {e}"))

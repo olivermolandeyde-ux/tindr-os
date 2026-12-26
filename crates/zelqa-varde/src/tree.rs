@@ -170,6 +170,11 @@ impl Node {
         self.kind == Kind::Button && self.hint.ends_with("ikke tilgjengelig")
     }
 
+    /// A button for something that is not made yet.
+    pub fn is_coming(&self) -> bool {
+        self.kind == Kind::Button && self.hint.ends_with("kommer, ikke tilgjengelig")
+    }
+
     /// A field that shows dots for what is written: it is not drawn, read aloud or
     /// copied.
     pub fn is_secret(&self) -> bool {

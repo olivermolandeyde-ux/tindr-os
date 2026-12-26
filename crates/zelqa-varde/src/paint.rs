@@ -344,13 +344,15 @@ impl Scene<'_> {
             }
             Kind::Button if n.text.starts_with("felt:") => {
                 // An empty field, faint: what it would hold is named in it.
-                let round = 8 * k;
-                c.fill_round_rect(r, round, p.text, 10);
-                self.edge(c, r, round, p.text, 36);
+                // A broken edge and no fill: nothing can be written here yet.
+                self.dashed_edge(c, r);
                 let (style, _) = style_of(Look::Normal, k);
                 let name = n.text.trim_start_matches("felt:");
                 let at = (r.x + 12 * k, baseline(r, &style));
                 write(c, name, at, &style, p.text_muted);
+                let mark = "Kommer";
+                let at = (r.x + r.w - 12 * k - width_of(mark, &style), at.1);
+                write(c, mark, at, &style, p.text_muted);
             }
             Kind::Button if plays(&n.text) => {
                 // A round key with the sign for playing; faint when nothing can sound.
@@ -488,7 +490,7 @@ impl Scene<'_> {
                 // Flat keys, told apart by their colour alone: no shine and no shadow.
                 let ink = match n.look() {
                     // High contrast: what cannot be used has no fill and a broken edge.
-                    _ if p.is_high() && n.is_off() && !line => {
+                    _ if (p.is_high() && n.is_off() || n.is_coming()) && !line => {
                         self.dashed_edge(c, r);
                         p.text_muted
                     }

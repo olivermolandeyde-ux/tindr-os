@@ -1142,9 +1142,9 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, (x, y));
         }
-        // What `app-welcome` sees: the greeting, and the last step after Enter seven times.
+        // What `app-welcome` sees: the greeting, and the last step after Enter nine times.
         "desktop-welcome" | "desktop-welcome-done" => {
-            let enters = if name == "desktop-welcome" { 0 } else { 7 };
+            let enters = if name == "desktop-welcome" { 0 } else { 9 };
             let (desktop, clicks) = welcome_desktop(c.width(), c.height(), enters)?;
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, clicks[clicks.len() - 1]);
@@ -1553,9 +1553,12 @@ mod tests {
             ("welcome-6", false, &[(WELCOME, 6)][..]),
             ("welcome-7", false, &[(WELCOME, 7)][..]),
             ("welcome-8", false, &[(WELCOME, 8)][..]),
-            ("sign-in", false, &[(WELCOME, 9)][..]),
+            ("welcome-9", false, &[(WELCOME, 9)][..]),
+            ("welcome-10", false, &[(WELCOME, 10)][..]),
             ("welcome-2-light", true, &[(WELCOME, 2)][..]),
-            ("welcome-3-light", true, &[(WELCOME, 3)][..]),
+            ("welcome-4-light", true, &[(WELCOME, 4)][..]),
+            ("welcome-8-light", true, &[(WELCOME, 8)][..]),
+            ("sign-in", false, &[(WELCOME, 11)][..]),
         ] {
             let drawn = crate::png::encode(&settings_picture(light, chosen).unwrap());
             let path = folder.join(format!("{name}.png"));
