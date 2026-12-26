@@ -2905,3 +2905,5 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
 - **Andre vurdering av bildene** (a8f6c01): 4 og 4. Rettet: bilder ved siden av tekst i en rad ble klemt sammen,
   bilder ble ikke strukket i en kolonne eller i en rad med fast høyde, forstørrede bilder ble ruteaktige, og bilder
   skrevet rett i siden pakkes nå ut noen få om gangen. Nye tester; prøvefeil i hver rettelse fanges.
+- **Tredje vurdering av bildene** (6e0f9ec): 4 (utseende) og 5 (kode og tester). Rettet: bilder med høyde i prosent
+  forsvant, den alternative teksten rant utenfor bildets boks, og et bilde som ikke kom, holdt ikke på plassen sin.

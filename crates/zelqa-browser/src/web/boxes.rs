@@ -64,6 +64,8 @@ pub struct Bx {
     pub replaced: bool,
     /// One of them that the page gave neither width nor height.
     pub natural: bool,
+    /// How wide the picture is by itself, in CSS pixels; 0 when it is not shown.
+    pub natural_wide: i32,
     /// The least and the most width it could want, once found out.
     pub wants: Cell<Option<(i32, i32)>>,
 }
@@ -82,6 +84,7 @@ impl Bx {
             marker: None,
             replaced: false,
             natural: false,
+            natural_wide: 0,
             wants: Cell::new(None),
         }
     }
@@ -393,6 +396,13 @@ impl Maker<'_> {
         let mut kids = Vec::new();
         let shown = here.is_some();
         let natural = shown && own.width.is_auto() && own.height.is_auto();
+        let natural_wide = here.as_ref().map_or(0, |pix| pix.w);
+        // Until it is here, the page may still have said what shape it has.
+        let said = |name: &str| {
+            let v = el.attr(name)?.trim().parse::<f32>().ok()?;
+            (v >= 1.0).then_some(v)
+        };
+        let shape = said("width").zip(said("height")).map(|(w, h)| w / h);
         match here {
             Some(pix) => {
                 let shape = pix.w as f32 / pix.h as f32;
@@ -416,6 +426,11 @@ impl Maker<'_> {
                 if name.trim().is_empty() && own.width.is_auto() && own.height.is_auto() {
                     return;
                 }
+                own.ratio = own.ratio.or(shape);
+                // What it is called is kept inside a box that has a size of its own.
+                if !own.width.is_auto() && (!own.height.is_auto() || own.ratio.is_some()) {
+                    own.cut = true;
+                }
                 if !name.trim().is_empty() {
                     let said = format!("[{}]", name.trim());
                     kids.push(words(&said, &child_of(own), link));
@@ -426,6 +441,8 @@ impl Maker<'_> {
         made.at = Some(at);
         made.replaced = shown;
         made.natural = natural;
+        made.natural_wide = natural_wide;
+        made.replaced |= !shown && shape.is_some();
         out.push(made);
     }
 

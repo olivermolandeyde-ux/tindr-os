@@ -24,7 +24,8 @@ Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
 9. [x] Sidenes egne skrifter (WOFF2, WOFF, TrueType, OpenType), med glidende tykkelse:
    `crates/zelqa-woff`. Bare de skriftene ordene på siden trenger, blir hentet.
 10. [ ] Bilder og skjemaer. PNG og JPEG vises (inntil 64 bilder og 24 MiB per side); SVG,
-    progressiv JPEG, bilder over 3,7 megapiksler og skjemaer gjenstår.
+    progressiv JPEG, bilder over 3,7 megapiksler, `object-position`, nedskalering av store bilder
+    (gallerier kan nå grensen) og skjemaer gjenstår.
 11. [ ] Surfy på Olivers server.
 12. [ ] Skript (JavaScript).
 13. [ ] Én samlet prøve på HP-en, med Wi-Fi-passordet husket over omstart.

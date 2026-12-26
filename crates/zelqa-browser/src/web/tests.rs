@@ -2729,3 +2729,49 @@ fn a_picture_made_larger_is_smooth() {
         "{greys:?}"
     );
 }
+
+#[test]
+fn pictures_with_a_height_in_percent_are_shown() {
+    let pictures = Pictures::default();
+    pictures.take("l.png", Some(picture_of(240, 60)));
+    pictures.take("s.png", Some(picture_of(40, 20)));
+    let size = |css: &str, body: &str| {
+        let got = places(&pictured(css, body, &pictures))[0];
+        (got.2, got.3)
+    };
+    let h = ".h { height: 60px } img { height: 100% }";
+    assert_eq!(size(h, "<div class=h><img src=l.png></div>"), (240, 60));
+    assert_eq!(
+        size(h, "<div class=h><a href=x><img src=l.png></a></div>"),
+        (240, 60)
+    );
+    let h = ".h { height: 30px } img { height: 100% }";
+    assert_eq!(size(h, "<div class=h><img src=l.png></div>"), (120, 30));
+    let h = "header { display: flex; height: 60px } img { height: 100% }";
+    assert_eq!(size(h, "<header><img src=l.png></header>"), (240, 60));
+    let h = "header { display: flex; align-items: center; height: 64px; padding: 8px } img { height: 50% }";
+    assert_eq!(size(h, "<header><img src=l.png></header>"), (128, 32));
+    let h = "img { height: 100% }";
+    assert_eq!(size(h, "<div><img src=s.png></div>"), (40, 20));
+    let h = ".h { height: 30px } img { display: block; height: 100% }";
+    assert_eq!(size(h, "<div class=h><img src=l.png></div>"), (120, 30));
+}
+
+#[test]
+fn a_picture_that_does_not_come_keeps_the_room_the_page_gave_it() {
+    let pictures = Pictures::default();
+    let css = "img { display: block; max-width: 100%; height: auto } p { margin: 0 }";
+    let body = "<div style='width:300px'><img src=no.png width=600 height=400 alt='A mountain'></div><p>after</p>";
+    let shown = pictured(css, body, &pictures);
+    assert!(at(&shown, "after").1 > 200, "{:?}", at(&shown, "after"));
+    let css = "img { width: 40px; height: 40px } .r { display: flex } p { margin: 0 }";
+    let body = "<div class=r><img src=no.png alt='Ola Nordmann Hansen'></div><p>under</p>";
+    let shown = pictured(css, body, &pictures);
+    assert!(at(&shown, "under").1 <= 60);
+    let cut = shown.layout.paints.iter().find_map(|p| match p {
+        Paint::Cut(Some(cut)) => Some(cut.rect),
+        _ => None,
+    });
+    let cut = cut.expect("cut");
+    assert_eq!((cut.w, cut.h), (40, 40));
+}

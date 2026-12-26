@@ -345,6 +345,10 @@ impl Flow {
         let edges = Edges::of(look, 0).across();
         let own = |len: &Len| len.size(None).map(|w| outer(look, w, edges));
         let (mut least, mut most) = match own(&look.width) {
+            None if b.natural_wide > 0 => {
+                let w = b.natural_wide + edges;
+                (w, w)
+            }
             // A cell or a table is never narrower than its longest word.
             Some(w) if matches!(look.display, Display::Cell | Display::Table) && !look.fixed => {
                 let w = w.max(self.wanted_inside(b).0 + edges);
@@ -521,6 +525,21 @@ impl Flow {
             // A table is never narrower than what is in it, whatever it says.
             (None, Some(w)) if table && !look.fixed => w.max(self.wants(b).0) + room.nudge,
             (None, Some(w)) => w + room.nudge,
+            // A picture with no width of its own: by its height, or as it is.
+            _ if b.replaced && look.width.is_auto() => {
+                match (look.ratio, look.height.size(room.high)) {
+                    (Some(ratio), Some(h)) => shaped_by(
+                        false,
+                        round(
+                            (h - if look.border_box { edges.down() } else { 0 }).max(0) as f32
+                                * ratio,
+                        ),
+                        edges.across(),
+                    ),
+                    _ if b.natural_wide > 0 => b.natural_wide + edges.across(),
+                    _ => avail,
+                }
+            }
             _ if room.fits || table || look.width == Len::MaxContent => {
                 let (least, most) = self.wants(b);
                 avail.min(most).max(least)
@@ -1201,13 +1220,20 @@ impl Flow {
                 let down = Edges::of(k, w).down() + side(&k.margin, 0, w) + side(&k.margin, 2, w);
                 basis = Some(round((h - down).max(0) as f32 * shape) + edges);
             }
+            // One with a height and no width is as wide as that makes it.
+            if kid.replaced
+                && k.width.is_auto()
+                && let (Some(shape), Some(high)) = (k.ratio, k.height.size(h))
+            {
+                basis = Some(round(high as f32 * shape) + edges);
+            }
             let wants = self.wants(kid);
             let base = basis.unwrap_or(wants.1);
             let high = said(&k.most[0]).unwrap_or(FAR);
             let low = said(&k.least[0]).unwrap_or_else(|| {
                 // A picture keeps its width, as far as it may be that wide.
                 if kid.replaced {
-                    let own = said(&k.width).map_or(wants.0, |own| own.min(base));
+                    let own = said(&k.width).unwrap_or(wants.0).min(base);
                     return own.min(high);
                 }
                 // Never narrower than its longest word, unless it cuts what is inside.
