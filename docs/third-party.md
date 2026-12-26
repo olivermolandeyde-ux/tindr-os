@@ -87,6 +87,9 @@ pinned in `Cargo.lock`.
 | `unicode-ident` | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 |
 | `webpki-roots` | 1.0.12 | CDLA-Permissive-2.0 (data: the root certificates of Mozilla's program, used by `zelqa-fetch` and shipped in the browser's process) |
 
+`crates/zelqa-user` bruker `argon2` 0.5 (RustCrypto, MIT eller Apache-2.0) til å hashe
+brukerens passord. Den er ikke koblet inn i systemet ennå.
+
 ## Test fixtures
 | File | Origin | License |
 |---|---|---|

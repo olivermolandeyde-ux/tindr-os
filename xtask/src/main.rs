@@ -1845,6 +1845,7 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-manifest",
     "zelqa-package",
     "zelqa-rng",
+    "zelqa-user",
     "zelqa-update",
     "zelqa-alloc",
     "zelqa-pci",
