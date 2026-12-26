@@ -46,23 +46,55 @@ pub enum InputKind {
     Submit,
 }
 
-/// How round each corner of a box is: at the top the left and the right, then at the bottom
-/// the right and the left.
+/// How round each corner of a box is, across and down: at the top the left and the right,
+/// then at the bottom the right and the left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Round(pub [i32; 4]);
+pub struct Round {
+    pub wide: [i32; 4],
+    pub tall: [i32; 4],
+}
 
 impl Round {
-    pub fn most(self) -> i32 {
-        self.0.into_iter().max().unwrap_or(0)
+    pub fn of(round: [i32; 4]) -> Self {
+        Round {
+            wide: round,
+            tall: round,
+        }
     }
 
-    /// How round they all are, when they are the same.
+    pub fn most(self) -> i32 {
+        let all = self.wide.into_iter().zip(self.tall);
+        all.map(|(w, t)| w.max(t)).max().unwrap_or(0)
+    }
+
+    /// How round they all are, when they are the same and parts of circles.
     pub fn even(self) -> Option<i32> {
-        self.0.iter().all(|r| *r == self.0[0]).then_some(self.0[0])
+        let one = self.wide[0];
+        let same = self.wide.iter().chain(&self.tall).all(|r| *r == one);
+        same.then_some(one)
     }
 
     pub fn each(self, change: impl Fn(i32) -> i32) -> Self {
-        Round(self.0.map(|r| if r > 0 { change(r).max(0) } else { 0 }))
+        let own = |r: i32| if r > 0 { change(r).max(0) } else { 0 };
+        Round {
+            wide: self.wide.map(own),
+            tall: self.tall.map(own),
+        }
+    }
+
+    /// Of what is inside lines as wide as `border`.
+    pub fn within(self, [top, right, low, left]: [i32; 4]) -> Self {
+        let less = |all: [i32; 4], by: [i32; 4]| {
+            let mut out = [0; 4];
+            for (n, out) in out.iter_mut().enumerate() {
+                *out = (all[n] - by[n]).max(0);
+            }
+            out
+        };
+        Round {
+            wide: less(self.wide, [left, right, right, left]),
+            tall: less(self.tall, [top, top, low, low]),
+        }
     }
 }
 
@@ -138,6 +170,20 @@ pub enum Paint {
         of: (PxRect, Round),
         /// Drawn in the box, where the shadow is not.
         inside: bool,
+    },
+    /// The soft shadow of words.
+    Haze {
+        x: i32,
+        baseline: i32,
+        text: String,
+        px: u32,
+        bold: bool,
+        face: TextFace,
+        own: Option<Lettering>,
+        ink: (Color, u8),
+        width: i32,
+        tracking: i32,
+        blur: i32,
     },
     /// A box of a page from the web: round corners, colours that may be seen through and
     /// go over into each other, and a line of its own on each side.

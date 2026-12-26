@@ -227,6 +227,40 @@ pub fn paint_at(
                     }
                 });
             }
+            Paint::Haze {
+                x,
+                baseline,
+                text,
+                px,
+                bold,
+                face,
+                own,
+                ink,
+                width,
+                tracking,
+                blur,
+            } => {
+                let (soft, px) = (blur * k, *px * k as u32);
+                let size = px as i32;
+                let whole = PxRect::new(
+                    *x * k + origin.0 - soft - size / 4,
+                    *baseline * k + origin.1 - size - soft,
+                    *width * k + 2 * soft + size / 2,
+                    size * 3 / 2 + 2 * soft,
+                );
+                let Some(seen) = intersect(whole, clip) else {
+                    continue;
+                };
+                let style = FontStyle {
+                    tracking: *tracking,
+                    ..font(px, *bold)
+                };
+                let at = ((*x * k + origin.0) * FP, (*baseline * k + origin.1) * FP);
+                haze(c, (whole, seen, soft), *ink, |plot| match own {
+                    Some(own) => own.draw_text(text, at.0, at.1, &style, plot),
+                    None => face.stack().draw_text(text, at.0, at.1, &style, plot),
+                });
+            }
             Paint::Bullet { x, y, color } => {
                 let bx = *x * k + origin.0;
                 let by = *y * k + origin.1;
@@ -313,7 +347,7 @@ fn paint_box(
         let b = border[0];
         fill_box(c, r, round, lines[0]);
         let inner = PxRect::new(r.x + b, r.y + b, r.w - 2 * b, r.h - 2 * b);
-        fill_box(c, inner, round.each(|r| r - b), fill);
+        fill_box(c, inner, round.within(border), fill);
         return;
     }
     fill_box(c, r, round, fill);
@@ -326,8 +360,8 @@ fn paint_box(
         let next = (n + 1) % 4;
         border[n] > 0 && border[next] > 0 && lines[n] != lines[next]
     });
-    if odd && solid {
-        return slanted(c, r, round, (border, lines));
+    if solid && (odd || round.most() > 0) {
+        return framed(c, r, round, (border, lines));
     }
     let sides = [
         PxRect::new(r.x, r.y, r.w, top),
@@ -423,7 +457,11 @@ fn shade_box(
     }
     // The corners of what is soft are rounder than those of the box.
     let most = r.w.min(r.h) / 2;
-    let round = Round(round.0.map(|own| own.max(soft / 2).min(most)));
+    let soften = |all: [i32; 4]| all.map(|own| own.max(soft / 2).min(own.max(most)));
+    let round = Round {
+        wide: soften(round.wide),
+        tall: soften(round.tall),
+    };
     let edge = of_round.most();
     let (x1, y1) = (seen.x + seen.w, seen.y + seen.h);
     for y in seen.y..y1 {
@@ -481,11 +519,13 @@ fn hollow_box(
     }
 }
 
-/// Lines of several colours round a box: two of them meet in a slant from the corner of
-/// the box to the corner of its inside. A box with no inside is all slants.
-fn slanted(c: &mut Canvas<'_>, r: PxRect, round: Round, lines: Lines<'_>) {
+/// Lines round a box, each of its own width and colour: two of them meet in a slant from
+/// the corner of the box to the corner of its inside. A box with no inside is all slants.
+fn framed(c: &mut Canvas<'_>, r: PxRect, round: Round, lines: Lines<'_>) {
     let ([top, right, low, left], inks) = lines;
-    let mut corners = Corners::of(c, r, round, r);
+    let inner = PxRect::new(r.x + left, r.y + top, r.w - left - right, r.h - top - low);
+    let inner_round = round.within([top, right, low, left]);
+    let edge = round.most();
     // How far in, by how wide the line is, from each side; the nearest has the pixel.
     let part = |far: i32, wide: i32| match wide {
         0 => i64::MAX,
@@ -493,7 +533,7 @@ fn slanted(c: &mut Canvas<'_>, r: PxRect, round: Round, lines: Lines<'_>) {
     };
     for y in r.y.max(0)..(r.y + r.h).min(c.height()) {
         let (down, up) = (y - r.y, r.y + r.h - 1 - y);
-        let across = down < top || up < low;
+        let across = down < top.max(edge) || up < low.max(edge);
         let mut x = r.x.max(0);
         while x < (r.x + r.w).min(c.width()) {
             let (on, back) = (x - r.x, r.x + r.w - 1 - x);
@@ -501,43 +541,59 @@ fn slanted(c: &mut Canvas<'_>, r: PxRect, round: Round, lines: Lines<'_>) {
                 x = (r.x + r.w - right).max(x + 1);
                 continue;
             }
-            let parts = [
-                part(down, top),
-                part(back, right),
-                part(up, low),
-                part(on, left),
-            ];
-            let nearest = (0..4).min_by_key(|&n| parts[n]).unwrap_or(0);
-            if parts[nearest] <= 4096 {
+            let own = covered(r, round, x, y) - covered(inner, inner_round, x, y);
+            if own > 0 {
+                let parts = [
+                    part(down, top),
+                    part(back, right),
+                    part(up, low),
+                    part(on, left),
+                ];
+                let nearest = (0..4).min_by_key(|&n| parts[n]).unwrap_or(0);
                 let (ink, covers) = inks[nearest];
-                c.blend(x, y, ink, covers);
+                c.blend(x, y, ink, (own * i32::from(covers) / 255) as u8);
             }
             x += 1;
         }
     }
-    corners.put_back(c);
+}
+
+/// How far outside the bend of a corner something is, in 1/256 pixels, when the middle of
+/// the bend is `dx` and `dy` halves of a pixel away.
+fn past_bend((wide, tall): (i32, i32), dx: i32, dy: i32) -> i32 {
+    let (dx, dy) = (i64::from(dx) * 128, i64::from(dy) * 128);
+    if wide == tall {
+        return zelqa_gfx::isqrt(dx * dx + dy * dy) as i32 - wide * 256;
+    }
+    // By how many times the bend it is, and by how fast that grows here.
+    let (wide, tall) = (i64::from(wide.max(1)), i64::from(tall.max(1)));
+    let (nx, ny) = (dx * 16 / wide, dy * 16 / tall);
+    let times = zelqa_gfx::isqrt(nx * nx + ny * ny);
+    let (gx, gy) = (nx * 4096 / wide, ny * 4096 / tall);
+    let grows = zelqa_gfx::isqrt(gx * gx + gy * gy).max(1);
+    ((times - 4096) * times * 256 / grows).clamp(-1 << 24, 1 << 24) as i32
 }
 
 /// How far the middle of a pixel is outside a box with round corners, in 1/256 pixels.
 fn outside(r: PxRect, round: Round, x: i32, y: i32) -> i32 {
-    let round = match (2 * (x - r.x) < r.w, 2 * (y - r.y) < r.h) {
-        (true, true) => round.0[0],
-        (false, true) => round.0[1],
-        (false, false) => round.0[2],
-        (true, false) => round.0[3],
+    let (left, top) = (2 * (x - r.x) < r.w, 2 * (y - r.y) < r.h);
+    let at = match (left, top) {
+        (true, true) => 0,
+        (false, true) => 1,
+        (false, false) => 2,
+        (true, false) => 3,
     };
-    let off = |v: i32, from: i32, size: i32| {
+    let (wide, tall) = (round.wide[at], round.tall[at]);
+    let off = |v: i32, from: i32, size: i32, round: i32| {
         let v = 2 * v + 1;
-        (2 * (from + round) - v).max(v - 2 * (from + size - round)) * 128
+        (2 * (from + round) - v).max(v - 2 * (from + size - round))
     };
-    let (dx, dy) = (off(x, r.x, r.w), off(y, r.y, r.h));
-    let far = if dx > 0 && dy > 0 {
-        let (dx, dy) = (i64::from(dx), i64::from(dy));
-        zelqa_gfx::isqrt(dx * dx + dy * dy) as i32
+    let (dx, dy) = (off(x, r.x, r.w, wide), off(y, r.y, r.h, tall));
+    if dx > 0 && dy > 0 {
+        past_bend((wide, tall), dx, dy)
     } else {
-        dx.max(dy)
-    };
-    far - round * 256
+        (dx * 128 - wide * 256).max(dy * 128 - tall * 256)
+    }
 }
 
 /// How dark a shadow is `far` outside its edge, of 255: from all to nothing, `soft`
@@ -556,14 +612,12 @@ fn covered(r: PxRect, round: Round, x: i32, y: i32) -> i32 {
         return 0;
     }
     let from = [(left, top), (right, top), (right, low), (left, low)];
-    let mut near = from.into_iter().zip(round.0);
-    let Some(((x, y), round)) = near.find(|((x, y), r)| x < r && y < r) else {
+    let bends = round.wide.into_iter().zip(round.tall);
+    let mut near = from.into_iter().zip(bends);
+    let Some(((x, y), bend)) = near.find(|((x, y), (w, t))| x < w && y < t) else {
         return 255;
     };
-    // From the middle of the pixel to that of the corner's circle, in halves of one.
-    let (dx, dy) = (2 * (round - x) - 1, 2 * (round - y) - 1);
-    let (dx, dy) = (i64::from(dx) * 128, i64::from(dy) * 128);
-    let far = zelqa_gfx::isqrt(dx * dx + dy * dy) as i32 - round * 256;
+    let far = past_bend(bend, 2 * (bend.0 - x) - 1, 2 * (bend.1 - y) - 1);
     (128 - far).clamp(0, 255)
 }
 
@@ -598,14 +652,15 @@ impl Corners {
     /// Of the box `r`, where `seen` is.
     fn of(c: &Canvas<'_>, r: PxRect, round: Round, seen: PxRect) -> Self {
         let mut all = Vec::new();
-        let [a, b, d, e] = round.0;
-        for (x, y, size) in [
-            (r.x, r.y, a),
-            (r.x + r.w - b, r.y, b),
-            (r.x + r.w - d, r.y + r.h - d, d),
-            (r.x, r.y + r.h - e, e),
+        let [a, b, d, e] = round.wide;
+        let [at, bt, dt, et] = round.tall;
+        for (x, y, w, h) in [
+            (r.x, r.y, a, at),
+            (r.x + r.w - b, r.y, b, bt),
+            (r.x + r.w - d, r.y + r.h - dt, d, dt),
+            (r.x, r.y + r.h - et, e, et),
         ] {
-            let Some(part) = intersect(PxRect::new(x, y, size, size), seen) else {
+            let Some(part) = intersect(PxRect::new(x, y, w, h), seen) else {
                 continue;
             };
             for y in part.y..part.y + part.h {
@@ -626,6 +681,56 @@ impl Corners {
     fn put_back(&mut self, c: &mut Canvas<'_>) {
         for (x, y, color, out) in self.0.drain(..) {
             c.blend(x, y, color, out);
+        }
+    }
+}
+
+/// Paints what `draw` plots as a haze with an edge `soft` pixels to each side.
+fn haze(
+    c: &mut Canvas<'_>,
+    (whole, seen, soft): (PxRect, PxRect, i32),
+    (ink, covers): (Color, u8),
+    draw: impl FnOnce(&mut dyn FnMut(i32, i32, u8)) -> i32,
+) {
+    // So large that it is no shadow of words any more.
+    if i64::from(whole.w) * i64::from(whole.h) > 4_000_000 || whole.w <= 0 || whole.h <= 0 {
+        return;
+    }
+    let (w, h) = (whole.w as usize, whole.h as usize);
+    let mut mask = alloc::vec![0u8; w * h];
+    draw(&mut |x, y, a| {
+        let (x, y) = (x - whole.x, y - whole.y);
+        if x >= 0 && y >= 0 && x < whole.w && y < whole.h {
+            let at = &mut mask[y as usize * w + x as usize];
+            *at = (*at).max(a);
+        }
+    });
+    // Twice the mean of what is near, both ways, is close to a true haze.
+    let near = (soft as usize).div_ceil(2);
+    let mut line = Vec::with_capacity(w.max(h));
+    let mut smooth = |from: usize, step: usize, count: usize, mask: &mut [u8]| {
+        line.clear();
+        line.extend((0..count).map(|n| u32::from(mask[from + n * step])));
+        let wide = 2 * near as u32 + 1;
+        let mut sum: u32 = line.iter().take(near).sum();
+        for n in 0..count {
+            sum += line.get(n + near).copied().unwrap_or(0);
+            mask[from + n * step] = (sum / wide) as u8;
+            sum -= n.checked_sub(near).map_or(0, |n| line[n]);
+        }
+    };
+    for _ in 0..2 {
+        for y in 0..h {
+            smooth(y * w, 1, w, &mut mask);
+        }
+        for x in 0..w {
+            smooth(x, w, h, &mut mask);
+        }
+    }
+    for y in seen.y..seen.y + seen.h {
+        for x in seen.x..seen.x + seen.w {
+            let own = mask[(y - whole.y) as usize * w + (x - whole.x) as usize];
+            c.blend(x, y, ink, (u32::from(own) * u32::from(covers) / 255) as u8);
         }
     }
 }

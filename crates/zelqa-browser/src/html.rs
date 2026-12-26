@@ -26,7 +26,7 @@ const MAX_STYLE: usize = 1 << 20;
 /// less than half of what it follows, and nothing is lost.
 const MAX_PAGE_DEPTH: usize = 100;
 /// The most nodes [`parse_page`] keeps of a page.
-pub const MAX_PAGE_NODES: usize = 20_000;
+pub const MAX_PAGE_NODES: usize = 50_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HtmlError {

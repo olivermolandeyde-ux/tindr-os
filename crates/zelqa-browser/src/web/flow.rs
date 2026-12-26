@@ -121,6 +121,13 @@ impl Floats {
         all.map(|f| f.1).filter(|&end| end > y).min()
     }
 
+    /// How far down what floats at the sides said by `clear` goes.
+    fn cleared(&self, clear: [bool; 2]) -> i32 {
+        let left = self.left.iter().filter(|_| clear[0]);
+        let all = left.chain(self.right.iter().filter(|_| clear[1]));
+        all.map(|f| f.1).max().unwrap_or(-FAR)
+    }
+
     fn bottom(&self) -> i32 {
         let all = self.left.iter().chain(&self.right);
         all.map(|f| f.1).max().unwrap_or(-FAR)
@@ -359,7 +366,7 @@ impl Flow {
             Display::Grid | Display::InlineGrid => sum = super::grid::wants(self, b),
             Display::Table | Display::Group => {
                 let rows = super::table::rows_of(b);
-                let columns = super::table::columns_of(self, &rows, &b.columns);
+                let columns = super::table::columns_of(self, &rows, &b.columns, look.gap[1].of(0));
                 let between = look.gap[1].of(0);
                 let between = 2 * between.max(0) + between * (columns.len() as i32 - 1).max(0);
                 sum = columns
@@ -624,9 +631,7 @@ impl Flow {
             let over = self.over(kid, w, 0);
             let mut top = y + if first { 0 } else { meet(under, over) };
             first = false;
-            if kid.look.clear {
-                top = top.max(floats.bottom() - at.1);
-            }
+            top = top.max(floats.cleared(kid.look.clear) - at.1);
             let (left, right) = (side(&kid.look.margin, 3, w), side(&kid.look.margin, 1, w));
             let mut room = Room {
                 wide: w,
@@ -691,7 +696,8 @@ impl Flow {
         // A closed bottom keeps the room inside.
         let open = !closed && opens(&b.look, 2, w) && h.is_none();
         if !open {
-            out.h += under.max(0);
+            // One that pulls back makes it lower.
+            out.h = (out.h + under).max(0);
             out.under = 0;
         }
         out
@@ -721,9 +727,7 @@ impl Flow {
             (frag.h + margin[0] + margin[2]).max(0),
         );
         let mut y = at.1;
-        if b.look.clear {
-            y = y.max(floats.bottom());
-        }
+        y = y.max(floats.cleared(b.look.clear));
         // Not over one that came before it.
         let before = floats.left.iter().chain(&floats.right).map(|f| f.0);
         y = y.max(before.max().unwrap_or(y).min(y.max(floats.bottom())));
@@ -815,9 +819,7 @@ impl Flow {
             }
             Kind::Break => {
                 lines.end(Some(&kid.look));
-                if kid.look.clear {
-                    lines.y = lines.y.max(floats.bottom() - at.1);
-                }
+                lines.y = lines.y.max(floats.cleared(kid.look.clear) - at.1);
                 lines.set_edges(edge(floats, lines.y, 1));
             }
             Kind::Box if kid.look.display == Display::Inline => {

@@ -15,7 +15,7 @@ use super::value::round;
 
 /// How far the letters go over and under their line, and half the room around them.
 fn letters(look: &Look) -> (i32, i32) {
-    let (over, under) = (round(look.px * 0.93), round(look.px * 0.25));
+    let (over, under) = (round(look.px * 0.969), round(look.px * 0.241));
     (over, under)
 }
 
@@ -195,10 +195,22 @@ impl<'b> Lines<'b> {
         self.finish(self.look.across == Across::Even);
         let high = self.look.line_height();
         self.edges = next(self.y, high);
-        for put in rest {
+        for mut put in rest {
             // The space at the turn is in neither line.
-            if matches!(put, Put::Space(_)) && self.row.is_empty() {
-                continue;
+            if !self.is_begun() {
+                match &mut put {
+                    Put::Space(_) => continue,
+                    Put::Word {
+                        b, text, wide: w, ..
+                    } if b.look.spaces != Spaces::Kept => {
+                        let bare = text.trim_start_matches(' ');
+                        if bare.len() < text.len() {
+                            *text = String::from(bare);
+                            *w = wide(text, &b.look);
+                        }
+                    }
+                    _ => {}
+                }
             }
             self.push(put);
         }

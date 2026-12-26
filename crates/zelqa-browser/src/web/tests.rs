@@ -825,7 +825,7 @@ fn shadows_are_round_their_box_and_pictures_cut_out_of_a_colour_are_left_out() {
     assert_eq!(shades.len(), 2);
     assert_eq!(
         (shades[0].0, shades[0].1, shades[0].2),
-        (PxRect::new(-2, -2, 104, 44), Round([10; 4]), 10)
+        (PxRect::new(-2, -2, 104, 44), Round::of([10; 4]), 10)
     );
     assert_eq!((shades[1].0, shades[1].2), (PxRect::new(4, 6, 100, 40), 0));
     assert!(boxes(&shown, GREEN).is_empty());
@@ -1210,7 +1210,7 @@ fn each_corner_is_as_round_as_it_says() {
             Paint::Box { round, .. } => Some(*round),
             _ => None,
         });
-    assert_eq!(round, Some(Round([30, 30, 0, 0])));
+    assert_eq!(round, Some(Round::of([30, 30, 0, 0])));
 }
 
 #[test]
@@ -1301,22 +1301,18 @@ fn words_have_shadows() {
         "p { margin: 0; text-shadow: 1px 2px #fe0000 }",
         "<p>ord</p>",
     );
-    let all: Vec<_> = shown
+    let (x, base) = at(&shown, "ord");
+    let shade = shown.layout.paints.iter().position(|p| {
+        let ink = (Color::rgb(0xfe, 0, 0), 255);
+        matches!(p, Paint::Haze { x: a, baseline: b, ink: i, blur: 0, .. }
+            if (*a, *b) == (x + 1, base + 2) && *i == ink)
+    });
+    let words = shown
         .layout
         .paints
         .iter()
-        .filter_map(|p| match p {
-            Paint::Text {
-                x, baseline, color, ..
-            } => Some((*x, *baseline, color.r)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(all.len(), 2);
-    assert_eq!(
-        (all[0].0 - all[1].0, all[0].1 - all[1].1, all[0].2),
-        (1, 2, 0xfe)
-    );
+        .position(|p| matches!(p, Paint::Text { .. }));
+    assert!(shade.is_some() && shade < words);
 }
 
 #[test]
@@ -1790,4 +1786,210 @@ fn a_box_round_mixed_letters_is_wide_enough_for_them() {
             .collect();
         assert!(lines.iter().all(|l| *l == lines[0]), "{px}: {lines:?}");
     }
+}
+
+#[test]
+fn a_box_goes_below_only_the_side_it_says() {
+    let css = "div { width: 100px } .l { float: left; height: 80px } .r { float: right; height: 10px; background: #fe0000 }\
+               p { margin: 0; background: #0000fe; height: 10px }";
+    let of = |clear: &str, what: &str| {
+        let body =
+            format!("<div class=l></div><div class=r style='{clear}'></div><p style='{what}'></p>");
+        let shown = page(css, &body);
+        (one(&shown, RED).1, one(&shown, BLUE).1)
+    };
+    assert_eq!(of("clear: right", ""), (0, 0));
+    assert_eq!(of("clear: left", "").0, 80);
+    assert_eq!(of("", "clear: right").1, 10);
+    assert_eq!((of("", "clear: left").1, of("", "clear: both").1), (80, 80));
+}
+
+#[test]
+fn a_new_line_begins_with_no_space() {
+    let css = "div { width: 150px } sup { font-size: 10px }";
+    let shown = page(css, "<div>abc def ghi jkl mn<b>opqr</b> stu</div>");
+    let mut lines: Vec<(i32, i32)> = Vec::new();
+    for p in &shown.layout.paints {
+        if let Paint::Text {
+            x, baseline, text, ..
+        } = p
+        {
+            assert!(!(text.starts_with(' ') && *x == 0), "{text:?}");
+            if lines.last().is_none_or(|l| l.0 != *baseline) {
+                lines.push((*baseline, *x));
+            }
+        }
+    }
+    assert!(
+        lines.len() == 2 && lines.iter().all(|l| l.1 == 0),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn lines_of_several_widths_follow_the_corners() {
+    let css = "div { width: 100px; height: 60px; background: #eee; border: 1px solid #aaa; border-left: 4px solid #06c; border-radius: 12px }";
+    let at = painted(&page(css, "<div></div>"));
+    let gray = |c: (u8, u8, u8)| c.0 == c.1 && c.1 == c.2;
+    assert_eq!(
+        (at(1, 30), at(3, 30), at(4, 30)),
+        ((0, 0x66, 0xcc), (0, 0x66, 0xcc), (0xee, 0xee, 0xee))
+    );
+    assert_eq!(
+        (at(104, 30), at(50, 0), at(50, 61)),
+        ((0xaa, 0xaa, 0xaa), (0xaa, 0xaa, 0xaa), (0xaa, 0xaa, 0xaa))
+    );
+    // Along the bend at the right there is a line all the way.
+    for step in 0..12 {
+        let row = (90..105)
+            .map(|x| at(x, step))
+            .find(|c| gray(*c) && c.0 < 0xe0);
+        assert!(row.is_some(), "{step}");
+    }
+    assert_eq!((at(104, 0), at(0, 0)), ((255, 255, 255), (255, 255, 255)));
+}
+
+#[test]
+fn words_show_the_blend_behind_them() {
+    let css = "h1 { margin: 0; width: 400px; background: linear-gradient(90deg, #00f, #f00); -webkit-background-clip: text; color: transparent }";
+    let inks = |shown: &Shown| -> Vec<(i32, u8, u8)> {
+        let each = shown.layout.paints.iter().filter_map(|p| match p {
+            Paint::Text { x, color, .. } => Some((*x, color.r, color.b)),
+            _ => None,
+        });
+        each.collect()
+    };
+    let all = inks(&page(css, "<h1>Fra blått til mot rødt</h1>"));
+    assert!(all.len() > 10 && all[0].2 > 240 && all[0].1 < 20, "{all:?}");
+    assert!(
+        all.windows(2)
+            .all(|w| w[0].0 < w[1].0 && w[0].1 <= w[1].1 && w[0].2 >= w[1].2)
+    );
+    // Also in a part of a line, and words beside it are as they were.
+    let css = "b { background: linear-gradient(90deg, #00f, #f00); background-clip: text; -webkit-text-fill-color: transparent }";
+    let all = inks(&page(css, "<p>Send <b>raskt</b> nå</p>"));
+    assert_eq!((all[0].1, all[0].2), (0, 0));
+    let lit: Vec<_> = all.iter().filter(|i| i.1 > 0 || i.2 > 0).collect();
+    let (first, last) = (lit[0], lit[lit.len() - 1]);
+    assert!(first.2 > 180 && last.1 > 180, "{all:?}");
+}
+
+#[test]
+fn a_bend_may_be_longer_than_it_is_high() {
+    let css = "div { width: 200px; height: 60px; background: #fe0000; border-radius: 50% }";
+    let at = painted(&page(css, "<div></div>"));
+    let (red, white) = ((0xfe, 0, 0), (255, 255, 255));
+    // On an ellipse: at a quarter of the way in, half the height is outside.
+    assert_eq!((at(0, 30), at(100, 0), at(100, 59)), (red, red, red));
+    assert_eq!(
+        (at(25, 8), at(25, 12), at(174, 47), at(174, 52)),
+        (white, red, red, white)
+    );
+    let css = "div { width: 200px; height: 60px; background: #fe0000; border-radius: 80px / 20px }";
+    let round = page(css, "<div></div>")
+        .layout
+        .paints
+        .iter()
+        .find_map(|p| match p {
+            Paint::Box { round, .. } => Some(*round),
+            _ => None,
+        });
+    assert_eq!(
+        round,
+        Some(Round {
+            wide: [80; 4],
+            tall: [20; 4]
+        })
+    );
+}
+
+#[test]
+fn words_on_light_ground_are_seen_by_their_haze() {
+    let css = "p { margin: 20px; font-size: 40px; color: #fff; text-shadow: 0 2px 6px #000 }";
+    let shown = page(css, "<p>ORD</p>");
+    let at = painted(&shown);
+    let mut darkest = 255;
+    let mut some = 0;
+    for y in 5..68 {
+        for x in 10..130 {
+            darkest = darkest.min(at(x, y).0);
+            some += i32::from(at(x, y).0 < 250);
+        }
+    }
+    assert!(darkest < 170 && some > 1500, "{darkest} {some}");
+    // Softly out to nothing.
+    assert_eq!(at(300, 40), (255, 255, 255));
+}
+
+#[test]
+fn a_table_has_one_frame_and_room_for_the_lines_of_its_rows() {
+    let css = "table { border-collapse: collapse; border: 1px solid #fe0000 } td { border: 1px solid #0000fe; padding: 4px }";
+    let shown = page(css, "<table><tr><td>x<td>y</table>");
+    let edge = shown.layout.paints.iter().any(
+        |p| matches!(p, Paint::Box { lines, border, .. } if border[0] > 0 && lines[0].0.r == 0xfe),
+    );
+    assert!(!edge, "the cells have it");
+    let css = "table { border-collapse: collapse } td { padding: 0; height: 20px; line-height: 20px } tr { border-bottom: 3px solid }";
+    assert_eq!(
+        page(css, "<table><tr><td>x<tr><td>y</table>").layout.height,
+        45
+    );
+    // What fills a cell over two columns fills it all.
+    let css =
+        "table { width: 200px; border-spacing: 3px } div { height: 20px; background: #fe0000 }";
+    let shown = page(
+        css,
+        "<table><tr><td colspan=2><div></div><tr><td>x<td>yyyyy yyyy</table>",
+    );
+    assert_eq!(one(&shown, RED).2, 192);
+}
+
+#[test]
+fn a_tab_stands_over_the_line_under_it() {
+    let css = "ul { display: flex; margin: 0; padding: 0; list-style: none; border-bottom: 1px solid #fe0000 }\
+               a { display: block; margin-bottom: -1px; height: 30px; background: #0000fe }";
+    let shown = page(css, "<ul><li><a>Fane</a></li></ul>");
+    assert_eq!((one(&shown, BLUE).3, shown.layout.height), (30, 30));
+}
+
+#[test]
+fn what_is_too_wide_gives_way_by_its_size() {
+    let css = "main { display: flex; width: 300px } p { margin: 0; height: 5px } .a { width: 100px; background: #fe0000 } .b { width: 400px; background: #0000fe }";
+    let shown = page(css, "<main><p class=a></p><p class=b></p></main>");
+    assert_eq!((one(&shown, RED).2, one(&shown, BLUE).2), (60, 240));
+    // Shares of less than one take only that much of the room.
+    let css = "main { display: flex; width: 300px } p { margin: 0; height: 5px; width: 100px } .a { flex-grow: .25; background: #fe0000 }";
+    assert_eq!(one(&page(css, "<main><p class=a></p></main>"), RED).2, 150);
+}
+
+#[test]
+fn a_cell_covers_only_the_rows_it_says() {
+    let css =
+        "table { border-spacing: 0 } td { padding: 0; height: 20px } .a { background: #fe0000 }";
+    let body = "<table><tr><td rowspan=2 class=a><td>1<tr><td>2<tr><td>3<td>4</table>";
+    let shown = page(css, body);
+    assert_eq!(one(&shown, RED), (0, 0, one(&shown, RED).2, 40));
+    assert_eq!(at(&shown, "3").0, 0);
+}
+
+#[test]
+fn shares_leave_out_what_is_kept_at_its_least() {
+    let css = "main { display: grid; width: 600px; grid-template-columns: 1fr 1fr 1fr } p { margin: 0; height: 5px }\
+               .a { width: 400px; background: #fe0000 } .b { background: #0000fe } .c { background: #00fe00 }";
+    let shown = page(
+        css,
+        "<main><p class=a></p><p class=b></p><p class=c></p></main>",
+    );
+    assert_eq!(
+        (one(&shown, BLUE), one(&shown, GREEN)),
+        ((400, 0, 100, 5), (500, 0, 100, 5))
+    );
+}
+
+#[test]
+fn a_long_page_is_shown_to_its_end() {
+    let row = "<tr><td>1<td><a href=#>navn</a><td>verdi</tr>";
+    let body = format!("<table>{}</table><p>SLUTT</p>", row.repeat(3000));
+    let shown = page("", &body);
+    assert!(words(&shown.layout).ends_with("SLUTT"));
 }

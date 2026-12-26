@@ -216,6 +216,36 @@ impl Blend {
         self.stops.first().map_or(Ink::NONE, |s| s.1)
     }
 
+    /// Its colour at one place in a box as large as `rect`, from the corner of it.
+    pub fn at(&self, rect: PxRect, (x, y): (i32, i32)) -> Ink {
+        let (run, stops) = self.laid(rect, |i| i);
+        let (x, y) = (x as f32 * FP, y as f32 * FP);
+        let f = |v: i32| v as f32;
+        let along = match run {
+            Run::Along { from, to } => {
+                let (dx, dy) = (f(to.0) - f(from.0), f(to.1) - f(from.1));
+                let long = dx * dx + dy * dy;
+                ((x - f(from.0)) * dx + (y - f(from.1)) * dy) / if long > 0.0 { long } else { 1.0 }
+            }
+            Run::Out { at, reach } => {
+                let (dx, dy) = ((x - f(at.0)) / f(reach.0), (y - f(at.1)) / f(reach.1));
+                root(dx * dx + dy * dy)
+            }
+        };
+        let along = (along * WHOLE as f32) as i32;
+        let after = stops.iter().position(|s| s.at > along);
+        let ink = |s: &Stop| Ink::rgba(s.ink.r, s.ink.g, s.ink.b, s.covers);
+        match after {
+            Some(0) => ink(&stops[0]),
+            Some(n) => {
+                let (a, b) = (&stops[n - 1], &stops[n]);
+                let part = (along - a.at) as f32 / (b.at - a.at).max(1) as f32;
+                ink(a).toward(ink(b), part)
+            }
+            None => stops.last().map_or(Ink::NONE, ink),
+        }
+    }
+
     /// How it goes in a box as large as `rect`, from its corner, and where its colours are.
     pub fn laid(&self, rect: PxRect, faded: impl Fn(Ink) -> Ink) -> (Run, Vec<Stop>) {
         let (w, h) = (rect.w.max(1) as f32, rect.h.max(1) as f32);

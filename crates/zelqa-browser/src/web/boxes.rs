@@ -115,7 +115,7 @@ body { margin: 12px }
 li { display: list-item }
 table { display: table; border-spacing: 2px; box-sizing: border-box } thead, tbody, tfoot { display: table-row-group }
 caption { display: table-caption; text-align: center }
-tr { display: table-row } td, th { display: table-cell; padding: 1px 6px 1px 1px; vertical-align: middle }
+tr { display: table-row } td, th { display: table-cell; padding: 1px; vertical-align: middle }
 td[valign=top], th[valign=top] { vertical-align: top } td[valign=bottom], th[valign=bottom] { vertical-align: bottom }
 th { font-weight: bold; text-align: center }
 col, colgroup { display: none }
@@ -138,7 +138,7 @@ code, kbd, samp, tt, pre { font-family: monospace; font-size: .92em }
 pre { white-space: pre }
 small { font-size: .83em } big { font-size: 1.2em }
 sub { vertical-align: sub; font-size: .75em } sup { vertical-align: super; font-size: .75em }
-center { text-align: center } mark { background: #ffef7a; color: #000 }
+center { text-align: center } center > table { margin-left: auto; margin-right: auto } mark { background: #ffef7a; color: #000 }
 fieldset { border: 1px solid #bbb; padding: 8px 12px; margin: 0 }
 button { display: inline-block; padding: 4px 12px; border: 1px solid #aaa; border-radius: 6px;
   background: #efefef; color: #000; text-align: center; font-size: 14px }
@@ -158,6 +158,8 @@ pub struct Maker<'a> {
     pub fonts: &'a Rc<Fonts>,
     /// The parts of elements that the page speaks of, of those that are seldom spoken of.
     pub parts: Vec<Beside>,
+    /// The looks made last.
+    pub last: RefCell<Vec<Rc<Look>>>,
     /// What the page counts, the innermost last.
     pub counted: RefCell<Vec<(String, i32)>>,
     /// Where those of the elements now being gone through begin.
@@ -188,7 +190,22 @@ impl Maker<'_> {
         if !self.sheets.faces.is_empty() {
             look.own = self.lettering(&look);
         }
-        Rc::new(look)
+        self.shared(look)
+    }
+
+    /// `look`, held once for elements that look the same and stand near each other: it is
+    /// large, and long pages have many of them.
+    fn shared(&self, look: Look) -> Rc<Look> {
+        let mut last = self.last.borrow_mut();
+        if let Some(same) = last.iter().find(|l| ***l == look) {
+            return same.clone();
+        }
+        let own = Rc::new(look);
+        if last.len() >= 12 {
+            last.remove(0);
+        }
+        last.push(own.clone());
+        own
     }
 
     /// The page's own letters, when they come before any that the system has.
@@ -251,6 +268,8 @@ impl Maker<'_> {
         let open = self.counted.borrow().len();
         let level = self.level.replace(open);
         let mut kids = Vec::new();
+        // All its own words look the same.
+        let mut inner: Option<Rc<Look>> = None;
         let mut sign = None;
         if look.item {
             sign = self.sign(at, &look);
@@ -268,7 +287,8 @@ impl Maker<'_> {
                 }
                 Child::Text(_) if closed => {}
                 Child::Text(text) => {
-                    kids.push(words(text, &child_of(&look), link));
+                    let own = inner.get_or_insert_with(|| self.shared(look.child()));
+                    kids.push(words(text, own, link));
                 }
             }
         }
@@ -306,6 +326,9 @@ impl Maker<'_> {
         }
         made.sign = sign;
         made.span = span;
+        if made.look.display == Display::Table && made.look.gap[1] == Len::px(-1.0) {
+            share_frame(&mut made);
+        }
         if el.tag == "table" {
             made.columns = self.columns(at, &made.look);
         }
@@ -712,6 +735,29 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
         return (out, false);
     }
     (out, spaces > 0)
+}
+
+/// A table whose cells share their lines shares its own with them too.
+fn share_frame(table: &mut Bx) {
+    fn first(b: &Bx, depth: usize) -> Option<&Bx> {
+        let mut parts = b.kids.iter().filter(|_| depth < 4);
+        parts.find_map(|k| match k.look.display {
+            Display::Cell => Some(k),
+            Display::Row | Display::Group => first(k, depth + 1),
+            _ => None,
+        })
+    }
+    let cell = first(table, 0).map_or([0; 4], |c| c.look.border);
+    let frame = table.look.border;
+    let shared = (0..4).all(|n| cell[n] > 0 && cell[n] >= frame[n]) && frame != [0; 4];
+    let padded = table.look.padding.iter().any(|p| *p != Len::ZERO);
+    if shared || padded {
+        let own = Rc::make_mut(&mut table.look);
+        own.padding = [const { Len::ZERO }; 4];
+        if shared {
+            own.border = [0; 4];
+        }
+    }
 }
 
 /// Takes the first letter out of the words in `kids`, with the marks that stand at it, and

@@ -156,7 +156,8 @@ pub struct Look {
     /// Top, right, bottom, left, as everything with four sides here.
     pub inset: [Len; 4],
     pub float: Option<Side>,
-    pub clear: bool,
+    /// Goes below what floats at the left, and at the right.
+    pub clear: [bool; 2],
     pub margin: [Len; 4],
     pub padding: [Len; 4],
     pub border: [i32; 4],
@@ -166,6 +167,8 @@ pub struct Look {
     pub strokes: [Stroke; 4],
     /// At the top the left and the right, then at the bottom the right and the left.
     pub radius: [Len; 4],
+    /// How far down each bend goes, when that is not as far as it goes across.
+    pub radius_down: Option<[Len; 4]>,
     /// A line round it that takes no room, and how far out it is.
     pub outline: Option<(i32, Ink, Stroke)>,
     pub outline_off: i32,
@@ -290,7 +293,7 @@ impl Look {
             position: Position::Normal,
             inset: [const { Len::Auto }; 4],
             float: None,
-            clear: false,
+            clear: [false; 2],
             margin: [Len::ZERO; 4],
             padding: [Len::ZERO; 4],
             border: [0; 4],
@@ -298,6 +301,7 @@ impl Look {
             lined: [false; 4],
             strokes: [Stroke::Solid; 4],
             radius: [Len::ZERO; 4],
+            radius_down: None,
             outline: None,
             outline_off: 0,
             word_shades: Vec::new(),
@@ -512,20 +516,16 @@ pub fn looked(
             look.border[side] = 0;
         }
     }
-    // Words that a blend shows through have the colour that is most of it.
-    if core::mem::take(&mut look.in_words) {
-        let through = look.blends.first().map(Blend::middle);
-        let through = through.or(Some(look.paper)).filter(|i| i.a > 0);
-        if let Some(through) = through.filter(|_| look.ink.a < 255) {
-            look.ink = through;
-        }
+    // Words show what is behind them, and nothing else of it is seen.
+    if look.in_words && (look.ink.a == 255 || (look.blends.is_empty() && look.paper.a == 0)) {
+        look.in_words = false;
         look.blends.clear();
         look.paper = Ink::NONE;
     }
     // The older way to say how much room cells have: only where no sheet says it.
     if look.display == Display::Cell
         && let Some(room) = look.cell_room
-        && look.padding == [1.0, 6.0, 1.0, 1.0].map(Len::px)
+        && look.padding == [1.0; 4].map(Len::px)
     {
         look.padding = [const { Len::ZERO }; 4].map(|_| Len::px(room as f32));
     }
@@ -722,7 +722,10 @@ fn take(look: &mut Look, name: &str, from: &Look) {
             look.strokes = from.strokes;
             look.border_ink = from.border_ink;
         }
-        "border-radius" => look.radius = from.radius.clone(),
+        "border-radius" => {
+            look.radius = from.radius.clone();
+            look.radius_down = from.radius_down.clone();
+        }
         "position" => look.position = from.position,
         "float" => look.float = from.float,
         "visibility" => look.hidden = from.hidden,
@@ -1418,7 +1421,14 @@ fn set(
                 _ => None,
             };
         }
-        "clear" => look.clear = value != "none",
+        "clear" => {
+            look.clear = match value {
+                "left" | "inline-start" => [true, false],
+                "right" | "inline-end" => [false, true],
+                "both" => [true; 2],
+                _ => [false; 2],
+            };
+        }
         "margin" => four("", value, len, &mut look.margin),
         "padding" => four("", value, len, &mut look.padding),
         "width" | "inline-size" => look.width = sized(value, units).unwrap_or(Len::Auto),
@@ -1435,15 +1445,16 @@ fn set(
             look.ratio = pair.filter(|p| p.0 > 0.0 && p.1 > 0.0).map(|p| p.0 / p.1);
         }
         "border-radius" => {
-            // Corners that are not circles are as round as they are wide.
-            let across = value.split('/').next().unwrap_or("");
-            let parts: Vec<Len> = split_top(across, ' ')
-                .iter()
-                .filter_map(|w| len(w))
-                .collect();
-            if let Some(first) = parts.first() {
+            let read = |text: &str| -> Option<[Len; 4]> {
+                let parts: Vec<Len> = split_top(text, ' ').iter().filter_map(|w| len(w)).collect();
+                let first = parts.first()?;
                 let part = |n: usize, or: usize| parts.get(n).or(parts.get(or)).unwrap_or(first);
-                look.radius = [part(0, 0), part(1, 0), part(2, 0), part(3, 1)].map(Len::clone);
+                Some([part(0, 0), part(1, 0), part(2, 0), part(3, 1)].map(Len::clone))
+            };
+            let mut halves = value.split('/');
+            if let Some(across) = halves.next().and_then(read) {
+                look.radius = across;
+                look.radius_down = halves.next().and_then(read);
             }
         }
         "border-top-left-radius" | "border-start-start-radius" => corner(look, 0, value, units),

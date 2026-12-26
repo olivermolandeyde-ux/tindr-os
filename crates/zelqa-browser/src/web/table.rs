@@ -107,7 +107,12 @@ fn gather<'b>(b: &'b Bx, out: &mut Vec<Row<'b>>, covered: &mut Vec<u16>, depth: 
 
 /// The least and the most width of each column.
 #[inline(never)]
-pub fn columns_of(flow: &mut Flow, rows: &[Row<'_>], said: &[Len]) -> Vec<(i32, i32)> {
+pub fn columns_of(
+    flow: &mut Flow,
+    rows: &[Row<'_>],
+    said: &[Len],
+    between: i32,
+) -> Vec<(i32, i32)> {
     let mut columns: Vec<(i32, i32)> = Vec::new();
     let mut across: Vec<(usize, usize, (i32, i32))> = Vec::new();
     for row in rows {
@@ -135,7 +140,12 @@ pub fn columns_of(flow: &mut Flow, rows: &[Row<'_>], said: &[Len]) -> Vec<(i32, 
         let part = &mut columns[from..to];
         let count = part.len() as i32;
         let sum = part.iter().fold((0, 0), |s, c| (s.0 + c.0, s.1 + c.1));
-        let lacks = ((wants.0 - sum.0).max(0), (wants.1 - sum.1).max(0));
+        // The room between them is theirs too.
+        let gaps = between * (count - 1);
+        let lacks = (
+            (wants.0 - gaps - sum.0).max(0),
+            (wants.1 - gaps - sum.1).max(0),
+        );
         for (n, column) in part.iter_mut().enumerate() {
             let rest = |v: i32| v / count + i32::from((n as i32) < v % count);
             column.0 += rest(lacks.0);
@@ -189,7 +199,7 @@ fn fixed(rows: &[Row<'_>], said: &[Len], count: usize, room: i32) -> Vec<i32> {
 pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'b> {
     let between = b.look.gap[1].of(0);
     let rows = rows_of(b);
-    let columns = columns_of(flow, &rows, &b.columns);
+    let columns = columns_of(flow, &rows, &b.columns, between);
     let count = columns.len();
     // Cells that share their lines still begin at the table's own edge.
     let edge = between.max(0);
@@ -297,6 +307,15 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
         y += apart.max(0);
     }
     // Every cell as wide as its columns, and then the rows by the highest in each.
+    // The line under a row, where cells share theirs, is under what is in it.
+    let lines: Vec<i32> = rows
+        .iter()
+        .map(|r| {
+            r.row
+                .filter(|_| between < 0)
+                .map_or(0, |r| r.look.border[2])
+        })
+        .collect();
     let mut laid: Vec<Vec<(Frag<'b>, usize, usize)>> = Vec::with_capacity(rows.len());
     let mut highs: Vec<i32> = Vec::with_capacity(rows.len());
     for (n, row) in rows.iter().enumerate() {
@@ -325,7 +344,7 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
             }
             cells.push((frag, n, last));
         }
-        highs.push(high);
+        highs.push(high + lines[n]);
         laid.push(cells);
     }
     for cells in &laid {
@@ -374,7 +393,7 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
     }
     for cells in laid {
         for (mut frag, from, to) in cells {
-            let high = tops[to] + highs[to] - tops[from];
+            let high = tops[to] + highs[to] - tops[from] - lines[to];
             let left = (high - frag.filled).max(0);
             match frag.look.as_ref().map(|l| l.hang) {
                 Some(Hang::Middle) => frag.inwards(0, left / 2),

@@ -36,17 +36,22 @@ fn cross(a: PxRect, b: PxRect) -> PxRect {
 /// How round the corners of a box as large as `rect` are.
 fn rounded(look: &Look, rect: PxRect) -> Round {
     let (w, h) = (rect.w.max(0), rect.h.max(0));
-    let own = look.radius.each_ref().map(|r| r.of(w.min(h)).max(0));
+    let wide = look.radius.each_ref().map(|r| r.of(w).max(0));
+    let down = look.radius_down.as_ref().unwrap_or(&look.radius);
+    let tall = down.each_ref().map(|r| r.of(h).max(0));
     // Where two on a side have no room, all are less by the same share.
-    let [a, b, c, d] = own;
-    let sides = [(a + b, w), (c + d, w), (a + d, h), (b + c, h)];
+    let sides = [
+        (wide[0].saturating_add(wide[1]), w),
+        (wide[2].saturating_add(wide[3]), w),
+        (tall[0].saturating_add(tall[3]), h),
+        (tall[1].saturating_add(tall[2]), h),
+    ];
     let tight = sides.into_iter().filter(|(sum, room)| sum > room);
-    let least = tight.min_by_key(|(sum, room)| i64::from(*room) * 4096 / i64::from(*sum));
+    let least = tight.min_by_key(|(sum, room)| i64::from(*room) * 65_536 / i64::from(*sum));
+    let own = Round { wide, tall };
     match least {
-        Some((sum, room)) => {
-            Round(own.map(|r| (i64::from(r) * i64::from(room) / i64::from(sum)) as i32))
-        }
-        None => Round(own),
+        Some((sum, room)) => own.each(|r| (i64::from(r) * i64::from(room) / i64::from(sum)) as i32),
+        None => own,
     }
 }
 
@@ -59,8 +64,7 @@ fn within(rect: PxRect, round: Round, look: &Look) -> (PxRect, Round) {
         (rect.w - left - right).max(0),
         (rect.h - top - low).max(0),
     );
-    let widest = look.border.into_iter().max().unwrap_or(0);
-    (inner, round.each(|r| r - widest))
+    (inner, round.within(look.border))
 }
 
 /// What holds for all that is painted inside a box.
@@ -87,6 +91,8 @@ struct Painter<'a> {
     depth: usize,
     /// Where the ground of the box being painted ended, and what was cut then.
     ground: Option<(usize, Cut)>,
+    /// The boxes that are seen only through the words in them.
+    seen_in: Vec<(PxRect, Rc<Look>)>,
 }
 
 /// A box that is painted after what is around it, by its layer.
@@ -115,7 +121,7 @@ impl<'a> Painter<'a> {
     }
 
     fn panel(&mut self, look: &Look, rect: PxRect, inside: &Inside) {
-        if look.masked {
+        if look.masked || look.in_words {
             return;
         }
         let ink = |i: Ink| {
@@ -264,6 +270,60 @@ impl<'a> Painter<'a> {
                 inside: true,
             };
             self.push(paint, inside);
+        }
+    }
+
+    /// The box that words at `at` are to show, the innermost.
+    fn behind_words(&self, at: (i32, i32)) -> Option<(PxRect, Rc<Look>)> {
+        let mut all = self.seen_in.iter().rev();
+        all.find(|(rect, _)| rect.contains(at.0, at.1 - 2)).cloned()
+    }
+
+    /// Words with the colours of the box they are to show, a letter at a time.
+    fn shown_through(
+        &mut self,
+        text: &str,
+        (x, base): (i32, i32),
+        look: &Look,
+        (ground, over): (PxRect, &Look),
+        inside: &Inside,
+    ) {
+        let mut from = 0;
+        let many = text.len() > 400;
+        for (at, c) in text.char_indices() {
+            let end = at + c.len_utf8();
+            if !(many && end < text.len()) {
+                let part = &text[from..end];
+                let left = super::boxes::whole(super::boxes::wide(&text[..from], look));
+                let wide = super::boxes::whole(super::boxes::wide(part, look));
+                let middle = (
+                    x + left + wide / 2 - ground.x,
+                    base - look.size() as i32 / 3 - ground.y,
+                );
+                let ink = over.blends.iter().rev().fold(over.paper, |under, blend| {
+                    let ink = blend.at(PxRect::new(0, 0, ground.w, ground.h), middle);
+                    ink.over(under)
+                });
+                let ink = ink.over(inside.behind);
+                let ink = ink.faded(inside.fade).over(inside.through);
+                self.push(
+                    Paint::Text {
+                        x: x + left,
+                        baseline: base,
+                        text: part.to_string(),
+                        px: look.size(),
+                        bold: look.bold,
+                        face: face_of(look),
+                        own: look.own.clone(),
+                        color: color(ink),
+                        underline: look.underline,
+                        width: wide,
+                        tracking: look.tracking(),
+                    },
+                    inside,
+                );
+                from = end;
+            }
         }
     }
 
@@ -439,9 +499,15 @@ impl<'a> Painter<'a> {
                     .all(|s| s.is_auto() || *s == Len::Sum(0.0, 100.0)),
                 None => true,
             };
+            if look.in_words && self.seen_in.len() < 1000 {
+                self.seen_in.push((rect, look.clone()));
+            }
             let over = look.blends.iter().enumerate().rev();
             let over = over.filter(|(n, _)| whole(*n)).map(|(_, b)| b.middle());
             for ink in core::iter::once(look.paper).chain(over) {
+                if look.in_words {
+                    break;
+                }
                 inside.behind = ink.over(inside.behind);
             }
             if look.cut {
@@ -517,6 +583,9 @@ impl<'a> Painter<'a> {
                 if !look.hidden {
                     let rect = PxRect::new(inside.x + x, inside.y + y, *w, *h);
                     self.panel(look, rect, inside);
+                    if look.in_words && self.seen_in.len() < 1000 {
+                        self.seen_in.push((rect, look.clone()));
+                    }
                 }
             }
             Mark::Words {
@@ -527,10 +596,14 @@ impl<'a> Painter<'a> {
                 look,
                 link,
             } => {
-                if look.hidden || look.ink.a == 0 {
+                let (x, base) = (inside.x + x, inside.y + base);
+                let through = match look.ink.a < 255 && !self.seen_in.is_empty() {
+                    true => self.behind_words((x, base)),
+                    false => None,
+                };
+                if look.hidden || (look.ink.a == 0 && through.is_none()) {
                     return;
                 }
-                let (x, base) = (inside.x + x, inside.y + base);
                 let size = look.size() as i32;
                 let rect = PxRect::new(x, base - size, *wide, size * 5 / 4);
                 let seen = cross(rect, inside.cut);
@@ -540,11 +613,10 @@ impl<'a> Painter<'a> {
                 let ink = look.ink.over(inside.behind);
                 let ink = ink.faded(inside.fade).over(inside.through);
                 self.low = self.low.max(seen.y + seen.h);
-                // A shadow with a soft edge would need the letters blurred: it is left out.
-                for shade in look.word_shades.iter().rev().filter(|s| s.blur <= 2) {
-                    let own = shade.ink.over(inside.behind);
+                for shade in look.word_shades.iter().rev() {
+                    let own = shade.ink.faded(inside.fade);
                     self.push(
-                        Paint::Text {
+                        Paint::Haze {
                             x: x + shade.by.0,
                             baseline: base + shade.by.1,
                             text: text.clone(),
@@ -552,13 +624,17 @@ impl<'a> Painter<'a> {
                             bold: look.bold,
                             face: face_of(look),
                             own: look.own.clone(),
-                            color: color(own.faded(inside.fade).over(inside.through)),
-                            underline: false,
+                            ink: (color(own), own.a),
                             width: *wide,
                             tracking: look.tracking(),
+                            blur: shade.blur,
                         },
                         inside,
                     );
+                }
+                if let Some((ground, over)) = through {
+                    self.shown_through(text, (x, base), look, (ground, &over), inside);
+                    return;
                 }
                 self.push(
                     Paint::Text {
@@ -658,6 +734,7 @@ pub fn show_in(root: &Element, sheets: &Sheets, fonts: &Rc<Fonts>, wide: i32, hi
         holding: sheets.holding(window.wide, window.high),
         window,
         counted: RefCell::default(),
+        last: RefCell::default(),
         level: Cell::new(0),
         parts: [Beside::Letter, Beside::Marker]
             .into_iter()
@@ -742,6 +819,7 @@ pub fn show_in(root: &Element, sheets: &Sheets, fonts: &Rc<Fonts>, wide: i32, hi
         low: 0,
         depth: 0,
         ground: None,
+        seen_in: Vec::new(),
     };
     let inside = Inside {
         x: 0,
