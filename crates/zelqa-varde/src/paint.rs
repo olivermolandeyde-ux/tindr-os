@@ -750,16 +750,22 @@ impl Scene<'_> {
     /// The edge of a button that cannot be used, in high contrast: broken, so that it
     /// is told from one that can by more than the colour of its words.
     fn dashed_edge(&self, c: &mut Canvas<'_>, r: Rect) {
-        let (k, ink, t) = (self.k, self.p.line, 2 * self.k);
+        let (k, t) = (self.k, 2 * self.k);
+        // The hairline colour is too faint to say that here is a key, above all on a light
+        // surface: the muted text colour is used, and in high contrast the full line.
+        let (ink, alpha) = match self.p.is_high() {
+            true => (self.p.line, 255),
+            false => (self.p.text_muted, 150),
+        };
         for x in (r.x..r.x + r.w).step_by(8 * k as usize) {
             let w = (4 * k).min(r.x + r.w - x);
-            c.fill_round_rect(Rect::new(x, r.y, w, t), 0, ink, 255);
-            c.fill_round_rect(Rect::new(x, r.y + r.h - t, w, t), 0, ink, 255);
+            c.fill_round_rect(Rect::new(x, r.y, w, t), 0, ink, alpha);
+            c.fill_round_rect(Rect::new(x, r.y + r.h - t, w, t), 0, ink, alpha);
         }
         for y in (r.y..r.y + r.h).step_by(8 * k as usize) {
             let h = (4 * k).min(r.y + r.h - y);
-            c.fill_round_rect(Rect::new(r.x, y, t, h), 0, ink, 255);
-            c.fill_round_rect(Rect::new(r.x + r.w - t, y, t, h), 0, ink, 255);
+            c.fill_round_rect(Rect::new(r.x, y, t, h), 0, ink, alpha);
+            c.fill_round_rect(Rect::new(r.x + r.w - t, y, t, h), 0, ink, alpha);
         }
     }
 
