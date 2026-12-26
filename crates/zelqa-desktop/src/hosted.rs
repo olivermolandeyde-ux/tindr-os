@@ -300,7 +300,7 @@ impl Desktop {
             // Where the app is: kept, so that a search for another page is a change.
             // Where the welcome is: not a choice, and nothing Undo goes back to.
             setting::WELCOME => {
-                if value <= 4 {
+                if value <= 5 {
                     self.welcome = value;
                 }
                 return false;

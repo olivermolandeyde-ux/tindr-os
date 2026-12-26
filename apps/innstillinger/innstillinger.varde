@@ -190,9 +190,9 @@ app ZelqaInnstillinger {
                         if tall("velkommen") == 1 {
                             Ikon("merke:zelqa")
                             Tekst("Velkommen til ZELQA").stil(.uthevet)
-                            Tekst("Tre korte valg, så er maskinen din. Alt kan endres senere i Innstillinger.").stil(.dempet)
+                            Tekst("Fire korte steg, så er maskinen din. Alt kan endres senere i Innstillinger.").stil(.dempet)
                         } else {
-                            Tekst("Steg \(tall("velkommen") - 1) av 3").stil(.dempet)
+                            Tekst("Steg \(tall("velkommen") - 1) av 4").stil(.dempet)
                         }
                         if tall("velkommen") == 2 {
                             Tekst("Hvilket tastatur har du?").stil(.uthevet)
@@ -222,8 +222,62 @@ app ZelqaInnstillinger {
                                     }
                                 }
                             }
+                            Kolonne(avstand: .m, justering: .strekk) {
+                                Rekke(fordeling: .mellomrom) {
+                                    Tekst("Høy kontrast")
+                                    Bryter(på("kontrast")) { snu("kontrast") }
+                                }
+                            }.utfylling(.m).stil(.dempet).maksBredde(420)
+                            Tekst("Bakgrunn").stil(.dempet)
+                            Rutenett(kolonner: 6, avstand: .s) {
+                                for nummer in 0..<bakgrunner().antall {
+                                    if nummer == tall("bakgrunn") {
+                                        Knapp("bakgrunn:\(nummer)") { velg("\(nummer)") }.stil(.uthevet).etikett(bakgrunner()[nummer])
+                                    } else {
+                                        Knapp("bakgrunn:\(nummer)") { velg("\(nummer)") }.etikett(bakgrunner()[nummer])
+                                    }
+                                }
+                            }.maksBredde(560)
                         }
                         if tall("velkommen") == 4 {
+                            Tekst("Slik vil du ha det").stil(.uthevet)
+                            Kolonne(avstand: .m, justering: .strekk) {
+                                Rekke(fordeling: .mellomrom) {
+                                    Tekst("12 timer (a.m. og p.m.)")
+                                    Bryter(på("tid12")) { snu("tid12") }
+                                }
+                                Rekke(fordeling: .mellomrom) {
+                                    Tekst("Vis dato i topplinja")
+                                    Bryter(på("dato")) { snu("dato") }
+                                }
+                                Rekke(fordeling: .mellomrom) {
+                                    Tekst("Naturlig rulling")
+                                    Bryter(på("naturlig")) { snu("naturlig") }
+                                }
+                                Rekke(fordeling: .mellomrom) {
+                                    Tekst("Pekerfart")
+                                    Rekke(avstand: .xs) {
+                                        for (nummer, navn) in [(0, "Sakte"), (1, "Vanlig"), (2, "Rask")] {
+                                            if tall("fart") == nummer {
+                                                Knapp(navn) { sett("fart", "\(nummer)") }.stil(.uthevet)
+                                            } else {
+                                                Knapp(navn) { sett("fart", "\(nummer)") }
+                                            }
+                                        }
+                                    }.stil(.dempet)
+                                }
+                            }.utfylling(.m).stil(.dempet).maksBredde(420)
+                            if på("lydkort") {
+                                Kolonne(avstand: .s, justering: .strekk) {
+                                    Rekke(fordeling: .mellomrom) {
+                                        Tekst("Volum")
+                                        Tekst(nivå(tall("volum"))).stil(.dempet)
+                                    }
+                                    Glidebryter(verdi: tall("volum"), til: 100) { ny in sett("volum", "\(ny)") }
+                                }.utfylling(.m).stil(.dempet).maksBredde(420)
+                            }
+                        }
+                        if tall("velkommen") == 5 {
                             Tekst("Velg et bilde av deg selv").stil(.uthevet)
                             Rutenett(kolonner: 3, avstand: .s) {
                                 for nummer in 0..<dyr().antall {
@@ -234,12 +288,18 @@ app ZelqaInnstillinger {
                                     }
                                 }
                             }.maksBredde(340)
+                            // A photograph of the user. ZELQA has no driver for a camera yet, so the key is
+                            // there, off, and says why (docs/STUBS.md).
+                            Kolonne(avstand: .xs, justering: .midt) {
+                                Knapp("Ta bilde") {}.stil(.dempet).etikett("Ta bilde, ikke tilgjengelig")
+                                Tekst("Kameraet virker ikke ennå.").stil(.dempet)
+                            }
                         }
-                    }.utfylling(.xl)
+                    }.utfylling(.m)
                 }.stil(.dempet)
                 Rekke(fordeling: .mellomrom) {
                     Rekke {
-                        if tall("velkommen") < 4 {
+                        if tall("velkommen") < 5 {
                             Knapp("Hopp over") { sett("velkommen", "0") }.stil(.dempet).snarvei("\u{1b}")
                         }
                     }
@@ -247,7 +307,7 @@ app ZelqaInnstillinger {
                         if tall("velkommen") > 1 {
                             Knapp("‹") { sett("velkommen", "\(tall("velkommen") - 1)") }.stil(.dempet).etikett("Tilbake")
                         }
-                        if tall("velkommen") < 4 {
+                        if tall("velkommen") < 5 {
                             Knapp("Neste") { sett("velkommen", "\(tall("velkommen") + 1)") }.stil(.uthevet).snarvei("\n")
                         } else {
                             Knapp("Ferdig") { sett("velkommen", "0") }.stil(.uthevet).snarvei("\n").snarvei("\u{1b}")
@@ -405,6 +465,12 @@ app ZelqaInnstillinger {
                         }
                         if valgt() == "Bruker" {
                             Tekst("Velg et bilde av deg selv").stil(.dempet)
+                            // A photograph of the user. ZELQA has no driver for a camera yet, so the key is
+                            // there, off, and says why (docs/STUBS.md).
+                            Kolonne(avstand: .xs, justering: .midt) {
+                                Knapp("Ta bilde") {}.stil(.dempet).etikett("Ta bilde, ikke tilgjengelig")
+                                Tekst("Kameraet virker ikke ennå.").stil(.dempet)
+                            }
                             Rutenett(kolonner: 3, avstand: .s) {
                                 for nummer in 0..<dyr().antall {
                                     if nummer + 1 == tall("bruker") {

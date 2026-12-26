@@ -1142,9 +1142,9 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, (x, y));
         }
-        // What `app-welcome` sees: the greeting, and the last step after Enter thrice.
+        // What `app-welcome` sees: the greeting, and the last step after Enter four times.
         "desktop-welcome" | "desktop-welcome-done" => {
-            let enters = if name == "desktop-welcome" { 0 } else { 3 };
+            let enters = if name == "desktop-welcome" { 0 } else { 4 };
             let (desktop, clicks) = welcome_desktop(c.width(), c.height(), enters)?;
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, clicks[clicks.len() - 1]);
@@ -1549,6 +1549,7 @@ mod tests {
             ("welcome-2", false, &[(WELCOME, 2)][..]),
             ("welcome-3", false, &[(WELCOME, 3)][..]),
             ("welcome-4", false, &[(WELCOME, 4)][..]),
+            ("welcome-5", false, &[(WELCOME, 5)][..]),
             ("welcome-2-light", true, &[(WELCOME, 2)][..]),
             ("welcome-3-light", true, &[(WELCOME, 3)][..]),
         ] {

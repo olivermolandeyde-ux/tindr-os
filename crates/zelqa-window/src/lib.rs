@@ -148,7 +148,7 @@ pub mod setting {
     /// Whether the desktop is heard when it starts, and when it says something.
     pub const START_SOUND: u8 = 29;
     pub const NOTICE_SOUND: u8 = 30;
-    /// Which step of the welcome is shown, 1 to 4; 0 when there is none.
+    /// Which step of the welcome is shown, 1 to 5; 0 when there is none.
     pub const WELCOME: u8 = 31;
     /// Asks for one of the sounds to be heard, by its number.
     pub const PLAY: u8 = 202;

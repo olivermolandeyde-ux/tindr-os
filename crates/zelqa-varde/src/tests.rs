@@ -5616,22 +5616,31 @@ fn the_welcome_leads_through_the_choices_and_ends_in_the_settings() {
         ("Svensk", "Hvilket tastatur har du?"),
         ("Neste", "Lyst eller mørkt?"),
         ("tema:0", "Lyst eller mørkt?"),
+        ("bakgrunn:3", "Lyst eller mørkt?"),
+        ("Neste", "Slik vil du ha det"),
+        ("Rask", "Slik vil du ha det"),
         ("Neste", "Velg et bilde av deg selv"),
         ("bruker:2", "Velg et bilde av deg selv"),
-        ("‹", "Lyst eller mørkt?"),
+        ("‹", "Slik vil du ha det"),
         ("Neste", "Velg et bilde av deg selv"),
     ] {
         b.click(press);
         settle(&mut b);
         b.shows(then);
     }
-    b.shows("Steg 3 av 3");
+    b.shows("Steg 4 av 4");
     b.click("Ferdig");
     settle(&mut b);
     // Back among the pages, with what was chosen on the way.
     b.shows("Om ZELQA");
     let asked = asked(&b);
-    for (name, value) in [("tastatur", "1"), ("mørk", "0"), ("bruker", "3")] {
+    for (name, value) in [
+        ("tastatur", "1"),
+        ("mørk", "0"),
+        ("bakgrunn", "3"),
+        ("fart", "2"),
+        ("bruker", "3"),
+    ] {
         assert!(asked.contains(&(name.into(), value.into())), "{asked:?}");
     }
     assert_eq!(asked.last().unwrap(), &("velkommen".into(), "0".into()));
@@ -5650,7 +5659,7 @@ fn the_welcome_can_be_left_from_the_keyboard_and_its_buttons_stay_put() {
     let at = |b: &Bench, text: &str| b.centre(b.find(Kind::Button, text));
     let mut b = start();
     let next = at(&b, "Neste");
-    for _ in 0..2 {
+    for _ in 0..3 {
         b.click("Neste");
         settle(&mut b);
         assert_eq!(at(&b, "Neste"), next);

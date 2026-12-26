@@ -6,6 +6,6 @@ stubs listed here.
 
 | Where | What is missing | Added in | Must be gone by |
 |---|---|---|---|
-| — | No stubs. | — | — |
+| `apps/innstillinger` «Ta bilde» (welcome and Bruker) | A camera driver. The key is shown off and says so; Oliver asked for the UI first (26 December). | M22 | M22 closed |
 
 Notes (not stubs): `just image` packages `zelqa-boot` and the kernel (D23).
