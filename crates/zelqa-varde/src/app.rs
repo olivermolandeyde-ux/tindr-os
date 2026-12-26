@@ -347,6 +347,21 @@ impl App {
 
     /// Takes in a new picture from the app, if one has come.
     fn settle(&mut self) {
+        // A page that has got its style has another shape.
+        if core::mem::take(&mut self.host.restyled) && !self.host.changed {
+            self.arrange();
+            let nodes = self.host.tree.nodes.iter();
+            let pages: Vec<i32> = nodes
+                .filter(|n| n.kind == Kind::Web)
+                .map(|n| n.id)
+                .collect();
+            for id in pages {
+                if !self.scrolled.iter().any(|s| s.0 == id && s.1 > 0) {
+                    self.go_to_named_place(id);
+                }
+            }
+            self.stale = true;
+        }
         // A canvas that is told its size draws again; one that never settles is let be.
         for _ in 0..4 {
             // The values are the system's, so the app is asked to look at them again.

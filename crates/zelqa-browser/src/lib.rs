@@ -19,6 +19,7 @@ pub mod js;
 pub mod layout;
 pub mod pages;
 pub mod render;
+pub mod web;
 
 #[cfg(test)]
 mod tests;

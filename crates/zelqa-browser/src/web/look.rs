@@ -1,0 +1,1315 @@
+// SPDX-License-Identifier: Apache-2.0
+//! How an element looks once all that is said of it has been weighed: every property the
+//! layout and the painting go by.
+
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use zelqa_gfx::Family;
+
+use super::sheet::{Decl, split_top};
+use super::value::{Ink, Len, Names, Units, filled, ink, length, number, round};
+use crate::html::Element;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Display {
+    None,
+    /// Not a box itself: its children stand where it would.
+    Contents,
+    Block,
+    Inline,
+    InlineBlock,
+    Flex,
+    InlineFlex,
+    Grid,
+    InlineGrid,
+    Table,
+    Group,
+    Row,
+    Cell,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position {
+    Normal,
+    /// Moved from where it is, or at least what others are placed by.
+    Moved,
+    Free,
+    Fixed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Across {
+    Start,
+    Middle,
+    End,
+}
+
+/// How things are placed where there is room left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Align {
+    Auto,
+    Start,
+    Middle,
+    End,
+    Stretch,
+    Baseline,
+    Between,
+    Around,
+    Evenly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spaces {
+    /// Runs of them are one, and lines are broken where they must.
+    Normal,
+    NoWrap,
+    /// Kept, also the line breaks.
+    Kept,
+    /// Only the line breaks are kept.
+    Lines,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Letters {
+    AsWritten,
+    Upper,
+    Lower,
+    Capital,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LineHeight {
+    Normal,
+    Times(f32),
+    Px(f32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sign {
+    None,
+    Dot,
+    Number,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Track {
+    Size(Len),
+    /// A share of what is left over.
+    Share(f32),
+    /// No less than the first and no more than the second.
+    Between(Box<Track>, Box<Track>),
+    Auto,
+    /// As many as there is room for; with `true` those left empty take none.
+    Repeat(Vec<Track>, bool),
+}
+
+/// Where in a grid: a line, counted from the end when below 0, or how many to cover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Line {
+    Auto,
+    At(i32),
+    Span(u32),
+    Area(String),
+}
+
+/// A colour that goes over into another, and which way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Blend {
+    pub from: Ink,
+    pub to: Ink,
+    pub down: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Look {
+    pub display: Display,
+    pub position: Position,
+    /// Top, right, bottom, left, as everything with four sides here.
+    pub inset: [Len; 4],
+    pub float: Option<Side>,
+    pub clear: bool,
+    pub margin: [Len; 4],
+    pub padding: [Len; 4],
+    pub border: [i32; 4],
+    pub border_ink: [Ink; 4],
+    /// Which sides have a line at all, whatever its width.
+    lined: [bool; 4],
+    pub radius: Len,
+    pub width: Len,
+    pub height: Len,
+    pub least: [Len; 2],
+    pub most: [Len; 2],
+    pub border_box: bool,
+    /// The width for a height of 1.
+    pub ratio: Option<f32>,
+    pub px: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub family: Family,
+    pub line: LineHeight,
+    pub ink: Ink,
+    pub underline: bool,
+    pub across: Across,
+    pub letters: Letters,
+    pub spaces: Spaces,
+    /// Above or below the line, for the small letters of notes and powers.
+    pub raised: i32,
+    /// More room between the letters, in pixels.
+    pub spacing: f32,
+    pub middle: bool,
+    pub paper: Ink,
+    pub blend: Option<Blend>,
+    pub opacity: f32,
+    pub hidden: bool,
+    pub cut: bool,
+    pub layer: Option<i32>,
+    pub sign: Sign,
+    pub item: bool,
+    pub shift: Option<[Len; 2]>,
+    // Of a box that lays its children out in a row or a grid.
+    pub down: bool,
+    pub backwards: bool,
+    pub wraps: bool,
+    pub justify: Align,
+    pub align: Align,
+    pub align_all: Align,
+    pub justify_items: Align,
+    pub gap: [Len; 2],
+    pub columns: Vec<Track>,
+    pub rows: Vec<Track>,
+    pub auto_columns: Track,
+    pub auto_rows: Track,
+    pub areas: Vec<Vec<String>>,
+    pub by_column: bool,
+    // Of a child in one.
+    pub grow: f32,
+    pub shrink: f32,
+    pub basis: Len,
+    pub order: i32,
+    pub align_self: Align,
+    pub justify_self: Align,
+    pub column: [Line; 2],
+    pub row: [Line; 2],
+    /// The words a `::before` or `::after` has.
+    pub content: Option<String>,
+    pub names: Rc<Names>,
+}
+
+impl Look {
+    pub fn first() -> Self {
+        Look {
+            display: Display::Inline,
+            position: Position::Normal,
+            inset: [const { Len::Auto }; 4],
+            float: None,
+            clear: false,
+            margin: [Len::ZERO; 4],
+            padding: [Len::ZERO; 4],
+            border: [0; 4],
+            border_ink: [Ink::BLACK; 4],
+            lined: [false; 4],
+            radius: Len::ZERO,
+            width: Len::Auto,
+            height: Len::Auto,
+            least: [const { Len::Auto }; 2],
+            most: [const { Len::Auto }; 2],
+            border_box: false,
+            ratio: None,
+            px: 16.0,
+            bold: false,
+            italic: false,
+            family: Family::Ui,
+            line: LineHeight::Normal,
+            ink: Ink::BLACK,
+            underline: false,
+            across: Across::Start,
+            letters: Letters::AsWritten,
+            spaces: Spaces::Normal,
+            raised: 0,
+            spacing: 0.0,
+            middle: false,
+            paper: Ink::NONE,
+            blend: None,
+            opacity: 1.0,
+            hidden: false,
+            cut: false,
+            layer: None,
+            sign: Sign::Dot,
+            item: false,
+            shift: None,
+            down: false,
+            backwards: false,
+            wraps: false,
+            justify: Align::Start,
+            align: Align::Stretch,
+            align_all: Align::Stretch,
+            justify_items: Align::Stretch,
+            gap: [Len::ZERO; 2],
+            columns: Vec::new(),
+            rows: Vec::new(),
+            auto_columns: Track::Auto,
+            auto_rows: Track::Auto,
+            areas: Vec::new(),
+            by_column: false,
+            grow: 0.0,
+            shrink: 1.0,
+            basis: Len::Auto,
+            order: 0,
+            align_self: Align::Auto,
+            justify_self: Align::Auto,
+            column: [const { Line::Auto }; 2],
+            row: [const { Line::Auto }; 2],
+            content: None,
+            names: Rc::new(Names::new()),
+        }
+    }
+
+    /// What a child begins with: only what is handed down.
+    pub fn child(&self) -> Self {
+        Look {
+            px: self.px,
+            bold: self.bold,
+            italic: self.italic,
+            family: self.family,
+            line: self.line,
+            ink: self.ink,
+            // Drawn under all that is inside, though strictly not handed down.
+            underline: self.underline,
+            across: self.across,
+            letters: self.letters,
+            spaces: self.spaces,
+            raised: self.raised,
+            spacing: self.spacing,
+            hidden: self.hidden,
+            sign: self.sign,
+            names: self.names.clone(),
+            ..Look::first()
+        }
+    }
+
+    pub fn size(&self) -> u32 {
+        round(self.px).clamp(6, 200) as u32
+    }
+
+    /// The room between the letters, in thousandths of their size.
+    pub fn tracking(&self) -> i32 {
+        round(self.spacing * 1000.0 / self.size() as f32).clamp(-500, 5000)
+    }
+
+    /// How high a line of its letters is.
+    pub fn line_height(&self) -> i32 {
+        let high = match self.line {
+            LineHeight::Normal => self.px * 1.35,
+            LineHeight::Times(n) => self.px * n,
+            LineHeight::Px(px) => px,
+        };
+        round(high).clamp(0, 1000)
+    }
+
+    pub fn is_block(&self) -> bool {
+        !matches!(
+            self.display,
+            Display::Inline
+                | Display::InlineBlock
+                | Display::InlineFlex
+                | Display::InlineGrid
+                | Display::Contents
+                | Display::None
+        )
+    }
+
+    pub fn is_free(&self) -> bool {
+        matches!(self.position, Position::Free | Position::Fixed)
+    }
+}
+
+/// What the page is laid out for.
+#[derive(Debug, Clone, Copy)]
+pub struct Window {
+    pub wide: f32,
+    pub high: f32,
+    /// The size of the letters of `<html>`, which `rem` counts by.
+    pub rem: f32,
+}
+
+/// Weighs what is said of an element: `said` by rules, the ones that count most last,
+/// and `own` in its `style`.
+pub fn looked(
+    el: &Element,
+    parent: &Look,
+    said: &[&[Decl]],
+    own: &[Decl],
+    window: &Window,
+) -> Look {
+    let mut look = parent.child();
+    // A line that is asked for and not measured is this wide.
+    look.border = [3; 4];
+    hints(el, &mut look);
+    let all = || said.iter().copied().flatten().chain(own);
+    // Names first: whatever uses them may stand before them.
+    if all().any(|d| d.name.starts_with("--")) {
+        let mut names = (*look.names).clone();
+        for heavy in [false, true] {
+            for d in all().filter(|d| d.important == heavy && d.name.starts_with("--")) {
+                if names.len() < 4096 || names.contains_key(&d.name) {
+                    names.insert(d.name.clone(), d.value.clone());
+                }
+            }
+        }
+        look.names = Rc::new(names);
+    }
+    // The size of its letters next, which other lengths count by, and then its ink.
+    for turn in 0..3 {
+        for heavy in [false, true] {
+            for d in all() {
+                let kind = match d.name.as_str() {
+                    "font-size" | "font" => 0,
+                    "color" => 1,
+                    _ => 2,
+                };
+                let first_of_font = turn == 2 && d.name == "font";
+                if d.important == heavy && (kind == turn || first_of_font) {
+                    say(&mut look, d, parent, window, turn);
+                }
+            }
+        }
+    }
+    for side in 0..4 {
+        if !look.lined[side] {
+            look.border[side] = 0;
+        }
+    }
+    // What floats or stands free is a box, whatever it was.
+    if look.is_free() || look.float.is_some() {
+        look.display = as_block(look.display);
+    }
+    look
+}
+
+/// The kind of box `display` is when it may not stand in a line.
+pub fn as_block(display: Display) -> Display {
+    match display {
+        Display::Inline | Display::InlineBlock => Display::Block,
+        Display::InlineFlex => Display::Flex,
+        Display::InlineGrid => Display::Grid,
+        other => other,
+    }
+}
+
+/// What the page's older way of saying it, in attributes, comes to.
+fn hints(el: &Element, look: &mut Look) {
+    let pixels = |name: &str| -> Option<Len> {
+        let text = el.attr(name)?.trim();
+        let (v, unit) = number(text)?;
+        (v >= 0.0).then(|| match unit {
+            "%" => Len::Sum(0.0, v),
+            _ => Len::px(v),
+        })
+    };
+    if matches!(
+        el.tag.as_str(),
+        "img" | "table" | "td" | "th" | "canvas" | "video" | "iframe" | "col" | "hr"
+    ) {
+        if let Some(w) = pixels("width") {
+            look.width = w;
+        }
+        if let Some(h) = pixels("height") {
+            look.height = h;
+        }
+    }
+    if let Some(paper) = el.attr("bgcolor").and_then(|c| ink(c, look.ink)) {
+        look.paper = paper;
+    }
+    if el.tag == "font"
+        && let Some(color) = el.attr("color").and_then(|c| ink(c, look.ink))
+    {
+        look.ink = color;
+    }
+    match el.attr("align").map(str::to_ascii_lowercase).as_deref() {
+        Some("center") => look.across = Across::Middle,
+        Some("right") if el.tag == "img" || el.tag == "table" => look.float = Some(Side::Right),
+        Some("right") => look.across = Across::End,
+        Some("left") if el.tag == "img" || el.tag == "table" => look.float = Some(Side::Left),
+        _ => {}
+    }
+}
+
+fn say(look: &mut Look, decl: &Decl, parent: &Look, window: &Window, turn: usize) {
+    let filled_in;
+    let value = if decl.value.contains("var(") {
+        match filled(&decl.value, &look.names) {
+            Some(value) => {
+                filled_in = value;
+                filled_in.trim()
+            }
+            None => return,
+        }
+    } else {
+        decl.value.trim()
+    };
+    let lower = value.to_ascii_lowercase();
+    match lower.as_str() {
+        "" => return,
+        "inherit" => return take(look, &decl.name, parent),
+        // Those that are handed down stay so when nothing is wanted of them.
+        "unset" | "revert" | "revert-layer" => {
+            return take(look, &decl.name, &parent.child());
+        }
+        "initial" => return take(look, &decl.name, &Look::first()),
+        _ => {}
+    }
+    let units = Units {
+        em: if turn == 0 { parent.px } else { look.px },
+        rem: window.rem,
+        wide: window.wide,
+        high: window.high,
+    };
+    set(look, &decl.name, value, &lower, &units, parent, turn);
+}
+
+/// Takes one property as it is in `from`.
+fn take(look: &mut Look, name: &str, from: &Look) {
+    match name {
+        "all" => {
+            let kept = (look.names.clone(), look.display);
+            *look = from.clone();
+            (look.names, look.display) = kept;
+        }
+        "color" => look.ink = from.ink,
+        "background" | "background-color" => {
+            look.paper = from.paper;
+            look.blend = from.blend;
+        }
+        "background-image" => look.blend = from.blend,
+        "display" => look.display = from.display,
+        "font" => {
+            look.px = from.px;
+            look.bold = from.bold;
+            look.italic = from.italic;
+            look.family = from.family;
+            look.line = from.line;
+        }
+        "font-size" => look.px = from.px,
+        "font-weight" => look.bold = from.bold,
+        "font-style" => look.italic = from.italic,
+        "font-family" => look.family = from.family,
+        "line-height" => look.line = from.line,
+        "text-align" => look.across = from.across,
+        "text-decoration" | "text-decoration-line" => look.underline = from.underline,
+        "text-transform" => look.letters = from.letters,
+        "white-space" => look.spaces = from.spaces,
+        "width" => look.width = from.width.clone(),
+        "height" => look.height = from.height.clone(),
+        "max-width" => look.most[0] = from.most[0].clone(),
+        "max-height" => look.most[1] = from.most[1].clone(),
+        "min-width" => look.least[0] = from.least[0].clone(),
+        "min-height" => look.least[1] = from.least[1].clone(),
+        "margin" => look.margin = from.margin.clone(),
+        "padding" => look.padding = from.padding.clone(),
+        "border" => {
+            look.border = from.border;
+            look.lined = from.lined;
+            look.border_ink = from.border_ink;
+        }
+        "border-radius" => look.radius = from.radius.clone(),
+        "position" => look.position = from.position,
+        "float" => look.float = from.float,
+        "visibility" => look.hidden = from.hidden,
+        "opacity" => look.opacity = from.opacity,
+        "list-style" | "list-style-type" => look.sign = from.sign,
+        "box-sizing" => look.border_box = from.border_box,
+        "gap" => look.gap = from.gap.clone(),
+        "transform" | "translate" => look.shift = from.shift.clone(),
+        "overflow" => look.cut = from.cut,
+        _ => {}
+    }
+}
+
+/// Which of the four sides the end of a property's name speaks of.
+fn sides(name: &str) -> &'static [usize] {
+    match name {
+        "top" | "block-start" => &[0],
+        "right" | "inline-end" => &[1],
+        "bottom" | "block-end" => &[2],
+        "left" | "inline-start" => &[3],
+        "block" => &[0, 2],
+        "inline" => &[3, 1],
+        "" => &[0, 1, 2, 3],
+        _ => &[],
+    }
+}
+
+/// One to four values given to the sides `name` speaks of.
+fn four<T: Clone>(name: &str, value: &str, read: impl Fn(&str) -> Option<T>, to: &mut [T; 4]) {
+    let parts: Option<Vec<T>> = split_top(value, ' ').into_iter().map(read).collect();
+    let Some(parts) = parts.filter(|p| !p.is_empty() && p.len() <= 4) else {
+        return;
+    };
+    let which = sides(name);
+    if which.len() == 4 {
+        let at = |n: usize| match (n, parts.len()) {
+            (3, 2 | 3) => 1,
+            (n, len) if n < len => n,
+            (2, _) => 0,
+            _ => 0,
+        };
+        for side in 0..4 {
+            to[side] = parts[at(side)].clone();
+        }
+    } else {
+        for (n, &side) in which.iter().enumerate() {
+            to[side] = parts[n.min(parts.len() - 1)].clone();
+        }
+    }
+}
+
+fn line_style(word: &str) -> Option<bool> {
+    match word {
+        "none" | "hidden" => Some(false),
+        "solid" | "dashed" | "dotted" | "double" | "groove" | "ridge" | "inset" | "outset" => {
+            Some(true)
+        }
+        _ => None,
+    }
+}
+
+fn align(word: &str) -> Option<Align> {
+    let word = word.strip_prefix("safe ").unwrap_or(word);
+    Some(match word {
+        "auto" => Align::Auto,
+        "start" | "flex-start" | "self-start" | "left" => Align::Start,
+        "end" | "flex-end" | "self-end" | "right" => Align::End,
+        "center" => Align::Middle,
+        "stretch" | "normal" => Align::Stretch,
+        "baseline" | "first baseline" | "last baseline" => Align::Baseline,
+        "space-between" => Align::Between,
+        "space-around" => Align::Around,
+        "space-evenly" => Align::Evenly,
+        _ => return None,
+    })
+}
+
+/// The tracks of a grid. `None` for what is not understood.
+fn tracks(text: &str, units: &Units, depth: usize) -> Option<Vec<Track>> {
+    let mut out = Vec::new();
+    for word in split_top(text, ' ') {
+        // The names of lines are not followed.
+        if word.starts_with('[') {
+            continue;
+        }
+        let Some(inner) = word
+            .strip_prefix("repeat(")
+            .and_then(|w| w.strip_suffix(')'))
+        else {
+            out.push(track(word, units)?);
+            continue;
+        };
+        let (count, each) = inner.split_once(',')?;
+        let each = if depth < 2 {
+            tracks(each, units, depth + 1)?
+        } else {
+            return None;
+        };
+        match count.trim() {
+            "auto-fill" => out.push(Track::Repeat(each, false)),
+            "auto-fit" => out.push(Track::Repeat(each, true)),
+            count => {
+                for _ in 0..count.parse::<usize>().ok()?.min(200) {
+                    if out.len() + each.len() > 400 {
+                        break;
+                    }
+                    out.extend(each.iter().cloned());
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+fn track(word: &str, units: &Units) -> Option<Track> {
+    if let Some(share) = word.strip_suffix("fr") {
+        return share.parse().ok().map(Track::Share);
+    }
+    if let Some(inner) = word
+        .strip_prefix("minmax(")
+        .and_then(|w| w.strip_suffix(')'))
+    {
+        let parts = split_top(inner, ',');
+        let [low, high] = parts.as_slice() else {
+            return None;
+        };
+        return Some(Track::Between(
+            Box::new(track(low.trim(), units)?),
+            Box::new(track(high.trim(), units)?),
+        ));
+    }
+    if word == "auto" {
+        return Some(Track::Auto);
+    }
+    if let Some(inner) = word
+        .strip_prefix("fit-content(")
+        .and_then(|w| w.strip_suffix(')'))
+    {
+        let most = Track::Size(length(inner, units)?);
+        return Some(Track::Between(
+            Box::new(Track::Size(Len::MinContent)),
+            Box::new(most),
+        ));
+    }
+    length(word, units).map(Track::Size)
+}
+
+fn grid_line(text: &str) -> Line {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let count = words.iter().find_map(|w| w.parse::<i32>().ok());
+    if words.contains(&"span") {
+        return Line::Span(count.unwrap_or(1).clamp(1, 200) as u32);
+    }
+    match (count, words.as_slice()) {
+        (Some(at), _) if at != 0 => Line::At(at.clamp(-400, 400)),
+        (_, ["auto"] | []) => Line::Auto,
+        (_, [name, ..]) => Line::Area((*name).to_string()),
+    }
+}
+
+fn grid_lines(value: &str) -> [Line; 2] {
+    let (from, to) = value.split_once('/').unwrap_or((value, ""));
+    let from = grid_line(from);
+    let to = match (to.trim(), &from) {
+        // One name is both its lines.
+        ("", Line::Area(_)) => from.clone(),
+        (to, _) => grid_line(to),
+    };
+    [from, to]
+}
+
+/// The first and last colour of a gradient, and whether it runs up and down.
+fn gradient(text: &str, current: Ink) -> Option<Blend> {
+    let at = text.find("gradient(")?;
+    let inner = &text[at + 9..];
+    let mut depth = 1;
+    let close = inner.bytes().position(|b| {
+        depth += i32::from(b == b'(') - i32::from(b == b')');
+        depth == 0
+    })?;
+    let parts = split_top(&inner[..close], ',');
+    let inks: Vec<Ink> = parts
+        .iter()
+        .filter_map(|part| split_top(part, ' ').iter().find_map(|w| ink(w, current)))
+        .collect();
+    let (from, to) = (*inks.first()?, *inks.last()?);
+    if text[..at].ends_with("radial-") || text[..at].ends_with("conic-") {
+        // The middle and the edge are one here: what most of it looks like.
+        let even = from.toward(to, 0.6);
+        return Some(Blend {
+            from: even,
+            to: even,
+            down: true,
+        });
+    }
+    let way = parts.first().map_or("", |p| p.trim());
+    let turned = number(way)
+        .filter(|(_, unit)| *unit == "deg")
+        .map(|(v, _)| v);
+    let turned = turned.map(|v| ((v % 360.0) + 360.0) % 360.0);
+    let (down, back) = match (way, turned) {
+        (_, Some(v)) => {
+            let across = (45.0..135.0).contains(&v) || (225.0..315.0).contains(&v);
+            let back = if across {
+                v > 180.0
+            } else {
+                !(90.0..270.0).contains(&v)
+            };
+            (!across, back)
+        }
+        (way, _) if way.starts_with("to top") => (true, true),
+        (way, _) if way.starts_with("to left") => (false, true),
+        (way, _) if way.starts_with("to right") => (false, false),
+        _ => (true, false),
+    };
+    let (from, to) = if back { (to, from) } else { (from, to) };
+    Some(Blend { from, to, down })
+}
+
+/// The words of `content`.
+fn content(value: &str) -> Option<String> {
+    let mut out = String::new();
+    // What stands after a line is for those who listen.
+    for part in split_top(value.split(" / ").next()?, ' ') {
+        let quoted = ['"', '\'']
+            .iter()
+            .find_map(|q| part.strip_prefix(*q).and_then(|p| p.strip_suffix(*q)));
+        let Some(text) = quoted else {
+            if matches!(part, "none" | "normal") {
+                return None;
+            }
+            continue;
+        };
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c != '\\' {
+                out.push(c);
+                continue;
+            }
+            let mut code = 0u32;
+            let mut digits = 0;
+            while digits < 6
+                && let Some(d) = chars.peek().and_then(|c| c.to_digit(16))
+            {
+                code = code * 16 + d;
+                digits += 1;
+                chars.next();
+            }
+            if digits == 0 {
+                out.extend(chars.next());
+            } else {
+                chars.next_if_eq(&' ');
+                // Signs of a font that only the page has would be empty boxes.
+                let sign = char::from_u32(code).filter(|c| !('\u{e000}'..='\u{f8ff}').contains(c));
+                out.extend(sign);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The kind of letters a page means by a list of names.
+fn family(value: &str) -> Option<Family> {
+    value.split(',').find_map(|name| {
+        let name = name.trim().trim_matches(['"', '\'']).trim();
+        Some(match name {
+            "sans-serif" | "system-ui" | "ui-sans-serif" | "ui-rounded" | "-apple-system"
+            | "blinkmacsystemfont" | "arial" | "helvetica" | "helvetica neue" | "verdana"
+            | "tahoma" | "segoe ui" | "roboto" | "inter" | "open sans" | "noto sans" | "lato"
+            | "montserrat" | "poppins" | "source sans pro" | "work sans" | "dm sans" => Family::Ui,
+            "serif" | "ui-serif" | "times" | "times new roman" | "georgia" | "garamond"
+            | "palatino" | "cambria" | "source serif 4" | "source serif pro"
+            | "playfair display" | "merriweather" | "lora" | "linux libertine" | "newsreader"
+            | "fraunces" | "instrument serif" | "eb garamond" => Family::Serif,
+            "monospace" | "ui-monospace" | "courier" | "courier new" | "consolas" | "menlo"
+            | "monaco" | "sfmono-regular" | "jetbrains mono" | "fira code" | "ibm plex mono"
+            | "geist mono" | "space mono" | "dm mono" | "roboto mono" => Family::Mono,
+            _ => return None,
+        })
+    })
+}
+
+fn font_size(value: &str, units: &Units, parent: &Look) -> Option<f32> {
+    let px = match value {
+        "xx-small" => 9.0,
+        "x-small" => 10.0,
+        "small" => 13.0,
+        "medium" => 16.0,
+        "large" => 18.0,
+        "x-large" => 24.0,
+        "xx-large" => 32.0,
+        "xxx-large" => 48.0,
+        "smaller" => parent.px / 1.2,
+        "larger" => parent.px * 1.2,
+        _ => {
+            let len = length(value, units).filter(|l| !l.is_auto())?;
+            match len {
+                Len::Sum(px, share) => px + share * parent.px / 100.0,
+                other => other.of(round(parent.px)) as f32,
+            }
+        }
+    };
+    (px >= 0.0).then(|| px.clamp(0.0, 400.0))
+}
+
+fn line_height(value: &str, units: &Units, px: f32) -> Option<LineHeight> {
+    if value == "normal" {
+        return Some(LineHeight::Normal);
+    }
+    if let Some((times, "")) = number(value) {
+        return Some(LineHeight::Times(times.clamp(0.0, 20.0)));
+    }
+    match length(value, units)? {
+        Len::Sum(own, share) => Some(LineHeight::Px(
+            (own + share * px / 100.0).clamp(0.0, 1000.0),
+        )),
+        other => Some(LineHeight::Px(other.of(round(px)) as f32)),
+    }
+}
+
+fn is_bold(value: &str) -> Option<bool> {
+    match value {
+        "bold" | "bolder" => Some(true),
+        "normal" | "lighter" => Some(false),
+        _ => value.parse::<f32>().ok().map(|w| w >= 600.0),
+    }
+}
+
+/// `font: italic bold 14px/1.4 Georgia, serif`. In the first turn only the size.
+fn font(look: &mut Look, value: &str, units: &Units, parent: &Look, turn: usize) {
+    let words = split_top(value, ' ');
+    let size_of = |word: &str| {
+        let size = word.split('/').next().unwrap_or("");
+        let plain = number(size).is_some_and(|n| n.1.is_empty());
+        font_size(size, units, parent).filter(|_| !plain)
+    };
+    let Some(at) = words.iter().position(|w| size_of(w).is_some()) else {
+        return;
+    };
+    if turn == 0 {
+        look.px = size_of(words[at]).unwrap_or(look.px);
+        return;
+    }
+    let before = &words[..at];
+    look.bold = before.iter().find_map(|w| is_bold(w)).unwrap_or(false);
+    look.italic = before.iter().any(|w| matches!(*w, "italic" | "oblique"));
+    let high = words[at].split_once('/').map(|w| w.1);
+    look.line = high
+        .and_then(|h| line_height(h, units, look.px))
+        .unwrap_or(LineHeight::Normal);
+    if let Some(found) = family(&words[at + 1..].join(" ")) {
+        look.family = found;
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn set(
+    look: &mut Look,
+    name: &str,
+    raw: &str,
+    value: &str,
+    units: &Units,
+    parent: &Look,
+    turn: usize,
+) {
+    let len = |text: &str| length(text, units);
+    let current = look.ink;
+    let color = |text: &str| ink(text, current);
+    match name {
+        "font" => font(look, value, units, parent, turn),
+        "font-size" => look.px = font_size(value, units, parent).unwrap_or(look.px),
+        "color" => look.ink = ink(value, parent.ink).unwrap_or(look.ink),
+        "display" => {
+            look.item = value.contains("list-item");
+            look.display = match value {
+                "none" => Display::None,
+                "contents" => Display::Contents,
+                "block" | "flow-root" | "list-item" | "block flow" => Display::Block,
+                "inline" => Display::Inline,
+                "inline-block" => Display::InlineBlock,
+                "flex" | "-webkit-box" | "-webkit-flex" | "block flex" => Display::Flex,
+                "inline-flex" | "inline flex" => Display::InlineFlex,
+                "grid" | "block grid" => Display::Grid,
+                "inline-grid" => Display::InlineGrid,
+                "table" | "inline-table" => Display::Table,
+                "table-row-group" | "table-header-group" | "table-footer-group" => Display::Group,
+                "table-row" => Display::Row,
+                "table-cell" => Display::Cell,
+                "table-caption" => Display::Block,
+                "table-column" | "table-column-group" => Display::None,
+                _ => return,
+            };
+        }
+        "position" => {
+            look.position = match value {
+                "static" => Position::Normal,
+                "relative" | "sticky" | "-webkit-sticky" => Position::Moved,
+                "absolute" => Position::Free,
+                "fixed" => Position::Fixed,
+                _ => return,
+            };
+            // What sticks when the page is moved stands where it is until then.
+            if value.ends_with("sticky") {
+                look.inset = [const { Len::Auto }; 4];
+                look.layer = look.layer.or(Some(0));
+            }
+        }
+        "top" | "right" | "bottom" | "left" => four(name, value, len, &mut look.inset),
+        "inset" => four("", value, len, &mut look.inset),
+        "inset-block" | "inset-inline" | "inset-block-start" | "inset-block-end"
+        | "inset-inline-start" | "inset-inline-end" => {
+            four(&name[6..], value, len, &mut look.inset);
+        }
+        "float" => {
+            look.float = match value {
+                "left" | "inline-start" => Some(Side::Left),
+                "right" | "inline-end" => Some(Side::Right),
+                _ => None,
+            };
+        }
+        "clear" => look.clear = value != "none",
+        "margin" => four("", value, len, &mut look.margin),
+        "padding" => four("", value, len, &mut look.padding),
+        "width" | "inline-size" => look.width = sized(value, units).unwrap_or(Len::Auto),
+        "height" | "block-size" => look.height = sized(value, units).unwrap_or(Len::Auto),
+        "min-width" | "min-inline-size" => look.least[0] = sized(value, units).unwrap_or(Len::Auto),
+        "min-height" | "min-block-size" => look.least[1] = sized(value, units).unwrap_or(Len::Auto),
+        "max-width" | "max-inline-size" => look.most[0] = sized(value, units).unwrap_or(Len::Auto),
+        "max-height" | "max-block-size" => look.most[1] = sized(value, units).unwrap_or(Len::Auto),
+        "box-sizing" => look.border_box = value == "border-box",
+        "aspect-ratio" => {
+            let (w, h) = value.split_once('/').unwrap_or((value, "1"));
+            let last = w.split_whitespace().last().unwrap_or("");
+            let pair = last.parse::<f32>().ok().zip(h.trim().parse::<f32>().ok());
+            look.ratio = pair.filter(|p| p.0 > 0.0 && p.1 > 0.0).map(|p| p.0 / p.1);
+        }
+        "border-radius" => {
+            if let Some(first) = split_top(value, ' ').first().and_then(|w| len(w)) {
+                look.radius = first;
+            }
+        }
+        "border-color" => four("", value, color, &mut look.border_ink),
+        "border-style" => four("", value, line_style, &mut look.lined),
+        "border-width" => four("", value, |w| width_of_line(w, units), &mut look.border),
+        "background-color" => look.paper = color(value).unwrap_or(look.paper),
+        "background" | "background-image" => {
+            look.blend = gradient(value, current);
+            if name == "background" {
+                look.paper = Ink::NONE;
+                // The last of several layers is the one that has a colour.
+                let last = split_top(value, ',').pop().unwrap_or("");
+                for word in split_top(last, ' ') {
+                    // `0/cover` and the like stand beside it.
+                    if let Some(paper) = color(word) {
+                        look.paper = paper;
+                    }
+                }
+            }
+        }
+        "font-weight" => look.bold = is_bold(value).unwrap_or(look.bold),
+        "font-style" => look.italic = value.starts_with("italic") || value.starts_with("oblique"),
+        "font-family" => look.family = family(value).unwrap_or(look.family),
+        "line-height" => {
+            look.line = line_height(value, units, look.px).unwrap_or(look.line);
+        }
+        "letter-spacing" => {
+            look.spacing = match len(value) {
+                Some(Len::Sum(px, share)) => px + share * look.px / 100.0,
+                _ => 0.0,
+            };
+        }
+        "text-align" => {
+            look.across = match value {
+                "center" | "-webkit-center" => Across::Middle,
+                "right" | "end" => Across::End,
+                _ => Across::Start,
+            };
+        }
+        "text-decoration" | "text-decoration-line" => look.underline = value.contains("underline"),
+        "text-transform" => {
+            look.letters = match value {
+                "uppercase" => Letters::Upper,
+                "lowercase" => Letters::Lower,
+                "capitalize" => Letters::Capital,
+                _ => Letters::AsWritten,
+            };
+        }
+        "white-space" | "text-wrap" | "white-space-collapse" | "text-wrap-mode" => {
+            look.spaces = match value {
+                "nowrap" => Spaces::NoWrap,
+                "pre" | "pre-wrap" | "break-spaces" | "preserve" => Spaces::Kept,
+                "pre-line" | "preserve-breaks" => Spaces::Lines,
+                "normal" | "wrap" | "collapse" => Spaces::Normal,
+                _ => look.spaces,
+            };
+        }
+        "vertical-align" => {
+            look.middle = value == "middle";
+            look.raised = match value {
+                "super" | "text-top" => parent.raised + round(parent.px / 3.0),
+                "sub" => parent.raised - round(parent.px / 6.0),
+                _ => match len(value) {
+                    Some(l) if !l.is_auto() => parent.raised + l.of(look.line_height()),
+                    _ => parent.raised,
+                },
+            };
+        }
+        "opacity" => {
+            if let Some((v, unit)) = number(value) {
+                let v = if unit == "%" { v / 100.0 } else { v };
+                look.opacity = v.clamp(0.0, 1.0);
+            }
+        }
+        "visibility" => look.hidden = value != "visible",
+        "overflow" | "overflow-x" | "overflow-y" => {
+            // What could be scrolled is shown as far as its box goes.
+            let cut = split_top(value, ' ').iter().any(|v| *v != "visible");
+            look.cut = cut || (look.cut && name != "overflow");
+        }
+        "clip" => look.cut = look.cut || value.starts_with("rect"),
+        "clip-path" => {
+            // Used to hide words that are only to be read aloud.
+            if value.replace(' ', "") == "inset(50%)" || value.starts_with("inset(100%") {
+                look.width = Len::px(1.0);
+                look.height = Len::px(1.0);
+                look.cut = true;
+            }
+        }
+        "z-index" => look.layer = value.parse().ok(),
+        "transform" | "translate" => look.shift = shifted(name, value, units),
+        "list-style" | "list-style-type" => {
+            for word in split_top(value, ' ') {
+                look.sign = match word {
+                    "none" => Sign::None,
+                    "disc" | "circle" | "square" => Sign::Dot,
+                    "decimal"
+                    | "decimal-leading-zero"
+                    | "lower-alpha"
+                    | "upper-alpha"
+                    | "lower-roman"
+                    | "upper-roman" => Sign::Number,
+                    _ => continue,
+                };
+            }
+        }
+        "content" => look.content = content(raw),
+        "flex-direction" => {
+            look.down = value.starts_with("column");
+            look.backwards = value.ends_with("reverse");
+        }
+        "flex-wrap" => look.wraps = value.starts_with("wrap"),
+        "flex-flow" => {
+            for word in split_top(value, ' ') {
+                match word {
+                    "wrap" | "wrap-reverse" => look.wraps = true,
+                    "nowrap" => look.wraps = false,
+                    _ => {
+                        look.down = word.starts_with("column");
+                        look.backwards = word.ends_with("reverse");
+                    }
+                }
+            }
+        }
+        "flex" => {
+            let (grow, shrink, basis) = match value {
+                "none" => (0.0, 0.0, Len::Auto),
+                "auto" => (1.0, 1.0, Len::Auto),
+                _ => {
+                    let mut numbers = Vec::new();
+                    let mut basis = None;
+                    for word in split_top(value, ' ') {
+                        match number(word) {
+                            Some((v, "")) if numbers.len() < 2 => numbers.push(v),
+                            _ => basis = sized(word, units).or(basis),
+                        }
+                    }
+                    if numbers.is_empty() && basis.is_none() {
+                        return;
+                    }
+                    let grow = numbers.first().copied().unwrap_or(1.0);
+                    let shrink = numbers.get(1).copied().unwrap_or(1.0);
+                    (grow, shrink, basis.unwrap_or(Len::ZERO))
+                }
+            };
+            look.grow = grow.clamp(0.0, 1.0e4);
+            look.shrink = shrink.clamp(0.0, 1.0e4);
+            look.basis = basis;
+        }
+        "flex-grow" => look.grow = number(value).map_or(0.0, |n| n.0.clamp(0.0, 1.0e4)),
+        "flex-shrink" => look.shrink = number(value).map_or(1.0, |n| n.0.clamp(0.0, 1.0e4)),
+        "flex-basis" => look.basis = sized(value, units).unwrap_or(Len::Auto),
+        "order" => look.order = value.parse().unwrap_or(0),
+        "justify-content" => look.justify = align(value).unwrap_or(look.justify),
+        "align-items" => look.align = align(value).unwrap_or(look.align),
+        "align-content" => look.align_all = align(value).unwrap_or(look.align_all),
+        "align-self" => look.align_self = align(value).unwrap_or(Align::Auto),
+        "justify-items" => look.justify_items = align(value).unwrap_or(look.justify_items),
+        "justify-self" => look.justify_self = align(value).unwrap_or(Align::Auto),
+        "place-items" | "place-content" | "place-self" => {
+            let words = split_top(value, ' ');
+            let (Some(a), Some(b)) = (
+                words.first().and_then(|w| align(w)),
+                words.last().and_then(|w| align(w)),
+            ) else {
+                return;
+            };
+            match name {
+                "place-items" => (look.align, look.justify_items) = (a, b),
+                "place-self" => (look.align_self, look.justify_self) = (a, b),
+                _ => (look.align_all, look.justify) = (a, b),
+            }
+        }
+        "gap" | "grid-gap" => {
+            let words = split_top(value, ' ');
+            let row = words.first().and_then(|w| len(w));
+            let column = words.last().and_then(|w| len(w));
+            if let (Some(row), Some(column)) = (row, column) {
+                look.gap = [row, column];
+            }
+        }
+        // The room between the cells of a table. Lines that are one lie on each other.
+        "border-spacing" => look.gap[1] = len(split_top(value, ' ')[0]).unwrap_or(Len::ZERO),
+        "border-collapse" if value == "collapse" => look.gap[1] = Len::px(-1.0),
+        "row-gap" | "grid-row-gap" => look.gap[0] = len(value).unwrap_or(Len::ZERO),
+        "column-gap" | "grid-column-gap" => look.gap[1] = len(value).unwrap_or(Len::ZERO),
+        "grid-template-columns" => look.columns = tracks(value, units, 0).unwrap_or_default(),
+        "grid-template-rows" => look.rows = tracks(value, units, 0).unwrap_or_default(),
+        "grid-template-areas" => look.areas = areas(raw),
+        "grid-template" | "grid" => {
+            if raw.contains(['"', '\'']) {
+                look.areas = areas(raw);
+                if let Some((_, columns)) = value.rsplit_once('/') {
+                    look.columns = tracks(columns, units, 0).unwrap_or_default();
+                }
+            } else if let Some((rows, columns)) = value.split_once('/') {
+                look.rows = tracks(rows, units, 0).unwrap_or_default();
+                look.columns = tracks(columns, units, 0).unwrap_or_default();
+            }
+        }
+        "grid-auto-flow" => look.by_column = value.starts_with("column"),
+        "grid-auto-columns" => {
+            look.auto_columns = track(value, units).unwrap_or(Track::Auto);
+        }
+        "grid-auto-rows" => look.auto_rows = track(value, units).unwrap_or(Track::Auto),
+        "grid-column" => look.column = grid_lines(raw),
+        "grid-row" => look.row = grid_lines(raw),
+        "grid-column-start" => look.column[0] = grid_line(raw),
+        "grid-column-end" => look.column[1] = grid_line(raw),
+        "grid-row-start" => look.row[0] = grid_line(raw),
+        "grid-row-end" => look.row[1] = grid_line(raw),
+        "grid-area" => {
+            let parts: Vec<&str> = raw.split('/').collect();
+            if let [one] = parts.as_slice() {
+                let line = grid_line(one);
+                let both = matches!(line, Line::Area(_));
+                let end = if both { line.clone() } else { Line::Auto };
+                look.row = [line.clone(), end.clone()];
+                look.column = if both {
+                    [line, end]
+                } else {
+                    [Line::Auto, Line::Auto]
+                };
+            } else {
+                let at = |n: usize| parts.get(n).map_or(Line::Auto, |p| grid_line(p));
+                look.row = [at(0), at(2)];
+                look.column = [at(1), at(3)];
+            }
+        }
+        _ => {
+            if let Some(side) = name.strip_prefix("margin-") {
+                four(side, value, len, &mut look.margin);
+            } else if let Some(side) = name.strip_prefix("padding-") {
+                four(side, value, len, &mut look.padding);
+            } else if let Some(rest) = name.strip_prefix("border") {
+                border(look, rest.trim_start_matches('-'), value, units);
+            }
+        }
+    }
+}
+
+/// A length for a side of a box, with the words that only sizes know.
+fn sized(value: &str, units: &Units) -> Option<Len> {
+    match value {
+        "none" | "auto" | "content" => Some(Len::Auto),
+        "fit-content" | "-moz-fit-content" | "-webkit-fit-content" => Some(Len::MaxContent),
+        "stretch" | "-webkit-fill-available" | "-moz-available" => Some(Len::Sum(0.0, 100.0)),
+        _ => length(value, units),
+    }
+}
+
+fn width_of_line(word: &str, units: &Units) -> Option<i32> {
+    match word {
+        "thin" => Some(1),
+        "medium" => Some(3),
+        "thick" => Some(5),
+        _ => {
+            let Len::Sum(px, _) = length(word, units)? else {
+                return None;
+            };
+            // The thinnest line that is there at all can be seen.
+            Some(if px > 0.0 { round(px).clamp(1, 200) } else { 0 })
+        }
+    }
+}
+
+/// `border`, `border-top`, `border-top-color` and the like.
+fn border(look: &mut Look, rest: &str, value: &str, units: &Units) {
+    let current = look.ink;
+    let (side, what) = match rest.rsplit_once('-') {
+        Some((side, what @ ("color" | "style" | "width"))) => (side, what),
+        _ => (rest, ""),
+    };
+    let which = sides(side);
+    if which.is_empty() {
+        return;
+    }
+    match what {
+        "color" => four(side, value, |w| ink(w, current), &mut look.border_ink),
+        "style" => four(side, value, line_style, &mut look.lined),
+        "width" => four(side, value, |w| width_of_line(w, units), &mut look.border),
+        _ => {
+            let (mut lined, mut wide, mut color) = (false, 3, current);
+            for word in split_top(value, ' ') {
+                if let Some(on) = line_style(word) {
+                    lined = on;
+                } else if let Some(w) = width_of_line(word, units) {
+                    wide = w;
+                } else if let Some(c) = ink(word, current) {
+                    color = c;
+                }
+            }
+            for &side in which {
+                look.lined[side] = lined;
+                look.border[side] = wide;
+                look.border_ink[side] = color;
+            }
+        }
+    }
+}
+
+/// How far `transform` moves a box; what else it does is not followed.
+fn shifted(name: &str, value: &str, units: &Units) -> Option<[Len; 2]> {
+    let two = |text: &str, at: char| {
+        let parts = split_top(text, at);
+        let x = length(parts.first()?, units)?;
+        let y = parts.get(1).and_then(|p| length(p, units));
+        Some([x, y.unwrap_or(Len::ZERO)])
+    };
+    if name == "translate" {
+        return two(value, ' ');
+    }
+    let mut out: Option<[Len; 2]> = None;
+    for part in split_top(value, ' ') {
+        let (kind, inner) = part.split_once('(')?;
+        let inner = inner.strip_suffix(')')?;
+        match kind {
+            "translate" | "translate3d" => out = two(inner, ','),
+            "translatex" => {
+                let y = out.take().map_or(Len::ZERO, |o| o[1].clone());
+                out = Some([length(inner, units)?, y]);
+            }
+            "translatey" => {
+                let x = out.take().map_or(Len::ZERO, |o| o[0].clone());
+                out = Some([x, length(inner, units)?]);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn areas(raw: &str) -> Vec<Vec<String>> {
+    let mut out = Vec::new();
+    let mut rest = raw;
+    while let Some(open) = rest.find(['"', '\'']) {
+        let quote = rest.as_bytes()[open] as char;
+        let Some(close) = rest[open + 1..].find(quote) else {
+            break;
+        };
+        let row = &rest[open + 1..open + 1 + close];
+        out.push(
+            row.split_whitespace()
+                .take(64)
+                .map(str::to_string)
+                .collect(),
+        );
+        rest = &rest[open + close + 2..];
+        if out.len() >= 200 {
+            break;
+        }
+    }
+    out
+}

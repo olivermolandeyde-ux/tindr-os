@@ -212,14 +212,11 @@ fn serve_http(mut stream: TcpStream) -> std::io::Result<()> {
     let body_in = &req[head_end..req.len().min(head_end + content_length)];
     let response = match (method, path) {
         ("GET", "/hello") => simple_response("200 OK", "hello from zelqa\n"),
-        ("GET", "/side") => {
-            let page = include_str!("../testdata/side.html");
-            format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
-                page.len()
-            )
-            .into_bytes()
-        }
+        ("GET", "/side") => file(
+            "text/html; charset=utf-8",
+            include_str!("../testdata/side.html"),
+        ),
+        ("GET", "/side.css") => file("text/css", include_str!("../testdata/side.css")),
         ("GET", "/chunked") => {
             b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nA\r\nchunk-one-\r\nA\r\nchunk-two\n\r\n0\r\n\r\n"
                 .to_vec()
@@ -243,6 +240,15 @@ fn serve_http(mut stream: TcpStream) -> std::io::Result<()> {
     stream.flush()?;
     let _ = stream.shutdown(std::net::Shutdown::Both);
     Ok(())
+}
+
+/// A file of the test page.
+fn file(kind: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
 }
 
 /// Bytes the stress server sends for a `D` request and expects for a `U` request.

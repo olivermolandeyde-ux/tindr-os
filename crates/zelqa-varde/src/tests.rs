@@ -14,7 +14,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
 use zelqa_browser::layout::Paint;
-use zelqa_design::{Appearance, Palette};
+use zelqa_design::{Appearance, Color, Palette};
 use zelqa_gfx::Canvas;
 use zelqa_gfx::Rect;
 
@@ -47,6 +47,8 @@ struct Disk {
     fetches: Vec<String>,
     /// What the servers say the kind of their answers is; nothing when empty.
     kind: String,
+    /// The one address that never answers.
+    slow: String,
 }
 
 #[derive(Clone, Default)]
@@ -61,6 +63,9 @@ impl System for Machine {
     fn fetched(&mut self, number: u32) -> Option<Result<WebAnswer, ()>> {
         let disk = self.0.borrow();
         let url = disk.fetches.get(number as usize)?.clone();
+        if url == disk.slow {
+            return None;
+        }
         Some(match disk.pages.get(&url) {
             Some((status, body)) => Ok(WebAnswer {
                 status: *status,
@@ -4814,7 +4819,17 @@ fn tables_preformatted_text_and_signs_are_readable() {
         })
         .collect();
     let all = page_text(&b);
-    assert!(all.contains("Navn | Pris Kaffe | 30"), "{all}");
+    assert!(all.contains("Navn Pris Kaffe 30"), "{all}");
+    // What is in one column begins in one place, and the next column after it.
+    let left = |t: &str| {
+        laid.paints.iter().find_map(|p| match p {
+            Paint::Text { text, x, .. } if text.trim() == t => Some(*x),
+            _ => None,
+        })
+    };
+    assert_eq!(left("Navn"), left("Kaffe"));
+    assert_eq!(left("Pris"), left("30"));
+    assert!(left("Pris") > left("Navn"));
     assert!(all.contains("5 × 5 → € © 2026"), "{all}");
     assert!(!all.contains("skjult") && !all.contains("feil"), "{all}");
     let line_of = |t: &str| lines.iter().find(|l| l.0.trim() == t).map(|l| l.1);
@@ -4888,6 +4903,94 @@ fn links_around_boxes_in_preformatted_text_and_deep_down_are_links() {
     assert_eq!(
         b.machine.0.borrow().fetches.last().map(String::as_str),
         Some("https://fjell.no/kort")
+    );
+}
+
+/// The place of the words `text` on the page, and their colour.
+fn place_of(b: &Bench, text: &str) -> Option<(i32, i32, Color)> {
+    let i = b.first(Kind::Web);
+    let width = crate::paint::page_width(b.app.layout.rects[i], 1);
+    let laid = b.nodes()[i].page.as_ref().expect("a page").laid(width);
+    laid.paints.iter().find_map(|p| match p {
+        Paint::Text {
+            text: t,
+            x,
+            baseline,
+            color,
+            ..
+        } if t.trim() == text => Some((*x, *baseline, *color)),
+        _ => None,
+    })
+}
+
+#[test]
+fn style_sheets_in_files_of_their_own_are_fetched_and_put_on() {
+    let mut b = nett();
+    let put = |b: &Bench, url: &str, text: &str| {
+        let page = (200, text.to_string());
+        b.machine.0.borrow_mut().pages.insert(url.into(), page);
+    };
+    put(
+        &b,
+        "https://fjell.no/rot/side",
+        "<link rel=stylesheet href='/stil.css'><link rel=stylesheet href=borte.css>\
+         <link rel=stylesheet media=print href=papir.css><link rel=icon href=i.png>\
+         <style>i { color: #0000fe }</style><p>en</p><p>to</p><i>tre</i>",
+    );
+    put(
+        &b,
+        "https://fjell.no/stil.css",
+        "@import 'felles.css'; body { display: flex } p { color: #fe0000 }",
+    );
+    // What is named by another sheet counts less than that sheet.
+    put(
+        &b,
+        "https://fjell.no/felles.css",
+        "p { color: #00fe00; font-weight: bold } i { color: #00fe00 }",
+    );
+    visit(&mut b, "https://fjell.no/rot/side");
+    let (en, to) = (place_of(&b, "en"), place_of(&b, "to"));
+    let (en, to) = (en.expect("a word"), to.expect("a word"));
+    assert!(en.1 == to.1 && en.0 < to.0, "side by side: {en:?} {to:?}");
+    assert_eq!(en.2, Color::rgb(0xfe, 0, 0));
+    assert_eq!(
+        place_of(&b, "tre").map(|p| p.2),
+        Some(Color::rgb(0, 0, 0xfe))
+    );
+    let asked = b.machine.0.borrow().fetches.clone();
+    let has = |url: &str| asked.iter().any(|a| a == url);
+    assert!(has("https://fjell.no/rot/borte.css") && has("https://fjell.no/felles.css"));
+    assert!(
+        !asked
+            .iter()
+            .any(|a| a.contains("papir") || a.contains("i.png"))
+    );
+}
+
+#[test]
+fn a_page_does_not_wait_for_its_style_for_ever() {
+    let mut b = nett();
+    let page = "<link rel=stylesheet href='/treg.css'><p>innhold</p>";
+    let url = "https://fjell.no/rot/side";
+    let page = (200, page.to_string());
+    b.machine.0.borrow_mut().pages.insert(url.into(), page);
+    b.machine.0.borrow_mut().slow = "https://fjell.no/treg.css".into();
+    visit(&mut b, url);
+    assert_eq!(page_text(&b), "", "it would jump when the style came");
+    b.wait(5000);
+    assert_eq!(page_text(&b), "innhold");
+    // It is put on when it comes after all.
+    let sheet = (200, "p { color: #fe0000 }".to_string());
+    b.machine
+        .0
+        .borrow_mut()
+        .pages
+        .insert("https://fjell.no/treg.css".into(), sheet);
+    b.machine.0.borrow_mut().slow.clear();
+    settle(&mut b);
+    assert_eq!(
+        place_of(&b, "innhold").map(|p| p.2),
+        Some(Color::rgb(0xfe, 0, 0))
     );
 }
 
@@ -4971,7 +5074,7 @@ fn every_kind_of_box_has_a_line_of_its_own_and_lists_have_numbers() {
             "2. to",
             "meny",
             "Priser",
-            "x | y",
+            "x y",
             "a ⁄ b – c"
         ]
     );

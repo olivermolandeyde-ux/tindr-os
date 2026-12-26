@@ -233,6 +233,18 @@ fn images_desktop(w: i32, h: i32) -> Result<(Calculator, (i32, i32)), String> {
 /// What `app-nett` types: Tab to the address field, the address, and Enter.
 pub const NETT_LINE: &str = "\t\t\thttp://10.0.2.2:8080/side\n";
 
+/// What the test server gives the browser.
+const NETT_FILES: [(&str, &[u8]); 2] = [
+    (
+        "http://10.0.2.2:8080/side",
+        include_bytes!("../testdata/side.html"),
+    ),
+    (
+        "http://10.0.2.2:8080/side.css",
+        include_bytes!("../testdata/side.css"),
+    ),
+];
+
 /// Where `app-nett` clicks to go to the start page again, from the fetched page.
 pub(crate) fn nett_home_button(w: i32, h: i32) -> Result<(i32, i32), String> {
     nett_desktop(w, h, "desktop-nett")?.0.button("tegn:hjem")
@@ -361,16 +373,18 @@ impl StillMachine {
 }
 
 impl zelqa_varde::System for StillMachine {
-    // The one page there is on this web, as the test server gives it.
+    // The one page there is on this web and its style, as the test server gives them.
     fn fetch(&mut self, request: zelqa_varde::WebRequest) -> Option<u32> {
-        (request.url == "http://10.0.2.2:8080/side").then_some(1)
+        let at = NETT_FILES.iter().position(|f| f.0 == request.url)?;
+        u32::try_from(at).ok()
     }
-    fn fetched(&mut self, _: u32) -> Option<Result<zelqa_varde::WebAnswer, ()>> {
+    fn fetched(&mut self, at: u32) -> Option<Result<zelqa_varde::WebAnswer, ()>> {
+        let (url, body) = NETT_FILES[at as usize];
         Some(Ok(zelqa_varde::WebAnswer {
             status: 200,
-            url: "http://10.0.2.2:8080/side".into(),
+            url: url.into(),
             headers: Vec::new(),
-            body: include_bytes!("../testdata/side.html").to_vec(),
+            body: body.to_vec(),
         }))
     }
     fn setting(&mut self, name: &str) -> String {

@@ -90,6 +90,10 @@ impl WebAnswer {
     }
 }
 
+/// The most style sheets fetched at once, and how long a page waits to be shown for
+/// want of them.
+const MAX_SHEETS: usize = 6;
+const STYLE_NS: i64 = 4_000_000_000;
 /// The most answers from the web an app can be waiting for.
 const MAX_FETCHES: usize = 8;
 
@@ -245,6 +249,12 @@ pub(crate) struct HostState {
     pub resettled: bool,
     /// Web pages that are new in the last picture, with their titles.
     pub new_pages: Vec<(i32, String)>,
+    /// Web pages that wait for style sheets, until when at the most.
+    styling: Vec<(Rc<crate::web::Page>, i64)>,
+    /// The sheets under way: whose, which of them, and the number of the fetch.
+    sheets: Vec<(Rc<crate::web::Page>, usize, u32)>,
+    /// A page has got its style and is to be laid out again.
+    pub restyled: bool,
 }
 
 impl core::fmt::Debug for HostState {
@@ -337,6 +347,9 @@ impl HostState {
             changed: false,
             resettled: false,
             new_pages: Vec::new(),
+            styling: Vec::new(),
+            sheets: Vec::new(),
+            restyled: false,
         };
         for right in uses {
             let handle = match right {
@@ -438,14 +451,72 @@ impl HostState {
         let now = self.system.monotonic_ns();
         let next = self.pending.iter().map(|p| (p.due - now).max(0)).min();
         // What is being fetched is moved along by asking after it, so ask often.
-        match self.fetching.is_empty() {
+        match self.fetching.is_empty() && self.sheets.is_empty() && self.styling.is_empty() {
             true => next,
             false => Some(next.map_or(FETCH_EVERY_NS, |n| n.min(FETCH_EVERY_NS))),
         }
     }
 
+    /// Fetches the style sheets the pages name, some at a time, and gives them to them.
+    fn style_pages(&mut self) {
+        // Of a page nobody shows any more nothing is wanted.
+        let shown = |page: &Rc<crate::web::Page>, tree: &Tree| {
+            let own = tree.nodes.iter().filter_map(|n| n.page.as_ref());
+            own.into_iter().any(|p| Rc::ptr_eq(p, page))
+        };
+        self.styling.retain(|(page, _)| shown(page, &self.tree));
+        for (page, _) in &self.styling {
+            while self.sheets.len() < MAX_SHEETS
+                && let Some((which, url)) = page.wants()
+            {
+                let request = WebRequest {
+                    method: "GET".into(),
+                    url,
+                    headers: vec![("Accept".into(), "text/css,*/*;q=0.1".into())],
+                    body: Vec::new(),
+                };
+                match self.system.fetch(request) {
+                    Some(number) => self.sheets.push((page.clone(), which, number)),
+                    None => page.take_style(which, None),
+                }
+            }
+        }
+        let mut at = 0;
+        while at < self.sheets.len() {
+            let Some(came) = self.system.fetched(self.sheets[at].2) else {
+                at += 1;
+                continue;
+            };
+            let (page, which, _) = self.sheets.remove(at);
+            // A page that says there is no such thing is no style sheet.
+            let style = came.ok().filter(|a| {
+                let kind = a.header("content-type").to_ascii_lowercase();
+                a.status == 200 && !kind.contains("html")
+            });
+            let waited = page.is_waiting();
+            page.take_style(which, style.map(|a| a.text()));
+            if !waited {
+                // It came after the page was shown: it is put on all the same.
+                page.show_now();
+            }
+            self.restyled |= !page.is_waiting() && shown(&page, &self.tree);
+        }
+        let now = self.system.monotonic_ns();
+        for (page, until) in &self.styling {
+            if page.is_waiting() && *until <= now {
+                page.show_now();
+                self.restyled = true;
+            }
+        }
+        let busy = &self.sheets;
+        let under_way = |page: &Rc<crate::web::Page>| busy.iter().any(|s| Rc::ptr_eq(&s.0, page));
+        self.styling
+            .retain(|(page, _)| page.is_waiting() || under_way(page));
+    }
+
     /// Answers the operations whose fetches have ended.
     fn hear_from_the_web(&mut self) {
+        self.style_pages();
         let mut at = 0;
         while at < self.fetching.len() {
             let (op, number) = self.fetching[at];
@@ -608,6 +679,10 @@ impl HostState {
                 None => {
                     let page = Rc::new(crate::web::Page::new(&node.text, &node.address));
                     self.new_pages.push((node.id, page.title.clone()));
+                    if page.is_waiting() {
+                        let until = self.system.monotonic_ns() + STYLE_NS;
+                        self.styling.push((page.clone(), until));
+                    }
                     page
                 }
             };

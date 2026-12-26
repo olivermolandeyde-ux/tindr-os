@@ -20,6 +20,8 @@ pub const MAX_ATTRS: usize = 32;
 pub const MAX_NAME: usize = 32;
 /// Maximum length of an attribute value or text chunk.
 pub const MAX_TEXT: usize = 16_384;
+/// Maximum length of one `<style>` of a page.
+const MAX_STYLE: usize = 1 << 20;
 /// How deep [`parse_page`] nests. The layout takes two steps for each level, so this is
 /// less than half of what it follows, and nothing is lost.
 const MAX_PAGE_DEPTH: usize = 100;
@@ -584,7 +586,7 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                     text = if tag == "script" {
                         ""
                     } else {
-                        cut(text, MAX_TEXT)
+                        cut(text, MAX_STYLE)
                     };
                 } else if text.len() > MAX_TEXT {
                     return Err(HtmlError::TooLong);

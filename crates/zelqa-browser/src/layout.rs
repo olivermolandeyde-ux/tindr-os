@@ -63,12 +63,27 @@ pub enum Paint {
         color: Color,
         underline: bool,
         width: i32,
+        /// More room between the letters, in thousandths of their size.
+        tracking: i32,
     },
     Bullet {
         x: i32,
         y: i32,
         color: Color,
     },
+    /// A box of a page from the web: round corners, colours that may be seen through and
+    /// go over into each other, and a line of its own on each side.
+    Box {
+        rect: PxRect,
+        round: i32,
+        /// At the top or the left, and at the other end; each with how much it covers.
+        fill: [(Color, u8); 2],
+        down: bool,
+        border: [i32; 4],
+        lines: [(Color, u8); 4],
+    },
+    /// From here on nothing is painted outside this, or anywhere again.
+    Cut(Option<PxRect>),
     Image {
         rect: PxRect,
         src: String,
@@ -307,7 +322,7 @@ struct Frag {
 /// The side of a checkbox.
 const CHECKBOX: i32 = 18;
 
-fn font_style(px: u32, bold: bool) -> FontStyle {
+pub(crate) fn font_style(px: u32, bold: bool, tracking: i32) -> FontStyle {
     FontStyle {
         size: px,
         weight: if bold {
@@ -315,12 +330,16 @@ fn font_style(px: u32, bold: bool) -> FontStyle {
         } else {
             ts::WEIGHT_REGULAR
         },
-        tracking: ts::TRACKING_BODY,
+        tracking,
     }
 }
 
 pub fn text_width(text: &str, px: u32, bold: bool, face: TextFace) -> i32 {
-    (face.stack().measure(text, &font_style(px, bold)) / FP).max(0)
+    (face
+        .stack()
+        .measure(text, &font_style(px, bold, ts::TRACKING_BODY))
+        / FP)
+        .max(0)
 }
 
 /// Line height in pixels for a font size.
@@ -400,6 +419,7 @@ impl Ctx<'_> {
             color,
             underline: false,
             width,
+            tracking: ts::TRACKING_BODY,
         });
     }
 
@@ -1171,6 +1191,7 @@ impl Ctx<'_> {
                 color: frag.color,
                 underline: frag.underline,
                 width: frag.width,
+                tracking: ts::TRACKING_BODY,
             });
             match (&frag.href, &mut link_run) {
                 (Some(href), Some((run_href, run_rect))) if run_href == href => {

@@ -1,0 +1,1465 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Where everything on a page is: blocks under each other, what floats beside them, and
+//! what is placed by rows, grids, tables or numbers of its own. Each box is laid out by
+//! itself, in places counted from its own corner, so that it can be moved afterwards.
+
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use super::boxes::{Bx, Kind};
+use super::look::{Align, Display, Look, Position, Side};
+use super::value::{Len, round};
+
+/// The furthest anything is from anything.
+const FAR: i32 = 1 << 24;
+/// How deep boxes are followed. Those further in are left out.
+pub const DEEPEST: usize = 220;
+
+/// Something drawn by a box itself.
+#[derive(Debug)]
+pub enum Mark {
+    /// Words on a line: where they begin, their line, and how wide they are.
+    Words {
+        x: i32,
+        base: i32,
+        text: String,
+        wide: i32,
+        look: Rc<Look>,
+        link: Option<usize>,
+    },
+    /// What lies behind a stretch of a line.
+    Back {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        look: Rc<Look>,
+    },
+    /// Where an element that is part of a line begins.
+    Name(usize, i32),
+}
+
+/// A box that has its place.
+#[derive(Debug, Default)]
+pub struct Frag<'b> {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub look: Option<Rc<Look>>,
+    pub at: Option<usize>,
+    pub link: Option<usize>,
+    pub marks: Vec<Mark>,
+    pub kids: Vec<Frag<'b>>,
+    /// How far it is moved from where it stands.
+    pub moved: (i32, i32),
+    /// The line its first words stand on.
+    pub base: Option<i32>,
+    /// The empty room it wants over and under it, with that of what is at its edges.
+    pub(super) margin: (i32, i32),
+    /// What is to be placed by the first box around that others are placed by.
+    pub(super) free: Vec<Free<'b>>,
+}
+
+#[derive(Debug)]
+pub(super) struct Free<'b> {
+    b: &'b Bx,
+    x: i32,
+    y: i32,
+}
+
+/// The room a box is given.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Room {
+    /// What its shares are measured against.
+    pub wide: i32,
+    pub high: Option<i32>,
+    /// Its size, when what is around it has decided that.
+    pub w: Option<i32>,
+    pub h: Option<i32>,
+    /// No wider than its content wants.
+    pub fits: bool,
+}
+
+/// What floats, by the corner of the box they all stand in: from where and to where down,
+/// and its inner edge.
+#[derive(Debug, Default)]
+struct Floats {
+    left: Vec<(i32, i32, i32)>,
+    right: Vec<(i32, i32, i32)>,
+}
+
+impl Floats {
+    fn is_empty(&self) -> bool {
+        self.left.is_empty() && self.right.is_empty()
+    }
+
+    /// The room between them from `y` and `h` down, no wider than from `x0` to `x1`.
+    fn between(&self, y: i32, h: i32, x0: i32, x1: i32) -> (i32, i32) {
+        let touches = |f: &&(i32, i32, i32)| f.0 < y + h.max(1) && f.1 > y;
+        let left = self.left.iter().filter(touches).map(|f| f.2).max();
+        let right = self.right.iter().filter(touches).map(|f| f.2).min();
+        (
+            left.map_or(x0, |l| l.max(x0)),
+            right.map_or(x1, |r| r.min(x1)),
+        )
+    }
+
+    /// The next place below `y` where one of them ends.
+    fn next(&self, y: i32) -> Option<i32> {
+        let all = self.left.iter().chain(&self.right);
+        all.map(|f| f.1).filter(|&end| end > y).min()
+    }
+
+    fn bottom(&self) -> i32 {
+        let all = self.left.iter().chain(&self.right);
+        all.map(|f| f.1).max().unwrap_or(-FAR)
+    }
+}
+
+/// The edges of a box, in pixels: its padding and lines together, and the lines alone.
+#[derive(Debug, Clone, Copy)]
+struct Edges {
+    all: [i32; 4],
+    line: [i32; 4],
+}
+
+impl Edges {
+    fn of(look: &Look, wide: i32) -> Self {
+        let mut all = look.border;
+        for (sum, pad) in all.iter_mut().zip(&look.padding) {
+            *sum += pad.of(wide).clamp(0, FAR);
+        }
+        Edges {
+            all,
+            line: look.border,
+        }
+    }
+
+    fn across(&self) -> i32 {
+        self.all[1] + self.all[3]
+    }
+
+    fn down(&self) -> i32 {
+        self.all[0] + self.all[2]
+    }
+}
+
+/// What the inside of a box came to.
+#[derive(Debug, Default)]
+struct Inside<'b> {
+    kids: Vec<Frag<'b>>,
+    marks: Vec<Mark>,
+    pub(super) free: Vec<Free<'b>>,
+    h: i32,
+    base: Option<i32>,
+    /// Room under the last block that goes out through an open bottom.
+    under: i32,
+}
+
+/// Two margins that meet are one: the largest, less the most that pulls back.
+fn meet(a: i32, b: i32) -> i32 {
+    a.max(b).max(0) + a.min(b).min(0)
+}
+
+#[derive(Debug)]
+pub struct Flow {
+    /// The window, which what is fixed is placed by.
+    window: (i32, i32),
+    /// Layouts done a second time, when the first gave a box its size: there is an end
+    /// to them, or boxes in boxes would take twice as long for each level.
+    again: u32,
+    depth: usize,
+}
+
+/// `size` for the outside of a box, when it is said for its inside.
+fn outer(look: &Look, size: i32, edges: i32) -> i32 {
+    if look.border_box {
+        size.max(edges)
+    } else {
+        size.max(0) + edges
+    }
+}
+
+/// A side of `sides` that is `auto` gives 0.
+fn side(sides: &[Len; 4], at: usize, wide: i32) -> i32 {
+    sides[at].of(wide).clamp(-FAR, FAR)
+}
+
+/// One line of a row: its cells and where each starts, how high it is, and the base line
+/// of each.
+type RowLine<'b> = (Vec<(Cell<'b>, i32)>, i32, Vec<i32>);
+
+impl Flow {
+    pub fn new(window: (i32, i32)) -> Self {
+        Flow {
+            window,
+            again: 3000,
+            depth: 0,
+        }
+    }
+
+    /// The whole page. `root` is its outermost box.
+    pub fn page<'b>(&mut self, root: &'b Bx) -> Frag<'b> {
+        let room = Room {
+            wide: self.window.0,
+            high: Some(self.window.1),
+            ..Room::default()
+        };
+        let mut floats = Floats::default();
+        let mut page = self.block(root, room, &mut floats, (0, 0));
+        page.y = page.margin.0.max(0);
+        let free = core::mem::take(&mut page.free);
+        let window = self.window;
+        for one in free {
+            let placed = self.placed(&one, window, (0, 0));
+            page.kids.push(placed);
+        }
+        page
+    }
+
+    /// The least and the most width a box could want, without its margins.
+    pub fn wants(&mut self, b: &Bx) -> (i32, i32) {
+        if let Some(found) = b.wants.get() {
+            return found;
+        }
+        if self.depth > DEEPEST {
+            return (0, 0);
+        }
+        self.depth += 1;
+        let found = self.wanted(b);
+        self.depth -= 1;
+        b.wants.set(Some(found));
+        found
+    }
+
+    fn wanted(&mut self, b: &Bx) -> (i32, i32) {
+        let look = &b.look;
+        let edges = Edges::of(look, 0).across();
+        let own = |len: &Len| len.size(None).map(|w| outer(look, w, edges));
+        let (mut least, mut most) = match own(&look.width) {
+            Some(w) => (w, w),
+            None => {
+                let (least, most) = self.wanted_inside(b);
+                let least = if look.width == Len::MaxContent {
+                    most
+                } else {
+                    least
+                };
+                (least + edges, most + edges)
+            }
+        };
+        if let Some(limit) = own(&look.most[0]) {
+            (least, most) = (least.min(limit), most.min(limit));
+        }
+        if let Some(limit) = own(&look.least[0]) {
+            (least, most) = (least.max(limit), most.max(limit));
+        }
+        (least.clamp(0, FAR), most.clamp(0, FAR))
+    }
+
+    /// As [`Self::wants`], with its margins.
+    fn wants_outside(&mut self, b: &Bx) -> (i32, i32) {
+        let (least, most) = self.wants(b);
+        let margins = side(&b.look.margin, 1, 0) + side(&b.look.margin, 3, 0);
+        ((least + margins).max(0), (most + margins).max(0))
+    }
+
+    #[inline(never)]
+    fn wanted_inside(&mut self, b: &Bx) -> (i32, i32) {
+        let look = &b.look;
+        let mut sum = (0, 0);
+        match look.display {
+            Display::Flex | Display::InlineFlex if !look.down => {
+                let gap = look.gap[1].of(0).max(0);
+                for (n, kid) in b.kids.iter().filter(|k| !k.look.is_free()).enumerate() {
+                    let (least, most) = self.wants_outside(kid);
+                    let gap = if n > 0 { gap } else { 0 };
+                    sum.1 += most + gap;
+                    sum.0 = if look.wraps {
+                        least.max(sum.0)
+                    } else {
+                        sum.0 + least + gap
+                    };
+                }
+            }
+            Display::Grid | Display::InlineGrid if !look.columns.is_empty() => {
+                let gap = look.gap[1].of(0).max(0);
+                let count = super::grid::fixed_count(&look.columns).max(1);
+                let mut columns = alloc::vec![(0, 0); count];
+                let kids = b.kids.iter().filter(|k| !k.look.is_free());
+                for (n, kid) in kids.enumerate() {
+                    let (least, most) = self.wants_outside(kid);
+                    let column = &mut columns[n % count];
+                    *column = (least.max(column.0), most.max(column.1));
+                }
+                let gaps = gap * (count as i32 - 1);
+                sum = columns
+                    .iter()
+                    .fold((gaps, gaps), |s, c| (s.0 + c.0, s.1 + c.1));
+            }
+            Display::Table | Display::Group => {
+                let rows = super::table::rows_of(b);
+                let columns = super::table::columns_of(self, &rows);
+                let between = look.gap[1].of(0);
+                let between = between * (columns.len() as i32 + 1);
+                sum = columns
+                    .iter()
+                    .fold((between, between), |s, c| (s.0 + c.0, s.1 + c.1));
+                sum = (sum.0.max(0), sum.1.max(0));
+                // Never narrower than the longest word over it.
+                for kid in b.kids.iter().filter(|k| k.look.display == Display::Block) {
+                    let (least, _) = self.wants_outside(kid);
+                    sum = (sum.0.max(least), sum.1.max(least));
+                }
+            }
+            Display::Row => {
+                for kid in &b.kids {
+                    let (least, most) = self.wants_outside(kid);
+                    sum = (sum.0 + least, sum.1 + most);
+                }
+            }
+            _ if b.in_lines() => {
+                let mut line = super::lines::Wants::default();
+                line.take(self, &b.kids);
+                sum = line.end();
+            }
+            _ => {
+                let mut beside = 0;
+                for kid in b.kids.iter().filter(|k| !k.look.is_free()) {
+                    let (least, most) = self.wants_outside(kid);
+                    // What floats may stand side by side.
+                    beside = if kid.look.float.is_some() {
+                        beside + most
+                    } else {
+                        0
+                    };
+                    sum = (sum.0.max(least), sum.1.max(most).max(beside));
+                }
+            }
+        }
+        sum
+    }
+
+    /// Lays out a box by itself: nothing outside floats into it.
+    pub fn alone<'b>(&mut self, b: &'b Bx, room: Room) -> Frag<'b> {
+        self.block(b, room, &mut Floats::default(), (0, 0))
+    }
+
+    /// Whether what floats inside stays inside, and what floats outside stays out.
+    fn is_closed(look: &Look) -> bool {
+        look.cut
+            || look.float.is_some()
+            || look.is_free()
+            || !matches!(look.display, Display::Block | Display::Inline)
+    }
+
+    /// The margin over a box, together with those of the first boxes inside it when
+    /// nothing is between them.
+    fn over(&self, b: &Bx, wide: i32, depth: usize) -> i32 {
+        let own = side(&b.look.margin, 0, wide);
+        let edges = Edges::of(&b.look, wide);
+        if edges.all[0] > 0 || Self::is_closed(&b.look) || depth > 40 || b.in_lines() {
+            return own;
+        }
+        match b.kids.iter().find(|k| !k.is_aside()) {
+            Some(first) => meet(own, self.over(first, wide, depth + 1)),
+            None => own,
+        }
+    }
+
+    /// Lays out a box whose border begins at `at`, counted from the corner of the box all
+    /// that floats here stands in.
+    fn block<'b>(
+        &mut self,
+        b: &'b Bx,
+        room: Room,
+        floats: &mut Floats,
+        at: (i32, i32),
+    ) -> Frag<'b> {
+        let mut frag = Frag {
+            look: Some(b.look.clone()),
+            at: b.at,
+            link: b
+                .link
+                .filter(|_| b.at.is_some() || b.look.content.is_some()),
+            ..Frag::default()
+        };
+        if self.depth > DEEPEST {
+            return frag;
+        }
+        self.depth += 1;
+        let look: &Look = &b.look;
+        let edges = Edges::of(look, room.wide);
+        let margins = side(&look.margin, 1, room.wide) + side(&look.margin, 3, room.wide);
+        let avail = (room.wide - margins).max(0);
+        // Its width.
+        let own_w = |len: &Len| {
+            let size = len.size(Some(room.wide))?;
+            Some(outer(look, size, edges.across()))
+        };
+        let table = matches!(look.display, Display::Table | Display::Group);
+        let mut w = match (room.w, own_w(&look.width)) {
+            (Some(w), _) | (None, Some(w)) => w,
+            _ if room.fits || table || look.width == Len::MaxContent => {
+                let (least, most) = self.wants(b);
+                avail.min(most).max(least)
+            }
+            _ if look.width == Len::MinContent => self.wants(b).0,
+            _ => match (look.ratio, look.height.size(room.high)) {
+                (Some(ratio), Some(h)) => round(h as f32 * ratio),
+                _ => avail,
+            },
+        };
+        if room.w.is_none() {
+            if let Some(most) = own_w(&look.most[0]) {
+                w = w.min(most);
+            }
+            if let Some(least) = own_w(&look.least[0]) {
+                w = w.max(least);
+            }
+        }
+        let w = w.clamp(0, FAR);
+        let inner_w = (w - edges.across()).max(0);
+        // Its height, where that is said.
+        let own_h = |len: &Len| {
+            let size = len.size(room.high)?;
+            Some(outer(look, size, edges.down()))
+        };
+        let least_h = own_h(&look.least[1]);
+        let most_h = own_h(&look.most[1]);
+        let within = |h: i32| {
+            let h = most_h.map_or(h, |most| h.min(most));
+            least_h.map_or(h, |least| h.max(least))
+        };
+        let said_h = room.h.or_else(|| own_h(&look.height).map(within));
+        let said_h = said_h.or_else(|| {
+            let ratio = look.ratio.filter(|_| b.kids.is_empty())?;
+            Some(within(round(w as f32 / ratio)))
+        });
+        let inner_h = said_h.map(|h| (h - edges.down()).max(0));
+        let least_inner = least_h.map(|h| (h - edges.down()).max(0));
+        let corner = (edges.all[3], edges.all[0]);
+        let inside = self.inside(
+            b,
+            (inner_w, inner_h, least_inner),
+            floats,
+            (at.0 + corner.0, at.1 + corner.1),
+        );
+        let mut h = said_h.unwrap_or_else(|| within(inside.h + edges.down()));
+        // A cell or a table is never lower than what is in it.
+        if matches!(look.display, Display::Table | Display::Cell) {
+            h = h.max(inside.h + edges.down());
+        }
+        frag.w = w;
+        frag.h = h.clamp(0, FAR);
+        frag.kids = inside.kids;
+        frag.marks = inside.marks;
+        frag.free = inside.free;
+        frag.base = inside.base;
+        frag.inwards(corner.0, corner.1);
+        let open_below = edges.all[2] == 0 && said_h.is_none() && least_h.unwrap_or(0) == 0;
+        let under = side(&look.margin, 2, room.wide);
+        frag.margin = (
+            self.over(b, room.wide, 0),
+            if open_below {
+                meet(under, inside.under)
+            } else {
+                under
+            },
+        );
+        if let Some(sign) = &b.sign {
+            let wide = super::boxes::whole(super::boxes::wide(sign, look));
+            let first = look.line_height() * 3 / 4 + corner.1;
+            let base = frag.first_line().unwrap_or(first);
+            let sign = Mark::Words {
+                x: corner.0 - wide - 8,
+                base,
+                text: sign.clone(),
+                wide,
+                look: b.look.clone(),
+                link: None,
+            };
+            // Read before what it stands in front of.
+            frag.marks.insert(0, sign);
+        }
+        // What is placed by this box, inside its lines.
+        if look.position != Position::Normal || look.shift.is_some() {
+            let free = core::mem::take(&mut frag.free);
+            let line = edges.line;
+            let size = (frag.w - line[1] - line[3], frag.h - line[0] - line[2]);
+            for one in free {
+                if one.b.look.position == Position::Fixed {
+                    frag.free.push(one);
+                } else {
+                    let placed = self.placed(&one, size, (line[3], line[0]));
+                    frag.kids.push(placed);
+                }
+            }
+        }
+        if look.position == Position::Moved {
+            let inset = &look.inset;
+            let by = |near: usize, far: usize, whole: Option<i32>| {
+                let near = inset[near].size(whole);
+                near.or_else(|| inset[far].size(whole).map(|v| -v))
+                    .unwrap_or(0)
+            };
+            frag.moved = (by(3, 1, Some(room.wide)), by(0, 2, room.high));
+        }
+        if let Some([x, y]) = &look.shift {
+            frag.moved.0 += x.of(frag.w);
+            frag.moved.1 += y.of(frag.h);
+        }
+        self.depth -= 1;
+        frag
+    }
+
+    /// What is inside a box, by the way it lays out its children.
+    fn inside<'b>(
+        &mut self,
+        b: &'b Bx,
+        (w, h, least): (i32, Option<i32>, Option<i32>),
+        floats: &mut Floats,
+        at: (i32, i32),
+    ) -> Inside<'b> {
+        match b.look.display {
+            Display::Flex | Display::InlineFlex if b.look.down => self.stack(b, w, h, least),
+            Display::Flex | Display::InlineFlex => self.row(b, w, h, least),
+            Display::Grid | Display::InlineGrid => super::grid::lay(self, b, w, h, least).0,
+            Display::Table | Display::Group => super::table::lay(self, b, w).0,
+            _ if Self::is_closed(&b.look) => {
+                let mut own = Floats::default();
+                let mut inside = self.flowing(b, w, h, &mut own, (0, 0), true);
+                inside.h = inside.h.max(own.bottom());
+                inside
+            }
+            _ => self.flowing(b, w, h, floats, at, false),
+        }
+    }
+
+    #[inline(never)]
+    fn flowing<'b>(
+        &mut self,
+        b: &'b Bx,
+        w: i32,
+        h: Option<i32>,
+        floats: &mut Floats,
+        at: (i32, i32),
+        closed: bool,
+    ) -> Inside<'b> {
+        if b.in_lines() {
+            let mut lines = super::lines::Lines::new(&b.look, w);
+            self.run(&b.kids, &mut lines, h, floats, at);
+            return self.end_of_lines(lines, floats, at);
+        }
+        let mut out = Inside::default();
+        // Down to here is taken, and the last box wants this much room under it.
+        let (mut y, mut under) = (0, 0);
+        let mut first = !closed && Edges::of(&b.look, w).all[0] == 0;
+        for kid in &b.kids {
+            if kid.look.is_free() {
+                out.free.push(Free {
+                    b: kid,
+                    x: 0,
+                    y: y + under,
+                });
+                continue;
+            }
+            if let Some(side) = kid.look.float {
+                let frag = self.float(kid, side, w, h, floats, (at.0, at.1 + y + under.max(0)));
+                out.kids.push(frag.moved_by(-at.0, -at.1));
+                continue;
+            }
+            let over = self.over(kid, w, 0);
+            let mut top = y + if first { 0 } else { meet(under, over) };
+            first = false;
+            if kid.look.clear {
+                top = top.max(floats.bottom() - at.1);
+            }
+            let (left, right) = (side(&kid.look.margin, 3, w), side(&kid.look.margin, 1, w));
+            let mut room = Room {
+                wide: w,
+                high: h,
+                ..Room::default()
+            };
+            // A closed box stands beside what floats, not under it.
+            let mut from = left;
+            if !floats.is_empty() && Self::is_closed(&kid.look) {
+                let need = kid
+                    .look
+                    .width
+                    .size(Some(w))
+                    .unwrap_or_else(|| self.wants(kid).0);
+                loop {
+                    let (x0, x1) = floats.between(at.1 + top, 1, at.0, at.0 + w);
+                    if x1 - x0 >= need.min(w) || (x0, x1) == (at.0, at.0 + w) {
+                        from = (x0 - at.0).max(left);
+                        let own = kid.look.width.size(Some(w)).is_some();
+                        if !own && x1 - x0 < w {
+                            room.wide = x1 - x0;
+                        }
+                        break;
+                    }
+                    match floats.next(at.1 + top) {
+                        Some(next) => top = next - at.1,
+                        None => break,
+                    }
+                }
+            }
+            let mut frag = self.block(kid, room, floats, (at.0 + from, at.1 + top));
+            // Room left over goes to the sides that ask for it.
+            let left_over = room.wide - frag.w - left - right;
+            let auto = (kid.look.margin[3].is_auto(), kid.look.margin[1].is_auto());
+            if left_over > 0 {
+                from += match auto {
+                    (true, true) => left_over / 2,
+                    (true, false) => left_over,
+                    _ => 0,
+                };
+            }
+            frag.x = from;
+            frag.y = top;
+            // The margins of a box with nothing in it meet through it.
+            let nothing = frag.h == 0 && !Self::is_closed(&kid.look);
+            if nothing && kid.look.border == [0; 4] {
+                frag.y = y + under.max(0);
+                under = meet(under, meet(over, frag.margin.1));
+                out.take(frag);
+                continue;
+            }
+            y = top + frag.h;
+            under = frag.margin.1;
+            if out.base.is_none() {
+                out.base = frag.base.map(|b| b + top);
+            }
+            out.take(frag);
+        }
+        out.h = y;
+        out.under = under;
+        // A closed bottom keeps the room inside.
+        let open = !closed && Edges::of(&b.look, w).all[2] == 0 && h.is_none();
+        if !open {
+            out.h += under.max(0);
+            out.under = 0;
+        }
+        out
+    }
+
+    /// Places something that floats: as high as it may, at its side.
+    #[inline(never)]
+    fn float<'b>(
+        &mut self,
+        b: &'b Bx,
+        which: Side,
+        w: i32,
+        h: Option<i32>,
+        floats: &mut Floats,
+        at: (i32, i32),
+    ) -> Frag<'b> {
+        let room = Room {
+            wide: w,
+            high: h,
+            fits: true,
+            ..Room::default()
+        };
+        let mut frag = self.alone(b, room);
+        let margin = [0, 1, 2, 3].map(|n| side(&b.look.margin, n, w));
+        let (whole_w, whole_h) = (
+            (frag.w + margin[1] + margin[3]).max(0),
+            (frag.h + margin[0] + margin[2]).max(0),
+        );
+        let mut y = at.1;
+        if b.look.clear {
+            y = y.max(floats.bottom());
+        }
+        // Not over one that came before it.
+        let before = floats.left.iter().chain(&floats.right).map(|f| f.0);
+        y = y.max(before.max().unwrap_or(y).min(y.max(floats.bottom())));
+        loop {
+            let (x0, x1) = floats.between(y, whole_h, at.0, at.0 + w);
+            if x1 - x0 >= whole_w || (x0, x1) == (at.0, at.0 + w) {
+                let x = match which {
+                    Side::Left => x0,
+                    Side::Right => x1 - whole_w,
+                };
+                (frag.x, frag.y) = (x + margin[3], y + margin[0]);
+                match which {
+                    Side::Left => floats.left.push((y, y + whole_h, x + whole_w)),
+                    Side::Right => floats.right.push((y, y + whole_h, x)),
+                }
+                return frag;
+            }
+            match floats.next(y) {
+                Some(next) => y = next,
+                None => return frag,
+            }
+        }
+    }
+
+    /// Puts what stands in lines on them, one after the other.
+    fn run<'b>(
+        &mut self,
+        kids: &'b [Bx],
+        lines: &mut super::lines::Lines<'b>,
+        h: Option<i32>,
+        floats: &mut Floats,
+        at: (i32, i32),
+    ) {
+        for kid in kids {
+            self.depth += 1;
+            if self.depth > DEEPEST {
+                self.depth -= 1;
+                return;
+            }
+            self.on_lines(kid, lines, h, floats, at);
+            self.depth -= 1;
+        }
+    }
+
+    #[inline(never)]
+    fn on_lines<'b>(
+        &mut self,
+        kid: &'b Bx,
+        lines: &mut super::lines::Lines<'b>,
+        h: Option<i32>,
+        floats: &mut Floats,
+        at: (i32, i32),
+    ) {
+        let w = lines.wide;
+        let edge = |floats: &Floats, y: i32, high: i32| {
+            let (x0, x1) = floats.between(at.1 + y, high, at.0, at.0 + w);
+            (x0 - at.0, x1 - at.0)
+        };
+        if kid.look.is_free() {
+            lines.free.push((kid, lines.next_x(), lines.y));
+            return;
+        }
+        if let Some(side) = kid.look.float {
+            // Beside the line it stands in when that has begun, or else at its top.
+            let y = if lines.is_begun() {
+                lines.y + lines.high()
+            } else {
+                lines.y
+            };
+            let y = if self.room_beside(kid, lines, floats, at) {
+                lines.y
+            } else {
+                y
+            };
+            let frag = self.float(kid, side, w, h, floats, (at.0, at.1 + y));
+            lines.frags.push(frag.moved_by(-at.0, -at.1));
+            lines.set_edges(edge(floats, lines.y, 1));
+            return;
+        }
+        match &kid.kind {
+            Kind::Words(words, after) => {
+                if !lines.is_begun() {
+                    lines.set_edges(edge(floats, lines.y, kid.look.line_height()));
+                }
+                for word in words {
+                    lines.word(kid, word, &mut |y, high| next_edges(floats, y, high, at, w));
+                }
+                lines.space(*after, &kid.look);
+            }
+            Kind::Break => {
+                lines.end(Some(&kid.look));
+                if kid.look.clear {
+                    lines.y = lines.y.max(floats.bottom() - at.1);
+                }
+                lines.set_edges(edge(floats, lines.y, 1));
+            }
+            Kind::Box if kid.look.display == Display::Inline => {
+                if !lines.is_begun() {
+                    lines.set_edges(edge(floats, lines.y, 1));
+                }
+                lines.open(kid, w);
+                self.run(&kid.kids, lines, h, floats, at);
+                lines.close(kid, w);
+            }
+            Kind::Box => {
+                let room = Room {
+                    wide: w,
+                    high: h,
+                    fits: true,
+                    ..Room::default()
+                };
+                let frag = self.alone(kid, room);
+                let margin = [0, 1, 2, 3].map(|n| side(&kid.look.margin, n, w));
+                if !lines.is_begun() {
+                    lines.set_edges(edge(floats, lines.y, frag.h));
+                }
+                lines.whole(frag, margin, &mut |y, high| {
+                    next_edges(floats, y, high, at, w)
+                });
+            }
+        }
+    }
+
+    /// Whether what floats next still has room beside the words of this line.
+    fn room_beside(
+        &mut self,
+        kid: &Bx,
+        lines: &super::lines::Lines<'_>,
+        floats: &Floats,
+        at: (i32, i32),
+    ) -> bool {
+        let wide = self.wants_outside(kid).1;
+        let (x0, x1) = floats.between(at.1 + lines.y, 1, at.0, at.0 + lines.wide);
+        kid.look.float == Some(Side::Right) && x1 - x0 - lines.used() >= wide
+    }
+
+    #[inline(never)]
+    fn end_of_lines<'b>(
+        &mut self,
+        mut lines: super::lines::Lines<'b>,
+        _floats: &mut Floats,
+        _at: (i32, i32),
+    ) -> Inside<'b> {
+        lines.end(None);
+        let mut out = Inside {
+            h: lines.y,
+            base: lines.base,
+            marks: core::mem::take(&mut lines.marks),
+            ..Inside::default()
+        };
+        for (b, x, y) in core::mem::take(&mut lines.free) {
+            out.free.push(Free { b, x, y });
+        }
+        for frag in core::mem::take(&mut lines.frags) {
+            out.take(frag);
+        }
+        out
+    }
+
+    /// Places a box by the numbers it has, inside one of `size` whose corner is at `from`.
+    #[inline(never)]
+    fn placed<'b>(&mut self, one: &Free<'b>, size: (i32, i32), from: (i32, i32)) -> Frag<'b> {
+        let b = one.b;
+        let look = &b.look;
+        let margin = [0, 1, 2, 3].map(|n| side(&look.margin, n, size.0));
+        let inset =
+            |n: usize| look.inset[n].size(Some(if n.is_multiple_of(2) { size.1 } else { size.0 }));
+        let (top, right, bottom, left) = (inset(0), inset(1), inset(2), inset(3));
+        let mut room = Room {
+            wide: size.0,
+            high: Some(size.1),
+            fits: true,
+            ..Room::default()
+        };
+        if let (Some(l), Some(r)) = (left, right)
+            && look.width.is_auto()
+        {
+            room.w = Some((size.0 - l - r - margin[1] - margin[3]).max(0));
+        }
+        if let (Some(t), Some(u)) = (top, bottom)
+            && look.height.is_auto()
+        {
+            room.h = Some((size.1 - t - u - margin[0] - margin[2]).max(0));
+        }
+        let mut frag = self.alone(b, room);
+        let place = |near: Option<i32>, far: Option<i32>, own: i32, whole: i32, m: [i32; 2]| {
+            let auto = |n: usize| look.margin[n].is_auto();
+            let both = if whole == size.0 && own == frag.w {
+                auto(1) && auto(3)
+            } else {
+                auto(0) && auto(2)
+            };
+            match (near, far) {
+                (Some(n), Some(f)) if both => n + (whole - n - f - own) / 2,
+                (Some(n), _) => n + m[0],
+                (None, Some(f)) => whole - f - own - m[1],
+                (None, None) => FAR,
+            }
+        };
+        let x = place(left, right, frag.w, size.0, [margin[3], margin[1]]);
+        let y = place(top, bottom, frag.h, size.1, [margin[0], margin[2]]);
+        // With no numbers it stands where it would have stood.
+        frag.x = if x == FAR {
+            one.x + margin[3]
+        } else {
+            from.0 + x
+        };
+        frag.y = if y == FAR {
+            one.y + margin[0]
+        } else {
+            from.1 + y
+        };
+        let free = core::mem::take(&mut frag.free);
+        for inner in free {
+            let window = self.window;
+            let mut placed = self.placed(&inner, window, (0, 0));
+            placed.x -= frag.x;
+            placed.y -= frag.y;
+            frag.kids.push(placed);
+        }
+        frag
+    }
+
+    /// Lays out a box once more, now that it is known how high it is to be.
+    #[inline(never)]
+    fn once_more<'b>(&mut self, b: &'b Bx, room: Room, frag: Frag<'b>, h: i32) -> Frag<'b> {
+        if frag.h == h {
+            return frag;
+        }
+        let cares = !matches!(b.look.display, Display::Block | Display::Inline)
+            || b.kids
+                .iter()
+                .any(|k| k.look.height.is_share() || k.look.is_free())
+            || !frag.free.is_empty()
+            || b.look.position != Position::Normal;
+        if !cares || self.again == 0 {
+            let mut frag = frag;
+            frag.h = h;
+            return frag;
+        }
+        self.again -= 1;
+        self.alone(b, Room { h: Some(h), ..room })
+    }
+
+    /// Puts a box in a cell of a row or a grid. The cell is `w` wide, and `h` high when
+    /// that is known.
+    #[inline(never)]
+    pub fn in_cell<'b>(&mut self, b: &'b Bx, across: Align, w: i32, h: Option<i32>) -> Cell<'b> {
+        let look = &b.look;
+        let margin = [0, 1, 2, 3].map(|n| side(&look.margin, n, w));
+        let auto = [0, 1, 2, 3].map(|n| look.margin[n].is_auto());
+        let own = !look.width.is_auto() || look.ratio.is_some();
+        let fills = matches!(across, Align::Stretch | Align::Auto) && !own && !auto[1] && !auto[3];
+        let mut inner = (w - margin[1] - margin[3]).max(0);
+        for (limit, most) in [(&look.most[0], true), (&look.least[0], false)] {
+            if let Some(limit) = limit.size(Some(w)) {
+                let limit = outer(look, limit, Edges::of(look, w).across());
+                inner = if most {
+                    inner.min(limit)
+                } else {
+                    inner.max(limit)
+                };
+            }
+        }
+        let room = Room {
+            wide: w,
+            high: h,
+            w: fills.then_some(inner),
+            fits: true,
+            h: None,
+        };
+        let frag = self.alone(b, room);
+        Cell {
+            b,
+            room,
+            margin,
+            auto,
+            frag: Box::new(frag),
+        }
+    }
+
+    /// Gives the things of a cell their height and place in it: `x` and `y` is its corner.
+    #[inline(never)]
+    pub fn settle<'b>(
+        &mut self,
+        cell: Cell<'b>,
+        (across, down): (Align, Align),
+        (x, y, w, h): (i32, i32, i32, i32),
+        out: &mut Vec<Frag<'b>>,
+    ) {
+        let Cell {
+            b,
+            room,
+            margin,
+            auto,
+            frag,
+        } = cell;
+        let mut frag = *frag;
+        let high = h - margin[0] - margin[2];
+        let fills = matches!(down, Align::Stretch | Align::Auto)
+            && b.look.height.is_auto()
+            && b.look.ratio.is_none()
+            && !auto[0]
+            && !auto[2];
+        if fills && high > 0 {
+            let most = b.look.most[1].size(room.high);
+            let high = most.map_or(high, |most| high.min(most));
+            frag = self.once_more(b, room, frag, high);
+        }
+        let place = |own: i32, whole: i32, near: bool, far: bool, how: Align| {
+            let left = whole - own;
+            match (near, far) {
+                (true, true) => (left / 2).max(0),
+                (true, false) => left.max(0),
+                (false, true) => 0,
+                _ => match how {
+                    Align::Middle => left / 2,
+                    Align::End => left,
+                    _ => 0,
+                },
+            }
+        };
+        let own_w = frag.w + margin[1] + margin[3];
+        let own_h = frag.h + margin[0] + margin[2];
+        frag.x = x + margin[3] + place(own_w, w, auto[3], auto[1], across);
+        frag.y = y + margin[0] + place(own_h, h, auto[0], auto[2], down);
+        out.push(frag);
+    }
+
+    /// The children of a flexible box, in their order, and those that stand free of it.
+    fn members<'b>(b: &'b Bx, out: &mut Inside<'b>) -> Vec<&'b Bx> {
+        let mut members = Vec::new();
+        for kid in &b.kids {
+            match kid.look.is_free() {
+                true => out.free.push(Free { b: kid, x: 0, y: 0 }),
+                false => members.push(kid),
+            }
+        }
+        members.sort_by_key(|k| k.look.order);
+        members
+    }
+
+    #[inline(never)]
+    fn row<'b>(&mut self, b: &'b Bx, w: i32, h: Option<i32>, least: Option<i32>) -> Inside<'b> {
+        let look = &b.look;
+        let mut out = Inside::default();
+        let members = Self::members(b, &mut out);
+        let gap = look.gap[1].of(w).max(0);
+        let row_gap = look.gap[0].of(h.unwrap_or(0)).max(0);
+        // What each would like, and between what it must stay.
+        struct Member<'b> {
+            b: &'b Bx,
+            base: i32,
+            low: i32,
+            high: i32,
+            margin: i32,
+            size: i32,
+        }
+        let mut all: Vec<Member<'b>> = Vec::with_capacity(members.len());
+        for kid in members {
+            let k = &kid.look;
+            let edges = Edges::of(k, w).across();
+            let said = |len: &Len| len.size(Some(w)).map(|v| outer(k, v, edges));
+            let basis = said(&k.basis).or_else(|| said(&k.width));
+            let wants = self.wants(kid);
+            let base = basis.unwrap_or(wants.1);
+            let high = said(&k.most[0]).unwrap_or(FAR);
+            let low = said(&k.least[0]).unwrap_or_else(|| {
+                // Never narrower than its longest word, unless it cuts what is inside.
+                match said(&k.width) {
+                    _ if k.cut => 0,
+                    // With a width of its own it may still give way to that.
+                    Some(own) => (self.wanted_inside(kid).0 + edges).min(own).min(high),
+                    None => wants.0.min(high),
+                }
+            });
+            all.push(Member {
+                b: kid,
+                base,
+                low: low.max(edges),
+                high: high.max(low).max(edges),
+                margin: side(&k.margin, 1, w) + side(&k.margin, 3, w),
+                size: base.clamp(low.max(edges), high.max(low).max(edges)),
+            });
+        }
+        // Into lines, where they may be several.
+        let mut lines: Vec<Vec<Member<'b>>> = Vec::new();
+        let mut used = 0;
+        for one in all {
+            let wide = one.size + one.margin;
+            match lines.last_mut() {
+                Some(line) if !look.wraps || used + gap + wide <= w => {
+                    used += gap + wide;
+                    line.push(one);
+                }
+                _ => {
+                    used = wide;
+                    lines.push(Vec::from([one]));
+                }
+            }
+        }
+        let single = !look.wraps || lines.len() == 1;
+        let count = lines.len();
+        let mut rows: Vec<RowLine<'b>> = Vec::new();
+        for mut line in lines {
+            let gaps = gap * (line.len() as i32 - 1);
+            let fixed: i32 = line.iter().map(|m| m.margin).sum::<i32>() + gaps;
+            let hoped: i32 = line.iter().map(|m| m.size).sum();
+            let grows = hoped + fixed < w;
+            // Shared out again while some reach their end.
+            let mut held = alloc::vec![false; line.len()];
+            for m in &mut line {
+                m.size = m.base;
+            }
+            for _ in 0..=line.len().min(64) {
+                let taken: i32 = line
+                    .iter()
+                    .zip(&held)
+                    .map(|(m, held)| if *held { m.size } else { m.base })
+                    .sum();
+                let left = (w - fixed - taken) as f32;
+                let part = |m: &Member<'_>| match grows {
+                    true => m.b.look.grow,
+                    false => m.b.look.shrink * m.base as f32,
+                };
+                let parts: f32 = line
+                    .iter()
+                    .zip(&held)
+                    .filter(|(_, held)| !**held)
+                    .map(|(m, _)| part(m))
+                    .sum();
+                // Fewer shares than one whole take only that much of the room.
+                let left = if grows && parts < 1.0 {
+                    left * parts
+                } else {
+                    left
+                };
+                let mut over = 0;
+                // Rounded where each ends, so that together they are the whole.
+                let mut end = 0.0f32;
+                let mut hoped = Vec::with_capacity(line.len());
+                for (m, held) in line.iter_mut().zip(&held) {
+                    let before = round(end);
+                    if !*held && parts > 0.0 && (left > 0.0) == grows {
+                        end += left * part(m) / parts;
+                    }
+                    let size = m.base + round(end) - before;
+                    hoped.push(size);
+                    if !*held {
+                        m.size = size.clamp(m.low, m.high);
+                        over += m.size - size;
+                    }
+                }
+                let mut changed = false;
+                for ((m, held), size) in line.iter().zip(&mut held).zip(hoped) {
+                    let hit = (over >= 0 && m.size > size) || (over <= 0 && m.size < size);
+                    if !*held && hit {
+                        *held = true;
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+            // Laid out as wide as each became.
+            let mut cells = Vec::with_capacity(line.len());
+            let (mut high, mut line_at, mut below) = (0, 0, 0);
+            for m in &line {
+                let margin = [0, 1, 2, 3].map(|n| side(&m.b.look.margin, n, w));
+                let auto = [0, 1, 2, 3].map(|n| m.b.look.margin[n].is_auto());
+                let room = Room {
+                    wide: w,
+                    high: h,
+                    w: Some(m.size),
+                    ..Room::default()
+                };
+                let frag = self.alone(m.b, room);
+                let whole = frag.h + margin[0] + margin[2];
+                let base = frag.base.unwrap_or(frag.h) + margin[0];
+                if own_align(m.b, look.align) == Align::Baseline {
+                    line_at = line_at.max(base);
+                    below = below.max(whole - base);
+                }
+                high = high.max(whole);
+                let cell = Cell {
+                    b: m.b,
+                    room,
+                    margin,
+                    auto,
+                    frag: Box::new(frag),
+                };
+                cells.push((cell, base));
+            }
+            high = high.max(line_at + below);
+            if single {
+                high = h.unwrap_or(high.max(least.unwrap_or(0)));
+            }
+            let bases = alloc::vec![line_at];
+            rows.push((cells, high, bases));
+        }
+        // Room left over under several lines.
+        let sum: i32 = rows.iter().map(|r| r.1).sum::<i32>() + row_gap * (count as i32 - 1).max(0);
+        let whole = h.unwrap_or(sum.max(least.unwrap_or(0)));
+        let spare = (whole - sum).max(0);
+        let (mut y, between, more) = match look.align_all {
+            _ if single || count == 0 => (0, 0, 0),
+            Align::Stretch | Align::Auto => (0, 0, spare / count as i32),
+            how => {
+                let (from, between) = spread(how, spare, count);
+                (from, between, 0)
+            }
+        };
+        for (cells, high, bases) in rows {
+            let high = high + more;
+            let used: i32 = cells
+                .iter()
+                .map(|(c, _)| c.frag.w + c.margin[1] + c.margin[3])
+                .sum::<i32>()
+                + gap * (cells.len() as i32 - 1).max(0);
+            let spare = w - used;
+            let autos = cells
+                .iter()
+                .map(|(c, _)| i32::from(c.auto[1]) + i32::from(c.auto[3]))
+                .sum::<i32>();
+            let each = if autos > 0 { spare.max(0) / autos } else { 0 };
+            let (mut x, between_them) = match autos {
+                0 => spread(turned(look.justify, look.backwards), spare, cells.len()),
+                _ => (0, 0),
+            };
+            let order: Vec<(Cell<'b>, i32)> = match look.backwards {
+                true => cells.into_iter().rev().collect(),
+                false => cells,
+            };
+            for (cell, base) in order {
+                let (left, right) = (cell.auto[3], cell.auto[1]);
+                let wide = cell.frag.w + cell.margin[1] + cell.margin[3];
+                x += if left { each } else { 0 };
+                let down = own_align(cell.b, look.align);
+                let drop = if down == Align::Baseline {
+                    bases[0] - base
+                } else {
+                    0
+                };
+                let mut cell = cell;
+                // The sides have had their share.
+                (cell.auto[1], cell.auto[3]) = (false, false);
+                let at = (x, y + drop, wide, high);
+                self.settle(cell, (Align::Start, down), at, &mut out.kids);
+                x += wide + gap + between_them + if right { each } else { 0 };
+            }
+            y += high + row_gap + between;
+        }
+        out.h = whole;
+        out.finish();
+        out
+    }
+
+    /// A flexible box whose children stand under each other.
+    #[inline(never)]
+    fn stack<'b>(&mut self, b: &'b Bx, w: i32, h: Option<i32>, least: Option<i32>) -> Inside<'b> {
+        let look = &b.look;
+        let mut out = Inside::default();
+        let members = Self::members(b, &mut out);
+        let gap = look.gap[0].of(h.unwrap_or(0)).max(0);
+        let mut cells: Vec<(Cell<'b>, i32)> = Vec::with_capacity(members.len());
+        for kid in members {
+            let cell = self.in_cell(kid, own_align(kid, look.align), w, h);
+            let edges = Edges::of(&kid.look, w).down();
+            let basis = kid.look.basis.size(h).map(|v| outer(&kid.look, v, edges));
+            // One that begins at nothing is still as high as what is in it.
+            let size = basis.map_or(cell.frag.h, |v| v.max(cell.frag.h));
+            cells.push((cell, size));
+        }
+        let count = cells.len() as i32;
+        let taken = |cells: &[(Cell<'b>, i32)]| {
+            let each = cells.iter().map(|(c, h)| h + c.margin[0] + c.margin[2]);
+            each.sum::<i32>() + gap * (count - 1).max(0)
+        };
+        let used = taken(&cells);
+        let whole = h.unwrap_or(used.max(least.unwrap_or(0)));
+        let spare = whole - used;
+        let parts: f32 = cells.iter().map(|(c, _)| c.b.look.grow).sum();
+        if spare > 0 && parts > 0.0 {
+            for (cell, size) in &mut cells {
+                *size += round(spare as f32 * cell.b.look.grow / parts.max(1.0));
+            }
+        } else if spare < 0 {
+            // Only what cuts its own content can be made lower than it.
+            let can = |c: &Cell<'b>| c.b.look.cut && c.b.look.shrink > 0.0;
+            let sum: i32 = cells.iter().filter(|(c, _)| can(c)).map(|(_, h)| *h).sum();
+            for (cell, size) in &mut cells {
+                if can(cell) && sum > 0 {
+                    *size = (*size + (i64::from(spare) * i64::from(*size) / i64::from(sum)) as i32)
+                        .max(0);
+                }
+            }
+        }
+        let spare = whole - taken(&cells);
+        let autos = cells
+            .iter()
+            .map(|(c, _)| i32::from(c.auto[0]) + i32::from(c.auto[2]))
+            .sum::<i32>();
+        let each = if autos > 0 { spare.max(0) / autos } else { 0 };
+        let (mut y, between) = match autos {
+            0 => spread(turned(look.justify, look.backwards), spare, cells.len()),
+            _ => (0, 0),
+        };
+        if look.backwards {
+            cells.reverse();
+        }
+        for (cell, size) in cells {
+            let Cell {
+                b: kid,
+                room,
+                margin,
+                auto,
+                frag,
+            } = cell;
+            y += if auto[0] { each } else { 0 };
+            let frag = self.once_more(kid, room, *frag, size);
+            let high = frag.h + margin[0] + margin[2];
+            let across = own_align(kid, look.align);
+            let cell = Cell {
+                b: kid,
+                room,
+                margin,
+                auto: [false, auto[1], false, auto[3]],
+                frag: Box::new(frag),
+            };
+            self.settle(cell, (across, Align::Start), (0, y, w, high), &mut out.kids);
+            y += high + gap + between + if auto[2] { each } else { 0 };
+        }
+        out.h = whole;
+        out.finish();
+        out
+    }
+}
+
+/// The room left on a line that begins at `y`, or further down where there is more.
+fn next_edges(floats: &Floats, y: i32, high: i32, at: (i32, i32), w: i32) -> (i32, i32) {
+    let (x0, x1) = floats.between(at.1 + y, high, at.0, at.0 + w);
+    (x0 - at.0, x1 - at.0)
+}
+
+/// How a child wants to stand, or else how all of them do.
+pub fn own_align(b: &Bx, all: Align) -> Align {
+    match b.look.align_self {
+        Align::Auto => all,
+        own => own,
+    }
+}
+
+/// The start is at the other end when all stands the other way round.
+fn turned(how: Align, backwards: bool) -> Align {
+    match (how, backwards) {
+        (Align::Start | Align::Stretch | Align::Auto, true) => Align::End,
+        (Align::End, true) => Align::Start,
+        (how, _) => how,
+    }
+}
+
+/// Where the first of `count` things begins, and the room between them, with `spare` left.
+pub fn spread(how: Align, spare: i32, count: usize) -> (i32, i32) {
+    let count = count as i32;
+    match how {
+        Align::Middle => (spare / 2, 0),
+        Align::End => (spare, 0),
+        Align::Between if count > 1 && spare > 0 => (0, spare / (count - 1)),
+        Align::Around if count > 0 && spare > 0 => (spare / count / 2, spare / count),
+        Align::Evenly if spare > 0 => (spare / (count + 1), spare / (count + 1)),
+        _ => (0, 0),
+    }
+}
+
+/// A box on its way into a cell.
+#[derive(Debug)]
+pub struct Cell<'b> {
+    pub b: &'b Bx,
+    room: Room,
+    pub margin: [i32; 4],
+    auto: [bool; 4],
+    pub frag: Box<Frag<'b>>,
+}
+
+impl Cell<'_> {
+    /// How high it is with its margins.
+    pub fn high(&self) -> i32 {
+        self.frag.h + self.margin[0] + self.margin[2]
+    }
+}
+
+impl<'b> Frag<'b> {
+    fn moved_by(mut self, x: i32, y: i32) -> Self {
+        self.x += x;
+        self.y += y;
+        self
+    }
+
+    /// Moves all that is inside.
+    pub fn inwards(&mut self, x: i32, y: i32) {
+        for kid in &mut self.kids {
+            kid.x += x;
+            kid.y += y;
+        }
+        for free in &mut self.free {
+            free.x += x;
+            free.y += y;
+        }
+        for mark in &mut self.marks {
+            match mark {
+                Mark::Words { x: at, base, .. } => {
+                    *at += x;
+                    *base += y;
+                }
+                Mark::Back { x: at, y: down, .. } => {
+                    *at += x;
+                    *down += y;
+                }
+                Mark::Name(_, down) => *down += y,
+            }
+        }
+        self.base = self.base.map(|b| b + y);
+    }
+
+    /// The first line there are words on, here or further in.
+    fn first_line(&self) -> Option<i32> {
+        let own = self.marks.iter().find_map(|m| match m {
+            Mark::Words { base, .. } => Some(*base),
+            _ => None,
+        });
+        own.or_else(|| {
+            let kid = self.kids.first()?;
+            kid.first_line().map(|b| b + kid.y)
+        })
+    }
+}
+
+impl<'b> Inside<'b> {
+    /// Takes in a box that has its place, and what in it is still to be placed.
+    fn take(&mut self, mut frag: Frag<'b>) {
+        for mut free in frag.free.drain(..) {
+            free.x += frag.x;
+            free.y += frag.y;
+            self.free.push(free);
+        }
+        self.kids.push(frag);
+    }
+
+    /// The same for boxes that were put there directly.
+    fn finish(&mut self) {
+        for kid in &mut self.kids {
+            for mut free in kid.free.drain(..) {
+                free.x += kid.x;
+                free.y += kid.y;
+                self.free.push(free);
+            }
+        }
+        self.base = self.kids.iter().find_map(|k| Some(k.y + k.base?));
+    }
+
+    pub fn of(kids: Vec<Frag<'b>>, h: i32) -> Self {
+        let mut out = Inside {
+            kids,
+            h,
+            ..Inside::default()
+        };
+        out.finish();
+        out
+    }
+
+    pub fn leave_free(&mut self, b: &'b Bx) {
+        self.free.push(Free { b, x: 0, y: 0 });
+    }
+}
+
+/// The inside of a box, as the grids and tables hand it back.
+#[derive(Debug)]
+pub struct InsideOf<'b>(Inside<'b>);
+
+impl<'b> InsideOf<'b> {
+    pub fn new(kids: Vec<Frag<'b>>, h: i32, free: &[&'b Bx]) -> Self {
+        let mut inside = Inside::of(kids, h);
+        for b in free {
+            inside.leave_free(b);
+        }
+        InsideOf(inside)
+    }
+}

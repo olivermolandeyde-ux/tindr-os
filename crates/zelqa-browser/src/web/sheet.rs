@@ -1,0 +1,1045 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Style sheets as they are found out in the world: selectors, `@media`, `@layer`, nested
+//! rules. Nothing here gives up: a rule that cannot be read is passed over, and the rest
+//! of the sheet counts. Values are kept as text; [`super::look`] reads them.
+
+use alloc::collections::BTreeMap;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use super::dom::Dom;
+
+/// The most rules kept of all of a page's sheets.
+const MOST_RULES: usize = 30_000;
+/// How deep rules, and selectors inside selectors, are followed.
+const DEEPEST: usize = 12;
+/// The most steps one selector may take to find out whether it fits an element.
+const MOST_STEPS: u32 = 4_000;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decl {
+    pub name: String,
+    pub value: String,
+    pub important: bool,
+}
+
+/// What a rule draws beside the element itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Beside {
+    Before,
+    After,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Compare {
+    Is,
+    Has,
+    /// One of the words of the value, a language, its start, its end, anywhere in it.
+    Word,
+    Dash,
+    Starts,
+    Ends,
+    Within,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Simple {
+    Tag(String),
+    Id(String),
+    Class(String),
+    Attr(String, Compare, String, bool),
+    Root,
+    Empty,
+    /// Every `a`th from `b`, counted from the end, among those of its own kind.
+    Nth(i32, i32, bool, bool),
+    Not(Vec<Selector>),
+    /// With its weight or, as `:where`, with none.
+    Any(Vec<Selector>, bool),
+    Has(Vec<Selector>),
+    Link,
+    Checked,
+    Disabled,
+    Always,
+    Never,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Join {
+    Inside,
+    Child,
+    Next,
+    Later,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selector {
+    /// From the element itself and outwards; each with how it stands to the one before.
+    parts: Vec<(Join, Vec<Simple>)>,
+    beside: Option<Beside>,
+}
+
+/// The weight of a selector: names, then classes, then tags.
+type Weight = (u16, u16, u16);
+
+/// One condition of `@media`, by CSS pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Asked {
+    WidthFrom(f32),
+    WidthTo(f32),
+    HeightFrom(f32),
+    HeightTo(f32),
+    Known(bool),
+}
+
+/// Any of these groups, each with all of its conditions, and whether it is turned round.
+type Query = Vec<(bool, Vec<Asked>)>;
+
+#[derive(Debug, Clone)]
+struct Rule {
+    selectors: Vec<(Selector, Weight)>,
+    decls: Vec<Decl>,
+    media: Vec<u16>,
+    layer: u16,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Sheets {
+    rules: Vec<Rule>,
+    queries: Vec<Query>,
+    layers: Vec<String>,
+    /// Rules by what their last part must have, so that few are tried for each element.
+    by_id: BTreeMap<String, Vec<(u32, u16)>>,
+    by_class: BTreeMap<String, Vec<(u32, u16)>>,
+    by_tag: BTreeMap<String, Vec<(u32, u16)>>,
+    other: Vec<(u32, u16)>,
+}
+
+/// What stands in a sheet outside the rules.
+#[derive(Debug, Clone, Default)]
+struct Place {
+    media: Vec<u16>,
+    layer: u16,
+    /// What `&` stands for.
+    parent: Option<String>,
+}
+
+/// Rules in no layer win over those in one.
+const NO_LAYER: u16 = u16::MAX;
+
+/// Which queries hold for a window of this size.
+#[derive(Debug, Clone, Default)]
+pub struct Holding(Vec<bool>);
+
+impl Sheets {
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    /// Takes in one more sheet, after those before it. Gives the addresses it `@import`s.
+    pub fn add(&mut self, text: &str) -> Vec<String> {
+        let mut imports = Vec::new();
+        let place = Place {
+            layer: NO_LAYER,
+            ..Place::default()
+        };
+        self.block(&without_comments(text), &place, 0, &mut imports);
+        imports
+    }
+
+    fn block(&mut self, text: &str, place: &Place, depth: usize, imports: &mut Vec<String>) {
+        if depth > DEEPEST {
+            return;
+        }
+        let mut own = Vec::new();
+        let mut rest = text;
+        while let Some((head, body, after)) = next_item(rest) {
+            rest = after;
+            let head = head.trim();
+            let Some(body) = body else {
+                if head.starts_with('@') {
+                    self.statement(head, imports);
+                } else if place.parent.is_some() {
+                    own.extend(declaration(head));
+                }
+                continue;
+            };
+            if let Some(at) = head.strip_prefix('@') {
+                self.at_block(at, body, place, depth, imports);
+                continue;
+            }
+            // A property whose value is in braces is no rule.
+            if head.starts_with("--") {
+                continue;
+            }
+            let selector = match &place.parent {
+                None => head.to_string(),
+                Some(parent) => nested(head, parent),
+            };
+            let inner = Place {
+                parent: Some(selector),
+                ..place.clone()
+            };
+            self.block(body, &inner, depth + 1, imports);
+        }
+        if let Some(selector) = &place.parent
+            && !own.is_empty()
+        {
+            self.rule(selector, own, place);
+        }
+    }
+
+    fn statement(&mut self, head: &str, imports: &mut Vec<String>) {
+        if let Some(rest) = strip_word(head, "@layer") {
+            for name in rest.split(',') {
+                self.layer(name.trim());
+            }
+        } else if let Some(rest) = strip_word(head, "@import") {
+            let rest = rest.trim();
+            let address = match rest.strip_prefix("url(") {
+                Some(inner) => inner.split(')').next().unwrap_or(""),
+                None => rest.split_whitespace().next().unwrap_or(""),
+            };
+            let address = address.trim().trim_matches(['"', '\'']);
+            if !address.is_empty() && imports.len() < 16 {
+                imports.push(address.to_string());
+            }
+        }
+    }
+
+    fn layer(&mut self, name: &str) -> u16 {
+        let at = match self
+            .layers
+            .iter()
+            .position(|l| l == name && !name.is_empty())
+        {
+            Some(at) => at,
+            None => {
+                self.layers.push(name.to_string());
+                self.layers.len() - 1
+            }
+        };
+        at.min(usize::from(NO_LAYER) - 1) as u16
+    }
+
+    fn at_block(
+        &mut self,
+        head: &str,
+        body: &str,
+        place: &Place,
+        depth: usize,
+        imports: &mut Vec<String>,
+    ) {
+        let end = head
+            .find(|c: char| !c.is_ascii_alphabetic() && c != '-')
+            .unwrap_or(head.len());
+        let (kind, rest) = (head[..end].to_ascii_lowercase(), head[end..].trim());
+        let mut inner = place.clone();
+        match kind.as_str() {
+            "media" | "container" => {
+                // A container is most often about as wide as the window it stands in.
+                let from = rest.find('(').filter(|_| kind == "container").unwrap_or(0);
+                if self.queries.len() >= usize::from(u16::MAX) {
+                    return;
+                }
+                inner.media.push(self.queries.len() as u16);
+                self.queries.push(query(&rest[from..]));
+            }
+            "supports" => {
+                // What is asked for is mostly there, or does no harm where it is not.
+                if rest.to_ascii_lowercase().starts_with("not") {
+                    return;
+                }
+            }
+            "layer" => inner.layer = self.layer(rest),
+            "scope" | "document" | "starting-style" => return,
+            _ => return,
+        }
+        // Inside a rule the declarations are that rule's own.
+        self.block(body, &inner, depth + 1, imports);
+    }
+
+    fn rule(&mut self, head: &str, decls: Vec<Decl>, place: &Place) {
+        if self.rules.len() >= MOST_RULES {
+            return;
+        }
+        let selectors: Vec<(Selector, Weight)> = split_top(head, ',')
+            .into_iter()
+            .filter_map(|s| selector(s, 0))
+            .map(|s| {
+                let weight = weight(&s);
+                (s, weight)
+            })
+            .take(usize::from(u16::MAX))
+            .collect();
+        let number = self.rules.len() as u32;
+        for (at, (selector, _)) in selectors.iter().enumerate() {
+            let entry = (number, at as u16);
+            let last = &selector.parts[0].1;
+            let id = last.iter().find_map(|s| match s {
+                Simple::Id(id) => Some(id),
+                _ => None,
+            });
+            let class = last.iter().find_map(|s| match s {
+                Simple::Class(class) => Some(class),
+                _ => None,
+            });
+            let tag = last.iter().find_map(|s| match s {
+                Simple::Tag(tag) => Some(tag),
+                _ => None,
+            });
+            match (id, class, tag) {
+                (Some(id), ..) => self.by_id.entry(id.clone()).or_default().push(entry),
+                (_, Some(c), _) => self.by_class.entry(c.clone()).or_default().push(entry),
+                (.., Some(tag)) => self.by_tag.entry(tag.clone()).or_default().push(entry),
+                _ => self.other.push(entry),
+            }
+        }
+        self.rules.push(Rule {
+            selectors,
+            decls,
+            media: place.media.clone(),
+            layer: place.layer,
+        });
+    }
+
+    /// Which queries hold in a window this wide and high.
+    pub fn holding(&self, width: f32, height: f32) -> Holding {
+        let holds = |asked: &Asked| match *asked {
+            Asked::WidthFrom(from) => width >= from,
+            Asked::WidthTo(to) => width <= to,
+            Asked::HeightFrom(from) => height >= from,
+            Asked::HeightTo(to) => height <= to,
+            Asked::Known(known) => known,
+        };
+        let any = |q: &Query| {
+            q.iter()
+                .any(|(turned, all)| all.iter().all(holds) != *turned)
+        };
+        Holding(self.queries.iter().map(any).collect())
+    }
+
+    /// The declarations for element `at`, the ones that count most last.
+    pub fn matching<'a>(
+        &'a self,
+        dom: &Dom<'_>,
+        at: usize,
+        holding: &Holding,
+        beside: Option<Beside>,
+    ) -> Vec<&'a [Decl]> {
+        let el = dom.nodes[at].el;
+        let none: &[(u32, u16)] = &[];
+        let list = |found: Option<&'a Vec<(u32, u16)>>| found.map_or(none, Vec::as_slice);
+        let mut found: Vec<(u16, Weight, u32)> = Vec::new();
+        let mut look = |entries: &'a [(u32, u16)]| {
+            for &(rule, which) in entries {
+                let r = &self.rules[rule as usize];
+                let (selector, weight) = &r.selectors[usize::from(which)];
+                if selector.beside == beside
+                    && r.media.iter().all(|&m| holding.0[usize::from(m)])
+                    && fits(selector, dom, at, &mut 0)
+                {
+                    found.push((r.layer, *weight, rule));
+                }
+            }
+        };
+        if let Some(id) = el.attr("id") {
+            look(list(self.by_id.get(id)));
+        }
+        for class in el.attr("class").unwrap_or("").split_ascii_whitespace() {
+            look(list(self.by_class.get(class)));
+        }
+        look(list(self.by_tag.get(&el.tag)));
+        look(&self.other);
+        found.sort_unstable();
+        // The same rule by its lighter selectors is only said again.
+        found
+            .iter()
+            .map(|f| self.rules[f.2 as usize].decls.as_slice())
+            .collect()
+    }
+}
+
+/// `head` inside the rule of `parent`.
+fn nested(head: &str, parent: &str) -> String {
+    let mut out = String::new();
+    for part in split_top(head, ',') {
+        if !out.is_empty() {
+            out.push(',');
+        }
+        let part = part.trim();
+        let whole = alloc::format!(":is({parent})");
+        if part.contains('&') {
+            out.push_str(&part.replace('&', &whole));
+        } else {
+            out.push_str(&whole);
+            out.push(' ');
+            out.push_str(part);
+        }
+        if out.len() > 4096 {
+            break;
+        }
+    }
+    out
+}
+
+fn strip_word<'a>(text: &'a str, word: &str) -> Option<&'a str> {
+    let head = text.get(..word.len())?;
+    head.eq_ignore_ascii_case(word).then(|| &text[word.len()..])
+}
+
+/// The sheet with its comments taken out. One that never ends takes the rest with it.
+fn without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let (mut from, mut i, mut quote) = (0, 0, 0u8);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'\n' => quote = 0,
+            b if quote != 0 => {
+                if b == quote {
+                    quote = 0;
+                }
+            }
+            b @ (b'"' | b'\'') => quote = b,
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                out.push_str(&text[from..i]);
+                out.push(' ');
+                let Some(end) = text[i + 2..].find("*/") else {
+                    return out;
+                };
+                i += 2 + end + 2;
+                from = i;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push_str(&text[from..]);
+    out
+}
+
+/// The next statement or block: what stands before its braces, what is in them, and what
+/// comes after. A block that never ends is as long as the sheet.
+fn next_item(text: &str) -> Option<(&str, Option<&str>, &str)> {
+    let text = text.trim_start_matches(|c: char| c.is_whitespace() || c == ';' || c == '}');
+    if text.is_empty() {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    let (mut round, mut quote, mut i) = (0i32, 0u8, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b if quote != 0 => {
+                if b == quote || b == b'\n' {
+                    quote = 0;
+                }
+            }
+            b @ (b'"' | b'\'') => quote = b,
+            b'(' | b'[' => round += 1,
+            b')' | b']' => round -= 1,
+            b';' if round <= 0 => return Some((&text[..i], None, &text[i + 1..])),
+            b'}' if round <= 0 => return Some((&text[..i], None, &text[i + 1..])),
+            b'{' => {
+                let end = end_of_block(bytes, i);
+                let after = &text[(end + 1).min(text.len())..];
+                return Some((&text[..i], Some(&text[i + 1..end]), after));
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    Some((text, None, ""))
+}
+
+/// Where the block that opens at `open` is closed.
+fn end_of_block(bytes: &[u8], open: usize) -> usize {
+    let (mut depth, mut quote, mut i) = (0i32, 0u8, open);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b if quote != 0 => {
+                if b == quote || b == b'\n' {
+                    quote = 0;
+                }
+            }
+            b @ (b'"' | b'\'') => quote = b,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+/// `name: value`, with its `!important` read.
+fn declaration(text: &str) -> Option<Decl> {
+    let (name, value) = text.split_once(':')?;
+    let name = name.trim();
+    let mut value = value.trim();
+    let mut important = false;
+    if let Some(at) = value.rfind('!')
+        && value[at + 1..].trim().eq_ignore_ascii_case("important")
+    {
+        important = true;
+        value = value[..at].trim_end();
+    }
+    if name.is_empty() || name.contains(char::is_whitespace) || value.len() > 8192 {
+        return None;
+    }
+    // Names a page makes itself keep their letters as they are.
+    let name = match name.starts_with("--") {
+        true => name.to_string(),
+        false => name.to_ascii_lowercase(),
+    };
+    Some(Decl {
+        name,
+        value: value.to_string(),
+        important,
+    })
+}
+
+/// The declarations of a `style` attribute.
+pub fn declarations(text: &str) -> Vec<Decl> {
+    split_top(text, ';')
+        .into_iter()
+        .filter_map(declaration)
+        .collect()
+}
+
+/// `text` divided at each `at` that is in no parenthesis and no quotes.
+pub fn split_top(text: &str, at: char) -> Vec<&str> {
+    let (mut out, mut from, mut depth, mut quote) = (Vec::new(), 0, 0i32, None);
+    let mut escaped = false;
+    for (i, c) in text.char_indices() {
+        if core::mem::take(&mut escaped) {
+            continue;
+        }
+        match (quote, c) {
+            (_, '\\') => escaped = true,
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '(' | '[') => depth += 1,
+            (None, ')' | ']') => depth -= 1,
+            (None, c) if depth <= 0 && (c == at || (at == ' ' && c.is_whitespace())) => {
+                out.push(&text[from..i]);
+                from = i + c.len_utf8();
+            }
+            _ => {}
+        }
+    }
+    out.push(&text[from..]);
+    if at == ' ' {
+        out.retain(|part| !part.is_empty());
+    }
+    out
+}
+
+fn query(text: &str) -> Query {
+    let mut out = Vec::new();
+    for one in split_top(text, ',') {
+        let one = one.trim().to_ascii_lowercase();
+        let (mut turned, mut all) = (false, Vec::new());
+        for word in split_top(&one, ' ') {
+            match word {
+                "not" => turned = true,
+                "only" | "and" | "screen" | "all" => {}
+                "print" | "speech" | "tty" | "tv" => all.push(Asked::Known(false)),
+                // Rare enough: the whole group then holds when either would.
+                "or" => {
+                    out.push((turned, core::mem::take(&mut all)));
+                }
+                _ => match word.strip_prefix('(').and_then(|w| w.strip_suffix(')')) {
+                    Some(inner) => feature(inner.trim(), &mut all),
+                    None => all.push(Asked::Known(false)),
+                },
+            }
+        }
+        out.push((turned, all));
+    }
+    out
+}
+
+/// A length of a query: pixels, or as many letters of the usual size.
+fn query_length(text: &str) -> Option<f32> {
+    let text = text.trim();
+    let end = text
+        .find(|c: char| !c.is_ascii_digit() && c != '.' && c != '-')
+        .unwrap_or(text.len());
+    let number: f32 = text[..end].parse().ok()?;
+    match text[end..].trim() {
+        "px" => Some(number),
+        "em" | "rem" => Some(number * 16.0),
+        "" if number == 0.0 => Some(0.0),
+        _ => None,
+    }
+}
+
+fn feature(text: &str, out: &mut Vec<Asked>) {
+    // Conditions in parentheses of their own.
+    if text.starts_with('(') {
+        for part in split_top(text, ' ') {
+            if let Some(inner) = part.strip_prefix('(').and_then(|p| p.strip_suffix(')')) {
+                feature(inner.trim(), out);
+            }
+        }
+        return;
+    }
+    if let Some((name, value)) = text.split_once(':') {
+        let (name, value) = (name.trim(), value.trim());
+        let size = query_length(value);
+        out.push(match (name, size) {
+            ("min-width" | "min-device-width" | "min-inline-size", Some(v)) => Asked::WidthFrom(v),
+            ("max-width" | "max-device-width" | "max-inline-size", Some(v)) => Asked::WidthTo(v),
+            ("min-height" | "min-device-height", Some(v)) => Asked::HeightFrom(v),
+            ("max-height" | "max-device-height", Some(v)) => Asked::HeightTo(v),
+            _ => Asked::Known(matches!(
+                (name, value),
+                ("prefers-color-scheme", "light")
+                    | ("prefers-reduced-motion", "reduce")
+                    | ("prefers-contrast", "no-preference")
+                    | ("hover" | "any-hover", "hover")
+                    | ("pointer" | "any-pointer", "fine")
+                    | ("orientation", "landscape")
+                    | ("scripting", "none")
+                    | ("display-mode", "browser")
+                    | ("forced-colors", "none")
+            )),
+        });
+        return;
+    }
+    // `width >= 600px`, `400px <= width < 900px`.
+    if text.contains(['<', '>', '=']) {
+        let spaced = text
+            .replace("<=", " ≤ ")
+            .replace(">=", " ≥ ")
+            .replace('<', " < ")
+            .replace('>', " > ");
+        let words: Vec<&str> = spaced.split_whitespace().collect();
+        let mut one = |a: &str, sign: &str, b: &str| {
+            let (name, size, up) = match (query_length(a), query_length(b)) {
+                (None, Some(size)) => (a, size, matches!(sign, "≥" | ">")),
+                (Some(size), None) => (b, size, matches!(sign, "≤" | "<")),
+                _ => return out.push(Asked::Known(false)),
+            };
+            // Under and over, not at: a hundredth is less than any screen shows.
+            let size = match (sign, up) {
+                ("<" | ">", true) => size + 0.01,
+                ("<" | ">", false) => size - 0.01,
+                _ => size,
+            };
+            out.push(match (name, up) {
+                ("width" | "inline-size", true) => Asked::WidthFrom(size),
+                ("width" | "inline-size", false) => Asked::WidthTo(size),
+                ("height", true) => Asked::HeightFrom(size),
+                ("height", false) => Asked::HeightTo(size),
+                _ => Asked::Known(false),
+            });
+        };
+        match words.as_slice() {
+            [a, sign, b] => one(a, sign, b),
+            [a, first, b, second, c] => {
+                one(a, first, b);
+                one(b, second, c);
+            }
+            _ => out.push(Asked::Known(false)),
+        }
+        return;
+    }
+    out.push(Asked::Known(matches!(
+        text,
+        "color" | "hover" | "pointer" | "width"
+    )));
+}
+
+/// A letter of a name in a selector; `\` takes the next one as it is.
+fn name(text: &str) -> (String, &str) {
+    let mut out = String::new();
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' {
+            let rest = &text[i + 1..];
+            let digits = rest
+                .bytes()
+                .take(6)
+                .take_while(u8::is_ascii_hexdigit)
+                .count();
+            if digits > 0 {
+                let code = u32::from_str_radix(&rest[..digits], 16).unwrap_or(0xfffd);
+                out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                for _ in 0..digits {
+                    chars.next();
+                }
+                if rest[digits..].starts_with(' ') {
+                    chars.next();
+                }
+            } else if let Some((_, next)) = chars.next() {
+                out.push(next);
+            }
+        } else if c.is_alphanumeric() || c == '-' || c == '_' || !c.is_ascii() {
+            out.push(c);
+        } else {
+            return (out, &text[i..]);
+        }
+    }
+    (out, "")
+}
+
+/// The part of `text` up to the parenthesis that closes it, and what comes after.
+fn to_close(text: &str) -> Option<(&str, &str)> {
+    let mut depth = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => return Some((&text[..i], &text[i + 1..])),
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn selector(text: &str, depth: usize) -> Option<Selector> {
+    if depth > DEEPEST || text.len() > 4096 {
+        return None;
+    }
+    let mut parts: Vec<(Join, Vec<Simple>)> = Vec::new();
+    let mut join = Join::Inside;
+    let mut beside = None;
+    let mut rest = text.trim();
+    // Inside `:has()` one may begin with how it stands to the element.
+    while !rest.is_empty() {
+        let (sign, after) = match rest.as_bytes()[0] {
+            b'>' => (Join::Child, &rest[1..]),
+            b'+' => (Join::Next, &rest[1..]),
+            b'~' => (Join::Later, &rest[1..]),
+            _ => (join, rest),
+        };
+        join = sign;
+        rest = after.trim_start();
+        let (compound, drawn, after) = compound(rest, depth)?;
+        if after.len() == rest.len() {
+            return None;
+        }
+        beside = drawn;
+        parts.push((join, compound));
+        join = Join::Inside;
+        if beside.is_some() && !after.trim().is_empty() {
+            return None;
+        }
+        rest = after.trim_start();
+    }
+    if parts.is_empty() || parts.len() > 32 {
+        return None;
+    }
+    // Turned round: each part is followed by how the one outside it leads to it.
+    let joins: Vec<Join> = parts.iter().map(|p| p.0).collect();
+    let mut out = Vec::with_capacity(parts.len());
+    for (at, (_, compound)) in parts.into_iter().enumerate().rev() {
+        out.push((joins[at], compound));
+    }
+    Some(Selector { parts: out, beside })
+}
+
+type Compound<'a> = (Vec<Simple>, Option<Beside>, &'a str);
+
+fn compound(text: &str, depth: usize) -> Option<Compound<'_>> {
+    let mut out = Vec::new();
+    let mut beside = None;
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        match first {
+            '*' => {
+                out.push(Simple::Always);
+                rest = &rest[1..];
+            }
+            '.' | '#' => {
+                let (found, after) = name(&rest[1..]);
+                if found.is_empty() {
+                    return None;
+                }
+                out.push(match first {
+                    '.' => Simple::Class(found),
+                    _ => Simple::Id(found),
+                });
+                rest = after;
+            }
+            '[' => {
+                let end = rest.find(']')?;
+                out.push(attribute(&rest[1..end])?);
+                rest = &rest[end + 1..];
+            }
+            ':' => {
+                let double = rest.starts_with("::");
+                let (found, after) = name(&rest[1 + usize::from(double)..]);
+                let found = found.to_ascii_lowercase();
+                let (inside, after) = match after.strip_prefix('(') {
+                    Some(inner) => {
+                        let (inside, after) = to_close(inner)?;
+                        (Some(inside), after)
+                    }
+                    None => (None, after),
+                };
+                rest = after;
+                match found.as_str() {
+                    "before" => beside = Some(Beside::Before),
+                    "after" => beside = Some(Beside::After),
+                    _ if double => out.push(Simple::Never),
+                    _ => out.push(pseudo(&found, inside, depth)?),
+                }
+            }
+            c if c.is_whitespace() || matches!(c, '>' | '+' | '~') => break,
+            _ => {
+                let (found, after) = name(rest);
+                if found.is_empty() {
+                    return None;
+                }
+                out.push(Simple::Tag(found.to_ascii_lowercase()));
+                rest = after;
+            }
+        }
+    }
+    if out.is_empty() && beside.is_some() {
+        out.push(Simple::Always);
+    }
+    Some((out, beside, rest))
+}
+
+fn attribute(text: &str) -> Option<Simple> {
+    let text = text.trim();
+    let end = text
+        .find(['=', '~', '|', '^', '$', '*'])
+        .unwrap_or(text.len());
+    let key = text[..end].trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return None;
+    }
+    let sign = &text[end..];
+    if sign.is_empty() {
+        return Some(Simple::Attr(key, Compare::Has, String::new(), false));
+    }
+    let (how, value) = match sign.as_bytes()[0] {
+        b'=' => (Compare::Is, &sign[1..]),
+        b'~' => (Compare::Word, sign.get(2..)?),
+        b'|' => (Compare::Dash, sign.get(2..)?),
+        b'^' => (Compare::Starts, sign.get(2..)?),
+        b'$' => (Compare::Ends, sign.get(2..)?),
+        _ => (Compare::Within, sign.get(2..)?),
+    };
+    let value = value.trim();
+    let (value, any_case) = match value.strip_suffix(" i") {
+        Some(value) => (value.trim(), true),
+        None => (value, false),
+    };
+    let value = value.trim_matches(['"', '\'']).to_string();
+    Some(Simple::Attr(key, how, value, any_case))
+}
+
+fn many(text: Option<&str>, depth: usize) -> Vec<Selector> {
+    let parts = split_top(text.unwrap_or(""), ',');
+    parts
+        .into_iter()
+        .filter_map(|s| selector(s, depth + 1))
+        .collect()
+}
+
+fn pseudo(name: &str, inside: Option<&str>, depth: usize) -> Option<Simple> {
+    Some(match name {
+        "root" | "host" => Simple::Root,
+        "first-child" => Simple::Nth(0, 1, false, false),
+        "last-child" => Simple::Nth(0, 1, true, false),
+        "first-of-type" => Simple::Nth(0, 1, false, true),
+        "last-of-type" => Simple::Nth(0, 1, true, true),
+        "only-child" | "only-of-type" => {
+            let own = name == "only-of-type";
+            let ends = [false, true].map(|last| Simple::Nth(0, 1, last, own));
+            // Both the first and the last.
+            Simple::Not(Vec::from([Selector {
+                parts: Vec::from([(
+                    Join::Inside,
+                    Vec::from([Simple::Not(Vec::from([Selector {
+                        parts: Vec::from([(Join::Inside, ends.to_vec())]),
+                        beside: None,
+                    }]))]),
+                )]),
+                beside: None,
+            }]))
+        }
+        "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+            let (a, b) = every(inside?)?;
+            Simple::Nth(a, b, name.contains("last"), name.contains("type"))
+        }
+        "empty" => Simple::Empty,
+        "not" => Simple::Not(many(inside, depth)),
+        "is" | "matches" | "-webkit-any" | "-moz-any" => Simple::Any(many(inside, depth), true),
+        "where" => Simple::Any(many(inside, depth), false),
+        "has" => Simple::Has(many(inside, depth)),
+        "link" | "any-link" => Simple::Link,
+        "checked" => Simple::Checked,
+        "disabled" => Simple::Disabled,
+        "enabled" | "defined" | "read-write" | "optional" | "valid" => Simple::Always,
+        // The pointer, the keyboard and the past are not known when a page is laid out.
+        "hover" | "focus" | "active" | "visited" | "focus-visible" | "focus-within" | "target"
+        | "popover-open" | "fullscreen" | "modal" | "open" | "lang" | "dir" => Simple::Never,
+        _ => Simple::Never,
+    })
+}
+
+/// `2n+1`, `odd`, `-n+3`, `4`.
+fn every(text: &str) -> Option<(i32, i32)> {
+    let text: String = text.to_ascii_lowercase();
+    let text = text.split(" of ").next().unwrap_or("");
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    match text.as_str() {
+        "odd" => return Some((2, 1)),
+        "even" => return Some((2, 0)),
+        _ => {}
+    }
+    let Some((a, b)) = text.split_once('n') else {
+        return Some((0, text.parse().ok()?));
+    };
+    let a = match a {
+        "" | "+" => 1,
+        "-" => -1,
+        a => a.parse().ok()?,
+    };
+    let b = if b.is_empty() { 0 } else { b.parse().ok()? };
+    Some((a, b))
+}
+
+fn weight(selector: &Selector) -> Weight {
+    let mut sum = (0u16, 0u16, u16::from(selector.beside.is_some()));
+    let mut add = |w: Weight| {
+        sum.0 = sum.0.saturating_add(w.0);
+        sum.1 = sum.1.saturating_add(w.1);
+        sum.2 = sum.2.saturating_add(w.2);
+    };
+    for (_, compound) in &selector.parts {
+        for simple in compound {
+            add(match simple {
+                Simple::Id(_) => (1, 0, 0),
+                Simple::Tag(_) => (0, 0, 1),
+                Simple::Always | Simple::Any(_, false) => (0, 0, 0),
+                Simple::Not(all) | Simple::Any(all, true) | Simple::Has(all) => {
+                    all.iter().map(weight).max().unwrap_or_default()
+                }
+                _ => (0, 1, 0),
+            });
+        }
+    }
+    sum
+}
+
+fn fits(selector: &Selector, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
+    from_part(selector, 0, dom, at, steps)
+}
+
+/// Whether element `at` fits part `n` and the rest of the selector fits around it.
+fn from_part(s: &Selector, n: usize, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
+    *steps += 1;
+    if *steps > MOST_STEPS {
+        return false;
+    }
+    let (join, compound) = &s.parts[n];
+    if !compound.iter().all(|simple| simply(simple, dom, at, steps)) {
+        return false;
+    }
+    if n + 1 == s.parts.len() {
+        return true;
+    }
+    let node = &dom.nodes[at];
+    match join {
+        Join::Child => node
+            .parent
+            .is_some_and(|p| from_part(s, n + 1, dom, p, steps)),
+        Join::Next => node
+            .before
+            .is_some_and(|b| from_part(s, n + 1, dom, b, steps)),
+        Join::Inside => {
+            let mut up = node.parent;
+            while let Some(p) = up {
+                if from_part(s, n + 1, dom, p, steps) {
+                    return true;
+                }
+                up = dom.nodes[p].parent;
+            }
+            false
+        }
+        Join::Later => {
+            let mut before = node.before;
+            while let Some(b) = before {
+                if from_part(s, n + 1, dom, b, steps) {
+                    return true;
+                }
+                before = dom.nodes[b].before;
+            }
+            false
+        }
+    }
+}
+
+fn simply(simple: &Simple, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
+    let node = &dom.nodes[at];
+    let el = node.el;
+    match simple {
+        Simple::Tag(tag) => el.tag == *tag,
+        Simple::Id(id) => el.attr("id") == Some(id),
+        Simple::Class(class) => el.has_class(class),
+        Simple::Attr(key, how, want, any_case) => {
+            let Some(value) = el.attr(key) else {
+                return false;
+            };
+            let (lower, want_lower);
+            let (value, want) = if *any_case {
+                lower = value.to_ascii_lowercase();
+                want_lower = want.to_ascii_lowercase();
+                (lower.as_str(), want_lower.as_str())
+            } else {
+                (value, want.as_str())
+            };
+            match how {
+                Compare::Has => true,
+                Compare::Is => value == want,
+                Compare::Word => value.split_ascii_whitespace().any(|w| w == want),
+                Compare::Dash => {
+                    let rest = value.strip_prefix(want);
+                    rest.is_some_and(|r| r.is_empty() || r.starts_with('-'))
+                }
+                Compare::Starts => !want.is_empty() && value.starts_with(want),
+                Compare::Ends => !want.is_empty() && value.ends_with(want),
+                Compare::Within => !want.is_empty() && value.contains(want),
+            }
+        }
+        Simple::Root => el.tag == "html",
+        Simple::Empty => el.children.is_empty(),
+        Simple::Nth(a, b, last, own) => {
+            let place = dom.place(at, *last, *own) as i32;
+            let past = place - b;
+            if *a == 0 {
+                past == 0
+            } else {
+                past % a == 0 && past / a >= 0
+            }
+        }
+        Simple::Not(all) => !all.iter().any(|s| fits(s, dom, at, steps)),
+        Simple::Any(all, _) => all.iter().any(|s| fits(s, dom, at, steps)),
+        Simple::Has(all) => dom.within(at).any(|inner| {
+            *steps += 1;
+            *steps <= MOST_STEPS && all.iter().any(|s| fits(s, dom, inner, steps))
+        }),
+        Simple::Link => el.tag == "a" && el.attr("href").is_some(),
+        Simple::Checked => el.attr("checked").is_some() || el.attr("selected").is_some(),
+        Simple::Disabled => el.attr("disabled").is_some(),
+        Simple::Always => true,
+        Simple::Never => false,
+    }
+}

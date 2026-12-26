@@ -1,0 +1,592 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Words on lines: broken where they must be, with what stands among them, and with the
+//! boxes parts of a line may have around them.
+
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use zelqa_gfx::FP;
+
+use super::boxes::{Bx, Kind, Word, whole, wide};
+use super::flow::{Flow, Frag, Mark};
+use super::look::{Across, Display, Look, Spaces};
+use super::value::round;
+
+/// How far the letters go over and under their line, and half the room around them.
+fn letters(look: &Look) -> (i32, i32) {
+    let (over, under) = (round(look.px * 0.93), round(look.px * 0.25));
+    (over, under)
+}
+
+/// How much of a line's height is over the line the letters stand on, and under it.
+fn halves(look: &Look) -> (i32, i32) {
+    let (over, under) = letters(look);
+    let high = look.line_height();
+    let up = over + (high - over - under).div_euclid(2);
+    (up, high - up)
+}
+
+fn parts(px: i32) -> i32 {
+    px.saturating_mul(FP)
+}
+
+#[derive(Debug)]
+enum Put<'b> {
+    Word {
+        b: &'b Bx,
+        text: String,
+        wide: i32,
+    },
+    /// Between words of different kinds: it belongs to neither.
+    Space(i32),
+    Whole {
+        frag: Frag<'b>,
+        margin: [i32; 4],
+    },
+    Open(&'b Bx, i32),
+    Close(i32),
+}
+
+impl Put<'_> {
+    /// In parts of a pixel, as all along a line until it is done.
+    fn wide(&self) -> i32 {
+        match self {
+            Put::Word { wide, .. } | Put::Space(wide) => *wide,
+            Put::Whole { frag, margin } => parts(frag.w + margin[1] + margin[3]),
+            Put::Open(_, wide) | Put::Close(wide) => parts(*wide),
+        }
+    }
+}
+
+/// Where the next line may be, given how far down and how high it is.
+type Next<'f> = &'f mut dyn FnMut(i32, i32) -> (i32, i32);
+
+#[derive(Debug)]
+pub struct Lines<'b> {
+    look: Rc<Look>,
+    pub wide: i32,
+    /// The top of the line being filled.
+    pub y: i32,
+    edges: (i32, i32),
+    row: Vec<Put<'b>>,
+    used: i32,
+    /// The last place in the line where it may be broken.
+    may: Option<usize>,
+    /// There is space after what came last.
+    pending: bool,
+    /// The parts of a line that are open, and where they begin on this one.
+    spans: Vec<(&'b Bx, i32)>,
+    space: Option<(*const Look, i32)>,
+    pub marks: Vec<Mark>,
+    pub frags: Vec<Frag<'b>>,
+    pub free: Vec<(&'b Bx, i32, i32)>,
+    pub base: Option<i32>,
+}
+
+impl<'b> Lines<'b> {
+    pub fn new(look: &Rc<Look>, wide: i32) -> Self {
+        Lines {
+            look: look.clone(),
+            wide,
+            y: 0,
+            edges: (0, wide),
+            row: Vec::new(),
+            used: 0,
+            may: None,
+            pending: false,
+            spans: Vec::new(),
+            space: None,
+            marks: Vec::new(),
+            frags: Vec::new(),
+            free: Vec::new(),
+            base: None,
+        }
+    }
+
+    pub fn is_begun(&self) -> bool {
+        self.row
+            .iter()
+            .any(|p| matches!(p, Put::Word { .. } | Put::Whole { .. }))
+    }
+
+    pub fn used(&self) -> i32 {
+        whole(self.used)
+    }
+
+    pub fn next_x(&self) -> i32 {
+        self.edges.0 + self.used()
+    }
+
+    /// About how high the line being filled is.
+    pub fn high(&self) -> i32 {
+        let each = self.row.iter().map(|p| match p {
+            Put::Word { b, .. } => b.look.line_height(),
+            Put::Whole { frag, margin } => frag.h + margin[0] + margin[2],
+            _ => 0,
+        });
+        each.max().unwrap_or(0).max(self.look.line_height())
+    }
+
+    pub fn set_edges(&mut self, edges: (i32, i32)) {
+        self.edges = edges;
+    }
+
+    fn room(&self) -> i32 {
+        parts(self.edges.1 - self.edges.0)
+    }
+
+    pub fn space(&mut self, after: bool, look: &Look) {
+        if after {
+            if look.spaces == Spaces::Kept {
+                let wide = wide(" ", look);
+                self.push(Put::Space(wide));
+            } else {
+                self.pending = true;
+            }
+        }
+    }
+
+    fn push(&mut self, put: Put<'b>) {
+        self.used = self.used.saturating_add(put.wide());
+        self.row.push(put);
+    }
+
+    /// The width of a space in these letters.
+    fn space_of(&mut self, look: &Rc<Look>) -> i32 {
+        let key = Rc::as_ptr(look);
+        match self.space {
+            Some((of, wide)) if core::ptr::eq(of, key) => wide,
+            _ => {
+                let wide = wide(" ", look);
+                self.space = Some((key, wide));
+                wide
+            }
+        }
+    }
+
+    /// Goes on to the next line, with what comes after the last place it may be broken.
+    fn turn(&mut self, from: Option<usize>, next: Next<'_>) {
+        let rest = from.map_or(Vec::new(), |at| self.row.split_off(at));
+        self.finish();
+        let high = self.look.line_height();
+        self.edges = next(self.y, high);
+        for put in rest {
+            // The space at the turn is in neither line.
+            if matches!(put, Put::Space(_)) && self.row.is_empty() {
+                continue;
+            }
+            self.push(put);
+        }
+    }
+
+    pub fn word(&mut self, b: &'b Bx, word: &Word, next: Next<'_>) {
+        let kept = b.look.spaces == Spaces::Kept;
+        let holds = b.look.spaces == Spaces::NoWrap;
+        let mut spaces = word.spaces;
+        let after = core::mem::take(&mut self.pending);
+        let may = word.may || (after && !holds);
+        // A space after words of another kind stands by itself.
+        let same =
+            matches!(self.row.last(), Some(Put::Word { b: last, .. }) if core::ptr::eq(*last, b));
+        if (after || (spaces > 0 && !same && !kept)) && self.is_begun() {
+            let look = b.look.clone();
+            let space = self.space_of(&look);
+            self.may = if may { Some(self.row.len()) } else { self.may };
+            self.push(Put::Space(space));
+            spaces = 0;
+        }
+        if !self.is_begun() && !kept {
+            spaces = 0;
+        }
+        let look = b.look.clone();
+        let gap = if spaces > 0 {
+            self.space_of(&look) * i32::from(spaces)
+        } else {
+            0
+        };
+        if self.used + gap + word.wide > self.room() && self.is_begun() {
+            if may {
+                // The space, if it stands by itself, stays behind.
+                if matches!(self.row.last(), Some(Put::Space(_))) {
+                    self.row.pop();
+                }
+                self.turn(None, next);
+                spaces = 0;
+            } else if let Some(at) = self.may.take().filter(|&at| at > 0) {
+                self.turn(Some(at), next);
+            }
+        }
+        let gap = if spaces > 0 { gap } else { 0 };
+        // What floats may leave too little room: further down there is more.
+        let mut tries = 0;
+        while !self.is_begun()
+            && word.wide > self.room()
+            && self.room() < parts(self.wide)
+            && tries < 400
+        {
+            self.y += 8;
+            self.edges = next(self.y, b.look.line_height());
+            tries += 1;
+        }
+        if may && self.is_begun() && !matches!(self.row.last(), Some(Put::Space(_))) {
+            self.may = Some(self.row.len());
+        }
+        if word.wide > self.room() && !self.is_begun() && !holds && self.room() > 0 {
+            self.in_pieces(b, word, next);
+            return;
+        }
+        let mut text = String::with_capacity(word.text.len() + usize::from(spaces));
+        for _ in 0..spaces {
+            text.push(' ');
+        }
+        text.push_str(&word.text);
+        self.push(Put::Word {
+            b,
+            text,
+            wide: gap + word.wide,
+        });
+    }
+
+    /// A word that is wider than the whole line, broken where the line ends.
+    fn in_pieces(&mut self, b: &'b Bx, word: &Word, next: Next<'_>) {
+        let mut piece = String::new();
+        let mut filled = 0;
+        let mut one = [0u8; 4];
+        for c in word.text.chars() {
+            let letter = wide(c.encode_utf8(&mut one), &b.look);
+            if self.used + filled + letter > self.room() && !piece.is_empty() {
+                let text = core::mem::take(&mut piece);
+                let wide = core::mem::take(&mut filled);
+                self.push(Put::Word { b, text, wide });
+                self.turn(None, next);
+            }
+            piece.push(c);
+            filled += letter;
+        }
+        if !piece.is_empty() {
+            let wide = wide(&piece, &b.look);
+            self.push(Put::Word {
+                b,
+                text: piece,
+                wide,
+            });
+        }
+    }
+
+    /// A box that stands in the line as if it were a word.
+    pub fn whole(&mut self, frag: Frag<'b>, margin: [i32; 4], next: Next<'_>) {
+        let holds = self.look.spaces == Spaces::NoWrap;
+        if core::mem::take(&mut self.pending) && self.is_begun() {
+            let look = self.look.clone();
+            let space = self.space_of(&look);
+            self.push(Put::Space(space));
+        }
+        let wide = parts(frag.w + margin[1] + margin[3]);
+        if self.used + wide > self.room() && self.is_begun() && !holds {
+            self.turn(None, next);
+        }
+        let mut tries = 0;
+        while !self.is_begun()
+            && wide > self.room()
+            && self.room() < parts(self.wide)
+            && tries < 400
+        {
+            self.y += 8;
+            self.edges = next(self.y, frag.h);
+            tries += 1;
+        }
+        if self.is_begun() && !holds {
+            self.may = Some(self.row.len());
+        }
+        self.push(Put::Whole { frag, margin });
+        // A word right after it may go on to the next line.
+        if !holds {
+            self.may = Some(self.row.len());
+        }
+    }
+
+    pub fn open(&mut self, b: &'b Bx, w: i32) {
+        if self.pending && self.is_begun() && edges(&b.look, w) != [0; 4] {
+            self.pending = false;
+            let look = self.look.clone();
+            let space = self.space_of(&look);
+            self.may = Some(self.row.len());
+            self.push(Put::Space(space));
+        }
+        let side = edges(&b.look, w)[3] + b.look.margin[3].of(w);
+        self.push(Put::Open(b, side));
+    }
+
+    pub fn close(&mut self, b: &'b Bx, w: i32) {
+        let side = edges(&b.look, w)[1] + b.look.margin[1].of(w);
+        self.push(Put::Close(side));
+    }
+
+    /// The line is over: by a break of `look`, or because there is no more.
+    pub fn end(&mut self, broken: Option<&Look>) {
+        let empty = !self.is_begun();
+        self.finish();
+        if let Some(look) = broken.filter(|_| empty) {
+            self.y += look.line_height();
+        }
+        self.pending = false;
+    }
+
+    /// Gives what is on the line its place.
+    fn finish(&mut self) {
+        // Space at the end is not seen, and moves nothing.
+        let mut end = self.row.len();
+        while end > 0 && !matches!(self.row[end - 1], Put::Word { .. } | Put::Whole { .. }) {
+            if matches!(self.row[end - 1], Put::Space(_)) {
+                self.row.remove(end - 1);
+            }
+            end -= 1;
+        }
+        let row = core::mem::take(&mut self.row);
+        let used: i32 = row.iter().map(Put::wide).sum();
+        (self.used, self.may) = (0, None);
+        let (mut up, mut down) = (0, 0);
+        let mut seen = false;
+        let middle = |look: &Look| round(look.px * 0.33);
+        for put in &row {
+            let (over, under) = match put {
+                Put::Word { b, .. } => {
+                    let (over, under) = halves(&b.look);
+                    (over + b.look.raised, under - b.look.raised)
+                }
+                Put::Whole { frag, margin } => {
+                    let whole = frag.h + margin[0] + margin[2];
+                    let over = whole_over(frag, margin, middle(&self.look));
+                    (over, whole - over)
+                }
+                _ => continue,
+            };
+            if !core::mem::replace(&mut seen, true) {
+                (up, down) = halves(&self.look);
+            }
+            up = up.max(over);
+            down = down.max(under);
+        }
+        let base = self.y + up;
+        if seen && self.base.is_none() {
+            self.base = Some(base);
+        }
+        let left = (self.room() - used).max(0);
+        let mut x = parts(self.edges.0)
+            + match self.look.across {
+                Across::Start => 0,
+                Across::Middle => left / 2,
+                Across::End => left,
+            };
+        for span in &mut self.spans {
+            span.1 = x / FP;
+        }
+        let mut backs = Vec::new();
+        let mut words: Vec<Mark> = Vec::new();
+        let mut run: Option<&'b Bx> = None;
+        for put in row {
+            // Where it begins and ends, in whole pixels.
+            let own = put.wide();
+            let (from, to) = (x / FP, whole(x.saturating_add(own)));
+            let wide = to - from;
+            match put {
+                Put::Word { b, text, .. } => {
+                    if let (
+                        Some(Mark::Words {
+                            x: start,
+                            text: held,
+                            wide: w,
+                            ..
+                        }),
+                        true,
+                    ) = (words.last_mut(), run.is_some_and(|r| core::ptr::eq(r, b)))
+                    {
+                        held.push_str(&text);
+                        *w = to - *start;
+                    } else {
+                        words.push(Mark::Words {
+                            x: from,
+                            base: base - b.look.raised,
+                            text,
+                            wide,
+                            look: b.look.clone(),
+                            link: b.link,
+                        });
+                    }
+                    run = Some(b);
+                }
+                Put::Space(_) => {
+                    run = None;
+                    words.push(Mark::Words {
+                        x: from,
+                        base,
+                        text: String::from(" "),
+                        wide,
+                        look: self.look.clone(),
+                        link: None,
+                    });
+                }
+                Put::Whole { mut frag, margin } => {
+                    run = None;
+                    let over = whole_over(&frag, &margin, middle(&self.look));
+                    frag.x = from + margin[3];
+                    frag.y = base - over + margin[0];
+                    self.frags.push(frag);
+                }
+                Put::Open(b, _) => {
+                    run = None;
+                    self.spans.push((b, from + b.look.margin[3].of(self.wide)));
+                    if let Some(at) = b.at {
+                        words.push(Mark::Name(at, self.y));
+                    }
+                }
+                Put::Close(_) => {
+                    run = None;
+                    if let Some((b, from)) = self.spans.pop() {
+                        let to = to - b.look.margin[1].of(self.wide);
+                        back(b, from, to, base, self.wide, &mut backs);
+                    }
+                }
+            }
+            x = x.saturating_add(own);
+        }
+        for &(b, from) in &self.spans {
+            back(b, from, x / FP, base, self.wide, &mut backs);
+        }
+        self.marks.append(&mut backs);
+        self.marks.append(&mut words);
+        if seen {
+            self.y += up + down;
+        }
+    }
+}
+
+/// How much of a box in a line is over the line the words stand on.
+fn whole_over(frag: &Frag<'_>, margin: &[i32; 4], middle: i32) -> i32 {
+    let whole = frag.h + margin[0] + margin[2];
+    let look = frag.look.as_deref();
+    if look.is_some_and(|l| l.middle) {
+        return whole / 2 + middle;
+    }
+    match (frag.base, look.is_some_and(|l| l.cut)) {
+        (Some(base), false) => margin[0] + base,
+        _ => whole,
+    }
+}
+
+/// Padding and lines together.
+fn edges(look: &Look, w: i32) -> [i32; 4] {
+    let mut all = look.border;
+    for (sum, pad) in all.iter_mut().zip(&look.padding) {
+        *sum += pad.of(w).max(0);
+    }
+    all
+}
+
+/// What lies behind a stretch of a line, where anything does.
+fn back(b: &Bx, from: i32, to: i32, base: i32, w: i32, out: &mut Vec<Mark>) {
+    let look = &b.look;
+    let drawn = look.paper.a > 0 || look.blend.is_some() || look.border != [0; 4];
+    if !drawn || to <= from {
+        return;
+    }
+    let (over, under) = letters(look);
+    let edges = edges(look, w);
+    let y = base - over - edges[0];
+    out.push(Mark::Back {
+        x: from,
+        y,
+        w: to - from,
+        h: over + under + edges[0] + edges[2],
+        look: look.clone(),
+    });
+}
+
+/// Finds out how narrow and how wide words want to be.
+#[derive(Debug, Default)]
+pub struct Wants {
+    least: i32,
+    most: i32,
+    /// Of the piece that cannot be broken, and of the line, so far.
+    piece: i32,
+    line: i32,
+    pending: bool,
+    beside: i32,
+}
+
+impl Wants {
+    fn part(&mut self) {
+        self.least = self.least.max(self.piece);
+        self.piece = 0;
+    }
+
+    pub fn end(mut self) -> (i32, i32) {
+        self.part();
+        let most = self.most.max(self.line.saturating_add(parts(self.beside)));
+        (whole(self.least), whole(most))
+    }
+
+    pub fn take(&mut self, flow: &mut Flow, kids: &[Bx]) {
+        for kid in kids {
+            if kid.look.is_free() {
+                continue;
+            }
+            let margins = |look: &Look, n: usize| look.margin[n].of(0);
+            if kid.look.float.is_some() {
+                let (least, most) = flow.wants(kid);
+                let m = margins(&kid.look, 1) + margins(&kid.look, 3);
+                self.least = self.least.max(parts(least + m));
+                self.beside += most + m;
+                continue;
+            }
+            match &kid.kind {
+                Kind::Words(words, after) => {
+                    let space = wide(" ", &kid.look);
+                    for word in words {
+                        let pending = core::mem::take(&mut self.pending);
+                        let spaces = i32::from(word.spaces.max(u16::from(pending)));
+                        let gap = if self.line > 0 { spaces * space } else { 0 };
+                        let holds = kid.look.spaces == Spaces::NoWrap;
+                        if word.may || (pending && !holds) {
+                            self.part();
+                            self.piece = word.wide;
+                        } else {
+                            self.piece = self.piece.saturating_add(gap + word.wide);
+                        }
+                        self.line = self.line.saturating_add(gap + word.wide);
+                    }
+                    self.pending |= *after;
+                }
+                Kind::Break => {
+                    self.part();
+                    self.most = self.most.max(self.line.saturating_add(parts(self.beside)));
+                    (self.line, self.beside, self.pending) = (0, 0, false);
+                }
+                Kind::Box if kid.look.display == Display::Inline => {
+                    let e = edges(&kid.look, 0);
+                    let (left, right) = (
+                        parts(e[3] + margins(&kid.look, 3)),
+                        parts(e[1] + margins(&kid.look, 1)),
+                    );
+                    self.piece += left;
+                    self.line += left;
+                    self.take(flow, &kid.kids);
+                    self.piece += right;
+                    self.line += right;
+                }
+                Kind::Box => {
+                    let (least, most) = flow.wants(kid);
+                    let m = margins(&kid.look, 1) + margins(&kid.look, 3);
+                    let gap = match core::mem::take(&mut self.pending) && self.line > 0 {
+                        true => wide(" ", &kid.look),
+                        false => 0,
+                    };
+                    self.part();
+                    self.least = self.least.max(parts(least + m));
+                    self.line = self.line.saturating_add(gap + parts(most + m));
+                }
+            }
+        }
+    }
+}

@@ -1,28 +1,40 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `Nettside` (node kind 18): a page drawn by ZELQA's own engine. It runs no script,
-//! sends no form and fetches nothing; a link that is followed is only told to the app.
+//! `Nettside` (node kind 18): a page drawn by ZELQA's own engine. It runs no script and
+//! sends no form. The style sheets it names are fetched by the host and given to it; a
+//! link that is followed is only told to the app.
 
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::cell::RefCell;
-use zelqa_browser::css::{Style, Stylesheet};
+use core::cell::{Cell, RefCell};
 use zelqa_browser::html::{Document, Element, MAX_PAGE_NODES, Node, parse_page};
 use zelqa_browser::layout::{
-    Action, FormState, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, layout_document,
-    text_width,
+    Action, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, text_width,
 };
-use zelqa_design::{Appearance, Color, Palette};
-use zelqa_gfx::{Family, TextFace};
+use zelqa_browser::web::out::{Shown, show};
+use zelqa_browser::web::sheet::Sheets;
+use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
+use zelqa_gfx::TextFace;
 
-/// The most style text of a page that is read.
-const MAX_STYLE: usize = 64 * 1024;
+/// The most style text of a page that is read, and the most sheets it may name.
+const MAX_STYLE: usize = 4 * 1024 * 1024;
+const MOST_SHEETS: usize = 40;
 const MAX_TITLE: usize = 70;
 const CUT: &str = "Siden er lengre enn det ZELQA viser.";
-/// What every page starts from, as browsers do it: its words keep off the edges. The
-/// page's own rules come after and win.
-const OWN_STYLE: &str = "body { margin: 12px }\n";
+
+/// Some of what a page says of its style, in the order it counts.
+#[derive(Debug)]
+struct Said {
+    /// Where it is, when it is not in the page itself.
+    address: Option<String>,
+    /// What it says, once that is known; nothing when it did not come.
+    text: Option<String>,
+    asked: bool,
+}
+
+/// A page laid out: the width and height it was for, its parts, and its paper.
+type Laid = ((i32, i32), Rc<Layout>, Option<Color>);
 
 /// One page, as long as the app shows the same content from the same address.
 #[derive(Debug)]
@@ -33,10 +45,15 @@ pub struct Page {
     base: String,
     pub(crate) title: String,
     doc: Document,
-    sheet: Stylesheet,
-    laid: RefCell<Option<(i32, Rc<Layout>)>>,
-    /// What the page wants behind its words, if it says.
-    pub(crate) behind: Option<Color>,
+    said: RefCell<Vec<Said>>,
+    /// How many of those the page itself named.
+    named: usize,
+    sheets: RefCell<Option<Rc<Sheets>>>,
+    /// The page waits for its style before it is shown, so that it does not jump.
+    waits: Cell<bool>,
+    /// How high the part of it that is seen is, in CSS pixels.
+    pub(crate) view: Cell<i32>,
+    laid: RefCell<Option<Laid>>,
 }
 
 /// Pages are white paper, also when the system is dark: that is what they are made for.
@@ -60,8 +77,8 @@ impl Page {
                 None => all,
             }
         });
-        let mut style = String::from(OWN_STYLE);
-        take_styles(&doc.root, &mut style);
+        let mut said = Vec::new();
+        take_styles(&doc.root, &base, &mut said);
         let mut forms = false;
         arrange(&mut doc.root, false, &mut forms);
         let count = nodes_of(&doc.root);
@@ -85,29 +102,95 @@ impl Page {
                 ));
             }
         }
-        // A sheet too big to be read leaves the page plain, but still with a margin.
-        let sheet = Stylesheet::parse(&style)
-            .or_else(|_| Stylesheet::parse(OWN_STYLE))
-            .unwrap_or_default();
-        let mut sheet = sheet;
-        // The letters of the apps: easier to read in running text than the system's.
-        sheet.plain = Family::Ui;
-        let mut root = Style::defaults_for("html", &Style::default());
-        if let Some(html) = doc.root.find_tag("html") {
-            root = sheet.resolve(html, &[], &root, 800);
-        }
-        let body = doc.body().map(|body| sheet.resolve(body, &[], &root, 800));
-        let behind = body.and_then(|b| b.background).or(root.background);
+        let waits = said.iter().any(|s: &Said| s.text.is_none());
         Self {
-            behind,
             content: content.to_string(),
             address: address.to_string(),
             base,
             title: title.unwrap_or_default(),
-            sheet,
             doc,
+            named: said.len(),
+            said: RefCell::new(said),
+            sheets: RefCell::new(None),
+            waits: Cell::new(waits),
+            view: Cell::new(700),
             laid: RefCell::new(None),
         }
+    }
+
+    /// The next style sheet to be fetched: its number and address.
+    pub(crate) fn wants(&self) -> Option<(usize, String)> {
+        let mut said = self.said.borrow_mut();
+        let at = said.iter().position(|s| !s.asked && s.text.is_none())?;
+        said[at].asked = true;
+        let address = said[at].address.clone()?;
+        Some((at, address))
+    }
+
+    /// Takes in a sheet that has come; `None` when it did not.
+    pub(crate) fn take_style(&self, at: usize, text: Option<String>) {
+        let mut said = self.said.borrow_mut();
+        let read: usize = said
+            .iter()
+            .filter_map(|s| s.text.as_ref())
+            .map(String::len)
+            .sum();
+        let text = text
+            .filter(|t| t.len() + read <= MAX_STYLE)
+            .unwrap_or_default();
+        // What it names in turn counts before it.
+        let from = said[at].address.clone().unwrap_or_default();
+        let imports = Sheets::default().add(&text);
+        said[at].text = Some(text);
+        for name in imports.into_iter().rev() {
+            let address = zelqa_fetch::Url::parse(&from).and_then(|u| u.join(&name));
+            let Some(address) = address.map(|u| u.text()) else {
+                continue;
+            };
+            let known = said.iter().any(|s| s.address.as_ref() == Some(&address));
+            if !known && said.len() < MOST_SHEETS {
+                // The numbers of those under way must stay, so it stands last in the list
+                // and says itself where it belongs.
+                said.push(Said {
+                    address: Some(address),
+                    text: None,
+                    asked: false,
+                });
+            }
+        }
+        if said.iter().all(|s| s.text.is_some()) {
+            drop(said);
+            self.show_now();
+        }
+    }
+
+    /// Whether it still waits for its style.
+    pub(crate) fn is_waiting(&self) -> bool {
+        self.waits.get()
+    }
+
+    /// Shows the page with the style there is.
+    pub(crate) fn show_now(&self) {
+        self.waits.set(false);
+        *self.sheets.borrow_mut() = None;
+        *self.laid.borrow_mut() = None;
+    }
+
+    fn sheets(&self) -> Rc<Sheets> {
+        let mut held = self.sheets.borrow_mut();
+        let made = held.get_or_insert_with(|| {
+            let mut sheets = Sheets::default();
+            let said = self.said.borrow();
+            let named = self.named;
+            // Those that other sheets named come before all that names them.
+            for one in said[named..].iter().chain(&said[..named]) {
+                if let Some(text) = &one.text {
+                    sheets.add(text);
+                }
+            }
+            Rc::new(sheets)
+        });
+        made.clone()
     }
 
     pub(crate) fn is(&self, content: &str, address: &str) -> bool {
@@ -121,13 +204,26 @@ impl Page {
 
     /// The page laid out `width` CSS pixels wide.
     pub(crate) fn laid(&self, width: i32) -> Rc<Layout> {
-        if let Some((w, layout)) = &*self.laid.borrow()
-            && *w == width
+        self.laid_on(width).0
+    }
+
+    /// What the page wants behind its words, if it says.
+    pub(crate) fn behind(&self, width: i32) -> Option<Color> {
+        self.laid_on(width).1
+    }
+
+    fn laid_on(&self, width: i32) -> (Rc<Layout>, Option<Color>) {
+        let size = (width, self.view.get());
+        if let Some((held, layout, behind)) = &*self.laid.borrow()
+            && *held == size
         {
-            return layout.clone();
+            return (layout.clone(), *behind);
         }
-        let form = FormState::new();
-        let mut layout = layout_document(&self.doc, &self.sheet, paper(), width, &form);
+        if self.waits.get() {
+            return (Rc::new(Layout::default()), None);
+        }
+        let shown = show(&self.doc.root, &self.sheets(), width, size.1);
+        let Shown { mut layout, behind } = shown;
         let cut = if layout.paints.len() >= MAX_ITEMS {
             // Said at the end of what is there, in the place of the last words.
             layout.paints.pop();
@@ -148,12 +244,13 @@ impl Page {
                 color: paper().text,
                 underline: false,
                 width: text_width(said, px, true, TextFace::default()),
+                tracking: TRACKING_BODY,
             });
             layout.height += 32;
         }
         let layout = Rc::new(layout);
-        *self.laid.borrow_mut() = Some((width, layout.clone()));
-        layout
+        *self.laid.borrow_mut() = Some((size, layout.clone(), behind));
+        (layout, behind)
     }
 
     /// The links of the page laid out `width` wide, in the order they are read.
@@ -221,17 +318,50 @@ fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn take_styles(el: &Element, out: &mut String) {
-    if el.tag == "style" {
+/// What the page says of its style, and which sheets it names.
+fn take_styles(el: &Element, base: &str, out: &mut Vec<Said>) {
+    let kind = el.attr("type").unwrap_or("").to_ascii_lowercase();
+    let css = kind.is_empty() || kind == "text/css";
+    // Said for paper, or for something else that is not this screen.
+    let media = el.attr("media").unwrap_or("").to_ascii_lowercase();
+    let wrapped = |text: String| match media.trim() {
+        "" | "all" | "screen" => text,
+        media => format!("@media {media} {{{text}}}"),
+    };
+    if el.tag == "style" && css {
+        let read: usize = out
+            .iter()
+            .filter_map(|s| s.text.as_ref())
+            .map(String::len)
+            .sum();
         let text = el.text();
-        if out.len() + text.len() <= MAX_STYLE {
-            out.push_str(&text);
+        if read + text.len() <= MAX_STYLE {
+            out.push(Said {
+                address: Some(base.to_string()),
+                text: Some(wrapped(text)),
+                asked: true,
+            });
+        }
+        return;
+    }
+    if el.tag == "link" && css && out.len() < MOST_SHEETS && media.trim() != "print" {
+        let rel = el.attr("rel").unwrap_or("").to_ascii_lowercase();
+        let mut rel = rel.split_ascii_whitespace();
+        let sheet = rel.clone().any(|r| r == "stylesheet") && !rel.any(|r| r == "alternate");
+        let href = el.attr("href").filter(|h| sheet && !h.trim().is_empty());
+        let address = href.and_then(|h| zelqa_fetch::Url::parse(base)?.join(h.trim()));
+        if let Some(address) = address {
+            out.push(Said {
+                address: Some(address.text()),
+                text: None,
+                asked: false,
+            });
         }
         return;
     }
     for child in &el.children {
         if let Node::Element(child) = child {
-            take_styles(child, out);
+            take_styles(child, base, out);
         }
     }
 }
@@ -263,9 +393,9 @@ fn paragraph(text: &str) -> Node {
     element("p", alloc::vec![Node::Text(text.to_string())])
 }
 
-/// Makes the page readable by an engine that knows no tables, no forms and no pictures
-/// from the net: cells are divided, a picture stands as what its page calls it, and
-/// fields that could not be used are left out. `linked` is whether this is inside a link.
+/// Makes the page readable without forms and pictures from the net: a picture stands as
+/// what its page calls it, and fields that could not be used are left out. `linked` is
+/// whether this is inside a link.
 fn arrange(el: &mut Element, linked: bool, forms: &mut bool) {
     // The line break right after `<pre>` is not part of the text.
     if el.tag == "pre"
@@ -275,28 +405,15 @@ fn arrange(el: &mut Element, linked: bool, forms: &mut bool) {
         *first = rest;
     }
     let linked = linked || el.tag == "a";
-    let row = el.tag == "tr";
-    let mut cells = 0;
     let mut children = Vec::with_capacity(el.children.len());
     for mut child in core::mem::take(&mut el.children) {
         if let Node::Element(inner) = &mut child {
-            if row && matches!(inner.tag.as_str(), "td" | "th") {
-                if cells > 0 {
-                    children.push(Node::Text(" | ".to_string()));
-                }
-                cells += 1;
-            }
-            if matches!(inner.tag.as_str(), "td" | "th") {
-                in_one_line(inner);
-            }
             match inner.tag.as_str() {
                 "input" | "select" | "textarea" => {
                     let kind = inner.attr("type").unwrap_or("");
                     *forms |= !kind.eq_ignore_ascii_case("hidden");
                     continue;
                 }
-                // What a button does takes a script or a form: only its words are left.
-                "button" => inner.tag = "span".to_string(),
                 "img" => {
                     let mut name = words(inner.attr("alt").unwrap_or(""));
                     // A picture that is a link must leave something to click.
@@ -311,27 +428,6 @@ fn arrange(el: &mut Element, linked: bool, forms: &mut bool) {
                 _ => {}
             }
             arrange(inner, linked, forms);
-        }
-        children.push(child);
-    }
-    el.children = children;
-}
-
-/// A table's row is one line here: what stands as boxes in a cell stands in it.
-fn in_one_line(el: &mut Element) {
-    let mut children = Vec::with_capacity(el.children.len());
-    for mut child in core::mem::take(&mut el.children) {
-        if let Node::Element(inner) = &mut child {
-            in_one_line(inner);
-            if matches!(
-                inner.tag.as_str(),
-                "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
-            ) {
-                inner.tag = "span".to_string();
-                children.push(child);
-                children.push(Node::Text(" ".to_string()));
-                continue;
-            }
         }
         children.push(child);
     }

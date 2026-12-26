@@ -1,0 +1,771 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use std::time::Instant;
+
+use super::boxes::PLAIN;
+use super::out::{Shown, show, words};
+use super::sheet::{Sheets, split_top};
+use super::value::{Ink, Len, Names, Units, filled, ink, length};
+use crate::html::parse_page;
+use crate::layout::{Action, Paint, PxRect};
+
+/// The page of `body` with `css`, for a window of 800 by 600.
+fn page(css: &str, body: &str) -> Shown {
+    sized(css, body, 800)
+}
+
+fn sized(css: &str, body: &str, wide: i32) -> Shown {
+    let mut sheets = Sheets::default();
+    sheets.add("body { margin: 0 }");
+    sheets.add(css);
+    let html = format!("<html><body>{body}</body></html>");
+    show(&parse_page(&html).root, &sheets, wide, 600)
+}
+
+/// The boxes with this colour, in the order they are painted.
+fn boxes(shown: &Shown, hex: &str) -> Vec<(i32, i32, i32, i32)> {
+    let want = ink(hex, Ink::BLACK).expect("a colour");
+    let each = shown.layout.paints.iter().filter_map(|p| match p {
+        Paint::Box { rect, fill, .. } => {
+            let (c, a) = fill[0];
+            let same = (c.r, c.g, c.b, a) == (want.r, want.g, want.b, want.a);
+            same.then_some((rect.x, rect.y, rect.w, rect.h))
+        }
+        _ => None,
+    });
+    each.collect()
+}
+
+fn one(shown: &Shown, hex: &str) -> (i32, i32, i32, i32) {
+    let all = boxes(shown, hex);
+    assert_eq!(all.len(), 1, "{hex}: {all:?}");
+    all[0]
+}
+
+/// Where the words `text` begin, and the line they stand on.
+fn at(shown: &Shown, text: &str) -> (i32, i32) {
+    let found = shown.layout.paints.iter().find_map(|p| match p {
+        Paint::Text {
+            text: t,
+            x,
+            baseline,
+            ..
+        } if t.trim() == text => Some((*x, *baseline)),
+        _ => None,
+    });
+    found.unwrap_or_else(|| panic!("no {text:?} in {:?}", words(&shown.layout)))
+}
+
+const RED: &str = "#fe0000";
+const BLUE: &str = "#0000fe";
+const GREEN: &str = "#00fe00";
+
+const UNITS: Units = Units {
+    em: 20.0,
+    rem: 16.0,
+    wide: 1000.0,
+    high: 600.0,
+};
+
+#[test]
+fn lengths_are_read_with_their_sums() {
+    let px = |text: &str, whole: i32| length(text, &UNITS).map(|l| l.of(whole));
+    for (text, whole, want) in [
+        ("12px", 0, 12),
+        ("1.5em", 0, 30),
+        ("2rem", 0, 32),
+        ("50%", 300, 150),
+        ("10vw", 0, 100),
+        ("50vh", 0, 300),
+        ("-4px", 0, -4),
+        ("calc(100% - 2 * 16px)", 200, 168),
+        ("calc((100% - 20px) / 3)", 320, 100),
+        ("min(100%, 1040px)", 2000, 1040),
+        ("min(100% - 2rem, 500px)", 400, 368),
+        ("clamp(16px, 3vw, 24px)", 0, 24),
+        ("max(10px, 5%)", 1000, 50),
+        ("calc(1px + min(10%, 30px))", 100, 11),
+        ("env(safe-area-inset-top, 8px)", 0, 8),
+        ("0", 0, 0),
+    ] {
+        assert_eq!(px(text, whole), Some(want), "{text}");
+    }
+    for text in [
+        "12",
+        "px",
+        "calc(1px +)",
+        "calc(",
+        "1px 2px",
+        "foo(1px)",
+        "",
+        "calc(1px * 1px)",
+    ] {
+        assert_eq!(length(text, &UNITS), None, "{text}");
+    }
+    assert_eq!(length("auto", &UNITS), Some(Len::Auto));
+}
+
+#[test]
+fn colours_of_every_kind_are_read() {
+    let near = |text: &str, want: (u8, u8, u8, u8)| {
+        let got = ink(text, Ink::rgba(1, 2, 3, 255)).unwrap_or_else(|| panic!("{text}"));
+        let far = |a: u8, b: u8| a.abs_diff(b) > 1;
+        let off =
+            far(got.r, want.0) || far(got.g, want.1) || far(got.b, want.2) || far(got.a, want.3);
+        assert!(!off, "{text}: {got:?}, not {want:?}");
+    };
+    near("#f0a", (255, 0, 170, 255));
+    near("#11223380", (17, 34, 51, 128));
+    near("rebeccapurple", (102, 51, 153, 255));
+    near("rgb(10, 20, 30)", (10, 20, 30, 255));
+    near("rgb(10 20 30 / 50%)", (10, 20, 30, 128));
+    near("rgba(10,20,30,.5)", (10, 20, 30, 128));
+    near("hsl(120, 100%, 25%)", (0, 128, 0, 255));
+    near("hsl(210deg 50% 40%)", (51, 102, 153, 255));
+    // The numbers CSS Color 4 gives for these two.
+    near("oklch(62.796% 0.25768 29.234)", (255, 0, 0, 255));
+    near("oklch(0.452 0.313 264.05)", (0, 0, 255, 255));
+    near("oklab(100% 0 0)", (255, 255, 255, 255));
+    near("color-mix(in srgb, #000 50%, white)", (128, 128, 128, 255));
+    near("currentColor", (1, 2, 3, 255));
+    near("transparent", (0, 0, 0, 0));
+    for text in [
+        "#12",
+        "#ggg",
+        "notacolour",
+        "rgb(1,2)",
+        "rgb(",
+        "hsl()",
+        "#ø",
+        "color-mix()",
+    ] {
+        assert_eq!(ink(text, Ink::BLACK), None, "{text}");
+    }
+}
+
+#[test]
+fn names_stand_for_what_they_were_given() {
+    let mut names = Names::new();
+    for (name, value) in [
+        ("--a", "1px"),
+        ("--b", "var(--a) solid"),
+        ("--ring", "var(--ring)"),
+    ] {
+        names.insert(name.to_string(), value.to_string());
+    }
+    let is = |text: &str| filled(text, &names);
+    assert_eq!(is("var(--b) red").as_deref(), Some("1px solid red"));
+    assert_eq!(is("var(--c, var(--a))").as_deref(), Some("1px"));
+    assert_eq!(
+        is("var(--c, rgb(1, 2, 3))").as_deref(),
+        Some("rgb(1, 2, 3)")
+    );
+    assert_eq!(is("var(--c)"), None);
+    assert_eq!(is("var(--ring)"), None);
+    // Each twice the one before: there is an end to it.
+    for n in 0..60 {
+        let twice = format!("var(--x{0})var(--x{0})", n + 1);
+        names.insert(format!("--x{n}"), twice);
+    }
+    names.insert("--x60".to_string(), String::new());
+    assert_eq!(filled("var(--x0)", &names), None);
+}
+
+#[test]
+fn selectors_find_what_they_say_and_nothing_else() {
+    let body = "<nav id=n class='a b'><ul><li>1</li><li class=on>2</li><li>3</li></ul></nav>\
+                <p lang=nb-NO data-x='en to'>4</p><p>5</p><div><p>6</p></div><a href=/x>7</a><a>8</a>";
+    let red = |selector: &str| -> String {
+        let shown = page(
+            &format!("{selector} {{ color: {RED} }} a {{ color: #000 }}"),
+            body,
+        );
+        let each = shown.layout.paints.iter().filter_map(|p| match p {
+            Paint::Text { text, color, .. } if color.r == 0xfe => Some(text.trim()),
+            _ => None,
+        });
+        each.filter(|t| *t != "•").collect()
+    };
+    for (selector, want) in [
+        ("#n li", "123"),
+        ("nav.a.b > ul > li.on", "2"),
+        ("nav > li", ""),
+        ("li + li", "23"),
+        ("li.on ~ li", "3"),
+        ("li:first-child", "1"),
+        ("li:last-child", "3"),
+        ("li:nth-child(2n + 1)", "13"),
+        ("li:nth-child(even)", "2"),
+        ("li:nth-last-child(-n+2)", "23"),
+        ("li:not(.on)", "13"),
+        ("li:not(.on, :first-child)", "3"),
+        (":is(nav, div) :where(li, p)", "1236"),
+        ("p:first-of-type", "46"),
+        ("p:only-child", "6"),
+        ("[lang|=nb]", "4"),
+        ("[data-x~=to]", "4"),
+        ("[data-x^='en'][data-x$=\"to\"][data-x*=' ']", "4"),
+        ("p[DATA-X]", "4"),
+        ("div:has(p)", "6"),
+        ("li:hover, p:focus", ""),
+        ("BODY > P", "45"),
+        ("li:unknown(3)", ""),
+        ("p::selection", ""),
+    ] {
+        assert_eq!(red(selector), want, "{selector}");
+    }
+    // Links have a colour of their own from the start.
+    let shown = page(
+        &format!("a:link {{ color: {RED} }} a:any-link.x {{ color: #000 }}"),
+        body,
+    );
+    let seven = shown.layout.paints.iter().find_map(|p| match p {
+        Paint::Text { text, color, .. } if text == "7" => Some(color.r),
+        _ => None,
+    });
+    assert_eq!(seven, Some(0xfe));
+}
+
+#[test]
+fn what_counts_most_wins() {
+    let color = |css: &str, body: &str| {
+        let shown = page(css, body);
+        let found = shown.layout.paints.iter().find_map(|p| match p {
+            Paint::Text { color, .. } => Some(*color),
+            _ => None,
+        });
+        let c = found.expect("words");
+        format!("#{:02x}{:02x}{:02x}", c.r, c.g, c.b)
+    };
+    let p = "<p class=c id=i>x</p>";
+    assert_eq!(color("p { color: #111 } p { color: #222 }", p), "#222222");
+    assert_eq!(color(".c { color: #111 } p { color: #222 }", p), "#111111");
+    assert_eq!(
+        color("#i { color: #111 } p.c { color: #222 }", p),
+        "#111111"
+    );
+    assert_eq!(
+        color("p { color: #111 !important } #i { color: #222 }", p),
+        "#111111"
+    );
+    assert_eq!(
+        color("p { color: #111 }", "<p style='color:#333'>x</p>"),
+        "#333333"
+    );
+    let own = "<p style='color:#333'>x</p>";
+    assert_eq!(color("p { color: #111 !important }", own), "#111111");
+    // Layers in the order they are named, and what is in none over them all.
+    let layers = "@layer a, b; @layer b { p { color: #222 } } @layer a { p.c { color: #111 } }";
+    assert_eq!(color(layers, p), "#222222");
+    assert_eq!(
+        color(&format!("p {{ color: #444 }} {layers}"), p),
+        "#444444"
+    );
+    // Rules inside rules, and names that are used before they are said.
+    let nested = "body { p { color: #111; &.c { color: var(--x) } } } :root { --x: #555 }";
+    assert_eq!(color(nested, p), "#555555");
+    // What cannot be read leaves what was there.
+    assert_eq!(color("p { color: #111; color: nonsense(1) }", p), "#111111");
+    assert_eq!(
+        color("p { color: #111 } p { color: var(--no) }", p),
+        "#111111"
+    );
+    // Something broken does not take the rest with it.
+    assert_eq!(color("%% { } p { colo } } p { color: #111 }", p), "#111111");
+    assert_eq!(
+        color("@supports (display: grid) { p { color: #111 } }", p),
+        "#111111"
+    );
+}
+
+#[test]
+fn a_page_fits_the_window_it_is_in() {
+    let css = "p { background: #0000fe } @media (max-width: 600px) { p { background: #fe0000 } }\
+               @media print { p { background: #00fe00 } }\
+               @media (width >= 1200px) and (min-height: 100px) { p { background: #00fe00 } }";
+    assert_eq!(boxes(&sized(css, "<p>x</p>", 800), BLUE).len(), 1);
+    assert_eq!(boxes(&sized(css, "<p>x</p>", 500), RED).len(), 1);
+    assert_eq!(boxes(&sized(css, "<p>x</p>", 1200), GREEN).len(), 1);
+    let not = "@media not all and (min-width: 600px) { p { background: #fe0000 } }";
+    assert_eq!(boxes(&sized(not, "<p>x</p>", 800), RED).len(), 0);
+    assert_eq!(boxes(&sized(not, "<p>x</p>", 500), RED).len(), 1);
+}
+
+#[test]
+fn boxes_have_the_size_they_say_and_margins_that_meet_are_one() {
+    let css = "div { width: 200px; padding: 10px; border: 2px solid #000; background: #fe0000 }\
+               .b { box-sizing: border-box; background: #0000fe }";
+    let shown = page(css, "<div>a</div><div class=b>b</div>");
+    let (red, blue) = (one(&shown, RED), one(&shown, BLUE));
+    assert_eq!((red.0, red.1, red.2), (0, 0, 224));
+    assert_eq!((blue.1, blue.2), (red.3, 200));
+    // The larger of the two between them, and the first child's goes out over the top.
+    let css = ".a { height: 10px; margin: 20px 0 30px; background: #fe0000 }\
+               .b { height: 10px; margin-top: 12px; background: #0000fe }";
+    let shown = page(
+        css,
+        "<section><div class=a></div></section><div class=b></div>",
+    );
+    assert_eq!(one(&shown, RED).1, 20);
+    assert_eq!(one(&shown, BLUE).1, 60);
+    // In the middle, and no wider than it may be.
+    let css = "div { max-width: 300px; margin: 0 auto; height: 5px; background: #fe0000 }";
+    assert_eq!(one(&page(css, "<div></div>"), RED), (250, 0, 300, 5));
+    let css = "div { width: 50%; aspect-ratio: 2 / 1; background: #fe0000 }";
+    assert_eq!(one(&page(css, "<div></div>"), RED), (0, 0, 400, 200));
+}
+
+#[test]
+fn rows_share_out_the_room() {
+    let row = "main { display: flex; width: 600px; gap: 10px } main > * { height: 20px }\
+               .a { background: #fe0000 } .b { background: #0000fe } .c { background: #00fe00 }";
+    let body = "<main><div class=a></div><div class=b></div><div class=c></div></main>";
+    let with = |css: &str| page(&format!("{row} {css}"), body);
+    let shown = with(".a, .c { flex: 1 } .b { flex: 2 }");
+    assert_eq!(one(&shown, RED), (0, 0, 145, 20));
+    assert_eq!(one(&shown, BLUE), (155, 0, 290, 20));
+    assert_eq!(one(&shown, GREEN), (455, 0, 145, 20));
+    // One that can be no larger leaves the rest to the others.
+    let shown = with("main > * { flex: 1 } .a { max-width: 80px }");
+    assert_eq!((one(&shown, RED).2, one(&shown, BLUE).2), (80, 250));
+    // Too wide: each gives way by its size, but not one that will not.
+    let shown = with("main > * { width: 300px } .a { flex-shrink: 0 }");
+    assert_eq!((one(&shown, RED).2, one(&shown, BLUE).2), (300, 140));
+    let shown = with("main { justify-content: space-between } main > * { width: 100px }");
+    assert_eq!((one(&shown, BLUE).0, one(&shown, GREEN).0), (250, 500));
+    let shown = with("main > * { width: 100px } .b { margin-left: auto }");
+    assert_eq!((one(&shown, BLUE).0, one(&shown, GREEN).0), (390, 500));
+    let shown = with("main { flex-direction: row-reverse } main > * { width: 100px }");
+    assert_eq!((one(&shown, RED).0, one(&shown, GREEN).0), (500, 280));
+    // Several lines, and an order of its own.
+    let shown = with("main { flex-wrap: wrap } main > * { width: 250px } .c { order: -1 }");
+    assert_eq!(one(&shown, GREEN), (0, 0, 250, 20));
+    assert_eq!((one(&shown, BLUE).0, one(&shown, BLUE).1), (0, 30));
+}
+
+#[test]
+fn what_stands_in_a_row_is_as_high_or_in_the_middle() {
+    let css = "main { display: flex } .a { height: 100px; width: 10px }\
+               .b { background: #fe0000; width: 50px }";
+    let body = "<main><div class=a></div><div class=b></div></main>";
+    assert_eq!(one(&page(css, body), RED), (10, 0, 50, 100));
+    let middle = format!("{css} .b {{ height: 20px; align-self: center }}");
+    assert_eq!(one(&page(&middle, body), RED), (10, 40, 50, 20));
+    // A whole window with one thing in its middle.
+    let css = "main { display: flex; min-height: 100vh; align-items: center; justify-content: center }\
+               p { margin: 0; width: 100px; height: 40px; background: #fe0000 }";
+    assert_eq!(
+        one(&page(css, "<main><p></p></main>"), RED),
+        (350, 280, 100, 40)
+    );
+    // Under each other, one of them taking what is left.
+    let css = "main { display: flex; flex-direction: column; height: 200px; gap: 10px }\
+               .a { height: 30px } .b { flex: 1; background: #fe0000 }";
+    assert_eq!(one(&page(css, body), RED), (0, 40, 800, 160));
+    // The last link of a card stands at its bottom, however little there is over it.
+    let css = "main { display: flex; width: 400px } article { flex: 1; display: flex; flex-direction: column }\
+               .high { height: 100px } a { margin-top: auto; height: 20px; background: #fe0000 }";
+    let body =
+        "<main><article><div class=high></div><a></a></article><article><a></a></article></main>";
+    let all = boxes(&page(css, body), RED);
+    assert_eq!(all, [(0, 100, 200, 20), (200, 100, 200, 20)]);
+}
+
+#[test]
+fn grids_have_tracks_areas_and_as_many_columns_as_fit() {
+    let kids = "<i class=a></i><i class=b></i><i class=c></i>";
+    let css = "main { display: grid; gap: 10px } i { height: 20px }\
+               .a { background: #fe0000 } .b { background: #0000fe } .c { background: #00fe00 }";
+    let with = |own: &str| page(&format!("{css} {own}"), &format!("<main>{kids}</main>"));
+    let shown = with("main { grid-template-columns: 100px 1fr 2fr }");
+    assert_eq!(one(&shown, RED).2, 100);
+    assert_eq!(one(&shown, BLUE), (110, 0, 227, 20));
+    assert_eq!((one(&shown, GREEN).0, one(&shown, GREEN).2), (347, 453));
+    let shown = with("main { grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)) }");
+    assert_eq!(one(&shown, BLUE), (405, 0, 395, 20));
+    assert_eq!(one(&shown, GREEN), (0, 30, 395, 20));
+    // Fewer things than there is room for: they fill it, or leave it.
+    let shown = with("main { grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)) }");
+    assert_eq!(one(&shown, RED).2, 260);
+    let shown = with("main { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)) }");
+    assert_eq!(one(&shown, RED).2, 106);
+    let areas = "main { grid-template-areas: 'x x' 'y z'; grid-template-columns: 200px auto }\
+                 .a { grid-area: x } .b { grid-area: z } .c { grid-area: y }";
+    let shown = with(areas);
+    assert_eq!(one(&shown, RED), (0, 0, 800, 20));
+    assert_eq!(one(&shown, BLUE), (210, 30, 590, 20));
+    assert_eq!(one(&shown, GREEN), (0, 30, 200, 20));
+    let shown = with(
+        "main { grid-template-columns: repeat(4, 1fr) } .a { grid-column: 1 / -1 } .b { grid-column: span 2 }",
+    );
+    assert_eq!((one(&shown, RED).2, one(&shown, BLUE).2), (800, 395));
+    assert_eq!((one(&shown, GREEN).0, one(&shown, GREEN).1), (405, 30));
+}
+
+#[test]
+fn what_is_placed_by_numbers_is_there_and_over_the_rest() {
+    let css = "main { position: relative; height: 200px; width: 400px; margin: 50px }\
+               .a { position: absolute; right: 10px; bottom: 20px; width: 30px; height: 40px; background: #fe0000 }\
+               .b { position: absolute; inset: 0; background: #0000fe; z-index: 2 }\
+               .c { position: absolute; top: 50%; left: 50%; width: 100px; height: 20px; transform: translate(-50%, -50%); background: #00fe00 }";
+    let body = "<main><div class=b></div><div class=a></div><p><b class=c></b></p></main>";
+    let shown = page(css, body);
+    assert_eq!(one(&shown, RED), (410, 190, 30, 40));
+    assert_eq!(one(&shown, BLUE), (50, 50, 400, 200));
+    assert_eq!(one(&shown, GREEN), (200, 140, 100, 20));
+    let order: Vec<u8> = shown
+        .layout
+        .paints
+        .iter()
+        .filter_map(|p| match p {
+            Paint::Box { fill, .. } => Some(fill[0].0.b),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        order.last(),
+        Some(&0xfe),
+        "the one in the highest layer is last"
+    );
+    let css = "div { position: relative; top: 5px; left: 7px; height: 10px; background: #fe0000 }";
+    assert_eq!(one(&page(css, "<div></div>"), RED), (7, 5, 800, 10));
+}
+
+#[test]
+fn words_go_round_what_floats_and_are_broken_at_the_edge() {
+    let css = ".f { float: left; width: 100px; height: 40px; background: #fe0000 } p { margin: 0 }";
+    let text = "ord ".repeat(300);
+    let shown = page(css, &format!("<div class=f></div><p>{text}</p>"));
+    let lines: Vec<(i32, i32, i32)> = shown
+        .layout
+        .paints
+        .iter()
+        .filter_map(|p| match p {
+            Paint::Text {
+                x, baseline, width, ..
+            } => Some((*x, *baseline, *width)),
+            _ => None,
+        })
+        .collect();
+    assert!(lines.len() > 5);
+    assert!(lines[0].0 == 100 && lines[1].0 == 100, "{lines:?}");
+    assert!(
+        lines[3].0 == 0,
+        "under it they begin at the edge: {lines:?}"
+    );
+    assert!(lines.iter().all(|l| l.0 + l.2 <= 800), "{lines:?}");
+    // What floats never sticks out of a box that is closed.
+    let css = "main { overflow: hidden; background: #0000fe } .f { float: right; width: 10px; height: 70px }";
+    assert_eq!(
+        one(&page(css, "<main><div class=f></div></main>"), BLUE).3,
+        70
+    );
+    let clear = "p { clear: both; margin: 0; background: #0000fe } .f { float: left; height: 70px; width: 9px }";
+    assert_eq!(one(&page(clear, "<div class=f></div><p>x</p>"), BLUE).1, 70);
+}
+
+#[test]
+fn no_word_is_lost_or_split_from_its_neighbour() {
+    let body = "<p>ett<b>to</b> <i>tre</i>, fire</p><p>fem\n  seks</p>";
+    assert_eq!(words(&page("", body).layout), "ettto tre, firefem seks");
+    // `foo<b>bar</b>` is one word: it goes to the next line together.
+    let css = "p { width: 90px; margin: 0 }";
+    let shown = page(css, "<p>aaaa bbbb<b>cccc</b></p>");
+    assert_eq!(at(&shown, "bbbb").1, at(&shown, "cccc").1);
+    assert!(at(&shown, "bbbb").1 > at(&shown, "aaaa").1);
+    let shown = page(
+        "p { white-space: nowrap; width: 50px }",
+        "<p>en lang linje uten brudd</p>",
+    );
+    assert_eq!(at(&shown, "en lang linje uten brudd").0, 0);
+    let shown = page("p { width: 100px }", &format!("<p>{}</p>", "x".repeat(400)));
+    assert_eq!(words(&shown.layout).len(), 400);
+    let shown = page("", "<pre>a  b\n  c</pre>");
+    assert_eq!(at(&shown, "a  b").0, 0);
+    assert!(words(&shown.layout).contains("  c"));
+    let shown = page("p { text-transform: uppercase }", "<p>blåbær</p>");
+    assert_eq!(words(&shown.layout), "BLÅBÆR");
+}
+
+#[test]
+fn tables_have_columns_and_cells_that_cover_several() {
+    let css = "table { border-spacing: 0 } td { padding: 0; height: 20px; line-height: 20px }\
+               .a { background: #fe0000 } .b { background: #0000fe } .c { background: #00fe00 }";
+    let body = "<table style='width:400px'><tr><td class=a style='width:100px'><td class=b>\
+                <tr><td colspan=2 class=c></table>";
+    let shown = page(css, body);
+    assert_eq!(one(&shown, GREEN), (0, 20, 400, 20));
+    let (red, blue) = (one(&shown, RED), one(&shown, BLUE));
+    assert_eq!((red.0, red.2 + blue.2, blue.0), (0, 400, red.2));
+    let body = "<table><tr><td rowspan=2 class=a>x<td class=b>y<tr><td class=c>z</table>";
+    let shown = page(css, body);
+    assert_eq!(one(&shown, RED).3, 40);
+    assert_eq!(one(&shown, GREEN).0, one(&shown, BLUE).0);
+}
+
+#[test]
+fn links_are_where_their_words_are_and_as_large_as_their_box() {
+    let body =
+        "<p>les <a href=/a>hele saken</a></p><a href=/b class=k><h3>Kort</h3><p>med tekst</p></a>";
+    let shown = page(".k { display: block; width: 300px }", body);
+    let links: Vec<(&str, PxRect)> = shown
+        .layout
+        .interactive
+        .iter()
+        .filter_map(|i| match &i.action {
+            Action::Link { href } => Some((href.as_str(), i.rect)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(links.iter().map(|l| l.0).collect::<Vec<_>>(), ["/a", "/b"]);
+    let words_at = at(&shown, "hele saken");
+    assert!(links[0].1.contains(words_at.0 + 2, words_at.1 - 2));
+    assert_eq!(links[1].1.w, 300);
+    assert!(links[1].1.h > 50);
+}
+
+#[test]
+fn what_is_only_to_be_read_aloud_is_not_seen() {
+    let hidden = ".h { position: absolute; width: 1px; height: 1px; overflow: hidden }";
+    let body = "<span class=h>Hopp til innhold</span><p>synlig</p>";
+    assert_eq!(words(&page(hidden, body).layout), "synlig");
+    let off = ".h { position: absolute; left: -9999px }";
+    assert_eq!(words(&page(off, body).layout), "synlig");
+    assert_eq!(
+        words(&page(".h { visibility: hidden }", body).layout),
+        "synlig"
+    );
+    assert_eq!(words(&page(".h { display: none }", body).layout), "synlig");
+    // Words that wait for a script to show them are shown: none ever comes.
+    assert!(words(&page(".h { opacity: 0 }", body).layout).contains("Hopp"));
+}
+
+#[test]
+fn things_are_drawn_before_and_after_as_the_page_says() {
+    let css = "p::before { content: '→ ' } p::after { content: '\\00a0\\2713'; color: #fe0000 }\
+               p:empty::before { content: none } .t::before { content: ''; display: block; height: 8px; background: #fe0000 }";
+    let shown = page(css, "<p>ord</p><div class=t></div>");
+    assert_eq!(words(&shown.layout), "→ ord ✓");
+    assert_eq!(one(&shown, RED).3, 8);
+}
+
+#[test]
+fn the_paper_is_that_of_the_page_and_colours_mix_with_what_is_behind() {
+    let shown = page(
+        "body { background: #111 } p { color: rgba(255,255,255,.5) }",
+        "<p>x</p>",
+    );
+    let paper = shown.behind.expect("a colour");
+    assert_eq!((paper.r, paper.g, paper.b), (0x11, 0x11, 0x11));
+    let ink = shown.layout.paints.iter().find_map(|p| match p {
+        Paint::Text { color, .. } => Some(color.r),
+        _ => None,
+    });
+    assert_eq!(ink, Some(0x88));
+}
+
+/// As little stack as an app has, less what is above the page in it.
+const STACK: usize = 400 * 1024;
+
+#[test]
+fn deep_wide_and_hostile_pages_come_to_an_end() {
+    let work = || {
+        let deep = |open: &str, close: &str, n: usize| {
+            format!("{}SLUTT{}", open.repeat(n), close.repeat(n))
+        };
+        let flex = "div { display: flex; flex: 1; min-height: 10% } section { display: grid; height: 100% }";
+        for (css, body) in [
+            ("", deep("<div>", "</div>", 98)),
+            (flex, deep("<div>", "</div>", 98)),
+            (flex, deep("<section>", "</section>", 98)),
+            ("b { display: inline-block }", deep("<b>", "</b>", 98)),
+            ("", deep("<table><tr><td>", "</table>", 30)),
+            ("", deep("<ul><li>", "</ul>", 45)),
+            (
+                "i { position: absolute; inset: 0 }",
+                deep("<i>", "</i>", 98),
+            ),
+            ("i { float: left; width: 60% }", deep("<i>", "</i>", 98)),
+            (
+                "p { display: flex; flex-wrap: wrap }",
+                "<p>a</p>".repeat(4000),
+            ),
+            ("p { float: left; width: 33% }", "<p>a</p>".repeat(3000)),
+            (
+                "* { width: 9999999px; margin: -99999px; padding: 99999999px }",
+                "<p>x</p>".into(),
+            ),
+            (
+                "* { font-size: 1000em; line-height: 99999 }",
+                "<p><b>x</b></p>".into(),
+            ),
+            (
+                "main { display: grid; grid-template-columns: repeat(9999, 1px) }",
+                "<main><p>x</main>".into(),
+            ),
+            (
+                "p { grid-column: 9999999 / -99999 } main { display: grid }",
+                "<main><p>x</main>".into(),
+            ),
+            (
+                "a b c d e f g h * * * * * * * * * * i { color: red }",
+                deep("<i>", "</i>", 98),
+            ),
+        ] {
+            let start = Instant::now();
+            let shown = page(css, &body);
+            let took = start.elapsed();
+            assert!(took.as_millis() < 4000, "{css}: {took:?}");
+            assert!(shown.layout.height > 0);
+        }
+        assert!(words(&page("", &deep("<div>", "</div>", 98)).layout).contains("SLUTT"));
+        assert!(words(&page(flex, &deep("<div>", "</div>", 98)).layout).contains("SLUTT"));
+    };
+    // Unoptimised code takes several times the room on the stack.
+    let stack = if cfg!(debug_assertions) {
+        8 * STACK
+    } else {
+        STACK
+    };
+    let thread = std::thread::Builder::new().stack_size(stack).spawn(work);
+    thread.expect("a thread").join().expect("the pages");
+}
+
+#[test]
+fn nothing_in_a_sheet_or_a_page_stops_the_reading() {
+    let mut state = 0x2545_f491u32;
+    let mut next = |n: usize| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 16) as usize % n
+    };
+    let pieces = [
+        "p",
+        ".a",
+        "#b",
+        "{",
+        "}",
+        ";",
+        ":",
+        "(",
+        ")",
+        "\"",
+        "'",
+        "\\",
+        ",",
+        " ",
+        "@media",
+        "@layer",
+        "calc(",
+        "var(--x",
+        "var(--x)",
+        "--x:",
+        "min(",
+        "1px",
+        "50%",
+        "-3em",
+        "1e9px",
+        "999999999999",
+        "display:",
+        "flex",
+        "grid",
+        "table",
+        "inline-block",
+        "none",
+        "position:",
+        "absolute",
+        "fixed",
+        "float:left",
+        "width:",
+        "height:",
+        "margin:",
+        "padding:",
+        "auto",
+        "border:",
+        "solid",
+        "#fff",
+        "rgb(",
+        "/",
+        "*",
+        "/*",
+        "*/",
+        "!important",
+        "grid-template-columns:",
+        "repeat(",
+        "auto-fill",
+        "1fr",
+        "minmax(",
+        "[",
+        "]",
+        "=",
+        "~",
+        "|",
+        "^",
+        "$",
+        "+",
+        ">",
+        "::before",
+        ":not(",
+        ":nth-child(",
+        "2n+1",
+        "content:",
+        "å",
+        "€",
+        "\n",
+        "transform:",
+        "translate(",
+        "font:",
+        "span 3",
+        "-1",
+        "grid-area:",
+        "&",
+        "letter-spacing:",
+        "z-index:",
+        "order:",
+        "oklch(",
+        "linear-gradient(",
+    ];
+    let bodies = [
+        "<div class=a id=b><p>ord <b>flere</b> ord</p><p class=a>x</p></div>",
+        "<ul class=a><li>1<li id=b>2</ul><table><tr><td class=a>c<td><p>d</table>",
+        "<p class=a>a<span id=b>b<div>c</div>d</span></p>",
+    ];
+    for _ in 0..6000 {
+        let mut css = String::new();
+        for _ in 0..next(40) {
+            css.push_str(pieces[next(pieces.len())]);
+            if next(3) == 0 {
+                css.push(' ');
+            }
+        }
+        // Some of it where it is sure to be read.
+        let css = if next(2) == 0 {
+            format!("p, .a, #b {{ {css} }}")
+        } else {
+            css
+        };
+        let shown = sized(&css, bodies[next(3)], 120 + next(900) as i32);
+        assert!(shown.layout.height >= 1, "{css}");
+    }
+    assert_eq!(split_top("a, b(c, d), 'e,f'", ',').len(), 3);
+}
+
+#[test]
+fn what_every_page_starts_from_can_be_read() {
+    let mut sheets = Sheets::default();
+    assert!(sheets.add(PLAIN).is_empty());
+    let shown = page(
+        "",
+        "<h1>Stor</h1><p>liten</p><ol start=3><li>tre<li value=9>ni<li>ti</ol>",
+    );
+    let all = words(&shown.layout);
+    assert!(
+        all.contains("3.") && all.contains("9.") && all.contains("10."),
+        "{all}"
+    );
+    assert!(at(&shown, "Stor").1 < at(&shown, "liten").1);
+    let imports = sheets.add("@import url('a.css') screen; @import \"b.css\"; p { color: red }");
+    assert_eq!(imports, ["a.css", "b.css"]);
+}

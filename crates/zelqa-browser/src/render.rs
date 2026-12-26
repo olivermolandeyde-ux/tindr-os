@@ -72,8 +72,31 @@ pub fn paint_at(
     let k = scale.max(1);
     let mut caret = None;
     let shift = |r: PxRect| PxRect::new(r.x * k + origin.0, r.y * k + origin.1, r.w * k, r.h * k);
+    // What is drawn now: the whole window, or the part of it the page has cut out.
+    let (window, mut clip) = (clip, clip);
     for item in &layout.paints {
         match item {
+            Paint::Cut(cut) => {
+                let cut = cut.map_or(Some(window), |cut| intersect(shift(cut), window));
+                clip = cut.unwrap_or(PxRect::new(0, 0, 0, 0));
+            }
+            Paint::Box {
+                rect,
+                round,
+                fill,
+                down,
+                border,
+                lines,
+            } => {
+                let r = shift(*rect);
+                let Some(seen) = intersect(r, clip) else {
+                    continue;
+                };
+                let lines = (border.map(|b| b * k), lines);
+                c.within(Rect::new(seen.x, seen.y, seen.w, seen.h), |c| {
+                    paint_box(c, r, round * k, (fill, *down), lines);
+                });
+            }
             Paint::Panel {
                 rect,
                 color,
@@ -121,6 +144,7 @@ pub fn paint_at(
                 color,
                 underline,
                 width,
+                tracking,
             } => {
                 let sx = *x * k + origin.0;
                 let by = *baseline * k + origin.1;
@@ -133,7 +157,10 @@ pub fn paint_at(
                 {
                     continue;
                 }
-                let style = font(px, *bold);
+                let style = FontStyle {
+                    tracking: *tracking,
+                    ..font(px, *bold)
+                };
                 c.within(Rect::new(clip.x, clip.y, clip.w, clip.h), |c| {
                     c.text_with(&face.stack(), text, sx * FP, by * FP, &style, *color);
                     if *underline {
@@ -207,6 +234,114 @@ pub fn paint_at(
         }
     }
     caret
+}
+
+/// A box of a page: what fills it, and then its lines.
+fn paint_box(
+    c: &mut Canvas<'_>,
+    r: PxRect,
+    round: i32,
+    (fill, down): (&[(Color, u8); 2], bool),
+    (border, lines): ([i32; 4], &[(Color, u8); 4]),
+) {
+    let whole = Rect::new(r.x, r.y, r.w, r.h);
+    let even = (0..4).all(|n| border[n] == border[0] && lines[n] == lines[0]);
+    let lined = border[0] > 0 && lines[0].1 > 0;
+    // A line all the way round follows the corners: a ring, by filling twice.
+    let ring = even && lined && round > 0;
+    if ring && fill[0] == fill[1] && fill[0].1 == 255 && lines[0].1 == 255 {
+        let b = border[0];
+        c.fill_round_rect(whole, round, lines[0].0, 255);
+        let inner = Rect::new(r.x + b, r.y + b, r.w - 2 * b, r.h - 2 * b);
+        c.fill_round_rect(inner, (round - b).max(0), fill[0].0, 255);
+        return;
+    }
+    if fill[0] == fill[1] {
+        if fill[0].1 > 0 {
+            c.fill_round_rect(whole, round, fill[0].0, fill[0].1);
+        }
+    } else {
+        blend_box(c, r, round, fill, down);
+    }
+    if ring {
+        ring_box(c, r, round, border[0], lines[0]);
+        return;
+    }
+    let [top, right, low, left] = border;
+    let sides = [
+        Rect::new(r.x, r.y, r.w, top),
+        Rect::new(r.x + r.w - right, r.y + top, right, r.h - top - low),
+        Rect::new(r.x, r.y + r.h - low, r.w, low),
+        Rect::new(r.x, r.y + top, left, r.h - top - low),
+    ];
+    for (side, (ink, covers)) in sides.into_iter().zip(lines) {
+        if side.w > 0 && side.h > 0 && *covers > 0 {
+            c.fill_round_rect(side, 0, *ink, *covers);
+        }
+    }
+}
+
+/// How much of the pixel at (`x`, `y`) of a box with round corners is in it, of 255.
+fn covered(r: PxRect, round: i32, x: i32, y: i32) -> i32 {
+    if r.w <= 0 || r.h <= 0 {
+        return 0;
+    }
+    let round = round.clamp(0, r.w.min(r.h) / 2);
+    // In halves of a pixel, from its middle to that of the nearest corner's circle.
+    let off = |v: i32, from: i32, size: i32| {
+        let (near, far) = (2 * (from + round), 2 * (from + size - round));
+        let v = 2 * v + 1;
+        (near - v).max(v - far)
+    };
+    let (dx, dy) = (off(x, r.x, r.w), off(y, r.y, r.h));
+    if x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h {
+        return 0;
+    }
+    if dx <= 0 || dy <= 0 {
+        return 255;
+    }
+    let (dx, dy) = (i64::from(dx) * 128, i64::from(dy) * 128);
+    let far = zelqa_gfx::isqrt(dx * dx + dy * dy) as i32 - round * 256;
+    (128 - far).clamp(0, 255)
+}
+
+/// A line of `wide` pixels round a box, along its corners.
+fn ring_box(c: &mut Canvas<'_>, r: PxRect, round: i32, wide: i32, (ink, covers): (Color, u8)) {
+    let inner = PxRect::new(r.x + wide, r.y + wide, r.w - 2 * wide, r.h - 2 * wide);
+    let band = round.max(wide) + 1;
+    let (top, low) = (r.y.max(0), (r.y + r.h).min(c.height()));
+    for y in top..low {
+        let edge = y < r.y + band || y >= r.y + r.h - band;
+        let mut x = r.x.max(0);
+        while x < (r.x + r.w).min(c.width()) {
+            if !edge && x >= r.x + band && x < r.x + r.w - band {
+                x = r.x + r.w - band;
+                continue;
+            }
+            let own = covered(r, round, x, y) - covered(inner, (round - wide).max(0), x, y);
+            if own > 0 {
+                c.blend(x, y, ink, (own * i32::from(covers) / 255) as u8);
+            }
+            x += 1;
+        }
+    }
+}
+
+/// One colour going over into another, down or across.
+fn blend_box(c: &mut Canvas<'_>, r: PxRect, round: i32, fill: &[(Color, u8); 2], down: bool) {
+    let [(a, from), (b, to)] = *fill;
+    let whole = (if down { r.h } else { r.w } - 1).max(1);
+    let mix = |a: u8, b: u8, at: i32| {
+        (i32::from(a) + (i32::from(b) - i32::from(a)) * at / whole).clamp(0, 255) as u8
+    };
+    for y in r.y.max(0)..(r.y + r.h).min(c.height()) {
+        for x in r.x.max(0)..(r.x + r.w).min(c.width()) {
+            let at = if down { y - r.y } else { x - r.x };
+            let ink = Color::rgb(mix(a.r, b.r, at), mix(a.g, b.g, at), mix(a.b, b.b, at));
+            let own = covered(r, round, x, y) * i32::from(mix(from, to, at)) / 255;
+            c.blend(x, y, ink, own as u8);
+        }
+    }
 }
 
 /// Convenience wrapper: paints at the origin, clipped to the canvas.
