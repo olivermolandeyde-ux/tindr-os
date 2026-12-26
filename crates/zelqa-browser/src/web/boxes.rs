@@ -155,7 +155,7 @@ center { text-align: center } center table, div[align=center] table, td[align=ce
 center > table, center > div, div[align=center] > table, div[align=center] > div,
 td[align=center] > table { margin-left: auto; margin-right: auto } mark { background: #ffef7a; color: #000 }
 fieldset { border: 1px solid #bbb; padding: 8px 12px; margin: 0 }
-button { display: inline-block; padding: 4px 12px; border: 1px solid #aaa; border-radius: 6px;
+button { display: inline-block; box-sizing: border-box; padding: 4px 12px; border: 1px solid #aaa; border-radius: 6px;
   background: #efefef; color: #000; text-align: center; font-size: 14px }
 summary::before { content: ''; display: inline-block; margin-right: 7px;
   border: 4px solid transparent; border-left: 7px solid; border-right-width: 0 }

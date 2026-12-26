@@ -6414,3 +6414,21 @@ fn the_user_page_hands_over_the_address_the_code_and_a_new_password() {
             .all(|n| n.text.is_empty())
     );
 }
+
+#[test]
+fn a_page_that_is_cut_says_so() {
+    let said = |body: &str| {
+        let content = format!("<style>p {{ background: #eee; margin: 0 }}</style>{body}");
+        let page = crate::web::Page::new(&content, "https://a.no/");
+        let laid = page.laid(800);
+        laid.paints
+            .iter()
+            .any(|p| matches!(p, Paint::Text { text, .. } if text.starts_with("Siden er lengre")))
+    };
+    // More than is painted, and more than is read.
+    assert!(said(&"<p>a</p>".repeat(22_000)));
+    assert!(said(
+        &"<p>a</p>".repeat(zelqa_browser::html::MAX_PAGE_NODES)
+    ));
+    assert!(!said(&"<p>a</p>".repeat(100)));
+}

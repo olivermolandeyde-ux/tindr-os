@@ -2891,3 +2891,7 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
 - **Niende vurdering av nettleseren** (5c7c91e): 4 for utseende, 5 for kode og tester. Alvorlig funn: på store sider
   ble budsjettet for å prøve stilregler brukt opp, og stilene forsvant lenger ned. Regler forkastes nå tidlig når
   navnene de krever rundt elementet ikke finnes der. Ny test med 500 regler og 800 lenker; prøvefeil fanges.
+- **Tiende vurdering av nettleseren** (4ece4d6): **5 og 5 – godkjent.** QEMU-prøvene `app-nett`, `browser` og `net-http`
+  er grønne på x86-64 og ARM64. Små funn rettet etterpå: knapper med bredde 100 % stakk ut av boksen, tabeller ble
+  kuttet ved 8000 rader, og beskjeden om kuttet side kom aldri når det var for mye å tegne. Gjenstår til neste steg:
+  skjemafelt (`input`, `textarea`, `select`) tegnes feil.

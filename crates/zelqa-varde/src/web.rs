@@ -274,7 +274,8 @@ impl Page {
         }
         let shown = show_in(&self.doc.root, &self.sheets(), &self.fonts, width, size.1);
         let Shown { mut layout, behind } = shown;
-        let cut = if layout.paints.len() >= MAX_ITEMS {
+        // The engine stops one short of the most.
+        let cut = if layout.paints.len() >= MAX_ITEMS - 1 {
             // Said at the end of what is there, in the place of the last words.
             layout.paints.pop();
             Some(CUT)

@@ -9,6 +9,7 @@ use super::boxes::Bx;
 use super::flow::{Flow, Frag, InsideOf, Room};
 use super::look::{Display, Hang};
 use super::value::{Ink, Len};
+use crate::html::MAX_PAGE_NODES;
 
 /// The most columns and rows followed.
 const MOST: usize = 400;
@@ -34,7 +35,7 @@ pub fn rows_of(b: &Bx) -> Vec<Row<'_>> {
 fn gather<'b>(b: &'b Bx, out: &mut Vec<Row<'b>>, covered: &mut Vec<u16>, depth: usize) {
     let mut cells_before = false;
     for kid in &b.kids {
-        if out.len() >= 8000 {
+        if out.len() >= MAX_PAGE_NODES {
             return;
         }
         if kid.look.display != Display::Cell {
@@ -371,7 +372,11 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
     tops.push(y);
     let reaches = laid.iter().flatten().any(|c| c.2 > c.1);
     // The rows themselves are only drawn: they lie behind all the cells.
+    // The cells that reach down from rows above the one at hand: where they stand and how
+    // wide, and the last row they are in.
+    let mut spanning: Vec<(i32, i32, usize)> = Vec::new();
     for (n, row) in rows.iter().enumerate() {
+        spanning.retain(|c| c.2 >= n);
         for b in [row.group, row.row].into_iter().flatten() {
             let mut look = b.look.clone();
             // The ground of a row goes on under its cells that reach further down, and
@@ -395,8 +400,8 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
                 };
                 let mut from = edge;
                 let end = x - between;
-                let above = laid[..n].iter().flatten().filter(|c| c.2 >= n);
-                let mut taken: Vec<(i32, i32, i32)> = above.map(|c| (c.0.x, c.0.w, 0)).collect();
+                let above = spanning.iter();
+                let mut taken: Vec<(i32, i32, i32)> = above.map(|c| (c.0, c.1, 0)).collect();
                 let own = laid[n].iter().filter(|c| c.2 > n);
                 taken.extend(own.map(|c| (c.0.x, c.0.w, tops[c.2] + highs[c.2] - tops[n])));
                 taken.sort_unstable();
@@ -429,6 +434,8 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'
                 ..Frag::default()
             });
         }
+        let reaching = laid[n].iter().filter(|c| c.2 > n);
+        spanning.extend(reaching.map(|c| (c.0.x, c.0.w, c.2)));
     }
     for cells in laid {
         for (mut frag, from, to) in cells {

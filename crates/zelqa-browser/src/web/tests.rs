@@ -2422,3 +2422,18 @@ fn rules_that_ask_of_what_is_around_still_fit() {
         .filter(|p| matches!(p, Paint::Text { color, .. } if color.r == 0xfe));
     assert_eq!(red.count(), 3);
 }
+
+#[test]
+fn a_button_is_as_wide_as_it_says_with_its_edges() {
+    let css = "button { width: 100%; padding: 8px 12px; border: 1px solid; background: #0000fe }";
+    assert_eq!(one(&page(css, "<button>Logg inn</button>"), BLUE).2, 800);
+}
+
+#[test]
+fn long_tables_are_shown_to_their_end() {
+    let rows: String = (0..10_000)
+        .map(|n| format!("<tr><td>rad {n}</td></tr>"))
+        .collect();
+    let shown = page("", &format!("<table>{rows}</table>"));
+    assert!(words(&shown.layout).contains("rad 9999"));
+}
