@@ -6,6 +6,7 @@
 use alloc::boxed::Box;
 use alloc::rc::Rc;
 use alloc::string::String;
+use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use super::boxes::{Bx, Kind};
@@ -55,12 +56,15 @@ pub struct Frag<'b> {
     pub kids: Vec<Frag<'b>>,
     /// How far it is moved from where it stands.
     pub moved: (i32, i32),
-    /// How much of it, from the top, is not on its ground: what stands over a table.
-    pub above: i32,
+    /// How much of it, from the top and from the bottom, is not on its ground: what stands
+    /// over and under a table.
+    pub above: (i32, i32),
     /// The line its first words stand on.
     pub base: Option<i32>,
     /// The line its last words stand on, which others in a line stand on too.
     pub last: Option<i32>,
+    /// How high what is in it is, with its edges, whatever height it was given.
+    pub filled: i32,
     /// The empty room it wants over and under it, with that of what is at its edges.
     pub(super) margin: (i32, i32),
     /// What is to be placed by the first box around that others are placed by.
@@ -158,6 +162,48 @@ fn opens(look: &Look, n: usize, wide: i32) -> bool {
     look.border[n] == 0 && !some && look.padding[n].of(wide) <= 0
 }
 
+/// Puts the mark of an item before its first line. Out of line: a look is large, and
+/// boxes are laid out inside each other.
+#[inline(never)]
+fn mark_item<'b>(b: &'b Bx, sign: &str, corner: (i32, i32), frag: &mut Frag<'b>) {
+    let look: &Look = &b.look;
+    // The page may say how they look by themselves.
+    let look: &Look = b.marker.as_deref().unwrap_or(look);
+    let wide = super::boxes::whole(super::boxes::wide(sign, look));
+    let first = look.line_height() * 3 / 4 + corner.1;
+    let base = frag.first_line().unwrap_or(first);
+    let sign = if sign.is_empty() {
+        let size = (look.size() as i32 * 3 / 8).max(3);
+        let mut own = look.child();
+        let ring = look.sign == super::look::Sign::Ring;
+        if ring {
+            own.border = [1; 4];
+            own.border_ink = [look.ink; 4];
+            own.radius = own.radius.map(|_| Len::Sum(0.0, 50.0));
+        } else {
+            own.paper = look.ink;
+        }
+        Mark::Back {
+            x: corner.0 - size - 9,
+            y: base - look.size() as i32 * 3 / 8 - size / 2,
+            w: size,
+            h: size,
+            look: Rc::new(own),
+        }
+    } else {
+        Mark::Words {
+            x: corner.0 - wide - 8,
+            base,
+            text: sign.to_string(),
+            wide,
+            look: b.marker.clone().unwrap_or(b.look.clone()),
+            link: None,
+        }
+    };
+    // Read before what it stands in front of.
+    frag.marks.insert(0, sign);
+}
+
 /// The padding and the lines at the left and the right together.
 pub fn across(look: &Look) -> i32 {
     Edges::of(look, 0).across()
@@ -174,7 +220,7 @@ struct Inside<'b> {
     last: Option<i32>,
     /// Room under the last block that goes out through an open bottom.
     under: i32,
-    above: i32,
+    above: (i32, i32),
 }
 
 /// Two margins that meet are one: the largest, less the most that pulls back.
@@ -269,6 +315,13 @@ impl Flow {
                 (least + edges, most + edges)
             }
         };
+        // Shaped by its height.
+        if let (Len::Auto, Some(ratio), Some(high)) =
+            (&look.width, look.ratio, look.height.size(None))
+        {
+            let wide = round(high as f32 * ratio);
+            (least, most) = (wide, wide);
+        }
         if let Some(limit) = own(&look.most[0]) {
             (least, most) = (least.min(limit), most.min(limit));
         }
@@ -303,21 +356,7 @@ impl Flow {
                     };
                 }
             }
-            Display::Grid | Display::InlineGrid if !look.columns.is_empty() => {
-                let gap = look.gap[1].of(0).max(0);
-                let count = super::grid::fixed_count(&look.columns).max(1);
-                let mut columns = alloc::vec![(0, 0); count];
-                let kids = b.kids.iter().filter(|k| !k.look.is_free());
-                for (n, kid) in kids.enumerate() {
-                    let (least, most) = self.wants_outside(kid);
-                    let column = &mut columns[n % count];
-                    *column = (least.max(column.0), most.max(column.1));
-                }
-                let gaps = gap * (count as i32 - 1);
-                sum = columns
-                    .iter()
-                    .fold((gaps, gaps), |s, c| (s.0 + c.0, s.1 + c.1));
-            }
+            Display::Grid | Display::InlineGrid => sum = super::grid::wants(self, b),
             Display::Table | Display::Group => {
                 let rows = super::table::rows_of(b);
                 let columns = super::table::columns_of(self, &rows, &b.columns);
@@ -479,6 +518,7 @@ impl Flow {
         frag.free = inside.free;
         frag.base = inside.base;
         frag.last = inside.last;
+        frag.filled = inside.h + edges.down();
         frag.above = inside.above;
         frag.inwards(corner.0, corner.1);
         let open_below = opens(look, 2, room.wide) && said_h.is_none() && least_h.unwrap_or(0) == 0;
@@ -492,39 +532,7 @@ impl Flow {
             },
         );
         if let Some(sign) = &b.sign {
-            let wide = super::boxes::whole(super::boxes::wide(sign, look));
-            let first = look.line_height() * 3 / 4 + corner.1;
-            let base = frag.first_line().unwrap_or(first);
-            let sign = if sign.is_empty() {
-                let size = (look.size() as i32 * 3 / 8).max(3);
-                let mut own = look.child();
-                let ring = look.sign == super::look::Sign::Ring;
-                if ring {
-                    own.border = [1; 4];
-                    own.border_ink = [look.ink; 4];
-                    own.radius = own.radius.map(|_| Len::Sum(0.0, 50.0));
-                } else {
-                    own.paper = look.ink;
-                }
-                Mark::Back {
-                    x: corner.0 - size - 9,
-                    y: base - look.size() as i32 * 3 / 8 - size / 2,
-                    w: size,
-                    h: size,
-                    look: Rc::new(own),
-                }
-            } else {
-                Mark::Words {
-                    x: corner.0 - wide - 8,
-                    base,
-                    text: sign.clone(),
-                    wide,
-                    look: b.look.clone(),
-                    link: None,
-                }
-            };
-            // Read before what it stands in front of.
-            frag.marks.insert(0, sign);
+            mark_item(b, sign, corner, &mut frag);
         }
         // What is placed by this box, inside its lines.
         if look.position != Position::Normal || look.shift.is_some() {
@@ -569,7 +577,7 @@ impl Flow {
             Display::Flex | Display::InlineFlex if b.look.down => self.stack(b, w, h, least),
             Display::Flex | Display::InlineFlex => self.row(b, w, h, least),
             Display::Grid | Display::InlineGrid => super::grid::lay(self, b, w, h, least).0,
-            Display::Table | Display::Group => super::table::lay(self, b, w).0,
+            Display::Table | Display::Group => super::table::lay(self, b, w, h).0,
             _ if Self::is_closed(&b.look) => {
                 let mut own = Floats::default();
                 let mut inside = self.flowing(b, w, h, &mut own, (0, 0), true);
@@ -1509,7 +1517,7 @@ pub struct InsideOf<'b>(Inside<'b>);
 
 impl InsideOf<'_> {
     /// So much of it, from the top, stands over it and not in it.
-    pub fn after(mut self, above: i32) -> Self {
+    pub fn after(mut self, above: (i32, i32)) -> Self {
         self.0.above = above;
         self
     }

@@ -7,7 +7,7 @@ use alloc::vec::Vec;
 
 use super::boxes::Bx;
 use super::flow::{Flow, Frag, InsideOf, Room};
-use super::look::Display;
+use super::look::{Display, Hang};
 use super::value::Len;
 
 /// The most columns and rows followed.
@@ -186,7 +186,7 @@ fn fixed(rows: &[Row<'_>], said: &[Len], count: usize, room: i32) -> Vec<i32> {
 }
 
 #[inline(never)]
-pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
+pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32, h: Option<i32>) -> InsideOf<'b> {
     let between = b.look.gap[1].of(0);
     let rows = rows_of(b);
     let columns = columns_of(flow, &rows, &b.columns);
@@ -288,7 +288,8 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
         *y = frag.y + frag.h + kid.look.margin[2].of(w);
         kids.push(frag);
     };
-    for kid in b.kids.iter().filter(|k| k.look.display == Display::Block) {
+    let over = |k: &&Bx| k.look.display == Display::Block && !k.look.below;
+    for kid in b.kids.iter().filter(over) {
         block(flow, kid, &mut y, &mut kids);
     }
     let above = y;
@@ -333,6 +334,16 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
             highs[*to] += (frag.h - has).max(0);
         }
     }
+    // Higher than what is in it: the rows share out the rest.
+    let used = y + highs.iter().sum::<i32>() + apart * (rows.len() as i32 - 1) + apart.max(0);
+    let rest = h.map_or(0, |h| h - used);
+    if rest > 0 && !highs.is_empty() {
+        let count = highs.len() as i32;
+        for (n, high) in highs.iter_mut().enumerate() {
+            let n = n as i32;
+            *high += rest * (n + 1) / count - rest * n / count;
+        }
+    }
     let mut tops = Vec::with_capacity(rows.len() + 1);
     for high in &highs {
         tops.push(y);
@@ -345,11 +356,10 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
             let mut look = b.look.clone();
             // Lines of a part or a row are drawn where its cells have none.
             if b.look.border != [0; 4] && between < 0 {
-                let mut own = (*look).clone();
+                let own = Rc::make_mut(&mut look);
                 if n > 0 {
                     own.border[0] = 0;
                 }
-                look = Rc::new(own);
             }
             kids.push(Frag {
                 x: edge,
@@ -365,9 +375,11 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
     for cells in laid {
         for (mut frag, from, to) in cells {
             let high = tops[to] + highs[to] - tops[from];
-            let left = (high - frag.h).max(0);
-            if frag.look.as_ref().is_some_and(|l| l.middle) {
-                frag.inwards(0, left / 2);
+            let left = (high - frag.filled).max(0);
+            match frag.look.as_ref().map(|l| l.hang) {
+                Some(Hang::Middle) => frag.inwards(0, left / 2),
+                Some(Hang::Bottom) => frag.inwards(0, left),
+                _ => {}
             }
             frag.y = tops[from];
             frag.h = high;
@@ -375,7 +387,8 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
             if between < 0
                 && let Some(look) = &frag.look
             {
-                let mut own = (**look).clone();
+                let mut shared = look.clone();
+                let own = Rc::make_mut(&mut shared);
                 // The thinnest is painted over the other's; the ground here would hide it.
                 let thin = |n: usize| own.border[n] == 1 && own.border_ink[n].a == 255;
                 let (left, top) = (thin(3), thin(0));
@@ -387,7 +400,7 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
                 }
                 // Where it has no line of its own, that of the one beside it is seen.
                 let (bare_left, bare_top) = (own.border[3] == 0, own.border[0] == 0);
-                frag.look = Some(Rc::new(own));
+                frag.look = Some(shared);
                 if frag.x > edge && bare_left {
                     (frag.x, frag.w) = (frag.x + 1, frag.w - 1);
                     frag.inwards(-1, 0);
@@ -401,6 +414,14 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
         }
     }
     let free: Vec<&'b Bx> = b.kids.iter().filter(|k| k.look.is_free()).collect();
-    let low = y - apart + apart.max(0);
-    InsideOf::new(kids, if rows.is_empty() { y } else { low }.max(0), &free).after(above)
+    let mut low = if rows.is_empty() {
+        y
+    } else {
+        y - apart + apart.max(0)
+    };
+    let under = low;
+    for kid in b.kids.iter().filter(|k| k.look.caption && k.look.below) {
+        block(flow, kid, &mut low, &mut kids);
+    }
+    InsideOf::new(kids, low.max(0), &free).after((above, low - under))
 }

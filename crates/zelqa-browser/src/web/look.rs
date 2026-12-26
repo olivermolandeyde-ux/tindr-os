@@ -119,6 +119,15 @@ pub enum Sign {
     Number(Digits),
 }
 
+/// Where something stands in the height of its line or its cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hang {
+    Line,
+    Top,
+    Middle,
+    Bottom,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Track {
     Size(Len),
@@ -202,13 +211,16 @@ pub struct Look {
     pub raised: i32,
     /// More room between the letters, in pixels.
     pub spacing: f32,
-    pub middle: bool,
+    pub hang: Hang,
     pub paper: Ink,
     /// The blends over `paper`, the one on top first.
     pub blends: Vec<Blend>,
-    /// How large each piece of them is, and whether there is only one.
-    pub piece: Option<[Len; 2]>,
-    pub once: bool,
+    /// How large each of them is, where it stands and how it goes on: the first of each
+    /// for the first of them, and over again when there are fewer.
+    pub sizes: Vec<[Len; 2]>,
+    pub places: Vec<[Place; 2]>,
+    /// Whether there is only one across, and only one down.
+    pub once: Vec<[bool; 2]>,
     /// Only the words show what is behind them.
     pub in_words: bool,
     pub opacity: f32,
@@ -220,6 +232,8 @@ pub struct Look {
     pub closed: bool,
     /// Stands over a table.
     pub caption: bool,
+    /// It stands under it instead.
+    pub below: bool,
     /// A table whose first row says how wide its columns are.
     pub fixed: bool,
     /// Painted through a picture, which would give it its form.
@@ -227,6 +241,8 @@ pub struct Look {
     pub shades: Vec<Shade>,
     pub layer: Option<i32>,
     pub sign: Sign,
+    /// What the page itself puts before the items of a list.
+    pub sign_said: Option<Rc<str>>,
     /// It stands in the first line and not beside it.
     pub sign_inside: bool,
     /// The lines the older way gives all cells of a table.
@@ -313,11 +329,12 @@ impl Look {
             window: 0,
             raised: 0,
             spacing: 0.0,
-            middle: false,
+            hang: Hang::Line,
             paper: Ink::NONE,
             blends: Vec::new(),
-            piece: None,
-            once: false,
+            sizes: Vec::new(),
+            places: Vec::new(),
+            once: Vec::new(),
             in_words: false,
             opacity: 1.0,
             hidden: false,
@@ -325,11 +342,13 @@ impl Look {
             scrolls: false,
             closed: false,
             caption: false,
+            below: false,
             fixed: false,
             masked: false,
             shades: Vec::new(),
             layer: None,
             sign: Sign::Dot,
+            sign_said: None,
             sign_inside: false,
             cell_lines: false,
             item: false,
@@ -388,6 +407,8 @@ impl Look {
             spacing: self.spacing,
             hidden: self.hidden,
             sign: self.sign,
+            sign_said: self.sign_said.clone(),
+            below: self.below,
             sign_inside: self.sign_inside,
             cell_lines: self.cell_lines,
             cell_room: self.cell_room,
@@ -524,6 +545,15 @@ pub fn looked(
     // So many lines and no more: the older way needs a box that has no other use.
     if look.clamp.is_some() && look.display == Display::Flex {
         look.display = Display::Block;
+    }
+    // The line under words does not go into boxes of their own among them.
+    let alone = !matches!(
+        look.display,
+        Display::Inline | Display::Block | Display::Contents
+    ) || look.is_free()
+        || look.float.is_some();
+    if alone && !all().any(|d| d.name.starts_with("text-decoration")) {
+        (look.underline, look.struck) = (false, false);
     }
     // What floats or stands free is a box, whatever it was.
     if look.is_free() || look.float.is_some() {
@@ -912,6 +942,86 @@ fn grid_lines(value: &str) -> [Line; 2] {
         (to, _) => grid_line(to),
     };
     [from, to]
+}
+
+/// Where something stands in the room there is: so much of what is left, and so far on.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Place {
+    share: f32,
+    px: f32,
+}
+
+impl Place {
+    /// Where something of `size` begins in `room`.
+    pub fn of(self, room: i32, size: i32) -> i32 {
+        round((room - size) as f32 * self.share / 100.0 + self.px)
+    }
+}
+
+/// `background-position` for one layer.
+fn placed_at(value: &str, units: &Units) -> [Place; 2] {
+    let half = Place {
+        share: 50.0,
+        px: 0.0,
+    };
+    let (mut out, mut said) = ([Place::default(); 2], [false; 2]);
+    let mut last = None;
+    for word in split_top(value, ' ') {
+        let edge = |share: f32| Place { share, px: 0.0 };
+        let named = match word {
+            "left" => Some((0, edge(0.0))),
+            "right" => Some((0, edge(100.0))),
+            "top" => Some((1, edge(0.0))),
+            "bottom" => Some((1, edge(100.0))),
+            "center" => Some((usize::from(said[0]), half)),
+            _ => None,
+        };
+        if let Some((side, place)) = named {
+            (out[side], said[side]) = (place, true);
+            last = (word != "center").then_some(side);
+            continue;
+        }
+        let Some(Len::Sum(px, share)) = length(word, units) else {
+            continue;
+        };
+        // After the name of a side it is how far from it.
+        let after = last.take().filter(|_| split_top(value, ' ').len() > 2);
+        if let Some(side) = after {
+            let way = if out[side].share > 50.0 { -1.0 } else { 1.0 };
+            out[side].px += way * px;
+            out[side].share += way * share;
+            continue;
+        }
+        let side = usize::from(said[0]);
+        (out[side], said[side]) = (Place { share, px }, true);
+    }
+    // One alone leaves the other in the middle.
+    match said {
+        [true, false] => out[1] = half,
+        [false, true] => out[0] = half,
+        _ => {}
+    }
+    out
+}
+
+/// `background-size` for one layer; `auto` is all the room.
+fn sized_as(value: &str, units: &Units) -> [Len; 2] {
+    let words = split_top(value, ' ');
+    let part = |n: usize| {
+        let own = words.get(n).and_then(|w| length(w, units));
+        own.filter(|l| matches!(l, Len::Sum(..)))
+            .unwrap_or(Len::Auto)
+    };
+    [part(0), part(1)]
+}
+
+fn goes_once(value: &str) -> [bool; 2] {
+    let has = |word: &str| value.split_ascii_whitespace().any(|w| w == word);
+    match (has("repeat-x"), has("repeat-y")) {
+        (true, _) => [false, true],
+        (_, true) => [true, false],
+        _ => [has("no-repeat"); 2],
+    }
 }
 
 /// The shadows round and in a box, the one on top first.
@@ -1365,17 +1475,30 @@ fn set(
         }
         "border-width" => four("", value, |w| width_of_line(w, units), &mut look.border),
         "background-color" => look.paper = color(value).unwrap_or(look.paper),
-        "background" | "background-image" => {
+        "background-image" => look.blends = blends(value, units, current),
+        "background" => {
             look.blends = blends(value, units, current);
-            if name == "background" {
-                look.paper = Ink::NONE;
-                // The last of several layers is the one that has a colour.
-                let last = split_top(value, ',').pop().unwrap_or("");
-                for word in split_top(last, ' ') {
-                    // `0/cover` and the like stand beside it.
-                    if let Some(paper) = color(word) {
-                        look.paper = paper;
-                    }
+            (look.sizes, look.places, look.once) = (Vec::new(), Vec::new(), Vec::new());
+            let layers = split_top(value, ',');
+            for layer in layers.iter().filter(|l| l.contains("gradient(")).take(8) {
+                let bare: Vec<&str> = split_top(layer, ' ')
+                    .into_iter()
+                    .filter(|w| !w.contains("gradient("))
+                    .collect();
+                // Where it stands is before the stroke, and how large it is after it.
+                let bare = bare.join(" ").replace('/', " / ");
+                let mut halves = bare.split('/');
+                let place = halves.next().unwrap_or("");
+                let size = halves.next().unwrap_or("");
+                look.places.push(placed_at(place, units));
+                look.sizes.push(sized_as(size, units));
+                look.once.push(goes_once(&bare));
+            }
+            look.paper = Ink::NONE;
+            // The last of several layers is the one that has a colour.
+            for word in split_top(layers.last().unwrap_or(&""), ' ') {
+                if let Some(paper) = color(word) {
+                    look.paper = paper;
                 }
             }
         }
@@ -1412,6 +1535,7 @@ fn set(
             let anywhere = matches!(value, "anywhere" | "break-word" | "break-all");
             look.breaks = anywhere || (look.breaks && value == "normal" && name == "word-break");
         }
+        "caption-side" => look.below = value == "bottom",
         "table-layout" => look.fixed = value == "fixed",
         "text-overflow" => look.dots = value.contains("ellipsis"),
         "-webkit-line-clamp" | "line-clamp" => look.clamp = value.parse().ok().filter(|n| *n > 0),
@@ -1437,7 +1561,12 @@ fn set(
             };
         }
         "vertical-align" => {
-            look.middle = value == "middle";
+            look.hang = match value {
+                "middle" => Hang::Middle,
+                "top" => Hang::Top,
+                "bottom" => Hang::Bottom,
+                _ => Hang::Line,
+            };
             look.raised = match value {
                 "super" | "text-top" => parent.raised + round(parent.px / 3.0),
                 "sub" => parent.raised - round(parent.px / 6.0),
@@ -1473,18 +1602,17 @@ fn set(
             }
         }
         "background-size" => {
-            let first = split_top(value, ',').into_iter().next().unwrap_or("");
-            let sizes: Vec<Len> = split_top(first, ' ')
-                .iter()
-                .filter_map(|w| length(w, units))
-                .collect();
-            look.piece = match &sizes[..] {
-                [one] => Some([one.clone(), one.clone()]),
-                [w, h, ..] => Some([w.clone(), h.clone()]),
-                [] => None,
-            };
+            let each = split_top(value, ',').into_iter().take(8);
+            look.sizes = each.map(|v| sized_as(v, units)).collect();
         }
-        "background-repeat" => look.once = value.starts_with("no-repeat"),
+        "background-position" => {
+            let each = split_top(value, ',').into_iter().take(8);
+            look.places = each.map(|v| placed_at(v, units)).collect();
+        }
+        "background-repeat" => {
+            let each = split_top(value, ',').into_iter().take(8);
+            look.once = each.map(goes_once).collect();
+        }
         "background-clip" | "-webkit-background-clip" => look.in_words = value.contains("text"),
         "-webkit-text-fill-color" => look.ink = color(value).unwrap_or(look.ink),
         "box-shadow" => look.shades = shades(value, units, current),
@@ -1495,6 +1623,17 @@ fn set(
         "transform" | "translate" => look.shift = shifted(name, value, units),
         "list-style-position" => look.sign_inside = value == "inside",
         "list-style" | "list-style-type" => {
+            // Words of the page's own stand in quotes, and may hold spaces.
+            let quoted = raw.trim_start().starts_with(['"', '\'']);
+            let said = content(raw).filter(|_| quoted);
+            look.sign_said = said.and_then(|p| match p.into_iter().next() {
+                Some(Piece::Text(text)) => Some(Rc::from(text)),
+                _ => None,
+            });
+            if look.sign_said.is_some() {
+                look.sign = Sign::Dot;
+                return;
+            }
             for word in split_top(value, ' ') {
                 look.sign_inside |= word == "inside";
                 look.sign = match word {

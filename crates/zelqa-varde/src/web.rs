@@ -366,6 +366,7 @@ fn sent_on(root: &Element) -> Option<String> {
 
 /// The text with runs of white space made one space.
 fn words(text: &str) -> String {
+    let text = text.replace('\u{ad}', "");
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

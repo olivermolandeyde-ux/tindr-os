@@ -13,7 +13,7 @@ use super::dom::Dom;
 use super::flow::{Flow, Frag, Mark};
 use super::letters::Fonts;
 use super::look::{Look, Position, Window};
-use super::sheet::Sheets;
+use super::sheet::{Beside, Sheets};
 use super::value::{Ink, Len};
 use crate::html::Element;
 use crate::layout::{
@@ -187,24 +187,49 @@ impl<'a> Painter<'a> {
             );
         }
         let (rect, round) = within(rect, round, look);
-        let mut piece = (rect.w.max(1), rect.h.max(1));
-        if let Some([w, h]) = &look.piece {
-            piece = (w.of(rect.w).max(1), h.of(rect.h).max(1));
-        }
-        let mut whole = rect;
-        if look.once {
-            (whole.w, whole.h) = (rect.w.min(piece.0), rect.h.min(piece.1));
-        }
-        for blend in look.blends.iter().rev() {
-            let own = PxRect::new(0, 0, piece.0, piece.1);
-            let (run, stops) = blend.laid(own, |i| i.faded(inside.fade));
+        for (n, blend) in look.blends.iter().enumerate().rev() {
+            let size = look.sizes.get(n % look.sizes.len().max(1));
+            let place = look.places.get(n % look.places.len().max(1));
+            let once = look.once.get(n % look.once.len().max(1));
+            let once = once.copied().unwrap_or_default();
+            let mut own = [rect.w.max(1), rect.h.max(1)];
+            for (own, said) in own.iter_mut().zip(size.into_iter().flatten()) {
+                *own = said.size(Some(*own)).unwrap_or(*own).max(1);
+            }
+            let place = place.copied().unwrap_or_default();
+            let mut begins = (place[0].of(rect.w, own[0]), place[1].of(rect.h, own[1]));
+            // Only one of them is as large as itself, and where it stands.
+            let mut whole = rect;
+            if once[0] {
+                (whole.x, whole.w, begins.0) = (rect.x + begins.0, own[0], 0);
+            }
+            if once[1] {
+                (whole.y, whole.h, begins.1) = (rect.y + begins.1, own[1], 0);
+            }
+            let whole = cross(whole, rect);
+            if once[0] {
+                begins.0 = (rect.x + place[0].of(rect.w, own[0]) - whole.x).min(0);
+            }
+            if once[1] {
+                begins.1 = (rect.y + place[1].of(rect.h, own[1]) - whole.y).min(0);
+            }
+            if whole.w == 0 || whole.h == 0 {
+                continue;
+            }
+            let piece = PxRect::new(0, 0, own[0], own[1]);
+            let (run, stops) = blend.laid(piece, |i| i.faded(inside.fade));
             let paint = Paint::Blend {
                 rect: whole,
-                round,
+                round: if whole == rect {
+                    round
+                } else {
+                    Round::default()
+                },
                 run,
                 stops,
                 repeats: blend.repeats,
-                piece,
+                piece: (own[0], own[1]),
+                begins,
             };
             self.push(paint, inside);
         }
@@ -398,7 +423,8 @@ impl<'a> Painter<'a> {
             }
             if !hidden && part != Part::Rest {
                 // What stands over a table is not on its ground.
-                let ground = PxRect::new(rect.x, rect.y + frag.above, rect.w, rect.h - frag.above);
+                let (over, under) = frag.above;
+                let ground = PxRect::new(rect.x, rect.y + over, rect.w, rect.h - over - under);
                 self.panel(look, ground, &inside);
                 self.hollow(look, ground, &inside);
                 self.outline(look, ground, &inside);
@@ -406,7 +432,15 @@ impl<'a> Painter<'a> {
             if self.ground.is_none() {
                 self.ground = Some((self.layout.paints.len(), self.cut));
             }
-            let over = look.blends.iter().rev().map(|b| b.middle());
+            // A thin stripe or a few dots are not what the words stand on.
+            let whole = |n: usize| match look.sizes.get(n % look.sizes.len().max(1)) {
+                Some(size) => size
+                    .iter()
+                    .all(|s| s.is_auto() || *s == Len::Sum(0.0, 100.0)),
+                None => true,
+            };
+            let over = look.blends.iter().enumerate().rev();
+            let over = over.filter(|(n, _)| whole(*n)).map(|(_, b)| b.middle());
             for ink in core::iter::once(look.paper).chain(over) {
                 inside.behind = ink.over(inside.behind);
             }
@@ -625,6 +659,10 @@ pub fn show_in(root: &Element, sheets: &Sheets, fonts: &Rc<Fonts>, wide: i32, hi
         window,
         counted: RefCell::default(),
         level: Cell::new(0),
+        parts: [Beside::Letter, Beside::Marker]
+            .into_iter()
+            .filter(|p| sheets.speaks_of(*p))
+            .collect(),
     };
     // The size of the letters of `<html>` is what `rem` counts by.
     maker.window.rem = maker.look(top, &Look::first(), None).px.max(1.0);

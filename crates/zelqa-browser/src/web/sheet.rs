@@ -33,6 +33,10 @@ pub struct Decl {
 pub enum Beside {
     Before,
     After,
+    /// The first letter of what is in it.
+    Letter,
+    /// The mark before an item.
+    Marker,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,6 +341,12 @@ impl Sheets {
                 .any(|(turned, all)| all.iter().all(holds) != *turned)
         };
         Holding(self.queries.iter().map(any).collect(), Cell::new(0))
+    }
+
+    /// Whether any rule speaks of this part of elements.
+    pub fn speaks_of(&self, part: Beside) -> bool {
+        let mut all = self.rules.iter().flat_map(|r| &r.selectors);
+        all.any(|(s, _)| s.beside == Some(part))
     }
 
     /// The declarations for element `at`, the ones that count most last.
@@ -814,6 +824,8 @@ fn compound(text: &str, depth: usize) -> Option<Compound<'_>> {
                 match found.as_str() {
                     "before" => beside = Some(Beside::Before),
                     "after" => beside = Some(Beside::After),
+                    "first-letter" => beside = Some(Beside::Letter),
+                    "marker" => beside = Some(Beside::Marker),
                     _ if double => out.push(Simple::Never),
                     _ => out.push(pseudo(&found, inside, depth)?),
                 }

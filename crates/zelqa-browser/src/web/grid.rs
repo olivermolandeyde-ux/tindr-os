@@ -10,15 +10,6 @@ use super::value::{Len, round};
 
 const MOST: usize = 400;
 
-/// How many tracks there are without knowing the room.
-pub fn fixed_count(tracks: &[Track]) -> usize {
-    let each = tracks.iter().map(|t| match t {
-        Track::Repeat(each, _) => each.len(),
-        _ => 1,
-    });
-    each.sum()
-}
-
 /// The size a track has whatever is in it.
 fn plain_size(track: &Track, room: Option<i32>) -> Option<i32> {
     match track {
@@ -389,6 +380,47 @@ fn places<'b>(look: &Look, members: &[&'b Bx], columns: &mut usize) -> (Vec<Plac
         }
     }
     (out.into_iter().flatten().collect(), taken.len())
+}
+
+/// How narrow a grid can be and how wide it would like to be, without its edges.
+#[inline(never)]
+pub fn wants(flow: &mut Flow, b: &Bx) -> (i32, i32) {
+    let look = &b.look;
+    let members: Vec<&Bx> = b.kids.iter().filter(|k| !k.look.is_free()).collect();
+    let gap = look.gap[1].of(0).max(0);
+    let (mut columns, _) = written_out(&look.columns, None, gap);
+    let named = look.areas.iter().map(Vec::len).max().unwrap_or(0);
+    let mut count = columns.len().max(named);
+    if look.by_column && look.columns.is_empty() {
+        count = count.max(members.len().div_ceil(look.rows.len().max(1)));
+    }
+    let (placed, _) = places(look, &members, &mut count);
+    while columns.len() < count {
+        columns.push(look.auto_columns.clone());
+    }
+    let gaps = gap * (count as i32 - 1).max(0);
+    // At its widest what would share the room has as much as it wants.
+    let shares = |t: &Track| match t {
+        Track::Share(_) => true,
+        Track::Between(_, high) => matches!(**high, Track::Share(_)),
+        _ => false,
+    };
+    let open: Vec<Track> = columns
+        .iter()
+        .map(|t| if shares(t) { Track::Auto } else { t.clone() })
+        .collect();
+    let (mut least, mut most) = (Sizes::new(&columns, None), Sizes::new(&open, None));
+    for alone in [true, false] {
+        for p in placed.iter().filter(|p| (p.column.1 == 1) == alone) {
+            let wants = flow.wants(p.b);
+            let margins = p.b.look.margin[1].of(0) + p.b.look.margin[3].of(0);
+            let (low, high) = (wants.0 + margins, wants.1 + margins);
+            least.fill(p.column.0, p.column.1, (low, low), gap);
+            most.fill(p.column.0, p.column.1, (high, high), gap);
+        }
+    }
+    let least = least.low.iter().sum::<i32>() + gaps;
+    (least, (most.high.iter().sum::<i32>() + gaps).max(least))
 }
 
 #[inline(never)]

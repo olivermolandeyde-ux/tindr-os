@@ -10,7 +10,7 @@ use zelqa_gfx::FP;
 
 use super::boxes::{Bx, Kind, Word, whole, wide};
 use super::flow::{Flow, Frag, Mark};
-use super::look::{Across, Display, Look, Spaces};
+use super::look::{Across, Display, Hang, Look, Spaces};
 use super::value::round;
 
 /// How far the letters go over and under their line, and half the room around them.
@@ -37,6 +37,8 @@ enum Put<'b> {
         b: &'b Bx,
         text: String,
         wide: i32,
+        /// It gets a stroke after it when the line ends there.
+        soft: bool,
     },
     /// Between words of different kinds: it belongs to neither.
     Space(i32),
@@ -180,6 +182,16 @@ impl<'b> Lines<'b> {
     /// Goes on to the next line, with what comes after the last place it may be broken.
     fn turn(&mut self, from: Option<usize>, next: Next<'_>) {
         let rest = from.map_or(Vec::new(), |at| self.row.split_off(at));
+        if let Some(Put::Word {
+            b,
+            text,
+            wide: w,
+            soft: true,
+        }) = self.row.last_mut()
+        {
+            text.push('-');
+            *w += wide("-", &b.look);
+        }
         self.finish(self.look.across == Across::Even);
         let high = self.look.line_height();
         self.edges = next(self.y, high);
@@ -221,7 +233,9 @@ impl<'b> Lines<'b> {
         } else {
             0
         };
-        if self.used + gap + word.wide > self.room() && self.is_begun() {
+        // The stroke it may get must have room too.
+        let stroke = if word.soft { wide("-", &look) } else { 0 };
+        if self.used + gap + word.wide + stroke > self.room() && self.is_begun() {
             if may {
                 // The space, if it stands by itself, stays behind.
                 if matches!(self.row.last(), Some(Put::Space(_))) {
@@ -263,6 +277,7 @@ impl<'b> Lines<'b> {
             b,
             text,
             wide: gap + word.wide,
+            soft: word.soft,
         });
     }
 
@@ -276,7 +291,12 @@ impl<'b> Lines<'b> {
             if self.used + filled + letter > self.room() && !piece.is_empty() {
                 let text = core::mem::take(&mut piece);
                 let wide = core::mem::take(&mut filled);
-                self.push(Put::Word { b, text, wide });
+                self.push(Put::Word {
+                    b,
+                    text,
+                    wide,
+                    soft: false,
+                });
                 self.turn(None, next);
             }
             piece.push(c);
@@ -288,6 +308,7 @@ impl<'b> Lines<'b> {
                 b,
                 text: piece,
                 wide,
+                soft: false,
             });
         }
     }
@@ -375,7 +396,9 @@ impl<'b> Lines<'b> {
         let first = self.marks.len();
         let (mut up, mut down) = (0, 0);
         let mut seen = false;
-        let middle = |look: &Look| round(look.px * 0.33);
+        let middle = |look: &Look| round(look.px * 0.27);
+        // What stands at the top or the bottom of the line only makes it high enough.
+        let mut tall = 0;
         for put in &row {
             let (over, under) = match put {
                 Put::Word { b, .. } => {
@@ -384,6 +407,13 @@ impl<'b> Lines<'b> {
                 }
                 Put::Whole { frag, margin } => {
                     let whole = frag.h + margin[0] + margin[2];
+                    if hangs(frag) != Hang::Line && hangs(frag) != Hang::Middle {
+                        tall = tall.max(whole);
+                        if !core::mem::replace(&mut seen, true) {
+                            (up, down) = halves(&self.look);
+                        }
+                        continue;
+                    }
                     let over = whole_over(frag, margin, middle(&self.look));
                     (over, whole - over)
                 }
@@ -395,6 +425,7 @@ impl<'b> Lines<'b> {
             up = up.max(over);
             down = down.max(under);
         }
+        down = down.max(tall - up);
         let base = self.y + up;
         if seen {
             self.base = self.base.or(Some(base));
@@ -475,7 +506,13 @@ impl<'b> Lines<'b> {
                     run = None;
                     let over = whole_over(&frag, &margin, middle(&self.look));
                     frag.x = from + margin[3];
-                    frag.y = base - over + margin[0];
+                    let whole = frag.h + margin[0] + margin[2];
+                    frag.y = margin[0]
+                        + match hangs(&frag) {
+                            Hang::Top => self.y,
+                            Hang::Bottom => self.y + up + down - whole,
+                            _ => base - over,
+                        };
                     self.frags.push(frag);
                 }
                 Put::Open(b, _) => {
@@ -547,11 +584,15 @@ impl<'b> Lines<'b> {
     }
 }
 
+fn hangs(frag: &Frag<'_>) -> Hang {
+    frag.look.as_ref().map_or(Hang::Line, |l| l.hang)
+}
+
 /// How much of a box in a line is over the line the words stand on.
 fn whole_over(frag: &Frag<'_>, margin: &[i32; 4], middle: i32) -> i32 {
     let whole = frag.h + margin[0] + margin[2];
     let look = frag.look.as_deref();
-    if look.is_some_and(|l| l.middle) {
+    if hangs(frag) == Hang::Middle {
         return whole / 2 + middle;
     }
     match (frag.last.or(frag.base), look.is_some_and(|l| l.cut)) {

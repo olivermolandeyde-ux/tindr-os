@@ -742,7 +742,8 @@ pub fn decode_entities(text: &str) -> Result<String, HtmlError> {
             "apos" => Some("'"),
             // Stays a space that neither breaks nor runs together with others.
             "nbsp" => Some("\u{a0}"),
-            "shy" => Some(""),
+            // Where a word may be divided: seen only when it is.
+            "shy" => Some("\u{ad}"),
             "times" => Some("×"),
             "divide" => Some("÷"),
             "rarr" => Some("→"),

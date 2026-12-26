@@ -27,6 +27,8 @@ pub struct Word {
     /// Spaces before it; when there are none it may still begin a line where `may`.
     pub spaces: u16,
     pub may: bool,
+    /// Where a line may end with a stroke after it.
+    pub soft: bool,
 }
 
 #[derive(Debug)]
@@ -52,6 +54,8 @@ pub struct Bx {
     pub span: (u16, u16),
     /// How wide the columns of a table are said to be, apart from its cells.
     pub columns: Vec<Len>,
+    /// How its mark looks, when the page says that by itself.
+    pub marker: Option<Rc<Look>>,
     /// The least and the most width it could want, once found out.
     pub wants: Cell<Option<(i32, i32)>>,
 }
@@ -67,6 +71,7 @@ impl Bx {
             sign: None,
             span: (1, 1),
             columns: Vec::new(),
+            marker: None,
             wants: Cell::new(None),
         }
     }
@@ -111,6 +116,7 @@ li { display: list-item }
 table { display: table; border-spacing: 2px; box-sizing: border-box } thead, tbody, tfoot { display: table-row-group }
 caption { display: table-caption; text-align: center }
 tr { display: table-row } td, th { display: table-cell; padding: 1px 6px 1px 1px; vertical-align: middle }
+td[valign=top], th[valign=top] { vertical-align: top } td[valign=bottom], th[valign=bottom] { vertical-align: bottom }
 th { font-weight: bold; text-align: center }
 col, colgroup { display: none }
 p, blockquote, ul, ol, dl, figure, pre, menu { margin: 1em 0 }
@@ -120,10 +126,10 @@ ol[type=a] { list-style: lower-alpha } ol[type=A] { list-style: upper-alpha }
 ol[type=i] { list-style: lower-roman } ol[type=I] { list-style: upper-roman }
 ul ul, ul ol, ol ul, ol ol { margin: 0 } ul ul { list-style: circle } ul ul ul { list-style: square }
 q::before { content: open-quote } q::after { content: close-quote }
-dd { margin-left: 32px }
-h1 { font-size: 2em; margin: .67em 0; font-weight: bold } h2 { font-size: 1.5em; margin: .75em 0; font-weight: bold }
-h3 { font-size: 1.17em; margin: .83em 0; font-weight: bold } h4 { margin: 1.12em 0; font-weight: bold }
-h5 { font-size: .83em; margin: 1.5em 0; font-weight: bold } h6 { font-size: .75em; margin: 1.67em 0; font-weight: bold }
+dd { margin-left: 40px }
+h1 { font-size: 2em; margin: .67em 0; font-weight: bold } h2 { font-size: 1.5em; margin: .83em 0; font-weight: bold }
+h3 { font-size: 1.17em; margin: 1em 0; font-weight: bold } h4 { margin: 1.33em 0; font-weight: bold }
+h5 { font-size: .83em; margin: 1.67em 0; font-weight: bold } h6 { font-size: .67em; margin: 2.33em 0; font-weight: bold }
 hr { border-top: 1px solid #bbb; margin: .5em 0 }
 b, strong { font-weight: bold } i, em, cite, dfn, var, address { font-style: italic }
 u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }
@@ -150,6 +156,8 @@ pub struct Maker<'a> {
     pub sheets: &'a Sheets,
     pub holding: Holding,
     pub fonts: &'a Rc<Fonts>,
+    /// The parts of elements that the page speaks of, of those that are seldom spoken of.
+    pub parts: Vec<Beside>,
     /// What the page counts, the innermost last.
     pub counted: RefCell<Vec<(String, i32)>>,
     /// Where those of the elements now being gone through begin.
@@ -211,6 +219,23 @@ impl Maker<'_> {
         if look.opacity < 0.05 && !look.is_free() {
             Rc::make_mut(&mut look).opacity = 1.0;
         }
+        if el.tag == "wbr" {
+            // Nothing, before which a new line may begin.
+            let empty = Word {
+                text: String::new(),
+                wide: 0,
+                spaces: 0,
+                may: look.spaces != Spaces::NoWrap,
+                soft: false,
+            };
+            out.push(Bx::new(
+                look,
+                Kind::Words(Vec::from([empty]), false),
+                Vec::new(),
+                link,
+            ));
+            return;
+        }
         if el.tag == "br" {
             let mut br = Bx::new(look, Kind::Break, Vec::new(), None);
             br.at = Some(at);
@@ -247,6 +272,11 @@ impl Maker<'_> {
                 }
             }
         }
+        if !matches!(look.display, Display::Inline | Display::Contents)
+            && let Some(own) = self.part(at, &look, Beside::Letter)
+        {
+            first_letter(&mut kids, &own, link);
+        }
         self.drawn(at, &look, Beside::After, link, &mut kids);
         self.counted.borrow_mut().truncate(open);
         self.level.set(level);
@@ -271,12 +301,27 @@ impl Maker<'_> {
         };
         let mut made = finished(look, kids, link);
         made.at = Some(at);
+        if sign.is_some() {
+            made.marker = self.part(at, &made.look, Beside::Marker);
+        }
         made.sign = sign;
         made.span = span;
         if el.tag == "table" {
             made.columns = self.columns(at, &made.look);
         }
         out.push(made);
+    }
+
+    /// How a part of element `at` looks, when the page says anything of it.
+    #[inline(never)]
+    fn part(&self, at: usize, parent: &Look, part: Beside) -> Option<Rc<Look>> {
+        if !self.parts.contains(&part) {
+            return None;
+        }
+        let said = self
+            .sheets
+            .matching(self.dom, at, &self.holding, Some(part));
+        (!said.is_empty()).then(|| self.look(at, parent, Some(part)))
     }
 
     /// How wide the `<col>`s of a table say its columns are.
@@ -399,6 +444,9 @@ impl Maker<'_> {
     /// The dot or the number of an item.
     #[inline(never)]
     fn sign(&self, at: usize, look: &Look) -> Option<String> {
+        if let Some(said) = &look.sign_said {
+            return Some(said.trim_end().to_string());
+        }
         match look.sign {
             Sign::None => None,
             Sign::Dot => Some("•".to_string()),
@@ -597,7 +645,7 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
     let mut out = Vec::new();
     let mut word = String::new();
     let (mut spaces, mut may, mut letters) = (0u16, false, 0);
-    let mut push = |word: &mut String, spaces: &mut u16, may: &mut bool| {
+    let mut push = |word: &mut String, spaces: &mut u16, may: &mut bool, soft: bool| {
         if !word.is_empty() {
             let text = core::mem::take(word);
             out.push(Word {
@@ -605,6 +653,7 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
                 text,
                 spaces: *spaces,
                 may: (*may || *spaces > 0) && !holds,
+                soft,
             });
             (*spaces, *may) = (0, false);
         }
@@ -614,7 +663,7 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
         // Only these divide words; a no-break space is part of one.
         if c.is_ascii_whitespace() {
             if !word.is_empty() {
-                push(&mut word, &mut spaces, &mut may);
+                push(&mut word, &mut spaces, &mut may, false);
             }
             letters = 0;
             let more = if c == '\t' && kept { 8 } else { 1 };
@@ -629,11 +678,16 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
         // After a stroke between letters a new line may begin.
         let stroke = matches!(before, '-' | '–' | '—' | '/') && c.is_alphanumeric() && letters > 1;
         if stroke || letters >= LONG {
-            push(&mut word, &mut spaces, &mut may);
+            push(&mut word, &mut spaces, &mut may, false);
             may = true;
             letters = 0;
         }
         if c == '\u{200b}' || c == '\u{ad}' {
+            // A line may end here, the second with a stroke.
+            if !word.is_empty() {
+                push(&mut word, &mut spaces, &mut may, c == '\u{ad}' && !holds);
+                (may, letters) = (true, 0);
+            }
             continue;
         }
         let Some(c) = drawable(c, look) else {
@@ -643,7 +697,7 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
         letters += 1;
         before = c;
     }
-    push(&mut word, &mut spaces, &mut may);
+    push(&mut word, &mut spaces, &mut may, false);
     // Where every space counts, those at the end are words of their own: what follows
     // stands so far in.
     if kept && spaces > 0 {
@@ -653,8 +707,50 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
             text,
             spaces: 0,
             may: false,
+            soft: false,
         });
         return (out, false);
     }
     (out, spaces > 0)
+}
+
+/// Takes the first letter out of the words in `kids`, with the marks that stand at it, and
+/// puts it before them in a box that looks like `look`.
+fn first_letter(kids: &mut Vec<Bx>, look: &Rc<Look>, link: Option<usize>) -> bool {
+    let first = kids
+        .iter()
+        .position(|k| !k.is_blank() && !k.is_aside() && k.look.content.is_none());
+    let Some(at) = first else {
+        return false;
+    };
+    let kid = &mut kids[at];
+    let own = kid.look.clone();
+    let words_of = match &mut kid.kind {
+        Kind::Words(words, _) => words,
+        Kind::Box if matches!(own.display, Display::Inline | Display::Block) => {
+            return first_letter(&mut kid.kids, look, link);
+        }
+        _ => return false,
+    };
+    let Some(word) = words_of.iter_mut().find(|w| !w.text.trim().is_empty()) else {
+        return false;
+    };
+    let mark = |c: char| !c.is_alphanumeric() && !c.is_whitespace();
+    let mut end = 0;
+    let mut taken = false;
+    for (n, c) in word.text.char_indices() {
+        if !mark(c) && core::mem::replace(&mut taken, true) {
+            break;
+        }
+        end = n + c.len_utf8();
+    }
+    let letter = word.text[..end].to_string();
+    word.text = word.text[end..].to_string();
+    (word.wide, word.spaces, word.may) = (wide(&word.text, &own), 0, false);
+    if word.text.is_empty() {
+        words_of.remove(0);
+    }
+    let inner = Vec::from([words(&letter, &child_of(look), link)]);
+    kids.insert(at, finished(look.clone(), inner, link));
+    true
 }

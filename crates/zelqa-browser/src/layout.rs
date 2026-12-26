@@ -160,6 +160,8 @@ pub enum Paint {
         repeats: bool,
         /// How large each piece is, from the corner of `rect`, over and over.
         piece: (i32, i32),
+        /// Where the first of them begins, from that corner.
+        begins: (i32, i32),
     },
     /// From here on nothing is painted outside this, or anywhere again.
     Cut(Option<Cut>),

@@ -93,6 +93,7 @@ pub fn paint_at(
                 stops,
                 repeats,
                 piece,
+                begins,
             } => {
                 let r = shift(*rect);
                 let Some(seen) = intersect(r, clip) else {
@@ -106,6 +107,7 @@ pub fn paint_at(
                         (r, round.each(|r| r * k)),
                         how,
                         (piece.0 * k, piece.1 * k),
+                        (begins.0 * k, begins.1 * k),
                         k,
                     );
                 });
@@ -667,6 +669,7 @@ fn shades(stops: &[Stop]) -> Vec<(Color, u8)> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 /// Paints a blend in the box `r`, in pieces of the size `piece`, where `seen` is.
 fn blend_box(
     c: &mut Canvas<'_>,
@@ -674,6 +677,7 @@ fn blend_box(
     (r, round): (PxRect, Round),
     (run, stops, repeats): (Run, &[Stop], bool),
     piece: (i32, i32),
+    begins: (i32, i32),
     k: i32,
 ) {
     let shades = shades(stops);
@@ -722,12 +726,12 @@ fn blend_box(
     // Where it goes straight down a whole row has one colour.
     let even = matches!(run, Run::Along { from: a, to: b } if a.0 == b.0);
     for y in seen.y..seen.y + seen.h {
-        let py = (y - r.y).rem_euclid(high);
+        let py = (y - r.y - begins.1).rem_euclid(high);
         let row = even.then(|| shade(place(0, py)));
         for x in seen.x..seen.x + seen.w {
             let (ink, covers) = match row {
                 Some(own) => own,
-                None => shade(place((x - r.x).rem_euclid(wide), py)),
+                None => shade(place((x - r.x - begins.0).rem_euclid(wide), py)),
             };
             let own = if corner(x, r.x, r.w) && corner(y, r.y, r.h) {
                 (covered(r, round, x, y) * i32::from(covers) / 255) as u8

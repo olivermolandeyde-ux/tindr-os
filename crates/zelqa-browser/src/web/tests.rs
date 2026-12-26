@@ -1549,3 +1549,226 @@ fn lists_in_lists_have_other_marks() {
     // A ring, and then a square.
     assert_eq!(drawn, [(6, 1, 0), (6, 0, 255)]);
 }
+
+#[test]
+fn a_blend_is_where_it_says_and_as_large() {
+    let (red, white) = ((255, 0, 0), (255, 255, 255));
+    let css = "div { width: 100px; height: 40px; background: linear-gradient(#f00, #f00) 0 100% / 100% 2px no-repeat }";
+    let at = painted(&page(css, "<div></div>"));
+    assert_eq!((at(50, 37), at(50, 38), at(99, 39)), (white, red, red));
+    let css = "div { width: 100px; height: 40px; background-image: linear-gradient(#f00, #f00);\
+               background-size: 40px 4px; background-repeat: no-repeat; background-position: right 10px bottom 6px }";
+    let at = painted(&page(css, "<div></div>"));
+    assert_eq!(
+        (at(50, 30), at(89, 33), at(90, 30), at(49, 30), at(60, 29)),
+        (red, red, white, white, white)
+    );
+    // In the middle, and only one across but many down.
+    let css = "div { width: 100px; height: 40px; background: linear-gradient(#f00, #f00) center / 10px 10px repeat-y }";
+    let at = painted(&page(css, "<div></div>"));
+    assert_eq!(
+        (at(45, 0), at(54, 39), at(44, 20), at(55, 20)),
+        (red, red, white, white)
+    );
+    // Dots on a colour, two layers each of its own size.
+    let css = "div { width: 48px; height: 24px; background: linear-gradient(#0f0, #0f0) 0 0 / 4px 4px no-repeat,\
+               radial-gradient(#f00 2px, transparent 2px) 0 0 / 12px 12px #00f }";
+    let at = painted(&page(css, "<div></div>"));
+    let (green, blue) = ((0, 255, 0), (0, 0, 255));
+    assert_eq!(
+        (at(1, 1), at(5, 5), at(18, 18), at(11, 11)),
+        (green, red, red, blue)
+    );
+}
+
+#[test]
+fn a_grid_among_words_is_as_wide_as_its_tracks() {
+    let css = "span { display: inline-grid; background: #fe0000 } p { margin: 0 }";
+    let wide = |more: &str| {
+        let body = format!("<p>A <span style='{more}'><u>1</u><u>2</u></span> slutt</p>");
+        let shown = page(css, &body);
+        let own = one(&shown, RED);
+        assert!(at(&shown, "slutt").0 >= own.0 + own.2, "{more}");
+        own.2
+    };
+    assert_eq!(wide("grid-template-columns: 20px 20px"), 40);
+    assert_eq!(wide("grid-template-columns: 20px 20px; gap: 7px"), 47);
+    assert_eq!(
+        wide("grid-template-columns: repeat(2, minmax(30px, 1fr))"),
+        60
+    );
+    let two = wide("grid-auto-flow: column");
+    assert!(two > wide("") && two < 40, "{two}");
+    // One over several tracks needs no more than they and the gaps between them have.
+    let css = "main { display: inline-grid; grid-template-columns: auto auto; gap: 30px; background: #fe0000 }\
+               b { width: 100px; height: 5px } i { grid-column: span 2; width: 230px; height: 5px }";
+    let shown = page(css, "<main><b></b><b></b><i></i></main>");
+    assert_eq!(one(&shown, RED).2, 230);
+    let css = css.replace("width: 230px", "width: 290px");
+    assert_eq!(
+        one(&page(&css, "<main><b></b><b></b><i></i></main>"), RED).2,
+        290
+    );
+}
+
+#[test]
+fn a_row_among_words_has_room_for_its_gaps() {
+    let css = "span { display: inline-flex; gap: 25px; background: #fe0000 } b { width: 40px; height: 5px }";
+    assert_eq!(
+        one(&page(css, "<span><b></b><b></b><b></b></span>"), RED).2,
+        170
+    );
+}
+
+#[test]
+fn a_word_may_be_divided_where_the_page_says() {
+    let lines = |body: &str, wide: i32| -> Vec<String> {
+        let shown = page(
+            &format!("div {{ width: {wide}px }}"),
+            &format!("<div>{body}</div>"),
+        );
+        let mut out: Vec<(i32, String)> = Vec::new();
+        for p in &shown.layout.paints {
+            if let Paint::Text { text, baseline, .. } = p {
+                match out.last_mut() {
+                    Some(last) if last.0 == *baseline => last.1.push_str(text),
+                    _ => out.push((*baseline, text.clone())),
+                }
+            }
+        }
+        out.into_iter().map(|l| l.1).collect()
+    };
+    assert_eq!(
+        lines("Personvern&shy;erklæring", 120),
+        ["Personvern-", "erklæring"]
+    );
+    assert_eq!(
+        lines("Personvern&shy;erklæring", 400),
+        ["Personvernerklæring"]
+    );
+    assert_eq!(
+        lines("Personvern<wbr>erklæring", 120),
+        ["Personvern", "erklæring"]
+    );
+    assert_eq!(
+        lines("Personvern<wbr>erklæring", 400),
+        ["Personvernerklæring"]
+    );
+    assert_eq!(
+        lines("Personvern&#8203;erklæring", 120),
+        ["Personvern", "erklæring"]
+    );
+}
+
+#[test]
+fn what_is_in_a_cell_stands_where_it_says() {
+    let css = "td { height: 100px; line-height: 20px; padding: 0 } table { border-spacing: 0 }";
+    let base = |cell: &str| {
+        let shown = page(css, &format!("<table><tr><td {cell}>x</table>"));
+        at(&shown, "x").1
+    };
+    let top = base("valign=top");
+    assert!(top < 20);
+    assert_eq!((base(""), base("valign=bottom")), (top + 40, top + 80));
+    assert_eq!(base("style='vertical-align: bottom'"), top + 80);
+    // The older way to put something in the middle.
+    let css = "div { display: table; height: 80px; line-height: 20px } p { display: table-cell; vertical-align: middle }";
+    let y = at(&page(css, "<div><p>x</p></div>"), "x").1;
+    assert!((40..50).contains(&y), "{y}");
+    // And what stands over a table may stand under it.
+    let css = "caption { caption-side: bottom } table { background: #fe0000; border-spacing: 0 } td { height: 30px }";
+    let shown = page(css, "<table><caption>under</caption><tr><td>x</table>");
+    let ground = one(&shown, RED);
+    assert!(ground.1 == 0 && at(&shown, "under").1 > ground.3);
+}
+
+#[test]
+fn a_shape_with_only_a_height_has_a_width() {
+    let css = "main { display: flex } main div { aspect-ratio: 2 / 1; height: 40px; background: #fe0000 }\
+               b { display: inline-block; height: 40px; aspect-ratio: 1; background: #0000fe }";
+    let shown = page(css, "<main><div></div></main><b></b>");
+    assert_eq!((one(&shown, RED).2, one(&shown, BLUE).2), (80, 40));
+}
+
+#[test]
+fn the_first_letter_may_look_otherwise() {
+    let css = "p { margin: 0; width: 300px } p::first-letter { float: left; font-size: 60px; color: #fe0000 }";
+    let body = "<p>«Det var en gang et rike med fjorder og fjell, der alle gikk på ski hele vinteren lang og ingen ville hjem før våren kom</p><p></p>";
+    let shown = page(css, body);
+    let large = shown.layout.paints.iter().find_map(|p| match p {
+        Paint::Text {
+            text,
+            px: 60,
+            width,
+            ..
+        } => Some((text.clone(), *width)),
+        _ => None,
+    });
+    let (text, wide) = large.expect("a large letter");
+    assert_eq!(text, "«D");
+    // The words begin beside it, and go on under it.
+    let begins = shown.layout.paints.iter().filter_map(|p| match p {
+        Paint::Text { x, px: 16, .. } => Some(*x),
+        _ => None,
+    });
+    let begins: Vec<i32> = begins.collect();
+    assert!(begins[0] >= wide && begins.contains(&0), "{begins:?}");
+    assert_eq!(words(&shown.layout).matches('D').count(), 1);
+    // Also when it stands in something, and as part of the line when it does not float.
+    let css = "p::first-letter { color: #fe0000 }";
+    assert_eq!(words(&page(css, "<p><b>Hei</b> du</p>").layout), "Hei du");
+}
+
+#[test]
+fn the_page_says_what_stands_before_the_items() {
+    let shown = page(
+        "ul { list-style: '→ ' } li::marker { color: #fe0000; font-weight: 700 }",
+        "<ul><li>en</ul>",
+    );
+    let mark = shown.layout.paints.iter().find_map(|p| match p {
+        Paint::Text {
+            text, color, bold, ..
+        } if text == "→" => Some((color.r, *bold)),
+        _ => None,
+    });
+    assert_eq!(mark, Some((0xfe, true)));
+}
+
+#[test]
+fn boxes_in_a_line_stand_at_its_top_and_bottom() {
+    let css = "p { margin: 0 } b { display: inline-block; width: 10px } .a { height: 60px }\
+               .t { height: 20px; vertical-align: top; background: #fe0000 } .b { height: 20px; vertical-align: bottom; background: #0000fe }";
+    let shown = page(css, "<p>x<b class=a></b><b class=t></b><b class=b></b></p>");
+    let high = shown.layout.height;
+    assert_eq!((one(&shown, RED).1, one(&shown, BLUE).1), (0, high - 20));
+}
+
+#[test]
+fn the_line_under_words_does_not_go_into_boxes_among_them() {
+    let css = "a { text-decoration: underline } a::after { content: '/'; display: inline-block }";
+    let shown = page(css, "<a>ord</a>");
+    let lined = |said: &str| {
+        let found = shown.layout.paints.iter().find_map(|p| match p {
+            Paint::Text {
+                text, underline, ..
+            } if text == said => Some(*underline),
+            _ => None,
+        });
+        found.expect("words")
+    };
+    assert_eq!((lined("ord"), lined("/")), (true, false));
+}
+
+#[test]
+fn margins_that_pull_back_count_with_those_they_meet() {
+    let css = "div { height: 10px } .a { margin-bottom: 30px; background: #fe0000 } .b { margin-top: -12px; background: #0000fe }";
+    assert_eq!(
+        one(&page(css, "<div class=a></div><div class=b></div>"), BLUE).1,
+        28
+    );
+    let css = "div { height: 10px } .a { margin-bottom: -4px; background: #fe0000 } .b { margin-top: -7px; background: #0000fe }";
+    assert_eq!(
+        one(&page(css, "<div class=a></div><div class=b></div>"), BLUE).1,
+        3
+    );
+}
