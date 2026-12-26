@@ -173,7 +173,7 @@ const POLY_AA: i64 = 8;
 /// Fills the contours with the non-zero rule, from 8×8 samples in each pixel. Each row
 /// of samples is cut into spans where it crosses an edge, so the work follows the
 /// outline and not the area.
-fn fill_contours(contours: &[&[(i32, i32)]], plot: &mut dyn FnMut(i32, i32, u8)) {
+pub fn fill_contours(contours: &[&[(i32, i32)]], plot: &mut dyn FnMut(i32, i32, u8)) {
     let fp = i64::from(FP);
     let step = fp / POLY_AA;
     let points = || contours.iter().filter(|c| c.len() >= 3).copied().flatten();

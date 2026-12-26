@@ -1358,6 +1358,14 @@ name = "zelqa-window"
 version = "0.0.1"
 
 [[package]]
+name = "zelqa-woff"
+version = "0.0.1"
+dependencies = [
+ "zelqa-font",
+ "zelqa-png",
+]
+
+[[package]]
 name = "zelqa-wpa"
 version = "0.0.1"
 dependencies = [
