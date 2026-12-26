@@ -63,7 +63,10 @@ pub enum Side {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Across {
+    /// Where the words begin, as nobody has said otherwise.
     Start,
+    /// The same, but the page says so.
+    Left,
     Middle,
     End,
     /// Each line but the last fills the room.
@@ -193,6 +196,8 @@ pub struct Look {
     pub family: Family,
     /// All the names the page gave, and the letters of its own they came to.
     pub families: Rc<str>,
+    /// The size of its letters was said in pixels, here or further out.
+    pub sized: bool,
     pub own: Option<Lettering>,
     pub line: LineHeight,
     pub ink: Ink,
@@ -319,6 +324,7 @@ impl Look {
             italic: false,
             family: Family::Ui,
             families: Rc::from(""),
+            sized: false,
             own: None,
             line: LineHeight::Normal,
             ink: Ink::BLACK,
@@ -396,6 +402,7 @@ impl Look {
             italic: self.italic,
             family: self.family,
             families: self.families.clone(),
+            sized: self.sized,
             own: self.own.clone(),
             line: self.line,
             ink: self.ink,
@@ -446,12 +453,17 @@ impl Look {
 
     /// How high a line of its letters is.
     pub fn line_height(&self) -> i32 {
+        round(self.line_exact())
+    }
+
+    /// The same, before it is made whole pixels.
+    pub fn line_exact(&self) -> f32 {
         let high = match self.line {
             LineHeight::Normal => self.px * 1.21,
             LineHeight::Times(n) => self.px * n,
             LineHeight::Px(px) => px,
         };
-        round(high).clamp(0, 1000)
+        high.clamp(0.0, 1000.0)
     }
 
     pub fn is_block(&self) -> bool {
@@ -506,6 +518,23 @@ pub fn looked(
             }
         }
         look.names = Rc::new(names);
+    }
+    // Letters that are all as wide are smaller, where only their kind is named and nobody
+    // has said how large they are.
+    let named = all().filter(|d| d.name == "font-family");
+    let named = named.max_by_key(|d| d.important).map(|d| d.value.trim());
+    let even = |families: &str| families.eq_ignore_ascii_case("monospace");
+    let resized;
+    let mut parent = parent;
+    if let Some(named) = named
+        && !parent.sized
+        && even(named) != even(&parent.families)
+    {
+        let mut own = Box::new(parent.clone());
+        own.px *= if even(named) { 0.8125 } else { 1.0 / 0.8125 };
+        look.px = own.px;
+        resized = own;
+        parent = &resized;
     }
     // The size of its letters next, which other lengths count by, and then its ink.
     for turn in 0..3 {
@@ -646,6 +675,9 @@ fn hints(el: &Element, look: &mut Look) {
         Some("right") if el.tag == "img" || el.tag == "table" => look.float = Some(Side::Right),
         Some("right") => look.across = Across::End,
         Some("left") if el.tag == "img" || el.tag == "table" => look.float = Some(Side::Left),
+        Some("left") => look.across = Across::Left,
+        // In the middle, unless what it stands in says otherwise.
+        None if el.tag == "th" && look.across == Across::Start => look.across = Across::Middle,
         _ => {}
     }
 }
@@ -1349,6 +1381,7 @@ fn font(look: &mut Look, value: &str, units: &Units, parent: &Look, turn: usize)
     };
     if turn == 0 {
         look.px = size_of(words[at]).unwrap_or(look.px);
+        look.sized = !words[at].ends_with(['%', 'm']) || words[at].ends_with("rem");
         return;
     }
     let before = &words[..at];
@@ -1381,7 +1414,20 @@ fn set(
     let color = |text: &str| ink(text, current);
     match name {
         "font" => font(look, value, units, parent, turn),
-        "font-size" => look.px = font_size(value, units, parent).unwrap_or(look.px),
+        "font-size" => {
+            if let Some(px) = font_size(value, units, parent) {
+                look.px = px;
+                let share = value.ends_with('%')
+                    || (value.ends_with("em") && !value.ends_with("rem"))
+                    || value.ends_with("er");
+                let word = value.ends_with("small") || value.ends_with("large");
+                look.sized = match value {
+                    _ if share => parent.sized,
+                    "medium" => false,
+                    _ => !word,
+                };
+            }
+        }
         "color" => look.ink = ink(value, parent.ink).unwrap_or(look.ink),
         "display" => {
             look.item = value.contains("list-item");
@@ -1547,7 +1593,8 @@ fn set(
                 "center" | "-webkit-center" => Across::Middle,
                 "right" | "end" => Across::End,
                 "justify" => Across::Even,
-                _ => Across::Start,
+                "start" => Across::Start,
+                _ => Across::Left,
             };
         }
         "text-decoration" | "text-decoration-line" => {

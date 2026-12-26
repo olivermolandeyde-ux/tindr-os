@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use zelqa_gfx::FP;
 
 use super::boxes::{Bx, Kind, Word, whole, wide};
-use super::flow::{Flow, Frag, Mark};
+use super::flow::{Flow, Frag, Mark, Shares};
 use super::look::{Across, Display, Hang, Look, Spaces};
 use super::value::round;
 
@@ -88,6 +88,9 @@ pub struct Lines<'b> {
     /// How many lines there are, and whether there were more than may be shown.
     lines: u16,
     pub over: bool,
+    /// What the lines so far lack or have too much of, being whole pixels high.
+    owed: f32,
+    pub shares: Shares,
 }
 
 impl<'b> Lines<'b> {
@@ -110,6 +113,8 @@ impl<'b> Lines<'b> {
             last: None,
             lines: 0,
             over: false,
+            owed: 0.0,
+            shares: Shares::default(),
         };
         let indent = look.indent.of(wide);
         if indent != 0 {
@@ -443,7 +448,7 @@ impl<'b> Lines<'b> {
         let left = (self.room() - used).max(0);
         let mut x = parts(self.edges.0)
             + match self.look.across {
-                Across::Start | Across::Even => 0,
+                Across::Start | Across::Left | Across::Even => 0,
                 Across::Middle => left / 2,
                 Across::End => left,
             };
@@ -557,6 +562,16 @@ impl<'b> Lines<'b> {
         if seen {
             self.y += up + down;
             self.lines += 1;
+            if up + down == self.look.line_height() {
+                self.owed += self.look.line_exact() - (up + down) as f32;
+                let whole = if self.owed < -0.6 {
+                    -1
+                } else {
+                    i32::from(self.owed > 0.6)
+                };
+                self.y += whole;
+                self.owed -= whole as f32;
+            }
         }
         if self.look.dots && self.look.cut && used > self.room() {
             self.shorten(first);

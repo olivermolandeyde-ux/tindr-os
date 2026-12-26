@@ -2010,3 +2010,148 @@ fn letters_of_no_size_take_no_room_and_are_not_seen() {
     };
     assert!(said("her") && !said("borte"));
 }
+
+#[test]
+fn an_empty_box_that_clears_brings_what_follows_below_what_floats() {
+    let css = ".l { float: left; width: 50px; height: 40px } .c { clear: both } .n { height: 10px; background: #0000fe }";
+    for clearing in ["<div class=c></div>", "<div><div class=c></div></div>"] {
+        let body = format!("<div class=l></div>{clearing}<div class=n></div>");
+        assert_eq!(one(&page(css, &body), BLUE).1, 40, "{clearing}");
+    }
+    // The room over one that clears lies beside what floats, and does not move that.
+    let css = css.to_string() + ".l { background: #fe0000 } .m { clear: both; margin-top: 30px }";
+    let body = "<div><div class=l></div><div class='m n'></div></div>";
+    let shown = page(&css, body);
+    assert_eq!((one(&shown, RED).1, one(&shown, BLUE).1), (0, 40));
+    // Not even when it is larger than that is high.
+    let shown = page(&(css + ".m { margin-top: 70px }"), body);
+    assert_eq!((one(&shown, RED).1, one(&shown, BLUE).1), (0, 40));
+}
+
+#[test]
+fn columns_of_equal_shares_stand_side_by_side_at_every_width() {
+    let ways = [
+        ("i { float: left }", ""),
+        ("p { display: flex; flex-wrap: wrap }", ""),
+        ("i { display: inline-block }", ""),
+        ("i { float: left; margin: 0 1% }", " - 2%"),
+        (
+            "p { display: flex; flex-wrap: wrap } i { flex: 0 0 auto }",
+            "",
+        ),
+    ];
+    for (way, less) in ways {
+        for (count, share) in [(3, "33.3333%"), (6, "16.66667%"), (12, "8.33333%")] {
+            let css = format!(
+                "p {{ margin: 0; font-size: 0 }} i {{ display: block; height: 10px; \
+                 background: #0000fe; width: calc({share}{less}) }} {way}"
+            );
+            let body = format!("<p>{}</p>", "<i></i>".repeat(2 * count));
+            for wide in (700..760).step_by(7).chain([801, 805]) {
+                let all = boxes(&sized(&css, &body, wide), BLUE);
+                let rows: Vec<i32> = all.iter().map(|b| b.1).collect();
+                assert_eq!(rows.len(), 2 * count);
+                assert!(
+                    rows[..count].iter().all(|y| *y == rows[0]),
+                    "{way} {count} at {wide}"
+                );
+                assert!(rows[count] > rows[0]);
+                let end = all[count - 1].0 + all[count - 1].2;
+                let margin = if less.is_empty() { 0 } else { wide / 100 + 1 };
+                assert!((wide - margin - 1..=wide).contains(&end), "{end} of {wide}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cell_with_a_width_is_never_narrower_than_its_words() {
+    let css = "table { width: 100%; border-spacing: 0 } td { padding: 0; white-space: nowrap }\
+               .a { width: 20px } .b { background: #0000fe }";
+    let body = "<table><tr><td class=a>26. desember 2026</td><td class=b>x</td></tr></table>";
+    let shown = page(css, body);
+    let end = |p: &Paint| match p {
+        Paint::Text { x, width, text, .. } if text.contains("2026") => Some(x + width),
+        _ => None,
+    };
+    let end = shown.layout.paints.iter().find_map(end).expect("the date");
+    let next = one(&shown, BLUE).0;
+    assert!(end > 80 && next >= end && next <= end + 2, "{end} {next}");
+}
+
+#[test]
+fn headings_of_columns_stand_as_their_table_says() {
+    let at = |table: &str, th: &str| {
+        let body = format!("<table style='width:400px;{table}'><tr><th {th}>N</th></tr></table>");
+        let shown = page("table { border-spacing: 0 } th { padding: 0 }", &body);
+        let found = shown.layout.paints.iter().find_map(|p| match p {
+            Paint::Text { x, .. } => Some(*x),
+            _ => None,
+        });
+        found.expect("a word")
+    };
+    assert!(at("", "") > 180);
+    assert_eq!(at("text-align:left", ""), 0);
+    assert_eq!(at("", "align=left"), 0);
+    assert!(at("text-align:right", "") > 380);
+}
+
+#[test]
+fn a_row_goes_out_over_the_side_also_after_what_floats() {
+    let css = ".w { padding: 0 20px } .f::after { content: ''; display: table; clear: both }\
+               .l { float: left; height: 30px } .r { display: flex; margin: 0 -15px; height: 10px; background: #0000fe }";
+    let body = "<div class=w><div class=f><div class=l>x</div></div><div class=r></div></div>";
+    let row = one(&page(css, body), BLUE);
+    assert_eq!((row.0, row.1, row.2), (5, 30, 790));
+}
+
+#[test]
+fn lines_of_half_pixels_come_out_right_together() {
+    let css = "p { margin: 0; font: 15px/1.5 sans-serif } div { height: 5px; background: #0000fe }";
+    let high = |lines: usize| {
+        let body = format!("<p>{}</p><div></div>", ["a"; 20][..lines].join("<br>"));
+        one(&page(css, &body), BLUE).1
+    };
+    assert_eq!((high(1), high(2), high(3), high(20)), (23, 45, 68, 450));
+}
+
+#[test]
+fn letters_all_as_wide_are_smaller_when_only_their_kind_is_named() {
+    let of = |css: &str, body: &str| {
+        let shown = page(css, body);
+        let sizes = shown.layout.paints.iter().filter_map(|p| match p {
+            Paint::Text { px, fine, .. } => Some(px * 256 * u32::from(*fine == 0) + fine),
+            _ => None,
+        });
+        sizes.map(|s| s as f32 / 256.0).collect::<Vec<_>>()
+    };
+    let nested = "<pre><code>b</code></pre>";
+    // As the other browsers have it.
+    assert_eq!(of("", "<code>b</code>"), [13.0]);
+    assert_eq!(of("", nested), [13.0]);
+    assert_eq!(of("body { font-size: 14px }", "<code>b</code>"), [14.0]);
+    assert_eq!(of("body { font: 14px serif }", "<code>b</code>"), [14.0]);
+    assert_eq!(of("code { font-size: .875em }", nested), [11.375]);
+    let own = "pre, code { font-family: Menlo, monospace } code { font-size: .875em }";
+    assert_eq!(of(own, nested), [14.0]);
+    assert_eq!(of("code { font-family: Menlo, monospace }", nested), [16.0]);
+}
+
+#[test]
+fn older_pages_have_their_boxes_in_the_middle_and_lists_that_count_down() {
+    let css = "hr { border: 0; height: 4px; background: #0000fe } table { width: 100px; height: 9px; background: #fe0000 }";
+    let body = "<hr width='50%'><div align=center><table><tr><td></td></tr></table></div>";
+    let shown = page(css, body);
+    assert_eq!((one(&shown, BLUE).0, one(&shown, RED).0), (200, 350));
+    let shown = page("", "<ol reversed><li>a</li><li>b</li><li>c</li></ol>");
+    let signs: Vec<&str> = shown
+        .layout
+        .paints
+        .iter()
+        .filter_map(|p| match p {
+            Paint::Text { text, .. } if text.ends_with('.') => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(signs, ["3.", "2.", "1."]);
+}

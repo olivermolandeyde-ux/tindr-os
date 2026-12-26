@@ -117,7 +117,7 @@ table { display: table; border-spacing: 2px; box-sizing: border-box } thead, tbo
 caption { display: table-caption; text-align: center }
 tr { display: table-row } td, th { display: table-cell; padding: 1px; vertical-align: middle }
 td[valign=top], th[valign=top] { vertical-align: top } td[valign=bottom], th[valign=bottom] { vertical-align: bottom }
-th { font-weight: bold; text-align: center }
+th { font-weight: bold }
 col, colgroup { display: none }
 p, blockquote, ul, ol, dl, figure, pre, menu { margin: 1em 0 }
 blockquote, figure { margin-left: 40px; margin-right: 40px }
@@ -130,15 +130,16 @@ dd { margin-left: 40px }
 h1 { font-size: 2em; margin: .67em 0; font-weight: bold } h2 { font-size: 1.5em; margin: .83em 0; font-weight: bold }
 h3 { font-size: 1.17em; margin: 1em 0; font-weight: bold } h4 { margin: 1.33em 0; font-weight: bold }
 h5 { font-size: .83em; margin: 1.67em 0; font-weight: bold } h6 { font-size: .67em; margin: 2.33em 0; font-weight: bold }
-hr { border-top: 1px solid #bbb; margin: .5em 0 }
+hr { border-top: 1px solid #bbb; margin: .5em auto }
 b, strong { font-weight: bold } i, em, cite, dfn, var, address { font-style: italic }
 u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }
 a[href] { color: #1a56c4; text-decoration: underline }
-code, kbd, samp, tt, pre { font-family: monospace; font-size: .92em }
+code, kbd, samp, tt, pre { font-family: monospace }
 pre { white-space: pre }
 small { font-size: .83em } big { font-size: 1.2em }
 sub { vertical-align: sub; font-size: .75em } sup { vertical-align: super; font-size: .75em }
-center { text-align: center } center > table { margin-left: auto; margin-right: auto } mark { background: #ffef7a; color: #000 }
+center { text-align: center } center > table, center > div, div[align=center] > table, div[align=center] > div,
+td[align=center] > table { margin-left: auto; margin-right: auto } mark { background: #ffef7a; color: #000 }
 fieldset { border: 1px solid #bbb; padding: 8px 12px; margin: 0 }
 button { display: inline-block; padding: 4px 12px; border: 1px solid #aaa; border-radius: 6px;
   background: #efefef; color: #000; text-align: center; font-size: 14px }
@@ -491,7 +492,16 @@ impl Maker<'_> {
                     before = self.dom.nodes[here].before;
                     if before.is_none() {
                         let list = self.dom.nodes[at].parent?;
-                        number += said(list, "start").unwrap_or(1) - 1;
+                        if el(list).attr("reversed").is_none() {
+                            number += said(list, "start").unwrap_or(1) - 1;
+                            break;
+                        }
+                        // Counted down, to one at the last of them.
+                        let all = self.dom.nodes[list].children.iter();
+                        let all =
+                            all.filter(|c| matches!(c, Child::Element(k) if el(*k).tag == "li"));
+                        let from = said(list, "start").unwrap_or(all.count().min(30_000) as i32);
+                        number = from + 1 - number;
                         break;
                     }
                     let counts = before.is_some_and(|b| el(b).tag == "li");
@@ -703,7 +713,7 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
             continue;
         }
         // After a stroke between letters a new line may begin.
-        let stroke = matches!(before, '-' | '–' | '—' | '/') && c.is_alphanumeric() && letters > 1;
+        let stroke = matches!(before, '-' | '–' | '—') && c.is_alphanumeric() && letters > 1;
         if stroke || letters >= LONG {
             push(&mut word, &mut spaces, &mut may, false);
             may = true;

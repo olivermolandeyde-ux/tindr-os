@@ -2871,3 +2871,9 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   i enkeltord, uklar tekstskygge, rammer og radhøyder i tabeller, faner med negativ marg, `center` over tabeller og
   høyden på grunnlinja. Nye tester, også for de fem feilene vurdereren la inn uten at testene så dem. To gylne
   skjermbilder er tatt på nytt: teksten står én piksel lavere. Sjette vurdering kjøres.
+- **Sjette vurdering av nettleseren** (07c6b13): 4 for utseende, 5 for kode og tester. Alle fem hovedfunnene er rettet:
+  tomme bokser med `clear`, like brede kolonner som falt ned ved mange vindusbredder, celler smalere enn ordene sine,
+  overskrifter i tabeller som ikke sto som tabellen sa, og rader med negativ marg etter noe som flyter. I tillegg:
+  bredden på tekst i størrelser som ikke er hele piksler (Tindr-siden brytes nå på de samme ordene som i Chrome),
+  `font-size: 0`, halve piksler i linjehøyden, størrelsen på kode, `<hr>` i midten og lister som teller ned. Ti nye
+  tester; de åtte for vurderingens funn feiler alle med den gamle koden. Syvende vurdering kjøres.

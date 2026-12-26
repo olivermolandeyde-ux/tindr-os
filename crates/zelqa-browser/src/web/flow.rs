@@ -89,6 +89,8 @@ pub struct Room {
     pub h: Option<i32>,
     /// No wider than its content wants.
     pub fits: bool,
+    /// So much is added to the width it has of its own, as [`Shares`] finds it.
+    pub nudge: i32,
 }
 
 /// What floats, by the corner of the box they all stand in: from where and to where down,
@@ -131,6 +133,29 @@ impl Floats {
     fn bottom(&self) -> i32 {
         let all = self.left.iter().chain(&self.right);
         all.map(|f| f.1).max().unwrap_or(-FAR)
+    }
+}
+
+/// Widths that are shares of the same box, one after the other: each is made whole pixels
+/// where it ends, so that together they are no wider than what they are shares of.
+#[derive(Debug, Default)]
+pub struct Shares(f32);
+
+impl Shares {
+    /// What to add to the width of the next.
+    pub fn next(&mut self, look: &Look, basis: &Len, wide: i32) -> i32 {
+        if !basis.is_share() {
+            return 0;
+        }
+        let of = |len: &Len| (len.exact(wide as f32), len.of(wide));
+        let sides = [of(basis), of(&look.margin[1]), of(&look.margin[3])];
+        let exact = self.0 + sides.iter().map(|s| s.0).sum::<f32>();
+        let whole: i32 = sides.iter().map(|s| s.1).sum();
+        if !exact.is_finite() || exact.abs() > FAR as f32 {
+            return 0;
+        }
+        self.0 = exact - round(exact) as f32;
+        (round(exact) - whole).clamp(-3, 3)
     }
 }
 
@@ -311,6 +336,11 @@ impl Flow {
         let edges = Edges::of(look, 0).across();
         let own = |len: &Len| len.size(None).map(|w| outer(look, w, edges));
         let (mut least, mut most) = match own(&look.width) {
+            // A cell is never narrower than its longest word.
+            Some(w) if look.display == Display::Cell => {
+                let w = w.max(self.wanted_inside(b).0 + edges);
+                (w, w)
+            }
             Some(w) => (w, w),
             None => {
                 let (least, most) = self.wanted_inside(b);
@@ -428,7 +458,11 @@ impl Flow {
         if !opens(&b.look, 0, wide) || Self::is_closed(&b.look) || depth > 40 || b.in_lines() {
             return own;
         }
+        // One that must go below what floats before it has its margin beside that.
+        let floats = b.kids.iter().take_while(|k| k.is_aside());
+        let floats = floats.into_iter().any(|k| k.look.float.is_some());
         match b.kids.iter().find(|k| !k.is_aside()) {
+            Some(first) if floats && first.look.clear != [false; 2] => own,
             Some(first) => meet(own, self.over(first, wide, depth + 1)),
             None => own,
         }
@@ -466,7 +500,8 @@ impl Flow {
         };
         let table = matches!(look.display, Display::Table | Display::Group);
         let mut w = match (room.w, own_w(&look.width)) {
-            (Some(w), _) | (None, Some(w)) => w,
+            (Some(w), _) => w,
+            (None, Some(w)) => w + room.nudge,
             _ if room.fits || table || look.width == Len::MaxContent => {
                 let (least, most) = self.wants(b);
                 avail.min(most).max(least)
@@ -614,6 +649,7 @@ impl Flow {
         // Down to here is taken, and the last box wants this much room under it.
         let (mut y, mut under) = (0, 0);
         let mut first = !closed && opens(&b.look, 0, w);
+        let mut shares = Shares::default();
         for kid in &b.kids {
             if kid.look.is_free() {
                 out.free.push(Free {
@@ -624,14 +660,18 @@ impl Flow {
                 continue;
             }
             if let Some(side) = kid.look.float {
-                let frag = self.float(kid, side, w, h, floats, (at.0, at.1 + y + under.max(0)));
+                let nudge = shares.next(&kid.look, &kid.look.width, w);
+                let from = (at.0, at.1 + y + under.max(0));
+                let frag = self.float(kid, side, (w, nudge), h, floats, from);
                 out.kids.push(frag.moved_by(-at.0, -at.1));
                 continue;
             }
             let over = self.over(kid, w, 0);
-            let mut top = y + if first { 0 } else { meet(under, over) };
-            first = false;
-            top = top.max(floats.cleared(kid.look.clear) - at.1);
+            let first_here = core::mem::replace(&mut first, false);
+            let mut top = y + if first_here { 0 } else { meet(under, over) };
+            let below = floats.cleared(kid.look.clear) - at.1;
+            let cleared = below > top;
+            top = top.max(below);
             let (left, right) = (side(&kid.look.margin, 3, w), side(&kid.look.margin, 1, w));
             let mut room = Room {
                 wide: w,
@@ -649,7 +689,12 @@ impl Flow {
                 loop {
                     let (x0, x1) = floats.between(at.1 + top, 1, at.0, at.0 + w);
                     if x1 - x0 >= need.min(w) || (x0, x1) == (at.0, at.0 + w) {
-                        from = (x0 - at.0).max(left);
+                        // Only what floats there holds it back from going out over the side.
+                        from = if x0 > at.0 {
+                            (x0 - at.0).max(left)
+                        } else {
+                            left
+                        };
                         let own = kid.look.width.size(Some(w)).is_some();
                         if !own && x1 - x0 < w {
                             room.wide = x1 - x0;
@@ -677,6 +722,12 @@ impl Flow {
             frag.y = top;
             // The margins of a box with nothing in it meet through it.
             let nothing = frag.h == 0 && !Self::is_closed(&kid.look);
+            if nothing && cleared {
+                // It is there only to bring what follows below what floats.
+                (y, under) = (top, frag.margin.1.max(0));
+                out.take(frag);
+                continue;
+            }
             if nothing && kid.look.border == [0; 4] {
                 frag.y = y + under.max(0);
                 under = meet(under, meet(over, frag.margin.1));
@@ -709,7 +760,7 @@ impl Flow {
         &mut self,
         b: &'b Bx,
         which: Side,
-        w: i32,
+        (w, nudge): (i32, i32),
         h: Option<i32>,
         floats: &mut Floats,
         at: (i32, i32),
@@ -718,6 +769,7 @@ impl Flow {
             wide: w,
             high: h,
             fits: true,
+            nudge,
             ..Room::default()
         };
         let mut frag = self.alone(b, room);
@@ -802,7 +854,8 @@ impl Flow {
             } else {
                 y
             };
-            let frag = self.float(kid, side, w, h, floats, (at.0, at.1 + y));
+            let nudge = lines.shares.next(&kid.look, &kid.look.width, w);
+            let frag = self.float(kid, side, (w, nudge), h, floats, (at.0, at.1 + y));
             lines.frags.push(frag.moved_by(-at.0, -at.1));
             lines.set_edges(edge(floats, lines.y, 1));
             return;
@@ -835,6 +888,7 @@ impl Flow {
                     wide: w,
                     high: h,
                     fits: true,
+                    nudge: lines.shares.next(&kid.look, &kid.look.width, w),
                     ..Room::default()
                 };
                 let frag = self.alone(kid, room);
@@ -999,6 +1053,7 @@ impl Flow {
             w: fills.then_some(inner),
             fits: true,
             h: None,
+            nudge: 0,
         };
         let frag = self.alone(b, room);
         Cell {
@@ -1089,12 +1144,20 @@ impl Flow {
             margin: i32,
             size: i32,
         }
+        let mut shares = Shares::default();
         let mut all: Vec<Member<'b>> = Vec::with_capacity(members.len());
         for kid in members {
             let k = &kid.look;
             let edges = Edges::of(k, w).across();
             let said = |len: &Len| len.size(Some(w)).map(|v| outer(k, v, edges));
+            let len = if k.basis.is_auto() {
+                &k.width
+            } else {
+                &k.basis
+            };
+            let nudge = shares.next(k, len, w);
             let basis = said(&k.basis).or_else(|| said(&k.width));
+            let basis = basis.map(|v| v + nudge);
             let wants = self.wants(kid);
             let base = basis.unwrap_or(wants.1);
             let high = said(&k.most[0]).unwrap_or(FAR);

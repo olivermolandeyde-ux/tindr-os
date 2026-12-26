@@ -58,7 +58,7 @@ impl Len {
         }
     }
 
-    fn exact(&self, whole: f32) -> f32 {
+    pub fn exact(&self, whole: f32) -> f32 {
         match self {
             Len::Sum(px, share) => px + share * whole / 100.0,
             Len::Least(all) => all.iter().map(|l| l.exact(whole)).fold(f32::MAX, f32::min),

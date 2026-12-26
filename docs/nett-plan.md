@@ -33,7 +33,9 @@ Kjente mangler i stilen: vridde og skalerte bokser tegnes rette, tekst i flere s
 som slås sammen (`fi`) tegnes hver for seg, og `::first-line`, små versaler, `word-spacing`,
 `hwb()` og bølgete streker gjør ingenting. Det samme gjelder `clip-path` med mange kanter,
 `border-image`, `light-dark()` og `filter`. Lange linjer i `<pre>` brytes, og overskriften
-i en `fieldset` står under rammen, ikke på den. Våre egne skrifter mangler ✓, ♥, ★ og
+i en `fieldset` står under rammen, ikke på den. Tykkelse og avstand på understreking,
+`text-wrap: balance`, tekst fra høyre mot venstre (`direction: rtl`) og et firkantet merke
+inne i linja virker ikke, og en fargeovergang i tekst begynner på nytt på hver linje. Våre egne skrifter mangler ✓, ♥, ★ og
 bildetegn (emoji).
 
 Wi-Fi: se `docs/wifi-plan.md`.
