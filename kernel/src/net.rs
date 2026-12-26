@@ -280,7 +280,8 @@ impl NetState {
                 ip: lease.ip,
                 mask: lease.subnet_mask,
                 router: lease.router,
-                dns: lease.dns,
+                // Nobody named: a router at home most often knows the names itself.
+                dns: lease.dns.or(lease.router),
             });
         }
         let _ = now;

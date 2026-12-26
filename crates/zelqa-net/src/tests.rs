@@ -1355,3 +1355,28 @@ fn what_is_far_goes_to_the_router_and_what_is_near_does_not() {
     let none = Ipv4Addr::new(255, 255, 255, 255);
     assert_eq!(ipv4::next_hop(own, none, Some(router), near), router);
 }
+
+#[test]
+fn the_router_and_the_name_server_are_asked_for_in_every_message() {
+    let mac = MacAddr([2, 0, 0, 0, 0, 9]);
+    let mut client = dhcp::DhcpClient::new(mac, 7);
+    let asks = |message: &[u8]| {
+        // The options lie after the header and the cookie, each with its length.
+        let mut at = 240;
+        while message[at] != dhcp::OPT_END {
+            let end = at + 2 + usize::from(message[at + 1]);
+            if message[at] == dhcp::OPT_WANTED {
+                return message[at + 2..end].to_vec();
+            }
+            at = end;
+        }
+        Vec::new()
+    };
+    let wanted = [dhcp::OPT_SUBNET_MASK, dhcp::OPT_ROUTER, dhcp::OPT_DNS];
+    let discover = client.start(0);
+    let again = client.tick(dhcp::RETRY_MS).expect("asked again");
+    for message in [discover, again] {
+        let asked = asks(&message);
+        assert!(wanted.iter().all(|w| asked.contains(w)), "{asked:?}");
+    }
+}

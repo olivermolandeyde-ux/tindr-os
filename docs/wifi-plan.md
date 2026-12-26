@@ -194,3 +194,9 @@ ikke: kjernen husket ruteren, men brukte den aldri, og spurte etter maskiner på
 lokale nettet. Testene i QEMU hadde alt på samme nett. Rettet i wifi22 (`ipv4::next_hop`), og
 `net-http` henter nå også en side gjennom ruteren; med feilen lagt inn igjen feiler den. Noen få rammer
 (`42080a47`, riktig dekryptert) leses ikke; trolig er de ikke IP, men det er ikke undersøkt.
+
+**wifi22 på HP-en:** koblet til, `10.0.0.10`, men `sent 2` også etter et minutt: nettleseren ga opp uten
+å sende noe. Funnet i koden: DHCP-meldingene ba aldri om ruter og navnetjener (valg 55), og mange
+rutere sier bare det de blir spurt om. Uten navnetjener stopper nettleseren med en gang. QEMU sier alt
+uansett. Rettet i wifi23: valgene bes det om i hver melding, og sier ruteren ingen navnetjener, spørres
+ruteren selv. Loggen sier nå `router, names`, og nye tall når siden åpnes mens den er koblet til.

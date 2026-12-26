@@ -548,6 +548,21 @@ const LOST: u32 = 30;
 const SOON_US: u64 = 1_000;
 const LATER_US: u64 = 10_000;
 
+/// Whether anything goes through, and what the network said of itself.
+fn tell_traffic(link: &Link, seconds: u32, story: &mut Story) {
+    let mut net = [0u8; 16];
+    let _ = zelqa_rt::net_info(&mut net);
+    let word = |at: usize| u32::from_be_bytes([net[at], net[at + 1], net[at + 2], net[at + 3]]);
+    story.tell(
+        "after seconds, sent, taken, failed, address",
+        &[seconds, link.given, link.taken, link.failed, word(0)],
+    );
+    story.tell(
+        "router, names, not read, the last",
+        &[word(8), word(12), link.unread.0, link.unread.1],
+    );
+}
+
 /// Carries the kernel's frames to and from the network, until it is left or lost.
 pub fn carry(
     card: &mut Mapped,
@@ -562,6 +577,8 @@ pub fn carry(
     let began = card.now_us();
     // Told of after so many seconds, for a photograph: whether anything goes through.
     let mut tell = [10u32, 30, 60].into_iter().peekable();
+    // What was told last: sent, taken, and when; and how often it may still be told.
+    let (mut shown, mut left) = ((0, 0, 0), 12u32);
     let why = loop {
         let before = ear.frames;
         ear.take(card, Wanted::Nothing);
@@ -611,14 +628,8 @@ pub fn carry(
         let _ = zelqa_rt::net_rx(&[]);
         let seconds = ((card.now_us() - began) / 1_000_000) as u32;
         if tell.next_if(|&at| seconds >= at).is_some() {
-            let mut net = [0u8; 16];
-            let _ = zelqa_rt::net_info(&mut net);
-            let address = u32::from_be_bytes([net[0], net[1], net[2], net[3]]);
-            story.tell(
-                "after seconds, sent, taken, failed, address",
-                &[seconds, link.given, link.taken, link.failed, address],
-            );
-            story.tell("not read, the last", &[link.unread.0, link.unread.1]);
+            shown = (link.given, link.taken, seconds);
+            tell_traffic(link, seconds, story);
             desk.send_log(story);
         }
         quiet = if busy || ear.frames != before {
@@ -636,6 +647,16 @@ pub fn carry(
         if core::mem::take(&mut desk.again) {
             desk.send_list(&ear.around);
             desk.say(Stands::Joined);
+            // How it goes now, for the one who looks, when something has gone through.
+            let seconds = ((card.now_us() - began) / 1_000_000) as u32;
+            if let Some(link) = ear.link.as_ref().filter(|_| left > 0)
+                && seconds > 60.max(shown.2 + 5)
+                && (link.given, link.taken) != (shown.0, shown.1)
+            {
+                (shown, left) = ((link.given, link.taken, seconds), left - 1);
+                tell_traffic(link, seconds, story);
+                desk.send_log(story);
+            }
         }
         if core::mem::take(&mut desk.leave) || desk.new {
             break 0;

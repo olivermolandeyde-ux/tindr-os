@@ -37,6 +37,7 @@ pub const OPT_REQUESTED_IP: u8 = 50;
 pub const OPT_LEASE_TIME: u8 = 51;
 pub const OPT_MESSAGE_TYPE: u8 = 53;
 pub const OPT_SERVER_ID: u8 = 54;
+pub const OPT_WANTED: u8 = 55;
 pub const OPT_RENEWAL_TIME: u8 = 58;
 pub const OPT_REBINDING_TIME: u8 = 59;
 pub const OPT_END: u8 = 255;
@@ -202,6 +203,17 @@ fn build(
         out.push(4);
         out.extend_from_slice(&ip.0);
     }
+    // Many servers tell only what they are asked for.
+    const WANTED: [u8; 6] = [
+        OPT_SUBNET_MASK,
+        OPT_ROUTER,
+        OPT_DNS,
+        OPT_LEASE_TIME,
+        OPT_RENEWAL_TIME,
+        OPT_REBINDING_TIME,
+    ];
+    out.extend_from_slice(&[OPT_WANTED, WANTED.len() as u8]);
+    out.extend_from_slice(&WANTED);
     out.push(OPT_END);
     // Pad to the classic 300-byte minimum BOOTP size.
     if out.len() < 300 {
