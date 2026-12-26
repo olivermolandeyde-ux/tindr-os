@@ -5,8 +5,8 @@
 
 /// Bytes of one descriptor.
 pub const DESCRIPTOR: usize = 256;
-/// Bytes a command may take with its header.
-pub const COMMAND: usize = 512;
+/// Bytes a command may take with its header: the order to scan is the longest.
+pub const COMMAND: usize = 2048;
 /// The part of a command the card takes by itself first.
 const FIRST: usize = 20;
 const HEADER: usize = 8;

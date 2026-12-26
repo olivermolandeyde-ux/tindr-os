@@ -7,11 +7,13 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod air;
 pub mod boot;
 pub mod fw;
 pub mod init;
 pub mod pnvm;
 pub mod rx;
+pub mod scan;
 pub mod tx;
 
 #[cfg(test)]
@@ -22,6 +24,9 @@ mod tx_tests;
 
 #[cfg(test)]
 mod rx_tests;
+
+#[cfg(test)]
+mod scan_tests;
 
 #[cfg(test)]
 extern crate std;
@@ -139,6 +144,11 @@ impl Causes {
             Signals::Own => self.other & (INT_HARDWARE_ERROR | OWN_SOFTWARE_ERROR | OWN_FATAL) != 0,
         }
     }
+}
+
+/// Whether the machine lets the radio be on: a key or a switch may hold it off.
+pub fn radio_let_on(card: &mut impl Card) -> bool {
+    card.read(GP_CNTRL) & (1 << 27) != 0
 }
 
 /// Where the card's processors are in their programs: the upper one and the lower one.

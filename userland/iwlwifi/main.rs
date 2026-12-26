@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Intel BE201 Wi-Fi (`8086:7740`): wake the card, read which card and radio it is,
-//! load its firmware and wait for it to run, and tell the kernel how far that came, so
-//! that Settings can show it. It does not yet carry any traffic. See `docs/wifi-plan.md`.
+//! load its firmware, set it up and listen for the networks around, and tell the kernel
+//! how far that came, so that Settings can show it. It does not yet carry any traffic. See `docs/wifi-plan.md`.
 #![no_std]
 #![no_main]
 
-use zelqa_wifi::{Card as _, Causes, Signals};
+use zelqa_wifi::{Card as _, Causes, Signals, air, scan};
 
 const VENDOR: u16 = 0x8086;
 const DEVICE: u16 = 0x7740;
@@ -119,15 +119,15 @@ impl zelqa_wifi::rx::Shared for Ring {
     }
 }
 
-/// The command ring and the page its commands are written in.
+/// The command ring and the pages its commands are written in.
 struct Orders {
     ring: u64,
-    page: (u64, u64),
+    pages: (u64, u64),
     index: u16,
 }
 
-/// Commands that can be written at once, each in its own part of the page.
-const WRITTEN: u64 = (PAGE / zelqa_wifi::tx::COMMAND) as u64;
+/// Commands that can be written at once, each in its own part of the pages.
+const WRITTEN: u64 = 16;
 
 impl Orders {
     /// Puts one command in the ring and tells the card.
@@ -141,11 +141,11 @@ impl Orders {
             command,
             data,
         };
-        let at = self.page.1 + own;
+        let at = self.pages.1 + own;
         if tx::build(&mut bytes, &mut descriptor, at, self.index, order).is_none() {
             return false;
         }
-        store(self.page.0 + own, &bytes);
+        store(self.pages.0 + own, &bytes);
         let slot = u64::from(self.index) % (1 << zelqa_wifi::boot::COMMANDS_LOG2);
         store(self.ring + slot * tx::DESCRIPTOR as u64, &descriptor);
         self.index = self.index.wrapping_add(1);
@@ -161,6 +161,8 @@ struct Later {
     /// The scratch area, where the card is told of the extra file.
     scratch: u64,
     radio_set_up: [u8; 28],
+    /// How the radio is built, as the firmware file says.
+    radio: u32,
     /// The data the firmware asks for, from inside its own file.
     extra: &'static [u8],
 }
@@ -197,7 +199,7 @@ fn lay_out(hw_rev: u32) -> Option<(zelqa_wifi::Launch, Ring, Later)> {
     let (ring_va, commands) = pool.take(256 << boot::COMMANDS_LOG2)?;
     let orders = Orders {
         ring: ring_va,
-        page: pool.take(PAGE)?,
+        pages: pool.take(WRITTEN as usize * zelqa_wifi::tx::COMMAND)?,
         index: 0,
     };
     let places = boot::Places {
@@ -229,6 +231,7 @@ fn lay_out(hw_rev: u32) -> Option<(zelqa_wifi::Launch, Ring, Later)> {
         pool,
         scratch: scratch_va,
         radio_set_up: zelqa_wifi::init::radio_data(&firmware),
+        radio: firmware.radio,
         extra: firmware.extra,
     };
     Some((launch, ring, later))
@@ -301,7 +304,7 @@ struct Story {
 }
 
 const LINE: usize = 120;
-const LINES: usize = 32;
+const LINES: usize = 64;
 
 impl Story {
     /// Says `text` and then each number in hexadecimal.
@@ -321,7 +324,22 @@ impl Story {
             length += 9;
         }
         line[length] = b'\n';
-        length += 1;
+        self.keep(line, length + 1);
+    }
+
+    /// Says `text` as it is, with what a stranger may have put in it made harmless.
+    fn say(&mut self, text: &[u8]) {
+        let mut line = [0u8; LINE];
+        let mut length = 0;
+        for &byte in b"iwlwifi: ".iter().chain(text).take(LINE - 1) {
+            line[length] = if byte < 0x20 || byte == 0x7f { b'?' } else { byte };
+            length += 1;
+        }
+        line[length] = b'\n';
+        self.keep(line, length + 1);
+    }
+
+    fn keep(&mut self, line: [u8; LINE], length: usize) {
         let _ = zelqa_rt::write(&line[..length]);
         if let Some(kept) = self.lines.get_mut(self.count) {
             *kept = (line, length);
@@ -351,12 +369,25 @@ struct Ear {
     first: [(u8, u8, u32, [u8; 4]); SHOWN as usize],
     alive: Option<zelqa_wifi::init::Alive>,
     signals: Signals,
+    country: Option<scan::Country>,
+    around: air::Around,
+    /// Frames from the air, whatever they were.
+    frames: u32,
+    /// Whether the last scan was done and not stopped.
+    scanned: bool,
+}
+
+/// What is waited for: a message of a kind, or the answer to a command.
+#[derive(Clone, Copy)]
+enum Wanted {
+    Kind((u8, u8)),
+    Answer { command: u8, sequence: u16 },
 }
 
 impl Ear {
     /// Hears the firmware until `wanted` comes, it reports an error or `time_us` has
     /// passed, listing the buffers again as they are used. `true` when it came.
-    fn hear(&mut self, card: &mut Mapped, wanted: (u8, u8), time_us: u64) -> bool {
+    fn hear(&mut self, card: &mut Mapped, wanted: Wanted, time_us: u64) -> bool {
         let until = card.now_us() + time_us;
         loop {
             let over = card.now_us() >= until || Causes::read(card).over(self.signals);
@@ -371,15 +402,40 @@ impl Ear {
         }
     }
 
-    fn take(&mut self, card: &mut Mapped, wanted: (u8, u8)) -> bool {
+    fn take(&mut self, card: &mut Mapped, wanted: Wanted) -> bool {
         use zelqa_wifi::init;
         let mut came = false;
-        let (heard, first, alive) = (&mut self.heard, &mut self.first, &mut self.alive);
-        let new = self.receive.poll(&mut self.ring, &mut |message| {
+        let Ear {
+            ring,
+            receive,
+            heard,
+            first,
+            alive,
+            country,
+            around,
+            frames,
+            scanned,
+            ..
+        } = self;
+        let new = receive.poll(ring, &mut |message| {
             let kind = (message.group, message.command);
-            came |= kind == wanted;
-            if kind == init::ALIVE {
-                *alive = init::alive(message.data);
+            came |= match wanted {
+                Wanted::Kind(wanted) => kind == wanted,
+                Wanted::Answer { command, sequence } => {
+                    message.command == command && message.sequence == sequence
+                }
+            };
+            match kind {
+                init::ALIVE => *alive = init::alive(message.data),
+                scan::COUNTRY => *country = scan::Country::read(message.data),
+                scan::SCANNED => *scanned = scan::scanned_all(message.data),
+                air::FRAME => {
+                    *frames = frames.saturating_add(1);
+                    if let Some(network) = air::network(message.data) {
+                        around.heard(network);
+                    }
+                }
+                _ => {}
             }
             if let Some(kept) = first.get_mut(*heard as usize) {
                 let mut start = [0u8; 4];
@@ -457,7 +513,7 @@ fn set_up(
     revs: (u32, u32),
 ) -> bool {
     use zelqa_wifi::init;
-    let came = ear.hear(card, init::ALIVE, 1_000_000);
+    let came = ear.hear(card, Wanted::Kind(init::ALIVE), 1_000_000);
     story.tell("first message", &[u32::from(came)]);
     tell_state(card, story, "state");
     let Some(alive) = ear.alive.filter(|a| a.status == init::ALIVE_OK) else {
@@ -476,7 +532,7 @@ fn set_up(
     // A card that gives no name asks for no data.
     if alive.name != [0; 3] {
         let given = give_extra_file(card, later, alive.name, revs);
-        let taken = ear.hear(card, init::PNVM_TAKEN, 2_000_000);
+        let taken = ear.hear(card, Wanted::Kind(init::PNVM_TAKEN), 2_000_000);
         story.tell(
             "extra data given, taken",
             &[u32::from(given), u32::from(taken)],
@@ -489,10 +545,121 @@ fn set_up(
     let (extended, radio) = (init::EXTENDED_SETUP, init::RADIO_SETUP);
     let sent = later.orders.send(card, extended, &init::EXTENDED_DATA)
         && later.orders.send(card, radio, &later.radio_set_up);
-    let done = sent && ear.hear(card, init::SET_UP, 3_000_000);
+    let done = sent && ear.hear(card, Wanted::Kind(init::SET_UP), 3_000_000);
     story.tell("set up", &[u32::from(done)]);
     tell_state(card, story, "state");
     done
+}
+
+/// Gives one command and waits for its answer.
+fn order(
+    card: &mut Mapped,
+    ear: &mut Ear,
+    later: &mut Later,
+    kind: (u8, u8),
+    data: &[u8],
+) -> bool {
+    let wanted = Wanted::Answer {
+        command: kind.1,
+        sequence: zelqa_wifi::tx::sequence(later.orders.index),
+    };
+    later.orders.send(card, kind, data) && ear.hear(card, wanted, 1_000_000)
+}
+
+/// Makes the card ready to listen: `None` when an order was not answered, and then the
+/// story says which.
+fn prepare(
+    card: &mut Mapped,
+    ear: &mut Ear,
+    later: &mut Later,
+    story: &mut Story,
+) -> Option<(scan::Country, [u8; 6])> {
+    let address = scan::address(card);
+    story.tell(
+        "radio let on, has an address",
+        &[
+            u32::from(zelqa_wifi::radio_let_on(card)),
+            u32::from(address.is_some()),
+        ],
+    );
+    let address = address?;
+    let antennas = scan::antennas_data(later.radio);
+    let listening = scan::scan_setup_data(later.radio);
+    let station = scan::station_data(address);
+    let link = scan::link_data(address);
+    let orders: [((u8, u8), &[u8]); 8] = [
+        (scan::COUNTRY, &scan::COUNTRY_DATA),
+        (scan::ANTENNAS, &antennas),
+        (scan::BLUETOOTH, &scan::BLUETOOTH_DATA),
+        (scan::CLOCK, &scan::CLOCK_DATA),
+        (scan::SCAN_SETUP, &listening),
+        (scan::POWER, &scan::POWER_DATA),
+        (scan::STATION, &station),
+        (scan::LINK, &link),
+    ];
+    for (kind, data) in orders {
+        if !order(card, ear, later, kind, data) {
+            story.tell("no answer to", &[u32::from(kind.0), u32::from(kind.1)]);
+            tell_state(card, story, "state");
+            return None;
+        }
+    }
+    let country = ear.country;
+    let channels = country.map_or(0, |c| c.channels().len()) as u32;
+    let letters = country.map_or(0, |c| u16::from_be_bytes(c.letters));
+    story.tell("ready: country, channels", &[u32::from(letters), channels]);
+    country.filter(|_| channels > 0).map(|c| (c, address))
+}
+
+/// Listens once through all channels. `true` when the firmware says it did.
+fn listen_around(
+    card: &mut Mapped,
+    ear: &mut Ear,
+    later: &mut Later,
+    story: &mut Story,
+    (country, address): (scan::Country, [u8; 6]),
+) -> bool {
+    ear.scanned = false;
+    let data = scan::scan_data(&country, address);
+    let taken = order(card, ear, later, scan::SCAN, &data);
+    let through = taken && ear.hear(card, Wanted::Kind(scan::SCANNED), 20_000_000);
+    story.tell(
+        "scan taken, through, whole, frames, senders",
+        &[
+            u32::from(taken),
+            u32::from(through),
+            u32::from(ear.scanned),
+            ear.frames,
+            ear.around.count() as u32,
+        ],
+    );
+    if !through {
+        tell_state(card, story, "state");
+    }
+    through && ear.scanned
+}
+
+/// Networks written to the log, the strongest first.
+const NAMED: usize = 20;
+
+fn tell_networks(around: &air::Around, story: &mut Story) {
+    for network in around.named().take(NAMED) {
+        let mut line = *b"net -000 dBm channel 000 lock 0                                 ";
+        const AT: usize = 32;
+        decimal(&mut line[5..8], network.strength.unsigned_abs());
+        decimal(&mut line[21..24], network.channel);
+        line[30] = b'0' + network.lock as u8;
+        let name = network.name();
+        line[AT..AT + name.len()].copy_from_slice(name);
+        story.say(&line[..AT + name.len()]);
+    }
+}
+
+fn decimal(out: &mut [u8], mut value: u8) {
+    for digit in out.iter_mut().rev() {
+        *digit = b'0' + value % 10;
+        value /= 10;
+    }
 }
 
 /// The first words of the two tables where the firmware writes what went wrong.
@@ -523,10 +690,21 @@ fn listen(
         first: [(0, 0, 0, [0; 4]); SHOWN as usize],
         alive: None,
         signals,
+        country: None,
+        around: air::Around::new(),
+        frames: 0,
+        scanned: false,
     };
     zelqa_wifi::listed(card, ear.receive.listed());
     let done = set_up(card, &mut ear, later, story, revs);
-    if let Some(alive) = ear.alive.filter(|_| !done) {
+    let ready = if done {
+        prepare(card, &mut ear, later, story)
+    } else {
+        None
+    };
+    let scanned = ready.is_some_and(|ready| listen_around(card, &mut ear, later, story, ready));
+    tell_networks(&ear.around, story);
+    if let Some(alive) = ear.alive.filter(|_| !scanned) {
         tell_errors(card, alive, story);
     }
     // Each message as its group, its number and its length.

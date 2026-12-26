@@ -85,3 +85,18 @@ familien, går hele oppsettet: `extra data given, taken 1 1`, `set up 1`. Meldin
 kommandoene) og `00/04` (ferdig satt opp). Bit 25 i årsakene står på hele veien og er ikke
 en feil på denne familien; det var den wifi10 ga opp på. Kommandokøen virker altså også.
 **Neste:** kommandoene før søk, selve søket, og navnene på nettverkene.
+
+### Søket (26. desember, wifi12 – ikke prøvd på HP-en ennå)
+
+Etter «ferdig satt opp» sender driveren åtte kommandoer, én om gangen, og venter på svar på
+hver: land (`01/c8`, svaret sier hvilke kanaler som er lov), antenner (`01/98`), Bluetooth
+(`01/9b`), klokke (`02/01`), søkeoppsett (`01/0c`), strøm (`01/77`, aldri i dvale), stasjon
+(`03/08`) og lenke (`03/09`). Så kommer søkeordren (`01/0d`, utgave 18, 1948 byte). Søket er
+**passivt**: kortet lytter bare, og sender ingenting. Navnene leses fra rammene i `00/c1`
+(`air.rs`), og `00/0f` sier at søket er ferdig. Plassene i alle ordrene er målt mot
+strukturene i Intels filer med et eget lite C-program. 6 GHz søkes det ikke på ennå.
+
+Loggen: `ready: country, channels`, `scan taken, through, whole, frames, senders`, og én
+linje per nettverk: `net -045 dBm channel 006 lock 3 Navn` (lås: 0 åpen, 1 WEP, 2 WPA,
+3 WPA2, 4 WPA2/3, 5 WPA3, 6 bedrift). Svarer ikke kortet på en ordre, står det `no answer
+to` med gruppe og nummer.
