@@ -147,6 +147,7 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
     let count = columns.len();
     // Cells that share their lines still begin at the table's own edge.
     let edge = between.max(0);
+    let apart = b.look.gap[0].of(0);
     let room = (w - 2 * edge - between * (count as i32 - 1).max(0)).max(0);
     // Shares of the table's width that cells ask for.
     let mut asked: Vec<Option<i32>> = alloc::vec![None; count];
@@ -233,8 +234,9 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
     for kid in b.kids.iter().filter(|k| k.look.display == Display::Block) {
         block(flow, kid, &mut y, &mut kids);
     }
+    let above = y;
     if !rows.is_empty() {
-        y += edge;
+        y += apart.max(0);
     }
     // Every cell as wide as its columns, and then the rows by the highest in each.
     let mut laid: Vec<Vec<(Frag<'b>, usize, usize)>> = Vec::with_capacity(rows.len());
@@ -270,14 +272,14 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
     }
     for cells in &laid {
         for (frag, from, to) in cells.iter().filter(|c| c.2 > c.1) {
-            let has: i32 = highs[*from..=*to].iter().sum::<i32>() + between * (*to - *from) as i32;
+            let has: i32 = highs[*from..=*to].iter().sum::<i32>() + apart * (*to - *from) as i32;
             highs[*to] += (frag.h - has).max(0);
         }
     }
     let mut tops = Vec::with_capacity(rows.len() + 1);
     for high in &highs {
         tops.push(y);
-        y += high + between;
+        y += high + apart;
     }
     tops.push(y);
     // The rows themselves are only drawn: they lie behind all the cells.
@@ -332,6 +334,6 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
         }
     }
     let free: Vec<&'b Bx> = b.kids.iter().filter(|k| k.look.is_free()).collect();
-    let low = y - between + edge;
-    InsideOf::new(kids, if rows.is_empty() { y } else { low }.max(0), &free)
+    let low = y - apart + apart.max(0);
+    InsideOf::new(kids, if rows.is_empty() { y } else { low }.max(0), &free).after(above)
 }

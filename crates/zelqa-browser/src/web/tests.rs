@@ -10,7 +10,7 @@ use super::out::{Shown, show, words};
 use super::sheet::{Sheets, split_top};
 use super::value::{Ink, Len, Names, Units, filled, ink, length};
 use crate::html::parse_page;
-use crate::layout::{Action, Paint, PxRect};
+use crate::layout::{Action, Paint, PxRect, Round, Stroke};
 use zelqa_design::Color;
 
 /// The page of `body` with `css`, for a window of 800 by 600.
@@ -824,7 +824,7 @@ fn shadows_are_round_their_box_and_pictures_cut_out_of_a_colour_are_left_out() {
     assert_eq!(shades.len(), 2);
     assert_eq!(
         (shades[0].0, shades[0].1, shades[0].2),
-        (PxRect::new(-2, -2, 104, 44), 10, 10)
+        (PxRect::new(-2, -2, 104, 44), Round([10; 4]), 10)
     );
     assert_eq!((shades[1].0, shades[1].2), (PxRect::new(4, 6, 100, 40), 0));
     assert!(boxes(&shown, GREEN).is_empty());
@@ -1108,4 +1108,212 @@ fn the_older_ways_of_tables_and_letters_still_count() {
     let css = "ul { list-style: inside; padding: 0 }";
     let shown = page(css, "<ul><li>en</ul>");
     assert_eq!(words(&shown.layout), "• en");
+}
+
+#[test]
+fn tables_are_no_narrower_than_their_words_and_no_lower_than_what_covers_them() {
+    // Lines that are shared take no room from the words.
+    let css = "table { border-collapse: collapse } td { border: 1px solid; padding: 4px 8px; line-height: 20px }";
+    let shown = page(css, "<table><tr><td>Energi og mer<td>310 kcal</table>");
+    assert_eq!(at(&shown, "Energi og mer").1, at(&shown, "310 kcal").1);
+    assert!(shown.layout.height <= 32, "{}", shown.layout.height);
+    // One that covers two rows makes them high enough, and one over two columns wide enough.
+    let css = "td { padding: 0; line-height: 10px } table { border-spacing: 0 }\
+               .a { height: 90px } .b { background: #fe0000 } .c { background: #0000fe }";
+    let body = "<table><tr><td rowspan=2><div class=a></div><td class=b>x<tr><td class=c>y</table>";
+    let shown = page(css, body);
+    assert_eq!(one(&shown, RED).3 + one(&shown, BLUE).3, 90);
+    let css = "table { border-spacing: 0 } td { padding: 0 } .w { width: 300px; height: 5px }\
+               .b { background: #fe0000 } .c { background: #0000fe }";
+    let body = "<table><tr><td colspan=2><div class=w></div><tr><td class=b>x<td class=c>y</table>";
+    let shown = page(css, body);
+    assert_eq!(one(&shown, RED).2 + one(&shown, BLUE).2, 300);
+    // The room between rows is not that between columns.
+    let css = "table { border-spacing: 20px 3px } td { padding: 0; width: 30px; height: 30px; background: #fe0000 }";
+    let all = boxes(&page(css, "<table><tr><td><td><tr><td><td></table>"), RED);
+    assert_eq!(
+        (all[1].0 - all[0].0, all[2].1 - all[0].1, all[0].1),
+        (50, 33, 3)
+    );
+    // What stands over the table is not on its ground.
+    let css = "table { background: #fe0000 } caption { height: 40px } td { height: 20px }";
+    let shown = page(css, "<table><caption>x</caption><tr><td>y</table>");
+    assert_eq!(one(&shown, RED).1, 40);
+}
+
+#[test]
+fn a_part_of_a_table_ends_the_row_before_it() {
+    let body = "<table><tr><th>A<th>B<tbody><tr><td>1<td>2<tfoot><tr><td>3</table>";
+    let shown = page("", body);
+    let (a, b) = (at(&shown, "A"), at(&shown, "B"));
+    assert!(at(&shown, "1").1 > a.1 && at(&shown, "3").1 > at(&shown, "2").1);
+    assert!((at(&shown, "2").0 - b.0).abs() < 12 && a.1 == b.1);
+}
+
+#[test]
+fn margins_stay_inside_what_stands_in_a_row_or_a_grid() {
+    for how in ["flex", "grid"] {
+        let css = format!(
+            "main {{ display: {how} }} div {{ background: #fe0000 }} p {{ margin: 15px 0; height: 20px; width: 30px }}"
+        );
+        let shown = page(&css, "<main><div><p></p></div></main>");
+        assert_eq!(one(&shown, RED).3, 50, "{how}");
+    }
+}
+
+#[test]
+fn what_floats_has_a_box_of_its_own() {
+    let css =
+        "div { float: left; background: #fe0000 } i { float: left; width: 20px; height: 70px }";
+    assert_eq!(one(&page(css, "<div><i></i></div>"), RED), (0, 0, 20, 70));
+}
+
+#[test]
+fn rows_have_the_sizes_that_stand_beside_their_areas() {
+    let css = "main { display: grid; height: 200px; grid-template: 'a a' 56px [x] 'b c' 1fr / 200px 1fr }\
+               .a { grid-area: a; background: #fe0000 } .b { grid-area: b; background: #0000fe }\
+               .c { grid-area: c; background: #00fe00 }";
+    let shown = page(
+        css,
+        "<main><i class=a></i><i class=b></i><i class=c></i></main>",
+    );
+    assert_eq!(one(&shown, RED), (0, 0, 800, 56));
+    assert_eq!(one(&shown, BLUE), (0, 56, 200, 144));
+    assert_eq!(one(&shown, GREEN).0, 200);
+}
+
+#[test]
+fn each_corner_is_as_round_as_it_says() {
+    let css =
+        "div { height: 30px; width: 100px; background: #fe0000; border-radius: 20px 20px 0 0 }";
+    let shown = page(css, "<div></div>");
+    let at = painted(&shown);
+    let (red, white) = ((0xfe, 0, 0), (255, 255, 255));
+    assert_eq!(
+        (at(1, 1), at(98, 1), at(0, 29), at(99, 29)),
+        (white, white, red, red)
+    );
+    assert_eq!((at(0, 19), at(50, 0)), (red, red));
+    let css =
+        "div { height: 40px; width: 40px; background: #fe0000; border-bottom-right-radius: 50% }";
+    let at = painted(&page(css, "<div></div>"));
+    assert_eq!((at(0, 0), at(39, 39), at(39, 0)), (red, white, red));
+    // Two that have no room beside each other are both less.
+    let css =
+        "div { height: 100px; width: 60px; background: #fe0000; border-radius: 60px 60px 0 0 }";
+    let round = page(css, "<div></div>")
+        .layout
+        .paints
+        .iter()
+        .find_map(|p| match p {
+            Paint::Box { round, .. } => Some(*round),
+            _ => None,
+        });
+    assert_eq!(round, Some(Round([30, 30, 0, 0])));
+}
+
+#[test]
+fn lines_are_whole_or_in_pieces_and_go_round_without_taking_room() {
+    let css = "div { width: 100px; height: 40px; border-bottom: 2px dashed #fe0000 }";
+    let at = painted(&page(css, "<div></div>"));
+    let row: Vec<bool> = (0..100).map(|x| at(x, 41) == (0xfe, 0, 0)).collect();
+    let turns = row.windows(2).filter(|w| w[0] != w[1]).count();
+    assert!(row[0] && row[99] && turns > 10, "{turns}");
+    let css = "div { width: 100px; height: 40px; border: 6px double #fe0000 }";
+    let at = painted(&page(css, "<div></div>"));
+    assert_eq!(
+        (at(50, 0), at(50, 3), at(50, 5)),
+        ((0xfe, 0, 0), (255, 255, 255), (0xfe, 0, 0))
+    );
+    let css = "div { margin: 20px; width: 100px; height: 40px; outline: 2px solid #fe0000; outline-offset: 3px }";
+    let shown = page(css, "<div></div><p>x</p>");
+    let line = shown.layout.paints.iter().find_map(|p| match p {
+        Paint::Box {
+            rect,
+            border: [2, 2, 2, 2],
+            strokes: [Stroke::Solid, ..],
+            ..
+        } => Some(*rect),
+        _ => None,
+    });
+    assert_eq!(line, Some(PxRect::new(15, 15, 110, 50)));
+}
+
+#[test]
+fn lines_of_words_fill_the_room_when_they_are_to() {
+    let css = "p { width: 200px; margin: 0; text-align: justify; line-height: 20px }";
+    let shown = page(
+        css,
+        "<p>en to tre fire fem seks sju åtte ni ti elleve tolv tretten fjorten</p>",
+    );
+    let mut ends: Vec<(i32, i32)> = Vec::new();
+    for p in &shown.layout.paints {
+        if let Paint::Text {
+            x, width, baseline, ..
+        } = p
+        {
+            match ends.last_mut() {
+                Some(last) if last.0 == *baseline => last.1 = x + width,
+                _ => ends.push((*baseline, x + width)),
+            }
+        }
+    }
+    assert!(ends.len() > 2);
+    let (last, full) = ends.split_last().expect("lines");
+    assert!(full.iter().all(|e| (190..=202).contains(&e.1)), "{ends:?}");
+    assert!(last.1 < 190, "the last is as it is: {ends:?}");
+    let shown = page("p { margin: 0; text-indent: 30px }", "<p>inn</p>");
+    assert_eq!(at(&shown, "inn").0, 30);
+}
+
+#[test]
+fn a_space_before_a_part_of_a_line_is_not_in_it() {
+    let shown = page(
+        "mark { background: #fe0000 }",
+        "<p>foran <mark>x</mark> etter</p>",
+    );
+    let mark = one(&shown, RED);
+    assert_eq!(mark.0, at(&shown, "x").0);
+    assert!(at(&shown, "foran").0 < mark.0 - 30);
+    assert_eq!(words(&shown.layout), "foran x etter");
+    // One that goes on has lines only where it begins and ends.
+    let css = "p { width: 90px } b { border: 2px solid #fe0000 }";
+    let shown = page(css, "<p><b>aaaaaa bbbbbb cccccc</b></p>");
+    let sides: Vec<(i32, i32)> = shown
+        .layout
+        .paints
+        .iter()
+        .filter_map(|p| match p {
+            Paint::Box { border, .. } => Some((border[3], border[1])),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        sides.len() > 1 && sides[0] == (2, 0) && sides[sides.len() - 1] == (0, 2),
+        "{sides:?}"
+    );
+}
+
+#[test]
+fn words_have_shadows() {
+    let shown = page(
+        "p { margin: 0; text-shadow: 1px 2px #fe0000 }",
+        "<p>ord</p>",
+    );
+    let all: Vec<_> = shown
+        .layout
+        .paints
+        .iter()
+        .filter_map(|p| match p {
+            Paint::Text {
+                x, baseline, color, ..
+            } => Some((*x, *baseline, color.r)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(all.len(), 2);
+    assert_eq!(
+        (all[0].0 - all[1].0, all[0].1 - all[1].1, all[0].2),
+        (1, 2, 0xfe)
+    );
 }

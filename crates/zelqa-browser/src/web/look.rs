@@ -13,6 +13,7 @@ use super::blend::{Blend, blends};
 use super::sheet::{Decl, split_top};
 use super::value::{Ink, Len, Names, Units, filled, ink, length, number, round};
 use crate::html::Element;
+use crate::layout::Stroke;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Display {
@@ -62,6 +63,8 @@ pub enum Across {
     Start,
     Middle,
     End,
+    /// Each line but the last fills the room.
+    Even,
 }
 
 /// How things are placed where there is room left.
@@ -146,7 +149,18 @@ pub struct Look {
     pub border_ink: [Ink; 4],
     /// Which sides have a line at all, whatever its width.
     lined: [bool; 4],
-    pub radius: Len,
+    pub strokes: [Stroke; 4],
+    /// At the top the left and the right, then at the bottom the right and the left.
+    pub radius: [Len; 4],
+    /// A line round it that takes no room, and how far out it is.
+    pub outline: Option<(i32, Ink, Stroke)>,
+    pub outline_off: i32,
+    /// Shadows of its words.
+    pub word_shades: Vec<Shade>,
+    /// How far in its first line begins.
+    pub indent: Len,
+    /// The room in the cells of a table, said in the older way.
+    pub cell_room: Option<i32>,
     pub width: Len,
     pub height: Len,
     pub least: [Len; 2],
@@ -248,7 +262,13 @@ impl Look {
             border: [0; 4],
             border_ink: [Ink::BLACK; 4],
             lined: [false; 4],
-            radius: Len::ZERO,
+            strokes: [Stroke::Solid; 4],
+            radius: [Len::ZERO; 4],
+            outline: None,
+            outline_off: 0,
+            word_shades: Vec::new(),
+            indent: Len::ZERO,
+            cell_room: None,
             width: Len::Auto,
             height: Len::Auto,
             least: [const { Len::Auto }; 2],
@@ -340,6 +360,9 @@ impl Look {
             sign: self.sign,
             sign_inside: self.sign_inside,
             cell_lines: self.cell_lines,
+            cell_room: self.cell_room,
+            word_shades: self.word_shades.clone(),
+            indent: self.indent.clone(),
             names: self.names.clone(),
             ..Look::first()
         }
@@ -447,6 +470,26 @@ pub fn looked(
         look.blends.clear();
         look.paper = Ink::NONE;
     }
+    // The older way to say how much room cells have: only where no sheet says it.
+    if look.display == Display::Cell
+        && let Some(room) = look.cell_room
+        && look.padding == [1.0, 6.0, 1.0, 1.0].map(Len::px)
+    {
+        look.padding = [const { Len::ZERO }; 4].map(|_| Len::px(room as f32));
+    }
+    let apart = el
+        .attr("cellspacing")
+        .and_then(|v| v.trim().parse::<f32>().ok());
+    if let Some(apart) = apart.filter(|v| (0.0..200.0).contains(v))
+        && look.display == Display::Table
+        && look.gap[1] == Len::px(2.0)
+    {
+        look.gap = [Len::px(apart), Len::px(apart)];
+    }
+    // Part of a line has no ground of its own that shows through: only its words do.
+    if look.display == Display::Inline && (0.05..1.0).contains(&look.opacity) {
+        look.ink = look.ink.faded(look.opacity);
+    }
     // So many lines and no more: the older way needs a box that has no other use.
     if look.clamp.is_some() && look.display == Display::Flex {
         look.display = Display::Block;
@@ -496,6 +539,10 @@ fn hints(el: &Element, look: &mut Look) {
     let cell = matches!(el.tag.as_str(), "td" | "th");
     if el.tag == "table" {
         look.cell_lines = lined;
+        let room = el
+            .attr("cellpadding")
+            .and_then(|v| v.trim().parse::<i32>().ok());
+        look.cell_room = room.map(|v| v.clamp(0, 200));
     }
     if (el.tag == "table" && lined) || (cell && look.cell_lines) {
         (look.border, look.lined) = ([1; 4], [true; 4]);
@@ -607,6 +654,7 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         "border" => {
             look.border = from.border;
             look.lined = from.lined;
+            look.strokes = from.strokes;
             look.border_ink = from.border_ink;
         }
         "border-radius" => look.radius = from.radius.clone(),
@@ -659,6 +707,22 @@ fn four<T: Clone>(name: &str, value: &str, read: impl Fn(&str) -> Option<T>, to:
         for (n, &side) in which.iter().enumerate() {
             to[side] = parts[n.min(parts.len() - 1)].clone();
         }
+    }
+}
+
+fn stroke(word: &str) -> Option<Stroke> {
+    Some(match word {
+        "dashed" => Stroke::Dashed,
+        "dotted" => Stroke::Dotted,
+        "double" => Stroke::Double,
+        _ => Stroke::Solid,
+    })
+}
+
+fn corner(look: &mut Look, which: usize, value: &str, units: &Units) {
+    let first = split_top(value, ' ').first().and_then(|w| length(w, units));
+    if let Some(own) = first {
+        look.radius[which] = own;
     }
 }
 
@@ -1208,12 +1272,44 @@ fn set(
             look.ratio = pair.filter(|p| p.0 > 0.0 && p.1 > 0.0).map(|p| p.0 / p.1);
         }
         "border-radius" => {
-            if let Some(first) = split_top(value, ' ').first().and_then(|w| len(w)) {
-                look.radius = first;
+            // Corners that are not circles are as round as they are wide.
+            let across = value.split('/').next().unwrap_or("");
+            let parts: Vec<Len> = split_top(across, ' ')
+                .iter()
+                .filter_map(|w| len(w))
+                .collect();
+            if let Some(first) = parts.first() {
+                let part = |n: usize, or: usize| parts.get(n).or(parts.get(or)).unwrap_or(first);
+                look.radius = [part(0, 0), part(1, 0), part(2, 0), part(3, 1)].map(Len::clone);
             }
         }
+        "border-top-left-radius" | "border-start-start-radius" => corner(look, 0, value, units),
+        "border-top-right-radius" | "border-start-end-radius" => corner(look, 1, value, units),
+        "border-bottom-right-radius" | "border-end-end-radius" => corner(look, 2, value, units),
+        "border-bottom-left-radius" | "border-end-start-radius" => corner(look, 3, value, units),
+        "outline" => {
+            let mut own = (3, look.ink, Stroke::Solid);
+            let mut lined = false;
+            for word in split_top(value, ' ') {
+                if let Some(on) = line_style(word) {
+                    lined = on;
+                    own.2 = stroke(word).unwrap_or_default();
+                } else if let Some(w) = width_of_line(word, units) {
+                    own.0 = w;
+                } else if let Some(c) = color(word) {
+                    own.1 = c;
+                }
+            }
+            look.outline = lined.then_some(own);
+        }
+        "outline-offset" => look.outline_off = len(value).map_or(0, |l| l.of(0).clamp(-100, 100)),
+        "text-shadow" => look.word_shades = shades(value, units, current),
+        "text-indent" => look.indent = len(value).unwrap_or(Len::ZERO),
         "border-color" => four("", value, color, &mut look.border_ink),
-        "border-style" => four("", value, line_style, &mut look.lined),
+        "border-style" => {
+            four("", value, line_style, &mut look.lined);
+            four("", value, stroke, &mut look.strokes);
+        }
         "border-width" => four("", value, |w| width_of_line(w, units), &mut look.border),
         "background-color" => look.paper = color(value).unwrap_or(look.paper),
         "background" | "background-image" => {
@@ -1246,6 +1342,7 @@ fn set(
             look.across = match value {
                 "center" | "-webkit-center" => Across::Middle,
                 "right" | "end" => Across::End,
+                "justify" => Across::Even,
                 _ => Across::Start,
             };
         }
@@ -1423,8 +1520,15 @@ fn set(
             }
         }
         // The room between the cells of a table. Lines that are one lie on each other.
-        "border-spacing" => look.gap[1] = len(split_top(value, ' ')[0]).unwrap_or(Len::ZERO),
-        "border-collapse" if value == "collapse" => look.gap[1] = Len::px(-1.0),
+        "border-spacing" => {
+            let parts = split_top(value, ' ');
+            let part = |n: usize| parts.get(n).and_then(|w| len(w));
+            look.gap[1] = part(0).unwrap_or(Len::ZERO);
+            look.gap[0] = part(1).unwrap_or(look.gap[1].clone());
+        }
+        "border-collapse" if value == "collapse" => {
+            look.gap = [Len::px(-1.0), Len::px(-1.0)];
+        }
         "row-gap" | "grid-row-gap" => look.gap[0] = len(value).unwrap_or(Len::ZERO),
         "column-gap" | "grid-column-gap" => look.gap[1] = len(value).unwrap_or(Len::ZERO),
         "grid-template-columns" => {
@@ -1439,6 +1543,8 @@ fn set(
         "grid-template" | "grid" => {
             if raw.contains(['"', '\'']) {
                 look.areas = areas(raw);
+                let (rows, _) = value.rsplit_once('/').unwrap_or((value, ""));
+                look.rows = beside_areas(rows, units);
                 if let Some((_, columns)) = value.rsplit_once('/') {
                     look.columns = tracks(columns, units, 0).unwrap_or_default();
                 }
@@ -1534,13 +1640,18 @@ fn border(look: &mut Look, rest: &str, value: &str, units: &Units) {
     }
     match what {
         "color" => four(side, value, |w| ink(w, current), &mut look.border_ink),
-        "style" => four(side, value, line_style, &mut look.lined),
+        "style" => {
+            four(side, value, line_style, &mut look.lined);
+            four(side, value, stroke, &mut look.strokes);
+        }
         "width" => four(side, value, |w| width_of_line(w, units), &mut look.border),
         _ => {
             let (mut lined, mut wide, mut color) = (false, 3, current);
+            let mut how = Stroke::Solid;
             for word in split_top(value, ' ') {
                 if let Some(on) = line_style(word) {
                     lined = on;
+                    how = stroke(word).unwrap_or_default();
                 } else if let Some(w) = width_of_line(word, units) {
                     wide = w;
                 } else if let Some(c) = ink(word, current) {
@@ -1549,6 +1660,7 @@ fn border(look: &mut Look, rest: &str, value: &str, units: &Units) {
             }
             for &side in which {
                 look.lined[side] = lined;
+                look.strokes[side] = how;
                 look.border[side] = wide;
                 look.border_ink[side] = color;
             }
@@ -1583,6 +1695,26 @@ fn shifted(name: &str, value: &str, units: &Units) -> Option<[Len; 2]> {
             }
             _ => {}
         }
+    }
+    out
+}
+
+/// The sizes of the rows that stand after the names of what is in them.
+fn beside_areas(rows: &str, units: &Units) -> Vec<Track> {
+    let mut out: Vec<Track> = Vec::new();
+    let mut named = false;
+    for word in split_top(rows, ' ') {
+        if word.starts_with(['"', '\'']) {
+            if core::mem::replace(&mut named, true) {
+                out.push(Track::Auto);
+            }
+        } else if let Some(size) = track(word, units).filter(|_| named) {
+            out.push(size);
+            named = false;
+        }
+    }
+    if named {
+        out.push(Track::Auto);
     }
     out
 }

@@ -55,6 +55,8 @@ pub struct Frag<'b> {
     pub kids: Vec<Frag<'b>>,
     /// How far it is moved from where it stands.
     pub moved: (i32, i32),
+    /// How much of it, from the top, is not on its ground: what stands over a table.
+    pub above: i32,
     /// The line its first words stand on.
     pub base: Option<i32>,
     /// The empty room it wants over and under it, with that of what is at its edges.
@@ -164,6 +166,7 @@ struct Inside<'b> {
     base: Option<i32>,
     /// Room under the last block that goes out through an open bottom.
     under: i32,
+    above: i32,
 }
 
 /// Two margins that meet are one: the largest, less the most that pulls back.
@@ -311,7 +314,7 @@ impl Flow {
                 let rows = super::table::rows_of(b);
                 let columns = super::table::columns_of(self, &rows);
                 let between = look.gap[1].of(0);
-                let between = between * (columns.len() as i32 + 1);
+                let between = 2 * between.max(0) + between * (columns.len() as i32 - 1).max(0);
                 sum = columns
                     .iter()
                     .fold((between, between), |s, c| (s.0 + c.0, s.1 + c.1));
@@ -467,6 +470,7 @@ impl Flow {
         frag.marks = inside.marks;
         frag.free = inside.free;
         frag.base = inside.base;
+        frag.above = inside.above;
         frag.inwards(corner.0, corner.1);
         let open_below = opens(look, 2, room.wide) && said_h.is_none() && least_h.unwrap_or(0) == 0;
         let under = side(&look.margin, 2, room.wide);
@@ -1461,6 +1465,14 @@ impl<'b> Inside<'b> {
 /// The inside of a box, as the grids and tables hand it back.
 #[derive(Debug)]
 pub struct InsideOf<'b>(Inside<'b>);
+
+impl InsideOf<'_> {
+    /// So much of it, from the top, stands over it and not in it.
+    pub fn after(mut self, above: i32) -> Self {
+        self.0.above = above;
+        self
+    }
+}
 
 impl<'b> InsideOf<'b> {
     pub fn new(kids: Vec<Frag<'b>>, h: i32, free: &[&'b Bx]) -> Self {

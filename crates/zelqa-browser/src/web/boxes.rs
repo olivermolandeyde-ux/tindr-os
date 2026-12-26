@@ -113,7 +113,8 @@ blockquote, figure { margin-left: 40px; margin-right: 40px }
 ul, ol, menu { padding-left: 40px } ul { list-style: disc } ol { list-style: decimal }
 ol[type=a] { list-style: lower-alpha } ol[type=A] { list-style: upper-alpha }
 ol[type=i] { list-style: lower-roman } ol[type=I] { list-style: upper-roman }
-ul ul, ul ol, ol ul, ol ol { margin: 0 }
+ul ul, ul ol, ol ul, ol ol { margin: 0 } ul ul { list-style: circle } ul ul ul { list-style: square }
+q::before { content: open-quote } q::after { content: close-quote }
 dd { margin-left: 32px }
 h1 { font-size: 2em; margin: .67em 0; font-weight: bold } h2 { font-size: 1.5em; margin: .75em 0; font-weight: bold }
 h3 { font-size: 1.17em; margin: .83em 0; font-weight: bold } h4 { margin: 1.12em 0; font-weight: bold }
@@ -376,6 +377,7 @@ fn finished(look: Rc<Look>, kids: Vec<Bx>, link: Option<usize>) -> Bx {
         let plain = {
             let mut plain = look.child();
             plain.display = Display::Block;
+            plain.closed = outer;
             Rc::new(plain)
         };
         let mut line: Vec<Bx> = Vec::new();
@@ -402,9 +404,12 @@ fn finished(look: Rc<Look>, kids: Vec<Bx>, link: Option<usize>) -> Bx {
             }
             close(&mut line, &mut out);
             if !kid.look.is_block() {
-                let mut own = (*kid.look).clone();
+                let own = Rc::make_mut(&mut kid.look);
                 own.display = super::look::as_block(own.display);
-                kid.look = Rc::new(own);
+            }
+            // The margins inside one of them stay inside it.
+            if outer && !kid.look.closed {
+                Rc::make_mut(&mut kid.look).closed = true;
             }
             out.push(kid);
         }

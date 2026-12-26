@@ -45,12 +45,42 @@ pub enum InputKind {
     Submit,
 }
 
+/// How round each corner of a box is: at the top the left and the right, then at the bottom
+/// the right and the left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Round(pub [i32; 4]);
+
+impl Round {
+    pub fn most(self) -> i32 {
+        self.0.into_iter().max().unwrap_or(0)
+    }
+
+    /// How round they all are, when they are the same.
+    pub fn even(self) -> Option<i32> {
+        self.0.iter().all(|r| *r == self.0[0]).then_some(self.0[0])
+    }
+
+    pub fn each(self, change: impl Fn(i32) -> i32) -> Self {
+        Round(self.0.map(|r| if r > 0 { change(r).max(0) } else { 0 }))
+    }
+}
+
+/// How a line round a box is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Stroke {
+    #[default]
+    Solid,
+    Dashed,
+    Dotted,
+    Double,
+}
+
 /// What a box cuts off all that is in it by: its sides, and the round corners it, or one
 /// around it, has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cut {
     pub rect: PxRect,
-    pub round: Option<(PxRect, i32)>,
+    pub round: Option<(PxRect, Round)>,
 }
 
 /// Which way a blend goes, from the corner of its box, in 1/256 CSS pixels.
@@ -98,26 +128,27 @@ pub enum Paint {
     Shade {
         /// The shadow where it is, before its edge is made soft.
         rect: PxRect,
-        round: i32,
+        round: Round,
         blur: i32,
         ink: (Color, u8),
         /// The box it is of, and how round that is.
-        of: (PxRect, i32),
+        of: (PxRect, Round),
     },
     /// A box of a page from the web: round corners, colours that may be seen through and
     /// go over into each other, and a line of its own on each side.
     Box {
         rect: PxRect,
-        round: i32,
+        round: Round,
         /// The colour, and how much it covers.
         fill: (Color, u8),
         border: [i32; 4],
         lines: [(Color, u8); 4],
+        strokes: [Stroke; 4],
     },
     /// Colours that go over into each other, in a box of a page from the web.
     Blend {
         rect: PxRect,
-        round: i32,
+        round: Round,
         run: Run,
         stops: Vec<Stop>,
         /// After the last colour it begins again.

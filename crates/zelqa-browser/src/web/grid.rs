@@ -375,7 +375,7 @@ fn places<'b>(look: &Look, members: &[&'b Bx], columns: &mut usize) -> (Vec<Plac
                 (at_c, at_r) = (c, r);
             }
             (None, None) => {
-                if look.dense {
+                if look.dense && wanted.len() < 2000 {
                     (at_c, at_r) = (0, 0);
                 }
                 while !free(&taken, at_c, at_r, w, h) && at_r < 10_000 {

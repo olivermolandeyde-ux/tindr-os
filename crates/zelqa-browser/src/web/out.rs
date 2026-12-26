@@ -15,7 +15,9 @@ use super::look::{Look, Position, Window};
 use super::sheet::Sheets;
 use super::value::{Ink, Len};
 use crate::html::Element;
-use crate::layout::{Action, Cut, Interactive, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect};
+use crate::layout::{
+    Action, Cut, Interactive, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, Round, Stroke,
+};
 
 /// The furthest down anything is shown.
 const LOWEST: i32 = 2_000_000;
@@ -31,13 +33,24 @@ fn cross(a: PxRect, b: PxRect) -> PxRect {
 }
 
 /// How round the corners of a box as large as `rect` are.
-fn rounded(look: &Look, rect: PxRect) -> i32 {
-    let least = rect.w.min(rect.h).max(0);
-    look.radius.of(least).clamp(0, least / 2)
+fn rounded(look: &Look, rect: PxRect) -> Round {
+    let (w, h) = (rect.w.max(0), rect.h.max(0));
+    let own = look.radius.each_ref().map(|r| r.of(w.min(h)).max(0));
+    // Where two on a side have no room, all are less by the same share.
+    let [a, b, c, d] = own;
+    let sides = [(a + b, w), (c + d, w), (a + d, h), (b + c, h)];
+    let tight = sides.into_iter().filter(|(sum, room)| sum > room);
+    let least = tight.min_by_key(|(sum, room)| i64::from(*room) * 4096 / i64::from(*sum));
+    match least {
+        Some((sum, room)) => {
+            Round(own.map(|r| (i64::from(r) * i64::from(room) / i64::from(sum)) as i32))
+        }
+        None => Round(own),
+    }
 }
 
 /// What is inside the lines of a box, and how round that is.
-fn within(rect: PxRect, round: i32, look: &Look) -> (PxRect, i32) {
+fn within(rect: PxRect, round: Round, look: &Look) -> (PxRect, Round) {
     let [top, right, low, left] = look.border;
     let inner = PxRect::new(
         rect.x + left,
@@ -46,7 +59,7 @@ fn within(rect: PxRect, round: i32, look: &Look) -> (PxRect, i32) {
         (rect.h - top - low).max(0),
     );
     let widest = look.border.into_iter().max().unwrap_or(0);
-    (inner, (round - widest).max(0))
+    (inner, round.each(|r| r - widest))
 }
 
 /// What holds for all that is painted inside a box.
@@ -56,7 +69,7 @@ struct Inside {
     y: i32,
     cut: PxRect,
     /// The innermost box with round corners that cuts this off.
-    round: Option<(PxRect, i32)>,
+    round: Option<(PxRect, Round)>,
     /// The colour behind the words, before anything shows through it.
     behind: Ink,
     /// How much of it all is seen, and what is seen through it.
@@ -131,7 +144,7 @@ impl<'a> Painter<'a> {
             if rect.w > 0 && rect.h > 0 && seen.w > 0 && seen.h > 0 {
                 let paint = Paint::Shade {
                     rect: moved,
-                    round: if round > 0 { (round + more).max(0) } else { 0 },
+                    round: round.each(|r| r + more),
                     blur: soft,
                     ink: ink(shade.ink),
                     of: (rect, round),
@@ -149,6 +162,7 @@ impl<'a> Painter<'a> {
             fill: ink(look.paper),
             border: look.border,
             lines: look.border_ink.map(ink),
+            strokes: look.strokes,
         };
         if look.blends.is_empty() {
             if filled || lines {
@@ -165,6 +179,7 @@ impl<'a> Painter<'a> {
                     fill: ink(look.paper),
                     border: [0; 4],
                     lines: [ink(Ink::NONE); 4],
+                    strokes: [Stroke::Solid; 4],
                 },
                 inside,
             );
@@ -197,6 +212,27 @@ impl<'a> Painter<'a> {
             }
             self.push(paint, inside);
         }
+    }
+
+    /// The line round a box that takes no room.
+    fn outline(&mut self, look: &Look, rect: PxRect, inside: &Inside) {
+        let Some((wide, own, stroke)) = look.outline.filter(|o| o.0 > 0 && o.1.a > 0) else {
+            return;
+        };
+        let by = wide + look.outline_off;
+        let around = PxRect::new(rect.x - by, rect.y - by, rect.w + 2 * by, rect.h + 2 * by);
+        let own = own.faded(inside.fade);
+        self.push(
+            Paint::Box {
+                rect: around,
+                round: rounded(look, rect).each(|r| r + by),
+                fill: (color(own), 0),
+                border: [wide; 4],
+                lines: [(color(own), own.a); 4],
+                strokes: [stroke; 4],
+            },
+            inside,
+        );
     }
 
     fn link(&mut self, at: usize, rect: PxRect, cut: PxRect) {
@@ -333,7 +369,10 @@ impl<'a> Painter<'a> {
                 inside.fade *= look.opacity;
             }
             if !hidden && part != Part::Rest {
-                self.panel(look, rect, &inside);
+                // What stands over a table is not on its ground.
+                let ground = PxRect::new(rect.x, rect.y + frag.above, rect.w, rect.h - frag.above);
+                self.panel(look, ground, &inside);
+                self.outline(look, ground, &inside);
             }
             if self.ground.is_none() {
                 self.ground = Some((self.layout.paints.len(), self.cut));
@@ -345,7 +384,7 @@ impl<'a> Painter<'a> {
             if look.cut {
                 let round = rounded(look, rect);
                 let (cut, round) = within(rect, round, look);
-                if round > 0 {
+                if round.most() > 0 {
                     inside.round = Some((cut, round));
                 }
                 inside.cut = cross(inside.cut, cut);
@@ -438,6 +477,25 @@ impl<'a> Painter<'a> {
                 let ink = look.ink.over(inside.behind);
                 let ink = ink.faded(inside.fade).over(inside.through);
                 self.low = self.low.max(seen.y + seen.h);
+                // A shadow with a soft edge would need the letters blurred: it is left out.
+                for shade in look.word_shades.iter().rev().filter(|s| s.blur <= 2) {
+                    let own = shade.ink.over(inside.behind);
+                    self.push(
+                        Paint::Text {
+                            x: x + shade.by.0,
+                            baseline: base + shade.by.1,
+                            text: text.clone(),
+                            px: look.size(),
+                            bold: look.bold,
+                            face: face_of(look),
+                            color: color(own.faded(inside.fade).over(inside.through)),
+                            underline: false,
+                            width: *wide,
+                            tracking: look.tracking(),
+                        },
+                        inside,
+                    );
+                }
                 self.push(
                     Paint::Text {
                         x,
@@ -458,10 +516,11 @@ impl<'a> Painter<'a> {
                     self.push(
                         Paint::Box {
                             rect: line,
-                            round: 0,
+                            round: Round::default(),
                             fill: (color(ink), 255),
                             border: [0; 4],
                             lines: [(color(ink), 0); 4],
+                            strokes: [Stroke::Solid; 4],
                         },
                         inside,
                     );

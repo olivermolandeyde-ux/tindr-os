@@ -76,7 +76,7 @@ pub struct Lines<'b> {
     /// There is space after what came last.
     pending: bool,
     /// The parts of a line that are open, and where they begin on this one.
-    spans: Vec<(&'b Bx, i32)>,
+    spans: Vec<(&'b Bx, i32, bool)>,
     space: Option<(*const Look, i32)>,
     pub marks: Vec<Mark>,
     pub frags: Vec<Frag<'b>>,
@@ -89,7 +89,7 @@ pub struct Lines<'b> {
 
 impl<'b> Lines<'b> {
     pub fn new(look: &Rc<Look>, wide: i32) -> Self {
-        Lines {
+        let mut lines = Lines {
             look: look.clone(),
             wide,
             y: 0,
@@ -106,7 +106,12 @@ impl<'b> Lines<'b> {
             base: None,
             lines: 0,
             over: false,
+        };
+        let indent = look.indent.of(wide);
+        if indent != 0 {
+            lines.push(Put::Space(parts(indent)));
         }
+        lines
     }
 
     pub fn is_begun(&self) -> bool {
@@ -173,7 +178,7 @@ impl<'b> Lines<'b> {
     /// Goes on to the next line, with what comes after the last place it may be broken.
     fn turn(&mut self, from: Option<usize>, next: Next<'_>) {
         let rest = from.map_or(Vec::new(), |at| self.row.split_off(at));
-        self.finish();
+        self.finish(self.look.across == Across::Even);
         let high = self.look.line_height();
         self.edges = next(self.y, high);
         for put in rest {
@@ -194,7 +199,11 @@ impl<'b> Lines<'b> {
         // A space after words of another kind stands by itself.
         let same =
             matches!(self.row.last(), Some(Put::Word { b: last, .. }) if core::ptr::eq(*last, b));
-        if (after || (spaces > 0 && !same && !kept)) && self.is_begun() {
+        let passes = |p: &&Put<'_>| !matches!(p, Put::Open(..) | Put::Close(_));
+        let spaced = matches!(self.row.iter().rev().find(passes), Some(Put::Space(_)));
+        if spaced && !same && !kept {
+            spaces = 0;
+        } else if (after || (spaces > 0 && !same && !kept)) && self.is_begun() {
             let look = b.look.clone();
             let space = self.space_of(&look);
             self.may = if may { Some(self.row.len()) } else { self.may };
@@ -312,7 +321,7 @@ impl<'b> Lines<'b> {
     }
 
     pub fn open(&mut self, b: &'b Bx, w: i32) {
-        if self.pending && self.is_begun() && edges(&b.look, w) != [0; 4] {
+        if self.pending && self.is_begun() && self.look.spaces != Spaces::NoWrap {
             self.pending = false;
             let look = self.look.clone();
             let space = self.space_of(&look);
@@ -331,15 +340,16 @@ impl<'b> Lines<'b> {
     /// The line is over: by a break of `look`, or because there is no more.
     pub fn end(&mut self, broken: Option<&Look>) {
         let empty = !self.is_begun();
-        self.finish();
+        self.finish(false);
         if let Some(look) = broken.filter(|_| empty) {
             self.y += look.line_height();
         }
         self.pending = false;
     }
 
-    /// Gives what is on the line its place.
-    fn finish(&mut self) {
+    /// Gives what is on the line its place, and when it is to be `full` shares out the
+    /// room that is left between the words.
+    fn finish(&mut self, full: bool) {
         // Space at the end is not seen, and moves nothing.
         let mut end = self.row.len();
         while end > 0 && !matches!(self.row[end - 1], Put::Word { .. } | Put::Whole { .. }) {
@@ -388,19 +398,35 @@ impl<'b> Lines<'b> {
         let left = (self.room() - used).max(0);
         let mut x = parts(self.edges.0)
             + match self.look.across {
-                Across::Start => 0,
+                Across::Start | Across::Even => 0,
                 Across::Middle => left / 2,
                 Across::End => left,
             };
         for span in &mut self.spans {
-            span.1 = x / FP;
+            (span.1, span.2) = (x / FP, false);
         }
         let mut backs = Vec::new();
+        // Room between words is either by itself or at the front of the one that follows.
+        let front = |text: &str| text.starts_with(' ');
+        let gaps = row.iter().enumerate().filter(|(n, put)| match put {
+            Put::Space(_) => *n > 0,
+            Put::Word { text, .. } => *n > 0 && front(text),
+            _ => false,
+        });
+        let gaps = gaps.count() as i32;
+        let more = if full && gaps > 0 { left / gaps } else { 0 };
         let mut words: Vec<Mark> = Vec::new();
         let mut run: Option<&'b Bx> = None;
-        for put in row {
+        for (n, put) in row.into_iter().enumerate() {
+            if more > 0 && n > 0 && matches!(&put, Put::Word { text, .. } if front(text)) {
+                x += more;
+                run = None;
+            }
             // Where it begins and ends, in whole pixels.
-            let own = put.wide();
+            let mut own = put.wide();
+            if n > 0 && matches!(put, Put::Space(_)) {
+                own += more;
+            }
             let (from, to) = (x / FP, whole(x.saturating_add(own)));
             let wide = to - from;
             match put {
@@ -449,23 +475,31 @@ impl<'b> Lines<'b> {
                 }
                 Put::Open(b, _) => {
                     run = None;
-                    self.spans.push((b, from + b.look.margin[3].of(self.wide)));
+                    self.spans
+                        .push((b, from + b.look.margin[3].of(self.wide), true));
                     if let Some(at) = b.at {
                         words.push(Mark::Name(at, self.y));
                     }
                 }
                 Put::Close(_) => {
                     run = None;
-                    if let Some((b, from)) = self.spans.pop() {
+                    if let Some((b, from, begun)) = self.spans.pop() {
                         let to = to - b.look.margin[1].of(self.wide);
-                        back(b, from, to, base, self.wide, &mut backs);
+                        back(b, (from, to), (begun, true), base, self.wide, &mut backs);
                     }
                 }
             }
             x = x.saturating_add(own);
         }
-        for &(b, from) in &self.spans {
-            back(b, from, x / FP, base, self.wide, &mut backs);
+        for &(b, from, begun) in &self.spans {
+            back(
+                b,
+                (from, x / FP),
+                (begun, false),
+                base,
+                self.wide,
+                &mut backs,
+            );
         }
         self.marks.append(&mut backs);
         self.marks.append(&mut words);
@@ -531,7 +565,14 @@ fn edges(look: &Look, w: i32) -> [i32; 4] {
 }
 
 /// What lies behind a stretch of a line, where anything does.
-fn back(b: &Bx, from: i32, to: i32, base: i32, w: i32, out: &mut Vec<Mark>) {
+fn back(
+    b: &Bx,
+    (from, to): (i32, i32),
+    (begins, ends): (bool, bool),
+    base: i32,
+    w: i32,
+    out: &mut Vec<Mark>,
+) {
     let look = &b.look;
     let drawn = look.paper.a > 0 || !look.blends.is_empty() || look.border != [0; 4];
     if !drawn || to <= from {
@@ -540,12 +581,19 @@ fn back(b: &Bx, from: i32, to: i32, base: i32, w: i32, out: &mut Vec<Mark>) {
     let (over, under) = letters(look);
     let edges = edges(look, w);
     let y = base - over - edges[0];
+    // One that goes on to the next line has no line at that side.
+    let mut look = look.clone();
+    if !(begins && ends) && (look.border[1] > 0 || look.border[3] > 0) {
+        let own = Rc::make_mut(&mut look);
+        own.border[3] *= i32::from(begins);
+        own.border[1] *= i32::from(ends);
+    }
     out.push(Mark::Back {
         x: from,
         y,
         w: to - from,
         h: over + under + edges[0] + edges[2],
-        look: look.clone(),
+        look,
     });
 }
 

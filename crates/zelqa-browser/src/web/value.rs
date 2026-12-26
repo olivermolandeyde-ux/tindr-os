@@ -260,7 +260,9 @@ fn single<'a>(text: &'a str, units: &Units, depth: usize) -> Option<(Value, &'a 
             }
             b"vmin" | b"cqmin" => px(v * small / 100.0),
             b"vmax" | b"cqmax" => px(v * large / 100.0),
-            b"ch" | b"ex" => px(v * units.em / 2.0),
+            // As wide as a zero in the letters of the system.
+            b"ch" => px(v * units.em * 0.62),
+            b"ex" => px(v * units.em / 2.0),
             b"lh" => px(v * units.em * 1.4),
             b"rlh" => px(v * units.rem * 1.4),
             b"pt" => px(v * 4.0 / 3.0),
@@ -594,7 +596,7 @@ fn fill(value: &str, names: &Names, depth: u32, steps: &mut u32, out: &mut Strin
     let mut rest = value;
     while let Some(at) = rest.find("var(") {
         *steps += 1;
-        if depth > 24 || *steps > 4096 || out.len() > 16_384 {
+        if depth > 24 || *steps > 512 || out.len() > 16_384 {
             return None;
         }
         out.push_str(&rest[..at]);

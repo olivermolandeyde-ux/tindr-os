@@ -278,7 +278,7 @@ fn close_implied(stack: &mut Vec<Element>, root: &mut Element, tag: &str) {
         "dt" | "dd" => (&["dt", "dd"], &["dl"]),
         "tr" => (&["tr"], &["table", "thead", "tbody", "tfoot"]),
         "td" | "th" => (&["td", "th"], &["tr", "table"]),
-        "thead" | "tbody" | "tfoot" => (&["thead", "tbody", "tfoot"], &["table"]),
+        "thead" | "tbody" | "tfoot" => (&["thead", "tbody", "tfoot", "tr"], &["table"]),
         "option" => (&["option"], &["select"]),
         _ => (&[], &[]),
     };
@@ -289,7 +289,10 @@ fn close_implied(stack: &mut Vec<Element>, root: &mut Element, tag: &str) {
         }
         if ends.contains(&el.tag.as_str()) {
             from = at;
-            break;
+            // A row may be open in a part of the table.
+            if el.tag != "tr" || tag == "tr" {
+                break;
+            }
         }
     }
     // An open paragraph above that, with only words and inline elements in between.
