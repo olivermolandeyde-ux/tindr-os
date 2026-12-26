@@ -2761,3 +2761,5 @@ de leses på en annen Gate og i en annen gren. QEMU `reader` åpner kalkulatoren
 leseren og krever vinduet og alle prøvde taster; den feilet da skrivebordet lot være å
 spørre appene. Grønt på begge arkitekturer, også `app-window`, `display-restart` og
 `app-welcome`.
+
+**26. desember, M22 T6:** hele QEMU-settet på `087cddf`: `all 262 QEMU test runs passed` (exit 0).
