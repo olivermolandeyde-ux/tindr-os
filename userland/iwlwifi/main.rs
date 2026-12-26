@@ -1149,7 +1149,7 @@ fn join_wish(
         wish.lost
     });
     // One that worked a moment ago may only be away for a while.
-    if retry && came == Stands::Silent && lost < TRIES {
+    if retry && matches!(came, Stands::Silent | Stands::Fault) && lost < TRIES {
         desk.say(Stands::Gone);
     } else {
         desk.say(came);

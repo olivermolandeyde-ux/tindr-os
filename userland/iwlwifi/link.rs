@@ -4,7 +4,7 @@
 
 use crate::{Desk, Ear, Later, Mapped, Story, Wanted, order, store, tell_state};
 use zelqa_wifi::air::Network;
-use zelqa_wifi::join::{self, Answer, Heard};
+use zelqa_wifi::join::{self, Answer, Heard, Step};
 use zelqa_wifi::{Card as _, Causes, talk::Stands, tx};
 use zelqa_wpa::{ANSWER, Handshake, Keys, Outcome};
 
@@ -249,30 +249,32 @@ fn question(
     later: &mut Later,
     story: &mut Story,
     second: bool,
-) -> Option<Answer> {
+) -> Result<Answer, Stands> {
     let mut frame = [0u8; 256];
-    let link = ear.link.as_ref()?;
+    let link = ear.link.as_ref().ok_or(Stands::Fault)?;
     let length = if second {
-        join::ask(&link.network, link.own, &mut frame)?
+        join::ask(&link.network, link.own, &mut frame).ok_or(Stands::Fault)?
     } else {
-        join::knock(&link.network, link.own, &mut frame)?
+        join::knock(&link.network, link.own, &mut frame).ok_or(Stands::Fault)?
     };
+    // Whether the card ever said that it had sent it.
+    let mut went = false;
     for _ in 0..3 {
         // The air is kept on this channel, or the answer would not be heard.
         // Not asked for again while enough of the last time is left.
-        let enough = ear.link.as_ref()?.kept_until > card.now_us() + 400_000;
+        let enough = ear.link.as_ref().ok_or(Stands::Fault)?.kept_until > card.now_us() + 400_000;
         if !(ear.stays && enough) {
             ear.stays = false;
             if !orders(card, ear, later, story, &[(join::STAY, &join::stay_data())]) {
-                return None;
+                return Err(Stands::Fault);
             }
-            ear.link.as_mut()?.kept_until = card.now_us() + 900_000;
+            ear.link.as_mut().ok_or(Stands::Fault)?.kept_until = card.now_us() + 900_000;
         }
         let until = card.now_us() + 1_000_000;
         while !ear.stays && card.now_us() < until {
             ear.hear(card, Wanted::Kind(join::STAYS), 100_000);
         }
-        let link = ear.link.as_mut()?;
+        let link = ear.link.as_mut().ok_or(Stands::Fault)?;
         (link.answer, link.last) = (None, None);
         let given = link.send(card, true, &frame[..length], false);
         let until = card.now_us() + 600_000;
@@ -283,11 +285,18 @@ fn question(
                 Answer::Ask(..) => second,
                 Answer::Out(_) => true,
             };
-            if let Some(answer) = ear.link.as_ref()?.answer.filter(wanted) {
-                return Some(answer);
+            if let Some(answer) = ear
+                .link
+                .as_ref()
+                .ok_or(Stands::Fault)?
+                .answer
+                .filter(wanted)
+            {
+                return Ok(answer);
             }
         }
-        let last = ear.link.as_ref()?.last;
+        let last = ear.link.as_ref().ok_or(Stands::Fault)?.last;
+        went |= last.is_some();
         story.tell(
             "no answer: kept, sent, arrived, word",
             &[
@@ -298,7 +307,7 @@ fn question(
             ],
         );
     }
-    None
+    Err(if went { Stands::Silent } else { Stands::Fault })
 }
 
 /// Joins the network: tunes to it, asks to be let in, and agrees on keys.
@@ -312,17 +321,21 @@ pub fn join(
 ) -> Stands {
     let antennas = zelqa_wifi::scan::antennas(later.radio).0;
     let rates = join::rates_data(&network, antennas);
-    let tune: [((u8, u8), &[u8]); 4] = [
+    let tune: [((u8, u8), &[u8]); 5] = [
         (join::CHANNEL, &join::channel_data(&network)),
         (
             zelqa_wifi::scan::LINK,
-            &join::link_data(&network, own, false),
+            &join::link_data(&network, own, Step::Tuned),
+        ),
+        (
+            zelqa_wifi::scan::LINK,
+            &join::link_data(&network, own, Step::On),
         ),
         (join::PEER, &join::peer_data(&network, 0, false)),
         (join::RATES, &rates),
     ];
     if !orders(card, ear, later, story, &tune) {
-        return Stands::Silent;
+        return Stands::Fault;
     }
     ear.link = Some(Link::new(network, own));
     let about = queue(card, ear, later, join::ABOUT);
@@ -330,29 +343,29 @@ pub fn join(
     let numbers = [&about, &data].map(|q| q.as_ref().map_or(0, |q| u32::from(q.number)));
     story.tell("tuned; queues", &numbers);
     let Some(link) = ear.link.as_mut().filter(|_| !numbers.contains(&0)) else {
-        return Stands::Silent;
+        return Stands::Fault;
     };
     (link.about, link.data) = (about, data);
     let first = question(card, ear, later, story, false);
-    if let Some(Answer::Knock(why)) = first {
+    if let Ok(Answer::Knock(why)) = first {
         story.tell("first question answered", &[u32::from(why)]);
     }
     match first {
-        Some(Answer::Knock(0)) => {}
-        Some(_) => return Stands::Refused,
-        None => return Stands::Silent,
+        Ok(Answer::Knock(0)) => {}
+        Ok(_) => return Stands::Refused,
+        Err(stands) => return stands,
     }
     let second = question(card, ear, later, story, true);
-    if let Some(Answer::Ask(why, number)) = second {
+    if let Ok(Answer::Ask(why, number)) = second {
         story.tell(
             "second question answered, number",
             &[u32::from(why), u32::from(number)],
         );
     }
     let number = match second {
-        Some(Answer::Ask(0, number)) => number,
-        Some(_) => return Stands::Refused,
-        None => return Stands::Silent,
+        Ok(Answer::Ask(0, number)) => number,
+        Ok(_) => return Stands::Refused,
+        Err(stands) => return stands,
     };
     let part: [((u8, u8), &[u8]); 4] = [
         (join::PEER, &join::peer_data(&network, number, false)),
@@ -363,16 +376,16 @@ pub fn join(
         ),
         (
             zelqa_wifi::scan::LINK,
-            &join::link_data(&network, own, true),
+            &join::link_data(&network, own, Step::Joined),
         ),
     ];
     if !orders(card, ear, later, story, &part) {
-        return Stands::Silent;
+        return Stands::Fault;
     }
     let mut nonce = [0u8; 32];
     let at = nonce.as_mut_ptr() as u64;
     if zelqa_rt::syscall(zelqa_rt::SYS_RANDOM, at, 32, 0, 0) != 32 {
-        return Stands::Silent;
+        return Stands::Fault;
     }
     let texts = (&join::ASKED[..], network.offered());
     let mut handshake = Handshake::new(master, (network.address, own), nonce, texts);
@@ -389,7 +402,7 @@ pub fn join(
         (join::RATES, &rates),
     ];
     if !orders(card, ear, later, story, &open) {
-        return Stands::Silent;
+        return Stands::Fault;
     }
     let taken = zelqa_rt::net_open(&own) == 0;
     story.tell("joined; the kernel takes it", &[u32::from(taken)]);
@@ -422,7 +435,7 @@ fn agree(
             }
             Keyed::Failed => {
                 story.tell("the keys were not taken", &[]);
-                return Stands::Silent;
+                return Stands::Fault;
             }
         }
         if let Some(Answer::Out(why)) = ear.link.as_ref().and_then(|l| l.answer) {

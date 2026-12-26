@@ -313,6 +313,9 @@ app ZelqaInnstillinger {
         return ""
     }
 
+    /// The last try to join a network did not succeed.
+    fn feilet() -> Bool { return stilling() == 8 || (stilling() >= 3 && stilling() <= 6) }
+
     fn nettbeskjed() -> String {
         if stilling() == 1 { return "Kobler til \(nettnavn()) …" }
         if stilling() == 2 { return "Koblet til \(nettnavn())" }
@@ -321,6 +324,7 @@ app ZelqaInnstillinger {
         if stilling() == 5 { return "\(nettnavn()) svarte ikke. Prøv igjen nærmere ruteren." }
         if stilling() == 6 { return "\(nettnavn()) har en sikring ZELQA ikke kan ennå." }
         if stilling() == 7 { return "Mistet \(nettnavn()). Prøver igjen …" }
+        if stilling() == 8 { return "ZELQAs Wi-Fi-driver stoppet på veien. Det er ikke ruteren eller passordet." }
         return funnet(nettene(innstillinger.hent("nettverk")).antall)
     }
 
@@ -970,7 +974,7 @@ app ZelqaInnstillinger {
                                             Kolonne(avstand: .xs) {
                                                 Tekst("Trådløst nett").stil(.uthevet)
                                                 if på("wifi-på") {
-                                                    if stilling() >= 3 && stilling() <= 6 {
+                                                    if feilet() {
                                                         Tekst(funnet(nettene(innstillinger.hent("nettverk")).antall)).stil(.dempet)
                                                     } else {
                                                         Tekst(nettbeskjed()).stil(.dempet)
@@ -983,13 +987,25 @@ app ZelqaInnstillinger {
                                         Bryter(på("wifi-på")) { snu("wifi-på") }
                                     }
                                 }.utfylling(.m).stil(.dempet)
-                                if stilling() >= 3 && stilling() <= 6 {
-                                    Kolonne(justering: .strekk) {
+                                if feilet() {
+                                    Kolonne(avstand: .m, justering: .strekk) {
                                         Rekke(avstand: .m) {
                                             Ikon("varsel")
                                             Kolonne(avstand: .xs) {
                                                 Tekst("Ble ikke koblet til")
                                                 Tekst(nettbeskjed()).stil(.dempet)
+                                            }
+                                        }
+                                        if innstillinger.hent("nettlogg") != "" {
+                                            if nettdetaljer {
+                                                Knapp("Skjul detaljer") { nettdetaljer = false }.stil(.dempet)
+                                                Kolonne(avstand: .xs) {
+                                                    for linje in innstillinger.hent("nettlogg").splitt("\n") {
+                                                        Tekst(linje).stil(.dempet)
+                                                    }
+                                                }
+                                            } else {
+                                                Knapp("Vis detaljer") { nettdetaljer = true }.stil(.dempet)
                                             }
                                         }
                                     }.utfylling(.m).stil(.dempet)
@@ -1047,7 +1063,7 @@ app ZelqaInnstillinger {
                                     Tekst("Utgave \(heks(tall: tall("wifi-utgave")))  ·  radio \(heks(tall: tall("wifi-radio")))")
                                 }.utfylling(.m).stil(.dempet)
                             }
-                            if innstillinger.hent("nettlogg") != "" {
+                            if !feilet() && innstillinger.hent("nettlogg") != "" {
                                 if nettdetaljer {
                                     Knapp("Skjul detaljer") { nettdetaljer = false }.stil(.dempet)
                                     Kolonne(avstand: .xs) {

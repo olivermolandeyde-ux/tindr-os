@@ -2827,3 +2827,6 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   strukturer) og `link.rs` i driveren.
 - **Wi-Fi-tegn øverst til høyre** (Olivers ønske): grått uten nett, blått med nett, to bølger mens
   det kobles til. Klikk åpner Wi-Fi-siden. Vises bare på maskiner med Wi-Fi-kort. I wifi16.
+- **wifi17 på HP-en:** tilkoblingen stoppet på lenke-ordren (`03/09`). Årsaken er funnet og rettet i
+  wifi18 (se `docs/wifi-plan.md`); testen feiler med feilen lagt inn igjen. Detaljene står nå under
+  feilmeldingen, og den skylder ikke lenger på ruteren når det er driveren som stopper.

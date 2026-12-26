@@ -671,7 +671,7 @@ fn settings_page_desktop(
         if refused {
             disk.texts = vec![
                 ("nettverk", "46\t3\t100\tBlåbærstua\n61\t4\t6\tHytta 2G\n"),
-                ("nettstatus", "5\nBlåbærstua"),
+                ("nettstatus", "8\nBlåbærstua"),
                 ("nettlogg", "stands 5"),
             ];
             return;

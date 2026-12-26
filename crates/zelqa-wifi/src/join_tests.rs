@@ -55,12 +55,15 @@ fn the_orders_to_join_are_as_the_firmware_reads_them() {
         channel[..16],
         [0, 0, 0, 0, 1, 0, 0, 0, 100, 0, 0, 0, 0, 0, 0, 0]
     );
-    let link = link_data(&net, ME, false);
+    // The channel is given while the link is off, and only then is it turned on.
+    let link = link_data(&net, ME, Step::Tuned);
     assert_eq!(link[..4], [2, 0, 0, 0]);
+    assert_eq!((link[12], link[24], link[28]), (0, 2, 0));
+    let link = link_data(&net, ME, Step::On);
     assert_eq!((link[12], link[24], link[28]), (0, 1, 1));
     assert_eq!(link[16..22], ME);
-    let link = link_data(&net, ME, true);
-    assert_eq!(link[24], 0x1a);
+    let link = link_data(&net, ME, Step::Joined);
+    assert_eq!((link[24], link[28]), (0x1a, 1));
     assert_eq!(link[68..76], [15, 0, 0xff, 3, 3, 2, 0, 0]);
     assert_eq!(link[136..144], [100, 0, 0, 0, 44, 1, 0, 0]);
     let peer = peer_data(&net, 5, false);

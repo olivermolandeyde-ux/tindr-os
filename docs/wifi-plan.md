@@ -150,3 +150,11 @@ kjernen nullstille en PCI-enhet for driveren som har den (`SYS_DEV_RESET`: FLR, 
 driveren gjør det når kortet ikke starter: først som før, så to ganger etter full nullstilling,
 så med den andre måten å signalisere på. Prøvd i QEMU på NVMe-disken. «Vis detaljer» finnes nå også
 når kortet ikke starter.
+
+**wifi17 på HP-en:** kortet starter, og nettene kommer opp også etter et mislykket forsøk. Å koble
+til stoppet på `no answer to 3 9` (lenken) med feil `2010330f` i øvre del av fastvaren. Vi ga
+kanalen og slo lenken på i samme ordre. Fastvaren hopper over kanalen i en ordre som slår på, og
+hadde da en lenke uten kanal. Intels driver sender to ordrer: kanal og farter mens lenken er av,
+så på. Det gjør wifi18 også (`join::Step`). Siden skiller nå mellom at nettet ikke svarte, og at
+driveren vår stoppet, og detaljene står rett under feilen. Kortet trengte sju forsøk på å starte
+igjen etter feilen; hvorfor er ikke funnet.

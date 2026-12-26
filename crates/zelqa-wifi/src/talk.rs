@@ -37,6 +37,8 @@ pub enum Stands {
     NotKnown = 6,
     /// It is not heard any more.
     Gone = 7,
+    /// The card or this driver stopped on the way: not the network's doing.
+    Fault = 8,
 }
 
 /// The longest list sent.

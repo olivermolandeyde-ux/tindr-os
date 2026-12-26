@@ -47,17 +47,28 @@ const SPEEDS: u8 = 1 << 1;
 const TURNS: u8 = 1 << 3;
 const BEATS: u8 = 1 << 4;
 
-/// Turns the link on, on the channel tuned to; with `joined` also its rhythm.
-pub fn link_data(network: &Network, address: [u8; 6], joined: bool) -> [u8; 208] {
+/// How far the link has come. The first two cannot be one order: the card passes over
+/// the channel in an order that turns the link on, and then stops for want of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// Put on the channel tuned to, still off.
+    Tuned,
+    On,
+    /// Told the network's rhythm as well.
+    Joined,
+}
+
+/// Takes the link one step further.
+pub fn link_data(network: &Network, address: [u8; 6], step: Step) -> [u8; 208] {
     let mut data = [0u8; 208];
     data[0] = CHANGE;
     data[16..22].copy_from_slice(&address);
-    data[24] = if joined {
-        SPEEDS | TURNS | BEATS
-    } else {
-        ACTIVE
+    data[24] = match step {
+        Step::Tuned => SPEEDS,
+        Step::On => ACTIVE,
+        Step::Joined => SPEEDS | TURNS | BEATS,
     };
-    data[28] = 1;
+    data[28] = u8::from(step != Step::Tuned);
     data[36] = MUST_24;
     data[40] = MUST;
     data[48] = 1;
