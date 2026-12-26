@@ -1057,13 +1057,21 @@ impl Flow {
     /// Puts a box in a cell of a row or a grid. The cell is `w` wide, and `h` high when
     /// that is known.
     #[inline(never)]
-    pub fn in_cell<'b>(&mut self, b: &'b Bx, across: Align, w: i32, h: Option<i32>) -> Cell<'b> {
+    pub fn in_cell<'b>(
+        &mut self,
+        b: &'b Bx,
+        across: Align,
+        w: i32,
+        h: Option<i32>,
+        column: bool,
+    ) -> Cell<'b> {
         let look = &b.look;
         let margin = [0, 1, 2, 3].map(|n| side(&look.margin, n, w));
         let auto = [0, 1, 2, 3].map(|n| look.margin[n].is_auto());
         // One that is shaped by its height is as wide as that makes it.
         let shaped = look.ratio.is_some() && !look.height.is_auto();
-        let own = !look.width.is_auto() || shaped;
+        // In a column a picture of no size is stretched across it, as it is not in a grid.
+        let own = (!look.width.is_auto() || shaped) && !(column && b.natural);
         let fills = matches!(across, Align::Stretch | Align::Auto) && !own && !auto[1] && !auto[3];
         let mut inner = (w - margin[1] - margin[3]).max(0);
         for (limit, most) in [(&look.most[0], true), (&look.least[0], false)] {
@@ -1186,11 +1194,22 @@ impl Flow {
             };
             let nudge = shares.next(k, len, w);
             let basis = said(&k.basis).or_else(|| said(&k.width));
-            let basis = basis.map(|v| v + nudge);
+            let mut basis = basis.map(|v| v + nudge);
+            // A picture stretched to the height of the row is as wide as its shape says.
+            let stretched = matches!(own_align(kid, look.align), Align::Stretch | Align::Auto);
+            if let (true, true, Some(h), Some(shape)) = (kid.natural, stretched, h, k.ratio) {
+                let down = Edges::of(k, w).down() + side(&k.margin, 0, w) + side(&k.margin, 2, w);
+                basis = Some(round((h - down).max(0) as f32 * shape) + edges);
+            }
             let wants = self.wants(kid);
             let base = basis.unwrap_or(wants.1);
             let high = said(&k.most[0]).unwrap_or(FAR);
             let low = said(&k.least[0]).unwrap_or_else(|| {
+                // A picture keeps its width, as far as it may be that wide.
+                if kid.replaced {
+                    let own = said(&k.width).map_or(wants.0, |own| own.min(base));
+                    return own.min(high);
+                }
                 // Never narrower than its longest word, unless it cuts what is inside.
                 match said(&k.width) {
                     _ if k.cut => 0,
@@ -1391,7 +1410,7 @@ impl Flow {
         let gap = look.gap[0].of(h.unwrap_or(0)).max(0);
         let mut cells: Vec<(Cell<'b>, i32)> = Vec::with_capacity(members.len());
         for kid in members {
-            let cell = self.in_cell(kid, own_align(kid, look.align), w, h);
+            let cell = self.in_cell(kid, own_align(kid, look.align), w, h, true);
             let edges = Edges::of(&kid.look, w).down();
             let basis = kid.look.basis.size(h).map(|v| outer(&kid.look, v, edges));
             // One that begins at nothing is still as high as what is in it.

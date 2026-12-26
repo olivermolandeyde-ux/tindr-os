@@ -6568,3 +6568,48 @@ fn what_a_left_page_waited_for_is_given_up() {
         .map(|&n| disk.fetches[n as usize].as_str());
     assert_eq!(given.collect::<Vec<_>>(), ["https://fjell.no/treg.png"]);
 }
+
+#[test]
+fn pictures_there_is_no_room_for_are_not_unpacked_and_those_in_the_page_come_a_few_at_a_time() {
+    let png = BILDE;
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut packed = String::new();
+    for three in png.chunks(3) {
+        let v = three.iter().fold(0u32, |v, b| v << 8 | u32::from(*b)) << (8 * (3 - three.len()));
+        for n in 0..=three.len() {
+            packed.push(char::from(SET[(v >> (18 - 6 * n) & 63) as usize]));
+        }
+    }
+    let many: String = (0..10)
+        .map(|n| format!("<img src='data:image/png;base64,{packed}#{n}'>"))
+        .collect();
+    let mut b = page_of_pictures(&many);
+    b.machine.0.borrow_mut().slow = "https://fjell.no/s".into();
+    visit(&mut b, "https://fjell.no/s");
+    b.machine.0.borrow_mut().slow.clear();
+    // Some of them are unpacked while others still wait, and in the end all of them.
+    let mut halfway = false;
+    for _ in 0..60 {
+        b.wait(100);
+        if b.app.is_stale() {
+            b.picture(dark());
+        }
+        let i = b.first(Kind::Web);
+        if let Some(page) = b.nodes()[i].page.as_ref() {
+            let started = page.picture_room() < zelqa_browser::web::pictures::MOST_PIXELS;
+            halfway |= started && page.is_wanting_pictures();
+        }
+    }
+    let i = b.first(Kind::Web);
+    let laid = b.nodes()[i]
+        .page
+        .as_ref()
+        .expect("a page")
+        .laid(page_wide(&b, i));
+    let places = laid
+        .paints
+        .iter()
+        .filter(|p| matches!(p, Paint::Picture { .. }));
+    assert_eq!(places.count(), 10);
+    assert!(halfway, "all unpacked in one go");
+}

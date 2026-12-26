@@ -46,6 +46,11 @@ impl Pictures {
         (!wanted.is_empty()).then(|| wanted.remove(0))
     }
 
+    /// How many more pixels may be held.
+    pub fn room(&self) -> usize {
+        MOST_PIXELS - self.pixels.get()
+    }
+
     pub fn is_wanting(&self) -> bool {
         !self.wanted.borrow().is_empty()
     }

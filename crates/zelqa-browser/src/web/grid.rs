@@ -505,7 +505,7 @@ pub fn lay<'b>(
     for p in &placed {
         let last = p.column.0 + p.column.1 - 1;
         let own = lefts[last] + wide[last] - lefts[p.column.0];
-        let cell = flow.in_cell(p.b, across(p.b), own, None);
+        let cell = flow.in_cell(p.b, across(p.b), own, None, false);
         cells.push((cell, p.row, lefts[p.column.0], own));
     }
     for alone in [true, false] {

@@ -2902,3 +2902,6 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   en side man gikk fra, holdt på nedlastingsplassene; ett tregt bilde skjulte alle de andre; bilder skrevet rett i
   siden ble ikke tegnet; `max-height` og ramme rundt bildet ga feil form; `object-fit` virket ikke. Nye tester
   også for at skjermen faktisk tegnes på nytt, og prøvefeil i hver rettelse fanges.
+- **Andre vurdering av bildene** (a8f6c01): 4 og 4. Rettet: bilder ved siden av tekst i en rad ble klemt sammen,
+  bilder ble ikke strukket i en kolonne eller i en rad med fast høyde, forstørrede bilder ble ruteaktige, og bilder
+  skrevet rett i siden pakkes nå ut noen få om gangen. Nye tester; prøvefeil i hver rettelse fanges.

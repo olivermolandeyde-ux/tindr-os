@@ -2640,3 +2640,92 @@ fn pictures_keep_their_shape_when_held_in() {
     let cut = cut.expect("cut").rect;
     assert_eq!((cut.x, cut.w), (0, 100));
 }
+
+#[test]
+fn pictures_in_rows_keep_their_width_and_in_columns_fill_it() {
+    let pictures = Pictures::default();
+    pictures.take("v.png", Some(picture_of(48, 48)));
+    pictures.take("b.png", Some(picture_of(1200, 800)));
+    pictures.take("a.png", Some(picture_of(40, 20)));
+    let long = "et langt avsnitt som går over mange linjer ".repeat(12);
+    let beside = |css: &str, img: &str| {
+        let body = format!("<div class=m><img src={img}><div><p>{long}</p></div></div>");
+        places(&pictured(
+            &format!(".m {{ display: flex; gap: 12px }} {css}"),
+            &body,
+            &pictures,
+        ))[0]
+    };
+    assert_eq!(beside("", "v.png").2, 48);
+    let got = beside(
+        "img { width: 48px; height: 48px } .m { align-items: center }",
+        "v.png",
+    );
+    assert_eq!((got.2, got.3), (48, 48));
+    let got = beside(
+        "img { width: 200px; height: auto; align-self: flex-start }",
+        "b.png",
+    );
+    assert_eq!((got.2, got.3), (200, 133));
+    let got = beside(
+        "img { width: 40%; height: auto; align-self: flex-start }",
+        "b.png",
+    );
+    assert_eq!((got.2, got.3), (320, 213));
+    let got = beside(
+        "img { max-width: 100%; height: auto; align-self: flex-start }",
+        "b.png",
+    );
+    assert_eq!((got.2, got.3), (800, 533));
+    let got = places(&pictured(
+        ".r { display: flex; height: 100px }",
+        "<div class=r><img src=a.png></div>",
+        &pictures,
+    ))[0];
+    assert_eq!((got.2, got.3), (200, 100));
+    let column = ".c { display: flex; flex-direction: column; width: 300px }";
+    let got = places(&pictured(
+        column,
+        "<div class=c><img src=a.png></div>",
+        &pictures,
+    ))[0];
+    assert_eq!((got.2, got.3), (300, 150));
+    let grid = ".g { display: grid; width: 300px }";
+    let got = places(&pictured(
+        grid,
+        "<div class=g><img src=a.png></div>",
+        &pictures,
+    ))[0];
+    assert_eq!((got.2, got.3), (40, 20));
+}
+
+#[test]
+fn a_picture_made_larger_is_smooth() {
+    let pictures = Pictures::default();
+    let mut two = picture_of(2, 1);
+    two.px = vec![0xff00_0000, 0xffff_ffff];
+    pictures.take("a.png", Some(two));
+    let shown = pictured("", "<img src=a.png width=40 height=10>", &pictures);
+    let (w, h) = (40u32, 10u32);
+    let mut px = vec![0u32; (w * h) as usize];
+    let mut canvas = zelqa_gfx::Canvas::new(&mut px, w, h).expect("a canvas");
+    let palette = zelqa_design::Appearance::Light.palette();
+    let whole = PxRect::new(0, 0, w as i32, h as i32);
+    let white = Color::rgb(255, 255, 255);
+    crate::render::paint_at(
+        &mut canvas,
+        &shown.layout,
+        palette,
+        white,
+        ((0, 0), 1),
+        whole,
+        |_| None,
+    );
+    let greys: Vec<u32> = (0..w).map(|x| px[(5 * w + x) as usize] & 255).collect();
+    assert!(greys.windows(2).all(|p| p[0] <= p[1]), "{greys:?}");
+    assert_eq!((greys[0], greys[39]), (0, 255));
+    assert!(
+        greys.iter().filter(|g| (30..225).contains(*g)).count() > 10,
+        "{greys:?}"
+    );
+}

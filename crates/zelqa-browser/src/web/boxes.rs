@@ -62,6 +62,8 @@ pub struct Bx {
     pub marker: Option<Rc<Look>>,
     /// A picture: its shape is that of what it holds, whatever its edges.
     pub replaced: bool,
+    /// One of them that the page gave neither width nor height.
+    pub natural: bool,
     /// The least and the most width it could want, once found out.
     pub wants: Cell<Option<(i32, i32)>>,
 }
@@ -79,6 +81,7 @@ impl Bx {
             columns: Vec::new(),
             marker: None,
             replaced: false,
+            natural: false,
             wants: Cell::new(None),
         }
     }
@@ -389,6 +392,7 @@ impl Maker<'_> {
         }
         let mut kids = Vec::new();
         let shown = here.is_some();
+        let natural = shown && own.width.is_auto() && own.height.is_auto();
         match here {
             Some(pix) => {
                 let shape = pix.w as f32 / pix.h as f32;
@@ -421,6 +425,7 @@ impl Maker<'_> {
         let mut made = finished(look, kids, link);
         made.at = Some(at);
         made.replaced = shown;
+        made.natural = natural;
         out.push(made);
     }
 

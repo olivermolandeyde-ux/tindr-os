@@ -913,7 +913,12 @@ fn paint_picture(c: &mut Canvas<'_>, pix: &Pix, target: PxRect, seen: PxRect) {
         let high = ((at + 1) * of / size).clamp(low + 1, of);
         (low, high)
     };
+    let larger = w > from_w || h > from_h;
     for y in seen.y..seen.y + seen.h {
+        if larger {
+            smooth_row(c, pix, target, seen, y);
+            continue;
+        }
         let (top, low) = span(y, target.y, h, from_h);
         let down = (low - top).clamp(1, 4);
         for x in seen.x..seen.x + seen.w {
@@ -931,15 +936,45 @@ fn paint_picture(c: &mut Canvas<'_>, pix: &Pix, target: PxRect, seen: PxRect) {
                 }
             }
             let count = (down * across) as u32;
-            let [b, g, r, a] = sum.map(|v| (v + count / 2) / count);
-            if a == 0 {
-                continue;
-            }
-            // The colours come multiplied by how opaque they are.
-            let part = |v: u32| (v * 255 / a).min(255) as u8;
-            let color = Color::rgb(part(r), part(g), part(b));
-            c.blend(x, y, color, a as u8);
+            put(c, x, y, sum.map(|v| (v + count / 2) / count));
         }
+    }
+}
+
+/// Blends blue, green, red and how much it covers, the colours multiplied by the last.
+fn put(c: &mut Canvas<'_>, x: i32, y: i32, [b, g, r, a]: [u32; 4]) {
+    if a == 0 {
+        return;
+    }
+    let part = |v: u32| (v * 255 / a).min(255) as u8;
+    c.blend(x, y, Color::rgb(part(r), part(g), part(b)), a as u8);
+}
+
+/// One row of a picture made larger: each pixel between the four it comes from.
+fn smooth_row(c: &mut Canvas<'_>, pix: &Pix, target: PxRect, seen: PxRect, y: i32) {
+    // Where the middle of screen pixel `at` falls among `of` pixels, in 256ths.
+    let place = |at: i32, from: i32, size: i32, of: i32| {
+        let middle = (i64::from(at - from) * 2 + 1) * i64::from(of) * 128;
+        let at = middle / i64::from(size.max(1)) - 128;
+        let at = at.clamp(0, i64::from(of - 1) * 256);
+        let low = (at / 256) as i32;
+        (low, (low + 1).min(of - 1), (at % 256) as u32)
+    };
+    let (top, low, down) = place(y, target.y, target.h, pix.h);
+    for x in seen.x..seen.x + seen.w {
+        let (left, right, across) = place(x, target.x, target.w, pix.w);
+        let at = |column: i32, row: i32| pix.px[(row * pix.w + column) as usize];
+        let four = [
+            (at(left, top), (256 - across) * (256 - down)),
+            (at(right, top), across * (256 - down)),
+            (at(left, low), (256 - across) * down),
+            (at(right, low), across * down),
+        ];
+        let mix = |shift: u32| {
+            let sum: u32 = four.iter().map(|(p, part)| (p >> shift & 255) * part).sum();
+            (sum + 32_768) >> 16
+        };
+        put(c, x, y, [mix(0), mix(8), mix(16), mix(24)]);
     }
 }
 

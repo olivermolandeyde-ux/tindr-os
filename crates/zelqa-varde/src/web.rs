@@ -218,10 +218,21 @@ impl Page {
         self.pictures.is_wanting()
     }
 
+    #[cfg(test)]
+    pub(crate) fn picture_room(&self) -> usize {
+        self.pictures.room()
+    }
+
     /// Takes in a picture file that has come; `None` when it did not. Whether the page
     /// now looks otherwise.
     pub(crate) fn take_picture(&self, source: &str, file: Option<&[u8]>) -> bool {
-        self.pictures.take(source, file.and_then(unpacked))
+        // One there is no room for is not unpacked at all.
+        let room = self.pictures.room();
+        let fits = |file: &&[u8]| {
+            crate::image::size(file).is_some_and(|(w, h)| w as usize * h as usize <= room)
+        };
+        self.pictures
+            .take(source, file.filter(fits).and_then(unpacked))
     }
 
     /// Whether it still waits for its style.

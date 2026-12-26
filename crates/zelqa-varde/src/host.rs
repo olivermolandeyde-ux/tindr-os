@@ -104,6 +104,7 @@ const MAX_SHEETS: usize = 6;
 const STYLE_NS: i64 = 4_000_000_000;
 /// How long what has come waits for the rest, so that a page does not jump too often.
 const PUT_ON_NS: i64 = 700_000_000;
+const INLINE_AT_ONCE: usize = 4;
 /// The most answers from the web an app can be waiting for.
 const MAX_FETCHES: usize = 8;
 
@@ -581,13 +582,17 @@ impl HostState {
                 }
             }
         }
+        // Those written out in pages are unpacked a few at a time, to answer in between.
+        let mut unpacked = 0;
         for page in &pages {
             while self.sheets.len() < MAX_SHEETS
+                && unpacked < INLINE_AT_ONCE
                 && let Some((source, url)) = page.wants_picture()
             {
                 let Some(url) = url else {
                     let file = zelqa_browser::web::letters::inside(&source);
                     let came = page.take_picture(&source, file.as_deref());
+                    unpacked += 1;
                     self.put_on(page.clone(), came, &shown);
                     continue;
                 };
