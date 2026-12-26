@@ -173,6 +173,18 @@ impl Pen {
         if n % 2 == 0 {
             out.push((piece, false));
         }
+        // Where a closed line begins and ends, the dash that goes over is one.
+        let at = spots[0];
+        let goes_over = *closed
+            && out.len() > 1
+            && out[0].0.first() == Some(&at)
+            && out.last().is_some_and(|l| l.0.last() == Some(&at));
+        if goes_over {
+            let first = out.remove(0).0;
+            if let Some(last) = out.last_mut() {
+                last.0.extend(first.into_iter().skip(1));
+            }
+        }
         out
     }
 

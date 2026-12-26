@@ -11,7 +11,7 @@ use zelqa_design::Color;
 
 use super::boxes::{Bx, Maker, PLAIN, face_of};
 use super::dom::Dom;
-use super::drawing::Drawing;
+use super::drawing::{Drawing, MOST_PAGE_STEPS};
 use super::flow::{Flow, Frag, Mark};
 use super::letters::Fonts;
 use super::look::{Fit, Look, Position, Window};
@@ -24,7 +24,9 @@ use crate::layout::{
 };
 
 /// The most pixels of all drawings of a page: 16 MiB.
-const MOST_DRAWN: usize = 4 * 1024 * 1024;
+const MOST_DRAWN: usize = 6 * 1024 * 1024;
+/// The most pixels gone over in all of a page's drawings.
+const MOST_PAGE_WORK: u64 = 96 * 1024 * 1024;
 
 /// The furthest down anything is shown.
 const LOWEST: i32 = 2_000_000;
@@ -91,8 +93,9 @@ struct Inside {
 struct Painter<'a> {
     pictures: &'a Pictures,
     drawings: BTreeMap<usize, Rc<Drawing>>,
-    /// The pixels of the drawings so far.
+    /// The pixels of the drawings so far, and how much more work they may be.
     drawn: usize,
+    work: u64,
     dom: &'a Dom<'a>,
     layout: Layout,
     cut: Cut,
@@ -152,7 +155,9 @@ impl<'a> Painter<'a> {
         }
         let pix = match &drawing {
             // Drawn at the size it is seen, while there is room for more.
-            Some(drawing) if self.drawn < MOST_DRAWN => drawing.draw(shown.w, shown.h).map(Rc::new),
+            Some(drawing) if self.drawn < MOST_DRAWN => {
+                drawing.draw(shown.w, shown.h, &mut self.work).map(Rc::new)
+            }
             Some(_) => None,
             None => source(el).and_then(|s| self.pictures.get(s)),
         };
@@ -889,6 +894,8 @@ fn pass(
     let mut maker = Maker {
         drawings: &drawings,
         ids: RefCell::default(),
+        outlines: RefCell::default(),
+        steps_left: Cell::new(MOST_PAGE_STEPS),
         dom,
         plain: &plain,
         sheets,
@@ -981,6 +988,7 @@ fn pass(
     let mut painter = Painter {
         drawings: drawings.into_inner(),
         drawn: 0,
+        work: MOST_PAGE_WORK,
         pictures,
         dom,
         layout: Layout::default(),

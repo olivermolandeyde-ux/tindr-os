@@ -18,6 +18,7 @@ use super::pictures::{Pictures, source};
 use super::sheet::{Beside, Holding, Sheets, declarations};
 use super::value::Len;
 use crate::layout::{Fine, font_style};
+use zelqa_draw::Outline;
 
 /// The longest word, in letters, that is measured as one.
 const LONG: usize = 60;
@@ -191,6 +192,9 @@ pub struct Maker<'a> {
     pub drawings: &'a RefCell<BTreeMap<usize, Rc<Drawing>>>,
     /// The elements by their `id`, found out when a drawing first asks.
     pub ids: RefCell<Option<BTreeMap<String, usize>>>,
+    /// The outlines of drawings read so far, and how many steps more there may be.
+    pub outlines: RefCell<BTreeMap<usize, Rc<Outline>>>,
+    pub steps_left: Cell<usize>,
     /// The parts of elements that the page speaks of, of those that are seldom spoken of.
     pub parts: Vec<Beside>,
     /// The looks made last.

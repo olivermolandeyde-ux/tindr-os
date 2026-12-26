@@ -3015,3 +3015,69 @@ fn pictures_written_in_the_page_may_be_long_and_a_long_word_of_a_tag_empties_not
     assert_eq!(src.map(str::len), Some(100_022));
     assert!(words(&page("", &body).layout).contains("her"));
 }
+
+#[test]
+fn drawings_without_a_shape_take_the_measure_of_their_box() {
+    let css = "svg.a { width: 40px; height: 40px; display: block; fill: #00f }";
+    let body = "<svg style='display:none'><symbol id=s viewBox='0 0 2 2'><rect width=2 height=2 /></symbol></svg><svg class=a><use href=#s /></svg>";
+    assert_eq!(count(&drawn(css, body, (60, 60)), 0x0000ff), 1600);
+    let body = "<svg style='display:block;width:200px;height:100px'><rect x=50% y=50% width=2% height=4% fill='#00f'/></svg>";
+    let px = drawn("", body, (200, 100));
+    assert_eq!(px[50 * 200 + 100], 0x0000ff);
+    assert_eq!(count(&px, 0x0000ff), 16);
+}
+
+#[test]
+fn a_dashed_circle_goes_round_without_a_seam_and_offsets_move_dashes() {
+    let body = "<svg viewBox='0 0 40 40' width=200 height=200 style='display:block'>\
+                <circle cx=20 cy=20 r=15 fill=none stroke='#000' stroke-width=4 stroke-dasharray='70 30' stroke-dashoffset=25 /></svg>";
+    let px = drawn("", body, (200, 200));
+    // At three o'clock, where the circle begins: within a dash that goes over it.
+    for y in 96..104 {
+        for x in 180..184 {
+            assert_eq!(px[y * 200 + x] & 255, 0, "{x} {y}");
+        }
+    }
+    let line = |offset: u32| {
+        let body = format!(
+            "<svg width=40 height=4 style='display:block'><line x1=0 y1=2 x2=40 y2=2 stroke='#000' stroke-width=4 stroke-dasharray='10' stroke-dashoffset={offset} /></svg>"
+        );
+        drawn("", &body, (40, 4))
+    };
+    let (plain, moved) = (line(0), line(10));
+    assert_eq!((plain[80 + 5], moved[80 + 5]), (0x000000, 0xffffff));
+}
+
+#[test]
+fn a_gradient_may_count_in_the_drawings_own_measure() {
+    let of = |units: &str| {
+        let body = format!(
+            "<svg width=40 height=10 style='display:block'><defs><linearGradient id=g x2=20 {units}>\
+            <stop offset=0 stop-color='#000'/><stop offset=1 stop-color='#fff'/></linearGradient></defs>\
+            <rect width=40 height=10 fill='url(#g)'/></svg>"
+        );
+        drawn("", &body, (40, 10))[30] & 255
+    };
+    assert_eq!(of("gradientUnits=userSpaceOnUse"), 255);
+    assert!(of("") < 100);
+}
+
+#[test]
+fn the_outlines_of_a_page_are_held_once_and_have_an_end() {
+    let d = "L9 9L0 9".repeat(5000);
+    let uses = "<use href=#p />".repeat(2000);
+    let body = format!(
+        "<svg width=9 height=9 style='display:block'><defs><path id=p d='M0 0{d}'/></defs>{uses}</svg>"
+    );
+    let start = Instant::now();
+    drawn("", &body.repeat(3), (20, 40));
+    let limit = if cfg!(debug_assertions) { 60 } else { 6 };
+    assert!(start.elapsed().as_secs() < limit, "{:?}", start.elapsed());
+    // Past what a page may hold, a drawing is left empty.
+    let long = "H9V9H0V0".repeat(3000);
+    let last = format!(
+        "<svg width=9 height=9 style='display:block'><path d='M0 0{long}' fill='#00f'/></svg>"
+    );
+    assert_eq!(count(&drawn("", &last, (20, 40)), 0x0000ff), 81);
+    assert_eq!(count(&drawn("", &(body + &last), (20, 40)), 0x0000ff), 0);
+}

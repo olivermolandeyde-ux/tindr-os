@@ -2916,3 +2916,6 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   `em` følger skriften, lange kurver (og bilder skrevet rett i siden) ble borte, prosent regnes mot tegningens eget
   mål, tegninger inni tegninger, `switch`, og et arbeidsbudsjett så en side ikke kan henge nettleseren. Feilen i
   lesingen av sider var alvorlig: en lang verdi i et merke tømte hele siden. Ny test fanger den.
+- **Andre vurdering av SVG-tegningene** (068bebe): 4 og 4. Rettet: ikoner uten bredde og høyde i koden var tomme,
+  minnet kunne bli stort av sider som gjenbruker en lang kurve mange ganger (kurvene leses nå én gang og siden har en
+  øvre grense), og stiplede sirkler hadde en sprekk der de begynner. Nye tester.

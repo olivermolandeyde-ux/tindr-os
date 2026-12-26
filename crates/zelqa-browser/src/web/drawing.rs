@@ -15,7 +15,7 @@ use super::dom::{Child, Dom};
 use super::look::{Display, Look};
 use super::pictures::Pix;
 use super::sheet::{Decl, declarations};
-use super::value::{Ink, filled, ink};
+use super::value::{Ink, Len, filled, ink};
 
 /// The most shapes of one drawing, the most elements followed into each other, and the
 /// largest a drawing is drawn, each way.
@@ -24,6 +24,8 @@ const DEEPEST: usize = 24;
 const LARGEST: i32 = 1600;
 /// The most pixels gone over in one drawing, counting each shape's.
 const MOST_WORK: u64 = 24 * 1024 * 1024;
+/// The most steps of all the outlines of a page's drawings, however often each is used.
+pub const MOST_PAGE_STEPS: usize = 400_000;
 
 #[derive(Debug, Clone)]
 enum Color {
@@ -78,7 +80,7 @@ struct Gradient {
 
 #[derive(Debug)]
 struct Shape {
-    outline: Outline,
+    outline: Rc<Outline>,
     by: Matrix,
     style: Style,
     fill: Option<Gradient>,
@@ -404,10 +406,25 @@ impl Reader<'_, '_> {
         })
     }
 
-    fn add(&mut self, outline: Outline, by: Matrix, style: &Style, look: &Look) {
+    /// The outline of element `at`, read once however often it is used.
+    fn outline(&self, at: usize, make: impl FnOnce() -> Outline) -> Rc<Outline> {
+        if let Some(held) = self.maker.outlines.borrow().get(&at) {
+            return held.clone();
+        }
+        let made = Rc::new(make());
+        self.maker.outlines.borrow_mut().insert(at, made.clone());
+        made
+    }
+
+    fn add(&mut self, outline: Rc<Outline>, by: Matrix, style: &Style, look: &Look) {
         if style.hidden || outline.0.is_empty() || self.shapes.len() >= MOST_SHAPES {
             return;
         }
+        let left = self.maker.steps_left.get();
+        let Some(left) = left.checked_sub(outline.0.len()) else {
+            return;
+        };
+        self.maker.steps_left.set(left);
         let named = |color: &Color| match color {
             Color::Named(id, _) => self.gradient(id, look, 0),
             _ => None,
@@ -454,29 +471,32 @@ impl Reader<'_, '_> {
         };
         match el.tag.as_str() {
             "path" => {
-                let outline = Outline::read(el.attr("d").unwrap_or(""));
+                let outline = self.outline(at, || Outline::read(el.attr("d").unwrap_or("")));
                 self.add(outline, by, &style, &look);
             }
             "rect" => {
                 let (rx, ry) = (el.attr("rx"), el.attr("ry"));
                 let round = (length(rx.or(ry), 100.0), length(ry.or(rx), 100.0));
-                let outline = Outline::rect(
+                let outline = Rc::new(Outline::rect(
                     value("x"),
                     value("y"),
                     value("width"),
                     value("height"),
                     round,
-                );
+                ));
                 self.add(outline, by, &style, &look);
             }
             "circle" => {
                 let r = value("r");
-                let outline = Outline::ellipse((value("cx"), value("cy")), r, r);
+                let outline = Rc::new(Outline::ellipse((value("cx"), value("cy")), r, r));
                 self.add(outline, by, &style, &look);
             }
             "ellipse" => {
-                let outline =
-                    Outline::ellipse((value("cx"), value("cy")), value("rx"), value("ry"));
+                let outline = Rc::new(Outline::ellipse(
+                    (value("cx"), value("cy")),
+                    value("rx"),
+                    value("ry"),
+                ));
                 self.add(outline, by, &style, &look);
             }
             "line" => {
@@ -490,11 +510,11 @@ impl Reader<'_, '_> {
                 // A line has nothing to fill.
                 let mut style = style.clone();
                 style.fill = Color::None;
-                self.add(outline, by, &style, &look);
+                self.add(Rc::new(outline), by, &style, &look);
             }
             "polyline" | "polygon" => {
                 let text = el.attr("points").unwrap_or("");
-                let outline = Outline::points(text, el.tag == "polygon");
+                let outline = self.outline(at, || Outline::points(text, el.tag == "polygon"));
                 self.add(outline, by, &style, &look);
             }
             "use" => {
@@ -585,11 +605,17 @@ pub fn read(maker: &Maker<'_>, at: usize, look: &Look) -> Drawing {
             .map(|v| length(Some(v), 0.0))
             .filter(|v| *v > 0.0)
     };
+    // Without one of those it is the measure of the box, in pixels.
+    let boxed = |len: &Len, said: Option<f32>, share: f32, fallback: f32| match len {
+        Len::Sum(px, 0.0) => *px,
+        Len::Sum(px, part) => px + part * share / 100.0,
+        _ => said.unwrap_or(fallback),
+    };
     let view = match view_box(el) {
         Some([.., w, h]) => (w, h),
         None => (
-            own("width").unwrap_or(300.0),
-            own("height").unwrap_or(150.0),
+            boxed(&look.width, own("width"), maker.window.wide, 300.0),
+            boxed(&look.height, own("height"), 150.0, 150.0),
         ),
     };
     let mut reader = Reader {
@@ -652,7 +678,7 @@ fn inked(
 
 impl Drawing {
     /// The drawing at `w` by `h` pixels, as far as it is not too large to be drawn.
-    pub fn draw(&self, w: i32, h: i32) -> Option<Pix> {
+    pub fn draw(&self, w: i32, h: i32, left: &mut u64) -> Option<Pix> {
         if w <= 0 || h <= 0 || self.shapes.is_empty() {
             return None;
         }
@@ -700,10 +726,12 @@ impl Drawing {
                 (across.max(0.0) * down.max(0.0)) as u64
             });
             let spots: u64 = lines.iter().map(|c| c.0.len() as u64).sum();
-            work = work.saturating_add(cost + spots * 64);
-            if work > MOST_WORK {
+            let cost = cost + spots * 64;
+            work = work.saturating_add(cost);
+            if work > MOST_WORK || cost > *left {
                 break;
             }
+            *left -= cost;
             if let Some(paint) = inked(&s.fill, shape.fill.as_ref(), bounds, by) {
                 let all: Vec<_> = lines.iter().map(|c| c.0.clone()).collect();
                 let how = if s.odd { Fill::Odd } else { Fill::Round };
