@@ -2834,3 +2834,5 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   å se at nettleseren kommer på nett over Wi-Fi.
 - **Kjernens nettverk brukte aldri ruteren:** alt utenfor det lokale nettet ble spurt etter direkte.
   Funnet på HP-en, rettet, og prøvd i `net-http` på en adresse bak ruteren.
+- **HP-en er på nett over Wi-Fi (wifi23).** Oliver åpnet fire nettsider. Hans dom over utseendet på
+  sidene: «Holy css». Nettleseren viser innholdet, men nesten ikke sidenes egen stil.

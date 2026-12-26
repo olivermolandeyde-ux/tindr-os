@@ -200,3 +200,8 @@ lokale nettet. Testene i QEMU hadde alt på samme nett. Rettet i wifi22 (`ipv4::
 rutere sier bare det de blir spurt om. Uten navnetjener stopper nettleseren med en gang. QEMU sier alt
 uansett. Rettet i wifi23: valgene bes det om i hver melding, og sier ruteren ingen navnetjener, spørres
 ruteren selv. Loggen sier nå `router, names`, og nye tall når siden åpnes mens den er koblet til.
+
+**wifi23 på HP-en: nettleseren er på nett over Wi-Fi** (26. desember, kl. 19.11). `example.com`,
+`no.wikipedia.org`, `konfidensiell.no` og `tindr.konfidensiell.no` kom opp med HTTPS. Navnetjeneren
+fra ruteren var altså det siste som manglet. **Gjenstår:** hvorfor kortet noen ganger ikke starter (det
+prøves nå på nytt av seg selv); huske passordet; høyere fart; WPA3 og åpne nett; Intel 9560.
