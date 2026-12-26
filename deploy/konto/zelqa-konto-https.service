@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+[Unit]
+Description=HTTPS for the ZELQA account service (Caddy, port 443 only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=zelqahttps
+Group=zelqahttps
+ExecStart=/opt/zelqa-konto/caddy run --config /opt/zelqa-konto/Caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=10
+StateDirectory=zelqa-konto-https
+StateDirectoryMode=0700
+Environment=HOME=/var/lib/zelqa-konto-https
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+MemoryMax=256M
+TasksMax=128
+CPUQuota=50%
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+
+[Install]
+WantedBy=multi-user.target
