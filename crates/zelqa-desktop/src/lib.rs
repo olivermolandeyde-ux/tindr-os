@@ -34,6 +34,8 @@ use control::Tool;
 use line_icons::LineIcon;
 use settings::{ROWS, Row, settings_row_rect};
 
+mod account;
+pub use account::answer as account_answer;
 pub mod caret;
 pub mod clock;
 pub mod control;
@@ -481,6 +483,7 @@ pub struct Desktop {
     pub(crate) welcome_due: bool,
     /// Its window was opened by the desktop, not by the user, and goes when it is over.
     pub(crate) welcome_opened: bool,
+    pub(crate) account: account::Account,
     pub theme: Theme,
     pub workspaces: Vec<Workspace>,
     pub current: usize,
@@ -582,6 +585,7 @@ impl Desktop {
             welcome: 0,
             welcome_due: false,
             welcome_opened: false,
+            account: Default::default(),
             theme: Theme::Dark,
             workspaces: vec![Workspace::new("Hoved")],
             current: 0,
@@ -1382,6 +1386,8 @@ impl Desktop {
         // Nor are the apps in processes of their own, or what the machine can do.
         self.hosted = before.hosted;
         self.sound_card = before.sound_card;
+        // A session holds no user: a restore neither unlocks nor forgets.
+        self.account = before.account;
         if self.hosted.get(AppId::Images).is_some() {
             self.forget_sample_pictures();
         }

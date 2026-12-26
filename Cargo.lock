@@ -1057,6 +1057,7 @@ dependencies = [
  "zelqa-png",
  "zelqa-search",
  "zelqa-ui",
+ "zelqa-user",
  "zelqa-window",
 ]
 

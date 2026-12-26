@@ -4784,3 +4784,56 @@ fn a_restored_session_keeps_the_apps_in_their_own_processes() {
     assert!(d.sound_card);
     assert!(d.workspace().windows.iter().any(|w| w.app == AppId::Files));
 }
+
+#[test]
+fn a_user_is_made_from_what_is_said_and_only_the_password_unlocks() {
+    use crate::account_answer as answer;
+    use zelqa_window::field;
+    let mut d = Desktop::new();
+    assert!(!d.locked() && d.user_record().is_none());
+    let type_in = |d: &mut Desktop, name: &str, password: &str| {
+        d.said(field::NAME, name);
+        d.said(field::PASSWORD, password);
+    };
+    // Without salt nothing is made; then a short password and no name are refused.
+    type_in(&mut d, "Åse", "blåbær");
+    assert_eq!(d.make_user(), answer::NO_ROOM);
+    d.offer_salt([7; 16]);
+    type_in(&mut d, "Åse", "abc");
+    assert_eq!(d.make_user(), answer::TOO_SHORT);
+    type_in(&mut d, "  ", "blåbær");
+    assert_eq!(d.make_user(), answer::NAME);
+    assert!(d.password_forgotten());
+    type_in(&mut d, "Åse", "blåbær");
+    assert_eq!(d.make_user(), answer::DONE);
+    assert!(d.password_forgotten() && !d.locked());
+    let record = d.user_record().unwrap();
+    assert!(!record.contains("blåbær"));
+    // A second user is not made over the first.
+    d.offer_salt([8; 16]);
+    type_in(&mut d, "Ola", "annet passord");
+    assert_eq!(d.make_user(), answer::NO_ROOM);
+    assert_eq!(d.user_name(), Some("Åse"));
+
+    // After a restart the screen is locked until the right password.
+    let mut again = Desktop::new();
+    again.load_user(&record);
+    assert!(again.locked());
+    for (at, wrong) in ["blåbæ", "Blåbær", ""].into_iter().enumerate() {
+        again.said(field::PASSWORD, wrong);
+        assert_eq!(again.log_in(at as u64), answer::WRONG);
+        assert!(again.locked() && again.password_forgotten());
+    }
+    // Three wrong: a wait, in which even the right one is not looked at.
+    again.said(field::PASSWORD, "blåbær");
+    assert_eq!(again.log_in(3), answer::WAIT);
+    assert!(again.locked() && again.password_forgotten());
+    again.said(field::PASSWORD, "blåbær");
+    assert_eq!(again.log_in(60), answer::DONE);
+    assert!(!again.locked());
+
+    // What is no record is no user, and locks nothing.
+    let mut none = Desktop::new();
+    none.load_user("tull");
+    assert!(!none.locked() && none.user_record().is_none());
+}

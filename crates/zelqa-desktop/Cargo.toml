@@ -19,6 +19,7 @@ zelqa-look = { path = "../zelqa-look" }
 zelqa-png = { path = "../zelqa-png" }
 zelqa-search = { path = "../zelqa-search" }
 zelqa-ui = { path = "../zelqa-ui" }
+zelqa-user = { path = "../zelqa-user" }
 
 [lints]
 workspace = true
