@@ -325,6 +325,15 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 dy: dy.into(),
             }),
             Some(ToApp::Shown) => showing = false,
+            Some(ToApp::Describe) => {
+                let text = zelqa_varde::a11y::lines(&app.describe());
+                for piece in zelqa_window::described(text.as_bytes()) {
+                    must(
+                        !failed(send(display, &piece.encode())),
+                        "the display is gone",
+                    );
+                }
+            }
             Some(ToApp::Setting { key, value }) => {
                 if let Some(known) = settings.borrow_mut().get_mut(usize::from(key)) {
                     *known = value;

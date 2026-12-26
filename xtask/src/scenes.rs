@@ -678,6 +678,21 @@ impl Calculator {
                     let mods = zelqa_varde::Mods::default();
                     self.app.input(zelqa_varde::Input::Key(key, mods));
                 }
+                // As the app's process and the display do it between them.
+                AppEvent::Describe(app) => {
+                    let text = zelqa_varde::a11y::lines(&self.app.describe());
+                    let mut told = zelqa_window::Told::default();
+                    for piece in zelqa_window::described(text.as_bytes()) {
+                        let Some(zelqa_window::FromApp::Described { last, len, data }) =
+                            zelqa_window::FromApp::decode(&piece.encode())
+                        else {
+                            return Err("a piece was not understood".into());
+                        };
+                        if let Some(text) = told.take(last, &data[..usize::from(len)]) {
+                            self.desktop.set_app_description(app, text);
+                        }
+                    }
+                }
                 AppEvent::Wheel { x, y, dy, .. } => {
                     self.app.input(zelqa_varde::Input::Scroll { x, y, dy });
                 }
@@ -1568,6 +1583,24 @@ mod tests {
             }
             let golden = std::fs::read(&path).unwrap_or_default();
             assert!(golden == drawn, "{name} is not as its golden picture");
+        }
+    }
+
+    #[test]
+    fn the_report_of_the_desktop_has_what_the_app_in_a_window_shows() {
+        // The calculator, with its answer brought over in the machine's messages.
+        let mut desktop = zelqa_desktop::Desktop::new();
+        desktop.set_viewport(1280, 800);
+        desktop.host_app(zelqa_desktop::AppId::Calculator);
+        let dock = desktop.dock_button_center(zelqa_desktop::AppId::Calculator);
+        let mut calc = Calculator::open(desktop, dock).expect("opens");
+        calc.desktop
+            .ask_description(zelqa_desktop::AppId::Calculator);
+        calc.hear().expect("answers");
+        let report = calc.desktop.a11y();
+        for button in ["7", "8", "+"] {
+            let line = format!("element app=calculator role=knapp name=\"{button}\" state=\"\"");
+            assert!(report.contains(&line), "{line} in {report:#?}");
         }
     }
 

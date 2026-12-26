@@ -48,6 +48,8 @@ pub enum AppEvent {
     Open(AppId),
     /// Its window is gone: it is to be stopped.
     Close(AppId),
+    /// What it shows is wanted in words.
+    Describe(AppId),
     /// The user wants out of an app that may not answer: Ctrl+Shift+Escape. Its
     /// process is to be stopped, and the window goes when it has.
     ForceQuit(AppId),
@@ -96,6 +98,8 @@ pub(crate) struct Hosted {
     picture: Option<(i32, i32, Vec<u32>)>,
     /// Counts the pictures, so that a new one is seen to be new.
     pub serial: u64,
+    /// What it last said it shows: lines of role, name and state.
+    pub described: alloc::string::String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -145,6 +149,7 @@ impl Desktop {
                 wanted: None,
                 picture: None,
                 serial: 0,
+                described: Default::default(),
             });
         }
     }
@@ -181,6 +186,33 @@ impl Desktop {
         true
     }
 
+    /// Asks an open app to say what it shows. Its answer comes to
+    /// [`Self::set_app_description`].
+    pub fn ask_description(&mut self, app: AppId) {
+        if self.hosted.get(app).is_some_and(|a| a.open) {
+            self.hosted.queue.push(AppEvent::Describe(app));
+        }
+    }
+
+    pub fn set_app_description(&mut self, app: AppId, text: alloc::string::String) {
+        if let Some(a) = self.hosted.get_mut(app) {
+            a.described = text;
+        }
+    }
+
+    /// The lines an open app's answer adds to the report of the desktop.
+    pub(crate) fn app_elements(&self, app: AppId) -> impl Iterator<Item = alloc::string::String> {
+        let said = self.hosted.get(app).map_or("", |a| a.described.as_str());
+        said.lines().filter_map(move |line| {
+            let mut parts = line.split('\t');
+            let (role, name, state) = (parts.next()?, parts.next()?, parts.next()?);
+            Some(alloc::format!(
+                "element app={} role={role} name=\"{name}\" state=\"{state}\"",
+                app.slug()
+            ))
+        })
+    }
+
     /// The app's process is gone: so is its window.
     pub fn app_ended(&mut self, app: AppId) {
         for ws in &mut self.workspaces {
@@ -196,6 +228,7 @@ impl Desktop {
             a.open = false;
             a.told = None;
             a.picture = None;
+            a.described.clear();
         }
         if app == AppId::Settings {
             self.welcome = 0;

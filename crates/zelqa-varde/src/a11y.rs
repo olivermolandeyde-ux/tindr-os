@@ -126,3 +126,28 @@ pub fn describe(tree: &Tree) -> Vec<Element> {
     }
     out
 }
+
+/// The elements as lines of role, name and state with tabs between, as they are sent to
+/// the desktop.
+pub fn lines(elements: &[Element]) -> String {
+    let clean = |text: &str| text.replace(['\t', '\n'], " ");
+    let mut out = String::new();
+    for e in elements {
+        let role = match e.role {
+            Role::Text => "tekst",
+            Role::Button => "knapp",
+            Role::Switch => "bryter",
+            Role::Checkbox => "avkrysning",
+            Role::Field => "felt",
+            Role::Slider => "glidebryter",
+            Role::Progress => "framdrift",
+            Role::Picture => "bilde",
+        };
+        out.push_str(&format!(
+            "{role}\t{}\t{}\n",
+            clean(&e.name),
+            clean(&e.state)
+        ));
+    }
+    out
+}

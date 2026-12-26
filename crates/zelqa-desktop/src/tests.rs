@@ -4566,3 +4566,33 @@ fn the_welcome_ends_when_its_window_goes_or_a_setting_is_searched_for() {
     d.handle(Key::Enter);
     assert_eq!(now(&d), 0);
 }
+
+#[test]
+fn what_an_app_says_it_shows_stands_in_the_report_while_it_is_open() {
+    use crate::hosted::AppEvent;
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Settings);
+    d.ask_description(AppId::Settings);
+    assert!(d.app_events().is_empty(), "no window, nobody to ask");
+    let (x, y) = d.dock_button_center(AppId::Settings);
+    d.handle_pointer(x, y);
+    d.app_events();
+    d.ask_description(AppId::Settings);
+    assert!(
+        d.app_events()
+            .contains(&AppEvent::Describe(AppId::Settings))
+    );
+    d.set_app_description(AppId::Settings, "bryter\tHøy kontrast\tav\nskrot\n".into());
+    let report = d.a11y();
+    let elements: std::vec::Vec<_> = report
+        .iter()
+        .filter(|l| l.starts_with("element "))
+        .collect();
+    assert_eq!(
+        elements,
+        ["element app=settings role=bryter name=\"Høy kontrast\" state=\"av\""]
+    );
+    d.app_ended(AppId::Settings);
+    assert!(d.a11y().iter().all(|l| !l.starts_with("element ")));
+}

@@ -48,6 +48,8 @@ struct Client {
     picture: Option<(i32, i32, u64)>,
     /// It has a field that is being written in.
     writing: bool,
+    /// What it shows, in words, on its way in.
+    told: zelqa_window::Told,
     /// What it has not taken yet, with the handle that goes along.
     queue: VecDeque<(ToApp, u64)>,
     /// Since when it has not taken the next message.
@@ -214,6 +216,7 @@ impl Apps {
             to: None,
             picture: None,
             writing: false,
+            told: Default::default(),
             queue: VecDeque::new(),
             stuck: None,
             settings: [None; setting::NAMES.len()],
@@ -319,6 +322,11 @@ impl Apps {
                 AppEvent::ForceQuit(app) => {
                     if let Some((_, c)) = self.find(app) {
                         let _ = app_stop(c.task);
+                    }
+                }
+                AppEvent::Describe(app) => {
+                    if let Some((_, c)) = self.find(app) {
+                        c.tell(ToApp::Describe, 0);
                     }
                 }
                 AppEvent::Size {
@@ -472,6 +480,11 @@ impl Apps {
                             changed |= desktop.set_app_picture(app, w, h, px);
                         }
                         client.tell(ToApp::Shown, 0);
+                    }
+                    Some(FromApp::Described { last, len, data }) => {
+                        if let Some(text) = client.told.take(last, &data[..usize::from(len)]) {
+                            desktop.set_app_description(app, text);
+                        }
                     }
                     Some(FromApp::Writing { on }) => {
                         client.writing = on;

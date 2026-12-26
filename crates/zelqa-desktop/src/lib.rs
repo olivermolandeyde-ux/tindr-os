@@ -3202,6 +3202,9 @@ impl Desktop {
                 w.minimized,
                 w.maximized
             ));
+            if !w.minimized {
+                out.extend(self.app_elements(w.app));
+            }
         }
         self.control_a11y(&mut out);
         self.finder_a11y(&mut out);

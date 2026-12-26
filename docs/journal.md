@@ -2723,3 +2723,12 @@ vurdereren fant at tre sjekker var blitt borte da testene ble skrevet om (verdie
 tilbakeknappen, midtstillingen). Lagt tilbake: **design 5, funksjon 5, tester 5** (9b0265b).
 Til 6: overskrift fast øverst, avrundet stiplet ramme som synes i lyst tema, brukernavn på
 innloggingen, oppsummering før «Ferdig», visning ved første oppstart, flere gylne bilder.
+
+## 26. desember – skjermleser, meldingene (M22 T5)
+
+`ToApp::Describe` og `FromApp::Described` (13 byte per melding, høyst 16 KiB, bare gyldig
+tekst). Appen svarer med en linje per element, og `Desktop::a11y` har dem med så lenge
+vinduet er åpent og ikke minimert. Prøvd: vertstester i `zelqa-window` og `zelqa-desktop`,
+en prøve med kalkulatoren i `xtask` (den feilet før rapporten tok med linjene),
+`cargo xtask check`, og QEMU `app-welcome`, `app-test`, `app-window` på begge
+arkitekturer. Ingenting på maskinen ber om svaret ennå; det gjør testleseren i T6.
