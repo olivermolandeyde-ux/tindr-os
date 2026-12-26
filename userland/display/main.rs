@@ -500,6 +500,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     // The choices of last time come with `/home`, which may not be there yet.
     let mut kept = desktop.kept_settings();
     let mut looking = true;
+    // A choice was made before what was kept could be read.
+    let mut chosen = false;
     let started = uptime_ns();
     let mut kept_buffer = [0u8; 1024];
     let mut sound = sound::Sound::default();
@@ -587,10 +589,15 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             // Asked first: once the mark is there, the choices are there if they ever are.
             let restored = restored();
             let text = read_kept(&mut kept_buffer);
+            chosen |= desktop.kept_settings() != kept;
             if text.is_some() || restored {
-                let welcomed = desktop.start_with(text);
-                // With nothing kept yet, what is so now is written at once.
-                kept = text.map_or_else(Default::default, |_| desktop.kept_settings());
+                let welcomed = desktop.start_with(text, chosen);
+                // With nothing kept yet, or a choice made meanwhile, what is so now
+                // is written at once.
+                kept = match text {
+                    Some(_) if !chosen => desktop.kept_settings(),
+                    _ => Default::default(),
+                };
                 looking = false;
                 changed = true;
                 if text.is_some() {
@@ -599,8 +606,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 if welcomed {
                     say("display: welcome\n");
                 }
-            } else if desktop.kept_settings() != kept || uptime_ns() - started > KEPT_WAIT_NS {
-                // The user has chosen meanwhile, or there is nothing to wait for.
+            } else if uptime_ns() - started > KEPT_WAIT_NS {
+                // There is nothing to wait for.
                 looking = false;
             }
         }

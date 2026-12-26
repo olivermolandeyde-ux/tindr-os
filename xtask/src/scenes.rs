@@ -593,7 +593,7 @@ fn first_start_desktop(w: i32, h: i32) -> Result<zelqa_desktop::Desktop, String>
     let mut desktop = zelqa_desktop::Desktop::new();
     desktop.set_viewport(w, h);
     desktop.host_app(AppId::Settings);
-    desktop.start_with(None);
+    desktop.start_with(None, false);
     let machine = StillMachine::default();
     machine.tell(&desktop);
     let package = include_bytes!("../../apps/innstillinger/innstillinger.zel");

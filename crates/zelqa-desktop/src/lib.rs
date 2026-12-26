@@ -460,6 +460,9 @@ pub(crate) const NOTICE_CHIME: u8 = 1;
 const EDITOR_MAX: usize = 16 * 1024;
 
 /// Complete desktop state: workspaces, shell and per-app state.
+/// The step of the welcome that is only a look at the sign-in screen to come.
+const SIGN_IN_PREVIEW: u32 = 11;
+
 #[derive(Debug, Clone)]
 pub struct Desktop {
     /// The time, the date and the short date; `None` when the machine has no clock.
@@ -760,8 +763,9 @@ impl Desktop {
         };
         // The first welcome stands in the middle until it is moved.
         let middle = |win: &Window, r: Rect| {
-            let first = self.welcome_due && self.welcome != 0 && win.app == AppId::Settings;
-            if !first || win.moved.is_some() || win.maximized {
+            let first = self.welcome_due && self.welcoming() && win.app == AppId::Settings;
+            let floating = ws.layout == LayoutMode::Floating;
+            if !first || !floating || win.moved.is_some() || win.maximized {
                 return r;
             }
             // Of the screen, not of the room beside the icons.
@@ -782,14 +786,32 @@ impl Desktop {
         }
     }
 
+    /// True while Settings shows a step of the welcome. Step 11 is not one: it shows
+    /// what signing in will look like.
+    fn welcoming(&self) -> bool {
+        self.welcome != 0 && self.welcome != SIGN_IN_PREVIEW
+    }
+
+    /// What is on the screen for a window of `app`.
+    pub(crate) fn window_title(&self, app: AppId) -> &'static str {
+        match app == AppId::Settings && self.welcome_due && self.welcoming() {
+            true => "Velkommen",
+            false => app.title(),
+        }
+    }
+
     /// What is done once, when what was kept from before is known: the choices, or
     /// `None` on a disk that has none. A new disk, or one where the first welcome was
     /// never finished, is welcomed. Somebody who has begun to use the desktop meanwhile
-    /// is left alone, and welcomed at the next start. `true` when the welcome was opened.
-    pub fn start_with(&mut self, kept: Option<&str>) -> bool {
+    /// is left alone, and welcomed at the next start; `chosen` is true when they have
+    /// changed a choice, which then stands before what was kept. `true` when the welcome
+    /// was opened.
+    pub fn start_with(&mut self, kept: Option<&str>, chosen: bool) -> bool {
         let due = match kept {
             Some(text) => {
-                self.take_kept_settings(text);
+                if !chosen {
+                    self.take_kept_settings(text);
+                }
                 text.lines().any(|line| line == kept::WELCOME_DUE)
             }
             None => true,
@@ -798,7 +820,18 @@ impl Desktop {
             return false;
         }
         self.welcome_due = true;
-        let untouched = !self.search_open && self.workspaces.iter().all(|w| w.windows.is_empty());
+        let looking_at_something = self.search_open
+            || self.control_open
+            || self.overview_open
+            || self.timetravel_open
+            || self.history_open
+            || self.clipboard_open
+            || self.session_open
+            || self.access_open
+            || self.backup_open;
+        let untouched = !chosen
+            && !looking_at_something
+            && self.workspaces.iter().all(|w| w.windows.is_empty());
         if untouched {
             self.open_app(AppId::Settings);
             self.welcome = 1;
@@ -817,7 +850,7 @@ impl Desktop {
         let settings = |w: &Window| w.id == id && w.app == AppId::Settings;
         if self.workspace_mut().windows.iter().any(settings) {
             // Closed with the welcome on screen, the first one is over.
-            self.welcome_due &= self.welcome == 0;
+            self.welcome_due &= !self.welcoming();
             self.welcome = 0;
         }
         let ws = self.workspace_mut();
@@ -1337,6 +1370,9 @@ impl Desktop {
         self.backup_skip = before.backup_skip;
         self.system_stats = before.system_stats;
         self.input_events = before.input_events;
+        // The welcome is no part of a session: where it is, and that it waits.
+        self.welcome = before.welcome;
+        self.welcome_due = before.welcome_due;
         true
     }
 
@@ -3576,7 +3612,7 @@ impl Desktop {
         let name = front
             .active
             .and_then(|id| front.windows.iter().find(|w| w.id == id))
-            .map_or("Skrivebord", |w| w.app.title());
+            .map_or("Skrivebord", |w| self.window_title(w.app));
         let small = style(ts::CAPTION, ts::WEIGHT_BOLD, k);
         let at = divider.x + 14 * k;
         // The clock keeps its place; the name gives way.

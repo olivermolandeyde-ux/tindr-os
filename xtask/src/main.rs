@@ -2807,7 +2807,11 @@ fn run_one_impl(a: Arch, t: &QemuTest, enforce_gfx_limit: bool) -> Result<qemu::
                 None,
                 None,
             )?;
+            let log = std::fs::read_to_string(dir.join("serial-again.log")).unwrap_or_default();
             match again.passed {
+                true if log.contains("display: welcome") => {
+                    Err("after the restart the welcome came again".into())
+                }
                 true => Ok(files),
                 false => Err(format!("after the restart: {}", again.summary)),
             }

@@ -2692,5 +2692,7 @@ lagt i `/home`; finnes det da ingen `.innstillinger`, åpner skjermtjenesten vel
 lenge den ikke er ferdig, står linja `velkomst=venter` i `.innstillinger`: valgene lagres
 som vanlig, og velkomsten kommer igjen ved neste start om maskinen slås av eller appen
 stopper. Linja fjernes ved «Ferdig», «Hopp over», lukket vindu eller søk etter en annen
-side. Har brukeren allerede åpnet noe før disken er lest, forstyrres de ikke; velkomsten
-kommer neste gang. En datadisk fra før der ingen valg noen gang er endret, får den én gang.
+side. Forhåndsvisningen av innloggingen (steg 11) teller ikke. Har brukeren allerede åpnet
+noe eller endret et valg før disken er lest, forstyrres de ikke: valget de gjorde gjelder,
+og velkomsten kommer neste gang. Lukkes et Innstillinger-vindu mens velkomsten vises, på
+hvilken arbeidsflate som helst, regnes den som ferdig. En datadisk fra før der ingen valg noen gang er endret, får den én gang.

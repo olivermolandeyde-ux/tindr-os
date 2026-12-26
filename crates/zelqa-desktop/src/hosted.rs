@@ -351,7 +351,7 @@ impl Desktop {
                 if value <= 11 {
                     let was = self.welcome;
                     self.welcome = value;
-                    if value == 0 && was != 0 && self.welcome_due {
+                    if value == 0 && was != 0 && was != crate::SIGN_IN_PREVIEW && self.welcome_due {
                         self.welcome_due = false;
                         self.close_all_of(AppId::Settings);
                         // The window goes: the screen has to be drawn again.

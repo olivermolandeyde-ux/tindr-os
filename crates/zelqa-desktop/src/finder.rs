@@ -362,7 +362,7 @@ impl Desktop {
                 self.settings_index = row as usize;
                 self.app_page = crate::hosted::page_of(row);
                 // What was searched for is shown, not the welcome, which is over.
-                self.welcome_due &= self.welcome == 0;
+                self.welcome_due &= !self.welcoming();
                 self.welcome = 0;
                 if row.opens_page() {
                     self.change_setting(row);

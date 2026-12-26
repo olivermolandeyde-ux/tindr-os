@@ -176,7 +176,7 @@ impl Desktop {
                         side,
                     );
                     look::app_icon(c, p, win.app, sign, k);
-                    let name = win.app.title();
+                    let name = self.window_title(win.app);
                     if text_w(name, small) + 8 * k <= small_window.w {
                         let at = small_window.x + (small_window.w - text_w(name, small)) / 2;
                         draw_text(c, name, at, sign.y + sign.h + 16 * k, small, p.text);

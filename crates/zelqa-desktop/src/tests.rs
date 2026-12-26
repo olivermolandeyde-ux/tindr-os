@@ -4603,7 +4603,7 @@ fn the_welcome_that_comes_by_itself_takes_its_window_with_it_when_it_is_over() {
     let new = || {
         let mut d = Desktop::new();
         d.set_viewport(1280, 800);
-        assert!(d.start_with(None));
+        assert!(d.start_with(None, false));
         d
     };
     let open = |d: &Desktop| {
@@ -4631,7 +4631,7 @@ fn the_welcome_that_comes_by_itself_takes_its_window_with_it_when_it_is_over() {
     assert!(waits(&d) && d.kept_settings().contains("mørk=0\n"));
     // A machine turned off now is welcomed again, with what was chosen.
     let mut again = Desktop::new();
-    assert!(again.start_with(Some(&d.kept_settings())));
+    assert!(again.start_with(Some(&d.kept_settings()), false));
     assert!(open(&again));
     assert_eq!(again.app_settings()[usize::from(setting::DARK)], 0);
 
@@ -4639,7 +4639,7 @@ fn the_welcome_that_comes_by_itself_takes_its_window_with_it_when_it_is_over() {
     assert!(d.set_app_setting(setting::WELCOME, 0));
     assert!(!open(&d) && !waits(&d));
     let mut after = Desktop::new();
-    assert!(!after.start_with(Some(&d.kept_settings())));
+    assert!(!after.start_with(Some(&d.kept_settings()), false));
     assert!(!open(&after));
 
     // Closed by its window, it is over too.
@@ -4662,7 +4662,7 @@ fn the_welcome_that_comes_by_itself_takes_its_window_with_it_when_it_is_over() {
     // Somebody who is already at work is left alone, and welcomed the next time.
     let mut d = Desktop::new();
     d.open_app(AppId::Terminal);
-    assert!(!d.start_with(None));
+    assert!(!d.start_with(None, false));
     assert!(!open(&d) && waits(&d));
 
     // A welcome that was asked for from Settings leaves the window where it is.
@@ -4671,4 +4671,69 @@ fn the_welcome_that_comes_by_itself_takes_its_window_with_it_when_it_is_over() {
     d.set_app_setting(setting::WELCOME, 1);
     d.set_app_setting(setting::WELCOME, 0);
     assert!(open(&d));
+}
+
+#[test]
+fn the_welcome_that_waits_is_not_lost_on_other_ways() {
+    use zelqa_window::setting;
+    let waits = |d: &Desktop| d.kept_settings().contains("velkomst=venter\n");
+    let new = || {
+        let mut d = Desktop::new();
+        d.set_viewport(1280, 800);
+        assert!(d.start_with(None, false));
+        d
+    };
+    // A saved session brought back.
+    let mut d = new();
+    d.save_session();
+    assert!(d.restore_saved_session());
+    assert!(waits(&d));
+    assert_eq!(d.app_settings()[usize::from(setting::WELCOME)], 1);
+
+    // Looking at how signing in will be, and closing that, is not the welcome, whether
+    // by its button or by the window's.
+    for by_window in [false, true] {
+        let mut d = Desktop::new();
+        d.open_app(AppId::Terminal);
+        assert!(!d.start_with(None, false));
+        d.open_app(AppId::Settings);
+        d.set_app_setting(setting::WELCOME, 11);
+        assert_eq!(d.window_title(AppId::Settings), AppId::Settings.title());
+        if by_window {
+            d.close_active();
+        } else {
+            d.set_app_setting(setting::WELCOME, 0);
+            assert!(
+                d.workspace()
+                    .windows
+                    .iter()
+                    .any(|w| w.app == AppId::Settings)
+            );
+        }
+        assert!(waits(&d));
+    }
+
+    // With something of the desktop's own open, it waits.
+    let mut d = Desktop::new();
+    d.toggle_history();
+    assert!(!d.start_with(None, false));
+    assert!(d.history_open && waits(&d));
+    // A choice made before the disk was read stands, and the welcome waits.
+    let mut d = Desktop::new();
+    d.set_app_setting(setting::DARK, 0);
+    assert!(!d.start_with(Some("mørk=1\nvelkomst=venter\n"), true));
+    assert!(waits(&d) && d.kept_settings().contains("mørk=0\n"));
+
+    // Side by side it takes its place among the others.
+    let mut d = new();
+    assert_eq!(d.window_title(AppId::Settings), "Velkommen");
+    d.set_app_setting(setting::TILING, 1);
+    d.open_app(AppId::Terminal);
+    let size = d.viewport();
+    let rects: Vec<_> = d.window_rects(size, 1).iter().map(|w| w.1).collect();
+    assert_eq!(rects.len(), 2);
+    assert!(
+        rects[0].x + rects[0].w <= rects[1].x || rects[1].x + rects[1].w <= rects[0].x,
+        "the welcome lies on the other window: {rects:?}"
+    );
 }
