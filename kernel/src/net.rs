@@ -105,13 +105,16 @@ fn copy_out(ptr: u64, bytes: &[u8]) -> Result<(), u64> {
     Ok(())
 }
 
+fn dhcp_seed(mac: MacAddr, now: u64) -> u32 {
+    ((now as u32) ^ (mac.0[4] as u32) << 8 ^ mac.0[5] as u32 ^ 0x5a17_3c9d) | 1
+}
+
 impl NetState {
     fn new(mac: MacAddr, now: u64) -> Self {
-        let seed = ((now as u32) ^ (mac.0[4] as u32) << 8 ^ mac.0[5] as u32 ^ 0x5a17_3c9d) | 1;
         NetState {
             mac,
             arp: ArpCache::new(DEFAULT_TTL_MS),
-            dhcp: DhcpClient::new(mac, seed),
+            dhcp: DhcpClient::new(mac, dhcp_seed(mac, now)),
             config: None,
             tx: VecDeque::new(),
             arp_wait: Vec::new(),
@@ -464,8 +467,15 @@ pub fn on_nic_open(task: u32, mac: MacAddr) -> u64 {
         if matches!(state.nic_owner, Some(owner) if owner != task) {
             return ERR_BUSY;
         }
+        // It may be another network than last time: the address there is asked for anew.
         state.nic_owner = Some(task);
         state.mac = mac;
+        state.arp = ArpCache::new(DEFAULT_TTL_MS);
+        state.config = None;
+        state.tx.clear();
+        state.dhcp = DhcpClient::new(mac, dhcp_seed(mac, now));
+        let first = state.dhcp.start(now);
+        state.send_dhcp(&first);
         return 0;
     }
     let mut state = NetState::new(mac, now);

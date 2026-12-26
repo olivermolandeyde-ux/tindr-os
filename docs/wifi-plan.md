@@ -169,3 +169,10 @@ første forsøk: kanal, lenke, begge spørsmålene, nøklene. Siden viser «Kobl
 er blått. **Ikke prøvd ennå:** om nettsider kommer gjennom (adresse fra ruteren, navneoppslag,
 nettleseren). Lagt merke til: åpnes Wi-Fi-siden rett etter oppstart, sier den en kort stund at
 kortet ikke har driver, før driveren har meldt seg.
+
+**wifi19, nettleseren:** `example.com` kom ikke opp. Funnet ved å lese koden, ikke bekreftet på HP-en:
+rammer med nøkkel gikk ut uten biten i hodet som sier at de er kryptert (`0x40`), og da kaster nettet
+dem. Kortet krypterer, men setter ikke biten. Rettet i wifi20, sammen med to ting til: fyllet på to byte
+i rammer med hasteord ligger etter tellerne, ikke før; og kjernen ber om ny adresse når en driver
+åpner nettet på nytt (egen test mangler). Loggen sier etter 10, 30 og 60 sekunder `sent, taken, failed,
+address`, og hvor mange datarammer som ikke kunne leses.

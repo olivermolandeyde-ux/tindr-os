@@ -189,9 +189,15 @@ fn data_goes_out_and_comes_in_and_only_decrypted_once_there_are_keys() {
     locked[12] = 3;
     assert_eq!(heard(&locked, AP, ME, true), None, "checksum was wrong");
     // With a word on how much it hurries, filled up to a whole word.
-    let mut hurried = message(&from_network(0x88, 0x40, &[0; 12], &[]), good);
+    // right before the data.
+    let before = [7, 0, 1, 0, 0, 0x20, 0, 0, 0, 0, 0xee, 0xee];
+    let mut hurried = message(&from_network(0x88, 0x40, &before, &[]), good);
     hurried[3] = 0x20;
-    assert_eq!(heard(&hurried, AP, ME, true), expected(Some(0)));
+    assert_eq!(heard(&hurried, AP, ME, true), expected(Some(1)));
+    // What could not be read is told of, but not what is somebody else's.
+    let raw = message(&from_network(0x08, 0x40, &[0; 8], &[]), 5 << 8);
+    assert_eq!(unread(&raw, AP), Some(0x4208_0000 | 5 << 8 | 3));
+    assert_eq!(unread(&raw, [4; 6]), None);
     // In pieces, and cut off anywhere.
     let mut piece = from_network(0x08, 0, &[], &[]);
     piece[1] |= 4;
@@ -225,6 +231,9 @@ fn a_frame_and_its_descriptor_are_as_the_card_reads_them() {
     assert!(descriptor[32..].iter().all(|&b| b == 0));
     send(&mut bytes, &mut descriptor, 0, (3, 0), &frame, true).unwrap();
     assert_eq!(bytes[6..8], [0, 0]);
+    // Its header says that it is encrypted, and is otherwise as it was.
+    assert_eq!((bytes[33], frame[1]), (0x41, 1));
+    assert_eq!(bytes[34..92], frame[2..]);
     let mut sent = [0u8; 44];
     sent[40] = 1;
     assert_eq!(arrived(&sent), Some((true, 1)));

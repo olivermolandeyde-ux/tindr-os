@@ -54,6 +54,8 @@ pub struct Link {
     /// Data frames taken in and sent, for the log.
     taken: u32,
     given: u32,
+    /// Data frames from the network that could not be read, and the last one's words.
+    unread: (u32, u32),
 }
 
 impl Link {
@@ -74,6 +76,7 @@ impl Link {
             kept_until: 0,
             taken: 0,
             given: 0,
+            unread: (0, 0),
         }
     }
 
@@ -81,7 +84,12 @@ impl Link {
     pub fn hear(&mut self, message: &[u8]) -> bool {
         let heard = join::heard(message, self.network.address, self.own, self.keyed);
         let data = match heard {
-            None => return false,
+            None => {
+                if let Some(words) = join::unread(message, self.network.address) {
+                    self.unread = (self.unread.0.saturating_add(1), words);
+                }
+                return false;
+            }
             Some(Heard::Answer(answer)) => {
                 self.answer = Some(answer);
                 return true;
@@ -551,7 +559,9 @@ pub fn carry(
     let mut frame = [0u8; LONGEST];
     let mut packed = [0u8; SLOT];
     let mut quiet = 0u32;
-    let mut told = card.now_us() + 10_000_000;
+    let began = card.now_us();
+    // Told of after so many seconds, for a photograph: whether anything goes through.
+    let mut tell = [10u32, 30, 60].into_iter().peekable();
     let why = loop {
         let before = ear.frames;
         ear.take(card, Wanted::Nothing);
@@ -599,16 +609,16 @@ pub fn carry(
         }
         // Lets the kernel's timers (DHCP, ARP, TCP) run when the air is quiet.
         let _ = zelqa_rt::net_rx(&[]);
-        if card.now_us() > told {
-            // Once, for a photograph: whether anything goes through.
-            told = u64::MAX;
+        let seconds = ((card.now_us() - began) / 1_000_000) as u32;
+        if tell.next_if(|&at| seconds >= at).is_some() {
             let mut net = [0u8; 16];
             let _ = zelqa_rt::net_info(&mut net);
             let address = u32::from_be_bytes([net[0], net[1], net[2], net[3]]);
             story.tell(
-                "after ten seconds: sent, taken, failed, address",
-                &[link.given, link.taken, link.failed, address],
+                "after seconds, sent, taken, failed, address",
+                &[seconds, link.given, link.taken, link.failed, address],
             );
+            story.tell("not read, the last", &[link.unread.0, link.unread.1]);
             desk.send_log(story);
         }
         quiet = if busy || ear.frames != before {

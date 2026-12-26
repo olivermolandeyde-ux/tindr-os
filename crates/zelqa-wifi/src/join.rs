@@ -186,6 +186,8 @@ pub fn key_data(key: &[u8; 16], group: Option<(u8, [u8; 8])>) -> [u8; 80] {
 }
 
 const HEADER: usize = 24;
+/// In a header's second byte: what follows it is encrypted.
+const LOCKED: u8 = 0x40;
 const TO_ALL: [u8; 6] = [0xff; 6];
 
 /// "It is me": the first of the two questions, which any network says yes to.
@@ -286,7 +288,7 @@ pub fn heard<'a>(
         return None;
     }
     let word = |at: usize| Some(u16::from_le_bytes([*frame.get(at)?, *frame.get(at + 1)?]));
-    let locked = frame[1] & 0x40 != 0;
+    let locked = frame[1] & LOCKED != 0;
     match frame[0] {
         0xb0 if to == own => {
             // Of the open kind, and the second step of it.
@@ -313,10 +315,6 @@ pub fn heard<'a>(
                     return None;
                 }
                 start += 2;
-                // The card has filled up to a whole word.
-                if about[3] & 0x20 != 0 {
-                    start += 2;
-                }
             }
             let mut end = frame.len();
             let mut count = None;
@@ -335,6 +333,10 @@ pub fn heard<'a>(
             } else if keys {
                 return None;
             }
+            // The card has filled up to a whole word, right before the data.
+            if about[3] & 0x20 != 0 {
+                start += 2;
+            }
             end = end.checked_sub(usize::from(about[2] >> 4) * 2)?;
             let data = frame.get(start..end)?;
             // Sent as what it would be on a cable.
@@ -349,6 +351,18 @@ pub fn heard<'a>(
         }
         _ => None,
     }
+}
+
+/// For the log, of a data frame from `network` that [`heard`] could not read: the first
+/// two bytes of its header, high, and what the card said of it, low.
+pub fn unread(message: &[u8], network: [u8; 6]) -> Option<u32> {
+    let (about, frame) = crate::air::frame(message)?;
+    if frame.get(10..16)? != network || !matches!(frame[0], 0x08 | 0x88) {
+        return None;
+    }
+    Some(u32::from_be_bytes([
+        frame[1], frame[0], about[13], about[12],
+    ]))
 }
 
 /// Writes `data`, from its type on, as a frame to `to` through the network.
@@ -400,6 +414,11 @@ pub fn send(
     // The header's length in halves of words.
     bytes[9] = (HEADER / 2) as u8;
     bytes[ORDER..total].copy_from_slice(frame);
+    if with_key {
+        // The card encrypts, but it does not write in the header that it has: without
+        // this the network throws the frame away.
+        bytes[ORDER + 1] |= LOCKED;
+    }
     descriptor.fill(0);
     descriptor[0] = 3;
     let body = ORDER + HEADER;
