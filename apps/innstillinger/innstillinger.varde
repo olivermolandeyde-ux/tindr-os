@@ -140,6 +140,13 @@ app ZelqaInnstillinger {
     @tilstand var passord = ""
     @tilstand var igjen = ""
     @tilstand var ulike = false
+    /// The address and the mailed code, and what is written to change the password.
+    @tilstand var epost = ""
+    @tilstand var kode = ""
+    @tilstand var gammelt = ""
+    @tilstand var nytt = ""
+    @tilstand var nyttIgjen = ""
+    @tilstand var nyttUlike = false
 
     /// The page is the desktop's to say: the user's click here is told to it, and a
     /// search that asks for another page is followed.
@@ -195,6 +202,54 @@ app ZelqaInnstillinger {
         sett("lag konto", "1")
         passord = ""
         igjen = ""
+    }
+
+    fn sendKode() {
+        sett("konto.epost", epost)
+        sett("send epostkode", "1")
+    }
+
+    fn bekreftKode() {
+        sett("konto.kode", kode)
+        sett("bekreft epost", "1")
+        kode = ""
+    }
+
+    /// The passwords are not kept here once they have been handed over.
+    fn byttPassord() {
+        if nytt != nyttIgjen {
+            nyttUlike = true
+            return
+        }
+        nyttUlike = false
+        sett("konto.gammelt", gammelt)
+        sett("konto.passord", nytt)
+        sett("nytt passord", "1")
+        gammelt = ""
+        nytt = ""
+        nyttIgjen = ""
+    }
+
+    fn epostbeskjed() -> String {
+        let svar = tall("epostsvar")
+        if svar == 1 { return "Sender …" }
+        if svar == 2 { return "Hvis adressen er riktig, kommer koden på e-post." }
+        if svar == 3 { return "E-posten er bekreftet." }
+        if svar == 4 { return "Det ser ikke ut som en e-postadresse." }
+        if svar == 5 { return "Feil eller utløpt kode." }
+        if svar == 6 { return "Fikk ikke svar. Har maskinen nett?" }
+        if svar == 7 { return "For mange forsøk. Prøv igjen senere." }
+        return ""
+    }
+
+    fn passordbeskjed() -> String {
+        if nyttUlike { return "De to passordene er ikke like." }
+        if tall("epostsvar") == 8 { return "Passordet er byttet." }
+        let svar = tall("kontosvar")
+        if svar == 3 { return "Passordet må ha minst fire tegn." }
+        if svar == 4 { return "Passordet er for langt." }
+        if svar == 5 { return "Passordet du har nå, stemmer ikke." }
+        return ""
     }
 
     /// Nothing is written for a user yet.
@@ -419,10 +474,11 @@ app ZelqaInnstillinger {
                                 if kontobeskjed() != "" {
                                     Tekst(kontobeskjed()).stil(.dempet)
                                 }
-                                Tekst("Husk passordet: du kan ikke få et nytt ennå.").stil(.dempet)
+                                Tekst("Husk passordet. Registrer en e-post etterpå, så kan du få en kode om du glemmer det.").stil(.dempet)
                                 Tekst("Uten ZELQA-datadisk blir brukeren borte ved omstart.").stil(.dempet)
                             } else {
                                 Tekst("Brukeren er laget. Passordet spørres om neste gang maskinen starter.").stil(.dempet)
+                                Tekst("Registrer en e-post under Innstillinger → Bruker, i tilfelle du glemmer det.").stil(.dempet)
                             }
                         }
                         if tall("velkommen") == 9 {
@@ -656,12 +712,41 @@ app ZelqaInnstillinger {
                                     Tekstfelt(igjen, hint: "Passord en gang til") { ny in igjen = ny }.hemmelig()
                                 }
                                 Knapp("Lag bruker") { lagBruker() }.stil(.dempet).snarvei("\n")
-                                Tekst("Husk passordet: du kan ikke få et nytt ennå.").stil(.dempet)
+                                Tekst("Husk passordet. Registrer en e-post etterpå, så kan du få en kode om du glemmer det.").stil(.dempet)
                                 if kontobeskjed() != "" {
                                     Tekst(kontobeskjed()).stil(.dempet)
                                 }
                             } else {
                                 Tekst("Maskinen har en bruker med passord.").stil(.dempet)
+                                Tekst("E-post ved glemt passord").stil(.uthevet)
+                                if tall("epost") % 2 == 1 {
+                                    Tekst("E-posten er registrert. Glemmer du passordet, får du en kode dit.").stil(.dempet)
+                                }
+                                Kolonne(avstand: .s, justering: .strekk) {
+                                    Tekstfelt(epost, hint: "E-postadresse") { ny in epost = ny }
+                                }
+                                Knapp("Send kode") { sendKode() }.stil(.dempet)
+                                if tall("epostsvar") == 2 || tall("epostsvar") == 5 {
+                                    Kolonne(avstand: .s, justering: .strekk) {
+                                        Tekstfelt(kode, hint: "Koden du fikk, åtte sifre") { ny in kode = ny }
+                                    }
+                                    Knapp("Bekreft koden") { bekreftKode() }.stil(.dempet)
+                                }
+                                if epostbeskjed() != "" {
+                                    Tekst(epostbeskjed()).stil(.dempet)
+                                }
+                                Tekst("Bytt passord").stil(.uthevet)
+                                Kolonne(avstand: .s, justering: .strekk) {
+                                    if tall("epost") < 2 {
+                                        Tekstfelt(gammelt, hint: "Passordet du har nå") { ny in gammelt = ny }.hemmelig()
+                                    }
+                                    Tekstfelt(nytt, hint: "Nytt passord, minst fire tegn") { ny in nytt = ny }.hemmelig()
+                                    Tekstfelt(nyttIgjen, hint: "Nytt passord en gang til") { ny in nyttIgjen = ny }.hemmelig()
+                                }
+                                Knapp("Bytt passord") { byttPassord() }.stil(.dempet)
+                                if passordbeskjed() != "" {
+                                    Tekst(passordbeskjed()).stil(.dempet)
+                                }
                             }
                             Knapp("Se innloggingsskjermen") { sett("velkommen", "11") }.stil(.dempet)
                         }

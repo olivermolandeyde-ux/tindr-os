@@ -6056,7 +6056,7 @@ fn enter_where_the_user_is_made_makes_the_user_and_does_not_go_on() {
     let sent: Vec<String> = asked(&b)[before..].iter().map(|a| a.0.clone()).collect();
     assert_eq!(sent, ["konto.navn", "konto.passord", "lag konto"]);
     b.shows("Lag din bruker");
-    b.shows("Husk passordet: du kan ikke få et nytt ennå.");
+    b.shows("Husk passordet. Registrer en e-post etterpå, så kan du få en kode om du glemmer det.");
 }
 
 #[test]
@@ -6067,4 +6067,80 @@ fn enter_goes_past_the_user_step_when_nothing_is_written_there() {
     settle(&mut b);
     b.shows("Velg et bilde av deg selv");
     assert!(asked(&b).iter().all(|a| a.0 != "lag konto"));
+}
+
+#[test]
+fn the_user_page_hands_over_the_address_the_code_and_a_new_password() {
+    let mut b = settings_app();
+    b.machine
+        .0
+        .borrow_mut()
+        .settings
+        .push(("konto".into(), "1".into()));
+    b.click("Bruker");
+    settle(&mut b);
+    b.h = 1400;
+    b.app.resize(760, 1400, 1);
+    b.app.refresh();
+    let write = |b: &mut Bench, hint: &str, text: &str| {
+        let at = b.nodes().iter().position(|n| n.hint == hint);
+        let at = b.centre(at.unwrap_or_else(|| panic!("no field {hint}")));
+        b.click_at(at);
+        for c in text.chars() {
+            b.key(Key::Char(c));
+        }
+        settle(b);
+    };
+    let before = asked(&b).len();
+    let pair = |a: &str, b: &str| (String::from(a), String::from(b));
+    write(&mut b, "E-postadresse", "ola@x.no");
+    b.click("Send kode");
+    settle(&mut b);
+    assert_eq!(
+        asked(&b)[before..],
+        [pair("konto.epost", "ola@x.no"), pair("send epostkode", "1")]
+    );
+    // The field for the code comes when one has been sent for.
+    b.machine
+        .0
+        .borrow_mut()
+        .settings
+        .push(("epostsvar".into(), "2".into()));
+    b.app.refresh();
+    settle(&mut b);
+    b.shows("Hvis adressen er riktig, kommer koden på e-post.");
+    let before = asked(&b).len();
+    write(&mut b, "Koden du fikk, åtte sifre", "12345678");
+    b.click("Bekreft koden");
+    settle(&mut b);
+    assert_eq!(
+        asked(&b)[before..],
+        [pair("konto.kode", "12345678"), pair("bekreft epost", "1")]
+    );
+    // A new password: two that differ ask for nothing.
+    let before = asked(&b).len();
+    write(&mut b, "Passordet du har nå", "gammelt");
+    write(&mut b, "Nytt passord, minst fire tegn", "nytt ord");
+    write(&mut b, "Nytt passord en gang til", "nytt or");
+    b.click("Bytt passord");
+    settle(&mut b);
+    assert_eq!(asked(&b).len(), before);
+    b.shows("De to passordene er ikke like.");
+    write(&mut b, "Nytt passord en gang til", "d");
+    b.click("Bytt passord");
+    settle(&mut b);
+    assert_eq!(
+        asked(&b)[before..],
+        [
+            pair("konto.gammelt", "gammelt"),
+            pair("konto.passord", "nytt ord"),
+            pair("nytt passord", "1")
+        ]
+    );
+    assert!(
+        b.nodes()
+            .iter()
+            .filter(|n| n.is_secret())
+            .all(|n| n.text.is_empty())
+    );
 }
