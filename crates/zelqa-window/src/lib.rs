@@ -39,6 +39,104 @@ pub enum FromApp {
     /// The screen reader asks for what is on the screen. It is answered with
     /// [`ToApp::Report`]; from any other program it is not heard.
     Read,
+    /// A piece of a text the settings app hands over: a name or a password, by
+    /// [`field`]. Laid out as [`FromApp::Described`]. Only that app is heard.
+    Said {
+        field: u8,
+        last: bool,
+        len: u8,
+        data: [u8; PIECE],
+    },
+}
+
+/// Which text [`FromApp::Said`] is a piece of.
+pub mod field {
+    pub const NAME: u8 = 0;
+    pub const PASSWORD: u8 = 1;
+}
+/// The longest name or password that is taken, in bytes.
+pub const MOST_SAID: usize = 512;
+
+/// The messages that carry `text` for `field`; one empty last one when there is nothing.
+pub fn said(field: u8, text: &[u8]) -> impl Iterator<Item = FromApp> {
+    described(text).filter_map(move |piece| match piece {
+        FromApp::Described { last, len, data } => Some(FromApp::Said {
+            field,
+            last,
+            len,
+            data,
+        }),
+        _ => None,
+    })
+}
+
+/// A name or a password on its way in. It may be a secret: what is held is written over
+/// with zeros as soon as it is given up, and the room for it never moves.
+pub struct Typed {
+    bytes: [u8; MOST_SAID],
+    len: usize,
+    too_long: bool,
+}
+
+impl Default for Typed {
+    fn default() -> Self {
+        Typed {
+            bytes: [0; MOST_SAID],
+            len: 0,
+            too_long: false,
+        }
+    }
+}
+
+impl Typed {
+    /// Takes a piece in. With the last one, `use_it` is given the whole text, or nothing
+    /// when it was too long or no text; what was held is then gone.
+    pub fn take<R>(
+        &mut self,
+        last: bool,
+        piece: &[u8],
+        use_it: impl FnOnce(Option<&str>) -> R,
+    ) -> Option<R> {
+        match self.bytes.get_mut(self.len..self.len + piece.len()) {
+            Some(room) if !self.too_long => {
+                room.copy_from_slice(piece);
+                self.len += piece.len();
+            }
+            _ => {
+                self.too_long = true;
+                self.wipe();
+            }
+        }
+        if !last {
+            return None;
+        }
+        let whole = (!self.too_long)
+            .then(|| core::str::from_utf8(&self.bytes[..self.len]).ok())
+            .flatten();
+        let result = use_it(whole);
+        self.too_long = false;
+        self.wipe();
+        Some(result)
+    }
+
+    fn wipe(&mut self) {
+        // Black box, so that the writing is not thought to be for nothing and left out.
+        self.bytes = [0; MOST_SAID];
+        core::hint::black_box(&self.bytes);
+        self.len = 0;
+    }
+
+    /// True when nothing of a text is held.
+    pub fn is_empty(&self) -> bool {
+        self.len == 0 && self.bytes.iter().all(|&b| b == 0)
+    }
+}
+
+/// The room holds what may be a password: it is never printed.
+impl core::fmt::Debug for Typed {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Typed")
+    }
 }
 
 /// Bytes of the answer one message carries.
@@ -275,6 +373,7 @@ const TAG_SET: u8 = 4;
 const TAG_WRITING: u8 = 5;
 const TAG_DESCRIBED: u8 = 6;
 const TAG_READ: u8 = 7;
+const TAG_SAID: u8 = 8;
 const TAG_SETTING: u8 = 22;
 const TAG_SIZE: u8 = 16;
 const TAG_POINTER: u8 = 17;
@@ -326,6 +425,12 @@ impl FromApp {
                 bytes(&[&[TAG_DESCRIBED, u8::from(last), len], &data])
             }
             Self::Read => bytes(&[&[TAG_READ]]),
+            Self::Said {
+                field,
+                last,
+                len,
+                data,
+            } => bytes(&[&[TAG_SAID, field << 1 | u8::from(last), len], &data]),
         }
     }
 
@@ -345,6 +450,14 @@ impl FromApp {
             (TAG_DESCRIBED, MAX) if m[1] <= 1 && usize::from(m[2]) <= PIECE => {
                 Some(Self::Described {
                     last: m[1] == 1,
+                    len: m[2],
+                    data: m[3..].try_into().ok()?,
+                })
+            }
+            (TAG_SAID, MAX) if m[1] >> 1 <= field::PASSWORD && usize::from(m[2]) <= PIECE => {
+                Some(Self::Said {
+                    field: m[1] >> 1,
+                    last: m[1] & 1 == 1,
                     len: m[2],
                     data: m[3..].try_into().ok()?,
                 })
@@ -694,5 +807,58 @@ mod tests {
         }
         assert_eq!(FromApp::decode(&[]), None);
         assert_eq!(FromApp::decode(&[TAG_FRAME, 0]), None);
+    }
+
+    #[test]
+    fn a_name_and_a_password_come_over_in_pieces_and_are_not_left_behind() {
+        let long = "blåbær og ÆØÅ, over flere biter";
+        for (which, text) in [
+            (field::NAME, long),
+            (field::PASSWORD, ""),
+            (field::PASSWORD, "hemmelig"),
+        ] {
+            let mut typed = Typed::default();
+            let mut got = None;
+            for m in said(which, text.as_bytes()) {
+                let Some(FromApp::Said {
+                    field,
+                    last,
+                    len,
+                    data,
+                }) = FromApp::decode(&m.encode())
+                else {
+                    panic!("not a piece of a text");
+                };
+                assert_eq!(field, which);
+                got = typed.take(last, &data[..usize::from(len)], |whole| {
+                    whole.map(alloc::string::String::from)
+                });
+            }
+            assert_eq!(got, Some(Some(text.into())));
+            assert!(typed.is_empty(), "something of the text is still held");
+        }
+        // Too long, or no text, is refused whole, and the next one is taken as usual.
+        let mut typed = Typed::default();
+        for _ in 0..MOST_SAID / PIECE + 1 {
+            assert_eq!(typed.take(false, &[b'a'; PIECE], |_| ()), None);
+        }
+        assert_eq!(typed.take(true, b"a", |whole| whole.is_none()), Some(true));
+        assert_eq!(
+            typed.take(true, &[0xff], |whole| whole.is_none()),
+            Some(true)
+        );
+        assert_eq!(
+            typed.take(true, b"ja", |whole| whole == Some("ja")),
+            Some(true)
+        );
+        assert!(typed.is_empty());
+        // A field there is none of, or more bytes than a piece has, is no message.
+        let mut m = [0u8; 16];
+        m[0] = TAG_SAID;
+        m[1] = 2 << 1;
+        assert_eq!(FromApp::decode(&m), None);
+        m[1] = 1;
+        m[2] = PIECE as u8 + 1;
+        assert_eq!(FromApp::decode(&m), None);
     }
 }
