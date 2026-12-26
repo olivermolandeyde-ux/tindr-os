@@ -7,6 +7,7 @@ use crate::net::Web;
 use crate::robots::Rules;
 use crate::text;
 use std::collections::{HashSet, VecDeque};
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 use zelqa_fetch::Url;
 
@@ -77,69 +78,61 @@ fn rules_of(web: &mut Web, start: &Url) -> Rules {
     }
 }
 
-/// Reads the sites beginning at `starts` and gives what was found. `said` hears what
-/// happens, a line at a time, and `so_far` gets what is kept while the reading goes on.
-pub fn crawl(
-    starts: &[String],
-    limits: Limits,
-    said: &mut dyn FnMut(&str),
-    so_far: &mut dyn FnMut(&Index),
-) -> Index {
-    let mut web = Web::new(limits.local);
-    let mut sites = Vec::new();
-    for start in starts {
-        let Some(url) = Url::parse(start) else {
-            said(&format!("not an address: {start}"));
-            continue;
-        };
-        let rules = rules_of(&mut web, &url);
-        let delay = rules.delay.map_or(limits.delay, |s| {
-            Duration::from_secs(s.min(MOST_DELAY)).max(limits.delay)
-        });
-        let mut site = Site {
-            host: host_of(&url),
-            rules,
-            waiting: VecDeque::new(),
-            seen: HashSet::new(),
-            kept: 0,
-            asked: 0,
-            next: Instant::now() + delay,
-            delay,
-        };
-        site.offer(&url.text());
-        if site.waiting.is_empty() {
-            said(&format!("{start}: may not be read"));
-        }
-        sites.push(site);
+/// Sites read at the same time. Each is still asked for one page at a time, with its
+/// pause between them: only different sites are asked together.
+const AT_ONCE: usize = 8;
+
+/// What the reading of a site has to tell.
+enum News {
+    Said(String),
+    Page(Document),
+}
+
+/// The site beginning at `url`, ready to be read.
+fn site_of(web: &mut Web, url: &Url, limits: Limits, said: &mut dyn FnMut(String)) -> Site {
+    let rules = rules_of(web, url);
+    let delay = rules.delay.map_or(limits.delay, |s| {
+        Duration::from_secs(s.min(MOST_DELAY)).max(limits.delay)
+    });
+    let mut site = Site {
+        host: host_of(url),
+        rules,
+        waiting: VecDeque::new(),
+        seen: HashSet::new(),
+        kept: 0,
+        asked: 0,
+        next: Instant::now() + delay,
+        delay,
+    };
+    site.offer(&url.text());
+    if site.waiting.is_empty() {
+        said(format!("{}: may not be read", url.text()));
     }
-    let mut index = Index::default();
+    site
+}
+
+/// Reads one site to its end, telling `news` what is found on the way.
+fn read_site(url: &Url, limits: Limits, news: &mut dyn FnMut(News)) {
+    let mut web = Web::new(limits.local);
+    let mut site = site_of(&mut web, url, limits, &mut |line| news(News::Said(line)));
     let mut kept = HashSet::new();
-    loop {
-        // A site that answers badly is not asked for ever.
-        sites.retain(|s| {
-            !s.waiting.is_empty()
-                && s.kept < limits.pages_per_site
-                && s.asked < limits.pages_per_site * 2
-        });
-        // The site that has waited longest goes first.
-        let Some(site) = sites.iter_mut().min_by_key(|s| s.next) else {
-            return index;
+    // A site that answers badly is not asked for ever.
+    while site.kept < limits.pages_per_site && site.asked < limits.pages_per_site * 2 {
+        let Some(address) = site.waiting.pop_front() else {
+            return;
         };
         std::thread::sleep(site.next.saturating_duration_since(Instant::now()));
-        let Some(address) = site.waiting.pop_front() else {
-            continue;
-        };
         site.asked += 1;
         let answer = web.get(&address);
         site.next = Instant::now() + site.delay;
         let page = match answer {
             Ok(page) if page.response.status == 200 => page,
             Ok(page) => {
-                said(&format!("{address}: {}", page.response.status));
+                news(News::Said(format!("{address}: {}", page.response.status)));
                 continue;
             }
             Err(why) => {
-                said(&format!("{address}: {why:?}"));
+                news(News::Said(format!("{address}: {why:?}")));
                 continue;
             }
         };
@@ -164,15 +157,72 @@ pub fn crawl(
         site.seen.insert(from.text());
         if !read.hidden && !read.text.is_empty() && kept.insert(from.text()) {
             site.kept += 1;
-            index.add(Document {
+            news(News::Page(Document {
                 url: from.text(),
                 title: read.title,
                 text: read.text,
-            });
-            if index.len() % limits.publish_every.max(1) == 0 {
-                said(&format!("{} pages kept", index.len()));
-                so_far(&index);
-            }
+            }));
         }
     }
+}
+
+/// Reads the sites beginning at `starts` and gives what was found. `said` hears what
+/// happens, a line at a time, and `so_far` gets what is kept while the reading goes on.
+pub fn crawl(
+    starts: &[String],
+    limits: Limits,
+    said: &mut dyn FnMut(&str),
+    so_far: &mut dyn FnMut(&Index),
+) -> Index {
+    // One start to a site: two readers of the same site would ask it twice as often.
+    let mut hosts = HashSet::new();
+    let mut waiting = VecDeque::new();
+    for start in starts {
+        let Some(url) = Url::parse(start) else {
+            said(&format!("not an address: {start}"));
+            continue;
+        };
+        if hosts.insert(host_of(&url)) {
+            waiting.push_back(url);
+        }
+    }
+    let readers = AT_ONCE.min(waiting.len());
+    let waiting = Mutex::new(waiting);
+    let mut index = Index::default();
+    std::thread::scope(|scope| {
+        let (tell, hear) = mpsc::channel();
+        for _ in 0..readers {
+            let (tell, waiting) = (tell.clone(), &waiting);
+            scope.spawn(move || {
+                loop {
+                    let next = waiting.lock().ok().and_then(|mut w| w.pop_front());
+                    let Some(url) = next else {
+                        return;
+                    };
+                    read_site(&url, limits, &mut |news| {
+                        // Nobody listens only when the whole reading is given up.
+                        let _ = tell.send(news);
+                    });
+                }
+            });
+        }
+        drop(tell);
+        let mut kept = HashSet::new();
+        for news in hear {
+            match news {
+                News::Said(line) => said(&line),
+                News::Page(page) => {
+                    if !kept.insert(page.url.clone()) {
+                        continue;
+                    }
+                    index.add(page);
+                    if index.len() % limits.publish_every.max(1) == 0 {
+                        said(&format!("{} pages kept", index.len()));
+                        so_far(&index);
+                    }
+                }
+            }
+        }
+    });
+    index
 }

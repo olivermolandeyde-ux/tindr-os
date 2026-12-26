@@ -190,3 +190,59 @@ fn a_site_cannot_fill_the_memory_with_rules() {
     assert!(!rules.allows("/x"));
     assert!(rules.allows("/sist"), "rules past the most are not kept");
 }
+
+/// A site that takes its time over every answer.
+fn slow_site(wait: Duration) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let robots = buf[..n].starts_with(b"GET /robots.txt");
+            std::thread::sleep(wait);
+            let (status, body) = match robots {
+                true => (404, ""),
+                false => (200, "<title>Sen</title><p>etter lang tid</p>"),
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    address
+}
+
+#[test]
+fn a_slow_site_does_not_hold_back_the_others() {
+    let slow = slow_site(Duration::from_millis(900));
+    let (quick, asked) = site();
+    let limits = Limits {
+        pages_per_site: 20,
+        delay: Duration::from_millis(1),
+        publish_every: 1,
+        local: true,
+    };
+    let started = std::time::Instant::now();
+    let mut times = Vec::new();
+    // The slow one is named first, and the quick one twice: it is read once.
+    let index = crawl(
+        &[
+            format!("{slow}/"),
+            format!("{quick}/"),
+            format!("{quick}/tur"),
+        ],
+        limits,
+        &mut |_| {},
+        &mut |_| times.push(started.elapsed()),
+    );
+    assert_eq!(index.len(), 3);
+    assert!(times[1] < Duration::from_millis(800), "{times:?}");
+    assert!(times[2] >= Duration::from_millis(1800), "{times:?}");
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.iter().filter(|p| *p == "/robots.txt").count(), 1);
+}
