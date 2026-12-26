@@ -2801,3 +2801,12 @@ om det; langt navn får riktig beskjed; QEMU-prøven `new-user` lager en bruker 
 nytt. `new-user`, `login` og `app-welcome` grønne på begge. Åpent: ingen måte å låse
 skjermen mens maskinen går; ventetiden nullstilles ved omstart; Argon2 ved lite minne
 krasjer skjermtjenesten i stedet for å si fra.
+
+## 26. desember: Wi-Fi satt opp på HP-en, og andre vurdering av innloggingen
+
+Wi-Fi: wifi11 på Olivers HP tok fastvaren helt til «ferdig satt opp» (se `docs/wifi-plan.md`).
+Innloggingen, runde 2 på `a05682e`: helheten **4**, utseendet **5**, testene **4**. Rettet: appen
+sier fra når ingen datadisk tar vare på brukeren; ødelagt disk holder ikke skjermen igjen;
+ingen taster tas imot før låsen kan være på plass; ingen velkomst bak låsen; markør i feltet;
+tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn etter omstarten.
+`new-user`, `login`, `storage`, `app-welcome` grønne på begge. Ny vurdering gjenstår.

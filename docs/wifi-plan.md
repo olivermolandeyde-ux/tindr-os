@@ -76,3 +76,12 @@ bruker ikke den løse `.pnvm`-fila), ringer på, venter på kvittering, sender
 skrives etter hvert steg, og stopper fastvaren, leses feiltabellene dens. For en PC-
 produsent med eget «SKU» henter Intels driver dataene fra UEFI først; det gjør vi ikke
 ennå.
+
+### Trinn 3, bit 2 og 3 virker (26. desember, wifi11, på Olivers HP)
+
+Med avbrudd som egne meldinger (`UREG_CHICK` bit 25), slik Intels driver kjører denne
+familien, går hele oppsettet: `extra data given, taken 1 1`, `set up 1`. Meldingene var
+`00/01`, `00/b1`, `09/ff`, `0c/fe` (ekstradata tatt imot), `02/ff`, `02/03`, `01/6a` (svar på de to
+kommandoene) og `00/04` (ferdig satt opp). Bit 25 i årsakene står på hele veien og er ikke
+en feil på denne familien; det var den wifi10 ga opp på. Kommandokøen virker altså også.
+**Neste:** kommandoene før søk, selve søket, og navnene på nettverkene.
