@@ -2647,3 +2647,14 @@ om originalitet i `AGENTS.md` del 8, og gjelder Wi-Fi-driveren.
 - Koden skrives selv, for å forstå maskinvaren. Ingen kopiering.
 - Bare filer merket `GPL-2.0 OR BSD-3-Clause` brukes som forbilde, slik at BSD-3-valget
   gjelder. Filer som bare er GPL, leses ikke inn i vår kode.
+
+## Åpent: minnereferansen i `cargo xtask bench` (26. desember)
+
+`bench` feiler på `mem_desktop_kib`: 43 224 KiB (x86-64) og 44 612 KiB (ARM64) mot
+referansen fra 20. desember (30 844 og 6 904). Kravet (under 150 MB) er godt innfridd, og de
+andre målingene består. Målt på x86-64: 42 544 KiB før lyd og velkomst (f6fb2c3), 43 224
+etter, så økningen kom i hovedsak med skrivebordsarbeidet mellom 20. og 25. desember.
+
+Valg: (a) ny referanse (`cargo xtask bench --update-baseline`), (b) finne og fjerne de 12 MB
+først. Ikke gjort: referansen er en vakt, og den heves ikke uten Olivers ja. Anbefaling: a,
+etter en titt på om bakgrunnsbildet holdes i minnet mer enn én gang.

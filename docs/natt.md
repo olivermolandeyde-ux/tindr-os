@@ -238,3 +238,6 @@ kommandokøen, så vi kan snakke tilbake.
   lyddriveren ga opp etter første lyd; «Angre» tok volumet.
 - **Til deg:** bytt SSH-nøkkelen til Azure-serveren (den ligger ifølge hovedkvarteret i det
   offentlige Varde-repoet). Prøv gjerne wifi10 på HP-en.
+- **Ytelse:** alle målinger er innenfor kravene. `bench` varsler likevel at minnebruken er
+  høyere enn referansen fra 20. desember (43 MB mot 31 MB; grensen er 150 MB). Se
+  `docs/decisions.md`: skal referansen heves, eller skal minnet ned først?
