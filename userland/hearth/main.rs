@@ -32,6 +32,8 @@ static NORMAL_BOOT: AtomicBool = AtomicBool::new(false);
 static DIAG: AtomicBool = AtomicBool::new(false);
 /// `test=display-restart`: the first display Task must exit once.
 static DISPLAY_CRASH_TEST: AtomicBool = AtomicBool::new(false);
+/// `test=reader`: the display Task lets a key start the screen reader.
+static READER_TEST: AtomicBool = AtomicBool::new(false);
 /// `test=usage`: the display Task checks what it measures.
 static USAGE_TEST: AtomicBool = AtomicBool::new(false);
 /// A program that keeps dying is left alone after this many restarts, so it
@@ -91,6 +93,9 @@ fn start_service(svc: &mut Service, gate: u64) -> bool {
     }
     if DIAG.load(Ordering::Relaxed) {
         arg |= 1u64 << 37;
+    }
+    if READER_TEST.load(Ordering::Relaxed) && svc.name == "display" {
+        arg |= 1u64 << 38;
     }
     let id = zelqa_rt::spawn(&svc.program, gate, arg);
     if id >= u64::MAX - 64 {
@@ -231,6 +236,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     DISPLAY_CRASH_TEST.store(a0 & 16 != 0, Ordering::Relaxed);
     USAGE_TEST.store(a0 & 32 != 0, Ordering::Relaxed);
     DIAG.store(a0 & 64 != 0, Ordering::Relaxed);
+    READER_TEST.store(a0 & 128 != 0, Ordering::Relaxed);
     let mut services: Vec<Service> = Vec::new();
     let mut name = [0u8; 128];
     let mut index = 0u64;

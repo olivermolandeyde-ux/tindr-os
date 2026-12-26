@@ -1598,6 +1598,7 @@ fn test_done() -> Option<bool> {
                     || m == "room"
                     // The runner types and looks at the screen after the guest's PASS.
                     || m == "display-restart"
+                    || m == "reader"
                     || m.starts_with("net-")
             }) {
                 120_000
@@ -2748,6 +2749,13 @@ pub fn test_mem() -> Result<(), &'static str> {
 pub fn test_display_restart() -> Result<(), &'static str> {
     init()?;
     let born = crate::ipc::setup_display_restart()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+pub fn test_reader() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_reader()?;
     spawn_born(&born)?;
     run_test(TestKind::M6)
 }

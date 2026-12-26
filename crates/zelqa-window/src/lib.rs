@@ -36,6 +36,9 @@ pub enum FromApp {
         len: u8,
         data: [u8; PIECE],
     },
+    /// The screen reader asks for what is on the screen. It is answered with
+    /// [`ToApp::Report`]; from any other program it is not heard.
+    Read,
 }
 
 /// Bytes of the answer one message carries.
@@ -56,6 +59,14 @@ pub fn described(text: &[u8]) -> impl Iterator<Item = FromApp> {
             len: part.len() as u8,
             data,
         }
+    })
+}
+
+/// The messages that carry the desktop's report to the screen reader.
+pub fn report(text: &[u8]) -> impl Iterator<Item = ToApp> {
+    described(text).filter_map(|piece| match piece {
+        FromApp::Described { last, len, data } => Some(ToApp::Report { last, len, data }),
+        _ => None,
     })
 }
 
@@ -116,6 +127,13 @@ pub enum ToApp {
     Caret { on: bool },
     /// What it shows is wanted in words: it answers with [`FromApp::Described`].
     Describe,
+    /// A piece of the desktop's report, for the screen reader, laid out as
+    /// [`FromApp::Described`].
+    Report {
+        last: bool,
+        len: u8,
+        data: [u8; PIECE],
+    },
     /// The last picture has been taken.
     Shown,
     /// The wheel, or two fingers, at a point of the window: how far down, in screen
@@ -256,6 +274,7 @@ const TAG_FRAME: u8 = 3;
 const TAG_SET: u8 = 4;
 const TAG_WRITING: u8 = 5;
 const TAG_DESCRIBED: u8 = 6;
+const TAG_READ: u8 = 7;
 const TAG_SETTING: u8 = 22;
 const TAG_SIZE: u8 = 16;
 const TAG_POINTER: u8 = 17;
@@ -264,6 +283,7 @@ const TAG_CARET: u8 = 19;
 const TAG_SHOWN: u8 = 20;
 const TAG_WHEEL: u8 = 21;
 const TAG_DESCRIBE: u8 = 23;
+const TAG_REPORT: u8 = 24;
 
 /// A message ready to send.
 #[derive(Debug, Clone, Copy)]
@@ -305,6 +325,7 @@ impl FromApp {
             Self::Described { last, len, data } => {
                 bytes(&[&[TAG_DESCRIBED, u8::from(last), len], &data])
             }
+            Self::Read => bytes(&[&[TAG_READ]]),
         }
     }
 
@@ -320,6 +341,7 @@ impl FromApp {
             (TAG_HELLO, 5) => pair().map(|(width, height)| Self::Hello { width, height }),
             (TAG_FRAME, 1) => Some(Self::Frame),
             (TAG_WRITING, 2) if m[1] <= 1 => Some(Self::Writing { on: m[1] == 1 }),
+            (TAG_READ, 1) => Some(Self::Read),
             (TAG_DESCRIBED, MAX) if m[1] <= 1 && usize::from(m[2]) <= PIECE => {
                 Some(Self::Described {
                     last: m[1] == 1,
@@ -363,6 +385,7 @@ impl ToApp {
             ]),
             Self::Caret { on } => bytes(&[&[TAG_CARET, u8::from(on)]]),
             Self::Describe => bytes(&[&[TAG_DESCRIBE]]),
+            Self::Report { last, len, data } => bytes(&[&[TAG_REPORT, u8::from(last), len], &data]),
             Self::Shown => bytes(&[&[TAG_SHOWN]]),
             Self::Setting { key, value } => bytes(&[&[TAG_SETTING, key], &value.to_le_bytes()]),
             Self::Wheel { x, y, dy } => bytes(&[
@@ -402,6 +425,11 @@ impl ToApp {
             }),
             (TAG_CARET, 2) => Some(Self::Caret { on: m[1] != 0 }),
             (TAG_DESCRIBE, 1) => Some(Self::Describe),
+            (TAG_REPORT, MAX) if m[1] <= 1 && usize::from(m[2]) <= PIECE => Some(Self::Report {
+                last: m[1] == 1,
+                len: m[2],
+                data: m[3..].try_into().ok()?,
+            }),
             (TAG_SHOWN, 1) => Some(Self::Shown),
             (TAG_SETTING, 6) => Some(Self::Setting {
                 key: m[1],
@@ -517,6 +545,21 @@ mod tests {
         assert_eq!(told.take(true, b"a"), None);
         assert_eq!(told.take(true, b"neste").as_deref(), Some("neste"));
         assert_eq!(told.take(true, &[0xff, 0xfe]), None);
+        // The report goes the other way in the same pieces.
+        let text = "element app=calculator role=knapp name=\"÷\" state=\"\"\n".repeat(3);
+        let mut told = Told::default();
+        let mut whole = None;
+        for message in report(text.as_bytes()) {
+            let Some(ToApp::Report { last, len, data }) = ToApp::decode(&message.encode()) else {
+                panic!("not a piece of a report");
+            };
+            whole = told.take(last, &data[..usize::from(len)]);
+        }
+        assert_eq!(whole, Some(text));
+        assert_eq!(
+            FromApp::decode(&FromApp::Read.encode()),
+            Some(FromApp::Read)
+        );
         // A length past the piece is no message.
         let mut bad = FromApp::Described {
             last: true,

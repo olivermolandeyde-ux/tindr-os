@@ -388,6 +388,7 @@ enum Phase {
     Room,
     Display,
     DisplayRestart,
+    Reader,
     Usage,
     Xfer,
     Fp,
@@ -2525,6 +2526,14 @@ pub fn setup_display_restart() -> Result<Born, &'static str> {
     Ok(born)
 }
 
+/// A normal boot where a key starts the screen reader (`test=reader`).
+pub fn setup_reader() -> Result<Born, &'static str> {
+    let mut born = setup_hearth_plain()?;
+    IPC.lock().score.phase = Phase::Reader;
+    born.arg0 |= 128;
+    Ok(born)
+}
+
 /// A normal boot whose display service measures the machine (`test=usage`).
 pub fn setup_usage() -> Result<Born, &'static str> {
     let mut born = setup_hearth_plain()?;
@@ -3321,6 +3330,10 @@ pub fn observe_write(text: &str) {
         "display: desktop ready" if w.score.phase == Phase::DisplayRestart => {
             crate::kprintln!("ZELQA-TEST: PASS display-restart");
         }
+        // The runner opens an app and starts the reader once the desktop is there.
+        "display: desktop ready" if w.score.phase == Phase::Reader => {
+            crate::kprintln!("ZELQA-TEST: PASS reader");
+        }
         "display: usage ok" => w.score.usage_ok = true,
         "display: usage bad" => w.score.bad = true,
         "c-ok" => w.score.m6.c_ok = true,
@@ -3499,7 +3512,7 @@ pub fn poll() -> Option<bool> {
         Phase::Mem => w.score.mem_ok && w.score.map_denied_ok,
         Phase::Display => w.score.display_ok && w.tasks.iter().all(|t| !t.live),
         // Runs until the runner has photographed the screen.
-        Phase::DisplayRestart => false,
+        Phase::DisplayRestart | Phase::Reader => false,
         Phase::Usage => w.score.usage_ok,
         // As `MemLife`: nothing may be left once the thirteen Tasks are gone.
         Phase::Room => {

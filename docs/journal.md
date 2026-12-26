@@ -2751,3 +2751,13 @@ og slutter med en strek; testen sjekker alle fire hjørner og kontrast på minst
 mørk og høy kontrast. Tredje, fersk vurderer: 5, 5, 5. Åpne småfunn: større mellomrom på
 korte sider, testen dekker bare Bruker og innloggingsbildet, og stiplede hjørner er
 firkantede mens andre knapper er runde.
+
+## 26. desember – skjermleser-API (M22 T6)
+
+Skrivebordet starter leseren (`varde.elf` nummer 100) med en Gate bare den har. Den spør
+(`FromApp::Read`), skrivebordet spør de åpne appene hva de viser, venter høyst 2 s, og
+sender rapporten i biter (`ToApp::Report`). Samme melding fra en vanlig app blir ikke hørt:
+de leses på en annen Gate og i en annen gren. QEMU `reader` åpner kalkulatoren, starter
+leseren og krever vinduet og alle prøvde taster; den feilet da skrivebordet lot være å
+spørre appene. Grønt på begge arkitekturer, også `app-window`, `display-restart` og
+`app-welcome`.

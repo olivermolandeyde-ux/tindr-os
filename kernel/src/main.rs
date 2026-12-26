@@ -350,6 +350,7 @@ fn dispatch(bi: &BootInfo) -> ! {
         Some("room") => report("room", weave::test_room()),
         Some("usage") => report("usage", weave::test_usage()),
         Some("display-restart") => report("display-restart", weave::test_display_restart()),
+        Some("reader") => report("reader", weave::test_reader()),
         Some("display") => match weave::test_display() {
             Ok(()) => {
                 kprintln!("ZELQA-TEST: PASS display");

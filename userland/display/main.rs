@@ -536,7 +536,15 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                     let held = keys.modifiers();
                     desktop.set_held_keys(held.shift, held.ctrl);
                     desktop.set_held_alt(held.alt);
-                    changed |= desktop.handle(key);
+                    // Only with `test=reader` is there a key that starts the screen
+                    // reader: there is no voice yet for a user to switch it on for.
+                    if (a0 >> 38) & 1 != 0 && held.ctrl && held.alt && key == Key::Char('r') {
+                        if !hosted.start_reader(input) {
+                            say("display: the reader could not be started\n");
+                        }
+                    } else {
+                        changed |= desktop.handle(key);
+                    }
                 }
                 // What an accent no letter takes leaves behind it.
                 if let Some(c) = keys.take_after() {
@@ -577,6 +585,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         // A new picture from an app does not start the blinking anew: hiding its caret
         // makes one.
         let drawn = hosted.listen(&mut desktop);
+        // What the reader waits for is in; what it asked for goes on just below.
+        hosted.serve_reader(&mut desktop);
         // After the apps have been heard: what one of them asks for is sent at once.
         changed |= sound.go(&mut desktop, started, pointer.held());
         hosted.pass_on(&mut desktop, input);

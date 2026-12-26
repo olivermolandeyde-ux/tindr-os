@@ -63,7 +63,26 @@ struct Client {
 #[derive(Default)]
 pub struct Apps {
     clients: Vec<Option<Client>>,
+    /// The screen reader, while it runs.
+    reader: Option<Reader>,
 }
+
+/// The one program that is told what is on the screen. That it may is that this service
+/// started it: the report goes to its Gate alone, and no other program can ask.
+struct Reader {
+    task: u64,
+    from: u64,
+    ended: u64,
+    to: Option<u64>,
+    /// The apps whose words the report waits for, and since when.
+    waiting: Option<(Vec<AppId>, u64)>,
+    queue: VecDeque<ToApp>,
+}
+
+/// The number `varde.elf` takes to be the screen reader.
+const READER: u64 = 100;
+/// An app that has not said what it shows within this is left out of the report.
+const DESCRIBE_WAIT_NS: u64 = 2_000_000_000;
 
 fn failed(rc: u64) -> bool {
     rc >= u64::MAX - 64
@@ -168,7 +187,12 @@ impl Apps {
 
     /// Whether something is waiting to be taken, so that somebody should try again soon.
     pub fn waiting(&self) -> bool {
-        self.clients
+        // The screen reader has more to take, or waits for an app that may never answer.
+        let reader = self
+            .reader
+            .as_ref()
+            .is_some_and(|r| r.waiting.is_some() || (r.to.is_some() && !r.queue.is_empty()));
+        reader || self.clients
             .iter()
             .flatten()
             // One that has not listened for two seconds is not woken for: the next thing
@@ -300,6 +324,109 @@ impl Apps {
             },
             handle,
         );
+    }
+
+    /// Starts the screen reader, unless one is running.
+    pub fn start_reader(&mut self, input: u64) -> bool {
+        if self.reader.is_some() {
+            return false;
+        }
+        let (from, ended) = (gate_create(), gate_create());
+        if failed(from) || failed(ended) || bell(from, input) != 0 || bell(ended, input) != 0 {
+            let _ = (close(from), close(ended));
+            return false;
+        }
+        let task = spawn_confined("varde.elf\0", ended, READER);
+        if failed(task) || invite(task, from) != 0 {
+            if !failed(task) {
+                let _ = app_stop(task);
+            }
+            let _ = (close(from), close(ended));
+            return false;
+        }
+        self.reader = Some(Reader {
+            task,
+            from,
+            ended,
+            to: None,
+            waiting: None,
+            queue: VecDeque::new(),
+        });
+        true
+    }
+
+    /// Hears the screen reader, and sends it the report once the apps have spoken.
+    pub fn serve_reader(&mut self, desktop: &mut Desktop) {
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
+        if pending(reader.ended) > 0 {
+            let _ = (close(reader.from), close(reader.ended));
+            if let Some(to) = reader.to {
+                let _ = close(to);
+            }
+            self.reader = None;
+            return;
+        }
+        let mut asked = false;
+        for _ in 0..4 {
+            if pending(reader.from) == 0 {
+                break;
+            }
+            let mut message = [0u8; 32];
+            let mut handle = 0;
+            let n = recv_handle(reader.from, &mut message, &mut handle);
+            if failed(n) {
+                break;
+            }
+            match FromApp::decode(&message[..n as usize]) {
+                Some(FromApp::Hello { .. }) if reader.to.is_none() => {
+                    reader.to = (handle != 0).then_some(handle);
+                }
+                Some(FromApp::Read) => asked = true,
+                _ => {}
+            }
+        }
+        if asked {
+            let open: Vec<AppId> = self
+                .clients
+                .iter()
+                .flatten()
+                .filter(|c| c.to.is_some())
+                .map(|c| c.app)
+                .collect();
+            for &app in &open {
+                desktop.ask_description(app);
+            }
+            if let Some(reader) = &mut self.reader {
+                reader.waiting = Some((open, uptime_ns()));
+            }
+        }
+        let Some(reader) = &mut self.reader else {
+            return;
+        };
+        let clients = &self.clients;
+        if let Some((apps, since)) = &mut reader.waiting {
+            // One that has ended has nothing more to say.
+            apps.retain(|app| clients.iter().flatten().any(|c| c.app == *app));
+            if apps.is_empty() || uptime_ns().saturating_sub(*since) > DESCRIBE_WAIT_NS {
+                let mut text = alloc::string::String::new();
+                for line in desktop.a11y() {
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+                reader.queue.extend(zelqa_window::report(text.as_bytes()));
+                reader.waiting = None;
+            }
+        }
+        if let Some(to) = reader.to {
+            while let Some(message) = reader.queue.front() {
+                if failed(try_send(to, &message.encode())) {
+                    break;
+                }
+                reader.queue.pop_front();
+            }
+        }
     }
 
     /// Takes what the desktop has for the apps.
@@ -484,6 +611,11 @@ impl Apps {
                     Some(FromApp::Described { last, len, data }) => {
                         if let Some(text) = client.told.take(last, &data[..usize::from(len)]) {
                             desktop.set_app_description(app, text);
+                            if let Some((apps, _)) =
+                                self.reader.as_mut().and_then(|r| r.waiting.as_mut())
+                            {
+                                apps.retain(|a| *a != app);
+                            }
                         }
                     }
                     Some(FromApp::Writing { on }) => {

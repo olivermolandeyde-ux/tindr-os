@@ -479,6 +479,68 @@ fn drive_app(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<
     see("desktop-overview-chosen")
 }
 
+/// `reader`: opens the calculator, starts the screen reader with its test key and waits
+/// for it to have said what is on the screen: the window and every key in it.
+fn drive_reader(sock: &Path, png: &Path, golden: &Golden, serial: &Path) -> Result<(), String> {
+    open_from_dock(sock, png, golden, zelqa_desktop::AppId::Calculator)?;
+    // The app has to be there to answer.
+    std::thread::sleep(Duration::from_secs(5));
+    let said = || -> Result<String, String> {
+        let log = std::fs::read(serial).map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&log).into_owned())
+    };
+    if said()?.contains("reader: ") {
+        return Err("the reader spoke before it was started".into());
+    }
+    {
+        let mut q = crate::qmp::Qmp::connect(sock, Duration::from_secs(10))?;
+        let keys = [
+            key_event("ctrl", true),
+            key_event("alt", true),
+            key_event("r", true),
+            key_event("r", false),
+            key_event("alt", false),
+            key_event("ctrl", false),
+        ]
+        .join(",");
+        q.execute(
+            "input-send-event",
+            Some(&format!(r#"{{"events":[{keys}]}}"#)),
+        )?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let log = loop {
+        let log = said()?;
+        if log.contains("reader: done") {
+            break log;
+        }
+        if Instant::now() > deadline {
+            return Err("the reader did not finish".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let lines: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.split_once("reader: ").map(|p| p.1.trim_end()))
+        .collect();
+    let window = lines
+        .iter()
+        .any(|l| l.starts_with("window ") && l.contains("app=calculator"));
+    if !window {
+        return Err("the reader was not told of the window".into());
+    }
+    let keys = [
+        "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "+", "=", "C",
+    ];
+    for key in keys {
+        let line = format!("element app=calculator role=knapp name=\"{key}\" state=\"\"");
+        if !lines.contains(&line.as_str()) {
+            return Err(format!("the reader was not told of {line}"));
+        }
+    }
+    Ok(())
+}
+
 /// Waits until `n` processes of Varde apps have ended. The kernel says so when a
 /// process is gone, not when somebody has asked for it.
 fn wait_exits(serial: &Path, n: usize) -> Result<(), String> {
@@ -1004,6 +1066,10 @@ pub fn run_test(
                     return wait_screen(sock, png, golden)
                         .map(|_| ())
                         .map_err(|e| format!("at 00:13: {e}"));
+                }
+                if name == "reader" {
+                    let golden = golden.ok_or("reader needs a golden")?;
+                    return drive_reader(sock, png, golden, serial_log);
                 }
                 if name == "display-restart" {
                     // The keyboard must reach the display service that took over.

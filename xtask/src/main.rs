@@ -1437,6 +1437,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // The screen reader is started on an open app and says what is in it.
+        name: "reader",
+        payload: Payload::Zelqa {
+            cmdline: "test=reader",
+        },
+        base_timeout_secs: 90,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         name: "xfer",
         payload: Payload::Zelqa {
             cmdline: "test=xfer",
@@ -2403,6 +2415,7 @@ fn launch_for(
             | "endurance"
             | "desktop-tablet"
             | "display-restart"
+            | "reader"
             | "app-window"
             | "app-files"
             | "app-images"
@@ -2633,7 +2646,7 @@ fn golden_scene(t: &QemuTest) -> &'static str {
         _ if t.name == "app-welcome" => "desktop-welcome",
         _ if t.name == "app-terminal" => "desktop-terminal",
         _ if t.name == "app-nett" => "desktop-nett",
-        _ if t.name == "display-restart" => "desktop-empty",
+        _ if t.name == "display-restart" || t.name == "reader" => "desktop-empty",
         _ if t.name == "clock" => "desktop-clock",
         // A normal boot ends on the desktop, drawn by the display service.
         Payload::SystemImage { .. } => "desktop-empty",

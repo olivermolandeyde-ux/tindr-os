@@ -2662,3 +2662,22 @@ ikke det kjørende systemet. Det kjørende systemet brukte 93–95 MB i stresste
 Valg: (a) ny referanse (`cargo xtask bench --update-baseline`), (b) finne og fjerne de 12 MB
 først. Ikke gjort: referansen er en vakt, og den heves ikke uten Olivers ja. Anbefaling: a,
 etter en titt på om bakgrunnsbildet holdes i minnet mer enn én gang.
+
+## 26. desember: hvem får lese skjermen (M22 T6)
+
+En skjermleser får vite alt som står på skjermen, så tillatelsen må ikke kunne tas av en
+vilkårlig app.
+
+1. Et åpent navn i Registry som skjermleseren slår opp: enkelt, men da kan hvem som helst
+   slå det opp. Forkastet.
+2. `grant = reading` i tjenestemanifestet, delt ut av Hearth: krever nytt systemkall og
+   en ny vei fra Hearth til skrivebordet.
+3. Skrivebordet starter selv skjermleseren og gir bare den en Gate. Tillatelsen er
+   håndtaket; ingen annen Task kan få det. Ingen ny kode i kjernen for selve tillatelsen.
+4. Skrivebordet leser opp selv: ingen egen Task, men all leserlogikk inn i skrivebordet.
+
+Valgt: 3. Ingen bryter i Innstillinger ennå, siden det ikke finnes noen stemme å skru på
+(tekst til tale er utsatt); en bryter uten lyd ville vært en kulisse. Leseren startes i dag
+bare med Ctrl+Alt+R når maskinen er startet med `test=reader`, og skriver linjene til
+loggen. Uten det valget finnes det ingen måte å starte den på, så innholdet på skjermen
+havner ikke i loggen på en vanlig maskin.

@@ -184,6 +184,45 @@ fn failed(rc: u64) -> bool {
     rc >= u64::MAX - 64
 }
 
+/// The number the display gives the program that is to be the screen reader.
+const READER: u64 = 100;
+
+/// Asks the display for what is on the screen and says it, line by line. There is no
+/// voice yet: the lines go to the log, where the test of the reader finds them. Only the
+/// program the display started as its reader is answered.
+fn read_the_screen(display: u64) -> ! {
+    let events = gate_create();
+    let theirs = share(events);
+    must(!failed(events) && !failed(theirs), "no gate");
+    let hello = FromApp::Hello {
+        width: 0,
+        height: 0,
+    };
+    let sent = send_handle(display, &hello.encode(), theirs);
+    must(!failed(sent), "the display is gone");
+    must(
+        !failed(send(display, &FromApp::Read.encode())),
+        "the display is gone",
+    );
+    let mut told = zelqa_window::Told::default();
+    let mut message = [0u8; 32];
+    loop {
+        let mut handle = 0;
+        let n = recv_handle(events, &mut message, &mut handle);
+        must(!failed(n), "the gate is gone");
+        let Some(ToApp::Report { last, len, data }) = ToApp::decode(&message[..n as usize]) else {
+            continue;
+        };
+        if let Some(text) = told.take(last, &data[..usize::from(len)]) {
+            for line in text.lines() {
+                say(&alloc::format!("reader: {line}\n"));
+            }
+            say("reader: done\n");
+            exit_now(0)
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     // An app runs confined. If it can start a program it is not, and it does not go on.
@@ -201,6 +240,10 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         display = host();
     }
     must(!failed(display), "nobody invited it");
+
+    if a0 == READER {
+        read_the_screen(display);
+    }
 
     let settings = Settings::default();
     let (package, width, wanted) = APPS.get(a0 as usize).copied().unwrap_or((&[], 320, 0));
@@ -325,6 +368,8 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
                 dy: dy.into(),
             }),
             Some(ToApp::Shown) => showing = false,
+            // Only the screen reader is sent the desktop's report.
+            Some(ToApp::Report { .. }) => {}
             Some(ToApp::Describe) => {
                 let text = zelqa_varde::a11y::lines(&app.describe());
                 for piece in zelqa_window::described(text.as_bytes()) {
