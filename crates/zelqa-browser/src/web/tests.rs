@@ -1772,3 +1772,22 @@ fn margins_that_pull_back_count_with_those_they_meet() {
         3
     );
 }
+
+#[test]
+fn a_box_round_mixed_letters_is_wide_enough_for_them() {
+    for px in 11..40 {
+        let css = format!("span {{ display: inline-block; font-size: {px}px }}");
+        let body = "<span>Vi <b>har</b> <i>nye</i> ord, <a href=x>lenke</a> <b>og <i>mer</i></b> her.</span>";
+        let shown = sized(&css, body, 3000);
+        let lines: Vec<i32> = shown
+            .layout
+            .paints
+            .iter()
+            .filter_map(|p| match p {
+                Paint::Text { baseline, .. } => Some(*baseline),
+                _ => None,
+            })
+            .collect();
+        assert!(lines.iter().all(|l| *l == lines[0]), "{px}: {lines:?}");
+    }
+}

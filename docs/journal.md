@@ -2862,3 +2862,7 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   lov, striper mellom celler, skygger inne i bokser, merket i `summary`, `<col>` og fast tabelloppsett, grunnlinje
   for bokser i en linje og merker i lister i lister. Tretten nye tester, også for feilene vurdereren la inn.
 - `app-nett`, `net-http` og `browser` er grønne i QEMU på begge arkitekturer med skriftene, og `check` er OK.
+- **Fjerde vurdering av nettleseren** (4ad7939): 4 («nær 5») og 4. Rettet: plass og størrelse for bakgrunner, bredden
+  på rutenett i en linje, myk bindestrek og `<wbr>`, loddrett plassering i tabeller, form med bare høyde, stor
+  forbokstav, egne merker i lister, bokser øverst og nederst i linja, og små bokser med blandet skrift som brøt
+  linja. Tolv nye tester. Stakktesten fanget at dype sider igjen brukte for mye (3472 byte per nivå, nå 672).

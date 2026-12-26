@@ -30,7 +30,8 @@ Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
 
 Kjente mangler i stilen: vridde og skalerte bokser tegnes rette, tekst i flere spalter
 (`columns`) står i én, `conic-gradient` blir én farge, og ingenting beveger seg. Bokstaver
-som slås sammen (`fi`) tegnes hver for seg. Våre egne skrifter mangler ✓, ♥, ★ og
+som slås sammen (`fi`) tegnes hver for seg, og `::first-line`, små versaler, `word-spacing`,
+`hwb()` og bølgete streker gjør ingenting. Våre egne skrifter mangler ✓, ♥, ★ og
 bildetegn (emoji).
 
 Wi-Fi: se `docs/wifi-plan.md`.

@@ -75,8 +75,8 @@ pub struct Lines<'b> {
     used: i32,
     /// The last place in the line where it may be broken.
     may: Option<usize>,
-    /// There is space after what came last.
-    pending: bool,
+    /// How wide the space after what came last is.
+    pending: Option<i32>,
     /// The parts of a line that are open, and where they begin on this one.
     spans: Vec<(&'b Bx, i32, bool)>,
     space: Option<(*const Look, i32)>,
@@ -100,7 +100,7 @@ impl<'b> Lines<'b> {
             row: Vec::new(),
             used: 0,
             may: None,
-            pending: false,
+            pending: None,
             spans: Vec::new(),
             space: None,
             marks: Vec::new(),
@@ -156,7 +156,7 @@ impl<'b> Lines<'b> {
                 let wide = wide(" ", look);
                 self.push(Put::Space(wide));
             } else {
-                self.pending = true;
+                self.pending = Some(wide(" ", look));
             }
         }
     }
@@ -208,7 +208,8 @@ impl<'b> Lines<'b> {
         let kept = b.look.spaces == Spaces::Kept;
         let holds = b.look.spaces == Spaces::NoWrap;
         let mut spaces = word.spaces;
-        let after = core::mem::take(&mut self.pending);
+        let before = self.pending.take();
+        let after = before.is_some();
         let may = word.may || (after && !holds);
         // A space after words of another kind stands by itself.
         let same =
@@ -219,7 +220,7 @@ impl<'b> Lines<'b> {
             spaces = 0;
         } else if (after || (spaces > 0 && !same && !kept)) && self.is_begun() {
             let look = b.look.clone();
-            let space = self.space_of(&look);
+            let space = self.space_of(&look).max(before.unwrap_or(0));
             self.may = if may { Some(self.row.len()) } else { self.may };
             self.push(Put::Space(space));
             spaces = 0;
@@ -316,9 +317,7 @@ impl<'b> Lines<'b> {
     /// A box that stands in the line as if it were a word.
     pub fn whole(&mut self, frag: Frag<'b>, margin: [i32; 4], next: Next<'_>) {
         let holds = self.look.spaces == Spaces::NoWrap;
-        if core::mem::take(&mut self.pending) && self.is_begun() {
-            let look = self.look.clone();
-            let space = self.space_of(&look);
+        if let Some(space) = self.pending.take().filter(|_| self.is_begun()) {
             self.push(Put::Space(space));
         }
         let wide = parts(frag.w + margin[1] + margin[3]);
@@ -346,10 +345,8 @@ impl<'b> Lines<'b> {
     }
 
     pub fn open(&mut self, b: &'b Bx, w: i32) {
-        if self.pending && self.is_begun() && self.look.spaces != Spaces::NoWrap {
-            self.pending = false;
-            let look = self.look.clone();
-            let space = self.space_of(&look);
+        if self.pending.is_some() && self.is_begun() && self.look.spaces != Spaces::NoWrap {
+            let space = self.pending.take().unwrap_or(0);
             self.may = Some(self.row.len());
             self.push(Put::Space(space));
         }
@@ -369,7 +366,7 @@ impl<'b> Lines<'b> {
         if let Some(look) = broken.filter(|_| empty) {
             self.y += look.line_height();
         }
-        self.pending = false;
+        self.pending = None;
     }
 
     /// Gives what is on the line its place, and when it is to be `full` shares out the
@@ -651,7 +648,8 @@ pub struct Wants {
     /// Of the piece that cannot be broken, and of the line, so far.
     piece: i32,
     line: i32,
-    pending: bool,
+    /// How wide the space after what came last is.
+    pending: Option<i32>,
     beside: i32,
 }
 
@@ -685,10 +683,11 @@ impl Wants {
                     let space = wide(" ", &kid.look);
                     for word in words {
                         let pending = core::mem::take(&mut self.pending);
-                        let spaces = i32::from(word.spaces.max(u16::from(pending)));
-                        let gap = if self.line > 0 { spaces * space } else { 0 };
+                        let own = i32::from(word.spaces) * space;
+                        let gap = own.max(pending.map_or(0, |p| p.max(space)));
+                        let gap = if self.line > 0 { gap } else { 0 };
                         let holds = kid.look.spaces == Spaces::NoWrap;
-                        if word.may || (pending && !holds) {
+                        if word.may || (pending.is_some() && !holds) {
                             self.part();
                             self.piece = word.wide;
                         } else {
@@ -696,14 +695,23 @@ impl Wants {
                         }
                         self.line = self.line.saturating_add(gap + word.wide);
                     }
-                    self.pending |= *after;
+                    if *after {
+                        self.pending = Some(space);
+                    }
                 }
                 Kind::Break => {
                     self.part();
                     self.most = self.most.max(self.line.saturating_add(parts(self.beside)));
-                    (self.line, self.beside, self.pending) = (0, 0, false);
+                    (self.line, self.beside, self.pending) = (0, 0, None);
                 }
                 Kind::Box if kid.look.display == Display::Inline => {
+                    // The space before it is that of what it stands in.
+                    if let Some(gap) = self.pending.take_if(|_| self.line > 0) {
+                        if kid.look.spaces != Spaces::NoWrap {
+                            self.part();
+                        }
+                        self.line = self.line.saturating_add(gap);
+                    }
                     let e = edges(&kid.look, 0);
                     let (left, right) = (
                         parts(e[3] + margins(&kid.look, 3)),
@@ -718,10 +726,8 @@ impl Wants {
                 Kind::Box => {
                     let (least, most) = flow.wants(kid);
                     let m = margins(&kid.look, 1) + margins(&kid.look, 3);
-                    let gap = match core::mem::take(&mut self.pending) && self.line > 0 {
-                        true => wide(" ", &kid.look),
-                        false => 0,
-                    };
+                    let gap = core::mem::take(&mut self.pending).filter(|_| self.line > 0);
+                    let gap = gap.unwrap_or(0);
                     self.part();
                     self.least = self.least.max(parts(least + m));
                     self.line = self.line.saturating_add(gap + parts(most + m));
