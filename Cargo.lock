@@ -1048,12 +1048,14 @@ version = "0.0.1"
 name = "zelqa-desktop"
 version = "0.0.1"
 dependencies = [
+ "ed25519-dalek",
  "zelqa-browser",
  "zelqa-design",
  "zelqa-experience",
  "zelqa-font",
  "zelqa-gfx",
  "zelqa-jpeg",
+ "zelqa-konto",
  "zelqa-look",
  "zelqa-png",
  "zelqa-search",

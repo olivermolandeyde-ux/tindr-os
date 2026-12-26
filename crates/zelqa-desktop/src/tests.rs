@@ -4977,7 +4977,7 @@ fn help_for_a_forgotten_password_comes_after_three_wrong_ones_and_unlocks_nothin
     d.set_viewport(1280, 800);
     d.load_user(&user_record("Ola"));
     let link = d.sign_in_forgot_center();
-    let forgot = |d: &Desktop| d.a11y()[0].starts_with("sign-in forgot:");
+    let forgot = |d: &Desktop| d.a11y()[0].starts_with("sign-in forgot: email=false");
     for _ in 0..2 {
         type_and_enter(&mut d, "feil");
     }
@@ -5060,4 +5060,129 @@ fn the_lock_drops_what_was_typed_before_it_and_says_what_went_wrong() {
     d.user_not_kept();
     assert_eq!(d.account_answer(), answer::NOT_KEPT);
     assert!(d.user_record().is_none() && !d.locked());
+}
+
+/// The service's answer to a sign-in: the signature of the machine and the challenge in
+/// the question, by `key`.
+fn signed_answer(key: &ed25519_dalek::SigningKey, question: &str) -> String {
+    use ed25519_dalek::Signer;
+    let field = |name: &str| {
+        let after = question.split_once(&format!("\"{name}\":\"")).unwrap().1;
+        String::from(after.split_once('"').unwrap().0)
+    };
+    let message = format!(
+        "zelqa-logginn-1\n{}\n{}\n",
+        field("maskin"),
+        field("utfordring")
+    );
+    let signature = key.sign(message.as_bytes()).to_bytes();
+    let hex: String = signature.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{{\"ok\": true, \"signatur\": \"{hex}\"}}")
+}
+
+#[test]
+fn a_code_from_the_users_address_lets_in_and_only_a_signed_one() {
+    use crate::{account_answer as answer, mail_word as word};
+    use zelqa_window::{field, setting};
+    let key = ed25519_dalek::SigningKey::from_bytes(&[11; 32]);
+    // Signed in, the address is registered: a code is asked for and handed back.
+    let mut d = Desktop::new();
+    d.offer_salt([6; 16]);
+    d.said(field::NAME, "Ola");
+    d.said(field::PASSWORD, "hemmelig");
+    assert_eq!(d.make_user(), answer::DONE);
+    let record = d.user_record().unwrap();
+    let ask = |d: &mut Desktop, key: u8| {
+        d.set_app_setting(key, 1);
+        d.account_request()
+    };
+    d.said(field::EMAIL, "tull");
+    assert_eq!(ask(&mut d, setting::SEND_CODE), None);
+    assert_eq!(d.mail_word(), word::BAD_ADDRESS);
+    d.said(field::EMAIL, " Ola@X.no ");
+    let (path, body) = ask(&mut d, setting::SEND_CODE).unwrap();
+    assert_eq!(
+        (path, body.as_str()),
+        ("/v1/registrer", "{\"epost\":\"ola@x.no\"}")
+    );
+    d.account_reply(200, b"{\"ok\": true}");
+    assert_eq!(d.mail_word(), word::SENT);
+    d.offer_random([0x2a; 16]);
+    d.said(field::CODE, "12345678");
+    let (path, body) = ask(&mut d, setting::CONFIRM_MAIL).unwrap();
+    assert_eq!(path, "/v1/bekreft");
+    assert!(body.contains(&"2a".repeat(16)), "{body}");
+    assert!(!d.mail_confirmed());
+    d.account_reply(403, b"{\"ok\": false}");
+    assert_eq!(d.mail_word(), word::WRONG_CODE);
+    d.said(field::CODE, "87654321");
+    ask(&mut d, setting::CONFIRM_MAIL).unwrap();
+    d.account_reply(200, b"{\"ok\": true}");
+    assert!(d.mail_confirmed() && d.mail_word() == word::CONFIRMED);
+    let mail = d.mail_record().unwrap();
+    assert_eq!(
+        mail,
+        format!("maskin={}\nepost=ola@x.no\n", "2a".repeat(16))
+    );
+
+    // The next start: locked, three wrong ones, and the page.
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.trust_key(key.verifying_key().to_bytes());
+    d.load_mail(&mail);
+    d.load_user(&record);
+    for _ in 0..3 {
+        type_and_enter(&mut d, "feil");
+    }
+    d.handle(Key::Tab);
+    assert!(d.a11y()[0].starts_with("sign-in forgot: email=true code-field=false"));
+    d.handle(Key::Enter);
+    let (path, _) = d.account_request().unwrap();
+    assert_eq!(path, "/v1/glemt");
+    d.account_reply(200, b"{\"ok\": true}");
+    assert!(d.a11y()[0].contains("code-field=true"));
+    let try_code = |d: &mut Desktop| {
+        d.offer_random([7; 16]);
+        type_and_enter(d, "11112222");
+        d.account_request().unwrap()
+    };
+    // Saying yes, a signature of another key, and no answer at all: still locked.
+    let (path, question) = try_code(&mut d);
+    assert_eq!(path, "/v1/logginn");
+    d.account_reply(200, b"{\"ok\": true}");
+    assert!(d.locked());
+    let other = ed25519_dalek::SigningKey::from_bytes(&[12; 32]);
+    let (_, q) = try_code(&mut d);
+    d.account_reply(200, signed_answer(&other, &q).as_bytes());
+    assert!(d.locked());
+    // An answer to an earlier question is not an answer to this one.
+    let (_, q) = {
+        d.offer_random([8; 16]);
+        type_and_enter(&mut d, "11112222");
+        d.account_request().unwrap()
+    };
+    d.account_reply(200, signed_answer(&key, &question).as_bytes());
+    assert!(d.locked(), "an old answer was taken: {q}");
+    let (_, q) = try_code(&mut d);
+    d.account_reply(200, signed_answer(&key, &q).as_bytes());
+    assert!(!d.locked());
+
+    // In by a code, a new password is set without the old one, once.
+    d.offer_salt([9; 16]);
+    d.said(field::PASSWORD, "nytt passord");
+    d.set_app_setting(setting::NEW_PASSWORD, 1);
+    assert_eq!(d.account_answer(), answer::DONE);
+    let changed = d.user_record().unwrap();
+    assert_ne!(changed, record);
+    d.offer_salt([10; 16]);
+    d.said(field::OLD, "feil");
+    d.said(field::PASSWORD, "enda et");
+    d.set_app_setting(setting::NEW_PASSWORD, 1);
+    assert_eq!(d.account_answer(), answer::WRONG);
+    assert_eq!(d.user_record().unwrap(), changed);
+    d.said(field::OLD, "nytt passord");
+    d.said(field::PASSWORD, "enda et");
+    d.set_app_setting(setting::NEW_PASSWORD, 1);
+    assert_eq!(d.account_answer(), answer::DONE);
+    assert!(d.password_forgotten());
 }

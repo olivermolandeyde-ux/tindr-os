@@ -3,7 +3,9 @@
 //! field for the password with an arrow in it. Enter or the arrow tries it. The
 //! password never leaves the desktop.
 
-use crate::{Desktop, FontStyle, Key, account_answer, draw_text, inside, look, style, text_w, ts};
+use crate::{
+    Desktop, FontStyle, Key, account_answer, draw_text, inside, look, mail_word, style, text_w, ts,
+};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -49,22 +51,14 @@ fn back_link(w: i32, h: i32, k: i32) -> Rect {
     Rect::new(r.x, r.y + 56 * k, r.w, r.h)
 }
 
-/// The edge of what is not built yet: broken, as the settings app draws it. The dashes
-/// are set out so that each side begins and ends with one.
-fn coming(c: &mut Canvas<'_>, r: Rect, k: i32) {
-    let dash = 6 * k;
-    let places = |length: i32| {
-        let n = ((length + dash) / (2 * dash)).max(2);
-        (0..n).map(move |i| i * (length - dash).max(0) / (n - 1))
-    };
-    for x in places(r.w) {
-        for y in [r.y, r.y + r.h - k] {
-            c.fill_round_rect(Rect::new(r.x + x, y, dash, k), 0, WHITE, 200);
-        }
-    }
-    for y in places(r.h) {
-        for x in [r.x, r.x + r.w - k] {
-            c.fill_round_rect(Rect::new(x, r.y + y, k, dash), 0, WHITE, 200);
+/// The arrow in the round button `a`.
+fn draw_arrow(c: &mut Canvas<'_>, a: Rect, ink: Color, k: i32) {
+    let (cx, cy) = (a.x + a.w / 2, a.y + a.h / 2);
+    c.fill_round_rect(Rect::new(cx - 7 * k, cy - k, 13 * k, 2 * k), 0, ink, 255);
+    for i in 0..6 * k {
+        for side in [-1, 1] {
+            let dot = Rect::new(cx + 6 * k - i, cy + side * i - k, 2 * k, 2 * k);
+            c.fill_round_rect(dot, 0, ink, 255);
         }
     }
 }
@@ -103,11 +97,48 @@ impl Desktop {
         } else if self.forgot_shows() {
             if inside(back_link(w, h, k), x, y) {
                 self.show_forgot(false);
+            } else if self.mail.sent_to_lock {
+                if inside(arrow(w, h, k), x, y) {
+                    self.mail_sign_in();
+                }
+            } else if inside(field(w, h, k), x, y) {
+                self.mail_forgot();
             }
         } else if inside(arrow(w, h, k), x, y) {
             self.sign_in_key(Key::Enter);
         } else if inside(link(w, h, k), x, y) {
             self.show_forgot(true);
+        }
+    }
+
+    /// A key on the page about a forgotten password: the code is written there.
+    pub(crate) fn forgot_key(&mut self, key: Key) {
+        match key {
+            Key::Escape => self.show_forgot(false),
+            Key::Enter if !self.mail_confirmed() => self.show_forgot(false),
+            Key::Enter if self.mail.sent_to_lock => self.mail_sign_in(),
+            Key::Enter => self.mail_forgot(),
+            Key::Char(c) if self.mail.sent_to_lock && c.is_ascii_digit() => {
+                if self.mail.code.len() < 8 {
+                    self.mail.code.push(c);
+                }
+            }
+            Key::Backspace => {
+                self.mail.code.pop();
+            }
+            _ => {}
+        }
+    }
+
+    /// What is said on that page.
+    fn forgot_word(&self) -> &'static str {
+        match self.mail_word() {
+            mail_word::SENDING => "Sender …",
+            mail_word::SENT => "Koden kommer på e-post og virker i 10 minutter",
+            mail_word::WRONG_CODE => "Feil eller utløpt kode",
+            mail_word::NO_ANSWER => "Fikk ikke svar. Har maskinen nett?",
+            mail_word::TOO_MANY => "For mange forsøk. Prøv igjen senere",
+            _ => "",
         }
     }
 
@@ -125,8 +156,12 @@ impl Desktop {
 
     pub(crate) fn sign_in_lines(&self) -> Vec<String> {
         if self.forgot_shows() {
-            return vec![String::from(
-                "sign-in forgot: new password by e-mail, coming, not available",
+            return vec![format!(
+                "sign-in forgot: email={} code-field={} digits={} word=\"{}\"",
+                self.mail_confirmed(),
+                self.mail.sent_to_lock,
+                self.mail.code.len(),
+                self.forgot_word()
             )];
         }
         let offered = if self.may_have_forgotten() {
@@ -217,14 +252,7 @@ impl Desktop {
             _ => (p.accent, Color::rgb(16, 18, 22)),
         };
         c.fill_round_rect(a, a.h / 2, ground, if letters == 0 { 45 } else { 255 });
-        let (cx, cy) = (a.x + a.w / 2, a.y + a.h / 2);
-        c.fill_round_rect(Rect::new(cx - 7 * k, cy - k, 13 * k, 2 * k), 0, ink, 255);
-        for i in 0..6 * k {
-            for side in [-1, 1] {
-                let dot = Rect::new(cx + 6 * k - i, cy + side * i - k, 2 * k, 2 * k);
-                c.fill_round_rect(dot, 0, ink, 255);
-            }
-        }
+        draw_arrow(c, a, ink, k);
 
         let word = self.sign_in_word();
         if !word.is_empty() {
@@ -236,39 +264,47 @@ impl Desktop {
         }
     }
 
-    /// A new password by e-mail, as it is to be. Nothing on it works yet, and it says so.
+    /// A code by e-mail, and the field it is written in.
     fn draw_forgot(&self, c: &mut Canvas<'_>, below: i32, k: i32) {
         let (w, h) = (c.width(), c.height());
         let black = Color::rgb(0, 0, 0);
         let faint = Color::rgb(190, 196, 204);
+        let p = crate::Theme::Dark.appearance().palette();
         let body = style(ts::BODY, ts::WEIGHT_REGULAR, k);
         let bold = style(ts::BODY, ts::WEIGHT_BOLD, k);
         let f = field(w, h, k);
-        centred(c, "Nytt passord på e-post", below + 30 * k, bold, WHITE, k);
-        c.fill_round_rect(f, 6 * k, black, 150);
-        coming(c, f, k);
-        draw_text(
-            c,
-            "E-postadressen din",
-            f.x + 18 * k,
-            f.y + f.h / 2 + 5 * k,
-            body,
-            faint,
-        );
-        let send = Rect::new((w - 130 * k) / 2, f.y + f.h + 12 * k, 130 * k, 34 * k);
-        c.fill_round_rect(send, 6 * k, black, 150);
-        coming(c, send, k);
-        centred(c, "Send e-post", send.y + 22 * k, body, faint, k);
-        centred(
-            c,
-            "Virker ikke ennå.",
-            send.y + send.h + 26 * k,
-            body,
-            WHITE,
-            k,
-        );
+        centred(c, "Glemt passordet", below + 30 * k, bold, WHITE, k);
+        let word = self.forgot_word();
+        if !self.mail_confirmed() {
+            let why = "Ingen e-post er registrert på denne maskinen.";
+            centred(c, why, f.y + 26 * k, body, WHITE, k);
+        } else if !self.mail.sent_to_lock {
+            c.fill_round_rect(f, f.h / 2, p.accent, 255);
+            let text = "Send kode på e-post";
+            let x = (w - text_w(text, bold)) / 2;
+            let ink = Color::rgb(16, 18, 22);
+            draw_text(c, text, x, f.y + f.h / 2 + 5 * k, bold, ink);
+        } else {
+            let edge = Rect::new(f.x - k, f.y - k, f.w + 2 * k, f.h + 2 * k);
+            c.fill_round_rect(edge, edge.h / 2, WHITE, 80);
+            c.fill_round_rect(f, f.h / 2, black, 170);
+            let code = self.mail.code.as_str();
+            let (text, color) = match code.is_empty() {
+                true => ("Kode, åtte sifre", faint),
+                false => (code, WHITE),
+            };
+            draw_text(c, text, f.x + 18 * k, f.y + f.h / 2 + 5 * k, body, color);
+            let a = arrow(w, h, k);
+            let ready = code.len() == 8;
+            let ground = if ready { p.accent } else { WHITE };
+            c.fill_round_rect(a, a.h / 2, ground, if ready { 255 } else { 45 });
+            let ink = if ready { Color::rgb(16, 18, 22) } else { WHITE };
+            draw_arrow(c, a, ink, k);
+        }
+        if !word.is_empty() {
+            centred(c, word, f.y + f.h + 30 * k, body, WHITE, k);
+        }
         let back = back_link(w, h, k);
-        let p = crate::Theme::Dark.appearance().palette();
         centred(c, "Tilbake", back.y + 20 * k, body, p.accent, k);
     }
 }

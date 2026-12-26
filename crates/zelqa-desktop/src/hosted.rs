@@ -261,6 +261,9 @@ impl Desktop {
         out[usize::from(setting::WELCOME)] = self.welcome;
         out[usize::from(setting::ACCOUNT)] = u32::from(self.user_name().is_some());
         out[usize::from(setting::ACCOUNT_ANSWER)] = self.account_answer();
+        out[usize::from(setting::MAIL)] =
+            u32::from(self.mail_confirmed()) + 2 * u32::from(self.mail.may_reset);
+        out[usize::from(setting::MAIL_ANSWER)] = self.mail_word();
         let prefs = self.prefs;
         out[usize::from(setting::CLOCK)] = u32::from(prefs.clock());
         out[usize::from(setting::ICONS)] = u32::from(prefs.icons());
@@ -400,6 +403,18 @@ impl Desktop {
             // The answer is told the app with the other settings.
             setting::MAKE_USER => {
                 self.make_user();
+                return false;
+            }
+            setting::SEND_CODE => {
+                self.mail_register();
+                return false;
+            }
+            setting::CONFIRM_MAIL => {
+                self.mail_confirm();
+                return false;
+            }
+            setting::NEW_PASSWORD => {
+                self.new_password();
                 return false;
             }
             setting::PLAY => {

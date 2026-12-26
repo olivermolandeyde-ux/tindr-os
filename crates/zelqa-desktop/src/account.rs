@@ -29,6 +29,14 @@ struct Secret {
 }
 
 impl Secret {
+    fn set(&mut self, text: &str) {
+        self.wipe();
+        if let Some(room) = self.bytes.get_mut(..text.len()) {
+            room.copy_from_slice(text.as_bytes());
+            self.len = text.len();
+        }
+    }
+
     fn push(&mut self, c: char) {
         let letters = core::str::from_utf8(&self.bytes[..self.len]);
         if letters.map_or(0, |p| p.chars().count()) >= zelqa_user::MOST_PASSWORD {
@@ -67,6 +75,8 @@ pub(crate) struct Account {
     user: Option<User>,
     name: String,
     secret: Secret,
+    /// The password there is, handed over with a new one.
+    old: Secret,
     salt: Option<[u8; zelqa_user::SALT]>,
     failures: u32,
     /// Seconds since start before which no password is tried.
@@ -94,6 +104,10 @@ impl Default for Account {
             user: None,
             name: String::new(),
             secret: Secret {
+                bytes: [0; MOST_SAID],
+                len: 0,
+            },
+            old: Secret {
                 bytes: [0; MOST_SAID],
                 len: 0,
             },
@@ -150,9 +164,7 @@ impl Desktop {
             return;
         }
         if self.account.forgot {
-            if matches!(key, Key::Enter | Key::Escape) {
-                self.account.forgot = false;
-            }
+            self.forgot_key(key);
             return;
         }
         // The keyboard's way to the link about a forgotten password.
@@ -189,6 +201,8 @@ impl Desktop {
 
     pub(crate) fn show_forgot(&mut self, on: bool) {
         self.account.forgot = on && self.may_have_forgotten();
+        self.mail.code.clear();
+        self.mail.word = crate::mail_word::NONE;
         self.account.secret.wipe();
         self.account.answer = answer::NONE;
     }
@@ -238,14 +252,10 @@ impl Desktop {
     pub fn said(&mut self, which: u8, text: &str) {
         match which {
             field::NAME => self.account.name = text.into(),
-            field::PASSWORD => {
-                let secret = &mut self.account.secret;
-                secret.wipe();
-                if let Some(room) = secret.bytes.get_mut(..text.len()) {
-                    room.copy_from_slice(text.as_bytes());
-                    secret.len = text.len();
-                }
-            }
+            field::PASSWORD => self.account.secret.set(text),
+            field::OLD => self.account.old.set(text),
+            field::EMAIL => self.mail.pending = text.chars().take(254).collect(),
+            field::CODE => self.mail.code = text.chars().take(8).collect(),
             _ => {}
         }
     }
@@ -303,6 +313,54 @@ impl Desktop {
             account.locked = false;
         }
         account.answer
+    }
+
+    /// A code from the user's own address has been believed.
+    pub(crate) fn let_in_by_code(&mut self) {
+        self.account.secret.wipe();
+        self.account.failures = 0;
+        self.account.forgot = false;
+        self.account.locked = false;
+        self.mail.may_reset = true;
+        self.mail.sent_to_lock = false;
+        self.notify(
+            "Du er logget inn",
+            "Lag et nytt passord under Innstillinger → Bruker",
+        );
+    }
+
+    /// Puts the password handed over in place of the old one. The old one is asked for,
+    /// except right after signing in with a code.
+    pub(crate) fn new_password(&mut self) {
+        let account = &mut self.account;
+        let old = core::str::from_utf8(&account.old.bytes[..account.old.len]);
+        let allowed = self.mail.may_reset
+            || account
+                .user
+                .as_ref()
+                .is_some_and(|u| old.is_ok_and(|p| u.verify(p)));
+        account.old.wipe();
+        let password = core::str::from_utf8(&account.secret.bytes[..account.secret.len]);
+        let made = match (&account.user, account.salt) {
+            (Some(user), Some(salt)) if allowed => {
+                User::new(user.name(), password.unwrap_or(""), salt)
+            }
+            _ => Err(Refused::NoRoom),
+        };
+        account.answer = match made {
+            Ok(user) => {
+                account.user = Some(user);
+                account.salt = None;
+                self.mail.may_reset = false;
+                self.mail.word = crate::mail_word::PASSWORD_SET;
+                answer::DONE
+            }
+            Err(Refused::TooShort) => answer::TOO_SHORT,
+            Err(Refused::TooLong) => answer::TOO_LONG,
+            Err(_) if !allowed => answer::WRONG,
+            Err(_) => answer::NO_ROOM,
+        };
+        account.secret.wipe();
     }
 
     /// True when no password is held.

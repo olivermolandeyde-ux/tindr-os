@@ -53,6 +53,11 @@ pub enum FromApp {
 pub mod field {
     pub const NAME: u8 = 0;
     pub const PASSWORD: u8 = 1;
+    /// An e-mail address, and a code mailed to it.
+    pub const EMAIL: u8 = 2;
+    pub const CODE: u8 = 3;
+    /// The password there is, when a new one is to take its place.
+    pub const OLD: u8 = 4;
 }
 /// The longest name or password that is taken, in bytes.
 pub const MOST_SAID: usize = 512;
@@ -244,7 +249,7 @@ pub enum ToApp {
 /// The settings the desktop and its settings app say to each other, each a number.
 pub mod setting {
     /// What the app calls them, in the order of their keys.
-    pub const NAMES: [&str; 34] = [
+    pub const NAMES: [&str; 36] = [
         "mørk",
         "animasjoner",
         "fliser",
@@ -279,6 +284,8 @@ pub mod setting {
         "velkommen",
         "konto",
         "kontosvar",
+        "epost",
+        "epostsvar",
     ];
     pub const DARK: u8 = 0;
     pub const MOTION: u8 = 1;
@@ -331,6 +338,19 @@ pub mod setting {
     /// the machine says so.
     pub const ACCOUNT: u8 = 32;
     pub const ACCOUNT_ANSWER: u8 = 33;
+    /// Whether an e-mail address is confirmed (1), or whether a new password may be
+    /// set without the old one (2 added to it), and what came of the last thing asked
+    /// about the address. Only the machine says so.
+    pub const MAIL: u8 = 34;
+    pub const MAIL_ANSWER: u8 = 35;
+    /// Asked for only: a code to the address handed over, the code of that mail handed
+    /// back, and a new password in place of the old.
+    pub const SEND_CODE: u8 = 205;
+    pub const SEND_CODE_NAME: &str = "send epostkode";
+    pub const CONFIRM_MAIL: u8 = 206;
+    pub const CONFIRM_MAIL_NAME: &str = "bekreft epost";
+    pub const NEW_PASSWORD: u8 = 207;
+    pub const NEW_PASSWORD_NAME: &str = "nytt passord";
     /// Asked for only: make the user from the name and password handed over. See
     /// [`crate::field`].
     pub const MAKE_USER: u8 = 203;
@@ -358,6 +378,15 @@ pub mod setting {
         }
         if name == MAKE_USER_NAME {
             return Some(MAKE_USER);
+        }
+        if name == SEND_CODE_NAME {
+            return Some(SEND_CODE);
+        }
+        if name == CONFIRM_MAIL_NAME {
+            return Some(CONFIRM_MAIL);
+        }
+        if name == NEW_PASSWORD_NAME {
+            return Some(NEW_PASSWORD);
         }
         NAMES.iter().position(|&n| n == name).map(|i| i as u8)
     }
@@ -467,7 +496,7 @@ impl FromApp {
                     data: m[3..].try_into().ok()?,
                 })
             }
-            (TAG_SAID, MAX) if m[1] >> 1 <= field::PASSWORD && usize::from(m[2]) <= PIECE => {
+            (TAG_SAID, MAX) if m[1] >> 1 <= field::OLD && usize::from(m[2]) <= PIECE => {
                 Some(Self::Said {
                     field: m[1] >> 1,
                     last: m[1] & 1 == 1,
@@ -868,7 +897,7 @@ mod tests {
         // A field there is none of, or more bytes than a piece has, is no message.
         let mut m = [0u8; 16];
         m[0] = TAG_SAID;
-        m[1] = 2 << 1;
+        m[1] = (field::OLD + 1) << 1;
         assert_eq!(FromApp::decode(&m), None);
         m[1] = 1;
         m[2] = PIECE as u8 + 1;
