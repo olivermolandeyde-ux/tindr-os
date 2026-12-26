@@ -2846,3 +2846,8 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
 - Åtte innlagte feil: seks ble fanget med en gang. Den sjuende (minste bredde i en rad) fikk en ny
   test. Den åttende endret bare et merke uten virkning, og ble byttet med en ekte feil, som ble fanget.
 - **Stakken:** dype sider brukte mer enn appen har. Rettet, og testes i optimert bygg.
+- **Vurdering av CSS-en** (fersk underagent, 59cd72f): utseende 4, kode og tester 4. Rettet: innhold med
+  `z-index: -1` forsvant, tunge velgere kunne henge siden, `attr()` og tellere, celler uten rad, gjennomsiktig
+  tekst, «…» på lange linjer, gjennomstreking, fargeoverganger i alle retninger med alle farger, runde hjørner
+  som klipper innholdet, tynne tabellstreker, trekanter og navngitte rutelinjer. Tretten nye tester. Ny vurdering kjøres.
+- **Oliver:** «Vi må ha alle fontsa». Sidenes egne skrifter (WOFF2) blir neste steg etter vurderingen.

@@ -4,10 +4,11 @@
 //! computed CSS style, so host renders and QEMU captures are pixel-identical.
 
 use alloc::format;
+use alloc::vec::Vec;
 use zelqa_design::{Color, Palette, type_scale as ts};
 use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, system_fonts};
 
-use crate::layout::{FormState, InputKind, Layout, Paint, PxRect};
+use crate::layout::{FormState, InputKind, Layout, Paint, PxRect, Run, Stop};
 
 fn font(px: u32, bold: bool) -> FontStyle {
     FontStyle {
@@ -74,17 +75,38 @@ pub fn paint_at(
     let shift = |r: PxRect| PxRect::new(r.x * k + origin.0, r.y * k + origin.1, r.w * k, r.h * k);
     // What is drawn now: the whole window, or the part of it the page has cut out.
     let (window, mut clip) = (clip, clip);
+    let mut corners = Corners::default();
     for item in &layout.paints {
         match item {
             Paint::Cut(cut) => {
-                let cut = cut.map_or(Some(window), |cut| intersect(shift(cut), window));
-                clip = cut.unwrap_or(PxRect::new(0, 0, 0, 0));
+                corners.put_back(c);
+                let to = cut.map_or(Some(window), |cut| intersect(shift(cut.rect), window));
+                clip = to.unwrap_or(PxRect::new(0, 0, 0, 0));
+                if let Some((r, round)) = cut.and_then(|cut| cut.round) {
+                    corners = Corners::of(c, shift(r), round * k, clip);
+                }
+            }
+            Paint::Blend {
+                rect,
+                round,
+                run,
+                stops,
+                repeats,
+                piece,
+            } => {
+                let r = shift(*rect);
+                let Some(seen) = intersect(r, clip) else {
+                    continue;
+                };
+                c.within(Rect::new(seen.x, seen.y, seen.w, seen.h), |c| {
+                    let how = (*run, &stops[..], *repeats);
+                    blend_box(c, seen, (r, round * k), how, (piece.0 * k, piece.1 * k), k);
+                });
             }
             Paint::Box {
                 rect,
                 round,
                 fill,
-                down,
                 border,
                 lines,
             } => {
@@ -94,7 +116,7 @@ pub fn paint_at(
                 };
                 let lines = (border.map(|b| b * k), lines);
                 c.within(Rect::new(seen.x, seen.y, seen.w, seen.h), |c| {
-                    paint_box(c, r, round * k, (fill, *down), lines);
+                    paint_box(c, r, round * k, *fill, lines);
                 });
             }
             Paint::Shade {
@@ -248,6 +270,7 @@ pub fn paint_at(
             }
         }
     }
+    corners.put_back(c);
     caret
 }
 
@@ -256,7 +279,7 @@ fn paint_box(
     c: &mut Canvas<'_>,
     r: PxRect,
     round: i32,
-    (fill, down): (&[(Color, u8); 2], bool),
+    fill: (Color, u8),
     (border, lines): ([i32; 4], &[(Color, u8); 4]),
 ) {
     let whole = Rect::new(r.x, r.y, r.w, r.h);
@@ -264,36 +287,42 @@ fn paint_box(
     let lined = border[0] > 0 && lines[0].1 > 0;
     // A line all the way round follows the corners: a ring, by filling twice.
     let ring = even && lined && round > 0;
-    if ring && fill[0] == fill[1] && fill[0].1 == 255 && lines[0].1 == 255 {
+    if ring && fill.1 == 255 && lines[0].1 == 255 {
         let b = border[0];
         c.fill_round_rect(whole, round, lines[0].0, 255);
         let inner = Rect::new(r.x + b, r.y + b, r.w - 2 * b, r.h - 2 * b);
-        c.fill_round_rect(inner, (round - b).max(0), fill[0].0, 255);
+        c.fill_round_rect(inner, (round - b).max(0), fill.0, 255);
         return;
     }
-    if fill[0] == fill[1] {
-        if fill[0].1 > 0 {
-            c.fill_round_rect(whole, round, fill[0].0, fill[0].1);
-        }
-    } else {
-        blend_box(c, r, round, fill, down);
+    if fill.1 > 0 {
+        c.fill_round_rect(whole, round, fill.0, fill.1);
     }
     if ring {
         ring_box(c, r, round, border[0], lines[0]);
         return;
     }
     let [top, right, low, left] = border;
+    let odd = (0..4).any(|n| {
+        let next = (n + 1) % 4;
+        border[n] > 0 && border[next] > 0 && lines[n] != lines[next]
+    });
+    if odd {
+        return slanted(c, r, round, (border, lines));
+    }
     let sides = [
         Rect::new(r.x, r.y, r.w, top),
         Rect::new(r.x + r.w - right, r.y + top, right, r.h - top - low),
         Rect::new(r.x, r.y + r.h - low, r.w, low),
         Rect::new(r.x, r.y + top, left, r.h - top - low),
     ];
+    // Lines on some sides only end in the corners of the box.
+    let mut corners = Corners::of(c, r, round, r);
     for (side, (ink, covers)) in sides.into_iter().zip(lines) {
         if side.w > 0 && side.h > 0 && *covers > 0 {
             c.fill_round_rect(side, 0, *ink, *covers);
         }
     }
+    corners.put_back(c);
 }
 
 /// The shadow `r` with an edge `soft` pixels to each side, where `seen` is, outside `of`.
@@ -333,6 +362,43 @@ fn shade_box(
             x += 1;
         }
     }
+}
+
+/// Lines of several colours round a box: two of them meet in a slant from the corner of
+/// the box to the corner of its inside. A box with no inside is all slants.
+fn slanted(c: &mut Canvas<'_>, r: PxRect, round: i32, lines: ([i32; 4], &[(Color, u8); 4])) {
+    let ([top, right, low, left], inks) = lines;
+    let mut corners = Corners::of(c, r, round, r);
+    // How far in, by how wide the line is, from each side; the nearest has the pixel.
+    let part = |far: i32, wide: i32| match wide {
+        0 => i64::MAX,
+        wide => i64::from(2 * far + 1) * 4096 / i64::from(2 * wide),
+    };
+    for y in r.y.max(0)..(r.y + r.h).min(c.height()) {
+        let (down, up) = (y - r.y, r.y + r.h - 1 - y);
+        let across = down < top || up < low;
+        let mut x = r.x.max(0);
+        while x < (r.x + r.w).min(c.width()) {
+            let (on, back) = (x - r.x, r.x + r.w - 1 - x);
+            if !across && on >= left && back >= right {
+                x = (r.x + r.w - right).max(x + 1);
+                continue;
+            }
+            let parts = [
+                part(down, top),
+                part(back, right),
+                part(up, low),
+                part(on, left),
+            ];
+            let nearest = (0..4).min_by_key(|&n| parts[n]).unwrap_or(0);
+            if parts[nearest] <= 4096 {
+                let (ink, covers) = inks[nearest];
+                c.blend(x, y, ink, covers);
+            }
+            x += 1;
+        }
+    }
+    corners.put_back(c);
 }
 
 /// How far the middle of a pixel is outside a box with round corners, in 1/256 pixels.
@@ -405,19 +471,153 @@ fn ring_box(c: &mut Canvas<'_>, r: PxRect, round: i32, wide: i32, (ink, covers):
     }
 }
 
-/// One colour going over into another, down or across.
-fn blend_box(c: &mut Canvas<'_>, r: PxRect, round: i32, fill: &[(Color, u8); 2], down: bool) {
-    let [(a, from), (b, to)] = *fill;
-    let whole = (if down { r.h } else { r.w } - 1).max(1);
-    let mix = |a: u8, b: u8, at: i32| {
-        (i32::from(a) + (i32::from(b) - i32::from(a)) * at / whole).clamp(0, 255) as u8
+/// The pixels outside the round corners of a box, as they were before something was painted
+/// in it that knows nothing of its corners.
+#[derive(Debug, Default)]
+struct Corners(Vec<(i32, i32, Color, u8)>);
+
+impl Corners {
+    /// Of the box `r`, where `seen` is.
+    fn of(c: &Canvas<'_>, r: PxRect, round: i32, seen: PxRect) -> Self {
+        let round = round.clamp(0, r.w.min(r.h).max(0) / 2);
+        let mut all = Vec::new();
+        for (x, y) in [
+            (r.x, r.y),
+            (r.x + r.w - round, r.y),
+            (r.x, r.y + r.h - round),
+            (r.x + r.w - round, r.y + r.h - round),
+        ] {
+            let Some(part) = intersect(PxRect::new(x, y, round, round), seen) else {
+                continue;
+            };
+            for y in part.y..part.y + part.h {
+                for x in part.x..part.x + part.w {
+                    let out = 255 - covered(r, round, x, y);
+                    if out > 0
+                        && let Some(px) = c.get(x, y)
+                    {
+                        let [_, red, green, blue] = px.to_be_bytes();
+                        all.push((x, y, Color::rgb(red, green, blue), out as u8));
+                    }
+                }
+            }
+        }
+        Corners(all)
+    }
+
+    fn put_back(&mut self, c: &mut Canvas<'_>) {
+        for (x, y, color, out) in self.0.drain(..) {
+            c.blend(x, y, color, out);
+        }
+    }
+}
+
+/// How many shades a blend is worked out in before it is painted.
+const SHADES: usize = 1024;
+
+/// The shades from the first of `stops` to the last.
+fn shades(stops: &[Stop]) -> Vec<(Color, u8)> {
+    let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
+        return Vec::new();
     };
-    for y in r.y.max(0)..(r.y + r.h).min(c.height()) {
-        for x in r.x.max(0)..(r.x + r.w).min(c.width()) {
-            let at = if down { y - r.y } else { x - r.x };
-            let ink = Color::rgb(mix(a.r, b.r, at), mix(a.g, b.g, at), mix(a.b, b.b, at));
-            let own = covered(r, round, x, y) * i32::from(mix(from, to, at)) / 255;
-            c.blend(x, y, ink, own as u8);
+    let span = i64::from(last.at) - i64::from(first.at);
+    let mut at = 0;
+    let mut out = Vec::with_capacity(SHADES);
+    for n in 0..SHADES as i64 {
+        let here = i64::from(first.at) + span * n / (SHADES as i64 - 1);
+        while at + 2 < stops.len() && i64::from(stops[at + 1].at) <= here {
+            at += 1;
+        }
+        let (a, b) = (&stops[at], &stops[(at + 1).min(stops.len() - 1)]);
+        let wide = i64::from(b.at) - i64::from(a.at);
+        let part = if wide > 0 {
+            ((here - i64::from(a.at)) * 256 / wide).clamp(0, 256)
+        } else {
+            256
+        };
+        // Weighed by how much each covers, so that what cannot be seen lends no colour.
+        let covers = i64::from(a.covers) * (256 - part) + i64::from(b.covers) * part;
+        let mix = |of: fn(&Color) -> u8| {
+            let a = i64::from(of(&a.ink)) * i64::from(a.covers) * (256 - part);
+            let b = i64::from(of(&b.ink)) * i64::from(b.covers) * part;
+            ((a + b + covers / 2) / covers.max(1)) as u8
+        };
+        let ink = Color::rgb(mix(|c| c.r), mix(|c| c.g), mix(|c| c.b));
+        out.push((ink, (covers / 256) as u8));
+    }
+    // What is before the first and after the last is theirs, however near they are.
+    out[0] = (first.ink, first.covers);
+    out[SHADES - 1] = (last.ink, last.covers);
+    out
+}
+
+/// Paints a blend in the box `r`, in pieces of the size `piece`, where `seen` is.
+fn blend_box(
+    c: &mut Canvas<'_>,
+    seen: PxRect,
+    (r, round): (PxRect, i32),
+    (run, stops, repeats): (Run, &[Stop], bool),
+    piece: (i32, i32),
+    k: i32,
+) {
+    let shades = shades(stops);
+    let (Some(first), Some(last)) = (stops.first(), stops.last()) else {
+        return;
+    };
+    let from = i64::from(first.at);
+    let span = i64::from(last.at) - from;
+    // The middle of a pixel, in 1/256 CSS pixels from the corner of its piece.
+    let of = |v: i32| i64::from(2 * v + 1) * 128 / i64::from(k);
+    let place = |x: i32, y: i32| -> i64 {
+        let (x, y) = (of(x), of(y));
+        match run {
+            Run::Along { from: a, to: b } => {
+                let (dx, dy) = (
+                    i64::from(b.0) - i64::from(a.0),
+                    i64::from(b.1) - i64::from(a.1),
+                );
+                let along = (x - i64::from(a.0)) * dx + (y - i64::from(a.1)) * dy;
+                let long = ((dx * dx + dy * dy) >> 16).max(1);
+                along / long
+            }
+            Run::Out { at, reach } => {
+                let dx = (x - i64::from(at.0)) * 4096 / i64::from(reach.0);
+                let dy = (y - i64::from(at.1)) * 4096 / i64::from(reach.1);
+                let far = dx.clamp(-1 << 24, 1 << 24).pow(2) + dy.clamp(-1 << 24, 1 << 24).pow(2);
+                zelqa_gfx::isqrt(far) * 16
+            }
+        }
+    };
+    let shade = |at: i64| -> (Color, u8) {
+        let at = at - from;
+        if span <= 0 {
+            return shades[if at < 0 { 0 } else { SHADES - 1 }];
+        }
+        let at = if repeats {
+            at.rem_euclid(span)
+        } else {
+            at.clamp(0, span)
+        };
+        shades[(at * (SHADES as i64 - 1) / span) as usize]
+    };
+    let corner = |v: i32, from: i32, size: i32| v < from + round || v >= from + size - round;
+    let (wide, high) = (piece.0.max(1), piece.1.max(1));
+    // Where it goes straight down a whole row has one colour.
+    let even = matches!(run, Run::Along { from: a, to: b } if a.0 == b.0);
+    for y in seen.y..seen.y + seen.h {
+        let py = (y - r.y).rem_euclid(high);
+        let row = even.then(|| shade(place(0, py)));
+        for x in seen.x..seen.x + seen.w {
+            let (ink, covers) = match row {
+                Some(own) => own,
+                None => shade(place((x - r.x).rem_euclid(wide), py)),
+            };
+            let own = if corner(x, r.x, r.w) && corner(y, r.y, r.h) {
+                (covered(r, round, x, y) * i32::from(covers) / 255) as u8
+            } else {
+                covers
+            };
+            c.blend(x, y, ink, own);
         }
     }
 }

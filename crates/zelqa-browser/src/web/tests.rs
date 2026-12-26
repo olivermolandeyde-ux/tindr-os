@@ -31,7 +31,7 @@ fn boxes(shown: &Shown, hex: &str) -> Vec<(i32, i32, i32, i32)> {
     let want = ink(hex, Ink::BLACK).expect("a colour");
     let each = shown.layout.paints.iter().filter_map(|p| match p {
         Paint::Box { rect, fill, .. } => {
-            let (c, a) = fill[0];
+            let (c, a) = *fill;
             let same = (c.r, c.g, c.b, a) == (want.r, want.g, want.b, want.a);
             same.then_some((rect.x, rect.y, rect.w, rect.h))
         }
@@ -426,7 +426,7 @@ fn what_is_placed_by_numbers_is_there_and_over_the_rest() {
         .paints
         .iter()
         .filter_map(|p| match p {
-            Paint::Box { fill, .. } => Some(fill[0].0.b),
+            Paint::Box { fill, .. } => Some(fill.0.b),
             _ => None,
         })
         .collect();
@@ -788,7 +788,7 @@ fn what_floats_is_over_the_grounds_beside_it_and_under_no_words() {
     let at = |hex| {
         let want = ink(hex, Ink::BLACK).expect("a colour");
         let want = Color::rgb(want.r, want.g, want.b);
-        let is = |p: &Paint| matches!(p, Paint::Box { fill, .. } if fill[0].0 == want);
+        let is = |p: &Paint| matches!(p, Paint::Box { fill, .. } if fill.0 == want);
         shown.layout.paints.iter().position(is).expect("a box")
     };
     let words = |said: &str| {
@@ -842,4 +842,270 @@ fn what_could_be_scrolled_to_in_a_box_is_shown() {
         page(css, "<div class=c><p></p><p></p></div>").layout.height,
         50
     );
+}
+
+/// The page painted, a pixel at a time.
+fn painted(shown: &Shown) -> impl Fn(i32, i32) -> (u8, u8, u8) + use<> {
+    let (w, h) = (shown.layout.width, shown.layout.height);
+    let mut px = std::vec![0u32; (w * h) as usize];
+    let mut c = zelqa_gfx::Canvas::new(&mut px, w as u32, h as u32).expect("a canvas");
+    let light = zelqa_design::Appearance::Light.palette();
+    let white = Color::rgb(255, 255, 255);
+    let clip = PxRect::new(0, 0, w, h);
+    crate::render::paint_at(
+        &mut c,
+        &shown.layout,
+        light,
+        white,
+        ((0, 0), 1),
+        clip,
+        |_| None,
+    );
+    move |x, y| {
+        let [_, r, g, b] = px[(y * w + x) as usize].to_be_bytes();
+        (r, g, b)
+    }
+}
+
+#[test]
+fn what_is_behind_all_else_is_over_the_ground_of_its_box() {
+    let css = ".r { position: relative; z-index: 0; background: #00fe00; height: 40px }\
+               .r i { position: absolute; z-index: -1; inset: 10px; background: #fe0000 }\
+               .r p { margin: 0; width: 60px; height: 40px; background: #0000fe }";
+    let shown = page(css, "<div class=r><p></p><i>TEKST</i></div>");
+    assert!(words(&shown.layout).contains("TEKST"));
+    let at = painted(&shown);
+    assert_eq!(at(2, 2), (0, 0, 0xfe));
+    assert_eq!(at(30, 20), (0, 0, 0xfe), "under the words' box");
+    assert_eq!(at(400, 20), (0xfe, 0, 0), "over the ground");
+    assert_eq!(at(400, 5), (0, 0xfe, 0));
+    // A box that is no layer of its own has it behind its ground.
+    let css = css.replace("; z-index: 0", "");
+    assert_eq!(
+        painted(&page(&css, "<div class=r><i></i></div>"))(400, 20),
+        (0, 0xfe, 0)
+    );
+}
+
+#[test]
+fn many_heavy_selectors_come_to_an_end() {
+    let mut css = String::from(".k { color: #fe0000 }");
+    for n in 0..1500 {
+        css += &format!("div div div div div>p~p:not(:has(div)), .a{n} div * {{ color: red }}");
+    }
+    css += "p.siste { color: #0000fe }";
+    let deep = |s: &str| s.repeat(60);
+    let body = format!(
+        "{}{}<p class=siste>slutt</p>{}",
+        deep("<div>"),
+        "<p>x</p>".repeat(1000),
+        deep("</div>")
+    );
+    let start = Instant::now();
+    let shown = page(&css, &body);
+    let limit = if cfg!(debug_assertions) { 40 } else { 4 };
+    assert!(start.elapsed().as_secs() < limit, "{:?}", start.elapsed());
+    // What speaks of the element alone still counts.
+    let last = shown.layout.paints.iter().rev().find_map(|p| match p {
+        Paint::Text { text, color, .. } if text == "slutt" => Some(*color),
+        _ => None,
+    });
+    assert!(last.is_some());
+}
+
+#[test]
+fn what_the_page_draws_says_what_it_names_and_counts() {
+    let said = |css: &str, body: &str| words(&page(css, body).layout);
+    let css = "a::after { content: \" (\" attr(href)\")\" }";
+    assert_eq!(said(css, "<a href=x>y</a>"), "y (x)");
+    let css = "a:not(:last-child)::after { content: \" / \" / \"skille\" }";
+    assert_eq!(said(css, "<a>A</a><a>B</a><a>C</a>"), "A / B / C");
+    let css = "body { counter-reset: k } h2 { counter-increment: k; counter-reset: u }\
+               h2::before { content: counter(k, upper-roman) \". \" }\
+               h3::before { counter-increment: u; content: counter(k) '.' counter(u) ' ' }";
+    let body = "<h2>en</h2><h3>a</h3><h3>b</h3><h2>to</h2><h3>c</h3>";
+    assert_eq!(said(css, body), "I. en1.1 a1.2 bII. to2.1 c");
+    let css = "ol { counter-reset: p; list-style: none } li { counter-increment: p }\
+               li::before { content: counters(p, '.') ' ' }";
+    let body = "<ol><li>a<ol><li>b</li><li>c</li></ol></li><li>d</li></ol>";
+    assert_eq!(said(css, body), "1 a1.1 b1.2 c2 d");
+    let css = "ol { list-style: lower-alpha }";
+    assert_eq!(said(css, "<ol start=26><li>x<li>y</ol>"), "z.xaa.y");
+    let body = "<ol type=I><li>x<li>y</ol><ol type=a><li>z</ol>";
+    assert_eq!(said("", body), "I.xII.ya.z");
+}
+
+#[test]
+fn cells_with_no_row_are_beside_each_other() {
+    let css =
+        ".t { display: table; width: 100% } .t div { display: table-cell; background: #fe0000 }";
+    let shown = page(css, "<div class=t><div>a</div> <div>b</div></div>");
+    let all = boxes(&shown, RED);
+    assert_eq!((all.len(), all[0].1), (2, all[1].1));
+    assert!(
+        all[1].0 >= all[0].0 + all[0].2 && all[0].2 + all[1].2 == 800,
+        "{all:?}"
+    );
+}
+
+#[test]
+fn what_is_seen_through_is_so_once() {
+    let css = "div { background: #000; color: #fff; opacity: .5 }";
+    let ink = |shown: Shown| {
+        let ink = shown.layout.paints.iter().find_map(|p| match p {
+            Paint::Text { color, .. } => Some(color.r),
+            _ => None,
+        });
+        ink.expect("words")
+    };
+    assert_eq!(
+        ink(page(css, "<div>x</div>")),
+        255,
+        "white is white on a white page"
+    );
+    assert_eq!(
+        ink(page(
+            &format!("body {{ background: #000 }} {css}"),
+            "<div>x</div>"
+        )),
+        128
+    );
+}
+
+#[test]
+fn long_words_end_in_dots() {
+    let long = "Blåbærsyltetøy med rømme og vafler til alle som vil ha";
+    let css = "p { width: 120px; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }";
+    let shown = page(css, &format!("<p>{long}</p>"));
+    let all = words(&shown.layout);
+    assert!(
+        all.ends_with('…') && long.starts_with(all.trim_end_matches('…')),
+        "{all}"
+    );
+    let end = shown.layout.paints.iter().filter_map(|p| match p {
+        Paint::Text { x, width, .. } => Some(x + width),
+        _ => None,
+    });
+    assert!(end.max().is_some_and(|x| x <= 120 && x > 90));
+    let css = "p { width: 120px; margin: 0; line-height: 20px; display: -webkit-box;\
+               -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }";
+    let shown = page(css, &format!("<p>{long}</p>"));
+    assert_eq!(shown.layout.height, 40);
+    assert!(words(&shown.layout).ends_with('…'));
+    // Short enough: nothing is added.
+    assert_eq!(words(&page(css, "<p>kort</p>").layout), "kort");
+}
+
+#[test]
+fn old_prices_have_a_line_through_them() {
+    let shown = page("s { color: #fe0000 }", "<p><s>200 kr</s> 100 kr</p>");
+    let (x, base) = at(&shown, "200 kr");
+    let line = one(&shown, RED);
+    assert!(
+        line.0 == x && line.1 < base && line.1 > base - 9 && line.3 == 1,
+        "{line:?}"
+    );
+}
+
+#[test]
+fn a_blend_is_painted_with_all_its_colours() {
+    let css = "div { height: 100px; width: 100px; background: linear-gradient(90deg, #f00, #ff0 50%, #0f0) }";
+    let at = painted(&page(css, "<div></div>"));
+    #[track_caller]
+    fn near(a: (u8, u8, u8), b: (i32, i32, i32)) {
+        let off = |a: u8, b: i32| (i32::from(a) - b).abs() < 9;
+        assert!(
+            off(a.0, b.0) && off(a.1, b.1) && off(a.2, b.2),
+            "{a:?} {b:?}"
+        );
+    }
+    near(at(0, 50), (255, 0, 0));
+    near(at(50, 5), (255, 255, 0));
+    near(at(99, 90), (0, 255, 0));
+    // Dots from a small piece over and over, over a plain colour.
+    let css = "div { height: 100px; width: 100px; background-color: #00f;\
+               background-image: radial-gradient(circle, #f00 4px, transparent 4px); background-size: 20px 20px }";
+    let at = painted(&page(css, "<div></div>"));
+    for (x, y) in [(10, 10), (50, 70)] {
+        near(at(x, y), (255, 0, 0));
+        near(at(x + 9, y + 9), (0, 0, 255));
+    }
+    let css = "div { height: 40px; background: repeating-linear-gradient(90deg, #f00 0 10px, #00f 10px 20px) }";
+    let at = painted(&page(css, "<div></div>"));
+    for x in [0, 200, 640] {
+        near(at(x + 4, 9), (255, 0, 0));
+        near(at(x + 14, 9), (0, 0, 255));
+    }
+    // Words that show a blend are seen.
+    let css = "p { background: linear-gradient(red, red); -webkit-background-clip: text; color: transparent }";
+    let shown = page(css, "<p>synlig</p>");
+    assert_eq!(words(&shown.layout), "synlig");
+}
+
+#[test]
+fn round_corners_cut_off_what_is_inside() {
+    let css = "div { width: 100px; height: 100px; border-radius: 30px; overflow: hidden }\
+               p { margin: 0; height: 100px; background: #fe0000 }";
+    let at = painted(&page(
+        css,
+        "<div><p></p></div><p style='height:9px;background:#0000fe'></p>",
+    ));
+    assert_eq!((at(1, 1), at(98, 98)), ((255, 255, 255), (255, 255, 255)));
+    assert_eq!((at(50, 1), at(12, 12)), ((0xfe, 0, 0), (0xfe, 0, 0)));
+    assert_eq!(at(1, 101), (0, 0, 0xfe), "what comes after is whole");
+    let css =
+        "div { width: 100px; height: 60px; border-radius: 20px; border-left: 6px solid #fe0000 }";
+    let at = painted(&page(css, "<div></div>"));
+    assert_eq!((at(0, 0), at(2, 30)), ((255, 255, 255), (0xfe, 0, 0)));
+}
+
+#[test]
+fn a_grid_knows_its_lines_by_name_and_fills_its_holes() {
+    let css = "main { display: grid; width: 600px; grid-template-columns: [helt-start a] 100px [midt-start] 1fr [midt-end] 100px [helt-end] }\
+               p { margin: 0; height: 10px; grid-column: midt } .r { grid-column: helt; background: #fe0000 }\
+               .b { background: #0000fe } .g { grid-column: a / midt-end; background: #00fe00 }";
+    let shown = page(
+        css,
+        "<main><p class=b></p><p class=r></p><p class=g></p></main>",
+    );
+    assert_eq!(one(&shown, BLUE), (100, 0, 400, 10));
+    assert_eq!(one(&shown, RED), (0, 10, 600, 10));
+    assert_eq!(one(&shown, GREEN), (0, 20, 500, 10));
+    let css = "main { display: grid; width: 300px; grid-template-columns: repeat(3, 1fr); grid-auto-flow: dense }\
+               i { height: 10px } .w { grid-column: span 2 } .b { background: #0000fe }";
+    let shown = page(
+        css,
+        "<main><i class=w></i><i class=w></i><i class=b></i></main>",
+    );
+    assert_eq!(one(&shown, BLUE), (200, 0, 100, 10));
+}
+
+#[test]
+fn lines_of_two_colours_meet_in_a_slant() {
+    let css = "i { display: block; width: 0; border: 10px solid transparent; border-top-color: #fe0000; border-bottom: 0 }";
+    let at = painted(&page(css, "<i></i>"));
+    let (red, white) = ((0xfe, 0, 0), (255, 255, 255));
+    assert_eq!(
+        (at(10, 1), at(10, 7), at(2, 7), at(18, 7)),
+        (red, red, white, white)
+    );
+}
+
+#[test]
+fn the_older_ways_of_tables_and_letters_still_count() {
+    let shown = page(
+        "",
+        "<table border=1><tr><td>a<td>b</table><font size=5>stor</font>",
+    );
+    let gray = "rgb(128, 128, 128)";
+    let want = ink(gray, Ink::BLACK).expect("a colour");
+    let lined = shown.layout.paints.iter().filter(
+        |p| matches!(p, Paint::Box { border: [1, 1, 1, 1], lines, .. } if lines[0].0.r == want.r),
+    );
+    assert_eq!(lined.count(), 3);
+    let large = |p: &Paint| matches!(p, Paint::Text { text, px: 24, .. } if text == "stor");
+    assert!(shown.layout.paints.iter().any(large));
+    let css = "ul { list-style: inside; padding: 0 }";
+    let shown = page(css, "<ul><li>en</ul>");
+    assert_eq!(words(&shown.layout), "• en");
 }

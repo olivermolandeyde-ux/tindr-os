@@ -6,11 +6,11 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use zelqa_gfx::{FP, TextFace, Typeface};
 
 use super::dom::{Child, Dom};
-use super::look::{Display, Letters, Look, Sign, Spaces, Window, looked};
+use super::look::{Counts, Display, Letters, Look, Piece, Sign, Spaces, Window, looked};
 use super::sheet::{Beside, Holding, Sheets, declarations};
 use crate::layout::font_style;
 
@@ -106,11 +106,13 @@ li { display: list-item }
 table { display: table; border-spacing: 2px } thead, tbody, tfoot { display: table-row-group }
 caption { display: table-caption; text-align: center }
 tr { display: table-row } td, th { display: table-cell; padding: 1px 6px 1px 1px; vertical-align: middle }
-th { font-weight: bold; text-align: center } table th { text-align: left }
+th { font-weight: bold; text-align: center }
 col, colgroup { display: none }
 p, blockquote, ul, ol, dl, figure, pre, menu { margin: 1em 0 }
 blockquote, figure { margin-left: 40px; margin-right: 40px }
 ul, ol, menu { padding-left: 40px } ul { list-style: disc } ol { list-style: decimal }
+ol[type=a] { list-style: lower-alpha } ol[type=A] { list-style: upper-alpha }
+ol[type=i] { list-style: lower-roman } ol[type=I] { list-style: upper-roman }
 ul ul, ul ol, ol ul, ol ol { margin: 0 }
 dd { margin-left: 32px }
 h1 { font-size: 2em; margin: .67em 0; font-weight: bold } h2 { font-size: 1.5em; margin: .75em 0; font-weight: bold }
@@ -118,7 +120,7 @@ h3 { font-size: 1.17em; margin: .83em 0; font-weight: bold } h4 { margin: 1.12em
 h5 { font-size: .83em; margin: 1.5em 0; font-weight: bold } h6 { font-size: .75em; margin: 1.67em 0; font-weight: bold }
 hr { border-top: 1px solid #bbb; margin: .5em 0 }
 b, strong { font-weight: bold } i, em, cite, dfn, var, address { font-style: italic }
-u, ins { text-decoration: underline }
+u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }
 a[href] { color: #1a56c4; text-decoration: underline }
 code, kbd, samp, tt, pre { font-family: monospace; font-size: .92em }
 pre { white-space: pre }
@@ -128,7 +130,10 @@ center { text-align: center } mark { background: #ffef7a; color: #000 }
 fieldset { border: 1px solid #bbb; padding: 8px 12px; margin: 0 }
 button { display: inline-block; padding: 4px 12px; border: 1px solid #aaa; border-radius: 6px;
   background: #efefef; color: #000; text-align: center; font-size: 14px }
-summary { font-weight: bold }
+summary::before { content: ''; display: inline-block; margin-right: 7px;
+  border: 4px solid transparent; border-left: 7px solid; border-right-width: 0 }
+details[open] > summary::before { margin-right: 6px; border: 4px solid transparent; border-top: 7px solid;
+  border-bottom-width: 0 }
 [hidden] { display: none }
 ";
 
@@ -138,6 +143,10 @@ pub struct Maker<'a> {
     pub plain: &'a Sheets,
     pub sheets: &'a Sheets,
     pub holding: Holding,
+    /// What the page counts, the innermost last.
+    pub counted: RefCell<Vec<(String, i32)>>,
+    /// Where those of the elements now being gone through begin.
+    pub level: Cell<usize>,
     pub window: Window,
 }
 
@@ -187,7 +196,18 @@ impl Maker<'_> {
             true => Some(at),
             false => link,
         };
+        self.count(&look);
+        // What is counted from here in ends with this element.
+        let open = self.counted.borrow().len();
+        let level = self.level.replace(open);
         let mut kids = Vec::new();
+        let mut sign = None;
+        if look.item {
+            sign = self.sign(at, &look);
+            if let Some(own) = sign.take_if(|_| look.sign_inside) {
+                kids.push(words(&format!("{own} "), &child_of(&look), link));
+            }
+        }
         self.drawn(at, &look, Beside::Before, link, &mut kids);
         for child in &node.children {
             match child {
@@ -203,6 +223,8 @@ impl Maker<'_> {
             }
         }
         self.drawn(at, &look, Beside::After, link, &mut kids);
+        self.counted.borrow_mut().truncate(open);
+        self.level.set(level);
         if look.display == Display::Contents {
             out.append(&mut kids);
             return;
@@ -214,11 +236,6 @@ impl Maker<'_> {
                 Rc::make_mut(&mut look).display = Display::Block;
             }
         }
-        let sign = if look.item {
-            self.sign(at, &look)
-        } else {
-            None
-        };
         let spans = |name: &str| -> u16 {
             let said = el.attr(name).and_then(|v| v.trim().parse().ok());
             said.unwrap_or(1).clamp(1, 100)
@@ -251,12 +268,61 @@ impl Maker<'_> {
         if look.display == Display::None {
             return;
         }
+        self.count(&look);
+        let content = self.written(at, content);
         let kids = match content.is_empty() {
             true => Vec::new(),
-            false => Vec::from([words(content, &child_of(&look), link)]),
+            false => Vec::from([words(&content, &child_of(&look), link)]),
         };
         // An empty one that is part of a line shows nothing but takes its edges.
         out.push(finished(look, kids, link));
+    }
+
+    /// Counts what `look` says is to be counted.
+    fn count(&self, look: &Look) {
+        for (how, name, number) in &look.counts {
+            let mut all = self.counted.borrow_mut();
+            // One that begins anew among its own is the same; further in it is another.
+            let from = match how {
+                Counts::Begins => self.level.get(),
+                _ => 0,
+            };
+            let room = all.len() < 512;
+            let held = all.iter_mut().skip(from).rev().find(|c| c.0 == *name);
+            match (how, held) {
+                (Counts::Adds, Some(held)) => held.1 = held.1.saturating_add(*number),
+                (Counts::Is | Counts::Begins, Some(held)) => held.1 = *number,
+                (_, None) if room => all.push((name.clone(), *number)),
+                (_, None) => {}
+            }
+        }
+    }
+
+    /// The words that `content` comes to for element `at`.
+    fn written(&self, at: usize, content: &[Piece]) -> String {
+        let mut out = String::new();
+        for piece in content {
+            match piece {
+                Piece::Text(text) => out.push_str(text),
+                Piece::Attr(name) => {
+                    out.push_str(self.dom.nodes[at].el.attr(name).unwrap_or(""));
+                }
+                Piece::Count(name, between, digits) => {
+                    let all = self.counted.borrow();
+                    let each: Vec<i32> = all.iter().filter(|c| c.0 == *name).map(|c| c.1).collect();
+                    let from = match between {
+                        Some(_) => 0,
+                        None => each.len().saturating_sub(1),
+                    };
+                    let each: Vec<String> = each[from..].iter().map(|n| digits.write(*n)).collect();
+                    match each.is_empty() {
+                        true => out.push_str(&digits.write(0)),
+                        false => out.push_str(&each.join(between.as_deref().unwrap_or(""))),
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The dot or the number of an item.
@@ -265,7 +331,7 @@ impl Maker<'_> {
         match look.sign {
             Sign::None => None,
             Sign::Dot => Some("•".to_string()),
-            Sign::Number => {
+            Sign::Number(digits) => {
                 let el = |at: usize| self.dom.nodes[at].el;
                 let said = |at: usize, name: &str| el(at).attr(name)?.trim().parse::<i32>().ok();
                 let mut number = 1;
@@ -285,7 +351,7 @@ impl Maker<'_> {
                     let counts = before.is_some_and(|b| el(b).tag == "li");
                     number += i32::from(counts);
                 }
-                Some(format!("{number}."))
+                Some(format!("{}.", digits.write(number)))
             }
         }
     }
@@ -454,7 +520,7 @@ fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
                 push(&mut word, &mut spaces, &mut may);
             }
             letters = 0;
-            let more = if c == '\t' && kept { 4 } else { 1 };
+            let more = if c == '\t' && kept { 8 } else { 1 };
             spaces = if kept {
                 spaces.saturating_add(more).min(400)
             } else {

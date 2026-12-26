@@ -6,6 +6,7 @@
 use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::Cell;
 
 use super::dom::Dom;
 
@@ -15,6 +16,9 @@ const MOST_RULES: usize = 30_000;
 const DEEPEST: usize = 12;
 /// The most steps one selector may take to find out whether it fits an element.
 const MOST_STEPS: u32 = 4_000;
+/// The most steps for all selectors and elements of a page. Past them only selectors that
+/// speak of the element alone are looked at: the page is plainer, but it comes.
+const MOST_IN_ALL: u32 = 6_000_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decl {
@@ -128,7 +132,7 @@ const NO_LAYER: u16 = u16::MAX;
 
 /// Which queries hold for a window of this size.
 #[derive(Debug, Clone, Default)]
-pub struct Holding(Vec<bool>);
+pub struct Holding(Vec<bool>, Cell<u32>);
 
 impl Sheets {
     pub fn is_empty(&self) -> bool {
@@ -315,7 +319,7 @@ impl Sheets {
             q.iter()
                 .any(|(turned, all)| all.iter().all(holds) != *turned)
         };
-        Holding(self.queries.iter().map(any).collect())
+        Holding(self.queries.iter().map(any).collect(), Cell::new(0))
     }
 
     /// The declarations for element `at`, the ones that count most last.
@@ -336,7 +340,7 @@ impl Sheets {
                 let (selector, weight) = &r.selectors[usize::from(which)];
                 if selector.beside == beside
                     && r.media.iter().all(|&m| holding.0[usize::from(m)])
-                    && fits(selector, dom, at, &mut 0)
+                    && fits_yet(selector, dom, at, &holding.1)
                 {
                     found.push((r.layer, *weight, rule));
                 }
@@ -937,6 +941,24 @@ fn weight(selector: &Selector) -> Weight {
         }
     }
     sum
+}
+
+/// As [`fits`], while there are steps left for the page.
+fn fits_yet(selector: &Selector, dom: &Dom<'_>, at: usize, taken: &Cell<u32>) -> bool {
+    let alone = |simple: &Simple| {
+        !matches!(
+            simple,
+            Simple::Has(_) | Simple::Not(_) | Simple::Any(..) | Simple::Nth(..)
+        )
+    };
+    let (_, own) = &selector.parts[0];
+    if taken.get() > MOST_IN_ALL && !(selector.parts.len() == 1 && own.iter().all(alone)) {
+        return false;
+    }
+    let mut steps = 0;
+    let found = fits(selector, dom, at, &mut steps);
+    taken.set(taken.get().saturating_add(steps));
+    found
 }
 
 fn fits(selector: &Selector, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {

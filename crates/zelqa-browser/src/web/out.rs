@@ -5,16 +5,17 @@
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::{Cell, RefCell};
 use zelqa_design::Color;
 
-use super::boxes::{Maker, PLAIN, face_of};
+use super::boxes::{Bx, Maker, PLAIN, face_of};
 use super::dom::Dom;
 use super::flow::{Flow, Frag, Mark};
 use super::look::{Look, Position, Window};
 use super::sheet::Sheets;
 use super::value::{Ink, Len};
 use crate::html::Element;
-use crate::layout::{Action, Interactive, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect};
+use crate::layout::{Action, Cut, Interactive, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect};
 
 /// The furthest down anything is shown.
 const LOWEST: i32 = 2_000_000;
@@ -29,72 +30,87 @@ fn cross(a: PxRect, b: PxRect) -> PxRect {
     PxRect::new(x, y, (right - x).max(0), (low - y).max(0))
 }
 
+/// How round the corners of a box as large as `rect` are.
+fn rounded(look: &Look, rect: PxRect) -> i32 {
+    let least = rect.w.min(rect.h).max(0);
+    look.radius.of(least).clamp(0, least / 2)
+}
+
+/// What is inside the lines of a box, and how round that is.
+fn within(rect: PxRect, round: i32, look: &Look) -> (PxRect, i32) {
+    let [top, right, low, left] = look.border;
+    let inner = PxRect::new(
+        rect.x + left,
+        rect.y + top,
+        (rect.w - left - right).max(0),
+        (rect.h - top - low).max(0),
+    );
+    let widest = look.border.into_iter().max().unwrap_or(0);
+    (inner, (round - widest).max(0))
+}
+
 /// What holds for all that is painted inside a box.
 #[derive(Debug, Clone, Copy)]
 struct Inside {
     x: i32,
     y: i32,
     cut: PxRect,
+    /// The innermost box with round corners that cuts this off.
+    round: Option<(PxRect, i32)>,
+    /// The colour behind the words, before anything shows through it.
     behind: Ink,
+    /// How much of it all is seen, and what is seen through it.
     fade: f32,
+    through: Ink,
 }
 
 struct Painter<'a> {
     dom: &'a Dom<'a>,
     layout: Layout,
-    cut: PxRect,
+    cut: Cut,
     whole: PxRect,
     low: i32,
     depth: usize,
+    /// Where the ground of the box being painted ended, and what was cut then.
+    ground: Option<(usize, Cut)>,
 }
 
 /// A box that is painted after what is around it, by its layer.
 type Late<'f, 'b> = Vec<(i32, &'f Frag<'b>, Inside)>;
 
 impl<'a> Painter<'a> {
-    fn push(&mut self, paint: Paint, cut: PxRect) {
+    /// Paints something, after saying what cuts it off when that is new.
+    fn push(&mut self, paint: Paint, inside: &Inside) {
         if self.layout.paints.len() + 1 >= MAX_ITEMS {
             return;
         }
+        let cut = Cut {
+            rect: inside.cut,
+            round: inside.round,
+        };
         if self.cut != cut {
             self.cut = cut;
-            let cut = (cut != self.whole).then_some(cut);
-            self.layout.paints.push(Paint::Cut(cut));
+            self.say_cut(cut);
         }
         self.layout.paints.push(paint);
+    }
+
+    fn say_cut(&mut self, cut: Cut) {
+        let none = cut.rect == self.whole && cut.round.is_none();
+        self.layout.paints.push(Paint::Cut((!none).then_some(cut)));
     }
 
     fn panel(&mut self, look: &Look, rect: PxRect, inside: &Inside) {
         if look.masked {
             return;
         }
-        let fill = look
-            .blend
-            .map_or((look.paper, look.paper, true), |b| (b.from, b.to, b.down));
-        // One over the other: what shows through a blend is the plain colour under it.
-        let under = look.paper;
-        let mixed = |i: Ink| {
-            if look.blend.is_none() || under.a == 0 {
-                i
-            } else if under.a == 255 {
-                i.over(under)
-            } else {
-                Ink {
-                    a: i.a.max(under.a),
-                    ..i.over(under)
-                }
-            }
-        };
         let ink = |i: Ink| {
             let i = i.faded(inside.fade);
             (color(i), i.a)
         };
         let lines = look.border != [0; 4] && look.border_ink.iter().any(|i| i.a > 0);
-        let filled = fill.0.a > 0 || fill.1.a > 0 || under.a > 0;
-        let round = look
-            .radius
-            .of(rect.w.min(rect.h))
-            .clamp(0, rect.w.min(rect.h).max(0) / 2);
+        let filled = look.paper.a > 0;
+        let round = rounded(look, rect);
         // The first is on top of the others.
         for shade in look.shades.iter().rev() {
             let (more, by) = (shade.more, shade.by);
@@ -120,21 +136,67 @@ impl<'a> Painter<'a> {
                     ink: ink(shade.ink),
                     of: (rect, round),
                 };
-                self.push(paint, inside.cut);
+                self.push(paint, inside);
             }
         }
-        if (!filled && !lines) || cross(rect, inside.cut).w == 0 || cross(rect, inside.cut).h == 0 {
+        let seen = cross(rect, inside.cut);
+        if seen.w == 0 || seen.h == 0 {
             return;
         }
-        let paint = Paint::Box {
+        let mut paint = Paint::Box {
             rect,
             round,
-            fill: [ink(mixed(fill.0)), ink(mixed(fill.1))],
-            down: fill.2,
+            fill: ink(look.paper),
             border: look.border,
             lines: look.border_ink.map(ink),
         };
-        self.push(paint, inside.cut);
+        if look.blends.is_empty() {
+            if filled || lines {
+                self.push(paint, inside);
+            }
+            return;
+        }
+        // The colour, the blends over it, and the lines over them all.
+        if filled {
+            self.push(
+                Paint::Box {
+                    rect,
+                    round,
+                    fill: ink(look.paper),
+                    border: [0; 4],
+                    lines: [ink(Ink::NONE); 4],
+                },
+                inside,
+            );
+        }
+        let (rect, round) = within(rect, round, look);
+        let mut piece = (rect.w.max(1), rect.h.max(1));
+        if let Some([w, h]) = &look.piece {
+            piece = (w.of(rect.w).max(1), h.of(rect.h).max(1));
+        }
+        let mut whole = rect;
+        if look.once {
+            (whole.w, whole.h) = (rect.w.min(piece.0), rect.h.min(piece.1));
+        }
+        for blend in look.blends.iter().rev() {
+            let own = PxRect::new(0, 0, piece.0, piece.1);
+            let (run, stops) = blend.laid(own, |i| i.faded(inside.fade));
+            let paint = Paint::Blend {
+                rect: whole,
+                round,
+                run,
+                stops,
+                repeats: blend.repeats,
+                piece,
+            };
+            self.push(paint, inside);
+        }
+        if lines {
+            if let Paint::Box { fill, .. } = &mut paint {
+                fill.1 = 0;
+            }
+            self.push(paint, inside);
+        }
     }
 
     fn link(&mut self, at: usize, rect: PxRect, cut: PxRect) {
@@ -175,20 +237,68 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// Paints a box that others are layered by, and all that is in it.
-    fn stack<'f, 'b>(&mut self, frag: &'f Frag<'b>, inside: Inside, linked: bool) {
+    /// Paints a box that others are layered by, and all that is in it. What is to be behind
+    /// more than this box is left in `under`, if there is such a box around it.
+    fn stack<'f, 'b>(
+        &mut self,
+        frag: &'f Frag<'b>,
+        inside: Inside,
+        linked: bool,
+        under: Option<&mut Late<'f, 'b>>,
+    ) {
         self.depth += 1;
         if self.depth > super::flow::DEEPEST {
             self.depth -= 1;
             return;
         }
         let mut late: Late<'f, 'b> = Vec::new();
+        let before = self.ground.take();
         self.own(frag, inside, linked, &mut late, Part::All);
+        let ground = core::mem::replace(&mut self.ground, before);
         late.sort_by_key(|l| l.0);
-        for (_, frag, inside) in late {
-            self.stack(frag, inside, linked);
+        let over = late.split_off(late.partition_point(|l| l.0 < 0));
+        for (_, frag, inside) in over {
+            self.stack(frag, inside, linked, Some(&mut late));
+        }
+        let holds = frag.look.as_ref().is_none_or(|l| {
+            let own = l.layer.is_some() || l.opacity < 1.0 || l.shift.is_some();
+            own || l.position == Position::Fixed
+        });
+        match under {
+            Some(under) if !holds => under.append(&mut late),
+            _ if late.is_empty() => {}
+            _ => self.beneath(late, ground, linked),
         }
         self.depth -= 1;
+    }
+
+    /// Paints `all` right over the ground of the box they belong to, which ended at `ground`
+    /// with this for a cut, and so under the rest of it.
+    #[inline(never)]
+    fn beneath(&mut self, mut all: Late<'_, '_>, ground: Option<(usize, Cut)>, linked: bool) {
+        let (at, cut) = ground.unwrap_or((
+            0,
+            Cut {
+                rect: self.whole,
+                round: None,
+            },
+        ));
+        let (end, after) = (self.layout.paints.len(), self.cut);
+        all.sort_by_key(|l| l.0);
+        // No such cut: the first of them says its own.
+        self.cut = Cut {
+            rect: PxRect::new(0, 0, -1, -1),
+            round: None,
+        };
+        for (_, frag, inside) in all {
+            self.stack(frag, inside, linked, None);
+        }
+        if self.layout.paints.len() > end {
+            self.say_cut(cut);
+            let more = self.layout.paints.len() - end;
+            self.layout.paints[at..].rotate_right(more);
+        }
+        self.cut = after;
     }
 
     fn own<'f, 'b>(
@@ -203,6 +313,9 @@ impl<'a> Painter<'a> {
         inside.x += frag.x + frag.moved.0;
         inside.y += frag.y + frag.moved.1;
         let rect = PxRect::new(inside.x, inside.y, frag.w, frag.h);
+        if self.ground.is_none() && frag.look.as_ref().is_none_or(|l| l.opacity <= 0.0) {
+            self.ground = Some((self.layout.paints.len(), self.cut));
+        }
         if let Some(at) = frag.at
             && part != Part::Grounds
         {
@@ -213,22 +326,28 @@ impl<'a> Painter<'a> {
             if look.opacity <= 0.0 {
                 return;
             }
-            inside.fade *= look.opacity;
+            if look.opacity < 1.0 {
+                if inside.fade >= 1.0 {
+                    inside.through = inside.behind;
+                }
+                inside.fade *= look.opacity;
+            }
             if !hidden && part != Part::Rest {
                 self.panel(look, rect, &inside);
             }
-            let blend = look.blend.map(|b| b.from.toward(b.to, 0.5));
-            for ink in core::iter::once(look.paper).chain(blend) {
-                inside.behind = ink.faded(inside.fade).over(inside.behind);
+            if self.ground.is_none() {
+                self.ground = Some((self.layout.paints.len(), self.cut));
+            }
+            let over = look.blends.iter().rev().map(|b| b.middle());
+            for ink in core::iter::once(look.paper).chain(over) {
+                inside.behind = ink.over(inside.behind);
             }
             if look.cut {
-                let line = look.border;
-                let cut = PxRect::new(
-                    rect.x + line[3],
-                    rect.y + line[0],
-                    rect.w - line[1] - line[3],
-                    rect.h - line[0] - line[2],
-                );
+                let round = rounded(look, rect);
+                let (cut, round) = within(rect, round, look);
+                if round > 0 {
+                    inside.round = Some((cut, round));
+                }
                 inside.cut = cross(inside.cut, cut);
             }
         }
@@ -275,8 +394,6 @@ impl<'a> Painter<'a> {
                     placed.then(|| l.layer.unwrap_or(0))
                 });
                 match layer {
-                    // What is to be behind is painted before the rest, right on the ground.
-                    Some(layer) if layer < 0 => {}
                     Some(_) if *part == Part::Grounds => {}
                     Some(layer) => late.push((layer, kid, inside)),
                     None => {
@@ -287,16 +404,6 @@ impl<'a> Painter<'a> {
                         self.depth -= 1;
                     }
                 }
-            }
-        }
-    }
-
-    /// What is behind all else in a box: painted before its words.
-    fn under(&mut self, frag: &Frag<'_>, inside: Inside) {
-        for kid in &frag.kids {
-            let layer = kid.look.as_ref().and_then(|l| l.layer);
-            if layer.is_some_and(|l| l < 0) {
-                self.stack(kid, inside, false);
             }
         }
     }
@@ -328,7 +435,8 @@ impl<'a> Painter<'a> {
                 if seen.w == 0 || seen.h == 0 || base > LOWEST {
                     return;
                 }
-                let ink = look.ink.faded(inside.fade).over(inside.behind);
+                let ink = look.ink.over(inside.behind);
+                let ink = ink.faded(inside.fade).over(inside.through);
                 self.low = self.low.max(seen.y + seen.h);
                 self.push(
                     Paint::Text {
@@ -343,8 +451,21 @@ impl<'a> Painter<'a> {
                         width: *wide,
                         tracking: look.tracking(),
                     },
-                    inside.cut,
+                    inside,
                 );
+                if look.struck {
+                    let line = PxRect::new(x, base - size * 3 / 10, *wide, (size / 14).max(1));
+                    self.push(
+                        Paint::Box {
+                            rect: line,
+                            round: 0,
+                            fill: (color(ink), 255),
+                            border: [0; 4],
+                            lines: [(color(ink), 0); 4],
+                        },
+                        inside,
+                    );
+                }
                 if let Some(link) = link.filter(|_| !linked) {
                     let high = look.line_height().max(size);
                     let over = (high - size * 6 / 5) / 2 + size;
@@ -405,6 +526,8 @@ pub fn show(root: &Element, sheets: &Sheets, wide: i32, high: i32) -> Shown {
         sheets,
         holding: sheets.holding(window.wide, window.high),
         window,
+        counted: RefCell::default(),
+        level: Cell::new(0),
     };
     // The size of the letters of `<html>` is what `rem` counts by.
     maker.window.rem = maker.look(top, &Look::first(), None).px.max(1.0);
@@ -422,14 +545,16 @@ pub fn show(root: &Element, sheets: &Sheets, wide: i32, high: i32) -> Shown {
         };
     };
     // The paper of the page is that of its outermost box, or else of its body.
-    let papers = core::iter::once(&body).chain(body.kids.iter().filter(|k| k.at.is_some()));
+    let is_body = |b: &Bx| b.at.is_some_and(|at| dom.nodes[at].el.tag == "body");
+    let papers = core::iter::once(&body).chain(body.kids.iter().filter(|k| is_body(k)));
     let mut behind = None;
     let mut from = None;
     for b in papers.take(2) {
         let ink = b
             .look
-            .blend
-            .map_or(b.look.paper, |l| l.from.over(b.look.paper));
+            .blends
+            .last()
+            .map_or(b.look.paper, |l| l.first().over(b.look.paper));
         if ink.a > 0 && behind.is_none() {
             behind = Some(ink.over(Ink::rgba(255, 255, 255, 255)));
             from = Some(b.at);
@@ -439,7 +564,7 @@ pub fn show(root: &Element, sheets: &Sheets, wide: i32, high: i32) -> Shown {
     if let Some(from) = from {
         let bare = |look: &Rc<Look>| {
             let mut bare = (**look).clone();
-            if bare.blend.is_none() {
+            if bare.blends.is_empty() {
                 bare.paper = Ink::NONE;
             }
             Rc::new(bare)
@@ -474,20 +599,25 @@ pub fn show(root: &Element, sheets: &Sheets, wide: i32, high: i32) -> Shown {
     let mut painter = Painter {
         dom: &dom,
         layout: Layout::default(),
-        cut: whole,
+        cut: Cut {
+            rect: whole,
+            round: None,
+        },
         whole,
         low: 0,
         depth: 0,
+        ground: None,
     };
     let inside = Inside {
         x: 0,
         y: 0,
         cut: whole,
+        round: None,
         behind: behind.unwrap_or(Ink::rgba(255, 255, 255, 255)),
         fade: 1.0,
+        through: Ink::rgba(255, 255, 255, 255),
     };
-    painter.under(&page, inside);
-    painter.stack(&page, inside, false);
+    painter.stack(&page, inside, false, None);
     let low = painter.low.max(page.y + page.h);
     layout.paints = painter.layout.paints;
     layout.interactive = painter.layout.interactive;

@@ -45,6 +45,29 @@ pub enum InputKind {
     Submit,
 }
 
+/// What a box cuts off all that is in it by: its sides, and the round corners it, or one
+/// around it, has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cut {
+    pub rect: PxRect,
+    pub round: Option<(PxRect, i32)>,
+}
+
+/// Which way a blend goes, from the corner of its box, in 1/256 CSS pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Run {
+    Along { from: (i32, i32), to: (i32, i32) },
+    Out { at: (i32, i32), reach: (i32, i32) },
+}
+
+/// A colour in a blend, and where it is: 65,536 is the end of its run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stop {
+    pub at: i32,
+    pub ink: Color,
+    pub covers: u8,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Paint {
     Panel {
@@ -86,14 +109,24 @@ pub enum Paint {
     Box {
         rect: PxRect,
         round: i32,
-        /// At the top or the left, and at the other end; each with how much it covers.
-        fill: [(Color, u8); 2],
-        down: bool,
+        /// The colour, and how much it covers.
+        fill: (Color, u8),
         border: [i32; 4],
         lines: [(Color, u8); 4],
     },
+    /// Colours that go over into each other, in a box of a page from the web.
+    Blend {
+        rect: PxRect,
+        round: i32,
+        run: Run,
+        stops: Vec<Stop>,
+        /// After the last colour it begins again.
+        repeats: bool,
+        /// How large each piece is, from the corner of `rect`, over and over.
+        piece: (i32, i32),
+    },
     /// From here on nothing is painted outside this, or anywhere again.
-    Cut(Option<PxRect>),
+    Cut(Option<Cut>),
     Image {
         rect: PxRect,
         src: String,

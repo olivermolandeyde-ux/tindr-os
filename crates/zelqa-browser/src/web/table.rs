@@ -31,9 +31,13 @@ pub fn rows_of(b: &Bx) -> Vec<Row<'_>> {
 }
 
 fn gather<'b>(b: &'b Bx, out: &mut Vec<Row<'b>>, covered: &mut Vec<u16>, depth: usize) {
+    let mut cells_before = false;
     for kid in &b.kids {
         if out.len() >= 8000 {
             return;
+        }
+        if kid.look.display != Display::Cell {
+            cells_before = false;
         }
         match kid.look.display {
             Display::Group if depth < 4 => gather(kid, out, covered, depth + 1),
@@ -70,6 +74,25 @@ fn gather<'b>(b: &'b Bx, out: &mut Vec<Row<'b>>, covered: &mut Vec<u16>, depth: 
                 });
             }
             _ if kid.is_aside() => {}
+            // Cells with no row around them: those that follow each other are one.
+            Display::Cell => {
+                let follows = core::mem::replace(&mut cells_before, true);
+                match out.last_mut() {
+                    Some(row) if follows && row.cells.len() < MOST => {
+                        let at = row
+                            .cells
+                            .last()
+                            .map_or(0, |c| c.1 + usize::from(c.0.span.0));
+                        row.cells.push((kid, at.min(MOST - 1)));
+                    }
+                    _ => out.push(Row {
+                        row: None,
+                        group: (depth > 0).then_some(b),
+                        cells: Vec::from([(kid, 0)]),
+                    }),
+                }
+                continue;
+            }
             // What is no row stands across the table by itself.
             Display::Block if depth == 0 => {}
             _ => out.push(Row {
@@ -222,7 +245,12 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
         let mut cells = Vec::with_capacity(row.cells.len());
         for (cell, at) in &row.cells {
             let end = (at + usize::from(cell.span.0)).min(count);
-            let end = if row.row.is_none() { count.max(1) } else { end };
+            // What is no cell goes across them all.
+            let end = if cell.look.display == Display::Cell {
+                end
+            } else {
+                count.max(1)
+            };
             let own = starts[end.min(count)] - starts[*at] - between;
             let room = Room {
                 wide: own,
@@ -252,8 +280,8 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
         y += high + between;
     }
     tops.push(y);
-    for (n, (row, cells)) in rows.iter().zip(laid).enumerate() {
-        // The row itself is only drawn: it lies behind its cells.
+    // The rows themselves are only drawn: they lie behind all the cells.
+    for (n, row) in rows.iter().enumerate() {
         for b in [row.group, row.row].into_iter().flatten() {
             let mut look = b.look.clone();
             // Lines of a part or a row are drawn where its cells have none.
@@ -274,6 +302,8 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
                 ..Frag::default()
             });
         }
+    }
+    for cells in laid {
         for (mut frag, from, to) in cells {
             let high = tops[to] + highs[to] - tops[from];
             let left = (high - frag.h).max(0);
@@ -287,10 +317,13 @@ pub fn lay<'b>(flow: &mut Flow, b: &'b Bx, w: i32) -> InsideOf<'b> {
                 && let Some(look) = &frag.look
             {
                 let mut own = (**look).clone();
-                if frag.x > edge && own.border[1] > 0 {
+                // The thinnest is painted over the other's; the ground here would hide it.
+                let thin = |n: usize| own.border[n] == 1 && own.border_ink[n].a == 255;
+                let (left, top) = (thin(3), thin(0));
+                if frag.x > edge && own.border[1] > 0 && !left {
                     own.border[3] = 0;
                 }
-                if from > 0 && own.border[2] > 0 {
+                if from > 0 && own.border[2] > 0 && !top {
                     own.border[0] = 0;
                 }
                 frag.look = Some(Rc::new(own));

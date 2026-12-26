@@ -303,7 +303,15 @@ fn places<'b>(look: &Look, members: &[&'b Bx], columns: &mut usize) -> (Vec<Plac
                     }
                 }
             }
+            // Lines have names of their own too, and two of them say an area.
+            let lines = &look.named[usize::from(down)];
+            let line = |own: &dyn Fn(&str) -> bool| lines.iter().find(|l| own(&l.0)).map(|l| l.1);
+            let ends = |end: &'static str| {
+                line(&move |own: &str| own.strip_suffix(end).is_some_and(|own| own == name))
+            };
             found
+                .or_else(|| line(&|own| own == name).map(|at| (at, at)))
+                .or_else(|| Some((ends("-start")?, ends("-end")?)))
         }
     };
     let rows = look.rows.len().max(look.areas.len());
@@ -367,6 +375,9 @@ fn places<'b>(look: &Look, members: &[&'b Bx], columns: &mut usize) -> (Vec<Plac
                 (at_c, at_r) = (c, r);
             }
             (None, None) => {
+                if look.dense {
+                    (at_c, at_r) = (0, 0);
+                }
                 while !free(&taken, at_c, at_r, w, h) && at_r < 10_000 {
                     at_c += 1;
                     if at_c + w > count {

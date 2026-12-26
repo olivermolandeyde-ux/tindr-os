@@ -82,6 +82,9 @@ pub struct Lines<'b> {
     pub frags: Vec<Frag<'b>>,
     pub free: Vec<(&'b Bx, i32, i32)>,
     pub base: Option<i32>,
+    /// How many lines there are, and whether there were more than may be shown.
+    lines: u16,
+    pub over: bool,
 }
 
 impl<'b> Lines<'b> {
@@ -101,6 +104,8 @@ impl<'b> Lines<'b> {
             frags: Vec::new(),
             free: Vec::new(),
             base: None,
+            lines: 0,
+            over: false,
         }
     }
 
@@ -346,6 +351,14 @@ impl<'b> Lines<'b> {
         let row = core::mem::take(&mut self.row);
         let used: i32 = row.iter().map(Put::wide).sum();
         (self.used, self.may) = (0, None);
+        if self.look.clamp.is_some_and(|most| self.lines >= most) {
+            if !self.over && row.iter().any(|p| matches!(p, Put::Word { .. })) {
+                self.over = true;
+                self.shorten(0);
+            }
+            return;
+        }
+        let first = self.marks.len();
         let (mut up, mut down) = (0, 0);
         let mut seen = false;
         let middle = |look: &Look| round(look.px * 0.33);
@@ -458,6 +471,39 @@ impl<'b> Lines<'b> {
         self.marks.append(&mut words);
         if seen {
             self.y += up + down;
+            self.lines += 1;
+        }
+        if self.look.dots && self.look.cut && used > self.room() {
+            self.shorten(first);
+        }
+    }
+
+    /// Ends the last line in dots, with no more words than there is room for. Its marks are
+    /// none of those before `first`.
+    fn shorten(&mut self, first: usize) {
+        let edge = self.edges.1;
+        while self.marks.len() > first {
+            let Some(Mark::Words {
+                x,
+                text,
+                wide: w,
+                look,
+                ..
+            }) = self.marks.last_mut()
+            else {
+                break;
+            };
+            let dots = whole(wide("…", look));
+            while !text.is_empty() && *x + whole(wide(text, look)) + dots > edge {
+                text.pop();
+            }
+            text.truncate(text.trim_end().len());
+            if !text.is_empty() || *x <= self.edges.0 {
+                text.push('…');
+                *w = whole(wide(text, look));
+                return;
+            }
+            self.marks.pop();
         }
     }
 }
@@ -487,7 +533,7 @@ fn edges(look: &Look, w: i32) -> [i32; 4] {
 /// What lies behind a stretch of a line, where anything does.
 fn back(b: &Bx, from: i32, to: i32, base: i32, w: i32, out: &mut Vec<Mark>) {
     let look = &b.look;
-    let drawn = look.paper.a > 0 || look.blend.is_some() || look.border != [0; 4];
+    let drawn = look.paper.a > 0 || !look.blends.is_empty() || look.border != [0; 4];
     if !drawn || to <= from {
         return;
     }

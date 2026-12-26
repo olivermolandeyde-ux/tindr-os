@@ -2,6 +2,7 @@
 //! Pages as they are found out in the world: their style sheets, and where everything on
 //! them is. The older [`crate::css`] and [`crate::layout`] are for ZELQA's own test pages.
 
+pub mod blend;
 pub mod boxes;
 pub mod dom;
 pub mod flow;

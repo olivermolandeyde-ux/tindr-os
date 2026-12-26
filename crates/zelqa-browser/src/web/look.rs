@@ -3,11 +3,13 @@
 //! layout and the painting go by.
 
 use alloc::boxed::Box;
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use zelqa_gfx::Family;
 
+use super::blend::{Blend, blends};
 use super::sheet::{Decl, split_top};
 use super::value::{Ink, Len, Names, Units, filled, ink, length, number, round};
 use crate::html::Element;
@@ -106,7 +108,7 @@ pub enum LineHeight {
 pub enum Sign {
     None,
     Dot,
-    Number,
+    Number(Digits),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -128,14 +130,6 @@ pub enum Line {
     At(i32),
     Span(u32),
     Area(String),
-}
-
-/// A colour that goes over into another, and which way.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Blend {
-    pub from: Ink,
-    pub to: Ink,
-    pub down: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -167,6 +161,12 @@ pub struct Look {
     pub line: LineHeight,
     pub ink: Ink,
     pub underline: bool,
+    /// A line through the words.
+    pub struck: bool,
+    /// Words that go past the edge end in dots.
+    pub dots: bool,
+    /// No more lines than this.
+    pub clamp: Option<u16>,
     pub across: Across,
     pub letters: Letters,
     pub spaces: Spaces,
@@ -176,7 +176,13 @@ pub struct Look {
     pub spacing: f32,
     pub middle: bool,
     pub paper: Ink,
-    pub blend: Option<Blend>,
+    /// The blends over `paper`, the one on top first.
+    pub blends: Vec<Blend>,
+    /// How large each piece of them is, and whether there is only one.
+    pub piece: Option<[Len; 2]>,
+    pub once: bool,
+    /// Only the words show what is behind them.
+    pub in_words: bool,
     pub opacity: f32,
     pub hidden: bool,
     pub cut: bool,
@@ -189,6 +195,10 @@ pub struct Look {
     pub shades: Vec<Shade>,
     pub layer: Option<i32>,
     pub sign: Sign,
+    /// It stands in the first line and not beside it.
+    pub sign_inside: bool,
+    /// The lines the older way gives all cells of a table.
+    pub cell_lines: bool,
     pub item: bool,
     pub shift: Option<[Len; 2]>,
     // Of a box that lays its children out in a row or a grid.
@@ -206,6 +216,10 @@ pub struct Look {
     pub auto_rows: Track,
     pub areas: Vec<Vec<String>>,
     pub by_column: bool,
+    /// What is small fills the holes that are left.
+    pub dense: bool,
+    /// The names of the lines between the columns and between the rows, and where they are.
+    pub named: [Vec<(String, usize)>; 2],
     // Of a child in one.
     pub grow: f32,
     pub shrink: f32,
@@ -216,7 +230,8 @@ pub struct Look {
     pub column: [Line; 2],
     pub row: [Line; 2],
     /// The words a `::before` or `::after` has.
-    pub content: Option<String>,
+    pub content: Option<Vec<Piece>>,
+    pub counts: Vec<(Counts, String, i32)>,
     pub names: Rc<Names>,
 }
 
@@ -247,6 +262,9 @@ impl Look {
             line: LineHeight::Normal,
             ink: Ink::BLACK,
             underline: false,
+            struck: false,
+            dots: false,
+            clamp: None,
             across: Across::Start,
             letters: Letters::AsWritten,
             spaces: Spaces::Normal,
@@ -254,7 +272,10 @@ impl Look {
             spacing: 0.0,
             middle: false,
             paper: Ink::NONE,
-            blend: None,
+            blends: Vec::new(),
+            piece: None,
+            once: false,
+            in_words: false,
             opacity: 1.0,
             hidden: false,
             cut: false,
@@ -264,6 +285,8 @@ impl Look {
             shades: Vec::new(),
             layer: None,
             sign: Sign::Dot,
+            sign_inside: false,
+            cell_lines: false,
             item: false,
             shift: None,
             down: false,
@@ -280,6 +303,8 @@ impl Look {
             auto_rows: Track::Auto,
             areas: Vec::new(),
             by_column: false,
+            dense: false,
+            named: [const { Vec::new() }; 2],
             grow: 0.0,
             shrink: 1.0,
             basis: Len::Auto,
@@ -289,6 +314,7 @@ impl Look {
             column: [const { Line::Auto }; 2],
             row: [const { Line::Auto }; 2],
             content: None,
+            counts: Vec::new(),
             names: Rc::new(Names::new()),
         }
     }
@@ -304,6 +330,7 @@ impl Look {
             ink: self.ink,
             // Drawn under all that is inside, though strictly not handed down.
             underline: self.underline,
+            struck: self.struck,
             across: self.across,
             letters: self.letters,
             spaces: self.spaces,
@@ -311,6 +338,8 @@ impl Look {
             spacing: self.spacing,
             hidden: self.hidden,
             sign: self.sign,
+            sign_inside: self.sign_inside,
+            cell_lines: self.cell_lines,
             names: self.names.clone(),
             ..Look::first()
         }
@@ -408,6 +437,20 @@ pub fn looked(
             look.border[side] = 0;
         }
     }
+    // Words that a blend shows through have the colour that is most of it.
+    if core::mem::take(&mut look.in_words) {
+        let through = look.blends.first().map(Blend::middle);
+        let through = through.or(Some(look.paper)).filter(|i| i.a > 0);
+        if let Some(through) = through.filter(|_| look.ink.a < 255) {
+            look.ink = through;
+        }
+        look.blends.clear();
+        look.paper = Ink::NONE;
+    }
+    // So many lines and no more: the older way needs a box that has no other use.
+    if look.clamp.is_some() && look.display == Display::Flex {
+        look.display = Display::Block;
+    }
     // What floats or stands free is a box, whatever it was.
     if look.is_free() || look.float.is_some() {
         look.display = as_block(look.display);
@@ -449,12 +492,36 @@ fn hints(el: &Element, look: &mut Look) {
     if let Some(paper) = el.attr("bgcolor").and_then(|c| ink(c, look.ink)) {
         look.paper = paper;
     }
+    let lined = el.attr("border").is_some_and(|b| b.trim() != "0");
+    let cell = matches!(el.tag.as_str(), "td" | "th");
+    if el.tag == "table" {
+        look.cell_lines = lined;
+    }
+    if (el.tag == "table" && lined) || (cell && look.cell_lines) {
+        (look.border, look.lined) = ([1; 4], [true; 4]);
+        look.border_ink = [Ink::rgba(128, 128, 128, 255); 4];
+    }
+    if cell && el.attr("nowrap").is_some() {
+        look.spaces = Spaces::NoWrap;
+    }
+    if el.tag == "font"
+        && let Some(size) = el.attr("size").and_then(|s| s.trim().parse::<i32>().ok())
+    {
+        let relative = el
+            .attr("size")
+            .is_some_and(|s| s.trim().starts_with(['+', '-']));
+        let step = if relative { 3 + size } else { size };
+        look.px = [10.0, 13.0, 16.0, 18.0, 24.0, 32.0, 48.0][(step.clamp(1, 7) - 1) as usize];
+    }
     if el.tag == "font"
         && let Some(color) = el.attr("color").and_then(|c| ink(c, look.ink))
     {
         look.ink = color;
     }
     match el.attr("align").map(str::to_ascii_lowercase).as_deref() {
+        Some("center") if el.tag == "table" => {
+            (look.margin[1], look.margin[3]) = (Len::Auto, Len::Auto);
+        }
         Some("center") => look.across = Across::Middle,
         Some("right") if el.tag == "img" || el.tag == "table" => look.float = Some(Side::Right),
         Some("right") => look.across = Across::End,
@@ -507,9 +574,9 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         "color" => look.ink = from.ink,
         "background" | "background-color" => {
             look.paper = from.paper;
-            look.blend = from.blend;
+            look.blends = from.blends.clone();
         }
-        "background-image" => look.blend = from.blend,
+        "background-image" => look.blends = from.blends.clone(),
         "display" => look.display = from.display,
         "font" => {
             look.px = from.px;
@@ -524,7 +591,9 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         "font-family" => look.family = from.family,
         "line-height" => look.line = from.line,
         "text-align" => look.across = from.across,
-        "text-decoration" | "text-decoration-line" => look.underline = from.underline,
+        "text-decoration" | "text-decoration-line" => {
+            (look.underline, look.struck) = (from.underline, from.struck);
+        }
         "text-transform" => look.letters = from.letters,
         "white-space" => look.spaces = from.spaces,
         "width" => look.width = from.width.clone(),
@@ -623,7 +692,7 @@ fn align(word: &str) -> Option<Align> {
 fn tracks(text: &str, units: &Units, depth: usize) -> Option<Vec<Track>> {
     let mut out = Vec::new();
     for word in split_top(text, ' ') {
-        // The names of lines are not followed.
+        // The names of the lines: see [`named`].
         if word.starts_with('[') {
             continue;
         }
@@ -654,6 +723,39 @@ fn tracks(text: &str, units: &Units, depth: usize) -> Option<Vec<Track>> {
         }
     }
     Some(out)
+}
+
+/// The names of the lines in a list of tracks, up to where they cannot be counted.
+fn named(text: &str) -> Vec<(String, usize)> {
+    fn walk(text: &str, at: &mut usize, depth: usize, out: &mut Vec<(String, usize)>) -> bool {
+        for word in split_top(text, ' ') {
+            if let Some(names) = word.strip_prefix('[') {
+                let names = names.trim_end_matches(']').split_ascii_whitespace();
+                out.extend(names.take(8).map(|n| (n.to_string(), *at)));
+            } else if let Some(inner) = word.strip_prefix("repeat(") {
+                let inner = inner.strip_suffix(')').unwrap_or(inner);
+                let Some((count, each)) = inner.split_once(',') else {
+                    return false;
+                };
+                let Ok(count) = count.trim().parse::<usize>() else {
+                    return false;
+                };
+                for _ in 0..count.min(200) {
+                    if depth > 1 || out.len() > 400 || !walk(each, at, depth + 1, out) {
+                        return false;
+                    }
+                }
+            } else {
+                *at += 1;
+            }
+        }
+        true
+    }
+    let mut out = Vec::new();
+    if text.contains('[') {
+        walk(text, &mut 0, 0, &mut out);
+    }
+    out
 }
 
 fn track(word: &str, units: &Units) -> Option<Track> {
@@ -741,94 +843,192 @@ fn shades(value: &str, units: &Units, current: Ink) -> Vec<Shade> {
     out
 }
 
-/// The first and last colour of a gradient, and whether it runs up and down.
-fn gradient(text: &str, current: Ink) -> Option<Blend> {
-    let at = text.find("gradient(")?;
-    let inner = &text[at + 9..];
-    let mut depth = 1;
-    let close = inner.bytes().position(|b| {
-        depth += i32::from(b == b'(') - i32::from(b == b')');
-        depth == 0
-    })?;
-    let parts = split_top(&inner[..close], ',');
-    let inks: Vec<Ink> = parts
-        .iter()
-        .filter_map(|part| split_top(part, ' ').iter().find_map(|w| ink(w, current)))
-        .collect();
-    let (from, to) = (*inks.first()?, *inks.last()?);
-    if text[..at].ends_with("radial-") || text[..at].ends_with("conic-") {
-        // The middle and the edge are one here: what most of it looks like.
-        let even = from.toward(to, 0.6);
-        return Some(Blend {
-            from: even,
-            to: even,
-            down: true,
-        });
-    }
-    let way = parts.first().map_or("", |p| p.trim());
-    let turned = number(way)
-        .filter(|(_, unit)| *unit == "deg")
-        .map(|(v, _)| v);
-    let turned = turned.map(|v| ((v % 360.0) + 360.0) % 360.0);
-    let (down, back) = match (way, turned) {
-        (_, Some(v)) => {
-            let across = (45.0..135.0).contains(&v) || (225.0..315.0).contains(&v);
-            let back = if across {
-                v > 180.0
-            } else {
-                !(90.0..270.0).contains(&v)
-            };
-            (!across, back)
-        }
-        (way, _) if way.starts_with("to top") => (true, true),
-        (way, _) if way.starts_with("to left") => (false, true),
-        (way, _) if way.starts_with("to right") => (false, false),
-        _ => (true, false),
-    };
-    let (from, to) = if back { (to, from) } else { (from, to) };
-    Some(Blend { from, to, down })
+/// A part of what the page draws before or after an element.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Piece {
+    Text(String),
+    /// What the element says of itself by this name.
+    Attr(String),
+    /// The number counted by this name, or all of them with this between.
+    Count(String, Option<String>, Digits),
 }
 
-/// The words of `content`.
-fn content(value: &str) -> Option<String> {
-    let mut out = String::new();
-    // What stands after a line is for those who listen.
-    for part in split_top(value.split(" / ").next()?, ' ') {
-        let quoted = ['"', '\'']
-            .iter()
-            .find_map(|q| part.strip_prefix(*q).and_then(|p| p.strip_suffix(*q)));
-        let Some(text) = quoted else {
-            if matches!(part, "none" | "normal") {
-                return None;
+/// How a number is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Digits {
+    Plain,
+    /// Never fewer than two digits.
+    Two,
+    Letters(bool),
+    Roman(bool),
+}
+
+impl Digits {
+    fn of(name: &str) -> Option<Self> {
+        Some(match name {
+            "decimal" => Digits::Plain,
+            "decimal-leading-zero" => Digits::Two,
+            "lower-alpha" | "lower-latin" => Digits::Letters(false),
+            "upper-alpha" | "upper-latin" => Digits::Letters(true),
+            "lower-roman" => Digits::Roman(false),
+            "upper-roman" => Digits::Roman(true),
+            _ => return None,
+        })
+    }
+
+    pub fn write(self, n: i32) -> String {
+        let (small, large) = match self {
+            Digits::Two => return format!("{n:02}"),
+            Digits::Letters(large) if n > 0 => {
+                let (mut left, mut out) = (n, Vec::new());
+                while left > 0 {
+                    out.push(char::from(b'a' + ((left - 1) % 26) as u8));
+                    left = (left - 1) / 26;
+                }
+                (out.into_iter().rev().collect::<String>(), large)
             }
-            continue;
+            Digits::Roman(large) if (1..4000).contains(&n) => {
+                let (mut left, mut out) = (n, String::new());
+                for (value, letters) in [
+                    (1000, "m"),
+                    (900, "cm"),
+                    (500, "d"),
+                    (400, "cd"),
+                    (100, "c"),
+                    (90, "xc"),
+                    (50, "l"),
+                    (40, "xl"),
+                    (10, "x"),
+                    (9, "ix"),
+                    (5, "v"),
+                    (4, "iv"),
+                    (1, "i"),
+                ] {
+                    while left >= value {
+                        out.push_str(letters);
+                        left -= value;
+                    }
+                }
+                (out, large)
+            }
+            _ => return n.to_string(),
         };
-        let mut chars = text.chars().peekable();
-        while let Some(c) = chars.next() {
-            if c != '\\' {
-                out.push(c);
-                continue;
+        if large { small.to_uppercase() } else { small }
+    }
+}
+
+/// What `content` says, in its parts.
+fn content(value: &str) -> Option<Vec<Piece>> {
+    let mut out = Vec::new();
+    let mut rest = value.trim_start();
+    while let Some(first) = rest.chars().next() {
+        if first == '"' || first == '\'' {
+            let mut end = rest.len();
+            let mut skip = false;
+            for (at, c) in rest.char_indices().skip(1) {
+                if core::mem::take(&mut skip) {
+                    continue;
+                }
+                skip = c == '\\';
+                if c == first {
+                    end = at;
+                    break;
+                }
             }
-            let mut code = 0u32;
-            let mut digits = 0;
-            while digits < 6
-                && let Some(d) = chars.peek().and_then(|c| c.to_digit(16))
-            {
-                code = code * 16 + d;
-                digits += 1;
-                chars.next();
+            out.push(Piece::Text(unquoted(&rest[1..end])));
+            rest = rest.get(end + 1..).unwrap_or("").trim_start();
+            continue;
+        }
+        if first == '/' {
+            // What stands after a line is for those who listen.
+            break;
+        }
+        let end = rest
+            .find(|c: char| c.is_whitespace() || matches!(c, '(' | '"' | '\'' | '/'))
+            .unwrap_or(rest.len());
+        let word = rest[..end].to_ascii_lowercase();
+        rest = &rest[end..];
+        let mut said = Vec::new();
+        if let Some(inner) = rest.strip_prefix('(') {
+            let mut depth = 1;
+            let close = inner.bytes().position(|b| {
+                depth += i32::from(b == b'(') - i32::from(b == b')');
+                depth == 0
+            });
+            let close = close.unwrap_or(inner.len());
+            said = split_top(&inner[..close], ',');
+            rest = inner.get(close + 1..).unwrap_or("");
+        } else if end == 0 {
+            rest = &rest[first.len_utf8()..];
+        }
+        rest = rest.trim_start();
+        let at = |n: usize| said.get(n).map_or("", |s: &&str| s.trim());
+        let digits = |n: usize| Digits::of(at(n)).unwrap_or(Digits::Plain);
+        match word.as_str() {
+            "none" | "normal" => return None,
+            "attr" => out.push(Piece::Attr(at(0).to_ascii_lowercase())),
+            "counter" => out.push(Piece::Count(at(0).to_string(), None, digits(1))),
+            "counters" => {
+                let between = unquoted(at(1).trim_matches(['"', '\'']));
+                out.push(Piece::Count(at(0).to_string(), Some(between), digits(2)));
             }
-            if digits == 0 {
-                out.extend(chars.next());
-            } else {
-                chars.next_if_eq(&' ');
-                // Signs of a font that only the page has would be empty boxes.
-                let sign = char::from_u32(code).filter(|c| !('\u{e000}'..='\u{f8ff}').contains(c));
-                out.extend(sign);
-            }
+            "open-quote" => out.push(Piece::Text("“".to_string())),
+            "close-quote" => out.push(Piece::Text("”".to_string())),
+            _ => {}
         }
     }
     Some(out)
+}
+
+/// The words between quotes, with what `\\` stands for.
+fn unquoted(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        let mut code = 0u32;
+        let mut digits = 0;
+        while digits < 6
+            && let Some(d) = chars.peek().and_then(|c| c.to_digit(16))
+        {
+            code = code * 16 + d;
+            digits += 1;
+            chars.next();
+        }
+        if digits == 0 {
+            out.extend(chars.next());
+        } else {
+            chars.next_if_eq(&' ');
+            // Signs of a font that only the page has would be empty boxes.
+            let sign = char::from_u32(code).filter(|c| !('\u{e000}'..='\u{f8ff}').contains(c));
+            out.extend(sign);
+        }
+    }
+    out
+}
+
+/// What an element does to a count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Counts {
+    Begins,
+    Adds,
+    Is,
+}
+
+/// `name 2 other` as the names and their numbers.
+fn counts(value: &str, how: Counts, other: i32, out: &mut Vec<(Counts, String, i32)>) {
+    out.retain(|c| c.0 != how);
+    let words = split_top(value, ' ');
+    for (at, word) in words.iter().enumerate().take(16) {
+        if *word == "none" || word.parse::<i32>().is_ok() {
+            continue;
+        }
+        let number = words.get(at + 1).and_then(|n| n.parse().ok());
+        out.push((how, word.to_string(), number.unwrap_or(other)));
+    }
 }
 
 /// The kind of letters a page means by a list of names.
@@ -1017,7 +1217,7 @@ fn set(
         "border-width" => four("", value, |w| width_of_line(w, units), &mut look.border),
         "background-color" => look.paper = color(value).unwrap_or(look.paper),
         "background" | "background-image" => {
-            look.blend = gradient(value, current);
+            look.blends = blends(value, units, current);
             if name == "background" {
                 look.paper = Ink::NONE;
                 // The last of several layers is the one that has a colour.
@@ -1049,7 +1249,16 @@ fn set(
                 _ => Across::Start,
             };
         }
-        "text-decoration" | "text-decoration-line" => look.underline = value.contains("underline"),
+        "text-decoration" | "text-decoration-line" => {
+            look.underline = value.contains("underline");
+            look.struck = value.contains("line-through");
+        }
+        "text-overflow" => look.dots = value.contains("ellipsis"),
+        "-webkit-line-clamp" | "line-clamp" => look.clamp = value.parse().ok().filter(|n| *n > 0),
+        "counter-reset" => counts(raw, Counts::Begins, 0, &mut look.counts),
+        "counter-increment" => counts(raw, Counts::Adds, 1, &mut look.counts),
+        "counter-set" => counts(raw, Counts::Is, 0, &mut look.counts),
+        "isolation" if value == "isolate" => look.layer = look.layer.or(Some(0)),
         "text-transform" => {
             look.letters = match value {
                 "uppercase" => Letters::Upper,
@@ -1103,24 +1312,38 @@ fn set(
                 look.cut = true;
             }
         }
+        "background-size" => {
+            let first = split_top(value, ',').into_iter().next().unwrap_or("");
+            let sizes: Vec<Len> = split_top(first, ' ')
+                .iter()
+                .filter_map(|w| length(w, units))
+                .collect();
+            look.piece = match &sizes[..] {
+                [one] => Some([one.clone(), one.clone()]),
+                [w, h, ..] => Some([w.clone(), h.clone()]),
+                [] => None,
+            };
+        }
+        "background-repeat" => look.once = value.starts_with("no-repeat"),
+        "background-clip" | "-webkit-background-clip" => look.in_words = value.contains("text"),
+        "-webkit-text-fill-color" => look.ink = color(value).unwrap_or(look.ink),
         "box-shadow" => look.shades = shades(value, units, current),
         "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" => {
             look.masked = value.contains('(');
         }
         "z-index" => look.layer = value.parse().ok(),
         "transform" | "translate" => look.shift = shifted(name, value, units),
+        "list-style-position" => look.sign_inside = value == "inside",
         "list-style" | "list-style-type" => {
             for word in split_top(value, ' ') {
+                look.sign_inside |= word == "inside";
                 look.sign = match word {
                     "none" => Sign::None,
                     "disc" | "circle" | "square" => Sign::Dot,
-                    "decimal"
-                    | "decimal-leading-zero"
-                    | "lower-alpha"
-                    | "upper-alpha"
-                    | "lower-roman"
-                    | "upper-roman" => Sign::Number,
-                    _ => continue,
+                    _ => match Digits::of(word) {
+                        Some(digits) => Sign::Number(digits),
+                        None => continue,
+                    },
                 };
             }
         }
@@ -1204,8 +1427,14 @@ fn set(
         "border-collapse" if value == "collapse" => look.gap[1] = Len::px(-1.0),
         "row-gap" | "grid-row-gap" => look.gap[0] = len(value).unwrap_or(Len::ZERO),
         "column-gap" | "grid-column-gap" => look.gap[1] = len(value).unwrap_or(Len::ZERO),
-        "grid-template-columns" => look.columns = tracks(value, units, 0).unwrap_or_default(),
-        "grid-template-rows" => look.rows = tracks(value, units, 0).unwrap_or_default(),
+        "grid-template-columns" => {
+            look.columns = tracks(value, units, 0).unwrap_or_default();
+            look.named[0] = named(value);
+        }
+        "grid-template-rows" => {
+            look.rows = tracks(value, units, 0).unwrap_or_default();
+            look.named[1] = named(value);
+        }
         "grid-template-areas" => look.areas = areas(raw),
         "grid-template" | "grid" => {
             if raw.contains(['"', '\'']) {
@@ -1216,9 +1445,13 @@ fn set(
             } else if let Some((rows, columns)) = value.split_once('/') {
                 look.rows = tracks(rows, units, 0).unwrap_or_default();
                 look.columns = tracks(columns, units, 0).unwrap_or_default();
+                look.named = [named(columns), named(rows)];
             }
         }
-        "grid-auto-flow" => look.by_column = value.starts_with("column"),
+        "grid-auto-flow" => {
+            look.by_column = value.starts_with("column");
+            look.dense = value.contains("dense");
+        }
         "grid-auto-columns" => {
             look.auto_columns = track(value, units).unwrap_or(Track::Auto);
         }
