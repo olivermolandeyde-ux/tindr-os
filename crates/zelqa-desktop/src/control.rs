@@ -343,6 +343,9 @@ impl Desktop {
     /// Opens `tool` the way a person does: with clicks, from the top bar, the
     /// control center or Settings.
     pub fn click_tool(&mut self, tool: Tool) -> bool {
+        if self.locked() {
+            return false;
+        }
         let button = |act: Act| {
             let i = BUTTONS.iter().position(|b| b.2 == act);
             i.map(|i| SWITCHES.len() + PICTURES + i)

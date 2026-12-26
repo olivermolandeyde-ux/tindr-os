@@ -254,6 +254,10 @@ impl Desktop {
     /// [`Self::render_over`] while the caret is hidden.
     pub fn render_without_caret(&self, c: &mut Canvas<'_>) {
         self.caret.set(None);
+        if self.locked() {
+            self.draw_locked(c);
+            return;
+        }
         self.draw_stages(c, None, Stage::BehindSearch, &mut None);
         self.draw_search(c);
     }
@@ -275,6 +279,15 @@ impl Desktop {
     ) -> Option<Rect> {
         let size = (c.width(), c.height());
         let k = self.k();
+        if self.locked() {
+            // Nothing drawn before the lock is kept or shown.
+            layers.kept = None;
+            layers.plain = None;
+            c.copy_from(wallpaper);
+            self.caret.set(None);
+            self.draw_locked(c);
+            return None;
+        }
         let quiet = !self.control_open && !self.page_open() && !self.overview_open;
         let shell = self.stage_key(Stage::Shell, size, k);
         let apart = self.content_is_apart(size, k);
@@ -342,6 +355,10 @@ impl Desktop {
     /// What the pointer is over that answers a click, and how round it is. Whoever shows the
     /// picture lights it up.
     pub fn hover(&self, x: i32, y: i32) -> Option<Light> {
+        // Nothing of the desktop is under the pointer behind the sign-in screen.
+        if self.locked() {
+            return None;
+        }
         let (rect, radius) = self.hover_place(x, y)?;
         // White cannot be seen on what is nearly white already.
         let (color, mut alpha) = match self.theme {

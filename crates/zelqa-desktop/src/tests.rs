@@ -4867,3 +4867,92 @@ fn the_settings_app_makes_the_user_and_hears_how_it_went() {
     other.set_app_setting_from(AppId::Terminal, setting::MAKE_USER, 1);
     assert_eq!(told(&other), (0, answer::NONE));
 }
+
+#[test]
+fn behind_the_sign_in_screen_nothing_is_reached() {
+    use crate::account_answer as answer;
+    use crate::hosted::AppEvent;
+    use zelqa_window::{field, setting};
+    let mut made = Desktop::new();
+    made.offer_salt([3; 16]);
+    made.said(field::NAME, "Ola");
+    made.said(field::PASSWORD, "hemmelig");
+    assert_eq!(made.make_user(), answer::DONE);
+    let record = made.user_record().unwrap();
+
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Settings);
+    d.host_app(AppId::Terminal);
+    d.load_user(&record);
+    let only_sign_in = |d: &Desktop| {
+        d.workspaces.len() == 1
+            && d.workspace().windows.len() == 1
+            && d.workspace().windows[0].app == AppId::Settings
+    };
+    assert!(d.locked() && only_sign_in(&d));
+    let account = usize::from(setting::ACCOUNT);
+    assert_eq!(d.app_settings()[account], 2);
+    d.app_events();
+
+    // No shortcut, click, choice or restore gets past it.
+    for key in [Key::Find, Key::Escape, Key::Tab, Key::Char('q'), Key::Enter] {
+        d.handle(key);
+    }
+    let size = (1280, 800);
+    for at in [
+        d.dock_button_center(AppId::Terminal),
+        d.control_button_center(),
+        d.new_workspace_button_center(),
+    ] {
+        d.handle_pointer(at.0, at.1);
+        d.app_release(at);
+    }
+    let r = d.window_rects(size, 1)[0].1;
+    // Where the close button of a window would be.
+    d.handle_pointer(r.x + r.w - 14, r.y + 14);
+    assert!(d.hover(r.x + r.w - 14, r.y + 14).is_none());
+    assert!(!d.set_app_setting(setting::DARK, 0));
+    assert!(!d.set_app_setting(setting::WELCOME, 0));
+    assert_eq!(d.app_settings()[usize::from(setting::DARK)], 1);
+    assert!(d.locked() && only_sign_in(&d));
+    assert!(!d.search_open && !d.control_open);
+    // Its app stopping does not open the desktop.
+    d.app_ended(AppId::Settings);
+    assert!(d.locked() && only_sign_in(&d));
+    d.app_events();
+    d.handle(Key::Char('a'));
+    let events = d.app_events();
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e, AppEvent::Open(a) if a != &AppId::Settings))
+    );
+
+    d.said(field::PASSWORD, "feil");
+    d.set_app_setting(setting::LOG_IN, 1);
+    assert!(d.locked());
+    d.said(field::PASSWORD, "hemmelig");
+    assert!(d.set_app_setting(setting::LOG_IN, 1));
+    assert!(!d.locked() && d.workspace().windows.is_empty());
+    assert_eq!(d.app_settings()[account], 1);
+}
+
+#[test]
+fn what_was_open_is_back_after_signing_in() {
+    use zelqa_window::field;
+    let mut d = Desktop::new();
+    d.offer_salt([4; 16]);
+    d.said(field::NAME, "Kari");
+    d.said(field::PASSWORD, "hemmelig");
+    d.make_user();
+    let record = d.user_record().unwrap();
+    let mut d = Desktop::new();
+    d.open_app(AppId::Editor);
+    d.load_user(&record);
+    assert!(!d.workspace().windows.iter().any(|w| w.app == AppId::Editor));
+    d.said(field::PASSWORD, "hemmelig");
+    d.log_in();
+    let open: alloc::vec::Vec<AppId> = d.workspace().windows.iter().map(|w| w.app).collect();
+    assert_eq!(open, [AppId::Editor]);
+}

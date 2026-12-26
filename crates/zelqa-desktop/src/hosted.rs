@@ -235,6 +235,10 @@ impl Desktop {
             // at the next start.
             self.welcome = 0;
             self.welcome_opened = false;
+            // Locked is locked, whether or not its screen is there to be seen.
+            if self.locked() {
+                self.show_sign_in();
+            }
         }
     }
 
@@ -250,7 +254,9 @@ impl Desktop {
         // The page the app is on, or that search or a session asked for.
         out[usize::from(setting::PAGE)] = self.app_page;
         out[usize::from(setting::WELCOME)] = self.welcome;
-        out[usize::from(setting::ACCOUNT)] = u32::from(self.user_name().is_some());
+        // 0 no user, 1 there is one, 2 the screen is locked until they sign in.
+        out[usize::from(setting::ACCOUNT)] =
+            u32::from(self.user_name().is_some()) + u32::from(self.locked());
         out[usize::from(setting::ACCOUNT_ANSWER)] = self.account_answer();
         let prefs = self.prefs;
         out[usize::from(setting::CLOCK)] = u32::from(prefs.clock());
@@ -335,6 +341,10 @@ impl Desktop {
     /// The settings app asked for a change. What is not a setting, or not a value of
     /// one, does nothing. `true` when the picture of the desktop changed.
     pub fn set_app_setting(&mut self, key: u8, value: u32) -> bool {
+        // Behind the sign-in screen nothing is chosen.
+        if self.locked() && key != setting::LOG_IN {
+            return false;
+        }
         let row = match key {
             setting::DARK => Row::DarkTheme,
             setting::MOTION => Row::Motion,

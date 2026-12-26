@@ -3,8 +3,10 @@
 //! over, the record that is kept, and whether the screen is locked. The password is held
 //! only from when it comes until it is used, and is written over with zeros then.
 
-use crate::Desktop;
+use crate::{AppId, Desktop, SIGN_IN_PREVIEW, Workspace};
 use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
 use zelqa_user::{Refused, User, wait_after};
 use zelqa_window::{MOST_SAID, field};
 
@@ -51,6 +53,8 @@ pub(crate) struct Account {
     /// Seconds since start before which no password is tried.
     wait_until: u64,
     locked: bool,
+    /// The windows there were when the screen was locked, and which workspace.
+    behind: Option<(Vec<Workspace>, usize)>,
     answer: u32,
     /// Seconds since start, as last told.
     now: u64,
@@ -76,6 +80,7 @@ impl Default for Account {
             failures: 0,
             wait_until: 0,
             locked: false,
+            behind: None,
             answer: answer::NONE,
             now: 0,
         }
@@ -87,7 +92,39 @@ impl Desktop {
     /// is no user.
     pub fn load_user(&mut self, record: &str) {
         self.account.user = User::read(record);
-        self.account.locked = self.account.user.is_some();
+        if self.account.user.is_some() {
+            self.lock();
+        }
+    }
+
+    /// Puts everything away behind the sign-in screen, which the settings app draws.
+    fn lock(&mut self) {
+        if self.account.locked {
+            return;
+        }
+        self.account.behind = Some((self.workspaces.clone(), self.current));
+        self.workspaces = vec![Workspace::new("Hoved")];
+        self.current = 0;
+        self.close_overlays();
+        self.dragging = None;
+        self.account.locked = true;
+        self.show_sign_in();
+    }
+
+    /// Opens the sign-in screen, also again when its app has stopped.
+    pub(crate) fn show_sign_in(&mut self) {
+        self.open_app(AppId::Settings);
+        self.welcome = SIGN_IN_PREVIEW;
+    }
+
+    fn unlock(&mut self) {
+        self.close_active();
+        self.welcome = 0;
+        self.account.locked = false;
+        if let Some((workspaces, current)) = self.account.behind.take() {
+            self.workspaces = workspaces;
+            self.current = current;
+        }
     }
 
     /// The record to keep, when there is a user.
@@ -169,7 +206,6 @@ impl Desktop {
             Some(_) if now < account.wait_until => answer::WAIT,
             Some(user) if password.is_ok_and(|p| user.verify(p)) => {
                 account.failures = 0;
-                account.locked = false;
                 answer::DONE
             }
             Some(_) => {
@@ -179,7 +215,11 @@ impl Desktop {
             }
         };
         account.secret.wipe();
-        account.answer
+        let answer = account.answer;
+        if answer == answer::DONE && self.account.locked {
+            self.unlock();
+        }
+        answer
     }
 
     /// True when no password is held.

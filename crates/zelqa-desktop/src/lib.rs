@@ -770,7 +770,8 @@ impl Desktop {
         };
         // The first welcome stands in the middle until it is moved.
         let middle = |win: &Window, r: Rect| {
-            let first = self.welcome_opened && self.welcoming() && win.app == AppId::Settings;
+            let welcome = self.welcome_opened && self.welcoming();
+            let first = (welcome || self.locked()) && win.app == AppId::Settings;
             let floating = ws.layout == LayoutMode::Floating;
             if !first || !floating || win.moved.is_some() || win.maximized {
                 return r;
@@ -2860,6 +2861,20 @@ impl Desktop {
     pub fn handle(&mut self, key: Key) -> bool {
         self.input_events = self.input_events.saturating_add(1);
         self.keyboard = true;
+        if self.locked() {
+            // Every key is for the sign-in screen: none is a shortcut.
+            if self.workspace().windows.is_empty() {
+                self.show_sign_in();
+            }
+            let (shift, _) = self.hosted.held_keys;
+            self.hosted.queue.push(hosted::AppEvent::Key {
+                app: AppId::Settings,
+                key,
+                shift,
+                ctrl: false,
+            });
+            return true;
+        }
         if self.shortcut_of_the_desktop(key) {
             return true;
         }
@@ -3080,6 +3095,14 @@ impl Desktop {
         self.keyboard = false;
         let (w, h) = (self.viewport_w, self.viewport_h);
         let k = self.k();
+        if self.locked() {
+            let rects = self.window_rects((w, h), k);
+            let on = rects.iter().any(|(_, r)| inside(hosted::body(*r, k), x, y));
+            if on {
+                self.app_press(AppId::Settings, (x, y));
+            }
+            return true;
+        }
         if self.overview_open && y >= panel_h(k) {
             self.overview_pointer(x, y);
             return true;
@@ -3560,6 +3583,17 @@ impl Desktop {
     pub fn render(&self, c: &mut Canvas<'_>) {
         look::wallpaper(c, self.wallpaper);
         self.render_over(c);
+    }
+
+    /// The sign-in screen: the wallpaper and the one window, with nothing to close it.
+    fn draw_locked(&self, c: &mut Canvas<'_>) {
+        let k = self.k();
+        let p = self.appearance().palette();
+        for (_, r) in self.window_rects((c.width(), c.height()), k) {
+            look::glass(c, p, r, 14 * k, k);
+            c.fill_round_rect(r, 14 * k, p.background_bottom, 225);
+            self.draw_hosted(c, AppId::Settings, r, k);
+        }
     }
 
     /// The icon column and the big clock, under the windows.
