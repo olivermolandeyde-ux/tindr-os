@@ -54,6 +54,8 @@ pub struct Page {
     /// How high the part of it that is seen is, in CSS pixels.
     pub(crate) view: Cell<i32>,
     laid: RefCell<Option<Laid>>,
+    /// Whether it was too high for a window of this width and height.
+    too_high: Cell<Option<((i32, i32), bool)>>,
 }
 
 /// Pages are white paper, also when the system is dark: that is what they are made for.
@@ -115,6 +117,7 @@ impl Page {
             waits: Cell::new(waits),
             view: Cell::new(700),
             laid: RefCell::new(None),
+            too_high: Cell::new(None),
         }
     }
 
@@ -174,6 +177,7 @@ impl Page {
         self.waits.set(false);
         *self.sheets.borrow_mut() = None;
         *self.laid.borrow_mut() = None;
+        self.too_high.set(None);
     }
 
     fn sheets(&self) -> Rc<Sheets> {
@@ -200,6 +204,25 @@ impl Page {
     /// The `#name` the page's address ends in.
     pub(crate) fn name(&self) -> Option<&str> {
         self.address.find('#').map(|at| &self.address[at..])
+    }
+
+    /// How wide it is laid out in a window `width` wide: there is a scroll bar of `bar`
+    /// beside it when it is higher than the window.
+    pub(crate) fn width_in(&self, width: i32, bar: i32) -> i32 {
+        let size = (width, self.view.get());
+        let too_high = match self.too_high.get() {
+            Some((held, too_high)) if held == size => too_high,
+            _ => {
+                let too_high = self.laid(width).height > size.1;
+                self.too_high.set(Some((size, too_high)));
+                too_high
+            }
+        };
+        if too_high {
+            (width - bar).max(1)
+        } else {
+            width
+        }
     }
 
     /// The page laid out `width` CSS pixels wide.

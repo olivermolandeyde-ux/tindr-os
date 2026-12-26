@@ -2710,3 +2710,21 @@ Varde sammen med det. Oliver ga den nye karakter **6**.
 Vinduer som var åpne, blir liggende bak låsen. Uten kryptert disk beskytter passordet
 skjermen, ikke filene. I det korte øyeblikket før datadisken er lest, finnes det ingen
 bruker å låse for; det står også i `docs/account-plan.md`.
+
+## 26. desember: nettsidenes egen stil (CSS)
+
+Alternativer: (a) bygge ut den gamle, enkle motoren fra M21, (b) en ny motor ved siden av
+den, (c) hente en ferdig motor. (c) er mot regelen om egen kode. (a) legger alt på linjer
+og kan ikke plassere bokser, rader og ruter. Valgt: **(b)**, `crates/zelqa-browser/src/web`.
+Den gamle motoren tegner fortsatt testsidene fra M21; Nett bruker bare den nye.
+
+- **Tabeller** har nå ekte kolonner. Før sto cellene på én linje med « | » imellom; testene
+  som krevde strekene, sjekker nå at cellene står i samme kolonne.
+- **Stilark i egne filer** hentes, høyst seks om gangen. Siden venter på dem i opptil fire
+  sekunder, ellers vises den uten og får stilen når den kommer. Alternativet, å vise med en
+  gang, får alt til å hoppe.
+- **Ord med `opacity: 0`** vises når de står i siden, for uten skript blir de aldri synlige.
+- **Rullefeltet** tar bare plass ved siden av en side som er høyere enn vinduet.
+- **Stakken:** en app har 512 KiB. En side med 98 nivåer brukte opptil 694 KiB. Det store er
+  flyttet ut av det som kaller seg selv, og det verste er nå 287 KiB. Testen
+  `deep_wide_and_hostile_pages_come_to_an_end` kjører med 400 KiB i optimert bygg.

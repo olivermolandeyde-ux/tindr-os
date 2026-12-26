@@ -1453,7 +1453,7 @@ impl App {
     /// The width, links and height of the web page at node `i`.
     fn page_at(&self, i: usize) -> Option<(alloc::rc::Rc<crate::web::Page>, i32)> {
         let page = self.host.tree.nodes[i].page.clone()?;
-        let width = paint::page_width(self.layout.rects[i], self.size.2);
+        let width = paint::page_width(&page, self.layout.rects[i], self.size.2);
         Some((page, width))
     }
 

@@ -581,8 +581,7 @@ impl<'a> Arrange<'a> {
             Kind::Column => self.place_column(n, inner, clip),
             Kind::Web => {
                 if let Some(page) = &n.page {
-                    page.view.set((r.h / k).max(1));
-                    let high = page.laid(crate::paint::page_width(r, k)).height * k;
+                    let high = page.laid(crate::paint::page_width(page, r, k)).height * k;
                     self.out.reach.push((i, (high - r.h).max(0)));
                 }
             }

@@ -4633,12 +4633,18 @@ fn press(b: &mut Bench, text: &str) {
     assert_eq!(b.app.stopped(), None);
 }
 
+/// How wide the web page at node `i` is laid out.
+fn page_wide(b: &Bench, i: usize) -> i32 {
+    let page = b.nodes()[i].page.as_ref().expect("a page");
+    crate::paint::page_width(page, b.app.layout.rects[i], 1)
+}
+
 /// The words painted on the web page, or nothing when there is no page.
 fn page_text(b: &Bench) -> String {
     let Some(i) = b.nodes().iter().position(|n| n.kind == Kind::Web) else {
         return String::new();
     };
-    let width = crate::paint::page_width(b.app.layout.rects[i], 1);
+    let width = page_wide(b, i);
     let laid = b.nodes()[i].page.as_ref().expect("a page").laid(width);
     let words = laid.paints.iter().filter_map(|p| match p {
         Paint::Text { text, .. } => Some(text.as_str()),
@@ -4653,7 +4659,7 @@ fn link_at(b: &Bench, href: &str) -> (i32, i32) {
     let i = b.first(Kind::Web);
     let r = b.app.layout.rects[i];
     let page = b.nodes()[i].page.as_ref().expect("a page");
-    let links = page.links(crate::paint::page_width(r, 1));
+    let links = page.links(page_wide(b, i));
     let link = links.iter().find(|l| l.1 == href);
     let at = link.unwrap_or_else(|| panic!("no {href} in {links:?}")).0;
     (r.x + at.x + at.w / 2, r.y + at.y + at.h / 2)
@@ -4808,7 +4814,7 @@ fn tables_preformatted_text_and_signs_are_readable() {
          <svg><title>feil tittel</title></svg>",
     );
     let i = b.first(Kind::Web);
-    let width = crate::paint::page_width(b.app.layout.rects[i], 1);
+    let width = page_wide(&b, i);
     let laid = b.nodes()[i].page.as_ref().expect("a page").laid(width);
     let lines: Vec<(&str, i32)> = laid
         .paints
@@ -4878,7 +4884,7 @@ fn a_page_that_is_only_script_says_why_it_is_empty() {
 fn hrefs(b: &Bench) -> Vec<String> {
     let i = b.first(Kind::Web);
     let page = b.nodes()[i].page.as_ref().expect("a page");
-    let width = crate::paint::page_width(b.app.layout.rects[i], 1);
+    let width = page_wide(b, i);
     page.links(width).into_iter().map(|l| l.1).collect()
 }
 
@@ -4909,7 +4915,7 @@ fn links_around_boxes_in_preformatted_text_and_deep_down_are_links() {
 /// The place of the words `text` on the page, and their colour.
 fn place_of(b: &Bench, text: &str) -> Option<(i32, i32, Color)> {
     let i = b.first(Kind::Web);
-    let width = crate::paint::page_width(b.app.layout.rects[i], 1);
+    let width = page_wide(b, i);
     let laid = b.nodes()[i].page.as_ref().expect("a page").laid(width);
     laid.paints.iter().find_map(|p| match p {
         Paint::Text {
@@ -4995,6 +5001,16 @@ fn a_page_does_not_wait_for_its_style_for_ever() {
 }
 
 #[test]
+fn a_page_goes_to_the_edge_unless_there_is_a_scroll_bar_beside_it() {
+    let web = |b: &Bench| b.first(Kind::Web);
+    let b = shown("<p>kort</p>");
+    let whole = b.app.layout.rects[web(&b)].w;
+    assert_eq!(page_wide(&b, web(&b)), whole);
+    let b = shown(&"<p>rad</p>".repeat(80));
+    assert_eq!(page_wide(&b, web(&b)), whole - crate::paint::BAR_W);
+}
+
+#[test]
 fn fields_that_cannot_be_used_are_not_drawn_and_that_is_said() {
     let b = shown(
         "<input type=hidden name=a value=b><input type=password><select><option>Valg</select>\
@@ -5048,7 +5064,7 @@ fn every_kind_of_box_has_a_line_of_its_own_and_lists_have_numbers() {
          <p>a &frasl; b &#150; c</p>",
     );
     let i = b.first(Kind::Web);
-    let width = crate::paint::page_width(b.app.layout.rects[i], 1);
+    let width = page_wide(&b, i);
     let laid = b.nodes()[i].page.as_ref().expect("a page").laid(width);
     let mut lines: Vec<(i32, String)> = Vec::new();
     for paint in &laid.paints {
@@ -5256,7 +5272,7 @@ fn a_large_text_file_and_an_address_inside_an_address_are_no_trouble() {
 /// The words of the page as they stand, with no space but what is drawn.
 fn drawn_text(b: &Bench) -> String {
     let i = b.first(Kind::Web);
-    let width = crate::paint::page_width(b.app.layout.rects[i], 1);
+    let width = page_wide(b, i);
     let laid = b.nodes()[i].page.as_ref().expect("a page").laid(width);
     let words = laid.paints.iter().filter_map(|p| match p {
         Paint::Text { text, .. } => Some(text.as_str()),

@@ -38,10 +38,11 @@ pub(crate) const CHOICE_H: i32 = 32;
 /// How wide the bar beside a scrolling area is, with the space around it.
 pub(crate) const BAR_W: i32 = 12;
 
-/// How wide a web page in `r` is laid out, in CSS pixels: beside it there is room for
-/// its scroll bar.
-pub(crate) fn page_width(r: Rect, k: i32) -> i32 {
-    (r.w / k - BAR_W).max(1)
+/// How wide a web page in `r` is laid out, in CSS pixels: as wide as `r`, less its scroll
+/// bar when it is too high.
+pub(crate) fn page_width(page: &crate::web::Page, r: Rect, k: i32) -> i32 {
+    page.view.set((r.h / k).max(1));
+    page.width_in((r.w / k).max(1), BAR_W)
 }
 
 /// All that decides how the app looks right now.
@@ -147,7 +148,7 @@ impl Scene<'_> {
         };
         let k = self.k;
         let light = crate::web::paper();
-        let width = page_width(r, k);
+        let width = page_width(page, r, k);
         let laid = page.laid(width);
         let gone = self
             .scrolled
