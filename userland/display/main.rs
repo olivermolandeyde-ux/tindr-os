@@ -742,6 +742,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
             hosted.standing.clone_from(&wifi.standing);
             hosted.wifi_log.clone_from(&wifi.log);
         }
+        changed |= desktop.set_wifi_sign(wifi.sign());
         // After the apps have been heard: what one of them asks for is sent at once.
         changed |= sound.go(&mut desktop, started, pointer.held());
         hosted.pass_on(&mut desktop, input);
@@ -794,7 +795,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         }
         if changed_screen || rang || hosted.waiting() || fading {
             let waiting = hosted.waiting();
-            let seeking = looking || sound.seeking(started) || networks_shown || wifi.waiting();
+            let seeking = looking || sound.seeking(started) || networks_shown || wifi.waiting() || wifi.seeking(false);
             set_alarm(input, &desktop, writer.is_some(), waiting, fading, seeking);
         }
         changed = false;

@@ -389,7 +389,8 @@ impl Desktop {
             control::search_button_rect(w, k),
             control::control_button_rect(w, k),
         ];
-        if let Some(hit) = first(&mut bar.into_iter(), 9) {
+        let wifi = self.wifi_sign.map(|_| control::wifi_button_rect(w, k));
+        if let Some(hit) = first(&mut bar.into_iter().chain(wifi), 9) {
             return Some(hit);
         }
         if self.overview_open && y >= panel_h(k) {

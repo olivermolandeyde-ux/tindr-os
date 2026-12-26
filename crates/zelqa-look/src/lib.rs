@@ -7,7 +7,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use zelqa_design::{Color, Palette};
-use zelqa_gfx::{Canvas, Rect};
+use zelqa_gfx::{Canvas, FP, Rect};
 
 /// What is written on bright and on dark metal.
 const INK_DARK: Color = hex(0x000f_151b);
@@ -389,5 +389,39 @@ pub fn portrait(c: &mut Canvas<'_>, number: usize, r: Rect) {
                 c.blend(r.x + x, r.y + y, Color::rgb(red, green, blue), cover);
             }
         }
+    }
+}
+
+/// The sign of a radio network: a dot and three waves over it, of which the `lit`
+/// innermost are in full colour.
+pub fn waves(c: &mut Canvas<'_>, r: Rect, lit: u8, (ink, rest): (Color, Color)) {
+    /// Points along a quarter of a circle, upwards, in thousandths of its radius.
+    const ARC: [(i32, i32); 9] = [
+        (-707, 707),
+        (-556, 831),
+        (-383, 924),
+        (-195, 981),
+        (0, 1000),
+        (195, 981),
+        (383, 924),
+        (556, 831),
+        (707, 707),
+    ];
+    /// Each wave's radius in hundredths of the side.
+    const WAVES: [i32; 3] = [26, 48, 70];
+    let side = r.w.min(r.h) * FP;
+    let (x, y) = (
+        r.x * FP + r.w * FP / 2,
+        r.y * FP + r.h * FP / 2 + side * 34 / 100,
+    );
+    let shade = |on: bool| if on { (ink, 255) } else { (rest, 50) };
+    // A line without length is a round dot.
+    let (colour, alpha) = shade(lit > 0);
+    c.stroke(&[(x, y), (x + 1, y)], side * 17 / 100, colour, alpha);
+    for (radius, number) in WAVES.into_iter().zip(1u8..) {
+        let radius = side / 100 * radius;
+        let points = ARC.map(|(dx, dy)| (x + dx * radius / 1000, y - dy * radius / 1000));
+        let (colour, alpha) = shade(lit > number);
+        c.stroke(&points, side * 10 / 100, colour, alpha);
     }
 }

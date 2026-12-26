@@ -593,7 +593,7 @@ impl Scene<'_> {
                 let inset = 10 * k;
                 let inside = Rect::new(r.x + inset, r.y + inset, r.w - 2 * inset, r.h - 2 * inset);
                 let white = hex(0x00ff_ffff);
-                waves(c, inside, 4, (white, white));
+                zelqa_look::waves(c, inside, 4, (white, white));
             }
             // A lock beside a name, quieter than the name.
             Kind::Icon if n.text == "svak:lås" => {
@@ -602,7 +602,7 @@ impl Scene<'_> {
             }
             Kind::Icon if n.text.starts_with("signal:") => {
                 let lit = n.text.trim_start_matches("signal:").parse().unwrap_or(0);
-                waves(c, r, lit, (p.signal, p.text));
+                zelqa_look::waves(c, r, lit, (p.signal, p.text));
             }
             Kind::Icon => match picture(&n.text) {
                 // A little larger than a sign in lines: a list line has the height for it.
@@ -1236,40 +1236,6 @@ fn badge(c: &mut Canvas<'_>, name: &str, r: Rect, round: i32, size: u32) {
         &style,
         hex(0x00ff_ffff),
     );
-}
-
-/// The sign of a radio network: a dot and three waves over it, of which the `lit`
-/// innermost are in full colour.
-fn waves(c: &mut Canvas<'_>, r: Rect, lit: u8, (ink, rest): (Color, Color)) {
-    /// Points along a quarter of a circle, upwards, in thousandths of its radius.
-    const ARC: [(i32, i32); 9] = [
-        (-707, 707),
-        (-556, 831),
-        (-383, 924),
-        (-195, 981),
-        (0, 1000),
-        (195, 981),
-        (383, 924),
-        (556, 831),
-        (707, 707),
-    ];
-    /// Each wave's radius in hundredths of the side.
-    const WAVES: [i32; 3] = [26, 48, 70];
-    let side = r.w.min(r.h) * FP;
-    let (x, y) = (
-        r.x * FP + r.w * FP / 2,
-        r.y * FP + r.h * FP / 2 + side * 34 / 100,
-    );
-    let shade = |on: bool| if on { (ink, 255) } else { (rest, 50) };
-    // A line without length is a round dot.
-    let (colour, alpha) = shade(lit > 0);
-    c.stroke(&[(x, y), (x + 1, y)], side * 17 / 100, colour, alpha);
-    for (radius, number) in WAVES.into_iter().zip(1u8..) {
-        let radius = side / 100 * radius;
-        let points = ARC.map(|(dx, dy)| (x + dx * radius / 1000, y - dy * radius / 1000));
-        let (colour, alpha) = shade(lit > number);
-        c.stroke(&points, side * 10 / 100, colour, alpha);
-    }
 }
 
 fn icon(c: &mut Canvas<'_>, name: &str, r: Rect, ink: Color) {

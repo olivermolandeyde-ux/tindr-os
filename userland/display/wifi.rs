@@ -4,7 +4,7 @@
 
 use alloc::collections::VecDeque;
 use alloc::string::String;
-use zelqa_desktop::WifiAsk;
+use zelqa_desktop::{WifiAsk, WifiSign};
 use zelqa_rt::{
     bell, close, gate_create, pending, recv, reg_lookup, share, try_send, try_send_handle,
     uptime_ns,
@@ -13,6 +13,7 @@ use zelqa_wifi::talk;
 
 /// How often the driver is asked to listen again.
 const AGAIN_NS: u64 = 15_000_000_000;
+const EARLY_NS: u64 = 180_000_000_000;
 
 #[derive(Default)]
 pub struct Wifi {
@@ -38,9 +39,20 @@ fn failed(result: u64) -> bool {
 }
 
 impl Wifi {
-    /// Whether the driver has yet to give its name.
+    /// Whether the driver has yet to give its name: it does when the card has started. It
+    /// is looked for in the first minutes, and later while the page is open.
     pub fn seeking(&self, open: bool) -> bool {
-        open && self.driver.is_none() && zelqa_rt::radio().0 != 0
+        let early = uptime_ns() < EARLY_NS;
+        self.driver.is_none() && (open || early) && zelqa_rt::radio().0 != 0
+    }
+
+    /// How it stands, for the sign in the top bar; `None` without a card.
+    pub fn sign(&self) -> Option<WifiSign> {
+        (zelqa_rt::radio().0 != 0).then(|| match self.standing.as_bytes().first() {
+            Some(b'1' | b'7') => WifiSign::Joining,
+            Some(b'2') => WifiSign::Joined,
+            _ => WifiSign::Alone,
+        })
     }
 
     /// Whether something waits for the driver to take it.

@@ -591,6 +591,7 @@ pub(crate) fn wifi_desktop(
         }
     };
     tell(&desktop, false);
+    desktop.set_wifi_sign(Some(zelqa_desktop::WifiSign::Alone));
     let mut app = Calculator::start(
         desktop,
         dock,
@@ -630,6 +631,8 @@ pub(crate) fn wifi_desktop(
         }
         app.key(Key::Enter)?;
         done(&mut app, true)?;
+        app.desktop
+            .set_wifi_sign(Some(zelqa_desktop::WifiSign::Joined));
     }
     Ok((app.desktop, clicks))
 }
@@ -682,6 +685,7 @@ fn settings_page_desktop(
         ];
     };
     tell(&desktop);
+    desktop.set_wifi_sign(Some(zelqa_desktop::WifiSign::Alone));
     let dock = desktop.dock_button_center(AppId::Settings);
     let package = include_bytes!("../../apps/innstillinger/innstillinger.zel");
     let mut app = Calculator::start(

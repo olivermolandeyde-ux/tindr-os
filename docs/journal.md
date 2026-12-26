@@ -2825,3 +2825,5 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
 - **Tilkobling (wifi13, ikke prøvd på HP-en ennå):** `zelqa-wpa` (WPA2, prøvd mot tallene i
   standarden og mot et etterlignet nett), `join.rs` (ordrer og rammer, plassene målt mot Intels
   strukturer) og `link.rs` i driveren.
+- **Wi-Fi-tegn øverst til høyre** (Olivers ønske): grått uten nett, blått med nett, to bølger mens
+  det kobles til. Klikk åpner Wi-Fi-siden. Vises bare på maskiner med Wi-Fi-kort. I wifi16.

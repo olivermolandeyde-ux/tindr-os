@@ -39,6 +39,7 @@ mod lock;
 mod mail;
 pub use account::WifiAsk;
 pub use account::answer as account_answer;
+pub use control::WifiSign;
 pub use mail::word as mail_word;
 pub mod caret;
 pub mod clock;
@@ -490,6 +491,7 @@ pub struct Desktop {
     pub(crate) account: account::Account,
     pub(crate) mail: mail::Mail,
     pub(crate) wifi: account::WifiWish,
+    pub(crate) wifi_sign: Option<control::WifiSign>,
     /// There is a data disk, so what is made is kept.
     pub(crate) storage: bool,
     pub theme: Theme,
@@ -596,6 +598,7 @@ impl Desktop {
             account: Default::default(),
             mail: Default::default(),
             wifi: Default::default(),
+            wifi_sign: None,
             storage: false,
             theme: Theme::Dark,
             workspaces: vec![Workspace::new("Hoved")],
@@ -3117,6 +3120,10 @@ impl Desktop {
         }
         if inside(control::control_button_rect(w, k), x, y) {
             self.toggle_control();
+            return true;
+        }
+        if self.wifi_sign.is_some() && inside(control::wifi_button_rect(w, k), x, y) {
+            self.open_wifi_page();
             return true;
         }
         if let Some(i) = self.notification_at(x, y) {

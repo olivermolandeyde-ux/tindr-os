@@ -80,6 +80,20 @@ pub(crate) fn search_button_rect(w: i32, k: i32) -> Rect {
     bar_button_rect(1, w, k)
 }
 
+/// Beside the other two, on a machine with a Wi-Fi card.
+pub(crate) fn wifi_button_rect(w: i32, k: i32) -> Rect {
+    bar_button_rect(2, w, k)
+}
+
+/// How it stands with the Wi-Fi, as its sign in the top bar shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WifiSign {
+    /// On no network.
+    Alone,
+    Joining,
+    Joined,
+}
+
 pub(crate) fn panel_rect(w: i32, k: i32) -> Rect {
     Rect::new(w - 380 * k, panel_h(k) + 8 * k, 368 * k, 262 * k)
 }
@@ -143,6 +157,29 @@ impl Desktop {
 
     pub fn control_button_center(&self) -> (i32, i32) {
         center(control_button_rect(self.viewport_w, self.k()))
+    }
+
+    /// Where the Wi-Fi sign is, when there is one.
+    pub fn wifi_button_center(&self) -> Option<(i32, i32)> {
+        let rect = wifi_button_rect(self.viewport_w, self.k());
+        self.wifi_sign.map(|_| center(rect))
+    }
+
+    /// How it stands with the Wi-Fi; `None` without a card. `true` when that is new.
+    pub fn set_wifi_sign(&mut self, sign: Option<WifiSign>) -> bool {
+        let new = self.wifi_sign != sign;
+        self.wifi_sign = sign;
+        new
+    }
+
+    /// Opens Settings on the page where a network is chosen.
+    pub(crate) fn open_wifi_page(&mut self) {
+        self.close_overlays();
+        self.open_app(AppId::Settings);
+        self.app_page = 0;
+        self.welcome_due &= !self.welcoming();
+        self.welcome_opened = false;
+        self.welcome = 0;
     }
 
     pub fn search_button_center(&self) -> (i32, i32) {
@@ -246,6 +283,14 @@ impl Desktop {
     }
 
     pub(crate) fn control_a11y(&self, out: &mut Vec<String>) {
+        if let Some(sign) = self.wifi_sign {
+            let state = match sign {
+                WifiSign::Alone => "ikke tilkoblet",
+                WifiSign::Joining => "kobler til",
+                WifiSign::Joined => "tilkoblet",
+            };
+            out.push(format!("bar-button name=\"Wi-Fi\" state=\"{state}\""));
+        }
         if !self.control_open {
             return;
         }
@@ -272,6 +317,21 @@ impl Desktop {
     /// The two icons at the right end of the top bar.
     pub(crate) fn draw_bar_buttons(&self, c: &mut Canvas<'_>, k: i32, p: &Palette) {
         let w = c.width();
+        if let Some(sign) = self.wifi_sign {
+            // Blue on a network, grey on none.
+            let blue = match self.theme() {
+                crate::Theme::Dark => zelqa_design::Color::rgb(0x4d, 0xa3, 0xff),
+                crate::Theme::Light => zelqa_design::Color::rgb(0x14, 0x66, 0xd8),
+            };
+            let (lit, ink) = match sign {
+                WifiSign::Alone => (4, p.text_muted),
+                WifiSign::Joining => (2, blue),
+                WifiSign::Joined => (4, blue),
+            };
+            let r = wifi_button_rect(w, k);
+            let inside = Rect::new(r.x + 4 * k, r.y + 4 * k, r.w - 8 * k, r.h - 8 * k);
+            zelqa_look::waves(c, inside, lit, (ink, p.text_muted));
+        }
         for (r, glyph, open) in [
             (search_button_rect(w, k), LineIcon::Search, self.search_open),
             (

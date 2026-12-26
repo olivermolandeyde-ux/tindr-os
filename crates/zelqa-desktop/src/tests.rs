@@ -5307,3 +5307,39 @@ fn a_network_and_its_password_are_handed_on_once_and_not_kept() {
     d.set_app_setting(setting::LEAVE, 1);
     assert_eq!(d.take_wifi_ask(), Some(crate::WifiAsk::Leave));
 }
+
+#[test]
+fn the_wifi_sign_shows_how_it_stands_and_opens_its_page() {
+    use zelqa_window::setting;
+    let mut d = Desktop::new();
+    d.set_viewport(1280, 800);
+    d.host_app(AppId::Settings);
+    assert_eq!(d.wifi_button_center(), None);
+    let picture = |d: &Desktop| {
+        let mut px = vec![0u32; 1280 * 800];
+        d.render(&mut zelqa_gfx::Canvas::new(&mut px, 1280, 800).unwrap());
+        px
+    };
+    let without = picture(&d);
+    assert!(d.set_wifi_sign(Some(crate::WifiSign::Alone)));
+    assert!(!d.set_wifi_sign(Some(crate::WifiSign::Alone)));
+    let (x, y) = d.wifi_button_center().unwrap();
+    // The dot at its foot: grey on no network, blue on one.
+    let dot = |px: &[u32]| {
+        let at = (y as usize + 6) * 1280 + x as usize;
+        let [_, r, _, b] = px[at].to_be_bytes();
+        i32::from(b) - i32::from(r)
+    };
+    let alone = picture(&d);
+    assert_ne!(alone, without);
+    assert!(dot(&alone).abs() < 40, "{}", dot(&alone));
+    d.set_wifi_sign(Some(crate::WifiSign::Joined));
+    assert!(dot(&picture(&d)) > 100, "{}", dot(&picture(&d)));
+    let said = |d: &Desktop, words: &str| d.a11y().iter().any(|l| l.contains(words));
+    assert!(said(&d, "bar-button name=\"Wi-Fi\" state=\"tilkoblet\""));
+    // From any page, a click opens the one about Wi-Fi.
+    d.set_app_setting(setting::PAGE, 5);
+    assert!(d.handle_pointer(x, y));
+    assert_eq!(d.app_settings()[usize::from(setting::PAGE)], 0);
+    assert!(d.workspace().active.is_some());
+}
