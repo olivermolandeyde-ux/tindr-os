@@ -888,6 +888,7 @@ fn pass(
     let drawings = RefCell::default();
     let mut maker = Maker {
         drawings: &drawings,
+        ids: RefCell::default(),
         dom,
         plain: &plain,
         sheets,

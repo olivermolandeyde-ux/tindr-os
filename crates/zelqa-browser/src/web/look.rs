@@ -581,6 +581,27 @@ pub fn looked(
             }
         }
     }
+    // A drawing's own size in letters follows theirs.
+    if el.tag == "svg" {
+        for (name, side) in [("width", 0), ("height", 1)] {
+            if all().any(|d| d.name == name) {
+                continue;
+            }
+            let Some(said) = el.attr(name).map(str::trim) else {
+                continue;
+            };
+            let letters = |unit: &str, of: f32| {
+                let n = said.strip_suffix(unit)?.trim().parse::<f32>().ok()?;
+                (n >= 0.0).then(|| Len::px(n * of))
+            };
+            if let Some(size) = letters("rem", window.rem).or_else(|| letters("em", look.px)) {
+                match side {
+                    0 => look.width = size,
+                    _ => look.height = size,
+                }
+            }
+        }
+    }
     for side in 0..4 {
         if !look.lined[side] {
             look.border[side] = 0;

@@ -2916,3 +2916,102 @@ fn a_drawing_of_no_size_fills_a_block_and_takes_nothing_in_a_row() {
     let body = "<p><svg width=20 height=20><circle cx=10 cy=10 r=10 /></svg> ord</p>";
     assert!(count(&drawn("p { margin: 0 }", body, (100, 40)), 0x000000) > 200);
 }
+
+#[test]
+fn icons_from_a_set_fill_their_box_whatever_size_it_has() {
+    let set = "<svg style='display:none'><symbol id=i viewBox='0 0 24 24'><rect width=24 height=24 /></symbol></svg>";
+    for size in ["16", "48"] {
+        let body = format!(
+            "{set}<svg width={size} height={size} style='display:block;fill:#00f'><use href=#i /></svg>"
+        );
+        let n: usize = size.parse().expect("a number");
+        assert_eq!(
+            count(&drawn("", &body, (60, 60)), 0x0000ff),
+            n * n,
+            "{size}"
+        );
+    }
+}
+
+#[test]
+fn a_size_in_letters_follows_them() {
+    let body = "<p style='font-size:30px;margin:0'><svg width=1em height=1em viewBox='0 0 4 4' style='display:block;fill:#00f'><rect width=4 height=4 /></svg></p>";
+    assert_eq!(count(&drawn("", body, (60, 60)), 0x0000ff), 900);
+    let body = "<p style='font-size:20px;margin:0'><svg width=2rem height=2rem viewBox='0 0 4 4' style='display:block'><path d='M0 2H4' stroke='#00f' stroke-width='0.25em' style='stroke-width:0.25em' /></svg></p>";
+    assert!(count(&drawn("", body, (60, 60)), 0x0000ff) > 100);
+}
+
+#[test]
+fn shares_in_a_drawing_are_of_its_own_measure() {
+    let body = "<svg width=60 height=40 style='display:block'><line y1=50% y2=50% x2=100% stroke='#00f' stroke-width=2 />\
+                <circle cx=50% cy=50% r=10% fill='#f00'/></svg>";
+    let px = drawn("", body, (60, 40));
+    assert!(count(&px, 0x0000ff) >= 90, "{}", count(&px, 0x0000ff));
+    assert!(count(&px, 0xff0000) > 30);
+    let body = "<svg width=40 height=10 style='display:block'><defs><linearGradient id=g gradientUnits=userSpaceOnUse x2=100%>\
+                <stop offset=0 stop-color='#000'/><stop offset=1 stop-color='#fff'/></linearGradient></defs>\
+                <rect width=40 height=10 fill='url(#g)'/></svg>";
+    let px = drawn("", body, (40, 10));
+    assert!(px[0] & 255 < 10 && px[39] & 255 > 245);
+}
+
+#[test]
+fn a_drawing_inside_another_has_its_own_measure() {
+    let body = "<svg width=10 height=10 style='display:block'><svg x=2 y=2 width=6 height=6 viewBox='0 0 100 100'><rect width=100 height=100 fill='#00f'/></svg></svg>";
+    assert_eq!(count(&drawn("", body, (10, 10)), 0x0000ff), 36);
+    let body = "<svg width=10 height=10 style='display:block'><switch><rect width=5 height=5 fill='#00f'/><rect width=10 height=10 fill='#f00'/></switch></svg>";
+    let px = drawn("", body, (10, 10));
+    assert_eq!((count(&px, 0x0000ff), count(&px, 0xff0000)), (25, 0));
+    let body = "<svg width=10 height=10 style='display:block' opacity=.5><g opacity=.5><rect width=10 height=10 fill='#000'/></g></svg>";
+    let px = drawn("", body, (10, 10));
+    assert!(px[0] & 255 > 185 && px[0] & 255 < 197, "{:06x}", px[0]);
+}
+
+#[test]
+fn a_long_outline_is_drawn_and_too_much_work_is_given_up() {
+    let d: String = (0..3000)
+        .map(|n| format!("M{} 0h1v1h-1z", n % 40))
+        .collect();
+    assert!(d.len() > 20_000);
+    let body =
+        format!("<svg width=40 height=1 style='display:block'><path d='{d}' fill='#00f'/></svg>");
+    let shown = sized("", &body, 120);
+    std::println!(
+        "{} {:?}",
+        shown.layout.pictures.len(),
+        shown
+            .layout
+            .pictures
+            .iter()
+            .map(|p| (p.w, p.h, p.px.iter().filter(|v| *v >> 24 != 0).count()))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        shown
+            .layout
+            .pictures
+            .iter()
+            .any(|p| p.px.iter().any(|v| v >> 24 != 0))
+    );
+    let many = "<rect width=1600 height=1600 fill='#00000010'/>".repeat(2000);
+    let body = format!("<svg width=1600 height=1600 style='display:block'>{many}</svg>");
+    let start = Instant::now();
+    drawn("", &body, (1600, 40));
+    let limit = if cfg!(debug_assertions) { 30 } else { 3 };
+    assert!(start.elapsed().as_secs() < limit, "{:?}", start.elapsed());
+}
+
+#[test]
+fn pictures_written_in_the_page_may_be_long_and_a_long_word_of_a_tag_empties_nothing() {
+    let long = "A".repeat(100_000);
+    let body = format!("<img src='data:image/png;base64,{long}'><p title='{long}'>her</p>");
+    let parsed = crate::html::parse_page(&body);
+    let mut all = Vec::new();
+    parsed.root.walk(&mut all);
+    let src = all
+        .iter()
+        .find(|e| e.tag == "img")
+        .and_then(|e| e.attr("src"));
+    assert_eq!(src.map(str::len), Some(100_022));
+    assert!(words(&page("", &body).layout).contains("her"));
+}

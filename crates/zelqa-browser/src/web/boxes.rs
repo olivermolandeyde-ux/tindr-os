@@ -189,6 +189,8 @@ pub struct Maker<'a> {
     pub pictures: &'a Pictures,
     /// The drawings of the page, by the place of their `<svg>`.
     pub drawings: &'a RefCell<BTreeMap<usize, Rc<Drawing>>>,
+    /// The elements by their `id`, found out when a drawing first asks.
+    pub ids: RefCell<Option<BTreeMap<String, usize>>>,
     /// The parts of elements that the page speaks of, of those that are seldom spoken of.
     pub parts: Vec<Beside>,
     /// The looks made last.

@@ -2912,3 +2912,7 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
 - **SVG-tegninger i siden** vises nå: baner, rektangler, sirkler, linjer, mangekanter, `use` og `symbol`,
   fargeoverganger, strek med stiplinger, og farger fra CSS (også `currentColor` og variabler). Tindr-siden er nå nesten
   lik Chrome: kartet, steinvarden og fjellene står der. Tekst i tegninger mangler.
+- **Vurdering av SVG-tegningene** (6f3b2f9): 4 og 4. Rettet: ikoner hentet med `use` fyller nå boksen, størrelser i
+  `em` følger skriften, lange kurver (og bilder skrevet rett i siden) ble borte, prosent regnes mot tegningens eget
+  mål, tegninger inni tegninger, `switch`, og et arbeidsbudsjett så en side ikke kan henge nettleseren. Feilen i
+  lesingen av sider var alvorlig: en lang verdi i et merke tømte hele siden. Ny test fanger den.

@@ -3,6 +3,7 @@
 //! the colours the page's style gives them, and the shapes are drawn at the size the box
 //! turns out to be. Words in drawings are not drawn.
 
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -21,6 +22,8 @@ use super::value::{Ink, filled, ink};
 const MOST_SHAPES: usize = 2000;
 const DEEPEST: usize = 24;
 const LARGEST: i32 = 1600;
+/// The most pixels gone over in one drawing, counting each shape's.
+const MOST_WORK: u64 = 24 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 enum Color {
@@ -124,6 +127,13 @@ struct Reader<'m, 'a> {
     maker: &'m Maker<'a>,
     shapes: Vec<Shape>,
     steps: usize,
+    /// How wide and high the measure is that shares are of.
+    view: (f32, f32),
+}
+
+/// The measure shares of a length that is neither across nor down are of.
+fn slant((w, h): (f32, f32)) -> f32 {
+    zelqa_draw::sqrt((w * w + h * h) / 2.0)
 }
 
 impl Reader<'_, '_> {
@@ -133,10 +143,43 @@ impl Reader<'_, '_> {
 
     /// The element with this `id`.
     fn named(&self, id: &str) -> Option<usize> {
-        let all = self.dom().nodes.iter();
-        all.enumerate()
-            .find(|(_, n)| n.el.attr("id") == Some(id))
-            .map(|(at, _)| at)
+        let mut held = self.maker.ids.borrow_mut();
+        let ids = held.get_or_insert_with(|| {
+            let mut ids = BTreeMap::new();
+            for (at, node) in self.dom().nodes.iter().enumerate() {
+                if let Some(id) = node.el.attr("id") {
+                    ids.entry(String::from(id)).or_insert(at);
+                }
+            }
+            ids
+        });
+        ids.get(id).copied()
+    }
+
+    /// The measure of the part `[x y w h]` of a drawing inside, placed at `at` as large as
+    /// `size`, and how places in it are moved there.
+    fn framed(
+        &mut self,
+        part: Option<[f32; 4]>,
+        at: (f32, f32),
+        size: (f32, f32),
+        by: Matrix,
+    ) -> (Matrix, (f32, f32)) {
+        let by = by.of(Matrix::moved(at.0, at.1));
+        match part {
+            Some([x, y, w, h]) => {
+                let k = (size.0 / w).min(size.1 / h);
+                let by = by
+                    .of(Matrix::moved(
+                        (size.0 - w * k) / 2.0,
+                        (size.1 - h * k) / 2.0,
+                    ))
+                    .of(Matrix::scaled(k, k))
+                    .of(Matrix::moved(-x, -y));
+                (by, (w, h))
+            }
+            None => (by, size),
+        }
     }
 
     /// How element `at` looks, and what its style says of drawing.
@@ -208,7 +251,18 @@ impl Reader<'_, '_> {
             style.odd = v == "evenodd";
         }
         if let Some(v) = value("stroke-width") {
-            style.pen.wide = length(Some(&v), 100.0).max(0.0);
+            let v = v.trim();
+            let em = |unit: &str, of: f32| {
+                v.strip_suffix(unit)?
+                    .trim()
+                    .parse::<f32>()
+                    .ok()
+                    .map(|n| n * of)
+            };
+            let wide = em("rem", self.maker.window.rem)
+                .or_else(|| em("em", look.px))
+                .unwrap_or_else(|| length(Some(v), slant(self.view)));
+            style.pen.wide = wide.max(0.0);
         }
         if let Some(v) = value("stroke-linecap") {
             style.pen.cap = match v.as_str() {
@@ -260,12 +314,19 @@ impl Reader<'_, '_> {
             Some(v) => v == "userSpaceOnUse",
             None => other.as_ref().is_some_and(|o| o.own_measure),
         };
-        let coord = |name: &str, whole: f32| {
+        let view = self.view;
+        let coord = |name: &str, fallback: f32| {
+            let of = match name {
+                _ if !own_measure => 1.0,
+                "x1" | "x2" | "cx" => view.0,
+                "y1" | "y2" | "cy" => view.1,
+                _ => slant(view),
+            };
             el.attr(name).map(|v| {
                 let v = v.trim();
                 match v.strip_suffix('%') {
-                    Some(p) => p.parse::<f32>().unwrap_or(0.0) / 100.0,
-                    None => v.parse::<f32>().unwrap_or(whole),
+                    Some(p) => p.parse::<f32>().unwrap_or(0.0) / 100.0 * of,
+                    None => v.parse::<f32>().unwrap_or(fallback),
                 }
             })
         };
@@ -382,7 +443,15 @@ impl Reader<'_, '_> {
             Some(own) => by.of(own),
             None => by,
         };
-        let value = |name: &str| length(el.attr(name), 100.0);
+        let view = self.view;
+        let value = |name: &str| {
+            let of = match name {
+                "x" | "cx" | "x1" | "x2" | "width" | "rx" => view.0,
+                "y" | "cy" | "y1" | "y2" | "height" | "ry" => view.1,
+                _ => slant(view),
+            };
+            length(el.attr(name), of)
+        };
         match el.tag.as_str() {
             "path" => {
                 let outline = Outline::read(el.attr("d").unwrap_or(""));
@@ -436,35 +505,48 @@ impl Reader<'_, '_> {
                 else {
                     return;
                 };
-                let by = by.of(Matrix::moved(value("x"), value("y")));
+                let place = (value("x"), value("y"));
                 let other = self.dom().nodes[of].el;
                 if other.tag == "symbol" || other.tag == "svg" {
-                    // Its own measure, stretched to what `use` says.
-                    let inner = match view_box(other) {
-                        Some([x, y, w, h]) => {
-                            let wide = length(el.attr("width"), w);
-                            let high = length(el.attr("height"), h);
-                            let wide = if wide > 0.0 { wide } else { w };
-                            let high = if high > 0.0 { high } else { h };
-                            let k = (wide / w).min(high / h);
-                            by.of(Matrix::moved((wide - w * k) / 2.0, (high - h * k) / 2.0))
-                                .of(Matrix::scaled(k, k))
-                                .of(Matrix::moved(-x, -y))
-                        }
-                        None => by,
+                    // Its own measure, as large as `use` says or else the whole of this.
+                    let said = |name: &str, of: f32| {
+                        let said = el.attr(name).or_else(|| other.attr(name));
+                        let size = length(said, of);
+                        if size > 0.0 { size } else { of }
                     };
+                    let size = (said("width", view.0), said("height", view.1));
+                    let (inner, measure) = self.framed(view_box(other), place, size, by);
                     let (look, style) = self.style(of, &look, &style);
+                    let was = core::mem::replace(&mut self.view, measure);
                     self.children(of, &look, &style, inner, depth + 1);
+                    self.view = was;
                 } else {
+                    let by = by.of(Matrix::moved(place.0, place.1));
                     self.walk(of, &look, &style, by, depth + 1);
                 }
             }
-            "svg" | "g" | "a" | "switch" => {
-                let by = match el.tag == "svg" {
-                    true => by.of(Matrix::moved(value("x"), value("y"))),
-                    false => by,
+            "svg" => {
+                let size = |name: &str, of: f32| {
+                    let size = length(el.attr(name), of);
+                    if size > 0.0 { size } else { of }
                 };
-                self.children(at, &look, &style, by, depth + 1);
+                let size = (size("width", view.0), size("height", view.1));
+                let (inner, measure) =
+                    self.framed(view_box(el), (value("x"), value("y")), size, by);
+                let was = core::mem::replace(&mut self.view, measure);
+                self.children(at, &look, &style, inner, depth + 1);
+                self.view = was;
+            }
+            "g" | "a" => self.children(at, &look, &style, by, depth + 1),
+            // The first that would be drawn, and no other.
+            "switch" => {
+                let first = self.dom().nodes[at].children.iter().find_map(|c| match c {
+                    Child::Element(k) => Some(*k),
+                    Child::Text(_) => None,
+                });
+                if let Some(k) = first {
+                    self.walk(k, &look, &style, by, depth + 1);
+                }
             }
             _ => {}
         }
@@ -498,10 +580,23 @@ pub fn read(maker: &Maker<'_>, at: usize, look: &Look) -> Drawing {
             0.5
         }
     };
+    let own = |name: &str| {
+        el.attr(name)
+            .map(|v| length(Some(v), 0.0))
+            .filter(|v| *v > 0.0)
+    };
+    let view = match view_box(el) {
+        Some([.., w, h]) => (w, h),
+        None => (
+            own("width").unwrap_or(300.0),
+            own("height").unwrap_or(150.0),
+        ),
+    };
     let mut reader = Reader {
         maker,
         shapes: Vec::new(),
         steps: 0,
+        view,
     };
     let (_, style) = reader.style(at, look, &Style::default());
     reader.children(at, look, &style, Matrix::default(), 0);
@@ -584,11 +679,31 @@ impl Drawing {
             None => Matrix::scaled(shrink, shrink),
         };
         let mut sheet = Sheet::new(w, h);
+        let mut work = 0u64;
         for shape in &self.shapes {
             let by = base.of(shape.by);
             let lines = shape.outline.straight(by, 1.0);
             let s = &shape.style;
             let bounds = shape.outline.bounds();
+            // What it may cover of the sheet, and every corner it has.
+            let around = lines
+                .iter()
+                .flat_map(|c| &c.0)
+                .fold(None, |b: Option<[f32; 4]>, p| {
+                    let b = b.unwrap_or([p.0, p.1, p.0, p.1]);
+                    Some([b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)])
+                });
+            let wide = s.pen.wide * by.size();
+            let cost = around.map_or(0, |[x0, y0, x1, y1]| {
+                let across = (x1 + wide).min(w as f32) - (x0 - wide).max(0.0);
+                let down = (y1 + wide).min(h as f32) - (y0 - wide).max(0.0);
+                (across.max(0.0) * down.max(0.0)) as u64
+            });
+            let spots: u64 = lines.iter().map(|c| c.0.len() as u64).sum();
+            work = work.saturating_add(cost + spots * 64);
+            if work > MOST_WORK {
+                break;
+            }
             if let Some(paint) = inked(&s.fill, shape.fill.as_ref(), bounds, by) {
                 let all: Vec<_> = lines.iter().map(|c| c.0.clone()).collect();
                 let how = if s.odd { Fill::Odd } else { Fill::Round };

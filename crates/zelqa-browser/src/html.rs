@@ -27,6 +27,8 @@ const MAX_STYLE: usize = 1 << 20;
 const MAX_PAGE_DEPTH: usize = 100;
 /// The most nodes [`parse_page`] keeps of a page.
 pub const MAX_PAGE_NODES: usize = 50_000;
+/// The longest outline of a drawing that is kept.
+const MAX_OUTLINE: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HtmlError {
@@ -223,6 +225,18 @@ pub fn parse_page(input: &str) -> Document {
             children: Vec::new(),
         },
     })
+}
+
+/// The longest value of an attribute that is kept: outlines of drawings, and pictures
+/// written out in the page, are long.
+fn longest(key: &str, lenient: bool, value: &str) -> usize {
+    // Pictures written out in the page are long as well.
+    let written = key == "src" && value.starts_with("data:");
+    if lenient && (matches!(key, "d" | "points") || written) {
+        MAX_OUTLINE
+    } else {
+        MAX_TEXT
+    }
 }
 
 /// Elements that cannot stand inside a paragraph, and so end one.
@@ -535,8 +549,11 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                             }
                             return Err(HtmlError::UnterminatedQuote);
                         }
-                        if i - vstart <= MAX_TEXT {
-                            value = decode_entities(&input[vstart..i])?;
+                        if i - vstart <= longest(&key, lenient, &input[vstart..i]) {
+                            value = decode_at_most(
+                                &input[vstart..i],
+                                longest(&key, lenient, &input[vstart..i]) * 2,
+                            )?;
                         } else if !lenient {
                             return Err(HtmlError::TooLong);
                         }
@@ -547,8 +564,11 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
                         while i < bytes.len() && !is_space(bytes[i]) && bytes[i] != b'>' {
                             i += 1;
                         }
-                        if i - vstart <= MAX_TEXT {
-                            value = decode_entities(&input[vstart..i])?;
+                        if i - vstart <= longest(&key, lenient, &input[vstart..i]) {
+                            value = decode_at_most(
+                                &input[vstart..i],
+                                longest(&key, lenient, &input[vstart..i]) * 2,
+                            )?;
                         } else if !lenient {
                             return Err(HtmlError::TooLong);
                         }
@@ -704,6 +724,11 @@ fn build(input: &str, lenient: bool) -> Result<Document, HtmlError> {
 /// Decodes the HTML entities the browser supports. Unknown entities are kept
 /// verbatim; stray ampersands are literal.
 pub fn decode_entities(text: &str) -> Result<String, HtmlError> {
+    decode_at_most(text, MAX_TEXT * 2)
+}
+
+/// As [`decode_entities`], to at most `most` bytes.
+fn decode_at_most(text: &str, most: usize) -> Result<String, HtmlError> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(pos) = rest.find('&') {
@@ -852,16 +877,16 @@ pub fn decode_entities(text: &str) -> Result<String, HtmlError> {
             out.push('&');
             rest = after;
         }
-        if out.len() > MAX_TEXT * 2 {
+        if out.len() > most {
             return Err(HtmlError::TooLong);
         }
     }
     out.push_str(rest);
-    finish(out)
+    finish(out, most)
 }
 
-fn finish(out: String) -> Result<String, HtmlError> {
-    if out.len() > MAX_TEXT * 2 {
+fn finish(out: String, most: usize) -> Result<String, HtmlError> {
+    if out.len() > most {
         Err(HtmlError::TooLong)
     } else {
         Ok(out)
