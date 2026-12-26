@@ -1,7 +1,7 @@
 STATUS: CONTINUE
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-- **Nå (26. desember, morgen, gren `claude/ui-grunnmur`):** M22. Hele QEMU-settet 262 av 262 på ae5cfc2 (med velkomsten av seg selv). Gjort: høy kontrast, brukerveiledning, reproduserbare bygg, lyd, velkomst i ni steg (5/5/5), stresstest, start på skjermleser. Skjermleser-API (T5, T6) er ferdig og prøvd i QEMU. Velkomsten kommer av seg selv på en ny datadisk. **Neste:** lokal bruker (`crates/zelqa-user` + `.hemmelig()`, se `docs/account-plan.md`); eget brukerbilde. **Hos Oliver:** minnereferansen i `bench` (`docs/decisions.md`), SSH-nøkkelen til Azure, wifi10 på HP-en, engelsk. **Blokkert:** ingenting.
+- **Nå (26. desember, morgen, gren `claude/ui-grunnmur`):** M22. Hele QEMU-settet 262 av 262 på ae5cfc2 (med velkomsten av seg selv). Gjort: høy kontrast, brukerveiledning, reproduserbare bygg, lyd, velkomst i ni steg (5/5/5), stresstest, start på skjermleser. Skjermleser-API (T5, T6) er ferdig og prøvd i QEMU. Velkomsten kommer av seg selv på en ny datadisk. **Neste:** e-postkode (tjenesten ligger på grenen `claude/konto`, se `deploy/konto/README.md`; venter på installasjon og offentlig nøkkel); endre passord i Innstillinger; eget brukerbilde. **Hos Oliver:** minnereferansen i `bench` (`docs/decisions.md`), SSH-nøkkelen til Azure, wifi10 på HP-en, engelsk. **Blokkert:** ingenting.
 - **Side-spor (natt til 2026-12-25):** nettleseren Nett er en Varde-app (godkjent 5/5/5), med
   egen søkemotor i `crates/surfy` (venter på Olivers hemmeligheter i GitHub), nett over USB
   (CDC-ECM) og e1000e i vanlig oppstart, filer opp til 2 MiB. Hele QEMU-settet: 254 av 254.
