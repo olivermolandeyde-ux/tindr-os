@@ -5618,7 +5618,7 @@ fn the_welcome_leads_through_the_choices_and_ends_in_the_settings() {
         ("tema:0", "Lyst eller mørkt?"),
         ("Neste", "Velg et bilde av deg selv"),
         ("bruker:2", "Velg et bilde av deg selv"),
-        ("Tilbake", "Lyst eller mørkt?"),
+        ("‹", "Lyst eller mørkt?"),
         ("Neste", "Velg et bilde av deg selv"),
     ] {
         b.click(press);
@@ -5681,4 +5681,29 @@ fn the_welcome_can_be_left_from_the_keyboard_and_its_buttons_stay_put() {
     b.key(Key::Enter);
     settle(&mut b);
     b.shows("Hvilket tastatur har du?");
+}
+
+#[test]
+fn the_welcome_stands_in_the_middle_and_keeps_one_row_of_buttons_when_narrow() {
+    let mut b = settings_app();
+    b.click("Om ZELQA");
+    settle(&mut b);
+    b.click("Vis velkomsten");
+    settle(&mut b);
+    let heading = |b: &Bench| {
+        let texts = b.nodes().iter().enumerate();
+        let mut found = texts.filter(|(_, n)| n.text == "Velkommen til ZELQA");
+        b.centre(found.next().expect("the greeting").0)
+    };
+    // Window height 520: the greeting is near its middle, not at its top.
+    let middle = heading(&b).1;
+    assert!((180..=320).contains(&middle), "{middle}");
+    b.click("Neste");
+    settle(&mut b);
+    b.click("Neste");
+    settle(&mut b);
+    b.app.resize(280, 520, 1);
+    settle(&mut b);
+    let rows = ["Hopp over", "‹", "Neste"].map(|t| b.centre(b.find(Kind::Button, t)).1);
+    assert!(rows.iter().all(|&y| y == rows[0]), "{rows:?}");
 }

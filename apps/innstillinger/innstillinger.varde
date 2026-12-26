@@ -186,7 +186,7 @@ app ZelqaInnstillinger {
             // The content scrolls; the buttons stay where they are, step after step.
             Kolonne(avstand: .m, justering: .strekk) {
                 Rull {
-                    Kolonne(avstand: .m, justering: .midt) {
+                    Kolonne(avstand: .m, justering: .midt, fordeling: .midt) {
                         if tall("velkommen") == 1 {
                             Ikon("merke:zelqa")
                             Tekst("Velkommen til ZELQA").stil(.uthevet)
@@ -245,7 +245,7 @@ app ZelqaInnstillinger {
                     }
                     Rekke(avstand: .s) {
                         if tall("velkommen") > 1 {
-                            Knapp("Tilbake") { sett("velkommen", "\(tall("velkommen") - 1)") }.stil(.dempet)
+                            Knapp("‹") { sett("velkommen", "\(tall("velkommen") - 1)") }.stil(.dempet).etikett("Tilbake")
                         }
                         if tall("velkommen") < 4 {
                             Knapp("Neste") { sett("velkommen", "\(tall("velkommen") + 1)") }.stil(.uthevet).snarvei("\n")
@@ -253,8 +253,8 @@ app ZelqaInnstillinger {
                             Knapp("Ferdig") { sett("velkommen", "0") }.stil(.uthevet).snarvei("\n").snarvei("\u{1b}")
                         }
                     }
-                }.utfylling(.m)
-            }.utfylling(.s)
+                }.utfylling(.s)
+            }.utfylling(.xs)
         } else {
             Rekke(avstand: .m, justering: .strekk) {
                 Rull {

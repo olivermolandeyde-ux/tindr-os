@@ -1233,6 +1233,18 @@ const QEMU_TESTS: &[QemuTest] = &[
         machine: Machine::Standard,
     },
     QemuTest {
+        // The welcome from the page about ZELQA to its last step.
+        name: "app-welcome",
+        payload: Payload::SystemImage {
+            expect: "xhci: input ready",
+        },
+        base_timeout_secs: 90,
+        screen: true,
+        golden: true,
+        only: None,
+        machine: Machine::Standard,
+    },
+    QemuTest {
         // The same with no USB controller: the keyboard and mouse built into a PC.
         name: "desktop-ps2",
         payload: Payload::SystemImage {
@@ -2386,6 +2398,7 @@ fn launch_for(
         t.name,
         "desktop-input"
             | "desktop-sound"
+            | "app-welcome"
             | "endurance"
             | "desktop-tablet"
             | "display-restart"
@@ -2616,6 +2629,7 @@ fn golden_scene(t: &QemuTest) -> &'static str {
         _ if t.name == "app-window" => "desktop-overview-chosen",
         _ if t.name == "app-files" || t.name == "storage" => "desktop-files",
         _ if t.name == "app-images" => "desktop-images",
+        _ if t.name == "app-welcome" => "desktop-welcome",
         _ if t.name == "app-terminal" => "desktop-terminal",
         _ if t.name == "app-nett" => "desktop-nett",
         _ if t.name == "display-restart" => "desktop-empty",

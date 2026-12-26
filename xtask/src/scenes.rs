@@ -55,6 +55,8 @@ pub const SCENES: &[&str] = &[
     "desktop-moved",
     "desktop-wallpaper",
     "desktop-settings-app",
+    "desktop-welcome",
+    "desktop-welcome-done",
     "desktop-settings-walls",
     "desktop-wallpaper-again",
     "desktop-settings-changed",
@@ -530,6 +532,58 @@ pub fn settings_desktop(
         desktop = editor.desktop;
     }
     Ok((desktop, at))
+}
+
+/// The welcome of the Settings app, reached from a bare desktop: the dock, the page
+/// about ZELQA and its button, and then Enter `enters` times. With it, where the
+/// pointer was clicked on the way.
+pub(crate) fn welcome_desktop(
+    w: i32,
+    h: i32,
+    enters: usize,
+) -> Result<(zelqa_desktop::Desktop, Vec<(i32, i32)>), String> {
+    use zelqa_desktop::{AppId, Key};
+    let mut desktop = zelqa_desktop::Desktop::new();
+    desktop.set_viewport(w, h);
+    desktop.host_app(AppId::Settings);
+    let dock = desktop.dock_button_center(AppId::Settings);
+    let machine = StillMachine::default();
+    machine.tell(&desktop);
+    let package = include_bytes!("../../apps/innstillinger/innstillinger.zel");
+    let mut app = Calculator::start(
+        desktop,
+        dock,
+        AppId::Settings,
+        package,
+        (760, 520),
+        machine.clone(),
+    )?;
+    app.app.refresh();
+    app.picture()?;
+    let mut clicks = vec![dock];
+    // What the app asked for is done, and it is told what is so now.
+    let done = |app: &mut Calculator| -> Result<(), String> {
+        app.hear()?;
+        for (key, value) in machine.asked() {
+            app.desktop.set_app_setting(key, value);
+        }
+        machine.tell(&app.desktop);
+        app.app.refresh();
+        app.picture()
+    };
+    for button in ["Om ZELQA", "Vis velkomsten"] {
+        let at = app.button(button)?;
+        clicks.push(at);
+        app.desktop.move_over_apps(at.0, at.1);
+        app.desktop.handle_pointer(at.0, at.1);
+        app.desktop.app_release(at);
+        done(&mut app)?;
+    }
+    for _ in 0..enters {
+        app.key(Key::Enter)?;
+        done(&mut app)?;
+    }
+    Ok((app.desktop, clicks))
 }
 
 /// A Varde app as the display service and its process have it between them.
@@ -1088,6 +1142,13 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             desktop.render(&mut c);
             pointed_at(&mut c, &desktop, (x, y));
         }
+        // What `app-welcome` sees: the greeting, and the last step after Enter thrice.
+        "desktop-welcome" | "desktop-welcome-done" => {
+            let enters = if name == "desktop-welcome" { 0 } else { 3 };
+            let (desktop, clicks) = welcome_desktop(c.width(), c.height(), enters)?;
+            desktop.render(&mut c);
+            pointed_at(&mut c, &desktop, clicks[clicks.len() - 1]);
+        }
         // A Varde app in its own process, after a sum has been typed in it; then the
         // desktop after its close button.
         "desktop-app"
@@ -1364,6 +1425,8 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-moved"
             | "desktop-wallpaper"
             | "desktop-settings-app"
+            | "desktop-welcome"
+            | "desktop-welcome-done"
             | "desktop-settings-walls"
             | "desktop-wallpaper-again"
             | "desktop-settings-changed"

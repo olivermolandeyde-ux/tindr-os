@@ -595,7 +595,14 @@ impl<'a> Arrange<'a> {
                 let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
                 self.out.reach.push((i, reach));
                 let tall = Rect::new(inner.x, inner.y - gone.clamp(0, reach), wide, all);
-                self.place_column(n, tall, cross(clip, r));
+                // One column that asks to stand in the middle gets all the height there
+                // is while it fits, and scrolls like any other when it does not.
+                match n.children[..] {
+                    [only] if reach == 0 && self.node(only).number(prop::SPREAD, 0) == 1 => {
+                        self.place(only, inner, cross(clip, r));
+                    }
+                    _ => self.place_column(n, tall, cross(clip, r)),
+                }
             }
             Kind::Row => {
                 let mut y = inner.y;

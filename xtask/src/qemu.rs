@@ -711,6 +711,49 @@ fn hear_from_settings(sock: &Path, serial: &Path) -> Result<(), String> {
     }
 }
 
+/// The whole welcome on the running system: opened from the dock through the page about
+/// ZELQA, seen, gone through with Enter, and seen again on its last step.
+fn drive_welcome(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
+    let empty = Golden {
+        path: golden.path.with_file_name("desktop-empty.png"),
+        ..golden.clone()
+    };
+    let (width, height) =
+        wait_screen(sock, png, &empty).map_err(|e| format!("before any input: {e}"))?;
+    let (_, clicks) = crate::scenes::welcome_desktop(width, height, 0)?;
+    // The guest's pointer starts in the middle of the screen.
+    let mut at = (width / 2, height / 2);
+    for (i, &to) in clicks.iter().enumerate() {
+        send_events(
+            sock,
+            &[
+                format!(
+                    r#"{{"type":"rel","data":{{"axis":"x","value":{}}}}},{{"type":"rel","data":{{"axis":"y","value":{}}}}}"#,
+                    to.0 - at.0,
+                    to.1 - at.1
+                ),
+                r#"{"type":"btn","data":{"down":true,"button":"left"}}"#.to_string(),
+                r#"{"type":"btn","data":{"down":false,"button":"left"}}"#.to_string(),
+            ],
+        )?;
+        at = to;
+        // The app has to start, and then to draw its page.
+        std::thread::sleep(Duration::from_secs(if i == 0 { 6 } else { 2 }));
+    }
+    let exact = |name: &str| Golden {
+        path: golden.path.with_file_name(name),
+        max_diff_permille: 0,
+        bless: false,
+        ..golden.clone()
+    };
+    wait_screen(sock, png, &exact("desktop-welcome.png")).map_err(|e| format!("greeting: {e}"))?;
+    let enter = format!("{},{}", key_event("ret", true), key_event("ret", false));
+    send_events(sock, &[enter.clone(), enter.clone(), enter])?;
+    wait_screen(sock, png, &exact("desktop-welcome-done.png"))
+        .map(|_| ())
+        .map_err(|e| format!("last step: {e}"))
+}
+
 /// Types `keys` into the app that has been opened, one at a time.
 fn type_keys(sock: &Path, keys: &str) -> Result<(), String> {
     {
@@ -913,6 +956,10 @@ pub fn run_test(
                 if name == "app-window" {
                     let golden = golden.ok_or("app-window needs a golden")?;
                     return drive_app(sock, png, golden, serial_log);
+                }
+                if name == "app-welcome" {
+                    let golden = golden.ok_or("app-welcome needs a golden")?;
+                    return drive_welcome(sock, png, golden);
                 }
                 if name == "app-images" {
                     let golden = golden.ok_or("app-images needs a golden")?;
