@@ -474,8 +474,8 @@ pub struct Desktop {
     pub(crate) app_page: u32,
     /// The step of the welcome the settings app is on; 0 when it shows its pages.
     pub(crate) welcome: u32,
-    /// The welcome on screen is the one that came by itself, at the first start.
-    pub(crate) first_welcome: bool,
+    /// The welcome of a first start is not over: it came by itself, or is to.
+    pub(crate) welcome_due: bool,
     pub theme: Theme,
     pub workspaces: Vec<Workspace>,
     pub current: usize,
@@ -575,7 +575,7 @@ impl Desktop {
             sound_card: false,
             app_page: hosted::FIRST_PAGE,
             welcome: 0,
-            first_welcome: false,
+            welcome_due: false,
             theme: Theme::Dark,
             workspaces: vec![Workspace::new("Hoved")],
             current: 0,
@@ -758,7 +758,20 @@ impl Desktop {
                 _ => window_rect(win, place, count, area, k, ws.layout),
             }
         };
-        visible.iter().map(|&win| (win, rect(win))).collect()
+        // The first welcome stands in the middle until it is moved.
+        let middle = |win: &Window, r: Rect| {
+            let first = self.welcome_due && self.welcome != 0 && win.app == AppId::Settings;
+            if !first || win.moved.is_some() || win.maximized {
+                return r;
+            }
+            // Of the screen, not of the room beside the icons.
+            let (x, y) = ((w - r.w) / 2, area.y + (area.h - r.h) / 2);
+            Rect::new(x, y, r.w, r.h)
+        };
+        visible
+            .iter()
+            .map(|&win| (win, middle(win, rect(win))))
+            .collect()
     }
 
     fn bring_to_front(&mut self, id: u32) {
@@ -769,17 +782,28 @@ impl Desktop {
         }
     }
 
-    /// Opens the welcome by itself, at the first start of a machine that keeps what is
-    /// chosen. When it is over, its window goes away with it.
-    pub fn show_first_welcome(&mut self) {
-        self.open_app(AppId::Settings);
-        self.welcome = 1;
-        self.first_welcome = true;
-    }
-
-    /// True while the welcome that came by itself is not over.
-    pub fn first_welcome(&self) -> bool {
-        self.first_welcome
+    /// What is done once, when what was kept from before is known: the choices, or
+    /// `None` on a disk that has none. A new disk, or one where the first welcome was
+    /// never finished, is welcomed. Somebody who has begun to use the desktop meanwhile
+    /// is left alone, and welcomed at the next start. `true` when the welcome was opened.
+    pub fn start_with(&mut self, kept: Option<&str>) -> bool {
+        let due = match kept {
+            Some(text) => {
+                self.take_kept_settings(text);
+                text.lines().any(|line| line == kept::WELCOME_DUE)
+            }
+            None => true,
+        };
+        if !due {
+            return false;
+        }
+        self.welcome_due = true;
+        let untouched = !self.search_open && self.workspaces.iter().all(|w| w.windows.is_empty());
+        if untouched {
+            self.open_app(AppId::Settings);
+            self.welcome = 1;
+        }
+        untouched
     }
 
     pub fn close_active(&mut self) {
@@ -792,8 +816,9 @@ impl Desktop {
         // A welcome that is closed is over: Settings opens on its pages again.
         let settings = |w: &Window| w.id == id && w.app == AppId::Settings;
         if self.workspace_mut().windows.iter().any(settings) {
+            // Closed with the welcome on screen, the first one is over.
+            self.welcome_due &= self.welcome == 0;
             self.welcome = 0;
-            self.first_welcome = false;
         }
         let ws = self.workspace_mut();
         ws.windows.retain(|w| w.id != id);
@@ -3678,7 +3703,12 @@ impl Desktop {
         );
         let edge = Rect::new(r.x + k, r.y + bar_h, r.w - 2 * k, k);
         zelqa_look::hair(c, p, edge, 36);
-        let title = win.app.title();
+        let welcome = self.welcome_due && self.welcome != 0 && win.app == AppId::Settings;
+        let title = if welcome {
+            "Velkommen"
+        } else {
+            win.app.title()
+        };
         draw_text(
             c,
             title,

@@ -500,8 +500,6 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     // The choices of last time come with `/home`, which may not be there yet.
     let mut kept = desktop.kept_settings();
     let mut looking = true;
-    // The end of the first welcome is kept even when nothing was chosen in it.
-    let mut welcoming = false;
     let started = uptime_ns();
     let mut kept_buffer = [0u8; 1024];
     let mut sound = sound::Sound::default();
@@ -588,21 +586,22 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         if looking {
             // Asked first: once the mark is there, the choices are there if they ever are.
             let restored = restored();
-            if let Some(text) = read_kept(&mut kept_buffer) {
-                desktop.take_kept_settings(text);
-                kept = desktop.kept_settings();
+            let text = read_kept(&mut kept_buffer);
+            if text.is_some() || restored {
+                let welcomed = desktop.start_with(text);
+                // With nothing kept yet, what is so now is written at once.
+                kept = text.map_or_else(Default::default, |_| desktop.kept_settings());
                 looking = false;
                 changed = true;
-                say("display: settings loaded\n");
+                if text.is_some() {
+                    say("display: settings loaded\n");
+                }
+                if welcomed {
+                    say("display: welcome\n");
+                }
             } else if desktop.kept_settings() != kept || uptime_ns() - started > KEPT_WAIT_NS {
                 // The user has chosen meanwhile, or there is nothing to wait for.
                 looking = false;
-            } else if restored {
-                desktop.show_first_welcome();
-                looking = false;
-                welcoming = true;
-                changed = true;
-                say("display: first start\n");
             }
         }
         hosted.pass_on(&mut desktop, input);
@@ -637,14 +636,11 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         let light = shown_pointer.and_then(|(x, y)| desktop.hover(x, y));
         screen.show(shown_pointer, light, desktop.caret().filter(|_| lit), changed_screen);
         let fading = screen.fade.is_some();
-        // Nothing is kept while the first welcome is on screen: a machine that is turned
-        // off in the middle of it welcomes again.
-        if !looking && !desktop.first_welcome() {
+        if !looking {
             let now = desktop.kept_settings();
-            if now != kept || welcoming {
+            if now != kept {
                 write_kept(&now);
                 kept = now;
-                welcoming = false;
             }
         }
         if changed_screen || rang || hosted.waiting() || fading {

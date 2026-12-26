@@ -231,8 +231,9 @@ impl Desktop {
             a.described.clear();
         }
         if app == AppId::Settings {
+            // The app stopped by itself: the welcome was not finished, and comes again
+            // at the next start.
             self.welcome = 0;
-            self.first_welcome = false;
         }
     }
 
@@ -315,6 +316,19 @@ impl Desktop {
         app == AppId::Settings && self.set_app_setting(key, value)
     }
 
+    /// Closes the app's window on every workspace.
+    fn close_all_of(&mut self, app: AppId) {
+        let back = self.current;
+        for at in 0..self.workspaces.len() {
+            self.current = at;
+            let windows = self.workspace().windows.iter();
+            if let Some(id) = windows.filter(|w| w.app == app).map(|w| w.id).next() {
+                self.close_window(id);
+            }
+        }
+        self.current = back;
+    }
+
     /// The settings app asked for a change. What is not a setting, or not a value of
     /// one, does nothing. `true` when the picture of the desktop changed.
     pub fn set_app_setting(&mut self, key: u8, value: u32) -> bool {
@@ -335,15 +349,13 @@ impl Desktop {
             // Where the welcome is: not a choice, and nothing Undo goes back to.
             setting::WELCOME => {
                 if value <= 11 {
+                    let was = self.welcome;
                     self.welcome = value;
-                    if value == 0 && self.first_welcome {
-                        let settings = self.workspace().windows.iter();
-                        let settings = settings.filter(|w| w.app == AppId::Settings);
-                        if let Some(id) = settings.map(|w| w.id).next() {
-                            self.close_window(id);
-                            // The window goes: the screen has to be drawn again.
-                            return true;
-                        }
+                    if value == 0 && was != 0 && self.welcome_due {
+                        self.welcome_due = false;
+                        self.close_all_of(AppId::Settings);
+                        // The window goes: the screen has to be drawn again.
+                        return true;
                     }
                 }
                 return false;

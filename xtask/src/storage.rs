@@ -130,5 +130,11 @@ pub fn saved_files(path: &Path) -> Result<usize, String> {
     if !String::from_utf8_lossy(text).contains("varsler=0\n") {
         return Err("the saved settings lack the choice made".into());
     }
+    if String::from_utf8_lossy(text).contains("velkomst=") {
+        return Err("the welcome was skipped, and is still marked as waiting".into());
+    }
+    if entries.iter().any(|e| e.path == ".klar") {
+        return Err("the mark of the restored files was saved".into());
+    }
     Ok(entries.len())
 }

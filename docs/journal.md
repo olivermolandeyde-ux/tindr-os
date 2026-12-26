@@ -2763,3 +2763,13 @@ spørre appene. Grønt på begge arkitekturer, også `app-window`, `display-rest
 `app-welcome`.
 
 **26. desember, M22 T6:** hele QEMU-settet på `087cddf`: `all 262 QEMU test runs passed` (exit 0).
+
+## 26. desember: velkomsten av seg selv (M22 T9), fersk vurdering
+
+Runde 1 på `ed3d9c4`: helheten **4**, utseendet **5**, testene **4**. Funn: minimerte eller
+søkte man seg bort fra velkomsten, ble ingen valg lagret; krasj i appen regnet den som
+ferdig; to vinduer på to arbeidsflater; kunne ta fokus sent; ikke midt på skjermen.
+Rettet: merket `velkomst=venter` i `.innstillinger` i stedet for å holde lagringen igjen,
+midtstilt med tittelen «Velkommen», alle vinduer lukkes når den er ferdig, urørt
+skrivebord kreves, testene dekker hvert funn. `storage`, `app-images` og `app-welcome`
+grønne på begge arkitekturer.

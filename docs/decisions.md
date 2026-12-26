@@ -2686,9 +2686,11 @@ havner ikke i loggen på en vanlig maskin.
 
 Alternativer: (a) ved hver oppstart uten lagrede valg, (b) bare når det finnes en datadisk
 og ingen valg er lagret på den, (c) et eget merke om at velkomsten er vist, (d) aldri av
-seg selv. Valgt: **(b)**. Uten datadisk (minnepinne uten lagring) ville (a) vist den hver
-eneste gang. Tjenesten `keeper` lager `/home/.klar` når filene på disken er lagt i
-`/home`; finnes det da ingen `.innstillinger`, åpner skjermtjenesten velkomsten. Ingenting
-lagres mens den står der, så slås maskinen av midt i, kommer den igjen. Når den er ferdig
-(«Ferdig», «Hopp over» eller lukket vindu) lagres valgene. En datadisk fra før der ingen
-valg noen gang er endret, får velkomsten én gang.
+seg selv. Valgt: **(b)**, med et merke. Uten datadisk (minnepinne uten lagring) ville (a)
+vist den hver eneste gang. Tjenesten `keeper` lager `/home/.klar` når filene på disken er
+lagt i `/home`; finnes det da ingen `.innstillinger`, åpner skjermtjenesten velkomsten. Så
+lenge den ikke er ferdig, står linja `velkomst=venter` i `.innstillinger`: valgene lagres
+som vanlig, og velkomsten kommer igjen ved neste start om maskinen slås av eller appen
+stopper. Linja fjernes ved «Ferdig», «Hopp over», lukket vindu eller søk etter en annen
+side. Har brukeren allerede åpnet noe før disken er lest, forstyrres de ikke; velkomsten
+kommer neste gang. En datadisk fra før der ingen valg noen gang er endret, får den én gang.

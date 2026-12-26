@@ -31,13 +31,22 @@ const KEPT: [u8; 20] = [
     setting::NOTICE_SOUND,
 ];
 
+/// Kept while the first welcome is not over, so that it comes again.
+pub(crate) const WELCOME_DUE: &str = "velkomst=venter";
+
 impl Desktop {
     /// The choices as they are now.
     pub fn kept_settings(&self) -> String {
         let now = self.app_settings();
-        KEPT.iter()
+        let mut text: String = KEPT
+            .iter()
             .map(|&key| format!("{}={}\n", NAMES[usize::from(key)], now[usize::from(key)]))
-            .collect()
+            .collect();
+        if self.welcome_due {
+            text.push_str(WELCOME_DUE);
+            text.push('\n');
+        }
+        text
     }
 
     /// Takes choices that were kept. A line that names no choice, or gives one a value it

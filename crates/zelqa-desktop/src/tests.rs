@@ -4600,29 +4600,73 @@ fn what_an_app_says_it_shows_stands_in_the_report_while_it_is_open() {
 #[test]
 fn the_welcome_that_comes_by_itself_takes_its_window_with_it_when_it_is_over() {
     use zelqa_window::setting;
-    let mut d = Desktop::new();
+    let new = || {
+        let mut d = Desktop::new();
+        d.set_viewport(1280, 800);
+        assert!(d.start_with(None));
+        d
+    };
     let open = |d: &Desktop| {
         d.workspace()
             .windows
             .iter()
             .any(|w| w.app == AppId::Settings)
     };
-    d.show_first_welcome();
-    assert!(open(&d) && d.first_welcome());
+    let waits = |d: &Desktop| d.kept_settings().contains("velkomst=venter\n");
+    let mut d = new();
+    assert!(open(&d) && waits(&d));
     assert_eq!(d.app_settings()[usize::from(setting::WELCOME)], 1);
-    // A step further on it is still the first welcome.
+    // It stands in the middle of the screen.
+    let size = d.viewport();
+    let r = d.window_rects(size, 1)[0].1;
+    assert!(
+        (r.x - (size.0 - r.x - r.w)).abs() <= 1,
+        "not in the middle: {r:?}"
+    );
+    // A step further on it is not over, nor when it is minimized, and what is chosen
+    // meanwhile is kept with the mark that it waits.
     d.set_app_setting(setting::WELCOME, 2);
-    assert!(open(&d) && d.first_welcome());
-    // The screen has to be drawn again when the window goes.
+    d.set_app_setting(setting::DARK, 0);
+    d.toggle_minimize_active();
+    assert!(waits(&d) && d.kept_settings().contains("mørk=0\n"));
+    // A machine turned off now is welcomed again, with what was chosen.
+    let mut again = Desktop::new();
+    assert!(again.start_with(Some(&d.kept_settings())));
+    assert!(open(&again));
+    assert_eq!(again.app_settings()[usize::from(setting::DARK)], 0);
+
+    // Ferdig: the window goes, the screen is drawn again and the mark is gone.
     assert!(d.set_app_setting(setting::WELCOME, 0));
-    assert!(!open(&d) && !d.first_welcome());
+    assert!(!open(&d) && !waits(&d));
+    let mut after = Desktop::new();
+    assert!(!after.start_with(Some(&d.kept_settings())));
+    assert!(!open(&after));
 
     // Closed by its window, it is over too.
-    d.show_first_welcome();
+    let mut d = new();
     d.close_active();
-    assert!(!d.first_welcome());
+    assert!(!waits(&d));
+    // An app that stops by itself has not finished it.
+    let mut d = new();
+    d.app_ended(AppId::Settings);
+    assert!(waits(&d));
+
+    // Ended on another workspace, it goes from both.
+    let mut d = new();
+    d.new_workspace();
+    d.open_app(AppId::Settings);
+    d.set_app_setting(setting::WELCOME, 0);
+    let windows: usize = d.workspaces.iter().map(|w| w.windows.len()).sum();
+    assert_eq!(windows, 0);
+
+    // Somebody who is already at work is left alone, and welcomed the next time.
+    let mut d = Desktop::new();
+    d.open_app(AppId::Terminal);
+    assert!(!d.start_with(None));
+    assert!(!open(&d) && waits(&d));
 
     // A welcome that was asked for from Settings leaves the window where it is.
+    let mut d = Desktop::new();
     d.open_app(AppId::Settings);
     d.set_app_setting(setting::WELCOME, 1);
     d.set_app_setting(setting::WELCOME, 0);
