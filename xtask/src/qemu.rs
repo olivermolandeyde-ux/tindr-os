@@ -915,6 +915,50 @@ fn drive_welcome(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String>
         .map_err(|e| format!("last step: {e}"))
 }
 
+/// Opens the page about Wi-Fi, joins the network on it that can be joined, and looks at
+/// the page before and after.
+fn drive_wifi(sock: &Path, png: &Path, golden: &Golden) -> Result<(), String> {
+    let scene = |name: &str| Golden {
+        path: golden.path.with_file_name(name),
+        max_diff_permille: 0,
+        bless: false,
+        ..golden.clone()
+    };
+    let (width, height) = wait_screen(sock, png, &scene("desktop-empty.png"))
+        .map_err(|e| format!("before any input: {e}"))?;
+    let (_, clicks) = crate::scenes::wifi_desktop(width, height, true)?;
+    let mut at = (width / 2, height / 2);
+    for (i, &to) in clicks.iter().enumerate() {
+        let (x, y) = (to.0 - at.0, to.1 - at.1);
+        send_events(
+            sock,
+            &[
+                format!(
+                    r#"{{"type":"rel","data":{{"axis":"x","value":{x}}}}},{{"type":"rel","data":{{"axis":"y","value":{y}}}}}"#
+                ),
+                r#"{"type":"btn","data":{"down":true,"button":"left"}}"#.to_string(),
+                r#"{"type":"btn","data":{"down":false,"button":"left"}}"#.to_string(),
+            ],
+        )?;
+        at = to;
+        std::thread::sleep(Duration::from_secs(if i == 0 { 6 } else { 2 }));
+        if i == 1 {
+            wait_screen(sock, png, &scene("desktop-wifi-list.png"))
+                .map_err(|e| format!("the list: {e}"))?;
+        }
+    }
+    let keys: Vec<String> = crate::scenes::WIFI_PASSWORD
+        .chars()
+        .map(String::from)
+        .chain([String::from("ret")])
+        .map(|key| format!("{},{}", key_event(&key, true), key_event(&key, false)))
+        .collect();
+    send_events(sock, &keys)?;
+    wait_screen(sock, png, &scene("desktop-wifi-joined.png"))
+        .map(|_| ())
+        .map_err(|e| format!("joined: {e}"))
+}
+
 /// Types `keys` into the app that has been opened, one at a time.
 fn type_keys(sock: &Path, keys: &str) -> Result<(), String> {
     {
@@ -1178,6 +1222,10 @@ pub fn run_test(
                 if name == "login" {
                     let golden = golden.ok_or("login needs a golden")?;
                     return drive_login(sock, png, golden);
+                }
+                if name == "wifi-page" {
+                    let golden = golden.ok_or("wifi-page needs a golden")?;
+                    return drive_wifi(sock, png, golden);
                 }
                 if name == "reader" {
                     let golden = golden.ok_or("reader needs a golden")?;

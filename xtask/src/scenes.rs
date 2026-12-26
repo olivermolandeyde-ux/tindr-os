@@ -88,6 +88,8 @@ pub const SCENES: &[&str] = &[
     "desktop-clock-before",
     "desktop-clock",
     "desktop-settings-light",
+    "desktop-wifi-list",
+    "desktop-wifi-joined",
     "desktop-settings-wifi",
     "desktop-settings-wifi-light",
     "desktop-settings-user",
@@ -557,6 +559,78 @@ pub fn settings_desktop(
         desktop = editor.desktop;
     }
     Ok((desktop, at))
+}
+
+/// The password of the network that `test=wifi-page` lets in.
+pub(crate) const WIFI_PASSWORD: &str = "hemmelig1";
+
+/// What `wifi-page` sees: the page about Wi-Fi with what the pretending driver lists, and
+/// with `joined` its network joined. With it, where the pointer was clicked on the way.
+pub(crate) fn wifi_desktop(
+    w: i32,
+    h: i32,
+    joined: bool,
+) -> Result<(zelqa_desktop::Desktop, Vec<(i32, i32)>), String> {
+    use zelqa_desktop::{AppId, Key};
+    use zelqa_window::setting;
+    let mut desktop = zelqa_desktop::Desktop::new();
+    desktop.set_viewport(w, h);
+    desktop.host_app(AppId::Settings);
+    let dock = desktop.dock_button_center(AppId::Settings);
+    let machine = StillMachine::default();
+    let tell = |desktop: &zelqa_desktop::Desktop, joined: bool| {
+        machine.tell(desktop);
+        let mut disk = machine.0.borrow_mut();
+        disk.settings[usize::from(setting::WIFI)] = 6;
+        let list = "46\t3\t100\tBlåbærstua\n72\t0\t11\tKafé gjest\n88\t5\t1\tNabonett\n";
+        disk.texts = vec![("nettverk", list)];
+        if joined {
+            disk.texts.push(("nettstatus", "2\nBlåbærstua"));
+            disk.texts.push(("nettlogg", "---- pretended 1"));
+        }
+    };
+    tell(&desktop, false);
+    let mut app = Calculator::start(
+        desktop,
+        dock,
+        AppId::Settings,
+        include_bytes!("../../apps/innstillinger/innstillinger.zel"),
+        (760, 520),
+        machine.clone(),
+    )?;
+    app.app.refresh();
+    app.picture()?;
+    let mut clicks = vec![dock];
+    let done = |app: &mut Calculator, joined: bool| -> Result<(), String> {
+        app.hear()?;
+        for (key, value) in machine.asked() {
+            app.desktop.set_app_setting(key, value);
+        }
+        tell(&app.desktop, joined);
+        app.app.refresh();
+        app.picture()
+    };
+    let buttons: &[&str] = if joined {
+        &["Wi-Fi", "Koble til", ""]
+    } else {
+        &["Wi-Fi"]
+    };
+    for button in buttons {
+        let at = app.button(button)?;
+        clicks.push(at);
+        app.desktop.move_over_apps(at.0, at.1);
+        app.desktop.handle_pointer(at.0, at.1);
+        app.desktop.app_release(at);
+        done(&mut app, false)?;
+    }
+    if joined {
+        for c in WIFI_PASSWORD.chars() {
+            app.key(Key::Char(c))?;
+        }
+        app.key(Key::Enter)?;
+        done(&mut app, true)?;
+    }
+    Ok((app.desktop, clicks))
 }
 
 /// One page of the Settings app on a machine with a Wi-Fi card and a signed-in user.
@@ -1435,6 +1509,12 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             c.fill(zelqa_design::Color::rgb(0x70, 0x68, 0x58));
             desktop.render_over(&mut c);
         }
+        "desktop-wifi-list" | "desktop-wifi-joined" => {
+            let joined = name == "desktop-wifi-joined";
+            let (desktop, clicks) = wifi_desktop(c.width(), c.height(), joined)?;
+            desktop.render(&mut c);
+            pointed_at(&mut c, &desktop, clicks[clicks.len() - 1]);
+        }
         "desktop-settings-wifi" | "desktop-settings-wifi-light" | "desktop-settings-user" => {
             let page = if name == "desktop-settings-user" {
                 "Bruker"
@@ -1629,6 +1709,8 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-settings-app"
             | "desktop-welcome"
             | "desktop-welcome-done"
+            | "desktop-wifi-list"
+            | "desktop-wifi-joined"
             | "desktop-first-start"
             | "desktop-sign-in"
             | "desktop-sign-in-wrong"

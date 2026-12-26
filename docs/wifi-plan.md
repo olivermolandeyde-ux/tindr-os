@@ -120,3 +120,8 @@ nøkler (`zelqa-wpa`), nøklene gis til kortet (`05/18`), og kjernen får nettet
 - En gammel kryptert ramme som sendes på nytt, tas ikke imot: tellerne må stige.
 - Passordet lagres ikke: det må skrives på nytt etter omstart.
 - Forklaringen står på Wi-Fi-siden under «Vis detaljer».
+
+**wifi13 på HP-en:** kortet startet, men siden sto på «Leter etter nettverk …». Driveren tok
+antallet byte som `send` gir tilbake, for en feil, og stoppet etter første bit av lista.
+Rettet i wifi14. Ny QEMU-test `wifi-page`: driveren later som den har et kort, og hele veien
+driver → skrivebord → side → passord tilbake prøves. Med feilen lagt inn igjen feiler testen.

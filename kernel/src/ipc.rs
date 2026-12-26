@@ -378,6 +378,7 @@ struct Score {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     None,
+    WifiPage,
     Elf,
     Tasks,
     Ipc,
@@ -2542,6 +2543,14 @@ pub fn setup_reader() -> Result<Born, &'static str> {
     Ok(born)
 }
 
+/// A normal boot where the Wi-Fi driver pretends to have a card (`test=wifi-page`).
+pub fn setup_wifi_page() -> Result<Born, &'static str> {
+    let mut born = setup_hearth_plain()?;
+    IPC.lock().score.phase = Phase::WifiPage;
+    born.arg0 |= 256;
+    Ok(born)
+}
+
 /// A normal boot whose display service measures the machine (`test=usage`).
 pub fn setup_usage() -> Result<Born, &'static str> {
     let mut born = setup_hearth_plain()?;
@@ -3339,6 +3348,9 @@ pub fn observe_write(text: &str) {
             crate::kprintln!("ZELQA-TEST: PASS display-restart");
         }
         // The runner opens an app and starts the reader once the desktop is there.
+        "display: desktop ready" if w.score.phase == Phase::WifiPage => {
+            crate::kprintln!("ZELQA-TEST: PASS wifi-page");
+        }
         "display: desktop ready" if w.score.phase == Phase::Reader => {
             crate::kprintln!("ZELQA-TEST: PASS reader");
         }
@@ -3520,7 +3532,7 @@ pub fn poll() -> Option<bool> {
         Phase::Mem => w.score.mem_ok && w.score.map_denied_ok,
         Phase::Display => w.score.display_ok && w.tasks.iter().all(|t| !t.live),
         // Runs until the runner has photographed the screen.
-        Phase::DisplayRestart | Phase::Reader => false,
+        Phase::DisplayRestart | Phase::Reader | Phase::WifiPage => false,
         Phase::Usage => w.score.usage_ok,
         // As `MemLife`: nothing may be left once the thirteen Tasks are gone.
         Phase::Room => {
@@ -5541,6 +5553,16 @@ fn sys_radio(world: &mut World, task: u32, handle: u64, a1: u64, a2: u64) -> u64
             .get(a1 as usize)
             .map_or(ERR_NOT_FOUND, |part| u64::from(part.load(SeqCst)));
     }
+    let tell = || {
+        for (part, value) in RADIO.iter().zip([a1, a2 & 0xffff_ffff, a2 >> 32]) {
+            part.store(value as u32, SeqCst);
+        }
+        0
+    };
+    // Without a card, only where the test of the page has been asked for at the boot.
+    if handle == u64::MAX && world.score.phase == Phase::WifiPage {
+        return tell();
+    }
     let object = match world.tasks[task as usize]
         .ledger
         .lookup(Handle::from_raw(handle), rights(MMIO))
@@ -5556,10 +5578,7 @@ fn sys_radio(world: &mut World, task: u32, handle: u64, a1: u64, a2: u64) -> u64
         note_denied(world);
         return ERR_DENIED;
     }
-    for (part, value) in RADIO.iter().zip([a1, a2 & 0xffff_ffff, a2 >> 32]) {
-        part.store(value as u32, SeqCst);
-    }
-    0
+    tell()
 }
 
 /// `SYS_DEV_OPEN`: claims PCI function `index` after checking vendor and device.

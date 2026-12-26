@@ -34,6 +34,8 @@ static DIAG: AtomicBool = AtomicBool::new(false);
 static DISPLAY_CRASH_TEST: AtomicBool = AtomicBool::new(false);
 /// `test=reader`: the display Task lets a key start the screen reader.
 static READER_TEST: AtomicBool = AtomicBool::new(false);
+/// `test=wifi-page`: the Wi-Fi driver is started without a card, and pretends.
+static WIFI_TEST: AtomicBool = AtomicBool::new(false);
 /// `test=usage`: the display Task checks what it measures.
 static USAGE_TEST: AtomicBool = AtomicBool::new(false);
 /// A program that keeps dying is left alone after this many restarts, so it
@@ -96,6 +98,9 @@ fn start_service(svc: &mut Service, gate: u64) -> bool {
     }
     if READER_TEST.load(Ordering::Relaxed) && svc.name == "display" {
         arg |= 1u64 << 38;
+    }
+    if WIFI_TEST.load(Ordering::Relaxed) && svc.name == "iwlwifi" {
+        arg |= 1u64 << 39;
     }
     let id = zelqa_rt::spawn(&svc.program, gate, arg);
     if id >= u64::MAX - 64 {
@@ -237,6 +242,7 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
     USAGE_TEST.store(a0 & 32 != 0, Ordering::Relaxed);
     DIAG.store(a0 & 64 != 0, Ordering::Relaxed);
     READER_TEST.store(a0 & 128 != 0, Ordering::Relaxed);
+    WIFI_TEST.store(a0 & 256 != 0, Ordering::Relaxed);
     let mut services: Vec<Service> = Vec::new();
     let mut name = [0u8; 128];
     let mut index = 0u64;
@@ -268,6 +274,10 @@ pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
         // In the self-test boots the block driver has the disks to itself, and the input
         // tests their devices.
         services.retain(|s| !["keeper", "ps2", "touchpad"].contains(&s.name.as_str()));
+    }
+    if a0 & 256 != 0 {
+        let driver = services.iter_mut().find(|s| s.name == "iwlwifi");
+        driver.into_iter().for_each(|s| s.pci = None);
     }
     if a0 & 64 != 0 {
         // The log stays on the screen, to be photographed: nothing draws over it.

@@ -1599,6 +1599,7 @@ fn test_done() -> Option<bool> {
                     // The runner types and looks at the screen after the guest's PASS.
                     || m == "display-restart"
                     || m == "reader"
+                    || m == "wifi-page"
                     || m.starts_with("net-")
             }) {
                 120_000
@@ -2756,6 +2757,13 @@ pub fn test_display_restart() -> Result<(), &'static str> {
 pub fn test_reader() -> Result<(), &'static str> {
     init()?;
     let born = crate::ipc::setup_reader()?;
+    spawn_born(&born)?;
+    run_test(TestKind::M6)
+}
+
+pub fn test_wifi_page() -> Result<(), &'static str> {
+    init()?;
+    let born = crate::ipc::setup_wifi_page()?;
     spawn_born(&born)?;
     run_test(TestKind::M6)
 }

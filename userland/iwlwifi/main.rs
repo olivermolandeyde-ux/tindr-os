@@ -860,6 +860,19 @@ struct Desk {
 }
 
 impl Desk {
+    fn new() -> Self {
+        Desk {
+            gate: zelqa_rt::gate_create(),
+            to: None,
+            coming: ([0; 96], 0),
+            wish: None,
+            new: false,
+            leave: false,
+            again: false,
+            stands: talk::Stands::Alone,
+        }
+    }
+
     /// Takes in one message, waiting for it.
     fn take(&mut self) {
         let (mut message, mut handle) = ([0u8; 32], 0u64);
@@ -906,8 +919,9 @@ impl Desk {
             return;
         };
         for (message, length) in talk::pieces(kind, text) {
-            // Waits when the desktop is behind: half a list is none.
-            if zelqa_rt::send(to, &message[..length]) != 0 {
+            // Waits when the desktop is behind: half a list is none. It gives back how much
+            // was sent.
+            if zelqa_rt::send(to, &message[..length]) >= u64::MAX - 64 {
                 return;
             }
         }
@@ -1088,8 +1102,51 @@ fn join_wish(
     }
 }
 
+/// `test=wifi-page`: there is no card, but the desktop is answered as if there were, by
+/// the same code: three networks, of which one can be joined with one password.
+fn pretend() -> ! {
+    use air::{Lock, Network};
+    let mut desk = Desk::new();
+    let mut around = air::Around::new();
+    for (name, strength, channel, lock) in [
+        ("Kafé gjest", -72, 11, Lock::Open),
+        ("Nabonett", -88, 1, Lock::Wpa3),
+        ("Blåbærstua", -46, 100, Lock::Wpa2),
+    ] {
+        if let Some(network) = Network::pretended(name, strength, channel, lock) {
+            around.heard(network);
+        }
+    }
+    let told = zelqa_rt::radio_tell(u64::MAX, RUNS, FOR_REVISION, FOR_RADIO) == 0;
+    if !told || zelqa_rt::reg_register_inbox(talk::SERVICE, desk.gate) != 0 {
+        zelqa_rt::say("iwlwifi: the test could not begin\n");
+        done();
+    }
+    loop {
+        desk.take();
+        if core::mem::take(&mut desk.again) {
+            desk.send_list(&around);
+        }
+        if core::mem::take(&mut desk.new) {
+            let wish = desk.wish.as_ref().and_then(Wish::parts);
+            let right = wish == Some(("Blåbærstua".as_bytes(), "hemmelig1"));
+            desk.say(talk::Stands::Joining);
+            let mut story = Story::new();
+            story.tell("---- pretended", &[u32::from(right)]);
+            desk.send_log(&story);
+            desk.say(match right {
+                true => talk::Stands::Joined,
+                false => talk::Stands::WrongPassword,
+            });
+        }
+    }
+}
+
 #[unsafe(no_mangle)]
-pub extern "C" fn zelqa_main(_a0: u64, _a1: u64, _a2: u64) -> i32 {
+pub extern "C" fn zelqa_main(a0: u64, _a1: u64, _a2: u64) -> i32 {
+    if a0 & 1 << 39 != 0 {
+        pretend();
+    }
     let mut index = 0u64;
     loop {
         let mut info = zelqa_rt::DevInfo::default();
@@ -1139,16 +1196,7 @@ fn run(card: &mut Mapped, handle: u64, revs: (u32, u32)) {
     let mut story = Story::new();
     let mut pools = Pools::default();
     let mut said = false;
-    let mut desk = Desk {
-        gate: zelqa_rt::gate_create(),
-        to: None,
-        coming: ([0; 96], 0),
-        wish: None,
-        new: false,
-        leave: false,
-        again: false,
-        stands: talk::Stands::Alone,
-    };
+    let mut desk = Desk::new();
     let mut named = false;
     loop {
         let (runs, up) = bring_up(card, &mut pools, revs, &mut story);

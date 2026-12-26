@@ -61,6 +61,29 @@ pub struct Network {
 }
 
 impl Network {
+    /// One that nobody has heard, for a test of what is done with the list.
+    pub fn pretended(name: &str, strength: i8, channel: u8, lock: Lock) -> Option<Self> {
+        let mut bytes = [0u8; 32];
+        bytes
+            .get_mut(..name.len())?
+            .copy_from_slice(name.as_bytes());
+        Some(Network {
+            address: [2, 0, 0, 0, 0, channel],
+            channel,
+            strength,
+            lock,
+            interval: 100,
+            dtim: 1,
+            rates: [0; MOST_RATES],
+            rate_count: 0,
+            rsn: [0; MOST_RSN],
+            rsn_length: 0,
+            name: bytes,
+            length: name.len() as u8,
+            missed: 0,
+        })
+    }
+
     /// The name as it was sent; empty when the network hides it.
     pub fn name(&self) -> &[u8] {
         &self.name[..usize::from(self.length)]
