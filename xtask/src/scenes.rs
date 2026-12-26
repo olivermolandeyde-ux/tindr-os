@@ -1432,16 +1432,19 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
 mod tests {
     use super::*;
 
-    /// The sound page of the Settings app as it is drawn, without the desktop around it.
-    fn sound_page(light: bool, volume: u32) -> Result<crate::ppm::Image, String> {
+    /// The Settings app as it is drawn, without the desktop around it, with `chosen`
+    /// set first.
+    fn settings_picture(light: bool, chosen: &[(u8, u32)]) -> Result<crate::ppm::Image, String> {
         use zelqa_window::setting;
         let mut desktop = zelqa_desktop::Desktop::new();
         desktop.set_viewport(1280, 800);
         desktop.host_app(zelqa_desktop::AppId::Settings);
         desktop.found_sound_card();
-        desktop.set_app_setting(setting::VOLUME, volume);
         // "Lyd" in the app's list of pages.
         desktop.set_app_setting(setting::PAGE, 12);
+        for &(key, value) in chosen {
+            desktop.set_app_setting(key, value);
+        }
         let machine = StillMachine::default();
         machine.tell(&desktop);
         let package = include_bytes!("../../apps/innstillinger/innstillinger.zel");
@@ -1472,14 +1475,19 @@ mod tests {
     }
 
     #[test]
-    fn the_sound_page_matches_its_golden_pictures() {
+    fn pages_of_settings_match_their_golden_pictures() {
+        use zelqa_window::setting::{VOLUME, WELCOME};
         let folder = crate::util::repo_root().join("docs/golden/host");
-        for (name, light, volume) in [
-            ("sound-page-dark", false, 64),
-            ("sound-page-light", true, 64),
-            ("sound-page-silent", false, 0),
+        for (name, light, chosen) in [
+            ("sound-page-dark", false, &[(VOLUME, 64)][..]),
+            ("sound-page-light", true, &[(VOLUME, 64)][..]),
+            ("sound-page-silent", false, &[(VOLUME, 0)][..]),
+            ("welcome-1", false, &[(WELCOME, 1)][..]),
+            ("welcome-2", false, &[(WELCOME, 2)][..]),
+            ("welcome-3", false, &[(WELCOME, 3)][..]),
+            ("welcome-4", false, &[(WELCOME, 4)][..]),
         ] {
-            let drawn = crate::png::encode(&sound_page(light, volume).unwrap());
+            let drawn = crate::png::encode(&settings_picture(light, chosen).unwrap());
             let path = folder.join(format!("{name}.png"));
             if std::env::var_os("ZELQA_BLESS").is_some() {
                 std::fs::create_dir_all(&folder).unwrap();

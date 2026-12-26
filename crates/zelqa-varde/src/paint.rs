@@ -552,6 +552,10 @@ impl Scene<'_> {
             }
             // The drawing of the browser's icon on its own, in the colour of the text.
             Kind::Icon if n.text == "merke:nett" => mark(c, r, p.text),
+            // ZELQA's own mark, as in the top bar.
+            Kind::Icon if n.text == "merke:zelqa" => {
+                zelqa_gfx::logo::draw(c, r.x, r.y, r.w, p.text);
+            }
             // A warning is in the signal colour, so that it is not taken for the rest.
             Kind::Icon if n.text == "varsel" => icon(c, &n.text, r, p.signal),
             Kind::Icon if face(&n.text).is_some() => {

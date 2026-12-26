@@ -69,7 +69,7 @@ pub enum ToApp {
 /// The settings the desktop and its settings app say to each other, each a number.
 pub mod setting {
     /// What the app calls them, in the order of their keys.
-    pub const NAMES: [&str; 31] = [
+    pub const NAMES: [&str; 32] = [
         "mørk",
         "animasjoner",
         "fliser",
@@ -101,6 +101,7 @@ pub mod setting {
         "lydkort",
         "lyd-oppstart",
         "lyd-varsel",
+        "velkommen",
     ];
     pub const DARK: u8 = 0;
     pub const MOTION: u8 = 1;
@@ -147,6 +148,8 @@ pub mod setting {
     /// Whether the desktop is heard when it starts, and when it says something.
     pub const START_SOUND: u8 = 29;
     pub const NOTICE_SOUND: u8 = 30;
+    /// Which step of the welcome is shown, 1 to 4; 0 when there is none.
+    pub const WELCOME: u8 = 31;
     /// Asks for one of the sounds to be heard, by its number.
     pub const PLAY: u8 = 202;
     pub const PLAY_NAME: &str = "spill";

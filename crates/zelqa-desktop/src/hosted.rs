@@ -210,6 +210,7 @@ impl Desktop {
         out[usize::from(setting::WALLPAPER)] = self.wallpaper() as u32;
         // The page the app is on, or that search or a session asked for.
         out[usize::from(setting::PAGE)] = self.app_page;
+        out[usize::from(setting::WELCOME)] = self.welcome;
         let prefs = self.prefs;
         out[usize::from(setting::CLOCK)] = u32::from(prefs.clock());
         out[usize::from(setting::ICONS)] = u32::from(prefs.icons());
@@ -294,6 +295,13 @@ impl Desktop {
                 return true;
             }
             // Where the app is: kept, so that a search for another page is a change.
+            // Where the welcome is: not a choice, and nothing Undo goes back to.
+            setting::WELCOME => {
+                if value <= 4 {
+                    self.welcome = value;
+                }
+                return false;
+            }
             setting::PAGE => {
                 if value < PAGES {
                     self.app_page = value;

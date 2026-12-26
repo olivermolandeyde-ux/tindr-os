@@ -333,7 +333,7 @@ impl<'a> Arrange<'a> {
             Kind::Button => (width_of(&n.text, &label_style(k)) + 32 * k, CONTROL_H * k),
             // The user's picture stands larger than a sign.
             Kind::Icon if face(&n.text).is_some() => (2 * ICON * k, 2 * ICON * k),
-            Kind::Icon if n.text == "merke:nett" => (MARK * k, MARK * k),
+            Kind::Icon if n.text == "merke:nett" || n.text == "merke:zelqa" => (MARK * k, MARK * k),
             Kind::Icon => (ICON * k, ICON * k),
             // One whose width the app has said takes that, as far as there is room.
             Kind::Field if n.has(prop::MAX_WIDTH) => (inner, CONTROL_H * k),

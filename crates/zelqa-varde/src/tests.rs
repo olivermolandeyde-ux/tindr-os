@@ -5601,3 +5601,37 @@ fn a_screen_reader_is_told_every_control_of_a_page_with_a_name() {
         "{switches:?}"
     );
 }
+
+#[test]
+fn the_welcome_leads_through_the_choices_and_ends_in_the_settings() {
+    let mut b = settings_app();
+    b.click("Om ZELQA");
+    settle(&mut b);
+    b.click("Vis velkomsten");
+    settle(&mut b);
+    b.shows("Velkommen til ZELQA");
+    b.shows("Steg 1 av 4");
+    for (press, then) in [
+        ("Neste", "Hvilket tastatur har du?"),
+        ("Svensk", "Hvilket tastatur har du?"),
+        ("Neste", "Lyst eller mørkt?"),
+        ("tema:0", "Lyst eller mørkt?"),
+        ("Neste", "Velg et bilde av deg selv"),
+        ("bruker:2", "Velg et bilde av deg selv"),
+        ("Tilbake", "Lyst eller mørkt?"),
+        ("Neste", "Velg et bilde av deg selv"),
+    ] {
+        b.click(press);
+        settle(&mut b);
+        b.shows(then);
+    }
+    b.click("Ferdig");
+    settle(&mut b);
+    // Back among the pages, with what was chosen on the way.
+    b.shows("Om ZELQA");
+    let asked = asked(&b);
+    for (name, value) in [("tastatur", "1"), ("mørk", "0"), ("bruker", "3")] {
+        assert!(asked.contains(&(name.into(), value.into())), "{asked:?}");
+    }
+    assert_eq!(asked.last().unwrap(), &("velkommen".into(), "0".into()));
+}

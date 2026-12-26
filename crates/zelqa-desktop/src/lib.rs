@@ -472,6 +472,8 @@ pub struct Desktop {
     pub(crate) sound_card: bool,
     /// The page the settings app is on, or is asked to show.
     pub(crate) app_page: u32,
+    /// The step of the welcome the settings app is on; 0 when it shows its pages.
+    pub(crate) welcome: u32,
     pub theme: Theme,
     pub workspaces: Vec<Workspace>,
     pub current: usize,
@@ -570,6 +572,7 @@ impl Desktop {
             chime: None,
             sound_card: false,
             app_page: hosted::FIRST_PAGE,
+            welcome: 0,
             theme: Theme::Dark,
             workspaces: vec![Workspace::new("Hoved")],
             current: 0,
