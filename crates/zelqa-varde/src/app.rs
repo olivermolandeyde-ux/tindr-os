@@ -1679,7 +1679,10 @@ impl App {
             Key::End => i32::MAX,
             // Also with no link chosen: it is not for the address field then.
             Key::Enter => {
-                if let Some(on) = on {
+                if let Some(at) = at_field() {
+                    let did = page.enter_on(at);
+                    self.did(id, did);
+                } else if let Some(on) = on {
                     self.follow(id, on);
                 }
                 return true;

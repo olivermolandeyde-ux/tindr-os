@@ -439,6 +439,20 @@ impl Page {
         held.focus.is_some() || held.ringed.is_some()
     }
 
+    /// Enter on a field or button the keyboard is on. A box or a choice is not changed
+    /// by it: it sends the form, as in a line.
+    pub(crate) fn enter_on(&self, at: usize) -> Did {
+        let dom = Dom::new(&self.doc.root);
+        let kind = dom.nodes.get(at).and_then(|n| fields::control(n.el));
+        if matches!(kind, Some(Control::Tick | Control::Radio | Control::Choice))
+            && !fields::disabled(&dom, at)
+        {
+            let sending = self.fields.borrow().send(&dom, at);
+            return sending.map_or(Did::Nothing, |s| self.sent(s));
+        }
+        self.press(at)
+    }
+
     /// A press on the words of a label. A choice is only gone to: taking the next
     /// one would change what is sent.
     pub(crate) fn press_label(&self, at: usize) -> Did {

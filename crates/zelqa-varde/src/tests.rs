@@ -7285,3 +7285,27 @@ fn an_area_turned_to_its_end_lets_the_page_turn_on() {
     let gone = b.app.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
     assert!(gone > 300, "{gone}");
 }
+
+#[test]
+fn enter_on_a_box_or_a_choice_sends_and_leaves_them_as_they_are() {
+    let page = "<form action='/s'><input type=checkbox name=c><select name=v><option>a</option>\
+        <option>b</option></select><input type=radio name=r value=1><input name=t value='x&#10;y'>\
+        <button>Go</button></form>";
+    for tabs in [1, 2, 3] {
+        let mut b = with_page(page);
+        for _ in 0..tabs {
+            b.key(Key::Tab);
+        }
+        if tabs == 2 {
+            b.key(Key::Down);
+        }
+        b.key(Key::Enter);
+        settle(&mut b);
+        let choice = if tabs == 2 { "b" } else { "a" };
+        assert_eq!(
+            last_fetch(&b),
+            format!("http://fjell.no/s?v={choice}&t=xy"),
+            "{tabs}"
+        );
+    }
+}

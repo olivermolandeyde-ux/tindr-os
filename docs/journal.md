@@ -3021,3 +3021,10 @@ etter at skjemaet var sendt). Rettet og testet for flere plasseringer, med GET o
 testen feiler uten rettelsen. Også rettet: tekstområder fyller rutene i et rutenett; test
 for at siden ruller videre når et tekstområde er i bunn. Ny vurdering gjenstår.
 
+## 2026-12-27: skjemaer godkjent (tiende vurdering)
+
+Fersk underagent (commit 0ee9cca): utseende og bruk 5, kode og tester 5. 12 av 15 plantede
+feil ble fanget (de tre var smale), og rundt 700 tilfeldige kjøringer ga ingen krasj.
+Etterpå rettet: Enter på en valgliste eller avkryssing endrer den ikke, men sender
+skjemaet. Den lille endringen tas med i neste vurdering.
+
