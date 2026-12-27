@@ -3164,3 +3164,36 @@ Video fra VirtualBox: forsiden vises, resten er hvitt ved rulling. VG sender bar
 merket «skeleton»/«shimmer» tas nå ut på sider med skript, og det sies én gang at innholdet
 kommer med skript. Siden gikk fra 85 000 til 11 000 punkter. Sakene skriptene henter, vises
 fortsatt ikke: det krever JavaScript.
+
+## 2026-12-27: skript, og nettets egne prøver
+
+ZELQA kjører nå JavaScript på nettsider: egen motor (`crates/zelqa-js`) og eget sidelag
+(`crates/zelqa-page`). VG og konfidensiell.no (React 19, Vite, Tailwind) åpner, og knapper
+virker (språkbytte og sidebytte på konfidensiell.no).
+
+Oliver: «det hjelper ikke at du fikser en og en nettside, du må kunne fikse alle på engang».
+Feil letes derfor opp med **Web Platform Tests**, den offisielle prøvesamlingen nettleserne
+deler, og ikke side for side. Kjøreren bruker `zelqa_varde::Probe`, en side uten app rundt.
+
+Utvalg: hver åttende prøve i `css`, `dom`, `domparsing`, `html`, `custom-elements`,
+`shadow-dom`, `url`, `encoding` og `xhr`. Samme filer før og etter:
+
+| | før | etter |
+|---|---|---|
+| tegnes likt som fasit (2352 filer) | 1072 (46 %) | 1148 (49 %) |
+| skriptprøver der alt består (686 filer) | 142 (21 %) | 190 (28 %) |
+
+På hele utvalget nå: 1170 av 2410 tegnede og 256 av 1059 med skript. Noen av de som besto
+før, gjorde det bare fordi både siden og fasiten var tomme.
+
+Rettet, alt sammen for alle sider: bakgrunnsbilder (`background-image: url()`) ble ikke
+tegnet; `position: sticky` og `fixed` fulgte ikke med ved rulling; `--navn: initial` ble tatt
+for et ord (svarte skygger med Tailwind); PNG over 3,7 millioner punkter ble forkastet;
+`onload` på `<body>`; ekte `getComputedStyle`, `offsetTop`, `clientWidth`, `scrollHeight`;
+ugyldige verdier opphever ikke gyldige; `clip`; levende lister; felt på navn i skjemaer.
+
+**Kjente svakheter:** emoji vises som tomme ruter; fet skrift (700) er litt for tynn;
+skriptet ser hele siden, også det som står under det; bokser som skal rulle inni seg, vises
+i full høyde; tekst fra høyre til venstre; `mask-image`; `word-spacing`; `<iframe>`; lagring
+og kapsler (cookies) huskes ikke etter at siden er lukket. `crypto.getRandomValues` er ikke
+trygg nok til nøkler.

@@ -2812,3 +2812,25 @@ plassen er rettet. Ikke bekreftet at det var dette vg.no avviste.
 ZELQA tilbød bare X25519. Nå sendes en nøkkel for både X25519 og P-256 i ClientHello, så
 tjeneren velger uten ny runde. `p256` var alt med for sertifikater; bare `ecdh` er slått på.
 Prøvd mot en rustls-tjener som bare har P-256. P-384 og HelloRetryRequest støttes ikke.
+
+## 2026-12-27: JavaScript på nettsider: egen motor og eget sidelag
+Valg: (a) ta inn en ferdig motor, (b) skrive egen. Valgt (b): AGENTS.md del 8 sier at koden er
+vår egen. `zelqa-js` er språket: bytekode i en stabelmaskin, søppelrydding, og tak på steg og
+minne, så en side aldri kan låse eller tømme maskinen. `zelqa-page` er det skript ser av en
+side. Det meste av det er selv skrevet i JavaScript (`src/web/`), fordi reglene der er kortere
+å skrive og lettere å holde mot standarden; treet, stilen og målene er i Rust. Skript kjøres
+12 ms om gangen, så appen svarer imens.
+
+Med vilje utelatt: `eval` ser ikke lokale navn, `arguments` følger ikke parametrene, og
+`BigInt` har 128 bit.
+
+Følger i kjernen: et program kan be om inntil 4 MiB stabel (`PT_GNU_STACK`), og taket på
+minnet til ett program er 256 MiB. Dype funksjonskall i skript trenger det første, store sider
+det andre.
+
+## 2026-12-27: Feil i nettleseren letes opp med nettets egne prøver
+Olivers beskjed: ikke én nettside om gangen. Feilene velges etter hvor mange av Web Platform
+Tests de feller. Prøvene ligger utenfor repoet. Det som rettes, får en egen test her.
+
+Endrede tester: bilder på en side er nå inntil 400 (før 64), og en PNG som er for stor, gjøres
+mindre i stedet for å forkastes. Testene for de to grensene er endret etter det.

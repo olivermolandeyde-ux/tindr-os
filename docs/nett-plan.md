@@ -34,7 +34,7 @@ Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
     som ligger under noe annet. Et skjema sendt med GET og passord havner i adressen
     og dermed i listen over besøkte sider, som i andre nettlesere.
 11. [ ] Surfy på Olivers server.
-12. [ ] Skript (JavaScript).
+12. [ ] Skript (JavaScript). Motoren og sidelaget er på plass, og VG og React-sider virker. Videre etter poengene i nettets egne prøver, se journalen 27. desember.
 13. [ ] Én samlet prøve på HP-en, med Wi-Fi-passordet husket over omstart.
 
 Kjente mangler i stilen: vridde og skalerte bokser tegnes rette, tekst i flere spalter

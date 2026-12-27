@@ -249,3 +249,12 @@ uten annen endring.
 
 `crates/zelqa-konto` bruker `ed25519-dalek` 2 (BSD-3-Clause, alt i bruk i `zelqa-package`) til å sjekke
 signaturen fra kontotjenesten.
+
+## Prøver for nettleseren (ikke i repoet)
+
+- **test262** (BSD-3-Clause, tc39) og **Web Platform Tests** (BSD-3-Clause) er de offisielle
+  prøvesamlingene for JavaScript og nettsider. De hentes ved siden av repoet og kjøres på
+  verten. Ingen av filene ligger her.
+- **Node** og **Chromium** (Playwright) lager fasiten til egne prøver: `.txt`-filene i
+  `crates/zelqa-js/testdata` og `crates/zelqa-page/testdata`. Bare det de skriver ut, brukes.
+- `sha1` og `sha2` (MIT/Apache-2.0, alt i bruk) regner ut `crypto.subtle.digest` på sider.

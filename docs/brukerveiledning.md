@@ -56,8 +56,9 @@ sifre på e-post, logger inn med den og velger et nytt passord. Kommer ikke kode
 - **Ctrl+L** går til adressefeltet. **Ctrl+R** henter siden på nytt. **Alt+venstre** og
   **Alt+høyre** går tilbake og frem. Piltastene, Page Up, Page Down og mellomrom ruller.
 - Ved adressen står en **lås** når forbindelsen er kryptert, ellers **Ikke sikker**.
-- Nettleseren viser sidene med sine egne farger, spalter, kort og tabeller. Den viser ikke
-  bilder, kan ikke fylle ut skjemaer, kjører ikke skript og har ikke faner.
+- Nettleseren viser sidene med sine egne farger, spalter, kort og tabeller. Den viser
+  bilder (PNG, JPEG og SVG), fyller ut skjemaer og kjører skript. Den viser ikke video og har
+  ikke faner, og emoji mangler.
 
 ## Filer og lagring
 
