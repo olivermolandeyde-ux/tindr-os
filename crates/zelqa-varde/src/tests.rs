@@ -8077,8 +8077,11 @@ fn what_only_sounds_like_a_stand_in_is_left_and_a_hidden_one_says_nothing() {
         assert_eq!(said, "Alt", "{kept}");
         assert!(painted > 0, "{kept}");
     }
-    // A stand-in the style made tall is as low as what it now says.
+    // An effect inside what is to be pressed, and a few stand-ins, are not spoken of.
+    let (said, _, _) = painted("<button><span class=shimmer></span>Kjøp</button>");
+    assert_eq!(said, "Kjøp");
+    // One the style made tall takes no room.
     let (said, high, _) = painted("<p>Alt</p><div class='a-skeleton tall'></div>");
-    assert!(said.contains("skript"), "{said}");
-    assert!(high < 200, "{high}");
+    assert_eq!(said, "Alt");
+    assert!(high < 100, "{high}");
 }

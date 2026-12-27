@@ -174,6 +174,11 @@ impl Holding {
     }
 }
 
+/// Whether a media query holds for a window of this size.
+pub(super) fn window_is(asked: &str, width: f32, height: f32) -> bool {
+    holds(&query(asked), width, height)
+}
+
 fn holds(q: &Query, width: f32, height: f32) -> bool {
     let holds = |asked: &Asked| match *asked {
         Asked::WidthFrom(from) => width >= from,

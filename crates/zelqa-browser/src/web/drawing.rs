@@ -949,6 +949,7 @@ impl Drawing {
         Some(Pix {
             w: sheet.w,
             h: sheet.h,
+            wide: sheet.w,
             px: sheet.px,
         })
     }

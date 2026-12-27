@@ -17,7 +17,7 @@ use super::letters::{Fonts, Lettering};
 use super::look::{
     Counts, Display, Letters, LineHeight, Look, Piece, Sign, Spaces, Window, family, looked,
 };
-use super::pictures::{Pictures, source};
+use super::pictures::{Pictures, said_wide, source};
 use super::sheet::{Beside, Holding, Sheets, declarations};
 use super::value::{Ink, Len};
 use crate::layout::{Fine, font_style};
@@ -458,11 +458,16 @@ impl Maker<'_> {
         let el = self.dom.nodes[at].el;
         // One that a script would put in, with the same picture for those without it
         // right after, is that one.
-        let later = el.attr("data-src").is_some() && source(el) == el.attr("data-src");
+        let window = (self.window.wide, self.window.high);
+        let from = source(el, window);
+        let later = el.attr("data-src").is_some() && from == el.attr("data-src");
         if later && self.followed_by_noscript(at) {
             return;
         }
-        let here = source(el).and_then(|s| self.pictures.get(s));
+        let here = from.and_then(|s| self.pictures.get(s));
+        // As wide as the page says it is shown, where the file was one of a set.
+        let set = from.filter(|_| from != el.attr("src") && !later);
+        let said_wide = set.and_then(|_| said_wide(el, window));
         let own = Rc::make_mut(&mut look);
         if own.display == Display::Inline {
             own.display = Display::InlineBlock;
@@ -470,7 +475,9 @@ impl Maker<'_> {
         let mut kids = Vec::new();
         let shown = here.is_some();
         let natural = shown && own.width.is_auto() && own.height.is_auto();
-        let natural_wide = here.as_ref().map_or(0, |pix| pix.w);
+        let natural_wide = here
+            .as_ref()
+            .map_or(0, |pix| said_wide.map_or(pix.wide, |w| w as i32));
         // Until it is here, the page may still have said what shape it has.
         let said = |name: &str| {
             let v = el.attr(name)?.trim().parse::<f32>().ok()?;
@@ -481,10 +488,10 @@ impl Maker<'_> {
             Some(pix) => {
                 let shape = pix.w as f32 / pix.h as f32;
                 if own.width.is_auto() && own.height.is_auto() {
-                    own.width = Len::px(pix.w as f32);
+                    own.width = Len::px(natural_wide as f32);
                     // One that may not be so high is narrower, to keep its shape.
                     if let Some(high) = own.most[1].size(None) {
-                        own.width = Len::px((pix.w as f32).min(high as f32 * shape));
+                        own.width = Len::px((natural_wide as f32).min(high as f32 * shape));
                     }
                 }
                 // A height that is a share of nothing is as none, and the picture

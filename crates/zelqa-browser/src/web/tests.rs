@@ -2470,6 +2470,7 @@ fn picture_of(w: i32, h: i32) -> Pix {
     Pix {
         w,
         h,
+        wide: w,
         px: vec![0xff00_ff00; (w * h) as usize],
     }
 }
@@ -4148,7 +4149,7 @@ fn of_a_set_by_widths_one_wide_enough_is_taken() {
     let of = |attrs: &str| {
         let doc = parse_page(&format!("<img {attrs}>"));
         let img = doc.root.find_tag("img").expect("img");
-        super::pictures::source(img).map(String::from)
+        super::pictures::source(img, (800.0, 600.0)).map(String::from)
     };
     // As a newspaper has it: a tiny one in `src`, commas in the addresses.
     let set = "src='a?w=40' srcset='a?c=1,2&w=40 40w, a?w=720 720w, a?w=1440 1440w'";
@@ -4181,11 +4182,12 @@ fn a_drawing_in_a_file_of_its_own_is_made_into_a_picture() {
     let file = "<?xml version='1.0'?><svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 20'>\
         <style>.a{fill:#123456}</style><rect class='a' width='20' height='20'/></svg>";
     let pix = super::out::drawn_file(file.as_bytes()).expect("a picture");
-    assert_eq!((pix.w, pix.h), (40, 20));
+    // It says it is 40 wide, and has the pixels to be shown larger.
+    assert_eq!((pix.wide, pix.w, pix.h), (40, 160, 80));
     let at = |x: i32, y: i32| pix.px[(y * pix.w + x) as usize];
-    assert_eq!(at(10, 10), 0xff12_3456);
+    assert_eq!(at(40, 40), 0xff12_3456);
     // What is not drawn on is seen through.
-    assert_eq!(at(30, 10) >> 24, 0);
+    assert_eq!(at(120, 40) >> 24, 0);
     let large = "<svg width='9000' height='4500'><rect width='9' height='9'/></svg>";
     let pix = super::out::drawn_file(large.as_bytes()).expect("a picture");
     assert_eq!((pix.w, pix.h), (1200, 600));
@@ -4206,4 +4208,22 @@ fn a_picture_as_high_as_a_box_with_no_height_keeps_its_shape() {
         let shown = pictured(css, body, &pictures);
         assert_eq!(places(&shown), [(0, 0, 100, 50)], "{body}");
     }
+}
+
+#[test]
+fn a_picture_of_a_set_is_as_wide_as_the_page_says() {
+    let pictures = Pictures::default();
+    pictures.take("a96", Some(picture_of(96, 48)));
+    pictures.take("a1200", Some(picture_of(1200, 600)));
+    let of = |attrs: &str| {
+        let body = format!("<img srcset='a96 96w, a1200 1200w' {attrs}>");
+        places(&pictured("", &body, &pictures))[0]
+    };
+    assert_eq!(of("sizes='(min-width:600px) 96px, 48px'"), (0, 0, 96, 48));
+    assert_eq!(of("sizes='(max-width:600px) 96px, 48px'"), (0, 0, 48, 24));
+    assert_eq!(of("sizes=10vw"), (0, 0, 80, 40));
+    // Nothing said: all of the window, as the standard has it.
+    assert_eq!(of(""), (0, 0, 800, 400));
+    // What the page's style says still counts most.
+    assert_eq!(of("sizes=10vw style='width:200px'"), (0, 0, 200, 100));
 }

@@ -181,7 +181,10 @@ impl<'a> Painter<'a> {
                 read.draw(shown.w, shown.h, &mut self.work).map(Rc::new)
             }
             Some(_) => None,
-            None => source(el).and_then(|s| self.pictures.get(s)),
+            None => {
+                let window = (self.maker.window.wide, self.maker.window.high);
+                source(el, window).and_then(|s| self.pictures.get(s))
+            }
         };
         let Some(pix) = pix else {
             return;
@@ -1296,6 +1299,8 @@ pub fn words(layout: &Layout) -> String {
 /// that says none.
 const DRAWN_AT_MOST: f32 = 1200.0;
 const DRAWN_UNSAID: f32 = 300.0;
+/// The side a small one is drawn with, so that it is sharp where it is shown larger.
+const DRAWN_SHARP: f32 = 480.0;
 
 /// A drawing that is a file of its own (`.svg`), made into the pixels of a picture.
 pub fn drawn_file(file: &[u8]) -> Option<Pix> {
@@ -1316,8 +1321,10 @@ pub fn drawn_file(file: &[u8]) -> Option<Pix> {
         (None, Some(h), Some((bw, bh))) => (h * bw / bh, h),
         (w, h, shape) => shape.unwrap_or((w.unwrap_or(DRAWN_UNSAID), h.unwrap_or(150.0))),
     };
-    let small = (DRAWN_AT_MOST / w.max(h)).min(1.0);
-    let size = |v: f32| ((v * small) as i32).max(1);
+    // Small ones, icons and names most often, are drawn larger than they say they are.
+    let drawn = (DRAWN_AT_MOST / w.max(h)).min((DRAWN_SHARP / w.max(h)).clamp(1.0, 4.0));
+    let wide = (w as i32).clamp(1, DRAWN_AT_MOST as i32);
+    let size = |v: f32| ((v * drawn) as i32).max(1);
     let (w, h) = (size(w), size(h));
     drawing
         .attrs
@@ -1344,6 +1351,7 @@ pub fn drawn_file(file: &[u8]) -> Option<Pix> {
     Some(Pix {
         w: drawn.w,
         h: drawn.h,
+        wide,
         px: drawn.px.clone(),
     })
 }

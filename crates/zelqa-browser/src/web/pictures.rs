@@ -8,6 +8,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 
+use super::sheet::{split_top, window_is};
+use super::value::{Units, length};
 use crate::html::Element;
 
 /// The most pictures of one page, and the most pixels of them all together: 24 MiB.
@@ -20,6 +22,9 @@ pub const MOST_PIXELS: usize = 6 * 1024 * 1024;
 pub struct Pix {
     pub w: i32,
     pub h: i32,
+    /// How wide it says it is: a drawing has more pixels than that, to stand being
+    /// shown larger.
+    pub wide: i32,
     pub px: Vec<u32>,
 }
 
@@ -132,20 +137,46 @@ fn wide_enough(set: &str, wanted: u32) -> Option<&str> {
     best.map(|b| b.1)
 }
 
+/// How wide a picture from a set by widths is, by its `sizes`: that, and not the pixels
+/// of the file that was taken, is its own width.
+pub fn said_wide(el: &Element, (wide, high): (f32, f32)) -> Option<f32> {
+    wide_enough(el.attr("srcset")?, 1)?;
+    let units = Units {
+        em: 16.0,
+        rem: 16.0,
+        wide,
+        high,
+        held: wide,
+    };
+    for one in split_top(el.attr("sizes").unwrap_or(""), ',') {
+        let one = one.trim();
+        // The last word is the length; what stands before it, what it is on condition of.
+        let words = split_top(one, ' ');
+        let Some(last) = words.last() else {
+            continue;
+        };
+        let asked = one[..one.len() - last.len()].trim();
+        let Some(length) = length(last, &units).and_then(|l| l.size(Some(wide as i32))) else {
+            continue;
+        };
+        if asked.is_empty() || window_is(asked, wide, high) {
+            return Some(length.max(1) as f32);
+        }
+    }
+    Some(wide)
+}
+
 /// Where the picture of `<img>` is. Pages that put it in later by script keep it in
 /// `data-src`, and some name only a set to choose from.
-pub fn source(el: &Element) -> Option<&str> {
+pub fn source(el: &Element, window: (f32, f32)) -> Option<&str> {
     let said = |name: &str| {
         let value = el.attr(name)?.trim();
         (!value.is_empty()).then_some(value)
     };
     // A set by widths holds the real pictures; `src` beside it is often a tiny one to
     // show while the right one is on its way.
-    // Where the page says how wide the picture is shown, no wider is asked for.
-    let shown = said("sizes")
-        .and_then(|s| s.strip_suffix("px"))
-        .and_then(|n| n.parse::<u32>().ok());
-    let wanted = shown.unwrap_or(TAKEN_AT).clamp(1, TAKEN_AT);
+    // No wider than it is shown.
+    let wanted = said_wide(el, window).map_or(TAKEN_AT, |w| (w as u32).clamp(1, TAKEN_AT));
     if let Some(chosen) = said("srcset").and_then(|set| wide_enough(set, wanted)) {
         return Some(chosen);
     }

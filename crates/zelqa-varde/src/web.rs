@@ -106,8 +106,9 @@ impl Page {
         let mut doc = parse_page(content);
         drop_what_is_not_shown(&mut doc.root);
         let scripted = doc.root.find_tag("script").is_some();
+        let mut waiting = 0;
         if scripted {
-            empty_waiting_boxes(&mut doc.root, &mut false);
+            empty_waiting_boxes(&mut doc.root, &mut waiting);
         }
         let base = doc.root.find_tag("base").and_then(|b| b.attr("href"));
         let base = base.and_then(|href| zelqa_fetch::Url::parse(address)?.join(href));
@@ -129,6 +130,8 @@ impl Page {
         if let Some(body) = doc.root.find_tag_mut("body") {
             if count >= MAX_PAGE_NODES - 1 {
                 body.children.push(paragraph(CUT));
+            } else if waiting >= MANY_WAITING {
+                body.children.push(paragraph(NOT_BROUGHT));
             } else if let Some(to) = onward.filter(|_| words(&body.text_shown()).is_empty()) {
                 body.children.push(Node::Element(Element {
                     tag: "a".to_string(),
@@ -759,6 +762,7 @@ fn unpacked(file: &[u8]) -> Option<Pix> {
     Some(Pix {
         w: picture.w,
         h: picture.h,
+        wide: picture.w,
         px: picture.px,
     })
 }
@@ -889,19 +893,21 @@ fn holds_fields(el: &Element) -> bool {
         .any(|c| matches!(c, Node::Element(inner) if holds_fields(inner)))
 }
 
-/// What is said once where a page holds room open for what its scripts were to bring.
-const NOT_BROUGHT: &str = "Her kommer innholdet med skript, som ZELQA ikke kjører ennå.";
+/// What is said last on a page that holds room open for much its scripts were to bring,
+/// and how much that is: a few may be for show, or hidden by the page's style.
+const NOT_BROUGHT: &str = "Mer av siden kommer med skript, som ZELQA ikke kjører ennå.";
+const MANY_WAITING: usize = 6;
 
 /// Empties the grey boxes a page shows while its scripts fetch what goes in them.
 /// They are never filled here, and there may be screen after screen of them. Each keeps
 /// its tag and its names, so that one the page's style hides stays hidden.
-fn empty_waiting_boxes(el: &mut Element, said: &mut bool) {
+fn empty_waiting_boxes(el: &mut Element, count: &mut usize) {
     for child in &mut el.children {
         let Node::Element(inner) = child else {
             continue;
         };
         if !is_waiting_box(inner) {
-            empty_waiting_boxes(inner, said);
+            empty_waiting_boxes(inner, count);
             continue;
         }
         inner.children.clear();
@@ -914,18 +920,7 @@ fn empty_waiting_boxes(el: &mut Element, said: &mut bool) {
             }
             None => inner.attrs.push(("style".into(), height.into())),
         }
-        // Said once, and not in one that says itself it is not shown.
-        let hidden = inner
-            .attr("style")
-            .is_some_and(|s| s.contains("display:none"))
-            || inner.attr("class").is_some_and(|c| {
-                c.split_ascii_whitespace()
-                    .any(|c| matches!(c, "d-none" | "hidden" | "is-hidden"))
-            });
-        if !*said && !hidden {
-            inner.children.push(paragraph(NOT_BROUGHT));
-            *said = true;
-        }
+        *count += 1;
     }
 }
 
