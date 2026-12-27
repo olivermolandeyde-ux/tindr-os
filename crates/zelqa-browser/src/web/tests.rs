@@ -3796,3 +3796,20 @@ fn a_chosen_option_that_cannot_be_taken_is_not_sent() {
     let sent = Fields::default().send(&dom, called(&dom, "a")).unwrap();
     assert_eq!(sent.body, "");
 }
+
+#[test]
+fn a_cut_picture_shows_the_part_the_page_asks_for() {
+    let pictures = Pictures::default();
+    pictures.take("a.png", Some(picture_of(40, 10)));
+    let at = |said: &str| {
+        let css =
+            format!("img {{ display:block; width:10px; height:10px; object-fit:cover; {said} }}");
+        let shown = pictured(&css, "<img src=a.png>", &pictures);
+        places(&shown)[0]
+    };
+    assert_eq!(at(""), (-15, 0, 40, 10));
+    assert_eq!(at("object-position: left"), (0, 0, 40, 10));
+    assert_eq!(at("object-position: right top"), (-30, 0, 40, 10));
+    assert_eq!(at("object-position: 25% 0"), (-7, 0, 40, 10));
+    assert_eq!(at("object-position: -5px center"), (-5, 0, 40, 10));
+}

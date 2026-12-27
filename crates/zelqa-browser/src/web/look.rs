@@ -197,6 +197,8 @@ pub struct Look {
     pub ratio: Option<f32>,
     /// How a picture fills a box of another shape: stretched, covering it, or whole in it.
     pub fit: Fit,
+    /// Where a picture that is not the size of its box stands in it; the middle if unsaid.
+    pub object_at: Option<[Place; 2]>,
     pub px: f32,
     pub bold: bool,
     /// How heavy, from 1 to 1000: `bold` is this for the letters of the system.
@@ -338,6 +340,7 @@ impl Look {
             border_box: false,
             ratio: None,
             fit: Fit::Stretch,
+            object_at: None,
             px: 16.0,
             bold: false,
             weight: 400,
@@ -1585,6 +1588,7 @@ fn set(
                 _ => Fit::Stretch,
             };
         }
+        "object-position" => look.object_at = Some(placed_at(value, units)),
         "aspect-ratio" => {
             let (w, h) = value.split_once('/').unwrap_or((value, "1"));
             let last = w.split_whitespace().last().unwrap_or("");

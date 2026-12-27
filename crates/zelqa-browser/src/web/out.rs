@@ -222,12 +222,11 @@ impl<'a> Painter<'a> {
                 (h * pw / ph, h)
             };
             let fit = |v: i64| v.clamp(1, 100_000) as i32;
-            drawn = PxRect::new(
-                shown.x + (shown.w - fit(dw)) / 2,
-                shown.y + (shown.h - fit(dh)) / 2,
-                fit(dw),
-                fit(dh),
-            );
+            let (x, y) = match look.object_at {
+                Some([x, y]) => (x.of(shown.w, fit(dw)), y.of(shown.h, fit(dh))),
+                None => ((shown.w - fit(dw)) / 2, (shown.h - fit(dh)) / 2),
+            };
+            drawn = PxRect::new(shown.x + x, shown.y + y, fit(dw), fit(dh));
             cut.cut = cross(cut.cut, shown);
         }
         let seen = (inside.fade.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
