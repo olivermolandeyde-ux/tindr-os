@@ -5125,8 +5125,9 @@ impl Typeface for Symbols {
             return;
         };
         // Bold lays the outlines beside themselves, which closes the holes by as much.
+        // The lines of a table are not made bolder: they would leave their pixels.
         let moves: &[(i16, i16)] = match typographic_weight(style.weight) {
-            WEIGHT_BOLD => &[(-14, 0), (14, 0), (0, 24)],
+            WEIGHT_BOLD if !('\u{2500}'..='\u{259f}').contains(&c) => &[(-14, 0), (14, 0), (0, 24)],
             _ => &[(0, 0)],
         };
         // Lines and blocks of a table stand on whole pixels: the cells end on the same

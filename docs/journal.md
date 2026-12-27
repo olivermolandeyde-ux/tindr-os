@@ -3072,3 +3072,16 @@ pekeren går ut av appen; det oransje merket går under rullefeltet.
 
 `cargo xtask endurance 1 x86` (commit f016a36): OK etter 68 runder, 544 apper avsluttet.
 Minnet lå på 98–99 MB hele veien, altså ingen lekkasje å se. ARM64 kjøres etterpå.
+
+## 2026-12-27: tegnene på nettsider og i terminalen
+
+Manglende tegn ble tegnet som bokser. Nytt: anførselstegn og valuta fra Inter i
+systemskriften, og egne tegninger av haker, kryss, stjerner, hjerter, former, piler,
+varseltegn, tabellstreker, blokker, skygger og punktskrift (`design/font/symbols.py`).
+Vurdert åtte ganger av ferske underagenter (utseende/kode): 3/4, 4/4, 4/4, 3/4, 4/4,
+4/5, 4/5 og til slutt 5/5. Etter godkjenningen er ett av funnene rettet (fete
+tabellstreker er nå skarpe, med test), og ubrukt kode i skriptet fjernet.
+
+Små funn som står igjen: punktskriften er blek ved 12–14 px; `☐ ⇔ ⋯ ⚠` er grå og svake
+i terminalen; halvblokkene har en halvgrå kant; programmer som regner emoji som to
+celler, vil få skjeve kolonner (ZELQAs terminal regner én).

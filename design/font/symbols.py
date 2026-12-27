@@ -12,14 +12,6 @@ def circle(cx, cy, r, n=48):
 def star(cx, cy, r, inner):
     return [(cx + (r if i % 2 == 0 else inner) * math.cos(math.radians(90 + i * 36)),
              cy + (r if i % 2 == 0 else inner) * math.sin(math.radians(90 + i * 36))) for i in range(10)]
-def heart(k):
-    pts = []
-    for i in range(48):
-        t = i / 48 * 2 * math.pi
-        x = 16 * math.sin(t) ** 3
-        y = 13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t)
-        pts.append((x * k, 350 + y * k))
-    return pts
 def tri(r, turn, cy=330):
     return [(r * math.cos(math.radians(turn + i * 120)), cy + r * math.sin(math.radians(turn + i * 120))) for i in range(3)]
 def box(x0, y0, x1, y1): return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
@@ -158,7 +150,8 @@ def corner_round(sx, sy):
     edge, end = (W if sx > 0 else 0), (HIGH if sy > 0 else LOW)
     big, small = BEND + T, BEND - T
     outer, inner = arc(big), arc(small)
-    shape = [(edge, cy - sy * big)] + [(cx, cy - sy * big)][:0] + outer[::-1][0:] + [(AXIS - sx * T, end), (AXIS + sx * T, end)] + inner + [(edge, cy - sy * small)]
+    shape = ([(edge, cy - sy * big)] + outer[::-1] + [(AXIS - sx * T, end), (AXIS + sx * T, end)]
+             + inner + [(edge, cy - sy * small)])
     return [(round(x), round(y)) for x, y in shape]
 for ch, sx, sy in (("\u256d", 1, -1), ("\u256e", -1, -1), ("\u2570", 1, 1), ("\u256f", -1, 1)):
     fills.append((ch, W, [corner_round(sx, sy)]))
@@ -471,8 +464,9 @@ impl Typeface for Symbols {
             return;
         };
         // Bold lays the outlines beside themselves, which closes the holes by as much.
+        // The lines of a table are not made bolder: they would leave their pixels.
         let moves: &[(i16, i16)] = match typographic_weight(style.weight) {
-            WEIGHT_BOLD => &[(-14, 0), (14, 0), (0, 24)],
+            WEIGHT_BOLD if !('\\u{2500}'..='\\u{259f}').contains(&c) => &[(-14, 0), (14, 0), (0, 24)],
             _ => &[(0, 0)],
         };
         // Lines and blocks of a table stand on whole pixels: the cells end on the same
