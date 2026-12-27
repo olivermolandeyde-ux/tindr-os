@@ -3140,3 +3140,19 @@ gjort 5 MB, og da kom det fram at store sider i praksis ikke gikk:
 
 Dette kan forklare at VG (509 kB) ikke åpnet hos Oliver, som forrige notat lette etter i
 TLS: med ventingen i TCP rakk ikke siden fram innen 30 s. Ikke bekreftet på Olivers maskin.
+
+## 2026-12-27: VGs forside i ZELQAs motor
+
+Prøvd mot den ekte forsiden på verten, sammenlignet med Chromium uten skript. Rettet:
+
+- `lab()` og `lch()` (fargene manglet helt).
+- `cqw` måles mot boksen den står i, og en slik boks får ikke bredde av innholdet.
+- `white-space-collapse` opphever ikke `nowrap`, og mellomrommet beholdes.
+- En boks som skulle rulle inni seg, holdes ikke lavere enn innholdet (ga tekst oppå tekst).
+- Bilder velges fra `srcset` etter bredde (ZELQA tok det 40 punkter brede i `src`).
+- `height: 100%` uten fast høyde rundt ga bildehøyde 0.
+- `.svg`-filer i `<img>` tegnes.
+
+**Bildeformater Oliver vil ha (27. des.):** PNG, JPEG, ico og nå SVG virker. Mangler GIF,
+BMP, WebP og TIFF (i den rekkefølgen), og 3D-formatene OBJ og FBX, som krever en egen
+3D-visning (FBX er et lukket format). Ikke påbegynt.
