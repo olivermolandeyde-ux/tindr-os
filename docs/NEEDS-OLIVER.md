@@ -6,6 +6,18 @@ Ting bare et menneske kan gjøre. Alt annet gjør jeg selv.
 Oliver sov og delegerte de åpne valgene (2026-12-15, D67). De er derfor ikke
 lenger åpne. Si ifra om et valg skal gjøres om.
 
+## Surfy: GitHub-jobben får ikke starte (funnet 27. desember)
+
+Begge kjøringene 25. desember feilet før noe skjedde. GitHub sier: «The job was not started
+because recent account payments have failed or your spending limit needs to be increased».
+Ingenting ble gjort på serveren.
+
+1. Åpne <https://github.com/settings/billing> og se om en betaling har feilet.
+2. Under **Budgets and alerts** (forbruksgrense) må grensen for **Actions** være over 0,
+   hvis de gratis minuttene er brukt opp. Vil du ikke betale, venter du til minuttene
+   fylles på ved neste måned.
+3. Lag deretter grenen `surfy-deploy` som beskrevet i `deploy/surfy/LES-MEG.md`.
+
 ## Viktig: ikke start eldre bilder på en ekte maskin
 
 Bilder bygget før 2026-12-22 (commit før `boot = normal`) starter selvtestene
