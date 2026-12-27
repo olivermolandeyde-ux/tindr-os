@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `Nettside` (node kind 18): a page drawn by ZELQA's own engine. It runs no script.
+//! `Nettside` (node kind 18): a page drawn by ZELQA's own engine, with its scripts run by
+//! `zelqa-page`.
 //! The style sheets it names are fetched by the host and given to it; a link that is
 //! followed, and a form that is sent, is only told to the app.
 
@@ -7,6 +8,7 @@ use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use alloc::collections::BTreeMap;
 use core::cell::{Cell, RefCell};
 use zelqa_browser::html::{Document, Element, MAX_PAGE_NODES, Node, parse_page};
 use zelqa_browser::layout::{
@@ -20,6 +22,7 @@ use zelqa_browser::web::pictures::{Pictures, Pix};
 use zelqa_browser::web::sheet::Sheets;
 use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
 use zelqa_gfx::TextFace;
+use zelqa_page::{Answer, Ask, Scripts, Wish};
 
 use crate::app::Key;
 
@@ -27,6 +30,8 @@ use crate::app::Key;
 const MAX_STYLE: usize = 4 * 1024 * 1024;
 const MOST_SHEETS: usize = 40;
 const MAX_TITLE: usize = 70;
+/// What a page says whose scripts have run and left it empty.
+const BARE: &str = "Siden er tom: skriptene på den viste ingenting.";
 const CUT: &str = "Siden er lengre enn det ZELQA viser.";
 
 /// The most choices a list shows.
@@ -35,6 +40,8 @@ const MOST_CHOICES: usize = 10_000;
 /// Some of what a page says of its style, in the order it counts.
 #[derive(Debug)]
 struct Said {
+    /// Which it is, however the others change.
+    id: usize,
     /// Where it is, when it is not in the page itself.
     address: Option<String>,
     /// What it says, once that is known; nothing when it did not come.
@@ -68,18 +75,40 @@ pub(crate) enum Did {
     },
 }
 
+/// What the scripts of a page want of the app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Wished {
+    Go(String),
+    /// A `#` link on the page itself.
+    Place(String),
+    /// Down to so many CSS pixels.
+    Scroll(i32),
+    Did(Did),
+}
+
 /// One page, as long as the app shows the same content from the same address.
 #[derive(Debug)]
 pub struct Page {
     content: String,
     address: String,
     /// What the links are read from: the page's `<base>`, or its address.
-    base: String,
-    pub(crate) title: String,
-    doc: Document,
+    base: RefCell<String>,
+    title: RefCell<String>,
+    doc: RefCell<Rc<Document>>,
+    /// Its scripts, when it has any: they may change all the rest.
+    scripts: RefCell<Option<Scripts>>,
+    /// How wide it was laid out last, and how far down in it one is.
+    wide: Cell<i32>,
+    down: Cell<i32>,
+    /// What has been written since the field got the keyboard.
+    wrote: Cell<bool>,
+    /// Where it would send its reader, and whether there is nothing to see on it yet.
+    onward: Option<String>,
+    bare: Cell<bool>,
     said: RefCell<Vec<Said>>,
     /// How many of those the page itself named.
-    named: usize,
+    named: Cell<usize>,
+    last_id: Cell<usize>,
     sheets: RefCell<Option<Rc<Sheets>>>,
     /// The letters it brings along, as far as they have come.
     fonts: Rc<Fonts>,
@@ -113,14 +142,7 @@ impl Page {
         let base = doc.root.find_tag("base").and_then(|b| b.attr("href"));
         let base = base.and_then(|href| zelqa_fetch::Url::parse(address)?.join(href));
         let base = base.map_or_else(|| address.to_string(), |url| url.text());
-        let title = doc.root.find_tag("title").map(|t| {
-            let all = words(&t.text());
-            // It has one line or two above the page, not the whole window.
-            match all.char_indices().nth(MAX_TITLE) {
-                Some((end, _)) => format!("{}…", &all[..end]),
-                None => all,
-            }
-        });
+        let title = title_of(&doc.root);
         let mut said = Vec::new();
         take_styles(&doc.root, &base, &mut said);
         arrange(&mut doc.root);
@@ -149,10 +171,17 @@ impl Page {
         Self {
             content: content.to_string(),
             address: address.to_string(),
-            base,
-            title: title.unwrap_or_default(),
-            doc,
-            named: said.len(),
+            base: RefCell::new(base),
+            title: RefCell::new(title.unwrap_or_default()),
+            doc: RefCell::new(Rc::new(doc)),
+            scripts: RefCell::new(None),
+            wide: Cell::new(1000),
+            down: Cell::new(0),
+            wrote: Cell::new(false),
+            onward: None,
+            bare: Cell::new(false),
+            named: Cell::new(said.len()),
+            last_id: Cell::new(said.len()),
             said: RefCell::new(said),
             sheets: RefCell::new(None),
             fonts: Rc::default(),
@@ -165,13 +194,408 @@ impl Page {
         }
     }
 
+    /// As [`new`](Self::new), with the page's scripts run: `now` is in milliseconds since
+    /// 1970. One without any is as it would be.
+    pub(crate) fn live(content: &str, address: &str, now: f64) -> Self {
+        let has = |tag: &str| {
+            let mut left = content;
+            while let Some(at) = left.find('<') {
+                left = &left[at + 1..];
+                if left.as_bytes().get(..tag.len()).is_some_and(|b| b.eq_ignore_ascii_case(tag.as_bytes())) {
+                    return true;
+                }
+            }
+            false
+        };
+        if !address.starts_with("http") || !has("script") {
+            return Self::new(content, address);
+        }
+        let Some(mut scripts) = Scripts::new(content, address, now, (1000.0, 700.0)) else {
+            return Self::new(content, address);
+        };
+        let mut page = Self::new("", address);
+        if content.contains("http-equiv") {
+            page.onward = sent_on(&parse_page(content).root);
+        }
+        if let Some(root) = scripts.changed() {
+            page.take_page(root);
+        }
+        page.waits.set(page.said.borrow().iter().any(|s| s.text.is_none()));
+        *page.scripts.borrow_mut() = Some(scripts);
+        Self {
+            content: content.to_string(),
+            ..page
+        }
+    }
+
+    fn new_id(&self) -> usize {
+        self.last_id.set(self.last_id.get() + 1);
+        self.last_id.get()
+    }
+
+    fn doc(&self) -> Rc<Document> {
+        self.doc.borrow().clone()
+    }
+
+    pub(crate) fn title(&self) -> String {
+        self.title.borrow().clone()
+    }
+
+    /// Whether it has scripts that are run.
+    pub(crate) fn is_live(&self) -> bool {
+        self.scripts.borrow().is_some()
+    }
+
+    /// Takes in the page as its scripts have left it. What has been written in its fields,
+    /// and the sheets that have come, stay.
+    fn take_page(&self, mut root: Element) {
+        let base = root.find_tag("base").and_then(|b| b.attr("href"));
+        let base = base.and_then(|href| zelqa_fetch::Url::parse(&self.address)?.join(href));
+        let base = base.map_or_else(|| self.address.clone(), |url| url.text());
+        *self.title.borrow_mut() = title_of(&root).unwrap_or_default();
+        let mut new = Vec::new();
+        take_styles(&root, &base, &mut new);
+        *self.base.borrow_mut() = base;
+        drop_what_is_not_shown(&mut root);
+        arrange(&mut root);
+        self.say_when_bare(&mut root);
+        self.take_sheets(new);
+        let old = self.doc();
+        let doc = Rc::new(Document { root });
+        {
+            let (before, now) = (Dom::new(&old.root), Dom::new(&doc.root));
+            let places = now.nodes.iter().enumerate();
+            let places: BTreeMap<u32, usize> = places.map(|(at, n)| (n.el.key, at)).collect();
+            self.fields.borrow_mut().moved(&|at| {
+                let key = before.nodes.get(at)?.el.key;
+                places.get(&key).copied().filter(|_| key != 0)
+            });
+        }
+        *self.doc.borrow_mut() = doc;
+        *self.laid.borrow_mut() = None;
+        self.too_high.set(None);
+    }
+
+    /// A page with nothing to see says why, when its scripts have had their turn, or leads
+    /// to where it would send its reader.
+    fn say_when_bare(&self, root: &mut Element) {
+        const SEEN: [&str; 9] = [
+            "img", "svg", "input", "button", "textarea", "select", "video", "canvas", "a",
+        ];
+        let done = self.scripts.borrow().as_ref().is_some_and(|s| !s.is_loading());
+        let onward = self.onward.clone();
+        let Some(body) = root.find_tag_mut("body") else {
+            return;
+        };
+        let bare = words(&body.text_shown()).is_empty()
+            && !SEEN.iter().any(|tag| body.find_tag(tag).is_some());
+        self.bare.set(bare && !done);
+        if !bare {
+            return;
+        }
+        if let Some(to) = onward {
+            body.children.push(Node::Element(Element {
+                key: 0,
+                tag: "a".to_string(),
+                attrs: alloc::vec![("href".to_string(), to)],
+                children: alloc::vec![Node::Text("Siden sender deg videre hit".to_string())],
+            }));
+        } else if done {
+            body.children.push(paragraph(BARE));
+        }
+    }
+
+    /// The sheets the page names now, with what has come of them.
+    fn take_sheets(&self, mut new: Vec<Said>) {
+        let mut said = self.said.borrow_mut();
+        let named = self.named.get();
+        let same = new.len() == named
+            && new.iter().zip(&said[..named]).all(|(new, old)| {
+                new.address == old.address && (new.text.is_none() || new.text == old.text)
+            });
+        if same {
+            return;
+        }
+        for one in &mut new {
+            let old = said.iter().find(|s| one.text.is_none() && s.address == one.address);
+            match old {
+                // Also one that is under way.
+                Some(old) => {
+                    one.id = old.id;
+                    one.text.clone_from(&old.text);
+                    one.asked = old.asked;
+                }
+                None => one.id = self.new_id(),
+            }
+        }
+        // What other sheets named is still wanted.
+        let rest: Vec<Said> = said.drain(..).skip(named).collect();
+        self.named.set(new.len());
+        new.extend(rest);
+        *said = new;
+        drop(said);
+        *self.sheets.borrow_mut() = None;
+    }
+
+    /// The next thing its scripts ask of the web.
+    pub(crate) fn wants_answer(&self) -> Option<Ask> {
+        self.scripts.borrow_mut().as_mut()?.ask()
+    }
+
+    pub(crate) fn take_answer(&self, number: u32, answer: Option<Answer>, now: f64) {
+        if let Some(scripts) = &mut *self.scripts.borrow_mut() {
+            scripts.take(number, answer, now);
+        }
+    }
+
+    /// Does one piece of the work of its scripts; whether there was any.
+    pub(crate) fn work(&self, now: f64) -> bool {
+        let mut held = self.scripts.borrow_mut();
+        let Some(scripts) = &mut *held else {
+            return false;
+        };
+        let high = self.view.get().max(1) as f32;
+        scripts.set_window((self.wide.get() as f32, high), now);
+        scripts.set_scrolled(self.down.get() as f32, now);
+        scripts.due() <= now && scripts.step(now)
+    }
+
+    /// When its scripts have something to do next, in milliseconds since 1970.
+    pub(crate) fn work_due(&self) -> f64 {
+        let held = self.scripts.borrow();
+        held.as_ref().map_or(f64::INFINITY, Scripts::due)
+    }
+
+    /// How far down in the page one is, in CSS pixels.
+    pub(crate) fn set_down(&self, down: i32) {
+        self.down.set(down);
+    }
+
+    /// Whether its scripts have changed it since it was last put together.
+    pub(crate) fn is_changed(&self) -> bool {
+        let held = self.scripts.borrow();
+        held.as_ref()
+            .is_some_and(|s| s.is_changed() || (self.bare.get() && !s.is_loading()))
+    }
+
+    /// Puts it together as its scripts have left it.
+    pub(crate) fn renew(&self) {
+        let mut held = self.scripts.borrow_mut();
+        let Some(scripts) = &mut *held else {
+            return;
+        };
+        let root = scripts.changed().or_else(|| scripts.now().filter(|_| self.bare.get()));
+        let written = scripts.written();
+        drop(held);
+        if let Some(root) = root {
+            self.take_page(root);
+        }
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
+        let mut fields = self.fields.borrow_mut();
+        for one in written {
+            if let Some(at) = dom.nodes.iter().position(|n| n.el.key == one.key) {
+                fields.put(&dom, at, one.value, one.ticked);
+            }
+        }
+        *self.laid.borrow_mut() = None;
+    }
+
+    /// What its scripts want of the app: where to go, what to send, how far to scroll.
+    pub(crate) fn wishes(&self) -> Vec<Wished> {
+        let all = match &mut *self.scripts.borrow_mut() {
+            Some(scripts) => scripts.wishes(),
+            None => return Vec::new(),
+        };
+        let mut out = Vec::new();
+        for wish in all {
+            match wish {
+                Wish::Go(to, _) => match to.strip_prefix('#') {
+                    Some(_) => out.push(Wished::Place(to)),
+                    None => out.extend(self.lead(&to).map(Wished::Go)),
+                },
+                Wish::Scroll(to) => out.push(Wished::Scroll(to)),
+                Wish::Send(action, post, body) => {
+                    let did = self.sent(Sending { action, post, body });
+                    out.push(Wished::Did(did));
+                }
+                Wish::Focus(key) => {
+                    let doc = self.doc();
+                    let dom = Dom::new(&doc.root);
+                    let at = dom.nodes.iter().position(|n| n.el.key == key && key != 0);
+                    let mut fields = self.fields.borrow_mut();
+                    fields.focus = None;
+                    if let Some(at) = at
+                        && matches!(
+                            fields::control(dom.nodes[at].el),
+                            Some(Control::Line(_) | Control::Area)
+                        )
+                    {
+                        fields.focus = Some((at, fields.text(&dom, at).len()));
+                        fields.follow = true;
+                    }
+                    drop(fields);
+                    out.push(Wished::Did(self.changed()));
+                }
+            }
+        }
+        out
+    }
+
+    /// The number of the element at `at`, for its scripts.
+    fn key_at(&self, at: usize) -> u32 {
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
+        dom.nodes.get(at).map_or(0, |n| n.el.key)
+    }
+
+    /// Tells its scripts of something the user has done; whether the page is still to do
+    /// what it does by itself.
+    fn told(&self, key: u32, kind: &str, how: &[(&str, zelqa_page::Value)], now: f64) -> bool {
+        match &mut *self.scripts.borrow_mut() {
+            Some(scripts) if key != 0 => scripts.user(key, kind, how, now),
+            _ => true,
+        }
+    }
+
+    /// The element under a point of the page laid out `width` wide: the innermost.
+    fn under(&self, width: i32, (x, y): (i32, i32)) -> u32 {
+        let laid = self.laid(width);
+        let mut best = (0, i64::MAX);
+        for (key, r) in &laid.places {
+            let size = i64::from(r.w) * i64::from(r.h);
+            if r.contains(x, y) && size <= best.1 {
+                best = (*key, size);
+            }
+        }
+        best.0
+    }
+
+    /// A press on a point of a page with scripts. What the page itself does then has been
+    /// done, but for the fields that are written in or chosen from.
+    pub(crate) fn click(&self, width: i32, at: (i32, i32), now: f64) {
+        let key = self.under(width, at);
+        let num = |v: i32| zelqa_page::Value::Num(f64::from(v));
+        let (x, y) = (num(at.0), num(at.1 - self.down.get()));
+        let how = [("clientX", x.clone()), ("clientY", y.clone()), ("pageX", x), ("pageY", num(at.1))];
+        self.told(key, "click", &how, now);
+    }
+
+    /// Whether the field at `at` is one to write in or to choose from, which the app
+    /// itself sees to.
+    pub(crate) fn is_written_in(&self, at: usize) -> bool {
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
+        let kind = dom.nodes.get(at).and_then(|n| fields::control(n.el));
+        matches!(kind, Some(Control::Line(_) | Control::Area | Control::Choice))
+    }
+
+    /// As a press on the field at `at`, from the keyboard.
+    pub(crate) fn click_on(&self, at: usize, now: f64) {
+        self.told(self.key_at(at), "click", &[], now);
+    }
+
+    /// A key on a page with scripts, before the page itself has it: whether they took it.
+    pub(crate) fn key_told(&self, key: Key, now: f64) -> bool {
+        let at = self.writing();
+        let on = match at {
+            Some(at) => self.key_at(at),
+            None => {
+                let doc = self.doc();
+                doc.root.find_tag("body").map_or(0, |b| b.key)
+            }
+        };
+        let name = match key {
+            Key::Char(c) => c.to_string(),
+            Key::Enter => "Enter".into(),
+            Key::Backspace => "Backspace".into(),
+            Key::Delete => "Delete".into(),
+            Key::Left => "ArrowLeft".into(),
+            Key::Right => "ArrowRight".into(),
+            Key::Up => "ArrowUp".into(),
+            Key::Down => "ArrowDown".into(),
+            Key::Home => "Home".into(),
+            Key::End => "End".into(),
+            Key::PageUp => "PageUp".into(),
+            Key::PageDown => "PageDown".into(),
+            Key::Tab => "Tab".into(),
+            Key::Escape => "Escape".into(),
+            _ => return false,
+        };
+        let code: u32 = match key {
+            Key::Enter => 13,
+            Key::Backspace => 8,
+            Key::Tab => 9,
+            Key::Escape => 27,
+            Key::Left => 37,
+            Key::Up => 38,
+            Key::Right => 39,
+            Key::Down => 40,
+            Key::Char(c) if c.is_ascii() => u32::from(c.to_ascii_uppercase()),
+            _ => 0,
+        };
+        let code = zelqa_page::Value::Num(f64::from(code));
+        let name = zelqa_page::Value::Str(name.as_str().into());
+        let how = [("key", name), ("keyCode", code.clone()), ("which", code)];
+        let goes = self.told(on, "keydown", &how, now);
+        if goes && key == Key::Enter && let Some(at) = at {
+            let doc = self.doc();
+            let dom = Dom::new(&doc.root);
+            if dom.nodes[at].el.tag != "textarea" {
+                self.told(on, "submit", &[], now);
+                return true;
+            }
+        }
+        !goes
+    }
+
+    /// Tells its scripts what the field at `at` holds now.
+    pub(crate) fn wrote(&self, at: usize, now: f64) {
+        if !self.is_live() {
+            return;
+        }
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
+        let Some(n) = dom.nodes.get(at) else {
+            return;
+        };
+        let held = self.fields.borrow();
+        let choice = fields::control(n.el) == Some(Control::Choice);
+        let text = match choice {
+            true => held.choice(&dom, at).map(|n| n.to_string()),
+            false => Some(held.text(&dom, at)),
+        };
+        drop(held);
+        if let Some(scripts) = &mut *self.scripts.borrow_mut() {
+            scripts.write(n.el.key, text.as_deref(), None);
+        }
+        self.told(n.el.key, "input", &[], now);
+        if choice {
+            self.told(n.el.key, "change", &[], now);
+        } else {
+            self.wrote.set(true);
+        }
+    }
+
+    /// The field at `at` has got the keyboard, or lost it.
+    pub(crate) fn turned(&self, at: usize, to: bool, now: f64) {
+        let key = self.key_at(at);
+        if let Some(scripts) = &mut *self.scripts.borrow_mut() {
+            scripts.focus(if to { key } else { 0 });
+        }
+        if !to && self.wrote.take() {
+            self.told(key, "change", &[], now);
+        }
+        self.told(key, if to { "focus" } else { "blur" }, &[], now);
+    }
+
     /// The next style sheet to be fetched: its number and address.
     pub(crate) fn wants(&self) -> Option<(usize, String)> {
         let mut said = self.said.borrow_mut();
         let at = said.iter().position(|s| !s.asked && s.text.is_none())?;
         said[at].asked = true;
         let address = said[at].address.clone()?;
-        Some((at, address))
+        Some((said[at].id, address))
     }
 
     /// Takes in a sheet that has come; `None` when it did not.
@@ -185,6 +609,10 @@ impl Page {
         let text = text
             .filter(|t| t.len() + read <= MAX_STYLE)
             .unwrap_or_default();
+        // One the page no longer names is of no use.
+        let Some(at) = said.iter().position(|s| s.id == at) else {
+            return;
+        };
         // What it names in turn counts before it.
         let from = said[at].address.clone().unwrap_or_default();
         let imports = Sheets::default().add(&text);
@@ -199,6 +627,7 @@ impl Page {
                 // The numbers of those under way must stay, so it stands last in the list
                 // and says itself where it belongs.
                 said.push(Said {
+                    id: self.new_id(),
                     address: Some(address),
                     text: None,
                     asked: false,
@@ -242,7 +671,7 @@ impl Page {
             if source.starts_with("data:") {
                 return Some((source, None));
             }
-            let address = zelqa_fetch::Url::parse(&self.base).and_then(|u| u.join(&source));
+            let address = zelqa_fetch::Url::parse(&self.base.borrow()).and_then(|u| u.join(&source));
             match address {
                 Some(address) => return Some((source, Some(address.text()))),
                 None => self.pictures.take(&source, None),
@@ -293,7 +722,7 @@ impl Page {
         let made = held.get_or_insert_with(|| {
             let mut sheets = Sheets::default();
             let said = self.said.borrow();
-            let named = self.named;
+            let named = self.named.get();
             // Those that other sheets named come before all that names them.
             for one in said[named..].iter().chain(&said[..named]) {
                 if let Some(text) = &one.text {
@@ -353,8 +782,9 @@ impl Page {
         if self.waits.get() {
             return (Rc::new(Layout::default()), None);
         }
+        let doc = self.doc();
         let shown = show_filled(
-            &self.doc.root,
+            &doc.root,
             &self.sheets(),
             (&self.fonts, &self.pictures, &self.fields.borrow()),
             width,
@@ -387,6 +817,20 @@ impl Page {
                 fine: 0,
             });
             layout.height += 32;
+        }
+        self.wide.set(width);
+        if let Some(scripts) = &mut *self.scripts.borrow_mut() {
+            let mut places: BTreeMap<u32, [f32; 4]> = BTreeMap::new();
+            for (key, r) in &layout.places {
+                let r = [r.x as f32, r.y as f32, r.w as f32, r.h as f32];
+                let whole = places.entry(*key).or_insert(r);
+                // The parts of one element, as the lines of a link, are one place.
+                let (x, y) = (whole[0].min(r[0]), whole[1].min(r[1]));
+                let right = (whole[0] + whole[2]).max(r[0] + r[2]);
+                let foot = (whole[1] + whole[3]).max(r[1] + r[3]);
+                *whole = [x, y, right - x, foot - y];
+            }
+            scripts.set_places(places, layout.height as f32);
         }
         let layout = Rc::new(layout);
         *self.laid.borrow_mut() = Some((size, layout.clone(), behind));
@@ -456,7 +900,8 @@ impl Page {
     /// The choices of the `<select>` at `at`, with whether each can be taken, and the
     /// one taken. None when no list is to be opened for it.
     pub(crate) fn choices(&self, at: usize) -> Option<(Vec<(String, bool)>, usize)> {
-        let dom = Dom::new(&self.doc.root);
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
         let el = dom.nodes.get(at)?.el;
         let one = fields::control(el) == Some(Control::Choice) && el.attr("multiple").is_none();
         if !one || fields::disabled(&dom, at) {
@@ -476,7 +921,8 @@ impl Page {
 
     /// Takes choice `n` of the `<select>` at `at`.
     pub(crate) fn choose(&self, at: usize, n: usize) -> Did {
-        let dom = Dom::new(&self.doc.root);
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
         self.fields.borrow_mut().choose(&dom, at, n);
         self.changed()
     }
@@ -484,7 +930,8 @@ impl Page {
     /// Enter on a field or button the keyboard is on. A box or a choice is not changed
     /// by it: it sends the form, as in a line.
     pub(crate) fn enter_on(&self, at: usize) -> Did {
-        let dom = Dom::new(&self.doc.root);
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
         let kind = dom.nodes.get(at).and_then(|n| fields::control(n.el));
         if matches!(kind, Some(Control::Tick | Control::Radio | Control::Choice))
             && !fields::disabled(&dom, at)
@@ -498,7 +945,8 @@ impl Page {
     /// A press on the words of a label. A choice is only gone to: taking the next
     /// one would change what is sent.
     pub(crate) fn press_label(&self, at: usize) -> Did {
-        let dom = Dom::new(&self.doc.root);
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
         let kind = dom.nodes.get(at).and_then(|n| fields::control(n.el));
         if kind == Some(Control::Choice) {
             return self.enter(at);
@@ -508,7 +956,8 @@ impl Page {
 
     /// Gives the field at `at` the keyboard, when it is one to write in.
     pub(crate) fn enter(&self, at: usize) -> Did {
-        let dom = Dom::new(&self.doc.root);
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
         let kind = dom.nodes.get(at).and_then(|n| fields::control(n.el));
         if !matches!(kind, Some(Control::Line(_) | Control::Area)) {
             self.blur();
@@ -526,7 +975,8 @@ impl Page {
 
     /// A press on the field at `at`.
     pub(crate) fn press(&self, at: usize) -> Did {
-        let dom = Dom::new(&self.doc.root);
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
         if at >= dom.nodes.len() || fields::disabled(&dom, at) {
             return Did::Nothing;
         }
@@ -553,7 +1003,8 @@ impl Page {
     /// A key for the field that is written in; `None` when it is not for the field.
     pub(crate) fn key(&self, key: Key) -> Option<Did> {
         let at = self.writing()?;
-        let dom = Dom::new(&self.doc.root);
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
         let el = dom.nodes[at].el;
         let area = el.tag == "textarea";
         let fixed = el.attr("readonly").is_some();
@@ -620,7 +1071,8 @@ impl Page {
     /// Puts `new` where the caret is, as when it is pasted.
     pub(crate) fn paste(&self, new: &str) -> Option<Did> {
         let at = self.writing()?;
-        let dom = Dom::new(&self.doc.root);
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
         let el = dom.nodes[at].el;
         if el.attr("readonly").is_some() {
             return Some(Did::Nothing);
@@ -673,7 +1125,8 @@ impl Page {
 
     /// Takes the choice of the field at `at` further on or back.
     pub(crate) fn step(&self, at: usize, steps: isize) -> Option<Did> {
-        let dom = Dom::new(&self.doc.root);
+        let doc = self.doc();
+        let dom = Dom::new(&doc.root);
         let el = dom.nodes.get(at)?.el;
         if fields::control(el) != Some(Control::Choice) || fields::disabled(&dom, at) {
             return None;
@@ -688,7 +1141,7 @@ impl Page {
         let to = match action.is_empty() {
             true => Some(self.address.clone()),
             false => {
-                let base = zelqa_fetch::Url::parse(&self.base);
+                let base = zelqa_fetch::Url::parse(&self.base.borrow());
                 base.and_then(|base| base.join(&action)).map(|u| u.text())
             }
         };
@@ -726,7 +1179,7 @@ impl Page {
         let head = href.split(['/', '?', '#']).next().unwrap_or("");
         // One that cannot be made out is given as it is, for the app to say so.
         let joined = |to: &str| {
-            let url = zelqa_fetch::Url::parse(&self.base).and_then(|base| base.join(to));
+            let url = zelqa_fetch::Url::parse(&self.base.borrow()).and_then(|base| base.join(to));
             Some(url.map_or_else(|| to.to_string(), |url| url.text()))
         };
         let Some((scheme, rest)) = href.split_once(':').filter(|_| head.contains(':')) else {
@@ -748,6 +1201,15 @@ impl Page {
         let laid = self.laid(width);
         laid.anchors.iter().find(|a| a.0 == name).map(|a| a.1)
     }
+}
+
+fn title_of(root: &Element) -> Option<String> {
+    let all = words(&root.find_tag("title")?.text());
+    // It has one line or two above the page, not the whole window.
+    Some(match all.char_indices().nth(MAX_TITLE) {
+        Some((end, _)) => format!("{}…", &all[..end]),
+        None => all,
+    })
 }
 
 /// Where the line that byte `at` of `text` is in begins and ends.
@@ -855,6 +1317,7 @@ fn take_styles(el: &Element, base: &str, out: &mut Vec<Said>) {
         let text = el.text();
         if read + text.len() <= MAX_STYLE {
             out.push(Said {
+                id: out.len(),
                 address: Some(base.to_string()),
                 text: Some(wrapped(text)),
                 asked: true,
@@ -870,6 +1333,7 @@ fn take_styles(el: &Element, base: &str, out: &mut Vec<Said>) {
         let address = href.and_then(|h| zelqa_fetch::Url::parse(base)?.join(h.trim()));
         if let Some(address) = address {
             out.push(Said {
+                id: out.len(),
                 address: Some(address.text()),
                 text: None,
                 asked: false,

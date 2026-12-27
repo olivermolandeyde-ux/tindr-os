@@ -21,7 +21,8 @@ use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
 use zelqa_browser::html::{Element, Node as Read, parse_whole};
-use zelqa_js::{Fault, Id, NONE, Res, Text, Value, Vm};
+pub use zelqa_js::Value;
+use zelqa_js::{Fault, Id, NONE, Res, Text, Vm};
 
 pub use load::Answer;
 use load::Loader;

@@ -54,7 +54,8 @@ pub mod sym {
 
 /// Calls inside calls, and functions of the machine that call back inside each other.
 pub const DEEPEST: usize = 6000;
-const DEEPEST_OWN: u32 = 120;
+/// The most calls, of the machine's own functions and back into scripts, inside each other.
+const DEEPEST_OWN: u32 = 240;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Err {
@@ -1336,7 +1337,12 @@ impl Vm {
         let mark = self.kept.len();
         let was = core::mem::replace(&mut self.new_target, new_target);
         self.own_depth += 1;
-        let got = run(self, Args { base, len: count });
+        self.run_depth += 1;
+        let got = match self.run_depth > DEEPEST_OWN {
+            true => self.fail(Err::Range, "Maximum call stack size exceeded"),
+            false => run(self, Args { base, len: count }),
+        };
+        self.run_depth -= 1;
         self.own_depth -= 1;
         self.new_target = was;
         self.kept.truncate(mark);

@@ -14,6 +14,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use varde_wasm::{Host, Memory, Trap, Value};
+use zelqa_page::Answer as WebCame;
 
 /// The answer of a host function that can fail, as the contract numbers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,12 +91,17 @@ impl WebAnswer {
     }
 }
 
+/// How long the scripts of a page run before the app gets its turn.
+const SCRIPT_NS: i64 = 12_000_000;
+
 /// What a page names that is fetched beside it.
 enum Brought {
     Sheet(usize),
     Font(zelqa_browser::web::letters::Name),
     /// As the page writes it.
     Picture(String),
+    /// What its scripts asked for, by their number.
+    Answer(u32),
 }
 
 /// The most style sheets fetched at once, and how long a page waits to be shown for
@@ -287,6 +293,13 @@ pub(crate) struct HostState {
     lettered: Vec<(Rc<crate::web::Page>, i64)>,
     /// A page has got its style and is to be laid out again.
     pub restyled: bool,
+    /// What the scripts of pages want of the app, and pages with a new title.
+    pub(crate) wished: Vec<(i32, crate::web::Wished)>,
+    pub(crate) titles: Vec<(i32, String)>,
+    /// Scripts have changed a page, and when the next change is to be shown.
+    pub(crate) renewed: bool,
+    pub(crate) renew_at: i64,
+    clock_from: core::cell::Cell<Option<f64>>,
 }
 
 impl core::fmt::Debug for HostState {
@@ -387,6 +400,11 @@ impl HostState {
             sending: None,
             lettered: Vec::new(),
             restyled: false,
+            wished: Vec::new(),
+            titles: Vec::new(),
+            renewed: false,
+            renew_at: 0,
+            clock_from: core::cell::Cell::new(None),
         };
         for right in uses {
             let handle = match right {
@@ -491,6 +509,19 @@ impl HostState {
         let mut pages = self.tree.nodes.iter().filter_map(|n| n.page.as_ref());
         let quiet = !pages.any(|p| p.is_wanting_fonts() || p.is_wanting_pictures());
         let quiet = quiet && self.fetching.is_empty() && self.sheets.is_empty();
+        // What scripts have to do next, and a page they have changed.
+        let wall = self.now_ms();
+        let mut next = next;
+        for page in self.tree.nodes.iter().filter_map(|n| n.page.as_ref()) {
+            let mut due = page.work_due();
+            if page.is_changed() {
+                due = due.min(wall + ((self.renew_at - now).max(0) / 1_000_000) as f64);
+            }
+            if due.is_finite() {
+                let left = ((due - wall).clamp(0.0, 60_000.0) * 1e6) as i64;
+                next = Some(next.map_or(left, |n: i64| n.min(left)));
+            }
+        }
         match quiet && self.styling.is_empty() {
             true => next,
             false => Some(next.map_or(FETCH_EVERY_NS, |n| n.min(FETCH_EVERY_NS))),
@@ -510,7 +541,7 @@ impl HostState {
                 .push((page.clone(), self.system.monotonic_ns()));
         }
         let more = |s: &(Rc<crate::web::Page>, Brought, u32)| {
-            Rc::ptr_eq(&s.0, &page) && !matches!(s.1, Brought::Sheet(_))
+            Rc::ptr_eq(&s.0, &page) && matches!(s.1, Brought::Font(_) | Brought::Picture(_))
         };
         if !self.sheets.iter().any(more) && !page.is_wanting_fonts() && !page.is_wanting_pictures()
         {
@@ -603,6 +634,26 @@ impl HostState {
                 }
             }
         }
+        // What scripts ask for goes before pictures: they may change which are wanted.
+        for page in &pages {
+            while self.sheets.len() < MAX_SHEETS
+                && let Some(ask) = page.wants_answer()
+            {
+                let request = WebRequest {
+                    method: ask.method,
+                    url: ask.url,
+                    headers: ask.headers,
+                    body: ask.body,
+                };
+                match self.system.fetch(request) {
+                    Some(number) => {
+                        let what = Brought::Answer(ask.number);
+                        self.sheets.push((page.clone(), what, number));
+                    }
+                    None => page.take_answer(ask.number, None, self.now_ms()),
+                }
+            }
+        }
         // Those written out in pages are unpacked a few at a time, to answer in between.
         let mut unpacked = 0;
         for page in &pages {
@@ -643,6 +694,17 @@ impl HostState {
             let (page, which, _) = self.sheets.remove(at);
             let which = match which {
                 Brought::Sheet(which) => which,
+                Brought::Answer(number) => {
+                    let answer = came.ok().filter(|a| a.status != 0).map(|a| WebCame {
+                        status: a.status,
+                        url: a.url,
+                        headers: a.headers,
+                        body: a.body,
+                    });
+                    let now = self.now_ms();
+                    page.take_answer(number, answer, now);
+                    continue;
+                }
                 Brought::Font(name) => {
                     let file = came.ok().filter(|a| a.status == 200).map(|a| a.body);
                     let came = page.take_font(&name, file.as_deref());
@@ -682,9 +744,56 @@ impl HostState {
             .retain(|(page, _)| page.is_waiting() || under_way(page));
     }
 
+    pub(crate) fn now_ns(&self) -> i64 {
+        self.system.monotonic_ns()
+    }
+
+    pub(crate) fn now_ms(&self) -> f64 {
+        // Told by the clock that never goes back, from what the other said at first.
+        let now = self.system.monotonic_ns() as f64 / 1e6;
+        let from = self.clock_from.get().unwrap_or_else(|| {
+            let from = self.system.wall_ms() as f64 - now;
+            self.clock_from.set(Some(from));
+            from
+        });
+        from + now
+    }
+
+    /// Runs the scripts of the pages that are shown, for a while at a time, so that the app
+    /// answers in between, and puts the pages together anew when they have changed.
+    fn run_scripts(&mut self) {
+        let nodes = self.tree.nodes.iter();
+        let pages: Vec<_> = nodes
+            .filter_map(|n| Some((n.id, n.page.clone()?)))
+            .filter(|p| p.1.is_live())
+            .collect();
+        for (id, page) in pages {
+            let begun = self.system.monotonic_ns();
+            let mut busy = true;
+            while busy && self.system.monotonic_ns() - begun < SCRIPT_NS {
+                busy = page.work(self.now_ms());
+            }
+            for wish in page.wishes() {
+                self.wished.push((id, wish));
+            }
+            let now = self.system.monotonic_ns();
+            // A page that takes long to lay out is laid out less often.
+            if page.is_changed() && !page.is_waiting() && now >= self.renew_at {
+                page.renew();
+                self.renewed = true;
+                self.restyled = true;
+                if page.is_waiting() {
+                    self.styling.push((page.clone(), now + STYLE_NS));
+                }
+                self.titles.push((id, page.title()));
+            }
+        }
+    }
+
     /// Answers the operations whose fetches have ended.
     fn hear_from_the_web(&mut self) {
         self.style_pages();
+        self.run_scripts();
         let mut at = 0;
         while at < self.fetching.len() {
             let (op, number, sent_on) = self.fetching[at];
@@ -917,6 +1026,7 @@ impl HostState {
 
     /// Reads the web pages of the new picture, keeping those that are still the same.
     fn open_pages(&mut self, old: &Tree) {
+        let now = self.now_ms();
         for node in &mut self.tree.nodes {
             if node.kind != Kind::Web {
                 continue;
@@ -925,8 +1035,12 @@ impl HostState {
             let page = match before.filter(|p| p.is(&node.text, &node.address)) {
                 Some(page) => page,
                 None => {
-                    let page = Rc::new(crate::web::Page::new(&node.text, &node.address));
-                    self.new_pages.push((node.id, page.title.clone()));
+                    let page = Rc::new(crate::web::Page::live(
+                        &node.text,
+                        &node.address,
+                        now,
+                    ));
+                    self.new_pages.push((node.id, page.title()));
                     if page.is_waiting() {
                         let until = self.system.monotonic_ns() + STYLE_NS;
                         self.styling.push((page.clone(), until));

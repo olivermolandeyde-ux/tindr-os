@@ -9,7 +9,7 @@ use crate::menu::Menu;
 use crate::package;
 use crate::paint::{self, CHOICE_H, FIELD_PAD, Scene, bar_of, list_of, range};
 use crate::tree::{Kind, Look, event, prop};
-use crate::web::{Did, Stop};
+use crate::web::{Did, Stop, Wished};
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -18,6 +18,8 @@ use varde_wasm::{Instance, Trap, Value};
 use zelqa_design::Palette;
 use zelqa_gfx::{Canvas, Rect};
 
+/// The least time between the changes scripts make to a page being shown.
+const RENEW_NS: i64 = 120_000_000;
 /// What one call into the module can do before it is stopped: about a second of work.
 const FUEL: u64 = 200_000_000;
 /// Answers handed to the app in one go before the user gets a turn.
@@ -84,6 +86,8 @@ pub enum Input {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Grab {
     Press(i32),
+    /// A page with scripts, and where on it.
+    Page(i32, i32, i32),
     Slide(i32),
     Mark(i32),
     /// A scroll bar: where the pointer and the area were when it began.
@@ -135,6 +139,8 @@ pub struct App {
     left: Vec<(String, i32)>,
     /// The browser was asked to go back or forward, so the next page is one seen before.
     returning: bool,
+    /// The title last told of a page.
+    titled: Option<(i32, String)>,
     pictures: Vec<(i32, String, Picture)>,
     open: Option<(i32, usize)>,
     /// The list of a choice on a web page, while it is open.
@@ -187,6 +193,7 @@ impl App {
             shown: Vec::new(),
             left: Vec::new(),
             returning: false,
+            titled: None,
             pictures: Vec::new(),
             open: None,
             menu: None,
@@ -365,9 +372,16 @@ impl App {
                 self.stale = true;
             }
         }
+        self.hear_pages();
         // A page that has got its style has another shape.
         if core::mem::take(&mut self.host.restyled) && !self.host.changed {
+            let begun = self.host.now_ns();
             self.arrange();
+            if core::mem::take(&mut self.host.renewed) {
+                // One that is slow to lay out is given time to do something else too.
+                let now = self.host.now_ns();
+                self.host.renew_at = now + (3 * (now - begun)).clamp(RENEW_NS, 40 * RENEW_NS);
+            }
             // The field may stand elsewhere now than its list was made for.
             self.follow_menu();
             let nodes = self.host.tree.nodes.iter();
@@ -405,11 +419,112 @@ impl App {
                 self.hand_to_page(id);
                 self.go_to_named_place(id);
                 self.go_to_where_one_was(id);
-                if !title.is_empty() {
-                    self.tell_text(id, event::TITLE, &title);
-                }
+                // Its scripts may have given it another already.
+                let page = self.host.tree.find(id).and_then(|i| self.page_at(i));
+                let title = page.map_or(title, |(page, _)| page.title());
+                self.titled = None;
+                self.host.titles.push((id, title));
+            }
+            self.tell_titles();
+        }
+    }
+
+    /// Tells the app what pages are called, when that is new.
+    fn tell_titles(&mut self) {
+        for (id, title) in core::mem::take(&mut self.host.titles) {
+            if !title.is_empty() && self.titled.as_ref() != Some(&(id, title.clone())) {
+                self.tell_text(id, event::TITLE, &title);
+                self.titled = Some((id, title));
             }
         }
+    }
+
+    /// Does what the scripts of pages want of the app.
+    fn hear_pages(&mut self) {
+        self.tell_titles();
+        for (id, wish) in core::mem::take(&mut self.host.wished) {
+            let k = self.size.2;
+            match wish {
+                Wished::Go(url) => {
+                    self.returning = false;
+                    self.tell_text(id, event::LINK, &url);
+                }
+                Wished::Place(name) => {
+                    let page = self.host.tree.find(id).and_then(|i| self.page_at(i));
+                    if let Some(y) = page.and_then(|(page, width)| page.place(&name, width)) {
+                        self.scroll_to(id, y * k);
+                        self.stale = true;
+                    }
+                }
+                Wished::Scroll(y) => {
+                    self.scroll_to(id, y * k);
+                    self.stale = true;
+                }
+                Wished::Did(did) => self.did(id, did),
+            }
+        }
+        // They ask in turn how far down one is.
+        let k = self.size.2;
+        for n in &self.host.tree.nodes {
+            if let Some(page) = &n.page {
+                let gone = self.scrolled.iter().find(|s| s.0 == n.id).map_or(0, |s| s.1);
+                page.set_down(gone / k);
+            }
+        }
+    }
+
+    /// A press on a point of a page with scripts: they are told first, and may do what is
+    /// to be done themselves.
+    fn press_page(&mut self, id: i32, x: i32, y: i32) {
+        let Some(i) = self.host.tree.find(id) else {
+            return;
+        };
+        let Some((page, width)) = self.page_at(i) else {
+            return;
+        };
+        let (r, k) = (self.layout.rects[i], self.size.2);
+        let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+        let at = ((x - r.x).div_euclid(k), (y - r.y + gone).div_euclid(k));
+        let field = self.link_at(i, x, y).and_then(|on| match page.stops(width).get(on) {
+            Some(&(_, Stop::Field(at))) => Some((on, at)),
+            _ => None,
+        });
+        let now = self.host.now_ms();
+        let was = page.writing();
+        page.click(width, at, now);
+        self.hear_script(id, &page);
+        // One that is written in or chosen from is the app's own to open.
+        if let Some((on, at)) = field
+            && page.is_written_in(at)
+        {
+            self.link = Some((id, on));
+            if was != Some(at) {
+                if let Some(was) = was {
+                    page.turned(was, false, now);
+                }
+                self.activate(id, at);
+                page.turned(at, true, now);
+            }
+        } else if let Some(was) = was
+            && page.writing() == Some(was)
+        {
+            page.blur();
+            page.turned(was, false, now);
+        }
+        self.hear_script(id, &page);
+        self.stale = true;
+    }
+
+    /// Takes at once what the scripts of `page` have asked for and changed.
+    fn hear_script(&mut self, id: i32, page: &crate::web::Page) {
+        for wish in page.wishes() {
+            self.host.wished.push((id, wish));
+        }
+        if page.is_changed() {
+            // Soon, whatever was thought of how often.
+            self.host.renew_at = 0;
+        }
+        self.hear_pages();
     }
 
     fn margin(&self) -> i32 {
@@ -874,7 +989,9 @@ impl App {
         if n.kind == Kind::Web {
             let id = n.id;
             self.focus = Some(id);
-            if let Some(on) = self.link_at(i, x, y) {
+            if n.page.as_ref().is_some_and(|p| p.is_live()) {
+                self.grab = Some(Grab::Page(id, x, y));
+            } else if let Some(on) = self.link_at(i, x, y) {
                 self.link = Some((id, on));
                 self.grab = Some(Grab::Link(id, on));
             } else if let Some((page, _)) = self.page_at(i) {
@@ -964,7 +1081,7 @@ impl App {
                 }
             }
             Some(Grab::Canvas(id)) => self.canvas_event(id, event::POINTER_MOVE, x, y, 1),
-            Some(Grab::Press(_) | Grab::Link(..)) => {}
+            Some(Grab::Press(_) | Grab::Link(..) | Grab::Page(..)) => {}
             None => {
                 if let Some(i) = self.canvas_at(x, y) {
                     self.canvas_event(self.id(i), event::POINTER_MOVE, x, y, 0);
@@ -987,6 +1104,12 @@ impl App {
                     inside(self.layout.rects[i], x, y) || self.line_around(x, y) == Some(i)
                 }) {
                     self.press(id);
+                }
+            }
+            Some(Grab::Page(id, from, at)) => {
+                let near = 6 * self.size.2;
+                if (x - from).abs() <= near && (y - at).abs() <= near {
+                    self.press_page(id, x, y);
                 }
             }
             Some(Grab::Link(id, on)) => {
@@ -1681,6 +1804,15 @@ impl App {
         {
             self.link = Some((id, field));
         }
+        if page.is_live()
+            && let Some((rect, stop)) = stops.get(on)
+            && !matches!(stop, Stop::Field(at) if page.is_written_in(*at))
+        {
+            // As a press in the middle of it.
+            let at = (rect.x + rect.w / 2, rect.y + rect.h / 2);
+            page.click(width, at, self.host.now_ms());
+            return self.hear_script(id, &page);
+        }
         let href = match stops.get(on) {
             Some((_, Stop::Link(href))) => href,
             Some(&(_, Stop::Field(at))) => return self.activate(id, at),
@@ -1708,6 +1840,10 @@ impl App {
         let Some((page, _)) = self.page_at(i) else {
             return;
         };
+        if page.is_live() && !page.is_written_in(at) {
+            page.click_on(at, self.host.now_ms());
+            return self.hear_script(id, &page);
+        }
         let Some((choices, on)) = page.choices(at) else {
             // A choice with no list to show is left as it is.
             let did = page.press_label(at);
@@ -1784,6 +1920,8 @@ impl App {
         if let Some((page, _)) = self.page_at(i) {
             let did = page.choose(menu.at, row);
             self.did(menu.node, did);
+            page.wrote(menu.at, self.host.now_ms());
+            self.hear_script(menu.node, &page);
         }
     }
 
@@ -1860,7 +1998,19 @@ impl App {
         let (id, r, k) = (self.id(i), self.layout.rects[i], self.size.2);
         let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
         let on = self.link.filter(|l| l.0 == id).map(|l| l.1);
+        let now = self.host.now_ms();
+        if page.is_live() {
+            let took = page.key_told(key, now);
+            self.hear_script(id, &page);
+            if took {
+                return true;
+            }
+        }
         if let Some(did) = page.key(key) {
+            if let Some(at) = page.writing() {
+                page.wrote(at, now);
+                self.hear_script(id, &page);
+            }
             // A form that is sent leaves this page: there is nothing to scroll to.
             let stays = !matches!(did, Did::Sent { .. });
             self.did(id, did);

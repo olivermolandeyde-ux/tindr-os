@@ -15,7 +15,7 @@ use crate::sync::IrqSpinLock;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use zelqa_elf::{Elf, Machine};
+use zelqa_elf::{Elf, Machine, pt};
 use zelqa_gate::{Gate, MSG_BYTES, Message};
 use zelqa_ledger::{
     self, GRANT, Handle, IRQ, Ledger, MAP, MMIO, ObjectId, ObjectKind, READ, RECV, REPLY, Rights,
@@ -75,7 +75,13 @@ const _: () = assert!(SEC_VA > MEM_VA && SEC_VA + zelqa_paging::PAGE_4K < STACK_
 const STACK_GUARD: u64 = USER_BASE + 0x30_0000;
 const STACK_SLIDE_PAGES: u64 = 64;
 const USER_STACK: u64 = 512 * 1024;
-const _: () = assert!(STACK_GUARD + STACK_SLIDE_PAGES * PAGE_4K + USER_STACK <= HEAP_BASE,);
+/// The most a program may ask for: the apps run the scripts of web pages, which call each
+/// other deeply.
+const MOST_STACK: u64 = 4 * 1024 * 1024;
+const _: () = assert!(
+    STACK_GUARD + STACK_SLIDE_PAGES * PAGE_4K + PAGE_4K + MOST_STACK
+        <= crate::devices::EXTRA_VA_BASE
+);
 const BENCH_TRIPS: u32 = 100;
 /// The median round trip must stay under this limit (D11/M5). Measured under
 /// TCG at about 55–70 µs per trip; a single host stall only affects one
@@ -94,7 +100,8 @@ const INITRD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/initrd.img"));
 const HEAP_BASE: u64 = USER_BASE + 0xc00_0000;
 const HEAP_SLIDE_PAGES: u64 = 1024;
 /// Room for the display service's three buffers on a 4096×2304 screen.
-const HEAP_MAX: u64 = 128 * 1024 * 1024;
+/// A web page with scripts may need more.
+const HEAP_MAX: u64 = 256 * 1024 * 1024;
 const _: () =
     assert!(HEAP_BASE + HEAP_SLIDE_PAGES * PAGE_4K + HEAP_MAX <= USER_BASE + paging::USER_SPAN);
 /// Number of Tasks the ASLR test spawns; four makes an accidental all-equal
@@ -969,14 +976,24 @@ fn flags_for_page(elf: &Elf<'_>, va: u64, load_base: u64) -> Result<Option<Flags
     }
 }
 
-fn map_stack(world: &mut World, task: u32) -> Result<u64, &'static str> {
+/// How large a stack the program asks for, as its linker has noted it, in whole pages.
+fn stack_of(bytes: &[u8]) -> u64 {
+    let asked = Elf::parse(bytes, machine()).ok().and_then(|elf| {
+        let mut notes = elf.segments().filter(|s| s.kind == pt::STACK);
+        notes.next().map(|s| s.memsz)
+    });
+    let asked = asked.unwrap_or(0).clamp(USER_STACK, MOST_STACK);
+    asked.div_ceil(PAGE_4K) * PAGE_4K
+}
+
+fn map_stack(world: &mut World, task: u32, size: u64) -> Result<u64, &'static str> {
     let space = world.tasks[task as usize].space;
     // M14 T6: choose the guard page inside a 64-page window; the stack height
     // changes with it and the page directly below the stack stays unmapped.
     let slide = crate::rng::next_u64() % STACK_SLIDE_PAGES;
     let guard = STACK_GUARD + slide * PAGE_4K;
     let base = guard + PAGE_4K;
-    for off in (0..USER_STACK).step_by(PAGE_4K as usize) {
+    for off in (0..size).step_by(PAGE_4K as usize) {
         let pa = crate::memory::alloc_raw_frame().ok_or("no frame for a user stack")?;
         paging::map_user_space(space, base + off, pa, PAGE_4K, Flags::USER_DATA)?;
         world.tasks[task as usize].frames.push((base + off, pa));
@@ -985,7 +1002,7 @@ fn map_stack(world: &mut World, task: u32) -> Result<u64, &'static str> {
     if paging::space_mapped(space, guard) {
         return Err("the user stack guard page is mapped");
     }
-    Ok(base + USER_STACK)
+    Ok(base + size)
 }
 
 fn map_page(world: &mut World, task: u32, va: u64) -> Result<(), &'static str> {
@@ -1215,7 +1232,7 @@ fn prepare(world: &mut World, task: u32) -> Result<(u64, u64), &'static str> {
 
 fn prepare_bytes(world: &mut World, task: u32, bytes: &[u8]) -> Result<(u64, u64), &'static str> {
     let entry = load_elf_bytes(world, task, bytes)?;
-    let sp = map_stack(world, task)?;
+    let sp = map_stack(world, task, stack_of(bytes))?;
     Ok((entry, sp))
 }
 

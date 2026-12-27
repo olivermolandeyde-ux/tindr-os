@@ -82,6 +82,9 @@ fn build_bin(
     build_bin_with_deps(target, out_dir, src, dest_name, externs, &[])
 }
 
+/// The stack of the apps, which run the scripts of web pages.
+const APP_STACK: u32 = 4 * 1024 * 1024;
+
 fn build_bin_with_deps(
     target: &str,
     out_dir: &Path,
@@ -123,7 +126,15 @@ fn build_bin_with_deps(
             .arg("link-arg=-Wl,-z,noexecstack")
             .arg("-C")
             .arg("link-arg=-Wl,-s");
+        if dest_name == "varde.elf" {
+            cmd.arg("-C")
+                .arg(format!("link-arg=-Wl,-z,stack-size={APP_STACK}"));
+        }
     } else {
+        if dest_name == "varde.elf" {
+            cmd.arg("-C")
+                .arg(format!("link-arg=-zstack-size={APP_STACK}"));
+        }
         cmd.arg("-C")
             .arg("link-arg=-pie")
             .arg("-C")

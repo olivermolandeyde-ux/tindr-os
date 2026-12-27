@@ -118,10 +118,17 @@
   // ----- the window -----
 
   class Window extends EventTarget { }
+  // Elements are found by their `id` alone, when nothing else goes by that name.
+  const byName = k => typeof k === 'string' && k && document ? N.byId(k) : null;
+  Object.setPrototypeOf(Window.prototype, new Proxy(EventTarget.prototype, {
+    has: (t, k) => k in t || !!byName(k),
+    get: (t, k, me) => k in t ? Reflect.get(t, k, me) : byName(k) ?? undefined,
+    getOwnPropertyDescriptor: (t, k) => Reflect.getOwnPropertyDescriptor(t, k),
+  }));
   handlers(Window.prototype, events + ' afterprint beforeprint beforeunload hashchange languagechange message messageerror offline online pagehide pageshow popstate rejectionhandled storage unhandledrejection unload DOMContentLoaded');
   Object.setPrototypeOf(G, Window.prototype);
   for (const [name, C] of Object.entries({ '#element': HTMLElement, '#drawn': SVGElement, '#text': Text, '#comment': Comment, '#document': Document, '#fragment': DocumentFragment })) N.proto(name, C.prototype);
-  const document = N.document();
+  document = N.document();
   const denied = why => () => Promise.reject(new DOMException(why, 'NotAllowedError'));
   class Navigator { }
   const navigator = hide(new Navigator(), {

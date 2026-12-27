@@ -1357,6 +1357,7 @@ dependencies = [
  "zelqa-gfx",
  "zelqa-jpeg",
  "zelqa-look",
+ "zelqa-page",
  "zelqa-png",
  "zelqa-shell",
 ]

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // ZELQA's browser. It fetches real pages, secure ones with the certificate checked, and
-// shows them with ZELQA's own page engine, which runs no scripts. Pictures and style
-// sheets of their own files are not fetched yet.
+// shows them with ZELQA's own page engine, which runs their scripts too.
 import tindr.fil
 
 struct Merke {
@@ -293,7 +292,7 @@ app Nettleser {
         if henter { return }
         let liten = hvor.små()
         if liten.starterMed("javascript:") {
-            melding = "Lenken trenger skript, og ZELQA kjører ikke skript."
+            melding = "Lenken gjør noe med skript som siden ikke har."
             return
         }
         if liten.starterMed("mailto:") || liten.starterMed("tel:") || liten.starterMed("data:") {

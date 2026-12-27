@@ -431,6 +431,8 @@ pub struct Layout {
     /// Where each element a `#` link can lead to begins: its name and height.
     pub anchors: Vec<(String, i32)>,
     pub pictures: Vec<alloc::rc::Rc<crate::web::pictures::Pix>>,
+    /// Where each box stands, by the number scripts know its element by.
+    pub places: Vec<(u32, PxRect)>,
 }
 
 struct Ctx<'a> {
@@ -567,6 +569,7 @@ pub fn layout_document(
         interactive: ctx.interactive,
         anchors: ctx.anchors,
         pictures: Vec::new(),
+        places: Vec::new(),
     }
 }
 

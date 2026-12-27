@@ -6,6 +6,7 @@
 (function (N, H) {
   'use strict';
   const G = globalThis;
+  let document = null;
   const listeners = Symbol(), cached = Symbol(), state = Symbol();
   const hide = (to, all) => {
     for (const key of Reflect.ownKeys(all)) {

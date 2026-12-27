@@ -11,6 +11,18 @@ use std::time::Instant;
 use zelqa_page::{Answer, Ask, Scripts, Wish};
 
 fn fetch(ask: &Ask) -> Option<Answer> {
+    // What cannot be fetched here may stand in the folder `$STAND`, by its address.
+    let plain = |c: char| if c.is_ascii_alphanumeric() { c } else { '_' };
+    let stand: String = ask.url.chars().map(plain).collect();
+    let stand = std::env::var("STAND").map(|dir| format!("{dir}/{stand}"));
+    if let Some(body) = stand.ok().and_then(|f| std::fs::read(f).ok()) {
+        return Some(Answer {
+            status: 200,
+            url: ask.url.clone(),
+            headers: Vec::new(),
+            body,
+        });
+    }
     let keep = std::env::var("KEEP").unwrap_or_else(|_| "/tmp".into());
     let mut hash = DefaultHasher::new();
     (&ask.method, &ask.url, &ask.body).hash(&mut hash);
@@ -120,7 +132,7 @@ fn run() {
             now = due + 0.1;
         }
     }
-    eprintln!("done at {:.0} ms, {busy:.0} ms of work, {:?}", now - wall, page);
+    eprintln!("done at {:.0} ms, {busy:.0} ms of work", now - wall);
     page.write(0, None, None);
     let html = page.changed().or_else(|| page.now());
     if let Some(root) = html {

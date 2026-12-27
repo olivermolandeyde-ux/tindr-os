@@ -113,6 +113,41 @@ pub struct Sending {
 }
 
 impl Fields {
+    /// The page has been put together anew: what was the field at one place is now at the
+    /// place `to` gives, or gone.
+    pub fn moved(&mut self, to: &dyn Fn(usize) -> Option<usize>) {
+        fn each<T>(all: &mut BTreeMap<usize, T>, to: &dyn Fn(usize) -> Option<usize>) {
+            let old = core::mem::take(all);
+            all.extend(old.into_iter().filter_map(|(at, v)| Some((to(at)?, v))));
+        }
+        each(&mut self.written, to);
+        each(&mut self.ticked, to);
+        each(&mut self.chosen, to);
+        each(&mut self.scroll.borrow_mut(), to);
+        self.focus = self.focus.and_then(|(at, caret)| Some((to(at)?, caret)));
+        self.ringed = self.ringed.and_then(to);
+    }
+
+    /// What a script has put in the field at `at`, or `None` for what the page says.
+    pub fn put(&mut self, dom: &Dom<'_>, at: usize, value: Option<String>, ticked: Option<bool>) {
+        let choice = control(dom.nodes[at].el) == Some(Control::Choice);
+        if choice {
+            match value.and_then(|v| v.parse().ok()) {
+                Some(n) => self.chosen.insert(at, n),
+                None => self.chosen.remove(&at),
+            };
+        } else {
+            match value {
+                Some(v) => self.written.insert(at, v),
+                None => self.written.remove(&at),
+            };
+        }
+        match ticked {
+            Some(on) => self.ticked.insert(at, on),
+            None => self.ticked.remove(&at),
+        };
+    }
+
     /// The text of the line or area at `at`.
     pub fn text(&self, dom: &Dom<'_>, at: usize) -> String {
         if let Some(written) = self.written.get(&at) {

@@ -1088,6 +1088,11 @@ const HELPERS: &[Do] = &[
             Value::Null => String::new(),
             v => vm.to_string(&v)?,
         };
+        // In these what looks like tags is words.
+        if node(vm, id).is_some_and(|n| matches!(&*n.tag, "script" | "style" | "xmp" | "noscript")) {
+            set_text(vm, id, Text::from(text))?;
+            return Ok(Value::Undef);
+        }
         let (drawn, inner) = match node(vm, id) {
             Some(n) if &*n.tag == "template" => (false, n.inner),
             Some(n) => (n.drawn, NONE),

@@ -89,6 +89,8 @@ impl fmt::Display for Error {
 pub mod pt {
     pub const LOAD: u32 = 1;
     pub const DYNAMIC: u32 = 2;
+    /// How large a stack the program wants, and whether it may be run.
+    pub const STACK: u32 = 0x6474_e551;
     pub const FLAG_X: u32 = 1;
     pub const FLAG_W: u32 = 2;
     pub const FLAG_R: u32 = 4;

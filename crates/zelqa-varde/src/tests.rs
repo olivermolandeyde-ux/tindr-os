@@ -4890,7 +4890,7 @@ fn links_that_lead_nowhere_here_say_so_and_names_on_the_page_are_found() {
     follow(&mut b, "mailto:a@b.no");
     b.shows("ZELQA kan ikke åpne denne slags lenke ennå: mailto:a@b.no");
     follow(&mut b, "javascript:x()");
-    b.shows("Lenken trenger skript, og ZELQA kjører ikke skript.");
+    b.shows("Lenken gjør noe med skript som siden ikke har.");
     let before = b.picture(dark());
     let asked = b.machine.0.borrow().fetches.len();
     follow(&mut b, "#ned");
@@ -4907,7 +4907,7 @@ fn links_that_lead_nowhere_here_say_so_and_names_on_the_page_are_found() {
 #[test]
 fn a_page_that_is_only_script_says_why_it_is_empty() {
     let b = shown("<body><div id=app></div><script src=a.js></script></body>");
-    assert!(page_text(&b).contains("ZELQA kjører ikke skript"));
+    assert!(page_text(&b).contains("skriptene på den viste ingenting"));
     assert!(b.nodes()[b.first(Kind::Field)].hint.starts_with("lås:"));
 }
 
@@ -8084,4 +8084,70 @@ fn what_only_sounds_like_a_stand_in_is_left_and_a_hidden_one_says_nothing() {
     let (said, high, _) = painted("<p>Alt</p><div class='a-skeleton tall'></div>");
     assert_eq!(said, "Alt");
     assert!(high < 100, "{high}");
+}
+
+/// Where in the window the words that begin so are painted on the page.
+fn words_at(b: &Bench, begin: &str) -> (i32, i32) {
+    let i = b.first(Kind::Web);
+    let page = b.nodes()[i].page.as_ref().expect("a page");
+    let laid = page.laid(page_wide(b, i));
+    let found = laid.paints.iter().find_map(|p| match p {
+        Paint::Text {
+            text, x, baseline, ..
+        } if text.starts_with(begin) => Some((*x, *baseline)),
+        _ => None,
+    });
+    let (x, y) = found.expect(begin);
+    let r = b.app.layout.rects[i];
+    (r.x + x + 3, r.y + y - 3)
+}
+
+/// A page with scripts, after they have run for `ms` milliseconds.
+fn waited(b: &mut Bench, ms: i64) {
+    for _ in 0..ms / 10 {
+        b.wait(10);
+    }
+}
+
+#[test]
+fn scripts_of_a_page_make_it_fetch_and_answer_a_press() {
+    let mut b = nett();
+    let mut put = |url: &str, body: &str| {
+        let page = (200, body.to_string());
+        b.machine.0.borrow_mut().pages.insert(url.into(), page);
+    };
+    put("https://s.no/data.json", r#"{"navn":["Kari","Ola"]}"#);
+    put("https://s.no/del.js", "export const hils = n => `Hei ${n}`;");
+    put(
+        "https://s.no/side.js",
+        "document.querySelector('h1').textContent = 'Fra fil';",
+    );
+    put(
+        "https://s.no/start",
+        "<title>Før</title><h1>Uten</h1><ul id=l></ul><button id=k>Tell 0</button>\
+         <p id=t></p><script src=side.js></script><script type=module>\
+         import { hils } from './del.js'; document.title = 'Etter';\
+         const { navn } = await (await fetch('data.json')).json();\
+         l.append(...navn.map(n => Object.assign(document.createElement('li'), { textContent: hils(n) })));\
+         let n = 0; k.onclick = () => { k.textContent = `Tell ${++n}`; };\
+         setTimeout(() => { t.textContent = 'Senere'; }, 300);</script>",
+    );
+    visit(&mut b, "s.no/start");
+    waited(&mut b, 200);
+
+    let said = page_text(&b);
+    for want in ["Fra fil", "Hei Kari", "Hei Ola", "Tell 0"] {
+        assert!(said.contains(want), "{want}: {said}");
+    }
+    assert!(!said.contains("Senere"), "{said}");
+    let title = b.nodes()[b.first(Kind::Web)].page.as_ref().map(|p| p.title());
+    assert!(remembered(&b, "sist").contains("\tEtter"), "{:?} {title:?}", remembered(&b, "sist"));
+    waited(&mut b, 400);
+    assert!(page_text(&b).contains("Senere"));
+    for _ in 0..2 {
+        let at = words_at(&b, "Tell");
+        b.click_at(at);
+        waited(&mut b, 200);
+    }
+    assert!(page_text(&b).contains("Tell 2"), "{}", page_text(&b));
 }

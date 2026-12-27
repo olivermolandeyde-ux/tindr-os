@@ -613,6 +613,9 @@ impl<'a> Painter<'a> {
     /// The words that lead somewhere, or that name a field.
     fn link(&mut self, at: usize, rect: PxRect, cut: PxRect) {
         let el = self.dom.nodes[at].el;
+        if el.key != 0 {
+            self.layout.places.push((el.key, rect));
+        }
         let action = if el.tag == "label" {
             let named = match self.named {
                 Some((label, named)) if label == at => named,
@@ -745,6 +748,10 @@ impl<'a> Painter<'a> {
             && part != Part::Grounds
         {
             self.name(at, rect.y);
+            let key = self.dom.nodes[at].el.key;
+            if key != 0 {
+                self.layout.places.push((key, rect));
+            }
         }
         let hidden = frag.look.as_ref().is_some_and(|l| l.hidden);
         if let Some(look) = &frag.look {
@@ -1277,6 +1284,7 @@ fn pass(
     pressed.sort_by_key(|p| p.0);
     layout.interactive = pressed.into_iter().map(|p| p.1).collect();
     layout.anchors = painter.layout.anchors;
+    layout.places = painter.layout.places;
     layout.pictures = painter.layout.pictures;
     layout.height = low.clamp(1, LOWEST);
     let shown = Shown {
