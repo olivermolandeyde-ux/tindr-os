@@ -1126,6 +1126,7 @@ fn pass(
         .position(|n| n.el.tag == "html")
         .unwrap_or(0);
     let window = Window {
+        held: wide as f32,
         wide: wide as f32,
         high: high.max(200) as f32,
         rem: 16.0,

@@ -76,6 +76,7 @@ const UNITS: Units = Units {
     rem: 16.0,
     wide: 1000.0,
     high: 600.0,
+    held: 800.0,
 };
 
 #[test]
@@ -137,6 +138,11 @@ fn colours_of_every_kind_are_read() {
     near("oklch(62.796% 0.25768 29.234)", (255, 0, 0, 255));
     near("oklch(0.452 0.313 264.05)", (0, 0, 255, 255));
     near("oklab(100% 0 0)", (255, 255, 255, 255));
+    // As a large newspaper writes its red beside `#d00`.
+    near("lab(47.0865% 72.533 62.7288)", (221, 0, 0, 255));
+    near("lab(100% 0 0)", (255, 255, 255, 255));
+    near("lab(0 0 0 / 50%)", (0, 0, 0, 128));
+    near("lch(47.0865% 95.89 40.85)", (221, 0, 0, 255));
     near("color-mix(in srgb, #000 50%, white)", (128, 128, 128, 255));
     near("currentColor", (1, 2, 3, 255));
     near("transparent", (0, 0, 0, 0));
@@ -4056,4 +4062,20 @@ fn a_mute_picture_of_a_size_says_nothing_while_it_is_missing() {
     // Without a size, a picture that is a link must still leave something to click.
     assert!(said("<img alt='' src=/a.ico>").contains("[bilde]"));
     assert!(said("<img width=16 height=16 src=/a.ico>").contains("[bilde]"));
+}
+
+#[test]
+fn a_width_is_counted_by_the_box_that_says_so() {
+    // As a newspaper sizes its headlines: by the column, not by the window.
+    let css = "body{margin:0}.col{width:300px;container-type:inline-size}\
+        .col div{width:50cqw;height:10px;background:#123456}\
+        .out{width:50cqw;height:10px;background:#654321}";
+    let shown = sized(
+        css,
+        "<div class=col><div></div></div><div class=out></div>",
+        800,
+    );
+    assert_eq!(one(&shown, "#123456").2, 150);
+    // With no such box it is the window that counts.
+    assert_eq!(one(&shown, "#654321").2, 400);
 }

@@ -129,6 +129,8 @@ pub struct Sheets {
     queries: Vec<Query>,
     /// Those that ask how wide a box is and not the window, and what its name is.
     boxed: BTreeMap<u16, String>,
+    /// Whether any rule makes a box one to measure by.
+    measured: bool,
     layers: Vec<String>,
     /// Rules by what their last part must have, so that few are tried for each element.
     by_id: BTreeMap<String, Vec<(u32, u16)>>,
@@ -157,6 +159,11 @@ pub struct Holding(Vec<bool>, Cell<u32>, Option<Boxes>);
 pub type Boxes = BTreeMap<usize, (f32, Rc<str>)>;
 
 impl Holding {
+    /// How wide the boxes are, once they have been asked of.
+    pub fn boxes(&self) -> Option<&Boxes> {
+        self.2.as_ref()
+    }
+
     /// From now on boxes are asked of by themselves. Whether that is new.
     pub fn ask(&mut self, boxes: Boxes) -> bool {
         let boxes = Some(boxes);
@@ -335,6 +342,8 @@ impl Sheets {
         if self.rules.len() >= MOST_RULES {
             return;
         }
+        // A box that others may measure themselves by has to be measured.
+        self.measured |= decls.iter().any(|d| d.name.starts_with("container"));
         let selectors: Vec<(Selector, Weight)> = split_top(head, ',')
             .into_iter()
             .filter_map(|s| selector(s, 0))
@@ -385,7 +394,7 @@ impl Sheets {
 
     /// Whether any rule asks how wide a box is.
     pub fn asks_of_boxes(&self) -> bool {
-        !self.boxed.is_empty()
+        !self.boxed.is_empty() || self.measured
     }
 
     /// Whether query `m` holds for element `at`, or a part beside it.

@@ -23,6 +23,8 @@ pub struct Units {
     pub rem: f32,
     pub wide: f32,
     pub high: f32,
+    /// The width that `cqw` counts by.
+    pub held: f32,
 }
 
 /// A length: pixels and hundredths of what it is measured against, or the least or the
@@ -252,9 +254,8 @@ fn single<'a>(text: &'a str, units: &Units, depth: usize) -> Option<(Value, &'a 
             b"%" => Value::Length(Len::Sum(0.0, v)),
             b"em" => px(v * units.em),
             b"rem" => px(v * units.rem),
-            b"vw" | b"svw" | b"lvw" | b"dvw" | b"cqw" | b"cqi" | b"vi" => {
-                px(v * units.wide / 100.0)
-            }
+            b"vw" | b"svw" | b"lvw" | b"dvw" | b"vi" => px(v * units.wide / 100.0),
+            b"cqw" | b"cqi" => px(v * units.held / 100.0),
             b"vh" | b"svh" | b"lvh" | b"dvh" | b"cqh" | b"cqb" | b"vb" => {
                 px(v * units.high / 100.0)
             }
@@ -478,6 +479,12 @@ pub fn ink(text: &str, current: Ink) -> Option<Ink> {
             oklab(l, c * cos, c * sin)
         }
         "oklab" => (|| Some(oklab(of(0, 1.0)?, of(1, 0.4)?, of(2, 0.4)?)))()?,
+        "lab" => (|| Some(cie_lab(of(0, 100.0)?, of(1, 125.0)?, of(2, 125.0)?)))()?,
+        "lch" => {
+            let (l, c) = (of(0, 100.0)?, of(1, 150.0)?);
+            let (sin, cos) = sin_cos(degrees(*parts.get(2)?));
+            cie_lab(l, c * cos, c * sin)
+        }
         _ => return None,
     };
     Some(Ink::rgba(byte(r), byte(g), byte(b), byte(alpha * 255.0)))
@@ -578,6 +585,31 @@ fn oklab(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
         for_screen(4.076_741_7 * l1 - 3.307_711_6 * m1 + 0.230_969_94 * s1),
         for_screen(-1.268_438 * l1 + 2.609_757_4 * m1 - 0.341_319_4 * s1),
         for_screen(-0.004_196_086_3 * l1 - 0.703_418_6 * m1 + 1.707_614_7 * s1),
+    )
+}
+
+/// CIE Lab as CSS has it, with the white of daylight at 5000 K, on a screen whose white
+/// is that of 6500 K.
+fn cie_lab(l: f32, a: f32, b: f32) -> (f32, f32, f32) {
+    let l = l.clamp(0.0, 100.0);
+    let fy = (l + 16.0) / 116.0;
+    let back = |f: f32| {
+        let cube = f * f * f;
+        match cube > 0.008_856 {
+            true => cube,
+            false => (116.0 * f - 16.0) / 903.3,
+        }
+    };
+    let x = 0.964_22 * back(fy + a / 500.0);
+    let y = match l > 8.0 {
+        true => fy * fy * fy,
+        false => l / 903.3,
+    };
+    let z = 0.825_21 * back(fy - b / 200.0);
+    (
+        for_screen(3.133_856 * x - 1.616_867 * y - 0.490_615 * z),
+        for_screen(-0.978_768 * x + 1.916_142 * y + 0.033_454 * z),
+        for_screen(0.071_945 * x - 0.228_991 * y + 1.405_243 * z),
     )
 }
 

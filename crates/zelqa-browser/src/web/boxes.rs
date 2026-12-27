@@ -249,11 +249,28 @@ impl Maker<'_> {
         if beside.is_some() && said.is_empty() {
             return Rc::new(Look::first());
         }
-        let mut look = looked(el, parent, &said, &own, &self.window);
+        let mut window = self.window;
+        if let Some(held) = self.held_by(at) {
+            window.held = held;
+        }
+        let mut look = looked(el, parent, &said, &own, &window);
         if !self.sheets.faces.is_empty() {
             look.own = self.lettering(&look);
         }
         self.shared(look)
+    }
+
+    /// The width of the box `at` stands in that others measure themselves by.
+    fn held_by(&self, at: usize) -> Option<f32> {
+        let boxes = self.holding.boxes()?;
+        let mut up = self.dom.nodes[at].parent;
+        while let Some(at) = up {
+            if let Some(held) = boxes.get(&at) {
+                return Some(held.0);
+            }
+            up = self.dom.nodes[at].parent;
+        }
+        None
     }
 
     /// `look`, held once for elements that look the same and stand near each other: it is

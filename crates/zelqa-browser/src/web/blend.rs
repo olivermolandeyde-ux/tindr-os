@@ -371,6 +371,7 @@ mod tests {
         rem: 16.0,
         wide: 800.0,
         high: 600.0,
+        held: 800.0,
     };
 
     fn laid(text: &str, w: i32, h: i32) -> (Run, Vec<Stop>) {

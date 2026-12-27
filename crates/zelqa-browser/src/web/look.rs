@@ -531,6 +531,8 @@ pub struct Window {
     pub high: f32,
     /// The size of the letters of `<html>`, which `rem` counts by.
     pub rem: f32,
+    /// How wide the nearest box that says others may measure themselves by it is.
+    pub held: f32,
 }
 
 /// Weighs what is said of an element: `said` by rules, the ones that count most last,
@@ -793,6 +795,7 @@ fn say(look: &mut Look, decl: &Decl, parent: &Look, window: &Window, turn: usize
         rem: window.rem,
         wide: window.wide,
         high: window.high,
+        held: window.held,
     };
     set(look, &decl.name, value, &lower, &units, parent, turn);
 }
