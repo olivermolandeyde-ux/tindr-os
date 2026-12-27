@@ -229,6 +229,16 @@ impl Fields {
     }
 }
 
+/// The field the `<label>` at `at` names: by `for`, or the first one inside it.
+pub fn labelled(dom: &Dom<'_>, at: usize) -> Option<usize> {
+    let can = |n: usize| !matches!(control(dom.nodes[n].el), None | Some(Control::Hidden));
+    let found = match dom.nodes[at].el.attr("for") {
+        Some(id) => dom.nodes.iter().position(|n| n.el.attr("id") == Some(id)),
+        None => dom.within(at).find(|&n| can(n)),
+    };
+    found.filter(|&n| can(n) && !disabled(dom, n))
+}
+
 /// The form the element at `at` belongs to.
 pub fn form_of(dom: &Dom<'_>, at: usize) -> Option<usize> {
     if let Some(named) = dom.nodes[at].el.attr("form") {

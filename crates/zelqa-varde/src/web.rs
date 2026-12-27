@@ -48,6 +48,8 @@ pub(crate) enum Stop {
     Link(String),
     /// A field, by its place in the page.
     Field(usize),
+    /// The words that name a field: a press on them is one on it.
+    Label(usize),
 }
 
 /// What came of something done to a field.
@@ -396,10 +398,14 @@ impl Page {
             let stop = match &i.action {
                 Action::Link { href } => Stop::Link(href.clone()),
                 Action::TextInput { id } | Action::Checkbox { id } | Action::Button { id } => {
-                    let Ok(at) = id.parse() else {
+                    let (kind, at): (fn(usize) -> Stop, &str) = match id.strip_prefix("label:") {
+                        Some(at) => (Stop::Label, at),
+                        None => (Stop::Field, id),
+                    };
+                    let Ok(at) = at.parse() else {
                         continue;
                     };
-                    Stop::Field(at)
+                    kind(at)
                 }
             };
             all.push((i.rect, stop));

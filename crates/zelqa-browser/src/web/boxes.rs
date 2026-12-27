@@ -328,7 +328,10 @@ impl Maker<'_> {
             out.push(br);
             return;
         }
-        let link = match el.tag == "a" && el.attr("href").is_some() {
+        // The words of a label are pressed as its field is.
+        let link = match el.tag == "a" && el.attr("href").is_some()
+            || el.tag == "label" && link.is_none()
+        {
             true => Some(at),
             false => link,
         };
