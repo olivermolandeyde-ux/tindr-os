@@ -740,7 +740,27 @@ fn a_picture_too_wide_or_too_heavy_is_not_kept() {
 
 #[test]
 fn a_picture_sent_on_to_another_site_is_not_taken() {
-    let (elsewhere, other) = site();
+    // Another site, which has a picture to give.
+    let there = TcpListener::bind("127.0.0.1:0").unwrap();
+    let elsewhere = format!("http://{}", there.local_addr().unwrap());
+    let other = Arc::new(Mutex::new(0));
+    let asked = other.clone();
+    std::thread::spawn(move || {
+        for stream in there.incoming() {
+            let mut stream = stream.unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            *asked.lock().unwrap() += 1;
+            let body = ico(8);
+            let head = format!(
+                "HTTP/1.1 200 X\r\nContent-Type: image/x-icon\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -773,5 +793,5 @@ fn a_picture_sent_on_to_another_site_is_not_taken() {
     assert_eq!(index.len(), 1);
     assert!(index.icon("127.0.0.1").is_none());
     // It was followed there, so only the check of where it came from kept it out.
-    assert!(!other.lock().unwrap().is_empty());
+    assert!(*other.lock().unwrap() > 0);
 }
