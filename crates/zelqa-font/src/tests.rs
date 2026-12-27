@@ -478,3 +478,38 @@ fn every_family_can_write_norwegian_and_code() {
         assert!(all[i + 1..].iter().all(|b| a != b), "{i}");
     }
 }
+
+#[test]
+fn quotes_and_currency_of_web_text_are_drawn_in_every_family() {
+    use crate::fjord::{Family, TextFace};
+    let want = "\u{2018}\u{2019}\u{201a}\u{201c}\u{201d}\u{201e}\u{2022}\u{2020}\u{2030}\u{20ac}\u{00a3}\u{00a5}\u{00a9}\u{00ae}\u{00b1}\u{00bd}";
+    for family in [Family::Sans, Family::Serif, Family::Mono, Family::Ui] {
+        for italic in [false, true] {
+            let stack = TextFace::new(family, italic).stack();
+            for c in want.chars() {
+                assert!(stack.has_glyph(c), "{family:?} {italic} has no {c}");
+            }
+        }
+    }
+}
+
+#[test]
+fn symbols_web_pages_use_are_drawn_and_not_as_the_box() {
+    let fonts = system_fonts();
+    let style = Style {
+        size: 20,
+        tracking: 0,
+        weight: WEIGHT_REGULAR,
+    };
+    for c in "✓✔✗✕✖★☆♥♡▲△▼▶◀►◄▴▾▸◂‣●○◦■□▪▫☐☑↗↘↙↖↔⇒⇔☰⋮⋯⚠ℹ✉".chars()
+    {
+        assert!(fonts.has_glyph(c), "no {c}");
+        let mut ink = 0u32;
+        let mut s = std::string::String::new();
+        s.push(c);
+        Typeface::draw_text(&fonts, &s, 0, 30, &style, &mut |_, _, a| {
+            ink += u32::from(a)
+        });
+        assert!(ink > 0, "{c} draws nothing");
+    }
+}

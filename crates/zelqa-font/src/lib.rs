@@ -300,10 +300,13 @@ impl Typeface for FontStack<'_> {
     }
 }
 
-/// The fonts used to draw UI text: Fjord Sans, with ZELQA Sans as fallback
-/// for glyphs the primary face does not have.
+/// The fonts used to draw UI text: Fjord Sans, with ZELQA Sans and then Inter
+/// for glyphs the primary face does not have. Inter has the curly quotes and
+/// currency signs that web pages are full of.
 pub fn system_fonts() -> FontStack<'static> {
-    const FALLBACKS: &[&dyn Typeface] = &[&ZELQA_SANS];
+    const INTER: &fjord::TextFace = &fjord::TextFace::new(fjord::Family::Ui, false);
+    // ZELQA Sans again at the end: the last face draws the box for what none has.
+    const FALLBACKS: &[&dyn Typeface] = &[&ZELQA_SANS, INTER, &ZELQA_SANS];
     FontStack::new(&FJORD_SANS, FALLBACKS)
 }
 
