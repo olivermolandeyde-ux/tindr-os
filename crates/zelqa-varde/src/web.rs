@@ -442,6 +442,7 @@ impl Page {
         let mut held = self.fields.borrow_mut();
         let end = held.text(&dom, at).len();
         held.focus = Some((at, end));
+        held.follow = true;
         drop(held);
         self.changed()
     }
@@ -476,8 +477,11 @@ impl Page {
     pub(crate) fn key(&self, key: Key) -> Option<Did> {
         let at = self.writing()?;
         let dom = Dom::new(&self.doc.root);
-        let area = dom.nodes[at].el.tag == "textarea";
+        let el = dom.nodes[at].el;
+        let area = el.tag == "textarea";
+        let fixed = el.attr("readonly").is_some();
         let mut held = self.fields.borrow_mut();
+        held.follow = true;
         let mut text = held.text(&dom, at);
         let mut caret = held.focus.map_or(0, |f| f.1).min(text.len());
         while !text.is_char_boundary(caret) {
@@ -487,6 +491,9 @@ impl Page {
         let after = text[caret..].chars().next().map_or(0, char::len_utf8);
         let mut put = None;
         match key {
+            // Read only, it is walked in but not changed.
+            Key::Backspace | Key::Delete | Key::Char(_) if fixed => {}
+            Key::Enter if fixed && area => {}
             Key::Char(c) if !c.is_control() => put = Some(c),
             Key::Enter if area => put = Some('\n'),
             Key::Enter => {
@@ -520,7 +527,9 @@ impl Page {
             }
             _ => return None,
         }
-        if let Some(c) = put {
+        if let Some(c) = put
+            && !fields::fitting(el, &text, c.encode_utf8(&mut [0; 4])).is_empty()
+        {
             text.insert(caret, c);
             caret += c.len_utf8();
         }
@@ -535,23 +544,54 @@ impl Page {
     pub(crate) fn paste(&self, new: &str) -> Option<Did> {
         let at = self.writing()?;
         let dom = Dom::new(&self.doc.root);
-        let area = dom.nodes[at].el.tag == "textarea";
+        let el = dom.nodes[at].el;
+        if el.attr("readonly").is_some() {
+            return Some(Did::Nothing);
+        }
         let mut held = self.fields.borrow_mut();
+        held.follow = true;
         let mut text = held.text(&dom, at);
         let mut caret = held.focus.map_or(0, |f| f.1).min(text.len());
         while !text.is_char_boundary(caret) {
             caret -= 1;
         }
-        let new = match area {
-            true => new.to_string(),
-            false => new.replace(['\r', '\n'], " "),
+        // A line has no line breaks, so those of what is pasted are dropped.
+        let new = match el.tag == "textarea" {
+            true => new.replace("\r\n", "\n"),
+            false => new.replace(['\r', '\n'], ""),
         };
-        text.insert_str(caret, &new);
+        let new = fields::fitting(el, &text, &new);
+        text.insert_str(caret, new);
         if held.write(&dom, at, text) {
             held.focus = Some((at, caret + new.len()));
         }
         drop(held);
         Some(self.changed())
+    }
+
+    /// Turns the wheel over a point of the page: `true` when an area there took it.
+    pub(crate) fn wheel(&self, width: i32, (x, y): (i32, i32), by: i32) -> bool {
+        let laid = self.laid(width);
+        let under = laid.interactive.iter().find_map(|i| match &i.action {
+            Action::TextInput { id } if i.rect.contains(x, y) => id.parse::<usize>().ok(),
+            _ => None,
+        });
+        let Some(at) = under else {
+            return false;
+        };
+        let mut held = self.fields.borrow_mut();
+        let Some(&(now, most)) = held.scroll.borrow().get(&at) else {
+            return false;
+        };
+        let to = (now + by).clamp(0, most);
+        if to == now {
+            return false;
+        }
+        held.scroll.borrow_mut().insert(at, (to, most));
+        held.follow = false;
+        drop(held);
+        self.changed();
+        true
     }
 
     /// Takes the choice of the field at `at` further on or back.

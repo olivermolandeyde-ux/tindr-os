@@ -44,6 +44,19 @@ fn cross(a: PxRect, b: PxRect) -> PxRect {
 }
 
 /// How round the corners of a box as large as `rect` are.
+/// Where the caret is below the top of `frag`, and how high it is.
+fn caret_in(frag: &Frag<'_>, depth: usize) -> Option<(i32, i32)> {
+    frag.kids.iter().find_map(|kid| {
+        if kid.look.as_ref().is_some_and(|l| l.caret) {
+            Some((kid.y, kid.h))
+        } else if depth < 4 {
+            caret_in(kid, depth + 1).map(|(y, h)| (kid.y + y, h))
+        } else {
+            None
+        }
+    })
+}
+
 fn rounded(look: &Look, rect: PxRect) -> Round {
     let (w, h) = (rect.w.max(0), rect.h.max(0));
     let wide = look.radius.each_ref().map(|r| r.of(w).max(0));
@@ -453,6 +466,25 @@ impl<'a> Painter<'a> {
         );
     }
 
+    /// How far the area at `at` is scrolled: as before, or so that the caret is seen.
+    fn scrolled(&self, at: usize, frag: &Frag<'_>) -> i32 {
+        let fields = self.maker.fields;
+        let most = (frag.filled - frag.h).max(0);
+        let held = fields.scroll.borrow().get(&at).map_or(0, |s| s.0);
+        let mut offset = held.min(most);
+        if fields.follow
+            && fields.focus.is_some_and(|f| f.0 == at)
+            && let Some((top, high)) = caret_in(frag, 0)
+        {
+            offset = offset
+                .min(top - 3)
+                .max(top + high + 3 - frag.h)
+                .clamp(0, most);
+        }
+        fields.scroll.borrow_mut().insert(at, (offset, most));
+        offset
+    }
+
     /// A field that can be used, at `rect`.
     fn pressable(&mut self, at: usize, rect: PxRect, cut: PxRect) {
         let Some(kind) = fields::control(self.dom.nodes[at].el) else {
@@ -493,7 +525,10 @@ impl<'a> Painter<'a> {
         };
         let fields = self.maker.fields;
         let side = rect.w.min(rect.h);
-        let blue = Color::rgb(11, 87, 208);
+        let blue = match fields::disabled(self.dom, at) {
+            true => Color::rgb(160, 160, 160),
+            false => Color::rgb(11, 87, 208),
+        };
         match fields::control(self.dom.nodes[at].el) {
             Some(Control::Tick) if side >= 8 && fields.is_ticked(self.dom, at) => {
                 fill(self, rect, 2, blue);
@@ -715,6 +750,12 @@ impl<'a> Painter<'a> {
                 }
                 inside.cut = cross(inside.cut, cut);
             }
+        }
+        if part != Part::Grounds
+            && let Some(at) = frag.at
+            && self.dom.nodes[at].el.tag == "textarea"
+        {
+            inside.y -= self.scrolled(at, frag);
         }
         // So small that nothing in it is meant to be seen, only read aloud.
         if inside.cut.w <= 1 || inside.cut.h <= 1 {

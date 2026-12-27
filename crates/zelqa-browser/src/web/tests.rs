@@ -3578,6 +3578,7 @@ fn an_area_with_a_set_height_shows_the_line_with_the_caret() {
         let t = called(dom, "t");
         assert!(fields.write(dom, t, text.clone()));
         fields.focus = Some((t, text.len()));
+        fields.follow = true;
     });
     let said = words(&shown.layout);
     assert!(said.ends_with("siste") && !said.contains("rad10"), "{said}");
@@ -3600,4 +3601,55 @@ fn words_fields_and_buttons_in_a_line_stand_on_the_same_line() {
         bases.len() >= 3 && bases.iter().all(|&b| (b - bases[0]).abs() <= 1),
         "{bases:?}"
     );
+}
+
+#[test]
+fn a_very_long_value_is_no_work_to_show() {
+    for kind in ["text", "password"] {
+        let body = format!("<input type={kind} name=a>");
+        let long = "lang ".repeat(50_000);
+        let at = Instant::now();
+        let (shown, _) = typed(&body, |dom, fields| {
+            let a = called(dom, "a");
+            assert!(fields.write(dom, a, long.clone()));
+            fields.focus = Some((a, long.len()));
+        });
+        assert!(words(&shown.layout).len() < 400, "{kind}");
+        assert!(at.elapsed().as_secs() < 3, "{kind}: {:?}", at.elapsed());
+    }
+}
+
+#[test]
+fn many_forms_radios_and_labels_are_no_work_either() {
+    let mut body = String::new();
+    for n in 0..4000 {
+        body.push_str(&format!(
+            "<form id=f{n}></form><input type=radio name=r form=f{n} checked><label for=i{n}>a</label><input id=i{n}>"
+        ));
+    }
+    let page = dom_of(&body);
+    let dom = Dom::new(&page.root);
+    let at = Instant::now();
+    let fields = Fields::default();
+    let mut ticked = 0;
+    for n in 0..dom.nodes.len() {
+        if dom.nodes[n].el.tag == "label" {
+            assert!(fields::labelled(&dom, n).is_some());
+        } else if dom.nodes[n].el.attr("checked").is_some() {
+            ticked += usize::from(fields.is_ticked(&dom, n));
+        }
+    }
+    assert_eq!(ticked, 4000);
+    assert!(at.elapsed().as_secs() < 2, "{:?}", at.elapsed());
+}
+
+#[test]
+fn a_picture_button_says_where_and_a_dead_tick_is_grey() {
+    let page = dom_of("<form><input type=image name=kart></form>");
+    let dom = Dom::new(&page.root);
+    let sent = Fields::default().send(&dom, called(&dom, "kart")).unwrap();
+    assert_eq!(sent.body, "kart.x=0&kart.y=0");
+    let (_, px) = typed("<input type=checkbox checked disabled>", |_, _| {});
+    assert_eq!(count(&px, 0x0b57d0), 0);
+    assert!(count(&px, 0xa0a0a0) > 40);
 }

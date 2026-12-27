@@ -2959,3 +2959,12 @@ radioknapper og avslåtte knapper som i andre nettlesere; lim inn; piler i tekst
 valg; felt, knapper og tekst på samme linje; avslåtte felt grå; passord fra en https-side
 sendes aldri over http. Ny vurdering gjenstår.
 
+## 2026-12-27: skjemaer, andre vurdering
+
+Fersk underagent (commit 7d77f19): utseende og bruk 4, kode og tester 4. 12 av 18 plantede
+feil ble fanget. Rettet: tekstområder er så høye som `rows` og ruller selv (også med
+musehjulet); lange verdier fryser ikke lenger; `readonly` og `maxlength` følges; innliming
+i en linje fjerner linjeskift; mange skjemaer og etiketter er ikke lenger tungt; avslått
+avkryssing er grå; bildeknapper sender `x` og `y`; tester for de fem hullene. Ny vurdering
+gjenstår.
+

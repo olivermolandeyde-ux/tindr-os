@@ -6893,7 +6893,8 @@ fn a_growing_area_is_scrolled_after_and_text_is_pasted_and_walked_in_lines() {
     let i = b.first(Kind::Web);
     let id = b.nodes()[i].id;
     let gone = b.app.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
-    assert!(gone > 300, "{gone}");
+    assert!(gone < 60, "the area scrolls, not the page: {gone}");
+    assert!(page_text(&b).contains("nede"), "{}", page_text(&b));
     // Up to the line over, Home and End within one line.
     let mut b = nett();
     let disk = b.machine.0.clone();
@@ -6947,4 +6948,128 @@ fn arrows_go_through_the_choices_when_the_keyboard_is_on_one() {
     b.key(Key::Enter);
     settle(&mut b);
     assert_eq!(last_fetch(&b), "http://fjell.no/sok?s=b");
+}
+
+/// A page at `SKJEMA` with `body`.
+fn with_page(body: &str) -> Bench {
+    let mut b = nett();
+    let disk = b.machine.0.clone();
+    disk.borrow_mut()
+        .pages
+        .insert(SKJEMA.into(), (200, body.into()));
+    visit(&mut b, SKJEMA);
+    b
+}
+
+#[test]
+fn an_area_is_as_high_as_its_rows_and_the_wheel_turns_it() {
+    let lines: String = (0..200).map(|n| format!("linje{n}\n")).collect();
+    let mut b = with_page(&format!("<textarea rows=5>{lines}</textarea><p>under</p>"));
+    let all = page_text(&b);
+    assert!(all.contains("linje4") && !all.contains("linje9"), "{all}");
+    assert!(all.contains("under"));
+    let i = b.first(Kind::Web);
+    let r = b.app.layout.rects[i];
+    let turn = |b: &mut Bench, dy: i32| {
+        b.app.input(Input::Scroll {
+            x: r.x + 30,
+            y: r.y + 30,
+            dy,
+        });
+        settle(b);
+    };
+    turn(&mut b, 400);
+    let all = page_text(&b);
+    assert!(all.contains("linje25") && !all.contains("linje4 "), "{all}");
+    turn(&mut b, -4000);
+    assert!(page_text(&b).contains("linje0"));
+    // Written in, the caret is seen; turned away from, it may go out of sight.
+    tap(&mut b, 0);
+    let all = page_text(&b);
+    assert!(all.contains("linje199"), "{all}");
+    turn(&mut b, -4000);
+    assert!(page_text(&b).contains("linje0"));
+    b.write("z");
+    assert!(page_text(&b).contains("linje199"));
+}
+
+#[test]
+fn read_only_fields_stay_and_long_enough_ones_take_no_more() {
+    let mut b = with_page(
+        "<form action='/sok'><input name=a value=fast readonly><input name=b maxlength=3>\
+         <textarea name=c readonly>x</textarea><input name=d maxlength=4><input type=submit></form>",
+    );
+    tap(&mut b, 0);
+    b.write("X");
+    b.key(Key::Backspace);
+    b.key(Key::Delete);
+    tap(&mut b, 1);
+    b.write("abcdefgh");
+    tap(&mut b, 2);
+    b.write("y");
+    b.key(Key::Enter);
+    let field = b.centre(b.first(Kind::Field));
+    b.click_at(field);
+    b.ctrl('a');
+    b.write("limtlimt");
+    b.ctrl('a');
+    b.ctrl('c');
+    tap(&mut b, 3);
+    b.ctrl('v');
+    tap(&mut b, 0);
+    b.ctrl('v');
+    tap(&mut b, 4);
+    assert_eq!(
+        last_fetch(&b),
+        "http://fjell.no/sok?a=fast&b=abc&c=x&d=limt"
+    );
+}
+
+#[test]
+fn letters_of_several_bytes_are_taken_away_whole_and_pasted_lines_are_joined() {
+    let mut b = with_page("<form action='/sok'><input name=a><input type=submit></form>");
+    tap(&mut b, 0);
+    b.write("blåø");
+    b.key(Key::Backspace);
+    b.key(Key::Left);
+    b.key(Key::Delete);
+    b.write("æ");
+    settle(&mut b);
+    let i = b.first(Kind::Web);
+    let page = b.nodes()[i].page.clone().expect("a page");
+    page.paste("én\r\nto\n");
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(last_fetch(&b), "http://fjell.no/sok?a=bl%C3%A6%C3%A9nto");
+}
+
+#[test]
+fn radios_and_reset_keep_to_their_own_form() {
+    let form = |n: u8| {
+        format!(
+            "<form action='/s{n}'><input type=radio name=r value=a checked>\
+             <input type=radio name=r value=b><input name=t><input type=submit>\
+             <input type=reset></form>"
+        )
+    };
+    let mut b = with_page(&format!("{}{}", form(1), form(2)));
+    // The second of the second form, then the second of the first.
+    tap(&mut b, 6);
+    tap(&mut b, 2);
+    b.write("en");
+    tap(&mut b, 1);
+    tap(&mut b, 7);
+    b.write("to");
+    // Reset in the first leaves the second as it is.
+    tap(&mut b, 4);
+    tap(&mut b, 8);
+    assert_eq!(last_fetch(&b), "http://fjell.no/s2?r=b&t=to");
+}
+
+#[test]
+fn a_posted_body_goes_only_with_a_fetch_of_its_own_address() {
+    let mut b = skjema();
+    b.app.host.sending = Some(("http://fjell.no/inn".into(), "hemmelig=1".into()));
+    visit(&mut b, SKJEMA);
+    assert!(b.machine.0.borrow().sent.is_empty());
 }

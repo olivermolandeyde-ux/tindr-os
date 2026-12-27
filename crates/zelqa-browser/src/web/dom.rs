@@ -2,7 +2,9 @@
 //! The page's elements in one list, each knowing its neighbours, so that selectors can
 //! look up and sideways.
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
+use core::cell::OnceCell;
 
 use crate::html::{Element, Node};
 
@@ -47,12 +49,20 @@ pub struct Place<'a> {
 #[derive(Debug)]
 pub struct Dom<'a> {
     pub nodes: Vec<Place<'a>>,
+    /// The first element of each `id`.
+    pub ids: BTreeMap<&'a str, usize>,
+    /// The radio buttons the page ticks that count, found out when first asked.
+    pub(super) winners: OnceCell<BTreeSet<usize>>,
 }
 
 impl<'a> Dom<'a> {
     /// From `root` and inwards. `root` is the first in the list.
     pub fn new(root: &'a Element) -> Self {
-        let mut dom = Dom { nodes: Vec::new() };
+        let mut dom = Dom {
+            nodes: Vec::new(),
+            ids: BTreeMap::new(),
+            winners: OnceCell::new(),
+        };
         dom.take(root, None, None);
         dom
     }
@@ -86,6 +96,9 @@ impl<'a> Dom<'a> {
             place: [1; 2],
             of: [1; 2],
         });
+        if let Some(id) = el.attr("id") {
+            self.ids.entry(id).or_insert(at);
+        }
         let mut last = None;
         let mut inside: Vec<usize> = Vec::new();
         for (n, child) in el.children.iter().enumerate() {

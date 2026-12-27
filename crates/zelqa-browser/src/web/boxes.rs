@@ -563,6 +563,8 @@ impl Maker<'_> {
             return;
         }
         let el = self.dom.nodes[at].el;
+        let unsized_by_page =
+            look.width.is_auto() && kind != Control::Tick && kind != Control::Radio;
         let own = Rc::make_mut(&mut look);
         if own.display == Display::Inline {
             own.display = Display::InlineBlock;
@@ -618,9 +620,13 @@ impl Maker<'_> {
                 {
                     line = (high - down).max(1);
                 }
-                let least = (line * rows as i32 + down) as f32;
-                if own.height.is_auto() && own.least[1].size(None).unwrap_or(0) < least as i32 {
-                    own.least[1] = Len::px(least);
+                // It is as high as its lines, and what does not fit is scrolled.
+                let high = (line * rows as i32 + down) as f32;
+                if own.height.is_auto() && kind == Control::Area {
+                    own.height = Len::px(high);
+                } else if own.height.is_auto() && own.least[1].size(None).unwrap_or(0) < high as i32
+                {
+                    own.least[1] = Len::px(high);
                 }
             }
         }
@@ -633,32 +639,11 @@ impl Maker<'_> {
             }
             Control::Area => {
                 text.spaces = Spaces::Kept;
-                let room = self.room(at, own, across) * FP;
                 let value = self.fields.text(self.dom, at);
                 match self.caret(at, &value) {
                     Some(caret) => {
-                        // Where it is not as high as it likes, its lines are left out
-                        // from the top until the caret is seen.
-                        let high = own.height.size(None).map(|h| (h - down) / line);
-                        let mut from = 0;
-                        if let Some(seen) = high {
-                            let mut left = seen.max(1);
-                            let mut end = caret;
-                            loop {
-                                let start = value[..end].rfind('\n').map_or(0, |n| n + 1);
-                                left -= wide(&value[start..end], &text) / room.max(FP) + 1;
-                                if left < 0 {
-                                    break;
-                                }
-                                from = start;
-                                if start == 0 {
-                                    break;
-                                }
-                                end = start - 1;
-                            }
-                        }
                         let text = Rc::new(text);
-                        kids.push(words(&value[from..caret], &text, None));
+                        kids.push(words(&value[..caret], &text, None));
                         kids.push(caret_box(&text));
                         kids.push(words(&value[caret..], &text, None));
                     }
@@ -694,6 +679,8 @@ impl Maker<'_> {
         }
         let mut made = finished(look, kids, link);
         made.at = Some(at);
+        // In a column it is stretched across, as one the page gave no width.
+        made.natural = unsized_by_page;
         out.push(made);
     }
 
@@ -733,28 +720,33 @@ impl Maker<'_> {
             hint(self.dom.nodes[at].el, text, kids);
             return;
         }
-        let dots = |part: &str| match hidden {
-            true => part.chars().map(|_| '•').collect(),
-            false => unbroken(part),
-        };
         let room = room * FP;
         let split = caret.unwrap_or(0);
-        let (mut before, mut after) = (dots(&value[..split]), dots(&value[split..]));
-        let mut used = wide(&before, &text);
-        while used > room - FP && !before.is_empty() {
-            let first = before.chars().next().map_or(0, char::len_utf8);
-            let gone: String = before.drain(..first).collect();
-            used -= wide(&gone, &text);
+        // Only as much of each side is gone through as can be seen.
+        let shown = |c: char| match hidden {
+            true => '•',
+            false if c.is_whitespace() => '\u{a0}',
+            false => c,
+        };
+        let of = |c: char| wide(shown(c).encode_utf8(&mut [0; 4]), &text);
+        let mut used = 0;
+        let mut from = split;
+        for (i, c) in value[..split].char_indices().rev() {
+            used += of(c);
+            if used > room - FP {
+                break;
+            }
+            from = i;
         }
-        let mut kept = 0;
-        for c in after.chars() {
-            used += wide(c.encode_utf8(&mut [0; 4]), &text);
+        let before: String = value[from..split].chars().map(shown).collect();
+        let mut after = String::new();
+        for c in value[split..].chars() {
+            used += of(c);
             if used > room {
                 break;
             }
-            kept += c.len_utf8();
+            after.push(shown(c));
         }
-        after.truncate(kept);
         let text = Rc::new(text);
         if !before.is_empty() {
             kids.push(words(&before, &text, None));
@@ -1001,6 +993,7 @@ fn unbroken(text: &str) -> String {
 fn caret_box(text: &Look) -> Bx {
     let mut look = text.child();
     look.display = Display::InlineBlock;
+    look.caret = true;
     look.width = Len::px(1.0);
     look.height = Len::px(text.px);
     look.margin[1] = Len::px(-1.0);

@@ -2,9 +2,10 @@
 //! The fields of a page's forms: what has been written and chosen in them, and what is
 //! sent when one is submitted. Elements are known by their place in the [`Dom`].
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 use super::dom::Dom;
 use crate::html::Element;
@@ -27,6 +28,32 @@ pub enum Control {
     /// A button that does nothing without script.
     Plain,
     Hidden,
+}
+
+fn image(el: &Element) -> bool {
+    el.tag == "input"
+        && el
+            .attr("type")
+            .is_some_and(|t| t.eq_ignore_ascii_case("image"))
+}
+
+/// The most letters the line or area at `el` takes, counted as scripts count them.
+pub fn most_letters(el: &Element) -> Option<usize> {
+    el.attr("maxlength").and_then(|v| v.trim().parse().ok())
+}
+
+/// As much of `new` as there is room for in `el`, which holds `held`.
+pub fn fitting<'a>(el: &Element, held: &str, new: &'a str) -> &'a str {
+    let Some(most) = most_letters(el) else {
+        return new;
+    };
+    let mut left = most.saturating_sub(held.encode_utf16().count());
+    let end = new.char_indices().find(|(_, c)| {
+        let fits = c.len_utf16() <= left;
+        left = left.saturating_sub(c.len_utf16());
+        !fits
+    });
+    end.map_or(new, |(i, _)| &new[..i])
 }
 
 /// Which control `el` is, if it is one.
@@ -62,6 +89,10 @@ pub struct Fields {
     chosen: BTreeMap<usize, usize>,
     /// The field that has the keyboard, and the byte of its text the caret is before.
     pub focus: Option<(usize, usize)>,
+    /// How far each area is scrolled and can be, in CSS pixels, as it was last laid out.
+    pub scroll: RefCell<BTreeMap<usize, (i32, i32)>>,
+    /// Whether the area written in is to be scrolled so that the caret is seen.
+    pub follow: bool,
 }
 
 /// Where a form goes when it is submitted.
@@ -110,21 +141,14 @@ impl Fields {
         if el.attr("checked").is_none() {
             return false;
         }
-        let Some(name) = el.attr("name") else {
+        if el.attr("name").is_none() {
             return true;
-        };
+        }
         if control(el) != Some(Control::Radio) {
             return true;
         }
         // Where the page ticks several of a group, the last of them counts.
-        let form = form_of(dom, at);
-        !(at + 1..dom.nodes.len()).any(|other| {
-            let el = dom.nodes[other].el;
-            el.attr("checked").is_some()
-                && el.attr("name") == Some(name)
-                && control(el) == Some(Control::Radio)
-                && form_of(dom, other) == form
-        })
+        winners(dom).contains(&at)
     }
 
     /// A press on the box or radio button at `at`.
@@ -169,6 +193,10 @@ impl Fields {
     /// Takes the choice `steps` further on, round to the first after the last, past
     /// those that cannot be taken.
     pub fn step(&mut self, dom: &Dom<'_>, at: usize, steps: isize) {
+        // Stepping would lose all but one of several.
+        if dom.nodes[at].el.attr("multiple").is_some() {
+            return;
+        }
         let all = options(dom, at);
         let count = all.len() as isize;
         let mut now = self.choice(dom, at).unwrap_or(0) as isize;
@@ -251,6 +279,19 @@ impl Fields {
                     Vec::from([el.attr("value").unwrap_or("on").to_string()])
                 }
                 Control::Choice => self.taken(dom, at),
+                Control::Submit if button == Some(at) && image(el) => {
+                    // Where in the picture it was pressed; by a key, its corner.
+                    for axis in ["x", "y"] {
+                        if !body.is_empty() {
+                            body.push('&');
+                        }
+                        encode(name, &mut body);
+                        body.push('.');
+                        body.push_str(axis);
+                        body.push_str("=0");
+                    }
+                    continue;
+                }
                 Control::Submit if button == Some(at) => {
                     Vec::from([el.attr("value").unwrap_or("").to_string()])
                 }
@@ -276,11 +317,28 @@ impl Fields {
     }
 }
 
+/// Of the radio buttons the page ticks, the last of each name in each form.
+fn winners<'d>(dom: &'d Dom<'_>) -> &'d BTreeSet<usize> {
+    dom.winners.get_or_init(|| {
+        let mut last = BTreeMap::new();
+        for at in 0..dom.nodes.len() {
+            let el = dom.nodes[at].el;
+            if control(el) == Some(Control::Radio)
+                && el.attr("checked").is_some()
+                && let Some(name) = el.attr("name")
+            {
+                last.insert((form_of(dom, at), name), at);
+            }
+        }
+        last.into_values().collect()
+    })
+}
+
 /// The field the `<label>` at `at` names: by `for`, or the first one inside it.
 pub fn labelled(dom: &Dom<'_>, at: usize) -> Option<usize> {
     let can = |n: usize| !matches!(control(dom.nodes[n].el), None | Some(Control::Hidden));
     let found = match dom.nodes[at].el.attr("for") {
-        Some(id) => dom.nodes.iter().position(|n| n.el.attr("id") == Some(id)),
+        Some(id) => dom.ids.get(id).copied(),
         None => dom.within(at).find(|&n| can(n)),
     };
     found.filter(|&n| can(n) && !disabled(dom, n))
@@ -289,10 +347,8 @@ pub fn labelled(dom: &Dom<'_>, at: usize) -> Option<usize> {
 /// The form the element at `at` belongs to.
 pub fn form_of(dom: &Dom<'_>, at: usize) -> Option<usize> {
     if let Some(named) = dom.nodes[at].el.attr("form") {
-        return dom
-            .nodes
-            .iter()
-            .position(|n| n.el.tag == "form" && n.el.attr("id") == Some(named));
+        let form = dom.ids.get(named).copied();
+        return form.filter(|&f| dom.nodes[f].el.tag == "form");
     }
     let mut up = dom.nodes[at].parent;
     while let Some(p) = up {

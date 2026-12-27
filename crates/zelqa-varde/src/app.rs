@@ -1044,9 +1044,29 @@ impl App {
         {
             let line = format!("0 {}", dy / self.size.2);
             self.tell_text(self.id(i), event::SCROLL, &line);
+        } else if self.wheel_in_page(x, y, dy) {
+            self.stale = true;
         } else if let Some((id, _, gone, _)) = self.area_at(x, y) {
             self.scroll_to(id, gone + dy);
         }
+    }
+
+    /// Turns the wheel over an area of a web page, which scrolls before its page does.
+    fn wheel_in_page(&mut self, x: i32, y: i32, dy: i32) -> bool {
+        let mut pages = self.host.tree.nodes.iter();
+        let Some(i) = pages.position(|n| n.kind == Kind::Web) else {
+            return false;
+        };
+        let Some((page, width)) = self.page_at(i) else {
+            return false;
+        };
+        let (r, k, id) = (self.layout.rects[i], self.size.2, self.id(i));
+        if x < r.x || y < r.y || x >= r.x + r.w || y >= r.y + r.h {
+            return false;
+        }
+        let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+        let at = ((x - r.x).div_euclid(k), (y - r.y + gone).div_euclid(k));
+        page.wheel(width, at, dy / k)
     }
 
     /// Moves what scrolls around a node until the node is seen.
