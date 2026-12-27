@@ -3114,3 +3114,14 @@ snarvei. Prøvd herfra: forsiden og søk svarer 200, og de ekte sidene tegnes ri
 ZELQAs nettlesermotor på verten. Ikke prøvd: oppslag fra selve ZELQA over TLS (skymiljøet
 bytter ut sertifikatene). Surfy søker i 1100 sider, så mange søk gir ingen treff, og
 utdragene begynner ofte med sidenes menytekst.
+
+## 2026-12-27: nettleseren og lyden etter Olivers prøve i VirtualBox
+
+- **Lyddriveren** spurte lydkortet uavbrutt og holdt én kjerne på 96 % i VirtualBox. Den sover
+  nå mellom hver gang og slipper et kort som aldri spiller (prøvd i QEMU med plantet feil).
+- **Nettleseren:** sider som bare sender videre, følges selv; inntil 8 MB (var 4, meldingen sa
+  feilaktig 1); en honninggul linje vokser mens siden hentes; meldingen sier hvorfor en side
+  ikke kom.
+- **Ikke forklart:** hvorfor VG og lifeinnorway.net ikke åpnet. Sidene er 509 og 240 kB, så
+  det er ikke størrelsen. Trolig TLS; skymiljøet kan ikke prøve mot ekte servere. Den nye
+  feilmeldingen skal vise årsaken.
