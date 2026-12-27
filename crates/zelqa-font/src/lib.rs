@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Fjord Sans (primary) and ZELQA Sans (fallback), plus their rasterisers.
 //!
-//! [`system_fonts`] is Fjord Sans with ZELQA Sans as fallback for missing glyphs
-//! (`#`, `&`, `@`, and so on). Fjord's CFF outlines are flattened at build time
+//! [`system_fonts`] is Fjord Sans with fallbacks for missing glyphs: the filled
+//! signs, ZELQA Sans (`#`, `&`, `@`, and so on) and then Inter. Fjord's CFF outlines are flattened at build time
 //! and filled with 8×8 integer coverage; ZELQA Sans stays a stroke face whose
 //! centre lines are flattened at build time. Only integer arithmetic is used, so
 //! the result is bit-identical on the host, in the x86-64 kernel (no FPU use)
@@ -50,6 +50,7 @@ pub struct Seg {
 include!(concat!(env!("OUT_DIR"), "/glyphs.rs"));
 
 mod fjord;
+mod symbols;
 pub use fjord::{FJORD_SANS, Family, FjordSans, TextFace, fill_contours};
 
 /// Fixed-point scale for positions: 1/256 pixel.
@@ -300,13 +301,13 @@ impl Typeface for FontStack<'_> {
     }
 }
 
-/// The fonts used to draw UI text: Fjord Sans, with ZELQA Sans and then Inter
-/// for glyphs the primary face does not have. Inter has the curly quotes and
+/// The fonts used to draw UI text: Fjord Sans, with the filled signs, ZELQA Sans
+/// and then Inter for glyphs the primary face does not have. Inter has the curly quotes and
 /// currency signs that web pages are full of.
 pub fn system_fonts() -> FontStack<'static> {
     const INTER: &fjord::TextFace = &fjord::TextFace::new(fjord::Family::Ui, false);
     // ZELQA Sans again at the end: the last face draws the box for what none has.
-    const FALLBACKS: &[&dyn Typeface] = &[&ZELQA_SANS, INTER, &ZELQA_SANS];
+    const FALLBACKS: &[&dyn Typeface] = &[&symbols::SYMBOLS, &ZELQA_SANS, INTER, &ZELQA_SANS];
     FontStack::new(&FJORD_SANS, FALLBACKS)
 }
 

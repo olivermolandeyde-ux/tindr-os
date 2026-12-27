@@ -129,8 +129,11 @@ impl TextFace {
         macro_rules! behind {
             ($family:ident, $italic:literal, $other:ident) => {{
                 const FIRST: &TextFace = &TextFace::new(Family::$family, $italic);
-                const REST: &[&dyn Typeface] =
-                    &[&TextFace::new(Family::$other, $italic), &crate::ZELQA_SANS];
+                const REST: &[&dyn Typeface] = &[
+                    &TextFace::new(Family::$other, $italic),
+                    &crate::symbols::SYMBOLS,
+                    &crate::ZELQA_SANS,
+                ];
                 crate::FontStack::new(FIRST, REST)
             }};
         }

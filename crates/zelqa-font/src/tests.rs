@@ -513,3 +513,110 @@ fn symbols_web_pages_use_are_drawn_and_not_as_the_box() {
         assert!(ink > 0, "{c} draws nothing");
     }
 }
+
+/// The pixels a sign inks at `size`: left, right, top, bottom, and how much of that
+/// box is covered, in percent.
+fn inked(c: char, size: u32, weight: u32) -> (i32, i32, i32, i32, u64) {
+    let style = Style {
+        size,
+        tracking: 0,
+        weight,
+    };
+    let mut pixels = std::collections::BTreeMap::new();
+    let mut s = std::string::String::new();
+    s.push(c);
+    Typeface::draw_text(
+        &system_fonts(),
+        &s,
+        0,
+        2 * size as i32 * FP,
+        &style,
+        &mut |x, y, a| {
+            let pixel = pixels.entry((x, y)).or_insert(0u8);
+            *pixel = (*pixel).max(a);
+        },
+    );
+    pixels.retain(|_, a| *a > 40);
+    let (x0, x1) = (
+        pixels.keys().map(|p| p.0).min().expect("ink"),
+        pixels.keys().map(|p| p.0).max().expect("ink"),
+    );
+    let (y0, y1) = (
+        pixels.keys().map(|p| p.1).min().expect("ink"),
+        pixels.keys().map(|p| p.1).max().expect("ink"),
+    );
+    let area = u64::from((x1 - x0 + 1) as u32) * u64::from((y1 - y0 + 1) as u32);
+    let all: u64 = pixels.values().map(|&a| u64::from(a)).sum();
+    (x0, x1, y0, y1, all * 100 / (area * 255))
+}
+
+#[test]
+fn filled_signs_are_filled_through_and_shaped_as_they_should_be() {
+    // How much of its box each shape covers: a square all, a disc pi/4, a triangle half.
+    for (c, least, most) in [
+        ('\u{25a0}', 93, 100),
+        ('\u{25cf}', 74, 82),
+        ('\u{25b2}', 46, 56),
+        ('\u{25b6}', 46, 56),
+        ('\u{2605}', 30, 45),
+        ('\u{2665}', 55, 75),
+    ] {
+        let (x0, x1, y0, y1, covered) = inked(c, 100, WEIGHT_REGULAR);
+        assert!(covered >= least && covered <= most, "{c} covers {covered}");
+        assert!(
+            x1 - x0 > 40 && y1 - y0 > 40,
+            "{c} is {} by {}",
+            x1 - x0,
+            y1 - y0
+        );
+    }
+    // No stripes in small letters: every pixel well inside a square is fully inked.
+    let style = Style {
+        size: 14,
+        tracking: 0,
+        weight: WEIGHT_REGULAR,
+    };
+    let mut full = std::vec::Vec::new();
+    Typeface::draw_text(
+        &system_fonts(),
+        "\u{25a0}",
+        0,
+        28 * FP,
+        &style,
+        &mut |x, y, a| {
+            if a == 255 {
+                full.push((x, y));
+            }
+        },
+    );
+    assert!(full.len() >= 36, "{}", full.len());
+}
+
+#[test]
+fn signs_stand_on_the_line_with_even_room_beside_them() {
+    let style = Style {
+        size: 100,
+        tracking: 0,
+        weight: WEIGHT_REGULAR,
+    };
+    for c in "✓✔✗✕✖★☆♥♡▲△▼▶◀►◄▴▾▸◂‣●○◦■□▪▫☐☑↗↘↙↖→←↑↓↔⇒⇔☰⋮⋯⚠ℹ✉".chars()
+    {
+        let (x0, x1, y0, y1, _) = inked(c, 100, WEIGHT_REGULAR);
+        let mut s = std::string::String::new();
+        s.push(c);
+        let advance = Typeface::measure(&system_fonts(), &s, &style) / FP;
+        let (left, right) = (x0, advance - 1 - x1);
+        assert!(
+            left >= 2 && (left - right).abs() <= 4,
+            "{c}: {left} {right}"
+        );
+        // The line is at 200.
+        assert!(y0 >= 200 - 76 && y1 <= 200 + 6, "{c}: {y0} {y1}");
+    }
+}
+
+#[test]
+fn what_no_face_has_is_drawn_as_the_box() {
+    let (x0, x1, y0, y1, covered) = inked('\u{e000}', 100, WEIGHT_REGULAR);
+    assert!(x1 - x0 > 30 && y1 - y0 > 55 && covered < 60);
+}
