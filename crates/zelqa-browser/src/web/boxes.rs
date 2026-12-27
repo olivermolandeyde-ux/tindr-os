@@ -325,7 +325,7 @@ impl Maker<'_> {
                 text: String::new(),
                 wide: 0,
                 spaces: 0,
-                may: look.spaces != Spaces::NoWrap,
+                may: !look.spaces.holds(),
                 soft: false,
                 glued: false,
             };
@@ -1196,8 +1196,8 @@ fn words(text: &str, look: &Rc<Look>, link: Option<usize>) -> Bx {
             &written
         }
     };
-    let kept = look.spaces == Spaces::Kept;
-    if !matches!(look.spaces, Spaces::Kept | Spaces::Lines) || !text.contains('\n') {
+    let kept = look.spaces.kept();
+    if !matches!(look.spaces, Spaces::Kept | Spaces::Pre | Spaces::Lines) || !text.contains('\n') {
         let (words, after) = split(text, look, kept);
         return Bx::new(look.clone(), Kind::Words(words, after), Vec::new(), link);
     }
@@ -1233,7 +1233,7 @@ fn drawable(c: char, look: &Look) -> Option<char> {
 }
 
 fn split(text: &str, look: &Look, kept: bool) -> (Vec<Word>, bool) {
-    let holds = look.spaces == Spaces::NoWrap;
+    let holds = look.spaces.holds();
     let mut out = Vec::new();
     let mut word = String::new();
     let (mut spaces, mut may, mut letters) = (0u16, false, 0);

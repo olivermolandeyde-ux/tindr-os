@@ -96,6 +96,19 @@ pub enum Spaces {
     Kept,
     /// Only the line breaks are kept.
     Lines,
+    /// Kept, in a line that may not be broken.
+    Pre,
+}
+
+impl Spaces {
+    pub fn kept(self) -> bool {
+        matches!(self, Spaces::Kept | Spaces::Pre)
+    }
+
+    /// Whether a line may not be broken where it has grown too long.
+    pub fn holds(self) -> bool {
+        matches!(self, Spaces::NoWrap | Spaces::Pre)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1746,7 +1759,8 @@ fn set(
         // line that may not be broken stays so when its spaces are to be kept.
         "white-space-collapse" => {
             look.spaces = match (value, look.spaces) {
-                (_, Spaces::NoWrap) => Spaces::NoWrap,
+                ("preserve" | "break-spaces", was) if was.holds() => Spaces::Pre,
+                (_, was) if was.holds() => Spaces::NoWrap,
                 ("preserve" | "break-spaces", _) => Spaces::Kept,
                 ("preserve-breaks", _) => Spaces::Lines,
                 ("collapse", _) => Spaces::Normal,
@@ -1755,7 +1769,9 @@ fn set(
         }
         "text-wrap" | "text-wrap-mode" => {
             look.spaces = match (value, look.spaces) {
+                ("nowrap", was) if was.kept() => Spaces::Pre,
                 ("nowrap", _) => Spaces::NoWrap,
+                ("wrap", Spaces::Pre) => Spaces::Kept,
                 ("wrap", Spaces::NoWrap) => Spaces::Normal,
                 (_, was) => was,
             };

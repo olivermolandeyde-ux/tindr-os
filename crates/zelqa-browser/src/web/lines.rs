@@ -157,7 +157,7 @@ impl<'b> Lines<'b> {
 
     pub fn space(&mut self, after: bool, look: &Look) {
         if after {
-            if look.spaces == Spaces::Kept {
+            if look.spaces.kept() {
                 let wide = wide(" ", look);
                 self.push(Put::Space(wide));
             } else {
@@ -207,7 +207,7 @@ impl<'b> Lines<'b> {
                     Put::Space(_) => continue,
                     Put::Word {
                         b, text, wide: w, ..
-                    } if b.look.spaces != Spaces::Kept => {
+                    } if !b.look.spaces.kept() => {
                         let bare = text.trim_start_matches(' ');
                         if bare.len() < text.len() {
                             *text = String::from(bare);
@@ -222,8 +222,8 @@ impl<'b> Lines<'b> {
     }
 
     pub fn word(&mut self, b: &'b Bx, word: &Word, next: Next<'_>) {
-        let kept = b.look.spaces == Spaces::Kept;
-        let holds = b.look.spaces == Spaces::NoWrap;
+        let kept = b.look.spaces.kept();
+        let holds = b.look.spaces.holds();
         let mut spaces = word.spaces;
         let before = self.pending.take();
         let after = before.is_some();
@@ -342,7 +342,7 @@ impl<'b> Lines<'b> {
 
     /// A box that stands in the line as if it were a word.
     pub fn whole(&mut self, frag: Frag<'b>, margin: [i32; 4], next: Next<'_>) {
-        let holds = self.look.spaces == Spaces::NoWrap;
+        let holds = self.look.spaces.holds();
         if let Some(space) = self.pending.take().filter(|_| self.is_begun()) {
             self.push(Put::Space(space));
         }
@@ -371,7 +371,7 @@ impl<'b> Lines<'b> {
     }
 
     pub fn open(&mut self, b: &'b Bx, w: i32) {
-        if self.pending.is_some() && self.is_begun() && self.look.spaces != Spaces::NoWrap {
+        if self.pending.is_some() && self.is_begun() && !self.look.spaces.holds() {
             let space = self.pending.take().unwrap_or(0);
             self.may = Some(self.row.len());
             self.push(Put::Space(space));
@@ -729,7 +729,7 @@ impl Wants {
                         let own = i32::from(word.spaces) * space;
                         let gap = own.max(pending.map_or(0, |p| p.max(space)));
                         let gap = if self.line > 0 { gap } else { 0 };
-                        let holds = kid.look.spaces == Spaces::NoWrap;
+                        let holds = kid.look.spaces.holds();
                         let cut = word.glued && kid.look.breaks;
                         if word.may || cut || (pending.is_some() && !holds) {
                             self.part();
@@ -751,7 +751,7 @@ impl Wants {
                 Kind::Box if kid.look.display == Display::Inline => {
                     // The space before it is that of what it stands in.
                     if let Some(gap) = self.pending.take_if(|_| self.line > 0) {
-                        if kid.look.spaces != Spaces::NoWrap {
+                        if !kid.look.spaces.holds() {
                             self.part();
                         }
                         self.line = self.line.saturating_add(gap);

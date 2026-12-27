@@ -4090,6 +4090,8 @@ fn a_line_that_may_not_be_broken_stays_so_when_its_spaces_are_kept() {
     let both = boxes(&shown, "#123456");
     assert_eq!(both.len(), 2);
     assert_eq!(both[0].1, both[1].1, "{both:?}");
+    // And the space between them is there.
+    assert!(both[1].0 > both[0].0 + 50, "{both:?}");
 }
 
 #[test]
@@ -4102,4 +4104,15 @@ fn what_measures_itself_by_a_box_does_not_make_the_box_wider() {
     let shown = sized(css, body, 800);
     assert_eq!(one(&shown, "#123456").2, 300);
     assert_eq!(one(&shown, "#654321"), (300, 0, 100, 10));
+}
+
+#[test]
+fn a_space_that_is_to_be_kept_is_kept_at_the_start_of_a_box() {
+    let css = "h2{margin:0;font-size:20px;white-space:nowrap;white-space-collapse:preserve}\
+        span{display:inline-block}b{display:inline-block;width:10px;height:10px;background:#123456}";
+    let at = |said: &str| {
+        let body = format!("<h2><span>{said}<b></b></span></h2>");
+        one(&sized(css, &body, 800), "#123456").0
+    };
+    assert!(at(" ") > at(""), "{} {}", at(" "), at(""));
 }
