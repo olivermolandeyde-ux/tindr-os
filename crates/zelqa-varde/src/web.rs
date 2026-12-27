@@ -107,7 +107,7 @@ impl Page {
         drop_what_is_not_shown(&mut doc.root);
         let scripted = doc.root.find_tag("script").is_some();
         if scripted {
-            drop_waiting_boxes(&mut doc.root, &mut false);
+            empty_waiting_boxes(&mut doc.root, &mut false);
         }
         let base = doc.root.find_tag("base").and_then(|b| b.attr("href"));
         let base = base.and_then(|href| zelqa_fetch::Url::parse(address)?.join(href));
@@ -889,49 +889,70 @@ fn holds_fields(el: &Element) -> bool {
         .any(|c| matches!(c, Node::Element(inner) if holds_fields(inner)))
 }
 
-/// What a page says to nobody: what it hides, and drawings that are not drawn here.
 /// What is said once where a page holds room open for what its scripts were to bring.
 const NOT_BROUGHT: &str = "Her kommer innholdet med skript, som ZELQA ikke kjører ennå.";
 
-/// Takes out the empty grey boxes a page shows while its scripts fetch what goes in
-/// them. They are never filled here, and there may be screen after screen of them.
-fn drop_waiting_boxes(el: &mut Element, said: &mut bool) {
-    let mut at = 0;
-    while at < el.children.len() {
-        let waits = match &mut el.children[at] {
-            Node::Element(inner) if is_waiting_box(inner) => true,
-            Node::Element(inner) => {
-                drop_waiting_boxes(inner, said);
-                false
-            }
-            _ => false,
+/// Empties the grey boxes a page shows while its scripts fetch what goes in them.
+/// They are never filled here, and there may be screen after screen of them. Each keeps
+/// its tag and its names, so that one the page's style hides stays hidden.
+fn empty_waiting_boxes(el: &mut Element, said: &mut bool) {
+    for child in &mut el.children {
+        let Node::Element(inner) = child else {
+            continue;
         };
-        if !waits {
-            at += 1;
-        } else if *said {
-            el.children.remove(at);
-        } else {
-            el.children[at] = paragraph(NOT_BROUGHT);
+        if !is_waiting_box(inner) {
+            empty_waiting_boxes(inner, said);
+            continue;
+        }
+        inner.children.clear();
+        // As low as what is left in it, whatever room the style held open.
+        let height = "height:auto;min-height:0;aspect-ratio:auto;padding-top:0;padding-bottom:0";
+        match inner.attrs.iter_mut().find(|a| a.0 == "style") {
+            Some(style) => {
+                style.1.push(';');
+                style.1.push_str(height);
+            }
+            None => inner.attrs.push(("style".into(), height.into())),
+        }
+        // Said once, and not in one that says itself it is not shown.
+        let hidden = inner
+            .attr("style")
+            .is_some_and(|s| s.contains("display:none"))
+            || inner.attr("class").is_some_and(|c| {
+                c.split_ascii_whitespace()
+                    .any(|c| matches!(c, "d-none" | "hidden" | "is-hidden"))
+            });
+        if !*said && !hidden {
+            inner.children.push(paragraph(NOT_BROUGHT));
             *said = true;
-            at += 1;
         }
     }
 }
 
-/// Named as a stand-in, and with no words and no picture of its own.
+/// Named as a stand-in, and holding nothing: no words, nothing to see and nothing to
+/// press.
 fn is_waiting_box(el: &Element) -> bool {
     let named = |name: &str| {
         let name = name.to_ascii_lowercase();
-        name.contains("skeleton") || name.contains("shimmer")
+        // `no-skeleton`, `has-shimmer` and `skeleton-loaded` say something else.
+        (name.contains("skeleton") || name.contains("shimmer"))
+            && !name.starts_with("no-")
+            && !name.starts_with("has-")
+            && !name.ends_with("loaded")
     };
+    const SEEN: [&str; 11] = [
+        "a", "img", "svg", "video", "picture", "canvas", "iframe", "object", "input", "button",
+        "form",
+    ];
     let class = el.attr("class").unwrap_or("");
     (named(&el.tag) || class.split_ascii_whitespace().any(named))
-        && !matches!(el.tag.as_str(), "html" | "body" | "img" | "svg")
+        && !matches!(el.tag.as_str(), "html" | "body")
         && words(&el.text_shown()).is_empty()
-        && el.find_tag("img").is_none()
-        && !holds_fields(el)
+        && !SEEN.iter().any(|tag| el.find_tag(tag).is_some())
+        && !el.attr("style").is_some_and(|s| s.contains("url("))
 }
 
+/// What a page says to nobody: what it hides, and drawings that are not drawn here.
 fn drop_what_is_not_shown(el: &mut Element) {
     el.children.retain_mut(|child| {
         let Node::Element(inner) = child else {

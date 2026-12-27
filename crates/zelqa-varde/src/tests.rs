@@ -8035,3 +8035,50 @@ fn empty_stand_ins_for_what_scripts_would_bring_are_said_once() {
     assert!(!said.contains("skript"), "{said}");
     assert!(high > 3000, "{high}");
 }
+
+#[test]
+fn what_only_sounds_like_a_stand_in_is_left_and_a_hidden_one_says_nothing() {
+    let painted = |body: &str| {
+        let body = std::format!(
+            "<style>.skeleton{{display:none}}.tall{{height:400px}}\
+             div{{background:#123456}}</style><script></script>{body}"
+        );
+        let page = crate::web::Page::new(&body, "https://s.no/");
+        let layout = page.laid(800);
+        let said = layout.paints.iter().filter_map(|p| match p {
+            zelqa_browser::layout::Paint::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        (
+            said.collect::<Vec<_>>().join(" "),
+            layout.height,
+            layout.paints.len(),
+        )
+    };
+    // A page that is whole, with its stand-ins hidden, says nothing of scripts.
+    for hidden in [
+        "<div class=skeleton></div>",
+        "<div class='chart-skeleton d-none'></div>",
+        "<div class=shimmer style='display:none'></div>",
+    ] {
+        let (said, _, _) = painted(&std::format!("<p>Alt</p>{hidden}"));
+        assert_eq!(said, "Alt", "{hidden}");
+    }
+    // What holds something to see or press, or only sounds like one, is let be.
+    for kept in [
+        "<a href=/ class='logo shimmer'><svg width=20 height=20><rect width=20 height=20/></svg></a>",
+        "<div class='hero has-shimmer tall'></div>",
+        "<div class='no-skeleton tall'></div>",
+        "<div class='skeleton-loaded tall'></div>",
+        "<div class='shimmer tall'><video></video></div>",
+    ] {
+        // Words of its own, or the page is said to show nothing without scripts.
+        let (said, _, painted) = painted(&std::format!("<p>Alt</p>{kept}"));
+        assert_eq!(said, "Alt", "{kept}");
+        assert!(painted > 0, "{kept}");
+    }
+    // A stand-in the style made tall is as low as what it now says.
+    let (said, high, _) = painted("<p>Alt</p><div class='a-skeleton tall'></div>");
+    assert!(said.contains("skript"), "{said}");
+    assert!(high < 200, "{high}");
+}

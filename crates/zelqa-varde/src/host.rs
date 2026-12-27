@@ -237,7 +237,6 @@ pub(crate) struct HostState {
     handles: Vec<(i32, Handle)>,
     next_handle: i32,
     next_op: i32,
-    /// Operations waiting for the web: the operation and the number of the fetch.
     /// The fetches an app waits for: its operation, the fetch, and how many times a
     /// page has sent it on.
     fetching: Vec<(i32, u32, u8)>,
