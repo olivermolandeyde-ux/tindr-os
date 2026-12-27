@@ -240,6 +240,10 @@ pub fn fill_contours(contours: &[&[(i32, i32)]], plot: &mut dyn FnMut(i32, i32, 
 
 impl Typeface for TextFace {
     fn has_glyph(&self, c: char) -> bool {
+        // Left to the faces behind, though this one may draw them too.
+        if self.family != Family::Mono && crate::drawn_alike(c) {
+            return false;
+        }
         lookup(self.outlines(crate::WEIGHT_REGULAR).0.glyphs, c).is_some()
     }
 

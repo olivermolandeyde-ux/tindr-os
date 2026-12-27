@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Fjord Sans (primary) and ZELQA Sans (fallback), plus their rasterisers.
 //!
-//! [`system_fonts`] is Fjord Sans with fallbacks for missing glyphs: the filled
-//! signs, ZELQA Sans (`#`, `&`, `@`, and so on) and then Inter. Fjord's CFF outlines are flattened at build time
+//! [`system_fonts`] is Fjord Sans with fallbacks for missing glyphs: the
+//! signs that are shapes, ZELQA Sans (`#`, `&`, `@`, and so on) and then Inter. Fjord's CFF outlines are flattened at build time
 //! and filled with 8×8 integer coverage; ZELQA Sans stays a stroke face whose
 //! centre lines are flattened at build time. Only integer arithmetic is used, so
 //! the result is bit-identical on the host, in the x86-64 kernel (no FPU use)
@@ -301,7 +301,17 @@ impl Typeface for FontStack<'_> {
     }
 }
 
-/// The fonts used to draw UI text: Fjord Sans, with the filled signs, ZELQA Sans
+/// The signs ZELQA draws itself in every face but the fixed-width one, so that a
+/// filled one and its empty twin match, and all arrows are of one family.
+pub(crate) fn drawn_alike(c: char) -> bool {
+    symbols::has(c)
+        || matches!(
+            c,
+            '\u{2190}'..='\u{2199}' | '\u{21d0}' | '\u{21d2}' | '\u{21d4}'
+        )
+}
+
+/// The fonts used to draw UI text: Fjord Sans, with the signs that are shapes, ZELQA Sans
 /// and then Inter for glyphs the primary face does not have. Inter has the curly quotes and
 /// currency signs that web pages are full of.
 pub fn system_fonts() -> FontStack<'static> {

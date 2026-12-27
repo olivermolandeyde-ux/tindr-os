@@ -606,7 +606,7 @@ glyph & 680
   L 600 340
 
 # ---- Symbols that web pages use ----
-# The filled ones are outlines in crates/zelqa-font/src/symbols.rs.
+# The shapes are outlines in crates/zelqa-font/src/symbols.rs.
 glyph U+2713 683
   M 101 300
   L 251 110
@@ -680,33 +680,33 @@ glyph U+2194 858
   M 253 473
   L 99 330
   L 253 187
-glyph U+21D0 839
-  M 189 420
-  L 779 420
-  M 189 240
-  L 779 240
-  M 319 550
+glyph U+21D0 849
+  M 199 450
+  L 789 450
+  M 199 210
+  L 789 210
+  M 329 580
   L 99 330
-  L 319 110
-glyph U+21D2 839
-  M 60 420
-  L 650 420
-  M 60 240
-  L 650 240
-  M 520 550
-  L 740 330
-  L 520 110
+  L 329 80
+glyph U+21D2 851
+  M 62 420
+  L 652 450
+  M 62 210
+  L 652 210
+  M 522 580
+  L 752 330
+  L 522 80
 glyph U+21D4 918
-  M 209 420
-  L 709 420
-  M 209 240
-  L 709 240
-  M 589 550
+  M 209 450
+  L 709 450
+  M 209 210
+  L 709 210
+  M 579 580
   L 819 330
-  L 589 110
-  M 329 550
+  L 579 80
+  M 339 580
   L 99 330
-  L 329 110
+  L 339 80
 glyph U+2630 680
   M 70 120
   L 610 120

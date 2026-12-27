@@ -734,3 +734,190 @@ fn ticks_and_crosses_are_in_their_boxes() {
         assert!(!pixels.contains_key(&(x0 + w / 2, y0 + h / 10)), "{c}");
     }
 }
+
+const SIGNS: &str = "✓✔✗✕✖✘★☆⭐♥♡❤◆◇▲△▼▽▶▷◀◁►◄➤▴▾▸◂‣●○◦■□▪▫☐☑✅☒❌↗↘↙↖→←↑↓↔⇐⇒⇔➜➔➡❯❮↩↵☰⋮⋯⚠ℹ✉─│┌┐└┘╭╮╰╯├┤┬┴┼═║╔╗╚╝█▀▄";
+
+#[test]
+fn signs_look_alike_in_every_family_of_letters() {
+    use crate::fjord::{Family, TextFace};
+    let style = Style {
+        size: 100,
+        tracking: 0,
+        weight: WEIGHT_REGULAR,
+    };
+    let drawn = |family, c: char| {
+        let mut ink = std::vec::Vec::new();
+        let mut s = std::string::String::new();
+        s.push(c);
+        let stack = TextFace::new(family, false).stack();
+        Typeface::draw_text(&stack, &s, 0, 200 * FP, &style, &mut |x, y, a| {
+            ink.push((x, y, a));
+        });
+        (Typeface::measure(&stack, &s, &style), ink)
+    };
+    // Also where the face has letters of its own for them: they are not the ones used,
+    // or a filled circle would not match the empty one, nor one arrow the next.
+    for c in SIGNS.chars().filter(|&c| crate::drawn_alike(c)) {
+        let sans = drawn(Family::Sans, c);
+        assert!(!sans.1.is_empty(), "{c}");
+        for family in [Family::Ui, Family::Serif] {
+            assert_eq!(drawn(family, c), sans, "{c} in {family:?}");
+        }
+    }
+    // A terminal keeps its own, which are a cell wide.
+    let cell = drawn(Family::Mono, 'a').0;
+    for c in "←→─│┌┼╝█".chars() {
+        assert_eq!(drawn(Family::Mono, c).0, cell, "{c}");
+    }
+}
+
+#[test]
+fn lines_of_a_table_meet_from_cell_to_cell_and_row_to_row() {
+    use crate::fjord::{Family, TextFace};
+    let stack = TextFace::new(Family::Mono, false).stack();
+    let style = Style {
+        size: 20,
+        tracking: 0,
+        weight: WEIGHT_REGULAR,
+    };
+    let mut inked = std::collections::BTreeSet::new();
+    let mut put = |x, y, a: u8| {
+        if a > 100 {
+            inked.insert((x, y));
+        }
+    };
+    // Two cells in a row, and a bar under the second, a line and a quarter down.
+    Typeface::draw_text(&stack, "──", 0, 40 * FP, &style, &mut put);
+    Typeface::draw_text(&stack, "│", 0, 40 * FP, &style, &mut put);
+    Typeface::draw_text(&stack, "│", 0, 65 * FP, &style, &mut put);
+    assert!(
+        (0..23).all(|x| inked.iter().any(|p| p.0 == x)),
+        "a gap along"
+    );
+    assert!(
+        (34..58).all(|y| inked.contains(&(6, y)) || inked.contains(&(5, y))),
+        "a gap down"
+    );
+}
+
+#[test]
+fn bold_closes_the_hollow_signs_a_little() {
+    let much = |c, weight| inked(c, 40, weight).4;
+    for c in ['□', '○', '☆', '◇'] {
+        assert!(much(c, WEIGHT_BOLD) > much(c, WEIGHT_REGULAR) + 3, "{c}");
+    }
+}
+
+/// Each sign as it was looked over and passed, so that no change to one goes unseen:
+/// look at the new drawing before writing its number here.
+#[test]
+fn each_sign_is_drawn_as_it_was_passed() {
+    let found: std::vec::Vec<(char, u32)> = SIGNS
+        .chars()
+        .map(|c| {
+            let hash = shape(c).iter().fold(0x811c_9dc5u32, |h, (p, &a)| {
+                [p.0, p.1, i32::from(a)]
+                    .iter()
+                    .fold(h, |h, &n| (h ^ n as u32).wrapping_mul(0x0100_0193))
+            });
+            (c, hash)
+        })
+        .collect();
+    let changed: std::vec::Vec<_> = found.iter().filter(|f| !PASSED.contains(f)).collect();
+    assert!(changed.is_empty(), "{changed:x?}");
+    assert_eq!(found.len(), PASSED.len());
+}
+
+const PASSED: &[(char, u32)] = &[
+    ('✓', 0x624671f7),
+    ('✔', 0xf3704ca7),
+    ('✗', 0x756960a5),
+    ('✕', 0x756960a5),
+    ('✖', 0xe35e9e9b),
+    ('✘', 0x9eda3a85),
+    ('★', 0x10824426),
+    ('☆', 0xf99d6c8d),
+    ('⭐', 0x10824426),
+    ('♥', 0xf4c402a5),
+    ('♡', 0x1b067bf2),
+    ('❤', 0xf4c402a5),
+    ('◆', 0x452c39b3),
+    ('◇', 0x3e07364d),
+    ('▲', 0x546a38bb),
+    ('△', 0x6244caf6),
+    ('▼', 0xa1ccb6b7),
+    ('▽', 0x54fd49bf),
+    ('▶', 0x6a0462a6),
+    ('▷', 0x1ccd862d),
+    ('◀', 0x99cdf042),
+    ('◁', 0xd6760f0d),
+    ('►', 0x6a0462a6),
+    ('◄', 0x99cdf042),
+    ('➤', 0x6a0462a6),
+    ('▴', 0xb4841299),
+    ('▾', 0x2860b731),
+    ('▸', 0xad63f9bb),
+    ('◂', 0x6c270ee0),
+    ('‣', 0x6c818ba),
+    ('●', 0x44508ab),
+    ('○', 0x2df1b90b),
+    ('◦', 0x4c2bd004),
+    ('■', 0x3b780d37),
+    ('□', 0xa988ac71),
+    ('▪', 0x4cec5aff),
+    ('▫', 0x80ecd5f5),
+    ('☐', 0x602d17d7),
+    ('☑', 0xe7b0ea62),
+    ('✅', 0xe7b0ea62),
+    ('☒', 0x92fe9e5b),
+    ('❌', 0xe35e9e9b),
+    ('↗', 0x734f9c50),
+    ('↘', 0xbb20ccb5),
+    ('↙', 0xc7f3f51e),
+    ('↖', 0x5b09f4dd),
+    ('→', 0x77f828e9),
+    ('←', 0xf804a2fc),
+    ('↑', 0xe77df27d),
+    ('↓', 0x467c7c74),
+    ('↔', 0xa367f7fb),
+    ('⇐', 0x61b29946),
+    ('⇒', 0xafcd7a9a),
+    ('⇔', 0x3f049e41),
+    ('➜', 0x816f81d7),
+    ('➔', 0x816f81d7),
+    ('➡', 0x816f81d7),
+    ('❯', 0x50be1319),
+    ('❮', 0xcfccb3d1),
+    ('↩', 0xb2e01ca8),
+    ('↵', 0x254dd045),
+    ('☰', 0x4331f5b5),
+    ('⋮', 0xb00a80a5),
+    ('⋯', 0xb7900169),
+    ('⚠', 0x42af30fe),
+    ('ℹ', 0xe04a420d),
+    ('✉', 0x7496be31),
+    ('─', 0x1c714a3d),
+    ('│', 0x9b29ebdd),
+    ('┌', 0x35abf964),
+    ('┐', 0x5e2bb806),
+    ('└', 0xc61ddbac),
+    ('┘', 0x14f2a24a),
+    ('╭', 0x35abf964),
+    ('╮', 0x5e2bb806),
+    ('╰', 0xc61ddbac),
+    ('╯', 0x14f2a24a),
+    ('├', 0x407ecf91),
+    ('┤', 0xcb73dd41),
+    ('┬', 0x7637421f),
+    ('┴', 0xf1f8a077),
+    ('┼', 0x74ec1ed5),
+    ('═', 0x2d4a6285),
+    ('║', 0x3f4c4445),
+    ('╔', 0xae2281dd),
+    ('╗', 0x9f8d5901),
+    ('╚', 0x60837f61),
+    ('╝', 0x82431045),
+    ('█', 0xbdb18d21),
+    ('▀', 0x84ba1855),
+    ('▄', 0x93bb92ed),
+];
