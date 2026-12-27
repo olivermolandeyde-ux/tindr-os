@@ -3125,3 +3125,18 @@ utdragene begynner ofte med sidenes menytekst.
 - **Ikke forklart:** hvorfor VG og lifeinnorway.net ikke åpnet. Sidene er 509 og 240 kB, så
   det er ikke størrelsen. Trolig TLS; skymiljøet kan ikke prøve mot ekte servere. Den nye
   feilmeldingen skal vise årsaken.
+
+## 2026-12-27: store sider, to flaskehalser funnet med en 5 MB testside
+
+To ferske vurderinger ga 4/3 og 4/4 (krav 5); funnene er rettet. Testsiden i `app-nett` ble
+gjort 5 MB, og da kom det fram at store sider i praksis ikke gikk:
+
+- **TCP:** ZELQA sa bare fra om ledig plass når mottaksbufferen hadde vært helt full.
+  Tjeneren ventet derfor i sekunder for hver 32 kB. Nå sies det fra når det er plass til et
+  helt segment, og vinduet er 64 kB. 5 MB hentes på 4 s i QEMU (x86-64, emulert).
+- **Minnefordeleren i brukerprogrammene** gikk gjennom alle blokker ved hver tildeling.
+  Behandlingen av siden tok 219 s. Ledige blokker ligger nå i lister etter størrelse.
+- **SDK-skriptene** bygde ikke `zelqa-rt` og C-shimen på nytt når minnefordeleren ble endret.
+
+Dette kan forklare at VG (509 kB) ikke åpnet hos Oliver, som forrige notat lette etter i
+TLS: med ventingen i TCP rakk ikke siden fram innen 30 s. Ikke bekreftet på Olivers maskin.
