@@ -85,6 +85,39 @@ pub enum Error {
     TimedOut,
 }
 
+impl Error {
+    /// What went wrong, said to the one who asked for the page.
+    pub fn said(&self) -> &'static str {
+        match self {
+            Error::BadAddress => "adressen er ikke gyldig",
+            Error::NoNetwork => "maskinen har ikke nett",
+            Error::UnknownName => "navnet finnes ikke, eller navnetjeneren svarer ikke",
+            Error::Unreachable => "tjeneren svarer ikke, eller brøt forbindelsen",
+            Error::BadAnswer => "svaret kunne ikke leses, eller var større enn 8 MB",
+            Error::TooManyRedirects => "siden sender videre uten ende",
+            Error::TimedOut => "det tok for lang tid",
+            Error::Tls(why) => match why {
+                TlsError::Unsupported => "tjeneren krever en sikring ZELQA ikke har ennå (TLS)",
+                TlsError::PeerAlert => "tjeneren avslo den sikre forbindelsen (TLS)",
+                TlsError::UnknownIssuer => "sertifikatet er ikke utstedt av noen ZELQA stoler på",
+                TlsError::Expired => "sertifikatet er ikke gyldig nå; går klokken riktig?",
+                TlsError::HostnameMismatch => "sertifikatet gjelder et annet navn",
+                TlsError::BadCertificate => "sertifikatet kunne ikke leses",
+                TlsError::BadSignature => "en signatur fra tjeneren stemte ikke",
+                TlsError::TooLarge => {
+                    "tjeneren sendte mer enn ZELQA tar imot i den sikre forbindelsen"
+                }
+                TlsError::BadHandshake | TlsError::BadRecord | TlsError::BadKeyExchange => {
+                    "den sikre forbindelsen ble ikke forstått (TLS)"
+                }
+                TlsError::Decrypt | TlsError::Closed | TlsError::Incomplete | TlsError::Crypto => {
+                    "den sikre forbindelsen brøt sammen (TLS)"
+                }
+            },
+        }
+    }
+}
+
 /// The answer, and the address it came from after any redirects.
 #[derive(Debug, Clone)]
 pub struct Page {
@@ -180,6 +213,11 @@ impl Fetch {
             }
         }
         None
+    }
+
+    /// The address asked for now, after any sending on.
+    pub fn address(&self) -> String {
+        self.url.text()
     }
 
     /// How far the fetch has come, in hundredths, for a line that grows while it is

@@ -7848,3 +7848,18 @@ fn a_line_grows_across_the_page_while_it_is_on_its_way() {
     settle(&mut b);
     assert_eq!(b.app.loading(), 0);
 }
+
+#[test]
+fn why_a_page_did_not_come_is_said() {
+    let mut b = nett();
+    // What the machine gives when nothing came: no status, and the reason.
+    let why = (0, "tjeneren avslo den sikre forbindelsen (TLS)".to_string());
+    b.machine
+        .0
+        .borrow_mut()
+        .pages
+        .insert("https://lukket.no".into(), why);
+    visit(&mut b, "lukket.no");
+    b.shows("Fikk ikke hentet https://lukket.no: tjeneren avslo den sikre forbindelsen (TLS).");
+    assert!(page_text(&b).is_empty(), "the reason is no page");
+}

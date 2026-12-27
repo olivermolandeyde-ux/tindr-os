@@ -128,6 +128,7 @@ impl Web {
             connecting: &mut self.connecting,
         };
         let done = self.under_way[at].1.step(&mut sockets)?;
+        let asked = self.under_way[at].1.address();
         self.under_way.remove(at);
         Some(match done {
             Ok(page) => Ok(WebAnswer {
@@ -136,9 +137,15 @@ impl Web {
                 headers: page.response.headers,
                 body: page.response.body,
             }),
+            // No status a server can give: nothing came, and the body says why.
             Err(why) => {
                 zelqa_rt::say(&alloc::format!("app: fetch failed: {why:?}\n"));
-                Err(())
+                Ok(WebAnswer {
+                    status: 0,
+                    url: asked,
+                    headers: Vec::new(),
+                    body: why.said().as_bytes().to_vec(),
+                })
             }
         })
     }

@@ -236,6 +236,12 @@ app Nettleser {
         do {
             let svar = try await nett.hent(hvor)
             var tekst = try await svar.tekst()
+            // No answer at all: the text says why.
+            if svar.status == 0 {
+                melding = "Fikk ikke hentet \(hvor): \(tekst)."
+                henter = false
+                return false
+            }
             var fra = svar.adresse()
             let slag = svar.hode("content-type").små()
             var skrift = slag.erTom || slag.starterMed("text/")
