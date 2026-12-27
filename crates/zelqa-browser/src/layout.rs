@@ -221,6 +221,17 @@ pub enum Paint {
         /// How much of it is seen, of 255.
         seen: u8,
     },
+    /// The same over and over, to fill this.
+    Tiles {
+        rect: PxRect,
+        which: usize,
+        /// How large each is, and how far it is from one to the next.
+        size: (i32, i32),
+        step: (i32, i32),
+        /// Where the first of them begins, from the corner of `rect`: at it or before it.
+        begins: (i32, i32),
+        seen: u8,
+    },
     Image {
         rect: PxRect,
         src: String,
@@ -252,6 +263,7 @@ impl Paint {
             | Paint::Box { rect, .. }
             | Paint::Blend { rect, .. }
             | Paint::Picture { rect, .. }
+            | Paint::Tiles { rect, .. }
             | Paint::Image { rect, .. }
             | Paint::Input { rect, .. } => rect.y += by,
             Paint::Shade { rect, of, .. } => {

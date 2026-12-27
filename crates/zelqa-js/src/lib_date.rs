@@ -23,7 +23,11 @@ type Parts = [f64; 8];
 fn days_to(year: f64, month: f64) -> f64 {
     let year = year + floor(month / 12.0);
     let month = month - floor(month / 12.0) * 12.0;
-    let (y, m) = if month < 2.0 { (year - 1.0, month + 10.0) } else { (year, month - 2.0) };
+    let (y, m) = if month < 2.0 {
+        (year - 1.0, month + 10.0)
+    } else {
+        (year, month - 2.0)
+    };
     let era = floor(y / 400.0);
     let in_era = y - era * 400.0;
     let in_year = floor((153.0 * m + 2.0) / 5.0);
@@ -65,7 +69,11 @@ fn whole(p: &Parts) -> f64 {
 }
 
 fn in_range(t: f64) -> f64 {
-    if t.abs() <= 8.64e15 { trunc(t) + 0.0 } else { f64::NAN }
+    if t.abs() <= 8.64e15 {
+        trunc(t) + 0.0
+    } else {
+        f64::NAN
+    }
 }
 
 /// What the clock on the wall is ahead by, at a time: an hour, and two in summer.
@@ -86,19 +94,49 @@ fn ahead(t: f64) -> f64 {
 fn from_wall(wall: f64) -> f64 {
     let t = wall - HOUR;
     let summer = wall - 2.0 * HOUR;
-    if ahead(summer) == 2.0 * HOUR { summer } else { t }
+    if ahead(summer) == 2.0 * HOUR {
+        summer
+    } else {
+        t
+    }
 }
 
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 const DAYS: [&str; 7] = [
-    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
 ];
 const MAANEDER: [&str; 12] = [
-    "januar", "februar", "mars", "april", "mai", "juni", "juli", "august", "september",
-    "oktober", "november", "desember",
+    "januar",
+    "februar",
+    "mars",
+    "april",
+    "mai",
+    "juni",
+    "juli",
+    "august",
+    "september",
+    "oktober",
+    "november",
+    "desember",
 ];
 const DAGER: [&str; 7] = [
     "søndag", "mandag", "tirsdag", "onsdag", "torsdag", "fredag", "lørdag",
@@ -112,7 +150,12 @@ fn iso_text(t: f64) -> String {
     };
     format!(
         "{year}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}Z",
-        p[1] as i64 + 1, p[2] as i64, p[3] as i64, p[4] as i64, p[5] as i64, p[6] as i64
+        p[1] as i64 + 1,
+        p[2] as i64,
+        p[3] as i64,
+        p[4] as i64,
+        p[5] as i64,
+        p[6] as i64
     )
 }
 
@@ -130,14 +173,21 @@ fn date_words(t: f64) -> String {
     let p = parts(t + ahead(t));
     format!(
         "{} {} {:02} {:04}",
-        &DAYS[p[7] as usize][..3], &MONTHS[p[1] as usize][..3], p[2] as i64, p[0] as i64
+        &DAYS[p[7] as usize][..3],
+        &MONTHS[p[1] as usize][..3],
+        p[2] as i64,
+        p[0] as i64
     )
 }
 
 fn time_words(t: f64) -> String {
     let p = parts(t + ahead(t));
     let hours = (ahead(t) / HOUR) as i64;
-    let name = if hours == 2 { "Central European Summer Time" } else { "Central European Standard Time" };
+    let name = if hours == 2 {
+        "Central European Summer Time"
+    } else {
+        "Central European Standard Time"
+    };
     format!(
         "{:02}:{:02}:{:02} GMT+{hours:02}00 ({name})",
         p[3] as i64, p[4] as i64, p[5] as i64
@@ -163,7 +213,9 @@ fn read_iso(text: &str) -> Option<f64> {
     let digits = if sign == 0.0 { 4 } else { 6 };
     let mut p: Parts = [1970.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
     let number = |s: &str| -> Option<f64> {
-        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten()
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse().ok())
+            .flatten()
     };
     p[0] = number(rest.get(..digits)?)? * if sign < 0.0 { -1.0 } else { 1.0 };
     let mut rest = &rest[digits..];
@@ -189,7 +241,9 @@ fn read_iso(text: &str) -> Option<f64> {
         p[5] = number(more.get(..2)?)?;
         rest = &more[2..];
         if let Some(more) = rest.strip_prefix(['.', ',']) {
-            let end = more.find(|c: char| !c.is_ascii_digit()).unwrap_or(more.len());
+            let end = more
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(more.len());
             p[6] = trunc(format!("0.{}", &more[..end]).parse::<f64>().ok()? * 1000.0 + 1e-6);
             rest = &more[end..];
         }
@@ -208,7 +262,10 @@ fn read_iso(text: &str) -> Option<f64> {
                 _ => return None,
             };
             let digits: String = zone[1..].chars().filter(|c| *c != ':').collect();
-            let (h, m) = (number(digits.get(..2)?)?, digits.get(2..4).and_then(number).unwrap_or(0.0));
+            let (h, m) = (
+                number(digits.get(..2)?)?,
+                digits.get(2..4).and_then(number).unwrap_or(0.0),
+            );
             Some(wall - sign * (h * HOUR + m * 60_000.0))
         }
     }
@@ -225,10 +282,20 @@ fn read_words(text: &str) -> Option<f64> {
             for (at, part) in word.split(':').enumerate().take(3) {
                 p[3 + at] = floor(part.parse::<f64>().ok()?);
             }
-        } else if let Some(month) = MONTHS.iter().position(|m| low.len() >= 3 && m.to_lowercase().starts_with(&low[..3.min(low.len())]) && low.is_ascii()) {
+        } else if let Some(month) = MONTHS.iter().position(|m| {
+            low.len() >= 3
+                && m.to_lowercase().starts_with(&low[..3.min(low.len())])
+                && low.is_ascii()
+        }) {
             p[1] = month as f64;
-        } else if low == "z" || low.starts_with("gmt") || low.starts_with("utc") || low.starts_with(['+', '-']) {
-            let digits: String = low.trim_start_matches(|c: char| c.is_alphabetic()).to_string();
+        } else if low == "z"
+            || low.starts_with("gmt")
+            || low.starts_with("utc")
+            || low.starts_with(['+', '-'])
+        {
+            let digits: String = low
+                .trim_start_matches(|c: char| c.is_alphabetic())
+                .to_string();
             zone = Some(0.0);
             if digits.len() >= 5 {
                 let sign = if digits.starts_with('-') { -1.0 } else { 1.0 };
@@ -358,7 +425,11 @@ fn set(vm: &mut Vm, a: Args, which: usize, most: usize, utc: bool) -> Res {
 
 fn said(vm: &mut Vm, a: Args, f: impl Fn(f64) -> String) -> Res {
     let t = this_date(vm, a)?;
-    Ok(vm.text(&if t.is_nan() { "Invalid Date".to_string() } else { f(t) }))
+    Ok(vm.text(&if t.is_nan() {
+        "Invalid Date".to_string()
+    } else {
+        f(t)
+    }))
 }
 
 macro_rules! accessors {
@@ -382,14 +453,27 @@ fn set_up_dates(vm: &mut Vm) {
         let v = vm.arg(a, 0);
         Ok(Value::Num(read(&vm.to_string(&v)?)))
     });
-    vm.method(f, "UTC", 7, |vm, a| Ok(Value::Num(in_range(from_args(vm, a)?))));
+    vm.method(f, "UTC", 7, |vm, a| {
+        Ok(Value::Num(in_range(from_args(vm, a)?)))
+    });
     accessors!(
-        vm, proto,
-        ("FullYear", 0, 3), ("Month", 1, 2), ("Date", 2, 1), ("Hours", 3, 4),
-        ("Minutes", 4, 3), ("Seconds", 5, 2), ("Milliseconds", 6, 1), ("Day", 7, 0)
+        vm,
+        proto,
+        ("FullYear", 0, 3),
+        ("Month", 1, 2),
+        ("Date", 2, 1),
+        ("Hours", 3, 4),
+        ("Minutes", 4, 3),
+        ("Seconds", 5, 2),
+        ("Milliseconds", 6, 1),
+        ("Day", 7, 0)
     );
-    vm.method(proto, "getTime", 0, |vm, a| this_date(vm, a).map(Value::Num));
-    vm.method(proto, "valueOf", 0, |vm, a| this_date(vm, a).map(Value::Num));
+    vm.method(proto, "getTime", 0, |vm, a| {
+        this_date(vm, a).map(Value::Num)
+    });
+    vm.method(proto, "valueOf", 0, |vm, a| {
+        this_date(vm, a).map(Value::Num)
+    });
     vm.method(proto, "getYear", 0, |vm, a| {
         let Value::Num(year) = get(vm, a, 0, false)? else {
             return Ok(Value::Undef);
@@ -407,7 +491,11 @@ fn set_up_dates(vm: &mut Vm) {
     });
     vm.method(proto, "getTimezoneOffset", 0, |vm, a| {
         let t = this_date(vm, a)?;
-        Ok(Value::Num(if t.is_nan() { t } else { -ahead(t) / 60_000.0 }))
+        Ok(Value::Num(if t.is_nan() {
+            t
+        } else {
+            -ahead(t) / 60_000.0
+        }))
     });
     vm.method(proto, "toISOString", 0, |vm, a| {
         let t = this_date(vm, a)?;
@@ -418,9 +506,15 @@ fn set_up_dates(vm: &mut Vm) {
     });
     vm.method(proto, "toJSON", 1, |vm, a| {
         let t = this_date(vm, a)?;
-        Ok(if t.is_nan() { Value::Null } else { vm.text(&iso_text(t)) })
+        Ok(if t.is_nan() {
+            Value::Null
+        } else {
+            vm.text(&iso_text(t))
+        })
     });
-    vm.method(proto, "toString", 0, |vm, a| said(vm, a, |t| format!("{} {}", date_words(t), time_words(t))));
+    vm.method(proto, "toString", 0, |vm, a| {
+        said(vm, a, |t| format!("{} {}", date_words(t), time_words(t)))
+    });
     vm.method(proto, "toDateString", 0, |vm, a| said(vm, a, date_words));
     vm.method(proto, "toTimeString", 0, |vm, a| said(vm, a, time_words));
     let utc: Native = |vm, a| {
@@ -428,31 +522,52 @@ fn set_up_dates(vm: &mut Vm) {
             let p = parts(t);
             format!(
                 "{}, {:02} {} {:04} {:02}:{:02}:{:02} GMT",
-                &DAYS[p[7] as usize][..3], p[2] as i64, &MONTHS[p[1] as usize][..3], p[0] as i64,
-                p[3] as i64, p[4] as i64, p[5] as i64
+                &DAYS[p[7] as usize][..3],
+                p[2] as i64,
+                &MONTHS[p[1] as usize][..3],
+                p[0] as i64,
+                p[3] as i64,
+                p[4] as i64,
+                p[5] as i64
             )
         })
     };
     vm.method(proto, "toUTCString", 0, utc);
     vm.method(proto, "toGMTString", 0, utc);
-    vm.method(proto, "toLocaleString", 0, |vm, a| locale_date(vm, a, true, true));
-    vm.method(proto, "toLocaleDateString", 0, |vm, a| locale_date(vm, a, true, false));
-    vm.method(proto, "toLocaleTimeString", 0, |vm, a| locale_date(vm, a, false, true));
-    vm.method_sym(proto, sym::TO_PRIMITIVE, "[Symbol.toPrimitive]", 1, |vm, a| {
-        let (this, hint) = (vm.this(a), vm.arg(a, 0));
-        let numbers = vm.to_string(&hint)? == "number";
-        let order = if numbers { [n::value_of, n::to_string] } else { [n::to_string, n::value_of] };
-        for name in order {
-            let f = vm.get_name(&this, name)?;
-            if vm.is_callable(&f) {
-                let v = vm.call(&f, &this, &[])?;
-                if !matches!(v, Value::Obj(_)) {
-                    return Ok(v);
+    vm.method(proto, "toLocaleString", 0, |vm, a| {
+        locale_date(vm, a, true, true)
+    });
+    vm.method(proto, "toLocaleDateString", 0, |vm, a| {
+        locale_date(vm, a, true, false)
+    });
+    vm.method(proto, "toLocaleTimeString", 0, |vm, a| {
+        locale_date(vm, a, false, true)
+    });
+    vm.method_sym(
+        proto,
+        sym::TO_PRIMITIVE,
+        "[Symbol.toPrimitive]",
+        1,
+        |vm, a| {
+            let (this, hint) = (vm.this(a), vm.arg(a, 0));
+            let numbers = vm.to_string(&hint)? == "number";
+            let order = if numbers {
+                [n::value_of, n::to_string]
+            } else {
+                [n::to_string, n::value_of]
+            };
+            for name in order {
+                let f = vm.get_name(&this, name)?;
+                if vm.is_callable(&f) {
+                    let v = vm.call(&f, &this, &[])?;
+                    if !matches!(v, Value::Obj(_)) {
+                        return Ok(v);
+                    }
                 }
             }
-        }
-        vm.type_error("Cannot convert object to primitive value")
-    });
+            vm.type_error("Cannot convert object to primitive value")
+        },
+    );
 }
 
 // ----- numbers and dates as people write them -----
@@ -484,7 +599,13 @@ fn is_norwegian(locale: &str) -> bool {
 }
 
 /// How a date is to be written, as `Intl.DateTimeFormat` is told.
-fn date_as(vm: &mut Vm, t: f64, locale: &str, how: &Value, (date, time): (bool, bool)) -> Res<String> {
+fn date_as(
+    vm: &mut Vm,
+    t: f64,
+    locale: &str,
+    how: &Value,
+    (date, time): (bool, bool),
+) -> Res<String> {
     if t.is_nan() {
         return Ok("Invalid Date".to_string());
     }
@@ -524,7 +645,9 @@ fn date_as(vm: &mut Vm, t: f64, locale: &str, how: &Value, (date, time): (bool, 
             second = some("2-digit");
         }
     }
-    let nothing = [&week, &year, &month, &day, &hour, &minute, &second].iter().all(|p| p.is_none());
+    let nothing = [&week, &year, &month, &day, &hour, &minute, &second]
+        .iter()
+        .all(|p| p.is_none());
     if nothing && date {
         (year, month, day) = (some("numeric"), some("numeric"), some("numeric"));
     }
@@ -580,7 +703,11 @@ fn date_as(vm: &mut Vm, t: f64, locale: &str, how: &Value, (date, time): (bool, 
         let british = locale.starts_with("en-GB");
         let order = match (no, british) {
             (true, _) => [d, m, year_text],
-            (_, true) => [d.map(|d| format!("{d:0>2}")), m.map(|m| format!("{m:0>2}")), year_text],
+            (_, true) => [
+                d.map(|d| format!("{d:0>2}")),
+                m.map(|m| format!("{m:0>2}")),
+                year_text,
+            ],
             _ => [m, d, year_text],
         };
         let all: Vec<String> = order.into_iter().flatten().collect();
@@ -617,7 +744,9 @@ fn date_as(vm: &mut Vm, t: f64, locale: &str, how: &Value, (date, time): (bool, 
             all.push(format!("{:02}", p[5] as i64));
         }
         if !out.is_empty() {
-            let words = date_style.as_deref().is_some_and(|s| s == "full" || s == "long");
+            let words = date_style
+                .as_deref()
+                .is_some_and(|s| s == "full" || s == "long");
             out.push_str(match (no, words) {
                 (true, true) => " kl. ",
                 (true, _) => ", ",
@@ -630,7 +759,6 @@ fn date_as(vm: &mut Vm, t: f64, locale: &str, how: &Value, (date, time): (bool, 
     }
     Ok(out)
 }
-
 
 /// What `toLocaleString` of a number is told: `(locale, how)`.
 pub fn number_words(vm: &mut Vm, v: f64, a: Args) -> Res {
@@ -665,7 +793,12 @@ fn number_as(vm: &mut Vm, v: f64, locale: &str, how: &Value) -> Res<String> {
     let mut most = most;
     if short {
         let steps = match no {
-            true => [(1e12, " bill."), (1e9, " mrd."), (1e6, " mill."), (1e3, " k")],
+            true => [
+                (1e12, " bill."),
+                (1e9, " mrd."),
+                (1e6, " mill."),
+                (1e3, " k"),
+            ],
             false => [(1e12, "T"), (1e9, "B"), (1e6, "M"), (1e3, "K")],
         };
         if let Some((step, name)) = steps.into_iter().find(|s| v.abs() >= s.0) {
@@ -694,7 +827,11 @@ fn number_as(vm: &mut Vm, v: f64, locale: &str, how: &Value) -> Res<String> {
             match (no, out.strip_prefix('-')) {
                 (true, _) => format!("{out}\u{a0}{sign}"),
                 (false, minus) => {
-                    let space = if sign.len() == 3 && sign.is_ascii() { "\u{a0}" } else { "" };
+                    let space = if sign.len() == 3 && sign.is_ascii() {
+                        "\u{a0}"
+                    } else {
+                        ""
+                    };
                     let lead = if minus.is_some() { "-" } else { "" };
                     format!("{lead}{sign}{space}{}", minus.unwrap_or(&out))
                 }
@@ -834,48 +971,63 @@ fn set_up_intl(vm: &mut Vm) {
         let bind = vm.get(&f, bind)?;
         vm.call(&bind, &f, &[this])
     };
-    intl_maker(vm, intl, "DateTimeFormat", &[
-        ("#format", 1, |vm, a| date(vm, a).map(|t| vm.text(&t))),
-        ("formatToParts", 1, |vm, a| {
-            let text = date(vm, a)?;
-            Ok(part_list(vm, &text))
-        }),
-        ("formatRange", 2, |vm, a| {
-            let (locale, how) = kept(vm, a)?;
-            let mut all = Vec::new();
-            for at in 0..2 {
-                let v = vm.arg(a, at);
-                let t = vm.to_num(&v)?;
-                all.push(date_as(vm, t, &locale, &how, (true, false))?);
-            }
-            Ok(vm.text(&all.join(" – ")))
-        }),
-    ]);
-    intl_maker(vm, intl, "NumberFormat", &[
-        ("#format", 1, |vm, a| {
-            let (locale, how) = kept(vm, a)?;
-            let v = vm.arg(a, 0);
-            let v = match vm.to_numeric(&v)? {
-                Value::Big(b) => *b as f64,
-                Value::Num(v) => v,
-                _ => f64::NAN,
-            };
-            let text = number_as(vm, v, &locale, &how)?;
-            Ok(vm.text(&text))
-        }),
-        ("formatToParts", 1, |vm, a| {
-            let (locale, how) = kept(vm, a)?;
-            let v = vm.arg(a, 0);
-            let v = vm.to_num(&v)?;
-            let text = number_as(vm, v, &locale, &how)?;
-            Ok(part_list(vm, &text))
-        }),
-    ]);
-    intl_maker(vm, intl, "Collator", &[("#format", 2, |vm, a| {
-        let (x, y) = (vm.arg(a, 0), vm.arg(a, 1));
-        let (x, y) = (vm.to_string(&x)?, vm.to_string(&y)?);
-        Ok(Value::Num(super::lib_text::compare(&x, &y)))
-    })]);
+    intl_maker(
+        vm,
+        intl,
+        "DateTimeFormat",
+        &[
+            ("#format", 1, |vm, a| date(vm, a).map(|t| vm.text(&t))),
+            ("formatToParts", 1, |vm, a| {
+                let text = date(vm, a)?;
+                Ok(part_list(vm, &text))
+            }),
+            ("formatRange", 2, |vm, a| {
+                let (locale, how) = kept(vm, a)?;
+                let mut all = Vec::new();
+                for at in 0..2 {
+                    let v = vm.arg(a, at);
+                    let t = vm.to_num(&v)?;
+                    all.push(date_as(vm, t, &locale, &how, (true, false))?);
+                }
+                Ok(vm.text(&all.join(" – ")))
+            }),
+        ],
+    );
+    intl_maker(
+        vm,
+        intl,
+        "NumberFormat",
+        &[
+            ("#format", 1, |vm, a| {
+                let (locale, how) = kept(vm, a)?;
+                let v = vm.arg(a, 0);
+                let v = match vm.to_numeric(&v)? {
+                    Value::Big(b) => *b as f64,
+                    Value::Num(v) => v,
+                    _ => f64::NAN,
+                };
+                let text = number_as(vm, v, &locale, &how)?;
+                Ok(vm.text(&text))
+            }),
+            ("formatToParts", 1, |vm, a| {
+                let (locale, how) = kept(vm, a)?;
+                let v = vm.arg(a, 0);
+                let v = vm.to_num(&v)?;
+                let text = number_as(vm, v, &locale, &how)?;
+                Ok(part_list(vm, &text))
+            }),
+        ],
+    );
+    intl_maker(
+        vm,
+        intl,
+        "Collator",
+        &[("#format", 2, |vm, a| {
+            let (x, y) = (vm.arg(a, 0), vm.arg(a, 1));
+            let (x, y) = (vm.to_string(&x)?, vm.to_string(&y)?);
+            Ok(Value::Num(super::lib_text::compare(&x, &y)))
+        })],
+    );
     for (name, method) in [
         ("DateTimeFormat", "format"),
         ("NumberFormat", "format"),
@@ -890,31 +1042,41 @@ fn set_up_intl(vm: &mut Vm) {
             vm.getter(proto, key, method, bound);
         }
     }
-    intl_maker(vm, intl, "PluralRules", &[("select", 1, |vm, a| {
-        let v = vm.arg(a, 0);
-        let one = vm.to_num(&v)? == 1.0;
-        Ok(vm.text(if one { "one" } else { "other" }))
-    })]);
-    intl_maker(vm, intl, "ListFormat", &[("format", 1, |vm, a| {
-        let (locale, how) = kept(vm, a)?;
-        let or = option(vm, &how, "type")?.is_some_and(|t| t == "disjunction");
-        let of = vm.arg(a, 0);
-        let mut all = Vec::new();
-        for v in super::base::gather(vm, &of)? {
-            all.push(vm.to_string(&v)?);
-        }
-        let word = match (is_norwegian(&locale), or) {
-            (true, true) => " eller ",
-            (true, false) => " og ",
-            (false, true) => " or ",
-            (false, false) => " and ",
-        };
-        let last = all.pop().unwrap_or_default();
-        Ok(vm.text(&match all.is_empty() {
-            true => last,
-            false => all.join(", ") + word + &last,
-        }))
-    })]);
+    intl_maker(
+        vm,
+        intl,
+        "PluralRules",
+        &[("select", 1, |vm, a| {
+            let v = vm.arg(a, 0);
+            let one = vm.to_num(&v)? == 1.0;
+            Ok(vm.text(if one { "one" } else { "other" }))
+        })],
+    );
+    intl_maker(
+        vm,
+        intl,
+        "ListFormat",
+        &[("format", 1, |vm, a| {
+            let (locale, how) = kept(vm, a)?;
+            let or = option(vm, &how, "type")?.is_some_and(|t| t == "disjunction");
+            let of = vm.arg(a, 0);
+            let mut all = Vec::new();
+            for v in super::base::gather(vm, &of)? {
+                all.push(vm.to_string(&v)?);
+            }
+            let word = match (is_norwegian(&locale), or) {
+                (true, true) => " eller ",
+                (true, false) => " og ",
+                (false, true) => " or ",
+                (false, false) => " and ",
+            };
+            let last = all.pop().unwrap_or_default();
+            Ok(vm.text(&match all.is_empty() {
+                true => last,
+                false => all.join(", ") + word + &last,
+            }))
+        })],
+    );
     intl_maker(vm, intl, "RelativeTimeFormat", &[("format", 2, relative)]);
 }
 
@@ -937,12 +1099,42 @@ fn relative(vm: &mut Vm, a: Args) -> Res {
     let count = v.abs();
     let one = count == 1.0;
     let name = match (no, unit) {
-        (true, "second") => if one { "sekund" } else { "sekunder" },
-        (true, "minute") => if one { "minutt" } else { "minutter" },
-        (true, "hour") => if one { "time" } else { "timer" },
+        (true, "second") => {
+            if one {
+                "sekund"
+            } else {
+                "sekunder"
+            }
+        }
+        (true, "minute") => {
+            if one {
+                "minutt"
+            } else {
+                "minutter"
+            }
+        }
+        (true, "hour") => {
+            if one {
+                "time"
+            } else {
+                "timer"
+            }
+        }
         (true, "day") => "døgn",
-        (true, "week") => if one { "uke" } else { "uker" },
-        (true, "month") => if one { "måned" } else { "måneder" },
+        (true, "week") => {
+            if one {
+                "uke"
+            } else {
+                "uker"
+            }
+        }
+        (true, "month") => {
+            if one {
+                "måned"
+            } else {
+                "måneder"
+            }
+        }
         (true, "year") => "år",
         _ => unit,
     };

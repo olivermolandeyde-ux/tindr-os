@@ -7,7 +7,9 @@ use alloc::rc::Rc;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use super::ast::{Class, ClassMember, Decl, Expr, ForHead, Func, Item, Key, Kind, Member, Part, Pat, Stmt};
+use super::ast::{
+    Class, ClassMember, Decl, Expr, ForHead, Func, Item, Key, Kind, Member, Part, Pat, Stmt,
+};
 use super::lex::{Lexer, Read, Sign, Tok, Wrong};
 use super::names::{Name, Names, n};
 use super::text::Text;
@@ -510,7 +512,9 @@ impl Parser<'_, '_> {
         let bad = || self.wrong("Invalid destructuring assignment target");
         Ok(match e {
             Expr::Name(name, at) => Pat::Name(name, at),
-            Expr::Dot(_, _, false, _) | Expr::At(_, _, false, _) | Expr::Private(_, _, false, _)
+            Expr::Dot(_, _, false, _)
+            | Expr::At(_, _, false, _)
+            | Expr::Private(_, _, false, _)
                 if !binds =>
             {
                 Pat::To(e)
@@ -519,7 +523,11 @@ impl Parser<'_, '_> {
                 if !binds
                     && matches!(
                         *inner,
-                        Expr::Name(..) | Expr::Dot(..) | Expr::At(..) | Expr::Private(..) | Expr::Paren(_)
+                        Expr::Name(..)
+                            | Expr::Dot(..)
+                            | Expr::At(..)
+                            | Expr::Private(..)
+                            | Expr::Paren(_)
                     ) =>
             {
                 self.as_pattern(*inner, binds)?
@@ -888,7 +896,8 @@ impl Parser<'_, '_> {
                 let starts_async = self.is_word(n::async_);
                 let e = self.expr()?;
                 self.no_in = no_in;
-                let of = self.is_word(n::of) && !(starts_async && matches!(e, Expr::Name(..)) && !waits);
+                let of =
+                    self.is_word(n::of) && !(starts_async && matches!(e, Expr::Name(..)) && !waits);
                 if self.is_word(n::kw_in) || of {
                     let pat = self.as_pattern(e, false)?;
                     return self.for_each(ForHead::Pat(pat), waits);
@@ -1143,7 +1152,9 @@ impl Parser<'_, '_> {
     fn is_member_name(&mut self) -> Read<bool> {
         Ok(matches!(
             self.ahead()?.0,
-            Tok::Sign(Sign::ParOpen | Sign::Set | Sign::Semi | Sign::Close | Sign::Comma | Sign::Colon)
+            Tok::Sign(
+                Sign::ParOpen | Sign::Set | Sign::Semi | Sign::Close | Sign::Comma | Sign::Colon
+            )
         ))
     }
 
@@ -1314,14 +1325,22 @@ impl Parser<'_, '_> {
         if self.is(Sign::Arrow) {
             match left {
                 Expr::Name(name, at) => {
-                    return self.arrow(Vec::from([(Pat::Name(name, at), None)]), None, false, mark, from);
+                    return self.arrow(
+                        Vec::from([(Pat::Name(name, at), None)]),
+                        None,
+                        false,
+                        mark,
+                        from,
+                    );
                 }
                 Expr::Cover(items) => {
                     let (params, rest) = self.as_params(items)?;
                     return self.arrow(params, rest, false, mark, from);
                 }
                 // `async (…) => …`, which looked like a call.
-                Expr::Call(callee, items, false, _) if matches!(*callee, Expr::Name(n::async_, _)) => {
+                Expr::Call(callee, items, false, _)
+                    if matches!(*callee, Expr::Name(n::async_, _)) =>
+                {
                     let (params, rest) = self.as_params(items)?;
                     return self.arrow(params, rest, true, mark, from);
                 }
@@ -1345,12 +1364,14 @@ impl Parser<'_, '_> {
         if sign == Sign::Set {
             let pat = match left {
                 Expr::Array(_) | Expr::Object(_) => self.as_pattern(left, false)?,
-                Expr::Name(..) | Expr::Dot(..) | Expr::At(..) | Expr::Private(..) | Expr::Paren(_) => {
-                    match self.as_pattern(left, false) {
-                        Ok(pat) if !matches!(pat, Pat::Array(..) | Pat::Object(..)) => pat,
-                        _ => return self.wrong("Invalid left-hand side in assignment"),
-                    }
-                }
+                Expr::Name(..)
+                | Expr::Dot(..)
+                | Expr::At(..)
+                | Expr::Private(..)
+                | Expr::Paren(_) => match self.as_pattern(left, false) {
+                    Ok(pat) if !matches!(pat, Pat::Array(..) | Pat::Object(..)) => pat,
+                    _ => return self.wrong("Invalid left-hand side in assignment"),
+                },
                 _ => return self.wrong("Invalid left-hand side in assignment"),
             };
             self.go()?;
@@ -1369,7 +1390,10 @@ impl Parser<'_, '_> {
     /// `e`, which must be something that can be given a value.
     fn target(&self, e: Expr, or: &str) -> Read<Expr> {
         match e {
-            Expr::Name(..) | Expr::Dot(_, _, false, _) | Expr::At(_, _, false, _) | Expr::Private(_, _, false, _) => Ok(e),
+            Expr::Name(..)
+            | Expr::Dot(_, _, false, _)
+            | Expr::At(_, _, false, _)
+            | Expr::Private(_, _, false, _) => Ok(e),
             Expr::Paren(inner) => self.target(*inner, or),
             _ => self.wrong(or),
         }
@@ -1398,7 +1422,12 @@ impl Parser<'_, '_> {
                 self.tok,
                 Tok::End
                     | Tok::Sign(
-                        Sign::Semi | Sign::Close | Sign::ParClose | Sign::SqClose | Sign::Comma | Sign::Colon
+                        Sign::Semi
+                            | Sign::Close
+                            | Sign::ParClose
+                            | Sign::SqClose
+                            | Sign::Comma
+                            | Sign::Colon
                     )
                     | Tok::Word(n::kw_in | n::of, false)
             )
@@ -1447,12 +1476,22 @@ impl Parser<'_, '_> {
                     if power == 0 || power <= least {
                         return Ok(left);
                     }
-                    if sign == Sign::Pow && matches!(left, Expr::Unary(..) | Expr::Typeof(_) | Expr::Void(_) | Expr::Delete(_) | Expr::Await(_)) {
+                    if sign == Sign::Pow
+                        && matches!(
+                            left,
+                            Expr::Unary(..)
+                                | Expr::Typeof(_)
+                                | Expr::Void(_)
+                                | Expr::Delete(_)
+                                | Expr::Await(_)
+                        )
+                    {
                         return self.wrong("Unary operator used immediately before exponentiation expression. Parenthesis must be used to disambiguate operator precedence");
                     }
                     self.go()?;
                     // `**` binds to the right.
-                    let right = self.deeper(|p| p.binary(if sign == Sign::Pow { power - 1 } else { power }))?;
+                    let right = self
+                        .deeper(|p| p.binary(if sign == Sign::Pow { power - 1 } else { power }))?;
                     let (l, r) = (Box::new(left), Box::new(right));
                     left = match sign {
                         Sign::And | Sign::Or | Sign::Else => {
@@ -1934,7 +1973,8 @@ fn only_binds(pat: &Pat) -> bool {
                 && rest.as_ref().is_none_or(|p| only_binds(p))
         }
         Pat::Object(props, rest) => {
-            props.iter().all(|(_, p, _)| only_binds(p)) && rest.as_ref().is_none_or(|p| only_binds(p))
+            props.iter().all(|(_, p, _)| only_binds(p))
+                && rest.as_ref().is_none_or(|p| only_binds(p))
         }
     }
 }

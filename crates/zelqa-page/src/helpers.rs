@@ -104,11 +104,16 @@ const ALL: &[(&str, u32, Native)] = &[
         page(vm).customs = true;
         Ok(Value::Undef)
     }),
+    ("version", 0, |vm, _| {
+        Ok(Value::Num(page(vm).version as f64))
+    }),
     ("isQuiet", 0, |vm, _| Ok(Value::Bool(page(vm).quiet))),
     ("script", 2, |vm, a| {
         let id = node_of(vm, a, 0);
         let ordered = vm.truthy(&vm.arg(a, 1));
-        if id != NONE {
+        if let Some(n) = node_mut(vm, id) {
+            // Written into the page, it is run after all.
+            n.begun &= !ordered;
             crate::load::found(vm, id, ordered)?;
         }
         Ok(Value::Undef)
@@ -120,6 +125,38 @@ const ALL: &[(&str, u32, Native)] = &[
             Some(place) => list_of(vm, &place),
             None => Value::Null,
         })
+    }),
+    ("style", 3, |vm, a| {
+        let id = node_of(vm, a, 0);
+        let (part, name) = (string_arg(vm, a, 1)?, string_arg(vm, a, 2)?);
+        let p = page_of(vm);
+        let Some(measure) = p.measure.clone() else {
+            return Ok(Value::Null);
+        };
+        let root = || match nodes::picture_of(vm, p.doc, 0) {
+            Some(zelqa_browser::html::Node::Element(root)) => Some(root),
+            _ => None,
+        };
+        let said = measure.style(&root, p.version, (id, &part), &name);
+        Ok(said.map_or(Value::Null, |v| Value::Str(Text::from(v))))
+    }),
+    ("styleNames", 0, |vm, _| {
+        let all = zelqa_browser::web::style::names().into_iter();
+        let all = all.map(|name| vm.text(name)).collect();
+        Ok(vm.list(all))
+    }),
+    ("reach", 1, |vm, a| {
+        // How far right and down what is in it goes.
+        let id = node_of(vm, a, 0);
+        let mut far = (f32::MIN, f32::MIN);
+        let mut left = nodes::children(vm, id);
+        while let Some(at) = left.pop() {
+            if let Some([x, y, w, h]) = nodes::place_of(vm, at) {
+                far = (far.0.max(x + w), far.1.max(y + h));
+            }
+            left.extend(nodes::children(vm, at));
+        }
+        Ok(list_of(vm, &[far.0, far.1]))
     }),
     ("under", 2, |vm, a| {
         let (x, y) = (vm.arg(a, 0), vm.arg(a, 1));
@@ -134,7 +171,11 @@ const ALL: &[(&str, u32, Native)] = &[
                 (found, best) = (id, size);
             }
         }
-        Ok(if found == NONE { Value::Null } else { Value::Obj(found) })
+        Ok(if found == NONE {
+            Value::Null
+        } else {
+            Value::Obj(found)
+        })
     }),
     ("isLaid", 0, |vm, _| Ok(Value::Bool(page(vm).laid))),
     ("view", 0, |vm, _| {
@@ -205,7 +246,9 @@ const ALL: &[(&str, u32, Native)] = &[
     }),
     ("ticked", 1, |vm, a| {
         let id = node_of(vm, a, 0);
-        Ok(node(vm, id).and_then(|n| n.on).map_or(Value::Null, Value::Bool))
+        Ok(node(vm, id)
+            .and_then(|n| n.on)
+            .map_or(Value::Null, Value::Bool))
     }),
     ("setTicked", 2, |vm, a| {
         let id = node_of(vm, a, 0);
@@ -263,6 +306,19 @@ const ALL: &[(&str, u32, Native)] = &[
         let all = all.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&all);
         let text = String::from_utf8_lossy(all);
         Ok(vm.text(&text))
+    }),
+    ("digest", 2, |vm, a| {
+        use sha2::Digest;
+        let name = string_arg(vm, a, 0)?;
+        let of = bytes_of(vm, &vm.arg(a, 1));
+        let sum = match name.as_str() {
+            "SHA-1" => sha1::Sha1::digest(&of).to_vec(),
+            "SHA-256" => sha2::Sha256::digest(&of).to_vec(),
+            "SHA-384" => sha2::Sha384::digest(&of).to_vec(),
+            "SHA-512" => sha2::Sha512::digest(&of).to_vec(),
+            _ => return Ok(Value::Null),
+        };
+        bytes(vm, sum)
     }),
     ("random", 1, |vm, a| {
         if let Value::Obj(id) = vm.arg(a, 0)

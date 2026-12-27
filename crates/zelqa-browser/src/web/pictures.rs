@@ -13,7 +13,7 @@ use super::value::{Units, length};
 use crate::html::Element;
 
 /// The most pictures of one page, and the most pixels of them all together: 24 MiB.
-pub const MOST: usize = 64;
+pub const MOST: usize = 400;
 pub const MOST_PIXELS: usize = 6 * 1024 * 1024;
 
 /// A picture that has been unpacked: its pixels from the top left, `0xAARRGGBB`, the
@@ -94,6 +94,48 @@ impl Pictures {
         }
         None
     }
+}
+
+/// The address in `url(…)`, the first there is in a value.
+pub fn address(value: &str) -> Option<&str> {
+    let at = value.find("url(").or_else(|| value.find("URL("))?;
+    let inner = value[at + 4..].trim_start();
+    let quote = inner.chars().next().filter(|c| matches!(c, '"' | '\''));
+    let found = match quote {
+        Some(quote) => inner[1..].split(quote).next()?,
+        None => inner.split(')').next()?.trim(),
+    };
+    (!found.is_empty()).then_some(found)
+}
+
+/// Parts an address in a sheet from that of the sheet, which it is read from.
+pub const FROM: char = '\u{1}';
+
+/// `value` with what its addresses are read from put before each: that of the sheet it
+/// stands in, which is not that of the page.
+pub fn told(value: &str, from: &str) -> String {
+    let mut out = String::with_capacity(value.len() + from.len() + 8);
+    let mut rest = value;
+    while let Some(at) = rest.find("url(") {
+        let inner = rest[at + 4..].trim_start();
+        let quote = inner.chars().next().filter(|c| matches!(c, '"' | '\''));
+        out.push_str(&rest[..at + 4]);
+        out.extend(quote);
+        rest = &inner[quote.map_or(0, char::len_utf8)..];
+        let own = rest
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("data:"));
+        if !own && !rest.starts_with(['#', FROM]) {
+            out.push_str(from);
+            out.push(FROM);
+        }
+        // Past what is in it, which may name another.
+        let end = rest.find(quote.unwrap_or(')')).unwrap_or(rest.len());
+        out.push_str(&rest[..end]);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The width a picture is taken at, where there is a choice: as wide as the column

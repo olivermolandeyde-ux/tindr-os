@@ -46,6 +46,44 @@ pub struct Shade {
     pub inside: bool,
 }
 
+/// How large a picture behind a box is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Spread {
+    Said([Len; 2]),
+    /// As small as it can be and leave nothing bare, or as large as it can be and be whole.
+    Cover,
+    Contain,
+}
+
+/// How a picture behind a box goes on beside itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Again {
+    On,
+    Once,
+    /// Made so large that a whole number of them fits, or with even room between them.
+    Round,
+    Space,
+}
+
+/// A part of a box: with its lines, inside them, or only what it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Border,
+    Padding,
+    Content,
+}
+
+impl Part {
+    fn named(word: &str) -> Option<Part> {
+        Some(match word {
+            "border-box" => Part::Border,
+            "padding-box" => Part::Padding,
+            "content-box" => Part::Content,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Position {
     Normal,
@@ -261,15 +299,20 @@ pub struct Look {
     pub blends: Vec<Blend>,
     /// How large each of them is, where it stands and how it goes on: the first of each
     /// for the first of them, and over again when there are fewer.
-    pub sizes: Vec<[Len; 2]>,
+    pub sizes: Vec<Spread>,
     pub places: Vec<[Place; 2]>,
-    /// Whether there is only one across, and only one down.
-    pub once: Vec<[bool; 2]>,
+    /// How it goes on across, and down.
+    pub again: Vec<[Again; 2]>,
+    /// Which part of the box each is placed in, and which it is seen in.
+    pub begins_in: Vec<Part>,
+    pub seen_in: Vec<Part>,
     /// Only the words show what is behind them.
     pub in_words: bool,
     pub opacity: f32,
     pub hidden: bool,
     pub cut: bool,
+    /// The only part of it that is seen, when it stands free: from its corner to each side.
+    pub clip: Option<[Len; 4]>,
     /// Cut, but what is outside can be scrolled to.
     pub scrolls: bool,
     /// Keeps to itself what floats in it, and stands beside what floats next to it.
@@ -389,7 +432,9 @@ impl Look {
             blends: Vec::new(),
             sizes: Vec::new(),
             places: Vec::new(),
-            once: Vec::new(),
+            again: Vec::new(),
+            begins_in: Vec::new(),
+            seen_in: Vec::new(),
             in_words: false,
             opacity: 1.0,
             hidden: false,
@@ -398,6 +443,7 @@ impl Look {
             holds: None,
             sealed: false,
             cut: false,
+            clip: None,
             scrolls: false,
             closed: false,
             caption: false,
@@ -490,6 +536,11 @@ impl Look {
             names: self.names.clone(),
             ..Look::first()
         }
+    }
+
+    /// Whether there is a line on this side.
+    pub fn is_lined(&self, side: usize) -> bool {
+        self.lined[side]
     }
 
     pub fn size(&self) -> u32 {
@@ -836,6 +887,12 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         "background" | "background-color" => {
             look.paper = from.paper;
             look.blends = from.blends.clone();
+            if name == "background" {
+                (look.sizes, look.places) = (from.sizes.clone(), from.places.clone());
+                look.again = from.again.clone();
+                look.begins_in = from.begins_in.clone();
+                look.seen_in = from.seen_in.clone();
+            }
         }
         "background-image" => look.blends = from.blends.clone(),
         "display" => look.display = from.display,
@@ -1161,22 +1218,37 @@ fn placed_at(value: &str, units: &Units) -> [Place; 2] {
 }
 
 /// `background-size` for one layer; `auto` is all the room.
-fn sized_as(value: &str, units: &Units) -> [Len; 2] {
+fn sized_as(value: &str, units: &Units) -> Spread {
+    match value.trim() {
+        "cover" => return Spread::Cover,
+        "contain" => return Spread::Contain,
+        _ => {}
+    }
     let words = split_top(value, ' ');
     let part = |n: usize| {
         let own = words.get(n).and_then(|w| length(w, units));
         own.filter(|l| matches!(l, Len::Sum(..)))
             .unwrap_or(Len::Auto)
     };
-    [part(0), part(1)]
+    Spread::Said([part(0), part(1)])
 }
 
-fn goes_once(value: &str) -> [bool; 2] {
-    let has = |word: &str| value.split_ascii_whitespace().any(|w| w == word);
-    match (has("repeat-x"), has("repeat-y")) {
-        (true, _) => [false, true],
-        (_, true) => [true, false],
-        _ => [has("no-repeat"); 2],
+fn goes_on(value: &str) -> [Again; 2] {
+    let mut said = value.split_ascii_whitespace().filter_map(|w| {
+        Some(match w {
+            "repeat-x" => (Again::On, Again::Once),
+            "repeat-y" => (Again::Once, Again::On),
+            "repeat" => (Again::On, Again::On),
+            "no-repeat" => (Again::Once, Again::Once),
+            "round" => (Again::Round, Again::Round),
+            "space" => (Again::Space, Again::Space),
+            _ => return None,
+        })
+    });
+    match (said.next(), said.next()) {
+        (Some(a), Some(b)) => [a.0, b.1],
+        (Some(a), None) => [a.0, a.1],
+        _ => [Again::On; 2],
     }
 }
 
@@ -1447,6 +1519,9 @@ fn line_height(value: &str, units: &Units, px: f32) -> Option<LineHeight> {
     if value == "normal" {
         return Some(LineHeight::Normal);
     }
+    if value.starts_with('-') {
+        return None;
+    }
     if let Some((times, "")) = number(value) {
         return Some(LineHeight::Times(times.clamp(0.0, 20.0)));
     }
@@ -1607,13 +1682,25 @@ fn set(
             };
         }
         "margin" => four("", value, len, &mut look.margin),
-        "padding" => four("", value, len, &mut look.padding),
-        "width" | "inline-size" => look.width = sized(value, units).unwrap_or(Len::Auto),
-        "height" | "block-size" => look.height = sized(value, units).unwrap_or(Len::Auto),
-        "min-width" | "min-inline-size" => look.least[0] = sized(value, units).unwrap_or(Len::Auto),
-        "min-height" | "min-block-size" => look.least[1] = sized(value, units).unwrap_or(Len::Auto),
-        "max-width" | "max-inline-size" => look.most[0] = sized(value, units).unwrap_or(Len::Auto),
-        "max-height" | "max-block-size" => look.most[1] = sized(value, units).unwrap_or(Len::Auto),
+        "padding" => four("", value, |w| len(w).filter(not_below), &mut look.padding),
+        "width" | "inline-size" => {
+            look.width = size_said(name, value, units).unwrap_or(look.width.clone());
+        }
+        "height" | "block-size" => {
+            look.height = size_said(name, value, units).unwrap_or(look.height.clone());
+        }
+        "min-width" | "min-inline-size" => {
+            look.least[0] = size_said(name, value, units).unwrap_or(look.least[0].clone());
+        }
+        "min-height" | "min-block-size" => {
+            look.least[1] = size_said(name, value, units).unwrap_or(look.least[1].clone());
+        }
+        "max-width" | "max-inline-size" => {
+            look.most[0] = size_said(name, value, units).unwrap_or(look.most[0].clone());
+        }
+        "max-height" | "max-block-size" => {
+            look.most[1] = size_said(name, value, units).unwrap_or(look.most[1].clone());
+        }
         "box-sizing" => look.border_box = value == "border-box",
         "object-fit" => {
             look.fit = match value {
@@ -1672,15 +1759,16 @@ fn set(
         }
         "border-width" => four("", value, |w| width_of_line(w, units), &mut look.border),
         "background-color" => look.paper = color(value).unwrap_or(look.paper),
-        "background-image" => look.blends = blends(value, units, current),
+        "background-image" => look.blends = blends(raw, value, units, current),
         "background" => {
-            look.blends = blends(value, units, current);
-            (look.sizes, look.places, look.once) = (Vec::new(), Vec::new(), Vec::new());
+            look.blends = blends(raw, value, units, current);
+            (look.sizes, look.places, look.again) = (Vec::new(), Vec::new(), Vec::new());
+            (look.begins_in, look.seen_in) = (Vec::new(), Vec::new());
             let layers = split_top(value, ',');
-            for layer in layers.iter().filter(|l| l.contains("gradient(")).take(8) {
+            for layer in layers.iter().take(16) {
                 let bare: Vec<&str> = split_top(layer, ' ')
                     .into_iter()
-                    .filter(|w| !w.contains("gradient("))
+                    .filter(|w| !w.contains("gradient(") && !w.starts_with("url("))
                     .collect();
                 // Where it stands is before the stroke, and how large it is after it.
                 let bare = bare.join(" ").replace('/', " / ");
@@ -1689,7 +1777,12 @@ fn set(
                 let size = halves.next().unwrap_or("");
                 look.places.push(placed_at(place, units));
                 look.sizes.push(sized_as(size, units));
-                look.once.push(goes_once(&bare));
+                look.again.push(goes_on(&bare));
+                let mut parts = bare.split_ascii_whitespace().filter_map(Part::named);
+                let first = parts.next();
+                look.begins_in.push(first.unwrap_or(Part::Padding));
+                let seen = parts.next().or(first);
+                look.seen_in.push(seen.unwrap_or(Part::Border));
             }
             look.paper = Ink::NONE;
             // The last of several layers is the one that has a colour.
@@ -1811,7 +1904,23 @@ fn set(
                 look.scrolls = matches!(last, Some("auto" | "scroll" | "overlay"));
             }
         }
-        "clip" => look.cut = look.cut || value.starts_with("rect"),
+        "clip" => {
+            let inner = value
+                .strip_prefix("rect(")
+                .and_then(|v| v.strip_suffix(')'));
+            let sides = inner.map(|v| {
+                let at = if v.contains(',') { ',' } else { ' ' };
+                split_top(v, at)
+                    .iter()
+                    .map(|w| len(w))
+                    .collect::<Option<Vec<Len>>>()
+            });
+            match sides {
+                Some(Some(sides)) => look.clip = <[Len; 4]>::try_from(sides).ok(),
+                None if value == "auto" => look.clip = None,
+                _ => {}
+            }
+        }
         "clip-path" => {
             // Used to hide words that are only to be read aloud.
             if value.replace(' ', "") == "inset(50%)" || value.starts_with("inset(100%") {
@@ -1821,24 +1930,64 @@ fn set(
             }
         }
         "background-size" => {
-            let each = split_top(value, ',').into_iter().take(8);
+            let each = split_top(value, ',').into_iter().take(16);
             look.sizes = each.map(|v| sized_as(v, units)).collect();
         }
         "background-position" => {
-            let each = split_top(value, ',').into_iter().take(8);
+            let each = split_top(value, ',').into_iter().take(16);
             look.places = each.map(|v| placed_at(v, units)).collect();
         }
         "background-repeat" => {
-            let each = split_top(value, ',').into_iter().take(8);
-            look.once = each.map(goes_once).collect();
+            let each = split_top(value, ',').into_iter().take(16);
+            look.again = each.map(goes_on).collect();
         }
-        "background-clip" | "-webkit-background-clip" => look.in_words = value.contains("text"),
+        "background-position-x" | "background-position-y" => {
+            let side = usize::from(name.ends_with('y'));
+            for (n, one) in split_top(value, ',').into_iter().take(16).enumerate() {
+                let one = match one {
+                    "x-start" => "left",
+                    "x-end" => "right",
+                    "y-start" => "top",
+                    "y-end" => "bottom",
+                    one => one,
+                };
+                let named = ["left", "right", "top", "bottom", "center"].contains(&one);
+                let whole = match side {
+                    1 if !named => format!("0 {one}"),
+                    _ => one.to_string(),
+                };
+                if look.places.len() <= n {
+                    look.places.push([Place::default(); 2]);
+                }
+                look.places[n][side] = placed_at(&whole, units)[side];
+            }
+        }
+        "background-origin" => {
+            look.begins_in = split_top(value, ',')
+                .into_iter()
+                .filter_map(Part::named)
+                .collect();
+        }
+        "background-clip" | "-webkit-background-clip" => {
+            look.in_words = value.contains("text");
+            look.seen_in = split_top(value, ',')
+                .into_iter()
+                .filter_map(Part::named)
+                .collect();
+        }
         "-webkit-text-fill-color" => look.ink = color(value).unwrap_or(look.ink),
         "box-shadow" => look.shades = shades(value, units, current),
         "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image" => {
             look.masked = value.contains('(');
         }
-        "z-index" => look.layer = value.parse().ok(),
+        "z-index" => {
+            let far = |v: i64| v.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+            match value.parse::<i64>() {
+                Ok(v) => look.layer = Some(far(v)),
+                Err(_) if value == "auto" => look.layer = None,
+                Err(_) => {}
+            }
+        }
         "transform" | "translate" => look.shift = shifted(name, value, units),
         "list-style-position" => look.sign_inside = value == "inside",
         "list-style" | "list-style-type" => {
@@ -2013,7 +2162,7 @@ fn set(
             if let Some(side) = name.strip_prefix("margin-") {
                 four(side, value, len, &mut look.margin);
             } else if let Some(side) = name.strip_prefix("padding-") {
-                four(side, value, len, &mut look.padding);
+                four(side, value, |w| len(w).filter(not_below), &mut look.padding);
             } else if let Some(rest) = name.strip_prefix("border") {
                 border(look, rest.trim_start_matches('-'), value, units);
             }
@@ -2031,18 +2180,38 @@ fn sized(value: &str, units: &Units) -> Option<Len> {
     }
 }
 
+/// The width or height of a box as it is said; `None` when it is no such thing, which is
+/// then as if nobody had said it.
+fn size_said(name: &str, value: &str, units: &Units) -> Option<Len> {
+    match (value, name.starts_with("max-")) {
+        ("none", false) | ("auto", true) | ("content", _) => return None,
+        _ => {}
+    }
+    let sum = value.contains('(');
+    sized(value, units).filter(|l| sum || not_below(l))
+}
+
+/// Whether a length is not below nothing, as far as can be told.
+fn not_below(len: &Len) -> bool {
+    !matches!(len, Len::Sum(px, share) if *px < 0.0 || *share < 0.0)
+}
+
 fn width_of_line(word: &str, units: &Units) -> Option<i32> {
     match word {
         "thin" => Some(1),
         "medium" => Some(3),
         "thick" => Some(5),
         _ => {
-            let Len::Sum(px, _) = length(word, units)? else {
+            let len = length(word, units)?;
+            let Len::Sum(px, _) = len else {
                 return None;
             };
+            if px < 0.0 && !word.contains('(') {
+                return None;
+            }
             // The thinnest line that is there at all can be seen.
             Some(if px > 0.0 {
-                (px as i32).clamp(1, 200)
+                (px as i32).clamp(1, 10_000)
             } else {
                 0
             })
@@ -2071,14 +2240,24 @@ fn border(look: &mut Look, rest: &str, value: &str, units: &Units) {
         _ => {
             let (mut lined, mut wide, mut color) = (false, 3, current);
             let mut how = Stroke::Solid;
+            // Each may be said once; with anything else in it nothing of it counts.
+            let mut said = [false; 3];
             for word in split_top(value, ' ') {
-                if let Some(on) = line_style(word) {
+                let kind = if let Some(on) = line_style(word) {
                     lined = on;
                     how = stroke(word).unwrap_or_default();
+                    0
                 } else if let Some(w) = width_of_line(word, units) {
                     wide = w;
+                    1
                 } else if let Some(c) = ink(word, current) {
                     color = c;
+                    2
+                } else {
+                    return;
+                };
+                if core::mem::replace(&mut said[kind], true) {
+                    return;
                 }
             }
             for &side in which {

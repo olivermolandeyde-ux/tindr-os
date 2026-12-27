@@ -314,10 +314,19 @@ mod tests {
         assert_eq!(size(&head(640, 480, 8)), Some((640, 480)));
         // Only the head is here, so nothing decodes; what is told apart is whether the
         // size is let through to the decoder at all.
-        let let_through = |w, h, depth| fits(&head(w, h, depth)).is_some();
+        let let_through = |w, h, depth| fits(&head(w, h, depth), MAX_PIXELS).is_some();
         assert!(let_through(2560, 1440, 8));
-        assert!(!let_through(2561, 1440, 8));
-        assert!(!let_through(8193, 1, 8));
+        // A larger one is made smaller while it is unpacked, but not one whose rows do
+        // not come in order, nor one of more pixels than there is time for.
+        assert_eq!(
+            super::held(&head(2940, 1666, 8), MAX_PIXELS),
+            Some((1470, 833))
+        );
+        let mut mixed = head(2940, 1666, 8);
+        mixed[28] = 1;
+        assert!(fits(&mixed, MAX_PIXELS).is_none());
+        assert!(!let_through(16_385, 1, 8));
+        assert!(!let_through(8192, 4096, 8));
         assert!(!let_through(0, 1, 8));
         // A photograph of a telephone is a JPEG, and is let through at half its size.
         let photo = |w: u16, h: u16| {
@@ -327,11 +336,13 @@ mod tests {
             jpeg.push(3);
             jpeg
         };
-        assert_eq!(super::held(&photo(4032, 3024)), Some((2016, 1512)));
-        assert!(fits(&photo(4032, 3024)).is_some());
-        assert!(fits(&photo(8000, 6000)).is_none());
+        assert_eq!(
+            super::held(&photo(4032, 3024), MAX_PIXELS),
+            Some((2016, 1512))
+        );
+        assert!(fits(&photo(4032, 3024), MAX_PIXELS).is_some());
+        assert!(fits(&photo(8000, 6000), MAX_PIXELS).is_none());
         assert!(let_through(1920, 960, 16));
-        assert!(!let_through(2560, 1440, 16));
     }
 
     #[test]

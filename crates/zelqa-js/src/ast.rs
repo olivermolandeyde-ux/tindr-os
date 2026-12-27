@@ -187,7 +187,11 @@ pub enum Stmt {
     Break(Option<Name>, u32),
     Continue(Option<Name>, u32),
     Throw(Expr, u32),
-    Try(Vec<Stmt>, Option<(Option<Pat>, Vec<Stmt>)>, Option<Vec<Stmt>>),
+    Try(
+        Vec<Stmt>,
+        Option<(Option<Pat>, Vec<Stmt>)>,
+        Option<Vec<Stmt>>,
+    ),
     Switch(Expr, Vec<(Option<Expr>, Vec<Stmt>)>),
     Label(Name, Box<Stmt>),
     Block(Vec<Stmt>),

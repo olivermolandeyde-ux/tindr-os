@@ -16,7 +16,7 @@ use super::out::{Shown, show, show_with, words};
 use super::pictures::{Pictures, Pix};
 use super::sheet::{Sheets, split_top};
 use super::value::{Ink, Len, Names, Units, filled, ink, length};
-use crate::html::parse_page;
+use crate::html::{Element, Node, parse_page};
 use crate::layout::{Action, Paint, PxRect, Round, Stroke};
 use zelqa_design::Color;
 
@@ -2535,10 +2535,13 @@ fn a_picture_is_asked_for_once_and_its_name_stands_until_it_comes() {
     assert!(!pictures.take("a.png", Some(picture_of(3000, 3000))));
     assert!(pictures.take("b.png", Some(picture_of(2000, 2000))));
     assert!(!pictures.take("c.png", Some(picture_of(2000, 2000))));
-    let many: String = (0..100).map(|n| format!("<img src={n}.png>")).collect();
+    let many: String = (0..500).map(|n| format!("<img src={n}.png>")).collect();
     let pictures = Pictures::default();
     pictured("", &many, &pictures);
-    assert_eq!(core::iter::from_fn(|| pictures.wants()).count(), 64);
+    assert_eq!(
+        core::iter::from_fn(|| pictures.wants()).count(),
+        super::pictures::MOST
+    );
 }
 
 #[test]
@@ -4226,4 +4229,173 @@ fn a_picture_of_a_set_is_as_wide_as_the_page_says() {
     assert_eq!(of(""), (0, 0, 800, 400));
     // What the page's style says still counts most.
     assert_eq!(of("sizes=10vw style='width:200px'"), (0, 0, 200, 100));
+}
+
+type Tile = (PxRect, (i32, i32), (i32, i32), (i32, i32));
+
+/// What is painted of the pictures behind boxes.
+fn tiles(shown: &Shown) -> Vec<Tile> {
+    let all = shown.layout.paints.iter().filter_map(|p| match p {
+        Paint::Tiles {
+            rect,
+            size,
+            step,
+            begins,
+            ..
+        } => Some((*rect, *size, *step, *begins)),
+        _ => None,
+    });
+    all.collect()
+}
+
+#[test]
+fn pictures_stand_behind_boxes_as_the_page_says() {
+    let of = |said: &str| {
+        let mut sheets = Sheets::default();
+        sheets.add_from(
+            &format!(
+                "body {{ margin: 0 }} div {{ width: 100px; height: 60px; padding: 10px;\
+                 border: 5px solid #000; background: url(a.png) {said} }}"
+            ),
+            "https://x.no/s/a.css",
+        );
+        let doc = parse_page("<div></div>");
+        let (fonts, pictures) = (Rc::default(), Pictures::default());
+        let show = || show_with(&doc.root, &sheets, (&fonts, &pictures), 800, 600);
+        show();
+        let source = pictures.wants().expect("the picture is asked for");
+        assert_eq!(source, "https://x.no/s/a.css\u{1}a.png");
+        pictures.take(
+            &source,
+            Some(Pix {
+                w: 40,
+                h: 20,
+                wide: 40,
+                px: vec![0xff00_00ff; 800],
+            }),
+        );
+        let all = tiles(&show());
+        assert!(all.len() <= 1);
+        all.first().copied()
+    };
+    let rect = PxRect::new;
+    // From inside the lines, and on under them.
+    let all = rect(0, 0, 130, 90);
+    assert_eq!(of(""), Some((all, (40, 20), (40, 20), (-35, -15))));
+    assert_eq!(
+        of("no-repeat right 10px bottom 4px"),
+        Some((rect(75, 61, 40, 20), (40, 20), (40, 20), (0, 0)))
+    );
+    assert_eq!(
+        of("repeat-x 0 0 / 60px auto"),
+        Some((rect(0, 5, 130, 30), (60, 30), (60, 30), (-55, 0)))
+    );
+    // 120 by 80 inside the lines: covered by 160 by 80, and held whole at 120 by 60.
+    let cover = of("no-repeat center / cover").expect("it is there");
+    assert_eq!((cover.1, cover.3), ((160, 80), (-15, 0)));
+    let contain = of("no-repeat center / contain").expect("it is there");
+    assert_eq!((contain.0, contain.1), (rect(5, 15, 120, 60), (120, 60)));
+    assert_eq!(
+        of("no-repeat content-box"),
+        Some((rect(15, 15, 40, 20), (40, 20), (40, 20), (0, 0)))
+    );
+    // A whole number of them, larger or with room between.
+    let round = of("round").expect("it is there");
+    assert_eq!(round.1, (40, 20));
+    assert_eq!(of("space 0 0 / 50px 30px").map(|t| t.2), Some((70, 50)));
+}
+
+#[test]
+fn what_sticks_or_is_fixed_goes_along_with_the_window() {
+    let css = "body { margin: 0 } .h { position: sticky; top: 10px; height: 20px; background: #0000fe }\
+               .f { position: fixed; top: 300px; left: 0; width: 9px; height: 9px; background: #fe0000 }\
+               section { height: 200px } main { height: 3000px }";
+    let body = "<main><section><p style='height:50px;margin:0'></p><div class=h><a href=x>x</a></div></section>\
+                <div class=f></div></main>";
+    let mut shown = page(css, body);
+    let link = |shown: &Shown| shown.layout.interactive[0].rect.y;
+    let (begun, linked) = (one(&shown, BLUE).1, link(&shown));
+    assert_eq!((begun, one(&shown, RED).1), (50, 300));
+    for (down, sticky) in [
+        (0, 50),
+        (40, 50),
+        (100, 110),
+        (150, 160),
+        (900, 180),
+        (0, 50),
+    ] {
+        shown.layout.stick(down, 600);
+        assert_eq!(one(&shown, BLUE).1, sticky, "{down}");
+        assert_eq!(link(&shown) - linked, sticky - 50, "{down}");
+        assert_eq!(one(&shown, RED).1, 300 + down, "{down}");
+        assert!(!shown.layout.is_unstuck(down, 600));
+        assert!(shown.layout.over(1, sticky + 1).is_some());
+    }
+}
+
+#[test]
+fn what_makes_no_sense_is_as_if_it_was_not_said() {
+    let wide = |css: &str| {
+        let css = format!("body {{ margin: 0 }} div {{ height: 9px; background: #0000fe; {css} }}");
+        one(&page(&css, "<div></div>"), BLUE).2
+    };
+    assert_eq!(wide("width: 50px; width: -5px"), 50);
+    assert_eq!(wide("width: 50px; width: 12 px"), 50);
+    assert_eq!(wide("width: 50px; max-width: -1px"), 50);
+    assert_eq!(wide("width: 50px; padding: 5px; padding: -5px"), 60);
+    assert_eq!(
+        wide("width: 50px; border-left: 5px solid; border-left: 1px 2px solid"),
+        55
+    );
+    // A name said to be `initial` is none, and what is said instead of it counts.
+    assert_eq!(wide("--w: 90px; --w: initial; width: var(--w, 40px)"), 40);
+}
+
+#[test]
+fn scripts_are_told_how_an_element_looks() {
+    use super::style::styled;
+    let mut sheets = Sheets::default();
+    sheets.add("main { color: #f00; cursor: help; --a: 5px } p { margin: 1em; font-size: 20px; opacity: .5 }\
+                p::before { content: 'x'; color: blue } .x { transition-duration: 2s; border: 2px dashed }");
+    let mut doc = parse_page("<main><p class=x style='width: calc(50% - 4px)'>a</p></main>");
+    fn number(el: &mut Element, next: &mut u32) {
+        *next += 1;
+        el.key = *next;
+        for n in &mut el.children {
+            if let Node::Element(e) = n {
+                number(e, next);
+            }
+        }
+    }
+    number(&mut doc.root, &mut 0);
+    let key = doc.root.find_tag("p").expect("it is there").key;
+    let of =
+        |beside| styled(&doc.root, &sheets, &Rc::default(), (800, 600), key, beside).expect("it");
+    let own = of(None);
+    for (name, want) in [
+        ("display", "block"),
+        ("color", "rgb(255, 0, 0)"),
+        ("cursor", "help"),
+        ("--a", "5px"),
+        ("margin-left", "20px"),
+        ("font-size", "20px"),
+        ("opacity", "0.5"),
+        ("width", "calc(50% - 4px)"),
+        ("transition-duration", "2s"),
+        ("transition-delay", "0s"),
+        ("border-top-style", "dashed"),
+        ("border-top-width", "2px"),
+        ("border-top-color", "rgb(255, 0, 0)"),
+        ("background-color", "rgba(0, 0, 0, 0)"),
+        ("z-index", "auto"),
+    ] {
+        assert_eq!(own.get(name).as_deref(), Some(want), "{name}");
+    }
+    assert_eq!(own.get("no-such-thing"), None);
+    assert_eq!(
+        of(Some(super::sheet::Beside::Before))
+            .get("color")
+            .as_deref(),
+        Some("rgb(0, 0, 255)")
+    );
 }

@@ -17,13 +17,14 @@ use super::drawing::{self, MOST_PAGE_STEPS};
 use super::fields::{self, Control, Fields};
 use super::flow::{Flow, Frag, Mark};
 use super::letters::Fonts;
-use super::look::{Fit, Look, Position, Window};
+use super::look::{Again, Fit, Look, Part as BoxPart, Position, Spread, Window};
 use super::pictures::{Pictures, Pix, source};
 use super::sheet::{Beside, Boxes, Holding, Sheets};
 use super::value::{Ink, Len};
 use crate::html::Element;
 use crate::layout::{
-    Action, Cut, Interactive, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, Round, Stroke, Stuck,
+    Action, Cut, Interactive, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, Round, Stroke,
+    Stuck,
 };
 
 /// The most pixels of all drawings of a page: 24 MiB.
@@ -89,6 +90,25 @@ fn within(rect: PxRect, round: Round, look: &Look) -> (PxRect, Round) {
         (rect.h - top - low).max(0),
     );
     (inner, round.within(look.border))
+}
+
+/// One of the parts of a box, and how round that is.
+fn part_of(look: &Look, rect: PxRect, round: Round, part: BoxPart) -> (PxRect, Round) {
+    if part == BoxPart::Border {
+        return (rect, round);
+    }
+    let (inner, round) = within(rect, round, look);
+    if part == BoxPart::Padding {
+        return (inner, round);
+    }
+    let pad = [0, 1, 2, 3].map(|n| look.padding[n].size(Some(rect.w)).unwrap_or(0));
+    let content = PxRect::new(
+        inner.x + pad[3],
+        inner.y + pad[0],
+        (inner.w - pad[1] - pad[3]).max(0),
+        (inner.h - pad[0] - pad[2]).max(0),
+    );
+    (content, round.within(pad))
 }
 
 /// What holds for all that is painted inside a box.
@@ -198,15 +218,7 @@ impl<'a> Painter<'a> {
         if drawing.is_some() {
             self.drawn += pix.px.len();
         }
-        let known = self
-            .layout
-            .pictures
-            .iter()
-            .position(|p| Rc::ptr_eq(p, &pix));
-        let which = known.unwrap_or_else(|| {
-            self.layout.pictures.push(pix);
-            self.layout.pictures.len() - 1
-        });
+        let which = self.picture_number(pix);
         // Cut to the round corners of the box, as its ground is.
         let mut cut = *inside;
         let round = rounded(look, rect);
@@ -301,14 +313,16 @@ impl<'a> Painter<'a> {
             lines: look.border_ink.map(ink),
             strokes: look.strokes,
         };
-        if look.blends.is_empty() {
+        let last = look.seen_in.last().copied().unwrap_or(BoxPart::Border);
+        if look.blends.is_empty() && last == BoxPart::Border {
             if filled || lines {
                 self.push(paint, inside);
             }
             return;
         }
-        // The colour, the blends over it, and the lines over them all.
+        // The colour, the blends and pictures over it, and the lines over them all.
         if filled {
+            let (rect, round) = part_of(look, rect, round, last);
             self.push(
                 Paint::Box {
                     rect,
@@ -321,52 +335,8 @@ impl<'a> Painter<'a> {
                 inside,
             );
         }
-        let (rect, round) = within(rect, round, look);
-        for (n, blend) in look.blends.iter().enumerate().rev() {
-            let size = look.sizes.get(n % look.sizes.len().max(1));
-            let place = look.places.get(n % look.places.len().max(1));
-            let once = look.once.get(n % look.once.len().max(1));
-            let once = once.copied().unwrap_or_default();
-            let mut own = [rect.w.max(1), rect.h.max(1)];
-            for (own, said) in own.iter_mut().zip(size.into_iter().flatten()) {
-                *own = said.size(Some(*own)).unwrap_or(*own).max(1);
-            }
-            let place = place.copied().unwrap_or_default();
-            let mut begins = (place[0].of(rect.w, own[0]), place[1].of(rect.h, own[1]));
-            // Only one of them is as large as itself, and where it stands.
-            let mut whole = rect;
-            if once[0] {
-                (whole.x, whole.w, begins.0) = (rect.x + begins.0, own[0], 0);
-            }
-            if once[1] {
-                (whole.y, whole.h, begins.1) = (rect.y + begins.1, own[1], 0);
-            }
-            let whole = cross(whole, rect);
-            if once[0] {
-                begins.0 = (rect.x + place[0].of(rect.w, own[0]) - whole.x).min(0);
-            }
-            if once[1] {
-                begins.1 = (rect.y + place[1].of(rect.h, own[1]) - whole.y).min(0);
-            }
-            if whole.w == 0 || whole.h == 0 {
-                continue;
-            }
-            let piece = PxRect::new(0, 0, own[0], own[1]);
-            let (run, stops) = blend.laid(piece, |i| i.faded(inside.fade));
-            let paint = Paint::Blend {
-                rect: whole,
-                round: if whole == rect {
-                    round
-                } else {
-                    Round::default()
-                },
-                run,
-                stops,
-                repeats: blend.repeats,
-                piece: (own[0], own[1]),
-                begins,
-            };
-            self.push(paint, inside);
+        for n in (0..look.blends.len()).rev() {
+            self.ground_layer(look, n, (rect, round), inside);
         }
         if lines {
             if let Paint::Box { fill, .. } = &mut paint {
@@ -374,6 +344,174 @@ impl<'a> Painter<'a> {
             }
             self.push(paint, inside);
         }
+    }
+
+    /// One of the blends and pictures behind what a box holds.
+    #[inline(never)]
+    fn ground_layer(
+        &mut self,
+        look: &Look,
+        n: usize,
+        (rect, round): (PxRect, Round),
+        inside: &Inside,
+    ) {
+        fn nth<T: Clone>(all: &[T], n: usize) -> Option<T> {
+            all.get(n % all.len().max(1)).cloned()
+        }
+        let layer = &look.blends[n];
+        if layer.is_none() {
+            return;
+        }
+        let begins_in = nth(&look.begins_in, n).unwrap_or(BoxPart::Padding);
+        let seen_in = nth(&look.seen_in, n).unwrap_or(BoxPart::Border);
+        let (room, _) = part_of(look, rect, round, begins_in);
+        let (area, area_round) = part_of(look, rect, round, seen_in);
+        if area.w <= 0 || area.h <= 0 {
+            return;
+        }
+        let pix = match &layer.picture {
+            Some(source) => match self.pictures.get(source) {
+                Some(pix) => Some(pix),
+                None => return,
+            },
+            None => None,
+        };
+        // How large it is by itself, and so its shape.
+        let own = pix.as_ref().map(|p| {
+            let wide = p.wide.max(1);
+            (
+                wide as f32,
+                (p.h as f32 * wide as f32 / p.w.max(1) as f32).max(1.0),
+            )
+        });
+        let (rw, rh) = (room.w as f32, room.h as f32);
+        let again = nth(&look.again, n).unwrap_or([Again::On; 2]);
+        let (mut w, mut h) = match (nth(&look.sizes, n), own) {
+            (Some(how @ (Spread::Cover | Spread::Contain)), Some((ow, oh))) => {
+                let (x, y) = (rw / ow, rh / oh);
+                let by = if (x > y) == (how == Spread::Cover) {
+                    x
+                } else {
+                    y
+                };
+                (ow * by, oh * by)
+            }
+            (Some(Spread::Said([a, b])), _) => {
+                let said =
+                    |len: &Len, room: f32| (!len.is_auto()).then(|| len.exact(room).max(0.0));
+                match (said(&a, rw), said(&b, rh), own) {
+                    (Some(w), Some(h), _) => (w, h),
+                    (Some(w), None, Some((ow, oh))) => (w, w * oh / ow),
+                    (None, Some(h), Some((ow, oh))) => (h * ow / oh, h),
+                    (Some(w), None, None) => (w, rh),
+                    (None, Some(h), None) => (rw, h),
+                    (None, None, own) => own.unwrap_or((rw, rh)),
+                }
+            }
+            (_, own) => own.unwrap_or((rw, rh)),
+        };
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        // Rounded to a whole number of them, the other side follows where nobody said it.
+        let free = |side: usize| match nth(&look.sizes, n) {
+            Some(Spread::Said(said)) => said[side].is_auto(),
+            None => true,
+            _ => false,
+        };
+        let fit = |size: f32, room: f32| room / super::value::round(room / size).max(1) as f32;
+        let shape = h / w;
+        if again[0] == Again::Round && rw > 0.0 {
+            w = fit(w, rw);
+            if free(1) && own.is_some() && again[1] != Again::Round {
+                h = w * shape;
+            }
+        }
+        if again[1] == Again::Round && rh > 0.0 {
+            h = fit(h, rh);
+            if free(0) && own.is_some() && again[0] != Again::Round {
+                w = h / shape;
+            }
+        }
+        let size = [w, h].map(|v| super::value::round(v).clamp(1, 60_000));
+        let place = nth(&look.places, n).unwrap_or_default();
+        let mut whole = area;
+        let (mut begins, mut step) = ([0; 2], size);
+        for side in 0..2 {
+            let (room_at, room_size) = [(room.x, room.w), (room.y, room.h)][side];
+            let mut at = room_at + place[side].of(room_size, size[side]);
+            let mut once = again[side] == Again::Once;
+            if again[side] == Again::Space {
+                let many = room_size / size[side];
+                if many >= 2 {
+                    at = room_at;
+                    step[side] = size[side] + (room_size - many * size[side]) / (many - 1);
+                } else {
+                    once = true;
+                }
+            }
+            let (from, long) = match side {
+                0 => (&mut whole.x, &mut whole.w),
+                _ => (&mut whole.y, &mut whole.h),
+            };
+            if once {
+                let end = (at + size[side]).min(*from + *long);
+                let start = at.max(*from);
+                begins[side] = at - start;
+                (*from, *long) = (start, end - start);
+                step[side] = size[side].max(1);
+            } else {
+                begins[side] = -(*from - at).rem_euclid(step[side]);
+            }
+        }
+        if whole.w <= 0 || whole.h <= 0 {
+            return;
+        }
+        // Cut to the round corners of the box, as its ground is.
+        let mut cut = *inside;
+        if area_round.most() > 0 && (pix.is_some() || whole != area) {
+            cut.round = Some((area, area_round));
+            cut.cut = cross(cut.cut, area);
+        }
+        if let Some(pix) = pix {
+            let which = self.picture_number(pix);
+            let paint = Paint::Tiles {
+                rect: whole,
+                which,
+                size: (size[0], size[1]),
+                step: (step[0], step[1]),
+                begins: (begins[0], begins[1]),
+                seen: (inside.fade.clamp(0.0, 1.0) * 255.0) as u8,
+            };
+            self.push(paint, &cut);
+            return;
+        }
+        let piece = PxRect::new(0, 0, size[0], size[1]);
+        let (run, stops) = layer.laid(piece, |i| i.faded(inside.fade));
+        let paint = Paint::Blend {
+            rect: whole,
+            round: if whole == area {
+                area_round
+            } else {
+                Round::default()
+            },
+            run,
+            stops,
+            repeats: layer.repeats,
+            piece: (step[0], step[1]),
+            begins: (begins[0], begins[1]),
+        };
+        self.push(paint, &cut);
+    }
+
+    /// The number of a picture among those of the layout.
+    fn picture_number(&mut self, pix: Rc<Pix>) -> usize {
+        let all = &mut self.layout.pictures;
+        let known = all.iter().position(|p| Rc::ptr_eq(p, &pix));
+        known.unwrap_or_else(|| {
+            all.push(pix);
+            all.len() - 1
+        })
     }
 
     /// The shadows along the inside of a box, over its ground.
@@ -710,6 +848,19 @@ impl<'a> Painter<'a> {
         self.depth -= 1;
     }
 
+    /// Puts what has been painted since `end` before what was painted since `at`.
+    fn lead(&mut self, end: usize, at: usize) {
+        let more = self.layout.paints.len() - end;
+        self.layout.paints[at..].rotate_right(more);
+        for s in &mut self.layout.stuck {
+            if s.paints.0 >= end {
+                s.paints = (s.paints.0 - (end - at), s.paints.1 - (end - at));
+            } else if s.paints.0 >= at {
+                s.paints = (s.paints.0 + more, s.paints.1 + more);
+            }
+        }
+    }
+
     /// No such cut: whatever is painted next says its own.
     fn forget_cut(&mut self) {
         self.cut = Cut {
@@ -787,16 +938,7 @@ impl<'a> Painter<'a> {
         }
         if self.layout.paints.len() > end {
             self.say_cut(cut);
-            let more = self.layout.paints.len() - end;
-            self.layout.paints[at..].rotate_right(more);
-            // What was painted there has moved, and what was painted now stands before it.
-            for s in &mut self.layout.stuck {
-                if s.paints.0 >= end {
-                    s.paints = (s.paints.0 - (end - at), s.paints.1 - (end - at));
-                } else if s.paints.0 >= at {
-                    s.paints = (s.paints.0 + more, s.paints.1 + more);
-                }
-            }
+            self.lead(end, at);
         }
         self.cut = after;
     }
@@ -829,6 +971,24 @@ impl<'a> Painter<'a> {
                 self.layout.places.push((key, rect));
             }
         }
+        if let Some(look) = &frag.look
+            && let Some(clip) = look.clip.as_ref().filter(|_| look.is_free())
+        {
+            let at = |n: usize, whole: i32| {
+                clip[n]
+                    .size(Some(whole))
+                    .unwrap_or(if n == 1 || n == 2 { whole } else { 0 })
+            };
+            let (top, right, low, left) =
+                (at(0, frag.h), at(1, frag.w), at(2, frag.h), at(3, frag.w));
+            let own = PxRect::new(
+                rect.x + left,
+                rect.y + top,
+                (right - left).max(0),
+                (low - top).max(0),
+            );
+            inside.cut = cross(inside.cut, own);
+        }
         let hidden = frag.look.as_ref().is_some_and(|l| l.hidden);
         if let Some(look) = &frag.look {
             if look.opacity <= 0.0 {
@@ -856,10 +1016,10 @@ impl<'a> Painter<'a> {
             }
             // A thin stripe or a few dots are not what the words stand on.
             let whole = |n: usize| match look.sizes.get(n % look.sizes.len().max(1)) {
-                Some(size) => size
+                Some(Spread::Said(size)) => size
                     .iter()
                     .all(|s| s.is_auto() || *s == Len::Sum(0.0, 100.0)),
-                None => true,
+                _ => true,
             };
             if look.in_words && self.seen_in.len() < 1000 {
                 self.seen_in.push((rect, look.clone()));
@@ -1262,6 +1422,7 @@ fn pass(
     let is_body = |b: &Bx| b.at.is_some_and(|at| dom.nodes[at].el.tag == "body");
     let papers = core::iter::once(&body).chain(body.kids.iter().filter(|k| is_body(k)));
     let mut behind = None;
+    let mut canvas = None;
     let mut from = None;
     for b in papers.take(2) {
         let ink = b
@@ -1269,18 +1430,27 @@ fn pass(
             .blends
             .last()
             .map_or(b.look.paper, |l| l.first().over(b.look.paper));
-        if ink.a > 0 && behind.is_none() {
+        if (ink.a > 0 || !b.look.blends.is_empty()) && behind.is_none() {
             behind = Some(ink.over(Ink::rgba(255, 255, 255, 255)));
             from = Some(b.at);
+            // Blends and pictures go on over all of the window too.
+            if !b.look.blends.is_empty() {
+                let mut own = Look::first();
+                own.blends.clone_from(&b.look.blends);
+                own.sizes.clone_from(&b.look.sizes);
+                own.places.clone_from(&b.look.places);
+                own.again.clone_from(&b.look.again);
+                own.paper = b.look.paper;
+                canvas = Some(own);
+            }
         }
     }
     // A page that goes on past the window must not end in a box as high as it.
     if let Some(from) = from {
         let bare = |look: &Rc<Look>| {
             let mut bare = (**look).clone();
-            if bare.blends.is_empty() {
-                bare.paper = Ink::NONE;
-            }
+            bare.paper = Ink::NONE;
+            bare.blends.clear();
             Rc::new(bare)
         };
         if body.at == from {
@@ -1352,6 +1522,13 @@ fn pass(
     };
     painter.stack(&page, inside, false, None);
     let low = painter.low.max(page.y + page.h);
+    if let Some(look) = canvas {
+        let (at, cut) = (painter.layout.paints.len(), painter.cut);
+        painter.forget_cut();
+        painter.panel(&look, PxRect::new(0, 0, wide, low.max(high)), &inside);
+        painter.say_cut(cut);
+        painter.lead(at, 0);
+    }
     layout.paints = painter.layout.paints;
     // In the order of the page, which the keyboard goes by: what is placed by others is
     // painted out of it.
@@ -1366,9 +1543,8 @@ fn pass(
         .map(|(now, (_, (was, _)))| (*was, now))
         .collect();
     for one in &mut layout.stuck {
-        one.presses.retain_mut(|n| {
-            at.get(n).map(|now| *n = *now).is_some()
-        });
+        one.presses
+            .retain_mut(|n| at.get(n).map(|now| *n = *now).is_some());
     }
     layout.interactive = pressed.into_iter().map(|p| p.1.1).collect();
     layout.anchors = painter.layout.anchors;

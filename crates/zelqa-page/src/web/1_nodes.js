@@ -18,7 +18,7 @@
   };
   const give = all => hide(G, all);
   const report = e => {
-    const event = new ErrorEvent('error', { message: e && e.message ? String(e.message) : String(e), error: e, cancelable: true });
+    const event = new ErrorEvent('error', { message: 'Uncaught ' + String(e), error: e, cancelable: true });
     if (G.dispatchEvent(event)) console.error('Uncaught', e);
   };
   const guard = (f, me, ...args) => {
@@ -124,22 +124,27 @@
     return at[listeners];
   };
   // What `onclick` and its like in the markup say, made into a function the first time.
+  const forWindow = /^(blur|error|focus|load|resize|scroll|afterprint|beforeprint|beforeunload|hashchange|languagechange|message|messageerror|offline|online|pagehide|pageshow|popstate|rejectionhandled|storage|unhandledrejection|unload)$/;
   const own = (at, type) => {
     const on = 'on' + type;
     const held = at[listeners];
     if (held && on in held.on) return held.on[on];
-    if (!(at instanceof Element) || !at.hasAttribute(on)) return null;
+    // Those of the window may be written on the body.
+    const from = at === G ? forWindow.test(type) && document ? document.body : null : at;
+    if (!(from instanceof Element) || !from.hasAttribute(on) || at !== G && from.localName === 'body' && forWindow.test(type)) return null;
     let f = null;
-    try { f = Function('event', at.getAttribute(on)); } catch (e) { report(e); }
+    // The page, the form and the element itself lie round what is written there.
+    try { f = Function(`with (this.ownerDocument || {}) { with (this.form || {}) { with (this) { return function on${type}(${at === G && type === 'error' ? 'event, source, lineno, colno, error' : 'event'}) {\n${from.getAttribute(on)}\n} } } }`).call(from); } catch (e) { report(e); }
     keep(at).on[on] = f;
     return f;
   };
-  const tell = (event, at, phase) => {
+  // `down` for those who want to hear of it on its way to where it happened.
+  const tell = (event, at, phase, down) => {
     const s = event[state];
     s.at = at;
     s.phase = phase;
     const held = at[listeners];
-    if (phase !== 1) {
+    if (!down) {
       const f = own(at, event.type);
       if (typeof f === 'function') {
         const got = event.type === 'error' && at === G
@@ -152,7 +157,7 @@
     if (!all) return;
     for (const one of all.slice()) {
       if (s.ended) return;
-      if (one.gone || phase !== 2 && (phase === 1) !== one.capture) continue;
+      if (one.gone || down !== one.capture) continue;
       if (one.once) {
         one.gone = true;
         all.splice(all.indexOf(one), 1);
@@ -200,9 +205,10 @@
         if (up === document && event.type === 'load') break;
       }
       s.path = path;
-      for (let i = path.length - 1; i > 0 && !s.stopped; i--) tell(event, path[i], 1);
-      if (!s.stopped) tell(event, at, 2);
-      if (event.bubbles) for (let i = 1; i < path.length && !s.stopped; i++) tell(event, path[i], 3);
+      for (let i = path.length - 1; i > 0 && !s.stopped; i--) tell(event, path[i], 1, true);
+      if (!s.stopped) tell(event, at, 2, true);
+      if (!s.stopped) tell(event, at, 2, false);
+      if (event.bubbles) for (let i = 1; i < path.length && !s.stopped; i++) tell(event, path[i], 3, false);
       s.at = null;
       s.phase = 0;
       return !s.prevented;
@@ -338,6 +344,25 @@
   class HTMLCollection extends NodeList { }
   N.lists(NodeList.prototype);
   const none = Object.setPrototypeOf([], NodeList.prototype);
+  // A list that is always as the page is: found anew when it has changed.
+  const live = find => {
+    let all = null, at = -1;
+    const now = () => { const v = N.version(); if (v !== at) { all = Object.setPrototypeOf(find(), HTMLCollection.prototype); at = v; } return all; };
+    const named = k => typeof k === 'string' && k && !/^\d+$/.test(k) ? now().find(e => e.id === k || e.getAttribute('name') === k) : undefined;
+    return new Proxy(none, {
+      get: (_, k) => { const t = now(); return k in t ? t[k] : named(k); },
+      has: (_, k) => k in now() || !!named(k),
+      ownKeys: () => Reflect.ownKeys(now()),
+      getOwnPropertyDescriptor: (_, k) => { const d = Reflect.getOwnPropertyDescriptor(now(), k); if (d && k !== 'length') d.configurable = true; return d; },
+      getPrototypeOf: () => HTMLCollection.prototype,
+      set: () => false,
+    });
+  };
+
+  for (const name of ['getElementsByTagName', 'getElementsByClassName']) {
+    const find = Node.prototype[name];
+    Node.prototype[name] = { [name](what) { what = String(what); return live(() => find.call(this, what)); } }[name];
+  }
 
   // ----- words in an attribute -----
 

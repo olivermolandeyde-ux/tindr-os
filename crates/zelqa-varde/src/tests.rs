@@ -8112,12 +8112,15 @@ fn waited(b: &mut Bench, ms: i64) {
 #[test]
 fn scripts_of_a_page_make_it_fetch_and_answer_a_press() {
     let mut b = nett();
-    let mut put = |url: &str, body: &str| {
+    let put = |url: &str, body: &str| {
         let page = (200, body.to_string());
         b.machine.0.borrow_mut().pages.insert(url.into(), page);
     };
     put("https://s.no/data.json", r#"{"navn":["Kari","Ola"]}"#);
-    put("https://s.no/del.js", "export const hils = n => `Hei ${n}`;");
+    put(
+        "https://s.no/del.js",
+        "export const hils = n => `Hei ${n}`;",
+    );
     put(
         "https://s.no/side.js",
         "document.querySelector('h1').textContent = 'Fra fil';",
@@ -8140,8 +8143,15 @@ fn scripts_of_a_page_make_it_fetch_and_answer_a_press() {
         assert!(said.contains(want), "{want}: {said}");
     }
     assert!(!said.contains("Senere"), "{said}");
-    let title = b.nodes()[b.first(Kind::Web)].page.as_ref().map(|p| p.title());
-    assert!(remembered(&b, "sist").contains("\tEtter"), "{:?} {title:?}", remembered(&b, "sist"));
+    let title = b.nodes()[b.first(Kind::Web)]
+        .page
+        .as_ref()
+        .map(|p| p.title());
+    assert!(
+        remembered(&b, "sist").contains("\tEtter"),
+        "{:?} {title:?}",
+        remembered(&b, "sist")
+    );
     waited(&mut b, 400);
     assert!(page_text(&b).contains("Senere"));
     for _ in 0..2 {

@@ -2,6 +2,7 @@
 //! Colours that go over into each other: straight across a box in any direction, or out
 //! from a point in it.
 
+use alloc::rc::Rc;
 use alloc::vec::Vec;
 use zelqa_design::Color;
 
@@ -37,6 +38,8 @@ enum Size {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Blend {
+    /// A picture in its place, by where it is: see [`super::pictures::told`].
+    pub picture: Option<Rc<str>>,
     way: Way,
     stops: Vec<(Option<Len>, Ink)>,
     pub repeats: bool,
@@ -70,10 +73,33 @@ fn root(v: f32) -> f32 {
     guess
 }
 
-/// The blends `value` names, the one on top first.
-pub fn blends(value: &str, units: &Units, current: Ink) -> Vec<Blend> {
-    let each = split_top(value, ',').into_iter().take(8);
-    each.filter_map(|one| blend(one, units, current)).collect()
+/// The blends and pictures `raw` names, the one on top first; `value` is the same in small
+/// letters. A layer with neither is there too, since the others are counted by it, unless
+/// none has any.
+pub fn blends(raw: &str, value: &str, units: &Units, current: Ink) -> Vec<Blend> {
+    let each = split_top(value, ',').into_iter().zip(split_top(raw, ','));
+    let mut any = false;
+    let each = each.take(16).map(|(one, raw)| {
+        let picture = super::pictures::address(raw).map(Rc::from);
+        let found = match picture {
+            Some(picture) => Some(Blend {
+                picture: Some(picture),
+                way: Way::Along(0.0, 1.0),
+                stops: Vec::new(),
+                repeats: false,
+            }),
+            None => blend(one, units, current),
+        };
+        any |= found.is_some();
+        found.unwrap_or(Blend {
+            picture: None,
+            way: Way::Along(0.0, 1.0),
+            stops: Vec::new(),
+            repeats: false,
+        })
+    });
+    let all: Vec<Blend> = each.collect();
+    if any { all } else { Vec::new() }
 }
 
 fn blend(text: &str, units: &Units, current: Ink) -> Option<Blend> {
@@ -125,6 +151,7 @@ fn blend(text: &str, units: &Units, current: Ink) -> Option<Blend> {
         along(head)
     };
     Some(Blend {
+        picture: None,
         way,
         stops,
         repeats: kind.contains("repeating-"),
@@ -203,6 +230,11 @@ fn outwards(head: &str, units: &Units) -> Way {
 }
 
 impl Blend {
+    /// Neither colours nor a picture.
+    pub fn is_none(&self) -> bool {
+        self.picture.is_none() && self.stops.is_empty()
+    }
+
     /// The one colour it is most like.
     pub fn middle(&self) -> Ink {
         let (first, last) = (self.stops.first(), self.stops.last());
@@ -375,7 +407,7 @@ mod tests {
     };
 
     fn laid(text: &str, w: i32, h: i32) -> (Run, Vec<Stop>) {
-        let all = blends(text, &UNITS, Ink::BLACK);
+        let all = blends(text, text, &UNITS, Ink::BLACK);
         assert_eq!(all.len(), 1, "{text}");
         all[0].laid(PxRect::new(0, 0, w, h), |i| i)
     }

@@ -311,7 +311,11 @@ fn quarter(v: f64) -> (i32, Two) {
     if v.abs() <= FRAC_PI_4 {
         return (0, Two(v, 0.0));
     }
-    let v = if v.abs() > 1e15 { v % (PI * 1_048_576.0) } else { v };
+    let v = if v.abs() > 1e15 {
+        v % (PI * 1_048_576.0)
+    } else {
+        v
+    };
     let k = round(v / A);
     let r = Two(v, 0.0)
         .add(product(-k, A))
@@ -521,9 +525,15 @@ pub fn hypot(all: &[f64]) -> f64 {
     if all.iter().any(|v| v.is_infinite()) {
         return f64::INFINITY;
     }
-    let most = all.iter().fold(0.0_f64, |m, v| if v.is_nan() { *v } else { m.max(v.abs()) });
+    let most = all
+        .iter()
+        .fold(0.0_f64, |m, v| if v.is_nan() { *v } else { m.max(v.abs()) });
     if most == 0.0 || most.is_nan() || all.iter().any(|v| v.is_nan()) {
-        return if all.iter().any(|v| v.is_nan()) { f64::NAN } else { most };
+        return if all.iter().any(|v| v.is_nan()) {
+            f64::NAN
+        } else {
+            most
+        };
     }
     let mut total = Two(0.0, 0.0);
     for v in all {

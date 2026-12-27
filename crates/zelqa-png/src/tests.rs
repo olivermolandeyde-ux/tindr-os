@@ -846,3 +846,76 @@ fn scaled_image_replicates_pixels_and_rejects_bad_sizes() {
     assert!(img.scaled(0).is_none());
     assert!(img.scaled(u32::MAX).is_none());
 }
+
+#[test]
+fn a_large_picture_is_made_smaller_as_it_is_unpacked() {
+    // Each two by two pixels come to one: the mean of them, by how opaque they are.
+    let row = |all: [[u8; 4]; 3]| all.concat();
+    let (a, b) = ([200, 0, 0, 255], [0, 100, 0, 255]);
+    let rows = [
+        row([a, b, [9, 9, 9, 255]]),
+        row([a, [50, 60, 70, 0], [11, 11, 11, 255]]),
+        row([a, a, b]),
+    ];
+    let raw = filtered_scanlines(&rows, 4, &[1, 4, 3]);
+    let png = build_png(3, 3, 8, 6, 0, None, None, &raw);
+    let small = decode_within(&png, 4).unwrap();
+    assert_eq!((small.width(), small.height()), (2, 2));
+    let want = [
+        Rgba::new(133, 33, 0, 191),
+        Rgba::new(10, 10, 10, 255),
+        Rgba::new(200, 0, 0, 255),
+        Rgba::new(0, 100, 0, 255),
+    ];
+    assert_eq!(small.pixels(), want);
+    assert_eq!(decode_within(&png, 9).unwrap(), decode(&png).unwrap());
+    // One whose rows are mixed is not, and there is an end to how small.
+    let pixels = [Rgba::new(1, 2, 3, 255); 9];
+    let mixed = build_png(3, 3, 8, 6, 1, None, None, &adam7_raw_rgba(3, 3, &pixels));
+    assert_eq!(decode_within(&mixed, 4), Err(Error::TooLarge));
+    assert_eq!(shrink_for(8000, 2000, 249_999), None);
+    assert_eq!(shrink_for(8000, 2000, 250_000), Some(8));
+}
+
+#[test]
+fn a_long_picture_is_unpacked_piece_by_piece() {
+    // Longer than what is kept while it is passed on, with copies from far back.
+    let (w, h) = (700u32, 900u32);
+    let rows: Vec<Vec<u8>> = (0..h)
+        .map(|y| {
+            (0..w)
+                .flat_map(|x| [(x * y) as u8, (x + y) as u8, y as u8])
+                .collect()
+        })
+        .collect();
+    let filters: Vec<u8> = (0..h).map(|y| (y % 5) as u8).collect();
+    let png = build_png(
+        w,
+        h,
+        8,
+        2,
+        0,
+        None,
+        None,
+        &filtered_scanlines(&rows, 3, &filters),
+    );
+    let image = decode(&png).unwrap();
+    for (y, row) in rows.iter().enumerate() {
+        for x in 0..w as usize {
+            let p = image.pixel(x as u32, y as u32).unwrap();
+            assert_eq!([p.r, p.g, p.b], row[3 * x..3 * x + 3]);
+        }
+    }
+}
+
+#[test]
+fn copies_from_far_back_are_found_when_the_rest_has_been_let_go() {
+    // Three rows of noise in black and white, ten times over: each copied from 30 003
+    // bytes before. Made with Python's zlib.
+    let image = decode(include_bytes!("../testdata/far.png")).unwrap();
+    assert_eq!((image.width(), image.height()), (10_000, 30));
+    let grey: Vec<u8> = image.pixels().iter().map(|p| p.r).collect();
+    let (first, rest) = grey.split_at(30_000);
+    assert_eq!(crc32(first), 757539771);
+    assert!(rest.chunks(30_000).all(|three| three == first));
+}

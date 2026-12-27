@@ -151,9 +151,12 @@ fn property(name: &str) -> Option<Vec<(u32, u32)>> {
                 ]),
                 "Greek" | "Grek" => Vec::from([(0x370, 0x3ff), (0x1f00, 0x1fff)]),
                 "Cyrillic" | "Cyrl" => Vec::from([(0x400, 0x52f), (0x1c80, 0x1c88)]),
-                "Han" | "Hani" => {
-                    Vec::from([(0x2e80, 0x2fd5), (0x3400, 0x4dbf), (0x4e00, 0x9fff), (0x2_0000, 0x3_134f)])
-                }
+                "Han" | "Hani" => Vec::from([
+                    (0x2e80, 0x2fd5),
+                    (0x3400, 0x4dbf),
+                    (0x4e00, 0x9fff),
+                    (0x2_0000, 0x3_134f),
+                ]),
                 "Hiragana" | "Hira" => Vec::from([(0x3041, 0x309f)]),
                 "Katakana" | "Kana" => Vec::from([(0x30a1, 0x30ff)]),
                 "Hangul" | "Hang" => Vec::from([(0x1100, 0x11ff), (0xac00, 0xd7a3)]),
@@ -168,18 +171,25 @@ fn property(name: &str) -> Option<Vec<(u32, u32)>> {
         None => name,
     };
     let test: fn(char) -> bool = match name {
-        "L" | "Letter" | "Alphabetic" | "Alpha" | "ID_Start" | "IDS" | "XID_Start" => char::is_alphabetic,
+        "L" | "Letter" | "Alphabetic" | "Alpha" | "ID_Start" | "IDS" | "XID_Start" => {
+            char::is_alphabetic
+        }
         "Lu" | "Uppercase_Letter" | "Uppercase" | "Upper" => char::is_uppercase,
         "Ll" | "Lowercase_Letter" | "Lowercase" | "Lower" => char::is_lowercase,
         "N" | "Number" => char::is_numeric,
-        "Nd" | "Decimal_Number" => |c| c.is_numeric() && (c.is_ascii_digit() || matches!(c as u32, 0x660..=0x669 | 0x6f0..=0x6f9 | 0x966..=0x96f | 0xff10..=0xff19)),
+        "Nd" | "Decimal_Number" => |c| {
+            c.is_numeric()
+                && (c.is_ascii_digit()
+                    || matches!(c as u32, 0x660..=0x669 | 0x6f0..=0x6f9 | 0x966..=0x96f | 0xff10..=0xff19))
+        },
         "ID_Continue" | "IDC" | "XID_Continue" => |c| c.is_alphanumeric() || c == '_',
         "White_Space" | "space" | "Z" | "Zs" | "Separator" => char::is_whitespace,
         "Cc" | "Control" => char::is_control,
         "Any" => |_| true,
         "ASCII" => |c| c.is_ascii(),
         "P" | "Punctuation" => |c| {
-            (c.is_ascii_punctuation() && !matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~'))
+            (c.is_ascii_punctuation()
+                && !matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~'))
                 || matches!(c as u32, 0xa1 | 0xa7 | 0xab | 0xb6 | 0xb7 | 0xbb | 0xbf | 0x2010..=0x2027 | 0x2030..=0x205e | 0x3001..=0x3003 | 0x3008..=0x3011)
         },
         "S" | "Symbol" => |c| {
@@ -197,7 +207,10 @@ fn property(name: &str) -> Option<Vec<(u32, u32)>> {
         _ => return None,
     };
     let mut out: Vec<(u32, u32)> = Vec::new();
-    for c in (0..0x3_2000).filter_map(char::from_u32).filter(|c| test(*c)) {
+    for c in (0..0x3_2000)
+        .filter_map(char::from_u32)
+        .filter(|c| test(*c))
+    {
         let c = c as u32;
         match out.last_mut() {
             Some(last) if last.1 + 1 == c => last.1 = c,
@@ -212,7 +225,9 @@ fn property(name: &str) -> Option<Vec<(u32, u32)>> {
 
 impl Reader {
     fn peek(&self) -> Option<char> {
-        self.text.get(self.at).map(|&c| char::from_u32(c).unwrap_or('\u{fffd}'))
+        self.text
+            .get(self.at)
+            .map(|&c| char::from_u32(c).unwrap_or('\u{fffd}'))
     }
 
     fn eat(&mut self, c: char) -> bool {
@@ -827,12 +842,17 @@ pub fn program(source: &Text, flags: &Text) -> Result<Program, String> {
     let mut seen = String::new();
     for c in said.chars() {
         if !"dgimsuvy".contains(c) || seen.contains(c) {
-            return Err(alloc::format!("Invalid flags supplied to RegExp constructor '{said}'"));
+            return Err(alloc::format!(
+                "Invalid flags supplied to RegExp constructor '{said}'"
+            ));
         }
         seen.push(c);
     }
     let bad = |why: String| {
-        alloc::format!("Invalid regular expression: /{}/{said}: {why}", source.read())
+        alloc::format!(
+            "Invalid regular expression: /{}/{said}: {why}",
+            source.read()
+        )
     };
     let has = |c: char| said.contains(c);
     let unicode = has('u') || has('v');
@@ -956,9 +976,8 @@ impl Program {
                 Some(end) => {
                     s.caps[0] = at;
                     s.caps[1] = end;
-                    let pair = |c: &[usize]| {
-                        (c[0] != NOWHERE && c[1] != NOWHERE).then_some((c[0], c[1]))
-                    };
+                    let pair =
+                        |c: &[usize]| (c[0] != NOWHERE && c[1] != NOWHERE).then_some((c[0], c[1]));
                     return Some(Some(s.caps.chunks(2).map(pair).collect()));
                 }
                 None if sticky => return Some(None),
@@ -998,7 +1017,11 @@ impl Search<'_> {
     }
 
     fn step(&self, at: usize, back: bool) -> Option<(u32, usize)> {
-        if back { self.behind(at) } else { self.ahead(at) }
+        if back {
+            self.behind(at)
+        } else {
+            self.ahead(at)
+        }
     }
 
     fn in_set(&self, set: u32, c: u32) -> bool {
@@ -1156,7 +1179,9 @@ impl Search<'_> {
                         if count >= least {
                             // Each shorter way is kept, the longest to be tried first.
                             match self.undo.last_mut() {
-                                Some(Undo::Span(_, _, last)) if spans && next == end + 1 => *last = end,
+                                Some(Undo::Span(_, _, last)) if spans && next == end + 1 => {
+                                    *last = end
+                                }
                                 _ => {
                                     self.undo.push(Undo::Span(pc + 2, end, end));
                                     spans = true;

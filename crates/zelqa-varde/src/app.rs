@@ -467,7 +467,11 @@ impl App {
         let k = self.size.2;
         for n in &self.host.tree.nodes {
             if let Some(page) = &n.page {
-                let gone = self.scrolled.iter().find(|s| s.0 == n.id).map_or(0, |s| s.1);
+                let gone = self
+                    .scrolled
+                    .iter()
+                    .find(|s| s.0 == n.id)
+                    .map_or(0, |s| s.1);
                 page.set_down(gone / k);
             }
         }
@@ -485,10 +489,12 @@ impl App {
         let (r, k) = (self.layout.rects[i], self.size.2);
         let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
         let at = ((x - r.x).div_euclid(k), (y - r.y + gone).div_euclid(k));
-        let field = self.link_at(i, x, y).and_then(|on| match page.stops(width).get(on) {
-            Some(&(_, Stop::Field(at))) => Some((on, at)),
-            _ => None,
-        });
+        let field = self
+            .link_at(i, x, y)
+            .and_then(|on| match page.stops(width).get(on) {
+                Some(&(_, Stop::Field(at))) => Some((on, at)),
+                _ => None,
+            });
         let now = self.host.now_ms();
         let was = page.writing();
         page.click(width, at, now);

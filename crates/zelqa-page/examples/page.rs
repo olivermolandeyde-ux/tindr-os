@@ -3,7 +3,6 @@
 //! `page <address> [file with the page] [seconds] > out.html`. What is fetched is kept in
 //! the folder `$KEEP`, so that the same page can be looked at again.
 
-use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::process::Command;
 use std::time::Instant;
@@ -109,12 +108,12 @@ fn run() {
         }
         if page.is_changed() && std::env::var("PLACES").is_ok() && !did {
             // As if all stood on the page, for those who wait to be seen.
-            let mut all = BTreeMap::new();
+            let mut all = Vec::new();
             if let Some(root) = page.changed() {
                 let mut seen = Vec::new();
                 root.walk(&mut seen);
                 for (n, el) in seen.into_iter().enumerate() {
-                    all.insert(el.key, [0.0, n as f32, 1000.0, 20.0]);
+                    all.push((el.key, [0.0, n as f32, 1000.0, 20.0]));
                 }
             }
             page.set_places(all, 5000.0);

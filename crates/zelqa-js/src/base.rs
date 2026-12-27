@@ -33,7 +33,9 @@ pub fn maker(vm: &mut Vm, name: &str, length: u32, run: Native, proto: Id) -> Id
 }
 
 pub fn species(vm: &mut Vm, f: Id) {
-    vm.getter(f, Key::Sym(sym::SPECIES), "[Symbol.species]", |vm, a| Ok(vm.this(a)));
+    vm.getter(f, Key::Sym(sym::SPECIES), "[Symbol.species]", |vm, a| {
+        Ok(vm.this(a))
+    });
 }
 
 pub fn tag(vm: &mut Vm, proto: Id, name: &str) {
@@ -292,7 +294,11 @@ pub fn read_descriptor(vm: &mut Vm, of: &Value, was: Option<Prop>) -> Res<Prop> 
         value: Value::Undef,
         flags: 0,
     });
-    for (name, flag) in [(n::enumerable, LIST), (n::configurable, CHANGE), (n::writable, WRITE)] {
+    for (name, flag) in [
+        (n::enumerable, LIST),
+        (n::configurable, CHANGE),
+        (n::writable, WRITE),
+    ] {
         if vm.has(id, Key::Name(name))? {
             let v = vm.get_name(of, name)?;
             match vm.truthy(&v) {
@@ -301,7 +307,10 @@ pub fn read_descriptor(vm: &mut Vm, of: &Value, was: Option<Prop>) -> Res<Prop> 
             }
         }
     }
-    let (get, set) = (vm.has(id, Key::Name(n::get))?, vm.has(id, Key::Name(n::set))?);
+    let (get, set) = (
+        vm.has(id, Key::Name(n::get))?,
+        vm.has(id, Key::Name(n::set))?,
+    );
     if get || set {
         if vm.has(id, Key::Name(n::value))? || vm.has(id, Key::Name(n::writable))? {
             return vm.type_error(
@@ -343,7 +352,9 @@ fn define_by(vm: &mut Vm, id: Id, key: Key, what: &Value) -> Res<bool> {
         None if !vm.heap.obj(id).open => return Ok(false),
         Some(was) if was.flags & CHANGE == 0 => {
             let same = match (&was.value, &prop.value) {
-                (Value::Pair(a), Value::Pair(b)) => vm.same_value(&a.0, &b.0) && vm.same_value(&a.1, &b.1),
+                (Value::Pair(a), Value::Pair(b)) => {
+                    vm.same_value(&a.0, &b.0) && vm.same_value(&a.1, &b.1)
+                }
                 (a, b) => vm.same_value(a, b),
             };
             let grows = prop.flags & !was.flags != 0 || (prop.flags ^ was.flags) & LIST != 0;
@@ -369,7 +380,9 @@ fn define_or_throw(vm: &mut Vm, id: Id, key: Key, what: &Value) -> Res<()> {
     let name = vm.show_key(key);
     match vm.own_prop(id, key)? {
         Some(_) => vm.type_error(&format!("Cannot redefine property: {name}")),
-        None => vm.type_error(&format!("Cannot define property {name}, object is not extensible")),
+        None => vm.type_error(&format!(
+            "Cannot define property {name}, object is not extensible"
+        )),
     }
 }
 
@@ -477,7 +490,8 @@ fn is_locked(vm: &mut Vm, id: Id, how: u8) -> Res<bool> {
     }
     for key in vm.own_keys(id)? {
         if let Some(prop) = vm.own_prop(id, key)? {
-            let list_length = matches!(vm.heap.obj(id).kind, Kind::List(_)) && key == Key::Name(n::length);
+            let list_length =
+                matches!(vm.heap.obj(id).kind, Kind::List(_)) && key == Key::Name(n::length);
             if (prop.flags & CHANGE != 0 && !list_length)
                 || (how == 2 && prop.flags & WRITE != 0 && !matches!(prop.value, Value::Pair(_)))
             {
@@ -632,7 +646,9 @@ fn set_up_objects(vm: &mut Vm) {
             Value::Null => NONE,
             v => {
                 let v = show(vm, &v);
-                return vm.type_error(&format!("Object prototype may only be an Object or null: {v}"));
+                return vm.type_error(&format!(
+                    "Object prototype may only be an Object or null: {v}"
+                ));
             }
         };
         let id = vm.make(proto, Kind::Plain);
@@ -677,7 +693,9 @@ fn set_up_objects(vm: &mut Vm) {
         Ok(Value::Obj(to))
     });
     vm.method(f, "getOwnPropertyNames", 1, |vm, a| own_names(vm, a, false));
-    vm.method(f, "getOwnPropertySymbols", 1, |vm, a| own_names(vm, a, true));
+    vm.method(f, "getOwnPropertySymbols", 1, |vm, a| {
+        own_names(vm, a, true)
+    });
     vm.method(f, "getPrototypeOf", 1, |vm, a| {
         let v = vm.arg(a, 0);
         let id = vm.to_obj(&v)?;
@@ -733,7 +751,9 @@ fn set_up_objects(vm: &mut Vm) {
         let (this, key) = (vm.this(a), vm.arg(a, 0));
         let key = vm.to_key(&key)?;
         let id = vm.to_obj(&this)?;
-        Ok(Value::Bool(vm.own_prop(id, key)?.is_some_and(|p| p.flags & LIST != 0)))
+        Ok(Value::Bool(
+            vm.own_prop(id, key)?.is_some_and(|p| p.flags & LIST != 0),
+        ))
     });
     vm.method(proto, "isPrototypeOf", 1, |vm, a| {
         let (Value::Obj(this), Value::Obj(mut at)) = (vm.this(a), vm.arg(a, 0)) else {
@@ -808,7 +828,9 @@ fn own_names(vm: &mut Vm, a: Args, syms: bool) -> Res {
     let v = vm.arg(a, 0);
     let id = vm.to_obj(&v)?;
     let keys = vm.own_keys(id)?;
-    let wanted = keys.into_iter().filter(|k| matches!(k, Key::Sym(_)) == syms);
+    let wanted = keys
+        .into_iter()
+        .filter(|k| matches!(k, Key::Sym(_)) == syms);
     let all = wanted.map(|k| vm.key_value(k)).collect();
     Ok(vm.list(all))
 }
@@ -821,8 +843,9 @@ pub fn function_of(vm: &mut Vm, src: &str, name: Name) -> Res {
         text: src.to_string(),
         url: Text::from("anonymous"),
     });
-    let made = super::parse::parse(src, &mut vm.names, false)
-        .and_then(|f| super::compile::compile(&f, &mut vm.names, script.clone(), &mut vm.template_count));
+    let made = super::parse::parse(src, &mut vm.names, false).and_then(|f| {
+        super::compile::compile(&f, &mut vm.names, script.clone(), &mut vm.template_count)
+    });
     let code = match made {
         Ok(code) => code,
         Err(wrong) => return vm.syntax(&script, &wrong),
@@ -852,11 +875,19 @@ fn function_text(vm: &mut Vm, a: Args) -> Res {
     let text = match &vm.heap.obj(id).kind {
         Kind::Closure(c) => {
             let (from, to) = c.code.src;
-            c.code.script.text.get(from as usize..to as usize).unwrap_or("").to_string()
+            c.code
+                .script
+                .text
+                .get(from as usize..to as usize)
+                .unwrap_or("")
+                .to_string()
         }
         Kind::Own(_) | Kind::Bound(_) | Kind::Proxy(..) => {
             let name = match vm.own_prop(id, Key::Name(n::name))? {
-                Some(Prop { value: Value::Str(name), .. }) => name.read(),
+                Some(Prop {
+                    value: Value::Str(name),
+                    ..
+                }) => name.read(),
                 _ => String::new(),
             };
             format!("function {name}() {{ [native code] }}")
@@ -885,7 +916,10 @@ fn bind(vm: &mut Vm, a: Args) -> Res {
         Value::Obj(id) => vm.heap.obj(*id).proto,
         _ => vm.p.function,
     };
-    let id = vm.make(proto, Kind::Bound(alloc::boxed::Box::new((this, to, first))));
+    let id = vm.make(
+        proto,
+        Kind::Bound(alloc::boxed::Box::new((this, to, first))),
+    );
     let name = vm.text(&format!("bound {name}"));
     let props = &mut vm.heap.obj_mut(id).props;
     props.add(Key::Name(n::length), Value::Num(length.max(0.0)), CHANGE);
@@ -895,7 +929,13 @@ fn bind(vm: &mut Vm, a: Args) -> Res {
 
 fn set_up_functions(vm: &mut Vm) {
     let proto = vm.p.function;
-    maker(vm, "Function", 1, |vm, a| function_from(vm, a, "function"), proto);
+    maker(
+        vm,
+        "Function",
+        1,
+        |vm, a| function_from(vm, a, "function"),
+        proto,
+    );
     vm.method(proto, "call", 1, |vm, a| {
         let (this, to, args) = (vm.this(a), vm.arg(a, 0), vm.args(a, 1));
         vm.call(&this, &to, &args)
@@ -910,13 +950,19 @@ fn set_up_functions(vm: &mut Vm) {
     });
     vm.method(proto, "bind", 1, bind);
     vm.method(proto, "toString", 0, function_text);
-    let f = vm.method_sym(proto, sym::HAS_INSTANCE, "[Symbol.hasInstance]", 1, |vm, a| {
-        let (this, v) = (vm.this(a), vm.arg(a, 0));
-        match this {
-            Value::Obj(f) if vm.is_callable(&this) => Ok(Value::Bool(vm.is_made_by(&v, f)?)),
-            _ => Ok(Value::Bool(false)),
-        }
-    });
+    let f = vm.method_sym(
+        proto,
+        sym::HAS_INSTANCE,
+        "[Symbol.hasInstance]",
+        1,
+        |vm, a| {
+            let (this, v) = (vm.this(a), vm.arg(a, 0));
+            match this {
+                Value::Obj(f) if vm.is_callable(&this) => Ok(Value::Bool(vm.is_made_by(&v, f)?)),
+                _ => Ok(Value::Bool(false)),
+            }
+        },
+    );
     vm.p.has_instance = f;
     // The sorts that have no name of their own to be found by.
     for (which, name, kind) in [
@@ -1098,10 +1144,16 @@ fn set_up_symbols(vm: &mut Vm) {
         Ok(vm.text(&text))
     });
     vm.method(proto, "valueOf", 0, |vm, a| this_sym(vm, a).map(Value::Sym));
-    vm.method_sym(proto, sym::TO_PRIMITIVE, "[Symbol.toPrimitive]", 1, |vm, a| {
-        this_sym(vm, a).map(Value::Sym)
+    vm.method_sym(
+        proto,
+        sym::TO_PRIMITIVE,
+        "[Symbol.toPrimitive]",
+        1,
+        |vm, a| this_sym(vm, a).map(Value::Sym),
+    );
+    vm.getter(proto, Key::Sym(sym::SPECIES), "species", |_, _| {
+        Ok(Value::Undef)
     });
-    vm.getter(proto, Key::Sym(sym::SPECIES), "species", |_, _| Ok(Value::Undef));
     let key = vm.key("description");
     vm.getter(proto, key, "description", |vm, a| {
         let s = this_sym(vm, a)?;
@@ -1140,7 +1192,9 @@ fn set_up_bools(vm: &mut Vm) {
         },
         proto,
     );
-    vm.method(proto, "valueOf", 0, |vm, a| this_bool(vm, a).map(Value::Bool));
+    vm.method(proto, "valueOf", 0, |vm, a| {
+        this_bool(vm, a).map(Value::Bool)
+    });
     vm.method(proto, "toString", 0, |vm, a| {
         let v = this_bool(vm, a)?;
         Ok(vm.text(if v { "true" } else { "false" }))
@@ -1157,7 +1211,11 @@ fn random(vm: &mut Vm) -> f64 {
 }
 
 fn most(vm: &mut Vm, a: Args, high: bool) -> Res {
-    let mut best = if high { f64::NEG_INFINITY } else { f64::INFINITY };
+    let mut best = if high {
+        f64::NEG_INFINITY
+    } else {
+        f64::INFINITY
+    };
     for at in 0..a.len {
         let v = match &vm.stack[a.base + at] {
             Value::Num(v) => *v,
@@ -1221,7 +1279,9 @@ fn set_up_math(vm: &mut Vm) {
     vm.method(m, "atan2", 2, |vm, a| two(vm, a, math::atan2));
     vm.method(m, "pow", 2, |vm, a| two(vm, a, math::pow));
     vm.method(m, "imul", 2, |vm, a| {
-        two(vm, a, |a, b| f64::from(super::vm::to_i32(a).wrapping_mul(super::vm::to_i32(b))))
+        two(vm, a, |a, b| {
+            f64::from(super::vm::to_i32(a).wrapping_mul(super::vm::to_i32(b)))
+        })
     });
     vm.method(m, "max", 2, |vm, a| most(vm, a, true));
     vm.method(m, "min", 2, |vm, a| most(vm, a, false));
@@ -1267,7 +1327,11 @@ impl JsonReader {
                         let part = self.text.part(from, (self.at + 10).min(self.text.len()));
                         let (a, b) = (
                             if from > 0 { "..." } else { "" },
-                            if self.at + 10 < self.text.len() { "..." } else { "" },
+                            if self.at + 10 < self.text.len() {
+                                "..."
+                            } else {
+                                ""
+                            },
                         );
                         format!("{a}\"{}\"{b}", part.read())
                     }
@@ -1344,7 +1408,11 @@ impl JsonReader {
             0x22 => self.string(vm).map(Value::Str),
             0x2d | 0x30..=0x39 => self.number(vm),
             _ => {
-                for (word, v) in [("true", Value::Bool(true)), ("false", Value::Bool(false)), ("null", Value::Null)] {
+                for (word, v) in [
+                    ("true", Value::Bool(true)),
+                    ("false", Value::Bool(false)),
+                    ("null", Value::Null),
+                ] {
                     let same = word
                         .bytes()
                         .enumerate()
@@ -1375,7 +1443,9 @@ impl JsonReader {
                     let at = self.at;
                     return vm.fail(
                         Err::Syntax,
-                        &format!("Bad control character in string literal in JSON at position {at}"),
+                        &format!(
+                            "Bad control character in string literal in JSON at position {at}"
+                        ),
                     );
                 }
                 None => return vm.fail(Err::Syntax, "Unterminated string in JSON"),
@@ -1416,7 +1486,12 @@ impl JsonReader {
                     });
                 }
                 c if c >= 32 => units.push(c),
-                _ => return vm.fail(Err::Syntax, "Bad control character in string literal in JSON"),
+                _ => {
+                    return vm.fail(
+                        Err::Syntax,
+                        "Bad control character in string literal in JSON",
+                    );
+                }
             }
         }
     }
@@ -1513,7 +1588,11 @@ fn quote(text: &Text, out: &mut Vec<u16>) {
         };
         let lone = (0xd800..0xe000).contains(&u) && {
             let high = u < 0xdc00;
-            let other = if high { text.get(at + 1) } else { at.checked_sub(1).and_then(|p| text.get(p)) };
+            let other = if high {
+                text.get(at + 1)
+            } else {
+                at.checked_sub(1).and_then(|p| text.get(p))
+            };
             let wanted = if high { 0xdc00..0xe000 } else { 0xd800..0xdc00 };
             !other.is_some_and(|o| wanted.contains(&o))
         };
@@ -1562,7 +1641,11 @@ impl Writer {
             Value::Bool(b) => self.put(if *b { "true" } else { "false" }),
             Value::Str(text) => quote(text, &mut self.out),
             Value::Num(v) => {
-                let text = if v.is_finite() { number::write(*v) } else { "null".to_string() };
+                let text = if v.is_finite() {
+                    number::write(*v)
+                } else {
+                    "null".to_string()
+                };
                 self.put(&text);
             }
             Value::Big(_) => return vm.type_error("Do not know how to serialize a BigInt"),
@@ -1709,14 +1792,22 @@ fn set_up_reflect(vm: &mut Vm) {
         let id = need_obj(vm, a, "Reflect.get")?;
         let key = vm.arg(a, 1);
         let key = vm.to_key(&key)?;
-        let me = if a.len > 2 { vm.arg(a, 2) } else { Value::Obj(id) };
+        let me = if a.len > 2 {
+            vm.arg(a, 2)
+        } else {
+            Value::Obj(id)
+        };
         vm.get_on(id, key, &me)
     });
     vm.method(r, "set", 3, |vm, a| {
         let id = need_obj(vm, a, "Reflect.set")?;
         let (key, v) = (vm.arg(a, 1), vm.arg(a, 2));
         let key = vm.to_key(&key)?;
-        let me = if a.len > 3 { vm.arg(a, 3) } else { Value::Obj(id) };
+        let me = if a.len > 3 {
+            vm.arg(a, 3)
+        } else {
+            Value::Obj(id)
+        };
         vm.set_on(id, key, &v, &me).map(Value::Bool)
     });
     vm.method(r, "has", 2, |vm, a| {
@@ -1867,7 +1958,9 @@ fn set_up_globals(vm: &mut Vm) {
         let v = vm.arg(a, 0);
         Ok(Value::Bool(vm.to_num(&v)?.is_finite()))
     });
-    vm.method(g, "encodeURIComponent", 1, |vm, a| uri(vm, a, false, "-_.!~*'()"));
+    vm.method(g, "encodeURIComponent", 1, |vm, a| {
+        uri(vm, a, false, "-_.!~*'()")
+    });
     vm.method(g, "encodeURI", 1, |vm, a| uri(vm, a, false, URI_KEEP));
     vm.method(g, "decodeURIComponent", 1, |vm, a| uri(vm, a, true, ""));
     vm.method(g, "decodeURI", 1, |vm, a| uri(vm, a, true, ";/?:@&=+$,#"));
@@ -1938,8 +2031,19 @@ fn set_up_globals(vm: &mut Vm) {
         vm.method(console, name, 0, run);
     }
     for name in [
-        "group", "groupCollapsed", "groupEnd", "table", "dir", "time", "timeEnd", "timeLog",
-        "count", "clear", "assert", "profile", "profileEnd",
+        "group",
+        "groupCollapsed",
+        "groupEnd",
+        "table",
+        "dir",
+        "time",
+        "timeEnd",
+        "timeLog",
+        "count",
+        "clear",
+        "assert",
+        "profile",
+        "profileEnd",
     ] {
         vm.method(console, name, 0, |_, _| Ok(Value::Undef));
     }
@@ -1963,7 +2067,9 @@ pub fn set_up(vm: &mut Vm) {
         makes: false,
         kept: Vec::new(),
     };
-    vm.p.function = vm.heap.make(vm.p.object, Kind::Own(alloc::boxed::Box::new(own)));
+    vm.p.function = vm
+        .heap
+        .make(vm.p.object, Kind::Own(alloc::boxed::Box::new(own)));
     let empty = vm.text("");
     let f = vm.p.function;
     vm.define(f, Key::Name(n::length), Value::Num(0.0), CHANGE);
@@ -2026,7 +2132,10 @@ impl Vm {
         let (line, column) = super::vm::line_of(script, wrong.at);
         let id = self.error(Err::Syntax, &wrong.what);
         let url = script.url.read();
-        let text = self.text(&format!("SyntaxError: {}\n    at {url}:{line}:{column}", wrong.what));
+        let text = self.text(&format!(
+            "SyntaxError: {}\n    at {url}:{line}:{column}",
+            wrong.what
+        ));
         self.define(id, Key::Name(n::stack), text, HIDDEN);
         Err(Fault::Throw(Value::Obj(id)))
     }
@@ -2038,7 +2147,12 @@ impl Vm {
             url: Text::from(url),
         });
         let made = super::parse::parse(src, &mut self.names, false).and_then(|f| {
-            super::compile::compile(&f, &mut self.names, script.clone(), &mut self.template_count)
+            super::compile::compile(
+                &f,
+                &mut self.names,
+                script.clone(),
+                &mut self.template_count,
+            )
         });
         let code = match made {
             Ok(code) => code,

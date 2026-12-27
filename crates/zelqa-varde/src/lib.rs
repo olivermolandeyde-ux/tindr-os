@@ -33,3 +33,5 @@ mod web;
 
 pub use app::{App, Input, Key, Mods, PointerKind};
 pub use host::{Entry, Grant, Status, System, WebAnswer, WebRequest};
+#[doc(hidden)]
+pub use web::probe::{Fetched, Probe};

@@ -42,7 +42,15 @@ fn run() -> i32 {
 }
 
 fn main() {
-    let thread = std::thread::Builder::new().stack_size(std::env::var("STACK").ok().and_then(|s| s.parse().ok()).unwrap_or(256 << 10) << 10).spawn(run);
+    let thread = std::thread::Builder::new()
+        .stack_size(
+            std::env::var("STACK")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(256 << 10)
+                << 10,
+        )
+        .spawn(run);
     let code = thread.ok().and_then(|t| t.join().ok()).unwrap_or(3);
     std::process::exit(code);
 }

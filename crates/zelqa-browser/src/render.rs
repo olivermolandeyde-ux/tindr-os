@@ -312,6 +312,28 @@ pub fn paint_at(
                     paint_picture(c, pix, target, seen, *part);
                 }
             }
+            Paint::Tiles {
+                rect,
+                which,
+                size,
+                step,
+                begins,
+                seen: part,
+            } => {
+                let r = shift(*rect);
+                let (Some(seen), Some(pix)) = (intersect(r, clip), layout.pictures.get(*which))
+                else {
+                    continue;
+                };
+                let by = |p: (i32, i32)| (p.0.saturating_mul(k), p.1.saturating_mul(k));
+                paint_tiles(
+                    c,
+                    pix,
+                    (r, seen),
+                    (by(*size), by(*step), by(*begins)),
+                    *part,
+                );
+            }
             Paint::Image { rect, src } => {
                 let target = shift(*rect);
                 let Some(clipped) = intersect(target, clip) else {
@@ -904,6 +926,93 @@ pub fn paint(
     if let Some(caret) = paint_at(c, layout, palette, page, ((0, 0), 1), clip, image) {
         c.fill_rect(caret, palette.accent);
     }
+}
+
+/// Fills `r` with a picture over and over, as far as it is `seen`: how large each is, from
+/// one to the next, and where the first begins.
+fn paint_tiles(
+    c: &mut Canvas<'_>,
+    pix: &Pix,
+    (r, seen): (PxRect, PxRect),
+    (size, step, begins): ((i32, i32), (i32, i32), (i32, i32)),
+    part: u8,
+) {
+    let step = (step.0.max(1), step.1.max(1));
+    let first = |from: i32, at: i32, step: i32| (at - from).div_euclid(step);
+    let origin = (r.x + begins.0, r.y + begins.1);
+    let columns = first(origin.0, seen.x, step.0)..=first(origin.0, seen.x + seen.w - 1, step.0);
+    let rows = first(origin.1, seen.y, step.1)..=first(origin.1, seen.y + seen.h - 1, step.1);
+    let many = (columns.end() - columns.start() + 1) * (rows.end() - rows.start() + 1);
+    // Many small ones are made one larger one, close together.
+    let mut held = None;
+    let mut size = size;
+    let mut step = step;
+    let mut origin = origin;
+    if many > 64 && size.0 <= 256 && size.1 <= 256 {
+        let grow = |step: i32| (256 / step).max(1);
+        let (across, down) = (grow(step.0), grow(step.1));
+        let (w, h) = (step.0 * across, step.1 * down);
+        let one = resized(pix, size.0, size.1);
+        let mut px = alloc::vec![0u32; (w * h) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let (ix, iy) = (x % step.0, y % step.1);
+                if ix < size.0 && iy < size.1 {
+                    px[(y * w + x) as usize] = one.px[(iy * size.0 + ix) as usize];
+                }
+            }
+        }
+        origin.0 += first(origin.0, seen.x, step.0) * step.0;
+        origin.1 += first(origin.1, seen.y, step.1) * step.1;
+        (size, step) = ((w, h), (w, h));
+        held = Some(Pix { w, h, wide: w, px });
+    }
+    let pix = held.as_ref().unwrap_or(pix);
+    let from = (
+        first(origin.0, seen.x, step.0),
+        first(origin.1, seen.y, step.1),
+    );
+    let mut y = origin.1 + from.1 * step.1;
+    while y < seen.y + seen.h {
+        let mut x = origin.0 + from.0 * step.0;
+        while x < seen.x + seen.w {
+            let target = PxRect::new(x, y, size.0, size.1);
+            if let Some(own) = intersect(target, seen) {
+                paint_picture(c, pix, target, own, part);
+            }
+            x += step.0;
+        }
+        y += step.1;
+    }
+}
+
+/// The picture made this large: each pixel the mean of those it stands for.
+fn resized(pix: &Pix, w: i32, h: i32) -> Pix {
+    let span = |at: i32, size: i32, of: i32| {
+        let low = (i64::from(at) * i64::from(of) / i64::from(size)) as i32;
+        let high = (i64::from(at + 1) * i64::from(of) / i64::from(size)) as i32;
+        (low.min(of - 1), high.clamp(low + 1, of.max(low + 1)))
+    };
+    let mut px = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        let (top, low) = span(y, h, pix.h);
+        for x in 0..w {
+            let (left, right) = span(x, w, pix.w);
+            let (mut sum, mut count) = ([0u32; 4], 0);
+            for j in (top..low).take(4) {
+                for i in (left..right).take(4) {
+                    let one = pix.px[(j * pix.w + i) as usize];
+                    for (n, part) in sum.iter_mut().enumerate() {
+                        *part += one >> (8 * n) & 255;
+                    }
+                    count += 1;
+                }
+            }
+            let mean = |n: usize| ((sum[n] + count / 2) / count.max(1)) << (8 * n);
+            px.push(mean(0) | mean(1) | mean(2) | mean(3));
+        }
+    }
+    Pix { w, h, wide: w, px }
 }
 
 /// Stretches a picture over `target`, each pixel the mean of those it stands for, as

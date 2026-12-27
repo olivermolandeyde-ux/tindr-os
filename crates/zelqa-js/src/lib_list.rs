@@ -8,9 +8,7 @@ use core::cmp::Ordering;
 use super::base::{each, gather, item, maker, show, species, tag};
 use super::names::n;
 use super::text::Text;
-use super::value::{
-    Args, Gives, HIDDEN, Id, Iter, IterKind, Key, Kind, Native, Res, Value,
-};
+use super::value::{Args, Gives, HIDDEN, Id, Iter, IterKind, Key, Kind, Native, Res, Value};
 use super::vm::{Err, Vm, sym};
 
 fn this_len(vm: &mut Vm, a: Args) -> Res<(Value, usize)> {
@@ -472,7 +470,11 @@ fn last_index_of(vm: &mut Vm, a: Args) -> Res {
     if a.len > 1 {
         let from = vm.arg(a, 1);
         let from = vm.to_whole(&from)?;
-        end = if from < 0.0 { len as f64 + from + 1.0 } else { (from + 1.0).min(len as f64) };
+        end = if from < 0.0 {
+            len as f64 + from + 1.0
+        } else {
+            (from + 1.0).min(len as f64)
+        };
     }
     for at in (0..end.max(0.0) as usize).rev() {
         if let Some(x) = at_if(vm, &this, at)?
@@ -541,7 +543,11 @@ fn find(vm: &mut Vm, a: Args, last: bool, place: bool) -> Res {
             return Ok(if place { Value::Num(at as f64) } else { v });
         }
     }
-    Ok(if place { Value::Num(-1.0) } else { Value::Undef })
+    Ok(if place {
+        Value::Num(-1.0)
+    } else {
+        Value::Undef
+    })
 }
 
 fn reduce(vm: &mut Vm, a: Args, right: bool) -> Res {
@@ -555,7 +561,11 @@ fn reduce(vm: &mut Vm, a: Args, right: bool) -> Res {
         };
         sum = Some(match sum {
             None => v,
-            Some(sum) => vm.call(&f, &Value::Undef, &[sum, v, Value::Num(at as f64), this.clone()])?,
+            Some(sum) => vm.call(
+                &f,
+                &Value::Undef,
+                &[sum, v, Value::Num(at as f64), this.clone()],
+            )?,
         });
     }
     match sum {
@@ -857,9 +867,15 @@ fn set_up_iterators(vm: &mut Vm) {
             None => vm.type_error("Reduce of a done iterator with no initial value"),
         }
     });
-    vm.method(proto, "some", 1, |vm, a| iter_ask(vm, a, true).map(|v| Value::Bool(v.is_some())));
-    vm.method(proto, "every", 1, |vm, a| iter_ask(vm, a, false).map(|v| Value::Bool(v.is_none())));
-    vm.method(proto, "find", 1, |vm, a| Ok(iter_ask(vm, a, true)?.unwrap_or(Value::Undef)));
+    vm.method(proto, "some", 1, |vm, a| {
+        iter_ask(vm, a, true).map(|v| Value::Bool(v.is_some()))
+    });
+    vm.method(proto, "every", 1, |vm, a| {
+        iter_ask(vm, a, false).map(|v| Value::Bool(v.is_none()))
+    });
+    vm.method(proto, "find", 1, |vm, a| {
+        Ok(iter_ask(vm, a, true)?.unwrap_or(Value::Undef))
+    });
 }
 
 /// The first that the function says `wanted` to.
@@ -882,7 +898,9 @@ pub fn set_up(vm: &mut Vm) {
     let proto = vm.p.list;
     let f = maker(vm, "Array", 1, array, proto);
     species(vm, f);
-    vm.method(f, "isArray", 1, |vm, a| Ok(Value::Bool(vm.is_list(&vm.arg(a, 0)))));
+    vm.method(f, "isArray", 1, |vm, a| {
+        Ok(Value::Bool(vm.is_list(&vm.arg(a, 0))))
+    });
     vm.method(f, "from", 1, from);
     vm.method(f, "of", 0, |vm, a| {
         let (this, all) = (vm.this(a), vm.args(a, 0));
@@ -917,7 +935,9 @@ pub fn set_up(vm: &mut Vm) {
         ("reverse", 0, reverse),
         ("indexOf", 1, |vm, a| index_of(vm, a, false).map(place)),
         ("lastIndexOf", 1, last_index_of),
-        ("includes", 1, |vm, a| Ok(Value::Bool(index_of(vm, a, true)?.is_some()))),
+        ("includes", 1, |vm, a| {
+            Ok(Value::Bool(index_of(vm, a, true)?.is_some()))
+        }),
         ("forEach", 1, |vm, a| ask_each(vm, a, Way::Each)),
         ("map", 1, |vm, a| ask_each(vm, a, Way::Map)),
         ("filter", 1, |vm, a| ask_each(vm, a, Way::Filter)),

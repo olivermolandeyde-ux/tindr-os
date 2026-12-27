@@ -356,10 +356,7 @@ impl Vm {
 
     /// The same by name, seen by all.
     pub fn put(&mut self, id: Id, name: Name, value: Value) {
-        self.heap
-            .obj_mut(id)
-            .props
-            .set(Key::Name(name), value, ALL);
+        self.heap.obj_mut(id).props.set(Key::Name(name), value, ALL);
     }
 
     pub fn put_text(&mut self, id: Id, name: &str, value: Value) {
@@ -379,7 +376,10 @@ impl Vm {
     /// for: most functions never are.
     pub fn ripen(&mut self, id: Id, key: Key) {
         if !self.heap.obj(id).unripe
-            || !matches!(key, Key::Name(n::length | n::name | n::prototype) | Key::Gone)
+            || !matches!(
+                key,
+                Key::Name(n::length | n::name | n::prototype) | Key::Gone
+            )
         {
             return;
         }
@@ -591,7 +591,11 @@ impl Vm {
             Num::Clamped => {
                 let floor = super::math::floor(v);
                 let half = v - floor == 0.5;
-                let near = if half && floor % 2.0 == 0.0 { floor } else { super::math::floor(v + 0.5) };
+                let near = if half && floor % 2.0 == 0.0 {
+                    floor
+                } else {
+                    super::math::floor(v + 0.5)
+                };
                 out[0] = near.clamp(0.0, 255.0) as u8;
             }
             _ => out[..4].copy_from_slice(&to_i32(v).to_le_bytes()),
@@ -655,7 +659,11 @@ impl Vm {
             }
             Value::Undef | Value::Null | Value::Hole => {
                 let what = self.show_key(key);
-                let of = if let Value::Null = of { "null" } else { "undefined" };
+                let of = if let Value::Null = of {
+                    "null"
+                } else {
+                    "undefined"
+                };
                 self.type_error(&format!(
                     "Cannot read properties of {of} (reading '{what}')"
                 ))
@@ -675,7 +683,9 @@ impl Vm {
             f if self.is_callable(&f) => Ok(Some(f)),
             f => {
                 let (what, key) = (super::base::show(self, &f), self.show_key(key));
-                self.type_error(&format!("{what} returned for property '{key}' is not a function"))
+                self.type_error(&format!(
+                    "{what} returned for property '{key}' is not a function"
+                ))
             }
         }
     }
@@ -808,10 +818,13 @@ impl Vm {
             Value::Obj(id) => *id,
             Value::Undef | Value::Null | Value::Hole => {
                 let what = self.show_key(key);
-                let of = if let Value::Null = of { "null" } else { "undefined" };
-                return self.type_error(&format!(
-                    "Cannot set properties of {of} (setting '{what}')"
-                ));
+                let of = if let Value::Null = of {
+                    "null"
+                } else {
+                    "undefined"
+                };
+                return self
+                    .type_error(&format!("Cannot set properties of {of} (setting '{what}')"));
             }
             v => self.proto_of_plain(v),
         };
@@ -1048,7 +1061,11 @@ impl Vm {
     /// A whole number, with none for what is none.
     pub fn to_whole(&mut self, v: &Value) -> Res<f64> {
         let v = self.to_num(v)?;
-        Ok(if v.is_nan() { 0.0 } else { super::math::trunc(v) + 0.0 })
+        Ok(if v.is_nan() {
+            0.0
+        } else {
+            super::math::trunc(v) + 0.0
+        })
     }
 
     pub fn to_length(&mut self, v: &Value) -> Res<usize> {
@@ -1462,15 +1479,44 @@ impl Vm {
         }
         let p = &self.p;
         for id in [
-            p.object, p.function, p.list, p.text, p.num, p.bool, p.sym, p.big, p.regex, p.date,
-            p.map, p.set, p.weak_map, p.weak_set, p.weak_ref, p.promise, p.iterator,
-            p.async_iterator, p.generator, p.async_generator, p.generator_function,
-            p.async_function, p.async_generator_function, p.buffer, p.view, p.has_instance,
-            p.list_values, p.list_next, p.promise_maker, p.regex_exec,
+            p.object,
+            p.function,
+            p.list,
+            p.text,
+            p.num,
+            p.bool,
+            p.sym,
+            p.big,
+            p.regex,
+            p.date,
+            p.map,
+            p.set,
+            p.weak_map,
+            p.weak_set,
+            p.weak_ref,
+            p.promise,
+            p.iterator,
+            p.async_iterator,
+            p.generator,
+            p.async_generator,
+            p.generator_function,
+            p.async_function,
+            p.async_generator_function,
+            p.buffer,
+            p.view,
+            p.has_instance,
+            p.list_values,
+            p.list_next,
+            p.promise_maker,
+            p.regex_exec,
         ] {
             m.id(id);
         }
-        p.errors.iter().chain(&p.iters).chain(&p.typed).for_each(|&id| m.id(id));
+        p.errors
+            .iter()
+            .chain(&p.iters)
+            .chain(&p.typed)
+            .for_each(|&id| m.id(id));
         self.heap.sweep(m);
         super::lib_more::close_gaps(&mut self.heap);
         self.bytes_made = 0;

@@ -43,9 +43,7 @@ fn plain_arg(vm: &mut Vm, a: Args, name: &str) -> Res<Text> {
 fn string(vm: &mut Vm, a: Args) -> Res {
     let text = match (a.len, vm.arg(a, 0)) {
         (0, _) => Text::empty(),
-        (_, Value::Sym(s)) if matches!(vm.new_target, Value::Undef) => {
-            Text::from(vm.show_sym(s))
-        }
+        (_, Value::Sym(s)) if matches!(vm.new_target, Value::Undef) => Text::from(vm.show_sym(s)),
         (_, v) => vm.to_text(&v)?,
     };
     if let Value::Undef = vm.new_target {
@@ -82,7 +80,11 @@ pub fn lower(text: &Text) -> Text {
 }
 
 pub fn upper(text: &Text) -> Text {
-    changed(text, |c, out| out.extend(c.to_uppercase()), |b| b.to_ascii_uppercase())
+    changed(
+        text,
+        |c, out| out.extend(c.to_uppercase()),
+        |b| b.to_ascii_uppercase(),
+    )
 }
 
 fn pad(vm: &mut Vm, a: Args, before: bool) -> Res {
@@ -114,7 +116,10 @@ fn repeat(vm: &mut Vm, a: Args) -> Res {
     let v = vm.arg(a, 0);
     let count = vm.to_whole(&v)?;
     if count < 0.0 || count.is_infinite() {
-        return vm.fail(Err::Range, &format!("Invalid count value: {}", number::write(count)));
+        return vm.fail(
+            Err::Range,
+            &format!("Invalid count value: {}", number::write(count)),
+        );
     }
     if count * text.len() as f64 > super::text::LONGEST as f64 {
         return vm.fail(Err::Range, "Invalid string length");
@@ -250,7 +255,11 @@ fn replace(vm: &mut Vm, a: Args, all: bool) -> Res {
     let text = this_text(vm, a)?;
     let what = vm.to_text(&what)?;
     let calls = vm.is_callable(&with);
-    let fill = if calls { Text::empty() } else { vm.to_text(&with)? };
+    let fill = if calls {
+        Text::empty()
+    } else {
+        vm.to_text(&with)?
+    };
     let mut out: Vec<u16> = Vec::new();
     let mut from = 0;
     let mut look = 0;
@@ -265,7 +274,15 @@ fn replace(vm: &mut Vm, a: Args, all: bool) -> Res {
             let got = vm.call(&with, &Value::Undef, &args)?;
             out.extend(vm.to_text(&got)?.units());
         } else {
-            fill_in(vm, &text, at, &[Some(what.clone())], &Value::Undef, &fill, &mut out)?;
+            fill_in(
+                vm,
+                &text,
+                at,
+                &[Some(what.clone())],
+                &Value::Undef,
+                &fill,
+                &mut out,
+            )?;
         }
         from = at + what.len();
         look = from + usize::from(what.is_empty());
@@ -338,23 +355,74 @@ fn composed(vm: &mut Vm, a: Args) -> Res {
 }
 
 const PAIRS: &[(char, char, char)] = &[
-    ('À', 'A', '\u{300}'), ('Á', 'A', '\u{301}'), ('Â', 'A', '\u{302}'), ('Ã', 'A', '\u{303}'),
-    ('Ä', 'A', '\u{308}'), ('Å', 'A', '\u{30a}'), ('Ç', 'C', '\u{327}'), ('È', 'E', '\u{300}'),
-    ('É', 'E', '\u{301}'), ('Ê', 'E', '\u{302}'), ('Ë', 'E', '\u{308}'), ('Ì', 'I', '\u{300}'),
-    ('Í', 'I', '\u{301}'), ('Î', 'I', '\u{302}'), ('Ï', 'I', '\u{308}'), ('Ñ', 'N', '\u{303}'),
-    ('Ò', 'O', '\u{300}'), ('Ó', 'O', '\u{301}'), ('Ô', 'O', '\u{302}'), ('Õ', 'O', '\u{303}'),
-    ('Ö', 'O', '\u{308}'), ('Ù', 'U', '\u{300}'), ('Ú', 'U', '\u{301}'), ('Û', 'U', '\u{302}'),
-    ('Ü', 'U', '\u{308}'), ('Ý', 'Y', '\u{301}'), ('à', 'a', '\u{300}'), ('á', 'a', '\u{301}'),
-    ('â', 'a', '\u{302}'), ('ã', 'a', '\u{303}'), ('ä', 'a', '\u{308}'), ('å', 'a', '\u{30a}'),
-    ('ç', 'c', '\u{327}'), ('è', 'e', '\u{300}'), ('é', 'e', '\u{301}'), ('ê', 'e', '\u{302}'),
-    ('ë', 'e', '\u{308}'), ('ì', 'i', '\u{300}'), ('í', 'i', '\u{301}'), ('î', 'i', '\u{302}'),
-    ('ï', 'i', '\u{308}'), ('ñ', 'n', '\u{303}'), ('ò', 'o', '\u{300}'), ('ó', 'o', '\u{301}'),
-    ('ô', 'o', '\u{302}'), ('õ', 'o', '\u{303}'), ('ö', 'o', '\u{308}'), ('ù', 'u', '\u{300}'),
-    ('ú', 'u', '\u{301}'), ('û', 'u', '\u{302}'), ('ü', 'u', '\u{308}'), ('ý', 'y', '\u{301}'),
-    ('ÿ', 'y', '\u{308}'), ('Š', 'S', '\u{30c}'), ('š', 's', '\u{30c}'), ('Ž', 'Z', '\u{30c}'),
-    ('ž', 'z', '\u{30c}'), ('Č', 'C', '\u{30c}'), ('č', 'c', '\u{30c}'), ('ř', 'r', '\u{30c}'),
-    ('ě', 'e', '\u{30c}'), ('ń', 'n', '\u{301}'), ('ś', 's', '\u{301}'), ('ź', 'z', '\u{301}'),
-    ('ż', 'z', '\u{307}'), ('ć', 'c', '\u{301}'), ('ą', 'a', '\u{328}'), ('ę', 'e', '\u{328}'),
+    ('À', 'A', '\u{300}'),
+    ('Á', 'A', '\u{301}'),
+    ('Â', 'A', '\u{302}'),
+    ('Ã', 'A', '\u{303}'),
+    ('Ä', 'A', '\u{308}'),
+    ('Å', 'A', '\u{30a}'),
+    ('Ç', 'C', '\u{327}'),
+    ('È', 'E', '\u{300}'),
+    ('É', 'E', '\u{301}'),
+    ('Ê', 'E', '\u{302}'),
+    ('Ë', 'E', '\u{308}'),
+    ('Ì', 'I', '\u{300}'),
+    ('Í', 'I', '\u{301}'),
+    ('Î', 'I', '\u{302}'),
+    ('Ï', 'I', '\u{308}'),
+    ('Ñ', 'N', '\u{303}'),
+    ('Ò', 'O', '\u{300}'),
+    ('Ó', 'O', '\u{301}'),
+    ('Ô', 'O', '\u{302}'),
+    ('Õ', 'O', '\u{303}'),
+    ('Ö', 'O', '\u{308}'),
+    ('Ù', 'U', '\u{300}'),
+    ('Ú', 'U', '\u{301}'),
+    ('Û', 'U', '\u{302}'),
+    ('Ü', 'U', '\u{308}'),
+    ('Ý', 'Y', '\u{301}'),
+    ('à', 'a', '\u{300}'),
+    ('á', 'a', '\u{301}'),
+    ('â', 'a', '\u{302}'),
+    ('ã', 'a', '\u{303}'),
+    ('ä', 'a', '\u{308}'),
+    ('å', 'a', '\u{30a}'),
+    ('ç', 'c', '\u{327}'),
+    ('è', 'e', '\u{300}'),
+    ('é', 'e', '\u{301}'),
+    ('ê', 'e', '\u{302}'),
+    ('ë', 'e', '\u{308}'),
+    ('ì', 'i', '\u{300}'),
+    ('í', 'i', '\u{301}'),
+    ('î', 'i', '\u{302}'),
+    ('ï', 'i', '\u{308}'),
+    ('ñ', 'n', '\u{303}'),
+    ('ò', 'o', '\u{300}'),
+    ('ó', 'o', '\u{301}'),
+    ('ô', 'o', '\u{302}'),
+    ('õ', 'o', '\u{303}'),
+    ('ö', 'o', '\u{308}'),
+    ('ù', 'u', '\u{300}'),
+    ('ú', 'u', '\u{301}'),
+    ('û', 'u', '\u{302}'),
+    ('ü', 'u', '\u{308}'),
+    ('ý', 'y', '\u{301}'),
+    ('ÿ', 'y', '\u{308}'),
+    ('Š', 'S', '\u{30c}'),
+    ('š', 's', '\u{30c}'),
+    ('Ž', 'Z', '\u{30c}'),
+    ('ž', 'z', '\u{30c}'),
+    ('Č', 'C', '\u{30c}'),
+    ('č', 'c', '\u{30c}'),
+    ('ř', 'r', '\u{30c}'),
+    ('ě', 'e', '\u{30c}'),
+    ('ń', 'n', '\u{301}'),
+    ('ś', 's', '\u{301}'),
+    ('ź', 'z', '\u{301}'),
+    ('ż', 'z', '\u{307}'),
+    ('ć', 'c', '\u{301}'),
+    ('ą', 'a', '\u{328}'),
+    ('ę', 'e', '\u{328}'),
 ];
 
 /// Where a letter comes when words are put in order, as in Norwegian: signs, digits and
@@ -480,14 +548,22 @@ fn set_up_strings(vm: &mut Vm) {
             let (text, what) = (this_text(vm, a)?, text_arg(vm, a, 0)?);
             let from = vm.arg(a, 1);
             let from = vm.to_whole(&from)?.clamp(0.0, text.len() as f64) as usize;
-            Ok(Value::Num(text.find(&what, from).map_or(-1.0, |at| at as f64)))
+            Ok(Value::Num(
+                text.find(&what, from).map_or(-1.0, |at| at as f64),
+            ))
         }),
         ("lastIndexOf", 1, |vm, a| {
             let (text, what) = (this_text(vm, a)?, text_arg(vm, a, 0)?);
             let from = vm.arg(a, 1);
             let from = vm.to_num(&from)?;
-            let from = if from.is_nan() { usize::MAX } else { from.max(0.0) as usize };
-            Ok(Value::Num(text.rfind(&what, from).map_or(-1.0, |at| at as f64)))
+            let from = if from.is_nan() {
+                usize::MAX
+            } else {
+                from.max(0.0) as usize
+            };
+            Ok(Value::Num(
+                text.rfind(&what, from).map_or(-1.0, |at| at as f64),
+            ))
         }),
         ("includes", 1, |vm, a| {
             let (text, what) = (this_text(vm, a)?, plain_arg(vm, a, "includes")?);
@@ -500,7 +576,9 @@ fn set_up_strings(vm: &mut Vm) {
             let from = vm.arg(a, 1);
             let from = vm.to_whole(&from)?.clamp(0.0, text.len() as f64) as usize;
             let end = from + what.len();
-            Ok(Value::Bool(end <= text.len() && text.part(from, end) == what))
+            Ok(Value::Bool(
+                end <= text.len() && text.part(from, end) == what,
+            ))
         }),
         ("endsWith", 1, |vm, a| {
             let (text, what) = (this_text(vm, a)?, plain_arg(vm, a, "endsWith")?);
@@ -539,13 +617,27 @@ fn set_up_strings(vm: &mut Vm) {
             };
             Ok(Value::Str(text.part(from, from + count as usize)))
         }),
-        ("toLowerCase", 0, |vm, a| Ok(Value::Str(lower(&this_text(vm, a)?)))),
-        ("toUpperCase", 0, |vm, a| Ok(Value::Str(upper(&this_text(vm, a)?)))),
-        ("toLocaleLowerCase", 0, |vm, a| Ok(Value::Str(lower(&this_text(vm, a)?)))),
-        ("toLocaleUpperCase", 0, |vm, a| Ok(Value::Str(upper(&this_text(vm, a)?)))),
-        ("trim", 0, |vm, a| Ok(Value::Str(number::trim(&this_text(vm, a)?, true, true)))),
-        ("trimStart", 0, |vm, a| Ok(Value::Str(number::trim(&this_text(vm, a)?, true, false)))),
-        ("trimEnd", 0, |vm, a| Ok(Value::Str(number::trim(&this_text(vm, a)?, false, true)))),
+        ("toLowerCase", 0, |vm, a| {
+            Ok(Value::Str(lower(&this_text(vm, a)?)))
+        }),
+        ("toUpperCase", 0, |vm, a| {
+            Ok(Value::Str(upper(&this_text(vm, a)?)))
+        }),
+        ("toLocaleLowerCase", 0, |vm, a| {
+            Ok(Value::Str(lower(&this_text(vm, a)?)))
+        }),
+        ("toLocaleUpperCase", 0, |vm, a| {
+            Ok(Value::Str(upper(&this_text(vm, a)?)))
+        }),
+        ("trim", 0, |vm, a| {
+            Ok(Value::Str(number::trim(&this_text(vm, a)?, true, true)))
+        }),
+        ("trimStart", 0, |vm, a| {
+            Ok(Value::Str(number::trim(&this_text(vm, a)?, true, false)))
+        }),
+        ("trimEnd", 0, |vm, a| {
+            Ok(Value::Str(number::trim(&this_text(vm, a)?, false, true)))
+        }),
         ("padStart", 2, |vm, a| pad(vm, a, true)),
         ("padEnd", 2, |vm, a| pad(vm, a, false)),
         ("repeat", 1, repeat),
@@ -659,7 +751,14 @@ fn places(vm: &mut Vm, a: Args, least: f64, what: &str) -> Res<Option<usize>> {
 /// A number as people of a country write it: `1 234,5` or `1,234.5`.
 pub fn in_words_of(v: f64, locale: &str, least: usize, most: usize, groups: bool) -> String {
     if !v.is_finite() {
-        return if v.is_nan() { "NaN" } else if v > 0.0 { "∞" } else { "-∞" }.to_string();
+        return if v.is_nan() {
+            "NaN"
+        } else if v > 0.0 {
+            "∞"
+        } else {
+            "-∞"
+        }
+        .to_string();
     }
     let (thousand, point) = match locale.split(['-', '_']).next().unwrap_or("en") {
         "nb" | "no" | "nn" | "sv" | "fi" | "fr" | "ru" | "pl" | "cs" | "uk" => ("\u{a0}", ","),
@@ -675,7 +774,11 @@ pub fn in_words_of(v: f64, locale: &str, least: usize, most: usize, groups: bool
     let mut out = String::new();
     let zero = whole == "0" && part.bytes().all(|b| b == b'0');
     if v < 0.0 && !zero {
-        out.push_str(if thousand == "\u{a0}" { "\u{2212}" } else { "-" });
+        out.push_str(if thousand == "\u{a0}" {
+            "\u{2212}"
+        } else {
+            "-"
+        });
     }
     let count = whole.len();
     // Spanish and Polish leave four digits as they are.
@@ -710,7 +813,9 @@ fn set_up_numbers(vm: &mut Vm) {
         vm.define(f, key, Value::Num(v), 0);
     }
     fn is(vm: &mut Vm, a: Args, test: fn(f64) -> bool) -> Res {
-        Ok(Value::Bool(matches!(vm.arg(a, 0), Value::Num(v) if test(v))))
+        Ok(Value::Bool(
+            matches!(vm.arg(a, 0), Value::Num(v) if test(v)),
+        ))
     }
     vm.method(f, "isNaN", 1, |vm, a| is(vm, a, f64::is_nan));
     vm.method(f, "isFinite", 1, |vm, a| is(vm, a, f64::is_finite));
@@ -718,7 +823,9 @@ fn set_up_numbers(vm: &mut Vm) {
         is(vm, a, |v| v.is_finite() && super::math::trunc(v) == v)
     });
     vm.method(f, "isSafeInteger", 1, |vm, a| {
-        is(vm, a, |v| super::math::trunc(v) == v && v.abs() <= 9_007_199_254_740_991.0)
+        is(vm, a, |v| {
+            super::math::trunc(v) == v && v.abs() <= 9_007_199_254_740_991.0
+        })
     });
     let read = vm.own("parseFloat", 1, |vm, a| {
         let text = text_arg(vm, a, 0)?;

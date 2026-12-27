@@ -71,8 +71,14 @@ pub struct Lexer<'s> {
 }
 
 fn starts_name(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '$' || c == '_' || (!c.is_ascii() && c.is_alphabetic())
-        || matches!(c, '\u{1885}' | '\u{1886}' | '\u{2118}' | '\u{212e}' | '\u{309b}' | '\u{309c}')
+    c.is_ascii_alphabetic()
+        || c == '$'
+        || c == '_'
+        || (!c.is_ascii() && c.is_alphabetic())
+        || matches!(
+            c,
+            '\u{1885}' | '\u{1886}' | '\u{2118}' | '\u{212e}' | '\u{309b}' | '\u{309c}'
+        )
 }
 
 fn goes_on_name(c: char) -> bool {
@@ -80,7 +86,10 @@ fn goes_on_name(c: char) -> bool {
     // is kept out, and the rest let in.
     starts_name(c)
         || c.is_ascii_digit()
-        || matches!(c, '\u{200c}' | '\u{200d}' | '\u{203f}' | '\u{2040}' | '\u{2054}' | '\u{b7}')
+        || matches!(
+            c,
+            '\u{200c}' | '\u{200d}' | '\u{203f}' | '\u{2040}' | '\u{2054}' | '\u{b7}'
+        )
         || (c >= '\u{300}'
             && !c.is_control()
             && !is_space(c)
@@ -90,8 +99,8 @@ fn goes_on_name(c: char) -> bool {
 pub fn is_space(c: char) -> bool {
     matches!(
         c,
-        ' ' | '\t' | '\u{b}' | '\u{c}' | '\u{a0}' | '\u{feff}' | '\u{1680}'
-            | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+        ' ' | '\t' | '\u{b}' | '\u{c}' | '\u{a0}' | '\u{feff}' | '\u{1680}' | '\u{2000}'
+            ..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
     )
 }
 

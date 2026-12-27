@@ -864,7 +864,7 @@ impl Smaller {
     /// Row `y` of `(w, h)` has been put.
     fn end_row(&mut self, y: u32, (w, h): (u32, u32)) {
         let by = self.by;
-        if by == 1 || ((y + 1) % by != 0 && y + 1 != h) {
+        if by == 1 || (!(y + 1).is_multiple_of(by) && y + 1 != h) {
             return;
         }
         let deep = y % by + 1;

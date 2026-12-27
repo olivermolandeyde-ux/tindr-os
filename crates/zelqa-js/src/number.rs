@@ -31,7 +31,8 @@ pub fn from_digits(digits: &str, base: u32) -> f64 {
     if base == 10 {
         return digits.parse().unwrap_or(f64::NAN);
     }
-    let digit = |sum: f64, c: char| sum * f64::from(base) + f64::from(c.to_digit(base).unwrap_or(0));
+    let digit =
+        |sum: f64, c: char| sum * f64::from(base) + f64::from(c.to_digit(base).unwrap_or(0));
     digits.chars().fold(0.0, digit)
 }
 
@@ -110,25 +111,23 @@ pub fn write_base(v: f64, base: u32) -> String {
             let d = part as u32;
             out.push(digit(d));
             part -= f64::from(d);
-            if part > 0.5 || (part == 0.5 && d & 1 == 1) {
-                if part + near > 1.0 {
-                    // Rounded up, and what that carries over.
-                    let mut all: Vec<char> = out.chars().collect();
-                    while let Some(last) = all.pop() {
-                        if last == '.' {
-                            // Too rare to be exact about: the whole part has one more.
-                            let more = write_base(math::floor(v) + 1.0, base);
-                            return format!("{sign}{more}");
-                        }
-                        let up = last.to_digit(base).unwrap_or(0) + 1;
-                        if up < base {
-                            all.push(digit(up));
-                            break;
-                        }
+            if (part > 0.5 || (part == 0.5 && d & 1 == 1)) && part + near > 1.0 {
+                // Rounded up, and what that carries over.
+                let mut all: Vec<char> = out.chars().collect();
+                while let Some(last) = all.pop() {
+                    if last == '.' {
+                        // Too rare to be exact about: the whole part has one more.
+                        let more = write_base(math::floor(v) + 1.0, base);
+                        return format!("{sign}{more}");
                     }
-                    out = all.into_iter().collect();
-                    break;
+                    let up = last.to_digit(base).unwrap_or(0) + 1;
+                    if up < base {
+                        all.push(digit(up));
+                        break;
+                    }
                 }
+                out = all.into_iter().collect();
+                break;
             }
             if part < near {
                 break;
@@ -259,7 +258,8 @@ pub fn to_precision(v: f64, count: usize) -> String {
 }
 
 fn is_blank(u: u16) -> bool {
-    char::from_u32(u32::from(u)).is_some_and(|c| super::lex::is_space(c) || super::lex::is_line_end(c))
+    char::from_u32(u32::from(u))
+        .is_some_and(|c| super::lex::is_space(c) || super::lex::is_line_end(c))
 }
 
 /// Without the blanks around it.

@@ -553,7 +553,13 @@ impl Compiler<'_> {
             }
         }
         let before = |w: &(Name, usize, usize)| place.is_none_or(|p| p <= (w.1, w.2));
-        let all: Vec<Name> = self.withs.iter().rev().filter(|w| before(w)).map(|w| w.0).collect();
+        let all: Vec<Name> = self
+            .withs
+            .iter()
+            .rev()
+            .filter(|w| before(w))
+            .map(|w| w.0)
+            .collect();
         let mut jumps = Vec::new();
         for with in all {
             self.load(with);
@@ -1125,7 +1131,11 @@ impl Compiler<'_> {
 
     fn statement(&mut self, one: &Stmt) -> Done {
         match one {
-            Stmt::Empty | Stmt::Func(_) | Stmt::Import(..) | Stmt::Export(..) | Stmt::ExportAll(..) => {}
+            Stmt::Empty
+            | Stmt::Func(_)
+            | Stmt::Import(..)
+            | Stmt::Export(..)
+            | Stmt::ExportAll(..) => {}
             Stmt::Expr(e) => {
                 if self.whole && self.states.len() == 1 {
                     self.expr(e)?;
@@ -1169,7 +1179,9 @@ impl Compiler<'_> {
                     self.lead_all(no, here);
                 }
             }
-            Stmt::For(first, test, step, body) => self.for_loop(first.as_deref(), test.as_ref(), step.as_ref(), body)?,
+            Stmt::For(first, test, step, body) => {
+                self.for_loop(first.as_deref(), test.as_ref(), step.as_ref(), body)?
+            }
             Stmt::ForIn(head, of, body) => self.for_in(head, of, body)?,
             Stmt::ForOf(head, of, body, waits) => self.for_of(head, of, body, *waits)?,
             Stmt::With(of, body, name) => {
@@ -1234,13 +1246,20 @@ impl Compiler<'_> {
                 self.s().labels.push(*name);
                 let looped = matches!(
                     **body,
-                    Stmt::For(..) | Stmt::ForIn(..) | Stmt::ForOf(..) | Stmt::While(..) | Stmt::DoWhile(..) | Stmt::Label(..)
+                    Stmt::For(..)
+                        | Stmt::ForIn(..)
+                        | Stmt::ForOf(..)
+                        | Stmt::While(..)
+                        | Stmt::DoWhile(..)
+                        | Stmt::Label(..)
                 );
                 if looped {
                     return self.statement(body);
                 }
                 let labels = core::mem::take(&mut self.s().labels);
-                self.s().around.push(Around::Block(labels, Vec::new(), false));
+                self.s()
+                    .around
+                    .push(Around::Block(labels, Vec::new(), false));
                 self.lone(body)?;
                 self.leave_block();
             }
@@ -1426,7 +1445,12 @@ impl Compiler<'_> {
         }
         // One case may be come to without what another declares.
         if let Some(scope) = self.s().scopes.last_mut() {
-            let unboxed: Vec<u32> = scope.vars.iter().filter(|v| !v.boxed).map(|v| v.slot).collect();
+            let unboxed: Vec<u32> = scope
+                .vars
+                .iter()
+                .filter(|v| !v.boxed)
+                .map(|v| v.slot)
+                .collect();
             for slot in unboxed {
                 self.emit(Op::Undef);
                 self.emit(Op::StLoc(slot));
@@ -1446,7 +1470,9 @@ impl Compiler<'_> {
             }
             self.hoist(body)?;
         }
-        self.s().around.push(Around::Block(labels, Vec::new(), true));
+        self.s()
+            .around
+            .push(Around::Block(labels, Vec::new(), true));
         let mut jumps = Vec::new();
         for (test, _) in cases {
             if let Some(test) = test {
@@ -1514,7 +1540,11 @@ impl Compiler<'_> {
         (begin, why)
     }
 
-    fn leave_last(&mut self, (begin, why): (usize, u32), last: impl FnOnce(&mut Self) -> Done) -> Done {
+    fn leave_last(
+        &mut self,
+        (begin, why): (usize, u32),
+        last: impl FnOnce(&mut Self) -> Done,
+    ) -> Done {
         let Some(Around::Last(_, jumps, outs)) = self.s().around.pop() else {
             return Ok(());
         };
@@ -1575,10 +1605,16 @@ impl Compiler<'_> {
                 (Around::Last(why, ..), _) => Step::Last(*why),
                 (Around::Loop(..), Out::Break(None)) => Step::Here(true),
                 (Around::Loop(..), Out::Continue(None)) => Step::Here(false),
-                (Around::Loop(labels, ..), Out::Break(Some(l))) if labels.contains(&l) => Step::Here(true),
-                (Around::Loop(labels, ..), Out::Continue(Some(l))) if labels.contains(&l) => Step::Here(false),
+                (Around::Loop(labels, ..), Out::Break(Some(l))) if labels.contains(&l) => {
+                    Step::Here(true)
+                }
+                (Around::Loop(labels, ..), Out::Continue(Some(l))) if labels.contains(&l) => {
+                    Step::Here(false)
+                }
                 (Around::Block(_, _, true), Out::Break(None)) => Step::Here(true),
-                (Around::Block(labels, ..), Out::Break(Some(l))) if labels.contains(&l) => Step::Here(true),
+                (Around::Block(labels, ..), Out::Break(Some(l))) if labels.contains(&l) => {
+                    Step::Here(true)
+                }
                 _ => Step::On,
             };
             match step {
@@ -2235,7 +2271,9 @@ impl Compiler<'_> {
                 Member::Value(key, e) => {
                     self.key(key)?;
                     self.expr(e)?;
-                    if matches!(e, Expr::Func(f) if f.name == n::empty) || matches!(e, Expr::Class(c) if c.name == n::empty) {
+                    if matches!(e, Expr::Func(f) if f.name == n::empty)
+                        || matches!(e, Expr::Class(c) if c.name == n::empty)
+                    {
                         self.emit(Op::NameBy);
                     }
                     self.emit(Op::InitAt);
@@ -2525,9 +2563,15 @@ impl Compiler<'_> {
         for member in &class.members {
             let on_class = member.is_static;
             match &member.what {
-                Part::Method(key @ Key::Private(_), f) if !on_class => self.method(key, f, Op::AddPrivate)?,
-                Part::Get(key @ Key::Private(_), f) if !on_class => self.method(key, f, Op::AddPrivateGet)?,
-                Part::Set(key @ Key::Private(_), f) if !on_class => self.method(key, f, Op::AddPrivateSet)?,
+                Part::Method(key @ Key::Private(_), f) if !on_class => {
+                    self.method(key, f, Op::AddPrivate)?
+                }
+                Part::Get(key @ Key::Private(_), f) if !on_class => {
+                    self.method(key, f, Op::AddPrivateGet)?
+                }
+                Part::Set(key @ Key::Private(_), f) if !on_class => {
+                    self.method(key, f, Op::AddPrivateSet)?
+                }
                 Part::Method(key, f) => self.on(on_class, |c| c.method(key, f, Op::DefHidden))?,
                 Part::Get(key, f) => self.on(on_class, |c| c.method(key, f, Op::DefGetHidden))?,
                 Part::Set(key, f) => self.on(on_class, |c| c.method(key, f, Op::DefSetHidden))?,
@@ -2703,4 +2747,3 @@ fn op_of(sign: Sign) -> Op {
         _ => Op::Nothing,
     }
 }
-

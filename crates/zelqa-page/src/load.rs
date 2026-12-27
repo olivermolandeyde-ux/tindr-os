@@ -84,6 +84,7 @@ pub struct Loader {
     imports: Vec<(u32, String)>,
     inline: u32,
     stage: Stage,
+    all_read: bool,
     /// When `load` is told whatever still waits.
     until: f64,
 }
@@ -286,7 +287,12 @@ impl Loader {
     fn came(&mut self, vm: &mut Vm, url: &str, text: Option<&str>) {
         let read = text.map(|text| {
             // What is not a script may be asked for too: as its words, in a module.
-            if url.split(['?', '#']).next().unwrap_or("").ends_with(".json") {
+            if url
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("")
+                .ends_with(".json")
+            {
                 let whole = alloc::format!("export default ({text}\n);");
                 return vm.add_module(&Text::from(url), &whole);
             }
@@ -425,7 +431,8 @@ impl Loader {
         let front = |q: &VecDeque<usize>| q.front().is_some_and(|&at| self.next_ready(at));
         let read = self.first.is_empty();
         front(&self.first)
-            || (read && (front(&self.later) || (self.stage == Stage::Reading && self.later.is_empty())))
+            || (read
+                && (front(&self.later) || (self.stage == Stage::Reading && self.later.is_empty())))
             || (self.stage == Stage::Read && self.loose.is_empty())
             || self.loose.iter().any(|&at| self.next_ready(at))
             || self.imports.iter().any(|i| self.is_ready(&i.1).is_some())
@@ -441,6 +448,11 @@ impl Loader {
             return true;
         }
         if self.first.is_empty() {
+            // All of the page has been read, and those that waited for that begin.
+            if self.stage == Stage::Reading && !core::mem::replace(&mut self.all_read, true) {
+                reach(vm, "read");
+                return true;
+            }
             if let Some(&at) = self.later.front()
                 && self.next_ready(at)
             {
@@ -459,7 +471,11 @@ impl Loader {
             self.run(vm, at);
             return true;
         }
-        if let Some(n) = self.imports.iter().position(|i| self.is_ready(&i.1).is_some()) {
+        if let Some(n) = self
+            .imports
+            .iter()
+            .position(|i| self.is_ready(&i.1).is_some())
+        {
             let (promise, url) = self.imports.remove(n);
             self.import(vm, promise, &url);
             return true;

@@ -75,11 +75,11 @@ changed childList b null null 0 1
 changed childList b null null 1 0
 promise
 micro
-timer 0
 ready interactive
 load complete
-frame true number
+timer 0
 timer 20
+frame true number
 every 1
 every 2
 every 3

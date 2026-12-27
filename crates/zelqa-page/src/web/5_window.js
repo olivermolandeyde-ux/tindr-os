@@ -66,6 +66,13 @@
     ownKeys: t => [...t[state].keys()], getOwnPropertyDescriptor: (t, k) => t[state].has(k) ? { value: t.getItem(k), enumerable: true, configurable: true, writable: true } : undefined,
   });
   const crypto = {
+    subtle: {
+      async digest(how, of) {
+        const got = N.digest(String(how?.name ?? how).toUpperCase(), bytes(of).slice());
+        if (!got) throw new DOMException('Unrecognized name.', 'NotSupportedError');
+        return got.buffer;
+      },
+    },
     getRandomValues(to) { N.random(bytes(to)); return to; },
     randomUUID() {
       const b = this.getRandomValues(new Uint8Array(16));
@@ -81,7 +88,7 @@
     supports: (a, b) => b !== undefined || /^[\s(]*[\w-]+\s*:/.test(a) || /^selector\(/.test(a),
   };
   class DOMParser { parseFromString(s) { return detached(String(s)); } }
-  class XMLSerializer { serializeToString(n) { return n.outerHTML ?? n.documentElement?.outerHTML ?? n.data ?? ''; } }
+  class XMLSerializer { serializeToString(n) { if (n.nodeType === 9) return n.documentElement?.outerHTML ?? ''; const d = N.make(1, 'div'); d.append(n.cloneNode(true)); return d.innerHTML; } }
   const queries = [];
   class MediaQueryList extends EventTarget {
     constructor(q) { super(); this.media = String(q); Object.defineProperty(this, state, { value: N.media(this.media), writable: true }); queries.push(this); }
@@ -91,29 +98,124 @@
   }
   handlers(MediaQueryList.prototype, 'change');
 
-  // What an element looks like, as far as the page tells without being asked of all: where
-  // it stands, what is written on it, and what most are like.
-  const inline = /^(a|span|b|i|em|strong|small|code|label|img|svg|br|sub|sup|u|s|q|abbr|cite|time|input|button|select|textarea|picture|video|audio|canvas)$/;
-  const usual = {
-    visibility: 'visible', opacity: '1', position: 'static', 'font-size': '16px', 'line-height': 'normal', color: 'rgb(0, 0, 0)', 'background-color': 'rgba(0, 0, 0, 0)', transform: 'none', 'z-index': 'auto',
-    'overflow-x': 'visible', 'overflow-y': 'visible', overflow: 'visible', 'animation-name': 'none', 'animation-duration': '0s', 'animation-delay': '0s', 'transition-duration': '0s', 'transition-delay': '0s',
-    float: 'none', direction: 'ltr', content: 'none', 'pointer-events': 'auto', cursor: 'auto', 'font-family': 'sans-serif', 'font-weight': '400',
+  // How an element looks, as the sheets have it. Sizes are those it came to have.
+  const measuredNames = /^(width|height|top|right|bottom|left|(margin|padding)-(top|right|bottom|left)|inline-size|block-size)$/;
+  const four = ['top', 'right', 'bottom', 'left'], corners = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
+  const logical = { 'inline-size': 'width', 'block-size': 'height', 'min-inline-size': 'min-width', 'min-block-size': 'min-height', 'max-inline-size': 'max-width', 'max-block-size': 'max-height', 'word-wrap': 'overflow-wrap', 'grid-row-gap': 'row-gap', 'grid-column-gap': 'column-gap', 'overflow-inline': 'overflow-x', 'overflow-block': 'overflow-y', 'border-start-start-radius': 'border-top-left-radius', 'border-start-end-radius': 'border-top-right-radius', 'border-end-start-radius': 'border-bottom-left-radius', 'border-end-end-radius': 'border-bottom-right-radius' };
+  for (const [flow, at] of Object.entries({ 'block-start': 'top', 'block-end': 'bottom', 'inline-start': 'left', 'inline-end': 'right' })) {
+    logical['inset-' + flow] = at;
+    for (const k of ['margin', 'padding', 'scroll-margin', 'scroll-padding']) logical[k + '-' + flow] = k + '-' + at;
+    for (const k of ['width', 'style', 'color']) logical['border-' + flow + '-' + k] = 'border-' + at + '-' + k;
+  }
+  const lines = (name, what) => [name + '-width', name + '-style', name + '-color'];
+  const parts = {
+    margin: four.map(s => 'margin-' + s), padding: four.map(s => 'padding-' + s), inset: four, 'scroll-margin': four.map(s => 'scroll-margin-' + s), 'scroll-padding': four.map(s => 'scroll-padding-' + s),
+    'border-width': four.map(s => `border-${s}-width`), 'border-style': four.map(s => `border-${s}-style`), 'border-color': four.map(s => `border-${s}-color`),
+    'margin-block': ['margin-top', 'margin-bottom'], 'margin-inline': ['margin-left', 'margin-right'], 'padding-block': ['padding-top', 'padding-bottom'], 'padding-inline': ['padding-left', 'padding-right'], 'inset-block': ['top', 'bottom'], 'inset-inline': ['left', 'right'],
+    overflow: ['overflow-x', 'overflow-y'], gap: ['row-gap', 'column-gap'], 'grid-gap': ['row-gap', 'column-gap'], 'overscroll-behavior': ['overscroll-behavior-x', 'overscroll-behavior-y'],
+    'place-items': ['align-items', 'justify-items'], 'place-content': ['align-content', 'justify-content'], 'place-self': ['align-self', 'justify-self'],
   };
-  const getComputedStyle = el => {
-    const read = name => {
-      if (name.startsWith('--')) {
-        for (let at = el; at && at.style; at = at.parentElement) { const v = at.style.getPropertyValue(name); if (v) return v; }
-        return N.variable(name) || '';
-      }
-      const v = el.style ? el.style.getPropertyValue(name) : '', p = N.place(el);
-      if (name === 'display') return v || (p || !N.isLaid() ? inline.test(el.localName) ? 'inline' : 'block' : 'none');
-      if (p && name === 'width') return p[2] + 'px';
-      if (p && name === 'height') return p[3] + 'px';
-      return v || (/^(margin|padding|border)(-\w+)*$/.test(name) ? '0px' : usual[name] ?? '');
+  const strung = {
+    outline: ['outline-color', 'outline-style', 'outline-width'], flex: ['flex-grow', 'flex-shrink', 'flex-basis'], 'list-style': ['list-style-position', 'list-style-image', 'list-style-type'],
+    'text-decoration': ['text-decoration-line', 'text-decoration-style', 'text-decoration-color'], 'column-rule': lines('column-rule'),
+    'border-top': lines('border-top'), 'border-right': lines('border-right'), 'border-bottom': lines('border-bottom'), 'border-left': lines('border-left'),
+  };
+  const slashed = { 'grid-row': ['grid-row-start', 'grid-row-end'], 'grid-column': ['grid-column-start', 'grid-column-end'], 'grid-area': ['grid-row-start', 'grid-column-start', 'grid-row-end', 'grid-column-end'] };
+  const shortest = all => {
+    all = all.slice();
+    if (all.length === 4 && all[3] === all[1]) { all.pop(); if (all[2] === all[0]) { all.pop(); if (all[1] === all[0]) all.pop(); } }
+    else if (all.length === 2 && all[1] === all[0]) all.pop();
+    return all.join(' ');
+  };
+  const px = v => String(+v.toFixed(4)) + 'px';
+  const boxed = /^(none|contents|inline|table-column|table-column-group)$/;
+  // What a share of the box around it comes to.
+  const inPx = (v, of) => {
+    if (/^-?[\d.e-]+px$/.test(v)) return parseFloat(v);
+    if (/^-?[\d.e-]+%$/.test(v)) return parseFloat(v) * of / 100;
+    const m = /^calc\((-?[\d.e-]+)% ([+-]) ([\d.e-]+)px\)$/.exec(v);
+    return m ? m[1] * of / 100 + (m[2] === '-' ? -m[3] : +m[3]) : null;
+  };
+  const styleIn = (el, part = '') => {
+    const ask = name => { const v = N.style(el, part, name); return v && v.includes('url(') ? v.replace(/url\((['"]?)(.*?)\1\)/g, (all, _, u) => { const [a, b] = u.split('\u0001'); try { return `url("${b === undefined ? new URL(a, document.baseURI).href : new URL(b, a).href}")`; } catch { return `url("${a}")`; } }) : v; };
+    const n = name => parseFloat(ask(name)) || 0;
+    // The size of the insides of the box that shares are counted of.
+    const around = () => {
+      const position = ask('position');
+      if (position === 'fixed') return [N.view()[0], N.view()[1]];
+      let up = part ? el : el.parentElement;
+      while (up && (position === 'absolute' ? N.style(up, '', 'position') === 'static' : /^(contents|inline)$/.test(N.style(up, '', 'display')))) up = up.parentElement;
+      if (!up) return [N.view()[0], N.view()[1]];
+      const p = N.place(up) || [0, 0, 0, 0], of = k => parseFloat(N.style(up, '', k)) || 0, pad = position === 'absolute' ? 0 : 1;
+      return [p[2] - of('border-left-width') - of('border-right-width') - pad * (of('padding-left') + of('padding-right')), p[3] - of('border-top-width') - of('border-bottom-width') - pad * (of('padding-top') + of('padding-bottom'))];
     };
-    const fixed = { getPropertyValue: name => read(String(name)), getPropertyPriority: () => '', length: 0, cssText: '', item: () => '' };
-    return new Proxy(fixed, { get: (t, k) => typeof k === 'symbol' || k in t ? t[k] : read(dashed(k)), set: () => true, has: () => true });
+    const size = name => {
+      const v = ask(name), place = part || !el.isConnected ? null : N.place(el);
+      if (!place || boxed.test(ask('display'))) return v;
+      const wide = name === 'width', all = place[wide ? 2 : 3];
+      if (ask('box-sizing') === 'border-box') return px(all);
+      const [a, b] = wide ? ['left', 'right'] : ['top', 'bottom'];
+      return px(Math.max(0, all - n(`border-${a}-width`) - n(`border-${b}-width`) - pixels('padding-' + a) - pixels('padding-' + b)));
+    };
+    const pixels = name => { const v = ask(name); return v.endsWith('px') && !v.startsWith('calc') ? parseFloat(v) : inPx(v, around()[0]) ?? 0; };
+    const edge = name => {
+      const v = ask(name);
+      if (/^-?[\d.]+px$/.test(v) || part || !N.place(el) || ask('display') === 'none') return v;
+      if (/^(margin|padding)/.test(name)) {
+        if (v !== 'auto') return px(inPx(v, around()[0]) ?? 0);
+        const up = el.parentElement && N.place(el.parentElement), p = N.place(el);
+        if (!up || !/^margin-(left|right)$/.test(name)) return '0px';
+        const of = k => parseFloat(N.style(el.parentElement, '', k)) || 0;
+        return px(Math.max(0, name === 'margin-left' ? p[0] - up[0] - of('border-left-width') - of('padding-left') : up[0] + up[2] - of('border-right-width') - of('padding-right') - p[0] - p[2]));
+      }
+      const position = ask('position'), down = name === 'top' || name === 'bottom';
+      if (position === 'static') return v;
+      if (v !== 'auto') return px(inPx(v, around()[down ? 1 : 0]) ?? 0);
+      const other = ask({ top: 'bottom', bottom: 'top', left: 'right', right: 'left' }[name]);
+      if (position === 'relative') return other === 'auto' ? '0px' : px(-(inPx(other, around()[down ? 1 : 0]) ?? 0));
+      if (position === 'sticky') return v;
+      const from = position === 'fixed' ? null : offsetParent(el), p = N.place(el), q = from ? N.place(from) || [0, 0, 0, 0] : [0, 0, ...N.view()];
+      const of = k => from ? parseFloat(N.style(from, '', k)) || 0 : 0, still = from && N.style(from, '', 'position') === 'static';
+      const box = still ? [0, 0, N.view()[0], N.view()[1]] : [q[0] + of('border-left-width'), q[1] + of('border-top-width'), q[2] - of('border-left-width') - of('border-right-width'), q[3] - of('border-top-width') - of('border-bottom-width')];
+      return px({ left: p[0] - box[0], top: p[1] - box[1], right: box[0] + box[2] - p[0] - p[2], bottom: box[1] + box[3] - p[1] - p[3] }[name] - n('margin-' + name));
+    };
+    const read = name => {
+      name = logical[name] || name;
+      if (name.startsWith('--')) return ask(name) ?? '';
+      if (parts[name]) { const all = parts[name].map(read); return all.includes('') ? '' : shortest(all); }
+      if (strung[name]) return strung[name].map(read).join(' ');
+      if (slashed[name]) { const all = slashed[name].map(read); while (all.length > 1 && all[all.length - 1] === 'auto') all.pop(); return all.join(' / '); }
+      if (name === 'border') { const all = four.map(s => read('border-' + s)); return all.every(v => v === all[0]) ? all[0] : ''; }
+      if (name === 'border-radius') {
+        const all = corners.map(c => read(`border-${c}-radius`).split(' ')), a = shortest(all.map(v => v[0])), b = shortest(all.map(v => v[1] ?? v[0]));
+        return a === b ? a : a + ' / ' + b;
+      }
+      if (name === 'white-space') { const a = read('white-space-collapse'), b = read('text-wrap-mode'); return { 'collapse wrap': 'normal', 'collapse nowrap': 'nowrap', 'preserve nowrap': 'pre', 'preserve wrap': 'pre-wrap', 'preserve-breaks wrap': 'pre-line' }[a + ' ' + b] || a + ' ' + b; }
+      if (name === 'transform-origin' || name === 'perspective-origin') { const p = N.place(el) || [0, 0, 0, 0]; return ask(name) || px(p[2] / 2) + ' ' + px(p[3] / 2); }
+      if (name === 'width' || name === 'height') return size(name);
+      if (measuredNames.test(name)) return edge(name);
+      return ask(name) ?? '';
+    };
+    return read;
   };
+  let allNames = null;
+  const getComputedStyle = (el, part) => {
+    if (!(el instanceof Element)) throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
+    part = part && /^::?/.test(part) ? String(part) : '';
+    const read = styleIn(el, part), names = () => allNames ??= N.styleNames();
+    const get = name => { name = String(name); return el.isConnected ? read(name.startsWith('--') ? name : name.toLowerCase()) : ''; };
+    const no = () => { throw new DOMException('These styles are computed, and therefore read-only.', 'NoModificationAllowedError'); };
+    const fixed = Object.create(CSSStyleDeclaration.prototype, Object.getOwnPropertyDescriptors({
+      getPropertyValue: get, getPropertyPriority: () => '', setProperty: no, removeProperty: no, get length() { return el.isConnected ? names().length : 0; }, get cssText() { return ''; }, set cssText(v) { no(); },
+      item: i => names()[i] ?? '', parentRule: null, [Symbol.iterator]: () => names()[Symbol.iterator](),
+    }));
+    return new Proxy(fixed, {
+      get: (t, k) => typeof k === 'symbol' || k in t ? t[k] : /^\d+$/.test(k) ? names()[k] : isProperty(dashed(k)) ? get(dashed(k)) : undefined,
+      set: (t, k, v) => { if (typeof k === 'string' && isProperty(dashed(k))) no(); t[k] = v; return true; }, has: (t, k) => k in t || typeof k === 'string' && isProperty(dashed(k)),
+    });
+  };
+  const isProperty = name => { name = logical[name] || name; return name in parts || name in strung || name in slashed || /^(border|border-radius|white-space|font|background|transition|animation|grid|grid-template|flex-flow|columns|mask|border-image)$/.test(name) || (allNames ??= N.styleNames()).includes(name); };
+  H.isProperty = isProperty;
 
   // ----- the window -----
 
@@ -183,8 +285,10 @@
   // ----- what the machine asks of the page -----
 
   H.reach = s => {
-    ready = s;
-    document.dispatchEvent(new Event('readystatechange'));
+    if (s !== 'interactive') {
+      ready = s === 'read' ? 'interactive' : s;
+      document.dispatchEvent(new Event('readystatechange'));
+    }
     if (s === 'interactive') document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true }));
     if (s !== 'complete') return;
     G.dispatchEvent(new Event('load'));

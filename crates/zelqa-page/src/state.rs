@@ -26,8 +26,20 @@ pub struct Ask {
 /// Where a box stands on the page, in CSS pixels.
 pub type Place = [f32; 4];
 
-/// Lays out the elements it is given for the window as it is.
-pub type Measure = Rc<dyn Fn(&Element) -> Vec<(u32, Place)>>;
+/// How the page looks, for scripts that ask before the app has laid it out anew.
+pub trait Measure {
+    /// Lays out the elements it is given for the window as it is.
+    fn places(&self, root: &Element) -> Vec<(u32, Place)>;
+    /// One property of how an element, or a part beside it, looks on this version of the
+    /// page, as the standard writes it. `root` makes the page.
+    fn style(
+        &self,
+        root: &dyn Fn() -> Option<Element>,
+        version: u64,
+        of: (u32, &str),
+        name: &str,
+    ) -> Option<String>;
+}
 
 /// What scripts have asked the app to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +86,12 @@ pub struct Page {
     pub wishes: Vec<Wish>,
     pub said: VecDeque<(String, String)>,
     /// Lays out a page, or a part of one, at once: where all in it stands.
-    pub measure: Option<Measure>,
+    pub measure: Option<Rc<dyn Measure>>,
+    /// Where all stood when the page was laid out for a script that asked, for which
+    /// version, and how often that has been done since the app did it.
+    pub full: BTreeMap<Id, Place>,
+    pub full_at: u64,
+    pub fulls: u32,
     /// The page as it was when it was laid out last, and what has been measured since.
     pub laid_at: u64,
     pub measured: BTreeMap<Id, Option<Place>>,
@@ -141,6 +158,9 @@ impl Page {
             wishes: Vec::new(),
             said: VecDeque::new(),
             measure: None,
+            full: BTreeMap::new(),
+            full_at: 0,
+            fulls: 0,
             laid_at: 0,
             measured: BTreeMap::new(),
             measured_at: 0,

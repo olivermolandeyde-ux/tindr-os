@@ -143,7 +143,7 @@ h6, blockquote, pre, ul, ol, dl, dt, dd, figure, figcaption, hr, details, summar
 center, fieldset, legend, menu, hgroup, search, dialog, optgroup, option { display: block }
 head, script, style, meta, link, title, template, noembed, noframes, param, source, track,
 datalist, area, base, dialog:not([open]) { display: none }
-body { margin: 12px }
+body { margin: 8px }
 li { display: list-item }
 table { display: table; border-spacing: 2px; box-sizing: border-box } thead, tbody, tfoot { display: table-row-group }
 caption { display: table-caption; text-align: center }

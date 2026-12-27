@@ -60,11 +60,11 @@ fn put(vm: &mut Vm, id: Id, key: Value, v: Value) {
         }
         return;
     }
-    // `-0` is kept as `0`.
-    let key = match key {
-        // Also the zero below zero.
-        Value::Num(0.0) => Value::Num(0.0),
-        key => key,
+    // `-0` is kept as `0`: with nothing added to it, it is that.
+    let key = if let Value::Num(v) = key {
+        Value::Num(v + 0.0)
+    } else {
+        key
     };
     let at = e.all.len() as u32;
     // So that one that is filled and emptied again and again is looked after.
@@ -76,7 +76,9 @@ fn put(vm: &mut Vm, id: Id, key: Value, v: Value) {
     e.all.push(Some((key, v)));
     e.live += 1;
     let all = &e.all;
-    e.table.insert(h, at, |at| all[at as usize].as_ref().map_or(0, |x| hash(&x.0)));
+    e.table.insert(h, at, |at| {
+        all[at as usize].as_ref().map_or(0, |x| hash(&x.0))
+    });
 }
 
 fn take_out(vm: &mut Vm, id: Id, key: &Value) -> bool {
@@ -163,7 +165,14 @@ fn made(vm: &mut Vm, a: Args, map: bool) -> Res {
     }
     let proto = vm.new_proto(if map { vm.p.map } else { vm.p.set })?;
     let entries = Box::new(Entries::default());
-    let id = vm.make(proto, if map { Kind::Map(entries) } else { Kind::Set(entries) });
+    let id = vm.make(
+        proto,
+        if map {
+            Kind::Map(entries)
+        } else {
+            Kind::Set(entries)
+        },
+    );
     let of = vm.arg(a, 0);
     if !matches!(of, Value::Undef | Value::Null) {
         // A class that has an `add` of its own is given each through that.
@@ -275,8 +284,12 @@ fn set_up_maps(vm: &mut Vm) {
         Ok(Value::Num(parts(vm, id).map_or(0, |e| e.live) as f64))
     });
     vm.method(proto, "keys", 0, |vm, a| walked(vm, a, true, Gives::Keys));
-    vm.method(proto, "values", 0, |vm, a| walked(vm, a, true, Gives::Values));
-    let all = vm.method(proto, "entries", 0, |vm, a| walked(vm, a, true, Gives::Both));
+    vm.method(proto, "values", 0, |vm, a| {
+        walked(vm, a, true, Gives::Values)
+    });
+    let all = vm.method(proto, "entries", 0, |vm, a| {
+        walked(vm, a, true, Gives::Both)
+    });
     vm.define(proto, Key::Sym(sym::ITERATOR), Value::Obj(all), HIDDEN);
     tag(vm, proto, "Map");
 
@@ -304,8 +317,12 @@ fn set_up_maps(vm: &mut Vm) {
         let id = this_of(vm, a, false)?;
         Ok(Value::Num(parts(vm, id).map_or(0, |e| e.live) as f64))
     });
-    vm.method(proto, "entries", 0, |vm, a| walked(vm, a, false, Gives::Both));
-    let all = vm.method(proto, "values", 0, |vm, a| walked(vm, a, false, Gives::Values));
+    vm.method(proto, "entries", 0, |vm, a| {
+        walked(vm, a, false, Gives::Both)
+    });
+    let all = vm.method(proto, "values", 0, |vm, a| {
+        walked(vm, a, false, Gives::Values)
+    });
     let key = vm.key("keys");
     vm.define(proto, key, Value::Obj(all), HIDDEN);
     vm.define(proto, Key::Sym(sym::ITERATOR), Value::Obj(all), HIDDEN);
@@ -407,19 +424,31 @@ fn weak_get(vm: &mut Vm, a: Args) -> Res<Option<Value>> {
 }
 
 fn set_up_weak(vm: &mut Vm) {
-    let runs: [Native; 2] = [|vm, a| weak_made(vm, a, true), |vm, a| weak_made(vm, a, false)];
-    for (map, name, proto) in [(true, "WeakMap", vm.p.weak_map), (false, "WeakSet", vm.p.weak_set)] {
+    let runs: [Native; 2] = [
+        |vm, a| weak_made(vm, a, true),
+        |vm, a| weak_made(vm, a, false),
+    ];
+    for (map, name, proto) in [
+        (true, "WeakMap", vm.p.weak_map),
+        (false, "WeakSet", vm.p.weak_set),
+    ] {
         maker(vm, name, 0, runs[usize::from(!map)], proto);
-        vm.method(proto, "has", 1, |vm, a| Ok(Value::Bool(weak_get(vm, a)?.is_some())));
+        vm.method(proto, "has", 1, |vm, a| {
+            Ok(Value::Bool(weak_get(vm, a)?.is_some()))
+        });
         vm.method(proto, "delete", 1, |vm, a| {
             let id = weak(vm, a)?;
-            if let (Value::Obj(key), Kind::WeakMap(all)) = (vm.arg(a, 0), &mut vm.heap.obj_mut(id).kind) {
+            if let (Value::Obj(key), Kind::WeakMap(all)) =
+                (vm.arg(a, 0), &mut vm.heap.obj_mut(id).kind)
+            {
                 return Ok(Value::Bool(all.remove(&key).is_some()));
             }
             Ok(Value::Bool(false))
         });
         if map {
-            vm.method(proto, "get", 1, |vm, a| Ok(weak_get(vm, a)?.unwrap_or(Value::Undef)));
+            vm.method(proto, "get", 1, |vm, a| {
+                Ok(weak_get(vm, a)?.unwrap_or(Value::Undef))
+            });
             vm.method(proto, "set", 2, |vm, a| {
                 let v = vm.arg(a, 1);
                 weak_put(vm, a, v)
@@ -598,7 +627,8 @@ fn typed(vm: &mut Vm, a: Args, num: Num) -> Res {
                 true => size.saturating_sub(from) / num.size(),
                 false => vm.to_length(&len)?,
             };
-            if !from.is_multiple_of(num.size()) || from + len * num.size() > size
+            if !from.is_multiple_of(num.size())
+                || from + len * num.size() > size
                 || (whole && !(size - from).is_multiple_of(num.size()))
             {
                 return vm.fail(Err::Range, "Invalid typed array length or offset");
@@ -704,7 +734,10 @@ fn view(vm: &mut Vm, a: Args) -> Res {
         v => vm.to_length(&v)?,
     };
     if from + len > size {
-        return vm.fail(Err::Range, "Start offset is outside the bounds of the buffer");
+        return vm.fail(
+            Err::Range,
+            "Start offset is outside the bounds of the buffer",
+        );
     }
     let t = Typed {
         buffer: id,
@@ -781,7 +814,9 @@ fn set_up_rows(vm: &mut Vm) {
         vm.type_error("not an ArrayBuffer")
     }
     let key = vm.key("byteLength");
-    vm.getter(proto, key, "byteLength", |vm, a| Ok(Value::Num(bytes(vm, a)?.len() as f64)));
+    vm.getter(proto, key, "byteLength", |vm, a| {
+        Ok(Value::Num(bytes(vm, a)?.len() as f64))
+    });
     vm.method(proto, "slice", 2, |vm, a| {
         let all = bytes(vm, a)?;
         let (from, to) = (vm.arg(a, 0), vm.arg(a, 1));
@@ -795,13 +830,37 @@ fn set_up_rows(vm: &mut Vm) {
     // anything with a length.
     let object = vm.p.object;
     let common = vm.heap.make(object, Kind::Plain);
-    let above = maker(vm, "TypedArray", 0, |vm, _| vm.type_error("Abstract class TypedArray not directly constructable"), common);
+    let above = maker(
+        vm,
+        "TypedArray",
+        0,
+        |vm, _| vm.type_error("Abstract class TypedArray not directly constructable"),
+        common,
+    );
     let gone = vm.key("TypedArray");
     vm.delete(vm.global, gone).ok();
     for name in [
-        "join", "indexOf", "lastIndexOf", "includes", "forEach", "some", "every", "find",
-        "findIndex", "findLast", "findLastIndex", "reduce", "reduceRight", "fill", "reverse",
-        "at", "keys", "entries", "values", "copyWithin", "toString",
+        "join",
+        "indexOf",
+        "lastIndexOf",
+        "includes",
+        "forEach",
+        "some",
+        "every",
+        "find",
+        "findIndex",
+        "findLast",
+        "findLastIndex",
+        "reduce",
+        "reduceRight",
+        "fill",
+        "reverse",
+        "at",
+        "keys",
+        "entries",
+        "values",
+        "copyWithin",
+        "toString",
     ] {
         let key = vm.key(name);
         if let Some(slot) = vm.heap.obj(vm.p.list).props.get(key) {
@@ -812,24 +871,35 @@ fn set_up_rows(vm: &mut Vm) {
     let values = Value::Obj(vm.p.list_values);
     vm.define(common, Key::Sym(sym::ITERATOR), values, HIDDEN);
     let getters: [(&str, Native); 4] = [
-        ("length", |vm, a| Ok(Value::Num(this_typed(vm, a)?.1.len as f64))),
+        ("length", |vm, a| {
+            Ok(Value::Num(this_typed(vm, a)?.1.len as f64))
+        }),
         ("byteLength", |vm, a| {
             let t = this_typed(vm, a)?.1;
             Ok(Value::Num((t.len * t.num.size()) as f64))
         }),
-        ("byteOffset", |vm, a| Ok(Value::Num(this_typed(vm, a)?.1.from as f64))),
-        ("buffer", |vm, a| Ok(Value::Obj(this_typed(vm, a)?.1.buffer))),
+        ("byteOffset", |vm, a| {
+            Ok(Value::Num(this_typed(vm, a)?.1.from as f64))
+        }),
+        ("buffer", |vm, a| {
+            Ok(Value::Obj(this_typed(vm, a)?.1.buffer))
+        }),
     ];
     for (name, run) in getters {
         let key = vm.key(name);
         vm.getter(common, key, name, run);
     }
-    vm.getter(common, Key::Sym(sym::TO_STRING_TAG), "[Symbol.toStringTag]", |vm, a| {
-        Ok(match this_typed(vm, a) {
-            Ok((_, t)) => vm.text(NUMS[t.num as usize].1),
-            Err(_) => Value::Undef,
-        })
-    });
+    vm.getter(
+        common,
+        Key::Sym(sym::TO_STRING_TAG),
+        "[Symbol.toStringTag]",
+        |vm, a| {
+            Ok(match this_typed(vm, a) {
+                Ok((_, t)) => vm.text(NUMS[t.num as usize].1),
+                Err(_) => Value::Undef,
+            })
+        },
+    );
     vm.method(common, "set", 1, typed_put);
     vm.method(common, "subarray", 2, |vm, a| {
         let (_, t) = this_typed(vm, a)?;
@@ -841,7 +911,9 @@ fn set_up_rows(vm: &mut Vm) {
             len: to - from,
             ..t
         };
-        Ok(Value::Obj(vm.make(vm.p.typed[t.num as usize], Kind::Typed(part))))
+        Ok(Value::Obj(
+            vm.make(vm.p.typed[t.num as usize], Kind::Typed(part)),
+        ))
     });
     vm.method(common, "slice", 2, |vm, a| {
         let (_, t) = this_typed(vm, a)?;
@@ -938,24 +1010,68 @@ fn set_up_rows(vm: &mut Vm) {
     let proto = vm.p.view;
     maker(vm, "DataView", 1, view, proto);
     let pairs: [(&str, Native, Native); 10] = [
-        ("Int8", |vm, a| view_at(vm, a, Num::I8, false), |vm, a| view_at(vm, a, Num::I8, true)),
-        ("Uint8", |vm, a| view_at(vm, a, Num::U8, false), |vm, a| view_at(vm, a, Num::U8, true)),
-        ("Int16", |vm, a| view_at(vm, a, Num::I16, false), |vm, a| view_at(vm, a, Num::I16, true)),
-        ("Uint16", |vm, a| view_at(vm, a, Num::U16, false), |vm, a| view_at(vm, a, Num::U16, true)),
-        ("Int32", |vm, a| view_at(vm, a, Num::I32, false), |vm, a| view_at(vm, a, Num::I32, true)),
-        ("Uint32", |vm, a| view_at(vm, a, Num::U32, false), |vm, a| view_at(vm, a, Num::U32, true)),
-        ("Float32", |vm, a| view_at(vm, a, Num::F32, false), |vm, a| view_at(vm, a, Num::F32, true)),
-        ("Float64", |vm, a| view_at(vm, a, Num::F64, false), |vm, a| view_at(vm, a, Num::F64, true)),
-        ("BigInt64", |vm, a| view_at(vm, a, Num::I64, false), |vm, a| view_at(vm, a, Num::I64, true)),
-        ("BigUint64", |vm, a| view_at(vm, a, Num::U64, false), |vm, a| view_at(vm, a, Num::U64, true)),
+        (
+            "Int8",
+            |vm, a| view_at(vm, a, Num::I8, false),
+            |vm, a| view_at(vm, a, Num::I8, true),
+        ),
+        (
+            "Uint8",
+            |vm, a| view_at(vm, a, Num::U8, false),
+            |vm, a| view_at(vm, a, Num::U8, true),
+        ),
+        (
+            "Int16",
+            |vm, a| view_at(vm, a, Num::I16, false),
+            |vm, a| view_at(vm, a, Num::I16, true),
+        ),
+        (
+            "Uint16",
+            |vm, a| view_at(vm, a, Num::U16, false),
+            |vm, a| view_at(vm, a, Num::U16, true),
+        ),
+        (
+            "Int32",
+            |vm, a| view_at(vm, a, Num::I32, false),
+            |vm, a| view_at(vm, a, Num::I32, true),
+        ),
+        (
+            "Uint32",
+            |vm, a| view_at(vm, a, Num::U32, false),
+            |vm, a| view_at(vm, a, Num::U32, true),
+        ),
+        (
+            "Float32",
+            |vm, a| view_at(vm, a, Num::F32, false),
+            |vm, a| view_at(vm, a, Num::F32, true),
+        ),
+        (
+            "Float64",
+            |vm, a| view_at(vm, a, Num::F64, false),
+            |vm, a| view_at(vm, a, Num::F64, true),
+        ),
+        (
+            "BigInt64",
+            |vm, a| view_at(vm, a, Num::I64, false),
+            |vm, a| view_at(vm, a, Num::I64, true),
+        ),
+        (
+            "BigUint64",
+            |vm, a| view_at(vm, a, Num::U64, false),
+            |vm, a| view_at(vm, a, Num::U64, true),
+        ),
     ];
     for (name, get, set) in pairs {
         vm.method(proto, &format!("get{name}"), 1, get);
         vm.method(proto, &format!("set{name}"), 2, set);
     }
     let getters: [(&str, Native); 3] = [
-        ("byteLength", |vm, a| this_view(vm, a, |t| Value::Num(t.len as f64))),
-        ("byteOffset", |vm, a| this_view(vm, a, |t| Value::Num(t.from as f64))),
+        ("byteLength", |vm, a| {
+            this_view(vm, a, |t| Value::Num(t.len as f64))
+        }),
+        ("byteOffset", |vm, a| {
+            this_view(vm, a, |t| Value::Num(t.from as f64))
+        }),
         ("buffer", |vm, a| this_view(vm, a, |t| Value::Obj(t.buffer))),
     ];
     for (name, run) in getters {

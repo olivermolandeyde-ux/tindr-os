@@ -27,21 +27,23 @@ impl Host for Said {
 /// no more stack than the apps have.
 fn run_with(src: &str, set: fn(&mut Vm)) -> String {
     let src = src.to_string();
-    let thread = std::thread::Builder::new().stack_size(4 << 20).spawn(move || {
-        let said = Said::default();
-        let mut vm = Vm::new(Box::new(said.clone()));
-        set(&mut vm);
-        let got = vm.run_script(&src, "test.js").and_then(|_| vm.run_jobs());
-        let mut out = said.0.borrow().join("\n");
-        match got {
-            Ok(()) => {}
-            Err(Fault::Throw(v) | Fault::Return(v)) => {
-                out += &format!("\nUncaught {}", super::inspect(&mut vm, &v, 0));
+    let thread = std::thread::Builder::new()
+        .stack_size(4 << 20)
+        .spawn(move || {
+            let said = Said::default();
+            let mut vm = Vm::new(Box::new(said.clone()));
+            set(&mut vm);
+            let got = vm.run_script(&src, "test.js").and_then(|_| vm.run_jobs());
+            let mut out = said.0.borrow().join("\n");
+            match got {
+                Ok(()) => {}
+                Err(Fault::Throw(v) | Fault::Return(v)) => {
+                    out += &format!("\nUncaught {}", super::inspect(&mut vm, &v, 0));
+                }
+                Err(Fault::Stop(why)) => out += &format!("\nStopped: {why}"),
             }
-            Err(Fault::Stop(why)) => out += &format!("\nStopped: {why}"),
-        }
-        out
-    });
+            out
+        });
     thread.expect("a thread").join().expect("the machine fell")
 }
 
@@ -84,7 +86,10 @@ fn a_script_that_never_ends_is_stopped() {
         "Array.from({ [Symbol.iterator]: () => ({ next: () => ({}) }) })",
     ] {
         let said = run_with(src, few);
-        assert!(said.ends_with("Stopped: script took too long"), "{src}: {said}");
+        assert!(
+            said.ends_with("Stopped: script took too long"),
+            "{src}: {said}"
+        );
     }
 }
 
@@ -127,10 +132,22 @@ fn what_calls_itself_too_deeply_is_told_so() {
         say(() => new RegExp('('.repeat(9999) + ')'.repeat(9999)));";
     let said = run(src);
     let lines: Vec<&str> = said.lines().collect();
-    assert_eq!(lines[..5], ["RangeError", "true", "RangeError", "RangeError", "RangeError"]);
+    assert_eq!(
+        lines[..5],
+        [
+            "RangeError",
+            "true",
+            "RangeError",
+            "RangeError",
+            "RangeError"
+        ]
+    );
     for pair in lines[5..21].chunks(2) {
         assert!(pair[0] == "read" || pair[0] == "SyntaxError", "{said}");
-        assert!(pair[1] == "SyntaxError" || pair[1] == "RangeError", "{said}");
+        assert!(
+            pair[1] == "SyntaxError" || pair[1] == "RangeError",
+            "{said}"
+        );
     }
     assert_eq!(lines.len(), 23, "{said}");
 }
@@ -161,7 +178,9 @@ fn what_is_held_only_by_what_is_running_is_not_let_go() {
 fn broken_scripts_are_refused_and_never_fall() {
     let whole = include_str!("../testdata/objects.js");
     // Cut off, and with one letter taken away, in many places.
-    let ends = (0..whole.len()).step_by(61).filter(|&n| whole.is_char_boundary(n));
+    let ends = (0..whole.len())
+        .step_by(61)
+        .filter(|&n| whole.is_char_boundary(n));
     for at in ends {
         let (before, after) = whole.split_at(at);
         let mut vm = Vm::new(Box::new(Said::default()));
@@ -171,7 +190,8 @@ fn broken_scripts_are_refused_and_never_fall() {
         rest.next();
         let mut vm = Vm::new(Box::new(Said::default()));
         vm.fuel = 20_000;
-        vm.run_script(&format!("{before}{}", rest.as_str()), "less.js").ok();
+        vm.run_script(&format!("{before}{}", rest.as_str()), "less.js")
+            .ok();
     }
 }
 
@@ -179,10 +199,16 @@ fn broken_scripts_are_refused_and_never_fall() {
 fn an_error_says_where_it_came_from() {
     let said = run("\n\nfunction a() {\n  null.b;\n}\na();");
     let first: Vec<&str> = said.lines().collect();
-    assert!(first[1].contains("Cannot read properties of null (reading 'b')"), "{said}");
+    assert!(
+        first[1].contains("Cannot read properties of null (reading 'b')"),
+        "{said}"
+    );
     assert!(first[2].contains("a (test.js:4:"), "{said}");
     let said = run("let x = ;");
-    assert!(said.contains("SyntaxError") && said.contains("test.js:1:"), "{said}");
+    assert!(
+        said.contains("SyntaxError") && said.contains("test.js:1:"),
+        "{said}"
+    );
 }
 
 #[test]

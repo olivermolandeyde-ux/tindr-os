@@ -225,14 +225,55 @@ pub const COMMENT: &str = "!--";
 /// is too long to be drawn.
 pub fn parse_whole(input: &str) -> Document {
     let input = input.replace("\r\n", "\n").replace('\r', "\n");
-    build(&input, true, true).unwrap_or_else(|_| Document {
+    let mut doc = build(&input, true, true).unwrap_or_else(|_| Document {
         root: Element {
             key: 0,
             tag: String::from("#document"),
             attrs: Vec::new(),
             children: Vec::new(),
         },
-    })
+    });
+    group_rows(&mut doc.root);
+    doc
+}
+
+/// Rows written right in a table stand in a `<tbody>`, which scripts look for, and a line
+/// that ends right where the words of a field begin is not one of them.
+fn group_rows(el: &mut Element) {
+    if el.tag == "textarea"
+        && let Some(Node::Text(text)) = el.children.first_mut()
+        && text.starts_with('\n')
+    {
+        text.remove(0);
+    }
+    let is = |n: &Node, tag: &str| matches!(n, Node::Element(e) if e.tag == tag);
+    if el.tag == "table" && el.children.iter().any(|n| is(n, "tr")) {
+        let mut out: Vec<Node> = Vec::new();
+        let mut open = false;
+        for n in core::mem::take(&mut el.children) {
+            let row = is(&n, "tr");
+            if row && !open {
+                out.push(Node::Element(Element {
+                    key: 0,
+                    tag: String::from("tbody"),
+                    attrs: Vec::new(),
+                    children: Vec::new(),
+                }));
+            }
+            // What is no element stays with the rows before it.
+            open = row || (open && !matches!(n, Node::Element(_)));
+            match out.last_mut() {
+                Some(Node::Element(body)) if open => body.children.push(n),
+                _ => out.push(n),
+            }
+        }
+        el.children = out;
+    }
+    for n in &mut el.children {
+        if let Node::Element(e) = n {
+            group_rows(e);
+        }
+    }
 }
 
 /// Parses a page as it is found out in the world. It never gives up: what is too big is
@@ -262,7 +303,7 @@ pub fn parse_page(input: &str) -> Document {
 fn longest(key: &str, lenient: bool, value: &str) -> usize {
     // Pictures written out in the page are long as well.
     let written = key == "src" && value.starts_with("data:");
-    if lenient && (matches!(key, "d" | "points" | "value") || written) {
+    if lenient && (matches!(key, "d" | "points" | "value" | "style") || written) {
         MAX_OUTLINE
     } else {
         MAX_TEXT

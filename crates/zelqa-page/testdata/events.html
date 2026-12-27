@@ -28,10 +28,11 @@ f.n.focus(); say(document.activeElement === f.n); f.n.blur(); say(document.activ
 new MutationObserver(all => { for (const m of all) say('changed', m.type, m.target.id, m.attributeName, m.oldValue, m.addedNodes.length, m.removedNodes.length); }).observe(a, { childList: true, attributes: true, subtree: true, attributeOldValue: true });
 b.title = 'x'; b.title = 'y'; c.remove(); b.append('ord'); say('before');
 // Which comes first.
-setTimeout(() => say('timer 0'), 0); setTimeout(() => say('timer 20'), 20); const no = setTimeout(() => say('never'), 1); clearTimeout(no);
-Promise.resolve().then(() => say('promise')); queueMicrotask(() => say('micro')); requestAnimationFrame(t => { say('frame', t > 0, typeof t); });
-let n = 0; const every = setInterval(() => { say('every', ++n); if (n === 3) clearInterval(every); }, 60);
-const channel = new MessageChannel(); setTimeout(() => { channel.port1.onmessage = e => say('message', e.data.a); channel.port2.postMessage({ a: 1 }); }, 300);
+addEventListener('load', () => { setTimeout(() => say('timer 0'), 0); setTimeout(() => say('timer 20'), 20); const no = setTimeout(() => say('never'), 1); clearTimeout(no); });
+Promise.resolve().then(() => say('promise')); queueMicrotask(() => say('micro'));
+addEventListener('load', () => setTimeout(() => requestAnimationFrame(t => { say('frame', t > 0, typeof t); }), 35));
+addEventListener('load', () => { let n = 0; const every = setInterval(() => { say('every', ++n); if (n === 3) clearInterval(every); }, 90); });
+const channel = new MessageChannel(); setTimeout(() => { channel.port1.onmessage = e => say('message', e.data.a); channel.port2.postMessage({ a: 1 }); }, 450);
 document.addEventListener('DOMContentLoaded', () => say('ready', document.readyState)); addEventListener('load', () => say('load', document.readyState));
 say('end');
 </script>

@@ -4,11 +4,11 @@
 //! The style sheets it names are fetched by the host and given to it; a link that is
 //! followed, and a form that is sent, is only told to the app.
 
+use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use alloc::collections::BTreeMap;
 use core::cell::{Cell, RefCell};
 use zelqa_browser::html::{Document, Element, MAX_PAGE_NODES, Node, parse_page};
 use zelqa_browser::layout::{
@@ -18,11 +18,14 @@ use zelqa_browser::web::dom::Dom;
 use zelqa_browser::web::fields::{self, Control, Fields, Sending};
 use zelqa_browser::web::letters::{Fonts, Name};
 use zelqa_browser::web::out::{Shown, show_filled};
-use zelqa_browser::web::pictures::{Pictures, Pix};
-use zelqa_browser::web::sheet::Sheets;
+use zelqa_browser::web::pictures::{FROM, Pictures, Pix};
+use zelqa_browser::web::sheet::{Beside, Sheets};
+use zelqa_browser::web::style::{Styled, styled};
 use zelqa_design::{Appearance, Color, Palette, type_scale::TRACKING_BODY};
 use zelqa_gfx::TextFace;
 use zelqa_page::{Answer, Ask, Scripts, Wish};
+
+pub mod probe;
 
 use crate::app::Key;
 
@@ -89,6 +92,74 @@ pub(crate) enum Wished {
     Did(Did),
 }
 
+/// How the page looks for its scripts, with the style there was when this was made.
+struct Measured {
+    sheets: Rc<Sheets>,
+    fonts: Rc<Fonts>,
+    size: (i32, i32),
+    /// What has been asked about lately, for one version of the page.
+    styles: RefCell<Styles>,
+}
+
+/// The version, how the elements asked about look, by their key and the part beside them,
+/// and the page.
+type Styles = (
+    u64,
+    BTreeMap<(u32, String), Option<Rc<Styled>>>,
+    Option<Element>,
+);
+
+fn places_of(layout: &Layout) -> Vec<(u32, [f32; 4])> {
+    let place = |r: &PxRect| [r.x as f32, r.y as f32, r.w as f32, r.h as f32];
+    layout
+        .places
+        .iter()
+        .map(|(key, r)| (*key, place(r)))
+        .collect()
+}
+
+impl zelqa_page::Measure for Measured {
+    fn places(&self, root: &Element) -> Vec<(u32, [f32; 4])> {
+        let pictures = Pictures::default();
+        let fields = Fields::default();
+        let with = (&self.fonts, &pictures, &fields);
+        let shown = show_filled(root, &self.sheets, with, self.size.0, self.size.1);
+        places_of(&shown.layout)
+    }
+
+    fn style(
+        &self,
+        root: &dyn Fn() -> Option<Element>,
+        version: u64,
+        (key, part): (u32, &str),
+        name: &str,
+    ) -> Option<String> {
+        let beside = match part.trim_start_matches(':') {
+            "" => None,
+            "before" => Some(Beside::Before),
+            "after" => Some(Beside::After),
+            "first-letter" => Some(Beside::Letter),
+            "marker" => Some(Beside::Marker),
+            "placeholder" => Some(Beside::Placeholder),
+            _ => return None,
+        };
+        let mut held = self.styles.borrow_mut();
+        let (of, styles, page) = &mut *held;
+        if *of != version {
+            (*of, *styles, *page) = (version, BTreeMap::new(), root());
+        }
+        let page = page.as_ref()?;
+        let one = styles
+            .entry((key, part.to_string()))
+            .or_insert_with(|| {
+                styled(page, &self.sheets, &self.fonts, self.size, key, beside).map(Rc::new)
+            })
+            .clone()?;
+        drop(held);
+        one.get(name)
+    }
+}
+
 /// One page, as long as the app shows the same content from the same address.
 #[derive(Debug)]
 pub struct Page {
@@ -103,6 +174,8 @@ pub struct Page {
     /// How wide it was laid out last, and how far down in it one is.
     wide: Cell<i32>,
     down: Cell<i32>,
+    /// It is looked at by itself, and is to say nothing of its own.
+    probed: Cell<bool>,
     /// What has been written since the field got the keyboard.
     wrote: Cell<bool>,
     /// Where it would send its reader, and whether there is nothing to see on it yet.
@@ -183,6 +256,7 @@ impl Page {
             scripts: RefCell::new(None),
             wide: Cell::new(1000),
             down: Cell::new(0),
+            probed: Cell::new(false),
             wrote: Cell::new(false),
             onward: None,
             bare: Cell::new(false),
@@ -209,7 +283,11 @@ impl Page {
             let mut left = content;
             while let Some(at) = left.find('<') {
                 left = &left[at + 1..];
-                if left.as_bytes().get(..tag.len()).is_some_and(|b| b.eq_ignore_ascii_case(tag.as_bytes())) {
+                if left
+                    .as_bytes()
+                    .get(..tag.len())
+                    .is_some_and(|b| b.eq_ignore_ascii_case(tag.as_bytes()))
+                {
                     return true;
                 }
             }
@@ -228,7 +306,8 @@ impl Page {
         if let Some(root) = scripts.changed() {
             page.take_page(root);
         }
-        page.waits.set(page.said.borrow().iter().any(|s| s.text.is_none()));
+        page.waits
+            .set(page.said.borrow().iter().any(|s| s.text.is_none()));
         *page.scripts.borrow_mut() = Some(scripts);
         Self {
             content: content.to_string(),
@@ -290,7 +369,11 @@ impl Page {
         const SEEN: [&str; 9] = [
             "img", "svg", "input", "button", "textarea", "select", "video", "canvas", "a",
         ];
-        let done = self.scripts.borrow().as_ref().is_some_and(|s| !s.is_loading());
+        let done = self
+            .scripts
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| !s.is_loading());
         let onward = self.onward.clone();
         let Some(body) = root.find_tag_mut("body") else {
             return;
@@ -298,7 +381,7 @@ impl Page {
         let bare = words(&body.text_shown()).is_empty()
             && !SEEN.iter().any(|tag| body.find_tag(tag).is_some());
         self.bare.set(bare && !done);
-        if !bare {
+        if !bare || self.probed.get() {
             return;
         }
         if let Some(to) = onward {
@@ -325,7 +408,9 @@ impl Page {
             return;
         }
         for one in &mut new {
-            let old = said.iter().find(|s| one.text.is_none() && s.address == one.address);
+            let old = said
+                .iter()
+                .find(|s| one.text.is_none() && s.address == one.address);
             match old {
                 // Also one that is under way.
                 Some(old) => {
@@ -357,17 +442,12 @@ impl Page {
     }
 
     /// How its scripts have a part of it laid out, with the style there is now.
-    fn measure(&self) -> zelqa_page::Measure {
-        let (sheets, fonts) = (self.sheets(), self.fonts.clone());
-        let (wide, high) = (self.wide.get(), self.view.get());
-        Rc::new(move |root| {
-            let pictures = Pictures::default();
-            let fields = Fields::default();
-            let with = (&fonts, &pictures, &fields);
-            let shown = show_filled(root, &sheets, with, wide, high);
-            let all = shown.layout.places.into_iter();
-            let place = |r: PxRect| [r.x as f32, r.y as f32, r.w as f32, r.h as f32];
-            all.map(|(key, r)| (key, place(r))).collect()
+    fn measure(&self) -> Rc<dyn zelqa_page::Measure> {
+        Rc::new(Measured {
+            sheets: self.sheets(),
+            fonts: self.fonts.clone(),
+            size: (self.wide.get(), self.view.get()),
+            styles: RefCell::default(),
         })
     }
 
@@ -433,7 +513,9 @@ impl Page {
         let Some(scripts) = &mut *held else {
             return;
         };
-        let root = scripts.changed().or_else(|| scripts.now().filter(|_| self.bare.get()));
+        let root = scripts
+            .changed()
+            .or_else(|| scripts.now().filter(|_| self.bare.get()));
         let written = scripts.written();
         drop(held);
         if let Some(root) = root {
@@ -527,7 +609,12 @@ impl Page {
         let key = self.under(width, at);
         let num = |v: i32| zelqa_page::Value::Num(f64::from(v));
         let (x, y) = (num(at.0), num(at.1 - self.down.get()));
-        let how = [("clientX", x.clone()), ("clientY", y.clone()), ("pageX", x), ("pageY", num(at.1))];
+        let how = [
+            ("clientX", x.clone()),
+            ("clientY", y.clone()),
+            ("pageX", x),
+            ("pageY", num(at.1)),
+        ];
         self.told(key, "click", &how, now);
     }
 
@@ -537,7 +624,10 @@ impl Page {
         let doc = self.doc();
         let dom = Dom::new(&doc.root);
         let kind = dom.nodes.get(at).and_then(|n| fields::control(n.el));
-        matches!(kind, Some(Control::Line(_) | Control::Area | Control::Choice))
+        matches!(
+            kind,
+            Some(Control::Line(_) | Control::Area | Control::Choice)
+        )
     }
 
     /// As a press on the field at `at`, from the keyboard.
@@ -587,7 +677,10 @@ impl Page {
         let name = zelqa_page::Value::Str(name.as_str().into());
         let how = [("key", name), ("keyCode", code.clone()), ("which", code)];
         let goes = self.told(on, "keydown", &how, now);
-        if goes && key == Key::Enter && let Some(at) = at {
+        if goes
+            && key == Key::Enter
+            && let Some(at) = at
+        {
             let doc = self.doc();
             let dom = Dom::new(&doc.root);
             if dom.nodes[at].el.tag != "textarea" {
@@ -720,7 +813,10 @@ impl Page {
             if source.starts_with("data:") {
                 return Some((source, None));
             }
-            let address = zelqa_fetch::Url::parse(&self.base.borrow()).and_then(|u| u.join(&source));
+            // One a sheet has named is read from the address of that.
+            let base = self.base.borrow();
+            let (from, own) = source.split_once(FROM).unwrap_or((&base, &source));
+            let address = zelqa_fetch::Url::parse(from).and_then(|u| u.join(own));
             match address {
                 Some(address) => return Some((source, Some(address.text()))),
                 None => self.pictures.take(&source, None),
@@ -872,17 +968,7 @@ impl Page {
         self.wide.set(width);
         if let Some(scripts) = &mut *self.scripts.borrow_mut() {
             scripts.set_measure(self.measure());
-            let mut places: BTreeMap<u32, [f32; 4]> = BTreeMap::new();
-            for (key, r) in &layout.places {
-                let r = [r.x as f32, r.y as f32, r.w as f32, r.h as f32];
-                let whole = places.entry(*key).or_insert(r);
-                // The parts of one element, as the lines of a link, are one place.
-                let (x, y) = (whole[0].min(r[0]), whole[1].min(r[1]));
-                let right = (whole[0] + whole[2]).max(r[0] + r[2]);
-                let foot = (whole[1] + whole[3]).max(r[1] + r[3]);
-                *whole = [x, y, right - x, foot - y];
-            }
-            scripts.set_places(places, layout.height as f32);
+            scripts.set_places(places_of(&layout), layout.height as f32);
         }
         layout.stick(self.down.get(), size.1);
         let layout = Rc::new(layout);

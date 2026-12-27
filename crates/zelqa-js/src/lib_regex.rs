@@ -8,7 +8,7 @@ use super::base::{maker, species};
 use super::names::n;
 use super::regex::{Program, program};
 use super::text::Text;
-use super::value::{ALL, Args, Id, Key, Kind, Native, NONE, Res, Value, WRITE};
+use super::value::{ALL, Args, Id, Key, Kind, NONE, Native, Res, Value, WRITE};
 use super::vm::{Err, Vm, sym};
 
 pub fn make(vm: &mut Vm, source: &Text, flags: &Text) -> Res {
@@ -182,7 +182,11 @@ fn match_all_texts(vm: &mut Vm, a: Args) -> Res {
             all.push(part(&text, found[0]));
         }
     }
-    Ok(if all.is_empty() { Value::Null } else { vm.list(all) })
+    Ok(if all.is_empty() {
+        Value::Null
+    } else {
+        vm.list(all)
+    })
 }
 
 /// Every match, one after the other.
@@ -208,7 +212,11 @@ fn replace(vm: &mut Vm, a: Args) -> Res {
     let (text, with) = (vm.arg(a, 0), vm.arg(a, 1));
     let text = vm.to_text(&text)?;
     let calls = vm.is_callable(&with);
-    let fill = if calls { Text::empty() } else { vm.to_text(&with)? };
+    let fill = if calls {
+        Text::empty()
+    } else {
+        vm.to_text(&with)?
+    };
     let simple = !calls && fill.find(&Text::from("$"), 0).is_none();
     let fill_units = fill.units();
     // Each match: its groups, its place, and the names of groups.
@@ -246,7 +254,9 @@ fn replace(vm: &mut Vm, a: Args) -> Res {
             let at = vm.get_name(&got, n::index)?;
             let at = vm.to_length(&at)?.min(text.len());
             let groups = vm.get_name(&got, n::groups)?;
-            let empty = parts.first().is_some_and(|p| p.as_ref().is_none_or(Text::is_empty));
+            let empty = parts
+                .first()
+                .is_some_and(|p| p.as_ref().is_none_or(Text::is_empty));
             found.push((parts, at, groups));
             if !p.global {
                 break;
@@ -355,7 +365,11 @@ fn regexp(vm: &mut Vm, a: Args) -> Res {
         (_, Value::Undef) => Text::from("(?:)"),
         (_, v) => {
             let text = vm.to_text(v)?;
-            if text.is_empty() { Text::from("(?:)") } else { text }
+            if text.is_empty() {
+                Text::from("(?:)")
+            } else {
+                text
+            }
         }
     };
     let flags = match (known, flags) {
@@ -389,7 +403,10 @@ pub fn set_up(vm: &mut Vm) {
     });
     vm.method(proto, "toString", 0, |vm, a| {
         let this = vm.this(a);
-        let (source, flags) = (vm.get_name(&this, n::source)?, vm.get_name(&this, n::flags)?);
+        let (source, flags) = (
+            vm.get_name(&this, n::source)?,
+            vm.get_name(&this, n::flags)?,
+        );
         let (source, flags) = (vm.to_string(&source)?, vm.to_string(&flags)?);
         Ok(vm.text(&alloc::format!("/{source}/{flags}")))
     });
@@ -411,7 +428,9 @@ pub fn set_up(vm: &mut Vm) {
             let text = vm.arg(a, 0);
             let text = vm.to_text(&text)?;
             if !p.global {
-                return vm.type_error("String.prototype.matchAll called with a non-global RegExp argument");
+                return vm.type_error(
+                    "String.prototype.matchAll called with a non-global RegExp argument",
+                );
             }
             // All at once: a script cannot tell, but by changing the pattern on the way.
             let mut all = Vec::new();

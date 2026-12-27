@@ -15,13 +15,37 @@ use zelqa_js::{Fault, Host, Text, Value, Vm};
 
 /// What is not in the language as browsers have it, or is not made here on purpose.
 const NOT_HERE: &[&str] = &[
-    "Temporal", "ShadowRealm", "Atomics", "SharedArrayBuffer", "decorators",
-    "explicit-resource-management", "source-phase-imports", "import-defer", "IsHTMLDDA",
-    "regexp-modifiers", "Float16Array", "iterator-sequencing", "uint8array-base64",
-    "immutable-arraybuffer", "resizable-arraybuffer", "arraybuffer-transfer", "tail-call-optimization",
-    "cross-realm", "canonical-tz", "error-stack-accessor", "Math.sumPrecise", "json-parse-with-source",
-    "import-attributes", "import-text", "import-bytes", "joint-iteration", "host-gc-required",
-    "legacy-regexp", "regexp-v-flag", "Intl.Era-monthcode", "nonextensible-applies-to-private",
+    "Temporal",
+    "ShadowRealm",
+    "Atomics",
+    "SharedArrayBuffer",
+    "decorators",
+    "explicit-resource-management",
+    "source-phase-imports",
+    "import-defer",
+    "IsHTMLDDA",
+    "regexp-modifiers",
+    "Float16Array",
+    "iterator-sequencing",
+    "uint8array-base64",
+    "immutable-arraybuffer",
+    "resizable-arraybuffer",
+    "arraybuffer-transfer",
+    "tail-call-optimization",
+    "cross-realm",
+    "canonical-tz",
+    "error-stack-accessor",
+    "Math.sumPrecise",
+    "json-parse-with-source",
+    "import-attributes",
+    "import-text",
+    "import-bytes",
+    "joint-iteration",
+    "host-gc-required",
+    "legacy-regexp",
+    "regexp-v-flag",
+    "Intl.Era-monthcode",
+    "nonextensible-applies-to-private",
 ];
 
 #[derive(Default)]
@@ -48,12 +72,19 @@ struct Meta {
 
 fn list(line: &str) -> Vec<String> {
     let inner = line.trim().trim_start_matches('[').trim_end_matches(']');
-    inner.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+    inner
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 fn meta(src: &str) -> Meta {
     let mut m = Meta::default();
-    let Some(head) = src.split_once("/*---").and_then(|s| s.1.split_once("---*/")) else {
+    let Some(head) = src
+        .split_once("/*---")
+        .and_then(|s| s.1.split_once("---*/"))
+    else {
         return m;
     };
     let mut at = String::new();
@@ -92,9 +123,11 @@ fn meta(src: &str) -> Meta {
 
 fn fault(vm: &mut Vm, f: &Fault) -> String {
     match f {
-        Fault::Throw(v) | Fault::Return(v) => {
-            zelqa_js::inspect(vm, v, 0).lines().next().unwrap_or("").to_string()
-        }
+        Fault::Throw(v) | Fault::Return(v) => zelqa_js::inspect(vm, v, 0)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string(),
         Fault::Stop(why) => format!("stopped: {why}"),
     }
 }
@@ -135,7 +168,11 @@ fn run(root: &Path, path: &Path, src: &str, m: &Meta, strict: bool) -> Result<()
     let got = if m.flags.iter().any(|f| f == "module") {
         module(&mut vm, &dir, &name, src)
     } else {
-        let text = if strict { format!("\"use strict\";\n{src}") } else { src.to_string() };
+        let text = if strict {
+            format!("\"use strict\";\n{src}")
+        } else {
+            src.to_string()
+        };
         vm.run_script(&text, &name).map(|_| ())
     };
     let got = got.and_then(|()| jobs(&mut vm, &dir));
@@ -342,8 +379,18 @@ fn main() {
     let mut sums = [0; 3];
     for (path, how) in &all {
         let short = path.strip_prefix(root.join("test")).unwrap_or(path);
-        let folder: Vec<_> = short.components().take(2).map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
-        let at = if how == "PASS" { 0 } else if how.starts_with("SKIP") { 2 } else { 1 };
+        let folder: Vec<_> = short
+            .components()
+            .take(2)
+            .map(|c| c.as_os_str().to_string_lossy().to_string())
+            .collect();
+        let at = if how == "PASS" {
+            0
+        } else if how.starts_with("SKIP") {
+            2
+        } else {
+            1
+        };
         folders.entry(folder.join("/")).or_default()[at] += 1;
         sums[at] += 1;
         if at == 1 {
@@ -385,7 +432,10 @@ fn batch(root: &Path, files: &[PathBuf], out: &mut Vec<(PathBuf, String)>) -> us
     }
     let _ = child.wait();
     if done < files.len() {
-        out.push((files[done].clone(), "FAIL the machine itself fell, or took too long".to_string()));
+        out.push((
+            files[done].clone(),
+            "FAIL the machine itself fell, or took too long".to_string(),
+        ));
         done += 1;
     }
     done

@@ -1038,11 +1038,7 @@ impl HostState {
             let page = match before.filter(|p| p.is(&node.text, &node.address)) {
                 Some(page) => page,
                 None => {
-                    let page = Rc::new(crate::web::Page::live(
-                        &node.text,
-                        &node.address,
-                        now,
-                    ));
+                    let page = Rc::new(crate::web::Page::live(&node.text, &node.address, now));
                     self.new_pages.push((node.id, page.title()));
                     if page.is_waiting() {
                         let until = self.system.monotonic_ns() + STYLE_NS;

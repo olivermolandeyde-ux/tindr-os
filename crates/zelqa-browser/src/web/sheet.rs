@@ -264,6 +264,14 @@ impl Sheets {
             };
             self.block(body, &inner, depth + 1, imports);
         }
+        if !self.from.is_empty() {
+            for d in own
+                .iter_mut()
+                .filter(|d: &&mut Decl| d.value.contains("url("))
+            {
+                d.value = super::pictures::told(&d.value, &self.from);
+            }
+        }
         if let Some(selector) = &place.parent
             && !own.is_empty()
         {
@@ -608,7 +616,13 @@ fn declaration(text: &str) -> Option<Decl> {
         important = true;
         value = value[..at].trim_end();
     }
-    if name.is_empty() || name.contains(char::is_whitespace) || value.len() > 8192 {
+    // Pictures may be written out in full.
+    let most = if value.contains("url(") {
+        512 * 1024
+    } else {
+        8192
+    };
+    if name.is_empty() || name.contains(char::is_whitespace) || value.len() > most {
         return None;
     }
     // Names a page makes itself keep their letters as they are.

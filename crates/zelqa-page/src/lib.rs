@@ -205,22 +205,24 @@ impl Scripts {
     }
 
     /// Where the elements stand, now that the page has been laid out, and how high it is.
-    pub fn set_places(&mut self, places: BTreeMap<u32, Place>, height: f32) {
+    pub fn set_places(&mut self, places: Vec<(u32, Place)>, height: f32) {
         let page = page(&mut self.vm);
-        page.places = places;
+        page.places = nodes::join(places);
         page.height = height;
         page.laid = true;
         page.laid_at = self.told;
+        page.fulls = 0;
         page.look = true;
         page.wake = 0.0;
     }
 
     /// How a part of the page is laid out when a script asks how large something is that
     /// it has just put there.
-    pub fn set_measure(&mut self, measure: Measure) {
+    pub fn set_measure(&mut self, measure: Rc<dyn Measure>) {
         let page = page(&mut self.vm);
         page.measure = Some(measure);
         page.measured.clear();
+        page.full_at = 0;
     }
 
     /// How large pictures are that have come, by the element they are of.
@@ -318,7 +320,10 @@ fn complete(vm: &mut Vm, doc: Id) {
     };
     let inside = nodes::children(vm, html);
     let find = |vm: &Vm, tag: &str| inside.iter().copied().find(|&id| is(vm, id, tag));
-    let (head, body) = (find(vm, "head"), find(vm, "body").or_else(|| find(vm, "frameset")));
+    let (head, body) = (
+        find(vm, "head"),
+        find(vm, "body").or_else(|| find(vm, "frameset")),
+    );
     let new = |vm: &mut Vm, tag: &str| {
         let name = page(vm).name(tag);
         nodes::make(vm, Node::new(nodes::ELEMENT, name))

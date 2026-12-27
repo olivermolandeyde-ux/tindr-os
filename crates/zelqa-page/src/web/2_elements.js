@@ -40,6 +40,22 @@
   text('className', Element.prototype, { className: 'class' });
   list(Element.prototype, 'classList', 'class');
   list(Element.prototype, 'part', 'part');
+  const edges = (el, side) => parseFloat(N.style(el, '', `border-${side}-width`)) || 0;
+  const inlineBox = el => N.style(el, '', 'display') === 'inline' && !/^(img|svg|canvas|video|iframe|embed|object|input|textarea|select)$/.test(el.localName);
+  // The box that `offsetLeft` and `offsetTop` are counted from.
+  const offsetParent = el => {
+    if (el === document.body || el === document.documentElement || !N.place(el) || N.style(el, '', 'position') === 'fixed') return null;
+    const still = N.style(el, '', 'position') === 'static';
+    for (let up = el.parentElement; up; up = up.parentElement) {
+      if (up === document.body || N.style(up, '', 'position') !== 'static' || still && /^(td|th|table)$/.test(up.localName)) return up;
+    }
+    return null;
+  };
+  const offset = (el, at) => {
+    const from = offsetParent(el), p = place(el);
+    if (!from || from === document.body && N.style(from, '', 'position') === 'static') return Math.round(p[at]);
+    return Math.round(p[at] - place(from)[at] - edges(from, at ? 'top' : 'left'));
+  };
   const isTop = el => el === document.documentElement || el === document.body;
   hide(Element.prototype, {
     get tagName() { return this.nodeName; },
@@ -100,12 +116,12 @@
     get assignedSlot() { return null; },
     getBoundingClientRect() { const [x, y, w, h] = place(this); return new DOMRect(x, y - N.view()[2], w, h); },
     getClientRects() { const r = this.getBoundingClientRect(); return r.width || r.height ? [r] : []; },
-    get clientWidth() { return isTop(this) ? N.view()[0] : Math.round(place(this)[2]); },
-    get clientHeight() { return this === document.documentElement ? N.view()[1] : Math.round(place(this)[3]); },
-    get clientLeft() { return 0; },
-    get clientTop() { return 0; },
-    get scrollWidth() { return this.clientWidth; },
-    get scrollHeight() { return isTop(this) ? Math.max(N.view()[3], N.view()[1]) : this.clientHeight; },
+    get clientWidth() { if (isTop(this) && (this === document.documentElement)) return N.view()[0]; const p = N.place(this); return !p || inlineBox(this) ? 0 : Math.round(p[2] - edges(this, 'left') - edges(this, 'right')); },
+    get clientHeight() { if (this === document.documentElement) return N.view()[1]; const p = N.place(this); return !p || inlineBox(this) ? 0 : Math.round(p[3] - edges(this, 'top') - edges(this, 'bottom')); },
+    get clientLeft() { return N.place(this) && !inlineBox(this) ? Math.round(edges(this, 'left')) : 0; },
+    get clientTop() { return N.place(this) && !inlineBox(this) ? Math.round(edges(this, 'top')) : 0; },
+    get scrollWidth() { const p = N.place(this); return isTop(this) ? N.view()[0] : !p || inlineBox(this) ? 0 : Math.max(this.clientWidth, Math.round(N.reach(this)[0] - p[0] - edges(this, 'left'))); },
+    get scrollHeight() { const p = N.place(this); return isTop(this) ? Math.max(N.view()[3], N.view()[1]) : !p || inlineBox(this) ? 0 : Math.max(this.clientHeight, Math.round(N.reach(this)[1] - p[1] - edges(this, 'top'))); },
     get scrollTop() { return this === document.documentElement ? N.view()[2] : 0; },
     set scrollTop(v) { if (isTop(this)) N.scroll(+v || 0); },
     get scrollLeft() { return 0; },
@@ -192,9 +208,9 @@
     translate: true,
     get offsetWidth() { return Math.round(place(this)[2]); },
     get offsetHeight() { return Math.round(place(this)[3]); },
-    get offsetTop() { return Math.round(place(this)[1]); },
-    get offsetLeft() { return Math.round(place(this)[0]); },
-    get offsetParent() { return this === document.body || !N.place(this) ? null : document.body; },
+    get offsetTop() { return offset(this, 1); },
+    get offsetLeft() { return offset(this, 0); },
+    get offsetParent() { return offsetParent(this); },
     click() { if (!this.disabled) press(this, {}); },
     showPopover() { }, hidePopover() { }, togglePopover() { },
     attachInternals() { return { setFormValue() { }, setValidity() { }, states: new Set(), form: null, shadowRoot: this.shadowRoot }; },
@@ -412,12 +428,20 @@
   flag('disabled required multiple', select);
   text('htmlFor', kind('HTMLLabelElement', 'label', { get control() { const id = this.getAttribute('for'); return id !== null ? document.getElementById(id) : this.querySelector('input,select,textarea,button'); }, get form() { return this.control ? this.control.form : null; } }), { htmlFor: 'for' });
   kind('HTMLOutputElement', 'output', { get value() { return this.textContent; }, set value(v) { this.textContent = v; } });
+  // The field that goes by a name, or a list of them when they are several.
+  const byThisName = (all, n) => {
+    const own = all.filter(e => e.id === n || e.getAttribute('name') === n);
+    if (own.length < 2) return own[0];
+    return Object.defineProperty(Object.setPrototypeOf(own, NodeList.prototype), 'value', {
+      get: () => own.find(e => e.type === 'radio' && e.checked)?.value ?? '',
+      set: v => { const e = own.find(e => e.type === 'radio' && e.value === String(v)); if (e) e.checked = true; },
+    });
+  };
   const form = kind('HTMLFormElement', 'form', {
     get elements() {
       const all = Object.setPrototypeOf(document.querySelectorAll('input,select,textarea,button,fieldset,output').filter(e => formOf(e) === this), HTMLCollection.prototype);
       for (const e of all) {
-        const n = e.getAttribute('name') || e.id;
-        if (n && !(n in all)) Object.defineProperty(all, n, { value: e, enumerable: false });
+        for (const n of [e.id, e.getAttribute('name')]) if (n && !(n in all)) Object.defineProperty(all, n, { value: byThisName(all, n), enumerable: false });
       }
       return all;
     },
@@ -436,6 +460,14 @@
   });
   text('name target enctype autocomplete acceptCharset', form);
   flag('noValidate', form);
+  // Its fields are found on it by their names.
+  Object.setPrototypeOf(form, new Proxy(HTMLElement.prototype, {
+    get(t, k, me) {
+      if (k in t || typeof k !== 'string' || !(me instanceof Node) || me.localName !== 'form') return Reflect.get(t, k, me);
+      const all = me.elements;
+      return Object.hasOwn(all, k) ? all[k] : undefined;
+    },
+  }));
   const submit = (form, by) => {
     if (!form || !form.noValidate && !form.checkValidity()) return;
     if (form.dispatchEvent(new eventKinds.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: by }))) N.send(form, by);

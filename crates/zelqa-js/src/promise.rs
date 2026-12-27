@@ -193,7 +193,11 @@ pub fn waiting_walk(vm: &mut Vm, of: Value, next: Value) -> (Value, Value) {
     let walk = vm.object();
     vm.stack.push(Value::Obj(walk));
     let made: [(&str, Native, Vec<Value>); 2] = [
-        ("next", |vm, a| step_then(vm, a, false), Vec::from([of.clone(), next])),
+        (
+            "next",
+            |vm, a| step_then(vm, a, false),
+            Vec::from([of.clone(), next]),
+        ),
         ("return", |vm, a| step_then(vm, a, true), Vec::from([of])),
     ];
     let mut run = Value::Undef;
@@ -242,12 +246,16 @@ fn step_then(vm: &mut Vm, a: Args, over: bool) -> Res {
                 },
                 Vec::from([Value::Bool(done)]),
             );
-            hear(vm, first, Reaction::Then {
+            hear(
+                vm,
+                first,
+                Reaction::Then {
                     kept: good,
                     broken: Value::Undef,
                     to: promise,
                     settle: None,
-                });
+                },
+            );
         }
         Err(Fault::Throw(why)) => reject(vm, promise, why),
         Err(f) => return Err(f),

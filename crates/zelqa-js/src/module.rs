@@ -95,14 +95,22 @@ impl Vm {
     }
 
     /// Finds the modules this one asks for, and makes room for what is its own.
-    fn tie(&mut self, at: usize, resolve: &dyn Fn(&Text, &Text) -> Text, all: &mut Vec<usize>) -> Res<()> {
+    fn tie(
+        &mut self,
+        at: usize,
+        resolve: &dyn Fn(&Text, &Text) -> Text,
+        all: &mut Vec<usize>,
+    ) -> Res<()> {
         let mut left = Vec::from([at]);
         while let Some(at) = left.pop() {
             if self.modules[at].ready || all.contains(&at) {
                 continue;
             }
             all.push(at);
-            let (names, url) = (self.modules[at].links.asks.clone(), self.modules[at].url.clone());
+            let (names, url) = (
+                self.modules[at].links.asks.clone(),
+                self.modules[at].url.clone(),
+            );
             let mut asks = Vec::new();
             for name in names {
                 let to = resolve(&url, &name);
@@ -138,7 +146,8 @@ impl Vm {
                 Some(name) => match self.given(from, name, &mut Vec::new())? {
                     Some(cell) => cell,
                     None => {
-                        let (url, name) = (self.modules[from].url.read(), self.names.text(name).read());
+                        let (url, name) =
+                            (self.modules[from].url.read(), self.names.text(name).read());
                         return self.fail(
                             Err::Syntax,
                             &format!("The requested module '{url}' does not provide an export named '{name}'"),
@@ -280,7 +289,10 @@ impl Vm {
     }
 
     fn run_body(&mut self, at: usize) -> Res<()> {
-        let (code, ups) = (self.modules[at].code.clone(), self.modules[at].cells.clone());
+        let (code, ups) = (
+            self.modules[at].code.clone(),
+            self.modules[at].cells.clone(),
+        );
         let promise = self.modules[at].promise;
         let f = self.whole(code, ups);
         let got = match self.call(&f, &Value::Undef, &[]) {
@@ -327,7 +339,8 @@ impl Vm {
                 let ran = self.modules[at].promise;
                 let space = self.space(at)?;
                 let kept = Vec::from([Value::Obj(space)]);
-                let yes = self.own_with(Text::empty(), 0, |vm, a| Ok(vm.kept_of(a, 0)), false, kept);
+                let yes =
+                    self.own_with(Text::empty(), 0, |vm, a| Ok(vm.kept_of(a, 0)), false, kept);
                 let reaction = super::value::Reaction::Then {
                     kept: Value::Obj(yes),
                     broken: Value::Undef,
@@ -348,7 +361,10 @@ fn read_cell(vm: &mut Vm, a: Args) -> Res {
         return Ok(Value::Undef);
     };
     match vm.heap.cells[cell as usize].clone() {
-        Value::Hole => vm.fail(Err::Reference, "Cannot access an export before initialization"),
+        Value::Hole => vm.fail(
+            Err::Reference,
+            "Cannot access an export before initialization",
+        ),
         v => Ok(v),
     }
 }

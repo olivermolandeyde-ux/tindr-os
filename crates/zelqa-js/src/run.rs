@@ -192,7 +192,11 @@ impl Vm {
             }
             Kind::Bound(b) => {
                 let (to, first) = (b.0.clone(), b.2.clone());
-                let target = if self.same(&new_target, &f) { to.clone() } else { new_target };
+                let target = if self.same(&new_target, &f) {
+                    to.clone()
+                } else {
+                    new_target
+                };
                 self.stack[at] = to;
                 let more = first.len();
                 self.stack.splice(at + 2..at + 2, first);
@@ -211,7 +215,9 @@ impl Vm {
     fn not_a_function<T>(&mut self, at: usize, what: &str) -> Res<T> {
         let f = self.stack[at].clone();
         self.stack.truncate(at);
-        let said = self.what_is_called().unwrap_or_else(|| super::base::show(self, &f));
+        let said = self
+            .what_is_called()
+            .unwrap_or_else(|| super::base::show(self, &f));
         self.type_error(&format!("{said} {what}"))
     }
 
@@ -282,7 +288,9 @@ impl Vm {
         let mut gen_id = NONE;
         if code.is_async && !code.is_generator {
             let promise = super::promise::new(self);
-            gen_id = self.heap.make(NONE, Kind::Generator(Box::new(generator(&code, promise))));
+            gen_id = self
+                .heap
+                .make(NONE, Kind::Generator(Box::new(generator(&code, promise))));
         }
         self.frames.push(Frame {
             code,
@@ -740,17 +748,31 @@ impl Vm {
                     }
                     Op::LdGlobal(name) => {
                         let hint = &code.hints[pc - 1];
-                        let slot = self.heap.obj(self.global).props.slots.get(hint.get() as usize);
-                        let v = match slot {
-                            Some(s) if s.key == Key::Name(name) && !matches!(s.value, Value::Pair(_)) => s.value.clone(),
-                            _ => match tri!(self.global_get(name, hint)) {
-                                Some(v) => v,
-                                None => {
-                                    let name = self.names.text(name).read();
-                                    return tri!(self.fail(Err::Reference, &format!("{name} is not defined")));
+                        let slot = self
+                            .heap
+                            .obj(self.global)
+                            .props
+                            .slots
+                            .get(hint.get() as usize);
+                        let v =
+                            match slot {
+                                Some(s)
+                                    if s.key == Key::Name(name)
+                                        && !matches!(s.value, Value::Pair(_)) =>
+                                {
+                                    s.value.clone()
                                 }
-                            },
-                        };
+                                _ => match tri!(self.global_get(name, hint)) {
+                                    Some(v) => v,
+                                    None => {
+                                        let name = self.names.text(name).read();
+                                        return tri!(self.fail(
+                                            Err::Reference,
+                                            &format!("{name} is not defined")
+                                        ));
+                                    }
+                                },
+                            };
                         self.stack.push(v);
                     }
                     Op::ToObject => {
@@ -789,7 +811,11 @@ impl Vm {
                     Op::DeclVar(name) => {
                         let global = self.global;
                         if self.heap.obj(global).props.find(Key::Name(name)).is_none() {
-                            self.heap.obj_mut(global).props.add(Key::Name(name), Value::Undef, WRITE | super::value::LIST);
+                            self.heap.obj_mut(global).props.add(
+                                Key::Name(name),
+                                Value::Undef,
+                                WRITE | super::value::LIST,
+                            );
                         }
                     }
                     Op::InitVar(name) => {
@@ -799,10 +825,14 @@ impl Vm {
                     Op::DeclLex(name) | Op::DeclConst(name) => {
                         if self.lex.contains_key(&name) {
                             let name = self.names.text(name).read();
-                            return tri!(self.fail(Err::Syntax, &format!("Identifier '{name}' has already been declared")));
+                            return tri!(self.fail(
+                                Err::Syntax,
+                                &format!("Identifier '{name}' has already been declared")
+                            ));
                         }
                         let cell = self.heap.cell(Value::Hole);
-                        self.lex.insert(name, (cell, matches!(op, Op::DeclConst(_))));
+                        self.lex
+                            .insert(name, (cell, matches!(op, Op::DeclConst(_))));
                     }
                     Op::InitLex(name) => {
                         let v = self.pop();
@@ -815,7 +845,10 @@ impl Vm {
                     }
                     Op::ThrowEarly(name) => {
                         let name = self.names.text(name).read();
-                        return tri!(self.fail(Err::Reference, &format!("Cannot access '{name}' before initialization")));
+                        return tri!(self.fail(
+                            Err::Reference,
+                            &format!("Cannot access '{name}' before initialization")
+                        ));
                     }
                     Op::LdThis => {
                         let v = self.frames[here].this.clone();
@@ -845,11 +878,11 @@ impl Vm {
                     Op::Get(name) => {
                         let len = self.stack.len();
                         let hint = &code.hints[pc - 1];
-                        if let Value::Obj(id) = self.stack[len - 1] {
-                            if let Some(v) = self.quick(id, name, hint) {
-                                self.stack[len - 1] = v;
-                                continue;
-                            }
+                        if let Value::Obj(id) = self.stack[len - 1]
+                            && let Some(v) = self.quick(id, name, hint)
+                        {
+                            self.stack[len - 1] = v;
+                            continue;
                         }
                         let of = self.stack[len - 1].clone();
                         let v = tri!(self.get(&of, Key::Name(name)));
@@ -918,7 +951,11 @@ impl Vm {
                         self.give(2, v);
                     }
                     Op::GetSuper => {
-                        let (this, home, key) = (self.top(2).clone(), self.top(1).clone(), self.top(0).clone());
+                        let (this, home, key) = (
+                            self.top(2).clone(),
+                            self.top(1).clone(),
+                            self.top(0).clone(),
+                        );
                         let key = tri!(self.to_key(&key));
                         let v = match tri!(self.above(&home)) {
                             NONE => Value::Undef,
@@ -927,7 +964,11 @@ impl Vm {
                         self.give(3, v);
                     }
                     Op::SetSuper => {
-                        let (this, home, key) = (self.top(3).clone(), self.top(2).clone(), self.top(1).clone());
+                        let (this, home, key) = (
+                            self.top(3).clone(),
+                            self.top(2).clone(),
+                            self.top(1).clone(),
+                        );
                         let v = self.top(0).clone();
                         let key = tri!(self.to_key(&key));
                         let id = tri!(self.above(&home));
@@ -947,14 +988,20 @@ impl Vm {
                     }
                     Op::HasPrivate => {
                         let has = match (self.top(1), self.top(0)) {
-                            (Value::Obj(id), Value::Sym(s)) => self.heap.obj(*id).props.find(Key::Sym(*s)).is_some(),
+                            (Value::Obj(id), Value::Sym(s)) => {
+                                self.heap.obj(*id).props.find(Key::Sym(*s)).is_some()
+                            }
                             _ => false,
                         };
                         self.give(2, Value::Bool(has));
                     }
                     Op::Delete(name) | Op::DeleteStrict(name) => {
                         let of = self.top(0).clone();
-                        let done = tri!(self.drop_prop(&of, Key::Name(name), matches!(op, Op::DeleteStrict(_))));
+                        let done = tri!(self.drop_prop(
+                            &of,
+                            Key::Name(name),
+                            matches!(op, Op::DeleteStrict(_))
+                        ));
                         self.give(1, Value::Bool(done));
                     }
                     Op::DeleteAt | Op::DeleteAtStrict => {
@@ -1026,8 +1073,11 @@ impl Vm {
                     Op::In => {
                         let (key, of) = (self.top(1).clone(), self.top(0).clone());
                         let Value::Obj(id) = of else {
-                            let (key, of) = (super::base::show(self, &key), super::base::show(self, &of));
-                            return tri!(self.type_error(&format!("Cannot use 'in' operator to search for '{key}' in {of}")));
+                            let (key, of) =
+                                (super::base::show(self, &key), super::base::show(self, &of));
+                            return tri!(self.type_error(&format!(
+                                "Cannot use 'in' operator to search for '{key}' in {of}"
+                            )));
                         };
                         let key = tri!(self.to_key(&key));
                         let has = tri!(self.has(id, key));
@@ -1209,7 +1259,11 @@ impl Vm {
                         let class = tri!(self.get_name(&home, n::constructor));
                         let parent = tri!(self.above(&class));
                         let len = self.stack.len();
-                        self.stack[len - 3] = if parent == NONE { Value::Null } else { Value::Obj(parent) };
+                        self.stack[len - 3] = if parent == NONE {
+                            Value::Null
+                        } else {
+                            Value::Obj(parent)
+                        };
                         self.stack[len - 2] = Value::Hole;
                         let count = self.spread_top();
                         match tri!(self.enter_new(count, target)) {
@@ -1297,7 +1351,12 @@ impl Vm {
                             }
                         }
                     }
-                    Op::Def | Op::DefGet | Op::DefSet | Op::DefHidden | Op::DefGetHidden | Op::DefSetHidden => {
+                    Op::Def
+                    | Op::DefGet
+                    | Op::DefSet
+                    | Op::DefHidden
+                    | Op::DefGetHidden
+                    | Op::DefSetHidden => {
                         let key = self.top(1).clone();
                         let key = tri!(self.to_key(&key));
                         let f = self.pop();
@@ -1349,7 +1408,9 @@ impl Vm {
                         if let Value::Undef | Value::Null = self.top(0) {
                             let v = self.top(0).clone();
                             let v = super::base::show(self, &v);
-                            return tri!(self.type_error(&format!("Cannot destructure '{v}' as it is {v}.")));
+                            return tri!(
+                                self.type_error(&format!("Cannot destructure '{v}' as it is {v}."))
+                            );
                         }
                     }
 
@@ -1366,7 +1427,8 @@ impl Vm {
                             Op::AddPrivateGet => FieldKind::Get,
                             _ => FieldKind::Set,
                         };
-                        if let (&Value::Obj(class), &Value::Obj(proto)) = (self.top(1), self.top(0)) {
+                        if let (&Value::Obj(class), &Value::Obj(proto)) = (self.top(1), self.top(0))
+                        {
                             self.set_home(&value, proto);
                             if let Kind::Closure(c) = &mut self.heap.obj_mut(class).kind {
                                 c.fields.push(Field { key, value, how });
@@ -1401,7 +1463,9 @@ impl Vm {
                         self.stack.push(Value::Sym(self.syms.len() as u32 - 1));
                     }
                     Op::Regex(at) => {
-                        let (Value::Str(body), Value::Str(flags)) = (&code.consts[at as usize], &code.consts[at as usize + 1]) else {
+                        let (Value::Str(body), Value::Str(flags)) =
+                            (&code.consts[at as usize], &code.consts[at as usize + 1])
+                        else {
                             return Err(Fault::Stop("no pattern"));
                         };
                         let v = tri!(super::lib_regex::make(self, body, flags));
@@ -1475,7 +1539,10 @@ impl Vm {
                     }
                     Op::WalkEnd(at) => {
                         let walk = self.stack[base + at as usize].clone();
-                        let thrown = matches!(self.stack[base + at as usize + 1], Value::Num(REASON_THROWN));
+                        let thrown = matches!(
+                            self.stack[base + at as usize + 1],
+                            Value::Num(REASON_THROWN)
+                        );
                         save!();
                         let got = self.walk_end(&walk);
                         if let (Err(f), false) = (got, thrown) {
@@ -1484,7 +1551,10 @@ impl Vm {
                     }
                     Op::WalkEndAsync(at) => {
                         let walk = self.stack[base + at as usize].clone();
-                        let thrown = matches!(self.stack[base + at as usize + 1], Value::Num(REASON_THROWN));
+                        let thrown = matches!(
+                            self.stack[base + at as usize + 1],
+                            Value::Num(REASON_THROWN)
+                        );
                         save!();
                         match self.walk_end(&walk) {
                             Ok(v) if !thrown => self.stack.push(v),
@@ -1736,7 +1806,11 @@ impl Vm {
         let (of, key) = (self.stack[len - 2].clone(), self.stack[len - 1].clone());
         if let Value::Undef | Value::Null = of {
             let key = super::base::show(self, &key);
-            let of = if let Value::Null = of { "null" } else { "undefined" };
+            let of = if let Value::Null = of {
+                "null"
+            } else {
+                "undefined"
+            };
             return self.type_error(&format!("Cannot read properties of {of} (reading '{key}')"));
         }
         let key = self.to_key(&key)?;
@@ -1780,7 +1854,11 @@ impl Vm {
         );
         if let Value::Undef | Value::Null = of {
             let key = super::base::show(self, &key);
-            let of = if let Value::Null = of { "null" } else { "undefined" };
+            let of = if let Value::Null = of {
+                "null"
+            } else {
+                "undefined"
+            };
             return self.type_error(&format!("Cannot set properties of {of} (setting '{key}')"));
         }
         let key = self.to_key(&key)?;
@@ -1803,7 +1881,11 @@ impl Vm {
             },
             Some(v) => Ok(v),
             None => {
-                let name = self.syms[s as usize].text.as_ref().map(Text::read).unwrap_or_default();
+                let name = self.syms[s as usize]
+                    .text
+                    .as_ref()
+                    .map(Text::read)
+                    .unwrap_or_default();
                 self.type_error(&format!(
                     "Cannot read private member {name} from an object whose class did not declare it"
                 ))
@@ -1812,9 +1894,15 @@ impl Vm {
     }
 
     fn set_private(&mut self) -> Res<()> {
-        let (of, key, v) = (self.top(2).clone(), self.top(1).clone(), self.top(0).clone());
+        let (of, key, v) = (
+            self.top(2).clone(),
+            self.top(1).clone(),
+            self.top(0).clone(),
+        );
         let (Value::Obj(id), Value::Sym(s)) = (&of, key) else {
-            return self.type_error("Cannot write private member to an object whose class did not declare it");
+            return self.type_error(
+                "Cannot write private member to an object whose class did not declare it",
+            );
         };
         let slot = self.heap.obj(*id).props.get(Key::Sym(s));
         match slot.map(|s| (s.value.clone(), s.flags)) {
@@ -1828,7 +1916,11 @@ impl Vm {
                 Ok(())
             }
             None => {
-                let name = self.syms[s as usize].text.as_ref().map(Text::read).unwrap_or_default();
+                let name = self.syms[s as usize]
+                    .text
+                    .as_ref()
+                    .map(Text::read)
+                    .unwrap_or_default();
                 self.type_error(&format!(
                     "Cannot write private member {name} to an object whose class did not declare it"
                 ))
@@ -1851,7 +1943,10 @@ impl Vm {
             let v = self.heap.cells[*cell as usize].clone();
             if let Value::Hole = v {
                 let name = self.names.text(name).read();
-                return self.fail(Err::Reference, &format!("Cannot access '{name}' before initialization"));
+                return self.fail(
+                    Err::Reference,
+                    &format!("Cannot access '{name}' before initialization"),
+                );
             }
             return Ok(Some(v));
         }
@@ -1860,12 +1955,16 @@ impl Vm {
             hint.set(at as u32);
             let v = self.heap.obj(global).props.slots[at].value.clone();
             return match v {
-                Value::Pair(_) => self.get_on(global, Key::Name(name), &Value::Obj(global)).map(Some),
+                Value::Pair(_) => self
+                    .get_on(global, Key::Name(name), &Value::Obj(global))
+                    .map(Some),
                 v => Ok(Some(v)),
             };
         }
         match self.has(global, Key::Name(name))? {
-            true => self.get_on(global, Key::Name(name), &Value::Obj(global)).map(Some),
+            true => self
+                .get_on(global, Key::Name(name), &Value::Obj(global))
+                .map(Some),
             false => Ok(None),
         }
     }
@@ -1879,7 +1978,10 @@ impl Vm {
             }
             if let Value::Hole = self.heap.cells[cell as usize] {
                 let name = self.names.text(name).read();
-                return self.fail(Err::Reference, &format!("Cannot access '{name}' before initialization"));
+                return self.fail(
+                    Err::Reference,
+                    &format!("Cannot access '{name}' before initialization"),
+                );
             }
             self.heap.cells[cell as usize] = v;
             return Ok(());
@@ -2057,8 +2159,12 @@ impl Vm {
         let order = match (&a, &b) {
             (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
             (Value::Big(a), Value::Big(b)) => Some(a.cmp(b)),
-            (Value::Big(a), Value::Str(b)) => super::number::big_from(&b.read()).map(|b| (**a).cmp(&*b)),
-            (Value::Str(a), Value::Big(b)) => super::number::big_from(&a.read()).map(|a| (*a).cmp(&**b)),
+            (Value::Big(a), Value::Str(b)) => {
+                super::number::big_from(&b.read()).map(|b| (**a).cmp(&*b))
+            }
+            (Value::Str(a), Value::Big(b)) => {
+                super::number::big_from(&a.read()).map(|a| (*a).cmp(&**b))
+            }
             (Value::Big(a), b) => {
                 let b = self.to_num(b)?;
                 (**a as f64).partial_cmp(&b)
@@ -2145,14 +2251,19 @@ impl Vm {
             Value::Null => (NONE, self.p.function),
             v if !self.is_maker(v) => {
                 let v = super::base::show(self, v);
-                return self.type_error(&format!("Class extends value {v} is not a constructor or null"));
+                return self.type_error(&format!(
+                    "Class extends value {v} is not a constructor or null"
+                ));
             }
             v => {
-                let proto = match self.get_name(v, n::prototype)? {
-                    Value::Obj(id) => id,
-                    Value::Null => NONE,
-                    _ => return self.type_error("Class extends value does not have valid prototype property undefined"),
-                };
+                let proto =
+                    match self.get_name(v, n::prototype)? {
+                        Value::Obj(id) => id,
+                        Value::Null => NONE,
+                        _ => return self.type_error(
+                            "Class extends value does not have valid prototype property undefined",
+                        ),
+                    };
                 let Value::Obj(id) = *v else {
                     return Ok(());
                 };
@@ -2294,7 +2405,10 @@ impl Vm {
                     if matches!(key, Key::Sym(_)) || (!first && seen.contains(&key)) {
                         continue;
                     }
-                    if self.own_prop(at, key)?.is_some_and(|p| p.flags & super::value::LIST != 0) {
+                    if self
+                        .own_prop(at, key)?
+                        .is_some_and(|p| p.flags & super::value::LIST != 0)
+                    {
                         all.push(self.key_value(key));
                     }
                     seen.push(key);
@@ -2448,7 +2562,11 @@ impl Vm {
         if how == 0.0 {
             return self.walk_with(walk, v);
         }
-        let name = if how == 1.0 { n::kw_throw } else { n::kw_return };
+        let name = if how == 1.0 {
+            n::kw_throw
+        } else {
+            n::kw_return
+        };
         let of = match self.walk_parts(walk) {
             Some((of, _)) => of,
             None => Value::Undef,
