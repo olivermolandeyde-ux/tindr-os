@@ -79,7 +79,8 @@ if [ ! -f "$ALLOC_RLIB" ] || [ "$ROOT/crates/zelqa-alloc/src/lib.rs" -nt "$ALLOC
         -C relocation-model=pie -o "$ALLOC_RLIB" \
         "$ROOT/crates/zelqa-alloc/src/lib.rs"
 fi
-if [ ! -f "$SHIM" ] || [ "$ROOT/userland/libc/src/alloc_shim.rs" -nt "$SHIM" ]; then
+if [ ! -f "$SHIM" ] || [ "$ROOT/userland/libc/src/alloc_shim.rs" -nt "$SHIM" ] \
+    || [ "$ALLOC_RLIB" -nt "$SHIM" ]; then
     "$RUSTC" --edition=2024 --target "$TARGET" -C opt-level=s -C panic=abort \
         -C debuginfo=0 --crate-name zelqa_alloc_shim --crate-type=staticlib \
         -C relocation-model=pie -o "$SHIM" \

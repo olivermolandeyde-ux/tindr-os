@@ -245,7 +245,7 @@ fn serve_http(mut stream: TcpStream) -> std::io::Result<()> {
 /// come through and be read, and look as it did.
 fn large_side() -> Vec<u8> {
     let page = include_str!("../testdata/side.html");
-    let line = format!("<p>{}</p>\n", "Rad som ikke vises. ".repeat(10));
+    let line = format!("<p>{}</p>\n", "Rad som ikke vises. ".repeat(40));
     let hidden = format!(
         "<div style=\"display:none\">\n{}</div>\n</body>",
         line.repeat(5 * 1024 * 1024 / line.len())
