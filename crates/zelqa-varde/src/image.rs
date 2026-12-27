@@ -72,11 +72,104 @@ pub fn decode(data: &[u8]) -> Option<Picture> {
         let px = image.pixels().iter().map(|p| argb(p.r, p.g, p.b, p.a));
         (image.width(), image.height(), px.collect())
     };
-    (px.len() as u64 == u64::from(w) * u64::from(h)).then_some(Picture {
-        w: w as i32,
-        h: h as i32,
-        px,
+    (px.len() as u64 == u64::from(w) * u64::from(h)).then(|| {
+        let picture = Picture {
+            w: w as i32,
+            h: h as i32,
+            px,
+        };
+        turned(picture, orientation(data).unwrap_or(1))
     })
+}
+
+/// How a camera says its JPEG is to be turned: 1 to 8, as Exif counts them
+/// (CIPA DC-008, tag 0x0112).
+fn orientation(data: &[u8]) -> Option<u8> {
+    if !data.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut at = 2;
+    loop {
+        if *data.get(at)? != 0xff {
+            return None;
+        }
+        let marker = *data.get(at + 1)?;
+        if marker == 0xff {
+            at += 1;
+            continue;
+        }
+        if marker == 0xda || marker == 0xd9 {
+            return None;
+        }
+        let long = usize::from(u16::from_be_bytes(
+            data.get(at + 2..at + 4)?.try_into().ok()?,
+        ));
+        let body = data.get(at + 4..at + 2 + long)?;
+        if marker == 0xe1
+            && let Some(tiff) = body.strip_prefix(b"Exif\0\0")
+        {
+            return turn_named(tiff);
+        }
+        at += 2 + long;
+    }
+}
+
+/// The turn the first folder of the TIFF structure in an Exif segment names.
+fn turn_named(tiff: &[u8]) -> Option<u8> {
+    let little = tiff.starts_with(b"II");
+    if !little && !tiff.starts_with(b"MM") {
+        return None;
+    }
+    let short = |at: usize| {
+        let two: [u8; 2] = tiff.get(at..at.checked_add(2)?)?.try_into().ok()?;
+        Some(match little {
+            true => u16::from_le_bytes(two),
+            false => u16::from_be_bytes(two),
+        })
+    };
+    let long = |at: usize| {
+        let four: [u8; 4] = tiff.get(at..at.checked_add(4)?)?.try_into().ok()?;
+        Some(match little {
+            true => u32::from_le_bytes(four),
+            false => u32::from_be_bytes(four),
+        })
+    };
+    let folder = usize::try_from(long(4)?).ok()?;
+    let entries = usize::from(short(folder)?);
+    let entry = (0..entries)
+        .map(|n| folder.saturating_add(2 + 12 * n))
+        .find(|&at| short(at) == Some(0x0112))?;
+    let said = u8::try_from(short(entry + 8)?).ok()?;
+    (1..=8).contains(&said).then_some(said)
+}
+
+/// The picture mirrored and turned as `how` says.
+fn turned(picture: Picture, how: u8) -> Picture {
+    if !(2..=8).contains(&how) {
+        return picture;
+    }
+    let (w, h) = (picture.w as usize, picture.h as usize);
+    let (wide, high) = if how >= 5 { (h, w) } else { (w, h) };
+    let mut px = Vec::with_capacity(picture.px.len());
+    for y in 0..high {
+        for x in 0..wide {
+            let (from_x, from_y) = match how {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            };
+            px.push(picture.px[from_y * w + from_x]);
+        }
+    }
+    Picture {
+        w: wide as i32,
+        h: high as i32,
+        px,
+    }
 }
 
 /// Draws `picture` in `w` by `h` pixels, calling `put` with each of them. Whole and at
@@ -202,5 +295,79 @@ mod tests {
         assert!(!let_through(0, 1, 8));
         assert!(let_through(1920, 960, 16));
         assert!(!let_through(2560, 1440, 16));
+    }
+
+    #[test]
+    fn a_photograph_is_turned_as_its_camera_says() {
+        const PHOTO: &[u8] = include_bytes!("../../../assets/jpeg/base-444.jpg");
+        let plain = super::decode(PHOTO).unwrap();
+        let (w, h) = (plain.w, plain.h);
+        let at = |p: &super::Picture, x: i32, y: i32| p.px[(y * p.w + x) as usize];
+        // The segment, written in either byte order.
+        let with = |how: u8, little: bool| {
+            let two = |v: u16| {
+                if little {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                }
+            };
+            let four = |v: u32| {
+                if little {
+                    v.to_le_bytes()
+                } else {
+                    v.to_be_bytes()
+                }
+            };
+            let mut tiff = Vec::from(if little { *b"II" } else { *b"MM" });
+            tiff.extend(two(42));
+            tiff.extend(four(8));
+            tiff.extend(two(1));
+            tiff.extend(two(0x0112));
+            tiff.extend(two(3));
+            tiff.extend(four(1));
+            tiff.extend(two(u16::from(how)));
+            tiff.extend([0; 6]);
+            let mut file = Vec::from(&PHOTO[..2]);
+            file.extend([0xff, 0xe1]);
+            file.extend((tiff.len() as u16 + 8).to_be_bytes());
+            file.extend(b"Exif\0\0");
+            file.extend(tiff);
+            file.extend(&PHOTO[2..]);
+            file
+        };
+        // Where the corner at the top left of the stored picture ends up, and the one
+        // to the right of it.
+        let ends = [
+            (1, (0, 0), (w - 1, 0)),
+            (2, (w - 1, 0), (0, 0)),
+            (3, (w - 1, h - 1), (0, h - 1)),
+            (4, (0, h - 1), (w - 1, h - 1)),
+            (5, (0, 0), (0, w - 1)),
+            (6, (h - 1, 0), (h - 1, w - 1)),
+            (7, (h - 1, w - 1), (h - 1, 0)),
+            (8, (0, w - 1), (0, 0)),
+        ];
+        for (how, first, second) in ends {
+            for little in [true, false] {
+                let turned = super::decode(&with(how, little)).unwrap();
+                let size = if how >= 5 { (h, w) } else { (w, h) };
+                assert_eq!((turned.w, turned.h), size, "{how}");
+                assert_eq!(at(&turned, first.0, first.1), at(&plain, 0, 0), "{how}");
+                assert_eq!(
+                    at(&turned, second.0, second.1),
+                    at(&plain, w - 1, 0),
+                    "{how}"
+                );
+            }
+        }
+        // Torn segments are passed over.
+        let whole = with(6, true);
+        for cut in 2..60 {
+            let _ = super::decode(&whole[..cut]);
+        }
+        let mut bad = whole.clone();
+        bad[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(super::decode(&bad).unwrap().w, w);
     }
 }
