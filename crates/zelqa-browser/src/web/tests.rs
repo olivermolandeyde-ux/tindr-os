@@ -4116,3 +4116,15 @@ fn a_space_that_is_to_be_kept_is_kept_at_the_start_of_a_box() {
     };
     assert!(at(" ") > at(""), "{} {}", at(" "), at(""));
 }
+
+#[test]
+fn nothing_lies_over_what_would_scroll_in_a_held_box() {
+    // As a list of the latest news is held to its part of a side. A box cannot be
+    // scrolled by itself yet, so all of it is shown, and what comes after comes after.
+    let css = ".r{max-height:100px;display:flex;flex-direction:column}\
+        h2{margin:0;height:20px}.s{overflow-y:scroll}.s div{height:300px;background:#123456}\
+        .after{height:10px;background:#654321}";
+    let body = "<div class=r><h2></h2><div class=s><div></div></div></div><div class=after></div>";
+    let shown = sized(css, body, 800);
+    assert_eq!(one(&shown, "#654321").1, 320);
+}
