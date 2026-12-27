@@ -10,7 +10,7 @@ use zelqa_gfx::FP;
 
 use super::boxes::{Bx, Kind, Word, whole, wide};
 use super::flow::{Flow, Frag, Mark, Shares};
-use super::look::{Across, Display, Hang, Look, Spaces};
+use super::look::{Across, Display, Hang, Look};
 use super::value::round;
 
 /// How far the letters go over and under their line, and half the room around them.
