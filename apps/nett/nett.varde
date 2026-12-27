@@ -232,7 +232,7 @@ app Nettleser {
         var kom = false
         let skrevet = adresse
         henter = true
-        melding = "Henter \(hvor) …"
+        melding = ""
         do {
             let svar = try await nett.hent(hvor)
             var tekst = try await svar.tekst()
@@ -268,7 +268,7 @@ app Nettleser {
             kom = true
             await besøkt()
         } catch {
-            melding = "Fikk ikke hentet \(hvor). Adressen kan være feil, nettet borte, sertifikatet ugyldig eller siden større enn 1 MB."
+            melding = "Fikk ikke hentet \(hvor). Adressen kan være feil, nettet borte, sertifikatet ugyldig eller siden større enn 8 MB."
         }
         henter = false
         return kom

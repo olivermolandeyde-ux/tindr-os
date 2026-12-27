@@ -117,6 +117,11 @@ impl Web {
         }
     }
 
+    pub fn progress(&self, number: u32) -> u8 {
+        let found = self.under_way.iter().find(|f| f.0 == number);
+        found.map_or(0, |f| f.1.progress())
+    }
+
     pub fn fetched(&mut self, number: u32) -> Option<Result<WebAnswer, ()>> {
         let at = self.under_way.iter().position(|f| f.0 == number)?;
         let mut sockets = Sockets {

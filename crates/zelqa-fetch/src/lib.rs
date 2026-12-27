@@ -182,6 +182,30 @@ impl Fetch {
         None
     }
 
+    /// How far the fetch has come, in hundredths, for a line that grows while it is
+    /// waited for. A new address after being sent on starts it over.
+    pub fn progress(&self) -> u8 {
+        match &self.stage {
+            Stage::Start => 5,
+            Stage::Resolving { .. } => 10,
+            Stage::Connecting { .. } => 20,
+            Stage::Over => 100,
+            Stage::Talking(talk) => {
+                let (came, all) = talk.parser.progress();
+                match (came, all) {
+                    (0, _) => match talk.tls.as_ref().is_some_and(|t| !t.is_handshake_done()) {
+                        true => 30,
+                        false => 45,
+                    },
+                    // The body, by its length where that was said, and else by how
+                    // much has come: ever nearer, never there.
+                    (came, Some(all)) => 55 + (came as u64 * 44 / all.max(1) as u64) as u8,
+                    (came, None) => 55 + (came as u64 * 40 / (came as u64 + 100_000)) as u8,
+                }
+            }
+        }
+    }
+
     /// Closes what is open; after this the fetch is over.
     pub fn drop_connection(&mut self, machine: &mut dyn Machine) {
         match core::mem::replace(&mut self.stage, Stage::Over) {

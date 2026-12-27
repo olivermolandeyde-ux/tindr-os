@@ -17,7 +17,7 @@ pub const MAX_HEADER_BYTES: usize = 32 * 1024;
 /// Largest number of response header fields.
 pub const MAX_HEADERS: usize = 128;
 /// Largest response body kept in memory: the front pages of large sites are a few MB.
-pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 
 /// Errors from building a request or parsing a response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,6 +359,18 @@ impl ResponseParser {
                     return Ok(None);
                 }
             }
+        }
+    }
+
+    /// How much of the body has come, and how long it is where the server said.
+    pub fn progress(&self) -> (usize, Option<usize>) {
+        if !self.head_done {
+            return (0, None);
+        }
+        let came = self.body.len() + self.buf.len();
+        match self.mode {
+            Mode::Length(all) => (came.min(all), Some(all)),
+            _ => (came, None),
         }
     }
 

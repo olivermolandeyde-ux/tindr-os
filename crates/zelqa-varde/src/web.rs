@@ -756,6 +756,25 @@ fn unpacked(file: &[u8]) -> Option<Pix> {
     })
 }
 
+/// The address a page sends its reader on to, when that is all it does: it says where
+/// with `refresh` and shows nothing of its own. Never from a sealed page to an open one.
+pub(crate) fn sends_on(content: &str, address: &str) -> Option<String> {
+    let mut doc = parse_page(content);
+    drop_what_is_not_shown(&mut doc.root);
+    let to = sent_on(&doc.root)?;
+    arrange(&mut doc.root);
+    give_a_body(&mut doc.root);
+    let body = doc.root.find_tag("body");
+    if body.is_some_and(|b| !words(&b.text_shown()).is_empty()) {
+        return None;
+    }
+    let from = zelqa_fetch::Url::parse(address)?;
+    let to = from.join(&to)?;
+    (to.secure || !from.secure)
+        .then(|| to.text())
+        .filter(|t| *t != from.text())
+}
+
 /// Where a page that only sends its reader on wants them.
 fn sent_on(root: &Element) -> Option<String> {
     let mut all = Vec::new();

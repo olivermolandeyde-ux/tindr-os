@@ -288,6 +288,8 @@ impl App {
             };
             self.call("resume", &answer);
         }
+        // The line that shows how far a page has come is drawn anew as it grows.
+        self.stale |= self.host.measure_loading();
         self.settle();
     }
 
@@ -579,6 +581,30 @@ impl App {
         }
     }
 
+    /// How far what the app waits for from the web has come, in hundredths; 0 when it
+    /// waits for nothing.
+    pub fn loading(&self) -> u8 {
+        self.host.loading()
+    }
+
+    /// The line across the top of the page while it is on its way.
+    fn draw_loading(&self, c: &mut Canvas<'_>, p: &Palette) {
+        let done = i32::from(self.host.loading());
+        if done == 0 {
+            return;
+        }
+        let k = self.size.2;
+        let page = self
+            .host
+            .tree
+            .nodes
+            .iter()
+            .position(|n| n.kind == Kind::Web);
+        let at = page.and_then(|i| self.layout.rects.get(i));
+        let (x, y, w) = at.map_or((0, 0, c.width()), |r| (r.x, r.y, r.w));
+        c.fill_rect(Rect::new(x, y, w * done / 100, 3 * k), p.signal);
+    }
+
     /// Draws the whole window. What it stands on is there already.
     pub fn draw(&mut self, c: &mut Canvas<'_>, p: &Palette) {
         let pictures: Vec<(i32, &Picture)> = self.pictures.iter().map(|x| (x.0, &x.2)).collect();
@@ -589,6 +615,7 @@ impl App {
             let gone = self.scrolled.iter().find(|s| s.0 == 0).map_or(0, |s| s.1);
             scene.bar(c, Rect::new(0, 0, w, h), self.whole, gone, p.text);
         }
+        self.draw_loading(c, p);
         if let Some(why) = &self.stopped {
             self.draw_stopped(c, p, why, k);
         }

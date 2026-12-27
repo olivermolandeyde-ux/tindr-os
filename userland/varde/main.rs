@@ -135,6 +135,9 @@ impl System for Machine {
     fn fetch(&mut self, request: WebRequest) -> Option<u32> {
         self.web.fetch(request)
     }
+    fn progress(&mut self, number: u32) -> u8 {
+        self.web.progress(number)
+    }
     fn fetched(&mut self, number: u32) -> Option<Result<WebAnswer, ()>> {
         self.web.fetched(number)
     }

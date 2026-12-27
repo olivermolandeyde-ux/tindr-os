@@ -51,6 +51,8 @@ struct Disk {
     kind: String,
     /// The one address that never answers.
     slow: String,
+    /// How far the fetches say they have come.
+    far: u8,
     /// The fetches that have been given up.
     cancelled: Vec<u32>,
 }
@@ -72,6 +74,9 @@ impl System for Machine {
         }
         disk.fetches.push(request.url);
         u32::try_from(disk.fetches.len() - 1).ok()
+    }
+    fn progress(&mut self, _number: u32) -> u8 {
+        self.0.borrow().far
     }
     fn cancel(&mut self, number: u32) {
         self.0.borrow_mut().cancelled.push(number);
@@ -4741,7 +4746,7 @@ fn a_page_that_does_not_come_is_said_and_takes_nothing_from_the_history() {
     let mut b = nett();
     visit(&mut b, FORSIDE);
     follow(&mut b, "/borte");
-    b.shows("Fikk ikke hentet http://fjell.no/borte. Adressen kan være feil, nettet borte, sertifikatet ugyldig eller siden større enn 1 MB.");
+    b.shows("Fikk ikke hentet http://fjell.no/borte. Adressen kan være feil, nettet borte, sertifikatet ugyldig eller siden større enn 8 MB.");
     assert!(page_text(&b).contains("Blåbærturen"));
     follow(&mut b, "../kart/./topp.html?lag=1");
     // The page gone from can no longer be fetched.
@@ -5442,7 +5447,8 @@ fn keys_scroll_after_a_button_and_a_very_large_page_is_shown() {
     assert!(filler.len() > 3_000_000);
     let mut b = shown(&format!("<p>TOPP</p>{filler}"));
     let mut ticks = 0;
-    while b.texts().iter().any(|t| t.starts_with("Henter")) && ticks < 20_000 {
+    // The page is read into the app a piece at a time.
+    while !page_text(&b).starts_with("TOPP") && ticks < 20_000 {
         b.wait(5);
         ticks += 1;
     }
@@ -7767,4 +7773,78 @@ fn a_list_stays_at_its_field_when_the_page_is_laid_out_again_under_it() {
     assert_eq!(after.x, b.app.layout.rects[i].x + place.x);
     assert_eq!(after.y, b.app.layout.rects[i].y + place.y);
     assert!(after != before, "the picture moved it: {before:?}");
+}
+
+#[test]
+fn a_page_that_only_sends_on_is_followed_without_a_click() {
+    let mut b = nett();
+    let put = |address: &str, body: &str| {
+        let page = (200, body.to_string());
+        b.machine.0.borrow_mut().pages.insert(address.into(), page);
+    };
+    // As the search engine sends on to what was chosen.
+    let on = |to: &str| {
+        format!(
+            "<script>x()</script><noscript><meta http-equiv=refresh content='0;URL={to}'></noscript>"
+        )
+    };
+    put("https://s.no/l", &on("https://s.no/m"));
+    put("https://s.no/m", &on("/mal"));
+    put("https://s.no/mal", "<p>Fremme</p>");
+    // One that shows something of its own is left to be read, and so is one that
+    // would take the reader from a sealed page to an open one.
+    put(
+        "https://s.no/les",
+        "<meta http-equiv=refresh content='30;url=/mal'><p>Les dette</p>",
+    );
+    put("https://s.no/ned", &on("http://s.no/mal"));
+    put("https://s.no/rund", &on("https://s.no/rund2"));
+    put("https://s.no/rund2", &on("https://s.no/rund"));
+    b.machine.0.borrow_mut().kind = "text/html".into();
+    visit(&mut b, "s.no/l");
+    assert_eq!(page_text(&b), "Fremme");
+    assert_eq!(b.field_text(), "https://s.no/mal");
+    for (address, text) in [
+        ("s.no/les", "Les dette"),
+        ("s.no/ned", "Siden sender deg videre hit"),
+    ] {
+        visit(&mut b, address);
+        assert_eq!(page_text(&b), text, "{address}");
+    }
+    // Two that send to each other are not followed for ever.
+    let before = b.machine.0.borrow().fetches.len();
+    visit(&mut b, "s.no/rund");
+    assert_eq!(b.machine.0.borrow().fetches.len() - before, 6);
+    assert_eq!(page_text(&b), "Siden sender deg videre hit");
+}
+
+#[test]
+fn a_line_grows_across_the_page_while_it_is_on_its_way() {
+    let mut b = shown("<p>x</p>");
+    assert_eq!(b.app.loading(), 0);
+    b.machine.0.borrow_mut().slow = "https://fjell.no/treg".into();
+    visit(&mut b, "fjell.no/treg");
+    b.app.tick();
+    let first = b.app.loading();
+    assert!(first > 0 && b.texts().iter().all(|t| !t.starts_with("Henter")));
+    b.machine.0.borrow_mut().far = 70;
+    b.app.tick();
+    assert_eq!(b.app.loading(), 70);
+    assert!(b.app.is_stale(), "the longer line is drawn");
+    // It does not go back, and it is gone when the page has come.
+    b.machine.0.borrow_mut().far = 20;
+    let signal = dark().signal;
+    let px = b.picture(dark());
+    let top = b.app.layout.rects[b.first(Kind::Web)];
+    // The window the test draws may be narrower than the app's: count what of the
+    // line falls inside it.
+    let line = &px[(top.y * W) as usize..][..W as usize];
+    let want = u32::from_be_bytes([0, signal.r, signal.g, signal.b]);
+    let lit = line.iter().filter(|&&c| c & 0x00ff_ffff == want).count() as i32;
+    let long = (top.w * 70 / 100).min(W);
+    assert!((lit - long).abs() <= 1, "{lit} of {long}");
+    assert_eq!(b.app.loading(), 70);
+    b.machine.0.borrow_mut().slow.clear();
+    settle(&mut b);
+    assert_eq!(b.app.loading(), 0);
 }

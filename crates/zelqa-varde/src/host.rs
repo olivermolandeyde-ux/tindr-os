@@ -105,6 +105,8 @@ const STYLE_NS: i64 = 4_000_000_000;
 /// How long what has come waits for the rest, so that a page does not jump too often.
 const PUT_ON_NS: i64 = 700_000_000;
 const INLINE_AT_ONCE: usize = 4;
+/// The most pages in a row that may only send on to another.
+const MOST_SENT_ON: u8 = 5;
 /// The most answers from the web an app can be waiting for.
 const MAX_FETCHES: usize = 8;
 
@@ -123,6 +125,10 @@ pub trait System {
     /// Begins to fetch from the web, for an app that may; a number to ask after it.
     fn fetch(&mut self, _request: WebRequest) -> Option<u32> {
         None
+    }
+    /// How far a fetch under way has come, in hundredths.
+    fn progress(&mut self, _number: u32) -> u8 {
+        0
     }
     /// The answer to a fetch, once it has come; `Err` when there will be none.
     #[allow(clippy::result_unit_err)]
@@ -230,7 +236,11 @@ pub(crate) struct HostState {
     next_handle: i32,
     next_op: i32,
     /// Operations waiting for the web: the operation and the number of the fetch.
-    fetching: Vec<(i32, u32)>,
+    /// The fetches an app waits for: its operation, the fetch, and how many times a
+    /// page has sent it on.
+    fetching: Vec<(i32, u32, u8)>,
+    /// How far what is waited for has come, in hundredths; 0 when nothing is.
+    loading: u8,
     /// How far each answer has been read: its handle and the byte.
     read_to: Vec<(i32, usize)>,
     pending: Vec<Pending>,
@@ -349,6 +359,7 @@ impl HostState {
             next_op: 0,
             pending: Vec::new(),
             fetching: Vec::new(),
+            loading: 0,
             read_to: Vec::new(),
             shell: None,
             reading: None,
@@ -669,7 +680,7 @@ impl HostState {
         self.style_pages();
         let mut at = 0;
         while at < self.fetching.len() {
-            let (op, number) = self.fetching[at];
+            let (op, number, sent_on) = self.fetching[at];
             let Some(came) = self.system.fetched(number) else {
                 at += 1;
                 continue;
@@ -678,6 +689,23 @@ impl HostState {
             let (status, value) = match came {
                 Ok(answer) => {
                     let text = answer.text();
+                    // A page that is nothing but the way to another is followed, as
+                    // the server's own sending on is.
+                    if sent_on < MOST_SENT_ON
+                        && answer.status == 200
+                        && answer.header("content-type").contains("html")
+                        && let Some(url) = crate::web::sends_on(&text, &answer.url)
+                        && let Some(next) = self.system.fetch(WebRequest {
+                            method: "GET".into(),
+                            url,
+                            headers: Vec::new(),
+                            body: Vec::new(),
+                        })
+                    {
+                        self.fetching.insert(at, (op, next, sent_on + 1));
+                        at += 1;
+                        continue;
+                    }
                     let handle = self.give(Handle::Response(Rc::new((answer, text))));
                     match handle {
                         0 => (Status::Io as i32, 0),
@@ -693,6 +721,27 @@ impl HostState {
                 value,
             });
         }
+    }
+
+    /// How far the pages an app waits for have come, in hundredths; 0 when it waits
+    /// for none.
+    pub(crate) fn loading(&self) -> u8 {
+        self.loading
+    }
+
+    /// Looks how far the fetches have come. It never goes back while something is
+    /// waited for. `true` when the line to show has changed.
+    pub(crate) fn measure_loading(&mut self) -> bool {
+        let before = self.loading;
+        let mut most = None;
+        for &(_, number, _) in &self.fetching {
+            most = most.max(Some(self.system.progress(number)));
+        }
+        self.loading = match most {
+            None => 0,
+            Some(said) => said.max(before).clamp(1, 99),
+        };
+        self.loading != before
     }
 
     /// `net_get` and `net_send`: the operation is answered when the web has answered.
@@ -722,7 +771,7 @@ impl HostState {
             return self.answer(Err(Status::Io));
         };
         self.next_op += 1;
-        self.fetching.push((self.next_op, number));
+        self.fetching.push((self.next_op, number, 0));
         Ok(vec![Value::i32(self.next_op)])
     }
 
