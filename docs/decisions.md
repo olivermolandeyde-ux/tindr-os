@@ -2798,3 +2798,17 @@ Oliver prøvde Surfy og valgte DuckDuckGo: Surfy søker bare i noen få nettsted
 ned fra serveren. Koden i `crates/surfy` blir liggende, og en egen snarvei «Surfy» virker som før.
 Forbehold: DuckDuckGo har én gang vist ZELQA en robottest; nettleseren utgir seg ikke for å
 være en annen for å slippe forbi.
+
+## 2026-12-27: TLS sender ChangeCipherSpec foran sitt andre utspill
+
+vg.no svarte Olivers ZELQA med et TLS-varsel. ZELQA sendte den tomme ChangeCipherSpec rett
+etter ClientHello, men RFC 8446 (D.4) legger den foran klientens andre utspill; rett etter
+ClientHello hører den bare til ved tidlige data. Flyttet, og testen som krevde den gamle
+plassen er rettet. Ikke bekreftet at det var dette vg.no avviste.
+
+## 2026-12-27: TLS tilbyr også P-256
+
+`curl --curves X25519` mot vg.no feiler på Olivers Mac, der vanlig curl kobler til med TLS 1.3.
+ZELQA tilbød bare X25519. Nå sendes en nøkkel for både X25519 og P-256 i ClientHello, så
+tjeneren velger uten ny runde. `p256` var alt med for sertifikater; bare `ecdh` er slått på.
+Prøvd mot en rustls-tjener som bare har P-256. P-384 og HelloRetryRequest støttes ikke.

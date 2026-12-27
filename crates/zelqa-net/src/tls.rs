@@ -20,6 +20,7 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
+use p256::elliptic_curve::sec1::ToEncodedPoint;
 use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 
@@ -45,6 +46,8 @@ pub const CIPHER_CHACHA20_POLY1305_SHA256: u16 = 0x1303;
 pub const CIPHER_AES_128_GCM_SHA256: u16 = 0x1301;
 /// Supported group `x25519`.
 pub const GROUP_X25519: u16 = 0x001d;
+/// Supported group `secp256r1` (P-256), which some large sites will have and no other.
+pub const GROUP_SECP256R1: u16 = 0x0017;
 /// Signature scheme `ed25519`.
 pub const SIG_ED25519: u16 = 0x0807;
 /// Signature scheme `ecdsa_secp256r1_sha256`.
@@ -478,6 +481,8 @@ pub struct Client {
     suite: Suite,
     transcript: Sha256,
     ephemeral: StaticSecret,
+    /// The other key offered; the server chooses which of the two is used.
+    ephemeral_p256: p256::SecretKey,
     client_random: [u8; 32],
     session_id: [u8; 32],
     stage: Stage,
@@ -546,7 +551,7 @@ impl Client {
         }
 
         let hkdf = Hkdf::<Sha256>::new(None, entropy);
-        let mut seed = [0u8; 96];
+        let mut seed = [0u8; 128];
         hkdf.expand(b"zelqa-tls13-client-v1", &mut seed)
             .map_err(|_| TlsError::Crypto)?;
         let mut client_random = [0u8; 32];
@@ -556,6 +561,9 @@ impl Client {
         let mut private = [0u8; 32];
         private.copy_from_slice(&seed[64..96]);
         let ephemeral = StaticSecret::from(private);
+        // Fails only for a number outside the order of the curve, one in 2^32.
+        let ephemeral_p256 =
+            p256::SecretKey::from_slice(&seed[96..128]).map_err(|_| TlsError::Crypto)?;
 
         let mut client = Client {
             server_name: server_name.to_string(),
@@ -563,6 +571,7 @@ impl Client {
             suite: Suite::ChaCha20,
             transcript: Sha256::new(),
             ephemeral,
+            ephemeral_p256,
             client_random,
             session_id,
             stage: Stage::ServerHello,
@@ -676,8 +685,8 @@ impl Client {
         push_extension(&mut ext, 0x0000, &sni);
         // supported_versions: TLS 1.3 only
         push_extension(&mut ext, 0x002b, &[0x02, 0x03, 0x04]);
-        // supported_groups: x25519
-        push_extension(&mut ext, 0x000a, &[0x00, 0x02, 0x00, 0x1d]);
+        // supported_groups: x25519, secp256r1
+        push_extension(&mut ext, 0x000a, &[0x00, 0x04, 0x00, 0x1d, 0x00, 0x17]);
         // signature_algorithms
         let schemes = [
             SIG_ED25519,
@@ -693,12 +702,18 @@ impl Client {
             push_u16(&mut list, *scheme);
         }
         push_extension(&mut ext, 0x000d, &list);
-        // key_share: x25519 public key
-        let mut share = Vec::with_capacity(40);
-        push_u16(&mut share, 36);
+        // key_share: a public key in each group, so that no second ClientHello is asked
+        // for by a server that will have only the one.
+        let point = self.ephemeral_p256.public_key().to_encoded_point(false);
+        let point = point.as_bytes();
+        let mut share = Vec::with_capacity(110);
+        push_u16(&mut share, (36 + 4 + point.len()) as u16);
         push_u16(&mut share, GROUP_X25519);
         push_u16(&mut share, 32);
         share.extend_from_slice(ephemeral_public.as_bytes());
+        push_u16(&mut share, GROUP_SECP256R1);
+        push_u16(&mut share, point.len() as u16);
+        share.extend_from_slice(point);
         push_extension(&mut ext, 0x0033, &share);
         push_u16(&mut body, ext.len() as u16);
         body.extend_from_slice(&ext);
@@ -711,9 +726,6 @@ impl Client {
         push_u16(&mut record, message.len() as u16);
         record.extend_from_slice(&message);
         self.out.extend_from_slice(&record);
-        // Middlebox compatibility: one dummy ChangeCipherSpec after ClientHello.
-        self.out
-            .extend_from_slice(&[0x14, 0x03, 0x03, 0x00, 0x01, 0x01]);
         Ok(())
     }
 
@@ -888,6 +900,36 @@ impl Client {
         }
     }
 
+    /// The secret shared with the server, from its key in `group`.
+    fn agree(&self, group: u16, key: &[u8]) -> Result<[u8; 32], TlsError> {
+        let mut out = [0u8; 32];
+        match group {
+            GROUP_X25519 => {
+                let key: [u8; 32] = key.try_into().map_err(|_| TlsError::BadHandshake)?;
+                let shared = self.ephemeral.diffie_hellman(&X25519PublicKey::from(key));
+                out = shared.to_bytes();
+                if out.iter().all(|b| *b == 0) {
+                    return Err(TlsError::BadKeyExchange);
+                }
+            }
+            GROUP_SECP256R1 => {
+                // Only the whole point, and one that lies on the curve.
+                if key.len() != 65 || key[0] != 0x04 {
+                    return Err(TlsError::BadHandshake);
+                }
+                let peer =
+                    p256::PublicKey::from_sec1_bytes(key).map_err(|_| TlsError::BadKeyExchange)?;
+                let shared = p256::ecdh::diffie_hellman(
+                    self.ephemeral_p256.to_nonzero_scalar(),
+                    peer.as_affine(),
+                );
+                out.copy_from_slice(shared.raw_secret_bytes());
+            }
+            _ => return Err(TlsError::Unsupported),
+        }
+        Ok(out)
+    }
+
     fn handle_server_hello(&mut self, body: &[u8], raw: &[u8]) -> Result<(), TlsError> {
         let mut r = Reader::new(body);
         if r.u16()? != 0x0303 {
@@ -912,7 +954,7 @@ impl Client {
         }
         let mut er = Reader::new(ext_bytes);
         let mut version_ok = false;
-        let mut peer_key: Option<[u8; 32]> = None;
+        let mut shared_bytes: Option<[u8; 32]> = None;
         while er.remaining() > 0 {
             let typ = er.u16()?;
             let data = er.vec16()?;
@@ -925,16 +967,12 @@ impl Client {
                 }
                 0x0033 => {
                     let mut kr = Reader::new(data);
-                    if kr.u16()? != GROUP_X25519 {
-                        return Err(TlsError::Unsupported);
-                    }
+                    let group = kr.u16()?;
                     let key = kr.vec16()?;
-                    if !kr.done() || key.len() != 32 {
+                    if !kr.done() {
                         return Err(TlsError::BadHandshake);
                     }
-                    let mut k = [0u8; 32];
-                    k.copy_from_slice(key);
-                    peer_key = Some(k);
+                    shared_bytes = Some(self.agree(group, key)?);
                 }
                 _ => return Err(TlsError::BadHandshake),
             }
@@ -942,14 +980,7 @@ impl Client {
         if !version_ok {
             return Err(TlsError::Unsupported);
         }
-        let peer_key = peer_key.ok_or(TlsError::BadHandshake)?;
-        let shared = self
-            .ephemeral
-            .diffie_hellman(&X25519PublicKey::from(peer_key));
-        let shared_bytes = shared.to_bytes();
-        if shared_bytes.iter().all(|b| *b == 0) {
-            return Err(TlsError::BadKeyExchange);
-        }
+        let shared_bytes = shared_bytes.ok_or(TlsError::BadHandshake)?;
         self.transcript.update(raw);
         let zeros = [0u8; 32];
         let empty_hash: [u8; 32] = Sha256::digest([]).into();
@@ -1088,6 +1119,11 @@ impl Client {
             let ks = self.client_hs.as_mut().ok_or(TlsError::BadHandshake)?;
             encrypt_record(ks, 0x16, &client_finished)?
         };
+        // Middlebox compatibility: a dummy ChangeCipherSpec before the second flight.
+        // Right after the ClientHello it belongs only with early data (RFC 8446, D.4),
+        // and a strict server may take it amiss there.
+        self.out
+            .extend_from_slice(&[0x14, 0x03, 0x03, 0x00, 0x01, 0x01]);
         self.out.extend_from_slice(&record);
         // Application traffic secrets cover ClientHello..client Finished.
         let empty_hash: [u8; 32] = Sha256::digest([]).into();

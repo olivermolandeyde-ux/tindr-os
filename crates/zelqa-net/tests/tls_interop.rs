@@ -15,10 +15,12 @@ const CERT_DER: &[u8] = include_bytes!("../../../xtask/testdata/tls-cert.der");
 const KEY_DER: &[u8] = include_bytes!("../../../xtask/testdata/tls-key.der");
 
 #[allow(deprecated)]
-fn server_config() -> Arc<rustls::ServerConfig> {
+fn server_config(only: &'static dyn rustls::crypto::SupportedKxGroup) -> Arc<rustls::ServerConfig> {
     let cert = CertificateDer::from(CERT_DER.to_vec());
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(KEY_DER.to_vec()));
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider.kx_groups = vec![only];
+    let provider = Arc::new(provider);
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .unwrap()
@@ -116,9 +118,19 @@ fn run_client(stream: &mut TcpStream, host: &str, entropy: &[u8]) -> Result<Vec<
 
 #[test]
 fn tls_client_interoperates_with_rustls_server() {
+    interoperates(rustls::crypto::ring::kx_group::X25519);
+}
+
+/// As some large sites are: P-256 and nothing else.
+#[test]
+fn tls_client_interoperates_with_a_server_that_has_only_p256() {
+    interoperates(rustls::crypto::ring::kx_group::SECP256R1);
+}
+
+fn interoperates(group: &'static dyn rustls::crypto::SupportedKxGroup) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let config = server_config();
+    let config = server_config(group);
     let server_config = config.clone();
     let server = std::thread::spawn(move || {
         for _ in 0..2 {

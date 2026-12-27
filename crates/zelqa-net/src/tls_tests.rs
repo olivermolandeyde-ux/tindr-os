@@ -39,7 +39,7 @@ fn tls_client_hello_layout() {
     assert_eq!(out[0], 0x16);
     assert_eq!(&out[1..3], &[0x03, 0x03]);
     let rec_len = u16::from_be_bytes([out[3], out[4]]) as usize;
-    assert_eq!(out.len(), 5 + rec_len + 6);
+    assert_eq!(out.len(), 5 + rec_len);
     assert_eq!(out[5], 0x01);
     let hs_len = ((out[6] as usize) << 16) | ((out[7] as usize) << 8) | out[8] as usize;
     assert_eq!(hs_len, rec_len - 4);
@@ -75,13 +75,17 @@ fn tls_client_hello_layout() {
     assert_eq!(sni, b"\x00\x0d\x00\x00\x0azelqa.test");
     // TLS 1.3 only.
     assert_eq!(ext(exts, 0x002b).unwrap(), &[0x02, 0x03, 0x04]);
-    // x25519 group and a 32-byte key share.
-    assert_eq!(ext(exts, 0x000a).unwrap(), &[0x00, 0x02, 0x00, 0x1d]);
+    // x25519 and secp256r1, with a key share in each.
+    assert_eq!(
+        ext(exts, 0x000a).unwrap(),
+        &[0x00, 0x04, 0x00, 0x1d, 0x00, 0x17]
+    );
     let share = ext(exts, 0x0033).unwrap();
-    assert_eq!(&share[0..4], &[0x00, 0x24, 0x00, 0x1d]);
+    assert_eq!(&share[0..4], &[0x00, 0x69, 0x00, 0x1d]);
     assert_eq!(&share[4..6], &[0x00, 0x20]);
-    let pubkey = &share[6..];
-    assert_eq!(pubkey.len(), 32);
+    let pubkey = &share[6..38];
+    assert_eq!(&share[38..43], &[0x00, 0x17, 0x00, 0x41, 0x04]);
+    assert_eq!(share.len(), 2 + 0x69);
     assert_ne!(pubkey, &[0u8; 32]);
     // signature_algorithms offers Ed25519, ECDSA and RSA.
     let sigs = ext(exts, 0x000d).unwrap();
@@ -95,8 +99,8 @@ fn tls_client_hello_layout() {
     ] {
         assert!(sigs[2..].chunks(2).any(|s| s == scheme), "{scheme:?}");
     }
-    // The trailing record is a dummy ChangeCipherSpec.
-    assert_eq!(&out[5 + rec_len..], &[0x14, 0x03, 0x03, 0x00, 0x01, 0x01]);
+    // The ClientHello goes alone: the dummy ChangeCipherSpec belongs to the next flight.
+    assert_eq!(out.len(), 5 + rec_len);
 
     // The same entropy gives the same hello; different entropy does not.
     let mut c2 = new_client("zelqa.test", b"test entropy one").unwrap();
