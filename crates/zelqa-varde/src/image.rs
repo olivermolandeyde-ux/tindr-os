@@ -17,6 +17,9 @@ const MAX_SIDE: u32 = 8192;
 
 /// The width and height the head of a PNG or JPEG file says it has.
 pub fn size(data: &[u8]) -> Option<(u32, u32)> {
+    if is_ico(data) {
+        return size(&zelqa_png::ico::png_of(data)?);
+    }
     let be32 = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
     let be16 = |at: usize| Some(u16::from_be_bytes(data.get(at..at + 2)?.try_into().ok()?));
     if data.starts_with(&[0x89, b'P', b'N', b'G']) {
@@ -44,6 +47,11 @@ pub fn size(data: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+/// Whether a file is one of the icon files sites have, `favicon.ico` and its like.
+fn is_ico(data: &[u8]) -> bool {
+    data.starts_with(&[0, 0, 1, 0])
+}
+
 /// The size the picture in a file is held in: that of a large JPEG is made smaller.
 pub fn held(data: &[u8]) -> Option<(u32, u32)> {
     let (w, h) = size(data)?;
@@ -68,6 +76,9 @@ fn fits(data: &[u8]) -> Option<(u32, u32)> {
 /// The picture in a file, its colours multiplied by how opaque they are, as
 /// [`Picture`] keeps them. `None` for what is not a picture or is too large.
 pub fn decode(data: &[u8]) -> Option<Picture> {
+    if is_ico(data) {
+        return decode(&zelqa_png::ico::png_of(data)?);
+    }
     fits(data)?;
     let argb = |r: u8, g: u8, b: u8, a: u8| {
         let part = |v: u8| (u32::from(v) * u32::from(a) + 127) / 255;
@@ -390,5 +401,28 @@ mod tests {
         let mut bad = whole.clone();
         bad[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(super::decode(&bad).unwrap().w, w);
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    /// An icon file of one bitmap, 2 by 2, of 32 bits: all of one colour.
+    #[test]
+    fn a_favicon_file_is_a_picture_like_any_other() {
+        let mut bitmap = alloc::vec::Vec::new();
+        for n in [40u32, 2, 4] {
+            bitmap.extend_from_slice(&n.to_le_bytes());
+        }
+        bitmap.extend_from_slice(&[1, 0, 32, 0]);
+        bitmap.extend_from_slice(&[0; 24]);
+        bitmap.extend([9u8, 8, 7, 255].repeat(4));
+        bitmap.extend_from_slice(&[0; 8]);
+        let mut file = alloc::vec![0, 0, 1, 0, 1, 0, 2, 2, 0, 0, 1, 0, 32, 0];
+        file.extend_from_slice(&(bitmap.len() as u32).to_le_bytes());
+        file.extend_from_slice(&22u32.to_le_bytes());
+        file.extend(bitmap);
+        assert_eq!(super::size(&file), Some((2, 2)));
+        let picture = super::decode(&file).expect("a picture");
+        assert_eq!((picture.w, picture.h, picture.px[0]), (2, 2, 0xff07_0809));
     }
 }

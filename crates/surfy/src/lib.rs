@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod crawl;
-pub mod icon;
+pub use zelqa_png::ico as icon;
 pub mod index;
 pub mod net;
 pub mod robots;

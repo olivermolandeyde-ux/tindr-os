@@ -16,6 +16,8 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+pub mod ico;
+
 use alloc::vec::Vec;
 use core::fmt;
 

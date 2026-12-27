@@ -476,8 +476,11 @@ impl Maker<'_> {
             }
             None => {
                 let mut name = el.attr("alt").unwrap_or("").replace('\u{ad}', "");
-                // A picture that is a link must leave something to click.
-                if name.trim().is_empty() && link.is_some() {
+                // A picture that is a link must leave something to click. One that is
+                // said to have no name, and has a size, is an empty box of that size.
+                let mute =
+                    el.attr("alt") == Some("") && !own.width.is_auto() && !own.height.is_auto();
+                if name.trim().is_empty() && link.is_some() && !mute {
                     name = el.attr("title").unwrap_or("bilde").to_string();
                 }
                 if name.trim().is_empty() && own.width.is_auto() && own.height.is_auto() {

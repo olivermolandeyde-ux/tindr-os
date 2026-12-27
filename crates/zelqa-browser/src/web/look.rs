@@ -588,7 +588,13 @@ pub fn looked(
                 };
                 let first_of_font = turn == 2 && d.name == "font";
                 if d.important == heavy && (kind == turn || first_of_font) {
+                    // `font` is heard again for what it says besides the size. Its size
+                    // was weighed in the first turn, against every later `font-size`.
+                    let size = look.px;
                     say(&mut look, d, parent, window, turn);
+                    if first_of_font {
+                        look.px = size;
+                    }
                 }
             }
         }

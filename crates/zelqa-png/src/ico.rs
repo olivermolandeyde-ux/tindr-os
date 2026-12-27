@@ -2,7 +2,9 @@
 //! A site's own little picture, made into a PNG whatever it came as: PNG as it is, and
 //! the `.ico` files most sites still have. What cannot be read gives nothing.
 
-use zelqa_png::{adler32, crc32};
+use crate::{adler32, crc32};
+use alloc::vec;
+use alloc::vec::Vec;
 
 /// The most bytes of a picture that is kept, and the widest it may be.
 pub const MOST_ICON: usize = 64 * 1024;
@@ -36,7 +38,7 @@ pub fn png_of(data: &[u8]) -> Option<Vec<u8>> {
         };
         let (w, h) = (side(16)?, side(20)?);
         let fits = (1..=WIDEST).contains(&w) && (1..=WIDEST).contains(&h);
-        return (fits && zelqa_png::decode(data).is_ok()).then(|| data.to_vec());
+        return (fits && crate::decode(data).is_ok()).then(|| data.to_vec());
     }
     // An icon file: two zero bytes, a one, how many pictures, and sixteen bytes for each.
     if le16(data, 0)? != 0 || le16(data, 2)? != 1 {
@@ -148,7 +150,7 @@ fn smaller(w: usize, h: usize, rows: Vec<u8>) -> (usize, usize, Vec<u8>) {
 }
 
 /// The rows, each with its filter byte, as a PNG: stored as they are, not packed.
-pub(crate) fn png_from(w: u32, h: u32, rows: &[u8]) -> Option<Vec<u8>> {
+pub fn png_from(w: u32, h: u32, rows: &[u8]) -> Option<Vec<u8>> {
     let mut z = vec![0x78, 0x01];
     let blocks = rows.len().div_ceil(0xffff);
     for (i, block) in rows.chunks(0xffff).enumerate() {

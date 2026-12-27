@@ -4024,3 +4024,36 @@ fn z_index_means_nothing_to_a_box_that_stands_where_it_falls() {
         );
     }
 }
+
+#[test]
+fn a_size_said_after_the_font_shorthand_stands() {
+    // As a page that first sets everything to inherit, and then sizes its headings.
+    let tall = |css: &str| {
+        let shown = page(css, "<div class=t>ord</div>");
+        shown.layout.height
+    };
+    let plain = tall("div { margin: 0 }");
+    for css in [
+        "div { font: inherit } .t { font-size: 3em }",
+        ".t { font: inherit } .t { font-size: 48px }",
+        ".t { font: 10px serif; font-size: 48px }",
+    ] {
+        assert!(tall(css) > plain + 20, "{css}: {} {plain}", tall(css));
+    }
+    // The shorthand's own size still counts when it comes last.
+    assert_eq!(tall(".t { font-size: 48px } .t { font: inherit }"), plain);
+}
+
+#[test]
+fn a_mute_picture_of_a_size_says_nothing_while_it_is_missing() {
+    let said = |img: &str| {
+        let shown = page("", &format!("<a href=/x>{img}</a> <span>ord</span>"));
+        words(&shown.layout)
+    };
+    // A site's little sign beside a result: no name, and a size.
+    let icon = "<img alt='' width=16 height=16 src=/a.ico>";
+    assert!(!said(icon).contains("bilde"), "{}", said(icon));
+    // Without a size, a picture that is a link must still leave something to click.
+    assert!(said("<img alt='' src=/a.ico>").contains("[bilde]"));
+    assert!(said("<img width=16 height=16 src=/a.ico>").contains("[bilde]"));
+}
