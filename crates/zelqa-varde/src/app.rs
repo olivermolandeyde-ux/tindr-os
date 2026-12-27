@@ -365,9 +365,9 @@ impl App {
         }
         // A page that has got its style has another shape.
         if core::mem::take(&mut self.host.restyled) && !self.host.changed {
-            // The field may stand elsewhere now than its list was made for.
-            self.menu = None;
             self.arrange();
+            // The field may stand elsewhere now than its list was made for.
+            self.follow_menu();
             let nodes = self.host.tree.nodes.iter();
             let pages: Vec<i32> = nodes
                 .filter(|n| n.kind == Kind::Web)
@@ -795,8 +795,14 @@ impl App {
             return;
         }
         if let Some(menu) = self.menu.take() {
-            if let Some(row) = menu.row_at((x, y), self.size) {
-                self.take_choice(&menu, row);
+            let (w, h, k) = self.size;
+            let r = menu.frame(w, h, k);
+            let over = x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
+            match menu.row_at((x, y), self.size) {
+                Some(row) if menu.choices[row].1 => self.take_choice(&menu, row),
+                _ if over => self.menu = Some(menu),
+                // A press beside it only closes it.
+                _ => {}
             }
             return;
         }
@@ -1672,7 +1678,7 @@ impl App {
         let Some(i) = self.host.tree.find(id) else {
             return;
         };
-        let Some((page, width)) = self.page_at(i) else {
+        let Some((page, _)) = self.page_at(i) else {
             return;
         };
         let Some((choices, on)) = page.choices(at) else {
@@ -1680,20 +1686,23 @@ impl App {
             let did = page.press_label(at);
             return self.did(id, did);
         };
-        let stops = page.stops(width);
-        let Some(&(place, _)) = stops.iter().find(|s| s.1 == Stop::Field(at)) else {
+        let did = page.enter(at);
+        self.did(id, did);
+        let Some(field) = self.field_at(id, at) else {
             return;
         };
-        let (r, (_, h, k)) = (self.layout.rects[i], self.size);
         // A field that has been turned away from is brought back before its list.
+        let (r, (_, h, k)) = (self.layout.rects[i], self.size);
         let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
-        let (top, foot) = (place.y * k, (place.y + place.h) * k);
-        if top < gone {
-            self.scroll_to(id, top - 8 * k);
-        } else if foot > gone + r.h {
-            self.scroll_to(id, foot - r.h + 8 * k);
+        let (top, foot) = (field.y - r.y, field.y - r.y + field.h);
+        if top < 0 {
+            self.scroll_to(id, gone + top - 8 * k);
+        } else if foot > r.h {
+            self.scroll_to(id, gone + foot - r.h + 8 * k);
         }
-        let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+        let Some(field) = self.field_at(id, at) else {
+            return;
+        };
         let (style, _) = style_of(Look::Normal, k);
         let widths = choices
             .iter()
@@ -1701,22 +1710,43 @@ impl App {
         let mut menu = Menu {
             node: id,
             at,
-            field: Rect::new(
-                r.x + place.x * k,
-                r.y - gone + place.y * k,
-                place.w * k,
-                place.h * k,
-            ),
+            field,
             widest: widths.max().unwrap_or(0),
             on,
             choices,
             first: 0,
         };
         menu.show_marked(h, k);
-        let did = page.enter(at);
-        self.did(id, did);
         self.menu = Some(menu);
         self.stale = true;
+    }
+
+    /// Where in the window the field at `at` of the page in node `id` stands.
+    fn field_at(&self, id: i32, at: usize) -> Option<Rect> {
+        let i = self.host.tree.find(id)?;
+        let (page, width) = self.page_at(i)?;
+        let stops = page.stops(width);
+        let (place, _) = stops.iter().find(|s| s.1 == Stop::Field(at))?;
+        let (r, k) = (self.layout.rects[i], self.size.2);
+        let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+        let y = r.y - gone + place.y * k;
+        Some(Rect::new(r.x + place.x * k, y, place.w * k, place.h * k))
+    }
+
+    /// Keeps an open list at its field, when the page has been laid out anew.
+    fn follow_menu(&mut self) {
+        let Some((id, at)) = self.menu.as_ref().map(|m| (m.node, m.at)) else {
+            return;
+        };
+        let field = self.field_at(id, at);
+        let (_, h, k) = self.size;
+        match (&mut self.menu, field) {
+            (Some(menu), Some(field)) => {
+                menu.field = field;
+                menu.show_marked(h, k);
+            }
+            _ => self.menu = None,
+        }
     }
 
     /// Takes the choice in `row` of a list that has been closed.
@@ -1759,14 +1789,14 @@ impl App {
                     menu.step(false);
                 }
             }
-            Key::Char(' ') | Key::Enter => {
+            Key::Char(' ') | Key::Enter | Key::Tab => {
                 if let Some(menu) = self.menu.take() {
                     self.take_choice(&menu, menu.on);
                 }
                 return;
             }
             Key::Char(c) => menu.seek(c),
-            Key::Escape | Key::Tab => {
+            Key::Escape => {
                 self.menu = None;
                 return;
             }

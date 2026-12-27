@@ -3052,3 +3052,11 @@ klikk ved skala 2 er testet; et valgfelt med flere enn 10 000 valg og et valg ba
 åpnes ikke og endres ikke; høyreklikk og omtegning av siden lukker listen. Ny vurdering
 gjenstår.
 
+## 2026-12-27: nedtrekkslisten, tredje vurdering
+
+Fersk underagent (commit 37c709f): utseende og bruk 5, kode og tester 4. 8 av 18 plantede
+feil ble fanget. Skrevet tester for det som slapp gjennom; de åtte jeg prøvde igjen, fanges
+nå. Rettet også: et bilde som kommer sent lukker ikke listen; klikk på et dødt valg eller
+kanten lar den stå åpen; Tab tar det merkede valget; plassen regnes etter at fokus har
+flyttet siden; piler på lukket felt går ikke rundt. Ny vurdering av kode og tester gjenstår.
+

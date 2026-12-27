@@ -7352,9 +7352,11 @@ fn a_press_on_a_choice_opens_its_list_and_a_press_takes_from_it() {
     let (r, on, first) = list(&b).expect("the list");
     assert_eq!((on, first), (0, 0));
     assert!(r.y >= 0 && r.y + r.h <= b.app.size.1, "{r:?}");
-    // What cannot be taken is not taken; the list closes.
+    // What cannot be taken is not taken; the list stays open.
     let off = row(&b, 1);
     b.click_at(off);
+    assert!(list(&b).is_some());
+    b.key(Key::Escape);
     assert!(list(&b).is_none());
     tap(&mut b, 0);
     let third = row(&b, 2);
@@ -7634,4 +7636,135 @@ fn a_choice_past_the_end_of_the_list_is_not_opened_and_stays_as_it_is() {
     b.key(Key::Enter);
     settle(&mut b);
     assert_eq!(last_fetch(&b), "http://fjell.no/s?s=n10000");
+}
+
+#[test]
+fn a_press_beside_the_list_does_only_that_and_one_on_a_dead_row_nothing() {
+    let mut b = with_page(
+        "<form action='/s'><select name=s><option>a</option><option disabled>b</option>\
+         <option>c</option></select> <button>Go</button></form><p style='margin-top:200px'>\
+         <a href='/borte'>borte</a></p>",
+    );
+    tap(&mut b, 0);
+    let fetched = b.machine.0.borrow().fetches.len();
+    let link = link_at(&b, "/borte");
+    b.click_at(link);
+    settle(&mut b);
+    assert!(list(&b).is_none());
+    assert_eq!(b.machine.0.borrow().fetches.len(), fetched);
+    tap(&mut b, 0);
+    let dead = row(&b, 1);
+    b.click_at(dead);
+    assert!(list(&b).is_some(), "a dead row");
+    let (r, ..) = list(&b).unwrap();
+    b.click_at((r.x + r.w / 2, r.y + 1));
+    assert!(list(&b).is_some(), "the edge");
+    // Tab takes the marked one; the arrows of a closed choice stop at its ends.
+    b.key(Key::Down);
+    b.key(Key::Tab);
+    settle(&mut b);
+    tap(&mut b, 1);
+    assert_eq!(last_fetch(&b), "http://fjell.no/s?s=c");
+    let mut b = with_page(
+        "<form action='/s'><select name=s><option>a</option><option>c</option></select>\
+         <button>Go</button></form>",
+    );
+    b.key(Key::Tab);
+    b.key(Key::Down);
+    b.key(Key::Down);
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(last_fetch(&b), "http://fjell.no/s?s=c");
+}
+
+#[test]
+fn a_list_over_its_field_touches_it_and_a_field_turned_away_comes_back() {
+    let page = "<div style='height:420px'></div><select><option>a</option><option>b</option>\
+        <option>c</option><option>d</option><option>e</option></select>";
+    let mut b = with_page(page);
+    tap(&mut b, 0);
+    let field = b.app.menu.as_ref().expect("the list").field;
+    let (r, ..) = list(&b).unwrap();
+    assert_eq!(r.y + r.h, field.y - 4);
+    let filler = "<p>rad</p>".repeat(60);
+    for (over, turn) in [(300, 2000), (900, 0)] {
+        let page = format!(
+            "<div style='height:{over}px'></div><select><option>a</option></select>{filler}"
+        );
+        let mut b = with_page(&page);
+        b.key(Key::Tab);
+        let i = b.first(Kind::Web);
+        let view = b.app.layout.rects[i];
+        b.app.input(Input::Scroll {
+            x: view.x + 500,
+            y: view.y + 100,
+            dy: if turn == 0 { -5000 } else { turn },
+        });
+        settle(&mut b);
+        b.write(" ");
+        let field = b.app.menu.as_ref().expect("the list").field;
+        assert!(
+            field.y >= view.y && field.y + field.h <= view.y + view.h,
+            "{over} {turn}: {field:?} in {view:?}"
+        );
+    }
+}
+
+#[test]
+fn the_mark_is_painted_on_its_row_also_when_the_list_is_turned() {
+    let mut b = with_page(&land());
+    tap(&mut b, 0);
+    let (r, ..) = list(&b).expect("the list");
+    b.app.input(Input::Scroll {
+        x: r.x + 20,
+        y: r.y + 20,
+        dy: 320,
+    });
+    let third = row(&b, 2);
+    b.pointer(PointerKind::Move, third);
+    let px = b.picture(dark());
+    let at = |n: i32| px[((r.y + 4 + 32 * n + 3) * W + r.x + 40) as usize];
+    assert!(at(2) != at(1) && at(1) == at(3), "{:x} {:x}", at(1), at(2));
+}
+
+#[test]
+fn a_list_stays_at_its_field_when_the_page_is_laid_out_again_under_it() {
+    // A field that is higher while it has the keyboard moves those after it.
+    let css = "<style>input{height:20px}input:focus{height:80px}</style>";
+    let mut b = with_page(&format!(
+        "{css}<input><br><select><option>a</option></select>"
+    ));
+    tap(&mut b, 0);
+    tap(&mut b, 1);
+    let field = b.app.menu.as_ref().expect("the list").field;
+    let i = b.first(Kind::Web);
+    let stops = b.nodes()[i].page.as_ref().unwrap().stops(page_wide(&b, i));
+    assert_eq!(field.y, b.app.layout.rects[i].y + stops[1].0.y);
+    // A picture that comes late leaves the list open, and at its field.
+    let mut b = nett();
+    {
+        let mut disk = b.machine.0.borrow_mut();
+        let page = "<img src='r.png'><br><select><option>a</option></select>";
+        disk.pages.insert(SKJEMA.into(), (200, page.into()));
+        disk.pages
+            .insert("http://fjell.no/r.png".into(), (200, "bilde".into()));
+        disk.slow = "http://fjell.no/r.png".into();
+    }
+    visit(&mut b, SKJEMA);
+    let stops = {
+        let i = b.first(Kind::Web);
+        b.nodes()[i].page.as_ref().unwrap().stops(page_wide(&b, i))
+    };
+    tap(&mut b, stops.len() - 1);
+    let before = b.app.menu.as_ref().expect("the list").field;
+    b.machine.0.borrow_mut().slow.clear();
+    settle(&mut b);
+    settle(&mut b);
+    let after = b.app.menu.as_ref().expect("still open").field;
+    let i = b.first(Kind::Web);
+    let stops = b.nodes()[i].page.as_ref().unwrap().stops(page_wide(&b, i));
+    let place = stops[stops.len() - 1].0;
+    assert_eq!(after.x, b.app.layout.rects[i].x + place.x);
+    assert_eq!(after.y, b.app.layout.rects[i].y + place.y);
+    assert!(after != before, "the picture moved it: {before:?}");
 }

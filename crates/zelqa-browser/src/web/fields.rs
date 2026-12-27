@@ -224,7 +224,10 @@ impl Fields {
         let count = all.len() as isize;
         let mut now = self.choice(dom, at).unwrap_or(0) as isize;
         for _ in 0..count {
-            now = (now + steps).rem_euclid(count);
+            now += steps;
+            if now < 0 || now >= count {
+                return;
+            }
             if usable(dom, all[now as usize]) {
                 self.chosen.insert(at, now as usize);
                 return;
