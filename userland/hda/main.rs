@@ -586,16 +586,29 @@ const IDLE_NS: u64 = 10_000_000;
 /// the alarm; without it the processor is given away between looks.
 fn wait_for_stream(gate: u64) {
     while shm_rd(shm::OFF_STATE) != shm::STATE_RUN {
-        if zelqa_rt::alarm(gate, IDLE_NS) == 0 {
-            let mut message = [0u8; 32];
-            let _ = zelqa_rt::recv(gate, &mut message);
-        } else {
-            yield_now();
-        }
+        nap(gate, IDLE_NS);
     }
 }
 
-fn pump_session(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
+/// How long the driver sleeps between looks at a playing stream: a period is 5 ms.
+const LOOK_NS: u64 = 1_000_000;
+/// A card that has finished no period for this long is not playing.
+const STUCK_NS: u64 = 1_000_000_000;
+/// Periods in a row with nothing to play after which the one that fills the ring is
+/// taken to be gone: two seconds.
+const DESERTED: u32 = 400;
+
+/// Sleeps a moment. A driver that asks again and again keeps a whole processor busy.
+fn nap(gate: u64, ns: u64) {
+    if zelqa_rt::alarm(gate, ns) == 0 {
+        let mut message = [0u8; 32];
+        let _ = zelqa_rt::recv(gate, &mut message);
+    } else {
+        yield_now();
+    }
+}
+
+fn pump_session(gate: u64, sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
     zero_periods(periods.va);
     stream_start(sd, bdl, periods)?;
 
@@ -605,21 +618,20 @@ fn pump_session(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
     let mut errors = shm_rd(shm::OFF_ERRORS);
     let mut slot_has_data = [false; PERIODS as usize];
     let mut quiet_periods = 0u32;
-    let mut spins = 0u64;
+    let mut empty_periods = 0u32;
+    let mut last = zelqa_rt::uptime_ns();
 
     loop {
         let sts = rd8(sd + SD_STS);
         if sts & STS_BCIS == 0 {
-            spins += 1;
-            if spins % 256 == 0 {
-                yield_now();
+            if zelqa_rt::uptime_ns().saturating_sub(last) > STUCK_NS {
+                say("hda: the card plays nothing; the stream is let go\n");
+                break;
             }
-            if spins > 200_000_000 {
-                return Err("audio stream period timed out");
-            }
+            nap(gate, LOOK_NS);
             continue;
         }
-        spins = 0;
+        last = zelqa_rt::uptime_ns();
         if sts & (STS_FIFOE | STS_DESE) != 0 {
             errors = errors.wrapping_add(1);
             shm_wr(shm::OFF_ERRORS, errors);
@@ -648,6 +660,10 @@ fn pump_session(sd: u64, bdl: &Dma, periods: &Dma) -> Result<(), &'static str> {
             }
         }
         slot_has_data[slot] = copied > 0;
+        empty_periods = if copied > 0 { 0 } else { empty_periods + 1 };
+        if empty_periods >= DESERTED {
+            break;
+        }
         if copied == 0 && state == shm::STATE_RUN {
             underruns = underruns.wrapping_add(1);
             shm_wr(shm::OFF_UNDERRUNS, underruns);
@@ -734,7 +750,7 @@ fn run(handle: u64, normal: bool) -> Result<(), &'static str> {
     say("hda-stream-ready\n");
     loop {
         wait_for_stream(gate);
-        pump_session(sd, &bdl, &periods)?;
+        pump_session(gate, sd, &bdl, &periods)?;
         say("hda-stream-stopped\n");
     }
 }
