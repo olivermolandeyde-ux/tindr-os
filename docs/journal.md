@@ -2985,3 +2985,9 @@ stor etikett er ikke lenger tung; `range` og `color` sender nettleserens startve
 `email` og `url` trimmes; GET fra https sendes aldri over http. Gjenstår: et skjema brutt
 av feil nøsting av merkelapper sender ikke feltene utenfor. Ny vurdering gjenstår.
 
+## 2026-12-27: skjemaer, femte vurdering
+
+Fersk underagent (commit 221cc86): utseende og bruk 4, kode og tester 5. 14 av 16 plantede
+feil ble fanget. Rettet: tekst står midt i høye felt og knapper; tester for de to feilene
+som slapp gjennom. Ny vurdering av utseendet gjenstår.
+

@@ -7164,3 +7164,24 @@ fn a_secure_page_sends_nothing_in_the_open_by_get_either() {
     tap(&mut b, 1);
     assert_eq!(last_fetch(&b), "https://fjell.no/s?q=1");
 }
+
+#[test]
+fn a_field_out_of_sight_is_scrolled_to_when_it_is_written_in() {
+    let filler = "<p>rad</p>".repeat(60);
+    let mut b = with_page(&format!("<input name=a>{filler}"));
+    tap(&mut b, 0);
+    let i = b.first(Kind::Web);
+    let id = b.nodes()[i].id;
+    let r = b.app.layout.rects[i];
+    b.app.input(Input::Scroll {
+        x: r.x + 200,
+        y: r.y + 200,
+        dy: 900,
+    });
+    settle(&mut b);
+    let gone = |b: &Bench| b.app.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+    assert!(gone(&b) > 500);
+    b.write("x");
+    settle(&mut b);
+    assert!(gone(&b) < 20, "{}", gone(&b));
+}

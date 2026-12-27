@@ -613,7 +613,17 @@ impl Flow {
         frag.last = inside.last;
         frag.filled = inside.h + edges.down();
         frag.above = inside.above;
-        frag.inwards(corner.0, corner.1);
+        // What a field or a button holds stands in its middle, however high it is made.
+        let outer = matches!(
+            look.display,
+            Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
+        );
+        let spare = if look.control && !outer {
+            (frag.h - frag.filled).max(0) / 2
+        } else {
+            0
+        };
+        frag.inwards(corner.0, corner.1 + spare);
         let open_below = opens(look, 2, room.wide) && said_h.is_none() && least_h.unwrap_or(0) == 0;
         let under = side(&look.margin, 2, room.wide);
         frag.margin = (
@@ -1059,6 +1069,7 @@ impl Flow {
             return frag;
         }
         let cares = !matches!(b.look.display, Display::Block | Display::Inline)
+            || b.look.control
             || b.kids
                 .iter()
                 .any(|k| k.look.height.is_share() || k.look.is_free())

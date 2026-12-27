@@ -3763,3 +3763,36 @@ fn a_label_with_very_much_in_it_is_no_work() {
     let (_, _) = typed(&body, |_, _| {});
     assert!(at.elapsed().as_secs() < 8, "{:?}", at.elapsed());
 }
+
+#[test]
+fn words_stand_in_the_middle_of_a_high_field_or_button() {
+    let bodies = [
+        "<input value=x style='min-height:48px;border:0'>",
+        "<input type=submit value=x style='min-height:48px;border:0'>",
+        "<button style='height:48px;border:0'>x</button>",
+        "<div style='display:flex;height:48px'><input value=x style='border:0'></div>",
+        "<div style='display:flex;height:48px'><input value=x style='border:0;display:block'></div>",
+        "<div style='display:flex;height:48px'><button style='border:0'>x</button></div>",
+        "<input value=x style='height:48px;border:0'>",
+    ];
+    for body in bodies {
+        let (shown, _) = typed(body, |_, _| {});
+        let at = shown.layout.paints.iter().find_map(|p| match p {
+            Paint::Text { baseline, text, .. } if text == "x" => Some(*baseline),
+            _ => None,
+        });
+        let at = at.expect(body);
+        assert!((26..=34).contains(&at), "{body}: {at}");
+    }
+}
+
+#[test]
+fn a_chosen_option_that_cannot_be_taken_is_not_sent() {
+    let page = dom_of(
+        "<form><select name=a><option selected disabled value=velg>Velg</option><option>b</option>\
+         </select><button>ok</button></form>",
+    );
+    let dom = Dom::new(&page.root);
+    let sent = Fields::default().send(&dom, called(&dom, "a")).unwrap();
+    assert_eq!(sent.body, "");
+}

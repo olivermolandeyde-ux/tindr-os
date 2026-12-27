@@ -292,6 +292,9 @@ impl Maker<'_> {
         if look.display == Display::None {
             return;
         }
+        if el.tag == "button" {
+            Rc::make_mut(&mut look).control = true;
+        }
         // Closed, only its first line is shown.
         let closed = el.tag == "details" && el.attr("open").is_none();
         // Without script nothing would ever make them seen: words that wait to be shown.
