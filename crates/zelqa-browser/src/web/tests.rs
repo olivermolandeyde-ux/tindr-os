@@ -4165,3 +4165,18 @@ fn a_drawing_in_a_file_of_its_own_is_made_into_a_picture() {
     assert!(super::out::drawn_file(b"<html>no drawing</html>").is_none());
     assert!(super::out::drawn_file(&[0, 159, 146, 150]).is_none());
 }
+
+#[test]
+fn a_picture_as_high_as_a_box_with_no_height_keeps_its_shape() {
+    // As a newspaper has its pictures: all of a box that is only as high as they are.
+    let pictures = Pictures::default();
+    pictures.take("a.png", Some(picture_of(40, 20)));
+    let css = ".w{width:100px}img{display:block;width:100%;height:100%}";
+    for body in [
+        "<div class=w><img src=a.png></div>",
+        "<div class=w><img src=a.png width=2160 height=1648></div>",
+    ] {
+        let shown = pictured(css, body, &pictures);
+        assert_eq!(places(&shown), [(0, 0, 100, 50)], "{body}");
+    }
+}

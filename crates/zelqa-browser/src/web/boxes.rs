@@ -487,7 +487,9 @@ impl Maker<'_> {
                         own.width = Len::px((pix.w as f32).min(high as f32 * shape));
                     }
                 }
-                if own.width.is_auto() || own.height.is_auto() {
+                // A height that is a share of nothing is as none, and the picture
+                // keeps its shape.
+                if own.width.is_auto() || own.height.is_auto() || own.height.is_share() {
                     own.ratio = own.ratio.or(Some(shape));
                 }
             }
