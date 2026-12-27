@@ -10,6 +10,9 @@ publish.workspace = true
 [dependencies]
 zelqa-browser = { path = "../zelqa-browser" }
 zelqa-fetch = { path = "../zelqa-fetch" }
+zelqa-png = { path = "../zelqa-png" }
+
+[dev-dependencies]
 
 [lints]
 workspace = true

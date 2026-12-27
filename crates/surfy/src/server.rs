@@ -72,6 +72,7 @@ button{border:0;border-radius:22px;background:#c6d2dc;color:#0f151b;font-weight:
 .asked{color:#9ba6b1;font-size:14px;margin:0 0 24px}\
 .hit{margin:0 0 28px}\
 .where{display:flex;align-items:center;gap:8px;color:#9ba6b1;font-size:13px;margin:0 0 4px}\
+img.mark{background:#e8eef1;border-radius:6px;padding:2px;object-fit:contain}\
 .mark{display:inline-block;width:22px;height:22px;line-height:22px;border-radius:11px;background:#1d2a33;color:#c6d2dc;text-align:center;font-weight:700;font-size:12px}\
 h2{font-size:20px;font-weight:600;line-height:1.35;margin:0 0 6px}\
 a{color:#8cc2ff;text-decoration:none}\
@@ -153,11 +154,21 @@ pub fn page(question: &str, hits: &[Hit], pages: usize) -> String {
         }
         for hit in hits {
             let place = place(&hit.url);
-            let mark: String = place.chars().take(1).flat_map(char::to_uppercase).collect();
+            // The site's own picture, sent from here: the reader asks nobody else.
+            let mark = match &hit.icon {
+                Some(host) => format!(
+                    "<img class=\"mark\" src=\"/ikon/{}\" width=\"22\" height=\"22\" alt=\"\">",
+                    escaped(host)
+                ),
+                None => {
+                    let letter: String =
+                        place.chars().take(1).flat_map(char::to_uppercase).collect();
+                    format!("<span class=\"mark\">{}</span>", escaped(&letter))
+                }
+            };
             body.push_str(&format!(
-                "<div class=\"hit\"><p class=\"where\"><span class=\"mark\">{mark}</span>{place}</p>\
+                "<div class=\"hit\"><p class=\"where\">{mark}{place}</p>\
                  <h2><a href=\"{url}\">{title}</a></h2><p class=\"about\">{snippet}</p></div>",
-                mark = escaped(&mark),
                 place = escaped(&place),
                 url = escaped(&hit.url),
                 title = escaped(&hit.title),
@@ -180,16 +191,29 @@ pub fn page(question: &str, hits: &[Hit], pages: usize) -> String {
     )
 }
 
+/// The status line's end, what kind of thing is sent, and it.
+type Answer = (&'static str, &'static str, Vec<u8>);
+
+fn html(status: &'static str, page: String) -> Answer {
+    (status, "text/html; charset=utf-8", page.into_bytes())
+}
+
 /// The status line's end and the page for the first line of a request.
-fn answer(request: &str, index: &Index) -> (&'static str, String) {
+fn answer(request: &str, index: &Index) -> Answer {
     let mut parts = request.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     if method != "GET" && method != "HEAD" {
-        return ("405 Method Not Allowed", page("", &[], index.len()));
+        return html("405 Method Not Allowed", page("", &[], index.len()));
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    if let Some(png) = path
+        .strip_prefix("/ikon/")
+        .and_then(|host| index.icon(host))
+    {
+        return ("200 OK", "image/png", png.to_vec());
+    }
     if path != "/" {
-        return ("404 Not Found", page("", &[], index.len()));
+        return html("404 Not Found", page("", &[], index.len()));
     }
     let question = query
         .split('&')
@@ -203,7 +227,7 @@ fn answer(request: &str, index: &Index) -> (&'static str, String) {
         .collect();
     let question = question.trim();
     let hits = index.search(question, MOST_HITS);
-    ("200 OK", page(question, &hits, index.len()))
+    html("200 OK", page(question, &hits, index.len()))
 }
 
 fn talk(mut stream: TcpStream, index: &RwLock<Index>) -> std::io::Result<()> {
@@ -225,19 +249,19 @@ fn talk(mut stream: TcpStream, index: &RwLock<Index>) -> std::io::Result<()> {
     }
     let request = String::from_utf8_lossy(&got);
     let first = request.lines().next().unwrap_or("");
-    let (status, html) = {
+    let (status, kind, body) = {
         let index = index.read().unwrap_or_else(|e| e.into_inner());
         answer(first, &index)
     };
     let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\n\
+        "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n\
          Content-Length: {}\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\n\
-         Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n\r\n",
-        html.len()
+         Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src 'self'\r\n\r\n",
+        body.len()
     );
     stream.write_all(head.as_bytes())?;
     if !first.starts_with("HEAD ") {
-        stream.write_all(html.as_bytes())?;
+        stream.write_all(&body)?;
     }
     Ok(())
 }

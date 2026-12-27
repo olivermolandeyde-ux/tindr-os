@@ -19,6 +19,8 @@ pub struct Document {
 
 #[derive(Debug, Default)]
 pub struct Index {
+    /// Each site's little picture, a PNG, by the site's name.
+    icons: HashMap<String, Vec<u8>>,
     documents: Vec<Document>,
     /// For each word, the documents that have it and how often.
     words: HashMap<String, Vec<(u32, u32)>>,
@@ -39,9 +41,23 @@ pub struct Hit {
     pub url: String,
     pub title: String,
     pub snippet: String,
+    /// The name of the site, where its picture is at hand.
+    pub icon: Option<String>,
 }
 
 impl Index {
+    /// Keeps the little picture of the site called `host`.
+    pub fn set_icon(&mut self, host: &str, png: Vec<u8>) {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'.' || b == b'-';
+        if !host.is_empty() && host.bytes().all(plain) {
+            self.icons.insert(host.to_string(), png);
+        }
+    }
+
+    pub fn icon(&self, host: &str) -> Option<&[u8]> {
+        self.icons.get(host).map(Vec::as_slice)
+    }
+
     pub fn len(&self) -> usize {
         self.documents.len()
     }
@@ -115,6 +131,9 @@ impl Index {
                         title => title.to_string(),
                     },
                     snippet: snippet(&d.text, &wanted),
+                    icon: host_in(&d.url)
+                        .filter(|h| self.icons.contains_key(*h))
+                        .map(str::to_string),
                 }
             })
             .collect()
@@ -134,6 +153,11 @@ impl Index {
                 flat(&d.text)
             )?;
         }
+        // A line with no address is a picture.
+        for (host, png) in &self.icons {
+            let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
+            writeln!(file, "\ticon\t{host}\t{hex}")?;
+        }
         file.flush()?;
         file.get_ref().sync_all()?;
         std::fs::rename(new, path)
@@ -147,6 +171,15 @@ impl Index {
             else {
                 continue;
             };
+            if url.is_empty() {
+                if title == "icon"
+                    && let Some((host, hex)) = text.split_once('\t')
+                    && let Some(png) = unhex(hex)
+                {
+                    index.set_icon(host, png);
+                }
+                continue;
+            }
             index.add(Document {
                 url: url.to_string(),
                 title: title.to_string(),
@@ -155,6 +188,27 @@ impl Index {
         }
         Ok(index)
     }
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    let (pairs, rest) = text.as_bytes().as_chunks::<2>();
+    if !rest.is_empty() {
+        return None;
+    }
+    pairs
+        .iter()
+        .map(|&[high, low]| {
+            let digit = |b: u8| char::from(b).to_digit(16);
+            u8::try_from(digit(high)? * 16 + digit(low)?).ok()
+        })
+        .collect()
+}
+
+/// The name of the site an address is at, without a port.
+pub fn host_in(url: &str) -> Option<&str> {
+    let rest = url.split_once("://")?.1;
+    let host = rest.split(['/', '?', '#']).next()?;
+    Some(host.split(':').next().unwrap_or(host))
 }
 
 /// A piece of the text around the first word asked for.

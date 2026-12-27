@@ -840,6 +840,7 @@ version = "0.0.1"
 dependencies = [
  "zelqa-browser",
  "zelqa-fetch",
+ "zelqa-png",
 ]
 
 [[package]]

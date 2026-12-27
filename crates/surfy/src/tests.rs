@@ -276,6 +276,7 @@ fn a_hit_says_where_it_is_in_words_and_looks_like_something() {
         url: "https://www.sted.no/om/norges-fjell?x=1".into(),
         title: title.into(),
         snippet: snippet.into(),
+        icon: None,
     };
     let page = crate::server::page("fjell", &[hit("Fjell", "Høyt.")], 3);
     assert!(
@@ -299,4 +300,154 @@ fn a_hit_says_where_it_is_in_words_and_looks_like_something() {
     assert!(!marked.contains("<i>") && !marked.contains("<script>"));
     let front = crate::server::page("", &[], 7);
     assert!(front.contains("class=\"front\"") && front.contains("name=\"q\" value=\"\""));
+}
+
+/// An icon file with one bitmap of `side` by `side`: blue above red, one pixel unseen.
+fn ico(side: u8) -> Vec<u8> {
+    let w = usize::from(side);
+    let mut picture = Vec::new();
+    for n in [40u32, u32::from(side), 2 * u32::from(side)] {
+        picture.extend_from_slice(&n.to_le_bytes());
+    }
+    picture.extend_from_slice(&[1, 0, 24, 0]);
+    picture.extend_from_slice(&[0; 24]);
+    let row = (w * 24).div_ceil(32) * 4;
+    for y in 0..w {
+        // From the bottom: the lower half red, the upper blue.
+        let colour: [u8; 3] = if y < w / 2 { [0, 0, 255] } else { [255, 0, 0] };
+        let mut line: Vec<u8> = colour.iter().copied().cycle().take(3 * w).collect();
+        line.resize(row, 0);
+        picture.extend(line);
+    }
+    let through = w.div_ceil(32) * 4;
+    let mut mask = vec![0u8; through * w];
+    // The bottom row's first pixel is not to be seen.
+    mask[0] = 0x80;
+    picture.extend(mask);
+    let mut file = vec![0, 0, 1, 0, 1, 0, side, side, 0, 0, 1, 0, 24, 0];
+    file.extend_from_slice(&u32::try_from(picture.len()).unwrap().to_le_bytes());
+    file.extend_from_slice(&22u32.to_le_bytes());
+    file.extend(picture);
+    file
+}
+
+#[test]
+fn a_sites_picture_is_made_into_a_png_the_browser_can_read() {
+    let png = crate::icon::png_of(&ico(16)).expect("a picture");
+    let read = zelqa_png::decode(&png).expect("a PNG");
+    assert_eq!((read.width(), read.height()), (16, 16));
+    let at = |x, y| {
+        let p = read.pixel(x, y).expect("a pixel");
+        [p.r, p.g, p.b, p.a]
+    };
+    assert_eq!(at(0, 0), [0, 0, 255, 255]);
+    assert_eq!(at(5, 15), [255, 0, 0, 255]);
+    assert_eq!(at(0, 15)[3], 0);
+    // A PNG is taken as it is; what is neither, or cut short, gives nothing.
+    assert_eq!(crate::icon::png_of(&png), Some(png.clone()));
+    let file = ico(16);
+    for end in 0..file.len() {
+        let _ = crate::icon::png_of(&file[..end]);
+    }
+    assert_eq!(crate::icon::png_of(b"<!doctype html>"), None);
+    assert_eq!(crate::icon::png_of(&file[..100]), None);
+}
+
+#[test]
+fn a_hit_shows_its_sites_picture_which_is_kept_and_served_from_here() {
+    let png = crate::icon::png_of(&ico(8)).expect("a picture");
+    let mut index = Index::default();
+    index.add(document("https://a.no:443/x", "Fjell", "et fjell"));
+    index.add(document("https://b.no/y", "Fjell to", "et fjell til"));
+    index.set_icon("a.no", png.clone());
+    index.set_icon("../ondt", png.clone());
+    assert_eq!(index.icon("../ondt"), None);
+    let path = std::env::temp_dir().join(format!("surfy-icons-{}", std::process::id()));
+    index.save(&path).unwrap();
+    let again = Index::load(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(again.icon("a.no"), Some(png.as_slice()));
+    assert_eq!(again.len(), 2);
+    let page = crate::server::page("fjell", &again.search("fjell", 5), 2);
+    assert!(
+        page.contains("<img class=\"mark\" src=\"/ikon/a.no\""),
+        "{page}"
+    );
+    assert!(page.contains("<span class=\"mark\">B</span>"), "{page}");
+    assert!(!page.contains("/ikon/b.no"));
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let shared = Arc::new(std::sync::RwLock::new(again));
+    std::thread::spawn(move || crate::server::serve(listener, shared));
+    let ask = |path: &str| {
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut got = Vec::new();
+        stream.read_to_end(&mut got).unwrap();
+        got
+    };
+    let picture = ask("/ikon/a.no");
+    assert!(picture.starts_with(b"HTTP/1.1 200"));
+    assert!(picture.windows(9).any(|w| w == b"image/png"));
+    assert!(picture.ends_with(&png));
+    assert!(ask("/ikon/b.no").starts_with(b"HTTP/1.1 404"));
+}
+
+#[test]
+fn a_sites_picture_is_fetched_from_where_the_page_says_and_else_the_usual_place() {
+    let limits = Limits {
+        pages_per_site: 2,
+        delay: Duration::from_millis(1),
+        publish_every: 10,
+        local: true,
+    };
+    // What the front page points to, and what there is at the usual place.
+    for (head, pointed, usual) in [
+        ("<link rel=icon href=/eget.png>", true, false),
+        ("<link rel=\"shortcut icon\" href=/borte.png>", false, true),
+        ("", false, true),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+                log.lock().unwrap().push(path.clone());
+                let (status, kind, body) = match path.as_str() {
+                    "/" => (
+                        200,
+                        "text/html",
+                        format!("{head}<title>Hjem</title><p>fjell</p>").into_bytes(),
+                    ),
+                    "/eget.png" => (200, "image/png", crate::icon::png_of(&ico(4)).unwrap()),
+                    "/favicon.ico" => (200, "image/x-icon", ico(8)),
+                    _ => (404, "text/plain", Vec::new()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        let index = crawl(&[format!("{address}/")], limits, &mut |_| {}, &mut |_| {});
+        let png = index.icon("127.0.0.1").expect("a picture");
+        let side = zelqa_png::decode(png).unwrap().width();
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(side, if pointed { 4 } else { 8 }, "{head}: {asked:?}");
+        assert_eq!(
+            asked.iter().any(|p| p == "/favicon.ico"),
+            usual,
+            "{asked:?}"
+        );
+    }
 }

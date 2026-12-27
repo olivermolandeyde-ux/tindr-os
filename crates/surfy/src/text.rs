@@ -15,6 +15,8 @@ pub struct Read {
     pub title: String,
     pub text: String,
     pub links: Vec<String>,
+    /// Where the page says its little picture is, the best first.
+    pub icons: Vec<String>,
     /// The page asks not to be in a search engine.
     pub hidden: bool,
 }
@@ -58,6 +60,24 @@ pub fn read(html: &str, address: &Url) -> Read {
             _ => {}
         }
     }
+    let mut icons: Vec<(bool, String)> = all
+        .iter()
+        .filter(|el| el.tag == "link")
+        .filter_map(|el| {
+            let rel = el.attr("rel")?.to_ascii_lowercase();
+            if !rel
+                .split_whitespace()
+                .any(|r| r == "icon" || r == "apple-touch-icon")
+            {
+                return None;
+            }
+            let to = base.join(el.attr("href")?)?.text();
+            // A drawing in SVG is not one that can be read here.
+            (!to.contains(".svg")).then_some((!to.contains(".png"), to))
+        })
+        .collect();
+    icons.sort_by_key(|i| i.0);
+    out.icons = icons.into_iter().map(|i| i.1).collect();
     if follow {
         for el in &all {
             let nofollow = el.attr("rel").is_some_and(|r| r.contains("nofollow"));

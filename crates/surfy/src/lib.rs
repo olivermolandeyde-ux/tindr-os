@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod crawl;
+pub mod icon;
 pub mod index;
 pub mod net;
 pub mod robots;

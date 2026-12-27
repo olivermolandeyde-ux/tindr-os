@@ -2,6 +2,7 @@
 //! Reading the chosen sites, politely: only pages of those sites, only what their
 //! `robots.txt` allows, one request at a time and with a pause between two to a site.
 
+use crate::icon;
 use crate::index::{Document, Index};
 use crate::net::Web;
 use crate::robots::Rules;
@@ -86,6 +87,8 @@ const AT_ONCE: usize = 8;
 enum News {
     Said(String),
     Page(Document),
+    /// The name of a site and its little picture.
+    Icon(String, Vec<u8>),
 }
 
 /// The site beginning at `url`, ready to be read.
@@ -111,11 +114,40 @@ fn site_of(web: &mut Web, url: &Url, limits: Limits, said: &mut dyn FnMut(String
     site
 }
 
+/// The most addresses asked for a site's picture.
+const MOST_ICONS_TRIED: usize = 3;
+
+/// The little picture of the site `page` is of: what the page points to, or else the
+/// file every site used to have. Asked with the same pause between as for pages.
+fn icon_of(web: &mut Web, site: &mut Site, page: &Url, said: &[String]) -> Option<Vec<u8>> {
+    let usual = page.join("/favicon.ico").map(|u| u.text());
+    let tried = said.iter().take(MOST_ICONS_TRIED - 1).cloned().chain(usual);
+    for address in tried {
+        let Some(url) = Url::parse(&address) else {
+            continue;
+        };
+        if host_of(&url) == site.host && !site.rules.allows(&url.path) {
+            continue;
+        }
+        std::thread::sleep(site.next.saturating_duration_since(Instant::now()));
+        let answer = web.get(&address);
+        site.next = Instant::now() + site.delay;
+        if let Ok(found) = answer
+            && found.response.status == 200
+            && let Some(png) = icon::png_of(&found.response.body)
+        {
+            return Some(png);
+        }
+    }
+    None
+}
+
 /// Reads one site to its end, telling `news` what is found on the way.
 fn read_site(url: &Url, limits: Limits, news: &mut dyn FnMut(News)) {
     let mut web = Web::new(limits.local);
     let mut site = site_of(&mut web, url, limits, &mut |line| news(News::Said(line)));
     let mut kept = HashSet::new();
+    let mut pictured = false;
     // A site that answers badly is not asked for ever.
     while site.kept < limits.pages_per_site && site.asked < limits.pages_per_site * 2 {
         let Some(address) = site.waiting.pop_front() else {
@@ -155,6 +187,12 @@ fn read_site(url: &Url, limits: Limits, news: &mut dyn FnMut(News)) {
             site.offer(link);
         }
         site.seen.insert(from.text());
+        // Once for a site, from the first page of it that is read.
+        if !std::mem::replace(&mut pictured, true)
+            && let Some(png) = icon_of(&mut web, &mut site, &from, &read.icons)
+        {
+            news(News::Icon(from.host.clone(), png));
+        }
         if !read.hidden && !read.text.is_empty() && kept.insert(from.text()) {
             site.kept += 1;
             news(News::Page(Document {
@@ -211,6 +249,7 @@ pub fn crawl(
         for news in hear {
             match news {
                 News::Said(line) => said(&line),
+                News::Icon(host, png) => index.set_icon(&host, png),
                 News::Page(page) => {
                     if !kept.insert(page.url.clone()) {
                         continue;
