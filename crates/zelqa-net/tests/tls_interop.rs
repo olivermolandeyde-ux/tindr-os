@@ -81,6 +81,7 @@ fn run_client(stream: &mut TcpStream, host: &str, entropy: &[u8]) -> Result<Vec<
     stream.write_all(&hello).unwrap();
     let mut received = Vec::new();
     let mut request_sent = false;
+    let mut second = false;
     let mut buf = [0u8; 4096];
     loop {
         let n = match stream.read(&mut buf) {
@@ -97,6 +98,11 @@ fn run_client(stream: &mut TcpStream, host: &str, entropy: &[u8]) -> Result<Vec<
         client.feed(&buf[..n])?;
         let out = client.take_out();
         if !out.is_empty() {
+            // The second flight begins with the dummy ChangeCipherSpec.
+            if !second {
+                assert_eq!(out[..6], [0x14, 0x03, 0x03, 0x00, 0x01, 0x01]);
+                second = true;
+            }
             stream.write_all(&out).unwrap();
         }
         received.extend_from_slice(&client.take_app());

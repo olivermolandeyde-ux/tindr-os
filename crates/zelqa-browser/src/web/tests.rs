@@ -4127,6 +4127,20 @@ fn nothing_lies_over_what_would_scroll_in_a_held_box() {
     let body = "<div class=r><h2></h2><div class=s><div></div></div></div><div class=after></div>";
     let shown = sized(css, body, 800);
     assert_eq!(one(&shown, "#654321").1, 320);
+    // A folded menu stays folded, and a box that cuts off what is over does so.
+    for (most, at) in [
+        ("0;overflow:hidden", 0),
+        ("100px;overflow:hidden", 100),
+        ("0", 0),
+    ] {
+        let css = format!(
+            ".m{{max-height:{most}}}.l{{overflow-y:auto}}.l div{{height:50px}}\
+             .after{{height:10px;background:#654321}}"
+        );
+        let body = "<div class=m><div class=l><div></div><div></div></div></div>\
+            <div class=after></div>";
+        assert_eq!(one(&sized(&css, body, 800), "#654321").1, at, "{most}");
+    }
 }
 
 #[test]
@@ -4144,6 +4158,19 @@ fn of_a_set_by_widths_one_wide_enough_is_taken() {
         Some("mid")
     );
     assert_eq!(of("srcset='small 100w, mid 320w'").as_deref(), Some("mid"));
+    // No space after the commas, which is as lawful.
+    assert_eq!(
+        of("srcset='a.jpg 320w,b.jpg 640w'").as_deref(),
+        Some("b.jpg")
+    );
+    // A stand-in written into the set is not a picture of the page's.
+    let waiting = "src=data:x data-src=real.jpg srcset='data:image/gif;base64,R0 1w'";
+    assert_eq!(of(waiting).as_deref(), Some("real.jpg"));
+    // Shown small, taken small.
+    assert_eq!(
+        of("srcset='a48 48w, a96 96w' sizes=48px").as_deref(),
+        Some("a48")
+    );
     // Sets that say how sharp, not how wide, leave `src` to be taken.
     assert_eq!(of("src=plain srcset='sharp 2x'").as_deref(), Some("plain"));
     assert_eq!(of("srcset='one 1x, two 2x'").as_deref(), Some("one"));

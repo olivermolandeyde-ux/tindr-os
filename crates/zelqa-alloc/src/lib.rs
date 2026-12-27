@@ -159,6 +159,15 @@ impl<G: Grow> Heap<G> {
         Some(h)
     }
 
+    /// Unmarks a header that has become part of another block, so that what still
+    /// holds its address is not taken for a block.
+    fn forget(&mut self, at: u64) {
+        if let Some(mut h) = self.header(at) {
+            h.magic = 0;
+            self.write_header(at, h);
+        }
+    }
+
     fn write_header(&mut self, at: u64, h: Header) {
         // SAFETY: callers pass an aligned header slot inside the grown heap.
         unsafe { core::ptr::write(at as *mut Header, h) };
@@ -421,6 +430,7 @@ impl<G: Grow> Heap<G> {
             && next.free != 0
         {
             self.unlist(next_at, next.size as usize);
+            self.forget(next_at);
             size += next.size as usize;
             if self.last == next_at {
                 self.last = at;
@@ -434,6 +444,7 @@ impl<G: Grow> Heap<G> {
                 && prev.size as usize == prev_size
             {
                 self.unlist(prev_at, prev_size);
+                self.forget(at);
                 size += prev_size;
                 prev_size = prev.prev_size as usize;
                 if self.last == at {
@@ -697,6 +708,42 @@ mod tests {
             }
             assert_eq!(f.heap.alloc(1168, 16), large);
             assert_eq!(f.heap.end(), end);
+        }
+    }
+
+    #[test]
+    fn what_is_freed_twice_is_let_be() {
+        let mut f = Fixture::new();
+        // SAFETY: the pointers come from the heap; one is wrongly freed a second time,
+        // which the heap is to stand.
+        unsafe {
+            let a = f.heap.alloc(64, 16);
+            let b = f.heap.alloc(64, 16);
+            let c = f.heap.alloc(64, 16);
+            assert!(!c.is_null());
+            f.heap.dealloc(a);
+            f.heap.dealloc(b);
+            f.heap.dealloc(b);
+            let d = f.heap.alloc(64, 16);
+            let e = f.heap.alloc(128, 16);
+            let (d, e) = (d as usize, e as usize);
+            assert!(d + 64 <= e || e + 128 <= d, "{d:#x} {e:#x}");
+        }
+    }
+
+    #[test]
+    fn the_last_block_is_known_after_it_is_merged_into_another() {
+        let mut f = Fixture::new();
+        // SAFETY: pointers come from the heap and are freed once.
+        unsafe {
+            let a = f.heap.alloc(100, 16);
+            // Merged with all that follows, which was the last block.
+            f.heap.dealloc(a);
+            assert_eq!(f.heap.last, f.heap.base());
+            let large = f.heap.alloc(100_000, 16);
+            assert_eq!(large, a);
+            f.heap.dealloc(large);
+            assert_eq!(f.heap.used_bytes(), 0);
         }
     }
 

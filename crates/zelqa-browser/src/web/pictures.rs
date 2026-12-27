@@ -95,27 +95,41 @@ impl Pictures {
 /// of most pages, and no more to unpack than it need be.
 const TAKEN_AT: u32 = 640;
 
-/// From a set that says how wide each is: the narrowest that is wide enough, and else
-/// the widest. `None` for a set that does not say.
-fn wide_enough(set: &str) -> Option<&str> {
-    let mut words = set.split_ascii_whitespace();
+/// From a set that says how wide each is: the narrowest that is as wide as `wanted`,
+/// and else the widest. `None` for a set that does not say.
+fn wide_enough(set: &str, wanted: u32) -> Option<&str> {
+    let mut rest = set;
     let mut best: Option<(u32, &str)> = None;
-    let mut address = None;
-    for word in &mut words {
-        let said = word.trim_end_matches(',');
-        match said.strip_suffix('w').and_then(|n| n.parse::<u32>().ok()) {
-            Some(width) if address.is_some() => {
-                let here = (width, address.take().unwrap_or_default());
-                best = Some(match best {
-                    Some(was) if was.0 >= TAKEN_AT && (width < TAKEN_AT || width >= was.0) => was,
-                    Some(was) if was.0 < TAKEN_AT && width <= was.0 => was,
-                    _ => here,
-                });
-            }
-            _ => address = Some(word.trim_start_matches(',')),
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_ascii_whitespace() || c == ',');
+        if rest.is_empty() {
+            break;
         }
+        // An address may hold commas and no space; what it is said to be ends at one.
+        let end = rest.find(|c: char| c.is_ascii_whitespace());
+        let (address, after) = rest.split_at(end.unwrap_or(rest.len()));
+        if address.ends_with(',') {
+            rest = after;
+            continue;
+        }
+        let (said, after) = after.split_once(',').unwrap_or((after, ""));
+        rest = after;
+        let width = said
+            .trim()
+            .strip_suffix('w')
+            .and_then(|n| n.parse::<u32>().ok());
+        // What is written into the address itself stands for a picture to come.
+        let Some(width) = width.filter(|_| !address.starts_with("data:")) else {
+            continue;
+        };
+        let here = (width, address);
+        best = Some(match best {
+            Some(was) if was.0 >= wanted && (width < wanted || width >= was.0) => was,
+            Some(was) if was.0 < wanted && width <= was.0 => was,
+            _ => here,
+        });
     }
-    best.map(|b| b.1).filter(|a| !a.is_empty())
+    best.map(|b| b.1)
 }
 
 /// Where the picture of `<img>` is. Pages that put it in later by script keep it in
@@ -127,7 +141,12 @@ pub fn source(el: &Element) -> Option<&str> {
     };
     // A set by widths holds the real pictures; `src` beside it is often a tiny one to
     // show while the right one is on its way.
-    if let Some(chosen) = said("srcset").and_then(wide_enough) {
+    // Where the page says how wide the picture is shown, no wider is asked for.
+    let shown = said("sizes")
+        .and_then(|s| s.strip_suffix("px"))
+        .and_then(|n| n.parse::<u32>().ok());
+    let wanted = shown.unwrap_or(TAKEN_AT).clamp(1, TAKEN_AT);
+    if let Some(chosen) = said("srcset").and_then(|set| wide_enough(set, wanted)) {
         return Some(chosen);
     }
     let own = said("src");

@@ -258,7 +258,7 @@ fn ask_the_service(display: u64) -> ! {
         loop {
             // The fetch gives up by itself after a while.
             if let Some(done) = web.fetched(number) {
-                break done.ok();
+                break done.ok().filter(|answer| answer.status != 0);
             }
             must(alarm(events, 20_000_000) == 0, "no alarm");
             recv_handle(events, &mut message, &mut 0);

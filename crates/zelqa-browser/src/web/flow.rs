@@ -573,8 +573,10 @@ impl Flow {
         let least_h = own_h(&look.least[1]);
         // What could be scrolled to in it would never be seen: it is as high as it needs.
         // Nor may the box around it hold it lower, or what comes after would lie over it.
-        let scrolls = look.scrolls || b.kids.iter().any(|k| k.is_block() && k.look.scrolls);
-        let most_h = own_h(&look.most[1]).filter(|_| !scrolls);
+        // A box that cuts off what is over, as a folded menu does, holds it all the same.
+        let scrolls =
+            look.scrolls || (!look.cut && b.kids.iter().any(|k| k.is_block() && k.look.scrolls));
+        let most_h = own_h(&look.most[1]).filter(|&most| !scrolls || (!look.scrolls && most == 0));
         let within = |h: i32| {
             let h = most_h.map_or(h, |most| h.min(most));
             least_h.map_or(h, |least| h.max(least))
