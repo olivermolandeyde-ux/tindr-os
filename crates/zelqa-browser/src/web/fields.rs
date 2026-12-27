@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 use super::dom::Dom;
-use crate::html::Element;
+use crate::html::{Element, windows_1252};
 
 /// The longest text a field takes, and the most that is sent, in bytes.
 pub const MOST_WRITTEN: usize = 256 * 1024;
@@ -339,6 +339,7 @@ impl Fields {
         if method == "dialog" {
             return None;
         }
+        let old = old_letters(dom, of_form);
         let mut body = String::new();
         for at in 0..dom.nodes.len() {
             let el = dom.nodes[at].el;
@@ -369,7 +370,7 @@ impl Fields {
                         if !body.is_empty() {
                             body.push('&');
                         }
-                        encode(name, &mut body);
+                        encode(name, old, &mut body);
                         body.push('.');
                         body.push_str(axis);
                         body.push_str("=0");
@@ -388,9 +389,9 @@ impl Fields {
                 if !body.is_empty() {
                     body.push('&');
                 }
-                encode(name, &mut body);
+                encode(name, old, &mut body);
                 body.push('=');
-                encode(&value, &mut body);
+                encode(&value, old, &mut body);
             }
         }
         Some(Sending {
@@ -503,9 +504,49 @@ fn value_of(dom: &Dom<'_>, option: usize) -> String {
     said.map_or_else(words, ToString::to_string)
 }
 
-fn encode(text: &str, out: &mut String) {
+/// Whether the form is sent in the older Western letters: it asks for them, or asks
+/// for nothing and the page says it is written in them.
+fn old_letters(dom: &Dom<'_>, form: &Element) -> bool {
+    let old = |said: &str| {
+        let said = said.to_ascii_lowercase();
+        said.contains("iso-8859-1") || said.contains("windows-1252")
+    };
+    if let Some(asked) = form.attr("accept-charset") {
+        return old(asked) && !asked.to_ascii_lowercase().contains("utf-8");
+    }
+    dom.nodes.iter().any(|node| {
+        let el = node.el;
+        el.tag == "meta"
+            && (el.attr("charset").is_some_and(old)
+                || el
+                    .attr("content")
+                    .is_some_and(|c| c.contains("charset=") && old(c)))
+    })
+}
+
+/// The bytes of `text` in the older letters; what has no place there goes as its number.
+fn old_bytes(text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        let high = (128..160u32).find(|&n| windows_1252(n) == Some(c));
+        match u8::try_from(u32::from(c)) {
+            Ok(b) if !(128..160).contains(&b) => out.push(b),
+            _ => match high {
+                Some(n) => out.push(n as u8),
+                None => out.extend_from_slice(format!("&#{};", u32::from(c)).as_bytes()),
+            },
+        }
+    }
+    out
+}
+
+fn encode(text: &str, old: bool, out: &mut String) {
     let mut before = 0;
-    for b in text.bytes() {
+    let bytes = match old {
+        true => old_bytes(text),
+        false => text.as_bytes().to_vec(),
+    };
+    for b in bytes {
         match b {
             b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
                 out.push(char::from(b));

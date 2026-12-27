@@ -3977,3 +3977,31 @@ fn an_area_of_no_size_fills_its_grid_cell_too() {
     let (shown, _) = typed(body, |_, _| {});
     assert_eq!(shown.layout.interactive[0].rect.w, 190);
 }
+
+#[test]
+fn a_form_of_an_old_page_is_sent_in_its_letters() {
+    let sent = |head: &str, form: &str| {
+        let page = format!(
+            "<html><head>{head}</head><body><form {form}><input name=q value='blåbær €π'>\
+             <button name=go>Go</button></form></body></html>"
+        );
+        let root = parse_page(&page).root;
+        let dom = Dom::new(&root);
+        let fields = Fields::default();
+        fields.send(&dom, called(&dom, "q")).expect("sent").body
+    };
+    let new = "q=bl%C3%A5b%C3%A6r+%E2%82%AC%CF%80&go=";
+    // The euro has a place among the old letters; pi has none and goes as its number.
+    let old = "q=bl%E5b%E6r+%80%26%23960%3B&go=";
+    assert_eq!(sent("<meta charset=utf-8>", ""), new);
+    assert_eq!(sent("<meta charset=ISO-8859-1>", ""), old);
+    assert_eq!(sent("<meta charset=\"windows-1252\">", ""), old);
+    let spelled = "<meta http-equiv=content-type content='text/html; charset=iso-8859-1'>";
+    assert_eq!(sent(spelled, ""), old);
+    // What the form asks for counts before what the page is written in.
+    assert_eq!(
+        sent("<meta charset=iso-8859-1>", "accept-charset=UTF-8"),
+        new
+    );
+    assert_eq!(sent("", "accept-charset='iso-8859-1'"), old);
+}
