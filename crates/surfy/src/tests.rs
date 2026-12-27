@@ -278,7 +278,7 @@ fn a_hit_says_where_it_is_in_words_and_looks_like_something() {
         snippet: snippet.into(),
         icon: None,
     };
-    let page = crate::server::page("fjell", &[hit("Fjell", "Høyt.")], 3);
+    let page = crate::server::page("fjell", &[hit("Fjell", "Høyt.")], 3, &[]);
     assert!(
         page.contains("</span>sted.no › om › norges fjell</p>"),
         "{page}"
@@ -288,7 +288,12 @@ fn a_hit_says_where_it_is_in_words_and_looks_like_something() {
     assert!(page.contains("<form action=\"/\" method=\"get\""));
     assert!(page.contains("name=\"q\" value=\"fjell\""));
     // The words asked for stand out, and nothing of a page gets in as markup.
-    let marked = crate::server::page("høyt \"<i>", &[hit("<i>", "Det er Høyt her <script>")], 1);
+    let marked = crate::server::page(
+        "høyt \"<i>",
+        &[hit("<i>", "Det er Høyt her <script>")],
+        1,
+        &[],
+    );
     assert!(
         marked.contains("<b>Høyt</b> her &lt;script&gt;"),
         "{marked}"
@@ -298,7 +303,7 @@ fn a_hit_says_where_it_is_in_words_and_looks_like_something() {
         "{marked}"
     );
     assert!(!marked.contains("<i>") && !marked.contains("<script>"));
-    let front = crate::server::page("", &[], 7);
+    let front = crate::server::page("", &[], 7, &[]);
     assert!(front.contains("class=\"front\"") && front.contains("name=\"q\" value=\"\""));
 }
 
@@ -368,7 +373,7 @@ fn a_hit_shows_its_sites_picture_which_is_kept_and_served_from_here() {
     std::fs::remove_file(&path).unwrap();
     assert_eq!(again.icon("a.no"), Some(png.as_slice()));
     assert_eq!(again.len(), 2);
-    let page = crate::server::page("fjell", &again.search("fjell", 5), 2);
+    let page = crate::server::page("fjell", &again.search("fjell", 5), 2, &[]);
     assert!(
         page.contains("<img class=\"mark\" src=\"/ikon/a.no\""),
         "{page}"
@@ -480,7 +485,7 @@ fn nothing_of_a_page_is_markup_even_where_it_is_bold_and_long_places_are_cut() {
         snippet: "<img/onerror=x>fjell og i dalen".into(),
         icon: None,
     };
-    let page = crate::server::page("fjell i og img", std::slice::from_ref(&hit), 1);
+    let page = crate::server::page("fjell i og img", std::slice::from_ref(&hit), 1, &[]);
     assert!(
         page.contains("<b>&lt;img/onerror=x&gt;fjell</b> og i dalen"),
         "{page}"
@@ -495,7 +500,7 @@ fn nothing_of_a_page_is_markup_even_where_it_is_bold_and_long_places_are_cut() {
         url: format!("https://a.no/{}", "x".repeat(50)),
         ..hit
     };
-    let page = crate::server::page("og", &[long], 1);
+    let page = crate::server::page("og", &[long], 1, &[]);
     assert!(
         page.contains(&format!("a.no › {}…</p>", "x".repeat(31))),
         "{page}"
@@ -512,4 +517,189 @@ fn nothing_of_a_page_is_markup_even_where_it_is_bold_and_long_places_are_cut() {
     ] {
         assert!(page.contains(rule), "{rule}");
     }
+}
+
+#[test]
+fn the_reading_stays_outside_its_own_networks_unless_told() {
+    let (address, asked) = site();
+    assert!(
+        crate::net::Web::new(false)
+            .get(&format!("{address}/"))
+            .is_err()
+    );
+    assert!(asked.lock().unwrap().is_empty());
+    assert!(
+        crate::net::Web::new(true)
+            .get(&format!("{address}/"))
+            .is_ok()
+    );
+}
+
+/// An icon file of one bitmap: `side` wide, `depth` bits, with its colours and rows.
+fn icon_of_rows(side: u8, depth: u8, colours: &[u8], rows: &[u8]) -> Vec<u8> {
+    let w = if side == 0 { 256u32 } else { u32::from(side) };
+    let mut picture = Vec::new();
+    for n in [40u32, w, 2 * w] {
+        picture.extend_from_slice(&n.to_le_bytes());
+    }
+    picture.extend_from_slice(&[1, 0, depth, 0]);
+    picture.extend_from_slice(&[0; 16]);
+    picture.extend_from_slice(&u32::try_from(colours.len() / 4).unwrap().to_le_bytes());
+    picture.extend_from_slice(&[0; 4]);
+    picture.extend_from_slice(colours);
+    picture.extend_from_slice(rows);
+    picture.resize(
+        picture.len() + (w as usize).div_ceil(32) * 4 * w as usize,
+        0,
+    );
+    let mut file = vec![0, 0, 1, 0, 1, 0, side, side, 0, 0, 1, 0, depth, 0];
+    file.extend_from_slice(&u32::try_from(picture.len()).unwrap().to_le_bytes());
+    file.extend_from_slice(&22u32.to_le_bytes());
+    file.extend(picture);
+    file
+}
+
+#[test]
+fn icons_of_every_kind_come_out_right_or_not_at_all() {
+    let first = |png: &[u8]| {
+        let p = zelqa_png::decode(png).unwrap().pixel(0, 0).unwrap();
+        [p.r, p.g, p.b, p.a]
+    };
+    // Numbered colours, held as blue, green, red.
+    let colours = [1, 2, 3, 0, 10, 20, 30, 0];
+    let rows = [1u8, 1, 1, 1].repeat(4);
+    let numbered = crate::icon::png_of(&icon_of_rows(4, 8, &colours, &rows)).unwrap();
+    assert_eq!(first(&numbered), [30, 20, 10, 255]);
+    // Thirty-two bits say themselves how much is seen through.
+    let soft = crate::icon::png_of(&icon_of_rows(2, 32, &[], &[9, 8, 7, 128].repeat(4)));
+    assert_eq!(first(&soft.unwrap()), [7, 8, 9, 128]);
+    // A large one is made smaller, not thrown away.
+    let large = icon_of_rows(0, 32, &[], &[9, 8, 7, 255].repeat(256 * 256));
+    let large = crate::icon::png_of(&large).expect("a picture");
+    assert_eq!(zelqa_png::decode(&large).unwrap().width(), 64);
+    // A PNG must unpack, and may be no larger than is kept.
+    let good = crate::icon::png_of(&ico(8)).unwrap();
+    let mut broken = good.clone();
+    let at = broken.len() - 20;
+    broken[at] ^= 0xff;
+    assert_eq!(crate::icon::png_of(&broken), None);
+    let mut long = good;
+    long.resize(crate::icon::MOST_ICON + 1, 0);
+    assert_eq!(crate::icon::png_of(&long), None);
+}
+
+#[test]
+fn a_page_may_point_to_an_apple_icon_and_only_a_readable_one() {
+    let at = zelqa_fetch::Url::parse("https://a.no/x/").unwrap();
+    let page = "<link rel=icon href=a.ico><link rel=apple-touch-icon href=b.png>\
+                <link rel=icon href=c.svg><link rel=stylesheet href=d.css>";
+    let found = crate::text::read(page, &at).icons;
+    assert_eq!(
+        found,
+        ["https://a.no:443/x/b.png", "https://a.no:443/x/a.ico"]
+            .map(|u| { at.join(u).unwrap().text() })
+    );
+}
+
+#[test]
+fn a_picture_is_not_fetched_from_another_site_or_past_its_rules() {
+    let (elsewhere, other) = site();
+    for (rules, head) in [
+        ("", format!("<link rel=icon href={elsewhere}/a.png>")),
+        (
+            "User-agent: *\nDisallow: /eget.png\nDisallow: /favicon.ico",
+            String::from("<link rel=icon href=/eget.png>"),
+        ),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let log = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let request = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+                log.lock()
+                    .unwrap()
+                    .push((path.clone(), std::time::Instant::now()));
+                let body = match path.as_str() {
+                    "/robots.txt" => rules.to_string(),
+                    _ => format!("{head}<title>Hjem</title><p>fjell</p>"),
+                };
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 X\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let limits = Limits {
+            pages_per_site: 1,
+            delay: Duration::from_millis(120),
+            publish_every: 10,
+            local: true,
+        };
+        crawl(&[format!("{address}/")], limits, &mut |_| {}, &mut |_| {});
+        let asked = asked.lock().unwrap().clone();
+        let paths: Vec<&str> = asked.iter().map(|a| a.0.as_str()).collect();
+        if rules.is_empty() {
+            assert_eq!(paths, ["/robots.txt", "/", "/favicon.ico"]);
+            // The picture waits its turn like a page.
+            assert!(asked[2].1 - asked[1].1 >= Duration::from_millis(110));
+        } else {
+            assert_eq!(paths, ["/robots.txt", "/"]);
+        }
+    }
+    assert!(
+        other.lock().unwrap().is_empty(),
+        "another site is not asked"
+    );
+}
+
+#[test]
+fn the_pages_say_what_they_must_to_the_browser() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut index = Index::default();
+    index.add(document("https://snl.no/a", "A", "fjell"));
+    index.add(document("https://snl.no/b", "B", "dal"));
+    index.add(document("https://vg.no/c", "C", "sjø"));
+    assert_eq!(index.sites(), ["snl.no", "vg.no"]);
+    let shared = Arc::new(std::sync::RwLock::new(index));
+    std::thread::spawn(move || crate::server::serve(listener, shared));
+    let ask = |path: &str| {
+        let mut stream = std::net::TcpStream::connect(address).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+        let mut got = Vec::new();
+        stream.read_to_end(&mut got).unwrap();
+        got
+    };
+    let text = |path: &str| String::from_utf8_lossy(&ask(path)).into_owned();
+    let front = text("/");
+    assert!(front.contains("default-src 'none'; style-src 'unsafe-inline'; img-src 'self'"));
+    assert!(front.contains("autofocus") && front.contains("src=\"/merke.png\""));
+    let none = text("/?q=ingenting");
+    assert!(none.contains("Surfy har lest: <a href=\"https://snl.no/\">snl.no</a> <a"));
+    assert!(!none.contains("autofocus"));
+    assert!(text("/?q=fjell").contains("a:visited{"));
+    for path in ["/merke.png", "/favicon.ico"] {
+        let got = ask(path);
+        let at = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let png = zelqa_png::decode(&got[at + 4..]).expect("a picture");
+        assert_eq!(png.width(), 128, "{path}");
+    }
+    assert!(text("/ikon/snl.no/../x").starts_with("HTTP/1.1 404"));
+    // A piece from further into a text says that it is.
+    let hit = document(
+        "https://a.no/",
+        "T",
+        &format!("{}fjell slutt", "ord ".repeat(20)),
+    );
+    let mut index = Index::default();
+    index.add(hit);
+    assert!(index.search("fjell", 1)[0].snippet.starts_with("… ord"));
 }

@@ -58,6 +58,18 @@ impl Index {
         self.icons.get(host).map(Vec::as_slice)
     }
 
+    /// The names of the sites something has been read of, in order.
+    pub fn sites(&self) -> Vec<&str> {
+        let mut sites: Vec<&str> = self
+            .documents
+            .iter()
+            .filter_map(|d| host_in(&d.url))
+            .collect();
+        sites.sort_unstable();
+        sites.dedup();
+        sites
+    }
+
     pub fn len(&self) -> usize {
         self.documents.len()
     }
@@ -153,14 +165,17 @@ impl Index {
                 flat(&d.text)
             )?;
         }
-        // A line with no address is a picture.
-        for (host, png) in &self.icons {
-            let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
-            writeln!(file, "\ticon\t{host}\t{hex}")?;
-        }
         file.flush()?;
         file.get_ref().sync_all()?;
-        std::fs::rename(new, path)
+        std::fs::rename(&new, path)?;
+        // The pictures, one a line: the site's name and the bytes in hex.
+        let mut icons = String::new();
+        for (host, png) in &self.icons {
+            let hex: String = png.iter().map(|b| format!("{b:02x}")).collect();
+            icons.push_str(&format!("{host}\t{hex}\n"));
+        }
+        std::fs::write(&new, icons)?;
+        std::fs::rename(&new, path.with_extension("icons"))
     }
 
     pub fn load(path: &Path) -> std::io::Result<Self> {
@@ -171,20 +186,21 @@ impl Index {
             else {
                 continue;
             };
-            if url.is_empty() {
-                if title == "icon"
-                    && let Some((host, hex)) = text.split_once('\t')
-                    && let Some(png) = unhex(hex)
-                {
-                    index.set_icon(host, png);
-                }
-                continue;
-            }
             index.add(Document {
                 url: url.to_string(),
                 title: title.to_string(),
                 text: text.to_string(),
             });
+        }
+        for line in std::fs::read_to_string(path.with_extension("icons"))
+            .unwrap_or_default()
+            .lines()
+        {
+            if let Some((host, hex)) = line.split_once('\t')
+                && let Some(png) = unhex(hex)
+            {
+                index.set_icon(host, png);
+            }
         }
         Ok(index)
     }

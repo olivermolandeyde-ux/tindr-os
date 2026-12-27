@@ -126,7 +126,9 @@ fn icon_of(web: &mut Web, site: &mut Site, page: &Url, said: &[String]) -> Optio
         let Some(url) = Url::parse(&address) else {
             continue;
         };
-        if host_of(&url) == site.host && !site.rules.allows(&url.path) {
+        // Only from the site itself, under its rules and with its pauses: a page does not
+        // get to send the reading anywhere it likes.
+        if host_of(&url) != site.host || !site.rules.allows(&url.path) {
             continue;
         }
         std::thread::sleep(site.next.saturating_duration_since(Instant::now()));

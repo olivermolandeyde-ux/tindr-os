@@ -9,9 +9,10 @@ struct Merke {
     var navn: String
 }
 
-/// The shortcuts of a browser that has not been told any.
 /// The search engine ZELQA comes with.
 fn surfy() -> String { return "https://surfy.konfidensiell.no/" }
+
+/// The shortcuts of a browser that has not been told any.
 
 fn faste() -> [Merke] {
     return [

@@ -60,7 +60,7 @@ const STYLE: &str = "\
 *{box-sizing:border-box}\
 body{font-family:sans-serif;margin:0;background:#0b1216;color:#e8eef1;line-height:1.55}\
 .front{max-width:620px;margin:0 auto;padding:96px 20px 40px;text-align:center}\
-.ring{width:56px;height:56px;margin:0 auto 16px;border:5px solid #c6d2dc;border-radius:33px;border-right-color:#8cc2ff}\
+.planet{display:block;margin:0 auto 12px}\
 .front .brand{font-size:64px;font-weight:700;letter-spacing:-1px;margin:0 0 24px;color:#f1f6fa}\
 .top{border-bottom:1px solid #1d2228;background:#10171d}\
 .top .in{max-width:720px;margin:0 auto;padding:16px 20px;display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px}\
@@ -78,16 +78,23 @@ img.mark{background:#e8eef1;border-radius:6px;padding:2px;object-fit:contain}\
 .mark{display:inline-block;flex:none;width:22px;height:22px;line-height:22px;border-radius:11px;color:#f1f6fa;text-align:center;font-weight:700;font-size:12px}\
 h2{font-size:20px;font-weight:600;line-height:1.35;margin:0 0 6px}\
 a{color:#8cc2ff;text-decoration:none}\
+a:visited{color:#c3a6ff}\
 a:hover{text-decoration:underline}\
+button:hover{background:#e8eef1}\
+button:focus-visible{outline:2px solid #8cc2ff;outline-offset:2px}\
+.brand:visited{color:#f1f6fa}\
+.sites{color:#9ba6b1;font-size:15px}\
 .about{margin:0;color:#c0c9d1;font-size:15px}\
 .about b{color:#f1f6fa}\
 .foot{color:#7d8893;font-size:13px;margin:32px 0 0}";
 
 /// The field to search in, holding what was asked.
 fn field(asked: &str) -> String {
+    // With nothing asked yet, writing begins at once.
+    let focus = if asked.is_empty() { " autofocus" } else { "" };
     format!(
         "<form action=\"/\" method=\"get\" role=\"search\"><div class=\"field\">\
-         <input type=\"text\" name=\"q\" value=\"{asked}\" placeholder=\"Søk med Surfy\" \
+         <input type=\"text\"{focus} name=\"q\" value=\"{asked}\" placeholder=\"Søk med Surfy\" \
          aria-label=\"Søk med Surfy\" maxlength=\"{MOST_QUESTION}\"><button>Søk</button></div></form>"
     )
 }
@@ -165,14 +172,14 @@ fn sign(place: &str) -> (String, &'static str) {
 }
 
 /// The page for a question, or the front page for none.
-pub fn page(question: &str, hits: &[Hit], pages: usize) -> String {
+pub fn page(question: &str, hits: &[Hit], pages: usize, sites: &[&str]) -> String {
     let asked = escaped(question);
     let foot =
         format!("<p class=\"foot\">Surfy søker i {pages} sider fra utvalgte nettsteder.</p>");
     let body = if question.is_empty() {
         let field = field("");
         format!(
-            "<div class=\"front\"><div class=\"ring\"></div><h1 class=\"brand\">Surfy</h1>{field}{foot}</div>"
+            "<div class=\"front\"><img class=\"planet\" src=\"/merke.png\" width=\"64\" height=\"64\" alt=\"\"><h1 class=\"brand\">Surfy</h1>{field}{foot}</div>"
         )
     } else {
         let mut body = format!(
@@ -181,9 +188,20 @@ pub fn page(question: &str, hits: &[Hit], pages: usize) -> String {
             field(&asked)
         );
         match hits.len() {
-            0 => body.push_str(&format!(
-                "<p>Ingen treff for «{asked}». Prøv andre eller færre ord.</p>"
-            )),
+            0 => {
+                body.push_str(&format!(
+                    "<p>Ingen treff for «{asked}». Prøv andre eller færre ord.</p>"
+                ));
+                // What can be searched, so that nobody wonders why nothing was found.
+                if !sites.is_empty() {
+                    body.push_str("<p class=\"sites\">Surfy har lest:");
+                    for site in sites {
+                        let site = escaped(site);
+                        body.push_str(&format!(" <a href=\"https://{site}/\">{site}</a>"));
+                    }
+                    body.push_str("</p>");
+                }
+            }
             _ => body.push_str(&format!("<p class=\"asked\">Treff for «{asked}»</p>")),
         }
         for hit in hits {
@@ -207,7 +225,10 @@ pub fn page(question: &str, hits: &[Hit], pages: usize) -> String {
                  <h2><a href=\"{url}\">{title}</a></h2><p class=\"about\">{snippet}</p></div>",
                 place = escaped(&place),
                 url = escaped(&hit.url),
-                title = escaped(&hit.title),
+                title = match hit.title.trim() {
+                    "" => escaped(&place),
+                    title => escaped(title),
+                },
                 snippet = marked(&hit.snippet, question),
             ));
         }
@@ -219,12 +240,40 @@ pub fn page(question: &str, hits: &[Hit], pages: usize) -> String {
         "<!doctype html><html lang=\"nb\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width\">\
          <meta name=\"color-scheme\" content=\"dark\">\
+         <link rel=\"icon\" type=\"image/png\" href=\"/merke.png\">\
          <title>{}Surfy</title><style>{STYLE}</style></head><body>{body}</body></html>",
         match question {
             "" => String::new(),
             _ => format!("{asked} – "),
         }
     )
+}
+
+/// The sign of Surfy, a planet with a ring, drawn here: four samples to a pixel.
+fn planet() -> Vec<u8> {
+    const SIDE: usize = 128;
+    let mut rows = Vec::with_capacity(SIDE * (1 + SIDE * 4));
+    let inside = |x: f32, y: f32| {
+        let (dx, dy) = (x - 64.0, y - 64.0);
+        let far = (dx * dx + dy * dy).sqrt();
+        let ball = (30.0..=40.0).contains(&far);
+        // The ring lies flat and a little tilted.
+        let (u, v) = (dx * 0.94 - dy * 0.34, dx * 0.34 + dy * 0.94);
+        let way = ((u / 58.0).powi(2) + (v / 20.0).powi(2)).sqrt();
+        // Behind the ball it is not seen.
+        ball || ((0.86..=1.06).contains(&way) && !(far < 40.0 && v < 0.0))
+    };
+    for y in 0..SIDE {
+        rows.push(0);
+        for x in 0..SIDE {
+            let hit = [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)]
+                .iter()
+                .filter(|s| inside(x as f32 + s.0, y as f32 + s.1))
+                .count();
+            rows.extend_from_slice(&[0x9c, 0xc4, 0xee, (hit * 255 / 4) as u8]);
+        }
+    }
+    crate::icon::png_from(SIDE as u32, SIDE as u32, &rows).unwrap_or_default()
 }
 
 /// The status line's end, what kind of thing is sent, and it.
@@ -239,7 +288,7 @@ fn answer(request: &str, index: &Index) -> Answer {
     let mut parts = request.split_whitespace();
     let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     if method != "GET" && method != "HEAD" {
-        return html("405 Method Not Allowed", page("", &[], index.len()));
+        return html("405 Method Not Allowed", page("", &[], index.len(), &[]));
     }
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
     if let Some(png) = path
@@ -248,8 +297,11 @@ fn answer(request: &str, index: &Index) -> Answer {
     {
         return ("200 OK", "image/png", png.to_vec());
     }
+    if path == "/merke.png" || path == "/favicon.ico" {
+        return ("200 OK", "image/png", planet());
+    }
     if path != "/" {
-        return html("404 Not Found", page("", &[], index.len()));
+        return html("404 Not Found", page("", &[], index.len(), &[]));
     }
     let question = query
         .split('&')
@@ -263,7 +315,7 @@ fn answer(request: &str, index: &Index) -> Answer {
         .collect();
     let question = question.trim();
     let hits = index.search(question, MOST_HITS);
-    html("200 OK", page(question, &hits, index.len()))
+    html("200 OK", page(question, &hits, index.len(), &index.sites()))
 }
 
 fn talk(mut stream: TcpStream, index: &RwLock<Index>) -> std::io::Result<()> {

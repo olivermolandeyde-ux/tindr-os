@@ -9,6 +9,8 @@ pub const MOST_ICON: usize = 64 * 1024;
 const WIDEST: u32 = 256;
 /// The size looked for in a file that holds several: sharp at twice the size shown.
 const WANTED: u32 = 48;
+/// A bitmap is made no larger than this: stored unpacked, more would be too much.
+const MOST_SIDE: usize = 64;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
 fn le16(data: &[u8], at: usize) -> Option<u32> {
@@ -24,13 +26,17 @@ fn le32(data: &[u8], at: usize) -> Option<u32> {
 /// A PNG of the picture in `data`.
 pub fn png_of(data: &[u8]) -> Option<Vec<u8>> {
     if data.starts_with(PNG) {
+        if data.len() > MOST_ICON {
+            return None;
+        }
+        // Its size is asked before it is unpacked, and then it must unpack.
         let side = |at: usize| {
             data.get(at..at + 4)
                 .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
         };
         let (w, h) = (side(16)?, side(20)?);
         let fits = (1..=WIDEST).contains(&w) && (1..=WIDEST).contains(&h);
-        return (fits && data.len() <= MOST_ICON).then(|| data.to_vec());
+        return (fits && zelqa_png::decode(data).is_ok()).then(|| data.to_vec());
     }
     // An icon file: two zero bytes, a one, how many pictures, and sixteen bytes for each.
     if le16(data, 0)? != 0 || le16(data, 2)? != 1 {
@@ -118,12 +124,31 @@ fn bitmap(data: &[u8]) -> Option<Vec<u8>> {
             rgba.extend_from_slice(&[r, g, b, a]);
         }
     }
-    let png = png_from(w as u32, h as u32, &rgba)?;
+    let (w, h, rows) = smaller(w, h, rgba);
+    let png = png_from(w as u32, h as u32, &rows)?;
     (png.len() <= MOST_ICON).then_some(png)
 }
 
+/// A picture wider or taller than is ever shown, every so-many of its pixels taken.
+fn smaller(w: usize, h: usize, rows: Vec<u8>) -> (usize, usize, Vec<u8>) {
+    let step = w.max(h).div_ceil(MOST_SIDE);
+    if step <= 1 {
+        return (w, h, rows);
+    }
+    let (nw, nh) = (w.div_ceil(step), h.div_ceil(step));
+    let mut out = Vec::with_capacity(nh * (1 + nw * 4));
+    for y in 0..nh {
+        out.push(0);
+        for x in 0..nw {
+            let at = y * step * (1 + w * 4) + 1 + x * step * 4;
+            out.extend_from_slice(&rows[at..at + 4]);
+        }
+    }
+    (nw, nh, out)
+}
+
 /// The rows, each with its filter byte, as a PNG: stored as they are, not packed.
-fn png_from(w: u32, h: u32, rows: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn png_from(w: u32, h: u32, rows: &[u8]) -> Option<Vec<u8>> {
     let mut z = vec![0x78, 0x01];
     let blocks = rows.len().div_ceil(0xffff);
     for (i, block) in rows.chunks(0xffff).enumerate() {
