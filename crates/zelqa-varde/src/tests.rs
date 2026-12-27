@@ -8005,3 +8005,33 @@ fn a_new_page_has_a_line_from_the_start() {
     b.app.tick();
     assert_eq!(b.app.loading(), 12);
 }
+
+#[test]
+fn empty_stand_ins_for_what_scripts_would_bring_are_said_once() {
+    let boxes = "<div class='_skeleton_1a_1'><div class=t></div></div>\
+        <skeleton-loader><div></div></skeleton-loader>"
+        .repeat(30);
+    let words = |script: &str| {
+        let body = std::format!(
+            "<style>div{{height:100px}}</style>{script}<p>Øverst</p>{boxes}\
+             <div class=skeleton>Har ord</div><p>Nederst</p>"
+        );
+        let page = crate::web::Page::new(&body, "https://s.no/");
+        let layout = page.laid(800);
+        let said = layout.paints.iter().filter_map(|p| match p {
+            zelqa_browser::layout::Paint::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        (said.collect::<Vec<_>>().join(" "), layout.height)
+    };
+    let (said, high) = words("<script></script>");
+    assert_eq!(said.matches("skript").count(), 1, "{said}");
+    for kept in ["Øverst", "Har ord", "Nederst"] {
+        assert!(said.contains(kept), "{said}");
+    }
+    assert!(high < 600, "{high}");
+    // A page without scripts keeps what it has, whatever it calls it.
+    let (said, high) = words("");
+    assert!(!said.contains("skript"), "{said}");
+    assert!(high > 3000, "{high}");
+}

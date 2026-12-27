@@ -3156,3 +3156,11 @@ Prøvd mot den ekte forsiden på verten, sammenlignet med Chromium uten skript. 
 **Bildeformater Oliver vil ha (27. des.):** PNG, JPEG, ico og nå SVG virker. Mangler GIF,
 BMP, WebP og TIFF (i den rekkefølgen), og 3D-formatene OBJ og FBX, som krever en egen
 3D-visning (FBX er et lukket format). Ikke påbegynt.
+
+## 2026-12-27: VG åpner hos Oliver, men var tom nedover
+
+Video fra VirtualBox: forsiden vises, resten er hvitt ved rulling. VG sender bare de fem
+øverste sakene ferdige og 108 tomme skjelettbokser som skriptene skal fylle. Tomme bokser
+merket «skeleton»/«shimmer» tas nå ut på sider med skript, og det sies én gang at innholdet
+kommer med skript. Siden gikk fra 85 000 til 11 000 punkter. Sakene skriptene henter, vises
+fortsatt ikke: det krever JavaScript.

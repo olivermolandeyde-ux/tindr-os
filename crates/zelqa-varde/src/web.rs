@@ -106,6 +106,9 @@ impl Page {
         let mut doc = parse_page(content);
         drop_what_is_not_shown(&mut doc.root);
         let scripted = doc.root.find_tag("script").is_some();
+        if scripted {
+            drop_waiting_boxes(&mut doc.root, &mut false);
+        }
         let base = doc.root.find_tag("base").and_then(|b| b.attr("href"));
         let base = base.and_then(|href| zelqa_fetch::Url::parse(address)?.join(href));
         let base = base.map_or_else(|| address.to_string(), |url| url.text());
@@ -887,6 +890,48 @@ fn holds_fields(el: &Element) -> bool {
 }
 
 /// What a page says to nobody: what it hides, and drawings that are not drawn here.
+/// What is said once where a page holds room open for what its scripts were to bring.
+const NOT_BROUGHT: &str = "Her kommer innholdet med skript, som ZELQA ikke kjører ennå.";
+
+/// Takes out the empty grey boxes a page shows while its scripts fetch what goes in
+/// them. They are never filled here, and there may be screen after screen of them.
+fn drop_waiting_boxes(el: &mut Element, said: &mut bool) {
+    let mut at = 0;
+    while at < el.children.len() {
+        let waits = match &mut el.children[at] {
+            Node::Element(inner) if is_waiting_box(inner) => true,
+            Node::Element(inner) => {
+                drop_waiting_boxes(inner, said);
+                false
+            }
+            _ => false,
+        };
+        if !waits {
+            at += 1;
+        } else if *said {
+            el.children.remove(at);
+        } else {
+            el.children[at] = paragraph(NOT_BROUGHT);
+            *said = true;
+            at += 1;
+        }
+    }
+}
+
+/// Named as a stand-in, and with no words and no picture of its own.
+fn is_waiting_box(el: &Element) -> bool {
+    let named = |name: &str| {
+        let name = name.to_ascii_lowercase();
+        name.contains("skeleton") || name.contains("shimmer")
+    };
+    let class = el.attr("class").unwrap_or("");
+    (named(&el.tag) || class.split_ascii_whitespace().any(named))
+        && !matches!(el.tag.as_str(), "html" | "body" | "img" | "svg")
+        && words(&el.text_shown()).is_empty()
+        && el.find_tag("img").is_none()
+        && !holds_fields(el)
+}
+
 fn drop_what_is_not_shown(el: &mut Element) {
     el.children.retain_mut(|child| {
         let Node::Element(inner) = child else {
