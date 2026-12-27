@@ -4079,3 +4079,15 @@ fn a_width_is_counted_by_the_box_that_says_so() {
     // With no such box it is the window that counts.
     assert_eq!(one(&shown, "#654321").2, 400);
 }
+
+#[test]
+fn a_line_that_may_not_be_broken_stays_so_when_its_spaces_are_kept() {
+    // As a headline is set: in pieces that are boxes of their own.
+    let css = "h2{margin:0;font-size:20px;width:60px;\
+        white-space:nowrap;white-space-collapse:preserve}\
+        span{display:inline-block;height:10px;width:50px;background:#123456}";
+    let shown = sized(css, "<h2><span></span> <span></span></h2>", 800);
+    let both = boxes(&shown, "#123456");
+    assert_eq!(both.len(), 2);
+    assert_eq!(both[0].1, both[1].1, "{both:?}");
+}

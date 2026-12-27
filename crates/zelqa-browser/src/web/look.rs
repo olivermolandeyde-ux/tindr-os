@@ -1727,13 +1727,31 @@ fn set(
                 _ => Letters::AsWritten,
             };
         }
-        "white-space" | "text-wrap" | "white-space-collapse" | "text-wrap-mode" => {
+        "white-space" => {
             look.spaces = match value {
                 "nowrap" => Spaces::NoWrap,
-                "pre" | "pre-wrap" | "break-spaces" | "preserve" => Spaces::Kept,
-                "pre-line" | "preserve-breaks" => Spaces::Lines,
-                "normal" | "wrap" | "collapse" => Spaces::Normal,
+                "pre" | "pre-wrap" | "break-spaces" => Spaces::Kept,
+                "pre-line" => Spaces::Lines,
+                "normal" => Spaces::Normal,
                 _ => look.spaces,
+            };
+        }
+        // The two halves of `white-space`. What one says does not undo the other: a
+        // line that may not be broken stays so when its spaces are to be kept.
+        "white-space-collapse" => {
+            look.spaces = match (value, look.spaces) {
+                (_, Spaces::NoWrap) => Spaces::NoWrap,
+                ("preserve" | "break-spaces", _) => Spaces::Kept,
+                ("preserve-breaks", _) => Spaces::Lines,
+                ("collapse", _) => Spaces::Normal,
+                (_, was) => was,
+            };
+        }
+        "text-wrap" | "text-wrap-mode" => {
+            look.spaces = match (value, look.spaces) {
+                ("nowrap", _) => Spaces::NoWrap,
+                ("wrap", Spaces::NoWrap) => Spaces::Normal,
+                (_, was) => was,
             };
         }
         "vertical-align" => {
