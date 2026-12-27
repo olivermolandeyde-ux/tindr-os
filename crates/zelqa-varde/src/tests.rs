@@ -6788,3 +6788,40 @@ fn the_keyboard_alone_reaches_the_fields_and_leaves_them() {
     let i = b.first(Kind::Web);
     assert_eq!(b.nodes()[i].page.as_ref().unwrap().writing(), None);
 }
+
+#[test]
+fn a_press_on_the_words_of_a_label_is_one_on_its_field() {
+    let mut b = nett();
+    let page = "<form action='/sok'><p><label><input type=checkbox name=c> Husk meg</label></p>\
+        <p><label for=n>Navnet ditt</label> <input id=n name=n></p>\
+        <label for=borte>Ingenting</label> <input type=submit></form>";
+    let disk = b.machine.0.clone();
+    disk.borrow_mut()
+        .pages
+        .insert(SKJEMA.into(), (200, page.into()));
+    visit(&mut b, SKJEMA);
+    let stops = {
+        let i = b.first(Kind::Web);
+        let page = b.nodes()[i].page.as_ref().expect("a page");
+        page.stops(page_wide(&b, i))
+    };
+    let labels: Vec<usize> = (0..stops.len())
+        .filter(|&n| matches!(stops[n].1, crate::web::Stop::Label(_)))
+        .collect();
+    assert_eq!(labels.len(), 2, "{stops:?}");
+    tap(&mut b, labels[0]);
+    tap(&mut b, labels[1]);
+    b.write("Ola");
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(last_fetch(&b), "http://fjell.no/sok?c=on&n=Ola");
+    // Tab goes from field to field and past their names.
+    visit(&mut b, SKJEMA);
+    b.key(Key::Tab);
+    b.write(" ");
+    b.key(Key::Tab);
+    b.write("Kai");
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(last_fetch(&b), "http://fjell.no/sok?c=on&n=Kai");
+}

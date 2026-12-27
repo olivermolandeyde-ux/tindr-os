@@ -28,7 +28,7 @@ Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
     `spreadMethod` (gjennomsiktighet på en gruppe legges på hver form for seg); EXIF-rotasjon (mobilbilder kan stå på siden), nedskalering av store bilder
     (gallerier kan nå grensen) Skjemaer virker: tekstfelt, passord, tekstområde,
     avkryssing, radioknapper, valg, send og nullstill, med GET og POST. Mangler: nedtrekksliste
-    (klikk går til neste valg), klikk på etiketten, lim inn, markering i felt, infokapsler.
+    (klikk går til neste valg), lim inn, markering i felt, infokapsler.
 11. [ ] Surfy på Olivers server.
 12. [ ] Skript (JavaScript).
 13. [ ] Én samlet prøve på HP-en, med Wi-Fi-passordet husket over omstart.

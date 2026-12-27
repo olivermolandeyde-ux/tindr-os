@@ -3,6 +3,7 @@
 //! links are.
 
 use alloc::collections::BTreeMap;
+use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -533,8 +534,21 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// The words that lead somewhere, or that name a field.
     fn link(&mut self, at: usize, rect: PxRect, cut: PxRect) {
-        let Some(href) = self.dom.nodes[at].el.attr("href") else {
+        let el = self.dom.nodes[at].el;
+        let action = if el.tag == "label" {
+            let Some(named) = fields::labelled(self.dom, at) else {
+                return;
+            };
+            Action::Button {
+                id: format!("label:{named}"),
+            }
+        } else if let Some(href) = el.attr("href") {
+            Action::Link {
+                href: href.to_string(),
+            }
+        } else {
             return;
         };
         let rect = cross(rect, cut);
@@ -543,7 +557,7 @@ impl<'a> Painter<'a> {
         }
         // Words of one link on one line are one place to click.
         if let Some(last) = self.layout.interactive.last_mut()
-            && matches!(&last.action, Action::Link { href: h } if h == href)
+            && last.action == action
             && last.rect.y == rect.y
             && last.rect.h == rect.h
             && rect.x >= last.rect.x
@@ -552,12 +566,7 @@ impl<'a> Painter<'a> {
             last.rect.w = (rect.x + rect.w - last.rect.x).max(last.rect.w);
             return;
         }
-        self.layout.interactive.push(Interactive {
-            rect,
-            action: Action::Link {
-                href: href.to_string(),
-            },
-        });
+        self.layout.interactive.push(Interactive { rect, action });
     }
 
     fn name(&mut self, at: usize, y: i32) {
@@ -717,7 +726,14 @@ impl<'a> Painter<'a> {
         }
         let mut linked = linked;
         let clicked = !linked && !hidden && frag.h > 0 && part != Part::Grounds;
-        if let Some(link) = frag.link.filter(|_| clicked) {
+        // A field inside its own label is pressed as itself.
+        let own = |link: usize| {
+            self.dom.nodes[link].el.tag == "label"
+                && frag
+                    .at
+                    .is_some_and(|at| fields::control(self.dom.nodes[at].el).is_some())
+        };
+        if let Some(link) = frag.link.filter(|&l| clicked && !own(l)) {
             self.link(link, rect, around.cut);
             linked = true;
         }

@@ -1548,7 +1548,7 @@ impl App {
         let stops = page.stops(width);
         let href = match stops.get(on) {
             Some((_, Stop::Link(href))) => href,
-            Some(&(_, Stop::Field(at))) => {
+            Some(&(_, Stop::Field(at) | Stop::Label(at))) => {
                 let did = page.press(at);
                 return self.did(id, did);
             }
@@ -1621,12 +1621,22 @@ impl App {
             Key::Tab => {
                 // Through the links, and past the last one on to what comes after.
                 let links = page.stops(width);
+                // The keyboard goes to the fields themselves, not to their names.
+                let labels = links.iter().map(|l| matches!(l.1, Stop::Label(_)));
+                let labels: Vec<bool> = labels.collect();
                 let next = match (on, mods.shift) {
                     (None, false) => Some(0),
                     (None, true) => links.len().checked_sub(1),
                     (Some(on), false) => Some(on + 1),
                     (Some(on), true) => on.checked_sub(1),
                 };
+                let mut next = next;
+                while next.is_some_and(|n| labels.get(n) == Some(&true)) {
+                    next = match mods.shift {
+                        false => next.map(|n| n + 1),
+                        true => next.and_then(|n| n.checked_sub(1)),
+                    };
+                }
                 let Some((next, link)) = next.and_then(|n| Some((n, links.get(n)?))) else {
                     page.blur();
                     self.link = None;
@@ -1639,7 +1649,7 @@ impl App {
                     Stop::Field(at) => {
                         page.enter(at);
                     }
-                    Stop::Link(_) => page.blur(),
+                    Stop::Link(_) | Stop::Label(_) => page.blur(),
                 }
                 let (top, foot) = (link.0.y * k, (link.0.y + link.0.h) * k);
                 if top < gone {
