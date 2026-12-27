@@ -29,3 +29,17 @@ konto.konfidensiell.no {
 		header_up X-Real-IP {remote_host}
 	}
 }
+
+# Surfy, the search engine (deploy/surfy on claude/ui-grunnmur), on the same port 443.
+surfy.konfidensiell.no {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	header Strict-Transport-Security "max-age=31536000"
+	request_body {
+		max_size 4KB
+	}
+	reverse_proxy 127.0.0.1:8088
+}
