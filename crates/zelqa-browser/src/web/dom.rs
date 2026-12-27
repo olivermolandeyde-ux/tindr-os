@@ -57,6 +57,8 @@ pub struct Dom<'a> {
     /// chosen, and what shows its placeholder. Unset, the page's own words count.
     pub(super) ticked: Option<BTreeSet<usize>>,
     pub(super) unwritten: BTreeSet<usize>,
+    /// The element that has the keyboard.
+    pub(super) focused: Option<usize>,
 }
 
 impl<'a> Dom<'a> {
@@ -68,6 +70,7 @@ impl<'a> Dom<'a> {
             winners: OnceCell::new(),
             ticked: None,
             unwritten: BTreeSet::new(),
+            focused: None,
         };
         dom.take(root, None, None);
         dom

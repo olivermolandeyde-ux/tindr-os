@@ -29,7 +29,8 @@ Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
     (gallerier kan nå grensen) Skjemaer virker: tekstfelt, passord, tekstområde,
     avkryssing, radioknapper, valg, send og nullstill, med GET og POST. Mangler: nedtrekksliste
     (klikk går til neste valg), markering i felt, å sette skrivemerket med pekeren, dato- og
-    glidefelt, filopplasting, infokapsler, skjema brutt av feil nøsting, skjemaer på sider i ISO-8859-1
+    glidefelt, filopplasting, infokapsler, skjema brutt av feil nøsting, `autofocus`, bakgrunnsbilder av SVG (rammeverkenes egne
+    haker og piler), skjemaer på sider i ISO-8859-1
     sender UTF-8, `required`, å velge flere i `select multiple`; et klikk kan treffe et felt
     som ligger under noe annet. Et skjema sendt med GET og passord havner i adressen
     og dermed i listen over besøkte sider, som i andre nettlesere.

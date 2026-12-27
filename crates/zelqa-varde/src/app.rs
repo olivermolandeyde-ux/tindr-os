@@ -352,7 +352,7 @@ impl App {
         for n in &self.host.tree.nodes {
             if let Some(page) = &n.page
                 && self.focus != Some(n.id)
-                && page.writing().is_some()
+                && page.has_focus()
             {
                 page.blur();
                 self.stale = true;
@@ -1592,8 +1592,12 @@ impl App {
         }
         let href = match stops.get(on) {
             Some((_, Stop::Link(href))) => href,
-            Some(&(_, Stop::Field(at) | Stop::Label(at))) => {
+            Some(&(_, Stop::Field(at))) => {
                 let did = page.press(at);
+                return self.did(id, did);
+            }
+            Some(&(_, Stop::Label(at))) => {
+                let did = page.press_label(at);
                 return self.did(id, did);
             }
             None => return,

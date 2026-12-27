@@ -188,9 +188,11 @@ textarea { padding: 2px; white-space: pre-wrap; font-family: monospace }
 select { box-sizing: border-box; padding: 1px 18px 1px 4px }
 input[type=submit], input[type=button], input[type=reset], input[type=file], input[type=image] { padding: 1px 6px;
   box-sizing: border-box; background: #efefef; text-align: center }
-input[type=checkbox], input[type=radio] { box-sizing: border-box; padding: 0; margin: 3px 3px 3px 4px }
+input[type=checkbox], input[type=radio] { border: 0; background: transparent; box-sizing: border-box; padding: 0; margin: 3px 3px 3px 4px }
 input[type=radio] { border-radius: 50% }
 input[type=hidden] { display: none }
+input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible {
+  outline: 2px solid #0b57d0; outline-offset: 1px }
 input:disabled, textarea:disabled, select:disabled, button:disabled { color: #8a8a8a; background: #f4f4f4;
   border-color: #c9c9c9 }
 ";
@@ -691,7 +693,14 @@ impl Maker<'_> {
                 let label = el.attr("value").or(el.attr("alt")).unwrap_or(otherwise);
                 kids.push(words(&unbroken(label), &Rc::new(text), None));
             }
-            Control::Tick | Control::Radio | Control::Hidden => {}
+            Control::Tick | Control::Radio => {
+                // What the page puts before and after one it draws by itself.
+                if own.bare {
+                    self.drawn(at, own, Beside::Before, link, &mut kids);
+                    self.drawn(at, own, Beside::After, link, &mut kids);
+                }
+            }
+            Control::Hidden => {}
         }
         // An empty one stands in its line as one with words does.
         if kids.is_empty() && own.control {

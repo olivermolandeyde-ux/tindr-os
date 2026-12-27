@@ -7185,3 +7185,48 @@ fn a_field_out_of_sight_is_scrolled_to_when_it_is_written_in() {
     settle(&mut b);
     assert!(gone(&b) < 20, "{}", gone(&b));
 }
+
+#[test]
+fn a_press_beside_the_fields_takes_the_keyboard_from_them() {
+    let mut b = with_page(
+        "<form action='/sok'><input name=a><p style='margin-top:200px'><button>Go</button></p></form>",
+    );
+    tap(&mut b, 0);
+    b.write("a");
+    let i = b.first(Kind::Web);
+    let r = b.app.layout.rects[i];
+    b.click_at((r.x + 300, r.y + 100));
+    b.write("b");
+    settle(&mut b);
+    assert_eq!(b.nodes()[i].page.as_ref().unwrap().writing(), None);
+    tap(&mut b, 1);
+    assert_eq!(last_fetch(&b), "http://fjell.no/sok?a=a");
+}
+
+#[test]
+fn a_press_on_the_name_of_a_choice_leaves_the_choice_as_it_is() {
+    let mut b = with_page(
+        "<form action='/sok'><label for=s>Land</label> <select id=s name=s><option>Norge</option>\
+         <option>Sverige</option></select> <button>Go</button></form>",
+    );
+    tap(&mut b, 0);
+    tap(&mut b, 2);
+    assert_eq!(last_fetch(&b), "http://fjell.no/sok?s=Norge");
+}
+
+#[test]
+fn tab_shows_where_it_is_on_a_box_and_a_button() {
+    let mut b = with_page(
+        "<form action='/sok'><input type=checkbox name=c> <button>En</button> <button>To</button></form>",
+    );
+    let blue = |b: &mut Bench| {
+        let px = b.picture(dark());
+        px.iter().filter(|&&p| p & 0x00ff_ffff == 0x0b57d0).count()
+    };
+    assert_eq!(blue(&mut b), 0);
+    b.key(Key::Tab);
+    let at_box = blue(&mut b);
+    b.key(Key::Tab);
+    let at_button = blue(&mut b);
+    assert!(at_box > 40 && at_button > at_box, "{at_box} {at_button}");
+}

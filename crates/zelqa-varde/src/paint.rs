@@ -9,6 +9,7 @@ use crate::layout::{
     style_of, theme, width_of, write,
 };
 use crate::tree::{Kind, Look, Node, Tree, prop};
+use crate::web::Stop;
 use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
@@ -168,7 +169,8 @@ impl Scene<'_> {
             && self.by_keys
             && let Some((id, on)) = self.link
             && id == n.id
-            && let Some((link, _)) = page.stops(width).get(on)
+            // Fields and buttons show it themselves, as the page styles them.
+            && let Some((link, Stop::Link(_))) = page.stops(width).get(on)
         {
             let around = Rect::new(
                 r.x + link.x * k - 2 * k,

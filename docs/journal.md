@@ -3005,3 +3005,11 @@ feil ble fanget. Rettet: sidens `:checked` følger det brukeren har krysset av o
 skjermen viser det som sendes); `:placeholder-shown` virker; egentegnede bokser tegnes bare
 av siden; litt av teksten etter skrivemerket vises i lange felt. Ny vurdering gjenstår.
 
+## 2026-12-27: skjemaer, åttende vurdering
+
+Fersk underagent (commit ee13679): utseende og bruk 4, kode og tester 5. 13 av 15 plantede
+feil ble fanget. Rettet: egentegnede bokser viser det siden legger i `::before`/`::after`;
+klikk på etiketten til en valgliste bytter ikke verdi; tastaturfokus vises med ring, og
+`:focus`, `:focus-visible` og `:focus-within` virker; test for klikk utenfor feltene. Ny
+vurdering gjenstår.
+

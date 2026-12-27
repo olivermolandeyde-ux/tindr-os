@@ -72,6 +72,8 @@ enum Simple {
     Checked,
     /// `:placeholder-shown`.
     Unwritten,
+    /// `:focus`, or with all inside, `:focus-within`.
+    Focus(bool),
     Disabled,
     Always,
     Never,
@@ -989,11 +991,13 @@ fn pseudo(name: &str, inside: Option<&str>, depth: usize) -> Option<Simple> {
         "link" | "any-link" => Simple::Link,
         "checked" => Simple::Checked,
         "placeholder-shown" => Simple::Unwritten,
+        "focus" | "focus-visible" => Simple::Focus(false),
+        "focus-within" => Simple::Focus(true),
         "disabled" => Simple::Disabled,
         "enabled" | "defined" | "read-write" | "optional" | "valid" => Simple::Always,
         // The pointer, the keyboard and the past are not known when a page is laid out.
-        "hover" | "focus" | "active" | "visited" | "focus-visible" | "focus-within" | "target"
-        | "popover-open" | "fullscreen" | "modal" | "open" | "lang" | "dir" => Simple::Never,
+        "hover" | "active" | "visited" | "target" | "popover-open" | "fullscreen" | "modal"
+        | "open" | "lang" | "dir" => Simple::Never,
         _ => Simple::Never,
     })
 }
@@ -1190,6 +1194,9 @@ fn simply(simple: &Simple, dom: &Dom<'_>, at: usize, steps: &mut u32) -> bool {
             None => el.attr("checked").is_some() || el.attr("selected").is_some(),
         },
         Simple::Unwritten => dom.unwritten.contains(&at),
+        Simple::Focus(within) => dom
+            .focused
+            .is_some_and(|f| f == at || *within && dom.within(at).contains(&f)),
         Simple::Disabled => el.attr("disabled").is_some(),
         Simple::Always => true,
         Simple::Never => false,

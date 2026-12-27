@@ -98,6 +98,8 @@ pub struct Fields {
     pub scroll: RefCell<BTreeMap<usize, (i32, i32)>>,
     /// Whether the area written in is to be scrolled so that the caret is seen.
     pub follow: bool,
+    /// A field or button the keyboard has gone to, which is not written in.
+    pub ringed: Option<usize>,
 }
 
 /// Where a form goes when it is submitted.
@@ -272,6 +274,7 @@ impl Fields {
                 _ => {}
             }
         }
+        dom.focused = self.focus.map(|f| f.0).or(self.ringed);
         dom.ticked = Some(ticked);
         dom.unwritten = unwritten;
     }

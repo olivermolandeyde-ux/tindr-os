@@ -3926,3 +3926,47 @@ fn a_caret_moved_back_in_a_long_line_has_some_of_what_follows_in_sight() {
         .collect();
     assert!(parts.len() == 2 && parts[1] > 15, "{parts:?}");
 }
+
+#[test]
+fn a_tick_the_page_draws_has_what_the_page_puts_in_it() {
+    let css = ".c{appearance:none;width:20px;height:20px;margin:0}\
+        .c:checked::after{content:'';display:block;width:8px;height:8px;margin:6px;background:#fe0001}";
+    let marks = |said: &str| {
+        let body = format!("<input type=checkbox class=c {said}>");
+        let px = drawn(css, &body, (60, 40));
+        (count(&px, 0xfe0001), count(&px, 0x767676))
+    };
+    assert_eq!(marks("checked"), (64, 0));
+    assert_eq!(marks(""), (0, 0));
+}
+
+#[test]
+fn what_has_the_keyboard_is_ringed_unless_the_page_says_no() {
+    let ring =
+        |css: &str, field: &str| {
+            let body = format!("<div style='padding:8px'>{field}</div>");
+            let root = parse_page(&format!("<html><body>{body}</body></html>")).root;
+            let dom = Dom::new(&root);
+            let at = (0..dom.nodes.len())
+                .find(|&n| fields::control(dom.nodes[n].el).is_some())
+                .expect("a field");
+            let mut fields = Fields::default();
+            fields.ringed = Some(at);
+            let mut sheets = Sheets::default();
+            sheets.add("body { margin: 0 }");
+            sheets.add(css);
+            let (fonts, pictures) = (Rc::default(), Pictures::default());
+            let shown = show_filled(&root, &sheets, (&fonts, &pictures, &fields), 200, 100);
+            shown.layout.paints.iter().any(
+                |p| matches!(p, Paint::Box { lines, .. } if lines[0].0 == Color::rgb(11, 87, 208)),
+            )
+        };
+    for field in [
+        "<input type=checkbox>",
+        "<button>ok</button>",
+        "<select></select>",
+    ] {
+        assert!(ring("", field), "{field}");
+        assert!(!ring("*:focus { outline: none }", field), "{field}");
+    }
+}

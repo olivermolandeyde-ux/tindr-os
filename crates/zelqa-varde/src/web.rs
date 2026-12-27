@@ -425,10 +425,29 @@ impl Page {
 
     /// No field has the keyboard any more.
     pub(crate) fn blur(&self) {
-        let had = self.fields.borrow_mut().focus.take();
-        if had.is_some() {
+        let mut held = self.fields.borrow_mut();
+        let had = held.focus.take().is_some() | held.ringed.take().is_some();
+        drop(held);
+        if had {
             self.changed();
         }
+    }
+
+    /// Whether some field or button on the page has the keyboard.
+    pub(crate) fn has_focus(&self) -> bool {
+        let held = self.fields.borrow();
+        held.focus.is_some() || held.ringed.is_some()
+    }
+
+    /// A press on the words of a label. A choice is only gone to: taking the next
+    /// one would change what is sent.
+    pub(crate) fn press_label(&self, at: usize) -> Did {
+        let dom = Dom::new(&self.doc.root);
+        let kind = dom.nodes.get(at).and_then(|n| fields::control(n.el));
+        if kind == Some(Control::Choice) {
+            return self.enter(at);
+        }
+        self.press(at)
     }
 
     /// Gives the field at `at` the keyboard, when it is one to write in.
@@ -437,12 +456,14 @@ impl Page {
         let kind = dom.nodes.get(at).and_then(|n| fields::control(n.el));
         if !matches!(kind, Some(Control::Line(_) | Control::Area)) {
             self.blur();
-            return Did::Changed;
+            self.fields.borrow_mut().ringed = Some(at);
+            return self.changed();
         }
         let mut held = self.fields.borrow_mut();
         let end = held.text(&dom, at).len();
         held.focus = Some((at, end));
         held.follow = true;
+        held.ringed = None;
         drop(held);
         self.changed()
     }

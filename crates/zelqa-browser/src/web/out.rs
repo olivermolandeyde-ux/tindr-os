@@ -596,7 +596,7 @@ impl<'a> Painter<'a> {
                     fill(self, r, 0, white);
                 }
             }
-            Some(Control::Choice) if rect.w >= 16 => {
+            Some(Control::Choice) if rect.w >= 16 && !look_is_bare => {
                 let (x, y) = (rect.x + rect.w - 13, rect.y + rect.h / 2 - 2);
                 for row in 0..4 {
                     let r = PxRect::new(x + row, y + row, 8 - 2 * row, 1);
