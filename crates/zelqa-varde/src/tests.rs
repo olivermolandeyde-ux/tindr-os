@@ -7576,3 +7576,62 @@ fn the_list_stands_at_its_field_on_a_turned_page_and_goes_with_the_page() {
     assert!(page_text(&b).contains("Annen"), "{}", page_text(&b));
     assert!(list(&b).is_none(), "the list went with its page");
 }
+
+#[test]
+fn no_name_is_cut_in_a_list_the_window_has_room_for_and_it_is_painted() {
+    let mut b = with_page(
+        "<select style='width:60px'><option>Valg nummer 0</option><option>Valg nummer 1</option>\
+         <option>Svalbard og Jan Mayen</option></select>",
+    );
+    let before = b.picture(dark());
+    tap(&mut b, 0);
+    let (r, ..) = list(&b).expect("the list");
+    let menu = b.app.menu.as_ref().expect("the list");
+    let (style, _) = crate::layout::style_of(crate::tree::Look::Normal, 1);
+    let room = crate::menu::room_for_name(r.w, 1);
+    for (name, _) in &menu.choices {
+        assert_eq!(crate::paint::fit(name, &style, room), *name, "in {r:?}");
+    }
+    let after = b.picture(dark());
+    let changed = (r.y..r.y + r.h)
+        .flat_map(|y| (r.x..r.x + r.w).map(move |x| (y * W + x) as usize))
+        .filter(|&n| before[n] != after[n])
+        .count();
+    assert!(changed > (r.w * r.h / 2) as usize, "{changed}");
+    // The other button only closes it.
+    b.pointer(PointerKind::Right, (5, 5));
+    assert!(list(&b).is_none());
+}
+
+#[test]
+fn a_press_takes_the_row_under_it_also_where_every_point_is_two() {
+    let mut b = with_page(&land());
+    b.app.resize(2 * W, 2 * b.app.size.1, 2);
+    settle(&mut b);
+    b.key(Key::Tab);
+    b.write(" ");
+    let (r, ..) = list(&b).expect("the list");
+    // The third row, each thirty-two pixels of two.
+    b.click_at((r.x + r.w / 2, r.y + 2 * (4 + 2 * 32 + 16)));
+    settle(&mut b);
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(last_fetch(&b), "http://fjell.no/s?l=%C3%85land");
+}
+
+#[test]
+fn a_choice_past_the_end_of_the_list_is_not_opened_and_stays_as_it_is() {
+    let many: String = (0..10_001)
+        .map(|n| format!("<option>n{n}</option>"))
+        .collect();
+    let last = many.replace("<option>n10000<", "<option selected>n10000<");
+    let mut b = with_page(&format!(
+        "<form action='/s'><select name=s>{last}</select></form>"
+    ));
+    b.key(Key::Tab);
+    b.write(" ");
+    assert!(list(&b).is_none());
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(last_fetch(&b), "http://fjell.no/s?s=n10000");
+}

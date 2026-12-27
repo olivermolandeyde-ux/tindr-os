@@ -30,7 +30,7 @@ const MAX_TITLE: usize = 70;
 const CUT: &str = "Siden er lengre enn det ZELQA viser.";
 
 /// The most choices a list shows.
-const MOST_CHOICES: usize = 2000;
+const MOST_CHOICES: usize = 10_000;
 
 /// Some of what a page says of its style, in the order it counts.
 #[derive(Debug)]
@@ -458,7 +458,9 @@ impl Page {
             .map(|o| (fields::label_of(&dom, o), fields::usable(&dom, o)))
             .collect();
         let on = self.fields.borrow().choice(&dom, at).unwrap_or(0);
-        (!named.is_empty()).then_some((named, on))
+        // One whose taken choice is past the end of the list is not opened: a press
+        // in it would change what is sent without showing from what.
+        (on < named.len()).then_some((named, on))
     }
 
     /// Takes choice `n` of the `<select>` at `at`.

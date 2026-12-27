@@ -9,6 +9,14 @@ use zelqa_gfx::Rect;
 
 use crate::paint::CHOICE_H;
 
+/// What of the list's width is not for a name: its edges, the mark's and the bar's.
+const EDGES: i32 = 32;
+
+/// How much room a name has in a list `wide` pixels wide.
+pub(crate) fn room_for_name(wide: i32, k: i32) -> i32 {
+    wide - EDGES * k
+}
+
 /// An open list of choices.
 #[derive(Debug, Clone)]
 pub(crate) struct Menu {
@@ -59,7 +67,12 @@ impl Menu {
     /// Where the list is in a window of `w` by `h`.
     pub fn frame(&self, w: i32, h: i32, k: i32) -> Rect {
         let (rows, y) = self.place(h, k);
-        let wide = self.field.w.max(self.widest + 28 * k).max(120 * k).min(w);
+        let wide = self
+            .field
+            .w
+            .max(self.widest + EDGES * k)
+            .max(120 * k)
+            .min(w);
         let x = self.field.x.min(w - wide).max(0);
         Rect::new(x, y, wide, rows as i32 * CHOICE_H * k + 8 * k)
     }

@@ -365,6 +365,8 @@ impl App {
         }
         // A page that has got its style has another shape.
         if core::mem::take(&mut self.host.restyled) && !self.host.changed {
+            // The field may stand elsewhere now than its list was made for.
+            self.menu = None;
             self.arrange();
             let nodes = self.host.tree.nodes.iter();
             let pages: Vec<i32> = nodes
@@ -699,6 +701,10 @@ impl App {
             }
             PointerKind::Leave => self.look_at(-1, -1),
             PointerKind::Right => {
+                if self.menu.take().is_some() {
+                    self.stale = true;
+                    return;
+                }
                 let wanted = |i: usize| {
                     self.host.tree.nodes[i]
                         .callback(event::RIGHT_CLICK)
@@ -1670,7 +1676,8 @@ impl App {
             return;
         };
         let Some((choices, on)) = page.choices(at) else {
-            let did = page.press(at);
+            // A choice with no list to show is left as it is.
+            let did = page.press_label(at);
             return self.did(id, did);
         };
         let stops = page.stops(width);
@@ -1701,7 +1708,7 @@ impl App {
                 place.h * k,
             ),
             widest: widths.max().unwrap_or(0),
-            on: on.min(choices.len() - 1),
+            on,
             choices,
             first: 0,
         };

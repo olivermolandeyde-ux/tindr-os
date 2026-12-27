@@ -8,7 +8,7 @@ use crate::layout::{
     BOX, Layout, SWITCH, WALLPAPERS, arrow, cross, face, fitted, label_style, lines, picked, plays,
     style_of, theme, width_of, write,
 };
-use crate::menu::Menu;
+use crate::menu::{Menu, room_for_name};
 use crate::tree::{Kind, Look, Node, Tree, prop};
 use crate::web::Stop;
 use alloc::borrow::Cow;
@@ -1019,7 +1019,13 @@ impl Scene<'_> {
                 p.text_muted
             };
             let at = (place.x + 10 * k, baseline(place, &style));
-            write(c, &fit(name, &style, place.w - 24 * k), at, &style, ink);
+            write(
+                c,
+                &fit(name, &style, room_for_name(r.w, k)),
+                at,
+                &style,
+                ink,
+            );
         }
         if rows < menu.choices.len() {
             let row = CHOICE_H * k;

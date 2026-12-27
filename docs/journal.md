@@ -3044,3 +3044,11 @@ PageDown; lange navn kuttes med prikker; Enter viser først et merke som er rull
 Tester for det som slapp gjennom; de plantede feilene jeg prøvde igjen, fanges nå. Ny
 vurdering gjenstår.
 
+## 2026-12-27: nedtrekkslisten, andre vurdering
+
+Fersk underagent (commit f0be1cc): utseende og bruk 3, kode og tester 4. 13 av 17 plantede
+feil ble fanget. Rettet: listen var 4 piksler for smal, så de lengste valgene ble kuttet;
+klikk ved skala 2 er testet; et valgfelt med flere enn 10 000 valg og et valg bak det,
+åpnes ikke og endres ikke; høyreklikk og omtegning av siden lukker listen. Ny vurdering
+gjenstår.
+
