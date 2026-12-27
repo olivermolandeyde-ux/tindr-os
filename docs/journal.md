@@ -2934,3 +2934,17 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   tegninger med bare bredde eller høyde, prosent og `em` i former og ikoner, stiplinger i prosent, `transform-origin`
   og `paint-order`. Tester lagt til for de tre innlagte feilene som slapp gjennom. Ett funn (`rx` i prosent) var feil:
   Chrome tegner det som oss.
+
+## 2026-12-27: tegninger (SVG) godkjent
+
+Sjuende vurdering (fersk underagent, commit 4740ce8): utseende 5, kode og tester 5.
+6 av 6 plantede feil ble fanget. SVG-tegninger er godkjent.
+
+Rettet etter vurderingen:
+- tegninger og bilder blir like gjennomsiktige som det de står i,
+- en gradient på en vannrett strek faller tilbake til reservefargen,
+- en plassert boks etter et absolutt bakgrunnslag ble gjemt bak det. Nå males
+  plasserte bokser i samme lag i sidens rekkefølge.
+
+Står igjen (sjeldent): `visibility:visible` inne i skjult svg tegnes ikke, og et lite
+ikon krymper ikke i en trang flex-rad.

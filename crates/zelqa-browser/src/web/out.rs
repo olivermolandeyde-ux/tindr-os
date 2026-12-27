@@ -211,7 +211,15 @@ impl<'a> Painter<'a> {
             );
             cut.cut = cross(cut.cut, shown);
         }
-        self.push(Paint::Picture { rect: drawn, which }, &cut);
+        let seen = (inside.fade.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        self.push(
+            Paint::Picture {
+                rect: drawn,
+                which,
+                seen,
+            },
+            &cut,
+        );
     }
 
     fn panel(&mut self, look: &Look, rect: PxRect, inside: &Inside) {
@@ -499,7 +507,7 @@ impl<'a> Painter<'a> {
         let before = self.ground.take();
         self.own(frag, inside, linked, &mut late, Part::All);
         let ground = core::mem::replace(&mut self.ground, before);
-        late.sort_by_key(|l| l.0);
+        late.sort_by_key(|l| (l.0, l.1.at.unwrap_or(usize::MAX)));
         let over = late.split_off(late.partition_point(|l| l.0 < 0));
         for (_, frag, inside) in over {
             self.stack(frag, inside, linked, Some(&mut late));

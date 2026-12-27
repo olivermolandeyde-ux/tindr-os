@@ -809,7 +809,11 @@ fn inked(
         (Color::Named(_, other), None) => {
             (other.a > 0).then_some(Paint::Flat([other.r, other.g, other.b, other.a]))
         }
-        (Color::Named(..), Some(g)) => {
+        (Color::Named(_, other), Some(g)) => {
+            let flat = !g.own_measure && bounds.is_none_or(|[x0, y0, x1, y1]| x1 <= x0 || y1 <= y0);
+            if flat {
+                return (other.a > 0).then_some(Paint::Flat([other.r, other.g, other.b, other.a]));
+            }
             let around = match g.own_measure {
                 true => by,
                 false => {

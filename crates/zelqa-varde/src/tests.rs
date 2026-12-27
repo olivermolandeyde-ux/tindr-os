@@ -6462,7 +6462,7 @@ fn a_page_fetches_its_pictures_and_shows_them() {
         let page = b.nodes()[i].page.as_ref().expect("a page");
         let laid = page.laid(page_wide(b, i));
         let sizes = laid.paints.iter().filter_map(|p| match p {
-            Paint::Picture { rect, which } => {
+            Paint::Picture { rect, which, .. } => {
                 let pix = &laid.pictures[*which];
                 Some((rect.w, rect.h, pix.w, pix.h, pix.px[0]))
             }

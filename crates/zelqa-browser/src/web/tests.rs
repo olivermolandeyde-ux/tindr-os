@@ -3338,3 +3338,32 @@ fn moves_are_made_in_order_and_round_their_middle_and_fills_are_as_clear_as_said
     let px = drawn("", body, (20, 20));
     assert_eq!(count(&px, 0x0000ff), 100);
 }
+
+#[test]
+fn positioned_boxes_are_painted_in_the_order_of_the_page() {
+    let body = "<div style='position:relative;height:40px'><div style='position:absolute;inset:0;background:#fe0000;z-index:0'></div>\
+                <p style='position:relative;margin:0;height:10px;background:#0000fe'></p></div>";
+    let px = drawn("", body, (100, 40));
+    assert_eq!((px[5 * 100 + 5], px[30 * 100 + 5]), (0x0000fe, 0xfe0000));
+}
+
+#[test]
+fn drawings_fade_with_what_they_stand_in_and_flat_gradients_have_their_other_colour() {
+    let body = "<div style='opacity:.5'><svg width=10 height=10 style='display:block'><rect width=10 height=10 /></svg></div>";
+    let grey = drawn("", body, (10, 10))[0] & 255;
+    assert!((126..=129).contains(&grey), "{grey}");
+    let pictures = Pictures::default();
+    pictures.take("a.png", Some(picture_of(10, 10)));
+    let shown = pictured(
+        "",
+        "<div style='opacity:.5'><img src=a.png></div>",
+        &pictures,
+    );
+    let seen = shown.layout.paints.iter().find_map(|p| match p {
+        Paint::Picture { seen, .. } => Some(*seen),
+        _ => None,
+    });
+    assert_eq!(seen, Some(128));
+    let body = "<svg width=40 height=10 style='display:block'><linearGradient id=g><stop offset=0 stop-color='#000'/></linearGradient><line x1=0 y1=5 x2=40 y2=5 stroke='url(#g) #f00' stroke-width=4 /></svg>";
+    assert_eq!(count(&drawn("", body, (40, 10)), 0xff0000), 160);
+}

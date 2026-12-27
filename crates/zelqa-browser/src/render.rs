@@ -299,13 +299,17 @@ pub fn paint_at(
                     c.fill_round_rect(Rect::new(bx, by - 3 * k, 6 * k, 6 * k), 3 * k, *color, 255);
                 });
             }
-            Paint::Picture { rect, which } => {
+            Paint::Picture {
+                rect,
+                which,
+                seen: part,
+            } => {
                 let target = shift(*rect);
                 let Some(seen) = intersect(target, clip) else {
                     continue;
                 };
                 if let Some(pix) = layout.pictures.get(*which) {
-                    paint_picture(c, pix, target, seen);
+                    paint_picture(c, pix, target, seen, *part);
                 }
             }
             Paint::Image { rect, src } => {
@@ -904,7 +908,7 @@ pub fn paint(
 
 /// Stretches a picture over `target`, each pixel the mean of those it stands for, as
 /// far as four by four of them, and paints what is in `seen`.
-fn paint_picture(c: &mut Canvas<'_>, pix: &Pix, target: PxRect, seen: PxRect) {
+fn paint_picture(c: &mut Canvas<'_>, pix: &Pix, target: PxRect, seen: PxRect, part: u8) {
     let (w, h) = (i64::from(target.w.max(1)), i64::from(target.h.max(1)));
     let (from_w, from_h) = (i64::from(pix.w), i64::from(pix.h));
     let span = |at: i32, from: i32, size: i64, of: i64| {
@@ -916,7 +920,7 @@ fn paint_picture(c: &mut Canvas<'_>, pix: &Pix, target: PxRect, seen: PxRect) {
     let larger = w > from_w || h > from_h;
     for y in seen.y..seen.y + seen.h {
         if larger {
-            smooth_row(c, pix, target, seen, y);
+            smooth_row(c, pix, target, seen, y, part);
             continue;
         }
         let (top, low) = span(y, target.y, h, from_h);
@@ -936,22 +940,23 @@ fn paint_picture(c: &mut Canvas<'_>, pix: &Pix, target: PxRect, seen: PxRect) {
                 }
             }
             let count = (down * across) as u32;
-            put(c, x, y, sum.map(|v| (v + count / 2) / count));
+            put(c, x, y, sum.map(|v| (v + count / 2) / count), part);
         }
     }
 }
 
 /// Blends blue, green, red and how much it covers, the colours multiplied by the last.
-fn put(c: &mut Canvas<'_>, x: i32, y: i32, [b, g, r, a]: [u32; 4]) {
+fn put(c: &mut Canvas<'_>, x: i32, y: i32, [b, g, r, a]: [u32; 4], seen: u8) {
     if a == 0 {
         return;
     }
     let part = |v: u32| (v * 255 / a).min(255) as u8;
+    let a = (a * u32::from(seen) + 127) / 255;
     c.blend(x, y, Color::rgb(part(r), part(g), part(b)), a as u8);
 }
 
 /// One row of a picture made larger: each pixel between the four it comes from.
-fn smooth_row(c: &mut Canvas<'_>, pix: &Pix, target: PxRect, seen: PxRect, y: i32) {
+fn smooth_row(c: &mut Canvas<'_>, pix: &Pix, target: PxRect, seen: PxRect, y: i32, part: u8) {
     // Where the middle of screen pixel `at` falls among `of` pixels, in 256ths.
     let place = |at: i32, from: i32, size: i32, of: i32| {
         let middle = (i64::from(at - from) * 2 + 1) * i64::from(of) * 128;
@@ -974,7 +979,7 @@ fn smooth_row(c: &mut Canvas<'_>, pix: &Pix, target: PxRect, seen: PxRect, y: i3
             let sum: u32 = four.iter().map(|(p, part)| (p >> shift & 255) * part).sum();
             (sum + 32_768) >> 16
         };
-        put(c, x, y, [mix(0), mix(8), mix(16), mix(24)]);
+        put(c, x, y, [mix(0), mix(8), mix(16), mix(24)], part);
     }
 }
 

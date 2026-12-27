@@ -218,6 +218,8 @@ pub enum Paint {
     Picture {
         rect: PxRect,
         which: usize,
+        /// How much of it is seen, of 255.
+        seen: u8,
     },
     Image {
         rect: PxRect,
