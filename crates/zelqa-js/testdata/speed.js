@@ -1,0 +1,12 @@
+const t = (n, f) => { const a = Date.now(); const r = f(); console.log(n, Date.now() - a, 'ms', r); };
+t('fib', () => { const f = n => n < 2 ? n : f(n - 1) + f(n - 2); return f(27); });
+t('loop', () => { let s = 0; for (let i = 0; i < 1e7; i++) s += i & 3; return s; });
+t('props', () => { class P { constructor(x) { this.x = x; } get() { return this.x; } } let s = 0; for (let i = 0; i < 1e6; i++) { const p = new P(i); s += p.get() + p.x; } return s; });
+t('list', () => { const a = []; for (let i = 0; i < 1e6; i++) a.push(i * 2); return a.map(x => x + 1).filter(x => x % 3).reduce((a, b) => a + b, 0); });
+t('text', () => { let s = ''; for (let i = 0; i < 3e5; i++) s += i; let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return h; });
+t('map', () => { const m = new Map(); for (let i = 0; i < 3e5; i++) m.set('k' + i % 5000, i); let s = 0; for (const [k, v] of m) s += v; return s; });
+t('sort', () => { const a = []; let x = 1; for (let i = 0; i < 1e5; i++) { x = x * 16807 % 2147483647; a.push(x); } a.sort((a, b) => a - b); return a[500]; });
+t('regex', () => { const s = 'the quick brown fox jumps over the lazy dog '.repeat(3000); return s.replace(/\b(\w)(\w*)\b/g, (m, a, b) => a.toUpperCase() + b).match(/[A-Z]/g).length; });
+t('json', () => { const o = []; for (let i = 0; i < 3e4; i++) o.push({ id: i, name: 'n' + i, tags: ['a', 'b'], n: { x: i / 3 } }); return JSON.parse(JSON.stringify(o)).length; });
+t('closures', () => { let n = 0; const add = x => y => x + y; for (let i = 0; i < 1e6; i++) n += add(i)(1); return n; });
+t('try', () => { let n = 0; for (let i = 0; i < 2e5; i++) { try { if (i % 2) throw new Error('x'); n++; } catch (e) { n += 2; } } return n; });

@@ -1180,6 +1180,10 @@ name = "zelqa-jpeg"
 version = "0.0.1"
 
 [[package]]
+name = "zelqa-js"
+version = "0.0.1"
+
+[[package]]
 name = "zelqa-kernel"
 version = "0.0.1"
 dependencies = [
