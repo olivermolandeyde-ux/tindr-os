@@ -6700,6 +6700,9 @@ fn ticks_choices_areas_and_hidden_letters_go_along_and_reset_takes_them_back() {
     tap(&mut b, 1);
     tap(&mut b, 3);
     tap(&mut b, 4);
+    b.key(Key::Down);
+    b.key(Key::Enter);
+    settle(&mut b);
     assert!(page_text(&b).replace('\u{a0}', " ").contains("Annet valg"));
     tap(&mut b, 5);
     b.write("en");
@@ -6723,6 +6726,9 @@ fn ticks_choices_areas_and_hidden_letters_go_along_and_reset_takes_them_back() {
     tap(&mut b, 1);
     tap(&mut b, 3);
     tap(&mut b, 4);
+    b.key(Key::Down);
+    b.key(Key::Enter);
+    settle(&mut b);
     tap(&mut b, 8);
     tap(&mut b, 7);
     assert_eq!(last_fetch(&b), "http://fjell.no/sok?q=&h=1&r=a&s=x&t=&p=");
@@ -6764,8 +6770,10 @@ fn the_keyboard_alone_reaches_the_fields_and_leaves_them() {
     b.key(Key::Tab);
     b.key(Key::Tab);
     b.key(Key::Tab);
-    // The choice.
+    // The choice: a space opens its list.
     b.write(" ");
+    b.key(Key::Down);
+    b.key(Key::Enter);
     b.key(Key::Tab);
     b.write("x");
     b.key(Key::Tab);
@@ -7148,6 +7156,9 @@ fn a_link_inside_a_label_is_a_link_and_arrows_change_a_choice_that_was_pressed()
         .expect("the choice");
     tap(&mut b, select);
     b.key(Key::Down);
+    b.key(Key::Down);
+    b.key(Key::Enter);
+    settle(&mut b);
     tap(&mut b, select + 1);
     assert_eq!(last_fetch(&b), "http://fjell.no/sok?s=c");
 }
@@ -7308,4 +7319,93 @@ fn enter_on_a_box_or_a_choice_sends_and_leaves_them_as_they_are() {
             "{tabs}"
         );
     }
+}
+
+/// The open list's frame and its marked and first seen rows.
+fn list(b: &Bench) -> Option<(zelqa_gfx::Rect, usize, usize)> {
+    let (w, h, k) = b.app.size;
+    let menu = b.app.menu.as_ref()?;
+    Some((menu.frame(w, h, k), menu.on, menu.first))
+}
+
+/// The middle of row `n` of those seen in the open list.
+fn row(b: &Bench, n: i32) -> (i32, i32) {
+    let (r, ..) = list(b).expect("an open list");
+    (r.x + r.w / 2, r.y + 4 + 16 + 32 * n)
+}
+
+fn land() -> String {
+    let many: String = (0..60)
+        .map(|n| format!("<option>Land{n}</option>"))
+        .collect();
+    format!(
+        "<form action='/s'><select name=l><option>Velg</option><option disabled>ikke</option>\
+         <option>Åland</option>{many}</select> <button>Go</button></form>"
+    )
+}
+
+#[test]
+fn a_press_on_a_choice_opens_its_list_and_a_press_takes_from_it() {
+    let mut b = with_page(&land());
+    assert!(list(&b).is_none());
+    tap(&mut b, 0);
+    let (r, on, first) = list(&b).expect("the list");
+    assert_eq!((on, first), (0, 0));
+    assert!(r.y >= 0 && r.y + r.h <= b.app.size.1, "{r:?}");
+    // What cannot be taken is not taken; the list closes.
+    let off = row(&b, 1);
+    b.click_at(off);
+    assert!(list(&b).is_none());
+    tap(&mut b, 0);
+    let third = row(&b, 2);
+    b.click_at(third);
+    settle(&mut b);
+    assert!(list(&b).is_none());
+    assert!(page_text(&b).contains("Åland"), "{}", page_text(&b));
+    // A press beside an open list only closes it.
+    tap(&mut b, 0);
+    b.click_at((5, 5));
+    assert!(list(&b).is_none());
+    tap(&mut b, 1);
+    assert_eq!(last_fetch(&b), "http://fjell.no/s?l=%C3%85land");
+}
+
+#[test]
+fn a_long_list_is_turned_by_the_wheel_and_gone_through_by_keys() {
+    let mut b = with_page(&land());
+    b.key(Key::Tab);
+    b.write(" ");
+    let (r, ..) = list(&b).expect("the list");
+    let turn = |b: &mut Bench, dy: i32| {
+        b.app.input(Input::Scroll {
+            x: r.x + 20,
+            y: r.y + 20,
+            dy,
+        });
+    };
+    turn(&mut b, 320);
+    assert_eq!(list(&b).expect("still open").2, 10);
+    turn(&mut b, -9999);
+    assert_eq!(list(&b).expect("still open").2, 0);
+    b.key(Key::Down);
+    assert_eq!(list(&b).unwrap().1, 2, "past the one that cannot be taken");
+    b.key(Key::Up);
+    assert_eq!(list(&b).unwrap().1, 0);
+    b.key(Key::End);
+    let (_, on, first) = list(&b).unwrap();
+    assert!(on == 62 && first > 30, "{on} {first}");
+    b.key(Key::Home);
+    assert_eq!(list(&b).unwrap().1, 0);
+    b.key(Key::Char('å'));
+    assert_eq!(list(&b).unwrap().1, 2);
+    b.key(Key::Escape);
+    assert!(list(&b).is_none());
+    b.key(Key::Enter);
+    settle(&mut b);
+    assert_eq!(last_fetch(&b), "http://fjell.no/s?l=Velg");
+    // Turned outside it, the list is closed.
+    let mut b = with_page(&land());
+    tap(&mut b, 0);
+    b.app.input(Input::Scroll { x: 1, y: 1, dy: 40 });
+    assert!(list(&b).is_none());
 }

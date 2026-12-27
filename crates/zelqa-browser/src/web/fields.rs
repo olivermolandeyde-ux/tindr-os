@@ -246,6 +246,13 @@ impl Fields {
         taken.map(|o| value_of(dom, o)).collect()
     }
 
+    /// Takes choice `n` of the `<select>` at `at`, if it can be taken.
+    pub fn choose(&mut self, dom: &Dom<'_>, at: usize, n: usize) {
+        if options(dom, at).get(n).is_some_and(|&o| usable(dom, o)) {
+            self.chosen.insert(at, n);
+        }
+    }
+
     /// Tells `dom` what is ticked, chosen and not yet written, for the page's style.
     pub fn show_in(&self, dom: &mut Dom<'_>) {
         let mut ticked = BTreeSet::new();

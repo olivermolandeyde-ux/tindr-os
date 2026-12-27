@@ -21,6 +21,7 @@ mod image;
 mod layout;
 mod material;
 mod math;
+mod menu;
 pub mod package;
 mod paint;
 mod raster;

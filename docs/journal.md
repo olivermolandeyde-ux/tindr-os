@@ -3028,3 +3028,10 @@ feil ble fanget (de tre var smale), og rundt 700 tilfeldige kjøringer ga ingen 
 Etterpå rettet: Enter på en valgliste eller avkryssing endrer den ikke, men sender
 skjemaet. Den lille endringen tas med i neste vurdering.
 
+## 2026-12-27: nedtrekksliste for valg i nettsider
+
+Et klikk på et valgfelt åpner nå en liste (før hoppet det til neste valg). Listen har
+mus, hjul og tastatur (piler, Home, End, første bokstav, Enter, Escape), og plasseres under
+eller over feltet. `app-nett` har fått et steg som åpner den i QEMU (`desktop-nett-list`).
+Tre tester som ventet at et klikk hoppet videre, velger nå fra listen. Vurdering gjenstår.
+

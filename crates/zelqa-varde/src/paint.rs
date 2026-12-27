@@ -8,6 +8,7 @@ use crate::layout::{
     BOX, Layout, SWITCH, WALLPAPERS, arrow, cross, face, fitted, label_style, lines, picked, plays,
     style_of, theme, width_of, write,
 };
+use crate::menu::Menu;
 use crate::tree::{Kind, Look, Node, Tree, prop};
 use crate::web::Stop;
 use alloc::borrow::Cow;
@@ -63,6 +64,8 @@ pub(crate) struct Scene<'a> {
     pub pictures: &'a [(i32, &'a Picture)],
     /// The open picker, and the choice the keyboard is on.
     pub open: Option<(i32, usize)>,
+    /// The open list of a choice on a web page.
+    pub menu: Option<&'a Menu>,
     /// The link of a web page the keyboard is on.
     pub link: Option<(i32, usize)>,
     /// What is dragged, and where the pointer is.
@@ -131,6 +134,9 @@ impl Scene<'_> {
             && let Some(i) = self.tree.find(id)
         {
             self.list(c, i, on);
+        }
+        if let Some(menu) = self.menu {
+            self.menu_list(c, menu);
         }
         if let Some((id, x, y)) = self.dragged
             && let Some(i) = self.tree.find(id)
@@ -989,6 +995,38 @@ impl Scene<'_> {
                 scene.words(c, &n.text, row, place, edit, baseline(place, &style));
             }
         });
+    }
+
+    /// The open list of a choice on a web page.
+    fn menu_list(&self, c: &mut Canvas<'_>, menu: &Menu) {
+        let (p, k) = (self.p, self.k);
+        let (w, h) = (c.width(), c.height());
+        let r = menu.frame(w, h, k);
+        overlay(c, p, r, k);
+        c.fill_round_rect(r, 12 * k, p.surface_raised, 250);
+        let (style, _) = style_of(Look::Normal, k);
+        let rows = menu.rows(h, k);
+        let seen = menu.choices.iter().enumerate().skip(menu.first).take(rows);
+        for (row, (n, (name, usable))) in seen.enumerate() {
+            let y = r.y + 4 * k + row as i32 * CHOICE_H * k;
+            let place = Rect::new(r.x + 4 * k, y, r.w - 8 * k, CHOICE_H * k);
+            let ink = if n == menu.on {
+                c.fill_round_rect(place, 8 * k, p.signal, 255);
+                p.on_signal
+            } else if *usable {
+                p.text
+            } else {
+                p.text_muted
+            };
+            let at = (place.x + 10 * k, baseline(place, &style));
+            write(c, name, at, &style, ink);
+        }
+        if rows < menu.choices.len() {
+            let row = CHOICE_H * k;
+            let gone = menu.first as i32 * row;
+            let reach = (menu.choices.len() - rows) as i32 * row;
+            self.bar(c, r, reach, gone, p.text);
+        }
     }
 
     fn list(&self, c: &mut Canvas<'_>, i: usize, on: usize) {

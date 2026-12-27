@@ -29,6 +29,9 @@ const MOST_SHEETS: usize = 40;
 const MAX_TITLE: usize = 70;
 const CUT: &str = "Siden er lengre enn det ZELQA viser.";
 
+/// The most choices a list shows.
+const MOST_CHOICES: usize = 2000;
+
 /// Some of what a page says of its style, in the order it counts.
 #[derive(Debug)]
 struct Said {
@@ -437,6 +440,32 @@ impl Page {
     pub(crate) fn has_focus(&self) -> bool {
         let held = self.fields.borrow();
         held.focus.is_some() || held.ringed.is_some()
+    }
+
+    /// The choices of the `<select>` at `at`, with whether each can be taken, and the
+    /// one taken. None when no list is to be opened for it.
+    pub(crate) fn choices(&self, at: usize) -> Option<(Vec<(String, bool)>, usize)> {
+        let dom = Dom::new(&self.doc.root);
+        let el = dom.nodes.get(at)?.el;
+        let one = fields::control(el) == Some(Control::Choice) && el.attr("multiple").is_none();
+        if !one || fields::disabled(&dom, at) {
+            return None;
+        }
+        let all = fields::options(&dom, at);
+        let named: Vec<(String, bool)> = all
+            .into_iter()
+            .take(MOST_CHOICES)
+            .map(|o| (fields::label_of(&dom, o), fields::usable(&dom, o)))
+            .collect();
+        let on = self.fields.borrow().choice(&dom, at).unwrap_or(0);
+        (!named.is_empty()).then_some((named, on))
+    }
+
+    /// Takes choice `n` of the `<select>` at `at`.
+    pub(crate) fn choose(&self, at: usize, n: usize) -> Did {
+        let dom = Dom::new(&self.doc.root);
+        self.fields.borrow_mut().choose(&dom, at, n);
+        self.changed()
     }
 
     /// Enter on a field or button the keyboard is on. A box or a choice is not changed

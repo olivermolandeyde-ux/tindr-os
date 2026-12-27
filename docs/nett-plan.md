@@ -27,8 +27,7 @@ Olivers mål: åpne konfidensiell.no i ZELQAs egen nettleser, skrevet i Varde.
     PNG over 3,7 og JPEG over 16 megapiksler, i SVG: tekst, klipp, masker, mønstre, filtre, pilhoder (`marker`), `fx`/`fy`, ikonsett i egne filer (`use` mot en annen fil), `overflow: visible` på `<svg>`, `rx` sagt i CSS, bakgrunnsbilder og
     `spreadMethod` (gjennomsiktighet på en gruppe legges på hver form for seg); nedskalering av store bilder
     (gallerier kan nå grensen) Skjemaer virker: tekstfelt, passord, tekstområde,
-    avkryssing, radioknapper, valg, send og nullstill, med GET og POST. Mangler: nedtrekksliste
-    (klikk går til neste valg), markering i felt, å sette skrivemerket med pekeren, dato- og
+    avkryssing, radioknapper, valg, send og nullstill, med GET og POST. Mangler: markering i felt, å sette skrivemerket med pekeren, dato- og
     glidefelt, filopplasting, infokapsler, skjema brutt av feil nøsting, `autofocus`, bakgrunnsbilder av SVG (rammeverkenes egne
     haker og piler), skjemaer på sider i ISO-8859-1
     sender UTF-8, `required`, å velge flere i `select multiple`; et klikk kan treffe et felt

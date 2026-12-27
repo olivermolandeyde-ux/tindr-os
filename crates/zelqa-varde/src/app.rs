@@ -5,6 +5,7 @@ use crate::canvas::{self, Picture};
 use crate::edit::{Edit, Move, closest, row_of, rows};
 use crate::host::{HostState, System};
 use crate::layout::{Arrange, Layout, inside, style_of};
+use crate::menu::Menu;
 use crate::package;
 use crate::paint::{self, CHOICE_H, FIELD_PAD, Scene, bar_of, list_of, range};
 use crate::tree::{Kind, Look, event, prop};
@@ -109,7 +110,7 @@ pub struct App {
     pub(crate) host: HostState,
     /// Why it no longer runs.
     stopped: Option<String>,
-    size: (i32, i32, i32),
+    pub(crate) size: (i32, i32, i32),
     pub(crate) layout: Layout,
     /// How far the window itself can scroll, when the views are higher than it.
     pub(crate) whole: i32,
@@ -136,6 +137,8 @@ pub struct App {
     returning: bool,
     pictures: Vec<(i32, String, Picture)>,
     open: Option<(i32, usize)>,
+    /// The list of a choice on a web page, while it is open.
+    pub(crate) menu: Option<Menu>,
     /// What was last cut or copied here.
     clipboard: String,
     /// The size each canvas that asks for it was last told.
@@ -186,6 +189,7 @@ impl App {
             returning: false,
             pictures: Vec::new(),
             open: None,
+            menu: None,
             clipboard: String::new(),
             told: Vec::new(),
         })
@@ -229,6 +233,7 @@ impl App {
                 self.pictures.clear();
             }
             self.size = size;
+            self.menu = None;
             self.arrange();
             self.settle();
         }
@@ -383,6 +388,7 @@ impl App {
                 return;
             }
             self.host.changed = false;
+            self.menu = None;
             let new = core::mem::take(&mut self.host.new_pages);
             // A new page is read from its top.
             for (id, _) in &new {
@@ -566,6 +572,7 @@ impl App {
             pictures,
             link: self.link,
             open: self.open,
+            menu: self.menu.as_ref(),
             dragged,
         }
     }
@@ -713,6 +720,16 @@ impl App {
 
     /// Notes what the pointer is over.
     fn look_at(&mut self, x: i32, y: i32) {
+        if let Some(menu) = &mut self.menu {
+            if let Some(row) = menu.row_at((x, y), self.size)
+                && menu.on != row
+                && menu.choices[row].1
+            {
+                menu.on = row;
+                self.stale = true;
+            }
+            return;
+        }
         if self.open.is_some() {
             if let Some(row) = self.choice_at(x, y)
                 && let Some(open) = &mut self.open
@@ -764,6 +781,12 @@ impl App {
     fn down(&mut self, x: i32, y: i32) {
         self.by_keys = false;
         self.stale = true;
+        if let Some(menu) = self.menu.take() {
+            if let Some(row) = menu.row_at((x, y), self.size) {
+                self.take_choice(&menu, row);
+            }
+            return;
+        }
         if let Some((id, _)) = self.open {
             let choice = self.choice_at(x, y);
             self.open = None;
@@ -1039,6 +1062,20 @@ impl App {
     }
 
     fn wheel(&mut self, x: i32, y: i32, dy: i32) {
+        if let Some(menu) = &mut self.menu {
+            let (w, h, k) = self.size;
+            let r = menu.frame(w, h, k);
+            if x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h {
+                let rows = dy / (paint::CHOICE_H * k);
+                let steps = if rows == 0 { dy.signum() } else { rows };
+                menu.turn(steps as isize, h, k);
+            } else {
+                // The page under it may not move away from under its list.
+                self.menu = None;
+            }
+            self.stale = true;
+            return;
+        }
         if let Some(i) = self.canvas_at(x, y)
             && self.callback(self.id(i), event::SCROLL).is_some()
         {
@@ -1166,6 +1203,10 @@ impl App {
 
     fn key(&mut self, key: Key, mods: Mods) {
         self.caret = true;
+        if self.menu.is_some() {
+            self.key_in_menu(key);
+            return;
+        }
         if let Some((id, on)) = self.open {
             self.key_in_picker(id, on, key);
             return;
@@ -1592,10 +1633,7 @@ impl App {
         }
         let href = match stops.get(on) {
             Some((_, Stop::Link(href))) => href,
-            Some(&(_, Stop::Field(at))) => {
-                let did = page.press(at);
-                return self.did(id, did);
-            }
+            Some(&(_, Stop::Field(at))) => return self.activate(id, at),
             Some(&(_, Stop::Label(at))) => {
                 let did = page.press_label(at);
                 return self.did(id, did);
@@ -1609,6 +1647,98 @@ impl App {
             self.returning = false;
             self.tell_text(id, event::LINK, &url);
         }
+    }
+
+    /// A press on the field at `at` of the page in node `id`: a choice opens its list,
+    /// all else is done at once.
+    fn activate(&mut self, id: i32, at: usize) {
+        let Some(i) = self.host.tree.find(id) else {
+            return;
+        };
+        let Some((page, width)) = self.page_at(i) else {
+            return;
+        };
+        let Some((choices, on)) = page.choices(at) else {
+            let did = page.press(at);
+            return self.did(id, did);
+        };
+        let stops = page.stops(width);
+        let Some(&(place, _)) = stops.iter().find(|s| s.1 == Stop::Field(at)) else {
+            return;
+        };
+        let (r, (_, h, k)) = (self.layout.rects[i], self.size);
+        let gone = self.scrolled.iter().find(|s| s.0 == id).map_or(0, |s| s.1);
+        let (style, _) = style_of(Look::Normal, k);
+        let widths = choices
+            .iter()
+            .map(|c| crate::layout::width_of(&c.0, &style));
+        let mut menu = Menu {
+            node: id,
+            at,
+            field: Rect::new(
+                r.x + place.x * k,
+                r.y - gone + place.y * k,
+                place.w * k,
+                place.h * k,
+            ),
+            widest: widths.max().unwrap_or(0),
+            choices,
+            on,
+            first: 0,
+        };
+        menu.show_marked(h, k);
+        let did = page.enter(at);
+        self.did(id, did);
+        self.menu = Some(menu);
+        self.stale = true;
+    }
+
+    /// Takes the choice in `row` of a list that has been closed.
+    fn take_choice(&mut self, menu: &Menu, row: usize) {
+        let Some(i) = self.host.tree.find(menu.node) else {
+            return;
+        };
+        if let Some((page, _)) = self.page_at(i) {
+            let did = page.choose(menu.at, row);
+            self.did(menu.node, did);
+        }
+    }
+
+    fn key_in_menu(&mut self, key: Key) {
+        let (_, h, k) = self.size;
+        let Some(menu) = &mut self.menu else {
+            return;
+        };
+        self.stale = true;
+        match key {
+            Key::Up => menu.step(false),
+            Key::Down => menu.step(true),
+            Key::Home => {
+                menu.on = 0;
+                if !menu.choices[0].1 {
+                    menu.step(true);
+                }
+            }
+            Key::End => {
+                menu.on = menu.choices.len() - 1;
+                if !menu.choices[menu.on].1 {
+                    menu.step(false);
+                }
+            }
+            Key::Char(' ') | Key::Enter => {
+                if let Some(menu) = self.menu.take() {
+                    self.take_choice(&menu, menu.on);
+                }
+                return;
+            }
+            Key::Char(c) => menu.seek(c),
+            Key::Escape | Key::Tab => {
+                self.menu = None;
+                return;
+            }
+            _ => {}
+        }
+        menu.show_marked(h, k);
     }
 
     /// Takes on what came of something done to a field of the page in node `id`.
@@ -1659,8 +1789,7 @@ impl App {
             && self.by_keys
             && let Some(at) = at_field()
         {
-            let did = page.press(at);
-            self.did(id, did);
+            self.activate(id, at);
             return true;
         }
         if matches!(key, Key::Up | Key::Down)

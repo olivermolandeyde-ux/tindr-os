@@ -979,6 +979,7 @@ fn type_keys(sock: &Path, keys: &str) -> Result<(), String> {
         for c in keys.chars() {
             let code = match c {
                 '\n' => "ret".to_string(),
+                '\u{1b}' => "esc".to_string(),
                 ' ' => "spc".to_string(),
                 '^' => "pgup".to_string(),
                 '\t' => "tab".to_string(),
@@ -1003,8 +1004,8 @@ fn type_keys(sock: &Path, keys: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `app-nett`: the start page, then a page fetched with the keyboard, then the start
-/// page again, where what was visited has been read back from the guest's files.
+/// `app-nett`: the start page, then a page fetched with the keyboard, a list of choices
+/// opened on it, then the start page again, where what was visited has been read back from the guest's files.
 fn drive_nett(
     sock: &Path,
     png: &Path,
@@ -1023,6 +1024,10 @@ fn drive_nett(
         .map_err(|e| format!("on the start page: {e}"))?;
     type_keys(sock, keys)?;
     wait_screen(sock, png, &exact("desktop-nett.png")).map_err(|e| format!("the page: {e}"))?;
+    type_keys(sock, crate::scenes::NETT_LIST)?;
+    wait_screen(sock, png, &exact("desktop-nett-list.png"))
+        .map_err(|e| format!("the open list: {e}"))?;
+    type_keys(sock, "\u{1b}")?;
     let (x, y) = crate::scenes::dock_button(app, width, height);
     let (to_x, to_y) = crate::scenes::nett_home_button(width, height)?;
     send_events(

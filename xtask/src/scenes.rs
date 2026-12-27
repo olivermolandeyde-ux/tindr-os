@@ -79,6 +79,7 @@ pub const SCENES: &[&str] = &[
     "desktop-nett",
     "desktop-nett-start",
     "desktop-nett-home",
+    "desktop-nett-list",
     "desktop-files",
     "desktop-files-scrolled",
     "desktop-files-reopened",
@@ -253,6 +254,10 @@ const NETT_FILES: [(&str, &[u8]); 4] = [
     ),
 ];
 
+/// What `app-nett` types on the fetched page: Tab to its choice of where, and a space,
+/// which opens the list.
+pub const NETT_LIST: &str = "\t\t\t\t\t\t ";
+
 /// Where `app-nett` clicks to go to the start page again, from the fetched page.
 pub(crate) fn nett_home_button(w: i32, h: i32) -> Result<(i32, i32), String> {
     nett_desktop(w, h, "desktop-nett")?.0.button("tegn:hjem")
@@ -280,6 +285,14 @@ fn nett_desktop(w: i32, h: i32, name: &str) -> Result<(Calculator, (i32, i32)), 
         for c in NETT_LINE.chars() {
             app.key(match c {
                 '\n' => Key::Enter,
+                '\t' => Key::Tab,
+                c => Key::Char(c),
+            })?;
+        }
+    }
+    if name == "desktop-nett-list" {
+        for c in NETT_LIST.chars() {
+            app.key(match c {
                 '\t' => Key::Tab,
                 c => Key::Char(c),
             })?;
@@ -1492,7 +1505,7 @@ pub fn render(a: Arch, name: &str) -> Result<Image, String> {
             });
             drawn.unwrap_or_else(|why| panic!("{name}: {why}"));
         }
-        "desktop-nett" | "desktop-nett-start" | "desktop-nett-home" => {
+        "desktop-nett" | "desktop-nett-start" | "desktop-nett-home" | "desktop-nett-list" => {
             let drawn = nett_desktop(c.width(), c.height(), name).map(|(app, at)| {
                 app.desktop.render(&mut c);
                 pointed_at(&mut c, &app.desktop, at);
@@ -1773,6 +1786,7 @@ pub fn golden_masks(a: Arch, name: &str) -> Vec<crate::ppm::Mask> {
             | "desktop-nett"
             | "desktop-nett-start"
             | "desktop-nett-home"
+            | "desktop-nett-list"
             | "desktop-files"
             | "desktop-files-scrolled"
             | "desktop-files-reopened"
