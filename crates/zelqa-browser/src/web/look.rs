@@ -232,6 +232,9 @@ pub struct Look {
     pub faint: f32,
     /// The names it goes by for rules that ask how wide what they stand in is.
     pub holds: Option<Rc<str>>,
+    /// How wide it is does not follow from what it holds, which may then measure
+    /// itself by it.
+    pub sealed: bool,
     /// Above or below the line, for the small letters of notes and powers.
     pub raised: i32,
     /// More room between the letters, in pixels.
@@ -376,6 +379,7 @@ impl Look {
             drift: (0, 0),
             faint: 1.0,
             holds: None,
+            sealed: false,
             cut: false,
             scrolls: false,
             closed: false,
@@ -1540,6 +1544,7 @@ fn set(
             };
         }
         "container-type" => {
+            look.sealed = value.contains("size");
             look.holds = value
                 .contains("size")
                 .then(|| Rc::from(look.holds.as_deref().unwrap_or("")));
@@ -1547,7 +1552,8 @@ fn set(
         "container-name" if value != "none" => look.holds = Some(Rc::from(value)),
         "container" => {
             let (named, kind) = value.split_once('/').unwrap_or((value, ""));
-            look.holds = kind.contains("size").then(|| Rc::from(named.trim()));
+            look.sealed = kind.contains("size");
+            look.holds = look.sealed.then(|| Rc::from(named.trim()));
         }
         "position" => {
             look.position = match value {

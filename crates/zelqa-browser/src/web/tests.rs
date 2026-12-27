@@ -4091,3 +4091,15 @@ fn a_line_that_may_not_be_broken_stays_so_when_its_spaces_are_kept() {
     assert_eq!(both.len(), 2);
     assert_eq!(both[0].1, both[1].1, "{both:?}");
 }
+
+#[test]
+fn what_measures_itself_by_a_box_does_not_make_the_box_wider() {
+    // A column of a grid that holds a line sized by the column, not to be broken.
+    let css = "body{margin:0}.row{display:flex;width:400px}.a{flex:1;container-type:inline-size}\
+        .b{width:100px;height:10px;background:#654321}\
+        .a div{width:900cqw;height:10px}.a p{margin:0;height:10px;width:100cqw;background:#123456}";
+    let body = "<div class=row><div class=a><div></div><p></p></div><div class=b></div></div>";
+    let shown = sized(css, body, 800);
+    assert_eq!(one(&shown, "#123456").2, 300);
+    assert_eq!(one(&shown, "#654321"), (300, 0, 100, 10));
+}

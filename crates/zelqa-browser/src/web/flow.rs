@@ -355,6 +355,7 @@ impl Flow {
                 (w, w)
             }
             Some(w) => (w, w),
+            None if look.sealed => (edges, edges),
             None => {
                 let (least, most) = self.wanted_inside(b);
                 let least = if look.width == Len::MaxContent {
