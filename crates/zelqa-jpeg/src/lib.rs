@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A small, defensive baseline JPEG decoder.
+//! A small, defensive JPEG decoder.
 //!
-//! Supports sequential baseline (SOF0) 8-bit images with one (grayscale) or
-//! three (YCbCr) components, 4:4:4, 4:2:2 and 4:2:0 sampling, one
-//! interleaved scan, 8-bit quantisation tables, canonical DC/AC Huffman
-//! tables, restart intervals (DRI/RSTm) and byte stuffing. Out-of-range
-//! sampling factors, progressive/arithmetic frames, 12-bit precision and
-//! multi-scan files are rejected with a named [`Error`]. Every offset and
+//! Supports baseline (SOF0, one interleaved scan) and progressive (SOF2, any
+//! number of scans up to [`MAX_SCANS`]) 8-bit Huffman images with one
+//! (grayscale) or three (YCbCr) components, 4:4:4, 4:2:2 and 4:2:0 sampling,
+//! 8-bit quantisation tables, restart intervals (DRI/RSTm) and byte stuffing.
+//! Out-of-range sampling factors, other kinds of frames and 12-bit precision
+//! are rejected with a named [`Error`]. Every offset and
 //! table is bounds checked; hostile input never panics (fuzzed in the tests).
 //!
 //! The inverse DCT is integer only (Q13 cosine basis, two separable passes
@@ -30,6 +30,9 @@ mod tests;
 pub const MAX_DIMENSION: u32 = 4096;
 /// Largest accepted image size, in pixels.
 pub const MAX_PIXELS: u64 = 4_194_304;
+
+/// The most scans a progressive image may have: each takes work for the whole of it.
+pub const MAX_SCANS: u32 = 64;
 
 /// Zigzag index -> natural (row * 8 + col) index.
 const ZIGZAG: [usize; 64] = [
@@ -107,7 +110,7 @@ pub enum Error {
     BadMarker,
     /// The stream does not start with SOI.
     MissingSoi,
-    /// A frame type other than baseline SOF0 was found.
+    /// A frame type other than baseline or progressive was found.
     UnsupportedFrame,
     /// The frame precision is not 8 bits.
     UnsupportedPrecision,
@@ -121,7 +124,7 @@ pub enum Error {
     BadHuffmanTable,
     /// A scan header is invalid or not a baseline interleaved scan.
     BadScan,
-    /// More than one scan or a non-baseline scan is not supported.
+    /// A second scan of a baseline image, too many scans, or one that makes no sense.
     UnsupportedScan,
     /// A scan component names a component id absent from the frame.
     UnknownComponent,
@@ -139,14 +142,14 @@ impl fmt::Display for Error {
             Self::Truncated => "truncated JPEG data",
             Self::BadMarker => "malformed JPEG marker or segment",
             Self::MissingSoi => "JPEG stream does not start with SOI",
-            Self::UnsupportedFrame => "only baseline SOF0 frames are supported",
+            Self::UnsupportedFrame => "only baseline and progressive frames are supported",
             Self::UnsupportedPrecision => "only 8-bit precision is supported",
             Self::BadFrame => "invalid JPEG frame header",
             Self::TooLarge => "JPEG image exceeds the decoder limits",
             Self::BadQuantTable => "invalid JPEG quantisation table",
             Self::BadHuffmanTable => "invalid JPEG Huffman table",
             Self::BadScan => "invalid JPEG scan header",
-            Self::UnsupportedScan => "only one baseline interleaved scan is supported",
+            Self::UnsupportedScan => "a scan of an unsupported kind, or too many scans",
             Self::UnknownComponent => "scan references an unknown component",
             Self::MissingTable => "quantisation or Huffman table is not defined",
             Self::BadEntropy => "invalid entropy-coded JPEG data",
@@ -322,9 +325,13 @@ struct Component {
     stride: usize,
     plane: Vec<u8>,
     pred: i32,
+    /// The blocks a scan of this component alone goes through, across and down.
+    alone: (usize, usize),
+    /// The coefficients of all blocks of a progressive image, in zigzag order.
+    coefs: Vec<i16>,
 }
 
-/// Decodes one baseline JPEG image into RGB pixels.
+/// Decodes one JPEG image into RGB pixels.
 pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
     if bytes.len() < 2 || bytes[0] != 0xff || bytes[1] != 0xd8 {
         return Err(Error::MissingSoi);
@@ -336,6 +343,8 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
     let mut frame: Option<(u32, u32, Vec<Component>)> = None;
     let mut restart_interval: u32 = 0;
     let mut seen_scan = false;
+    let mut progressive = false;
+    let mut scans = 0u32;
 
     loop {
         // Every segment starts with 0xFF followed by the marker code; fill
@@ -355,7 +364,12 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
                 if !seen_scan {
                     return Err(Error::BadMarker);
                 }
-                let (width, height, comps) = frame.ok_or(Error::BadMarker)?;
+                let (width, height, mut comps) = frame.ok_or(Error::BadMarker)?;
+                if progressive {
+                    for comp in &mut comps {
+                        transform(comp, &quant)?;
+                    }
+                }
                 return finish(width, height, comps);
             }
             0xd8 => return Err(Error::BadMarker),
@@ -386,16 +400,42 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
                 restart_interval = u32::from(u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]));
                 pos += 2 + len;
             }
-            0xc0 => {
+            0xc0 | 0xc2 => {
                 if frame.is_some() {
                     return Err(Error::BadFrame);
                 }
                 let len = segment_len(bytes, pos)?;
+                progressive = marker == 0xc2;
                 frame = Some(parse_sof(&bytes[pos + 2..pos + 2 + len])?);
                 pos += 2 + len;
             }
-            0xc1 | 0xc2 | 0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
+            0xc1 | 0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
                 return Err(Error::UnsupportedFrame);
+            }
+            0xda if progressive => {
+                let len = segment_len(bytes, pos)?;
+                let (width, height, comps) = frame.as_mut().ok_or(Error::BadScan)?;
+                if scans == 0 {
+                    allocate(*width, *height, comps, true)?;
+                }
+                scans += 1;
+                if scans > MAX_SCANS {
+                    return Err(Error::UnsupportedScan);
+                }
+                let scan = parse_scan(&bytes[pos + 2..pos + 2 + len], comps)?;
+                pos += 2 + len;
+                let mut reader = BitReader::new(bytes, pos);
+                progress(
+                    &mut reader,
+                    comps,
+                    &scan,
+                    (*width, *height),
+                    restart_interval,
+                    &dc_tables,
+                    &ac_tables,
+                )?;
+                pos = reader.pos;
+                seen_scan = true;
             }
             0xda => {
                 if seen_scan {
@@ -406,26 +446,7 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
                 let mut comps = comps;
                 parse_sos(&bytes[pos + 2..pos + 2 + len], &mut comps)?;
                 pos += 2 + len;
-                // Allocate padded block planes.
-                let max_h = comps.iter().map(|c| c.h).max().unwrap_or(1);
-                let max_v = comps.iter().map(|c| c.v).max().unwrap_or(1);
-                let mcu_w = (8 * max_h) as u32;
-                let mcu_h = (8 * max_v) as u32;
-                let mcus_x = width.div_ceil(mcu_w) as usize;
-                let mcus_y = height.div_ceil(mcu_h) as usize;
-                for comp in &mut comps {
-                    comp.blocks_x = mcus_x * comp.h;
-                    comp.blocks_y = mcus_y * comp.v;
-                    comp.stride = comp.blocks_x * 8;
-                    let size = comp
-                        .stride
-                        .checked_mul(comp.blocks_y * 8)
-                        .ok_or(Error::TooLarge)?;
-                    if size > (MAX_PIXELS as usize) * 2 {
-                        return Err(Error::TooLarge);
-                    }
-                    comp.plane = vec![0u8; size];
-                }
+                let (mcus_x, mcus_y) = allocate(width, height, &mut comps, false)?;
                 let mut reader = BitReader::new(bytes, pos);
                 decode_scan(
                     &mut reader,
@@ -445,6 +466,328 @@ pub fn decode(bytes: &[u8]) -> Result<Image, Error> {
             _ => return Err(Error::BadMarker),
         }
     }
+}
+
+/// Makes room for the padded blocks of each component, and says how many units of
+/// all of them there are across and down.
+fn allocate(
+    width: u32,
+    height: u32,
+    comps: &mut [Component],
+    progressive: bool,
+) -> Result<(usize, usize), Error> {
+    let max_h = comps.iter().map(|c| c.h).max().unwrap_or(1);
+    let max_v = comps.iter().map(|c| c.v).max().unwrap_or(1);
+    let mcus_x = width.div_ceil((8 * max_h) as u32) as usize;
+    let mcus_y = height.div_ceil((8 * max_v) as u32) as usize;
+    for comp in comps {
+        comp.blocks_x = mcus_x * comp.h;
+        comp.blocks_y = mcus_y * comp.v;
+        comp.stride = comp.blocks_x * 8;
+        let size = comp
+            .stride
+            .checked_mul(comp.blocks_y * 8)
+            .ok_or(Error::TooLarge)?;
+        if size > (MAX_PIXELS as usize) * 2 {
+            return Err(Error::TooLarge);
+        }
+        comp.plane = vec![0u8; size];
+        let own =
+            |side: u32, part: usize, most: usize| (side as usize * part).div_ceil(most).div_ceil(8);
+        comp.alone = (own(width, comp.h, max_h), own(height, comp.v, max_v));
+        if progressive {
+            comp.coefs = vec![0i16; size];
+        }
+    }
+    Ok((mcus_x, mcus_y))
+}
+
+/// One scan of a progressive image: which components, which of the coefficients, and
+/// which of their bits.
+#[derive(Debug)]
+struct Scan {
+    comps: Vec<usize>,
+    from: usize,
+    to: usize,
+    /// The lowest bit sent before, 0 in the first scan of these coefficients.
+    before: u8,
+    low: u8,
+}
+
+fn parse_scan(body: &[u8], comps: &mut [Component]) -> Result<Scan, Error> {
+    let count = usize::from(*body.first().ok_or(Error::BadScan)?);
+    if count == 0 || count > comps.len() || body.len() != 1 + count * 2 + 3 {
+        return Err(Error::BadScan);
+    }
+    let mut taken = Vec::with_capacity(count);
+    for i in 0..count {
+        let id = body[1 + i * 2];
+        let selectors = body[2 + i * 2];
+        let dc = usize::from(selectors >> 4);
+        let ac = usize::from(selectors & 0x0f);
+        if dc > 3 || ac > 3 {
+            return Err(Error::BadScan);
+        }
+        let at = comps
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or(Error::UnknownComponent)?;
+        if taken.contains(&at) {
+            return Err(Error::BadScan);
+        }
+        comps[at].dc_table = dc;
+        comps[at].ac_table = ac;
+        taken.push(at);
+    }
+    let tail = &body[1 + count * 2..];
+    let (from, to) = (usize::from(tail[0]), usize::from(tail[1]));
+    let (before, low) = (tail[2] >> 4, tail[2] & 0x0f);
+    // The first coefficient of a block comes by itself; the others for one component
+    // at a time.
+    let first = from == 0 && to == 0;
+    let others = from > 0 && from <= to && to < 64 && count == 1;
+    if !(first || others) || low > 13 || (before != 0 && before != low + 1) {
+        return Err(Error::UnsupportedScan);
+    }
+    Ok(Scan {
+        comps: taken,
+        from,
+        to,
+        before,
+        low,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn progress(
+    reader: &mut BitReader<'_>,
+    comps: &mut [Component],
+    scan: &Scan,
+    (width, height): (u32, u32),
+    restart_interval: u32,
+    dc_tables: &[Option<Huffman>; 4],
+    ac_tables: &[Option<Huffman>; 4],
+) -> Result<(), Error> {
+    // With one component a unit is one of its blocks; with several it is that many of
+    // each as their sampling says.
+    let alone = scan.comps.len() == 1;
+    let max_h = comps.iter().map(|c| c.h).max().unwrap_or(1);
+    let max_v = comps.iter().map(|c| c.v).max().unwrap_or(1);
+    let (across, down) = match alone {
+        true => comps[scan.comps[0]].alone,
+        false => (
+            width.div_ceil((8 * max_h) as u32) as usize,
+            height.div_ceil((8 * max_v) as u32) as usize,
+        ),
+    };
+    for comp in comps.iter_mut() {
+        comp.pred = 0;
+    }
+    let mut run = 0u32;
+    let mut rst_index = 0u8;
+    let mut in_interval = 0u32;
+    for my in 0..down {
+        for mx in 0..across {
+            if restart_interval != 0 && in_interval == restart_interval {
+                reader.restart(0xd0 + (rst_index & 7))?;
+                rst_index = rst_index.wrapping_add(1);
+                in_interval = 0;
+                run = 0;
+                for comp in comps.iter_mut() {
+                    comp.pred = 0;
+                }
+            }
+            for &c in &scan.comps {
+                let comp = &mut comps[c];
+                let (h, v) = if alone { (1, 1) } else { (comp.h, comp.v) };
+                for vv in 0..v {
+                    for hh in 0..h {
+                        let at = ((my * v + vv) * comp.blocks_x + mx * h + hh) * 64;
+                        let mut block = [0i16; 64];
+                        block.copy_from_slice(&comp.coefs[at..at + 64]);
+                        if scan.from == 0 {
+                            first_coefficient(reader, comp, &mut block, scan, dc_tables)?;
+                        } else {
+                            let table = ac_tables[comp.ac_table]
+                                .as_ref()
+                                .ok_or(Error::MissingTable)?;
+                            match scan.before {
+                                0 => band(reader, table, &mut block, scan, &mut run)?,
+                                _ => refine(reader, table, &mut block, scan, &mut run)?,
+                            }
+                        }
+                        comp.coefs[at..at + 64].copy_from_slice(&block);
+                    }
+                }
+            }
+            in_interval += 1;
+        }
+    }
+    Ok(())
+}
+
+fn first_coefficient(
+    reader: &mut BitReader<'_>,
+    comp: &mut Component,
+    block: &mut [i16; 64],
+    scan: &Scan,
+    dc_tables: &[Option<Huffman>; 4],
+) -> Result<(), Error> {
+    if scan.before != 0 {
+        if reader.next_bit()? != 0 {
+            block[0] |= 1 << scan.low;
+        }
+        return Ok(());
+    }
+    let table = dc_tables[comp.dc_table]
+        .as_ref()
+        .ok_or(Error::MissingTable)?;
+    let category = table.decode(reader)?;
+    if category > 11 {
+        return Err(Error::BadEntropy);
+    }
+    let diff = reader.receive(u32::from(category))?;
+    comp.pred = comp.pred.checked_add(diff).ok_or(Error::BadEntropy)?;
+    block[0] = shifted(comp.pred, scan.low)?;
+    Ok(())
+}
+
+fn shifted(value: i32, low: u8) -> Result<i16, Error> {
+    i16::try_from(i64::from(value) << low).map_err(|_| Error::BadEntropy)
+}
+
+/// How many blocks, this one counted, end here (ITU T.81, G.1.2.2).
+fn blocks_done(reader: &mut BitReader<'_>, zeros: u8) -> Result<u32, Error> {
+    let mut more = 0u32;
+    for _ in 0..zeros {
+        more = (more << 1) | reader.next_bit()?;
+    }
+    Ok((1u32 << zeros) + more)
+}
+
+/// The first bits of a band of coefficients of a block.
+fn band(
+    reader: &mut BitReader<'_>,
+    table: &Huffman,
+    block: &mut [i16; 64],
+    scan: &Scan,
+    run: &mut u32,
+) -> Result<(), Error> {
+    if *run > 0 {
+        *run -= 1;
+        return Ok(());
+    }
+    let mut k = scan.from;
+    while k <= scan.to {
+        let symbol = table.decode(reader)?;
+        let (zeros, size) = (symbol >> 4, symbol & 0x0f);
+        if size == 0 {
+            if zeros < 15 {
+                *run = blocks_done(reader, zeros)? - 1;
+                break;
+            }
+            k += 16;
+            continue;
+        }
+        k += usize::from(zeros);
+        if size > 10 || k > scan.to {
+            return Err(Error::BadEntropy);
+        }
+        block[k] = shifted(reader.receive(u32::from(size))?, scan.low)?;
+        k += 1;
+    }
+    Ok(())
+}
+
+/// One more bit of the coefficients of a band that are there, and those that are new
+/// (ITU T.81, G.1.2.3).
+fn refine(
+    reader: &mut BitReader<'_>,
+    table: &Huffman,
+    block: &mut [i16; 64],
+    scan: &Scan,
+    run: &mut u32,
+) -> Result<(), Error> {
+    let bit = 1i16 << scan.low;
+    let better = |reader: &mut BitReader<'_>, value: &mut i16| -> Result<(), Error> {
+        if reader.next_bit()? != 0 && value.unsigned_abs() & bit.unsigned_abs() == 0 {
+            *value = value.saturating_add(if *value > 0 { bit } else { -bit });
+        }
+        Ok(())
+    };
+    let mut k = scan.from;
+    if *run == 0 {
+        while k <= scan.to {
+            let symbol = table.decode(reader)?;
+            let (mut zeros, size) = (symbol >> 4, symbol & 0x0f);
+            let new = match size {
+                0 => {
+                    if zeros < 15 {
+                        *run = blocks_done(reader, zeros)?;
+                        break;
+                    }
+                    0
+                }
+                1 => {
+                    if reader.next_bit()? != 0 {
+                        bit
+                    } else {
+                        -bit
+                    }
+                }
+                _ => return Err(Error::BadEntropy),
+            };
+            // Past as many empty places as said, bettering those passed on the way.
+            while k <= scan.to {
+                if block[k] != 0 {
+                    better(reader, &mut block[k])?;
+                } else if zeros == 0 {
+                    break;
+                } else {
+                    zeros -= 1;
+                }
+                k += 1;
+            }
+            if new != 0 {
+                if k > scan.to {
+                    return Err(Error::BadEntropy);
+                }
+                block[k] = new;
+            }
+            k += 1;
+        }
+    }
+    if *run > 0 {
+        while k <= scan.to {
+            if block[k] != 0 {
+                better(reader, &mut block[k])?;
+            }
+            k += 1;
+        }
+        *run -= 1;
+    }
+    Ok(())
+}
+
+/// Makes the pixels of a component of its coefficients, once all scans have come.
+fn transform(comp: &mut Component, quant: &[Option<[u16; 64]>; 4]) -> Result<(), Error> {
+    let q = quant[comp.tq].as_ref().ok_or(Error::MissingTable)?;
+    for by in 0..comp.blocks_y {
+        for bx in 0..comp.blocks_x {
+            let at = (by * comp.blocks_x + bx) * 64;
+            let mut coefs = [0i32; 64];
+            for (to, from) in coefs.iter_mut().zip(&comp.coefs[at..at + 64]) {
+                *to = i32::from(*from);
+            }
+            let block = idct(&coefs, q);
+            for y in 0..8 {
+                let row = (by * 8 + y) * comp.stride + bx * 8;
+                comp.plane[row..row + 8].copy_from_slice(&block[y * 8..y * 8 + 8]);
+            }
+        }
+    }
+    comp.coefs = Vec::new();
+    Ok(())
 }
 
 fn segment_len(bytes: &[u8], pos: usize) -> Result<usize, Error> {
@@ -558,6 +901,8 @@ fn parse_sof(body: &[u8]) -> Result<(u32, u32, Vec<Component>), Error> {
             stride: 0,
             plane: Vec::new(),
             pred: 0,
+            alone: (0, 0),
+            coefs: Vec::new(),
         });
     }
     // Chroma components must not be sampled more densely than luma.

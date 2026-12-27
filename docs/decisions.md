@@ -2768,3 +2768,9 @@ Alternativene var en ny hendelse i kontrakten (mer å avtale med Varde) eller å
 hente siden selv (da mister appen historikken). En henting av en annen adresse kaster
 dataene.
 
+## 2026-12-27: progressiv JPEG
+
+`zelqa-jpeg` leser nå også progressive bilder (SOF2). Testen som krevde at SOF2 avvises,
+krever det ikke lenger; de andre rammetypene avvises fortsatt. Ny test: samme bilde lagret
+begge veier gir nøyaktig de samme pikslene. Høyst 64 skanninger per bilde.
+

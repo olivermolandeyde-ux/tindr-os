@@ -195,9 +195,9 @@ fn malformed_streams_are_rejected_with_named_errors() {
     bad[5] = 1;
     assert_eq!(decode(&bad).unwrap_err(), Error::BadMarker);
 
-    // Progressive (SOF2) and arithmetic (SOF9) frames are refused.
+    // Extended, lossless and arithmetic (SOF9) frames are refused.
     let sof = find_marker(DEMO_JPG, 0xc0, 2);
-    for marker in [0xc1u8, 0xc2, 0xc3, 0xc9, 0xca] {
+    for marker in [0xc1u8, 0xc3, 0xc9, 0xca] {
         let mut bad = DEMO_JPG.to_vec();
         bad[sof + 1] = marker;
         assert_eq!(decode(&bad).unwrap_err(), Error::UnsupportedFrame);
@@ -384,4 +384,77 @@ fn decoder_fuzz_never_panics() {
             assert_eq!(image.pixels.len(), (image.width * image.height) as usize);
         }
     }
+}
+
+/// The same pictures saved both ways by libjpeg, which keeps the same coefficients.
+const BOTH: [(&[u8], &[u8]); 5] = [
+    (
+        include_bytes!("../../../assets/jpeg/base-420.jpg"),
+        include_bytes!("../../../assets/jpeg/prog-420.jpg"),
+    ),
+    (
+        include_bytes!("../../../assets/jpeg/base-422.jpg"),
+        include_bytes!("../../../assets/jpeg/prog-422.jpg"),
+    ),
+    (
+        include_bytes!("../../../assets/jpeg/base-444.jpg"),
+        include_bytes!("../../../assets/jpeg/prog-444.jpg"),
+    ),
+    (
+        include_bytes!("../../../assets/jpeg/base-gray.jpg"),
+        include_bytes!("../../../assets/jpeg/prog-gray.jpg"),
+    ),
+    (
+        include_bytes!("../../../assets/jpeg/base-420.jpg"),
+        include_bytes!("../../../assets/jpeg/prog-restart.jpg"),
+    ),
+];
+
+#[test]
+fn a_progressive_picture_is_the_same_as_the_baseline_one() {
+    for (n, (base, progressive)) in BOTH.iter().enumerate() {
+        let base = decode(base).unwrap();
+        let progressive = decode(progressive).unwrap_or_else(|e| panic!("{n}: {e}"));
+        assert_eq!((base.width, base.height), (101, 67), "{n}");
+        let off = base.pixels.iter().zip(&progressive.pixels);
+        let off = off.filter(|(a, b)| a != b).count();
+        assert_eq!(off, 0, "{n}");
+    }
+}
+
+#[test]
+fn torn_and_twisted_progressive_streams_never_panic() {
+    let mut state = 0x9e37_79b9u32;
+    let mut random = move |most: usize| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as usize % most
+    };
+    for (_, progressive) in BOTH {
+        for cut in (0..progressive.len()).step_by(7) {
+            assert!(decode(&progressive[..cut]).is_err());
+        }
+        for _ in 0..3000 {
+            let mut bad = progressive.to_vec();
+            for _ in 0..1 + random(6) {
+                let at = 2 + random(bad.len() - 2);
+                bad[at] = random(256) as u8;
+            }
+            let _ = decode(&bad);
+        }
+    }
+}
+
+#[test]
+fn a_progressive_picture_may_not_have_scans_without_end() {
+    let progressive = BOTH[0].1;
+    let first = find_marker(progressive, 0xda, 2);
+    let next = find_marker(progressive, 0xc4, first + 2);
+    let mut many = progressive[..first].to_vec();
+    for _ in 0..=MAX_SCANS {
+        many.extend_from_slice(&progressive[first..next]);
+    }
+    many.extend_from_slice(&[0xff, 0xd9]);
+    assert_eq!(decode(&many).unwrap_err(), Error::UnsupportedScan);
 }
