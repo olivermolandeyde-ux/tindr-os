@@ -96,9 +96,15 @@ pub fn read(html: &str, address: &Url) -> Read {
         shown(el, &mut text);
         words(&text, MOST_TEXT)
     };
+    // A page with many articles and no main part is a front page: all of it is read.
+    let one = |tag: &str| {
+        let mut found = all.iter().filter(|el| el.tag == tag);
+        found.next().filter(|_| found.next().is_none())
+    };
     let own = all
         .iter()
-        .find(|el| el.tag == "main" || el.tag == "article");
+        .find(|el| el.tag == "main")
+        .or_else(|| one("article"));
     out.text = own.map(|el| text_of(el)).unwrap_or_default();
     if out.text.len() < LEAST_OWN {
         out.text = text_of(doc.body().unwrap_or(&doc.root));
@@ -106,11 +112,15 @@ pub fn read(html: &str, address: &Url) -> Read {
     out
 }
 
+fn heading(el: &Element) -> bool {
+    matches!(el.tag.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6")
+}
+
 /// The text a reader sees, without menus and what is around the content.
 fn shown(el: &Element, out: &mut String) {
     const LEFT_OUT: &[&str] = &[
         "script", "style", "noscript", "template", "svg", "nav", "footer", "form", "head", "aside",
-        "button", "dialog",
+        "dialog",
     ];
     // A link to further down the same page is a way past the menus, not something to read.
     let skip = el.tag == "a" && el.attr("href").is_some_and(|h| h.starts_with('#'));
@@ -128,6 +138,8 @@ fn shown(el: &Element, out: &mut String) {
     for child in &el.children {
         match child {
             Node::Text(text) => out.push_str(text),
+            // A button is a thing to press, except where it is what a heading says.
+            Node::Element(inner) if inner.tag == "button" && !heading(el) => {}
             Node::Element(inner) => shown(inner, out),
         }
     }

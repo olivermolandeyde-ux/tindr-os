@@ -2785,3 +2785,9 @@ Et mobilbilde (12 megapiksler) ble ikke vist. Nå pakkes JPEG inntil 16 megapiks
 halv eller kvart størrelse, uten at hele bildet noen gang ligger i minnet. PNG har fortsatt
 grensen på 3,7 megapiksler.
 
+
+## 2026-12-27: Nett søker med Surfy
+
+Oliver satte opp Surfy på `https://surfy.konfidensiell.no` og ba om at den brukes til søk og
+ligger som snarvei. Det avløser valget om DuckDuckGo til adressen var kjent. Følge: Surfy
+søker bare i utvalgte nettsteder, så mange søk gir ingen treff.

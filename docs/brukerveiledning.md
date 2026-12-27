@@ -50,7 +50,8 @@ sifre på e-post, logger inn med den og velger et nytt passord. Kommer ikke kode
 ## Nett
 
 - Skriv en adresse, eller noe du vil søke etter, og trykk Enter. Søketreffene kommer fra
-  DuckDuckGo, eller fra din egen Surfy hvis du har lagret den som snarvei.
+  Surfy (surfy.konfidensiell.no), eller fra en annen Surfy hvis du har lagret den som snarvei
+  med navnet «Surfy». Surfy søker bare i utvalgte nettsteder.
 - **Stjerna** lagrer siden som snarvei på startsiden, og tar den bort igjen.
   **Rediger snarveier** fjerner uten å besøke siden.
 - **Ctrl+L** går til adressefeltet. **Ctrl+R** henter siden på nytt. **Alt+venstre** og

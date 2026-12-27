@@ -60,20 +60,22 @@ const STYLE: &str = "\
 *{box-sizing:border-box}\
 body{font-family:sans-serif;margin:0;background:#0b1216;color:#e8eef1;line-height:1.55}\
 .front{max-width:620px;margin:0 auto;padding:96px 20px 40px;text-align:center}\
+.ring{width:56px;height:56px;margin:0 auto 16px;border:5px solid #c6d2dc;border-radius:33px;border-right-color:#8cc2ff}\
 .front .brand{font-size:64px;font-weight:700;letter-spacing:-1px;margin:0 0 24px;color:#f1f6fa}\
 .top{border-bottom:1px solid #1d2228;background:#10171d}\
-.top .in{max-width:720px;margin:0 auto;padding:16px 20px;display:flex;align-items:center;gap:20px}\
+.top .in{max-width:720px;margin:0 auto;padding:16px 20px;display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px}\
 .top .brand{font-size:24px;font-weight:700;color:#f1f6fa;margin:0}\
-.top form{flex:1;margin:0}\
-form .field{display:flex;gap:8px;background:#14181d;border:1px solid #2b343c;border-radius:28px;padding:6px 6px 6px 20px}\
+.top form{flex:1 1 260px;min-width:0;margin:0}\
+form .field{display:flex;min-width:0;gap:8px;background:#14181d;border:1px solid #2b343c;border-radius:28px;padding:6px 6px 6px 20px}\
+.field:focus-within{border-color:#8cc2ff}\
 input{flex:1;min-width:0;border:0;outline:0;background:transparent;color:#e8eef1;font-family:sans-serif;font-size:16px}\
 button{border:0;border-radius:22px;background:#c6d2dc;color:#0f151b;font-weight:700;font-size:15px;padding:9px 22px}\
-.results{max-width:720px;margin:0 auto;padding:20px 20px 40px}\
+.results{max-width:720px;margin:0 auto;padding:20px 20px 40px;overflow-wrap:anywhere}\
 .asked{color:#9ba6b1;font-size:14px;margin:0 0 24px}\
 .hit{margin:0 0 28px}\
 .where{display:flex;align-items:center;gap:8px;color:#9ba6b1;font-size:13px;margin:0 0 4px}\
 img.mark{background:#e8eef1;border-radius:6px;padding:2px;object-fit:contain}\
-.mark{display:inline-block;width:22px;height:22px;line-height:22px;border-radius:11px;background:#1d2a33;color:#c6d2dc;text-align:center;font-weight:700;font-size:12px}\
+.mark{display:inline-block;flex:none;width:22px;height:22px;line-height:22px;border-radius:11px;color:#f1f6fa;text-align:center;font-weight:700;font-size:12px}\
 h2{font-size:20px;font-weight:600;line-height:1.35;margin:0 0 6px}\
 a{color:#8cc2ff;text-decoration:none}\
 a:hover{text-decoration:underline}\
@@ -92,13 +94,26 @@ fn field(asked: &str) -> String {
 
 /// `text` as markup, with the words that were asked for set in bold.
 fn marked(text: &str, question: &str) -> String {
-    let wanted: Vec<String> = words_of(question).collect();
+    // The small words that are in every sentence are not set in bold, unless nothing
+    // else was asked.
+    const SMALL: &[&str] = &[
+        "og", "i", "på", "av", "en", "et", "er", "til", "for", "med", "som", "det", "den", "de",
+        "å", "om", "the", "of", "and", "a", "in", "to",
+    ];
+    let all: Vec<String> = words_of(question).collect();
+    let mut wanted: Vec<&String> = all
+        .iter()
+        .filter(|w| !SMALL.contains(&w.as_str()))
+        .collect();
+    if wanted.is_empty() {
+        wanted = all.iter().collect();
+    }
     let mut out = String::new();
     for (i, word) in text.split(' ').enumerate() {
         if i > 0 {
             out.push(' ');
         }
-        match words_of(word).any(|w| wanted.contains(&w)) {
+        match words_of(word).any(|w| wanted.contains(&&w)) {
             true => {
                 out.push_str("<b>");
                 out.push_str(&escaped(word));
@@ -132,6 +147,23 @@ fn place(url: &str) -> String {
     out
 }
 
+/// The letter and colour that stand for a site without a picture: of its own name, not
+/// of what stands before it, as in `no.wikipedia.org`.
+fn sign(place: &str) -> (String, &'static str) {
+    const COLOURS: [&str; 6] = [
+        "#2f5d7c", "#5b4a7a", "#2f6b57", "#7a5a2f", "#7a3f45", "#3f5a6b",
+    ];
+    let site = place.split(' ').next().unwrap_or("");
+    let mut labels = site.rsplit('.');
+    let last = labels.next().unwrap_or("");
+    let name = labels.next().unwrap_or(last);
+    let letter = name.chars().take(1).flat_map(char::to_uppercase).collect();
+    let number = name
+        .bytes()
+        .fold(0usize, |n, b| n.wrapping_mul(31) + usize::from(b));
+    (letter, COLOURS[number % COLOURS.len()])
+}
+
 /// The page for a question, or the front page for none.
 pub fn page(question: &str, hits: &[Hit], pages: usize) -> String {
     let asked = escaped(question);
@@ -139,7 +171,9 @@ pub fn page(question: &str, hits: &[Hit], pages: usize) -> String {
         format!("<p class=\"foot\">Surfy søker i {pages} sider fra utvalgte nettsteder.</p>");
     let body = if question.is_empty() {
         let field = field("");
-        format!("<div class=\"front\"><h1 class=\"brand\">Surfy</h1>{field}{foot}</div>")
+        format!(
+            "<div class=\"front\"><div class=\"ring\"></div><h1 class=\"brand\">Surfy</h1>{field}{foot}</div>"
+        )
     } else {
         let mut body = format!(
             "<div class=\"top\"><div class=\"in\"><a class=\"brand\" href=\"/\">Surfy</a>{}</div></div>\
@@ -161,9 +195,11 @@ pub fn page(question: &str, hits: &[Hit], pages: usize) -> String {
                     escaped(host)
                 ),
                 None => {
-                    let letter: String =
-                        place.chars().take(1).flat_map(char::to_uppercase).collect();
-                    format!("<span class=\"mark\">{}</span>", escaped(&letter))
+                    let (letter, colour) = sign(&place);
+                    format!(
+                        "<span class=\"mark\" style=\"background:{colour}\">{}</span>",
+                        escaped(&letter)
+                    )
                 }
             };
             body.push_str(&format!(

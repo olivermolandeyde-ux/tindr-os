@@ -216,13 +216,15 @@ fn snippet(text: &str, wanted: &[String]) -> String {
     let words: Vec<&str> = text.split(' ').collect();
     let has = |w: &&str| words_of(w).any(|w| wanted.contains(&w));
     let at = words.iter().position(has).unwrap_or(0);
-    let mut out = String::new();
-    for word in &words[at.saturating_sub(8)..] {
+    let from = at.saturating_sub(8);
+    // Where the piece does not begin the text, that is said.
+    let mut out = String::from(if from > 0 { "… " } else { "" });
+    for word in &words[from..] {
         if out.len() + word.len() > SNIPPET {
             out.push('…');
             break;
         }
-        if !out.is_empty() {
+        if !out.is_empty() && !out.ends_with(' ') {
             out.push(' ');
         }
         out.push_str(word);

@@ -373,7 +373,7 @@ fn a_hit_shows_its_sites_picture_which_is_kept_and_served_from_here() {
         page.contains("<img class=\"mark\" src=\"/ikon/a.no\""),
         "{page}"
     );
-    assert!(page.contains("<span class=\"mark\">B</span>"), "{page}");
+    assert!(page.contains("\">B</span>b.no"), "{page}");
     assert!(!page.contains("/ikon/b.no"));
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -449,5 +449,67 @@ fn a_sites_picture_is_fetched_from_where_the_page_says_and_else_the_usual_place(
             usual,
             "{asked:?}"
         );
+    }
+}
+
+#[test]
+fn menus_are_left_out_where_a_page_names_no_main_part() {
+    let at = zelqa_fetch::Url::parse("https://sted.no/a").unwrap();
+    let story = "Fjellet er høyt og blått. ".repeat(12);
+    let page = format!(
+        "<body><a href='#x'>Hopp</a><div role=navigation>Meny</div><aside>Reklame</aside>\
+         <p><button>Lukk</button></p><h2><button>Spørsmål</button></h2>\
+         <article><p>Første. {story}</p></article><article><p>Andre sak.</p></article></body>"
+    );
+    let text = crate::text::read(&page, &at).text;
+    for around in ["Hopp", "Meny", "Reklame", "Lukk"] {
+        assert!(!text.contains(around), "{around}: {text}");
+    }
+    // Both articles, and the heading that is a button.
+    assert!(text.contains("Første") && text.contains("Andre sak") && text.contains("Spørsmål"));
+    // With one article only, that is the content.
+    let alone = format!("<body><div>Utenom</div><article><p>{story}</p></article></body>");
+    assert!(!crate::text::read(&alone, &at).text.contains("Utenom"));
+}
+
+#[test]
+fn nothing_of_a_page_is_markup_even_where_it_is_bold_and_long_places_are_cut() {
+    let hit = crate::index::Hit {
+        url: format!("https://no.wikipedia.org/a/b/c/{}", "d".repeat(50)),
+        title: "t".into(),
+        snippet: "<img/onerror=x>fjell og i dalen".into(),
+        icon: None,
+    };
+    let page = crate::server::page("fjell i og img", std::slice::from_ref(&hit), 1);
+    assert!(
+        page.contains("<b>&lt;img/onerror=x&gt;fjell</b> og i dalen"),
+        "{page}"
+    );
+    assert!(!page.contains("<img/"));
+    // The letter is of the site's own name, and only three steps of the way are shown.
+    assert!(
+        page.contains(">W</span>no.wikipedia.org › a › b › c</p>"),
+        "{page}"
+    );
+    let long = crate::index::Hit {
+        url: format!("https://a.no/{}", "x".repeat(50)),
+        ..hit
+    };
+    let page = crate::server::page("og", &[long], 1);
+    assert!(
+        page.contains(&format!("a.no › {}…</p>", "x".repeat(31))),
+        "{page}"
+    );
+    assert!(
+        page.contains("<b>og</b>"),
+        "a small word asked alone stands out"
+    );
+    for rule in [
+        "overflow-wrap:anywhere",
+        "min-width:0",
+        "flex-wrap:wrap",
+        "focus-within",
+    ] {
+        assert!(page.contains(rule), "{rule}");
     }
 }
