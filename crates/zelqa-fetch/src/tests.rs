@@ -441,3 +441,85 @@ fn a_fetch_says_how_far_it_has_come_and_every_failure_has_its_words() {
     let said: std::collections::BTreeSet<_> = all.iter().map(Error::said).collect();
     assert_eq!(said.len(), all.len());
 }
+
+/// A server that sends a piece every twenty seconds, on a clock of its own.
+struct Trickle {
+    now: u64,
+    pieces: std::collections::VecDeque<Vec<u8>>,
+    /// Sent over and over when the pieces are gone.
+    then: Vec<u8>,
+    given: bool,
+}
+
+impl Machine for Trickle {
+    fn open(&mut self, _datagrams: bool) -> Option<u64> {
+        Some(1)
+    }
+    fn connect(&mut self, _fd: u64, _ip: [u8; 4], _port: u16) -> Io<()> {
+        Io::Done(())
+    }
+    fn send(&mut self, _fd: u64, data: &[u8]) -> Io<usize> {
+        Io::Done(data.len())
+    }
+    fn receive(&mut self, _fd: u64, into: &mut [u8]) -> Io<usize> {
+        if self.given {
+            return Io::Wait;
+        }
+        self.given = true;
+        let piece = self.pieces.pop_front().unwrap_or_else(|| self.then.clone());
+        if piece.is_empty() {
+            return Io::Wait;
+        }
+        into[..piece.len()].copy_from_slice(&piece);
+        Io::Done(piece.len())
+    }
+    fn close(&mut self, _fd: u64) {}
+    fn name_server(&mut self) -> Option<[u8; 4]> {
+        None
+    }
+    fn ticks(&mut self) -> u64 {
+        self.now
+    }
+    fn time(&mut self) -> u64 {
+        0
+    }
+    fn entropy(&mut self, _into: &mut [u8]) {}
+}
+
+/// Steps a fetch with twenty seconds between, and says how it ended and when.
+fn trickled(pieces: &[&str], then: &str) -> (Result<Page, Error>, u64, Vec<u8>) {
+    let mut machine = Trickle {
+        now: 0,
+        pieces: pieces.iter().map(|p| p.as_bytes().to_vec()).collect(),
+        then: then.as_bytes().to_vec(),
+        given: false,
+    };
+    let mut fetch = Fetch::new("http://127.0.0.1/", "GET", Vec::new(), Vec::new(), &[]).unwrap();
+    let mut seen = Vec::new();
+    loop {
+        machine.given = false;
+        if let Some(end) = fetch.step(&mut machine) {
+            return (end, machine.now, seen);
+        }
+        seen.push(fetch.progress());
+        machine.now += 20_000;
+        assert!(machine.now < 1_000_000, "no end");
+    }
+}
+
+#[test]
+fn what_still_comes_is_waited_for_but_not_for_ever() {
+    let head = "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n";
+    let (end, when, _) = trickled(&[head, "a", "b", "c", "d", "e", "f"], "");
+    assert_eq!(end.expect("a page").response.body, b"abcdef");
+    assert!(when > 100_000, "{when}");
+    let head = "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+    let more = "x".repeat(2000);
+    let (end, when, seen) = trickled(&[head], &more);
+    assert_eq!(end.expect_err("no page"), Error::TimedOut);
+    assert!((180_000..=220_000).contains(&when), "{when}");
+    // With no length said, the line still moves on, and never gets there.
+    assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
+    assert!(seen.iter().any(|&p| p > 55), "{seen:?}");
+    assert!(seen.iter().all(|&p| p < 100), "{seen:?}");
+}

@@ -742,8 +742,7 @@ impl HostState {
         self.loading
     }
 
-    /// Looks how far what was asked of the web has come: fetched, then read by the
-    /// app, then its styles. It never goes back while something is waited for. `true`
+    /// Looks how far what was asked of the web has come: fetched, then its styles. It never goes back while something is waited for. `true`
     /// when the line to show has changed.
     pub(crate) fn measure_loading(&mut self) -> bool {
         let before = self.loading;
@@ -751,12 +750,11 @@ impl HostState {
         for &(_, number, _) in &self.fetching {
             most = most.max(Some(self.system.progress(number)));
         }
-        let reading = self.pending.iter().any(|p| p.due == 0);
         let dressing = self.styling.iter().any(|(page, _)| page.is_waiting());
         self.loading = match most {
             _ if !self.arriving => 0,
             Some(said) => said.max(before).clamp(1, 99),
-            None if reading || dressing => before.max(90),
+            None if dressing => before.max(90),
             None => 0,
         };
         self.arriving &= self.loading > 0;
@@ -797,9 +795,16 @@ impl HostState {
             true => self.system.fetch(request),
             false => None,
         };
+        // What went wrong before is not what goes wrong now.
+        self.last_failure.clear();
         let Some(number) = number else {
+            self.last_failure = "adressen er ikke gyldig".into();
             return self.answer(Err(Status::Io));
         };
+        // A new wait has a line of its own, from the start.
+        if self.fetching.is_empty() {
+            self.loading = 0;
+        }
         self.next_op += 1;
         self.fetching.push((self.next_op, number, 0));
         self.arriving = true;

@@ -55,6 +55,8 @@ struct Disk {
     far: u8,
     /// The fetches that have been given up.
     cancelled: Vec<u32>,
+    /// No more fetches are taken on.
+    refuses: bool,
 }
 
 #[derive(Clone, Default)]
@@ -69,6 +71,9 @@ const SKRIFT: &[u8] = include_bytes!("../../zelqa-woff/testdata/glider.woff2");
 impl System for Machine {
     fn fetch(&mut self, request: WebRequest) -> Option<u32> {
         let mut disk = self.0.borrow_mut();
+        if disk.refuses {
+            return None;
+        }
         if request.method != "GET" || !request.body.is_empty() {
             disk.sent.push(request.clone());
         }
@@ -7878,6 +7883,7 @@ fn a_page_with_something_to_see_or_that_waits_is_not_jumped_past() {
             "lenge",
             "<meta http-equiv=refresh content='600;url=/mal'>".to_string(),
         ),
+        ("ord", format!("{on}<p>Les dette f&oslash;rst</p>")),
     ];
     for (name, body) in &pages {
         let page = (200, body.clone());
@@ -7921,4 +7927,81 @@ fn the_line_stays_until_the_page_has_its_style() {
     b.machine.0.borrow_mut().slow.clear();
     settle(&mut b);
     assert_eq!(b.app.loading(), 0);
+}
+
+#[test]
+fn an_error_page_and_a_page_that_names_itself_are_not_followed() {
+    let mut b = nett();
+    let pages = [
+        (
+            "borte",
+            404,
+            "<meta http-equiv=refresh content='0;url=/mal'>",
+        ),
+        (
+            "selv",
+            200,
+            "<meta http-equiv=refresh content='0;url=/selv'>",
+        ),
+    ];
+    for (name, status, body) in pages {
+        let page = (status, body.to_string());
+        let mut disk = b.machine.0.borrow_mut();
+        disk.pages.insert(format!("https://s.no/{name}"), page);
+        disk.kind = "text/html".into();
+    }
+    for (name, _, _) in pages {
+        visit(&mut b, &format!("s.no/{name}"));
+    }
+    let disk = b.machine.0.borrow();
+    let times = |url: &str| disk.fetches.iter().filter(|f| *f == url).count();
+    assert_eq!(times("https://s.no/mal"), 0);
+    assert_eq!(times("https://s.no/selv"), 1);
+}
+
+#[test]
+fn an_address_that_cannot_be_fetched_is_not_given_an_old_reason() {
+    let mut b = nett();
+    let page = (0, "tjeneren avslo (TLS)".to_string());
+    let address = "https://lukket.no/".to_string();
+    b.machine.0.borrow_mut().pages.insert(address.clone(), page);
+    visit(&mut b, &address);
+    assert!(b.texts().iter().any(|t| t.contains("avslo")));
+    b.machine.0.borrow_mut().refuses = true;
+    visit(&mut b, "https://nekt.no/");
+    assert!(
+        !b.texts().iter().any(|t| t.contains("avslo")),
+        "{:?}",
+        b.texts()
+    );
+    assert!(
+        b.texts().iter().any(|t| t.contains("ikke gyldig")),
+        "{:?}",
+        b.texts()
+    );
+}
+
+#[test]
+fn a_new_page_has_a_line_from_the_start() {
+    let mut b = shown("<p>x</p>");
+    b.machine.0.borrow_mut().slow = "https://fjell.no/treg.css".into();
+    let page = (
+        200,
+        "<link rel=stylesheet href=/treg.css><p>Fremme</p>".to_string(),
+    );
+    b.machine
+        .0
+        .borrow_mut()
+        .pages
+        .insert("https://fjell.no/s".into(), page);
+    visit(&mut b, "fjell.no/s");
+    assert!(b.app.loading() >= 90, "{}", b.app.loading());
+    {
+        let mut disk = b.machine.0.borrow_mut();
+        disk.slow = "https://fjell.no/neste".into();
+        disk.far = 12;
+    }
+    visit(&mut b, "fjell.no/neste");
+    b.app.tick();
+    assert_eq!(b.app.loading(), 12);
 }

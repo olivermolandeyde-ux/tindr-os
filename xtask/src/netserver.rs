@@ -172,7 +172,7 @@ fn http_loop(listener: TcpListener, stop: Arc<AtomicBool>) {
 
 fn serve_http(mut stream: TcpStream) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(2)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(60)))?;
     let mut req = Vec::new();
     let mut chunk = [0u8; 1024];
     let head_end = loop {
@@ -212,10 +212,7 @@ fn serve_http(mut stream: TcpStream) -> std::io::Result<()> {
     let body_in = &req[head_end..req.len().min(head_end + content_length)];
     let response = match (method, path) {
         ("GET", "/hello") => simple_response("200 OK", "hello from zelqa\n"),
-        ("GET", "/side") => file(
-            "text/html; charset=utf-8",
-            include_bytes!("../testdata/side.html"),
-        ),
+        ("GET", "/side") => file("text/html; charset=utf-8", &large_side()),
         ("GET", "/side.css") => file("text/css", include_bytes!("../testdata/side.css")),
         ("GET", "/side.woff2") => file("font/woff2", include_bytes!("../testdata/side.woff2")),
         ("GET", "/side.png") => file("image/png", include_bytes!("../testdata/side.png")),
@@ -242,6 +239,19 @@ fn serve_http(mut stream: TcpStream) -> std::io::Result<()> {
     stream.flush()?;
     let _ = stream.shutdown(std::net::Shutdown::Both);
     Ok(())
+}
+
+/// The test page made as large as large pages are, with what is not shown: it must
+/// come through and be read, and look as it did.
+fn large_side() -> Vec<u8> {
+    let page = include_str!("../testdata/side.html");
+    let line = format!("<p>{}</p>\n", "Rad som ikke vises. ".repeat(10));
+    let hidden = format!(
+        "<div style=\"display:none\">\n{}</div>\n</body>",
+        line.repeat(5 * 1024 * 1024 / line.len())
+    );
+    assert!(page.contains("</body>"));
+    page.replacen("</body>", &hidden, 1).into_bytes()
 }
 
 /// A file of the test page.
