@@ -307,7 +307,7 @@ pub(crate) fn drawn_alike(c: char) -> bool {
     symbols::has(c)
         || matches!(
             c,
-            '\u{2190}'..='\u{2199}' | '\u{21d0}' | '\u{21d2}' | '\u{21d4}'
+            '\u{2190}'..='\u{2199}' | '\u{21d0}' | '\u{21d2}' | '\u{21d4}' | '\u{21d5}'
         )
 }
 
