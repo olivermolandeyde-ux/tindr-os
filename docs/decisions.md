@@ -1090,6 +1090,11 @@ Høy against Lav) and no Weave starves because `pass` keeps growing. The `pass`
 belongs to the Weave while it runs: `dequeue` returns the new value and
 `enqueue` takes it back, so a preempted Weave resumes where it was and a
 woken Weave resumes at the higher of its own `pass` and the queue minimum.
+Rettet 2026-12-27: en tom kø på en ledig kjerne ble lest som null, så en ny Weave
+kunne ta alle turene på sin kjerne til den hadde tatt igjen de andre (oppstart av en
+app tok flere sekunder, lengre jo lenger maskinen hadde gått). Nå teller bare kjerner
+med noe å kjøre, den som kjører teller med, og en vekket Weave kommer høyst én tur
+foran (`rejoin`).
 `qemu:prio` shows 32/5 slices (x86-64) and 42/6 (AArch64) for Høy/Lav.
 The wait table for futex-like waits is host-tested now and wired to syscalls
 in T8.

@@ -532,6 +532,13 @@ pub const fn stride(weight: u32) -> u64 {
     STRIDE_UNIT.div_ceil(w as u64)
 }
 
+/// The `pass` with which a Weave that has waited comes back to a CPU at `floor`: never
+/// behind, so that waiting earns no burst of turns, and never far ahead, as it can be
+/// after moving from a CPU that has come further.
+pub fn rejoin(own: u64, floor: u64) -> u64 {
+    own.clamp(floor, floor.saturating_add(STRIDE_UNIT))
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Entry {
     id: u32,
@@ -592,6 +599,14 @@ impl RunQueue {
             .map(|e| e.pass)
             .min()
             .unwrap_or(0)
+    }
+
+    /// Where a Weave that joins this CPU starts: the lowest `pass` among the ready
+    /// ones and the one that runs. `None` when the CPU has neither: it has no say,
+    /// and must not be read as zero.
+    pub fn floor(&self, running: Option<u64>) -> Option<u64> {
+        let ready = self.entries[..self.len].iter().map(|e| e.pass).min();
+        ready.into_iter().chain(running).min()
     }
 
     /// Adds `id` at the tail with `priority` and its own `pass`. Refuses a
@@ -995,6 +1010,36 @@ mod tests {
         let high = order.iter().filter(|&&id| id == 0).count();
         let low = order.iter().filter(|&&id| id == 1).count();
         assert!(high > low && low >= 2, "high {high}, low {low}");
+    }
+
+    #[test]
+    fn a_new_weave_shares_with_one_that_has_run_for_long() {
+        // One Weave has run for long, and runs now: the queue is empty.
+        let mut q = RunQueue::new();
+        let far = 5_000 * stride(WEIGHT_NORMAL);
+        assert_eq!(q.floor(None), None);
+        let floor = q.floor(Some(far)).unwrap();
+        assert_eq!(floor, far);
+        assert!(q.enqueue(1, Priority::Normal, floor));
+        // Both are now preempted in turn: the old one gets every other turn.
+        assert!(q.enqueue(0, Priority::Normal, far));
+        let mut turns = Vec::new();
+        for _ in 0..10 {
+            let (id, pass) = q.dequeue().unwrap();
+            turns.push(id);
+            assert!(q.enqueue(id, Priority::Normal, pass));
+        }
+        assert_eq!(turns.iter().filter(|&&id| id == 0).count(), 5, "{turns:?}");
+        // With Weaves ready, the lowest of them and the running one is the floor.
+        assert_eq!(q.floor(Some(0)), Some(0));
+        assert_eq!(q.floor(None), q.floor(Some(u64::MAX)));
+    }
+
+    #[test]
+    fn coming_back_is_never_behind_and_never_far_ahead() {
+        assert_eq!(rejoin(10, 500), 500);
+        assert_eq!(rejoin(600, 500), 600);
+        assert_eq!(rejoin(u64::MAX, 500), 500 + STRIDE_UNIT);
     }
 
     #[test]

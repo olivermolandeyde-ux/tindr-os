@@ -328,12 +328,25 @@ impl Sched {
         Ok(id)
     }
 
+    /// The `pass` a CPU has come to, when it has anything to tell by.
+    fn floor_of(&self, cpu: usize) -> Option<u64> {
+        let slot = &self.cpus[cpu];
+        let running = slot.current.map(|id| self.weaves[id as usize].vpass);
+        slot.queue.floor(running)
+    }
+
+    /// The lowest of them. An idle CPU has no say: read as zero it would give a new
+    /// Weave all the turns until it had caught up with every other.
     fn min_pass(&self) -> u64 {
-        self.cpus
-            .iter()
-            .map(|c| c.queue.min_pass())
+        (0..self.cpus.len())
+            .filter_map(|cpu| self.floor_of(cpu))
             .min()
             .unwrap_or(0)
+    }
+
+    /// Where a Weave joins `cpu`.
+    fn floor_on(&self, cpu: usize) -> u64 {
+        self.floor_of(cpu).unwrap_or_else(|| self.min_pass())
     }
 
     fn any_ready(&self) -> bool {
@@ -585,8 +598,9 @@ fn spawn_full(s: Spawn) -> Result<u32, &'static str> {
     let frame =
         crate::arch::build_user_frame(w.kstack_top, w.entry, w.user_sp, w.arg0, w.arg1, w.arg2);
     w.frame = frame as u64;
-    let pass = w.vpass;
     let target = if g.smp_mode { g.least_loaded_cpu() } else { 0 };
+    let pass = g.floor_on(target);
+    g.weaves[id as usize].vpass = pass;
     g.weaves[id as usize].cpu = target;
     let _ = g.cpus[target].queue.enqueue(id, priority, pass);
     Ok(id)
@@ -2856,7 +2870,7 @@ pub fn wake(id: u32) {
         let mut g = SCHED.lock();
         let cpu = g.weaves.get(id as usize).map(|w| w.cpu).unwrap_or(0);
         let still_current = g.cpus.iter().any(|cs| cs.current == Some(id));
-        let min = g.cpus[cpu].queue.min_pass();
+        let floor = g.floor_on(cpu);
         let blocking = BLOCKING
             .get(id as usize)
             .is_some_and(|f| f.load(Ordering::Acquire));
@@ -2881,7 +2895,7 @@ pub fn wake(id: u32) {
         w.state = State::Ready;
         // A blocked Weave resumes at the pass it had, but never behind the
         // minimum: waking it does not hand it a burst of credit (D76).
-        let pass = w.vpass.max(min);
+        let pass = zelqa_sched::rejoin(w.vpass, floor);
         w.vpass = pass;
         let prio = w.priority;
         let _ = g.cpus[cpu].queue.enqueue(id, prio, pass);
