@@ -191,7 +191,14 @@ impl Sheets {
             layer: NO_LAYER,
             ..Place::default()
         };
-        self.block(&without_comments(text), &place, 0, &mut imports);
+        let mut text = without_comments(text);
+        // What once hid a sheet from older browsers is no part of it.
+        for mark in ["<!--", "-->", "<![CDATA[", "]]>"] {
+            if text.contains(mark) {
+                text = text.replace(mark, " ");
+            }
+        }
+        self.block(&text, &place, 0, &mut imports);
         imports
     }
 

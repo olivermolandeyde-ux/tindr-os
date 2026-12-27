@@ -2926,3 +2926,7 @@ tester for hjul, peker og gjenopprettet økt bak låsen; `new-user` logger inn e
   fast størrelse var usynlige, den første prikken i en prikket strek manglet, og `currentColor` i fargeoverganger kom
   fra feil sted. Nye tester for strekens gjennomsiktighet og plassering, som manglet. Kravet om 300 MB er tatt bort
   (Olivers ord).
+- **Femte vurdering av SVG-tegningene** (864887c): 5 for utseende, 4 for kode og tester: tre innlagte feil (hull i
+  ikoner, strekking og gjennomsiktige farger) hadde ingen test. Testene er lagt til. Rettet også: stiler pakket i
+  `CDATA` eller `<!-- -->` mistet første regel, mål i `pt` og lignende ga ingenting, og en grense for hele sidens
+  gjennomgang av tegninger.

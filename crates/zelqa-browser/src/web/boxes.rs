@@ -195,6 +195,7 @@ pub struct Maker<'a> {
     /// The outlines of drawings read so far, and how many steps more there may be.
     pub outlines: RefCell<BTreeMap<usize, Rc<Outline>>>,
     pub steps_left: Cell<usize>,
+    pub walked: Cell<usize>,
     /// The parts of elements that the page speaks of, of those that are seldom spoken of.
     pub parts: Vec<Beside>,
     /// The looks made last.

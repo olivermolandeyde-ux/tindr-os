@@ -899,6 +899,7 @@ fn pass(
         ids: RefCell::default(),
         outlines: RefCell::default(),
         steps_left: Cell::new(MOST_PAGE_STEPS),
+        walked: Cell::new(0),
         dom,
         plain: &plain,
         sheets,

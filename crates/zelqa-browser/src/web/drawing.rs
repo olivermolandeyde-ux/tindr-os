@@ -21,6 +21,8 @@ use super::value::{Ink, filled, ink};
 /// largest a drawing is drawn, each way.
 const MOST_SHAPES: usize = 2000;
 const DEEPEST: usize = 24;
+/// The most elements gone through in all of a page's drawings, those of `use` each time.
+const MOST_PAGE_WALKED: usize = 100_000;
 const LARGEST: i32 = 1600;
 /// The most pixels gone over in one drawing, counting each shape's.
 const MOST_WORK: u64 = 96 * 1024 * 1024;
@@ -118,9 +120,24 @@ fn numbers(text: &str) -> Vec<f32> {
 fn length(text: Option<&str>, whole: f32) -> f32 {
     let Some(text) = text else { return 0.0 };
     let text = text.trim();
+    // The units of paper, at 96 pixels to the inch.
+    let units = [
+        ("px", 1.0),
+        ("pt", 4.0 / 3.0),
+        ("pc", 16.0),
+        ("in", 96.0),
+        ("cm", 37.795),
+        ("mm", 3.7795),
+    ];
     let value = match text.strip_suffix('%') {
         Some(share) => share.parse::<f32>().map(|v| v * whole / 100.0),
-        None => text.trim_end_matches("px").parse::<f32>(),
+        None => {
+            let found = units
+                .iter()
+                .find_map(|(u, k)| Some((text.strip_suffix(u)?, *k)));
+            let (number, k) = found.unwrap_or((text, 1.0));
+            number.trim().parse::<f32>().map(|v| v * k)
+        }
     };
     value.ok().filter(|v| v.is_finite()).unwrap_or(0.0)
 }
@@ -545,7 +562,10 @@ impl Reader<'_, '_> {
     /// Takes in element `at`, and what is inside it.
     fn walk(&mut self, at: usize, parent: &Look, from: &Style, by: Matrix, depth: usize) {
         self.steps += 1;
-        if depth > DEEPEST || self.steps > 10_000 {
+        // Also all of a page's drawings together may only be gone through so much.
+        let gone = self.maker.walked.get() + 1;
+        self.maker.walked.set(gone);
+        if depth > DEEPEST || self.steps > 10_000 || gone > MOST_PAGE_WALKED {
             return;
         }
         let el = self.dom().nodes[at].el;

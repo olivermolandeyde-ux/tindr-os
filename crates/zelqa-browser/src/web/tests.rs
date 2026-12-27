@@ -3224,3 +3224,53 @@ fn a_stroke_is_as_clear_as_it_says_and_a_drawing_stands_where_it_is_told() {
         assert_eq!(first, Some(at), "{how}");
     }
 }
+
+#[test]
+fn holes_stretching_and_clear_colours_of_a_drawing() {
+    let body = "<svg width=20 height=20 style='display:block'><path fill='#00f' fill-rule=evenodd d='M0 0h20v20H0zM5 5h10v10H5z'/></svg>";
+    let px = drawn("", body, (20, 20));
+    assert_eq!((count(&px, 0x0000ff), px[10 * 20 + 10]), (300, 0xffffff));
+    let body = "<svg viewBox='0 0 10 10' width=40 height=10 preserveAspectRatio=none style='display:block'><rect width=10 height=10 fill='#00f'/></svg>";
+    assert_eq!(count(&drawn("", body, (40, 10)), 0x0000ff), 400);
+    let body = "<svg width=10 height=10 style='display:block'><linearGradient id=g><stop offset=0 stop-color='#000' stop-opacity=.5 /></linearGradient><rect width=10 height=10 fill='url(#g)'/></svg>";
+    let grey = drawn("", body, (10, 10))[0] & 255;
+    assert!((126..=129).contains(&grey), "{grey}");
+}
+
+#[test]
+fn sheets_hidden_the_old_way_and_units_of_paper_are_read() {
+    let body = "<svg width=20 height=10 style='display:block'><rect class=a width=10 height=10 /><rect class=b x=10 width=10 height=10 /></svg>";
+    let px = drawn("<![CDATA[ .a{fill:#00f} .b{fill:#f00} ]]>", body, (20, 10));
+    assert_eq!((count(&px, 0x0000ff), count(&px, 0xff0000)), (100, 100));
+    let css = "<!-- .a{background:#0000fe} .b{background:#fe0000} -->";
+    assert_eq!(
+        boxes(&page(css, "<div class=a style='height:5px'></div>"), BLUE).len(),
+        1
+    );
+    let body = "<svg width=40 height=20 style='display:block'><rect width=12pt height=12pt fill='#00f'/><line x1=20 y1=10 x2=40 y2=10 stroke='#f00' stroke-width=3pt /></svg>";
+    let px = drawn("", body, (40, 20));
+    assert_eq!((count(&px, 0x0000ff), count(&px, 0xff0000)), (256, 80));
+}
+
+#[test]
+fn drawings_that_use_one_another_over_and_over_come_to_an_end() {
+    let mut steps = String::from("<rect id=l0 width=9 height=9 />");
+    for n in 1..29 {
+        steps += &format!(
+            "<g id=l{n}><use href=#l{m} /><use href=#l{m} /></g>",
+            m = n - 1
+        );
+    }
+    let one = format!("<svg width=9 height=9><defs>{steps}</defs><use href=#l28 /></svg>");
+    // Past what a page may go through, a drawing is left empty.
+    let last =
+        "<svg width=9 height=9 style='display:block'><rect width=9 height=9 fill='#00f'/></svg>";
+    let start = Instant::now();
+    assert_eq!(
+        count(&drawn("", &(one.repeat(20) + last), (20, 400)), 0x0000ff),
+        0
+    );
+    let limit = if cfg!(debug_assertions) { 40 } else { 4 };
+    assert!(start.elapsed().as_secs() < limit, "{:?}", start.elapsed());
+    assert_eq!(count(&drawn("", last, (20, 20)), 0x0000ff), 81);
+}
