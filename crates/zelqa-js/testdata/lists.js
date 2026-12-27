@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Arrays, maps, sets and typed arrays.
 const log = (...a) => console.log(a.map(v => typeof v === 'object' && v ? JSON.stringify(v) : String(v)).join(' '));
 const a = [3, 1, 2]; log(a.push(5, 4), a.pop(), a.shift(), a.unshift(9, 8), a, a.length);

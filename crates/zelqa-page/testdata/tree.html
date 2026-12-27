@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="nb"><head><title> Et   tre </title><meta name="a" content="b"></head>
+<body class="x y"><ul id="list"><li>en</li><li class="mid">to <b>fet</b></li><li>tre</li></ul>
+<p data-some-thing="1" data-b="2" hidden>Å &amp; <i>ø</i><!-- note --></p>
+<template id="t"><span>mal</span></template><table id="tab"><tr><td>1<td>2</table>
+<script>
+const say = (...a) => console.log(a.map(v => v === null ? 'null' : v === undefined ? 'undefined' : typeof v === 'string' ? v : v.nodeType ? '<' + v.nodeName + '>' : JSON.stringify(v)).join(' | '));
+const $ = s => document.querySelector(s);
+const list = $('#list'), p = $('p');
+say(document.title, document.documentElement.lang, document.body.className, document.readyState, document.compatMode);
+say(list.children.length, list.childNodes.length, list.firstChild, list.lastElementChild.textContent, list.children[1].previousElementSibling.textContent);
+say(p.textContent, p.innerHTML, p.childNodes.length, p.lastChild, p.lastChild.data);
+say(p.dataset.someThing, { ...p.dataset }, p.hidden, p.getAttributeNames(), p.getAttribute('nope'));
+p.dataset.newOne = 5; delete p.dataset.b; p.hidden = false; say(p.outerHTML);
+say(document.querySelectorAll('li').length, $('li.mid > b').textContent, $('li:nth-child(3)').textContent, $('li:not(.mid):last-child').textContent, $('ul li + li').className, $('#nope'));
+say($('b').closest('ul').id, $('b').matches('.mid b'), $('b').closest('p'), list.contains($('b')), document.contains(document.createElement('a')));
+const li = document.createElement('li'); li.append('fire', document.createElement('br'), 4); list.append(li); say(list.lastChild.outerHTML);
+list.insertBefore(li, list.firstChild); say([...list.children].map(e => e.textContent));
+li.replaceWith('bare ord'); say(list.childNodes.length, list.firstChild.nodeType, li.parentNode, li.isConnected);
+list.firstChild.remove(); list.children[1].before(li); li.after('x', 'y'); say(list.innerHTML); list.normalize(); say(list.childNodes.length);
+li.innerHTML = '<a href="/der?x=1#y">l&lt;k</a><img src=bilde.png alt="">'; say(li.innerHTML, li.firstChild.href, li.firstChild.pathname, li.firstChild.hash, li.querySelector('img').src);
+li.textContent = '<ikke merke>'; say(li.innerHTML); li.insertAdjacentHTML('afterbegin', '<i>1</i>'); li.insertAdjacentHTML('beforeend', '<i>2</i>'); li.insertAdjacentText('beforeend', '&'); say(li.innerHTML);
+const c = list.classList; c.add('a', 'b', 'a'); c.toggle('b'); say(list.className, c.contains('a'), c.toggle('q', false), c.toggle('r'), c.replace('a', 'z'), [...c], c.length, String(c));
+const f = document.createDocumentFragment(); f.append(document.createElement('u'), 'mellom'); say(f.childNodes.length); list.append(f); say(f.childNodes.length, list.lastChild.data);
+const t = $('#t'); say(t.childNodes.length, t.content.childNodes.length, t.innerHTML); document.body.append(t.content.cloneNode(true)); say(document.body.lastChild.outerHTML);
+say($('#tab').rows.length, $('#tab tbody').children.length, $('#tab').innerHTML, [...$('#tab').rows[0].cells].map(x => x.textContent));
+const deep = p.cloneNode(true), flat = p.cloneNode(); say(deep.isEqualNode(p), flat.outerHTML, deep.parentNode);
+const s = p.style; s.color = 'red'; s.setProperty('--my', '1px'); s.marginTop = '4px'; say(p.getAttribute('style'), s.color, s.getPropertyValue('--my'), s.length); s.color = ''; s.cssText += 'width: 5px'; say(p.getAttribute('style'));
+p.setAttribute('CLASS', 'Q'); say(p.className, p.hasAttribute('class'), p.toggleAttribute('open'), p.attributes.length, p.attributes[0].name); p.removeAttribute('class'); say(p.classList.length);
+const live = document.getElementsByTagName('li'), before = live.length; list.append(document.createElement('li')); say(before, live.length, live.item(0) === list.children[0]);
+const own = document.createElementNS('http://www.w3.org/2000/svg', 'linearGradient'); own.setAttribute('viewBox', '0 0'); say(own.tagName, own.namespaceURI, own.outerHTML); say(document.createElement('DIV').tagName, document.createElement('Div').localName);
+for (const f of [() => list.appendChild(document.body), () => list.removeChild(p), () => document.querySelector('a[['), () => document.createElement('1x'), () => p.append(...null)]) try { f(); say('no error'); } catch (e) { say(e.name, e.constructor.name); }
+const w = document.createTreeWalker($('#tab'), NodeFilter.SHOW_TEXT); let words = []; while (w.nextNode()) words.push(w.currentNode.data); say(words);
+say(p.compareDocumentPosition(list), list.compareDocumentPosition($('b')), p instanceof HTMLParagraphElement, p instanceof HTMLElement, li instanceof Node, Object.prototype.toString.call(p), String(document.createElement('a')));
+class Mine extends HTMLElement { static observedAttributes = ['at']; connectedCallback() { say('in', this.id); } disconnectedCallback() { say('out'); } attributeChangedCallback(...a) { say('attr', a.slice(0, 3)); } }
+document.body.insertAdjacentHTML('beforeend', '<my-own id="o" at="1"></my-own>'); customElements.define('my-own', Mine); const o = $('#o'); o.setAttribute('at', 2); o.remove(); say(new Mine().localName, o instanceof Mine);
+const host = document.createElement('div'); const root = host.attachShadow({ mode: 'open' }); root.innerHTML = '<b>skygge</b><slot></slot>'; say(host.shadowRoot === root, root.querySelector('b').textContent, host.innerHTML, root.host === host);
+const r = document.createRange(); r.selectNodeContents(li); say(r.toString()); say(new DOMParser().parseFromString('<p>a<p>b', 'text/html').body.innerHTML);
+const xs = new XMLSerializer().serializeToString(document.createTextNode('a<b')); say(xs);
+document.write; say(document.all.length > 20, document.forms.length, document.scripts.length, document.currentScript);
+</script></body></html>

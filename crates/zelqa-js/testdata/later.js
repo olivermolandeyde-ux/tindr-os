@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Generators, promises, async functions: what order things come in.
 const log = (...a) => console.log(a.map(v => typeof v === 'object' && v ? JSON.stringify(v) : String(v)).join(' '));
 function* g() { const x = yield 1; log('got', x); try { yield 2; } finally { log('clean'); } return 3; }

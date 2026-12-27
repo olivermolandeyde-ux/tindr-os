@@ -1785,9 +1785,11 @@ impl App {
         let stops = page.stops(width);
         // What is inside a label is pressed before the label itself.
         let under = |label: bool| {
-            stops
-                .iter()
-                .position(|l| l.0.contains(x, y) && matches!(l.1, Stop::Label(_)) == label)
+            stops.iter().enumerate().position(|(on, l)| {
+                l.0.contains(x, y)
+                    && matches!(l.1, Stop::Label(_)) == label
+                    && !page.is_covered(width, (x, y), on)
+            })
         };
         under(false).or_else(|| under(true))
     }

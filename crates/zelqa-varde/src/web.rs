@@ -511,7 +511,8 @@ impl Page {
     fn under(&self, width: i32, (x, y): (i32, i32)) -> u32 {
         let laid = self.laid(width);
         let mut best = (0, i64::MAX);
-        for (key, r) in &laid.places {
+        let (from, to) = laid.over(x, y).map_or((0, usize::MAX), |s| s.places);
+        for (key, r) in laid.places.iter().take(to).skip(from) {
             let size = i64::from(r.w) * i64::from(r.h);
             if r.contains(x, y) && size <= best.1 {
                 best = (*key, size);
@@ -569,7 +570,6 @@ impl Page {
             Key::PageDown => "PageDown".into(),
             Key::Tab => "Tab".into(),
             Key::Escape => "Escape".into(),
-            _ => return false,
         };
         let code: u32 = match key {
             Key::Enter => 13,
@@ -740,14 +740,11 @@ impl Page {
     /// Takes in a picture file that has come; `None` when it did not. Whether the page
     /// now looks otherwise.
     pub(crate) fn take_picture(&self, source: &str, file: Option<&[u8]>) -> bool {
-        // One there is no room for is not unpacked at all.
-        let room = self.pictures.room();
-        let fits = |file: &&[u8]| {
-            crate::image::held(file).is_some_and(|(w, h)| w as usize * h as usize <= room)
-        };
+        // One there is less room for is made smaller; with too little it is not unpacked.
+        let room = (self.pictures.room() as u64).min(crate::image::MAX_PIXELS);
         // A drawing says its size in words, and is made no larger than it may be.
         let picture = file.and_then(|file| match crate::image::size(file) {
-            Some(_) => Some(file).filter(fits).and_then(unpacked),
+            Some(_) => unpacked(file, room),
             None => zelqa_browser::web::out::drawn_file(file),
         });
         self.pictures.take(source, picture)
@@ -823,9 +820,14 @@ impl Page {
 
     fn laid_on(&self, width: i32) -> (Rc<Layout>, Option<Color>) {
         let size = (width, self.view.get());
-        if let Some((held, layout, behind)) = &*self.laid.borrow()
+        if let Some((held, layout, behind)) = &mut *self.laid.borrow_mut()
             && *held == size
         {
+            // What stays in the window goes along as the page is moved.
+            let down = self.down.get();
+            if layout.is_unstuck(down, size.1) {
+                Rc::make_mut(layout).stick(down, size.1);
+            }
             return (layout.clone(), *behind);
         }
         if self.waits.get() {
@@ -882,6 +884,7 @@ impl Page {
             }
             scripts.set_places(places, layout.height as f32);
         }
+        layout.stick(self.down.get(), size.1);
         let layout = Rc::new(layout);
         *self.laid.borrow_mut() = Some((size, layout.clone(), behind));
         (layout, behind)
@@ -896,6 +899,13 @@ impl Page {
             _ => None,
         });
         links.collect()
+    }
+
+    /// Whether something that stays in the window lies over the page here, and stop `on`
+    /// is not in it.
+    pub(crate) fn is_covered(&self, width: i32, (x, y): (i32, i32), on: usize) -> bool {
+        let laid = self.laid(width);
+        laid.over(x, y).is_some_and(|s| !s.presses.contains(&on))
     }
 
     /// All that can be pressed, in the order it is read: links and fields.
@@ -1269,13 +1279,17 @@ fn line_of(text: &str, at: usize) -> (usize, usize) {
     (start, end)
 }
 
-/// The pixels of a picture file.
-fn unpacked(file: &[u8]) -> Option<Pix> {
-    let picture = crate::image::decode(file)?;
+/// The pixels of a picture file, no more than `most` of them. It is as wide on the page as
+/// the file says, however many of them there are.
+fn unpacked(file: &[u8], most: u64) -> Option<Pix> {
+    let picture = crate::image::decode_within(file, most)?;
+    let (w, h) = crate::image::size(file)?;
+    // One the camera has laid on its side has been turned.
+    let turned = (w > h) != (picture.w > picture.h) && w != h;
     Some(Pix {
         w: picture.w,
         h: picture.h,
-        wide: picture.w,
+        wide: if turned { h } else { w } as i32,
         px: picture.px,
     })
 }

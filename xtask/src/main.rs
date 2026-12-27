@@ -1908,6 +1908,8 @@ const HOST_PACKAGES: &[&str] = &[
     "zelqa-store",
     "zelqa-experience",
     "zelqa-browser",
+    "zelqa-js",
+    "zelqa-page",
     "zelqa-wasm",
     "varde-rt",
     "varde-wasm",

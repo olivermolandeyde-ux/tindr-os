@@ -244,24 +244,37 @@ impl Image {
 
 /// CRC-32 (IEEE 802.3, reflected polynomial `0xEDB88320`) as PNG chunks use.
 pub fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xEDB8_8320
-            } else {
-                crc >> 1
-            };
+    const TABLE: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut n = 0;
+        while n < 256 {
+            let (mut crc, mut bit) = (n as u32, 0);
+            while bit < 8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+                bit += 1;
+            }
+            table[n] = crc;
+            n += 1;
         }
-    }
-    !crc
+        table
+    };
+    let step = |crc: u32, &byte: &u8| (crc >> 8) ^ TABLE[usize::from(crc as u8 ^ byte)];
+    !data.iter().fold(!0, step)
 }
 
 /// Adler-32 checksum as zlib streams use.
 pub fn adler32(data: &[u8]) -> u32 {
+    adler32_on(1, data)
+}
+
+/// The checksum of what had `sum` with `data` after it.
+fn adler32_on(sum: u32, data: &[u8]) -> u32 {
     const MOD: u32 = 65_521;
-    let (mut a, mut b) = (1u32, 0u32);
+    let (mut a, mut b) = (sum & 0xffff, sum >> 16);
     // 5552 bytes is the most that cannot overflow u32 before a modulo.
     for chunk in data.chunks(5552) {
         for &byte in chunk {
@@ -442,14 +455,16 @@ fn decode_huffman_block(
     br: &mut BitReader<'_>,
     lit: &Huffman,
     dist: &Huffman,
-    out: &mut Vec<u8>,
-    limit: usize,
+    flow: &mut Flow<'_>,
 ) -> Result<(), Error> {
     loop {
+        flow.pass_on()?;
         let sym = lit.decode(br)?;
+        let left = flow.left();
+        let out = &mut flow.out;
         match sym {
             0..=255 => {
-                if out.len() >= limit {
+                if left == 0 {
                     return Err(Error::DataSize);
                 }
                 out.push(sym as u8);
@@ -467,7 +482,7 @@ fn decode_huffman_block(
                 if distance == 0 || distance > out.len() {
                     return Err(Error::BadDeflate);
                 }
-                if out.len().checked_add(len).ok_or(Error::DataSize)? > limit {
+                if len > left {
                     return Err(Error::DataSize);
                 }
                 for _ in 0..len {
@@ -480,22 +495,73 @@ fn decode_huffman_block(
     }
 }
 
+/// What comes out of a deflate stream: all of it, or passed on piece by piece with no more
+/// kept than what later bytes may be copied from.
+struct Flow<'a> {
+    out: Vec<u8>,
+    /// Passed on and let go of, and passed on of what is still in `out`.
+    gone: usize,
+    told: usize,
+    limit: usize,
+    #[allow(clippy::type_complexity)]
+    to: Option<&'a mut dyn FnMut(&[u8]) -> Result<(), Error>>,
+}
+
+impl Flow<'_> {
+    /// The furthest back a copy reaches (RFC 1951, 3.2.5), and how much is let gather.
+    const REACH: usize = 32 * 1024;
+    const PIECE: usize = 128 * 1024;
+
+    fn left(&self) -> usize {
+        self.limit.saturating_sub(self.gone + self.out.len())
+    }
+
+    #[inline(always)]
+    fn pass_on(&mut self) -> Result<(), Error> {
+        if self.out.len() < Self::PIECE || self.to.is_none() {
+            return Ok(());
+        }
+        self.pass(Self::REACH)
+    }
+
+    /// Passes on all that has not been, and keeps the last `keep` bytes.
+    fn pass(&mut self, keep: usize) -> Result<(), Error> {
+        if let Some(to) = &mut self.to {
+            to(&self.out[self.told..])?;
+            let drop = self.out.len().saturating_sub(keep);
+            self.out.drain(..drop);
+            self.gone += drop;
+            self.told = self.out.len();
+        }
+        Ok(())
+    }
+}
+
 /// Inflates a raw deflate stream (no zlib header) with output capped at `limit`.
 ///
 /// Trailing bytes after the final block are ignored by this function; use the
 /// PNG decoder for a complete zlib stream.
 pub fn inflate(data: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
-    inflate_at(data, limit).map(|(out, _)| out)
+    let mut flow = Flow {
+        out: Vec::new(),
+        gone: 0,
+        told: 0,
+        limit,
+        to: None,
+    };
+    inflate_to(data, &mut flow)?;
+    Ok(flow.out)
 }
 
-fn inflate_at(data: &[u8], limit: usize) -> Result<(Vec<u8>, usize), Error> {
+/// How many bytes of `data` it was.
+fn inflate_to(data: &[u8], flow: &mut Flow<'_>) -> Result<usize, Error> {
     let mut br = BitReader {
         data,
         pos: 0,
         bit: 0,
     };
-    let mut out = Vec::new();
     loop {
+        flow.pass_on()?;
         let last = br.bits(1)?;
         match br.bits(2)? {
             0 => {
@@ -508,26 +574,27 @@ fn inflate_at(data: &[u8], limit: usize) -> Result<(Vec<u8>, usize), Error> {
                 }
                 br.pos += 4;
                 let len = usize::from(len);
-                if out.len().checked_add(len).ok_or(Error::DataSize)? > limit {
+                if len > flow.left() {
                     return Err(Error::DataSize);
                 }
                 let body = data.get(br.pos..br.pos + len).ok_or(Error::BadDeflate)?;
-                out.extend_from_slice(body);
+                flow.out.extend_from_slice(body);
                 br.pos += len;
             }
             1 => {
                 let (lit, dist) = fixed_tables()?;
-                decode_huffman_block(&mut br, &lit, &dist, &mut out, limit)?;
+                decode_huffman_block(&mut br, &lit, &dist, flow)?;
             }
             2 => {
                 let (lit, dist) = dynamic_tables(&mut br)?;
-                decode_huffman_block(&mut br, &lit, &dist, &mut out, limit)?;
+                decode_huffman_block(&mut br, &lit, &dist, flow)?;
             }
             _ => return Err(Error::BadDeflate),
         }
         if last == 1 {
             br.align();
-            return Ok((out, br.pos));
+            flow.pass(0)?;
+            return Ok(br.pos);
         }
     }
 }
@@ -754,60 +821,170 @@ fn row_pixel(info: &Info<'_>, row: &[u8], col: usize) -> Result<Rgba, Error> {
     }
 }
 
-fn decode_pass(
-    raw: &[u8],
-    offset: &mut usize,
-    info: &Info<'_>,
-    pass: (u32, u32, u32, u32),
-    pw: usize,
-    ph: usize,
-    pixels: &mut [Rgba],
-) -> Result<(), Error> {
-    let bits = channels(info.color_type) * usize::from(info.bit_depth);
-    let bpp = (bits / 8).max(1);
-    let stride = row_bytes(pw as u32, bits)?;
-    let mut prev = alloc::vec![0u8; stride];
-    let mut cur = alloc::vec![0u8; stride];
-    let (x0, y0, dx, dy) = pass;
-    for row_index in 0..ph {
-        let filter = *raw.get(*offset).ok_or(Error::DataSize)?;
-        *offset += 1;
-        let end = offset.checked_add(stride).ok_or(Error::DataSize)?;
-        let src = raw.get(*offset..end).ok_or(Error::DataSize)?;
-        cur.copy_from_slice(src);
-        *offset = end;
-        if filter > 4 {
-            return Err(Error::BadFilter);
-        }
-        if filter != 0 {
-            for i in 0..stride {
-                let a = if i >= bpp { cur[i - bpp] } else { 0 };
-                let b = prev[i];
-                let c = if i >= bpp { prev[i - bpp] } else { 0 };
-                let predictor = match filter {
-                    1 => a,
-                    2 => b,
-                    3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
-                    _ => paeth(a, b, c),
-                };
-                cur[i] = cur[i].wrapping_add(predictor);
-            }
-        }
-        for col in 0..pw {
-            let rgba = row_pixel(info, &cur, col)?;
-            let x = x0 + col as u32 * dx;
-            let y = y0 + row_index as u32 * dy;
-            let i = (y * info.width + x) as usize;
-            if let Some(dst) = pixels.get_mut(i) {
-                *dst = rgba;
-            }
-        }
-        core::mem::swap(&mut cur, &mut prev);
-    }
-    Ok(())
+/// Takes the rows of a picture out of the bytes they come as, wherever those are divided.
+struct Rows<'a> {
+    info: Info<'a>,
+    height: u32,
+    interlace: bool,
+    /// Which of the passes, and which row of it.
+    pass: usize,
+    row: u32,
+    /// The filter of the row, once it has come, and the bytes there are of it.
+    filter: Option<u8>,
+    cur: Vec<u8>,
+    prev: Vec<u8>,
+    to: Smaller,
 }
 
-fn decode_zlib(z: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
+/// The picture as it is put together, `by` times smaller along each side: each pixel is
+/// the mean of those it stands for, weighed by how opaque they are.
+struct Smaller {
+    by: u32,
+    width: u32,
+    pixels: Vec<Rgba>,
+    /// The sums of the row being gathered, when it is made smaller.
+    sums: Vec<[u32; 4]>,
+}
+
+impl Smaller {
+    fn put(&mut self, x: u32, y: u32, p: Rgba) {
+        if self.by == 1 {
+            if let Some(to) = self.pixels.get_mut((y * self.width + x) as usize) {
+                *to = p;
+            }
+        } else if let Some(sum) = self.sums.get_mut((x / self.by) as usize) {
+            let a = u32::from(p.a);
+            sum[0] += u32::from(p.r) * a;
+            sum[1] += u32::from(p.g) * a;
+            sum[2] += u32::from(p.b) * a;
+            sum[3] += a;
+        }
+    }
+
+    /// Row `y` of `(w, h)` has been put.
+    fn end_row(&mut self, y: u32, (w, h): (u32, u32)) {
+        let by = self.by;
+        if by == 1 || ((y + 1) % by != 0 && y + 1 != h) {
+            return;
+        }
+        let deep = y % by + 1;
+        let begun = (y / by * self.width) as usize;
+        let row = self.pixels.get_mut(begun..).unwrap_or(&mut []);
+        for (x, (sum, to)) in self.sums.iter_mut().zip(row).enumerate() {
+            let [r, g, b, a] = core::mem::take(sum);
+            let many = deep * by.min(w - x as u32 * by);
+            if a > 0 {
+                let mean = |v: u32| ((v + a / 2) / a) as u8;
+                let seen = ((a + many / 2) / many) as u8;
+                *to = Rgba::new(mean(r), mean(g), mean(b), seen);
+            }
+        }
+    }
+}
+
+impl Rows<'_> {
+    fn size(&self) -> (u32, u32) {
+        match self.interlace {
+            true => PASSES.get(self.pass).map_or((0, 0), |pass| {
+                pass_size(self.info.width, self.height, *pass)
+            }),
+            false if self.pass == 0 => (self.info.width, self.height),
+            false => (0, 0),
+        }
+    }
+
+    fn passes(&self) -> usize {
+        if self.interlace { PASSES.len() } else { 1 }
+    }
+
+    fn take(&mut self, mut bytes: &[u8]) -> Result<(), Error> {
+        let bits = channels(self.info.color_type) * usize::from(self.info.bit_depth);
+        while !bytes.is_empty() {
+            let (pw, ph) = self.size();
+            if pw == 0 || ph == 0 {
+                if self.pass >= self.passes() {
+                    return Err(Error::DataSize);
+                }
+                self.pass += 1;
+                continue;
+            }
+            let Some(filter) = self.filter else {
+                if bytes[0] > 4 {
+                    return Err(Error::BadFilter);
+                }
+                self.filter = Some(bytes[0]);
+                bytes = &bytes[1..];
+                continue;
+            };
+            let stride = row_bytes(pw, bits)?;
+            let more = (stride - self.cur.len()).min(bytes.len());
+            self.cur.extend_from_slice(&bytes[..more]);
+            bytes = &bytes[more..];
+            if self.cur.len() < stride {
+                continue;
+            }
+            self.prev.resize(stride, 0);
+            unfilter(filter, &mut self.cur, &self.prev, (bits / 8).max(1));
+            self.put_row(pw)?;
+            core::mem::swap(&mut self.cur, &mut self.prev);
+            self.cur.clear();
+            self.filter = None;
+            self.row += 1;
+            if self.row == ph {
+                (self.pass, self.row) = (self.pass + 1, 0);
+                self.prev.clear();
+            }
+        }
+        Ok(())
+    }
+
+    fn put_row(&mut self, pw: u32) -> Result<(), Error> {
+        let (x0, y0, dx, dy) = match self.interlace {
+            true => PASSES[self.pass],
+            false => (0, 0, 1, 1),
+        };
+        let y = y0 + self.row * dy;
+        for col in 0..pw {
+            let p = row_pixel(&self.info, &self.cur, col as usize)?;
+            self.to.put(x0 + col * dx, y, p);
+        }
+        self.to.end_row(y, (self.info.width, self.height));
+        Ok(())
+    }
+}
+
+/// Puts back what a row's filter took out of it; `prev` is the row above.
+fn unfilter(filter: u8, cur: &mut [u8], prev: &[u8], bpp: usize) {
+    match filter {
+        0 => {}
+        2 => {
+            for (v, up) in cur.iter_mut().zip(prev) {
+                *v = v.wrapping_add(*up);
+            }
+        }
+        _ => {
+            for i in 0..cur.len() {
+                let (a, c) = match i.checked_sub(bpp) {
+                    Some(at) => (cur[at], prev[at]),
+                    None => (0, 0),
+                };
+                let b = prev[i];
+                cur[i] = cur[i].wrapping_add(match filter {
+                    1 => a,
+                    3 => ((u16::from(a) + u16::from(b)) / 2) as u8,
+                    _ => paeth(a, b, c),
+                });
+            }
+        }
+    }
+}
+
+/// Unpacks a whole zlib stream of `size` bytes and hands them on as they come.
+fn decode_zlib(
+    z: &[u8],
+    size: usize,
+    to: &mut dyn FnMut(&[u8]) -> Result<(), Error>,
+) -> Result<(), Error> {
     if z.len() < 6 {
         return Err(Error::Truncated);
     }
@@ -822,7 +999,20 @@ fn decode_zlib(z: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
     if flg & 0x20 != 0 {
         return Err(Error::UnsupportedDictionary);
     }
-    let (raw, used) = inflate_at(&z[2..], limit)?;
+    let (mut sum, mut came) = (1, 0);
+    let mut heard = |piece: &[u8]| {
+        sum = adler32_on(sum, piece);
+        came += piece.len();
+        to(piece)
+    };
+    let mut flow = Flow {
+        out: Vec::new(),
+        gone: 0,
+        told: 0,
+        limit: size,
+        to: Some(&mut heard),
+    };
+    let used = inflate_to(&z[2..], &mut flow)?;
     let end = 2usize.checked_add(used).ok_or(Error::Truncated)?;
     let adler_end = end.checked_add(4).ok_or(Error::Truncated)?;
     if adler_end > z.len() {
@@ -832,10 +1022,13 @@ fn decode_zlib(z: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
     if adler_end != z.len() {
         return Err(Error::TrailingData);
     }
-    if adler32(&raw) != stored {
+    if sum != stored {
         return Err(Error::AdlerMismatch);
     }
-    Ok(raw)
+    if came != size {
+        return Err(Error::DataSize);
+    }
+    Ok(())
 }
 
 fn chunk_body(data: &[u8], pos: usize) -> Result<(&[u8; 4], &[u8], usize), Error> {
@@ -862,8 +1055,28 @@ fn chunk_body(data: &[u8], pos: usize) -> Result<(&[u8; 4], &[u8], usize), Error
     Ok((kind, payload, end))
 }
 
+/// How many times smaller, along each side, a picture of `width` by `height` is made to have
+/// at most `most` pixels; `None` when that is more than it can be.
+pub fn shrink_for(width: u32, height: u32, most: u64) -> Option<u32> {
+    if width > MAX_DIMENSION
+        || height > MAX_DIMENSION
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
+        return None;
+    }
+    let size = |by: u32| u64::from(width.div_ceil(by)) * u64::from(height.div_ceil(by));
+    (1..=8).find(|&by| size(by) <= most)
+}
+
 /// Decodes a PNG file into 8-bit RGBA pixels.
 pub fn decode(data: &[u8]) -> Result<Image, Error> {
+    decode_within(data, MAX_PIXELS)
+}
+
+/// As [`decode`], but one of more pixels than `most` is made smaller while it is unpacked,
+/// as [`shrink_for`] says, so that there is never memory for all of it. The rows of one
+/// that is interlaced do not come in order, and it is not made smaller.
+pub fn decode_within(data: &[u8], most: u64) -> Result<Image, Error> {
     if data.get(..8) != Some(&SIGNATURE[..]) {
         return Err(Error::BadSignature);
     }
@@ -990,52 +1203,45 @@ pub fn decode(data: &[u8]) -> Result<Image, Error> {
         return Err(Error::MissingPalette);
     }
     let expected = expected_raw_size(&h)?;
-    let raw = decode_zlib(&zlib, expected)?;
-    if raw.len() != expected {
-        return Err(Error::DataSize);
+    let by = shrink_for(h.width, h.height, most).ok_or(Error::TooLarge)?;
+    if by > 1 && h.interlace != 0 {
+        return Err(Error::TooLarge);
     }
-    let info = Info {
-        width: h.width,
-        bit_depth: h.bit_depth,
-        color_type: h.color_type,
-        palette: palette.unwrap_or(&[]),
-        trns,
-    };
-    let total = (h.width as usize)
-        .checked_mul(h.height as usize)
+    let (width, height) = (h.width.div_ceil(by), h.height.div_ceil(by));
+    let total = (width as usize)
+        .checked_mul(height as usize)
         .ok_or(Error::TooLarge)?;
     let mut pixels: Vec<Rgba> = Vec::new();
     pixels
         .try_reserve_exact(total)
         .map_err(|_| Error::OutOfMemory)?;
-    pixels.resize(total, Rgba::new(0, 0, 0, 0));
-    let mut offset = 0usize;
-    let passes: &[(u32, u32, u32, u32)] = if h.interlace == 0 {
-        &[(0, 0, 1, 1)]
-    } else {
-        &PASSES
-    };
-    for &pass in passes {
-        let (pw, ph) = pass_size(h.width, h.height, pass);
-        if pw == 0 || ph == 0 {
-            continue;
-        }
-        decode_pass(
-            &raw,
-            &mut offset,
-            &info,
-            pass,
-            pw as usize,
-            ph as usize,
-            &mut pixels,
-        )?;
-    }
-    if offset != raw.len() {
-        return Err(Error::DataSize);
-    }
-    Ok(Image {
-        width: h.width,
+    pixels.resize(total, Rgba::default());
+    let mut rows = Rows {
+        info: Info {
+            width: h.width,
+            bit_depth: h.bit_depth,
+            color_type: h.color_type,
+            palette: palette.unwrap_or(&[]),
+            trns,
+        },
         height: h.height,
-        pixels,
+        interlace: h.interlace != 0,
+        pass: 0,
+        row: 0,
+        filter: None,
+        cur: Vec::new(),
+        prev: Vec::new(),
+        to: Smaller {
+            by,
+            width,
+            pixels,
+            sums: alloc::vec![[0; 4]; if by > 1 { width as usize } else { 0 }],
+        },
+    };
+    decode_zlib(&zlib, expected, &mut |piece| rows.take(piece))?;
+    Ok(Image {
+        width,
+        height,
+        pixels: rows.to.pixels,
     })
 }

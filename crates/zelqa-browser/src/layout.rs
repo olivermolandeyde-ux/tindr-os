@@ -20,7 +20,7 @@ pub const MAX_INTERACTIVE: usize = 8192;
 /// Maximum nesting depth of the layout walk.
 pub const MAX_LAYOUT_DEPTH: usize = 208;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PxRect {
     pub x: i32,
     pub y: i32,
@@ -241,6 +241,34 @@ pub enum Paint {
     },
 }
 
+impl Paint {
+    /// Moves it down on the page.
+    fn lower(&mut self, by: i32) {
+        match self {
+            Paint::Text { baseline: y, .. }
+            | Paint::Haze { baseline: y, .. }
+            | Paint::Bullet { y, .. } => *y += by,
+            Paint::Panel { rect, .. }
+            | Paint::Box { rect, .. }
+            | Paint::Blend { rect, .. }
+            | Paint::Picture { rect, .. }
+            | Paint::Image { rect, .. }
+            | Paint::Input { rect, .. } => rect.y += by,
+            Paint::Shade { rect, of, .. } => {
+                rect.y += by;
+                of.0.y += by;
+            }
+            Paint::Cut(Some(cut)) => {
+                cut.rect.y += by;
+                if let Some((rect, _)) = &mut cut.round {
+                    rect.y += by;
+                }
+            }
+            Paint::Cut(None) => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Link { href: String },
@@ -433,6 +461,76 @@ pub struct Layout {
     pub pictures: Vec<alloc::rc::Rc<crate::web::pictures::Pix>>,
     /// Where each box stands, by the number scripts know its element by.
     pub places: Vec<(u32, PxRect)>,
+    /// What stays in sight as the page is moved, the last on top.
+    pub stuck: Vec<Stuck>,
+}
+
+/// A part of the page that stays in the window as the page is moved under it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Stuck {
+    /// Where it stands in [`Layout::paints`] and [`Layout::places`], from and to.
+    pub paints: (usize, usize),
+    pub places: (usize, usize),
+    /// What can be pressed in it, by its place in [`Layout::interactive`].
+    pub presses: Vec<usize>,
+    /// Where it is on the page now.
+    pub rect: PxRect,
+    /// How far from the top and the foot of the window it is to stay; neither for what is
+    /// fixed there.
+    pub from: (Option<i32>, Option<i32>),
+    /// How far up and down it may go from where it belongs.
+    pub room: (i32, i32),
+    /// How far it has gone.
+    pub gone: i32,
+}
+
+impl Stuck {
+    /// How far it is to go with the page moved `down`, in a window so high.
+    fn wanted(&self, down: i32, high: i32) -> i32 {
+        let y = self.rect.y - self.gone;
+        let to = match self.from {
+            (None, None) => down,
+            (top, foot) => {
+                let up = foot.map_or(0, |f| (down + high - f - self.rect.h - y).min(0));
+                top.map_or(up, |t| (down + t - y).max(up))
+            }
+        };
+        to.clamp(-self.room.0, self.room.1)
+    }
+}
+
+impl Layout {
+    /// Whether something is to be moved when the page is `down` in a window so high.
+    pub fn is_unstuck(&self, down: i32, high: i32) -> bool {
+        self.stuck.iter().any(|s| s.wanted(down, high) != s.gone)
+    }
+
+    /// Moves what stays in the window to where it is to be now.
+    pub fn stick(&mut self, down: i32, high: i32) {
+        for s in &mut self.stuck {
+            let to = s.wanted(down, high);
+            let by = to - s.gone;
+            if by == 0 {
+                continue;
+            }
+            s.gone = to;
+            s.rect.y += by;
+            let paints = self.paints.get_mut(s.paints.0..s.paints.1);
+            paints.into_iter().flatten().for_each(|p| p.lower(by));
+            let places = self.places.get_mut(s.places.0..s.places.1);
+            places.into_iter().flatten().for_each(|p| p.1.y += by);
+            for &at in &s.presses {
+                if let Some(press) = self.interactive.get_mut(at) {
+                    press.rect.y += by;
+                }
+            }
+        }
+    }
+
+    /// What stays in the window and lies over the page here.
+    pub fn over(&self, x: i32, y: i32) -> Option<&Stuck> {
+        self.stuck.iter().rev().find(|s| s.rect.contains(x, y))
+    }
 }
 
 struct Ctx<'a> {
@@ -570,6 +668,7 @@ pub fn layout_document(
         anchors: ctx.anchors,
         pictures: Vec::new(),
         places: Vec::new(),
+        stuck: Vec::new(),
     }
 }
 

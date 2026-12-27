@@ -1,0 +1,72 @@
+got x
+clean
+{"value":1,"done":false} {"value":2,"done":false} {"value":9,"done":true} {"done":true}
+got undefined
+clean
+in
+0
+1
+1
+2
+3
+5
+8
+13
+21
+34
+["a","r",1,2]
+0 1
+[1,2,3] 3
+closed
+closed
+closed
+out
+[object Generator] false function true
+[0,1,1,2,3]
+A1
+sync
+sync end
+A2
+P1
+Q1
+P1b
+unwrapped 1
+thenable
+B1
+A3
+P2
+tv
+B2
+caught rej
+P3
+nested
+P4
+fa 1
+fa 2
+fa 3
+ag 1
+ag 2
+sent undefined
+ag 3
+ag done
+sent hey
+ag done
+{"value":1,"done":false} {"value":2,"done":false} {"value":3,"done":false} {"value":"ret","done":true} {"done":true}
+[1,2,3] fast 2
+[{"status":"fulfilled","value":1},{"status":"rejected","reason":"no"}]
+AggregateError [1]
+wr
+fin
+ret
+5
+s
+it 1
+it 2
+finally
+then undefined
+6
+1
+second 1
+later
+TypeError
+end

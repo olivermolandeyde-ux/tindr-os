@@ -1,0 +1,46 @@
+Et tre | nb | x y | loading | CSS1Compat
+3 | 3 | <LI> | tre | en
+Å & ø | Å &amp; <i>ø</i><!-- note --> | 3 | <#comment> |  note 
+1 | {"someThing":"1","b":"2"} | true | ["data-some-thing","data-b","hidden"] | null
+<p data-some-thing="1" data-new-one="5">Å &amp; <i>ø</i><!-- note --></p>
+3 | fet | tre | tre | mid | null
+list | true | null | true | false
+<li>fire<br>4</li>
+["fire4","en","to fet","tre"]
+4 | 3 | null | false
+<li>en</li><li>fire<br>4</li>xy<li class="mid">to <b>fet</b></li><li>tre</li>
+5
+<a href="/der?x=1#y">l&lt;k</a><img src="bilde.png" alt=""> | https://side.test/der?x=1#y | /der | #y | https://side.test/bilde.png
+&lt;ikke merke&gt;
+<i>1</i>&lt;ikke merke&gt;<i>2</i>&amp;
+a | true | false | true | true | ["z","r"] | 2 | z r
+2
+0 | mellom
+0 | 1 | <span>mal</span>
+<span>mal</span>
+1 | 1 | <tbody><tr><td>1</td><td>2</td></tr></tbody> | ["1","2"]
+true | <p data-some-thing="1" data-new-one="5"></p> | null
+color: red; --my: 1px; margin-top: 4px; | red | 1px | 3
+--my: 1px; margin-top: 4px; width: 5px;
+Q | true | true | 5 | data-some-thing
+0
+4 | 5 | true
+linearGradient | http://www.w3.org/2000/svg | <linearGradient viewBox="0 0"></linearGradient>
+DIV | div
+HierarchyRequestError | DOMException
+NotFoundError | DOMException
+SyntaxError | DOMException
+InvalidCharacterError | DOMException
+TypeError | TypeError
+["1","2"]
+2 | 20 | true | true | true | [object HTMLParagraphElement] | 
+attr | ["at",null,"1"]
+in | o
+attr | ["at","1","2"]
+out
+my-own | true
+true | skygge |  | true
+1<ikke merke>2&
+<p>a</p><p>b</p>
+a&lt;b
+true | 0 | 1 | <SCRIPT>

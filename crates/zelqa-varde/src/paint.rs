@@ -163,6 +163,8 @@ impl Scene<'_> {
             .find(|s| s.0 == n.id)
             .map_or(0, |s| s.1);
         let gone = gone.clamp(0, (laid.height * k - r.h).max(0));
+        page.set_down(gone / k);
+        let laid = page.laid(width);
         let clip = self
             .tree
             .find(n.id)

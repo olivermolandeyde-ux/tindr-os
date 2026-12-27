@@ -1,0 +1,29 @@
+201 | true | yes | https://side.test/echo?a=b | ["POST","?a=b","{\"x\":\"å\"}","application/json","hei"] | true
+["PUT","","a=1+2&b=%C3%A6","application/x-www-form-urlencoded;charset=UTF-8",""]
+404 | false | gone | 4
+TypeError
+AbortError
+state | 2
+state | 3
+state | 4
+201 | ["GET","?x","","",""] | yes
+https://u:p@eksempel.no/a/b/c?q=1&q=2&%C3%A5=%C3%B8#h | eksempel.no |  | https://eksempel.no | ["1","2"] | ø
+https://u:p@eksempel.no/ny%20vei?q=1&q=2&%C3%A5=%C3%B8&n=a+b%26c
+false | http://x.no/ | https://xn--blbr-roah.no/%C3%A6 | data:
+a=1&b=2&b=3&c= | true | ["a","b","b","c"]
+a=%2B&c=
+[195,166,226,130,172,240,159,152,128] | å�A | aGVpIHDl | hei
+%C3%A6%20%2F%3F%26 | %E6%20 | æ%2F
+3 | text/plain | abc | bc
+1, 2 | [["a","1, 2"],["z","z"]]
+1 | 2 | null | ["k","other"]
+1
+["a=3","b=2"]
+https://side.test/ny?x | ?x | {"n":1}
+/ny | #h | null
+1970-01-01T00:00:00.000Z | [2] | /x/g | 3 | true
+DataCloneError
+[186,120,22,191] | 36 | 4
+["a","b"]
+1000 | 600 | true | false | nb-NO | number | true | true | 0
+\31 a\ b | true | true | true | https://side.test

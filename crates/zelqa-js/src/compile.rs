@@ -86,6 +86,9 @@ pub struct Compiler<'n> {
 }
 
 type Done = Read<()>;
+/// What a class does once it is made: the slot or the name of the key, the value, and
+/// whether it is a field.
+type Later<'a> = (Option<u32>, Option<Name>, Option<&'a Func>, bool);
 
 pub fn compile(
     func: &Func,
@@ -1961,9 +1964,9 @@ impl Compiler<'_> {
                 self.own(n::home, Op::LdHome);
                 self.emit(Op::Fields);
             }
-            Expr::Super(_) => return self.wrong("'super' keyword unexpected here"),
+            Expr::Super => return self.wrong("'super' keyword unexpected here"),
             Expr::Dot(o, name, maybe, at) => {
-                if let Expr::Super(_) = **o {
+                if let Expr::Super = **o {
                     self.this();
                     self.own(n::home, Op::LdHome);
                     self.name_text(*name);
@@ -1976,7 +1979,7 @@ impl Compiler<'_> {
                 self.emit(Op::Get(*name));
             }
             Expr::At(o, k, maybe, at) => {
-                if let Expr::Super(_) = **o {
+                if let Expr::Super = **o {
                     self.this();
                     self.own(n::home, Op::LdHome);
                     self.expr(k)?;
@@ -2081,13 +2084,13 @@ impl Compiler<'_> {
     /// What is called and its `this`.
     fn callee(&mut self, f: &Expr) -> Done {
         match f {
-            Expr::Dot(o, name, maybe, at) if !matches!(**o, Expr::Super(_)) => {
+            Expr::Dot(o, name, maybe, at) if !matches!(**o, Expr::Super) => {
                 self.expr(o)?;
                 self.maybe(*maybe);
                 self.place(*at);
                 self.emit(Op::Method(*name));
             }
-            Expr::At(o, k, maybe, at) if !matches!(**o, Expr::Super(_)) => {
+            Expr::At(o, k, maybe, at) if !matches!(**o, Expr::Super) => {
                 self.expr(o)?;
                 self.maybe(*maybe);
                 self.expr(k)?;
@@ -2318,7 +2321,7 @@ impl Compiler<'_> {
                     self.lead_all(past, here);
                 }
             }
-            Expr::Dot(o, name, _, at) if !matches!(**o, Expr::Super(_)) => {
+            Expr::Dot(o, name, _, at) if !matches!(**o, Expr::Super) => {
                 self.expr(o)?;
                 self.emit(Op::Dup);
                 self.place(*at);
@@ -2328,7 +2331,7 @@ impl Compiler<'_> {
                 self.set(*name);
                 self.unstack(past, 1);
             }
-            Expr::At(o, k, _, at) if !matches!(**o, Expr::Super(_)) => {
+            Expr::At(o, k, _, at) if !matches!(**o, Expr::Super) => {
                 self.expr(o)?;
                 self.expr(k)?;
                 self.emit(Op::Dup2);
@@ -2438,13 +2441,13 @@ impl Compiler<'_> {
                 self.place(*at);
                 self.store(*name);
             }
-            Pat::To(Expr::Dot(o, name, _, at)) if !matches!(**o, Expr::Super(_)) => {
+            Pat::To(Expr::Dot(o, name, _, at)) if !matches!(**o, Expr::Super) => {
                 self.expr(o)?;
                 self.expr(value)?;
                 self.place(*at);
                 self.set(*name);
             }
-            Pat::To(Expr::At(o, k, _, at)) if !matches!(**o, Expr::Super(_)) => {
+            Pat::To(Expr::At(o, k, _, at)) if !matches!(**o, Expr::Super) => {
                 self.expr(o)?;
                 self.expr(k)?;
                 self.expr(value)?;
@@ -2518,7 +2521,7 @@ impl Compiler<'_> {
         self.place(class.src.0);
         self.emit(Op::Class(at));
         // Kept for after the methods: static fields, whose keys come in turn.
-        let mut later: Vec<(Option<u32>, Option<Name>, Option<&Func>, bool)> = Vec::new();
+        let mut later: Vec<Later> = Vec::new();
         for member in &class.members {
             let on_class = member.is_static;
             match &member.what {

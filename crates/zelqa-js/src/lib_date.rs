@@ -281,9 +281,9 @@ fn read_words(text: &str) -> Option<f64> {
 /// The parts given as arguments, the rest as at the start of a year.
 fn from_args(vm: &mut Vm, a: Args) -> Res<f64> {
     let mut p: Parts = [f64::NAN, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-    for at in 0..a.len.min(7) {
+    for (at, part) in p.iter_mut().enumerate().take(a.len.min(7)) {
         let v = vm.arg(a, at);
-        p[at] = trunc(vm.to_num(&v)?);
+        *part = trunc(vm.to_num(&v)?);
     }
     if (0.0..=99.0).contains(&p[0]) {
         p[0] += 1900.0;

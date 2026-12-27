@@ -62,7 +62,8 @@ fn put(vm: &mut Vm, id: Id, key: Value, v: Value) {
     }
     // `-0` is kept as `0`.
     let key = match key {
-        Value::Num(v) if v == 0.0 => Value::Num(0.0),
+        // Also the zero below zero.
+        Value::Num(0.0) => Value::Num(0.0),
         key => key,
     };
     let at = e.all.len() as u32;

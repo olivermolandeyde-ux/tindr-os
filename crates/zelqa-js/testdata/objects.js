@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Objects, classes, functions, destructuring.
 const log = (...a) => console.log(a.map(v => typeof v === 'object' && v ? JSON.stringify(v) : String(v)).join(' '));
 const o = { a: 1, 'b c': 2, 3: 4, [`d${1}`]: 5, get g() { return this.a + 1; }, set g(v) { this.a = v; }, m() { return super.toString === Object.prototype.toString; } };

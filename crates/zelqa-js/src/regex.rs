@@ -59,7 +59,7 @@ enum Op {
     /// What follows up to the step given, and whether it must not match.
     Look(u32, bool),
     /// As many of one set as there are, without marks: `[a-z]*` and the like.
-    Many(u32, u32, u32),
+    Many(u32, u32),
     Done,
 }
 
@@ -777,7 +777,7 @@ impl Maker {
     ) -> Read<()> {
         if let (Node::Set(_) | Node::Any | Node::Char(_), true, false) = (inner, greedy, back) {
             // Its one step is put after, to be asked of.
-            self.put(Op::Many(least, most, 0))?;
+            self.put(Op::Many(least, most))?;
             return self.make(inner, back);
         }
         let once = |m: &mut Self| -> Read<()> {
@@ -1140,7 +1140,7 @@ impl Search<'_> {
                     true
                 }
                 Op::Moved(m) => self.marks[m as usize] != at,
-                Op::Many(least, most, _) => {
+                Op::Many(least, most) => {
                     let op = &self.p.ops[pc as usize + 1];
                     let mut count = 0;
                     let mut end = at;

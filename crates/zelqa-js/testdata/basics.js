@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Values, operators and control flow.
 const log = (...a) => console.log(a.map(String).join(' '));
 log(1 + 2, '1' + 2, 1 + '2', 1 + null, 1 + undefined, [] + {}, [] + [], [1, 2] + 3, true + true);

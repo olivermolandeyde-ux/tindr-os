@@ -1,0 +1,86 @@
+window down c 1 true
+document down c 1 true
+a down c 1 true
+b down c 1 true
+c down c 2 true
+attr click c
+c up c 2 true
+b up c 3 true
+a up c 3 true
+document up c 3 true
+window up c 3 true
+window down c 1 true
+document down c 1 true
+a down c 1 true
+b down c 1 true
+c down c 2 true
+attr click c
+c up c 2 true
+b up c 3 true
+stopped
+--
+1 7 false
+false true 0 c
+object true q
+q
+true AbortError
+function function
+first
+error Uncaught Error: thrown thrown
+second
+only
+8 v to 1 linje 1 false 8
+n=v&s=to&t=linje&r=1
+window down l 1 true
+document down l 1 true
+document up l 3 true
+window up l 3 true
+window down k 1 true
+document down k 1 true
+click true
+document up k 3 true
+window up k 3 true
+input true
+change true
+true
+window down k 1 true
+document down k 1 true
+click false
+document up k 3 true
+window up k 3 true
+true
+window down r2 1 true
+document down r2 1 true
+document up r2 3 true
+window up r2 3 true
+false 2
+v v ny
+0 true 2 to
+window down go 1 true
+document down go 1 true
+document up go 3 true
+window up go 3 true
+submit go n=ny&k=on&s=1&t=linje&r=2&go=1
+submit null n=ny&k=on&s=1&t=linje&r=2
+v false 1 1
+false true true
+true
+true
+true
+before
+end
+changed attributes b title null 0 0
+changed attributes b title x 0 0
+changed childList b null null 0 1
+changed childList b null null 1 0
+promise
+micro
+timer 0
+ready interactive
+load complete
+frame true number
+timer 20
+every 1
+every 2
+every 3
+message 1

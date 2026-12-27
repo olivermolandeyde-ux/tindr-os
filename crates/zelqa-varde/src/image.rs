@@ -8,12 +8,12 @@ use alloc::vec::Vec;
 use crate::canvas::Picture;
 
 /// The most pixels of one picture. Unpacking takes many times the four bytes each ends
-/// up as, and an app's memory is 128 MiB. A PNG of 16 bits a colour may have half.
+/// up as, and an app's memory is 128 MiB. A larger one is made smaller as it is unpacked.
 pub const MAX_PIXELS: u64 = 2560 * 1440;
 /// The side of a small picture.
 pub const THUMB: i32 = 280;
 /// The longest side taken.
-const MAX_SIDE: u32 = 8192;
+const MAX_SIDE: u32 = 16_384;
 
 /// The width and height the head of a PNG or JPEG file says it has.
 pub fn size(data: &[u8]) -> Option<(u32, u32)> {
@@ -52,22 +52,22 @@ fn is_ico(data: &[u8]) -> bool {
     data.starts_with(&[0, 0, 1, 0])
 }
 
-/// The size the picture in a file is held in: that of a large JPEG is made smaller.
-pub fn held(data: &[u8]) -> Option<(u32, u32)> {
+/// The size the picture in a file is held in, when it is to have no more than `most`
+/// pixels: a large one is made smaller.
+pub fn held(data: &[u8], most: u64) -> Option<(u32, u32)> {
     let (w, h) = size(data)?;
-    if !data.starts_with(&[0xff, 0xd8]) {
-        return Some((w, h));
-    }
-    let by = zelqa_jpeg::shrink_for(w, h, MAX_PIXELS)?;
-    Some((w.div_ceil(by), h.div_ceil(by)))
+    let by = match data.starts_with(&[0xff, 0xd8]) {
+        true => zelqa_jpeg::shrink_for(w, h, most)?,
+        false => zelqa_png::shrink_for(w, h, most)?,
+    };
+    // The rows of an interlaced PNG do not come in order.
+    let mixed = data.starts_with(&[0x89, b'P']) && data.get(28) == Some(&1);
+    (by == 1 || !mixed).then_some((w.div_ceil(by), h.div_ceil(by)))
 }
 
 /// The size of the picture in a file, when there is room to unpack it.
-fn fits(data: &[u8]) -> Option<(u32, u32)> {
-    let (w, h) = held(data)?;
-    // The depth stands after the sizes in a PNG's head.
-    let deep = data.starts_with(&[0x89, b'P']) && data.get(24) == Some(&16);
-    let most = if deep { MAX_PIXELS / 2 } else { MAX_PIXELS };
+fn fits(data: &[u8], most: u64) -> Option<(u32, u32)> {
+    let (w, h) = held(data, most)?;
     let fits =
         w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && u64::from(w) * u64::from(h) <= most;
     fits.then_some((w, h))
@@ -76,20 +76,25 @@ fn fits(data: &[u8]) -> Option<(u32, u32)> {
 /// The picture in a file, its colours multiplied by how opaque they are, as
 /// [`Picture`] keeps them. `None` for what is not a picture or is too large.
 pub fn decode(data: &[u8]) -> Option<Picture> {
+    decode_within(data, MAX_PIXELS)
+}
+
+/// As [`decode`], made smaller when it would have more pixels than `most`.
+pub fn decode_within(data: &[u8], most: u64) -> Option<Picture> {
     if is_ico(data) {
-        return decode(&zelqa_png::ico::png_of(data)?);
+        return decode_within(&zelqa_png::ico::png_of(data)?, most);
     }
-    fits(data)?;
+    fits(data, most)?;
     let argb = |r: u8, g: u8, b: u8, a: u8| {
         let part = |v: u8| (u32::from(v) * u32::from(a) + 127) / 255;
         u32::from(a) << 24 | part(r) << 16 | part(g) << 8 | part(b)
     };
     let (w, h, px): (u32, u32, Vec<u32>) = if data.starts_with(&[0xff, 0xd8]) {
-        let image = zelqa_jpeg::decode_within(data, MAX_PIXELS).ok()?;
+        let image = zelqa_jpeg::decode_within(data, most).ok()?;
         let px = image.pixels.iter().map(|p| argb(p.r, p.g, p.b, 255));
         (image.width, image.height, px.collect())
     } else {
-        let image = zelqa_png::decode(data).ok()?;
+        let image = zelqa_png::decode_within(data, most).ok()?;
         let px = image.pixels().iter().map(|p| argb(p.r, p.g, p.b, p.a));
         (image.width(), image.height(), px.collect())
     };

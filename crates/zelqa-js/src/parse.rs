@@ -86,24 +86,6 @@ pub fn parse(src: &str, names: &mut Names, module: bool) -> Read<Func> {
     ))
 }
 
-/// The body and parameters given to `Function` as text.
-pub fn parse_function(src: &str, names: &mut Names) -> Read<Rc<Func>> {
-    let whole = parse(src, names, false)?;
-    match whole.body.into_iter().next() {
-        Some(Stmt::Expr(Expr::Paren(e))) => match *e {
-            Expr::Func(f) => Ok(f),
-            _ => Err(Wrong {
-                what: "Unexpected token".to_string(),
-                at: 0,
-            }),
-        },
-        _ => Err(Wrong {
-            what: "Unexpected token".to_string(),
-            at: 0,
-        }),
-    }
-}
-
 fn power_of(sign: Sign) -> u8 {
     match sign {
         Sign::Else => 1,
@@ -1334,7 +1316,7 @@ impl Parser<'_, '_> {
                 Expr::Name(name, at) => {
                     return self.arrow(Vec::from([(Pat::Name(name, at), None)]), None, false, mark, from);
                 }
-                Expr::Cover(items, _) => {
+                Expr::Cover(items) => {
                     let (params, rest) = self.as_params(items)?;
                     return self.arrow(params, rest, false, mark, from);
                 }
@@ -1771,7 +1753,7 @@ impl Parser<'_, '_> {
                 if !self.is(Sign::Dot) && !self.is(Sign::SqOpen) {
                     return self.wrong("'super' keyword unexpected here");
                 }
-                Ok(Expr::Super(at))
+                Ok(Expr::Super)
             }
             n::kw_import => {
                 self.go()?;
@@ -1845,7 +1827,7 @@ impl Parser<'_, '_> {
             if !self.is(Sign::Arrow) {
                 return self.unexpected();
             }
-            return Ok(Expr::Cover(items, true));
+            return Ok(Expr::Cover(items));
         }
         if items.len() > 1 {
             let all = items

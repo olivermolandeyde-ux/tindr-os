@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<head><script type="importmap">{ "imports": { "named": "/parts/named.js", "in/": "/parts/" } }</script>
+<script type="module">import { word } from 'named'; import sum from 'in/sum.js'; console.log('module', word, sum(1, 2), document.readyState, this); const m = await import('./parts/late.js'); console.log(m.default, m.where); try { await import('./parts/gone.js'); } catch (e) { console.log(e.name); }</script>
+<script defer src="parts/defer.js"></script><script nomodule>console.log('never');</script><script type="text/x-other">console.log('never');</script>
+<script src="parts/plain.js"></script><script>console.log('inline', typeof fromPlain, typeof document.body, document.currentScript.tagName);</script></head>
+<body><p id="p">før</p><script>console.log(!!document.getElementById('p'), document.getElementById('q'));</script><p id="q"></p>
+<script src="parts/gone.js" onerror="console.log('no such script')"></script>
+<script>
+const s = document.createElement('script'); s.src = 'parts/made.js'; s.onload = () => console.log('made has come'); document.head.append(s);
+const t = document.createElement('script'); t.textContent = 'console.log("made here")'; document.body.append(t); console.log('after');
+document.body.insertAdjacentHTML('beforeend', '<script>console.log("never")<\/script>');
+document.addEventListener('DOMContentLoaded', () => console.log('ready'));
+var shared = 1; let own = 2;
+</script><script>console.log(shared, own, window.shared, window.own, p.id);  document.write('<b id=w>skrevet</b>'); console.log(w.textContent);</script>
+<script>null.broken; console.log('never');</script><script>console.log('goes on');</script></body>

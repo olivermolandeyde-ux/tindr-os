@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // Strings, numbers, JSON, regular expressions and dates.
 const log = (...a) => console.log(a.map(v => typeof v === 'object' && v ? JSON.stringify(v) : String(v)).join(' '));
 const s = 'Blåbærsyltetøy'; log(s.length, s.toUpperCase(), s.toLowerCase(), s.charAt(2), s.charCodeAt(2), s.indexOf('syl'), s.slice(-3), s.substring(5, 2), s.substr(-3, 2), s.at(-1), s[0], s[99]);

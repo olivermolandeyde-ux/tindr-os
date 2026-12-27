@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
 // `with`, as templates of old make use of it.
 const log = (...a) => console.log(a.join(' '));
 var x = 'page', o = { x: 'in', f() { return this === o; }, u: undefined };

@@ -176,6 +176,9 @@ pub enum Line {
 pub struct Look {
     pub display: Display,
     pub position: Position,
+    /// Stays in sight as the page is moved, as far from the edges of the window as `inset`
+    /// says.
+    pub sticks: bool,
     /// Top, right, bottom, left, as everything with four sides here.
     pub inset: [Len; 4],
     pub float: Option<Side>,
@@ -335,6 +338,7 @@ impl Look {
         Look {
             display: Display::Inline,
             position: Position::Normal,
+            sticks: false,
             inset: [const { Len::Auto }; 4],
             float: None,
             clear: [false; 2],
@@ -572,7 +576,10 @@ pub fn looked(
         let mut names = (*look.names).clone();
         for heavy in [false, true] {
             for d in all().filter(|d| d.important == heavy && d.name.starts_with("--")) {
-                if names.len() < 4096 || names.contains_key(&d.name) {
+                // `initial` is to be as if nobody had said it.
+                if d.value.trim().eq_ignore_ascii_case("initial") {
+                    names.remove(&d.name);
+                } else if names.len() < 4096 || names.contains_key(&d.name) {
                     names.insert(d.name.clone(), d.value.clone());
                 }
             }
@@ -679,7 +686,7 @@ pub fn looked(
         if (0.05..1.0).contains(&look.opacity) {
             look.faint *= core::mem::replace(&mut look.opacity, 1.0);
         }
-        if look.position == Position::Moved {
+        if look.position == Position::Moved && !look.sticks {
             let by = |near: usize, far: usize| {
                 let near = look.inset[near].size(None);
                 near.or_else(|| look.inset[far].size(None).map(|v| -v))
@@ -872,7 +879,7 @@ fn take(look: &mut Look, name: &str, from: &Look) {
             look.radius = from.radius.clone();
             look.radius_down = from.radius_down.clone();
         }
-        "position" => look.position = from.position,
+        "position" => (look.position, look.sticks) = (from.position, from.sticks),
         "float" => look.float = from.float,
         "visibility" => look.hidden = from.hidden,
         "opacity" => look.opacity = from.opacity,
@@ -1576,11 +1583,7 @@ fn set(
                 "fixed" => Position::Fixed,
                 _ => return,
             };
-            // What sticks when the page is moved stands where it is until then.
-            if value.ends_with("sticky") {
-                look.inset = [const { Len::Auto }; 4];
-                look.layer = look.layer.or(Some(0));
-            }
+            look.sticks = value.ends_with("sticky");
         }
         "top" | "right" | "bottom" | "left" => four(name, value, len, &mut look.inset),
         "inset" => four("", value, len, &mut look.inset),

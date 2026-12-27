@@ -657,7 +657,8 @@ impl Flow {
                 }
             }
         }
-        if look.position == Position::Moved {
+        // What sticks stands where it is until the page is moved.
+        if look.position == Position::Moved && !look.sticks {
             let inset = &look.inset;
             let by = |near: usize, far: usize, whole: Option<i32>| {
                 let near = inset[near].size(whole);

@@ -1,0 +1,17 @@
+plain https://side.test/parts/plain.js
+inline function object SCRIPT
+true null
+no such script
+made here
+after
+1 2 1 undefined p
+skrevet
+goes on
+made
+made has come
+side
+module ordet 3 interactive undefined
+defer interactive true
+ready
+late https://side.test/parts/x.png
+TypeError

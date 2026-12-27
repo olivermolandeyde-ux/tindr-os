@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<body><div id="a"><div id="b"><button id="c" onclick="say('attr', event.type, this.id)">trykk</button></div></div>
+<form id="f" action="/til"><input name="n" value="v"><input type="checkbox" name="k" id="k"><label for="k" id="l">merke</label><select name="s"><option value="1">en<option selected>to</select><textarea name="t">
+linje</textarea><input type="radio" name="r" value="1" checked id="r1"><input type="radio" name="r" value="2" id="r2"><input name="d" disabled value="x"><button id="go" name="go" value="1">Send</button></form>
+<script>
+const say = (...a) => console.log(a.map(String).join(' '));
+const $ = s => document.querySelector(s);
+const [a, b, c] = ['#a', '#b', '#c'].map($);
+for (const [n, e] of Object.entries({ window, document, a, b, c })) for (const capture of [true, false]) e.addEventListener('click', ev => say(n, capture ? 'down' : 'up', ev.target.id, ev.eventPhase, ev.currentTarget === e), capture);
+c.click();
+b.addEventListener('click', e => { e.stopPropagation(); say('stopped'); }, { once: true }); c.click(); say('--');
+const own = new CustomEvent('mine', { detail: { x: 1 }, bubbles: true, cancelable: true });
+a.addEventListener('mine', e => { e.preventDefault(); say(e.detail.x, e.composedPath().length, e.isTrusted); }); say(c.dispatchEvent(own), own.defaultPrevented, own.eventPhase, own.target.id);
+const obj = { handleEvent(e) { say('object', this === obj, e.type); } }; a.addEventListener('q', obj); a.dispatchEvent(new Event('q')); a.removeEventListener('q', obj); a.dispatchEvent(new Event('q'));
+const stop = new AbortController(); a.addEventListener('q', () => say('q'), { signal: stop.signal }); a.dispatchEvent(new Event('q')); stop.abort(); a.dispatchEvent(new Event('q')); say(stop.signal.aborted, stop.signal.reason.name);
+a.onq = 1; a.onclick = () => { say('on'); return false; }; say(typeof a.onclick, typeof c.onclick); a.onclick = null;
+a.addEventListener('t', () => { say('first'); throw new Error('thrown'); }); a.addEventListener('t', () => say('second')); addEventListener('error', e => { say('error', e.message, e.error.message); e.preventDefault(); }); a.dispatchEvent(new Event('t'));
+a.addEventListener('i', e => { e.stopImmediatePropagation(); say('only'); }); a.addEventListener('i', () => say('never')); a.dispatchEvent(new Event('i'));
+const f = $('#f'), k = $('#k');
+say(f.elements.length, f.n.value, f.elements.s.value, f.s.selectedIndex, f.t.value, f.r.value, k.checked, f.length);
+say(new URLSearchParams(new FormData(f)));
+for (const t of ['click', 'input', 'change']) k.addEventListener(t, e => say(t, k.checked)); $('#l').click(); say(k.checked); k.addEventListener('click', e => e.preventDefault(), { once: true }); k.click(); say(k.checked);
+$('#r2').click(); say($('#r1').checked, f.r.value); f.n.value = 'ny'; say(f.n.getAttribute('value'), f.n.defaultValue, f.n.value); f.s.value = '1'; say(f.s.selectedIndex, f.s.options[0].selected, f.s.options.length, f.s.options[1].text);
+f.addEventListener('submit', e => { e.preventDefault(); say('submit', e.submitter && e.submitter.id, new URLSearchParams(new FormData(f, e.submitter))); }); $('#go').click(); f.requestSubmit(); f.reset(); say(f.n.value, k.checked, f.s.selectedIndex, f.r.value);
+f.n.required = true; f.n.value = ''; say(f.checkValidity(), f.n.validity.valueMissing, f.n.willValidate); f.n.value = 'æ'; say(f.checkValidity());
+f.n.focus(); say(document.activeElement === f.n); f.n.blur(); say(document.activeElement === document.body);
+new MutationObserver(all => { for (const m of all) say('changed', m.type, m.target.id, m.attributeName, m.oldValue, m.addedNodes.length, m.removedNodes.length); }).observe(a, { childList: true, attributes: true, subtree: true, attributeOldValue: true });
+b.title = 'x'; b.title = 'y'; c.remove(); b.append('ord'); say('before');
+// Which comes first.
+setTimeout(() => say('timer 0'), 0); setTimeout(() => say('timer 20'), 20); const no = setTimeout(() => say('never'), 1); clearTimeout(no);
+Promise.resolve().then(() => say('promise')); queueMicrotask(() => say('micro')); requestAnimationFrame(t => { say('frame', t > 0, typeof t); });
+let n = 0; const every = setInterval(() => { say('every', ++n); if (n === 3) clearInterval(every); }, 60);
+const channel = new MessageChannel(); setTimeout(() => { channel.port1.onmessage = e => say('message', e.data.a); channel.port2.postMessage({ a: 1 }); }, 300);
+document.addEventListener('DOMContentLoaded', () => say('ready', document.readyState)); addEventListener('load', () => say('load', document.readyState));
+say('end');
+</script>

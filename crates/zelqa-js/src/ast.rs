@@ -49,7 +49,7 @@ pub enum Expr {
     Call(Box<Expr>, Vec<Item>, bool, u32),
     New(Box<Expr>, Vec<Item>, u32),
     SuperCall(Vec<Item>, u32),
-    Super(u32),
+    Super,
     /// `a.b`; whether as `a?.b`.
     Dot(Box<Expr>, Name, bool, u32),
     Private(Box<Expr>, Name, bool, u32),
@@ -64,7 +64,7 @@ pub enum Expr {
     /// In brackets, which matters to what stands before `=>` and `=`.
     Paren(Box<Expr>),
     /// Only while it is not known whether these are the parameters of an arrow.
-    Cover(Vec<Item>, bool),
+    Cover(Vec<Item>),
 }
 
 /// In a list: a gap, one, or `...` one. While it is not known whether an object is a

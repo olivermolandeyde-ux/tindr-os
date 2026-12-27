@@ -248,7 +248,8 @@ const ALL: &[(&str, u32, Native)] = &[
         for v in &flat {
             words.push(vm.to_string(v)?);
         }
-        let headers = words.chunks_exact(2).map(|p| (p[0].clone(), p[1].clone()));
+        let pairs = words.as_chunks::<2>().0.iter();
+        let headers = pairs.map(|[name, value]| (name.clone(), value.clone()));
         let headers = headers.collect();
         let body = bytes_of(vm, &vm.arg(a, 3));
         ask(vm, method, url, headers, body).map(|n| Value::Num(f64::from(n)))

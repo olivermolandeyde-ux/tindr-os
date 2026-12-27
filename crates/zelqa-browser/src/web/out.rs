@@ -6,6 +6,7 @@ use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::rc::Rc;
 use alloc::string::{String, ToString};
+use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::{Cell, RefCell};
 use zelqa_design::Color;
@@ -22,7 +23,7 @@ use super::sheet::{Beside, Boxes, Holding, Sheets};
 use super::value::{Ink, Len};
 use crate::html::Element;
 use crate::layout::{
-    Action, Cut, Interactive, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, Round, Stroke,
+    Action, Cut, Interactive, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, Round, Stroke, Stuck,
 };
 
 /// The most pixels of all drawings of a page: 24 MiB.
@@ -95,6 +96,8 @@ fn within(rect: PxRect, round: Round, look: &Look) -> (PxRect, Round) {
 struct Inside {
     x: i32,
     y: i32,
+    /// Where the box around this ends, which what sticks does not leave.
+    foot: i32,
     cut: PxRect,
     /// The innermost box with round corners that cuts this off.
     round: Option<(PxRect, Round)>,
@@ -126,6 +129,9 @@ struct Painter<'a> {
     ground: Option<(usize, Cut)>,
     /// The boxes that are seen only through the words in them.
     seen_in: Vec<(PxRect, Rc<Look>)>,
+    /// How high the window is, and whether what is painted now stays in it.
+    high: i32,
+    sticking: bool,
 }
 
 /// A box that is painted after what is around it, by its layer.
@@ -679,6 +685,7 @@ impl<'a> Painter<'a> {
             self.depth -= 1;
             return;
         }
+        let stuck = self.begin_stuck(frag, &inside);
         let mut late: Late<'f, 'b> = Vec::new();
         let before = self.ground.take();
         self.own(frag, inside, linked, &mut late, Part::All);
@@ -697,7 +704,68 @@ impl<'a> Painter<'a> {
             _ if late.is_empty() => {}
             _ => self.beneath(late, ground, linked),
         }
+        if let Some(stuck) = stuck {
+            self.end_stuck(stuck);
+        }
         self.depth -= 1;
+    }
+
+    /// No such cut: whatever is painted next says its own.
+    fn forget_cut(&mut self) {
+        self.cut = Cut {
+            rect: PxRect::new(0, 0, -1, -1),
+            round: None,
+        };
+    }
+
+    /// What is fixed in the window, or sticks to it: how it is to stay there. What sticks
+    /// inside something that is cut off stays by that, which does not move here.
+    #[inline(never)]
+    fn begin_stuck(&mut self, frag: &Frag<'_>, inside: &Inside) -> Option<Stuck> {
+        let look = frag.look.as_ref()?;
+        let fixed = look.position == Position::Fixed;
+        if self.sticking || !(fixed || look.sticks) || look.opacity <= 0.0 {
+            return None;
+        }
+        let (x, y) = (
+            inside.x + frag.x + frag.moved.0,
+            inside.y + frag.y + frag.moved.1,
+        );
+        let rect = PxRect::new(x, y, frag.w, frag.h);
+        let (from, room) = if fixed {
+            ((None, None), (0, LOWEST))
+        } else {
+            let edge = |n: usize| look.inset[n].size(Some(self.high));
+            let from = (edge(0), edge(2));
+            let under = look.margin[2].size(None).unwrap_or(0).max(0);
+            let down = (inside.foot - under - (y + frag.h)).max(0);
+            if inside.cut != self.whole || from == (None, None) {
+                return None;
+            }
+            (from, ((y - inside.y).max(0), down))
+        };
+        self.sticking = true;
+        self.forget_cut();
+        let layout = &self.layout;
+        Some(Stuck {
+            paints: (layout.paints.len(), 0),
+            places: (layout.places.len(), 0),
+            presses: vec![layout.interactive.len()],
+            rect,
+            from,
+            room,
+            gone: 0,
+        })
+    }
+
+    fn end_stuck(&mut self, mut stuck: Stuck) {
+        self.sticking = false;
+        self.forget_cut();
+        stuck.paints.1 = self.layout.paints.len();
+        stuck.places.1 = self.layout.places.len();
+        let begun = stuck.presses.pop().unwrap_or(0);
+        stuck.presses.extend(begun..self.layout.interactive.len());
+        self.layout.stuck.push(stuck);
     }
 
     /// Paints `all` right over the ground of the box they belong to, which ended at `ground`
@@ -713,11 +781,7 @@ impl<'a> Painter<'a> {
         ));
         let (end, after) = (self.layout.paints.len(), self.cut);
         all.sort_by_key(|l| l.0);
-        // No such cut: the first of them says its own.
-        self.cut = Cut {
-            rect: PxRect::new(0, 0, -1, -1),
-            round: None,
-        };
+        self.forget_cut();
         for (_, frag, inside) in all {
             self.stack(frag, inside, linked, None);
         }
@@ -725,6 +789,14 @@ impl<'a> Painter<'a> {
             self.say_cut(cut);
             let more = self.layout.paints.len() - end;
             self.layout.paints[at..].rotate_right(more);
+            // What was painted there has moved, and what was painted now stands before it.
+            for s in &mut self.layout.stuck {
+                if s.paints.0 >= end {
+                    s.paints = (s.paints.0 - (end - at), s.paints.1 - (end - at));
+                } else if s.paints.0 >= at {
+                    s.paints = (s.paints.0 + more, s.paints.1 + more);
+                }
+            }
         }
         self.cut = after;
     }
@@ -741,6 +813,10 @@ impl<'a> Painter<'a> {
         inside.x += frag.x + frag.moved.0;
         inside.y += frag.y + frag.moved.1;
         let rect = PxRect::new(inside.x, inside.y, frag.w, frag.h);
+        if let Some(look) = &frag.look {
+            let edge = look.border[2] + look.padding[2].size(Some(frag.w)).unwrap_or(0);
+            inside.foot = inside.y + frag.h - edge;
+        }
         if self.ground.is_none() && frag.look.as_ref().is_none_or(|l| l.opacity <= 0.0) {
             self.ground = Some((self.layout.paints.len(), self.cut));
         }
@@ -1261,10 +1337,13 @@ fn pass(
         depth: 0,
         ground: None,
         seen_in: Vec::new(),
+        high,
+        sticking: false,
     };
     let inside = Inside {
         x: 0,
         y: 0,
+        foot: LOWEST,
         cut: whole,
         round: None,
         behind: behind.unwrap_or(Ink::rgba(255, 255, 255, 255)),
@@ -1276,13 +1355,22 @@ fn pass(
     layout.paints = painter.layout.paints;
     // In the order of the page, which the keyboard goes by: what is placed by others is
     // painted out of it.
-    let mut pressed: Vec<(usize, Interactive)> = painter
+    let mut pressed: Vec<(usize, (usize, Interactive))> = painter
         .order
         .into_iter()
-        .zip(painter.layout.interactive)
+        .zip(painter.layout.interactive.into_iter().enumerate())
         .collect();
     pressed.sort_by_key(|p| p.0);
-    layout.interactive = pressed.into_iter().map(|p| p.1).collect();
+    layout.stuck = painter.layout.stuck;
+    let at: BTreeMap<usize, usize> = (pressed.iter().enumerate())
+        .map(|(now, (_, (was, _)))| (*was, now))
+        .collect();
+    for one in &mut layout.stuck {
+        one.presses.retain_mut(|n| {
+            at.get(n).map(|now| *n = *now).is_some()
+        });
+    }
+    layout.interactive = pressed.into_iter().map(|p| p.1.1).collect();
     layout.anchors = painter.layout.anchors;
     layout.places = painter.layout.places;
     layout.pictures = painter.layout.pictures;
