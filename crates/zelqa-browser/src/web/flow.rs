@@ -64,6 +64,8 @@ pub struct Frag<'b> {
     pub kids: Vec<Frag<'b>>,
     /// How far it is moved from where it stands.
     pub moved: (i32, i32),
+    /// How it is turned and made larger, about which point from its corner.
+    pub turn: Option<(super::look::Matrix, (i32, i32))>,
     /// How much of it, from the top and from the bottom, is not on its ground: what stands
     /// over and under a table.
     pub above: (i32, i32),
@@ -651,7 +653,7 @@ impl Flow {
             mark_item(b, sign, corner, &mut frag);
         }
         // What is placed by this box, inside its lines.
-        if look.position != Position::Normal || look.shift.is_some() {
+        if look.position != Position::Normal || look.is_shifted() {
             let free = core::mem::take(&mut frag.free);
             let line = edges.line;
             let size = (frag.w - line[1] - line[3], frag.h - line[0] - line[2]);
@@ -675,9 +677,14 @@ impl Flow {
             };
             frag.moved = (by(3, 1, Some(room.wide)), by(0, 2, room.high));
         }
-        if let Some([x, y]) = &look.shift {
-            frag.moved.0 += x.of(frag.w);
-            frag.moved.1 += y.of(frag.h);
+        if let Some(shift) = look.shift.as_ref().filter(|s| !s.is_none()) {
+            let m = shift.matrix((frag.w, frag.h));
+            if m[..4] == [1.0, 0.0, 0.0, 1.0] {
+                frag.moved.0 += round(m[4]);
+                frag.moved.1 += round(m[5]);
+            } else {
+                frag.turn = Some((m, shift.origin((frag.w, frag.h))));
+            }
         }
         self.depth -= 1;
         frag

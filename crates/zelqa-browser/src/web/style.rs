@@ -918,6 +918,11 @@ impl Styled {
             "grid-column-end" => line(&l.column[1]),
             "grid-row-start" => line(&l.row[0]),
             "grid-row-end" => line(&l.row[1]),
+            "transform" => {
+                self.said("transform").filter(|v| *v != "none")?;
+                let m = l.shift.as_ref()?.steps_only().matrix((0, 0));
+                format!("matrix({})", m.map(number).join(", "))
+            }
             "box-shadow" if !l.shades.is_empty() => shades(&l.shades, true),
             "aspect-ratio" if l.ratio.is_some() => {
                 let v = self.said("aspect-ratio")?;

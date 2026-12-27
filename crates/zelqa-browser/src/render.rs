@@ -4,11 +4,15 @@
 //! computed CSS style, so host renders and QEMU captures are pixel-identical.
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use zelqa_design::{Color, Palette, type_scale as ts};
 use zelqa_gfx::{Canvas, FP, Rect, Style as FontStyle, Typeface, system_fonts};
 
-use crate::layout::{Fine, FormState, InputKind, Layout, Paint, PxRect, Round, Run, Stop, Stroke};
+use crate::layout::{
+    Fine, FormState, InputKind, Layout, Paint, PxRect, Round, Run, Stop, Stroke, Turn,
+};
 use crate::web::pictures::Pix;
 
 fn font(px: u32, bold: bool) -> FontStyle {
@@ -80,13 +84,65 @@ pub fn paint_at(
     }
     c.fill_rect(Rect::new(clip.x, clip.y, clip.w, clip.h), page);
     let k = scale.max(1);
+    let own = Own::default();
+    let paints = &layout.paints;
+    paint_all(c, layout, paints, palette, (origin, k), clip, image, &own)
+}
+
+/// What is known of the groups that are painted by themselves, for those further in.
+#[derive(Default)]
+struct Own<'a> {
+    /// The pixels of those around.
+    held: i64,
+    /// What has been painted already for the paper before this one.
+    done: Option<&'a RefCell<Groups>>,
+}
+
+/// Groups that have been painted, by the place of what turns them.
+type Groups = Vec<(usize, Option<Rc<Group>>)>;
+
+/// The most pixels all groups inside each other are, on one paper.
+const MOST_OWN: i64 = 12_000_000;
+
+/// Something painted by itself: `own` pixels to each of the page, on black and on white.
+struct Group {
+    from: PxRect,
+    own: i32,
+    on: [Vec<u32>; 2],
+}
+
+/// Paints `items`, as [`paint_at`] does all there are.
+#[allow(clippy::too_many_arguments)]
+fn paint_all(
+    c: &mut Canvas<'_>,
+    layout: &Layout,
+    items: &[Paint],
+    palette: &Palette,
+    (origin, k): ((i32, i32), i32),
+    clip: PxRect,
+    image: fn(&str) -> Option<&'static [u8]>,
+    own: &Own<'_>,
+) -> Option<Rect> {
     let mut caret = None;
     let shift = |r: PxRect| PxRect::new(r.x * k + origin.0, r.y * k + origin.1, r.w * k, r.h * k);
     // What is drawn now: the whole window, or the part of it the page has cut out.
     let (window, mut clip) = (clip, clip);
     let mut corners = Corners::default();
-    for item in &layout.paints {
+    let mut past = 0;
+    for (at, item) in items.iter().enumerate() {
+        if past > 0 {
+            past -= 1;
+            continue;
+        }
         match item {
+            Paint::Turn(turn) => {
+                past = turn.many;
+                let end = (at + 1 + turn.many).min(items.len());
+                let inside = &items[at + 1..end];
+                paint_turned(c, turn, (origin, k), clip, own, &mut |c, at, clip, own| {
+                    paint_all(c, layout, inside, palette, at, clip, image, own);
+                });
+            }
             Paint::Cut(cut) => {
                 corners.put_back(c);
                 let to = cut.map_or(Some(window), |cut| intersect(shift(cut.rect), window));
@@ -928,6 +984,136 @@ pub fn paint(
     let clip = PxRect::new(0, 0, c.width(), c.height());
     if let Some(caret) = paint_at(c, layout, palette, page, ((0, 0), 1), clip, image) {
         c.fill_rect(caret, palette.accent);
+    }
+}
+
+/// How what is in a group is painted.
+type Draw<'a> = dyn FnMut(&mut Canvas<'_>, ((i32, i32), i32), PxRect, &Own<'_>) + 'a;
+
+/// Paints what is turned by itself, as far as it comes into `to`. What is seen through it
+/// is told by how it differs on black and on white.
+#[inline(never)]
+fn group(turn: &Turn, to: PxRect, k: i32, within: &Own<'_>, draw: &mut Draw<'_>) -> Option<Group> {
+    let from = Turn::around(to, |p| turn.back(p));
+    let from = PxRect::new(from.x - 2, from.y - 2, from.w + 4, from.h + 4);
+    let from = intersect(from, turn.rect)?;
+    // Made larger, it is drawn larger, so that words stay sharp.
+    let most = turn.by.iter().map(|v| v.unsigned_abs()).max().unwrap_or(0);
+    let mut own = k * (most.div_ceil(65_536).clamp(1, 4) as i32);
+    let room = |own: i32| i64::from(from.w) * i64::from(from.h) * i64::from(own * own);
+    while own > 1 && room(own) > MOST_OWN / 3 {
+        own -= 1;
+    }
+    let held = within.held + room(own);
+    if held > MOST_OWN {
+        return None;
+    }
+    let (w, h) = (from.w * own, from.h * own);
+    let mut on = [0x0000_0000u32, 0x00ff_ffff].map(|paper| alloc::vec![paper; (w * h) as usize]);
+    // What is turned in it in turn is only painted for the first, or each further in would
+    // be twice the work.
+    let done = RefCell::default();
+    for px in &mut on {
+        let mut canvas = Canvas::new(px, w as u32, h as u32)?;
+        let at = (-from.x * own, -from.y * own);
+        let done = Some(&done);
+        draw(
+            &mut canvas,
+            (at, own),
+            PxRect::new(0, 0, w, h),
+            &Own { held, done },
+        );
+    }
+    Some(Group { from, own, on })
+}
+
+/// Paints something turned, each point where it goes.
+#[inline(never)]
+fn paint_turned(
+    c: &mut Canvas<'_>,
+    turn: &Turn,
+    (origin, k): ((i32, i32), i32),
+    clip: PxRect,
+    within: &Own<'_>,
+    draw: &mut Draw<'_>,
+) {
+    // The part of the page that is seen, and of what is turned that comes there.
+    let page = PxRect::new(
+        (clip.x - origin.0).div_euclid(k),
+        (clip.y - origin.1).div_euclid(k),
+        clip.w / k + 2,
+        clip.h / k + 2,
+    );
+    let to = Turn::around(turn.rect, |p| Some(turn.to(p)));
+    let Some(to) = intersect(to, page) else {
+        return;
+    };
+    let which = core::ptr::from_ref(turn) as usize;
+    let before = within.done.and_then(|done| {
+        let mut done = done.borrow_mut();
+        let at = done.iter().position(|d| d.0 == which)?;
+        Some(done.swap_remove(at).1)
+    });
+    let made = match before {
+        Some(made) => made,
+        None => {
+            let made = group(turn, to, k, within, draw).map(Rc::new);
+            if let Some(done) = within.done {
+                done.borrow_mut().push((which, made.clone()));
+            }
+            made
+        }
+    };
+    let Some(made) = made else {
+        return;
+    };
+    let (from, own, [black, white]) = (made.from, made.own, &made.on);
+    let (w, h) = (from.w * own, from.h * own);
+    let seen = PxRect::new(to.x * k + origin.0, to.y * k + origin.1, to.w * k, to.h * k);
+    let Some(seen) = intersect(seen, clip) else {
+        return;
+    };
+    // Between four points: blue, green and red on black, and what is seen through it.
+    let at = |x: i32, y: i32| -> [i32; 4] {
+        if x < 0 || y < 0 || x >= w || y >= h {
+            return [0; 4];
+        }
+        let n = (y * w + x) as usize;
+        let part = |v: u32, n: u32| (v >> (8 * n) & 255) as i32;
+        let (b, w) = (black[n], white[n]);
+        let through: i32 = (0..3).map(|n| part(w, n) - part(b, n)).sum();
+        [
+            part(b, 0),
+            part(b, 1),
+            part(b, 2),
+            255 - (through / 3).clamp(0, 255),
+        ]
+    };
+    let (k, own) = (k as f32, own as f32);
+    for y in seen.y..seen.y + seen.h {
+        for x in seen.x..seen.x + seen.w {
+            let here = ((x - origin.0) as f32 + 0.5, (y - origin.1) as f32 + 0.5);
+            let Some((fx, fy)) = turn.back((here.0 / k, here.1 / k)) else {
+                return;
+            };
+            let fx = ((fx - from.x as f32) * own - 0.5) * 256.0;
+            let fy = ((fy - from.y as f32) * own - 0.5) * 256.0;
+            let (fx, fy) = (super::web::value::whole(fx), super::web::value::whole(fy));
+            let (ix, iy, px, py) = (fx >> 8, fy >> 8, fx & 255, fy & 255);
+            let all = [
+                at(ix, iy),
+                at(ix + 1, iy),
+                at(ix, iy + 1),
+                at(ix + 1, iy + 1),
+            ];
+            let mut sum = [0u32; 4];
+            for (n, sum) in sum.iter_mut().enumerate() {
+                let top = all[0][n] * (256 - px) + all[1][n] * px;
+                let low = all[2][n] * (256 - px) + all[3][n] * px;
+                *sum = ((top * (256 - py) + low * py + 32_768) >> 16) as u32;
+            }
+            put(c, x, y, sum, 255);
+        }
     }
 }
 

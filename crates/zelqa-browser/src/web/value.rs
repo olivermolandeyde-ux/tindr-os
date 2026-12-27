@@ -16,6 +16,12 @@ pub fn round(v: f32) -> i32 {
     (if v < 0.0 { v - 0.5 } else { v + 0.5 }) as i32
 }
 
+/// To the nearest whole number, however large it is.
+pub fn whole(v: f32) -> i32 {
+    let v = v.clamp(-1.0e9, 1.0e9);
+    (if v < 0.0 { v - 0.5 } else { v + 0.5 }) as i32
+}
+
 /// What the units of a length stand for.
 #[derive(Debug, Clone, Copy)]
 pub struct Units {

@@ -46,7 +46,7 @@ pub struct Blend {
 }
 
 /// The sine and cosine of `degrees`, closely enough for a box as wide as a screen.
-fn turned(degrees: f32) -> (f32, f32) {
+pub fn turned(degrees: f32) -> (f32, f32) {
     let part = |degrees: f32| {
         let mut d = degrees % 360.0;
         if d < 0.0 {
@@ -158,6 +158,19 @@ fn blend(text: &str, units: &Units, current: Ink) -> Option<Blend> {
     })
 }
 
+/// An angle, in degrees.
+pub fn angle(text: &str) -> Option<f32> {
+    let (v, unit) = number(text.trim())?;
+    match unit {
+        "deg" => Some(v),
+        "turn" => Some(v * 360.0),
+        "grad" => Some(v * 0.9),
+        "rad" => Some(v * 180.0 / core::f32::consts::PI),
+        "" if v == 0.0 => Some(0.0),
+        _ => None,
+    }
+}
+
 fn along(head: &str) -> Way {
     if let Some(to) = head.strip_prefix("to ") {
         let has = |word: &str| to.split_ascii_whitespace().any(|w| w == word);
@@ -169,13 +182,7 @@ fn along(head: &str) -> Way {
             _ => Way::Along(x, y),
         };
     }
-    let degrees = number(head).and_then(|(v, unit)| match unit {
-        "deg" => Some(v),
-        "turn" => Some(v * 360.0),
-        "grad" => Some(v * 0.9),
-        "rad" => Some(v * 180.0 / core::f32::consts::PI),
-        _ => None,
-    });
+    let degrees = angle(head);
     let (sine, cosine) = turned(degrees.unwrap_or(180.0));
     Way::Along(sine, -cosine)
 }

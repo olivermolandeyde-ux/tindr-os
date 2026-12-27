@@ -212,6 +212,8 @@ pub enum Paint {
         /// Where the first of them begins, from that corner.
         begins: (i32, i32),
     },
+    /// What of the paints after this one is turned, or made larger or smaller, as one.
+    Turn(Turn),
     /// From here on nothing is painted outside this, or anywhere again.
     Cut(Option<Cut>),
     /// One of the layout's `pictures`, stretched to this.
@@ -254,7 +256,117 @@ pub enum Paint {
     },
 }
 
+/// How something is turned and made larger: a point `p` from `origin` goes to `by` times
+/// that, and as far as `moved` on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Turn {
+    /// `[a b c d]` in 65,536ths: x goes to ax + cy, and y to bx + dy.
+    pub by: [i32; 4],
+    pub origin: (i32, i32),
+    /// In 256ths of a pixel.
+    pub moved: (i32, i32),
+    /// Where what is turned stands before that, and how many paints it is.
+    pub rect: PxRect,
+    pub many: usize,
+}
+
+impl Turn {
+    fn matrix(&self) -> [f32; 4] {
+        self.by.map(|v| v as f32 / 65_536.0)
+    }
+
+    /// Where a point goes.
+    pub fn to(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let [a, b, c, d] = self.matrix();
+        let (ox, oy) = (self.origin.0 as f32, self.origin.1 as f32);
+        let (x, y) = (x - ox, y - oy);
+        let moved = (self.moved.0 as f32 / 256.0, self.moved.1 as f32 / 256.0);
+        (a * x + c * y + ox + moved.0, b * x + d * y + oy + moved.1)
+    }
+
+    /// Where the point is that goes here; `None` when all is one line.
+    pub fn back(&self, (x, y): (f32, f32)) -> Option<(f32, f32)> {
+        let [a, b, c, d] = self.matrix();
+        let whole = a * d - b * c;
+        if (-1e-6..1e-6).contains(&whole) {
+            return None;
+        }
+        let (ox, oy) = (self.origin.0 as f32, self.origin.1 as f32);
+        let x = x - ox - self.moved.0 as f32 / 256.0;
+        let y = y - oy - self.moved.1 as f32 / 256.0;
+        Some(((d * x - c * y) / whole + ox, (a * y - b * x) / whole + oy))
+    }
+
+    /// The box round where the corners of `r` go, by `way`.
+    pub fn around(r: PxRect, mut way: impl FnMut((f32, f32)) -> Option<(f32, f32)>) -> PxRect {
+        let (left, top) = (r.x as f32, r.y as f32);
+        let (right, low) = (left + r.w as f32, top + r.h as f32);
+        let mut out = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for at in [(left, top), (right, top), (left, low), (right, low)] {
+            let Some((x, y)) = way(at) else {
+                return PxRect::default();
+            };
+            out = [out[0].min(x), out[1].min(y), out[2].max(x), out[3].max(y)];
+        }
+        // To whole pixels, a hair past one being on it.
+        let down = |v: f32| (v + 0.01).clamp(-1e7, 1e7);
+        let floor = |v: f32| v as i32 - i32::from((v as i32) as f32 > v);
+        let (x, y) = (floor(down(out[0])), floor(down(out[1])));
+        let (x1, y1) = (-floor(down(-out[2])), -floor(down(-out[3])));
+        PxRect::new(x, y, x1 - x, y1 - y)
+    }
+}
+
 impl Paint {
+    /// About where it paints.
+    pub fn bounds(&self) -> Option<PxRect> {
+        let wider =
+            |r: PxRect, by: i32| PxRect::new(r.x - by, r.y - by, r.w + 2 * by, r.h + 2 * by);
+        let size = |px: u32| px as i32;
+        Some(match self {
+            Paint::Text {
+                x,
+                baseline,
+                px,
+                width,
+                ..
+            } => {
+                let px = size(*px);
+                PxRect::new(
+                    x - px / 4,
+                    baseline - px * 5 / 4,
+                    width + px / 2,
+                    px * 7 / 4,
+                )
+            }
+            Paint::Haze {
+                x,
+                baseline,
+                px,
+                width,
+                blur,
+                ..
+            } => {
+                let px = size(*px);
+                wider(
+                    PxRect::new(*x, baseline - px, *width, px * 3 / 2),
+                    blur + px / 4,
+                )
+            }
+            Paint::Bullet { x, y, .. } => PxRect::new(x - 8, y - 8, 16, 16),
+            Paint::Panel { rect, .. }
+            | Paint::Box { rect, .. }
+            | Paint::Blend { rect, .. }
+            | Paint::Picture { rect, .. }
+            | Paint::Tiles { rect, .. }
+            | Paint::Image { rect, .. }
+            | Paint::Input { rect, .. } => *rect,
+            Paint::Shade { rect, blur, .. } => wider(*rect, *blur),
+            Paint::Turn(turn) => Turn::around(turn.rect, |p| Some(turn.to(p))),
+            Paint::Cut(_) => return None,
+        })
+    }
+
     /// Moves it down on the page.
     fn lower(&mut self, by: i32) {
         match self {
@@ -277,6 +389,10 @@ impl Paint {
                 if let Some((rect, _)) = &mut cut.round {
                     rect.y += by;
                 }
+            }
+            Paint::Turn(turn) => {
+                turn.origin.1 += by;
+                turn.rect.y += by;
             }
             Paint::Cut(None) => {}
         }

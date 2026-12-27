@@ -24,7 +24,7 @@ use super::value::{Ink, Len};
 use crate::html::Element;
 use crate::layout::{
     Action, Cut, Interactive, Layout, MAX_INTERACTIVE, MAX_ITEMS, Paint, PxRect, Round, Stroke,
-    Stuck,
+    Stuck, Turn,
 };
 
 /// The most pixels of all drawings of a page: 24 MiB.
@@ -858,6 +858,12 @@ impl<'a> Painter<'a> {
             return;
         }
         let stuck = self.begin_stuck(frag, &inside);
+        let turned = self.begin_turn(frag, &inside);
+        let mut inside = inside;
+        if turned.is_some() {
+            // What cuts it off cuts all of it, turned.
+            (inside.cut, inside.round) = (self.whole, None);
+        }
         let mut late: Late<'f, 'b> = Vec::new();
         let before = self.ground.take();
         self.own(frag, inside, linked, &mut late, Part::All);
@@ -868,13 +874,16 @@ impl<'a> Painter<'a> {
             self.stack(frag, inside, linked, Some(&mut late));
         }
         let holds = frag.look.as_ref().is_none_or(|l| {
-            let own = l.layer.is_some() || l.opacity < 1.0 || l.shift.is_some();
+            let own = l.layer.is_some() || l.opacity < 1.0 || l.is_shifted();
             own || l.position == Position::Fixed
         });
         match under {
             Some(under) if !holds => under.append(&mut late),
             _ if late.is_empty() => {}
             _ => self.beneath(late, ground, linked),
+        }
+        if let Some(turned) = turned {
+            self.end_turn(turned);
         }
         if let Some(stuck) = stuck {
             self.end_stuck(stuck);
@@ -901,6 +910,70 @@ impl<'a> Painter<'a> {
             rect: PxRect::new(0, 0, -1, -1),
             round: None,
         };
+    }
+
+    /// Begins what is turned as one: where its paints, its places and what can be pressed
+    /// in it begin.
+    #[inline(never)]
+    fn begin_turn(&mut self, frag: &Frag<'_>, inside: &Inside) -> Option<[usize; 3]> {
+        let (m, origin) = frag.turn?;
+        let part = |v: f32| (v * 65_536.0).clamp(-2e9, 2e9) as i32;
+        let turn = Turn {
+            by: [part(m[0]), part(m[1]), part(m[2]), part(m[3])],
+            origin: (
+                inside.x + frag.x + frag.moved.0 + origin.0,
+                inside.y + frag.y + frag.moved.1 + origin.1,
+            ),
+            moved: (
+                super::value::round(m[4] * 256.0),
+                super::value::round(m[5] * 256.0),
+            ),
+            rect: PxRect::default(),
+            many: 0,
+        };
+        let before = self.layout.paints.len();
+        self.push(Paint::Turn(turn), inside);
+        let after = self.layout.paints.len();
+        self.forget_cut();
+        let l = &self.layout;
+        (after > before).then_some([after - 1, l.places.len(), l.interactive.len()])
+    }
+
+    fn end_turn(&mut self, [at, places, presses]: [usize; 3]) {
+        self.forget_cut();
+        let l = &mut self.layout;
+        let (before, inside) = l.paints.split_at_mut(at + 1);
+        let Some(Paint::Turn(turn)) = before.last_mut() else {
+            return;
+        };
+        turn.many = inside.len();
+        let mut deep = 0;
+        let mut round: Option<PxRect> = None;
+        for paint in inside.iter() {
+            // What is turned in it has told where all of it is.
+            if deep > 0 {
+                deep -= 1;
+                continue;
+            }
+            if let Paint::Turn(turn) = paint {
+                deep = turn.many;
+            }
+            if let Some(b) = paint.bounds() {
+                let a = round.unwrap_or(b);
+                let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+                let (right, low) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
+                round = Some(PxRect::new(x, y, right - x, low - y));
+            }
+        }
+        turn.rect = round.unwrap_or_default();
+        let turn = *turn;
+        let to = |r: PxRect| Turn::around(r, |p| Some(turn.to(p)));
+        for (_, r) in &mut l.places[places..] {
+            *r = to(*r);
+        }
+        for press in &mut l.interactive[presses..] {
+            press.rect = to(press.rect);
+        }
     }
 
     /// What is fixed in the window, or sticks to it: how it is to stay there. What sticks
@@ -1139,7 +1212,9 @@ impl<'a> Painter<'a> {
                 let layer = kid.look.as_ref().and_then(|l| {
                     let placed = l.position != Position::Normal;
                     let z = l.layer.filter(|_| placed || lays);
-                    (placed || z.is_some()).then(|| z.unwrap_or(0))
+                    // What is turned, moved or seen through is one thing, over the rest.
+                    let whole = placed || l.is_shifted() || l.opacity < 1.0;
+                    (whole || z.is_some()).then(|| z.unwrap_or(0))
                 });
                 match layer {
                     Some(_) if *part == Part::Grounds => {}

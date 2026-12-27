@@ -16,7 +16,7 @@ use super::out::{Shown, show, show_with, words};
 use super::pictures::{Pictures, Pix};
 use super::sheet::{Sheets, split_top};
 use super::value::{Ink, Len, Names, Units, filled, ink, length};
-use crate::html::{Element, Node, parse_page};
+use crate::html::parse_page;
 use crate::layout::{Action, Paint, PxRect, Round, Stroke};
 use zelqa_design::Color;
 
@@ -30,7 +30,20 @@ fn sized(css: &str, body: &str, wide: i32) -> Shown {
     sheets.add("body { margin: 0 }");
     sheets.add(css);
     let html = format!("<html><body>{body}</body></html>");
-    show(&parse_page(&html).root, &sheets, wide, 600)
+    let mut doc = parse_page(&html);
+    numbered(&mut doc.root, &mut 0);
+    show(&doc.root, &sheets, wide, 600)
+}
+
+/// Gives every element a number, as scripts do, so that it can be told where it stands.
+fn numbered(el: &mut crate::html::Element, next: &mut u32) {
+    *next += 1;
+    el.key = *next;
+    for child in &mut el.children {
+        if let crate::html::Node::Element(el) = child {
+            numbered(el, next);
+        }
+    }
 }
 
 /// The boxes with this colour, in the order they are painted.
@@ -4358,16 +4371,7 @@ fn scripts_are_told_how_an_element_looks() {
     sheets.add("main { color: #f00; cursor: help; --a: 5px } p { margin: 1em; font-size: 20px; opacity: .5 }\
                 p::before { content: 'x'; color: blue } .x { transition-duration: 2s; border: 2px dashed }");
     let mut doc = parse_page("<main><p class=x style='width: calc(50% - 4px)'>a</p></main>");
-    fn number(el: &mut Element, next: &mut u32) {
-        *next += 1;
-        el.key = *next;
-        for n in &mut el.children {
-            if let Node::Element(e) = n {
-                number(e, next);
-            }
-        }
-    }
-    number(&mut doc.root, &mut 0);
+    numbered(&mut doc.root, &mut 0);
     let key = doc.root.find_tag("p").expect("it is there").key;
     let of =
         |beside| styled(&doc.root, &sheets, &Rc::default(), (800, 600), key, beside).expect("it");
@@ -4473,4 +4477,100 @@ fn addresses_are_read_as_sheets_write_them() {
         super::letters::inside("data:,a%20b%zz%C3%A5").as_deref(),
         Some("a b%zzå".as_bytes())
     );
+}
+
+#[test]
+fn what_is_turned_is_seen_and_pressed_where_it_went() {
+    let css = "body { margin: 0 } div { width: 40px; height: 20px; background: #fe0000 }\
+               a { display: block; width: 40px; height: 20px }";
+    let turned = |how: &str| {
+        let css = std::format!("{css} div {{ margin: 40px; {how} }} body {{ height: 200px }}");
+        sized(&css, "<div><a href=x></a></div>", 200)
+    };
+    let red = (0xfe, 0, 0);
+    // A quarter round its middle, which is at 60, 50: 20 wide and 40 high.
+    let shown = turned("transform: rotate(90deg)");
+    let at = painted(&shown);
+    assert_eq!(
+        [at(60, 32), at(60, 68), at(52, 50), at(68, 50)],
+        [red; 4],
+        "it stands on its end"
+    );
+    for (x, y) in [(42, 50), (78, 50), (60, 27), (60, 72)] {
+        assert_ne!(at(x, y), red, "nothing at {x}, {y}");
+    }
+    assert_eq!(
+        shown.layout.interactive[0].rect,
+        PxRect::new(50, 30, 20, 40)
+    );
+    assert!(
+        shown
+            .layout
+            .places
+            .iter()
+            .any(|p| p.1 == PxRect::new(50, 30, 20, 40))
+    );
+    // Twice as large, from its corner; what is said by itself counts as well.
+    for how in [
+        "transform: scale(2); transform-origin: 0 0",
+        "scale: 2; transform-origin: left top",
+        "transform: matrix(2, 0, 0, 2, 0, 0); transform-origin: 0% 0%",
+        "transform: translate(10px) scale(2) translate(-5px, 0); transform-origin: 0 0",
+    ] {
+        let shown = turned(how);
+        let at = painted(&shown);
+        assert_eq!([at(41, 41), at(118, 78)], [red; 2], "{how}");
+        assert_ne!(at(122, 50), red, "{how}");
+        let rect = shown.layout.interactive[0].rect;
+        assert_eq!(rect, PxRect::new(40, 40, 80, 40), "{how}");
+    }
+    // What is not to be understood changes nothing, and what is only moved is not turned.
+    for (how, x) in [
+        ("transform: none", 40),
+        ("transform: rotate(10)", 40),
+        ("transform: scale(2) wrong(1)", 40),
+        ("transform: translateX(50%)", 60),
+        ("translate: 5px 0", 45),
+    ] {
+        let shown = turned(how);
+        assert_eq!(one(&shown, "#fe0000"), (x, 40, 40, 20), "{how}");
+        let turns = |p: &Paint| matches!(p, Paint::Turn(_));
+        assert!(!shown.layout.paints.iter().any(turns), "{how}");
+    }
+    // Nothing is left of what has no size.
+    let shown = turned("transform: scale(0)");
+    assert_ne!(painted(&shown)(60, 50), red);
+}
+
+#[test]
+fn what_is_turned_in_something_turned_goes_with_both() {
+    // A half round twice is as it was, and what comes after is not turned.
+    let css = "body { margin: 0 } div, i { width: 40px; height: 40px } i { display: block; height: 10px;\
+               background: #00fe00 } .t { transform: rotate(180deg) } p { margin: 0; height: 10px; background: #0000fe }";
+    let once = painted(&sized(css, "<div class=t><i></i></div><p></p>", 100));
+    let twice = painted(&sized(
+        css,
+        "<div class=t><div class=t><i></i></div></div><p></p>",
+        100,
+    ));
+    let (green, blue) = ((0, 0xfe, 0), (0, 0, 0xfe));
+    assert_eq!((once(5, 35), twice(5, 5)), (green, green));
+    assert_ne!(once(5, 5), green);
+    assert_ne!(twice(5, 35), green);
+    assert_eq!((once(90, 45), twice(90, 45)), (blue, blue));
+    // Many deep, and with sizes no one can draw, it still ends.
+    let mut deep = std::string::String::new();
+    for _ in 0..60 {
+        deep.push_str("<div style='transform: rotate(7deg) scale(1.5)'>");
+    }
+    drop(painted(&sized(css, &deep, 100)));
+    for how in [
+        "scale(1e30)",
+        "rotate(1e30deg)",
+        "matrix(0,1e9,1e9,0,1e9,-1e9)",
+        "skew(90deg)",
+    ] {
+        let body = std::format!("<div style='transform: {how}'>a</div>");
+        drop(painted(&sized(css, &body, 100)));
+    }
 }

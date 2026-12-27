@@ -351,7 +351,7 @@ pub struct Look {
     /// The lines the older way gives all cells of a table.
     pub cell_lines: bool,
     pub item: bool,
-    pub shift: Option<[Len; 2]>,
+    pub shift: Option<Rc<Shift>>,
     // Of a box that lays its children out in a row or a grid.
     pub down: bool,
     pub backwards: bool,
@@ -387,6 +387,11 @@ pub struct Look {
 }
 
 impl Look {
+    /// Whether it is moved, turned or made larger from where it stands.
+    pub fn is_shifted(&self) -> bool {
+        self.shift.as_ref().is_some_and(|s| !s.is_none())
+    }
+
     pub fn first() -> Self {
         Look {
             display: Display::Inline,
@@ -954,7 +959,7 @@ fn take(look: &mut Look, name: &str, from: &Look) {
         "list-style" | "list-style-type" => look.sign = from.sign,
         "box-sizing" => look.border_box = from.border_box,
         "gap" => look.gap = from.gap.clone(),
-        "transform" | "translate" => look.shift = from.shift.clone(),
+        "transform" | "translate" | "rotate" | "scale" => look.shift = from.shift.clone(),
         "overflow" => (look.cut, look.scrolls) = (from.cut, from.scrolls),
         "box-shadow" => look.shades = from.shades.clone(),
         _ => {}
@@ -2037,7 +2042,20 @@ fn set(
                 Err(_) => {}
             }
         }
-        "transform" | "translate" => look.shift = shifted(name, value, units),
+        "transform"
+        | "translate"
+        | "rotate"
+        | "scale"
+        | "transform-origin"
+        | "-webkit-transform"
+        | "-webkit-transform-origin" => {
+            shifted(
+                look,
+                name.strip_prefix("-webkit-").unwrap_or(name),
+                value,
+                units,
+            );
+        }
         "list-style-position" => look.sign_inside = value == "inside",
         "list-style" | "list-style-type" => {
             // Words of the page's own stand in quotes, and may hold spaces.
@@ -2319,35 +2337,179 @@ fn border(look: &mut Look, rest: &str, value: &str, units: &Units) {
     }
 }
 
-/// How far `transform` moves a box; what else it does is not followed.
-fn shifted(name: &str, value: &str, units: &Units) -> Option<[Len; 2]> {
-    let two = |text: &str, at: char| {
-        let parts = split_top(text, at);
-        let x = length(parts.first()?, units)?;
-        let y = parts.get(1).and_then(|p| length(p, units));
-        Some([x, y.unwrap_or(Len::ZERO)])
-    };
-    if name == "translate" {
-        return two(value, ' ');
+/// How a box is moved, turned and made larger: first by `translate`, `rotate` and `scale`,
+/// and then by each step of `transform`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Shift {
+    first: [Option<Step>; 3],
+    steps: Vec<Step>,
+    /// The point that stays where it is; the middle if unsaid.
+    origin: Option<[Place; 2]>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Step {
+    Move(Len, Len),
+    By([f32; 4]),
+}
+
+/// `[a b c d e f]`: x goes to ax + cy + e and y to bx + dy + f.
+pub type Matrix = [f32; 6];
+
+impl Shift {
+    pub fn is_none(&self) -> bool {
+        self.steps.is_empty() && self.first.iter().all(Option::is_none)
     }
-    let mut out: Option<[Len; 2]> = None;
-    for part in split_top(value, ' ') {
-        let (kind, inner) = part.split_once('(')?;
-        let inner = inner.strip_suffix(')')?;
-        match kind {
-            "translate" | "translate3d" => out = two(inner, ','),
-            "translatex" => {
-                let y = out.take().map_or(Len::ZERO, |o| o[1].clone());
-                out = Some([length(inner, units)?, y]);
-            }
-            "translatey" => {
-                let x = out.take().map_or(Len::ZERO, |o| o[0].clone());
-                out = Some([x, length(inner, units)?]);
-            }
-            _ => {}
+
+    /// Only what `transform` itself says.
+    pub fn steps_only(&self) -> Shift {
+        Shift {
+            steps: self.steps.clone(),
+            ..Shift::default()
         }
     }
-    out
+
+    /// What it comes to for a box this large, about its own point.
+    pub fn matrix(&self, (w, h): (i32, i32)) -> Matrix {
+        let mut m: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        for step in self.first.iter().flatten().chain(&self.steps) {
+            let [a, b, c, d, e, f] = m;
+            let [oa, ob, oc, od, oe, of] = match step {
+                Step::Move(x, y) => [1.0, 0.0, 0.0, 1.0, x.exact(w as f32), y.exact(h as f32)],
+                Step::By([a, b, c, d]) => [*a, *b, *c, *d, 0.0, 0.0],
+            };
+            m = [
+                a * oa + c * ob,
+                b * oa + d * ob,
+                a * oc + c * od,
+                b * oc + d * od,
+                a * oe + c * of + e,
+                b * oe + d * of + f,
+            ];
+        }
+        m
+    }
+
+    /// The point that stays where it is, from the corner of a box this large.
+    pub fn origin(&self, (w, h): (i32, i32)) -> (i32, i32) {
+        match self.origin {
+            Some([x, y]) => (x.of(w, 0), y.of(h, 0)),
+            None => (w / 2, h / 2),
+        }
+    }
+}
+
+/// `transform`, and what says one part of it.
+fn shifted(look: &mut Look, name: &str, value: &str, units: &Units) {
+    let mut own = look.shift.as_deref().cloned().unwrap_or_default();
+    let len = |text: &str| length(text.trim(), units).filter(|l| !l.is_auto());
+    let share = |text: &str| {
+        let (v, unit) = number(text.trim())?;
+        Some(if unit == "%" { v / 100.0 } else { v }).filter(|_| matches!(unit, "" | "%"))
+    };
+    let turn = |degrees: f32| {
+        let (sine, cosine) = super::blend::turned(degrees);
+        Step::By([cosine, sine, -sine, cosine])
+    };
+    let slope = |degrees: f32| {
+        let (sine, cosine) = super::blend::turned(degrees);
+        sine / if (-0.001..0.001).contains(&cosine) {
+            0.001
+        } else {
+            cosine
+        }
+    };
+    let words = split_top(value, ' ');
+    match name {
+        "transform-origin" => {
+            own.origin = Some(placed_at(&words[..words.len().min(2)].join(" "), units))
+        }
+        "translate" if value == "none" => own.first[0] = None,
+        "translate" => {
+            let Some(x) = words.first().and_then(|w| len(w)) else {
+                return;
+            };
+            let y = words.get(1).and_then(|w| len(w)).unwrap_or(Len::ZERO);
+            own.first[0] = Some(Step::Move(x, y));
+        }
+        "rotate" if value == "none" => own.first[1] = None,
+        "rotate" => {
+            let Some(degrees) = words.last().and_then(|w| super::blend::angle(w)) else {
+                return;
+            };
+            // Round another axis than the one toward the reader is not followed.
+            let flat = words.len() == 1 || words[0] == "z";
+            own.first[1] = flat.then(|| turn(degrees));
+        }
+        "scale" if value == "none" => own.first[2] = None,
+        "scale" => {
+            let Some(x) = words.first().and_then(|w| share(w)) else {
+                return;
+            };
+            let y = words.get(1).and_then(|w| share(w)).unwrap_or(x);
+            own.first[2] = Some(Step::By([x, 0.0, 0.0, y]));
+        }
+        _ => {
+            let mut steps = Vec::new();
+            for part in words.iter().filter(|_| value != "none") {
+                let Some((kind, inner)) = part
+                    .split_once('(')
+                    .and_then(|(kind, inner)| Some((kind, inner.strip_suffix(')')?)))
+                else {
+                    return;
+                };
+                let parts = split_top(inner, ',');
+                let first = parts[0];
+                let second = parts.get(1).copied();
+                let one = || super::blend::angle(first);
+                let step = match kind {
+                    "translate" | "translate3d" => {
+                        len(first).map(|x| Step::Move(x, second.and_then(len).unwrap_or(Len::ZERO)))
+                    }
+                    "translatex" => len(first).map(|x| Step::Move(x, Len::ZERO)),
+                    "translatey" => len(first).map(|y| Step::Move(Len::ZERO, y)),
+                    "scale" | "scale3d" => share(first)
+                        .map(|x| Step::By([x, 0.0, 0.0, second.and_then(share).unwrap_or(x)])),
+                    "scalex" => share(first).map(|x| Step::By([x, 0.0, 0.0, 1.0])),
+                    "scaley" => share(first).map(|y| Step::By([1.0, 0.0, 0.0, y])),
+                    "rotate" | "rotatez" => one().map(turn),
+                    // Seen from far away, what leans back is only less high.
+                    "rotatex" => {
+                        one().map(|a| Step::By([1.0, 0.0, 0.0, super::blend::turned(a).1]))
+                    }
+                    "rotatey" => {
+                        one().map(|a| Step::By([super::blend::turned(a).1, 0.0, 0.0, 1.0]))
+                    }
+                    "skew" => one().map(|x| {
+                        let y = second.and_then(super::blend::angle).unwrap_or(0.0);
+                        Step::By([1.0, slope(y), slope(x), 1.0])
+                    }),
+                    "skewx" => one().map(|x| Step::By([1.0, 0.0, slope(x), 1.0])),
+                    "skewy" => one().map(|y| Step::By([1.0, slope(y), 0.0, 1.0])),
+                    "matrix" | "matrix3d" => {
+                        let all: Vec<f32> = parts.iter().filter_map(|p| share(p)).collect();
+                        let at: &[usize] = match all.len() {
+                            6 => &[0, 1, 2, 3, 4, 5],
+                            16 => &[0, 1, 4, 5, 12, 13],
+                            _ => return,
+                        };
+                        let v = |n: usize| all[at[n]];
+                        steps.push(Step::Move(Len::px(v(4)), Len::px(v(5))));
+                        Some(Step::By([v(0), v(1), v(2), v(3)]))
+                    }
+                    "translatez" | "perspective" | "rotate3d" | "scalez" => continue,
+                    _ => None,
+                };
+                // One that cannot be read makes nothing of all.
+                let Some(step) = step else {
+                    return;
+                };
+                steps.push(step);
+            }
+            own.steps = steps;
+        }
+    }
+    look.shift = Some(Rc::new(own));
 }
 
 /// The sizes of the rows that stand after the names of what is in them.
