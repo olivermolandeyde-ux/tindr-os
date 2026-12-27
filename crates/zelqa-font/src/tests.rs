@@ -620,3 +620,117 @@ fn what_no_face_has_is_drawn_as_the_box() {
     let (x0, x1, y0, y1, covered) = inked('\u{e000}', 100, WEIGHT_REGULAR);
     assert!(x1 - x0 > 30 && y1 - y0 > 55 && covered < 60);
 }
+
+/// How `c` is inked at 100: coverage by pixel, from the left of its pen and down.
+fn shape(c: char) -> std::collections::BTreeMap<(i32, i32), u8> {
+    let style = Style {
+        size: 100,
+        tracking: 0,
+        weight: WEIGHT_REGULAR,
+    };
+    let mut pixels = std::collections::BTreeMap::new();
+    let mut s = std::string::String::new();
+    s.push(c);
+    Typeface::draw_text(&system_fonts(), &s, 0, 200 * FP, &style, &mut |x, y, a| {
+        let pixel = pixels.entry((x, y)).or_insert(0u8);
+        *pixel = (*pixel).max(a);
+    });
+    pixels.retain(|_, a| *a > 40);
+    pixels
+}
+
+/// Where the weight of the ink is, in percent of its box, across and down.
+fn weight_at(c: char) -> (i64, i64) {
+    let pixels = shape(c);
+    let span = |of: fn(&(i32, i32)) -> i32| {
+        let low = pixels.keys().map(of).min().expect("ink");
+        let high = pixels.keys().map(of).max().expect("ink");
+        let all: i64 = pixels.values().map(|&a| i64::from(a)).sum();
+        let sum: i64 = pixels
+            .iter()
+            .map(|(p, &a)| i64::from(of(p) - low) * i64::from(a))
+            .sum();
+        sum * 100 / all / i64::from(high - low)
+    };
+    (span(|p| p.0), span(|p| p.1))
+}
+
+#[test]
+fn pointed_signs_point_the_way_they_say() {
+    // The weight of a triangle lies on the far side from its point.
+    for c in ['▲', '△', '▴'] {
+        assert!(weight_at(c).1 > 58, "{c} {:?}", weight_at(c));
+    }
+    for c in ['▼', '▽', '▾'] {
+        assert!(weight_at(c).1 < 42, "{c} {:?}", weight_at(c));
+    }
+    for c in ['▶', '▷', '▸', '►', '‣'] {
+        assert!(weight_at(c).0 < 42, "{c} {:?}", weight_at(c));
+    }
+    for c in ['◀', '◁', '◂', '◄'] {
+        assert!(weight_at(c).0 > 58, "{c} {:?}", weight_at(c));
+    }
+    // An arrow's head is where most of its ink is.
+    assert!(weight_at('→').0 > 54 && weight_at('←').0 < 46);
+    assert!(weight_at('↓').1 > 54 && weight_at('↑').1 < 46);
+    assert!(weight_at('⇒').0 > 50 && weight_at('⇐').0 < 50);
+}
+
+#[test]
+fn a_hollow_sign_is_the_filled_one_with_its_middle_out() {
+    let box_of = |c| {
+        let (x0, x1, y0, y1, covered) = inked(c, 100, WEIGHT_REGULAR);
+        ((x0, x1, y0, y1), covered)
+    };
+    for (full, hollow) in [
+        ('■', '□'),
+        ('▪', '▫'),
+        ('●', '○'),
+        ('★', '☆'),
+        ('♥', '♡'),
+        ('◆', '◇'),
+        ('▲', '△'),
+        ('▼', '▽'),
+        ('▶', '▷'),
+        ('◀', '◁'),
+    ] {
+        let ((a, much), (b, little)) = (box_of(full), box_of(hollow));
+        let near = |p: i32, q: i32| (p - q).abs() <= 1;
+        assert!(
+            near(a.0, b.0) && near(a.1, b.1) && near(a.2, b.2) && near(a.3, b.3),
+            "{full} {a:?} {hollow} {b:?}"
+        );
+        assert!(little + 5 < much, "{hollow} {little} {much}");
+        let style = Style {
+            size: 100,
+            tracking: 0,
+            weight: WEIGHT_REGULAR,
+        };
+        let width = |c: char| {
+            let mut s = std::string::String::new();
+            s.push(c);
+            Typeface::measure(&system_fonts(), &s, &style)
+        };
+        assert_eq!(width(full), width(hollow), "{full} {hollow}");
+    }
+    // Up and down stand at one height, so a sign that turns over does not jump.
+    assert!((box_of('▲').0.2 - box_of('▼').0.2).abs() <= 1);
+    assert!((box_of('▴').0.3 - box_of('▾').0.3).abs() <= 1);
+}
+
+#[test]
+fn ticks_and_crosses_are_in_their_boxes() {
+    let count = |c| shape(c).len();
+    assert!(count('☑') > count('☐') + 200 && count('☒') > count('☑'));
+    // A cross is inked in the middle and toward all four corners.
+    for c in ['✕', '✗', '✖', '✘'] {
+        let pixels = shape(c);
+        let (x0, x1, y0, y1, _) = inked(c, 100, WEIGHT_REGULAR);
+        let (w, h) = (x1 - x0, y1 - y0);
+        for (fx, fy) in [(50, 50), (20, 20), (80, 20), (20, 80), (80, 80)] {
+            let (x, y) = (x0 + w * fx / 100, y0 + h * fy / 100);
+            assert!(pixels.contains_key(&(x, y)), "{c} at {fx} {fy}");
+        }
+        assert!(!pixels.contains_key(&(x0 + w / 2, y0 + h / 10)), "{c}");
+    }
+}
